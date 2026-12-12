@@ -36,7 +36,7 @@ impl From<rspack_core::Resource> for ResolveRequest {
     let (description_file_path, description_file_data) =
       value.description_data.map(|data| data.into_parts()).unzip();
     Self {
-      path: value.path.to_string(),
+      path: value.path.into_string(),
       query: value.query,
       fragment: value.fragment,
       description_file_data,

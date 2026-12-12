@@ -193,12 +193,12 @@ impl Resolver {
   ) -> Result<ResolveResult, ResolveInnerError> {
     match self.resolver.resolve(path, request).await {
       Ok(r) => Ok(ResolveResult::Resource(Resource {
-        path: r.path().to_path_buf(),
         query: r.query().unwrap_or_default().to_string(),
         fragment: r.fragment().unwrap_or_default().to_string(),
         description_data: r
           .package_json()
           .map(|d| DescriptionData::from_package_json(d)),
+        path: r.into_path_buf(),
       })),
       Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResult::Ignored),
       Err(error) => Err(ResolveInnerError::RspackResolver(error)),
@@ -224,12 +224,12 @@ impl Resolver {
     };
     let result = match result {
       Ok(r) => Ok(ResolveResult::Resource(Resource {
-        path: r.path().to_path_buf(),
         query: r.query().unwrap_or_default().to_string(),
         fragment: r.fragment().unwrap_or_default().to_string(),
         description_data: r
           .package_json()
           .map(|d| DescriptionData::from_package_json(d)),
+        path: r.into_path_buf(),
       })),
       Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResult::Ignored),
       Err(error) => Err(ResolveInnerError::RspackResolver(error)),
