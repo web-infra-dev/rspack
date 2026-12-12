@@ -32,6 +32,15 @@ type ItemWithGroups<T, R> = {
   groups: Set<Group<T, R>>;
 };
 
+function getGroupItems<T, R>(items: Set<ItemWithGroups<T, R>>): T[] {
+  const result = new Array<T>(items.size);
+  let index = 0;
+  for (const entry of items) {
+    result[index++] = entry.item;
+  }
+  return result;
+}
+
 export const smartGrouping = <T, R>(
   items: T[],
   groupConfigs: GroupConfig<T, R>[],
@@ -116,10 +125,7 @@ export const smartGrouping = <T, R>(
         if (options === undefined) {
           const groupConfig = group.config;
           state.options = options =
-            groupConfig.getOptions?.(
-              group.name,
-              Array.from(items, ({ item }) => item),
-            ) || false;
+            groupConfig.getOptions?.(group.name, getGroupItems(items)) || false;
         }
 
         const force = options !== false && options.force;
@@ -181,7 +187,7 @@ export const smartGrouping = <T, R>(
       const key = bestGroup.name;
       const groupConfig = bestGroup.config;
 
-      const allItems = Array.from(items, ({ item }) => item);
+      const allItems = getGroupItems(items);
 
       bestGroup.alreadyGrouped = true;
       const children = groupChildren ? runGrouping(items) : allItems;
