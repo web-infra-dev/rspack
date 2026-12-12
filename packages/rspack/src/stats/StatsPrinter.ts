@@ -179,11 +179,9 @@ export class StatsPrinter {
     hookMap: HookMap<SyncWaterfallHook<T>>,
     type: string,
     data: AsArray<T>[0],
-    fn: (hook: SyncWaterfallHook<T>, data: AsArray<T>[0]) => AsArray<T>[0],
+    fn: (data: AsArray<T>[0], hook: SyncWaterfallHook<T>) => AsArray<T>[0],
   ): AsArray<T>[0] {
-    return this._getAllLevelHooks(hookMap, type).reduce((data, hook) => {
-      return fn(hook, data);
-    }, data);
+    return this._getAllLevelHooks(hookMap, type).reduce(fn, data);
   }
 
   print(
@@ -287,7 +285,7 @@ export class StatsPrinter {
       this.hooks.result,
       type,
       printResult!,
-      (h, r) => h.call(r, context),
+      (r, h) => h.call(r, context),
     );
   }
 }
