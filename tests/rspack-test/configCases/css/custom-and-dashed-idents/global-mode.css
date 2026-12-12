@@ -1,0 +1,59 @@
+@property --gm-prop {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: red;
+}
+
+@property :local(--gm-local-prop) {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: blue;
+}
+
+@font-palette-values --gm-palette {
+  font-family: Bixa;
+}
+
+@font-palette-values :local(--gm-local-palette) {
+  font-family: Bixa;
+}
+
+@position-try --gm-try {
+  top: 0;
+}
+
+@color-profile --gm-profile {
+  src: url("https://example.org/gm.icc");
+}
+
+@counter-style gm-thumbs {
+  system: cyclic;
+  symbols: "*";
+}
+
+@view-transition {
+  types: gm-slide --gm-slide;
+}
+
+.gm-box {
+  --gm-var: green;
+  color: var(--gm-var);
+  border-color: var(--gm-prop);
+  font-palette: --gm-palette;
+  position-try-fallbacks: --gm-try;
+  background-color: color(--gm-profile 0 0 0);
+  list-style: gm-thumbs;
+  counter-reset: gm-sec;
+  content: counter(gm-sec);
+  view-transition-name: --gm-vt;
+  anchor-name: --gm-anchor;
+  position-anchor: --gm-anchor;
+  scroll-timeline-name: --gm-tl;
+  animation-timeline: --gm-tl;
+}
+
+:local .gm-local-box {
+  color: var(--gm-local-prop);
+  font-palette: --gm-local-palette;
+  view-transition-name: --gm-local-vt;
+}

@@ -1,4 +1,4 @@
-pub(crate) const MAX_CSS_KEYWORD_LEN: usize = "view-transition-image-pair".len();
+pub(crate) const MAX_CSS_KEYWORD_LEN: usize = "view-transition-group-children".len();
 
 #[inline]
 pub(crate) fn is_css_space_byte(byte: u8) -> bool {

@@ -1363,7 +1363,7 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-`customIdents` 控制 Rspack 是否重命名 CSS Module 中的局部自定义标识符（[`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents)），例如计数器样式名和视图过渡名称。
+`customIdents` 控制 Rspack 是否重命名 CSS Module 中的局部自定义标识符（[`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents)），例如计数器样式名、CSS 计数器（`counter-reset` / `counter()`）和视图过渡名称。
 
 下面的 `thumbs` 是一个计数器样式名。项目 `app` 在开发模式下构建时，Rspack 会给 `@counter-style` 和 `list-style-type` 中的 `thumbs` 加上相同的前缀。
 
@@ -1424,7 +1424,7 @@ export default {
 - **类型：** `boolean`
 - **默认值：** `true`
 
-`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中声明的自定义属性和字体调色板。两者的名称都必须以 `--` 开头（[`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents)）。
+`dashedIdents` 控制 Rspack 是否重命名 CSS Module 中声明的局部 [`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents) 标识符（以 `--` 开头），例如 CSS 自定义属性、`@property`、`@font-palette-values`、`anchor-name`、`@position-try` 和 `scroll-timeline-name`。
 
 下面的模块声明了自定义属性 `--accent`，并用 `var(--accent)` 读取它。项目 `app` 在开发模式下构建时，两处 `--accent` 都会加上相同的前缀。
 

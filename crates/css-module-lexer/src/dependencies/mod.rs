@@ -15,9 +15,9 @@ pub use self::state::ModeData;
 use self::{
   properties::normalize_keyword,
   state::{
-    BalancedItem, BalancedItemKind, BalancedStack, BlockItemCheckpoint, DeclarationPhase,
-    DeclarationState, IcssSymbolTable, ModeCheckpoint, ScanContext, Scope, SelectorIdentKind,
-    WarningHandler,
+    AtRuleBlockKind, BalancedItem, BalancedItemKind, BalancedStack, BlockItemCheckpoint,
+    DeclarationPhase, DeclarationState, IcssSymbolTable, ModeCheckpoint, ScanContext, Scope,
+    SelectorIdentKind, WarningHandler,
   },
 };
 use crate::{
@@ -29,7 +29,7 @@ use crate::{
   dependency_types::{
     Dependency, DependencyContext, LocalIdentKind, Mode, Range, Warning, WarningKind,
   },
-  lexer::{Token, TokenKind, TokenStream},
+  lexer::{FunctionKind, Token, TokenKind, TokenStream},
   parser::{BlockItemKind, BlockItemProgress, RecoveryBoundary, resolve_block_item},
 };
 
@@ -41,6 +41,7 @@ pub struct LexDependencies<'s, W> {
   block_nesting_level: u32,
   allow_import_at_rule: bool,
   balanced: BalancedStack,
+  at_rule_block_stack: SmallVec<[AtRuleBlockKind; 4]>,
   is_next_rule_prelude: bool,
   scan_context: ScanContext,
   selector_square_depth: u32,
@@ -71,6 +72,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       block_nesting_level: 0,
       allow_import_at_rule: true,
       balanced: Default::default(),
+      at_rule_block_stack: SmallVec::new(),
       is_next_rule_prelude: true,
       scan_context: ScanContext::TopLevel,
       selector_square_depth: 0,
@@ -156,7 +158,12 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
                 PropertyKind::Generic
               }
             } else {
-              Self::classify_property(name, first.flags, property_local)
+              Self::classify_property(
+                name,
+                first.flags,
+                property_local,
+                self.at_rule_block_stack.last().copied(),
+              )
             }
           };
           let (prepared, flat_probe_start) = stream.prepare_declaration(
@@ -349,6 +356,16 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         }
         TokenKind::Colon if self.scan_context == ScanContext::DeclarationName => {
           result = self.enter_property_value(stream);
+        }
+        TokenKind::Colon
+          if matches!(
+            self.balanced.last(),
+            Some(item) if item.kind == BalancedItemKind::Function(FunctionKind::Style)
+          ) =>
+        {
+          if let Some(last) = self.balanced.last_mut() {
+            last.mark_style_colon();
+          }
         }
         TokenKind::Colon if !has_mode || !scans_selectors => {}
         TokenKind::Colon if stream.lexer().could_start_ident_at(token.range.end) => {
@@ -558,8 +575,19 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   }
 
   #[inline]
+  fn in_semantic_function(&self) -> bool {
+    self
+      .balanced
+      .last()
+      .is_some_and(|last| last.kind.is_semantic_function())
+  }
+
+  #[inline]
   fn fast_forward_generic_value(&self, stream: &mut TokenStream<'_, 's>, keep_comments: bool) {
     let track_local_functions = self.is_active_local_mode();
+    if track_local_functions && self.in_semantic_function() {
+      return;
+    }
     let preserve_strings = self
       .balanced
       .last()
@@ -586,6 +614,9 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   #[inline]
   fn fast_forward_at_rule(&self, stream: &mut TokenStream<'_, 's>, keep_comments: bool) {
     let track_local_functions = self.is_active_local_mode();
+    if track_local_functions && self.in_semantic_function() {
+      return;
+    }
     let preserve_strings = self
       .balanced
       .last()
@@ -608,16 +639,21 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     property: PropertyKind,
     keep_comments: bool,
   ) {
+    let track_local_functions = self.is_active_local_mode();
     // An animation name may be any top-level identifier, so the raw
     // scanner usually stops immediately. Continue tokenizing directly.
-    // View-transition names and `!important` also skip fast-forwarding.
+    // View-transition, counter, counter-style descriptor, and timeline-trigger
+    // shorthands also tokenize each identifier or `!important` directly.
     if self.declaration.important_pending
+      || (track_local_functions && self.in_semantic_function())
       || property == PropertyKind::Animation
       || property.is_view_transition()
+      || property == PropertyKind::Counter
+      || property.is_counter_style_descriptor()
+      || property == PropertyKind::TimelineTriggerShorthand
     {
       return;
     }
-    let track_local_functions = self.is_active_local_mode();
     let preserve_strings = property.is_grid()
       || self
         .balanced
@@ -656,6 +692,15 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     self
       .dependency_context
       .push_dependency(Dependency::LocalIdentDecl { kind, name, range });
+  }
+
+  #[inline]
+  fn push_ident(&mut self, kind: LocalIdentKind, name: &'s str, range: Range, is_decl: bool) {
+    if is_decl {
+      self.push_local_ident_decl(kind, name, range);
+    } else {
+      self.push_local_ident(kind, name, range);
+    }
   }
 
   #[inline]

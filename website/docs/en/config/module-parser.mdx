@@ -1364,7 +1364,7 @@ export default {
 - **Type:** `boolean`
 - **Default:** `true`
 
-`customIdents` controls whether Rspack renames local [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents) names in a CSS Module, such as counter style names and view transition names.
+`customIdents` controls whether Rspack renames local [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents) names in a CSS Module, such as counter style names, CSS counters (`counter-reset` / `counter()`), and view transition names.
 
 In this example, `thumbs` is a counter style. A development build of a project named `app` gives it the same prefix in the `@counter-style` rule and in `list-style-type`.
 
@@ -1425,7 +1425,7 @@ If a child component uses `@container panel` in a separate CSS Module, the query
 - **Type:** `boolean`
 - **Default:** `true`
 
-`dashedIdents` controls whether Rspack renames CSS custom properties and font palettes declared in a CSS Module. Both use names that must start with `--` ([`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents)).
+`dashedIdents` controls whether Rspack renames local [`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents) names declared in a CSS Module (names that start with `--`), such as CSS custom properties, `@property`, `@font-palette-values`, `anchor-name`, `@position-try`, and `scroll-timeline-name`.
 
 In this example, the module declares `--accent` and uses it in `var(--accent)`. A development build of a project named `app` gives both occurrences the same prefix.
 

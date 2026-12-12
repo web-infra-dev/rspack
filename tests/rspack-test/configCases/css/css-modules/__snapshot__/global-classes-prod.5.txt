@@ -29,5 +29,6 @@ Object {
   nested1: Kgyaat,
   selected: _0Jv2q0,
   special: sgjLxj,
+  swop5c-local: --_2Z6-S4,
   transparent-local: --_7-lCv_,
 }

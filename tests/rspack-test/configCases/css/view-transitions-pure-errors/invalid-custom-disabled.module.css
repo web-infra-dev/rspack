@@ -4,6 +4,9 @@
 ::view-transition-old(*.card),
 ::view-transition-old(customVal),
 ::view-transition-old(--hero),
-::view-transition-old(*.--fade) {
+::view-transition-old(*.--fade),
+::view-transition-group-children(--child),
+html:active-view-transition-type(slide),
+html:active-view-transition-type(--slide) {
   opacity: 0;
 }

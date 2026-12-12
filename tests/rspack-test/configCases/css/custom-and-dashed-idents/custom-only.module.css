@@ -1,0 +1,45 @@
+@view-transition {
+  types: co-slide --co-slide;
+}
+
+.co-box {
+  view-transition-name: --co-vt;
+  view-transition-class: co-cls;
+  list-style: co-thumbs;
+  counter-reset: co-sec;
+  content: counter(co-sec, co-thumbs);
+
+  --co-var: 1px;
+  color: var(--co-var);
+  font-palette: --co-palette;
+  position-anchor: --co-anchor;
+  anchor-name: --co-anchor;
+  position-try-fallbacks: --co-try;
+  scroll-timeline-name: --co-tl;
+  animation-timeline: --co-tl;
+  timeline-trigger: --co-trig --co-tl;
+  animation-trigger: --co-trig;
+  background-color: color(--co-profile 0 0 0);
+}
+
+@counter-style co-thumbs {
+  system: cyclic;
+  symbols: "*";
+}
+
+@font-palette-values --co-palette {
+  font-family: Bixa;
+}
+
+@position-try --co-try {
+  top: 0;
+}
+
+@color-profile --co-profile {
+  src: url("https://example.org/co.icc");
+}
+
+::view-transition-group-children(--co-vt),
+html:active-view-transition-type(co-slide, --co-slide) {
+  opacity: 0.5;
+}

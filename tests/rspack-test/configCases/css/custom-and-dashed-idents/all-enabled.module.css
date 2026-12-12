@@ -1,0 +1,236 @@
+/* ========== 1. customIdents: View Transitions L1 & L2 ========== */
+@view-transition {
+  navigation: auto;
+  types: ae-slide --ae-slide-type;
+}
+
+.ae-vt {
+  view-transition-name: ae-hero;
+  view-transition-group: ae-group;
+  view-transition-class: ae-cls --ae-cls;
+}
+
+.ae-vt-dashed {
+  view-transition-name: --ae-hero;
+  view-transition-group: --ae-group;
+  view-transition-class: --ae-cls-only;
+}
+
+.ae-vt-reserved {
+  view-transition-name: none;
+  view-transition-name: auto;
+  view-transition-name: match-element;
+  view-transition-group: normal;
+  view-transition-group: contain;
+  view-transition-group: nearest;
+  view-transition-class: none;
+  view-transition-name: inherit;
+}
+
+::view-transition-group(ae-hero),
+::view-transition-group-children(--ae-hero),
+::view-transition-image-pair(ae-hero.--ae-cls),
+::view-transition-old(ae-hero),
+::view-transition-new(--ae-hero),
+html:active-view-transition-type(ae-slide, --ae-slide-type) {
+  animation-duration: 200ms;
+}
+
+/* ========== 2. customIdents: CSS Counter Styles L3 & Counters L3 ========== */
+@counter-style ae-thumbs {
+  system: cyclic;
+  symbols: "*";
+  suffix: " ";
+}
+
+@counter-style --ae-dashed-cs {
+  system: symbolic;
+  symbols: "#";
+}
+
+@counter-style ae-derived {
+  system: extends ae-thumbs;
+  fallback: --ae-dashed-cs;
+  speak-as: ae-thumbs;
+}
+
+@counter-style ae-speak-keywords {
+  speak-as: words;
+  fallback: decimal;
+}
+
+.ae-lists {
+  list-style: ae-thumbs;
+  list-style-type: --ae-dashed-cs;
+  list-style: ae-derived;
+  list-style-type: disc;
+  counter-reset: ae-sec 0 reversed(ae-rev) --ae-dashed-cnt;
+  counter-increment: ae-sec 1;
+  counter-set: ae-rev 2;
+  counter-reset: list-item page pages none;
+}
+
+.ae-lists::before {
+  content: counter(ae-sec, ae-thumbs) " / " counters(ae-rev, ".", --ae-dashed-cs) " / " counter(--ae-dashed-cnt);
+}
+
+.ae-links::after {
+  content: target-counter(attr(href url), ae-sec, ae-thumbs) " - " target-counters(attr(href url), ae-rev, ".", --ae-dashed-cs);
+}
+
+/* Undeclared counter/counter-style stay unscoped + namespace isolation */
+@counter-style ae-cs-only {
+  system: cyclic;
+  symbols: "@";
+}
+
+.ae-ns-counter {
+  counter-reset: ae-cnt-only;
+  list-style-type: ae-cnt-only;
+  content: counter(ae-cs-only) " " counter(ae-ext-cnt, ae-ext-cs);
+}
+
+/* ========== 3. dashedIdents: Custom properties, @property, inherit(), style(), transition ========== */
+@property --ae-mode {
+  syntax: "*";
+  inherits: true;
+  initial-value: on;
+}
+
+@property --ae-size {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 10px;
+}
+
+.ae-vars {
+  --ae-accent: teal;
+  --ae-mode: on;
+  --ae-ns-var: 1;
+  color: var(--ae-accent);
+  width: inherit(--ae-size, var(--ae-undeclared-var));
+  border-color: inherit(color);
+  border-radius: if(style(--ae-mode: on): 4px; else: 0px);
+  transition-property: --ae-size, opacity;
+  transition: --ae-accent 0.3s ease, transform 0.2s;
+  container-type: inline-size;
+}
+
+@container style(--ae-mode: on) and style(--ae-size) {
+  .ae-in-style {
+    padding: var(--ae-size);
+  }
+}
+
+@container style((--ae-mode: on) and (--ae-size > 5px)) {
+  .ae-in-nested-style {
+    color: var(--ae-accent);
+  }
+}
+
+/* ========== 4. dashedIdents: @font-palette-values & palette-mix() & @color-profile ========== */
+@color-profile --ae-profile {
+  src: url("https://example.org/p.icc");
+}
+
+@color-profile device-cmyk {
+  src: url("https://example.org/cmyk.icc");
+}
+
+@font-palette-values --ae-warm {
+  font-family: Bixa;
+  base-palette: 0;
+}
+
+@font-palette-values --ae-cool {
+  font-family: Bixa;
+  base-palette: 1;
+}
+
+.ae-colors-palettes {
+  font-palette: --ae-warm;
+  font-palette: palette-mix(in lch, --ae-warm 30%, --ae-cool 70%);
+  font-palette: palette-mix(in --ae-profile, --ae-warm 40%, --ae-cool 60%);
+  color: color(--ae-profile 0.1 0.2 0.3);
+  background-color: color(from red --ae-profile r g b);
+  border-color: color(--ae-profile from global 0.1 0.2 0.3);
+  outline-color: color-mix(in --ae-profile, red 50%, blue);
+}
+
+/* ========== 5. dashedIdents: Anchor Positioning L1 & L2 ========== */
+@position-try --ae-flip-top {
+  position-area: top;
+}
+
+.ae-anchor {
+  anchor-name: --ae-btn-anchor, --ae-sec-anchor;
+  position-anchor: --ae-btn-anchor;
+  anchor-scope: --ae-btn-anchor;
+  position-try-fallbacks: --ae-flip-top, flip-block;
+  position-try: most-width --ae-flip-top;
+  top: anchor(--ae-btn-anchor bottom, 0px);
+  width: anchor-size(--ae-sec-anchor width);
+}
+
+@container anchored(fallback: --ae-flip-top) {
+  .ae-anchored-child {
+    opacity: 0.5;
+  }
+}
+
+/* ========== 6. dashedIdents: Scroll/View/Pointer Timelines & Animation Triggers ========== */
+.ae-timelines-triggers {
+  scroll-timeline-name: --ae-sc-tl;
+  scroll-timeline: --ae-sc-short block;
+  view-timeline-name: --ae-vw-tl;
+  view-timeline: --ae-vw-short inline;
+  pointer-timeline-name: --ae-pt-tl;
+  pointer-timeline: --ae-pt-short x;
+  timeline-scope: --ae-sc-tl, --ae-vw-tl;
+  animation-timeline: --ae-sc-short, --ae-pt-tl;
+
+  timeline-trigger-name: --ae-tl-trig;
+  timeline-trigger-source: --ae-vw-tl;
+  timeline-trigger: --ae-tl-trig-short --ae-sc-tl entry 0% exit 100%, --ae-tl-trig-two --ae-pt-short;
+  event-trigger-name: --ae-ev-trig;
+  event-trigger: --ae-ev-trig-short click;
+  trigger-scope: --ae-tl-trig, --ae-ev-trig;
+  animation-trigger: --ae-tl-trig-short play, --ae-ev-trig-short pause;
+}
+
+/* Namespace isolation for dashed idents (--ae-ns-var only declared as custom property) */
+.ae-ns-dashed {
+  font-palette: --ae-ns-var;
+  position-anchor: --ae-ns-var;
+  anchor-scope: --ae-ns-var;
+  animation-timeline: --ae-ns-var;
+  animation-trigger: --ae-ns-var;
+  position-try-fallbacks: --ae-ns-var;
+  color: color(--ae-ns-var 0 0 0);
+}
+
+/* ========== 7. Non-CSS-Modules-scoped CSS features (must remain untouched) ========== */
+@layer ae-layer.utilities {
+  .ae-layered {
+    will-change: transform;
+    transition-property: opacity;
+    font-family: AeCustomFont;
+    color-scheme: light dark;
+    padding-top: env(ae-safe-top);
+    page: ae-named-page;
+  }
+}
+
+@font-feature-values AeFont {
+  @styleset {
+    ae-nice-style: 1;
+  }
+}
+
+@page ae-named-page {
+  margin: 1cm;
+}
+
+.ae-stateful:state(ae-checked)::part(ae-part)::highlight(ae-hl) {
+  color: red;
+}
