@@ -330,7 +330,7 @@ static SOURCE_TYPES: &[SourceType; 1] = &[SourceType::JavaScript];
 impl ParserAndGenerator for JavaScriptParserAndGenerator {
   fn build_cache_etag(&self) -> Option<rspack_core::Etag> {
     static LOCAL_DCE: std::sync::LazyLock<rspack_core::Etag> =
-      std::sync::LazyLock::new(|| "javascript/local-dce/define-v3".into());
+      std::sync::LazyLock::new(|| "javascript/local-dce/define-v4".into());
     self.local_dce.then(|| LOCAL_DCE.clone())
   }
 
@@ -414,7 +414,8 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       _ => SwcSourceType::Unambiguous,
     };
     let parser_runtime_requirements = ParserRuntimeRequirementsData::new(runtime_template);
-    let mut rewritten = false;
+    let mut original_source = None;
+    let mut local_dce = self.local_dce;
     let mut define_runtime_requirements = RuntimeGlobals::empty();
     let ScanDependenciesResult {
       dependencies,
@@ -432,6 +433,15 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       } = match parse_module(&allocator, &source_string, source_type, jsx) {
         Ok(parsed) => parsed,
         Err(errors) => {
+          if let Some(original) = original_source.take() {
+            // DefinePlugin normally substitutes source during code generation. If the
+            // replacement cannot be parsed, preserve that behavior and its diagnostics.
+            source = original;
+            local_dce = false;
+            diagnostics.clear();
+            define_runtime_requirements = RuntimeGlobals::empty();
+            continue;
+          }
           append_swc_next_diagnostics(&mut diagnostics, &source_string, errors);
           return default_with_diagnostics(source, diagnostics);
         }
@@ -461,7 +471,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
           .expect("should at least have a global javascript parser options"),
         parser_runtime_requirements: &parser_runtime_requirements,
       };
-      if self.local_dce && self.has_complex_defines && !rewritten {
+      if local_dce && self.has_complex_defines && original_source.is_none() {
         match scan.apply_defines(
           &source,
           &self.parser_plugins,
@@ -473,8 +483,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
           Ok(Some(new_source)) => {
             // Discard all handles into the old tree. Reparse with the same
             // options and byte ranges that code generation will consume.
-            source = new_source;
-            rewritten = true;
+            original_source = Some(std::mem::replace(&mut source, new_source));
             continue;
           }
           Ok(None) => {}
@@ -489,7 +498,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         .parser_plugins
         .drain(..)
         .filter_map(|plugin| match plugin {
-          RegisteredParserPlugin::Define(_) if rewritten => None,
+          RegisteredParserPlugin::Define(_) if original_source.is_some() => None,
           RegisteredParserPlugin::Define(data) => {
             Some(Box::new(DefineParserPlugin::new(data)) as BoxJavascriptParserPlugin)
           }
@@ -497,7 +506,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         });
       match scan.scan_dependencies(
         plugins,
-        self.local_dce,
+        local_dce,
         build_meta,
         build_info,
         &mut semicolons,

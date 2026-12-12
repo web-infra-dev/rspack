@@ -15,6 +15,7 @@ export default defineConfig({
   plugins: [
     new DefinePlugin({
       RUN: 'bar',
+      INVALID: '1 2 3',
       FACTOR: '1 + 2',
       FIRST: 'Math.E',
       'Math.E': '0',

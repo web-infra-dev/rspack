@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { SourceMapConsumer } from 'source-map';
 import { live, other, shadow, math, lazy, readHidden, afterDefine, singlePass } from './subject';
+import { fallback } from './fallback';
 import { imported } from './shadow-import';
 import { loadLiteral, values, mode, located, callValue } from './literal';
 
@@ -16,6 +17,10 @@ it('binds replacements in the use-site scope before eliminating functions', asyn
   expect(singlePass()).toBeCloseTo(2.71828);
   expect(readHidden()).toBe(8);
   expect((await lazy()).default).toBe(9);
+});
+
+it('keeps the local target of a Define when another replacement cannot be parsed', () => {
+  expect(fallback()).toBe(7);
 });
 
 it('maps a surviving statement after a multiline Define to its original line', async () => {
