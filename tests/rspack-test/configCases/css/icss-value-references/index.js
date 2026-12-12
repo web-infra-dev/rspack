@@ -15,6 +15,18 @@ it("should substitute webpack's @value media queries and selectors", () => {
 	expect(css).not.toContain("colorValue-v3 {");
 });
 
+it("should not leak dashed @value imports into plain identifier values", () => {
+	const css = readFileSync(join(__dirname, `bundle${__STATS_I__}.css`), "utf-8");
+	expect(values["--red"]).toBe("var(--color)");
+	expect(values.named).toBe("red");
+	expect(values["v-color"]).toBe("red");
+	expect(values.override).toBe("red");
+	expect(css).toContain("color: var(--color);");
+	expect(css).toContain("color: red;\n\tbackground-color: #0f0;");
+	expect(css).toContain(`:root { ${values.color}: red; }`);
+	expect(css).toContain(`.${values["override-cls"]} {\n\tcolor: red;\n}`);
+});
+
 it("should substitute @value in a global keyframe name", () => {
 	const css = readFileSync(join(__dirname, `bundle${__STATS_I__}.css`), "utf-8");
 	expect(values.keyframeName).toBe("globalPulse");

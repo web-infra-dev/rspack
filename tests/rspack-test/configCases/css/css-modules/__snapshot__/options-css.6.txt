@@ -89,7 +89,7 @@
 
 
 .my-app-at-rule-value_module_css-foo {
-	color: var(--color);
+	color: red;
 	background-color: #0f0;
 	border-top-color: #00ff00;
 	border-bottom-color: rgba(34, 12, 64, 0.3);
@@ -107,7 +107,7 @@
 .my-app-at-rule-value_module_css-foo { color: color(red lightness(50%)); }
 
 
-:root { --my-app-at-rule-value_module_css-color: var(--color); }
+:root { --my-app-at-rule-value_module_css-color: red; }
 
 
 :root { --my-app-at-rule-value_module_css-color: ; }
@@ -120,7 +120,7 @@
 
 
 .my-app-at-rule-value_module_css-override-cls {
-	color: var(--color);
+	color: red;
 }
 
 
