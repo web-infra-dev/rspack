@@ -260,7 +260,7 @@ impl JavaScriptParserAndGenerator {
   }
 
   pub fn add_parser_plugin(&mut self, parser_plugin: BoxJavascriptParserPlugin) {
-    if parser_plugin.dce_bailout() {
+    if parser_plugin.local_dce_bailout() {
       self.local_dce = false;
     }
     self

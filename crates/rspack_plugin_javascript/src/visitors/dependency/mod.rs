@@ -230,7 +230,9 @@ pub fn scan_dependencies(
     .and_then(|p| p.get_javascript())
     .expect("should at least have a global javascript parser options");
   let local_dce = (module_type.is_js_auto() || module_type.is_js_esm())
-    && !parser_plugins.iter().any(|plugin| plugin.dce_bailout());
+    && !parser_plugins
+      .iter()
+      .any(|plugin| plugin.local_dce_bailout());
   ScanContext {
     source,
     ast,

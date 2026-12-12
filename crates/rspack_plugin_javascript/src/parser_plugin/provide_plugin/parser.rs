@@ -65,7 +65,7 @@ impl ProvideParserPlugin {
 
 #[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ProvideParserPlugin {
-  fn dce_bailout(&self) -> bool {
+  fn local_dce_bailout(&self) -> bool {
     // A reference inside an unused function can inject a module-level require
     // whose initialization has side effects.
     !self.provide.is_empty()

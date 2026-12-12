@@ -1010,7 +1010,7 @@ fn is_non_hoisted_mock_api(name: &str) -> bool {
 
 #[rspack_plugin_javascript::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
-  fn dce_bailout(&self) -> bool {
+  fn local_dce_bailout(&self) -> bool {
     // Mock hoisting can move calls out of an unused function into module initialization.
     self.options.hoist_mock_module
   }
