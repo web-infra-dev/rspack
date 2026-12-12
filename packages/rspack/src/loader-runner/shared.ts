@@ -772,12 +772,6 @@ export interface ExecuteLoaderChainOptions {
   loadLoader: (loader: LoaderObject) => Promise<void>;
   readAdditionalData?: (state: JsLoaderRunState) => unknown;
   writeAdditionalData?: (state: JsLoaderRunState, value: unknown) => void;
-  shouldMarkExecuted?: (loader: LoaderObject) => boolean;
-  executeLoader?: (
-    loader: LoaderObject,
-    fn: Function,
-    args: any[],
-  ) => Promise<any[]>;
   onLoaderStart?: (loader: LoaderObject) => string | undefined;
   onLoaderEnd?: (loaderName: string | undefined) => void;
 }
@@ -796,8 +790,6 @@ export async function executeLoaderChain({
   writeAdditionalData = (s, v) => {
     s.additionalData = v || undefined;
   },
-  shouldMarkExecuted = () => true,
-  executeLoader,
   onLoaderStart,
   onLoaderEnd,
 }: ExecuteLoaderChainOptions): Promise<void> {
@@ -806,9 +798,6 @@ export async function executeLoaderChain({
     fn: Function,
     args: any[],
   ) => {
-    if (executeLoader) {
-      return executeLoader(currentLoaderObject, fn, args);
-    }
     const loaderName = onLoaderStart?.(currentLoaderObject);
     if (loaderState === JsLoaderState.Normal) {
       convertArgs(args, !!currentLoaderObject.raw);
@@ -833,9 +822,7 @@ export async function executeLoaderChain({
           if (!fn) {
             (effects.loadersWithoutPitch ??= []).push(currentLoaderObject.path);
           }
-          if (!fn || shouldMarkExecuted(currentLoaderObject)) {
-            currentLoaderObject.pitchExecuted = true;
-          }
+          currentLoaderObject.pitchExecuted = true;
           if (!fn) continue;
 
           getDependencies()?.resetChanges();
@@ -891,9 +878,7 @@ export async function executeLoaderChain({
           try {
             await loadLoader(currentLoaderObject);
             const fn = currentLoaderObject.normal;
-            if (!fn || shouldMarkExecuted(currentLoaderObject)) {
-              currentLoaderObject.normalExecuted = true;
-            }
+            currentLoaderObject.normalExecuted = true;
             if (!fn) continue;
 
             // Parse source map lazily only when a JavaScript loader consumes it.
