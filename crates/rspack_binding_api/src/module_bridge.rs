@@ -126,9 +126,18 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
     if value.has_ptr() {
       instance.handle.set_direct_access(&mut value);
     }
-    Ok(Some(Object::from_raw(env.raw(), object)))
+    Ok(Some((
+      Object::from_raw(env.raw(), object),
+      instance
+        .handle
+        .has_cached_build_info()
+        .then(|| Rc::clone(&instance.handle)),
+    )))
   })?;
-  if let Some(object) = cached {
+  if let Some((object, handle)) = cached {
+    if let Some(handle) = handle {
+      handle.sync_build_info_if_needed(env)?;
+    }
     return Ok(object);
   }
   let kind = ModuleKind::from(value.type_id);
