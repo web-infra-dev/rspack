@@ -72,20 +72,6 @@ pub async fn build_module_graph(
         .collect(),
     ));
   }
-  // A legacy persistent cache restores entire modules, including their old parsers.
-  // The module build cache instead validates its etag against a fresh factory instance.
-  if !compilation.is_rebuild
-    && matches!(
-      compilation.options.cache,
-      crate::CacheOptions::Persistent(_)
-    )
-    && !compilation.options.experiments.new_cache.is_enabled()
-  {
-    let stale = modules_with_changed_parser(compilation, &artifact).await;
-    if !stale.is_empty() {
-      params.push(UpdateParam::ForceBuildModules(stale));
-    }
-  }
   params.push(UpdateParam::CheckNeedBuild);
   if !compilation.modified_files.is_empty() {
     params.push(UpdateParam::ModifiedFiles(
@@ -99,49 +85,6 @@ pub async fn build_module_graph(
   // reset temporary data
   artifact.reset_temporary_data();
   update_module_graph(compilation, artifact, exports_info_artifact, params).await
-}
-
-async fn modules_with_changed_parser(
-  compilation: &Compilation,
-  artifact: &BuildModuleGraphArtifact,
-) -> rspack_collections::IdentifierSet {
-  use crate::{Module, NormalModule};
-
-  let mut stale = rspack_collections::IdentifierSet::default();
-  let mut current = rustc_hash::FxHashMap::default();
-  for (id, module) in artifact.get_module_graph().modules() {
-    let Some(normal) = module.downcast_ref::<NormalModule>() else {
-      continue;
-    };
-    let module_type = *normal.module_type();
-    if !module_type.is_js_auto() && !module_type.is_js_esm() {
-      continue;
-    }
-    let cached = normal.parser_and_generator().build_cache_etag();
-    let key = (module_type, normal.rule_effect_indices());
-    let etag = match current.entry(key) {
-      std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-      std::collections::hash_map::Entry::Vacant(entry) => {
-        let options = compilation
-          .options
-          .module
-          .get_rule_options(key.1, module_type);
-        let parser = compilation
-          .plugin_driver
-          .create_parser_and_generator(
-            module_type,
-            options.parser.as_deref(),
-            options.generator.as_deref(),
-          )
-          .await;
-        entry.insert(parser.ok().map(|p| p.build_cache_etag()))
-      }
-    };
-    if etag.as_ref() != Some(&cached) {
-      stale.insert(*id);
-    }
-  }
-  stale
 }
 
 /// Clean up module graph when finish make.

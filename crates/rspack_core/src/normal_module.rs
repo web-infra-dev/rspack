@@ -272,10 +272,6 @@ impl NormalModule {
     hasher.digest(&output_options.hash_digest)
   }
 
-  pub(crate) fn rule_effect_indices(&self) -> &ModuleRuleEffectIndices {
-    &self.effect_indices
-  }
-
   pub fn get_parser_options(&self, module_options: &ModuleOptions) -> Option<Arc<ParserOptions>> {
     module_options
       .get_rule_options(&self.effect_indices, self.module_type)

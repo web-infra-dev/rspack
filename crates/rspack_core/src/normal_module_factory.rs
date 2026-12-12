@@ -557,12 +557,27 @@ module.exports = "data:,";
       .options
       .module
       .get_rule_options(&effect_indices, resolved_module_type);
-    let resolved_parser_and_generator = self
+    let mut resolved_parser_and_generator = self
       .plugin_driver
-      .create_parser_and_generator(
-        resolved_module_type,
+      .registered_parser_and_generator_builder
+      .get(&resolved_module_type)
+      .ok_or_else(|| {
+        error!(
+          "No parser registered for '{}'",
+          resolved_module_type.as_str()
+        )
+      })?(
+      rule_options.parser.as_deref(),
+      rule_options.generator.as_deref(),
+    );
+    self
+      .plugin_driver
+      .normal_module_factory_hooks
+      .parser
+      .call(
+        &resolved_module_type,
+        &mut resolved_parser_and_generator,
         rule_options.parser.as_deref(),
-        rule_options.generator.as_deref(),
       )
       .await?;
 

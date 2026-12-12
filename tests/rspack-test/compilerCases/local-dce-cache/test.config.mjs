@@ -7,7 +7,7 @@ import { closeCompiler, runCompiler } from '@rspack/test-tools/helper/lifecycle'
 
 /** @type {import('@rspack/test-tools').TCompilerCaseConfig} */
 export default {
-  description: 'should validate local DCE against the current parser on persistent cache restore',
+  description: 'should preserve local DCE results across persistent cache restores',
   async run() {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rspack-local-dce-'));
     async function build(newCache, cache, replacement, provide, hidden = '0', typeName = 'first') {
@@ -17,7 +17,7 @@ export default {
         target: 'node',
         entry: './index.js',
         devtool: false,
-        cache,
+        cache: cache && { ...cache, version: provide ? 'with-provide' : 'without-provide' },
         experiments: { newCache },
         optimization: { minimize: false, concatenateModules: false, inlineExports: false },
         output: { path: root, filename: 'bundle.js', library: { type: 'commonjs2' } },
@@ -67,6 +67,7 @@ export default {
           ['fromDefine', false, 'from lib', false],
           ['0', false, 0, true],
           ['0', true, 0, false],
+          ['0', true, 0, false, true],
           ['0', false, 0, true],
         ]) {
           const warm = await build(newCache, cache, expression, provide);
