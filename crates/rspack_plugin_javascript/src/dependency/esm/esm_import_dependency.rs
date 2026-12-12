@@ -11,50 +11,12 @@ use rspack_core::{
   InitFragmentStage, LazyUntil, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
   ModuleIdentifier, ProvidedExports, ReferencedExport, ResourceIdentifier, RuntimeCondition,
   RuntimeSpec, SideEffectsStateArtifact, SourceType, TemplateContext, TemplateReplaceSource,
-  TypeReexportPresenceMode, filter_runtime,
+  TypeReexportPresenceMode, filter_runtime, merge_runtime_condition_non_false,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
 
 use crate::Atom;
-
-// TODO: find a better way to implement this for performance
-// Align with https://github.com/webpack/webpack/blob/51f0f0aeac072f989f8d40247f6c23a1995c5c37/lib/dependencies/HarmonyImportDependency.js#L361-L365
-// This map is used to save the runtime conditions of modules and used by ESMAcceptDependency in hot module replacement.
-// It can not be saved in TemplateContext because only dependencies of rebuild modules will be templated again.
-pub mod import_emitted_runtime {
-  use once_cell::sync::OnceCell;
-  use rspack_collections::{IdentifierDashMap, IdentifierMap};
-  use rspack_core::{ModuleIdentifier, RuntimeCondition};
-  #[cfg(allocative)]
-  use rspack_util::rspack_allocative;
-
-  #[cfg_attr(allocative, rspack_allocative::root)]
-  static IMPORT_EMITTED_MAP: OnceCell<IdentifierDashMap<IdentifierMap<RuntimeCondition>>> =
-    OnceCell::new();
-
-  pub fn init_map() {
-    IMPORT_EMITTED_MAP.get_or_init(Default::default);
-  }
-
-  pub fn get_map() -> Option<&'static IdentifierDashMap<IdentifierMap<RuntimeCondition>>> {
-    IMPORT_EMITTED_MAP.get()
-  }
-
-  pub fn get_runtime(
-    module: &ModuleIdentifier,
-    referenced_module: &ModuleIdentifier,
-  ) -> RuntimeCondition {
-    let map = get_map().expect("must call import_emitted_runtime::init_map() before");
-    let Some(condition_map) = map.get(module) else {
-      return RuntimeCondition::Boolean(false);
-    };
-    match condition_map.get(referenced_module) {
-      Some(r) => r.to_owned(),
-      None => RuntimeCondition::Boolean(false),
-    }
-  }
-}
 
 // ESMImportDependency is merged ESMImportSideEffectDependency.
 #[cacheable]
@@ -113,6 +75,8 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
 ) {
   let TemplateContext {
     compilation,
+    emitted_imports,
+    init_fragments,
     module,
     runtime,
     runtime_template,
@@ -190,13 +154,6 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     phase,
     false,
   );
-  let TemplateContext {
-    init_fragments,
-    compilation,
-    module,
-    ..
-  } = code_generatable_context;
-
   // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/dependencies/HarmonyImportDependency.js#L282-L285
   let module_key = target_module.map_or(module_dependency.request(), |m| m.identifier().as_str());
   let key = format!(
@@ -208,34 +165,14 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     }
   );
 
-  // The import emitted map is consumed by ESMAcceptDependency which enabled by HotModuleReplacementPlugin
-  if let Some(import_emitted_map) = import_emitted_runtime::get_map()
-    && let Some(target_module) = target_module
+  if let Some(imports) = emitted_imports
+    && let Some(target) = target_module
+    && !matches!(runtime_condition, RuntimeCondition::Boolean(false))
   {
-    let target_module = target_module.identifier();
-    let mut emitted_modules = import_emitted_map.entry(module.identifier()).or_default();
-
-    let old_runtime_condition = match emitted_modules.get(&target_module) {
-      Some(v) => v.to_owned(),
-      None => RuntimeCondition::Boolean(false),
-    };
-
-    let mut merged_runtime_condition = runtime_condition.clone();
-    if !matches!(old_runtime_condition, RuntimeCondition::Boolean(false))
-      && !matches!(merged_runtime_condition, RuntimeCondition::Boolean(true))
-    {
-      if matches!(merged_runtime_condition, RuntimeCondition::Boolean(false))
-        || matches!(old_runtime_condition, RuntimeCondition::Boolean(true))
-      {
-        merged_runtime_condition = old_runtime_condition;
-      } else {
-        merged_runtime_condition
-          .as_spec_mut()
-          .expect("should be spec")
-          .extend(old_runtime_condition.as_spec().expect("should be spec"));
-      }
-    }
-    emitted_modules.insert(target_module, merged_runtime_condition);
+    imports
+      .entry(target.identifier())
+      .and_modify(|old| *old = merge_runtime_condition_non_false(old, &runtime_condition, *runtime))
+      .or_insert_with(|| runtime_condition.clone());
   }
 
   let is_async_module = matches!(target_module, Some(target_module) if ModuleGraph::is_async(&compilation.async_modules_artifact, &target_module.identifier()));
