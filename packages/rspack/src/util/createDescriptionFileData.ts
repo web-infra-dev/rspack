@@ -1,4 +1,4 @@
-type DescriptionReader = {
+export type DescriptionReader = {
   (): string[];
   (key: string): unknown;
 };
@@ -202,4 +202,10 @@ export function createDescriptionFileData(
   read: DescriptionReader,
 ): DescriptionObject {
   return new DescriptionFileDataHandler(read).proxy;
+}
+
+export function wrapDescriptionFileData(value: unknown): unknown {
+  return typeof value === 'function'
+    ? createDescriptionFileData(value as DescriptionReader)
+    : value;
 }

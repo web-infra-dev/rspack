@@ -125,14 +125,16 @@ async function loaderImpl(
     ) {
       if (!callback) {
         return new Promise<string | false | undefined>((resolve, reject) => {
-          client.send(RequestType.GetResolve, options, context, request).then(
-            ([result]) => {
-              resolve(result);
-            },
-            (err) => {
-              reject(err);
-            },
-          );
+          client
+            .send(RequestType.GetResolve, options, context, request, false)
+            .then(
+              ([result]) => {
+                resolve(result);
+              },
+              (err) => {
+                reject(err);
+              },
+            );
         });
       }
       client.send(RequestType.GetResolve, options, context, request).then(

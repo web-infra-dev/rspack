@@ -1,5 +1,6 @@
 import type binding from '@rspack/binding';
 import type { ResolveCallback } from './config/adapterRuleUse';
+import { wrapDescriptionFileData } from './util/createDescriptionFileData';
 import { fileURLToPath, isFileURL, toPath } from './util/fileURLToPath';
 
 export type ResolveContext = {
@@ -69,6 +70,11 @@ export function normalizeResolveRequest(
   },
 ): ResolveRequest {
   const req = raw as ResolveRequest;
+  if (raw.descriptionFileData !== undefined) {
+    req.descriptionFileData = wrapDescriptionFileData(
+      raw.descriptionFileData,
+    ) as ResolveRequest['descriptionFileData'];
+  }
   if (deps) {
     req.fileDependencies = deps.fileDependencies;
     req.missingDependencies = deps.missingDependencies;
