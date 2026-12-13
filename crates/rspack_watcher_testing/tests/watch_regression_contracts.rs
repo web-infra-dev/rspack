@@ -16,7 +16,7 @@ use rspack_util::{fx_hash::FxHashSet, time::system_time_to_millis};
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
   TimeInfoEntries, TimeInfoEntry,
-  testing::{DirectoryAnalyzer, watcher_counts},
+  testing::{DirectoryAnalyzer, ScanHarness, watcher_counts},
 };
 use tokio::sync::Notify;
 
@@ -324,34 +324,44 @@ async fn unwatching_missing_paths_under_context_invokes_ignored_zero_times() {
     })
   }));
 
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(15),
-      follow_symlinks: false,
-      ..Default::default()
-    },
-    ignored,
-  );
-  let recorder = Recorder::default();
+  let harness = ScanHarness::new(ignored, false);
 
-  watch_update(
-    &watcher,
-    &recorder,
-    (std::slice::from_ref(&retained), &[]),
-    (std::slice::from_ref(&context), &[]),
-    (&missing, &[]),
-  )
-  .await;
+  let initial = harness
+    .update(
+      (vec![intern(&retained)], vec![]),
+      (vec![intern(&context)], vec![]),
+      (missing.iter().map(intern).collect(), vec![]),
+      SystemTime::now(),
+    )
+    .await
+    .expect("register subscriptions");
+  harness
+    .scan_directory_tree(initial.dirs_to_scan, true, None)
+    .await;
 
   recording.store(true, Ordering::SeqCst);
-  watch_update(&watcher, &recorder, (&[], &[]), (&[], &[]), (&[], &missing)).await;
+  harness.reset();
+  let withdraw = harness
+    .update(
+      (vec![], vec![]),
+      (vec![], vec![]),
+      (vec![], missing.iter().map(intern).collect()),
+      SystemTime::now(),
+    )
+    .await
+    .expect("withdraw missing subscriptions");
+  if !withdraw.dirs_to_scan.is_empty() {
+    harness
+      .scan_directory_tree(withdraw.dirs_to_scan, true, None)
+      .await;
+  }
   let unwatch_calls = calls.load(Ordering::SeqCst);
   assert_eq!(
     unwatch_calls, 0,
     "unwatching missing paths must invoke ignored 0 times, got {unwatch_calls}"
   );
 
-  let (files, _) = watcher.collect_time_info_entries();
+  let (files, _) = harness.collect_time_info_entries();
   assert!(matches!(
     find_entry(&files, &retained),
     Some(TimeInfoEntry::Entry {
@@ -361,16 +371,17 @@ async fn unwatching_missing_paths_under_context_invokes_ignored_zero_times() {
   ));
   assert!(missing.iter().all(|p| find_entry(&files, p).is_none()));
 
-  watch_update(
-    &watcher,
-    &recorder,
-    (&[], &[retained]),
-    (&[], &[context]),
-    (&[], &[]),
-  )
-  .await;
-  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
-  watcher.close().await.expect("close watcher");
+  harness.reset();
+  harness
+    .update(
+      (vec![], vec![intern(&retained)]),
+      (vec![], vec![intern(&context)]),
+      (vec![], vec![]),
+      SystemTime::now(),
+    )
+    .await
+    .expect("withdraw remaining subscriptions");
+  assert_eq!(harness.watcher_counts(), (0, (0, 0)));
 }
 
 /// Regression contract for #78: unwatching a `files` subscription on a path
