@@ -2,13 +2,16 @@
 
 use std::{
   fs,
+  os::unix::fs::MetadataExt,
   sync::{Arc, Mutex},
   time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashSet;
-use rspack_watcher::{EventAggregateHandler, EventHandler, FsWatcher, FsWatcherOptions};
+use rspack_watcher::{
+  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
+};
 
 #[derive(Clone, Default)]
 struct EventRecorder {
@@ -88,7 +91,6 @@ async fn wait_until(mut cond: impl FnMut() -> bool, msg: &str) {
 
 #[cfg(target_os = "linux")]
 fn process_watches_inode(path: &Path) -> bool {
-  use std::os::unix::fs::MetadataExt;
   let ino = fs::metadata(path).expect("stat dir").ino();
   let needle = format!("ino:{ino:x}");
   let Ok(entries) = fs::read_dir("/proc/self/fdinfo") else {
@@ -366,6 +368,203 @@ async fn deleted_and_recreated_nested_file_subtree_recovers_without_rewatch() {
     ),
   )
   .await;
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn moved_out_and_moved_back_intermediate_dir_with_same_inode_recovers_watch() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let project = root.join("project");
+  let generated = project.join("generated");
+  let parked = root.join("parked");
+  let target = generated.join("entry.js");
+  let signal = project.join("signal.js");
+
+  fs::create_dir(&project).expect("create project");
+  write_aged(&signal, "export const signal = 1;\n");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    Default::default(),
+  );
+  let recorder = EventRecorder::default();
+
+  watch_all(
+    &watcher,
+    &recorder,
+    &[&signal],
+    &[],
+    &[],
+    &[],
+    &[&target],
+    &[],
+  )
+  .await;
+  #[cfg(target_os = "linux")]
+  wait_until(
+    || process_watches_inode(&project),
+    "expected initial non-recursive watch on project",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  fs::create_dir(&generated).expect("create generated");
+  #[cfg(target_os = "linux")]
+  wait_until(
+    || process_watches_inode(&generated),
+    "expected intermediate directory generated to be watched",
+  )
+  .await;
+  #[cfg(not(target_os = "linux"))]
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let original_inode = fs::metadata(&generated).expect("stat generated").ino();
+
+  // Move `generated` out of the watched tree, then move the exact same inode back.
+  fs::rename(&generated, &parked).expect("move generated out");
+  #[cfg(target_os = "linux")]
+  wait_until(
+    || !process_watches_inode(&parked),
+    "expected Linux inotify watch to be removed after moving generated out",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  fs::rename(&parked, &generated).expect("move generated back");
+  assert_eq!(
+    fs::metadata(&generated)
+      .expect("stat restored generated")
+      .ino(),
+    original_inode,
+    "moving directory back should preserve its inode"
+  );
+  #[cfg(target_os = "linux")]
+  wait_until(
+    || process_watches_inode(&generated),
+    "expected generated to be re-watched after moving back with the same inode",
+  )
+  .await;
+  #[cfg(not(target_os = "linux"))]
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  recorder.clear();
+  fs::write(&target, "export default 1;\n").expect("create generated/entry.js");
+  wait_until(
+    || recorder.has_changed(&target),
+    &format!(
+      "expected generated/entry.js delivery after moving generated back, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  recorder.clear();
+  fs::write(&signal, "export const signal = 2;\n").expect("edit signal.js");
+  wait_until(
+    || recorder.has_changed(&signal),
+    &format!(
+      "expected independent signal.js change delivery, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn ignored_intermediate_dir_is_not_watched_matching_watchpack() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let project = root.join("project");
+  let generated = project.join("generated");
+  let entry = generated.join("entry.js");
+  let signal = project.join("signal.js");
+
+  fs::create_dir(&project).expect("create project");
+  write_aged(&signal, "export const signal = 1;\n");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let ignored = FsWatcherIgnored::Function(Arc::new(|path: String| {
+    Box::pin(async move { path.ends_with("/generated") })
+  }));
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    ignored,
+  );
+  let recorder = EventRecorder::default();
+
+  watch_all(
+    &watcher,
+    &recorder,
+    &[&signal],
+    &[],
+    &[],
+    &[],
+    &[&entry],
+    &[],
+  )
+  .await;
+  #[cfg(target_os = "linux")]
+  wait_until(
+    || process_watches_inode(&project),
+    "expected initial non-recursive watch on project",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  // Matching Watchpack's `DirectoryWatcher.onWatchEvent`: creating `generated`
+  // is filtered by `ignored` at the parent directory, so `generated` is not
+  // watched and creating `generated/entry.js` does not emit a change event.
+  recorder.clear();
+  fs::create_dir(&generated).expect("create ignored generated dir");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  #[cfg(target_os = "linux")]
+  assert!(
+    !process_watches_inode(&generated),
+    "ignored intermediate directory must not be watched"
+  );
+
+  fs::write(&entry, "export const entry = 1;\n").expect("create generated/entry.js");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  assert!(
+    !recorder.has_changed(&entry),
+    "creating file under ignored intermediate dir should not emit, got {:?}",
+    recorder.snapshot()
+  );
+
+  // Control file on the same watcher still delivers normally.
+  fs::write(&signal, "export const signal = 2;\n").expect("edit signal.js");
+  wait_until(
+    || recorder.has_changed(&signal),
+    &format!(
+      "expected control signal.js delivery, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+  assert!(
+    !recorder.has_changed(&entry),
+    "generated/entry.js should still not be emitted after control edit, got {:?}",
+    recorder.snapshot()
+  );
 
   watcher.close().await.expect("close watcher");
 }

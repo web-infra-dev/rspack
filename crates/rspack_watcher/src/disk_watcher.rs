@@ -26,6 +26,10 @@ pub struct DiskWatcher {
   watched_inodes: FxHashMap<InternedPath, (u64, u64)>,
   #[cfg(target_os = "linux")]
   inode_watch_counts: FxHashMap<(u64, u64), usize>,
+  /// Number of currently watched descendant directories below each ancestor path,
+  /// enabling O(1) subtree eviction checks on Linux `DELETE` / `MOVED_FROM` events.
+  #[cfg(target_os = "linux")]
+  watched_descendant_counts: FxHashMap<InternedPath, usize>,
 }
 
 impl DiskWatcher {
@@ -62,8 +66,143 @@ impl DiskWatcher {
       watched_inodes: FxHashMap::default(),
       #[cfg(target_os = "linux")]
       inode_watch_counts: FxHashMap::default(),
+      #[cfg(target_os = "linux")]
+      watched_descendant_counts: FxHashMap::default(),
     }
   }
+
+  fn insert_watch_pattern(&mut self, pattern: WatchPattern) {
+    #[cfg(target_os = "linux")]
+    let path = pattern.path.clone();
+    #[cfg(target_os = "linux")]
+    {
+      let os_path = os_dir_path(&path);
+      self.record_linux_inode(&path, &os_path);
+    }
+
+    if self.watch_patterns.insert(pattern) {
+      #[cfg(target_os = "linux")]
+      for ancestor in path.ancestors().skip(1) {
+        let key = normalize_dir_path(&InternedPath::from(ancestor));
+        *self.watched_descendant_counts.entry(key).or_default() += 1;
+      }
+    }
+  }
+
+  fn remove_path_patterns(&mut self, path: &InternedPath) -> Option<(u64, u64)> {
+    let mut removed_count = 0usize;
+    for mode in [
+      notify::RecursiveMode::NonRecursive,
+      notify::RecursiveMode::Recursive,
+    ] {
+      let pattern = WatchPattern {
+        path: path.clone(),
+        mode,
+      };
+      if self.watch_patterns.remove(&pattern) {
+        removed_count += 1;
+      }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+      if removed_count > 0 {
+        for ancestor in path.ancestors().skip(1) {
+          let key = normalize_dir_path(&InternedPath::from(ancestor));
+          if let Some(count) = self.watched_descendant_counts.get_mut(&key) {
+            *count = count.saturating_sub(removed_count);
+            if *count == 0 {
+              self.watched_descendant_counts.remove(&key);
+            }
+          }
+        }
+      }
+      self.remove_linux_inode(path)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+      let _ = removed_count;
+      None
+    }
+  }
+
+  #[cfg(target_os = "linux")]
+  fn has_watched_path_or_descendant(&self, norm: &InternedPath) -> bool {
+    self.watched_descendant_counts.contains_key(norm)
+      || self.watch_patterns.contains(&WatchPattern {
+        path: norm.clone(),
+        mode: notify::RecursiveMode::NonRecursive,
+      })
+      || self.watch_patterns.contains(&WatchPattern {
+        path: norm.clone(),
+        mode: notify::RecursiveMode::Recursive,
+      })
+  }
+
+  #[cfg(target_os = "linux")]
+  fn rewatch_invalidated_inodes(&mut self, invalidated_inodes: &HashSet<(u64, u64)>) {
+    let affected: Vec<WatchPattern> = self
+      .watch_patterns
+      .iter()
+      .filter(|p| {
+        self
+          .watched_inodes
+          .get(&p.path)
+          .is_some_and(|inode| invalidated_inodes.contains(inode))
+      })
+      .cloned()
+      .collect();
+    for affected_pattern in affected {
+      let _ = self.remove_path_patterns(&affected_pattern.path);
+      let affected_os = os_dir_path(&affected_pattern.path);
+      if let Some(watcher) = &mut self.inner
+        && watcher
+          .watch(affected_os.as_std_path(), affected_pattern.mode)
+          .is_ok()
+      {
+        self.insert_watch_pattern(affected_pattern);
+      }
+    }
+  }
+
+  /// Evicts `removed` and any watched descendants from the local watch cache
+  /// after Linux `notify` drops their kernel watches on `DELETE` / `MOVED_FROM`
+  /// (and unwatches any moved-self watch when the parent was unwatched).
+  #[cfg(target_os = "linux")]
+  pub(crate) fn evict_removed_subtree(&mut self, removed: &InternedPath) {
+    let removed = normalize_dir_path(removed);
+    if !self.has_watched_path_or_descendant(&removed) {
+      return;
+    }
+
+    let evicted_paths: HashSet<InternedPath> = self
+      .watch_patterns
+      .iter()
+      .filter(|p| p.path == removed || p.path.starts_with(&removed))
+      .map(|p| p.path.clone())
+      .collect();
+    if evicted_paths.is_empty() {
+      return;
+    }
+
+    let mut invalidated_inodes: HashSet<(u64, u64)> = HashSet::default();
+    for path in &evicted_paths {
+      if let Some(watcher) = &mut self.inner {
+        let _ = watcher.unwatch(os_dir_path(path).as_std_path());
+      }
+      if let Some(shared_inode) = self.remove_path_patterns(path) {
+        invalidated_inodes.insert(shared_inode);
+      }
+    }
+
+    if !invalidated_inodes.is_empty() {
+      self.rewatch_invalidated_inodes(&invalidated_inodes);
+    }
+  }
+
+  #[cfg(not(target_os = "linux"))]
+  pub(crate) fn evict_removed_subtree(&mut self, _removed: &InternedPath) {}
 
   #[cfg(target_os = "linux")]
   fn record_linux_inode(&mut self, path: &InternedPath, os_path: &Path) {
@@ -159,15 +298,13 @@ impl DiskWatcher {
           "failed to unwatch stale path: {e:?}",
         );
       }
-      #[cfg(target_os = "linux")]
-      if let Some(shared_inode) = self.remove_linux_inode(path) {
+      if let Some(shared_inode) = self.remove_path_patterns(path) {
+        #[cfg(target_os = "linux")]
         invalidated_inodes.insert(shared_inode);
+        #[cfg(not(target_os = "linux"))]
+        let _ = shared_inode;
       }
     }
-
-    self
-      .watch_patterns
-      .retain(|p| !stale_paths.contains(&p.path));
 
     #[cfg(target_os = "linux")]
     if !invalidated_inodes.is_empty() {
@@ -183,11 +320,8 @@ impl DiskWatcher {
         .map(|p| p.path.clone())
         .collect();
       for path in &rewatch_paths {
-        let _ = self.remove_linux_inode(path);
+        let _ = self.remove_path_patterns(path);
       }
-      self
-        .watch_patterns
-        .retain(|p| !rewatch_paths.contains(&p.path));
     }
 
     for pattern in new_patterns {
@@ -202,9 +336,7 @@ impl DiskWatcher {
           .map_err(|e| rspack_error::error!(e.to_string()))?;
       }
 
-      #[cfg(target_os = "linux")]
-      self.record_linux_inode(&pattern.path, &os_path);
-      self.watch_patterns.insert(pattern);
+      self.insert_watch_pattern(pattern);
     }
 
     Ok(())
@@ -235,37 +367,21 @@ impl DiskWatcher {
         if let Some(watcher) = &mut self.inner {
           let _ = watcher.unwatch(os_path.as_std_path());
         }
-        self.watch_patterns.remove(&pattern);
-        self.watch_patterns.remove(&recursive);
-        #[cfg(target_os = "linux")]
-        if let Some(shared_inode) = self.remove_linux_inode(&path) {
-          let affected: Vec<WatchPattern> = self
-            .watch_patterns
-            .iter()
-            .filter(|p| self.watched_inodes.get(&p.path) == Some(&shared_inode))
-            .cloned()
-            .collect();
-          for affected_pattern in affected {
-            let _ = self.remove_linux_inode(&affected_pattern.path);
-            self.watch_patterns.remove(&affected_pattern);
-            let affected_os = os_dir_path(&affected_pattern.path);
-            if let Some(watcher) = &mut self.inner
-              && watcher
-                .watch(affected_os.as_std_path(), affected_pattern.mode)
-                .is_ok()
-            {
-              self.record_linux_inode(&affected_pattern.path, &affected_os);
-              self.watch_patterns.insert(affected_pattern);
-            }
+        if let Some(shared_inode) = self.remove_path_patterns(&path) {
+          #[cfg(target_os = "linux")]
+          {
+            let mut invalidated = HashSet::default();
+            invalidated.insert(shared_inode);
+            self.rewatch_invalidated_inodes(&invalidated);
           }
+          #[cfg(not(target_os = "linux"))]
+          let _ = shared_inode;
         }
       }
       if let Some(watcher) = &mut self.inner
         && watcher.watch(os_path.as_std_path(), pattern.mode).is_ok()
       {
-        #[cfg(target_os = "linux")]
-        self.record_linux_inode(&pattern.path, &os_path);
-        self.watch_patterns.insert(pattern);
+        self.insert_watch_pattern(pattern);
       }
     }
   }

@@ -74,6 +74,16 @@ pub(crate) async fn process_watch_event(
     || (matches!(origin, EventOrigin::Injected) && kind == FsEventKind::Create);
 
   let target = EventTarget::new(path);
+  if cfg!(target_os = "linux")
+    && matches!(origin, EventOrigin::Disk { .. })
+    && kind == FsEventKind::Remove
+    && let Some(dw) = disk_watcher
+  {
+    dw.lock()
+      .expect("lock disk watcher")
+      .evict_removed_subtree(&target.norm);
+  }
+
   if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(target.path.as_ref()).await {
     return None;
   }
