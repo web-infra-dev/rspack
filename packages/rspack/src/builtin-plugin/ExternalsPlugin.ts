@@ -16,14 +16,12 @@ import type {
 } from '..';
 import { getRawResolve } from '../config/adapter';
 import type { ResolveCallback } from '../config/adapterRuleUse';
-import type { ResolveRequest } from '../Resolver';
+import { formatResolvedRequest, normalizeResolveRequest } from '../Resolver';
 import { resolveLayerExternals } from '../util/resolveLayerExternals';
 import { createBuiltinPlugin, RspackBuiltinPlugin } from './base';
 
 export class ExternalsPlugin extends RspackBuiltinPlugin {
   name = BuiltinPluginName.ExternalsPlugin;
-
-  #resolveRequestCache = new Map<string, ResolveRequest>();
 
   constructor(
     private type: string,
@@ -48,42 +46,12 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
     return createBuiltinPlugin(this.name, raw);
   }
 
-  #processResolveResult = (
-    text: string | undefined,
-  ): ResolveRequest | undefined => {
-    if (!text) return undefined;
-
-    let resolveRequest = this.#resolveRequestCache.get(text);
-    if (!resolveRequest) {
-      resolveRequest = JSON.parse(text) as ResolveRequest;
-      this.#resolveRequestCache.set(text, resolveRequest);
-    }
-    return { ...resolveRequest };
-  };
-
-  // Reference: webpack/enhanced-resolve#255
-  // Handle fragment escaping in resolve results:
-  // - `#` can be escaped as `\0#` to prevent fragment parsing
-  // - enhanced-resolve resolves `#` ambiguously as both path and fragment
-  // - Example: `./some#thing` could resolve to `.../some.js#thing` or `.../some#thing.js`
-  // - When `#` is part of the path, it gets escaped as `\0#` in the result
-  // - We replace `\0#` with zero-width space + `#` (\u200b#) for compatibility
-  #processRequest(req: ResolveRequest): string {
-    if (!req.path.includes('#') && !req.query.includes('#')) {
-      return req.path + req.query + req.fragment;
-    }
-    return `${req.path.replace(/#/g, '\u200b#')}${req.query.replace(/#/g, '\u200b#')}${req.fragment}`;
-  }
-
   #getRawExternalItem = (item: ExternalItem | undefined): RawExternalItem => {
     if (typeof item === 'string' || item instanceof RegExp) {
       return item;
     }
 
     if (typeof item === 'function') {
-      const processResolveResult = this.#processResolveResult;
-      const processRequest = this.#processRequest;
-
       return (ctx: RawExternalItemFnCtx) => {
         return new Promise((resolve, reject) => {
           const data = ctx.data();
@@ -116,24 +84,31 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
                   callback?: ResolveCallback,
                 ): void | Promise<string | undefined> {
                   if (callback) {
-                    resolve(context, request, (error, text) => {
+                    resolve(context, request, (error, rawReq) => {
                       if (error) {
                         callback(error);
                       } else {
-                        const req = processResolveResult(text);
-                        callback(null, req ? processRequest(req) : false, req);
+                        const req = rawReq
+                          ? normalizeResolveRequest(rawReq)
+                          : undefined;
+                        callback(
+                          null,
+                          req ? formatResolvedRequest(req) : false,
+                          req,
+                        );
                       }
                     });
                   } else {
                     return new Promise<string | undefined>(
                       (promiseResolve, promiseReject) => {
-                        resolve(context, request, (error, text) => {
+                        resolve(context, request, (error, rawReq) => {
                           if (error) {
                             promiseReject(error);
                           } else {
-                            const req = processResolveResult(text);
                             promiseResolve(
-                              req ? processRequest(req) : undefined,
+                              rawReq
+                                ? formatResolvedRequest(rawReq)
+                                : undefined,
                             );
                           }
                         });
