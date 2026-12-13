@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::symlink;
 use std::{
   fs,
   os::unix::fs::MetadataExt,
@@ -565,6 +567,142 @@ async fn ignored_intermediate_dir_is_not_watched_matching_watchpack() {
     "generated/entry.js should still not be emitted after control edit, got {:?}",
     recorder.snapshot()
   );
+
+  watcher.close().await.expect("close watcher");
+}
+
+// Linux `inotify` reports events under the symlink path passed to `watch()` even
+// when `follow_symlinks = false`, whereas macOS `FSEvents` always canonicalizes
+// watched paths to their physical target.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn moving_symlink_ancestor_out_and_back_preserves_missing_child_delivery() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let project = root.join("project");
+  let real_pkg = root.join("real-package");
+  let real_dist = real_pkg.join("dist");
+  let linked_pkg = project.join("linked-package");
+  let parked_link = root.join("parked-link");
+  let target = linked_pkg.join("dist/entry.js");
+  let signal = project.join("signal.js");
+
+  fs::create_dir_all(&project).expect("create project");
+  fs::create_dir_all(&real_dist).expect("create real-package/dist");
+  symlink(real_pkg.as_std_path(), linked_pkg.as_std_path()).expect("create symlink");
+  write_aged(&signal, "export const signal = 1;\n");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    Default::default(),
+  );
+  let recorder = EventRecorder::default();
+
+  watch_all(
+    &watcher,
+    &recorder,
+    &[&signal],
+    &[],
+    &[],
+    &[],
+    &[&target],
+    &[],
+  )
+  .await;
+  wait_until(
+    || process_watches_inode(&project) && process_watches_inode(&real_dist),
+    "expected initial watches on project and real-package/dist",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  // Move ONLY the symlink out of the watched tree and move it back; real-package/dist never moves.
+  fs::rename(&linked_pkg, &parked_link).expect("move symlink out");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  fs::rename(&parked_link, &linked_pkg).expect("move symlink back");
+  wait_until(
+    || process_watches_inode(&real_dist),
+    "expected real-package/dist watch to remain active after symlink moves back",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  recorder.clear();
+  fs::write(&target, "export default 1;\n").expect("create linked-package/dist/entry.js");
+  wait_until(
+    || recorder.has_changed(&target),
+    &format!(
+      "expected linked-package/dist/entry.js delivery after moving symlink back, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn creating_symlink_ancestor_recovers_missing_child_watch() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let project = root.join("project");
+  let real_pkg = root.join("real-package");
+  let real_dist = real_pkg.join("dist");
+  let linked_pkg = project.join("linked-package");
+  let target = linked_pkg.join("dist/entry.js");
+
+  fs::create_dir_all(&project).expect("create project");
+  fs::create_dir_all(&real_dist).expect("create real-package/dist");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    Default::default(),
+  );
+  let recorder = EventRecorder::default();
+
+  watch_all(&watcher, &recorder, &[], &[], &[], &[], &[&target], &[]).await;
+  wait_until(
+    || process_watches_inode(&project),
+    "expected initial non-recursive watch on project",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  // Create the directory symlink after watching; its existing `dist/` subdir must gain a watch.
+  symlink(real_pkg.as_std_path(), linked_pkg.as_std_path()).expect("create symlink");
+  wait_until(
+    || process_watches_inode(&real_dist),
+    "expected real-package/dist to be watched after creating linked-package symlink",
+  )
+  .await;
+
+  recorder.clear();
+  fs::write(&target, "export default 1;\n").expect("create linked-package/dist/entry.js");
+  wait_until(
+    || recorder.has_changed(&target),
+    &format!(
+      "expected linked-package/dist/entry.js delivery after creating symlink, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
 
   watcher.close().await.expect("close watcher");
 }

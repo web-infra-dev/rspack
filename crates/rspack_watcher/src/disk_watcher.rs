@@ -26,10 +26,6 @@ pub struct DiskWatcher {
   watched_inodes: FxHashMap<InternedPath, (u64, u64)>,
   #[cfg(target_os = "linux")]
   inode_watch_counts: FxHashMap<(u64, u64), usize>,
-  /// Number of currently watched descendant directories below each ancestor path,
-  /// enabling O(1) subtree eviction checks on Linux `DELETE` / `MOVED_FROM` events.
-  #[cfg(target_os = "linux")]
-  watched_descendant_counts: FxHashMap<InternedPath, usize>,
 }
 
 impl DiskWatcher {
@@ -66,78 +62,49 @@ impl DiskWatcher {
       watched_inodes: FxHashMap::default(),
       #[cfg(target_os = "linux")]
       inode_watch_counts: FxHashMap::default(),
-      #[cfg(target_os = "linux")]
-      watched_descendant_counts: FxHashMap::default(),
     }
   }
 
   fn insert_watch_pattern(&mut self, pattern: WatchPattern) {
     #[cfg(target_os = "linux")]
-    let path = pattern.path.clone();
-    #[cfg(target_os = "linux")]
     {
-      let os_path = os_dir_path(&path);
-      self.record_linux_inode(&path, &os_path);
+      let os_path = os_dir_path(&pattern.path);
+      self.record_linux_inode(&pattern.path, &os_path);
     }
-
-    if self.watch_patterns.insert(pattern) {
-      #[cfg(target_os = "linux")]
-      for ancestor in path.ancestors().skip(1) {
-        let key = normalize_dir_path(&InternedPath::from(ancestor));
-        *self.watched_descendant_counts.entry(key).or_default() += 1;
-      }
-    }
+    self.watch_patterns.insert(pattern);
   }
 
   fn remove_path_patterns(&mut self, path: &InternedPath) -> Option<(u64, u64)> {
-    let mut removed_count = 0usize;
     for mode in [
       notify::RecursiveMode::NonRecursive,
       notify::RecursiveMode::Recursive,
     ] {
-      let pattern = WatchPattern {
+      self.watch_patterns.remove(&WatchPattern {
         path: path.clone(),
         mode,
-      };
-      if self.watch_patterns.remove(&pattern) {
-        removed_count += 1;
-      }
+      });
     }
 
     #[cfg(target_os = "linux")]
     {
-      if removed_count > 0 {
-        for ancestor in path.ancestors().skip(1) {
-          let key = normalize_dir_path(&InternedPath::from(ancestor));
-          if let Some(count) = self.watched_descendant_counts.get_mut(&key) {
-            *count = count.saturating_sub(removed_count);
-            if *count == 0 {
-              self.watched_descendant_counts.remove(&key);
-            }
-          }
-        }
-      }
       self.remove_linux_inode(path)
     }
 
     #[cfg(not(target_os = "linux"))]
     {
-      let _ = removed_count;
       None
     }
   }
 
   #[cfg(target_os = "linux")]
-  fn has_watched_path_or_descendant(&self, norm: &InternedPath) -> bool {
-    self.watched_descendant_counts.contains_key(norm)
-      || self.watch_patterns.contains(&WatchPattern {
-        path: norm.clone(),
-        mode: notify::RecursiveMode::NonRecursive,
-      })
-      || self.watch_patterns.contains(&WatchPattern {
-        path: norm.clone(),
-        mode: notify::RecursiveMode::Recursive,
-      })
+  fn is_path_watched(&self, norm: &InternedPath) -> bool {
+    self.watch_patterns.contains(&WatchPattern {
+      path: norm.clone(),
+      mode: notify::RecursiveMode::NonRecursive,
+    }) || self.watch_patterns.contains(&WatchPattern {
+      path: norm.clone(),
+      mode: notify::RecursiveMode::Recursive,
+    })
   }
 
   #[cfg(target_os = "linux")]
@@ -167,12 +134,17 @@ impl DiskWatcher {
   }
 
   /// Evicts `removed` and any watched descendants from the local watch cache
-  /// after Linux `notify` drops their kernel watches on `DELETE` / `MOVED_FROM`
-  /// (and unwatches any moved-self watch when the parent was unwatched).
+  /// when `removed` itself is watched, matching Linux `notify`'s
+  /// `remove_watch(path, true)` behavior on `DELETE` / `MOVED_FROM` (and
+  /// cleaning up `MOVE_SELF` when the parent directory is unwatched).
+  ///
+  /// When `removed` is not itself watched (e.g. moving an unwatched symlink
+  /// ancestor whose real target subdirectory is watched), `notify` does not
+  /// drop descendant watches, so we must not revoke them either.
   #[cfg(target_os = "linux")]
   pub(crate) fn evict_removed_subtree(&mut self, removed: &InternedPath) {
     let removed = normalize_dir_path(removed);
-    if !self.has_watched_path_or_descendant(&removed) {
+    if !self.is_path_watched(&removed) {
       return;
     }
 

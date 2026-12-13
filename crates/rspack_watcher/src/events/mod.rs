@@ -134,12 +134,11 @@ pub(crate) async fn process_watch_event(
       .get(&target.norm)
       .is_some_and(|dw| !dw.exists_on_disk);
 
-  let PresentUpdate::Proceed {
-    scan_new_subdir: needs_new_subdir_scan,
-  } = update_present_entry(manager, &target, &entry, origin, appeared)
-  else {
-    return None;
-  };
+  let (skip_direct, needs_new_subdir_scan) =
+    match update_present_entry(manager, &target, &entry, origin, appeared) {
+      PresentUpdate::Proceed { scan_new_subdir } => (false, scan_new_subdir),
+      PresentUpdate::Skip => (true, false),
+    };
 
   let mut recovery = RecoveryAccumulator::default();
   if needs_new_subdir_scan {
@@ -147,7 +146,7 @@ pub(crate) async fn process_watch_event(
   }
   if entry.effective_dir {
     recover_absent_explicit_dirs(manager, &target.norm, disk_watcher, &mut recovery).await;
-    if (appeared || replaced_on_disk || reappeared_absent) && !entry.is_symlink {
+    if appeared || replaced_on_disk || reappeared_absent {
       recover_reappeared_subtrees(
         manager,
         &target.norm,
@@ -157,6 +156,17 @@ pub(crate) async fn process_watch_event(
       )
       .await;
     }
+  }
+
+  if skip_direct {
+    return (!recovery.dependencies.is_empty() || !recovery.recovered.is_empty()).then(|| {
+      ResolvedEvents {
+        dependencies: recovery.dependencies,
+        raw: Vec::new(),
+        recovered: recovery.recovered.into_vec(),
+        context_removal: None,
+      }
+    });
   }
 
   let mut assoc = collect_present_associations(
