@@ -371,20 +371,95 @@ impl SourceMap {
 
   /// Serialize the source map as JSON into a writer.
   pub fn write_json(&self, writer: impl Write) -> io::Result<()> {
-    simd_json::to_writer(writer, self).map_err(io::Error::other)
+    let mut buffered = StackBufWriter::new(writer);
+    self.write_json_to_sink(&mut buffered)?;
+    buffered.flush()
   }
 
   /// Generate source map to a json string.
   pub fn to_json(&self) -> String {
     let mut buffer = Vec::with_capacity(self.json_size_hint());
+    // Writing into a `Vec<u8>` is infallible.
+    let _ = self.write_json_to_sink(&mut buffer);
 
-    self.write_json(&mut buffer).unwrap();
-
-    // SAFETY: simd_json always produces valid UTF-8 JSON
+    // SAFETY: `write_json_to_sink` only emits ASCII JSON syntax and verbatim
+    // slices of valid UTF-8 `&str` inputs, so `buffer` is always valid UTF-8.
     #[allow(unsafe_code)]
     unsafe {
       String::from_utf8_unchecked(buffer)
     }
+  }
+
+  fn write_json_to_sink<S: JsonSink>(&self, sink: &mut S) -> io::Result<()> {
+    if self.version == 3 {
+      sink.push_bytes(b"{\"version\":3")?;
+    } else {
+      sink.push_bytes(b"{\"version\":")?;
+      write_u32(sink, u32::from(self.version))?;
+    }
+
+    if let Some(file) = &self.file {
+      sink.push_bytes(b",\"file\":")?;
+      write_json_str(sink, file)?;
+    }
+
+    sink.push_bytes(b",\"sources\":[")?;
+    for (idx, source) in self.sources().iter().enumerate() {
+      if idx != 0 {
+        sink.push_byte(b',')?;
+      }
+      write_json_str(sink, source)?;
+    }
+    sink.push_byte(b']')?;
+
+    if !is_all_none(&self.sources_content) {
+      sink.push_bytes(b",\"sourcesContent\":[")?;
+      for (idx, content) in self.sources_content().iter().enumerate() {
+        if idx != 0 {
+          sink.push_byte(b',')?;
+        }
+        match content {
+          Some(text) => write_json_str(sink, text)?,
+          None => sink.push_bytes(b"null")?,
+        }
+      }
+      sink.push_byte(b']')?;
+    }
+
+    sink.push_bytes(b",\"names\":[")?;
+    for (idx, name) in self.names().iter().enumerate() {
+      if idx != 0 {
+        sink.push_byte(b',')?;
+      }
+      write_json_str(sink, name)?;
+    }
+    sink.push_byte(b']')?;
+
+    sink.push_bytes(b",\"mappings\":")?;
+    write_json_str(sink, &self.mappings)?;
+
+    if let Some(source_root) = &self.source_root {
+      sink.push_bytes(b",\"sourceRoot\":")?;
+      write_json_str(sink, source_root)?;
+    }
+
+    if let Some(debug_id) = &self.debug_id {
+      sink.push_bytes(b",\"debugId\":")?;
+      write_json_str(sink, debug_id)?;
+    }
+
+    if let Some(ignore_list) = self.ignore_list() {
+      sink.push_bytes(b",\"ignoreList\":[")?;
+      for (idx, &index) in ignore_list.iter().enumerate() {
+        if idx != 0 {
+          sink.push_byte(b',')?;
+        }
+        write_u32(sink, index)?;
+      }
+      sink.push_byte(b']')?;
+    }
+
+    sink.push_byte(b'}')
   }
 
   /// Compose `outer` (generated → intermediate) with `self` (intermediate →
@@ -423,6 +498,965 @@ impl SourceMap {
       debug_id: None,
     }
   }
+}
+
+/// Lookup table for JSON string escaping (RFC 8259):
+/// - `0`: no escaping needed
+/// - `1`: control byte requiring `\u00xx`
+/// - other (`b'b'`, `b't'`, `b'n'`, `b'f'`, `b'r'`, `b'"'`, `b'\\'`): 2-byte `\X` escape
+const JSON_ESCAPE_LUT: [u8; 256] = {
+  let mut lut = [0u8; 256];
+  let mut i = 0;
+  while i < 0x20 {
+    lut[i] = 1;
+    i += 1;
+  }
+  lut[0x08] = b'b';
+  lut[0x09] = b't';
+  lut[0x0A] = b'n';
+  lut[0x0C] = b'f';
+  lut[0x0D] = b'r';
+  lut[b'"' as usize] = b'"';
+  lut[b'\\' as usize] = b'\\';
+  lut
+};
+
+trait JsonSink {
+  fn push_bytes(&mut self, bytes: &[u8]) -> io::Result<()>;
+  fn push_byte(&mut self, byte: u8) -> io::Result<()>;
+
+  #[inline]
+  fn push_json_str(&mut self, s: &str) -> io::Result<()>
+  where
+    Self: Sized,
+  {
+    self.push_byte(b'"')?;
+    write_json_str_body(self, s.as_bytes())?;
+    self.push_byte(b'"')
+  }
+}
+
+impl JsonSink for Vec<u8> {
+  #[inline]
+  fn push_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+    self.extend_from_slice(bytes);
+    Ok(())
+  }
+
+  #[inline]
+  fn push_byte(&mut self, byte: u8) -> io::Result<()> {
+    self.push(byte);
+    Ok(())
+  }
+
+  #[inline]
+  fn push_json_str(&mut self, s: &str) -> io::Result<()> {
+    write_json_str_vec(self, s.as_bytes());
+    Ok(())
+  }
+}
+
+/// Small stack-allocated buffer that coalesces tiny JSON writes (quotes, commas,
+/// escapes, short identifiers) before flushing to an arbitrary `io::Write` (often
+/// `&mut dyn Write`), while passing multi-kilobyte clean slices (such as `mappings`)
+/// straight through without an extra copy.
+struct StackBufWriter<W: Write> {
+  writer: W,
+  buf: [u8; 4096],
+  len: usize,
+}
+
+impl<W: Write> StackBufWriter<W> {
+  #[inline]
+  fn new(writer: W) -> Self {
+    Self {
+      writer,
+      buf: [0u8; 4096],
+      len: 0,
+    }
+  }
+
+  #[inline]
+  fn flush(&mut self) -> io::Result<()> {
+    if self.len != 0 {
+      self.writer.write_all(&self.buf[..self.len])?;
+      self.len = 0;
+    }
+    Ok(())
+  }
+}
+
+impl<W: Write> JsonSink for StackBufWriter<W> {
+  #[inline]
+  fn push_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() <= self.buf.len() - self.len {
+      self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+      self.len += bytes.len();
+      return Ok(());
+    }
+    self.flush()?;
+    if bytes.len() >= self.buf.len() {
+      self.writer.write_all(bytes)
+    } else {
+      self.buf[..bytes.len()].copy_from_slice(bytes);
+      self.len = bytes.len();
+      Ok(())
+    }
+  }
+
+  #[inline]
+  fn push_byte(&mut self, byte: u8) -> io::Result<()> {
+    if self.len == self.buf.len() {
+      self.flush()?;
+    }
+    self.buf[self.len] = byte;
+    self.len += 1;
+    Ok(())
+  }
+}
+
+#[inline]
+fn write_u32<S: JsonSink>(sink: &mut S, mut value: u32) -> io::Result<()> {
+  if value < 10 {
+    return sink.push_byte(b'0' + value as u8);
+  }
+  let mut buf = [0u8; 10];
+  let mut i = buf.len();
+  while value > 0 {
+    i -= 1;
+    buf[i] = b'0' + (value % 10) as u8;
+    value /= 10;
+  }
+  sink.push_bytes(&buf[i..])
+}
+
+#[inline]
+fn write_escaped_byte<S: JsonSink>(sink: &mut S, b: u8) -> io::Result<()> {
+  const HEX: &[u8; 16] = b"0123456789abcdef";
+  let esc = JSON_ESCAPE_LUT[b as usize];
+  if esc > 1 {
+    sink.push_bytes(&[b'\\', esc])
+  } else {
+    sink.push_bytes(&[
+      b'\\',
+      b'u',
+      b'0',
+      b'0',
+      HEX[(b >> 4) as usize],
+      HEX[(b & 0x0F) as usize],
+    ])
+  }
+}
+
+#[inline]
+fn write_json_str<S: JsonSink>(sink: &mut S, s: &str) -> io::Result<()> {
+  sink.push_json_str(s)
+}
+
+#[cfg(any(
+  all(target_arch = "aarch64", target_endian = "little"),
+  target_arch = "x86_64",
+  target_arch = "x86"
+))]
+#[cold]
+#[inline(never)]
+#[allow(unsafe_code)]
+fn reserve_json_buf(buf: &mut Vec<u8>, dst: *mut u8, needed: usize) -> (*mut u8, *mut u8) {
+  // SAFETY: `dst` always points within `buf.as_ptr()..=buf.as_ptr().add(buf.capacity())`,
+  // and every byte up to `dst` has already been initialized.
+  unsafe {
+    let written = dst.offset_from(buf.as_ptr()) as usize;
+    buf.set_len(written);
+    buf.reserve(needed);
+    let base = buf.as_mut_ptr();
+    (base.add(written), base.add(buf.capacity()))
+  }
+}
+
+/// Write a single JSON-escaped byte to `dst`, returning the updated write pointer.
+///
+/// # Safety
+/// Caller must ensure `dst` has at least 6 bytes of writable spare capacity.
+#[cfg(any(
+  all(target_arch = "aarch64", target_endian = "little"),
+  target_arch = "x86_64",
+  target_arch = "x86"
+))]
+#[inline]
+#[allow(unsafe_code)]
+unsafe fn write_escaped_byte_ptr(dst: *mut u8, b: u8) -> *mut u8 {
+  const HEX: &[u8; 16] = b"0123456789abcdef";
+  let esc = JSON_ESCAPE_LUT[b as usize];
+  // SAFETY: Caller guarantees at least 6 bytes of writable capacity at `dst`.
+  unsafe {
+    if esc > 1 {
+      *dst = b'\\';
+      *dst.add(1) = esc;
+      dst.add(2)
+    } else {
+      *dst = b'\\';
+      *dst.add(1) = b'u';
+      *dst.add(2) = b'0';
+      *dst.add(3) = b'0';
+      *dst.add(4) = HEX[(b >> 4) as usize];
+      *dst.add(5) = HEX[(b & 0x0F) as usize];
+      dst.add(6)
+    }
+  }
+}
+
+/// Fused single-pass SIMD JSON string writer directly into `Vec<u8>`.
+/// Writes opening/closing quotes, copies clean SIMD blocks straight from vector
+/// registers without a second memory pass or `memcpy`, and updates `Vec::len` once.
+#[inline]
+fn write_json_str_vec(buf: &mut Vec<u8>, bytes: &[u8]) {
+  #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+  {
+    write_json_str_vec_neon(buf, bytes);
+  }
+  #[cfg(target_arch = "x86_64")]
+  {
+    if bytes.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+      // SAFETY: Checked `avx2` support via `is_x86_feature_detected!`.
+      #[allow(unsafe_code)]
+      unsafe {
+        write_json_str_vec_avx2(buf, bytes);
+      }
+      return;
+    }
+    // SAFETY: SSE2 is guaranteed on all x86_64 targets.
+    #[allow(unsafe_code)]
+    unsafe {
+      write_json_str_vec_sse2(buf, bytes);
+    }
+  }
+  #[cfg(target_arch = "x86")]
+  {
+    if bytes.len() >= 16 && std::arch::is_x86_feature_detected!("sse2") {
+      // SAFETY: Checked `sse2` support via `is_x86_feature_detected!`.
+      #[allow(unsafe_code)]
+      unsafe {
+        write_json_str_vec_sse2(buf, bytes);
+      }
+      return;
+    }
+    buf.push(b'"');
+    let _ = write_json_str_body_swar(buf, bytes);
+    buf.push(b'"');
+  }
+  #[cfg(not(any(
+    all(target_arch = "aarch64", target_endian = "little"),
+    target_arch = "x86_64",
+    target_arch = "x86"
+  )))]
+  {
+    buf.push(b'"');
+    let _ = write_json_str_body_swar(buf, bytes);
+    buf.push(b'"');
+  }
+}
+
+/// Write trailing scalar bytes `bytes[i..]` and closing `"` to `dst`, then commit `buf.len()`.
+///
+/// # Safety
+/// Caller must guarantee `dst` belongs to `buf`, all bytes in `buf.as_ptr()..dst` are
+/// initialized, and `(dst_end - dst) >= (bytes.len() - i) * 6 + 1`.
+#[cfg(any(
+  all(target_arch = "aarch64", target_endian = "little"),
+  target_arch = "x86_64",
+  target_arch = "x86"
+))]
+#[inline]
+#[allow(unsafe_code)]
+unsafe fn finish_json_str_vec_tail(
+  buf: &mut Vec<u8>,
+  bytes: &[u8],
+  mut i: usize,
+  mut dst: *mut u8,
+) {
+  let len = bytes.len();
+  let ptr = bytes.as_ptr();
+  // SAFETY: Caller guarantees sufficient spare capacity for worst-case escaping + closing `"`.
+  unsafe {
+    while i < len {
+      let b = *ptr.add(i);
+      if JSON_ESCAPE_LUT[b as usize] != 0 {
+        dst = write_escaped_byte_ptr(dst, b);
+      } else {
+        *dst = b;
+        dst = dst.add(1);
+      }
+      i += 1;
+    }
+    *dst = b'"';
+    dst = dst.add(1);
+    let written = dst.offset_from(buf.as_ptr()) as usize;
+    buf.set_len(written);
+  }
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+fn write_json_str_vec_neon(buf: &mut Vec<u8>, bytes: &[u8]) {
+  use std::arch::aarch64::{
+    vceqq_u8, vcltq_u8, vdupq_n_u8, vget_lane_u64, vld1q_u8, vmaxvq_u8, vorrq_u8,
+    vreinterpret_u64_u8, vreinterpretq_u16_u8, vshrn_n_u16, vst1q_u8,
+  };
+
+  let len = bytes.len();
+  let ptr = bytes.as_ptr();
+  let mut i = 0usize;
+
+  // SAFETY: NEON is always available on aarch64. Every load stays within `bytes[..len]`,
+  // and `dst_end - dst` is checked before each block so every store stays within `buf`'s
+  // allocated capacity. `reserve_json_buf` commits `buf.len()` before any reallocation.
+  #[allow(unsafe_code)]
+  unsafe {
+    let mut dst = buf.as_mut_ptr().add(buf.len());
+    let mut dst_end = buf.as_mut_ptr().add(buf.capacity());
+
+    let initial_need = if len < 64 { len * 6 + 2 } else { 385 };
+    if (dst_end as usize) - (dst as usize) < initial_need {
+      (dst, dst_end) = reserve_json_buf(buf, dst, (len + len / 8 + 2).max(initial_need));
+    }
+
+    *dst = b'"';
+    dst = dst.add(1);
+
+    if len >= 16 {
+      let v_ctrl = vdupq_n_u8(0x20);
+      let v_quote = vdupq_n_u8(b'"');
+      let v_bs = vdupq_n_u8(b'\\');
+
+      while i + 64 <= len {
+        // 64 input bytes expand to at most 64 * 6 = 384 bytes.
+        if (dst_end as usize) - (dst as usize) < 384 {
+          let rem = len - i;
+          (dst, dst_end) = reserve_json_buf(buf, dst, (rem + rem / 4 + 2).max(384));
+        }
+
+        let v0 = vld1q_u8(ptr.add(i));
+        let v1 = vld1q_u8(ptr.add(i + 16));
+        let v2 = vld1q_u8(ptr.add(i + 32));
+        let v3 = vld1q_u8(ptr.add(i + 48));
+
+        let m0 = vorrq_u8(
+          vorrq_u8(vcltq_u8(v0, v_ctrl), vceqq_u8(v0, v_quote)),
+          vceqq_u8(v0, v_bs),
+        );
+        let m1 = vorrq_u8(
+          vorrq_u8(vcltq_u8(v1, v_ctrl), vceqq_u8(v1, v_quote)),
+          vceqq_u8(v1, v_bs),
+        );
+        let m2 = vorrq_u8(
+          vorrq_u8(vcltq_u8(v2, v_ctrl), vceqq_u8(v2, v_quote)),
+          vceqq_u8(v2, v_bs),
+        );
+        let m3 = vorrq_u8(
+          vorrq_u8(vcltq_u8(v3, v_ctrl), vceqq_u8(v3, v_quote)),
+          vceqq_u8(v3, v_bs),
+        );
+
+        let any = vorrq_u8(vorrq_u8(m0, m1), vorrq_u8(m2, m3));
+        if vmaxvq_u8(any) == 0 {
+          vst1q_u8(dst, v0);
+          vst1q_u8(dst.add(16), v1);
+          vst1q_u8(dst.add(32), v2);
+          vst1q_u8(dst.add(48), v3);
+          dst = dst.add(64);
+          i += 64;
+          continue;
+        }
+
+        for (chunk_idx, (v, m)) in [(v0, m0), (v1, m1), (v2, m2), (v3, m3)]
+          .into_iter()
+          .enumerate()
+        {
+          let mut mask = vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(
+            vreinterpretq_u16_u8(m),
+          )));
+          if mask == 0 {
+            vst1q_u8(dst, v);
+            dst = dst.add(16);
+          } else {
+            let base = i + chunk_idx * 16;
+            let mut cur = base;
+            while mask != 0 {
+              let off = (mask.trailing_zeros() >> 2) as usize;
+              let pos = base + off;
+              let run = pos - cur;
+              if run != 0 {
+                std::ptr::copy_nonoverlapping(ptr.add(cur), dst, run);
+                dst = dst.add(run);
+              }
+              dst = write_escaped_byte_ptr(dst, *ptr.add(pos));
+              cur = pos + 1;
+              mask &= !(0xFu64 << (off * 4));
+            }
+            let rem = (base + 16) - cur;
+            if rem != 0 {
+              std::ptr::copy_nonoverlapping(ptr.add(cur), dst, rem);
+              dst = dst.add(rem);
+            }
+          }
+        }
+        i += 64;
+      }
+
+      let tail_need = (len - i) * 6 + 1;
+      if (dst_end as usize) - (dst as usize) < tail_need {
+        (dst, _) = reserve_json_buf(buf, dst, tail_need);
+      }
+
+      while i + 16 <= len {
+        let v = vld1q_u8(ptr.add(i));
+        let m = vorrq_u8(
+          vorrq_u8(vcltq_u8(v, v_ctrl), vceqq_u8(v, v_quote)),
+          vceqq_u8(v, v_bs),
+        );
+        let mut mask = vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(
+          vreinterpretq_u16_u8(m),
+        )));
+        if mask == 0 {
+          vst1q_u8(dst, v);
+          dst = dst.add(16);
+        } else {
+          let mut cur = i;
+          while mask != 0 {
+            let off = (mask.trailing_zeros() >> 2) as usize;
+            let pos = i + off;
+            let run = pos - cur;
+            if run != 0 {
+              std::ptr::copy_nonoverlapping(ptr.add(cur), dst, run);
+              dst = dst.add(run);
+            }
+            dst = write_escaped_byte_ptr(dst, *ptr.add(pos));
+            cur = pos + 1;
+            mask &= !(0xFu64 << (off * 4));
+          }
+          let rem = (i + 16) - cur;
+          if rem != 0 {
+            std::ptr::copy_nonoverlapping(ptr.add(cur), dst, rem);
+            dst = dst.add(rem);
+          }
+        }
+        i += 16;
+      }
+    }
+
+    finish_json_str_vec_tail(buf, bytes, i, dst);
+  }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_code)]
+unsafe fn write_json_str_vec_avx2(buf: &mut Vec<u8>, bytes: &[u8]) {
+  use std::arch::x86_64::{
+    __m128i, __m256i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_max_epu8, _mm_movemask_epi8,
+    _mm_or_si128, _mm_set1_epi8, _mm_storeu_si128, _mm256_cmpeq_epi8, _mm256_loadu_si256,
+    _mm256_max_epu8, _mm256_movemask_epi8, _mm256_or_si256, _mm256_set1_epi8, _mm256_storeu_si256,
+  };
+
+  let len = bytes.len();
+  let ptr = bytes.as_ptr();
+  let mut i = 0usize;
+
+  // SAFETY: Caller verified AVX2 support. Capacity is checked before each block so every
+  // store stays within `buf`'s allocation, and all loads stay within `bytes[..len]`.
+  unsafe {
+    let mut dst = buf.as_mut_ptr().add(buf.len());
+    let mut dst_end = buf.as_mut_ptr().add(buf.capacity());
+
+    if (dst_end as usize) - (dst as usize) < 193 {
+      (dst, dst_end) = reserve_json_buf(buf, dst, (len + len / 8 + 2).max(193));
+    }
+
+    *dst = b'"';
+    dst = dst.add(1);
+
+    let v_max_ctrl = _mm256_set1_epi8(0x1F_i8);
+    let v_quote = _mm256_set1_epi8(b'"' as i8);
+    let v_bs = _mm256_set1_epi8(b'\\' as i8);
+
+    while i + 32 <= len {
+      // 32 input bytes expand to at most 32 * 6 = 192 bytes.
+      if (dst_end as usize) - (dst as usize) < 192 {
+        let rem = len - i;
+        (dst, dst_end) = reserve_json_buf(buf, dst, (rem + rem / 4 + 2).max(192));
+      }
+
+      let v = _mm256_loadu_si256(ptr.add(i).cast::<__m256i>());
+      let is_ctrl = _mm256_cmpeq_epi8(_mm256_max_epu8(v, v_max_ctrl), v_max_ctrl);
+      let is_special = _mm256_or_si256(_mm256_cmpeq_epi8(v, v_quote), _mm256_cmpeq_epi8(v, v_bs));
+      let mut mask = _mm256_movemask_epi8(_mm256_or_si256(is_ctrl, is_special)) as u32;
+      if mask == 0 {
+        _mm256_storeu_si256(dst.cast::<__m256i>(), v);
+        dst = dst.add(32);
+      } else {
+        let mut cur = i;
+        while mask != 0 {
+          let off = mask.trailing_zeros() as usize;
+          let pos = i + off;
+          let run = pos - cur;
+          if run != 0 {
+            std::ptr::copy_nonoverlapping(ptr.add(cur), dst, run);
+            dst = dst.add(run);
+          }
+          dst = write_escaped_byte_ptr(dst, *ptr.add(pos));
+          cur = pos + 1;
+          mask &= mask - 1;
+        }
+        let rem = (i + 32) - cur;
+        if rem != 0 {
+          std::ptr::copy_nonoverlapping(ptr.add(cur), dst, rem);
+          dst = dst.add(rem);
+        }
+      }
+      i += 32;
+    }
+
+    let tail_need = (len - i) * 6 + 1;
+    if (dst_end as usize) - (dst as usize) < tail_need {
+      (dst, _) = reserve_json_buf(buf, dst, tail_need);
+    }
+
+    if i + 16 <= len {
+      let v_max_ctrl = _mm_set1_epi8(0x1F_i8);
+      let v_quote = _mm_set1_epi8(b'"' as i8);
+      let v_bs = _mm_set1_epi8(b'\\' as i8);
+      let v = _mm_loadu_si128(ptr.add(i).cast::<__m128i>());
+      let is_ctrl = _mm_cmpeq_epi8(_mm_max_epu8(v, v_max_ctrl), v_max_ctrl);
+      let is_special = _mm_or_si128(_mm_cmpeq_epi8(v, v_quote), _mm_cmpeq_epi8(v, v_bs));
+      let mut mask = _mm_movemask_epi8(_mm_or_si128(is_ctrl, is_special)) as u32;
+      if mask == 0 {
+        _mm_storeu_si128(dst.cast::<__m128i>(), v);
+        dst = dst.add(16);
+      } else {
+        let mut cur = i;
+        while mask != 0 {
+          let off = mask.trailing_zeros() as usize;
+          let pos = i + off;
+          let run = pos - cur;
+          if run != 0 {
+            std::ptr::copy_nonoverlapping(ptr.add(cur), dst, run);
+            dst = dst.add(run);
+          }
+          dst = write_escaped_byte_ptr(dst, *ptr.add(pos));
+          cur = pos + 1;
+          mask &= mask - 1;
+        }
+        let rem = (i + 16) - cur;
+        if rem != 0 {
+          std::ptr::copy_nonoverlapping(ptr.add(cur), dst, rem);
+          dst = dst.add(rem);
+        }
+      }
+      i += 16;
+    }
+
+    finish_json_str_vec_tail(buf, bytes, i, dst);
+  }
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+#[target_feature(enable = "sse2")]
+#[allow(unsafe_code)]
+unsafe fn write_json_str_vec_sse2(buf: &mut Vec<u8>, bytes: &[u8]) {
+  #[cfg(target_arch = "x86")]
+  use std::arch::x86::{
+    __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_max_epu8, _mm_movemask_epi8, _mm_or_si128,
+    _mm_set1_epi8, _mm_storeu_si128,
+  };
+  #[cfg(target_arch = "x86_64")]
+  use std::arch::x86_64::{
+    __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_max_epu8, _mm_movemask_epi8, _mm_or_si128,
+    _mm_set1_epi8, _mm_storeu_si128,
+  };
+
+  let len = bytes.len();
+  let ptr = bytes.as_ptr();
+  let mut i = 0usize;
+
+  // SAFETY: Caller verified SSE2 support. Capacity is checked before each block so every
+  // store stays within `buf`'s allocation, and all loads stay within `bytes[..len]`.
+  unsafe {
+    let mut dst = buf.as_mut_ptr().add(buf.len());
+    let mut dst_end = buf.as_mut_ptr().add(buf.capacity());
+
+    let initial_need = if len < 16 { len * 6 + 2 } else { 97 };
+    if (dst_end as usize) - (dst as usize) < initial_need {
+      (dst, dst_end) = reserve_json_buf(buf, dst, (len + len / 8 + 2).max(initial_need));
+    }
+
+    *dst = b'"';
+    dst = dst.add(1);
+
+    if len >= 16 {
+      let v_max_ctrl = _mm_set1_epi8(0x1F_i8);
+      let v_quote = _mm_set1_epi8(b'"' as i8);
+      let v_bs = _mm_set1_epi8(b'\\' as i8);
+
+      while i + 16 <= len {
+        // 16 input bytes expand to at most 16 * 6 = 96 bytes.
+        if (dst_end as usize) - (dst as usize) < 96 {
+          let rem = len - i;
+          (dst, dst_end) = reserve_json_buf(buf, dst, (rem + rem / 4 + 2).max(96));
+        }
+
+        let v = _mm_loadu_si128(ptr.add(i).cast::<__m128i>());
+        let is_ctrl = _mm_cmpeq_epi8(_mm_max_epu8(v, v_max_ctrl), v_max_ctrl);
+        let is_special = _mm_or_si128(_mm_cmpeq_epi8(v, v_quote), _mm_cmpeq_epi8(v, v_bs));
+        let mut mask = _mm_movemask_epi8(_mm_or_si128(is_ctrl, is_special)) as u32;
+        if mask == 0 {
+          _mm_storeu_si128(dst.cast::<__m128i>(), v);
+          dst = dst.add(16);
+        } else {
+          let mut cur = i;
+          while mask != 0 {
+            let off = mask.trailing_zeros() as usize;
+            let pos = i + off;
+            let run = pos - cur;
+            if run != 0 {
+              std::ptr::copy_nonoverlapping(ptr.add(cur), dst, run);
+              dst = dst.add(run);
+            }
+            dst = write_escaped_byte_ptr(dst, *ptr.add(pos));
+            cur = pos + 1;
+            mask &= mask - 1;
+          }
+          let rem = (i + 16) - cur;
+          if rem != 0 {
+            std::ptr::copy_nonoverlapping(ptr.add(cur), dst, rem);
+            dst = dst.add(rem);
+          }
+        }
+        i += 16;
+      }
+
+      let tail_need = (len - i) * 6 + 1;
+      if (dst_end as usize) - (dst as usize) < tail_need {
+        (dst, _) = reserve_json_buf(buf, dst, tail_need);
+      }
+    }
+
+    finish_json_str_vec_tail(buf, bytes, i, dst);
+  }
+}
+
+#[inline]
+fn write_json_str_body<S: JsonSink>(sink: &mut S, bytes: &[u8]) -> io::Result<()> {
+  #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+  {
+    write_json_str_body_neon(sink, bytes)
+  }
+  #[cfg(target_arch = "x86_64")]
+  {
+    if bytes.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+      // SAFETY: Checked `avx2` support via `is_x86_feature_detected!`.
+      #[allow(unsafe_code)]
+      return unsafe { write_json_str_body_avx2(sink, bytes) };
+    }
+    // SAFETY: SSE2 is guaranteed on all x86_64 targets.
+    #[allow(unsafe_code)]
+    return unsafe { write_json_str_body_sse2(sink, bytes) };
+  }
+  #[cfg(target_arch = "x86")]
+  {
+    if bytes.len() >= 16 && std::arch::is_x86_feature_detected!("sse2") {
+      // SAFETY: Checked `sse2` support via `is_x86_feature_detected!`.
+      #[allow(unsafe_code)]
+      return unsafe { write_json_str_body_sse2(sink, bytes) };
+    }
+    write_json_str_body_swar(sink, bytes)
+  }
+  #[cfg(not(any(
+    all(target_arch = "aarch64", target_endian = "little"),
+    target_arch = "x86_64",
+    target_arch = "x86"
+  )))]
+  {
+    write_json_str_body_swar(sink, bytes)
+  }
+}
+
+#[inline]
+fn write_json_str_scalar_tail<S: JsonSink>(
+  sink: &mut S,
+  bytes: &[u8],
+  mut i: usize,
+  mut start: usize,
+) -> io::Result<()> {
+  let len = bytes.len();
+  while i < len {
+    let b = bytes[i];
+    if JSON_ESCAPE_LUT[b as usize] != 0 {
+      if i > start {
+        sink.push_bytes(&bytes[start..i])?;
+      }
+      write_escaped_byte(sink, b)?;
+      start = i + 1;
+    }
+    i += 1;
+  }
+  if start < len {
+    sink.push_bytes(&bytes[start..len])?;
+  }
+  Ok(())
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+fn write_json_str_body_neon<S: JsonSink>(sink: &mut S, bytes: &[u8]) -> io::Result<()> {
+  use std::arch::aarch64::{
+    vceqq_u8, vcltq_u8, vdupq_n_u8, vget_lane_u64, vld1q_u8, vmaxvq_u8, vorrq_u8,
+    vreinterpret_u64_u8, vreinterpretq_u16_u8, vshrn_n_u16,
+  };
+
+  let len = bytes.len();
+  let ptr = bytes.as_ptr();
+  let mut i = 0usize;
+  let mut start = 0usize;
+
+  // SAFETY: NEON is always available on aarch64. Every `vld1q_u8` reads 16 bytes
+  // strictly within `bytes[..len]`, and every `pos` decoded from the lane mask
+  // satisfies `pos < len`.
+  #[allow(unsafe_code)]
+  unsafe {
+    let v_ctrl = vdupq_n_u8(0x20);
+    let v_quote = vdupq_n_u8(b'"');
+    let v_bs = vdupq_n_u8(b'\\');
+
+    while i + 64 <= len {
+      let v0 = vld1q_u8(ptr.add(i));
+      let v1 = vld1q_u8(ptr.add(i + 16));
+      let v2 = vld1q_u8(ptr.add(i + 32));
+      let v3 = vld1q_u8(ptr.add(i + 48));
+
+      let m0 = vorrq_u8(
+        vorrq_u8(vcltq_u8(v0, v_ctrl), vceqq_u8(v0, v_quote)),
+        vceqq_u8(v0, v_bs),
+      );
+      let m1 = vorrq_u8(
+        vorrq_u8(vcltq_u8(v1, v_ctrl), vceqq_u8(v1, v_quote)),
+        vceqq_u8(v1, v_bs),
+      );
+      let m2 = vorrq_u8(
+        vorrq_u8(vcltq_u8(v2, v_ctrl), vceqq_u8(v2, v_quote)),
+        vceqq_u8(v2, v_bs),
+      );
+      let m3 = vorrq_u8(
+        vorrq_u8(vcltq_u8(v3, v_ctrl), vceqq_u8(v3, v_quote)),
+        vceqq_u8(v3, v_bs),
+      );
+
+      let any = vorrq_u8(vorrq_u8(m0, m1), vorrq_u8(m2, m3));
+      if vmaxvq_u8(any) == 0 {
+        i += 64;
+        continue;
+      }
+
+      for (chunk_idx, m) in [m0, m1, m2, m3].into_iter().enumerate() {
+        let mut mask = vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(
+          vreinterpretq_u16_u8(m),
+        )));
+        if mask != 0 {
+          let base = i + chunk_idx * 16;
+          while mask != 0 {
+            let off = (mask.trailing_zeros() >> 2) as usize;
+            let pos = base + off;
+            if pos > start {
+              sink.push_bytes(&bytes[start..pos])?;
+            }
+            write_escaped_byte(sink, *bytes.get_unchecked(pos))?;
+            start = pos + 1;
+            mask &= !(0xFu64 << (off * 4));
+          }
+        }
+      }
+      i += 64;
+    }
+
+    while i + 16 <= len {
+      let v = vld1q_u8(ptr.add(i));
+      let m = vorrq_u8(
+        vorrq_u8(vcltq_u8(v, v_ctrl), vceqq_u8(v, v_quote)),
+        vceqq_u8(v, v_bs),
+      );
+      let mut mask = vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(
+        vreinterpretq_u16_u8(m),
+      )));
+      while mask != 0 {
+        let off = (mask.trailing_zeros() >> 2) as usize;
+        let pos = i + off;
+        if pos > start {
+          sink.push_bytes(&bytes[start..pos])?;
+        }
+        write_escaped_byte(sink, *bytes.get_unchecked(pos))?;
+        start = pos + 1;
+        mask &= !(0xFu64 << (off * 4));
+      }
+      i += 16;
+    }
+  }
+
+  write_json_str_scalar_tail(sink, bytes, i, start)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_code)]
+unsafe fn write_json_str_body_avx2<S: JsonSink>(sink: &mut S, bytes: &[u8]) -> io::Result<()> {
+  use std::arch::x86_64::{
+    __m128i, __m256i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_max_epu8, _mm_movemask_epi8,
+    _mm_or_si128, _mm_set1_epi8, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_max_epu8,
+    _mm256_movemask_epi8, _mm256_or_si256, _mm256_set1_epi8,
+  };
+
+  let len = bytes.len();
+  let ptr = bytes.as_ptr();
+  let mut i = 0usize;
+  let mut start = 0usize;
+
+  // SAFETY: Caller verified AVX2 support. All unaligned loads stay within `bytes[..len]`,
+  // and bit indices from movemask are `< 32` / `< 16` so `pos < len`.
+  unsafe {
+    let v_max_ctrl = _mm256_set1_epi8(0x1F_i8);
+    let v_quote = _mm256_set1_epi8(b'"' as i8);
+    let v_bs = _mm256_set1_epi8(b'\\' as i8);
+
+    while i + 32 <= len {
+      let v = _mm256_loadu_si256(ptr.add(i).cast::<__m256i>());
+      let is_ctrl = _mm256_cmpeq_epi8(_mm256_max_epu8(v, v_max_ctrl), v_max_ctrl);
+      let is_special = _mm256_or_si256(_mm256_cmpeq_epi8(v, v_quote), _mm256_cmpeq_epi8(v, v_bs));
+      let mut mask = _mm256_movemask_epi8(_mm256_or_si256(is_ctrl, is_special)) as u32;
+      while mask != 0 {
+        let off = mask.trailing_zeros() as usize;
+        let pos = i + off;
+        if pos > start {
+          sink.push_bytes(&bytes[start..pos])?;
+        }
+        write_escaped_byte(sink, *bytes.get_unchecked(pos))?;
+        start = pos + 1;
+        mask &= mask - 1;
+      }
+      i += 32;
+    }
+
+    if i + 16 <= len {
+      let v_max_ctrl = _mm_set1_epi8(0x1F_i8);
+      let v_quote = _mm_set1_epi8(b'"' as i8);
+      let v_bs = _mm_set1_epi8(b'\\' as i8);
+      let v = _mm_loadu_si128(ptr.add(i).cast::<__m128i>());
+      let is_ctrl = _mm_cmpeq_epi8(_mm_max_epu8(v, v_max_ctrl), v_max_ctrl);
+      let is_special = _mm_or_si128(_mm_cmpeq_epi8(v, v_quote), _mm_cmpeq_epi8(v, v_bs));
+      let mut mask = _mm_movemask_epi8(_mm_or_si128(is_ctrl, is_special)) as u32;
+      while mask != 0 {
+        let off = mask.trailing_zeros() as usize;
+        let pos = i + off;
+        if pos > start {
+          sink.push_bytes(&bytes[start..pos])?;
+        }
+        write_escaped_byte(sink, *bytes.get_unchecked(pos))?;
+        start = pos + 1;
+        mask &= mask - 1;
+      }
+      i += 16;
+    }
+  }
+
+  write_json_str_scalar_tail(sink, bytes, i, start)
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+#[target_feature(enable = "sse2")]
+#[allow(unsafe_code)]
+unsafe fn write_json_str_body_sse2<S: JsonSink>(sink: &mut S, bytes: &[u8]) -> io::Result<()> {
+  #[cfg(target_arch = "x86")]
+  use std::arch::x86::{
+    __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_max_epu8, _mm_movemask_epi8, _mm_or_si128,
+    _mm_set1_epi8,
+  };
+  #[cfg(target_arch = "x86_64")]
+  use std::arch::x86_64::{
+    __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_max_epu8, _mm_movemask_epi8, _mm_or_si128,
+    _mm_set1_epi8,
+  };
+
+  let len = bytes.len();
+  let ptr = bytes.as_ptr();
+  let mut i = 0usize;
+  let mut start = 0usize;
+
+  // SAFETY: Caller verified SSE2 support. Every `_mm_loadu_si128` reads 16 bytes
+  // strictly within `bytes[..len]`, and `off < 16` so `pos < len`.
+  unsafe {
+    let v_max_ctrl = _mm_set1_epi8(0x1F_i8);
+    let v_quote = _mm_set1_epi8(b'"' as i8);
+    let v_bs = _mm_set1_epi8(b'\\' as i8);
+
+    while i + 16 <= len {
+      let v = _mm_loadu_si128(ptr.add(i).cast::<__m128i>());
+      let is_ctrl = _mm_cmpeq_epi8(_mm_max_epu8(v, v_max_ctrl), v_max_ctrl);
+      let is_special = _mm_or_si128(_mm_cmpeq_epi8(v, v_quote), _mm_cmpeq_epi8(v, v_bs));
+      let mut mask = _mm_movemask_epi8(_mm_or_si128(is_ctrl, is_special)) as u32;
+      while mask != 0 {
+        let off = mask.trailing_zeros() as usize;
+        let pos = i + off;
+        if pos > start {
+          sink.push_bytes(&bytes[start..pos])?;
+        }
+        write_escaped_byte(sink, *bytes.get_unchecked(pos))?;
+        start = pos + 1;
+        mask &= mask - 1;
+      }
+      i += 16;
+    }
+  }
+
+  write_json_str_scalar_tail(sink, bytes, i, start)
+}
+
+#[cfg(not(any(
+  all(target_arch = "aarch64", target_endian = "little"),
+  target_arch = "x86_64"
+)))]
+fn write_json_str_body_swar<S: JsonSink>(sink: &mut S, bytes: &[u8]) -> io::Result<()> {
+  const HI_BITS: u64 = 0x8080_8080_8080_8080;
+  const LO_BITS: u64 = 0x0101_0101_0101_0101;
+  const CTRL_BOUND: u64 = 0x2020_2020_2020_2020;
+  const QUOTE_WORD: u64 = 0x2222_2222_2222_2222;
+  const BS_WORD: u64 = 0x5C5C_5C5C_5C5C_5C5C;
+
+  let len = bytes.len();
+  let mut i = 0usize;
+  let mut start = 0usize;
+
+  while i + 8 <= len {
+    let chunk: [u8; 8] = bytes[i..i + 8].try_into().unwrap();
+    let w = u64::from_ne_bytes(chunk);
+    let has_ctrl = w.wrapping_sub(CTRL_BOUND) & !w & HI_BITS;
+    let xq = w ^ QUOTE_WORD;
+    let has_quote = xq.wrapping_sub(LO_BITS) & !xq & HI_BITS;
+    let xb = w ^ BS_WORD;
+    let has_bs = xb.wrapping_sub(LO_BITS) & !xb & HI_BITS;
+    if (has_ctrl | has_quote | has_bs) == 0 {
+      i += 8;
+      continue;
+    }
+    let end = i + 8;
+    while i < end {
+      let b = bytes[i];
+      if JSON_ESCAPE_LUT[b as usize] != 0 {
+        if i > start {
+          sink.push_bytes(&bytes[start..i])?;
+        }
+        write_escaped_byte(sink, b)?;
+        start = i + 1;
+      }
+      i += 1;
+    }
+  }
+
+  write_json_str_scalar_tail(sink, bytes, i, start)
 }
 
 /// Specialize Rolldown's `collapse_sourcemaps` to a chain of two maps.
