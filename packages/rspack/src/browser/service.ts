@@ -7,6 +7,6 @@ export function getMaxWorkers(): number | undefined {
   return undefined;
 }
 
-export function run(): Promise<never> {
-  return Promise.reject(new Error('Not support browser'));
+export function createParallelV1Executor(): undefined {
+  return undefined;
 }

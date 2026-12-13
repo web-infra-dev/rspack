@@ -19,9 +19,9 @@ import {
   type LoaderSyncRequestMap,
   RequestType,
   type WorkerArgs,
-} from '../../src/loader-runner/protocol';
-import { attachLoaderTaskServer } from '../../src/loader-runner/service';
-import worker from '../../src/loader-runner/worker';
+} from '../../src/loader-runner/parallel-v1/protocol';
+import { attachLoaderTaskServer } from '../../src/loader-runner/parallel-v1/service';
+import worker from '../../src/loader-runner/parallel-v1/worker';
 import { WorkerRpcClient } from '../../src/util/worker/client';
 import type { WorkerError } from '../../src/util/worker/types';
 

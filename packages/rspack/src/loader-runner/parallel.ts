@@ -1,15 +1,24 @@
 import { createRequire } from 'node:module';
-import type { JsLoaderRunState } from '@rspack/binding';
+import binding, { type JsLoaderRunState } from '@rspack/binding';
 import { pickCustomBuildInfoFields } from '../BuildInfo';
 import type { Compiler } from '../Compiler';
 import { isNil } from '../util';
-import type { WorkerCompilerOptions } from './protocol';
-import { extractLoaderName } from './utils';
+import { checkCloneableProps, extractLoaderName } from './utils';
+import type { WorkerCompilerOptions } from './workerShared';
 
 const require = createRequire(import.meta.url);
+const WASI_DISPOSE_SYMBOL = Symbol.for('napi.rs.wasi.dispose');
+
+export function isWasmBinding(): boolean {
+  return (
+    !IS_BROWSER &&
+    (Boolean(process.env.WASM) ||
+      Boolean(binding && WASI_DISPOSE_SYMBOL in binding))
+  );
+}
 
 export function getCompilerThreadId(): number {
-  if (IS_BROWSER || process.env.WASM) return 0;
+  if (IS_BROWSER || isWasmBinding()) return 0;
   const { threadId } =
     require('node:worker_threads') as typeof import('node:worker_threads');
   return threadId;
@@ -25,68 +34,10 @@ export function markParallelCompiler(compiler: Compiler): boolean {
   return true;
 }
 
-const UNCLONEABLE_PATH_DEPTH = 6;
-
-function findUncloneablePath(
-  value: unknown,
-  path: string,
-  depth: number,
-): { path: string; reason: string } | undefined {
-  try {
-    structuredClone(value);
-    return undefined;
-  } catch (e: any) {
-    if (depth > 0 && typeof value === 'object' && value !== null) {
-      for (const key of Object.keys(value)) {
-        const deeper = findUncloneablePath(
-          (value as Record<string, unknown>)[key],
-          `${path}.${key}`,
-          depth - 1,
-        );
-        if (deeper) {
-          return deeper;
-        }
-      }
-    }
-    return { path, reason: e.message };
-  }
-}
-
-function checkCloneableProps(
-  task: Record<string, unknown>,
-  loaderRequest: string,
-): void {
-  const found: { path: string; reason: string }[] = [];
-
-  for (const key of Object.keys(task)) {
-    const uncloneable = findUncloneablePath(
-      task[key],
-      key,
-      UNCLONEABLE_PATH_DEPTH,
-    );
-    if (uncloneable) {
-      found.push(uncloneable);
-    }
-  }
-
-  if (found.length > 0) {
-    const loaderName = loaderRequest
-      ? extractLoaderName(loaderRequest)
-      : 'Parallel loader';
-    const details = found
-      .map((item) => `  ${item.path}: ${item.reason}`)
-      .join('\n');
-
-    throw new Error(
-      `${loaderName} cannot run with \`parallel: true\`. A parallel loader runs in a worker thread and receives its loader context through a structured clone, so the loader options and the custom \`module.buildInfo\` fields the module already carries all have to be cloneable:\n${details}\nEither remove \`parallel\` from this loader, or keep the value above out of the loader options and \`module.buildInfo\`.`,
-    );
-  }
-}
-
 export function serializeLoaderOptionsForParallel(
   value: unknown,
 ): Buffer | undefined {
-  if (IS_BROWSER || process.env.WASM) return undefined;
+  if (IS_BROWSER || isWasmBinding()) return undefined;
   const { serialize } = require('node:v8') as typeof import('node:v8');
   try {
     return serialize(value);
@@ -100,7 +51,7 @@ export function assertCloneableLoaderOptions(
   loaderRequest: string,
 ): never {
   checkCloneableProps({ options }, loaderRequest);
-  if (!IS_BROWSER && !process.env.WASM) {
+  if (!IS_BROWSER && !isWasmBinding()) {
     const { serialize } = require('node:v8') as typeof import('node:v8');
     serialize(options);
   }
@@ -116,7 +67,7 @@ export function serializeWorkerCompilerOptions(compiler: Compiler): {
   serialized?: Buffer;
   error?: string;
 } {
-  if (IS_BROWSER || process.env.WASM) return {};
+  if (IS_BROWSER || isWasmBinding()) return {};
   const { output } = compiler.options;
   const value: WorkerCompilerOptions = {
     mode: compiler.options.mode,
@@ -154,7 +105,7 @@ export function serializeWorkerCompilerOptions(compiler: Compiler): {
 
 export function readAdditionalData(state: JsLoaderRunState): unknown {
   if (!isNil(state.additionalData)) return state.additionalData;
-  if (!IS_BROWSER && !process.env.WASM && state.additionalDataSerialized) {
+  if (!IS_BROWSER && !isWasmBinding() && state.additionalDataSerialized) {
     const { deserialize } = require('node:v8') as typeof import('node:v8');
     return deserialize(state.additionalDataSerialized);
   }
@@ -173,7 +124,7 @@ export function writeAdditionalData(
     state.additionalData = value;
     if (mode !== 'main-serialized') return;
   }
-  if (IS_BROWSER || process.env.WASM) return;
+  if (IS_BROWSER || isWasmBinding()) return;
   const { serialize } = require('node:v8') as typeof import('node:v8');
   try {
     state.additionalDataSerialized = serialize(value);
@@ -192,7 +143,7 @@ export function assertCloneableBuildInfo(
   buildInfo: Record<string, unknown>,
   loaderRequest?: string,
 ): void {
-  if (IS_BROWSER || process.env.WASM) return;
+  if (IS_BROWSER || isWasmBinding()) return;
   const custom = pickCustomBuildInfoFields(buildInfo);
   if (Object.keys(custom).length === 0) return;
   checkCloneableProps({ 'module.buildInfo': custom }, loaderRequest ?? '');

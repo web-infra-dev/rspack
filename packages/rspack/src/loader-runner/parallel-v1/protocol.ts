@@ -1,22 +1,6 @@
-import type { OutputNormalized } from '../config/normalization';
-import type { Mode } from '../config/types';
-import type { Logger } from '../logging/Logger';
-import type { ResolveRequest } from '../Resolver';
-import type { WorkerError } from '../util/worker/types';
-
-export interface WorkerCompilerOptions {
-  mode: Mode | undefined;
-  experimentsCss: boolean | undefined;
-  rootContext: string;
-  loaderOptions: Record<string, unknown> | undefined;
-  outputOptions: {
-    environment: OutputNormalized['environment'];
-    hashSalt: OutputNormalized['hashSalt'];
-    hashFunction: OutputNormalized['hashFunction'];
-    hashDigest: OutputNormalized['hashDigest'];
-    hashDigestLength: OutputNormalized['hashDigestLength'];
-  };
-}
+import type { ResolveRequest } from '../../Resolver';
+import type { WorkerError } from '../../util/worker/types';
+import type { WorkerLogEntry } from '../workerShared';
 
 export enum RequestType {
   AddDependency = 'AddDependency',
@@ -29,7 +13,7 @@ export enum RequestType {
   ClearDependencies = 'ClearDependencies',
   Resolve = 'Resolve',
   GetResolve = 'GetResolve',
-  GetLogger = 'GetLogger',
+  FlushLogs = 'FlushLogs',
   EmitError = 'EmitError',
   EmitWarning = 'EmitWarning',
   EmitFile = 'EmitFile',
@@ -50,7 +34,7 @@ export type WorkerNotificationRequestType =
   | RequestType.AddMissingDependency
   | RequestType.AddBuildDependency
   | RequestType.ClearDependencies
-  | RequestType.GetLogger
+  | RequestType.FlushLogs
   | RequestType.EmitWarning
   | RequestType.EmitError
   | RequestType.UpdateLoaderObjects
@@ -132,15 +116,11 @@ export interface LoaderNotificationMap {
   [RequestType.AddMissingDependency](missing: string): void;
   [RequestType.AddBuildDependency](file: string): void;
   [RequestType.ClearDependencies](): void;
-  [RequestType.GetLogger](
-    id: number,
-    name: any,
-    method: keyof Logger,
-    args: unknown[],
-  ): void;
+  [RequestType.FlushLogs](logs: WorkerLogEntry[]): void;
   [RequestType.EmitError](error: WorkerError): void;
   [RequestType.EmitWarning](warning: WorkerError): void;
   [RequestType.UpdateLoaderObjects](
+    loaderIndex: number,
     updates: {
       data: any;
       normalExecuted: boolean;

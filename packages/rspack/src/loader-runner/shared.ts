@@ -242,6 +242,108 @@ export function pushFormattedDiagnostic(
   compilation.__internal__pushDiagnostic(formatDiagnostic(formatted));
 }
 
+export function wrapInitialPathInfo(
+  filename: string,
+  initialInfo: Record<string, any> | undefined,
+) {
+  return initialInfo
+    ? (_pathData: unknown, info?: Record<string, any>) => {
+        Object.assign(info!, initialInfo);
+        return filename;
+      }
+    : filename;
+}
+
+export function defineLoaderRequestProperties(
+  loaderContext: LoaderContext,
+): void {
+  Object.defineProperty(loaderContext, 'request', {
+    enumerable: true,
+    get: () =>
+      loaderContext.loaders
+        .map((o) => o.request)
+        .concat(loaderContext.resource || '')
+        .join('!'),
+  });
+  Object.defineProperty(loaderContext, 'remainingRequest', {
+    enumerable: true,
+    get: () => {
+      if (
+        loaderContext.loaderIndex >= loaderContext.loaders.length - 1 &&
+        !loaderContext.resource
+      ) {
+        return '';
+      }
+      return loaderContext.loaders
+        .slice(loaderContext.loaderIndex + 1)
+        .map((o) => o.request)
+        .concat(loaderContext.resource || '')
+        .join('!');
+    },
+  });
+  Object.defineProperty(loaderContext, 'currentRequest', {
+    enumerable: true,
+    get: () =>
+      loaderContext.loaders
+        .slice(loaderContext.loaderIndex)
+        .map((o) => o.request)
+        .concat(loaderContext.resource || '')
+        .join('!'),
+  });
+  Object.defineProperty(loaderContext, 'previousRequest', {
+    enumerable: true,
+    get: () =>
+      loaderContext.loaders
+        .slice(0, loaderContext.loaderIndex)
+        .map((o) => o.request)
+        .join('!'),
+  });
+  Object.defineProperty(loaderContext, 'query', {
+    enumerable: true,
+    get: () => {
+      const entry = loaderContext.loaders[loaderContext.loaderIndex];
+      const opts = entry.options;
+      return opts && typeof opts === 'object'
+        ? opts
+        : entry.ident && opts === undefined
+          ? ''
+          : entry.query;
+    },
+  });
+  Object.defineProperty(loaderContext, 'data', {
+    enumerable: true,
+    get: () => loaderContext.loaders[loaderContext.loaderIndex].data,
+    set: (data) =>
+      (loaderContext.loaders[loaderContext.loaderIndex].data = data),
+  });
+}
+
+export function createLoaderUtils(
+  contextDirectory: string | null | undefined,
+  pathCacheRoot: object | undefined,
+  getHashFunction?: () => Parameters<typeof createHash>[0] | undefined,
+): LoaderContext['utils'] {
+  const getAbsolutify = memoize(() => absolutify.bindCache(pathCacheRoot));
+  const getAbsolutifyInContext = memoize(() =>
+    absolutify.bindContextCache(contextDirectory!, pathCacheRoot),
+  );
+  const getContextify = memoize(() => contextify.bindCache(pathCacheRoot));
+  const getContextifyInContext = memoize(() =>
+    contextify.bindContextCache(contextDirectory!, pathCacheRoot),
+  );
+  return {
+    absolutify: (context, request) =>
+      contextDirectory && context === contextDirectory
+        ? getAbsolutifyInContext()(request)
+        : getAbsolutify()(context, request),
+    contextify: (context, request) =>
+      contextDirectory && context === contextDirectory
+        ? getContextifyInContext()(request)
+        : getContextify()(context, request),
+    createHash: (type) => createHash(type || getHashFunction?.() || 'xxhash64'),
+  };
+}
+
 export function createEmittedFileSource(
   name: string,
   content: string | Buffer,
@@ -538,59 +640,7 @@ export function initCommonLoaderContext(
         : undefined!;
     },
   });
-  Object.defineProperty(loaderContext, 'request', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'remainingRequest', {
-    enumerable: true,
-    get: () => {
-      if (
-        loaderContext.loaderIndex >= loaderContext.loaders.length - 1 &&
-        !loaderContext.resource
-      ) {
-        return '';
-      }
-      return loaderContext.loaders
-        .slice(loaderContext.loaderIndex + 1)
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!');
-    },
-  });
-  Object.defineProperty(loaderContext, 'currentRequest', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .slice(loaderContext.loaderIndex)
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'previousRequest', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .slice(0, loaderContext.loaderIndex)
-        .map((o) => o.request)
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'query', {
-    enumerable: true,
-    get: () => {
-      const entry = loaderContext.loaders[loaderContext.loaderIndex];
-      const opts = entry.options;
-      return opts && typeof opts === 'object'
-        ? opts
-        : entry.ident && opts === undefined
-          ? ''
-          : entry.query;
-    },
-  });
+  defineLoaderRequestProperties(loaderContext);
 
   Object.assign(loaderContext, loaderOptions);
 
@@ -703,12 +753,6 @@ export function initCommonLoaderContext(
       }
     },
   });
-  Object.defineProperty(loaderContext, 'data', {
-    enumerable: true,
-    get: () => loaderContext.loaders[loaderContext.loaderIndex].data,
-    set: (data) =>
-      (loaderContext.loaders[loaderContext.loaderIndex].data = data),
-  });
 
   loaderContext.emitFile = function emitFile(
     name,
@@ -729,25 +773,11 @@ export function initCommonLoaderContext(
     module.emitFile(name, source!, assetInfo);
   };
 
-  const getAbsolutify = memoize(() => absolutify.bindCache(pathCacheRoot));
-  const getAbsolutifyInContext = memoize(() =>
-    absolutify.bindContextCache(contextDirectory!, pathCacheRoot),
+  loaderContext.utils = createLoaderUtils(
+    contextDirectory,
+    pathCacheRoot,
+    getHashFunction,
   );
-  const getContextify = memoize(() => contextify.bindCache(pathCacheRoot));
-  const getContextifyInContext = memoize(() =>
-    contextify.bindContextCache(contextDirectory!, pathCacheRoot),
-  );
-  loaderContext.utils = {
-    absolutify: (context, request) =>
-      context === contextDirectory
-        ? getAbsolutifyInContext()(request)
-        : getAbsolutify()(context, request),
-    contextify: (context, request) =>
-      context === contextDirectory
-        ? getContextifyInContext()(request)
-        : getContextify()(context, request),
-    createHash: (type) => createHash(type || getHashFunction?.() || 'xxhash64'),
-  };
 
   /// Rspack private
   loaderContext.__internal__setParseMeta = (key: string, value: string) => {
@@ -806,14 +836,16 @@ export async function executeLoaderChain({
     fn: Function,
     args: any[],
   ) => {
-    if (executeLoader) {
-      return executeLoader(currentLoaderObject, fn, args);
-    }
     const loaderName = onLoaderStart?.(currentLoaderObject);
-    if (loaderState === JsLoaderState.Normal) {
-      convertArgs(args, !!currentLoaderObject.raw);
+    let result: any[];
+    if (executeLoader) {
+      result = (await executeLoader(currentLoaderObject, fn, args)) || [];
+    } else {
+      if (loaderState === JsLoaderState.Normal) {
+        convertArgs(args, !!currentLoaderObject.raw);
+      }
+      result = (await runSyncOrAsync(fn, receiver, args)) || [];
     }
-    const result = (await runSyncOrAsync(fn, receiver, args)) || [];
     onLoaderEnd?.(loaderName);
     return result;
   };
