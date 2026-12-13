@@ -272,6 +272,7 @@ export class RspackOptionsApply {
           noSources,
           namespace: options.output.devtoolNamespace,
           debugIds,
+          scopes: type !== 'css' && use.endsWith('-scopes'),
         }).apply(compiler);
       } else if (use.includes('eval')) {
         new EvalDevToolModulePlugin({

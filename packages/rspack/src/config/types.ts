@@ -2096,12 +2096,13 @@ type DevToolNoSources = 'nosources-' | '';
 type DevToolCheap = 'cheap-' | 'cheap-module-' | '';
 
 type DevToolDebugIds = '-debugids' | '';
+type DevToolScopes = '-scopes' | '';
 
-// [inline-|hidden-|eval-][nosources-][cheap-[module-]]source-map[-debugids].
+// [inline-|hidden-|eval-][nosources-][cheap-[module-]]source-map[-debugids][-scopes].
 export type DevToolValue =
   | false
   | 'eval'
-  | `${DevToolPosition}${DevToolNoSources}${DevToolCheap}source-map${DevToolDebugIds}`;
+  | `${DevToolPosition}${DevToolNoSources}${DevToolCheap}source-map${DevToolDebugIds}${DevToolScopes}`;
 
 export interface DevToolEntry {
   /** The output asset type that uses this devtool value. */

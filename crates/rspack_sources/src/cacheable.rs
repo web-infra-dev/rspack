@@ -36,6 +36,10 @@ pub struct CacheableSourceMap {
   #[rkyv(with = Map<AsStr>)]
   debug_id: Option<BytesStr>,
   ignore_list: Option<Vec<u32>>,
+  #[rkyv(with = Map<Map<Map<AsStr>>>)]
+  scopes: Option<Vec<Option<BytesStr>>>,
+  #[rkyv(with = Map<Map<AsStr>>)]
+  ranges: Option<Vec<BytesStr>>,
 }
 
 // Archive text as strings so cache validation checks UTF-8 before restoring BytesStr.
@@ -78,6 +82,8 @@ impl From<&SourceMap> for CacheableSourceMap {
       source_root: map.source_root.clone(),
       debug_id: map.debug_id.clone(),
       ignore_list: map.ignore_list().map(<[u32]>::to_vec),
+      scopes: map.scopes().map(<[_]>::to_vec),
+      ranges: map.ranges().map(<[_]>::to_vec),
     }
   }
 }
@@ -96,6 +102,8 @@ impl From<CacheableSourceMap> for SourceMap {
       ignore_list: map
         .ignore_list
         .map(|items| ThinArc::from_header_and_iter((), items.into_iter())),
+      scopes: map.scopes.and_then(|items| shared_slice(items.into_iter())),
+      ranges: map.ranges.and_then(|items| shared_slice(items.into_iter())),
     }
   }
 }

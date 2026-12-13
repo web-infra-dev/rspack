@@ -18,7 +18,7 @@ const validateContext = ({ context }: Configuration) => {
 };
 
 const devtoolPattern =
-  /^(?:eval|(?:(?:inline|hidden|eval)-)?(?:nosources-)?(?:cheap-(?:module-)?)?source-map(?:-debugids)?)$/;
+  /^(?:eval|(?:(?:inline|hidden|eval)-)?(?:nosources-)?(?:cheap-(?:module-)?)?source-map(?:-debugids)?(?:-scopes)?)$/;
 
 const validateDevtool = ({ devtool }: Configuration) => {
   if (!Array.isArray(devtool)) {
