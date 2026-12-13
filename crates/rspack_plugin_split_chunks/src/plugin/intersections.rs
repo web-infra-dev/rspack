@@ -11,16 +11,24 @@ use hashbrown::HashTable;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHasher};
 
-use super::bitmap::ChunkBitmap;
+use super::bitmap::{ChunkBitmap, count_ones_u64};
 
 pub(super) struct Intersection {
   pub chunks: Vec<u32>,
   pub support: Vec<usize>,
 }
 
+#[inline]
 fn bitmap_hash(bitmap: &ChunkBitmap) -> u64 {
   let mut hasher = FxHasher::default();
   bitmap.hash(&mut hasher);
+  hasher.finish()
+}
+
+#[inline]
+fn u64_bitmap_hash(word: u64) -> u64 {
+  let mut hasher = FxHasher::default();
+  hasher.write_u64(word);
   hasher.finish()
 }
 
@@ -65,6 +73,122 @@ fn insert_candidate(
   }
 }
 
+fn insert_candidate_u64(
+  candidates: &mut HashTable<CandidateGenerator>,
+  word: u64,
+  candidate: CandidateGenerator,
+  inputs: &[u64],
+  known: Option<&KnownBitmaps<'_>>,
+) {
+  if let Some(previous) = candidates.find_mut(candidate.hash, |entry| {
+    word == (inputs[entry.order.0] & inputs[entry.order.1])
+  }) {
+    previous.order = previous.order.min(candidate.order);
+  } else if !known.is_some_and(|known| {
+    known
+      .find(candidate.hash, |&(original, _)| {
+        original.as_u64() == Some(word)
+      })
+      .is_some()
+  }) {
+    candidates.insert_unique(candidate.hash, candidate, |entry| entry.hash);
+  }
+}
+
+fn discover_intersections_u64(
+  words: &[u64],
+  lengths: &[usize],
+  first: usize,
+  known: &KnownBitmaps<'_>,
+  excluded: Option<u64>,
+  min_chunks: usize,
+) -> Vec<CandidateGenerator> {
+  let discover = |mut candidates: HashTable<CandidateGenerator>, i: usize| {
+    let a_len = lengths[i];
+    if a_len > min_chunks {
+      let a = words[i];
+      let excluded_mask = excluded.unwrap_or(0);
+      let has_excluded = excluded.is_some();
+      if min_chunks == 1 {
+        for j in 0..i {
+          if lengths[j] <= 1 {
+            continue;
+          }
+          let b = words[j];
+          let inter = a & b;
+          if inter == 0 || inter == a || inter == b {
+            continue;
+          }
+          if has_excluded && (inter & excluded_mask) != 0 {
+            continue;
+          }
+          insert_candidate_u64(
+            &mut candidates,
+            inter,
+            CandidateGenerator {
+              hash: u64_bitmap_hash(inter),
+              order: (i, j),
+            },
+            words,
+            Some(known),
+          );
+        }
+      } else {
+        for j in 0..i {
+          let b_len = lengths[j];
+          if b_len <= min_chunks {
+            continue;
+          }
+          let b = words[j];
+          let inter = a & b;
+          if inter == 0 {
+            continue;
+          }
+          if has_excluded && (inter & excluded_mask) != 0 {
+            continue;
+          }
+          let count = count_ones_u64(inter);
+          if count < min_chunks || count >= a_len || count >= b_len {
+            continue;
+          }
+          insert_candidate_u64(
+            &mut candidates,
+            inter,
+            CandidateGenerator {
+              hash: u64_bitmap_hash(inter),
+              order: (i, j),
+            },
+            words,
+            Some(known),
+          );
+        }
+      }
+    }
+    candidates
+  };
+  let candidates = if words.len() - first < 128 {
+    (first..words.len()).fold(HashTable::new(), discover)
+  } else {
+    (first..words.len())
+      .into_par_iter()
+      .with_min_len(64)
+      .fold(HashTable::new, discover)
+      .reduce(HashTable::new, |mut left, mut right| {
+        if left.len() < right.len() {
+          std::mem::swap(&mut left, &mut right);
+        }
+        for entry in right {
+          let inter = words[entry.order.0] & words[entry.order.1];
+          insert_candidate_u64(&mut left, inter, entry, words, None);
+        }
+        left
+      })
+  };
+  let mut candidates = candidates.into_iter().collect::<Vec<_>>();
+  candidates.sort_unstable_by_key(|entry| entry.order);
+  candidates
+}
+
 fn discover_intersections(
   bitmaps: &[ChunkBitmap],
   lengths: &[usize],
@@ -74,6 +198,22 @@ fn discover_intersections(
   min_chunks: usize,
   chunk_count: usize,
 ) -> Vec<CandidateGenerator> {
+  if chunk_count <= 64 {
+    let words: Vec<u64> = bitmaps
+      .iter()
+      .map(|bitmap| {
+        bitmap
+          .as_u64()
+          .expect("chunk_count <= 64 always uses inline single-word bitmaps")
+      })
+      .collect();
+    let excluded_word = excluded.map(|bitmap| {
+      bitmap
+        .as_u64()
+        .expect("chunk_count <= 64 always uses inline single-word bitmaps")
+    });
+    return discover_intersections_u64(&words, lengths, first, known, excluded_word, min_chunks);
+  }
   let init = || (HashTable::new(), ChunkBitmap::new(chunk_count));
   let discover = |(mut candidates, mut scratch): (HashTable<CandidateGenerator>, ChunkBitmap),
                   i: usize| {
