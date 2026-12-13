@@ -22,7 +22,7 @@ use crate::Atom;
 #[derive(Debug)]
 pub struct CommonJsSelfReferenceDependency {
   id: DependencyId,
-  range: DependencyRange,
+  range: Option<DependencyRange>,
   base: ExportsBase,
   #[cacheable(with=AsVec<AsPreset>)]
   names: Vec<Atom>,
@@ -40,11 +40,22 @@ impl CommonJsSelfReferenceDependency {
   ) -> Self {
     Self {
       id: DependencyId::new(),
-      range,
+      range: Some(range),
       base,
       names,
       names_optionals,
       is_call,
+    }
+  }
+
+  pub fn exports_object() -> Self {
+    Self {
+      id: DependencyId::new(),
+      range: None,
+      base: ExportsBase::Exports,
+      names: Vec::new(),
+      names_optionals: Vec::new(),
+      is_call: false,
     }
   }
 }
@@ -56,7 +67,7 @@ impl Dependency for CommonJsSelfReferenceDependency {
   }
 
   fn range(&self) -> Option<DependencyRange> {
-    Some(self.range)
+    self.range
   }
 
   fn category(&self) -> &DependencyCategory {
@@ -157,6 +168,9 @@ impl DependencyTemplate for CommonJsSelfReferenceDependencyTemplate {
       .as_any()
       .downcast_ref::<CommonJsSelfReferenceDependency>()
       .expect("CommonJsSelfReferenceDependencyTemplate should only be used for CommonJsSelfReferenceDependency");
+    let Some(range) = dep.range else {
+      return;
+    };
 
     let TemplateContext {
       compilation,
@@ -199,8 +213,8 @@ impl DependencyTemplate for CommonJsSelfReferenceDependencyTemplate {
     };
 
     source.replace(
-      dep.range.start,
-      dep.range.end,
+      range.start,
+      range.end,
       match used {
         UsedName::Normal(used) => format!(
           "{}{}",
