@@ -312,13 +312,6 @@ impl ModuleHandle {
     unsafe { module_bridge::unwrap(env, value) }
   }
 
-  fn compiler_garbage_collected_error(&self) -> napi::Error {
-    napi::Error::from_reason(format!(
-      "Unable to access module with id = {} now. The Compiler has been garbage collected by JavaScript.",
-      self.identifier
-    ))
-  }
-
   fn module_removed_error(&self) -> napi::Error {
     napi::Error::from_reason(format!(
       "Unable to access module with id = {} now. The module have been removed on the Rust side.",
@@ -326,18 +319,14 @@ impl ModuleHandle {
     ))
   }
 
-  fn with_compiler_compilation<R>(
-    compiler_id: CompilerId,
-    f: impl FnOnce(&Compilation) -> R,
-  ) -> Option<R> {
-    let compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
-      let references = ref_cell.borrow();
-      references.get(&compiler_id).cloned()
-    });
-    let this = compiler_reference
-      .as_ref()
-      .and_then(|compiler_reference| compiler_reference.get())?;
-    Some(f(&this.compiler.compilation))
+  #[cold]
+  #[inline(never)]
+  fn compiler_gc_error(identifier: &ModuleIdentifier) -> napi::Error {
+    COMPILER_REFERENCES.with(|references| {
+      references.gc_error(&format_args!(
+        "Unable to access module with id = {identifier} now"
+      ))
+    })
   }
 
   pub(crate) fn with_module_by_id<R>(
@@ -345,28 +334,33 @@ impl ModuleHandle {
     identifier: &ModuleIdentifier,
     f: impl FnOnce(&Compilation, &dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
-    let Some(result) = Self::with_compiler_compilation(compiler_id, |compilation| {
-      if let Some(module) = compilation.module_by_identifier(identifier) {
-        f(compilation, module.as_ref())
-      } else {
-        Err(napi::Error::from_reason(format!(
-          "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
-        )))
-      }
-    }) else {
-      return Err(napi::Error::from_reason(format!(
-        "Unable to access module with id = {identifier} now. The Compiler has been garbage collected by JavaScript."
-      )));
-    };
-    result
+    COMPILER_REFERENCES
+      .with(|references| {
+        references.with_ref(&compiler_id, |compiler| {
+          let compilation = &compiler.compiler.compilation;
+          if let Some(module) = compilation.module_by_identifier(identifier) {
+            f(compilation, module.as_ref())
+          } else {
+            Err(napi::Error::from_reason(format!(
+              "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
+            )))
+          }
+        })
+      })
+      .unwrap_or_else(|| Err(Self::compiler_gc_error(identifier)))
   }
 
   pub(crate) fn with_compilation<R>(
     &self,
     f: impl FnOnce(&Compilation) -> napi::Result<R>,
   ) -> napi::Result<R> {
-    Self::with_compiler_compilation(self.compiler_id, f)
-      .unwrap_or_else(|| Err(self.compiler_garbage_collected_error()))
+    COMPILER_REFERENCES
+      .with(|references| {
+        references.with_ref(&self.compiler_id, |compiler| {
+          f(&compiler.compiler.compilation)
+        })
+      })
+      .unwrap_or_else(|| Err(Self::compiler_gc_error(&self.identifier)))
   }
 
   pub(crate) fn with_ref<R>(

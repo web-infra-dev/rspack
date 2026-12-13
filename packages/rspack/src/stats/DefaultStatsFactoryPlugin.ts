@@ -1375,7 +1375,19 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
     },
   },
   module: {
-    _: (object, module, context, options, factory) => {
+    _: (
+      object,
+      module,
+      context,
+      options,
+      factory,
+      extractInto?: (
+        type: string,
+        data: ModuleSnapshot,
+        context: StatsFactoryContext,
+        target: StatsModule,
+      ) => void,
+    ) => {
       const { type } = context;
       object.type = module.type;
       object.moduleType = module.moduleType;
@@ -1388,10 +1400,13 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.buildTimeExecuted = module.buildTimeExecuted;
       object.cached = module.cached;
       if (module.built || module.codeGenerated || options.cachedModules) {
-        Object.assign(
-          object,
-          factory.create(`${type}$visible`, module, context),
-        );
+        const visibleType = `${type}$visible`;
+        if (extractInto) {
+          extractInto(visibleType, module, context, object);
+        } else {
+          // Hooks can replace the visible result and must receive a fresh object.
+          Object.assign(object, factory.create(visibleType, module, context));
+        }
       }
     },
   },
@@ -1784,7 +1799,12 @@ export function createDefaultStatsJson(
   }
 
   const factory = { create };
-  function create(type: string, data: any, context: StatsFactoryContext): any {
+  function create(
+    type: string,
+    data: any,
+    context: StatsFactoryContext,
+    target?: StatsModule,
+  ): any {
     const parentType = context.type;
     context.type = type;
     try {
@@ -1794,9 +1814,9 @@ export function createDefaultStatsJson(
           extractors = callbacksForType(extracts, type);
           extractByType.set(type, extractors);
         }
-        const object = {};
+        const object = target ?? {};
         for (const extract of extractors) {
-          extract(object, data, context, options, factory);
+          extract(object, data, context, options, factory, create);
         }
         return object;
       }

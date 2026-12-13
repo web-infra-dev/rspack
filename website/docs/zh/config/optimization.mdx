@@ -19,7 +19,7 @@ import Attribution from '@components/Attribution';
 
 当 Rspack 将单个入口模块内联到 chunk 的启动代码中，并且这个 chunk 还包含其他模块时，默认会用 IIFE 隔离入口模块的作用域。启用此选项后，Rspack 可以通过重命名入口模块中可能引起冲突的顶层变量来避免这层包装。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     avoidEntryIife: true,
@@ -59,7 +59,7 @@ export default {
 | `'total-size'`     | 使用让总下载包大小更小的数字 id。                                                        |
 | `false`            | 禁用 Rspack 内置的 Chunk id 算法。                                                       |
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     chunkIds: 'deterministic',
@@ -69,7 +69,7 @@ export default {
 
 Rspack 目前不支持通过自定义 JavaScript 插件分配 Chunk ID。将 `chunkIds` 设为 `false` 时，应在 `plugins` 中显式添加 `rspack.ids` 提供的 Chunk ID 插件：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -86,7 +86,7 @@ export default {
 `compat-hashed` 可在 Rspack 2.2.0 中使用，现已废弃，并于 Rspack 2.2.1 更名为 `compact-hashed`。旧名称目前仅作为兼容别名保留。
 :::
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     chunkIds: 'compact-hashed',
@@ -110,7 +110,7 @@ export default {
 
 开启模块拼接优化，允许将多个模块拼接成单个模块以降低产物体积，提升压缩效率。此优化需要开启 [optimization.providedExports](#optimizationprovidedexports) 和 [optimization.usedExports](#optimizationusedexports)。默认情况下，`optimization.concatenateModules` 在 `production` 模式下启用，其它模式则禁用。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     concatenateModules: false,
@@ -130,7 +130,7 @@ export default {
 
 开启 `optimization.emitOnErrors` 时，即使编译过程中发生错误，Rspack 也会生成产物。这些错误会被注入到产物代码中，运行它们时会抛出错误。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     emitOnErrors: true,
@@ -253,13 +253,13 @@ function f2() {
 
 例如源代码为：
 
-```js title="src/math.js"
+```js filename="src/math.js"
 export const veryLongExportName = 1;
 ```
 
 关闭 `mangleExports` 时，导出名会被保留：
 
-```js title="dist/main.js"
+```js filename="dist/main.js"
 __webpack_require__.d(__webpack_exports__, {
   veryLongExportName: () => veryLongExportName,
 });
@@ -267,7 +267,7 @@ __webpack_require__.d(__webpack_exports__, {
 
 将 `mangleExports` 设置为 `'size'` 时，导出名会被缩短：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     mangleExports: 'size',
@@ -275,7 +275,7 @@ export default {
 };
 ```
 
-```js title="dist/main.js"
+```js filename="dist/main.js"
 __webpack_require__.d(__webpack_exports__, {
   a: () => veryLongExportName,
 });
@@ -287,7 +287,7 @@ __webpack_require__.d(__webpack_exports__, {
 
 是否合并重复的 chunks，将 `optimization.mergeDuplicateChunks` 设置成 `false` 来关闭该优化。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     mergeDuplicateChunks: false,
@@ -307,7 +307,7 @@ export default {
 
 是否使用 [`optimization.minimizer`](#optimizationminimizer) 中声明的压缩器对产物进行压缩。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     minimize: true,
@@ -329,21 +329,29 @@ export default {
 
 自定义压缩器。默认使用 [`rspack.SwcJsMinimizerRspackPlugin`](/plugins/swc-js-minimizer-rspack-plugin) 和 [`rspack.LightningCssMinimizerRspackPlugin`](/plugins/lightning-css-minimizer-rspack-plugin)。
 
-当设置了 `optimization.minimizer` 时，默认的压缩器会被禁用。
+下面的示例使用 `minimizer-webpack-plugin` 将 JavaScript 压缩器换成 Terser，并保留 Rspack 内置的 Lightning CSS 压缩器。Terser 是插件的默认压缩器，因此可以直接使用 `new MinimizerPlugin()`。
 
-```js title="rspack.config.mjs"
-import TerserPlugin from 'terser-webpack-plugin';
+```js filename="rspack.config.mjs"
+import { rspack } from '@rspack/core';
+import MinimizerPlugin from 'minimizer-webpack-plugin';
 
 export default {
   optimization: {
-    minimizer: [new TerserPlugin()],
+    minimizer: [
+      new MinimizerPlugin(),
+      new rspack.LightningCssMinimizerRspackPlugin(),
+    ],
   },
 };
 ```
 
+:::tip
+Rspack 2.3.7 及以上版本支持 `minimizer-webpack-plugin`。使用更早版本的 Rspack 时，可以使用 [`terser-webpack-plugin`](https://www.npmjs.com/package/terser-webpack-plugin) 压缩 JavaScript。
+:::
+
 使用 Rspack 内置的压缩器，并自定义压缩选项：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -396,7 +404,7 @@ export default {
 
 通过 `process.env.NODE_ENV` 来判断当前环境：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';
 
 export default {
@@ -416,7 +424,7 @@ export default {
 `compact-hashed` 生成的模块 id 区分大小写且可能包含大写字母。在大小写不敏感的文件系统上，不要在 [Asset module 文件名](/config/output#outputassetmodulefilename)或 [WebAssembly 模块文件名](/config/output#outputwebassemblymodulefilename)中仅使用 `[id]` 进行区分。请优先使用 `[contenthash]`，或将其与 `[id]` 一起使用。
 :::
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';
 
 export default {
@@ -445,7 +453,7 @@ export default {
 - 任意字符串：将 `process.env.NODE_ENV` 替换为指定的字符串。
 - `false`：禁用替换，保留代码中的 `process.env.NODE_ENV`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     nodeEnv: 'production',
@@ -459,7 +467,7 @@ export default {
 
 开启后 Rspack 将会分析模块提供哪些导出，包括重导出模块，引用模块不存在的导出时会发出提示。默认情况下，`optimization.providedExports` 已启用，该分析会增加构建时间，你可以考虑在 development 模式中关闭该配置，关闭后有可能会遇到[SideEffects 章节](/guide/optimization/tree-shaking#重导出分析)运行时循环依赖的错误。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     providedExports: false,
@@ -481,7 +489,7 @@ export default {
 
 如果将 `realContentHash` 设置为 `false`，则使用编译流程中的内部数据计算哈希，在某些情况下，即使产物内容完全一致也可能导致哈希变化。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     realContentHash: true,
@@ -495,7 +503,7 @@ export default {
 
 检测并移除打包过程中产生的空 Chunk。将 `optimization.removeEmptyChunks` 设置为 `false` 来禁用该优化。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     removeEmptyChunks: false,
@@ -516,7 +524,7 @@ export default {
 
 设置为 `true` 或 `'multiple'` 会为每个入口添加一个仅包含 Rspack 运行时的额外 chunk。该设置等同于：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     runtimeChunk: {
@@ -528,7 +536,7 @@ export default {
 
 设置为 `'single'` 会将所有入口的 Rspack 运行时代码抽离到一个名为 `runtime` 的单独 chunk。该设置等同于：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     runtimeChunk: {
@@ -540,7 +548,7 @@ export default {
 
 设置为对象时，可以提供可选的 `name` 属性，该属性代表 Rspack 运行时 chunk 的名称。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     runtimeChunk: {
@@ -557,7 +565,7 @@ export default {
 
 以下配置定义了 `pageA` 和 `pageB` 两个入口。假设两个入口文件都导入了同一个 `shared.js` 模块，且它们的构建产物在同一个 HTML 页面中加载：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: {
     pageA: './src/page-a.js',
@@ -593,7 +601,7 @@ export default {
 
 如果你只希望 Rspack 使用手动指定的 `sideEffects` 标志（通过 `package.json` 和 `rules[].sideEffects`），而不分析源代码，可以这样配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     sideEffects: 'flag',
@@ -605,7 +613,7 @@ export default {
 
 配置为 `true` 会让 Rspack 除了识别用户主动标记以外，还会尝试分析未被标记的 module 源码是否包含副作用。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     sideEffects: true,
@@ -640,7 +648,7 @@ Rspack 支持通过 `optimization.splitChunks` 配置项来对 Chunk 进行拆�
 告诉 Rspack 对每个模块确定使用的导出。这取决于 `optimization.providedExports`。
 `optimization.usedExports` 收集的信息被其他优化或代码生成使用，即不会为未使用的导出生成导出信息，当所有用法兼容时，导出名称会被缩短为单个字符标识符。压缩器中的死代码消除将受益于此，并且可以删除未使用的导出。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     usedExports: false,
@@ -650,7 +658,7 @@ export default {
 
 如果希望全局分析已使用的导出，而不是按各个 Rspack 运行时分别分析：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     usedExports: 'global',

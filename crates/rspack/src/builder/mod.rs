@@ -1048,6 +1048,8 @@ impl CompilerOptionsBuilder {
     )?;
 
     // apply devtool plugin
+    let devtool_value =
+      (devtool != Devtool::False).then(|| rspack_core::DevtoolOptions::String(devtool.to_string()));
     let devtool_flags = DevtoolFlags::from(devtool);
     if devtool_flags.source_map() {
       let hidden = devtool_flags.hidden();
@@ -1336,6 +1338,7 @@ impl CompilerOptionsBuilder {
 
     Ok(CompilerOptions {
       name,
+      devtool: devtool_value,
       context,
       output,
       mode,

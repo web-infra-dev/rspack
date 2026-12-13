@@ -45,6 +45,7 @@ use crate::virtual_modules::JsVirtualFile;
 #[derive(Debug)]
 #[napi(object, object_to_js = false)]
 pub struct RawOptions {
+  pub devtool: Option<Either<String, Vec<JsDevtoolEntry>>>,
   pub name: Option<String>,
   #[napi(ts_type = "undefined | 'production' | 'development' | 'none'")]
   pub mode: Option<RawMode>,
@@ -128,6 +129,7 @@ impl TryFrom<RawOptions> for CompilerOptions {
       .transpose()?;
 
     Ok(CompilerOptions {
+      devtool: value.devtool.map(normalize_raw_devtool).transpose()?,
       name: value.name,
       context,
       mode,

@@ -28,7 +28,7 @@ import { Tabs, Tab } from '@theme';
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -45,7 +45,7 @@ export default {
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 module.exports = {
   resolveLoader: {
     alias: {

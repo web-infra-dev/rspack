@@ -11,7 +11,6 @@ async-trait = { workspace = true }
 derive_more = { workspace = true, features = ["debug"] }
 memchr      = { workspace = true }
 rustc-hash  = { workspace = true }
-smallvec    = { workspace = true }
 tokio       = { workspace = true, features = ["test-util"] }
 
 once_cell          = { workspace = true }

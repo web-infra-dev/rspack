@@ -90,7 +90,7 @@ navigator.serviceWorker
 
 内置语法也是通过同一套机制实现的。`'...'` 这个占位符可以展开为以下条目：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -123,7 +123,7 @@ export default {
   - `'default from pkg'` 会匹配 `import Foo from 'pkg'; new Foo(new URL("./worker.js", import.meta.url))`。
   - `'foo() from pkg'` 会匹配 `import { foo } from 'pkg'; foo(new URL("./worker.js", import.meta.url))`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -184,7 +184,7 @@ export default {
 
   `CSS.paintWorklet.addModule()` 是一个直接的成员函数调用，因此配置字符串末尾需要带 `()`。
 
-  ```js title="rspack.config.mjs"
+  ```js filename="rspack.config.mjs"
   export default {
     module: {
       parser: {
@@ -219,7 +219,7 @@ export default {
 
   和 CSS Worklet 不同，`audioContext.audioWorklet.addModule(...)` 中的根对象不是自由变量，而是由 `const audioContext = new AudioContext();` 声明出来的变量。因此，自定义语法需要以 `*` 开头，用来表示根对象是一个已声明变量。
 
-  ```js title="rspack.config.mjs"
+  ```js filename="rspack.config.mjs"
   export default {
     module: {
       parser: {
@@ -243,7 +243,7 @@ export default {
 
   下面这些例子展示了 `from` 在不同导入方式下是如何工作的。
 
-  ```js title="rspack.config.mjs"
+  ```js filename="rspack.config.mjs"
   export default {
     module: {
       parser: {
@@ -283,7 +283,7 @@ Worker 有独立的 Rspack 运行时。在主线程中修改 publicPath，不会
 
 如需修改动态导入的加载路径，应在 Worker 内部调用 `import()` 之前设置 [`import.meta.rspackPublicPath`](/api/runtime-api/module-variables#importmetarspackpublicpath)：
 
-```js title="worker.js"
+```js filename="worker.js"
 import.meta.rspackPublicPath = 'https://cdn.example.com/worker-assets/';
 
 import('./task.js').then(({ run }) => run());
@@ -303,7 +303,7 @@ Rspack 也支持了 worker-loader，不过由于 [worker-loader](https://github.
 
 <Tabs>
   <Tab label="ESM">
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -320,7 +320,7 @@ export default {
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 module.exports = {
   resolveLoader: {
     alias: {

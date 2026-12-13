@@ -623,17 +623,16 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     }
 
     let mut walker = CssModuleGraphWalker::new(self.generate_context.compilation);
-    let mut builder = self.css_source_builder(false);
+    let mut builder = CssSourceBuilder::new(false);
     let render_conditions = self
       .css_build_info
       .render_conditions()
       .cloned()
       .collect::<Vec<_>>();
     self.render_ordered_css_sources(&mut walker, &mut builder, &render_conditions)?;
-    Ok(json_stringify_str(&builder.into_css_text(
-      self.module.build_result().source_map_kind,
-      &self.generate_context.compilation.options.context,
-    )))
+    Ok(json_stringify_str(
+      &builder.into_css_text(&self.generate_context.compilation.options),
+    ))
   }
 
   fn render_ordered_css_sources(
@@ -678,16 +677,14 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     css_source: BoxSource,
     render_conditions: &[CssModuleRenderCondition],
   ) -> String {
-    let mut builder = self.css_source_builder(self.css_build_info.has_charset);
+    let mut builder = CssSourceBuilder::new(self.css_build_info.has_charset);
     builder.push_css_source(
       css_source,
       render_conditions,
       self.css_build_info.has_charset,
     );
-    let css_text = json_stringify_str(&builder.into_css_text(
-      self.module.build_result().source_map_kind,
-      &self.generate_context.compilation.options.context,
-    ));
+    let css_text =
+      json_stringify_str(&builder.into_css_text(&self.generate_context.compilation.options));
     let css_expression = RUNTIME_PUBLIC_PATH_MATCHER.replace_with(&css_text, || {
       let public_path = self
         .generate_context
@@ -699,13 +696,6 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       Cow::Borrowed(_) => css_text,
       Cow::Owned(expression) => expression,
     }
-  }
-
-  fn css_source_builder(&self, with_charset: bool) -> CssSourceBuilder {
-    CssSourceBuilder::new(
-      with_charset,
-      !self.module.build_result().source_map_kind.no_sources(),
-    )
   }
 
   fn render_require_call_parts(&mut self) -> (String, &'static str, &'static str) {

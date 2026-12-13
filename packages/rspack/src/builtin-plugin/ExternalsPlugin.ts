@@ -9,6 +9,7 @@ import {
 
 import type {
   ExternalItem,
+  ExternalItemFunctionData,
   ExternalItemObjectKnown,
   ExternalItemValue,
   Externals,
@@ -57,7 +58,7 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
       resolveRequest = JSON.parse(text) as ResolveRequest;
       this.#resolveRequestCache.set(text, resolveRequest);
     }
-    return Object.assign({}, resolveRequest);
+    return { ...resolveRequest };
   };
 
   // Reference: webpack/enhanced-resolve#255
@@ -68,6 +69,9 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
   // - When `#` is part of the path, it gets escaped as `\0#` in the result
   // - We replace `\0#` with zero-width space + `#` (\u200b#) for compatibility
   #processRequest(req: ResolveRequest): string {
+    if (!req.path.includes('#') && !req.query.includes('#')) {
+      return req.path + req.query + req.fragment;
+    }
     return `${req.path.replace(/#/g, '\u200b#')}${req.query.replace(/#/g, '\u200b#')}${req.fragment}`;
   }
 
@@ -80,18 +84,19 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
       const processResolveResult = this.#processResolveResult;
       const processRequest = this.#processRequest;
 
-      return async (ctx: RawExternalItemFnCtx) => {
+      return (ctx: RawExternalItemFnCtx) => {
         return new Promise((resolve, reject) => {
           const data = ctx.data();
+          const contextInfo: NonNullable<
+            ExternalItemFunctionData['contextInfo']
+          > = data.contextInfo;
+          contextInfo.issuerLayer ??= null;
           const promise = item(
             {
               request: data.request,
               dependencyType: data.dependencyType,
               context: data.context,
-              contextInfo: {
-                issuer: data.contextInfo.issuer,
-                issuerLayer: data.contextInfo.issuerLayer ?? null,
-              },
+              contextInfo,
               getResolve: (options) => {
                 const rawResolve = options ? getRawResolve(options) : undefined;
                 const resolve = ctx.getResolve(rawResolve);
@@ -154,7 +159,7 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
                   result: getRawExternalItemValueFormFnResult(result),
                   externalType: undefined,
                 }),
-              (e) => reject(e),
+              reject,
             );
           } else if (item.length === 1) {
             // No callback and no promise returned, regarded as a synchronous function

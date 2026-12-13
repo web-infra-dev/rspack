@@ -21,7 +21,7 @@ Its main methods are:
 
 When you call [`rspack()`](/api/javascript-api/#rspack) to run a build, its callback receives a `Stats` object as the second argument. The following script prints build errors and warnings and sets a nonzero exit code if the build fails:
 
-```js title="build.mjs"
+```js filename="build.mjs"
 import { rspack } from '@rspack/core';
 import config from './rspack.config.mjs';
 

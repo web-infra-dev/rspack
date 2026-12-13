@@ -33,7 +33,6 @@ bytes-str       = { version = "0.2.9", default-features = false, features = ["se
 camino          = { version = "1.2.6", default-features = false }
 cargo_toml      = { version = "1.0.1", default-features = false }
 cfg-if          = { version = "1.0.5", default-features = false }
-chrono          = { version = "0.4.45", default-features = false }
 clap            = { version = "4.6.10", default-features = false }
 concat-string   = { version = "1.0.1", default-features = false }
 cow-utils       = { version = "0.1.3", default-features = false }
@@ -84,11 +83,13 @@ parcel_sourcemap    = { version = "2.1.2", default-features = false }
 parking_lot         = { version = "0.12.5", default-features = false, features = ["send_guard"] }
 path-clean          = { version = "1.0.1", default-features = false }
 pathdiff            = { version = "0.2.3", default-features = false }
+pin-project-lite    = { version = "0.2.15", default-features = false }
 pretty_assertions   = { version = "1.4.1", default-features = false, features = ["std"] }
 proc-macro2         = { version = "1.0.107", default-features = false }
 prost               = { version = "0.13", default-features = false }
 quote               = { version = "1.0.47", default-features = false }
 rayon               = { version = "1.12.0", default-features = false }
+real-tracing        = { package = "tracing", version = "0.1.44", default-features = false, features = ["std", "max_level_trace", "release_max_level_trace"] }
 ref-cast            = { version = "1.0.27", default-features = false }
 regex               = { version = "1.13.2", default-features = false, features = ["perf"] }
 regex-syntax        = { version = "0.8.12", default-features = false, features = ["std"] }
@@ -118,7 +119,7 @@ termcolor           = { version = "1.4.1", default-features = false }
 textwrap            = { version = "0.16.1", default-features = false }
 thiserror           = { version = "2.0.21", default-features = false, features = ["std"] }
 tokio               = { version = "1.54.1", default-features = false, features = ["rt"] }
-tracing             = { version = "0.1.44", default-features = false, features = ["max_level_trace", "release_max_level_trace"] }
+tracing             = { package = "rspack_tracing", version = "=0.103.7", path = "crates/rspack_tracing", default-features = false }
 tracing-subscriber  = { version = "0.3.23", default-features = false, features = ["fmt", "registry"] }
 triomphe            = { version = "0.1.17", default-features = false, features = ["std"] }
 trybuild            = { version = "1.0.126", default-features = false, features = ["diff"] }
@@ -254,7 +255,6 @@ rspack_storage                         = { version = "=0.103.7", path = "crates/
 rspack_swc_plugin_import               = { version = "=0.103.7", path = "crates/swc_plugin_import", default-features = false }
 rspack_swc_plugin_ts_collector         = { version = "=0.103.7", path = "crates/swc_plugin_ts_collector", default-features = false }
 rspack_tasks                           = { version = "=0.103.7", path = "crates/rspack_tasks", default-features = false }
-rspack_tracing                         = { version = "=0.103.7", path = "crates/rspack_tracing", default-features = false }
 rspack_tracing_perfetto                = { version = "=0.103.7", path = "crates/rspack_tracing_perfetto", default-features = false }
 rspack_util                            = { version = "=0.103.7", path = "crates/rspack_util", default-features = false }
 rspack_watcher                         = { version = "=0.103.7", path = "crates/rspack_watcher", default-features = false }

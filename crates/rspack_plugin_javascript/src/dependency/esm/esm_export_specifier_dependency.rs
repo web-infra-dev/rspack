@@ -4,12 +4,12 @@ use rspack_core::{
   AsContextDependency, AsModuleDependency, Dependency, DependencyCategory,
   DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ESMExportBinding, ESMExportInitFragment,
-  ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, LazyUntil,
-  ModuleGraph, ModuleGraphCacheArtifact, SideEffectsStateArtifact, TSEnumValue, TemplateContext,
-  TemplateReplaceSource, UsedName,
+  EvaluatedInlinableValue, ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec,
+  ExportsSpec, LazyUntil, ModuleGraph, ModuleGraphCacheArtifact, SideEffectsStateArtifact,
+  TSEnumValue, TemplateContext, TemplateReplaceSource, UsedName,
 };
 
-use crate::{Atom, ConstValue, is_export_inlined};
+use crate::{Atom, is_export_inlined};
 
 // Create __rspack_context.d(__rspack_exports, {}) for each export.
 #[cacheable]
@@ -22,7 +22,7 @@ pub struct ESMExportSpecifierDependency {
   name: Atom,
   #[cacheable(with=AsPreset)]
   value: Atom, // id
-  const_value: Option<ConstValue>,
+  inlinable: Option<EvaluatedInlinableValue>,
   enum_value: Option<TSEnumValue>,
   this_free: bool,
 }
@@ -31,7 +31,7 @@ impl ESMExportSpecifierDependency {
   pub fn new(
     name: Atom,
     value: Atom,
-    const_value: Option<ConstValue>,
+    inlinable: Option<EvaluatedInlinableValue>,
     enum_value: Option<TSEnumValue>,
     this_free: bool,
     range: DependencyRange,
@@ -40,7 +40,7 @@ impl ESMExportSpecifierDependency {
     Self {
       name,
       value,
-      const_value,
+      inlinable,
       enum_value,
       this_free,
       range,
@@ -81,10 +81,7 @@ impl Dependency for ESMExportSpecifierDependency {
     Some(ExportsSpec {
       exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
         name: self.name.clone(),
-        inlinable: self
-          .const_value
-          .as_ref()
-          .and_then(|const_value| const_value.as_inlinable().cloned()),
+        inlinable: self.inlinable.clone(),
         exports: self.enum_value.as_ref().map(|enum_value| {
           enum_value
             .iter()

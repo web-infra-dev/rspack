@@ -12,12 +12,12 @@ makeNamespaceObject(exports);
 /* import */ var fs__rspack_import_0 = rspackRequire(/*! fs */ "fs");
 
 /* reexport */ var __rspack_reexport = {};
-/* reexport */ for( const __rspack_import_key in fs__rspack_import_0) if(["default","lib"].indexOf(__rspack_import_key) < 0) __rspack_reexport[__rspack_import_key] =() => fs__rspack_import_0[__rspack_import_key]
+/* reexport */ for( const __rspack_import_key in fs__rspack_import_0) if(__rspack_import_key !== "default" && __rspack_import_key !== "lib") __rspack_reexport[__rspack_import_key] =() => fs__rspack_import_0[__rspack_import_key]
 /* reexport */ definePropertyGetters(exports, __rspack_reexport);
 /* import */ var _lib2__rspack_import_1 = rspackRequire(/*! ./lib2 */ "./lib2.js");
 
 /* reexport */ var __rspack_reexport = {};
-/* reexport */ for( const __rspack_import_key in _lib2__rspack_import_1) if(["default","lib"].indexOf(__rspack_import_key) < 0) __rspack_reexport[__rspack_import_key] =() => _lib2__rspack_import_1[__rspack_import_key]
+/* reexport */ for( const __rspack_import_key in _lib2__rspack_import_1) if(__rspack_import_key !== "default" && __rspack_import_key !== "lib") __rspack_reexport[__rspack_import_key] =() => _lib2__rspack_import_1[__rspack_import_key]
 /* reexport */ definePropertyGetters(exports, __rspack_reexport);
 
 
@@ -41,7 +41,7 @@ makeNamespaceObject(exports);
 /* import */ var path__rspack_import_0 = rspackRequire(/*! path */ "path");
 
 /* reexport */ var __rspack_reexport = {};
-/* reexport */ for( const __rspack_import_key in path__rspack_import_0) if(["default","lib2"].indexOf(__rspack_import_key) < 0) __rspack_reexport[__rspack_import_key] =() => path__rspack_import_0[__rspack_import_key]
+/* reexport */ for( const __rspack_import_key in path__rspack_import_0) if(__rspack_import_key !== "default" && __rspack_import_key !== "lib2") __rspack_reexport[__rspack_import_key] =() => path__rspack_import_0[__rspack_import_key]
 /* reexport */ definePropertyGetters(exports, __rspack_reexport);
 /* import */ var _lib3__rspack_import_1 = rspackRequire(/*! ./lib3 */ "./lib3.js");
 

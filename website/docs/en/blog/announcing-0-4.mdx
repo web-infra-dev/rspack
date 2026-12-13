@@ -42,7 +42,7 @@ This feature primarily addresses three categories of problems: [builtins](https:
 - [builtins.decorator](https://v0.rspack.rs/config/builtins#builtinsdecorator): moved to `jsc.parser.decorators`
 - [builtins.presetEnv](https://v0.rspack.rs/config/builtins#builtinspresetenv): moved to `jsc.env`
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -78,7 +78,7 @@ export default {
 
 2. [target](/config/target) will not downgrade user-side code(including `node_modules`)
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   target: ["web", "es5"],
   module: {
@@ -126,7 +126,7 @@ Check out our previous discussion [here](https://github.com/web-infra-dev/rspack
 
 With `experiments.rspackFuture.disableTransformByDefault` is enabled by default in v0.4.0, `builtin.react.refresh` has also been deprecated. Now we recommend using `@rspack/plugin-react-refresh` to enable react fast refresh.
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 + import { ReactRefreshRspackPlugin } from '@rspack/plugin-react-refresh';
 
 const isDev = process.env.NODE_ENV === 'development';
@@ -254,7 +254,7 @@ Currently, Rspack's internal plugins are divided into two categories:
 
 The original `builtins.define` can be migrated as follows:
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 + import { rspack } from '@rspack/core';
 
 export default {
@@ -269,7 +269,7 @@ export default {
 
 For `builtins.html`, it can be directly migrated to [HtmlRspackPlugin](/plugins/html-rspack-plugin):
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 + import { rspack } from '@rspack/core';
 
 export default {
@@ -284,7 +284,7 @@ export default {
 
 When there are multiple configurations in `builtins.html`, multiple plugin instances can be created:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -299,7 +299,7 @@ For `builtins.copy`, it can be directly migrated to [CopyRspackPlugin](/plugins/
 
 For the original `builtins.minifyOptions`, we provide [SwcJsMinimizerRspackPlugin](/plugins/swc-js-minimizer-rspack-plugin):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {

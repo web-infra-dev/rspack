@@ -1,6 +1,5 @@
 use std::{collections::BTreeMap, io, sync::Arc};
 
-use async_trait::async_trait;
 use rspack_fs::{FsResultToIoResultExt, WritableFileSystem};
 use rspack_paths::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
@@ -91,6 +90,16 @@ impl Lockfile {
     Ok(lockfile)
   }
 
+  async fn read_from_file(
+    path: &Utf8Path,
+    filesystem: &dyn WritableFileSystem,
+  ) -> io::Result<Self> {
+    let content = filesystem.read_file(path).await.to_io_result()?;
+    let content_str =
+      String::from_utf8(content).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    Self::parse(&content_str).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+  }
+
   pub fn to_json_string(&self) -> Result<String, serde_json::Error> {
     let mut content = Vec::new();
     let mut serializer =
@@ -153,57 +162,6 @@ impl serde_json::ser::Formatter for LockfileFormatter {
   }
 }
 
-#[async_trait]
-#[allow(dead_code)]
-pub trait LockfileAsync {
-  async fn read_from_file_async<
-    P: AsRef<Utf8Path> + Send,
-    F: WritableFileSystem + Send + Sync + ?Sized,
-  >(
-    path: P,
-    filesystem: &F,
-  ) -> io::Result<Lockfile>;
-  async fn write_to_file_async<
-    P: AsRef<Utf8Path> + Send,
-    F: WritableFileSystem + Send + Sync + ?Sized,
-  >(
-    &self,
-    path: P,
-    filesystem: &F,
-  ) -> io::Result<()>;
-}
-
-#[async_trait]
-impl LockfileAsync for Lockfile {
-  async fn read_from_file_async<
-    P: AsRef<Utf8Path> + Send,
-    F: WritableFileSystem + Send + Sync + ?Sized,
-  >(
-    path: P,
-    filesystem: &F,
-  ) -> io::Result<Lockfile> {
-    let content = filesystem.read_file(path.as_ref()).await.to_io_result()?;
-    let content_str =
-      String::from_utf8(content).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    Lockfile::parse(&content_str).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-  }
-
-  async fn write_to_file_async<P: AsRef<Utf8Path> + Send, F: WritableFileSystem + ?Sized>(
-    &self,
-    path: P,
-    filesystem: &F,
-  ) -> io::Result<()> {
-    let content = self
-      .to_json_string()
-      .map_err(|e| io::Error::other(e.to_string()))?;
-    filesystem
-      .write(path.as_ref(), content.as_bytes())
-      .await
-      .map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(())
-  }
-}
-
 #[derive(Debug)]
 pub struct LockfileCache {
   lockfile: Mutex<Lockfile>,
@@ -227,7 +185,7 @@ impl LockfileCache {
     let mut lockfile = self.lockfile.lock().await;
 
     if let Some(lockfile_path) = &self.lockfile_path {
-      match Lockfile::read_from_file_async(lockfile_path, self.filesystem.as_ref()).await {
+      match Lockfile::read_from_file(lockfile_path, self.filesystem.as_ref()).await {
         Ok(lf) => {
           *lockfile = lf;
         }

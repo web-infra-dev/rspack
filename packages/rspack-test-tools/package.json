@@ -82,12 +82,12 @@
     "jest-diff": "catalog:",
     "jsdom": "catalog:",
     "memfs": "catalog:",
+    "minimizer-webpack-plugin": "catalog:",
     "path-serializer": "catalog:",
     "pretty-format": "catalog:",
     "rimraf": "catalog:",
     "rspack-merge": "catalog:",
     "source-map": "catalog:",
-    "terser-webpack-plugin": "catalog:",
     "wast-loader": "catalog:"
   },
   "devDependencies": {

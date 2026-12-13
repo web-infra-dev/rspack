@@ -37,7 +37,7 @@ export default defineConfig({
         );
         compiler.hooks.done.tap('LazyExternalsEtagTest', (stats) => {
           expect(stats.hasErrors()).toBe(false);
-          expect(proxyReused).toBe(currentStep === 1);
+          expect(proxyReused).toBe(false);
           const externalIds = [...stats.compilation.modules]
             .map((module) => module.identifier())
             .filter((id) => id.startsWith('external '))

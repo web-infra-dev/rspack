@@ -281,7 +281,6 @@ export declare class JsCompilation {
    * Using async and mutable reference to `Compilation` at the same time would likely to cause data races.
    */
   rebuildModule(module_identifiers: string[], callback: (...args: any[]) => any): void
-  importModule(request: string, layer: string | undefined, public_path: JsFilename | undefined, base_uri: string | undefined, original_module: string, original_module_context: string | undefined | null, callback: (...args: any[]) => any): void
   get entries(): JsEntries
   addRuntimeModule(chunk: Chunk, runtimeModule: JsAddingRuntimeModule): void
   get moduleGraph(): JsModuleGraph
@@ -351,6 +350,11 @@ export declare class JsExportsInfo {
   isModuleUsed(runtime: string | string[] | undefined): boolean
   setUsedInUnknownWay(runtime: string | string[] | undefined): boolean
   getUsed(name: string | string[], runtime: string | string[] | undefined):  0 | 1 | 2 | 3 | 4
+}
+
+export declare class JsLoaderContext {
+  getResolver(options?: RawResolveOptionsWithDependencyType): JsResolver
+  importModule(request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
 }
 
 export declare class JsModuleGraph {
@@ -787,6 +791,17 @@ export interface JsCreateScriptData {
   chunk: Chunk
 }
 
+export interface JsDevtoolEntry {
+  type: 'javascript' | 'css' | 'all'
+  use: string | false
+}
+
+export declare enum JsDevtoolType {
+  JavaScript = 'javascript',
+  Css = 'css',
+  All = 'all',
+}
+
 export interface JsDiagnostic {
   message: string
   help?: string
@@ -975,6 +990,7 @@ export interface JsLoaderRunInputs {
 export interface JsLoaderRunRequest {
   inputs: JsLoaderRunInputs
   state: JsLoaderRunState
+  context: JsLoaderContext
 }
 
 export interface JsLoaderRunResult {
@@ -2815,7 +2831,7 @@ export interface RawLimitChunkCountPluginOptions {
 }
 
 export interface RawLoaderMetadata {
-  optionsCacheKey?: string
+  cacheVersion?: string
   codeFilter?: string | RegExp
   parallel?: boolean
 }
@@ -2994,6 +3010,7 @@ export interface RawOptimizeSharedConfig {
 }
 
 export interface RawOptions {
+  devtool?: string | Array<JsDevtoolEntry>
   name?: string
   mode?: undefined | 'production' | 'development' | 'none'
   context: string

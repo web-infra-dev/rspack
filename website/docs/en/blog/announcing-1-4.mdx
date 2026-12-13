@@ -84,7 +84,7 @@ SWC has enhanced its dead code elimination (DCE) capabilities in the current ver
 
 We tested this using `react-router` as an example: by importing only part of its exports in the source code and then comparing the build outputs from different bundlers, we found that Rspack generates the smallest bundles.
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { BrowserRouter, Routes, Route } from 'react-router';
 
 console.log(BrowserRouter, Routes, Route);
@@ -120,7 +120,7 @@ Here is a performance comparison from one user after enabling incremental build:
 
 If you need to revert to the previous behavior, you can set [experiments.incremental](/config/deprecated-options#experimentsincremental) to `'safe'`. However, we recommend that most projects use the new default configuration to achieve optimal performance.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     // Revert to previous behavior
@@ -133,7 +133,7 @@ export default {
 
 Rspack 1.4 introduces an experimental [CssChunkingPlugin](/plugins/css-chunking-plugin) specifically designed for handling CSS code splitting. This plugin ensures that styles are loaded in the same order as they are imported in the source code, preventing UI issues caused by incorrect CSS loading order.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -153,7 +153,7 @@ Once `CssChunkingPlugin` is enabled, CSS code splitting will be handled entirely
 
 Rspack now supports enabling lazy compilation with `MultiCompiler`, which means that when you use multiple Rspack configurations in a single build, you can independently configure the [lazyCompilation options](/config/lazy-compilation) for each compiler instance.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default [
   {
     target: 'web',
@@ -179,7 +179,7 @@ Rspack now allows you to customize `compiler.inputFileSystem` (the compiler's in
 - Using [memfs](https://github.com/streamich/memfs) instead of the default input file system in browsers.
 - Working with the [webpack-virtual-modules plugin](https://www.npmjs.com/package/webpack-virtual-modules) to support virtual modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import VirtualModulesPlugin from 'webpack-virtual-modules';
 
 export default {
@@ -289,7 +289,7 @@ Rslib now generates cleaner, more concise, and smaller ESM output by default.
 
 By integrating the [rsbuild-plugin-unplugin-vue](https://github.com/rstackjs/rsbuild-plugin-unplugin-vue) plugin, you can use Rslib to generate bundleless builds for Vue UI libraries.
 
-```ts title="rslib.config.mjs"
+```ts filename="rslib.config.mjs"
 import { defineConfig } from '@rslib/core';
 import { pluginUnpluginVue } from 'rsbuild-plugin-unplugin-vue';
 

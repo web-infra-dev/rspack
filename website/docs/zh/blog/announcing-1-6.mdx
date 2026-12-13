@@ -95,7 +95,7 @@ import defer * as foo from './foo';
 
 你可以通过 [experiments.deferImport](/config/experiments#experimentsdeferimport) 启用此特性：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     deferImport: true,
@@ -126,7 +126,7 @@ export default {
 
 你也可以通过以下配置手动启用它：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -140,7 +140,7 @@ export default {
 
 此外，我们还提供了 `preserveModules` 选项，可让输出结构与源码目录保持一致：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -177,7 +177,7 @@ Rspack 现在支持在产物中保留 JSX 语法。当启用相关选项时，Rs
 
 这一特性在构建一些使用 JSX 的库时尤其实用。例如，在使用 Rslib 构建组件库时，可以选择保留 JSX 原样输出，由消费端在使用阶段再完成 JSX 转换。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -212,7 +212,7 @@ Rspack 现在支持通过 [rules[].extractSourceMap](/config/module-rules#rulese
 
 这个功能可以作为 [source-map-loader](https://github.com/webpack-contrib/source-map-loader) 的内置替代方案，提供了更好的性能和与构建过程更紧密的集成。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -261,7 +261,7 @@ export default {
 
 Rsbuild 现在支持为 Web 应用构建 ES Modules 格式产物，只需启用 [output.module: true](https://rsbuild.rs/zh/config/output/module) 即可：
 
-```ts title="rsbuild.config.ts"
+```ts filename="rsbuild.config.ts"
 export default {
   output: {
     module: true,
@@ -309,7 +309,7 @@ Rspress V2 新增 [PageTabs](https://v2.rspress.rs/zh/ui/components/page-tabs) �
 
 Rslib 现在支持基于 [typescript-go](https://github.com/microsoft/typescript-go) 生成类型声明文件，你只需开启 [dts.tsgo](https://rslib.rs/zh/config/lib/dts#dtstsgo)，即可让类型检查和类型生成的性能提升约 **300%**，在大型项目中收益更为明显。
 
-```ts title="rslib.config.ts"
+```ts filename="rslib.config.ts"
 export default {
   lib: [
     {
@@ -323,7 +323,7 @@ export default {
 
 Rslib 现在支持在构建产物中保留原始 JSX，只需将 runtime 设置为 [`'preserve'`](https://rsbuild.rs/zh/plugins/list/plugin-react#preserve) 即可。在该模式下，JSX 语法将保留原样，不做任何转换，方便后续由其他打包工具处理。
 
-```ts title="rslib.config.ts"
+```ts filename="rslib.config.ts"
 import { pluginReact } from '@rsbuild/plugin-react';
 
 export default {
@@ -347,7 +347,7 @@ export default {
 
 Rslib 的 build 命令中支持了更多的 [CLI 选项](https://rslib.rs/zh/guide/basic/cli#rslib-build)，这些选项的优先级高于配置文件。
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "build": "rslib build --entry index.ts --minify --tsconfig tsconfig.build.json"
@@ -414,7 +414,7 @@ Rsdoctor 现支持在 Brief 模式下导出 [单一 JSON 报告文件](https://r
 
 `experiments.layer` 选项已经废弃，可以直接移除：
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 -  experiments: {
 -   layer: true,

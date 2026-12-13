@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use napi::{Either, bindgen_prelude::Either3};
@@ -24,7 +24,17 @@ impl NodeFileSystem {
   pub fn new(tsfs: ThreadsafeNodeFS) -> napi::Result<Self> {
     Ok(Self(Arc::new(tsfs)))
   }
+
+  async fn write_file(&self, file: &Utf8Path, data: Vec<u8>) -> Result<()> {
+    self
+      .0
+      .write_file
+      .call_with_promise((file.as_str().to_string(), data.into()).into())
+      .await
+      .to_fs_result()
+  }
 }
+
 #[async_trait]
 impl WritableFileSystem for NodeFileSystem {
   async fn create_dir(&self, dir: &Utf8Path) -> Result<()> {
@@ -44,14 +54,11 @@ impl WritableFileSystem for NodeFileSystem {
   }
 
   async fn write(&self, file: &Utf8Path, data: &[u8]) -> Result<()> {
-    let file = file.as_str().to_string();
-    let data = data.to_vec();
-    self
-      .0
-      .write_file
-      .call_with_promise((file, data.into()).into())
-      .await
-      .to_fs_result()
+    self.write_file(file, data.to_vec()).await
+  }
+
+  async fn write_buffer(&self, file: &Utf8Path, data: Cow<'_, [u8]>) -> Result<()> {
+    self.write_file(file, data.into_owned()).await
   }
 
   async fn remove_file(&self, file: &Utf8Path) -> Result<()> {

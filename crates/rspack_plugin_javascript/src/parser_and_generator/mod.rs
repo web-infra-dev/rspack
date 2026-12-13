@@ -262,7 +262,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         .and_then(|options| options.get_javascript())
         .and_then(|options| options.type_reexports_presence)
         .unwrap_or_default();
-      build_info.collected_typescript_info = Some(*collected_ts_info);
+      build_info.collected_typescript_info = Some(collected_ts_info);
     }
 
     let default_with_diagnostics = |source: Arc<dyn Source>, diagnostics: Vec<Diagnostic>| {

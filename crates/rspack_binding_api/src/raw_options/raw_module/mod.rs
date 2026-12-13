@@ -55,7 +55,7 @@ pub struct RawModuleRuleUse {
 #[napi(object, object_to_js = false)]
 #[derive(Debug)]
 pub struct RawLoaderMetadata {
-  pub options_cache_key: Option<String>,
+  pub cache_version: Option<String>,
   #[napi(ts_type = "string | RegExp")]
   pub code_filter: Option<Either<String, RspackRegex>>,
   pub parallel: Option<bool>,
@@ -69,14 +69,10 @@ pub(crate) fn into_loader_filter(value: Either<String, RspackRegex>) -> LoaderFi
   LoaderFilter::new(Some(code))
 }
 
-fn into_loader_metadata(loader: &str, value: RawLoaderMetadata) -> Option<Arc<LoaderMetadata>> {
-  let cache = value.options_cache_key.map(|options_cache_key| {
-    let loader_name = rspack_core::parse_resource(loader).path.into_string();
-    LoaderCacheMetadata {
-      loader_name,
-      options_cache_key,
-    }
-  });
+fn into_loader_metadata(value: RawLoaderMetadata) -> Option<Arc<LoaderMetadata>> {
+  let cache = value
+    .cache_version
+    .map(|cache_version| LoaderCacheMetadata { cache_version });
   let filter = value.code_filter.map(into_loader_filter);
   let parallel = value.parallel.unwrap_or(false);
   if cache.is_none() && filter.is_none() && !parallel {
@@ -1042,9 +1038,7 @@ impl From<FuncUseCtx> for RawFuncUseCtx {
 }
 
 fn into_module_rule_use_loader(rule_use: RawModuleRuleUse) -> ModuleRuleUseLoader {
-  let metadata = rule_use
-    .metadata
-    .and_then(|metadata| into_loader_metadata(&rule_use.loader, metadata));
+  let metadata = rule_use.metadata.and_then(into_loader_metadata);
   ModuleRuleUseLoader::from(ModuleRuleUseLoaderInner {
     loader: rule_use.loader,
     options: rule_use.options,

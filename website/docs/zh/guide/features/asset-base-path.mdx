@@ -20,7 +20,7 @@ Rspack 提供了 [output.publicPath](/config/output#outputpublicpath) 选项，�
 
 将 `output.publicPath` 设置为 `/`，则资源路径会相对于根路径。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     publicPath: '/',
@@ -34,7 +34,7 @@ export default {
 
 如果你的应用需要部署在某个子目录下，可以将 `output.publicPath` 设置为对应的子目录路径：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     publicPath: '/assets/',
@@ -55,7 +55,7 @@ export default {
 
 在使用 CDN 来部署静态资源时，你可以根据环境变量来设置 `output.publicPath`，在生产构建时设置为 CDN 的 URL 前缀。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isProd = process.env.NODE_ENV === 'production';
 
 export default {
@@ -78,7 +78,7 @@ export default {
 
 首先创建一个 `publicPath.js`：
 
-```js title="publicPath.js"
+```js filename="publicPath.js"
 import.meta.rspackPublicPath =
   location.hostname === 'foo.com'
     ? 'https://cdn1.com/assets/'
@@ -87,7 +87,7 @@ import.meta.rspackPublicPath =
 
 然后在入口文件的第一行引入它，以确保 `publicPath` 在异步资源被加载之前被设置：
 
-```js title="entry.js"
+```js filename="entry.js"
 import './publicPath.js';
 import './others.js';
 ```
@@ -98,7 +98,7 @@ import './others.js';
 
 你只需要将 `output.publicPath` 设置为 `'auto'` 即可：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     // 当 `target` 为 `'web'` 或 `'webworker'` 时，这是默认值
@@ -152,7 +152,7 @@ console.log(baseUri);
 
 例如，下面通过 `publicPath: ''` 为图片生成相对资源 URL，再由基准 URI 确定图片的完整地址：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     publicPath: '',
@@ -166,7 +166,7 @@ export default {
 
 接着，在应用中将基准 URI 设置为部署目录，再创建图片 URL：
 
-```js title="src/index.js"
+```js filename="src/index.js"
 // 目录地址应以 / 结尾。
 import.meta.rspackBaseUri = 'https://example.com/app/';
 

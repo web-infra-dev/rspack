@@ -2,8 +2,8 @@ use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 use rspack_core::{
-  Content, ModuleFactoryCreateData, NormalModuleFactoryResolveForScheme, NormalModuleReadResource,
-  Plugin, ResourceData, Scheme,
+  Content, DataUriResource, ModuleFactoryCreateData, NormalModuleFactoryResolveForScheme,
+  NormalModuleReadResource, Plugin, ResourceData, Scheme,
 };
 use rspack_error::Result;
 use rspack_fs::ReadableFileSystem;
@@ -28,15 +28,22 @@ async fn resolve_for_scheme(
   if scheme.is_data()
     && let Some(captures) = URI_REGEX.captures(resource_data.resource())
   {
+    let uri = resource_data.resource().to_owned();
+    let path = resource_data
+      .path()
+      .map_or_default(|p| p.as_str().to_owned());
     let mimetype = captures.get(1).map_or_default(|i| i.as_str()).to_owned();
     let parameters = captures.get(2).map_or_default(|i| i.as_str()).to_owned();
     let encoding = captures.get(3).map_or_default(|i| i.as_str()).to_owned();
     let encoded_content = captures.get(4).map_or_default(|i| i.as_str()).to_owned();
-    resource_data.set_mimetype(mimetype);
-    resource_data.set_parameters(parameters);
-    resource_data.set_encoding(encoding);
-    resource_data.set_encoded_content(encoded_content);
-    return Ok(None);
+    resource_data.set_kind(DataUriResource::new(
+      uri,
+      path,
+      mimetype,
+      parameters,
+      encoding,
+      encoded_content,
+    ));
   }
   Ok(None)
 }

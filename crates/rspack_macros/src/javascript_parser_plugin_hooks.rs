@@ -1,27 +1,25 @@
 use quote::quote;
 use syn::{ImplItem, ItemImpl, Result, parse_macro_input, parse_quote};
 
+syn::custom_keyword!(builtin);
+
 pub fn expand(
   args: proc_macro::TokenStream,
   tokens: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
-  if !proc_macro2::TokenStream::from(args).is_empty() {
-    return syn::Error::new(
-      proc_macro2::Span::call_site(),
-      "attribute does not accept arguments",
-    )
-    .to_compile_error()
-    .into();
+  let is_builtin = !args.is_empty();
+  if is_builtin {
+    parse_macro_input!(args as builtin);
   }
 
   let mut input = parse_macro_input!(tokens as ItemImpl);
-  match expand_impl(&mut input) {
-    Ok(()) => quote!(#input).into(),
+  match expand_impl(&mut input, is_builtin) {
+    Ok(metadata) => quote!(#input #metadata).into(),
     Err(err) => err.to_compile_error().into(),
   }
 }
 
-fn expand_impl(input: &mut ItemImpl) -> Result<()> {
+fn expand_impl(input: &mut ItemImpl, is_builtin: bool) -> Result<proc_macro2::TokenStream> {
   let Some((_, trait_path, _)) = &input.trait_ else {
     return Err(syn::Error::new_spanned(
       &input.self_ty,
@@ -58,17 +56,23 @@ fn expand_impl(input: &mut ItemImpl) -> Result<()> {
     hook_variants.push(hook_variant_ident(&func.sig.ident)?);
   }
 
-  let body = if let Some(first) = hook_variants.first() {
-    let rest = &hook_variants[1..];
-    quote! {
-      ::rspack_plugin_javascript::JavascriptParserPluginHooks::empty()
-        .with(::rspack_plugin_javascript::JavascriptParserPluginHook::#first)
-        #(.with(::rspack_plugin_javascript::JavascriptParserPluginHook::#rest))*
-    }
+  let mask = quote! {
+    ::rspack_plugin_javascript::JavascriptParserPluginHooks::empty()
+      #(.with(::rspack_plugin_javascript::JavascriptParserPluginHook::#hook_variants))*
+  };
+
+  // Built-ins have concrete types. Share their mask with the static drive
+  // while keeping the trait object API for dynamically registered instances.
+  let (metadata, body) = if is_builtin {
+    let ty = &input.self_ty;
+    let metadata = quote! {
+      impl #ty {
+        pub(crate) const PARSER_HOOKS: ::rspack_plugin_javascript::JavascriptParserPluginHooks = #mask;
+      }
+    };
+    (metadata, quote!(Self::PARSER_HOOKS))
   } else {
-    quote! {
-      ::rspack_plugin_javascript::JavascriptParserPluginHooks::empty()
-    }
+    (quote!(), mask)
   };
 
   input.items.insert(
@@ -80,7 +84,7 @@ fn expand_impl(input: &mut ItemImpl) -> Result<()> {
     },
   );
 
-  Ok(())
+  Ok(metadata)
 }
 
 fn hook_variant_ident(method_ident: &syn::Ident) -> Result<syn::Ident> {
