@@ -76,7 +76,7 @@ impl DirectoryAnalyzer {
     let manager = Arc::new(WatcherManager::default().with_follow_symlinks(follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let (tx, events) = unbounded_channel();
-    let trigger = Arc::new(Trigger::new(manager, tx, None));
+    let trigger = Arc::new(Trigger::new(manager, tx, None, None));
     Self {
       state,
       trigger,

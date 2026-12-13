@@ -93,6 +93,7 @@ pub(crate) struct DirAttachOutcome {
 pub struct WatcherManager {
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
+  top_level_hops: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) absent_dws: InternedPathDashSet,
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
@@ -110,11 +111,48 @@ impl WatcherManager {
     Self {
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
+      top_level_hops: RwLock::new(FxHashMap::default()),
       absent_dws: InternedPathDashSet::default(),
       ignored,
       follow_symlinks,
       closed: Arc::new(AtomicBool::new(false)),
     }
+  }
+
+  pub(crate) fn add_top_level_hop(&self, path: &InternedPath) {
+    let key = normalize_dir_path(path);
+    let mut hops = self
+      .top_level_hops
+      .write()
+      .expect("top_level_hops poisoned");
+    *hops.entry(key).or_insert(0) += 1;
+  }
+
+  pub(crate) fn remove_top_level_hop(&self, path: &InternedPath) {
+    let key = normalize_dir_path(path);
+    let mut hops = self
+      .top_level_hops
+      .write()
+      .expect("top_level_hops poisoned");
+    if let Some(count) = hops.get_mut(&key) {
+      *count = count.saturating_sub(1);
+      if *count == 0 {
+        hops.remove(&key);
+      }
+    }
+  }
+
+  pub(crate) fn has_top_level_hop(&self, norm: &InternedPath) -> bool {
+    let hops = self.top_level_hops.read().expect("top_level_hops poisoned");
+    !hops.is_empty() && hops.contains_key(norm)
+  }
+
+  pub(crate) fn has_top_level_hop_at_or_below(&self, norm: &InternedPath) -> bool {
+    let hops = self.top_level_hops.read().expect("top_level_hops poisoned");
+    if hops.is_empty() {
+      return false;
+    }
+    hops.contains_key(norm) || hops.keys().any(|hop| hop.starts_with(norm))
   }
 
   fn record_ancestor_dw_insert(&self, norm: &InternedPath) {

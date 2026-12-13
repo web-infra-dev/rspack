@@ -140,8 +140,10 @@ pub struct FsWatcherOptions {
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
 
-pub(crate) const USE_DIRECTORY_WATCHES: bool =
-  cfg!(not(any(target_os = "macos", target_os = "windows")));
+pub(crate) const USE_DIRECTORY_WATCHES: bool = cfg!(any(
+  feature = "testing",
+  not(any(target_os = "macos", target_os = "windows"))
+));
 
 #[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
@@ -234,7 +236,7 @@ fn merge_watch_patterns(
     .collect()
 }
 
-enum WatcherOp {
+pub(crate) enum WatcherOp {
   Watch {
     files: (Vec<InternedPath>, Vec<InternedPath>),
     directories: (Vec<InternedPath>, Vec<InternedPath>),
@@ -242,6 +244,10 @@ enum WatcherOp {
     start_time: SystemTime,
     event_aggregate_handler: Box<dyn EventAggregateHandler + Send>,
     event_handler: Box<dyn EventHandler + Send>,
+    done: oneshot::Sender<()>,
+  },
+  RefreshSymlinks {
+    path: InternedPath,
     done: oneshot::Sender<()>,
   },
   Close {
@@ -279,7 +285,13 @@ impl FsWatcher {
     let manager = Arc::new(WatcherManager::new(matcher, options.follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let disk_watcher_cell = Some(Arc::new(OnceLock::new()));
-    let trigger = Arc::new(Trigger::new(manager, tx, disk_watcher_cell.clone()));
+    let refresh_ops_cell = options.follow_symlinks.then(|| Arc::new(OnceLock::new()));
+    let trigger = Arc::new(Trigger::new(
+      manager,
+      tx,
+      disk_watcher_cell.clone(),
+      refresh_ops_cell.clone(),
+    ));
     let analyzer = Arc::clone(&trigger.analyzer);
     let disk_watcher = Arc::new(Mutex::new(DiskWatcher::new(
       options.follow_symlinks,
@@ -304,10 +316,15 @@ impl FsWatcher {
       trigger: Arc::clone(&trigger),
     };
 
+    let op_tx = spawn_owner_thread(inner);
+    if let Some(cell) = refresh_ops_cell {
+      let _ = cell.set(op_tx.downgrade());
+    }
+
     Self {
       paused,
       trigger,
-      op_tx: spawn_owner_thread(inner),
+      op_tx,
       state,
       aggregated,
       #[cfg(feature = "testing")]
@@ -464,6 +481,13 @@ fn spawn_owner_thread(mut inner: FsWatcherInner) -> mpsc::UnboundedSender<Watche
             .await;
           let _ = done.send(());
         }
+        WatcherOp::RefreshSymlinks { done, .. } if closed => {
+          drop(done);
+        }
+        WatcherOp::RefreshSymlinks { path, done } => {
+          inner.refresh_symlinks(path).await;
+          let _ = done.send(());
+        }
         WatcherOp::Close { done } if closed => {
           let _ = done.send(Ok(()));
         }
@@ -508,6 +532,29 @@ impl FsWatcherInner {
       .wait_for_execute(event_aggregate_handler, event_handler)
       .await;
 
+    self.dispatch_delta_followups(delta).await;
+  }
+
+  async fn refresh_symlinks(&mut self, changed_path: InternedPath) {
+    self.state.reset();
+    let Some(delta) = self
+      .state
+      .refresh_symlinks_for_path(&changed_path, SystemTime::now())
+      .await
+    else {
+      return;
+    };
+    if let Err(error) = self.sync_disk_watcher() {
+      tracing::warn!(
+        target: "rspack_watcher::disk_watcher",
+        path = ?changed_path,
+        "failed to sync disk watcher after symlink refresh: {error:?}",
+      );
+    }
+    self.dispatch_delta_followups(delta).await;
+  }
+
+  async fn dispatch_delta_followups(&self, delta: subscriptions::SubscriptionDelta) {
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = &trigger {
       for event in delta.attach_events {
@@ -552,6 +599,11 @@ impl FsWatcherInner {
       .update_with_start_time(files, directories, missing, start_time)
       .await?;
 
+    self.sync_disk_watcher()?;
+    Ok(delta)
+  }
+
+  fn sync_disk_watcher(&mut self) -> Result<()> {
     let explicit_patterns = self.analyzer.analyze(self.state.view());
     let watch_result = {
       let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
@@ -568,7 +620,6 @@ impl FsWatcherInner {
       self.analyzer.invalidate_all();
       return Err(error);
     }
-
-    Ok(delta)
+    Ok(())
   }
 }

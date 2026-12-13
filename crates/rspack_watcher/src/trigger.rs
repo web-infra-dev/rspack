@@ -1,9 +1,12 @@
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use rspack_paths::InternedPath;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::{
+  mpsc::{UnboundedSender, WeakUnboundedSender, unbounded_channel},
+  oneshot,
+};
 
-use super::{FsEvent, FsEventKind, ResolvedEvents};
+use super::{FsEvent, FsEventKind, ResolvedEvents, WatcherOp};
 use crate::{
   analyzer::{Analyzer, RecommendedAnalyzer},
   disk_watcher::DiskWatcher,
@@ -36,10 +39,11 @@ pub struct Trigger {
 }
 
 impl Trigger {
-  pub fn new(
+  pub(crate) fn new(
     manager: Arc<WatcherManager>,
     tx: UnboundedSender<ResolvedEvents>,
     disk_watcher: Option<Arc<OnceLock<Weak<Mutex<DiskWatcher>>>>>,
+    refresh_ops: Option<Arc<OnceLock<WeakUnboundedSender<WatcherOp>>>>,
   ) -> Self {
     let (pending, mut incoming) = unbounded_channel::<TriggerMessage>();
     let analyzer = Arc::new(RecommendedAnalyzer::default());
@@ -58,7 +62,7 @@ impl Trigger {
                 .as_deref()
                 .and_then(OnceLock::get)
                 .and_then(Weak::upgrade);
-              if let Some(resolved) = process_watch_event(
+              let processed = process_watch_event(
                 &manager,
                 &processor_analyzer,
                 &path,
@@ -66,8 +70,25 @@ impl Trigger {
                 origin,
                 disk_watcher_arc.as_ref(),
               )
-              .await
+              .await;
+              if let Some(refresh_path) = processed.refresh_symlink
+                && let Some(op_tx) = refresh_ops
+                  .as_deref()
+                  .and_then(OnceLock::get)
+                  .and_then(WeakUnboundedSender::upgrade)
               {
+                let (done_tx, done_rx) = oneshot::channel();
+                if op_tx
+                  .send(WatcherOp::RefreshSymlinks {
+                    path: refresh_path,
+                    done: done_tx,
+                  })
+                  .is_ok()
+                {
+                  let _ = done_rx.await;
+                }
+              }
+              if let Some(resolved) = processed.resolved {
                 let _ = tx.send(resolved);
               }
             }

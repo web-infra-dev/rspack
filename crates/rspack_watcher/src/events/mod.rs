@@ -55,6 +55,20 @@ enum ClassifiedEvent {
   },
 }
 
+pub(crate) struct ProcessedEvent {
+  pub(crate) resolved: Option<ResolvedEvents>,
+  pub(crate) refresh_symlink: Option<InternedPath>,
+}
+
+impl ProcessedEvent {
+  fn empty() -> Self {
+    Self {
+      resolved: None,
+      refresh_symlink: None,
+    }
+  }
+}
+
 /// Processes a single file system event directly against `WatcherManager`'s
 /// `DirectoryWatcher` graph.
 ///
@@ -69,17 +83,17 @@ pub(crate) async fn process_watch_event(
   kind: FsEventKind,
   origin: EventOrigin,
   disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
-) -> Option<ResolvedEvents> {
+) -> ProcessedEvent {
   let appeared = matches!(origin, EventOrigin::Disk { appeared: true })
     || (matches!(origin, EventOrigin::Injected) && kind == FsEventKind::Create);
 
   let target = EventTarget::new(path);
   if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(target.path.as_ref()).await {
-    return None;
+    return ProcessedEvent::empty();
   }
 
   if matches!(origin, EventOrigin::Disk { .. }) && !is_relevant_disk_event(manager, &target) {
-    return None;
+    return ProcessedEvent::empty();
   }
 
   let explicit_remove = kind == FsEventKind::Remove && !matches!(origin, EventOrigin::Disk { .. });
@@ -93,9 +107,13 @@ pub(crate) async fn process_watch_event(
         && kind != FsEventKind::Remove
         && manager.is_ignored_path(target.path.as_ref()).await
       {
-        return None;
+        return ProcessedEvent::empty();
       }
-      return handle_remove_event(
+      let refresh_symlink = (!matches!(origin, EventOrigin::Scan)
+        && manager.follow_symlinks
+        && manager.has_top_level_hop_at_or_below(&target.norm))
+      .then(|| target.norm.clone());
+      let resolved = handle_remove_event(
         manager,
         analyzer,
         &target,
@@ -105,6 +123,10 @@ pub(crate) async fn process_watch_event(
           now,
         },
       );
+      return ProcessedEvent {
+        resolved,
+        refresh_symlink,
+      };
     }
     ClassifiedEvent::Present {
       kind,
@@ -112,6 +134,11 @@ pub(crate) async fn process_watch_event(
       entry,
     } => (kind, replaced_on_disk, entry),
   };
+
+  let refresh_symlink = (!matches!(origin, EventOrigin::Scan)
+    && manager.follow_symlinks
+    && (entry.is_symlink || manager.has_top_level_hop(&target.norm)))
+  .then(|| target.norm.clone());
 
   if explicit_remove {
     clear_replaced_entry(manager, &target, matches!(origin, EventOrigin::Scan));
@@ -122,7 +149,10 @@ pub(crate) async fn process_watch_event(
     symlink_watch_patterns,
   } = update_present_entry(manager, &target, &entry, origin, appeared).await
   else {
-    return None;
+    return ProcessedEvent {
+      resolved: None,
+      refresh_symlink,
+    };
   };
 
   if let Some(dw_lock) = disk_watcher
@@ -169,12 +199,17 @@ pub(crate) async fn process_watch_event(
     }
   }
 
-  (!assoc.dependencies.is_empty() || !recovery.recovered.is_empty()).then(|| ResolvedEvents {
-    dependencies: assoc.dependencies,
-    raw: assoc.raw,
-    recovered: recovery.recovered.into_vec(),
-    context_removal: None,
-  })
+  let resolved =
+    (!assoc.dependencies.is_empty() || !recovery.recovered.is_empty()).then(|| ResolvedEvents {
+      dependencies: assoc.dependencies,
+      raw: assoc.raw,
+      recovered: recovery.recovered.into_vec(),
+      context_removal: None,
+    });
+  ProcessedEvent {
+    resolved,
+    refresh_symlink,
+  }
 }
 
 fn classify_event(

@@ -349,7 +349,7 @@ mod tests {
   fn create_disk_watcher() -> DiskWatcher {
     let (tx, _rx) = mpsc::unbounded_channel();
     let manager = Arc::new(WatcherManager::default());
-    let trigger = Arc::new(trigger::Trigger::new(manager, tx, None));
+    let trigger = Arc::new(trigger::Trigger::new(manager, tx, None, None));
     DiskWatcher::new(false, None, trigger)
   }
 
