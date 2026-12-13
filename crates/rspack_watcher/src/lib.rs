@@ -477,7 +477,11 @@ impl FsWatcher {
   pub fn trigger_event(&self, path: &InternedPath, kind: FsEventKind) {
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = trigger {
-      trigger.on_event(path, kind);
+      if let Some(resolved) = self.state.resolve_injected_event_path(path) {
+        trigger.on_event(&resolved, kind);
+      } else {
+        trigger.on_event(path, kind);
+      }
     }
   }
 

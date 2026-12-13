@@ -240,6 +240,29 @@ impl LogicalSubscriptions {
       .any(|logical| path_matches_or_below(&logical.normalized_dir(), changed_norm))
   }
 
+  fn resolve_event_target(&self, path: &InternedPath) -> Option<InternedPath> {
+    let logical = LogicalPath::new(path.clone());
+    for kind in [LogicalEntryKind::File, LogicalEntryKind::Missing] {
+      if let Some(res) = self.entry_map(kind).get(&logical) {
+        return Some(match res {
+          FileResolution::Direct => path.clone(),
+          FileResolution::Targets(targets) => targets
+            .first()
+            .map_or_else(|| path.clone(), |target| target.as_interned().clone()),
+        });
+      }
+    }
+    if let Some(res) = self.directories.get(&logical) {
+      return Some(match res {
+        DirResolution::Direct => path.clone(),
+        DirResolution::Resolved { target, .. } => target
+          .as_ref()
+          .map_or_else(|| path.clone(), |target| target.as_interned().clone()),
+      });
+    }
+    None
+  }
+
   fn collect_affected_by_symlink_change(
     &self,
     changed_norm: &InternedPath,
@@ -357,6 +380,20 @@ impl SubscriptionState {
         }
       }
     });
+  }
+
+  /// Resolves an externally injected logical event path (e.g. from
+  /// `VirtualModulesPlugin`) to its watched physical target when
+  /// `follow_symlinks` is enabled.
+  pub(crate) fn resolve_injected_event_path(&self, path: &InternedPath) -> Option<InternedPath> {
+    if !self.manager.follow_symlinks {
+      return None;
+    }
+    if let Some(target) = self.lock_logical().resolve_event_target(path) {
+      return (target != *path).then_some(target);
+    }
+    let resolved = crate::link_resolver::LinkResolver::default().resolve(path);
+    resolved.first().filter(|target| **target != *path).cloned()
   }
 
   /// Fast-path check for whether a live filesystem event at `norm` may require

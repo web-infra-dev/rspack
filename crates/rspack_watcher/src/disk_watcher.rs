@@ -229,39 +229,77 @@ impl DiskWatcher {
         .or_insert(pattern.mode);
     }
 
-    // Collect paths that were removed or changed recursive mode, then unwatch them first.
-    let stale_paths: Vec<InternedPath> = self
+    // Collect paths that are no longer needed, then unwatch them first.
+    // Mode transitions (NonRecursive <-> Recursive) must NOT unwatch first:
+    // on Linux, `notify::unwatch` on a Recursive watch destroys descendant
+    // inotify descriptors (breaking explicit child watches and retained
+    // recursive ancestors), and unwatching before a failing upgrade/downgrade
+    // (e.g. EACCES) discards the previously working watch.
+    let stale_paths: Vec<(InternedPath, RecursiveMode)> = self
       .watch_patterns
       .entries
       .iter()
-      .filter(|(path, old_mode)| new_patterns.get(*path) != Some(*old_mode))
-      .map(|(path, _)| path.clone())
+      .filter(|(path, _)| !new_patterns.contains_key(*path))
+      .map(|(path, &mode)| (path.clone(), mode))
       .collect();
 
     #[cfg(target_os = "linux")]
     let mut invalidated_inodes: FxHashSet<(u64, u64)> = FxHashSet::default();
+    #[cfg(target_os = "linux")]
+    let mut unwatched_recursive: Vec<InternedPath> = Vec::new();
 
-    for path in &stale_paths {
+    for (path, old_mode) in &stale_paths {
       let shared_inode = self.unwatch_path(path);
       #[cfg(target_os = "linux")]
-      if let Some(inode) = shared_inode {
-        invalidated_inodes.insert(inode);
+      {
+        if let Some(inode) = shared_inode {
+          invalidated_inodes.insert(inode);
+        }
+        if *old_mode == RecursiveMode::Recursive {
+          unwatched_recursive.push(path.clone());
+        }
       }
       #[cfg(not(target_os = "linux"))]
-      let _ = shared_inode;
+      let _ = (shared_inode, old_mode);
     }
 
     #[cfg(target_os = "linux")]
-    let _ = self
-      .inodes
-      .drain_invalidated(&invalidated_inodes, &mut self.watch_patterns);
+    {
+      let _ = self
+        .inodes
+        .drain_invalidated(&invalidated_inodes, &mut self.watch_patterns);
+      if !unwatched_recursive.is_empty() {
+        // Removing a Recursive watch on Linux clears kernel inotify descriptors
+        // for all descendants; evict surviving descendants and recursive
+        // ancestors so `new_patterns` immediately re-establishes them.
+        let affected: Vec<InternedPath> = self
+          .watch_patterns
+          .entries
+          .iter()
+          .filter(|(existing, mode)| {
+            unwatched_recursive.iter().any(|removed| {
+              existing.starts_with(removed)
+                || (**mode == RecursiveMode::Recursive && removed.starts_with(existing))
+            })
+          })
+          .map(|(path, _)| path.clone())
+          .collect();
+        for path in affected {
+          let _ = self.inodes.remove(&path);
+          self.watch_patterns.remove(&path);
+        }
+      }
+    }
 
     for (path, mode) in new_patterns {
       let os_path = os_dir_path(&path);
-      if self.watch_patterns.get(&path) == Some(mode) && !self.inodes.is_stale(&path, &os_path) {
-        continue;
+      let stale_inode = self.inodes.is_stale(&path, &os_path);
+      match self.watch_patterns.get(&path) {
+        Some(RecursiveMode::Recursive) if !stale_inode => continue,
+        Some(existing) if existing == mode && !stale_inode => continue,
+        _ => {}
       }
-      if self.watch_patterns.get(&path).is_some() {
+      if stale_inode {
         let _ = self.unwatch_path(&path);
       }
 
@@ -309,28 +347,30 @@ impl DiskWatcher {
       Some(RecursiveMode::Recursive) if !stale_inode => return,
       Some(existing) if existing == mode && !stale_inode => return,
       Some(existing) => {
-        let shared_inode = self.unwatch_path(&path);
-        #[cfg(target_os = "linux")]
-        if let Some(inode) = shared_inode {
-          let mut invalidated = FxHashSet::default();
-          invalidated.insert(inode);
-          let affected = self
-            .inodes
-            .drain_invalidated(&invalidated, &mut self.watch_patterns);
-          for (rewatch_path, rewatch_mode) in affected {
-            let rewatch_os = os_dir_path(&rewatch_path);
-            if let Some(watcher) = &mut self.inner
-              && watcher
-                .watch(rewatch_os.as_std_path(), rewatch_mode)
-                .is_ok()
-            {
-              self.inodes.record(&rewatch_path, &rewatch_os);
-              self.watch_patterns.insert(rewatch_path, rewatch_mode);
+        if stale_inode {
+          let shared_inode = self.unwatch_path(&path);
+          #[cfg(target_os = "linux")]
+          if let Some(inode) = shared_inode {
+            let mut invalidated = FxHashSet::default();
+            invalidated.insert(inode);
+            let affected = self
+              .inodes
+              .drain_invalidated(&invalidated, &mut self.watch_patterns);
+            for (rewatch_path, rewatch_mode) in affected {
+              let rewatch_os = os_dir_path(&rewatch_path);
+              if let Some(watcher) = &mut self.inner
+                && watcher
+                  .watch(rewatch_os.as_std_path(), rewatch_mode)
+                  .is_ok()
+              {
+                self.inodes.record(&rewatch_path, &rewatch_os);
+                self.watch_patterns.insert(rewatch_path, rewatch_mode);
+              }
             }
           }
+          #[cfg(not(target_os = "linux"))]
+          let _ = shared_inode;
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = shared_inode;
         if existing == RecursiveMode::Recursive {
           RecursiveMode::Recursive
         } else {
