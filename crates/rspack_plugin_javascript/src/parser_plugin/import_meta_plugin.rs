@@ -224,9 +224,8 @@ impl ImportMetaBuiltinProperty {
     match self.property {
       ImportMetaKnownProperties::URL => Some(concat_string!(
         property,
-        ": \"",
-        ImportMetaPlugin::import_meta_url(parser),
-        "\""
+        ": ",
+        json_stringify_str(&ImportMetaPlugin::import_meta_url(parser))
       )),
       ImportMetaKnownProperties::WEBPACK => Some(concat_string!(
         property,
@@ -308,6 +307,36 @@ impl ImportMetaPlugin {
       .or_else(|| import_meta_runtime_api_from_property(name).map(|api| api.property))
   }
 
+  pub(crate) fn dynamic_property_name(
+    parser: &mut JavascriptParser,
+    name: Option<Atom>,
+    span: Span,
+  ) -> Option<Atom> {
+    // A speculative key must not introduce a dependency on React.
+    let message = match &name {
+      None => {
+        "Cannot determine the import.meta property at build time. Use a static key to access all supported properties."
+      }
+      Some(id)
+        if ImportMetaBuiltinProperty::from_property(id).is_some_and(|builtin| {
+          builtin.property == ImportMetaKnownProperties::RSPACK_RSC && builtin.enabled(parser)
+        }) =>
+      {
+        "A dynamic key cannot access import.meta.rspackRsc. Use a static key instead."
+      }
+      Some(_) => return name,
+    };
+    let mut warning: Error = create_traceable_error(
+      "Critical dependency".into(),
+      message.into(),
+      parser.source.to_string(),
+      span.into(),
+    );
+    warning.severity = Severity::Warning;
+    parser.add_warning(warning.into());
+    None
+  }
+
   fn preserve_property(import_meta: &ImportMeta, property: Option<&str>) -> bool {
     match import_meta {
       ImportMeta::PreserveUnknown => true,
@@ -320,9 +349,8 @@ impl ImportMetaPlugin {
   }
 
   fn import_meta_url(parser: &JavascriptParser) -> String {
-    Url::from_file_path(parser.resource_data.resource())
-      .expect("should be a path")
-      .into()
+    let resource = parser.resource_data.resource();
+    Url::from_file_path(resource).map_or_else(|_| resource.to_owned(), String::from)
   }
 
   fn import_meta_main(parser: &mut JavascriptParser) -> String {
@@ -627,7 +655,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
     parser: &mut JavascriptParser<'p>,
     expr: Expr,
   ) -> Option<bool> {
-    if expr.is_meta_property(parser.ast.ast) {
+    if expr.get_root_name(parser.ast.ast) == Some(expr_name::IMPORT_META) {
       return Some(true);
     }
     None
@@ -646,9 +674,27 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
         .get(&span)
         .cloned();
 
-      if let Some(referenced_properties_in_destructuring) = destructuring_assignment_properties {
+      if let Some(properties) = destructuring_assignment_properties {
         let mut content = String::from("({");
-        for (index, prop) in referenced_properties_in_destructuring.iter().enumerate() {
+        // Only synthesize dependency-free constants for an unknown key.
+        // Other properties can pull in runtime code or even modules like React.
+        if properties.has_dynamic_key {
+          if parser.compiler_options.output.module && Self::preserve_property(import_meta, None) {
+            content.push_str("...import.meta,");
+          }
+          for builtin in IMPORT_META_BUILTIN_PROPERTIES {
+            if matches!(
+              builtin.property,
+              ImportMetaKnownProperties::URL | ImportMetaKnownProperties::WEBPACK
+            ) && !properties.iter().any(|p| p.id == builtin.property_name())
+              && let Some(rendered) = builtin.render_destructuring(parser, span)
+            {
+              content.push_str(&rendered);
+              content.push(',');
+            }
+          }
+        }
+        for (index, prop) in properties.iter().enumerate() {
           if index > 0 {
             content.push(',');
           }

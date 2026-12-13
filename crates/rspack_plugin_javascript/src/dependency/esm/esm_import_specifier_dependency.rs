@@ -182,7 +182,7 @@ impl ESMImportSpecifierDependency {
         name.extend(stack.iter().map(|p| p.id.clone()));
         refs.push(
           ReferencedExport::from(name)
-            .with_can_mangle(stack.iter().all(|p| p.range.is_some()))
+            .with_can_mangle(stack.iter().all(|p| p.can_mangle))
             .with_can_inline(false)
             .with_ns_access(self.ns_access),
         );
@@ -319,8 +319,8 @@ impl Dependency for ESMImportSpecifierDependency {
   ) -> Vec<ReferencedExport> {
     let path = self.referenced_ids(module_graph);
     let mut ids = path.as_ref();
-    if ids.is_empty() {
-      return self.get_referenced_exports_in_destructuring(None);
+    if ids.is_empty() && self.properties.is_none() {
+      return create_exports_object_referenced();
     }
     let module = module_graph
       .get_module_by_dependency_id(&self.id)
@@ -344,9 +344,6 @@ impl Dependency for ESMImportSpecifierDependency {
     {
       match exports_type {
         ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
-          if ids.len() == 1 {
-            return self.get_referenced_exports_in_destructuring(None);
-          }
           ids = &ids[1..];
         }
         ExportsType::Dynamic => {
@@ -356,45 +353,60 @@ impl Dependency for ESMImportSpecifierDependency {
       }
     }
 
-    let (method_call, namespace_object_as_context) = match self.properties.as_deref() {
+    let exports_info = || exports_info_artifact.get_exports_info_data(&module.identifier());
+    let needs_receiver = match self.properties.as_deref() {
       Some(ImportProperties::Computed(suffix)) => {
-        (suffix.is_call, suffix.namespace_object_as_context)
+        suffix.is_call && suffix.namespace_object_as_context
       }
-      _ => (
-        self.call && !self.direct_import,
-        self.namespace_object_as_context,
-      ),
+      _ => {
+        self.call
+          && !self.direct_import
+          && (self.namespace_object_as_context
+            || should_reference_call_receiver(
+              ids,
+              exports_type,
+              exports_info_artifact,
+              exports_info(),
+            ))
+      }
     };
-    if method_call
-      && (namespace_object_as_context
-        || should_reference_call_receiver(
-          ids,
-          exports_type,
-          exports_info_artifact,
-          exports_info_artifact.get_exports_info_data(&module.identifier()),
-        ))
-    {
-      // A re-exported ESM namespace behaves like a direct namespace import.
-      // A synthetic namespace's default can be an object with prototype methods.
-      let receiver = &ids[..ids.len().saturating_sub(1)];
-      if !namespace_object_as_context
-        && let Some(info) = exports_info_artifact
-          .get_exports_info_data(&module.identifier())
-          .get_read_only_export_info_recursive(exports_info_artifact, receiver)
-        && !info.default_points_to_self()
-        && matches!(
-          get_terminal_binding(info, module_graph, exports_info_artifact),
-          Some(TerminalBinding::ExportsInfo(_))
-        )
-      {
-        return self.get_referenced_exports_in_destructuring(Some(ids));
-      }
-      ids = receiver;
-      if ids.is_empty() {
-        return create_exports_object_referenced();
+    if needs_receiver {
+      ids = &ids[..ids.len().saturating_sub(1)];
+    }
+    let mut refs = self.get_referenced_exports_in_destructuring((!ids.is_empty()).then_some(ids));
+    if self.properties.is_some() {
+      // A provided CommonJS export can still be a getter that observes its
+      // receiver. Narrow only to ESM bindings and namespace re-exports.
+      let is_binding = |path: &[Atom]| {
+        let Some(info) =
+          exports_info().get_read_only_export_info_recursive(exports_info_artifact, path)
+        else {
+          return false;
+        };
+        matches!(info.provided(), Some(ExportProvided::Provided))
+          && match get_terminal_binding(info, module_graph, exports_info_artifact) {
+            Some(TerminalBinding::ExportsInfo(_)) => true,
+            Some(TerminalBinding::ExportInfo(id)) => {
+              id.as_data(exports_info_artifact).terminal_binding()
+            }
+            None => false,
+          }
+      };
+      for r in &mut refs {
+        // The final key of an `in` test is never read.
+        let len = r
+          .name
+          .len()
+          .saturating_sub(usize::from(self.evaluated_in_operator));
+        if !r.can_mangle() && len > 0 && !is_binding(&r.name[..len]) {
+          let Some(prefix) = (1..len).rev().find(|&end| is_binding(&r.name[..end])) else {
+            return create_exports_object_referenced();
+          };
+          r.name.truncate(prefix);
+        }
       }
     }
-    self.get_referenced_exports_in_destructuring(Some(ids))
+    refs
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
@@ -788,7 +800,9 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
         .get_exports_info_data(&module.identifier());
       referenced_properties.traverse_on_enter(&mut |stack| {
         let prop = stack.last().expect("should have last");
-        let Some(range) = prop.range else { return };
+        if !prop.can_mangle {
+          return;
+        }
         let mut concated_ids = prefixed_ids.clone();
         concated_ids.extend(stack.iter().map(|p| p.id.clone()));
         let Some(new_name) = exports_info
@@ -814,7 +828,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
         } else {
           key
         };
-        source.replace(range.start, range.end, content, None);
+        source.replace(prop.range.start, prop.range.end, content, None);
       });
     }
   }

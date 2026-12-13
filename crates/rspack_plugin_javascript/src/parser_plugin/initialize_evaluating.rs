@@ -28,7 +28,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
   ) -> Option<BasicEvaluatedExpression<'p>> {
     let ast = parser.ast.ast;
     let args = expr.arguments(ast);
-    if args.len() != 1 {
+    if args.len() != 1
+      || !matches!(name, "String" | "Number" | "Boolean")
+      || parser.plugin_drive().can_rename(parser, name) == Some(true)
+    {
       return None;
     }
     let arg = parser.evaluate_expression(ast.first(args)?.as_expr(ast)?);

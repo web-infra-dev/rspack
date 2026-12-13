@@ -18,6 +18,7 @@ use std::{
 
 use bitflags::bitflags;
 pub use call_hooks_name::CallHooksName;
+pub(crate) use property_key::PropertyKeyKind;
 use rspack_cacheable::{
   cacheable,
   with::{AsCacheable, AsOption, AsPreset, AsVec},
@@ -38,7 +39,7 @@ use swc_next_ecma_ast::{
   ArrayPattern, AssignmentPattern, Ast, BindingIdentifier, BindingPattern, BindingPatternData,
   BindingRestElement, CallExpression, Decl, DeclData, Expr, ExprData, GetSpan, IdentifierReference,
   MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
-  SourceType, Span, SymbolId, TemplateLiteral, ThisExpression,
+  SourceType, Span, TemplateLiteral, ThisExpression,
 };
 pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
@@ -368,8 +369,8 @@ impl From<Span> for StatementPath {
 #[cacheable]
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct DestructuringAssignmentProperty {
-  /// Source range that can be renamed. Computed keys evaluated at runtime have none.
-  pub range: Option<DependencyRange>,
+  pub range: DependencyRange,
+  pub can_mangle: bool,
   #[cacheable(with=AsPreset)]
   pub id: Atom,
   #[cacheable(omit_bounds, with=AsOption<AsCacheable>)]
@@ -382,10 +383,12 @@ pub struct DestructuringAssignmentProperty {
 pub struct DestructuringAssignmentProperties {
   #[cacheable(with=AsVec<AsCacheable>)]
   inner: FxIndexSet<DestructuringAssignmentProperty>,
+  pub(crate) has_dynamic_key: bool,
 }
 
 impl Hash for DestructuringAssignmentProperties {
   fn hash<H: Hasher>(&self, state: &mut H) {
+    self.has_dynamic_key.hash(state);
     for prop in &self.inner {
       prop.hash(state);
     }
@@ -398,6 +401,7 @@ impl DestructuringAssignmentProperties {
   }
 
   pub fn extend(&mut self, other: Self) {
+    self.has_dynamic_key |= other.has_dynamic_key;
     self.inner.extend(other.inner);
   }
 
@@ -511,8 +515,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) statement_path: Vec<StatementPath>,
   pub(crate) prev_statement: Option<StatementPath>,
   pub is_esm: bool,
-  pub(crate) const_initializers: FxHashMap<SymbolId, Expr>,
-  property_key_reads: Option<u8>,
+  pub(crate) property_key_kind: Option<PropertyKeyKind>,
   property_accesses: Vec<walk::PropertyAccess>,
   pub(crate) destructuring_assignment_properties: DestructuringAssignmentPropertiesMap,
   pub(crate) dynamic_import_references: ImportsReferencesState,
@@ -716,8 +719,7 @@ impl<'parser> JavascriptParser<'parser> {
       worker_index: 0,
       module_identifier,
       member_expr_in_optional_chain: false,
-      const_initializers: Default::default(),
-      property_key_reads: None,
+      property_key_kind: None,
       property_accesses: Vec::new(),
       destructuring_assignment_properties: Default::default(),
       dynamic_import_references: Default::default(),
@@ -1640,31 +1642,42 @@ impl<'parser> JavascriptParser<'parser> {
     pattern: ObjectPattern,
     expr: Expr,
   ) -> Option<Expr> {
+    self.collect_destructuring_assignment(pattern, expr, false)
+  }
+
+  fn collect_destructuring_assignment(
+    &mut self,
+    pattern: ObjectPattern,
+    expr: Expr,
+    awaited: bool,
+  ) -> Option<Expr> {
     let ast = self.ast.ast;
     let drive = self.plugin_drive();
-    let expr = if let Some(await_expr) = expr.as_await_expression(ast) {
-      await_expr.argument(ast)
+    let (expr, awaited) = if let Some(await_expr) = expr.as_await_expression(ast) {
+      (await_expr.argument(ast), true)
     } else {
-      expr
+      (expr, awaited)
     };
     let destructuring = if let Some(assign) = expr.as_assignment_expression(ast)
       && let Some(obj_pat) = assign.left(ast).as_object_assignment_target(ast)
     {
-      self.enter_destructuring_assignment(obj_pat, assign.right(ast))
+      self.collect_destructuring_assignment(obj_pat, assign.right(ast), awaited)
+    } else if awaited && expr.as_import_expression(ast).is_none() && !expr.is_meta_property(ast) {
+      // Awaiting a namespace observes its `then` export before destructuring.
+      None
     } else {
       let can_collect = drive
         .can_collect_destructuring_assignment_properties(self, expr)
         .unwrap_or_default();
       can_collect.then_some(expr)
     };
-    let destructuring_span = destructuring.map(|destructuring| destructuring.span(ast));
-    if let Some(destructuring_span) = destructuring_span
+    if let Some(target) = destructuring
       && let Some(keys) =
-        self.collect_destructuring_assignment_properties_from_object_pattern(pattern)
+        self.collect_destructuring_assignment_properties_from_object_pattern(pattern, Some(target))
     {
       self
         .destructuring_assignment_properties
-        .add(destructuring_span, keys);
+        .add(target.span(ast), keys);
     }
     destructuring
   }
@@ -1795,7 +1808,22 @@ impl<'parser> JavascriptParser<'parser> {
   // FIXME: should mv it to plugin(for example `parse.hooks.evaluate for`)
   fn evaluating(&mut self, expr: Expr) -> Option<BasicEvaluatedExpression<'parser>> {
     let ast = self.ast.ast;
-    match ast.expr_data(expr) {
+    let data = ast.expr_data(expr);
+    // Calls (including implicit array coercion) can dispatch to user code
+    // even when the evaluator knows the result for unmodified built-ins.
+    if self.property_key_kind.is_some()
+      && matches!(
+        data,
+        ExprData::CallExpression(_)
+          | ExprData::ChainExpression(_)
+          | ExprData::TaggedTemplateExpression(_)
+          | ExprData::ArrayExpression(_)
+          | ExprData::NewExpression(_)
+      )
+    {
+      self.property_key_kind = Some(PropertyKeyKind::Runtime);
+    }
+    match data {
       ExprData::TemplateLiteral(tpl) => eval::eval_tpl_expression(self, tpl),
       ExprData::TaggedTemplateExpression(tagged_tpl) => {
         eval::eval_tagged_tpl_expression(self, tagged_tpl)
@@ -1822,11 +1850,6 @@ impl<'parser> JavascriptParser<'parser> {
         }
       }
       ExprData::MemberExpression(member) => eval::eval_member_expression(self, member, expr),
-      ExprData::IdentifierReference(ident)
-        if self.property_key_reads.is_some() && self.active_synthetic_ast.is_none() =>
-      {
-        self.evaluate_key_binding(ident)
-      }
       ExprData::IdentifierReference(ident) => {
         let span = ident.span(ast);
         let name = ast.get_utf8(ident.name(ast));
@@ -1844,7 +1867,10 @@ impl<'parser> JavascriptParser<'parser> {
         {
           call_hooks_name::call_hooks_info(state, self, evaluate)
         } else {
-          self.evaluate_free_identifier(name, span)
+          evaluate(self, name).or_else(|| {
+            (name == "undefined")
+              .then(|| eval::evaluate_to_undefined(span.real_lo(), span.real_hi()))
+          })
         };
         result.or_else(|| {
           // Hooks can change binding state, but not this AST's resolution.
@@ -1907,19 +1933,6 @@ impl<'parser> JavascriptParser<'parser> {
       }
       _ => None,
     }
-  }
-
-  // Plugin replacements also apply to the global `undefined`.
-  fn evaluate_free_identifier(
-    &mut self,
-    name: &str,
-    span: Span,
-  ) -> Option<BasicEvaluatedExpression<'parser>> {
-    let (start, end) = (span.real_lo(), span.real_hi());
-    self
-      .plugin_drive()
-      .evaluate_identifier(self, name, None, start, end)
-      .or_else(|| (name == "undefined").then(|| eval::evaluate_to_undefined(start, end)))
   }
 
   pub fn to_dependency_location(&mut self, range: DependencyRange) -> Option<DependencyLocation> {

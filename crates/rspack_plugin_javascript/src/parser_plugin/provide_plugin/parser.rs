@@ -11,7 +11,8 @@ use swc_next_ecma_ast::{CallExpression, GetSpan, Span};
 use super::{super::JavascriptParserPlugin, ProvideValue, VALUE_DEP_PREFIX};
 use crate::{
   dependency::ProvideDependency,
-  visitors::{HookMemberExpression, JavascriptParser},
+  utils::eval::BasicEvaluatedExpression,
+  visitors::{ExpressionExpressionInfo, HookMemberExpression, JavascriptParser},
 };
 
 const SOURCE_DOT: &str = r#"."#;
@@ -65,6 +66,19 @@ impl ProvideParserPlugin {
 
 #[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ProvideParserPlugin {
+  fn evaluate_identifier(
+    &self,
+    _parser: &mut JavascriptParser<'p>,
+    name: &str,
+    _member_expr_info: Option<&ExpressionExpressionInfo>,
+    start: u32,
+    end: u32,
+  ) -> Option<BasicEvaluatedExpression<'p>> {
+    // Override the literal fallback without making local aliases renamable.
+    (name == "undefined" && self.provide.contains_key(name))
+      .then(|| BasicEvaluatedExpression::with_range(start, end))
+  }
+
   fn can_rename(&self, _parser: &mut JavascriptParser<'p>, str: &str) -> Option<bool> {
     self.names.contains(str).then_some(true)
   }

@@ -28,7 +28,7 @@ use crate::{
   },
   visitors::{
     AllowedMemberTypes, AtomMembers, ExportedVariableInfo, ExpressionExpressionInfo,
-    HookMemberExpression, JavascriptParser, MemberExpressionInfo, TagInfoData,
+    HookMemberExpression, JavascriptParser, MemberExpressionInfo, PropertyKeyKind, TagInfoData,
     get_non_optional_member_chain_from_expr, get_non_optional_member_chain_from_member,
     get_non_optional_part,
   },
@@ -224,7 +224,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       return None;
     };
     let left = parser.evaluate_property_key(expr.left(ast))?;
-    if !left.can_rewrite {
+    if left.kind != PropertyKeyKind::Static {
       return None;
     }
     let members = right.members().map_or_default(|v| v.as_slice());

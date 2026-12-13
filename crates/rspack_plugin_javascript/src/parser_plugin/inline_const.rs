@@ -9,11 +9,12 @@ use crate::{
     BasicEvaluatedExpression, evaluate_to_boolean, evaluate_to_null, evaluate_to_number,
     evaluate_to_string, evaluate_to_undefined,
   },
-  visitors::{JavascriptParser, TagInfoData, scope_info::VariableInfoFlags},
+  visitors::{JavascriptParser, PropertyKeyKind, TagInfoData, scope_info::VariableInfoFlags},
 };
 
 pub const INLINABLE_CONST_TAG: &str = "inlinable const";
-pub(crate) const MAX_EVALUATED_CONST_STRING_LEN: usize = 4096;
+const KEY_CONST_TAG: &str = "local const for property keys";
+const MAX_EVALUATED_CONST_STRING_LEN: usize = 4096;
 
 #[derive(Debug, Clone)]
 pub enum EvaluatedConstValue {
@@ -21,6 +22,7 @@ pub enum EvaluatedConstValue {
   Undefined,
   Boolean(bool),
   Number(f64),
+  BigInt(num_bigint::BigInt),
   String(Arc<str>),
 }
 
@@ -50,19 +52,29 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
     start: u32,
     end: u32,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    if for_name != INLINABLE_CONST_TAG {
-      return None;
+    match for_name {
+      INLINABLE_CONST_TAG => {}
+      KEY_CONST_TAG if parser.property_key_kind.is_some() => {}
+      _ => return None,
     }
     // Propagate constants so intra-module consumers and subsequent const declarations can evaluate
     // them independent of the cross-module inlineExports SHORT_SIZE threshold.
     let tag_info = parser
       .definitions_db
       .expect_get_tag_info(parser.current_tag_info?);
-    let value = &ConstValueData::downcast_ref(tag_info.data.as_deref()?).value;
-    Some(match value {
+    let data = ConstValueData::downcast_ref(tag_info.data.as_deref()?);
+    if let Some(kind) = &mut parser.property_key_kind {
+      *kind = (*kind).max(PropertyKeyKind::Preserve);
+    }
+    Some(match &data.value {
       EvaluatedConstValue::Null => evaluate_to_null(start, end),
       EvaluatedConstValue::Undefined => evaluate_to_undefined(start, end),
       EvaluatedConstValue::Boolean(v) => evaluate_to_boolean(*v, start, end),
+      EvaluatedConstValue::BigInt(v) => {
+        let mut result = BasicEvaluatedExpression::with_range(start, end);
+        result.set_bigint(v.clone());
+        result
+      }
       EvaluatedConstValue::Number(v) => evaluate_to_number(*v, start, end),
       EvaluatedConstValue::String(v) => evaluate_to_string(v.as_ref().to_owned(), start, end),
     })
@@ -80,26 +92,25 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
     }
     let name = declarator.id(ast).as_binding_identifier(ast)?;
     let init = declarator.init(ast)?;
-    // Destructuring (including import.meta) can use computed keys without imports.
-    if parser.active_synthetic_ast.is_none()
-      && let Some(symbol) = parser.ast.semantic.symbol_of(name.node_id())
-    {
-      parser.const_initializers.insert(symbol, init);
-    }
-    if !self.inline || !parser.is_top_level_scope() {
+    // Evaluate once in the declaration scope. Local values are only visible
+    // during property-key inference, never during ordinary constant folding.
+    let (evaluated, kind) = parser.evaluate_key_expression(init);
+    // Do not propagate guesses from calls, even for import.meta destructuring.
+    if kind == PropertyKeyKind::Runtime {
       return None;
     }
-    let value = if let Some(ident) = init.as_identifier_reference(ast)
-      && let Some(data) =
-        parser.get_tag_data::<ConstValueData>(ast.get_utf8(ident.name(ast)), INLINABLE_CONST_TAG)
+    let value = to_evaluated_const_value(&evaluated)?;
+    let tag = if self.inline
+      && parser.is_top_level_scope()
+      && !matches!(value, EvaluatedConstValue::BigInt(_))
     {
-      data.value.clone()
+      INLINABLE_CONST_TAG
     } else {
-      to_evaluated_const_value(&parser.evaluate_expression(init))?
+      KEY_CONST_TAG
     };
     parser.tag_variable_with_flags(
       Atom::from(ast.get_utf8(name.name(ast))),
-      INLINABLE_CONST_TAG,
+      tag,
       Some(ConstValueData { value }),
       VariableInfoFlags::NORMAL,
     );
@@ -114,6 +125,8 @@ pub(super) fn to_evaluated_const_value(
     None
   } else if evaluated.is_bool() {
     Some(EvaluatedConstValue::Boolean(evaluated.bool()))
+  } else if let Some(bigint) = evaluated.bigint() {
+    Some(EvaluatedConstValue::BigInt(bigint.clone()))
   } else if evaluated.is_number() {
     Some(EvaluatedConstValue::Number(evaluated.number()))
   } else if evaluated.is_string() && evaluated.string().len() <= MAX_EVALUATED_CONST_STRING_LEN {

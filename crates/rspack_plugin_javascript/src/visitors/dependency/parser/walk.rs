@@ -9,7 +9,7 @@ use swc_next_ecma_ast::*;
 
 use super::{
   AllowedMemberTypes, CallHooksName, ExpressionExpressionInfo, JavascriptParser,
-  MemberExpressionInfo, PatRef, RootName, ScopeTerminated, TopLevelScope,
+  MemberExpressionInfo, PatRef, PropertyKeyKind, RootName, ScopeTerminated, TopLevelScope,
   estree::{
     ExportDefaultDeclaration, formal_parameter_patterns, formal_parameter_patterns_with_defaults,
     formal_parameters_are_simple_identifiers, simple_assignment_target_identifier,
@@ -28,6 +28,8 @@ use crate::{
     AtomMembers, ExportedVariableInfo, PatternIdentifier, VariableInfo, VariableInfoFlags,
   },
 };
+
+const MAX_PROPERTY_KEY_LEN: usize = 256;
 
 /// The runtime access surrounding the object currently being walked.
 #[derive(Clone, Copy)]
@@ -580,6 +582,12 @@ impl JavascriptParser<'_> {
     for declarator in ast.nodes(decl.declarators(ast)) {
       let init = declarator.init(ast);
       let id = declarator.id(ast);
+      // Hoisted var declarations are pre-walked before block-scoped consts.
+      if let Some(init) = init
+        && let Some(object) = id.as_object_pattern(ast)
+      {
+        self.enter_destructuring_assignment(object, init);
+      }
       if self.javascript_options.is_create_require_enabled()
         && let Some(init) = init
         && let Some(assign) = init.as_assignment_expression(ast)
@@ -1875,7 +1883,10 @@ impl JavascriptParser<'_> {
         {
           let name = match ast.property_key_data(member.property(ast)) {
             PropertyKeyData::IdentifierName(id) => Some(Atom::from(ast.get_utf8(id.name(ast)))),
-            PropertyKeyData::Expr(key) => self.evaluate_property_key(key).map(|key| key.name),
+            PropertyKeyData::Expr(key) => self
+              .evaluate_property_key(key)
+              .filter(|key| key.kind != PropertyKeyKind::Runtime)
+              .map(|key| key.name),
           };
           let Some(name) = name else { break };
           names.push(name);
@@ -1883,7 +1894,9 @@ impl JavascriptParser<'_> {
           is_call = call;
         }
         PropertyAccess::In(expr) if expr.right(ast).span(ast) == span => {
-          if let Some(key) = self.evaluate_property_key(expr.left(ast)) {
+          if let Some(key) = self.evaluate_property_key(expr.left(ast))
+            && key.kind != PropertyKeyKind::Runtime
+          {
             names.push(key.name);
             in_span = Some(expr.span(ast));
           }
@@ -1892,7 +1905,10 @@ impl JavascriptParser<'_> {
         _ => break,
       }
     }
-    if names.is_empty() {
+    if names.is_empty()
+      || (self.dependencies_in_branch_guard.is_none()
+        && names.iter().any(|name| name.len() > MAX_PROPERTY_KEY_LEN))
+    {
       return None;
     }
     let strict = self.javascript_options.strict_this_context_on_imports == Some(true);

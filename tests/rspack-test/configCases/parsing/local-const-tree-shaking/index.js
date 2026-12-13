@@ -1,15 +1,22 @@
 import * as Icons from "./icons";
+import getter from "./getter.cjs";
 import * as InNs from "./camera?in";
 import * as ShortNs from "./camera?short";
 import * as Values from "./values";
+import { obj, unusedUsed } from "./values?nested";
 import * as Unicode from "./values?unicode";
 import * as ArrayKeyNs from "./camera?array-key";
 import * as LongKeyNs from "./camera?long-key";
 import * as SliceNs from "./camera?slice-key";
+import * as MethodNs from "./camera?method-key";
+import * as DirectNs from "./camera?direct";
+import * as GetterNs from "./camera?getter";
+import * as PatternNs from "./camera?pattern";
+import * as Thenable from "./thenable?static";
 import * as ScopedNs from "./camera?scoped";
 import * as OpaqueNs from "./camera?opaque";
 import * as RegexNs from "./camera?regex";
-import { url, directUrl } from "./meta";
+import { url, directUrl, longKeyUrl, oversizedKeyUrl, readRuntimeKey } from "./meta";
 
 const outerKey = "Camera";
 const prefix = "Cam";
@@ -20,18 +27,21 @@ const missingKey = "miss" + "ing";
 const fullKey = "missing!";
 const sliced = fullKey.slice(0, 7);
 const type = typeof 42;
+const empty = "";
+const four = empty + empty + empty + empty;
+const sixteen = four + four + four + four;
+const keyFromCopies = sixteen + sixteen + sixteen + sixteen + missingKey;
 
 it("preserves export guards for statically evaluated keys", () => {
   if (MISSING_KEY in InNs) InNs.missing();
-  if ("missing!".slice(0, 7) in InNs) InNs.missing();
   if (missingKey in InNs) InNs.missing();
-  if (sliced in InNs) InNs.missing();
-  if (fullKey.slice(0, 7) in InNs) InNs.missing();
+  if (keyFromCopies in InNs) InNs.missing();
+  expect(sliced in SliceNs ? SliceNs[sliced]() : "absent").toBe("absent");
   if (type in InNs) InNs.number();
   const local = "missing";
-  const sub = "sub";
-  if (local in Icons[sub]) Icons.sub.missing();
-  expect(local in Icons.sub ? Icons.sub.missing() : "absent").toBe("absent");
+  const sub = "guarded";
+  if (local in Icons[sub]) Icons.guarded.missing();
+  expect(local in Icons.guarded ? Icons.guarded.missing() : "absent").toBe("absent");
 });
 
 it("keeps the import reachable when the runtime namespace inherits a key", () => {
@@ -42,11 +52,93 @@ it("keeps the import reachable when the runtime namespace inherits a key", () =>
 
 it("resolves computed import.meta keys in modules without imports", () => {
   expect(url).toBe(directUrl);
+  expect(longKeyUrl).toBe(directUrl);
+  expect(oversizedKeyUrl).toBe(directUrl);
+});
+
+it("resolves var destructuring in the declaration scope", () => {
+  const key = "rspackVersion";
+  var { [key]: version } = import.meta;
+  expect(version).toBe(import.meta.rspackVersion);
+});
+
+it("does not treat new.target as import.meta", () => {
+  function Target(key) {
+    const { [key]: value } = new.target;
+    this.value = value;
+  }
+  expect(new Target("name").value).toBe(Target.name);
+});
+
+it("tracks both bindings for a repeated dynamic import key", async () => {
+  const key = "dynamic";
+  const { [key]: first, [key]: second, a } = await import("./values?dynamic");
+  expect([first.Camera(), second.Unused, a]).toEqual(["camera", "unused", "a"]);
+});
+
+it("preserves thenable resolution before destructuring awaited imports", async () => {
+  const key = "value";
+  const { [key]: value } = await import("./thenable");
+  const { [key]: fromStatic } = await Thenable;
+  expect([value, fromStatic]).toEqual(["resolved", "resolved"]);
+});
+
+it("keeps the runtime result of a replaced string method", () => {
+  expect(Values.runtimeKey).toBe("yes");
+  const original = globalThis.String.prototype.slice;
+  const { ["rspackVersion".slice(0)]: version } = import.meta;
+  expect(version).toBe(import.meta.rspackVersion);
+  let camera, hasCamera, urls;
+  try {
+    globalThis.String.prototype.slice = () => "Camera";
+    const key = "Unused".slice(0);
+    camera = MethodNs[key];
+    hasCamera = "missing".slice(0) in SliceNs;
+    globalThis.String.prototype.slice = () => "url";
+    urls = readRuntimeKey();
+  } finally {
+    globalThis.String.prototype.slice = original;
+  }
+  expect(camera()).toBe("camera");
+  expect(hasCamera).toBe(true);
+  expect(urls).toEqual([directUrl, directUrl]);
+  expect(readRuntimeKey.toString()).not.toContain("main:");
+  expect(SliceNs.unusedUsed).toBe(true);
 });
 
 it("keeps the JSON receiver of a computed prototype method", () => {
   const key = "map";
   expect(Icons.data.default[key](n => n * 2)).toEqual([2, 4, 6]);
+});
+
+it("keeps the receiver of a CommonJS getter", () => {
+  const key = "value";
+  const { [key]: value } = Icons.getter;
+  expect([getter[key], value]).toEqual([123, 123]);
+});
+
+it("keeps exports inspected by inherited namespace methods", () => {
+  const key = "hasOwnProperty";
+  expect(DirectNs[key]("Camera")).toBe(true);
+  expect(Icons.inherited[key]("Camera")).toBe(true);
+});
+
+it("keeps exports read by an inherited getter", () => {
+  const key = "__rspack_test_camera__";
+  Object.defineProperty(Object.prototype, key, {
+    configurable: true,
+    get() { return this.Camera; }
+  });
+  try {
+    const direct = GetterNs[key];
+    const { [key]: camera } = PatternNs;
+    const { [key]: required } = require("./camera?require");
+    expect(direct()).toBe("camera");
+    expect(camera()).toBe("camera");
+    expect(required()).toBe("camera");
+  } finally {
+    delete Object.prototype[key];
+  }
 });
 
 it("keeps the required part of a mixed condition as an export guard", () => {
@@ -58,6 +150,8 @@ it("keeps the required part of a mixed condition as an export guard", () => {
 });
 
 it("narrows namespace reads and calls without rewriting runtime keys", () => {
+  const key = "value";
+  expect([obj.nested[key], unusedUsed]).toEqual([123, false]);
   const readOuter = () => Icons[outerKey];
   function members() {
     const prefix = "Cam";
@@ -76,12 +170,12 @@ it("narrows namespace reads and calls without rewriting runtime keys", () => {
 
 it("keeps runtime keys in membership checks and destructuring", () => {
   function membershipAndDestructure() {
-    const localKey = "Camera";
     const missing = "missing";
     const localFlag = true;
     if (localFlag) {
+      const localKey = "Camera";
       const { [localKey]: Cam } = ShortNs;
-      return [outerKey in InNs, missing in InNs, InNs[missing], localKey in ShortNs, Cam()];
+      return [outerKey in InNs, missing in InNs, GetterNs[missing], localKey in ShortNs, Cam()];
     }
   }
   expect(membershipAndDestructure()).toEqual([true, false, undefined, true, "camera"]);
@@ -162,7 +256,7 @@ it("preserves runtime coercion of regular expression keys", () => {
 // Run during module evaluation, before the top-level binding is initialized.
 expect(() => ShortNs[lateKey]).toThrow(ReferenceError);
 expect(() => lateKey in ShortNs).toThrow(ReferenceError);
-expect(() => lateKey.slice(0, 6) in ShortNs).toThrow(ReferenceError);
+expect(() => lateKey.slice(0, 6) in SliceNs).toThrow(ReferenceError);
 expect(() => {
   const { [lateKey]: camera } = ShortNs;
   return camera;
