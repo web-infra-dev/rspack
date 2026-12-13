@@ -235,3 +235,76 @@ async fn downgrading_nested_recursive_watch_preserves_retained_ancestor_coverage
 
   watcher.close().await.expect("close watcher");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn retargeting_shared_symlink_preserves_target_dir_delivery() {
+  use std::os::unix::fs::symlink;
+
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let dir_a = root.join("a");
+  let dir_b = root.join("b");
+  let link = root.join("link");
+  let tmp_link = root.join("link_tmp");
+  let link_index = link.join("index.js");
+  let keep = dir_a.join("keep.js");
+
+  write_aged(&dir_a.join("index.js"), "export const v = 'a';\n");
+  write_aged(&keep, "export const keep = 1;\n");
+  write_aged(&dir_b.join("index.js"), "export const v = 'b';\n");
+  symlink(&dir_a, &link).expect("create initial symlink");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    Default::default(),
+  );
+  let recorder = EventRecorder::default();
+
+  // Watch both `link/index.js` (symlink -> `a`) and `a/keep.js` directly.
+  // On Linux, `inotify_add_watch` assigns the same kernel watch descriptor to
+  // both `link` and `a`.
+  watch_all(
+    &watcher,
+    &recorder,
+    &[&link_index, &keep],
+    &[],
+    &[],
+    &[],
+    &[],
+    &[],
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  // Atomically retarget `link -> b` while keeping both subscriptions, then
+  // trigger a watch update so `DiskWatcher::watch` sees `link`'s stale inode.
+  symlink(&dir_b, &tmp_link).expect("create replacement symlink");
+  fs::rename(&tmp_link, &link).expect("atomically retarget symlink");
+
+  let extra = root.join("extra.js");
+  write_aged(&extra, "export const extra = 1;\n");
+  watch_all(&watcher, &recorder, &[&extra], &[], &[], &[], &[], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  recorder.clear();
+  fs::write(&keep, "export const keep = 2;\n").expect("edit a/keep.js");
+  wait_until(
+    || recorder.has_changed(&keep),
+    &format!(
+      "expected a/keep.js delivery after retargeting shared symlink link -> b, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}

@@ -233,7 +233,9 @@ impl DiskWatcher {
         .or_insert(pattern.mode);
     }
 
-    // Collect paths that are no longer needed, then unwatch them first.
+    // Collect paths that are no longer needed or whose underlying inode changed,
+    // then unwatch them first so shared-inode siblings and recursive descendants
+    // invalidated on Linux are evicted before the watch pass re-establishes them.
     // Mode transitions (NonRecursive <-> Recursive) must NOT unwatch first:
     // on Linux, `notify::unwatch` on a Recursive watch destroys descendant
     // inotify descriptors (breaking explicit child watches and retained
@@ -243,7 +245,9 @@ impl DiskWatcher {
       .watch_patterns
       .entries
       .iter()
-      .filter(|(path, _)| !new_patterns.contains_key(*path))
+      .filter(|(path, _)| {
+        !new_patterns.contains_key(*path) || self.inodes.is_stale(path, &os_dir_path(path))
+      })
       .map(|(path, &mode)| (path.clone(), mode))
       .collect();
 
@@ -296,17 +300,13 @@ impl DiskWatcher {
     }
 
     for (path, mode) in new_patterns {
-      let os_path = os_dir_path(&path);
-      let stale_inode = self.inodes.is_stale(&path, &os_path);
       match self.watch_patterns.get(&path) {
-        Some(RecursiveMode::Recursive) if !stale_inode => continue,
-        Some(existing) if existing == mode && !stale_inode => continue,
+        Some(RecursiveMode::Recursive) => continue,
+        Some(existing) if existing == mode => continue,
         _ => {}
       }
-      if stale_inode {
-        let _ = self.unwatch_path(&path);
-      }
 
+      let os_path = os_dir_path(&path);
       if let Some(watcher) = &mut self.inner {
         watcher
           .watch(os_path.as_std_path(), mode)
