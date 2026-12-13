@@ -4,7 +4,7 @@ use std::{
   ops::Deref,
   sync::{
     Arc, OnceLock, Weak,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicUsize, Ordering, fence},
   },
 };
 
@@ -32,7 +32,9 @@ use crate::InternedPath;
 /// Sparse shards shrink during removal, including releasing their bucket
 /// allocation when empty, so the table does not retain its peak capacity.
 #[cfg_attr(feature = "cacheable", cacheable(with = Custom))]
-pub struct InternedPathList(Arc<ListStorage>);
+pub struct InternedPathList(Option<Arc<ListStorage>>);
+
+static EMPTY_PATHS: [InternedPath; 0] = [];
 
 /// The shared part of an interned list: its elements, the key that identifies
 /// them in the intern table, and the number of handles that keep it alive.
@@ -49,6 +51,9 @@ struct ListStorage {
 impl InternedPathList {
   /// Interns `items`, returning the shared list when an equal one exists.
   pub fn new(items: &[InternedPath]) -> Self {
+    if items.is_empty() {
+      return Self(None);
+    }
     let table = intern_table();
     let key = list_key(items);
     match lookup(table, key, items) {
@@ -67,6 +72,9 @@ impl InternedPathList {
 
   /// Interns an owned list, reusing its allocation when the list is new.
   pub fn from_vec(items: Vec<InternedPath>) -> Self {
+    if items.is_empty() {
+      return Self(None);
+    }
     let table = intern_table();
     let key = list_key(&items);
     match lookup(table, key, &items) {
@@ -88,39 +96,47 @@ impl InternedPathList {
   /// Counts a handle before releasing the table's shard lock, so a concurrent
   /// last drop cannot remove the slot between lookup and handle creation.
   /// Cloning needs no lock because the source handle keeps the list alive.
+  #[inline]
   fn from_storage(storage: Arc<ListStorage>) -> Self {
-    storage.handles.fetch_add(1, Ordering::AcqRel);
-    Self(storage)
+    storage.handles.fetch_add(1, Ordering::Relaxed);
+    Self(Some(storage))
   }
 
   #[inline]
   pub fn as_slice(&self) -> &[InternedPath] {
-    &self.0.ids
+    self.0.as_deref().map_or(&EMPTY_PATHS, |s| &s.ids)
   }
 
   #[inline]
   pub fn len(&self) -> usize {
-    self.0.ids.len()
+    self.0.as_deref().map_or(0, |s| s.ids.len())
   }
 
   #[inline]
   pub fn is_empty(&self) -> bool {
-    self.0.ids.is_empty()
+    self.0.is_none()
   }
 }
 
 impl Clone for InternedPathList {
+  #[inline]
   fn clone(&self) -> Self {
-    Self::from_storage(self.0.clone())
+    match &self.0 {
+      Some(storage) => Self::from_storage(Arc::clone(storage)),
+      None => Self(None),
+    }
   }
 }
 
 impl Drop for InternedPathList {
+  #[inline]
   fn drop(&mut self) {
     // The last handle removes the slot: from here on the weak entry would keep
     // the buffer reserved for nobody.
-    if self.0.handles.fetch_sub(1, Ordering::AcqRel) == 1 {
-      remove_slot(&self.0);
+    if let Some(storage) = &self.0
+      && storage.handles.fetch_sub(1, Ordering::Release) == 1
+    {
+      remove_slot(storage);
     }
   }
 }
@@ -130,28 +146,33 @@ impl Deref for InternedPathList {
 
   #[inline]
   fn deref(&self) -> &Self::Target {
-    &self.0.ids
+    self.as_slice()
   }
 }
 
 impl AsRef<[InternedPath]> for InternedPathList {
   #[inline]
   fn as_ref(&self) -> &[InternedPath] {
-    &self.0.ids
+    self.as_slice()
   }
 }
 
 impl fmt::Debug for InternedPathList {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.debug_list().entries(self.0.ids.iter()).finish()
+    f.debug_list().entries(self.as_slice().iter()).finish()
   }
 }
 
 impl PartialEq for InternedPathList {
+  #[inline]
   fn eq(&self, other: &Self) -> bool {
     // Reject different lists before scanning a potentially long common prefix.
     // Equal hashes still need a content comparison to handle collisions.
-    Arc::ptr_eq(&self.0, &other.0) || (self.0.hash == other.0.hash && self.0.ids == other.0.ids)
+    match (&self.0, &other.0) {
+      (None, None) => true,
+      (Some(a), Some(b)) => Arc::ptr_eq(a, b) || (a.hash == b.hash && a.ids == b.ids),
+      _ => false,
+    }
   }
 }
 
@@ -164,8 +185,16 @@ impl Hash for InternedPathList {
   /// consistent with equality when a list keys a map.
   #[inline]
   fn hash<H: Hasher>(&self, state: &mut H) {
-    state.write_u64(self.0.hash);
-    state.write_usize(self.0.ids.len());
+    match &self.0 {
+      Some(storage) => {
+        state.write_u64(storage.hash);
+        state.write_usize(storage.ids.len());
+      }
+      None => {
+        state.write_u64(0);
+        state.write_usize(0);
+      }
+    }
   }
 }
 
@@ -238,8 +267,9 @@ fn intern(
     Entry::Vacant(entry) => {
       // Inserting consumes the vacant entry and releases its lock. Count the
       // first handle before publishing the weak slot.
+      let weak = Arc::downgrade(&list);
       let list = InternedPathList::from_storage(list);
-      entry.insert(Arc::downgrade(&list.0));
+      entry.insert(weak);
       list
     }
   }
@@ -249,7 +279,9 @@ fn intern(
 /// created meanwhile. A newer list with the same content may have replaced the
 /// slot, and a handle may have been created while this drop was in flight; both
 /// keep the slot in place.
+#[cold]
 fn remove_slot(storage: &Arc<ListStorage>) {
+  fence(Ordering::Acquire);
   let table = intern_table();
   let key = (storage.hash, storage.ids.len());
   let hash = table.hasher().hash_one(key);
@@ -275,7 +307,7 @@ impl CustomConverter for InternedPathList {
   type Target = Vec<InternedPath>;
 
   fn serialize(&self, _guard: &ContextGuard) -> CacheableResult<Self::Target> {
-    Ok(self.0.ids.to_vec())
+    Ok(self.as_slice().to_vec())
   }
 
   fn deserialize(data: Self::Target, _guard: &ContextGuard) -> CacheableResult<Self> {

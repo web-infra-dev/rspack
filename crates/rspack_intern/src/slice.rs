@@ -13,9 +13,10 @@
 use std::{
   fmt::{self, Debug},
   hash::{Hash, Hasher},
+  mem::ManuallyDrop,
   sync::{
     OnceLock,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicUsize, Ordering, fence},
   },
 };
 
@@ -23,16 +24,24 @@ use dashmap::{DashMap, SharedValue};
 use rustc_hash::FxBuildHasher;
 use triomphe::ThinArc;
 
+/// Upper bound on live handles matching `std::sync::Arc`'s overflow guard.
+const MAX_REFCOUNT: usize = isize::MAX as usize;
+
+/// The map holds non-owning aliases (`ManuallyDrop`) of live allocations.
+/// The underlying `ThinArc`'s internal refcount stays at 1 and is never bumped;
+/// `SliceHeader::handles` is the sole reference count, and the unique handle
+/// that transitions `handles` from `1 -> 0` removes the map slot and frees the
+/// `ThinArc` in `drop_slow`.
 type InternMap<T> = DashMap<
-  ThinArc<SliceHeader<<T as SliceInternable>::Header>, <T as SliceInternable>::Item>,
+  ManuallyDrop<ThinArc<SliceHeader<<T as SliceInternable>::Header>, <T as SliceInternable>::Item>>,
   (),
   FxBuildHasher,
 >;
 
 struct SliceHeader<H> {
   value: H,
-  /// User handles, excluding the map's reference and handles whose drop body
-  /// has run but whose ThinArc field has not yet been released.
+  /// Sole reference count for live user handles. Once decremented to `0`, it is
+  /// never incremented back up, so at most one thread enters `drop_slow`.
   handles: AtomicUsize,
 }
 
@@ -51,7 +60,7 @@ impl<H: Hash> Hash for SliceHeader<H> {
 }
 
 pub struct InternedSlice<T: SliceInternable> {
-  arc: ThinArc<SliceHeader<T::Header>, T::Item>,
+  arc: ManuallyDrop<ThinArc<SliceHeader<T::Header>, T::Item>>,
 }
 
 // Avoid reflecting ThinArc's private layout: the pinned nightly emits duplicate
@@ -97,53 +106,104 @@ impl<T: SliceInternable> InternedSlice<T> {
 
     // Values are usually interned already, and rspack interns from many rayon threads at once,
     // so look first under a shared lock to keep them from serializing on the shard. A concurrent
-    // `drop_slow` cannot remove the entry while we hold this lock, and if it removed the entry
-    // before we took it we simply miss and fall through to the write lock below.
+    // `drop_slow` cannot free the allocation while we hold this lock; if `handles` has already
+    // reached 0 (`try_acquire` returns `None`), fall through to the write lock below.
     {
       let shard = shard.read();
-      if let Some(bucket) = shard.find(hash, |(other, _)| T::eq(&other.slice, items)) {
-        // SAFETY: We just found this bucket and still hold the shard lock.
-        return Self::from_arc(unsafe { bucket.as_ref().0.clone() });
+      if let Some(bucket) = shard.find(hash, |(other, _)| T::eq(&other.slice, items))
+        // SAFETY: We just found this bucket and still hold the shard read lock, so
+        // `drop_slow` cannot acquire the write lock to free the allocation yet.
+        && let Some(handle) = Self::try_acquire(unsafe { &bucket.as_ref().0 })
+      {
+        return handle;
       }
     }
 
     let mut shard = shard.write();
-    // Atomically look up the value again and insert it if it is still missing, so that two
-    // threads interning the same value cannot both insert it.
-    let bucket = match shard.find_or_find_insert_slot(
+    // Atomically look up the value again and insert it if it is still missing (or dying), so that
+    // two threads interning the same value cannot both insert it.
+    match shard.find_or_find_insert_slot(
       hash,
       |(other, _)| T::eq(&other.slice, items),
       |(other, _)| T::hash(&other.header.header.value, &other.slice),
     ) {
-      Ok(bucket) => bucket,
-      // SAFETY: The slot came from `find_or_find_insert_slot()`, and the table wasn't modified since then.
-      Err(insert_slot) => unsafe {
-        shard.insert_in_slot(
-          hash,
-          insert_slot,
-          (
-            ThinArc::from_header_and_slice(
-              SliceHeader {
-                value: header,
-                handles: AtomicUsize::new(0),
-              },
-              items,
-            ),
-            SharedValue::new(()),
-          ),
-        )
-      },
-    };
-    // SAFETY: We just retrieved/inserted this bucket.
-    Self::from_arc(unsafe { bucket.as_ref().0.clone() })
+      Ok(bucket) => {
+        // SAFETY: We hold the shard write lock and `bucket` is a valid slot in this table.
+        let entry = unsafe { bucket.as_mut() };
+        if let Some(handle) = Self::try_acquire(&entry.0) {
+          return handle;
+        }
+        // The existing entry's last handle has already transitioned `handles` to 0 and is waiting
+        // in `drop_slow` to unlink and free it. Overwrite the non-owning map alias with a fresh
+        // allocation; `drop_slow` identifies its allocation by pointer address and will leave our
+        // replacement intact while freeing the old one.
+        let arc = ThinArc::from_header_and_slice(
+          SliceHeader {
+            value: header,
+            handles: AtomicUsize::new(1),
+          },
+          items,
+        );
+        let ptr = arc.as_ptr();
+        entry.0 = ManuallyDrop::new(arc);
+        // SAFETY: `ptr` points to the fresh allocation with `handles == 1`; this handle owns
+        // that count and the map entry is non-owning (`ManuallyDrop`).
+        Self {
+          arc: ManuallyDrop::new(unsafe { ThinArc::from_raw(ptr) }),
+        }
+      }
+      Err(insert_slot) => {
+        let arc = ThinArc::from_header_and_slice(
+          SliceHeader {
+            value: header,
+            handles: AtomicUsize::new(1),
+          },
+          items,
+        );
+        let ptr = arc.as_ptr();
+        // SAFETY: The slot came from `find_or_find_insert_slot()`, and the table wasn't modified
+        // since then.
+        unsafe {
+          shard.insert_in_slot(
+            hash,
+            insert_slot,
+            (ManuallyDrop::new(arc), SharedValue::new(())),
+          );
+        }
+        // SAFETY: `ptr` points to the fresh allocation with `handles == 1`; this handle owns
+        // that count and the map entry is non-owning (`ManuallyDrop`).
+        Self {
+          arc: ManuallyDrop::new(unsafe { ThinArc::from_raw(ptr) }),
+        }
+      }
+    }
   }
 
-  /// Count an interned handle while holding the shard lock. Cloning an existing
-  /// handle needs no lock because the source keeps the value registered.
+  /// Attempt to acquire a new handle from a map entry while holding the shard lock.
+  /// Returns `None` if `handles` has already reached 0 (entry is being dropped in `drop_slow`).
   #[inline]
-  fn from_arc(arc: ThinArc<SliceHeader<T::Header>, T::Item>) -> Self {
-    arc.header.header.handles.fetch_add(1, Ordering::Relaxed);
-    Self { arc }
+  fn try_acquire(arc: &ThinArc<SliceHeader<T::Header>, T::Item>) -> Option<Self> {
+    let handles = &arc.header.header.handles;
+    let mut count = handles.load(Ordering::Relaxed);
+    loop {
+      if count == 0 {
+        return None;
+      }
+      if count > MAX_REFCOUNT {
+        std::process::abort();
+      }
+      match handles.compare_exchange_weak(count, count + 1, Ordering::Relaxed, Ordering::Relaxed) {
+        Ok(_) => {
+          let ptr = arc.as_ptr();
+          // SAFETY: We hold the shard lock and just incremented `handles` from a non-zero count,
+          // so no thread can enter `drop_slow` and free `ptr` until this handle is dropped.
+          return Some(Self {
+            arc: ManuallyDrop::new(unsafe { ThinArc::from_raw(ptr) }),
+          });
+        }
+        Err(actual) => count = actual,
+      }
+    }
   }
 
   #[inline]
@@ -158,26 +218,37 @@ impl<T: SliceInternable> InternedSlice<T> {
 
   #[cold]
   fn drop_slow(&mut self) {
+    // Synchronize with all preceding `Release` decrements on `handles` before freeing.
+    fence(Ordering::Acquire);
+
     let storage = T::storage().get();
     let hash = T::hash(self.header(), self.items());
-    let mut shard = storage.shards()[storage.determine_shard(hash as usize)].write();
+    let this = self.arc.as_ptr();
 
-    if self.arc.header.header.handles.load(Ordering::Acquire) != 0 {
-      // Another thread has interned another copy.
-      return;
+    {
+      let mut shard = storage.shards()[storage.determine_shard(hash as usize)].write();
+
+      // Identify the entry by address: it is this very allocation, so there is no need to run the
+      // item comparison again. If a concurrent `new` already replaced our dying slot under the
+      // write lock, `other.as_ptr() != this` leaves the newer entry untouched.
+      shard.remove_entry(hash, |(other, _)| other.as_ptr() == this);
+
+      // Shrink the backing storage if the shard is less than 50% occupied.
+      if shard.len() * 2 < shard.capacity() {
+        let len = shard.len();
+        shard.shrink_to(len, |(other, _)| {
+          T::hash(&other.header.header.value, &other.slice)
+        });
+      }
     }
 
-    // Identify the entry by address: it is this very allocation, so there is no need to run the
-    // item comparison again.
-    let this = self.arc.as_ptr();
-    shard.remove_entry(hash, |(other, _)| other.as_ptr() == this);
-
-    // Shrink the backing storage if the shard is less than 50% occupied.
-    if shard.len() * 2 < shard.capacity() {
-      let len = shard.len();
-      shard.shrink_to(len, |(other, _)| {
-        T::hash(&other.header.header.value, &other.slice)
-      });
+    // SAFETY: `handles` is never incremented from 0, so this thread is the unique final dropper.
+    // We acquired and released the shard write lock after unlinking `this` (or observing it
+    // already replaced), so no reader can still hold a reference to this allocation. The map
+    // entry is `ManuallyDrop` and `ThinArc`'s internal refcount stayed at 1, so dropping `self.arc`
+    // here runs the destructor and frees the allocation exactly once.
+    unsafe {
+      ManuallyDrop::drop(&mut self.arc);
     }
   }
 }
@@ -185,15 +256,12 @@ impl<T: SliceInternable> InternedSlice<T> {
 impl<T: SliceInternable> Drop for InternedSlice<T> {
   #[inline]
   fn drop(&mut self) {
-    // Elect exactly one final handle even when several Drop bodies run before
-    // any of their ThinArc fields are released. Sampling strong_count here can
-    // miss the last handle and leave the map's reference alive indefinitely.
     if self
       .arc
       .header
       .header
       .handles
-      .fetch_sub(1, Ordering::AcqRel)
+      .fetch_sub(1, Ordering::Release)
       == 1
     {
       self.drop_slow();
@@ -223,7 +291,21 @@ impl<T: SliceInternable> Hash for InternedSlice<T> {
 impl<T: SliceInternable> Clone for InternedSlice<T> {
   #[inline]
   fn clone(&self) -> Self {
-    Self::from_arc(self.arc.clone())
+    let old_size = self
+      .arc
+      .header
+      .header
+      .handles
+      .fetch_add(1, Ordering::Relaxed);
+    if old_size > MAX_REFCOUNT {
+      std::process::abort();
+    }
+    let ptr = self.arc.as_ptr();
+    // SAFETY: `self` keeps `handles >= 1` and we just incremented it, so `ptr` remains valid
+    // until all handles drop.
+    Self {
+      arc: ManuallyDrop::new(unsafe { ThinArc::from_raw(ptr) }),
+    }
   }
 }
 

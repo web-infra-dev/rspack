@@ -48,8 +48,7 @@ impl Cache {
     }
     let parent = path.parent().map(|p| self.value(p));
     let data = CachedPath(Arc::new(CachedPathImpl::new(
-      hash,
-      path.to_path_buf().into_boxed_path(),
+      InternedPath::from_parts(hash, path),
       parent,
     )));
     self.paths.insert(data.clone());
@@ -121,7 +120,7 @@ pub struct CachedPath(Arc<CachedPathImpl>);
 
 impl Hash for CachedPath {
   fn hash<H: Hasher>(&self, state: &mut H) {
-    self.0.hash.hash(state);
+    self.0.path.precomputed_hash().hash(state);
   }
 }
 
@@ -169,17 +168,19 @@ impl AsRef<CachedPathImpl> for CachedPath {
 
 impl CacheKey for CachedPath {
   fn tuple(&self) -> (u64, &Utf8Path) {
-    (self.hash, &self.path)
+    (self.path.precomputed_hash(), self.path.as_path())
   }
 }
 
 pub struct CachedPathImpl {
-  hash: u64,
-  path: Box<Utf8Path>,
+  path: InternedPath,
   parent: Option<CachedPath>,
   meta: OnceLock<Option<FileMetadata>>,
   canonicalized: OnceLock<Option<Utf8PathBuf>>,
   node_modules: OnceLock<Option<CachedPath>>,
+  /// Memoized `<self.path>/node_modules` `InternedPath` for the
+  /// `missing_dependencies` push on `cached_node_modules` `None` cache hits.
+  node_modules_dep_path: std::sync::OnceLock<InternedPath>,
   package_json: OnceLock<Option<Arc<PackageJson>>>,
   /// Memoized `<self.path>/package.json` `InternedPath` for the
   /// `missing_dependencies` push that fires on every `package_json` cache-hit
@@ -188,26 +189,34 @@ pub struct CachedPathImpl {
 }
 
 impl From<&CachedPathImpl> for InternedPath {
-  /// Reuse the cache-side `FxHash` (already computed in `Cache::value`), so interning the
-  /// dependency into the `ResolveContext` sink is a lookup with no rehashing, and allocates
-  /// nothing at all for a path that has been seen before.
+  /// Reuse the already-interned path directly without acquiring the global intern table lock.
+  #[inline]
   fn from(cached: &CachedPathImpl) -> Self {
-    Self::from_parts(cached.hash, &cached.path)
+    cached.path.clone()
   }
 }
 
 impl CachedPathImpl {
-  fn new(hash: u64, path: Box<Utf8Path>, parent: Option<CachedPath>) -> Self {
+  fn new(path: InternedPath, parent: Option<CachedPath>) -> Self {
     Self {
-      hash,
       path,
       parent,
       meta: OnceLock::new(),
       canonicalized: OnceLock::new(),
       node_modules: OnceLock::new(),
+      node_modules_dep_path: std::sync::OnceLock::new(),
       package_json: OnceLock::new(),
       package_json_dep_path: std::sync::OnceLock::new(),
     }
+  }
+
+  /// Without this cache, each `None` cache-hit on `cached_node_modules` would
+  /// re-`join` + re-allocate + re-hash on every push.
+  fn node_modules_dep_path(&self) -> InternedPath {
+    self
+      .node_modules_dep_path
+      .get_or_init(|| self.path.join("node_modules").into())
+      .clone()
   }
 
   /// Without this cache, each `None` cache-hit on `package_json` would
@@ -220,7 +229,7 @@ impl CachedPathImpl {
   }
 
   pub fn path(&self) -> &Utf8Path {
-    &self.path
+    self.path.as_path()
   }
 
   pub fn to_path_buf(&self) -> Utf8PathBuf {
@@ -338,8 +347,8 @@ impl CachedPathImpl {
     if let Some(nm) = self.node_modules.get() {
       // Replay ctx tracking from the cold path: module_directory -> is_dir calls
       // ctx.add_missing_dependency when node_modules doesn't exist on disk.
-      if nm.is_none() {
-        ctx.add_missing_dependency(self.path.join("node_modules"));
+      if nm.is_none() && ctx.missing_dependencies.is_some() {
+        ctx.add_missing_dependency(self.node_modules_dep_path());
       }
       return nm.clone();
     }
