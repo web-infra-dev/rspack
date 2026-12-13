@@ -2,6 +2,25 @@ use memchr;
 use rspack_core::{DependencyLocation, DependencyRange, RealDependencyLocation, SourcePosition};
 use simd_utf16_len::utf16_len;
 
+#[inline]
+fn count_newlines(bytes: &[u8]) -> usize {
+  let mut total = 0usize;
+  for block in bytes.chunks(255 * 32) {
+    let mut acc = [0u8; 32];
+    let (chunks, remainder) = block.as_chunks::<32>();
+    for chunk in chunks {
+      for (a, &b) in acc.iter_mut().zip(chunk) {
+        *a += u8::from(b == b'\n');
+      }
+    }
+    total += acc.iter().map(|&c| usize::from(c)).sum::<usize>();
+    for &b in remainder {
+      total += usize::from(b == b'\n');
+    }
+  }
+  total
+}
+
 /// Advances source positions incrementally to compute dependency locations efficiently.
 /// This optimization reduces repeated source scans when processing dependencies
 /// in increasing source order (common for import statements).
@@ -10,6 +29,7 @@ pub struct DependencyLocationAdvancer {
   last_range: Option<DependencyRange>,
   last_location: Option<DependencyLocation>,
   last_start_pos: Option<SourcePosition>,
+  last_end_pos: Option<SourcePosition>,
 }
 
 impl DependencyLocationAdvancer {
@@ -18,7 +38,7 @@ impl DependencyLocationAdvancer {
   }
 
   /// Advance a source position from one byte offset to another, counting newlines and UTF-16 columns.
-  /// Uses SIMD-accelerated UTF-16 length calculation and newline searching.
+  /// Uses SIMD-accelerated UTF-16 length calculation and newline counting.
   fn advance_pos(
     source: &str,
     from_off: usize,
@@ -28,16 +48,15 @@ impl DependencyLocationAdvancer {
     if to_off < from_off || to_off > source.len() {
       return None;
     }
+    if to_off == from_off {
+      return Some(from_pos);
+    }
 
     let segment = &source[from_off..to_off];
     let bytes = segment.as_bytes();
 
-    let (newline_count, last_newline_idx) = memchr::memchr_iter(b'\n', bytes)
-      .enumerate()
-      .last()
-      .map_or((0, None), |(count, idx)| (count + 1, Some(idx)));
-
-    if let Some(last_idx) = last_newline_idx {
+    if let Some(last_idx) = memchr::memrchr(b'\n', bytes) {
+      let newline_count = 1 + count_newlines(&bytes[..last_idx]);
       let line = from_pos
         .line
         .checked_add(u32::try_from(newline_count).ok()?)?;
@@ -67,12 +86,15 @@ impl DependencyLocationAdvancer {
       return self.last_location.clone();
     }
 
-    // Determine the base point for calculation
-    let (base_offset, base_pos) = if let (Some(last_range), Some(last_start_pos)) =
-      (self.last_range, self.last_start_pos)
+    // Determine the closest cached base point at or before `start`
+    let (base_offset, base_pos) = if let (Some(last_range), Some(last_end_pos)) =
+      (self.last_range, self.last_end_pos)
+      && start >= last_range.end as usize
+    {
+      (last_range.end as usize, last_end_pos)
+    } else if let (Some(last_range), Some(last_start_pos)) = (self.last_range, self.last_start_pos)
       && start >= last_range.start as usize
     {
-      // Incremental path: Use the previously cached position
       (last_range.start as usize, last_start_pos)
     } else {
       // Fallback path: Start calculating from the beginning of the file (1-based)
@@ -80,34 +102,25 @@ impl DependencyLocationAdvancer {
     };
 
     // Uniformly use advance_pos for both incremental and fallback calculations
-    let result = (|| {
+    let (start_pos, end_pos) = {
       let start_pos = Self::advance_pos(source, base_offset, base_pos, start)?;
       let end_pos = Self::advance_pos(source, start, start_pos, end)?;
+      (start_pos, end_pos)
+    };
 
-      // Uniformly construct the Location return value
-      if start_pos.line == end_pos.line && start_pos.column == end_pos.column {
-        Some(DependencyLocation::Real(RealDependencyLocation::new(
-          start_pos, None,
-        )))
-      } else {
-        Some(DependencyLocation::Real(RealDependencyLocation::new(
-          start_pos,
-          Some(end_pos),
-        )))
-      }
-    })();
+    let loc = if start_pos.line == end_pos.line && start_pos.column == end_pos.column {
+      DependencyLocation::Real(RealDependencyLocation::new(start_pos, None))
+    } else {
+      DependencyLocation::Real(RealDependencyLocation::new(start_pos, Some(end_pos)))
+    };
 
     // Update cache
-    if let Some(loc) = &result {
-      self.last_range = Some(range);
-      self.last_location = Some(loc.clone());
+    self.last_range = Some(range);
+    self.last_location = Some(loc.clone());
+    self.last_start_pos = Some(start_pos);
+    self.last_end_pos = Some(end_pos);
 
-      if let DependencyLocation::Real(real_loc) = loc {
-        self.last_start_pos = Some(real_loc.start);
-      }
-    }
-
-    result
+    Some(loc)
   }
 }
 
