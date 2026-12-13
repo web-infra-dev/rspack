@@ -9,7 +9,7 @@ use std::{
 
 use napi::{Env, Result, bindgen_prelude::*, sys};
 use rspack_collections::IdentifierMap;
-use rspack_core::{CompilerId, ModuleIdentifier};
+use rspack_core::{CacheOptions, CompilerId, ModuleIdentifier};
 use rspack_napi::OneShotRef;
 use rustc_hash::FxHashMap;
 
@@ -134,10 +134,11 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
   let kind = ModuleKind::from(value.type_id);
   let compiler_id = value.compiler_id;
   let identifier = value.identifier;
-  let handle = Rc::new(ModuleHandle::new(value));
   // Root the JS Compiler while calling its helper, and release every cache/core
   // borrow before entering JS. The helper captures no Compiler or Compilation.
   let compiler = crate::upgrade_compiler(env, compiler_id)?;
+  let track_build_info_dirty = !matches!(compiler.compiler.options.cache, CacheOptions::Disabled);
+  let handle = Rc::new(ModuleHandle::new(value, track_build_info_dirty));
   let object = compiler.js_helpers.create_module(env, kind)?;
   wrap(env, object, &handle)?;
   let reference = OneShotRef::new(env.raw(), object).inspect_err(|_| {

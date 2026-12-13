@@ -485,11 +485,15 @@ export interface AssetInfoRelated {
 
 export declare function async(path: string, request: string): Promise<ResolveResult>
 
-export declare function buildInfoCommitExtras(buildInfo: KnownBuildInfo): void
+export declare function buildInfoCommitExtras(buildInfo: KnownBuildInfo, keys: Array<string>, values: Array<unknown>): number
 
 export declare function buildInfoGetAssets(buildInfo: KnownBuildInfo): Assets
 
 export declare function buildInfoGetDependencies(buildInfo: KnownBuildInfo, kind: number): unknown
+
+export declare function buildInfoSyncExtraKey(buildInfo: KnownBuildInfo, key: string, ackOnly: boolean): boolean | JsExtraKeySync | JsExtrasDelta
+
+export declare function buildInfoSyncExtras(buildInfo: KnownBuildInfo): boolean | JsExtrasDelta
 
 export interface BuiltinPlugin {
   name: BuiltinPluginName | CustomPluginName
@@ -628,6 +632,8 @@ export declare const EXPECTED_RSPACK_CORE_VERSION: string
 
 export declare function externalModuleGetUserRequest(module: Module): string
 
+export declare function extrasGetEpoch(): number
+
 export declare function formatDiagnostic(diagnostic: JsDiagnostic): ExternalObject<'Diagnostic'>
 
 export interface JsAddingRuntimeModule {
@@ -717,6 +723,11 @@ export interface JsBeforeModuleIdsArg {
 
 export interface JsBeforeModuleIdsResult {
   assignments: Record<string, string | number>
+}
+
+export interface JsBuildInfoInit {
+  target: KnownBuildInfo
+  trackDirty: boolean
 }
 
 export interface JsBuildMeta {
@@ -869,6 +880,18 @@ export interface JsExecuteModuleResult {
   cacheable: boolean
   id: number
   errors: Array<RspackError>
+}
+
+export interface JsExtraKeySync {
+  removed: boolean
+  value?: unknown
+  inSync: boolean
+}
+
+export interface JsExtrasDelta {
+  removed?: Array<string>
+  updatedKeys?: Array<string>
+  updatedValues?: Array<unknown>
 }
 
 export interface JsFactoryMeta {
@@ -1681,7 +1704,7 @@ export declare function moduleEmitFile(module: Module, filename: string, source:
 
 export declare function moduleGetBlocks(module: Module): AsyncDependenciesBlock[]
 
-export declare function moduleGetBuildInfo(module: Module): KnownBuildInfo
+export declare function moduleGetBuildInfo(module: Module): JsBuildInfoInit
 
 export declare function moduleGetContext(module: Module): string | undefined
 

@@ -697,6 +697,7 @@ impl JsCompilation {
     module_identifiers: Vec<String>,
     f: Function<'static>,
   ) -> Result<(), ErrorCode> {
+    rspack_core::Extras::bump_global_version();
     let compilation = self
       .as_mut()
       .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;

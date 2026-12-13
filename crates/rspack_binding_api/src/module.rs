@@ -21,7 +21,7 @@ use crate::{
   COMPILER_REFERENCES,
   asset::AssetInfo,
   async_dependency_block::AsyncDependenciesBlockWrapper,
-  build_info::BuildInfo,
+  build_info::{JsBuildInfoInit, KnownBuildInfo},
   chunk::ChunkWrapper,
   codegen_result::JsCodegenerationResults,
   compiler_scoped_tsfn::CompilerScopedTsFnHandle,
@@ -128,14 +128,13 @@ pub fn module_set_factory_meta(
   })
 }
 
-#[napi(ts_args_type = "module: Module", ts_return_type = "KnownBuildInfo")]
-pub fn module_get_build_info<'env>(
-  env: &'env Env,
-  module: Object<'env>,
-) -> napi::Result<Object<'env>> {
-  let raw_env = env.raw();
-  let reference = unsafe { module_bridge::retain_handle(raw_env, module.raw())? };
-  BuildInfo::new(&reference).get_jsobject(env)
+#[napi(ts_args_type = "module: Module")]
+pub fn module_get_build_info(module: Object<'_>) -> napi::Result<JsBuildInfoInit> {
+  let reference = unsafe { module_bridge::retain_handle(module.value().env, module.raw())? };
+  Ok(JsBuildInfoInit {
+    track_dirty: reference.track_build_info_dirty,
+    target: KnownBuildInfo::new(&reference),
+  })
 }
 
 #[napi(ts_args_type = "module: Module")]
@@ -229,15 +228,17 @@ pub struct ModuleHandle {
   pointer: Cell<Option<ModulePointer>>,
   pub(crate) compiler_id: CompilerId,
   pub(crate) type_id: TypeId,
+  pub(crate) track_build_info_dirty: bool,
   original_source_ref: RefCell<Option<OriginalSourceNapiRef>>,
 }
 
 impl ModuleHandle {
-  pub(crate) fn new(value: ModuleObject) -> Self {
+  pub(crate) fn new(value: ModuleObject, track_build_info_dirty: bool) -> Self {
     Self {
       identifier: value.identifier,
       compiler_id: value.compiler_id,
       type_id: value.type_id,
+      track_build_info_dirty,
       pointer: Cell::new(value.pointer),
       original_source_ref: RefCell::new(None),
     }

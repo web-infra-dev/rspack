@@ -70,6 +70,7 @@ mod dependency;
 mod diagnostic;
 mod error;
 mod exports_info;
+mod extras;
 mod file_system_dependency_strings;
 mod filename;
 mod fs_node;
@@ -445,6 +446,7 @@ impl JsCompiler {
     reference: Reference<JsCompiler>,
     f: Function<'static>,
   ) -> Result<(), ErrorCode> {
+    rspack_core::Extras::bump_global_version();
     unsafe {
       self.run(&env, reference, |compiler, guard| {
         callbackify(
@@ -474,6 +476,7 @@ impl JsCompiler {
     removed_files: Vec<String>,
     f: Function<'static>,
   ) -> Result<(), ErrorCode> {
+    rspack_core::Extras::bump_global_version();
     unsafe {
       self.run(&env, reference, |compiler, guard| {
         callbackify(
