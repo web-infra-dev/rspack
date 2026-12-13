@@ -95,16 +95,19 @@ impl<'a> UpdateBatch<'a> {
 
     self.apply_removals(files.1, directories.1, missing.1);
 
-    let added_files = self.add_entries(files.0, LogicalEntryKind::File).await;
-    let added_directories = self.add_directories(added_dir_candidates).await;
+    let _added_files = self.add_entries(files.0, LogicalEntryKind::File).await;
+    let _added_directories = self.add_directories(added_dir_candidates).await;
     let added_missing = self.add_entries(missing.0, LogicalEntryKind::Missing).await;
 
     self.suppress_masked_removals(&added_missing);
     let deferred_prune = self.prune_removed(defer_dir_prune).await;
 
     SubscriptionDelta {
-      added_files,
-      added_directories,
+      #[cfg(feature = "testing")]
+      added_files: _added_files,
+      #[cfg(feature = "testing")]
+      added_directories: _added_directories,
+      #[cfg(feature = "testing")]
       added_missing,
       dirs_to_scan: self.dirs_to_scan,
       attach_events: self.attach_events,
@@ -336,12 +339,15 @@ impl<'a> UpdateBatch<'a> {
           deduper.push_self(&mut self.attach_events, &logical_path, ev_kind);
         }
       });
-      added.push(logical_path);
+      if cfg!(feature = "testing") || kind == LogicalEntryKind::Missing {
+        added.push(logical_path);
+      }
     }
     added
   }
 
   async fn add_directories(&mut self, paths: Vec<LogicalPath>) -> Vec<LogicalPath> {
+    #[cfg(feature = "testing")]
     let mut added = Vec::new();
     for logical_path in paths {
       let already_watched = self.state.lock_logical().contains_directory(&logical_path);
@@ -364,9 +370,17 @@ impl<'a> UpdateBatch<'a> {
       }
       self.record_dir_hops(&resolution);
       self.attach_directory_resolution(&logical_path, &resolution, self.start_ms);
+      #[cfg(feature = "testing")]
       added.push(logical_path);
     }
-    added
+    #[cfg(feature = "testing")]
+    {
+      added
+    }
+    #[cfg(not(feature = "testing"))]
+    {
+      Vec::new()
+    }
   }
 
   fn attach_directory_target(
@@ -582,8 +596,11 @@ impl<'a> UpdateBatch<'a> {
     self.suppress_masked_removals(&rebound_missing);
     let deferred_prune = self.prune_removed(!self.dirs_to_scan.is_empty()).await;
     Some(SubscriptionDelta {
+      #[cfg(feature = "testing")]
       added_files: Vec::new(),
+      #[cfg(feature = "testing")]
       added_directories: Vec::new(),
+      #[cfg(feature = "testing")]
       added_missing: Vec::new(),
       dirs_to_scan: self.dirs_to_scan,
       attach_events: self.attach_events,

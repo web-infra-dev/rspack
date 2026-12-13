@@ -9,7 +9,7 @@ use std::{
 
 use rspack_paths::InternedPath;
 pub(crate) use scan_state::{ScanMode, ScanState};
-pub(crate) use snapshot::{DirectorySnapshot, NestedAttachPlan, UnownedReset};
+pub(crate) use snapshot::{DirectorySnapshot, UnownedReset};
 
 pub use crate::router::WatcherSubKind;
 use crate::{paths::LogicalPath, router::DirRoutes, watcher_manager::normalize_dir_path};
@@ -48,10 +48,6 @@ impl DirectoryWatcher {
     DirectorySnapshot::owner(path)
   }
 
-  pub(crate) fn snapshot_mut(&mut self) -> &mut DirectorySnapshot {
-    &mut self.snapshot
-  }
-
   pub(crate) fn routes(&self) -> &DirRoutes {
     &self.routes
   }
@@ -76,6 +72,11 @@ impl DirectoryWatcher {
     self.routes.has_forward_parents()
   }
 
+  #[cfg(feature = "testing")]
+  pub fn primary_forward_parent(&self) -> Option<&InternedPath> {
+    self.routes.primary_forward_parent()
+  }
+
   pub(crate) fn is_active_directory(&self) -> bool {
     self.routes.has_explicit_directory_sub() || self.routes.has_forward_parents()
   }
@@ -89,26 +90,16 @@ impl DirectoryWatcher {
 
   pub(crate) fn attach_parent_context(&mut self, parent: InternedPath) -> bool {
     self.routes.add_forward_parent(parent);
-    self.sync_primary_parent_context();
     self.snapshot.mark_exists_on_disk(true);
     self.snapshot.set_nested_watching(true)
   }
 
   pub(crate) fn detach_parent_context(&mut self, parent: &InternedPath) -> bool {
-    let removed = self.routes.remove_forward_parent(parent);
-    self.sync_primary_parent_context();
-    removed
+    self.routes.remove_forward_parent(parent)
   }
 
   pub(crate) fn clear_parent_contexts(&mut self) {
     self.routes.clear_forward_parents();
-    self.snapshot.clear_parent_context();
-  }
-
-  fn sync_primary_parent_context(&mut self) {
-    self
-      .snapshot
-      .set_primary_parent_context(self.routes.primary_forward_parent().cloned());
   }
 
   pub(crate) fn take_nested_children_for_unsubscribe(&mut self) -> Vec<InternedPath> {

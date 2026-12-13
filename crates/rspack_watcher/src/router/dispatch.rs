@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use rspack_paths::{InternedPath, InternedPathSet};
 
-use super::{Delivery, DeliveryRole, ObservationScope, PresentObservation};
+use super::{Delivery, DeliveryRole, PresentObservation};
 use crate::{FsEventKind, directory_watcher::DirectoryWatcher, watcher_manager::WatcherManager};
 
 const SMALL_VISITED_LIMIT: usize = 16;
@@ -51,80 +51,81 @@ impl<'a> SubscriptionRouter<'a> {
   /// Routes a confirmed-present observation (`lstat` succeeded) to all matching
   /// direct subscribers and upstream `Forward`/lexical ancestors, updating
   /// `last_watch_event` in place.
+  #[inline(never)]
   pub(crate) fn deliver_present(
     &self,
     obs: &PresentObservation<'_>,
     mut emit: impl FnMut(Delivery),
   ) {
-    self.deliver_present_dyn(obs, &mut emit);
-  }
-
-  #[inline(never)]
-  fn deliver_present_dyn(&self, obs: &PresentObservation<'_>, emit: &mut dyn FnMut(Delivery)) {
     let mut seed_parents = Vec::new();
-    if obs.effective_dir
+    let direct_dirs = if obs.effective_dir
       && let Some(mut slot) = self.manager.directories.get_mut(obs.norm)
     {
-      if let Some(ts) = obs.watch_event_time {
-        slot.snapshot_mut().mark_watch_event(ts);
+      if let Some(ts) = obs.watch_event_time
+        && slot.is_active_directory()
+      {
+        slot.mark_watch_event(ts);
       }
-      if slot.routes().has_explicit_directory_sub() {
-        for logical in slot.routes().logical_directories() {
-          emit(Delivery {
-            logical,
-            role: DeliveryRole::Directory,
-            scope: ObservationScope::Direct,
-            kind: obs.kind,
-          });
-        }
-      }
+      let dirs = if slot.routes().has_explicit_directory_sub() {
+        slot.routes().logical_directories()
+      } else {
+        Vec::new()
+      };
       slot.routes().for_each_forward_parent(|parent| {
         seed_parents.push(parent.clone());
+      });
+      dirs
+    } else {
+      Vec::new()
+    };
+    for logical in direct_dirs {
+      emit(Delivery {
+        logical,
+        role: DeliveryRole::Directory,
+        kind: obs.kind,
       });
     }
 
     if let Some(owner_dir) = DirectoryWatcher::owner(obs.target) {
-      if let Some(slot) = self.manager.directories.get(&owner_dir) {
+      let direct_entries = if let Some(slot) = self.manager.directories.get(&owner_dir) {
         let include_file = !(obs.effective_dir && !obs.is_symlink);
-        for logical in slot
+        let entries = slot
           .routes()
           .entry_subscribers()
-          .file_or_missing_logical_paths(obs.target, include_file, true)
-        {
-          emit(Delivery {
-            logical,
-            role: DeliveryRole::Entry,
-            scope: ObservationScope::Direct,
-            kind: obs.kind,
-          });
-        }
+          .file_or_missing_logical_paths(obs.target, include_file, true);
         slot.routes().for_each_entry_forward(obs.target, |parent| {
           seed_parents.push(parent.clone());
+        });
+        entries
+      } else {
+        Vec::new()
+      };
+      for logical in direct_entries {
+        emit(Delivery {
+          logical,
+          role: DeliveryRole::Entry,
+          kind: obs.kind,
         });
       }
       seed_parents.push(owner_dir);
     }
 
-    self.propagate_bubbled_changes(Some(obs.norm), seed_parents, obs.watch_event_time, emit);
+    self.propagate_bubbled_changes(
+      Some(obs.norm),
+      seed_parents,
+      obs.watch_event_time,
+      &mut emit,
+    );
   }
 
   /// Routes a direct removal observation on `norm` to its explicit directory
   /// subscribers, honoring `initial_missing` masking by parent missing entries.
+  #[inline(never)]
   pub(crate) fn deliver_direct_directory_removal(
     &self,
     norm: &InternedPath,
     initial_missing: bool,
     mut emit: impl FnMut(Delivery),
-  ) {
-    self.deliver_direct_directory_removal_dyn(norm, initial_missing, &mut emit);
-  }
-
-  #[inline(never)]
-  fn deliver_direct_directory_removal_dyn(
-    &self,
-    norm: &InternedPath,
-    initial_missing: bool,
-    emit: &mut dyn FnMut(Delivery),
   ) {
     let parent_missing_logicals = if initial_missing {
       self.manager.parent_missing_logical_paths(norm)
@@ -132,20 +133,22 @@ impl<'a> SubscriptionRouter<'a> {
       InternedPathSet::default()
     };
 
-    if let Some(slot) = self.manager.directories.get(norm)
-      && slot.routes().has_explicit_directory_sub()
-    {
-      for logical in slot.routes().logical_directories() {
-        if initial_missing && parent_missing_logicals.contains(&logical.normalized_dir()) {
-          continue;
-        }
-        emit(Delivery {
-          logical,
-          role: DeliveryRole::Directory,
-          scope: ObservationScope::Direct,
-          kind: FsEventKind::Remove,
-        });
+    let logical_dirs = self
+      .manager
+      .directories
+      .get(norm)
+      .filter(|slot| slot.routes().has_explicit_directory_sub())
+      .map_or_default(|slot| slot.routes().logical_directories());
+
+    for logical in logical_dirs {
+      if initial_missing && parent_missing_logicals.contains(&logical.normalized_dir()) {
+        continue;
       }
+      emit(Delivery {
+        logical,
+        role: DeliveryRole::Directory,
+        kind: FsEventKind::Remove,
+      });
     }
   }
 
@@ -214,41 +217,54 @@ impl<'a> SubscriptionRouter<'a> {
     emit: &mut dyn FnMut(Delivery),
     enqueue_parent: &mut dyn FnMut(InternedPath),
   ) {
-    if let Some(mut slot) = self.manager.directories.get_mut(ancestor) {
-      if let Some(now) = watch_event_time
-        && slot.is_active_directory()
-      {
-        slot.snapshot_mut().mark_watch_event(now);
-      }
-      if slot.routes().has_explicit_directory_sub() {
-        for logical in slot.routes().logical_directories() {
-          emit(Delivery {
-            logical,
-            role: DeliveryRole::Directory,
-            scope: ObservationScope::Bubbled,
-            kind,
-          });
+    let (logical_dirs, forward_parents) =
+      if let Some(mut slot) = self.manager.directories.get_mut(ancestor) {
+        if let Some(now) = watch_event_time
+          && slot.is_active_directory()
+        {
+          slot.mark_watch_event(now);
         }
-      }
-      slot.routes().for_each_forward_parent(|parent| {
-        enqueue_parent(parent.clone());
+        let dirs = if slot.routes().has_explicit_directory_sub() {
+          slot.routes().logical_directories()
+        } else {
+          Vec::new()
+        };
+        let mut parents = Vec::new();
+        slot.routes().for_each_forward_parent(|parent| {
+          parents.push(parent.clone());
+        });
+        (dirs, parents)
+      } else {
+        (Vec::new(), Vec::new())
+      };
+    for logical in logical_dirs {
+      emit(Delivery {
+        logical,
+        role: DeliveryRole::Directory,
+        kind,
       });
+    }
+    for parent in forward_parents {
+      enqueue_parent(parent);
     }
 
     if let Some(ancestor_owner) = DirectoryWatcher::owner(ancestor) {
-      if let Some(parent_slot) = self.manager.directories.get(&ancestor_owner) {
-        for logical in parent_slot
-          .routes()
-          .entry_subscribers()
-          .file_or_missing_logical_paths(ancestor, false, true)
-        {
-          emit(Delivery {
-            logical,
-            role: DeliveryRole::Missing,
-            scope: ObservationScope::Bubbled,
-            kind,
-          });
-        }
+      let missing_entries = self
+        .manager
+        .directories
+        .get(&ancestor_owner)
+        .map_or_default(|parent_slot| {
+          parent_slot
+            .routes()
+            .entry_subscribers()
+            .file_or_missing_logical_paths(ancestor, false, true)
+        });
+      for logical in missing_entries {
+        emit(Delivery {
+          logical,
+          role: DeliveryRole::Missing,
+          kind,
+        });
       }
       enqueue_parent(ancestor_owner);
     }

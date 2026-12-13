@@ -24,7 +24,7 @@ pub(super) struct RecoveryAccumulator {
 }
 
 impl RecoveryAccumulator {
-  fn record_scanned(&mut self, manager: &WatcherManager, scanned: Vec<ScannedEvent>) {
+  pub(super) fn record_scanned(&mut self, manager: &WatcherManager, scanned: Vec<ScannedEvent>) {
     collect_scanned_discoveries(
       manager,
       scanned,
@@ -64,14 +64,14 @@ impl RecoveryAccumulator {
   }
 }
 
-pub(super) async fn scan_new_subdir(
+pub(super) async fn scan_new_subdirs(
   manager: &Arc<WatcherManager>,
-  norm: &InternedPath,
+  dirs: Vec<InternedPath>,
   disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
   acc: &mut RecoveryAccumulator,
 ) {
   let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
-  let scanned = scan_directory_tree(manager, vec![norm.clone()], false, watch_hook).await;
+  let scanned = scan_directory_tree(manager, dirs, false, watch_hook).await;
   acc.record_scanned(manager, scanned);
 }
 

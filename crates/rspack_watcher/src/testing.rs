@@ -453,7 +453,7 @@ impl ScanHarness {
     self.state.manager.get(dir).map(|dw| DirectoryScanState {
       nested_watching: dw.nested_watching,
       has_explicit_directory_sub: dw.has_explicit_directory_sub(),
-      parent_context: dw.parent_context.clone(),
+      parent_context: dw.routes().primary_forward_parent().cloned(),
       scanning: dw.scan().is_scanning(),
       scan_again: dw.scan().has_scan_again(),
       initial_scan: dw.scan().is_initial(),

@@ -29,15 +29,7 @@ use crate::{
 };
 
 #[cfg(feature = "testing")]
-#[derive(Clone, Default)]
-pub struct DirectorySubscriptions {
-  pub explicit: bool,
-  pub parent: Option<InternedPath>,
-}
-
-#[cfg(feature = "testing")]
 pub trait ContextLookup {
-  fn subscriptions(&self, path: &InternedPath) -> DirectorySubscriptions;
   fn logical_directories(&self, path: &InternedPath) -> Vec<InternedPath> {
     vec![path.clone()]
   }
@@ -216,6 +208,7 @@ impl WatcherManager {
       .remove_if_mut(key, |_, dw| update(dw))
       .is_some()
     {
+      self.absent_dws.remove(key);
       self.record_ancestor_dw_remove(key);
     }
   }
@@ -431,15 +424,6 @@ impl WatcherManager {
 
 #[cfg(feature = "testing")]
 impl ContextLookup for WatcherManager {
-  fn subscriptions(&self, path: &InternedPath) -> DirectorySubscriptions {
-    self
-      .get(path)
-      .map_or_else(Default::default, |watcher| DirectorySubscriptions {
-        explicit: watcher.has_explicit_directory_sub(),
-        parent: watcher.parent_context.clone(),
-      })
-  }
-
   fn logical_directories(&self, path: &InternedPath) -> Vec<InternedPath> {
     self.get(path).map_or_else(Vec::new, |watcher| {
       watcher

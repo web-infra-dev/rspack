@@ -25,21 +25,10 @@ pub(crate) enum ContextSymlinkTarget {
   },
 }
 
-pub(super) enum ScannedSymlinkTarget {
-  File {
-    target: InternedPath,
-    mtime: Option<SystemTime>,
-  },
-  Directory {
-    target: InternedPath,
-    mtime: Option<SystemTime>,
-  },
-}
-
 pub(super) enum ScannedEntryKind {
   File {
     mtime: SystemTime,
-    symlink_target: Option<ScannedSymlinkTarget>,
+    symlink_target: Option<ContextSymlinkTarget>,
   },
   Directory {
     birthtime: SystemTime,
@@ -146,15 +135,7 @@ fn stat_scanned_entry(
   }
 
   let symlink_target = if is_symlink && let Some(real_dir) = real_dir {
-    match resolve_context_symlink(&os_path, &path, real_dir.as_path()) {
-      Some(ContextSymlinkTarget::Directory { target, mtime }) => {
-        Some(ScannedSymlinkTarget::Directory { target, mtime })
-      }
-      Some(ContextSymlinkTarget::File { target, mtime }) => {
-        Some(ScannedSymlinkTarget::File { target, mtime })
-      }
-      None => None,
-    }
+    resolve_context_symlink(&os_path, &path, real_dir.as_path())
   } else {
     None
   };

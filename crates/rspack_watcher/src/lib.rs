@@ -140,9 +140,9 @@ pub struct FsWatcherOptions {
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
 
-pub(crate) const USE_DIRECTORY_WATCHES: bool = cfg!(any(
-  feature = "testing",
-  not(any(target_os = "macos", target_os = "windows"))
+pub(crate) const USE_DIRECTORY_WATCHES: bool = cfg!(all(
+  not(target_os = "windows"),
+  any(feature = "testing", not(target_os = "macos"))
 ));
 
 #[inline(never)]
@@ -294,7 +294,6 @@ impl FsWatcher {
     ));
     let analyzer = Arc::clone(&trigger.analyzer);
     let disk_watcher = Arc::new(Mutex::new(DiskWatcher::new(
-      options.follow_symlinks,
       options.poll_interval,
       trigger.clone(),
     )));

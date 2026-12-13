@@ -16,10 +16,10 @@ pub(crate) struct UnownedReset {
   pub(crate) detach_parent: bool,
 }
 
-pub(crate) enum NestedAttachPlan {
-  None,
-  RescanSelf,
-  AttachSubdirs(Vec<InternedPath>),
+#[derive(Default)]
+pub(crate) struct NestedAttachPlan {
+  pub(crate) rescan_self: bool,
+  pub(crate) attach_subdirs: Vec<InternedPath>,
 }
 
 /// Pure physical snapshot of a single target directory's observed files,
@@ -36,7 +36,6 @@ pub struct DirectorySnapshot {
   pub last_watch_event: u64,
   observed_dir_time: Option<FileTime>,
   pub context_files: InternedPathSet,
-  pub parent_context: Option<InternedPath>,
   /// Direct child directories that asked this watcher to observe them
   /// (either absent child contexts waiting to appear or explicit directory symlinks).
   parent_watch_targets: InternedPathSet,
@@ -60,7 +59,6 @@ impl DirectorySnapshot {
       last_watch_event: 0,
       observed_dir_time: None,
       context_files: Default::default(),
-      parent_context: None,
       parent_watch_targets: Default::default(),
       watching_parent: false,
       scan: ScanState::new(),
@@ -100,14 +98,6 @@ impl DirectorySnapshot {
     if self.set_nested_watching(false) {
       self.context_files.clear();
     }
-  }
-
-  pub(crate) fn set_primary_parent_context(&mut self, parent: Option<InternedPath>) {
-    self.parent_context = parent;
-  }
-
-  pub(crate) fn clear_parent_context(&mut self) {
-    self.parent_context = None;
   }
 
   pub(crate) fn mark_exists_on_disk(&mut self, exists: bool) {
@@ -367,12 +357,11 @@ impl DirectorySnapshot {
     follow_symlinks: bool,
   ) -> NestedAttachPlan {
     if !turned_nested {
-      return NestedAttachPlan::None;
+      return NestedAttachPlan::default();
     }
-    if follow_symlinks {
-      NestedAttachPlan::RescanSelf
-    } else {
-      NestedAttachPlan::AttachSubdirs(self.nested_child_dirs())
+    NestedAttachPlan {
+      rescan_self: follow_symlinks,
+      attach_subdirs: self.nested_child_dirs(),
     }
   }
 

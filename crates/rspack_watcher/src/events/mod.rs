@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use associations::{PresentPathKind, collect_present_associations};
 use present::{PresentEntry, PresentUpdate, update_present_entry};
 use recover::{
-  RecoveryAccumulator, recover_absent_explicit_dirs, recover_reappeared_subtrees, scan_new_subdir,
+  RecoveryAccumulator, recover_absent_explicit_dirs, recover_reappeared_subtrees, scan_new_subdirs,
 };
 use remove::{RemoveOptions, handle_remove_event};
 use rspack_paths::InternedPath;
@@ -145,7 +145,8 @@ pub(crate) async fn process_watch_event(
   }
 
   let PresentUpdate::Proceed {
-    scan_dir,
+    scan_dirs,
+    attach_events,
     symlink_watch_patterns,
   } = update_present_entry(manager, &target, &entry, origin, appeared).await
   else {
@@ -165,8 +166,16 @@ pub(crate) async fn process_watch_event(
   }
 
   let mut recovery = RecoveryAccumulator::default();
-  if let Some(ref dir) = scan_dir {
-    scan_new_subdir(manager, dir, disk_watcher, &mut recovery).await;
+  if !attach_events.is_empty() {
+    let scanned = attach_events
+      .into_iter()
+      .map(|(path, kind)| crate::scan::ScannedEvent { path, kind })
+      .collect();
+    recovery.record_scanned(manager, scanned);
+  }
+  let already_scanned_self = scan_dirs.contains(&target.norm);
+  if !scan_dirs.is_empty() {
+    scan_new_subdirs(manager, scan_dirs, disk_watcher, &mut recovery).await;
   }
   if entry.effective_dir {
     recover_absent_explicit_dirs(manager, &target.norm, disk_watcher, &mut recovery).await;
@@ -174,7 +183,7 @@ pub(crate) async fn process_watch_event(
       recover_reappeared_subtrees(
         manager,
         &target.norm,
-        scan_dir.as_ref() == Some(&target.norm),
+        already_scanned_self,
         disk_watcher,
         &mut recovery,
       )

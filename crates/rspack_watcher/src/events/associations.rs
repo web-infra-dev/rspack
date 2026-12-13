@@ -2,7 +2,7 @@ use rspack_paths::{InternedPath, InternedPathSet};
 
 use crate::{
   EventBatch, FsEvent, FsEventKind,
-  router::{DeliveryRole, ObservationScope, PresentObservation},
+  router::{DeliveryRole, PresentObservation},
   scan::ScannedEvent,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
@@ -143,15 +143,15 @@ pub(super) fn collect_present_associations(
 
   manager.router().deliver_present(&obs, |delivery| {
     let logical = delivery.logical.into_interned();
-    match (delivery.role, delivery.scope) {
-      (DeliveryRole::Directory, ObservationScope::Direct | ObservationScope::Bubbled) => {
+    match delivery.role {
+      DeliveryRole::Directory => {
         dependencies.push(logical, delivery.kind);
         if !pushed_source_raw {
           raw.push(path.clone(), kind);
           pushed_source_raw = true;
         }
       }
-      (DeliveryRole::Entry | DeliveryRole::Missing, _) => {
+      DeliveryRole::Entry | DeliveryRole::Missing => {
         dependencies.push(logical.clone(), delivery.kind);
         raw.push(logical, delivery.kind);
       }

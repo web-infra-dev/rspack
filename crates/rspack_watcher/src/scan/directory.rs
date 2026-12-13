@@ -8,14 +8,14 @@ use rspack_paths::{InternedPath, InternedPathSet};
 use super::{
   PendingScan, ScanAncestry, ScannedEvent,
   fs::{
-    DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntry, ScannedEntryKind, ScannedSymlinkTarget,
+    ContextSymlinkTarget, DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntry, ScannedEntryKind,
     is_retryable_ebusy, read_single_directory_paths, stat_accepted_entries,
   },
   task::{ScanControl, ScanRoundConfig, ScanTask},
 };
 use crate::{
   FsEventKind, WatchPattern,
-  directory_watcher::{DirectoryWatcher, NestedAttachPlan},
+  directory_watcher::DirectoryWatcher,
   time::FileTime,
   watcher_manager::{WatcherManager, normalize_dir_path},
 };
@@ -197,7 +197,7 @@ fn apply_scanned_entries(
         } else {
           None
         } {
-          Some(ScannedSymlinkTarget::File {
+          Some(ContextSymlinkTarget::File {
             target: target_file,
             mtime: target_mtime,
           }) => {
@@ -210,7 +210,7 @@ fn apply_scanned_entries(
               target_mtime,
             });
           }
-          Some(ScannedSymlinkTarget::Directory {
+          Some(ContextSymlinkTarget::Directory {
             target: target_dir,
             mtime: target_mtime,
           }) => {
@@ -347,18 +347,13 @@ fn attach_discovered_children(
         } else {
           Vec::new()
         };
-        let (rescan_self, nested_subdirs) =
-          match child.nested_attach_plan(turned_nested, manager.follow_symlinks) {
-            NestedAttachPlan::None => (false, Vec::new()),
-            NestedAttachPlan::RescanSelf => (true, Vec::new()),
-            NestedAttachPlan::AttachSubdirs(subdirs) => (false, subdirs),
-          };
+        let plan = child.nested_attach_plan(turned_nested, manager.follow_symlinks);
         (
           prev_exists,
           was_initial,
-          rescan_self,
+          plan.rescan_self,
           attach_events,
-          nested_subdirs,
+          plan.attach_subdirs,
         )
       } else {
         (prev_exists, was_initial, false, Vec::new(), Vec::new())
@@ -466,10 +461,6 @@ async fn attach_discovered_dir_symlinks(
     if !task.is_active() {
       break;
     }
-    if !manager.has_no_ignored() && manager.is_ignored_path(target_dir.as_ref()).await {
-      manager.detach_dir_symlink_forward(dir, &link_path);
-      continue;
-    }
     let target_norm = normalize_dir_path(&target_dir);
     if next_ancestry
       .as_slice()
@@ -479,24 +470,24 @@ async fn attach_discovered_dir_symlinks(
       manager.detach_dir_symlink_forward(dir, &link_path);
       continue;
     }
-    let Some(attach) = manager.attach_dir_symlink_forward(
-      dir,
-      link_path.clone(),
-      &target_norm,
-      target_mtime,
-      min_dir_start_time,
-    ) else {
+    let Some((attach, watch_pattern)) = manager
+      .attach_context_dir_symlink(
+        dir,
+        link_path.clone(),
+        &target_norm,
+        target_mtime,
+        min_dir_start_time,
+      )
+      .await
+    else {
       continue;
     };
     if !task.is_active() {
       manager.detach_dir_symlink_forward(dir, &link_path);
       break;
     }
-    if !crate::USE_DIRECTORY_WATCHES {
-      symlink_watch_patterns.push(WatchPattern {
-        path: attach.target_norm.clone(),
-        mode: notify::RecursiveMode::Recursive,
-      });
+    if let Some(pattern) = watch_pattern {
+      symlink_watch_patterns.push(pattern);
     }
     let attach_events = attach
       .attach_events
@@ -650,17 +641,11 @@ pub(super) async fn scan_watched_directory(
     target_mtime,
   } in diff.discovered_file_symlinks
   {
-    if manager.has_no_ignored() || !manager.is_ignored_path(target_file.as_ref()).await {
-      if let Some(target_owner) =
-        manager.attach_file_symlink_forward(dir, link_path, target_file, target_mtime)
-      {
-        symlink_watch_patterns.push(WatchPattern {
-          path: target_owner,
-          mode: notify::RecursiveMode::NonRecursive,
-        });
-      }
-    } else {
-      manager.detach_file_symlink_forward(dir, &link_path);
+    if let Some(pattern) = manager
+      .attach_context_file_symlink(dir, link_path, target_file, target_mtime)
+      .await
+    {
+      symlink_watch_patterns.push(pattern);
     }
   }
 

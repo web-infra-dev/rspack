@@ -4,8 +4,8 @@ use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::{DirAttachOutcome, FileAttachOutcome, WatcherManager, normalize_dir_path, os_dir_path};
 use crate::{
-  FsEventKind,
-  directory_watcher::{DirectoryWatcher, NestedAttachPlan, ScanMode, WatcherSubKind},
+  FsEventKind, WatchPattern,
+  directory_watcher::{DirectoryWatcher, ScanMode, WatcherSubKind},
   paths::{LogicalPath, TargetRef},
   time::{disk_mtime, probe_directory},
 };
@@ -44,22 +44,11 @@ fn plan_warm_dir_attach(
   dir_mtime: Option<SystemTime>,
 ) -> WarmDirAttach {
   let events = dw.collect_directory_attach_events(start_time, parent_has_missing, dir_mtime);
-  match dw.nested_attach_plan(turned_nested, follow_symlinks) {
-    NestedAttachPlan::None => WarmDirAttach {
-      needs_scan: false,
-      events,
-      nested_subdirs: Vec::new(),
-    },
-    NestedAttachPlan::RescanSelf => WarmDirAttach {
-      needs_scan: true,
-      events,
-      nested_subdirs: Vec::new(),
-    },
-    NestedAttachPlan::AttachSubdirs(nested_subdirs) => WarmDirAttach {
-      needs_scan: false,
-      events,
-      nested_subdirs,
-    },
+  let plan = dw.nested_attach_plan(turned_nested, follow_symlinks);
+  WarmDirAttach {
+    needs_scan: plan.rescan_self,
+    events,
+    nested_subdirs: plan.attach_subdirs,
   }
 }
 
@@ -185,8 +174,9 @@ impl WatcherManager {
         self.absent_dws.remove(&child_dir);
         events.extend(attach.events);
         if attach.needs_scan {
-          dirs_to_scan.push(child_dir);
-        } else if !attach.nested_subdirs.is_empty() {
+          dirs_to_scan.push(child_dir.clone());
+        }
+        if !attach.nested_subdirs.is_empty() {
           worklist.push((child_dir, attach.nested_subdirs));
         }
       }
@@ -266,7 +256,7 @@ impl WatcherManager {
     added
   }
 
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  #[cfg(feature = "testing")]
   pub(crate) fn attach_forward_directory(
     &self,
     parent: &InternedPath,
@@ -279,7 +269,7 @@ impl WatcherManager {
       self
         .watcher_mut(&parent_norm)
         .routes_mut()
-        .add_outgoing_forward(target_norm.clone());
+        .set_outgoing_dir_forward(target_norm.clone(), target_norm.clone());
     }
     let turned_nested = self
       .watcher_mut(&target_norm)
@@ -373,34 +363,36 @@ impl WatcherManager {
       self.unsubscribe_parents(vec![(parent_norm.clone(), old_target)]);
     }
     if self.is_closed() {
+      self.detach_dir_symlink_forward(&parent_norm, &link_path);
       return None;
     }
 
-    let (prev_exists, was_initial, rescan_self, attach_events, nested_subdirs) = {
+    let (prev_exists, was_initial, warm) = {
       let mut target_dw = self.watcher_mut(&target_norm);
       let prev_exists = target_dw.exists_on_disk;
       let was_initial = target_dw.scan().is_initial();
       let turned_nested = target_dw.attach_parent_context(parent_norm.clone());
-      if !was_initial && prev_exists {
-        let attach_events = min_dir_start_time.map_or_default(|min_st| {
-          target_dw.collect_directory_attach_events(min_st, false, target_mtime)
-        });
-        let (rescan_self, nested_subdirs) =
-          match target_dw.nested_attach_plan(turned_nested, self.follow_symlinks) {
-            NestedAttachPlan::None => (false, Vec::new()),
-            NestedAttachPlan::RescanSelf => (true, Vec::new()),
-            NestedAttachPlan::AttachSubdirs(subdirs) => (false, subdirs),
-          };
-        (
-          prev_exists,
-          was_initial,
-          rescan_self,
-          attach_events,
-          nested_subdirs,
-        )
+      let warm = if !was_initial && prev_exists {
+        let mut plan = plan_warm_dir_attach(
+          &mut target_dw,
+          turned_nested,
+          self.follow_symlinks,
+          min_dir_start_time.unwrap_or(0),
+          false,
+          target_mtime,
+        );
+        if min_dir_start_time.is_none() {
+          plan.events.clear();
+        }
+        plan
       } else {
-        (prev_exists, was_initial, false, Vec::new(), Vec::new())
-      }
+        WarmDirAttach {
+          needs_scan: false,
+          events: Vec::new(),
+          nested_subdirs: Vec::new(),
+        }
+      };
+      (prev_exists, was_initial, warm)
     };
 
     // Deterministic tie-breaker if two concurrent scan waves closed a mutual
@@ -412,15 +404,27 @@ impl WatcherManager {
       return None;
     }
 
-    let still_valid = !self.is_closed()
-      && self
+    let (still_valid, still_linked) = if self.is_closed() {
+      (false, false)
+    } else {
+      self
         .directories
         .get(&parent_norm)
-        .is_some_and(|dw| dw.nested_watching && dw.routes().has_outgoing_dir_forward(&link_path));
+        .map_or((false, false), |dw| {
+          if !dw.nested_watching {
+            (false, false)
+          } else {
+            (
+              dw.routes().has_outgoing_dir_forward(&link_path),
+              dw.routes().has_outgoing_dir_forward_to(&target_norm),
+            )
+          }
+        })
+    };
     if !still_valid {
-      let still_linked = self.directories.get(&parent_norm).is_some_and(|dw| {
-        dw.nested_watching && dw.routes().has_outgoing_dir_forward_to(&target_norm)
-      });
+      if self.is_closed() {
+        self.detach_dir_symlink_forward(&parent_norm, &link_path);
+      }
       if !still_linked {
         self.unsubscribe_parents(vec![(parent_norm, target_norm)]);
       }
@@ -432,9 +436,9 @@ impl WatcherManager {
       target_norm,
       was_initial,
       prev_exists,
-      rescan_self,
-      attach_events,
-      nested_subdirs,
+      rescan_self: warm.needs_scan,
+      attach_events: warm.events,
+      nested_subdirs: warm.nested_subdirs,
     })
   }
 
@@ -471,6 +475,7 @@ impl WatcherManager {
       self.detach_file_symlink_forwards_batch(vec![(parent_norm.clone(), old_target)]);
     }
     if self.is_closed() {
+      self.detach_file_symlink_forward(&parent_norm, &link_path);
       return None;
     }
 
@@ -486,15 +491,81 @@ impl WatcherManager {
       }
     }
 
-    let still_valid = !self.is_closed()
-      && self
+    let (still_valid, still_linked) = if self.is_closed() {
+      (false, false)
+    } else {
+      self
         .directories
         .get(&parent_norm)
-        .is_some_and(|dw| dw.nested_watching);
+        .map_or((false, false), |dw| {
+          if !dw.nested_watching {
+            (false, false)
+          } else {
+            (
+              dw.routes().has_outgoing_file_forward(&link_path),
+              dw.routes().has_outgoing_file_forward_to(&target_file),
+            )
+          }
+        })
+    };
     if !still_valid {
-      self.detach_file_symlink_forward(&parent_norm, &link_path);
+      if self.is_closed() {
+        self.detach_file_symlink_forward(&parent_norm, &link_path);
+      }
+      if !still_linked {
+        self.detach_file_symlink_forwards_batch(vec![(parent_norm, target_file)]);
+      }
       return None;
     }
     Some(target_owner)
+  }
+
+  /// Checks `ignored`, attaches (or detaches if ignored) a context-discovered
+  /// directory symlink, and returns the optional external OS watch pattern.
+  pub(crate) async fn attach_context_dir_symlink(
+    &self,
+    parent_dir: &InternedPath,
+    link_path: InternedPath,
+    target_dir: &InternedPath,
+    target_mtime: Option<SystemTime>,
+    min_dir_start_time: Option<u64>,
+  ) -> Option<(DirSymlinkAttach, Option<WatchPattern>)> {
+    if !self.has_no_ignored() && self.is_ignored_path(target_dir.as_ref()).await {
+      self.detach_dir_symlink_forward(parent_dir, &link_path);
+      return None;
+    }
+    let attach = self.attach_dir_symlink_forward(
+      parent_dir,
+      link_path,
+      target_dir,
+      target_mtime,
+      min_dir_start_time,
+    )?;
+    let pattern = (!crate::USE_DIRECTORY_WATCHES).then(|| WatchPattern {
+      path: attach.target_norm.clone(),
+      mode: notify::RecursiveMode::Recursive,
+    });
+    Some((attach, pattern))
+  }
+
+  /// Checks `ignored`, attaches (or detaches if ignored) a context-discovered
+  /// file symlink, and returns the external OS watch pattern for its owner dir.
+  pub(crate) async fn attach_context_file_symlink(
+    &self,
+    parent_dir: &InternedPath,
+    link_path: InternedPath,
+    target_file: InternedPath,
+    target_mtime: Option<SystemTime>,
+  ) -> Option<WatchPattern> {
+    if !self.has_no_ignored() && self.is_ignored_path(target_file.as_ref()).await {
+      self.detach_file_symlink_forward(parent_dir, &link_path);
+      return None;
+    }
+    let target_owner =
+      self.attach_file_symlink_forward(parent_dir, link_path, target_file, target_mtime)?;
+    Some(WatchPattern {
+      path: target_owner,
+      mode: notify::RecursiveMode::NonRecursive,
+    })
   }
 }

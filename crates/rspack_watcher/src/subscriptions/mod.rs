@@ -23,7 +23,7 @@ use crate::{
 
 /// Logical entry subscription kind (`files` vs `missing`), excluding internal
 /// `DirectoryHop` targets which are owned by directory resolutions.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum LogicalEntryKind {
   File,
   Missing,
@@ -276,11 +276,11 @@ pub(crate) struct AttachEvent {
 }
 
 pub(crate) struct SubscriptionDelta {
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  #[cfg(feature = "testing")]
   pub(crate) added_files: Vec<LogicalPath>,
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  #[cfg(feature = "testing")]
   pub(crate) added_directories: Vec<LogicalPath>,
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  #[cfg(feature = "testing")]
   pub(crate) added_missing: Vec<LogicalPath>,
   pub(crate) dirs_to_scan: Vec<InternedPath>,
   pub(crate) attach_events: Vec<AttachEvent>,

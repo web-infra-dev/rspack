@@ -10,12 +10,6 @@ use rspack_paths::InternedPath;
 use crate::{FsEventKind, paths::LogicalPath};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ObservationScope {
-  Direct,
-  Bubbled,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeliveryRole {
   Directory,
   Entry,
@@ -25,7 +19,6 @@ pub(crate) enum DeliveryRole {
 pub(crate) struct Delivery {
   pub(crate) logical: LogicalPath,
   pub(crate) role: DeliveryRole,
-  pub(crate) scope: ObservationScope,
   pub(crate) kind: FsEventKind,
 }
 

@@ -8,7 +8,7 @@ use rspack_util::time::current_time;
 
 use super::{EventOrigin, EventTarget};
 use crate::{
-  WatchPattern,
+  FsEventKind, WatchPattern,
   directory_watcher::DirectoryWatcher,
   scan::{ContextSymlinkTarget, resolve_context_symlink_in_dir},
   time::{ReportedBaseline, disk_mtime, metadata_mtime, mtime_accuracy, mtime_to_millis},
@@ -50,7 +50,8 @@ impl PresentEntry {
 pub(super) enum PresentUpdate {
   Skip,
   Proceed {
-    scan_dir: Option<InternedPath>,
+    scan_dirs: Vec<InternedPath>,
+    attach_events: Vec<(InternedPath, FsEventKind)>,
     symlink_watch_patterns: Vec<WatchPattern>,
   },
 }
@@ -64,7 +65,8 @@ struct NonDirUpdate {
 
 #[derive(Default)]
 struct SymlinkSyncOutcome {
-  scan_dir: Option<InternedPath>,
+  scan_dirs: Vec<InternedPath>,
+  attach_events: Vec<(InternedPath, FsEventKind)>,
   symlink_watch_patterns: Vec<WatchPattern>,
 }
 
@@ -86,7 +88,8 @@ pub(super) async fn update_present_entry(
       mtime_accuracy(current_mtime);
     }
     return PresentUpdate::Proceed {
-      scan_dir: None,
+      scan_dirs: Vec::new(),
+      attach_events: Vec::new(),
       symlink_watch_patterns: Vec::new(),
     };
   };
@@ -170,7 +173,8 @@ pub(super) async fn update_present_entry(
     let added =
       manager.record_discovered_directory(&target.norm, entry.birthtime, entry.mtime, false);
     return PresentUpdate::Proceed {
-      scan_dir: added.then(|| target.norm.clone()),
+      scan_dirs: added.then(|| target.norm.clone()).into_iter().collect(),
+      attach_events: Vec::new(),
       symlink_watch_patterns: Vec::new(),
     };
   }
@@ -182,13 +186,15 @@ pub(super) async fn update_present_entry(
   {
     let sync = sync_context_symlink_entry(manager, owner_dir, target).await;
     return PresentUpdate::Proceed {
-      scan_dir: sync.scan_dir,
+      scan_dirs: sync.scan_dirs,
+      attach_events: sync.attach_events,
       symlink_watch_patterns: sync.symlink_watch_patterns,
     };
   }
 
   PresentUpdate::Proceed {
-    scan_dir: None,
+    scan_dirs: Vec::new(),
+    attach_events: Vec::new(),
     symlink_watch_patterns: Vec::new(),
   }
 }
@@ -206,26 +212,36 @@ async fn sync_context_symlink_entry(
       mtime,
     }) => {
       manager.detach_file_symlink_forward(owner_dir, target.path);
-      if !manager.has_no_ignored() && manager.is_ignored_path(target_dir.as_ref()).await {
-        manager.detach_dir_symlink_forward(owner_dir, target.path);
-        return outcome;
-      }
       let min_dir_start_time = manager.min_ancestor_dir_start_time(owner_dir);
-      if let Some(attach) = manager.attach_dir_symlink_forward(
-        owner_dir,
-        target.path.clone(),
-        &target_dir,
-        mtime,
-        min_dir_start_time,
-      ) {
-        if !crate::USE_DIRECTORY_WATCHES {
-          outcome.symlink_watch_patterns.push(WatchPattern {
-            path: attach.target_norm.clone(),
-            mode: notify::RecursiveMode::Recursive,
-          });
+      if let Some((attach, watch_pattern)) = manager
+        .attach_context_dir_symlink(
+          owner_dir,
+          target.path.clone(),
+          &target_dir,
+          mtime,
+          min_dir_start_time,
+        )
+        .await
+      {
+        if let Some(pattern) = watch_pattern {
+          outcome.symlink_watch_patterns.push(pattern);
         }
         if attach.was_initial || !attach.prev_exists || attach.rescan_self {
-          outcome.scan_dir = Some(attach.target_norm);
+          outcome.scan_dirs.push(attach.target_norm.clone());
+        }
+        if !attach.was_initial && attach.prev_exists {
+          outcome.attach_events.extend(attach.attach_events);
+          if !attach.nested_subdirs.is_empty() {
+            let (dirs_to_scan, sub_events) = manager.attach_existing_nested_subdirs(
+              &attach.target_norm,
+              attach.nested_subdirs,
+              min_dir_start_time.unwrap_or(0),
+            );
+            outcome.scan_dirs.extend(dirs_to_scan);
+            if min_dir_start_time.is_some() {
+              outcome.attach_events.extend(sub_events);
+            }
+          }
         }
       }
     }
@@ -234,20 +250,11 @@ async fn sync_context_symlink_entry(
       mtime: target_mtime,
     }) => {
       manager.detach_dir_symlink_forward(owner_dir, target.path);
-      if manager.has_no_ignored() || !manager.is_ignored_path(target_file.as_ref()).await {
-        if let Some(target_owner) = manager.attach_file_symlink_forward(
-          owner_dir,
-          target.path.clone(),
-          target_file,
-          target_mtime,
-        ) {
-          outcome.symlink_watch_patterns.push(WatchPattern {
-            path: target_owner,
-            mode: notify::RecursiveMode::NonRecursive,
-          });
-        }
-      } else {
-        manager.detach_file_symlink_forward(owner_dir, target.path);
+      if let Some(pattern) = manager
+        .attach_context_file_symlink(owner_dir, target.path.clone(), target_file, target_mtime)
+        .await
+      {
+        outcome.symlink_watch_patterns.push(pattern);
       }
     }
     None => {

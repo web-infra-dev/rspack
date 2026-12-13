@@ -136,7 +136,7 @@ async fn unwatching_one_parent_preserves_shared_target_for_surviving_parent() {
       .get(&shared_p)
       .expect("shared DW must survive while app-a still references it");
     assert!(shared_dw.nested_watching);
-    assert_eq!(shared_dw.parent_context.as_ref(), Some(&app_a_p));
+    assert_eq!(shared_dw.primary_forward_parent(), Some(&app_a_p));
   }
 
   fs::write(&util, "export const v = 2;\n").expect("edit util");

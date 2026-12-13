@@ -201,3 +201,81 @@ async fn diamond_directory_symlinks_avoid_combinatorial_slot_explosion() {
   assert_eq!(tracked_dir_count(&watcher), 0);
   watcher.close().await.expect("close watcher");
 }
+
+#[tokio::test]
+async fn live_dir_symlink_to_warm_file_only_directory_attaches_nested_subdirs() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+
+  let ctx = root.join("ctx");
+  let warm = root.join("warm");
+  let warm_sub = warm.join("sub");
+  let warm_file = warm.join("top.js");
+  let warm_deep = warm_sub.join("deep.js");
+
+  fs::create_dir_all(&ctx).expect("create ctx");
+  fs::create_dir_all(&warm_sub).expect("create warm/sub");
+  write_aged(&warm_file, "export const top = 1;\n");
+  write_aged(&warm_deep, "export const deep = 1;\n");
+  tokio::time::sleep(Duration::from_millis(300)).await;
+
+  let watcher = new_follow_watcher();
+  let recorder = EventRecorder::default();
+
+  // Watch `ctx` as a context AND `warm/top.js` as a file so `warm` is already
+  // scanned (warm, non-nested) with `warm/sub` known in `warm.directories` but
+  // not yet nested-watched or scanned.
+  watcher
+    .watch(
+      (std::iter::once(intern(&warm_file)), std::iter::empty()),
+      (std::iter::once(intern(&ctx)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+  tokio::time::sleep(Duration::from_millis(300)).await;
+
+  // Live-create `ctx/linked -> warm` pointing to the already-warm directory.
+  recorder.clear();
+  symlink(&warm, ctx.join("linked")).expect("create live symlink to warm dir");
+  wait_until(
+    || recorder.has_changed(&ctx),
+    "ctx notified on live symlink creation to warm directory",
+  )
+  .await;
+  wait_until(
+    || has_file_entry(&watcher, &warm_deep),
+    "nested subdir inside warm target must be attached and scanned",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  // Editing `warm/sub/deep.js` must now propagate through `warm` -> `ctx`.
+  recorder.clear();
+  fs::write(&warm_deep, "export const deep = 2;\n").expect("edit deep file in warm subdir");
+  wait_until(
+    || recorder.has_changed(&ctx),
+    "ctx notified on edit inside nested subdir of warm symlink target",
+  )
+  .await;
+
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::once(intern(&warm_file))),
+      (std::iter::empty(), std::iter::once(intern(&ctx))),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+  assert_eq!(watcher.index_sizes(), (0, 0));
+  assert_eq!(tracked_dir_count(&watcher), 0);
+  watcher.close().await.expect("close watcher");
+}

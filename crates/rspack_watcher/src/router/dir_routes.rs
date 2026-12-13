@@ -78,6 +78,7 @@ impl ForwardParents {
     *self = Self::Empty;
   }
 
+  #[cfg(feature = "testing")]
   pub(crate) fn primary(&self) -> Option<&InternedPath> {
     match self {
       Self::Empty => None,
@@ -127,15 +128,13 @@ impl SymlinkForwards {
 /// - `External` subscriptions: explicit directory subscribers (`dir_subscribers`)
 ///   and direct child entry subscribers (`entry_subscribers`).
 /// - `Forward` edges: incoming parent directories (`forward_parents`) that
-///   propagate changes upward, paired non-lexical outgoing targets
-///   (`outgoing_forwards`), and lazily-allocated symlink forward tables
+///   propagate changes upward, and lazily-allocated symlink forward tables
 ///   (`symlinks`).
 #[derive(Default)]
 pub(crate) struct DirRoutes {
   dir_subscribers: DirectorySubscribers,
   entry_subscribers: EntrySubscriberTable,
   forward_parents: ForwardParents,
-  outgoing_forwards: Option<Box<InternedPathSet>>,
   symlinks: Option<Box<SymlinkForwards>>,
 }
 
@@ -195,6 +194,7 @@ impl DirRoutes {
     found
   }
 
+  #[cfg(feature = "testing")]
   pub(crate) fn primary_forward_parent(&self) -> Option<&InternedPath> {
     self.forward_parents.primary()
   }
@@ -215,41 +215,19 @@ impl DirRoutes {
     self.forward_parents.for_each(f);
   }
 
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
-  pub(crate) fn add_outgoing_forward(&mut self, target: InternedPath) -> bool {
-    self
-      .outgoing_forwards
-      .get_or_insert_with(|| Box::new(InternedPathSet::default()))
-      .insert(target)
-  }
-
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
-  pub(crate) fn remove_outgoing_forward(&mut self, target: &InternedPath) -> bool {
-    let Some(set) = self.outgoing_forwards.as_mut() else {
-      return false;
-    };
-    let removed = set.remove(target);
-    if set.is_empty() {
-      self.outgoing_forwards = None;
-    }
-    removed
-  }
-
   #[inline(never)]
   pub(crate) fn take_outgoing_forwards(&mut self) -> Vec<InternedPath> {
-    let mut out = self
-      .outgoing_forwards
-      .take()
-      .map_or_else(Vec::new, |set| set.into_iter().collect());
-    if let Some(symlinks) = self.symlinks.as_mut() {
-      let dir_links = std::mem::take(&mut symlinks.outgoing_dir_forwards);
-      if symlinks.is_empty() {
-        self.symlinks = None;
-      }
-      for (_, target) in dir_links {
-        if !out.contains(&target) {
-          out.push(target);
-        }
+    let Some(symlinks) = self.symlinks.as_mut() else {
+      return Vec::new();
+    };
+    let dir_links = std::mem::take(&mut symlinks.outgoing_dir_forwards);
+    if symlinks.is_empty() {
+      self.symlinks = None;
+    }
+    let mut out = Vec::with_capacity(dir_links.len());
+    for (_, target) in dir_links {
+      if !out.contains(&target) {
+        out.push(target);
       }
     }
     out
@@ -338,6 +316,14 @@ impl DirRoutes {
       .symlinks
       .as_deref()
       .is_some_and(|s| has_link_mapping(&s.outgoing_file_forwards, link))
+  }
+
+  pub(crate) fn has_outgoing_file_forward_to(&self, target_file: &InternedPath) -> bool {
+    self.symlinks.as_deref().is_some_and(|s| {
+      s.outgoing_file_forwards
+        .iter()
+        .any(|(_, existing)| existing == target_file)
+    })
   }
 
   /// Records `link -> target` and returns an old target that is no longer
