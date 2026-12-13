@@ -57,11 +57,17 @@ struct DiscoveredDirSymlink {
   target_mtime: Option<SystemTime>,
 }
 
+struct DiscoveredDanglingSymlink {
+  link_path: InternedPath,
+  target: InternedPath,
+}
+
 #[derive(Default)]
 struct ScanApplyDiff {
   discovered_child_dirs: Vec<DiscoveredChildDir>,
   discovered_file_symlinks: Vec<DiscoveredFileSymlink>,
   discovered_dir_symlinks: Vec<DiscoveredDirSymlink>,
+  discovered_dangling_symlinks: Vec<DiscoveredDanglingSymlink>,
   cleared_symlinks: Vec<InternedPath>,
   removed_subdirs: Vec<InternedPath>,
   replaced_subdirs: Vec<InternedPath>,
@@ -129,13 +135,13 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
   }) else {
     return DirectoryScanOutcome::Stop;
   };
-  manager.clear_removed_subdirs(removed_subdirs);
+  let symlink_watch_targets = manager.clear_removed_subdirs(removed_subdirs);
 
   DirectoryScanOutcome::Done {
     events,
     child_dirs: Vec::new(),
     already_scanned_children: Vec::new(),
-    symlink_watch_targets: Vec::new(),
+    symlink_watch_targets,
     dir_read: false,
   }
 }
@@ -314,6 +320,15 @@ impl<'a> ScanApplyContext<'a> {
             link_path: path.clone(),
             target_dir,
             target_mtime,
+          });
+      }
+      Some(ContextSymlinkTarget::Dangling { target }) => {
+        self
+          .diff
+          .discovered_dangling_symlinks
+          .push(DiscoveredDanglingSymlink {
+            link_path: path.clone(),
+            target,
           });
       }
       None => {
@@ -679,10 +694,14 @@ pub(super) async fn scan_watched_directory(
   };
 
   for stale_dir in diff.removed_subdirs {
-    manager.handle_directory_removed(&stale_dir);
+    acc
+      .symlink_watch_targets
+      .extend(manager.handle_directory_removed(&stale_dir));
   }
   for replaced_dir in diff.replaced_subdirs {
-    manager.handle_directory_not_dir(&replaced_dir);
+    acc
+      .symlink_watch_targets
+      .extend(manager.handle_directory_not_dir(&replaced_dir));
   }
   for stale_link in diff.cleared_symlinks {
     manager.detach_symlink_forward(dir, &stale_link);
@@ -699,6 +718,14 @@ pub(super) async fn scan_watched_directory(
       .await
     {
       acc.symlink_watch_targets.push(target);
+    }
+  }
+  for DiscoveredDanglingSymlink { link_path, target } in diff.discovered_dangling_symlinks {
+    if let Some(watch_target) = manager
+      .attach_context_dangling_symlink(dir, link_path, target)
+      .await
+    {
+      acc.symlink_watch_targets.push(watch_target);
     }
   }
 

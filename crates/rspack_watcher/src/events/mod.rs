@@ -8,7 +8,8 @@ use std::sync::Arc;
 use associations::{PresentPathKind, collect_present_associations};
 use present::{PresentEntry, PresentUpdate, update_present_entry};
 use recover::{
-  RecoveryAccumulator, recover_absent_explicit_dirs, recover_reappeared_subtrees, scan_new_subdirs,
+  RecoveryAccumulator, recover_absent_explicit_dirs, recover_dangling_context_symlinks,
+  recover_reappeared_subtrees, scan_new_subdirs,
 };
 use remove::{RemoveOptions, handle_remove_event};
 use rspack_paths::InternedPath;
@@ -114,7 +115,7 @@ pub(crate) async fn process_watch_event(
       let refresh_symlink = (!matches!(origin, EventOrigin::Scan)
         && symlink_state.is_some_and(|s| s.needs_symlink_refresh(&target.norm, false)))
       .then(|| target.norm.clone());
-      let resolved = handle_remove_event(
+      let outcome = handle_remove_event(
         manager,
         analyzer,
         &target,
@@ -124,8 +125,13 @@ pub(crate) async fn process_watch_event(
           now,
         },
       );
+      if let Some(hook) = watch_hook
+        && !outcome.symlink_watch_targets.is_empty()
+      {
+        hook.watch_symlink_targets(&outcome.symlink_watch_targets);
+      }
       return ProcessedEvent {
-        resolved,
+        resolved: outcome.resolved,
         refresh_symlink,
       };
     }
@@ -174,6 +180,7 @@ pub(crate) async fn process_watch_event(
   if !scan_dirs.is_empty() {
     scan_new_subdirs(manager, scan_dirs, watch_hook, &mut recovery).await;
   }
+  recover_dangling_context_symlinks(manager, &target.norm, watch_hook, &mut recovery).await;
   if entry.effective_dir {
     recover_absent_explicit_dirs(manager, &target.norm, watch_hook, &mut recovery).await;
     if (appeared || replaced_on_disk) && !entry.is_symlink {
@@ -267,7 +274,10 @@ fn clear_replaced_entry(manager: &WatcherManager, target: &EventTarget<'_>, is_s
 }
 
 fn is_relevant_disk_event(manager: &WatcherManager, target: &EventTarget<'_>) -> bool {
-  if !manager.absent_dws.is_empty() || manager.directories.contains_key(&target.norm) {
+  if !manager.absent_dws.is_empty()
+    || manager.directories.contains_key(&target.norm)
+    || manager.has_dangling_symlink_at_or_below(&target.norm)
+  {
     return true;
   }
   if let Some(owner_dir) = target.owner.as_ref()

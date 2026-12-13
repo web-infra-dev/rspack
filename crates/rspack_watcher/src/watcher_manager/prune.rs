@@ -2,11 +2,12 @@ use std::time::SystemTime;
 
 use rspack_paths::InternedPath;
 
-use super::{WatcherManager, normalize_dir_path, os_dir_path};
+use super::{WatcherManager, nearest_existing_dir, normalize_dir_path, os_dir_path};
 use crate::{
+  SymlinkWatchTarget,
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
   paths::{LogicalPath, TargetPath, TargetRef},
-  router::OutgoingSymlinkTarget,
+  router::{DetachedSymlinks, OutgoingSymlinkTarget},
 };
 
 struct DemoteLink {
@@ -192,14 +193,13 @@ impl WatcherManager {
       return None;
     }
 
-    let mut removed_subdirs = Vec::new();
-    let mut removed_file_forwards = Vec::new();
+    let mut detached = DetachedSymlinks::default();
     let mut deferred = None;
     self.mutate_and_prune(&norm, &mut |dw| {
       if dw.is_active_directory() {
         return false;
       }
-      (removed_subdirs, removed_file_forwards) = dw.deactivate_nested();
+      detached = dw.deactivate_nested();
       if dw.has_any_owner() {
         return false;
       }
@@ -209,17 +209,28 @@ impl WatcherManager {
       }
       dw.reset_if_unowned().is_some()
     });
-    if !removed_subdirs.is_empty() {
+    if !detached.dirs.is_empty() {
       self.cascade_detach_dir_forwards(
-        removed_subdirs
+        detached
+          .dirs
           .into_iter()
           .map(|sub| (norm.clone(), sub))
           .collect(),
       );
     }
-    if !removed_file_forwards.is_empty() {
+    if !detached.files.is_empty() {
       self.detach_file_symlink_forwards_batch(
-        removed_file_forwards
+        detached
+          .files
+          .into_iter()
+          .map(|target| (norm.clone(), target))
+          .collect(),
+      );
+    }
+    if !detached.dangling.is_empty() {
+      self.detach_dangling_symlink_forwards_batch(
+        detached
+          .dangling
           .into_iter()
           .map(|target| (norm.clone(), target))
           .collect(),
@@ -237,7 +248,7 @@ impl WatcherManager {
       return;
     }
     if std::fs::symlink_metadata(os_dir_path(&norm).as_ref()).is_err() {
-      self.handle_directory_removed(&norm);
+      let _ = self.handle_directory_removed(&norm);
       return;
     }
     if let Some(parent) = DirectoryWatcher::owner(&norm) {
@@ -296,6 +307,9 @@ impl WatcherManager {
       OutgoingSymlinkTarget::Dir(target_dir) => {
         self.cascade_detach_dir_forwards(vec![(parent_norm, target_dir)]);
       }
+      OutgoingSymlinkTarget::Dangling(target_path) => {
+        self.detach_dangling_symlink_forwards_batch(vec![(parent_norm, target_path)]);
+      }
     }
   }
 
@@ -332,17 +346,75 @@ impl WatcherManager {
   }
 
   #[inline(never)]
-  pub(crate) fn clear_outgoing_dir_forwards_to_target(
+  pub(crate) fn detach_dangling_symlink_forwards_batch(
+    &self,
+    edges: Vec<(InternedPath, InternedPath)>,
+  ) {
+    for (parent_norm, target_path) in edges {
+      self
+        .dangling_symlinks
+        .remove_if_mut(&target_path, |_, parents| {
+          parents.remove(&parent_norm);
+          parents.is_empty()
+        });
+    }
+  }
+
+  #[inline(never)]
+  fn demote_outgoing_dir_forwards_to_dangling(
     &self,
     parents: &[InternedPath],
     removed_target: &InternedPath,
-  ) {
+  ) -> Option<SymlinkWatchTarget> {
+    if self.is_closed() {
+      return None;
+    }
+    let mut any_demoted = false;
     for parent in parents {
-      if let Some(mut dw) = self.directories.get_mut(parent) {
-        dw.routes_mut()
-          .remove_outgoing_dir_forwards_to_target(removed_target);
+      let demoted = self.directories.get_mut(parent).is_some_and(|mut dw| {
+        dw.nested_watching
+          && dw
+            .routes_mut()
+            .demote_outgoing_dir_to_dangling(removed_target)
+      });
+      if demoted {
+        self
+          .dangling_symlinks
+          .entry(removed_target.clone())
+          .or_default()
+          .insert(parent.clone());
+        any_demoted = true;
       }
     }
+    any_demoted
+      .then(|| nearest_existing_dir(removed_target).map(SymlinkWatchTarget::DanglingAncestor))
+      .flatten()
+  }
+
+  #[inline(never)]
+  fn demote_outgoing_file_forward_to_dangling(
+    &self,
+    parent: &InternedPath,
+    target_file: &InternedPath,
+  ) -> Option<SymlinkWatchTarget> {
+    if self.is_closed() {
+      return None;
+    }
+    let demoted = self.directories.get_mut(parent).is_some_and(|mut dw| {
+      dw.nested_watching
+        && dw
+          .routes_mut()
+          .demote_outgoing_file_to_dangling(target_file)
+    });
+    if !demoted {
+      return None;
+    }
+    self
+      .dangling_symlinks
+      .entry(target_file.clone())
+      .or_default()
+      .insert(parent.clone());
+    nearest_existing_dir(target_file).map(SymlinkWatchTarget::DanglingAncestor)
   }
 
   pub(crate) fn cascade_detach_dir_forwards(
@@ -351,6 +423,7 @@ impl WatcherManager {
   ) {
     let mut stack = initial_edges;
     let mut detached_file_forwards = Vec::new();
+    let mut detached_dangling_forwards = Vec::new();
     while let Some((parent, dir)) = stack.pop() {
       let norm = normalize_dir_path(&dir);
       let mut detach_parent = false;
@@ -358,10 +431,17 @@ impl WatcherManager {
         dw.detach_parent_context(&parent);
         if !dw.is_active_directory() {
           detach_parent = dw.take_watching_parent();
-          let (subdirs, file_forwards) = dw.deactivate_nested();
-          stack.extend(subdirs.into_iter().map(|sub| (norm.clone(), sub)));
+          let detached = dw.deactivate_nested();
+          stack.extend(detached.dirs.into_iter().map(|sub| (norm.clone(), sub)));
           detached_file_forwards.extend(
-            file_forwards
+            detached
+              .files
+              .into_iter()
+              .map(|target| (norm.clone(), target)),
+          );
+          detached_dangling_forwards.extend(
+            detached
+              .dangling
               .into_iter()
               .map(|target| (norm.clone(), target)),
           );
@@ -377,21 +457,31 @@ impl WatcherManager {
     if !detached_file_forwards.is_empty() {
       self.detach_file_symlink_forwards_batch(detached_file_forwards);
     }
+    if !detached_dangling_forwards.is_empty() {
+      self.detach_dangling_symlink_forwards_batch(detached_dangling_forwards);
+    }
   }
 
-  pub(crate) fn handle_directory_removed(&self, root: &InternedPath) {
-    self.clear_directory_tree(root, true);
+  pub(crate) fn handle_directory_removed(&self, root: &InternedPath) -> Vec<SymlinkWatchTarget> {
+    self.clear_directory_tree(root, true)
   }
 
-  pub(crate) fn handle_directory_not_dir(&self, root: &InternedPath) {
-    self.clear_directory_tree(root, false);
+  pub(crate) fn handle_directory_not_dir(&self, root: &InternedPath) -> Vec<SymlinkWatchTarget> {
+    self.clear_directory_tree(root, false)
   }
 
-  pub(crate) fn clear_removed_subdirs(&self, subdirs: Vec<InternedPath>) {
-    self.clear_directory_subtree_stack(subdirs);
+  pub(crate) fn clear_removed_subdirs(
+    &self,
+    subdirs: Vec<InternedPath>,
+  ) -> Vec<SymlinkWatchTarget> {
+    self.clear_directory_subtree_stack(subdirs)
   }
 
-  fn clear_directory_tree(&self, root: &InternedPath, clear_parent_file: bool) {
+  fn clear_directory_tree(
+    &self,
+    root: &InternedPath,
+    clear_parent_file: bool,
+  ) -> Vec<SymlinkWatchTarget> {
     let root_norm = normalize_dir_path(root);
     if let Some(parent) = DirectoryWatcher::owner(&root_norm) {
       self.update_watcher(&parent, |dw| {
@@ -403,26 +493,36 @@ impl WatcherManager {
       });
     }
 
-    self.clear_directory_subtree_stack(vec![root_norm]);
+    self.clear_directory_subtree_stack(vec![root_norm])
   }
 
-  fn clear_directory_subtree_stack(&self, mut stack: Vec<InternedPath>) {
+  fn clear_directory_subtree_stack(&self, mut stack: Vec<InternedPath>) -> Vec<SymlinkWatchTarget> {
     let mut detached_forwards = Vec::new();
     let mut detached_file_forwards = Vec::new();
+    let mut detached_dangling_forwards = Vec::new();
     let mut upstream_dir_links: Vec<(InternedPath, Vec<InternedPath>)> = Vec::new();
+    let mut upstream_file_links: Vec<(InternedPath, InternedPath)> = Vec::new();
     while let Some(dir) = stack.pop() {
       let mut detach_parent = false;
       let mut non_lexical_parents = Vec::new();
       self.mutate_and_prune(&dir, &mut |dw| {
         let subdirs = dw.on_directory_removed();
         stack.extend(subdirs);
-        let (external_forwards, file_forwards) = dw.routes_mut().take_outgoing_symlinks();
-        detached_forwards.extend(external_forwards.into_iter().map(|sub| (dir.clone(), sub)));
+        let detached = dw.routes_mut().take_outgoing_symlinks();
+        detached_forwards.extend(detached.dirs.into_iter().map(|sub| (dir.clone(), sub)));
         detached_file_forwards.extend(
-          file_forwards
+          detached
+            .files
             .into_iter()
             .map(|target| (dir.clone(), target)),
         );
+        detached_dangling_forwards.extend(
+          detached
+            .dangling
+            .into_iter()
+            .map(|target| (dir.clone(), target)),
+        );
+        upstream_file_links.extend(dw.routes_mut().take_entry_forwards());
         dw.routes()
           .for_each_non_lexical_forward_parent(&dir, |parent| {
             non_lexical_parents.push(parent.clone());
@@ -445,8 +545,17 @@ impl WatcherManager {
         self.detach_parent_watch(&dir);
       }
     }
+    let mut watch_targets = Vec::new();
     for (removed_target, parents) in upstream_dir_links {
-      self.clear_outgoing_dir_forwards_to_target(&parents, &removed_target);
+      if let Some(target) = self.demote_outgoing_dir_forwards_to_dangling(&parents, &removed_target)
+      {
+        watch_targets.push(target);
+      }
+    }
+    for (target_file, parent) in upstream_file_links {
+      if let Some(target) = self.demote_outgoing_file_forward_to_dangling(&parent, &target_file) {
+        watch_targets.push(target);
+      }
     }
     if !detached_forwards.is_empty() {
       self.cascade_detach_dir_forwards(detached_forwards);
@@ -454,5 +563,9 @@ impl WatcherManager {
     if !detached_file_forwards.is_empty() {
       self.detach_file_symlink_forwards_batch(detached_file_forwards);
     }
+    if !detached_dangling_forwards.is_empty() {
+      self.detach_dangling_symlink_forwards_batch(detached_dangling_forwards);
+    }
+    watch_targets
   }
 }

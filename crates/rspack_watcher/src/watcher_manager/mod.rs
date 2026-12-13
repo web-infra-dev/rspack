@@ -26,7 +26,7 @@ use crate::{
   directory_watcher::DirectoryWatcher,
   ignored::IgnoredMatcher,
   paths::{LogicalPath, TargetRef},
-  router::{SmallVisited, SubscriptionRouter},
+  router::{ForwardParents, SmallVisited, SubscriptionRouter},
 };
 
 #[cfg(feature = "testing")]
@@ -65,6 +65,18 @@ pub(crate) fn os_dir_path(path: &Path) -> Cow<'_, Path> {
   Cow::Borrowed(path)
 }
 
+/// Walks ancestors of `path` (strictly above `path`) and returns the nearest
+/// directory that currently exists on disk.
+pub(crate) fn nearest_existing_dir(path: &InternedPath) -> Option<InternedPath> {
+  for ancestor in path.ancestors().skip(1) {
+    let norm = normalize_dir_path(&InternedPath::from(ancestor));
+    if os_dir_path(&norm).is_dir() {
+      return Some(norm);
+    }
+  }
+  None
+}
+
 pub(crate) struct FileAttachOutcome {
   pub dir: InternedPath,
   pub needs_initial_scan: bool,
@@ -87,6 +99,9 @@ pub struct WatcherManager {
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) absent_dws: InternedPathDashSet,
+  /// Unresolved (dangling) external context symlink targets -> active parent
+  /// context directories waiting for the target (or a missing ancestor) to appear.
+  pub(crate) dangling_symlinks: InternedPathDashMap<ForwardParents>,
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
   pub(crate) closed: Arc<AtomicBool>,
@@ -104,6 +119,7 @@ impl WatcherManager {
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
       absent_dws: InternedPathDashSet::default(),
+      dangling_symlinks: InternedPathDashMap::default(),
       ignored,
       follow_symlinks,
       closed: Arc::new(AtomicBool::new(false)),
@@ -245,6 +261,7 @@ impl WatcherManager {
 
   pub(crate) fn close(&self) {
     self.closed.store(true, Ordering::Release);
+    self.dangling_symlinks.clear();
     let keys: Vec<_> = self
       .directories
       .iter()
@@ -255,6 +272,43 @@ impl WatcherManager {
         dw.scan_mut().cancel();
       }
     }
+  }
+
+  pub(crate) fn has_dangling_symlink_at_or_below(&self, norm: &InternedPath) -> bool {
+    if self.dangling_symlinks.is_empty() {
+      return false;
+    }
+    self.dangling_symlinks.contains_key(norm)
+      || self
+        .dangling_symlinks
+        .iter()
+        .any(|entry| entry.key().starts_with(norm))
+  }
+
+  /// Collects `(dangling_target, parent_dir)` pairs whose target is at or below
+  /// `norm` (e.g. target itself or a missing ancestor appeared on disk).
+  pub(crate) fn collect_dangling_symlinks_at_or_below(
+    &self,
+    norm: &InternedPath,
+  ) -> Vec<(InternedPath, InternedPath)> {
+    if self.dangling_symlinks.is_empty() {
+      return Vec::new();
+    }
+    let mut matches = Vec::new();
+    for entry in self.dangling_symlinks.iter() {
+      let target = entry.key();
+      if target == norm || target.starts_with(norm) {
+        entry.value().for_each(|parent| {
+          matches.push((target.clone(), parent.clone()));
+        });
+      }
+    }
+    matches
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn dangling_symlink_count(&self) -> usize {
+    self.dangling_symlinks.len()
   }
 
   pub(crate) async fn is_ignored_path(&self, path: &Path) -> bool {
@@ -347,6 +401,13 @@ impl WatcherManager {
       }
       if dw.routes().has_entry_forwards() {
         targets.push(crate::SymlinkWatchTarget::FileOwner(dir.clone()));
+      }
+    }
+    if !self.dangling_symlinks.is_empty() {
+      for entry in self.dangling_symlinks.iter() {
+        if let Some(ancestor) = nearest_existing_dir(entry.key()) {
+          targets.push(crate::SymlinkWatchTarget::DanglingAncestor(ancestor));
+        }
       }
     }
     targets

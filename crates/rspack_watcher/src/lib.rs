@@ -169,6 +169,9 @@ pub(crate) fn spawn_current_thread_runtime(
 pub(crate) enum SymlinkWatchTarget {
   /// Parent directory of an external file symlink target (always `NonRecursive`).
   FileOwner(InternedPath),
+  /// Nearest existing ancestor of an unresolved (dangling) external symlink
+  /// target (always `NonRecursive` so we never recursively watch `/` or `/tmp`).
+  DanglingAncestor(InternedPath),
   /// External directory symlink target (needs `Recursive` on recursive-root
   /// platforms; on `USE_DIRECTORY_WATCHES` platforms, per-directory watches are
   /// armed by `DirWatchHook::watch_dirs`).
@@ -178,7 +181,7 @@ pub(crate) enum SymlinkWatchTarget {
 impl SymlinkWatchTarget {
   pub(crate) fn into_watch_pattern(self) -> Option<WatchPattern> {
     match self {
-      Self::FileOwner(path) => Some(WatchPattern {
+      Self::FileOwner(path) | Self::DanglingAncestor(path) => Some(WatchPattern {
         path,
         mode: notify::RecursiveMode::NonRecursive,
       }),
@@ -191,7 +194,7 @@ impl SymlinkWatchTarget {
 
   pub(crate) fn to_watch_pattern(&self) -> Option<WatchPattern> {
     match self {
-      Self::FileOwner(path) => Some(WatchPattern {
+      Self::FileOwner(path) | Self::DanglingAncestor(path) => Some(WatchPattern {
         path: path.clone(),
         mode: notify::RecursiveMode::NonRecursive,
       }),
@@ -395,6 +398,11 @@ impl FsWatcher {
   #[doc(hidden)]
   pub fn index_sizes(&self) -> (usize, usize) {
     self.state.index_sizes()
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn dangling_symlink_count(&self) -> usize {
+    self.state.manager.dangling_symlink_count()
   }
 
   /// Starts the file system watcher.

@@ -187,11 +187,12 @@ pub(super) async fn update_present_entry(
     return PresentUpdate::Skip;
   }
 
+  let mut symlink_watch_targets = Vec::new();
   if owner.clear_symlink {
     manager.detach_symlink_forward(owner_dir, target.path);
   }
   if owner.was_dir_now_file {
-    manager.handle_directory_not_dir(&target.norm);
+    symlink_watch_targets.extend(manager.handle_directory_not_dir(&target.norm));
   }
   if owner.need_record_new_dir {
     let added =
@@ -199,7 +200,7 @@ pub(super) async fn update_present_entry(
     return PresentUpdate::Proceed {
       scan_dirs: added.then(|| target.norm.clone()).into_iter().collect(),
       attach_events: Vec::new(),
-      symlink_watch_targets: Vec::new(),
+      symlink_watch_targets,
     };
   }
 
@@ -209,17 +210,18 @@ pub(super) async fn update_present_entry(
     && entry.is_symlink
   {
     let sync = sync_context_symlink_entry(manager, owner_dir, target).await;
+    symlink_watch_targets.extend(sync.symlink_watch_targets);
     return PresentUpdate::Proceed {
       scan_dirs: sync.scan_dirs,
       attach_events: sync.attach_events,
-      symlink_watch_targets: sync.symlink_watch_targets,
+      symlink_watch_targets,
     };
   }
 
   PresentUpdate::Proceed {
     scan_dirs: Vec::new(),
     attach_events: Vec::new(),
-    symlink_watch_targets: Vec::new(),
+    symlink_watch_targets,
   }
 }
 
@@ -272,6 +274,16 @@ async fn sync_context_symlink_entry(
     }) => {
       if let Some(watch_target) = manager
         .attach_context_file_symlink(owner_dir, target.path.clone(), target_file, target_mtime)
+        .await
+      {
+        outcome.symlink_watch_targets.push(watch_target);
+      }
+    }
+    Some(ContextSymlinkTarget::Dangling {
+      target: target_path,
+    }) => {
+      if let Some(watch_target) = manager
+        .attach_context_dangling_symlink(owner_dir, target.path.clone(), target_path)
         .await
       {
         outcome.symlink_watch_targets.push(watch_target);

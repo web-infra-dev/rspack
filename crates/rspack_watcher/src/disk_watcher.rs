@@ -66,6 +66,16 @@ struct LinuxInodeTracker {
 
 #[cfg(target_os = "linux")]
 impl LinuxInodeTracker {
+  fn is_stale(&self, path: &InternedPath, os_path: &Utf8Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(&recorded) = self.watched_inodes.get(path) else {
+      return false;
+    };
+    std::fs::metadata(os_path)
+      .ok()
+      .is_some_and(|meta| (meta.dev(), meta.ino()) != recorded)
+  }
+
   fn record(&mut self, path: &InternedPath, os_path: &Utf8Path) {
     use std::os::unix::fs::MetadataExt;
     if let Ok(meta) = std::fs::metadata(os_path) {
@@ -128,6 +138,10 @@ struct LinuxInodeTracker;
 
 #[cfg(not(target_os = "linux"))]
 impl LinuxInodeTracker {
+  fn is_stale(&self, _path: &InternedPath, _os_path: &Utf8Path) -> bool {
+    false
+  }
+
   fn record(&mut self, _path: &InternedPath, _os_path: &Utf8Path) {}
 
   fn remove(&mut self, _path: &InternedPath) -> Option<(u64, u64)> {
@@ -243,11 +257,14 @@ impl DiskWatcher {
       .drain_invalidated(&invalidated_inodes, &mut self.watch_patterns);
 
     for (path, mode) in new_patterns {
-      if self.watch_patterns.get(&path) == Some(mode) {
+      let os_path = os_dir_path(&path);
+      if self.watch_patterns.get(&path) == Some(mode) && !self.inodes.is_stale(&path, &os_path) {
         continue;
       }
+      if self.watch_patterns.get(&path).is_some() {
+        let _ = self.unwatch_path(&path);
+      }
 
-      let os_path = os_dir_path(&path);
       if let Some(watcher) = &mut self.inner {
         watcher
           .watch(os_path.as_std_path(), mode)
@@ -286,10 +303,12 @@ impl DiskWatcher {
     if !crate::USE_DIRECTORY_WATCHES && self.watch_patterns.is_covered_by_recursive(&path) {
       return;
     }
-    match self.watch_patterns.get(&path) {
-      Some(RecursiveMode::Recursive) => return,
-      Some(existing) if existing == mode => return,
-      Some(RecursiveMode::NonRecursive) => {
+    let os_path = os_dir_path(&path);
+    let stale_inode = self.inodes.is_stale(&path, &os_path);
+    let effective_mode = match self.watch_patterns.get(&path) {
+      Some(RecursiveMode::Recursive) if !stale_inode => return,
+      Some(existing) if existing == mode && !stale_inode => return,
+      Some(existing) => {
         let shared_inode = self.unwatch_path(&path);
         #[cfg(target_os = "linux")]
         if let Some(inode) = shared_inode {
@@ -312,16 +331,20 @@ impl DiskWatcher {
         }
         #[cfg(not(target_os = "linux"))]
         let _ = shared_inode;
+        if existing == RecursiveMode::Recursive {
+          RecursiveMode::Recursive
+        } else {
+          mode
+        }
       }
-      None => {}
-    }
+      None => mode,
+    };
 
-    let os_path = os_dir_path(&path);
     if let Some(watcher) = &mut self.inner
-      && watcher.watch(os_path.as_std_path(), mode).is_ok()
+      && watcher.watch(os_path.as_std_path(), effective_mode).is_ok()
     {
       self.inodes.record(&path, &os_path);
-      self.watch_patterns.insert(path, mode);
+      self.watch_patterns.insert(path, effective_mode);
     }
   }
 

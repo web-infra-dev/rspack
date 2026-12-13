@@ -17,6 +17,10 @@ pub struct LinkResolver {
 }
 
 impl LinkResolver {
+  pub(crate) fn had_cycle(&self) -> bool {
+    self.loop_cuts > 0
+  }
+
   pub fn resolve(&mut self, path: &InternedPath) -> Arc<[InternedPath]> {
     let norm = normalize_dir_path(path);
     if let Some(cached) = self.cache.get(&norm) {

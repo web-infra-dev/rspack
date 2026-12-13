@@ -4,11 +4,11 @@ use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::{EventTarget, associations::UniqueEvents};
 use crate::{
-  FsEventKind, ResolvedEvents,
+  FsEventKind, ResolvedEvents, SymlinkWatchTarget,
   analyzer::{Analyzer, RecommendedAnalyzer},
   paths::LogicalPath,
   router::DeliveryRole,
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  watcher_manager::{WatcherManager, nearest_existing_dir, normalize_dir_path, os_dir_path},
 };
 
 #[derive(Clone, Copy)]
@@ -93,13 +93,18 @@ impl RemoveAccumulator {
   }
 }
 
+pub(super) struct RemoveOutcome {
+  pub(super) resolved: Option<ResolvedEvents>,
+  pub(super) symlink_watch_targets: Vec<SymlinkWatchTarget>,
+}
+
 pub(super) fn handle_remove_event(
   manager: &Arc<WatcherManager>,
   analyzer: &Arc<RecommendedAnalyzer>,
   target: &EventTarget<'_>,
   options: RemoveOptions,
-) -> Option<ResolvedEvents> {
-  let (direct_logical_deps, removed_forward_parents) =
+) -> RemoveOutcome {
+  let (direct_logical_deps, removed_forward_parents, mut symlink_watch_targets) =
     clear_removed_target(manager, target, options);
   let mut acc = RemoveAccumulator::collect_direct(
     manager,
@@ -113,6 +118,7 @@ pub(super) fn handle_remove_event(
     target,
     options.now,
     removed_forward_parents,
+    &mut symlink_watch_targets,
     &mut acc,
   );
 
@@ -123,18 +129,22 @@ pub(super) fn handle_remove_event(
     }
   }
 
-  acc.into_resolved(target, options.initial_missing)
+  RemoveOutcome {
+    resolved: acc.into_resolved(target, options.initial_missing),
+    symlink_watch_targets,
+  }
 }
 
 fn clear_removed_target(
   manager: &WatcherManager,
   target: &EventTarget<'_>,
   options: RemoveOptions,
-) -> (Vec<LogicalPath>, Vec<InternedPath>) {
+) -> (Vec<LogicalPath>, Vec<InternedPath>, Vec<SymlinkWatchTarget>) {
   let mut was_file = false;
   let mut was_dir = false;
   let mut direct_logical_deps = Vec::new();
   let mut removed_forward_parents = Vec::new();
+  let mut symlink_watch_targets = Vec::new();
 
   let mut removed_symlink_target = None;
   if let Some(owner_dir) = target.owner.as_ref() {
@@ -180,8 +190,8 @@ fn clear_removed_target(
   }
 
   if was_dir || manager.directories.contains_key(&target.norm) {
-    collect_and_detach_removed_dir_forwards(manager, &target.norm, &mut removed_forward_parents);
-    manager.handle_directory_removed(&target.norm);
+    collect_removed_dir_forward_parents(manager, &target.norm, &mut removed_forward_parents);
+    symlink_watch_targets.extend(manager.handle_directory_removed(&target.norm));
   }
 
   // If an unwatched ancestor directory moved away (e.g. `parent` moved while
@@ -197,32 +207,41 @@ fn clear_removed_target(
       .map(|entry| entry.key().clone())
       .collect();
     for dw_key in affected_dws {
-      collect_and_detach_removed_dir_forwards(manager, &dw_key, &mut removed_forward_parents);
-      manager.handle_directory_removed(&dw_key);
+      collect_removed_dir_forward_parents(manager, &dw_key, &mut removed_forward_parents);
+      symlink_watch_targets.extend(manager.handle_directory_removed(&dw_key));
     }
   }
 
-  (direct_logical_deps, removed_forward_parents)
+  // If an ancestor of a currently-dangling symlink target was also removed,
+  // re-arm a watch on the new nearest existing ancestor so recovery still fires.
+  if !options.is_scan && manager.has_dangling_symlink_at_or_below(&target.norm) {
+    for (dangling_target, _) in manager.collect_dangling_symlinks_at_or_below(&target.norm) {
+      if let Some(ancestor) = nearest_existing_dir(&dangling_target) {
+        symlink_watch_targets.push(SymlinkWatchTarget::DanglingAncestor(ancestor));
+      }
+    }
+  }
+
+  (
+    direct_logical_deps,
+    removed_forward_parents,
+    symlink_watch_targets,
+  )
 }
 
-fn collect_and_detach_removed_dir_forwards(
+fn collect_removed_dir_forward_parents(
   manager: &WatcherManager,
   removed_dir: &InternedPath,
   bubbled_seeds: &mut Vec<InternedPath>,
 ) {
-  let mut dir_forward_parents = Vec::new();
   if let Some(dw) = manager.directories.get(removed_dir) {
     dw.routes()
       .for_each_non_lexical_forward_parent(removed_dir, |parent| {
-        dir_forward_parents.push(parent.clone());
+        bubbled_seeds.push(parent.clone());
       });
     dw.routes().for_each_entry_forward_pair(|_, parent| {
       bubbled_seeds.push(parent.clone());
     });
-  }
-  if !dir_forward_parents.is_empty() {
-    manager.clear_outgoing_dir_forwards_to_target(&dir_forward_parents, removed_dir);
-    bubbled_seeds.extend(dir_forward_parents);
   }
 }
 
@@ -234,6 +253,7 @@ fn propagate_removed_ancestors(
   target: &EventTarget<'_>,
   now: u64,
   mut bubbled_seeds: Vec<InternedPath>,
+  symlink_watch_targets: &mut Vec<SymlinkWatchTarget>,
   acc: &mut RemoveAccumulator,
 ) {
   for ancestor_path in target.path.ancestors().skip(1) {
@@ -243,8 +263,8 @@ fn propagate_removed_ancestors(
       break;
     }
     analyzer.invalidate_path(&ancestor);
-    collect_and_detach_removed_dir_forwards(manager, &ancestor, &mut bubbled_seeds);
-    manager.handle_directory_removed(&ancestor);
+    collect_removed_dir_forward_parents(manager, &ancestor, &mut bubbled_seeds);
+    symlink_watch_targets.extend(manager.handle_directory_removed(&ancestor));
     manager
       .router()
       .deliver_removed_ancestor(&ancestor, |delivery| {

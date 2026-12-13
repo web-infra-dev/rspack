@@ -1,17 +1,23 @@
 use std::{sync::Arc, time::UNIX_EPOCH};
 
 use rspack_paths::InternedPath;
+use rspack_util::time::current_time;
 
 use super::associations::{
   PresentPathKind, UniqueEvents, collect_present_associations, collect_scanned_discoveries,
 };
 use crate::{
-  EventBatch, FsEventKind,
+  EventBatch, FsEventKind, SymlinkWatchTarget,
   directory_watcher::DirectoryWatcher,
-  scan::{DirWatchHook, ScannedEvent, scan_directory_tree},
+  scan::{
+    ContextSymlinkTarget, DirWatchHook, ScannedEvent, resolve_context_symlink_in_dir,
+    scan_directory_tree,
+  },
   time::metadata_mtime,
   watcher_manager::{SymlinkParentWatchMode, WatcherManager, normalize_dir_path, os_dir_path},
 };
+
+const MAX_DANGLING_RECOVERY_STEPS: usize = 16;
 
 #[derive(Default)]
 pub(super) struct RecoveryAccumulator {
@@ -27,6 +33,29 @@ impl RecoveryAccumulator {
       &mut self.recovered,
       &mut self.dependencies,
     );
+  }
+
+  fn record_discovered_target(
+    &mut self,
+    manager: &WatcherManager,
+    path: &InternedPath,
+    is_dir: bool,
+  ) {
+    let norm = normalize_dir_path(path);
+    let assoc = collect_present_associations(
+      manager,
+      path,
+      &norm,
+      PresentPathKind::from_is_dir(is_dir),
+      FsEventKind::Create,
+      Some(current_time()),
+    );
+    if !assoc.dependencies.is_empty() {
+      for raw_ev in assoc.raw {
+        self.recovered.push(raw_ev.path, raw_ev.kind);
+      }
+      self.dependencies.extend(assoc.dependencies);
+    }
   }
 
   fn record_reappeared_entries(&mut self, manager: &WatcherManager, scanned: Vec<ScannedEvent>) {
@@ -181,6 +210,164 @@ pub(super) async fn recover_reappeared_subtrees(
     if !nested_candidates.is_empty() {
       let scanned = scan_directory_tree(manager, nested_candidates, false, watch_hook).await;
       acc.record_scanned(manager, scanned);
+    }
+  }
+}
+
+/// Recover any dangling external context symlinks whose unresolved target is at
+/// or below `norm` (either the target itself appeared, or a missing ancestor
+/// appeared so we can advance the OS watch closer to the target).
+/// O(1) when `dangling_symlinks` is empty.
+pub(super) async fn recover_dangling_context_symlinks(
+  manager: &Arc<WatcherManager>,
+  norm: &InternedPath,
+  watch_hook: Option<&dyn DirWatchHook>,
+  acc: &mut RecoveryAccumulator,
+) {
+  let candidates = manager.collect_dangling_symlinks_at_or_below(norm);
+  if candidates.is_empty() {
+    return;
+  }
+
+  let mut pending_links: Vec<(InternedPath, InternedPath)> = Vec::new();
+  for (dangling_target, parent_dir) in candidates {
+    let links = manager
+      .directories
+      .get(&parent_dir)
+      .filter(|dw| dw.nested_watching)
+      .map_or_default(|dw| dw.routes().dangling_links_for_target(&dangling_target));
+    for link_path in links {
+      if !pending_links
+        .iter()
+        .any(|(p, l)| p == &parent_dir && l == &link_path)
+      {
+        pending_links.push((parent_dir.clone(), link_path));
+      }
+    }
+  }
+
+  for (parent_dir, link_path) in pending_links {
+    if manager.is_closed() {
+      break;
+    }
+    recover_single_dangling_symlink(manager, &parent_dir, &link_path, norm, watch_hook, acc).await;
+  }
+}
+
+async fn recover_single_dangling_symlink(
+  manager: &Arc<WatcherManager>,
+  parent_dir: &InternedPath,
+  link_path: &InternedPath,
+  trigger_norm: &InternedPath,
+  watch_hook: Option<&dyn DirWatchHook>,
+  acc: &mut RecoveryAccumulator,
+) {
+  let mut last_watched_ancestor: Option<InternedPath> = None;
+
+  for _ in 0..MAX_DANGLING_RECOVERY_STEPS {
+    if manager.is_closed() {
+      break;
+    }
+    match resolve_context_symlink_in_dir(parent_dir, link_path) {
+      Some(ContextSymlinkTarget::Directory {
+        target: target_dir,
+        mtime,
+      }) => {
+        let min_dir_start_time = manager.min_ancestor_dir_start_time(parent_dir);
+        let Some((attach, watch_target)) = manager
+          .attach_context_dir_symlink(
+            parent_dir,
+            link_path.clone(),
+            &target_dir,
+            mtime,
+            min_dir_start_time,
+          )
+          .await
+        else {
+          return;
+        };
+        if let Some(hook) = watch_hook {
+          hook.watch_symlink_targets(&[watch_target]);
+        }
+        let mut scan_dirs = Vec::new();
+        if attach.was_initial || !attach.prev_exists || attach.rescan_self {
+          scan_dirs.push(attach.target_norm.clone());
+        }
+        if !attach.was_initial && attach.prev_exists {
+          if !attach.attach_events.is_empty() {
+            let scanned = attach
+              .attach_events
+              .into_iter()
+              .map(|(path, kind)| ScannedEvent { path, kind })
+              .collect();
+            acc.record_scanned(manager, scanned);
+          }
+          if !attach.nested_subdirs.is_empty() {
+            let (nested_scans, sub_events) = manager.attach_existing_nested_subdirs(
+              &attach.target_norm,
+              attach.nested_subdirs,
+              min_dir_start_time.unwrap_or(0),
+            );
+            scan_dirs.extend(nested_scans);
+            if min_dir_start_time.is_some() && !sub_events.is_empty() {
+              let scanned = sub_events
+                .into_iter()
+                .map(|(path, kind)| ScannedEvent { path, kind })
+                .collect();
+              acc.record_scanned(manager, scanned);
+            }
+          }
+        }
+        if !scan_dirs.is_empty() {
+          scan_new_subdirs(manager, scan_dirs, watch_hook, acc).await;
+        }
+        if attach.target_norm != *trigger_norm {
+          acc.record_discovered_target(manager, &attach.target_norm, true);
+        }
+        return;
+      }
+      Some(ContextSymlinkTarget::File {
+        target: target_file,
+        mtime: target_mtime,
+      }) => {
+        let Some(watch_target) = manager
+          .attach_context_file_symlink(
+            parent_dir,
+            link_path.clone(),
+            target_file.clone(),
+            target_mtime,
+          )
+          .await
+        else {
+          return;
+        };
+        if let Some(hook) = watch_hook {
+          hook.watch_symlink_targets(&[watch_target]);
+        }
+        if normalize_dir_path(&target_file) != *trigger_norm {
+          acc.record_discovered_target(manager, &target_file, false);
+        }
+        return;
+      }
+      Some(ContextSymlinkTarget::Dangling { target }) => {
+        let watch_target = manager
+          .attach_context_dangling_symlink(parent_dir, link_path.clone(), target)
+          .await;
+        let Some(SymlinkWatchTarget::DanglingAncestor(ancestor)) = watch_target else {
+          return;
+        };
+        if last_watched_ancestor.as_ref() == Some(&ancestor) {
+          return;
+        }
+        if let Some(hook) = watch_hook {
+          hook.watch_symlink_targets(&[SymlinkWatchTarget::DanglingAncestor(ancestor.clone())]);
+        }
+        last_watched_ancestor = Some(ancestor);
+      }
+      None => {
+        manager.detach_symlink_forward(parent_dir, link_path);
+        return;
+      }
     }
   }
 }

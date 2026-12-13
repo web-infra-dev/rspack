@@ -104,6 +104,14 @@ impl ForwardParents {
 pub(crate) enum OutgoingSymlinkTarget {
   File(InternedPath),
   Dir(InternedPath),
+  Dangling(InternedPath),
+}
+
+#[derive(Default)]
+pub(crate) struct DetachedSymlinks {
+  pub(crate) dirs: Vec<InternedPath>,
+  pub(crate) files: Vec<InternedPath>,
+  pub(crate) dangling: Vec<InternedPath>,
 }
 
 #[derive(Default)]
@@ -227,33 +235,55 @@ impl DirRoutes {
   }
 
   /// Removes all outgoing symlink entries and returns deduplicated
-  /// `(dir_targets, file_targets)` whose downstream edges must be detached.
+  /// `(dirs, files, dangling)` targets whose downstream edges must be detached.
   #[inline(never)]
-  pub(crate) fn take_outgoing_symlinks(&mut self) -> (Vec<InternedPath>, Vec<InternedPath>) {
+  pub(crate) fn take_outgoing_symlinks(&mut self) -> DetachedSymlinks {
     let Some(symlinks) = self.symlinks.as_mut() else {
-      return (Vec::new(), Vec::new());
+      return DetachedSymlinks::default();
     };
     let entries = std::mem::take(&mut symlinks.outgoing_symlinks);
     if symlinks.is_empty() {
       self.symlinks = None;
     }
-    let mut dirs = Vec::new();
-    let mut files = Vec::new();
+    let mut detached = DetachedSymlinks::default();
     for (_, target) in entries {
       match target {
         OutgoingSymlinkTarget::Dir(dir) => {
-          if !dirs.contains(&dir) {
-            dirs.push(dir);
+          if !detached.dirs.contains(&dir) {
+            detached.dirs.push(dir);
           }
         }
         OutgoingSymlinkTarget::File(file) => {
-          if !files.contains(&file) {
-            files.push(file);
+          if !detached.files.contains(&file) {
+            detached.files.push(file);
+          }
+        }
+        OutgoingSymlinkTarget::Dangling(path) => {
+          if !detached.dangling.contains(&path) {
+            detached.dangling.push(path);
           }
         }
       }
     }
-    (dirs, files)
+    detached
+  }
+
+  /// Removes all incoming `entry_forwards` and returns every `(target_file, parent)`
+  /// pair (used when the target's owning directory itself is deleted on disk).
+  #[inline(never)]
+  pub(crate) fn take_entry_forwards(&mut self) -> Vec<(InternedPath, InternedPath)> {
+    let Some(symlinks) = self.symlinks.as_mut() else {
+      return Vec::new();
+    };
+    let entries = std::mem::take(&mut symlinks.entry_forwards);
+    if symlinks.is_empty() {
+      self.symlinks = None;
+    }
+    let mut pairs = Vec::new();
+    for (target, parents) in entries {
+      parents.for_each(|parent| pairs.push((target.clone(), parent.clone())));
+    }
+    pairs
   }
 
   pub(crate) fn has_entry_forwards(&self) -> bool {
@@ -379,20 +409,53 @@ impl DirRoutes {
     removed
   }
 
-  /// Removes all outgoing directory-symlink entries pointing to `target_dir`
-  /// (used when `target_dir` itself is deleted on disk).
+  /// Transitions outgoing directory symlinks pointing to `target_dir` into
+  /// `Dangling(target_dir)` so they recover when `target_dir` is recreated.
   #[inline(never)]
-  pub(crate) fn remove_outgoing_dir_forwards_to_target(&mut self, target_dir: &InternedPath) {
+  pub(crate) fn demote_outgoing_dir_to_dangling(&mut self, target_dir: &InternedPath) -> bool {
     let Some(s) = self.symlinks.as_mut() else {
-      return;
+      return false;
     };
-    s.outgoing_symlinks.retain(|(_, existing)| match existing {
-      OutgoingSymlinkTarget::Dir(dir) => dir != target_dir,
-      OutgoingSymlinkTarget::File(_) => true,
-    });
-    if s.is_empty() {
-      self.symlinks = None;
+    let mut demoted = false;
+    for (_, existing) in &mut s.outgoing_symlinks {
+      if matches!(existing, OutgoingSymlinkTarget::Dir(dir) if dir == target_dir) {
+        *existing = OutgoingSymlinkTarget::Dangling(target_dir.clone());
+        demoted = true;
+      }
     }
+    demoted
+  }
+
+  /// Transitions outgoing file symlinks pointing to `target_file` into
+  /// `Dangling(target_file)` when the file's parent directory is deleted.
+  #[inline(never)]
+  pub(crate) fn demote_outgoing_file_to_dangling(&mut self, target_file: &InternedPath) -> bool {
+    let Some(s) = self.symlinks.as_mut() else {
+      return false;
+    };
+    let mut demoted = false;
+    for (_, existing) in &mut s.outgoing_symlinks {
+      if matches!(existing, OutgoingSymlinkTarget::File(file) if file == target_file) {
+        *existing = OutgoingSymlinkTarget::Dangling(target_file.clone());
+        demoted = true;
+      }
+    }
+    demoted
+  }
+
+  /// Returns all symlink paths in this directory currently waiting for `target`.
+  #[inline(never)]
+  pub(crate) fn dangling_links_for_target(&self, target: &InternedPath) -> Vec<InternedPath> {
+    let Some(s) = self.symlinks.as_deref() else {
+      return Vec::new();
+    };
+    s.outgoing_symlinks
+      .iter()
+      .filter_map(|(link, existing)| match existing {
+        OutgoingSymlinkTarget::Dangling(t) if t == target => Some(link.clone()),
+        _ => None,
+      })
+      .collect()
   }
 }
 

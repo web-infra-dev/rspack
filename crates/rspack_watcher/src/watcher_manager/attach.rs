@@ -2,7 +2,10 @@ use std::time::SystemTime;
 
 use rspack_paths::InternedPath;
 
-use super::{DirAttachOutcome, FileAttachOutcome, WatcherManager, normalize_dir_path, os_dir_path};
+use super::{
+  DirAttachOutcome, FileAttachOutcome, WatcherManager, nearest_existing_dir, normalize_dir_path,
+  os_dir_path,
+};
 use crate::{
   FsEventKind, SymlinkWatchTarget,
   directory_watcher::{DirectoryWatcher, ScanMode, WatcherSubKind},
@@ -574,5 +577,86 @@ impl WatcherManager {
     let target_owner =
       self.attach_file_symlink_forward(parent_dir, link_path, target_file, target_mtime)?;
     Some(SymlinkWatchTarget::FileOwner(target_owner))
+  }
+
+  /// Registers a dangling external symlink inside `parent_dir` so recovery can
+  /// re-resolve and attach it once `target` (or a missing ancestor) appears.
+  pub(crate) fn attach_dangling_symlink_forward(
+    &self,
+    parent_dir: &InternedPath,
+    link_path: InternedPath,
+    target: InternedPath,
+  ) -> Option<SymlinkWatchTarget> {
+    if self.is_closed() {
+      return None;
+    }
+    let parent_norm = normalize_dir_path(parent_dir);
+    let target_norm = normalize_dir_path(&target);
+    let outgoing_target = OutgoingSymlinkTarget::Dangling(target_norm.clone());
+    let stale_target = {
+      let mut parent_dw = self.directories.get_mut(&parent_norm)?;
+      if !parent_dw.nested_watching {
+        return None;
+      }
+      parent_dw
+        .routes_mut()
+        .set_outgoing_symlink(link_path.clone(), outgoing_target.clone())
+    };
+    if let Some(old_target) = stale_target {
+      self.detach_outgoing_symlink_target(parent_norm.clone(), old_target);
+    }
+    if self.is_closed() {
+      self.detach_symlink_forward(&parent_norm, &link_path);
+      return None;
+    }
+
+    self
+      .dangling_symlinks
+      .entry(target_norm.clone())
+      .or_default()
+      .insert(parent_norm.clone());
+
+    let (still_valid, still_linked) = if self.is_closed() {
+      (false, false)
+    } else {
+      self
+        .directories
+        .get(&parent_norm)
+        .map_or((false, false), |dw| {
+          if !dw.nested_watching {
+            (false, false)
+          } else {
+            (
+              dw.routes().has_outgoing_symlink(&link_path),
+              dw.routes().has_outgoing_symlink_to(&outgoing_target),
+            )
+          }
+        })
+    };
+    if !still_valid {
+      if self.is_closed() {
+        self.detach_symlink_forward(&parent_norm, &link_path);
+      }
+      if !still_linked {
+        self.detach_dangling_symlink_forwards_batch(vec![(parent_norm, target_norm)]);
+      }
+      return None;
+    }
+    nearest_existing_dir(&target_norm).map(SymlinkWatchTarget::DanglingAncestor)
+  }
+
+  /// Checks `ignored`, registers (or detaches if ignored) a dangling context
+  /// symlink, and returns the OS watch target for its nearest existing ancestor.
+  pub(crate) async fn attach_context_dangling_symlink(
+    &self,
+    parent_dir: &InternedPath,
+    link_path: InternedPath,
+    target: InternedPath,
+  ) -> Option<SymlinkWatchTarget> {
+    if !self.has_no_ignored() && self.is_ignored_path(target.as_ref()).await {
+      self.detach_symlink_forward(parent_dir, &link_path);
+      return None;
+    }
+    self.attach_dangling_symlink_forward(parent_dir, link_path, target)
   }
 }

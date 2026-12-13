@@ -23,6 +23,9 @@ pub(crate) enum ContextSymlinkTarget {
     target: InternedPath,
     mtime: Option<SystemTime>,
   },
+  Dangling {
+    target: InternedPath,
+  },
 }
 
 pub(super) enum ScannedEntryKind {
@@ -66,31 +69,62 @@ pub(super) fn is_retryable_ebusy(err: &std::io::Error) -> bool {
 }
 
 /// Resolves a symlink entry under `follow_symlinks && nested_watching`: follows
-/// directory and external file symlinks except dangling links, links into their
-/// own directory, or links pointing above themselves.
+/// directory and external file symlinks (or records unresolved external targets
+/// as `Dangling` so recovery can re-attach when they appear), excluding links
+/// into their own directory, links pointing above themselves, or symlink cycles.
 pub(crate) fn resolve_context_symlink(
   os_path: &Path,
   path: &InternedPath,
   real_dir: &Path,
 ) -> Option<ContextSymlinkTarget> {
-  let target = canonicalize_utf8(os_path).ok()?;
+  if let Ok(target) = canonicalize_utf8(os_path) {
+    if is_excluded_context_target(path, real_dir, target.as_path()) {
+      return None;
+    }
+    let meta = std::fs::metadata(&target).ok()?;
+    return classify_resolved_symlink_target(InternedPath::from(target), &meta);
+  }
+
+  if std::fs::read_link(os_path).is_err() {
+    return None;
+  }
+
+  let mut resolver = crate::link_resolver::LinkResolver::default();
+  let resolved = resolver.resolve(path);
+  if resolver.had_cycle() || resolved.len() <= 1 {
+    return None;
+  }
+  let target = resolved[0].clone();
+  if is_excluded_context_target(path, real_dir, target.as_path()) {
+    return None;
+  }
+  if let Ok(meta) = std::fs::metadata(os_dir_path(&target).as_ref()) {
+    return classify_resolved_symlink_target(target, &meta);
+  }
+  Some(ContextSymlinkTarget::Dangling { target })
+}
+
+fn is_excluded_context_target(path: &InternedPath, real_dir: &Path, target: &Path) -> bool {
   let into_own_directory = target.parent() == Some(real_dir);
   let above_itself = path
     .file_name()
-    .is_some_and(|name| real_dir.join(name).starts_with(&target));
-  if into_own_directory || above_itself {
-    return None;
-  }
-  let meta = std::fs::metadata(&target).ok()?;
+    .is_some_and(|name| real_dir.join(name).starts_with(target));
+  into_own_directory || above_itself
+}
+
+fn classify_resolved_symlink_target(
+  target: InternedPath,
+  meta: &std::fs::Metadata,
+) -> Option<ContextSymlinkTarget> {
   if meta.is_dir() {
     Some(ContextSymlinkTarget::Directory {
-      target: InternedPath::from(target),
+      target,
       mtime: meta.modified().ok(),
     })
   } else if meta.is_file() {
     Some(ContextSymlinkTarget::File {
-      target: InternedPath::from(target),
-      mtime: metadata_mtime(&meta),
+      target,
+      mtime: metadata_mtime(meta),
     })
   } else {
     None

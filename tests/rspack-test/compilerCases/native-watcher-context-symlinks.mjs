@@ -563,4 +563,167 @@ export default [
 			}
 		},
 	},
+	{
+		name: "external-linked-directory-delete-and-recreate",
+		description:
+			"should rebuild when an external symlinked directory inside a context is deleted and later recreated",
+		skip: SKIP_WINDOWS,
+		async run() {
+			const root = fs.mkdtempSync(
+				path.join(fs.realpathSync(os.tmpdir()), "rspack-ctx-symlink-recreate-"),
+			);
+			const srcDir = path.join(root, "src");
+			const viewsDir = path.join(srcDir, "views");
+			const outsidePkg = path.join(root, "outside-pkg");
+			const fileA = path.join(outsidePkg, "a.js");
+			const fileB = path.join(outsidePkg, "b.js");
+
+			writeAged(path.join(srcDir, "index.js"), "module.exports = 1;\n");
+			fs.mkdirSync(viewsDir, { recursive: true });
+			writeAged(fileA, "A-v1");
+			const linkedDir = path.join(viewsDir, "linked");
+			fs.symlinkSync(outsidePkg, linkedDir);
+			agePaths(outsidePkg, viewsDir, srcDir, linkedDir);
+
+			const observed = [];
+			const compiler = rspack({
+				context: srcDir,
+				mode: "development",
+				devtool: false,
+				target: "node",
+				entry: "./index.js",
+				output: { path: path.join(root, "dist") },
+				experiments: { nativeWatcher: true },
+				plugins: [
+					(comp) => {
+						comp.hooks.thisCompilation.tap("ctx-recreate", (compilation) => {
+							compilation.contextDependencies.add(viewsDir);
+							if (!fs.existsSync(outsidePkg)) {
+								observed.push("MISSING");
+							} else {
+								const files = fs.readdirSync(outsidePkg).sort();
+								observed.push(
+									files
+										.map(
+											(name) =>
+												`${name}:${fs.readFileSync(path.join(outsidePkg, name), "utf8")}`,
+										)
+										.join(","),
+								);
+							}
+						});
+					},
+				],
+			});
+
+			const session = startCompilerWatch(compiler);
+
+			try {
+				await session.waitForBuilds(1, "initial build before external dir removal");
+				expect(observed.at(-1)).toBe("a.js:A-v1");
+				await session.waitForScan(fileA, "initial scan of external linked dir");
+
+				const beforeDelete = session.builds;
+				fs.rmSync(outsidePkg, { recursive: true, force: true });
+				await session.waitForBuilds(
+					beforeDelete + 1,
+					"rebuild after deleting external linked directory",
+				);
+				expect(observed.at(-1)).toBe("MISSING");
+
+				await sleep(150);
+				const beforeRecreate = session.builds;
+				fs.mkdirSync(outsidePkg);
+				fs.writeFileSync(fileB, "B-v1");
+				await session.waitForBuilds(
+					beforeRecreate + 1,
+					"rebuild after recreating external linked directory",
+				);
+				expect(observed.at(-1)).toBe("b.js:B-v1");
+
+				await sleep(150);
+				const beforeEdit = session.builds;
+				fs.writeFileSync(fileB, "B-v2");
+				await session.waitForBuilds(
+					beforeEdit + 1,
+					"rebuild after editing file inside recreated external linked directory",
+				);
+				expect(observed.at(-1)).toBe("b.js:B-v2");
+			} finally {
+				await session.close();
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		},
+	},
+	{
+		name: "dangling-context-symlink-target-appears",
+		description:
+			"should rebuild when a dangling directory symlink inside a context later gains its external target",
+		skip: SKIP_WINDOWS,
+		async run() {
+			const root = fs.mkdtempSync(
+				path.join(fs.realpathSync(os.tmpdir()), "rspack-ctx-symlink-dangling-"),
+			);
+			const srcDir = path.join(root, "src");
+			const viewsDir = path.join(srcDir, "views");
+			const outsidePkg = path.join(root, "outside-pkg");
+			const fileA = path.join(outsidePkg, "a.js");
+
+			writeAged(path.join(srcDir, "index.js"), "module.exports = 1;\n");
+			fs.mkdirSync(viewsDir, { recursive: true });
+			const linkedDir = path.join(viewsDir, "linked");
+			fs.symlinkSync(outsidePkg, linkedDir);
+			agePaths(viewsDir, srcDir, linkedDir);
+
+			const observed = [];
+			const compiler = rspack({
+				context: srcDir,
+				mode: "development",
+				devtool: false,
+				target: "node",
+				entry: "./index.js",
+				output: { path: path.join(root, "dist") },
+				experiments: { nativeWatcher: true },
+				plugins: [
+					(comp) => {
+						comp.hooks.thisCompilation.tap("ctx-dangling", (compilation) => {
+							compilation.contextDependencies.add(viewsDir);
+							observed.push(
+								fs.existsSync(fileA) ? fs.readFileSync(fileA, "utf8") : "ABSENT",
+							);
+						});
+					},
+				],
+			});
+
+			const session = startCompilerWatch(compiler);
+
+			try {
+				await session.waitForBuilds(1, "initial build with dangling context symlink");
+				expect(observed.at(-1)).toBe("ABSENT");
+				await session.waitForScan(linkedDir, "initial scan of dangling symlink entry");
+
+				const beforeAppear = session.builds;
+				fs.mkdirSync(outsidePkg);
+				fs.writeFileSync(fileA, "A-v1");
+				await session.waitForBuilds(
+					beforeAppear + 1,
+					"rebuild when dangling symlink target directory appears",
+				);
+				expect(observed.at(-1)).toBe("A-v1");
+
+				await sleep(150);
+				const beforeEdit = session.builds;
+				fs.writeFileSync(fileA, "A-v2");
+				await session.waitForBuilds(
+					beforeEdit + 1,
+					"rebuild after editing file inside newly materialized target directory",
+				);
+				expect(observed.at(-1)).toBe("A-v2");
+			} finally {
+				await session.close();
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		},
+	},
 ];
