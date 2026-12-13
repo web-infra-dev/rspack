@@ -111,6 +111,16 @@ fn process_watches_inode(path: &Path) -> bool {
   false
 }
 
+fn new_watcher(ignored: FsWatcherIgnored) -> FsWatcher {
+  FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    ignored,
+  )
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn watch_all(
   watcher: &FsWatcher,
@@ -158,13 +168,7 @@ async fn multi_level_missing_file_recovers_step_by_step_without_recursive_watche
   fs::create_dir_all(&unrelated).expect("create unrelated sibling");
   tokio::time::sleep(Duration::from_millis(200)).await;
 
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(30),
-      ..Default::default()
-    },
-    Default::default(),
-  );
+  let watcher = new_watcher(FsWatcherIgnored::None);
   let recorder = EventRecorder::default();
 
   watch_all(&watcher, &recorder, &[], &[], &[], &[], &[&target], &[]).await;
@@ -219,13 +223,7 @@ async fn multi_level_missing_file_recovers_from_atomic_create_dir_all() {
   fs::create_dir_all(&src).expect("create src");
   tokio::time::sleep(Duration::from_millis(200)).await;
 
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(30),
-      ..Default::default()
-    },
-    Default::default(),
-  );
+  let watcher = new_watcher(FsWatcherIgnored::None);
   let recorder = EventRecorder::default();
 
   watch_all(&watcher, &recorder, &[], &[], &[], &[], &[&target], &[]).await;
@@ -262,13 +260,7 @@ async fn multi_level_missing_directory_recovers_step_by_step() {
   fs::create_dir_all(&unrelated).expect("create unrelated dir");
   tokio::time::sleep(Duration::from_millis(200)).await;
 
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(30),
-      ..Default::default()
-    },
-    Default::default(),
-  );
+  let watcher = new_watcher(FsWatcherIgnored::None);
   let recorder = EventRecorder::default();
 
   watch_all(&watcher, &recorder, &[], &[], &[&target_dir], &[], &[], &[]).await;
@@ -316,13 +308,7 @@ async fn deleted_and_recreated_nested_file_subtree_recovers_without_rewatch() {
   write_aged(&target, "export const v = 1;\n");
   tokio::time::sleep(Duration::from_millis(200)).await;
 
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(30),
-      ..Default::default()
-    },
-    Default::default(),
-  );
+  let watcher = new_watcher(FsWatcherIgnored::None);
   let recorder = EventRecorder::default();
 
   watch_all(&watcher, &recorder, &[&target], &[], &[], &[], &[], &[]).await;
@@ -392,13 +378,7 @@ async fn moved_out_and_moved_back_intermediate_dir_with_same_inode_recovers_watc
   write_aged(&signal, "export const signal = 1;\n");
   tokio::time::sleep(Duration::from_millis(200)).await;
 
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(30),
-      ..Default::default()
-    },
-    Default::default(),
-  );
+  let watcher = new_watcher(FsWatcherIgnored::None);
   let recorder = EventRecorder::default();
 
   watch_all(
@@ -504,13 +484,7 @@ async fn ignored_intermediate_dir_is_not_watched_matching_watchpack() {
   let ignored = FsWatcherIgnored::Function(Arc::new(|path: String| {
     Box::pin(async move { path.ends_with("/generated") })
   }));
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(30),
-      ..Default::default()
-    },
-    ignored,
-  );
+  let watcher = new_watcher(ignored);
   let recorder = EventRecorder::default();
 
   watch_all(
@@ -571,6 +545,93 @@ async fn ignored_intermediate_dir_is_not_watched_matching_watchpack() {
   watcher.close().await.expect("close watcher");
 }
 
+#[tokio::test]
+async fn batch_create_across_ignored_intermediate_dir_skips_recovery_watches() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let src = root.join("src");
+  let a = src.join("a");
+  let generated = a.join("generated");
+  let ctx = generated.join("ctx");
+  let missing_entry = generated.join("sub/entry.js");
+  let signal = src.join("signal.js");
+
+  fs::create_dir(&src).expect("create src");
+  write_aged(&signal, "export const signal = 1;\n");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let ignored = FsWatcherIgnored::Function(Arc::new(|path: String| {
+    Box::pin(async move { path.ends_with("/generated") })
+  }));
+  let watcher = new_watcher(ignored);
+  let recorder = EventRecorder::default();
+
+  watch_all(
+    &watcher,
+    &recorder,
+    &[&signal],
+    &[],
+    &[&ctx],
+    &[],
+    &[&missing_entry],
+    &[],
+  )
+  .await;
+  #[cfg(target_os = "linux")]
+  wait_until(
+    || process_watches_inode(&src),
+    "expected initial non-recursive watch on src",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  // Create the full tree in one shot so processing `Create(src/a)` sees `generated/ctx`
+  // and `generated/sub` already on disk; recovery must stop above ignored `generated`.
+  recorder.clear();
+  fs::create_dir_all(&ctx).expect("create src/a/generated/ctx");
+  fs::create_dir_all(generated.join("sub")).expect("create src/a/generated/sub");
+  fs::write(ctx.join("item.js"), "export const item = 1;\n").expect("create ctx/item.js");
+  fs::write(&missing_entry, "export const entry = 1;\n").expect("create sub/entry.js");
+  tokio::time::sleep(Duration::from_millis(250)).await;
+
+  #[cfg(target_os = "linux")]
+  {
+    assert!(
+      !process_watches_inode(&generated),
+      "ignored generated directory must not be watched"
+    );
+    assert!(
+      !process_watches_inode(&ctx),
+      "directory below ignored generated must not receive a recovery watch"
+    );
+    assert!(
+      !process_watches_inode(&generated.join("sub")),
+      "missing parent below ignored generated must not receive a recovery watch"
+    );
+  }
+
+  fs::write(&signal, "export const signal = 2;\n").expect("edit signal.js");
+  wait_until(
+    || recorder.has_changed(&signal),
+    &format!(
+      "expected control signal.js delivery, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+  assert!(
+    !recorder.has_changed(&ctx) && !recorder.has_changed(&missing_entry),
+    "batch creation across ignored dir must not notify subscribers below it, got {:?}",
+    recorder.snapshot()
+  );
+
+  watcher.close().await.expect("close watcher");
+}
+
 // Linux `inotify` reports events under the symlink path passed to `watch()` even
 // when `follow_symlinks = false`, whereas macOS `FSEvents` always canonicalizes
 // watched paths to their physical target.
@@ -597,13 +658,7 @@ async fn moving_symlink_ancestor_out_and_back_preserves_missing_child_delivery()
   write_aged(&signal, "export const signal = 1;\n");
   tokio::time::sleep(Duration::from_millis(200)).await;
 
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(30),
-      ..Default::default()
-    },
-    Default::default(),
-  );
+  let watcher = new_watcher(FsWatcherIgnored::None);
   let recorder = EventRecorder::default();
 
   watch_all(
@@ -668,13 +723,7 @@ async fn creating_symlink_ancestor_recovers_missing_child_watch() {
   fs::create_dir_all(&real_dist).expect("create real-package/dist");
   tokio::time::sleep(Duration::from_millis(200)).await;
 
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(30),
-      ..Default::default()
-    },
-    Default::default(),
-  );
+  let watcher = new_watcher(FsWatcherIgnored::None);
   let recorder = EventRecorder::default();
 
   watch_all(&watcher, &recorder, &[], &[], &[], &[], &[&target], &[]).await;

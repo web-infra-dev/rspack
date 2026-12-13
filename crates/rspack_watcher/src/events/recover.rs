@@ -19,33 +19,82 @@ use crate::{
 
 const MAX_STEP_ATTEMPTS: usize = 8;
 
-/// Arms a non-recursive watch on the nearest existing ancestor of `dir`,
+/// Walks top-down from `base` (exclusive, already checked by the caller) to
+/// `target` (inclusive). If any intermediate directory in `(base, target]` is
+/// ignored, stops before it and returns `(parent_of_ignored, true)` so recovery
+/// never installs watches or scans inside an ignored subtree.
+async fn clamp_at_ignored_dir(
+  manager: &WatcherManager,
+  base: &InternedPath,
+  target: InternedPath,
+) -> (InternedPath, bool) {
+  if manager.has_no_ignored() || target == *base || !target.starts_with(base) {
+    return (target, false);
+  }
+
+  let mut chain = Vec::new();
+  let mut cursor = target.clone();
+  while cursor != *base && cursor.starts_with(base) {
+    chain.push(cursor.clone());
+    let Some(parent) = DirectoryWatcher::owner(&cursor) else {
+      break;
+    };
+    cursor = parent;
+  }
+
+  let mut last_allowed = base.clone();
+  for dir in chain.into_iter().rev() {
+    if manager.is_ignored_path(dir.as_ref()).await {
+      return (last_allowed, true);
+    }
+    last_allowed = dir;
+  }
+
+  (target, false)
+}
+
+/// Arms a non-recursive watch on the nearest existing ancestor of `dir` without
+/// crossing any directory below `base` matched by `manager.is_ignored_path`,
 /// re-checking in a bounded loop so directories created concurrently
 /// (e.g. `mkdir -p a/b/c`) advance immediately without missing an event.
-/// Returns `true` if `dir` itself now exists as a directory on disk.
-fn step_absent_dir_watch(dir: &InternedPath, watch_hook: Option<&dyn DirWatchHook>) -> bool {
+/// Returns `true` if `dir` itself now exists as a directory on disk and no
+/// intermediate directory below `base` is ignored.
+async fn step_absent_dir_watch(
+  manager: &WatcherManager,
+  base: &InternedPath,
+  dir: &InternedPath,
+  watch_hook: Option<&dyn DirWatchHook>,
+) -> bool {
   let mut last_watched: Option<InternedPath> = None;
   for _ in 0..MAX_STEP_ATTEMPTS {
     let Some(nearest) = nearest_existing_dir(dir) else {
       return false;
     };
-    if last_watched.as_ref() != Some(&nearest) {
+    let (allowed, blocked) = clamp_at_ignored_dir(manager, base, nearest).await;
+    if last_watched.as_ref() != Some(&allowed) {
       if let Some(hook) = watch_hook {
-        hook.watch_dirs(std::slice::from_ref(&nearest));
+        hook.watch_dirs(std::slice::from_ref(&allowed));
       }
-      last_watched = Some(nearest.clone());
+      last_watched = Some(allowed.clone());
     }
-    if nearest == *dir {
+    if blocked {
+      return false;
+    }
+    if allowed == *dir {
       return true;
     }
     let Some(rechecked) = nearest_existing_dir(dir) else {
       return false;
     };
-    if rechecked == nearest {
+    if rechecked == allowed {
       return false;
     }
   }
-  os_dir_path(dir).is_dir()
+  if !os_dir_path(dir).is_dir() {
+    return false;
+  }
+  let (_, blocked) = clamp_at_ignored_dir(manager, base, dir.clone()).await;
+  !blocked
 }
 
 #[derive(Default)]
@@ -132,7 +181,7 @@ pub(super) async fn recover_absent_explicit_dirs(
     if manager.is_closed() {
       break;
     }
-    if !step_absent_dir_watch(&dir, watch_hook) {
+    if !step_absent_dir_watch(manager, norm, &dir, watch_hook).await {
       continue;
     }
     if !reattach_absent_explicit_dir(manager, &dir) {
@@ -204,10 +253,15 @@ pub(super) async fn recover_reappeared_subtrees(
     })
     .map(|entry| entry.key().clone())
     .collect();
-  let existing_candidates: Vec<InternedPath> = candidate_dirs
-    .into_iter()
-    .filter(|dir| step_absent_dir_watch(dir, watch_hook))
-    .collect();
+  let mut existing_candidates = Vec::new();
+  for dir in candidate_dirs {
+    if manager.is_closed() {
+      break;
+    }
+    if step_absent_dir_watch(manager, norm, &dir, watch_hook).await {
+      existing_candidates.push(dir);
+    }
+  }
   if !existing_candidates.is_empty() {
     let scanned = scan_directory_tree(manager, existing_candidates, false, watch_hook).await;
     acc.record_reappeared_entries(manager, scanned);
@@ -222,8 +276,21 @@ pub(super) async fn recover_reappeared_subtrees(
       })
       .map(|entry| entry.key().clone())
       .collect();
-    if !nested_candidates.is_empty() {
-      let scanned = scan_directory_tree(manager, nested_candidates, false, watch_hook).await;
+    let mut allowed_nested = Vec::new();
+    for dir in nested_candidates {
+      if manager.is_closed() {
+        break;
+      }
+      if !os_dir_path(&dir).is_dir() {
+        continue;
+      }
+      let (_, blocked) = clamp_at_ignored_dir(manager, norm, dir.clone()).await;
+      if !blocked {
+        allowed_nested.push(dir);
+      }
+    }
+    if !allowed_nested.is_empty() {
+      let scanned = scan_directory_tree(manager, allowed_nested, false, watch_hook).await;
       acc.record_scanned(manager, scanned);
     }
   }
