@@ -280,19 +280,23 @@ impl WatcherManager {
     }
   }
 
-  pub(crate) fn handle_directory_removed(&self, root: &InternedPath) {
-    self.clear_directory_tree(root, true);
+  pub(crate) fn handle_directory_removed(&self, root: &InternedPath) -> Vec<InternedPath> {
+    self.clear_directory_tree(root, true)
   }
 
   pub(crate) fn handle_directory_not_dir(&self, root: &InternedPath) {
-    self.clear_directory_tree(root, false);
+    let _ = self.clear_directory_tree(root, false);
   }
 
   pub(crate) fn clear_removed_subdirs(&self, subdirs: Vec<InternedPath>) {
-    self.clear_directory_subtree_stack(subdirs);
+    let _ = self.clear_directory_subtree_stack(subdirs);
   }
 
-  fn clear_directory_tree(&self, root: &InternedPath, clear_parent_file: bool) {
+  fn clear_directory_tree(
+    &self,
+    root: &InternedPath,
+    clear_parent_file: bool,
+  ) -> Vec<InternedPath> {
     let root_norm = normalize_dir_path(root);
     if let Some(parent) = DirectoryWatcher::owner(&root_norm) {
       self.update_watcher(&parent, |dw| {
@@ -304,29 +308,38 @@ impl WatcherManager {
       });
     }
 
-    self.clear_directory_subtree_stack(vec![root_norm]);
+    self.clear_directory_subtree_stack(vec![root_norm])
   }
 
-  fn clear_directory_subtree_stack(&self, mut stack: Vec<InternedPath>) {
+  fn clear_directory_subtree_stack(&self, mut stack: Vec<InternedPath>) -> Vec<InternedPath> {
+    let mut recovery_ancestors = Vec::new();
     while let Some(dir) = stack.pop() {
       let mut detach_parent = false;
+      let mut retained = false;
       self.mutate_and_prune(&dir, &mut |dw| {
         let subdirs = dw.on_directory_removed();
         stack.extend(subdirs);
         dw.clear_parent_context();
         if dw.has_explicit_directory_sub() {
           self.absent_dws.insert(dir.clone());
+          retained = true;
           false
         } else {
           dw.set_nested_watching(false);
           self.absent_dws.remove(&dir);
           detach_parent = dw.take_watching_parent();
-          !dw.has_any_owner()
+          let prune = !dw.has_any_owner();
+          retained = !prune;
+          prune
         }
       });
       if detach_parent {
         self.detach_parent_watch(&dir);
       }
+      if retained && let Some(ancestor) = super::nearest_existing_dir(&dir) {
+        recovery_ancestors.push(ancestor);
+      }
     }
+    recovery_ancestors
   }
 }

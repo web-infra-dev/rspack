@@ -99,6 +99,7 @@ pub(crate) async fn process_watch_event(
         manager,
         analyzer,
         &target,
+        disk_watcher,
         RemoveOptions {
           initial_missing,
           is_scan: matches!(origin, EventOrigin::Scan),
@@ -117,6 +118,12 @@ pub(crate) async fn process_watch_event(
     clear_replaced_entry(manager, &target, matches!(origin, EventOrigin::Scan));
   }
 
+  let reappeared_absent = entry.effective_dir
+    && manager
+      .directories
+      .get(&target.norm)
+      .is_some_and(|dw| !dw.exists_on_disk);
+
   let PresentUpdate::Proceed {
     scan_new_subdir: needs_new_subdir_scan,
   } = update_present_entry(manager, &target, &entry, origin, appeared)
@@ -130,7 +137,7 @@ pub(crate) async fn process_watch_event(
   }
   if entry.effective_dir {
     recover_absent_explicit_dirs(manager, &target.norm, disk_watcher, &mut recovery).await;
-    if (appeared || replaced_on_disk) && !entry.is_symlink {
+    if (appeared || replaced_on_disk || reappeared_absent) && !entry.is_symlink {
       recover_reappeared_subtrees(
         manager,
         &target.norm,

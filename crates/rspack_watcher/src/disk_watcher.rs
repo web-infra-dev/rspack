@@ -4,9 +4,7 @@ use notify::{
   Event, EventKind, RecommendedWatcher, Watcher,
   event::{ModifyKind, RenameMode},
 };
-#[cfg(target_os = "linux")]
-use rspack_paths::Utf8Path as Path;
-use rspack_paths::{AssertUtf8, InternedPath};
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 #[cfg(target_os = "linux")]
 use rspack_util::fx_hash::FxHashMap;
 use rspack_util::fx_hash::FxHashSet as HashSet;
@@ -93,6 +91,22 @@ impl DiskWatcher {
   }
 
   #[cfg(target_os = "linux")]
+  fn is_stale_linux_inode(&self, path: &InternedPath, os_path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(&recorded) = self.watched_inodes.get(path) else {
+      return false;
+    };
+    std::fs::metadata(os_path)
+      .ok()
+      .is_some_and(|meta| (meta.dev(), meta.ino()) != recorded)
+  }
+
+  #[cfg(not(target_os = "linux"))]
+  fn is_stale_linux_inode(&self, _path: &InternedPath, _os_path: &Path) -> bool {
+    false
+  }
+
+  #[cfg(target_os = "linux")]
   fn remove_linux_inode(&mut self, path: &InternedPath) -> Option<(u64, u64)> {
     let inode = self.watched_inodes.remove(path)?;
     let remaining = self.decrement_inode_count(inode);
@@ -117,11 +131,14 @@ impl DiskWatcher {
 
     let new_paths = new_patterns.iter().map(|p| &p.path).collect::<HashSet<_>>();
 
-    // Collect stale paths that are no longer needed, then unwatch and remove them.
+    // Collect stale paths that are no longer needed or whose Linux inode changed,
+    // then unwatch and remove them first so shared-inode siblings are re-watched.
     let stale_paths: HashSet<InternedPath> = self
       .watch_patterns
       .iter()
-      .filter(|p| !new_paths.contains(&p.path))
+      .filter(|p| {
+        !new_paths.contains(&p.path) || self.is_stale_linux_inode(&p.path, &os_dir_path(&p.path))
+      })
       .map(|p| p.path.clone())
       .collect();
 
@@ -198,18 +215,51 @@ impl DiskWatcher {
   pub fn watch_additional(&mut self, dirs: impl IntoIterator<Item = InternedPath>) {
     for raw_path in dirs {
       let path = normalize_dir_path(&raw_path);
+      let os_path = os_dir_path(&path);
+      let stale_inode = self.is_stale_linux_inode(&path, &os_path);
+
       let pattern = WatchPattern {
         path: path.clone(),
         mode: notify::RecursiveMode::NonRecursive,
       };
       let recursive = WatchPattern {
-        path,
+        path: path.clone(),
         mode: notify::RecursiveMode::Recursive,
       };
-      if self.watch_patterns.contains(&pattern) || self.watch_patterns.contains(&recursive) {
+      if !stale_inode
+        && (self.watch_patterns.contains(&pattern) || self.watch_patterns.contains(&recursive))
+      {
         continue;
       }
-      let os_path = os_dir_path(&pattern.path);
+      if stale_inode {
+        if let Some(watcher) = &mut self.inner {
+          let _ = watcher.unwatch(os_path.as_std_path());
+        }
+        self.watch_patterns.remove(&pattern);
+        self.watch_patterns.remove(&recursive);
+        #[cfg(target_os = "linux")]
+        if let Some(shared_inode) = self.remove_linux_inode(&path) {
+          let affected: Vec<WatchPattern> = self
+            .watch_patterns
+            .iter()
+            .filter(|p| self.watched_inodes.get(&p.path) == Some(&shared_inode))
+            .cloned()
+            .collect();
+          for affected_pattern in affected {
+            let _ = self.remove_linux_inode(&affected_pattern.path);
+            self.watch_patterns.remove(&affected_pattern);
+            let affected_os = os_dir_path(&affected_pattern.path);
+            if let Some(watcher) = &mut self.inner
+              && watcher
+                .watch(affected_os.as_std_path(), affected_pattern.mode)
+                .is_ok()
+            {
+              self.record_linux_inode(&affected_pattern.path, &affected_os);
+              self.watch_patterns.insert(affected_pattern);
+            }
+          }
+        }
+      }
       if let Some(watcher) = &mut self.inner
         && watcher.watch(os_path.as_std_path(), pattern.mode).is_ok()
       {

@@ -71,6 +71,16 @@ pub(crate) fn os_dir_path(path: &Path) -> Cow<'_, Path> {
   Cow::Borrowed(path)
 }
 
+pub(crate) fn nearest_existing_dir(path: &InternedPath) -> Option<InternedPath> {
+  let mut cur = normalize_dir_path(path);
+  loop {
+    if os_dir_path(&cur).is_dir() {
+      return Some(cur);
+    }
+    cur = normalize_dir_path(&InternedPath::from(cur.parent()?));
+  }
+}
+
 pub(crate) struct FileAttachOutcome {
   pub dir: InternedPath,
   pub needs_initial_scan: bool,

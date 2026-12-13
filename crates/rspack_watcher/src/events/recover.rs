@@ -14,8 +14,39 @@ use crate::{
   disk_watcher::DiskWatcher,
   scan::{DirWatchHook, ScannedEvent, scan_directory_tree},
   time::metadata_mtime,
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  watcher_manager::{WatcherManager, nearest_existing_dir, normalize_dir_path, os_dir_path},
 };
+
+const MAX_STEP_ATTEMPTS: usize = 8;
+
+/// Arms a non-recursive watch on the nearest existing ancestor of `dir`,
+/// re-checking in a bounded loop so directories created concurrently
+/// (e.g. `mkdir -p a/b/c`) advance immediately without missing an event.
+/// Returns `true` if `dir` itself now exists as a directory on disk.
+fn step_absent_dir_watch(dir: &InternedPath, watch_hook: Option<&dyn DirWatchHook>) -> bool {
+  let mut last_watched: Option<InternedPath> = None;
+  for _ in 0..MAX_STEP_ATTEMPTS {
+    let Some(nearest) = nearest_existing_dir(dir) else {
+      return false;
+    };
+    if last_watched.as_ref() != Some(&nearest) {
+      if let Some(hook) = watch_hook {
+        hook.watch_dirs(std::slice::from_ref(&nearest));
+      }
+      last_watched = Some(nearest.clone());
+    }
+    if nearest == *dir {
+      return true;
+    }
+    let Some(rechecked) = nearest_existing_dir(dir) else {
+      return false;
+    };
+    if rechecked == nearest {
+      return false;
+    }
+  }
+  os_dir_path(dir).is_dir()
+}
 
 #[derive(Default)]
 pub(super) struct RecoveryAccumulator {
@@ -87,23 +118,26 @@ pub(super) async fn recover_absent_explicit_dirs(
   if manager.absent_dws.is_empty() {
     return;
   }
-  let recovered_dirs: Vec<InternedPath> = manager
+  let candidate_dirs: Vec<InternedPath> = manager
     .absent_dws
     .iter()
     .filter(|entry| {
       let candidate = entry.key();
-      (*candidate == *norm || candidate.starts_with(norm)) && os_dir_path(candidate).is_dir()
+      *candidate == *norm || candidate.starts_with(norm)
     })
     .map(|entry| entry.key().clone())
     .collect();
-  for dir in recovered_dirs {
+  let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
+  for dir in candidate_dirs {
     if manager.is_closed() {
       break;
+    }
+    if !step_absent_dir_watch(&dir, watch_hook) {
+      continue;
     }
     if !reattach_absent_explicit_dir(manager, &dir) {
       continue;
     }
-    let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
     let scanned = scan_directory_tree(manager, vec![dir], false, watch_hook).await;
     acc.record_scanned(manager, scanned);
   }
@@ -158,6 +192,7 @@ pub(super) async fn recover_reappeared_subtrees(
   disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
   acc: &mut RecoveryAccumulator,
 ) {
+  let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
   let candidate_dirs: Vec<InternedPath> = manager
     .directories
     .iter()
@@ -169,8 +204,12 @@ pub(super) async fn recover_reappeared_subtrees(
     })
     .map(|entry| entry.key().clone())
     .collect();
-  if !candidate_dirs.is_empty() {
-    let scanned = scan_directory_tree(manager, candidate_dirs, false, None).await;
+  let existing_candidates: Vec<InternedPath> = candidate_dirs
+    .into_iter()
+    .filter(|dir| step_absent_dir_watch(dir, watch_hook))
+    .collect();
+  if !existing_candidates.is_empty() {
+    let scanned = scan_directory_tree(manager, existing_candidates, false, watch_hook).await;
     acc.record_reappeared_entries(manager, scanned);
   }
   if !already_scanned_new_subdir {
@@ -184,7 +223,6 @@ pub(super) async fn recover_reappeared_subtrees(
       .map(|entry| entry.key().clone())
       .collect();
     if !nested_candidates.is_empty() {
-      let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
       let scanned = scan_directory_tree(manager, nested_candidates, false, watch_hook).await;
       acc.record_scanned(manager, scanned);
     }

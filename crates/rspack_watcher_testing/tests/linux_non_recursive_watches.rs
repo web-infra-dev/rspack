@@ -1,0 +1,371 @@
+#![cfg(unix)]
+
+use std::{
+  fs,
+  sync::{Arc, Mutex},
+  time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
+use rspack_util::fx_hash::FxHashSet;
+use rspack_watcher::{EventAggregateHandler, EventHandler, FsWatcher, FsWatcherOptions};
+
+#[derive(Clone, Default)]
+struct EventRecorder {
+  changed: Arc<Mutex<Vec<String>>>,
+  removed: Arc<Mutex<Vec<String>>>,
+}
+
+impl EventAggregateHandler for EventRecorder {
+  fn on_event_handle(&self, changed: FxHashSet<String>, removed: FxHashSet<String>) {
+    self.changed.lock().expect("lock changed").extend(changed);
+    self.removed.lock().expect("lock removed").extend(removed);
+  }
+}
+
+impl EventHandler for EventRecorder {}
+
+impl EventRecorder {
+  fn clear(&self) {
+    self.changed.lock().expect("lock changed").clear();
+    self.removed.lock().expect("lock removed").clear();
+  }
+
+  fn has_changed(&self, path: &Path) -> bool {
+    self
+      .changed
+      .lock()
+      .expect("lock changed")
+      .iter()
+      .any(|entry| Path::new(entry) == path)
+  }
+
+  fn has_removed(&self, path: &Path) -> bool {
+    self
+      .removed
+      .lock()
+      .expect("lock removed")
+      .iter()
+      .any(|entry| Path::new(entry) == path)
+  }
+
+  fn snapshot(&self) -> (Vec<String>, Vec<String>) {
+    (
+      self.changed.lock().expect("lock changed").clone(),
+      self.removed.lock().expect("lock removed").clone(),
+    )
+  }
+}
+
+fn intern(path: impl AsRef<Path>) -> InternedPath {
+  InternedPath::from(path.as_ref())
+}
+
+fn write_aged(path: &Path, contents: &str) {
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  if let Some(parent) = path.parent() {
+    fs::create_dir_all(parent).expect("create parent dir");
+  }
+  fs::write(path, contents).expect("write aged file");
+  fs::File::options()
+    .write(true)
+    .open(path)
+    .expect("open aged file")
+    .set_modified(old)
+    .expect("set aged mtime");
+}
+
+async fn wait_until(mut cond: impl FnMut() -> bool, msg: &str) {
+  let deadline = Instant::now() + Duration::from_secs(5);
+  while Instant::now() < deadline {
+    if cond() {
+      return;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+  assert!(cond(), "{msg}");
+}
+
+#[cfg(target_os = "linux")]
+fn process_watches_inode(path: &Path) -> bool {
+  use std::os::unix::fs::MetadataExt;
+  let ino = fs::metadata(path).expect("stat dir").ino();
+  let needle = format!("ino:{ino:x}");
+  let Ok(entries) = fs::read_dir("/proc/self/fdinfo") else {
+    return false;
+  };
+  for entry in entries.flatten() {
+    let Ok(contents) = fs::read_to_string(entry.path()) else {
+      continue;
+    };
+    if contents.lines().any(|line| {
+      line.starts_with("inotify wd:") && line.split_whitespace().any(|tok| tok == needle)
+    }) {
+      return true;
+    }
+  }
+  false
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn watch_all(
+  watcher: &FsWatcher,
+  recorder: &EventRecorder,
+  files_added: &[&Path],
+  files_removed: &[&Path],
+  dirs_added: &[&Path],
+  dirs_removed: &[&Path],
+  missing_added: &[&Path],
+  missing_removed: &[&Path],
+) {
+  watcher
+    .watch(
+      (
+        files_added.iter().map(intern),
+        files_removed.iter().map(intern),
+      ),
+      (
+        dirs_added.iter().map(intern),
+        dirs_removed.iter().map(intern),
+      ),
+      (
+        missing_added.iter().map(intern),
+        missing_removed.iter().map(intern),
+      ),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn multi_level_missing_file_recovers_step_by_step_without_recursive_watches() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let src = root.join("src");
+  let unrelated = src.join("unrelated_sibling/deep");
+  let target = src.join("a/b/c.js");
+
+  fs::create_dir_all(&unrelated).expect("create unrelated sibling");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    Default::default(),
+  );
+  let recorder = EventRecorder::default();
+
+  watch_all(&watcher, &recorder, &[], &[], &[], &[], &[&target], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  #[cfg(target_os = "linux")]
+  {
+    assert!(
+      process_watches_inode(&src),
+      "nearest existing ancestor src should have a non-recursive inotify watch"
+    );
+    assert!(
+      !process_watches_inode(&src.join("unrelated_sibling")),
+      "unrelated sibling directory must not receive an inotify watch"
+    );
+    assert!(
+      !process_watches_inode(&unrelated),
+      "deep unrelated sibling directory must not receive an inotify watch"
+    );
+  }
+
+  recorder.clear();
+  fs::create_dir(src.join("a")).expect("create src/a");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  fs::create_dir(src.join("a/b")).expect("create src/a/b");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  fs::write(&target, "export const c = 1;\n").expect("create target file");
+
+  wait_until(
+    || recorder.has_changed(&target),
+    &format!(
+      "expected step-by-step multi-level missing file delivery, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn multi_level_missing_file_recovers_from_atomic_create_dir_all() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let src = root.join("src");
+  let target = src.join("a/b/c/entry.js");
+
+  fs::create_dir_all(&src).expect("create src");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    Default::default(),
+  );
+  let recorder = EventRecorder::default();
+
+  watch_all(&watcher, &recorder, &[], &[], &[], &[], &[&target], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  recorder.clear();
+  fs::create_dir_all(target.parent().expect("target parent")).expect("create nested dirs");
+  fs::write(&target, "export const v = 1;\n").expect("create entry.js");
+
+  wait_until(
+    || recorder.has_changed(&target),
+    &format!(
+      "expected atomic multi-level missing file delivery, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn multi_level_missing_directory_recovers_step_by_step() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let src = root.join("src");
+  let unrelated = src.join("unrelated_dir");
+  let target_dir = src.join("a/b/ctx");
+
+  fs::create_dir_all(&unrelated).expect("create unrelated dir");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    Default::default(),
+  );
+  let recorder = EventRecorder::default();
+
+  watch_all(&watcher, &recorder, &[], &[], &[&target_dir], &[], &[], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  #[cfg(target_os = "linux")]
+  assert!(
+    !process_watches_inode(&unrelated),
+    "unrelated sibling directory must not receive an inotify watch"
+  );
+
+  recorder.clear();
+  fs::create_dir(src.join("a")).expect("create src/a");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  fs::create_dir(src.join("a/b")).expect("create src/a/b");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  fs::create_dir(&target_dir).expect("create target_dir");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let nested_file = target_dir.join("item.js");
+  fs::write(&nested_file, "export const item = 1;\n").expect("create nested file");
+  wait_until(
+    || recorder.has_changed(&target_dir),
+    &format!(
+      "expected recovered multi-level directory delivery, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn deleted_and_recreated_nested_file_subtree_recovers_without_rewatch() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let src = root.join("src");
+  let target = src.join("a/b/entry.js");
+
+  write_aged(&target, "export const v = 1;\n");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    Default::default(),
+  );
+  let recorder = EventRecorder::default();
+
+  watch_all(&watcher, &recorder, &[&target], &[], &[], &[], &[], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  // Delete `entry.js` and the entire `src/a` subtree without calling `watch()` again.
+  recorder.clear();
+  fs::remove_file(&target).expect("remove entry.js");
+  wait_until(
+    || recorder.has_removed(&target),
+    &format!(
+      "expected removal notification when entry.js is deleted, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+  fs::remove_dir_all(src.join("a")).expect("remove src/a");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  // Recreate `src/a/b/entry.js` step by step (new inodes on Linux).
+  recorder.clear();
+  fs::create_dir(src.join("a")).expect("recreate src/a");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  fs::create_dir(src.join("a/b")).expect("recreate src/a/b");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  fs::write(&target, "export const v = 2;\n").expect("recreate entry.js");
+  wait_until(
+    || recorder.has_changed(&target),
+    &format!(
+      "expected recovery notification after recreating src/a/b/entry.js, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  // Subsequent edit on the recreated file (new parent inode) must also deliver.
+  tokio::time::sleep(Duration::from_millis(100)).await;
+  recorder.clear();
+  fs::write(&target, "export const v = 3;\n").expect("edit recreated entry.js");
+  wait_until(
+    || recorder.has_changed(&target),
+    &format!(
+      "expected follow-up edit delivery after recreation, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}

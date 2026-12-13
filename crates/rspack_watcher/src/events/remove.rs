@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rspack_paths::{InternedPath, InternedPathSet};
 
@@ -9,7 +9,9 @@ use super::{
 use crate::{
   FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
+  disk_watcher::DiskWatcher,
   paths::LogicalPath,
+  scan::DirWatchHook,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
@@ -110,16 +112,31 @@ pub(super) fn handle_remove_event(
   manager: &Arc<WatcherManager>,
   analyzer: &Arc<RecommendedAnalyzer>,
   target: &EventTarget<'_>,
+  disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
   options: RemoveOptions,
 ) -> Option<ResolvedEvents> {
-  let direct_logical_deps = clear_removed_target(manager, target, options);
+  let mut recovery_ancestors = Vec::new();
+  let direct_logical_deps = clear_removed_target(manager, target, options, &mut recovery_ancestors);
   let mut acc = RemoveAccumulator::collect_direct(
     manager,
     target,
     direct_logical_deps,
     options.initial_missing,
   );
-  propagate_removed_ancestors(manager, analyzer, target, options.now, &mut acc);
+  propagate_removed_ancestors(
+    manager,
+    analyzer,
+    target,
+    options.now,
+    &mut acc,
+    &mut recovery_ancestors,
+  );
+  if !recovery_ancestors.is_empty()
+    && let Some(dw) = disk_watcher
+  {
+    let hook: &dyn DirWatchHook = dw.as_ref();
+    hook.watch_dirs(&recovery_ancestors);
+  }
 
   if options.is_scan {
     analyzer.invalidate_path(target.path);
@@ -135,6 +152,7 @@ fn clear_removed_target(
   manager: &WatcherManager,
   target: &EventTarget<'_>,
   options: RemoveOptions,
+  recovery_ancestors: &mut Vec<InternedPath>,
 ) -> Vec<LogicalPath> {
   let mut was_file = false;
   let mut was_dir = false;
@@ -171,7 +189,7 @@ fn clear_removed_target(
   }
 
   if was_dir || manager.directories.contains_key(&target.norm) {
-    manager.handle_directory_removed(&target.norm);
+    recovery_ancestors.extend(manager.handle_directory_removed(&target.norm));
   }
 
   // If an unwatched ancestor directory moved away (e.g. `parent` moved while
@@ -187,7 +205,7 @@ fn clear_removed_target(
       .map(|entry| entry.key().clone())
       .collect();
     for dw_key in affected_dws {
-      manager.handle_directory_removed(&dw_key);
+      recovery_ancestors.extend(manager.handle_directory_removed(&dw_key));
     }
   }
 
@@ -202,6 +220,7 @@ fn propagate_removed_ancestors(
   target: &EventTarget<'_>,
   now: u64,
   acc: &mut RemoveAccumulator,
+  recovery_ancestors: &mut Vec<InternedPath>,
 ) {
   let mut checking_disk = true;
   for ancestor_path in target.path.ancestors().skip(1) {
@@ -211,7 +230,7 @@ fn propagate_removed_ancestors(
         checking_disk = false;
       } else {
         analyzer.invalidate_path(&ancestor);
-        manager.handle_directory_removed(&ancestor);
+        recovery_ancestors.extend(manager.handle_directory_removed(&ancestor));
         record_ancestor_removal(
           manager,
           &ancestor,
