@@ -280,6 +280,11 @@ fn resolve_esm_imported_boolean_guard(
   let dependency = module_graph
     .dependency_by_id(dependency_id)
     .downcast_ref::<ESMImportSpecifierDependency>()?;
+  // A runtime `in` test guards the access for diagnostics, but its result
+  // depends on the actual object (including inherited properties).
+  if dependency.has_computed_properties() {
+    return None;
+  }
   if dependency.evaluated_in_operator {
     return resolve_esm_imported_in_operator_guard(
       dependency,
@@ -318,8 +323,7 @@ fn resolve_esm_imported_in_operator_guard(
   module_graph_cache: &ModuleGraphCacheArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> Option<bool> {
-  let path = dependency.referenced_ids(module_graph);
-  let ids = path.as_ref();
+  let ids = dependency.get_ids(module_graph);
   let Some(first) = ids.first() else {
     return Some(true);
   };

@@ -27,6 +27,17 @@ it("preserves export guards for statically evaluated keys", () => {
   expect(local in Icons.sub ? Icons.sub.missing() : "absent").toBe("absent");
 });
 
+it("keeps the import reachable when the runtime namespace inherits a key", () => {
+  const key = "toString";
+  const read = () => key in InNs ? InNs.Camera() : "absent";
+  expect(read()).toBe(key in InNs ? "camera" : "absent");
+});
+
+it("keeps the JSON receiver of a computed prototype method", () => {
+  const key = "map";
+  expect(Icons.data.default[key](n => n * 2)).toEqual([2, 4, 6]);
+});
+
 it("keeps the required part of a mixed condition as an export guard", () => {
   function check(flag) {
     if (missingKey in InNs && flag) InNs.missing();

@@ -13,9 +13,9 @@ use rspack_core::{
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleReferenceOptions, ReferencedExport,
   ReferencedExportPath, ReferencedSpecifier, ResourceIdentifier, RuntimeSpec,
-  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports, UsedName,
-  create_exports_object_referenced, is_this_free_export, property_access,
-  should_reference_call_receiver, to_normal_comment,
+  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, TerminalBinding, UsedByExports,
+  UsedName, create_exports_object_referenced, get_terminal_binding, is_this_free_export,
+  property_access, should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -122,6 +122,13 @@ impl ESMImportSpecifierDependency {
   pub(crate) fn set_computed_properties(&mut self, properties: ReferencedSpecifier) {
     debug_assert!(self.properties.is_none());
     self.properties = Some(Box::new(ImportProperties::Computed(properties)));
+  }
+
+  pub(crate) fn has_computed_properties(&self) -> bool {
+    matches!(
+      self.properties.as_deref(),
+      Some(ImportProperties::Computed(_))
+    )
   }
 
   fn is_this_free_call(&self, ids: &[Atom], compilation: &rspack_core::Compilation) -> bool {
@@ -367,8 +374,22 @@ impl Dependency for ESMImportSpecifierDependency {
           exports_info_artifact.get_exports_info_data(&module.identifier()),
         ))
     {
-      // remove last one
-      ids = &ids[..ids.len().saturating_sub(1)];
+      // A re-exported ESM namespace behaves like a direct namespace import.
+      // A synthetic namespace's default can be an object with prototype methods.
+      let receiver = &ids[..ids.len().saturating_sub(1)];
+      if !namespace_object_as_context
+        && let Some(info) = exports_info_artifact
+          .get_exports_info_data(&module.identifier())
+          .get_read_only_export_info_recursive(exports_info_artifact, receiver)
+        && !info.default_points_to_self()
+        && matches!(
+          get_terminal_binding(info, module_graph, exports_info_artifact),
+          Some(TerminalBinding::ExportsInfo(_))
+        )
+      {
+        return self.get_referenced_exports_in_destructuring(Some(ids));
+      }
+      ids = receiver;
       if ids.is_empty() {
         return create_exports_object_referenced();
       }
@@ -709,7 +730,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
       return;
     }
 
-    if dep.evaluated_in_operator && dep.properties.is_none() {
+    if dep.evaluated_in_operator && !dep.has_computed_properties() {
       return self.render_evaluated_in_operator(
         ids,
         dep,
