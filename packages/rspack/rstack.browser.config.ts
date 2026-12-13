@@ -152,7 +152,7 @@ define.lib({
             resourceRegExp: /(moduleFederationDefaultRuntime|inspector)/,
           }),
           new rspack.NormalModuleReplacementPlugin(
-            /src[/\\]loader-runner[/\\]service\.ts/,
+            /src[/\\]loader-runner[/\\](parallel-v1[/\\])?service\.ts/,
             path.resolve('./src/browser/service.ts'),
           ),
           new rspack.NormalModuleReplacementPlugin(

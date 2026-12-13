@@ -2,39 +2,39 @@ import fs from 'node:fs';
 import type { MessagePort } from 'node:worker_threads';
 
 import { JsLoaderState } from '@rspack/binding';
-import type { LoaderContext } from '../config';
-import type { ResolveCallback } from '../config/adapterRuleUse';
-import type { Logger } from '../logging/Logger';
-import type { NormalModule } from '../NormalModule';
-import { WorkerRpcClient } from '../util/worker/client';
-import { serializeError } from '../util/worker/error';
+import type { LoaderContext } from '../../config';
+import type { ResolveCallback } from '../../config/adapterRuleUse';
+import type { Logger } from '../../logging/Logger';
+import type { NormalModule } from '../../NormalModule';
+import { WorkerRpcClient } from '../../util/worker/client';
+import { serializeError } from '../../util/worker/error';
 import {
   createCodeFilterTextCache,
   invalidateCodeFilterTextCache,
   matchesCodeFilter,
-} from './codeFilter';
+} from '../codeFilter';
+import {
+  createLoaderUtils,
+  defineLoaderDataProperty,
+  defineLoaderRequestProperties,
+} from '../shared';
+import {
+  convertArgs,
+  getLoaderOptions,
+  loadLoader,
+  runSyncOrAsync,
+} from '../utils';
+import {
+  createWorkerCompilation,
+  createWorkerCompiler,
+  type WorkerCompilerOptions,
+} from '../workerShared';
 import {
   type LoaderNotificationMap,
   type LoaderRequestMap,
   type LoaderSyncRequestMap,
   RequestType,
 } from './protocol';
-import {
-  createLoaderUtils,
-  defineLoaderDataProperty,
-  defineLoaderRequestProperties,
-} from './shared';
-import {
-  convertArgs,
-  getLoaderOptions,
-  loadLoader,
-  runSyncOrAsync,
-} from './utils';
-import {
-  createWorkerCompilation,
-  createWorkerCompiler,
-  type WorkerCompilerOptions,
-} from './workerShared';
 
 interface WorkerOptions {
   loaderContext: LoaderContext & {

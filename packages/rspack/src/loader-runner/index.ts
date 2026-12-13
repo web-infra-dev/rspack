@@ -27,8 +27,11 @@ import type { Logger } from '../logging/Logger';
 import { NormalModule } from '../NormalModule';
 import { JavaScriptTracer } from '../trace';
 import { MODULE_BUILD_INFO_SYMBOL } from '../util/symbols';
-import { type HandleIncomingRequest, RequestType } from './protocol';
-import * as pool from './service';
+import {
+  type HandleIncomingRequest,
+  RequestType,
+} from './parallel-v1/protocol';
+import * as pool from './parallel-v1/service';
 import {
   executeLoaderChain,
   initCommonLoaderContext,

@@ -1,6 +1,6 @@
-import type { Logger } from '../logging/Logger';
-import type { ResolveRequest } from '../Resolver';
-import type { WorkerError } from '../util/worker/types';
+import type { Logger } from '../../logging/Logger';
+import type { ResolveRequest } from '../../Resolver';
+import type { WorkerError } from '../../util/worker/types';
 
 export enum RequestType {
   AddDependency = 'AddDependency',
