@@ -399,6 +399,35 @@ impl JavascriptParser<'_> {
     });
   }
 
+  fn walk_branch_test(&mut self, test: Expr) -> (Option<DependencyData>, Option<DependencyData>) {
+    self.collect_dependencies_in_branch_guard(|parser| {
+      parser.walk_expression(test);
+      if parser
+        .dependencies_in_branch_guard
+        .as_ref()
+        .is_none_or(|deps| deps.is_empty())
+      {
+        return (None, None);
+      }
+      let evaluated = parser.evaluate_expression(test);
+      if evaluated.is_dependency() {
+        let guard = evaluated.into_dependency();
+        return (Some(guard.clone()), Some(guard.not()));
+      }
+      // With an unknown operand, only a truthy && or a falsy || requires both
+      // operands. Negating that partial guard would exclude reachable code.
+      let ast = parser.ast.ast;
+      match test
+        .as_logical_expression(ast)
+        .map(|expr| expr.operator(ast))
+      {
+        Some(LogicalOperator::And) => (parser.necessary_truthiness_dependency(test, true), None),
+        Some(LogicalOperator::Or) => (None, parser.necessary_truthiness_dependency(test, false)),
+        _ => (None, None),
+      }
+    })
+  }
+
   fn walk_if_statement(&mut self, stmt: IfStatement) {
     if let Some(result) = self.plugin_drive().statement_if(self, stmt) {
       if result {
@@ -409,21 +438,9 @@ impl JavascriptParser<'_> {
     } else {
       // Unknown or non-constant condition – walk the test for side effects and
       // both branches, only keeping termination when *both* are terminated.
-      let guard = self.collect_dependencies_in_branch_guard(|parser| {
-        parser.walk_expression(stmt.test(parser.ast.ast));
-        let deps_in_guard = parser.dependencies_in_branch_guard.as_ref()?;
-        if deps_in_guard.is_empty() {
-          return None;
-        }
-        let evaluated = parser.evaluate_expression(stmt.test(parser.ast.ast));
-        if evaluated.is_dependency() {
-          return Some(evaluated.into_dependency());
-        }
-        None
-      });
-
-      if let Some(guard) = &guard {
-        self.with_branch_guard(DependencyBranchGuard::new(guard.clone()), |this| {
+      let (true_guard, false_guard) = self.walk_branch_test(stmt.test(self.ast.ast));
+      if let Some(guard) = true_guard {
+        self.with_branch_guard(DependencyBranchGuard::new(guard), |this| {
           this.walk_nested_statement(stmt.consequent(this.ast.ast))
         });
       } else {
@@ -432,8 +449,8 @@ impl JavascriptParser<'_> {
       let consequent_terminated = self.terminated;
       self.terminated = None;
       if let Some(alt) = stmt.alternate(self.ast.ast) {
-        if let Some(guard) = guard {
-          self.with_branch_guard(DependencyBranchGuard::new(guard.not()), |this| {
+        if let Some(guard) = false_guard {
+          self.with_branch_guard(DependencyBranchGuard::new(guard), |this| {
             this.walk_nested_statement(alt)
           });
         } else {
@@ -1244,28 +1261,16 @@ impl JavascriptParser<'_> {
         self.walk_expression(alternate);
       }
     } else {
-      let guard = self.collect_dependencies_in_branch_guard(|parser| {
-        parser.walk_expression(test);
-        let deps_in_guard = parser.dependencies_in_branch_guard.as_ref()?;
-        if deps_in_guard.is_empty() {
-          return None;
-        }
-        let evaluated = parser.evaluate_expression(test);
-        if evaluated.is_dependency() {
-          return Some(evaluated.into_dependency());
-        }
-        None
-      });
-
-      if let Some(guard) = &guard {
-        self.with_branch_guard(DependencyBranchGuard::new(guard.clone()), |this| {
+      let (true_guard, false_guard) = self.walk_branch_test(test);
+      if let Some(guard) = true_guard {
+        self.with_branch_guard(DependencyBranchGuard::new(guard), |this| {
           this.walk_expression(consequent)
         });
       } else {
         self.walk_expression(consequent);
       }
-      if let Some(guard) = guard {
-        self.with_branch_guard(DependencyBranchGuard::new(guard.not()), |this| {
+      if let Some(guard) = false_guard {
+        self.with_branch_guard(DependencyBranchGuard::new(guard), |this| {
           this.walk_expression(alternate)
         });
       } else {

@@ -27,6 +27,14 @@ it("preserves export guards for statically evaluated keys", () => {
   expect(local in Icons.sub ? Icons.sub.missing() : "absent").toBe("absent");
 });
 
+it("keeps the required part of a mixed condition as an export guard", () => {
+  function check(flag) {
+    if (missingKey in InNs && flag) InNs.missing();
+    return !(missingKey in InNs) || flag ? "absent" : InNs.missing();
+  }
+  expect(check(false)).toBe("absent");
+});
+
 it("narrows namespace reads and calls without rewriting runtime keys", () => {
   const readOuter = () => Icons[outerKey];
   function members() {
