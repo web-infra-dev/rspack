@@ -8,7 +8,7 @@ use rspack_util::time::current_time;
 
 use super::{EventOrigin, EventTarget};
 use crate::{
-  FsEventKind, WatchPattern,
+  FsEventKind, SymlinkWatchTarget,
   directory_watcher::DirectoryWatcher,
   scan::{ContextSymlinkTarget, resolve_context_symlink_in_dir},
   time::{ReportedBaseline, disk_mtime, metadata_mtime, mtime_accuracy, mtime_to_millis},
@@ -52,22 +52,21 @@ pub(super) enum PresentUpdate {
   Proceed {
     scan_dirs: Vec<InternedPath>,
     attach_events: Vec<(InternedPath, FsEventKind)>,
-    symlink_watch_patterns: Vec<WatchPattern>,
+    symlink_watch_targets: Vec<SymlinkWatchTarget>,
   },
 }
 
 struct NonDirUpdate {
   proceed: bool,
   was_dir_now_file: bool,
-  clear_file_symlink: bool,
-  clear_dir_symlink: bool,
+  clear_symlink: bool,
 }
 
 #[derive(Default)]
 struct SymlinkSyncOutcome {
   scan_dirs: Vec<InternedPath>,
   attach_events: Vec<(InternedPath, FsEventKind)>,
-  symlink_watch_patterns: Vec<WatchPattern>,
+  symlink_watch_targets: Vec<SymlinkWatchTarget>,
 }
 
 pub(super) async fn update_present_entry(
@@ -90,7 +89,7 @@ pub(super) async fn update_present_entry(
     return PresentUpdate::Proceed {
       scan_dirs: Vec::new(),
       attach_events: Vec::new(),
-      symlink_watch_patterns: Vec::new(),
+      symlink_watch_targets: Vec::new(),
     };
   };
 
@@ -107,8 +106,7 @@ pub(super) async fn update_present_entry(
   let mut need_record_new_dir = false;
   let mut should_proceed = true;
   let mut is_nested = false;
-  let mut clear_file_symlink = false;
-  let mut clear_dir_symlink = false;
+  let mut clear_symlink = false;
 
   if let Some(mut dw) = manager.directories.get_mut(owner_dir) {
     let is_watched_path = dw
@@ -133,16 +131,10 @@ pub(super) async fn update_present_entry(
         let non_dir = update_non_dir_entry(&mut dw, target, entry, is_watched_path, origin);
         should_proceed = non_dir.proceed;
         was_dir_now_file = non_dir.was_dir_now_file;
-        clear_file_symlink = non_dir.clear_file_symlink;
-        clear_dir_symlink = non_dir.clear_dir_symlink;
+        clear_symlink = non_dir.clear_symlink;
       } else {
-        if dw.routes().has_outgoing_file_forward(target.path) {
-          clear_file_symlink = true;
-        }
-        if dw.routes().has_outgoing_dir_forward(target.path) {
-          clear_dir_symlink = true;
-        }
-        if !dw.directories.contains(&target.norm) && !already_explicit_dir {
+        clear_symlink = dw.routes().has_outgoing_symlink(target.path);
+        if !dw.has_subdir(&target.norm) && !already_explicit_dir {
           if is_nested {
             need_record_new_dir = true;
           } else {
@@ -158,11 +150,8 @@ pub(super) async fn update_present_entry(
     return PresentUpdate::Skip;
   }
 
-  if clear_file_symlink {
-    manager.detach_file_symlink_forward(owner_dir, target.path);
-  }
-  if clear_dir_symlink {
-    manager.detach_dir_symlink_forward(owner_dir, target.path);
+  if clear_symlink {
+    manager.detach_symlink_forward(owner_dir, target.path);
   }
 
   if was_dir_now_file {
@@ -175,7 +164,7 @@ pub(super) async fn update_present_entry(
     return PresentUpdate::Proceed {
       scan_dirs: added.then(|| target.norm.clone()).into_iter().collect(),
       attach_events: Vec::new(),
-      symlink_watch_patterns: Vec::new(),
+      symlink_watch_targets: Vec::new(),
     };
   }
 
@@ -188,14 +177,14 @@ pub(super) async fn update_present_entry(
     return PresentUpdate::Proceed {
       scan_dirs: sync.scan_dirs,
       attach_events: sync.attach_events,
-      symlink_watch_patterns: sync.symlink_watch_patterns,
+      symlink_watch_targets: sync.symlink_watch_targets,
     };
   }
 
   PresentUpdate::Proceed {
     scan_dirs: Vec::new(),
     attach_events: Vec::new(),
-    symlink_watch_patterns: Vec::new(),
+    symlink_watch_targets: Vec::new(),
   }
 }
 
@@ -211,9 +200,8 @@ async fn sync_context_symlink_entry(
       target: target_dir,
       mtime,
     }) => {
-      manager.detach_file_symlink_forward(owner_dir, target.path);
       let min_dir_start_time = manager.min_ancestor_dir_start_time(owner_dir);
-      if let Some((attach, watch_pattern)) = manager
+      if let Some((attach, watch_target)) = manager
         .attach_context_dir_symlink(
           owner_dir,
           target.path.clone(),
@@ -223,9 +211,7 @@ async fn sync_context_symlink_entry(
         )
         .await
       {
-        if let Some(pattern) = watch_pattern {
-          outcome.symlink_watch_patterns.push(pattern);
-        }
+        outcome.symlink_watch_targets.push(watch_target);
         if attach.was_initial || !attach.prev_exists || attach.rescan_self {
           outcome.scan_dirs.push(attach.target_norm.clone());
         }
@@ -249,17 +235,15 @@ async fn sync_context_symlink_entry(
       target: target_file,
       mtime: target_mtime,
     }) => {
-      manager.detach_dir_symlink_forward(owner_dir, target.path);
-      if let Some(pattern) = manager
+      if let Some(watch_target) = manager
         .attach_context_file_symlink(owner_dir, target.path.clone(), target_file, target_mtime)
         .await
       {
-        outcome.symlink_watch_patterns.push(pattern);
+        outcome.symlink_watch_targets.push(watch_target);
       }
     }
     None => {
-      manager.detach_file_symlink_forward(owner_dir, target.path);
-      manager.detach_dir_symlink_forward(owner_dir, target.path);
+      manager.detach_symlink_forward(owner_dir, target.path);
     }
   }
   outcome
@@ -319,8 +303,7 @@ fn update_non_dir_entry(
   origin: EventOrigin,
 ) -> NonDirUpdate {
   let mut proceed = true;
-  let clear_file_symlink = !entry.is_symlink && dw.routes().has_outgoing_file_forward(target.path);
-  let clear_dir_symlink = !entry.is_symlink && dw.routes().has_outgoing_dir_forward(target.path);
+  let clear_symlink = !entry.is_symlink && dw.routes().has_outgoing_symlink(target.path);
   let was_dir_now_file = dw.remove_subdir(&target.norm);
 
   if !is_watched_path && !matches!(origin, EventOrigin::Scan) {
@@ -352,7 +335,6 @@ fn update_non_dir_entry(
   NonDirUpdate {
     proceed,
     was_dir_now_file,
-    clear_file_symlink,
-    clear_dir_symlink,
+    clear_symlink,
   }
 }

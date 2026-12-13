@@ -3,13 +3,13 @@ mod update;
 
 use std::{
   collections::hash_map::Entry,
-  sync::{Arc, Mutex, MutexGuard},
+  sync::{Arc, Mutex, MutexGuard, RwLock},
   time::SystemTime,
 };
 
 use rspack_error::Result;
 use rspack_paths::InternedPath;
-use rspack_util::time::system_time_to_millis;
+use rspack_util::{fx_hash::FxHashMap, time::system_time_to_millis};
 use tracker::SubscriptionTracker;
 pub(crate) use tracker::SubscriptionView;
 use update::UpdateBatch;
@@ -224,6 +224,22 @@ impl LogicalSubscriptions {
     true
   }
 
+  fn has_logical_at_or_below(&self, changed_norm: &InternedPath) -> bool {
+    for kind in [LogicalEntryKind::File, LogicalEntryKind::Missing] {
+      if self
+        .entry_map(kind)
+        .keys()
+        .any(|logical| path_matches_or_below(&logical.normalized_dir(), changed_norm))
+      {
+        return true;
+      }
+    }
+    self
+      .directories
+      .keys()
+      .any(|logical| path_matches_or_below(&logical.normalized_dir(), changed_norm))
+  }
+
   fn collect_affected_by_symlink_change(
     &self,
     changed_norm: &InternedPath,
@@ -294,6 +310,7 @@ pub(crate) struct SubscriptionState {
   directories: SubscriptionTracker,
   missing: SubscriptionTracker,
   logical: Mutex<LogicalSubscriptions>,
+  top_level_hops: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) manager: Arc<WatcherManager>,
 }
 
@@ -310,8 +327,50 @@ impl SubscriptionState {
       directories: SubscriptionTracker::default(),
       missing: SubscriptionTracker::default(),
       logical: Mutex::new(LogicalSubscriptions::default()),
+      top_level_hops: RwLock::new(FxHashMap::default()),
       manager,
     }
+  }
+
+  pub(crate) fn record_hops(&self, mut visit: impl FnMut(&mut dyn FnMut(&InternedPath))) {
+    let mut hops = self
+      .top_level_hops
+      .write()
+      .expect("top_level_hops poisoned");
+    visit(&mut |path| {
+      let key = normalize_dir_path(path);
+      *hops.entry(key).or_insert(0) += 1;
+    });
+  }
+
+  pub(crate) fn unrecord_hops(&self, mut visit: impl FnMut(&mut dyn FnMut(&InternedPath))) {
+    let mut hops = self
+      .top_level_hops
+      .write()
+      .expect("top_level_hops poisoned");
+    visit(&mut |path| {
+      let key = normalize_dir_path(path);
+      if let Some(count) = hops.get_mut(&key) {
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+          hops.remove(&key);
+        }
+      }
+    });
+  }
+
+  /// Fast-path check for whether a live filesystem event at `norm` may require
+  /// re-resolving any top-level `files`/`directories`/`missing` subscription.
+  pub(crate) fn needs_symlink_refresh(&self, norm: &InternedPath, is_symlink: bool) -> bool {
+    {
+      let hops = self.top_level_hops.read().expect("top_level_hops poisoned");
+      if !hops.is_empty()
+        && (hops.contains_key(norm) || hops.keys().any(|hop| hop.starts_with(norm)))
+      {
+        return true;
+      }
+    }
+    is_symlink && self.lock_logical().has_logical_at_or_below(norm)
   }
 
   fn entry_tracker(&self, kind: LogicalEntryKind) -> &SubscriptionTracker {
@@ -366,7 +425,7 @@ impl SubscriptionState {
       .manager
       .directories
       .iter()
-      .map(|entry| entry.context_files.len() + entry.directories.len())
+      .map(|entry| entry.context_files.len() + entry.directory_safe_times.len())
       .sum()
   }
 

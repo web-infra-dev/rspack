@@ -2,7 +2,7 @@ mod dir_routes;
 mod dispatch;
 mod routes;
 
-pub(crate) use dir_routes::DirRoutes;
+pub(crate) use dir_routes::{DirRoutes, OutgoingSymlinkTarget};
 pub(crate) use dispatch::SubscriptionRouter;
 pub use routes::WatcherSubKind;
 use rspack_paths::InternedPath;

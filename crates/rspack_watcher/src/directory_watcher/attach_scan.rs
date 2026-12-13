@@ -180,7 +180,7 @@ impl DirectoryWatcher {
         .was_removed_during_initial(&norm)
         .then_some(FsEventKind::Remove);
     }
-    if !self.scan().is_scanning() && !self.directories.contains(&norm) {
+    if !self.scan().is_scanning() && !self.has_subdir(&norm) {
       let missing_on_attach = start_time <= self.scan().initial_finished_at()
         || self.was_removed_since(&norm, start_time);
       if missing_on_attach

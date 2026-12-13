@@ -11,17 +11,17 @@ pub(crate) use self::fs::{
 };
 use self::{directory::AlreadyScannedChild, task::ScanTask};
 use crate::{
-  FsEventKind, WatchPattern,
+  FsEventKind, SymlinkWatchTarget,
   watcher_manager::{WatcherManager, normalize_dir_path},
 };
 
 const MAX_TREE_SCAN_CONCURRENCY: usize = 8;
 
-/// Hook invoked by [`scan_directory_tree`] to arm OS watches on directories
-/// before their scan runs.
+/// Hook invoked by [`scan_directory_tree`] and `events/` to arm OS watches on
+/// directories and external symlink targets.
 pub(crate) trait DirWatchHook: Send + Sync {
   fn watch_dirs(&self, dirs: &[InternedPath]);
-  fn watch_symlink_targets(&self, _patterns: &[WatchPattern]) {}
+  fn watch_symlink_targets(&self, _targets: &[SymlinkWatchTarget]) {}
 }
 
 #[derive(Debug, Clone)]
@@ -77,7 +77,7 @@ pub(crate) struct SingleScanOutput {
   pub(crate) events: Vec<ScannedEvent>,
   pub(crate) child_dirs: Vec<PendingScan>,
   pub(crate) already_scanned_children: Vec<AlreadyScannedChild>,
-  pub(crate) symlink_watch_patterns: Vec<WatchPattern>,
+  pub(crate) symlink_watch_targets: Vec<SymlinkWatchTarget>,
 }
 
 impl SingleScanOutput {
@@ -88,7 +88,7 @@ impl SingleScanOutput {
       events: Vec::new(),
       child_dirs: Vec::new(),
       already_scanned_children: Vec::new(),
-      symlink_watch_patterns: Vec::new(),
+      symlink_watch_targets: Vec::new(),
     }
   }
 
@@ -98,7 +98,7 @@ impl SingleScanOutput {
     events: Vec<ScannedEvent>,
     child_dirs: Vec<PendingScan>,
     already_scanned_children: Vec<AlreadyScannedChild>,
-    symlink_watch_patterns: Vec<WatchPattern>,
+    symlink_watch_targets: Vec<SymlinkWatchTarget>,
   ) {
     self.dir_read = dir_read;
     self.events.extend(events);
@@ -106,7 +106,7 @@ impl SingleScanOutput {
     self
       .already_scanned_children
       .extend(already_scanned_children);
-    self.symlink_watch_patterns.extend(symlink_watch_patterns);
+    self.symlink_watch_targets.extend(symlink_watch_targets);
   }
 }
 
@@ -307,10 +307,10 @@ impl<'a> TreeScanner<'a> {
     if self.manager.is_closed() {
       return;
     }
-    if !out.symlink_watch_patterns.is_empty()
+    if !out.symlink_watch_targets.is_empty()
       && let Some(hook) = self.watch_hook
     {
-      hook.watch_symlink_targets(&out.symlink_watch_patterns);
+      hook.watch_symlink_targets(&out.symlink_watch_targets);
     }
 
     let mut pending_children = Vec::new();

@@ -76,7 +76,7 @@ impl DirectoryAnalyzer {
     let manager = Arc::new(WatcherManager::default().with_follow_symlinks(follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let (tx, events) = unbounded_channel();
-    let trigger = Arc::new(Trigger::new(manager, tx, None, None));
+    let trigger = Arc::new(Trigger::new_without_hooks(manager, tx));
     Self {
       state,
       trigger,
@@ -458,7 +458,7 @@ impl ScanHarness {
       scan_again: dw.scan().has_scan_again(),
       initial_scan: dw.scan().is_initial(),
       scan_id: dw.scan().scan_id(),
-      directories: dw.directories.iter().cloned().collect(),
+      directories: dw.subdirs().cloned().collect(),
       files: dw
         .files
         .iter()

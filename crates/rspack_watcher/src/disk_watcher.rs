@@ -8,7 +8,9 @@ use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap, Utf8Path};
 #[cfg(target_os = "linux")]
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 
-use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
+use crate::{
+  FsEventKind, SymlinkWatchTarget, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*,
+};
 
 #[derive(Default)]
 struct WatchPatternMap {
@@ -267,12 +269,15 @@ impl DiskWatcher {
     }
   }
 
-  /// Adds OS watch patterns (e.g. external symlink targets) without disturbing
-  /// existing patterns or duplicating paths already covered by a `Recursive` root.
+  /// Adds OS watches for external symlink targets according to the platform
+  /// watch policy without disturbing existing patterns or duplicating paths
+  /// already covered by a `Recursive` root.
   #[inline(never)]
-  pub fn watch_additional_patterns(&mut self, patterns: &[WatchPattern]) {
-    for raw in patterns {
-      self.watch_additional_one(&raw.path, raw.mode);
+  pub fn watch_additional_symlink_targets(&mut self, targets: &[SymlinkWatchTarget]) {
+    for target in targets {
+      if let Some(pattern) = target.to_watch_pattern() {
+        self.watch_additional_one(&pattern.path, pattern.mode);
+      }
     }
   }
 
@@ -336,12 +341,12 @@ impl crate::scan::DirWatchHook for std::sync::Mutex<DiskWatcher> {
     }
   }
 
-  fn watch_symlink_targets(&self, patterns: &[WatchPattern]) {
-    if !patterns.is_empty() {
+  fn watch_symlink_targets(&self, targets: &[SymlinkWatchTarget]) {
+    if !targets.is_empty() {
       self
         .lock()
         .expect("lock disk watcher")
-        .watch_additional_patterns(patterns);
+        .watch_additional_symlink_targets(targets);
     }
   }
 }
@@ -414,7 +419,7 @@ mod tests {
   fn create_disk_watcher() -> DiskWatcher {
     let (tx, _rx) = mpsc::unbounded_channel();
     let manager = Arc::new(WatcherManager::default());
-    let trigger = Arc::new(trigger::Trigger::new(manager, tx, None, None));
+    let trigger = Arc::new(trigger::Trigger::new_without_hooks(manager, tx));
     DiskWatcher::new(None, trigger)
   }
 

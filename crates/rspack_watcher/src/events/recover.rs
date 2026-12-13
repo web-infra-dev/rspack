@@ -1,7 +1,4 @@
-use std::{
-  sync::{Arc, Mutex},
-  time::UNIX_EPOCH,
-};
+use std::{sync::Arc, time::UNIX_EPOCH};
 
 use rspack_paths::InternedPath;
 
@@ -11,7 +8,6 @@ use super::associations::{
 use crate::{
   EventBatch, FsEventKind,
   directory_watcher::DirectoryWatcher,
-  disk_watcher::DiskWatcher,
   scan::{DirWatchHook, ScannedEvent, scan_directory_tree},
   time::metadata_mtime,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
@@ -67,10 +63,9 @@ impl RecoveryAccumulator {
 pub(super) async fn scan_new_subdirs(
   manager: &Arc<WatcherManager>,
   dirs: Vec<InternedPath>,
-  disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
+  watch_hook: Option<&dyn DirWatchHook>,
   acc: &mut RecoveryAccumulator,
 ) {
-  let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
   let scanned = scan_directory_tree(manager, dirs, false, watch_hook).await;
   acc.record_scanned(manager, scanned);
 }
@@ -81,7 +76,7 @@ pub(super) async fn scan_new_subdirs(
 pub(super) async fn recover_absent_explicit_dirs(
   manager: &Arc<WatcherManager>,
   norm: &InternedPath,
-  disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
+  watch_hook: Option<&dyn DirWatchHook>,
   acc: &mut RecoveryAccumulator,
 ) {
   if manager.absent_dws.is_empty() {
@@ -103,7 +98,6 @@ pub(super) async fn recover_absent_explicit_dirs(
     if !reattach_absent_explicit_dir(manager, &dir) {
       continue;
     }
-    let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
     let scanned = scan_directory_tree(manager, vec![dir], false, watch_hook).await;
     acc.record_scanned(manager, scanned);
   }
@@ -155,7 +149,7 @@ pub(super) async fn recover_reappeared_subtrees(
   manager: &Arc<WatcherManager>,
   norm: &InternedPath,
   already_scanned_new_subdir: bool,
-  disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
+  watch_hook: Option<&dyn DirWatchHook>,
   acc: &mut RecoveryAccumulator,
 ) {
   let candidate_dirs: Vec<InternedPath> = manager
@@ -184,7 +178,6 @@ pub(super) async fn recover_reappeared_subtrees(
       .map(|entry| entry.key().clone())
       .collect();
     if !nested_candidates.is_empty() {
-      let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
       let scanned = scan_directory_tree(manager, nested_candidates, false, watch_hook).await;
       acc.record_scanned(manager, scanned);
     }

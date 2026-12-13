@@ -27,7 +27,6 @@ pub(crate) struct NestedAttachPlan {
 pub struct DirectorySnapshot {
   pub path: InternedPath,
   pub(crate) files: InternedPathMap<FileRecord>,
-  pub directories: InternedPathSet,
   pub directory_safe_times: InternedPathMap<u64>,
   pub removed_times: InternedPathMap<u64>,
   removed_evicted_until: u64,
@@ -51,7 +50,6 @@ impl DirectorySnapshot {
       exists_on_disk: os_dir_path(&path).is_dir(),
       path,
       files: Default::default(),
-      directories: Default::default(),
       directory_safe_times: Default::default(),
       removed_times: Default::default(),
       removed_evicted_until: 0,
@@ -83,9 +81,17 @@ impl DirectorySnapshot {
     !self.parent_watch_targets.is_empty()
   }
 
+  pub(crate) fn has_subdir(&self, norm: &InternedPath) -> bool {
+    self.directory_safe_times.contains_key(norm)
+  }
+
+  pub(crate) fn subdirs(&self) -> impl Iterator<Item = &InternedPath> {
+    self.directory_safe_times.keys()
+  }
+
   pub(crate) fn has_physical_records(&self) -> bool {
     !self.files.is_empty()
-      || !self.directories.is_empty()
+      || !self.directory_safe_times.is_empty()
       || !self.context_files.is_empty()
       || self.has_observed_activity()
   }
@@ -208,12 +214,7 @@ impl DirectorySnapshot {
   }
 
   pub(crate) fn remove_subdir(&mut self, norm: &InternedPath) -> bool {
-    if self.directories.remove(norm) {
-      self.directory_safe_times.remove(norm);
-      true
-    } else {
-      false
-    }
+    self.directory_safe_times.remove(norm).is_some()
   }
 
   pub(crate) fn mark_reported_absent(&mut self, path: &InternedPath) {
@@ -268,7 +269,7 @@ impl DirectorySnapshot {
     initial: bool,
     has_entry_route: bool,
   ) -> bool {
-    if dir == self.path || !self.directories.insert(dir.clone()) {
+    if dir == self.path || self.directory_safe_times.contains_key(&dir) {
       return false;
     }
     self.context_files.remove(&dir);
@@ -322,7 +323,11 @@ impl DirectorySnapshot {
   }
 
   fn clear_snapshot_for_removal(&mut self) -> Vec<InternedPath> {
-    let removed_dirs: Vec<_> = self.directories.drain().collect();
+    let removed_dirs: Vec<_> = self
+      .directory_safe_times
+      .drain()
+      .map(|(dir, _)| dir)
+      .collect();
     self.files.retain(|_, record| {
       record.clear_present();
       !record.is_empty()
@@ -348,7 +353,7 @@ impl DirectorySnapshot {
   }
 
   pub(crate) fn nested_child_dirs(&self) -> Vec<InternedPath> {
-    self.directories.iter().cloned().collect()
+    self.directory_safe_times.keys().cloned().collect()
   }
 
   pub(crate) fn nested_attach_plan(
@@ -367,7 +372,6 @@ impl DirectorySnapshot {
 
   pub(crate) fn reset_snapshot(&mut self) -> UnownedReset {
     self.files.clear();
-    self.directories.clear();
     self.clear_common_snapshot_state();
     self.scan.cancel();
     self.scan.clear_initial_removed();

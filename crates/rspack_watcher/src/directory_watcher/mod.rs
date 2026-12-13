@@ -102,10 +102,13 @@ impl DirectoryWatcher {
     self.routes.clear_forward_parents();
   }
 
-  pub(crate) fn take_nested_children_for_unsubscribe(&mut self) -> Vec<InternedPath> {
-    let mut children = self.snapshot.nested_child_dirs();
-    children.extend(self.routes.take_outgoing_forwards());
-    children
+  pub(crate) fn take_nested_children_and_symlinks(
+    &mut self,
+  ) -> (Vec<InternedPath>, Vec<InternedPath>) {
+    let mut dir_children = self.snapshot.nested_child_dirs();
+    let (dir_symlinks, file_symlinks) = self.routes.take_outgoing_symlinks();
+    dir_children.extend(dir_symlinks);
+    (dir_children, file_symlinks)
   }
 
   pub(crate) fn is_unused(&self) -> bool {

@@ -84,7 +84,7 @@ impl TimeInfoCollector {
     self.collect_unexported_subscribers(dw, &exported_files);
 
     if !dw.nested_watching {
-      self.non_nested_dirs.extend(dw.directories.iter().cloned());
+      self.non_nested_dirs.extend(dw.subdirs().cloned());
     }
     if local_safe_time > 0 {
       self.dw_safe_times.push((dw.path.clone(), local_safe_time));
@@ -334,7 +334,7 @@ impl TimeInfoCollector {
 
 fn is_known_subdir_entry(dw: &DirectoryWatcher, path: &InternedPath) -> bool {
   let norm = normalize_dir_path(path);
-  dw.directories.contains(&norm)
+  dw.has_subdir(&norm)
     || dw
       .files
       .get(path)

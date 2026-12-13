@@ -85,7 +85,6 @@ pub(crate) struct DirAttachOutcome {
 pub struct WatcherManager {
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
-  top_level_hops: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) absent_dws: InternedPathDashSet,
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
@@ -103,48 +102,11 @@ impl WatcherManager {
     Self {
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
-      top_level_hops: RwLock::new(FxHashMap::default()),
       absent_dws: InternedPathDashSet::default(),
       ignored,
       follow_symlinks,
       closed: Arc::new(AtomicBool::new(false)),
     }
-  }
-
-  pub(crate) fn add_top_level_hop(&self, path: &InternedPath) {
-    let key = normalize_dir_path(path);
-    let mut hops = self
-      .top_level_hops
-      .write()
-      .expect("top_level_hops poisoned");
-    *hops.entry(key).or_insert(0) += 1;
-  }
-
-  pub(crate) fn remove_top_level_hop(&self, path: &InternedPath) {
-    let key = normalize_dir_path(path);
-    let mut hops = self
-      .top_level_hops
-      .write()
-      .expect("top_level_hops poisoned");
-    if let Some(count) = hops.get_mut(&key) {
-      *count = count.saturating_sub(1);
-      if *count == 0 {
-        hops.remove(&key);
-      }
-    }
-  }
-
-  pub(crate) fn has_top_level_hop(&self, norm: &InternedPath) -> bool {
-    let hops = self.top_level_hops.read().expect("top_level_hops poisoned");
-    !hops.is_empty() && hops.contains_key(norm)
-  }
-
-  pub(crate) fn has_top_level_hop_at_or_below(&self, norm: &InternedPath) -> bool {
-    let hops = self.top_level_hops.read().expect("top_level_hops poisoned");
-    if hops.is_empty() {
-      return false;
-    }
-    hops.contains_key(norm) || hops.keys().any(|hop| hop.starts_with(norm))
   }
 
   fn record_ancestor_dw_insert(&self, norm: &InternedPath) {
@@ -371,30 +333,22 @@ impl WatcherManager {
   }
 
   /// External symlink target directories that need OS watches beyond the
-  /// explicit analyzer patterns (for file symlinks on all platforms, and
-  /// directory symlinks on recursive-root platforms such as macOS/Windows).
+  /// explicit analyzer patterns; platform `RecursiveMode` translation is
+  /// delegated to [`crate::SymlinkWatchTarget`].
   #[inline(never)]
-  pub(crate) fn external_symlink_watch_patterns(&self) -> Vec<crate::WatchPattern> {
-    let mut patterns = Vec::new();
+  pub(crate) fn external_symlink_watch_targets(&self) -> Vec<crate::SymlinkWatchTarget> {
+    let mut targets = Vec::new();
     for entry in self.directories.iter() {
       let dw = entry.value();
       let dir = entry.key();
-      if !crate::USE_DIRECTORY_WATCHES
-        && dw.exists_on_disk
-        && dw.routes().has_non_lexical_forward_parent(dir)
-      {
-        patterns.push(crate::WatchPattern {
-          path: dir.clone(),
-          mode: notify::RecursiveMode::Recursive,
-        });
-      } else if dw.routes().has_entry_forwards() {
-        patterns.push(crate::WatchPattern {
-          path: dir.clone(),
-          mode: notify::RecursiveMode::NonRecursive,
-        });
+      if dw.exists_on_disk && dw.routes().has_non_lexical_forward_parent(dir) {
+        targets.push(crate::SymlinkWatchTarget::Directory(dir.clone()));
+      }
+      if dw.routes().has_entry_forwards() {
+        targets.push(crate::SymlinkWatchTarget::FileOwner(dir.clone()));
       }
     }
-    patterns
+    targets
   }
 
   #[cfg(feature = "testing")]

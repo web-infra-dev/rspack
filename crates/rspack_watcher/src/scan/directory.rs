@@ -14,7 +14,7 @@ use super::{
   task::{ScanControl, ScanRoundConfig, ScanTask},
 };
 use crate::{
-  FsEventKind, WatchPattern,
+  FsEventKind, SymlinkWatchTarget,
   directory_watcher::DirectoryWatcher,
   time::FileTime,
   watcher_manager::{WatcherManager, normalize_dir_path},
@@ -33,7 +33,7 @@ pub(super) enum DirectoryScanOutcome {
     events: Vec<ScannedEvent>,
     child_dirs: Vec<PendingScan>,
     already_scanned_children: Vec<AlreadyScannedChild>,
-    symlink_watch_patterns: Vec<WatchPattern>,
+    symlink_watch_targets: Vec<SymlinkWatchTarget>,
     dir_read: bool,
   },
   Restart,
@@ -62,8 +62,7 @@ struct ScanApplyDiff {
   discovered_child_dirs: Vec<DiscoveredChildDir>,
   discovered_file_symlinks: Vec<DiscoveredFileSymlink>,
   discovered_dir_symlinks: Vec<DiscoveredDirSymlink>,
-  cleared_file_symlinks: Vec<InternedPath>,
-  cleared_dir_symlinks: Vec<InternedPath>,
+  cleared_symlinks: Vec<InternedPath>,
   removed_subdirs: Vec<InternedPath>,
   replaced_subdirs: Vec<InternedPath>,
 }
@@ -136,7 +135,7 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
     events,
     child_dirs: Vec::new(),
     already_scanned_children: Vec::new(),
-    symlink_watch_patterns: Vec::new(),
+    symlink_watch_targets: Vec::new(),
     dir_read: false,
   }
 }
@@ -160,11 +159,8 @@ fn apply_scanned_entries(
         if dw.scan().is_live_updated(&entry.path) || dw.scan().is_live_updated(&subdir_norm) {
           continue;
         }
-        if dw.routes().has_outgoing_file_forward(&entry.path) {
-          diff.cleared_file_symlinks.push(entry.path.clone());
-        }
-        if dw.routes().has_outgoing_dir_forward(&entry.path) {
-          diff.cleared_dir_symlinks.push(entry.path.clone());
+        if dw.routes().has_outgoing_symlink(&entry.path) {
+          diff.cleared_symlinks.push(entry.path.clone());
         }
         let (added, event) =
           dw.apply_scan_directory(&entry.path, birthtime, mtime, initial, min_dir_start_time);
@@ -201,9 +197,6 @@ fn apply_scanned_entries(
             target: target_file,
             mtime: target_mtime,
           }) => {
-            if dw.routes().has_outgoing_dir_forward(&entry.path) {
-              diff.cleared_dir_symlinks.push(entry.path.clone());
-            }
             diff.discovered_file_symlinks.push(DiscoveredFileSymlink {
               link_path: entry.path.clone(),
               target_file,
@@ -214,9 +207,6 @@ fn apply_scanned_entries(
             target: target_dir,
             mtime: target_mtime,
           }) => {
-            if dw.routes().has_outgoing_file_forward(&entry.path) {
-              diff.cleared_file_symlinks.push(entry.path.clone());
-            }
             diff.discovered_dir_symlinks.push(DiscoveredDirSymlink {
               link_path: entry.path.clone(),
               target_dir,
@@ -224,11 +214,8 @@ fn apply_scanned_entries(
             });
           }
           None => {
-            if dw.routes().has_outgoing_file_forward(&entry.path) {
-              diff.cleared_file_symlinks.push(entry.path.clone());
-            }
-            if dw.routes().has_outgoing_dir_forward(&entry.path) {
-              diff.cleared_dir_symlinks.push(entry.path.clone());
+            if dw.routes().has_outgoing_symlink(&entry.path) {
+              diff.cleared_symlinks.push(entry.path.clone());
             }
           }
         }
@@ -252,11 +239,8 @@ fn apply_scanned_entries(
     .collect();
   for stale in stale_files {
     let had_sub = dw.routes().entry_subscribers().has_file_or_missing(&stale);
-    if dw.routes().has_outgoing_file_forward(&stale) {
-      diff.cleared_file_symlinks.push(stale.clone());
-    }
-    if dw.routes().has_outgoing_dir_forward(&stale) {
-      diff.cleared_dir_symlinks.push(stale.clone());
+    if dw.routes().has_outgoing_symlink(&stale) {
+      diff.cleared_symlinks.push(stale.clone());
     }
     dw.set_missing(&stale, initial);
     if had_sub {
@@ -273,8 +257,7 @@ fn apply_scanned_entries(
   }
 
   let stale_dirs: Vec<_> = dw
-    .directories
-    .iter()
+    .subdirs()
     .filter(|dir_path| !seen_paths.contains(*dir_path) && !dw.scan().is_live_updated(dir_path))
     .cloned()
     .collect();
@@ -446,7 +429,7 @@ async fn attach_discovered_dir_symlinks(
   events: &mut Vec<ScannedEvent>,
   children_to_scan: &mut Vec<PendingScan>,
   already_scanned: &mut Vec<AlreadyScannedChild>,
-  symlink_watch_patterns: &mut Vec<WatchPattern>,
+  symlink_watch_targets: &mut Vec<SymlinkWatchTarget>,
 ) {
   let manager = task.manager();
   let dir = task.dir();
@@ -467,10 +450,10 @@ async fn attach_discovered_dir_symlinks(
       .iter()
       .any(|ancestor| ancestor.as_path().starts_with(target_norm.as_path()))
     {
-      manager.detach_dir_symlink_forward(dir, &link_path);
+      manager.detach_symlink_forward(dir, &link_path);
       continue;
     }
-    let Some((attach, watch_pattern)) = manager
+    let Some((attach, watch_target)) = manager
       .attach_context_dir_symlink(
         dir,
         link_path.clone(),
@@ -483,12 +466,10 @@ async fn attach_discovered_dir_symlinks(
       continue;
     };
     if !task.is_active() {
-      manager.detach_dir_symlink_forward(dir, &link_path);
+      manager.detach_symlink_forward(dir, &link_path);
       break;
     }
-    if let Some(pattern) = watch_pattern {
-      symlink_watch_patterns.push(pattern);
-    }
+    symlink_watch_targets.push(watch_target);
     let attach_events = attach
       .attach_events
       .into_iter()
@@ -627,25 +608,22 @@ pub(super) async fn scan_watched_directory(
   for replaced_dir in diff.replaced_subdirs {
     manager.handle_directory_not_dir(&replaced_dir);
   }
-  for stale_link in diff.cleared_file_symlinks {
-    manager.detach_file_symlink_forward(dir, &stale_link);
-  }
-  for stale_dir_link in diff.cleared_dir_symlinks {
-    manager.detach_dir_symlink_forward(dir, &stale_dir_link);
+  for stale_link in diff.cleared_symlinks {
+    manager.detach_symlink_forward(dir, &stale_link);
   }
 
-  let mut symlink_watch_patterns = Vec::new();
+  let mut symlink_watch_targets = Vec::new();
   for DiscoveredFileSymlink {
     link_path,
     target_file,
     target_mtime,
   } in diff.discovered_file_symlinks
   {
-    if let Some(pattern) = manager
+    if let Some(target) = manager
       .attach_context_file_symlink(dir, link_path, target_file, target_mtime)
       .await
     {
-      symlink_watch_patterns.push(pattern);
+      symlink_watch_targets.push(target);
     }
   }
 
@@ -676,7 +654,7 @@ pub(super) async fn scan_watched_directory(
         &mut events,
         &mut child_dirs,
         &mut already_scanned_children,
-        &mut symlink_watch_patterns,
+        &mut symlink_watch_targets,
       )
       .await;
     }
@@ -686,7 +664,7 @@ pub(super) async fn scan_watched_directory(
     events,
     child_dirs,
     already_scanned_children,
-    symlink_watch_patterns,
+    symlink_watch_targets,
     dir_read: true,
   }
 }

@@ -3,7 +3,7 @@ mod present;
 mod recover;
 mod remove;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use associations::{PresentPathKind, collect_present_associations};
 use present::{PresentEntry, PresentUpdate, update_present_entry};
@@ -18,7 +18,8 @@ use crate::{
   FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   directory_watcher::DirectoryWatcher,
-  disk_watcher::DiskWatcher,
+  scan::DirWatchHook,
+  subscriptions::SubscriptionState,
   time::{FileRecord, ReportedBaseline},
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
@@ -82,7 +83,8 @@ pub(crate) async fn process_watch_event(
   path: &InternedPath,
   kind: FsEventKind,
   origin: EventOrigin,
-  disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
+  watch_hook: Option<&dyn DirWatchHook>,
+  symlink_state: Option<&SubscriptionState>,
 ) -> ProcessedEvent {
   let appeared = matches!(origin, EventOrigin::Disk { appeared: true })
     || (matches!(origin, EventOrigin::Injected) && kind == FsEventKind::Create);
@@ -110,8 +112,7 @@ pub(crate) async fn process_watch_event(
         return ProcessedEvent::empty();
       }
       let refresh_symlink = (!matches!(origin, EventOrigin::Scan)
-        && manager.follow_symlinks
-        && manager.has_top_level_hop_at_or_below(&target.norm))
+        && symlink_state.is_some_and(|s| s.needs_symlink_refresh(&target.norm, false)))
       .then(|| target.norm.clone());
       let resolved = handle_remove_event(
         manager,
@@ -136,8 +137,7 @@ pub(crate) async fn process_watch_event(
   };
 
   let refresh_symlink = (!matches!(origin, EventOrigin::Scan)
-    && manager.follow_symlinks
-    && (entry.is_symlink || manager.has_top_level_hop(&target.norm)))
+    && symlink_state.is_some_and(|s| s.needs_symlink_refresh(&target.norm, entry.is_symlink)))
   .then(|| target.norm.clone());
 
   if explicit_remove {
@@ -147,7 +147,7 @@ pub(crate) async fn process_watch_event(
   let PresentUpdate::Proceed {
     scan_dirs,
     attach_events,
-    symlink_watch_patterns,
+    symlink_watch_targets,
   } = update_present_entry(manager, &target, &entry, origin, appeared).await
   else {
     return ProcessedEvent {
@@ -156,13 +156,10 @@ pub(crate) async fn process_watch_event(
     };
   };
 
-  if let Some(dw_lock) = disk_watcher
-    && !symlink_watch_patterns.is_empty()
+  if let Some(hook) = watch_hook
+    && !symlink_watch_targets.is_empty()
   {
-    dw_lock
-      .lock()
-      .expect("lock disk watcher")
-      .watch_additional_patterns(&symlink_watch_patterns);
+    hook.watch_symlink_targets(&symlink_watch_targets);
   }
 
   let mut recovery = RecoveryAccumulator::default();
@@ -175,16 +172,16 @@ pub(crate) async fn process_watch_event(
   }
   let already_scanned_self = scan_dirs.contains(&target.norm);
   if !scan_dirs.is_empty() {
-    scan_new_subdirs(manager, scan_dirs, disk_watcher, &mut recovery).await;
+    scan_new_subdirs(manager, scan_dirs, watch_hook, &mut recovery).await;
   }
   if entry.effective_dir {
-    recover_absent_explicit_dirs(manager, &target.norm, disk_watcher, &mut recovery).await;
+    recover_absent_explicit_dirs(manager, &target.norm, watch_hook, &mut recovery).await;
     if (appeared || replaced_on_disk) && !entry.is_symlink {
       recover_reappeared_subtrees(
         manager,
         &target.norm,
         already_scanned_self,
-        disk_watcher,
+        watch_hook,
         &mut recovery,
       )
       .await;
@@ -282,7 +279,7 @@ fn is_relevant_disk_event(manager: &WatcherManager, target: &EventTarget<'_>) ->
         .has_file_or_missing(target.path)
       || dw.routes().has_entry_forward(target.path)
       || dw.has_parent_watch_target(&target.norm)
-      || dw.directories.contains(&target.norm)
+      || dw.has_subdir(&target.norm)
       || dw.files.contains_key(target.path)
       || !dw.scan().is_initial())
   {

@@ -137,11 +137,10 @@ fn clear_removed_target(
   let mut direct_logical_deps = Vec::new();
   let mut removed_forward_parents = Vec::new();
 
-  let mut removed_file_forward_target = None;
-  let mut removed_dir_forward_target = None;
+  let mut removed_symlink_target = None;
   if let Some(owner_dir) = target.owner.as_ref() {
     manager.update_watcher(owner_dir, |dw| {
-      was_dir = dw.directories.contains(&target.norm);
+      was_dir = dw.has_subdir(&target.norm);
       was_file = dw.context_files.contains(target.path)
         || dw
           .files
@@ -163,8 +162,7 @@ fn clear_removed_target(
       dw.routes().for_each_entry_forward(target.path, |parent| {
         removed_forward_parents.push(parent.clone());
       });
-      removed_file_forward_target = dw.routes_mut().remove_outgoing_file_forward(target.path);
-      removed_dir_forward_target = dw.routes_mut().remove_outgoing_dir_forward(target.path);
+      removed_symlink_target = dw.routes_mut().remove_outgoing_symlink(target.path);
       dw.set_missing(target.path, options.initial_missing);
       if !options.is_scan {
         dw.scan_mut().record_live_update(target.path);
@@ -177,11 +175,8 @@ fn clear_removed_target(
         dw.mark_watch_event(options.now);
       }
     });
-    if let Some(old_target) = removed_file_forward_target {
-      manager.detach_file_symlink_forwards_batch(vec![(owner_dir.clone(), old_target)]);
-    }
-    if let Some(old_dir_target) = removed_dir_forward_target {
-      manager.unsubscribe_parents(vec![(owner_dir.clone(), old_dir_target)]);
+    if let Some(old_target) = removed_symlink_target {
+      manager.detach_outgoing_symlink_target(owner_dir.clone(), old_target);
     }
   }
 

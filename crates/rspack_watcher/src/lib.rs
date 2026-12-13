@@ -21,7 +21,7 @@ use std::{
   future::Future,
   pin::Pin,
   sync::{
-    Arc, Mutex, OnceLock,
+    Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
   },
   time::SystemTime,
@@ -164,12 +164,55 @@ pub(crate) fn spawn_current_thread_runtime(
     .expect("spawn watcher thread");
 }
 
+/// Platform-independent OS watch request for an external symlink target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SymlinkWatchTarget {
+  /// Parent directory of an external file symlink target (always `NonRecursive`).
+  FileOwner(InternedPath),
+  /// External directory symlink target (needs `Recursive` on recursive-root
+  /// platforms; on `USE_DIRECTORY_WATCHES` platforms, per-directory watches are
+  /// armed by `DirWatchHook::watch_dirs`).
+  Directory(InternedPath),
+}
+
+impl SymlinkWatchTarget {
+  pub(crate) fn into_watch_pattern(self) -> Option<WatchPattern> {
+    match self {
+      Self::FileOwner(path) => Some(WatchPattern {
+        path,
+        mode: notify::RecursiveMode::NonRecursive,
+      }),
+      Self::Directory(path) => (!USE_DIRECTORY_WATCHES).then_some(WatchPattern {
+        path,
+        mode: notify::RecursiveMode::Recursive,
+      }),
+    }
+  }
+
+  pub(crate) fn to_watch_pattern(&self) -> Option<WatchPattern> {
+    match self {
+      Self::FileOwner(path) => Some(WatchPattern {
+        path: path.clone(),
+        mode: notify::RecursiveMode::NonRecursive,
+      }),
+      Self::Directory(path) => (!USE_DIRECTORY_WATCHES).then(|| WatchPattern {
+        path: path.clone(),
+        mode: notify::RecursiveMode::Recursive,
+      }),
+    }
+  }
+}
+
 #[inline(never)]
 fn merge_watch_patterns(
   explicit: Vec<WatchPattern>,
   nested_dirs: Vec<InternedPath>,
-  symlink_patterns: Vec<WatchPattern>,
+  symlink_targets: Vec<SymlinkWatchTarget>,
 ) -> Vec<WatchPattern> {
+  let symlink_patterns: Vec<WatchPattern> = symlink_targets
+    .into_iter()
+    .filter_map(SymlinkWatchTarget::into_watch_pattern)
+    .collect();
   let mut by_path: InternedPathMap<notify::RecursiveMode> =
     InternedPathMap::with_capacity_and_hasher(
       explicit.len() + nested_dirs.len() + symlink_patterns.len(),
@@ -280,26 +323,23 @@ impl FsWatcher {
   /// Creates a new [`FsWatcher`] instance with the specified options and ignored paths.
   pub fn new(options: FsWatcherOptions, ignored: FsWatcherIgnored) -> Self {
     let (tx, rx) = mpsc::unbounded_channel();
+    let (op_tx, op_rx) = mpsc::unbounded_channel::<WatcherOp>();
 
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
     let manager = Arc::new(WatcherManager::new(matcher, options.follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
-    let disk_watcher_cell = Some(Arc::new(OnceLock::new()));
-    let refresh_ops_cell = options.follow_symlinks.then(|| Arc::new(OnceLock::new()));
-    let trigger = Arc::new(Trigger::new(
-      manager,
-      tx,
-      disk_watcher_cell.clone(),
-      refresh_ops_cell.clone(),
-    ));
+    let (trigger, trigger_processor) = Trigger::channel();
+    let trigger = Arc::new(trigger);
     let analyzer = Arc::clone(&trigger.analyzer);
     let disk_watcher = Arc::new(Mutex::new(DiskWatcher::new(
       options.poll_interval,
       trigger.clone(),
     )));
-    if let Some(cell) = disk_watcher_cell {
-      let _ = cell.set(Arc::downgrade(&disk_watcher));
-    }
+    let watch_hook: Weak<dyn scan::DirWatchHook> = Arc::downgrade(&disk_watcher) as _;
+    let symlink_refresh = options
+      .follow_symlinks
+      .then(|| (Arc::clone(&state), op_tx.downgrade()));
+    trigger_processor.spawn(Arc::clone(&manager), tx, Some(watch_hook), symlink_refresh);
     let paused = Arc::new(AtomicBool::new(false));
     let executor = Executor::new(rx, options.aggregate_timeout, Arc::clone(&paused));
     let aggregated = executor.aggregated();
@@ -315,10 +355,7 @@ impl FsWatcher {
       trigger: Arc::clone(&trigger),
     };
 
-    let op_tx = spawn_owner_thread(inner);
-    if let Some(cell) = refresh_ops_cell {
-      let _ = cell.set(op_tx.downgrade());
-    }
+    spawn_owner_thread(inner, op_rx);
 
     Self {
       paused,
@@ -444,9 +481,7 @@ impl FsWatcher {
   }
 }
 
-fn spawn_owner_thread(mut inner: FsWatcherInner) -> mpsc::UnboundedSender<WatcherOp> {
-  let (tx, mut rx) = mpsc::unbounded_channel::<WatcherOp>();
-
+fn spawn_owner_thread(mut inner: FsWatcherInner, mut rx: mpsc::UnboundedReceiver<WatcherOp>) {
   let owner_loop = async move {
     let mut closed = false;
     while let Some(op) = rx.recv().await {
@@ -499,8 +534,6 @@ fn spawn_owner_thread(mut inner: FsWatcherInner) -> mpsc::UnboundedSender<Watche
   };
 
   spawn_current_thread_runtime("rspack-fs-watcher", Box::pin(owner_loop));
-
-  tx
 }
 
 impl FsWatcherInner {
@@ -611,8 +644,8 @@ impl FsWatcherInner {
       } else {
         Vec::new()
       };
-      let symlink_patterns = self.state.manager.external_symlink_watch_patterns();
-      let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs, symlink_patterns);
+      let symlink_targets = self.state.manager.external_symlink_watch_targets();
+      let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs, symlink_targets);
       disk_watcher.watch(watch_patterns.into_iter())
     };
     if let Err(error) = watch_result {

@@ -125,7 +125,7 @@ impl<'a> ScanTask<'a> {
         dw.scan().matches_id(self.scan_id)
           && dw.nested_watching
           && dw.exists_on_disk
-          && dw.directories.contains(child_dir)
+          && dw.has_subdir(child_dir)
       })
   }
 
@@ -176,7 +176,7 @@ impl<'a> ScanTask<'a> {
           events,
           child_dirs,
           already_scanned_children,
-          symlink_watch_patterns,
+          symlink_watch_targets,
           dir_read,
         } => {
           out.record_round(
@@ -184,7 +184,7 @@ impl<'a> ScanTask<'a> {
             events,
             child_dirs,
             already_scanned_children,
-            symlink_watch_patterns,
+            symlink_watch_targets,
           );
         }
         DirectoryScanOutcome::Restart => {

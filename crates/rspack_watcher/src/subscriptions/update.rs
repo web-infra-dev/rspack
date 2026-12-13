@@ -159,23 +159,43 @@ impl<'a> UpdateBatch<'a> {
   }
 
   fn record_entry_hops(&self, logical: &LogicalPath, res: &FileResolution) {
-    res.for_each_hop(logical, |hop| self.state.manager.add_top_level_hop(hop));
+    if matches!(res, FileResolution::Direct) {
+      return;
+    }
+    self.state.record_hops(|add| res.for_each_hop(logical, add));
   }
 
   fn unrecord_entry_hops(&self, logical: &LogicalPath, res: &FileResolution) {
-    res.for_each_hop(logical, |hop| self.state.manager.remove_top_level_hop(hop));
+    if matches!(res, FileResolution::Direct) {
+      return;
+    }
+    self
+      .state
+      .unrecord_hops(|remove| res.for_each_hop(logical, remove));
   }
 
   fn record_dir_hops(&self, res: &DirResolution) {
-    for hop in res.hops() {
-      self.state.manager.add_top_level_hop(hop.as_interned());
+    let hops = res.hops();
+    if hops.is_empty() {
+      return;
     }
+    self.state.record_hops(|add| {
+      for hop in hops {
+        add(hop.as_interned());
+      }
+    });
   }
 
   fn unrecord_dir_hops(&self, res: &DirResolution) {
-    for hop in res.hops() {
-      self.state.manager.remove_top_level_hop(hop.as_interned());
+    let hops = res.hops();
+    if hops.is_empty() {
+      return;
     }
+    self.state.unrecord_hops(|remove| {
+      for hop in hops {
+        remove(hop.as_interned());
+      }
+    });
   }
 
   fn remove_entry(&mut self, kind: LogicalEntryKind, logical_path: &LogicalPath) {

@@ -6,6 +6,7 @@ use super::{WatcherManager, normalize_dir_path, os_dir_path};
 use crate::{
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
   paths::{LogicalPath, TargetPath, TargetRef},
+  router::OutgoingSymlinkTarget,
 };
 
 struct DemoteLink {
@@ -200,8 +201,7 @@ impl WatcherManager {
       }
       dw.disable_nested_watching();
       dw.scan_mut().cancel();
-      removed_subdirs = dw.take_nested_children_for_unsubscribe();
-      removed_file_forwards = dw.routes_mut().take_outgoing_file_forwards();
+      (removed_subdirs, removed_file_forwards) = dw.take_nested_children_and_symlinks();
       if dw.has_any_owner() {
         return false;
       }
@@ -281,26 +281,35 @@ impl WatcherManager {
     let parent_norm = normalize_dir_path(parent);
     let target_norm = normalize_dir_path(target);
     if let Some(mut parent_dw) = self.directories.get_mut(&parent_norm) {
-      let _ = parent_dw
-        .routes_mut()
-        .remove_outgoing_dir_forward(&target_norm);
+      let _ = parent_dw.routes_mut().remove_outgoing_symlink(&target_norm);
     }
     self.unsubscribe_parents(vec![(parent_norm, target_norm)]);
   }
 
-  #[inline(never)]
-  pub(crate) fn detach_file_symlink_forward(
+  pub(crate) fn detach_outgoing_symlink_target(
     &self,
-    parent_dir: &InternedPath,
-    link_path: &InternedPath,
+    parent_norm: InternedPath,
+    target: OutgoingSymlinkTarget,
   ) {
+    match target {
+      OutgoingSymlinkTarget::File(target_file) => {
+        self.detach_file_symlink_forwards_batch(vec![(parent_norm, target_file)]);
+      }
+      OutgoingSymlinkTarget::Dir(target_dir) => {
+        self.unsubscribe_parents(vec![(parent_norm, target_dir)]);
+      }
+    }
+  }
+
+  #[inline(never)]
+  pub(crate) fn detach_symlink_forward(&self, parent_dir: &InternedPath, link_path: &InternedPath) {
     let parent_norm = normalize_dir_path(parent_dir);
     let removed_target = self
       .directories
       .get_mut(&parent_norm)
-      .and_then(|mut dw| dw.routes_mut().remove_outgoing_file_forward(link_path));
-    if let Some(target_file) = removed_target {
-      self.detach_file_symlink_forwards_batch(vec![(parent_norm, target_file)]);
+      .and_then(|mut dw| dw.routes_mut().remove_outgoing_symlink(link_path));
+    if let Some(target) = removed_target {
+      self.detach_outgoing_symlink_target(parent_norm, target);
     }
   }
 
@@ -321,22 +330,6 @@ impl WatcherManager {
         self.absent_dws.remove(&target_owner);
         self.detach_parent_watch(&target_owner);
       }
-    }
-  }
-
-  #[inline(never)]
-  pub(crate) fn detach_dir_symlink_forward(
-    &self,
-    parent_dir: &InternedPath,
-    link_path: &InternedPath,
-  ) {
-    let parent_norm = normalize_dir_path(parent_dir);
-    let removed_target = self
-      .directories
-      .get_mut(&parent_norm)
-      .and_then(|mut dw| dw.routes_mut().remove_outgoing_dir_forward(link_path));
-    if let Some(target_dir) = removed_target {
-      self.unsubscribe_parents(vec![(parent_norm, target_dir)]);
     }
   }
 
@@ -366,9 +359,8 @@ impl WatcherManager {
           dw.disable_nested_watching();
           dw.scan_mut().cancel();
           detach_parent = dw.take_watching_parent();
-          let subdirs = dw.take_nested_children_for_unsubscribe();
+          let (subdirs, file_forwards) = dw.take_nested_children_and_symlinks();
           stack.extend(subdirs.into_iter().map(|sub| (norm.clone(), sub)));
-          let file_forwards = dw.routes_mut().take_outgoing_file_forwards();
           detached_file_forwards.extend(
             file_forwards
               .into_iter()
@@ -426,9 +418,8 @@ impl WatcherManager {
       self.mutate_and_prune(&dir, &mut |dw| {
         let subdirs = dw.on_directory_removed();
         stack.extend(subdirs);
-        let external_forwards = dw.routes_mut().take_outgoing_forwards();
+        let (external_forwards, file_forwards) = dw.routes_mut().take_outgoing_symlinks();
         detached_forwards.extend(external_forwards.into_iter().map(|sub| (dir.clone(), sub)));
-        let file_forwards = dw.routes_mut().take_outgoing_file_forwards();
         detached_file_forwards.extend(
           file_forwards
             .into_iter()
