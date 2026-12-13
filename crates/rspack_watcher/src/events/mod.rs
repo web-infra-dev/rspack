@@ -183,7 +183,11 @@ pub(crate) async fn process_watch_event(
   recover_dangling_context_symlinks(manager, &target.norm, watch_hook, &mut recovery).await;
   if entry.effective_dir {
     recover_absent_explicit_dirs(manager, &target.norm, watch_hook, &mut recovery).await;
-    if (appeared || replaced_on_disk) && !entry.is_symlink {
+    let reappeared_absent = manager
+      .directories
+      .get(&target.norm)
+      .is_some_and(|dw| !dw.exists_on_disk);
+    if (appeared || replaced_on_disk || reappeared_absent) && !entry.is_symlink {
       recover_reappeared_subtrees(
         manager,
         &target.norm,

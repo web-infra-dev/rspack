@@ -603,6 +603,20 @@ impl EntrySubscriberTable {
       })
   }
 
+  pub(crate) fn collect_file_subscribers(
+    &self,
+    mut filter: impl FnMut(&InternedPath) -> bool,
+    targets: &mut Vec<InternedPath>,
+    logicals: &mut Vec<LogicalPath>,
+  ) {
+    for (target, subs) in &self.entries {
+      if subs.has_file() && filter(target.as_interned()) {
+        targets.push(target.as_interned().clone());
+        logicals.extend(subs.file_or_missing_logical_paths(true, false));
+      }
+    }
+  }
+
   pub(crate) fn initial_missing_logical_paths(
     &self,
     target: &(impl Borrow<InternedPath> + ?Sized),

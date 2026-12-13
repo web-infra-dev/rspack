@@ -14,7 +14,9 @@ use crate::{
     scan_directory_tree,
   },
   time::metadata_mtime,
-  watcher_manager::{SymlinkParentWatchMode, WatcherManager, normalize_dir_path, os_dir_path},
+  watcher_manager::{
+    SymlinkParentWatchMode, WatcherManager, nearest_existing_dir, normalize_dir_path, os_dir_path,
+  },
 };
 
 const MAX_DANGLING_RECOVERY_STEPS: usize = 16;
@@ -99,6 +101,30 @@ pub(super) async fn scan_new_subdirs(
   acc.record_scanned(manager, scanned);
 }
 
+/// Advances a `DanglingAncestor` OS watch toward an absent directory `dir` when
+/// an intermediate ancestor appears, re-checking after each watch to close
+/// `mkdir -p` races. Returns `true` once `dir` exists as a directory on disk.
+fn step_absent_dir_watch(dir: &InternedPath, watch_hook: Option<&dyn DirWatchHook>) -> bool {
+  let mut last_armed: Option<InternedPath> = None;
+  for _ in 0..MAX_DANGLING_RECOVERY_STEPS {
+    if os_dir_path(dir).is_dir() {
+      return true;
+    }
+    let Some(hook) = watch_hook else {
+      return false;
+    };
+    let Some(ancestor) = nearest_existing_dir(dir) else {
+      return false;
+    };
+    if last_armed.as_ref() == Some(&ancestor) {
+      return false;
+    }
+    hook.watch_symlink_targets(&[SymlinkWatchTarget::DanglingAncestor(ancestor.clone())]);
+    last_armed = Some(ancestor);
+  }
+  os_dir_path(dir).is_dir()
+}
+
 /// Recover any absent explicit directories at or below `norm` (e.g. parent
 /// directory moved back into place, or explicit directory symlink appeared).
 /// O(1) when `absent_dws` is empty.
@@ -111,18 +137,21 @@ pub(super) async fn recover_absent_explicit_dirs(
   if manager.absent_dws.is_empty() {
     return;
   }
-  let recovered_dirs: Vec<InternedPath> = manager
+  let candidates: Vec<InternedPath> = manager
     .absent_dws
     .iter()
     .filter(|entry| {
       let candidate = entry.key();
-      (*candidate == *norm || candidate.starts_with(norm)) && os_dir_path(candidate).is_dir()
+      *candidate == *norm || candidate.starts_with(norm)
     })
     .map(|entry| entry.key().clone())
     .collect();
-  for dir in recovered_dirs {
+  for dir in candidates {
     if manager.is_closed() {
       break;
+    }
+    if !step_absent_dir_watch(&dir, watch_hook) {
+      continue;
     }
     if !reattach_absent_explicit_dir(manager, &dir) {
       continue;
@@ -193,8 +222,12 @@ pub(super) async fn recover_reappeared_subtrees(
     })
     .map(|entry| entry.key().clone())
     .collect();
-  if !candidate_dirs.is_empty() {
-    let scanned = scan_directory_tree(manager, candidate_dirs, false, None).await;
+  let existing_candidates: Vec<InternedPath> = candidate_dirs
+    .into_iter()
+    .filter(|dir| step_absent_dir_watch(dir, watch_hook))
+    .collect();
+  if !existing_candidates.is_empty() {
+    let scanned = scan_directory_tree(manager, existing_candidates, false, watch_hook).await;
     acc.record_reappeared_entries(manager, scanned);
   }
   if !already_scanned_new_subdir {

@@ -502,9 +502,11 @@ impl WatcherManager {
     let mut detached_dangling_forwards = Vec::new();
     let mut upstream_dir_links: Vec<(InternedPath, Vec<InternedPath>)> = Vec::new();
     let mut upstream_file_links: Vec<(InternedPath, InternedPath)> = Vec::new();
+    let mut retained_absent_dirs: Vec<InternedPath> = Vec::new();
     while let Some(dir) = stack.pop() {
       let mut detach_parent = false;
       let mut non_lexical_parents = Vec::new();
+      let mut retained_explicit = false;
       self.mutate_and_prune(&dir, &mut |dw| {
         let subdirs = dw.on_directory_removed();
         stack.extend(subdirs);
@@ -530,14 +532,19 @@ impl WatcherManager {
         dw.clear_parent_contexts();
         if dw.has_explicit_directory_sub() {
           self.absent_dws.insert(dir.clone());
+          retained_explicit = true;
           false
         } else {
           dw.set_nested_watching(false);
           self.absent_dws.remove(&dir);
           detach_parent = dw.take_watching_parent();
+          retained_explicit = dw.routes().has_any_subscriber();
           !dw.has_any_owner()
         }
       });
+      if retained_explicit {
+        retained_absent_dirs.push(dir.clone());
+      }
       if !non_lexical_parents.is_empty() {
         upstream_dir_links.push((dir.clone(), non_lexical_parents));
       }
@@ -546,6 +553,11 @@ impl WatcherManager {
       }
     }
     let mut watch_targets = Vec::new();
+    for removed_dir in retained_absent_dirs {
+      if let Some(ancestor) = nearest_existing_dir(&removed_dir) {
+        watch_targets.push(SymlinkWatchTarget::DanglingAncestor(ancestor));
+      }
+    }
     for (removed_target, parents) in upstream_dir_links {
       if let Some(target) = self.demote_outgoing_dir_forwards_to_dangling(&parents, &removed_target)
       {

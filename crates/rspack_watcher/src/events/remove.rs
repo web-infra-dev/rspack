@@ -8,6 +8,7 @@ use crate::{
   analyzer::{Analyzer, RecommendedAnalyzer},
   paths::LogicalPath,
   router::DeliveryRole,
+  time::ReportedBaseline,
   watcher_manager::{WatcherManager, nearest_existing_dir, normalize_dir_path, os_dir_path},
 };
 
@@ -190,7 +191,13 @@ fn clear_removed_target(
   }
 
   if was_dir || manager.directories.contains_key(&target.norm) {
-    collect_removed_dir_forward_parents(manager, &target.norm, &mut removed_forward_parents);
+    collect_removed_dir_subscribers(
+      manager,
+      &target.norm,
+      options.initial_missing,
+      &mut direct_logical_deps,
+      &mut removed_forward_parents,
+    );
     symlink_watch_targets.extend(manager.handle_directory_removed(&target.norm));
   }
 
@@ -207,7 +214,13 @@ fn clear_removed_target(
       .map(|entry| entry.key().clone())
       .collect();
     for dw_key in affected_dws {
-      collect_removed_dir_forward_parents(manager, &dw_key, &mut removed_forward_parents);
+      collect_removed_dir_subscribers(
+        manager,
+        &dw_key,
+        options.initial_missing,
+        &mut direct_logical_deps,
+        &mut removed_forward_parents,
+      );
       symlink_watch_targets.extend(manager.handle_directory_removed(&dw_key));
     }
   }
@@ -229,12 +242,14 @@ fn clear_removed_target(
   )
 }
 
-fn collect_removed_dir_forward_parents(
+fn collect_removed_dir_subscribers(
   manager: &WatcherManager,
   removed_dir: &InternedPath,
+  initial_missing: bool,
+  direct_logical_deps: &mut Vec<LogicalPath>,
   bubbled_seeds: &mut Vec<InternedPath>,
 ) {
-  if let Some(dw) = manager.directories.get(removed_dir) {
+  if let Some(mut dw) = manager.directories.get_mut(removed_dir) {
     dw.routes()
       .for_each_non_lexical_forward_parent(removed_dir, |parent| {
         bubbled_seeds.push(parent.clone());
@@ -242,6 +257,21 @@ fn collect_removed_dir_forward_parents(
     dw.routes().for_each_entry_forward_pair(|_, parent| {
       bubbled_seeds.push(parent.clone());
     });
+    if !initial_missing {
+      let mut removed_targets = Vec::new();
+      dw.routes().entry_subscribers().collect_file_subscribers(
+        |path| {
+          dw.files
+            .get(path)
+            .is_none_or(|rec| rec.reported != ReportedBaseline::Absent)
+        },
+        &mut removed_targets,
+        direct_logical_deps,
+      );
+      for target in removed_targets {
+        dw.mark_reported_absent(&target);
+      }
+    }
   }
 }
 
@@ -263,7 +293,21 @@ fn propagate_removed_ancestors(
       break;
     }
     analyzer.invalidate_path(&ancestor);
-    collect_removed_dir_forward_parents(manager, &ancestor, &mut bubbled_seeds);
+    let mut ancestor_file_deps = Vec::new();
+    collect_removed_dir_subscribers(
+      manager,
+      &ancestor,
+      false,
+      &mut ancestor_file_deps,
+      &mut bubbled_seeds,
+    );
+    for logical in ancestor_file_deps {
+      let logical = logical.into_interned();
+      acc.direct_file_deps.insert(logical.clone());
+      acc.file_or_missing_deps.insert(logical.clone());
+      acc.associated.push(logical.clone(), FsEventKind::Remove);
+      acc.raw.push(logical, FsEventKind::Remove);
+    }
     symlink_watch_targets.extend(manager.handle_directory_removed(&ancestor));
     manager
       .router()

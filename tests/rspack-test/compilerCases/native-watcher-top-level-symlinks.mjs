@@ -274,4 +274,222 @@ export default [
 			}
 		},
 	},
+	{
+		name: "top-level-file-symlink-target-dir-delete-and-recreate",
+		description:
+			"should recover watching a top-level file symlink after its external target directory is deleted and recreated",
+		skip: SKIP_WINDOWS,
+		async run() {
+
+			const root = fs.realpathSync(
+				fs.mkdtempSync(path.join(os.tmpdir(), "rspack-top-file-recover-")),
+			);
+			const srcDir = path.join(root, "src");
+			const extPkg = path.join(root, "ext", "pkg");
+			const realFile = path.join(extPkg, "real.txt");
+			const linkedFile = path.join(srcDir, "linked.txt");
+			const loaderPath = path.join(srcDir, "read-loader.cjs");
+			const distDir = path.join(root, "dist");
+			const bundlePath = path.join(distDir, "bundle.cjs");
+
+			fs.mkdirSync(srcDir, { recursive: true });
+			writeAged(realFile, "V1");
+			fs.symlinkSync(realFile, linkedFile);
+			writeAged(
+				loaderPath,
+				`const fs = require("node:fs");
+module.exports = function () {
+	const file = ${JSON.stringify(linkedFile)};
+	this.addDependency(file);
+	const value = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "ABSENT";
+	return "module.exports = " + JSON.stringify(value) + ";";
+};
+`,
+			);
+			writeAged(
+				path.join(srcDir, "index.js"),
+				'module.exports = require("./trigger.fixture");\n',
+			);
+			writeAged(path.join(srcDir, "trigger.fixture"), "trigger");
+			agePaths(linkedFile);
+			await sleep(250);
+
+			const compiler = rspack({
+				context: srcDir,
+				mode: "development",
+				devtool: false,
+				target: "node",
+				entry: "./index.js",
+				output: {
+					path: distDir,
+					filename: "bundle.cjs",
+					library: { type: "commonjs2" },
+				},
+				module: {
+					rules: [{ test: /\.fixture$/, use: loaderPath }],
+				},
+				experiments: { nativeWatcher: true },
+			});
+
+			let exported;
+			const session = startCompilerWatch(compiler, () => {
+				delete require.cache[require.resolve(bundlePath)];
+				exported = require(bundlePath);
+			});
+
+			try {
+				await session.waitForBuilds(1, "initial top-level file recovery build");
+				expect(exported).toBe("V1");
+				await session.waitForScan(
+					realFile,
+					"initial top-level file target scan",
+				);
+
+				const beforeDelete = session.builds;
+				fs.rmSync(extPkg, { recursive: true, force: true });
+				await session.waitForBuilds(
+					beforeDelete + 1,
+					"rebuild after deleting external target directory",
+				);
+				expect(exported).toBe("ABSENT");
+				await sleep(150);
+
+				const beforeRecreate = session.builds;
+				fs.mkdirSync(extPkg, { recursive: true });
+				await sleep(150);
+				fs.writeFileSync(realFile, "V2");
+				await session.waitForBuilds(
+					beforeRecreate + 1,
+					"rebuild after recreating external target directory and file",
+				);
+				expect(exported).toBe("V2");
+				await sleep(150);
+
+				const beforeEdit = session.builds;
+				fs.writeFileSync(realFile, "V3");
+				await session.waitForBuilds(
+					beforeEdit + 1,
+					"rebuild after editing recreated top-level file target",
+				);
+				expect(exported).toBe("V3");
+			} finally {
+				await session.close();
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		},
+	},
+	{
+		name: "top-level-directory-symlink-target-dir-delete-and-recreate",
+		description:
+			"should recover watching a top-level directory symlink after its external target directory is deleted and recreated",
+		skip: SKIP_WINDOWS,
+		async run() {
+
+			const root = fs.realpathSync(
+				fs.mkdtempSync(path.join(os.tmpdir(), "rspack-top-dir-recover-")),
+			);
+			const srcDir = path.join(root, "src");
+			const extPkg = path.join(root, "ext", "pkg");
+			const linkedDir = path.join(srcDir, "linked-dir");
+			const loaderPath = path.join(srcDir, "dir-loader.cjs");
+			const distDir = path.join(root, "dist");
+			const bundlePath = path.join(distDir, "bundle.cjs");
+
+			fs.mkdirSync(srcDir, { recursive: true });
+			writeAged(path.join(extPkg, "a.txt"), "A1");
+			fs.symlinkSync(extPkg, linkedDir);
+			writeAged(
+				loaderPath,
+				`const fs = require("node:fs");
+const path = require("node:path");
+module.exports = function () {
+	const dir = ${JSON.stringify(linkedDir)};
+	this.addContextDependency(dir);
+	let entries = [];
+	if (fs.existsSync(dir)) {
+		entries = fs.readdirSync(dir).sort().map((name) => name + ":" + fs.readFileSync(path.join(dir, name), "utf8"));
+	}
+	return "module.exports = " + JSON.stringify(entries) + ";";
+};
+`,
+			);
+			writeAged(
+				path.join(srcDir, "index.js"),
+				'module.exports = require("./trigger.fixture");\n',
+			);
+			writeAged(path.join(srcDir, "trigger.fixture"), "trigger");
+			agePaths(linkedDir);
+			await sleep(250);
+
+			const compiler = rspack({
+				context: srcDir,
+				mode: "development",
+				devtool: false,
+				target: "node",
+				entry: "./index.js",
+				output: {
+					path: distDir,
+					filename: "bundle.cjs",
+					library: { type: "commonjs2" },
+				},
+				module: {
+					rules: [{ test: /\.fixture$/, use: loaderPath }],
+				},
+				experiments: { nativeWatcher: true },
+			});
+
+			let exported;
+			const session = startCompilerWatch(compiler, () => {
+				delete require.cache[require.resolve(bundlePath)];
+				exported = require(bundlePath);
+			});
+
+			try {
+				await session.waitForBuilds(1, "initial top-level dir recovery build");
+				expect(exported).toEqual(["a.txt:A1"]);
+				await session.waitForScan(
+					path.join(extPkg, "a.txt"),
+					"initial top-level dir target scan",
+				);
+
+				const beforeDelete = session.builds;
+				fs.rmSync(extPkg, { recursive: true, force: true });
+				await session.waitForBuilds(
+					beforeDelete + 1,
+					"rebuild after deleting external context target dir",
+				);
+				expect(exported).toEqual([]);
+				await sleep(150);
+
+				const beforeRecreate = session.builds;
+				fs.mkdirSync(extPkg, { recursive: true });
+				await session.waitForBuilds(
+					beforeRecreate + 1,
+					"rebuild after recreating empty external context target dir",
+				);
+				expect(exported).toEqual([]);
+				await sleep(150);
+
+				const beforeAddB = session.builds;
+				fs.writeFileSync(path.join(extPkg, "b.txt"), "B1");
+				await session.waitForBuilds(
+					beforeAddB + 1,
+					"rebuild after adding b.txt inside recreated external context target dir",
+				);
+				expect(exported).toEqual(["b.txt:B1"]);
+				await sleep(150);
+
+				const beforeEdit = session.builds;
+				fs.writeFileSync(path.join(extPkg, "b.txt"), "B2");
+				await session.waitForBuilds(
+					beforeEdit + 1,
+					"rebuild after editing b.txt inside recreated top-level dir target",
+				);
+				expect(exported).toEqual(["b.txt:B2"]);
+			} finally {
+				await session.close();
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		},
+	},
 ];
