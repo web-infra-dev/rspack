@@ -6,7 +6,7 @@ use crate::{
     CREATE_REQUIRE_EVALUATED_TAG, JavascriptParserPlugin, is_create_require_namespace_member,
     is_create_require_specifier,
   },
-  visitors::JavascriptParser,
+  visitors::{CallHooksName, JavascriptParser},
 };
 
 #[inline]
@@ -19,21 +19,17 @@ pub fn eval_call_expression<'parser>(
   let callee = expression.callee(ast);
   if let Some(identifier) = callee.as_identifier_reference(ast) {
     let name = ast.get_utf8(identifier.name(ast));
-    let is_create_require = parser.javascript_options.is_create_require_enabled()
-      && is_create_require_specifier(parser, name);
-    let evaluated = if is_create_require {
-      parser.call_hooks_name(name, |parser, for_name| {
+    let evaluated = if parser.javascript_options.is_create_require_enabled()
+      && !is_create_require_specifier(parser, name)
+      && let evaluated = parser.evaluate_expression(callee)
+      && evaluated.is_identifier()
+      && evaluated.identifier() == CREATE_REQUIRE_EVALUATED_TAG
+    {
+      drive.evaluate_call_expression(parser, CREATE_REQUIRE_EVALUATED_TAG, expression)
+    } else {
+      identifier.call_hooks_name(parser, |parser, for_name| {
         drive.evaluate_call_expression(parser, for_name, expression)
       })
-    } else if parser.javascript_options.is_create_require_enabled() {
-      let evaluated = parser.evaluate_expression(callee);
-      if evaluated.is_identifier() && evaluated.identifier() == CREATE_REQUIRE_EVALUATED_TAG {
-        drive.evaluate_call_expression(parser, CREATE_REQUIRE_EVALUATED_TAG, expression)
-      } else {
-        drive.evaluate_call_expression(parser, name, expression)
-      }
-    } else {
-      drive.evaluate_call_expression(parser, name, expression)
     };
     if evaluated.is_some() {
       return evaluated;

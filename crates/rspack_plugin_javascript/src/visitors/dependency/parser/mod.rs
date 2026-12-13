@@ -512,6 +512,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) prev_statement: Option<StatementPath>,
   pub is_esm: bool,
   pub(crate) const_initializers: FxHashMap<SymbolId, Expr>,
+  property_key_reads: Option<u8>,
   property_accesses: Vec<walk::PropertyAccess>,
   pub(crate) destructuring_assignment_properties: DestructuringAssignmentPropertiesMap,
   pub(crate) dynamic_import_references: ImportsReferencesState,
@@ -716,6 +717,7 @@ impl<'parser> JavascriptParser<'parser> {
       module_identifier,
       member_expr_in_optional_chain: false,
       const_initializers: Default::default(),
+      property_key_reads: None,
       property_accesses: Vec::new(),
       destructuring_assignment_properties: Default::default(),
       dynamic_import_references: Default::default(),
@@ -1820,6 +1822,11 @@ impl<'parser> JavascriptParser<'parser> {
         }
       }
       ExprData::MemberExpression(member) => eval::eval_member_expression(self, member, expr),
+      ExprData::IdentifierReference(ident)
+        if self.property_key_reads.is_some() && self.active_synthetic_ast.is_none() =>
+      {
+        self.evaluate_key_binding(ident)
+      }
       ExprData::IdentifierReference(ident) => {
         let span = ident.span(ast);
         let name = ast.get_utf8(ident.name(ast));

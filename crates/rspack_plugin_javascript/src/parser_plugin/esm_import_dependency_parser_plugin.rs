@@ -223,11 +223,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     } else {
       return None;
     };
-    let left = parser.evaluate_static_property_key(expr.left(ast))?;
+    let left = parser.evaluate_property_key(expr.left(ast))?;
+    if !left.can_rewrite {
+      return None;
+    }
     let members = right.members().map_or_default(|v| v.as_slice());
     let direct_import = members.is_empty();
     ids.extend(members.iter().cloned());
-    ids.push(left);
+    ids.push(left.name);
 
     let expr_span = expr.span(ast);
     let range = DependencyRange::from(expr_span);

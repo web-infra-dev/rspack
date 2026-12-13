@@ -9,6 +9,7 @@ import * as SliceNs from "./camera?slice-key";
 import * as ScopedNs from "./camera?scoped";
 import * as OpaqueNs from "./camera?opaque";
 import * as RegexNs from "./camera?regex";
+import { url, directUrl } from "./meta";
 
 const outerKey = "Camera";
 const prefix = "Cam";
@@ -16,11 +17,17 @@ const scopedKey = prefix + "era";
 const String = () => "Camera";
 const opaqueKey = String("Unused");
 const missingKey = "miss" + "ing";
+const fullKey = "missing!";
+const sliced = fullKey.slice(0, 7);
+const type = typeof 42;
 
 it("preserves export guards for statically evaluated keys", () => {
   if (MISSING_KEY in InNs) InNs.missing();
   if ("missing!".slice(0, 7) in InNs) InNs.missing();
   if (missingKey in InNs) InNs.missing();
+  if (sliced in InNs) InNs.missing();
+  if (fullKey.slice(0, 7) in InNs) InNs.missing();
+  if (type in InNs) InNs.number();
   const local = "missing";
   const sub = "sub";
   if (local in Icons[sub]) Icons.sub.missing();
@@ -31,6 +38,10 @@ it("keeps the import reachable when the runtime namespace inherits a key", () =>
   const key = "toString";
   const read = () => key in InNs ? InNs.Camera() : "absent";
   expect(read()).toBe(key in InNs ? "camera" : "absent");
+});
+
+it("resolves computed import.meta keys in modules without imports", () => {
+  expect(url).toBe(directUrl);
 });
 
 it("keeps the JSON receiver of a computed prototype method", () => {
@@ -151,6 +162,7 @@ it("preserves runtime coercion of regular expression keys", () => {
 // Run during module evaluation, before the top-level binding is initialized.
 expect(() => ShortNs[lateKey]).toThrow(ReferenceError);
 expect(() => lateKey in ShortNs).toThrow(ReferenceError);
+expect(() => lateKey.slice(0, 6) in ShortNs).toThrow(ReferenceError);
 expect(() => {
   const { [lateKey]: camera } = ShortNs;
   return camera;

@@ -229,10 +229,10 @@ impl JavascriptParser<'_> {
       let range = Some(key.span(ast).into());
       let (id, range) = match ast.property_key_data(key) {
         PropertyKeyData::IdentifierName(id) => (Atom::from(ast.get_utf8(id.name(ast))), range),
-        PropertyKeyData::Expr(expr) => match self.evaluate_static_property_key(expr) {
-          Some(id) => (id, range),
-          None => (self.evaluate_tree_shaking_key(expr)?, None),
-        },
+        PropertyKeyData::Expr(expr) => {
+          let key = self.evaluate_property_key(expr)?;
+          (key.name, if key.can_rewrite { range } else { None })
+        }
       };
 
       keys.insert(DestructuringAssignmentProperty {

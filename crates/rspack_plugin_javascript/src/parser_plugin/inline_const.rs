@@ -13,7 +13,7 @@ use crate::{
 };
 
 pub const INLINABLE_CONST_TAG: &str = "inlinable const";
-const MAX_EVALUATED_CONST_STRING_LEN: usize = 4096;
+pub(crate) const MAX_EVALUATED_CONST_STRING_LEN: usize = 4096;
 
 #[derive(Debug, Clone)]
 pub enum EvaluatedConstValue {
@@ -80,9 +80,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
     }
     let name = declarator.id(ast).as_binding_identifier(ast)?;
     let init = declarator.init(ast)?;
-    // An `in` test can guard a missing export even with usedExports disabled.
-    if parser.last_esm_import_order != 0
-      && parser.active_synthetic_ast.is_none()
+    // Destructuring (including import.meta) can use computed keys without imports.
+    if parser.active_synthetic_ast.is_none()
       && let Some(symbol) = parser.ast.semantic.symbol_of(name.node_id())
     {
       parser.const_initializers.insert(symbol, init);

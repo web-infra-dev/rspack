@@ -14,7 +14,7 @@ use super::{
     ExportDefaultDeclaration, formal_parameter_patterns, formal_parameter_patterns_with_defaults,
     formal_parameters_are_simple_identifiers, simple_assignment_target_identifier,
   },
-  member_property_to_atom, object_and_members_to_name,
+  object_and_members_to_name,
 };
 use crate::{
   Atom,
@@ -1843,7 +1843,11 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_property_base(&mut self, object: Expr, access: PropertyAccess) {
-    if !self.tracks_import_properties() {
+    if self.last_esm_import_order == 0
+      || self.active_synthetic_ast.is_some()
+      || (!self.compiler_options.optimization.used_exports.is_enable()
+        && self.dependencies_in_branch_guard.is_none())
+    {
       self.walk_expression(object);
       return;
     }
@@ -1871,9 +1875,7 @@ impl JavascriptParser<'_> {
         {
           let name = match ast.property_key_data(member.property(ast)) {
             PropertyKeyData::IdentifierName(id) => Some(Atom::from(ast.get_utf8(id.name(ast)))),
-            PropertyKeyData::Expr(key) => {
-              member_property_to_atom(ast, key).or_else(|| self.evaluate_tree_shaking_key(key))
-            }
+            PropertyKeyData::Expr(key) => self.evaluate_property_key(key).map(|key| key.name),
           };
           let Some(name) = name else { break };
           names.push(name);
@@ -1881,8 +1883,8 @@ impl JavascriptParser<'_> {
           is_call = call;
         }
         PropertyAccess::In(expr) if expr.right(ast).span(ast) == span => {
-          if let Some(key) = self.evaluate_tree_shaking_key(expr.left(ast)) {
-            names.push(key);
+          if let Some(key) = self.evaluate_property_key(expr.left(ast)) {
+            names.push(key.name);
             in_span = Some(expr.span(ast));
           }
           break;
