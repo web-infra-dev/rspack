@@ -10,6 +10,7 @@ import type { Compilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
 import type { LoaderObject } from '../loader-runner';
 import { serializeLoaderOptionsForParallel } from '../loader-runner/parallel';
+import { registerParallelLoader } from '../loader-runner/parallel-v2/service';
 import { setMaxWorkers } from '../loader-runner/service';
 import type { Logger } from '../logging/Logger';
 import type { Module } from '../Module';
@@ -658,8 +659,11 @@ function createRawModuleRuleUsesImpl(
     }
     const parallel = createRawLoaderParallel(use.parallel);
     let optionsSerialized: Buffer | undefined;
-    if (parallel !== undefined && !isBuiltin) {
-      optionsSerialized = serializeLoaderOptionsForParallel(use.options);
+    if (parallel !== undefined) {
+      if (!isBuiltin) {
+        optionsSerialized = serializeLoaderOptionsForParallel(use.options);
+      }
+      registerParallelLoader(options.compiler);
     }
     const hasLoaderMetadata =
       cacheVersion !== undefined ||

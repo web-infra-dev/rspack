@@ -5,10 +5,14 @@ use std::{
   ffi::c_void,
   ptr::{self, NonNull},
   rc::Rc,
+  sync::{
+    LazyLock, Mutex,
+    atomic::{AtomicUsize, Ordering},
+  },
 };
 
 use napi::{Env, Result, bindgen_prelude::*, sys};
-use rspack_collections::IdentifierMap;
+use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{CompilerId, ModuleIdentifier};
 use rspack_napi::OneShotRef;
 use rustc_hash::FxHashMap;
@@ -61,6 +65,44 @@ struct Instance {
 type Instances = FxHashMap<CompilerId, IdentifierMap<Instance>>;
 thread_local! {
   static MODULE_INSTANCE_REFS: RefCell<Instances> = RefCell::default();
+}
+
+static STALE_BUILD_INFO_COUNT: AtomicUsize = AtomicUsize::new(0);
+static STALE_BUILD_INFO: LazyLock<Mutex<FxHashMap<CompilerId, IdentifierSet>>> =
+  LazyLock::new(Default::default);
+
+pub(crate) fn mark_build_info_stale(compiler_id: CompilerId, identifier: ModuleIdentifier) {
+  let mut stale = STALE_BUILD_INFO
+    .lock()
+    .expect("stale build info lock poisoned");
+  if stale.entry(compiler_id).or_default().insert(identifier) {
+    STALE_BUILD_INFO_COUNT.fetch_add(1, Ordering::Release);
+  }
+}
+
+pub(crate) fn take_build_info_stale(
+  compiler_id: CompilerId,
+  identifier: &ModuleIdentifier,
+) -> bool {
+  if STALE_BUILD_INFO_COUNT.load(Ordering::Acquire) == 0 {
+    return false;
+  }
+  let mut stale = STALE_BUILD_INFO
+    .lock()
+    .expect("stale build info lock poisoned");
+  let removed = if let Some(modules) = stale.get_mut(&compiler_id) {
+    let removed = modules.remove(identifier);
+    if modules.is_empty() {
+      stale.remove(&compiler_id);
+    }
+    removed
+  } else {
+    false
+  };
+  if removed {
+    STALE_BUILD_INFO_COUNT.fetch_sub(1, Ordering::AcqRel);
+  }
+  removed
 }
 
 pub(crate) fn is_current_handle(handle: &ModuleHandle) -> bool {
@@ -132,11 +174,19 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
       if value.has_ptr() {
         instance.handle.set_direct_access(&mut value);
       }
-      Ok(Some(Object::from_raw(env.raw(), object)))
+      let stale_handle = take_build_info_stale(value.compiler_id, &value.identifier)
+        .then(|| Rc::clone(&instance.handle));
+      Ok(Some((Object::from_raw(env.raw(), object), stale_handle)))
     })?;
-    if let Some(object) = cached {
+    if let Some((object, stale_handle)) = cached {
+      if let Some(handle) = stale_handle
+        && let Some(mut build_info) = handle.get_build_info_ref(env)?
+      {
+        crate::build_info::refresh_build_info_extras(env, &handle, &mut build_info)?;
+      }
       return Ok(object);
     }
+    take_build_info_stale(value.compiler_id, &value.identifier);
   }
   let kind = ModuleKind::from(value.type_id);
   let compiler_id = value.compiler_id;
@@ -187,6 +237,14 @@ fn wrap(env: &Env, object: Object<'_>, handle: &Rc<ModuleHandle>) -> Result<()> 
 }
 
 pub(crate) fn cleanup_compiler(compiler_id: &CompilerId) {
+  if STALE_BUILD_INFO_COUNT.load(Ordering::Acquire) != 0 {
+    let mut stale = STALE_BUILD_INFO
+      .lock()
+      .expect("stale build info lock poisoned");
+    if let Some(modules) = stale.remove(compiler_id) {
+      STALE_BUILD_INFO_COUNT.fetch_sub(modules.len(), Ordering::AcqRel);
+    }
+  }
   let removed = MODULE_INSTANCE_REFS.with_borrow_mut(|instances| instances.remove(compiler_id));
   if let Some(modules) = &removed {
     for instance in modules.values() {
@@ -197,6 +255,25 @@ pub(crate) fn cleanup_compiler(compiler_id: &CompilerId) {
 }
 
 pub(crate) fn cleanup_modules(compiler_id: &CompilerId, identifiers: &[ModuleIdentifier]) {
+  if STALE_BUILD_INFO_COUNT.load(Ordering::Acquire) != 0 {
+    let mut stale = STALE_BUILD_INFO
+      .lock()
+      .expect("stale build info lock poisoned");
+    if let Some(modules) = stale.get_mut(compiler_id) {
+      let mut removed_count = 0;
+      for identifier in identifiers {
+        if modules.remove(identifier) {
+          removed_count += 1;
+        }
+      }
+      if modules.is_empty() {
+        stale.remove(compiler_id);
+      }
+      if removed_count > 0 {
+        STALE_BUILD_INFO_COUNT.fetch_sub(removed_count, Ordering::AcqRel);
+      }
+    }
+  }
   let removed = MODULE_INSTANCE_REFS.with_borrow_mut(|instances| {
     let mut removed = Vec::new();
     if let Some(modules) = instances.get_mut(compiler_id) {

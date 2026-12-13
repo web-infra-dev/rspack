@@ -14,7 +14,9 @@ use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, W
 use rspack_napi::unknown_to_json_value;
 use rustc_hash::FxHashSet;
 
-use crate::{module::ModuleHandle, shared_properties::define_shared_properties, symbols};
+use crate::{
+  module::ModuleHandle, module_bridge, shared_properties::define_shared_properties, symbols,
+};
 
 // Record<string, Source>
 #[napi]
@@ -124,6 +126,35 @@ impl<'a> BuildInfo<'a> {
     let napi_val = unsafe { ToNapiValue::to_napi_value(raw_env, self)? };
     Ok(Object::from_raw(raw_env, napi_val))
   }
+}
+
+pub(crate) fn refresh_build_info_extras(
+  env: &Env,
+  module: &ModuleHandle,
+  build_info: &mut Object<'_>,
+) -> napi::Result<()> {
+  // Snapshot Rust extras before mutating JS properties so user setters cannot
+  // re-enter while borrowing the compiler or module.
+  let extras = module.with_local_ref(|module| Ok(module.build_info().extras.clone()))?;
+
+  for key in Object::keys(build_info)? {
+    if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) && !extras.contains_key(&key) {
+      let js_key = env.create_string(&key)?;
+      build_info.delete_property(js_key)?;
+    }
+  }
+
+  for (key, value) in &extras {
+    if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
+      continue;
+    }
+    let js_key = env.create_string(key)?;
+    let napi_val = unsafe { ToNapiValue::to_napi_value(env.raw(), value)? };
+    let js_val = unsafe { Unknown::from_raw_unchecked(env.raw(), napi_val) };
+    build_info.set_property(js_key, js_val)?;
+  }
+
+  Ok(())
 }
 
 fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) -> napi::Result<()> {
@@ -287,8 +318,20 @@ impl ToNapiValue for BuildInfo<'_> {
               let _borrow_scope = napi::bindgen_prelude::NativeBorrowScope::new();
               let this: &mut KnownBuildInfo =
                 FromNapiMutRef::from_napi_mut_ref(env.raw(), object.raw())?;
+              let is_worker = this
+                .module
+                .upgrade()
+                .is_some_and(|module| module.is_worker());
+              let compiler_id = this.compiler_id;
+              let identifier = this.identifier;
               this.with_mut(|module| {
-                module.build_result_mut().build_info_mut().extras = extras;
+                let target = &mut module.build_result_mut().build_info_mut().extras;
+                if *target != extras {
+                  *target = extras;
+                  if is_worker {
+                    module_bridge::mark_build_info_stale(compiler_id, identifier);
+                  }
+                }
                 Ok(())
               })
             })?;

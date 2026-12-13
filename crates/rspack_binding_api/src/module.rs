@@ -137,8 +137,13 @@ pub fn module_get_build_info<'env>(
   let mut this = module;
   let raw_env = env.raw();
   let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
-  if let Some(r) = &*reference.build_info_ref.borrow() {
-    return r.as_object(env);
+  let stale = !reference.is_worker()
+    && module_bridge::take_build_info_stale(reference.compiler_id, &reference.identifier);
+  if let Some(mut build_info) = reference.get_build_info_ref(env)? {
+    if stale {
+      crate::build_info::refresh_build_info_extras(env, &reference, &mut build_info)?;
+    }
+    return Ok(build_info);
   }
   let mut build_info = BuildInfo::new(&reference).get_jsobject(env)?;
   this.set_property(
@@ -186,6 +191,9 @@ pub fn module_set_build_info(
     new_instance,
   )?;
   *reference.build_info_ref.borrow_mut() = Some(WeakRef::new(raw_env, &mut new_instance)?);
+  if !reference.is_worker() {
+    module_bridge::take_build_info_stale(reference.compiler_id, &reference.identifier);
+  }
   Ok(())
 }
 
@@ -298,6 +306,22 @@ impl ModuleHandle {
       original_source_ref: RefCell::new(None),
       build_info_ref: RefCell::new(None),
     }
+  }
+
+  pub(crate) fn is_worker(&self) -> bool {
+    self.worker
+  }
+
+  pub(crate) fn get_build_info_ref<'env>(
+    &self,
+    env: &'env Env,
+  ) -> napi::Result<Option<Object<'env>>> {
+    self
+      .build_info_ref
+      .borrow()
+      .as_ref()
+      .map(|r| r.as_object(env))
+      .transpose()
   }
 
   pub(crate) fn set_direct_access(&self, value: &mut ModuleObject) {

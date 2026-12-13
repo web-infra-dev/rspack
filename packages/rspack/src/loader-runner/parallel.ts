@@ -34,6 +34,10 @@ export function markParallelCompiler(compiler: Compiler): boolean {
   return true;
 }
 
+export function hasParallelCompiler(compiler: Compiler): boolean {
+  return parallelCompilers.has(compiler);
+}
+
 export function serializeLoaderOptionsForParallel(
   value: unknown,
 ): Buffer | undefined {

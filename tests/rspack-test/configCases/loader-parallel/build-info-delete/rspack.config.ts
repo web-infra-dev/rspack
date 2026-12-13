@@ -18,6 +18,12 @@ class Plugin {
 
       const all = moduleOf('lib2.js')!.buildInfo;
       expect(Object.hasOwn(all, 'onlyKey')).toBe(false);
+
+      const three = moduleOf('lib3.js')!.buildInfo;
+      expect(Object.hasOwn(three, 'dropOnMain')).toBe(false);
+      expect(three.keep).toBe('kept');
+      expect(three.addedOnMain).toBe('yes');
+      expect(three.verified).toBe(true);
     });
   }
 }
@@ -42,6 +48,22 @@ export default defineConfig({
             options: {},
           },
           { loader: './seed-single-loader.mjs' },
+        ],
+      },
+      {
+        test: /lib3\.js/,
+        use: [
+          {
+            loader: './worker-verify-delete-loader.mjs',
+            parallel: true,
+            options: {},
+          },
+          { loader: './main-delete-loader.mjs' },
+          {
+            loader: './worker-seed-loader.mjs',
+            parallel: true,
+            options: {},
+          },
         ],
       },
     ],
