@@ -1,7 +1,7 @@
 use rspack_util::swc::AstSubRangeExt;
 use swc_next_ecma_ast::{
-  Ast, BinaryOperator, Expr, ExprData, IdentifierReference, LogicalOperator, UnaryOperator, Visit,
-  VisitWith,
+  Ast, BinaryOperator, Expr, ExprData, GetSpan, IdentifierReference, LogicalOperator,
+  UnaryOperator, Visit, VisitWith,
 };
 
 use super::{JavascriptParser, member_property_to_atom};
@@ -54,7 +54,7 @@ impl<'parser> JavascriptParser<'parser> {
       return None;
     }
     let value = self.evaluate_expression(expr);
-    if value.could_have_side_effects() {
+    if value.could_have_side_effects() || value.is_primitive_type() != Some(true) {
       return None;
     }
     value.as_string().map(Atom::from)
@@ -62,13 +62,14 @@ impl<'parser> JavascriptParser<'parser> {
 
   pub(crate) fn tracks_import_properties(&self) -> bool {
     self.last_esm_import_order != 0
-      && self.compiler_options.optimization.used_exports.is_enable()
       && self.active_synthetic_ast.is_none()
+      && (self.compiler_options.optimization.used_exports.is_enable()
+        || self.dependencies_in_branch_guard.is_some())
   }
 
   /// A computed key can identify an export without being safe to replace in the source.
   /// In particular, reading a const before initialization must still throw.
-  pub(crate) fn evaluate_tree_shaking_key(&self, expr: Expr) -> Option<Atom> {
+  pub(crate) fn evaluate_tree_shaking_key(&mut self, expr: Expr) -> Option<Atom> {
     if !self.tracks_import_properties() {
       return None;
     }
@@ -84,14 +85,14 @@ impl<'parser> JavascriptParser<'parser> {
   /// Use the binding at each reference, even when an initializer comes from an outer scope.
   /// One budget for the entire expression bounds cycles and repeated expansion of aliases.
   fn property_key_value(
-    &self,
+    &mut self,
     expr: Expr,
     remaining: &mut u8,
   ) -> Option<BasicEvaluatedExpression<'parser>> {
     *remaining = remaining.checked_sub(1)?;
     let ast = self.ast.ast;
-    let mut child = |expr| self.property_key_value(expr, remaining);
     let mut result = BasicEvaluatedExpression::new();
+    let mut child = |expr| self.property_key_value(expr, remaining);
     match ast.expr_data(expr) {
       ExprData::IdentifierReference(ident) => {
         let semantic = self.ast.semantic;
@@ -100,12 +101,12 @@ impl<'parser> JavascriptParser<'parser> {
           return None;
         }
         if let Some(symbol) = reference.symbol {
-          return child(*self.const_initializers.get(&symbol)?);
+          return self.property_key_value(*self.const_initializers.get(&symbol)?, remaining);
         }
-        if ast.get_utf8(ident.name(ast)) != "undefined" {
+        result = self.evaluate_free_identifier(ast.get_utf8(ident.name(ast)), ident.span(ast))?;
+        if result.could_have_side_effects() || !result.is_compile_time_value() {
           return None;
         }
-        result.set_undefined();
       }
       ExprData::UnaryExpression(expr) => {
         let value = child(expr.argument(ast))?;

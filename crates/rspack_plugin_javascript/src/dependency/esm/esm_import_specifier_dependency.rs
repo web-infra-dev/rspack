@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
@@ -146,6 +146,17 @@ impl ESMImportSpecifierDependency {
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {
     mg.get_dep_meta_if_existing(&self.id)
       .map_or(self.ids.as_slice(), |meta| meta.ids.as_slice())
+  }
+
+  /// Usage analysis and branch guards see the complete path. Codegen only replaces
+  /// the static prefix returned by `get_ids`.
+  pub(crate) fn referenced_ids<'a>(&'a self, mg: &'a ModuleGraph) -> Cow<'a, [Atom]> {
+    let ids = self.get_ids(mg);
+    match self.properties.as_deref() {
+      Some(ImportProperties::Computed(suffix)) if ids.is_empty() => Cow::Borrowed(&suffix.names),
+      Some(ImportProperties::Computed(suffix)) => Cow::Owned([ids, &suffix.names].concat()),
+      _ => Cow::Borrowed(ids),
+    }
   }
 
   pub fn imported_name(&self) -> &Atom {
@@ -299,17 +310,8 @@ impl Dependency for ESMImportSpecifierDependency {
     exports_info_artifact: &ExportsInfoArtifact,
     _runtime: Option<&RuntimeSpec>,
   ) -> Vec<ReferencedExport> {
-    let mut ids = self.get_ids(module_graph);
-    let mut method_call = self.call && !self.direct_import;
-    let mut namespace_object_as_context = self.namespace_object_as_context;
-    let mut path;
-    if let Some(ImportProperties::Computed(suffix)) = self.properties.as_deref() {
-      path = ReferencedExportPath::from(ids);
-      path.extend(suffix.names.iter().cloned());
-      ids = &path;
-      method_call = suffix.is_call;
-      namespace_object_as_context = suffix.namespace_object_as_context;
-    }
+    let path = self.referenced_ids(module_graph);
+    let mut ids = path.as_ref();
     if ids.is_empty() {
       return self.get_referenced_exports_in_destructuring(None);
     }
@@ -347,6 +349,15 @@ impl Dependency for ESMImportSpecifierDependency {
       }
     }
 
+    let (method_call, namespace_object_as_context) = match self.properties.as_deref() {
+      Some(ImportProperties::Computed(suffix)) => {
+        (suffix.is_call, suffix.namespace_object_as_context)
+      }
+      _ => (
+        self.call && !self.direct_import,
+        self.namespace_object_as_context,
+      ),
+    };
     if method_call
       && (namespace_object_as_context
         || should_reference_call_receiver(
@@ -698,7 +709,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
       return;
     }
 
-    if dep.evaluated_in_operator {
+    if dep.evaluated_in_operator && dep.properties.is_none() {
       return self.render_evaluated_in_operator(
         ids,
         dep,

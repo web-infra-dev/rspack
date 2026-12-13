@@ -95,17 +95,7 @@ pub(crate) fn member_property_to_atom(ast: &Ast<'_>, expr: Expr) -> Option<Atom>
       Atom::from(rspack_util::ryu_js::Buffer::new().format(node.value(ast)))
     }
     ExprData::BigIntLiteral(node) => Atom::from(node.value(ast)?.to_string()),
-    ExprData::RegExpLiteral(node) => {
-      let pattern = ast.get_utf8(node.pattern(ast));
-      let mut flags = ast.get_utf8(node.flags(ast)).chars().collect::<Vec<_>>();
-      flags.sort_unstable();
-      let mut property = String::with_capacity(pattern.len() + flags.len() + 2);
-      property.push('/');
-      property.push_str(pattern);
-      property.push('/');
-      property.extend(flags);
-      Atom::from(property)
-    }
+    // Object keys (including RegExp literals) require runtime ToPropertyKey.
     _ => return None,
   })
 }
@@ -133,8 +123,7 @@ fn member_property_key_data_can_be_atom(ast: &Ast<'_>, key: PropertyKeyData) -> 
       ExprData::BooleanLiteral(_)
       | ExprData::NullLiteral(_)
       | ExprData::NumericLiteral(_)
-      | ExprData::BigIntLiteral(_)
-      | ExprData::RegExpLiteral(_) => true,
+      | ExprData::BigIntLiteral(_) => true,
       _ => false,
     },
     PropertyKeyData::IdentifierName(_) => false,
@@ -1847,10 +1836,8 @@ impl<'parser> JavascriptParser<'parser> {
           .resolve_identifier(self.ast, ident, resolution)
         {
           call_hooks_name::call_hooks_info(state, self, evaluate)
-        } else if name == "undefined" {
-          Some(eval::evaluate_to_undefined(span.real_lo(), span.real_hi()))
         } else {
-          evaluate(self, name)
+          self.evaluate_free_identifier(name, span)
         };
         result.or_else(|| {
           // Hooks can change binding state, but not this AST's resolution.
@@ -1913,6 +1900,19 @@ impl<'parser> JavascriptParser<'parser> {
       }
       _ => None,
     }
+  }
+
+  // Plugin replacements also apply to the global `undefined`.
+  fn evaluate_free_identifier(
+    &mut self,
+    name: &str,
+    span: Span,
+  ) -> Option<BasicEvaluatedExpression<'parser>> {
+    let (start, end) = (span.real_lo(), span.real_hi());
+    self
+      .plugin_drive()
+      .evaluate_identifier(self, name, None, start, end)
+      .or_else(|| (name == "undefined").then(|| eval::evaluate_to_undefined(start, end)))
   }
 
   pub fn to_dependency_location(&mut self, range: DependencyRange) -> Option<DependencyLocation> {

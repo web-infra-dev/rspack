@@ -71,11 +71,11 @@ pub fn is_dependency_export_presence_guarded(
     {
       return false;
     }
-    let guard_ids = guard_dep.get_ids(module_graph);
+    let guard_ids = guard_dep.referenced_ids(module_graph);
     if guard_ids.is_empty() {
       return false;
     }
-    guard_ids == dependency.get_ids(module_graph)
+    guard_ids.as_ref() == dependency.get_ids(module_graph)
   }
 
   fn implies_export_presence(
@@ -318,7 +318,8 @@ fn resolve_esm_imported_in_operator_guard(
   module_graph_cache: &ModuleGraphCacheArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> Option<bool> {
-  let ids = dependency.get_ids(module_graph);
+  let path = dependency.referenced_ids(module_graph);
+  let ids = path.as_ref();
   let Some(first) = ids.first() else {
     return Some(true);
   };

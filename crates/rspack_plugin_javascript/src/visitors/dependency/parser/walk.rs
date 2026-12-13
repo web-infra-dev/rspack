@@ -1848,15 +1848,19 @@ impl JavascriptParser<'_> {
   }
 
   /// Collect only the suffix still evaluated by JavaScript after the static import prefix.
-  pub(crate) fn referenced_property_access(&self, mut span: Span) -> Option<ReferencedSpecifier> {
+  pub(crate) fn referenced_property_access(
+    &mut self,
+    mut span: Span,
+  ) -> Option<(ReferencedSpecifier, Option<Span>)> {
     if self.property_accesses.is_empty() || self.active_synthetic_ast.is_some() {
       return None;
     }
     let ast = self.ast.ast;
     let mut names = Vec::new();
     let mut is_call = false;
-    for &access in self.property_accesses.iter().rev() {
-      match access {
+    let mut in_span = None;
+    for i in (0..self.property_accesses.len()).rev() {
+      match self.property_accesses[i] {
         PropertyAccess::Member(member, call)
           if member.object(ast).span(ast) == span && !member.optional(ast) =>
         {
@@ -1872,7 +1876,10 @@ impl JavascriptParser<'_> {
           is_call = call;
         }
         PropertyAccess::In(expr) if expr.right(ast).span(ast) == span => {
-          names.extend(self.evaluate_tree_shaking_key(expr.left(ast)));
+          if let Some(key) = self.evaluate_tree_shaking_key(expr.left(ast)) {
+            names.push(key);
+            in_span = Some(expr.span(ast));
+          }
           break;
         }
         _ => break,
@@ -1882,11 +1889,12 @@ impl JavascriptParser<'_> {
       return None;
     }
     let strict = self.javascript_options.strict_this_context_on_imports == Some(true);
-    Some(if is_call {
+    let suffix = if is_call {
       ReferencedSpecifier::new_call(names, strict)
     } else {
       ReferencedSpecifier::new(names)
-    })
+    };
+    Some((suffix, in_span))
   }
 
   fn walk_binary_expression(&mut self, expr: BinaryExpression) {

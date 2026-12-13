@@ -8,16 +8,23 @@ import * as LongKeyNs from "./camera?long-key";
 import * as SliceNs from "./camera?slice-key";
 import * as ScopedNs from "./camera?scoped";
 import * as OpaqueNs from "./camera?opaque";
+import * as RegexNs from "./camera?regex";
 
 const outerKey = "Camera";
 const prefix = "Cam";
 const scopedKey = prefix + "era";
 const String = () => "Camera";
 const opaqueKey = String("Unused");
+const missingKey = "miss" + "ing";
 
 it("preserves export guards for statically evaluated keys", () => {
   if (MISSING_KEY in InNs) InNs.missing();
   if ("missing!".slice(0, 7) in InNs) InNs.missing();
+  if (missingKey in InNs) InNs.missing();
+  const local = "missing";
+  const sub = "sub";
+  if (local in Icons[sub]) Icons.sub.missing();
+  expect(local in Icons.sub ? Icons.sub.missing() : "absent").toBe("absent");
 });
 
 it("narrows namespace reads and calls without rewriting runtime keys", () => {
@@ -104,6 +111,22 @@ it("keeps calls to a shadowed built-in in computed keys", () => {
   const { [String("missing")]: camera } = OpaqueNs;
   expect(camera()).toBe("camera");
   expect(calls).toBe(2);
+});
+
+it("preserves runtime coercion of regular expression keys", () => {
+  const original = RegExp.prototype.toString;
+  let calls = 0;
+  try {
+    RegExp.prototype.toString = () => {
+      calls++;
+      return "Camera";
+    };
+    const has = /abc/ in RegexNs;
+    const { [/abc/]: camera } = RegexNs;
+    expect([has, camera(), calls]).toEqual([true, "camera", 2]);
+  } finally {
+    RegExp.prototype.toString = original;
+  }
 });
 
 // Run during module evaluation, before the top-level binding is initialized.

@@ -80,7 +80,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
     }
     let name = declarator.id(ast).as_binding_identifier(ast)?;
     let init = declarator.init(ast)?;
-    if parser.tracks_import_properties()
+    // An `in` test can guard a missing export even with usedExports disabled.
+    if parser.last_esm_import_order != 0
+      && parser.active_synthetic_ast.is_none()
       && let Some(symbol) = parser.ast.semantic.symbol_of(name.node_id())
     {
       parser.const_initializers.insert(symbol, init);
