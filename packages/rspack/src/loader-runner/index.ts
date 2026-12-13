@@ -15,18 +15,14 @@ import {
   type RawResolveOptionsWithDependencyType,
 } from '@rspack/binding';
 
-import {
-  commitCustomFieldsToRust,
-  pickCustomBuildInfoFields,
-} from '../BuildInfo';
+import { commitCustomFieldsToRust } from '../BuildInfo';
 import type { Compilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
 import type { Diagnostic, LoaderContext } from '../config/adapterRuleUse';
 import { NormalModule } from '../NormalModule';
 import { JavaScriptTracer } from '../trace';
 import { MODULE_BUILD_INFO_SYMBOL } from '../util/symbols';
-import { createParallelV1Handlers } from './parallel-v1/handlers';
-import * as pool from './parallel-v1/service';
+import { createParallelV1Executor } from './parallel-v1';
 import {
   executeLoaderChain,
   initCommonLoaderContext,
@@ -35,18 +31,11 @@ import {
   LoaderResolverCache,
   pushFormattedDiagnostic,
 } from './shared';
-import {
-  convertArgs,
-  extractLoaderName,
-  getCurrentLoader,
-  loadLoader,
-  runSyncOrAsync,
-} from './utils';
+import { extractLoaderName, loadLoader } from './utils';
 
 export { LoaderObject };
 
 const LOADER_PROCESS_NAME = 'Loader Analysis';
-const IS_WASM = Boolean(process.env.WASM);
 
 export function createLoaderRunner(compiler: Compiler) {
   return runLoaders.bind(null, compiler, new LoaderResolverCache());
@@ -191,173 +180,16 @@ export async function runLoaders(
   }
   getDependencies()?.mergeChanges();
 
-  const enableParallelism = (
-    currentLoaderObject: LoaderObject | null | undefined,
-  ) => {
-    // A buffer backed by WASM linear memory retains the entire backing store
-    // after crossing the worker boundary, so a cached loader must stay on the
-    // main thread to avoid copying the whole WASM memory through N-API.
-    if (IS_WASM && currentLoaderObject?.cache) return false;
-
-    return Boolean(currentLoaderObject?.parallel);
-  };
-
-  const getWorkerLoaderSpan = () => {
-    let start = loaderContext.loaderIndex;
-    let end = start + 1;
-
-    if (loaderState === JsLoaderState.Pitching) {
-      while (
-        end < loaderChainEnd &&
-        enableParallelism(loaderContext.loaders[end])
-      ) {
-        end++;
-      }
-    } else {
-      while (
-        start > loaderChainStart &&
-        enableParallelism(loaderContext.loaders[start - 1])
-      ) {
-        start--;
-      }
-    }
-
-    return { start, end };
-  };
-
-  const getWorkerLoaderContext = () => {
-    const normalModule =
-      loaderContext._module instanceof NormalModule
-        ? loaderContext._module
-        : undefined;
-    const workerLoaderSpan = getWorkerLoaderSpan();
-    const workerLoaderContext = {
-      version: loaderContext.version,
-      hot: loaderContext.hot,
-      context: loaderContext.context,
-      resourcePath: loaderContext.resourcePath,
-      resourceQuery: loaderContext.resourceQuery,
-      resourceFragment: loaderContext.resourceFragment,
-      resource: loaderContext.resource,
-      mode: loaderContext.mode,
-      sourceMap: loaderContext.sourceMap,
-      rootContext: loaderContext.rootContext,
-      loaderIndex: loaderContext.loaderIndex,
-      loaderChainStart: workerLoaderSpan.start,
-      loaderChainEnd: workerLoaderSpan.end,
-      loaders: loaderContext.loaders.map((item, index) => {
-        let options = item.options;
-        // Do not pass options into worker, if it's not prepared to be executed
-        // in the worker thread.
-        //
-        // Aligns yielding strategy within the worker.
-        if (
-          !enableParallelism(item) ||
-          index < workerLoaderSpan.start ||
-          index >= workerLoaderSpan.end
-        ) {
-          options = undefined;
-        }
-        return {
-          ...item,
-          options,
-          pitch: undefined,
-          normal: undefined,
-          data: item.data,
-          normalExecuted: item.normalExecuted,
-          pitchExecuted: item.pitchExecuted,
-          codeFilter: item.codeFilter,
-          filterMatched: item.filterMatched,
-        };
-      }),
-
-      __internal__workerInfo: {
-        hashFunction: compiler._lastCompilation!.outputOptions.hashFunction!,
-      },
-      _compiler: {
-        options: {
-          experiments: {
-            css: compiler.options.experiments.css,
-          },
-        },
-      },
-      _compilation: {
-        hash: compiler._lastCompilation!.hash,
-        options: {
-          output: {
-            // css-loader
-            environment: compiler._lastCompilation!.outputOptions.environment,
-          },
-        },
-        // css-loader
-        outputOptions: {
-          hashSalt: compiler._lastCompilation!.outputOptions.hashSalt,
-          hashFunction: compiler._lastCompilation!.outputOptions.hashFunction,
-          hashDigest: compiler._lastCompilation!.outputOptions.hashDigest,
-          hashDigestLength:
-            compiler._lastCompilation!.outputOptions.hashDigestLength,
-        },
-      },
-      _module: {
-        type: loaderContext._module.type,
-        identifier: loaderContext._module.identifier(),
-        matchResource: normalModule?.matchResource,
-        request: normalModule?.request,
-        userRequest: normalModule?.userRequest,
-        rawRequest: normalModule?.rawRequest,
-        buildInfo: pickCustomBuildInfoFields(normalModule?.buildInfo),
-      },
-    } as any;
-    Object.assign(workerLoaderContext, compiler.options.loader);
-    return workerLoaderContext;
-  };
-
-  const isomorphoicRun = async (fn: Function, args: any[]) => {
-    const currentLoaderObject = getCurrentLoader(loaderContext);
-    const parallelism = enableParallelism(currentLoaderObject);
-    let loaderName: string | undefined;
-
-    if (traceData) {
-      loaderName = extractLoaderName(currentLoaderObject!.request);
-      JavaScriptTracer.startAsync({
-        name: loaderName,
-        trackName: loaderName,
-        processName: LOADER_PROCESS_NAME,
-        uuid: traceData.uuid,
-        args: traceData.args,
-      });
-    }
-
-    let result: any;
-    if (parallelism) {
-      result =
-        (await pool.run(
-          currentLoaderObject!.request,
-          {
-            loaderContext: getWorkerLoaderContext(),
-            loaderState,
-            args,
-          },
-          createParallelV1Handlers(compiler, loaderContext),
-        )) || [];
-    } else {
-      if (loaderState === JsLoaderState.Normal)
-        convertArgs(args, !!currentLoaderObject?.raw);
-      result = (await runSyncOrAsync(fn, loaderContext, args)) || [];
-    }
-
-    if (traceData) {
-      JavaScriptTracer.endAsync({
-        name: loaderName!,
-        trackName: loaderName!,
-        processName: LOADER_PROCESS_NAME,
-        uuid: traceData.uuid,
-        args: traceData.args,
-      });
-    }
-
-    return result;
-  };
+  const parallelV1 =
+    !IS_BROWSER && loaders.some((loader) => loader.parallel)
+      ? createParallelV1Executor({
+          compiler,
+          loaderContext,
+          loaderState,
+          loaderChainStart,
+          loaderChainEnd,
+        })
+      : undefined;
 
   await executeLoaderChain({
     target: loaderContext,
@@ -369,8 +201,32 @@ export async function runLoaders(
     loaderChainEnd,
     getDependencies,
     loadLoader: (loaderObject) => loadLoader(loaderObject, compiler),
-    shouldMarkExecuted: (loader) => !enableParallelism(loader),
-    executeLoader: (_loader, fn, args) => isomorphoicRun(fn, args),
+    shouldMarkExecuted: parallelV1?.shouldMarkExecuted,
+    executeLoader: parallelV1?.executeLoader,
+    onLoaderStart: traceData
+      ? (loader) => {
+          const loaderName = extractLoaderName(loader.request);
+          JavaScriptTracer.startAsync({
+            name: loaderName,
+            trackName: loaderName,
+            processName: LOADER_PROCESS_NAME,
+            uuid: traceData.uuid,
+            args: traceData.args,
+          });
+          return loaderName;
+        }
+      : undefined,
+    onLoaderEnd: traceData
+      ? (loaderName) => {
+          JavaScriptTracer.endAsync({
+            name: loaderName!,
+            trackName: loaderName!,
+            processName: LOADER_PROCESS_NAME,
+            uuid: traceData.uuid,
+            args: traceData.args,
+          });
+        }
+      : undefined,
   });
   if (traceData) {
     JavaScriptTracer.endAsync({
