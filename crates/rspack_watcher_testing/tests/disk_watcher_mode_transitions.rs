@@ -67,6 +67,27 @@ async fn wait_until(mut cond: impl FnMut() -> bool, msg: &str) {
   assert!(cond(), "{msg}");
 }
 
+#[cfg(target_os = "linux")]
+fn process_watches_inode(path: &Path) -> bool {
+  use std::os::unix::fs::MetadataExt;
+  let ino = fs::metadata(path).expect("stat watched dir").ino();
+  let needle = format!("ino:{ino:x}");
+  let Ok(entries) = fs::read_dir("/proc/self/fdinfo") else {
+    return false;
+  };
+  for entry in entries.flatten() {
+    let Ok(contents) = fs::read_to_string(entry.path()) else {
+      continue;
+    };
+    if contents.lines().any(|line| {
+      line.starts_with("inotify wd:") && line.split_whitespace().any(|tok| tok == needle)
+    }) {
+      return true;
+    }
+  }
+  false
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn watch_all(
   watcher: &FsWatcher,
@@ -144,6 +165,21 @@ async fn downgrading_parent_recursive_watch_preserves_child_file_delivery() {
   watch_all(&watcher, &recorder, &[], &[], &[], &[], &[], &[&unresolved]).await;
   tokio::time::sleep(Duration::from_millis(200)).await;
 
+  #[cfg(target_os = "linux")]
+  {
+    assert!(
+      process_watches_inode(&src.join("sub")),
+      "explicit child directory should remain watched on Linux after parent downgrade"
+    );
+    let fresh_after_downgrade = src.join("fresh_after_downgrade");
+    fs::create_dir(&fresh_after_downgrade).expect("create dir after downgrade");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+      !process_watches_inode(&fresh_after_downgrade),
+      "downgraded NonRecursive parent must not auto-watch newly created subdirectories"
+    );
+  }
+
   recorder.clear();
   fs::write(&entry, "NEW").expect("edit child entry");
   wait_until(
@@ -154,6 +190,31 @@ async fn downgrading_parent_recursive_watch_preserves_child_file_delivery() {
     ),
   )
   .await;
+
+  #[cfg(target_os = "linux")]
+  {
+    // Re-upgrading back to Recursive must resume auto-watching newly created subdirectories.
+    let later_unresolved = src.join("later/deep.js");
+    watch_all(
+      &watcher,
+      &recorder,
+      &[],
+      &[],
+      &[],
+      &[],
+      &[&later_unresolved],
+      &[],
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let fresh_after_reupgrade = src.join("fresh_after_reupgrade");
+    fs::create_dir(&fresh_after_reupgrade).expect("create dir after re-upgrade");
+    wait_until(
+      || process_watches_inode(&fresh_after_reupgrade),
+      "re-upgraded Recursive parent should auto-watch newly created subdirectories",
+    )
+    .await;
+  }
 
   watcher.close().await.expect("close watcher");
 }

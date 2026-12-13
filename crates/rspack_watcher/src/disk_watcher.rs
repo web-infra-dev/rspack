@@ -300,10 +300,8 @@ impl DiskWatcher {
     }
 
     for (path, mode) in new_patterns {
-      match self.watch_patterns.get(&path) {
-        Some(RecursiveMode::Recursive) => continue,
-        Some(existing) if existing == mode => continue,
-        _ => {}
+      if self.watch_patterns.get(&path) == Some(mode) {
+        continue;
       }
 
       let os_path = os_dir_path(&path);
