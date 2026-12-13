@@ -1,6 +1,8 @@
 use std::{
   collections::{VecDeque, hash_map::Entry},
-  sync::Arc,
+  hash::{Hash, Hasher},
+  ops::Deref,
+  sync::{Arc, OnceLock},
 };
 
 use rayon::prelude::*;
@@ -17,7 +19,7 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::queue::Queue;
+use rspack_util::{fx_hash::FxDashSet, queue::Queue};
 use rustc_hash::FxHashMap as HashMap;
 
 type SharedRuntimeSpec = Option<Arc<RuntimeSpec>>;
@@ -30,6 +32,29 @@ type NestedTask = (
   ExportsInfo,
   Vec<ReferencedExport>,
 );
+
+type UsedNamespaces = OnceLock<FxDashSet<(ExportsInfo, NamespaceRuntime)>>;
+
+struct NamespaceRuntime(SharedRuntimeSpec);
+
+impl PartialEq for NamespaceRuntime {
+  fn eq(&self, other: &Self) -> bool {
+    match (self.0.as_deref(), other.0.as_deref()) {
+      (Some(left), Some(right)) => std::ptr::eq(left, right) || left.deref() == right.deref(),
+      (None, None) => true,
+      _ => false,
+    }
+  }
+}
+
+impl Eq for NamespaceRuntime {}
+
+impl Hash for NamespaceRuntime {
+  fn hash<H: Hasher>(&self, state: &mut H) {
+    // The precomputed key can be shared by different sets of runtime names.
+    self.0.hash(state);
+  }
+}
 
 struct ModuleTasks {
   blocks: Vec<ProcessBlockTask>,
@@ -59,6 +84,7 @@ pub struct FlagDependencyUsagePluginProxy<'a> {
   exports_info_module_map: HashMap<ExportsInfo, ModuleIdentifier>,
   // An absent origin identifies a namespace that must keep its original names.
   namespace_escape_origins: IdentifierMap<Option<ModuleIdentifier>>,
+  used_namespaces: UsedNamespaces,
 }
 
 #[allow(unused)]
@@ -76,6 +102,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       exports_info_artifact,
       exports_info_module_map: HashMap::default(),
       namespace_escape_origins: IdentifierMap::default(),
+      used_namespaces: UsedNamespaces::default(),
     }
   }
 
@@ -257,6 +284,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
                 exports_type,
                 is_side_effect_free,
                 mangle_escaping_namespace,
+                &self.used_namespaces,
                 &mut exports_info,
                 exports,
                 runtime,
@@ -501,8 +529,9 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         if used_exports.is_empty() {
           let flag = process_namespace_reference(
             mgm_exports_info.as_data_mut(self.exports_info_artifact),
-            runtime.as_deref(),
+            &runtime,
             mangleable_namespace,
+            &self.used_namespaces,
           );
 
           if flag {
@@ -825,6 +854,7 @@ fn process_referenced_module_without_nested(
   exports_type: BuildMetaExportsType,
   is_side_effect_free: bool,
   mangle_escaping_namespaces: bool,
+  used_namespaces: &UsedNamespaces,
   exports_info: &mut ExportsInfoData,
   used_exports: Vec<ReferencedExport>,
   runtime: SharedRuntimeSpec,
@@ -853,8 +883,12 @@ fn process_referenced_module_without_nested(
       let ns_access = used_export_info.ns_access();
       let used_exports = used_export_info.name;
       if used_exports.is_empty() {
-        let flag =
-          process_namespace_reference(exports_info, runtime.as_deref(), mangleable_namespace);
+        let flag = process_namespace_reference(
+          exports_info,
+          &runtime,
+          mangleable_namespace,
+          used_namespaces,
+        );
 
         if flag {
           queue.push((
@@ -914,8 +948,9 @@ fn process_referenced_module_without_nested(
 
 fn process_namespace_reference(
   exports_info: &mut ExportsInfoData,
-  runtime: Option<&RuntimeSpec>,
+  runtime: &SharedRuntimeSpec,
   mangleable_namespace: bool,
+  used_namespaces: &UsedNamespaces,
 ) -> bool {
   if !mangleable_namespace
     || !matches!(
@@ -923,9 +958,19 @@ fn process_namespace_reference(
       Some(ExportProvided::NotProvided)
     )
   {
-    return exports_info.set_used_in_unknown_way(runtime);
+    return exports_info.set_used_in_unknown_way(runtime.as_deref());
   }
 
+  // An explicit empty runtime can report a new change on every write.
+  if !runtime.as_ref().is_some_and(|runtime| runtime.is_empty())
+    && !used_namespaces
+      .get_or_init(FxDashSet::default)
+      .insert((exports_info.id(), NamespaceRuntime(runtime.clone())))
+  {
+    return false;
+  }
+
+  let runtime = runtime.as_deref();
   let mut changed = exports_info.set_all_known_exports_used(runtime);
   // Preserve the namespace marker even though other exports are no longer used in an unknown way.
   changed |= exports_info
