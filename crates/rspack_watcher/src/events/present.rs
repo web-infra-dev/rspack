@@ -69,6 +69,95 @@ struct SymlinkSyncOutcome {
   symlink_watch_targets: Vec<SymlinkWatchTarget>,
 }
 
+struct OwnerUpdateOutcome {
+  should_proceed: bool,
+  was_dir_now_file: bool,
+  need_record_new_dir: bool,
+  is_nested: bool,
+  clear_symlink: bool,
+}
+
+impl Default for OwnerUpdateOutcome {
+  fn default() -> Self {
+    Self {
+      should_proceed: true,
+      was_dir_now_file: false,
+      need_record_new_dir: false,
+      is_nested: false,
+      clear_symlink: false,
+    }
+  }
+}
+
+fn record_explicit_dir_accuracy(
+  manager: &WatcherManager,
+  target: &EventTarget<'_>,
+  entry: &PresentEntry,
+) -> bool {
+  let already_explicit = entry.is_dir
+    && manager
+      .directories
+      .get(&target.norm)
+      .is_some_and(|dw| dw.has_explicit_directory_sub());
+  if already_explicit && let Some(current_mtime) = entry.mtime {
+    mtime_accuracy(current_mtime);
+  }
+  already_explicit
+}
+
+fn apply_owner_dir_update(
+  manager: &WatcherManager,
+  owner_dir: &InternedPath,
+  target: &EventTarget<'_>,
+  entry: &PresentEntry,
+  origin: EventOrigin,
+  appeared: bool,
+  already_explicit_dir: bool,
+) -> OwnerUpdateOutcome {
+  let mut outcome = OwnerUpdateOutcome::default();
+  let Some(mut dw) = manager.directories.get_mut(owner_dir) else {
+    return outcome;
+  };
+  let is_watched_path = dw
+    .routes()
+    .entry_subscribers()
+    .has_file_or_missing(target.path);
+  outcome.is_nested = dw.nested_watching;
+  if entry.is_dir
+    && (is_watched_path || outcome.is_nested)
+    && let Some(current_mtime) = entry.mtime
+  {
+    mtime_accuracy(current_mtime);
+  }
+
+  if is_watched_path && !matches!(origin, EventOrigin::Scan) {
+    outcome.should_proceed =
+      dedup_watched_entry(&mut dw, target, entry, manager.follow_symlinks, appeared);
+  }
+
+  if !outcome.should_proceed {
+    return outcome;
+  }
+
+  if !entry.is_dir {
+    let non_dir = update_non_dir_entry(&mut dw, target, entry, is_watched_path, origin);
+    outcome.should_proceed = non_dir.proceed;
+    outcome.was_dir_now_file = non_dir.was_dir_now_file;
+    outcome.clear_symlink = non_dir.clear_symlink;
+  } else {
+    outcome.clear_symlink = dw.routes().has_outgoing_symlink(target.path);
+    if !dw.has_subdir(&target.norm) && !already_explicit_dir {
+      if outcome.is_nested {
+        outcome.need_record_new_dir = true;
+      } else {
+        dw.set_directory(&target.norm, entry.birthtime, entry.mtime, false);
+        dw.scan_mut().record_live_update(&target.norm);
+      }
+    }
+  }
+  outcome
+}
+
 pub(super) async fn update_present_entry(
   manager: &Arc<WatcherManager>,
   target: &EventTarget<'_>,
@@ -76,16 +165,8 @@ pub(super) async fn update_present_entry(
   origin: EventOrigin,
   appeared: bool,
 ) -> PresentUpdate {
+  let already_explicit_dir = record_explicit_dir_accuracy(manager, target, entry);
   let Some(owner_dir) = target.owner.as_ref() else {
-    if entry.is_dir
-      && manager
-        .directories
-        .get(&target.norm)
-        .is_some_and(|dw| dw.has_explicit_directory_sub())
-      && let Some(current_mtime) = entry.mtime
-    {
-      mtime_accuracy(current_mtime);
-    }
     return PresentUpdate::Proceed {
       scan_dirs: Vec::new(),
       attach_events: Vec::new(),
@@ -93,72 +174,26 @@ pub(super) async fn update_present_entry(
     };
   };
 
-  let already_explicit_dir = entry.is_dir
-    && manager
-      .directories
-      .get(&target.norm)
-      .is_some_and(|dw| dw.has_explicit_directory_sub());
-  if already_explicit_dir && let Some(current_mtime) = entry.mtime {
-    mtime_accuracy(current_mtime);
-  }
-
-  let mut was_dir_now_file = false;
-  let mut need_record_new_dir = false;
-  let mut should_proceed = true;
-  let mut is_nested = false;
-  let mut clear_symlink = false;
-
-  if let Some(mut dw) = manager.directories.get_mut(owner_dir) {
-    let is_watched_path = dw
-      .routes()
-      .entry_subscribers()
-      .has_file_or_missing(target.path);
-    is_nested = dw.nested_watching;
-    if entry.is_dir
-      && (is_watched_path || is_nested)
-      && let Some(current_mtime) = entry.mtime
-    {
-      mtime_accuracy(current_mtime);
-    }
-
-    if is_watched_path && !matches!(origin, EventOrigin::Scan) {
-      should_proceed =
-        dedup_watched_entry(&mut dw, target, entry, manager.follow_symlinks, appeared);
-    }
-
-    if should_proceed {
-      if !entry.is_dir {
-        let non_dir = update_non_dir_entry(&mut dw, target, entry, is_watched_path, origin);
-        should_proceed = non_dir.proceed;
-        was_dir_now_file = non_dir.was_dir_now_file;
-        clear_symlink = non_dir.clear_symlink;
-      } else {
-        clear_symlink = dw.routes().has_outgoing_symlink(target.path);
-        if !dw.has_subdir(&target.norm) && !already_explicit_dir {
-          if is_nested {
-            need_record_new_dir = true;
-          } else {
-            dw.set_directory(&target.norm, entry.birthtime, entry.mtime, false);
-            dw.scan_mut().record_live_update(&target.norm);
-          }
-        }
-      }
-    }
-  }
-
-  if !should_proceed {
+  let owner = apply_owner_dir_update(
+    manager,
+    owner_dir,
+    target,
+    entry,
+    origin,
+    appeared,
+    already_explicit_dir,
+  );
+  if !owner.should_proceed {
     return PresentUpdate::Skip;
   }
 
-  if clear_symlink {
+  if owner.clear_symlink {
     manager.detach_symlink_forward(owner_dir, target.path);
   }
-
-  if was_dir_now_file {
+  if owner.was_dir_now_file {
     manager.handle_directory_not_dir(&target.norm);
   }
-
-  if need_record_new_dir {
+  if owner.need_record_new_dir {
     let added =
       manager.record_discovered_directory(&target.norm, entry.birthtime, entry.mtime, false);
     return PresentUpdate::Proceed {
@@ -170,7 +205,7 @@ pub(super) async fn update_present_entry(
 
   if !matches!(origin, EventOrigin::Scan)
     && manager.follow_symlinks
-    && is_nested
+    && owner.is_nested
     && entry.is_symlink
   {
     let sync = sync_context_symlink_entry(manager, owner_dir, target).await;
@@ -273,16 +308,11 @@ fn dedup_watched_entry(
     ReportedBaseline::Present(current_mtime)
   };
   let aged = mtime_ms.saturating_add(mtime_accuracy(current_mtime)) < current_time();
-  let existing_reported = dw
-    .files
-    .get(target.path)
-    .map_or(ReportedBaseline::Unknown, |rec| rec.reported);
+  let existing = dw.files.get(target.path);
+  let existing_reported = existing.map_or(ReportedBaseline::Unknown, |rec| rec.reported);
   let scanned_file_baseline = !entry.is_dir
     && !(appeared && !dw.routes().entry_subscribers().has_file(target.path))
-    && dw
-      .files
-      .get(target.path)
-      .is_some_and(|rec| rec.time.is_some_and(|t| t.mtime == current_mtime));
+    && existing.is_some_and(|rec| rec.time.is_some_and(|t| t.mtime == current_mtime));
   let matches_baseline = existing_reported == present
     || (entry.is_dir && existing_reported == ReportedBaseline::Present(current_mtime))
     || scanned_file_baseline;

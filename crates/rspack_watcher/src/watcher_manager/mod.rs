@@ -10,6 +10,7 @@ use std::{
   },
 };
 
+pub(crate) use attach::SymlinkParentWatchMode;
 use dashmap::mapref::one::{Ref, RefMut};
 #[cfg(not(unix))]
 use rspack_paths::Utf8PathBuf as PathBuf;
@@ -25,7 +26,7 @@ use crate::{
   directory_watcher::DirectoryWatcher,
   ignored::IgnoredMatcher,
   paths::{LogicalPath, TargetRef},
-  router::SubscriptionRouter,
+  router::{SmallVisited, SubscriptionRouter},
 };
 
 #[cfg(feature = "testing")]
@@ -303,7 +304,7 @@ impl WatcherManager {
   pub(crate) fn min_ancestor_dir_start_time(&self, norm: &InternedPath) -> Option<u64> {
     let mut min_start = None::<u64>;
     let mut stack = vec![norm.clone()];
-    let mut visited = InternedPathSet::default();
+    let mut visited = SmallVisited::default();
     visited.insert(norm.clone());
     while let Some(dir) = stack.pop() {
       let Some(dw) = self.directories.get(&dir) else {

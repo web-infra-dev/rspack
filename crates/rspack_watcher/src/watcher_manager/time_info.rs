@@ -8,6 +8,7 @@ use crate::{
   TimeInfoEntries, TimeInfoEntry,
   directory_watcher::DirectoryWatcher,
   paths::LogicalPath,
+  router::SmallVisited,
   time::{FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_safe_time},
 };
 
@@ -101,20 +102,18 @@ impl TimeInfoCollector {
         });
     }
     if dw.has_forward_parents() {
-      let lexical_owner = DirectoryWatcher::owner(&dw.path);
       let mut extra_parents = Vec::new();
-      dw.routes().for_each_forward_parent(|parent| {
-        if lexical_owner.as_ref() != Some(parent) {
+      dw.routes()
+        .for_each_non_lexical_forward_parent(&dw.path, |parent| {
           extra_parents.push(parent.clone());
-        }
-      });
+        });
       if !extra_parents.is_empty() {
         self
           .non_lexical_parents
           .insert(dw.path.clone(), extra_parents);
       }
     }
-    if dw.is_active_directory() && (dw.has_explicit_directory_sub() || dw.nested_watching) {
+    if dw.is_active_directory() {
       let summary = build_dir_summary(dw, local_safe_time, follow_symlinks);
       if summary.disk_state == DirDiskState::Absent {
         self.has_absent_dir = true;
@@ -255,9 +254,16 @@ impl TimeInfoCollector {
       return;
     }
 
+    let mut merged_safe_times: FxHashMap<InternedPath, u64> = FxHashMap::default();
     for (dw_path, safe_time) in std::mem::take(&mut self.dw_safe_times) {
+      merged_safe_times
+        .entry(dw_path)
+        .and_modify(|existing| *existing = (*existing).max(safe_time))
+        .or_insert(safe_time);
+    }
+    for (dw_path, safe_time) in merged_safe_times {
       let mut stack = vec![dw_path.clone()];
-      let mut visited = InternedPathSet::default();
+      let mut visited = SmallVisited::default();
       visited.insert(dw_path);
       while let Some(current) = stack.pop() {
         if let Some(summary) = self.dir_summaries.get_mut(&current)

@@ -10,7 +10,7 @@ use crate::{
   directory_watcher::DirectoryWatcher,
   scan::{DirWatchHook, ScannedEvent, scan_directory_tree},
   time::metadata_mtime,
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  watcher_manager::{SymlinkParentWatchMode, WatcherManager, normalize_dir_path, os_dir_path},
 };
 
 #[derive(Default)]
@@ -140,7 +140,8 @@ fn reattach_absent_explicit_dir(manager: &WatcherManager, dir: &InternedPath) ->
   } else {
     return false;
   }
-  !(dir_is_symlink && !manager.attach_symlink_parent_watch(dir, true))
+  !(dir_is_symlink
+    && !manager.attach_symlink_parent_watch(dir, SymlinkParentWatchMode::RequireExplicit))
 }
 
 /// If a directory moved or appeared into place, recover watched non-nested

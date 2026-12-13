@@ -6,7 +6,6 @@ use super::{EventTarget, associations::UniqueEvents};
 use crate::{
   FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
-  directory_watcher::DirectoryWatcher,
   paths::LogicalPath,
   router::DeliveryRole,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
@@ -213,12 +212,10 @@ fn collect_and_detach_removed_dir_forwards(
 ) {
   let mut dir_forward_parents = Vec::new();
   if let Some(dw) = manager.directories.get(removed_dir) {
-    let lexical_owner = DirectoryWatcher::owner(removed_dir);
-    dw.routes().for_each_forward_parent(|parent| {
-      if lexical_owner.as_ref() != Some(parent) {
+    dw.routes()
+      .for_each_non_lexical_forward_parent(removed_dir, |parent| {
         dir_forward_parents.push(parent.clone());
-      }
-    });
+      });
     dw.routes().for_each_entry_forward_pair(|_, parent| {
       bubbled_seeds.push(parent.clone());
     });

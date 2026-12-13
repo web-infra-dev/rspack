@@ -180,17 +180,27 @@ impl DirRoutes {
     self.forward_parents.contains(parent)
   }
 
-  #[inline(never)]
-  pub(crate) fn has_non_lexical_forward_parent(&self, dir_path: &InternedPath) -> bool {
+  pub(crate) fn for_each_non_lexical_forward_parent(
+    &self,
+    dir_path: &InternedPath,
+    mut f: impl FnMut(&InternedPath),
+  ) {
     if self.forward_parents.is_empty() {
-      return false;
+      return;
     }
     let lexical_owner = DirectoryWatcher::owner(dir_path);
-    let mut found = false;
     self.forward_parents.for_each(|parent| {
       if lexical_owner.as_ref() != Some(parent) {
-        found = true;
+        f(parent);
       }
+    });
+  }
+
+  #[inline(never)]
+  pub(crate) fn has_non_lexical_forward_parent(&self, dir_path: &InternedPath) -> bool {
+    let mut found = false;
+    self.for_each_non_lexical_forward_parent(dir_path, |_| {
+      found = true;
     });
     found
   }

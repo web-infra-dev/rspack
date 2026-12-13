@@ -1,15 +1,21 @@
 use std::time::SystemTime;
 
-use rspack_paths::{InternedPath, InternedPathSet};
+use rspack_paths::InternedPath;
 
 use super::{DirAttachOutcome, FileAttachOutcome, WatcherManager, normalize_dir_path, os_dir_path};
 use crate::{
   FsEventKind, SymlinkWatchTarget,
   directory_watcher::{DirectoryWatcher, ScanMode, WatcherSubKind},
   paths::{LogicalPath, TargetRef},
-  router::OutgoingSymlinkTarget,
+  router::{OutgoingSymlinkTarget, SmallVisited},
   time::{disk_mtime, probe_directory},
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SymlinkParentWatchMode {
+  Always,
+  RequireExplicit,
+}
 
 pub(crate) struct DirSymlinkAttach {
   pub(crate) target_norm: InternedPath,
@@ -121,7 +127,7 @@ impl WatcherManager {
     if is_dir {
       self.absent_dws.remove(&norm);
       if is_symlink {
-        self.attach_symlink_parent_watch(&norm, false);
+        self.attach_symlink_parent_watch(&norm, SymlinkParentWatchMode::Always);
       }
     } else {
       self.absent_dws.insert(norm.clone());
@@ -189,7 +195,7 @@ impl WatcherManager {
   pub(crate) fn attach_symlink_parent_watch(
     &self,
     norm: &InternedPath,
-    require_explicit: bool,
+    mode: SymlinkParentWatchMode,
   ) -> bool {
     let Some(parent) = DirectoryWatcher::owner(norm) else {
       return true;
@@ -199,13 +205,13 @@ impl WatcherManager {
       .add_parent_watch_target(norm.clone());
     let attached = !self.is_closed()
       && self.directories.get_mut(norm).is_some_and(|mut dw| {
-        if require_explicit && !dw.has_explicit_directory_sub() {
+        if mode == SymlinkParentWatchMode::RequireExplicit && !dw.has_explicit_directory_sub() {
           return false;
         }
         dw.mark_watching_parent();
         true
       });
-    if !attached && require_explicit {
+    if !attached {
       self.detach_parent_watch(norm);
     }
     attached
@@ -250,7 +256,7 @@ impl WatcherManager {
         .get(&parent)
         .is_some_and(|dw| dw.nested_watching && dw.has_subdir(&norm));
     if !parent_still_valid {
-      self.unsubscribe_parents(vec![(parent, norm)]);
+      self.cascade_detach_dir_forwards(vec![(parent, norm)]);
       return false;
     }
     self.absent_dws.remove(&norm);
@@ -293,7 +299,7 @@ impl WatcherManager {
   ) -> bool {
     let target_norm = normalize_dir_path(target_dir);
     let mut stack = vec![normalize_dir_path(owner_dir)];
-    let mut visited = InternedPathSet::default();
+    let mut visited = SmallVisited::default();
 
     while let Some(dir) = stack.pop() {
       if !visited.insert(dir.clone()) {
@@ -431,7 +437,7 @@ impl WatcherManager {
         self.detach_symlink_forward(&parent_norm, &link_path);
       }
       if !still_linked {
-        self.unsubscribe_parents(vec![(parent_norm, target_norm)]);
+        self.cascade_detach_dir_forwards(vec![(parent_norm, target_norm)]);
       }
       return None;
     }

@@ -10,13 +10,20 @@ const SMALL_VISITED_LIMIT: usize = 16;
 /// Inline cycle/duplicate guard for synchronous worklist propagation.
 /// Avoids heap `HashSet` allocation on common shallow directory chains.
 #[derive(Default)]
-struct SmallVisited {
+pub(crate) struct SmallVisited {
   small: Vec<InternedPath>,
   large: Option<InternedPathSet>,
 }
 
 impl SmallVisited {
-  fn insert(&mut self, path: InternedPath) -> bool {
+  pub(crate) fn contains(&self, path: &InternedPath) -> bool {
+    match &self.large {
+      Some(large) => large.contains(path),
+      None => self.small.contains(path),
+    }
+  }
+
+  pub(crate) fn insert(&mut self, path: InternedPath) -> bool {
     if let Some(large) = &mut self.large {
       return large.insert(path);
     }
