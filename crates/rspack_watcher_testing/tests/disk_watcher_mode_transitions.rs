@@ -294,6 +294,49 @@ async fn downgrading_nested_recursive_watch_preserves_retained_ancestor_coverage
   )
   .await;
 
+  // A brand-new subdirectory created under downgraded `src/sub` must still be
+  // auto-watched for the surviving recursive ancestor `src`, and subsequent
+  // file edits inside it must notify `src`.
+  recorder.clear();
+  let new_dir = src.join("sub/new");
+  fs::create_dir(&new_dir).expect("create src/sub/new");
+  #[cfg(target_os = "linux")]
+  wait_until(
+    || process_watches_inode(&new_dir),
+    "newly created src/sub/new should be auto-watched under retained recursive ancestor src",
+  )
+  .await;
+  wait_until(
+    || recorder.has_changed(&src),
+    "creating src/sub/new should notify retained src context",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(100)).await;
+
+  recorder.clear();
+  let new_file = new_dir.join("fresh.js");
+  fs::write(&new_file, "export const fresh = 1;\n").expect("create fresh.js");
+  wait_until(
+    || recorder.has_changed(&src),
+    &format!(
+      "creating src/sub/new/fresh.js should notify retained src context, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(100)).await;
+
+  recorder.clear();
+  fs::write(&new_file, "export const fresh = 2;\n").expect("modify fresh.js");
+  wait_until(
+    || recorder.has_changed(&src),
+    &format!(
+      "modifying src/sub/new/fresh.js should notify retained src context, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
   watcher.close().await.expect("close watcher");
 }
 

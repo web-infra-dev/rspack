@@ -233,6 +233,28 @@ impl DiskWatcher {
         .or_insert(pattern.mode);
     }
 
+    // Keep entries under a retained `Recursive` ancestor in `Recursive` mode:
+    // on Linux, overwriting a descendant entry to `NonRecursive` clears
+    // `notify`'s `is_recursive` flag on that directory and stops new
+    // subdirectories created inside it from being auto-watched for the
+    // surviving recursive ancestor.
+    let recursive_roots: Vec<InternedPath> = new_patterns
+      .iter()
+      .filter(|(_, mode)| **mode == RecursiveMode::Recursive)
+      .map(|(path, _)| path.clone())
+      .collect();
+    if !recursive_roots.is_empty() {
+      for (path, mode) in &mut new_patterns {
+        if *mode == RecursiveMode::NonRecursive
+          && recursive_roots
+            .iter()
+            .any(|root| path != root && path.starts_with(root))
+        {
+          *mode = RecursiveMode::Recursive;
+        }
+      }
+    }
+
     // Collect paths that are no longer needed or whose underlying inode changed,
     // then unwatch them first so shared-inode siblings and recursive descendants
     // invalidated on Linux are evicted before the watch pass re-establishes them.
@@ -331,6 +353,13 @@ impl DiskWatcher {
     if !crate::USE_DIRECTORY_WATCHES && self.watch_patterns.is_covered_by_recursive(&path) {
       return;
     }
+    let mode = if mode == RecursiveMode::NonRecursive
+      && self.watch_patterns.is_covered_by_recursive(&path)
+    {
+      RecursiveMode::Recursive
+    } else {
+      mode
+    };
     let os_path = os_dir_path(&path);
     let stale_inode = self.inodes.is_stale(&path, &os_path);
     let effective_mode = match self.watch_patterns.get(&path) {
