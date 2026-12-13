@@ -1,6 +1,7 @@
 import path from 'node:path';
 import querystring from 'node:querystring';
 import { promisify } from 'node:util';
+import binding from '@rspack/binding';
 import type {
   LoaderContext,
   LoaderContextCallback,
@@ -218,4 +219,73 @@ export function extractLoaderName(loaderPath: string, cwd = ''): string {
   }
 
   return res;
+}
+
+const WASI_DISPOSE_SYMBOL = Symbol.for('napi.rs.wasi.dispose');
+
+export function isWasmBinding(): boolean {
+  return (
+    !IS_BROWSER &&
+    (Boolean(process.env.WASM) ||
+      Boolean(binding && WASI_DISPOSE_SYMBOL in binding))
+  );
+}
+
+const UNCLONEABLE_PATH_DEPTH = 6;
+
+function findUncloneablePath(
+  value: unknown,
+  propPath: string,
+  depth: number,
+): { path: string; reason: string } | undefined {
+  try {
+    structuredClone(value);
+    return undefined;
+  } catch (e: any) {
+    if (depth > 0 && typeof value === 'object' && value !== null) {
+      for (const key of Object.keys(value)) {
+        const deeper = findUncloneablePath(
+          (value as Record<string, unknown>)[key],
+          `${propPath}.${key}`,
+          depth - 1,
+        );
+        if (deeper) {
+          return deeper;
+        }
+      }
+    }
+    return { path: propPath, reason: e.message };
+  }
+}
+
+export function checkCloneableProps(
+  task: Record<string, unknown>,
+  loaderRequest: string,
+  formatPath: (propPath: string) => string = (propPath) => propPath,
+): void {
+  const found: { path: string; reason: string }[] = [];
+
+  for (const key of Object.keys(task)) {
+    const uncloneable = findUncloneablePath(
+      task[key],
+      key,
+      UNCLONEABLE_PATH_DEPTH,
+    );
+    if (uncloneable) {
+      found.push(uncloneable);
+    }
+  }
+
+  if (found.length > 0) {
+    const loaderName = loaderRequest
+      ? extractLoaderName(loaderRequest)
+      : 'Parallel loader';
+    const details = found
+      .map((item) => `  ${formatPath(item.path)}: ${item.reason}`)
+      .join('\n');
+
+    throw new Error(
+      `${loaderName} cannot run with \`parallel: true\`. A parallel loader runs in a worker thread and receives its loader context through a structured clone, so the loader options and the custom \`module.buildInfo\` fields the module already carries all have to be cloneable:\n${details}\nEither remove \`parallel\` from this loader, or keep the value above out of the loader options and \`module.buildInfo\`.`,
+    );
+  }
 }
