@@ -11,7 +11,7 @@ use napi_derive::napi;
 use rspack_collections::Identifier;
 use rspack_core::{
   BindingCell, BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, Compilation, CompilerId,
-  DependenciesBlock as _, FactoryMeta, LibIdentOptions, Module as _, ModuleIdentifier,
+  Context, DependenciesBlock as _, FactoryMeta, LibIdentOptions, Module as _, ModuleIdentifier,
   NormalModule, RuntimeModuleCommon, RuntimeModuleStage, SourceType, rspack_sources::Source,
 };
 use rspack_napi::{OneShotRef, WeakRef, napi::bindgen_prelude::*, string::JsStringExt};
@@ -273,6 +273,7 @@ struct OriginalSourceNapiRef {
 struct ModulePointer {
   ptr: NonNull<dyn rspack_core::Module>,
   writable: bool,
+  worker: bool,
 }
 
 pub struct ModuleHandle {
@@ -280,16 +281,21 @@ pub struct ModuleHandle {
   pointer: Cell<Option<ModulePointer>>,
   pub(crate) compiler_id: CompilerId,
   pub(crate) type_id: TypeId,
+  worker: bool,
+  context: Option<Context>,
   original_source_ref: RefCell<Option<OriginalSourceNapiRef>>,
   build_info_ref: RefCell<Option<WeakRef>>,
 }
 
 impl ModuleHandle {
   pub(crate) fn new(value: ModuleObject) -> Self {
+    let worker = value.is_worker();
     Self {
       identifier: value.identifier,
       compiler_id: value.compiler_id,
       type_id: value.type_id,
+      worker,
+      context: value.context,
       pointer: Cell::new(value.pointer),
       original_source_ref: RefCell::new(None),
       build_info_ref: RefCell::new(None),
@@ -302,6 +308,10 @@ impl ModuleHandle {
 
   pub(crate) fn revoke_direct_access(&self) {
     self.pointer.set(None);
+  }
+
+  pub(crate) fn is_worker(&self) -> bool {
+    self.worker
   }
 
   // The receiver is rooted by the active N-API callback's handle scope.
@@ -354,6 +364,12 @@ impl ModuleHandle {
     &self,
     f: impl FnOnce(&Compilation) -> napi::Result<R>,
   ) -> napi::Result<R> {
+    if self.worker {
+      return Err(napi::Error::from_reason(format!(
+        "Unable to access compilation for module with id = {} on a parallel loader worker thread.",
+        self.identifier
+      )));
+    }
     COMPILER_REFERENCES
       .with(|references| {
         references.with_ref(&self.compiler_id, |compiler| {
@@ -384,6 +400,14 @@ impl ModuleHandle {
     &self,
     f: impl FnOnce(&dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
+    if self.worker {
+      let Some(pointer) = self.pointer.get() else {
+        return Err(self.module_removed_error());
+      };
+      // SAFETY: The worker loader task owns the module exclusively until it
+      // finishes and revokes direct access.
+      return f(unsafe { pointer.ptr.as_ref() });
+    }
     self.with_ref(|_, module| f(module))
   }
 
@@ -397,6 +421,11 @@ impl ModuleHandle {
         self.identifier
       )));
     };
+    if self.worker {
+      // SAFETY: The worker loader task grants exclusive mutable access for this
+      // synchronous call and revokes `self.pointer` when the task finishes.
+      return f(unsafe { pointer.ptr.as_mut() });
+    }
     self.with_compilation(|compilation| {
       if compilation.module_by_identifier(&self.identifier).is_some() {
         self.pointer.set(None);
@@ -414,6 +443,15 @@ impl ModuleHandle {
 
 impl ModuleHandle {
   pub fn readable_identifier(&self) -> napi::Result<String> {
+    if self.worker {
+      return self.with_local_ref(|module| {
+        let context = self
+          .context
+          .as_ref()
+          .expect("worker module handle has compiler context");
+        Ok(module.readable_identifier(context).to_string())
+      });
+    }
     self.with_ref(|compilation, module| {
       Ok(
         module
@@ -424,6 +462,9 @@ impl ModuleHandle {
   }
 
   pub fn original_source<'a>(&self, env: &'a Env) -> napi::Result<Either<Unknown<'a>, ()>> {
+    if self.worker {
+      return self.with_local_ref(|module| self.original_source_from_module(env, module));
+    }
     self.with_compilation(|compilation| {
       if let Some(module) = compilation.module_by_identifier(&self.identifier) {
         self.pointer.set(None);
@@ -476,6 +517,17 @@ impl ModuleHandle {
   }
 
   pub fn blocks(&self) -> napi::Result<Vec<AsyncDependenciesBlockWrapper>> {
+    if self.worker {
+      return self.with_local_ref(|module| {
+        Ok(
+          module
+            .get_block_refs()
+            .iter()
+            .map(|block| AsyncDependenciesBlockWrapper::new(block.clone(), None))
+            .collect(),
+        )
+      });
+    }
     self.with_ref(|compilation, module| {
       Ok(
         module
@@ -488,6 +540,17 @@ impl ModuleHandle {
   }
 
   pub fn dependencies(&self) -> napi::Result<Vec<DependencyWrapper>> {
+    if self.worker {
+      return self.with_local_ref(|module| {
+        Ok(
+          module
+            .get_dependencies()
+            .iter()
+            .map(|dep| DependencyWrapper::new(dep.clone(), None))
+            .collect(),
+        )
+      });
+    }
     self.with_ref(|compilation, module| {
       Ok(
         module
@@ -536,7 +599,9 @@ impl ModuleHandle {
           unsafe { FromNapiValue::from_napi_value(env.raw(), object.raw())? };
         let info: rspack_core::AssetInfo = js_info.into();
         let info = BindingCell::from(info);
-        info.reflector().set_jsobject(env, object)?;
+        if !self.worker {
+          info.reflector().set_jsobject(env, object)?;
+        }
         info
       }
       None => Default::default(),
@@ -567,6 +632,7 @@ pub struct ModuleObject {
   pub(crate) identifier: ModuleIdentifier,
   pointer: Option<ModulePointer>,
   pub(crate) compiler_id: CompilerId,
+  context: Option<Context>,
 }
 
 unsafe impl Send for ModuleObject {}
@@ -579,6 +645,7 @@ impl ModuleObject {
       identifier: module.identifier(),
       pointer: None,
       compiler_id,
+      context: None,
     }
   }
 
@@ -587,6 +654,7 @@ impl ModuleObject {
     value.pointer = Some(ModulePointer {
       ptr: NonNull::from(module),
       writable: false,
+      worker: false,
     });
     value
   }
@@ -596,12 +664,32 @@ impl ModuleObject {
     value.pointer = Some(ModulePointer {
       ptr: NonNull::from(module),
       writable: true,
+      worker: false,
     });
+    value
+  }
+
+  pub(crate) fn with_worker_mut(
+    module: &mut dyn rspack_core::Module,
+    compiler_id: CompilerId,
+    context: Context,
+  ) -> Self {
+    let mut value = Self::with_ref(module, compiler_id);
+    value.pointer = Some(ModulePointer {
+      ptr: NonNull::from(module),
+      writable: true,
+      worker: true,
+    });
+    value.context = Some(context);
     value
   }
 
   pub(crate) fn has_ptr(&self) -> bool {
     self.pointer.is_some()
+  }
+
+  pub(crate) fn is_worker(&self) -> bool {
+    self.pointer.is_some_and(|pointer| pointer.worker)
   }
 
   pub(crate) fn into_jsobject(self, env: &Env) -> Result<Object<'_>> {
@@ -639,6 +727,7 @@ impl FromNapiValue for ModuleObject {
       identifier: handle.identifier,
       pointer: None,
       compiler_id: handle.compiler_id,
+      context: None,
     })
   }
 }
