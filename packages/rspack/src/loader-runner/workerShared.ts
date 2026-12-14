@@ -1,5 +1,7 @@
+import type { Compilation } from '../Compilation';
 import type { OutputNormalized } from '../config/normalization';
 import type { Mode } from '../config/types';
+import { LOG_SYMBOL, Logger, type LogTypeEnum } from '../logging/Logger';
 import * as swc from '../swc';
 import { cleverMerge } from '../util/cleverMerge';
 import { createHash } from '../util/createHash';
@@ -16,6 +18,69 @@ export interface WorkerCompilerOptions {
     hashDigest: OutputNormalized['hashDigest'];
     hashDigestLength: OutputNormalized['hashDigestLength'];
   };
+}
+
+export interface WorkerLogEntry {
+  name: string;
+  type: LogTypeEnum;
+  args: any[];
+}
+
+function resolveLoggerName(
+  name: string | (() => string),
+  errorMessage: string,
+): string {
+  const resolved = typeof name === 'function' ? name() : name;
+  if (!resolved) {
+    throw new TypeError(errorMessage);
+  }
+  return resolved;
+}
+
+export function createWorkerLogger(
+  name: string | (() => string),
+  pendingLogs: WorkerLogEntry[],
+): Logger {
+  if (!name) {
+    throw new TypeError('Compilation.getLogger(name) called without a name');
+  }
+  let cachedName: string | undefined;
+  const getName = () =>
+    (cachedName ??= resolveLoggerName(
+      name,
+      'Compilation.getLogger(name) called with a function not returning a name',
+    ));
+  return new Logger(
+    (type, args) => {
+      pendingLogs.push({ name: getName(), type, args });
+    },
+    (childName) =>
+      createWorkerLogger(
+        typeof name === 'function' || typeof childName === 'function'
+          ? () =>
+              `${getName()}/${resolveLoggerName(
+                childName,
+                'Logger.getChildLogger(name) called with a function not returning a name',
+              )}`
+          : `${name}/${childName}`,
+        pendingLogs,
+      ),
+  );
+}
+
+export function flushWorkerLogs(
+  compilation: Compilation,
+  logs: WorkerLogEntry[],
+): void {
+  let lastName: string | undefined;
+  let lastLogger: ReturnType<Compilation['getLogger']> | undefined;
+  for (const { name, type, args: logArgs } of logs) {
+    if (name !== lastName) {
+      lastName = name;
+      lastLogger = compilation.getLogger(name);
+    }
+    lastLogger![LOG_SYMBOL](type, logArgs);
+  }
 }
 
 export function createWorkerCompiler(

@@ -2,33 +2,13 @@ import {
   pickCustomBuildInfoFields,
   replaceCustomBuildInfoFields,
 } from '../../BuildInfo';
-import type { Compilation } from '../../Compilation';
 import type { Compiler } from '../../Compiler';
 import type { LoaderContext } from '../../config/adapterRuleUse';
-import { LOG_SYMBOL } from '../../logging/Logger';
 import { deserializeError } from '../../util/worker/error';
 import type { WorkerError } from '../../util/worker/types';
 import { wrapInitialPathInfo } from '../shared';
-import {
-  type HandleIncomingRequest,
-  RequestType,
-  type WorkerLogEntry,
-} from './protocol';
-
-function flushWorkerLogs(
-  compilation: Compilation,
-  logs: WorkerLogEntry[],
-): void {
-  let lastName: string | undefined;
-  let lastLogger: ReturnType<Compilation['getLogger']> | undefined;
-  for (const { name, type, args: logArgs } of logs) {
-    if (name !== lastName) {
-      lastName = name;
-      lastLogger = compilation.getLogger(name);
-    }
-    lastLogger![LOG_SYMBOL](type, logArgs);
-  }
-}
+import { flushWorkerLogs } from '../workerShared';
+import { type HandleIncomingRequest, RequestType } from './protocol';
 
 function deserializeEmittedError(workerError: WorkerError): WorkerError {
   const error = deserializeError(workerError);
