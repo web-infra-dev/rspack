@@ -128,3 +128,58 @@ async fn retargeting_to_an_ignored_search_only_directory_preserves_the_next_watc
   fs::set_permissions(&external, fs::Permissions::from_mode(0o700)).unwrap();
   watcher.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn retargeting_to_an_ignored_file_removes_the_old_alias_without_indexing_the_new_one() {
+  use std::time::Duration;
+
+  use notify::{
+    Event, EventKind,
+    event::{ModifyKind, RenameMode},
+  };
+  use rspack_watcher::{FsEventKind, testing::DirectoryAnalyzer};
+
+  let tmp = tempfile::tempdir().expect("create temp dir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let original = root.join("original.json");
+  let ignored = root.join("ignored.json");
+  let link = ctx.join("config.json");
+  let staged = root.join("next");
+  fs::create_dir(&ctx).expect("create context");
+  fs::write(&original, "1").expect("write original");
+  fs::write(&ignored, "2").expect("write ignored target");
+  symlink(&original, &link).expect("create link");
+
+  let mut analyzer =
+    DirectoryAnalyzer::with_options(FsWatcherIgnored::Path(ignored.to_string()), true);
+  let ctx = InternedPath::from(ctx);
+  let original = InternedPath::from(original);
+  let ignored = InternedPath::from(ignored);
+  let alias = InternedPath::from(link.as_path());
+  analyzer
+    .register_and_scan_context(ctx.clone(), SystemTime::now())
+    .await
+    .expect("scan context");
+  assert_eq!(
+    analyzer.context_link_aliases(&original),
+    std::slice::from_ref(&alias)
+  );
+
+  symlink(&ignored, &staged).expect("stage new link");
+  fs::rename(staged, &link).expect("retarget link");
+  analyzer.on_native_event(
+    Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::To)))
+      .add_path(link.into_std_path_buf()),
+  );
+  let events = tokio::time::timeout(Duration::from_secs(5), analyzer.next_events())
+    .await
+    .expect("retarget event");
+  assert!(events.contains(&(ctx, FsEventKind::Change)));
+  assert!(analyzer.context_link_aliases(&original).is_empty());
+  assert!(analyzer.context_link_aliases(&ignored).is_empty());
+}

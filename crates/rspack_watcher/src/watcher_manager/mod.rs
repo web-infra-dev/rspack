@@ -200,12 +200,6 @@ impl WatcherManager {
 
 impl WatcherManager {
   #[cfg(feature = "testing")]
-  pub(crate) fn with_follow_symlinks(mut self, follow_symlinks: bool) -> Self {
-    self.follow_symlinks = follow_symlinks;
-    self
-  }
-
-  #[cfg(feature = "testing")]
   pub fn unwatch_file(&self, path: &InternedPath, kind: WatcherSubKind) {
     let target = TargetRef::from_interned(path);
     let logical = LogicalPath::new(path.clone());
