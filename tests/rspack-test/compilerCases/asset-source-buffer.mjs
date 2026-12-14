@@ -27,13 +27,23 @@ export default {
         const bytes = source.buffer();
         expect(bytes).toEqual(Buffer.from(expected));
         expect(source._valueAsString).toBeUndefined();
+        const visited = new WeakSet();
+        source.clearCache({ source: false }, visited);
+        source.clearCache(undefined, visited);
+        expect(source.buffer()).toBe(bytes);
         source.clearCache();
-        if (input instanceof SourceMapSource) {
+        bytes.fill(0);
+        if (input instanceof RawSource) {
+          expect(source._valueAsBuffer).toBeUndefined();
+          expect(source._valueAsString).toBeUndefined();
+          const restored = source.buffer();
+          expect(restored).not.toBe(bytes);
+          expect(restored).toEqual(Buffer.from(expected));
+        } else {
           // Reading bytes and clearing caches must leave the map pending.
           const cache = source[Symbol.for('rspack.originalSource')];
           expect(typeof cache.map).toBe('function');
         }
-        bytes.fill(0);
 
         const fresh = compilation.getAsset(name).source;
         expect(fresh.source()).toBe(expected);
@@ -77,7 +87,24 @@ export default {
       const caching = compiler.rspack.sources.util.stringBufferUtils;
       const wasCaching = caching.isDualStringBufferCachingEnabled();
       try {
+        if (!wasCaching) caching.enableDualStringBufferCaching();
+        compilation.emitAsset(
+          'cached.js',
+          new SourceMapSource(text, 'input.js', map),
+        );
+        const cached = ['snapshot.txt', 'cached.js', 'edited.txt'].map((name) => {
+          const asset = compilation.assets[name];
+          return [asset, asset.buffer()];
+        });
         caching.disableDualStringBufferCaching();
+        for (const [asset, bytes] of cached) {
+          expect(asset.buffer()).toBe(bytes);
+        }
+        const composite = compilation.assets['edited.txt'];
+        composite.buffer().fill(0);
+        expect(composite.buffer()).toEqual(Buffer.from(text));
+        expect(composite.source()).toBe(text);
+
         const uncached = compilation.assets['snapshot.txt'];
         uncached.buffer().fill(0);
         expect(uncached.source()).toBe(text);
@@ -85,6 +112,7 @@ export default {
         expect(uncached.buffer()).toEqual(Buffer.from(text));
       } finally {
         if (wasCaching) caching.enableDualStringBufferCaching();
+        else caching.disableDualStringBufferCaching();
       }
 
       const binary = Buffer.from([0, 255, 128]);

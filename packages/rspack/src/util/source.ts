@@ -125,6 +125,8 @@ const { isDualStringBufferCachingEnabled, internString } =
 function assetBuffer(this: RawSource | SourceMapSource) {
   const native = nativeSources.get(this)!;
   const bytes = this._valueAsBuffer;
+  // Disabling dual caching only affects new conversions. Keep private bytes isolated.
+  if (bytes !== undefined && native.bufferExposed) return bytes;
   if (!isDualStringBufferCachingEnabled()) {
     return bytes === undefined ? native.handle.getBuffer() : Buffer.from(bytes);
   }
@@ -169,8 +171,28 @@ function updateRawAssetHash(this: RawSource, hash: webpackSources.HashLike) {
   hash.update(this._valueAsBuffer ?? this._valueAsString ?? this.buffer());
 }
 
+function clearRawAssetCache(
+  this: RawSource,
+  options?: Source.ClearCacheOptions,
+  visited?: WeakSet<Source>,
+) {
+  if (visited?.has(this)) return;
+  visited?.add(this);
+  if (
+    options?.source === false ||
+    this._valueAsBuffer === undefined ||
+    Object.isFrozen(this)
+  ) {
+    return;
+  }
+  // The native snapshot can restore the bytes even before the first text read.
+  this._valueAsBuffer = undefined;
+  nativeSources.get(this)!.bufferExposed = false;
+}
+
 const rawTextAssetMethods = {
   ...textAssetMethods,
+  clearCache: { value: clearRawAssetCache, writable: true, configurable: true },
   updateHash: { value: updateRawAssetHash, writable: true, configurable: true },
 };
 
