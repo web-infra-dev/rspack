@@ -143,8 +143,25 @@ function getRawSnapshot(
 function getRawCache(cache: CacheNormalized): RawOptions['cache'] {
   if (cache === false) return false;
   const passes = cache.passes as Required<CachePasses>;
+  const toRawGenerations = (
+    option: 'maxGenerations' | 'maxMemoryGenerations',
+    value: number,
+  ) => {
+    if (value === Infinity) return undefined;
+    const min = option === 'maxGenerations' ? 1 : 0;
+    if (!Number.isSafeInteger(value) || value < min || value > MAX_U32) {
+      throw new Error(
+        `Invalid Rspack configuration: "cache.${option}" must be a ${min ? 'positive' : 'non-negative'} integer (${min}..${MAX_U32}) or Infinity, get \`${value}\`.`,
+      );
+    }
+    return value;
+  };
   if (cache.type === 'memory') {
-    return { type: cache.type, passes };
+    return {
+      type: cache.type,
+      passes,
+      maxGenerations: toRawGenerations('maxGenerations', cache.maxGenerations!),
+    };
   }
   const toRawMaxAge = (value: number) => {
     if (value === Infinity) return 0;
@@ -155,22 +172,16 @@ function getRawCache(cache: CacheNormalized): RawOptions['cache'] {
     }
     return value;
   };
-  const toRawMemoryGenerations = (value: number) => {
-    if (value === Infinity) return undefined;
-    if (!Number.isSafeInteger(value) || value < 0 || value > MAX_U32) {
-      throw new Error(
-        `Invalid Rspack configuration: "cache.maxMemoryGenerations" must be a non-negative integer (0..${MAX_U32}) or Infinity, get \`${value}\`.`,
-      );
-    }
-    return value;
-  };
   return {
     type: cache.type,
     passes,
     buildDependencies: cache.buildDependencies,
     version: cache.version,
     maxAge: toRawMaxAge(cache.maxAge!),
-    maxMemoryGenerations: toRawMemoryGenerations(cache.maxMemoryGenerations!),
+    maxMemoryGenerations: toRawGenerations(
+      'maxMemoryGenerations',
+      cache.maxMemoryGenerations!,
+    ),
     storage: {
       type: cache.storage.type,
       directory: cache.storage.directory!,

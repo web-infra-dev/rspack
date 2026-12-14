@@ -291,6 +291,7 @@ export const getNormalizedRspackOptions = (
         case 'memory':
           return {
             type: 'memory',
+            maxGenerations: cache.maxGenerations,
             passes: cloneObject(cache.passes),
           };
         case 'persistent': {
@@ -652,6 +653,7 @@ export type CacheNormalized =
   | false
   | {
       type: 'memory';
+      maxGenerations?: number;
       passes: CachePasses;
     }
   | {

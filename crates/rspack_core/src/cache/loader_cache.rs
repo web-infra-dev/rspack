@@ -10,8 +10,8 @@ use parking_lot::Mutex;
 use rspack_paths::{InternedPath, InternedPathDashMap};
 
 use super::{
-  Cache, CompilerCache, FileCacheStrategy, IdleFileCache, MemoryCache,
-  idle_file_cache::DEFAULT_IDLE_TIMEOUT, memory_cache,
+  Cache, CompilerCache, FileCacheStrategy, IdleFileCache, idle_file_cache::DEFAULT_IDLE_TIMEOUT,
+  memory_cache,
 };
 use crate::{CacheOptions, CompilerOptions, StorageOptions, cache::CacheCodec};
 
@@ -109,7 +109,7 @@ pub(crate) fn create_loader_cache(
       }
 
       let cache = LoaderCache::new(
-        Cache::new(Some(MemoryCache::new(*max_generations)), None, logger()),
+        Cache::new(memory_cache(*max_generations), None, logger()),
         None,
       );
       let previous = MEMORY_LOADER_CACHE.compare_and_swap(&current, Arc::downgrade(&cache));

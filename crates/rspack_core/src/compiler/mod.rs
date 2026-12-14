@@ -18,8 +18,8 @@ use tracing::instrument;
 pub use self::rebuild::CompilationRecords;
 use crate::{
   BoxPlugin, CacheOptions, CleanOptions, Compilation, CompilationAsset, CompilationLogging,
-  CompilerOptions, CompilerPlatform, ContextModuleFactory, Filename, InfrastructureLogSink,
-  KeepPattern, NormalModuleFactory, PluginDriver, ResolverFactory, SharedPluginDriver,
+  CompilerOptions, CompilerPlatform, ContextModuleFactory, Filename, KeepPattern,
+  NormalModuleFactory, PluginDriver, ResolverFactory, SharedPluginDriver,
   artifacts::IncrementalArtifacts,
   cache::{Cache, CacheFacade, CacheValue, CompilerCache, LoaderCache, create_loader_cache},
   compilation::build_module_graph::ModuleExecutor,
@@ -115,7 +115,6 @@ pub struct Compiler {
   pub loader_resolver_factory: Arc<ResolverFactory>,
   incremental_artifacts: IncrementalArtifacts,
   cache: CompilerCache,
-  owns_cache: bool,
   loader_cache: ArcSwapOption<LoaderCache>,
   /// emitted asset versions
   /// the key of HashMap is filename, the value of HashMap is version
@@ -139,8 +138,7 @@ impl Compiler {
     loader_resolver_factory: Arc<ResolverFactory>,
     compiler_context: Option<Arc<CompilerContext>>,
     platform: Arc<CompilerPlatform>,
-    shared_cache: Option<Arc<Cache>>,
-    infrastructure_log_sink: Arc<dyn InfrastructureLogSink>,
+    cache: Arc<Cache>,
   ) -> Self {
     #[cfg(debug_assertions)]
     {
@@ -154,15 +152,6 @@ impl Compiler {
     let plugin_driver = PluginDriver::new(options.clone(), plugins, resolver_factory.clone());
     let buildtime_plugin_driver =
       PluginDriver::new(options.clone(), buildtime_plugins, resolver_factory.clone());
-    // JS manages the lifetime of caches shared with child compilers.
-    let owns_cache = shared_cache.is_none();
-    let cache = shared_cache.unwrap_or_else(|| {
-      Arc::new(crate::create_cache(
-        &options,
-        input_filesystem.clone(),
-        infrastructure_log_sink,
-      ))
-    });
     let cache = CompilerCache::new(cache, compiler_path.clone());
     let loader_cache = create_loader_cache(&options, &cache);
     let incremental = Incremental::new_cold(options.incremental);
@@ -203,7 +192,6 @@ impl Compiler {
       resolver_factory,
       loader_resolver_factory,
       cache,
-      owns_cache,
       incremental_artifacts: IncrementalArtifacts::default(),
       loader_cache: ArcSwapOption::new(loader_cache),
       emitted_asset_versions: Default::default(),
@@ -663,9 +651,6 @@ impl Compiler {
       .call(&self.compilation)
       .await;
 
-    if self.owns_cache {
-      self.cache.shutdown().await;
-    }
     let loader_cache = self.loader_cache.swap(None);
     if let Some(loader_cache) = loader_cache {
       // The last owner's Drop flushes and joins the filesystem cache worker.

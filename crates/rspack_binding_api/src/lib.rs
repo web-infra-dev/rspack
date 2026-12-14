@@ -419,7 +419,7 @@ impl JsCompiler {
       let cache = cache.get_or_initialize(
         &compiler_options,
         input_file_system.clone(),
-        infrastructure_log_sink.clone(),
+        infrastructure_log_sink,
       );
 
       let rspack = rspack_core::Compiler::new(
@@ -434,8 +434,7 @@ impl JsCompiler {
         loader_resolver_factory,
         Some(compiler_context.clone()),
         platform,
-        Some(cache),
-        infrastructure_log_sink,
+        cache,
       );
 
       Ok(Self {

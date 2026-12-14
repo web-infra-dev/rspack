@@ -247,15 +247,13 @@ function configureCache(context: ITestContext, temp: string) {
     if (config.cache === false) continue;
     const cache = config.cache ?? { type: 'persistent' };
     const passes = (cache === true ? undefined : cache.passes) ?? defaultPasses;
-    if (cache === true || cache.type !== 'persistent') {
-      config.cache = { type: 'memory', passes };
-      continue;
-    }
+    config.cache =
+      cache === true ? { type: 'memory', passes } : { ...cache, passes };
     // Isolate persistent storage unless the case supplies its own path.
-    config.cache = { ...cache, passes };
     if (
-      cache.storage?.directory === undefined &&
-      cache.storage?.location === undefined
+      config.cache.type === 'persistent' &&
+      config.cache.storage?.directory === undefined &&
+      config.cache.storage?.location === undefined
     ) {
       config.cache.storage = {
         type: 'filesystem',

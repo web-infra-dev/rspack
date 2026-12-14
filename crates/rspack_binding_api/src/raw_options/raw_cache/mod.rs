@@ -127,18 +127,17 @@ pub type RawCacheOptions = Either<bool, InnerCacheOptions>;
 
 pub fn normalize_raw_cache(options: RawCacheOptions) -> rspack_error::Result<CacheOptions> {
   Ok(match options {
-    Either::A(options) => {
-      if options {
-        CacheOptions::memory()
-      } else {
-        CacheOptions::Disabled
-      }
+    Either::A(false) => CacheOptions::Disabled,
+    Either::A(true) => {
+      return Err(rspack_error::error!(
+        "Expected normalized memory cache options for `cache: true`"
+      ));
     }
     Either::B(options) => match options {
       InnerCacheOptions::Persistent(options) => CacheOptions::Persistent(options.try_into()?),
       InnerCacheOptions::Memory(options) => CacheOptions::Memory {
         passes: options.passes.into(),
-        max_generations: options.max_generations.unwrap_or(5),
+        max_generations: options.max_generations.into(),
       },
     },
   })

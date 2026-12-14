@@ -3844,6 +3844,7 @@ dependencies = [
  "rspack_error",
  "rspack_fs",
  "rspack_hash",
+ "rspack_hook",
  "rspack_ids",
  "rspack_loader_lightningcss",
  "rspack_loader_preact_refresh",

@@ -2309,6 +2309,12 @@ export type MemoryCacheOptions = {
    * Cache type.
    */
   type?: 'memory';
+  /**
+   * Number of compilations to retain unused cache entries in memory.
+   * Set to Infinity to keep entries for the lifetime of the compiler.
+   * @default 5
+   */
+  maxGenerations?: number;
   /** Configure caching for individual compilation stages. */
   passes?: CachePasses;
 };

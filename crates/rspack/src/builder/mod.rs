@@ -2,6 +2,7 @@
 
 mod browserslist_target;
 mod builder_context;
+mod cache_lifecycle_plugin;
 mod devtool;
 mod externals;
 mod target;
@@ -36,6 +37,7 @@ use std::{
 };
 
 use builder_context::BuiltinPluginOptions;
+use cache_lifecycle_plugin::CacheLifecyclePlugin;
 use derive_more::Debug;
 use devtool::DevtoolFlags;
 use externals::ExternalsPresets;
@@ -50,13 +52,14 @@ use rspack_core::{
   JavascriptParserCommonjsExportsOption, JavascriptParserCommonjsOptions, JavascriptParserOptions,
   JavascriptParserOrder, JavascriptParserUrl, JavascriptParserWorkerOptions, JsonGeneratorOptions,
   JsonParserOptions, LibraryName, LibraryNonUmdObject, LibraryOptions, LibraryType,
-  MangleExportsOption, Mode, ModuleIdsOption, ModuleNoParseRules, ModuleOptions, ModuleRule,
-  ModuleRuleEffect, ModuleRuleMatcher, ModuleType, NodeDirnameOption, NodeFilenameOption,
-  NodeGlobalOption, NodeOption, Optimization, OutputOptions, ParseOption, ParserOptions,
-  ParserOptionsMap, PathInfo, PathMatcher, PrintlnInfrastructureLogSink, PublicPath, Resolve,
-  ResolverFactory, RuleSetCondition, RuleSetLogicalConditions, SideEffectOption, SnapshotOptions,
-  SnapshotStrategyOptions, StatsOptions, TrustedTypes, UsedExportsOption, WasmLoading,
-  WasmLoadingType, incremental::IncrementalOptions, runtime_mode::RuntimeMode,
+  MangleExportsOption, MaxMemoryGenerations, Mode, ModuleIdsOption, ModuleNoParseRules,
+  ModuleOptions, ModuleRule, ModuleRuleEffect, ModuleRuleMatcher, ModuleType, NodeDirnameOption,
+  NodeFilenameOption, NodeGlobalOption, NodeOption, Optimization, OutputOptions, ParseOption,
+  ParserOptions, ParserOptionsMap, PathInfo, PathMatcher, PrintlnInfrastructureLogSink, PublicPath,
+  Resolve, ResolverFactory, RuleSetCondition, RuleSetLogicalConditions, SideEffectOption,
+  SnapshotOptions, SnapshotStrategyOptions, StatsOptions, TrustedTypes, UsedExportsOption,
+  WasmLoading, WasmLoadingType, create_cache, incremental::IncrementalOptions,
+  runtime_mode::RuntimeMode,
 };
 use rspack_error::{Error, Result};
 use rspack_fs::{IntermediateFileSystem, NativeFileSystem, ReadableFileSystem, WritableFileSystem};
@@ -480,6 +483,14 @@ impl CompilerBuilder {
     ));
 
     let compiler_context = CURRENT_COMPILER_CONTEXT.try_with(|v| v.clone()).ok();
+    let cache = Arc::new(create_cache(
+      &compiler_options,
+      input_filesystem.clone(),
+      Arc::new(PrintlnInfrastructureLogSink),
+    ));
+    if cache.is_enabled() {
+      plugins.insert(0, Box::new(CacheLifecyclePlugin::default()));
+    }
 
     Ok(Compiler::new(
       Arc::default(),
@@ -493,8 +504,7 @@ impl CompilerBuilder {
       loader_resolver_factory,
       compiler_context,
       Arc::new(platform),
-      None,
-      Arc::new(PrintlnInfrastructureLogSink),
+      cache,
     ))
   }
 }
@@ -976,7 +986,10 @@ impl CompilerOptionsBuilder {
     let bail = d!(self.bail.take(), false);
     let cache = d!(self.cache.take(), {
       if development {
-        CacheOptions::memory()
+        CacheOptions::Memory {
+          max_generations: MaxMemoryGenerations::Finite(5),
+          passes: Default::default(),
+        }
       } else {
         CacheOptions::Disabled
       }

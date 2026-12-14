@@ -59,7 +59,7 @@ pub fn create_cache(
     crate::CacheOptions::Memory {
       max_generations, ..
     } => {
-      return Cache::new(Some(MemoryCache::new(*max_generations)), None, logger);
+      return Cache::new(memory_cache(*max_generations), None, logger);
     }
     crate::CacheOptions::Persistent(options) => options,
   };

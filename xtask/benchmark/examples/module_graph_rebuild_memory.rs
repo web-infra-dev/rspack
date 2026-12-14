@@ -21,7 +21,9 @@
 use std::{fmt::Write as _, fs, hint::black_box, sync::Arc, time::Instant};
 
 use rspack::builder::{Builder, CompilerBuilder};
-use rspack_core::{CacheOptions, Compiler, DependencyId, Mode, ModuleGraph, ModuleIdentifier};
+use rspack_core::{
+  CacheOptions, Compiler, DependencyId, MaxMemoryGenerations, Mode, ModuleGraph, ModuleIdentifier,
+};
 use rspack_fs::{MemoryFileSystem, NativeFileSystem};
 use rspack_paths::{AssertUtf8, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_tasks::{CompilerContext, within_compiler_context_sync};
@@ -135,7 +137,7 @@ fn compiler_builder(dir: &Path) -> CompilerBuilder {
     .mode(Mode::Development)
     .entry("main", "./src/index.js")
     .cache(CacheOptions::Memory {
-      max_generations: 1,
+      max_generations: MaxMemoryGenerations::Finite(1),
       passes: Default::default(),
     })
     .input_filesystem(Arc::new(NativeFileSystem::new(false)))

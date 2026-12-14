@@ -10,6 +10,7 @@ export default {
 			@@ ... @@
 			-   "cache": false,
 			+   "cache": Object {
+			+     "maxGenerations": 5,
 			+     "passes": Object {
 			+       "codeGeneration": true,
 			+       "devtool": true,

@@ -22,7 +22,7 @@ Rspack 也支持缓存 loader 的转换结果，请参见 [loader 缓存](/guide
 ```ts
 type CacheOptions =
   | boolean
-  | { type?: 'memory'; passes?: CachePasses }
+  | { type?: 'memory'; passes?: CachePasses; maxGenerations?: number }
   | {
       type: 'persistent';
       passes?: CachePasses;
@@ -121,6 +121,24 @@ export default {
   },
 };
 ```
+
+### maxGenerations
+
+- **类型：** 正整数（最大值为 `4294967295`）或 `Infinity`
+- **默认值：** `5`
+
+`cache.maxGenerations` 控制内存缓存条目在连续多少次编译未被访问后移除。每次访问该条目都会重新计数。设置为 `Infinity` 时，条目会保留到 compiler 关闭。
+
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'memory',
+    maxGenerations: 1,
+  },
+};
+```
+
+如需配置持久化缓存的内存层，请使用 [`cache.maxMemoryGenerations`](#maxmemorygenerations)。
 
 ## 持久化缓存
 

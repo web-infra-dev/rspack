@@ -246,24 +246,20 @@ const applyCacheDefaults = (
         : cacheName;
     });
     D(cache, 'version', '');
-    D(cache, 'maxMemoryGenerations', mode === 'development' ? 5 : Infinity);
     D(cache, 'readonly', false);
-  }
-  switch (cache.type) {
-    case 'memory':
-      break;
-    case 'persistent':
-      D(cache.storage, 'type', 'filesystem');
-      F(cache.storage, 'directory', () =>
-        path.resolve(context, 'node_modules/.cache/rspack'),
-      );
-      F(cache.storage, 'location', () =>
-        path.resolve(cache.storage.directory!, cache.name!),
-      );
-      D(cache, 'maxAge', DEFAULT_FILESYSTEM_CACHE_MAX_AGE_SECONDS);
-      F(cache, 'buildDependencies', () => []);
-      D(cache, 'portable', false);
-      break;
+    D(cache.storage, 'type', 'filesystem');
+    F(cache.storage, 'directory', () =>
+      path.resolve(context, 'node_modules/.cache/rspack'),
+    );
+    F(cache.storage, 'location', () =>
+      path.resolve(cache.storage.directory!, cache.name!),
+    );
+    D(cache, 'maxAge', DEFAULT_FILESYSTEM_CACHE_MAX_AGE_SECONDS);
+    D(cache, 'maxMemoryGenerations', mode === 'development' ? 5 : Infinity);
+    F(cache, 'buildDependencies', () => []);
+    D(cache, 'portable', false);
+  } else {
+    D(cache, 'maxGenerations', 5);
   }
 };
 

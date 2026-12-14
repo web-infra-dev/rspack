@@ -24,7 +24,7 @@ Rspack can also cache loader transforms. See [loader caching](/guide/features/lo
 ```ts
 type CacheOptions =
   | boolean
-  | { type?: 'memory'; passes?: CachePasses }
+  | { type?: 'memory'; passes?: CachePasses; maxGenerations?: number }
   | {
       type: 'persistent';
       passes?: CachePasses;
@@ -126,6 +126,24 @@ export default {
   },
 };
 ```
+
+### maxGenerations
+
+- **Type:** A positive integer (up to `4294967295`) or `Infinity`
+- **Default:** `5`
+
+`cache.maxGenerations` controls how many compilations an unused entry stays in memory. Accessing the entry resets the count. Set it to `Infinity` to keep entries for the lifetime of the compiler.
+
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'memory',
+    maxGenerations: 1,
+  },
+};
+```
+
+For the memory layer of a persistent cache, use [`cache.maxMemoryGenerations`](#maxmemorygenerations).
 
 ## Persistent cache
 
