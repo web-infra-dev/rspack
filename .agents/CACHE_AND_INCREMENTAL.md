@@ -13,7 +13,7 @@ are independent performance mechanisms and must remain independently configurabl
 | Incremental compilation | Development-time rebuild logic that reuses unaffected intermediate compilation state and recomputes only work affected by a known change set.        |
 | Incremental artifact    | Pass-owned intermediate compilation state that can move from the previous compilation to the next incremental compilation.                           |
 | Cache entry             | A value owned and invalidated by the Cache subsystem. A cache entry is not an Incremental artifact, even when it contains similar intermediate data. |
-| Cache backend           | The internal implementation of the Cache contract, including memory and filesystem storage.                                                         |
+| Cache backend           | The internal implementation of the Cache contract, including memory and filesystem storage.                                                          |
 
 Use these terms by ownership, not by the shape of the data. In particular, **Artifact is not a
 synonym for cached value**. New Cache-owned payloads should be called cache entries or cache values,

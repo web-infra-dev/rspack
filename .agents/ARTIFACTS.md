@@ -88,7 +88,6 @@ The following historical `*CacheArtifact` types have custom `recover` implementa
 | Artifact                                  | PASS                           | Description                |
 | ----------------------------------------- | ------------------------------ | -------------------------- |
 | `ChunkRenderCacheArtifact`                | `CHUNK_ASSET`                  | Chunk render cache         |
-
 | `ProcessRuntimeRequirementsCacheArtifact` | `MODULES_RUNTIME_REQUIREMENTS` | Runtime requirements cache |
 
 These are transitional co-located Cache structures, not the preferred shape for new Incremental
