@@ -15,7 +15,10 @@ use rspack_plugin_javascript::dependency::{
 };
 use rustc_hash::FxHashMap as HashMap;
 
-use crate::{module::ModuleObject, module_graph::require_module_graph, with_compilation};
+use crate::{
+  error::unavailable_debug_id_error, module::ModuleObject, module_graph::require_module_graph,
+  with_compilation,
+};
 
 // The JS wrapper accesses the dependency directly without extending its lifetime.
 // Graph-derived properties still require the compilation that supplied it.
@@ -30,10 +33,11 @@ impl Dependency {
   #[cold]
   #[inline(never)]
   fn released_error(&self) -> napi::Error {
-    napi::Error::from_reason(format!(
-      "Unable to access dependency with id = {:?} now. The dependency has been released on the Rust side.",
-      self.dependency_id
-    ))
+    unavailable_debug_id_error(
+      "dependency",
+      &self.dependency_id,
+      "The dependency has been released on the Rust side.",
+    )
   }
 
   fn upgrade(&self) -> napi::Result<DependencyRef> {
@@ -52,14 +56,14 @@ impl Dependency {
     };
     with_compilation(compilation_id, |compilation| {
       let module_graph = require_module_graph(compilation)?;
-      let dependency = internal::try_dependency_by_id(module_graph, &self.dependency_id).ok_or_else(
-        || {
-          napi::Error::from_reason(format!(
-            "Unable to access dependency with id = {:?} now. The dependency has been removed on the Rust side.",
-            self.dependency_id
-          ))
-        },
-      )?;
+      let dependency = internal::try_dependency_by_id(module_graph, &self.dependency_id)
+        .ok_or_else(|| {
+          unavailable_debug_id_error(
+            "dependency",
+            &self.dependency_id,
+            "The dependency has been removed on the Rust side.",
+          )
+        })?;
       f(compilation, module_graph, dependency).map(Some)
     })
   }

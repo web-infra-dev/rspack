@@ -8,6 +8,7 @@ use rustc_hash::FxHashMap;
 
 use crate::{
   chunk::ChunkWrapper,
+  error::unavailable_debug_id_error,
   location::RealDependencyLocation,
   module::{ModuleObject, ModuleObjectRef},
   with_compilation,
@@ -32,10 +33,11 @@ impl ChunkGroup {
       {
         f(compilation, chunk_group)
       } else {
-        Err(napi::Error::from_reason(format!(
-          "Unable to access chunk_group with id = {:?} now. The chunk group has been removed on the Rust side.",
-          self.chunk_group_ukey
-        )))
+        Err(unavailable_debug_id_error(
+          "chunk_group",
+          &self.chunk_group_ukey,
+          "The chunk group has been removed on the Rust side.",
+        ))
       }
     })
   }

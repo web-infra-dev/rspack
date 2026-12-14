@@ -11,6 +11,7 @@ use crate::{
   file_system_dependency_strings::{
     FileSystemDependencyArrayCache, intern_js_values, refreshed_array,
   },
+  get_compiler_reference,
   js_helpers::IndexedArrayUpdate,
   upgrade_compiler,
 };
@@ -41,24 +42,26 @@ fn with_current_compilation<R>(
   compiler_id: CompilerId,
   f: impl FnOnce(&Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  COMPILER_REFERENCES
-    .with(|references| {
-      references.with_ref(&compiler_id, |compiler| f(&compiler.compiler.compilation))
-    })
-    .unwrap_or_else(|| Err(dependencies_gc_error(compiler_id)))
+  let Some(weak) = get_compiler_reference(compiler_id) else {
+    return Err(dependencies_gc_error(compiler_id));
+  };
+  let Some(compiler) = weak.get() else {
+    return Err(dependencies_gc_error(compiler_id));
+  };
+  f(&compiler.compiler.compilation)
 }
 
 fn with_current_compilation_mut<R>(
   compiler_id: CompilerId,
   f: impl FnOnce(&mut Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  COMPILER_REFERENCES
-    .with(|references| {
-      references.with_mut(&compiler_id, |compiler| {
-        f(&mut compiler.compiler.compilation)
-      })
-    })
-    .unwrap_or_else(|| Err(dependencies_gc_error(compiler_id)))
+  let Some(mut weak) = get_compiler_reference(compiler_id) else {
+    return Err(dependencies_gc_error(compiler_id));
+  };
+  let Some(compiler) = weak.get_mut() else {
+    return Err(dependencies_gc_error(compiler_id));
+  };
+  f(&mut compiler.compiler.compilation)
 }
 
 impl FileSystemDependencies {

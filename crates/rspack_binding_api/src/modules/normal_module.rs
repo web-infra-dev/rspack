@@ -3,7 +3,9 @@ use rspack_core::{NormalModule, ResourceData};
 use rspack_error::Diagnosable;
 
 use crate::{
-  error::RspackError, module::ModuleHandle, plugins::JsLoaderDescriptor,
+  error::{RspackError, napi_error_from_static},
+  module::ModuleHandle,
+  plugins::JsLoaderDescriptor,
   resource_data::ReadonlyResourceDataWrapper,
 };
 
@@ -11,7 +13,7 @@ impl ModuleHandle {
   fn with_normal<R>(&self, f: impl FnOnce(&rspack_core::NormalModule) -> Result<R>) -> Result<R> {
     self.with_local_ref(|module| match module.downcast_ref::<NormalModule>() {
       Some(module) => f(module),
-      None => Err(Error::from_reason("Module is not a NormalModule")),
+      None => Err(napi_error_from_static("Module is not a NormalModule")),
     })
   }
 }

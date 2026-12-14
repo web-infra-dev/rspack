@@ -136,7 +136,7 @@ use crate::{
   compiler::{Compiler, CompilerState, CompilerStateGuard},
   compiler_scoped_tsfn::{CompilerScopedTsFnHandle, CompilerScopedTsFnManager},
   dependency::DependencyWrapper,
-  error::{ErrorCode, RspackResultToNapiResultExt},
+  error::{ErrorCode, RspackResultToNapiResultExt, unavailable_debug_id_error},
   file_system_dependency_strings::FileSystemDependencyStringPool,
   fs_node::{HybridFileSystem, NodeFileSystem, ThreadsafeNodeFS},
   js_helpers::{JsHelperRefs, JsHelpers},
@@ -180,21 +180,39 @@ pub(crate) fn upgrade_compiler(
   })
 }
 
+#[inline(never)]
+pub(crate) fn get_compiler_reference(compiler_id: CompilerId) -> Option<WeakReference<JsCompiler>> {
+  COMPILER_REFERENCES.with(|references| references.get(&compiler_id))
+}
+
+#[cold]
+#[inline(never)]
+fn compilation_unavailable_error(compilation_id: CompilationId) -> napi::Error {
+  unavailable_debug_id_error(
+    "compilation",
+    &compilation_id,
+    "The Compilation has been removed on the Rust side or the Compiler has been garbage collected by JavaScript.",
+  )
+}
+
+#[inline(never)]
+fn find_compiler_by_compilation_id(
+  compilation_id: CompilationId,
+) -> napi::Result<WeakReference<JsCompiler>> {
+  COMPILER_REFERENCES
+    .with(|references| {
+      references.find(|compiler| compiler.compiler.compilation.id() == compilation_id)
+    })
+    .ok_or_else(|| compilation_unavailable_error(compilation_id))
+}
+
 pub(crate) fn with_compilation<R>(
   compilation_id: CompilationId,
   f: impl FnOnce(&Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  let compiler_reference = COMPILER_REFERENCES.with(|references| {
-    references.find(|compiler| compiler.compiler.compilation.id() == compilation_id)
-  });
-
-  let Some(compiler) = compiler_reference
-    .as_ref()
-    .and_then(|compiler_reference| compiler_reference.get())
-  else {
-    return Err(napi::Error::from_reason(format!(
-      "Unable to access compilation with id = {compilation_id:?} now. The Compilation has been removed on the Rust side or the Compiler has been garbage collected by JavaScript."
-    )));
+  let compiler_reference = find_compiler_by_compilation_id(compilation_id)?;
+  let Some(compiler) = compiler_reference.get() else {
+    return Err(compilation_unavailable_error(compilation_id));
   };
 
   f(&compiler.compiler.compilation)
@@ -204,17 +222,9 @@ pub(crate) fn with_compilation_mut<R>(
   compilation_id: CompilationId,
   f: impl FnOnce(&mut Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  let mut compiler_reference = COMPILER_REFERENCES.with(|references| {
-    references.find(|compiler| compiler.compiler.compilation.id() == compilation_id)
-  });
-
-  let Some(compiler) = compiler_reference
-    .as_mut()
-    .and_then(|compiler_reference| compiler_reference.get_mut())
-  else {
-    return Err(napi::Error::from_reason(format!(
-      "Unable to access compilation with id = {compilation_id:?} now. The Compilation has been removed on the Rust side or the Compiler has been garbage collected by JavaScript."
-    )));
+  let mut compiler_reference = find_compiler_by_compilation_id(compilation_id)?;
+  let Some(compiler) = compiler_reference.get_mut() else {
+    return Err(compilation_unavailable_error(compilation_id));
   };
 
   f(&mut compiler.compiler.compilation)

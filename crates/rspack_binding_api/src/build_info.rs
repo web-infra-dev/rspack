@@ -14,7 +14,10 @@ use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, W
 use rspack_napi::unknown_to_json_value;
 use rustc_hash::FxHashSet;
 
-use crate::{module::ModuleHandle, shared_properties::define_shared_properties, symbols};
+use crate::{
+  error::napi_error_from_static, module::ModuleHandle, shared_properties::define_shared_properties,
+  symbols,
+};
 
 // Record<string, Source>
 #[napi]
@@ -33,8 +36,8 @@ impl Assets {
         let assets = reference.as_ref().read();
         f(&assets)
       }
-      None => Err(napi::Error::from_reason(
-        "Unable to access assets. The assets has been dropped by Rust.".to_string(),
+      None => Err(napi_error_from_static(
+        "Unable to access assets. The assets has been dropped by Rust.",
       )),
     }
   }
@@ -102,10 +105,7 @@ impl KnownBuildInfo {
     if let Some(module) = self.module.upgrade() {
       return module.with_mut(f);
     }
-    Err(napi::Error::from_reason(format!(
-      "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
-      self.identifier
-    )))
+    Err(ModuleHandle::module_modify_error(&self.identifier))
   }
 }
 

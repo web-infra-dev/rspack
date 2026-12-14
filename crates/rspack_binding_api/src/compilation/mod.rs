@@ -34,7 +34,9 @@ use crate::{
   chunk_graph::ChunkGraph,
   chunk_group::ChunkGroupWrapper,
   dependencies::EntryDependency,
-  error::{ErrorCode, JsRspackDiagnostic, RspackError, RspackResultToNapiResultExt},
+  error::{
+    ErrorCode, JsRspackDiagnostic, RspackError, RspackResultToNapiResultExt, napi_error_from_static,
+  },
   file_system_dependency_strings::intern_js_values,
   module::{JsAddingRuntimeModule, ModuleObject},
   module_graph::JsModuleGraph,
@@ -110,7 +112,7 @@ fn with_module_graph<R>(
 ) -> napi::Result<R> {
   with_compilation(compilation_id, |compilation| {
     if compilation.build_module_graph_artifact.is_stolen() {
-      return Err(napi::Error::from_reason(
+      return Err(napi_error_from_static(
         "ModuleGraph is not available while a compilation pass is holding the module graph artifact",
       ));
     }

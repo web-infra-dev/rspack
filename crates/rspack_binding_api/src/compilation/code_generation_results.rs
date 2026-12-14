@@ -2,7 +2,10 @@ use napi::Either;
 use rspack_core::{Reflector, WeakBindingCell};
 use rustc_hash::FxHashMap;
 
-use crate::{module::ModuleObjectRef, runtime::JsRuntimeSpec, source::JsSourceToJs};
+use crate::{
+  error::napi_error_from_static, module::ModuleObjectRef, runtime::JsRuntimeSpec,
+  source::JsSourceToJs,
+};
 
 // Map<string, Source>
 #[napi]
@@ -25,7 +28,7 @@ impl Sources {
   ) -> napi::Result<T> {
     match self.i.upgrade() {
       Some(cell) => f(&cell),
-      None => Err(napi::Error::from_reason(
+      None => Err(napi_error_from_static(
         "Unable to access sources now. The sources has been dropped by Rust.",
       )),
     }
@@ -63,7 +66,7 @@ impl CodeGenerationResult {
   ) -> napi::Result<T> {
     match self.i.upgrade() {
       Some(cell) => f(&cell),
-      None => Err(napi::Error::from_reason(
+      None => Err(napi_error_from_static(
         "Unable to access sources now. The sources has been dropped by Rust.",
       )),
     }
@@ -90,7 +93,7 @@ impl CodeGenerationResults {
   ) -> napi::Result<T> {
     match self.i.upgrade() {
       Some(cell) => f(&cell),
-      None => Err(napi::Error::from_reason(
+      None => Err(napi_error_from_static(
         "Unable to access codeGenerationResults now. The codeGenerationResults has been dropped by Rust.",
       )),
     }

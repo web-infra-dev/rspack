@@ -8,7 +8,7 @@ use rspack_core::{AsyncDependenciesBlockRef, CompilationId, DependenciesBlock as
 use rspack_napi::{OneShotInstanceRef, napi::bindgen_prelude::*};
 use rustc_hash::FxHashMap as HashMap;
 
-use crate::dependency::DependencyWrapper;
+use crate::{dependency::DependencyWrapper, error::unavailable_debug_id_error};
 
 // The JS wrapper accesses the block directly without extending its lifetime.
 #[napi]
@@ -23,10 +23,11 @@ impl AsyncDependenciesBlock {
   #[cold]
   #[inline(never)]
   fn released_error(&self) -> napi::Error {
-    napi::Error::from_reason(format!(
-      "Unable to access async dependencies block with id = {:?} now. The block has been released on the Rust side.",
-      self.block_id
-    ))
+    unavailable_debug_id_error(
+      "async dependencies block",
+      &self.block_id,
+      "The block has been released on the Rust side.",
+    )
   }
 
   fn upgrade(&self) -> napi::Result<AsyncDependenciesBlockRef> {

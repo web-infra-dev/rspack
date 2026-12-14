@@ -403,6 +403,36 @@ impl RspackError {
   }
 }
 
+#[cold]
+#[inline(never)]
+pub(crate) fn napi_error_from_static(msg: &'static str) -> napi::Error {
+  napi::Error::from_reason(msg)
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn unavailable_debug_id_error(
+  kind: &'static str,
+  id: &dyn std::fmt::Debug,
+  detail: &'static str,
+) -> napi::Error {
+  napi::Error::from_reason(format!(
+    "Unable to access {kind} with id = {id:?} now. {detail}"
+  ))
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn unavailable_display_id_error(
+  kind: &'static str,
+  id: &dyn Display,
+  detail: &'static str,
+) -> napi::Error {
+  napi::Error::from_reason(format!(
+    "Unable to access {kind} with id = {id} now. {detail}"
+  ))
+}
+
 pub trait RspackResultToNapiResultExt<T, E, S: AsRef<str> = napi::Status> {
   fn to_napi_result(self) -> napi::Result<T, S>;
   fn to_napi_result_with_message(self, f: impl FnOnce(E) -> String) -> napi::Result<T, S>;

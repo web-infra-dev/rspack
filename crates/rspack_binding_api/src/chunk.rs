@@ -13,7 +13,8 @@ use rspack_napi::OneShotRef;
 use rustc_hash::FxHashMap;
 
 use crate::{
-  chunk_group::ChunkGroupWrapper, compilation::entries::EntryOptionsDTO, with_compilation,
+  chunk_group::ChunkGroupWrapper, compilation::entries::EntryOptionsDTO,
+  error::unavailable_debug_id_error, with_compilation,
 };
 
 #[napi]
@@ -42,10 +43,11 @@ impl Chunk {
       {
         f(compilation, chunk)
       } else {
-        Err(napi::Error::from_reason(format!(
-          "Unable to access chunk with id = {:?} now. The chunk have been removed on the Rust side.",
-          self.chunk_ukey
-        )))
+        Err(unavailable_debug_id_error(
+          "chunk",
+          &self.chunk_ukey,
+          "The chunk have been removed on the Rust side.",
+        ))
       }
     })
   }

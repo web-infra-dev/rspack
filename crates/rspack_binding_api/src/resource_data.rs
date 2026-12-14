@@ -12,6 +12,8 @@ use napi_derive::napi;
 use rspack_core::{CompilerId, ResourceData};
 use rspack_loader_runner::DescriptionData;
 
+use crate::error::napi_error_from_static;
+
 #[napi]
 pub struct ReadonlyResourceData {
   i: Weak<ResourceData>,
@@ -22,7 +24,7 @@ impl ReadonlyResourceData {
   pub fn with_ref<R>(&self, f: impl FnOnce(&ResourceData) -> napi::Result<R>) -> napi::Result<R> {
     match self.i.upgrade() {
       Some(arc) => f(arc.as_ref()),
-      None => Err(napi::Error::from_reason(
+      None => Err(napi_error_from_static(
         "ResourceData has been dropped by Rust.",
       )),
     }

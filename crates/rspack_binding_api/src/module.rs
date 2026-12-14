@@ -26,7 +26,8 @@ use crate::{
   codegen_result::JsCodegenerationResults,
   compiler_scoped_tsfn::CompilerScopedTsFnHandle,
   dependency::DependencyWrapper,
-  module_bridge,
+  error::unavailable_display_id_error,
+  get_compiler_reference, module_bridge,
   source::{JsSourceFromJs, JsSourceToJs, JsSourceWithLazyMap},
   symbols,
 };
@@ -312,11 +313,26 @@ impl ModuleHandle {
     unsafe { module_bridge::unwrap(env, value) }
   }
 
-  fn module_removed_error(&self) -> napi::Error {
+  #[cold]
+  #[inline(never)]
+  pub(crate) fn module_removed_error_by_id(identifier: &ModuleIdentifier) -> napi::Error {
+    unavailable_display_id_error(
+      "module",
+      identifier,
+      "The module have been removed on the Rust side.",
+    )
+  }
+
+  #[cold]
+  #[inline(never)]
+  pub(crate) fn module_modify_error(identifier: &ModuleIdentifier) -> napi::Error {
     napi::Error::from_reason(format!(
-      "Unable to access module with id = {} now. The module have been removed on the Rust side.",
-      self.identifier
+      "Unable to modify module with id = {identifier}. Currently, you can only modify the module in the loader in Rspack."
     ))
+  }
+
+  fn module_removed_error(&self) -> napi::Error {
+    Self::module_removed_error_by_id(&self.identifier)
   }
 
   #[cold]
@@ -334,33 +350,31 @@ impl ModuleHandle {
     identifier: &ModuleIdentifier,
     f: impl FnOnce(&Compilation, &dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
-    COMPILER_REFERENCES
-      .with(|references| {
-        references.with_ref(&compiler_id, |compiler| {
-          let compilation = &compiler.compiler.compilation;
-          if let Some(module) = compilation.module_by_identifier(identifier) {
-            f(compilation, module.as_ref())
-          } else {
-            Err(napi::Error::from_reason(format!(
-              "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
-            )))
-          }
-        })
-      })
-      .unwrap_or_else(|| Err(Self::compiler_gc_error(identifier)))
+    let Some(weak) = get_compiler_reference(compiler_id) else {
+      return Err(Self::compiler_gc_error(identifier));
+    };
+    let Some(compiler) = weak.get() else {
+      return Err(Self::compiler_gc_error(identifier));
+    };
+    let compilation = &compiler.compiler.compilation;
+    if let Some(module) = compilation.module_by_identifier(identifier) {
+      f(compilation, module.as_ref())
+    } else {
+      Err(Self::module_removed_error_by_id(identifier))
+    }
   }
 
   pub(crate) fn with_compilation<R>(
     &self,
     f: impl FnOnce(&Compilation) -> napi::Result<R>,
   ) -> napi::Result<R> {
-    COMPILER_REFERENCES
-      .with(|references| {
-        references.with_ref(&self.compiler_id, |compiler| {
-          f(&compiler.compiler.compilation)
-        })
-      })
-      .unwrap_or_else(|| Err(Self::compiler_gc_error(&self.identifier)))
+    let Some(weak) = get_compiler_reference(self.compiler_id) else {
+      return Err(Self::compiler_gc_error(&self.identifier));
+    };
+    let Some(compiler) = weak.get() else {
+      return Err(Self::compiler_gc_error(&self.identifier));
+    };
+    f(&compiler.compiler.compilation)
   }
 
   pub(crate) fn with_ref<R>(
@@ -392,18 +406,12 @@ impl ModuleHandle {
     f: impl FnOnce(&mut dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
     let Some(mut pointer) = self.pointer.get().filter(|pointer| pointer.writable) else {
-      return Err(napi::Error::from_reason(format!(
-        "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
-        self.identifier
-      )));
+      return Err(Self::module_modify_error(&self.identifier));
     };
     self.with_compilation(|compilation| {
       if compilation.module_by_identifier(&self.identifier).is_some() {
         self.pointer.set(None);
-        return Err(napi::Error::from_reason(format!(
-          "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
-          self.identifier
-        )));
+        return Err(Self::module_modify_error(&self.identifier));
       }
       // SAFETY: The caller grants mutable access for this invocation. The
       // reference is used synchronously without calling back into JS.
