@@ -1,13 +1,17 @@
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use rspack_paths::InternedPath;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::{
+  mpsc::{UnboundedSender, WeakUnboundedSender, unbounded_channel},
+  oneshot,
+};
 
-use super::{FsEvent, FsEventKind, ResolvedEvents};
+use super::{FsEvent, FsEventKind, ResolvedEvents, WatcherOp};
 use crate::{
   analyzer::{Analyzer, RecommendedAnalyzer},
   disk_watcher::DiskWatcher,
   events::{EventOrigin, process_watch_event},
+  subscriptions::SubscriptionState,
   watcher_manager::WatcherManager,
 };
 
@@ -36,10 +40,19 @@ pub struct Trigger {
 }
 
 impl Trigger {
+  #[cfg(any(test, feature = "testing"))]
   pub fn new(
     manager: Arc<WatcherManager>,
     tx: UnboundedSender<ResolvedEvents>,
     disk_watcher: Option<Arc<OnceLock<Weak<Mutex<DiskWatcher>>>>>,
+  ) -> Self {
+    Self::with_refresh(manager, tx, disk_watcher, None)
+  }
+  pub(crate) fn with_refresh(
+    manager: Arc<WatcherManager>,
+    tx: UnboundedSender<ResolvedEvents>,
+    disk_watcher: Option<Arc<OnceLock<Weak<Mutex<DiskWatcher>>>>>,
+    symlink_refresh: Option<(Arc<SubscriptionState>, WeakUnboundedSender<WatcherOp>)>,
   ) -> Self {
     let (pending, mut incoming) = unbounded_channel::<TriggerMessage>();
     let analyzer = Arc::new(RecommendedAnalyzer::default());
@@ -58,16 +71,33 @@ impl Trigger {
                 .as_deref()
                 .and_then(OnceLock::get)
                 .and_then(Weak::upgrade);
-              if let Some(resolved) = process_watch_event(
+              let symlink_state = symlink_refresh.as_ref().map(|(state, _)| state.as_ref());
+              let processed = process_watch_event(
                 &manager,
                 &processor_analyzer,
                 &path,
                 kind,
                 origin,
                 disk_watcher_arc.as_ref(),
+                symlink_state,
               )
-              .await
+              .await;
+              if let Some(refresh_path) = processed.refresh_symlink
+                && let Some((_, op_tx)) = symlink_refresh.as_ref()
+                && let Some(op_tx) = op_tx.upgrade()
               {
+                let (done_tx, done_rx) = oneshot::channel();
+                if op_tx
+                  .send(WatcherOp::RefreshSymlinks {
+                    path: refresh_path,
+                    done: done_tx,
+                  })
+                  .is_ok()
+                {
+                  let _ = done_rx.await;
+                }
+              }
+              if let Some(resolved) = processed.resolved {
                 let _ = tx.send(resolved);
               }
             }
