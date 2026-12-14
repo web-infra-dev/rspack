@@ -27,19 +27,15 @@ export const CssChunkingPlugin = create(
         exclude: /^pages\//,
       };
     }
-    const { splitChunks } = this.options.optimization;
-
-    if (splitChunks) {
-      const cssMiniExtractIndex =
-        splitChunks.defaultSizeTypes!.indexOf('css/mini-extract');
-      if (cssMiniExtractIndex) {
-        splitChunks.defaultSizeTypes!.splice(cssMiniExtractIndex, 1);
+    // Wait for '...' to expand and CssExtractRspackPlugin to register its size type.
+    this.hooks.afterEnvironment.tap('CssChunkingPlugin', () => {
+      const { splitChunks } = this.options.optimization;
+      if (splitChunks) {
+        splitChunks.defaultSizeTypes = splitChunks.defaultSizeTypes?.filter(
+          (type) => type !== 'css' && type !== 'css/mini-extract',
+        );
       }
-      const cssIndex = splitChunks.defaultSizeTypes!.indexOf('css');
-      if (cssIndex) {
-        splitChunks.defaultSizeTypes!.splice(cssIndex, 1);
-      }
-    }
+    });
     return options;
   },
 );
