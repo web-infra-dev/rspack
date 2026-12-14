@@ -3,13 +3,13 @@ mod update;
 
 use std::{
   collections::hash_map::Entry,
-  sync::{Arc, Mutex, MutexGuard},
+  sync::{Arc, Mutex, MutexGuard, RwLock},
   time::SystemTime,
 };
 
 use rspack_error::Result;
 use rspack_paths::InternedPath;
-use rspack_util::time::system_time_to_millis;
+use rspack_util::{fx_hash::FxHashMap, time::system_time_to_millis};
 use tracker::SubscriptionTracker;
 pub(crate) use tracker::SubscriptionView;
 use update::UpdateBatch;
@@ -18,12 +18,12 @@ use crate::{
   FsEventKind,
   directory_watcher::WatcherSubKind,
   paths::{LogicalPath, LogicalPathMap, TargetPath, TargetRef},
-  watcher_manager::WatcherManager,
+  watcher_manager::{WatcherManager, normalize_dir_path},
 };
 
 /// Logical entry subscription kind (`files` vs `missing`), excluding internal
 /// `DirectoryHop` targets which are owned by directory resolutions.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum LogicalEntryKind {
   File,
   Missing,
@@ -38,7 +38,7 @@ impl LogicalEntryKind {
   }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum FileResolution {
   Direct,
   Targets(Arc<[TargetPath]>),
@@ -55,9 +55,31 @@ impl FileResolution {
       }
     }
   }
+
+  fn for_each_hop<'a>(&'a self, logical: &'a LogicalPath, mut f: impl FnMut(&'a InternedPath)) {
+    if let Self::Targets(targets) = self {
+      for hop in targets.iter().skip(1) {
+        f(hop.as_interned());
+      }
+      // In a symlink loop (`a -> b -> a`), `targets[0]` is itself the logical symlink.
+      if targets.len() > 1 && targets[0].same_spelling_as(logical) {
+        f(targets[0].as_interned());
+      }
+    }
+  }
+
+  fn contains_normalized_target(&self, logical: &LogicalPath, norm: &InternedPath) -> bool {
+    let mut found = false;
+    self.for_each_target(logical, |target| {
+      if normalize_dir_path(target.as_interned()) == *norm {
+        found = true;
+      }
+    });
+    found
+  }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum DirResolution {
   /// Unaliased directory where the logical path itself is the sole target and there are no hops.
   Direct,
@@ -81,6 +103,24 @@ impl DirResolution {
       Self::Direct => &[],
       Self::Resolved { hops, .. } => hops,
     }
+  }
+
+  fn contains_normalized_hop(&self, norm: &InternedPath) -> bool {
+    self
+      .hops()
+      .iter()
+      .any(|hop| normalize_dir_path(hop.as_interned()) == *norm)
+  }
+}
+
+struct AffectedSymlinkSubscriptions {
+  entries: Vec<(LogicalEntryKind, LogicalPath, FileResolution)>,
+  directories: Vec<(LogicalPath, DirResolution)>,
+}
+
+impl AffectedSymlinkSubscriptions {
+  fn is_empty(&self) -> bool {
+    self.entries.is_empty() && self.directories.is_empty()
   }
 }
 
@@ -150,6 +190,121 @@ impl LogicalSubscriptions {
   fn remove_directory(&mut self, path: &LogicalPath) -> Option<DirResolution> {
     self.directories.remove(path)
   }
+
+  fn replace_entry(
+    &mut self,
+    kind: LogicalEntryKind,
+    path: &LogicalPath,
+    expected: &FileResolution,
+    replacement: FileResolution,
+  ) -> bool {
+    let Some(slot) = self.entry_map_mut(kind).get_mut(path) else {
+      return false;
+    };
+    if slot != expected {
+      return false;
+    }
+    *slot = replacement;
+    true
+  }
+
+  fn replace_directory(
+    &mut self,
+    path: &LogicalPath,
+    expected: &DirResolution,
+    replacement: DirResolution,
+  ) -> bool {
+    let Some(slot) = self.directories.get_mut(path) else {
+      return false;
+    };
+    if slot != expected {
+      return false;
+    }
+    *slot = replacement;
+    true
+  }
+
+  fn has_logical_at_or_below(&self, changed_norm: &InternedPath) -> bool {
+    for kind in [LogicalEntryKind::File, LogicalEntryKind::Missing] {
+      if self
+        .entry_map(kind)
+        .keys()
+        .any(|logical| path_matches_or_below(&logical.normalized_dir(), changed_norm))
+      {
+        return true;
+      }
+    }
+    self
+      .directories
+      .keys()
+      .any(|logical| path_matches_or_below(&logical.normalized_dir(), changed_norm))
+  }
+
+  fn resolve_event_target(&self, path: &InternedPath) -> Option<InternedPath> {
+    let logical = LogicalPath::new(path.clone());
+    for kind in [LogicalEntryKind::File, LogicalEntryKind::Missing] {
+      if let Some(res) = self.entry_map(kind).get(&logical) {
+        return Some(match res {
+          FileResolution::Direct => path.clone(),
+          FileResolution::Targets(targets) => targets
+            .first()
+            .map_or_else(|| path.clone(), |target| target.as_interned().clone()),
+        });
+      }
+    }
+    if let Some(res) = self.directories.get(&logical) {
+      return Some(match res {
+        DirResolution::Direct => path.clone(),
+        DirResolution::Resolved { target, .. } => target
+          .as_ref()
+          .map_or_else(|| path.clone(), |target| target.as_interned().clone()),
+      });
+    }
+    None
+  }
+
+  fn collect_affected_by_symlink_change(
+    &self,
+    changed_norm: &InternedPath,
+  ) -> AffectedSymlinkSubscriptions {
+    let mut entries = Vec::new();
+    for kind in [LogicalEntryKind::File, LogicalEntryKind::Missing] {
+      for (logical, res) in self.entry_map(kind) {
+        let mut matches = path_matches_or_below(&logical.normalized_dir(), changed_norm);
+        if !matches {
+          res.for_each_hop(logical, |hop| {
+            if path_matches_or_below(&normalize_dir_path(hop), changed_norm) {
+              matches = true;
+            }
+          });
+        }
+        if matches {
+          entries.push((kind, logical.clone(), res.clone()));
+        }
+      }
+    }
+    let mut directories = Vec::new();
+    for (logical, res) in &self.directories {
+      let mut matches = path_matches_or_below(&logical.normalized_dir(), changed_norm);
+      if !matches {
+        matches = res
+          .hops()
+          .iter()
+          .any(|hop| path_matches_or_below(&normalize_dir_path(hop.as_interned()), changed_norm));
+      }
+      if matches {
+        directories.push((logical.clone(), res.clone()));
+      }
+    }
+    AffectedSymlinkSubscriptions {
+      entries,
+      directories,
+    }
+  }
+}
+
+fn path_matches_or_below(path: &InternedPath, ancestor: &InternedPath) -> bool {
+  path == ancestor || path.starts_with(ancestor)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,11 +315,11 @@ pub(crate) struct AttachEvent {
 }
 
 pub(crate) struct SubscriptionDelta {
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  #[cfg(feature = "testing")]
   pub(crate) added_files: Vec<LogicalPath>,
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  #[cfg(feature = "testing")]
   pub(crate) added_directories: Vec<LogicalPath>,
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  #[cfg(feature = "testing")]
   pub(crate) added_missing: Vec<LogicalPath>,
   pub(crate) dirs_to_scan: Vec<InternedPath>,
   pub(crate) attach_events: Vec<AttachEvent>,
@@ -178,6 +333,7 @@ pub(crate) struct SubscriptionState {
   directories: SubscriptionTracker,
   missing: SubscriptionTracker,
   logical: Mutex<LogicalSubscriptions>,
+  top_level_hops: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) manager: Arc<WatcherManager>,
 }
 
@@ -194,8 +350,64 @@ impl SubscriptionState {
       directories: SubscriptionTracker::default(),
       missing: SubscriptionTracker::default(),
       logical: Mutex::new(LogicalSubscriptions::default()),
+      top_level_hops: RwLock::new(FxHashMap::default()),
       manager,
     }
+  }
+
+  pub(crate) fn record_hops(&self, mut visit: impl FnMut(&mut dyn FnMut(&InternedPath))) {
+    let mut hops = self
+      .top_level_hops
+      .write()
+      .expect("top_level_hops poisoned");
+    visit(&mut |path| {
+      let key = normalize_dir_path(path);
+      *hops.entry(key).or_insert(0) += 1;
+    });
+  }
+
+  pub(crate) fn unrecord_hops(&self, mut visit: impl FnMut(&mut dyn FnMut(&InternedPath))) {
+    let mut hops = self
+      .top_level_hops
+      .write()
+      .expect("top_level_hops poisoned");
+    visit(&mut |path| {
+      let key = normalize_dir_path(path);
+      if let Some(count) = hops.get_mut(&key) {
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+          hops.remove(&key);
+        }
+      }
+    });
+  }
+
+  /// Resolves an externally injected logical event path (e.g. from
+  /// `VirtualModulesPlugin`) to its watched physical target when
+  /// `follow_symlinks` is enabled.
+  pub(crate) fn resolve_injected_event_path(&self, path: &InternedPath) -> Option<InternedPath> {
+    if !self.manager.follow_symlinks {
+      return None;
+    }
+    if let Some(target) = self.lock_logical().resolve_event_target(path) {
+      return (target != *path).then_some(target);
+    }
+    let resolved = crate::link_resolver::LinkResolver::default().resolve(path);
+    resolved.first().filter(|target| **target != *path).cloned()
+  }
+
+  /// Fast-path check for whether a live filesystem event at `norm` may require
+  /// re-resolving any top-level `files`/`directories`/`missing` subscription.
+  pub(crate) fn needs_symlink_refresh(&self, norm: &InternedPath, is_symlink: bool) -> bool {
+    {
+      let hops = self.top_level_hops.read().expect("top_level_hops poisoned");
+      if !hops.is_empty()
+        && (hops.contains_key(norm) || hops.keys().any(|hop| hop.starts_with(norm)))
+      {
+        return true;
+      }
+    }
+    is_symlink && self.lock_logical().has_logical_at_or_below(norm)
   }
 
   fn entry_tracker(&self, kind: LogicalEntryKind) -> &SubscriptionTracker {
@@ -250,7 +462,7 @@ impl SubscriptionState {
       .manager
       .directories
       .iter()
-      .map(|entry| entry.context_files.len() + entry.directories.len())
+      .map(|entry| entry.context_files.len() + entry.directory_safe_times.len())
       .sum()
   }
 
@@ -270,5 +482,21 @@ impl SubscriptionState {
   ) -> Result<SubscriptionDelta> {
     let batch = UpdateBatch::new(self, system_time_to_millis(start_time));
     Ok(batch.apply(files, directories, missing).await)
+  }
+
+  /// Incrementally re-resolves top-level explicit subscriptions whose symlink
+  /// hops or logical prefixes were affected by a live filesystem change at
+  /// `changed_path`, rebinding added targets and pruning stale ones.
+  #[inline(never)]
+  pub(crate) async fn refresh_symlinks_for_path(
+    &self,
+    changed_path: &InternedPath,
+    start_time: SystemTime,
+  ) -> Option<SubscriptionDelta> {
+    if !self.manager.follow_symlinks {
+      return None;
+    }
+    let batch = UpdateBatch::new(self, system_time_to_millis(start_time));
+    batch.refresh_for_path(changed_path).await
   }
 }

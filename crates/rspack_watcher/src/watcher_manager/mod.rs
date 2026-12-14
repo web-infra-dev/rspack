@@ -10,6 +10,7 @@ use std::{
   },
 };
 
+pub(crate) use attach::SymlinkParentWatchMode;
 use dashmap::mapref::one::{Ref, RefMut};
 #[cfg(not(unix))]
 use rspack_paths::Utf8PathBuf as PathBuf;
@@ -25,18 +26,11 @@ use crate::{
   directory_watcher::DirectoryWatcher,
   ignored::IgnoredMatcher,
   paths::{LogicalPath, TargetRef},
+  router::{ForwardParents, SmallVisited, SubscriptionRouter},
 };
 
 #[cfg(feature = "testing")]
-#[derive(Clone, Default)]
-pub struct DirectorySubscriptions {
-  pub explicit: bool,
-  pub parent: Option<InternedPath>,
-}
-
-#[cfg(feature = "testing")]
 pub trait ContextLookup {
-  fn subscriptions(&self, path: &InternedPath) -> DirectorySubscriptions;
   fn logical_directories(&self, path: &InternedPath) -> Vec<InternedPath> {
     vec![path.clone()]
   }
@@ -71,6 +65,18 @@ pub(crate) fn os_dir_path(path: &Path) -> Cow<'_, Path> {
   Cow::Borrowed(path)
 }
 
+/// Walks ancestors of `path` (strictly above `path`) and returns the nearest
+/// directory that currently exists on disk.
+pub(crate) fn nearest_existing_dir(path: &InternedPath) -> Option<InternedPath> {
+  for ancestor in path.ancestors().skip(1) {
+    let norm = normalize_dir_path(&InternedPath::from(ancestor));
+    if os_dir_path(&norm).is_dir() {
+      return Some(norm);
+    }
+  }
+  None
+}
+
 pub(crate) struct FileAttachOutcome {
   pub dir: InternedPath,
   pub needs_initial_scan: bool,
@@ -93,6 +99,9 @@ pub struct WatcherManager {
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) absent_dws: InternedPathDashSet,
+  /// Unresolved (dangling) external context symlink targets -> active parent
+  /// context directories waiting for the target (or a missing ancestor) to appear.
+  pub(crate) dangling_symlinks: InternedPathDashMap<ForwardParents>,
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
   pub(crate) closed: Arc<AtomicBool>,
@@ -110,6 +119,7 @@ impl WatcherManager {
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
       absent_dws: InternedPathDashSet::default(),
+      dangling_symlinks: InternedPathDashMap::default(),
       ignored,
       follow_symlinks,
       closed: Arc::new(AtomicBool::new(false)),
@@ -143,6 +153,10 @@ impl WatcherManager {
     }
   }
 
+  pub(crate) fn router(&self) -> SubscriptionRouter<'_> {
+    SubscriptionRouter::new(self)
+  }
+
   pub(crate) fn watcher_mut(
     &self,
     norm: &InternedPath,
@@ -173,6 +187,7 @@ impl WatcherManager {
       .remove_if_mut(key, |_, dw| update(dw))
       .is_some()
     {
+      self.absent_dws.remove(key);
       self.record_ancestor_dw_remove(key);
     }
   }
@@ -204,6 +219,7 @@ impl WatcherManager {
     if let Some(dir) = DirectoryWatcher::owner(path) {
       self.update_watcher(&dir, |watcher| {
         watcher
+          .routes_mut()
           .entry_subscribers_mut()
           .remove(target, kind, &logical)
       });
@@ -215,7 +231,10 @@ impl WatcherManager {
     let norm = normalize_dir_path(dir);
     let logical = LogicalPath::new(dir.clone());
     let mut watcher = self.watcher_mut(&norm);
-    watcher.dir_subscribers_mut().add(&logical, start_time);
+    watcher
+      .routes_mut()
+      .dir_subscribers_mut()
+      .add(&logical, start_time);
     watcher.set_nested_watching(true);
     watcher.mark_exists_on_disk(os_dir_path(&norm).is_dir());
     norm
@@ -225,7 +244,7 @@ impl WatcherManager {
   pub fn unwatch_directory(&self, dir: &InternedPath) {
     let logical = LogicalPath::new(dir.clone());
     self.update_watcher(dir, |watcher| {
-      watcher.dir_subscribers_mut().remove(&logical);
+      watcher.routes_mut().dir_subscribers_mut().remove(&logical);
       if !watcher.is_active_directory() {
         watcher.set_nested_watching(false);
       }
@@ -242,6 +261,7 @@ impl WatcherManager {
 
   pub(crate) fn close(&self) {
     self.closed.store(true, Ordering::Release);
+    self.dangling_symlinks.clear();
     let keys: Vec<_> = self
       .directories
       .iter()
@@ -252,6 +272,43 @@ impl WatcherManager {
         dw.scan_mut().cancel();
       }
     }
+  }
+
+  pub(crate) fn has_dangling_symlink_at_or_below(&self, norm: &InternedPath) -> bool {
+    if self.dangling_symlinks.is_empty() {
+      return false;
+    }
+    self.dangling_symlinks.contains_key(norm)
+      || self
+        .dangling_symlinks
+        .iter()
+        .any(|entry| entry.key().starts_with(norm))
+  }
+
+  /// Collects `(dangling_target, parent_dir)` pairs whose target is at or below
+  /// `norm` (e.g. target itself or a missing ancestor appeared on disk).
+  pub(crate) fn collect_dangling_symlinks_at_or_below(
+    &self,
+    norm: &InternedPath,
+  ) -> Vec<(InternedPath, InternedPath)> {
+    if self.dangling_symlinks.is_empty() {
+      return Vec::new();
+    }
+    let mut matches = Vec::new();
+    for entry in self.dangling_symlinks.iter() {
+      let target = entry.key();
+      if target == norm || target.starts_with(norm) {
+        entry.value().for_each(|parent| {
+          matches.push((target.clone(), parent.clone()));
+        });
+      }
+    }
+    matches
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn dangling_symlink_count(&self) -> usize {
+    self.dangling_symlinks.len()
   }
 
   pub(crate) async fn is_ignored_path(&self, path: &Path) -> bool {
@@ -278,7 +335,7 @@ impl WatcherManager {
     DirectoryWatcher::owner(norm)
       .and_then(|parent| self.directories.get(&parent))
       .map_or_else(InternedPathSet::default, |dw| {
-        dw.entry_subscribers().missing_logical_paths(norm)
+        dw.routes().entry_subscribers().missing_logical_paths(norm)
       })
   }
 
@@ -290,28 +347,31 @@ impl WatcherManager {
     DirectoryWatcher::owner(norm.as_interned())
       .and_then(|parent| self.directories.get(&parent))
       .is_some_and(|dw| {
-        dw.entry_subscribers()
+        dw.routes()
+          .entry_subscribers()
           .has_missing_for_normalized_logical(norm, logical_dir)
       })
   }
 
-  // Walk `parent_context` without path-length heuristics (Windows `InternedPath`
-  // can keep `.\` spellings); track visited nodes on deep chains to break cycles.
+  // Walk `Forward` parent edges with cycle protection to find the earliest
+  // active explicit directory start_time across all upstream contexts.
   pub(crate) fn min_ancestor_dir_start_time(&self, norm: &InternedPath) -> Option<u64> {
-    let (mut min_start, mut current, mut steps) = (None::<u64>, Some(norm.clone()), 0usize);
-    let mut visited: Option<InternedPathSet> = None;
-    while let Some(dir) = current {
+    let mut min_start = None::<u64>;
+    let mut stack = vec![norm.clone()];
+    let mut visited = SmallVisited::default();
+    visited.insert(norm.clone());
+    while let Some(dir) = stack.pop() {
       let Some(dw) = self.directories.get(&dir) else {
-        break;
+        continue;
       };
-      if steps >= 64 && !visited.get_or_insert_default().insert(dir) {
-        break;
-      }
       if let Some(st) = dw.min_directory_start_time() {
         min_start = Some(min_start.map_or(st, |prev| prev.min(st)));
       }
-      current = dw.parent_context.clone();
-      steps += 1;
+      dw.routes().for_each_forward_parent(|parent| {
+        if visited.insert(parent.clone()) {
+          stack.push(parent.clone());
+        }
+      });
     }
     min_start
   }
@@ -325,6 +385,42 @@ impl WatcherManager {
       })
       .map(|entry| entry.key().clone())
       .collect()
+  }
+
+  /// External symlink target directories that need OS watches beyond the
+  /// explicit analyzer patterns; platform `RecursiveMode` translation is
+  /// delegated to [`crate::SymlinkWatchTarget`].
+  #[inline(never)]
+  pub(crate) fn external_symlink_watch_targets(&self) -> Vec<crate::SymlinkWatchTarget> {
+    let mut targets = Vec::new();
+    for entry in self.directories.iter() {
+      let dw = entry.value();
+      let dir = entry.key();
+      if dw.exists_on_disk && dw.routes().has_non_lexical_forward_parent(dir) {
+        targets.push(crate::SymlinkWatchTarget::Directory(dir.clone()));
+      }
+      if dw.routes().has_entry_forwards() {
+        targets.push(crate::SymlinkWatchTarget::FileOwner(dir.clone()));
+      }
+    }
+    if !self.dangling_symlinks.is_empty() {
+      for entry in self.dangling_symlinks.iter() {
+        if let Some(ancestor) = nearest_existing_dir(entry.key()) {
+          targets.push(crate::SymlinkWatchTarget::DanglingAncestor(ancestor));
+        }
+      }
+    }
+    targets
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn attach_forward_edge(&self, parent: &InternedPath, target: &InternedPath) -> bool {
+    self.attach_forward_directory(parent, target)
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn detach_forward_edge(&self, parent: &InternedPath, target: &InternedPath) {
+    self.detach_forward_directory(parent, target);
   }
 
   #[cfg(feature = "testing")]
@@ -344,15 +440,6 @@ impl WatcherManager {
 
 #[cfg(feature = "testing")]
 impl ContextLookup for WatcherManager {
-  fn subscriptions(&self, path: &InternedPath) -> DirectorySubscriptions {
-    self
-      .get(path)
-      .map_or_else(Default::default, |watcher| DirectorySubscriptions {
-        explicit: watcher.has_explicit_directory_sub(),
-        parent: watcher.parent_context.clone(),
-      })
-  }
-
   fn logical_directories(&self, path: &InternedPath) -> Vec<InternedPath> {
     self.get(path).map_or_else(Vec::new, |watcher| {
       watcher

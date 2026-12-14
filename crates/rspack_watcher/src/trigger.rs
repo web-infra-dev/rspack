@@ -1,13 +1,17 @@
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
 use rspack_paths::InternedPath;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::{
+  mpsc::{UnboundedReceiver, UnboundedSender, WeakUnboundedSender, unbounded_channel},
+  oneshot,
+};
 
-use super::{FsEvent, FsEventKind, ResolvedEvents};
+use super::{FsEvent, FsEventKind, ResolvedEvents, WatcherOp};
 use crate::{
   analyzer::{Analyzer, RecommendedAnalyzer},
-  disk_watcher::DiskWatcher,
   events::{EventOrigin, process_watch_event},
+  scan::DirWatchHook,
+  subscriptions::SubscriptionState,
   watcher_manager::WatcherManager,
 };
 
@@ -35,39 +39,58 @@ pub struct Trigger {
   pub(crate) analyzer: Arc<RecommendedAnalyzer>,
 }
 
-impl Trigger {
-  pub fn new(
+pub(crate) struct TriggerProcessor {
+  incoming: UnboundedReceiver<TriggerMessage>,
+  analyzer: Arc<RecommendedAnalyzer>,
+}
+
+impl TriggerProcessor {
+  pub(crate) fn spawn(
+    mut self,
     manager: Arc<WatcherManager>,
     tx: UnboundedSender<ResolvedEvents>,
-    disk_watcher: Option<Arc<OnceLock<Weak<Mutex<DiskWatcher>>>>>,
-  ) -> Self {
-    let (pending, mut incoming) = unbounded_channel::<TriggerMessage>();
-    let analyzer = Arc::new(RecommendedAnalyzer::default());
-    let processor_analyzer = Arc::clone(&analyzer);
+    watch_hook: Option<Weak<dyn DirWatchHook>>,
+    symlink_refresh: Option<(Arc<SubscriptionState>, WeakUnboundedSender<WatcherOp>)>,
+  ) {
+    let processor_analyzer = self.analyzer;
 
     crate::spawn_current_thread_runtime(
       "rspack-fs-event-filter",
       Box::pin(async move {
-        while let Some(msg) = incoming.recv().await {
+        while let Some(msg) = self.incoming.recv().await {
           if manager.is_closed() {
             break;
           }
           match msg {
             TriggerMessage::Event { path, kind, origin } => {
-              let disk_watcher_arc = disk_watcher
-                .as_deref()
-                .and_then(OnceLock::get)
-                .and_then(Weak::upgrade);
-              if let Some(resolved) = process_watch_event(
+              let hook_arc = watch_hook.as_ref().and_then(Weak::upgrade);
+              let symlink_state = symlink_refresh.as_ref().map(|(state, _)| state.as_ref());
+              let processed = process_watch_event(
                 &manager,
                 &processor_analyzer,
                 &path,
                 kind,
                 origin,
-                disk_watcher_arc.as_ref(),
+                hook_arc.as_deref(),
+                symlink_state,
               )
-              .await
+              .await;
+              if let Some(refresh_path) = processed.refresh_symlink
+                && let Some((_, op_tx)) = symlink_refresh.as_ref()
+                && let Some(op_tx) = op_tx.upgrade()
               {
+                let (done_tx, done_rx) = oneshot::channel();
+                if op_tx
+                  .send(WatcherOp::RefreshSymlinks {
+                    path: refresh_path,
+                    done: done_tx,
+                  })
+                  .is_ok()
+                {
+                  let _ = done_rx.await;
+                }
+              }
+              if let Some(resolved) = processed.resolved {
                 let _ = tx.send(resolved);
               }
             }
@@ -87,8 +110,28 @@ impl Trigger {
         }
       }),
     );
+  }
+}
 
-    Self { pending, analyzer }
+impl Trigger {
+  pub(crate) fn channel() -> (Self, TriggerProcessor) {
+    let (pending, incoming) = unbounded_channel::<TriggerMessage>();
+    let analyzer = Arc::new(RecommendedAnalyzer::default());
+    let processor = TriggerProcessor {
+      incoming,
+      analyzer: Arc::clone(&analyzer),
+    };
+    (Self { pending, analyzer }, processor)
+  }
+
+  #[cfg(any(test, feature = "testing"))]
+  pub(crate) fn new_without_hooks(
+    manager: Arc<WatcherManager>,
+    tx: UnboundedSender<ResolvedEvents>,
+  ) -> Self {
+    let (trigger, processor) = Self::channel();
+    processor.spawn(manager, tx, None, None);
+    trigger
   }
 
   /// Queues an explicit event from `FsWatcher::trigger_event` without blocking.

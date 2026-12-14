@@ -1,12 +1,12 @@
 use std::time::SystemTime;
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::time::current_time;
 
-use super::DirectoryWatcher;
+use super::ScanState;
 use crate::{
   time::{FileRecord, FileTime, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_to_millis},
-  watcher_manager::normalize_dir_path,
+  watcher_manager::{normalize_dir_path, os_dir_path},
 };
 
 const MAX_REMOVED_ENTRIES: usize = 1024;
@@ -16,13 +16,127 @@ pub(crate) struct UnownedReset {
   pub(crate) detach_parent: bool,
 }
 
-pub(crate) enum NestedAttachPlan {
-  None,
-  RescanSelf,
-  AttachSubdirs(Vec<InternedPath>),
+#[derive(Default)]
+pub(crate) struct NestedAttachPlan {
+  pub(crate) rescan_self: bool,
+  pub(crate) attach_subdirs: Vec<InternedPath>,
 }
 
-impl DirectoryWatcher {
+/// Pure physical snapshot of a single target directory's observed files,
+/// subdirectories, mtimes, and scan state, independent of subscription routes.
+pub struct DirectorySnapshot {
+  pub path: InternedPath,
+  pub(crate) files: InternedPathMap<FileRecord>,
+  pub directory_safe_times: InternedPathMap<u64>,
+  pub removed_times: InternedPathMap<u64>,
+  removed_evicted_until: u64,
+  pub nested_watching: bool,
+  pub exists_on_disk: bool,
+  pub last_watch_event: u64,
+  observed_dir_time: Option<FileTime>,
+  pub context_files: InternedPathSet,
+  /// Direct child directories that asked this watcher to observe them
+  /// (either absent child contexts waiting to appear or explicit directory symlinks).
+  parent_watch_targets: InternedPathSet,
+  /// Whether this directory watcher registered itself in its parent's `parent_watch_targets`.
+  watching_parent: bool,
+  scan: ScanState,
+}
+
+impl DirectorySnapshot {
+  pub(crate) fn new(path: InternedPath) -> Self {
+    let path = normalize_dir_path(&path);
+    Self {
+      exists_on_disk: os_dir_path(&path).is_dir(),
+      path,
+      files: Default::default(),
+      directory_safe_times: Default::default(),
+      removed_times: Default::default(),
+      removed_evicted_until: 0,
+      nested_watching: false,
+      last_watch_event: 0,
+      observed_dir_time: None,
+      context_files: Default::default(),
+      parent_watch_targets: Default::default(),
+      watching_parent: false,
+      scan: ScanState::new(),
+    }
+  }
+
+  pub(crate) fn owner(path: &InternedPath) -> Option<InternedPath> {
+    path
+      .parent()
+      .map(|parent| normalize_dir_path(&InternedPath::from(parent)))
+  }
+
+  pub(crate) fn scan(&self) -> &ScanState {
+    &self.scan
+  }
+
+  pub(crate) fn scan_mut(&mut self) -> &mut ScanState {
+    &mut self.scan
+  }
+
+  pub(crate) fn has_parent_watch_targets(&self) -> bool {
+    !self.parent_watch_targets.is_empty()
+  }
+
+  pub(crate) fn has_subdir(&self, norm: &InternedPath) -> bool {
+    self.directory_safe_times.contains_key(norm)
+  }
+
+  pub(crate) fn subdirs(&self) -> impl Iterator<Item = &InternedPath> {
+    self.directory_safe_times.keys()
+  }
+
+  pub(crate) fn has_physical_records(&self) -> bool {
+    !self.files.is_empty()
+      || !self.directory_safe_times.is_empty()
+      || !self.context_files.is_empty()
+      || self.has_observed_activity()
+  }
+
+  pub fn set_nested_watching(&mut self, flag: bool) -> bool {
+    std::mem::replace(&mut self.nested_watching, flag) != flag
+  }
+
+  pub(crate) fn disable_nested_watching(&mut self) {
+    if self.set_nested_watching(false) {
+      self.context_files.clear();
+    }
+  }
+
+  pub(crate) fn mark_exists_on_disk(&mut self, exists: bool) {
+    self.exists_on_disk = exists;
+  }
+
+  pub(crate) fn add_parent_watch_target(&mut self, child: InternedPath) {
+    self.parent_watch_targets.insert(child);
+  }
+
+  pub(crate) fn has_parent_watch_target(&self, child: &InternedPath) -> bool {
+    self.parent_watch_targets.contains(child)
+  }
+
+  pub(crate) fn detach_parent_watch_target_with_route(
+    &mut self,
+    child: &InternedPath,
+    has_entry_route: bool,
+  ) {
+    self.parent_watch_targets.remove(child);
+    if !self.nested_watching && !has_entry_route {
+      self.files.remove(child);
+    }
+  }
+
+  pub(crate) fn mark_watching_parent(&mut self) {
+    self.watching_parent = true;
+  }
+
+  pub(crate) fn take_watching_parent(&mut self) -> bool {
+    std::mem::take(&mut self.watching_parent)
+  }
+
   pub(crate) fn record_observed_dir_time(&mut self, dir_time: FileTime) {
     if self
       .observed_dir_time
@@ -100,12 +214,7 @@ impl DirectoryWatcher {
   }
 
   pub(crate) fn remove_subdir(&mut self, norm: &InternedPath) -> bool {
-    if self.directories.remove(norm) {
-      self.directory_safe_times.remove(norm);
-      true
-    } else {
-      false
-    }
+    self.directory_safe_times.remove(norm).is_some()
   }
 
   pub(crate) fn mark_reported_absent(&mut self, path: &InternedPath) {
@@ -152,20 +261,20 @@ impl DirectoryWatcher {
     updated
   }
 
-  pub fn set_directory(
+  pub(crate) fn set_directory_with_route(
     &mut self,
-    dir_path: &InternedPath,
+    dir: InternedPath,
     birthtime: SystemTime,
     mtime: Option<SystemTime>,
     initial: bool,
+    has_entry_route: bool,
   ) -> bool {
-    let dir = normalize_dir_path(dir_path);
-    if dir == self.path || !self.directories.insert(dir.clone()) {
+    if dir == self.path || self.directory_safe_times.contains_key(&dir) {
       return false;
     }
     self.context_files.remove(&dir);
     self.removed_times.remove(&dir);
-    if self.entry_subscribers.contains(&dir) {
+    if has_entry_route {
       let record = self.files.entry(dir.clone()).or_default();
       let dir_mtime = match record.reported {
         ReportedBaseline::Directory(existing) => existing.or(mtime),
@@ -214,7 +323,11 @@ impl DirectoryWatcher {
   }
 
   fn clear_snapshot_for_removal(&mut self) -> Vec<InternedPath> {
-    let removed_dirs: Vec<_> = self.directories.drain().collect();
+    let removed_dirs: Vec<_> = self
+      .directory_safe_times
+      .drain()
+      .map(|(dir, _)| dir)
+      .collect();
     self.files.retain(|_, record| {
       record.clear_present();
       !record.is_empty()
@@ -240,7 +353,7 @@ impl DirectoryWatcher {
   }
 
   pub(crate) fn nested_child_dirs(&self) -> Vec<InternedPath> {
-    self.directories.iter().cloned().collect()
+    self.directory_safe_times.keys().cloned().collect()
   }
 
   pub(crate) fn nested_attach_plan(
@@ -249,26 +362,21 @@ impl DirectoryWatcher {
     follow_symlinks: bool,
   ) -> NestedAttachPlan {
     if !turned_nested {
-      return NestedAttachPlan::None;
+      return NestedAttachPlan::default();
     }
-    if follow_symlinks {
-      NestedAttachPlan::RescanSelf
-    } else {
-      NestedAttachPlan::AttachSubdirs(self.nested_child_dirs())
+    NestedAttachPlan {
+      rescan_self: follow_symlinks,
+      attach_subdirs: self.nested_child_dirs(),
     }
   }
 
-  pub(crate) fn reset_if_unowned(&mut self) -> Option<UnownedReset> {
-    if self.has_any_owner() {
-      return None;
-    }
+  pub(crate) fn reset_snapshot(&mut self) -> UnownedReset {
     self.files.clear();
-    self.directories.clear();
     self.clear_common_snapshot_state();
     self.scan.cancel();
     self.scan.clear_initial_removed();
-    Some(UnownedReset {
+    UnownedReset {
       detach_parent: self.take_watching_parent(),
-    })
+    }
   }
 }

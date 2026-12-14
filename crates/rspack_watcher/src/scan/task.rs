@@ -77,7 +77,7 @@ impl<'a> ScanTask<'a> {
     if !dw.scan().matches_id(self.scan_id) {
       return None;
     }
-    let watched_paths = dw.entry_subscribers().watched_target_paths();
+    let watched_paths = dw.routes().entry_subscribers().watched_target_paths();
     Some(ScanRoundConfig {
       initial: self.initial,
       nested_watching: dw.nested_watching,
@@ -112,13 +112,20 @@ impl<'a> ScanTask<'a> {
     Some(f(&mut dw))
   }
 
+  pub(super) fn is_active(&self) -> bool {
+    !self.manager.is_closed()
+      && self.manager.directories.get(&self.norm).is_some_and(|dw| {
+        dw.scan().matches_id(self.scan_id) && dw.nested_watching && dw.exists_on_disk
+      })
+  }
+
   pub(super) fn is_child_active(&self, child_dir: &InternedPath) -> bool {
     !self.manager.is_closed()
       && self.manager.directories.get(&self.norm).is_some_and(|dw| {
         dw.scan().matches_id(self.scan_id)
           && dw.nested_watching
           && dw.exists_on_disk
-          && dw.directories.contains(child_dir)
+          && dw.has_subdir(child_dir)
       })
   }
 
@@ -169,9 +176,16 @@ impl<'a> ScanTask<'a> {
           events,
           child_dirs,
           already_scanned_children,
+          symlink_watch_targets,
           dir_read,
         } => {
-          out.record_round(dir_read, events, child_dirs, already_scanned_children);
+          out.record_round(
+            dir_read,
+            events,
+            child_dirs,
+            already_scanned_children,
+            symlink_watch_targets,
+          );
         }
         DirectoryScanOutcome::Restart => {
           if self.restart() {

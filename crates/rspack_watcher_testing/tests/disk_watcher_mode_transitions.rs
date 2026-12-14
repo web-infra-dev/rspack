@@ -1,0 +1,237 @@
+use std::{
+  fs,
+  sync::{Arc, Mutex},
+  time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
+use rspack_util::fx_hash::FxHashSet;
+use rspack_watcher::{EventAggregateHandler, EventHandler, FsWatcher, FsWatcherOptions};
+
+#[derive(Clone, Default)]
+struct EventRecorder(Arc<Mutex<Vec<String>>>);
+
+impl EventAggregateHandler for EventRecorder {
+  fn on_event_handle(&self, changed: FxHashSet<String>, _: FxHashSet<String>) {
+    self.0.lock().expect("lock recorder").extend(changed);
+  }
+}
+
+impl EventHandler for EventRecorder {}
+
+impl EventRecorder {
+  fn clear(&self) {
+    self.0.lock().expect("lock recorder").clear();
+  }
+
+  fn has_changed(&self, path: &Path) -> bool {
+    self
+      .0
+      .lock()
+      .expect("lock recorder")
+      .iter()
+      .any(|entry| Path::new(entry) == path)
+  }
+
+  fn snapshot(&self) -> Vec<String> {
+    self.0.lock().expect("lock recorder").clone()
+  }
+}
+
+fn intern(path: impl AsRef<Path>) -> InternedPath {
+  InternedPath::from(path.as_ref())
+}
+
+fn write_aged(path: &Path, contents: &str) {
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  if let Some(parent) = path.parent() {
+    fs::create_dir_all(parent).expect("create parent dir");
+  }
+  fs::write(path, contents).expect("write aged file");
+  fs::File::options()
+    .write(true)
+    .open(path)
+    .expect("open aged file")
+    .set_modified(old)
+    .expect("set aged mtime");
+}
+
+async fn wait_until(mut cond: impl FnMut() -> bool, msg: &str) {
+  let deadline = Instant::now() + Duration::from_secs(5);
+  while Instant::now() < deadline {
+    if cond() {
+      return;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+  assert!(cond(), "{msg}");
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn watch_all(
+  watcher: &FsWatcher,
+  recorder: &EventRecorder,
+  files_added: &[&Path],
+  files_removed: &[&Path],
+  dirs_added: &[&Path],
+  dirs_removed: &[&Path],
+  missing_added: &[&Path],
+  missing_removed: &[&Path],
+) {
+  watcher
+    .watch(
+      (
+        files_added.iter().map(intern),
+        files_removed.iter().map(intern),
+      ),
+      (
+        dirs_added.iter().map(intern),
+        dirs_removed.iter().map(intern),
+      ),
+      (
+        missing_added.iter().map(intern),
+        missing_removed.iter().map(intern),
+      ),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn downgrading_parent_recursive_watch_preserves_child_file_delivery() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let src = root.join("src");
+  let keep = src.join("keep.txt");
+  let entry = src.join("sub/entry.txt");
+  let unresolved = src.join("unresolved/module.js");
+
+  write_aged(&keep, "keep");
+  write_aged(&entry, "OLD");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    Default::default(),
+  );
+  let recorder = EventRecorder::default();
+
+  // `unresolved` is 2 levels below `src`, upgrading `src` to Recursive on Linux
+  // while `src/sub` is explicitly watched for `entry`.
+  watch_all(
+    &watcher,
+    &recorder,
+    &[&keep, &entry],
+    &[],
+    &[],
+    &[],
+    &[&unresolved],
+    &[],
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  // Withdraw only the missing dependency so `src` downgrades to NonRecursive.
+  watch_all(&watcher, &recorder, &[], &[], &[], &[], &[], &[&unresolved]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  recorder.clear();
+  fs::write(&entry, "NEW").expect("edit child entry");
+  wait_until(
+    || recorder.has_changed(&entry),
+    &format!(
+      "expected child entry delivery after parent downgrade, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn downgrading_nested_recursive_watch_preserves_retained_ancestor_coverage() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let src = root.join("src");
+  let sub_index = src.join("sub/index.js");
+  let deep_a = src.join("sub/deep/a.js");
+  let deep_b = src.join("sub/deep/b.js");
+  let src_missing = src.join("absent/entry.js");
+  let sub_missing = src.join("sub/absent/entry.js");
+
+  write_aged(&sub_index, "export const i = 1;\n");
+  write_aged(&deep_a, "export const a = 1;\n");
+  write_aged(&deep_b, "export const b = 1;\n");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    Default::default(),
+  );
+  let recorder = EventRecorder::default();
+
+  watch_all(
+    &watcher,
+    &recorder,
+    &[&sub_index],
+    &[],
+    &[&src],
+    &[],
+    &[&src_missing, &sub_missing],
+    &[],
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(250)).await;
+
+  recorder.clear();
+  fs::write(&deep_a, "export const a = 2;\n").expect("edit deep_a");
+  wait_until(
+    || recorder.has_changed(&src),
+    "initial deep edit under src context should notify src",
+  )
+  .await;
+
+  // Downgrade only `src/sub` while `src` retains its recursive coverage.
+  watch_all(
+    &watcher,
+    &recorder,
+    &[],
+    &[],
+    &[],
+    &[],
+    &[],
+    &[&sub_missing],
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  recorder.clear();
+  fs::write(&deep_b, "export const b = 2;\n").expect("edit deep_b");
+  wait_until(
+    || recorder.has_changed(&src),
+    &format!(
+      "expected deep_b edit under retained src context after sub downgrade, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}

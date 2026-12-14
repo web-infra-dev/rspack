@@ -1,42 +1,167 @@
 use std::{sync::Arc, time::Duration};
 
 use notify::{
-  Event, EventKind, RecommendedWatcher, Watcher,
+  Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
   event::{ModifyKind, RenameMode},
 };
+use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap, Utf8Path};
 #[cfg(target_os = "linux")]
-use rspack_paths::Utf8Path as Path;
-use rspack_paths::{AssertUtf8, InternedPath};
-#[cfg(target_os = "linux")]
-use rspack_util::fx_hash::FxHashMap;
-use rspack_util::fx_hash::FxHashSet as HashSet;
+use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 
-use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
+use crate::{
+  FsEventKind, SymlinkWatchTarget, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*,
+};
+
+#[derive(Default)]
+struct WatchPatternMap {
+  entries: InternedPathMap<RecursiveMode>,
+}
+
+impl WatchPatternMap {
+  fn get(&self, path: &InternedPath) -> Option<RecursiveMode> {
+    self.entries.get(path).copied()
+  }
+
+  fn insert(&mut self, path: InternedPath, mode: RecursiveMode) {
+    self.entries.insert(path, mode);
+  }
+
+  fn remove(&mut self, path: &InternedPath) -> Option<RecursiveMode> {
+    self.entries.remove(path)
+  }
+
+  fn is_covered_by_recursive(&self, norm: &InternedPath) -> bool {
+    self
+      .entries
+      .iter()
+      .any(|(existing, mode)| *mode == RecursiveMode::Recursive && norm.starts_with(existing))
+  }
+
+  #[cfg(test)]
+  fn len(&self) -> usize {
+    self.entries.len()
+  }
+
+  #[cfg(test)]
+  fn iter(&self) -> impl Iterator<Item = WatchPatternRef<'_>> {
+    self.entries.keys().map(|path| WatchPatternRef { path })
+  }
+}
+
+#[cfg(test)]
+struct WatchPatternRef<'a> {
+  path: &'a InternedPath,
+}
+
+/// On Linux, `inotify_add_watch` returns the same kernel watch descriptor for
+/// symlinks and their target directory. Tracking `(dev, ino)` lets `watch()`
+/// detect when unwatching a stale symlink invalidated a surviving directory's
+/// shared kernel descriptor so it is immediately re-watched.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct LinuxInodeTracker {
+  watched_inodes: FxHashMap<InternedPath, (u64, u64)>,
+  inode_watch_counts: FxHashMap<(u64, u64), usize>,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxInodeTracker {
+  fn is_stale(&self, path: &InternedPath, os_path: &Utf8Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(&recorded) = self.watched_inodes.get(path) else {
+      return false;
+    };
+    std::fs::metadata(os_path)
+      .ok()
+      .is_some_and(|meta| (meta.dev(), meta.ino()) != recorded)
+  }
+
+  fn record(&mut self, path: &InternedPath, os_path: &Utf8Path) {
+    use std::os::unix::fs::MetadataExt;
+    if let Ok(meta) = std::fs::metadata(os_path) {
+      let inode = (meta.dev(), meta.ino());
+      if let Some(prev) = self.watched_inodes.insert(path.clone(), inode) {
+        self.decrement(prev);
+      }
+      *self.inode_watch_counts.entry(inode).or_default() += 1;
+    }
+  }
+
+  fn decrement(&mut self, inode: (u64, u64)) -> usize {
+    if let Some(count) = self.inode_watch_counts.get_mut(&inode) {
+      *count = count.saturating_sub(1);
+      if *count == 0 {
+        self.inode_watch_counts.remove(&inode);
+        return 0;
+      }
+      return *count;
+    }
+    0
+  }
+
+  fn remove(&mut self, path: &InternedPath) -> Option<(u64, u64)> {
+    let inode = self.watched_inodes.remove(path)?;
+    let remaining = self.decrement(inode);
+    (remaining > 0).then_some(inode)
+  }
+
+  fn drain_invalidated(
+    &mut self,
+    invalidated: &FxHashSet<(u64, u64)>,
+    patterns: &mut WatchPatternMap,
+  ) -> Vec<(InternedPath, RecursiveMode)> {
+    if invalidated.is_empty() {
+      return Vec::new();
+    }
+    let affected: Vec<(InternedPath, RecursiveMode)> = patterns
+      .entries
+      .iter()
+      .filter(|(path, _)| {
+        self
+          .watched_inodes
+          .get(*path)
+          .is_some_and(|inode| invalidated.contains(inode))
+      })
+      .map(|(path, &mode)| (path.clone(), mode))
+      .collect();
+    for (path, _) in &affected {
+      let _ = self.remove(path);
+      patterns.remove(path);
+    }
+    affected
+  }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[derive(Default)]
+struct LinuxInodeTracker;
+
+#[cfg(not(target_os = "linux"))]
+impl LinuxInodeTracker {
+  fn is_stale(&self, _path: &InternedPath, _os_path: &Utf8Path) -> bool {
+    false
+  }
+
+  fn record(&mut self, _path: &InternedPath, _os_path: &Utf8Path) {}
+
+  fn remove(&mut self, _path: &InternedPath) -> Option<(u64, u64)> {
+    None
+  }
+}
 
 /// `DiskWatcher` is responsible for managing the underlying file system watcher
 /// and keeping track of the currently watched paths.
 pub struct DiskWatcher {
   /// The actual file system watcher from the `notify` crate.
   inner: Option<RecommendedWatcher>,
-  /// A set of pattern that are currently being watched.
-  watch_patterns: HashSet<WatchPattern>,
-  /// On Linux, `inotify_add_watch` returns the same kernel watch descriptor for
-  /// symlinks and their target directory. Tracking `(dev, ino)` lets `watch()`
-  /// detect when unwatching a stale symlink invalidated a surviving directory's
-  /// shared kernel descriptor so it is immediately re-watched.
-  #[cfg(target_os = "linux")]
-  watched_inodes: FxHashMap<InternedPath, (u64, u64)>,
-  #[cfg(target_os = "linux")]
-  inode_watch_counts: FxHashMap<(u64, u64), usize>,
+  /// Currently watched directory paths mapped to their single active `RecursiveMode`.
+  watch_patterns: WatchPatternMap,
+  inodes: LinuxInodeTracker,
 }
 
 impl DiskWatcher {
   /// Creates a new `DiskWatcher` with the given configuration and trigger.
-  pub fn new(
-    _follow_symlinks: bool,
-    poll_interval: Option<u32>,
-    trigger: Arc<trigger::Trigger>,
-  ) -> Self {
+  pub fn new(poll_interval: Option<u32>, trigger: Arc<trigger::Trigger>) -> Self {
     let config = match poll_interval {
       Some(poll) => notify::Config::default()
         .with_follow_symlinks(false)
@@ -59,44 +184,27 @@ impl DiskWatcher {
 
     DiskWatcher {
       inner: Some(inner),
-      watch_patterns: HashSet::default(),
-      #[cfg(target_os = "linux")]
-      watched_inodes: FxHashMap::default(),
-      #[cfg(target_os = "linux")]
-      inode_watch_counts: FxHashMap::default(),
+      watch_patterns: WatchPatternMap::default(),
+      inodes: LinuxInodeTracker::default(),
     }
   }
 
-  #[cfg(target_os = "linux")]
-  fn record_linux_inode(&mut self, path: &InternedPath, os_path: &Path) {
-    use std::os::unix::fs::MetadataExt;
-    if let Ok(meta) = std::fs::metadata(os_path) {
-      let inode = (meta.dev(), meta.ino());
-      if let Some(prev) = self.watched_inodes.insert(path.clone(), inode) {
-        self.decrement_inode_count(prev);
-      }
-      *self.inode_watch_counts.entry(inode).or_default() += 1;
+  fn unwatch_path(&mut self, path: &InternedPath) -> Option<(u64, u64)> {
+    // A failed unwatch must not stop the new patterns from being watched. For example, on
+    // Linux `notify` can return `EINVAL` for a subdirectory that was deleted while its parent
+    // was watched recursively (https://github.com/notify-rs/notify/issues/709).
+    if let Some(watcher) = &mut self.inner
+      && let Err(e) = watcher.unwatch(os_dir_path(path).as_std_path())
+      && !matches!(e.kind, notify::ErrorKind::WatchNotFound)
+    {
+      tracing::warn!(
+        target: "rspack_watcher::disk_watcher",
+        path = ?path,
+        "failed to unwatch stale path: {e:?}",
+      );
     }
-  }
-
-  #[cfg(target_os = "linux")]
-  fn decrement_inode_count(&mut self, inode: (u64, u64)) -> usize {
-    if let Some(count) = self.inode_watch_counts.get_mut(&inode) {
-      *count = count.saturating_sub(1);
-      if *count == 0 {
-        self.inode_watch_counts.remove(&inode);
-        return 0;
-      }
-      return *count;
-    }
-    0
-  }
-
-  #[cfg(target_os = "linux")]
-  fn remove_linux_inode(&mut self, path: &InternedPath) -> Option<(u64, u64)> {
-    let inode = self.watched_inodes.remove(path)?;
-    let remaining = self.decrement_inode_count(inode);
-    (remaining > 0).then_some(inode)
+    self.watch_patterns.remove(path);
+    self.inodes.remove(path)
   }
 
   /// Watches the given path with the specified recursive mode.
@@ -108,86 +216,101 @@ impl DiskWatcher {
     &mut self,
     patterns: impl Iterator<Item = WatchPattern>,
   ) -> rspack_error::Result<()> {
-    let new_patterns: HashSet<WatchPattern> = patterns
-      .map(|pattern| WatchPattern {
-        path: normalize_dir_path(&pattern.path),
-        mode: pattern.mode,
-      })
-      .collect();
-
-    let new_paths = new_patterns.iter().map(|p| &p.path).collect::<HashSet<_>>();
-
-    // Collect stale paths that are no longer needed, then unwatch and remove them.
-    let stale_paths: HashSet<InternedPath> = self
-      .watch_patterns
-      .iter()
-      .filter(|p| !new_paths.contains(&p.path))
-      .map(|p| p.path.clone())
-      .collect();
-
-    #[cfg(target_os = "linux")]
-    let mut invalidated_inodes: HashSet<(u64, u64)> = HashSet::default();
-
-    for path in &stale_paths {
-      // A failed unwatch must not stop the new patterns from being watched. For example, on
-      // Linux `notify` can return `EINVAL` for a subdirectory that was deleted while its parent
-      // was watched recursively (https://github.com/notify-rs/notify/issues/709).
-      if let Some(watcher) = &mut self.inner
-        && let Err(e) = watcher.unwatch(os_dir_path(path).as_std_path())
-        && !matches!(e.kind, notify::ErrorKind::WatchNotFound)
-      {
-        tracing::warn!(
-          target: "rspack_watcher::disk_watcher",
-          path = ?path,
-          "failed to unwatch stale path: {e:?}",
-        );
-      }
-      #[cfg(target_os = "linux")]
-      if let Some(shared_inode) = self.remove_linux_inode(path) {
-        invalidated_inodes.insert(shared_inode);
-      }
-    }
-
-    self
-      .watch_patterns
-      .retain(|p| !stale_paths.contains(&p.path));
-
-    #[cfg(target_os = "linux")]
-    if !invalidated_inodes.is_empty() {
-      let rewatch_paths: HashSet<InternedPath> = self
-        .watch_patterns
-        .iter()
-        .filter(|p| {
-          self
-            .watched_inodes
-            .get(&p.path)
-            .is_some_and(|inode| invalidated_inodes.contains(inode))
+    let mut new_patterns = InternedPathMap::default();
+    for pattern in patterns {
+      let path = normalize_dir_path(&pattern.path);
+      new_patterns
+        .entry(path)
+        .and_modify(|existing| {
+          if pattern.mode == RecursiveMode::Recursive {
+            *existing = RecursiveMode::Recursive;
+          }
         })
-        .map(|p| p.path.clone())
-        .collect();
-      for path in &rewatch_paths {
-        let _ = self.remove_linux_inode(path);
-      }
-      self
-        .watch_patterns
-        .retain(|p| !rewatch_paths.contains(&p.path));
+        .or_insert(pattern.mode);
     }
 
-    for pattern in new_patterns {
-      if self.watch_patterns.contains(&pattern) {
-        continue;
+    // Collect paths that are no longer needed, then unwatch them first.
+    // Mode transitions (NonRecursive <-> Recursive) must NOT unwatch first:
+    // on Linux, `notify::unwatch` on a Recursive watch destroys descendant
+    // inotify descriptors (breaking explicit child watches and retained
+    // recursive ancestors), and unwatching before a failing upgrade/downgrade
+    // (e.g. EACCES) discards the previously working watch.
+    let stale_paths: Vec<(InternedPath, RecursiveMode)> = self
+      .watch_patterns
+      .entries
+      .iter()
+      .filter(|(path, _)| !new_patterns.contains_key(*path))
+      .map(|(path, &mode)| (path.clone(), mode))
+      .collect();
+
+    #[cfg(target_os = "linux")]
+    let mut invalidated_inodes: FxHashSet<(u64, u64)> = FxHashSet::default();
+    #[cfg(target_os = "linux")]
+    let mut unwatched_recursive: Vec<InternedPath> = Vec::new();
+
+    for (path, old_mode) in &stale_paths {
+      let shared_inode = self.unwatch_path(path);
+      #[cfg(target_os = "linux")]
+      {
+        if let Some(inode) = shared_inode {
+          invalidated_inodes.insert(inode);
+        }
+        if *old_mode == RecursiveMode::Recursive {
+          unwatched_recursive.push(path.clone());
+        }
+      }
+      #[cfg(not(target_os = "linux"))]
+      let _ = (shared_inode, old_mode);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+      let _ = self
+        .inodes
+        .drain_invalidated(&invalidated_inodes, &mut self.watch_patterns);
+      if !unwatched_recursive.is_empty() {
+        // Removing a Recursive watch on Linux clears kernel inotify descriptors
+        // for all descendants; evict surviving descendants and recursive
+        // ancestors so `new_patterns` immediately re-establishes them.
+        let affected: Vec<InternedPath> = self
+          .watch_patterns
+          .entries
+          .iter()
+          .filter(|(existing, mode)| {
+            unwatched_recursive.iter().any(|removed| {
+              existing.starts_with(removed)
+                || (**mode == RecursiveMode::Recursive && removed.starts_with(existing))
+            })
+          })
+          .map(|(path, _)| path.clone())
+          .collect();
+        for path in affected {
+          let _ = self.inodes.remove(&path);
+          self.watch_patterns.remove(&path);
+        }
+      }
+    }
+
+    for (path, mode) in new_patterns {
+      let os_path = os_dir_path(&path);
+      let stale_inode = self.inodes.is_stale(&path, &os_path);
+      match self.watch_patterns.get(&path) {
+        Some(RecursiveMode::Recursive) if !stale_inode => continue,
+        Some(existing) if existing == mode && !stale_inode => continue,
+        _ => {}
+      }
+      if stale_inode {
+        let _ = self.unwatch_path(&path);
       }
 
-      let os_path = os_dir_path(&pattern.path);
       if let Some(watcher) = &mut self.inner {
         watcher
-          .watch(os_path.as_std_path(), pattern.mode)
+          .watch(os_path.as_std_path(), mode)
           .map_err(|e| rspack_error::error!(e.to_string()))?;
       }
 
-      #[cfg(target_os = "linux")]
-      self.record_linux_inode(&pattern.path, &os_path);
-      self.watch_patterns.insert(pattern);
+      self.inodes.record(&path, &os_path);
+      self.watch_patterns.insert(path, mode);
     }
 
     Ok(())
@@ -195,28 +318,73 @@ impl DiskWatcher {
 
   /// Adds non-recursive OS watches for newly discovered context subdirectories
   /// without disturbing existing `NonRecursive` or `Recursive` watch patterns.
-  pub fn watch_additional(&mut self, dirs: impl IntoIterator<Item = InternedPath>) {
-    for raw_path in dirs {
-      let path = normalize_dir_path(&raw_path);
-      let pattern = WatchPattern {
-        path: path.clone(),
-        mode: notify::RecursiveMode::NonRecursive,
-      };
-      let recursive = WatchPattern {
-        path,
-        mode: notify::RecursiveMode::Recursive,
-      };
-      if self.watch_patterns.contains(&pattern) || self.watch_patterns.contains(&recursive) {
-        continue;
+  pub fn watch_additional(&mut self, dirs: &[InternedPath]) {
+    for dir in dirs {
+      self.watch_additional_one(dir, RecursiveMode::NonRecursive);
+    }
+  }
+
+  /// Adds OS watches for external symlink targets according to the platform
+  /// watch policy without disturbing existing patterns or duplicating paths
+  /// already covered by a `Recursive` root.
+  #[inline(never)]
+  pub fn watch_additional_symlink_targets(&mut self, targets: &[SymlinkWatchTarget]) {
+    for target in targets {
+      if let Some(pattern) = target.to_watch_pattern() {
+        self.watch_additional_one(&pattern.path, pattern.mode);
       }
-      let os_path = os_dir_path(&pattern.path);
-      if let Some(watcher) = &mut self.inner
-        && watcher.watch(os_path.as_std_path(), pattern.mode).is_ok()
-      {
-        #[cfg(target_os = "linux")]
-        self.record_linux_inode(&pattern.path, &os_path);
-        self.watch_patterns.insert(pattern);
+    }
+  }
+
+  fn watch_additional_one(&mut self, raw_path: &InternedPath, mode: RecursiveMode) {
+    let path = normalize_dir_path(raw_path);
+    if !crate::USE_DIRECTORY_WATCHES && self.watch_patterns.is_covered_by_recursive(&path) {
+      return;
+    }
+    let os_path = os_dir_path(&path);
+    let stale_inode = self.inodes.is_stale(&path, &os_path);
+    let effective_mode = match self.watch_patterns.get(&path) {
+      Some(RecursiveMode::Recursive) if !stale_inode => return,
+      Some(existing) if existing == mode && !stale_inode => return,
+      Some(existing) => {
+        if stale_inode {
+          let shared_inode = self.unwatch_path(&path);
+          #[cfg(target_os = "linux")]
+          if let Some(inode) = shared_inode {
+            let mut invalidated = FxHashSet::default();
+            invalidated.insert(inode);
+            let affected = self
+              .inodes
+              .drain_invalidated(&invalidated, &mut self.watch_patterns);
+            for (rewatch_path, rewatch_mode) in affected {
+              let rewatch_os = os_dir_path(&rewatch_path);
+              if let Some(watcher) = &mut self.inner
+                && watcher
+                  .watch(rewatch_os.as_std_path(), rewatch_mode)
+                  .is_ok()
+              {
+                self.inodes.record(&rewatch_path, &rewatch_os);
+                self.watch_patterns.insert(rewatch_path, rewatch_mode);
+              }
+            }
+          }
+          #[cfg(not(target_os = "linux"))]
+          let _ = shared_inode;
+        }
+        if existing == RecursiveMode::Recursive {
+          RecursiveMode::Recursive
+        } else {
+          mode
+        }
       }
+      None => mode,
+    };
+
+    if let Some(watcher) = &mut self.inner
+      && watcher.watch(os_path.as_std_path(), effective_mode).is_ok()
+    {
+      self.inodes.record(&path, &os_path);
+      self.watch_patterns.insert(path, effective_mode);
     }
   }
 
@@ -232,7 +400,16 @@ impl crate::scan::DirWatchHook for std::sync::Mutex<DiskWatcher> {
       self
         .lock()
         .expect("lock disk watcher")
-        .watch_additional(dirs.iter().cloned());
+        .watch_additional(dirs);
+    }
+  }
+
+  fn watch_symlink_targets(&self, targets: &[SymlinkWatchTarget]) {
+    if !targets.is_empty() {
+      self
+        .lock()
+        .expect("lock disk watcher")
+        .watch_additional_symlink_targets(targets);
     }
   }
 }
@@ -296,6 +473,7 @@ mod tests {
   use std::sync::Arc;
 
   use rspack_paths::{AssertUtf8, InternedPath};
+  use rspack_util::fx_hash::FxHashSet as HashSet;
   use tokio::sync::mpsc;
 
   use super::*;
@@ -304,8 +482,8 @@ mod tests {
   fn create_disk_watcher() -> DiskWatcher {
     let (tx, _rx) = mpsc::unbounded_channel();
     let manager = Arc::new(WatcherManager::default());
-    let trigger = Arc::new(trigger::Trigger::new(manager, tx, None));
-    DiskWatcher::new(false, None, trigger)
+    let trigger = Arc::new(trigger::Trigger::new_without_hooks(manager, tx));
+    DiskWatcher::new(None, trigger)
   }
 
   #[test]

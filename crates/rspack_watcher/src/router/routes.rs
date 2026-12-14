@@ -4,7 +4,7 @@ use rspack_paths::{InternedPath, InternedPathSet};
 
 use crate::paths::{LogicalPath, LogicalPathMap, TargetPath, TargetPathMap, TargetRef};
 
-/// Subscription kind for a direct child entry inside a `DirectoryWatcher`.
+/// Subscription kind for a direct child entry inside a directory's [`super::DirRoutes`].
 /// Explicit directory subscriptions live in [`DirectorySubscribers`] instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WatcherSubKind {
@@ -601,6 +601,20 @@ impl EntrySubscriberTable {
       .map_or_else(Vec::new, |subs| {
         subs.file_or_missing_logical_paths(include_file, include_missing)
       })
+  }
+
+  pub(crate) fn collect_file_subscribers(
+    &self,
+    mut filter: impl FnMut(&InternedPath) -> bool,
+    targets: &mut Vec<InternedPath>,
+    logicals: &mut Vec<LogicalPath>,
+  ) {
+    for (target, subs) in &self.entries {
+      if subs.has_file() && filter(target.as_interned()) {
+        targets.push(target.as_interned().clone());
+        logicals.extend(subs.file_or_missing_logical_paths(true, false));
+      }
+    }
   }
 
   pub(crate) fn initial_missing_logical_paths(
