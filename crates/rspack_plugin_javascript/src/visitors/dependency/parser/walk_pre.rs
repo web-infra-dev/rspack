@@ -207,7 +207,8 @@ impl JavascriptParser<'_> {
   ) -> Option<DestructuringAssignmentProperties> {
     let ast = self.ast.ast;
     if let Some(object) = pattern.as_object_pattern(ast) {
-      return self.collect_destructuring_assignment_properties_from_object_pattern(object, None);
+      return self
+        .collect_destructuring_assignment_properties_from_object_patterns(&[object], None);
     }
     if let Some(array) = pattern.as_array_pattern(ast) {
       return self.collect_destructuring_assignment_properties_from_array_pattern(array);
@@ -215,13 +216,13 @@ impl JavascriptParser<'_> {
     None
   }
 
-  pub(crate) fn collect_destructuring_assignment_properties_from_object_pattern(
+  pub(crate) fn collect_destructuring_assignment_properties_from_object_patterns(
     &mut self,
-    object: ObjectPattern,
+    objects: &[ObjectPattern],
     target: Option<Expr>,
   ) -> Option<DestructuringAssignmentProperties> {
     let ast = self.ast.ast;
-    if object.rest(ast).is_some() {
+    if objects.iter().any(|object| object.rest(ast).is_some()) {
       return None;
     }
     let import_meta = target.is_some_and(|expr| expr.is_meta_property(ast));
@@ -233,7 +234,11 @@ impl JavascriptParser<'_> {
           == Some(true)
       });
     let mut keys = DestructuringAssignmentProperties::default();
-    for property in ast.nodes(object.properties(ast)) {
+    for property in objects
+      .iter()
+      .rev()
+      .flat_map(|object| ast.nodes(object.properties(ast)))
+    {
       let key = property.key(ast);
       let value = property.value(ast);
       let (id, can_mangle) = match ast.property_key_data(key) {

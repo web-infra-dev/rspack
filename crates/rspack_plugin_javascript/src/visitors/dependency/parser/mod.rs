@@ -1657,46 +1657,42 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn enter_destructuring_assignment(
     &mut self,
     pattern: ObjectPattern,
-    expr: Expr,
-  ) -> Option<Expr> {
-    self.collect_destructuring_assignment(pattern, expr, false)
-  }
-
-  fn collect_destructuring_assignment(
-    &mut self,
-    pattern: ObjectPattern,
-    expr: Expr,
-    awaited: bool,
+    mut expr: Expr,
   ) -> Option<Expr> {
     let ast = self.ast.ast;
-    let drive = self.plugin_drive();
-    let (expr, awaited) = if let Some(await_expr) = expr.as_await_expression(ast) {
-      (await_expr.argument(ast), true)
-    } else {
-      (expr, awaited)
-    };
-    let destructuring = if let Some(assign) = expr.as_assignment_expression(ast)
-      && let Some(obj_pat) = assign.left(ast).as_object_assignment_target(ast)
-    {
-      self.collect_destructuring_assignment(obj_pat, assign.right(ast), awaited)
-    } else if awaited && expr.as_import_expression(ast).is_none() && !expr.is_meta_property(ast) {
-      // Awaiting a namespace observes its `then` export before destructuring.
-      None
-    } else {
-      let can_collect = drive
-        .can_collect_destructuring_assignment_properties(self, expr)
-        .unwrap_or_default();
-      can_collect.then_some(expr)
-    };
-    if let Some(target) = destructuring
-      && let Some(keys) =
-        self.collect_destructuring_assignment_properties_from_object_pattern(pattern, Some(target))
-    {
-      self
-        .destructuring_assignment_properties
-        .add(target.span(ast), keys);
+    // Every pattern in an assignment chain observes the same value. Only
+    // record the properties if all patterns can be tracked.
+    let mut patterns = SmallVec::<[ObjectPattern; 1]>::new();
+    patterns.push(pattern);
+    let mut awaited = false;
+    loop {
+      if let Some(await_expr) = expr.as_await_expression(ast) {
+        awaited = true;
+        expr = await_expr.argument(ast);
+      }
+      let Some(assign) = expr.as_assignment_expression(ast) else {
+        break;
+      };
+      patterns.push(assign.left(ast).as_object_assignment_target(ast)?);
+      expr = assign.right(ast);
     }
-    destructuring
+    // Awaiting a namespace observes its `then` export before destructuring.
+    if awaited && expr.as_import_expression(ast).is_none() && !expr.is_meta_property(ast) {
+      return None;
+    }
+    if self
+      .plugin_drive()
+      .can_collect_destructuring_assignment_properties(self, expr)
+      != Some(true)
+    {
+      return None;
+    }
+    let keys = self
+      .collect_destructuring_assignment_properties_from_object_patterns(&patterns, Some(expr))?;
+    self
+      .destructuring_assignment_properties
+      .add(expr.span(ast), keys);
+    Some(expr)
   }
 
   pub fn walk_program(&mut self, program: Program) {

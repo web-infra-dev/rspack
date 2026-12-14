@@ -105,7 +105,7 @@ fn track_destructuring_import_bindings(
   pattern: ObjectPattern,
 ) {
   let Some(properties) =
-    parser.collect_destructuring_assignment_properties_from_object_pattern(pattern, None)
+    parser.collect_destructuring_assignment_properties_from_object_patterns(&[pattern], None)
   else {
     return;
   };

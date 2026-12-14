@@ -9,6 +9,8 @@ import * as ArrayKeyNs from "./camera?array-key";
 import * as LongKeyNs from "./camera?long-key";
 import * as BudgetNs from "./camera?budget";
 import * as ComputedNs from "./camera?computed";
+import * as InnerRest from "./camera?inner-rest";
+import * as OuterRest from "./camera?outer-rest";
 import * as BigIntNs from "./camera?bigint-key";
 import * as SliceNs from "./camera?slice-key";
 import * as MethodNs from "./camera?method-key";
@@ -189,6 +191,14 @@ it("keeps runtime keys in membership checks and destructuring", () => {
   expect(membershipAndDestructure.toString()).toContain("[localKey]: Cam");
   expect(membershipAndDestructure.toString()).toContain("localKey in ");
   expect([InNs.unusedUsed, ShortNs.unusedUsed, ShortNs.cameraCanMangle]).toEqual([false, false, false]);
+});
+
+it("keeps other exports for rest patterns on either side of a chained assignment", () => {
+  const key = "Camera";
+  let inner, second;
+  const { [key]: first } = ({ ...inner } = InnerRest);
+  const { ...outer } = ({ [key]: second } = OuterRest);
+  expect([first(), second(), inner.Unused, outer.Unused]).toEqual(["camera", "camera", "unused", "unused"]);
 });
 
 it("handles primitive keys and bails out on untracked keys", () => {
