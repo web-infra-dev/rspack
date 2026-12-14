@@ -33,11 +33,14 @@ function createCacheProcessor(
   const updatePlugin = new HotUpdatePlugin(src, compileTemp);
   const base: ITestProcessor = {
     config: async (context) => {
-      context
-        .getCompiler()
-        .setOptions(
-          await generateOptions(context, compileTemp, target, updatePlugin),
-        );
+      const options = await generateOptions(
+        context,
+        compileTemp,
+        target,
+        updatePlugin,
+      );
+      context.getCompiler().setOptions(options);
+      configureCache(context, temp);
     },
     compiler: async (context) => {
       await compiler(context, name);
@@ -97,7 +100,6 @@ function createCacheProcessor(
           manager.createCompiler();
           await manager.build();
           const jsonStats = await checkRestart(env, context, advanceUpdate);
-          checkCache(env, context);
 
           // Every restart needs fresh runners, including every child of a MultiCompiler.
           context.setValue('modules', []);
@@ -117,19 +119,14 @@ function createCacheProcessor(
           buildIndex++;
           await context.getCompiler().build();
           const jsonStats = await checkRestart(env, context, true);
-          checkCache(env, context);
           const updatedModules = await module.hot.check(options || true);
           if (!updatedModules) throw new Error('No update available');
           return jsonStats;
         },
       };
       context.setValue('cacheState', state);
-      await base.before?.(context);
     },
-    config: async (context) => {
-      await base.config(context);
-      configureCache(context, temp);
-    },
+    config: base.config,
     compiler: base.compiler,
     build: base.build,
     run: async (env, context) => {
@@ -141,8 +138,7 @@ function createCacheProcessor(
       testEnv = env;
       if (!context.getCompiler().getStats()) return;
       checkCache(env, context);
-      // Bundle tests run after processor.check(). Queue this after their tests
-      // so explicit NEXT_START calls take precedence over the automatic restart.
+      // Let the bundle's explicit NEXT_START calls run before the automatic restart.
       env.it('should restore the persistent cache on restart', async () => {
         const state = context.getValue<CacheState>('cacheState')!;
         if (state.compilerIndex === 0) await state.nextStart(false);
@@ -191,6 +187,7 @@ function createCacheProcessor(
         );
       }
     }
+    checkCache(env, context);
     return jsonStats;
   }
 }
@@ -258,7 +255,7 @@ async function generateOptions(
   target: TTarget,
   updatePlugin: HotUpdatePlugin,
 ): Promise<RspackOptions> {
-  let options = {
+  const defaults: RspackOptions = {
     context: temp,
     devtool: false,
     output: {
@@ -276,34 +273,29 @@ async function generateOptions(
       emitOnErrors: true,
     },
     target,
-  } as RspackOptions;
+    plugins: [new rspack.HotModuleReplacementPlugin()],
+  };
 
-  options.plugins ??= [];
-  options.plugins.push(new rspack.HotModuleReplacementPlugin());
-
-  options = await config(
+  const options = await config(
     context,
     'cacheCase',
     RSPACK_CONFIG_FILES.map((i) => path.resolve(temp, i)),
-    options,
+    defaults,
   );
 
-  // overwrite
   if (!options.entry) {
     options.entry = './index.js';
   }
 
-  // rewrite context to temp dir
   options.context = temp;
   options.module ??= {};
+  const generator = (options.module.generator ??= {});
   for (const cssModuleType of ['css/auto', 'css/module', 'css'] as const) {
-    options.module!.generator ??= {};
-    options.module!.generator[cssModuleType] ??= {};
-    options.module!.generator[cssModuleType]!.exportsOnly ??=
-      target === 'async-node';
+    const css = (generator[cssModuleType] ??= {});
+    css.exportsOnly ??= target === 'async-node';
   }
   options.plugins ??= [];
-  (options as RspackOptions).plugins!.push(updatePlugin);
+  options.plugins.push(updatePlugin);
   if (!global.printLogger) {
     options.infrastructureLogging = {
       level: 'error',

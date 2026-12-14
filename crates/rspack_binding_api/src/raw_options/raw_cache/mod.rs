@@ -109,20 +109,20 @@ impl FromNapiValue for InnerCacheOptions {
 pub type RawCacheOptions = Either<bool, InnerCacheOptions>;
 
 pub fn normalize_raw_cache(options: RawCacheOptions) -> rspack_error::Result<CacheOptions> {
-  Ok(match options {
-    Either::A(false) => CacheOptions::Disabled,
-    Either::A(true) => {
-      return Err(rspack_error::error!(
-        "Expected normalized memory cache options for `cache: true`"
-      ));
+  match options {
+    Either::A(false) => Ok(CacheOptions::Disabled),
+    Either::A(true) => Err(rspack_error::error!(
+      "Expected normalized memory cache options for `cache: true`"
+    )),
+    Either::B(InnerCacheOptions::Persistent(options)) => {
+      options.try_into().map(CacheOptions::Persistent)
     }
-    Either::B(options) => match options {
-      InnerCacheOptions::Persistent(options) => CacheOptions::Persistent(options.try_into()?),
-      InnerCacheOptions::Memory(options) => CacheOptions::Memory {
-        max_generations: normalize_memory_cache_generations(options.max_generations).ok_or_else(
-          || rspack_error::error!("`cache.maxGenerations` must be a positive integer or Infinity"),
-        )?,
-      },
-    },
-  })
+    Either::B(InnerCacheOptions::Memory(options)) => {
+      let max_generations = normalize_memory_cache_generations(options.max_generations)
+        .ok_or_else(|| {
+          rspack_error::error!("`cache.maxGenerations` must be a positive integer or Infinity")
+        })?;
+      Ok(CacheOptions::Memory { max_generations })
+    }
+  }
 }

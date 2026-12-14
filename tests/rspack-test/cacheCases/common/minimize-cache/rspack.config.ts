@@ -3,6 +3,16 @@ import { rspack } from '@rspack/core';
 
 const PLUGIN_NAME = 'rspack.SwcJsMinimizerRspackPlugin';
 
+const expected = [
+  { hits: 0, misses: 2 },
+  { hits: 2, misses: 0 },
+  { hits: 2, misses: 0 },
+  // Only the async chunk is unchanged after each entry update.
+  { hits: 1, misses: 1 },
+  { hits: 1, misses: 1 },
+  // HMR also emits a hot-update asset.
+  { hits: 1, misses: 2 },
+];
 let updateIndex = 0;
 
 export default defineConfig({
@@ -22,53 +32,19 @@ export default defineConfig({
     definePlugin({
       apply(compiler) {
         compiler.hooks.done.tap('MinimizePersistentCacheTest', (stats) => {
-          const s = stats.toJson({
+          const { assets, cacheInfo } = stats.toJson({
             all: false,
             assets: true,
             cacheInfo: true,
           });
 
-          const jsAssets = s.assets!.filter((a) => a.name?.endsWith('.js'));
+          const jsAssets = assets!.filter((a) => a.name?.endsWith('.js'));
           for (const asset of jsAssets) {
             expect(asset.info.minimized).toBe(true);
           }
 
-          const cacheStats = s.cacheInfo!;
-          const { hits, misses } =
-            cacheStats[`${compiler.compilerPath}|${PLUGIN_NAME}`];
-
-          if (updateIndex === 0) {
-            // Cold build, cache is empty → all misses
-            expect(hits).toBe(0);
-            expect(misses).toBe(2);
-          }
-          if (updateIndex === 1) {
-            // First hot build with same source content, all recovered from cache.
-            expect(hits).toBe(2);
-            expect(misses).toBe(0);
-          }
-          if (updateIndex === 2) {
-            // Hot build with same source content.
-            expect(hits).toBe(2);
-            expect(misses).toBe(0);
-          }
-          if (updateIndex === 3) {
-            // Third cold build with changed file content.
-            // Async chunk unchanged → hit; entry chunk changed → miss.
-            expect(hits).toBe(1);
-            expect(misses).toBe(1);
-          }
-          if (updateIndex === 4) {
-            // Cold restart. Async chunk still unchanged → hit.
-            expect(hits).toBe(1);
-            expect(misses).toBe(1);
-          }
-          if (updateIndex === 5) {
-            // HMR keeps the async chunk cached; the entry and hot-update assets miss.
-            expect(hits).toBe(1);
-            expect(misses).toBe(2);
-          }
-
+          const counts = cacheInfo?.[`${compiler.compilerPath}|${PLUGIN_NAME}`];
+          expect(counts).toMatchObject(expected[updateIndex]);
           updateIndex++;
         });
       },

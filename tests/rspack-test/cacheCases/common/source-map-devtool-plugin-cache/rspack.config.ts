@@ -2,6 +2,11 @@ import { defineConfig, definePlugin } from '@rspack/cli';
 
 const PLUGIN_NAME = 'rspack.SourceMapDevToolPlugin';
 
+const expected = [
+  { hits: 0, misses: 2 },
+  { hits: 2, misses: 0 },
+  { hits: 1, misses: 1 },
+];
 let updateIndex = 0;
 
 export default defineConfig({
@@ -29,26 +34,12 @@ export default defineConfig({
           });
         });
         compiler.hooks.done.tap('SourceMapPersistentCacheTest', (stats) => {
-          const cacheStats = stats.toJson({
+          const { cacheInfo } = stats.toJson({
             all: false,
             cacheInfo: true,
-          }).cacheInfo!;
-          const { hits, misses } =
-            cacheStats[`${compiler.compilerPath}|${PLUGIN_NAME}`];
-
-          if (updateIndex === 0) {
-            expect(hits).toBe(0);
-            expect(misses).toBe(2);
-          }
-          if (updateIndex === 1) {
-            expect(hits).toBe(2);
-            expect(misses).toBe(0);
-          }
-          if (updateIndex === 2) {
-            expect(hits).toBe(1);
-            expect(misses).toBe(1);
-          }
-
+          });
+          const counts = cacheInfo?.[`${compiler.compilerPath}|${PLUGIN_NAME}`];
+          expect(counts).toMatchObject(expected[updateIndex]);
           updateIndex++;
         });
       },
