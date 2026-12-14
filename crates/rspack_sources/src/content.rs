@@ -3,7 +3,7 @@ use std::{
   io::{self, Write},
 };
 
-use crate::{RawBufferSource, RawStringSource, Source};
+use crate::{DevToolCodeSource, DevToolMapSource, RawBufferSource, RawStringSource, Source};
 
 /// Hash emitted bytes, independently of source type or rope boundaries.
 /// Unlike Source::update_hash, this is a content hash, not a graph hash.
@@ -38,6 +38,21 @@ pub fn source_content_eq(a: &dyn Source, b: &dyn Source) -> bool {
   if std::ptr::eq(a, b) {
     return true;
   }
+  if let (Some(left), Some(right)) = (
+    a.as_any().downcast_ref::<DevToolMapSource>(),
+    b.as_any().downcast_ref::<DevToolMapSource>(),
+  ) {
+    return left.content_eq(right);
+  }
+  if let (Some(left), Some(right)) = (
+    a.as_any().downcast_ref::<DevToolCodeSource>(),
+    b.as_any().downcast_ref::<DevToolCodeSource>(),
+  ) && left.suffix().size() == right.suffix().size()
+  {
+    return source_content_eq(left.suffix().as_ref(), right.suffix().as_ref())
+      && source_content_eq(left.inner().as_ref(), right.inner().as_ref());
+  }
+
   struct CompareWriter<'a>(&'a [u8]);
 
   impl Write for CompareWriter<'_> {

@@ -101,12 +101,30 @@ impl CompilerId {
 // bounds open file descriptors during emit, same limit as webpack's Compiler.emitAssets
 const EMIT_ASSETS_CONCURRENCY_LIMIT: usize = 15;
 
+/// Optional output backend that can retain sources without eagerly producing bytes.
+/// A batch must be visible through the compiler's ordinary output filesystem before
+/// returning. Return None to delegate the entire batch to the ordinary filesystem.
+/// Results correspond to the input order and report actual writes.
+#[async_trait::async_trait]
+pub trait AssetWriter: std::fmt::Debug + Send + Sync {
+  async fn write_assets(&self, assets: Vec<OutputAsset>) -> Result<Option<Vec<bool>>>;
+}
+
+#[derive(Debug)]
+pub struct OutputAsset {
+  pub path: Utf8PathBuf,
+  pub source: BoxSource,
+  pub compare: bool,
+  pub immutable: bool,
+}
+
 #[derive(Debug)]
 pub struct Compiler {
   id: CompilerId,
   pub compiler_path: Arc<str>,
   pub options: Arc<CompilerOptions>,
   pub output_filesystem: Arc<dyn WritableFileSystem>,
+  pub asset_writer: Option<Box<dyn AssetWriter>>,
   pub intermediate_filesystem: Arc<dyn IntermediateFileSystem>,
   pub input_filesystem: Arc<dyn ReadableFileSystem>,
   pub compilation: Compilation,
@@ -195,6 +213,7 @@ impl Compiler {
         compiler_context.clone(),
       ),
       compiler_path,
+      asset_writer: None,
       output_filesystem,
       intermediate_filesystem,
       plugin_driver,
@@ -468,38 +487,75 @@ impl Compiler {
       .incremental
       .passes_enabled(IncrementalPasses::EMIT_ASSETS);
 
+    // This iterator is only traversed twice for a batch-capable backend. Keep
+    // the common disk path allocation-free and preserve its incremental skip.
+    let pending = self.compilation.assets().iter().map(|(filename, asset)| {
+      let same_version = emit_assets_incremental
+        && !asset.info.version.is_empty()
+        && self.emitted_asset_versions.get(filename) == Some(&asset.info.version);
+      (filename, asset, same_version)
+    });
+
+    // Keep the original bounded write path for disk and user-supplied filesystems.
+    // A memory volume can publish the whole batch in one main-thread callback.
+    let writes = if let Some(writer) = &self.asset_writer
+      && !self.compilation.assets().is_empty()
+    {
+      let assets: Vec<_> = pending
+        .clone()
+        .filter_map(|(name, asset, same_version)| {
+          let source = asset.get_source()?;
+          let (target, immutable) = Self::asset_target(name, asset);
+          Some(OutputAsset {
+            path: output_path.node_join(target),
+            source: source.clone(),
+            // A plugin may have replaced a source after the filename hash was computed.
+            compare: self.options.output.compare_before_emit || same_version,
+            immutable: self.options.output.compare_before_emit && immutable,
+          })
+        })
+        .collect();
+      let count = assets.len();
+      let written = writer.write_assets(assets).await?;
+      if written.as_ref().is_some_and(|items| items.len() != count) {
+        return Err(rspack_error::error!(
+          "Unexpected number of asset write results"
+        ));
+      }
+      written
+    } else {
+      None
+    };
+
     let emit_limit = Arc::new(Semaphore::new(EMIT_ASSETS_CONCURRENCY_LIMIT));
     let emit_results = rspack_parallel::scope(|token| {
-      self
-        .compilation
-        .assets()
-        .iter()
-        .for_each(|(filename, asset)| {
-          // collect version info to new_emitted_asset_versions
-          if emit_assets_incremental {
-            new_emitted_asset_versions.insert(filename.clone(), asset.info.version.clone());
-          }
-
-          if emit_assets_incremental
-            && let Some(old_version) = self.emitted_asset_versions.get(filename)
-            && old_version.as_str() == asset.info.version
-            && !old_version.is_empty()
-          {
-            return;
-          }
-
-          // SAFETY: await immediately and trust caller to poll future entirely
-          let s = unsafe { token.used((&self, filename, asset, output_path)) };
-
-          let emit_limit = emit_limit.clone();
-          s.spawn(|(this, filename, asset, output_path)| async move {
+      let mut results = writes.into_iter().flatten();
+      for (filename, asset, same_version) in pending {
+        if emit_assets_incremental {
+          new_emitted_asset_versions.insert(filename.clone(), asset.info.version.clone());
+        }
+        let Some(source) = asset.get_source() else {
+          continue;
+        };
+        let written = results.next();
+        if same_version && !written.unwrap_or_default() {
+          continue;
+        }
+        // SAFETY: await immediately and trust caller to poll future entirely
+        let s = unsafe { token.used((&self, filename, asset, source, output_path)) };
+        let emit_limit = emit_limit.clone();
+        s.spawn(
+          move |(this, filename, asset, source, output_path)| async move {
             let _permit = emit_limit
               .acquire()
               .await
               .expect("emit limit semaphore should not be closed");
-            this.emit_asset(output_path, filename, asset).await
-          });
-        })
+            this
+              .emit_asset(output_path, filename, asset, source, written)
+              .await
+          },
+        );
+      }
     })
     .await;
 
@@ -516,21 +572,39 @@ impl Compiler {
       .call(&mut self.compilation)
       .await
   }
+
+  fn asset_target<'a>(filename: &'a str, asset: &CompilationAsset) -> (&'a str, bool) {
+    let (target, query) = filename.split_once('?').unwrap_or((filename, ""));
+    let immutable = asset.info.immutable.unwrap_or(false)
+      && (query.is_empty()
+        || asset
+          .info
+          .content_hash
+          .iter()
+          .chain(&asset.info.chunk_hash)
+          .chain(&asset.info.full_hash)
+          .any(|hash| target.contains(hash)));
+    (target, immutable)
+  }
+
   async fn emit_asset(
     &self,
     output_path: &Utf8Path,
     filename: &str,
     asset: &CompilationAsset,
+    source: &BoxSource,
+    written: Option<bool>,
   ) -> Result<()> {
-    if let Some(source) = asset.get_source() {
-      let (target_file, query) = filename.split_once('?').unwrap_or((filename, ""));
-      let file_path = output_path.node_join(target_file);
-      if target_file.contains(['/', '\\']) {
+    let (target, immutable) = Self::asset_target(filename, asset);
+    let file_path = output_path.node_join(target);
+    let emitted = if let Some(written) = written {
+      written
+    } else {
+      if target.contains(['/', '\\']) {
         let parent = file_path.parent().unwrap_or(&file_path);
         self.output_filesystem.create_dir_all(parent).await?;
       }
-
-      let existing_file = if self.options.output.compare_before_emit {
+      let existing = if self.options.output.compare_before_emit {
         self
           .output_filesystem
           .stat(&file_path)
@@ -540,52 +614,38 @@ impl Compiler {
       } else {
         None
       };
-
-      let reuse_immutable = existing_file.is_some()
-        && asset.info.immutable.unwrap_or(false)
-        && (query.is_empty()
-          || asset
-            .info
-            .content_hash
-            .iter()
-            .chain(&asset.info.chunk_hash)
-            .chain(&asset.info.full_hash)
-            .any(|hash| target_file.contains(hash)));
-
-      if !reuse_immutable {
+      if immutable && existing.is_some() {
+        false
+      } else {
         let content = source.buffer();
-        let need_write = match existing_file {
-          Some(stat) if content.len() as u64 == stat.size => {
-            match self.output_filesystem.read_file(&file_path).await {
-              Ok(previous) => content != previous,
-              Err(_) => true,
-            }
-          }
-          _ => true,
-        };
-
-        if need_write {
+        if existing.is_some_and(|stat| stat.size == content.len() as u64)
+          && let Ok(previous) = self.output_filesystem.read_file(&file_path).await
+          && content == previous
+        {
+          false
+        } else {
           self
             .output_filesystem
             .write_buffer(&file_path, content)
             .await?;
-          self.compilation.emitted_assets.insert(filename.to_string());
+          true
         }
       }
-
-      let info = AssetEmittedInfo {
-        output_path: output_path.to_owned(),
-        source: source.clone(),
-        target_path: file_path,
-      };
-      self
-        .plugin_driver
-        .compiler_hooks
-        .asset_emitted
-        .call(&self.compilation, filename, &info)
-        .await?;
+    };
+    if emitted {
+      self.compilation.emitted_assets.insert(filename.to_string());
     }
-    Ok(())
+    let info = AssetEmittedInfo {
+      output_path: output_path.to_owned(),
+      source: source.clone(),
+      target_path: file_path,
+    };
+    self
+      .plugin_driver
+      .compiler_hooks
+      .asset_emitted
+      .call(&self.compilation, filename, &info)
+      .await
   }
 
   async fn run_clean_options(&mut self, output_path: &Utf8Path) -> Result<()> {

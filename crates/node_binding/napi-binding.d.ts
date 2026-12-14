@@ -357,6 +357,18 @@ export declare class JsLoaderContext {
   importModule(request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
 }
 
+/**
+ * An inode owns its snapshot independently of the compilation and the compiler.
+ * Only the JS thread accesses this wrapper. No Rust borrow survives a method call.
+ */
+export declare class JsMemoryFile {
+  release(): void
+  size(): number
+  equals(previous: JsMemoryFile): boolean
+  buffer(): Buffer
+  read(target: Buffer, offset: number, length: number, position: number): number | Buffer
+}
+
 export declare class JsModuleGraph {
   getModule(dependency: Dependency | EntryDependency): Module | null
   getResolvedModule(dependency: Dependency | EntryDependency): Module | null
@@ -1021,6 +1033,13 @@ export interface JsLog {
   type: string
   args: Array<string | number>
   trace?: Array<string>
+}
+
+export interface JsMemoryAsset {
+  path: string
+  compare: boolean
+  immutable: boolean
+  file: JsMemoryFile
 }
 
 export interface JsModuleForIds {
@@ -3622,6 +3641,7 @@ export interface SyntheticDependencyLocation {
 }
 
 export interface ThreadsafeNodeFS {
+  writeAssets?: (assets: JsMemoryAsset[]) => boolean[] | undefined
   writeFile: (name: string, content: Buffer) => Promise<void>
   removeFile: (name: string) => Promise<void>
   mkdir: (name: string) => Promise<void>

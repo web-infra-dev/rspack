@@ -59,6 +59,12 @@ impl DevToolMapSource {
     Self(Arc::new(data))
   }
 
+  /// Compare the exact compact JSON fields without escaping or copying their
+  /// contents. json_parts also omits all-null sourcesContent, as the writer does.
+  pub(crate) fn content_eq(&self, other: &Self) -> bool {
+    Arc::ptr_eq(&self.0, &other.0) || self.0.json_parts().eq(other.0.json_parts())
+  }
+
   pub(crate) fn original_map(&self) -> &SourceMap {
     &self.0.map
   }
@@ -81,6 +87,7 @@ impl<W: Write> Write for CountingWriter<W> {
   }
 }
 
+#[derive(PartialEq)]
 enum Part<'a> {
   Raw(&'a str),
   String(&'a str),

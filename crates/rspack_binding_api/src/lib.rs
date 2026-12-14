@@ -263,7 +263,7 @@ impl JsCompiler {
     raw_options: Unknown<'static>,
     raw_builtin_plugins: Unknown<'static>,
     raw_register_js_taps: Unknown<'static>,
-    output_filesystem: ThreadsafeNodeFS,
+    raw_output_filesystem: Unknown<'static>,
     intermediate_filesystem: Option<ThreadsafeNodeFS>,
     input_filesystem: Option<ThreadsafeNodeFS>,
     mut resolver_factory_reference: Reference<JsResolverFactory>,
@@ -278,6 +278,10 @@ impl JsCompiler {
     let compiler_scoped_tsfn_manager = CompilerScopedTsFnManager::new();
     // Parse constructor inputs inside the manager scope so any nested callback fields in
     // options, builtin plugins, or hook registrations become compiler-scoped TSFNs.
+    let mut output_filesystem = compiler_scoped_tsfn_manager.scope(|| unsafe {
+      ThreadsafeNodeFS::from_napi_value(env.raw(), raw_output_filesystem.raw())
+    })?;
+    let asset_writer = output_filesystem.write_assets.take();
     let mut options: RawOptions = compiler_scoped_tsfn_manager
       .scope(|| unsafe { RawOptions::from_napi_value(env.raw(), raw_options.raw()) })?;
     let builtin_plugins: Vec<BuiltinPlugin> = compiler_scoped_tsfn_manager.scope(|| unsafe {
@@ -398,7 +402,7 @@ impl JsCompiler {
         infrastructure_log_sink.clone(),
       );
 
-      let rspack = rspack_core::Compiler::new(
+      let mut rspack = rspack_core::Compiler::new(
         compiler_path.into(),
         compiler_options,
         plugins,
@@ -413,6 +417,10 @@ impl JsCompiler {
         cache,
         infrastructure_log_sink,
       );
+
+      if let Some(writer) = asset_writer {
+        rspack.asset_writer = Some(Box::new(fs_node::MemoryAssetWriter(writer)));
+      }
 
       Ok(Self {
         infrastructure_log_dispatcher,
