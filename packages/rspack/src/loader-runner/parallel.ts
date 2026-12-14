@@ -64,7 +64,7 @@ export function writeAdditionalData(
 ): void {
   state.additionalData = undefined;
   state.additionalDataSerialized = undefined;
-  if (isNil(value)) return;
+  if (!value) return;
   if (mode !== 'worker') {
     state.additionalData = value;
     if (mode !== 'main-serialized') return;
