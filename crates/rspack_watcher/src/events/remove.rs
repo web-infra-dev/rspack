@@ -238,6 +238,11 @@ fn clear_removed_target(
   let sweep_target = (target_is_dir || (!was_file && manager.has_descendant_dw(&target.norm)))
     && !manager.is_subtree_swept(&target.norm);
   if sweep_target {
+    if !options.initial_missing {
+      // Publish before sweeping so any concurrent scan commit on a recreated
+      // descendant invalidates this marker rather than being overwritten by it.
+      manager.mark_subtree_swept(&target.norm);
+    }
     let affected_dws = if !was_file {
       collect_descendant_dws(manager, &target.norm)
     } else {
@@ -265,10 +270,6 @@ fn clear_removed_target(
     for dw_key in affected_dws {
       manager.handle_directory_removed(&dw_key);
     }
-
-    if !options.initial_missing {
-      manager.mark_subtree_swept(&target.norm);
-    }
   }
 
   direct_logical_deps
@@ -292,6 +293,9 @@ fn propagate_removed_ancestors(
       } else {
         analyzer.invalidate_path(&ancestor);
         if !manager.is_subtree_swept(&ancestor) {
+          if !options.initial_missing {
+            manager.mark_subtree_swept(&ancestor);
+          }
           let descendants = collect_descendant_dws(manager, &ancestor);
           if !options.initial_missing {
             let mut removed_files = Vec::new();
@@ -307,9 +311,6 @@ fn propagate_removed_ancestors(
           manager.handle_directory_removed(&ancestor);
           for dw_key in descendants {
             manager.handle_directory_removed(&dw_key);
-          }
-          if !options.initial_missing {
-            manager.mark_subtree_swept(&ancestor);
           }
         }
         record_ancestor_removal(
