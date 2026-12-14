@@ -27,6 +27,7 @@ export interface IBasicCaseCreatorOptions {
   clean?: boolean;
   describe?: boolean;
   timeout?: number;
+  retry?: number;
   contextValue?: Record<string, unknown>;
   steps: (
     creatorConfig: IBasicCaseCreatorOptions & {
@@ -162,13 +163,13 @@ export class BasicCaseCreator {
             : 'should pass';
       it(
         description,
+        { timeout: options.timeout, retry: options.retry },
         async () => {
           const e = await stepSignal;
           if (e) {
             throw e;
           }
         },
-        options.timeout,
       );
 
       chain = chain.then(
@@ -235,6 +236,7 @@ export class BasicCaseCreator {
           : `step [${index}] should pass`;
       it(
         description,
+        { timeout: options.timeout || 60000, retry: options.retry },
         async () => {
           if (bailout) {
             throw `Case "${name}" step ${index + 1} bailout because ${tester.step + 1} failed`;
@@ -259,7 +261,6 @@ export class BasicCaseCreator {
             );
           }
         },
-        options.timeout || 60000,
       );
       const env = this.createEnv(testConfig, options);
     }
