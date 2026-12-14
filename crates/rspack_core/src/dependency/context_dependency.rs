@@ -1,11 +1,13 @@
+use std::borrow::Cow;
+
 use rspack_error::Diagnostic;
 
 use crate::{ContextOptions, ContextTypePrefix, Dependency};
 
 pub trait ContextDependency: Dependency {
-  fn request(&self) -> &str;
+  fn request(&self) -> &crate::Request;
   fn options(&self) -> &ContextOptions;
-  fn resource_identifier(&self) -> &str;
+  fn resource_identifier(&self) -> Cow<'_, str>;
 
   fn get_optional(&self) -> bool {
     false

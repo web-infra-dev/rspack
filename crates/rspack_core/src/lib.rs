@@ -118,6 +118,8 @@ mod chunk_group;
 pub use chunk_group::*;
 mod ukey;
 pub use ukey::*;
+mod request;
+pub use request::*;
 pub mod resolver;
 pub use resolver::*;
 pub use rspack_location::{
@@ -130,7 +132,7 @@ use rspack_cacheable::{cacheable, with::AsPreset};
 use rspack_hash::{RspackHash, RspackHasher};
 pub use rspack_loader_runner::{
   AdditionalData, BUILTIN_LOADER_PREFIX, DataUriResource, FileResource, HttpUriResource, ParseMeta,
-  RawResource, ResourceData, ResourceKind, ResourceParsedData, Scheme, get_scheme, parse_resource,
+  RawResource, Resource, ResourceData, ResourceParsedData, Scheme, get_scheme, parse_resource,
 };
 pub use rspack_macros::{impl_runtime_module, impl_source_map_config};
 pub use rspack_sources;

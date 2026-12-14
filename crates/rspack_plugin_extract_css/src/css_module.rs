@@ -55,7 +55,7 @@ impl CssModule {
     build_result.get_mut().build_info_mut().strict = true;
 
     Self {
-      identifier: dep.identifier.clone(),
+      identifier: dep.identifier.to_string(),
       content: dep.content.clone(),
       module_layer: dep.module_layer.clone(),
       css_layer: dep.css_layer.clone(),

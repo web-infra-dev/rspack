@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 
 use cow_utils::CowUtils;
 use derive_more::Debug;
@@ -36,7 +36,7 @@ pub struct BeforeResolveData {
   // context_info
   // resolve_options
   pub context: String,
-  pub request: String,
+  pub request: crate::Request,
   // assertions
   pub dependencies: Vec<DependencyRef>,
   // dependency_type
@@ -65,7 +65,7 @@ pub struct AfterResolveData {
   // file_dependencies: HashSet<String>,
   // missing_dependencies: HashSet<String>,
   // context_dependencies: HashSet<String>,
-  pub request: String,
+  pub request: crate::Request,
   // mode
   pub recursive: bool,
   pub pattern: ContextModulePattern,
@@ -186,7 +186,7 @@ impl ContextModuleFactory {
 
     let before_resolve_data = BeforeResolveData {
       context: data.context.to_string(),
-      request: dependency.request().to_string(),
+      request: dependency.request().clone(),
       recursive: dependency_options.recursive,
       pattern: dependency_options.pattern.clone(),
       dependencies: data.dependencies.clone(),
@@ -228,70 +228,46 @@ impl ContextModuleFactory {
     let dependency = data.dependencies[0]
       .as_context_dependency()
       .expect("should be context dependency");
-    let hook_request = before_resolve_data.request.clone();
-    let request = before_resolve_data.request;
-    let (loader_request, specifier) = match request.rfind('!') {
-      Some(idx) => {
-        let mut loaders_prefix = String::new();
-        let mut i = 0;
-
-        let loaders_request = Cow::Borrowed(&request[..idx + 1]);
-        while i < loaders_request.len() && loaders_request.chars().nth(i) == Some('!') {
-          loaders_prefix.push('!');
-          i += 1;
-        }
-        let loaders_request = loaders_request.as_ref()[i..]
-          .trim_end_matches('!')
-          .cow_replace("!!", "!");
-
-        let loaders = if loaders_request.is_empty() {
-          vec![]
-        } else {
-          loaders_request.split('!').collect()
-        };
-        let resource = request[idx + 1..].to_string();
-
-        let mut loader_result = Vec::with_capacity(loaders.len());
-        let loader_resolver = self.get_loader_resolver();
-        for loader_request in loaders {
-          let (result, dependencies) = loader_resolver
-            .resolve_with_context(data.context.as_ref(), loader_request)
-            .await;
-          data
-            .file_dependencies
-            .extend(dependencies.file_dependencies);
-          data
-            .missing_dependencies
-            .extend(dependencies.missing_dependencies);
-          let resolve_result = result.to_rspack_result_with_message(|e| {
-            format!(
-              "Failed to resolve loader: {loader_request} in {} {e}",
+    let hook_request = before_resolve_data.request;
+    let mut resolved_loaders = Vec::with_capacity(hook_request.inline_loaders().len());
+    if !hook_request.inline_loaders().is_empty() {
+      let loader_resolver = self.get_loader_resolver();
+      for loader in hook_request
+        .inline_loaders()
+        .iter()
+        .filter(|l| !l.is_empty())
+      {
+        let request = loader.to_request_string();
+        let (result, dependencies) = loader_resolver
+          .resolve_with_context(data.context.as_ref(), &request)
+          .await;
+        data
+          .file_dependencies
+          .extend(dependencies.file_dependencies);
+        data
+          .missing_dependencies
+          .extend(dependencies.missing_dependencies);
+        let resolution = result.to_rspack_result_with_message(|e| {
+          format!(
+            "Failed to resolve loader: {request} in {} {e}",
+            data.context
+          )
+        })?;
+        match resolution {
+          ResolveResult::Resource(resource) => {
+            resolved_loaders.push(crate::InlineLoader::parse(resource.file.as_str()));
+          }
+          ResolveResult::Ignored => {
+            return Err(error!(
+              "Failed to resolve loader: loader_request={request}, context={}",
               data.context
-            )
-          })?;
-          match resolve_result {
-            ResolveResult::Resource(resource) => {
-              let resource = resource.full_path();
-              loader_result.push(resource);
-            }
-            ResolveResult::Ignored => {
-              let context = data.context.to_string();
-              return Err(error!(
-                "Failed to resolve loader: loader_request={loader_request}, context={context}"
-              ));
-            }
+            ));
           }
         }
-        let request = format!(
-          "{}{}{}",
-          loaders_prefix,
-          loader_result.join("!"),
-          if loader_result.is_empty() { "" } else { "!" }
-        );
-        (request, resource)
       }
-      None => (String::new(), request),
-    };
+    }
+    let loader_request = hook_request.loader_prefix(resolved_loaders);
+    let specifier = hook_request.resource().as_str();
 
     let context = before_resolve_data.context;
     let recursive = before_resolve_data.recursive;
@@ -307,8 +283,7 @@ impl ContextModuleFactory {
             resolve_to_context: true,
             dependency_category: *dependency.category(),
           });
-        bare_context_module_glob_alias_request(patterns, &specifier, &resolver.options())
-          .map(str::to_string)
+        bare_context_module_glob_alias_request(patterns, specifier, &resolver.options())
           .unwrap_or(specifier)
       }
       _ => specifier,
@@ -317,7 +292,7 @@ impl ContextModuleFactory {
       context: context.clone().into(),
       importer: data.issuer_identifier.as_ref(),
       issuer: data.issuer.as_deref(),
-      specifier: specifier.as_str(),
+      specifier,
       dependency_type: dependency.dependency_type(),
       dependency_category: dependency.category(),
       span: dependency.range(),
@@ -341,22 +316,22 @@ impl ContextModuleFactory {
           && !specifier.starts_with('/')
           && let ContextModulePattern::Glob(patterns) = &dependency_options.pattern
         {
-          let request = parse_resource(&specifier);
+          let request = parse_resource(specifier);
           dependency_options.pattern =
             ContextModulePattern::Glob(resolve_context_module_glob_alias(
               patterns,
               request.path.as_str(),
-              resource.path.as_str(),
+              resource.file.path().as_str(),
               glob.context.as_str(),
               glob.compiler_context.as_str(),
             ));
         }
 
         let options = ContextModuleOptions {
-          addon: loader_request.clone(),
-          resource: resource.path,
-          resource_query: resource.query,
-          resource_fragment: resource.fragment,
+          addon: loader_request,
+          resource: resource.file.path().to_path_buf(),
+          resource_query: resource.file.query().unwrap_or_default().to_owned(),
+          resource_fragment: resource.file.fragment().unwrap_or_default().to_owned(),
           layer: data.issuer_layer.clone(),
           resolve_options: data.resolve_options.clone(),
           context_options: dependency_options,
@@ -378,7 +353,7 @@ impl ContextModuleFactory {
         dependency_options.pattern = before_resolve_data.pattern.clone();
 
         let options = ContextModuleOptions {
-          addon: loader_request.clone(),
+          addon: loader_request,
           resource: Default::default(),
           resource_query: Default::default(),
           resource_fragment: Default::default(),
@@ -590,15 +565,14 @@ fn push_context_element_dependency(
   user_request: &str,
   exposed_user_request: &str,
 ) {
-  let request = format!(
-    "{}{}{}{}",
-    options.addon, user_request, options.resource_query, options.resource_fragment,
-  );
-  let resource_identifier = ContextElementDependency::create_resource_identifier(
-    options.resource.as_str(),
-    &request,
-    options.context_options.attributes.as_ref(),
-  );
+  let request = if options.resource_query.is_empty() && options.resource_fragment.is_empty() {
+    options.addon.context_element(user_request)
+  } else {
+    options.addon.context_element(&format!(
+      "{user_request}{}{}",
+      options.resource_query, options.resource_fragment
+    ))
+  };
 
   dependencies.push(ContextElementDependency {
     id: DependencyId::new(),
@@ -611,7 +585,6 @@ fn push_context_element_dependency(
     category: options.context_options.category,
     context: options.resource.clone().into(),
     layer: options.layer.clone(),
-    resource_identifier,
     attributes: options.context_options.attributes.clone(),
     referenced_specifiers: options.context_options.referenced_specifiers.clone(),
     dependency_type: DependencyType::ContextElement(options.type_prefix),

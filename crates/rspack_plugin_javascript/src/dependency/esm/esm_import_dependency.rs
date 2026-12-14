@@ -1,5 +1,7 @@
+use std::borrow::Cow;
+
 use itertools::Itertools;
-use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
+use rspack_cacheable::{cacheable, cacheable_dyn, with::Skip};
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   AsContextDependency, AwaitDependenciesInitFragment, BuildMetaDefaultObject, ChunkGraph,
@@ -9,13 +11,14 @@ use rspack_core::{
   DependencyTemplate, DependencyTemplateType, DependencyType, ExportProvided, ExportsInfoArtifact,
   ExportsType, ForwardId, ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey,
   InitFragmentStage, LazyUntil, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, ProvidedExports, ReferencedExport, ResourceIdentifier, RuntimeCondition,
-  RuntimeSpec, SideEffectsStateArtifact, SourceType, TemplateContext, TemplateReplaceSource,
-  TypeReexportPresenceMode, filter_runtime,
+  ModuleIdentifier, ProvidedExports, ReferencedExport, Request, ResourceIdentifier,
+  RuntimeCondition, RuntimeSpec, SideEffectsStateArtifact, SourceType, TemplateContext,
+  TemplateReplaceSource, TypeReexportPresenceMode, filter_runtime,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
 
+use super::create_resource_identifier_string_for_esm_dependency;
 use crate::Atom;
 
 // TODO: find a better way to implement this for performance
@@ -60,15 +63,15 @@ pub mod import_emitted_runtime {
 #[cacheable]
 #[derive(Debug)]
 pub struct ESMImportSideEffectDependency {
-  #[cacheable(with=AsPreset)]
-  request: Atom,
+  request: Request,
   source_order: i32,
   id: DependencyId,
   range: DependencyRange,
   dependency_type: DependencyType,
   phase: ImportPhase,
   attributes: Option<ImportAttributes>,
-  resource_identifier: ResourceIdentifier,
+  #[cacheable(with=Skip)]
+  resource_identifier: Option<ResourceIdentifier>,
   loc: Option<DependencyLocation>,
   star_export: bool,
 }
@@ -76,7 +79,7 @@ pub struct ESMImportSideEffectDependency {
 impl ESMImportSideEffectDependency {
   #[allow(clippy::too_many_arguments)]
   pub fn new(
-    request: Atom,
+    request: Request,
     source_order: i32,
     range: DependencyRange,
     dependency_type: DependencyType,
@@ -94,7 +97,7 @@ impl ESMImportSideEffectDependency {
       dependency_type,
       phase,
       attributes,
-      resource_identifier,
+      resource_identifier: Some(resource_identifier),
       loc,
       star_export,
     }
@@ -198,7 +201,9 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
   } = code_generatable_context;
 
   // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/dependencies/HarmonyImportDependency.js#L282-L285
-  let module_key = target_module.map_or(module_dependency.request(), |m| m.identifier().as_str());
+  let module_key = target_module.map_or(module_dependency.request().as_str(), |m| {
+    m.identifier().as_str()
+  });
   let key = format!(
     "{}ESM import {module_key}",
     match phase {
@@ -599,8 +604,15 @@ impl Dependency for ESMImportSideEffectDependency {
     }
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    Some(&self.resource_identifier)
+  fn resource_identifier(&self) -> Option<Cow<'_, str>> {
+    Some(match &self.resource_identifier {
+      Some(resource_identifier) => Cow::Borrowed(resource_identifier.as_str()),
+      None => Cow::Owned(create_resource_identifier_string_for_esm_dependency(
+        self.request.as_str(),
+        self.phase,
+        self.attributes.as_ref(),
+      )),
+    })
   }
 
   fn get_referenced_exports(
@@ -632,7 +644,7 @@ impl Dependency for ESMImportSideEffectDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ESMImportSideEffectDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

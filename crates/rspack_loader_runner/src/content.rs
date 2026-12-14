@@ -1,12 +1,16 @@
-use std::{any::Any, borrow::Cow, fmt::Debug, sync::Arc};
+use std::{
+  any::Any,
+  borrow::Cow,
+  fmt::Debug,
+  sync::{Arc, OnceLock},
+};
 
 use anymap::CloneAny;
-use once_cell::sync::OnceCell;
 use rspack_cacheable::{
-  cacheable, cacheable_dyn,
+  ContextGuard, cacheable, cacheable_dyn,
   rkyv::string::ArchivedString,
   utils::PortablePath,
-  with::{As, AsInterned, AsInternedConverter, AsPreset, Skip},
+  with::{As, AsInterned, AsInternedConverter, AsPreset, Custom, CustomConverter},
 };
 use rspack_error::{Error, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -126,6 +130,8 @@ impl Debug for Content {
 #[cacheable]
 #[derive(Debug, Clone)]
 pub struct DataUriResource {
+  query: Option<Box<str>>,
+  fragment: Option<Box<str>>,
   uri: Box<str>,
   path: Box<str>,
   mimetype: Box<str>,
@@ -136,16 +142,17 @@ pub struct DataUriResource {
 
 impl DataUriResource {
   pub fn new(
-    uri: String,
-    path: String,
+    resource: &ResourceData,
     mimetype: String,
     parameters: String,
     encoding: String,
     encoded_content: String,
   ) -> Self {
     Self {
-      uri: uri.into_boxed_str(),
-      path: path.into_boxed_str(),
+      query: resource.query().map(Into::into),
+      fragment: resource.fragment().map(Into::into),
+      uri: resource.resource().into(),
+      path: resource.path().map_or("", Utf8Path::as_str).into(),
       mimetype: mimetype.into_boxed_str(),
       parameters: parameters.into_boxed_str(),
       encoding: encoding.into_boxed_str(),
@@ -181,14 +188,24 @@ impl DataUriResource {
 #[cacheable]
 #[derive(Debug, Clone)]
 pub struct HttpUriResource {
+  query: Option<Box<str>>,
+  fragment: Option<Box<str>>,
   url: Box<str>,
   path: Box<str>,
   mimetype: Option<Box<str>>,
 }
 
 impl HttpUriResource {
-  pub fn new(url: String, path: String, mimetype: Option<String>) -> Self {
+  pub fn new(
+    url: String,
+    path: String,
+    query: Option<&str>,
+    fragment: Option<&str>,
+    mimetype: Option<String>,
+  ) -> Self {
     Self {
+      query: query.map(Into::into),
+      fragment: fragment.map(Into::into),
       url: url.into_boxed_str(),
       path: path.into_boxed_str(),
       mimetype: mimetype.map(String::into_boxed_str),
@@ -211,6 +228,8 @@ impl HttpUriResource {
 #[cacheable]
 #[derive(Debug, Clone)]
 pub struct RawResource {
+  query: Option<Box<str>>,
+  fragment: Option<Box<str>>,
   resource: Box<str>,
   path: Option<Box<str>>,
   mimetype: Option<Box<str>>,
@@ -219,6 +238,8 @@ pub struct RawResource {
 impl RawResource {
   pub fn new(resource: String, path: Option<String>, mimetype: Option<String>) -> Self {
     Self {
+      query: None,
+      fragment: None,
       resource: resource.into_boxed_str(),
       path: path.map(String::into_boxed_str),
       mimetype: mimetype.map(String::into_boxed_str),
@@ -238,62 +259,198 @@ impl RawResource {
   }
 }
 
-#[cacheable]
+/// A resolved file shared by the resolver, module factory and loader runner.
+/// Keeping the path private ensures its cached spelling cannot become stale.
+#[cacheable(with=Custom)]
 #[derive(Debug, Clone)]
 pub struct FileResource {
-  #[cacheable(with=As<PortablePath>)]
   path: InternedPath,
-  #[cacheable(with=Skip)]
-  cached_resource: OnceCell<Option<Box<str>>>,
+  suffix: FileSuffix,
+}
+
+#[derive(Debug, Clone)]
+enum FileSuffix {
+  // Resolver results expose empty strings, while manually created files
+  // may omit these fields. Neither requires a formatted resource string.
+  Empty { has_query: bool, has_fragment: bool },
+  Formatted(Arc<FormattedResource>),
+}
+
+#[derive(Debug)]
+struct FormattedResource {
+  query: Option<Box<str>>,
+  fragment: Option<Box<str>>,
+  cached_resource: OnceLock<Box<str>>,
+}
+
+// A different checkout root can introduce or remove a literal '#'. Rebuild
+// the suffix representation after restoring the path, just like a fresh resolve.
+impl CustomConverter for FileResource {
+  type Target = (PortablePath, Option<Box<str>>, Option<Box<str>>);
+
+  fn serialize(&self, guard: &ContextGuard) -> rspack_cacheable::Result<Self::Target> {
+    Ok((
+      PortablePath::new(self.path.as_path(), guard.project_root()),
+      self.query().map(Into::into),
+      self.fragment().map(Into::into),
+    ))
+  }
+
+  fn deserialize(
+    (path, query, fragment): Self::Target,
+    guard: &ContextGuard,
+  ) -> rspack_cacheable::Result<Self> {
+    let path = path.into_path_string(guard.project_root());
+    Ok(Self::from_owned(path.into(), query, fragment))
+  }
 }
 
 impl FileResource {
   pub fn new(path: impl Into<InternedPath>) -> Self {
-    let path = path.into();
+    Self::with_suffix(path, None, None)
+  }
+
+  pub fn with_suffix(
+    path: impl Into<InternedPath>,
+    query: Option<&str>,
+    fragment: Option<&str>,
+  ) -> Self {
+    Self::from_owned(path.into(), query.map(Into::into), fragment.map(Into::into))
+  }
+
+  fn from_owned(path: InternedPath, query: Option<Box<str>>, fragment: Option<Box<str>>) -> Self {
     debug_assert!(!path.as_str().is_empty());
-    Self {
-      path,
-      cached_resource: OnceCell::new(),
-    }
+    let suffix = if query.as_deref().unwrap_or_default().is_empty()
+      && fragment.as_deref().unwrap_or_default().is_empty()
+      && !path.as_str().contains('#')
+    {
+      FileSuffix::Empty {
+        has_query: query.is_some(),
+        has_fragment: fragment.is_some(),
+      }
+    } else {
+      FileSuffix::Formatted(Arc::new(FormattedResource {
+        query,
+        fragment,
+        cached_resource: OnceLock::new(),
+      }))
+    };
+    Self { path, suffix }
   }
 
   pub fn path(&self) -> &InternedPath {
     &self.path
   }
+
+  pub fn into_path(self) -> InternedPath {
+    self.path
+  }
+
+  pub fn query(&self) -> Option<&str> {
+    match &self.suffix {
+      FileSuffix::Empty { has_query, .. } => has_query.then_some(""),
+      FileSuffix::Formatted(suffix) => suffix.query.as_deref(),
+    }
+  }
+
+  pub fn fragment(&self) -> Option<&str> {
+    match &self.suffix {
+      FileSuffix::Empty { has_fragment, .. } => has_fragment.then_some(""),
+      FileSuffix::Formatted(suffix) => suffix.fragment.as_deref(),
+    }
+  }
+
+  pub fn as_str(&self) -> &str {
+    match &self.suffix {
+      FileSuffix::Empty { .. } => self.path.as_str(),
+      FileSuffix::Formatted(suffix) => suffix.cached_resource.get_or_init(|| {
+        format_resolved_resource(
+          self.path.as_str(),
+          self.query().unwrap_or_default(),
+          self.fragment().unwrap_or_default(),
+        )
+        .into_boxed_str()
+      }),
+    }
+  }
 }
+
+impl PartialEq for FileResource {
+  fn eq(&self, other: &Self) -> bool {
+    self.path == other.path && self.query() == other.query() && self.fragment() == other.fragment()
+  }
+}
+impl Eq for FileResource {}
 
 #[cacheable]
 #[derive(Debug, Clone)]
-pub enum ResourceKind {
-  /// Derives the resource string from the portable path after cache restoration.
+pub enum Resource {
   File(FileResource),
-  DataUri(Box<DataUriResource>),
-  HttpUri(Box<HttpUriResource>),
+  DataUri(Arc<DataUriResource>),
+  HttpUri(Arc<HttpUriResource>),
   /// Preserves the original spelling for unresolved URIs and explicit overrides.
-  Raw(Box<RawResource>),
+  Raw(Arc<RawResource>),
 }
 
-impl From<FileResource> for ResourceKind {
+impl Resource {
+  pub fn as_str(&self) -> &str {
+    match self {
+      Self::File(file) => file.as_str(),
+      Self::DataUri(data) => &data.uri,
+      Self::HttpUri(http) => &http.url,
+      Self::Raw(raw) => &raw.resource,
+    }
+  }
+
+  fn set_suffix(&mut self, query: Option<String>, fragment: Option<String>) {
+    let (current_query, current_fragment) = match self {
+      Self::File(file) => {
+        *file = FileResource::from_owned(
+          file.path.clone(),
+          query.map(String::into_boxed_str),
+          fragment.map(String::into_boxed_str),
+        );
+        return;
+      }
+      Self::DataUri(data) => {
+        let data = Arc::make_mut(data);
+        (&mut data.query, &mut data.fragment)
+      }
+      Self::HttpUri(http) => {
+        let http = Arc::make_mut(http);
+        (&mut http.query, &mut http.fragment)
+      }
+      Self::Raw(raw) => {
+        let raw = Arc::make_mut(raw);
+        (&mut raw.query, &mut raw.fragment)
+      }
+    };
+    *current_query = query.map(String::into_boxed_str);
+    *current_fragment = fragment.map(String::into_boxed_str);
+  }
+}
+
+impl From<FileResource> for Resource {
   fn from(file: FileResource) -> Self {
     Self::File(file)
   }
 }
 
-impl From<DataUriResource> for ResourceKind {
+impl From<DataUriResource> for Resource {
   fn from(data: DataUriResource) -> Self {
-    Self::DataUri(Box::new(data))
+    Self::DataUri(Arc::new(data))
   }
 }
 
-impl From<HttpUriResource> for ResourceKind {
+impl From<HttpUriResource> for Resource {
   fn from(http: HttpUriResource) -> Self {
-    Self::HttpUri(Box::new(http))
+    Self::HttpUri(Arc::new(http))
   }
 }
 
-impl From<RawResource> for ResourceKind {
+impl From<RawResource> for Resource {
   fn from(raw: RawResource) -> Self {
-    Self::Raw(Box::new(raw))
+    Self::Raw(Arc::new(raw))
   }
 }
 
@@ -303,7 +460,7 @@ fn classify_file_or_raw(
   query: Option<&str>,
   fragment: Option<&str>,
   mimetype: Option<String>,
-) -> ResourceKind {
+) -> Resource {
   if get_scheme(&resource).is_none()
     && let Some(path_str) = path.as_deref()
     && Utf8Path::new(path_str).is_absolute()
@@ -314,47 +471,43 @@ fn classify_file_or_raw(
       &resource,
     )
   {
-    FileResource::new(path_str).into()
+    FileResource::with_suffix(path_str, query, fragment).into()
   } else {
-    RawResource::new(resource, path, mimetype).into()
+    let mut raw = RawResource::new(resource, path, mimetype);
+    raw.query = query.map(Into::into);
+    raw.fragment = fragment.map(Into::into);
+    raw.into()
   }
 }
 
 #[cacheable]
 #[derive(Debug, Clone)]
 pub struct ResourceData {
-  kind: ResourceKind,
-  // HTTP resources omit the leading `?` and `#` from these two fields.
-  query: Option<Box<str>>,
-  fragment: Option<Box<str>>,
+  resource: Resource,
   context: Option<Box<str>>,
-  description: Option<DescriptionData>,
+  description_data: Option<DescriptionData>,
 }
 
 impl ResourceData {
-  pub fn new(kind: impl Into<ResourceKind>) -> Self {
+  pub fn new(resource: impl Into<Resource>) -> Self {
     Self {
-      kind: kind.into(),
-      query: None,
-      fragment: None,
+      resource: resource.into(),
       context: None,
-      description: None,
+      description_data: None,
     }
   }
 
   /// Keeps the resource raw until a scheme plugin resolves it.
   pub fn parse_raw(resource: String) -> Self {
     let parsed = parse_resource(&resource);
-    let raw = RawResource::new(resource, Some(parsed.path.into_string()), None);
-    Self {
-      query: parsed.query.map(String::into_boxed_str),
-      fragment: parsed.fragment.map(String::into_boxed_str),
-      ..Self::new(raw)
-    }
+    let mut raw = RawResource::new(resource, Some(parsed.path.into_string()), None);
+    raw.query = parsed.query.map(String::into_boxed_str);
+    raw.fragment = parsed.fragment.map(String::into_boxed_str);
+    Self::new(raw)
   }
 
-  /// Parses a resource string into `ResourceKind::File` if it represents a schemeless
-  /// absolute filesystem path, or `ResourceKind::Raw` otherwise.
+  /// Parses a resource string into `Resource::File` if it represents a schemeless
+  /// absolute filesystem path, or `Resource::Raw` otherwise.
   pub fn parse(resource: String) -> Self {
     let parsed = parse_resource(&resource);
     let kind = classify_file_or_raw(
@@ -364,19 +517,15 @@ impl ResourceData {
       parsed.fragment.as_deref(),
       None,
     );
-    Self {
-      query: parsed.query.map(String::into_boxed_str),
-      fragment: parsed.fragment.map(String::into_boxed_str),
-      ..Self::new(kind)
-    }
+    Self::new(kind)
   }
 
-  pub fn kind(&self) -> &ResourceKind {
-    &self.kind
+  pub fn kind(&self) -> &Resource {
+    &self.resource
   }
 
-  pub fn set_kind(&mut self, kind: impl Into<ResourceKind>) {
-    self.kind = kind.into();
+  pub fn set_resource(&mut self, resource: impl Into<Resource>) {
+    self.resource = resource.into();
   }
 
   pub fn update(
@@ -397,14 +546,16 @@ impl ResourceData {
     }
 
     let scheme = get_scheme(&resource);
-    match &mut self.kind {
-      ResourceKind::DataUri(data) if scheme.is_data() => {
+    match &mut self.resource {
+      Resource::DataUri(data) if scheme.is_data() => {
+        let data = Arc::make_mut(data);
         data.uri = resource.into_boxed_str();
         if let Some(path) = path {
           data.path = path.into_boxed_str();
         }
       }
-      ResourceKind::HttpUri(http) if matches!(scheme, Scheme::Http | Scheme::Https) => {
+      Resource::HttpUri(http) if matches!(scheme, Scheme::Http | Scheme::Https) => {
+        let http = Arc::make_mut(http);
         http.url = resource.into_boxed_str();
         if let Some(path) = path {
           http.path = path.into_boxed_str();
@@ -413,18 +564,18 @@ impl ResourceData {
       _ => {
         let mimetype = self.mimetype().map(str::to_owned);
         let path = path.or_else(|| self.path().map(|p| p.as_str().to_owned()));
-        self.kind = classify_file_or_raw(
+        self.resource = classify_file_or_raw(
           resource,
           path,
           query.as_deref(),
           fragment.as_deref(),
           mimetype,
         );
+        return;
       }
     }
 
-    self.set_query(query);
-    self.set_fragment(fragment);
+    self.resource.set_suffix(query, fragment);
   }
 
   pub fn context(&self) -> Option<&str> {
@@ -436,10 +587,10 @@ impl ResourceData {
   }
 
   pub fn get_scheme(&self) -> Scheme {
-    match &self.kind {
-      ResourceKind::File(_) => Scheme::None,
-      ResourceKind::DataUri(_) => Scheme::Data,
-      ResourceKind::HttpUri(http) => {
+    match &self.resource {
+      Resource::File(_) => Scheme::None,
+      Resource::DataUri(_) => Scheme::Data,
+      Resource::HttpUri(http) => {
         if http
           .url
           .as_bytes()
@@ -451,99 +602,87 @@ impl ResourceData {
           Scheme::Http
         }
       }
-      ResourceKind::Raw(raw) => get_scheme(&raw.resource),
+      Resource::Raw(raw) => get_scheme(&raw.resource),
     }
   }
 
   pub fn resource(&self) -> &str {
-    match &self.kind {
-      ResourceKind::File(file) => {
-        let path_str = file.path.as_str();
-        let query = self.query().unwrap_or_default();
-        let fragment = self.fragment().unwrap_or_default();
-        file
-          .cached_resource
-          .get_or_init(|| {
-            if query.is_empty() && fragment.is_empty() && !path_str.contains('#') {
-              None
-            } else {
-              Some(format_resolved_resource(path_str, query, fragment).into_boxed_str())
-            }
-          })
-          .as_deref()
-          .unwrap_or(path_str)
-      }
-      ResourceKind::DataUri(data) => &data.uri,
-      ResourceKind::HttpUri(http) => &http.url,
-      ResourceKind::Raw(raw) => &raw.resource,
-    }
+    self.resource.as_str()
   }
 
   pub fn path(&self) -> Option<&Utf8Path> {
-    match &self.kind {
-      ResourceKind::File(file) => Some(file.path().as_path()),
-      ResourceKind::DataUri(data) => Some(Utf8Path::new(&data.path)),
-      ResourceKind::HttpUri(http) => Some(Utf8Path::new(&http.path)),
-      ResourceKind::Raw(raw) => raw.path.as_deref().map(Utf8Path::new),
+    match &self.resource {
+      Resource::File(file) => Some(file.path().as_path()),
+      Resource::DataUri(data) => Some(Utf8Path::new(&data.path)),
+      Resource::HttpUri(http) => Some(Utf8Path::new(&http.path)),
+      Resource::Raw(raw) => raw.path.as_deref().map(Utf8Path::new),
     }
   }
 
   pub fn query(&self) -> Option<&str> {
-    self.query.as_deref()
+    match &self.resource {
+      Resource::File(file) => file.query(),
+      Resource::DataUri(data) => data.query.as_deref(),
+      Resource::HttpUri(http) => http.query.as_deref(),
+      Resource::Raw(raw) => raw.query.as_deref(),
+    }
   }
 
   pub fn set_query(&mut self, query: Option<String>) {
-    self.query = query.map(String::into_boxed_str);
-    if let ResourceKind::File(file) = &mut self.kind {
-      file.cached_resource.take();
-    }
+    self
+      .resource
+      .set_suffix(query, self.fragment().map(str::to_owned));
   }
 
   pub fn fragment(&self) -> Option<&str> {
-    self.fragment.as_deref()
-  }
-
-  pub fn set_fragment(&mut self, fragment: Option<String>) {
-    self.fragment = fragment.map(String::into_boxed_str);
-    if let ResourceKind::File(file) = &mut self.kind {
-      file.cached_resource.take();
+    match &self.resource {
+      Resource::File(file) => file.fragment(),
+      Resource::DataUri(data) => data.fragment.as_deref(),
+      Resource::HttpUri(http) => http.fragment.as_deref(),
+      Resource::Raw(raw) => raw.fragment.as_deref(),
     }
   }
 
+  pub fn set_fragment(&mut self, fragment: Option<String>) {
+    self
+      .resource
+      .set_suffix(self.query().map(str::to_owned), fragment);
+  }
+
   pub fn description(&self) -> Option<&DescriptionData> {
-    self.description.as_ref()
+    self.description_data.as_ref()
   }
 
   pub fn set_description(&mut self, description: Option<DescriptionData>) {
-    self.description = description;
+    self.description_data = description;
   }
 
   pub fn mimetype(&self) -> Option<&str> {
-    match &self.kind {
-      ResourceKind::DataUri(data) => Some(&data.mimetype),
-      ResourceKind::HttpUri(http) => http.mimetype.as_deref(),
-      ResourceKind::Raw(raw) => raw.mimetype.as_deref(),
-      ResourceKind::File(_) => None,
+    match &self.resource {
+      Resource::DataUri(data) => Some(&data.mimetype),
+      Resource::HttpUri(http) => http.mimetype.as_deref(),
+      Resource::Raw(raw) => raw.mimetype.as_deref(),
+      Resource::File(_) => None,
     }
   }
 
   pub fn parameters(&self) -> Option<&str> {
-    match &self.kind {
-      ResourceKind::DataUri(data) => Some(&data.parameters),
+    match &self.resource {
+      Resource::DataUri(data) => Some(&data.parameters),
       _ => None,
     }
   }
 
   pub fn encoding(&self) -> Option<&str> {
-    match &self.kind {
-      ResourceKind::DataUri(data) => Some(&data.encoding),
+    match &self.resource {
+      Resource::DataUri(data) => Some(&data.encoding),
       _ => None,
     }
   }
 
   pub fn encoded_content(&self) -> Option<&str> {
-    match &self.kind {
-      ResourceKind::DataUri(data) => Some(&data.encoded_content),
+    match &self.resource {
+      Resource::DataUri(data) => Some(&data.encoded_content),
       _ => None,
     }
   }

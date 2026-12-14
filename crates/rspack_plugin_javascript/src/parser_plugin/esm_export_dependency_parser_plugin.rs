@@ -115,7 +115,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       attributes.as_ref(),
     );
     let side_effect_dep = ESMImportSideEffectDependency::new(
-      source.clone(),
+      source.clone().into(),
       parser.last_esm_import_order,
       statement_span.into(),
       DependencyType::EsmExportImport,
@@ -279,7 +279,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       attributes.as_ref(),
     );
     let dep = ESMExportImportedSpecifierDependency::new(
-      source.clone(),
+      source.clone().into(),
       parser.last_esm_import_order,
       local_id.map_or_default(|id| vec![id.clone()]),
       export_name.cloned(),

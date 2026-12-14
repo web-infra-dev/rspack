@@ -6,8 +6,8 @@ use rspack_core::{
   AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
   DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
   ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport,
-  RuntimeGlobals, RuntimeSpec, TemplateContext, TemplateReplaceSource, UsedName, property_access,
-  should_reference_call_receiver, to_normal_comment,
+  Request, RuntimeGlobals, RuntimeSpec, TemplateContext, TemplateReplaceSource, UsedName,
+  property_access, should_reference_call_receiver, to_normal_comment,
 };
 
 use crate::Atom;
@@ -16,7 +16,7 @@ use crate::Atom;
 #[derive(Debug)]
 pub struct CommonJsFullRequireDependency {
   id: DependencyId,
-  request: String,
+  request: Request,
   #[cacheable(with=AsVec<AsPreset>)]
   names: Vec<Atom>,
   range: DependencyRange,
@@ -42,7 +42,7 @@ impl CommonJsFullRequireDependency {
   ) -> Self {
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
       names,
       range,
       is_call,
@@ -127,7 +127,7 @@ impl Dependency for CommonJsFullRequireDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for CommonJsFullRequireDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

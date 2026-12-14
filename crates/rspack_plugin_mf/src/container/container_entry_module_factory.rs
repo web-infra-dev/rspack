@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use rspack_core::{
-  Dependency, DependencyType, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
+  Dependency, DependencyType, ModuleDependency, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
   ModuleFactoryResult,
 };
 use rspack_error::Result;
@@ -23,7 +23,7 @@ impl ModuleFactory for ContainerEntryModuleFactory {
       Ok(ModuleFactoryResult::new_with_module(
         ContainerEntryModule::new_share_container_entry(
           dep.name.clone(),
-          dep.request.clone().expect("should have request"),
+          dep.request().to_string(),
           dep.version.clone().expect("should have version"),
           dep.share_scope.clone(),
           dep

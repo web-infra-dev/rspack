@@ -92,7 +92,7 @@ impl LazyDependencies {
     } else if let LazyUntil::Local(forward_id) = &until {
       self.terminal_forward_ids.insert(forward_id.clone());
     } else if let Some(dep) = dependency.as_module_dependency() {
-      let request = Atom::from(dep.request());
+      let request = Atom::from(dep.request().as_str());
       if let LazyUntil::Id(forward_id) = until {
         self
           .forward_id_to_request

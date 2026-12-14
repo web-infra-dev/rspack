@@ -191,7 +191,7 @@ impl ExternalsPlugin {
     Ok(Some(ExternalModule::new(
       external_module_config,
       external_module_type,
-      dependency.request().to_owned(),
+      dependency.request().to_string(),
       dependency_meta,
       self.place_in_initial,
       interop,
@@ -208,7 +208,7 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
   for external_item in &self.externals {
     match external_item {
       ExternalItem::Object(eh) => {
-        let request = dependency.request();
+        let request = dependency.request().as_str();
 
         if let Some(value) = eh.get(request) {
           let maybe_module = self.handle_external(value, None, dependency)?;
@@ -219,7 +219,9 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
         let externals = layers
           .get(data.issuer_layer.as_deref().unwrap_or("null"))
           .or_else(|| layers.get("default"));
-        if let Some(value) = externals.and_then(|externals| externals.get(dependency.request())) {
+        if let Some(value) =
+          externals.and_then(|externals| externals.get(dependency.request().as_str()))
+        {
           return Ok(
             self
               .handle_external(value, None, dependency)?
@@ -228,7 +230,7 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
         }
       }
       ExternalItem::RegExp(r) => {
-        let request = dependency.request();
+        let request = dependency.request().as_str();
         if r.test(request) {
           let maybe_module = self.handle_external(
             &ExternalItemValue::String(request.to_string()),
@@ -239,7 +241,7 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
         }
       }
       ExternalItem::String(s) => {
-        let request = dependency.request();
+        let request = dependency.request().as_str();
         if s == request {
           let maybe_module = self.handle_external(
             &ExternalItemValue::String(request.to_string()),
@@ -257,7 +259,7 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
         }
       }
       ExternalItem::Fn(f) => {
-        let request = dependency.request();
+        let request = dependency.request().as_str();
         let result = f(ExternalItemFnCtx {
           context: context.to_string(),
           request: request.to_string(),

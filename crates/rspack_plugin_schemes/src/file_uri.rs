@@ -31,9 +31,11 @@ async fn normal_module_factory_resolve_for_scheme(
       .assert_utf8();
     let query = url.query().map(|q| format!("?{q}"));
     let fragment = url.fragment().map(|f| format!("#{f}"));
-    resource_data.set_kind(FileResource::new(path));
-    resource_data.set_query(query);
-    resource_data.set_fragment(fragment);
+    resource_data.set_resource(FileResource::with_suffix(
+      path,
+      query.as_deref(),
+      fragment.as_deref(),
+    ));
     return Ok(Some(true));
   }
   Ok(None)

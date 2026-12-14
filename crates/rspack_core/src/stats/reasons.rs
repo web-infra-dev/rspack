@@ -77,7 +77,10 @@ impl Stats<'_> {
     let (r#type, user_request) = if let Some(d) = dependency.as_module_dependency() {
       (Some(d.dependency_type().as_str()), Some(d.user_request()))
     } else if let Some(d) = dependency.as_context_dependency() {
-      (Some(d.dependency_type().as_str()), Some(d.request()))
+      (
+        Some(d.dependency_type().as_str()),
+        Some(d.request().as_str()),
+      )
     } else {
       (None, None)
     };

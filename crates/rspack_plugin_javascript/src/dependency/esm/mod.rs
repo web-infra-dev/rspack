@@ -54,11 +54,11 @@ pub use self::{
   provide_dependency::{ProvideDependency, ProvideDependencyTemplate},
 };
 
-pub fn create_resource_identifier_for_esm_dependency(
+pub(super) fn create_resource_identifier_string_for_esm_dependency(
   request: &str,
   phase: ImportPhase,
   attributes: Option<&ImportAttributes>,
-) -> ResourceIdentifier {
+) -> String {
   let category = DependencyCategory::Esm.as_str();
   let mut ident = String::with_capacity(category.len() + 1 + request.len());
   ident.push_str(category);
@@ -71,16 +71,16 @@ pub fn create_resource_identifier_for_esm_dependency(
   }
 
   let Some(attributes) = attributes else {
-    return ident.into();
+    return ident;
   };
   let mut iter = attributes.iter();
   let Some(first) = iter.next() else {
     ident.push_str("|attrs=0");
-    return ident.into();
+    return ident;
   };
   let Some(second) = iter.next() else {
     push_esm_resource_identifier_attributes(&mut ident, std::iter::once(first), 1);
-    return ident.into();
+    return ident;
   };
 
   let mut attrs = Vec::with_capacity(iter.size_hint().0 + 2);
@@ -90,7 +90,15 @@ pub fn create_resource_identifier_for_esm_dependency(
   attrs.sort_unstable_by(|a, b| a.0.cmp(b.0));
   let len = attrs.len();
   push_esm_resource_identifier_attributes(&mut ident, attrs.into_iter(), len);
-  ident.into()
+  ident
+}
+
+pub fn create_resource_identifier_for_esm_dependency(
+  request: &str,
+  phase: ImportPhase,
+  attributes: Option<&ImportAttributes>,
+) -> ResourceIdentifier {
+  create_resource_identifier_string_for_esm_dependency(request, phase, attributes).into()
 }
 
 fn push_esm_resource_identifier_attributes<'a>(

@@ -2,7 +2,10 @@ use napi::bindgen_prelude::{
   ClassInstance, Either, FromNapiValue, ToNapiValue, TypeName, ValidateNapiValue,
 };
 use napi_derive::napi;
-use rspack_core::{AfterResolveData, BeforeResolveData, ContextModulePattern};
+use rspack_core::{
+  AfterResolveData, AfterResolveResult, BeforeResolveData, BeforeResolveResult,
+  ContextModulePattern,
+};
 use rspack_regex::RspackRegex;
 
 use crate::dependency::DependencyWrapper;
@@ -29,7 +32,9 @@ impl JsContextModuleFactoryBeforeResolveData {
 
   #[napi(setter)]
   pub fn set_request(&mut self, request: String) {
-    self.0.request = request;
+    if self.0.request.as_str() != request {
+      self.0.request = request.into();
+    }
   }
 
   #[napi(getter, ts_return_type = "RegExp | undefined")]
@@ -66,8 +71,8 @@ impl JsContextModuleFactoryBeforeResolveDataWrapper {
     Self(data)
   }
 
-  pub fn take(self) -> Box<BeforeResolveData> {
-    self.0
+  pub fn into_result(self) -> BeforeResolveResult {
+    BeforeResolveResult::Data(self.0)
   }
 }
 
@@ -144,7 +149,9 @@ impl JsContextModuleFactoryAfterResolveData {
 
   #[napi(setter)]
   pub fn set_request(&mut self, request: String) {
-    self.0.request = request;
+    if self.0.request.as_str() != request {
+      self.0.request = request.into();
+    }
   }
 
   #[napi(getter, ts_return_type = "RegExp | undefined")]
@@ -191,8 +198,8 @@ impl JsContextModuleFactoryAfterResolveDataWrapper {
     JsContextModuleFactoryAfterResolveDataWrapper(data)
   }
 
-  pub fn take(self) -> Box<AfterResolveData> {
-    self.0
+  pub fn into_result(self) -> AfterResolveResult {
+    AfterResolveResult::Data(self.0)
   }
 }
 

@@ -1,9 +1,9 @@
-use std::{cell::OnceCell, hash::BuildHasherDefault, sync::Arc};
+use std::{borrow::Cow, cell::OnceCell, hash::BuildHasherDefault, sync::Arc};
 
 use indexmap::IndexMap;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{AsOption, AsPreset, AsVec},
+  with::{AsOption, AsPreset, AsVec, Skip},
 };
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
@@ -19,9 +19,9 @@ use rspack_core::{
   ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, ImportAttributes, ImportPhase,
   InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions, LazyUntil,
   ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier, RuntimeCondition,
-  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo, TemplateContext,
-  TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
+  NormalInitFragment, NormalReexportItem, ReferencedExport, Request, ResourceIdentifier,
+  RuntimeCondition, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo,
+  TemplateContext, TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
   create_exports_object_referenced, create_no_exports_referenced, filter_runtime, get_exports_type,
   get_runtime_key, get_terminal_binding, property_access, property_name,
   render_make_deferred_namespace_mode_from_exports_type, to_normal_comment,
@@ -33,6 +33,7 @@ use rspack_util::json_stringify;
 use rustc_hash::{FxHashSet as HashSet, FxHasher};
 
 use super::{
+  create_resource_identifier_string_for_esm_dependency,
   esm_import_dependency::esm_import_dependency_get_linking_error, esm_import_dependency_apply,
 };
 use crate::{Atom, connection_active_inline_value_for_esm_export_imported_specifier};
@@ -54,14 +55,14 @@ pub struct ESMExportImportedSpecifierDependency {
   ids: Vec<Atom>,
   #[cacheable(with=AsOption<AsPreset>)]
   pub name: Option<Atom>,
-  #[cacheable(with=AsPreset)]
-  pub request: Atom,
+  pub request: Request,
   source_order: i32,
   pub other_star_exports: Option<Vec<DependencyId>>,
   range: DependencyRange,
   phase: ImportPhase,
   attributes: Option<ImportAttributes>,
-  resource_identifier: ResourceIdentifier,
+  #[cacheable(with=Skip)]
+  resource_identifier: Option<ResourceIdentifier>,
   export_presence_mode: ExportPresenceMode,
   loc: Option<DependencyLocation>,
 }
@@ -69,7 +70,7 @@ pub struct ESMExportImportedSpecifierDependency {
 impl ESMExportImportedSpecifierDependency {
   #[allow(clippy::too_many_arguments)]
   pub fn new(
-    request: Atom,
+    request: Request,
     source_order: i32,
     ids: Vec<Atom>,
     name: Option<Atom>,
@@ -87,7 +88,7 @@ impl ESMExportImportedSpecifierDependency {
       name,
       request,
       ids,
-      resource_identifier,
+      resource_identifier: Some(resource_identifier),
       other_star_exports,
       range,
       export_presence_mode,
@@ -1207,7 +1208,7 @@ impl ESMExportImportedSpecifierDependency {
         if target == conflicting_target {
           continue;
         }
-        if let Some(list) = conflicts.get_mut(conflicting_dependency.request()) {
+        if let Some(list) = conflicts.get_mut(conflicting_dependency.request().as_str()) {
           list.push(name);
         } else {
           conflicts.insert(conflicting_dependency.request(), vec![name]);
@@ -1483,8 +1484,15 @@ impl Dependency for ESMExportImportedSpecifierDependency {
     ConnectionState::Active(false)
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    Some(&self.resource_identifier)
+  fn resource_identifier(&self) -> Option<Cow<'_, str>> {
+    Some(match &self.resource_identifier {
+      Some(resource_identifier) => Cow::Borrowed(resource_identifier.as_str()),
+      None => Cow::Owned(create_resource_identifier_string_for_esm_dependency(
+        self.request.as_str(),
+        self.phase,
+        self.attributes.as_ref(),
+      )),
+    })
   }
 
   fn source_order(&self) -> Option<i32> {
@@ -1635,7 +1643,7 @@ impl Dependency for ESMExportImportedSpecifierDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ESMExportImportedSpecifierDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

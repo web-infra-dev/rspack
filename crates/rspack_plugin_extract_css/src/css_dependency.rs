@@ -10,7 +10,7 @@ use rspack_core::{
 #[derive(Debug)]
 pub struct CssDependency {
   pub(crate) id: DependencyId,
-  pub(crate) identifier: String,
+  pub(crate) identifier: rspack_core::Request,
   pub(crate) module_layer: Option<ModuleLayer>,
   pub(crate) content: String,
   pub(crate) context: String,
@@ -44,7 +44,7 @@ impl CssDependency {
     let resource_identifier = format!("css-module-{identifier}-{identifier_index}").into();
     Self {
       id: DependencyId::new(),
-      identifier,
+      identifier: rspack_core::Request::raw(&identifier),
       content,
       module_layer,
       css_layer,
@@ -64,8 +64,10 @@ impl AsContextDependency for CssDependency {}
 
 #[cacheable_dyn]
 impl Dependency for CssDependency {
-  fn resource_identifier(&self) -> Option<&str> {
-    Some(&self.resource_identifier)
+  fn resource_identifier(&self) -> Option<std::borrow::Cow<'_, str>> {
+    Some(std::borrow::Cow::Borrowed(
+      self.resource_identifier.as_str(),
+    ))
   }
 
   fn id(&self) -> &DependencyId {
@@ -115,7 +117,7 @@ impl Dependency for CssDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for CssDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.identifier
   }
 }

@@ -1,5 +1,6 @@
 use std::{
   any::Any,
+  borrow::Cow,
   fmt::{self, Debug},
   ops::{Deref, DerefMut},
   sync::{Arc, OnceLock, UniqueArc, Weak},
@@ -133,7 +134,7 @@ pub trait Dependency:
     None
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
+  fn resource_identifier(&self) -> Option<Cow<'_, str>> {
     None
   }
 

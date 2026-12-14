@@ -1,20 +1,23 @@
-use std::sync::{Arc, LazyLock};
+use std::{
+  borrow::Cow,
+  sync::{Arc, LazyLock},
+};
 
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{AsCacheable, AsOption, AsPreset, AsVec},
+  with::{AsCacheable, AsOption, AsVec},
 };
 use rspack_core::{
   AsContextDependency, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyCondition, DependencyConditionFn, DependencyId, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportsInfoArtifact, ImportAttributes, ImportPhase,
   ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection,
-  ReferencedSpecifier, ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
+  ReferencedSpecifier, Request, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
   TemplateReplaceSource, UsedByExports, UsedByExportsCondition,
   create_dynamic_import_referenced_exports, create_exports_object_referenced,
 };
 
-use super::{ImportEagerDependency, create_resource_identifier_for_esm_dependency};
+use super::{ImportEagerDependency, create_resource_identifier_string_for_esm_dependency};
 use crate::{
   Atom, connection_active_used_by_exports,
   dependency::{DependencyBranchGuard, compose_dependency_condition},
@@ -24,15 +27,13 @@ use crate::{
 #[derive(Debug)]
 pub struct ImportDependency {
   pub id: DependencyId,
-  #[cacheable(with=AsPreset)]
-  request: Atom,
+  request: Request,
   pub range: DependencyRange,
   #[cacheable(with=AsOption<AsVec<AsCacheable>>)]
   referenced_specifiers: Option<Vec<ReferencedSpecifier>>,
   attributes: Option<ImportAttributes>,
   phase: ImportPhase,
   pub comments: Vec<(bool, String)>,
-  resource_identifier: ResourceIdentifier,
   optional: bool,
   used_by_exports: Option<Arc<UsedByExports>>,
   #[cacheable(with=AsOption<AsCacheable>)]
@@ -48,16 +49,13 @@ impl ImportDependency {
     optional: bool,
     comments: Vec<(bool, String)>,
   ) -> Self {
-    let resource_identifier =
-      create_resource_identifier_for_esm_dependency(request.as_str(), phase, attributes.as_ref());
     Self {
-      request,
+      request: request.into(),
       range,
       id: DependencyId::new(),
       referenced_specifiers: None,
       attributes,
       phase,
-      resource_identifier,
       optional,
       comments,
       used_by_exports: None,
@@ -91,8 +89,14 @@ impl Dependency for ImportDependency {
     &self.id
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    Some(&self.resource_identifier)
+  fn resource_identifier(&self) -> Option<Cow<'_, str>> {
+    Some(Cow::Owned(
+      create_resource_identifier_string_for_esm_dependency(
+        self.request.as_str(),
+        self.phase,
+        self.attributes.as_ref(),
+      ),
+    ))
   }
 
   fn category(&self) -> &DependencyCategory {
@@ -160,7 +164,7 @@ impl Dependency for ImportDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ImportDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

@@ -7,8 +7,9 @@ use rspack_core::{
   Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId, DependencyLocation,
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact,
   InitFragmentKey, InitFragmentStage, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
-  NormalInitFragment, ReferencedExport, RuntimeSpec, TemplateContext, TemplateReplaceSource,
-  UsedName, create_exports_object_referenced, property_access, to_normal_comment,
+  NormalInitFragment, ReferencedExport, Request, RuntimeSpec, TemplateContext,
+  TemplateReplaceSource, UsedName, create_exports_object_referenced, property_access,
+  to_normal_comment,
 };
 use rspack_hash::{RspackHash, RspackHasher};
 
@@ -19,8 +20,7 @@ use crate::Atom;
 #[derive(Debug)]
 pub struct ProvideDependency {
   id: DependencyId,
-  #[cacheable(with=AsPreset)]
-  request: Atom,
+  request: Request,
   identifier: String,
   #[cacheable(with=AsVec<AsPreset>)]
   ids: Vec<Atom>,
@@ -38,7 +38,7 @@ impl ProvideDependency {
   ) -> Self {
     Self {
       range,
-      request,
+      request: request.into(),
       loc,
       identifier,
       ids,
@@ -86,7 +86,7 @@ impl Dependency for ProvideDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ProvideDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

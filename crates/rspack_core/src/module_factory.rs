@@ -11,7 +11,7 @@ use crate::{
 pub struct ModuleFactoryCreateData {
   pub build_context: Arc<BuildContext>,
   pub resolve_options: Option<Arc<Resolve>>,
-  pub request: String,
+  pub request: crate::Request,
   pub context: Context,
   pub dependencies: Vec<DependencyRef>,
   pub issuer: Option<Box<str>>,
@@ -51,11 +51,11 @@ impl ModuleFactoryCreateData {
     let issuer_layer = dependency.get_layer().or(issuer_layer.as_ref()).cloned();
     let request = dependency
       .as_module_dependency()
-      .map(|dependency| dependency.request().to_string())
+      .map(|dependency| dependency.request().clone())
       .or_else(|| {
         dependency
           .as_context_dependency()
-          .map(|dependency| dependency.request().to_string())
+          .map(|dependency| dependency.request().clone())
       })
       .unwrap_or_default();
 

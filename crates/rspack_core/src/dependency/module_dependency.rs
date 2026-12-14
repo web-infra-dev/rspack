@@ -5,7 +5,7 @@ use crate::DependencyCondition;
 
 #[cacheable_dyn]
 pub trait ModuleDependency: Dependency {
-  fn request(&self) -> &str;
+  fn request(&self) -> &crate::Request;
 
   fn user_request(&self) -> &str {
     self.request()

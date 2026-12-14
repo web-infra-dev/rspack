@@ -31,14 +31,14 @@ pub struct ResolveRequest {
   pub missing_dependencies: Vec<String>,
 }
 
-impl From<rspack_core::Resource> for ResolveRequest {
-  fn from(value: rspack_core::Resource) -> Self {
+impl From<rspack_core::ResolvedFile> for ResolveRequest {
+  fn from(value: rspack_core::ResolvedFile) -> Self {
     let (description_file_path, description_file_data) =
       value.description_data.map(|data| data.into_parts()).unzip();
     Self {
-      path: value.path.to_string(),
-      query: value.query,
-      fragment: value.fragment,
+      path: value.file.path().to_string(),
+      query: value.file.query().unwrap_or_default().to_owned(),
+      fragment: value.file.fragment().unwrap_or_default().to_owned(),
       description_file_data,
       description_file_path: description_file_path.map(|path| path.into_string()),
       file_dependencies: vec![],
@@ -65,7 +65,9 @@ impl JsResolver {
     #[allow(clippy::disallowed_methods)]
     rspack_napi::runtime::block_on(async {
       match self.resolver.resolve(Path::new(&path), &request).await {
-        Ok(rspack_core::ResolveResult::Resource(resource)) => Ok(Either::A(resource.full_path())),
+        Ok(rspack_core::ResolveResult::Resource(resource)) => {
+          Ok(Either::A(resource.file.as_str().to_owned()))
+        }
         Ok(rspack_core::ResolveResult::Ignored) => Ok(Either::B(())),
         Err(err) => Err(napi::Error::from_reason(format!("{err:?}"))),
       }

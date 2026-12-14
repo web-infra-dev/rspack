@@ -3,14 +3,14 @@ use rspack_cacheable::{cacheable, cacheable_dyn};
 use super::AffectType;
 use crate::{
   AsContextDependency, AsDependencyCodeGeneration, Context, Dependency, DependencyCategory,
-  DependencyId, DependencyType, ModuleDependency, ModuleLayer,
+  DependencyId, DependencyType, ModuleDependency, ModuleLayer, Request,
 };
 
 #[cacheable]
 #[derive(Debug)]
 pub struct EntryDependency {
   id: DependencyId,
-  request: String,
+  request: Request,
   context: Context,
   layer: Option<ModuleLayer>,
   is_global: bool,
@@ -46,7 +46,7 @@ impl EntryDependency {
     is_global: bool,
   ) -> Self {
     Self {
-      request,
+      request: request.into(),
       context,
       layer,
       id: DependencyId::new(),
@@ -88,7 +88,7 @@ impl Dependency for EntryDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for EntryDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

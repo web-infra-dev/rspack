@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use rspack_core::{
   ContextDependency, ContextMode, ContextModulePattern, ContextOptions, DependencyRange,
-  GroupOptions, ReferencedSpecifier, ResourceIdentifier, TemplateContext, TemplateReplaceSource,
+  GroupOptions, ReferencedSpecifier, TemplateContext, TemplateReplaceSource,
 };
 
 mod amd_require_context_dependency;
@@ -37,14 +37,14 @@ pub use url_context_dependency::{URLContextDependency, URLContextDependencyTempl
 fn create_resource_identifier_for_context_dependency(
   context: Option<&str>,
   options: &ContextOptions,
-) -> ResourceIdentifier {
+) -> String {
   let mut id = String::new();
   id += "context";
   if let Some(context) = context {
     id += context;
   }
   id += "|ctx request";
-  id += &options.request;
+  id += options.request.as_str();
   id += if options.recursive { " true" } else { " false" };
   match &options.pattern {
     ContextModulePattern::RegExp(r) => {
@@ -112,7 +112,7 @@ fn create_resource_identifier_for_context_dependency(
       id += " globCaseInsensitive";
     }
   }
-  id.into()
+  id
 }
 
 fn context_dependency_template_as_require_call(

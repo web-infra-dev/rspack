@@ -47,7 +47,7 @@ async fn cmf_before_resolve(&self, mut result: BeforeResolveResult) -> Result<Be
     && self.resource_reg_exp.test(&data.request)
   {
     if let Some(new_content_resource) = &self.new_content_resource {
-      data.request = new_content_resource.clone();
+      data.request = new_content_resource.as_str().into();
     }
     if let Some(new_content_recursive) = self.new_content_recursive {
       data.recursive = new_content_recursive;
@@ -102,23 +102,17 @@ async fn cmf_after_resolve(&self, mut result: AfterResolveResult) -> Result<Afte
                 options.resource_fragment.clone(),
               );
 
-              let resource_identifier = ContextElementDependency::create_resource_identifier(
-                options.resource.as_str(),
-                &request,
-                options.context_options.attributes.as_ref(),
-              );
               ContextElementDependency {
                 id: DependencyId::new(),
                 weak: matches!(
                   options.context_options.mode,
                   ContextMode::AsyncWeak | ContextMode::Weak
                 ),
-                request,
+                request: request.into(),
                 user_request: key.clone(),
                 category: options.context_options.category,
                 context: options.resource.clone().into(),
                 layer: options.layer.clone(),
-                resource_identifier,
                 attributes: options.context_options.attributes.clone(),
                 referenced_specifiers: options.context_options.referenced_specifiers.clone(),
                 dependency_type: DependencyType::ContextElement(options.type_prefix),

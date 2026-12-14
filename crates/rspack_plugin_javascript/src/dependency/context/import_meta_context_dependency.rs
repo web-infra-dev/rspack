@@ -1,10 +1,11 @@
+use std::borrow::Cow;
+
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsModuleDependency, Context, ContextDependency, ContextOptions, Dependency, DependencyCategory,
   DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportsInfoArtifact, ModuleGraph,
-  ModuleGraphCacheArtifact, ResourceIdentifier, TemplateContext, TemplateReplaceSource,
-  context_identifier,
+  ModuleGraphCacheArtifact, TemplateContext, TemplateReplaceSource, context_identifier,
 };
 use rspack_error::Diagnostic;
 
@@ -16,7 +17,6 @@ pub struct ImportMetaContextDependency {
   id: DependencyId,
   options: ContextOptions,
   range: DependencyRange,
-  resource_identifier: ResourceIdentifier,
   optional: bool,
   critical: rspack_core::DependencyCriticalState,
   kind: ImportMetaContextDependencyKind,
@@ -54,19 +54,9 @@ impl ImportMetaContextDependency {
     optional: bool,
     kind: ImportMetaContextDependencyKind,
   ) -> Self {
-    let context = match kind {
-      ImportMetaContextDependencyKind::WebpackContext => None,
-      ImportMetaContextDependencyKind::Glob => options
-        .glob
-        .as_deref()
-        .and_then(|glob| context_identifier(&glob.compiler_context, &glob.context)),
-    };
-    let resource_identifier =
-      create_resource_identifier_for_context_dependency(context.as_deref(), &options);
     Self {
       options,
       range,
-      resource_identifier,
       optional,
       id: DependencyId::new(),
       critical: Default::default(),
@@ -128,7 +118,7 @@ impl Dependency for ImportMetaContextDependency {
 }
 
 impl ContextDependency for ImportMetaContextDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.options.request
   }
 
@@ -136,8 +126,19 @@ impl ContextDependency for ImportMetaContextDependency {
     &self.options
   }
 
-  fn resource_identifier(&self) -> &str {
-    &self.resource_identifier
+  fn resource_identifier(&self) -> Cow<'_, str> {
+    let context = match self.kind {
+      ImportMetaContextDependencyKind::WebpackContext => None,
+      ImportMetaContextDependencyKind::Glob => self
+        .options
+        .glob
+        .as_deref()
+        .and_then(|glob| context_identifier(&glob.compiler_context, &glob.context)),
+    };
+    Cow::Owned(create_resource_identifier_for_context_dependency(
+      context.as_deref(),
+      &self.options,
+    ))
   }
 
   fn get_optional(&self) -> bool {

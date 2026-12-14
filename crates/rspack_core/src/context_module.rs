@@ -30,9 +30,9 @@ use crate::{
   ImportAttributes, ImportPhase, LibIdentOptions, Module, ModuleArgument, ModuleBuildResult,
   ModuleBuildResultState, ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleGraph, ModuleId,
   ModuleIdsArtifact, ModuleLayer, ModuleType, NeedBuildContext, RealDependencyLocation,
-  ReferencedSpecifier, Resolve, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec, SourceType,
-  contextify, get_exports_type_with_strict, get_outgoing_async_modules, impl_module_state,
-  module_update_hash,
+  ReferencedSpecifier, Request, Resolve, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec,
+  SourceType, contextify, get_exports_type_with_strict, get_outgoing_async_modules,
+  impl_module_state, module_update_hash,
   new_cache::{FileSystemInfo, SnapshotValidationResult},
   property_access, to_path,
 };
@@ -183,7 +183,7 @@ pub struct ContextOptions {
   pub exclude: Option<RspackRegex>,
   pub category: DependencyCategory,
   /// The context request passed to the resolver.
-  pub request: String,
+  pub request: Request,
   pub namespace_object: ContextNameSpaceObject,
   pub group_options: Option<GroupOptions>,
   pub replaces: Vec<(String, u32, u32)>,
@@ -205,7 +205,7 @@ impl Default for ContextOptions {
       include: None,
       exclude: None,
       category: DependencyCategory::Unknown,
-      request: String::new(),
+      request: Request::empty(),
       namespace_object: ContextNameSpaceObject::Unset,
       group_options: None,
       replaces: Vec::new(),
@@ -234,7 +234,7 @@ pub fn context_identifier(compiler_context: &str, context: &str) -> Option<Strin
 #[cacheable]
 #[derive(Debug, Clone)]
 pub struct ContextModuleOptions {
-  pub addon: String,
+  pub addon: Request,
   #[cacheable(with=AsPreset)]
   pub resource: Utf8PathBuf,
   pub resource_query: String,
@@ -1497,7 +1497,7 @@ impl Module for ContextModule {
           None,
           Some(&context_element_dependency.user_request.clone()),
           vec![BoxDependency::new(context_element_dependency)],
-          Some(self.options.context_options.request.clone()),
+          Some(self.options.context_options.request.as_str().to_owned()),
         );
         block.set_group_options(GroupOptions::ChunkGroup(ChunkGroupOptions::new(
           name,

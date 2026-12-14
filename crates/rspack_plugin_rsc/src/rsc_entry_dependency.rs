@@ -6,7 +6,7 @@ use rspack_cacheable::{
 };
 use rspack_core::{
   AsContextDependency, AsDependencyCodeGeneration, Dependency, DependencyCategory, DependencyId,
-  DependencyType, ModuleDependency, ResourceIdentifier,
+  DependencyType, ModuleDependency,
 };
 
 use crate::plugin_state::{
@@ -29,7 +29,7 @@ pub struct RscEntryDependency {
   /// When true, client modules are loaded eagerly (not as code-split points).
   /// When false, client modules are dynamic imports (code-split points).
   pub is_server_side_rendering: bool,
-  resource_identifier: ResourceIdentifier,
+  resource_identifier: rspack_core::Request,
 }
 
 impl RscEntryDependency {
@@ -41,7 +41,7 @@ impl RscEntryDependency {
     css_imports_by_server_entry: CssImportsByServerEntry,
     is_server_side_rendering: bool,
   ) -> Self {
-    let resource_identifier = format!("rsc-client-entry-{name}").into();
+    let resource_identifier = rspack_core::Request::raw(&format!("rsc-client-entry-{name}"));
     Self {
       id: DependencyId::new(),
       name,
@@ -69,8 +69,10 @@ impl Dependency for RscEntryDependency {
     &DependencyType::RscEntry
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    Some(&self.resource_identifier)
+  fn resource_identifier(&self) -> Option<std::borrow::Cow<'_, str>> {
+    Some(std::borrow::Cow::Borrowed(
+      self.resource_identifier.as_str(),
+    ))
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
@@ -80,7 +82,7 @@ impl Dependency for RscEntryDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for RscEntryDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.resource_identifier
   }
 }

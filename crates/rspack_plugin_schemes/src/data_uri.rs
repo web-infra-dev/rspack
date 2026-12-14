@@ -28,17 +28,12 @@ async fn resolve_for_scheme(
   if scheme.is_data()
     && let Some(captures) = URI_REGEX.captures(resource_data.resource())
   {
-    let uri = resource_data.resource().to_owned();
-    let path = resource_data
-      .path()
-      .map_or_default(|p| p.as_str().to_owned());
     let mimetype = captures.get(1).map_or_default(|i| i.as_str()).to_owned();
     let parameters = captures.get(2).map_or_default(|i| i.as_str()).to_owned();
     let encoding = captures.get(3).map_or_default(|i| i.as_str()).to_owned();
     let encoded_content = captures.get(4).map_or_default(|i| i.as_str()).to_owned();
-    resource_data.set_kind(DataUriResource::new(
-      uri,
-      path,
+    resource_data.set_resource(DataUriResource::new(
+      resource_data,
       mimetype,
       parameters,
       encoding,

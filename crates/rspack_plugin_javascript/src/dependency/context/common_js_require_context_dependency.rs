@@ -1,10 +1,11 @@
+use std::borrow::Cow;
+
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsModuleDependency, Context, ContextDependency, ContextOptions, Dependency, DependencyCategory,
   DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportsInfoArtifact, ModuleGraph,
-  ModuleGraphCacheArtifact, ReferencedSpecifier, ResourceIdentifier, TemplateContext,
-  TemplateReplaceSource,
+  ModuleGraphCacheArtifact, ReferencedSpecifier, TemplateContext, TemplateReplaceSource,
 };
 use rspack_error::Diagnostic;
 
@@ -20,7 +21,6 @@ pub struct CommonJsRequireContextDependency {
   range: DependencyRange,
   value_range: Option<DependencyRange>,
   context: Option<Context>,
-  resource_identifier: ResourceIdentifier,
   options: ContextOptions,
   optional: bool,
   critical: rspack_core::DependencyCriticalState,
@@ -35,17 +35,12 @@ impl CommonJsRequireContextDependency {
     optional: bool,
     context: Option<Context>,
   ) -> Self {
-    let resource_identifier = create_resource_identifier_for_context_dependency(
-      context.as_ref().map(|c| c.as_str()),
-      &options,
-    );
     Self {
       loc,
       range,
       value_range,
       context,
       options,
-      resource_identifier,
       optional,
       id: DependencyId::new(),
       critical: Default::default(),
@@ -60,10 +55,6 @@ impl CommonJsRequireContextDependency {
       return;
     }
     self.options.referenced_specifiers = Some(referenced_specifiers);
-    self.resource_identifier = create_resource_identifier_for_context_dependency(
-      self.context.as_ref().map(|c| c.as_str()),
-      &self.options,
-    );
   }
 }
 
@@ -112,7 +103,7 @@ impl Dependency for CommonJsRequireContextDependency {
 }
 
 impl ContextDependency for CommonJsRequireContextDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.options.request
   }
 
@@ -120,8 +111,11 @@ impl ContextDependency for CommonJsRequireContextDependency {
     &self.options
   }
 
-  fn resource_identifier(&self) -> &str {
-    &self.resource_identifier
+  fn resource_identifier(&self) -> Cow<'_, str> {
+    Cow::Owned(create_resource_identifier_for_context_dependency(
+      self.context.as_ref().map(|c| c.as_str()),
+      &self.options,
+    ))
   }
 
   fn get_optional(&self) -> bool {

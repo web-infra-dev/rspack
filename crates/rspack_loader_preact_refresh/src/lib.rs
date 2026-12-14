@@ -1,41 +1,31 @@
 mod plugin;
 
-use std::borrow::Cow;
-
 pub use plugin::PreactRefreshLoaderPlugin;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::RunnerContext;
 use rspack_error::Result;
-use rspack_loader_runner::{Identifier, Loader, LoaderContext};
+use rspack_loader_runner::{Loader, LoaderContext, LoaderRequest};
 
 #[cacheable]
+#[derive(Default)]
 pub struct PreactRefreshLoader {
-  request: Identifier,
-}
-
-impl Default for PreactRefreshLoader {
-  fn default() -> Self {
-    Self {
-      request: PREACT_REFRESH_LOADER_REQUEST.into(),
-    }
-  }
+  query: Option<Box<str>>,
 }
 
 impl PreactRefreshLoader {
-  /// Panics:
-  /// Panics if `request` passed in is not starting with `builtin:preact-refresh-loader`.
-  pub fn with_request(mut self, request: Identifier) -> Self {
-    assert!(request.starts_with(PREACT_REFRESH_LOADER_REQUEST));
-    self.request = request;
-    self
+  pub fn new(query: Option<Box<str>>) -> Self {
+    Self { query }
   }
 }
 
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for PreactRefreshLoader {
-  fn request(&self) -> Cow<'_, str> {
-    Cow::Borrowed(self.request.as_str())
+  fn request(&self) -> LoaderRequest<'_> {
+    LoaderRequest::Builtin {
+      name: PREACT_REFRESH_LOADER_REQUEST,
+      query: self.query.as_deref(),
+    }
   }
 
   async fn run(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {

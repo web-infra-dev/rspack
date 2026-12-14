@@ -71,7 +71,7 @@ fn check_import_phase(parser: &mut JavascriptParser, phase: ImportPhase) {
 #[derive(Debug, Clone)]
 pub struct ESMSpecifierData {
   pub name: Atom,
-  pub source: Atom,
+  pub source: rspack_core::Request,
   pub resource_identifier: ResourceIdentifier,
   pub ids: AtomMembers,
   pub namespace_import: bool,
@@ -96,8 +96,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let import_span = import_decl.span(ast);
     let resource_identifier =
       create_resource_identifier_for_esm_dependency(source, phase, attributes.as_ref());
+    let request = rspack_core::Request::parse(source);
     let dependency = ESMImportSideEffectDependency::new(
-      source.into(),
+      request.clone(),
       parser.last_esm_import_order,
       import_span.into(),
       DependencyType::EsmImport,
@@ -107,7 +108,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       parser.to_dependency_location(DependencyRange::from(import_span)),
       false,
     );
-    parser.last_import_resource_identifier = Some((import_decl.node_id(), resource_identifier));
+    parser.last_esm_import = Some((import_decl.node_id(), request, resource_identifier));
 
     parser.add_dependency(BoxDependency::new(dependency));
 
@@ -136,9 +137,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let is_create_require = is_create_require_import(parser, source, id);
     let phase = get_import_phase(parser, statement.phase(ast));
     let attributes = get_import_attributes(ast, statement.attributes(ast));
-    let resource_identifier = match parser.last_import_resource_identifier {
-      Some((node, resource_identifier)) if node == statement.node_id() => resource_identifier,
-      _ => create_resource_identifier_for_esm_dependency(source, phase, attributes.as_ref()),
+    let (request, resource_identifier) = match &parser.last_esm_import {
+      Some((node, request, identifier)) if *node == statement.node_id() => {
+        (request.clone(), *identifier)
+      }
+      _ => (
+        source.clone().into(),
+        create_resource_identifier_for_esm_dependency(source, phase, attributes.as_ref()),
+      ),
     };
     let resolution = parser
       .definitions_db
@@ -148,7 +154,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       ESM_SPECIFIER_TAG,
       Some(TagInfoData::into_any(ESMSpecifierData {
         name: name.clone(),
-        source: source.clone(),
+        source: request,
         resource_identifier,
         ids: id.into_iter().cloned().collect(),
         namespace_import: id.is_none(),

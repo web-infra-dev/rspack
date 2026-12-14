@@ -11,7 +11,7 @@ use rspack_paths::InternedPathSet;
 #[cacheable]
 #[derive(Debug, Clone)]
 pub struct DependencyOptions {
-  pub request: String,
+  pub request: rspack_core::Request,
   pub phase: ImportPhase,
   pub attributes: Option<ImportAttributes>,
   pub issuer: Option<Box<str>>,
@@ -46,7 +46,7 @@ impl LazyCompilationDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for LazyCompilationDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.options.request
   }
 }
@@ -58,7 +58,7 @@ impl AsContextDependency for LazyCompilationDependency {}
 #[derive(Debug)]
 pub(crate) struct ReservedExternalDependency {
   id: DependencyId,
-  request: String,
+  request: rspack_core::Request,
   layer: Option<ModuleLayer>,
   resource_identifier: String,
 }
@@ -72,7 +72,7 @@ impl ReservedExternalDependency {
     Self {
       id: DependencyId::new(),
       resource_identifier,
-      request,
+      request: request.into(),
       layer,
     }
   }
@@ -96,8 +96,10 @@ impl Dependency for ReservedExternalDependency {
     self.layer.as_ref()
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    Some(&self.resource_identifier)
+  fn resource_identifier(&self) -> Option<std::borrow::Cow<'_, str>> {
+    Some(std::borrow::Cow::Borrowed(
+      self.resource_identifier.as_str(),
+    ))
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
@@ -107,7 +109,7 @@ impl Dependency for ReservedExternalDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ReservedExternalDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.request
   }
 }

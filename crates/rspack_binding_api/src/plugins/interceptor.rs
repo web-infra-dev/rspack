@@ -1836,7 +1836,7 @@ impl NormalModuleFactoryCreateModule for NormalModuleFactoryCreateModuleTap {
       .function
       .call_with_promise(JsNormalModuleFactoryCreateModuleArgs {
         dependency_type: data.dependencies[0].dependency_type().to_string(),
-        raw_request: create_data.raw_request.clone(),
+        raw_request: create_data.raw_request.to_string(),
         resource_resolve_data: JsResourceData::new(
           create_data.resource_resolve_data(),
           data.build_context.compiler_id,
@@ -1865,7 +1865,7 @@ impl ContextModuleFactoryBeforeResolve for ContextModuleFactoryBeforeResolveTap 
     match self.function.call_with_promise(js_result).await {
       Ok(js_result) => match js_result {
         napi::bindgen_prelude::Either::A(_) => Ok(BeforeResolveResult::Ignored),
-        napi::bindgen_prelude::Either::B(js_data) => Ok(BeforeResolveResult::Data(js_data.take())),
+        napi::bindgen_prelude::Either::B(js_data) => Ok(js_data.into_result()),
       },
       Err(err) => Err(err),
     }
@@ -1887,7 +1887,7 @@ impl ContextModuleFactoryAfterResolve for ContextModuleFactoryAfterResolveTap {
     };
     match self.function.call_with_promise(js_result).await? {
       napi::Either::A(_) => Ok(AfterResolveResult::Ignored),
-      napi::Either::B(js_data) => Ok(AfterResolveResult::Data(js_data.take())),
+      napi::Either::B(js_data) => Ok(js_data.into_result()),
     }
   }
 

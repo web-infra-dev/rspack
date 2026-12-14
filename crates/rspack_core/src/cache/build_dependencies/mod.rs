@@ -127,7 +127,7 @@ impl<L: Logger> Helper<L> {
     for req in visitor.requests {
       match self.resolver.resolve(dirname, &req).await {
         Ok(ResolveResult::Resource(resource)) => {
-          result.insert(resource.path);
+          result.insert(resource.file.path().to_path_buf());
           if let Some(data) = resource.description_data {
             let package_json_path = data.path();
             if is_node_package_path(package_json_path) {

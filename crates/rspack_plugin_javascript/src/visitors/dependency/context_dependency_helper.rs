@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use concat_string::concat_string;
 use itertools::Itertools;
-use rspack_core::parse_resource;
+use rspack_core::{Request, parse_resource};
 use rspack_error::{Diagnostic, Severity};
 use rspack_util::{json_stringify_str, quote_meta};
 
@@ -220,12 +220,12 @@ pub struct ContextModuleScanResult {
 }
 
 impl ContextModuleScanResult {
-  pub fn request(&self) -> String {
-    concat_string!(
+  pub fn request(&self) -> Request {
+    Request::from(concat_string!(
       self.context.as_str(),
       self.query.as_str(),
       self.fragment.as_str()
-    )
+    ))
   }
 }
 

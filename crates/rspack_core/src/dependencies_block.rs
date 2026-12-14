@@ -188,21 +188,14 @@ impl AsyncDependenciesBlock {
     dependencies: Vec<BoxDependency>,
     request: Option<String>,
   ) -> Self {
-    let dependencies_resource_identifier_len = dependencies
-      .iter()
-      .filter_map(|dep| dep.resource_identifier())
-      .map(str::len)
-      .sum::<usize>();
     let modifier_len = modifier.map_or(0, |modifier| "|modifier=".len() + modifier.len());
-    let mut id = String::with_capacity(
-      parent.len() + "|dep=".len() + dependencies_resource_identifier_len + modifier_len,
-    );
+    let mut id = String::with_capacity(parent.len() + "|dep=".len() + modifier_len);
     id.push_str(parent.as_str());
     id.push_str("|dep=");
 
     for dep in &dependencies {
       if let Some(resource_identifier) = dep.resource_identifier() {
-        id.push_str(resource_identifier);
+        id.push_str(&resource_identifier);
       }
     }
 

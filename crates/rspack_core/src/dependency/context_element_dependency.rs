@@ -1,6 +1,9 @@
+use std::borrow::Cow;
+
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{AsCacheable, AsOption, AsVec},
+  utils::PortablePath,
+  with::{As, AsCacheable, AsOption, AsVec},
 };
 use rspack_util::json_stringify;
 
@@ -9,7 +12,7 @@ use crate::{
   AsContextDependency, AsDependencyCodeGeneration, Context, ContextModule, ContextNameSpaceObject,
   ContextTypePrefix, Dependency, DependencyCategory, DependencyId, DependencyType,
   ExportsInfoArtifact, ImportAttributes, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleLayer, ReferencedExport, ReferencedSpecifier, ResourceIdentifier, RuntimeSpec,
+  ModuleLayer, ReferencedExport, ReferencedSpecifier, Request, RuntimeSpec,
   create_dynamic_import_referenced_exports, create_exports_object_referenced,
   create_referenced_exports_by_referenced_specifiers,
 };
@@ -19,12 +22,12 @@ use crate::{
 pub struct ContextElementDependency {
   pub id: DependencyId,
   pub weak: bool,
-  pub request: String,
+  pub request: Request,
   pub user_request: String,
   pub category: DependencyCategory,
+  #[cacheable(with=As<PortablePath>)]
   pub context: Context,
   pub layer: Option<ModuleLayer>,
-  pub resource_identifier: ResourceIdentifier,
   #[cacheable(with=AsOption<AsVec<AsCacheable>>)]
   pub referenced_specifiers: Option<Vec<ReferencedSpecifier>>,
   pub dependency_type: DependencyType,
@@ -36,12 +39,12 @@ impl ContextElementDependency {
     resource: &str,
     path: &str,
     attributes: Option<&ImportAttributes>,
-  ) -> ResourceIdentifier {
+  ) -> String {
     let mut ident = format!("context{resource}|{path}");
     if let Some(attributes) = attributes {
       ident += &json_stringify(&attributes);
     }
-    ident.into()
+    ident
   }
 }
 
@@ -71,8 +74,12 @@ impl Dependency for ContextElementDependency {
     self.attributes.as_ref()
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    Some(&self.resource_identifier)
+  fn resource_identifier(&self) -> Option<Cow<'_, str>> {
+    Some(Cow::Owned(Self::create_resource_identifier(
+      self.context.as_str(),
+      self.request.as_str(),
+      self.attributes.as_ref(),
+    )))
   }
 
   fn get_referenced_exports(
@@ -136,7 +143,7 @@ impl Dependency for ContextElementDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ContextElementDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

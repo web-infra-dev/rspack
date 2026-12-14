@@ -46,7 +46,7 @@ impl NormalModuleReplacementPlugin {
 async fn nmf_before_resolve(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<bool>> {
   if self.resource_reg_exp.test(&data.request) {
     match &self.new_resource {
-      NormalModuleReplacer::String(s) => data.request = s.clone(),
+      NormalModuleReplacer::String(s) => data.request = s.as_str().into(),
       NormalModuleReplacer::Fn(f) => f(data, None).await?,
     }
   }

@@ -2,7 +2,7 @@ use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_core::{
   AsContextDependency, Compilation, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyId, DependencyRange, DependencyType, ExportsInfoArtifact, ModuleDependency,
-  ReferencedExport, RuntimeSpec,
+  ReferencedExport, Request, RuntimeSpec,
 };
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_intern::Atom;
@@ -17,7 +17,7 @@ use smol_str::SmolStr;
 pub struct CssIcssImportDependency {
   #[rspack_hash(skip)]
   id: DependencyId,
-  request: String,
+  request: Request,
   #[cacheable(with=AsPreset)]
   import_name: Atom,
   #[cacheable(with=AsPreset)]
@@ -37,7 +37,7 @@ impl CssIcssImportDependency {
   ) -> Self {
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
       import_name,
       local_name,
       range,
@@ -103,7 +103,7 @@ impl Dependency for CssIcssImportDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for CssIcssImportDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

@@ -1,10 +1,9 @@
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::Identifier;
 use rspack_core::RunnerContext;
 use rspack_error::{Result, ToStringResultToRspackResultExt};
-use rspack_loader_runner::{Loader, LoaderContext};
+use rspack_loader_runner::{Loader, LoaderContext, LoaderRequest};
 use serde::{Deserialize, Serialize};
 use simd_json::base::{ValueAsArray, ValueAsObject, ValueAsScalar};
 
@@ -20,21 +19,12 @@ pub const ACTION_ENTRY_LOADER_REQUEST: &str = "builtin:rsc-action-entry-loader";
 #[cacheable]
 #[derive(Debug)]
 pub struct ActionEntryLoader {
-  request: Identifier,
+  query: Option<Box<str>>,
 }
 
 impl ActionEntryLoader {
-  pub fn new() -> Self {
-    Self {
-      request: ACTION_ENTRY_LOADER_REQUEST.into(),
-    }
-  }
-
-  pub fn with_request<T: Into<Identifier>>(mut self, request: T) -> Self {
-    let request = request.into();
-    assert!(request.starts_with(ACTION_ENTRY_LOADER_REQUEST));
-    self.request = request;
-    self
+  pub fn new(query: Option<Box<str>>) -> Self {
+    Self { query }
   }
 }
 
@@ -75,8 +65,11 @@ pub fn parse_action_entries(v: String) -> Result<Option<Vec<ActionEntry>>> {
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for ActionEntryLoader {
-  fn request(&self) -> Cow<'_, str> {
-    Cow::Borrowed(self.request.as_str())
+  fn request(&self) -> LoaderRequest<'_> {
+    LoaderRequest::Builtin {
+      name: ACTION_ENTRY_LOADER_REQUEST,
+      query: self.query.as_deref(),
+    }
   }
 
   #[tracing::instrument("loader:action-entry-loader", skip_all, fields(

@@ -120,13 +120,13 @@ impl HttpUriPlugin {
     let resolved_result = get_info(url.as_str(), &self.options, &self.http_cache).await?;
 
     let context = get_resource_context(&resolved_result.entry.resolved);
-    resource_data.set_kind(HttpUriResource::new(
+    resource_data.set_resource(HttpUriResource::new(
       url.to_string(),
       url.origin().ascii_serialization() + url.path(),
+      url.query(),
+      url.fragment(),
       mimetype,
     ));
-    resource_data.set_query(url.query().map(str::to_owned));
-    resource_data.set_fragment(url.fragment().map(str::to_owned));
     resource_data.set_context(context);
     Ok(true)
   }

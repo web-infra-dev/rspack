@@ -8,7 +8,7 @@ use rspack_core::{
 #[derive(Debug)]
 pub struct ConsumeSharedFallbackDependency {
   id: DependencyId,
-  request: String,
+  request: rspack_core::Request,
   layer: Option<ModuleLayer>,
 }
 
@@ -16,7 +16,7 @@ impl ConsumeSharedFallbackDependency {
   pub fn new(request: String, layer: Option<ModuleLayer>) -> Self {
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
       layer,
     }
   }
@@ -47,7 +47,7 @@ impl Dependency for ConsumeSharedFallbackDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ConsumeSharedFallbackDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.request
   }
 }

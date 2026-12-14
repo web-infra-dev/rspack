@@ -1,9 +1,11 @@
+use std::borrow::Cow;
+
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AffectType, AsModuleDependency, Context, ContextDependency, ContextOptions, ContextTypePrefix,
   Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact, ModuleGraph,
-  ModuleGraphCacheArtifact, ResourceIdentifier, TemplateContext, TemplateReplaceSource,
+  ModuleGraphCacheArtifact, TemplateContext, TemplateReplaceSource,
 };
 use rspack_error::Diagnostic;
 
@@ -16,7 +18,6 @@ pub struct RequireResolveContextDependency {
   options: ContextOptions,
   range: DependencyRange,
   context: Option<Context>,
-  resource_identifier: ResourceIdentifier,
   optional: bool,
   critical: rspack_core::DependencyCriticalState,
 }
@@ -28,16 +29,11 @@ impl RequireResolveContextDependency {
     optional: bool,
     context: Option<Context>,
   ) -> Self {
-    let resource_identifier = create_resource_identifier_for_context_dependency(
-      context.as_ref().map(|c| c.as_str()),
-      &options,
-    );
     Self {
       id: DependencyId::new(),
       options,
       range,
       context,
-      resource_identifier,
       optional,
       critical: Default::default(),
     }
@@ -85,7 +81,7 @@ impl Dependency for RequireResolveContextDependency {
 }
 
 impl ContextDependency for RequireResolveContextDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.options.request
   }
 
@@ -93,8 +89,11 @@ impl ContextDependency for RequireResolveContextDependency {
     &self.options
   }
 
-  fn resource_identifier(&self) -> &str {
-    &self.resource_identifier
+  fn resource_identifier(&self) -> Cow<'_, str> {
+    Cow::Owned(create_resource_identifier_for_context_dependency(
+      self.context.as_ref().map(|c| c.as_str()),
+      &self.options,
+    ))
   }
 
   fn get_optional(&self) -> bool {

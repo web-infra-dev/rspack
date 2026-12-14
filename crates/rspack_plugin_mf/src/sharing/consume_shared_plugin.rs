@@ -162,12 +162,14 @@ pub async fn resolve_matched_configs(
         compilation.push_diagnostic(error!("Can't resolve shared module {request}").into());
         continue;
       };
-      let resource_key =
-        RequestMatchKey::new(resource.path.as_str(), config.issuer_layer.as_deref());
+      let resource_key = RequestMatchKey::new(
+        resource.file.path().as_str(),
+        config.issuer_layer.as_deref(),
+      );
       resolved.insert(resource_key, config.clone());
       compilation
         .file_dependencies
-        .insert(resource.path.as_path().into());
+        .insert(resource.file.path().as_path().into());
     } else if ABSOLUTE_REQUEST.is_match(request) {
       resolved.insert(lookup_key, config.clone());
     } else if request.ends_with('/') {
@@ -404,7 +406,7 @@ impl ConsumeSharedPlugin {
       }
     }
     .and_then(|i| match i {
-      ResolveResult::Resource(resource) => Some(resource.full_path()),
+      ResolveResult::Resource(resource) => Some(resource.file.as_str().to_owned()),
       ResolveResult::Ignored => None,
     });
     let required_version = self
@@ -476,7 +478,7 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
   ) {
     return Ok(None);
   }
-  let request = &data.request;
+  let request = data.request.as_str();
   let consumes = self.get_matched_consumes();
   if let Some(matched) =
     find_exact_match(&consumes.unresolved, request, data.issuer_layer.as_deref())

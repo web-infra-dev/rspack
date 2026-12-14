@@ -11,12 +11,13 @@ mod scheme;
 pub use code_filter::CodeFilter;
 pub use content::{
   AdditionalData, Content, DataUriResource, DescriptionData, FileResource, HttpUriResource,
-  ParseMeta, ParseMetaValue, RawResource, ResourceData, ResourceKind,
+  ParseMeta, ParseMetaValue, RawResource, Resource, ResourceData,
 };
 pub use context::{LoaderContext, LoaderDependencies, State};
 pub use filter::LoaderFilter;
 pub use loader::{
-  DisplayWithSuffix, Loader, LoaderExecutionKind, LoaderItem, ResourceParsedData, parse_resource,
+  DisplayWithSuffix, Loader, LoaderExecutionKind, LoaderItem, LoaderRequest, ResourceParsedData,
+  parse_resource,
 };
 pub use metadata::{LoaderCacheMetadata, LoaderMetadata, LoaderMetadataList};
 pub use plugin::LoaderRunnerPlugin;

@@ -7,7 +7,7 @@ mod plugin;
 mod rsc_transforms;
 mod transformer;
 
-use std::{borrow::Cow, cell::RefCell, default::Default, rc::Rc, sync::Arc};
+use std::{cell::RefCell, default::Default, rc::Rc, sync::Arc};
 
 use isolated_dts::{handle_isolated_dts_diagnostics, set_build_info};
 use options::SwcCompilerOptionsWithAdditional;
@@ -18,7 +18,7 @@ use rspack_core::{COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY, Mode, Module, RscMet
 use rspack_error::{Diagnostic, Error, Result, SerdeResultToRspackResultExt};
 use rspack_hash::RspackHasher;
 use rspack_javascript_compiler::{JavaScriptCompiler, TransformOutput};
-use rspack_loader_runner::{Identifier, Loader, LoaderContext};
+use rspack_loader_runner::{Loader, LoaderContext, LoaderRequest};
 use rspack_paths::{Utf8Path as Path, Utf8PathExt};
 pub use rspack_workspace::rspack_swc_core_version;
 use swc_config::{merge::Merge, types::MergingOption};
@@ -36,25 +36,17 @@ use crate::{
 #[cacheable]
 #[derive(Debug)]
 pub struct SwcLoader {
-  request: Identifier,
+  query: Option<Box<str>>,
   #[cacheable(with=AsInterned)]
   options_with_additional: Arc<SwcCompilerOptionsWithAdditional>,
 }
 
 impl SwcLoader {
-  pub fn new(raw_options: &str) -> Result<Self, serde_json::Error> {
+  pub fn new(raw_options: &str, query: Option<Box<str>>) -> Result<Self, serde_json::Error> {
     Ok(Self {
-      request: SWC_LOADER_REQUEST.into(),
+      query,
       options_with_additional: Arc::new(raw_options.try_into()?),
     })
-  }
-
-  /// Panics:
-  /// Panics if `request` passed in is not starting with `builtin:swc-loader`.
-  pub fn with_request(mut self, request: Identifier) -> Self {
-    assert!(request.starts_with(SWC_LOADER_REQUEST));
-    self.request = request;
-    self
   }
 
   fn loader_impl(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
@@ -325,8 +317,11 @@ pub const SWC_LOADER_REQUEST: &str = "builtin:swc-loader";
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for SwcLoader {
-  fn request(&self) -> Cow<'_, str> {
-    Cow::Borrowed(self.request.as_str())
+  fn request(&self) -> LoaderRequest<'_> {
+    LoaderRequest::Builtin {
+      name: SWC_LOADER_REQUEST,
+      query: self.query.as_deref(),
+    }
   }
 
   fn etag(&self, context: &RunnerContext, hasher: &mut RspackHasher) {

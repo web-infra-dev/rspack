@@ -1,8 +1,8 @@
-use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
+use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ModuleDependency,
-  TemplateContext, TemplateReplaceSource,
+  Request, TemplateContext, TemplateReplaceSource,
 };
 
 use crate::Atom;
@@ -11,8 +11,7 @@ use crate::Atom;
 #[derive(Debug)]
 pub struct ModuleHotAcceptDependency {
   id: DependencyId,
-  #[cacheable(with=AsPreset)]
-  request: Atom,
+  request: Request,
   range: DependencyRange,
 }
 
@@ -20,7 +19,7 @@ impl ModuleHotAcceptDependency {
   pub fn new(request: Atom, range: DependencyRange) -> Self {
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
       range,
     }
   }
@@ -51,7 +50,7 @@ impl Dependency for ModuleHotAcceptDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ModuleHotAcceptDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

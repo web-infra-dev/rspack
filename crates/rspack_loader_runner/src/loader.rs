@@ -36,27 +36,115 @@ impl LoaderExecutionKind {
   }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LoaderRequest<'a> {
+  /// A loader resolved to an absolute filesystem path (e.g. a JS loader).
+  File {
+    path: &'a InternedPath,
+    query: Option<&'a str>,
+  },
+  /// A builtin loader identified by a `builtin:*` name and optional query.
+  Builtin {
+    name: &'a str,
+    query: Option<&'a str>,
+  },
+}
+
+impl<'a> LoaderRequest<'a> {
+  /// Matches a builtin loader request of the form `<name>` or `<name>?<query>`.
+  #[inline]
+  pub fn parse_builtin(request: &'a str, name: &'a str) -> Option<Self> {
+    let rest = request.strip_prefix(name)?;
+    if rest.is_empty() {
+      Some(Self::Builtin { name, query: None })
+    } else if rest.starts_with('?') {
+      Some(Self::Builtin {
+        name,
+        query: Some(rest),
+      })
+    } else {
+      None
+    }
+  }
+
+  /// Returns the loader path or builtin name without any query string.
+  #[inline]
+  pub fn path(&self) -> &'a str {
+    match self {
+      Self::File { path, .. } => path.as_str(),
+      Self::Builtin { name, .. } => name,
+    }
+  }
+
+  /// Returns the filesystem path when this loader is backed by a file on disk.
+  #[inline]
+  pub fn file_path(&self) -> Option<&'a InternedPath> {
+    match self {
+      Self::File { path, .. } => Some(path),
+      Self::Builtin { .. } => None,
+    }
+  }
+
+  /// Returns the optional query string (including the leading `?`).
+  #[inline]
+  pub fn query(&self) -> Option<&'a str> {
+    match self {
+      Self::File { query, .. } | Self::Builtin { query, .. } => *query,
+    }
+  }
+
+  /// Formats this loader request as a string.
+  #[inline]
+  pub fn to_str(&self) -> Cow<'a, str> {
+    match (self.path(), self.query()) {
+      (head, None) => Cow::Borrowed(head),
+      (head, Some(query)) => {
+        let mut s = String::with_capacity(head.len() + query.len());
+        self.write_to(&mut s);
+        Cow::Owned(s)
+      }
+    }
+  }
+
+  /// Appends the formatted loader request into `out`.
+  #[inline]
+  pub fn write_to(&self, out: &mut String) {
+    self.write_with_path(out, |path, out| out.push_str(path.as_str()));
+  }
+
+  /// Appends the loader request into `out`, formatting filesystem paths through `format_path`.
+  #[inline]
+  pub fn write_with_path(
+    &self,
+    out: &mut String,
+    format_path: impl FnOnce(&InternedPath, &mut String),
+  ) {
+    match self {
+      Self::File { path, .. } => format_path(path, out),
+      Self::Builtin { name, .. } => out.push_str(name),
+    }
+    if let Some(query) = self.query() {
+      out.push_str(query);
+    }
+  }
+}
+
+impl Display for LoaderRequest<'_> {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(self.path())?;
+    if let Some(query) = self.query() {
+      f.write_str(query)?;
+    }
+    Ok(())
+  }
+}
+
 #[derive(Debug)]
 pub struct LoaderItem<Context: Send> {
   #[debug("{}", loader.request())]
   loader: Arc<dyn Loader<Context>>,
-  /// Loader request
-  request: String,
-  /// An absolute path or a virtual path for represent the loader.
-  /// The absolute path is used to represent a loader stayed on the JS side.
-  /// `$` split chain may be used to represent a composed loader chain from the JS side.
-  /// Virtual path with a builtin protocol to represent a loader from the native side. e.g "builtin:".
-  #[allow(dead_code)]
-  path: Utf8PathBuf,
-  /// Query of a loader, starts with `?`
-  #[allow(dead_code)]
-  query: Option<String>,
-  /// Fragment of a loader, starts with `#`.
-  #[allow(dead_code)]
-  fragment: Option<String>,
   /// Data shared between pitching and normal
   data: serde_json::Value,
-  r#type: String,
   metadata: Option<Arc<LoaderMetadata>>,
   execution_kind: LoaderExecutionKind,
   pitch_executed: AtomicBool,
@@ -83,23 +171,27 @@ impl<C: Send> LoaderItem<C> {
   }
 
   #[inline]
-  pub fn request(&self) -> &str {
-    &self.request
+  pub fn request(&self) -> LoaderRequest<'_> {
+    self.loader.request()
   }
 
   #[inline]
   pub fn path(&self) -> &Utf8Path {
-    &self.path
+    Utf8Path::new(self.loader.request().path())
   }
 
+  // Native loader consumers and the cache etag use the resource-style
+  // query. The JS loader descriptor receives the full request verbatim.
   #[inline]
-  pub fn query(&self) -> Option<&str> {
-    self.query.as_deref()
+  pub fn query(&self) -> Option<Cow<'_, str>> {
+    let query = self.loader.request().query()?;
+    let (_, query, _) = split_resource(query);
+    query.map(strip_zero_width_space_for_fragment)
   }
 
   #[inline]
   pub fn r#type(&self) -> &str {
-    &self.r#type
+    self.loader.r#type().unwrap_or("")
   }
 
   #[inline]
@@ -228,7 +320,7 @@ impl<C: Send> LoaderItem<C> {
 
 impl<C: Send> Display for LoaderItem<C> {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(f, "{}", self.request)
+    Display::fmt(&self.loader.request(), f)
   }
 }
 
@@ -251,11 +343,12 @@ impl<Context: Send> Default for LoaderItemList<'_, Context> {
 
 pub trait DisplayWithSuffix: Display {
   fn display_with_suffix(&self, suffix: &str) -> String {
-    let s = self.to_string();
-    if s.is_empty() {
-      return suffix.to_string();
+    let mut request = self.to_string();
+    if !request.is_empty() {
+      request.push('!');
     }
-    self.to_string() + "!" + suffix
+    request.push_str(suffix);
+    request
   }
 }
 
@@ -263,14 +356,13 @@ impl<Context: Send> DisplayWithSuffix for LoaderItemList<'_, Context> {}
 impl<Context: Send> DisplayWithSuffix for LoaderItem<Context> {}
 impl<Context: Send> Display for LoaderItemList<'_, Context> {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    let s = self
-      .0
-      .iter()
-      .map(|item| item.to_string())
-      .collect::<Vec<_>>()
-      .join("!");
-
-    write!(f, "{s}")
+    for (index, loader) in self.0.iter().enumerate() {
+      if index != 0 {
+        f.write_str("!")?;
+      }
+      Display::fmt(loader, f)?;
+    }
+    Ok(())
   }
 }
 
@@ -280,8 +372,8 @@ pub trait Loader<Context = ()>: Send + Sync
 where
   Context: Send,
 {
-  /// Returns the request string for this loader
-  fn request(&self) -> Cow<'_, str>;
+  /// Returns the structured request for this loader.
+  fn request(&self) -> LoaderRequest<'_>;
 
   async fn run(&self, loader_context: &mut LoaderContext<Context>) -> Result<()> {
     // If loader does not implement normal stage,
@@ -333,7 +425,6 @@ impl<C: Send> From<Arc<dyn Loader<C>>> for LoaderItem<C> {
 
 impl<C: Send> LoaderItem<C> {
   pub(crate) fn new(loader: Arc<dyn Loader<C>>, metadata: Option<Arc<LoaderMetadata>>) -> Self {
-    let request = loader.request().into_owned();
     let execution_kind = match loader.execution_kind() {
       LoaderExecutionKind::Native => LoaderExecutionKind::Native,
       LoaderExecutionKind::JavaScript { parallel } => LoaderExecutionKind::JavaScript {
@@ -344,20 +435,9 @@ impl<C: Send> LoaderItem<C> {
               .is_some_and(|metadata| metadata.parallel)),
       },
     };
-    let ResourceParsedData {
-      path,
-      query,
-      fragment,
-    } = parse_resource(&request);
-    let r#type = loader.r#type().map_or_default(str::to_owned);
     Self {
       loader,
-      request,
-      path,
-      query,
-      fragment,
       data: serde_json::Value::Null,
-      r#type,
       metadata,
       execution_kind,
       pitch_executed: AtomicBool::new(false),
@@ -389,82 +469,23 @@ pub fn parse_resource(resource: &str) -> ResourceParsedData {
 
 #[cfg(test)]
 pub(crate) mod test {
-  use std::{borrow::Cow, sync::Arc};
-
-  use rspack_cacheable::{cacheable, cacheable_dyn};
   use rspack_paths::Utf8PathBuf;
 
-  use super::{Loader, LoaderItem};
-
-  #[cacheable]
-  #[allow(dead_code)]
-  pub(crate) struct Custom;
-  #[cacheable_dyn]
-  #[async_trait::async_trait]
-  impl Loader<()> for Custom {
-    fn request(&self) -> Cow<'_, str> {
-      "/rspack/custom-loader-1/index.js?foo=1#baz".into()
-    }
-  }
-
-  #[cacheable]
-  #[allow(dead_code)]
-  pub(crate) struct Custom2;
-  #[cacheable_dyn]
-  #[async_trait::async_trait]
-  impl Loader<()> for Custom2 {
-    fn request(&self) -> Cow<'_, str> {
-      "/rspack/custom-loader-2/index.js?bar=2#baz".into()
-    }
-  }
-
-  #[cacheable]
-  #[allow(dead_code)]
-  pub(crate) struct Builtin;
-  #[cacheable_dyn]
-  #[async_trait::async_trait]
-  impl Loader<()> for Builtin {
-    fn request(&self) -> Cow<'_, str> {
-      "builtin:test-loader".into()
-    }
-  }
-
-  #[cacheable]
-  pub(crate) struct PosixNonLenBlankUnicode;
-
-  #[cacheable_dyn]
-  #[async_trait::async_trait]
-  impl Loader<()> for PosixNonLenBlankUnicode {
-    fn request(&self) -> Cow<'_, str> {
-      "/a/b/c.js?{\"c\": \"\u{200b}#foo\"}".into()
-    }
-  }
-
-  #[cacheable]
-  pub(crate) struct WinNonLenBlankUnicode;
-  #[cacheable_dyn]
-  #[async_trait::async_trait]
-  impl Loader<()> for WinNonLenBlankUnicode {
-    fn request(&self) -> Cow<'_, str> {
-      "\\a\\b\\c.js?{\"c\": \"\u{200b}#foo\"}".into()
-    }
-  }
+  use super::parse_resource;
 
   #[test]
   fn should_handle_posix_non_len_blank_unicode_correctly() {
-    let c1 = Arc::new(PosixNonLenBlankUnicode) as Arc<dyn Loader<()>>;
-    let l: LoaderItem<()> = c1.into();
-    assert_eq!(l.path, Utf8PathBuf::from("/a/b/c.js"));
-    assert_eq!(l.query, Some("?{\"c\": \"#foo\"}".into()));
-    assert_eq!(l.fragment, None);
+    let parsed = parse_resource("/a/b/c.js?{\"c\": \"\u{200b}#foo\"}");
+    assert_eq!(parsed.path, Utf8PathBuf::from("/a/b/c.js"));
+    assert_eq!(parsed.query, Some("?{\"c\": \"#foo\"}".into()));
+    assert_eq!(parsed.fragment, None);
   }
 
   #[test]
   fn should_handle_win_non_len_blank_unicode_correctly() {
-    let c1 = Arc::new(WinNonLenBlankUnicode) as Arc<dyn Loader<()>>;
-    let l: LoaderItem<()> = c1.into();
-    assert_eq!(l.path, Utf8PathBuf::from(r#"\a\b\c.js"#));
-    assert_eq!(l.query, Some("?{\"c\": \"#foo\"}".into()));
-    assert_eq!(l.fragment, None);
+    let parsed = parse_resource("\\a\\b\\c.js?{\"c\": \"\u{200b}#foo\"}");
+    assert_eq!(parsed.path, Utf8PathBuf::from(r#"\a\b\c.js"#));
+    assert_eq!(parsed.query, Some("?{\"c\": \"#foo\"}".into()));
+    assert_eq!(parsed.fragment, None);
   }
 }

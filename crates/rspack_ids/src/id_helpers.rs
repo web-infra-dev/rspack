@@ -130,7 +130,7 @@ pub(crate) fn get_short_module_name_with_graph(
           .dependency_by_id(&connection.dependency_id)
           .as_module_dependency()
       })
-      .map(|dependency| dependency.request());
+      .map(|dependency| dependency.request().as_str());
     if let Some(first_request) = requests.next() {
       let mut min_request = first_request;
       let mut has_multiple_requests = false;

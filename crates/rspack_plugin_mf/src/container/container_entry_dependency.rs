@@ -1,7 +1,7 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsContextDependency, AsDependencyCodeGeneration, Dependency, DependencyCategory, DependencyId,
-  DependencyType, ModuleDependency, ResourceIdentifier,
+  DependencyType, ModuleDependency,
 };
 
 use crate::{EnhancedExposeOptions, ShareScope, SharedIdentity};
@@ -13,11 +13,11 @@ pub struct ContainerEntryDependency {
   pub name: String,
   pub exposes: Vec<(String, EnhancedExposeOptions)>,
   pub share_scope: ShareScope,
-  pub request: Option<String>,
+  pub request: Option<rspack_core::Request>,
   pub version: Option<String>,
   pub(crate) share_key: Option<String>,
   pub(crate) layer: Option<String>,
-  resource_identifier: ResourceIdentifier,
+  resource_identifier: rspack_core::Request,
   pub(crate) enhanced: bool,
   dependency_type: DependencyType,
 }
@@ -29,7 +29,7 @@ impl ContainerEntryDependency {
     share_scope: ShareScope,
     enhanced: bool,
   ) -> Self {
-    let resource_identifier = format!("container-entry-{name}").into();
+    let resource_identifier = rspack_core::Request::raw(&format!("container-entry-{name}"));
     Self {
       id: DependencyId::new(),
       name,
@@ -55,13 +55,14 @@ impl ContainerEntryDependency {
   ) -> Self {
     let shared_identity = SharedIdentity::new(&share_scope, &share_key, layer.as_deref());
     let identity_key = shared_identity.identifier_key();
-    let resource_identifier = format!("share-container-entry-{name}-{identity_key}").into();
+    let resource_identifier =
+      rspack_core::Request::raw(&format!("share-container-entry-{name}-{identity_key}"));
     Self {
       id: DependencyId::new(),
       name,
       exposes: vec![],
       share_scope,
-      request: Some(request),
+      request: Some(request.into()),
       version: Some(version),
       share_key: Some(share_key),
       layer,
@@ -90,8 +91,10 @@ impl Dependency for ContainerEntryDependency {
     self.layer.as_ref()
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    Some(&self.resource_identifier)
+  fn resource_identifier(&self) -> Option<std::borrow::Cow<'_, str>> {
+    Some(std::borrow::Cow::Borrowed(
+      self.resource_identifier.as_str(),
+    ))
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
@@ -101,12 +104,8 @@ impl Dependency for ContainerEntryDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ContainerEntryDependency {
-  fn request(&self) -> &str {
-    if self.dependency_type == DependencyType::ShareContainerEntry {
-      self.request.as_deref().unwrap_or_default()
-    } else {
-      &self.resource_identifier
-    }
+  fn request(&self) -> &rspack_core::Request {
+    self.request.as_ref().unwrap_or(&self.resource_identifier)
   }
 }
 

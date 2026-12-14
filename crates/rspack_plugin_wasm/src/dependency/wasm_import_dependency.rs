@@ -2,7 +2,7 @@ use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_core::{
   AsContextDependency, AsDependencyCodeGeneration, Dependency, DependencyCategory, DependencyId,
   DependencyRange, DependencyType, ExportsInfoArtifact, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ReferencedExport, RuntimeSpec,
+  ModuleGraphCacheArtifact, ReferencedExport, Request, RuntimeSpec,
 };
 use rspack_intern::Atom;
 
@@ -13,7 +13,7 @@ pub struct WasmImportDependency {
   id: DependencyId,
   #[cacheable(with=AsPreset)]
   name: Atom,
-  request: String,
+  request: Request,
   // only_direct_import: bool,
   span: Option<DependencyRange>,
 }
@@ -23,7 +23,7 @@ impl WasmImportDependency {
     Self {
       id: DependencyId::new(),
       name: name.into(),
-      request,
+      request: request.into(),
       // only_direct_import,
       span: None,
     }
@@ -65,7 +65,7 @@ impl Dependency for WasmImportDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for WasmImportDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

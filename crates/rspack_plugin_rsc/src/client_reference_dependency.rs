@@ -13,7 +13,7 @@ use rspack_intern::IndexAtomSet;
 #[derive(Debug)]
 pub struct ClientReferenceDependency {
   id: DependencyId,
-  request: String,
+  request: rspack_core::Request,
   #[cacheable(with=AsVec<AsPreset>)]
   referenced_exports: IndexAtomSet,
   is_server_side_rendering: bool,
@@ -29,7 +29,7 @@ impl ClientReferenceDependency {
     let resource_identifier = format!("rsc-client-reference={request}").into();
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
       referenced_exports,
       resource_identifier,
       is_server_side_rendering,
@@ -51,8 +51,10 @@ impl Dependency for ClientReferenceDependency {
     &DependencyType::RscClientReference
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    Some(&self.resource_identifier)
+  fn resource_identifier(&self) -> Option<std::borrow::Cow<'_, str>> {
+    Some(std::borrow::Cow::Borrowed(
+      self.resource_identifier.as_str(),
+    ))
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
@@ -93,7 +95,7 @@ impl Dependency for ClientReferenceDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ClientReferenceDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.request
   }
 

@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use concat_string::concat_string;
-use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
+use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsContextDependency, CodeGenerationPublicPathAutoReplace, ConnectionState, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
   DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
   ExportsInfoArtifact, JavascriptParserUrl, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleGraphConnection, RuntimeGlobals, RuntimeSpec,
+  ModuleGraphCacheArtifact, ModuleGraphConnection, Request, RuntimeGlobals, RuntimeSpec,
   SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, URLStaticMode, UsedByExports,
 };
 
@@ -17,8 +17,7 @@ use crate::{Atom, connection_active_used_by_exports, runtime::AUTO_PUBLIC_PATH_P
 #[derive(Debug)]
 pub struct URLDependency {
   id: DependencyId,
-  #[cacheable(with=AsPreset)]
-  request: Atom,
+  request: Request,
   range: DependencyRange,
   range_url: DependencyRange,
   used_by_exports: Option<Arc<UsedByExports>>,
@@ -34,7 +33,7 @@ impl URLDependency {
   ) -> Self {
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
       range,
       range_url,
       used_by_exports: None,
@@ -91,7 +90,7 @@ impl Dependency for URLDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for URLDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

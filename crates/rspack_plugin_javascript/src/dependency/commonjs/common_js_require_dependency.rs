@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsCacheable, AsOption, AsVec},
@@ -6,7 +8,7 @@ use rspack_core::{
   AsContextDependency, Context, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyCondition, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportsInfoArtifact, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ReferencedExport, ReferencedSpecifier, ResourceIdentifier, RuntimeSpec,
+  ModuleGraphCacheArtifact, ReferencedExport, ReferencedSpecifier, Request, RuntimeSpec,
   TemplateContext, TemplateReplaceSource, create_exports_object_referenced,
   create_referenced_exports_by_referenced_specifiers,
 };
@@ -18,7 +20,7 @@ use crate::dependency::{DependencyBranchGuard, compose_dependency_condition};
 #[derive(Debug)]
 pub struct CommonJsRequireDependency {
   id: DependencyId,
-  request: String,
+  request: Request,
   optional: bool,
   range: DependencyRange,
   range_expr: Option<DependencyRange>,
@@ -28,7 +30,6 @@ pub struct CommonJsRequireDependency {
   #[cacheable(with=AsOption<AsCacheable>)]
   branch_guard: Option<DependencyBranchGuard>,
   context: Option<Context>,
-  resource_identifier: ResourceIdentifier,
 }
 
 impl CommonJsRequireDependency {
@@ -41,7 +42,7 @@ impl CommonJsRequireDependency {
   ) -> Self {
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
       optional,
       range,
       range_expr,
@@ -49,7 +50,6 @@ impl CommonJsRequireDependency {
       referenced_specifiers: None,
       branch_guard: None,
       context: None,
-      resource_identifier: Default::default(),
     }
   }
 
@@ -61,15 +61,8 @@ impl CommonJsRequireDependency {
     context: Context,
     loc: Option<DependencyLocation>,
   ) -> Self {
-    let resource_identifier = create_resource_identifier_for_contextual_commonjs_dependency(
-      "cjs require",
-      &context,
-      &request,
-    )
-    .into();
     Self {
       context: Some(context),
-      resource_identifier,
       ..Self::new(request, range, range_expr, optional, loc)
     }
   }
@@ -118,11 +111,16 @@ impl Dependency for CommonJsRequireDependency {
     self.context.as_ref()
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    self
-      .context
-      .as_ref()
-      .map(|_| self.resource_identifier.as_str())
+  fn resource_identifier(&self) -> Option<Cow<'_, str>> {
+    self.context.as_ref().map(|context| {
+      Cow::Owned(
+        create_resource_identifier_for_contextual_commonjs_dependency(
+          "cjs require",
+          context,
+          self.request.as_str(),
+        ),
+      )
+    })
   }
 
   fn range(&self) -> Option<DependencyRange> {
@@ -164,7 +162,7 @@ impl Dependency for CommonJsRequireDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for CommonJsRequireDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

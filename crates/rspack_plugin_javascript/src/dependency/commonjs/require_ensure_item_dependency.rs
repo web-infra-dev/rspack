@@ -1,7 +1,7 @@
-use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
+use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AffectType, AsContextDependency, AsDependencyCodeGeneration, Dependency, DependencyCategory,
-  DependencyId, DependencyRange, DependencyType, ModuleDependency,
+  DependencyId, DependencyRange, DependencyType, ModuleDependency, Request,
 };
 use rspack_intern::Atom;
 
@@ -9,8 +9,7 @@ use rspack_intern::Atom;
 #[derive(Debug)]
 pub struct RequireEnsureItemDependency {
   id: DependencyId,
-  #[cacheable(with=AsPreset)]
-  request: Atom,
+  request: Request,
   range: DependencyRange,
 }
 
@@ -18,7 +17,7 @@ impl RequireEnsureItemDependency {
   pub fn new(request: Atom, range: DependencyRange) -> Self {
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
       range,
     }
   }
@@ -49,7 +48,7 @@ impl Dependency for RequireEnsureItemDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for RequireEnsureItemDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 }

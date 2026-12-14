@@ -8,14 +8,14 @@ use rspack_core::{
 #[derive(Debug)]
 pub struct RemoteToExternalDependency {
   id: DependencyId,
-  request: String,
+  request: rspack_core::Request,
 }
 
 impl RemoteToExternalDependency {
   pub fn new(request: String) -> Self {
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
     }
   }
 }
@@ -41,7 +41,7 @@ impl Dependency for RemoteToExternalDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for RemoteToExternalDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.request
   }
 }

@@ -1,21 +1,21 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AffectType, AsContextDependency, AsDependencyCodeGeneration, Dependency, DependencyCategory,
-  DependencyId, DependencyType, ModuleDependency,
+  DependencyId, DependencyType, ModuleDependency, Request,
 };
 
 #[cacheable]
 #[derive(Debug)]
 pub struct DelegatedSourceDependency {
   id: DependencyId,
-  request: String,
+  request: Request,
 }
 
 impl DelegatedSourceDependency {
   pub fn new(request: String) -> Self {
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
     }
   }
 }
@@ -41,7 +41,7 @@ impl Dependency for DelegatedSourceDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for DelegatedSourceDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 }

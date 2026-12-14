@@ -338,7 +338,7 @@ fn create_import_meta_context_dependency(
   let context_options = ContextOptions {
     pattern: clean_regexp_in_context_module(regexp, regexp_span, parser).into(),
     category: DependencyCategory::Esm,
-    request,
+    request: request.into(),
     start: span.real_lo(),
     end: span.real_hi(),
     ..ContextOptions::from(&options)
@@ -415,7 +415,7 @@ fn create_import_meta_glob_dependency(
     pattern: ContextModulePattern::Glob(glob_patterns),
     recursive: compiled.recursive,
     category: DependencyCategory::Esm,
-    request: compiled.request,
+    request: compiled.request.into(),
     namespace_object,
     start: span.real_lo(),
     end: span.real_hi(),

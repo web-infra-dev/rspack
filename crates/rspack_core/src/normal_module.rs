@@ -101,7 +101,7 @@ pub struct NormalModule {
   /// Omitted when identical to the resolved resource.
   user_request: Option<Box<str>>,
   /// Request without resolving
-  raw_request: Box<str>,
+  raw_request: crate::Request,
   /// The resolved module type of a module
   module_type: ModuleType,
   /// Layer of the module
@@ -162,9 +162,9 @@ impl NormalModule {
 
   #[allow(clippy::too_many_arguments)]
   pub fn new(
-    request: String,
-    user_request: String,
-    raw_request: String,
+    request: &str,
+    user_request: &str,
+    raw_request: crate::Request,
     module_type: impl Into<ModuleType>,
     layer: Option<ModuleLayer>,
     parser_and_generator: Box<dyn ParserAndGenerator>,
@@ -179,11 +179,10 @@ impl NormalModule {
   ) -> Self {
     let module_type = module_type.into();
     let id = ModuleIdentifier::from(
-      Self::create_id(&module_type, layer.as_ref(), &request, import_phase).as_ref(),
+      Self::create_id(&module_type, layer.as_ref(), request, import_phase).as_ref(),
     );
-    let request = (request != id.as_str()).then(|| request.into_boxed_str());
-    let user_request =
-      (user_request != resource_data.resource()).then(|| user_request.into_boxed_str());
+    let request = (request != id.as_str()).then(|| Box::from(request));
+    let user_request = (user_request != resource_data.resource()).then(|| Box::from(user_request));
     let mut build_result = ModuleBuildResultState::default();
     build_result.get_mut().build_info_mut().import_phase = import_phase;
     Self {
@@ -191,7 +190,7 @@ impl NormalModule {
       context: context.unwrap_or_else(|| get_context(&resource_data)),
       request,
       user_request,
-      raw_request: raw_request.into_boxed_str(),
+      raw_request,
       module_type,
       layer,
       parser_and_generator,

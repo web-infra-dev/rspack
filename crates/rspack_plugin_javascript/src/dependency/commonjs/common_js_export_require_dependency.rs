@@ -8,7 +8,7 @@ use rspack_core::{
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportNameOrSpec,
   ExportProvided, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ExportsType,
   ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Nullable,
-  ReferencedExport, RuntimeGlobals, RuntimeSpec, TemplateContext, TemplateReplaceSource,
+  ReferencedExport, Request, RuntimeGlobals, RuntimeSpec, TemplateContext, TemplateReplaceSource,
   UsageState, UsedName, collect_referenced_export_items, create_exports_object_referenced,
   create_no_exports_referenced, property_access, to_normal_comment,
 };
@@ -28,7 +28,7 @@ use crate::{Atom, dependency::commonjs::OBJECT_PROTOTYPE_METHODS};
 #[derive(Debug)]
 pub struct CommonJsExportRequireDependency {
   id: DependencyId,
-  request: String,
+  request: Request,
   optional: bool,
   range: DependencyRange,
   base: ExportsBase,
@@ -51,7 +51,7 @@ impl CommonJsExportRequireDependency {
   ) -> Self {
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
       optional,
       range,
       base,
@@ -392,7 +392,7 @@ impl Dependency for CommonJsExportRequireDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for CommonJsExportRequireDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

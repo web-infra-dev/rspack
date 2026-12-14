@@ -79,7 +79,7 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
     && let Some(dependency) = data.dependencies[0].as_module_dependency()
   {
     let scope_prefix = format!("{scope}/");
-    let request = dependency.request();
+    let request = dependency.request().as_str();
     if request.starts_with(&scope_prefix) {
       let inner_request = format!(".{}", request.chars().skip(scope.len()).collect::<String>());
 

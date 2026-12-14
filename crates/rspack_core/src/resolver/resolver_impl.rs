@@ -9,12 +9,11 @@ use parking_lot::RwLock;
 use rspack_cacheable::cacheable;
 use rspack_error::{Error, Severity, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
-use rspack_loader_runner::DescriptionData;
 use rspack_paths::{InternedPathSet, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_util::location::byte_line_column_to_offset;
 use rustc_hash::FxHasher;
 
-use super::{ResolveResult, Resource, boxfs::BoxFS};
+use super::{ResolveResult, boxfs::BoxFS};
 use crate::{
   Alias, AliasMap, DependencyCategory, Resolve, ResolveArgs, ResolveOptionsWithDependencyType,
   ResolverCache,
@@ -192,14 +191,7 @@ impl Resolver {
     request: &str,
   ) -> Result<ResolveResult, ResolveInnerError> {
     match self.resolver.resolve(path, request).await {
-      Ok(r) => Ok(ResolveResult::Resource(Resource {
-        path: r.path().to_path_buf(),
-        query: r.query().unwrap_or_default().to_string(),
-        fragment: r.fragment().unwrap_or_default().to_string(),
-        description_data: r
-          .package_json()
-          .map(|d| DescriptionData::from_package_json(d)),
-      })),
+      Ok(r) => Ok(ResolveResult::Resource(r.into())),
       Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResult::Ignored),
       Err(error) => Err(ResolveInnerError::RspackResolver(error)),
     }
@@ -223,14 +215,7 @@ impl Resolver {
       missing_dependencies: context.missing_dependencies,
     };
     let result = match result {
-      Ok(r) => Ok(ResolveResult::Resource(Resource {
-        path: r.path().to_path_buf(),
-        query: r.query().unwrap_or_default().to_string(),
-        fragment: r.fragment().unwrap_or_default().to_string(),
-        description_data: r
-          .package_json()
-          .map(|d| DescriptionData::from_package_json(d)),
-      })),
+      Ok(r) => Ok(ResolveResult::Resource(r.into())),
       Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResult::Ignored),
       Err(error) => Err(ResolveInnerError::RspackResolver(error)),
     };

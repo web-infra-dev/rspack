@@ -99,7 +99,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireContextDependencyParserPl
         recursive,
         pattern: reg_exp.into(),
         category: DependencyCategory::CommonJS,
-        request: request_expr.string().to_owned(),
+        request: request_expr.string().into(),
         start: expr.span(ast).real_lo(),
         end: expr.span(ast).real_hi(),
         ..Default::default()

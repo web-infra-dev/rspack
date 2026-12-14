@@ -98,7 +98,7 @@ impl JsResolveData {
     create_data: Option<&NormalModuleCreateData>,
   ) -> Self {
     JsResolveData {
-      request: data.request.clone(),
+      request: data.request.to_string(),
       context: data.context.to_string(),
       context_info: ContextInfo {
         issuer: data
@@ -127,7 +127,9 @@ impl JsResolveData {
     create_data: Option<&mut NormalModuleCreateData>,
   ) {
     // only supports update request for now, `attributes` is read-only
-    data.request = self.request;
+    if data.request.as_str() != self.request {
+      data.request = self.request.into();
+    }
     data.context = self.context.into();
     if let Some(new_data) = self.create_data
       && let Some(create_data) = create_data

@@ -47,7 +47,7 @@ pub(crate) fn push_provider_behavior(
 #[derive(Debug)]
 pub struct ProvideSharedDependency {
   id: DependencyId,
-  request: String,
+  request: rspack_core::Request,
   pub(crate) original_request: String,
   pub(crate) version_inferred: bool,
   pub share_scope: ShareScope,
@@ -96,7 +96,7 @@ impl ProvideSharedDependency {
       id: DependencyId::new(),
       original_request: request.clone(),
       version_inferred: false,
-      request,
+      request: request.into(),
       share_scope,
       layer,
       name,
@@ -143,8 +143,10 @@ impl Dependency for ProvideSharedDependency {
     self.layer.as_ref()
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    Some(&self.resource_identifier)
+  fn resource_identifier(&self) -> Option<std::borrow::Cow<'_, str>> {
+    Some(std::borrow::Cow::Borrowed(
+      self.resource_identifier.as_str(),
+    ))
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
@@ -154,7 +156,7 @@ impl Dependency for ProvideSharedDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ProvideSharedDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.request
   }
 }

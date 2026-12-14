@@ -5,7 +5,7 @@ use rspack_core::{
   AsContextDependency, CodeGenerationDataFilename, CodeGenerationDataUrl, Compilation,
   CssExportType, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ModuleDependency,
-  ModuleIdentifier, NormalModule, RuntimeSpec, TemplateContext, TemplateReplaceSource,
+  ModuleIdentifier, NormalModule, Request, RuntimeSpec, TemplateContext, TemplateReplaceSource,
 };
 use rspack_hash::{RspackHasher, rspack_hash_object};
 use rspack_util::placeholder::PlaceholderFinder;
@@ -25,7 +25,7 @@ static ASSET_AUTO_PUBLIC_PATH_MATCHER: LazyLock<PlaceholderFinder> =
 #[derive(Debug)]
 pub struct CssUrlDependency {
   id: DependencyId,
-  request: String,
+  request: Request,
   range: DependencyRange,
   replace_function: bool,
 }
@@ -33,7 +33,7 @@ pub struct CssUrlDependency {
 impl CssUrlDependency {
   pub fn new(request: String, range: DependencyRange, replace_function: bool) -> Self {
     Self {
-      request,
+      request: request.into(),
       range,
       id: DependencyId::new(),
       replace_function,
@@ -112,7 +112,7 @@ impl Dependency for CssUrlDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for CssUrlDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

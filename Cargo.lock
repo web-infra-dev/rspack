@@ -4176,6 +4176,7 @@ dependencies = [
  "lightningcss",
  "once_cell",
  "rspack_cacheable",
+ "rspack_core",
  "rspack_intern",
  "rspack_loader_runner",
  "rspack_resolver",
@@ -4278,6 +4279,7 @@ dependencies = [
  "swc_next_ecma_parser",
  "swc_next_ecma_semantic",
  "tokio",
+ "url",
  "urlencoding",
  "ustr-fxhash",
 ]

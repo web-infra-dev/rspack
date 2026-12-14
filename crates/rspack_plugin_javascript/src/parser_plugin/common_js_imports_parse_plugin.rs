@@ -221,13 +221,13 @@ pub fn is_create_require_import(
 #[inline(never)]
 fn create_require_import_specifier<'a>(
   parser: &'a JavascriptParser,
-  source: &Atom,
+  source: &str,
 ) -> Option<&'a str> {
   let option = parser.javascript_options.create_require_option()?;
   let (specifier, module) = option.split_once(" from ")?;
   (!specifier.is_empty()
     && !module.is_empty()
-    && (source.as_ref() == module || (module == "module" && source.as_ref() == "node:module")))
+    && (source == module || (module == "module" && source == "node:module")))
     .then_some(specifier)
 }
 
@@ -1996,7 +1996,7 @@ impl CommonJsImportsParserPlugin {
         mode: ContextMode::Sync,
         recursive: true,
         pattern: ContextModulePattern::None,
-        request: ".".to_string(),
+        request: ".".into(),
         start,
         end,
         ..Default::default()

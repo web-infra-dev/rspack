@@ -23,7 +23,7 @@ fn exposed_resource_identifier(exposed_name: &str, request: &str, layer: Option<
 #[derive(Debug)]
 pub struct ContainerExposedDependency {
   id: DependencyId,
-  request: String,
+  request: rspack_core::Request,
   pub exposed_name: String,
   layer: Option<Box<ModuleLayer>>,
   resource_identifier: ResourceIdentifier,
@@ -36,7 +36,7 @@ impl ContainerExposedDependency {
       exposed_resource_identifier(&exposed_name, &request, layer.as_deref()).into();
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
       exposed_name,
       layer: layer.map(Box::new),
       resource_identifier,
@@ -48,7 +48,7 @@ impl ContainerExposedDependency {
     let resource_identifier = format!("share-container-fallback:{request}").into();
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
       exposed_name: String::new(),
       layer: None,
       resource_identifier,
@@ -75,8 +75,10 @@ impl Dependency for ContainerExposedDependency {
     self.layer.as_deref()
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    Some(&self.resource_identifier)
+  fn resource_identifier(&self) -> Option<std::borrow::Cow<'_, str>> {
+    Some(std::borrow::Cow::Borrowed(
+      self.resource_identifier.as_str(),
+    ))
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
@@ -86,7 +88,7 @@ impl Dependency for ContainerExposedDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ContainerExposedDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.request
   }
 

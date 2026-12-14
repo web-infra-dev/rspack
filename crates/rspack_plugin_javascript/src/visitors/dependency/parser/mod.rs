@@ -532,7 +532,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) last_esm_import_order: i32,
   /// Resource identifier built for the import declaration currently being
   /// visited, shared by its side effect dependency and all specifier dependencies.
-  pub(crate) last_import_resource_identifier: Option<(NodeId, ResourceIdentifier)>,
+  pub(crate) last_esm_import: Option<(NodeId, rspack_core::Request, ResourceIdentifier)>,
   pub(crate) inner_graph: InnerGraphState,
   pub(crate) side_effects_item: Option<SideEffectsBailoutItemWithSpan>,
   pub(crate) is_renaming: Option<Atom>,
@@ -691,7 +691,7 @@ impl<'parser> JavascriptParser<'parser> {
 
     Self {
       last_esm_import_order: 0,
-      last_import_resource_identifier: None,
+      last_esm_import: None,
       ast,
       synthetic_asts: Vec::new(),
       active_synthetic_ast: None,

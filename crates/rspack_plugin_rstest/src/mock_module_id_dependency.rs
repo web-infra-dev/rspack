@@ -12,7 +12,7 @@ use crate::import_dependency::module_id_rstest;
 #[derive(Debug)]
 pub struct MockModuleIdDependency {
   pub id: DependencyId,
-  pub request: String,
+  pub request: rspack_core::Request,
   pub weak: bool,
   range: DependencyRange,
   optional: bool,
@@ -34,7 +34,7 @@ impl MockModuleIdDependency {
   ) -> Self {
     Self {
       range,
-      request,
+      request: request.into(),
       weak,
       optional,
       id: DependencyId::new(),
@@ -48,7 +48,7 @@ impl MockModuleIdDependency {
   pub fn with_request(&self, request: String) -> Self {
     Self {
       id: self.id,
-      request,
+      request: request.into(),
       weak: self.weak,
       range: self.range,
       optional: self.optional,
@@ -113,7 +113,7 @@ impl Dependency for MockModuleIdDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for MockModuleIdDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.request
   }
 

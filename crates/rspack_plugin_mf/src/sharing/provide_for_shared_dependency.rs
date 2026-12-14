@@ -8,14 +8,14 @@ use rspack_core::{
 #[derive(Debug)]
 pub struct ProvideForSharedDependency {
   id: DependencyId,
-  request: String,
+  request: rspack_core::Request,
 }
 
 impl ProvideForSharedDependency {
   pub fn new(request: String) -> Self {
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
     }
   }
 }
@@ -41,7 +41,7 @@ impl Dependency for ProvideForSharedDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ProvideForSharedDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.request
   }
 }

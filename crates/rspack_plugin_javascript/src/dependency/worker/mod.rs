@@ -9,8 +9,8 @@ use rspack_core::{
   AsContextDependency, Compilation, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
   ExportsInfoArtifact, JavascriptParserWorkerUrl, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ReferencedExport, RuntimeGlobals, RuntimeSpec, TemplateContext,
-  TemplateReplaceSource, URLStaticMode,
+  ModuleGraphCacheArtifact, ReferencedExport, Request, RuntimeGlobals, RuntimeSpec,
+  TemplateContext, TemplateReplaceSource, URLStaticMode,
 };
 use rspack_hash::{RspackHash, RspackHasher};
 
@@ -18,7 +18,7 @@ use rspack_hash::{RspackHash, RspackHasher};
 #[derive(Debug)]
 pub struct WorkerDependency {
   id: DependencyId,
-  request: String,
+  request: Request,
   public_path: String,
   range: DependencyRange,
   range_path: DependencyRange,
@@ -39,7 +39,7 @@ impl WorkerDependency {
   ) -> Self {
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
       public_path,
       range,
       range_path,
@@ -114,7 +114,7 @@ impl Dependency for WorkerDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for WorkerDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

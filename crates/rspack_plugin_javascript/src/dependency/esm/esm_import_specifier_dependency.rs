@@ -1,8 +1,8 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{AsCacheable, AsInner, AsOption, AsPreset, AsVec},
+  with::{AsCacheable, AsInner, AsOption, AsPreset, AsVec, Skip},
 };
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
@@ -12,7 +12,7 @@ use rspack_core::{
   ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsType, ForwardId,
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleReferenceOptions, ReferencedExport,
-  ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
+  Request, ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
   TemplateReplaceSource, UsedByExports, UsedName, create_exports_object_referenced,
   is_this_free_export, property_access, should_reference_call_receiver, to_normal_comment,
 };
@@ -21,6 +21,7 @@ use rspack_hash::{RspackHash, RspackHasher};
 use rspack_util::json_stringify_str;
 
 use super::{
+  create_resource_identifier_string_for_esm_dependency,
   esm_import_dependency::esm_import_dependency_get_linking_error, esm_import_dependency_apply,
 };
 use crate::{
@@ -36,8 +37,7 @@ use crate::{
 #[derive(Debug)]
 pub struct ESMImportSpecifierDependency {
   id: DependencyId,
-  #[cacheable(with=AsPreset)]
-  request: Atom,
+  request: Request,
   #[cacheable(with=AsPreset)]
   name: Atom,
   source_order: i32,
@@ -53,7 +53,8 @@ pub struct ESMImportSpecifierDependency {
   branch_guard: Option<DependencyBranchGuard>,
   #[cacheable(with=AsOption<AsInner>)]
   referenced_properties_in_destructuring: Option<Box<DestructuringAssignmentProperties>>,
-  resource_identifier: ResourceIdentifier,
+  #[cacheable(with=Skip)]
+  resource_identifier: Option<ResourceIdentifier>,
   export_presence_mode: ExportPresenceMode,
   phase: ImportPhase,
   attributes: Option<ImportAttributes>,
@@ -66,7 +67,7 @@ pub struct ESMImportSpecifierDependency {
 impl ESMImportSpecifierDependency {
   #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
   pub fn new(
-    request: Atom,
+    request: Request,
     name: Atom,
     source_order: i32,
     shorthand: bool,
@@ -103,7 +104,7 @@ impl ESMImportSpecifierDependency {
       referenced_properties_in_destructuring: referenced_properties_in_destructuring.map(Box::new),
       phase,
       attributes,
-      resource_identifier,
+      resource_identifier: Some(resource_identifier),
       loc,
     }
   }
@@ -241,8 +242,15 @@ impl Dependency for ESMImportSpecifierDependency {
     ConnectionState::Active(false)
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    Some(&self.resource_identifier)
+  fn resource_identifier(&self) -> Option<Cow<'_, str>> {
+    Some(match &self.resource_identifier {
+      Some(resource_identifier) => Cow::Borrowed(resource_identifier.as_str()),
+      None => Cow::Owned(create_resource_identifier_string_for_esm_dependency(
+        self.request.as_str(),
+        self.phase,
+        self.attributes.as_ref(),
+      )),
+    })
   }
 
   // #[tracing::instrument(skip_all)]
@@ -362,7 +370,7 @@ impl Dependency for ESMImportSpecifierDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ESMImportSpecifierDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

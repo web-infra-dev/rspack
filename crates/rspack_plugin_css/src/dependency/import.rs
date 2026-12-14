@@ -1,9 +1,11 @@
+use std::borrow::Cow;
+
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsContextDependency, Compilation, CssExportType, CssModuleRenderCondition, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
-  DependencyTemplateType, DependencyType, ModuleDependency, ResourceIdentifier, RuntimeSpec,
-  TemplateContext, TemplateReplaceSource, css_module_render_conditions_identifier,
+  DependencyTemplateType, DependencyType, ModuleDependency, Request, RuntimeSpec, TemplateContext,
+  TemplateReplaceSource, css_module_render_conditions_identifier,
   iter_css_module_render_conditions, push_css_module_identifier_part,
 };
 use rspack_hash::{RspackHasher, rspack_hash_object};
@@ -17,13 +19,12 @@ use crate::{merge_import_conditions::merge_css_import_conditions, utils::source_
 #[derive(Debug)]
 pub struct CssImportDependency {
   id: DependencyId,
-  request: String,
+  request: Request,
   range: DependencyRange,
   source_order: i32,
   inherited_render_conditions: Vec<CssModuleRenderCondition>,
   render_condition: CssModuleRenderCondition,
   export_type: Option<CssExportType>,
-  resource_identifier: ResourceIdentifier,
 }
 
 impl CssImportDependency {
@@ -34,21 +35,14 @@ impl CssImportDependency {
     render_condition: CssModuleRenderCondition,
     export_type: Option<CssExportType>,
   ) -> Self {
-    let resource_identifier = create_resource_identifier(
-      &request,
-      &inherited_render_conditions,
-      &render_condition,
-      export_type,
-    );
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
       range,
       source_order: source_order_to_i32(range.start),
       inherited_render_conditions,
       render_condition,
       export_type,
-      resource_identifier,
     }
   }
 
@@ -94,8 +88,13 @@ impl Dependency for CssImportDependency {
     Some(self.source_order)
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    Some(&self.resource_identifier)
+  fn resource_identifier(&self) -> Option<Cow<'_, str>> {
+    Some(Cow::Owned(create_resource_identifier(
+      self.request.as_str(),
+      &self.inherited_render_conditions,
+      &self.render_condition,
+      self.export_type,
+    )))
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
@@ -106,7 +105,7 @@ impl Dependency for CssImportDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for CssImportDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 
@@ -123,8 +122,14 @@ impl DependencyCodeGeneration for CssImportDependency {
     _compilation: &Compilation,
     _runtime: Option<&RuntimeSpec>,
   ) {
+    let resource_identifier = create_resource_identifier(
+      self.request.as_str(),
+      &self.inherited_render_conditions,
+      &self.render_condition,
+      self.export_type,
+    );
     rspack_hash_object!(hasher, {
-      "resourceIdentifier" => &self.resource_identifier,
+      "resourceIdentifier" => &resource_identifier,
       "range" => &self.range,
     });
   }
@@ -141,7 +146,7 @@ fn create_resource_identifier(
   inherited_render_conditions: &[CssModuleRenderCondition],
   render_condition: &CssModuleRenderCondition,
   export_type: Option<CssExportType>,
-) -> ResourceIdentifier {
+) -> String {
   let category = DependencyCategory::CssImport.as_str();
   let mut identifier = String::with_capacity(category.len() + request.len() + 16);
   identifier.push_str(category);
@@ -160,7 +165,7 @@ fn create_resource_identifier(
     identifier.push_str(&export_type.to_string());
   }
 
-  identifier.into()
+  identifier
 }
 
 #[cacheable]

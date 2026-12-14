@@ -4,7 +4,7 @@ use std::{
 };
 
 use rspack_core::{
-  BoxLoader, Context, ModuleFactoryCreateData, ModuleRuleUseLoader,
+  BoxLoader, Context, LoaderRequest, ModuleFactoryCreateData, ModuleRuleUseLoader,
   NormalModuleFactoryResolveLoader, Plugin, Resolver,
 };
 use rspack_error::{Result, SerdeResultToRspackResultExt};
@@ -58,7 +58,7 @@ pub(crate) async fn resolve_loader(
   let loader_request = &l.loader;
   let options = l.options.as_deref().unwrap_or("{}");
 
-  if loader_request.starts_with(SWC_LOADER_REQUEST) {
+  if let Some(request) = LoaderRequest::parse_builtin(loader_request, SWC_LOADER_REQUEST) {
     if let Some(loader) = SWC_LOADER_CACHE
       .read()
       .await
@@ -68,9 +68,8 @@ pub(crate) async fn resolve_loader(
     }
 
     let loader = Arc::new(
-      SwcLoader::new(options)
-        .to_rspack_result_with_detail(options, "failed to parse builtin:swc-loader options")?
-        .with_request(loader_request.as_str().into()),
+      SwcLoader::new(options, request.query().map(Box::from))
+        .to_rspack_result_with_detail(options, "failed to parse builtin:swc-loader options")?,
     );
 
     SWC_LOADER_CACHE.write().await.insert(

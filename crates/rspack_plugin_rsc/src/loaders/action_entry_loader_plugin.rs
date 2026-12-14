@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use rspack_core::{
-  BoxLoader, Context, ModuleFactoryCreateData, ModuleRuleUseLoader,
+  BoxLoader, Context, LoaderRequest, ModuleFactoryCreateData, ModuleRuleUseLoader,
   NormalModuleFactoryResolveLoader, Plugin, Resolver,
 };
 use rspack_error::Result;
@@ -48,8 +48,8 @@ pub(crate) async fn resolve_loader(
   _data: &mut ModuleFactoryCreateData,
 ) -> Result<Option<BoxLoader>> {
   let loader_request = &l.loader;
-  if loader_request.starts_with(ACTION_ENTRY_LOADER_REQUEST) {
-    let loader = Arc::new(ActionEntryLoader::new().with_request(loader_request.clone()));
+  if let Some(request) = LoaderRequest::parse_builtin(loader_request, ACTION_ENTRY_LOADER_REQUEST) {
+    let loader = Arc::new(ActionEntryLoader::new(request.query().map(Box::from)));
     return Ok(Some(loader));
   }
   Ok(None)

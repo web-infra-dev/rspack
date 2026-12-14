@@ -31,7 +31,7 @@ impl Dependency for RstestImportDependency {
   fn id(&self) -> &DependencyId {
     self.inner.id()
   }
-  fn resource_identifier(&self) -> Option<&str> {
+  fn resource_identifier(&self) -> Option<std::borrow::Cow<'_, str>> {
     self.inner.resource_identifier()
   }
   fn category(&self) -> &DependencyCategory {
@@ -70,7 +70,7 @@ impl Dependency for RstestImportDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for RstestImportDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     self.inner.request()
   }
   fn user_request(&self) -> &str {

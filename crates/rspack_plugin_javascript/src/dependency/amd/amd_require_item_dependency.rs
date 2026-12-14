@@ -1,8 +1,8 @@
-use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
+use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AffectType, AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
-  ModuleDependency, TemplateContext, TemplateReplaceSource,
+  ModuleDependency, Request, TemplateContext, TemplateReplaceSource,
 };
 use rspack_intern::Atom;
 
@@ -10,8 +10,7 @@ use rspack_intern::Atom;
 #[derive(Debug)]
 pub struct AMDRequireItemDependency {
   id: DependencyId,
-  #[cacheable(with=AsPreset)]
-  request: Atom,
+  request: Request,
   range: Option<DependencyRange>,
   optional: bool,
 }
@@ -20,7 +19,7 @@ impl AMDRequireItemDependency {
   pub fn new(request: Atom, range: Option<DependencyRange>) -> Self {
     Self {
       id: DependencyId::new(),
-      request,
+      request: request.into(),
       range,
       optional: false,
     }
@@ -56,7 +55,7 @@ impl Dependency for AMDRequireItemDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for AMDRequireItemDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

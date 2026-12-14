@@ -2,7 +2,7 @@ use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsContextDependency, Dependency, DependencyCodeGeneration, DependencyId, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact,
-  ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport, RuntimeSpec,
+  ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport, Request, RuntimeSpec,
   TemplateContext, TemplateReplaceSource,
 };
 
@@ -11,7 +11,7 @@ use rspack_core::{
 pub struct IsIncludeDependency {
   pub range: DependencyRange,
   pub id: DependencyId,
-  pub request: String,
+  pub request: Request,
 }
 
 impl IsIncludeDependency {
@@ -19,7 +19,7 @@ impl IsIncludeDependency {
     Self {
       range,
       id: DependencyId::default(),
-      request,
+      request: request.into(),
     }
   }
 }
@@ -61,7 +61,7 @@ impl ModuleDependency for IsIncludeDependency {
     true
   }
 
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 }

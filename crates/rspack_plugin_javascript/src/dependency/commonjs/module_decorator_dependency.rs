@@ -29,8 +29,10 @@ impl ModuleDecoratorDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ModuleDecoratorDependency {
-  fn request(&self) -> &str {
-    "self"
+  fn request(&self) -> &rspack_core::Request {
+    static REQUEST: std::sync::LazyLock<rspack_core::Request> =
+      std::sync::LazyLock::new(|| rspack_core::Request::raw("self"));
+    &REQUEST
   }
 }
 
@@ -58,8 +60,8 @@ impl Dependency for ModuleDecoratorDependency {
     &self.id
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    Some("self")
+  fn resource_identifier(&self) -> Option<std::borrow::Cow<'_, str>> {
+    Some(std::borrow::Cow::Borrowed("self"))
   }
 
   fn dependency_type(&self) -> &DependencyType {

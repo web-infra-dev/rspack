@@ -1,11 +1,11 @@
+use std::borrow::Cow;
+
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::Identifier;
 use rspack_core::{
   AsModuleDependency, ContextDependency, ContextOptions, Dependency, DependencyCategory,
   DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportsInfoArtifact, ImportAttributes, ModuleGraph,
-  ModuleGraphCacheArtifact, ReferencedSpecifier, ResourceIdentifier, TemplateContext,
-  TemplateReplaceSource,
+  ModuleGraphCacheArtifact, ReferencedSpecifier, TemplateContext, TemplateReplaceSource,
 };
 use rspack_error::Diagnostic;
 use rspack_util::json_stringify;
@@ -14,13 +14,12 @@ use super::{
   context_dependency_template_as_require_call, create_resource_identifier_for_context_dependency,
 };
 
-fn create_resource_identifier(options: &ContextOptions) -> Identifier {
-  let mut resource_identifier =
-    create_resource_identifier_for_context_dependency(None, options).to_string();
+fn create_resource_identifier(options: &ContextOptions) -> String {
+  let mut resource_identifier = create_resource_identifier_for_context_dependency(None, options);
   if let Some(attributes) = &options.attributes {
     resource_identifier.push_str(&json_stringify(attributes));
   }
-  resource_identifier.into()
+  resource_identifier
 }
 
 #[cacheable]
@@ -30,7 +29,6 @@ pub struct ImportContextDependency {
   options: ContextOptions,
   range: DependencyRange,
   value_range: DependencyRange,
-  resource_identifier: ResourceIdentifier,
   optional: bool,
   critical: rspack_core::DependencyCriticalState,
 }
@@ -44,7 +42,6 @@ impl ImportContextDependency {
   ) -> Self {
     Self {
       id: DependencyId::new(),
-      resource_identifier: create_resource_identifier(&options),
       range,
       value_range,
       optional,
@@ -55,7 +52,6 @@ impl ImportContextDependency {
 
   pub fn set_referenced_specifiers(&mut self, referenced_specifiers: Vec<ReferencedSpecifier>) {
     self.options.referenced_specifiers = Some(referenced_specifiers);
-    self.resource_identifier = create_resource_identifier(&self.options);
   }
 }
 
@@ -108,12 +104,12 @@ impl ContextDependency for ImportContextDependency {
     &self.options
   }
 
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.options.request
   }
 
-  fn resource_identifier(&self) -> &str {
-    &self.resource_identifier
+  fn resource_identifier(&self) -> Cow<'_, str> {
+    Cow::Owned(create_resource_identifier(&self.options))
   }
 
   fn get_optional(&self) -> bool {

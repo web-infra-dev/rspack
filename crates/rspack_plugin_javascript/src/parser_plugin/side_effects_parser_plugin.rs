@@ -680,7 +680,8 @@ fn try_extract_deferred_check<'key>(
       let Some(dependency) = dependency.downcast_ref::<ESMImportSideEffectDependency>() else {
         return false;
       };
-      dependency.request() == data.source && data.attributes.as_ref() == dependency.get_attributes()
+      dependency.request() == &data.source
+        && data.attributes.as_ref() == dependency.get_attributes()
     })
     .map(|dependency| DeferredPureCheck {
       atom: data

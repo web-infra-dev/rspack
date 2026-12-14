@@ -1,4 +1,4 @@
-use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
+use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
   DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
@@ -17,8 +17,7 @@ pub const IMPORT_META_RSC_BINDING: &str = "__rspack_import_meta_rsc__";
 #[derive(Debug)]
 pub struct ImportMetaRscDependency {
   id: DependencyId,
-  #[cacheable(with=AsPreset)]
-  request: Atom,
+  request: rspack_core::Request,
   importer: String,
   range: Option<DependencyRange>,
   loc: Option<DependencyLocation>,
@@ -28,7 +27,7 @@ impl ImportMetaRscDependency {
   pub fn new(importer: String, range: DependencyRange, loc: Option<DependencyLocation>) -> Self {
     Self {
       id: DependencyId::new(),
-      request: Atom::from("react"),
+      request: "react".into(),
       importer,
       range: Some(range),
       loc,
@@ -38,7 +37,7 @@ impl ImportMetaRscDependency {
   pub fn new_without_replacement(importer: String, loc: Option<DependencyLocation>) -> Self {
     Self {
       id: DependencyId::new(),
-      request: Atom::from("react"),
+      request: "react".into(),
       importer,
       range: None,
       loc,
@@ -85,7 +84,7 @@ impl Dependency for ImportMetaRscDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ImportMetaRscDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.request
   }
 

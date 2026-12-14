@@ -26,7 +26,7 @@ use rspack_core::{
   },
 };
 use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
-use rspack_loader_runner::Identifier;
+use rspack_loader_runner::LoaderRequest;
 use tokio::sync::Mutex;
 
 pub mod config;
@@ -41,7 +41,7 @@ pub type LightningcssLoaderVisitor = Box<dyn Send + Fn(&mut StyleSheet<'static>)
 #[cacheable]
 #[derive(Debug)]
 pub struct LightningCssLoader {
-  request: Identifier,
+  query: Option<Box<str>>,
   #[debug(skip)]
   #[cacheable(with=Skip)]
   visitors: Option<Mutex<Vec<LightningcssLoaderVisitor>>>,
@@ -52,10 +52,10 @@ impl LightningCssLoader {
   pub fn new(
     visitors: Option<Vec<LightningcssLoaderVisitor>>,
     config: Config,
-    request: &str,
+    query: Option<Box<str>>,
   ) -> Self {
     Self {
-      request: request.into(),
+      query,
       visitors: visitors.map(|v| Mutex::new(v)),
       config,
     }
@@ -356,8 +356,11 @@ impl LightningCssLoader {
 #[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for LightningCssLoader {
-  fn request(&self) -> Cow<'_, str> {
-    Cow::Borrowed(self.request.as_str())
+  fn request(&self) -> LoaderRequest<'_> {
+    LoaderRequest::Builtin {
+      name: LIGHTNINGCSS_LOADER_REQUEST,
+      query: self.query.as_deref(),
+    }
   }
 
   #[tracing::instrument("loader:lightningcss", skip_all, fields(

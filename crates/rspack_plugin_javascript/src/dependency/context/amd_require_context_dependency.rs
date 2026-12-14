@@ -1,9 +1,11 @@
+use std::borrow::Cow;
+
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsModuleDependency, ContextDependency, ContextOptions, Dependency, DependencyCategory,
   DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportsInfoArtifact, ModuleGraph,
-  ModuleGraphCacheArtifact, ResourceIdentifier, TemplateContext, TemplateReplaceSource,
+  ModuleGraphCacheArtifact, TemplateContext, TemplateReplaceSource,
 };
 use rspack_error::Diagnostic;
 
@@ -16,7 +18,6 @@ use super::{
 pub struct AMDRequireContextDependency {
   id: DependencyId,
   range: DependencyRange,
-  resource_identifier: ResourceIdentifier,
   options: ContextOptions,
   optional: bool,
   critical: rspack_core::DependencyCriticalState,
@@ -24,11 +25,9 @@ pub struct AMDRequireContextDependency {
 
 impl AMDRequireContextDependency {
   pub fn new(options: ContextOptions, range: DependencyRange, optional: bool) -> Self {
-    let resource_identifier = create_resource_identifier_for_context_dependency(None, &options);
     Self {
       range,
       options,
-      resource_identifier,
       optional,
       id: DependencyId::new(),
       critical: Default::default(),
@@ -73,7 +72,7 @@ impl Dependency for AMDRequireContextDependency {
 }
 
 impl ContextDependency for AMDRequireContextDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &rspack_core::Request {
     &self.options.request
   }
 
@@ -81,8 +80,11 @@ impl ContextDependency for AMDRequireContextDependency {
     &self.options
   }
 
-  fn resource_identifier(&self) -> &str {
-    &self.resource_identifier
+  fn resource_identifier(&self) -> Cow<'_, str> {
+    Cow::Owned(create_resource_identifier_for_context_dependency(
+      None,
+      &self.options,
+    ))
   }
 
   fn get_optional(&self) -> bool {

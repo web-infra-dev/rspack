@@ -3,7 +3,7 @@ use rspack_cacheable::{cacheable, cacheable_dyn};
 use super::AffectType;
 use crate::{
   AsContextDependency, AsDependencyCodeGeneration, Context, Dependency, DependencyCategory,
-  DependencyId, DependencyType, ModuleDependency,
+  DependencyId, DependencyType, ModuleDependency, Request,
 };
 
 #[cacheable]
@@ -11,13 +11,13 @@ use crate::{
 pub struct LoaderImportDependency {
   id: DependencyId,
   context: Context,
-  request: String,
+  request: Request,
 }
 
 impl LoaderImportDependency {
   pub fn new(request: String, context: Context) -> Self {
     Self {
-      request,
+      request: request.into(),
       context,
       id: DependencyId::new(),
     }
@@ -68,7 +68,7 @@ impl Dependency for LoaderImportDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for LoaderImportDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

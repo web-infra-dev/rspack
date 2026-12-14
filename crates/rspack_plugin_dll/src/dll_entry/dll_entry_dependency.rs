@@ -40,8 +40,10 @@ impl DllEntryDependency {
 // So we impl ModuleDependency for [DllEntryDependency]
 #[cacheable_dyn]
 impl ModuleDependency for DllEntryDependency {
-  fn request(&self) -> &str {
-    "dll main"
+  fn request(&self) -> &rspack_core::Request {
+    static REQUEST: std::sync::LazyLock<rspack_core::Request> =
+      std::sync::LazyLock::new(|| rspack_core::Request::raw("dll main"));
+    &REQUEST
   }
 }
 

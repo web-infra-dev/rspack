@@ -119,7 +119,7 @@ pub(crate) async fn complete_isolated_dts_outputs(
         continue;
       };
 
-      let resource_path = resource.path.node_normalize();
+      let resource_path = resource.file.path().node_normalize();
       let resource_path_str = resource_path.as_str();
       let resource_extension = resource_path.extension();
       let is_declaration_file = resource_path_str.ends_with(".d.ts")

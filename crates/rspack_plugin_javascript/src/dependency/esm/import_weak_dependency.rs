@@ -1,16 +1,18 @@
+use std::borrow::Cow;
+
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{AsCacheable, AsOption, AsPreset, AsVec},
+  with::{AsCacheable, AsOption, AsVec},
 };
 use rspack_core::{
   AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact,
   ImportAttributes, ImportPhase, ModuleDependency, ModuleGraphCacheArtifact, ReferencedSpecifier,
-  ResourceIdentifier, TemplateContext, TemplateReplaceSource,
-  create_dynamic_import_referenced_exports, create_exports_object_referenced,
+  Request, TemplateContext, TemplateReplaceSource, create_dynamic_import_referenced_exports,
+  create_exports_object_referenced,
 };
 
-use super::create_resource_identifier_for_esm_dependency;
+use super::create_resource_identifier_string_for_esm_dependency;
 use crate::Atom;
 
 // Align with webpack's ImportWeakDependency:
@@ -19,14 +21,12 @@ use crate::Atom;
 #[derive(Debug)]
 pub struct ImportWeakDependency {
   id: DependencyId,
-  #[cacheable(with=AsPreset)]
-  request: Atom,
+  request: Request,
   range: DependencyRange,
   #[cacheable(with=AsOption<AsVec<AsCacheable>>)]
   referenced_specifiers: Option<Vec<ReferencedSpecifier>>,
   attributes: Option<ImportAttributes>,
   phase: ImportPhase,
-  resource_identifier: ResourceIdentifier,
   optional: bool,
 }
 
@@ -38,16 +38,13 @@ impl ImportWeakDependency {
     phase: ImportPhase,
     optional: bool,
   ) -> Self {
-    let resource_identifier =
-      create_resource_identifier_for_esm_dependency(request.as_str(), phase, attributes.as_ref());
     Self {
-      request,
+      request: request.into(),
       range,
       id: DependencyId::new(),
       referenced_specifiers: None,
       attributes,
       phase,
-      resource_identifier,
       optional,
     }
   }
@@ -63,8 +60,14 @@ impl Dependency for ImportWeakDependency {
     &self.id
   }
 
-  fn resource_identifier(&self) -> Option<&str> {
-    Some(&self.resource_identifier)
+  fn resource_identifier(&self) -> Option<Cow<'_, str>> {
+    Some(Cow::Owned(
+      create_resource_identifier_string_for_esm_dependency(
+        self.request.as_str(),
+        self.phase,
+        self.attributes.as_ref(),
+      ),
+    ))
   }
 
   fn category(&self) -> &DependencyCategory {
@@ -132,7 +135,7 @@ impl Dependency for ImportWeakDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ImportWeakDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

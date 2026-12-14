@@ -432,7 +432,7 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
           let dep = module_graph.dependency_by_id(dep_id);
           dep
             .as_module_dependency()
-            .map(|module_dep| (dep.get_context(), module_dep.request()))
+            .map(|module_dep| (dep.get_context(), module_dep.request().as_str()))
         };
         // A dynamic entry whose options changed gets a new dep id for the same
         // context and request, so the proxy is not stale and must still be

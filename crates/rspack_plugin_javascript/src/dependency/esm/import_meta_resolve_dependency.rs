@@ -2,7 +2,7 @@ use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact,
-  ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport, RuntimeSpec,
+  ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport, Request, RuntimeSpec,
   TemplateContext, TemplateReplaceSource,
 };
 
@@ -10,7 +10,7 @@ use rspack_core::{
 #[derive(Debug)]
 pub struct ImportMetaResolveDependency {
   pub id: DependencyId,
-  pub request: String,
+  pub request: Request,
   range: DependencyRange,
   optional: bool,
 }
@@ -19,7 +19,7 @@ impl ImportMetaResolveDependency {
   pub fn new(request: String, range: DependencyRange, optional: bool) -> Self {
     Self {
       range,
-      request,
+      request: request.into(),
       optional,
       id: DependencyId::new(),
     }
@@ -61,7 +61,7 @@ impl Dependency for ImportMetaResolveDependency {
 
 #[cacheable_dyn]
 impl ModuleDependency for ImportMetaResolveDependency {
-  fn request(&self) -> &str {
+  fn request(&self) -> &Request {
     &self.request
   }
 

@@ -26,7 +26,7 @@ impl ModuleFactory for ProvideSharedModuleFactory {
         dep.share_scope.clone(),
         dep.name.clone(),
         dep.version.clone(),
-        dep.request().to_owned(),
+        dep.request().to_string(),
         dep.eager,
         dep.singleton,
         dep.required_version.clone(),
