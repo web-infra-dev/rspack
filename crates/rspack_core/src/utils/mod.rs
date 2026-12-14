@@ -160,7 +160,7 @@ pub fn get_module_hashbang(
   build_info
     .extras
     .get("hashbang")
-    .and_then(|v| v.as_str())
+    .and_then(|v| v.as_ref()?.as_str())
     .map(|s| s.to_string())
 }
 
@@ -187,7 +187,7 @@ pub fn get_module_directives(
   build_info
     .extras
     .get("react_directives")
-    .and_then(|v| v.as_array())
+    .and_then(|v| v.as_ref()?.as_array())
     .map(|arr| {
       arr
         .iter()

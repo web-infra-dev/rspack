@@ -71,68 +71,6 @@ thread_local! {
 static STALE_BUILD_INFO_COUNT: AtomicUsize = AtomicUsize::new(0);
 static STALE_BUILD_INFO: LazyLock<FxDashMap<CompilerId, IdentifierDashMap<()>>> =
   LazyLock::new(Default::default);
-static BUILD_INFO_UNDEFINED_KEYS_COUNT: AtomicUsize = AtomicUsize::new(0);
-static BUILD_INFO_UNDEFINED_KEYS: LazyLock<FxDashMap<CompilerId, IdentifierDashMap<Vec<String>>>> =
-  LazyLock::new(Default::default);
-
-pub(crate) fn get_build_info_undefined_keys(
-  compiler_id: CompilerId,
-  identifier: &ModuleIdentifier,
-) -> Vec<String> {
-  if BUILD_INFO_UNDEFINED_KEYS_COUNT.load(Ordering::Acquire) == 0 {
-    return Vec::new();
-  }
-  BUILD_INFO_UNDEFINED_KEYS
-    .get(&compiler_id)
-    .and_then(|modules| modules.get(identifier).map(|entry| entry.value().clone()))
-    .unwrap_or_default()
-}
-
-pub(crate) fn set_build_info_undefined_keys(
-  compiler_id: CompilerId,
-  identifier: ModuleIdentifier,
-  keys: Vec<String>,
-) -> bool {
-  if keys.is_empty() {
-    if BUILD_INFO_UNDEFINED_KEYS_COUNT.load(Ordering::Acquire) == 0 {
-      return false;
-    }
-    let removed = BUILD_INFO_UNDEFINED_KEYS
-      .get(&compiler_id)
-      .and_then(|modules| modules.remove(&identifier))
-      .is_some();
-    if removed {
-      BUILD_INFO_UNDEFINED_KEYS_COUNT.fetch_sub(1, Ordering::AcqRel);
-    }
-    return removed;
-  }
-  let update = |modules: &IdentifierDashMap<Vec<String>>| -> bool {
-    let mut changed = false;
-    let mut keys = Some(keys);
-    modules
-      .entry(identifier)
-      .and_modify(|existing| {
-        let next = keys.take().expect("keys only taken once");
-        if *existing != next {
-          *existing = next;
-          changed = true;
-        }
-      })
-      .or_insert_with(|| {
-        // Increment while holding the shard write lock so a concurrent remove
-        // cannot observe this entry and underflow the counter first.
-        BUILD_INFO_UNDEFINED_KEYS_COUNT.fetch_add(1, Ordering::Release);
-        changed = true;
-        keys.take().expect("keys only taken once")
-      });
-    changed
-  };
-  if let Some(modules) = BUILD_INFO_UNDEFINED_KEYS.get(&compiler_id) {
-    return update(modules.value());
-  }
-  let modules = BUILD_INFO_UNDEFINED_KEYS.entry(compiler_id).or_default();
-  update(modules.value())
-}
 
 pub(crate) fn mark_build_info_stale(compiler_id: CompilerId, identifier: ModuleIdentifier) {
   let insert = |modules: &IdentifierDashMap<()>| {
@@ -330,12 +268,6 @@ pub(crate) fn cleanup_compiler(compiler_id: &CompilerId) {
       STALE_BUILD_INFO_COUNT.fetch_sub(removed, Ordering::AcqRel);
     }
   }
-  if let Some((_, modules)) = BUILD_INFO_UNDEFINED_KEYS.remove(compiler_id) {
-    let removed = modules.len();
-    if removed > 0 {
-      BUILD_INFO_UNDEFINED_KEYS_COUNT.fetch_sub(removed, Ordering::AcqRel);
-    }
-  }
   let removed = MODULE_INSTANCE_REFS.with_borrow_mut(|instances| instances.remove(compiler_id));
   if let Some(modules) = &removed {
     for instance in modules.values() {
@@ -357,19 +289,6 @@ pub(crate) fn cleanup_modules(compiler_id: &CompilerId, identifiers: &[ModuleIde
     }
     if removed_count > 0 {
       STALE_BUILD_INFO_COUNT.fetch_sub(removed_count, Ordering::AcqRel);
-    }
-  }
-  if BUILD_INFO_UNDEFINED_KEYS_COUNT.load(Ordering::Acquire) != 0
-    && let Some(modules) = BUILD_INFO_UNDEFINED_KEYS.get(compiler_id)
-  {
-    let mut removed_count = 0;
-    for identifier in identifiers {
-      if modules.remove(identifier).is_some() {
-        removed_count += 1;
-      }
-    }
-    if removed_count > 0 {
-      BUILD_INFO_UNDEFINED_KEYS_COUNT.fetch_sub(removed_count, Ordering::AcqRel);
     }
   }
   let removed = MODULE_INSTANCE_REFS.with_borrow_mut(|instances| {

@@ -9,7 +9,9 @@ use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Unsupported},
+  with::{
+    AsCacheable, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Unsupported,
+  },
 };
 use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnosable, Diagnostic, Result};
@@ -473,8 +475,9 @@ pub struct BuildInfo {
   pub isolated_dts: Option<Box<IsolatedDts>>,
   /// Stores external fields from the JS side (Record<string, any>),
   /// while other properties are stored in KnownBuildInfo.
-  #[cacheable(with=AsPreset)]
-  pub extras: serde_json::Map<String, serde_json::Value>,
+  /// `None` preserves own properties explicitly assigned `undefined`.
+  #[cacheable(with=AsMap<AsCacheable, AsOption<AsPreset>>)]
+  pub extras: FxIndexMap<String, Option<serde_json::Value>>,
   #[cacheable(with=AsVec)]
   pub deferred_pure_checks: HashSet<DeferredPureCheck>,
 }
