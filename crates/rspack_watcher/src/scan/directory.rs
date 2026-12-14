@@ -412,6 +412,7 @@ pub(super) async fn scan_watched_directory(
   let Some(diff) = task.commit(|dw| {
     dw.mark_exists_on_disk(true);
     manager.absent_dws.remove(dir);
+    manager.clear_swept_absent_ancestors(dir);
     if config.initial
       && let Some(mtime) = dir_mtime
     {

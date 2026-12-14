@@ -3609,7 +3609,7 @@ impl OptimizationOptionsBuilder {
     }
     let module_ids = w!(self.module_ids, {
       if production {
-        "deterministic".to_string()
+        "compact-hashed".to_string()
       } else if development {
         "named".to_string()
       } else {
@@ -3657,7 +3657,7 @@ impl OptimizationOptionsBuilder {
 
     let chunk_ids = w!(self.chunk_ids, {
       if production {
-        "deterministic".to_string()
+        "compact-hashed".to_string()
       } else if development {
         "named".to_string()
       } else {

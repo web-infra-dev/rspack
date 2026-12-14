@@ -10,6 +10,7 @@ use crate::{
   FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   paths::LogicalPath,
+  time::ReportedBaseline,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
@@ -17,6 +18,7 @@ use crate::{
 pub(super) struct RemoveOptions {
   pub(super) initial_missing: bool,
   pub(super) is_scan: bool,
+  pub(super) is_disk: bool,
   pub(super) now: u64,
 }
 
@@ -57,15 +59,18 @@ impl RemoveAccumulator {
       }
     }
 
-    for logical in direct_logical_deps {
-      let logical = logical.into_interned();
-      acc.direct_file_deps.insert(logical.clone());
-      acc.associated.push(logical.clone(), FsEventKind::Remove);
-      acc.raw.push(logical, FsEventKind::Remove);
-    }
-
-    acc.file_or_missing_deps = acc.direct_file_deps.clone();
+    acc.record_removed_files(direct_logical_deps);
     acc
+  }
+
+  fn record_removed_files(&mut self, logicals: Vec<LogicalPath>) {
+    for logical in logicals {
+      let logical = logical.into_interned();
+      self.direct_file_deps.insert(logical.clone());
+      self.file_or_missing_deps.insert(logical.clone());
+      self.associated.push(logical.clone(), FsEventKind::Remove);
+      self.raw.push(logical, FsEventKind::Remove);
+    }
   }
 
   fn into_resolved(
@@ -131,6 +136,57 @@ pub(super) fn handle_remove_event(
   acc.into_resolved(target, options.initial_missing)
 }
 
+fn collect_removed_dir_file_subs(
+  manager: &WatcherManager,
+  dir: &InternedPath,
+  out: &mut Vec<LogicalPath>,
+) {
+  let Some(mut dw) = manager.directories.get_mut(dir) else {
+    return;
+  };
+  let file_subs = dw.entry_subscribers().collect_file_subscribers();
+  for (file_path, logicals) in file_subs {
+    let was_present = dw
+      .files
+      .get(&file_path)
+      .is_some_and(|rec| rec.time.is_some() && rec.reported != ReportedBaseline::Absent);
+    if was_present {
+      dw.mark_reported_absent(&file_path);
+      out.extend(logicals);
+    }
+  }
+}
+
+fn collect_removed_subtree_file_subs(
+  manager: &WatcherManager,
+  root: &InternedPath,
+  include_root: bool,
+  descendants: &[InternedPath],
+  out: &mut Vec<LogicalPath>,
+) {
+  if include_root {
+    collect_removed_dir_file_subs(manager, root, out);
+  }
+  for dw_key in descendants {
+    collect_removed_dir_file_subs(manager, dw_key, out);
+  }
+}
+
+fn collect_descendant_dws(manager: &WatcherManager, root: &InternedPath) -> Vec<InternedPath> {
+  if !manager.has_descendant_dw(root) {
+    return Vec::new();
+  }
+  manager
+    .directories
+    .iter()
+    .filter(|entry| {
+      let key = entry.key();
+      *key != *root && key.starts_with(root)
+    })
+    .map(|entry| entry.key().clone())
+    .collect()
+}
+
 fn clear_removed_target(
   manager: &WatcherManager,
   target: &EventTarget<'_>,
@@ -148,10 +204,18 @@ fn clear_removed_target(
           .files
           .get(target.path)
           .is_some_and(|rec| rec.time.is_some());
+      let already_reported_absent = options.is_disk
+        && !was_dir
+        && dw
+          .files
+          .get(target.path)
+          .is_some_and(|rec| rec.time.is_none() && rec.reported == ReportedBaseline::Absent);
       let is_file_or_missing = dw.entry_subscribers().has_file_or_missing(target.path);
       direct_logical_deps = if options.initial_missing {
         dw.entry_subscribers()
           .initial_missing_logical_paths(target.path)
+      } else if already_reported_absent {
+        Vec::new()
       } else {
         dw.entry_subscribers()
           .file_or_missing_logical_paths(target.path, true, true)
@@ -170,22 +234,36 @@ fn clear_removed_target(
     });
   }
 
-  if was_dir || manager.directories.contains_key(&target.norm) {
-    manager.handle_directory_removed(&target.norm);
-  }
+  let target_is_dir = was_dir || manager.directories.contains_key(&target.norm);
+  let sweep_target = (target_is_dir || (!was_file && manager.has_descendant_dw(&target.norm)))
+    && !manager.is_subtree_swept(&target.norm);
+  if sweep_target {
+    // Publish before sweeping so any concurrent scan commit on a recreated
+    // descendant invalidates this marker rather than being overwritten by it.
+    manager.mark_subtree_swept(&target.norm);
+    let affected_dws = if !was_file {
+      collect_descendant_dws(manager, &target.norm)
+    } else {
+      Vec::new()
+    };
 
-  // If an unwatched ancestor directory moved away (e.g. `parent` moved while
-  // only `parent/ctx` is watched), sweep descendant DWs cleanly.
-  if !was_file && manager.has_descendant_dw(&target.norm) {
-    let affected_dws: Vec<InternedPath> = manager
-      .directories
-      .iter()
-      .filter(|entry| {
-        let key = entry.key();
-        *key != target.norm && key.starts_with(&target.norm)
-      })
-      .map(|entry| entry.key().clone())
-      .collect();
+    // Collect previously observed explicit file subscribers before clearing
+    // directory snapshots so nested sweeps (including `initial_missing` scans)
+    // do not erase `files` records without reporting removals.
+    collect_removed_subtree_file_subs(
+      manager,
+      &target.norm,
+      target_is_dir,
+      &affected_dws,
+      &mut direct_logical_deps,
+    );
+
+    if target_is_dir {
+      manager.handle_directory_removed(&target.norm);
+    }
+
+    // If an unwatched ancestor directory moved away (e.g. `parent` moved while
+    // only `parent/ctx` is watched), sweep descendant DWs cleanly.
     for dw_key in affected_dws {
       manager.handle_directory_removed(&dw_key);
     }
@@ -211,7 +289,23 @@ fn propagate_removed_ancestors(
         checking_disk = false;
       } else {
         analyzer.invalidate_path(&ancestor);
-        manager.handle_directory_removed(&ancestor);
+        if !manager.is_subtree_swept(&ancestor) {
+          manager.mark_subtree_swept(&ancestor);
+          let descendants = collect_descendant_dws(manager, &ancestor);
+          let mut removed_files = Vec::new();
+          collect_removed_subtree_file_subs(
+            manager,
+            &ancestor,
+            true,
+            &descendants,
+            &mut removed_files,
+          );
+          acc.record_removed_files(removed_files);
+          manager.handle_directory_removed(&ancestor);
+          for dw_key in descendants {
+            manager.handle_directory_removed(&dw_key);
+          }
+        }
         record_ancestor_removal(
           manager,
           &ancestor,

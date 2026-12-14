@@ -61,8 +61,10 @@ rspack --mode=production
 - 将 [optimization.concatenateModules](/config/optimization#optimizationconcatenatemodules) 的默认值设置为 `true`，以启用模块串联（scope hoisting）。
 - 将 [optimization.sideEffects](/config/optimization#optimizationsideeffects) 的默认值设置为 `true`，结合包的 `sideEffects` 信息跳过无副作用模块。
 - 将 [optimization.usedExports](/config/optimization#optimizationusedexports)、[optimization.mangleExports](/config/optimization#optimizationmangleexports) 和 [optimization.innerGraph](/config/optimization#optimizationinnergraph) 的默认值设置为 `true`，以增强 tree shaking 和导出压缩。
-- 将 [optimization.moduleIds](/config/optimization#optimizationmoduleids) 和 [optimization.chunkIds](/config/optimization#optimizationchunkids) 的默认值设置为 `'deterministic'`，提升长期缓存稳定性。
+- 将 [optimization.moduleIds](/config/optimization#optimizationmoduleids) 和 [optimization.chunkIds](/config/optimization#optimizationchunkids) 的默认值设置为 `'compact-hashed'`，生成更短且稳定的 ID。
 - 将 [optimization.realContentHash](/config/optimization#optimizationrealcontenthash) 的默认值设置为 `true`。
+
+如需继续使用原有的生产模式 ID 算法，可将 `optimization.moduleIds` 和 `optimization.chunkIds` 显式设置为 `'deterministic'`。
 
 ### development
 

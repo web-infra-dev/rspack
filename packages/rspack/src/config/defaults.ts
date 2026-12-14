@@ -1214,13 +1214,13 @@ const applyOptimizationDefaults = (
 ) => {
   D(optimization, 'removeEmptyChunks', true);
   D(optimization, 'mergeDuplicateChunks', true);
-  F(optimization, 'moduleIds', (): 'natural' | 'named' | 'deterministic' => {
-    if (production) return 'deterministic';
+  F(optimization, 'moduleIds', (): 'natural' | 'named' | 'compact-hashed' => {
+    if (production) return 'compact-hashed';
     if (development) return 'named';
     return 'natural';
   });
-  F(optimization, 'chunkIds', (): 'natural' | 'named' | 'deterministic' => {
-    if (production) return 'deterministic';
+  F(optimization, 'chunkIds', (): 'natural' | 'named' | 'compact-hashed' => {
+    if (production) return 'compact-hashed';
     if (development) return 'named';
     return 'natural';
   });

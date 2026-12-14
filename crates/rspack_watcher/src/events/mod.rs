@@ -103,6 +103,7 @@ pub(crate) async fn process_watch_event(
         RemoveOptions {
           initial_missing,
           is_scan: matches!(origin, EventOrigin::Scan),
+          is_disk: matches!(origin, EventOrigin::Disk { .. }),
           now,
         },
       );
@@ -111,7 +112,10 @@ pub(crate) async fn process_watch_event(
       kind,
       replaced_on_disk,
       entry,
-    } => (kind, replaced_on_disk, entry),
+    } => {
+      manager.clear_swept_absent_ancestors(&target.norm);
+      (kind, replaced_on_disk, entry)
+    }
   };
 
   if manager.follow_symlinks
