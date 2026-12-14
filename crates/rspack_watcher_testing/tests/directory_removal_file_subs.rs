@@ -407,3 +407,55 @@ async fn repeated_child_removals_in_removed_tree_report_once_and_reset_on_reappe
     .expect("receive second tree removal");
   assert_eq!(removed_again, vec![(intern(sample), FsEventKind::Remove)]);
 }
+
+#[tokio::test]
+async fn initial_missing_scan_clearing_missing_ancestor_reports_existing_sibling_file() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let dir = root.join("src/dir");
+  let existing = dir.join("sub1/existing.js");
+  let new_missing = dir.join("sub2/new_file.js");
+  let aged = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+
+  write_with_mtime(&existing, "export default 1;\n", aged);
+
+  let mut analyzer = DirectoryAnalyzer::default();
+  analyzer
+    .update(
+      (vec![intern(&existing)], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+    )
+    .await
+    .expect("register existing file");
+  scan_and_wait(&mut analyzer, aged, &[&existing]).await;
+
+  // Remove the shared ancestor before any native removal event is delivered,
+  // then register and scan a new missing file under a sibling subdirectory.
+  fs::remove_dir_all(&dir).expect("remove src/dir");
+  analyzer
+    .update(
+      (vec![intern(&new_missing)], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+    )
+    .await
+    .expect("register new missing sibling file");
+  analyzer.scan(SystemTime::now());
+
+  let batch = tokio::time::timeout(Duration::from_secs(2), analyzer.next_events())
+    .await
+    .expect("receive initial_missing scan removal batch");
+  assert!(
+    batch.contains(&(intern(&new_missing), FsEventKind::Remove)),
+    "expected initial_missing removal for new_file.js, got {batch:?}"
+  );
+  assert!(
+    batch.contains(&(intern(&existing), FsEventKind::Remove)),
+    "expected previously present sibling existing.js removal before ancestor sweep clears snapshot, got {batch:?}"
+  );
+}

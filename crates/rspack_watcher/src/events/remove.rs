@@ -124,7 +124,7 @@ pub(super) fn handle_remove_event(
     direct_logical_deps,
     options.initial_missing,
   );
-  propagate_removed_ancestors(manager, analyzer, target, options, &mut acc);
+  propagate_removed_ancestors(manager, analyzer, target, options.now, &mut acc);
 
   if options.is_scan {
     analyzer.invalidate_path(target.path);
@@ -238,28 +238,25 @@ fn clear_removed_target(
   let sweep_target = (target_is_dir || (!was_file && manager.has_descendant_dw(&target.norm)))
     && !manager.is_subtree_swept(&target.norm);
   if sweep_target {
-    if !options.initial_missing {
-      // Publish before sweeping so any concurrent scan commit on a recreated
-      // descendant invalidates this marker rather than being overwritten by it.
-      manager.mark_subtree_swept(&target.norm);
-    }
+    // Publish before sweeping so any concurrent scan commit on a recreated
+    // descendant invalidates this marker rather than being overwritten by it.
+    manager.mark_subtree_swept(&target.norm);
     let affected_dws = if !was_file {
       collect_descendant_dws(manager, &target.norm)
     } else {
       Vec::new()
     };
 
-    // Collect explicit file subscribers before clearing directory snapshots so
-    // nested directory sweeps do not erase `files` records first.
-    if !options.initial_missing {
-      collect_removed_subtree_file_subs(
-        manager,
-        &target.norm,
-        target_is_dir,
-        &affected_dws,
-        &mut direct_logical_deps,
-      );
-    }
+    // Collect previously observed explicit file subscribers before clearing
+    // directory snapshots so nested sweeps (including `initial_missing` scans)
+    // do not erase `files` records without reporting removals.
+    collect_removed_subtree_file_subs(
+      manager,
+      &target.norm,
+      target_is_dir,
+      &affected_dws,
+      &mut direct_logical_deps,
+    );
 
     if target_is_dir {
       manager.handle_directory_removed(&target.norm);
@@ -281,7 +278,7 @@ fn propagate_removed_ancestors(
   manager: &WatcherManager,
   analyzer: &RecommendedAnalyzer,
   target: &EventTarget<'_>,
-  options: RemoveOptions,
+  now: u64,
   acc: &mut RemoveAccumulator,
 ) {
   let mut checking_disk = true;
@@ -293,21 +290,17 @@ fn propagate_removed_ancestors(
       } else {
         analyzer.invalidate_path(&ancestor);
         if !manager.is_subtree_swept(&ancestor) {
-          if !options.initial_missing {
-            manager.mark_subtree_swept(&ancestor);
-          }
+          manager.mark_subtree_swept(&ancestor);
           let descendants = collect_descendant_dws(manager, &ancestor);
-          if !options.initial_missing {
-            let mut removed_files = Vec::new();
-            collect_removed_subtree_file_subs(
-              manager,
-              &ancestor,
-              true,
-              &descendants,
-              &mut removed_files,
-            );
-            acc.record_removed_files(removed_files);
-          }
+          let mut removed_files = Vec::new();
+          collect_removed_subtree_file_subs(
+            manager,
+            &ancestor,
+            true,
+            &descendants,
+            &mut removed_files,
+          );
+          acc.record_removed_files(removed_files);
           manager.handle_directory_removed(&ancestor);
           for dw_key in descendants {
             manager.handle_directory_removed(&dw_key);
@@ -323,6 +316,6 @@ fn propagate_removed_ancestors(
       }
     }
 
-    record_ancestor_change(manager, &ancestor, Some(options.now), &mut acc.associated);
+    record_ancestor_change(manager, &ancestor, Some(now), &mut acc.associated);
   }
 }
