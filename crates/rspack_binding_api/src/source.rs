@@ -1,5 +1,6 @@
-use std::{cell::Cell, hash::Hash, sync::Arc};
+use std::{borrow::Cow, cell::Cell, hash::Hash, sync::Arc};
 
+use napi::JsString;
 use napi_derive::napi;
 use rspack_core::rspack_sources::{
   BoxSource, CachedSource, ConcatSource, MapOptions, OriginalSource, RawBufferSource,
@@ -125,35 +126,6 @@ impl<'jsobject> TryFrom<JsSourceFromJs<'jsobject>> for BoxSource {
   }
 }
 
-#[napi(object, object_from_js = false)]
-pub struct JsAssetSource<'a> {
-  pub source: BufferSlice<'a>,
-  pub is_text: bool,
-  pub map: Option<String>,
-  pub native_source: JsNativeSource,
-}
-
-impl<'a> JsAssetSource<'a> {
-  pub fn new(env: &'a Env, source: &BoxSource) -> Result<Self> {
-    let value = source.source();
-    let is_text = matches!(value, SourceValue::String(_));
-    let map = if is_text {
-      source.map(&MapOptions::default()).map(|map| map.to_json())
-    } else {
-      None
-    };
-    Ok(Self {
-      // Keep the writable JS buffer separate from the immutable source snapshot.
-      source: BufferSlice::copy_from(env, value.as_bytes())?,
-      is_text,
-      map,
-      native_source: JsNativeSource {
-        inner: Arc::clone(source),
-      },
-    })
-  }
-}
-
 #[napi(object)]
 pub struct JsSourceToJs {
   pub source: Either<String, Buffer>,
@@ -222,18 +194,7 @@ impl JsSourceWithLazyMap<'_> {
     let binding = match &value {
       SourceValue::String(string) => JsSourceWithLazyMap {
         source: Either::A(string.as_ref()),
-        map: LazySourceMap::from_source(source)
-          .map(|map| {
-            // The callback owns the snapshot until its first call or JavaScript GC.
-            let pending = Cell::new(Some(map));
-            env.create_function_from_closure("map", move |_| {
-              pending
-                .take()
-                .ok_or_else(|| napi::Error::from_reason("Source map has already been consumed"))?
-                .to_json()
-            })
-          })
-          .transpose()?,
+        map: LazySourceMap::to_js(env, source)?,
       },
       SourceValue::Buffer(bytes) => JsSourceWithLazyMap {
         // JS buffers are mutable, so copy directly into JS-owned storage rather than
@@ -283,6 +244,21 @@ impl LazySourceMap {
     }
   }
 
+  fn to_js<'a>(env: &'a Env, source: &BoxSource) -> Result<Option<Function<'a, (), String>>> {
+    Self::from_source(source)
+      .map(|map| {
+        // The callback owns the snapshot until its first call or JavaScript GC.
+        let pending = Cell::new(Some(map));
+        env.create_function_from_closure("map", move |_| {
+          pending
+            .take()
+            .ok_or_else(|| napi::Error::from_reason("Source map has already been consumed"))?
+            .to_json()
+        })
+      })
+      .transpose()
+  }
+
   fn to_json(&self) -> Result<String> {
     match self {
       Self::Source(source) => source
@@ -324,8 +300,32 @@ fn floor_js_source_index(index: f64) -> Option<u32> {
 #[napi]
 impl JsNativeSource {
   #[napi]
-  pub fn get_text(&self) -> String {
-    self.inner.source().into_string_lossy().into_owned()
+  pub fn is_buffer(&self) -> bool {
+    is_buffer_source(self.inner.as_ref())
+  }
+
+  #[napi]
+  pub fn size(&self) -> f64 {
+    self.inner.size() as f64
+  }
+
+  #[napi]
+  pub fn get_buffer<'a>(&self, env: &'a Env) -> Result<BufferSlice<'a>> {
+    // Transfer owned bytes directly. JS must never mutate the shared snapshot.
+    match self.inner.source().into_bytes() {
+      Cow::Owned(bytes) => BufferSlice::from_data(env, bytes),
+      Cow::Borrowed(bytes) => BufferSlice::copy_from(env, bytes),
+    }
+  }
+
+  #[napi(ts_return_type = "(() => string) | null")]
+  pub fn get_lazy_map<'a>(&self, env: &'a Env) -> Result<Option<Function<'a, (), String>>> {
+    LazySourceMap::to_js(env, &self.inner)
+  }
+
+  #[napi]
+  pub fn get_text<'a>(&self, env: &'a Env) -> Result<JsString<'a>> {
+    env.create_string(&self.inner.source().into_string_lossy())
   }
 
   #[napi(factory, ts_args_type = "source: JsSourceFromJs")]

@@ -6,7 +6,7 @@ mod diagnostics;
 pub mod entries;
 mod modules;
 
-use std::{cell::RefCell, ptr::NonNull};
+use std::{cell::RefCell, ptr::NonNull, sync::Arc};
 
 use built_modules::BuiltModules;
 use chunks::Chunks;
@@ -40,7 +40,7 @@ use crate::{
   module_graph::JsModuleGraph,
   options::entry::JsEntryOptions,
   path_data::{JsPathData, PathWithInfo},
-  source::{JsAssetSource, JsSourceFromJs, JsSourceToJs},
+  source::{JsNativeSource, JsSourceFromJs, JsSourceToJs},
   stats::{JsStats, JsStatsOptimizationBailout, create_stats_warnings},
   utils::callbackify,
   with_compilation,
@@ -220,18 +220,17 @@ impl JsCompilation {
   }
 
   #[napi]
-  pub fn get_asset_source<'a>(
-    &self,
-    env: &'a Env,
-    name: String,
-  ) -> Result<Option<JsAssetSource<'a>>> {
-    self
-      .as_ref()?
-      .assets()
-      .get(&name)
-      .and_then(|asset| asset.source.as_ref())
-      .map(|source| JsAssetSource::new(env, source))
-      .transpose()
+  pub fn get_asset_source(&self, name: String) -> Result<Option<JsNativeSource>> {
+    Ok(
+      self
+        .as_ref()?
+        .assets()
+        .get(&name)
+        .and_then(|asset| asset.source.as_ref())
+        .map(|source| JsNativeSource {
+          inner: Arc::clone(source),
+        }),
+    )
   }
 
   #[napi(getter)]

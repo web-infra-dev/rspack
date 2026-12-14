@@ -1,5 +1,4 @@
 import type {
-  JsAssetSource,
   JsNativeSource,
   JsSource,
   JsSourceFromJs,
@@ -16,8 +15,9 @@ const sourceMapOverrides = new WeakMap<
   SourceMapSource,
   { value: string | undefined }
 >();
+type MapCache = Pick<JsSourceWithLazyMap, 'map'>;
 type SourceWithCache = SourceMapSource & {
-  [sourceCacheSymbol]?: JsSourceWithLazyMap;
+  [sourceCacheSymbol]?: MapCache;
 };
 type SourceWithBinding = Source & {
   [toBindingSource]?: () => JsSourceFromJs | null;
@@ -92,6 +92,26 @@ function clearSourceCache(
   SourceMapSource.prototype.clearCache.call(this, options, visited);
 }
 
+function createLazySourceMapSource(value: string | Buffer, cache: MapCache) {
+  const sourceMapSource = new SourceMapSource(value, 'inmemory://from rust');
+  sourceMapSource._hasSourceMap = true;
+  Object.defineProperties(sourceMapSource, {
+    [sourceCacheSymbol]: { value: cache, configurable: true },
+    clearCache: {
+      value: clearSourceCache,
+      writable: true,
+      configurable: true,
+    },
+    _sourceMapAsString: {
+      get: getSourceMap,
+      set: setSourceMap,
+      configurable: true,
+      enumerable: true,
+    },
+  });
+  return sourceMapSource;
+}
+
 export class RspackConcatSource extends webpackSources.ConcatSource {
   [toBindingSource](): JsSourceFromJs | null {
     if (Object.getPrototypeOf(this) !== RspackConcatSource.prototype) {
@@ -120,27 +140,27 @@ export class RspackReplaceSource extends webpackSources.ReplaceSource {
 
 const { isDualStringBufferCachingEnabled, internString } =
   webpackSources.util.stringBufferUtils;
-const exposedBuffers = new WeakSet<Source>();
+
+function assetSize(this: RawSource | SourceMapSource) {
+  if (this._cachedSize !== undefined) return this._cachedSize;
+  const size = nativeSources.get(this)!.size();
+  if (Object.isExtensible(this)) this._cachedSize = size;
+  return size;
+}
 
 function assetBuffer(this: RawSource | SourceMapSource) {
-  // RawSource.clearCache() can discard the buffer after decoding the text.
-  const bytes =
-    this instanceof RawSource
-      ? RawSource.prototype.buffer.call(this)
-      : SourceMapSource.prototype.buffer.call(this);
-  if (!isDualStringBufferCachingEnabled()) return Buffer.from(bytes);
-  exposedBuffers.add(this);
+  if (this._valueAsBuffer !== undefined) return this._valueAsBuffer;
+  const bytes = nativeSources.get(this)!.getBuffer();
+  if (isDualStringBufferCachingEnabled() && !Object.isFrozen(this)) {
+    this._valueAsBuffer = bytes;
+  }
   return bytes;
 }
 
 function assetText(this: RawSource | SourceMapSource) {
   if (this._valueAsString !== undefined) return this._valueAsString;
-
-  // A plugin may have modified the returned buffer. Read the original snapshot
-  // in that case, even if the compilation has since replaced or deleted it.
-  const text = exposedBuffers.has(this)
-    ? nativeSources.get(this)!.getText()
-    : this._valueAsBuffer!.toString('utf8');
+  // The JS buffer is writable. Always read text from the immutable snapshot.
+  const text = nativeSources.get(this)!.getText();
   if (!isDualStringBufferCachingEnabled() || Object.isFrozen(this)) return text;
   if (this instanceof RawSource) {
     this._value = this._valueAsString = internString(text);
@@ -150,23 +170,49 @@ function assetText(this: RawSource | SourceMapSource) {
   return this._valueAsString;
 }
 
+function updateRawAssetHash(this: RawSource, hash: webpackSources.HashLike) {
+  // RawSource.updateHash assumes the constructor already populated one form.
+  hash.update('RawSource');
+  hash.update(this._valueAsBuffer ?? this._valueAsString ?? this.buffer());
+}
+
+const textMethods = {
+  buffer: { value: assetBuffer, writable: true, configurable: true },
+  source: { value: assetText, writable: true, configurable: true },
+  size: { value: assetSize, writable: true, configurable: true },
+};
+const rawTextMethods = {
+  ...textMethods,
+  updateHash: { value: updateRawAssetHash, writable: true, configurable: true },
+};
+
 export class SourceAdapter {
-  static fromAsset({
-    source,
-    isText,
-    map,
-    nativeSource,
-  }: JsAssetSource): Source {
+  static fromAsset(nativeSource: JsNativeSource): Source {
+    const binary = nativeSource.isBuffer();
+    // Keep webpack-sources class identity without eagerly transferring content.
+    const map = binary ? null : nativeSource.getLazyMap();
     const asset = map
-      ? new SourceMapSource(source, 'inmemory://from rust', map)
-      : new RawSource(source, isText);
-    if (isText) {
-      Object.defineProperties(asset, {
-        buffer: { value: assetBuffer, writable: true, configurable: true },
-        source: { value: assetText, writable: true, configurable: true },
-      });
-    }
+      ? createLazySourceMapSource('', { map })
+      : new RawSource('');
     nativeSources.set(asset, nativeSource);
+    asset._valueAsString = undefined;
+    if (binary) {
+      // Binary source() and buffer() share a single mutable Buffer, even on
+      // frozen sources or when dual string/buffer caching is disabled.
+      let bytes: Buffer | undefined;
+      const get = () => (bytes ??= nativeSource.getBuffer());
+      Object.defineProperties(asset, {
+        _valueIsBuffer: { value: true },
+        _value: { get },
+        _valueAsBuffer: { get },
+        size: textMethods.size,
+      });
+    } else if (asset instanceof RawSource) {
+      asset._value = undefined;
+      Object.defineProperties(asset, rawTextMethods);
+    } else {
+      Object.defineProperties(asset, textMethods);
+    }
     return asset;
   }
 
@@ -181,26 +227,7 @@ export class SourceAdapter {
         cache.map,
       );
     } else {
-      const sourceMapSource = new SourceMapSource(
-        cache.source,
-        'inmemory://from rust',
-      );
-      sourceMapSource._hasSourceMap = true;
-      Object.defineProperties(sourceMapSource, {
-        [sourceCacheSymbol]: { value: cache, configurable: true },
-        clearCache: {
-          value: clearSourceCache,
-          writable: true,
-          configurable: true,
-        },
-        _sourceMapAsString: {
-          get: getSourceMap,
-          set: setSourceMap,
-          configurable: true,
-          enumerable: true,
-        },
-      });
-      source = sourceMapSource;
+      source = createLazySourceMapSource(cache.source, cache);
     }
 
     return source;

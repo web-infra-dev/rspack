@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-  CachedSource, ConcatSource, RawBufferSource, ReplaceSource, SourceMap,
+  CachedSource, ConcatSource, DevToolCodeSource, RawBufferSource, ReplaceSource, SourceMap,
   helpers::{Chunks, StreamChunks},
 };
 
@@ -26,6 +26,9 @@ pub fn is_buffer_source(source: &dyn Source) -> bool {
   }
   if let Some(source) = source.downcast_ref::<ConcatSource>() {
     return matches!(source.children(), [child] if is_buffer_source(child.as_ref()));
+  }
+  if let Some(source) = source.downcast_ref::<DevToolCodeSource>() {
+    return source.suffix().size() == 0 && is_buffer_source(source.inner().as_ref());
   }
   if let Some(source) = source.downcast_ref::<ReplaceSource>() {
     return source.replacements().is_empty() && is_buffer_source(source.inner().as_ref());
