@@ -135,11 +135,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let ast = parser.ast.ast;
     let is_create_require = is_create_require_import(parser, source, id);
     let phase = get_import_phase(parser, statement.phase(ast));
-    if id.is_none()
-      && phase == ImportPhase::Evaluation
-      && parser.javascript_options.strict_this_context_on_imports != Some(true)
-    {
-      parser.namespace_call_keys.get_or_insert_default();
+    if id.is_none() && phase == ImportPhase::Evaluation {
+      parser.namespace_keys.get_or_insert_default();
     }
     let attributes = get_import_attributes(ast, statement.attributes(ast));
     let resource_identifier = match parser.last_import_resource_identifier {
@@ -177,7 +174,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     declarator: VariableDeclarator,
     declaration: VariableDeclaration,
   ) -> Option<bool> {
-    let keys = parser.namespace_call_keys.as_mut()?;
+    let keys = parser.namespace_keys.as_mut()?;
     let ast = parser.ast.ast;
     // Symbol IDs are local to the original AST. Never evaluate an initializer
     // just to infer a property name.
@@ -185,10 +182,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       let literal = declarator.init(ast)?.as_string_literal(ast)?;
       let binding = declarator.id(ast).as_binding_identifier(ast)?;
       let symbol = parser.ast.semantic.symbol_of(binding.node_id())?;
-      keys.insert(
-        symbol,
-        Atom::from(ast.get_wtf8(literal.value(ast)).as_str()?),
-      );
+      keys.insert(symbol, ast.get_wtf8(literal.value(ast)).as_str()?);
     }
     None
   }
@@ -359,12 +353,16 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     if settings.namespace_import
       && settings.phase == ImportPhase::Evaluation
       && parser.active_synthetic_ast.is_none()
-      && let Some(key) = parser.computed_call_key
-      && let Some(keys) = &parser.namespace_call_keys
+      && !parser.in_tagged_template_tag
+      && let Some((key, is_call)) = parser.computed_member
+      && !(is_call && parser.javascript_options.strict_this_context_on_imports == Some(true))
+      && let Some(keys) = &parser.namespace_keys
       && let Some(reference) = parser.ast.semantic.reference_of(key.node_id())
       && let Some(symbol) = parser.ast.semantic.reference(reference).symbol
+      && let Some(&name) = keys.get(&symbol)
     {
-      dep.computed_call_export = keys.get(&symbol).cloned();
+      dep.computed_export = Some(Atom::from(name));
+      dep.namespace_object_as_context = is_call;
     }
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();

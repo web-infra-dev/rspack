@@ -13,8 +13,9 @@ use rspack_core::{
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleReferenceOptions, ReferencedExport,
   ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
-  TemplateReplaceSource, UsedByExports, UsedName, create_exports_object_referenced,
-  is_this_free_export, property_access, should_reference_call_receiver, to_normal_comment,
+  TemplateReplaceSource, TerminalBinding, UsedByExports, UsedName,
+  create_exports_object_referenced, get_terminal_binding, is_this_free_export, property_access,
+  should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -46,9 +47,9 @@ pub struct ESMImportSpecifierDependency {
   range: DependencyRange,
   #[cacheable(with=AsVec<AsPreset>)]
   ids: Vec<Atom>,
-  // Usage only. Keep the namespace and the original `[key]()` in generated code.
+  // Usage only. Keep the namespace and the original `[key]` in generated code.
   #[cacheable(with=AsOption<AsPreset>)]
-  pub(crate) computed_call_export: Option<Atom>,
+  pub(crate) computed_export: Option<Atom>,
   call: bool,
   direct_import: bool,
   used_by_exports: Option<Arc<UsedByExports>>,
@@ -95,7 +96,7 @@ impl ESMImportSpecifierDependency {
       asi_safe,
       range,
       ids,
-      computed_call_export: None,
+      computed_export: None,
       call,
       direct_import,
       export_presence_mode,
@@ -295,14 +296,18 @@ impl Dependency for ESMImportSpecifierDependency {
     let mut ids = self.get_ids(module_graph);
     // namespace import
     if ids.is_empty() {
-      if let Some(name) = &self.computed_call_export
+      // A CommonJS getter can read other properties through `this` even on a plain read.
+      if let Some(name) = &self.computed_export
         && let Some(module) = module_graph.module_identifier_by_dependency_id(&self.id)
-        && is_this_free_export(
-          exports_info_artifact.get_exports_info_data(module),
-          std::slice::from_ref(name),
-          module_graph,
-          exports_info_artifact,
-        )
+        && let Some(info) = exports_info_artifact
+          .get_exports_info_data(module)
+          .named_exports(name)
+        && matches!(info.provided(), Some(ExportProvided::Provided))
+        && let Some(TerminalBinding::ExportInfo(id)) =
+          get_terminal_binding(info, module_graph, exports_info_artifact)
+        && let binding = id.as_data(exports_info_artifact)
+        && binding.terminal_binding()
+        && (!self.namespace_object_as_context || binding.this_free())
       {
         return vec![
           ReferencedExport::from(name)
