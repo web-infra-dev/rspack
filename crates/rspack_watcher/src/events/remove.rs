@@ -10,6 +10,7 @@ use crate::{
   FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   paths::LogicalPath,
+  time::ReportedBaseline,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
@@ -131,6 +132,27 @@ pub(super) fn handle_remove_event(
   acc.into_resolved(target, options.initial_missing)
 }
 
+fn collect_removed_dir_file_subs(
+  manager: &WatcherManager,
+  dir: &InternedPath,
+  out: &mut Vec<LogicalPath>,
+) {
+  let Some(mut dw) = manager.directories.get_mut(dir) else {
+    return;
+  };
+  let file_subs = dw.entry_subscribers().collect_file_subscribers();
+  for (file_path, logicals) in file_subs {
+    let was_present = dw
+      .files
+      .get(&file_path)
+      .is_some_and(|rec| rec.time.is_some() && rec.reported != ReportedBaseline::Absent);
+    if was_present {
+      dw.mark_reported_absent(&file_path);
+      out.extend(logicals);
+    }
+  }
+}
+
 fn clear_removed_target(
   manager: &WatcherManager,
   target: &EventTarget<'_>,
@@ -170,14 +192,9 @@ fn clear_removed_target(
     });
   }
 
-  if was_dir || manager.directories.contains_key(&target.norm) {
-    manager.handle_directory_removed(&target.norm);
-  }
-
-  // If an unwatched ancestor directory moved away (e.g. `parent` moved while
-  // only `parent/ctx` is watched), sweep descendant DWs cleanly.
-  if !was_file && manager.has_descendant_dw(&target.norm) {
-    let affected_dws: Vec<InternedPath> = manager
+  let target_is_dir = was_dir || manager.directories.contains_key(&target.norm);
+  let affected_dws: Vec<InternedPath> = if !was_file && manager.has_descendant_dw(&target.norm) {
+    manager
       .directories
       .iter()
       .filter(|entry| {
@@ -185,10 +202,30 @@ fn clear_removed_target(
         *key != target.norm && key.starts_with(&target.norm)
       })
       .map(|entry| entry.key().clone())
-      .collect();
-    for dw_key in affected_dws {
-      manager.handle_directory_removed(&dw_key);
+      .collect()
+  } else {
+    Vec::new()
+  };
+
+  // Collect explicit file subscribers before clearing directory snapshots so
+  // nested directory sweeps do not erase `files` records first.
+  if !options.initial_missing {
+    if target_is_dir {
+      collect_removed_dir_file_subs(manager, &target.norm, &mut direct_logical_deps);
     }
+    for dw_key in &affected_dws {
+      collect_removed_dir_file_subs(manager, dw_key, &mut direct_logical_deps);
+    }
+  }
+
+  if target_is_dir {
+    manager.handle_directory_removed(&target.norm);
+  }
+
+  // If an unwatched ancestor directory moved away (e.g. `parent` moved while
+  // only `parent/ctx` is watched), sweep descendant DWs cleanly.
+  for dw_key in affected_dws {
+    manager.handle_directory_removed(&dw_key);
   }
 
   direct_logical_deps
