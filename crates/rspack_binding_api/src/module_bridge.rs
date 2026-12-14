@@ -271,10 +271,15 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
       )))
     })?;
     if let Some((object, installed_direct_access, stale)) = cached {
-      if let Some((handle, delta)) = stale {
+      if let Some((handle, mut delta)) = stale {
         let refresh_result = (|| -> Result<()> {
           if let Some(mut build_info) = handle.get_build_info_ref(env)? {
-            crate::build_info::refresh_build_info_extras(env, &handle, &mut build_info, &delta)?;
+            crate::build_info::refresh_build_info_extras(
+              env,
+              &handle,
+              &mut build_info,
+              &mut delta,
+            )?;
           }
           Ok(())
         })();

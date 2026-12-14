@@ -172,7 +172,7 @@ pub(crate) fn refresh_build_info_extras(
   env: &Env,
   module: &ModuleHandle,
   build_info: &mut Object<'_>,
-  delta: &BuildInfoExtrasDelta,
+  delta: &mut BuildInfoExtrasDelta,
 ) -> napi::Result<()> {
   // Snapshot only the Rust extras changed by the worker before mutating JS
   // properties so user setters cannot re-enter while borrowing the compiler or module.
@@ -193,16 +193,20 @@ pub(crate) fn refresh_build_info_extras(
     })?
   };
 
-  for key in &delta.deleted {
-    if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
-      continue;
-    }
-    let js_key = env.create_string(key)?;
+  let deleted_keys: Vec<String> = delta
+    .deleted
+    .iter()
+    .filter(|key| !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()))
+    .cloned()
+    .collect();
+  for key in deleted_keys {
+    let js_key = env.create_string(&key)?;
     if !build_info.delete_property(js_key)? {
       return Err(napi::Error::from_reason(format!(
         "Cannot delete property '{key}' of buildInfo"
       )));
     }
+    delta.deleted.remove(&key);
   }
 
   for (key, value) in &updates {
@@ -210,6 +214,7 @@ pub(crate) fn refresh_build_info_extras(
     let napi_val = unsafe { ToNapiValue::to_napi_value(env.raw(), value)? };
     let js_val = unsafe { Unknown::from_raw_unchecked(env.raw(), napi_val) };
     build_info.set_property(js_key, js_val)?;
+    delta.updated.remove(key);
   }
 
   Ok(())
