@@ -288,6 +288,9 @@ const makeCacheableWithContext = (
  * @returns {string} a converted relative path
  */
 const _makePathsRelative = (context: string, identifier: string): string => {
+  if (!SEGMENTS_SPLIT_REGEXP.test(identifier)) {
+    return absoluteToRequest(context, identifier);
+  }
   return identifier
     .split(SEGMENTS_SPLIT_REGEXP)
     .map((str) => absoluteToRequest(context, str))
