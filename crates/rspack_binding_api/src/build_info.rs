@@ -16,26 +16,55 @@ use rustc_hash::FxHashSet;
 
 use crate::{module::ModuleHandle, shared_properties::define_shared_properties, symbols};
 
+enum AssetsBackend {
+  Cell(WeakBindingCell<FreezeLock<CompilationAssets>>),
+  Worker {
+    module: Weak<ModuleHandle>,
+    identifier: ModuleIdentifier,
+  },
+}
+
 // Record<string, Source>
 #[napi]
 pub struct Assets {
-  i: WeakBindingCell<FreezeLock<CompilationAssets>>,
+  backend: AssetsBackend,
 }
 
 impl Assets {
   pub fn new(i: WeakBindingCell<FreezeLock<CompilationAssets>>) -> Self {
-    Self { i }
+    Self {
+      backend: AssetsBackend::Cell(i),
+    }
+  }
+
+  fn new_worker(module: Weak<ModuleHandle>, identifier: ModuleIdentifier) -> Self {
+    Self {
+      backend: AssetsBackend::Worker { module, identifier },
+    }
   }
 
   fn with_ref<T>(&self, f: impl FnOnce(&CompilationAssets) -> napi::Result<T>) -> napi::Result<T> {
-    match self.i.upgrade() {
-      Some(reference) => {
-        let assets = reference.as_ref().read();
-        f(&assets)
+    match &self.backend {
+      AssetsBackend::Cell(cell) => match cell.upgrade() {
+        Some(reference) => {
+          let assets = reference.as_ref().read();
+          f(&assets)
+        }
+        None => Err(napi::Error::from_reason(
+          "Unable to access assets. The assets has been dropped by Rust.".to_string(),
+        )),
+      },
+      AssetsBackend::Worker { module, identifier } => {
+        let Some(module) = module.upgrade() else {
+          return Err(napi::Error::from_reason(format!(
+            "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
+          )));
+        };
+        module.with_local_ref(|module| {
+          let assets = module.build_info().assets.read();
+          f(&assets)
+        })
       }
-      None => Err(napi::Error::from_reason(
-        "Unable to access assets. The assets has been dropped by Rust.".to_string(),
-      )),
     }
   }
 }
@@ -149,12 +178,14 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
           let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
           let wrapped_value = unsafe { KnownBuildInfo::from_napi_mut_ref(env.raw(), this.raw())? };
           if wrapped_value.worker {
-            // Avoid BindingCell::reflector() on worker threads: it caches a
-            // single thread-bound napi_ref that cannot be reused across envs.
-            AssetsHandle::Worker(
-              wrapped_value
-                .with_ref(|module| Ok(Assets::new(module.build_info().assets.downgrade())))?,
-            )
+            // Avoid BindingCell::reflector() (which caches a single thread-bound
+            // napi_ref) and route worker reads through ModuleHandle::with_local_ref
+            // so access is revoked as soon as the worker task finishes.
+            wrapped_value.with_ref(|_| Ok(()))?;
+            AssetsHandle::Worker(Assets::new_worker(
+              wrapped_value.module.clone(),
+              wrapped_value.identifier,
+            ))
           } else {
             AssetsHandle::Main(
               wrapped_value.with_ref(|module| Ok(module.build_info().assets.reflector()))?,
