@@ -7,9 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use associations::{PresentPathKind, collect_present_associations};
 use present::{PresentEntry, PresentUpdate, update_present_entry};
-use recover::{
-  RecoveryAccumulator, recover_absent_explicit_dirs, recover_reappeared_subtrees, scan_new_subdir,
-};
+use recover::{RecoveryAccumulator, scan_new_subdir, wake_present_dir};
+pub(crate) use recover::{delegate_unreadable_initial_dirs, reconcile_delegation_carriers};
 use remove::{RemoveOptions, handle_remove_event};
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
@@ -74,6 +73,16 @@ pub(crate) async fn process_watch_event(
     || (matches!(origin, EventOrigin::Injected) && kind == FsEventKind::Create);
 
   let target = EventTarget::new(path);
+  if cfg!(target_os = "linux")
+    && matches!(origin, EventOrigin::Disk { .. })
+    && kind == FsEventKind::Remove
+    && let Some(dw) = disk_watcher
+  {
+    dw.lock()
+      .expect("lock disk watcher")
+      .evict_removed_subtree(&target.norm);
+  }
+
   if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(target.path.as_ref()).await {
     return None;
   }
@@ -99,12 +108,14 @@ pub(crate) async fn process_watch_event(
         manager,
         analyzer,
         &target,
+        disk_watcher,
         RemoveOptions {
           initial_missing,
           is_scan: matches!(origin, EventOrigin::Scan),
           now,
         },
-      );
+      )
+      .await;
     }
     ClassifiedEvent::Present {
       kind,
@@ -117,29 +128,49 @@ pub(crate) async fn process_watch_event(
     clear_replaced_entry(manager, &target, matches!(origin, EventOrigin::Scan));
   }
 
-  let PresentUpdate::Proceed {
-    scan_new_subdir: needs_new_subdir_scan,
-  } = update_present_entry(manager, &target, &entry, origin, appeared)
-  else {
-    return None;
-  };
+  let reappeared_absent = entry.effective_dir
+    && manager
+      .directories
+      .get(&target.norm)
+      .is_some_and(|dw| !dw.exists_on_disk);
+
+  let (skip_direct, needs_new_subdir_scan) =
+    match update_present_entry(manager, &target, &entry, origin, appeared) {
+      PresentUpdate::Proceed { scan_new_subdir } => (false, scan_new_subdir),
+      PresentUpdate::Skip => (true, false),
+    };
 
   let mut recovery = RecoveryAccumulator::default();
   if needs_new_subdir_scan {
     scan_new_subdir(manager, &target.norm, disk_watcher, &mut recovery).await;
   }
   if entry.effective_dir {
-    recover_absent_explicit_dirs(manager, &target.norm, disk_watcher, &mut recovery).await;
-    if (appeared || replaced_on_disk) && !entry.is_symlink {
-      recover_reappeared_subtrees(
-        manager,
-        &target.norm,
-        needs_new_subdir_scan,
-        disk_watcher,
-        &mut recovery,
-      )
-      .await;
-    }
+    let became_dir_symlink = entry.is_symlink
+      && manager
+        .directories
+        .get(&target.norm)
+        .is_some_and(|dw| dw.has_explicit_directory_sub() && !dw.has_symlink_parent_watch());
+    wake_present_dir(
+      manager,
+      &target.norm,
+      target.owner.as_ref(),
+      replaced_on_disk || reappeared_absent || became_dir_symlink,
+      needs_new_subdir_scan,
+      disk_watcher,
+      &mut recovery,
+    )
+    .await;
+  }
+
+  if skip_direct {
+    return (!recovery.dependencies.is_empty() || !recovery.recovered.is_empty()).then(|| {
+      ResolvedEvents {
+        dependencies: recovery.dependencies,
+        raw: Vec::new(),
+        recovered: recovery.recovered.into_vec(),
+        context_removal: None,
+      }
+    });
   }
 
   let mut assoc = collect_present_associations(

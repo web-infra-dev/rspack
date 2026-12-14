@@ -140,9 +140,9 @@ impl Analyzer for WatcherDirectoriesAnalyzer {
         } else {
           find_existing_directory(path.clone(), &mut resolutions, &mut symlink_ancestors).map_or(
             (None, false),
-            |(dir, depth, recheck, non_directory_symlink)| {
+            |(dir, recheck, non_directory_symlink)| {
               let recheck = recheck || (non_directory_symlink && all_missing.contains(&path));
-              (Some(watch_pattern(dir, depth)), recheck)
+              (Some(watch_pattern(dir)), recheck)
             },
           )
         }
@@ -154,11 +154,8 @@ impl Analyzer for WatcherDirectoriesAnalyzer {
       let next = all_dirs.contains(&path).then(|| {
         find_existing_directory(path.clone(), &mut resolutions, &mut symlink_ancestors).map_or(
           (None, false),
-          |(dir, depth, recheck, non_directory_symlink)| {
-            (
-              Some(watch_pattern(dir, depth)),
-              recheck || non_directory_symlink,
-            )
+          |(dir, recheck, non_directory_symlink)| {
+            (Some(watch_pattern(dir)), recheck || non_directory_symlink)
           },
         )
       });
@@ -197,35 +194,30 @@ impl Analyzer for WatcherDirectoriesAnalyzer {
   }
 }
 
-fn watch_pattern(dir: InternedPath, depth: u32) -> WatchPattern {
+fn watch_pattern(dir: InternedPath) -> WatchPattern {
   WatchPattern {
     path: dir,
-    mode: if depth >= DIRECTORY_WATCH_DEPTH {
-      notify::RecursiveMode::Recursive
-    } else {
-      notify::RecursiveMode::NonRecursive
-    },
+    mode: notify::RecursiveMode::NonRecursive,
   }
 }
 
 fn find_parent_watch_pattern(
   path: &InternedPath,
-  resolutions: &mut InternedPathMap<Option<(InternedPath, u32, bool, bool)>>,
+  resolutions: &mut InternedPathMap<Option<(InternedPath, bool, bool)>>,
   symlink_ancestors: &mut InternedPathMap<bool>,
 ) -> Option<(WatchPattern, bool)> {
   let parent = path.parent()?;
   find_existing_directory(InternedPath::from(parent), resolutions, symlink_ancestors)
-    .map(|(dir, depth, recheck, _)| (watch_pattern(dir, depth + 1), recheck))
+    .map(|(dir, recheck, _)| (watch_pattern(dir), recheck))
 }
 
-const DIRECTORY_WATCH_DEPTH: u32 = 2;
 const MAX_INVALIDATED_PATHS: usize = 1024;
 
 fn find_existing_directory(
   path: InternedPath,
-  resolutions: &mut InternedPathMap<Option<(InternedPath, u32, bool, bool)>>,
+  resolutions: &mut InternedPathMap<Option<(InternedPath, bool, bool)>>,
   symlink_ancestors: &mut InternedPathMap<bool>,
-) -> Option<(InternedPath, u32, bool, bool)> {
+) -> Option<(InternedPath, bool, bool)> {
   if let Some(resolution) = resolutions.get(&path) {
     return resolution.clone();
   }
@@ -234,7 +226,6 @@ fn find_existing_directory(
   let resolution = if metadata.as_ref().is_ok_and(|metadata| metadata.is_dir()) {
     Some((
       path.clone(),
-      0,
       has_symlink_ancestor(&path, symlink_ancestors),
       false,
     ))
@@ -247,10 +238,9 @@ fn find_existing_directory(
       .and_then(|parent| {
         find_existing_directory(InternedPath::from(parent), resolutions, symlink_ancestors)
       })
-      .map(|(directory, depth, recheck, parent_symlink)| {
+      .map(|(directory, recheck, parent_symlink)| {
         (
           directory,
-          depth + 1,
           recheck || unresolved_symlink || parent_symlink,
           non_directory_symlink,
         )
@@ -354,14 +344,10 @@ mod tests {
     let analyzer = WatcherDirectoriesAnalyzer::default();
     let watch_patterns = analyzer.analyze(state.view());
 
-    assert_eq!(watch_patterns.len(), 3);
-    assert!(watch_patterns.contains(&WatchPattern {
-      path: dir_0.clone(),
-      mode: notify::RecursiveMode::NonRecursive,
-    }));
+    assert_eq!(watch_patterns.len(), 2);
     assert!(watch_patterns.contains(&WatchPattern {
       path: dir_0,
-      mode: notify::RecursiveMode::Recursive,
+      mode: notify::RecursiveMode::NonRecursive,
     }));
     assert!(watch_patterns.contains(&WatchPattern {
       path: InternedPath::from(current_dir),

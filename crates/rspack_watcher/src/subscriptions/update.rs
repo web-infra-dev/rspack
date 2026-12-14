@@ -11,7 +11,7 @@ use crate::{
   directory_watcher::WatcherSubKind,
   link_resolver::LinkResolver,
   paths::{LogicalPath, TargetPath, TargetPathSet, TargetRef},
-  watcher_manager::normalize_dir_path,
+  watcher_manager::{normalize_dir_path, os_dir_path},
 };
 
 /// Physical targets whose subscriptions were removed during the current batch,
@@ -101,6 +101,20 @@ impl<'a> UpdateBatch<'a> {
 
     self.suppress_masked_removals(&added_missing);
     let deferred_prune = self.prune_removed(defer_dir_prune).await;
+
+    for dir in &self.dirs_to_scan {
+      let is_absent = self
+        .state
+        .manager
+        .directories
+        .get(dir)
+        .is_some_and(|dw| !dw.exists_on_disk);
+      if is_absent {
+        let _ = self.state.manager.delegate_absent_chain(dir);
+      } else if !os_dir_path(dir).is_dir() {
+        self.state.manager.mark_absent_and_delegate(dir);
+      }
+    }
 
     SubscriptionDelta {
       added_files,

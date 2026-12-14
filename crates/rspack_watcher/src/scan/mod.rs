@@ -14,10 +14,17 @@ use crate::{
 
 const MAX_TREE_SCAN_CONCURRENCY: usize = 8;
 
-/// Hook invoked by [`scan_directory_tree`] to arm OS watches on directories
-/// before their scan runs.
+/// Hook invoked by [`scan_directory_tree`] and DW parent-delegation recovery to
+/// arm or release OS watches on individual directories.
 pub(crate) trait DirWatchHook: Send + Sync {
   fn watch_dirs(&self, dirs: &[InternedPath]);
+
+  fn watch_dir(&self, dir: &InternedPath) -> bool {
+    self.watch_dirs(std::slice::from_ref(dir));
+    crate::watcher_manager::os_dir_path(dir).is_dir()
+  }
+
+  fn unwatch_dirs(&self, _dirs: &[InternedPath]) {}
 }
 
 #[derive(Debug, Clone)]

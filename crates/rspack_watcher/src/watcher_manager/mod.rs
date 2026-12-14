@@ -316,15 +316,40 @@ impl WatcherManager {
     min_start
   }
 
-  pub(crate) fn active_nested_directories(&self) -> Vec<InternedPath> {
+  /// Returns every directory whose `DirectoryWatcher` currently exists on disk
+  /// and owns its own OS watch (i.e. is not delegated to a parent directory).
+  pub(crate) fn active_watched_directories(&self) -> Vec<InternedPath> {
+    self
+      .directories
+      .iter()
+      .filter(|entry| entry.exists_on_disk && !entry.is_delegated_to_parent())
+      .map(|entry| entry.key().clone())
+      .collect()
+  }
+
+  /// Returns every active `DirectoryWatcher` that currently delegates at least
+  /// one child directory via `parent_watch_targets`.
+  pub(crate) fn active_delegation_carriers(&self) -> Vec<InternedPath> {
     self
       .directories
       .iter()
       .filter(|entry| {
-        entry.nested_watching && entry.exists_on_disk && !entry.has_explicit_directory_sub()
+        entry.exists_on_disk && !entry.is_delegated_to_parent() && entry.has_parent_watch_targets()
       })
       .map(|entry| entry.key().clone())
       .collect()
+  }
+
+  /// Marks `dir` absent on disk and delegates it up to its nearest existing
+  /// ancestor DW.
+  pub(crate) fn mark_absent_and_delegate(&self, dir: &InternedPath) {
+    if let Some(mut dw) = self.directories.get_mut(dir) {
+      dw.mark_exists_on_disk(false);
+      if dw.has_explicit_directory_sub() {
+        self.absent_dws.insert(dir.clone());
+      }
+    }
+    let _ = self.delegate_absent_chain(dir);
   }
 
   #[cfg(feature = "testing")]

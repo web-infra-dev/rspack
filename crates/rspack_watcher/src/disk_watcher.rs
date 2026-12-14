@@ -4,14 +4,15 @@ use notify::{
   Event, EventKind, RecommendedWatcher, Watcher,
   event::{ModifyKind, RenameMode},
 };
-#[cfg(target_os = "linux")]
-use rspack_paths::Utf8Path as Path;
-use rspack_paths::{AssertUtf8, InternedPath};
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 #[cfg(target_os = "linux")]
 use rspack_util::fx_hash::FxHashMap;
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
 use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
+
+#[cfg(feature = "testing")]
+type BeforeWatchDirHook = Box<dyn FnMut(&InternedPath) + Send>;
 
 /// `DiskWatcher` is responsible for managing the underlying file system watcher
 /// and keeping track of the currently watched paths.
@@ -28,6 +29,8 @@ pub struct DiskWatcher {
   watched_inodes: FxHashMap<InternedPath, (u64, u64)>,
   #[cfg(target_os = "linux")]
   inode_watch_counts: FxHashMap<(u64, u64), usize>,
+  #[cfg(feature = "testing")]
+  before_watch_dir_hook: Option<BeforeWatchDirHook>,
 }
 
 impl DiskWatcher {
@@ -64,8 +67,125 @@ impl DiskWatcher {
       watched_inodes: FxHashMap::default(),
       #[cfg(target_os = "linux")]
       inode_watch_counts: FxHashMap::default(),
+      #[cfg(feature = "testing")]
+      before_watch_dir_hook: None,
     }
   }
+
+  #[cfg(feature = "testing")]
+  pub(crate) fn set_before_watch_dir_hook(&mut self, hook: BeforeWatchDirHook) {
+    self.before_watch_dir_hook = Some(hook);
+  }
+
+  fn insert_watch_pattern(&mut self, pattern: WatchPattern) {
+    #[cfg(target_os = "linux")]
+    {
+      let os_path = os_dir_path(&pattern.path);
+      self.record_linux_inode(&pattern.path, &os_path);
+    }
+    self.watch_patterns.insert(pattern);
+  }
+
+  fn remove_path_patterns(&mut self, path: &InternedPath) -> Option<(u64, u64)> {
+    for mode in [
+      notify::RecursiveMode::NonRecursive,
+      notify::RecursiveMode::Recursive,
+    ] {
+      self.watch_patterns.remove(&WatchPattern {
+        path: path.clone(),
+        mode,
+      });
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+      self.remove_linux_inode(path)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+      None
+    }
+  }
+
+  fn is_path_watched(&self, norm: &InternedPath) -> bool {
+    self.watch_patterns.contains(&WatchPattern {
+      path: norm.clone(),
+      mode: notify::RecursiveMode::NonRecursive,
+    }) || self.watch_patterns.contains(&WatchPattern {
+      path: norm.clone(),
+      mode: notify::RecursiveMode::Recursive,
+    })
+  }
+
+  #[cfg(target_os = "linux")]
+  fn rewatch_invalidated_inodes(&mut self, invalidated_inodes: &HashSet<(u64, u64)>) {
+    let affected: Vec<WatchPattern> = self
+      .watch_patterns
+      .iter()
+      .filter(|p| {
+        self
+          .watched_inodes
+          .get(&p.path)
+          .is_some_and(|inode| invalidated_inodes.contains(inode))
+      })
+      .cloned()
+      .collect();
+    for affected_pattern in affected {
+      let _ = self.remove_path_patterns(&affected_pattern.path);
+      let affected_os = os_dir_path(&affected_pattern.path);
+      if let Some(watcher) = &mut self.inner
+        && watcher
+          .watch(affected_os.as_std_path(), affected_pattern.mode)
+          .is_ok()
+      {
+        self.insert_watch_pattern(affected_pattern);
+      }
+    }
+  }
+
+  /// Evicts `removed` and any watched descendants from the local watch cache
+  /// when `removed` itself is watched, matching Linux `notify`'s
+  /// `remove_watch(path, true)` behavior on `DELETE` / `MOVED_FROM` (and
+  /// cleaning up `MOVE_SELF` when the parent directory is unwatched).
+  ///
+  /// When `removed` is not itself watched (e.g. moving an unwatched symlink
+  /// ancestor whose real target subdirectory is watched), `notify` does not
+  /// drop descendant watches, so we must not revoke them either.
+  #[cfg(target_os = "linux")]
+  pub(crate) fn evict_removed_subtree(&mut self, removed: &InternedPath) {
+    let removed = normalize_dir_path(removed);
+    if !self.is_path_watched(&removed) {
+      return;
+    }
+
+    let evicted_paths: HashSet<InternedPath> = self
+      .watch_patterns
+      .iter()
+      .filter(|p| p.path == removed || p.path.starts_with(&removed))
+      .map(|p| p.path.clone())
+      .collect();
+    if evicted_paths.is_empty() {
+      return;
+    }
+
+    let mut invalidated_inodes: HashSet<(u64, u64)> = HashSet::default();
+    for path in &evicted_paths {
+      if let Some(watcher) = &mut self.inner {
+        let _ = watcher.unwatch(os_dir_path(path).as_std_path());
+      }
+      if let Some(shared_inode) = self.remove_path_patterns(path) {
+        invalidated_inodes.insert(shared_inode);
+      }
+    }
+
+    if !invalidated_inodes.is_empty() {
+      self.rewatch_invalidated_inodes(&invalidated_inodes);
+    }
+  }
+
+  #[cfg(not(target_os = "linux"))]
+  pub(crate) fn evict_removed_subtree(&mut self, _removed: &InternedPath) {}
 
   #[cfg(target_os = "linux")]
   fn record_linux_inode(&mut self, path: &InternedPath, os_path: &Path) {
@@ -93,10 +213,38 @@ impl DiskWatcher {
   }
 
   #[cfg(target_os = "linux")]
+  fn is_stale_linux_inode(&self, path: &InternedPath, os_path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(&recorded) = self.watched_inodes.get(path) else {
+      return false;
+    };
+    std::fs::metadata(os_path)
+      .ok()
+      .is_some_and(|meta| (meta.dev(), meta.ino()) != recorded)
+  }
+
+  #[cfg(not(target_os = "linux"))]
+  fn is_stale_linux_inode(&self, _path: &InternedPath, _os_path: &Path) -> bool {
+    false
+  }
+
+  #[cfg(target_os = "linux")]
   fn remove_linux_inode(&mut self, path: &InternedPath) -> Option<(u64, u64)> {
     let inode = self.watched_inodes.remove(path)?;
     let remaining = self.decrement_inode_count(inode);
     (remaining > 0).then_some(inode)
+  }
+
+  /// Returns paths currently tracked in `watch_patterns` that no longer resolve
+  /// to a directory on disk (e.g. an unwatched symlink ancestor was retargeted
+  /// to a location where the watched subdirectory does not exist).
+  pub(crate) fn vanished_watched_paths(&self) -> Vec<InternedPath> {
+    self
+      .watch_patterns
+      .iter()
+      .filter(|pattern| !os_dir_path(&pattern.path).is_dir())
+      .map(|pattern| pattern.path.clone())
+      .collect()
   }
 
   /// Watches the given path with the specified recursive mode.
@@ -117,11 +265,14 @@ impl DiskWatcher {
 
     let new_paths = new_patterns.iter().map(|p| &p.path).collect::<HashSet<_>>();
 
-    // Collect stale paths that are no longer needed, then unwatch and remove them.
+    // Collect stale paths that are no longer needed or whose Linux inode changed,
+    // then unwatch and remove them first so shared-inode siblings are re-watched.
     let stale_paths: HashSet<InternedPath> = self
       .watch_patterns
       .iter()
-      .filter(|p| !new_paths.contains(&p.path))
+      .filter(|p| {
+        !new_paths.contains(&p.path) || self.is_stale_linux_inode(&p.path, &os_dir_path(&p.path))
+      })
       .map(|p| p.path.clone())
       .collect();
 
@@ -142,15 +293,13 @@ impl DiskWatcher {
           "failed to unwatch stale path: {e:?}",
         );
       }
-      #[cfg(target_os = "linux")]
-      if let Some(shared_inode) = self.remove_linux_inode(path) {
+      if let Some(shared_inode) = self.remove_path_patterns(path) {
+        #[cfg(target_os = "linux")]
         invalidated_inodes.insert(shared_inode);
+        #[cfg(not(target_os = "linux"))]
+        let _ = shared_inode;
       }
     }
-
-    self
-      .watch_patterns
-      .retain(|p| !stale_paths.contains(&p.path));
 
     #[cfg(target_os = "linux")]
     if !invalidated_inodes.is_empty() {
@@ -166,11 +315,8 @@ impl DiskWatcher {
         .map(|p| p.path.clone())
         .collect();
       for path in &rewatch_paths {
-        let _ = self.remove_linux_inode(path);
+        let _ = self.remove_path_patterns(path);
       }
-      self
-        .watch_patterns
-        .retain(|p| !rewatch_paths.contains(&p.path));
     }
 
     for pattern in new_patterns {
@@ -185,38 +331,104 @@ impl DiskWatcher {
           .map_err(|e| rspack_error::error!(e.to_string()))?;
       }
 
-      #[cfg(target_os = "linux")]
-      self.record_linux_inode(&pattern.path, &os_path);
-      self.watch_patterns.insert(pattern);
+      self.insert_watch_pattern(pattern);
     }
 
     Ok(())
+  }
+
+  /// Adds a non-recursive OS watch for a single directory without disturbing
+  /// existing `NonRecursive` or `Recursive` watch patterns. Returns `true` iff
+  /// `raw_path` is an existing directory and its OS watch is active.
+  pub fn watch_additional_one(&mut self, raw_path: &InternedPath) -> bool {
+    let path = normalize_dir_path(raw_path);
+    #[cfg(feature = "testing")]
+    if let Some(hook) = self.before_watch_dir_hook.as_mut() {
+      hook(&path);
+    }
+    let os_path = os_dir_path(&path);
+    if !os_path.is_dir() {
+      return false;
+    }
+    let stale_inode = self.is_stale_linux_inode(&path, &os_path);
+
+    let pattern = WatchPattern {
+      path: path.clone(),
+      mode: notify::RecursiveMode::NonRecursive,
+    };
+    let recursive = WatchPattern {
+      path: path.clone(),
+      mode: notify::RecursiveMode::Recursive,
+    };
+    if !stale_inode
+      && (self.watch_patterns.contains(&pattern) || self.watch_patterns.contains(&recursive))
+    {
+      return true;
+    }
+    if stale_inode {
+      if let Some(watcher) = &mut self.inner {
+        let _ = watcher.unwatch(os_path.as_std_path());
+      }
+      if let Some(shared_inode) = self.remove_path_patterns(&path) {
+        #[cfg(target_os = "linux")]
+        {
+          let mut invalidated = HashSet::default();
+          invalidated.insert(shared_inode);
+          self.rewatch_invalidated_inodes(&invalidated);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = shared_inode;
+      }
+    }
+    if let Some(watcher) = &mut self.inner {
+      if watcher.watch(os_path.as_std_path(), pattern.mode).is_ok() {
+        self.insert_watch_pattern(pattern);
+        true
+      } else {
+        false
+      }
+    } else {
+      false
+    }
   }
 
   /// Adds non-recursive OS watches for newly discovered context subdirectories
   /// without disturbing existing `NonRecursive` or `Recursive` watch patterns.
   pub fn watch_additional(&mut self, dirs: impl IntoIterator<Item = InternedPath>) {
     for raw_path in dirs {
-      let path = normalize_dir_path(&raw_path);
-      let pattern = WatchPattern {
-        path: path.clone(),
-        mode: notify::RecursiveMode::NonRecursive,
-      };
-      let recursive = WatchPattern {
-        path,
-        mode: notify::RecursiveMode::Recursive,
-      };
-      if self.watch_patterns.contains(&pattern) || self.watch_patterns.contains(&recursive) {
+      self.watch_additional_one(&raw_path);
+    }
+  }
+
+  /// Unwatches directories that lost their last owner (e.g. parent-delegation
+  /// carriers detached after their child directory armed its own watch),
+  /// re-arming any surviving sibling sharing the same Linux inode.
+  pub fn unwatch_paths(&mut self, dirs: &[InternedPath]) {
+    if dirs.is_empty() {
+      return;
+    }
+    #[cfg(target_os = "linux")]
+    let mut invalidated_inodes: HashSet<(u64, u64)> = HashSet::default();
+
+    for raw_path in dirs {
+      let path = normalize_dir_path(raw_path);
+      if !self.is_path_watched(&path) {
         continue;
       }
-      let os_path = os_dir_path(&pattern.path);
-      if let Some(watcher) = &mut self.inner
-        && watcher.watch(os_path.as_std_path(), pattern.mode).is_ok()
-      {
-        #[cfg(target_os = "linux")]
-        self.record_linux_inode(&pattern.path, &os_path);
-        self.watch_patterns.insert(pattern);
+      if let Some(watcher) = &mut self.inner {
+        let _ = watcher.unwatch(os_dir_path(&path).as_std_path());
       }
+      if let Some(shared_inode) = self.remove_path_patterns(&path) {
+        #[cfg(target_os = "linux")]
+        invalidated_inodes.insert(shared_inode);
+        #[cfg(not(target_os = "linux"))]
+        let _ = shared_inode;
+      }
+    }
+
+    #[cfg(target_os = "linux")]
+    if !invalidated_inodes.is_empty() {
+      self.rewatch_invalidated_inodes(&invalidated_inodes);
     }
   }
 
@@ -233,6 +445,23 @@ impl crate::scan::DirWatchHook for std::sync::Mutex<DiskWatcher> {
         .lock()
         .expect("lock disk watcher")
         .watch_additional(dirs.iter().cloned());
+    }
+  }
+
+  fn watch_dir(&self, dir: &InternedPath) -> bool {
+    if crate::USE_DIRECTORY_WATCHES {
+      self
+        .lock()
+        .expect("lock disk watcher")
+        .watch_additional_one(dir)
+    } else {
+      os_dir_path(dir).is_dir()
+    }
+  }
+
+  fn unwatch_dirs(&self, dirs: &[InternedPath]) {
+    if crate::USE_DIRECTORY_WATCHES && !dirs.is_empty() {
+      self.lock().expect("lock disk watcher").unwatch_paths(dirs);
     }
   }
 }

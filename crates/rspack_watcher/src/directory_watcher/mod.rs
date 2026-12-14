@@ -15,6 +15,25 @@ use crate::{
   watcher_manager::{normalize_dir_path, os_dir_path},
 };
 
+/// How a [`DirectoryWatcher`] delegates observation to its parent directory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ParentWatchKind {
+  #[default]
+  None,
+  /// Delegated while this directory does not exist on disk; detached once this
+  /// directory arms its own OS watch (matching Watchpack's `parentWatcher.close()`).
+  Absent,
+  /// Retained even while this directory exists because it is an explicit
+  /// directory symlink whose link entry lives in its parent directory.
+  Symlink,
+}
+
+impl ParentWatchKind {
+  pub(crate) fn is_active(self) -> bool {
+    self != Self::None
+  }
+}
+
 /// Single-directory autonomous watcher state owning direct child file records,
 /// direct child directory links, own directory subscribers, and direct child entry subscribers.
 pub struct DirectoryWatcher {
@@ -33,10 +52,10 @@ pub struct DirectoryWatcher {
   pub context_files: InternedPathSet,
   pub parent_context: Option<InternedPath>,
   /// Direct child directories that asked this watcher to observe them
-  /// (either absent child contexts waiting to appear or explicit directory symlinks).
+  /// (either absent child directories waiting to appear or explicit directory symlinks).
   parent_watch_targets: InternedPathSet,
-  /// Whether this directory watcher registered itself in its parent's `parent_watch_targets`.
-  watching_parent: bool,
+  /// Whether and why this directory watcher registered itself in its parent's `parent_watch_targets`.
+  parent_watch: ParentWatchKind,
   scan: ScanState,
 }
 
@@ -59,7 +78,7 @@ impl DirectoryWatcher {
       context_files: Default::default(),
       parent_context: None,
       parent_watch_targets: Default::default(),
-      watching_parent: false,
+      parent_watch: ParentWatchKind::None,
       scan: ScanState::new(),
     }
   }
@@ -156,8 +175,16 @@ impl DirectoryWatcher {
     self.parent_watch_targets.insert(child);
   }
 
+  pub(crate) fn has_parent_watch_targets(&self) -> bool {
+    !self.parent_watch_targets.is_empty()
+  }
+
   pub(crate) fn has_parent_watch_target(&self, child: &InternedPath) -> bool {
     self.parent_watch_targets.contains(child)
+  }
+
+  pub(crate) fn parent_watch_targets(&self) -> Vec<InternedPath> {
+    self.parent_watch_targets.iter().cloned().collect()
   }
 
   pub(crate) fn detach_parent_watch_target(&mut self, child: &InternedPath) {
@@ -167,11 +194,37 @@ impl DirectoryWatcher {
     }
   }
 
-  pub(crate) fn mark_watching_parent(&mut self) {
-    self.watching_parent = true;
+  pub(crate) fn is_delegated_to_parent(&self) -> bool {
+    self.parent_watch == ParentWatchKind::Absent
   }
 
-  pub(crate) fn take_watching_parent(&mut self) -> bool {
-    std::mem::take(&mut self.watching_parent)
+  pub(crate) fn has_symlink_parent_watch(&self) -> bool {
+    self.parent_watch == ParentWatchKind::Symlink
+  }
+
+  pub(crate) fn set_parent_watch(&mut self, kind: ParentWatchKind) {
+    self.parent_watch = kind;
+  }
+
+  pub(crate) fn clear_absent_parent_watch(&mut self) -> bool {
+    if self.parent_watch == ParentWatchKind::Absent {
+      self.parent_watch = ParentWatchKind::None;
+      true
+    } else {
+      false
+    }
+  }
+
+  pub(crate) fn clear_symlink_parent_watch(&mut self) -> bool {
+    if self.parent_watch == ParentWatchKind::Symlink {
+      self.parent_watch = ParentWatchKind::None;
+      true
+    } else {
+      false
+    }
+  }
+
+  pub(crate) fn take_parent_watch(&mut self) -> ParentWatchKind {
+    std::mem::take(&mut self.parent_watch)
   }
 }
