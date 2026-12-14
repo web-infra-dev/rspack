@@ -23,7 +23,7 @@ impl FileMetadata {
       let ctime = std::os::unix::fs::MetadataExt::ctime(metadata);
       let ctime_nsec = std::os::unix::fs::MetadataExt::ctime_nsec(metadata);
       let ctime_ms = ctime * 1000 + ctime_nsec / 1_000_000;
-      return ctime_ms as u64;
+      return ctime_ms.max(0) as u64;
     }
     // windows not support ctime
     #[allow(unreachable_code)]
@@ -39,13 +39,13 @@ impl TryFrom<Metadata> for FileMetadata {
       .modified()
       .to_fs_result()?
       .duration_since(std::time::UNIX_EPOCH)
-      .expect("mtime is before unix epoch")
+      .unwrap_or_default()
       .as_millis() as u64;
     let atime_ms = metadata
       .accessed()
       .to_fs_result()?
       .duration_since(std::time::UNIX_EPOCH)
-      .expect("atime is before unix epoch")
+      .unwrap_or_default()
       .as_millis() as u64;
     let ctime_ms = Self::get_ctime_ms(&metadata);
 
