@@ -447,6 +447,10 @@ impl FsWatcherInner {
       .wait_for_execute(event_aggregate_handler, event_handler)
       .await;
 
+    self.dispatch_delta_followups(delta).await;
+  }
+
+  async fn dispatch_delta_followups(&self, delta: subscriptions::SubscriptionDelta) {
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = &trigger {
       for event in delta.attach_events {
@@ -492,6 +496,11 @@ impl FsWatcherInner {
       .update_with_start_time(files, directories, missing, start_time)
       .await?;
 
+    self.sync_disk_watcher()?;
+    Ok(delta)
+  }
+
+  fn sync_disk_watcher(&self) -> Result<()> {
     let explicit_patterns = self.analyzer.analyze(self.state.view());
     let watch_result = {
       let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
@@ -508,6 +517,6 @@ impl FsWatcherInner {
       return Err(error);
     }
 
-    Ok(delta)
+    Ok(())
   }
 }
