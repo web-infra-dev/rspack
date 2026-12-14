@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use rspack_paths::Utf8PathBuf;
 
 #[derive(Debug, Clone)]
@@ -5,7 +7,7 @@ pub enum CacheOptions {
   Disabled,
   Memory {
     /// Number of compilations to retain unused memory cache entries.
-    max_generations: MaxMemoryGenerations,
+    max_generations: MemoryCacheGenerations,
     passes: CachePasses,
   },
   Persistent(PersistentCacheOptions),
@@ -79,23 +81,13 @@ pub struct PersistentCacheOptions {
   pub readonly: bool,
   /// Reserved for age-based eviction, in seconds. Zero represents infinity.
   pub max_age: u64,
-  /// Number of generations to retain entries in the memory front cache.
-  pub max_memory_generations: MaxMemoryGenerations,
+  /// Retention for the memory front cache. `None` disables the memory layer.
+  pub max_memory_generations: Option<MemoryCacheGenerations>,
 }
 
+/// How long unused cache entries are retained in memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MaxMemoryGenerations {
-  Disabled,
-  Infinity,
-  Finite(u32),
-}
-
-impl From<Option<u32>> for MaxMemoryGenerations {
-  fn from(value: Option<u32>) -> Self {
-    match value {
-      Some(0) => Self::Disabled,
-      Some(value) => Self::Finite(value),
-      None => Self::Infinity,
-    }
-  }
+pub enum MemoryCacheGenerations {
+  Finite(NonZeroU32),
+  Unlimited,
 }

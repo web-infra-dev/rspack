@@ -1,12 +1,22 @@
 mod raw_storage;
 
+use std::num::NonZeroU32;
+
 use napi::{
   Either,
   bindgen_prelude::{FromNapiValue, JsObjectValue, Object, TypeName, ValidateNapiValue},
 };
 use napi_derive::napi;
 use raw_storage::RawStorageOptions;
-use rspack_core::{CacheOptions, CachePasses, PersistentCacheOptions};
+use rspack_core::{CacheOptions, CachePasses, MemoryCacheGenerations, PersistentCacheOptions};
+
+// The JS adapter encodes Infinity as an omitted field. Only persistent caches allow zero.
+fn normalize_memory_cache_generations(value: Option<u32>) -> Option<MemoryCacheGenerations> {
+  match value {
+    Some(value) => NonZeroU32::new(value).map(MemoryCacheGenerations::Finite),
+    None => Some(MemoryCacheGenerations::Unlimited),
+  }
+}
 
 #[derive(Debug)]
 #[napi(object)]
@@ -63,7 +73,7 @@ impl TryFrom<RawCacheOptionsPersistent> for PersistentCacheOptions {
       portable: value.portable.unwrap_or_default(),
       readonly: value.readonly.unwrap_or_default(),
       max_age: value.max_age.into(),
-      max_memory_generations: value.max_memory_generations.into(),
+      max_memory_generations: normalize_memory_cache_generations(value.max_memory_generations),
     })
   }
 }
@@ -137,7 +147,9 @@ pub fn normalize_raw_cache(options: RawCacheOptions) -> rspack_error::Result<Cac
       InnerCacheOptions::Persistent(options) => CacheOptions::Persistent(options.try_into()?),
       InnerCacheOptions::Memory(options) => CacheOptions::Memory {
         passes: options.passes.into(),
-        max_generations: options.max_generations.into(),
+        max_generations: normalize_memory_cache_generations(options.max_generations).ok_or_else(
+          || rspack_error::error!("`cache.maxGenerations` must be a positive integer or Infinity"),
+        )?,
       },
     },
   })

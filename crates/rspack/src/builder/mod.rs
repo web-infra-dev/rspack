@@ -33,6 +33,7 @@ macro_rules! expect {
 
 use std::{
   borrow::Cow,
+  num::NonZeroU32,
   sync::{Arc, LazyLock},
 };
 
@@ -52,7 +53,7 @@ use rspack_core::{
   JavascriptParserCommonjsExportsOption, JavascriptParserCommonjsOptions, JavascriptParserOptions,
   JavascriptParserOrder, JavascriptParserUrl, JavascriptParserWorkerOptions, JsonGeneratorOptions,
   JsonParserOptions, LibraryName, LibraryNonUmdObject, LibraryOptions, LibraryType,
-  MangleExportsOption, MaxMemoryGenerations, Mode, ModuleIdsOption, ModuleNoParseRules,
+  MangleExportsOption, MemoryCacheGenerations, Mode, ModuleIdsOption, ModuleNoParseRules,
   ModuleOptions, ModuleRule, ModuleRuleEffect, ModuleRuleMatcher, ModuleType, NodeDirnameOption,
   NodeFilenameOption, NodeGlobalOption, NodeOption, Optimization, OutputOptions, ParseOption,
   ParserOptions, ParserOptionsMap, PathInfo, PathMatcher, PrintlnInfrastructureLogSink, PublicPath,
@@ -986,8 +987,9 @@ impl CompilerOptionsBuilder {
     let bail = d!(self.bail.take(), false);
     let cache = d!(self.cache.take(), {
       if development {
+        const DEFAULT_MAX_GENERATIONS: NonZeroU32 = NonZeroU32::new(5).expect("5 is non-zero");
         CacheOptions::Memory {
-          max_generations: MaxMemoryGenerations::Finite(5),
+          max_generations: MemoryCacheGenerations::Finite(DEFAULT_MAX_GENERATIONS),
           passes: Default::default(),
         }
       } else {

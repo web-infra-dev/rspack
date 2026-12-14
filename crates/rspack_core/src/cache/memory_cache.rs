@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::{
+  num::NonZeroU32,
+  sync::atomic::{AtomicU32, Ordering},
+};
 
 use rspack_util::fx_hash::FxDashMap;
 
@@ -6,6 +9,7 @@ use super::{
   CacheKey, CacheValue, Etag,
   cache_value::{CacheEntry, CacheValueData},
 };
+use crate::MemoryCacheGenerations;
 
 /// Result of looking up an item in the memory cache.
 ///
@@ -70,29 +74,16 @@ pub struct MemoryCache {
   entries: FxDashMap<CacheKey, MemoryCacheEntry>,
 }
 
-#[derive(Debug)]
-enum MemoryCacheGenerations {
-  Infinity,
-  Finite(u32),
-}
-
 impl Default for MemoryCache {
   fn default() -> Self {
-    Self::new(1)
+    Self::new(MemoryCacheGenerations::Finite(NonZeroU32::MIN))
   }
 }
 
 impl MemoryCache {
-  pub fn new(max_generations: u32) -> Self {
+  pub fn new(max_generations: MemoryCacheGenerations) -> Self {
     Self {
-      max_generations: MemoryCacheGenerations::Finite(max_generations),
-      entries: FxDashMap::default(),
-    }
-  }
-
-  pub fn new_infinite() -> Self {
-    Self {
-      max_generations: MemoryCacheGenerations::Infinity,
+      max_generations,
       entries: FxDashMap::default(),
     }
   }
@@ -106,7 +97,7 @@ impl MemoryCache {
       return MemoryCacheGetResult::NotCached;
     };
     if let MemoryCacheGenerations::Finite(max_generations) = self.max_generations {
-      entry.refresh(max_generations);
+      entry.refresh(max_generations.get());
     }
     let entry = match &entry.value {
       MemoryCacheValue::Miss => return MemoryCacheGetResult::Miss,
@@ -143,7 +134,7 @@ impl MemoryCache {
   /// Starts a new compilation generation and evicts entries that were not
   /// accessed during the configured number of previous generations.
   pub fn start_next_generation(&self) {
-    if matches!(self.max_generations, MemoryCacheGenerations::Infinity) {
+    if matches!(self.max_generations, MemoryCacheGenerations::Unlimited) {
       return;
     }
     self
@@ -157,8 +148,8 @@ impl MemoryCache {
 
   fn finite_max_generations(&self) -> u32 {
     match self.max_generations {
-      MemoryCacheGenerations::Finite(max_generations) => max_generations,
-      MemoryCacheGenerations::Infinity => 0,
+      MemoryCacheGenerations::Finite(max_generations) => max_generations.get(),
+      MemoryCacheGenerations::Unlimited => 0,
     }
   }
 }

@@ -40,7 +40,7 @@ pub use snapshot::{FileSystemInfo, Snapshot, SnapshotValidationResult};
 pub use statistics::{CacheCounters, CacheInfo, CacheRecord};
 pub use storage::{Cache, CompilerCache};
 
-use crate::{CompilerOptions, InfrastructureLogSink, InfrastructureLogger, MaxMemoryGenerations};
+use crate::{CompilerOptions, InfrastructureLogSink, InfrastructureLogger};
 
 /// Creates cache storage independently of a compiler's namespace.
 pub fn create_cache(
@@ -59,7 +59,7 @@ pub fn create_cache(
     crate::CacheOptions::Memory {
       max_generations, ..
     } => {
-      return Cache::new(memory_cache(*max_generations), None, logger);
+      return Cache::new(Some(MemoryCache::new(*max_generations)), None, logger);
     }
     crate::CacheOptions::Persistent(options) => options,
   };
@@ -100,16 +100,8 @@ pub fn create_cache(
     None,
   );
   Cache::new(
-    memory_cache(options.max_memory_generations),
+    options.max_memory_generations.map(MemoryCache::new),
     Some(idle_file_cache),
     logger,
   )
-}
-
-fn memory_cache(max_memory_generations: MaxMemoryGenerations) -> Option<MemoryCache> {
-  match max_memory_generations {
-    MaxMemoryGenerations::Disabled => None,
-    MaxMemoryGenerations::Infinity => Some(MemoryCache::new_infinite()),
-    MaxMemoryGenerations::Finite(max_generations) => Some(MemoryCache::new(max_generations)),
-  }
 }
