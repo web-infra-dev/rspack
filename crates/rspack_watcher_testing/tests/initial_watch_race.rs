@@ -1,0 +1,332 @@
+#![cfg(unix)]
+
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::MetadataExt;
+use std::{
+  fs,
+  sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+  },
+  time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
+use rspack_util::fx_hash::FxHashSet;
+use rspack_watcher::{
+  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions, testing,
+};
+
+#[derive(Clone, Default)]
+struct EventRecorder {
+  changed: Arc<Mutex<Vec<String>>>,
+  removed: Arc<Mutex<Vec<String>>>,
+}
+
+impl EventAggregateHandler for EventRecorder {
+  fn on_event_handle(&self, changed: FxHashSet<String>, removed: FxHashSet<String>) {
+    self.changed.lock().expect("lock changed").extend(changed);
+    self.removed.lock().expect("lock removed").extend(removed);
+  }
+}
+
+impl EventHandler for EventRecorder {}
+
+impl EventRecorder {
+  fn clear(&self) {
+    self.changed.lock().expect("lock changed").clear();
+    self.removed.lock().expect("lock removed").clear();
+  }
+
+  fn has_changed(&self, path: &Path) -> bool {
+    self
+      .changed
+      .lock()
+      .expect("lock changed")
+      .iter()
+      .any(|entry| Path::new(entry) == path)
+  }
+
+  fn snapshot(&self) -> (Vec<String>, Vec<String>) {
+    (
+      self.changed.lock().expect("lock changed").clone(),
+      self.removed.lock().expect("lock removed").clone(),
+    )
+  }
+}
+
+fn intern(path: impl AsRef<Path>) -> InternedPath {
+  InternedPath::from(path.as_ref())
+}
+
+fn write_aged(path: &Path, contents: &str) {
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  if let Some(parent) = path.parent() {
+    fs::create_dir_all(parent).expect("create parent dir");
+  }
+  fs::write(path, contents).expect("write aged file");
+  fs::File::options()
+    .write(true)
+    .open(path)
+    .expect("open aged file")
+    .set_modified(old)
+    .expect("set aged mtime");
+}
+
+async fn wait_until(mut cond: impl FnMut() -> bool, msg: &str) {
+  let deadline = Instant::now() + Duration::from_secs(5);
+  while Instant::now() < deadline {
+    if cond() {
+      return;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+  assert!(cond(), "{msg}");
+}
+
+#[cfg(target_os = "linux")]
+fn process_watches_inode(path: &Path) -> bool {
+  let ino = fs::metadata(path).expect("stat dir").ino();
+  let needle = format!("ino:{ino:x}");
+  let Ok(entries) = fs::read_dir("/proc/self/fdinfo") else {
+    return false;
+  };
+  for entry in entries.flatten() {
+    let Ok(contents) = fs::read_to_string(entry.path()) else {
+      continue;
+    };
+    if contents.lines().any(|line| {
+      line.starts_with("inotify wd:") && line.split_whitespace().any(|tok| tok == needle)
+    }) {
+      return true;
+    }
+  }
+  false
+}
+
+fn temp_root() -> (tempfile::TempDir, rspack_paths::Utf8PathBuf) {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  (temp, root)
+}
+
+fn new_watcher(ignored: FsWatcherIgnored) -> FsWatcher {
+  FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: false,
+      poll_interval: None,
+      aggregate_timeout: Some(20),
+    },
+    ignored,
+  )
+}
+
+async fn watch_paths(
+  watcher: &FsWatcher,
+  recorder: &EventRecorder,
+  files: &[&Path],
+  missing: &[&Path],
+  start_time: SystemTime,
+) {
+  watcher
+    .watch(
+      (files.iter().map(intern), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (missing.iter().map(intern), std::iter::empty()),
+      start_time,
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn concurrent_intermediate_dir_before_initial_watch_is_watched_and_persists() {
+  let (_temp, root) = temp_root();
+  let project = root.join("project");
+  let generated = project.join("generated");
+  let nested = generated.join("nested");
+  let entry = nested.join("entry.js");
+  let control = project.join("control.js");
+
+  fs::create_dir(&project).expect("create project");
+  write_aged(&control, "export const control = 1;\n");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = new_watcher(FsWatcherIgnored::None);
+  let recorder = EventRecorder::default();
+
+  // Simulate a generator creating `project/generated` after `analyzer.analyze`
+  // picked `project` and right before `disk_watcher.watch` arms the OS watch.
+  let fired = Arc::new(AtomicBool::new(false));
+  let hook_fired = Arc::clone(&fired);
+  let hook_generated = generated.clone();
+  testing::set_before_disk_watch_hook(&watcher, move || {
+    if !hook_fired.swap(true, Ordering::SeqCst) {
+      fs::create_dir(&hook_generated).expect("create generated before disk_watcher.watch");
+    }
+  });
+
+  watch_paths(&watcher, &recorder, &[], &[&entry], SystemTime::now()).await;
+  assert!(fired.load(Ordering::SeqCst), "hook should have fired");
+
+  #[cfg(target_os = "linux")]
+  assert!(
+    process_watches_inode(&generated),
+    "generated/ created before initial inotify_add_watch must be watched after watch() returns"
+  );
+
+  // A follow-up watch() adding an unrelated file must keep `generated/` watched
+  // rather than evicting it due to stale cached analyzer state.
+  watch_paths(&watcher, &recorder, &[&control], &[], SystemTime::now()).await;
+  #[cfg(target_os = "linux")]
+  assert!(
+    process_watches_inode(&generated),
+    "generated/ must remain watched after subsequent watch() call"
+  );
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  recorder.clear();
+  fs::create_dir_all(&nested).expect("create generated/nested");
+  fs::write(&entry, "export default 1;\n").expect("create generated/nested/entry.js");
+  wait_until(
+    || recorder.has_changed(&entry),
+    &format!(
+      "expected generated/nested/entry.js delivery, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn concurrent_ignored_intermediate_dir_before_initial_watch_stays_unwatched() {
+  let (_temp, root) = temp_root();
+  let project = root.join("project");
+  let generated = project.join("generated");
+  let nested = generated.join("nested");
+  let entry = nested.join("entry.js");
+  let control = project.join("control.js");
+
+  fs::create_dir(&project).expect("create project");
+  write_aged(&control, "export const control = 1;\n");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let ignored = FsWatcherIgnored::Function(Arc::new(|path: String| {
+    Box::pin(async move { path.ends_with("/generated") })
+  }));
+  let watcher = new_watcher(ignored);
+  let recorder = EventRecorder::default();
+
+  let hook_nested = nested.clone();
+  testing::set_before_disk_watch_hook(&watcher, move || {
+    fs::create_dir_all(&hook_nested).expect("create ignored generated/nested before disk watch");
+  });
+
+  watch_paths(
+    &watcher,
+    &recorder,
+    &[&control],
+    &[&entry],
+    SystemTime::now(),
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  #[cfg(target_os = "linux")]
+  {
+    assert!(
+      !process_watches_inode(&generated),
+      "ignored generated/ must not gain an inotify watch during initial reconciliation"
+    );
+    assert!(
+      !process_watches_inode(&nested),
+      "descendant under ignored generated/ must not gain an inotify watch"
+    );
+  }
+
+  recorder.clear();
+  fs::write(&entry, "export default 1;\n").expect("create entry under ignored generated/");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  assert!(
+    !recorder.has_changed(&entry),
+    "entry under ignored intermediate dir must not deliver, got {:?}",
+    recorder.snapshot()
+  );
+
+  fs::write(&control, "export const control = 2;\n").expect("edit control.js");
+  wait_until(
+    || recorder.has_changed(&control),
+    &format!(
+      "expected control.js delivery, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+  assert!(
+    !recorder.has_changed(&entry),
+    "entry under ignored intermediate dir must still not deliver, got {:?}",
+    recorder.snapshot()
+  );
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn concurrent_full_subtree_before_initial_watch_delivers_initial_and_followup_edits() {
+  let (_temp, root) = temp_root();
+  let project = root.join("project");
+  let generated = project.join("generated");
+  let nested = generated.join("nested");
+  let entry = nested.join("entry.js");
+
+  fs::create_dir(&project).expect("create project");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = new_watcher(FsWatcherIgnored::None);
+  let recorder = EventRecorder::default();
+  let start_time = SystemTime::now();
+
+  let hook_nested = nested.clone();
+  let hook_entry = entry.clone();
+  testing::set_before_disk_watch_hook(&watcher, move || {
+    fs::create_dir_all(&hook_nested).expect("create generated/nested");
+    fs::write(&hook_entry, "export default 1;\n").expect("create entry.js");
+  });
+
+  watch_paths(&watcher, &recorder, &[], &[&entry], start_time).await;
+  #[cfg(target_os = "linux")]
+  assert!(
+    process_watches_inode(&nested),
+    "generated/nested created before initial watch must be watched"
+  );
+
+  wait_until(
+    || recorder.has_changed(&entry),
+    &format!(
+      "expected initial scan to deliver entry.js created during watch(), got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  recorder.clear();
+  fs::write(&entry, "export default 2;\n").expect("edit entry.js");
+  wait_until(
+    || recorder.has_changed(&entry),
+    &format!(
+      "expected follow-up edit on entry.js to deliver, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}

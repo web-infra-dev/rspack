@@ -3,13 +3,14 @@ use std::{
   time::UNIX_EPOCH,
 };
 
-use rspack_paths::{InternedPath, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 
 use super::associations::{
   PresentPathKind, UniqueEvents, collect_present_associations, collect_scanned_discoveries,
 };
 use crate::{
   EventBatch, FsEventKind,
+  analyzer::{Analyzer, RecommendedAnalyzer},
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
   scan::{DirWatchHook, ScannedEvent, scan_directory_tree},
@@ -53,48 +54,145 @@ async fn clamp_at_ignored_dir(
   (target, false)
 }
 
+struct StepWatchOutcome {
+  reached_target: bool,
+  advanced_past_base: bool,
+  blocked_by_ignored: bool,
+}
+
 /// Arms a non-recursive watch on the nearest existing ancestor of `dir` without
 /// crossing any directory below `base` matched by `manager.is_ignored_path`,
 /// re-checking in a bounded loop so directories created concurrently
 /// (e.g. `mkdir -p a/b/c`) advance immediately without missing an event.
-/// Returns `true` if `dir` itself now exists as a directory on disk and no
-/// intermediate directory below `base` is ignored.
 async fn step_absent_dir_watch(
   manager: &WatcherManager,
   base: &InternedPath,
   dir: &InternedPath,
   watch_hook: Option<&dyn DirWatchHook>,
-) -> bool {
+) -> StepWatchOutcome {
   let mut last_watched: Option<InternedPath> = None;
+  let mut advanced_past_base = false;
   for _ in 0..MAX_STEP_ATTEMPTS {
     let Some(nearest) = nearest_existing_dir(dir) else {
-      return false;
+      return StepWatchOutcome {
+        reached_target: false,
+        advanced_past_base,
+        blocked_by_ignored: false,
+      };
     };
     let (allowed, blocked) = clamp_at_ignored_dir(manager, base, nearest).await;
     if last_watched.as_ref() != Some(&allowed) {
       if let Some(hook) = watch_hook {
         hook.watch_dirs(std::slice::from_ref(&allowed));
       }
+      if allowed != *base {
+        advanced_past_base = true;
+      }
       last_watched = Some(allowed.clone());
     }
     if blocked {
-      return false;
+      return StepWatchOutcome {
+        reached_target: false,
+        advanced_past_base,
+        blocked_by_ignored: true,
+      };
     }
     if allowed == *dir {
-      return true;
+      return StepWatchOutcome {
+        reached_target: true,
+        advanced_past_base,
+        blocked_by_ignored: false,
+      };
     }
     let Some(rechecked) = nearest_existing_dir(dir) else {
-      return false;
+      return StepWatchOutcome {
+        reached_target: false,
+        advanced_past_base,
+        blocked_by_ignored: false,
+      };
     };
     if rechecked == allowed {
-      return false;
+      return StepWatchOutcome {
+        reached_target: false,
+        advanced_past_base,
+        blocked_by_ignored: false,
+      };
     }
   }
   if !os_dir_path(dir).is_dir() {
-    return false;
+    return StepWatchOutcome {
+      reached_target: false,
+      advanced_past_base,
+      blocked_by_ignored: false,
+    };
   }
   let (_, blocked) = clamp_at_ignored_dir(manager, base, dir.clone()).await;
-  !blocked
+  StepWatchOutcome {
+    reached_target: !blocked,
+    advanced_past_base,
+    blocked_by_ignored: blocked,
+  }
+}
+
+fn deepest_watched_ancestor_and_child(
+  dir: &InternedPath,
+  watched_paths: &InternedPathSet,
+) -> Option<(InternedPath, InternedPath)> {
+  let mut child = dir.clone();
+  while let Some(parent) = DirectoryWatcher::owner(&child) {
+    if watched_paths.contains(&parent) {
+      return Some((parent, child));
+    }
+    child = parent;
+  }
+  None
+}
+
+/// Closes the initial-watch race window on directory-watch platforms:
+/// if an intermediate directory below the analyzed ancestor appeared before
+/// `disk_watcher.watch` armed the kernel watch on that ancestor, no creation
+/// event will arrive for it. Recheck each newly queued absent directory's
+/// immediate child under its watched ancestor, step watches forward, and drop
+/// directories blocked by an ignored intermediate ancestor so the subsequent
+/// initial scan does not arm watches beneath an ignored subtree.
+pub(crate) async fn reconcile_initial_absent_dir_watches(
+  manager: &Arc<WatcherManager>,
+  analyzer: &Arc<RecommendedAnalyzer>,
+  disk_watcher: &Arc<Mutex<DiskWatcher>>,
+  watched_paths: &InternedPathSet,
+  dirs_to_scan: &mut Vec<InternedPath>,
+) {
+  let watch_hook: &dyn DirWatchHook = disk_watcher.as_ref();
+  let mut child_exists: InternedPathMap<bool> = InternedPathMap::default();
+  let mut invalidated: InternedPathSet = InternedPathSet::default();
+  let mut blocked_dirs: InternedPathSet = InternedPathSet::default();
+  for dir in dirs_to_scan.iter() {
+    if manager.is_closed() {
+      break;
+    }
+    if watched_paths.contains(dir) {
+      continue;
+    }
+    let Some((base, next_child)) = deepest_watched_ancestor_and_child(dir, watched_paths) else {
+      continue;
+    };
+    let appeared = *child_exists
+      .entry(next_child.clone())
+      .or_insert_with(|| os_dir_path(&next_child).is_dir());
+    if !appeared {
+      continue;
+    }
+    let outcome = step_absent_dir_watch(manager, &base, dir, Some(watch_hook)).await;
+    if outcome.advanced_past_base && invalidated.insert(next_child.clone()) {
+      analyzer.invalidate_path(&next_child);
+    }
+    if outcome.blocked_by_ignored {
+      blocked_dirs.insert(dir.clone());
+    }
+  }
+  if !blocked_dirs.is_empty() {
+    dirs_to_scan.retain(|dir| !blocked_dirs.contains(dir));
+  }
 }
 
 #[derive(Default)]
@@ -181,7 +279,10 @@ pub(super) async fn recover_absent_explicit_dirs(
     if manager.is_closed() {
       break;
     }
-    if !step_absent_dir_watch(manager, norm, &dir, watch_hook).await {
+    if !step_absent_dir_watch(manager, norm, &dir, watch_hook)
+      .await
+      .reached_target
+    {
       continue;
     }
     if !reattach_absent_explicit_dir(manager, &dir) {
@@ -246,7 +347,10 @@ pub(super) async fn arm_removed_dir_recovery(
     if manager.is_closed() || !seen.insert(dir.clone()) {
       continue;
     }
-    if !step_absent_dir_watch(manager, base, &dir, watch_hook).await {
+    if !step_absent_dir_watch(manager, base, &dir, watch_hook)
+      .await
+      .reached_target
+    {
       continue;
     }
     if is_scan {
@@ -292,7 +396,10 @@ pub(super) async fn recover_reappeared_subtrees(
     if manager.is_closed() {
       break;
     }
-    if step_absent_dir_watch(manager, norm, &dir, watch_hook).await {
+    if step_absent_dir_watch(manager, norm, &dir, watch_hook)
+      .await
+      .reached_target
+    {
       existing_candidates.push(dir);
     }
   }

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use associations::{PresentPathKind, collect_present_associations};
 use present::{PresentEntry, PresentUpdate, update_present_entry};
+pub(crate) use recover::reconcile_initial_absent_dir_watches;
 use recover::{
   RecoveryAccumulator, recover_absent_explicit_dirs, recover_reappeared_subtrees, scan_new_subdir,
 };

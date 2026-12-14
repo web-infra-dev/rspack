@@ -32,7 +32,7 @@ use executor::{Aggregated, Executor};
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
 use rspack_error::Result;
-use rspack_paths::{InternedPath, InternedPathMap};
+use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::fx_hash::FxHashSet as HashSet;
 use subscriptions::SubscriptionState;
 use tokio::sync::{mpsc, oneshot};
@@ -222,6 +222,8 @@ pub struct FsWatcher {
   aggregated: Aggregated,
   #[cfg(feature = "testing")]
   executor_trace: testing::ExecutorTrace,
+  #[cfg(feature = "testing")]
+  before_disk_watch_hook: testing::BeforeDiskWatchHook,
 }
 
 struct FsWatcherInner {
@@ -230,6 +232,8 @@ struct FsWatcherInner {
   executor: Executor,
   analyzer: Arc<RecommendedAnalyzer>,
   trigger: Arc<Mutex<Option<Arc<Trigger>>>>,
+  #[cfg(feature = "testing")]
+  before_disk_watch_hook: testing::BeforeDiskWatchHook,
 }
 
 impl FsWatcher {
@@ -256,6 +260,8 @@ impl FsWatcher {
     let aggregated = executor.aggregated();
     #[cfg(feature = "testing")]
     let executor_trace = executor.trace();
+    #[cfg(feature = "testing")]
+    let before_disk_watch_hook: testing::BeforeDiskWatchHook = Arc::new(Mutex::new(None));
     let trigger = Arc::new(Mutex::new(Some(trigger)));
 
     let inner = FsWatcherInner {
@@ -264,6 +270,8 @@ impl FsWatcher {
       executor,
       analyzer,
       trigger: Arc::clone(&trigger),
+      #[cfg(feature = "testing")]
+      before_disk_watch_hook: Arc::clone(&before_disk_watch_hook),
     };
 
     Self {
@@ -274,6 +282,8 @@ impl FsWatcher {
       aggregated,
       #[cfg(feature = "testing")]
       executor_trace,
+      #[cfg(feature = "testing")]
+      before_disk_watch_hook,
     }
   }
 
@@ -510,13 +520,22 @@ impl FsWatcherInner {
     missing: (Vec<InternedPath>, Vec<InternedPath>),
     start_time: SystemTime,
   ) -> Result<subscriptions::SubscriptionDelta> {
-    let delta = self
+    let mut delta = self
       .state
       .update_with_start_time(files, directories, missing, start_time)
       .await?;
 
     let explicit_patterns = self.analyzer.analyze(self.state.view());
-    let watch_result = {
+    #[cfg(feature = "testing")]
+    if let Some(hook) = self
+      .before_disk_watch_hook
+      .lock()
+      .expect("before_disk_watch_hook poisoned")
+      .as_mut()
+    {
+      hook();
+    }
+    let (watch_result, watched_paths) = {
       let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
       let nested_dirs = if USE_DIRECTORY_WATCHES {
         self.state.manager.active_nested_directories()
@@ -524,11 +543,31 @@ impl FsWatcherInner {
         Vec::new()
       };
       let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
-      disk_watcher.watch(watch_patterns.into_iter())
+      let watched_paths = if USE_DIRECTORY_WATCHES && !delta.dirs_to_scan.is_empty() {
+        watch_patterns
+          .iter()
+          .map(|pattern| pattern.path.clone())
+          .collect()
+      } else {
+        InternedPathSet::default()
+      };
+      let result = disk_watcher.watch(watch_patterns.into_iter());
+      (result, watched_paths)
     };
     if let Err(error) = watch_result {
       self.analyzer.invalidate_all();
       return Err(error);
+    }
+
+    if USE_DIRECTORY_WATCHES && !delta.dirs_to_scan.is_empty() {
+      events::reconcile_initial_absent_dir_watches(
+        &self.state.manager,
+        &self.analyzer,
+        &self.disk_watcher,
+        &watched_paths,
+        &mut delta.dirs_to_scan,
+      )
+      .await;
     }
 
     Ok(delta)
