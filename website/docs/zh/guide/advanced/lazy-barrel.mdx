@@ -176,7 +176,7 @@ console.log(Button);
 
 ### 嵌套的 barrel 文件
 
-当导入的标识符不在 barrel 的具名导出中时，Rspack 会构建星号重导出的模块，但只向它们请求未找到的标识符。如果星号重导出的模块本身也是无副作用的 barrel 文件，lazy barrel 同样会作用于它，其中未使用的重导出模块仍会被跳过。
+当导入的标识符不在 barrel 的具名导出中时，Rspack 会构建星号重导出的模块，但只向它们请求未找到的标识符。如果星号重导出的模块本身也是无副作用的 barrel 文件，lazy barrel 同样会作用于它：对于它重导出的模块，只要请求的标识符都不来自该模块，该模块仍会被跳过。
 
 ```js title="components/index.js (barrel 文件)"
 export * from './Button';
