@@ -289,11 +289,4 @@ impl JavascriptParser<'_> {
     }
     Some(keys)
   }
-
-  pub(crate) fn pre_walk_assignment_expression(&mut self, assign: AssignmentExpression) {
-    let ast = self.ast.ast;
-    if let Some(object) = assign.left(ast).as_object_assignment_target(ast) {
-      self.enter_destructuring_assignment(object, assign.right(ast));
-    }
-  }
 }

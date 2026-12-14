@@ -59,10 +59,12 @@ it("resolves computed import.meta keys in modules without imports", () => {
   expect(oversizedKeyUrl).toBe(directUrl);
 });
 
-it("resolves var destructuring in the declaration scope", () => {
+it("resolves computed keys in destructuring declarations and assignments", () => {
   const key = "rspackVersion";
   var { [key]: version } = import.meta;
-  expect(version).toBe(import.meta.rspackVersion);
+  let assigned;
+  if (version) ({ [key]: assigned } = import.meta);
+  expect([version, assigned]).toEqual([import.meta.rspackVersion, import.meta.rspackVersion]);
 });
 
 it("does not treat new.target as import.meta", () => {

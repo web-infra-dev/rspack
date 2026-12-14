@@ -2194,6 +2194,10 @@ impl JavascriptParser<'_> {
       // Pattern hooks already visited the assignment identifiers.
       self.walk_array_pattern(array, false);
     } else if let Some(object) = left.as_object_assignment_target(ast) {
+      // Other expressions can observe the whole assignment result.
+      if self.is_statement_level_expression(expr.span(ast)) {
+        self.enter_destructuring_assignment(object, right);
+      }
       self.walk_expression(right);
       if self.javascript_options.is_create_require_enabled() {
         self.clear_created_require_tags_in_pattern(BindingPattern::ObjectPattern(object));
