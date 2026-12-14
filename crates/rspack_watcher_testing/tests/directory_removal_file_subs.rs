@@ -1,4 +1,5 @@
 use std::{
+  collections::HashSet,
   fs,
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -27,6 +28,27 @@ fn write_with_mtime(path: &Path, contents: &str, mtime: SystemTime) {
     .expect("set mtime");
 }
 
+/// Runs `analyzer.scan` with a start time earlier than `file_mtime` and waits
+/// until every expected file has emitted its scan-generated event, guaranteeing
+/// all directory snapshots are committed before removals are injected.
+async fn scan_and_wait(
+  analyzer: &mut DirectoryAnalyzer,
+  file_mtime: SystemTime,
+  expected_files: &[&Path],
+) {
+  let start_time = file_mtime - Duration::from_secs(10);
+  analyzer.scan(start_time);
+  let mut pending: HashSet<InternedPath> = expected_files.iter().map(intern).collect();
+  while !pending.is_empty() {
+    let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_events())
+      .await
+      .unwrap_or_else(|_| panic!("timed out waiting for initial scan of {pending:?}"));
+    for (path, _) in batch {
+      pending.remove(&path);
+    }
+  }
+}
+
 #[tokio::test]
 async fn coalesced_directory_removal_reports_explicit_file_subscribers_and_marks_absent() {
   let temp = tempfile::tempdir().expect("create tempdir");
@@ -51,8 +73,7 @@ async fn coalesced_directory_removal_reports_explicit_file_subscribers_and_marks
     )
     .await
     .expect("register file and missing");
-  analyzer.scan(SystemTime::now());
-  tokio::time::sleep(Duration::from_millis(50)).await;
+  scan_and_wait(&mut analyzer, aged, &[&entry]).await;
 
   fs::remove_dir_all(&sub).expect("remove src/sub");
   analyzer.on_native_event(
@@ -113,8 +134,7 @@ async fn removing_ancestor_context_reports_nested_explicit_file_subscribers() {
     )
     .await
     .expect("register nested explicit file");
-  analyzer.scan(SystemTime::now());
-  tokio::time::sleep(Duration::from_millis(50)).await;
+  scan_and_wait(&mut analyzer, aged, &[&index]).await;
 
   fs::remove_dir_all(&dir_a).expect("remove src/a");
   analyzer.on_native_event(
@@ -164,8 +184,7 @@ async fn child_removal_before_folder_removal_still_reports_sibling_file() {
     )
     .await
     .expect("register sibling files");
-  analyzer.scan(SystemTime::now());
-  tokio::time::sleep(Duration::from_millis(50)).await;
+  scan_and_wait(&mut analyzer, aged, &[&file_a, &file_b, &ping]).await;
 
   fs::remove_dir_all(&dir).expect("remove src/dir");
   // Deliver a child file removal before the coalesced folder removal.
@@ -240,8 +259,7 @@ async fn folder_removal_before_child_removal_suppresses_duplicate_delete_until_r
     )
     .await
     .expect("register file and barrier");
-  analyzer.scan(SystemTime::now());
-  tokio::time::sleep(Duration::from_millis(50)).await;
+  scan_and_wait(&mut analyzer, aged, &[&file_a, &ping]).await;
 
   fs::remove_dir_all(&dir).expect("remove src/dir");
   // Deliver folder removal first, followed by the individual child file removal.
@@ -298,4 +316,94 @@ async fn folder_removal_before_child_removal_suppresses_duplicate_delete_until_r
     .await
     .expect("receive second removal after reappear");
   assert_eq!(removed_again, vec![(intern(&file_a), FsEventKind::Remove)]);
+}
+
+#[tokio::test]
+async fn repeated_child_removals_in_removed_tree_report_once_and_reset_on_reappear() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let tree = root.join("src/tree");
+  let ping = root.join("control/ping.js");
+  let aged = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+
+  let files: Vec<_> = (0..64).map(|i| tree.join(format!("d{i}/f.js"))).collect();
+  for file in &files {
+    write_with_mtime(file, "export default 1;\n", aged);
+  }
+  write_with_mtime(&ping, "export const ping = 1;\n", aged);
+
+  let mut registered: Vec<InternedPath> = files.iter().map(intern).collect();
+  registered.push(intern(&ping));
+
+  let mut analyzer = DirectoryAnalyzer::default();
+  analyzer
+    .update((registered, vec![]), (vec![], vec![]), (vec![], vec![]))
+    .await
+    .expect("register tree files");
+  let expected_refs: Vec<&Path> = files
+    .iter()
+    .map(|p| p.as_path())
+    .chain(std::iter::once(ping.as_path()))
+    .collect();
+  scan_and_wait(&mut analyzer, aged, &expected_refs).await;
+
+  fs::remove_dir_all(&tree).expect("remove src/tree");
+  for file in &files {
+    analyzer.on_native_event(
+      Event::new(EventKind::Remove(RemoveKind::File)).add_path(file.as_std_path().to_path_buf()),
+    );
+  }
+  fs::write(&ping, "export const ping = 2;\n").expect("update ping");
+  analyzer.on_native_event(
+    Event::new(EventKind::Create(CreateKind::File)).add_path(ping.as_std_path().to_path_buf()),
+  );
+
+  // The first child removal sweeps the missing tree once and emits every file once;
+  // all remaining 63 child removals are suppressed and skip re-sweeping the subtree.
+  let first = tokio::time::timeout(Duration::from_secs(2), analyzer.next_event_batch())
+    .await
+    .expect("receive swept tree batch");
+  let expected_set: HashSet<InternedPath> = files.iter().map(intern).collect();
+  let reported_set: HashSet<InternedPath> = first
+    .dependencies
+    .iter()
+    .filter(|(_, kind)| *kind == FsEventKind::Remove)
+    .map(|(path, _)| path.clone())
+    .collect();
+  assert_eq!(reported_set, expected_set);
+  assert_eq!(first.raw.len(), files.len());
+
+  let barrier = tokio::time::timeout(Duration::from_secs(2), analyzer.next_event_batch())
+    .await
+    .expect("receive barrier batch");
+  assert_eq!(
+    barrier.dependencies,
+    vec![(intern(&ping), FsEventKind::Create)],
+    "subsequent child removals must not emit duplicates"
+  );
+
+  // Recreate one descendant file, then remove the whole tree again to confirm
+  // the swept-subtree state cleared on reappearance.
+  let sample = &files[0];
+  write_with_mtime(sample, "export default 2;\n", aged);
+  analyzer.on_native_event(
+    Event::new(EventKind::Create(CreateKind::File)).add_path(sample.as_std_path().to_path_buf()),
+  );
+  let recreated = tokio::time::timeout(Duration::from_secs(2), analyzer.next_events())
+    .await
+    .expect("receive recreated sample");
+  assert_eq!(recreated, vec![(intern(sample), FsEventKind::Create)]);
+
+  fs::remove_dir_all(&tree).expect("remove src/tree second time");
+  analyzer.on_native_event(
+    Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(tree.as_std_path().to_path_buf()),
+  );
+  let removed_again = tokio::time::timeout(Duration::from_secs(2), analyzer.next_events())
+    .await
+    .expect("receive second tree removal");
+  assert_eq!(removed_again, vec![(intern(sample), FsEventKind::Remove)]);
 }

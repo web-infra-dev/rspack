@@ -235,32 +235,40 @@ fn clear_removed_target(
   }
 
   let target_is_dir = was_dir || manager.directories.contains_key(&target.norm);
-  let affected_dws = if !was_file {
-    collect_descendant_dws(manager, &target.norm)
-  } else {
-    Vec::new()
-  };
+  let sweep_target = (target_is_dir || (!was_file && manager.has_descendant_dw(&target.norm)))
+    && !manager.is_subtree_swept(&target.norm);
+  if sweep_target {
+    let affected_dws = if !was_file {
+      collect_descendant_dws(manager, &target.norm)
+    } else {
+      Vec::new()
+    };
 
-  // Collect explicit file subscribers before clearing directory snapshots so
-  // nested directory sweeps do not erase `files` records first.
-  if !options.initial_missing {
-    collect_removed_subtree_file_subs(
-      manager,
-      &target.norm,
-      target_is_dir,
-      &affected_dws,
-      &mut direct_logical_deps,
-    );
-  }
+    // Collect explicit file subscribers before clearing directory snapshots so
+    // nested directory sweeps do not erase `files` records first.
+    if !options.initial_missing {
+      collect_removed_subtree_file_subs(
+        manager,
+        &target.norm,
+        target_is_dir,
+        &affected_dws,
+        &mut direct_logical_deps,
+      );
+    }
 
-  if target_is_dir {
-    manager.handle_directory_removed(&target.norm);
-  }
+    if target_is_dir {
+      manager.handle_directory_removed(&target.norm);
+    }
 
-  // If an unwatched ancestor directory moved away (e.g. `parent` moved while
-  // only `parent/ctx` is watched), sweep descendant DWs cleanly.
-  for dw_key in affected_dws {
-    manager.handle_directory_removed(&dw_key);
+    // If an unwatched ancestor directory moved away (e.g. `parent` moved while
+    // only `parent/ctx` is watched), sweep descendant DWs cleanly.
+    for dw_key in affected_dws {
+      manager.handle_directory_removed(&dw_key);
+    }
+
+    if !options.initial_missing {
+      manager.mark_subtree_swept(&target.norm);
+    }
   }
 
   direct_logical_deps
@@ -283,21 +291,26 @@ fn propagate_removed_ancestors(
         checking_disk = false;
       } else {
         analyzer.invalidate_path(&ancestor);
-        let descendants = collect_descendant_dws(manager, &ancestor);
-        if !options.initial_missing {
-          let mut removed_files = Vec::new();
-          collect_removed_subtree_file_subs(
-            manager,
-            &ancestor,
-            true,
-            &descendants,
-            &mut removed_files,
-          );
-          acc.record_removed_files(removed_files);
-        }
-        manager.handle_directory_removed(&ancestor);
-        for dw_key in descendants {
-          manager.handle_directory_removed(&dw_key);
+        if !manager.is_subtree_swept(&ancestor) {
+          let descendants = collect_descendant_dws(manager, &ancestor);
+          if !options.initial_missing {
+            let mut removed_files = Vec::new();
+            collect_removed_subtree_file_subs(
+              manager,
+              &ancestor,
+              true,
+              &descendants,
+              &mut removed_files,
+            );
+            acc.record_removed_files(removed_files);
+          }
+          manager.handle_directory_removed(&ancestor);
+          for dw_key in descendants {
+            manager.handle_directory_removed(&dw_key);
+          }
+          if !options.initial_missing {
+            manager.mark_subtree_swept(&ancestor);
+          }
         }
         record_ancestor_removal(
           manager,

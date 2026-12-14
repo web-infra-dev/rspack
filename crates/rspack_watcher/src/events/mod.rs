@@ -111,7 +111,10 @@ pub(crate) async fn process_watch_event(
       kind,
       replaced_on_disk,
       entry,
-    } => (kind, replaced_on_disk, entry),
+    } => {
+      manager.clear_swept_absent_ancestors(&target.norm);
+      (kind, replaced_on_disk, entry)
+    }
   };
 
   if explicit_remove {
