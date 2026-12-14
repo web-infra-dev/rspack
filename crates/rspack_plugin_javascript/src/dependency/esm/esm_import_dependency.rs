@@ -6,12 +6,13 @@ use rspack_core::{
   ConditionalInitFragment, ConnectionState, DefaultInteropInitFragment, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
   DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
-  DependencyTemplate, DependencyTemplateType, DependencyType, ExportProvided, ExportsInfoArtifact,
-  ExportsType, ForwardId, ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey,
-  InitFragmentStage, LazyUntil, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, ProvidedExports, ReferencedExport, ResourceIdentifier, RuntimeCondition,
-  RuntimeSpec, SideEffectsStateArtifact, SourceType, TemplateContext, TemplateReplaceSource,
-  TypeReexportPresenceMode, filter_runtime, merge_runtime_condition_non_false,
+  DependencyTemplate, DependencyTemplateType, DependencyType, EmittedImport, ExportProvided,
+  ExportsInfoArtifact, ExportsType, ForwardId, ImportAttributes, ImportPhase, InitFragmentExt,
+  InitFragmentKey, InitFragmentStage, LazyUntil, ModuleDependency, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleIdentifier, ProvidedExports, ReferencedExport,
+  ResourceIdentifier, RuntimeCondition, RuntimeSpec, SideEffectsStateArtifact, SourceType,
+  TemplateContext, TemplateReplaceSource, TypeReexportPresenceMode, filter_runtime,
+  merge_runtime_condition_non_false,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -169,10 +170,24 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     && let Some(target) = target_module
     && !matches!(runtime_condition, RuntimeCondition::Boolean(false))
   {
-    imports
-      .entry(target.identifier())
-      .and_modify(|old| *old = merge_runtime_condition_non_false(old, &runtime_condition, *runtime))
-      .or_insert_with(|| runtime_condition.clone());
+    let bindings = imports.entry(target.identifier()).or_default();
+    if let Some(binding) = bindings
+      .iter_mut()
+      .find(|binding| binding.import_var == import_var)
+    {
+      binding.runtime_condition =
+        merge_runtime_condition_non_false(&binding.runtime_condition, &runtime_condition, *runtime);
+    } else {
+      bindings.push(EmittedImport {
+        import_var: import_var.clone(),
+        phase: if phase.is_defer() && target.build_meta().has_top_level_await() {
+          ImportPhase::Evaluation
+        } else {
+          phase
+        },
+        runtime_condition: runtime_condition.clone(),
+      });
+    }
   }
 
   let is_async_module = matches!(target_module, Some(target_module) if ModuleGraph::is_async(&compilation.async_modules_artifact, &target_module.identifier()));

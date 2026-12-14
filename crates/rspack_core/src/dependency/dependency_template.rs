@@ -5,19 +5,26 @@ use rspack_collections::IdentifierMap;
 use rspack_hash::RspackHasher;
 use rspack_sources::ReplaceSource;
 use rspack_util::ext::AsAny;
+use smallvec::SmallVec;
 
 use crate::{
   ChunkInitFragments, CodeGenerationData, CodeGenerationDataChunkInitFragments, Compilation,
-  ConcatenationScope, DependencyType, Module, ModuleCodeTemplate, ModuleInitFragments,
+  ConcatenationScope, DependencyType, ImportPhase, Module, ModuleCodeTemplate, ModuleInitFragments,
   RuntimeCondition, RuntimeSpec,
 };
+
+pub struct EmittedImport {
+  pub import_var: String,
+  pub phase: ImportPhase,
+  pub runtime_condition: RuntimeCondition,
+}
 
 pub struct TemplateContext<'a, 'b> {
   pub compilation: &'a Compilation,
   pub module: &'a dyn Module,
   pub init_fragments: &'a mut ModuleInitFragments,
-  /// ESM imports available to HMR accept handlers in this module's current generation.
-  pub emitted_imports: Option<IdentifierMap<RuntimeCondition>>,
+  /// A target can have both eager and deferred bindings in the same module.
+  pub emitted_imports: Option<IdentifierMap<SmallVec<[EmittedImport; 1]>>>,
   pub runtime: Option<&'a RuntimeSpec>,
   pub concatenation_scope: Option<&'b mut ConcatenationScope>,
   pub data: &'a mut CodeGenerationData,
