@@ -308,12 +308,13 @@ fn handle_add<'parser>(
   let had_side_effects = left.could_have_side_effects() || right.could_have_side_effects();
   if left.is_string() {
     if right.is_string() {
-      res.set_string(scanner.concat_evaluated_strings(&[left.string(), right.string()])?);
+      res.set_string(format!("{}{}", left.string(), right.string()));
     } else if right.is_number() {
-      res.set_string(scanner.concat_evaluated_strings(&[
+      res.set_string(format!(
+        "{}{}",
         left.string(),
-        ryu_js::Buffer::new().format(right.number()),
-      ])?);
+        ryu_js::Buffer::new().format(right.number())
+      ));
     } else if right.is_wrapped() {
       let (right_prefix, right_postfix, right_inner_expressions) =
         right.into_wrapped().expect("right should be wrapped");
@@ -322,8 +323,7 @@ fn handle_add<'parser>(
       {
         let (start, end) = join_locations(left.range_ref(), prefix.range_ref());
         let mut left_prefix = BasicEvaluatedExpression::with_range(start, end);
-        left_prefix
-          .set_string(scanner.concat_evaluated_strings(&[left.string(), prefix.string()])?);
+        left_prefix.set_string(format!("{}{}", left.string(), prefix.string()));
         res.set_wrapped(Some(left_prefix), right_postfix, right_inner_expressions)
       } else {
         res.set_wrapped(Some(left), right_postfix, right_inner_expressions);
@@ -333,10 +333,11 @@ fn handle_add<'parser>(
     }
   } else if left.is_number() {
     if right.is_string() {
-      res.set_string(scanner.concat_evaluated_strings(&[
+      res.set_string(format!(
+        "{}{}",
         ryu_js::Buffer::new().format(left.number()),
-        right.string(),
-      ])?);
+        right.string()
+      ));
     } else if right.is_number() {
       res.set_number(left.number() + right.number());
     } else {
@@ -360,8 +361,7 @@ fn handle_add<'parser>(
     {
       let range = join_locations(postfix.range_ref(), right.range_ref());
       let mut right_postfix = BasicEvaluatedExpression::with_range(range.0, range.1);
-      right_postfix
-        .set_string(scanner.concat_evaluated_strings(&[postfix.string(), right.string()])?);
+      right_postfix.set_string(format!("{}{}", postfix.string(), right.string()));
       res.set_wrapped(
         left_prefix.take(),
         Some(right_postfix),
@@ -373,10 +373,11 @@ fn handle_add<'parser>(
     {
       let range = join_locations(postfix.range_ref(), right.range_ref());
       let mut right_postfix = BasicEvaluatedExpression::with_range(range.0, range.1);
-      right_postfix.set_string(scanner.concat_evaluated_strings(&[
+      right_postfix.set_string(format!(
+        "{}{}",
         postfix.string(),
-        ryu_js::Buffer::new().format(right.number()),
-      ])?);
+        ryu_js::Buffer::new().format(right.number())
+      ));
       res.set_wrapped(
         left_prefix.take(),
         Some(right_postfix),

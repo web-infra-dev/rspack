@@ -98,9 +98,7 @@ __dirname
 
 通常情况下，未知的 `import.meta` 元数据默认会被替换为 `undefined`。当使用 [ESM 格式](/guide/features/esm)输出时，[`module.parser.javascript.importMeta`](/config/module-parser#javascriptimportmeta) 的默认值为 `'preserve-unknown'`，因此未知的元数据会被保留并在运行时被计算。你也可以使用 `module.parser.javascript.importMeta` 的对象形式，分别控制已知的 `import.meta` 字段。
 
-Rspack 在编译时解析 `import.meta` 的属性。直接使用整个对象（如 `Object.keys(import.meta)`）会触发警告。请通过属性访问或解构来读取具体的值。
-
-使用 `const { [key]: value } = import.meta` 这类计算属性解构时，Rspack 可以解析局部常量键。如果编译时无法确定键名，Rspack 会发出警告，并在运行时保留已启用的 `url` 和 `webpack` 属性。访问 `main` 等其他属性时，请使用编译时可确定的键名。
+Rspack 在编译时会静态分析将 `import.meta` 的属性替换为具体值，因此不支持动态访问 `import.meta`（如 `Object.keys(import.meta)`），否则会抛出警告。你应该通过属性访问或解构赋值的方式来访问 `import.meta` 上的元数据。
 
 <Columns>
 

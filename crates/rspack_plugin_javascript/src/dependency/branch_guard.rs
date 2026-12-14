@@ -71,11 +71,11 @@ pub fn is_dependency_export_presence_guarded(
     {
       return false;
     }
-    let guard_ids = guard_dep.referenced_ids(module_graph);
+    let guard_ids = guard_dep.get_ids(module_graph);
     if guard_ids.is_empty() {
       return false;
     }
-    guard_ids.as_ref() == dependency.get_ids(module_graph)
+    guard_ids == dependency.get_ids(module_graph)
   }
 
   fn implies_export_presence(
@@ -280,11 +280,6 @@ fn resolve_esm_imported_boolean_guard(
   let dependency = module_graph
     .dependency_by_id(dependency_id)
     .downcast_ref::<ESMImportSpecifierDependency>()?;
-  // A runtime `in` test guards the access for diagnostics, but its result
-  // depends on the actual object (including inherited properties).
-  if dependency.has_computed_properties() {
-    return None;
-  }
   if dependency.evaluated_in_operator {
     return resolve_esm_imported_in_operator_guard(
       dependency,

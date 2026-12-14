@@ -24,9 +24,3 @@ expect(namedPresent).toBe("x");
 expect(nestedMissing).toBe("nope");
 expect(nestedUnguarded).toBe("nope");
 expect(nestedPresent).toBe("x");
-
-const sub = "obj";
-if ("d".slice(0) in foo[sub]) foo.obj.d();
-const sliced = "d!".slice(0, 1);
-if (sliced in foo) foo.d();
-expect(() => 1n in foo.missing).toThrow(TypeError);

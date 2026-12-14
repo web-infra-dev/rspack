@@ -8,6 +8,7 @@ use rspack_core::{
   DependencyCategory, DependencyRange, ImportMeta, ImportMetaKnownProperties, RscMeta,
   RscModuleType, RuntimeGlobals, RuntimeRequirementsDependency, property_access, to_normal_comment,
 };
+use rspack_error::{Error, Severity};
 use rspack_util::{
   SpanExt, json_stringify_str,
   swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key},
@@ -38,9 +39,9 @@ use crate::{
   utils::eval::{self, BasicEvaluatedExpression},
   visitors::{
     AllowedMemberTypes, ExportedVariableInfo, HookMemberExpression, JavascriptParser,
-    MemberExpressionInfo, RootName, context_reg_exp, create_context_dependency, expr_name,
-    get_non_optional_member_chain_from_expr, member_property_key_to_atom,
-    resolve_call_trailing_comma_range,
+    MemberExpressionInfo, RootName, context_reg_exp, create_context_dependency,
+    create_traceable_error, expr_name, get_non_optional_member_chain_from_expr,
+    member_property_key_to_atom, resolve_call_trailing_comma_range,
   },
 };
 
@@ -157,15 +158,15 @@ impl ImportMetaBuiltinProperty {
     }
   }
 
-  fn is_native_path(&self, parser: &JavascriptParser) -> bool {
-    matches!(
+  fn evaluate_typeof(&self, parser: &JavascriptParser) -> Option<&str> {
+    if matches!(
       self.property,
       ImportMetaKnownProperties::FILENAME | ImportMetaKnownProperties::DIRNAME
     ) && !should_handle_import_meta_path(parser, self.property)
-  }
-
-  fn evaluate_typeof(&self, parser: &JavascriptParser) -> Option<&str> {
-    (self.enabled(parser) && !self.is_native_path(parser)).then_some(self.type_of)
+    {
+      return None;
+    }
+    self.enabled(parser).then_some(self.type_of)
   }
 
   fn evaluate_identifier<'p>(
@@ -223,8 +224,9 @@ impl ImportMetaBuiltinProperty {
     match self.property {
       ImportMetaKnownProperties::URL => Some(concat_string!(
         property,
-        ": ",
-        json_stringify_str(&ImportMetaPlugin::import_meta_url(parser))
+        ": \"",
+        ImportMetaPlugin::import_meta_url(parser),
+        "\""
       )),
       ImportMetaKnownProperties::WEBPACK => Some(concat_string!(
         property,
@@ -306,27 +308,6 @@ impl ImportMetaPlugin {
       .or_else(|| import_meta_runtime_api_from_property(name).map(|api| api.property))
   }
 
-  pub(crate) fn dynamic_property_name(
-    parser: &mut JavascriptParser,
-    name: Option<Atom>,
-    span: Span,
-  ) -> Option<Atom> {
-    // A speculative key must not import React or bail out of concatenation.
-    let message = match &name {
-      None => "Cannot determine the import.meta property at build time. Use a static key to access all supported properties.".to_owned(),
-      Some(id)
-        if ImportMetaBuiltinProperty::from_property(id).is_some_and(|builtin| {
-          matches!(builtin.property, ImportMetaKnownProperties::RSPACK_RSC | ImportMetaKnownProperties::MAIN) && builtin.enabled(parser)
-        }) =>
-      {
-        format!("A dynamic key cannot access import.meta.{id}. Use a static key instead.")
-      }
-      Some(_) => return name,
-    };
-    parser.add_critical_dependency_warning(span, message);
-    None
-  }
-
   fn preserve_property(import_meta: &ImportMeta, property: Option<&str>) -> bool {
     match import_meta {
       ImportMeta::PreserveUnknown => true,
@@ -339,8 +320,9 @@ impl ImportMetaPlugin {
   }
 
   fn import_meta_url(parser: &JavascriptParser) -> String {
-    let resource = parser.resource_data.resource();
-    Url::from_file_path(resource).map_or_else(|_| resource.to_owned(), String::from)
+    Url::from_file_path(parser.resource_data.resource())
+      .expect("should be a path")
+      .into()
   }
 
   fn import_meta_main(parser: &mut JavascriptParser) -> String {
@@ -645,7 +627,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
     parser: &mut JavascriptParser<'p>,
     expr: Expr,
   ) -> Option<bool> {
-    if expr.get_root_name(parser.ast.ast) == Some(expr_name::IMPORT_META) {
+    if expr.is_meta_property(parser.ast.ast) {
       return Some(true);
     }
     None
@@ -664,37 +646,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
         .get(&span)
         .cloned();
 
-      if let Some(properties) = destructuring_assignment_properties {
+      if let Some(referenced_properties_in_destructuring) = destructuring_assignment_properties {
         let mut content = String::from("({");
-        if properties.has_dynamic_key {
-          let preserve =
-            parser.compiler_options.output.module && Self::preserve_property(import_meta, None);
-          // Inherit preserved properties without eagerly reading unrelated getters.
-          if preserve {
-            content.push_str("__proto__: import.meta,");
-          }
-          for builtin in IMPORT_META_BUILTIN_PROPERTIES {
-            let name = builtin.property_name();
-            if !builtin.enabled(parser) || properties.iter().any(|p| p.id == name) {
-              continue;
-            }
-            // Only synthesize dependency-free constants. Other handled properties
-            // must not fall through to the bundle's own metadata.
-            if matches!(
-              builtin.property,
-              ImportMetaKnownProperties::URL | ImportMetaKnownProperties::WEBPACK
-            ) {
-              if let Some(rendered) = builtin.render_destructuring(parser, span) {
-                content.push_str(&rendered);
-                content.push(',');
-              }
-            } else if preserve && !builtin.is_native_path(parser) {
-              content.push_str(name);
-              content.push_str(": void 0,");
-            }
-          }
-        }
-        for (index, prop) in properties.iter().enumerate() {
+        for (index, prop) in referenced_properties_in_destructuring.iter().enumerate() {
           if index > 0 {
             content.push(',');
           }
@@ -731,10 +685,16 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
         )));
         Some(true)
       } else {
-        parser.add_critical_dependency_warning(
-          span,
+        // import.meta
+        // warn when access import.meta directly
+        let mut error: Error = create_traceable_error(
+          "Critical dependency".into(),
           "Accessing import.meta directly is unsupported (only property access or destructuring is supported)".into(),
+          parser.source.to_string(),
+          span.into()
         );
+        error.severity = Severity::Warning;
+        parser.add_warning(error.into());
 
         let content = if parser.is_asi_position(span.start) {
           ";({})"

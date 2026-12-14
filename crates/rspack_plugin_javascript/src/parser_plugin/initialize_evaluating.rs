@@ -28,10 +28,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
   ) -> Option<BasicEvaluatedExpression<'p>> {
     let ast = parser.ast.ast;
     let args = expr.arguments(ast);
-    if args.len() != 1
-      || !matches!(name, "String" | "Number" | "Boolean")
-      || parser.plugin_drive().can_rename(parser, name) == Some(true)
-    {
+    if args.len() != 1 {
       return None;
     }
     let arg = parser.evaluate_expression(ast.first(args)?.as_expr(ast)?);
@@ -148,13 +145,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
       let arg2 = parser.evaluate_expression(ast.second(args)?.as_expr(ast)?);
       if !arg2.is_string() || arg2.could_have_side_effects() {
         return None;
-      }
-      if let Some(state) = &mut parser.key_evaluation
-        && arg1.is_regexp()
-        && arg1.regexp().1.contains('g')
-      {
-        // A global replacement can insert a string at every boundary.
-        state.charge((param.string().len() + 1).saturating_mul(arg2.string().len()))?;
       }
       let s = mock_javascript_replace(param.string(), &arg1, arg2.string())?;
       let mut res = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());

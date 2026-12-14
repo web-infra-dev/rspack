@@ -39,7 +39,6 @@ pub struct ESMExportDependencyParserPlugin;
 
 fn to_inlinable_export(value: &EvaluatedConstValue) -> Option<EvaluatedInlinableValue> {
   match value {
-    EvaluatedConstValue::BigInt(_) => None,
     EvaluatedConstValue::Null => Some(EvaluatedInlinableValue::new_null()),
     EvaluatedConstValue::Undefined => Some(EvaluatedInlinableValue::new_undefined()),
     EvaluatedConstValue::Boolean(v) => Some(EvaluatedInlinableValue::new_boolean(*v)),

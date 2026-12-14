@@ -1,4 +1,3 @@
-use rspack_core::ReferencedSpecifier;
 use rspack_intern::AtomRef;
 use rspack_util::{
   SpanExt,
@@ -9,7 +8,7 @@ use swc_next_ecma_ast::*;
 
 use super::{
   AllowedMemberTypes, CallHooksName, ExpressionExpressionInfo, JavascriptParser,
-  MemberExpressionInfo, PatRef, PropertyKeyKind, RootName, ScopeTerminated, TopLevelScope,
+  MemberExpressionInfo, PatRef, RootName, ScopeTerminated, TopLevelScope,
   estree::{
     ExportDefaultDeclaration, formal_parameter_patterns, formal_parameter_patterns_with_defaults,
     formal_parameters_are_simple_identifiers, simple_assignment_target_identifier,
@@ -28,15 +27,6 @@ use crate::{
     AtomMembers, ExportedVariableInfo, PatternIdentifier, VariableInfo, VariableInfoFlags,
   },
 };
-
-const MAX_PROPERTY_KEY_LEN: usize = 256;
-
-/// The runtime access surrounding the object currently being walked.
-#[derive(Clone, Copy)]
-pub(super) enum PropertyAccess {
-  Member(MemberExpression, bool),
-  In(BinaryExpression),
-}
 
 fn is_create_require_tag(tag: &str, include_create_require_fn: bool) -> bool {
   tag == CREATED_REQUIRE_IDENTIFIER_TAG
@@ -401,35 +391,6 @@ impl JavascriptParser<'_> {
     });
   }
 
-  fn walk_branch_test(&mut self, test: Expr) -> (Option<DependencyData>, Option<DependencyData>) {
-    self.collect_dependencies_in_branch_guard(|parser| {
-      parser.walk_expression(test);
-      if parser
-        .dependencies_in_branch_guard
-        .as_ref()
-        .is_none_or(|deps| deps.is_empty())
-      {
-        return (None, None);
-      }
-      let evaluated = parser.evaluate_expression(test);
-      if evaluated.is_dependency() {
-        let guard = evaluated.into_dependency();
-        return (Some(guard.clone()), Some(guard.not()));
-      }
-      // With an unknown operand, only a truthy && or a falsy || requires both
-      // operands. Negating that partial guard would exclude reachable code.
-      let ast = parser.ast.ast;
-      match test
-        .as_logical_expression(ast)
-        .map(|expr| expr.operator(ast))
-      {
-        Some(LogicalOperator::And) => (parser.necessary_truthiness_dependency(test, true), None),
-        Some(LogicalOperator::Or) => (None, parser.necessary_truthiness_dependency(test, false)),
-        _ => (None, None),
-      }
-    })
-  }
-
   fn walk_if_statement(&mut self, stmt: IfStatement) {
     if let Some(result) = self.plugin_drive().statement_if(self, stmt) {
       if result {
@@ -440,9 +401,21 @@ impl JavascriptParser<'_> {
     } else {
       // Unknown or non-constant condition – walk the test for side effects and
       // both branches, only keeping termination when *both* are terminated.
-      let (true_guard, false_guard) = self.walk_branch_test(stmt.test(self.ast.ast));
-      if let Some(guard) = true_guard {
-        self.with_branch_guard(DependencyBranchGuard::new(guard), |this| {
+      let guard = self.collect_dependencies_in_branch_guard(|parser| {
+        parser.walk_expression(stmt.test(parser.ast.ast));
+        let deps_in_guard = parser.dependencies_in_branch_guard.as_ref()?;
+        if deps_in_guard.is_empty() {
+          return None;
+        }
+        let evaluated = parser.evaluate_expression(stmt.test(parser.ast.ast));
+        if evaluated.is_dependency() {
+          return Some(evaluated.into_dependency());
+        }
+        None
+      });
+
+      if let Some(guard) = &guard {
+        self.with_branch_guard(DependencyBranchGuard::new(guard.clone()), |this| {
           this.walk_nested_statement(stmt.consequent(this.ast.ast))
         });
       } else {
@@ -451,8 +424,8 @@ impl JavascriptParser<'_> {
       let consequent_terminated = self.terminated;
       self.terminated = None;
       if let Some(alt) = stmt.alternate(self.ast.ast) {
-        if let Some(guard) = false_guard {
-          self.with_branch_guard(DependencyBranchGuard::new(guard), |this| {
+        if let Some(guard) = guard {
+          self.with_branch_guard(DependencyBranchGuard::new(guard.not()), |this| {
             this.walk_nested_statement(alt)
           });
         } else {
@@ -582,12 +555,6 @@ impl JavascriptParser<'_> {
     for declarator in ast.nodes(decl.declarators(ast)) {
       let init = declarator.init(ast);
       let id = declarator.id(ast);
-      // Hoisted var declarations are pre-walked before block-scoped consts.
-      if let Some(init) = init
-        && let Some(object) = id.as_object_pattern(ast)
-      {
-        self.enter_destructuring_assignment(object, init);
-      }
       if self.javascript_options.is_create_require_enabled()
         && let Some(init) = init
         && let Some(assign) = init.as_assignment_expression(ast)
@@ -1269,16 +1236,28 @@ impl JavascriptParser<'_> {
         self.walk_expression(alternate);
       }
     } else {
-      let (true_guard, false_guard) = self.walk_branch_test(test);
-      if let Some(guard) = true_guard {
-        self.with_branch_guard(DependencyBranchGuard::new(guard), |this| {
+      let guard = self.collect_dependencies_in_branch_guard(|parser| {
+        parser.walk_expression(test);
+        let deps_in_guard = parser.dependencies_in_branch_guard.as_ref()?;
+        if deps_in_guard.is_empty() {
+          return None;
+        }
+        let evaluated = parser.evaluate_expression(test);
+        if evaluated.is_dependency() {
+          return Some(evaluated.into_dependency());
+        }
+        None
+      });
+
+      if let Some(guard) = &guard {
+        self.with_branch_guard(DependencyBranchGuard::new(guard.clone()), |this| {
           this.walk_expression(consequent)
         });
       } else {
         self.walk_expression(consequent);
       }
-      if let Some(guard) = false_guard {
-        self.with_branch_guard(DependencyBranchGuard::new(guard), |this| {
+      if let Some(guard) = guard {
+        self.with_branch_guard(DependencyBranchGuard::new(guard.not()), |this| {
           this.walk_expression(alternate)
         });
       } else {
@@ -1397,7 +1376,12 @@ impl JavascriptParser<'_> {
     }
 
     self.member_expr_in_optional_chain = false;
-    self.walk_member_fallback(expr, false);
+    self.walk_expression(object);
+    if expr.computed(ast)
+      && let PropertyKeyData::Expr(property) = ast.property_key_data(expr.property(ast))
+    {
+      self.walk_expression(property)
+    }
   }
 
   fn walk_member_expression_with_expression_name<F>(
@@ -1785,7 +1769,23 @@ impl JavascriptParser<'_> {
     }
 
     if let Some(member) = callee_member {
-      self.walk_member_fallback(member, true);
+      let property = member.property(ast).as_expr(ast);
+      let previous = self.computed_call_key;
+      self.computed_call_key = if member.object(ast).is_identifier_reference(ast)
+        && !member.optional(ast)
+        && !expr.optional(ast)
+      {
+        property.and_then(|key| key.as_identifier_reference(ast))
+      } else {
+        None
+      };
+      self.walk_expression(member.object(ast));
+      self.computed_call_key = previous;
+      if member.computed(ast)
+        && let Some(property) = property
+      {
+        self.walk_expression(property);
+      }
     } else {
       self.walk_expression(callee);
     }
@@ -1837,105 +1837,10 @@ impl JavascriptParser<'_> {
     self.walk_expression(right);
   }
 
-  fn walk_member_fallback(&mut self, member: MemberExpression, is_call: bool) {
-    let ast = self.ast.ast;
-    let object = member.object(ast);
-    // A plain root member has already gone through static import handling.
-    // Keep outer members on the stack for chains such as ns[key].method().
-    if member.computed(ast) || object.is_member_expression(ast) {
-      self.walk_property_base(
-        object,
-        PropertyAccess::Member(member, is_call || self.in_tagged_template_tag),
-      );
-    } else {
-      self.walk_expression(object);
-    }
-    if member.computed(ast)
-      && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
-    {
-      self.walk_expression(property);
-    }
-  }
-
-  fn walk_property_base(&mut self, object: Expr, access: PropertyAccess) {
-    if self.last_esm_import_order == 0
-      || self.active_synthetic_ast.is_some()
-      || (!self.compiler_options.optimization.used_exports.is_enable()
-        && self.dependencies_in_branch_guard.is_none())
-    {
-      self.walk_expression(object);
-      return;
-    }
-    self.property_accesses.push(access);
-    self.walk_expression(object);
-    self.property_accesses.pop();
-  }
-
-  /// Collect only the suffix still evaluated by JavaScript after the static import prefix.
-  pub(crate) fn referenced_property_access(
-    &mut self,
-    mut span: Span,
-  ) -> Option<(ReferencedSpecifier, Option<Span>)> {
-    if self.property_accesses.is_empty() || self.active_synthetic_ast.is_some() {
-      return None;
-    }
-    let ast = self.ast.ast;
-    let mut names = Vec::new();
-    let mut is_call = false;
-    let mut in_span = None;
-    for i in (0..self.property_accesses.len()).rev() {
-      match self.property_accesses[i] {
-        PropertyAccess::Member(member, call)
-          if member.object(ast).span(ast) == span && !member.optional(ast) =>
-        {
-          let name = match ast.property_key_data(member.property(ast)) {
-            PropertyKeyData::IdentifierName(id) => Some(Atom::from(ast.get_utf8(id.name(ast)))),
-            PropertyKeyData::Expr(key) => self
-              .evaluate_property_key(key, false)
-              .filter(|key| key.kind != PropertyKeyKind::Runtime)
-              .map(|key| key.name),
-          };
-          let Some(name) = name else { break };
-          names.push(name);
-          span = member.span(ast);
-          is_call = call;
-        }
-        PropertyAccess::In(expr) if expr.right(ast).span(ast) == span => {
-          if let Some(key) = self.evaluate_property_key(expr.left(ast), false)
-            && key.kind != PropertyKeyKind::Runtime
-          {
-            names.push(key.name);
-            in_span = Some(expr.span(ast));
-          }
-          break;
-        }
-        _ => break,
-      }
-    }
-    if names.is_empty()
-      || (self.dependencies_in_branch_guard.is_none()
-        && names.iter().any(|name| name.len() > MAX_PROPERTY_KEY_LEN))
-    {
-      return None;
-    }
-    let strict = self.javascript_options.strict_this_context_on_imports == Some(true);
-    let suffix = if is_call {
-      ReferencedSpecifier::new_call(names, strict)
-    } else {
-      ReferencedSpecifier::new(names)
-    };
-    Some((suffix, in_span))
-  }
-
   fn walk_binary_expression(&mut self, expr: BinaryExpression) {
     if self.plugin_drive().binary_expression(self, expr).is_none() {
       let ast = self.ast.ast;
-      if expr.operator(ast) == BinaryOperator::In {
-        self.walk_expression(expr.left(ast));
-        self.walk_property_base(expr.right(ast), PropertyAccess::In(expr));
-      } else {
-        self.walk_left_right_expression(expr.left(ast), expr.right(ast));
-      }
+      self.walk_left_right_expression(expr.left(ast), expr.right(ast));
     }
   }
 
@@ -2194,10 +2099,6 @@ impl JavascriptParser<'_> {
       // Pattern hooks already visited the assignment identifiers.
       self.walk_array_pattern(array, false);
     } else if let Some(object) = left.as_object_assignment_target(ast) {
-      // Other expressions can observe the whole assignment result.
-      if self.is_statement_level_expression(expr.span(ast)) {
-        self.enter_destructuring_assignment(object, right);
-      }
       self.walk_expression(right);
       if self.javascript_options.is_create_require_enabled() {
         self.clear_created_require_tags_in_pattern(BindingPattern::ObjectPattern(object));

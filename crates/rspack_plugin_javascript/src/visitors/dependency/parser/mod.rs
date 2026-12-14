@@ -3,7 +3,6 @@ use rspack_util::{SpanExt, swc::AstSubRangeExt};
 mod call_hooks_name;
 pub mod estree;
 mod location_advancer;
-mod property_key;
 mod walk;
 mod walk_block_pre;
 mod walk_module_pre;
@@ -18,7 +17,6 @@ use std::{
 
 use bitflags::bitflags;
 pub use call_hooks_name::CallHooksName;
-pub(crate) use property_key::PropertyKeyKind;
 use rspack_cacheable::{
   cacheable,
   with::{AsCacheable, AsOption, AsPreset, AsVec},
@@ -31,7 +29,7 @@ use rspack_core::{
   ModuleType, ParseMeta, ResourceData, ResourceIdentifier, SideEffectsBailoutItemWithSpan,
   ValueCacheVersions,
 };
-use rspack_error::{Diagnostic, Error, Result, Severity};
+use rspack_error::{Diagnostic, Result};
 use rspack_util::fx_hash::FxIndexSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -39,7 +37,7 @@ use swc_next_ecma_ast::{
   ArrayPattern, AssignmentPattern, Ast, BindingIdentifier, BindingPattern, BindingPatternData,
   BindingRestElement, CallExpression, Decl, DeclData, Expr, ExprData, GetSpan, IdentifierReference,
   MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
-  SourceType, Span, TemplateLiteral, ThisExpression,
+  SourceType, Span, SymbolId, ThisExpression,
 };
 pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
@@ -73,30 +71,40 @@ pub trait TagInfoData: Clone + Sized + 'static {
   fn downcast_mut(any: &mut dyn anymap::CloneAny) -> &mut Self;
 }
 
-fn static_template_key<'a>(ast: &'a Ast<'_>, template: TemplateLiteral) -> Option<&'a str> {
-  if !template.expressions(ast).is_empty() {
-    return None;
-  }
-  let quasi = ast.first(template.quasis(ast))?;
-  if quasi.is_cooked_undefined(ast) {
-    Some(ast.get_utf8(quasi.raw(ast)))
-  } else {
-    ast.get_wtf8(quasi.cooked(ast)).as_str()
-  }
+fn atom_from_wtf8(value: &swc_next_allocator::wtf8::Wtf8) -> Atom {
+  Atom::from(value.to_string_lossy().as_ref())
 }
 
 pub(crate) fn member_property_to_atom(ast: &Ast<'_>, expr: Expr) -> Option<Atom> {
   Some(match ast.expr_data(expr) {
-    // Lossy conversion would make a lone surrogate reference the U+FFFD export.
-    ExprData::StringLiteral(node) => Atom::from(ast.get_wtf8(node.value(ast)).as_str()?),
-    ExprData::TemplateLiteral(node) => Atom::from(static_template_key(ast, node)?),
+    ExprData::StringLiteral(node) => atom_from_wtf8(ast.get_wtf8(node.value(ast))),
     ExprData::BooleanLiteral(node) => Atom::from(if node.value(ast) { "true" } else { "false" }),
     ExprData::NullLiteral(_) => Atom::from("null"),
     ExprData::NumericLiteral(node) => {
       Atom::from(rspack_util::ryu_js::Buffer::new().format(node.value(ast)))
     }
     ExprData::BigIntLiteral(node) => Atom::from(node.value(ast)?.to_string()),
-    // Object keys (including RegExp literals) require runtime ToPropertyKey.
+    ExprData::RegExpLiteral(node) => {
+      let pattern = ast.get_utf8(node.pattern(ast));
+      let mut flags = ast.get_utf8(node.flags(ast)).chars().collect::<Vec<_>>();
+      flags.sort_unstable();
+      let mut property = String::with_capacity(pattern.len() + flags.len() + 2);
+      property.push('/');
+      property.push_str(pattern);
+      property.push('/');
+      property.extend(flags);
+      Atom::from(property)
+    }
+    ExprData::TemplateLiteral(node)
+      if node.expressions(ast).is_empty() && node.quasis(ast).len() == 1 =>
+    {
+      let quasi = ast.first(node.quasis(ast))?;
+      if quasi.is_cooked_undefined(ast) {
+        Atom::from(ast.get_utf8(quasi.raw(ast)))
+      } else {
+        atom_from_wtf8(ast.get_wtf8(quasi.cooked(ast)))
+      }
+    }
     _ => return None,
   })
 }
@@ -119,12 +127,15 @@ fn member_property_key_data_to_atom(ast: &Ast<'_>, key: PropertyKeyData) -> Opti
 fn member_property_key_data_can_be_atom(ast: &Ast<'_>, key: PropertyKeyData) -> bool {
   match key {
     PropertyKeyData::Expr(expr) => match ast.expr_data(expr) {
-      ExprData::StringLiteral(node) => ast.get_wtf8(node.value(ast)).as_str().is_some(),
-      ExprData::TemplateLiteral(node) => static_template_key(ast, node).is_some(),
-      ExprData::BooleanLiteral(_)
+      ExprData::StringLiteral(_)
+      | ExprData::BooleanLiteral(_)
       | ExprData::NullLiteral(_)
       | ExprData::NumericLiteral(_)
-      | ExprData::BigIntLiteral(_) => true,
+      | ExprData::BigIntLiteral(_)
+      | ExprData::RegExpLiteral(_) => true,
+      ExprData::TemplateLiteral(template) => {
+        template.expressions(ast).is_empty() && template.quasis(ast).len() == 1
+      }
       _ => false,
     },
     PropertyKeyData::IdentifierName(_) => false,
@@ -370,7 +381,6 @@ impl From<Span> for StatementPath {
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct DestructuringAssignmentProperty {
   pub range: DependencyRange,
-  pub can_mangle: bool,
   #[cacheable(with=AsPreset)]
   pub id: Atom,
   #[cacheable(omit_bounds, with=AsOption<AsCacheable>)]
@@ -383,12 +393,10 @@ pub struct DestructuringAssignmentProperty {
 pub struct DestructuringAssignmentProperties {
   #[cacheable(with=AsVec<AsCacheable>)]
   inner: FxIndexSet<DestructuringAssignmentProperty>,
-  pub(crate) has_dynamic_key: bool,
 }
 
 impl Hash for DestructuringAssignmentProperties {
   fn hash<H: Hasher>(&self, state: &mut H) {
-    self.has_dynamic_key.hash(state);
     for prop in &self.inner {
       prop.hash(state);
     }
@@ -401,7 +409,6 @@ impl DestructuringAssignmentProperties {
   }
 
   pub fn extend(&mut self, other: Self) {
-    self.has_dynamic_key |= other.has_dynamic_key;
     self.inner.extend(other.inner);
   }
 
@@ -468,7 +475,6 @@ pub struct JavascriptParser<'parser> {
   // ===== results =======
   errors: Vec<Diagnostic>,
   warning_diagnostics: Vec<Diagnostic>,
-  diagnostic_source: Option<Arc<str>>,
   dependencies: Vec<BoxDependency>,
   presentational_dependencies: Vec<DependencyCodeGenerationRef>,
   // Vec<Box<T: Sized>> makes sense if T is a large type (see #3530, 1st comment).
@@ -511,13 +517,13 @@ pub struct JavascriptParser<'parser> {
   pub(crate) in_short_hand: bool,
   pub(crate) in_assignment_pattern: bool,
   pub(crate) in_tagged_template_tag: bool,
+  pub(crate) computed_call_key: Option<IdentifierReference>,
+  pub(crate) namespace_call_keys: Option<FxHashMap<SymbolId, Atom>>,
   pub(crate) member_expr_in_optional_chain: bool,
   pub(crate) semicolons: &'parser mut FxHashSet<u32>,
   pub(crate) statement_path: Vec<StatementPath>,
   pub(crate) prev_statement: Option<StatementPath>,
   pub is_esm: bool,
-  pub(crate) key_evaluation: Option<property_key::KeyEvaluation>,
-  property_accesses: Vec<walk::PropertyAccess>,
   pub(crate) destructuring_assignment_properties: DestructuringAssignmentPropertiesMap,
   pub(crate) dynamic_import_references: ImportsReferencesState,
   pub(crate) common_js_require_references: RequireReferencesState,
@@ -695,7 +701,6 @@ impl<'parser> JavascriptParser<'parser> {
       source,
       errors,
       warning_diagnostics,
-      diagnostic_source: None,
       dependencies,
       presentational_dependencies,
       blocks,
@@ -706,6 +711,8 @@ impl<'parser> JavascriptParser<'parser> {
       top_level_scope: TopLevelScope::Top,
       is_esm: matches!(module_type, ModuleType::JsEsm),
       in_tagged_template_tag: false,
+      computed_call_key: None,
+      namespace_call_keys: None,
       definitions_db,
       top_level_definitions,
       plugin_drive,
@@ -721,8 +728,6 @@ impl<'parser> JavascriptParser<'parser> {
       worker_index: 0,
       module_identifier,
       member_expr_in_optional_chain: false,
-      key_evaluation: None,
-      property_accesses: Vec::new(),
       destructuring_assignment_properties: Default::default(),
       dynamic_import_references: Default::default(),
       common_js_require_references: Default::default(),
@@ -934,21 +939,6 @@ impl<'parser> JavascriptParser<'parser> {
 
   pub fn add_warning(&mut self, warning: Diagnostic) {
     self.warning_diagnostics.push(warning);
-  }
-
-  pub(crate) fn add_critical_dependency_warning(&mut self, span: Span, message: String) {
-    let source = self
-      .diagnostic_source
-      .get_or_insert_with(|| Arc::from(self.source));
-    let mut warning = Error::from_shared_source(
-      Some(source.clone()),
-      span.real_lo() as usize,
-      span.real_hi() as usize,
-      "Critical dependency".into(),
-      message,
-    );
-    warning.severity = Severity::Warning;
-    self.add_warning(warning.into());
   }
 
   pub fn add_warnings(&mut self, warnings: impl IntoIterator<Item = Diagnostic>) {
@@ -1657,42 +1647,35 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn enter_destructuring_assignment(
     &mut self,
     pattern: ObjectPattern,
-    mut expr: Expr,
+    expr: Expr,
   ) -> Option<Expr> {
     let ast = self.ast.ast;
-    // Every pattern in an assignment chain observes the same value. Only
-    // record the properties if all patterns can be tracked.
-    let mut patterns = SmallVec::<[ObjectPattern; 1]>::new();
-    patterns.push(pattern);
-    let mut awaited = false;
-    loop {
-      if let Some(await_expr) = expr.as_await_expression(ast) {
-        awaited = true;
-        expr = await_expr.argument(ast);
-      }
-      let Some(assign) = expr.as_assignment_expression(ast) else {
-        break;
-      };
-      patterns.push(assign.left(ast).as_object_assignment_target(ast)?);
-      expr = assign.right(ast);
-    }
-    // Awaiting a namespace observes its `then` export before destructuring.
-    if awaited && expr.as_import_expression(ast).is_none() && !expr.is_meta_property(ast) {
-      return None;
-    }
-    if self
-      .plugin_drive()
-      .can_collect_destructuring_assignment_properties(self, expr)
-      != Some(true)
+    let drive = self.plugin_drive();
+    let expr = if let Some(await_expr) = expr.as_await_expression(ast) {
+      await_expr.argument(ast)
+    } else {
+      expr
+    };
+    let destructuring = if let Some(assign) = expr.as_assignment_expression(ast)
+      && let Some(obj_pat) = assign.left(ast).as_object_assignment_target(ast)
     {
-      return None;
+      self.enter_destructuring_assignment(obj_pat, assign.right(ast))
+    } else {
+      let can_collect = drive
+        .can_collect_destructuring_assignment_properties(self, expr)
+        .unwrap_or_default();
+      can_collect.then_some(expr)
+    };
+    let destructuring_span = destructuring.map(|destructuring| destructuring.span(ast));
+    if let Some(destructuring_span) = destructuring_span
+      && let Some(keys) =
+        self.collect_destructuring_assignment_properties_from_object_pattern(pattern)
+    {
+      self
+        .destructuring_assignment_properties
+        .add(destructuring_span, keys);
     }
-    let keys = self
-      .collect_destructuring_assignment_properties_from_object_patterns(&patterns, Some(expr))?;
-    self
-      .destructuring_assignment_properties
-      .add(expr.span(ast), keys);
-    Some(expr)
+    destructuring
   }
 
   pub fn walk_program(&mut self, program: Program) {
@@ -1821,11 +1804,7 @@ impl<'parser> JavascriptParser<'parser> {
   // FIXME: should mv it to plugin(for example `parse.hooks.evaluate for`)
   fn evaluating(&mut self, expr: Expr) -> Option<BasicEvaluatedExpression<'parser>> {
     let ast = self.ast.ast;
-    let data = ast.expr_data(expr);
-    if let Some(state) = &mut self.key_evaluation {
-      state.enter(ast, expr, data)?;
-    }
-    match data {
+    match ast.expr_data(expr) {
       ExprData::TemplateLiteral(tpl) => eval::eval_tpl_expression(self, tpl),
       ExprData::TaggedTemplateExpression(tagged_tpl) => {
         eval::eval_tagged_tpl_expression(self, tagged_tpl)
@@ -1868,11 +1847,10 @@ impl<'parser> JavascriptParser<'parser> {
           .resolve_identifier(self.ast, ident, resolution)
         {
           call_hooks_name::call_hooks_info(state, self, evaluate)
+        } else if name == "undefined" {
+          Some(eval::evaluate_to_undefined(span.real_lo(), span.real_hi()))
         } else {
-          evaluate(self, name).or_else(|| {
-            (name == "undefined")
-              .then(|| eval::evaluate_to_undefined(span.real_lo(), span.real_hi()))
-          })
+          evaluate(self, name)
         };
         result.or_else(|| {
           // Hooks can change binding state, but not this AST's resolution.

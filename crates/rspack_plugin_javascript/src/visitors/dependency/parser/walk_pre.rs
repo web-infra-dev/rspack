@@ -1,12 +1,42 @@
-use rspack_util::swc::AstSubRangeExt;
+use rspack_util::{
+  SpanExt,
+  swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key},
+};
 use swc_next_ecma_ast::*;
 
-use super::{DestructuringAssignmentProperty, JavascriptParser, PatRef, PropertyKeyKind};
+use super::{DestructuringAssignmentProperty, JavascriptParser, PatRef};
 use crate::{
-  Atom,
-  parser_plugin::{ESMImportDependencyParserPlugin, ImportMetaPlugin, JavascriptParserPlugin},
+  Atom, parser_plugin::JavascriptParserPlugin, utils::eval::BasicEvaluatedExpression,
   visitors::DestructuringAssignmentProperties,
 };
+
+fn eval_property_key<'parser>(
+  parser: &mut JavascriptParser<'parser>,
+  key: PropertyKey,
+) -> BasicEvaluatedExpression<'parser> {
+  let ast = parser.ast.ast;
+  let span = key.span(ast);
+  let mut evaluated = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
+  match classify_property_key(ast, key) {
+    PropertyKeyValue::StringLiteral(string) => {
+      evaluated.set_string(ast.get_wtf8(string.value(ast)).to_string_lossy());
+    }
+    PropertyKeyValue::NumericLiteral(number) => evaluated.set_number(number.value(ast)),
+    PropertyKeyValue::BigIntLiteral(bigint) => {
+      if let Some(value) = bigint.value(ast) {
+        evaluated.set_bigint(value);
+      }
+    }
+    PropertyKeyValue::IdentifierName(identifier) => {
+      evaluated.set_string(ast.get_utf8(identifier.name(ast)));
+    }
+    PropertyKeyValue::PrivateIdentifier(identifier) => {
+      evaluated.set_string(ast.get_utf8(identifier.name(ast)));
+    }
+    PropertyKeyValue::OtherExpr(expression) => return parser.evaluate_expression(expression),
+  }
+  evaluated
+}
 
 impl JavascriptParser<'_> {
   pub fn pre_walk_module_items(&mut self, statements: SubRange<Stmt>) {
@@ -192,6 +222,7 @@ impl JavascriptParser<'_> {
     let drive = self.plugin_drive();
     let ast = self.ast.ast;
     for declarator in ast.nodes(decl.declarators(ast)) {
+      self.pre_walk_variable_declarator(declarator);
       if !drive
         .pre_declarator(self, declarator, decl)
         .unwrap_or_default()
@@ -207,8 +238,7 @@ impl JavascriptParser<'_> {
   ) -> Option<DestructuringAssignmentProperties> {
     let ast = self.ast.ast;
     if let Some(object) = pattern.as_object_pattern(ast) {
-      return self
-        .collect_destructuring_assignment_properties_from_object_patterns(&[object], None);
+      return self.collect_destructuring_assignment_properties_from_object_pattern(object);
     }
     if let Some(array) = pattern.as_array_pattern(ast) {
       return self.collect_destructuring_assignment_properties_from_array_pattern(array);
@@ -216,53 +246,23 @@ impl JavascriptParser<'_> {
     None
   }
 
-  pub(crate) fn collect_destructuring_assignment_properties_from_object_patterns(
+  pub(crate) fn collect_destructuring_assignment_properties_from_object_pattern(
     &mut self,
-    objects: &[ObjectPattern],
-    target: Option<Expr>,
+    object: ObjectPattern,
   ) -> Option<DestructuringAssignmentProperties> {
     let ast = self.ast.ast;
-    if objects.iter().any(|object| object.rest(ast).is_some()) {
+    if object.rest(ast).is_some() {
       return None;
     }
-    let import_meta = target.is_some_and(|expr| expr.is_meta_property(ast));
-    // Only static ESM imports check inferred names against provided exports.
-    // A require receiver or an import promise can observe more.
-    let can_preserve = import_meta
-      || target.is_some_and(|expr| {
-        ESMImportDependencyParserPlugin.can_collect_destructuring_assignment_properties(self, expr)
-          == Some(true)
-      });
     let mut keys = DestructuringAssignmentProperties::default();
-    for property in objects
-      .iter()
-      .rev()
-      .flat_map(|object| ast.nodes(object.properties(ast)))
-    {
+    for property in ast.nodes(object.properties(ast)) {
       let key = property.key(ast);
       let value = property.value(ast);
-      let (id, can_mangle) = match ast.property_key_data(key) {
-        PropertyKeyData::IdentifierName(id) => (Atom::from(ast.get_utf8(id.name(ast))), true),
-        PropertyKeyData::Expr(expr) => match self.evaluate_property_key(expr, import_meta) {
-          Some(key) if key.kind == PropertyKeyKind::Static => (key.name, true),
-          Some(key) if key.kind == PropertyKeyKind::Preserve && can_preserve => (key.name, false),
-          key if import_meta => {
-            keys.has_dynamic_key = true;
-            let Some(name) =
-              ImportMetaPlugin::dynamic_property_name(self, key.map(|k| k.name), expr.span(ast))
-            else {
-              continue;
-            };
-            (name, false)
-          }
-          _ => return None,
-        },
-      };
+      let id = Atom::from(eval_property_key(self, key).as_string()?);
 
       keys.insert(DestructuringAssignmentProperty {
         id,
         range: key.span(ast).into(),
-        can_mangle,
         pattern: self.collect_destructuring_assignment_properties(value),
         shorthand: property.shorthand(ast),
       });
@@ -287,11 +287,28 @@ impl JavascriptParser<'_> {
       keys.insert(DestructuringAssignmentProperty {
         id: buffer.format(index).into(),
         range: element.span(ast).into(),
-        can_mangle: true,
         pattern: self.collect_destructuring_assignment_properties(element),
         shorthand: false,
       });
     }
     Some(keys)
+  }
+
+  fn pre_walk_variable_declarator(&mut self, declarator: VariableDeclarator) {
+    let ast = self.ast.ast;
+    let Some(init) = declarator.init(ast) else {
+      return;
+    };
+    let Some(object) = declarator.id(ast).as_object_pattern(ast) else {
+      return;
+    };
+    self.enter_destructuring_assignment(object, init);
+  }
+
+  pub(crate) fn pre_walk_assignment_expression(&mut self, assign: AssignmentExpression) {
+    let ast = self.ast.ast;
+    if let Some(object) = assign.left(ast).as_object_assignment_target(ast) {
+      self.enter_destructuring_assignment(object, assign.right(ast));
+    }
   }
 }

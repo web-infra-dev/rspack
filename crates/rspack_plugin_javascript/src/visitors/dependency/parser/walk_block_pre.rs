@@ -1,7 +1,7 @@
 use rspack_util::swc::AstSubRangeExt;
 use swc_next_ecma_ast::{
-  Decl, ExportDefaultDeclarationKindData, GetSpan, NodeKindData, Stmt, StmtData, SubRange,
-  VariableDeclaration, VariableKind,
+  Decl, ExportDefaultDeclarationKindData, ExprData, GetSpan, NodeKindData, Stmt, StmtData,
+  SubRange, VariableDeclaration, VariableKind,
 };
 
 use super::{
@@ -74,9 +74,22 @@ impl JavascriptParser<'_> {
             parser.enter_ident(identifier, |_, _, _| {});
           }
         }
+        NodeKindData::ExpressionStatement(expression) => {
+          parser.block_pre_walk_expression_statement(expression)
+        }
         _ => (),
       },
     );
+  }
+
+  fn block_pre_walk_expression_statement(
+    &mut self,
+    statement: swc_next_ecma_ast::ExpressionStatement,
+  ) {
+    let expression = statement.expression(self.ast.ast);
+    if let ExprData::AssignmentExpression(assignment) = self.ast.ast.expr_data(expression) {
+      self.pre_walk_assignment_expression(assignment);
+    }
   }
 
   pub(super) fn block_pre_walk_variable_declaration(&mut self, declaration: VariableDeclaration) {

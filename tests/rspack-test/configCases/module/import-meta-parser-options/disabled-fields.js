@@ -9,10 +9,6 @@ const sourceUrl = pathToFileURL(sourceFilename).toString();
 const { url, webpack } = import.meta;
 
 export default {
-	read(key) {
-		const { [key]: value } = import.meta;
-		return value;
-	},
 	contextType: typeof import.meta.webpackContext,
 	dirname: import.meta.dirname,
 	filename: import.meta.filename,

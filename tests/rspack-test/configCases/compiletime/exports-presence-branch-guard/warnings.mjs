@@ -15,18 +15,6 @@ export default [
     loc: /14:42-51/,
   },
   {
-    moduleName: /index/,
-    message: /export 'obj'\.'d'.*was not found in '\.\/foo'/,
-  },
-  {
-    moduleName: /index/,
-    message: /export 'd'.*was not found in '\.\/foo'/,
-  },
-  {
-    moduleName: /index/,
-    message: /export 'missing'.*was not found in '\.\/foo'/,
-  },
-  {
     moduleName: /webpack-20561/,
     message: /export 'a'.*was not found in '\.\/stub'/,
     loc: /31:6-10/,
