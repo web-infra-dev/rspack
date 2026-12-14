@@ -130,6 +130,24 @@ async fn process_accepted_event(
     return None;
   }
 
+  // Watch the parent before lstat so a concurrent recreation either shows up
+  // as a replacement below or queues a new event on the parent.
+  if kind == FsEventKind::Remove
+    && matches!(origin, EventOrigin::Disk { .. })
+    && manager.follow_symlinks
+    && let (Some(disk), Some(parent)) = (disk_watcher, &target.owner)
+    && manager.directories.get(&target.norm).is_some_and(|dw| {
+      dw.logical_directories()
+        .iter()
+        .any(|logical| logical.normalized_dir() != target.norm)
+    })
+  {
+    disk
+      .lock()
+      .expect("lock disk watcher")
+      .invalidate_removed_directory(&target.norm, parent);
+  }
+
   let explicit_remove = kind == FsEventKind::Remove && !matches!(origin, EventOrigin::Disk { .. });
   let initial_missing = explicit_remove && matches!(origin, EventOrigin::Scan);
   let classified = classify_event(manager, &target, kind, initial_missing);
