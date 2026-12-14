@@ -7,9 +7,10 @@ use std::{
   sync::{Arc, Mutex},
 };
 
+pub(crate) use context::WorkerLoaderContextData;
 pub use context::{
   JsLoaderDependencies, JsLoaderDescriptor, JsLoaderRunEffects, JsLoaderRunRequest,
-  JsLoaderRunResult, JsLoaderRunState,
+  JsLoaderRunResult, JsLoaderRunState, JsWorkerLoaderContext,
 };
 use napi::{
   bindgen_prelude::*,
@@ -104,6 +105,8 @@ impl JsLoaderRunnerGetter {
 #[plugin]
 pub(crate) struct JsLoaderRspackPlugin {
   compiler_id: once_cell::sync::OnceCell<CompilerId>,
+  pub(crate) compiler_thread_id: u32,
+  pub(crate) worker_options: Option<std::result::Result<Arc<[u8]>, String>>,
   pub(crate) runner_getter: JsLoaderRunnerGetter,
   /// This complex data structure is used to avoid deadlock when running loaders which contain `importModule`
   /// See: https://github.com/web-infra-dev/rspack/pull/10632
@@ -112,9 +115,15 @@ pub(crate) struct JsLoaderRspackPlugin {
 }
 
 impl JsLoaderRspackPlugin {
-  pub fn new(runner_getter: JsLoaderRunnerGetter) -> Self {
+  pub fn new(
+    runner_getter: JsLoaderRunnerGetter,
+    compiler_thread_id: u32,
+    worker_options: Option<std::result::Result<Arc<[u8]>, String>>,
+  ) -> Self {
     Self::new_inner(
       Default::default(),
+      compiler_thread_id,
+      worker_options,
       runner_getter,
       Mutex::default(),
       RwLock::new(FxHashSet::default()),
