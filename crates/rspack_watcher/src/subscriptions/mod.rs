@@ -160,11 +160,11 @@ pub(crate) struct AttachEvent {
 }
 
 pub(crate) struct SubscriptionDelta {
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  #[cfg(feature = "testing")]
   pub(crate) added_files: Vec<LogicalPath>,
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  #[cfg(feature = "testing")]
   pub(crate) added_directories: Vec<LogicalPath>,
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  #[cfg(feature = "testing")]
   pub(crate) added_missing: Vec<LogicalPath>,
   pub(crate) dirs_to_scan: Vec<InternedPath>,
   pub(crate) attach_events: Vec<AttachEvent>,
