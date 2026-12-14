@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { rspack } from "@rspack/core";
+import { closeCompiler } from "@rspack/test-tools/helper/lifecycle";
 
 function outputCase({ name, description, clean = true, prepare, verify }) {
 	return {
@@ -17,7 +19,8 @@ function outputCase({ name, description, clean = true, prepare, verify }) {
 		},
 		compiler(context, compiler) {
 			// The compiler-case runner installs a mock file system by default.
-			compiler.outputFileSystem = fs;
+			compiler.outputFileSystem = undefined;
+			expect(compiler.outputFileSystem).toBe(fs);
 			prepare?.(context.getDist(name), context, compiler);
 		},
 		check({ context }) {
@@ -187,6 +190,27 @@ export default [
 				expect.objectContaining({ name: "bundle.js", emitted: true })
 			);
 			expect(fs.existsSync(context.getDist("no-output"))).toBe(false);
+		}
+	},
+	{
+		description: "preserves a plugin's output file system setting through initialization",
+		async run() {
+			const compiler = rspack({
+				mode: "none",
+				plugins: [
+					compiler => {
+						expect(compiler.outputFileSystem).toBe(fs);
+						compiler.outputFileSystem = null;
+					}
+				]
+			});
+			try {
+				expect(compiler.outputFileSystem).toBeNull();
+				compiler.outputFileSystem = undefined;
+				expect(compiler.outputFileSystem).toBe(fs);
+			} finally {
+				await closeCompiler(compiler);
+			}
 		}
 	}
 ];

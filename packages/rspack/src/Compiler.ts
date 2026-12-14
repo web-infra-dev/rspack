@@ -8,6 +8,7 @@
  * https://github.com/webpack/webpack/blob/main/LICENSE
  */
 
+import fs from 'node:fs';
 import binding from '@rspack/binding';
 import * as liteTapable from '@rspack/lite-tapable';
 import type { Source } from 'webpack-sources';
@@ -171,7 +172,7 @@ class Compiler {
 
   inputFileSystem: InputFileSystem | null;
   intermediateFileSystem: IntermediateFileSystem | null;
-  outputFileSystem: OutputFileSystem | null;
+  #outputFileSystem?: OutputFileSystem | null;
   watchFileSystem: WatchFileSystem | null;
 
   records: Record<string, any[]>;
@@ -287,7 +288,6 @@ class Compiler {
 
     this.inputFileSystem = null;
     this.intermediateFileSystem = null;
-    this.outputFileSystem = null;
     this.watchFileSystem = null;
 
     this.records = {};
@@ -351,6 +351,20 @@ class Compiler {
         return this.#instance!.getCompilerId();
       },
     });
+  }
+
+  // Keep node:fs visible to plugins without treating a read as an explicit override.
+  get outputFileSystem(): OutputFileSystem | null {
+    return this.#outputFileSystem === undefined ? fs : this.#outputFileSystem;
+  }
+
+  set outputFileSystem(value: OutputFileSystem | null | undefined) {
+    this.#outputFileSystem = value;
+  }
+
+  /** @internal */
+  get __internal__outputFileSystemOverride() {
+    return this.#outputFileSystem;
   }
 
   get recordsInputPath() {
@@ -959,7 +973,7 @@ class Compiler {
         this.#rawOptions,
         this.#builtinPlugins,
         this.#registers,
-        getOutputFileSystemForBinding(this.outputFileSystem),
+        getOutputFileSystemForBinding(this.#outputFileSystem),
         this.intermediateFileSystem
           ? ThreadsafeIntermediateNodeFS.__to_binding(
               this.intermediateFileSystem,

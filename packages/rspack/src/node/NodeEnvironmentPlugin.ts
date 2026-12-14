@@ -22,39 +22,20 @@ import type { InputFileSystem, OutputFileSystem } from '../util/fs';
 import NodeWatchFileSystem from './NodeWatchFileSystem';
 import nodeConsole from './nodeConsole';
 
-const nodeOutputFileSystem: OutputFileSystem = fs;
-const originalOutputMethods = (
-  [
-    'writeFile',
-    'unlink',
-    'mkdir',
-    'rmdir',
-    'readdir',
-    'readFile',
-    'stat',
-    'lstat',
-    'chmod',
-    'join',
-    'dirname',
-  ] as const
-).map((method) => [method, nodeOutputFileSystem[method]] as const);
-
 export function getOutputFileSystemForBinding(
   outputFileSystem: OutputFileSystem | null | undefined,
 ) {
-  if (!outputFileSystem) {
+  if (outputFileSystem === null) {
     return binding.OutputFileSystemKind.Noop;
   }
-  const nativeOutputFileSystem = binding.nativeOutputFileSystem;
-  if (
-    nativeOutputFileSystem !== undefined &&
-    !nodeProcess.permission &&
-    outputFileSystem === nodeOutputFileSystem &&
-    originalOutputMethods.every(
-      ([name, method]) => nodeOutputFileSystem[name] === method,
-    )
-  ) {
-    return nativeOutputFileSystem;
+  if (outputFileSystem === undefined) {
+    if (
+      binding.nativeOutputFileSystem !== undefined &&
+      !nodeProcess.permission
+    ) {
+      return binding.nativeOutputFileSystem;
+    }
+    outputFileSystem = fs;
   }
   return ThreadsafeOutputNodeFS.__to_binding(outputFileSystem);
 }
@@ -89,7 +70,6 @@ export default class NodeEnvironmentPlugin {
       60000,
     );
     compiler.inputFileSystem = inputFileSystem;
-    compiler.outputFileSystem = nodeOutputFileSystem;
     compiler.intermediateFileSystem = null;
 
     if (compiler.options.experiments.nativeWatcher) {
