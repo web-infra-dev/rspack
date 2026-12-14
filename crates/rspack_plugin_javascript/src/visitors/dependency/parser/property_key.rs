@@ -53,8 +53,7 @@ impl KeyEvaluation {
         return None;
       }
     }
-    // Charge each subtree before descending so a chain of additions pays
-    // for each growing prefix, even when the final key is short.
+    // Bound the input before descending into a speculative expression.
     if self.remaining.is_some() {
       let span = expr.span(ast);
       self.charge((span.real_hi() - span.real_lo()) as usize)?;
@@ -69,6 +68,15 @@ pub(crate) struct EvaluatedPropertyKey {
 }
 
 impl<'parser> JavascriptParser<'parser> {
+  // The evaluator flattens addition chains. Charge each intermediate string
+  // here, including prefixes that never reach the top-level evaluator.
+  pub(crate) fn concat_evaluated_strings(&mut self, parts: &[&str]) -> Option<String> {
+    if let Some(state) = &mut self.key_evaluation {
+      state.charge(parts.iter().map(|p| p.len()).sum())?;
+    }
+    Some(parts.concat())
+  }
+
   pub(crate) fn evaluate_key_expression(
     &mut self,
     expr: Expr,

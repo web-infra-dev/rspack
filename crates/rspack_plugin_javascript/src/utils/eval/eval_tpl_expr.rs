@@ -37,7 +37,11 @@ fn get_simplified_template_result<'parser>(
       if !expression.could_have_side_effects()
         && let Some(value) = expression.as_string()
       {
-        previous.set_string(format!("{}{}{}", previous.string(), value, quasi));
+        previous.set_string(parser.concat_evaluated_strings(&[
+          previous.string(),
+          &value,
+          quasi,
+        ])?);
         previous.set_range(previous.range().0, quasi_span.real_hi());
         previous.set_expression(None);
         continue;

@@ -217,9 +217,9 @@ it("handles primitive keys and bails out on untracked keys", () => {
 
   // The final key is short, but the aliases and intermediate strings exceed 4 KiB.
   const s1024 = s256 + s256 + s256 + s256;
-  const key = s1024 + s1024 + s1024 + s1024 ? "Camera" : "Unused";
+  const key = s1024 + s1024 + s1024 ? "Camera" : "Unused";
   expect([BudgetNs[key](), BudgetNs.unusedUsed]).toEqual(["camera", true]);
-  expect(ComputedNs[s1024 + s1024 + s1024 + s1024 ? "Camera" : "Unused"]()).toBe("camera");
+  expect(ComputedNs[`${s1024}${s1024}${s1024}` ? "Camera" : "Unused"]()).toBe("camera");
   expect(ComputedNs.unusedUsed).toBe(true);
 });
 
