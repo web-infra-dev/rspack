@@ -19,16 +19,16 @@ export const hasDependencyChanges = (
 
 type DependencyKey = (typeof DEPENDENCY_KEYS)[number];
 
-type DependencySets = Record<DependencyKey, Set<string> | undefined>;
+type DependencySets = Partial<Record<DependencyKey, Set<string>>>;
 
-const toSet = (values?: string[]) =>
+const toNonEmptySet = (values?: string[]) =>
   values?.length ? new Set(values) : undefined;
 
 const setsFrom = (dependencies?: LoaderDependencies): DependencySets => ({
-  fileDependencies: toSet(dependencies?.fileDependencies),
-  contextDependencies: toSet(dependencies?.contextDependencies),
-  missingDependencies: toSet(dependencies?.missingDependencies),
-  buildDependencies: toSet(dependencies?.buildDependencies),
+  fileDependencies: toNonEmptySet(dependencies?.fileDependencies),
+  contextDependencies: toNonEmptySet(dependencies?.contextDependencies),
+  missingDependencies: toNonEmptySet(dependencies?.missingDependencies),
+  buildDependencies: toNonEmptySet(dependencies?.buildDependencies),
 });
 
 const toArray = (set?: Set<string>) => (set ? Array.from(set) : []);
@@ -42,7 +42,7 @@ const arraysFrom = (sets: DependencySets): LoaderDependencies => ({
 
 export class LoaderDependenciesState {
   readonly existing: LoaderDependencies;
-  readonly #existingSets: Partial<DependencySets> = {};
+  readonly #existingSets: DependencySets = {};
   readonly #addedSets: DependencySets;
   readonly #removedSets: DependencySets;
 
@@ -84,9 +84,13 @@ export class LoaderDependenciesState {
       if (!added?.size && !removed?.size) {
         continue;
       }
+
+      // Delete first so re-added dependencies follow their new insertion order.
+      // Pass existing as thisArg to avoid creating bound callbacks.
       const existing = this.#getExisting(key);
       removed?.forEach(existing.delete, existing);
       added?.forEach(existing.add, existing);
+
       const target = this.existing[key];
       target.length = 0;
       for (const dependency of existing) {
@@ -139,7 +143,8 @@ export class LoaderDependenciesState {
 
   private add(key: DependencyKey, dependency: string) {
     // Additions win in get(), but keep removals to prevent caching this chain.
-    (this.#addedSets[key] ??= new Set()).add(dependency);
+    const added = (this.#addedSets[key] ??= new Set());
+    added.add(dependency);
   }
 
   private get(key: DependencyKey) {
@@ -152,7 +157,9 @@ export class LoaderDependenciesState {
     }
     const added = this.#addedSets[key];
     if (added) {
-      for (const dependency of added) dependencies.add(dependency);
+      for (const dependency of added) {
+        dependencies.add(dependency);
+      }
     }
     return Array.from(dependencies);
   }
@@ -161,7 +168,9 @@ export class LoaderDependenciesState {
     const existing = this.#getExisting(key);
     if (existing.size) {
       const removed = (this.#removedSets[key] ??= new Set());
-      for (const dependency of existing) removed.add(dependency);
+      for (const dependency of existing) {
+        removed.add(dependency);
+      }
     }
     this.#addedSets[key]?.clear();
   }
