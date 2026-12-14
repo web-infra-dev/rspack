@@ -7,7 +7,6 @@
  * Copyright (c) JS Foundation and other contributors
  * https://github.com/webpack/webpack/blob/main/LICENSE
  */
-import fs from 'node:fs';
 
 import type {
   Compiler,
@@ -102,7 +101,6 @@ export class RspackOptionsApply {
 
     compiler.outputPath = options.output.path;
     compiler.name = options.name;
-    compiler.outputFileSystem = fs;
 
     if (options.output.enabledLibraryTypes?.includes('modern-module')) {
       applyLimits(
