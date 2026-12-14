@@ -98,7 +98,9 @@ The `import.meta` exposes context-specific metadata to a JavaScript module, such
 
 Normally, unknown `import.meta` metadata is replaced with `undefined` by default. When using [ESM output](/guide/features/esm), [`module.parser.javascript.importMeta`](/config/module-parser#javascriptimportmeta) defaults to `'preserve-unknown'`, so unknown metadata is preserved for runtime evaluation. You can also use the object form of `module.parser.javascript.importMeta` to control known `import.meta` properties individually.
 
-Rspack statically analyzes `import.meta` properties and replaces them with concrete values at compile time, so dynamic access to `import.meta` (e.g., `Object.keys(import.meta)`) is not supported and will emit a warning. You should access metadata on `import.meta` via property access or destructuring assignment.
+Rspack resolves `import.meta` properties at build time. Using the whole object, as in `Object.keys(import.meta)`, emits a warning. Use property access or destructuring to read individual values.
+
+For computed destructuring such as `const { [key]: value } = import.meta`, Rspack can resolve a local constant key. If it cannot determine the key, it warns and keeps `url` and `webpack` available at runtime when enabled. Use a statically known key for other properties such as `main`.
 
 <Columns>
 
