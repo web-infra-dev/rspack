@@ -840,14 +840,16 @@ export async function executeLoaderChain({
     fn: Function,
     args: any[],
   ) => {
-    if (executeLoader) {
-      return executeLoader(currentLoaderObject, fn, args);
-    }
     const loaderName = onLoaderStart?.(currentLoaderObject);
-    if (loaderState === JsLoaderState.Normal) {
-      convertArgs(args, !!currentLoaderObject.raw);
+    let result: any[];
+    if (executeLoader) {
+      result = (await executeLoader(currentLoaderObject, fn, args)) || [];
+    } else {
+      if (loaderState === JsLoaderState.Normal) {
+        convertArgs(args, !!currentLoaderObject.raw);
+      }
+      result = (await runSyncOrAsync(fn, receiver, args)) || [];
     }
-    const result = (await runSyncOrAsync(fn, receiver, args)) || [];
     onLoaderEnd?.(loaderName);
     return result;
   };
