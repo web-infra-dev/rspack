@@ -6,8 +6,8 @@ it("should generate optimized code or correct code based on strictThisContextOnI
     expect(reexport.reexported.usedExports).toEqual(STRICT_THIS_CONTEXT_ON_IMPORTS ? true : ["that", "usedExports"]);
 });
 
-it("tracks the receiver of a computed method call", () => {
+it("keeps the receiver when a computed method exposes this", () => {
 	const key = "that";
-	expect(computed[key]().value).toBe(STRICT_THIS_CONTEXT_ON_IMPORTS ? "reexported" : undefined);
-	expect(computed.usedExports).toEqual(STRICT_THIS_CONTEXT_ON_IMPORTS ? true : ["that", "usedExports"]);
+	expect(computed[key]().value).toBe("reexported");
+	expect(computed.usedExports).toBe(true);
 });

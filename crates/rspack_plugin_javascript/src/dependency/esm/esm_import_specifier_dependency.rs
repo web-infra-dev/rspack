@@ -356,7 +356,10 @@ impl Dependency for ESMImportSpecifierDependency {
     let exports_info = || exports_info_artifact.get_exports_info_data(&module.identifier());
     let needs_receiver = match self.properties.as_deref() {
       Some(ImportProperties::Computed(suffix)) => {
-        suffix.is_call && suffix.namespace_object_as_context
+        // The emitted call still passes the namespace as `this`.
+        suffix.is_call
+          && (suffix.namespace_object_as_context
+            || !is_this_free_export(exports_info(), ids, module_graph, exports_info_artifact))
       }
       _ => {
         self.call
