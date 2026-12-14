@@ -235,6 +235,18 @@ impl DiskWatcher {
     (remaining > 0).then_some(inode)
   }
 
+  /// Returns paths currently tracked in `watch_patterns` that no longer resolve
+  /// to a directory on disk (e.g. an unwatched symlink ancestor was retargeted
+  /// to a location where the watched subdirectory does not exist).
+  pub(crate) fn vanished_watched_paths(&self) -> Vec<InternedPath> {
+    self
+      .watch_patterns
+      .iter()
+      .filter(|pattern| !os_dir_path(&pattern.path).is_dir())
+      .map(|pattern| pattern.path.clone())
+      .collect()
+  }
+
   /// Watches the given path with the specified recursive mode.
   ///
   /// # Returns

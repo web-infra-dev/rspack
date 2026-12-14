@@ -145,11 +145,16 @@ pub(crate) async fn process_watch_event(
     scan_new_subdir(manager, &target.norm, disk_watcher, &mut recovery).await;
   }
   if entry.effective_dir {
+    let became_dir_symlink = entry.is_symlink
+      && manager
+        .directories
+        .get(&target.norm)
+        .is_some_and(|dw| dw.has_explicit_directory_sub() && !dw.has_symlink_parent_watch());
     wake_present_dir(
       manager,
       &target.norm,
       target.owner.as_ref(),
-      replaced_on_disk || reappeared_absent,
+      replaced_on_disk || reappeared_absent || became_dir_symlink,
       needs_new_subdir_scan,
       disk_watcher,
       &mut recovery,

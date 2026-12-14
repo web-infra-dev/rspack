@@ -218,7 +218,6 @@ async fn arm_or_delegate_dirs(
       dw.clear_absent_parent_watch()
     });
     if detached_absent {
-      manager.dangling_symlink_dws.remove(&dir);
       let pruned = manager.detach_parent_watch(&dir);
       if let Some(hook) = watch_hook {
         hook.unwatch_dirs(&pruned);
@@ -236,6 +235,17 @@ async fn arm_or_delegate_dirs(
           scanned_self = true;
         }
       } else {
+        if manager
+          .directories
+          .get(&dir)
+          .is_some_and(|dw| dw.has_explicit_directory_sub() && !dw.has_symlink_parent_watch())
+          && os_dir_path(&dir).is_symlink()
+          && manager.attach_symlink_parent_watch(&dir, true)
+          && let Some(parent) = DirectoryWatcher::owner(&dir)
+          && let Some(hook) = watch_hook
+        {
+          hook.watch_dir(&parent);
+        }
         let scan_mode = manager.directories.get(&dir).and_then(|dw| {
           if dw.nested_watching {
             Some(true)
@@ -286,8 +296,6 @@ async fn arm_or_delegate_dirs(
       }
       if os_dir_path(&child).is_dir() && !manager.is_ignored_path(child.as_ref()).await {
         queue.push_back(child);
-      } else if os_dir_path(&child).is_symlink() {
-        manager.dangling_symlink_dws.insert(child);
       }
     }
 

@@ -175,6 +175,10 @@ impl DirectoryWatcher {
     self.parent_watch_targets.insert(child);
   }
 
+  pub(crate) fn has_parent_watch_targets(&self) -> bool {
+    !self.parent_watch_targets.is_empty()
+  }
+
   pub(crate) fn has_parent_watch_target(&self, child: &InternedPath) -> bool {
     self.parent_watch_targets.contains(child)
   }
@@ -192,6 +196,10 @@ impl DirectoryWatcher {
 
   pub(crate) fn is_delegated_to_parent(&self) -> bool {
     self.parent_watch == ParentWatchKind::Absent
+  }
+
+  pub(crate) fn has_symlink_parent_watch(&self) -> bool {
+    self.parent_watch == ParentWatchKind::Symlink
   }
 
   pub(crate) fn set_parent_watch(&mut self, kind: ParentWatchKind) {

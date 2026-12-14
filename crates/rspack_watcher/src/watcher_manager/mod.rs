@@ -93,7 +93,6 @@ pub struct WatcherManager {
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) absent_dws: InternedPathDashSet,
-  pub(crate) dangling_symlink_dws: InternedPathDashSet,
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
   pub(crate) closed: Arc<AtomicBool>,
@@ -111,7 +110,6 @@ impl WatcherManager {
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
       absent_dws: InternedPathDashSet::default(),
-      dangling_symlink_dws: InternedPathDashSet::default(),
       ignored,
       follow_symlinks,
       closed: Arc::new(AtomicBool::new(false)),
@@ -175,7 +173,6 @@ impl WatcherManager {
       .remove_if_mut(key, |_, dw| update(dw))
       .is_some()
     {
-      self.dangling_symlink_dws.remove(key);
       self.record_ancestor_dw_remove(key);
     }
   }
@@ -330,37 +327,29 @@ impl WatcherManager {
       .collect()
   }
 
-  /// Returns parent carriers of delegated symlink directories whose external
-  /// target now resolves to a real directory on disk (no OS event fires on the
-  /// symlink's parent when only the external target changes).
-  pub(crate) fn resolved_dangling_symlink_carriers(&self) -> Vec<InternedPath> {
-    if self.dangling_symlink_dws.is_empty() {
-      return Vec::new();
-    }
-    let candidates: Vec<InternedPath> = self
-      .dangling_symlink_dws
+  /// Returns every active `DirectoryWatcher` that currently delegates at least
+  /// one child directory via `parent_watch_targets`.
+  pub(crate) fn active_delegation_carriers(&self) -> Vec<InternedPath> {
+    self
+      .directories
       .iter()
+      .filter(|entry| {
+        entry.exists_on_disk && !entry.is_delegated_to_parent() && entry.has_parent_watch_targets()
+      })
       .map(|entry| entry.key().clone())
-      .collect();
-    let mut carriers = Vec::new();
-    let mut seen = InternedPathSet::default();
-    for dir in candidates {
-      let is_delegated = self
-        .directories
-        .get(&dir)
-        .is_some_and(|dw| dw.is_delegated_to_parent());
-      if !is_delegated {
-        self.dangling_symlink_dws.remove(&dir);
-        continue;
-      }
-      if os_dir_path(&dir).is_dir()
-        && let Some(parent) = DirectoryWatcher::owner(&dir)
-        && seen.insert(parent.clone())
-      {
-        carriers.push(parent);
+      .collect()
+  }
+
+  /// Marks `dir` absent on disk and delegates it up to its nearest existing
+  /// ancestor DW.
+  pub(crate) fn mark_absent_and_delegate(&self, dir: &InternedPath) {
+    if let Some(mut dw) = self.directories.get_mut(dir) {
+      dw.mark_exists_on_disk(false);
+      if dw.has_explicit_directory_sub() {
+        self.absent_dws.insert(dir.clone());
       }
     }
-    carriers
+    let _ = self.delegate_absent_chain(dir);
   }
 
   #[cfg(feature = "testing")]

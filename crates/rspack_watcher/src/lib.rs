@@ -519,6 +519,17 @@ impl FsWatcherInner {
       .update_with_start_time(files, directories, missing, start_time)
       .await?;
 
+    if USE_DIRECTORY_WATCHES {
+      let vanished = self
+        .disk_watcher
+        .lock()
+        .expect("lock disk watcher")
+        .vanished_watched_paths();
+      for dir in vanished {
+        self.state.manager.mark_absent_and_delegate(&dir);
+      }
+    }
+
     let watch_patterns: Vec<WatchPattern> = if USE_DIRECTORY_WATCHES {
       self
         .state
@@ -548,7 +559,11 @@ impl FsWatcherInner {
     };
     if let Err(error) = watch_result {
       if USE_DIRECTORY_WATCHES {
-        self.reconcile_failed_directory_watches(&watch_patterns);
+        for pattern in &watch_patterns {
+          if !watcher_manager::os_dir_path(&pattern.path).is_dir() {
+            self.state.manager.mark_absent_and_delegate(&pattern.path);
+          }
+        }
       } else {
         self.analyzer.invalidate_all();
       }
@@ -556,16 +571,7 @@ impl FsWatcherInner {
     }
 
     if USE_DIRECTORY_WATCHES {
-      let mut carriers = std::mem::take(&mut delta.delegation_carriers);
-      let symlink_carriers = self.state.manager.resolved_dangling_symlink_carriers();
-      if !symlink_carriers.is_empty() {
-        let mut seen: rspack_paths::InternedPathSet = carriers.iter().cloned().collect();
-        for carrier in symlink_carriers {
-          if seen.insert(carrier.clone()) {
-            carriers.push(carrier);
-          }
-        }
-      }
+      let carriers = self.state.manager.active_delegation_carriers();
       if !carriers.is_empty() {
         events::reconcile_delegation_carriers(
           &self.state.manager,
@@ -578,21 +584,5 @@ impl FsWatcherInner {
     }
 
     Ok(delta)
-  }
-
-  fn reconcile_failed_directory_watches(&self, watch_patterns: &[WatchPattern]) {
-    let manager = &self.state.manager;
-    for pattern in watch_patterns {
-      if watcher_manager::os_dir_path(&pattern.path).is_dir() {
-        continue;
-      }
-      if let Some(mut dw) = manager.directories.get_mut(&pattern.path) {
-        dw.mark_exists_on_disk(false);
-        if dw.has_explicit_directory_sub() {
-          manager.absent_dws.insert(pattern.path.clone());
-        }
-      }
-      let _ = manager.delegate_absent_chain(&pattern.path);
-    }
   }
 }
