@@ -16,7 +16,7 @@ import type {
   WorkerRpcNotification,
   WorkerRpcRequest,
 } from './protocol';
-import { extractLoaderName } from './utils';
+import { checkCloneableProps } from './utils';
 
 const require = createRequire(import.meta.url);
 
@@ -40,100 +40,52 @@ export function getMaxWorkers(): number | undefined {
   return maxWorkers ?? deprecatedMaxWorkers;
 }
 
+export async function createLoaderTinypool(
+  filename: string,
+  workerData?: Record<string, unknown>,
+): Promise<Tinypool> {
+  const { Tinypool } = await import('tinypool');
+  const cpus = require('node:os').cpus().length;
+  const availableThreads = Math.max(cpus - 1, 1);
+  const configuredMaxWorkers = getMaxWorkers();
+  const maxWorkersFromEnv = parseInt(
+    process.env.RSPACK_LOADER_WORKER_THREADS || '',
+    10,
+  );
+  const resolvedMaxWorkers =
+    configuredMaxWorkers ||
+    (maxWorkersFromEnv > 0 ? maxWorkersFromEnv : undefined) ||
+    availableThreads;
+
+  return new Tinypool({
+    filename: path.resolve(import.meta.dirname, filename),
+    runtime: 'worker_threads',
+    // @ts-expect-error TODO: Remove when Tinypool types support SHARE_ENV (https://github.com/tinylibs/tinypool/issues/136).
+    env: SHARE_ENV,
+    useAtomics: false,
+
+    maxThreads: resolvedMaxWorkers,
+    minThreads: resolvedMaxWorkers,
+    concurrentTasksPerWorker: 1,
+    workerData,
+  });
+}
+
 let pool: Promise<Tinypool> | undefined;
-const ensureLoaderWorkerPool = async () => {
+const ensureLoaderWorkerPool = () => {
   if (pool) {
     return pool;
   }
-  return (pool = import('tinypool').then(({ Tinypool }) => {
-    const cpus = require('node:os').cpus().length;
-    const availableThreads = Math.max(cpus - 1, 1);
-    const configuredMaxWorkers = getMaxWorkers();
-    const maxWorkersFromEnv = parseInt(
-      process.env.RSPACK_LOADER_WORKER_THREADS || '',
-      10,
-    );
-    const resolvedMaxWorkers =
-      configuredMaxWorkers ||
-      (maxWorkersFromEnv > 0 ? maxWorkersFromEnv : undefined) ||
-      availableThreads;
-
-    const pool = new Tinypool({
-      filename: path.resolve(import.meta.dirname, 'worker.js'),
-      runtime: 'worker_threads',
-      // @ts-expect-error TODO: Remove when Tinypool types support SHARE_ENV (https://github.com/tinylibs/tinypool/issues/136).
-      env: SHARE_ENV,
-      useAtomics: false,
-
-      maxThreads: resolvedMaxWorkers,
-      minThreads: resolvedMaxWorkers,
-      concurrentTasksPerWorker: 1,
-    });
-
-    return pool;
-  }));
+  return (pool = createLoaderTinypool('worker.js'));
 };
 
 type RunOptions = Parameters<Tinypool['run']>[1];
 
-const UNCLONEABLE_PATH_DEPTH = 6;
-
-function findUncloneablePath(
-  value: unknown,
-  path: string,
-  depth: number,
-): { path: string; reason: string } | undefined {
-  try {
-    structuredClone(value);
-    return undefined;
-  } catch (e: any) {
-    if (depth > 0 && typeof value === 'object' && value !== null) {
-      for (const key of Object.keys(value)) {
-        const deeper = findUncloneablePath(
-          (value as Record<string, unknown>)[key],
-          `${path}.${key}`,
-          depth - 1,
-        );
-        if (deeper) {
-          return deeper;
-        }
-      }
-    }
-    return { path, reason: e.message };
-  }
-}
-
-const readablePath = (path: string) =>
-  path
+const formatWorkerTaskPath = (propPath: string) =>
+  propPath
     .replace(/^loaderContext\._module\.buildInfo/, 'module.buildInfo')
     .replace(/^loaderContext\.loaders\.\d+\.options/, 'options')
     .replace(/^loaderContext\.?/, '');
-
-function checkCloneableProps(task: any, loaderRequest: string) {
-  const found = [];
-
-  for (const key of Object.keys(task)) {
-    const uncloneable = findUncloneablePath(
-      task[key],
-      key,
-      UNCLONEABLE_PATH_DEPTH,
-    );
-    if (uncloneable) {
-      found.push(uncloneable);
-    }
-  }
-
-  if (found.length > 0) {
-    const loaderName = extractLoaderName(loaderRequest);
-    const details = found
-      .map((item) => `  ${readablePath(item.path)}: ${item.reason}`)
-      .join('\n');
-
-    throw new Error(
-      `${loaderName} cannot run with \`parallel: true\`. A parallel loader runs in a worker thread and receives its loader context through a structured clone, so the loader options and the custom \`module.buildInfo\` fields the module already carries all have to be cloneable:\n${details}\nEither remove \`parallel\` from this loader, or keep the value above out of the loader options and \`module.buildInfo\`.`,
-    );
-  }
-}
 
 export function attachLoaderTaskServer(
   mainPort: MessagePort,
@@ -269,7 +221,7 @@ export const run = async (
         // eagerly would clone its content and source map an extra time.
         if (error?.name === 'DataCloneError') {
           try {
-            checkCloneableProps(task, loaderRequest);
+            checkCloneableProps(task, loaderRequest, formatWorkerTaskPath);
           } catch (cloneError) {
             handleError(cloneError);
             return;
