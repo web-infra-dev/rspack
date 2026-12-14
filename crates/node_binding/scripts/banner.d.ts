@@ -61,10 +61,6 @@ export type JsSourceFromJs =
 
 export type CompilerId = number;
 export type CompilationId = number;
-
-/** @internal */
-export declare const nativeOutputFileSystem: OutputFileSystemKind.Native | undefined;
-
 /* -- banner.d.ts end -- */
 
 /* -- napi-rs generated below -- */

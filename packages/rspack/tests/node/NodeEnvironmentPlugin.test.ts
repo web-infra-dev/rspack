@@ -7,7 +7,7 @@ import { getOutputFileSystemForBinding } from '../../src/node/NodeEnvironmentPlu
 
 it('defaults to native output where supported', () => {
   const output = getOutputFileSystemForBinding(undefined);
-  if (binding.nativeOutputFileSystem === undefined || nodeProcess.permission) {
+  if ('__napiBindingTarget' in binding || nodeProcess.permission) {
     expect(output).toBeInstanceOf(ThreadsafeOutputNodeFS);
   } else {
     expect(output).toBe(binding.OutputFileSystemKind.Native);

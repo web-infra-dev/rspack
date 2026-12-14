@@ -28,16 +28,17 @@ export function getOutputFileSystemForBinding(
   if (outputFileSystem === null) {
     return binding.OutputFileSystemKind.Noop;
   }
-  if (outputFileSystem === undefined) {
-    if (
-      binding.nativeOutputFileSystem !== undefined &&
-      !nodeProcess.permission
-    ) {
-      return binding.nativeOutputFileSystem;
-    }
-    outputFileSystem = fs;
+  if (outputFileSystem !== undefined) {
+    return ThreadsafeOutputNodeFS.__to_binding(outputFileSystem);
   }
-  return ThreadsafeOutputNodeFS.__to_binding(outputFileSystem);
+  // The generated WASI loaders mark the active binding, including automatic fallback.
+  const isWasi =
+    '__napiBindingTarget' in binding &&
+    binding.__napiBindingTarget === 'wasm32-wasi';
+  if (isWasi || nodeProcess.permission) {
+    return ThreadsafeOutputNodeFS.__to_binding(fs);
+  }
+  return binding.OutputFileSystemKind.Native;
 }
 
 export interface NodeEnvironmentPluginOptions {

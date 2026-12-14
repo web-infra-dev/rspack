@@ -752,11 +752,8 @@ fn sync_trace_event(events: Vec<RawTraceEvent>) {
   trace_event::sync_trace_event(events);
 }
 
-fn node_init(mut exports: Object, env: Env) -> Result<()> {
+fn node_init(mut _exports: Object, env: Env) -> Result<()> {
   rspack_core::set_thread_local_allocator(Box::new(allocator::NapiAllocatorImpl::new(env)));
-  if cfg!(not(target_family = "wasm")) {
-    exports.set_named_property("nativeOutputFileSystem", OutputFileSystemKind::Native)?;
-  }
   Ok(())
 }
 
