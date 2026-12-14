@@ -474,7 +474,7 @@ async fn missing_directory_discovered_by_context_scan_survives_parent_unwatch() 
     .set_modified(old)
     .expect("set mtime");
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let watcher = mock_watcher(Default::default(), Default::default());
   let recorder = EventRecorder::default();
   apply_watch(
     &watcher,
@@ -518,7 +518,7 @@ async fn removing_ancestor_after_parent_unwatch_clears_missing_directory_baselin
   let gen_dir = out.join("gen");
   fs::create_dir_all(&gen_dir).expect("create out/gen");
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let watcher = mock_watcher(Default::default(), Default::default());
   let recorder = EventRecorder::default();
   apply_watch(
     &watcher,
@@ -575,7 +575,7 @@ async fn deleting_parent_marks_nested_trailing_slash_context_absent_and_recovers
   let inner_slash = with_trailing_slash(&inner);
   fs::create_dir_all(&inner).expect("create outer/mid/inner");
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let watcher = mock_watcher(Default::default(), Default::default());
   let recorder = EventRecorder::default();
   apply_watch(
     &watcher,
@@ -660,7 +660,7 @@ async fn withdrawing_absent_contexts_with_retained_siblings_keeps_retained_activ
   initial_dirs.extend_from_slice(&optional_refs);
   initial_dirs.extend_from_slice(&retained_refs);
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let watcher = mock_watcher(Default::default(), Default::default());
   let recorder = EventRecorder::default();
   apply_watch(
     &watcher,

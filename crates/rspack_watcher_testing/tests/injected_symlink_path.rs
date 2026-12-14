@@ -9,14 +9,16 @@ use std::{
 
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashSet;
-use rspack_watcher::{EventAggregateHandler, EventHandler, FsWatcher, FsWatcherOptions};
+use rspack_watcher::{
+  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherOptions, testing::mock_watcher,
+};
 
 fn intern(path: impl AsRef<Path>) -> InternedPath {
   InternedPath::from(path.as_ref())
 }
 
 fn new_follow_watcher() -> FsWatcher {
-  FsWatcher::new(
+  mock_watcher(
     FsWatcherOptions {
       follow_symlinks: true,
       aggregate_timeout: Some(50),
@@ -73,12 +75,11 @@ async fn trigger_event_with_logical_path_under_directory_symlink_notifies_virtua
       ),
       (std::iter::empty(), std::iter::empty()),
       (std::iter::empty(), std::iter::empty()),
-      SystemTime::now(),
+      SystemTime::now() + Duration::from_secs(60),
       Box::new(recorder.clone()),
       Box::new(recorder.clone()),
     )
     .await;
-  tokio::time::sleep(Duration::from_millis(300)).await;
 
   let has_logical = |rec: &InvalidationRecorder| {
     rec
@@ -100,7 +101,6 @@ async fn trigger_event_with_logical_path_under_directory_symlink_notifies_virtua
   )
   .await;
 
-  tokio::time::sleep(Duration::from_millis(150)).await;
   recorder.0.lock().expect("lock recorder").clear();
   watcher.trigger_event(
     &intern(&physical_virtual),

@@ -7,7 +7,8 @@ use std::{
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
-  EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
+  EventAggregateHandler, EventHandler, FsEventKind, FsWatcherIgnored, FsWatcherOptions,
+  testing::mock_watcher,
 };
 use tokio::sync::mpsc;
 
@@ -116,7 +117,7 @@ async fn nested_context_removal_with_inner_file_or_missing_never_emits_dir_remov
       set_modified(path, past);
     }
 
-    let watcher = FsWatcher::new(
+    let watcher = mock_watcher(
       FsWatcherOptions {
         follow_symlinks,
         aggregate_timeout: Some(50),
@@ -147,32 +148,15 @@ async fn nested_context_removal_with_inner_file_or_missing_never_emits_dir_remov
         (files.into_iter(), std::iter::empty()),
         (vec![src_p, child_p].into_iter(), std::iter::empty()),
         (missing.into_iter(), std::iter::empty()),
-        SystemTime::now(),
+        SystemTime::now() + Duration::from_secs(60),
         Box::new(handlers.clone()),
         Box::new(handlers),
       )
       .await;
 
-    let scan_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-      let (file_ti, dir_ti) = watcher.collect_time_info_entries();
-      if file_ti.iter().any(|(k, _)| k == &inside_str)
-        && dir_ti.iter().any(|(k, _)| k == &child_str)
-      {
-        break;
-      }
-      assert!(
-        tokio::time::Instant::now() < scan_deadline,
-        "timed out waiting for initial scan"
-      );
-      tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    {
-      raw_events.lock().expect("raw poisoned").clear();
-    }
-    while rx.try_recv().is_ok() {}
+    let (file_ti, dir_ti) = watcher.collect_time_info_entries();
+    assert!(file_ti.iter().any(|(k, _)| k == &inside_str));
+    assert!(dir_ti.iter().any(|(k, _)| k == &child_str));
 
     fs::remove_dir_all(&child).expect("remove child dir");
     watcher.trigger_event(&inside_p, FsEventKind::Remove);

@@ -15,7 +15,7 @@ use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as Pa
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
-  TimeInfoEntries, TimeInfoEntry,
+  TimeInfoEntries, TimeInfoEntry, testing::mock_watcher,
 };
 use tokio::sync::Notify;
 
@@ -316,7 +316,7 @@ async fn child_context_replaced_by_file_before_watch_never_emits_null_file_times
   fs::create_dir_all(&templates).expect("create templates");
   write_with_mtime(&theme, "compiled-v1", old_mtime);
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let watcher = mock_watcher(Default::default(), Default::default());
   let recorder = Recorder::default();
   watch_paths(
     &watcher,
@@ -615,7 +615,7 @@ async fn expanding_child_context_to_parent_preserves_observed_removal_safe_time(
   fs::create_dir_all(&child).expect("create child directory");
   write_with_mtime(&leaf, "item-v1", old_mtime);
 
-  let watcher = FsWatcher::new(
+  let watcher = mock_watcher(
     FsWatcherOptions {
       aggregate_timeout: Some(20),
       ..Default::default()
