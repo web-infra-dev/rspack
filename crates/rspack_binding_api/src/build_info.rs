@@ -15,10 +15,7 @@ use rspack_napi::unknown_to_json_value;
 use rustc_hash::FxHashSet;
 
 use crate::{
-  module::ModuleHandle,
-  module_bridge::{self, BuildInfoExtrasDelta},
-  shared_properties::define_shared_properties,
-  symbols,
+  module::ModuleHandle, module_bridge, shared_properties::define_shared_properties, symbols,
 };
 
 enum AssetsBackend {
@@ -168,53 +165,59 @@ impl<'a> BuildInfo<'a> {
   }
 }
 
+fn json_map_eq_ordered(
+  a: &serde_json::Map<String, serde_json::Value>,
+  b: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+  a.len() == b.len()
+    && a
+      .iter()
+      .zip(b.iter())
+      .all(|((ka, va), (kb, vb))| ka == kb && json_value_eq_ordered(va, vb))
+}
+
+fn json_value_eq_ordered(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+  match (a, b) {
+    (serde_json::Value::Object(a), serde_json::Value::Object(b)) => json_map_eq_ordered(a, b),
+    (serde_json::Value::Array(a), serde_json::Value::Array(b)) => {
+      a.len() == b.len()
+        && a
+          .iter()
+          .zip(b.iter())
+          .all(|(va, vb)| json_value_eq_ordered(va, vb))
+    }
+    _ => a == b,
+  }
+}
+
 pub(crate) fn refresh_build_info_extras(
   env: &Env,
   module: &ModuleHandle,
   build_info: &mut Object<'_>,
-  delta: &mut BuildInfoExtrasDelta,
 ) -> napi::Result<()> {
-  // Snapshot only the Rust extras changed by the worker before mutating JS
-  // properties so user setters cannot re-enter while borrowing the compiler or module.
-  let updates = if delta.updated.is_empty() {
-    Vec::new()
-  } else {
-    module.with_local_ref(|module| {
-      let extras = &module.build_info().extras;
-      Ok(
-        extras
-          .iter()
-          .filter(|(key, _)| {
-            !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) && delta.updated.contains(*key)
-          })
-          .map(|(key, value)| (key.clone(), value.clone()))
-          .collect::<Vec<_>>(),
-      )
-    })?
-  };
+  // Snapshot Rust extras before mutating JS properties so user setters cannot
+  // re-enter while borrowing the compiler or module.
+  let extras = module.with_local_ref(|module| Ok(module.build_info().extras.clone()))?;
 
-  let deleted_keys: Vec<String> = delta
-    .deleted
-    .iter()
-    .filter(|key| !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()))
-    .cloned()
-    .collect();
-  for key in deleted_keys {
-    let js_key = env.create_string(&key)?;
-    if !build_info.delete_property(js_key)? {
-      return Err(napi::Error::from_reason(format!(
-        "Cannot delete property '{key}' of buildInfo"
-      )));
+  for key in Object::keys(build_info)? {
+    if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) && !extras.contains_key(&key) {
+      let js_key = env.create_string(&key)?;
+      if !build_info.delete_property(js_key)? {
+        return Err(napi::Error::from_reason(format!(
+          "Cannot delete property '{key}' of buildInfo"
+        )));
+      }
     }
-    delta.deleted.remove(&key);
   }
 
-  for (key, value) in &updates {
+  for (key, value) in &extras {
+    if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
+      continue;
+    }
     let js_key = env.create_string(key)?;
     let napi_val = unsafe { ToNapiValue::to_napi_value(env.raw(), value)? };
     let js_val = unsafe { Unknown::from_raw_unchecked(env.raw(), napi_val) };
     build_info.set_property(js_key, js_val)?;
-    delta.updated.remove(key);
   }
 
   Ok(())
@@ -396,22 +399,11 @@ impl ToNapiValue for BuildInfo<'_> {
               this.with_mut(|module| {
                 let target = &mut module.build_result_mut().build_info_mut().extras;
                 if is_worker {
-                  let mut delta = BuildInfoExtrasDelta::default();
-                  for (key, value) in &extras {
-                    if target.get(key) != Some(value) {
-                      delta.updated.insert(key.clone());
-                    }
-                  }
-                  for key in target.keys() {
-                    if !extras.contains_key(key) {
-                      delta.deleted.insert(key.clone());
-                    }
-                  }
-                  if !delta.is_empty() {
+                  if !json_map_eq_ordered(target, &extras) {
                     *target = extras;
-                    module_bridge::mark_build_info_stale(compiler_id, identifier, delta);
+                    module_bridge::mark_build_info_stale(compiler_id, identifier);
                   }
-                } else if *target != extras {
+                } else {
                   *target = extras;
                 }
                 Ok(())

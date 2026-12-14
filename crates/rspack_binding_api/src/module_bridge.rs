@@ -16,7 +16,7 @@ use rspack_collections::{IdentifierDashMap, IdentifierMap};
 use rspack_core::{CompilerId, ModuleIdentifier};
 use rspack_napi::OneShotRef;
 use rspack_util::fx_hash::FxDashMap;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::module::{ModuleHandle, ModuleObject};
 
@@ -68,126 +68,49 @@ thread_local! {
   static MODULE_INSTANCE_REFS: RefCell<Instances> = RefCell::default();
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct BuildInfoExtrasDelta {
-  pub(crate) updated: FxHashSet<String>,
-  pub(crate) deleted: FxHashSet<String>,
-}
-
-impl BuildInfoExtrasDelta {
-  pub(crate) fn is_empty(&self) -> bool {
-    self.updated.is_empty() && self.deleted.is_empty()
-  }
-
-  fn merge_newer(&mut self, newer: Self) {
-    for key in newer.updated {
-      self.deleted.remove(&key);
-      self.updated.insert(key);
-    }
-    for key in newer.deleted {
-      self.updated.remove(&key);
-      self.deleted.insert(key);
-    }
-  }
-
-  fn merge_older(&mut self, older: Self) {
-    for key in older.updated {
-      if !self.deleted.contains(&key) {
-        self.updated.insert(key);
-      }
-    }
-    for key in older.deleted {
-      if !self.updated.contains(&key) {
-        self.deleted.insert(key);
-      }
-    }
-  }
-}
-
 static STALE_BUILD_INFO_COUNT: AtomicUsize = AtomicUsize::new(0);
-static STALE_BUILD_INFO: LazyLock<FxDashMap<CompilerId, IdentifierDashMap<BuildInfoExtrasDelta>>> =
+static STALE_BUILD_INFO: LazyLock<FxDashMap<CompilerId, IdentifierDashMap<()>>> =
   LazyLock::new(Default::default);
 
-fn upsert_build_info_stale(
-  compiler_id: CompilerId,
-  identifier: ModuleIdentifier,
-  delta: BuildInfoExtrasDelta,
-  merge: impl FnOnce(&mut BuildInfoExtrasDelta, BuildInfoExtrasDelta),
-) {
-  if delta.is_empty() {
-    return;
-  }
-  let mut delta = Some(delta);
-  let apply = |modules: &IdentifierDashMap<BuildInfoExtrasDelta>| {
-    modules
-      .entry(identifier)
-      .and_modify(|existing| merge(existing, delta.take().expect("delta not consumed")))
-      .or_insert_with(|| {
-        // Increment while holding the shard write lock so a concurrent remove
-        // cannot observe this entry and underflow the counter first.
-        STALE_BUILD_INFO_COUNT.fetch_add(1, Ordering::Release);
-        delta.take().expect("delta not consumed")
-      });
+pub(crate) fn mark_build_info_stale(compiler_id: CompilerId, identifier: ModuleIdentifier) {
+  let insert = |modules: &IdentifierDashMap<()>| {
+    modules.entry(identifier).or_insert_with(|| {
+      // Increment while holding the shard write lock so a concurrent remove
+      // cannot observe this entry and underflow the counter first.
+      STALE_BUILD_INFO_COUNT.fetch_add(1, Ordering::Release);
+    });
   };
   if let Some(modules) = STALE_BUILD_INFO.get(&compiler_id) {
-    apply(modules.value());
+    insert(modules.value());
     return;
   }
   let modules = STALE_BUILD_INFO.entry(compiler_id).or_default();
-  apply(modules.value());
-}
-
-pub(crate) fn mark_build_info_stale(
-  compiler_id: CompilerId,
-  identifier: ModuleIdentifier,
-  delta: BuildInfoExtrasDelta,
-) {
-  upsert_build_info_stale(
-    compiler_id,
-    identifier,
-    delta,
-    BuildInfoExtrasDelta::merge_newer,
-  );
-}
-
-pub(crate) fn restore_build_info_stale(
-  compiler_id: CompilerId,
-  identifier: ModuleIdentifier,
-  delta: BuildInfoExtrasDelta,
-) {
-  upsert_build_info_stale(
-    compiler_id,
-    identifier,
-    delta,
-    BuildInfoExtrasDelta::merge_older,
-  );
+  insert(modules.value());
 }
 
 pub(crate) fn take_build_info_stale(
   compiler_id: CompilerId,
   identifier: &ModuleIdentifier,
-) -> Option<BuildInfoExtrasDelta> {
+) -> bool {
   if STALE_BUILD_INFO_COUNT.load(Ordering::Acquire) == 0 {
-    return None;
+    return false;
   }
   let removed = STALE_BUILD_INFO
     .get(&compiler_id)
     .and_then(|modules| modules.remove(identifier))
-    .map(|(_, delta)| delta);
-  if removed.is_some() {
+    .is_some();
+  if removed {
     STALE_BUILD_INFO_COUNT.fetch_sub(1, Ordering::AcqRel);
   }
   removed
 }
 
-pub(crate) fn take_build_info_stale_if_current(
-  handle: &ModuleHandle,
-) -> Option<BuildInfoExtrasDelta> {
+pub(crate) fn take_build_info_stale_if_current(handle: &ModuleHandle) -> bool {
   if handle.is_worker() || STALE_BUILD_INFO_COUNT.load(Ordering::Acquire) == 0 {
-    return None;
+    return false;
   }
   if !is_current_handle(handle) {
-    return None;
+    return false;
   }
   take_build_info_stale(handle.compiler_id, &handle.identifier)
 }
@@ -262,24 +185,19 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
       if installed_direct_access {
         instance.handle.set_direct_access(&mut value);
       }
-      let stale = take_build_info_stale(value.compiler_id, &value.identifier)
-        .map(|delta| (Rc::clone(&instance.handle), delta));
+      let stale_handle = take_build_info_stale(value.compiler_id, &value.identifier)
+        .then(|| Rc::clone(&instance.handle));
       Ok(Some((
         Object::from_raw(env.raw(), object),
         installed_direct_access,
-        stale,
+        stale_handle,
       )))
     })?;
-    if let Some((object, installed_direct_access, stale)) = cached {
-      if let Some((handle, mut delta)) = stale {
+    if let Some((object, installed_direct_access, stale_handle)) = cached {
+      if let Some(handle) = stale_handle {
         let refresh_result = (|| -> Result<()> {
           if let Some(mut build_info) = handle.get_build_info_ref(env)? {
-            crate::build_info::refresh_build_info_extras(
-              env,
-              &handle,
-              &mut build_info,
-              &mut delta,
-            )?;
+            crate::build_info::refresh_build_info_extras(env, &handle, &mut build_info)?;
           }
           Ok(())
         })();
@@ -287,7 +205,7 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
           if installed_direct_access {
             handle.revoke_direct_access();
           }
-          restore_build_info_stale(handle.compiler_id, handle.identifier, delta);
+          mark_build_info_stale(handle.compiler_id, handle.identifier);
           return Err(err);
         }
       }

@@ -138,11 +138,11 @@ pub fn module_get_build_info<'env>(
   let raw_env = env.raw();
   let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
   if let Some(mut build_info) = reference.get_build_info_ref(env)? {
-    if let Some(mut delta) = module_bridge::take_build_info_stale_if_current(&reference)
+    if module_bridge::take_build_info_stale_if_current(&reference)
       && let Err(err) =
-        crate::build_info::refresh_build_info_extras(env, &reference, &mut build_info, &mut delta)
+        crate::build_info::refresh_build_info_extras(env, &reference, &mut build_info)
     {
-      module_bridge::restore_build_info_stale(reference.compiler_id, reference.identifier, delta);
+      module_bridge::mark_build_info_stale(reference.compiler_id, reference.identifier);
       return Err(err);
     }
     return Ok(build_info);
