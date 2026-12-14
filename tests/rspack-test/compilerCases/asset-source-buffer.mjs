@@ -2,7 +2,7 @@
 export default {
   description: 'should preserve text and binary asset snapshots across buffer reads',
   compiler(_context, compiler) {
-    const { RawSource, SourceMapSource } = compiler.rspack.sources;
+    const { RawSource, ReplaceSource, SourceMapSource } = compiler.rspack.sources;
     compiler.hooks.thisCompilation.tap('AssetSourceBuffer', compilation => {
       const text = '你好 🦀';
       const map = {
@@ -22,6 +22,8 @@ export default {
         const expected = input.source();
         expect(source).toBeInstanceOf(input.constructor);
         expect(source.size()).toBe(Buffer.byteLength(expected));
+        expect(source._valueAsBuffer).toBeUndefined();
+        expect(source._valueAsString).toBeUndefined();
         const bytes = source.buffer();
         expect(bytes).toEqual(Buffer.from(expected));
         expect(source._valueAsString).toBeUndefined();
@@ -35,9 +37,14 @@ export default {
 
         const fresh = compilation.getAsset(name).source;
         expect(fresh.source()).toBe(expected);
+        expect(fresh._valueAsBuffer).toBeUndefined();
         fresh.clearCache();
         expect(fresh.buffer()).toEqual(Buffer.from(expected));
+        const deferred = compilation.assets[name];
         compilation.updateAsset(name, new RawSource('updated'));
+        expect(deferred.source()).toBe(expected);
+        expect(deferred._valueAsBuffer).toBeUndefined();
+        expect(deferred.buffer()).toEqual(Buffer.from(expected));
         expect(compilation.assets[name].source()).toBe('updated');
         expect(source.source()).toBe(expected);
         expect(source.map()).toEqual(input.map());
@@ -45,7 +52,23 @@ export default {
         expect(source.sourceAndMap()).toEqual(input.sourceAndMap());
       }
 
+      const edited = new ReplaceSource(new RawSource('x' + text));
+      edited.replace(0, 0, '');
+      compilation.emitAsset('edited.txt', edited);
+      const rendered = compilation.assets['edited.txt'];
+      expect(rendered._valueAsBuffer).toEqual(Buffer.from(text));
+      expect(rendered.source()).toBe(text);
+      const exposed = compilation.assets['edited.txt'];
+      exposed.buffer().fill(0);
+      expect(exposed.source()).toBe(text);
+
       compilation.emitAsset('snapshot.txt', new RawSource(text));
+      const hash = compiler.rspack.util.createHash('xxhash64');
+      const expectedHash = compiler.rspack.util.createHash('xxhash64');
+      compilation.assets['snapshot.txt'].updateHash(hash);
+      new RawSource(text).updateHash(expectedHash);
+      expect(hash.digest('hex')).toBe(expectedHash.digest('hex'));
+
       const frozen = Object.freeze(compilation.assets['snapshot.txt']);
       expect(frozen.source()).toBe(text);
       frozen.buffer().fill(0);
@@ -58,6 +81,7 @@ export default {
         const uncached = compilation.assets['snapshot.txt'];
         uncached.buffer().fill(0);
         expect(uncached.source()).toBe(text);
+        expect(uncached._valueAsBuffer).toBeUndefined();
         expect(uncached.buffer()).toEqual(Buffer.from(text));
       } finally {
         if (wasCaching) caching.enableDualStringBufferCaching();

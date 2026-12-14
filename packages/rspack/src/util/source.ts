@@ -123,22 +123,33 @@ const { isDualStringBufferCachingEnabled, internString } =
   webpackSources.util.stringBufferUtils;
 
 function assetBuffer(this: RawSource | SourceMapSource) {
+  const native = nativeSources.get(this)!;
   const bytes = this._valueAsBuffer;
-  // Only RawSource.clearCache() drops the buffer in favor of cached text.
-  if (bytes === undefined) return RawSource.prototype.buffer.call(this);
-  if (!isDualStringBufferCachingEnabled()) return Buffer.from(bytes);
-  nativeSources.get(this)!.bufferExposed = true;
-  return bytes;
+  if (!isDualStringBufferCachingEnabled()) {
+    return bytes === undefined ? native.handle.getBuffer() : Buffer.from(bytes);
+  }
+  native.bufferExposed = true;
+  if (bytes !== undefined) return bytes;
+  const buffer = native.handle.getBuffer();
+  if (!Object.isFrozen(this)) this._valueAsBuffer = buffer;
+  return buffer;
 }
 
 function assetText(this: RawSource | SourceMapSource) {
   if (this._valueAsString !== undefined) return this._valueAsString;
-  // Decode locally unless a plugin could have changed the bytes.
   const native = nativeSources.get(this)!;
-  const text = native.bufferExposed
-    ? native.handle.getText()
-    : this._valueAsBuffer!.toString('utf8');
-  if (!isDualStringBufferCachingEnabled() || Object.isFrozen(this)) return text;
+  const bytes = this._valueAsBuffer;
+  // Only decode an existing buffer if no plugin could have modified it.
+  const text =
+    bytes !== undefined && !native.bufferExposed
+      ? bytes.toString('utf8')
+      : native.handle.getText();
+  if (
+    (bytes !== undefined && !isDualStringBufferCachingEnabled()) ||
+    Object.isFrozen(this)
+  ) {
+    return text;
+  }
   if (this instanceof RawSource) {
     this._value = this._valueAsString = internString(text);
   } else {
@@ -152,20 +163,29 @@ const textAssetMethods = {
   source: { value: assetText, writable: true, configurable: true },
 };
 
+// RawSource.updateHash assumes the constructor populated at least one form.
+function updateRawAssetHash(this: RawSource, hash: webpackSources.HashLike) {
+  hash.update('RawSource');
+  hash.update(this._valueAsBuffer ?? this._valueAsString ?? this.buffer());
+}
+
+const rawTextAssetMethods = {
+  ...textAssetMethods,
+  updateHash: { value: updateRawAssetHash, writable: true, configurable: true },
+};
+
 export class SourceAdapter {
   static fromBinding(cache: JsSourceWithLazyMap): Source {
-    let source: Source;
+    // webpack-sources needs an initial value even for a deferred native snapshot.
+    const content = cache.source ?? '';
+    let source: RawSource | SourceMapSource;
     if (!cache.map) {
-      source = new RawSource(cache.source, cache.convertToString);
+      source = new RawSource(content, cache.textSize !== undefined);
     } else if (typeof cache.map === 'string') {
-      source = new SourceMapSource(
-        cache.source,
-        'inmemory://from rust',
-        cache.map,
-      );
+      source = new SourceMapSource(content, 'inmemory://from rust', cache.map);
     } else {
       const sourceMapSource = new SourceMapSource(
-        cache.source,
+        content,
         'inmemory://from rust',
       );
       sourceMapSource._hasSourceMap = true;
@@ -191,8 +211,15 @@ export class SourceAdapter {
         handle: cache.nativeSource,
         bufferExposed: false,
       });
-      if (cache.convertToString) {
-        Object.defineProperties(source, textAssetMethods);
+      if (cache.textSize !== undefined) {
+        source._cachedSize = cache.textSize;
+        source._valueAsString = undefined;
+        if (source instanceof RawSource) {
+          source._value = undefined;
+          Object.defineProperties(source, rawTextAssetMethods);
+        } else {
+          Object.defineProperties(source, textAssetMethods);
+        }
       }
     }
     return source;

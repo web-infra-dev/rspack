@@ -378,6 +378,7 @@ export declare class JsModuleGraph {
  * JavaScript can reuse this snapshot even after the asset has been replaced.
  */
 export declare class JsNativeSource {
+  getBuffer(): Buffer
   getText(): string
   static fromSource(source: JsSourceFromJs): JsNativeSource
 }
@@ -1361,10 +1362,10 @@ export interface JsSourceToJs {
 }
 
 export interface JsSourceWithLazyMap {
-  source: string | Buffer
+  source?: string | Buffer
   map?: string | (() => string)
   nativeSource?: JsNativeSource
-  convertToString?: boolean
+  textSize?: number
 }
 
 export interface JsStatsAsset {

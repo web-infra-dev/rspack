@@ -1,4 +1,4 @@
-use std::{cell::Cell, hash::Hash, sync::Arc};
+use std::{borrow::Cow, cell::Cell, hash::Hash, sync::Arc};
 
 use napi::JsString;
 use napi_derive::napi;
@@ -182,22 +182,27 @@ impl From<JsSourceToJs> for BoxSource {
 
 #[napi(object, object_from_js = false)]
 pub struct JsSourceWithLazyMap<'a> {
-  pub source: Either<&'a str, BufferSlice<'a>>,
+  pub source: Option<Either<&'a str, BufferSlice<'a>>>,
   #[napi(ts_type = "string | (() => string)")]
   pub map: Option<Function<'a, (), String>>,
-  // Assets retain a native snapshot and send text as bytes for buffer-only reads.
+  // Text assets can defer both JS representations until the first read.
   pub native_source: Option<JsNativeSource>,
-  pub convert_to_string: Option<bool>,
+  pub text_size: Option<f64>,
 }
 
 impl<'a> JsSourceWithLazyMap<'a> {
   pub fn from_asset(env: &'a Env, source: &BoxSource) -> Result<Self> {
     let value = source.source();
-    let is_text = !value.is_buffer();
+    let text_size = (!value.is_buffer()).then(|| value.as_bytes().len() as f64);
+    // Borrowed text can be read directly from the snapshot on demand. Keep
+    // already flattened content so composite sources only have to render once.
+    let content = match value {
+      SourceValue::String(Cow::Borrowed(_)) => None,
+      _ => Some(Either::B(BufferSlice::copy_from(env, value.as_bytes())?)),
+    };
     Ok(Self {
-      // JS may modify these bytes independently of the retained snapshot.
-      source: Either::B(BufferSlice::copy_from(env, value.as_bytes())?),
-      map: if is_text {
+      source: content,
+      map: if text_size.is_some() {
         LazySourceMap::to_js(env, source)?
       } else {
         None
@@ -205,7 +210,7 @@ impl<'a> JsSourceWithLazyMap<'a> {
       native_source: Some(JsNativeSource {
         inner: Arc::clone(source),
       }),
-      convert_to_string: Some(is_text),
+      text_size,
     })
   }
 
@@ -217,10 +222,10 @@ impl<'a> JsSourceWithLazyMap<'a> {
       SourceValue::Buffer(bytes) => (Either::B(BufferSlice::copy_from(env, bytes)?), None),
     };
     JsSourceWithLazyMap {
-      source,
+      source: Some(source),
       map,
       native_source: None,
-      convert_to_string: None,
+      text_size: None,
     }
     .into_unknown(env)
   }
@@ -318,6 +323,11 @@ fn floor_js_source_index(index: f64) -> Option<u32> {
 
 #[napi]
 impl JsNativeSource {
+  #[napi]
+  pub fn get_buffer<'a>(&self, env: &'a Env) -> Result<BufferSlice<'a>> {
+    BufferSlice::copy_from(env, self.inner.source().as_bytes())
+  }
+
   #[napi]
   pub fn get_text<'a>(&self, env: &'a Env) -> Result<JsString<'a>> {
     env.create_string(self.inner.source().into_string_lossy())
