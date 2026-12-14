@@ -3991,7 +3991,6 @@ dependencies = [
 name = "rspack_benchmark"
 version = "0.103.7"
 dependencies = [
- "async-trait",
  "codspeed-criterion-compat",
  "mimalloc",
  "rayon",
@@ -4304,7 +4303,6 @@ dependencies = [
  "rspack_regex",
  "rspack_resolver",
  "rspack_sources",
- "rspack_storage",
  "rspack_tasks",
  "rspack_tracing",
  "rspack_util",
@@ -5616,23 +5614,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rspack_storage"
-version = "0.103.7"
-dependencies = [
- "async-trait",
- "cow-utils",
- "futures",
- "itertools 0.14.0",
- "rspack-allocative",
- "rspack_error",
- "rspack_fs",
- "rspack_parallel",
- "rspack_paths",
- "rustc-hash",
- "tokio",
-]
-
-[[package]]
 name = "rspack_swc_plugin_import"
 version = "0.103.7"
 dependencies = [
@@ -5660,21 +5641,6 @@ dependencies = [
 name = "rspack_tasks"
 version = "0.103.7"
 dependencies = [
- "tokio",
-]
-
-[[package]]
-name = "rspack_tools"
-version = "0.103.7"
-dependencies = [
- "clap",
- "itertools 0.14.0",
- "rspack_cacheable",
- "rspack_core",
- "rspack_error",
- "rspack_fs",
- "rspack_paths",
- "rustc-hash",
  "tokio",
 ]
 

@@ -28,6 +28,14 @@ export default {
         optimization: { minimize: false },
         output: { path: path.join(temp, 'dist') },
         cache: {
+          passes: {
+            codeGeneration: false,
+            devtool: false,
+            loader: true,
+            minimize: false,
+            module: true,
+            resolver: false,
+          },
           type: 'persistent',
           name,
           version,
@@ -36,16 +44,6 @@ export default {
           storage: { type: 'filesystem', directory },
         },
         snapshot: { buildDependencies: { timestamp: false, hash: true } },
-        experiments: {
-          newCache: {
-            codeGeneration: false,
-            devtool: false,
-            loader: true,
-            minimize: false,
-            module: true,
-            resolver: false,
-          },
-        },
         module: {
           rules: [
             {

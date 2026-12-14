@@ -1,5 +1,4 @@
 import { defineConfig, definePlugin } from '@rspack/cli';
-import { rspack } from '@rspack/core';
 
 const PLUGIN_NAME = 'rspack.SourceMapDevToolPlugin';
 
@@ -7,7 +6,7 @@ let updateIndex = 0;
 
 export default defineConfig({
   context: import.meta.dirname,
-  devtool: false,
+  devtool: 'source-map',
   output: {
     filename: 'bundle.js',
     chunkFilename: '[name].chunk.js',
@@ -16,14 +15,6 @@ export default defineConfig({
     type: 'persistent',
   },
   plugins: [
-    new rspack.SourceMapDevToolPlugin({
-      test: /^bundle\.js$/,
-      filename: '[file].map',
-    }),
-    new rspack.SourceMapDevToolPlugin({
-      test: /\.chunk\.js$/,
-      filename: '[file].map',
-    }),
     definePlugin({
       apply(compiler) {
         compiler.hooks.compilation.tap('CheckDevtoolSource', (compilation) => {
@@ -38,22 +29,26 @@ export default defineConfig({
           });
         });
         compiler.hooks.done.tap('SourceMapPersistentCacheTest', (stats) => {
-          const s = stats.toJson({
+          const cacheStats = stats.toJson({
             all: false,
-            logging: 'verbose',
-          });
+            cacheInfo: true,
+          }).cacheInfo!;
+          const { hits, misses } =
+            cacheStats[`${compiler.compilerPath}|${PLUGIN_NAME}`];
 
-          const logEntries = s.logging?.[PLUGIN_NAME]?.entries ?? [];
-          const hitCounts = logEntries
-            .filter((entry) => entry.type === 'cache')
-            .map((entry) => entry.message?.match(/\((\d+\/\d+)\)$/)?.[1]);
-          // The first plugin maps the entry and the second maps the async chunk.
-          const expected = [
-            ['0/1', '0/1'], // Empty cache.
-            ['1/1', '1/1'], // Fresh compiler, unchanged inputs.
-            ['0/1', '1/1'], // Only file.js changed.
-          ];
-          expect(hitCounts).toEqual(expected[updateIndex]);
+          if (updateIndex === 0) {
+            expect(hits).toBe(0);
+            expect(misses).toBe(2);
+          }
+          if (updateIndex === 1) {
+            expect(hits).toBe(2);
+            expect(misses).toBe(0);
+          }
+          if (updateIndex === 2) {
+            expect(hits).toBe(1);
+            expect(misses).toBe(1);
+          }
+
           updateIndex++;
         });
       },

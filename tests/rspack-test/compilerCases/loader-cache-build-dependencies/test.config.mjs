@@ -40,13 +40,7 @@ export default {
         output: { path: dist, filename: 'bundle.js' },
         ...(snapshot ? { snapshot } : {}),
         cache: {
-          type: 'persistent',
-          name,
-          maxMemoryGenerations: 0,
-          storage: { type: 'filesystem', directory },
-        },
-        experiments: {
-          newCache: {
+          passes: {
             codeGeneration: false,
             devtool: false,
             loader: true,
@@ -54,6 +48,10 @@ export default {
             module: false,
             resolver: false,
           },
+          type: 'persistent',
+          name,
+          maxMemoryGenerations: 0,
+          storage: { type: 'filesystem', directory },
         },
         module: { rules },
       });

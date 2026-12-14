@@ -134,7 +134,10 @@ fn compiler_builder(dir: &Path) -> CompilerBuilder {
     .context(dir.as_str().to_string())
     .mode(Mode::Development)
     .entry("main", "./src/index.js")
-    .cache(CacheOptions::Memory { max_generations: 1 })
+    .cache(CacheOptions::Memory {
+      max_generations: 1,
+      passes: Default::default(),
+    })
     .input_filesystem(Arc::new(NativeFileSystem::new(false)))
     .output_filesystem(Arc::new(MemoryFileSystem::default()));
   builder

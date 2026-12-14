@@ -1,9 +1,5 @@
 use std::{collections::VecDeque, rc::Rc};
 
-use rspack_cacheable::{
-  cacheable,
-  with::{AsMap, AsPreset, AsVec},
-};
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_intern::Atom;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -17,11 +13,10 @@ pub enum ForwardId {
   Empty,
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub(crate) enum ForwardedIdSet {
   All,
-  IdSet(#[cacheable(with=AsVec<AsPreset>)] FxHashSet<Atom>),
+  IdSet(FxHashSet<Atom>),
 }
 
 impl ForwardedIdSet {
@@ -76,14 +71,10 @@ fn take(
   );
 }
 
-#[cacheable]
 #[derive(Debug, Default)]
 struct LazyDependencies {
-  #[cacheable(with=AsMap<AsPreset, AsPreset>)]
   forward_id_to_request: FxHashMap<Atom, Atom>,
-  #[cacheable(with=AsMap<AsPreset>)]
   request_to_dependencies: FxHashMap<Atom, Vec<DependencyId>>,
-  #[cacheable(with=AsVec<AsPreset>)]
   terminal_forward_ids: FxHashSet<Atom>,
   star_dependencies: Vec<DependencyId>,
 }
@@ -249,9 +240,8 @@ impl LazyDependencies {
   }
 }
 
-#[cacheable]
 #[derive(Debug)]
-pub struct LazyMakeState {
+struct LazyMakeState {
   forwarded_ids: ForwardedIdSet,
   lazy_dependencies: Option<Box<LazyDependencies>>,
 }
@@ -263,7 +253,6 @@ pub struct ModuleToLazyMake {
   pub eager_on_local_reference: bool,
   pub eager_on_star_reexports: bool,
   modules: IdentifierMap<LazyMakeState>,
-  updated_modules: IdentifierSet,
 }
 
 impl ModuleToLazyMake {
@@ -473,7 +462,6 @@ impl ModuleToLazyMake {
       let Some(info) = &mut state.lazy_dependencies else {
         continue;
       };
-      self.updated_modules.insert(module);
       let LazyRequest {
         dependencies,
         fallback_ids,
@@ -496,25 +484,8 @@ impl ModuleToLazyMake {
     activated
   }
 
-  pub fn get_lazy_state(&self, module: &ModuleIdentifier) -> Option<&LazyMakeState> {
-    self.modules.get(module)
-  }
-
-  pub fn restore_lazy_state(&mut self, module: ModuleIdentifier, state: LazyMakeState) {
-    self.modules.insert(module, state);
-  }
-
-  pub fn updated_modules(&self) -> &IdentifierSet {
-    &self.updated_modules
-  }
-
   pub fn revoke_module(&mut self, module: &ModuleIdentifier) {
     self.modules.remove(module);
-    self.updated_modules.remove(module);
-  }
-
-  pub fn reset_updated_modules(&mut self) {
-    self.updated_modules.clear();
   }
 }
 

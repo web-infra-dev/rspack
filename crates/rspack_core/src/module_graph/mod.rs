@@ -611,13 +611,6 @@ impl ModuleGraph {
       .map(|p| p.index_in_block)
   }
 
-  pub(crate) fn block_ref_by_id(
-    &self,
-    block_id: &AsyncDependenciesBlockIdentifier,
-  ) -> Option<&AsyncDependenciesBlockRef> {
-    self.inner.blocks.get(block_id)
-  }
-
   pub fn block_by_id(
     &self,
     block_id: &AsyncDependenciesBlockIdentifier,
@@ -865,7 +858,7 @@ impl ModuleGraph {
     self.inner.connections.get_mut(connection_id)
   }
 
-  // The next slot follows both restored cache entries and the current overlay.
+  // The next slot follows both the checkpoint and the current overlay.
   // Discarding the overlay also discards its allocated ID range.
   pub(crate) fn next_connection_id(&self) -> ModuleGraphConnectionId {
     let id: u32 = self
@@ -1124,28 +1117,6 @@ impl ModuleGraph {
       side_effects_state_artifact,
       exports_info_artifact,
     )
-  }
-
-  // todo remove it after module_graph_partial remove all of dependency_id_to_*
-  pub fn cache_recovery_connection(&mut self, connection: ModuleGraphConnection) {
-    let condition = self
-      .dependency_by_id(&connection.dependency_id)
-      .as_module_dependency()
-      .and_then(|dep| dep.get_condition());
-
-    // recovery condition
-    if let Some(condition) = condition {
-      self
-        .inner
-        .connection_to_condition
-        .insert(connection.dependency_id, condition);
-    }
-
-    self
-      .inner
-      .dependency_id_to_connection_id
-      .insert(connection.dependency_id, connection.id);
-    self.inner.connections.insert(connection.id, connection);
   }
 
   pub fn batch_set_connections_original_module(

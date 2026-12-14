@@ -17,6 +17,13 @@ function createOptions(
   type,
   { readonly = false, maxMemoryGenerations = Infinity } = {},
 ) {
+  const passes = {
+    codeGeneration: false,
+    devtool: false,
+    loader: true,
+    minimize: false,
+    module: false,
+  };
   return {
     name,
     context: fixture,
@@ -25,9 +32,10 @@ function createOptions(
     output: { path: context.getDist(name) },
     cache:
       type === 'memory'
-        ? { type }
+        ? { type, passes }
         : {
             type: 'persistent',
+            passes,
             readonly,
             maxMemoryGenerations,
             storage: {
@@ -35,15 +43,6 @@ function createOptions(
               directory: context.getDist('cache'),
             },
           },
-    experiments: {
-      newCache: {
-        codeGeneration: false,
-        devtool: false,
-        loader: true,
-        minimize: false,
-        module: false,
-      },
-    },
     module: {
       rules: [
         {

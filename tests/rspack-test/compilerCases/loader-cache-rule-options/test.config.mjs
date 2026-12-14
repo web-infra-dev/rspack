@@ -37,8 +37,10 @@ export default {
           style: './style.css',
         },
         output: { path: path.join(temp, name) },
-        cache: { type: 'memory' },
-        experiments: { newCache: { loader: true, module: false } },
+        cache: {
+          type: 'memory',
+          passes: { loader: true, module: false },
+        },
         module: {
           rules: [
             {

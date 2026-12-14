@@ -1,5 +1,5 @@
 ---
-description: '配置 Rspack 的缓存策略，包括禁用缓存、内存缓存和持久化缓存。'
+description: '配置 Rspack 在哪些编译阶段复用缓存，以及如何将结果存储在内存或磁盘中。'
 ---
 
 import { ApiMeta, Stability } from '../../../components/ApiMeta';
@@ -13,9 +13,7 @@ import PropertyType from '@components/PropertyType';
 
 Rspack 支持两种启用状态的 Cache 存储模式：进程内的 Memory Cache，以及基于文件系统的 Persistent Cache。两者都用于存储细粒度计算结果，并且与 [`incremental`](/config/incremental) 相互独立。
 
-:::tip
-我们正在开发一套更快更稳定的缓存实现，未来将替换现有实现。如需提前尝试，可以启用 [`experiments.newCache`](/config/experiments#experimentsnewcache)。
-:::
+可以通过 [`cache.passes`](#passes) 单独控制各阶段的缓存。
 
 Rspack 也支持缓存 loader 的转换结果，请参见 [loader 缓存](/guide/features/loader#loader-cache)。
 
@@ -24,11 +22,10 @@ Rspack 也支持缓存 loader 的转换结果，请参见 [loader 缓存](/guide
 ```ts
 type CacheOptions =
   | boolean
-  | {
-      type: 'memory';
-    }
+  | { type?: 'memory'; passes?: CachePasses }
   | {
       type: 'persistent';
+      passes?: CachePasses;
       name?: string;
       buildDependencies?: string[];
       version?: string;
@@ -37,11 +34,7 @@ type CacheOptions =
       maxVersions?: number;
       portable?: boolean;
       readonly?: boolean;
-      snapshot?: {
-        immutablePaths?: Array<string | RegExp>;
-        unmanagedPaths?: Array<string | RegExp>;
-        managedPaths?: Array<string | RegExp>;
-      };
+      snapshot?: SnapshotOptions;
       storage?: {
         type: 'filesystem';
         directory?: string;
@@ -66,6 +59,44 @@ Cache 和 [`incremental`](/config/incremental) 相互正交。Cache 控制细粒
 export default {
   cache: false,
   incremental: false,
+};
+```
+
+## passes
+
+通过 `cache.passes` 可以分别开启或关闭各阶段的缓存。内存缓存和持久化缓存都支持此选项。省略 `cache.type` 时使用内存缓存，未指定的阶段保留默认值。
+
+```ts
+type CachePasses = {
+  codeGeneration?: boolean;
+  module?: boolean;
+  devtool?: boolean;
+  loader?: boolean;
+  minimize?: boolean;
+  resolver?: boolean;
+};
+```
+
+| 选项             | 默认值  | 说明                                                                                                |
+| ---------------- | ------- | --------------------------------------------------------------------------------------------------- |
+| `codeGeneration` | `true`  | 缓存模块代码生成结果。                                                                              |
+| `module`         | `true`  | 缓存模块构建结果，包括 loader 执行和解析的结果。                                                    |
+| `devtool`        | `true`  | 缓存 [SourceMapDevToolPlugin](/plugins/source-map-dev-tool-plugin) 生成的 source map 产物。         |
+| `loader`         | `true`  | 为启用了 [`rules[].use.cache`](/config/module-rules#rulesusecache) 的 loader 缓存转换结果。         |
+| `minimize`       | `true`  | 缓存 [SwcJsMinimizerRspackPlugin](/plugins/swc-js-minimizer-rspack-plugin) 的 JavaScript 压缩结果。 |
+| `resolver`       | `false` | 缓存模块和 loader 的路径解析结果。                                                                  |
+
+下面的配置开启路径解析缓存，关闭 source map 缓存，其他阶段保留默认值。
+
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'persistent',
+    passes: {
+      resolver: true,
+      devtool: false,
+    },
+  },
 };
 ```
 
@@ -168,12 +199,6 @@ export default {
 不要在不同配置之间共享同一份缓存（相同的 `cache.version` 和 `cache.storage.location`），这样可能导致错误的缓存命中。
 :::
 
-:::tip 持久化缓存失效
-
-Rspack 会基于 `compilerPath` 的哈希拆分缓存子目录，每个 `compilerPath` 只保留一份缓存。[version](#version) 变化时，Rspack 会使该 compiler 的现有缓存失效并覆盖其内容，不会保留多个版本。
-
-:::
-
 ### maxVersions
 
 <ApiMeta stability={Stability.Deprecated} />
@@ -182,6 +207,13 @@ Rspack 会基于 `compilerPath` 的哈希拆分缓存子目录，每个 `compile
 - **默认值：** 未设置
 
 `cache.maxVersions` 仅为向后兼容而保留，但不会产生任何作用。Rspack 对每个 `compilerPath` 只保留一份持久化缓存。显式配置此选项时，Rspack 会输出弃用警告。
+
+### maxAge
+
+- **类型：** 正整数（单位为秒，最大值为 `4294967295`）或 `Infinity`
+- **默认值：** `7 * 24 * 60 * 60`（7 天）
+
+Rspack 保留 `cache.maxAge` 以兼容已有配置。当前缓存实现暂不按时间清理缓存。
 
 ### maxMemoryGenerations
 
@@ -201,53 +233,12 @@ export default {
 };
 ```
 
-### maxAge
-
-- **类型：** `number`（正整数，单位为秒）或 `Infinity`
-- **默认值：** `7 * 24 * 60 * 60`（7 天）
-
-一份 compiler 缓存在未被访问后允许保留的最长时间，单位为秒。清理时，Rspack 会删除超过 `maxAge` 时间未被访问的 compiler 缓存目录。设置为 `Infinity` 可禁用基于时间的清理。
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    maxAge: 7 * 24 * 60 * 60,
-  },
-};
-```
-
 ### portable
 
 - **类型：** `boolean`
 - **默认值：** `false`
 
-启用可移植缓存模式。启用后，生成的缓存内容可以在同一项目的不同平台和路径之间共享使用。
-
-可移植缓存构建在持久化缓存之上，通过在序列化和反序列化过程中转换平台特定的数据（例如，将绝对路径转换为相对路径），使缓存具有平台无关性。
-
-**示例：**
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    portable: true,
-  },
-};
-```
-
-:::tip 使用场景
-
-典型的使用场景是在 CI 环境中，Windows、Linux 和 macOS 可以使用同一份缓存进行加速，而不需要生成三份独立的缓存副本。
-
-:::
-
-:::warning 限制
-
-项目目录之外的文件（`config.context` 之外）会被转换为相对路径。如果这些文件在新环境中不存在，将会触发相关模块的重新构建。
-
-:::
+Rspack 保留 `cache.portable` 以兼容已有配置。当前设置为 `true` 暂不生效，缓存仍使用本地路径，暂不支持跨项目目录或平台共享。
 
 ### readonly
 
@@ -272,7 +263,7 @@ export default {
 
 ### snapshot
 
-- **类型：** `object`
+- **类型：** `SnapshotOptions`
 - **默认值：** `{ immutablePaths: [], managedPaths: [/[\\/]node_modules[\\/][^.]/], unmanagedPaths: [] }`
 
 配置持久化缓存的快照策略，用于判断自上次构建以来哪些依赖发生了变化。
@@ -426,32 +417,13 @@ export default {
 
 ### 查看持久化缓存日志
 
-持久化缓存相关日志会通过 `rspack.persistentCache` logger 输出。可以通过 `stats.loggingDebug` 开启这个 logger，在构建 stats 中查看这些日志：
+开启 `rspack.cache` 基础设施日志，可以查看缓存失效的原因和写入磁盘的时机。要查看各阶段的命中和复用次数，请开启 [stats.cacheInfo](/config/stats#statscacheinfo)。
 
 ```js filename="rspack.config.mjs"
 export default {
-  cache: {
-    type: 'persistent',
-  },
-  stats: {
-    logging: false,
-    loggingDebug: /^rspack\.persistentCache$/,
-  },
-};
-```
-
-日志会包含持久化缓存的关键信息，例如持久化缓存是否启用、构建依赖是否有效、缓存恢复是否成功，以及持久化缓存失效的原因。日志还会包含各缓存阶段的读写耗时（例如构建依赖校验、快照恢复、`occasion` 恢复、暂存以及刷盘）。
-
-如果也想同时打印其他 logger 的日志，可以开启 `stats.logging`：
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-  },
-  stats: {
-    logging: 'info',
-    loggingDebug: /^rspack\.persistentCache$/,
+  cache: { type: 'persistent' },
+  infrastructureLogging: {
+    debug: /^rspack\.cache/,
   },
 };
 ```

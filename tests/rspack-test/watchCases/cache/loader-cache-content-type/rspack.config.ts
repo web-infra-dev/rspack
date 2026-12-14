@@ -10,14 +10,9 @@ export default defineConfig(
           filename: `bundle-${cache}-${parallel}-${mixed}.js`,
         },
         incremental: false,
-        cache: cache ? { type: 'memory' } : false,
-        experiments: {
-          newCache: {
-            codeGeneration: false,
-            loader: cache,
-            minimize: false,
-          },
-        },
+        cache: cache
+          ? { type: 'memory', passes: { codeGeneration: false, minimize: false } }
+          : false,
         module: {
           rules: [
             {

@@ -38,15 +38,7 @@ export default defineConfig((_env, { testPath }) => {
     context: import.meta.dirname,
     devtool: false as const,
     cache: {
-      type: 'persistent' as const,
-      maxMemoryGenerations: 0,
-      storage: { type: 'filesystem' as const, directory: cacheDir },
-    },
-    snapshot: {
-      module: { timestamp: true, hash: true },
-    },
-    experiments: {
-      newCache: {
+      passes: {
         codeGeneration: false,
         devtool: false,
         loader: true,
@@ -54,6 +46,12 @@ export default defineConfig((_env, { testPath }) => {
         module: false,
         resolver: false,
       },
+      type: 'persistent' as const,
+      maxMemoryGenerations: 0,
+      storage: { type: 'filesystem' as const, directory: cacheDir },
+    },
+    snapshot: {
+      module: { timestamp: true, hash: true },
     },
   };
 

@@ -196,7 +196,7 @@ For more details, see [rules[].use.parallel](/config/module-rules#rulesuseparall
 
 ## Cache \{#loader-cache}
 
-Rspack supports caching the transform results of individual loaders. To enable loader caching, set [`cache`](/config/module-rules#rulesusecache) to `true` or an object on a loader in `module.rules[].use`, along with the top-level [`cache`](/config/cache) and [`experiments.newCache.loader: true`](/config/experiments#experimentsnewcache).
+To cache the transform results of an individual loader, enable the top-level [`cache`](/config/cache) and set [`cache`](/config/module-rules#rulesusecache) to `true` or an object on the loader in `module.rules[].use`. The [`cache.passes.loader`](/config/cache#passes) stage is enabled by default.
 
 Persistent cache stores full module build results per compiler, while loader caching stores loader transform results independently and invalidates only when the loader's version, input, options, or dependencies change. As a result, Rspack can still reuse cached loader transforms in the following scenarios where the persistent cache is invalidated or cannot be shared:
 
@@ -209,7 +209,6 @@ With memory caching (`cache.type = 'memory'`), compilers in the same process can
 const shared = {
   mode: 'development',
   cache: { type: 'persistent' },
-  experiments: { newCache: true },
   module: {
     rules: [
       {
@@ -253,7 +252,6 @@ const mode = isProd ? 'production' : 'development';
 export default {
   mode,
   cache: { type: 'persistent' },
-  experiments: { newCache: true },
   module: {
     rules: [
       {

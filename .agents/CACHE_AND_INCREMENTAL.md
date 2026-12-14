@@ -13,7 +13,7 @@ are independent performance mechanisms and must remain independently configurabl
 | Incremental compilation | Development-time rebuild logic that reuses unaffected intermediate compilation state and recomputes only work affected by a known change set.        |
 | Incremental artifact    | Pass-owned intermediate compilation state that can move from the previous compilation to the next incremental compilation.                           |
 | Cache entry             | A value owned and invalidated by the Cache subsystem. A cache entry is not an Incremental artifact, even when it contains similar intermediate data. |
-| Cache backend           | The internal implementation of the Cache contract. Rspack currently has `legacy_cache` and `new_cache` backends.                                     |
+| Cache backend           | The internal implementation of the Cache contract, including memory and filesystem storage.                                                         |
 
 Use these terms by ownership, not by the shape of the data. In particular, **Artifact is not a
 synonym for cached value**. New Cache-owned payloads should be called cache entries or cache values,
@@ -94,31 +94,16 @@ Cache supports fine-grained entries through two storage modes:
 Filesystem-backed cache implementations may keep a memory front cache. That implementation detail
 does not create a third public storage mode.
 
-## Cache backends
+## Cache backend
 
-Rspack currently carries two implementations of the same Cache responsibility:
-
-| Backend        | Location                               |
-| -------------- | -------------------------------------- |
-| `legacy_cache` | `crates/rspack_core/src/legacy_cache/` |
-| `new_cache`    | `crates/rspack_core/src/new_cache/`    |
-
-Both backends may depend on shared code in `crates/rspack_core/src/cache/`, but must not reference
-each other.
-
-The backend selector is not another Incremental mode. Switching between `legacy_cache` and
-`new_cache` may change how cache entries are keyed, retained, serialized, or flushed, but it must not
-change which Incremental passes are enabled or whether Incremental artifacts can be recovered.
-
-During the backend migration, `Compiler` contains handles for both implementations and disables the
-unselected one. Code should depend on their Cache responsibility rather than use either backend as
-the owner of Incremental state. The two implementations do not need identical cache coverage or
-storage formats while the migration is in progress.
+`CompilerCache` scopes the shared storage in `crates/rspack_core/src/cache/` to a compiler.
+Consumers use `CacheFacade` for named cache entries. The `cache` option controls storage and
+`cache.passes` configures individual stages. Both are independent of Incremental recovery.
 
 ## Persistent cache format policy
 
 Persistent cache files are disposable implementation details, and their serialized format may change
-without support for older data. This applies to both cache backends and shared serialization code.
+without support for older data.
 
 - Do not add legacy decoders, fallback readers, dual-format writes, or migration code for old caches.
 - Keep existing cache namespaces, keys, and storage locations when changing a serialized payload.
@@ -151,17 +136,15 @@ fine-grained computation <── key / etag / validation ──> Cache <──> 
 ```
 
 `IncrementalArtifacts` owns the previous compilation used by incremental passes. Before a pass runs,
-the pass runner asks `IncrementalArtifacts` to recover the artifacts bound to that pass. The legacy
-Cache's restore and save hooks run independently around the pass. Consumers of the new Cache use
-`CacheFacade` instead; this path is also independent from Incremental recovery.
+the pass runner asks `IncrementalArtifacts` to recover the artifacts bound to that pass. Passes use
+`CacheFacade` for individual computations independently of Incremental recovery.
 
 Some historical or transitional types do not yet follow the physical boundary. In particular,
-`CodeGenerateCacheArtifact`, `ProcessRuntimeRequirementsCacheArtifact`, and
+`ProcessRuntimeRequirementsCacheArtifact` and
 `ChunkRenderCacheArtifact` are stored on `Compilation` and moved by `IncrementalArtifacts`, while
 their generation-aware memoization is controlled by Cache configuration. These types are not a
 precedent for new code: ownership is determined by invalidation and reuse semantics, and Cache-owned
-state should move behind Cache abstractions. Legacy persistent Cache calls its generic payload a
-`CacheItem`, not an Artifact.
+state should move behind Cache abstractions.
 
 ## Architectural invariants
 
@@ -169,8 +152,8 @@ Changes to these systems must preserve the following rules:
 
 1. `cache: false` must not clear or rewrite `IncrementalPasses`.
 2. `incremental: false` must not disable Cache lookup or storage.
-3. `legacy_cache` and `new_cache` must not own the previous compilation for Incremental recovery.
-4. Incremental artifacts must be recovered by the compiler's Incremental path, not by Cache hooks.
+3. Cache must not own the previous compilation for Incremental recovery.
+4. The compiler recovers Incremental artifacts before executing the corresponding pass.
 5. Cache-owned data must be addressed, validated, stored, and evicted through Cache abstractions.
 6. A filesystem cache hit during a one-shot build must be described as Cache acceleration, not as an
    incremental build.
@@ -185,11 +168,9 @@ introduce new Cache/Incremental coupling.
 ## Relevant code
 
 - Cache configuration: `crates/rspack_core/src/options/cache.rs`
-- Shared Cache dependencies: `crates/rspack_core/src/cache/`
-- Legacy Cache backend: `crates/rspack_core/src/legacy_cache/`
-- New Cache backend: `crates/rspack_core/src/new_cache/`
+- Cache backend: `crates/rspack_core/src/cache/`
 - Incremental configuration and mutations: `crates/rspack_core/src/incremental/`
 - Incremental artifact ownership: `crates/rspack_core/src/artifacts/incremental_artifacts.rs`
-- Pass recovery and legacy Cache hooks: `crates/rspack_core/src/compilation/pass.rs`
+- Pass execution and recovery: `crates/rspack_core/src/compilation/pass.rs`
 - Rebuild lifecycle: `crates/rspack_core/src/compiler/rebuild.rs`
 - Artifact design: [`ARTIFACTS.md`](./ARTIFACTS.md)

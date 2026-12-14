@@ -434,7 +434,7 @@ impl JsCompiler {
         loader_resolver_factory,
         Some(compiler_context.clone()),
         platform,
-        cache,
+        Some(cache),
         infrastructure_log_sink,
       );
 

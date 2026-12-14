@@ -102,7 +102,7 @@ export function getCacheTestOptions(type, src) {
 			import.meta.dirname,
 			"js",
 			"temp",
-			"new-cache",
+			"cache",
 			source,
 			name,
 			".cache"

@@ -10,7 +10,6 @@ use crate::{
     finish_make::finish_make_pass, finish_module_graph::finish_module_graph_pass,
     make::make_hook_pass, pass::PassExt,
   },
-  legacy_cache::Cache,
   logger::Logger,
 };
 
@@ -33,20 +32,16 @@ impl PassExt for BuildModuleGraphPhasePass {
     crate::incremental::IncrementalPasses::BUILD_MODULE_GRAPH
   }
 
-  async fn before_pass(&self, compilation: &mut Compilation, cache: &mut dyn Cache) {
-    cache.before_build_module_graph(compilation).await;
+  async fn run_pass(&self, compilation: &mut Compilation) -> Result<()> {
     // Initialize after recovery and before make can build modules.
     // Rebuilds publish modules but handle invalidation without cache restoration.
     compilation.build_module_graph_artifact.module_build_cache =
-      compilation.options.experiments.new_cache.module.then(|| {
+      (compilation.cache.is_enabled() && compilation.options.cache.passes().module).then(|| {
         ModuleBuildCache::new(
           compilation.cache.facade("Compilation/modules"),
           !compilation.is_rebuild,
         )
       });
-  }
-
-  async fn run_pass(&self, compilation: &mut Compilation) -> Result<()> {
     let _loader_cache_guard = compilation
       .loader_cache()
       .upgrade()
@@ -61,7 +56,7 @@ impl PassExt for BuildModuleGraphPhasePass {
     result
   }
 
-  async fn after_pass(&self, compilation: &mut Compilation, cache: &mut dyn Cache) -> Result<()> {
+  async fn after_pass(&self, compilation: &mut Compilation) -> Result<()> {
     if let Some(module_build_cache) = &compilation.build_module_graph_artifact.module_build_cache {
       module_build_cache
         .store_pending(
@@ -74,7 +69,6 @@ impl PassExt for BuildModuleGraphPhasePass {
     for (_, module) in compilation.get_module_graph().modules() {
       module.build_result().freeze_build_assets();
     }
-    cache.after_build_module_graph(compilation).await;
     Ok(())
   }
 }

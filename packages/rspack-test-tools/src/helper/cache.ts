@@ -34,20 +34,10 @@ export async function checkPersistentCache(
     ...options,
     cache: {
       type: 'persistent',
+      passes: { resolver: true },
       storage: {
         type: 'filesystem',
         directory: path.join(cacheDirectory, String(index)),
-      },
-    },
-    experiments: {
-      ...options.experiments,
-      newCache: {
-        codeGeneration: true,
-        module: true,
-        devtool: true,
-        loader: true,
-        minimize: true,
-        resolver: true,
       },
     },
   });

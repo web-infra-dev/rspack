@@ -11,11 +11,11 @@ const left = { loader: loader('left'), cache: true };
 
 export default defineConfig({
   mode: 'development',
-  cache: { type: 'memory' },
-  incremental: false,
-  experiments: {
-    newCache: { loader: true, codeGeneration: false, minimize: false },
+  cache: {
+    type: 'memory',
+    passes: { loader: true, codeGeneration: false, minimize: false },
   },
+  incremental: false,
   module: {
     rules: [
       ...['file', 'build'].flatMap((kind) =>

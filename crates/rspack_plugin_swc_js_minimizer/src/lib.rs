@@ -10,10 +10,9 @@ use rayon::prelude::*;
 use regex::Regex;
 use rspack_core::{
   AssetInfo, CacheValue, ChunkUkey, Compilation, CompilationAsset, CompilationParams,
-  CompilationProcessAssets, CompilerCompilation, Etag, Logger, Plugin,
+  CompilationProcessAssets, CompilerCompilation, Etag, Plugin,
   cache::{CachedExtractedComments, CachedMinimizeEntry},
   diagnostics::MinifyError,
-  legacy_cache::persistent::occasion::minimize::MinimizeCacheKey,
   rspack_sources::{
     BoxSource, ConcatSource, MapOptions, RawStringSource, ReplaceSource, SourceExt,
     SourceMapSource, WithoutOriginalOptions,
@@ -237,18 +236,8 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   let options = &self.options;
   let minimizer_options = &self.options.minimizer_options;
 
-  let new_cache = compilation
-    .options
-    .experiments
-    .new_cache
-    .minimize
+  let cache = (compilation.cache.is_enabled() && compilation.options.cache.passes().minimize)
     .then(|| compilation.get_cache(PLUGIN_NAME));
-  let minimize_persistent_cache = compilation.minimize_persistent_cache.take();
-  let legacy_cache_entries: Mutex<Vec<(MinimizeCacheKey, CachedMinimizeEntry)>> =
-    Mutex::new(Vec::new());
-  let logger = compilation.get_logger(PLUGIN_NAME);
-  let minimize_cache_counter = (new_cache.is_none() && minimize_persistent_cache.is_some())
-    .then(|| logger.cache("minimize persistent cache"));
 
   let (tx, rx) = mpsc::channel::<Vec<Diagnostic>>();
   // collect all extracted comments info
@@ -302,38 +291,17 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       if let Some(original_source) = original.get_source() {
         let is_module = get_is_module(minimizer_options, original, filename);
 
-        let new_cache_entry = if let Some(cache) = &new_cache {
+        let cache_item = cache.as_ref().map(|cache| {
           let etag = Etag::from(format!(
             "{:016x}",
             minimize_cache_hash(original_source, self.options_hash, filename, is_module)
           ));
-          let value = cache.get::<CachedMinimizeEntry>(asset_filename, Some(etag.clone()));
-          Some((cache, etag, value))
-        } else {
-          None
-        };
-
-        let mut cache_key = None;
-        let cached = if let Some((_, _, cached)) = &new_cache_entry {
-          cached.as_deref()
-        } else if let Some(cache) = &minimize_persistent_cache {
-          let key = MinimizeCacheKey::new(minimize_cache_hash(
-            original_source,
-            self.options_hash,
-            filename,
-            is_module,
-          ));
-          cache_key = Some(key);
-          cache.get(key)
-        } else {
-          None
-        };
-        if let Some(cached) = cached {
-          if let Some(cache) = &new_cache {
-            cache.record_reuse();
-          } else if let Some(counter) = &minimize_cache_counter {
-            counter.hit();
-          }
+          (cache, cache.get_item_cache(asset_filename, Some(etag)))
+        });
+        if let Some((cache, item)) = &cache_item
+          && let Some(cached) = item.get::<CachedMinimizeEntry>()
+        {
+          cache.record_reuse();
           original.set_source(Some(cached.source.clone()));
           original.get_info_mut().minimized.replace(true);
           if let Some(ec) = &cached.extracted_comments {
@@ -349,9 +317,6 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
               );
           }
           return Ok(());
-        }
-        if cache_key.is_some() && let Some(counter) = &minimize_cache_counter {
-          counter.miss();
         }
         let input = original_source.source().into_string_lossy().into_owned();
         let input_source_map = original_source.map(&MapOptions::default());
@@ -504,7 +469,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           source
         };
 
-        if new_cache_entry.is_some() || cache_key.is_some() {
+        if let Some((_, item)) = cache_item {
           let extracted_comments_for_cache = all_extracted_comments
             .lock()
             .expect("all_extract_comments lock failed")
@@ -517,14 +482,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             source: source.clone(),
             extracted_comments: extracted_comments_for_cache,
           };
-          if let Some((cache, etag, _)) = &new_cache_entry {
-            cache.store(asset_filename, Some(etag.clone()), CacheValue::new(entry));
-          } else if let Some(cache_key) = cache_key {
-            legacy_cache_entries
-              .lock()
-              .expect("legacy_cache_entries lock failed")
-              .push((cache_key, entry));
-          }
+          item.store(CacheValue::new(entry));
         }
 
         original.set_source(Some(source));
@@ -533,20 +491,6 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       Ok(())
   })?;
-
-  if let Some(mut cache) = minimize_persistent_cache {
-    for (key, entry) in legacy_cache_entries
-      .into_inner()
-      .expect("legacy_cache_entries lock failed")
-    {
-      cache.insert(key, entry);
-    }
-    compilation.minimize_persistent_cache = Some(cache);
-  }
-
-  if let Some(counter) = minimize_cache_counter {
-    logger.cache_end(counter);
-  }
 
   compilation.extend_diagnostics(rx.into_iter().flatten().collect::<Vec<_>>());
 

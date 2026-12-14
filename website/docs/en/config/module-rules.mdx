@@ -949,7 +949,7 @@ export default {
 - **Type:** `boolean | { version?: string }`
 - **Default:** `false`
 
-Set this option to `true` or an object to cache the loader's transform results. The top-level `cache` and `experiments.newCache.loader` must also be enabled.
+Set this option to `true` or an object to cache the loader's transform results. Enable the top-level `cache` and leave [`cache.passes.loader`](/config/cache#passes) enabled (the default).
 
 - `version`: An optional version string used to invalidate this loader's cache. Use this when values outside `options` (such as `mode` or environment variables) affect the loader's output. Top-level [`cache.version`](/config/cache#version) does not invalidate loader caching.
 

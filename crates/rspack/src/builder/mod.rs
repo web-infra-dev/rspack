@@ -51,13 +51,12 @@ use rspack_core::{
   JavascriptParserOrder, JavascriptParserUrl, JavascriptParserWorkerOptions, JsonGeneratorOptions,
   JsonParserOptions, LibraryName, LibraryNonUmdObject, LibraryOptions, LibraryType,
   MangleExportsOption, Mode, ModuleIdsOption, ModuleNoParseRules, ModuleOptions, ModuleRule,
-  ModuleRuleEffect, ModuleRuleMatcher, ModuleType, NewCacheOptions, NodeDirnameOption,
-  NodeFilenameOption, NodeGlobalOption, NodeOption, Optimization, OutputOptions, ParseOption,
-  ParserOptions, ParserOptionsMap, PathInfo, PathMatcher, PrintlnInfrastructureLogSink, PublicPath,
-  Resolve, ResolverFactory, RuleSetCondition, RuleSetLogicalConditions, SideEffectOption,
-  SnapshotOptions, SnapshotStrategyOptions, StatsOptions, TrustedTypes, UsedExportsOption,
-  WasmLoading, WasmLoadingType, create_cache, incremental::IncrementalOptions,
-  runtime_mode::RuntimeMode,
+  ModuleRuleEffect, ModuleRuleMatcher, ModuleType, NodeDirnameOption, NodeFilenameOption,
+  NodeGlobalOption, NodeOption, Optimization, OutputOptions, ParseOption, ParserOptions,
+  ParserOptionsMap, PathInfo, PathMatcher, PrintlnInfrastructureLogSink, PublicPath, Resolve,
+  ResolverFactory, RuleSetCondition, RuleSetLogicalConditions, SideEffectOption, SnapshotOptions,
+  SnapshotStrategyOptions, StatsOptions, TrustedTypes, UsedExportsOption, WasmLoading,
+  WasmLoadingType, incremental::IncrementalOptions, runtime_mode::RuntimeMode,
 };
 use rspack_error::{Error, Result};
 use rspack_fs::{IntermediateFileSystem, NativeFileSystem, ReadableFileSystem, WritableFileSystem};
@@ -482,13 +481,6 @@ impl CompilerBuilder {
 
     let compiler_context = CURRENT_COMPILER_CONTEXT.try_with(|v| v.clone()).ok();
 
-    let infrastructure_log_sink = Arc::new(PrintlnInfrastructureLogSink);
-    let cache = Arc::new(create_cache(
-      &compiler_options,
-      input_filesystem.clone(),
-      infrastructure_log_sink.clone(),
-    ));
-
     Ok(Compiler::new(
       Arc::default(),
       compiler_options,
@@ -501,8 +493,8 @@ impl CompilerBuilder {
       loader_resolver_factory,
       compiler_context,
       Arc::new(platform),
-      cache,
-      infrastructure_log_sink,
+      None,
+      Arc::new(PrintlnInfrastructureLogSink),
     ))
   }
 }
@@ -984,7 +976,7 @@ impl CompilerOptionsBuilder {
     let bail = d!(self.bail.take(), false);
     let cache = d!(self.cache.take(), {
       if development {
-        CacheOptions::Memory { max_generations: 1 }
+        CacheOptions::memory()
       } else {
         CacheOptions::Disabled
       }
@@ -3852,8 +3844,6 @@ pub struct ExperimentsBuilder {
   future_defaults: Option<bool>,
   /// Whether to enable css.
   css: Option<bool>,
-  /// Whether to enable the new cache implementation.
-  new_cache: Option<NewCacheOptions>,
   /// Whether to enable async web assembly.
   async_web_assembly: Option<bool>,
   /// Whether to enable defer import.
@@ -3870,7 +3860,6 @@ impl From<Experiments> for ExperimentsBuilder {
     ExperimentsBuilder {
       future_defaults: None,
       css: Some(value.css),
-      new_cache: Some(value.new_cache),
       async_web_assembly: None,
       defer_import: Some(value.defer_import),
       source_import: Some(value.source_import),
@@ -3885,7 +3874,6 @@ impl From<&mut ExperimentsBuilder> for ExperimentsBuilder {
     ExperimentsBuilder {
       future_defaults: value.future_defaults.take(),
       css: value.css.take(),
-      new_cache: value.new_cache.take(),
       async_web_assembly: value.async_web_assembly.take(),
       defer_import: value.defer_import.take(),
       source_import: value.source_import.take(),
@@ -3905,16 +3893,6 @@ impl ExperimentsBuilder {
   /// Set whether to enable css.
   pub fn css(&mut self, css: bool) -> &mut Self {
     self.css = Some(css);
-    self
-  }
-
-  /// Set whether to enable the new cache implementation.
-  pub fn new_cache(&mut self, new_cache: bool) -> &mut Self {
-    self.new_cache = Some(if new_cache {
-      NewCacheOptions::all()
-    } else {
-      NewCacheOptions::default()
-    });
     self
   }
 
@@ -3952,7 +3930,6 @@ impl ExperimentsBuilder {
 
     Ok(Experiments {
       css: d!(self.css, false),
-      new_cache: d!(self.new_cache, NewCacheOptions::default()),
       defer_import: d!(self.defer_import, false),
       source_import: d!(self.source_import, false),
       pure_functions: d!(self.pure_functions, _production),

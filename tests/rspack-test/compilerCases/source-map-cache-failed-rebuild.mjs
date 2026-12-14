@@ -5,7 +5,7 @@ let swapEntries = false;
 
 /** @type {import('@rspack/test-tools').TCompilerCaseConfig} */
 export default {
-  description: 'commits cached source maps only after processAssets succeeds',
+  description: 'reuses only matching source maps after a processAssets failure',
   options() {
     return {
       mode: 'development',
@@ -31,11 +31,19 @@ export default {
 
     async function expectHits(hits) {
       const stats = await run();
-      const { logging } = stats.toJson({ all: false, logging: 'verbose' });
-      const counter = logging['rspack.SourceMapDevToolPlugin'].entries.find(
-        (entry) => entry.type === 'cache',
-      );
-      expect(counter.message).toContain(`(${hits}/2)`);
+      const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
+      expect(cacheInfo['|rspack.SourceMapDevToolPlugin']).toEqual({
+        hits,
+        misses: 2 - hits,
+        reused: hits,
+        stores: 2 - hits,
+      });
+      for (const name of ['a', 'b']) {
+        const map = stats.compilation.getAsset(`${name}.js.map`);
+        const { sourcesContent } = JSON.parse(map.source.source().toString());
+        const source = swapEntries ? (name === 'a' ? 'b' : 'a') : name;
+        expect(sourcesContent.join('')).toContain(`This is ${source}`);
+      }
     }
 
     await expectHits(0);
@@ -44,13 +52,14 @@ export default {
     failAt = undefined;
     await expectHits(2);
 
-    // Both new maps are generated before this failure. The retry needs the old maps.
+    // The new maps are already cached when the report stage fails.
     swapEntries = true;
     failAt = Compilation.PROCESS_ASSETS_STAGE_REPORT;
     await expect(run()).rejects.toThrow('intentional processAssets failure');
     failAt = undefined;
-    swapEntries = false;
     await expectHits(2);
+    swapEntries = false;
+    await expectHits(0);
 
     swapEntries = true;
     await expectHits(0);

@@ -9,9 +9,9 @@ use super::BuildModuleGraphArtifact;
 use crate::{
   BuildContext, BuildMeta, Compilation, CompilerPlatform, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportsInfoArtifact, ModuleExecutorHandle, ModuleFactory,
-  ResolverFactory, RuntimeTemplate, SharedPluginDriver,
+  ResolverFactory, RuntimeTemplate, SharedPluginDriver, cache::CompilerCache,
   compilation::build_module_graph::module_build_cache::ModuleBuildCache, incremental::Incremental,
-  module_graph::ModuleGraph, new_cache::CompilerCache,
+  module_graph::ModuleGraph,
 };
 
 #[derive(Debug)]

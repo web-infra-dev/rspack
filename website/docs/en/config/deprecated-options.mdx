@@ -1,5 +1,5 @@
 ---
-description: 'lists configuration options that have been deprecated in Rspack'
+description: 'Find deprecated Rspack options and learn how to migrate to their replacements.'
 ---
 
 import { ApiMeta, Stability } from '../../../components/ApiMeta';
@@ -53,6 +53,29 @@ export default {
 <ApiMeta stability={Stability.Deprecated} />
 
 This option has been moved to top-level [`incremental`](/config/incremental).
+
+## experiments.newCache
+
+<ApiMeta stability={Stability.Deprecated} />
+
+- **Type:** `boolean | CachePasses`
+
+Rspack ignores `experiments.newCache` and emits a deprecation warning. Use [`cache`](/config/cache) to enable caching and [`cache.passes`](/config/cache#passes) to configure individual stages.
+
+- If you set it to `true`, remove the option and keep your existing `cache` configuration.
+- If you passed an object, move its properties to `cache.passes`.
+- If you set it to `false` to disable caching, use `cache: false`.
+
+For example, to keep persistent caching and migrate `experiments.newCache: { resolver: true }`, use the following configuration.
+
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'persistent',
+    passes: { resolver: true },
+  },
+};
+```
 
 ## rules[].loaders
 

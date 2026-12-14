@@ -13,6 +13,13 @@ export default ["persistent", "memory"].map(type => ({
 		fs.rmSync(cacheDirectory, { recursive: true, force: true });
 		fs.rmSync(counterFile, { force: true });
 
+		const passes = {
+			codeGeneration: false,
+			devtool: false,
+			loader: true,
+			minimize: false,
+			module: false
+		};
 		const createOptions = (name, dependencies) => ({
 			name,
 			dependencies,
@@ -23,20 +30,12 @@ export default ["persistent", "memory"].map(type => ({
 				path: context.getDist(name),
 				filename: "bundle.js"
 			},
-			cache: type === "memory" ? { type } : {
+			cache: type === "memory" ? { type, passes } : {
+				passes,
 				type: "persistent",
 				storage: {
 					type: "filesystem",
 					directory: cacheDirectory
-				}
-			},
-			experiments: {
-				newCache: {
-					codeGeneration: false,
-					devtool: false,
-					loader: true,
-					minimize: false,
-					module: false
 				}
 			},
 			module: {
@@ -74,10 +73,10 @@ export default ["persistent", "memory"].map(type => ({
 						{ filename: `${name}.js` },
 						[new parent.rspack.EntryPlugin(parent.context, entry, { name })]
 					);
-					child.options.experiments = {
-						...child.options.experiments,
-						newCache: {
-							...child.options.experiments.newCache,
+					child.options.cache = {
+						...child.options.cache,
+						passes: {
+							...child.options.cache.passes,
 							loader: name !== "disabled-child"
 						}
 					};

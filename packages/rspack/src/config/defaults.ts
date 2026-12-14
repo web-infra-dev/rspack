@@ -102,7 +102,7 @@ export const applyRspackOptionsDefaults = (
   D(options, 'bail', false);
 
   F(options, 'cache', () =>
-    development ? { type: 'memory' as const } : false,
+    development ? { type: 'memory' as const, passes: {} } : false,
   );
   applyCacheDefaults(options.cache!, {
     context: options.context!,
@@ -230,6 +230,14 @@ const applyCacheDefaults = (
   },
 ) => {
   if (cache === false) return;
+
+  D(cache.passes, 'codeGeneration', true);
+  D(cache.passes, 'module', true);
+  D(cache.passes, 'devtool', true);
+  D(cache.passes, 'loader', true);
+  D(cache.passes, 'minimize', true);
+  D(cache.passes, 'resolver', false);
+
   if (cache.type === 'persistent') {
     F(cache, 'name', () => {
       const cacheName = name ? `${name}-${mode}` : mode;
@@ -304,15 +312,6 @@ const applyExperimentsDefaults = (
   { production }: { production: boolean },
 ) => {
   D(experiments, 'futureDefaults', false);
-  D(experiments, 'newCache', false);
-  if (typeof experiments.newCache === 'object') {
-    D(experiments.newCache, 'codeGeneration', true);
-    D(experiments.newCache, 'module', true);
-    D(experiments.newCache, 'devtool', true);
-    D(experiments.newCache, 'loader', true);
-    D(experiments.newCache, 'minimize', true);
-    D(experiments.newCache, 'resolver', false);
-  }
   D(experiments, 'asyncWebAssembly', true);
   D(experiments, 'deferImport', false);
   D(experiments, 'sourceImport', false);

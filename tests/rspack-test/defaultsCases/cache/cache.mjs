@@ -10,6 +10,14 @@ export default {
 			@@ ... @@
 			-   "cache": false,
 			+   "cache": Object {
+			+     "passes": Object {
+			+       "codeGeneration": true,
+			+       "devtool": true,
+			+       "loader": true,
+			+       "minimize": true,
+			+       "module": true,
+			+       "resolver": false,
+			+     },
 			+     "type": "memory",
 			+   },
 		`)

@@ -55,6 +55,7 @@ import type {
   AssetParserDataUrl,
   AssetParserOptions,
   AssetResourceGeneratorOptions,
+  CachePasses,
   CssGeneratorOptions,
   CssAutoOrModuleParserOptions,
   CssModuleGeneratorOptions,
@@ -64,7 +65,6 @@ import type {
   JavascriptParserOptions,
   JsonGeneratorOptions,
   JsonParserOptions,
-  NewCache,
   Node,
   Optimization,
   Output,
@@ -84,26 +84,14 @@ export type {
 
 const MAX_U32 = 0xffffffff;
 
-type ExperimentsWithDefaults = Omit<
-  Required<ExperimentsNormalized>,
-  'newCache'
-> & {
-  newCache: false | Required<NewCache>;
-};
-
 // invariant: `options` is normalized with default value applied
 export const getRawOptions = (
   options: RspackOptionsNormalized,
   compiler: Compiler,
 ): RawOptions => {
   const mode = options.mode;
-  const experiments = options.experiments as ExperimentsWithDefaults;
+  const experiments = options.experiments as Required<ExperimentsNormalized>;
   const cache = options.cache!;
-  const loaderCache =
-    cache !== false &&
-    typeof experiments.newCache === 'object' &&
-    experiments.newCache !== null &&
-    experiments.newCache.loader;
   return {
     name: options.name,
     devtool: options.devtool || undefined,
@@ -117,7 +105,7 @@ export const getRawOptions = (
       mode,
       context: options.context!,
       experiments,
-      loaderCache,
+      loaderCache: cache !== false && cache.passes.loader === true,
     }),
     optimization: options.optimization as Required<Optimization>,
     stats: getRawStats(options.stats),
@@ -154,16 +142,15 @@ function getRawSnapshot(
 
 function getRawCache(cache: CacheNormalized): RawOptions['cache'] {
   if (cache === false) return false;
+  const passes = cache.passes as Required<CachePasses>;
   if (cache.type === 'memory') {
-    return {
-      type: cache.type,
-    };
+    return { type: cache.type, passes };
   }
-  const toRawStorageLimit = (name: string, value: number) => {
+  const toRawMaxAge = (value: number) => {
     if (value === Infinity) return 0;
     if (!Number.isSafeInteger(value) || value < 1 || value > MAX_U32) {
       throw new Error(
-        `Invalid Rspack configuration: "${name}" must be a positive integer (1..${MAX_U32}) or Infinity, get \`${value}\`.`,
+        `Invalid Rspack configuration: "cache.maxAge" must be a positive integer (1..${MAX_U32}) or Infinity, get \`${value}\`.`,
       );
     }
     return value;
@@ -179,9 +166,10 @@ function getRawCache(cache: CacheNormalized): RawOptions['cache'] {
   };
   return {
     type: cache.type,
+    passes,
     buildDependencies: cache.buildDependencies,
     version: cache.version,
-    maxAge: toRawStorageLimit('cache.maxAge', cache.maxAge!),
+    maxAge: toRawMaxAge(cache.maxAge!),
     maxMemoryGenerations: toRawMemoryGenerations(cache.maxMemoryGenerations!),
     storage: {
       type: cache.storage.type,

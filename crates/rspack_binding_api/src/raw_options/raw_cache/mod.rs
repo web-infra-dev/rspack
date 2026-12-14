@@ -6,11 +6,36 @@ use napi::{
 };
 use napi_derive::napi;
 use raw_storage::RawStorageOptions;
-use rspack_core::{CacheOptions, PersistentCacheOptions};
+use rspack_core::{CacheOptions, CachePasses, PersistentCacheOptions};
+
+#[derive(Debug)]
+#[napi(object)]
+pub struct RawCachePasses {
+  pub code_generation: bool,
+  pub module: bool,
+  pub devtool: bool,
+  pub loader: bool,
+  pub minimize: bool,
+  pub resolver: bool,
+}
+
+impl From<RawCachePasses> for CachePasses {
+  fn from(value: RawCachePasses) -> Self {
+    Self {
+      code_generation: value.code_generation,
+      module: value.module,
+      devtool: value.devtool,
+      loader: value.loader,
+      minimize: value.minimize,
+      resolver: value.resolver,
+    }
+  }
+}
 
 #[derive(Debug)]
 #[napi(object)]
 pub struct RawCacheOptionsPersistent {
+  pub passes: RawCachePasses,
   pub build_dependencies: Option<Vec<String>>,
   pub version: Option<String>,
   pub max_age: u32,
@@ -26,6 +51,7 @@ impl TryFrom<RawCacheOptionsPersistent> for PersistentCacheOptions {
   fn try_from(value: RawCacheOptionsPersistent) -> rspack_error::Result<Self> {
     let storage = value.storage.unwrap_or_default().normalize()?;
     Ok(Self {
+      passes: value.passes.into(),
       build_dependencies: value
         .build_dependencies
         .unwrap_or_default()
@@ -45,6 +71,7 @@ impl TryFrom<RawCacheOptionsPersistent> for PersistentCacheOptions {
 #[derive(Debug)]
 #[napi(object)]
 pub struct RawCacheOptionsMemory {
+  pub passes: RawCachePasses,
   pub max_generations: Option<u32>,
 }
 
@@ -102,7 +129,7 @@ pub fn normalize_raw_cache(options: RawCacheOptions) -> rspack_error::Result<Cac
   Ok(match options {
     Either::A(options) => {
       if options {
-        CacheOptions::Memory { max_generations: 1 }
+        CacheOptions::memory()
       } else {
         CacheOptions::Disabled
       }
@@ -110,7 +137,8 @@ pub fn normalize_raw_cache(options: RawCacheOptions) -> rspack_error::Result<Cac
     Either::B(options) => match options {
       InnerCacheOptions::Persistent(options) => CacheOptions::Persistent(options.try_into()?),
       InnerCacheOptions::Memory(options) => CacheOptions::Memory {
-        max_generations: options.max_generations.unwrap_or(1),
+        passes: options.passes.into(),
+        max_generations: options.max_generations.unwrap_or(5),
       },
     },
   })

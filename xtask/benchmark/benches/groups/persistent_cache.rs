@@ -191,6 +191,7 @@ fn persistent_compiler(project_dir: &Path, cache_dir: &Path) -> rspack::builder:
     .context(project_dir.as_str().to_string())
     .mode(Mode::Development)
     .cache(CacheOptions::Persistent(PersistentCacheOptions {
+      passes: Default::default(),
       build_dependencies: vec![project_dir.join(CONFIG_FILE)],
       version: String::new(),
       storage: StorageOptions::FileSystem {

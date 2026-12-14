@@ -102,7 +102,7 @@ impl Compiler {
         },
         Some(ModuleExecutor::default()),
         compilation_logging,
-        self.new_cache.clone(),
+        self.cache.clone(),
         self
           .loader_cache
           .load()
@@ -132,8 +132,6 @@ impl Compiler {
         next_compilation.module_executor = std::mem::take(&mut self.compilation.module_executor);
       }
 
-      self.cache.store_hot_cache(&mut self.compilation);
-
       // Artifact recovery belongs to incremental compilation and is independent
       // from the configured build cache.
       let old_compilation = std::mem::replace(&mut self.compilation, next_compilation);
@@ -154,7 +152,6 @@ impl Compiler {
       .call(&mut self.compilation)
       .await?;
     self.compile_done().await?;
-    self.cache.after_compile(&self.compilation).await;
 
     #[cfg(allocative)]
     crate::utils::snapshot_allocative("rebuild", self)?;
