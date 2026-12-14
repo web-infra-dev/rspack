@@ -5,13 +5,13 @@ use rspack_paths::{InternedPath, InternedPathSet};
 use super::{
   EventTarget,
   associations::{UniqueEvents, record_ancestor_change, record_ancestor_removal},
+  recover::{RecoveryAccumulator, arm_removed_dir_recovery},
 };
 use crate::{
   FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   disk_watcher::DiskWatcher,
   paths::LogicalPath,
-  scan::DirWatchHook,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
@@ -74,6 +74,7 @@ impl RemoveAccumulator {
     mut self,
     target: &EventTarget<'_>,
     initial_missing: bool,
+    recovery: RecoveryAccumulator,
   ) -> Option<ResolvedEvents> {
     let context_removal = (!initial_missing
       && self.associated.any(|dep| {
@@ -99,43 +100,54 @@ impl RemoveAccumulator {
       });
     }
 
-    (!self.associated.is_empty()).then(|| ResolvedEvents {
-      dependencies: self.associated.into_vec(),
+    let mut dependencies = self.associated.into_vec();
+    dependencies.extend(recovery.dependencies);
+    let recovered = recovery.recovered.into_vec();
+
+    (!dependencies.is_empty() || !recovered.is_empty()).then(|| ResolvedEvents {
+      dependencies,
       raw: self.raw.into_vec(),
-      recovered: Vec::new(),
+      recovered,
       context_removal,
     })
   }
 }
 
-pub(super) fn handle_remove_event(
+pub(super) async fn handle_remove_event(
   manager: &Arc<WatcherManager>,
   analyzer: &Arc<RecommendedAnalyzer>,
   target: &EventTarget<'_>,
   disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
   options: RemoveOptions,
 ) -> Option<ResolvedEvents> {
-  let mut recovery_ancestors = Vec::new();
-  let direct_logical_deps = clear_removed_target(manager, target, options, &mut recovery_ancestors);
+  let mut retained_dirs = Vec::new();
+  let direct_logical_deps = clear_removed_target(manager, target, options, &mut retained_dirs);
   let mut acc = RemoveAccumulator::collect_direct(
     manager,
     target,
     direct_logical_deps,
     options.initial_missing,
   );
-  propagate_removed_ancestors(
+  let surviving_ancestor = propagate_removed_ancestors(
     manager,
     analyzer,
     target,
     options.now,
     &mut acc,
-    &mut recovery_ancestors,
+    &mut retained_dirs,
   );
-  if !recovery_ancestors.is_empty()
-    && let Some(dw) = disk_watcher
-  {
-    let hook: &dyn DirWatchHook = dw.as_ref();
-    hook.watch_dirs(&recovery_ancestors);
+  let mut recovery = RecoveryAccumulator::default();
+  if !retained_dirs.is_empty() && disk_watcher.is_some() {
+    let base = surviving_ancestor.as_ref().unwrap_or(&target.norm);
+    arm_removed_dir_recovery(
+      manager,
+      base,
+      retained_dirs,
+      options.is_scan,
+      disk_watcher,
+      &mut recovery,
+    )
+    .await;
   }
 
   if options.is_scan {
@@ -145,14 +157,14 @@ pub(super) fn handle_remove_event(
     }
   }
 
-  acc.into_resolved(target, options.initial_missing)
+  acc.into_resolved(target, options.initial_missing, recovery)
 }
 
 fn clear_removed_target(
   manager: &WatcherManager,
   target: &EventTarget<'_>,
   options: RemoveOptions,
-  recovery_ancestors: &mut Vec<InternedPath>,
+  retained_dirs: &mut Vec<InternedPath>,
 ) -> Vec<LogicalPath> {
   let mut was_file = false;
   let mut was_dir = false;
@@ -189,7 +201,7 @@ fn clear_removed_target(
   }
 
   if was_dir || manager.directories.contains_key(&target.norm) {
-    recovery_ancestors.extend(manager.handle_directory_removed(&target.norm));
+    retained_dirs.extend(manager.handle_directory_removed(&target.norm));
   }
 
   // If an unwatched ancestor directory moved away (e.g. `parent` moved while
@@ -205,7 +217,7 @@ fn clear_removed_target(
       .map(|entry| entry.key().clone())
       .collect();
     for dw_key in affected_dws {
-      recovery_ancestors.extend(manager.handle_directory_removed(&dw_key));
+      retained_dirs.extend(manager.handle_directory_removed(&dw_key));
     }
   }
 
@@ -220,17 +232,19 @@ fn propagate_removed_ancestors(
   target: &EventTarget<'_>,
   now: u64,
   acc: &mut RemoveAccumulator,
-  recovery_ancestors: &mut Vec<InternedPath>,
-) {
+  retained_dirs: &mut Vec<InternedPath>,
+) -> Option<InternedPath> {
   let mut checking_disk = true;
+  let mut surviving_ancestor = None;
   for ancestor_path in target.path.ancestors().skip(1) {
     let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
     if checking_disk {
       if os_dir_path(&ancestor).exists() {
         checking_disk = false;
+        surviving_ancestor = Some(ancestor.clone());
       } else {
         analyzer.invalidate_path(&ancestor);
-        recovery_ancestors.extend(manager.handle_directory_removed(&ancestor));
+        retained_dirs.extend(manager.handle_directory_removed(&ancestor));
         record_ancestor_removal(
           manager,
           &ancestor,
@@ -243,4 +257,5 @@ fn propagate_removed_ancestors(
 
     record_ancestor_change(manager, &ancestor, Some(now), &mut acc.associated);
   }
+  surviving_ancestor
 }

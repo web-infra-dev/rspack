@@ -3,7 +3,7 @@ use std::{
   time::UNIX_EPOCH,
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::associations::{
   PresentPathKind, UniqueEvents, collect_present_associations, collect_scanned_discoveries,
@@ -230,6 +230,40 @@ fn reattach_absent_explicit_dir(manager: &WatcherManager, dir: &InternedPath) ->
     return false;
   }
   !(dir_is_symlink && !manager.attach_symlink_parent_watch(dir, true))
+}
+
+pub(super) async fn arm_removed_dir_recovery(
+  manager: &Arc<WatcherManager>,
+  base: &InternedPath,
+  retained_dirs: Vec<InternedPath>,
+  is_scan: bool,
+  disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
+  acc: &mut RecoveryAccumulator,
+) {
+  let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
+  let mut seen = InternedPathSet::default();
+  for dir in retained_dirs {
+    if manager.is_closed() || !seen.insert(dir.clone()) {
+      continue;
+    }
+    if !step_absent_dir_watch(manager, base, &dir, watch_hook).await {
+      continue;
+    }
+    if is_scan {
+      continue;
+    }
+    if manager.absent_dws.contains(&dir) && reattach_absent_explicit_dir(manager, &dir) {
+      let scanned = scan_directory_tree(manager, vec![dir], false, watch_hook).await;
+      acc.record_scanned(manager, scanned);
+    } else if manager
+      .directories
+      .get(&dir)
+      .is_some_and(|dw| !dw.nested_watching && dw.has_any_subscriber())
+    {
+      let scanned = scan_directory_tree(manager, vec![dir], false, watch_hook).await;
+      acc.record_reappeared_entries(manager, scanned);
+    }
+  }
 }
 
 /// If a directory moved or appeared into place, recover watched non-nested

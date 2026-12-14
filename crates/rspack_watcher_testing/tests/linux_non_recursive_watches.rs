@@ -111,6 +111,16 @@ fn process_watches_inode(path: &Path) -> bool {
   false
 }
 
+fn temp_root() -> (tempfile::TempDir, rspack_paths::Utf8PathBuf) {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  (temp, root)
+}
+
 fn new_watcher(ignored: FsWatcherIgnored) -> FsWatcher {
   FsWatcher::new(
     FsWatcherOptions {
@@ -155,12 +165,7 @@ async fn watch_all(
 
 #[tokio::test]
 async fn multi_level_missing_file_recovers_step_by_step_without_recursive_watches() {
-  let temp = tempfile::tempdir().expect("create tempdir");
-  let root = temp
-    .path()
-    .canonicalize()
-    .expect("canonicalize")
-    .assert_utf8();
+  let (_temp, root) = temp_root();
   let src = root.join("src");
   let unrelated = src.join("unrelated_sibling/deep");
   let target = src.join("a/b/c.js");
@@ -211,12 +216,7 @@ async fn multi_level_missing_file_recovers_step_by_step_without_recursive_watche
 
 #[tokio::test]
 async fn multi_level_missing_file_recovers_from_atomic_create_dir_all() {
-  let temp = tempfile::tempdir().expect("create tempdir");
-  let root = temp
-    .path()
-    .canonicalize()
-    .expect("canonicalize")
-    .assert_utf8();
+  let (_temp, root) = temp_root();
   let src = root.join("src");
   let target = src.join("a/b/c/entry.js");
 
@@ -247,12 +247,7 @@ async fn multi_level_missing_file_recovers_from_atomic_create_dir_all() {
 
 #[tokio::test]
 async fn multi_level_missing_directory_recovers_step_by_step() {
-  let temp = tempfile::tempdir().expect("create tempdir");
-  let root = temp
-    .path()
-    .canonicalize()
-    .expect("canonicalize")
-    .assert_utf8();
+  let (_temp, root) = temp_root();
   let src = root.join("src");
   let unrelated = src.join("unrelated_dir");
   let target_dir = src.join("a/b/ctx");
@@ -296,12 +291,7 @@ async fn multi_level_missing_directory_recovers_step_by_step() {
 
 #[tokio::test]
 async fn deleted_and_recreated_nested_file_subtree_recovers_without_rewatch() {
-  let temp = tempfile::tempdir().expect("create tempdir");
-  let root = temp
-    .path()
-    .canonicalize()
-    .expect("canonicalize")
-    .assert_utf8();
+  let (_temp, root) = temp_root();
   let src = root.join("src");
   let target = src.join("a/b/entry.js");
 
@@ -361,13 +351,53 @@ async fn deleted_and_recreated_nested_file_subtree_recovers_without_rewatch() {
 }
 
 #[tokio::test]
+async fn rapid_delete_and_recreate_nested_subtree_recovers_watch() {
+  let (_temp, root) = temp_root();
+  let src = root.join("src");
+  let dir_a = src.join("a");
+  let dir_b = dir_a.join("b");
+  let target = dir_b.join("entry.js");
+
+  write_aged(&target, "export const v = 0;\n");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = new_watcher(FsWatcherIgnored::None);
+  let recorder = EventRecorder::default();
+  watch_all(&watcher, &recorder, &[&target], &[], &[], &[], &[], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  for round in 1..=5 {
+    // Delete `src/a` and immediately recreate `src/a/b` with zero delay between steps.
+    fs::remove_dir_all(&dir_a).expect("remove src/a");
+    fs::create_dir(&dir_a).expect("recreate src/a");
+    fs::create_dir(&dir_b).expect("recreate src/a/b");
+    #[cfg(target_os = "linux")]
+    wait_until(
+      || process_watches_inode(&dir_b),
+      &format!("round {round}: expected recreated src/a/b to be watched"),
+    )
+    .await;
+    #[cfg(not(target_os = "linux"))]
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    recorder.clear();
+    fs::write(&target, format!("export const v = {round};\n")).expect("write entry.js");
+    wait_until(
+      || recorder.has_changed(&target),
+      &format!(
+        "round {round}: expected entry.js delivery after rapid delete+recreate, got {:?}",
+        recorder.snapshot()
+      ),
+    )
+    .await;
+  }
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
 async fn moved_out_and_moved_back_intermediate_dir_with_same_inode_recovers_watch() {
-  let temp = tempfile::tempdir().expect("create tempdir");
-  let root = temp
-    .path()
-    .canonicalize()
-    .expect("canonicalize")
-    .assert_utf8();
+  let (_temp, root) = temp_root();
   let project = root.join("project");
   let generated = project.join("generated");
   let parked = root.join("parked");
@@ -466,12 +496,7 @@ async fn moved_out_and_moved_back_intermediate_dir_with_same_inode_recovers_watc
 
 #[tokio::test]
 async fn ignored_intermediate_dir_is_not_watched_matching_watchpack() {
-  let temp = tempfile::tempdir().expect("create tempdir");
-  let root = temp
-    .path()
-    .canonicalize()
-    .expect("canonicalize")
-    .assert_utf8();
+  let (_temp, root) = temp_root();
   let project = root.join("project");
   let generated = project.join("generated");
   let entry = generated.join("entry.js");
@@ -547,12 +572,7 @@ async fn ignored_intermediate_dir_is_not_watched_matching_watchpack() {
 
 #[tokio::test]
 async fn batch_create_across_ignored_intermediate_dir_skips_recovery_watches() {
-  let temp = tempfile::tempdir().expect("create tempdir");
-  let root = temp
-    .path()
-    .canonicalize()
-    .expect("canonicalize")
-    .assert_utf8();
+  let (_temp, root) = temp_root();
   let src = root.join("src");
   let a = src.join("a");
   let generated = a.join("generated");
@@ -638,12 +658,7 @@ async fn batch_create_across_ignored_intermediate_dir_skips_recovery_watches() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn moving_symlink_ancestor_out_and_back_preserves_missing_child_delivery() {
-  let temp = tempfile::tempdir().expect("create tempdir");
-  let root = temp
-    .path()
-    .canonicalize()
-    .expect("canonicalize")
-    .assert_utf8();
+  let (_temp, root) = temp_root();
   let project = root.join("project");
   let real_pkg = root.join("real-package");
   let real_dist = real_pkg.join("dist");
@@ -707,12 +722,7 @@ async fn moving_symlink_ancestor_out_and_back_preserves_missing_child_delivery()
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn creating_symlink_ancestor_recovers_missing_child_watch() {
-  let temp = tempfile::tempdir().expect("create tempdir");
-  let root = temp
-    .path()
-    .canonicalize()
-    .expect("canonicalize")
-    .assert_utf8();
+  let (_temp, root) = temp_root();
   let project = root.join("project");
   let real_pkg = root.join("real-package");
   let real_dist = real_pkg.join("dist");

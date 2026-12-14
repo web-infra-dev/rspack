@@ -312,7 +312,7 @@ impl WatcherManager {
   }
 
   fn clear_directory_subtree_stack(&self, mut stack: Vec<InternedPath>) -> Vec<InternedPath> {
-    let mut recovery_ancestors = Vec::new();
+    let mut retained_dirs = Vec::new();
     while let Some(dir) = stack.pop() {
       let mut detach_parent = false;
       let mut retained = false;
@@ -336,10 +336,10 @@ impl WatcherManager {
       if detach_parent {
         self.detach_parent_watch(&dir);
       }
-      if retained && let Some(ancestor) = super::nearest_existing_dir(&dir) {
-        recovery_ancestors.push(ancestor);
+      if retained {
+        retained_dirs.push(dir);
       }
     }
-    recovery_ancestors
+    retained_dirs
   }
 }

@@ -115,7 +115,8 @@ pub(crate) async fn process_watch_event(
           is_scan: matches!(origin, EventOrigin::Scan),
           now,
         },
-      );
+      )
+      .await;
     }
     ClassifiedEvent::Present {
       kind,
