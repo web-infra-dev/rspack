@@ -4,17 +4,7 @@ import type { Resolve } from '@rspack/core';
 
 export default defineConfig({
   mode: 'development',
-  cache: {
-    type: 'persistent',
-    passes: {
-      resolver: true,
-      module: false,
-      codeGeneration: false,
-      devtool: false,
-      loader: false,
-      minimize: false,
-    },
-  },
+  cache: { type: 'persistent' },
   plugins: [
     definePlugin({
       apply(compiler) {

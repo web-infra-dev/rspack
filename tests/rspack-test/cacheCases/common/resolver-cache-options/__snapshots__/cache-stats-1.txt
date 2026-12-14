@@ -1,22 +1,22 @@
 [
   {
-    "|meta": {
+    "|Compilation/codeGeneration": {
+      "hits": 1,
+      "misses": 0,
+      "reused": 1,
+      "stores": 0
+    },
+    "|Compilation/modules": {
+      "hits": 1,
+      "misses": 0,
+      "reused": 1,
+      "stores": 0
+    },
+    "|Compiler/metadata": {
       "hits": 1,
       "misses": 0,
       "reused": 1,
       "stores": 1
-    },
-    "|ResolverCache|loader": {
-      "hits": 3,
-      "misses": 0,
-      "reused": 3,
-      "stores": 0
-    },
-    "|ResolverCache|normal": {
-      "hits": 19,
-      "misses": 0,
-      "reused": 19,
-      "stores": 0
     }
   }
 ]

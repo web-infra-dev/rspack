@@ -990,7 +990,6 @@ impl CompilerOptionsBuilder {
         const DEFAULT_MAX_GENERATIONS: NonZeroU32 = NonZeroU32::new(5).expect("5 is non-zero");
         CacheOptions::Memory {
           max_generations: MemoryCacheGenerations::Finite(DEFAULT_MAX_GENERATIONS),
-          passes: Default::default(),
         }
       } else {
         CacheOptions::Disabled

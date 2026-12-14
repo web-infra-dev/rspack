@@ -18,16 +18,7 @@ export default defineConfig({
   mode: 'production',
   target: 'node',
   incremental: false,
-  cache: {
-    type: 'persistent',
-    passes: {
-      codeGeneration: false,
-      devtool: false,
-      loader: true,
-      module: false,
-      minimize: false,
-    },
-  },
+  cache: { type: 'persistent' },
   output: {
     filename: 'output/main.js',
     library: { type: 'commonjs' },
@@ -66,6 +57,10 @@ export default defineConfig({
     }),
     definePlugin({
       apply(compiler) {
+        // Rebuild the module on restart so only loader results can be reused.
+        const cache = compiler.options.cache;
+        if (cache && cache.type === 'persistent')
+          cache.version = String(buildIndex);
         compiler.hooks.done.tap('IsolatedDtsTest', (stats) => {
           expect(stats.toJson({ all: false, errors: true }).errors).toEqual([]);
           const runs = fs.readFileSync(counterFile, 'utf-8').length - readBytes;

@@ -9,7 +9,7 @@ export default defineConfig({
   mode: 'development',
   devtool: false,
   incremental: false,
-  cache: { type: 'persistent', passes: { resolver: false } },
+  cache: { type: 'persistent' },
   // Cache restoration must not depend on checkout times or filesystem precision.
   snapshot: { module: { timestamp: false, hash: true } },
   lazyCompilation: { entries: false, imports: true },

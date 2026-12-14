@@ -10,7 +10,7 @@ export default defineConfig({
         compiler.hooks.done.tap('CheckInvalidMissingProbe', (stats) => {
           if (buildIndex++ === 0) return;
           const info = stats.toJson({ all: false, cacheInfo: true }).cacheInfo![
-            '|ResolverCache|normal'
+            '|Compilation/modules'
           ];
           expect(info.hits).toBeGreaterThan(0);
           expect(info.misses).toBe(0);

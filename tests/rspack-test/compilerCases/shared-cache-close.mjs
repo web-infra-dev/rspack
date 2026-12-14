@@ -17,13 +17,6 @@ function createOptions(
   type,
   { readonly = false, maxMemoryGenerations = Infinity } = {},
 ) {
-  const passes = {
-    codeGeneration: false,
-    devtool: false,
-    loader: true,
-    minimize: false,
-    module: false,
-  };
   return {
     name,
     context: fixture,
@@ -32,10 +25,9 @@ function createOptions(
     output: { path: context.getDist(name) },
     cache:
       type === 'memory'
-        ? { type, passes }
+        ? { type }
         : {
             type: 'persistent',
-            passes,
             readonly,
             maxMemoryGenerations,
             storage: {
@@ -124,7 +116,7 @@ const readonlyCase = {
       const stats = await runCompiler(compiler);
       expect(stats.hasErrors()).toBe(false);
       const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
-      expect(cacheInfo?.[`${compiler.compilerPath}|loader`]).toEqual(expected);
+      expect(cacheInfo?.[`${compiler.compilerPath}|LoaderRunner`]).toEqual(expected);
     }
 
     const writer = createCompiler('writer', false);
@@ -167,7 +159,7 @@ const sourceMapCase = {
         const stats = await runCompiler(compiler);
         expect(stats.hasErrors()).toBe(false);
         const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
-        expect(cacheInfo?.[`${compiler.compilerPath}|loader`]).toEqual({
+        expect(cacheInfo?.[`${compiler.compilerPath}|LoaderRunner`]).toEqual({
           hits,
           misses: 1 - hits,
           reused: hits,
@@ -216,7 +208,7 @@ const loaderOptionsCase = {
       const stats = await runCompiler(compiler);
       expect(stats.hasErrors()).toBe(false);
       const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
-      expect(cacheInfo?.[`${compiler.compilerPath}|loader`]).toEqual(expected);
+      expect(cacheInfo?.[`${compiler.compilerPath}|LoaderRunner`]).toEqual(expected);
       const bundle = stats.compilation.getAsset('main.js').source.source();
       expect(bundle.toString()).toContain(`expect(${sourceMap}).toBe(true)`);
     }
@@ -260,7 +252,7 @@ const swcSourceMapCase = {
       const stats = await runCompiler(compiler);
       expect(stats.hasErrors()).toBe(false);
       const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
-      expect(cacheInfo?.[`${compiler.compilerPath}|loader`]).toEqual({
+      expect(cacheInfo?.[`${compiler.compilerPath}|LoaderRunner`]).toEqual({
         hits,
         misses: 1 - hits,
         reused: hits,

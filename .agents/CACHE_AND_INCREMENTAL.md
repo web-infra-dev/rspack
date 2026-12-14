@@ -97,8 +97,8 @@ does not create a third public storage mode.
 ## Cache backend
 
 `CompilerCache` scopes the shared storage in `crates/rspack_core/src/cache/` to a compiler.
-Consumers use `CacheFacade` for named cache entries. The `cache` option controls storage and
-`cache.passes` configures individual stages. Both are independent of Incremental recovery.
+Consumers use `CacheFacade` for named cache entries. The `cache` option controls storage
+independently of Incremental recovery.
 
 ## Persistent cache format policy
 

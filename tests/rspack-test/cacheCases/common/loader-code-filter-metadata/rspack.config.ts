@@ -4,10 +4,7 @@ export default defineConfig({
   entry: './index.js',
   mode: 'development',
   devtool: false,
-  cache: {
-    type: 'persistent',
-    passes: { codeGeneration: false, loader: true, minimize: false },
-  },
+  cache: { type: 'persistent' },
   module: {
     rules: [
       {

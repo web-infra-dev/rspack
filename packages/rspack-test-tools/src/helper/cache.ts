@@ -34,7 +34,6 @@ export async function checkPersistentCache(
     ...options,
     cache: {
       type: 'persistent',
-      passes: { resolver: true },
       storage: {
         type: 'filesystem',
         directory: path.join(cacheDirectory, String(index)),

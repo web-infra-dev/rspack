@@ -38,14 +38,6 @@ export default defineConfig((_env, { testPath }) => {
     context: import.meta.dirname,
     devtool: false as const,
     cache: {
-      passes: {
-        codeGeneration: false,
-        devtool: false,
-        loader: true,
-        minimize: false,
-        module: false,
-        resolver: false,
-      },
       type: 'persistent' as const,
       maxMemoryGenerations: 0,
       storage: { type: 'filesystem' as const, directory: cacheDir },

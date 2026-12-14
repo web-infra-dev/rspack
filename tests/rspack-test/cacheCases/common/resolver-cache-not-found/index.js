@@ -7,7 +7,7 @@ function readCandidate() {
 	}
 }
 
-it("should reuse missing resolutions and invalidate them when files change", async () => {
+it("should update missing module resolution when files appear or disappear", async () => {
 	expect(readCandidate()).toBe(
 		COMPILER_INDEX === 2 || COMPILER_INDEX === 3 ? "present" : "missing"
 	);

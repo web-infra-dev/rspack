@@ -7,9 +7,10 @@ use super::{
   CacheFacade, CacheInfo, CacheKey, CacheValue, Etag, IdleFileCache, MemoryCache,
   MemoryCacheGetResult,
   cache_value::CacheValueData,
+  namespace,
   statistics::{CacheCounters, CacheStatistics},
 };
-use crate::InfrastructureLogger;
+use crate::{CacheOptions, InfrastructureLogger};
 
 /// Storage shared by all compiler-scoped cache views.
 #[derive(Debug)]
@@ -154,6 +155,7 @@ impl Cache {
 pub struct CompilerCache {
   cache: Arc<Cache>,
   compiler_path: Arc<str>,
+  enabled: bool,
 }
 
 impl Deref for CompilerCache {
@@ -165,8 +167,10 @@ impl Deref for CompilerCache {
 }
 
 impl CompilerCache {
-  pub fn new(cache: Arc<Cache>, compiler_path: Arc<str>) -> Self {
+  pub fn new(cache: Arc<Cache>, compiler_path: Arc<str>, options: &CacheOptions) -> Self {
     Self {
+      // Child compilers share storage but can disable caching independently.
+      enabled: !matches!(options, CacheOptions::Disabled) && cache.is_enabled(),
       cache,
       compiler_path,
     }
@@ -179,9 +183,17 @@ impl CompilerCache {
       .register(format!("{}|{name}", self.compiler_path).into())
   }
 
-  pub fn facade(&self, name: &str) -> CacheFacade {
+  fn is_namespace_enabled(&self, name: &str) -> bool {
+    const DISABLED_NAMESPACES: &[&str] = &[namespace::RESOLVER];
+    self.enabled && !DISABLED_NAMESPACES.contains(&name)
+  }
+
+  pub fn facade(&self, name: &str) -> Option<CacheFacade> {
+    if !self.is_namespace_enabled(name) {
+      return None;
+    }
     let cache_name = [self.compiler_path.as_ref(), name].join("|");
-    CacheFacade::new(Arc::clone(&self.cache), cache_name.into())
+    Some(CacheFacade::new(Arc::clone(&self.cache), cache_name.into()))
   }
 
   pub fn cache_info(&self) -> FxHashMap<String, CacheInfo> {

@@ -21,13 +21,6 @@ export default {
 				filename: "bundle.js"
 			},
 			cache: {
-				passes: {
-					codeGeneration: false,
-					devtool: false,
-					loader: false,
-					minimize: false,
-					module: true
-				},
 				type: "persistent",
 				readonly: true,
 				maxMemoryGenerations: Infinity,

@@ -12,23 +12,11 @@
       "reused": 0,
       "stores": 2
     },
-    "|meta": {
+    "|Compiler/metadata": {
       "hits": 1,
       "misses": 0,
       "reused": 1,
       "stores": 1
-    },
-    "|ResolverCache|loader": {
-      "hits": 3,
-      "misses": 0,
-      "reused": 3,
-      "stores": 0
-    },
-    "|ResolverCache|normal": {
-      "hits": 2,
-      "misses": 1,
-      "reused": 0,
-      "stores": 3
     }
   }
 ]

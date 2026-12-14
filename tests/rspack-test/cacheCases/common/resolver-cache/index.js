@@ -1,7 +1,7 @@
 import value from './value';
 import packageValue from './package';
 
-it('should reuse resolutions and invalidate file and missing dependencies', async () => {
+it('should resolve modules again when files or package entries change', async () => {
   if (COMPILER_INDEX === 0) {
     expect(value).toBe('fallback');
     expect(packageValue).toBe('a');

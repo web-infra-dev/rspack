@@ -232,34 +232,23 @@ export function createCacheCase(
 
 function configureCache(context: ITestContext, temp: string) {
   const options = context.getCompiler().getOptions();
-  const defaultPasses = {
-    codeGeneration: true,
-    module: true,
-    devtool: true,
-    loader: true,
-    minimize: true,
-    resolver: true,
-  };
-  for (const [index, config] of (Array.isArray(options)
-    ? options
-    : [options]
-  ).entries()) {
-    if (config.cache === false) continue;
+  const configs = Array.isArray(options) ? options : [options];
+  for (const [index, config] of configs.entries()) {
     const cache = config.cache ?? { type: 'persistent' };
-    const passes = (cache === true ? undefined : cache.passes) ?? defaultPasses;
-    config.cache =
-      cache === true ? { type: 'memory', passes } : { ...cache, passes };
-    // Isolate persistent storage unless the case supplies its own path.
+    if (typeof cache === 'boolean' || cache.type !== 'persistent') continue;
     if (
-      config.cache.type === 'persistent' &&
-      config.cache.storage?.directory === undefined &&
-      config.cache.storage?.location === undefined
+      cache.storage?.directory !== undefined ||
+      cache.storage?.location !== undefined
     ) {
-      config.cache.storage = {
+      continue;
+    }
+    config.cache = {
+      ...cache,
+      storage: {
         type: 'filesystem',
         directory: path.join(temp, '.cache', String(index)),
-      };
-    }
+      },
+    };
   }
 }
 

@@ -28,14 +28,6 @@ export default {
         optimization: { minimize: false },
         output: { path: path.join(temp, 'dist') },
         cache: {
-          passes: {
-            codeGeneration: false,
-            devtool: false,
-            loader: true,
-            minimize: false,
-            module: true,
-            resolver: false,
-          },
           type: 'persistent',
           name,
           version,
@@ -62,7 +54,7 @@ export default {
       const stats = await runCompiler(compiler);
       expect(stats.hasErrors()).toBe(false);
       const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
-      expect(cacheInfo?.['|loader']?.hits ?? 0).toBe(expectedHits);
+      expect(cacheInfo?.['|LoaderRunner']?.hits ?? 0).toBe(expectedHits);
       if (expectedHits === 0) loaderRuns++;
       expect(fs.readFileSync(counterFile, 'utf8')).toBe('x'.repeat(loaderRuns));
     }

@@ -8,59 +8,12 @@ pub enum CacheOptions {
   Memory {
     /// Number of compilations to retain unused memory cache entries.
     max_generations: MemoryCacheGenerations,
-    passes: CachePasses,
   },
   Persistent(PersistentCacheOptions),
 }
 
-impl CacheOptions {
-  pub fn passes(&self) -> CachePasses {
-    match self {
-      Self::Disabled => CachePasses::NONE,
-      Self::Memory { passes, .. } => *passes,
-      Self::Persistent(options) => options.passes,
-    }
-  }
-}
-
-/// Compilation stages that can reuse cached results.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CachePasses {
-  pub code_generation: bool,
-  pub module: bool,
-  pub devtool: bool,
-  pub loader: bool,
-  pub minimize: bool,
-  pub resolver: bool,
-}
-
-impl CachePasses {
-  pub const NONE: Self = Self {
-    code_generation: false,
-    module: false,
-    devtool: false,
-    loader: false,
-    minimize: false,
-    resolver: false,
-  };
-}
-
-impl Default for CachePasses {
-  fn default() -> Self {
-    Self {
-      code_generation: true,
-      module: true,
-      devtool: true,
-      loader: true,
-      minimize: true,
-      resolver: false,
-    }
-  }
-}
-
 pub type BuildDepsOptions = Vec<Utf8PathBuf>;
 
-/// Filesystem cache storage options.
 #[derive(Debug, Clone, Hash)]
 pub enum StorageOptions {
   FileSystem {
@@ -69,10 +22,8 @@ pub enum StorageOptions {
   },
 }
 
-/// Persistent cache options.
 #[derive(Debug, Clone)]
 pub struct PersistentCacheOptions {
-  pub passes: CachePasses,
   pub build_dependencies: BuildDepsOptions,
   pub version: String,
   pub storage: StorageOptions,

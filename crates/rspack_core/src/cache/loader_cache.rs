@@ -94,15 +94,10 @@ pub(crate) fn create_loader_cache(
   options: &CompilerOptions,
   compiler_cache: &CompilerCache,
 ) -> Option<Arc<LoaderCache>> {
-  if !options.cache.passes().loader {
-    return None;
-  }
   let logger = || Arc::new(compiler_cache.logger().get_child("loader"));
   let options = match &options.cache {
     CacheOptions::Disabled => return None,
-    CacheOptions::Memory {
-      max_generations, ..
-    } => loop {
+    CacheOptions::Memory { max_generations } => loop {
       let current = MEMORY_LOADER_CACHE.load();
       if let Some(cache) = current.upgrade() {
         return Some(cache);

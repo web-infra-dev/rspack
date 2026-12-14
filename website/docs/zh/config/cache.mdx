@@ -1,5 +1,5 @@
 ---
-description: '配置 Rspack 在哪些编译阶段复用缓存，以及如何将结果存储在内存或磁盘中。'
+description: '配置 Rspack 如何将构建结果缓存在内存或磁盘中，并在多次构建间复用。'
 ---
 
 import { ApiMeta, Stability } from '../../../components/ApiMeta';
@@ -13,8 +13,6 @@ import PropertyType from '@components/PropertyType';
 
 Rspack 支持两种启用状态的 Cache 存储模式：进程内的 Memory Cache，以及基于文件系统的 Persistent Cache。两者都用于存储细粒度计算结果，并且与 [`incremental`](/config/incremental) 相互独立。
 
-可以通过 [`cache.passes`](#passes) 单独控制各阶段的缓存。
-
 Rspack 也支持缓存 loader 的转换结果，请参见 [loader 缓存](/guide/features/loader#loader-cache)。
 
 - **类型：**
@@ -22,10 +20,12 @@ Rspack 也支持缓存 loader 的转换结果，请参见 [loader 缓存](/guide
 ```ts
 type CacheOptions =
   | boolean
-  | { type?: 'memory'; passes?: CachePasses; maxGenerations?: number }
+  | {
+      type?: 'memory';
+      maxGenerations?: number;
+    }
   | {
       type: 'persistent';
-      passes?: CachePasses;
       name?: string;
       buildDependencies?: string[];
       version?: string;
@@ -59,44 +59,6 @@ Cache 和 [`incremental`](/config/incremental) 相互正交。Cache 控制细粒
 export default {
   cache: false,
   incremental: false,
-};
-```
-
-## passes
-
-通过 `cache.passes` 可以分别开启或关闭各阶段的缓存。内存缓存和持久化缓存都支持此选项。省略 `cache.type` 时使用内存缓存，未指定的阶段保留默认值。
-
-```ts
-type CachePasses = {
-  codeGeneration?: boolean;
-  module?: boolean;
-  devtool?: boolean;
-  loader?: boolean;
-  minimize?: boolean;
-  resolver?: boolean;
-};
-```
-
-| 选项             | 默认值  | 说明                                                                                                |
-| ---------------- | ------- | --------------------------------------------------------------------------------------------------- |
-| `codeGeneration` | `true`  | 缓存模块代码生成结果。                                                                              |
-| `module`         | `true`  | 缓存模块构建结果，包括 loader 执行和解析的结果。                                                    |
-| `devtool`        | `true`  | 缓存 [SourceMapDevToolPlugin](/plugins/source-map-dev-tool-plugin) 生成的 source map 产物。         |
-| `loader`         | `true`  | 为启用了 [`rules[].use.cache`](/config/module-rules#rulesusecache) 的 loader 缓存转换结果。         |
-| `minimize`       | `true`  | 缓存 [SwcJsMinimizerRspackPlugin](/plugins/swc-js-minimizer-rspack-plugin) 的 JavaScript 压缩结果。 |
-| `resolver`       | `false` | 缓存模块和 loader 的路径解析结果。                                                                  |
-
-下面的配置开启路径解析缓存，关闭 source map 缓存，其他阶段保留默认值。
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    passes: {
-      resolver: true,
-      devtool: false,
-    },
-  },
 };
 ```
 

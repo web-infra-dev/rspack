@@ -1140,27 +1140,26 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     })
     .map(|(filename, asset)| (filename.clone(), asset))
     .collect();
-  let mapped_assets =
-    if compilation.cache.is_enabled() && compilation.options.cache.passes().devtool {
-      self
-        .map_assets_with_cache(
-          compilation,
-          &file_to_chunk,
-          &output_path,
-          compilation_assets,
-          &compilation.get_cache(PLUGIN_NAME),
-        )
-        .await
-    } else {
-      self
-        .map_assets(
-          compilation,
-          &file_to_chunk,
-          &output_path,
-          compilation_assets,
-        )
-        .await
-    };
+  let mapped_assets = if let Some(cache) = compilation.get_cache(PLUGIN_NAME) {
+    self
+      .map_assets_with_cache(
+        compilation,
+        &file_to_chunk,
+        &output_path,
+        compilation_assets,
+        &cache,
+      )
+      .await
+  } else {
+    self
+      .map_assets(
+        compilation,
+        &file_to_chunk,
+        &output_path,
+        compilation_assets,
+      )
+      .await
+  };
   logger.time_end(start);
 
   let mapped_assets = mapped_assets?;

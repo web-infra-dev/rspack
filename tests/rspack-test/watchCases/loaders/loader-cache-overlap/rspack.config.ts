@@ -11,10 +11,7 @@ const left = { loader: loader('left'), cache: true };
 
 export default defineConfig({
   mode: 'development',
-  cache: {
-    type: 'memory',
-    passes: { loader: true, codeGeneration: false, minimize: false },
-  },
+  cache: true,
   incremental: false,
   module: {
     rules: [

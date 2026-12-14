@@ -14,16 +14,7 @@ export default defineConfig({
   mode: 'development',
   devtool: false,
   incremental: false,
-  cache: {
-    type: 'persistent',
-    passes: {
-      module: true,
-      loader: false,
-      codeGeneration: false,
-      devtool: false,
-      minimize: false,
-    },
-  },
+  cache: { type: 'persistent' },
   externals: { external: 'commonjs external' },
   output: {
     filename: 'dll.js',

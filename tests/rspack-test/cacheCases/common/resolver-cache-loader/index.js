@@ -1,6 +1,6 @@
 import value from './convert!./input.txt';
 
-it('should reuse loader resolutions and select newly added loaders', async () => {
+it('should update loader resolution when a preferred loader appears or disappears', async () => {
   if (COMPILER_INDEX === 0) {
     expect(value).toBe('js:input');
     await NEXT_HMR();

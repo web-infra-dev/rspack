@@ -12,22 +12,10 @@
       "reused": 6,
       "stores": 1
     },
-    "|meta": {
+    "|Compiler/metadata": {
       "hits": 1,
       "misses": 0,
       "reused": 1,
-      "stores": 1
-    },
-    "|ResolverCache|loader": {
-      "hits": 10,
-      "misses": 0,
-      "reused": 10,
-      "stores": 0
-    },
-    "|ResolverCache|normal": {
-      "hits": 8,
-      "misses": 0,
-      "reused": 7,
       "stores": 1
     },
     "|rspack.SwcJsMinimizerRspackPlugin": {

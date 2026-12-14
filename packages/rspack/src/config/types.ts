@@ -934,7 +934,7 @@ export type RuleSetLoaderWithOptions = {
       };
 
   /**
-   * Cache this loader when `cache.passes.loader` is enabled.
+   * Cache this loader when the top-level `cache` option is enabled.
    * This is an experimental API and may change or be removed in the future.
    * @experimental
    */
@@ -2221,22 +2221,6 @@ export type CacheStorageOptions = {
   location?: string;
 };
 
-/** Fine-grained switches for cache stages. */
-export type CachePasses = {
-  /** Enable the module code generation cache. @default true */
-  codeGeneration?: boolean;
-  /** Enable the module build cache. @default true */
-  module?: boolean;
-  /** Enable the devtool asset cache. @default true */
-  devtool?: boolean;
-  /** Enable the per-loader cache. @default true */
-  loader?: boolean;
-  /** Enable the asset minimization cache. @default true */
-  minimize?: boolean;
-  /** Enable the module and loader resolution cache. @default false */
-  resolver?: boolean;
-};
-
 /**
  * Persistent cache options.
  */
@@ -2245,8 +2229,6 @@ export type PersistentCacheOptions = {
    * Cache type.
    */
   type: 'persistent';
-  /** Configure caching for individual compilation stages. */
-  passes?: CachePasses;
   /**
    * Name for the cache. Different names create coexisting caches.
    * @default '<config.name>-<mode>' when config.name is set, otherwise '<mode>'
@@ -2315,8 +2297,6 @@ export type MemoryCacheOptions = {
    * @default 5
    */
   maxGenerations?: number;
-  /** Configure caching for individual compilation stages. */
-  passes?: CachePasses;
 };
 
 /**
@@ -3338,9 +3318,18 @@ export type Experiments = {
    */
   futureDefaults?: boolean;
   /**
-   * @deprecated This option has no effect. Use `cache` to enable caching and `cache.passes` to configure individual stages.
+   * @deprecated This option has no effect. Use `cache` to enable caching.
    */
-  newCache?: boolean | CachePasses;
+  newCache?:
+    | boolean
+    | {
+        codeGeneration?: boolean;
+        module?: boolean;
+        devtool?: boolean;
+        loader?: boolean;
+        minimize?: boolean;
+        resolver?: boolean;
+      };
   /**
    * Enable loading of modules via HTTP/HTTPS requests.
    * @default false

@@ -12,23 +12,11 @@
       "reused": 0,
       "stores": 3
     },
-    "|meta": {
+    "|Compiler/metadata": {
       "hits": 0,
       "misses": 1,
       "reused": 0,
       "stores": 2
-    },
-    "|ResolverCache|loader": {
-      "hits": 5,
-      "misses": 1,
-      "reused": 5,
-      "stores": 1
-    },
-    "|ResolverCache|normal": {
-      "hits": 3,
-      "misses": 3,
-      "reused": 3,
-      "stores": 3
     },
     "|rspack.LazyCompilationPlugin": {
       "hits": 0,

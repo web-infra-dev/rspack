@@ -12,16 +12,7 @@ let completed = 0;
 
 export default defineConfig({
   entry: './d.js',
-  cache: {
-    type: 'persistent',
-    passes: {
-      module: true,
-      loader: false,
-      codeGeneration: false,
-      devtool: false,
-      minimize: false,
-    },
-  },
+  cache: { type: 'persistent' },
   module: { rules: [{ test: /d\.js$/, sideEffects: false }] },
   plugins: [
     definePlugin({

@@ -377,6 +377,7 @@ fn reset_compilation_state(compiler: &mut Compiler) {
   let cache = CompilerCache::new(
     Arc::new(Cache::new_disabled(logger)),
     compiler.compiler_path.clone(),
+    &compiler.options.cache,
   );
   fast_set(
     &mut compiler.compilation,

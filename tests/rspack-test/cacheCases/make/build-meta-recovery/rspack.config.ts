@@ -18,10 +18,7 @@ function expectAsync(compilation: Compilation, expected: boolean) {
 export default defineConfig({
   mode: 'development',
   incremental: true,
-  cache: {
-    type: 'persistent',
-    passes: { module: true, loader: false, codeGeneration: false },
-  },
+  cache: { type: 'persistent' },
   optimization: { concatenateModules: false },
   plugins: [
     definePlugin({

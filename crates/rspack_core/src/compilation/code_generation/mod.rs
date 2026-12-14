@@ -3,10 +3,8 @@ use async_trait::async_trait;
 use super::*;
 use crate::{
   CacheValue, ConcatenatedModule, Etag, ModuleCodeGenerationContext, MultiItemCache,
-  compilation::pass::PassExt, get_runtime_key, logger::Logger,
+  cache::namespace, compilation::pass::PassExt, get_runtime_key, logger::Logger,
 };
-
-const CODE_GENERATION_CACHE_NAME: &str = "Compilation/codeGeneration";
 
 pub struct CodeGenerationPass;
 
@@ -109,9 +107,7 @@ async fn code_generation_modules(
   compilation: &mut Compilation,
   modules: IdentifierSet,
 ) -> Result<()> {
-  let cache = (compilation.cache.is_enabled()
-    && compilation.options.cache.passes().code_generation)
-    .then(|| compilation.get_cache(CODE_GENERATION_CACHE_NAME));
+  let cache = compilation.get_cache(namespace::CODE_GENERATION);
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let module_graph = compilation.get_module_graph();
   let mut jobs = Vec::new();

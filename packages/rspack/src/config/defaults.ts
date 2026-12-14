@@ -102,7 +102,7 @@ export const applyRspackOptionsDefaults = (
   D(options, 'bail', false);
 
   F(options, 'cache', () =>
-    development ? { type: 'memory' as const, passes: {} } : false,
+    development ? { type: 'memory' as const } : false,
   );
   applyCacheDefaults(options.cache!, {
     context: options.context!,
@@ -230,37 +230,30 @@ const applyCacheDefaults = (
   },
 ) => {
   if (cache === false) return;
-
-  D(cache.passes, 'codeGeneration', true);
-  D(cache.passes, 'module', true);
-  D(cache.passes, 'devtool', true);
-  D(cache.passes, 'loader', true);
-  D(cache.passes, 'minimize', true);
-  D(cache.passes, 'resolver', false);
-
-  if (cache.type === 'persistent') {
-    F(cache, 'name', () => {
-      const cacheName = name ? `${name}-${mode}` : mode;
-      return compilerIndex !== undefined && compilerIndex > 0
-        ? `${cacheName}-${compilerIndex}`
-        : cacheName;
-    });
-    D(cache, 'version', '');
-    D(cache, 'readonly', false);
-    D(cache.storage, 'type', 'filesystem');
-    F(cache.storage, 'directory', () =>
-      path.resolve(context, 'node_modules/.cache/rspack'),
-    );
-    F(cache.storage, 'location', () =>
-      path.resolve(cache.storage.directory!, cache.name!),
-    );
-    D(cache, 'maxAge', DEFAULT_FILESYSTEM_CACHE_MAX_AGE_SECONDS);
-    D(cache, 'maxMemoryGenerations', mode === 'development' ? 5 : Infinity);
-    F(cache, 'buildDependencies', () => []);
-    D(cache, 'portable', false);
-  } else {
+  if (cache.type === 'memory') {
     D(cache, 'maxGenerations', 5);
+    return;
   }
+
+  F(cache, 'name', () => {
+    const cacheName = name ? `${name}-${mode}` : mode;
+    return compilerIndex !== undefined && compilerIndex > 0
+      ? `${cacheName}-${compilerIndex}`
+      : cacheName;
+  });
+  D(cache, 'version', '');
+  D(cache, 'readonly', false);
+  D(cache.storage, 'type', 'filesystem');
+  F(cache.storage, 'directory', () =>
+    path.resolve(context, 'node_modules/.cache/rspack'),
+  );
+  F(cache.storage, 'location', () =>
+    path.resolve(cache.storage.directory!, cache.name!),
+  );
+  D(cache, 'maxAge', DEFAULT_FILESYSTEM_CACHE_MAX_AGE_SECONDS);
+  D(cache, 'maxMemoryGenerations', mode === 'development' ? 5 : Infinity);
+  F(cache, 'buildDependencies', () => []);
+  D(cache, 'portable', false);
 };
 
 const applySnapshotDefaults = (

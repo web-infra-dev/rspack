@@ -7,10 +7,7 @@ export default defineConfig({
   name: 'root',
   mode: 'none',
   incremental: false,
-  cache: {
-    type: 'persistent',
-    passes: { resolver: false },
-  },
+  cache: { type: 'persistent' },
   plugins: [
     definePlugin({
       apply(compiler) {

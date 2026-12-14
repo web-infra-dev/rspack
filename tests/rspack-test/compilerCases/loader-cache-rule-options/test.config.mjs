@@ -37,10 +37,7 @@ export default {
           style: './style.css',
         },
         output: { path: path.join(temp, name) },
-        cache: {
-          type: 'memory',
-          passes: { loader: true, module: false },
-        },
+        cache: true,
         module: {
           rules: [
             {
@@ -75,7 +72,7 @@ export default {
         const stats = await runCompiler(compiler);
         expect(stats.hasErrors()).toBe(false);
         const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
-        expect(cacheInfo?.[`${name}|loader`]).toEqual({
+        expect(cacheInfo?.[`${name}|LoaderRunner`]).toEqual({
           hits: 1,
           misses: 1,
           reused: 1,

@@ -10,6 +10,7 @@ mod file_cache_strategy;
 mod idle_file_cache;
 mod loader_cache;
 mod memory_cache;
+pub(crate) mod namespace;
 mod package_helper;
 pub(crate) mod snapshot;
 mod statistics;
@@ -56,9 +57,7 @@ pub fn create_cache(
     crate::CacheOptions::Disabled => {
       return Cache::new_disabled(logger);
     }
-    crate::CacheOptions::Memory {
-      max_generations, ..
-    } => {
+    crate::CacheOptions::Memory { max_generations } => {
       return Cache::new(Some(MemoryCache::new(*max_generations)), None, logger);
     }
     crate::CacheOptions::Persistent(options) => options,

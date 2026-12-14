@@ -55,7 +55,6 @@ import type {
   AssetParserDataUrl,
   AssetParserOptions,
   AssetResourceGeneratorOptions,
-  CachePasses,
   CssGeneratorOptions,
   CssAutoOrModuleParserOptions,
   CssModuleGeneratorOptions,
@@ -105,7 +104,7 @@ export const getRawOptions = (
       mode,
       context: options.context!,
       experiments,
-      loaderCache: cache !== false && cache.passes.loader === true,
+      loaderCache: cache !== false,
     }),
     optimization: options.optimization as Required<Optimization>,
     stats: getRawStats(options.stats),
@@ -140,45 +139,34 @@ function getRawSnapshot(
   };
 }
 
+function getRawCacheLimit(
+  option: 'maxAge' | 'maxGenerations' | 'maxMemoryGenerations',
+  value: number,
+) {
+  if (value === Infinity) return undefined;
+  const min = option === 'maxMemoryGenerations' ? 0 : 1;
+  if (!Number.isSafeInteger(value) || value < min || value > MAX_U32) {
+    throw new Error(
+      `Invalid Rspack configuration: "cache.${option}" must be a ${min ? 'positive' : 'non-negative'} integer (${min}..${MAX_U32}) or Infinity, get \`${value}\`.`,
+    );
+  }
+  return value;
+}
+
 function getRawCache(cache: CacheNormalized): RawOptions['cache'] {
   if (cache === false) return false;
-  const passes = cache.passes as Required<CachePasses>;
-  const toRawGenerations = (
-    option: 'maxGenerations' | 'maxMemoryGenerations',
-    value: number,
-  ) => {
-    if (value === Infinity) return undefined;
-    const min = option === 'maxGenerations' ? 1 : 0;
-    if (!Number.isSafeInteger(value) || value < min || value > MAX_U32) {
-      throw new Error(
-        `Invalid Rspack configuration: "cache.${option}" must be a ${min ? 'positive' : 'non-negative'} integer (${min}..${MAX_U32}) or Infinity, get \`${value}\`.`,
-      );
-    }
-    return value;
-  };
   if (cache.type === 'memory') {
     return {
       type: cache.type,
-      passes,
-      maxGenerations: toRawGenerations('maxGenerations', cache.maxGenerations!),
+      maxGenerations: getRawCacheLimit('maxGenerations', cache.maxGenerations!),
     };
   }
-  const toRawMaxAge = (value: number) => {
-    if (value === Infinity) return 0;
-    if (!Number.isSafeInteger(value) || value < 1 || value > MAX_U32) {
-      throw new Error(
-        `Invalid Rspack configuration: "cache.maxAge" must be a positive integer (1..${MAX_U32}) or Infinity, get \`${value}\`.`,
-      );
-    }
-    return value;
-  };
   return {
     type: cache.type,
-    passes,
     buildDependencies: cache.buildDependencies,
     version: cache.version,
-    maxAge: toRawMaxAge(cache.maxAge!),
-    maxMemoryGenerations: toRawGenerations(
+    maxAge: getRawCacheLimit('maxAge', cache.maxAge!) ?? 0,
+    maxMemoryGenerations: getRawCacheLimit(
       'maxMemoryGenerations',
       cache.maxMemoryGenerations!,
     ),

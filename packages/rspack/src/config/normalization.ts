@@ -18,7 +18,6 @@ import type {
   AssetModuleFilename,
   Bail,
   BundlerInfoOptions,
-  CachePasses,
   SnapshotOptions,
   ChunkFilename,
   ChunkLoading,
@@ -280,19 +279,14 @@ export const getNormalizedRspackOptions = (
     loader: cloneObject(config.loader),
     cache: optionalNestedConfig(config.cache, (cache) => {
       if (cache === false) return false;
-      if (cache === true) {
-        return {
-          type: 'memory',
-          passes: {},
-        };
-      }
-      switch (cache.type) {
+      if (cache === true) return { type: 'memory' };
+      const { type } = cache;
+      switch (type) {
         case undefined:
         case 'memory':
           return {
             type: 'memory',
             maxGenerations: cache.maxGenerations,
-            passes: cloneObject(cache.passes),
           };
         case 'persistent': {
           const hasMaxVersions = Object.hasOwn(cache, 'maxVersions');
@@ -304,7 +298,6 @@ export const getNormalizedRspackOptions = (
           const context = config.context || process.cwd();
           return {
             type: 'persistent',
-            passes: cloneObject(cache.passes),
             name: cache.name,
             version: cache.version,
             maxAge: cache.maxAge,
@@ -327,7 +320,7 @@ export const getNormalizedRspackOptions = (
           };
         }
         default:
-          throw new Error(`Not implemented cache.type ${(cache as any).type}`);
+          throw new Error(`Not implemented cache.type ${type}`);
       }
     }),
     snapshot: getNormalizedSnapshot({
@@ -382,7 +375,7 @@ export const getNormalizedRspackOptions = (
       ({ newCache, ...experiments }) => {
         if (newCache !== undefined) {
           deprecate(
-            '`experiments.newCache` is deprecated and has no effect. Use `cache` to enable caching and `cache.passes` to configure individual stages.',
+            '`experiments.newCache` is deprecated and has no effect. Use `cache` to enable caching.',
           );
         }
         return {
@@ -654,11 +647,9 @@ export type CacheNormalized =
   | {
       type: 'memory';
       maxGenerations?: number;
-      passes: CachePasses;
     }
   | {
       type: 'persistent';
-      passes: CachePasses;
       name?: string;
       buildDependencies: string[];
       version?: string;

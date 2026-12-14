@@ -84,7 +84,7 @@ use crate::{
   RuntimeGlobals, RuntimeKeyMap, RuntimeMode, RuntimeModule, RuntimeProxyMetadataArtifact,
   RuntimeSpec, RuntimeSpecMap, RuntimeTemplate, SharedPluginDriver, SideEffectsOptimizeArtifact,
   SideEffectsStateArtifact, SourceType, Stats, StatsContext, StealCell, ValueCacheVersions,
-  cache::{CacheFacade, CompilerCache, LoaderCache},
+  cache::{CacheFacade, CompilerCache, LoaderCache, namespace},
   compilation::build_module_graph::{
     BuildModuleGraphArtifact, ModuleExecutor, ModuleGraphUpdateResult, UpdateParam,
     expand_module_executor_results, update_module_graph,
@@ -364,8 +364,9 @@ impl Compilation {
     );
     let loader_build_dependencies_cache =
       (loader_cache.strong_count() > 0).then(|| Arc::new(LoaderBuildDependenciesCache::default()));
-    let resolver_cache = (cache.is_enabled() && options.cache.passes().resolver)
-      .then(|| crate::ResolverCache::new(cache.facade("ResolverCache"), file_system_info.clone()));
+    let resolver_cache = cache
+      .facade(namespace::RESOLVER)
+      .map(|cache| crate::ResolverCache::new(cache, file_system_info.clone()));
     Self {
       id: CompilationId::new(),
       compiler_id,
@@ -457,12 +458,12 @@ impl Compilation {
     }
   }
 
-  pub fn get_cache(&self, name: &str) -> CacheFacade {
+  pub fn get_cache(&self, name: &str) -> Option<CacheFacade> {
     self.cache.facade(name)
   }
 
   pub fn loader_cache_counters(&self) -> Arc<crate::CacheCounters> {
-    self.cache.counters("loader")
+    self.cache.counters(namespace::LOADER_RUNNER)
   }
 
   pub fn loader_cache(&self) -> Weak<LoaderCache> {

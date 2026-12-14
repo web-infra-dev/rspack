@@ -11,10 +11,7 @@ export default defineConfig({
   mode: 'development',
   devtool: false,
   incremental: false,
-  cache: {
-    type: 'persistent',
-    passes: { module: true, loader: false, codeGeneration: false },
-  },
+  cache: { type: 'persistent' },
   module: { rules: [{ test: /\.png$/, type: 'asset/resource' }] },
   output: {
     module: true,

@@ -138,7 +138,6 @@ fn compiler_builder(dir: &Path) -> CompilerBuilder {
     .entry("main", "./src/index.js")
     .cache(CacheOptions::Memory {
       max_generations: MemoryCacheGenerations::Finite(NonZeroU32::MIN),
-      passes: Default::default(),
     })
     .input_filesystem(Arc::new(NativeFileSystem::new(false)))
     .output_filesystem(Arc::new(MemoryFileSystem::default()));

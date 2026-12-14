@@ -12,7 +12,7 @@
       "reused": 1,
       "stores": 0
     },
-    "root|child|0|meta": {
+    "root|child|0|Compiler/metadata": {
       "hits": 1,
       "misses": 0,
       "reused": 1,
@@ -30,7 +30,7 @@
       "reused": 0,
       "stores": 2
     },
-    "root|meta": {
+    "root|Compiler/metadata": {
       "hits": 0,
       "misses": 0,
       "reused": 0,

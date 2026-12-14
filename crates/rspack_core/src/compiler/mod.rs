@@ -21,7 +21,9 @@ use crate::{
   CompilerOptions, CompilerPlatform, ContextModuleFactory, Filename, KeepPattern,
   NormalModuleFactory, PluginDriver, ResolverFactory, SharedPluginDriver,
   artifacts::IncrementalArtifacts,
-  cache::{Cache, CacheFacade, CacheValue, CompilerCache, LoaderCache, create_loader_cache},
+  cache::{
+    Cache, CacheFacade, CacheValue, CompilerCache, LoaderCache, create_loader_cache, namespace,
+  },
   compilation::build_module_graph::ModuleExecutor,
   fast_set,
   incremental::{Incremental, IncrementalPasses},
@@ -152,7 +154,7 @@ impl Compiler {
     let plugin_driver = PluginDriver::new(options.clone(), plugins, resolver_factory.clone());
     let buildtime_plugin_driver =
       PluginDriver::new(options.clone(), buildtime_plugins, resolver_factory.clone());
-    let cache = CompilerCache::new(cache, compiler_path.clone());
+    let cache = CompilerCache::new(cache, compiler_path.clone(), &options.cache);
     let loader_cache = create_loader_cache(&options, &cache);
     let incremental = Incremental::new_cold(options.incremental);
     let module_executor = ModuleExecutor::default();
@@ -206,36 +208,44 @@ impl Compiler {
     self.id
   }
 
-  pub fn get_cache(&self, name: &str) -> CacheFacade {
+  pub fn get_cache(&self, name: &str) -> Option<CacheFacade> {
     self.cache.facade(name)
   }
 
-  fn store_cache_metadata(&mut self, build_succeeded: bool) {
-    if self.cache.has_file_cache() {
-      // A fatal error can leave the module graph artifact unavailable.
-      if build_succeeded {
-        if let CacheOptions::Persistent(options) = &self.options.cache {
-          self.compilation.build_dependencies.extend(
-            options
-              .build_dependencies
-              .iter()
-              .map(|path| InternedPath::from(path.as_path())),
-          );
-        }
-        let (build_dependencies, _, _, _) = self.compilation.build_dependencies();
-        self
-          .cache
-          .store_build_dependencies(build_dependencies.cloned().collect());
-      }
+  fn meta_cache(&self) -> Option<CacheFacade> {
+    if !self.cache.has_file_cache() {
+      return None;
+    }
+    self.get_cache(namespace::COMPILER_METADATA)
+  }
 
-      self.get_cache("meta").store(
-        "state",
-        None,
-        CacheValue::new(Meta {
-          max_dependency_id: self.compiler_context.dependency_id(),
-        }),
-      );
+  fn store_cache_metadata(&mut self, build_succeeded: bool) {
+    let Some(meta_cache) = self.meta_cache() else {
+      return;
     };
+    // A fatal error can leave the module graph artifact unavailable.
+    if build_succeeded {
+      if let CacheOptions::Persistent(options) = &self.options.cache {
+        self.compilation.build_dependencies.extend(
+          options
+            .build_dependencies
+            .iter()
+            .map(|path| InternedPath::from(path.as_path())),
+        );
+      }
+      let (build_dependencies, _, _, _) = self.compilation.build_dependencies();
+      self
+        .cache
+        .store_build_dependencies(build_dependencies.cloned().collect());
+    }
+
+    meta_cache.store(
+      "state",
+      None,
+      CacheValue::new(Meta {
+        max_dependency_id: self.compiler_context.dependency_id(),
+      }),
+    );
   }
 
   pub async fn run(&mut self) -> Result<()> {
@@ -270,17 +280,14 @@ impl Compiler {
 
   #[instrument("Compiler:build",target=TRACING_BENCH_TARGET, skip_all)]
   async fn build_inner(&mut self) -> Result<()> {
-    if self.cache.has_file_cache() {
-      let meta_cache = self.get_cache("meta");
-      if let Some(restored) = meta_cache.get::<Meta>("state", None) {
-        let current = self.compiler_context.dependency_id();
-        if current == 0 {
-          self
-            .compiler_context
-            .set_dependency_id(restored.max_dependency_id);
-          meta_cache.record_reuse();
-        }
-      }
+    if let Some(meta_cache) = self.meta_cache()
+      && let Some(restored) = meta_cache.get::<Meta>("state", None)
+      && self.compiler_context.dependency_id() == 0
+    {
+      self
+        .compiler_context
+        .set_dependency_id(restored.max_dependency_id);
+      meta_cache.record_reuse();
     }
     // TODO: clear the outdated cache entries in resolver,
     // TODO: maybe it's better to use external entries.

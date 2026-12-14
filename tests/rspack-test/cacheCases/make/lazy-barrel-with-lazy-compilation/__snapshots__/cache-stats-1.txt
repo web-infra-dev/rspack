@@ -12,7 +12,7 @@
       "reused": 3,
       "stores": 0
     },
-    "|meta": {
+    "|Compiler/metadata": {
       "hits": 1,
       "misses": 0,
       "reused": 1,

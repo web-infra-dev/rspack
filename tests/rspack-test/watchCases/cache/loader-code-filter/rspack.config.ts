@@ -9,9 +9,7 @@ export default defineConfig(
         filename: `bundle-${cache}-${incremental}.js`,
       },
       incremental,
-      cache: cache
-        ? { type: 'memory', passes: { codeGeneration: false, minimize: false } }
-        : false,
+      cache,
       module: {
         rules: [
           {

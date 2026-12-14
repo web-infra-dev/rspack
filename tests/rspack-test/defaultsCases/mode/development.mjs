@@ -11,14 +11,6 @@ export default {
 			-   "cache": false,
 			+   "cache": Object {
 			+     "maxGenerations": 5,
-			+     "passes": Object {
-			+       "codeGeneration": true,
-			+       "devtool": true,
-			+       "loader": true,
-			+       "minimize": true,
-			+       "module": true,
-			+       "resolver": false,
-			+     },
 			+     "type": "memory",
 			+   },
 			@@ ... @@

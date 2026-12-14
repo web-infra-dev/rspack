@@ -236,8 +236,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   let options = &self.options;
   let minimizer_options = &self.options.minimizer_options;
 
-  let cache = (compilation.cache.is_enabled() && compilation.options.cache.passes().minimize)
-    .then(|| compilation.get_cache(PLUGIN_NAME));
+  let cache = compilation.get_cache(PLUGIN_NAME);
 
   let (tx, rx) = mpsc::channel::<Vec<Diagnostic>>();
   // collect all extracted comments info

@@ -2117,12 +2117,10 @@ export interface RawCacheGroupOptions {
 }
 
 export interface RawCacheOptionsMemory {
-  passes: RawCachePasses
   maxGenerations?: number
 }
 
 export interface RawCacheOptionsPersistent {
-  passes: RawCachePasses
   buildDependencies?: Array<string>
   version?: string
   maxAge: number
@@ -2130,15 +2128,6 @@ export interface RawCacheOptionsPersistent {
   storage?: RawStorageOptions
   portable?: boolean
   readonly?: boolean
-}
-
-export interface RawCachePasses {
-  codeGeneration: boolean
-  module: boolean
-  devtool: boolean
-  loader: boolean
-  minimize: boolean
-  resolver: boolean
 }
 
 export interface RawCircularCheckRspackPluginOptions {

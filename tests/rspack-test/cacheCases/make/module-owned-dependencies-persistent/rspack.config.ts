@@ -48,16 +48,7 @@ export default defineConfig({
   mode: 'production',
   devtool: false,
   incremental: false,
-  cache: {
-    type: 'persistent',
-    passes: {
-      module: true,
-      loader: false,
-      codeGeneration: false,
-      devtool: false,
-      minimize: false,
-    },
-  },
+  cache: { type: 'persistent' },
   output: {
     filename: 'main.js',
     chunkFilename: '[id].[contenthash].js',

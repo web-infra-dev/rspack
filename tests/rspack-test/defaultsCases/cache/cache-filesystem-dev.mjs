@@ -14,14 +14,6 @@ export default {
 			+     "maxAge": 604800,
 			+     "maxMemoryGenerations": 5,
 			+     "name": "development",
-			+     "passes": Object {
-			+       "codeGeneration": true,
-			+       "devtool": true,
-			+       "loader": true,
-			+       "minimize": true,
-			+       "module": true,
-			+       "resolver": false,
-			+     },
 			+     "portable": false,
 			+     "readonly": false,
 			+     "storage": Object {

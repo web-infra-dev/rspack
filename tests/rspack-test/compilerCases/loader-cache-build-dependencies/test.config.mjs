@@ -40,14 +40,6 @@ export default {
         output: { path: dist, filename: 'bundle.js' },
         ...(snapshot ? { snapshot } : {}),
         cache: {
-          passes: {
-            codeGeneration: false,
-            devtool: false,
-            loader: true,
-            minimize: false,
-            module: false,
-            resolver: false,
-          },
           type: 'persistent',
           name,
           maxMemoryGenerations: 0,
@@ -59,7 +51,7 @@ export default {
         const stats = await runCompiler(compiler);
         expect(stats.hasErrors()).toBe(false);
         const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
-        expect(cacheInfo?.[`${name}|loader`]).toEqual(expectedCacheInfo);
+        expect(cacheInfo?.[`${name}|LoaderRunner`]).toEqual(expectedCacheInfo);
         expect(fs.readFileSync(counterFile, 'utf8')).toBe(
           'x'.repeat(expectedCounterLen),
         );
