@@ -4983,7 +4983,6 @@ dependencies = [
  "itertools 0.14.0",
  "memchr",
  "num-bigint 0.5.1",
- "once_cell",
  "rayon",
  "regex",
  "regress",
