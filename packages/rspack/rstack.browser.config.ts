@@ -156,6 +156,10 @@ define.lib({
             path.resolve('./src/browser/service.ts'),
           ),
           new rspack.NormalModuleReplacementPlugin(
+            /src[/\\]loader-runner[/\\]parallel\.ts/,
+            path.resolve('./src/browser/parallel.ts'),
+          ),
+          new rspack.NormalModuleReplacementPlugin(
             /src[/\\]builtin-plugin[/\\]lazy-compilation[/\\]middleware\.ts/,
             path.resolve('./src/browser/middleware.ts'),
           ),
