@@ -28,6 +28,19 @@ it("should default to preserve-unknown for output modules", () => {
 	expect(preservedComputedAccesses).toBe(1);
 });
 
+it("only falls back to native metadata for preserved properties", () => {
+	const read = key => {
+		const { [key]: value } = import.meta;
+		return value;
+	};
+	expect(read("UNKNOWN_PROPERTY")).toBe("runtime");
+	expect(read("url")).toBe(import.meta.url);
+	expect(read("webpack")).toBe(5);
+	expect(read("filename")).toBeUndefined();
+	expect(read("main")).toBeUndefined();
+	expect(disabledFields.read("filename")).toBe(disabledFields.filename);
+});
+
 it("should preserve disabled import.meta fields for runtime evaluation", () => {
 	expect(disabledFields.url).not.toBe(disabledFields.sourceUrl);
 	expect(disabledFields.urlOptional).toBe(disabledFields.url.length);

@@ -157,15 +157,15 @@ impl ImportMetaBuiltinProperty {
     }
   }
 
-  fn evaluate_typeof(&self, parser: &JavascriptParser) -> Option<&str> {
-    if matches!(
+  fn is_native_path(&self, parser: &JavascriptParser) -> bool {
+    matches!(
       self.property,
       ImportMetaKnownProperties::FILENAME | ImportMetaKnownProperties::DIRNAME
     ) && !should_handle_import_meta_path(parser, self.property)
-    {
-      return None;
-    }
-    self.enabled(parser).then_some(self.type_of)
+  }
+
+  fn evaluate_typeof(&self, parser: &JavascriptParser) -> Option<&str> {
+    (self.enabled(parser) && !self.is_native_path(parser)).then_some(self.type_of)
   }
 
   fn evaluate_identifier<'p>(
@@ -666,21 +666,31 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
 
       if let Some(properties) = destructuring_assignment_properties {
         let mut content = String::from("({");
-        // Only synthesize dependency-free constants for an unknown key.
-        // Other properties can pull in runtime code or even modules like React.
         if properties.has_dynamic_key {
-          if parser.compiler_options.output.module && Self::preserve_property(import_meta, None) {
-            content.push_str("...import.meta,");
+          let preserve =
+            parser.compiler_options.output.module && Self::preserve_property(import_meta, None);
+          // Inherit preserved properties without eagerly reading unrelated getters.
+          if preserve {
+            content.push_str("__proto__: import.meta,");
           }
           for builtin in IMPORT_META_BUILTIN_PROPERTIES {
+            let name = builtin.property_name();
+            if !builtin.enabled(parser) || properties.iter().any(|p| p.id == name) {
+              continue;
+            }
+            // Only synthesize dependency-free constants. Other handled properties
+            // must not fall through to the bundle's own metadata.
             if matches!(
               builtin.property,
               ImportMetaKnownProperties::URL | ImportMetaKnownProperties::WEBPACK
-            ) && !properties.iter().any(|p| p.id == builtin.property_name())
-              && let Some(rendered) = builtin.render_destructuring(parser, span)
-            {
-              content.push_str(&rendered);
-              content.push(',');
+            ) {
+              if let Some(rendered) = builtin.render_destructuring(parser, span) {
+                content.push_str(&rendered);
+                content.push(',');
+              }
+            } else if preserve && !builtin.is_native_path(parser) {
+              content.push_str(name);
+              content.push_str(": void 0,");
             }
           }
         }
