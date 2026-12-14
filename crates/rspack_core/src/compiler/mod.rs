@@ -255,7 +255,9 @@ impl Compiler {
 
   pub async fn build(&mut self) -> Result<()> {
     let compiler_context = self.compiler_context.clone();
-    let result = match within_compiler_context(compiler_context, self.build_inner()).await {
+    let result = within_compiler_context(compiler_context, self.build_inner()).await;
+    self.store_cache_metadata(result.is_ok());
+    match result {
       Ok(_) => {
         self
           .plugin_driver
@@ -273,9 +275,7 @@ impl Compiler {
           .await;
         failed.and(Err(e))
       }
-    };
-    self.store_cache_metadata(result.is_ok());
-    result
+    }
   }
 
   #[instrument("Compiler:build",target=TRACING_BENCH_TARGET, skip_all)]

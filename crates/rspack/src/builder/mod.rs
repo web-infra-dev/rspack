@@ -490,7 +490,8 @@ impl CompilerBuilder {
       Arc::new(PrintlnInfrastructureLogSink),
     ));
     if cache.is_enabled() {
-      plugins.insert(0, Box::new(CacheLifecyclePlugin::default()));
+      // Run after other done and failed taps that also use i32::MAX.
+      plugins.push(Box::new(CacheLifecyclePlugin::default()));
     }
 
     Ok(Compiler::new(

@@ -37,13 +37,13 @@ async fn this_compilation(
   Ok(())
 }
 
-#[plugin_hook(CompilerDone for CacheLifecyclePlugin, stage = i32::MIN)]
+#[plugin_hook(CompilerDone for CacheLifecyclePlugin, stage = i32::MAX)]
 async fn done(&self, compilation: &Compilation) -> Result<()> {
   self.begin_idle(compilation);
   Ok(())
 }
 
-#[plugin_hook(CompilerFailed for CacheLifecyclePlugin, stage = i32::MIN)]
+#[plugin_hook(CompilerFailed for CacheLifecyclePlugin, stage = i32::MAX)]
 async fn failed(&self, compilation: &Compilation, _error: &Error) -> Result<()> {
   self.begin_idle(compilation);
   Ok(())

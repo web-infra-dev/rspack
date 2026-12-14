@@ -21,12 +21,13 @@ impl Compiler {
     changed_files: FxHashSet<String>,
     deleted_files: FxHashSet<String>,
   ) -> Result<()> {
-    let result = match within_compiler_context(
+    let result = within_compiler_context(
       self.compiler_context.clone(),
       self.rebuild_inner(changed_files, deleted_files),
     )
-    .await
-    {
+    .await;
+    self.store_cache_metadata(result.is_ok());
+    match result {
       Ok(_) => {
         self
           .plugin_driver
@@ -44,9 +45,7 @@ impl Compiler {
           .await;
         failed.and(Err(e))
       }
-    };
-    self.store_cache_metadata(result.is_ok());
-    result
+    }
   }
 
   #[tracing::instrument("Compiler:rebuild", skip_all, fields(
