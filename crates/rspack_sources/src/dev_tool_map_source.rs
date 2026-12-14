@@ -2,10 +2,12 @@ use std::{
   borrow::Cow,
   hash::{Hash, Hasher},
   io::{self, Write},
+  ops::Range,
   sync::{Arc, Mutex, OnceLock},
 };
 
 use bytes_str::BytesStr;
+use simd_json::prelude::{BaseGenerator, generator::WriterGenerator};
 
 use crate::{
   MapOptions, Source, SourceMap, SourceValue,
@@ -91,12 +93,18 @@ enum Part<'a> {
 }
 
 impl MapData {
-  fn json_bytes(&self) -> Vec<u8> {
+  fn json_bytes(self: &Arc<Self>) -> Vec<u8> {
     // Concurrent assets already serialize in parallel. Give at most one of them
     // extra workers and temporary buffers, without making others queue for Rayon.
     static PARALLEL_MAP: Mutex<()> = Mutex::new(());
 
-    let (capacity, content_bytes) = self.map.json_size_hint_and_content_len();
+    // RealContentHash may have already counted the exact bytes while scanning.
+    let content_bytes = self.map.sources_content_len();
+    let capacity = self
+      .size
+      .get()
+      .copied()
+      .unwrap_or_else(|| self.map.json_size_hint_with_content_len(content_bytes));
     let mut out = Vec::with_capacity(capacity);
     if content_bytes >= MIN_PARALLEL_BYTES
       && self.map.sources_content().len() > 1
@@ -111,7 +119,7 @@ impl MapData {
           Part::Strings(items) => {
             simd_json::to_writer(&mut out, items).expect("serialize map array")
           }
-          Part::SourcesContent(items) => write_sources_content(&mut out, items, content_bytes),
+          Part::SourcesContent(_) => write_sources_content(&mut out, self, content_bytes),
         }
       }
     } else {
@@ -174,91 +182,163 @@ impl MapData {
 
 const MIN_PARALLEL_BYTES: usize = 256 * 1024;
 const BYTES_PER_TASK: usize = 1024 * 1024;
-const TARGET_BATCH_BYTES: usize = 4 * 1024 * 1024;
+const SCRATCH_BUDGET: usize = 4 * 1024 * 1024;
 
-// Only split between entries. Each worker can use the same JSON string escaping
-// as the serial writer, including for empty strings and missing source contents.
-fn write_entries(out: &mut Vec<u8>, entries: &[Option<BytesStr>]) {
-  for (i, entry) in entries.iter().enumerate() {
-    if i != 0 {
-      out.push(b',');
+// Commas belong to the following entry, independent of where a worker stops.
+fn write_entry(out: &mut impl Write, values: &[Option<BytesStr>], i: usize) {
+  if i != 0 {
+    out.write_all(b",").expect("write separator");
+  }
+  simd_json::to_writer(out, &values[i]).expect("serialize source content");
+}
+
+struct WorkerChunk {
+  bytes: Vec<u8>,
+  next: usize,
+  // Byte offset in the original string if the worker stopped before its closing quote.
+  offset: Option<usize>,
+}
+
+fn write_worker_chunk(
+  values: &[Option<BytesStr>],
+  range: Range<usize>,
+  capacity: usize,
+) -> WorkerChunk {
+  let mut bytes = vec![0; capacity];
+  let mut tail = &mut bytes[..];
+  let mut next = range.start;
+  let mut offset = None;
+  'entries: while next < range.end && tail.len() >= 5 {
+    // Each UTF-8 byte can expand to at most six bytes (\u00xx). Write
+    // ordinary entries, including ",null", in one call whenever possible.
+    let Some(value) = values[next]
+      .as_deref()
+      .filter(|s| s.len() > (tail.len() - 3) / 6)
+    else {
+      write_entry(&mut tail, values, next);
+      next += 1;
+      continue;
+    };
+    // Feed the same SIMD writer bounded UTF-8 spans without a sizing pass.
+    tail.write_all(b",\"").expect("open source content");
+    let mut rest = value;
+    while !rest.is_empty() {
+      let end = rest.floor_char_boundary((tail.len() - 1) / 6);
+      if end == 0 {
+        offset = Some(value.len() - rest.len());
+        break 'entries;
+      }
+      WriterGenerator::new(&mut tail)
+        .write_string_content(&rest[..end])
+        .expect("serialize source content");
+      rest = &rest[end..];
     }
-    simd_json::to_writer(&mut *out, entry).expect("serialize source content");
+    tail.write_all(b"\"").expect("close source content");
+    next += 1;
+  }
+  let written = capacity - tail.len();
+  bytes.truncate(written);
+  WorkerChunk {
+    bytes,
+    next,
+    offset,
   }
 }
 
+// Keep entries intact. A single entry may be larger than the target.
 fn chunks_by_bytes(
   values: &[Option<BytesStr>],
   target: usize,
-) -> impl Iterator<Item = &[Option<BytesStr>]> {
-  let mut size = 0;
-  values.split_inclusive(move |value| {
-    size += value.as_ref().map_or(4, |s| s.len() + 2) + 1;
-    if size < target {
-      return false;
+) -> impl Iterator<Item = (Range<usize>, usize)> {
+  let mut start = 0;
+  std::iter::from_fn(move || {
+    let mut bytes = 0;
+    let mut end = start;
+    for entry in &values[start..] {
+      let len = entry.as_ref().map_or(4, |s| s.len() + 2) + 1;
+      if end > start && bytes + len > target {
+        break;
+      }
+      bytes += len;
+      end += 1;
     }
-    size = 0;
-    true
+    let range = start..end;
+    start = end;
+    (!range.is_empty()).then_some((range, bytes))
   })
 }
 
-fn write_sources_content(out: &mut Vec<u8>, values: &[Option<BytesStr>], bytes: usize) {
-  // Size the work from the whole map. Splitting a small map across every
-  // available thread costs more in scheduling and copies than it saves.
+fn write_sources_content(out: &mut Vec<u8>, data: &Arc<MapData>, bytes: usize) {
+  let values = data.map.sources_content();
   let tasks = bytes
     .div_ceil(BYTES_PER_TASK)
     .max(2)
     .min(rayon::current_num_threads());
-  // Limit the temporary JSON in flight independently of the pool size.
-  let target = bytes.min(TARGET_BATCH_BYTES).div_ceil(tasks);
-  let mut buffers = Vec::new();
-  let mut rest = Vec::new();
+  let target = bytes.min(SCRATCH_BUDGET).div_ceil(tasks);
+  let share = SCRATCH_BUDGET / (tasks - 1);
+  let mut chunks = chunks_by_bytes(values, target).peekable();
+  let mut pending = Vec::new();
   out.push(b'[');
-  for (i, batch) in chunks_by_bytes(values, TARGET_BATCH_BYTES).enumerate() {
-    if i != 0 {
-      out.push(b',');
-    }
-    let mut chunks = chunks_by_bytes(batch, target);
-    let first = chunks.next().expect("nonempty source content batch");
-    rest.clear();
-    rest.extend(chunks);
-    if rest.is_empty() {
-      write_entries(out, first);
-      continue;
-    }
-    buffers.resize_with(rest.len(), Vec::new);
-    rayon::in_place_scope(|scope| {
-      let owner = rayon::current_thread_index();
-      for (scratch, &chunk) in buffers.iter_mut().zip(&rest) {
-        scratch.clear();
-        // Only the last entry can overshoot the target. Write a very large
-        // source directly instead of duplicating it in a temporary buffer.
-        if chunk
-          .last()
-          .and_then(Option::as_ref)
-          .is_some_and(|s| s.len() > TARGET_BATCH_BYTES)
-        {
-          continue;
-        }
-        scope.spawn(move |_| {
-          // When other assets occupy the pool, write unclaimed chunks directly
-          // into the final buffer below rather than allocating a temporary copy.
-          if rayon::current_thread_index() != owner {
-            scratch.reserve(target + target / 10);
-            write_entries(scratch, chunk);
-          }
+  while let Some((first, _)) = chunks.next() {
+    let mut remaining = SCRATCH_BUDGET;
+    for _ in 1..tasks {
+      let Some((range, size)) = chunks.next_if(|&(_, size)| size + size / 10 <= remaining) else {
+        break;
+      };
+      // Use spare budget for escaping, up to twice the unescaped size.
+      let capacity = share.clamp(size + size / 10, size * 2).min(remaining);
+      remaining -= capacity;
+      let result = Arc::new(OnceLock::new());
+      pending.push((range.clone(), Arc::clone(&result)));
+      let map = Arc::downgrade(data);
+      rayon::spawn(move || {
+        result.get_or_init(|| {
+          let map = map.upgrade()?;
+          Some(write_worker_chunk(
+            map.map.sources_content(),
+            range,
+            capacity,
+          ))
         });
+      });
+    }
+    for i in first {
+      write_entry(out, values, i);
+    }
+    // The caller can be outside Rayon. Claim work that hasn't started instead
+    // of waiting for the pool. Queued jobs retain no source text or buffers.
+    let mut used_worker = false;
+    for (range, result) in &pending {
+      // Keep the completed prefix even if escaping filled the scratch buffer.
+      let mut start = range.start;
+      if let Some(chunk) = result.get_or_init(|| None) {
+        used_worker |= !chunk.bytes.is_empty();
+        out.extend_from_slice(&chunk.bytes);
+        start = chunk.next;
+        if let Some(offset) = chunk.offset {
+          let value = values[start].as_deref().expect("partially written string");
+          WriterGenerator::new(out)
+            .write_string_content(&value[offset..])
+            .expect("finish source content");
+          out.push(b'"');
+          start += 1;
+        }
       }
-      write_entries(out, first);
-    });
-    for (scratch, &chunk) in buffers.iter().zip(&rest) {
-      out.push(b',');
-      if scratch.is_empty() {
-        write_entries(out, chunk);
-      } else {
-        out.extend_from_slice(scratch);
+      for i in start..range.end {
+        write_entry(out, values, i);
       }
     }
+    // Avoid queueing further batches if no worker contributed to this one.
+    if !used_worker
+      && !pending.is_empty()
+      && let Some((next, _)) = chunks.next()
+    {
+      for i in next.start..values.len() {
+        write_entry(out, values, i);
+      }
+      break;
+    }
+    pending.clear();
   }
   out.push(b']');
 }

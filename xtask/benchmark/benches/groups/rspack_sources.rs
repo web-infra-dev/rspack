@@ -16,7 +16,9 @@ use bench_complex_replace_source::{
   benchmark_complex_replace_source_size, benchmark_complex_replace_source_source,
 };
 use bench_source_map::{
-  benchmark_dev_tool_map_buffer, benchmark_parse_source_map_from_json, benchmark_source_map_to_json,
+  benchmark_dev_tool_map_buffer, benchmark_dev_tool_map_hash_replacement,
+  benchmark_dev_tool_map_large_entry, benchmark_parse_source_map_from_json,
+  benchmark_source_map_to_json,
 };
 use criterion::Bencher;
 use repetitive_react_components::REPETITIVE_1K_REACT_COMPONENTS_SOURCE;
@@ -192,6 +194,14 @@ fn bench_rspack_sources(criterion: &mut Criterion) {
 
   group.bench_function("sources@source_map_to_json", benchmark_source_map_to_json);
   group.bench_function("sources@dev_tool_map_buffer", benchmark_dev_tool_map_buffer);
+  group.bench_function(
+    "sources@dev_tool_map_large_entry",
+    benchmark_dev_tool_map_large_entry,
+  );
+  group.bench_function(
+    "sources@dev_tool_map_hash_replacement",
+    benchmark_dev_tool_map_hash_replacement,
+  );
 
   group.bench_function(
     "sources@repetitive_react_components_map",
