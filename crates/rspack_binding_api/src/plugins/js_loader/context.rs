@@ -7,7 +7,7 @@ use rspack_core::{
   ModuleExecutorHandle, ModuleIdentifier, ResolverFactory, RunnerContext,
 };
 use rspack_error::{ToStringResultToRspackResultExt, error};
-use rspack_loader_runner::State as LoaderState;
+use rspack_loader_runner::{LoaderMetadata, State as LoaderState};
 use rspack_napi::ThreadsafeOneShotRef;
 use rspack_tasks::within_compiler_context;
 use rustc_hash::FxHashMap as HashMap;
@@ -34,7 +34,6 @@ pub struct JsLoaderDescriptor {
   #[napi(ts_type = "string | RegExp")]
   pub code_filter: Option<Either<String, rspack_regex::RspackRegex>>,
   pub parallel: bool,
-  pub options_serialized: Option<Buffer>,
 }
 
 #[napi(object)]
@@ -52,16 +51,8 @@ fn into_js_code_filter(value: &CodeFilter) -> Either<String, rspack_regex::Rspac
   }
 }
 
-impl JsLoaderDescriptor {
-  fn from_loader_item(
-    value: &rspack_loader_runner::LoaderItem<RunnerContext>,
-    include_options: bool,
-  ) -> Self {
-    let options_serialized = include_options
-      .then(|| value.metadata())
-      .flatten()
-      .and_then(|metadata| metadata.serialized_options.as_deref())
-      .map(|bytes| Buffer::from(bytes.to_vec()));
+impl From<&rspack_loader_runner::LoaderItem<RunnerContext>> for JsLoaderDescriptor {
+  fn from(value: &rspack_loader_runner::LoaderItem<RunnerContext>) -> Self {
     Self {
       loader: value.request().to_string(),
       r#type: value.r#type().to_string(),
@@ -70,14 +61,7 @@ impl JsLoaderDescriptor {
         .filter()
         .and_then(|filter| filter.code().map(into_js_code_filter)),
       parallel: value.parallel(),
-      options_serialized,
     }
-  }
-}
-
-impl From<&rspack_loader_runner::LoaderItem<RunnerContext>> for JsLoaderDescriptor {
-  fn from(value: &rspack_loader_runner::LoaderItem<RunnerContext>) -> Self {
-    Self::from_loader_item(value, false)
   }
 }
 
@@ -106,7 +90,6 @@ where
         cache: false,
         code_filter: None,
         parallel: false,
-        options_serialized: None,
       };
     }
     Self {
@@ -115,7 +98,6 @@ where
       cache: false,
       code_filter: None,
       parallel: false,
-      options_serialized: None,
     }
   }
 }
@@ -217,6 +199,7 @@ pub struct JsLoaderContext {
   module_executor: Option<ModuleExecutorHandle>,
   resolver_factory: Arc<ResolverFactory>,
   worker: Option<WorkerLoaderContextData>,
+  loader_metadata: Vec<Option<Arc<LoaderMetadata>>>,
 }
 
 impl JsLoaderContext {
@@ -228,6 +211,7 @@ impl JsLoaderContext {
       module_executor,
       resolver_factory,
       worker: None,
+      loader_metadata: Vec::new(),
     }
   }
 
@@ -235,11 +219,13 @@ impl JsLoaderContext {
     module_executor: Option<ModuleExecutorHandle>,
     resolver_factory: Arc<ResolverFactory>,
     worker: WorkerLoaderContextData,
+    loader_metadata: Vec<Option<Arc<LoaderMetadata>>>,
   ) -> Self {
     Self {
       module_executor,
       resolver_factory,
       worker: Some(worker),
+      loader_metadata,
     }
   }
 }
@@ -247,21 +233,45 @@ impl JsLoaderContext {
 #[napi]
 impl JsLoaderContext {
   #[napi(getter)]
-  pub fn worker_context<'env>(
+  pub fn worker_context(&self) -> Option<JsWorkerLoaderContext> {
+    let worker = self.worker.as_ref()?;
+    Some(JsWorkerLoaderContext {
+      compiler_id: worker.compiler_id.as_u32(),
+      compilation_id: worker.compilation_id.0,
+      compiler_thread_id: worker.compiler_thread_id,
+    })
+  }
+
+  #[napi]
+  pub fn get_compiler_options_serialized<'env>(
     &self,
     env: &'env Env,
-  ) -> napi::Result<Option<JsWorkerLoaderContext<'env>>> {
-    let Some(worker) = self.worker.as_ref() else {
+  ) -> napi::Result<Option<BufferSlice<'env>>> {
+    let Some(bytes) = self
+      .worker
+      .as_ref()
+      .and_then(|worker| worker.options_serialized.as_deref())
+    else {
       return Ok(None);
     };
-    JsWorkerLoaderContext::new(
-      env,
-      worker.compiler_id,
-      worker.compilation_id,
-      worker.compiler_thread_id,
-      worker.options_serialized.as_deref(),
-    )
-    .map(Some)
+    BufferSlice::copy_from(env, bytes).map(Some)
+  }
+
+  #[napi]
+  pub fn get_loader_options_serialized<'env>(
+    &self,
+    env: &'env Env,
+    index: u32,
+  ) -> napi::Result<Option<BufferSlice<'env>>> {
+    let Some(bytes) = self
+      .loader_metadata
+      .get(index as usize)
+      .and_then(Option::as_deref)
+      .and_then(|metadata| metadata.serialized_options.as_deref())
+    else {
+      return Ok(None);
+    };
+    BufferSlice::copy_from(env, bytes).map(Some)
   }
 
   #[napi(ts_args_type = "options?: RawResolveOptionsWithDependencyType")]
@@ -351,6 +361,7 @@ impl JsLoaderContext {
   pub fn dispose(&mut self, env: &Env, module: Option<Object<'_>>) -> napi::Result<()> {
     self.module_executor = None;
     self.worker = None;
+    self.loader_metadata.clear();
     if let Some(module) = module {
       unsafe { module_bridge::unwrap(env.raw(), module.raw())? }.revoke_direct_access();
     }
@@ -412,33 +423,12 @@ pub struct JsLoaderRunResult {
 }
 
 #[napi(object, object_from_js = false)]
-pub struct JsWorkerLoaderContext<'a> {
+pub struct JsWorkerLoaderContext {
   #[napi(ts_type = "CompilerId")]
   pub compiler_id: u32,
   #[napi(ts_type = "CompilationId")]
   pub compilation_id: u32,
   pub compiler_thread_id: u32,
-  pub options_serialized: Option<BufferSlice<'a>>,
-}
-
-impl<'a> JsWorkerLoaderContext<'a> {
-  pub(crate) fn new(
-    env: &'a Env,
-    compiler_id: CompilerId,
-    compilation_id: CompilationId,
-    compiler_thread_id: u32,
-    options_serialized: Option<&[u8]>,
-  ) -> Result<Self> {
-    let options_serialized = options_serialized
-      .map(|bytes| BufferSlice::copy_from(env, bytes))
-      .transpose()?;
-    Ok(Self {
-      compiler_id: compiler_id.as_u32(),
-      compilation_id: compilation_id.0,
-      compiler_thread_id,
-      options_serialized,
-    })
-  }
 }
 
 /// V8 bytes owned by the native loader context, independent of any JS env.
@@ -517,19 +507,40 @@ impl JsLoaderRunRequest {
     let compiler_id = cx.context.compiler_id;
     let resource = cx.resource_data.resource().to_owned();
     let hot = cx.hot;
-    let loaders = cx
-      .loader_items
-      .iter()
-      .enumerate()
-      .map(|(index, item)| {
-        JsLoaderDescriptor::from_loader_item(item, is_parallel && execution_span.contains(&index))
-      })
-      .collect();
+    let loaders = cx.loader_items.iter().map(Into::into).collect();
+    let loader_metadata = if is_parallel
+      && cx
+        .loader_items
+        .get(execution_span.clone())
+        .is_some_and(|items| {
+          items.iter().any(|item| {
+            item
+              .metadata()
+              .is_some_and(|metadata| metadata.serialized_options.is_some())
+          })
+        }) {
+      cx.loader_items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+          execution_span
+            .contains(&index)
+            .then(|| item.metadata())
+            .flatten()
+            .filter(|metadata| metadata.serialized_options.is_some())
+            .cloned()
+        })
+        .collect()
+    } else {
+      Vec::new()
+    };
     let loader_state = cx.state().into();
     let module_executor = cx.context.module_executor.clone();
     let resolver_factory = cx.context.resolver_factory.clone();
     let context = match worker_context {
-      Some(worker) => JsLoaderContext::new_worker(module_executor, resolver_factory, worker),
+      Some(worker) => {
+        JsLoaderContext::new_worker(module_executor, resolver_factory, worker, loader_metadata)
+      }
       None => JsLoaderContext::new(module_executor, resolver_factory),
     };
     let module = if is_parallel {

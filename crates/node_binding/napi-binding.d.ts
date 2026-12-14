@@ -354,6 +354,8 @@ export declare class JsExportsInfo {
 
 export declare class JsLoaderContext {
   get workerContext(): JsWorkerLoaderContext | null
+  getCompilerOptionsSerialized(): Buffer | null
+  getLoaderOptionsSerialized(index: number): Buffer | null
   getResolver(options?: RawResolveOptionsWithDependencyType): JsResolver
   importModule(request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
   dispose(module?: Module): void
@@ -963,7 +965,6 @@ export interface JsLoaderDescriptor {
   cache: boolean
   codeFilter?: string | RegExp
   parallel: boolean
-  optionsSerialized?: Buffer
 }
 
 export interface JsLoaderItemState {
@@ -1637,7 +1638,6 @@ export interface JsWorkerLoaderContext {
   compilerId: CompilerId
   compilationId: CompilationId
   compilerThreadId: number
-  optionsSerialized?: Buffer
 }
 
 export interface KnownAssetInfo {
