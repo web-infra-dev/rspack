@@ -5,7 +5,7 @@ it("should not include sourcesContent if noSources option is used", function() {
   var mapString = Buffer.from(match[1], 'base64').toString('utf-8');
 	var map = JSON.parse(mapString);
 	expect(map).not.toHaveProperty("sourcesContent");
-	expect(/\.js(\?.+)?$/.test(map.file)).toBe(true);
+	expect(map.file).toBe(typeof module.id === "number" ? `${module.id}.js` : module.id);
 });
 
 if (Math.random() < 0) require("./test.js");
