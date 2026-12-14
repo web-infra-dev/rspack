@@ -44,6 +44,7 @@ it("should drop the wrapper for this-free exports and for every export when stri
 		["barrel_auto", "viaStrict", "\\("],
 		["barrel_loose", "fromAutoThis", "\\("],
 		["default_of_import", "default", "\\("],
+		["cjs_loose", "cjsThis", "\\("],
 		["cjs_auto", "cjsAuto", "\\("]
 	]) {
 		expect(source).toMatch(wrapped(module, name, open));

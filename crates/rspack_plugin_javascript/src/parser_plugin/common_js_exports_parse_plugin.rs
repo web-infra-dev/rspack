@@ -230,7 +230,7 @@ fn handle_assign_export(
     None,
     base,
     remaining.to_owned(),
-    assume_this_free_exports(parser),
+    remaining.len() == 1 && assume_this_free_exports(parser),
   )));
   parser.walk_expression(assign_expr.right(parser.ast.ast));
   Some(true)
