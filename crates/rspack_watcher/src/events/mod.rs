@@ -126,17 +126,24 @@ pub(crate) async fn process_watch_event(
       .get(owner)
       .is_some_and(|dw| dw.nested_watching && (entry.is_symlink || dw.links.is_some()))
   {
-    let link_target = if entry.is_symlink {
-      crate::scan::resolve_context_link(&os_dir_path(path), path, owner.as_path())
-        .filter(|(_, meta)| meta.is_file())
-        .map(|(target, _)| target)
+    let link_target = if entry.is_symlink
+      && let Some((resolved, meta)) =
+        crate::scan::resolve_context_link(&os_dir_path(path), path, owner.as_path())
+      && meta.is_file()
+      && !manager.is_ignored_path(resolved.as_path()).await
+    {
+      Some(resolved)
     } else {
       None
     };
-    let parent = link_target.as_ref().and_then(DirectoryWatcher::owner);
-    if let Some(mut dw) = manager.directories.get_mut(owner) {
+    let parent = manager.directories.get_mut(owner).and_then(|mut dw| {
+      if !dw.nested_watching {
+        return None;
+      }
+      let parent = link_target.as_ref().and_then(DirectoryWatcher::owner);
       dw.update_link(&manager.links, path, link_target);
-    }
+      parent
+    });
     if let (Some(disk), Some(dir)) = (disk_watcher, parent) {
       disk
         .lock()

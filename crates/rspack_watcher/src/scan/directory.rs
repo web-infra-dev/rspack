@@ -389,7 +389,7 @@ pub(super) async fn scan_watched_directory(
     ScanControl::Stop => return DirectoryScanOutcome::Stop,
   }
 
-  let accepted = if accepted_paths.is_empty() {
+  let mut accepted = if accepted_paths.is_empty() {
     Vec::new()
   } else {
     let real_dir_arg = real_dir.clone();
@@ -406,6 +406,25 @@ pub(super) async fn scan_watched_directory(
     .await
     .unwrap_or_default()
   };
+
+  // Keep the logical entry in the snapshot even when its target is ignored.
+  if follow_symlinks && !manager.has_no_ignored() {
+    for entry in &mut accepted {
+      let Some(target) = &entry.link_target else {
+        continue;
+      };
+      if manager.is_ignored_path(target.as_path()).await {
+        entry.link_target = None;
+      }
+      if manager.has_async_ignored() {
+        match task.control() {
+          ScanControl::Continue => {}
+          ScanControl::Restart => return DirectoryScanOutcome::Restart,
+          ScanControl::Stop => return DirectoryScanOutcome::Stop,
+        }
+      }
+    }
+  }
 
   let min_dir_start_time = manager.min_ancestor_dir_start_time(dir);
   let mut events = Vec::new();
