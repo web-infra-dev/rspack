@@ -76,6 +76,7 @@ impl WatcherManager {
       .check_target_on_attach(target, kind, logical_path, start_time)
       .map(|event_kind| (target_path.clone(), event_kind));
     Some(FileAttachOutcome {
+      absent: !dw.exists_on_disk,
       dir,
       needs_initial_scan,
       event,
@@ -117,12 +118,11 @@ impl WatcherManager {
     };
 
     if is_dir {
-      self.absent_dws.remove(&norm);
       if is_symlink {
         self.attach_symlink_parent_watch(&norm, false);
       }
     } else {
-      self.absent_dws.insert(norm.clone());
+      self.wait_in_parent(&norm);
     }
 
     DirAttachOutcome {
@@ -170,7 +170,7 @@ impl WatcherManager {
             )
           }
         };
-        self.absent_dws.remove(&child_dir);
+
         events.extend(attach.events);
         if attach.needs_scan {
           dirs_to_scan.push(child_dir);
@@ -250,7 +250,7 @@ impl WatcherManager {
       self.unsubscribe_parents(vec![norm]);
       return false;
     }
-    self.absent_dws.remove(&norm);
+
     added
   }
 }

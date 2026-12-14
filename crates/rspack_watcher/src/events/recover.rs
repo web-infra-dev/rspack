@@ -10,6 +10,7 @@ use super::associations::{
 };
 use crate::{
   EventBatch, FsEventKind,
+  analyzer::{Analyzer, RecommendedAnalyzer},
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
   scan::{DirWatchHook, ScannedEvent, scan_directory_tree},
@@ -75,49 +76,7 @@ pub(super) async fn scan_new_subdir(
   acc.record_scanned(manager, scanned);
 }
 
-/// Recover any absent explicit directories at or below `norm` (e.g. parent
-/// directory moved back into place, or explicit directory symlink appeared).
-/// O(1) when `absent_dws` is empty.
-pub(super) async fn recover_absent_explicit_dirs(
-  manager: &Arc<WatcherManager>,
-  norm: &InternedPath,
-  disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
-  acc: &mut RecoveryAccumulator,
-) {
-  if manager.absent_dws.is_empty() {
-    return;
-  }
-  let recovered_dirs: Vec<InternedPath> = manager
-    .absent_dws
-    .iter()
-    .filter(|entry| {
-      let candidate = entry.key();
-      (*candidate == *norm || candidate.starts_with(norm)) && os_dir_path(candidate).is_dir()
-    })
-    .map(|entry| entry.key().clone())
-    .collect();
-  for dir in recovered_dirs {
-    if manager.is_closed() {
-      break;
-    }
-    if !reattach_absent_explicit_dir(manager, &dir) {
-      continue;
-    }
-    let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
-    let scanned = scan_directory_tree(manager, vec![dir], false, watch_hook).await;
-    acc.record_scanned(manager, scanned);
-  }
-}
-
-fn reattach_absent_explicit_dir(manager: &WatcherManager, dir: &InternedPath) -> bool {
-  let still_explicit = manager
-    .directories
-    .get(dir)
-    .is_some_and(|dw| dw.has_explicit_directory_sub());
-  if !still_explicit {
-    return false;
-  }
-  manager.absent_dws.remove(dir);
+fn reattach_directory(manager: &WatcherManager, dir: &InternedPath, explicit: bool) {
   let dir_lstat = std::fs::symlink_metadata(os_dir_path(dir).as_ref()).ok();
   let dir_is_symlink = dir_lstat
     .as_ref()
@@ -143,10 +102,122 @@ fn reattach_absent_explicit_dir(manager: &WatcherManager, dir: &InternedPath) ->
     } else {
       dw.mark_exists_on_disk(true);
     }
-  } else {
-    return false;
   }
-  !(dir_is_symlink && !manager.attach_symlink_parent_watch(dir, true))
+  if explicit && dir_is_symlink {
+    manager.attach_symlink_parent_watch(dir, true);
+  }
+}
+
+fn arm_directory(dir: &InternedPath, disk: Option<&Arc<Mutex<DiskWatcher>>>) -> bool {
+  match disk {
+    Some(disk) => disk.lock().expect("lock disk watcher").arm_for_handoff(dir),
+    None => os_dir_path(dir).is_dir(),
+  }
+}
+
+pub(super) async fn resume_waiting_directories(
+  manager: &Arc<WatcherManager>,
+  analyzer: &RecommendedAnalyzer,
+  root: &InternedPath,
+  disk: Option<&Arc<Mutex<DiskWatcher>>>,
+  acc: &mut RecoveryAccumulator,
+) -> bool {
+  let mut pending = vec![root.clone()];
+  let mut resumed = false;
+  while let Some(dir) = pending.pop() {
+    if manager.is_closed() {
+      break;
+    }
+    if !manager.is_waiting_for_parent(&dir)
+      || manager.is_ignored_path(dir.as_ref()).await
+      || !arm_directory(&dir, disk)
+      || !manager.finish_parent_wait(&dir)
+    {
+      continue;
+    }
+    resumed = true;
+    analyzer.invalidate_path(&dir);
+    pending.extend(manager.waiting_children(&dir));
+    let explicit = manager
+      .directories
+      .get(&dir)
+      .is_some_and(|dw| dw.has_explicit_directory_sub());
+    reattach_directory(manager, &dir, explicit);
+    let Some((nested, subscribed)) = manager
+      .directories
+      .get(&dir)
+      .map(|dw| (dw.nested_watching, dw.has_any_subscriber()))
+    else {
+      continue;
+    };
+    if !nested && !subscribed {
+      continue;
+    }
+    let hook = disk.map(|disk| disk.as_ref() as &dyn DirWatchHook);
+    let scanned = scan_directory_tree(manager, vec![dir.clone()], false, hook).await;
+    if nested {
+      acc.record_scanned(manager, scanned);
+    } else {
+      acc.record_reappeared_entries(manager, scanned);
+    }
+    if explicit && &dir != root {
+      let assoc = collect_present_associations(
+        manager,
+        &dir,
+        &dir,
+        PresentPathKind::from_is_dir(true),
+        FsEventKind::Change,
+        None,
+      );
+      acc.dependencies.extend(assoc.dependencies);
+      for ev in assoc.raw {
+        acc.recovered.push(ev.path, ev.kind);
+      }
+    }
+  }
+  resumed
+}
+
+pub(crate) async fn check_parent_subscription(
+  manager: &Arc<WatcherManager>,
+  analyzer: &RecommendedAnalyzer,
+  child: &InternedPath,
+  disk: Option<&Arc<Mutex<DiskWatcher>>>,
+) -> Option<crate::ResolvedEvents> {
+  let parent = DirectoryWatcher::owner(child)?;
+  if !manager.is_waiting_for_parent(child) || manager.is_ignored_path(parent.as_ref()).await {
+    return None;
+  }
+  if !arm_directory(&parent, disk) {
+    if !os_dir_path(&parent).is_dir() {
+      manager.wait_in_parent(&parent);
+    }
+    return None;
+  }
+  // An unreadable directory also waits in its parent. Only retry its scan
+  // eagerly when it can be opened, otherwise wait for a real notification.
+  if std::fs::read_dir(os_dir_path(child).as_ref()).is_err() {
+    return None;
+  }
+  let mut acc = RecoveryAccumulator::default();
+  if !resume_waiting_directories(manager, analyzer, child, disk, &mut acc).await {
+    return None;
+  }
+  let mut direct = collect_present_associations(
+    manager,
+    child,
+    child,
+    PresentPathKind::from_is_dir(true),
+    FsEventKind::Change,
+    None,
+  );
+  direct.dependencies.extend(acc.dependencies);
+  (!direct.dependencies.is_empty()).then(|| crate::ResolvedEvents {
+    dependencies: direct.dependencies,
+    raw: direct.raw,
+    recovered: acc.recovered.into_vec(),
+    context_removal: None,
+  })
 }
 
 /// If a directory moved or appeared into place, recover watched non-nested
@@ -163,7 +234,9 @@ pub(super) async fn recover_reappeared_subtrees(
     .iter()
     .filter(|entry| {
       let dw = entry.value();
-      !dw.nested_watching
+      !dw.waiting_for_parent
+        && dw.exists_on_disk
+        && !dw.nested_watching
         && dw.has_any_subscriber()
         && (dw.path == *norm || dw.path.starts_with(norm))
     })
@@ -179,7 +252,10 @@ pub(super) async fn recover_reappeared_subtrees(
       .iter()
       .filter(|entry| {
         let dw = entry.value();
-        dw.nested_watching && (dw.path == *norm || dw.path.starts_with(norm))
+        !dw.waiting_for_parent
+          && dw.exists_on_disk
+          && dw.nested_watching
+          && (dw.path == *norm || dw.path.starts_with(norm))
       })
       .map(|entry| entry.key().clone())
       .collect();

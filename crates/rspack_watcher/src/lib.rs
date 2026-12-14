@@ -164,11 +164,11 @@ pub(crate) fn spawn_current_thread_runtime(
 #[inline(never)]
 fn merge_watch_patterns(
   explicit: Vec<WatchPattern>,
-  nested_dirs: Vec<InternedPath>,
+  additional_dirs: Vec<InternedPath>,
 ) -> Vec<WatchPattern> {
   let mut by_path: InternedPathMap<notify::RecursiveMode> =
     InternedPathMap::with_capacity_and_hasher(
-      explicit.len() + nested_dirs.len(),
+      explicit.len() + additional_dirs.len(),
       Default::default(),
     );
   for pattern in explicit {
@@ -182,7 +182,7 @@ fn merge_watch_patterns(
       })
       .or_insert(pattern.mode);
   }
-  for path in nested_dirs {
+  for path in additional_dirs {
     let key = watcher_manager::normalize_dir_path(&path);
     by_path
       .entry(key)
@@ -239,7 +239,15 @@ impl FsWatcher {
     let manager = Arc::new(WatcherManager::new(matcher, options.follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let disk_watcher_cell = USE_DIRECTORY_WATCHES.then(|| Arc::new(OnceLock::new()));
-    let trigger = Arc::new(Trigger::new(manager, tx, disk_watcher_cell.clone()));
+    let trigger = Arc::new(Trigger::new(
+      Arc::clone(&manager),
+      tx,
+      disk_watcher_cell.clone(),
+    ));
+    manager
+      .parent_trigger
+      .set(Arc::downgrade(&trigger))
+      .expect("new watcher manager");
     let analyzer = Arc::clone(&trigger.analyzer);
     let disk_watcher = Arc::new(Mutex::new(DiskWatcher::new(
       options.follow_symlinks,
@@ -508,7 +516,7 @@ impl FsWatcherInner {
     missing: (Vec<InternedPath>, Vec<InternedPath>),
     start_time: SystemTime,
   ) -> Result<subscriptions::SubscriptionDelta> {
-    let delta = self
+    let mut delta = self
       .state
       .update_with_start_time(files, directories, missing, start_time)
       .await?;
@@ -516,18 +524,16 @@ impl FsWatcherInner {
     let explicit_patterns = self.analyzer.analyze(self.state.view());
     let watch_result = {
       let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
-      let nested_dirs = if USE_DIRECTORY_WATCHES {
-        self.state.manager.active_nested_directories()
+      let additional_dirs = if USE_DIRECTORY_WATCHES {
+        self.state.manager.additional_watch_directories()
       } else {
         Vec::new()
       };
-      let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
+      let watch_patterns = merge_watch_patterns(explicit_patterns, additional_dirs);
       disk_watcher.watch(watch_patterns.into_iter())
     };
-    if let Err(error) = watch_result {
-      self.analyzer.invalidate_all();
-      return Err(error);
-    }
+    let recheck = watch_result.inspect_err(|_| self.analyzer.invalidate_all())?;
+    delta.dirs_to_scan.extend(recheck);
 
     Ok(delta)
   }

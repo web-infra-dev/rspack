@@ -90,7 +90,6 @@ impl WatcherManager {
       }
     });
     if detach_parent {
-      self.absent_dws.remove(&dir);
       self.detach_parent_watch(&dir);
     }
   }
@@ -166,7 +165,7 @@ impl WatcherManager {
       if dw.has_explicit_directory_sub() {
         return None;
       }
-      self.absent_dws.remove(&norm);
+
       (dw.take_watching_parent(), dw.parent_context.is_some())
     };
     if detach_parent {
@@ -310,20 +309,22 @@ impl WatcherManager {
   fn clear_directory_subtree_stack(&self, mut stack: Vec<InternedPath>) {
     while let Some(dir) = stack.pop() {
       let mut detach_parent = false;
+      let mut needs_parent = false;
       self.mutate_and_prune(&dir, &mut |dw| {
         let subdirs = dw.on_directory_removed();
         stack.extend(subdirs);
         dw.clear_parent_context();
-        if dw.has_explicit_directory_sub() {
-          self.absent_dws.insert(dir.clone());
-          false
-        } else {
+        if !dw.has_explicit_directory_sub() {
           dw.set_nested_watching(false);
-          self.absent_dws.remove(&dir);
+
           detach_parent = dw.take_watching_parent();
-          !dw.has_any_owner()
         }
+        needs_parent = dw.has_any_owner();
+        !needs_parent
       });
+      if needs_parent {
+        self.wait_in_parent(&dir);
+      }
       if detach_parent {
         self.detach_parent_watch(&dir);
       }

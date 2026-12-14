@@ -267,6 +267,9 @@ impl<'a> UpdateBatch<'a> {
       .state
       .manager
       .attach_file(target, sub_kind, logical_path, self.start_ms)?;
+    if outcome.absent {
+      self.state.manager.wait_in_parent(&outcome.dir);
+    }
     if outcome.needs_initial_scan {
       self.queue_scan_dir(outcome.dir);
     }

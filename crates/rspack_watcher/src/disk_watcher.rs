@@ -71,12 +71,16 @@ impl DiskWatcher {
   fn record_linux_inode(&mut self, path: &InternedPath, os_path: &Path) {
     use std::os::unix::fs::MetadataExt;
     if let Ok(meta) = std::fs::metadata(os_path) {
-      let inode = (meta.dev(), meta.ino());
-      if let Some(prev) = self.watched_inodes.insert(path.clone(), inode) {
-        self.decrement_inode_count(prev);
-      }
-      *self.inode_watch_counts.entry(inode).or_default() += 1;
+      self.set_linux_inode(path, (meta.dev(), meta.ino()));
     }
+  }
+
+  #[cfg(target_os = "linux")]
+  fn set_linux_inode(&mut self, path: &InternedPath, inode: (u64, u64)) {
+    if let Some(prev) = self.watched_inodes.insert(path.clone(), inode) {
+      self.decrement_inode_count(prev);
+    }
+    *self.inode_watch_counts.entry(inode).or_default() += 1;
   }
 
   #[cfg(target_os = "linux")]
@@ -99,15 +103,43 @@ impl DiskWatcher {
     (remaining > 0).then_some(inode)
   }
 
+  #[cfg(target_os = "linux")]
+  fn descendants_to_rearm(
+    &self,
+    stale_paths: &HashSet<InternedPath>,
+    new_patterns: &HashSet<WatchPattern>,
+  ) -> HashSet<InternedPath> {
+    // notify removes descendant descriptors along with a recursive ancestor.
+    let removed_roots: HashSet<_> = self
+      .watch_patterns
+      .iter()
+      .filter(|p| p.mode == notify::RecursiveMode::Recursive && stale_paths.contains(&p.path))
+      .map(|p| &p.path)
+      .collect();
+    if removed_roots.is_empty() {
+      return HashSet::default();
+    }
+    new_patterns
+      .iter()
+      .filter(|p| {
+        p.path
+          .ancestors()
+          .skip(1)
+          .any(|dir| removed_roots.contains(&InternedPath::from(dir)))
+      })
+      .map(|p| p.path.clone())
+      .collect()
+  }
+
   /// Watches the given path with the specified recursive mode.
   ///
   /// # Returns
   ///
-  /// * `rspack_error::Result<()>` - Ok if successful, otherwise an error.
+  /// * Directories that need a catch-up scan after replacing a recursive watch.
   pub fn watch(
     &mut self,
     patterns: impl Iterator<Item = WatchPattern>,
-  ) -> rspack_error::Result<()> {
+  ) -> rspack_error::Result<Vec<InternedPath>> {
     let new_patterns: HashSet<WatchPattern> = patterns
       .map(|pattern| WatchPattern {
         path: normalize_dir_path(&pattern.path),
@@ -126,7 +158,22 @@ impl DiskWatcher {
       .collect();
 
     #[cfg(target_os = "linux")]
-    let mut invalidated_inodes: HashSet<(u64, u64)> = HashSet::default();
+    let recheck = self.descendants_to_rearm(&stale_paths, &new_patterns);
+    #[cfg(not(target_os = "linux"))]
+    let recheck = HashSet::<InternedPath>::default();
+
+    #[cfg(target_os = "linux")]
+    let mut invalidated_inodes: HashSet<(u64, u64)> = recheck
+      .iter()
+      .filter_map(|dir| self.watched_inodes.get(dir))
+      .filter(|inode| {
+        self
+          .inode_watch_counts
+          .get(inode)
+          .is_some_and(|count| *count > 1)
+      })
+      .copied()
+      .collect();
 
     for path in &stale_paths {
       // A failed unwatch must not stop the new patterns from being watched. For example, on
@@ -174,7 +221,7 @@ impl DiskWatcher {
     }
 
     for pattern in new_patterns {
-      if self.watch_patterns.contains(&pattern) {
+      if !recheck.contains(&pattern.path) && self.watch_patterns.contains(&pattern) {
         continue;
       }
 
@@ -190,7 +237,46 @@ impl DiskWatcher {
       self.watch_patterns.insert(pattern);
     }
 
-    Ok(())
+    Ok(recheck.into_iter().collect())
+  }
+
+  /// Re-arm the path even when it is in the plan: after a move that cached
+  /// entry can still describe the old directory at this name.
+  pub(crate) fn arm_for_handoff(&mut self, dir: &InternedPath) -> bool {
+    let path = os_dir_path(dir);
+    let Ok(before) = std::fs::metadata(&*path) else {
+      return false;
+    };
+    if !before.is_dir() {
+      return false;
+    }
+    let Some(watcher) = self.inner.as_mut() else {
+      return false;
+    };
+    let mut pattern = WatchPattern {
+      path: dir.clone(),
+      mode: notify::RecursiveMode::Recursive,
+    };
+    if !self.watch_patterns.contains(&pattern) {
+      pattern.mode = notify::RecursiveMode::NonRecursive;
+    }
+    if let Err(error) = watcher.watch(path.as_std_path(), pattern.mode) {
+      tracing::debug!(?dir, %error, "could not arm directory during handoff");
+      return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+      use std::os::unix::fs::MetadataExt;
+      let Ok(after) = std::fs::metadata(&*path) else {
+        return false;
+      };
+      if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+        return false;
+      }
+      self.set_linux_inode(dir, (after.dev(), after.ino()));
+    }
+    self.watch_patterns.insert(pattern);
+    true
   }
 
   /// Adds non-recursive OS watches for newly discovered context subdirectories
