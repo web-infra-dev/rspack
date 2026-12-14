@@ -10,7 +10,9 @@ use napi::{
     Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
   },
 };
-use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
+use rspack_core::{
+  CompilationAssets, CompilerId, ExtraValue, FreezeLock, ModuleIdentifier, WeakBindingCell,
+};
 use rspack_intern::{Atom, IndexAtomMap};
 use rspack_napi::unknown_to_json_value;
 use rustc_hash::FxHashSet;
@@ -280,7 +282,12 @@ impl ToNapiValue for BuildInfo<'_> {
                 {
                   let value = object.get_named_property::<Unknown>(&name)?;
                   if let Some(json_value) = unknown_to_json_value(value)? {
-                    extras.insert(Atom::from(name), json_value);
+                    let extra = ExtraValue::from_serialize(&json_value).map_err(|err| {
+                      napi::Error::from_reason(format!(
+                        "Failed to serialize buildInfo extra value: {err}"
+                      ))
+                    })?;
+                    extras.insert(Atom::from(name), extra);
                   }
                 }
               }
@@ -314,7 +321,10 @@ impl ToNapiValue for BuildInfo<'_> {
           let extras = &module.build_info().extras;
           properties.reserve(extras.len());
           for (key, value) in extras.iter() {
-            let napi_val = ToNapiValue::to_napi_value(env, value)?;
+            let Some(json_value) = value.deserialize::<serde_json::Value>() else {
+              continue;
+            };
+            let napi_val = ToNapiValue::to_napi_value(env, &json_value)?;
             properties.push(
               Property::new()
                 .with_utf8_name(key.as_str())?

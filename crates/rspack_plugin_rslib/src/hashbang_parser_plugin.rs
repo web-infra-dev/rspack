@@ -20,7 +20,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for HashbangParserPlugin {
     parser
       .build_info
       .extras
-      .insert("hashbang", serde_json::Value::String(normalized_hashbang));
+      .insert("hashbang", normalized_hashbang);
 
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(
       hashbang.span(ast).into(),
