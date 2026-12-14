@@ -223,7 +223,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     } else {
       return None;
     };
-    let left = parser.evaluate_property_key(expr.left(ast))?;
+    let left = parser.evaluate_property_key(expr.left(ast), false)?;
     if left.kind != PropertyKeyKind::Static {
       return None;
     }

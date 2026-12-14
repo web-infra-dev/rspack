@@ -149,6 +149,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
       if !arg2.is_string() || arg2.could_have_side_effects() {
         return None;
       }
+      if let Some(state) = &mut parser.key_evaluation
+        && arg1.is_regexp()
+        && arg1.regexp().1.contains('g')
+      {
+        // A global replacement can insert a string at every boundary.
+        state.charge((param.string().len() + 1).saturating_mul(arg2.string().len()))?;
+      }
       let s = mock_javascript_replace(param.string(), &arg1, arg2.string())?;
       let mut res = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
       res.set_string(s);

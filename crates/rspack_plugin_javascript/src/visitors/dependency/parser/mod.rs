@@ -515,7 +515,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) statement_path: Vec<StatementPath>,
   pub(crate) prev_statement: Option<StatementPath>,
   pub is_esm: bool,
-  pub(crate) property_key_kind: Option<PropertyKeyKind>,
+  pub(crate) key_evaluation: Option<property_key::KeyEvaluation>,
   property_accesses: Vec<walk::PropertyAccess>,
   pub(crate) destructuring_assignment_properties: DestructuringAssignmentPropertiesMap,
   pub(crate) dynamic_import_references: ImportsReferencesState,
@@ -719,7 +719,7 @@ impl<'parser> JavascriptParser<'parser> {
       worker_index: 0,
       module_identifier,
       member_expr_in_optional_chain: false,
-      property_key_kind: None,
+      key_evaluation: None,
       property_accesses: Vec::new(),
       destructuring_assignment_properties: Default::default(),
       dynamic_import_references: Default::default(),
@@ -1809,10 +1809,8 @@ impl<'parser> JavascriptParser<'parser> {
   fn evaluating(&mut self, expr: Expr) -> Option<BasicEvaluatedExpression<'parser>> {
     let ast = self.ast.ast;
     let data = ast.expr_data(expr);
-    if let Some(kind) = &mut self.property_key_kind
-      && PropertyKeyKind::may_call_user_code(data)
-    {
-      *kind = (*kind).max(PropertyKeyKind::Runtime);
+    if let Some(state) = &mut self.key_evaluation {
+      state.enter(ast, expr, data)?;
     }
     match data {
       ExprData::TemplateLiteral(tpl) => eval::eval_tpl_expression(self, tpl),

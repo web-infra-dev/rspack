@@ -1891,7 +1891,7 @@ impl JavascriptParser<'_> {
           let name = match ast.property_key_data(member.property(ast)) {
             PropertyKeyData::IdentifierName(id) => Some(Atom::from(ast.get_utf8(id.name(ast)))),
             PropertyKeyData::Expr(key) => self
-              .evaluate_property_key(key)
+              .evaluate_property_key(key, false)
               .filter(|key| key.kind != PropertyKeyKind::Runtime)
               .map(|key| key.name),
           };
@@ -1901,7 +1901,7 @@ impl JavascriptParser<'_> {
           is_call = call;
         }
         PropertyAccess::In(expr) if expr.right(ast).span(ast) == span => {
-          if let Some(key) = self.evaluate_property_key(expr.left(ast))
+          if let Some(key) = self.evaluate_property_key(expr.left(ast), false)
             && key.kind != PropertyKeyKind::Runtime
           {
             names.push(key.name);

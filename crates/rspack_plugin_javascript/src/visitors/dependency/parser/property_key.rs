@@ -1,9 +1,12 @@
 use std::mem;
 
-use swc_next_ecma_ast::{Expr, ExprData};
+use rspack_util::SpanExt;
+use swc_next_ecma_ast::{Ast, Expr, ExprData, GetSpan};
 
 use super::JavascriptParser;
 use crate::{Atom, utils::eval::BasicEvaluatedExpression};
+
+const KEY_EVALUATION_BUDGET: usize = 4096;
 
 /// Evaluating an expression can only make the key less certain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -16,17 +19,47 @@ pub(crate) enum PropertyKeyKind {
   Runtime,
 }
 
-impl PropertyKeyKind {
-  // Calls (including implicit array coercion) can dispatch to user code.
-  pub(crate) fn may_call_user_code(data: ExprData) -> bool {
-    matches!(
+pub(crate) struct KeyEvaluation {
+  pub kind: PropertyKeyKind,
+  remaining: Option<usize>,
+  allow_runtime: bool,
+}
+
+impl KeyEvaluation {
+  pub(crate) fn charge(&mut self, bytes: usize) -> Option<()> {
+    if let Some(remaining) = &mut self.remaining {
+      if bytes > *remaining {
+        *remaining = 0;
+        self.kind = PropertyKeyKind::Runtime;
+        return None;
+      }
+      *remaining -= bytes;
+    }
+    Some(())
+  }
+
+  pub(super) fn enter(&mut self, ast: &Ast<'_>, expr: Expr, data: ExprData) -> Option<()> {
+    // Calls and implicit array coercion can dispatch to user code.
+    if matches!(
       data,
       ExprData::CallExpression(_)
         | ExprData::ChainExpression(_)
         | ExprData::TaggedTemplateExpression(_)
         | ExprData::ArrayExpression(_)
         | ExprData::NewExpression(_)
-    )
+    ) {
+      self.kind = PropertyKeyKind::Runtime;
+      if !self.allow_runtime {
+        return None;
+      }
+    }
+    // Charge each subtree before descending so a chain of additions pays
+    // for each growing prefix, even when the final key is short.
+    if self.remaining.is_some() {
+      let span = expr.span(ast);
+      self.charge((span.real_hi() - span.real_lo()) as usize)?;
+    }
+    Some(())
   }
 }
 
@@ -39,16 +72,26 @@ impl<'parser> JavascriptParser<'parser> {
   pub(crate) fn evaluate_key_expression(
     &mut self,
     expr: Expr,
+    inline: bool,
+    import_meta: bool,
   ) -> Option<(BasicEvaluatedExpression<'parser>, PropertyKeyKind)> {
-    let previous = self.property_key_kind.replace(PropertyKeyKind::Static);
+    let previous = self.key_evaluation.replace(KeyEvaluation {
+      kind: PropertyKeyKind::Static,
+      remaining: (!inline).then_some(KEY_EVALUATION_BUDGET),
+      // Only existing module requests and import.meta need runtime name hints.
+      allow_runtime: inline || import_meta,
+    });
     let value = self.evaluating(expr);
-    let kind =
-      mem::replace(&mut self.property_key_kind, previous).expect("key evaluation is active");
-    Some((value?, kind))
+    let state = mem::replace(&mut self.key_evaluation, previous).expect("key evaluation is active");
+    Some((value?, state.kind))
   }
 
-  pub(crate) fn evaluate_property_key(&mut self, expr: Expr) -> Option<EvaluatedPropertyKey> {
-    let (value, kind) = self.evaluate_key_expression(expr)?;
+  pub(crate) fn evaluate_property_key(
+    &mut self,
+    expr: Expr,
+    import_meta: bool,
+  ) -> Option<EvaluatedPropertyKey> {
+    let (value, kind) = self.evaluate_key_expression(expr, false, import_meta)?;
     if value.could_have_side_effects() || value.is_primitive_type() != Some(true) {
       return None;
     }

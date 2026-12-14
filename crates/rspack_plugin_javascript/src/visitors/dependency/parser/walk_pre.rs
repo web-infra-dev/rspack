@@ -231,7 +231,7 @@ impl JavascriptParser<'_> {
       let value = property.value(ast);
       let (id, can_mangle) = match ast.property_key_data(key) {
         PropertyKeyData::IdentifierName(id) => (Atom::from(ast.get_utf8(id.name(ast))), true),
-        PropertyKeyData::Expr(expr) => match self.evaluate_property_key(expr) {
+        PropertyKeyData::Expr(expr) => match self.evaluate_property_key(expr, import_meta) {
           Some(key) if key.kind == PropertyKeyKind::Static => (key.name, true),
           // Only static ESM imports check inferred names against provided
           // exports. A require receiver or an import promise can observe more.

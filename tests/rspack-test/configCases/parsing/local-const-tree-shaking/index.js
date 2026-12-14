@@ -7,6 +7,8 @@ import { obj, unusedUsed } from "./values?nested";
 import * as Unicode from "./values?unicode";
 import * as ArrayKeyNs from "./camera?array-key";
 import * as LongKeyNs from "./camera?long-key";
+import * as BudgetNs from "./camera?budget";
+import * as ComputedNs from "./camera?computed";
 import * as BigIntNs from "./camera?bigint-key";
 import * as SliceNs from "./camera?slice-key";
 import * as MethodNs from "./camera?method-key";
@@ -92,17 +94,18 @@ it("keeps the runtime result of a replaced string method", () => {
   let camera, hasCamera, urls;
   try {
     globalThis.String.prototype.slice = () => "Camera";
-    const key = "Unused".slice(0);
+    const key = true ? "Unused".slice(0) : "Camera";
     camera = MethodNs[key];
     hasCamera = "missing".slice(0) in SliceNs;
     globalThis.String.prototype.slice = () => "url";
-    urls = readRuntimeKey();
+    const { ["webpack".slice(0)]: url } = import.meta;
+    urls = [url, ...readRuntimeKey()];
   } finally {
     globalThis.String.prototype.slice = original;
   }
   expect(camera()).toBe("camera");
   expect(hasCamera).toBe(true);
-  expect(urls).toEqual([directUrl, directUrl]);
+  expect(urls).toEqual([import.meta.url, directUrl, directUrl]);
   expect(readRuntimeKey.toString()).not.toContain("main:");
   expect(SliceNs.unusedUsed).toBe(true);
 });
@@ -201,13 +204,21 @@ it("handles primitive keys and bails out on untracked keys", () => {
 
   const array = ["Camera"], emoji = "😀Camera";
   const s64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-  const tooLong = s64 + s64 + s64 + s64 + "x";
+  const s256 = s64 + s64 + s64 + s64;
+  const tooLong = s256 + "x";
   const { [emoji.slice(2)]: slicedCam } = SliceNs;
   expect(ArrayKeyNs[array]()).toBe("camera");
   expect(ArrayKeyNs.unusedUsed).toBe(true);
   expect(tooLong in LongKeyNs).toBe(false);
   expect(LongKeyNs.unusedUsed).toBe(true);
   expect(slicedCam()).toBe("camera");
+
+  // The final key is short, but the aliases and intermediate strings exceed 4 KiB.
+  const s1024 = s256 + s256 + s256 + s256;
+  const key = s1024 + s1024 + s1024 + s1024 ? "Camera" : "Unused";
+  expect([BudgetNs[key](), BudgetNs.unusedUsed]).toEqual(["camera", true]);
+  expect(ComputedNs[s1024 + s1024 + s1024 + s1024 ? "Camera" : "Unused"]()).toBe("camera");
+  expect(ComputedNs.unusedUsed).toBe(true);
 });
 
 it("distinguishes lone surrogates from the replacement character in property keys", () => {

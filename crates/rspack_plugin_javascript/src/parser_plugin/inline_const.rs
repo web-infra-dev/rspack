@@ -56,7 +56,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
   ) -> Option<BasicEvaluatedExpression<'p>> {
     let kind = match for_name {
       INLINABLE_CONST_TAG => PropertyKeyKind::Preserve,
-      KEY_CONST_TAG if parser.property_key_kind.is_some() => PropertyKeyKind::Preserve,
+      KEY_CONST_TAG if parser.key_evaluation.is_some() => PropertyKeyKind::Preserve,
       EVALUATED_CONST_TAG => PropertyKeyKind::Runtime,
       _ => return None,
     };
@@ -66,8 +66,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
       .definitions_db
       .expect_get_tag_info(parser.current_tag_info?);
     let data = ConstValueData::downcast_ref(tag_info.data.as_deref()?);
-    if let Some(current) = &mut parser.property_key_kind {
-      *current = (*current).max(kind);
+    if let Some(state) = &mut parser.key_evaluation {
+      state.kind = state.kind.max(kind);
+      if let EvaluatedConstValue::String(value) = &data.value {
+        state.charge(value.len())?;
+      }
     }
     Some(match &data.value {
       EvaluatedConstValue::Null => evaluate_to_null(start, end),
@@ -96,12 +99,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
     let name = declarator.id(ast).as_binding_identifier(ast)?;
     let init = declarator.init(ast)?;
     let inline = self.inline && parser.is_top_level_scope();
-    if !inline && PropertyKeyKind::may_call_user_code(ast.expr_data(init)) {
-      return None;
-    }
     // Evaluate once in the declaration scope. Local values are only visible
     // during property-key inference, never during ordinary constant folding.
-    let (evaluated, kind) = parser.evaluate_key_expression(init)?;
+    let (evaluated, kind) = parser.evaluate_key_expression(init, inline, false)?;
     let value = to_evaluated_const_value(&evaluated)?;
     // Keep top-level request evaluation without treating calls as export keys
     // or inlining their result in another module.
