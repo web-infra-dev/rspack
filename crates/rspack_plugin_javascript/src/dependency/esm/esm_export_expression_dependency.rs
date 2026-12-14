@@ -6,7 +6,7 @@ use rspack_core::{
   DependencyId, DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType,
   DependencyType, ESMExportBinding, ESMExportInitFragment, EvaluatedInlinableValue,
   ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId,
-  LazyUntil, ModuleGraph, ModuleGraphCacheArtifact, SideEffectsStateArtifact, TemplateContext,
+  LazyRole, ModuleGraph, ModuleGraphCacheArtifact, SideEffectsStateArtifact, TemplateContext,
   TemplateReplaceSource, UsedName, property_access, rspack_sources::ReplacementEnforce,
 };
 
@@ -133,8 +133,8 @@ impl Dependency for ESMExportExpressionDependency {
     ForwardId::Id(JS_DEFAULT_KEYWORD.clone())
   }
 
-  fn lazy_until(&self) -> Option<LazyUntil> {
-    Some(LazyUntil::Local(JS_DEFAULT_KEYWORD.clone()))
+  fn lazy_role(&self) -> Option<LazyRole> {
+    Some(LazyRole::LocalExport(JS_DEFAULT_KEYWORD.clone()))
   }
 }
 
