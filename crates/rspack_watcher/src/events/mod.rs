@@ -5,7 +5,7 @@ mod remove;
 
 use std::sync::{Arc, Mutex};
 
-use associations::{PresentPathKind, collect_present_associations};
+use associations::{PresentPathKind, UniqueEvents, collect_present_associations};
 use present::{PresentEntry, PresentUpdate, update_present_entry};
 use recover::{
   RecoveryAccumulator, recover_absent_explicit_dirs, recover_reappeared_subtrees, scan_new_subdir,
@@ -15,7 +15,7 @@ use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 
 use crate::{
-  FsEventKind, ResolvedEvents,
+  EventBatch, FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
@@ -71,14 +71,62 @@ pub(crate) async fn process_watch_event(
   origin: EventOrigin,
   disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
 ) -> Option<ResolvedEvents> {
-  let appeared = matches!(origin, EventOrigin::Disk { appeared: true })
-    || (matches!(origin, EventOrigin::Injected) && kind == FsEventKind::Create);
-
-  let target = EventTarget::new(path);
-  if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(target.path.as_ref()).await {
+  if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(path.as_ref()).await {
     return None;
   }
 
+  let logical = process_accepted_event(manager, analyzer, path, kind, origin, disk_watcher).await;
+  if !manager.follow_symlinks || !matches!(origin, EventOrigin::Injected) {
+    return logical;
+  }
+
+  // Virtual files can be absent even when a parent resolves through a link.
+  let resolved = crate::link_resolver::LinkResolver::default().resolve(path);
+  let physical = &resolved[0];
+  if physical == path || manager.is_ignored_path(physical.as_ref()).await {
+    return logical;
+  }
+  analyzer.invalidate_path(physical);
+  let physical_events =
+    process_accepted_event(manager, analyzer, physical, kind, origin, disk_watcher).await;
+  match (logical, physical_events) {
+    (Some(mut events), Some(other)) => {
+      merge_events(&mut events.dependencies, other.dependencies);
+      merge_events(&mut events.raw, other.raw);
+      merge_events(&mut events.recovered, other.recovered);
+      events.context_removal = events.context_removal.or(other.context_removal);
+      Some(events)
+    }
+    (events, None) | (None, events) => events,
+  }
+}
+
+fn merge_events(events: &mut EventBatch, additional: EventBatch) {
+  if events.is_empty() {
+    *events = additional;
+    return;
+  }
+  if additional.is_empty() {
+    return;
+  }
+  let mut unique = UniqueEvents::default();
+  for event in events.drain(..).chain(additional) {
+    unique.push(event.path, event.kind);
+  }
+  *events = unique.into_vec();
+}
+
+async fn process_accepted_event(
+  manager: &Arc<WatcherManager>,
+  analyzer: &Arc<RecommendedAnalyzer>,
+  path: &InternedPath,
+  kind: FsEventKind,
+  origin: EventOrigin,
+  disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
+) -> Option<ResolvedEvents> {
+  let appeared = matches!(origin, EventOrigin::Disk { appeared: true })
+    || (matches!(origin, EventOrigin::Injected) && kind == FsEventKind::Create);
+  let target = EventTarget::new(path);
   if matches!(origin, EventOrigin::Disk { .. }) && !is_relevant_disk_event(manager, &target) {
     return None;
   }

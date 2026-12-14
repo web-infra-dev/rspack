@@ -5,7 +5,7 @@ use rspack_core::{
   DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ESMExportBinding, ESMExportInitFragment,
   EvaluatedInlinableValue, ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec,
-  ExportsSpec, LazyUntil, ModuleGraph, ModuleGraphCacheArtifact, SideEffectsStateArtifact,
+  ExportsSpec, LazyRole, ModuleGraph, ModuleGraphCacheArtifact, SideEffectsStateArtifact,
   TSEnumValue, TemplateContext, TemplateReplaceSource, UsedName,
 };
 
@@ -123,8 +123,8 @@ impl Dependency for ESMExportSpecifierDependency {
     rspack_core::AffectType::False
   }
 
-  fn lazy_until(&self) -> Option<LazyUntil> {
-    Some(LazyUntil::Local(self.name.clone()))
+  fn lazy_role(&self) -> Option<LazyRole> {
+    Some(LazyRole::LocalExport(self.name.clone()))
   }
 }
 
