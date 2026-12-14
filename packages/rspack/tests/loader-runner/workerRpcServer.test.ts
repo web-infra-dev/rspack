@@ -415,4 +415,31 @@ describe('loader-runner WorkerRpcServer lifecycle', () => {
       },
     });
   });
+
+  it('reports done-error when flushing an uncloneable log entry fails', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      await runWorkerLoaderTest({
+        loaderFileName: 'uncloneable-log-loader.mjs',
+        loaderCode: [
+          'export default function(source) {',
+          '  this.getLogger("test").log(() => {});',
+          '  return source;',
+          '}',
+        ].join('\n'),
+        handleIncomingRequest: () => undefined,
+        async verify(promise) {
+          await expect(promise).rejects.toThrow(/could not be cloned/i);
+          expect(unhandled).toEqual([]);
+        },
+      });
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });

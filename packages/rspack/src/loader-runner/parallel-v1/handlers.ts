@@ -2,13 +2,33 @@ import {
   pickCustomBuildInfoFields,
   replaceCustomBuildInfoFields,
 } from '../../BuildInfo';
+import type { Compilation } from '../../Compilation';
 import type { Compiler } from '../../Compiler';
 import type { LoaderContext } from '../../config/adapterRuleUse';
-import type { Logger } from '../../logging/Logger';
+import { LOG_SYMBOL } from '../../logging/Logger';
 import { deserializeError } from '../../util/worker/error';
 import type { WorkerError } from '../../util/worker/types';
 import { wrapInitialPathInfo } from '../shared';
-import { type HandleIncomingRequest, RequestType } from './protocol';
+import {
+  type HandleIncomingRequest,
+  RequestType,
+  type WorkerLogEntry,
+} from './protocol';
+
+function flushWorkerLogs(
+  compilation: Compilation,
+  logs: WorkerLogEntry[],
+): void {
+  let lastName: string | undefined;
+  let lastLogger: ReturnType<Compilation['getLogger']> | undefined;
+  for (const { name, type, args: logArgs } of logs) {
+    if (name !== lastName) {
+      lastName = name;
+      lastLogger = compilation.getLogger(name);
+    }
+    lastLogger![LOG_SYMBOL](type, logArgs);
+  }
+}
 
 function deserializeEmittedError(workerError: WorkerError): WorkerError {
   const error = deserializeError(workerError);
@@ -20,7 +40,6 @@ export function createParallelV1Handlers(
   compiler: Compiler,
   loaderContext: LoaderContext,
 ): { handleIncomingRequest: HandleIncomingRequest } {
-  let loggers: Logger[] | undefined;
   return {
     handleIncomingRequest(requestType, ...args) {
       switch (requestType) {
@@ -77,11 +96,8 @@ export function createParallelV1Handlers(
             );
           });
         }
-        case RequestType.GetLogger: {
-          const [id, name, method, logArgs] = args;
-          loggers ??= [];
-          const logger = (loggers[id] ??= loaderContext.getLogger(name));
-          (logger as any)[method](...logArgs);
+        case RequestType.FlushLogs: {
+          flushWorkerLogs(compiler._lastCompilation!, args[0]);
           break;
         }
         case RequestType.EmitError: {
