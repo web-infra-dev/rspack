@@ -15,7 +15,9 @@ use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_mana
 pub struct DiskWatcher {
   /// The actual file system watcher from the `notify` crate.
   inner: Option<RecommendedWatcher>,
-  watch_patterns: InternedPathMap<RecursiveMode>,
+  // A failed replacement may leave the old watch active or remove it. Keep the
+  // path for cleanup, but retry any requested mode on the next watch cycle.
+  watch_patterns: InternedPathMap<Option<RecursiveMode>>,
 }
 
 impl DiskWatcher {
@@ -87,13 +89,14 @@ impl DiskWatcher {
 
     // notify 9 replaces the mode when watching the same path again.
     for (path, mode) in desired {
-      if self.watch_patterns.get(&path) == Some(&mode) {
+      if self.watch_patterns.get(&path).copied().flatten() == Some(mode) {
         continue;
       }
-      watcher
-        .watch(os_dir_path(&path).as_std_path(), mode)
-        .map_err(|e| rspack_error::error!(e.to_string()))?;
-      self.watch_patterns.insert(path, mode);
+      let result = watcher.watch(os_dir_path(&path).as_std_path(), mode);
+      self
+        .watch_patterns
+        .insert(path, result.is_ok().then_some(mode));
+      result.map_err(|e| rspack_error::error!(e.to_string()))?;
     }
     Ok(())
   }
@@ -111,7 +114,7 @@ impl DiskWatcher {
           .watch(os_dir_path(&path).as_std_path(), mode)
           .is_ok()
       {
-        self.watch_patterns.insert(path, mode);
+        self.watch_patterns.insert(path, Some(mode));
       }
     }
   }

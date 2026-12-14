@@ -70,3 +70,68 @@ async fn readding_a_missing_dependency_restores_recursive_coverage() {
   }
   watcher.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn failed_downgrade_retries_the_original_recursive_mode() {
+  use std::os::unix::fs::PermissionsExt;
+
+  #[derive(Clone)]
+  struct Events(mpsc::UnboundedSender<Result<FxHashSet<String>, String>>);
+
+  impl EventHandler for Events {}
+
+  impl EventAggregateHandler for Events {
+    fn on_event_handle(&self, changed: FxHashSet<String>, _: FxHashSet<String>) {
+      self.0.send(Ok(changed)).expect("send changes");
+    }
+
+    fn on_error(&self, error: rspack_error::Error) {
+      self.0.send(Err(error.to_string())).expect("send error");
+    }
+  }
+
+  let tmp = tempfile::tempdir().unwrap();
+  let root = tmp.path().canonicalize().unwrap().assert_utf8();
+  let entry = root.join("index.js");
+  let missing = InternedPath::from(root.join("generated/optional.js"));
+  fs::File::create(&entry)
+    .unwrap()
+    .set_modified(SystemTime::now() - Duration::from_secs(60))
+    .unwrap();
+
+  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let (tx, mut rx) = mpsc::unbounded_channel();
+  let events = Events(tx);
+  let watch =
+    |file: Option<InternedPath>, add: Option<InternedPath>, remove: Option<InternedPath>| {
+      watcher.watch(
+        (file.into_iter(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        (add.into_iter(), remove.into_iter()),
+        SystemTime::now(),
+        Box::new(events.clone()),
+        Box::new(events.clone()),
+      )
+    };
+
+  watch(Some(InternedPath::from(entry.as_path())), None, None).await;
+  watch(None, Some(missing.clone()), None).await;
+  // Allow stat but deny inotify_add_watch after notify removes the recursive watch.
+  fs::set_permissions(&root, fs::Permissions::from_mode(0o111)).unwrap();
+  let can_read = fs::read_dir(&root).is_ok();
+  watch(None, None, Some(missing.clone())).await;
+  fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+  if !can_read {
+    assert!(rx.try_recv().expect("expected failed downgrade").is_err());
+  }
+
+  watch(None, Some(missing), None).await;
+  fs::write(&entry, "updated").unwrap();
+  let changed = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    .await
+    .expect("no edit after restoring the original mode")
+    .expect("watcher closed")
+    .expect("watch failed");
+  assert!(changed.contains(entry.as_str()));
+  watcher.close().await.unwrap();
+}
