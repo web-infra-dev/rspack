@@ -377,6 +377,7 @@ let x = 0;
         lang: Lang::Ts,
         preserve_parens: false,
         comments: CommentMode::Flat,
+        ..Options::default()
       },
       TokenParserConfig,
     )

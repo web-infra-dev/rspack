@@ -186,6 +186,7 @@ fn parse_benchmark_program(
       },
       preserve_parens: false,
       comments: CommentMode::Flat,
+      ..Options::default()
     },
     TokenParserConfig,
   )
