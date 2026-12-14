@@ -10,7 +10,6 @@ import type { ResolveCallback } from '../config/adapterRuleUse';
 import * as swc from '../swc';
 import { cleverMerge } from '../util/cleverMerge';
 import { createHash } from '../util/createHash';
-import { absolutify, contextify } from '../util/identifier';
 import { WorkerRpcClient } from '../util/worker/client';
 import { serializeError } from '../util/worker/error';
 import {
@@ -25,6 +24,11 @@ import {
   type LoaderSyncRequestMap,
   RequestType,
 } from './protocol';
+import {
+  createLoaderUtils,
+  defineLoaderDataProperty,
+  defineLoaderRequestProperties,
+} from './shared';
 import { convertArgs, getLoaderOptions, runSyncOrAsync } from './utils';
 
 interface WorkerOptions {
@@ -244,24 +248,11 @@ async function loaderImpl(
     },
   };
 
-  let absolutifyRequest: ReturnType<typeof absolutify.bindCache> | undefined;
-  let contextifyRequest: ReturnType<typeof contextify.bindCache> | undefined;
-
-  loaderContext.utils = {
-    absolutify: (context, request) => {
-      absolutifyRequest ??= absolutify.bindCache(undefined);
-      return absolutifyRequest(context, request);
-    },
-    contextify: (context, request) => {
-      contextifyRequest ??= contextify.bindCache(undefined);
-      return contextifyRequest(context, request);
-    },
-    createHash: (type) => {
-      return createHash(
-        type || loaderContext._compilation.outputOptions.hashFunction!,
-      );
-    },
-  };
+  loaderContext.utils = createLoaderUtils(
+    loaderContext.context,
+    undefined,
+    () => loaderContext._compilation.outputOptions.hashFunction,
+  );
 
   loaderContext._compiler = {
     ...loaderContext._compiler,
@@ -379,59 +370,7 @@ async function loaderImpl(
   };
 
   loaderContext.fs = fs;
-
-  Object.defineProperty(loaderContext, 'request', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'remainingRequest', {
-    enumerable: true,
-    get: () => {
-      if (
-        loaderContext.loaderIndex >= loaderContext.loaders.length - 1 &&
-        !loaderContext.resource
-      )
-        return '';
-      return loaderContext.loaders
-        .slice(loaderContext.loaderIndex + 1)
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!');
-    },
-  });
-  Object.defineProperty(loaderContext, 'currentRequest', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .slice(loaderContext.loaderIndex)
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'previousRequest', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .slice(0, loaderContext.loaderIndex)
-        .map((o) => o.request)
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'query', {
-    enumerable: true,
-    get: () => {
-      const entry = loaderContext.loaders[loaderContext.loaderIndex];
-      return entry.options && typeof entry.options === 'object'
-        ? entry.options
-        : entry.ident && entry.options === undefined
-          ? ''
-          : entry.query;
-    },
-  });
-
+  defineLoaderRequestProperties(loaderContext);
   loaderContext.getOptions = () => getLoaderOptions(loaderContext);
 
   loaderContext.cacheable = function cacheable(flag?: boolean) {
@@ -439,14 +378,7 @@ async function loaderImpl(
       queueSideEffect(client.send(RequestType.SetCacheable, false));
     }
   };
-
-  Object.defineProperty(loaderContext, 'data', {
-    enumerable: true,
-    get: () => loaderContext.loaders[loaderContext.loaderIndex].data,
-    set: (value) => {
-      loaderContext.loaders[loaderContext.loaderIndex].data = value;
-    },
-  });
+  defineLoaderDataProperty(loaderContext);
 
   const shouldYieldToMainThread = (currentLoaderObject: any) => {
     if (!currentLoaderObject?.parallel) {

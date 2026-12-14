@@ -36,6 +36,7 @@ import {
   type LoaderObjectOptions,
   LoaderResolverCache,
   pushFormattedDiagnostic,
+  wrapInitialPathInfo,
 } from './shared';
 import {
   convertArgs,
@@ -453,12 +454,7 @@ export async function runLoaders(
             const data = args[1];
             const initialInfo = args[2];
             return compiler._lastCompilation!.getPathWithInfo(
-              initialInfo
-                ? (_pathData, info) => {
-                    Object.assign(info!, initialInfo);
-                    return filename;
-                  }
-                : filename,
+              wrapInitialPathInfo(filename, initialInfo),
               data,
             );
           }
@@ -472,12 +468,7 @@ export async function runLoaders(
             const data = args[1];
             const initialInfo = args[2];
             return compiler._lastCompilation!.getAssetPathWithInfo(
-              initialInfo
-                ? (_pathData, info) => {
-                    Object.assign(info!, initialInfo);
-                    return filename;
-                  }
-                : filename,
+              wrapInitialPathInfo(filename, initialInfo),
               data,
             );
           }
