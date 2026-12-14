@@ -652,7 +652,7 @@ impl EntrySubscriberTable {
       .map(|(target, subs)| {
         (
           target.as_interned().clone(),
-          subs.file_or_missing_logical_paths(true, false),
+          subs.file_or_missing_logical_paths(true, true),
         )
       })
       .collect()
