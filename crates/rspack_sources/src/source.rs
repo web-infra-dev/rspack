@@ -17,6 +17,10 @@ pub type BoxSource = Arc<dyn Source>;
 /// Whether a built-in source returns a Buffer without materializing its content.
 pub fn is_buffer_source(source: &dyn Source) -> bool {
   let source = source.as_any();
+  // BoxSource itself implements Source and can wrap another BoxSource.
+  if let Some(source) = source.downcast_ref::<BoxSource>() {
+    return is_buffer_source(source.as_ref());
+  }
   if source.is::<RawBufferSource>() {
     return true;
   }

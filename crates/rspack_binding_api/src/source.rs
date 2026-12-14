@@ -325,7 +325,7 @@ impl JsNativeSource {
 
   #[napi]
   pub fn get_text<'a>(&self, env: &'a Env) -> Result<JsString<'a>> {
-    env.create_string(&self.inner.source().into_string_lossy())
+    env.create_string(self.inner.source().into_string_lossy())
   }
 
   #[napi(factory, ts_args_type = "source: JsSourceFromJs")]
