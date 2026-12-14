@@ -18,6 +18,7 @@ use crate::{
 pub(super) struct RemoveOptions {
   pub(super) initial_missing: bool,
   pub(super) is_scan: bool,
+  pub(super) is_disk: bool,
   pub(super) now: u64,
 }
 
@@ -203,7 +204,7 @@ fn clear_removed_target(
           .files
           .get(target.path)
           .is_some_and(|rec| rec.time.is_some());
-      let already_reported_absent = !options.is_scan
+      let already_reported_absent = options.is_disk
         && !was_dir
         && dw
           .files

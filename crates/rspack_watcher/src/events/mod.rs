@@ -102,6 +102,7 @@ pub(crate) async fn process_watch_event(
         RemoveOptions {
           initial_missing,
           is_scan: matches!(origin, EventOrigin::Scan),
+          is_disk: matches!(origin, EventOrigin::Disk { .. }),
           now,
         },
       );
