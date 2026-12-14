@@ -234,7 +234,8 @@ it("distinguishes lone surrogates from the replacement character in property key
 
 it("resolves identifiers in the scope of the initializer", () => {
   function read(prefix) {
-    return [ScopedNs[scopedKey](), prefix];
+    const alias = scopedKey;
+    return [ScopedNs[alias](), prefix];
   }
   expect(read("Unused")).toEqual(["camera", "Unused"]);
   expect(ScopedNs.unusedUsed).toBe(false);

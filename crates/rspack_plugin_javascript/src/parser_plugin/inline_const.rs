@@ -9,7 +9,10 @@ use crate::{
     BasicEvaluatedExpression, evaluate_to_boolean, evaluate_to_null, evaluate_to_number,
     evaluate_to_string, evaluate_to_undefined,
   },
-  visitors::{JavascriptParser, PropertyKeyKind, TagInfoData, scope_info::VariableInfoFlags},
+  visitors::{
+    CallHooksName, JavascriptParser, PropertyKeyKind, TagInfoData,
+    scope_info::{TagInfo, VariableInfoFlags},
+  },
 };
 
 pub const INLINABLE_CONST_TAG: &str = "inlinable const";
@@ -33,6 +36,17 @@ pub struct ConstValueData {
   pub value: EvaluatedConstValue,
 }
 
+impl ConstValueData {
+  fn from_tag(tag: &TagInfo) -> Option<(&Self, PropertyKeyKind)> {
+    let kind = match tag.tag {
+      INLINABLE_CONST_TAG | KEY_CONST_TAG => PropertyKeyKind::Preserve,
+      EVALUATED_CONST_TAG => PropertyKeyKind::Runtime,
+      _ => return None,
+    };
+    Some((Self::downcast_ref(tag.data.as_deref()?), kind))
+  }
+}
+
 #[derive(Default)]
 pub struct ConstValuePlugin {
   inline: bool,
@@ -54,18 +68,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
     start: u32,
     end: u32,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    let kind = match for_name {
-      INLINABLE_CONST_TAG => PropertyKeyKind::Preserve,
-      KEY_CONST_TAG if parser.key_evaluation.is_some() => PropertyKeyKind::Preserve,
-      EVALUATED_CONST_TAG => PropertyKeyKind::Runtime,
-      _ => return None,
-    };
-    // Propagate constants so intra-module consumers and subsequent const declarations can evaluate
-    // them independent of the cross-module inlineExports SHORT_SIZE threshold.
-    let tag_info = parser
+    let tag = parser
       .definitions_db
       .expect_get_tag_info(parser.current_tag_info?);
-    let data = ConstValueData::downcast_ref(tag_info.data.as_deref()?);
+    if tag.tag != for_name || (for_name == KEY_CONST_TAG && parser.key_evaluation.is_none()) {
+      return None;
+    }
+    let (data, kind) = ConstValueData::from_tag(tag)?;
     if let Some(state) = &mut parser.key_evaluation {
       state.kind = state.kind.max(kind);
       if let EvaluatedConstValue::String(value) = &data.value {
@@ -99,10 +108,20 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
     let name = declarator.id(ast).as_binding_identifier(ast)?;
     let init = declarator.init(ast)?;
     let inline = self.inline && parser.is_top_level_scope();
-    // Evaluate once in the declaration scope. Local values are only visible
-    // during property-key inference, never during ordinary constant folding.
-    let (evaluated, kind) = parser.evaluate_key_expression(init, inline, false)?;
-    let value = to_evaluated_const_value(&evaluated)?;
+    // Resolve aliases in the declaration scope and share their stored strings.
+    let alias = init.as_identifier_reference(ast).and_then(|id| {
+      id.call_hooks_name(parser, |parser, _| {
+        let tag = parser
+          .definitions_db
+          .expect_get_tag_info(parser.current_tag_info?);
+        let (data, kind) = ConstValueData::from_tag(tag)?;
+        Some((data.value.clone(), kind))
+      })
+    });
+    let (value, kind) = alias.or_else(|| {
+      let (evaluated, kind) = parser.evaluate_key_expression(init, inline, false)?;
+      Some((to_evaluated_const_value(&evaluated)?, kind))
+    })?;
     // Keep top-level request evaluation without treating calls as export keys
     // or inlining their result in another module.
     let tag = match kind {
