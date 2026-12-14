@@ -7,7 +7,6 @@ export default defineConfig({
   },
   mode: 'production',
   optimization: {
-    moduleIds: 'deterministic',
     mangleExports: 'size',
     inlineExports: false,
   },

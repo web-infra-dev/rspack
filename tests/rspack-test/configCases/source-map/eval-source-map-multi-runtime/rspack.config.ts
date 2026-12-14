@@ -16,7 +16,6 @@ export default defineConfig({
   externals: ['source-map'],
   externalsType: 'commonjs',
   optimization: {
-    moduleIds: 'deterministic',
     concatenateModules: false,
     // inlineExports will inline lib.js into a.js, so the sourceFiles check will fail
     inlineExports: false,

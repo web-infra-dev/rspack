@@ -14,7 +14,6 @@ export default defineConfig([
       filename: 'requireResolveOrigin.js',
     },
     optimization: {
-      moduleIds: 'deterministic',
       concatenateModules: false,
       minimize: false,
     },

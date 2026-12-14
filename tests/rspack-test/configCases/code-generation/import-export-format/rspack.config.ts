@@ -6,7 +6,6 @@ export default defineConfig({
     __filename: false,
   },
   optimization: {
-    moduleIds: 'deterministic',
     concatenateModules: true,
     usedExports: true,
     providedExports: true,
