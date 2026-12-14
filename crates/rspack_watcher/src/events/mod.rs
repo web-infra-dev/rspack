@@ -15,7 +15,7 @@ use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 
 use crate::{
-  EventBatch, FsEventKind, ResolvedEvents,
+  FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
@@ -75,45 +75,82 @@ pub(crate) async fn process_watch_event(
     return None;
   }
 
-  let logical = process_accepted_event(manager, analyzer, path, kind, origin, disk_watcher).await;
-  if !manager.follow_symlinks || !matches!(origin, EventOrigin::Injected) {
-    return logical;
+  let primary = process_accepted_event(manager, analyzer, path, kind, origin, disk_watcher).await;
+  if !manager.follow_symlinks {
+    return primary;
   }
 
-  // Virtual files can be absent even when a parent resolves through a link.
-  let resolved = crate::link_resolver::LinkResolver::default().resolve(path);
-  let physical = &resolved[0];
-  if physical == path || manager.is_ignored_path(physical.as_ref()).await {
-    return logical;
-  }
-  analyzer.invalidate_path(physical);
-  let physical_events =
-    process_accepted_event(manager, analyzer, physical, kind, origin, disk_watcher).await;
-  match (logical, physical_events) {
-    (Some(mut events), Some(other)) => {
-      merge_events(&mut events.dependencies, other.dependencies);
-      merge_events(&mut events.raw, other.raw);
-      merge_events(&mut events.recovered, other.recovered);
-      events.context_removal = events.context_removal.or(other.context_removal);
-      Some(events)
+  match origin {
+    EventOrigin::Disk { .. } => {
+      let aliases = manager.links.aliases(path);
+      if aliases.is_empty() {
+        return primary;
+      }
+      let Some(mtime) = crate::time::disk_mtime(path) else {
+        return primary;
+      };
+      let mut linked = Vec::new();
+      for alias in aliases {
+        if !manager.is_ignored_path(alias.as_path()).await
+          && let Some(events) = process_accepted_event(
+            manager,
+            analyzer,
+            &alias,
+            FsEventKind::Change,
+            EventOrigin::Linked(mtime),
+            disk_watcher,
+          )
+          .await
+        {
+          linked.push(events);
+        }
+      }
+      merge_resolved(primary.into_iter().chain(linked))
     }
-    (events, None) | (None, events) => events,
+    EventOrigin::Injected => {
+      // Virtual files can be absent even when a parent resolves through a link.
+      let resolved = crate::link_resolver::LinkResolver::default().resolve(path);
+      let physical = &resolved[0];
+      if physical == path || manager.is_ignored_path(physical.as_ref()).await {
+        return primary;
+      }
+      analyzer.invalidate_path(physical);
+      let physical_events =
+        process_accepted_event(manager, analyzer, physical, kind, origin, disk_watcher).await;
+      merge_resolved(primary.into_iter().chain(physical_events))
+    }
+    EventOrigin::Scan | EventOrigin::Linked(_) => primary,
   }
 }
 
-fn merge_events(events: &mut EventBatch, additional: EventBatch) {
-  if events.is_empty() {
-    *events = additional;
-    return;
+// A target and its context aliases can report the same explicit file subscription.
+fn merge_resolved(mut batches: impl Iterator<Item = ResolvedEvents>) -> Option<ResolvedEvents> {
+  let first = batches.next()?;
+  let Some(second) = batches.next() else {
+    return Some(first);
+  };
+  let mut dependencies = UniqueEvents::default();
+  let mut raw = UniqueEvents::default();
+  let mut recovered = UniqueEvents::default();
+  let mut context_removal = None;
+  for batch in [first, second].into_iter().chain(batches) {
+    for event in batch.dependencies {
+      dependencies.push(event.path, event.kind);
+    }
+    for event in batch.raw {
+      raw.push(event.path, event.kind);
+    }
+    for event in batch.recovered {
+      recovered.push(event.path, event.kind);
+    }
+    context_removal = context_removal.or(batch.context_removal);
   }
-  if additional.is_empty() {
-    return;
-  }
-  let mut unique = UniqueEvents::default();
-  for event in events.drain(..).chain(additional) {
-    unique.push(event.path, event.kind);
-  }
-  *events = unique.into_vec();
+  Some(ResolvedEvents {
+    dependencies: dependencies.into_vec(),
+    raw: raw.into_vec(),
+    recovered: recovered.into_vec(),
+    context_removal,
+  })
 }
 
 async fn process_accepted_event(
@@ -133,7 +170,7 @@ async fn process_accepted_event(
 
   let explicit_remove = kind == FsEventKind::Remove && !matches!(origin, EventOrigin::Disk { .. });
   let initial_missing = explicit_remove && matches!(origin, EventOrigin::Scan);
-  let classified = classify_event(manager, &target, kind, initial_missing);
+  let classified = classify_event(manager, &target, kind, origin, initial_missing);
   let now = current_time();
 
   let (effective_kind, replaced_on_disk, entry) = match classified {
@@ -257,6 +294,7 @@ fn classify_event(
   manager: &WatcherManager,
   target: &EventTarget<'_>,
   kind: FsEventKind,
+  origin: EventOrigin,
   initial_missing: bool,
 ) -> ClassifiedEvent {
   let Some(meta) = std::fs::symlink_metadata(os_dir_path(target.path).as_ref()).ok() else {
@@ -281,7 +319,7 @@ fn classify_event(
   ClassifiedEvent::Present {
     kind: effective_kind,
     replaced_on_disk,
-    entry: PresentEntry::from_metadata(target.path, meta),
+    entry: PresentEntry::from_metadata(target.path, meta, origin),
   }
 }
 

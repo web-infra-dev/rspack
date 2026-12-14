@@ -497,16 +497,17 @@ impl FsWatcherInner {
     let explicit_patterns = self.analyzer.analyze(self.state.view());
     let watch_result = {
       let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
-      let mut nested_dirs = if USE_DIRECTORY_WATCHES {
+      let nested_dirs = if USE_DIRECTORY_WATCHES {
         self.state.manager.active_nested_directories()
       } else {
         Vec::new()
       };
-      if self.state.manager.follow_symlinks {
-        nested_dirs.extend(self.state.manager.links.watch_dirs());
-      }
       let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
-      disk_watcher.watch(watch_patterns)
+      if self.state.manager.follow_symlinks {
+        disk_watcher.watch_with_external(watch_patterns, self.state.manager.links.watch_dirs())
+      } else {
+        disk_watcher.watch(watch_patterns)
+      }
     };
     if let Err(error) = watch_result {
       self.analyzer.invalidate_all();

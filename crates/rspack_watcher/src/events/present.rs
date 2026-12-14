@@ -22,11 +22,18 @@ pub(super) struct PresentEntry {
 }
 
 impl PresentEntry {
-  pub(super) fn from_metadata(path: &InternedPath, meta: std::fs::Metadata) -> Self {
+  pub(super) fn from_metadata(
+    path: &InternedPath,
+    meta: std::fs::Metadata,
+    origin: EventOrigin,
+  ) -> Self {
     let is_symlink = meta.file_type().is_symlink();
     let is_dir = meta.is_dir();
     let effective_dir = is_dir || (is_symlink && os_dir_path(path).is_dir());
-    let mtime = metadata_mtime(&meta);
+    let mtime = match origin {
+      EventOrigin::Linked(mtime) if is_symlink => Some(mtime),
+      _ => metadata_mtime(&meta),
+    };
     let birthtime = if is_dir {
       meta
         .created()
@@ -215,11 +222,7 @@ fn update_non_dir_entry(
   if !followed_dir_symlink {
     if !is_watched_path && !matches!(origin, EventOrigin::Scan) {
       let initial = dw.scan().is_initial();
-      let mtime = match origin {
-        EventOrigin::Linked(mtime) if entry.is_symlink => Some(mtime),
-        _ => entry.mtime,
-      };
-      if let Some(current_mtime) = mtime
+      if let Some(current_mtime) = entry.mtime
         && !dw.set_file_time(target.path, current_mtime, initial, false)
       {
         proceed = false;
