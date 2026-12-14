@@ -7,6 +7,7 @@ import { obj, unusedUsed } from "./values?nested";
 import * as Unicode from "./values?unicode";
 import * as ArrayKeyNs from "./camera?array-key";
 import * as LongKeyNs from "./camera?long-key";
+import * as BigIntNs from "./camera?bigint-key";
 import * as SliceNs from "./camera?slice-key";
 import * as MethodNs from "./camera?method-key";
 import * as DirectNs from "./camera?direct";
@@ -192,6 +193,11 @@ it("handles primitive keys and bails out on untracked keys", () => {
     "a", "b", "a", "b", "a"
   ]);
   expect([12345678n in Values, Values.unusedUsed]).toEqual([true, false]);
+  const small = 12345678n;
+  expect(Values[small]).toBe("b");
+  const large = 170141183460469231731687303715884105728n;
+  const alias = large;
+  expect([alias in BigIntNs, BigIntNs.unusedUsed]).toEqual([false, true]);
 
   const array = ["Camera"], emoji = "😀Camera";
   const s64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";

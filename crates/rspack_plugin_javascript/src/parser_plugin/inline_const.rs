@@ -23,7 +23,8 @@ pub enum EvaluatedConstValue {
   Undefined,
   Boolean(bool),
   Number(f64),
-  BigInt(num_bigint::BigInt),
+  // Bound the size of a tag regardless of how many aliases reference it.
+  BigInt(i128),
   String(Arc<str>),
 }
 
@@ -74,7 +75,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
       EvaluatedConstValue::Boolean(v) => evaluate_to_boolean(*v, start, end),
       EvaluatedConstValue::BigInt(v) => {
         let mut result = BasicEvaluatedExpression::with_range(start, end);
-        result.set_bigint(v.clone());
+        result.set_bigint((*v).into());
         result
       }
       EvaluatedConstValue::Number(v) => evaluate_to_number(*v, start, end),
@@ -127,7 +128,7 @@ pub(super) fn to_evaluated_const_value(
   } else if evaluated.is_bool() {
     Some(EvaluatedConstValue::Boolean(evaluated.bool()))
   } else if let Some(bigint) = evaluated.bigint() {
-    Some(EvaluatedConstValue::BigInt(bigint.clone()))
+    bigint.try_into().ok().map(EvaluatedConstValue::BigInt)
   } else if evaluated.is_number() {
     Some(EvaluatedConstValue::Number(evaluated.number()))
   } else if evaluated.is_string() && evaluated.string().len() <= MAX_EVALUATED_CONST_STRING_LEN {
