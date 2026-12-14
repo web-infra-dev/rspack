@@ -408,13 +408,11 @@ export default function myLoader(source) {
 
 ### outputFileSystem
 
-- **类型：** `OutputFileSystem | null`（赋值为 `undefined` 可恢复默认行为）
+- **类型：** `OutputFileSystem | null | undefined`
 
-默认情况下，读取 `compiler.outputFileSystem` 会得到 `node:fs`，Rspack 通过 Rust 直接写入磁盘。在 WASI 环境下或启用 Node.js 权限模型时，Rspack 会回退到 JavaScript 文件系统。
+在默认配置（`undefined`）下，Node.js 侧读取 `compiler.outputFileSystem` 会得到 `node:fs`，Rust 侧使用原生文件系统写入产物。
 
-在首次调用 `run()` 或 `watch()` 前给 `compiler.outputFileSystem` 赋一个文件系统对象，Rspack 就会通过 JavaScript 写入。显式赋值为 `node:fs` 也会走这条路径，对其方法的修改会生效。
-
-将 `compiler.outputFileSystem` 设为 `null` 可跳过输出目录清理和文件写入。你仍可通过 compilation 访问产物，在 stats 中查看产物信息。`emit`、`assetEmitted` 和 `afterEmit` 钩子仍会执行。插件可以在 `assetEmitted` 钩子中通过 `info.content` 按需读取产物内容。
+设为 `null` 可禁用写入。
 
 <Collapse>
   <CollapsePanel
@@ -611,7 +609,7 @@ getInfrastructureLogger(name: string): Logger;
 
 - **类型：** `OutputFileSystem | null | undefined`
 
-为每个 Compiler 设置[输出文件系统](#outputfilesystem)。赋值为 `null` 可禁用写入，赋值为 `undefined` 可恢复默认行为。
+为每个 Compiler 设置[输出文件系统](#outputfilesystem)。
 
 <Collapse>
   <CollapsePanel

@@ -408,13 +408,11 @@ Get the proxy object used for reading from the file system, which has optimizati
 
 ### outputFileSystem
 
-- **Type:** `OutputFileSystem | null` (assign `undefined` to restore the default)
+- **Type:** `OutputFileSystem | null | undefined`
 
-By default, reading `compiler.outputFileSystem` returns `node:fs`, while Rspack writes directly to disk from Rust. WASI and Node.js permission mode fall back to JavaScript.
+With the default setting (`undefined`), `compiler.outputFileSystem` returns `node:fs` in Node.js, and Rust writes assets using the native file system.
 
-Assign a file system before the first `run()` or `watch()` to route writes through JavaScript. Explicitly assigning `node:fs` also uses this path, so your changes to its methods take effect.
-
-Set `compiler.outputFileSystem` to `null` to skip output directory cleanup and file writes. Assets remain available in the compilation and stats. The `emit`, `assetEmitted`, and `afterEmit` hooks still run. Plugins can read an asset's bytes on demand via `info.content` in `assetEmitted`.
+Set `compiler.outputFileSystem` to `null` to disable writes.
 
 <Collapse>
   <CollapsePanel
@@ -611,7 +609,7 @@ Set the proxy object used for reading from the file system for each compiler.
 
 - **Type:** `OutputFileSystem | null | undefined`
 
-Set the [output file system](#outputfilesystem) for every compiler. Assign `null` to disable writes or `undefined` to restore the default.
+Set the [output file system](#outputfilesystem) for every compiler.
 
 <Collapse>
   <CollapsePanel
