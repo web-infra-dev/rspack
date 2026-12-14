@@ -40,7 +40,6 @@ impl RuntimeModule for MakeOptimizedDeferredNamespaceObjectRuntimeModule {
       self.id(),
       Some(serde_json::json!({
         "_has_async": has_async,
-        "_hot": compilation.hot,
       })),
     )?;
 

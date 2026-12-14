@@ -1,5 +1,5 @@
 <%- define(MAKE_OPTIMIZED_DEFERRED_NAMESPACE_OBJECT) %> = function(moduleId, mode, asyncDeps) {
-	var r = <% if (_hot) { %>typeof this === "function" ? this : (this && this.r) || <% } %><%- REQUIRE %>;
+	var r = this<% if (runtimeMode() == "rspack") { %> ? this.r : <%- REQUIRE %><% } %>;
 	<% if (_has_async) { %>
 	var isAsync = asyncDeps && asyncDeps.length;
 	<% } %>
