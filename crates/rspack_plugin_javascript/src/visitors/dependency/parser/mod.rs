@@ -31,7 +31,7 @@ use rspack_core::{
   ModuleType, ParseMeta, ResourceData, ResourceIdentifier, SideEffectsBailoutItemWithSpan,
   ValueCacheVersions,
 };
-use rspack_error::{Diagnostic, Result};
+use rspack_error::{Diagnostic, Error, Result, Severity};
 use rspack_util::fx_hash::FxIndexSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -468,6 +468,7 @@ pub struct JavascriptParser<'parser> {
   // ===== results =======
   errors: Vec<Diagnostic>,
   warning_diagnostics: Vec<Diagnostic>,
+  diagnostic_source: Option<Arc<str>>,
   dependencies: Vec<BoxDependency>,
   presentational_dependencies: Vec<DependencyCodeGenerationRef>,
   // Vec<Box<T: Sized>> makes sense if T is a large type (see #3530, 1st comment).
@@ -694,6 +695,7 @@ impl<'parser> JavascriptParser<'parser> {
       source,
       errors,
       warning_diagnostics,
+      diagnostic_source: None,
       dependencies,
       presentational_dependencies,
       blocks,
@@ -932,6 +934,21 @@ impl<'parser> JavascriptParser<'parser> {
 
   pub fn add_warning(&mut self, warning: Diagnostic) {
     self.warning_diagnostics.push(warning);
+  }
+
+  pub(crate) fn add_critical_dependency_warning(&mut self, span: Span, message: String) {
+    let source = self
+      .diagnostic_source
+      .get_or_insert_with(|| Arc::from(self.source));
+    let mut warning = Error::from_shared_source(
+      Some(source.clone()),
+      span.real_lo() as usize,
+      span.real_hi() as usize,
+      "Critical dependency".into(),
+      message,
+    );
+    warning.severity = Severity::Warning;
+    self.add_warning(warning.into());
   }
 
   pub fn add_warnings(&mut self, warnings: impl IntoIterator<Item = Diagnostic>) {

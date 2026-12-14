@@ -225,6 +225,13 @@ impl JavascriptParser<'_> {
       return None;
     }
     let import_meta = target.is_some_and(|expr| expr.is_meta_property(ast));
+    // Only static ESM imports check inferred names against provided exports.
+    // A require receiver or an import promise can observe more.
+    let can_preserve = import_meta
+      || target.is_some_and(|expr| {
+        ESMImportDependencyParserPlugin.can_collect_destructuring_assignment_properties(self, expr)
+          == Some(true)
+      });
     let mut keys = DestructuringAssignmentProperties::default();
     for property in ast.nodes(object.properties(ast)) {
       let key = property.key(ast);
@@ -233,19 +240,7 @@ impl JavascriptParser<'_> {
         PropertyKeyData::IdentifierName(id) => (Atom::from(ast.get_utf8(id.name(ast))), true),
         PropertyKeyData::Expr(expr) => match self.evaluate_property_key(expr, import_meta) {
           Some(key) if key.kind == PropertyKeyKind::Static => (key.name, true),
-          // Only static ESM imports check inferred names against provided
-          // exports. A require receiver or an import promise can observe more.
-          Some(key)
-            if key.kind == PropertyKeyKind::Preserve
-              && (import_meta
-                || target.is_some_and(|expr| {
-                  ESMImportDependencyParserPlugin
-                    .can_collect_destructuring_assignment_properties(self, expr)
-                    == Some(true)
-                })) =>
-          {
-            (key.name, false)
-          }
+          Some(key) if key.kind == PropertyKeyKind::Preserve && can_preserve => (key.name, false),
           key if import_meta => {
             keys.has_dynamic_key = true;
             let Some(name) =

@@ -8,7 +8,6 @@ use rspack_core::{
   DependencyCategory, DependencyRange, ImportMeta, ImportMetaKnownProperties, RscMeta,
   RscModuleType, RuntimeGlobals, RuntimeRequirementsDependency, property_access, to_normal_comment,
 };
-use rspack_error::{Error, Severity};
 use rspack_util::{
   SpanExt, json_stringify_str,
   swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key},
@@ -39,9 +38,9 @@ use crate::{
   utils::eval::{self, BasicEvaluatedExpression},
   visitors::{
     AllowedMemberTypes, ExportedVariableInfo, HookMemberExpression, JavascriptParser,
-    MemberExpressionInfo, RootName, context_reg_exp, create_context_dependency,
-    create_traceable_error, expr_name, get_non_optional_member_chain_from_expr,
-    member_property_key_to_atom, resolve_call_trailing_comma_range,
+    MemberExpressionInfo, RootName, context_reg_exp, create_context_dependency, expr_name,
+    get_non_optional_member_chain_from_expr, member_property_key_to_atom,
+    resolve_call_trailing_comma_range,
   },
 };
 
@@ -324,14 +323,7 @@ impl ImportMetaPlugin {
       }
       Some(_) => return name,
     };
-    let mut warning: Error = create_traceable_error(
-      "Critical dependency".into(),
-      message,
-      parser.source.to_string(),
-      span.into(),
-    );
-    warning.severity = Severity::Warning;
-    parser.add_warning(warning.into());
+    parser.add_critical_dependency_warning(span, message);
     None
   }
 
@@ -729,16 +721,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
         )));
         Some(true)
       } else {
-        // import.meta
-        // warn when access import.meta directly
-        let mut error: Error = create_traceable_error(
-          "Critical dependency".into(),
+        parser.add_critical_dependency_warning(
+          span,
           "Accessing import.meta directly is unsupported (only property access or destructuring is supported)".into(),
-          parser.source.to_string(),
-          span.into()
         );
-        error.severity = Severity::Warning;
-        parser.add_warning(error.into());
 
         let content = if parser.is_asi_position(span.start) {
           ";({})"
