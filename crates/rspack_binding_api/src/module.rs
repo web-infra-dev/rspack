@@ -308,6 +308,10 @@ impl ModuleHandle {
     self.pointer.set(None);
   }
 
+  pub(crate) fn is_worker(&self) -> bool {
+    self.worker
+  }
+
   // The receiver is rooted by the active N-API callback's handle scope.
   pub(crate) unsafe fn from_napi_ref<'a>(
     env: sys::napi_env,

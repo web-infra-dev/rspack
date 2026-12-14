@@ -68,6 +68,7 @@ pub struct KnownBuildInfo {
   module: Weak<ModuleHandle>,
   compiler_id: CompilerId,
   identifier: ModuleIdentifier,
+  worker: bool,
 }
 
 impl KnownBuildInfo {
@@ -76,6 +77,7 @@ impl KnownBuildInfo {
       module: Rc::downgrade(module),
       compiler_id: module.compiler_id,
       identifier: module.identifier,
+      worker: module.is_worker(),
     }
   }
 
@@ -91,6 +93,12 @@ impl KnownBuildInfo {
   ) -> napi::Result<T> {
     if let Some(module) = self.module.upgrade() {
       return module.with_local_ref(f);
+    }
+    if self.worker {
+      return Err(napi::Error::from_reason(format!(
+        "Unable to access module with id = {} now. The module have been removed on the Rust side.",
+        self.identifier
+      )));
     }
     ModuleHandle::with_module_by_id(self.compiler_id, &self.identifier, |_, module| f(module))
   }
@@ -130,11 +138,44 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
   properties.push(
     Property::new()
       .with_name(env, env.symbol_for(symbols::BUILD_INFO_ASSETS_SYMBOL)?)?
-      .with_getter_closure(|env, this| {
-        // Native references do not escape this synchronous getter.
-        let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
-        let wrapped_value = unsafe { KnownBuildInfo::from_napi_mut_ref(env.raw(), this.raw())? };
-        wrapped_value.with_ref(|module| Ok(module.build_info().assets.reflector()))
+      .with_getter_closure(|env, mut this| {
+        enum AssetsHandle {
+          Main(rspack_core::Reflector),
+          Worker(Assets),
+        }
+
+        let handle = {
+          // Native references do not escape this synchronous borrow scope.
+          let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
+          let wrapped_value = unsafe { KnownBuildInfo::from_napi_mut_ref(env.raw(), this.raw())? };
+          if wrapped_value.worker {
+            // Avoid BindingCell::reflector() on worker threads: it caches a
+            // single thread-bound napi_ref that cannot be reused across envs.
+            AssetsHandle::Worker(
+              wrapped_value
+                .with_ref(|module| Ok(Assets::new(module.build_info().assets.downgrade())))?,
+            )
+          } else {
+            AssetsHandle::Main(
+              wrapped_value.with_ref(|module| Ok(module.build_info().assets.reflector()))?,
+            )
+          }
+        };
+
+        match handle {
+          AssetsHandle::Main(reflector) => unsafe {
+            ToNapiValue::to_napi_value(env.raw(), reflector)
+          },
+          AssetsHandle::Worker(assets) => {
+            let raw_assets = unsafe { ToNapiValue::to_napi_value(env.raw(), assets)? };
+            let assets_object = Object::from_raw(env.raw(), raw_assets);
+            this.define_properties(&[Property::new()
+              .with_name(&env, env.symbol_for(symbols::BUILD_INFO_ASSETS_SYMBOL)?)?
+              .with_value(&assets_object)
+              .with_property_attributes(PropertyAttributes::Configurable)])?;
+            Ok(raw_assets)
+          }
+        }
       })
       .with_property_attributes(PropertyAttributes::Configurable),
   );
