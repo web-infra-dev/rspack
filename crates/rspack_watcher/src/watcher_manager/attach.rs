@@ -5,7 +5,9 @@ use rspack_paths::InternedPath;
 use super::{DirAttachOutcome, FileAttachOutcome, WatcherManager, normalize_dir_path, os_dir_path};
 use crate::{
   FsEventKind,
-  directory_watcher::{DirectoryWatcher, NestedAttachPlan, ScanMode, WatcherSubKind},
+  directory_watcher::{
+    DirectoryWatcher, NestedAttachPlan, ParentWatchKind, ScanMode, WatcherSubKind,
+  },
   paths::{LogicalPath, TargetRef},
   time::{disk_mtime, probe_directory},
 };
@@ -199,13 +201,54 @@ impl WatcherManager {
         if require_explicit && !dw.has_explicit_directory_sub() {
           return false;
         }
-        dw.mark_watching_parent();
+        dw.set_parent_watch(ParentWatchKind::Symlink);
         true
       });
     if !attached && require_explicit {
-      self.detach_parent_watch(norm);
+      let _ = self.detach_parent_watch(norm);
     }
     attached
+  }
+
+  /// Marks `norm` as absent on disk and registers it in its parent DW's
+  /// `parent_watch_targets` (creating the parent DW if necessary). Returns the
+  /// normalized parent path when delegation succeeded.
+  pub(crate) fn attach_absent_parent_watch(&self, norm: &InternedPath) -> Option<InternedPath> {
+    if self.is_closed() {
+      return None;
+    }
+    let parent = DirectoryWatcher::owner(norm)?;
+    let marked = self.directories.get_mut(norm).is_some_and(|mut dw| {
+      dw.mark_exists_on_disk(false);
+      dw.set_parent_watch(ParentWatchKind::Absent);
+      true
+    });
+    if !marked {
+      return None;
+    }
+    self
+      .watcher_mut(&parent)
+      .add_parent_watch_target(norm.clone());
+    if self.is_closed() || !self.directories.contains_key(norm) {
+      let _ = self.detach_parent_watch(norm);
+      return None;
+    }
+    Some(parent)
+  }
+
+  /// Delegates an absent directory up through its parent DWs until reaching an
+  /// existing ancestor DW (the carrier) or the filesystem root. Returns the
+  /// existing carrier directory when one was reached.
+  pub(crate) fn delegate_absent_chain(&self, dir: &InternedPath) -> Option<InternedPath> {
+    let mut current = normalize_dir_path(dir);
+    loop {
+      let exists = self.directories.get(&current).map(|dw| dw.exists_on_disk)?;
+      if exists {
+        return Some(current);
+      }
+      let parent = self.attach_absent_parent_watch(&current)?;
+      current = parent;
+    }
   }
 
   pub(crate) fn record_discovered_directory(

@@ -32,7 +32,7 @@ use executor::{Aggregated, Executor};
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
 use rspack_error::Result;
-use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::fx_hash::FxHashSet as HashSet;
 use subscriptions::SubscriptionState;
 use tokio::sync::{mpsc, oneshot};
@@ -163,39 +163,6 @@ pub(crate) fn spawn_current_thread_runtime(
     .expect("spawn watcher thread");
 }
 
-#[inline(never)]
-fn merge_watch_patterns(
-  explicit: Vec<WatchPattern>,
-  nested_dirs: Vec<InternedPath>,
-) -> Vec<WatchPattern> {
-  let mut by_path: InternedPathMap<notify::RecursiveMode> =
-    InternedPathMap::with_capacity_and_hasher(
-      explicit.len() + nested_dirs.len(),
-      Default::default(),
-    );
-  for pattern in explicit {
-    let key = watcher_manager::normalize_dir_path(&pattern.path);
-    by_path
-      .entry(key)
-      .and_modify(|mode| {
-        if pattern.mode == notify::RecursiveMode::Recursive {
-          *mode = notify::RecursiveMode::Recursive;
-        }
-      })
-      .or_insert(pattern.mode);
-  }
-  for path in nested_dirs {
-    let key = watcher_manager::normalize_dir_path(&path);
-    by_path
-      .entry(key)
-      .or_insert(notify::RecursiveMode::NonRecursive);
-  }
-  by_path
-    .into_iter()
-    .map(|(path, mode)| WatchPattern { path, mode })
-    .collect()
-}
-
 enum WatcherOp {
   Watch {
     files: (Vec<InternedPath>, Vec<InternedPath>),
@@ -224,6 +191,8 @@ pub struct FsWatcher {
   executor_trace: testing::ExecutorTrace,
   #[cfg(feature = "testing")]
   before_disk_watch_hook: testing::BeforeDiskWatchHook,
+  #[cfg(feature = "testing")]
+  disk_watcher: Arc<Mutex<DiskWatcher>>,
 }
 
 struct FsWatcherInner {
@@ -262,6 +231,8 @@ impl FsWatcher {
     let executor_trace = executor.trace();
     #[cfg(feature = "testing")]
     let before_disk_watch_hook: testing::BeforeDiskWatchHook = Arc::new(Mutex::new(None));
+    #[cfg(feature = "testing")]
+    let testing_disk_watcher = Arc::clone(&disk_watcher);
     let trigger = Arc::new(Mutex::new(Some(trigger)));
 
     let inner = FsWatcherInner {
@@ -284,6 +255,8 @@ impl FsWatcher {
       executor_trace,
       #[cfg(feature = "testing")]
       before_disk_watch_hook,
+      #[cfg(feature = "testing")]
+      disk_watcher: testing_disk_watcher,
     }
   }
 
@@ -489,6 +462,7 @@ impl FsWatcherInner {
 
     if !delta.dirs_to_scan.is_empty() {
       let manager = &self.state.manager;
+      let scanned_roots = delta.dirs_to_scan.clone();
       let watch_hook =
         USE_DIRECTORY_WATCHES.then_some(self.disk_watcher.as_ref() as &dyn scan::DirWatchHook);
       let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
@@ -497,10 +471,30 @@ impl FsWatcherInner {
           trigger.on_scanned_event(&ev.path, ev.kind);
         }
       }
+      if USE_DIRECTORY_WATCHES {
+        let unreadable: Vec<InternedPath> = scanned_roots
+          .into_iter()
+          .filter(|dir| {
+            manager.directories.get(dir).is_some_and(|dw| {
+              !dw.exists_on_disk && !dw.is_delegated_to_parent() && dw.has_any_owner()
+            })
+          })
+          .collect();
+        if !unreadable.is_empty() {
+          events::delegate_unreadable_initial_dirs(manager, &self.disk_watcher, unreadable).await;
+        }
+      }
     }
 
     if !delta.deferred_prune.is_empty() {
-      self.state.manager.prune_deferred(delta.deferred_prune);
+      let pruned = self.state.manager.prune_deferred(delta.deferred_prune);
+      if USE_DIRECTORY_WATCHES && !pruned.is_empty() {
+        self
+          .disk_watcher
+          .lock()
+          .expect("lock disk watcher")
+          .unwatch_paths(&pruned);
+      }
     }
   }
 
@@ -525,7 +519,39 @@ impl FsWatcherInner {
       .update_with_start_time(files, directories, missing, start_time)
       .await?;
 
-    let explicit_patterns = self.analyzer.analyze(self.state.view());
+    let mut carriers = Vec::new();
+    if !delta.dirs_to_scan.is_empty() {
+      let mut seen_carriers = InternedPathSet::default();
+      for dir in &delta.dirs_to_scan {
+        let is_absent = self
+          .state
+          .manager
+          .directories
+          .get(dir)
+          .is_some_and(|dw| !dw.exists_on_disk);
+        if is_absent
+          && let Some(carrier) = self.state.manager.delegate_absent_chain(dir)
+          && seen_carriers.insert(carrier.clone())
+        {
+          carriers.push(carrier);
+        }
+      }
+    }
+
+    let watch_patterns = if USE_DIRECTORY_WATCHES {
+      self
+        .state
+        .manager
+        .active_watched_directories()
+        .into_iter()
+        .map(|path| WatchPattern {
+          path,
+          mode: notify::RecursiveMode::NonRecursive,
+        })
+        .collect()
+    } else {
+      self.analyzer.analyze(self.state.view())
+    };
     #[cfg(feature = "testing")]
     if let Some(hook) = self
       .before_disk_watch_hook
@@ -535,36 +561,20 @@ impl FsWatcherInner {
     {
       hook();
     }
-    let (watch_result, watched_paths) = {
+    let watch_result = {
       let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
-      let nested_dirs = if USE_DIRECTORY_WATCHES {
-        self.state.manager.active_nested_directories()
-      } else {
-        Vec::new()
-      };
-      let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
-      let watched_paths = if USE_DIRECTORY_WATCHES && !delta.dirs_to_scan.is_empty() {
-        watch_patterns
-          .iter()
-          .map(|pattern| pattern.path.clone())
-          .collect()
-      } else {
-        InternedPathSet::default()
-      };
-      let result = disk_watcher.watch(watch_patterns.into_iter());
-      (result, watched_paths)
+      disk_watcher.watch(watch_patterns.into_iter())
     };
     if let Err(error) = watch_result {
       self.analyzer.invalidate_all();
       return Err(error);
     }
 
-    if USE_DIRECTORY_WATCHES && !delta.dirs_to_scan.is_empty() {
-      events::reconcile_initial_absent_dir_watches(
+    if USE_DIRECTORY_WATCHES && !carriers.is_empty() {
+      events::reconcile_delegation_carriers(
         &self.state.manager,
-        &self.analyzer,
         &self.disk_watcher,
-        &watched_paths,
+        carriers,
         &mut delta.dirs_to_scan,
       )
       .await;

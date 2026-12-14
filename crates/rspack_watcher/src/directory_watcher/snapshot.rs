@@ -268,7 +268,7 @@ impl DirectoryWatcher {
     self.scan.cancel();
     self.scan.clear_initial_removed();
     Some(UnownedReset {
-      detach_parent: self.take_watching_parent(),
+      detach_parent: self.take_parent_watch().is_active(),
     })
   }
 }

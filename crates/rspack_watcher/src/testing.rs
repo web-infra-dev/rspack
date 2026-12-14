@@ -37,7 +37,7 @@ pub enum ExecutorEvent {
 pub(crate) type ExecutorTrace = Arc<Mutex<Vec<ExecutorEvent>>>;
 pub(crate) type BeforeDiskWatchHook = Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>;
 
-/// Register a callback invoked after `analyzer.analyze` and right before
+/// Register a callback invoked after subscription delegation and right before
 /// `disk_watcher.watch` in `prepare_watch`, so tests can deterministically
 /// exercise concurrent filesystem changes during initial watch setup.
 pub fn set_before_disk_watch_hook(watcher: &FsWatcher, hook: impl FnMut() + Send + 'static) {
@@ -45,6 +45,20 @@ pub fn set_before_disk_watch_hook(watcher: &FsWatcher, hook: impl FnMut() + Send
     .before_disk_watch_hook
     .lock()
     .expect("before_disk_watch_hook poisoned") = Some(Box::new(hook));
+}
+
+/// Register a callback invoked right before `DiskWatcher::watch_additional_one`
+/// probes/arms a single directory watch, so tests can deterministically remove
+/// or replace a directory right during recovery registration.
+pub fn set_before_watch_dir_hook(
+  watcher: &FsWatcher,
+  hook: impl FnMut(&InternedPath) + Send + 'static,
+) {
+  watcher
+    .disk_watcher
+    .lock()
+    .expect("lock disk watcher")
+    .set_before_watch_dir_hook(Box::new(hook));
 }
 
 /// Read after closing the watcher to inspect its complete executor timeline.

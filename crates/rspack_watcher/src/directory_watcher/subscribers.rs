@@ -639,4 +639,22 @@ impl EntrySubscriberTable {
       .get(target.borrow())
       .and_then(EntrySubscribers::min_file_start_time)
   }
+
+  /// Returns all direct child targets with file-level subscriptions and their
+  /// logical paths, used when the owning directory itself is removed/moved so
+  /// coalesced removal events (macOS FSEvents, Linux `rename`) still report
+  /// removed files (matching Watchpack's `onDirectoryRemoved`).
+  pub(crate) fn collect_file_subscribers(&self) -> Vec<(InternedPath, Vec<LogicalPath>)> {
+    self
+      .entries
+      .iter()
+      .filter(|(_, subs)| subs.has_file())
+      .map(|(target, subs)| {
+        (
+          target.as_interned().clone(),
+          subs.file_or_missing_logical_paths(true, false),
+        )
+      })
+      .collect()
+  }
 }

@@ -7,10 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use associations::{PresentPathKind, collect_present_associations};
 use present::{PresentEntry, PresentUpdate, update_present_entry};
-pub(crate) use recover::reconcile_initial_absent_dir_watches;
-use recover::{
-  RecoveryAccumulator, recover_absent_explicit_dirs, recover_reappeared_subtrees, scan_new_subdir,
-};
+use recover::{RecoveryAccumulator, scan_new_subdir, wake_present_dir};
+pub(crate) use recover::{delegate_unreadable_initial_dirs, reconcile_delegation_carriers};
 use remove::{RemoveOptions, handle_remove_event};
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
@@ -147,17 +145,16 @@ pub(crate) async fn process_watch_event(
     scan_new_subdir(manager, &target.norm, disk_watcher, &mut recovery).await;
   }
   if entry.effective_dir {
-    recover_absent_explicit_dirs(manager, &target.norm, disk_watcher, &mut recovery).await;
-    if appeared || replaced_on_disk || reappeared_absent {
-      recover_reappeared_subtrees(
-        manager,
-        &target.norm,
-        needs_new_subdir_scan,
-        disk_watcher,
-        &mut recovery,
-      )
-      .await;
-    }
+    wake_present_dir(
+      manager,
+      &target.norm,
+      target.owner.as_ref(),
+      replaced_on_disk || reappeared_absent,
+      needs_new_subdir_scan,
+      disk_watcher,
+      &mut recovery,
+    )
+    .await;
   }
 
   if skip_direct {

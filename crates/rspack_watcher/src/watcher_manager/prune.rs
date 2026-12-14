@@ -8,6 +8,11 @@ use crate::{
   paths::{LogicalPath, TargetPath, TargetRef},
 };
 
+pub(crate) struct RemovedSubtreeOutcome {
+  pub(crate) retained_dirs: Vec<InternedPath>,
+  pub(crate) pruned_dirs: Vec<InternedPath>,
+}
+
 struct DemoteLink {
   parent: InternedPath,
   child: InternedPath,
@@ -91,7 +96,7 @@ impl WatcherManager {
     });
     if detach_parent {
       self.absent_dws.remove(&dir);
-      self.detach_parent_watch(&dir);
+      let _ = self.detach_parent_watch(&dir);
     }
   }
 
@@ -167,10 +172,10 @@ impl WatcherManager {
         return None;
       }
       self.absent_dws.remove(&norm);
-      (dw.take_watching_parent(), dw.parent_context.is_some())
+      (dw.clear_symlink_parent_watch(), dw.parent_context.is_some())
     };
     if detach_parent {
-      self.detach_parent_watch(&norm);
+      let _ = self.detach_parent_watch(&norm);
     }
 
     let has_active_ancestor = has_parent_context
@@ -188,6 +193,7 @@ impl WatcherManager {
 
     let mut removed_subdirs = Vec::new();
     let mut deferred = None;
+    let mut detach_unowned = false;
     self.mutate_and_prune(&norm, &mut |dw| {
       if dw.is_active_directory() {
         return false;
@@ -202,8 +208,16 @@ impl WatcherManager {
         deferred = Some(norm.clone());
         return false;
       }
-      dw.reset_if_unowned().is_some()
+      if let Some(reset) = dw.reset_if_unowned() {
+        detach_unowned = reset.detach_parent;
+        true
+      } else {
+        false
+      }
     });
+    if detach_unowned {
+      let _ = self.detach_parent_watch(&norm);
+    }
     if !removed_subdirs.is_empty() {
       self.unsubscribe_parents(removed_subdirs);
     }
@@ -230,30 +244,62 @@ impl WatcherManager {
     self.unsubscribe_parents(vec![norm]);
   }
 
-  pub(crate) fn prune_deferred(&self, candidates: Vec<InternedPath>) {
+  pub(crate) fn prune_deferred(&self, candidates: Vec<InternedPath>) -> Vec<InternedPath> {
+    let mut pruned = Vec::new();
     for norm in candidates {
-      let detach_parent = self.mutate_and_reset_if_unowned(&norm, |_| {});
+      let mut removed = false;
+      let mut detach_parent = false;
+      self.mutate_and_prune(&norm, &mut |dw| {
+        if let Some(reset) = dw.reset_if_unowned() {
+          removed = true;
+          detach_parent = reset.detach_parent;
+          true
+        } else {
+          false
+        }
+      });
+      if removed {
+        pruned.push(norm.clone());
+      }
       if detach_parent {
-        self.detach_parent_watch(&norm);
+        pruned.extend(self.detach_parent_watch(&norm));
       }
     }
+    pruned
   }
 
-  pub(crate) fn detach_parent_watch(&self, child: &InternedPath) {
+  /// Removes `child` from its parent DW's `parent_watch_targets` and cascades
+  /// upward while parents lose their last owner. Returns every ancestor DW
+  /// pruned so callers can release their OS watches immediately.
+  pub(crate) fn detach_parent_watch(&self, child: &InternedPath) -> Vec<InternedPath> {
+    let mut pruned = Vec::new();
     let mut owned_current: Option<InternedPath> = None;
     loop {
       let current = owned_current.as_ref().unwrap_or(child);
       let Some(parent) = DirectoryWatcher::owner(current) else {
         break;
       };
-      let parent_detach = self.mutate_and_reset_if_unowned(&parent, |dw| {
+      let mut parent_removed = false;
+      let mut parent_detach = false;
+      self.mutate_and_prune(&parent, &mut |dw| {
         dw.detach_parent_watch_target(current);
+        if let Some(reset) = dw.reset_if_unowned() {
+          parent_removed = true;
+          parent_detach = reset.detach_parent;
+          true
+        } else {
+          false
+        }
       });
+      if parent_removed {
+        pruned.push(parent.clone());
+      }
       if !parent_detach {
         break;
       }
       owned_current = Some(parent);
     }
+    pruned
   }
 
   pub(crate) fn unsubscribe_parents(&self, initial_dirs: Vec<InternedPath>) {
@@ -266,21 +312,25 @@ impl WatcherManager {
         if !dw.has_explicit_directory_sub() {
           dw.disable_nested_watching();
           dw.scan_mut().cancel();
-          detach_parent = dw.take_watching_parent();
           let subdirs = dw.nested_child_dirs();
           stack.extend(subdirs);
-          dw.reset_if_unowned().is_some()
+          if let Some(reset) = dw.reset_if_unowned() {
+            detach_parent = reset.detach_parent;
+            true
+          } else {
+            false
+          }
         } else {
           false
         }
       });
       if detach_parent {
-        self.detach_parent_watch(&norm);
+        let _ = self.detach_parent_watch(&norm);
       }
     }
   }
 
-  pub(crate) fn handle_directory_removed(&self, root: &InternedPath) -> Vec<InternedPath> {
+  pub(crate) fn handle_directory_removed(&self, root: &InternedPath) -> RemovedSubtreeOutcome {
     self.clear_directory_tree(root, true)
   }
 
@@ -296,7 +346,7 @@ impl WatcherManager {
     &self,
     root: &InternedPath,
     clear_parent_file: bool,
-  ) -> Vec<InternedPath> {
+  ) -> RemovedSubtreeOutcome {
     let root_norm = normalize_dir_path(root);
     if let Some(parent) = DirectoryWatcher::owner(&root_norm) {
       self.update_watcher(&parent, |dw| {
@@ -311,11 +361,13 @@ impl WatcherManager {
     self.clear_directory_subtree_stack(vec![root_norm])
   }
 
-  fn clear_directory_subtree_stack(&self, mut stack: Vec<InternedPath>) -> Vec<InternedPath> {
+  fn clear_directory_subtree_stack(&self, mut stack: Vec<InternedPath>) -> RemovedSubtreeOutcome {
     let mut retained_dirs = Vec::new();
+    let mut pruned_dirs = Vec::new();
     while let Some(dir) = stack.pop() {
       let mut detach_parent = false;
       let mut retained = false;
+      let mut pruned = false;
       self.mutate_and_prune(&dir, &mut |dw| {
         let subdirs = dw.on_directory_removed();
         stack.extend(subdirs);
@@ -327,19 +379,32 @@ impl WatcherManager {
         } else {
           dw.set_nested_watching(false);
           self.absent_dws.remove(&dir);
-          detach_parent = dw.take_watching_parent();
-          let prune = !dw.has_any_owner();
-          retained = !prune;
-          prune
+          if !dw.has_any_owner() {
+            detach_parent = dw.take_parent_watch().is_active();
+            pruned = true;
+            true
+          } else {
+            if dw.clear_symlink_parent_watch() {
+              detach_parent = true;
+            }
+            retained = true;
+            false
+          }
         }
       });
+      if pruned {
+        pruned_dirs.push(dir.clone());
+      }
       if detach_parent {
-        self.detach_parent_watch(&dir);
+        pruned_dirs.extend(self.detach_parent_watch(&dir));
       }
       if retained {
         retained_dirs.push(dir);
       }
     }
-    retained_dirs
+    RemovedSubtreeOutcome {
+      retained_dirs,
+      pruned_dirs,
+    }
   }
 }

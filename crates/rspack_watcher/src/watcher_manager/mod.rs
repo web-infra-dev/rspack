@@ -71,16 +71,6 @@ pub(crate) fn os_dir_path(path: &Path) -> Cow<'_, Path> {
   Cow::Borrowed(path)
 }
 
-pub(crate) fn nearest_existing_dir(path: &InternedPath) -> Option<InternedPath> {
-  let mut cur = normalize_dir_path(path);
-  loop {
-    if os_dir_path(&cur).is_dir() {
-      return Some(cur);
-    }
-    cur = normalize_dir_path(&InternedPath::from(cur.parent()?));
-  }
-}
-
 pub(crate) struct FileAttachOutcome {
   pub dir: InternedPath,
   pub needs_initial_scan: bool,
@@ -326,13 +316,13 @@ impl WatcherManager {
     min_start
   }
 
-  pub(crate) fn active_nested_directories(&self) -> Vec<InternedPath> {
+  /// Returns every directory whose `DirectoryWatcher` currently exists on disk
+  /// and owns its own OS watch (i.e. is not delegated to a parent directory).
+  pub(crate) fn active_watched_directories(&self) -> Vec<InternedPath> {
     self
       .directories
       .iter()
-      .filter(|entry| {
-        entry.nested_watching && entry.exists_on_disk && !entry.has_explicit_directory_sub()
-      })
+      .filter(|entry| entry.exists_on_disk && !entry.is_delegated_to_parent())
       .map(|entry| entry.key().clone())
       .collect()
   }

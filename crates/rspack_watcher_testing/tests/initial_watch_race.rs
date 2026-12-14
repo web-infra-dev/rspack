@@ -47,6 +47,16 @@ impl EventRecorder {
       .any(|entry| Path::new(entry) == path)
   }
 
+  #[cfg(target_os = "linux")]
+  fn has_removed(&self, path: &Path) -> bool {
+    self
+      .removed
+      .lock()
+      .expect("lock removed")
+      .iter()
+      .any(|entry| Path::new(entry) == path)
+  }
+
   fn snapshot(&self) -> (Vec<String>, Vec<String>) {
     (
       self.changed.lock().expect("lock changed").clone(),
@@ -138,6 +148,24 @@ async fn watch_paths(
       (std::iter::empty(), std::iter::empty()),
       (missing.iter().map(intern), std::iter::empty()),
       start_time,
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+}
+
+async fn unwatch_paths(
+  watcher: &FsWatcher,
+  recorder: &EventRecorder,
+  files: &[&Path],
+  missing: &[&Path],
+) {
+  watcher
+    .watch(
+      (std::iter::empty(), files.iter().map(intern)),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), missing.iter().map(intern)),
+      SystemTime::now(),
       Box::new(recorder.clone()),
       Box::new(recorder.clone()),
     )
@@ -327,6 +355,203 @@ async fn concurrent_full_subtree_before_initial_watch_delivers_initial_and_follo
     ),
   )
   .await;
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn target_dir_vanishing_during_watch_registration_delegates_back_to_parent() {
+  let (_temp, root) = temp_root();
+  let src = root.join("src");
+  let dir_a = src.join("a");
+  let dir_b = dir_a.join("b");
+  let entry = dir_b.join("entry.js");
+
+  fs::create_dir_all(&dir_a).expect("create src/a");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = new_watcher(FsWatcherIgnored::None);
+  let recorder = EventRecorder::default();
+
+  watch_paths(&watcher, &recorder, &[], &[&entry], SystemTime::now()).await;
+  #[cfg(target_os = "linux")]
+  wait_until(
+    || process_watches_inode(&dir_a),
+    "expected initial parent-delegation watch on src/a",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  // Deterministic race: the first time recovery tries to arm `src/a/b`, remove
+  // `src/a/b` right before `DiskWatcher::watch_additional_one` probes/arms it.
+  // The DW must fall back to delegating on `src/a` so a later recreate recovers.
+  let vanished_once = Arc::new(AtomicBool::new(false));
+  let hook_vanished = Arc::clone(&vanished_once);
+  let hook_b = dir_b.clone();
+  testing::set_before_watch_dir_hook(&watcher, move |path| {
+    if path.as_path() == hook_b.as_path() && !hook_vanished.swap(true, Ordering::SeqCst) {
+      let _ = fs::remove_dir(&hook_b);
+    }
+  });
+
+  fs::create_dir(&dir_b).expect("create src/a/b (will vanish during arm)");
+  wait_until(
+    || vanished_once.load(Ordering::SeqCst),
+    "expected recovery to attempt arming src/a/b and hit the vanish hook",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  #[cfg(target_os = "linux")]
+  assert!(
+    process_watches_inode(&dir_a),
+    "src/a must stay watched after src/a/b vanished during watch registration"
+  );
+
+  recorder.clear();
+  fs::create_dir(&dir_b).expect("recreate src/a/b");
+  #[cfg(target_os = "linux")]
+  wait_until(
+    || process_watches_inode(&dir_b),
+    "expected recreated src/a/b to arm its own watch",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(100)).await;
+
+  fs::write(&entry, "export default 1;\n").expect("create src/a/b/entry.js");
+  wait_until(
+    || recorder.has_changed(&entry),
+    &format!(
+      "expected src/a/b/entry.js delivery after fallback and recreate, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}
+
+// Linux `inotify` emits `IN_DELETE` + `IN_DELETE_SELF` when an ancestor of an
+// isolated watched leaf directory is deleted; macOS `FSEvents` (without
+// `kFSEventStreamCreateFlagWatchRoot`) drops events for a vanished root dir
+// under `feature = "testing"` non-recursive watches.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn deleting_ancestor_delegates_chain_to_surviving_parent_and_unwatches_on_recovery() {
+  let (_temp, root) = temp_root();
+  let src = root.join("src");
+  let dir_a = src.join("a");
+  let dir_b = dir_a.join("b");
+  let dir_c = dir_b.join("c");
+  let index = dir_c.join("index.js");
+
+  fs::create_dir_all(&dir_c).expect("create src/a/b/c");
+  write_aged(&index, "export default 1;\n");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = new_watcher(FsWatcherIgnored::None);
+  let recorder = EventRecorder::default();
+
+  watch_paths(&watcher, &recorder, &[&index], &[], SystemTime::now()).await;
+  wait_until(
+    || process_watches_inode(&dir_c),
+    "expected initial watch on src/a/b/c",
+  )
+  .await;
+  assert!(
+    !process_watches_inode(&src)
+      && !process_watches_inode(&dir_a)
+      && !process_watches_inode(&dir_b),
+    "ancestors should not be watched while src/a/b/c exists"
+  );
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  // Delete `src/a` (which removes `index.js`, `c`, `b`, `a`).
+  // DW(c) -> DW(b) -> DW(a) must delegate up to surviving DW(src).
+  recorder.clear();
+  fs::remove_dir_all(&dir_a).expect("remove src/a");
+  wait_until(
+    || recorder.has_removed(&index),
+    &format!(
+      "expected removal of index.js, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+  wait_until(
+    || process_watches_inode(&src),
+    "expected delegation chain to arm surviving ancestor src/",
+  )
+  .await;
+
+  // Recreate step-by-step and verify each parent carrier releases its watch.
+  fs::create_dir(&dir_a).expect("recreate src/a");
+  wait_until(
+    || process_watches_inode(&dir_a) && !process_watches_inode(&src),
+    "expected src/a to arm and release parent carrier src/",
+  )
+  .await;
+
+  fs::create_dir(&dir_b).expect("recreate src/a/b");
+  wait_until(
+    || process_watches_inode(&dir_b) && !process_watches_inode(&dir_a),
+    "expected src/a/b to arm and release parent carrier src/a",
+  )
+  .await;
+
+  fs::create_dir(&dir_c).expect("recreate src/a/b/c");
+  wait_until(
+    || process_watches_inode(&dir_c) && !process_watches_inode(&dir_b),
+    "expected src/a/b/c to arm and release parent carrier src/a/b",
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(100)).await;
+
+  recorder.clear();
+  fs::write(&index, "export default 2;\n").expect("recreate src/a/b/c/index.js");
+  wait_until(
+    || recorder.has_changed(&index),
+    &format!(
+      "expected recreated src/a/b/c/index.js delivery, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn unwatching_absent_file_cascades_parent_delegation_cleanup() {
+  let (_temp, root) = temp_root();
+  let src = root.join("src");
+  let index = src.join("a/b/c/index.js");
+
+  fs::create_dir(&src).expect("create src");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = new_watcher(FsWatcherIgnored::None);
+  let recorder = EventRecorder::default();
+
+  watch_paths(&watcher, &recorder, &[], &[&index], SystemTime::now()).await;
+  #[cfg(target_os = "linux")]
+  wait_until(
+    || process_watches_inode(&src),
+    "expected parent-delegation watch on src/",
+  )
+  .await;
+
+  unwatch_paths(&watcher, &recorder, &[], &[&index]).await;
+  assert_eq!(
+    testing::watcher_counts(&watcher),
+    (0, (0, 0)),
+    "unwatching absent file must cascade-prune entire DW parent-delegation chain"
+  );
+  #[cfg(target_os = "linux")]
+  assert!(
+    !process_watches_inode(&src),
+    "unwatching absent file must release OS watch on carrier ancestor src/"
+  );
 
   watcher.close().await.expect("close watcher");
 }
