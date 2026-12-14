@@ -210,6 +210,7 @@ define.lib({
         alias: {
           // alias to pre-bundled types as they are public API
           open: './compiled/open',
+          memfs: './compiled/memfs/index',
           'connect-next': './compiled/connect-next',
           '@rspack/lite-tapable': './compiled/@rspack/lite-tapable/dist',
           'http-proxy-middleware': './compiled/http-proxy-middleware',

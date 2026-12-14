@@ -1,6 +1,7 @@
 import util from 'node:util';
 import type { NodeFsStats, ThreadsafeNodeFS } from '@rspack/binding';
 
+import { getMemoryOperations } from './MemoryOutputFileSystem';
 import {
   type InputFileSystem,
   type IntermediateFileSystem,
@@ -161,6 +162,7 @@ class ThreadsafeInputNodeFS implements ThreadsafeNodeFS {
 }
 
 class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
+  writeAssets?: ThreadsafeNodeFS['writeAssets'];
   writeFile!: (name: string, content: Buffer) => Promise<void>;
   removeFile!: (name: string) => Promise<void>;
   mkdir!: (name: string) => Promise<void>;
@@ -230,7 +232,16 @@ class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
   }
 
   static __to_binding(fs?: OutputFileSystem) {
-    return new this(fs);
+    const adapter = new this(fs);
+    const memory = fs && getMemoryOperations(fs);
+    if (memory) {
+      adapter.writeAssets = memory.writeAssets;
+      const removeDirAll = adapter.removeDirAll;
+      adapter.removeDirAll = async (dir) => {
+        if (!memory.removeDirAll(dir)) return removeDirAll(dir);
+      };
+    }
+    return adapter;
   }
 }
 

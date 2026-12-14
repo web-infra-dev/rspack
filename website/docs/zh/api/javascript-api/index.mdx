@@ -318,6 +318,39 @@ compiler.run((err, stats) => {
 });
 ```
 
+### 原生内存输出
+
+`MemoryOutputFileSystem` 使用 `memfs` 管理路径、元数据、流和文件描述符。Rspack 在输出阶段将 Rust 中的产物引用批量写入同一个内存卷。当开发服务器只需要提供一小部分产物时，可以省去生成其他文件完整内容的开销。
+
+首次读取由多个片段组成的文件时，Rust 会生成完整内容，供并发请求共享。用 `statSync` 查询外部 source map 的大小也可能触发这一步。`readFileSync` 返回独立的 Buffer，`createReadStream` 则根据需要将数据按块复制到流的缓冲区。
+
+在首次调用 `run()` 或 `watch()` 前设置文件系统。多个编译器可以共享同一个实例。编译器关闭后，仍可通过该实例读取文件。
+
+```js
+import { MemoryOutputFileSystem, rspack } from '@rspack/core';
+
+const compiler = rspack({ mode: 'development', entry: './src/index.js' });
+const outputFileSystem = new MemoryOutputFileSystem();
+compiler.outputFileSystem = outputFileSystem;
+```
+
+使用开发服务器时，将实例传给 `devMiddleware.outputFileSystem`，让编译器和 HTTP 中间件访问同一份产物。
+
+```js
+import { MemoryOutputFileSystem } from '@rspack/core';
+
+export default {
+  devServer: {
+    devMiddleware: {
+      outputFileSystem: new MemoryOutputFileSystem(),
+      etag: 'weak',
+    },
+  },
+};
+```
+
+该文件系统需要显式启用。如果插件包装了实例的 `writeFile`、`mkdir`、`stat` 或 `readFile` 方法，Rspack 会使用常规 JavaScript 输出流程，让插件可以拦截这些操作。需要同时将部分文件写入磁盘时，可为 `devMiddleware.writeToDisk` 设置过滤函数。
+
 ## `sources` 对象
 
 `@rspack/core` 通过 `sources` 导出了 [webpack-sources](https://github.com/webpack/webpack-sources) 模块。它提供了一组 class，用于创建和操作源代码片段和源码映射。在开发 Rspack 插件时，你可以使用这些 class 来处理和操作源代码。

@@ -319,6 +319,39 @@ compiler.run((err, stats) => {
 });
 ```
 
+### Native in-memory output
+
+`MemoryOutputFileSystem` uses a `memfs` volume for paths, metadata, streams and file descriptors. Rspack publishes a batch of native source handles to that volume during emit. This saves work when a development server only serves a small fraction of the generated files.
+
+The first read of a composite file renders its contents in Rust. Concurrent readers share the result. Getting the size of an external source map with `statSync` can also trigger this work. `readFileSync` returns an independent buffer, and `createReadStream` copies data into the stream's buffers as needed.
+
+Assign the instance before the first `run()` or `watch()`. Multiple compilers can share one instance. Its files remain readable after the compiler closes.
+
+```js
+import { MemoryOutputFileSystem, rspack } from '@rspack/core';
+
+const compiler = rspack({ mode: 'development', entry: './src/index.js' });
+const outputFileSystem = new MemoryOutputFileSystem();
+compiler.outputFileSystem = outputFileSystem;
+```
+
+With the dev server, pass the instance to `devMiddleware.outputFileSystem` so the compiler and HTTP middleware use the same files.
+
+```js
+import { MemoryOutputFileSystem } from '@rspack/core';
+
+export default {
+  devServer: {
+    devMiddleware: {
+      outputFileSystem: new MemoryOutputFileSystem(),
+      etag: 'weak',
+    },
+  },
+};
+```
+
+This option leaves the default output filesystem unchanged. If a plugin wraps `writeFile`, `mkdir`, `stat` or `readFile` on the instance, Rspack uses the regular JavaScript output path so the plugin can intercept those operations. To also write selected files to disk, use a `devMiddleware.writeToDisk` filter function.
+
 ## `sources` object
 
 `@rspack/core` exports the [webpack-sources](https://github.com/webpack/webpack-sources) module through `sources`. It provides a set of classes for creating and manipulating source code fragments and source maps. When developing Rspack plugins, you can use these classes to handle and manipulate source code.

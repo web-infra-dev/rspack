@@ -25,6 +25,7 @@ import asyncLib from './util/asyncLib';
 import type {
   InputFileSystem,
   IntermediateFileSystem,
+  OutputFileSystem,
   WatchFileSystem,
 } from './util/fs';
 
@@ -210,7 +211,7 @@ export class MultiCompiler {
     }
   }
 
-  set outputFileSystem(value: typeof import('fs')) {
+  set outputFileSystem(value: OutputFileSystem) {
     for (const compiler of this.compilers) {
       compiler.outputFileSystem = value;
     }

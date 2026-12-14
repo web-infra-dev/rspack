@@ -16,6 +16,8 @@ type Chmod = ThreadsafeFunction<FnArgs<(String, u32)>, Promise<()>>;
 #[derive(Debug)]
 #[napi(object, object_to_js = false, js_name = "ThreadsafeNodeFS")]
 pub struct ThreadsafeNodeFS {
+  #[napi(ts_type = "(assets: JsMemoryAsset[]) => boolean[] | undefined")]
+  pub write_assets: Option<super::memory::WriteAssets>,
   #[napi(ts_type = "(name: string, content: Buffer) => Promise<void>")]
   pub write_file: ThreadsafeFunction<FnArgs<(String, Buffer)>, Promise<()>>,
   #[napi(ts_type = "(name: string) => Promise<void>")]

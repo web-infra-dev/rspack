@@ -13,6 +13,7 @@ function replaceFileContent(filePath, replaceFn) {
 export default {
   dependencies: [
     '@swc/types',
+    'memfs',
     {
       name: 'webpack-sources',
       copyDts: true,
