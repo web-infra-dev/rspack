@@ -7,7 +7,8 @@ use std::{
 use napi::{
   Env, JsString, JsValue, Property, PropertyAttributes, Unknown,
   bindgen_prelude::{
-    FnArgs, FromNapiMutRef, Function, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
+    Array, FnArgs, FromNapiMutRef, FromNapiValue, Function, JsObjectValue, Object, ToNapiValue,
+    ValidateNapiValue,
   },
 };
 use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
@@ -206,6 +207,24 @@ fn json_value_eq_ordered(a: &serde_json::Value, b: &serde_json::Value) -> bool {
   }
 }
 
+fn own_enumerable_string_keys(object: &Object<'_>) -> napi::Result<Vec<String>> {
+  let names = object.get_all_property_names(
+    napi::KeyCollectionMode::OwnOnly,
+    napi::KeyFilter::Enumerable,
+    napi::KeyConversion::NumbersToStrings,
+  )?;
+  let names = Array::from_unknown(names.to_unknown())?;
+  let mut keys = Vec::with_capacity(names.len() as usize);
+  for index in 0..names.len() {
+    if let Some(key) = names.get::<Unknown>(index)?
+      && key.get_type()? == napi::ValueType::String
+    {
+      keys.push(String::from_unknown(key)?);
+    }
+  }
+  Ok(keys)
+}
+
 pub(crate) fn refresh_build_info_extras(
   env: &Env,
   module: &ModuleHandle,
@@ -215,7 +234,7 @@ pub(crate) fn refresh_build_info_extras(
   // re-enter while borrowing the compiler or module.
   let extras = module.with_local_ref(|module| Ok(module.build_info().extras.clone()))?;
 
-  for key in Object::keys(build_info)? {
+  for key in own_enumerable_string_keys(build_info)? {
     if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) && !extras.contains_key(&key) {
       let js_key = env.create_string(&key)?;
       if !build_info.delete_property(js_key)? {
@@ -409,7 +428,7 @@ impl ToNapiValue for BuildInfo<'_> {
               // Reading custom properties can invoke user getters that re-enter
               // BuildInfo or the module cache. Finish that work before borrowing either.
               let mut extras = FxIndexMap::default();
-              for name in Object::keys(&object)? {
+              for name in own_enumerable_string_keys(&object)? {
                 if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(name.as_str()) {
                   let js_key = env.create_string(&name)?;
                   let value = object.get_property::<JsString, Unknown>(js_key)?;
