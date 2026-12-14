@@ -32,7 +32,7 @@ use executor::{Aggregated, Executor};
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
 use rspack_error::Result;
-use rspack_paths::{InternedPath, InternedPathSet};
+use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet as HashSet;
 use subscriptions::SubscriptionState;
 use tokio::sync::{mpsc, oneshot};
@@ -519,26 +519,7 @@ impl FsWatcherInner {
       .update_with_start_time(files, directories, missing, start_time)
       .await?;
 
-    let mut carriers = Vec::new();
-    if !delta.dirs_to_scan.is_empty() {
-      let mut seen_carriers = InternedPathSet::default();
-      for dir in &delta.dirs_to_scan {
-        let is_absent = self
-          .state
-          .manager
-          .directories
-          .get(dir)
-          .is_some_and(|dw| !dw.exists_on_disk);
-        if is_absent
-          && let Some(carrier) = self.state.manager.delegate_absent_chain(dir)
-          && seen_carriers.insert(carrier.clone())
-        {
-          carriers.push(carrier);
-        }
-      }
-    }
-
-    let watch_patterns = if USE_DIRECTORY_WATCHES {
+    let watch_patterns: Vec<WatchPattern> = if USE_DIRECTORY_WATCHES {
       self
         .state
         .manager
@@ -563,23 +544,55 @@ impl FsWatcherInner {
     }
     let watch_result = {
       let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
-      disk_watcher.watch(watch_patterns.into_iter())
+      disk_watcher.watch(watch_patterns.iter().cloned())
     };
     if let Err(error) = watch_result {
-      self.analyzer.invalidate_all();
+      if USE_DIRECTORY_WATCHES {
+        self.reconcile_failed_directory_watches(&watch_patterns);
+      } else {
+        self.analyzer.invalidate_all();
+      }
       return Err(error);
     }
 
-    if USE_DIRECTORY_WATCHES && !carriers.is_empty() {
-      events::reconcile_delegation_carriers(
-        &self.state.manager,
-        &self.disk_watcher,
-        carriers,
-        &mut delta.dirs_to_scan,
-      )
-      .await;
+    if USE_DIRECTORY_WATCHES {
+      let mut carriers = std::mem::take(&mut delta.delegation_carriers);
+      let symlink_carriers = self.state.manager.resolved_dangling_symlink_carriers();
+      if !symlink_carriers.is_empty() {
+        let mut seen: rspack_paths::InternedPathSet = carriers.iter().cloned().collect();
+        for carrier in symlink_carriers {
+          if seen.insert(carrier.clone()) {
+            carriers.push(carrier);
+          }
+        }
+      }
+      if !carriers.is_empty() {
+        events::reconcile_delegation_carriers(
+          &self.state.manager,
+          &self.disk_watcher,
+          carriers,
+          &mut delta.dirs_to_scan,
+        )
+        .await;
+      }
     }
 
     Ok(delta)
+  }
+
+  fn reconcile_failed_directory_watches(&self, watch_patterns: &[WatchPattern]) {
+    let manager = &self.state.manager;
+    for pattern in watch_patterns {
+      if watcher_manager::os_dir_path(&pattern.path).is_dir() {
+        continue;
+      }
+      if let Some(mut dw) = manager.directories.get_mut(&pattern.path) {
+        dw.mark_exists_on_disk(false);
+        if dw.has_explicit_directory_sub() {
+          manager.absent_dws.insert(pattern.path.clone());
+        }
+      }
+      let _ = manager.delegate_absent_chain(&pattern.path);
+    }
   }
 }

@@ -167,6 +167,7 @@ pub(crate) struct SubscriptionDelta {
   #[cfg_attr(not(feature = "testing"), allow(dead_code))]
   pub(crate) added_missing: Vec<LogicalPath>,
   pub(crate) dirs_to_scan: Vec<InternedPath>,
+  pub(crate) delegation_carriers: Vec<InternedPath>,
   pub(crate) attach_events: Vec<AttachEvent>,
   pub(crate) deferred_prune: Vec<InternedPath>,
 }

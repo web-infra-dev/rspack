@@ -218,6 +218,7 @@ async fn arm_or_delegate_dirs(
       dw.clear_absent_parent_watch()
     });
     if detached_absent {
+      manager.dangling_symlink_dws.remove(&dir);
       let pruned = manager.detach_parent_watch(&dir);
       if let Some(hook) = watch_hook {
         hook.unwatch_dirs(&pruned);
@@ -285,6 +286,8 @@ async fn arm_or_delegate_dirs(
       }
       if os_dir_path(&child).is_dir() && !manager.is_ignored_path(child.as_ref()).await {
         queue.push_back(child);
+      } else if os_dir_path(&child).is_symlink() {
+        manager.dangling_symlink_dws.insert(child);
       }
     }
 

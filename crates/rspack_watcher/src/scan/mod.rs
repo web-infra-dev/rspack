@@ -214,13 +214,7 @@ impl<'a> TreeScanner<'a> {
     }
     let present_dirs: Vec<InternedPath> = dirs
       .iter()
-      .filter(|dir| {
-        self
-          .manager
-          .directories
-          .get(*dir)
-          .is_some_and(|dw| dw.exists_on_disk && !dw.is_delegated_to_parent())
-      })
+      .filter(|dir| self.manager.directories.contains_key(*dir))
       .cloned()
       .collect();
     if !present_dirs.is_empty() && !self.manager.is_closed() {

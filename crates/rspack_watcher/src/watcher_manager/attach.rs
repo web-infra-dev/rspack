@@ -120,6 +120,7 @@ impl WatcherManager {
 
     if is_dir {
       self.absent_dws.remove(&norm);
+      self.dangling_symlink_dws.remove(&norm);
       if is_symlink {
         self.attach_symlink_parent_watch(&norm, false);
       }
@@ -233,6 +234,11 @@ impl WatcherManager {
       let _ = self.detach_parent_watch(norm);
       return None;
     }
+    if os_dir_path(norm).is_symlink() {
+      self.dangling_symlink_dws.insert(norm.clone());
+    } else {
+      self.dangling_symlink_dws.remove(norm);
+    }
     Some(parent)
   }
 
@@ -279,10 +285,14 @@ impl WatcherManager {
     if self.is_closed() {
       return false;
     }
-    {
-      self
-        .watcher_mut(&norm)
-        .attach_parent_context(parent.clone());
+    let detached_absent = {
+      let mut child = self.watcher_mut(&norm);
+      child.attach_parent_context(parent.clone());
+      child.clear_absent_parent_watch()
+    };
+    if detached_absent {
+      self.dangling_symlink_dws.remove(&norm);
+      let _ = self.detach_parent_watch(&norm);
     }
     let parent_still_valid = !self.is_closed()
       && self

@@ -11,7 +11,7 @@ use crate::{
   directory_watcher::WatcherSubKind,
   link_resolver::LinkResolver,
   paths::{LogicalPath, TargetPath, TargetPathSet, TargetRef},
-  watcher_manager::normalize_dir_path,
+  watcher_manager::{normalize_dir_path, os_dir_path},
 };
 
 /// Physical targets whose subscriptions were removed during the current batch,
@@ -102,11 +102,38 @@ impl<'a> UpdateBatch<'a> {
     self.suppress_masked_removals(&added_missing);
     let deferred_prune = self.prune_removed(defer_dir_prune).await;
 
+    let mut delegation_carriers = Vec::new();
+    if !self.dirs_to_scan.is_empty() {
+      let mut seen_carriers = InternedPathSet::default();
+      for dir in &self.dirs_to_scan {
+        let is_absent = self
+          .state
+          .manager
+          .directories
+          .get(dir)
+          .is_some_and(|dw| !dw.exists_on_disk);
+        let vanished = !is_absent && !os_dir_path(dir).is_dir();
+        if vanished && let Some(mut dw) = self.state.manager.directories.get_mut(dir) {
+          dw.mark_exists_on_disk(false);
+          if dw.has_explicit_directory_sub() {
+            self.state.manager.absent_dws.insert(dir.clone());
+          }
+        }
+        if (is_absent || vanished)
+          && let Some(carrier) = self.state.manager.delegate_absent_chain(dir)
+          && seen_carriers.insert(carrier.clone())
+        {
+          delegation_carriers.push(carrier);
+        }
+      }
+    }
+
     SubscriptionDelta {
       added_files,
       added_directories,
       added_missing,
       dirs_to_scan: self.dirs_to_scan,
+      delegation_carriers,
       attach_events: self.attach_events,
       deferred_prune,
     }

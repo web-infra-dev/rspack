@@ -4,6 +4,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::{
   fs,
+  os::unix::fs::symlink,
   sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -21,12 +22,21 @@ use rspack_watcher::{
 struct EventRecorder {
   changed: Arc<Mutex<Vec<String>>>,
   removed: Arc<Mutex<Vec<String>>>,
+  errors: Arc<Mutex<Vec<String>>>,
 }
 
 impl EventAggregateHandler for EventRecorder {
   fn on_event_handle(&self, changed: FxHashSet<String>, removed: FxHashSet<String>) {
     self.changed.lock().expect("lock changed").extend(changed);
     self.removed.lock().expect("lock removed").extend(removed);
+  }
+
+  fn on_error(&self, error: rspack_error::Error) {
+    self
+      .errors
+      .lock()
+      .expect("lock errors")
+      .push(error.to_string());
   }
 }
 
@@ -36,6 +46,10 @@ impl EventRecorder {
   fn clear(&self) {
     self.changed.lock().expect("lock changed").clear();
     self.removed.lock().expect("lock removed").clear();
+  }
+
+  fn take_errors(&self) -> Vec<String> {
+    std::mem::take(&mut *self.errors.lock().expect("lock errors"))
   }
 
   fn has_changed(&self, path: &Path) -> bool {
@@ -552,6 +566,186 @@ async fn unwatching_absent_file_cascades_parent_delegation_cleanup() {
     !process_watches_inode(&src),
     "unwatching absent file must release OS watch on carrier ancestor src/"
   );
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn failed_disk_watch_delegates_vanished_dir_so_subsequent_watches_recover() {
+  let (_temp, root) = temp_root();
+  let control = root.join("control");
+  let base_js = control.join("base.js");
+  let retry1 = control.join("retry1.js");
+  let retry2 = control.join("retry2.js");
+  let project = root.join("project");
+  let generated = project.join("generated");
+  let generated_entry = generated.join("entry.js");
+  let parked = root.join("parked");
+
+  write_aged(&base_js, "export const base = 1;\n");
+  write_aged(&retry1, "export const retry = 1;\n");
+  write_aged(&retry2, "export const retry = 2;\n");
+  fs::create_dir_all(&generated).expect("create project/generated");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = new_watcher(FsWatcherIgnored::None);
+  let recorder = EventRecorder::default();
+
+  watch_paths(&watcher, &recorder, &[&base_js], &[], SystemTime::now()).await;
+  assert!(recorder.take_errors().is_empty());
+
+  let moved = Arc::new(AtomicBool::new(false));
+  let moved_hook = Arc::clone(&moved);
+  let generated_hook = generated.clone();
+  let parked_hook = parked.clone();
+  testing::set_before_disk_watch_hook(&watcher, move || {
+    if !moved_hook.swap(true, Ordering::SeqCst) {
+      fs::rename(&generated_hook, &parked_hook).expect("move generated dir before watch");
+    }
+  });
+
+  watch_paths(
+    &watcher,
+    &recorder,
+    &[],
+    &[&generated_entry],
+    SystemTime::now(),
+  )
+  .await;
+  assert!(moved.load(Ordering::SeqCst));
+  assert_eq!(
+    recorder.take_errors().len(),
+    1,
+    "expected initial failed watch to report one error"
+  );
+
+  // Subsequent unrelated watches must succeed and arm the surviving ancestor.
+  watch_paths(&watcher, &recorder, &[&retry1], &[], SystemTime::now()).await;
+  assert_eq!(
+    recorder.take_errors(),
+    Vec::<String>::new(),
+    "first follow-up watch must recover without repeating vanished dir error"
+  );
+  #[cfg(target_os = "linux")]
+  assert!(
+    process_watches_inode(&project),
+    "expected surviving ancestor project/ to be watched after recovery"
+  );
+
+  watch_paths(&watcher, &recorder, &[&retry2], &[], SystemTime::now()).await;
+  assert_eq!(
+    recorder.take_errors(),
+    Vec::<String>::new(),
+    "second follow-up watch must also succeed"
+  );
+  tokio::time::sleep(Duration::from_millis(100)).await;
+
+  recorder.clear();
+  fs::write(&retry1, "export const retry = 10;\n").expect("update retry1");
+  fs::write(&retry2, "export const retry = 20;\n").expect("update retry2");
+  fs::create_dir(&generated).expect("recreate project/generated");
+  fs::write(&generated_entry, "export default 1;\n").expect("create generated entry");
+  wait_until(
+    || {
+      recorder.has_changed(&retry1)
+        && recorder.has_changed(&retry2)
+        && recorder.has_changed(&generated_entry)
+    },
+    &format!(
+      "expected retry1, retry2, and recreated generated/entry.js notifications, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn dangling_symlink_external_target_appearing_before_subsequent_watch_recovers() {
+  let (_temp, root) = temp_root();
+  let control = root.join("control");
+  let base_js = control.join("base.js");
+  let added_js = control.join("added.js");
+  let project = root.join("project");
+  let external = root.join("external-package");
+  let external_dist = external.join("dist");
+  let linked = project.join("linked-package");
+  let linked_entry = linked.join("dist/entry.js");
+
+  write_aged(&base_js, "export const base = 1;\n");
+  write_aged(&added_js, "export const added = 1;\n");
+  fs::create_dir_all(&project).expect("create project");
+  symlink(&external, &linked).expect("create dangling symlink");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let watcher = new_watcher(FsWatcherIgnored::None);
+  let recorder = EventRecorder::default();
+
+  watch_paths(
+    &watcher,
+    &recorder,
+    &[&base_js],
+    &[&linked_entry],
+    SystemTime::now(),
+  )
+  .await;
+  assert_eq!(
+    testing::watcher_counts(&watcher).0,
+    4,
+    "expected control, project, linked-package, and linked-package/dist DWs while dangling"
+  );
+  #[cfg(target_os = "linux")]
+  assert!(
+    process_watches_inode(&project),
+    "expected dangling symlink chain to delegate to project/"
+  );
+
+  // Materialize external target outside watched tree; symlink itself never changes.
+  fs::create_dir_all(&external_dist).expect("create external-package/dist");
+  tokio::time::sleep(Duration::from_millis(100)).await;
+
+  watch_paths(&watcher, &recorder, &[&added_js], &[], SystemTime::now()).await;
+  assert_eq!(recorder.take_errors(), Vec::<String>::new());
+  assert_eq!(
+    testing::watcher_counts(&watcher).0,
+    2,
+    "expected subsequent watch() to arm linked-package/dist and prune carrier DWs"
+  );
+  #[cfg(target_os = "linux")]
+  {
+    assert!(
+      process_watches_inode(&external_dist),
+      "expected subsequent watch() to arm newly materialized external-package/dist"
+    );
+    assert!(
+      !process_watches_inode(&project),
+      "expected temporary carrier watch on project/ to be released"
+    );
+  }
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  recorder.clear();
+  fs::write(&added_js, "export const added = 2;\n").expect("update added.js");
+  wait_until(
+    || recorder.has_changed(&added_js),
+    &format!(
+      "expected added.js notification, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
+
+  fs::write(external_dist.join("entry.js"), "export default 1;\n").expect("create entry.js");
+  #[cfg(target_os = "linux")]
+  wait_until(
+    || recorder.has_changed(&linked_entry),
+    &format!(
+      "expected linked-package/dist/entry.js notification, got {:?}",
+      recorder.snapshot()
+    ),
+  )
+  .await;
 
   watcher.close().await.expect("close watcher");
 }
