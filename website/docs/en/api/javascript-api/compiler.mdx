@@ -408,11 +408,9 @@ Get the proxy object used for reading from the file system, which has optimizati
 
 ### outputFileSystem
 
-- **Type:** `OutputFileSystem | null | undefined`
+- **Type:** `OutputFileSystem | null`
 
-With the default setting (`undefined`), `compiler.outputFileSystem` returns `node:fs` in Node.js, and Rust writes assets using the native file system.
-
-Set `compiler.outputFileSystem` to `null` to disable writes.
+By default, `compiler.outputFileSystem` returns `node:fs` in Node.js and Rust writes assets directly to disk, but you can set it to `null` to disable writes.
 
 <Collapse>
   <CollapsePanel
@@ -607,7 +605,7 @@ Set the proxy object used for reading from the file system for each compiler.
 
 <Badge text="WriteOnly" type="info" />
 
-- **Type:** `OutputFileSystem | null | undefined`
+- **Type:** `OutputFileSystem | null`
 
 Set the [output file system](#outputfilesystem) for every compiler.
 
