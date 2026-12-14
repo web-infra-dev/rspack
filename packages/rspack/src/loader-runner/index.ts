@@ -18,19 +18,14 @@ import {
 import {
   commitCustomFieldsToRust,
   pickCustomBuildInfoFields,
-  replaceCustomBuildInfoFields,
 } from '../BuildInfo';
 import type { Compilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
 import type { Diagnostic, LoaderContext } from '../config/adapterRuleUse';
-import type { Logger } from '../logging/Logger';
 import { NormalModule } from '../NormalModule';
 import { JavaScriptTracer } from '../trace';
 import { MODULE_BUILD_INFO_SYMBOL } from '../util/symbols';
-import {
-  type HandleIncomingRequest,
-  RequestType,
-} from './parallel-v1/protocol';
+import { createParallelV1Handlers } from './parallel-v1/handlers';
 import * as pool from './parallel-v1/service';
 import {
   executeLoaderChain,
@@ -39,7 +34,6 @@ import {
   type LoaderObjectOptions,
   LoaderResolverCache,
   pushFormattedDiagnostic,
-  wrapInitialPathInfo,
 } from './shared';
 import {
   convertArgs,
@@ -318,171 +312,6 @@ export async function runLoaders(
     return workerLoaderContext;
   };
 
-  const getWorkerLoaderHandlers = function (): {
-    handleIncomingRequest: HandleIncomingRequest;
-  } {
-    let loggers: Logger[] | undefined;
-    return {
-      handleIncomingRequest(requestType, ...args) {
-        switch (requestType) {
-          case RequestType.AddDependency: {
-            loaderContext.addDependency(args[0]);
-            break;
-          }
-          case RequestType.AddContextDependency: {
-            loaderContext.addContextDependency(args[0]);
-            break;
-          }
-          case RequestType.AddMissingDependency: {
-            loaderContext.addMissingDependency(args[0]);
-            break;
-          }
-          case RequestType.AddBuildDependency: {
-            loaderContext.addBuildDependency(args[0]);
-            break;
-          }
-          case RequestType.GetDependencies: {
-            return loaderContext.getDependencies();
-          }
-          case RequestType.GetContextDependencies: {
-            return loaderContext.getContextDependencies();
-          }
-          case RequestType.GetMissingDependencies: {
-            return loaderContext.getMissingDependencies();
-          }
-          case RequestType.ClearDependencies: {
-            loaderContext.clearDependencies();
-            break;
-          }
-          case RequestType.Resolve: {
-            return new Promise((resolve, reject) => {
-              loaderContext.resolve(
-                args[0],
-                args[1],
-                (err, result, resolveRequest) => {
-                  if (err) reject(err);
-                  else resolve([result, resolveRequest]);
-                },
-              );
-            });
-          }
-          case RequestType.GetResolve: {
-            return new Promise((resolve, reject) => {
-              loaderContext.getResolve(args[0])(
-                args[1],
-                args[2],
-                (err, result, resolveRequest) => {
-                  if (err) reject(err);
-                  else resolve([result, resolveRequest]);
-                },
-              );
-            });
-          }
-          case RequestType.GetLogger: {
-            const [id, name, method, logArgs] = args;
-            loggers ??= [];
-            const logger = (loggers[id] ??= loaderContext.getLogger(name));
-            (logger as any)[method](...logArgs);
-            break;
-          }
-          case RequestType.EmitError: {
-            const workerError = args[0];
-            const error = new Error(workerError.message);
-            error.stack = workerError.stack;
-            error.name = workerError.name;
-            loaderContext.emitError(error);
-            break;
-          }
-          case RequestType.EmitWarning: {
-            const workerError = args[0];
-            const error = new Error(workerError.message);
-            error.stack = workerError.stack;
-            error.name = workerError.name;
-            loaderContext.emitWarning(error);
-            break;
-          }
-          case RequestType.EmitFile: {
-            const [name, content, sourceMap, assetInfo] = args;
-            loaderContext.emitFile(name, content, sourceMap, assetInfo);
-            break;
-          }
-          case RequestType.EmitDiagnostic: {
-            const diagnostic = args[0];
-            loaderContext.experiments.emitDiagnostic(diagnostic);
-            break;
-          }
-          case RequestType.SetCacheable: {
-            const cacheable = args[0];
-            loaderContext.cacheable(cacheable);
-            break;
-          }
-          case RequestType.ImportModule: {
-            return loaderContext.importModule(args[0], args[1]);
-          }
-          case RequestType.UpdateLoaderObjects: {
-            const updates = args[0];
-            for (const [index, item] of loaderContext.loaders.entries()) {
-              const update = updates[index];
-              item.data = update.data;
-              if (update.pitchExecuted) {
-                item.pitchExecuted = true;
-              }
-              if (update.normalExecuted) {
-                item.normalExecuted = true;
-              }
-              if (update.filterMatched) {
-                item.filterMatched = true;
-              }
-            }
-            break;
-          }
-          case RequestType.UpdateBuildInfo: {
-            const buildInfo = loaderContext._module?.buildInfo as
-              Record<string, unknown> | undefined;
-            if (buildInfo) {
-              replaceCustomBuildInfoFields(
-                buildInfo,
-                pickCustomBuildInfoFields(args[0]),
-              );
-            }
-            break;
-          }
-          case RequestType.CompilationGetPath: {
-            const filename = args[0];
-            const data = args[1];
-            return compiler._lastCompilation!.getPath(filename, data);
-          }
-          case RequestType.CompilationGetPathWithInfo: {
-            const filename = args[0];
-            const data = args[1];
-            const initialInfo = args[2];
-            return compiler._lastCompilation!.getPathWithInfo(
-              wrapInitialPathInfo(filename, initialInfo),
-              data,
-            );
-          }
-          case RequestType.CompilationGetAssetPath: {
-            const filename = args[0];
-            const data = args[1];
-            return compiler._lastCompilation!.getAssetPath(filename, data);
-          }
-          case RequestType.CompilationGetAssetPathWithInfo: {
-            const filename = args[0];
-            const data = args[1];
-            const initialInfo = args[2];
-            return compiler._lastCompilation!.getAssetPathWithInfo(
-              wrapInitialPathInfo(filename, initialInfo),
-              data,
-            );
-          }
-          default: {
-            throw new Error(`Unknown request type: ${requestType}`);
-          }
-        }
-      },
-    };
-  };
-
   const isomorphoicRun = async (fn: Function, args: any[]) => {
     const currentLoaderObject = getCurrentLoader(loaderContext);
     const parallelism = enableParallelism(currentLoaderObject);
@@ -509,7 +338,7 @@ export async function runLoaders(
             loaderState,
             args,
           },
-          getWorkerLoaderHandlers(),
+          createParallelV1Handlers(compiler, loaderContext),
         )) || [];
     } else {
       if (loaderState === JsLoaderState.Normal)
