@@ -9,6 +9,7 @@ export default defineConfig({
     path: 'node-commonjs path',
   },
   output: {
+    filename: 'main.mjs',
     library: { type: 'module' },
   },
   plugins: [

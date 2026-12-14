@@ -8,6 +8,9 @@ export default defineConfig({
     fs: 'node-commonjs fs',
     path: 'node-commonjs path',
   },
+  output: {
+    filename: 'main.mjs',
+  },
   plugins: [
     new ModuleFederationPlugin({
       name: 'container',
