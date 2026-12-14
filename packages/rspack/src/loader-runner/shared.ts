@@ -268,11 +268,8 @@ export function defineLoaderRequestProperties(
   Object.defineProperty(loaderContext, 'remainingRequest', {
     enumerable: true,
     get: () => {
-      if (
-        loaderContext.loaderIndex >= loaderContext.loaders.length - 1 &&
-        !loaderContext.resource
-      ) {
-        return '';
+      if (loaderContext.loaderIndex >= loaderContext.loaders.length - 1) {
+        return loaderContext.resource || '';
       }
       return loaderContext.loaders
         .slice(loaderContext.loaderIndex + 1)
