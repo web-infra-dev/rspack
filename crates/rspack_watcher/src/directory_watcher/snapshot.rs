@@ -5,12 +5,18 @@ use rspack_util::time::current_time;
 
 use super::DirectoryWatcher;
 use crate::{
+  paths::LogicalPath,
   time::{FileRecord, FileTime, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_to_millis},
   watcher_manager::normalize_dir_path,
 };
 
 const MAX_REMOVED_ENTRIES: usize = 1024;
 const REMOVED_RETENTION_MS: u64 = 600_000;
+
+pub(crate) struct RemovedDirOutcome {
+  pub(crate) subdirs: Vec<InternedPath>,
+  pub(crate) removed_files: Vec<LogicalPath>,
+}
 
 pub(crate) struct UnownedReset {
   pub(crate) detach_parent: bool,
@@ -213,17 +219,37 @@ impl DirectoryWatcher {
     self.clear_removal_history();
   }
 
-  fn clear_snapshot_for_removal(&mut self) -> Vec<InternedPath> {
-    let removed_dirs: Vec<_> = self.directories.drain().collect();
-    self.files.retain(|_, record| {
+  fn clear_snapshot_for_removal(&mut self) -> RemovedDirOutcome {
+    let subdirs = self.directories.drain().collect();
+    let mut removed_files = Vec::new();
+    self.files.retain(|path, record| {
+      if record.time.is_some()
+        && record.reported != ReportedBaseline::Absent
+        && self.entry_subscribers.has_file(path)
+      {
+        removed_files.extend(
+          self
+            .entry_subscribers
+            .file_or_missing_logical_paths(path, true, true),
+        );
+        record.reported = ReportedBaseline::Absent;
+      }
       record.clear_present();
       !record.is_empty()
     });
     self.clear_common_snapshot_state();
-    removed_dirs
+    RemovedDirOutcome {
+      subdirs,
+      removed_files,
+    }
   }
 
+  #[cfg(feature = "testing")]
   pub fn on_directory_removed(&mut self) -> Vec<InternedPath> {
+    self.remove_directory_snapshot().subdirs
+  }
+
+  pub(crate) fn remove_directory_snapshot(&mut self) -> RemovedDirOutcome {
     self.exists_on_disk = false;
     self.scan.cancel();
     self.scan.clear_initial_removed();
@@ -232,11 +258,11 @@ impl DirectoryWatcher {
 
   /// Clear snapshot state when `read_dir` fails during a scan, without canceling
   /// the active scan loop (`scanning` / `scan_again` / `scan_id`).
-  pub(crate) fn clear_for_unreadable_scan(&mut self) -> Vec<InternedPath> {
+  pub(crate) fn clear_for_unreadable_scan(&mut self) -> RemovedDirOutcome {
     self.exists_on_disk = false;
-    let removed_dirs = self.clear_snapshot_for_removal();
+    let outcome = self.clear_snapshot_for_removal();
     self.scan.mark_initial_finished();
-    removed_dirs
+    outcome
   }
 
   pub(crate) fn nested_child_dirs(&self) -> Vec<InternedPath> {

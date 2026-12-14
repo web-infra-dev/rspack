@@ -133,32 +133,20 @@ pub(super) fn read_single_directory_paths(
     .flatten();
 
   let real_dir = if follow_symlinks {
-    match std::fs::canonicalize(&*dir_os) {
-      Ok(real) => {
-        let real = real.assert_utf8();
-        if ancestry.contains(&real) {
-          return Ok(DirPathsResult::Paths {
-            real_dir: None,
-            dir_mtime,
-            paths: Vec::new(),
-          });
-        }
-        Some(real)
-      }
-      Err(err) if is_retryable_ebusy(&err) => return Err(err),
-      Err(_) => return Ok(DirPathsResult::Unreadable),
+    let real = std::fs::canonicalize(&*dir_os)?.assert_utf8();
+    if ancestry.contains(&real) {
+      return Ok(DirPathsResult::Paths {
+        real_dir: None,
+        dir_mtime,
+        paths: Vec::new(),
+      });
     }
+    Some(real)
   } else {
     None
   };
 
-  let read_dir = match std::fs::read_dir(&*dir_os) {
-    Ok(rd) => rd,
-    Err(err) if is_retryable_ebusy(&err) => return Err(err),
-    Err(_) => return Ok(DirPathsResult::Unreadable),
-  };
-
-  let paths = read_dir
+  let paths = std::fs::read_dir(&*dir_os)?
     .flatten()
     .map(|entry| InternedPath::from(entry.path().assert_utf8()))
     .collect();

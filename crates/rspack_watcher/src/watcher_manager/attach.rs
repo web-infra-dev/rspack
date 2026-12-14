@@ -102,6 +102,9 @@ impl WatcherManager {
       if dw.scan().is_initial() || is_dir {
         dw.mark_exists_on_disk(is_dir);
       }
+      if is_dir {
+        self.mark_dw_live(&dw);
+      }
       if dw.scan().is_initial() {
         WarmDirAttach::initial()
       } else {
@@ -157,6 +160,7 @@ impl WatcherManager {
           let was_initial = child.scan().is_initial();
           let prev_exists = child.exists_on_disk;
           let turned_nested = child.attach_parent_context(p.clone());
+          self.mark_dw_live(&child);
           if was_initial || !prev_exists {
             WarmDirAttach::initial()
           } else {
@@ -231,15 +235,16 @@ impl WatcherManager {
       }
       let added = parent_dw.set_directory(&norm, birthtime, mtime, initial);
       parent_dw.scan_mut().record_live_update(&norm);
+      self.mark_dw_live(&parent_dw);
       added
     };
     if self.is_closed() {
       return false;
     }
     {
-      self
-        .watcher_mut(&norm)
-        .attach_parent_context(parent.clone());
+      let mut child = self.watcher_mut(&norm);
+      child.attach_parent_context(parent.clone());
+      self.mark_dw_live(&child);
     }
     let parent_still_valid = !self.is_closed()
       && self

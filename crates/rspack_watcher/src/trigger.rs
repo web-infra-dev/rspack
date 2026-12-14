@@ -8,6 +8,7 @@ use crate::{
   analyzer::{Analyzer, RecommendedAnalyzer},
   disk_watcher::DiskWatcher,
   events::{EventOrigin, process_watch_event},
+  scan::ScannedEvent,
   watcher_manager::WatcherManager,
 };
 
@@ -17,7 +18,7 @@ enum TriggerMessage {
     kind: FsEventKind,
     origin: EventOrigin,
   },
-  Attached {
+  Resolved {
     dep: InternedPath,
     raw: InternedPath,
     kind: FsEventKind,
@@ -71,7 +72,7 @@ impl Trigger {
                 let _ = tx.send(resolved);
               }
             }
-            TriggerMessage::Attached { dep, raw, kind } => {
+            TriggerMessage::Resolved { dep, raw, kind } => {
               processor_analyzer.invalidate_path(&dep);
               if raw != dep {
                 processor_analyzer.invalidate_path(&raw);
@@ -111,6 +112,16 @@ impl Trigger {
     });
   }
 
+  pub(crate) fn on_scan_result(&self, event: ScannedEvent) {
+    match event {
+      ScannedEvent::Entry { path, kind } => self.on_scanned_event(&path, kind),
+      ScannedEvent::RemovedFile(logical) => {
+        let path = logical.into_interned();
+        self.on_resolved_event(path.clone(), path, FsEventKind::Remove);
+      }
+    }
+  }
+
   /// Queues a change, creation, or removal discovered by `scan.rs`.
   pub(crate) fn on_scanned_event(&self, path: &InternedPath, kind: FsEventKind) {
     let _ = self.pending.send(TriggerMessage::Event {
@@ -120,11 +131,10 @@ impl Trigger {
     });
   }
 
-  /// Queues a catch-up attach event targeted at a newly attached logical
-  /// subscription without re-broadcasting to existing siblings.
-  pub(crate) fn on_attached_event(&self, dep: InternedPath, raw: InternedPath, kind: FsEventKind) {
+  /// The logical dependency is already known. Do not resolve it as a disk path again.
+  pub(crate) fn on_resolved_event(&self, dep: InternedPath, raw: InternedPath, kind: FsEventKind) {
     let _ = self
       .pending
-      .send(TriggerMessage::Attached { dep, raw, kind });
+      .send(TriggerMessage::Resolved { dep, raw, kind });
   }
 }

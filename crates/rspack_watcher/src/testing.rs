@@ -119,7 +119,7 @@ impl DirectoryAnalyzer {
       .collect();
     let scanned =
       scan::scan_directory_tree(&self.state.manager, delta.dirs_to_scan, true, None).await;
-    changed.extend(scanned.into_iter().map(|event| event.path));
+    changed.extend(scanned.into_iter().map(|event| event.into_pair().0));
     Ok(changed)
   }
 
@@ -234,7 +234,7 @@ impl DirectoryAnalyzer {
       if !initial_scan_dirs.is_empty() {
         let scanned = scan::scan_directory_tree(&manager, initial_scan_dirs, true, None).await;
         for ev in scanned {
-          trigger.on_scanned_event(&ev.path, ev.kind);
+          trigger.on_scan_result(ev);
         }
       }
     });
@@ -389,7 +389,7 @@ impl ScanHarness {
     let events = out
       .events
       .into_iter()
-      .map(|event| (event.path, event.kind))
+      .map(scan::ScannedEvent::into_pair)
       .collect();
     let child_dirs = out.child_dirs.into_iter().map(|child| child.dir).collect();
     (events, child_dirs)
@@ -405,7 +405,7 @@ impl ScanHarness {
     crate::scan::scan_directory_tree(&self.state.manager, roots, initial, hook)
       .await
       .into_iter()
-      .map(|event| (event.path, event.kind))
+      .map(scan::ScannedEvent::into_pair)
       .collect()
   }
 
@@ -435,6 +435,10 @@ impl ScanHarness {
       .state
       .manager
       .record_discovered_directory(dir, birthtime, mtime, initial)
+  }
+
+  pub fn has_live_subtree(&self, dir: &InternedPath) -> bool {
+    self.state.manager.has_live_subtree(dir)
   }
 
   pub fn directory_state(&self, dir: &InternedPath) -> Option<DirectoryScanState> {

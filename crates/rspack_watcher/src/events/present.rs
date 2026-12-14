@@ -9,6 +9,7 @@ use rspack_util::time::current_time;
 use super::{EventOrigin, EventTarget};
 use crate::{
   directory_watcher::DirectoryWatcher,
+  paths::LogicalPath,
   time::{ReportedBaseline, disk_mtime, metadata_mtime, mtime_accuracy, mtime_to_millis},
   watcher_manager::{WatcherManager, os_dir_path},
 };
@@ -47,7 +48,10 @@ impl PresentEntry {
 
 pub(super) enum PresentUpdate {
   Skip,
-  Proceed { scan_new_subdir: bool },
+  Proceed {
+    scan_new_subdir: bool,
+    removed_files: Vec<LogicalPath>,
+  },
 }
 
 struct NonDirUpdate {
@@ -74,6 +78,7 @@ pub(super) fn update_present_entry(
     }
     return PresentUpdate::Proceed {
       scan_new_subdir: false,
+      removed_files: Vec::new(),
     };
   };
 
@@ -106,6 +111,7 @@ pub(super) fn update_present_entry(
     }
 
     if should_proceed {
+      manager.mark_dw_live(&dw);
       if !entry.is_dir {
         let non_dir = update_non_dir_entry(
           &mut dw,
@@ -132,20 +138,17 @@ pub(super) fn update_present_entry(
     return PresentUpdate::Skip;
   }
 
-  if was_dir_now_file {
-    manager.handle_directory_not_dir(&target.norm);
-  }
-
-  if need_record_new_dir {
-    let added =
-      manager.record_discovered_directory(&target.norm, entry.birthtime, entry.mtime, false);
-    return PresentUpdate::Proceed {
-      scan_new_subdir: added,
+  let removed_files =
+    if was_dir_now_file || (!entry.effective_dir && manager.has_live_subtree(&target.norm)) {
+      manager.handle_directory_not_dir(&target.norm)
+    } else {
+      Vec::new()
     };
-  }
-
+  let scan_new_subdir = need_record_new_dir
+    && manager.record_discovered_directory(&target.norm, entry.birthtime, entry.mtime, false);
   PresentUpdate::Proceed {
-    scan_new_subdir: false,
+    scan_new_subdir,
+    removed_files,
   }
 }
 

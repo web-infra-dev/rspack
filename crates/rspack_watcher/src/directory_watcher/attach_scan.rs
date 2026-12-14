@@ -134,6 +134,10 @@ impl DirectoryWatcher {
     }
     for target in self.entry_subscribers().keys() {
       if self.entry_subscribers().has_unmasked_file(target)
+        && !self
+          .files
+          .get(target.as_interned())
+          .is_some_and(|record| record.reported == ReportedBaseline::Absent)
         && self
           .entry_subscribers()
           .min_file_start_time(target)

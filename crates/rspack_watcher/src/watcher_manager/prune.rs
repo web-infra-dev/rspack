@@ -1,6 +1,6 @@
-use std::time::SystemTime;
+use std::{io::ErrorKind, time::SystemTime};
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::{WatcherManager, normalize_dir_path, os_dir_path};
 use crate::{
@@ -141,12 +141,14 @@ impl WatcherManager {
       return false;
     };
     for link in chain.into_iter().rev() {
-      self
-        .watcher_mut(&link.parent)
-        .set_directory(&link.child, link.birthtime, None, true);
-      self
-        .watcher_mut(&link.child)
-        .attach_parent_context(link.parent);
+      {
+        let mut parent = self.watcher_mut(&link.parent);
+        parent.set_directory(&link.child, link.birthtime, None, true);
+        self.mark_dw_live(&parent);
+      }
+      let mut child = self.watcher_mut(&link.child);
+      child.attach_parent_context(link.parent);
+      self.mark_dw_live(&child);
     }
     true
   }
@@ -159,6 +161,7 @@ impl WatcherManager {
     &self,
     target_dir: &TargetPath,
     defer_prune: bool,
+    removed_files: &mut Vec<LogicalPath>,
   ) -> Option<InternedPath> {
     let norm = normalize_dir_path(target_dir.as_interned());
     let (detach_parent, has_parent_context) = {
@@ -180,9 +183,11 @@ impl WatcherManager {
           .is_some_and(|dw| dw.is_active_directory())
       });
     if has_active_ancestor {
-      self
-        .prune_directory_under_active_ancestor(norm, has_parent_context)
-        .await;
+      removed_files.extend(
+        self
+          .prune_directory_under_active_ancestor(norm, has_parent_context)
+          .await,
+      );
       return None;
     }
 
@@ -214,20 +219,25 @@ impl WatcherManager {
     &self,
     norm: InternedPath,
     has_parent_context: bool,
-  ) {
+  ) -> Vec<LogicalPath> {
     if self.demote_to_ancestor(&norm, has_parent_context).await {
-      return;
+      return Vec::new();
     }
-    if std::fs::symlink_metadata(os_dir_path(&norm).as_ref()).is_err() {
-      self.handle_directory_removed(&norm);
-      return;
+    match std::fs::symlink_metadata(os_dir_path(&norm).as_ref()) {
+      Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+        self.handle_directory_removed(&norm)
+      }
+      Ok(meta) if meta.is_file() => self.handle_directory_not_dir(&norm),
+      _ => {
+        if let Some(parent) = DirectoryWatcher::owner(&norm) {
+          self.update_watcher(&parent, |dw| {
+            dw.remove_subdir(&norm);
+          });
+        }
+        self.unsubscribe_parents(vec![norm]);
+        Vec::new()
+      }
     }
-    if let Some(parent) = DirectoryWatcher::owner(&norm) {
-      self.update_watcher(&parent, |dw| {
-        dw.remove_subdir(&norm);
-      });
-    }
-    self.unsubscribe_parents(vec![norm]);
   }
 
   pub(crate) fn prune_deferred(&self, candidates: Vec<InternedPath>) {
@@ -280,19 +290,15 @@ impl WatcherManager {
     }
   }
 
-  pub(crate) fn handle_directory_removed(&self, root: &InternedPath) {
-    self.clear_directory_tree(root, true);
+  pub(crate) fn handle_directory_removed(&self, root: &InternedPath) -> Vec<LogicalPath> {
+    self.clear_directory_tree(root, true)
   }
 
-  pub(crate) fn handle_directory_not_dir(&self, root: &InternedPath) {
-    self.clear_directory_tree(root, false);
+  pub(crate) fn handle_directory_not_dir(&self, root: &InternedPath) -> Vec<LogicalPath> {
+    self.clear_directory_tree(root, false)
   }
 
-  pub(crate) fn clear_removed_subdirs(&self, subdirs: Vec<InternedPath>) {
-    self.clear_directory_subtree_stack(subdirs);
-  }
-
-  fn clear_directory_tree(&self, root: &InternedPath, clear_parent_file: bool) {
+  fn clear_directory_tree(&self, root: &InternedPath, clear_parent_file: bool) -> Vec<LogicalPath> {
     let root_norm = normalize_dir_path(root);
     if let Some(parent) = DirectoryWatcher::owner(&root_norm) {
       self.update_watcher(&parent, |dw| {
@@ -304,15 +310,34 @@ impl WatcherManager {
       });
     }
 
-    self.clear_directory_subtree_stack(vec![root_norm]);
+    let mut stack = self.take_live_subtree(&root_norm);
+    // A failed child scan clears its snapshot but leaves the parent link intact.
+    // Detach it here without revisiting already-cleared file subscriptions.
+    if stack.first() != Some(&root_norm)
+      && self.directories.get(&root_norm).is_some_and(|dw| {
+        dw.parent_context.is_some()
+          || dw.scan().is_scanning()
+          || (dw.nested_watching && !dw.has_explicit_directory_sub())
+          || !dw.has_any_owner()
+      })
+    {
+      stack.push(root_norm);
+    }
+    self.clear_removed_subdirs(stack)
   }
 
-  fn clear_directory_subtree_stack(&self, mut stack: Vec<InternedPath>) {
+  pub(crate) fn clear_removed_subdirs(&self, mut stack: Vec<InternedPath>) -> Vec<LogicalPath> {
+    let mut visited = InternedPathSet::default();
+    let mut removed_files = Vec::new();
     while let Some(dir) = stack.pop() {
+      if !visited.insert(dir.clone()) {
+        continue;
+      }
       let mut detach_parent = false;
       self.mutate_and_prune(&dir, &mut |dw| {
-        let subdirs = dw.on_directory_removed();
-        stack.extend(subdirs);
+        let outcome = dw.remove_directory_snapshot();
+        stack.extend(outcome.subdirs);
+        removed_files.extend(outcome.removed_files);
         dw.clear_parent_context();
         if dw.has_explicit_directory_sub() {
           self.absent_dws.insert(dir.clone());
@@ -328,5 +353,6 @@ impl WatcherManager {
         self.detach_parent_watch(&dir);
       }
     }
+    removed_files
   }
 }

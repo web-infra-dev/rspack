@@ -3,7 +3,6 @@ use rspack_paths::{InternedPath, InternedPathSet};
 use crate::{
   EventBatch, FsEvent, FsEventKind,
   directory_watcher::DirectoryWatcher,
-  scan::ScannedEvent,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
@@ -16,11 +15,6 @@ pub(super) struct PresentPathKind {
 }
 
 impl PresentPathKind {
-  pub(super) const FILE: Self = Self {
-    is_dir: false,
-    is_symlink: false,
-  };
-
   pub(super) fn new(is_dir: bool, is_symlink: bool) -> Self {
     Self { is_dir, is_symlink }
   }
@@ -88,32 +82,6 @@ impl UniqueEvents {
 
   pub(super) fn into_vec(self) -> EventBatch {
     self.items
-  }
-}
-
-pub(super) fn collect_scanned_discoveries(
-  manager: &WatcherManager,
-  scanned: Vec<ScannedEvent>,
-  recovered: &mut UniqueEvents,
-  extra_associated: &mut EventBatch,
-) {
-  for ev in scanned {
-    let norm = normalize_dir_path(&ev.path);
-    let is_dir = manager.directories.contains_key(&norm);
-    let assoc = collect_present_associations(
-      manager,
-      &ev.path,
-      &norm,
-      PresentPathKind::from_is_dir(is_dir),
-      ev.kind,
-      None,
-    );
-    if !assoc.dependencies.is_empty() {
-      for raw_ev in assoc.raw {
-        recovered.push(raw_ev.path, raw_ev.kind);
-      }
-      extra_associated.extend(assoc.dependencies);
-    }
   }
 }
 
