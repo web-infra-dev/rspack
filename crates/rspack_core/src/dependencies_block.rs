@@ -313,6 +313,11 @@ impl AsyncDependenciesBlock {
         &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
       )
     {
+      // A different import can set the group's priority without changing
+      // this block's options or the list of chunks it loads.
+      if let Some(priority) = chunk_group.fetch_priority() {
+        priority.hash(hasher);
+      }
       if compilation.hot
         && let Some(chunk) = chunk_group.get_hmr_loading_chunk(compilation)
       {
