@@ -21,7 +21,7 @@ import Attribution from '@components/Attribution';
 
 例如，使用 [内置 swc-loader](/guide/builtin-loaders/swc-loader) 处理以 `.ts` 结尾的文件：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -113,7 +113,7 @@ Condition 代表了匹配一个给定输入的形式，它支持的类型为：
 
 排除所有符合这个条件的模块，会和资源的绝对路径（不包含 query 和 fragment）进行匹配。该选项不能和 `rules[].resource` 同时存在。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -132,7 +132,7 @@ export default {
 
 匹配所有符合这个条件的模块，会和资源的绝对路径（不包含 query 和 fragment）进行匹配。该选项不能和 `rules[].resource` 同时存在。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -151,7 +151,7 @@ export default {
 
 匹配所有符合这个资源的模块，会和 Resource（不包含 query 和 fragment 的绝对路径）进行匹配。该选项不能和 `rules[].test` 同时存在。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -170,7 +170,7 @@ export default {
 
 匹配所有符合这个资源的模块，会和 Resource 的 query 进行匹配。注：包含 `?`，当 `rules[].resourceQuery` 为 `?raw` 时，会和 `foo?raw` 的资源请求进行匹配。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -191,7 +191,7 @@ export default {
 
 匹配所有符合这个资源的模块，会和 Resource 的 fragment 进行匹配。注：包含 `#`，当 `rules[].resourceFragment` 为 `#abc` 时，会和 `foo#abc` 的资源请求进行匹配。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -210,7 +210,7 @@ export default {
 
 匹配所有符合这个资源的模块，会和 Resource（不包含 query 和 fragment 的绝对路径）进行匹配。该选项不能和 `rules[].resource` 同时存在。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -229,7 +229,7 @@ export default {
 
 匹配所有符合这个资源的模块，会和引入当前模块的模块的 Resource（不包含 query 和 fragment 的绝对路径）进行匹配。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -252,7 +252,7 @@ export default {
 
 一个基础示例：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -266,7 +266,7 @@ export default {
 
 一个更复杂的示例是结合 [entry options](/config/entry#entrydescriptionlayer) 来同时构建 modern 和 legacy 产物：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: {
     index: {
@@ -312,7 +312,7 @@ export default {
 
 例如，匹配所有 `.js` 文件，但排除 `url` 类型的依赖（比如 `new URL('./path/to/foo.js', import.meta.url)`）：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -342,7 +342,7 @@ export default {
 
 当同一个资源需要根据导入方式应用不同 Loader、parser 选项或模块类型时，可以使用该条件。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     deferImport: true,
@@ -379,7 +379,7 @@ export default {
 
 比如，你可以通过以下配置将内联的 data uri 资源当作单独的资源处理：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -399,7 +399,7 @@ export default {
 
 根据 [MIME 类型](https://developer.mozilla.org/zh-CN/docs/Web/HTTP/Guides/MIME_types)（而非文件扩展名）匹配模块。主要用于 [data URI 模块](/api/runtime-api/module-methods#data-uri-模块)（例如 `data:text/javascript,...`）。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -425,7 +425,7 @@ export default {
 
 字符串条件检查属性值是否以给定字符串开头，下面会匹配 `react`、`react-dom` 等包中的模块：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -440,7 +440,7 @@ export default {
 
 正则表达式条件检查属性值是否符合给定模式，下面使用 `^` 和 `$` 仅匹配包名为 `react` 的模块：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -455,7 +455,7 @@ export default {
 
 函数条件可自定义匹配逻辑，下面匹配包名中包含 `rspack` 的模块：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -479,7 +479,7 @@ export default {
 
 例如，以下配置会与 `{ type: "url" }` 匹配，会将匹配到的模块的 [`type`](/config/module-rules#rulestype) 修改为 `"asset/resource"`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -501,7 +501,7 @@ import('./data', { with: { type: 'url' } });
 
 需要注意的是，为了让 Rspack 能够正常匹配 `with` 语法，当你在使用 [builtin:swc-loader](/guide/builtin-loaders/swc-loader) 时，需要手动开启 `keepImportAttributes` 配置以保留 `import attributes`：
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -533,7 +533,7 @@ export default {
 
 例如，使用 `builtin:swc-loader` 来编译 TypeScript 文件：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -552,7 +552,7 @@ export default {
 
 例如，向 `builtin:swc-loader` 传递选项：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -575,7 +575,7 @@ export default {
 
 对于通过规则条件匹配的特定模块的解析器选项，这将覆盖 `module.parser` 中的解析器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -600,7 +600,7 @@ export default {
 
 对于通过规则条件匹配的特定模块的生成器选项，这将覆盖 `module.generator` 中的生成器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -624,7 +624,7 @@ export default {
 
 标记模块是否存在副作用，这会影响 [Tree Shaking](/guide/optimization/tree-shaking) 的结果。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -645,7 +645,7 @@ export default {
 
 当指定为 `'pre'` 时，该 loader 会在其他所有 loader 之前执行。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -661,7 +661,7 @@ export default {
 
 当指定为 `'post'` 时，该 loader 会在其他所有 loader 之后执行。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -696,7 +696,7 @@ export default {
 
 例如，安装 [`@mdx-js/loader`](https://mdxjs.com/packages/loader/) 后，可以将 Markdown 和 MDX 文件转换为 JavaScript，并通过以下配置复用处理 `.js` 文件的 SWC 规则：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -737,7 +737,7 @@ import exampleUrl from './example.js' with { type: 'url' };
 
 可以通过以下配置实现：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -820,7 +820,7 @@ type BuiltinRuleType =
 
 例如，如果你想通过一个自定义 Loader 加载 `.json` 文件，你需要将类型设置为 `javascript/auto` 以绕过 Rspack 内置的 JSON 导入。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -852,7 +852,7 @@ export default {
 
 更多关于 layer 的信息，请参考[模块分层指南](/guide/advanced/layer)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -891,7 +891,7 @@ type RuleSetLoaderWithOptions = {
 
 用于传递 Loader 包名与其选项的数组。`string[]` 如: `use: ['svgr-loader']` 是 `use: [ { loader: 'svgr-loader' } ]` 的简写。Loader 会按照从右到左的顺序执行。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -913,7 +913,7 @@ export default {
 
 也可以使用函数为每个模块选择 loader，返回 loader 名称、loader 配置对象或由它们组成的数组，如下例所示。如果 loader 配置固定，建议使用非函数形式，以减少[性能开销](#performance-overhead)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { basename } from 'node:path';
 
 export default {
@@ -944,10 +944,14 @@ export default {
 
 <ApiMeta stability={Stability.Experimental} addedVersion="2.2.0" />
 
-- **类型：** `boolean`
+- **类型：** `boolean | { version?: string }`
 - **默认值：** `false`
 
-设为 `true` 可缓存该 loader 的转换结果，同时需要开启顶层 `cache` 和 `experiments.newCache.loader`。配置示例和复用条件请参见 [loader 缓存](/guide/features/loader#loader-cache)。
+设为 `true` 或对象可缓存该 loader 的转换结果，同时需要开启顶层 `cache` 和 `experiments.newCache.loader`。
+
+- `version`：可选的版本字符串，用于控制该 loader 缓存失效。当 `options` 之外的值（如 `mode` 或环境变量）会影响 loader 输出时，可以通过该字段区分缓存。顶层 [`cache.version`](/config/cache#version) 不会使 loader 缓存失效。
+
+配置示例和复用条件请参见 [loader 缓存](/guide/features/loader#loader-cache)。
 
 ## rules[].use.codeFilter
 
@@ -970,7 +974,7 @@ Rspack 会在 loader 转换代码前检查过滤条件。由于 loader 按从右
 
 假设自定义 loader `remove-console-loader.js` 用于移除控制台日志，仅当输入代码包含 `console.log` 时才执行它：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -992,7 +996,7 @@ export default {
 
 仅当输入代码包含 `console.log` 或 `console.debug` 时，才执行 `remove-console-loader.js`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -1014,7 +1018,7 @@ export default {
 
 以下配置会先执行 `generate-loader.js`。只有生成的代码包含 `generated:marker` 时，Rspack 才会执行 `transform-loader.js`，即使原始源码中没有这个子串：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -1042,7 +1046,7 @@ export default {
 
 大多数配置不需要手动设置它。如果省略，Rspack 会优先使用 `options.ident`，否则生成内部标识符。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -1093,7 +1097,7 @@ export default {
 
 JavaScript worker pool 会在多个 compiler 之间共享，因此设置 `maxWorkers` 会修改全局 worker pool 线程数；建议直接使用 `parallel: true` 并配合 [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 rspack.setGlobalOptions({
@@ -1124,7 +1128,7 @@ export default {
 
 根据匹配的模块设置具体的模块 [resolve](/config/resolve) 选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -1146,7 +1150,7 @@ export default {
 
 [嵌套 Rule](#nested-rule) 的一种，当其上层 [Rule](#rule) 匹配成功后，会使用这些 Rules 继续进行匹配。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -1180,7 +1184,7 @@ export default {
 
 [嵌套 Rule](#nested-rule) 的一种，当其上层 Rule 匹配成功后会使用这些 Rule 进行匹配，并且只使用匹配成功的第一个 Rule。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -1212,7 +1216,7 @@ export default {
 
 从文件中的 `//# sourceMappingURL` 注释中提取现有的 source-map 数据，对于保留第三方库的 source-map 非常有用。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [

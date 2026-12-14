@@ -8,7 +8,12 @@ export default {
 			case 0:
 				return ["bundle0.mjs"];
 			case 1:
-				return ["chunks/694.async.js", "bundle1.js"];
+				return [
+					...fs.readdirSync(path.join(options.output.path, "chunks"))
+						.filter(file => file.endsWith(".async.js"))
+						.map(file => `chunks/${file}`),
+					"bundle1.js"
+				];
 		}
 	},
 	moduleScope(scope, _, options) {

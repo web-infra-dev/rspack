@@ -27,7 +27,7 @@ Rspack 提供了与 webpack 相似的配置项，通过本章节，你可以了�
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
@@ -40,7 +40,7 @@ export default defineConfig({
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 const { defineConfig } = require('@rspack/cli');
 
 module.exports = defineConfig({
@@ -53,7 +53,7 @@ module.exports = defineConfig({
   </Tab>
   <Tab label="TypeScript">
 
-```ts title="rspack.config.ts"
+```ts filename="rspack.config.ts"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
@@ -111,7 +111,7 @@ Rspack CLI 从 1.5.0 版本开始内置对 TypeScript 配置的支持。
 
 - 对于原生支持 TypeScript 的 Node.js v22.18+ 和 v24.3+，你可以运行以下命令来加载 TS 配置：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "build": "rspack build --configLoader=native"
@@ -125,7 +125,7 @@ Rspack CLI 从 1.5.0 版本开始内置对 TypeScript 配置的支持。
 
 你也可以强制使用 Jiti 来加载 TypeScript 配置文件：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "build": "rspack build --configLoader=jiti"
@@ -140,7 +140,7 @@ Rspack CLI 从 1.5.0 版本开始内置对 TypeScript 配置的支持。
 <Tabs>
   <Tab label="TypeScript">
 
-```ts title="rspack.config.ts"
+```ts filename="rspack.config.ts"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
@@ -153,7 +153,7 @@ export default defineConfig({
   </Tab>
   <Tab label="JavaScript">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 // @ts-check
 import { defineConfig } from '@rspack/cli';
 
@@ -169,7 +169,7 @@ export default defineConfig({
 
 你也可以使用 [JSDoc](https://jsdoc.app/) 来启用类型检查。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 // @ts-check
 /** @type {import('@rspack/cli').Configuration} */
 const config = {
@@ -186,7 +186,7 @@ Rspack 命令行支持通过 `--config` 选项来指定配置文件的名称。
 
 例如，你需要在执行 build 时使用 `rspack.prod.config.js` 文件，可以在 `package.json` 中添加如下配置：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "dev": "rspack serve",
@@ -205,7 +205,7 @@ $ rspack build -c rspack.prod.config.js
 
 Rspack 支持在 Rspack 配置文件中导出一个函数，你可以在函数中动态计算配置，并返回给 Rspack。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default function (env, argv) {
   return {
     devtool: env.production ? 'source-map' : 'eval',
@@ -222,7 +222,7 @@ export default function (env, argv) {
 
 除了通过 `env` 参数，通过 `process.env.NODE_ENV` 来判断当前环境是更常见的方式：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default function (env, argv) {
   const isProduction = process.env.NODE_ENV === 'production';
   return {
@@ -239,7 +239,7 @@ export default function (env, argv) {
 
 在使用 [@rspack/cli](/api/cli) 时，Rspack 提供了 `extends` 选项，允许你从其他文件或包中扩展配置。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   extends: './base.rspack.config.mjs',
   output: {
@@ -260,7 +260,7 @@ export default {
 
 然后你就可以使用它的 `merge` 函数来合并配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { merge } from 'rspack-merge';
 
 const isDev = process.env.NODE_ENV === 'development';
@@ -286,7 +286,7 @@ export default isDev ? merge(base, dev) : base;
 
 以下示例添加一个 HTML 插件，然后通过名称 `html` 修改它的选项：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 import { RspackChain } from 'rspack-chain';
 

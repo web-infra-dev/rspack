@@ -1,4 +1,5 @@
 import { defineConfig, definePlugin } from '@rspack/cli';
+import { rspack } from '@rspack/core';
 
 const PLUGIN_NAME = 'rspack.SourceMapDevToolPlugin';
 
@@ -6,7 +7,7 @@ let updateIndex = 0;
 
 export default defineConfig({
   context: import.meta.dirname,
-  devtool: 'source-map',
+  devtool: false,
   output: {
     filename: 'bundle.js',
     chunkFilename: '[name].chunk.js',
@@ -15,6 +16,14 @@ export default defineConfig({
     type: 'persistent',
   },
   plugins: [
+    new rspack.SourceMapDevToolPlugin({
+      test: /^bundle\.js$/,
+      filename: '[file].map',
+    }),
+    new rspack.SourceMapDevToolPlugin({
+      test: /\.chunk\.js$/,
+      filename: '[file].map',
+    }),
     definePlugin({
       apply(compiler) {
         compiler.hooks.compilation.tap('CheckDevtoolSource', (compilation) => {
@@ -35,36 +44,16 @@ export default defineConfig({
           });
 
           const logEntries = s.logging?.[PLUGIN_NAME]?.entries ?? [];
-          const cacheLogEntry = logEntries.find(
-            (e) =>
-              e.type === 'cache' &&
-              e.message &&
-              e.message.startsWith('source map persistent cache:'),
-          );
-          expect(cacheLogEntry).toBeTruthy();
-
-          const match = cacheLogEntry?.message.match(
-            /source map persistent cache: [\d.]+% \((\d+)\/(\d+)\)/,
-          );
-          expect(match).toBeTruthy();
-
-          const hits = parseInt(match![1], 10);
-          const total = parseInt(match![2], 10);
-          const misses = total - hits;
-
-          if (updateIndex === 0) {
-            expect(hits).toBe(0);
-            expect(misses).toBe(2);
-          }
-          if (updateIndex === 1) {
-            expect(hits).toBe(2);
-            expect(misses).toBe(0);
-          }
-          if (updateIndex === 2) {
-            expect(hits).toBe(1);
-            expect(misses).toBe(1);
-          }
-
+          const hitCounts = logEntries
+            .filter((entry) => entry.type === 'cache')
+            .map((entry) => entry.message?.match(/\((\d+\/\d+)\)$/)?.[1]);
+          // The first plugin maps the entry and the second maps the async chunk.
+          const expected = [
+            ['0/1', '0/1'], // Empty cache.
+            ['1/1', '1/1'], // Fresh compiler, unchanged inputs.
+            ['0/1', '1/1'], // Only file.js changed.
+          ];
+          expect(hitCounts).toEqual(expected[updateIndex]);
           updateIndex++;
         });
       },

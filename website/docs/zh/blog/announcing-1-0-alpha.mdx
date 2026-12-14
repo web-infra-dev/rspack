@@ -31,7 +31,7 @@ Rspack 1.0 稳定版预计于今年 8 月推出。这将是一个重要的里程
 
 Rspack 1.0 默认在 production 构建时开启 `optimization.concatenateModules`，这个选项用于启用 module concatenation 优化，也被称为作用域提升（Scope Hoisting）。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     // 现在在生产中默认启用
@@ -52,7 +52,7 @@ Rspack 1.0 内置支持了 [Lightning CSS](https://github.com/parcel-bundler/lig
 
 Rspack 新版本实现了基于 Lightning CSS 的 CSS 压缩插件，并将其作为 Rspack 的默认 CSS 压缩器。与之前使用的 SWC CSS 压缩插件相比，它进行了更多的优化，能够使 CSS 产物更小。
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   optimization: {
     minimizer: [
@@ -103,7 +103,7 @@ npm i @swc/plugin-styled-components -D
 
 - 配置：
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -142,7 +142,7 @@ Rspack 1.0 对齐了 webpack 的 [experiment.css](/config/deprecated-options#exp
 
 你可以添加以下配置来继续使用 `experiment.css`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     css: true,
@@ -175,7 +175,7 @@ pnpm add -D --save-exact @rspack/core@alpha @rspack/cli@alpha
 
 `resolve.tsConfigPath` 配置已被移除，请使用 [resolve.tsConfig](/config/resolve#resolvetsconfig) 代替。
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   resolve: {
 -   tsConfigPath: path.resolve(__dirname, './tsconfig.json'),

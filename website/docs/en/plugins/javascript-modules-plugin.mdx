@@ -10,7 +10,7 @@ Handles the bundling of JavaScript, usually used to access the [hooks of the Jav
 
 ## Examples
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 class MyJsMinimizerPlugin {
   apply(compiler) {
     compiler.hooks.compilation.tap(MyJsMinimizerPlugin.name, (compilation) => {

@@ -22,7 +22,7 @@ Available generator option groups:
 - `css`, `css/auto`, `css/global`, `css/module`: [CSS generator options](#cssauto)
 - `json`: [JSON generator options](#jsonjsonparse)
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -99,7 +99,7 @@ export default {
 
 Generator options for `asset` modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -119,7 +119,7 @@ export default {
 Whether or not this asset module should be considered binary. This can be set to `false` to treat this asset module as text.
 If not set, the module type will be used to determine if the module is binary.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -138,7 +138,7 @@ export default {
 
 Only for modules with module type `'asset'` or `'asset/inline'`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -155,7 +155,7 @@ export default {
 
 When used as a function, it executes for every module and must return a data URI string.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import svgToMiniDataURI from 'mini-svg-data-uri';
 
 export default {
@@ -178,7 +178,7 @@ export default {
 
 When set to 'base64', module source will be encoded using Base64 algorithm. Setting encoding to false will disable encoding. Only for modules with module type `'asset'` or `'asset/inline'`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -199,7 +199,7 @@ export default {
 
 A mimetype for data URI. Resolves from module resource extension by default. Only for modules with module type `'asset'` or `'asset/inline'`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -225,7 +225,7 @@ Only for modules with module type `'asset'` or `'asset/resource'`.
 
 - `'asset'`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -239,7 +239,7 @@ export default {
 
 - `'asset/resource'`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -259,7 +259,7 @@ export default {
 
 Same as `output.assetModuleFilename`. Overrides `output.assetModuleFilename` and only works for `asset` and `asset/resource` module types.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -280,7 +280,7 @@ Emit the asset in the specified folder relative to [`output.path`](/config/outpu
 
 Only for modules with module type `'asset'` or `'asset/resource'`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -299,7 +299,7 @@ export default {
 
 Override [`output.publicPath`](/config/output#outputpublicpath), only for modules with module type `'asset'` or `'asset/resource'`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -322,7 +322,7 @@ Only for modules with module type `'asset'` or `'asset/resource'`.
 
 - `'asset'`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -336,7 +336,7 @@ export default {
 
 - `'asset/resource'`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -352,7 +352,7 @@ export default {
 
 Generator options for `asset/inline` modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -368,7 +368,7 @@ export default {
 
 Same as [`module.generator["asset"].binary`](#assetbinary).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -384,7 +384,7 @@ export default {
 
 Same as [`module.generator["asset"].dataUrl`](#assetdataurl).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -402,7 +402,7 @@ export default {
 
 Same as [`module.generator["asset"].dataUrl.encoding`](#assetdataurlencoding).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -420,7 +420,7 @@ export default {
 
 Same as [`module.generator["asset"].dataUrl.mimetype`](#assetdataurlmimetype).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -438,7 +438,7 @@ export default {
 
 Generator options for `asset/resource` modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -454,7 +454,7 @@ export default {
 
 Same as [`module.generator["asset"].binary`](#assetbinary).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -470,7 +470,7 @@ export default {
 
 Same as [`module.generator["asset"].importMode`](#assetimportmode).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -486,7 +486,7 @@ export default {
 
 Same as [`module.generator["asset"].filename`](#assetfilename).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -502,7 +502,7 @@ export default {
 
 Same as [`module.generator["asset"].outputPath`](#assetoutputpath).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -518,7 +518,7 @@ export default {
 
 Same as [`module.generator["asset"].publicPath`](#assetpublicpath).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -534,7 +534,7 @@ export default {
 
 Same as [`module.generator["asset"].emit`](#assetemit).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -550,7 +550,7 @@ export default {
 
 Generator options for `css/auto` modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -579,7 +579,7 @@ export default {
 
 For example, choose `'camel-case'` to access `.foo-bar` as either `styles.fooBar` or `styles['foo-bar']`. Choose `'camel-case-only'` if you only need `styles.fooBar`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -607,7 +607,7 @@ With the default `exportType: 'link'`, the two settings produce the following ou
 
 For example, set `exportsOnly: false` to emit a stylesheet from a Node.js build:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   module: {
@@ -654,7 +654,7 @@ To set `import.meta.rspackPublicPath` at runtime, assign it in its own module an
 
 Assets with their own [`generator.publicPath`](#assetpublicpath) keep that value. Inline data URLs and external URLs are unchanged.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -682,7 +682,7 @@ Customize the format of the local class names generated for CSS modules, besides
 
 Starting from Rspack `2.0.7`, the `[hash]` placeholder in `localIdentName` uses different hash inputs depending on whether the template includes `[local]`. When `localIdentName` does not include `[local]`, the local name is included in the hash input so different local names in the same CSS module generate different values. When `localIdentName` includes `[local]`, the local name is not included in the `[hash]` input because `[local]` already keeps the generated class name unique.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -705,7 +705,7 @@ The generated hash also depends on the CSS file path relative to [`context`](/co
 
 Configure the digest encoding used for hashes in generated CSS Modules local identifiers. This has the same supported values as [`output.hashDigest`](/config/output#outputhashdigest).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -724,7 +724,7 @@ export default {
 
 Configure how many characters from the hash are used in generated CSS Modules local identifiers.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -743,7 +743,7 @@ export default {
 
 Configure the hash function used for generated CSS Modules local identifiers. This has the same supported values as [`output.hashFunction`](/config/output#outputhashfunction).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -762,7 +762,7 @@ export default {
 
 Configure a salt added to the hash used for generated CSS Modules local identifiers. When unset, Rspack uses [`output.hashSalt`](/config/output#outputhashsalt).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -783,7 +783,7 @@ This configuration is available for improved ESM-CJS interoperability purposes.
 
 Whether to add `__esModule` to the exports of CSS; if added, it will be treated as ES modules during ESM-CJS interop, otherwise, it will be treated as a CommonJS Module.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -832,7 +832,7 @@ function Button() {
 
 Generator options for `css` modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -848,7 +848,7 @@ export default {
 
 Same as [`module.generator["css/auto"].exportsOnly`](#cssautoexportsonly).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -868,7 +868,7 @@ Same as [`module.generator["css/auto"].runtimePublicPath`](#cssautoruntimepublic
 
 Same as [`module.generator["css/auto"].esModule`](#cssautoesmodule).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -884,7 +884,7 @@ export default {
 
 Generator options for `css/global` modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -900,7 +900,7 @@ export default {
 
 Same as [`module.generator["css/auto"].exportsConvention`](#cssautoexportsconvention).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -916,7 +916,7 @@ export default {
 
 Same as [`module.generator["css/auto"].exportsOnly`](#cssautoexportsonly).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -936,7 +936,7 @@ Same as [`module.generator["css/auto"].runtimePublicPath`](#cssautoruntimepublic
 
 Same as [`module.generator["css/auto"].localIdentName`](#cssautolocalidentname).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -952,7 +952,7 @@ export default {
 
 Same as [`module.generator["css/auto"].localIdentHashDigest`](#cssautolocalidenthashdigest).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -968,7 +968,7 @@ export default {
 
 Same as [`module.generator["css/auto"].localIdentHashDigestLength`](#cssautolocalidenthashdigestlength).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -984,7 +984,7 @@ export default {
 
 Same as [`module.generator["css/auto"].localIdentHashFunction`](#cssautolocalidenthashfunction).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1000,7 +1000,7 @@ export default {
 
 Same as [`module.generator["css/auto"].localIdentHashSalt`](#cssautolocalidenthashsalt).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1016,7 +1016,7 @@ export default {
 
 Same as [`module.generator["css/auto"].esModule`](#cssautoesmodule).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1032,7 +1032,7 @@ export default {
 
 Generator options for `css/module` modules.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1048,7 +1048,7 @@ export default {
 
 Same as [`module.generator["css/auto"].exportsConvention`](#cssautoexportsconvention).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1064,7 +1064,7 @@ export default {
 
 Same as [`module.generator["css/auto"].exportsOnly`](#cssautoexportsonly).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1084,7 +1084,7 @@ Same as [`module.generator["css/auto"].runtimePublicPath`](#cssautoruntimepublic
 
 Same as [`module.generator["css/auto"].localIdentName`](#cssautolocalidentname).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1100,7 +1100,7 @@ export default {
 
 Same as [`module.generator["css/auto"].localIdentHashDigest`](#cssautolocalidenthashdigest).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1116,7 +1116,7 @@ export default {
 
 Same as [`module.generator["css/auto"].localIdentHashDigestLength`](#cssautolocalidenthashdigestlength).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1132,7 +1132,7 @@ export default {
 
 Same as [`module.generator["css/auto"].localIdentHashFunction`](#cssautolocalidenthashfunction).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1148,7 +1148,7 @@ export default {
 
 Same as [`module.generator["css/auto"].localIdentHashSalt`](#cssautolocalidenthashsalt).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1164,7 +1164,7 @@ export default {
 
 Same as [`module.generator["css/auto"].esModule`](#cssautoesmodule).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1183,7 +1183,7 @@ export default {
 
 Use `JSON.parse` when the JSON string is longer than 20 characters.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {

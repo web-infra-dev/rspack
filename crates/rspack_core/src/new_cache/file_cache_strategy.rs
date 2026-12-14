@@ -95,10 +95,6 @@ impl FileCacheStrategy {
     }
   }
 
-  pub(super) fn matches_cache_version(&self, version: &str) -> bool {
-    self.validator.matches_cache_version(version)
-  }
-
   pub async fn db_init(&self, (base_path, path): (Utf8PathBuf, Utf8PathBuf)) {
     fn set_initialized(strategy: &FileCacheStrategy, database: Database) {
       strategy

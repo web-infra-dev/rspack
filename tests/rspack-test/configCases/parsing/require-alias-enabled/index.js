@@ -17,22 +17,22 @@ test;
 test2;
 require;
 
-it("should NOT rename require when requireAlias is false", function () {
+it("should rewrite aliased require calls when requireAlias is true", function () {
 	const fs = require("fs");
 	const path = require("path");
 
 	const content = fs.readFileSync(path.join(__dirname, "./bundle0.js"), "utf-8");
 	const ok = "ok";
 
-	if (globalThis.__RSPACK_TEST_RUNTIME_MODE_RSPACK) {
-		expect(content).toMatch(/function test\(\) \{\s*__rspack_context\.r\(239\);\s*\}/i);
-		expect(content).toMatch(/function test2\(\) \{\s*__rspack_context\.r\(239\);\s*\}/i);
-		expect(content).toMatch(/function test3\(cjsRequire3\) \{\s*__rspack_context\.r\(239\);\s*\}/i);
-	} else {
-		expect(content).toMatch(/function test\(\) \{\s*__webpack_require__\(239\);\s*\}/i);
-		expect(content).toMatch(/function test2\(\) \{\s*__webpack_require__\(239\);\s*\}/i);
-		expect(content).toMatch(/function test3\(cjsRequire3\) \{\s*__webpack_require__\(239\);\s*\}/i);
-	}
+	const runtimeRequire = globalThis.__RSPACK_TEST_RUNTIME_MODE_RSPACK
+		? "__rspack_context.r"
+		: "__webpack_require__";
+	const fileId = JSON.stringify(require.resolveWeak("./file"));
+	const call = `${runtimeRequire}(${fileId});`;
+	const normalized = content.replace(/\s+/g, " ");
+	expect(normalized).toContain(`function test() { ${call} }`);
+	expect(normalized).toContain(`function test2() { ${call} }`);
+	expect(normalized).toContain(`function test3(cjsRequire3) { ${call} }`);
 	expect(content).toContain(`var cjsRequire = undefined, cjsRequire2 = undefined;`);
 	expect(content).toContain(`module.exports = "${ok}";`);
 });

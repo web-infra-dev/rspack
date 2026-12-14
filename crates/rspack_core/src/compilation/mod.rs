@@ -894,11 +894,7 @@ impl Compilation {
       self
         .build_chunk_graph_artifact
         .chunk_by_ukey
-        .iter_mut()
-        .for_each(|(_, chunk)| {
-          chunk.remove_file(filename);
-          chunk.remove_auxiliary_file(filename);
-        });
+        .update_asset_file(filename, None);
     }
   }
 
@@ -920,40 +916,16 @@ impl Compilation {
       self
         .build_chunk_graph_artifact
         .chunk_by_ukey
-        .iter_mut()
-        .for_each(|(_, chunk)| {
-          if chunk.remove_file(filename) {
-            chunk.add_file(new_name.clone());
-          }
-
-          if chunk.remove_auxiliary_file(filename) {
-            chunk.add_auxiliary_file(new_name.clone());
-          }
-        });
+        .update_asset_file(filename, Some(&new_name));
     }
   }
 
-  // Batch version of rename_asset with parallel optimization.
-  // Multiple calls to rename_asset would cause performance degradation due to
-  // repeated full traversals of chunk_by_ukey. This method uses parallel iteration
-  // over chunk_by_ukey to reduce traversal frequency and improve performance.
+  /// Apply a batch of asset renames while visiting the chunk file sets once.
   pub fn par_rename_assets(&mut self, renames: Vec<(String, String)>) {
     self
       .build_chunk_graph_artifact
       .chunk_by_ukey
-      .values_mut()
-      .par_bridge()
-      .for_each(|chunk| {
-        for (old_name, new_name) in renames.iter() {
-          if chunk.remove_file(old_name) {
-            chunk.add_file(new_name.clone());
-          }
-
-          if chunk.remove_auxiliary_file(old_name) {
-            chunk.add_auxiliary_file(new_name.clone());
-          }
-        }
-      });
+      .rename_asset_files(&renames);
 
     for (old_name, new_name) in renames {
       if let Some(asset) = self.assets.remove(&old_name) {

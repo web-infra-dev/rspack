@@ -7,8 +7,7 @@ use rspack_sources::SourceMap;
 use tracing::{Instrument, info_span};
 
 use crate::{
-  LoaderExecutionKind, LoaderMetadataList, ParseMeta,
-  chain::LoaderChains,
+  LoaderMetadataList, ParseMeta,
   content::{AdditionalData, Content, ResourceData},
   context::{LoaderContext, LoaderDependencies, State},
   loader::{Loader, LoaderItem},
@@ -17,7 +16,7 @@ use crate::{
 
 impl<Context: Send> LoaderContext<Context> {
   async fn start_yielding(&mut self) -> Result<bool> {
-    if self.current_loader().execution_kind() == LoaderExecutionKind::JavaScript
+    if self.current_loader().execution_kind().is_javascript()
       && let Some(plugin) = &self.plugin
     {
       plugin.clone().start_yielding(self).await?;
@@ -34,14 +33,14 @@ async fn run_pitch_chain<Context: Send>(
   let chain = cx
     .current_chain()
     .expect("pitching requires a current loader chain");
-  let chain_end = chain.end() as i32;
+  let chain_end = chain.end as i32;
   let span = info_span!(
     "run_loader_chain:pitch",
     resource,
     chain_len = chain.len(),
-    chain_start = chain.start(),
-    chain_end = chain.end(),
-    execution_kind = ?chain.execution_kind(),
+    chain_start = chain.start,
+    chain_end = chain.end,
+    execution_kind = ?cx.current_loader().execution_kind(),
   );
 
   async {
@@ -83,14 +82,14 @@ impl<Context: Send> LoaderContext<Context> {
     let chain = cx
       .current_root_chain()
       .expect("normal execution requires a current root chain");
-    let chain_start = chain.start() as i32;
+    let chain_start = chain.start as i32;
     let span = info_span!(
       "run_loader_chain:normal",
       resource = cx.resource(),
       chain_len = chain.len(),
-      chain_start = chain.start(),
-      chain_end = chain.end(),
-      execution_kind = ?chain.execution_kind(),
+      chain_start = chain.start,
+      chain_end = chain.end,
+      is_cache = cx.current_loader().cache(),
     );
 
     async {
@@ -180,7 +179,8 @@ fn create_loader_context<Context: Send>(
   context: Context,
 ) -> LoaderContext<Context> {
   let mut dependencies = LoaderDependencies::default();
-  if let Some(resource_path) = resource_data.path()
+  if resource_data.get_scheme().is_none()
+    && let Some(resource_path) = resource_data.path()
     && resource_path.is_absolute()
   {
     dependencies.file.insert(resource_path.into());
@@ -199,7 +199,6 @@ fn create_loader_context<Context: Send>(
     additional_data: None,
     state: State::Init,
     loader_index: 0,
-    loader_chains: LoaderChains::new(&loader_items),
     loader_items,
     plugin,
     resource_data,
@@ -514,7 +513,9 @@ mod test {
     let p1 = Arc::new(Pitching) as Arc<dyn Loader<()>>;
     let p2 = Arc::new(Pitching2) as Arc<dyn Loader<()>>;
 
-    let rs = Arc::new(ResourceData::from("/rspack/main.js?abc=123#efg".to_owned()));
+    let rs = Arc::new(ResourceData::parse(
+      "/rspack/main.js?abc=123#efg".to_owned(),
+    ));
 
     // Ignore error: Final loader didn't return a Buffer or String
     assert!(
@@ -608,7 +609,9 @@ mod test {
       }
     }
 
-    let rs = Arc::new(ResourceData::from("/rspack/main.js?abc=123#efg".to_owned()));
+    let rs = Arc::new(ResourceData::parse(
+      "/rspack/main.js?abc=123#efg".to_owned(),
+    ));
 
     assert!(
       run_loaders(
@@ -644,7 +647,9 @@ mod test {
       }
     }
 
-    let rs = Arc::new(ResourceData::from("/rspack/main.js?abc=123#efg".to_owned()));
+    let rs = Arc::new(ResourceData::parse(
+      "/rspack/main.js?abc=123#efg".to_owned(),
+    ));
 
     #[cacheable]
     struct Normal2;

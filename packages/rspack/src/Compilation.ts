@@ -273,19 +273,7 @@ export const checkCompilation = (compilation: Compilation) => {
   }
 };
 
-export const getOrCreateCompilationHooks = <T>(
-  compilation: Compilation,
-  key: object,
-  createHooks: () => T,
-): T => {
-  const compilationHooksMap = compilation[COMPILATION_HOOKS_MAP_SYMBOL];
-  let hooks = compilationHooksMap.get(key) as T | undefined;
-  if (hooks === undefined) {
-    hooks = createHooks();
-    compilationHooksMap.set(key, hooks);
-  }
-  return hooks;
-};
+export { getOrCreateCompilationHooks } from './util/compilationHooks';
 
 const compilationByBinding = new WeakMap<JsCompilation, Compilation>();
 

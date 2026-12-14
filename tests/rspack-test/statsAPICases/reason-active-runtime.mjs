@@ -53,6 +53,25 @@ export default {
 		const allModulesOptions = { ...options, modules: true };
 		const allModulesJson = stats.toJson(allModulesOptions);
 		checkReasons(allModulesJson);
+		const rows = allModulesJson.chunks.map(chunk =>
+			chunk.modules.find(module => module.identifier?.endsWith("target.js"))
+		);
+		const origin = allModulesJson.modules.find(module =>
+			module.identifier?.endsWith("router.js")
+		);
+		expect(origin).toBeDefined();
+		for (const row of rows) {
+			const imports = row.reasons.filter(r => r.type === "esm import specifier");
+			expect(imports).toHaveLength(2);
+			for (const reason of imports) {
+				expect(reason.moduleIdentifier).toBe(origin.identifier);
+				expect(reason.moduleName).toBe(origin.name);
+				expect(reason.moduleId).toBe(origin.id);
+			}
+		}
+		expect(rows[0]).not.toBe(rows[1]);
+		expect(rows[0].sizes).not.toBe(rows[1].sizes);
+		expect(rows[0].reasons).not.toBe(rows[1].reasons);
 		const compilation = stats.compilation;
 		const raw = compilation.__internal_getInner().getStats().toJson(
 			compilation.createStatsOptions(allModulesOptions, {})
@@ -81,6 +100,7 @@ export default {
 		const hookedJson = stats.toJson(options);
 		checkReasons(hookedJson);
 		expect(fastJson).toStrictEqual(hookedJson);
+		expect(JSON.stringify(fastJson)).toBe(JSON.stringify(hookedJson));
 		expect(allModulesJson).toStrictEqual(stats.toJson(allModulesOptions));
 		expect(limitedJson).toStrictEqual(stats.toJson(limitedOptions));
 	}

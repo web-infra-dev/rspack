@@ -8,9 +8,9 @@
     },
     "|Compilation/modules": {
       "hits": 0,
-      "misses": 4,
+      "misses": 3,
       "reused": 0,
-      "stores": 4
+      "stores": 3
     },
     "|meta": {
       "hits": 0,
@@ -29,6 +29,12 @@
       "misses": 3,
       "reused": 0,
       "stores": 3
+    },
+    "|rspack.LazyCompilationPlugin": {
+      "hits": 0,
+      "misses": 1,
+      "reused": 0,
+      "stores": 0
     },
     "|rspack.SwcJsMinimizerRspackPlugin": {
       "hits": 0,

@@ -21,7 +21,7 @@ Add a file as a build dependency of the loader result. Build dependencies are us
 
 Use this for files that affect a loader's behavior or transformation result, such as a loader configuration file.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 import path from 'node:path';
 
 export default function loader(source) {
@@ -48,7 +48,7 @@ Add the directory as a dependency for the loader results so that any changes to 
 
 For example, adding `src/static` as a dependency. When the files in the `src/static` directory change, it will trigger a rebuild.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 import path from 'node:path';
 
 export default function loader(source) {
@@ -67,7 +67,7 @@ function addDependency(file: string): void;
 
 Add a file as a dependency on the loader results so that any changes to them can be listened to. For example, `sass-loader`, `less-loader` use this trick to recompile when the imported style files change.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 import path from 'node:path';
 
 export default function loader(source) {
@@ -86,7 +86,7 @@ function addMissingDependency(file: string): void;
 
 Add a currently non-existent file as a dependency of the loader result, so that its creation and any changes can be listened. For example, when a new file is created at that path, it will trigger a rebuild.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 import path from 'node:path';
 
 export default function loader(source) {
@@ -117,7 +117,7 @@ By default, the final build result produced for the current module by the entire
 
 Once a loader has called `this.cacheable(false)`, subsequent loaders cannot make the result cacheable again by calling `this.cacheable(true)` or `this.cacheable()`. Only [`this.clearDependencies()`](#thiscleardependencies) resets this state.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   this.cacheable(false);
   return source;
@@ -176,7 +176,7 @@ The directory path of the currently processed module, which changes with the loc
 
 For example, if the loader is processing `/project/src/components/Button.js`, then the value of `this.context` would be `/project/src/components`.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.context); // '/project/src/components'
   return source;
@@ -199,7 +199,7 @@ The index in the loaders array of the current loader.
 
 During the pitch phase, you can modify the array to adjust the loader chain. Use [this.loaderIndex](#thisloaderindex) to locate the current loader.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export function pitch() {
   const currentLoader = this.loaders[this.loaderIndex];
   console.log(currentLoader.request);
@@ -294,7 +294,7 @@ Unlike `throw` and `this.callback(err)` in a loader, it does not mark the curren
 
 When only `message` and `severity` are provided, only the basic diagnostic information will be printed.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 /** @type {import("@rspack/core").LoaderDefinition} */
 export default function () {
   this.experiments.emitDiagnostic({
@@ -321,7 +321,7 @@ WARNING in (./loader.mjs!)
 
 - Printing code snippet:
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 /** @type {import("@rspack/core").LoaderDefinition} */
 export default function () {
   this.experiments.emitDiagnostic({
@@ -370,7 +370,7 @@ Emit a new file. This method allows you to create new files during the loader ex
 
 - Basic example:
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   // Emit a new file that will be output as `foo.js` in the output directory
   this.emitFile('foo.js', 'console.log("Hello, world!");');
@@ -380,7 +380,7 @@ export default function loader(source) {
 
 - Example with [asset info](/api/javascript-api/stats-json#asset-info):
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   this.emitFile(
     'foo.js',
@@ -411,7 +411,7 @@ function getContextDependencies(): string[];
 
 Returns all directories the loader currently watches as context dependencies, including directories added with [this.addContextDependency()](#thisaddcontextdependency).
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   const contextDependencies = this.getContextDependencies();
   console.log(contextDependencies);
@@ -430,7 +430,7 @@ function getDependencies(): string[];
 
 Returns all files the loader currently watches as dependencies, including files added with [this.addDependency()](#thisadddependency) or [this.dependency()](#thisdependency).
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   const dependencies = this.getDependencies();
   console.log(dependencies);
@@ -449,7 +449,7 @@ function getMissingDependencies(): string[];
 
 Returns all paths to files that the loader is watching but that do not exist yet, including paths added with [this.addMissingDependency()](#thisaddmissingdependency). Creating one of these files may trigger a rebuild.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   const missingDependencies = this.getMissingDependencies();
   console.log(missingDependencies);
@@ -472,7 +472,7 @@ Get the options passed in by the loader's user.
 
 For example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -492,7 +492,7 @@ export default {
 
 In `my-loader.mjs` get the options passed in:
 
-```js title="my-loader.mjs"
+```js filename="my-loader.mjs"
 export default function myLoader(source) {
   const options = this.getOptions();
   console.log(options); // { foo: 'bar' }
@@ -508,7 +508,7 @@ If you need a literal plus sign, encode `+` as `%2B` or prefer an `options` obje
 
 In TypeScript, you can set the options type through the generic of `LoaderContext`.
 
-```ts title="my-loader.ts"
+```ts filename="my-loader.ts"
 import type { LoaderContext } from '@rspack/core';
 
 type MyLoaderOptions = {
@@ -556,7 +556,7 @@ Creates a resolver like [`this.resolve()`](#thisresolve). Pass `options` to cust
 
 The returned resolver supports both callback and Promise forms. When no callback is passed, it returns a Promise.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default async function loader(source) {
   const resolve = this.getResolve({
     extensions: ['.js', '.json'],
@@ -574,7 +574,7 @@ export default async function loader(source) {
 
 Whether HMR is enabled.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function (source) {
   console.log(this.hot); // true if HMR is enabled
   return source;
@@ -618,7 +618,7 @@ Compile and execute a module at the build time. This is an alternative lightweig
 
 `importModule` will return a Promise if no callback is provided.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 import path from 'node:path';
 
 export default async function loader(source) {
@@ -634,7 +634,7 @@ export default async function loader(source) {
 
 Or you can pass a callback to it.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 import path from 'node:path';
 
 export default function loader(source) {
@@ -762,7 +762,7 @@ The value of the [`mode`](/config/mode) configuration.
 
 The possible values are `'production'`, `'development'`, `'none'`, and `undefined`. If `mode` is not configured, `this.mode` is `undefined`, even though Rspack applies production-oriented defaults.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.mode); // 'production', 'development', 'none', or undefined
   return source;
@@ -775,7 +775,7 @@ export default function loader(source) {
 
 By default, this is a simplified target value derived from the [`target`](/config/target) configuration. When possible, Rspack maps the target's capabilities to a value such as `'web'`, `'node'`, `'nwjs'`, or `'electron-main'`. Therefore, `this.target` is not necessarily identical to the original `target` configuration.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.target); // 'web' or other values
   return source;
@@ -790,7 +790,7 @@ Describes the capabilities supported by the target environment. By default, this
 
 A loader can use this information to choose syntax supported by the output environment.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   if (this.environment.optionalChaining) {
     console.log('Optional chaining is supported');
@@ -818,7 +818,7 @@ Access to the following utilities.
 - `contextify`: Return a new request string avoiding absolute paths when possible.
 - `createHash`: Return a new Hash object from provided hash function.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function (content) {
   this.utils.contextify(
     this.context,
@@ -843,7 +843,7 @@ export default function (content) {
 
 The path string of the current module. For example `'/abc/resource.js?query#hash'`.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.resource); // '/abc/resource.js?query#hash'
   return source;
@@ -856,7 +856,7 @@ export default function loader(source) {
 
 The path string of the current module, excluding the query and fragment parameters. For example, the value is `'/abc/resource.js'` for `'/abc/resource.js?query#hash'`.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.resourcePath); // '/abc/resource.js'
   return source;
@@ -869,7 +869,7 @@ export default function loader(source) {
 
 The query parameter for the path string of the current module. For example `'?query'` in `'/abc/resource.js?query#hash'`.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.resourceQuery); // '?query'
   return source;
@@ -882,7 +882,7 @@ export default function loader(source) {
 
 The fragment parameter of the current module's path string. For example `'#hash'` in `'/abc/resource.js?query#hash'`.
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.resourceFragment); // '#hash'
   return source;
@@ -895,7 +895,7 @@ export default function loader(source) {
 
 The base path configured in Rspack config via [context](/config/context).
 
-```js title="loader.mjs"
+```js filename="loader.mjs"
 export default function loader(source) {
   console.log(this.rootContext); // /path/to/project
   return source;

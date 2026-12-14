@@ -141,7 +141,7 @@ Rspack 2.3 推出了实验性的新版缓存，重点减少缓存文件的磁盘
 
 新版缓存目前默认关闭，可以通过 [`experiments.newCache`](/zh/config/experiments#experimentsnewcache) 开启：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -164,7 +164,7 @@ export default {
 
 下面的配置启用新版持久化缓存，并为 babel-loader 单独开启缓存：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -201,7 +201,7 @@ export default {
 
 新增的 [`module.rules[].use.codeFilter`](/zh/config/module-rules#rulesusecodefilter) 可以根据代码内容跳过不必要的 loader 转换。例如，只对包含 `customMacro()` 调用的文件执行转换：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -231,7 +231,7 @@ Rspack 核心由 Rust 编写，调用 JavaScript loader 时会产生跨语言通
 
 独立发布主题或样式库时，通常只需要生成 CSS 文件。Rspack 现在支持将[纯 CSS 入口](/zh/guide/languages/css#css-entry)打包输出为独立的 CSS 文件，不会生成额外的 JavaScript 文件。例如：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: {
     styles: './src/styles.css',
@@ -253,7 +253,7 @@ export default {
 
 Rspack 新增 `css-import` 和 `asset-url` 两种 [external](/zh/config/externals) 类型，可以将 CSS 中的指定引用保留为[外部资源](/zh/guide/languages/css#external-resources)。例如，将样式表和图片配置为 external：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   externals: {
     'normalize.css': 'css-import normalize.css',
@@ -265,7 +265,7 @@ export default {
 
 在 CSS 中引用这些外部资源：
 
-```css title="styles.css"
+```css filename="styles.css"
 @import 'normalize.css';
 @import url('https://example.com/a.css');
 
@@ -278,7 +278,7 @@ export default {
 
 CSS 中的 `@import`、`url()` 和 `image-set()` 也支持 [`rspackIgnore` 注释](/zh/guide/languages/css#magic-comments)，可以按需跳过资源打包：
 
-```css title="styles.css"
+```css filename="styles.css"
 @import /* rspackIgnore: true */ url('./runtime-theme.css');
 ```
 
@@ -326,7 +326,7 @@ npx -y create-rsbuild@latest my-app -t lynx-ts
 
 Rsbuild 的文件体积报告新增了 Brotli 压缩体积统计，并支持配置 gzip 和 Brotli 的压缩等级，便于按部署环境的压缩设置估算传输体积。统计 Brotli 压缩体积只需添加以下配置：
 
-```ts title="rsbuild.config.ts"
+```ts filename="rsbuild.config.ts"
 export default {
   performance: {
     printFileSize: {
@@ -370,7 +370,7 @@ Rslib 1.0.4 支持使用 TypeScript 7.1 Beta 生成类型声明，并支持通�
 
 使用时，只需安装对应的 mapper，并在 `tsconfig.json` 中注册它处理的文件扩展名。例如，假设已安装一个用于处理 CSS Modules 的 `example-css-modules-mapper`（示例包名），可以这样配置：
 
-```json title="tsconfig.json"
+```json filename="tsconfig.json"
 {
   "contentMappers": [
     {
@@ -410,7 +410,7 @@ await expect.element(page.getByRole('listbox')).toBeVisible();
 
 [Rstest 0.12.4](https://github.com/web-infra-dev/rstest/releases/tag/v0.12.4) 在使用 Playwright provider 的浏览器模式中新增了视觉回归测试。通过 [`toMatchScreenshot()`](https://rstest.rs/zh/api/runtime-api/browser-mode/assertion#toMatchScreenshot)，你可以将元素或页面的截图与保存的基准图进行比较，发现仅靠 DOM 断言可能遗漏的视觉变化。
 
-```ts title="button.test.ts"
+```ts filename="button.test.ts"
 import { page } from '@rstest/browser';
 import { expect, test } from '@rstest/core';
 

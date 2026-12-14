@@ -16,7 +16,7 @@ Rspack 提供了一个内置的 `builtin:lightningcss-loader`，它基于 Lightn
 
 如果需要在项目中使用 `builtin:lightningcss-loader`，需进行如下配置。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -43,7 +43,7 @@ export default {
 
 你可以使用 `@rspack/core` 导出的 `LightningcssLoaderOptions` 类型来开启类型提示：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -192,7 +192,7 @@ const loader = {
 
 比如忽略所有警告：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   ignoreWarnings: [
     (warning) => /LightningCSS parse warning/.test(warning.message),
@@ -206,7 +206,7 @@ export default {
 
 如果将 `errorRecovery` 设置为 `false`，Lightning CSS 在解析任何无效的 CSS 语法时，都会抛出编译错误并中断构建过程：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -270,7 +270,7 @@ export default {
 
 如果需要在多个文件中使用相同的定义，可以在该 loader 运行之前把它们添加到每个文件中。例如，使用一个追加共享文件的简单 loader：
 
-```js title="custom-media-loader.mjs"
+```js filename="custom-media-loader.mjs"
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -282,7 +282,7 @@ export default async function loader(source) {
 }
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [

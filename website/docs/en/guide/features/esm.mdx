@@ -12,7 +12,7 @@ By default, Rspack builds a browser application as a classic script, typically w
 
 If your application targets browsers that support ES modules and dynamic `import()`, enable [`output.module`](/config/output#outputmodule). When you use [`HtmlRspackPlugin`](/plugins/html-rspack-plugin), the plugin includes the emitted entry file in the generated HTML and sets `type="module"` on its script tag.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -36,7 +36,7 @@ If you need to build an ESM library with Rspack directly, set [`output.library.t
 
 To let users write `import { formatDate } from 'my-lib'`, export `formatDate` from the library's entry file.
 
-```js title="src/index.js"
+```js filename="src/index.js"
 export function formatDate(date) {
   return date.toISOString().slice(0, 10);
 }
@@ -44,7 +44,7 @@ export function formatDate(date) {
 
 Name the entry `index` and set `output.filename` to `'[name].js'`. Rspack emits the ES module as `dist/index.js`.
 
-```js title="rspack.config.js"
+```js filename="rspack.config.js"
 export default {
   entry: { index: './src/index.js' },
   output: {
@@ -56,7 +56,7 @@ export default {
 
 Set `"type": "module"` in `package.json` so Node.js loads the package’s `.js` files as ES modules. Point `exports` to the built file so users can import `formatDate` from `my-lib`.
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "my-lib",
   "type": "module",

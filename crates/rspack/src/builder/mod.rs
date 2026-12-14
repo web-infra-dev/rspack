@@ -1048,6 +1048,8 @@ impl CompilerOptionsBuilder {
     )?;
 
     // apply devtool plugin
+    let devtool_value =
+      (devtool != Devtool::False).then(|| rspack_core::DevtoolOptions::String(devtool.to_string()));
     let devtool_flags = DevtoolFlags::from(devtool);
     if devtool_flags.source_map() {
       let hidden = devtool_flags.hidden();
@@ -1336,6 +1338,7 @@ impl CompilerOptionsBuilder {
 
     Ok(CompilerOptions {
       name,
+      devtool: devtool_value,
       context,
       output,
       mode,
@@ -3606,7 +3609,7 @@ impl OptimizationOptionsBuilder {
     }
     let module_ids = w!(self.module_ids, {
       if production {
-        "deterministic".to_string()
+        "compact-hashed".to_string()
       } else if development {
         "named".to_string()
       } else {
@@ -3654,7 +3657,7 @@ impl OptimizationOptionsBuilder {
 
     let chunk_ids = w!(self.chunk_ids, {
       if production {
-        "deterministic".to_string()
+        "compact-hashed".to_string()
       } else if development {
         "named".to_string()
       } else {

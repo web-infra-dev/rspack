@@ -138,6 +138,9 @@ export const GET_COMPILER_ID = Symbol('getCompilerId');
 
 const compilerByBinding = new WeakMap<binding.JsCompiler, Compiler>();
 
+export type ModuleExecutionResult =
+  { ok: true; exports: unknown } | { ok: false; error: unknown };
+
 class Compiler {
   #instance?: binding.JsCompiler;
   #initial: boolean;
@@ -147,7 +150,7 @@ class Compiler {
 
   #builtinPlugins: binding.BuiltinPlugin[];
 
-  #moduleExecutionResultsMap: Map<number, any>;
+  #moduleExecutionResultsMap: Map<number, ModuleExecutionResult>;
 
   #nonSkippableRegisters: binding.RegisterJsTapKind[];
   #registers?: binding.RegisterJsTaps;

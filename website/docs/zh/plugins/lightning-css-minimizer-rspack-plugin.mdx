@@ -12,7 +12,7 @@ import { ApiMeta } from '@components/ApiMeta.tsx';
 
 ## 示例
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -111,7 +111,7 @@ Lightning CSS 根据这些目标转换浏览器不支持的语法，也会在压
 
 以下示例以 Chrome 100 及更高版本为目标，使用[内置 CSS 支持](/guide/languages/css#built-in-css-support)，并同时配置 JavaScript 和 CSS 压缩器：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -131,12 +131,12 @@ export default {
 };
 ```
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import './style.css';
 console.log('Hello');
 ```
 
-```css title="src/style.css"
+```css filename="src/style.css"
 .card {
   color: red;
 
@@ -149,7 +149,7 @@ console.log('Hello');
 由于 Chrome 100 不支持 CSS 嵌套语法，生产构建会将嵌套规则展开：
 
 {/* prettier-ignore */}
-```css title="dist/main.css"
+```css filename="dist/main.css"
 .card{color:red}.card:hover{color:#00f}
 ```
 

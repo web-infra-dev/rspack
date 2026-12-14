@@ -67,8 +67,8 @@ async fn seal(&self, compilation: &Compilation, diagnostics: &mut Vec<Diagnostic
     if let Some(normal_module) = module.downcast_ref::<NormalModule>()
       && normal_module
         .resource_resolved_data()
-        .encoded_content()
-        .is_some()
+        .get_scheme()
+        .is_data()
     {
       continue;
     }

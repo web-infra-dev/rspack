@@ -20,7 +20,7 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 use tokio::sync::OnceCell;
 
-use crate::{Compilation, Filename, Module, ModuleType, PublicPath, Resolve, ResourceData};
+use crate::{Compilation, Filename, Module, ModuleType, PublicPath, Resolve};
 
 #[derive(Debug, Default)]
 pub struct ParserOptionsMap(HashMap<String, ParserOptions>);
@@ -1295,7 +1295,12 @@ impl fmt::Debug for RuleSetCondition {
 pub enum DataRef<'a> {
   Str(&'a str),
   Value(&'a serde_json::Value),
-  Resource(&'a ResourceData),
+  Resource {
+    resource: &'a str,
+    path: &'a str,
+    query: &'a str,
+    fragment: &'a str,
+  },
 }
 
 impl<'s> From<&'s str> for DataRef<'s> {
@@ -1315,7 +1320,7 @@ impl DataRef<'_> {
     match self {
       Self::Str(s) => Some(s),
       Self::Value(v) => v.as_str(),
-      Self::Resource(resource) => Some(resource.resource()),
+      Self::Resource { resource, .. } => Some(resource),
     }
   }
 
@@ -1323,10 +1328,15 @@ impl DataRef<'_> {
     match self {
       Self::Str(s) => serde_json::Value::String((*s).to_owned()),
       Self::Value(v) => (*v).to_owned(),
-      Self::Resource(resource) => serde_json::json!({
-        "path": resource.path().map_or_default(|path| path.as_str()),
-        "query": resource.query().unwrap_or_default(),
-        "fragment": resource.fragment().unwrap_or_default(),
+      Self::Resource {
+        path,
+        query,
+        fragment,
+        ..
+      } => serde_json::json!({
+        "path": path,
+        "query": query,
+        "fragment": fragment,
       }),
     }
   }
@@ -1390,16 +1400,13 @@ impl RuleSetCondition {
   }
 
   fn try_match_async<'a>(&'a self, data: DataRef<'a>) -> BoxFuture<'a, Result<bool>> {
-    Box::pin(async move {
-      match self {
-        Self::String(_) | Self::Regexp(_) => self
-          .try_match_sync(data)
-          .expect("non-function condition should match synchronously"),
-        Self::Logical(g) => g.try_match_async(data).await,
-        Self::Array { items, .. } => try_any(items, |i| i.try_match(data)).await,
-        Self::Func(f) => f(data).await,
-      }
-    })
+    match self {
+      Self::String(_) | Self::Regexp(_) => unreachable!("matched synchronously"),
+      Self::Logical(g) => g.try_match_async(data),
+      Self::Array { items, .. } => Box::pin(try_any(items, move |i| i.try_match(data))),
+      // The JS callback already returns a boxed future.
+      Self::Func(f) => f(data),
+    }
   }
 
   fn match_when_empty_sync(&self) -> Option<Result<bool>> {
@@ -1753,12 +1760,12 @@ impl ModuleRuleUseLoader {
   }
 
   #[inline]
-  pub fn options_cache_key(&self) -> &str {
+  pub fn cache_version(&self) -> &str {
     self
       .metadata
       .as_deref()
       .and_then(|meta| meta.cache.as_ref())
-      .map_or("", |cache| cache.options_cache_key.as_str())
+      .map_or("", |cache| cache.cache_version.as_str())
   }
 
   #[inline]

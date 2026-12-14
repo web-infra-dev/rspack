@@ -1,3 +1,5 @@
+mod asset_files;
+
 use std::{cmp::Ordering, fmt::Debug};
 
 use itertools::Itertools;
@@ -9,6 +11,7 @@ use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use ustr::Ustr;
 
+pub(crate) use self::asset_files::ChunkFileLookup;
 use crate::{
   ChunkGraph, ChunkGroupByUkey, ChunkGroupOrderKey, ChunkGroupUkey, ChunkHashesArtifact, ChunkUkey,
   Compilation, EntryOptions, Filename, ModuleIdentifier, ModuleIdsArtifact, RenderManifestEntry,

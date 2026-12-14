@@ -10,7 +10,7 @@ description: '使用 Rspack 资源模块在 JavaScript 和 CSS 中引用文件�
 
 以导入 PNG 图片为例，你可以在 [`module.rules`](/config/module-rules) 中添加一条 [`asset/resource`](#assetresource) 规则，让 Rspack 将图片输出为独立文件：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.png$/i, type: 'asset/resource' }],
@@ -20,7 +20,7 @@ export default {
 
 接下来，你可以在 `src/index.js` 中导入同目录下的 `logo.png`，将得到的 URL 赋给图片元素的 `src`：
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import logoUrl from './logo.png';
 
 const logo = new Image();
@@ -34,7 +34,7 @@ document.body.append(logo);
 
 Rspack 的[内置 CSS 支持](/guide/languages/css#built-in-css-support)会根据样式表所在的目录解析 `url()` 中的相对路径。下面的样式引用了与 `style.css` 同目录的 `logo.png`。
 
-```css title="src/style.css"
+```css filename="src/style.css"
 .logo {
   background-image: url('./logo.png');
 }
@@ -42,7 +42,7 @@ Rspack 的[内置 CSS 支持](/guide/languages/css#built-in-css-support)会根�
 
 在 JavaScript 中，你可以用 `new URL()` 和 `import.meta.url` 引用相对于当前模块的文件，再用 `.href` 读取完整的 URL 字符串。Rspack 默认将这样引用的本地资源输出为独立文件，无需额外配置资源规则。
 
-```js title="src/index.js"
+```js filename="src/index.js"
 const logoUrl = new URL('./logo.png', import.meta.url).href;
 ```
 
@@ -54,7 +54,7 @@ const logoUrl = new URL('./logo.png', import.meta.url).href;
 
 `asset` 让 Rspack 根据文件大小决定是否内联资源。在下面的示例中，规则匹配 PNG 图片。使用默认阈值时，Rspack 会把不超过 8096 字节的图片内联为 Data URL，把更大的图片输出为独立文件并导出文件的 URL。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.png$/i, type: 'asset' }],
@@ -66,7 +66,7 @@ export default {
 
 使用 `asset/resource` 时，Rspack 会将匹配的文件写入产物目录，并导出对应的 URL。[导入图片](#import-an-image)一节使用的就是下面这条规则。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.png$/i, type: 'asset/resource' }],
@@ -78,7 +78,7 @@ export default {
 
 `asset/inline` 将文件内容嵌入代码，并以 Data URL 字符串的形式导出。在下面的示例中，导入 PNG 图片得到的字符串默认以 `data:image/png;base64,` 开头，Rspack 无需输出单独的图片文件。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.png$/i, type: 'asset/inline' }],
@@ -92,7 +92,7 @@ export default {
 
 `asset/source` 将文件内容作为字符串导出。使用下面的规则导入 `.txt` 文件时，你会直接得到文件中的文字，Rspack 无需额外生成文本文件。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.txt$/i, type: 'asset/source' }],
@@ -104,7 +104,7 @@ export default {
 
 `asset/bytes` 将文件内容导出为 `Uint8Array`，数组中的每个元素对应文件中的一个字节。下面的规则会将匹配的 `.bin` 文件作为字节数组导入：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.bin$/i, type: 'asset/bytes' }],
@@ -151,7 +151,7 @@ console.log(bytes instanceof Uint8Array); // true
 
 下面的 `asset` 规则通过 [`parser.dataUrlCondition.maxSize`](/config/module-parser#assetdataurlcondition) 将 PNG 图片的内联阈值设为 4 KiB：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -181,7 +181,7 @@ console.log(photo); // 输出图片的 URL
 
 下面的 [`oneOf`](/config/module-rules#rulesoneof) 规则支持两种 SVG 导入方式。你可以直接导入文件，得到图片 URL，也可以在文件名后加上 `?raw`，读取 SVG 源码。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -204,13 +204,38 @@ import logoText from './logo.svg?raw'; // SVG 源码
 
 ### 压缩图片 \{#compress-images}
 
-如果你希望在构建时压缩 PNG 图片，可以在 PNG 规则的 `use` 中配置 [image-minimizer-webpack-plugin](https://github.com/webpack/image-minimizer-webpack-plugin) 提供的 `ImageMinimizerPlugin.loader` 和压缩选项。Rspack 会将压缩后的图片写入产物目录。
+你可以安装第三方压缩插件，在构建时压缩图片或其他静态资源。
+
+下面的示例使用 [minimizer-webpack-plugin](https://github.com/webpack/minimizer-webpack-plugin#images) 和 `sharp` 压缩 PNG 图片，请先将这两个包安装为开发依赖。配置 [`optimization.minimizer`](/config/optimization#optimizationminimizer) 时，保留 `'...'` 即可让 Rspack 继续使用内置的 SWC 压缩 JavaScript，并使用 Lightning CSS 压缩 CSS。
+
+```js filename="rspack.config.mjs"
+import MinimizerPlugin from 'minimizer-webpack-plugin';
+
+export default {
+  mode: 'production',
+  module: {
+    rules: [
+      { test: /\.css$/i, type: 'css' },
+      { test: /\.png$/i, type: 'asset/resource' },
+    ],
+  },
+  optimization: {
+    minimizer: [
+      '...',
+      new MinimizerPlugin({
+        test: /\.png$/i,
+        minify: MinimizerPlugin.sharpMinify,
+      }),
+    ],
+  },
+};
+```
 
 ## 资源输出 \{#asset-output}
 
 你可以通过 [`output.assetModuleFilename`](/config/output#outputassetmodulefilename) 指定输出文件名，也可以在文件名中包含子目录。[`output.publicPath`](/config/output#outputpublicpath) 设置浏览器访问文件时使用的 URL 前缀。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [{ test: /\.png$/i, type: 'asset/resource' }],
@@ -228,7 +253,7 @@ export default {
 
 假设你的项目通过 `asset/resource` 导入图片 `logo.png` 和字体 `regular.woff2`。你可以用 [`module.generator["asset/resource"].filename`](/config/module-generator#assetresourcefilename) 为它们设置统一的文件名模板。在下面的示例中，Rspack 使用 `assets/[name][ext]` 保留文件的原名和扩展名，并将文件写入 `assets/` 子目录。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: { publicPath: '/app/' },
   module: {

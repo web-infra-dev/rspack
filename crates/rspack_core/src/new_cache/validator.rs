@@ -82,10 +82,6 @@ impl CacheValidator {
     self.file_system_info.as_ref().map(|_| dependencies)
   }
 
-  pub(super) fn matches_cache_version(&self, version: &str) -> bool {
-    self.data().cache_version == version
-  }
-
   fn data(&self) -> MutexGuard<'_, CacheValidatorData> {
     self.data.lock().expect("should lock")
   }

@@ -21,7 +21,7 @@ Set `extends` to an absolute or relative path. The CLI resolves relative paths f
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   extends: './base.rspack.config.mjs',
   output: {
@@ -33,7 +33,7 @@ export default {
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 module.exports = {
   extends: './base.rspack.config.cjs',
   output: {
@@ -49,7 +49,7 @@ module.exports = {
 
 To extend several configurations, list them in an array. The CLI uses [rspack-merge](https://github.com/rstackjs/rspack-merge) to combine them from right to left, with the current configuration applied last.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   extends: ['./dev.config.mjs', './web.config.mjs'],
   output: {
@@ -68,7 +68,7 @@ In this example, the merge order is `web.config.mjs`, then `dev.config.mjs`, the
 
 To extend a configuration from an installed package, use its package name. The package must export a Rspack configuration.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   extends: 'some-rspack-config-package',
 };
@@ -78,7 +78,7 @@ export default {
 
 A base configuration can extend another configuration. In the example above, `dev.config.mjs` can inherit shared settings and add its own development options.
 
-```js title="dev.config.mjs"
+```js filename="dev.config.mjs"
 export default {
   extends: './shared.mjs',
   mode: 'development',

@@ -1,27 +1,23 @@
 use rspack_core::{
-  Context, CssLayer, CssModuleRenderCondition,
+  CompilerOptions, CssLayer, CssModuleRenderCondition,
   rspack_sources::{
     BoxSource, ConcatSource, MapOptions, RawStringSource, ReplaceSource, Source, SourceExt,
   },
 };
-use rspack_util::{
-  base64::encode_to_string, identifier::make_paths_relative, source_map::SourceMapKind,
-};
+use rspack_util::{base64::encode_to_string, identifier::make_paths_relative};
 
 const CSS_UTF8_CHARSET: &str = r#"@charset "UTF-8";"#;
 
 pub(crate) struct CssSourceBuilder {
   source: ConcatSource,
   has_charset: bool,
-  include_sources_content: bool,
 }
 
 impl CssSourceBuilder {
-  pub(crate) fn new(with_charset: bool, include_sources_content: bool) -> Self {
+  pub(crate) fn new(with_charset: bool) -> Self {
     Self {
       source: ConcatSource::default(),
       has_charset: with_charset,
-      include_sources_content,
     }
   }
 
@@ -98,31 +94,25 @@ impl CssSourceBuilder {
     }
   }
 
-  pub(crate) fn into_css_text(
-    self,
-    source_map_kind: SourceMapKind,
-    source_map_context: &Context,
-  ) -> String {
-    let include_sources_content = self.include_sources_content;
+  pub(crate) fn into_css_text(self, options: &CompilerOptions) -> String {
     let source = self.into_source();
     let mut css_text = crate::utils::AUTO_PUBLIC_PATH_MATCHER
       .replace(&source.source().into_string_lossy(), "")
       .into_owned();
 
-    // CSS embedded in JavaScript must not expose maps for external or hidden devtool modes.
-    if source_map_kind.contains(SourceMapKind::Inline)
-      && let Some(mut source_map) = source.map(&MapOptions::default())
+    if let Some(devtool) = options.css_devtool().filter(|s| s.starts_with("inline-"))
+      && let Some(mut source_map) = source.map(&MapOptions::new(!devtool.contains("cheap")))
     {
-      if !source_map_context.as_str().is_empty() {
+      if !options.context.as_str().is_empty() {
         source_map.set_sources(
           source_map
             .sources()
             .iter()
-            .map(|source| make_paths_relative(source_map_context.as_str(), source))
+            .map(|source| make_paths_relative(options.context.as_str(), source))
             .collect::<Vec<_>>(),
         );
       }
-      if !include_sources_content {
+      if devtool.contains("nosources") {
         source_map.set_sources_content(Vec::new());
       }
       let base64_map = encode_to_string(source_map.to_json().as_bytes());

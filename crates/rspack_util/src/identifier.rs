@@ -302,6 +302,17 @@ pub fn format_resolved_resource(path: &str, query: &str, fragment: &str) -> Stri
   resource
 }
 
+pub fn matches_resolved_resource(path: &str, query: &str, fragment: &str, resource: &str) -> bool {
+  if !path.contains('#') && !query.contains('#') {
+    resource
+      .strip_prefix(path)
+      .and_then(|rest| rest.strip_prefix(query))
+      == Some(fragment)
+  } else {
+    format_resolved_resource(path, query, fragment) == resource
+  }
+}
+
 static REQUEST_TO_ID_REGEX1: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"^(\.\.?/)+").expect("Failed to initialize REQUEST_TO_ID_REGEX1"));
 static REQUEST_TO_ID_REGEX2: LazyLock<Regex> = LazyLock::new(|| {

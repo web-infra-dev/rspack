@@ -5,6 +5,7 @@ mod events;
 mod executor;
 mod ignored;
 mod link_resolver;
+mod paths;
 mod scan;
 mod subscriptions;
 mod time;
@@ -293,7 +294,7 @@ impl FsWatcher {
 
   /// watchpack's `collectTimeInfoEntries`, as `(fileTimestamps, directoryTimestamps)`.
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    self.state.collect_time_info_entries()
+    self.state.manager.collect_time_info_entries()
   }
 
   /// How many directories index recorded paths (with their entries), and how
@@ -470,7 +471,7 @@ impl FsWatcherInner {
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = &trigger {
       for event in delta.attach_events {
-        trigger.on_attached_event(event.dep, event.raw, event.kind);
+        trigger.on_attached_event(event.dep.into_interned(), event.raw, event.kind);
       }
     }
 
