@@ -1,6 +1,6 @@
 use std::mem;
 
-use swc_next_ecma_ast::Expr;
+use swc_next_ecma_ast::{Expr, ExprData};
 
 use super::JavascriptParser;
 use crate::{Atom, utils::eval::BasicEvaluatedExpression};
@@ -16,6 +16,20 @@ pub(crate) enum PropertyKeyKind {
   Runtime,
 }
 
+impl PropertyKeyKind {
+  // Calls (including implicit array coercion) can dispatch to user code.
+  pub(crate) fn may_call_user_code(data: ExprData) -> bool {
+    matches!(
+      data,
+      ExprData::CallExpression(_)
+        | ExprData::ChainExpression(_)
+        | ExprData::TaggedTemplateExpression(_)
+        | ExprData::ArrayExpression(_)
+        | ExprData::NewExpression(_)
+    )
+  }
+}
+
 pub(crate) struct EvaluatedPropertyKey {
   pub name: Atom,
   pub kind: PropertyKeyKind,
@@ -25,16 +39,16 @@ impl<'parser> JavascriptParser<'parser> {
   pub(crate) fn evaluate_key_expression(
     &mut self,
     expr: Expr,
-  ) -> (BasicEvaluatedExpression<'parser>, PropertyKeyKind) {
+  ) -> Option<(BasicEvaluatedExpression<'parser>, PropertyKeyKind)> {
     let previous = self.property_key_kind.replace(PropertyKeyKind::Static);
-    let value = self.evaluate_expression(expr);
+    let value = self.evaluating(expr);
     let kind =
       mem::replace(&mut self.property_key_kind, previous).expect("key evaluation is active");
-    (value, kind)
+    Some((value?, kind))
   }
 
   pub(crate) fn evaluate_property_key(&mut self, expr: Expr) -> Option<EvaluatedPropertyKey> {
-    let (value, kind) = self.evaluate_key_expression(expr);
+    let (value, kind) = self.evaluate_key_expression(expr)?;
     if value.could_have_side_effects() || value.is_primitive_type() != Some(true) {
       return None;
     }

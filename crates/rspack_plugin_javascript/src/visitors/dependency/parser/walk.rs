@@ -1839,10 +1839,17 @@ impl JavascriptParser<'_> {
 
   fn walk_member_fallback(&mut self, member: MemberExpression, is_call: bool) {
     let ast = self.ast.ast;
-    self.walk_property_base(
-      member.object(ast),
-      PropertyAccess::Member(member, is_call || self.in_tagged_template_tag),
-    );
+    let object = member.object(ast);
+    // A plain root member has already gone through static import handling.
+    // Keep outer members on the stack for chains such as ns[key].method().
+    if member.computed(ast) || object.is_member_expression(ast) {
+      self.walk_property_base(
+        object,
+        PropertyAccess::Member(member, is_call || self.in_tagged_template_tag),
+      );
+    } else {
+      self.walk_expression(object);
+    }
     if member.computed(ast)
       && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
     {

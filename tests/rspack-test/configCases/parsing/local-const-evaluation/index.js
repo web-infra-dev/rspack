@@ -4,6 +4,9 @@ import { target as devOnly, targetUsed } from "./dep?top-branch";
 const __DEV__ = process.env.NODE_ENV !== "production";
 const moduleRequest = "./dep?req";
 const moduleRequestAlias = moduleRequest;
+const computedRequest = String("./dep?computed");
+const computedAlias = computedRequest;
+const versionKey = "rspackVersion".slice(0);
 const longString = "1234567";
 const longNumber = 1234567;
 const lowerInfinity = "infinity";
@@ -23,6 +26,10 @@ it("prunes dead branches and resolves module requests for top-level consts", asy
   if (Number(lowerInfinity) === 1 / 0) throw new Error("infinity");
 
   if (__INLINE_EXPORTS__) {
+    const { [versionKey]: version } = import.meta;
+    expect(version).toBe(import.meta.rspackVersion);
+    expect(require(computedRequest).query).toBe("?computed");
+    expect((await import(computedAlias)).query).toBe("?computed");
     expect([require(moduleRequest).query, (await import(moduleRequestAlias)).query]).toEqual([
       "?req",
       "?req"

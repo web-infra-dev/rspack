@@ -312,23 +312,21 @@ impl ImportMetaPlugin {
     name: Option<Atom>,
     span: Span,
   ) -> Option<Atom> {
-    // A speculative key must not introduce a dependency on React.
+    // A speculative key must not import React or bail out of concatenation.
     let message = match &name {
-      None => {
-        "Cannot determine the import.meta property at build time. Use a static key to access all supported properties."
-      }
+      None => "Cannot determine the import.meta property at build time. Use a static key to access all supported properties.".to_owned(),
       Some(id)
         if ImportMetaBuiltinProperty::from_property(id).is_some_and(|builtin| {
-          builtin.property == ImportMetaKnownProperties::RSPACK_RSC && builtin.enabled(parser)
+          matches!(builtin.property, ImportMetaKnownProperties::RSPACK_RSC | ImportMetaKnownProperties::MAIN) && builtin.enabled(parser)
         }) =>
       {
-        "A dynamic key cannot access import.meta.rspackRsc. Use a static key instead."
+        format!("A dynamic key cannot access import.meta.{id}. Use a static key instead.")
       }
       Some(_) => return name,
     };
     let mut warning: Error = create_traceable_error(
       "Critical dependency".into(),
-      message.into(),
+      message,
       parser.source.to_string(),
       span.into(),
     );

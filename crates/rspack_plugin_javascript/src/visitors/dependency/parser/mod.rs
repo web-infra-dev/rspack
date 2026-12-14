@@ -1809,19 +1809,10 @@ impl<'parser> JavascriptParser<'parser> {
   fn evaluating(&mut self, expr: Expr) -> Option<BasicEvaluatedExpression<'parser>> {
     let ast = self.ast.ast;
     let data = ast.expr_data(expr);
-    // Calls (including implicit array coercion) can dispatch to user code
-    // even when the evaluator knows the result for unmodified built-ins.
-    if self.property_key_kind.is_some()
-      && matches!(
-        data,
-        ExprData::CallExpression(_)
-          | ExprData::ChainExpression(_)
-          | ExprData::TaggedTemplateExpression(_)
-          | ExprData::ArrayExpression(_)
-          | ExprData::NewExpression(_)
-      )
+    if let Some(kind) = &mut self.property_key_kind
+      && PropertyKeyKind::may_call_user_code(data)
     {
-      self.property_key_kind = Some(PropertyKeyKind::Runtime);
+      *kind = (*kind).max(PropertyKeyKind::Runtime);
     }
     match data {
       ExprData::TemplateLiteral(tpl) => eval::eval_tpl_expression(self, tpl),
