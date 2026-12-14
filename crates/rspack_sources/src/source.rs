@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-  CachedSource, ConcatSource, DevToolCodeSource, RawBufferSource, ReplaceSource, SourceMap,
+  CachedSource, ConcatSource, RawBufferSource, ReplaceSource, SourceMap,
   helpers::{Chunks, StreamChunks},
 };
 
@@ -17,10 +17,6 @@ pub type BoxSource = Arc<dyn Source>;
 /// Whether a built-in source returns a Buffer without materializing its content.
 pub fn is_buffer_source(source: &dyn Source) -> bool {
   let source = source.as_any();
-  // BoxSource itself implements Source and can wrap another BoxSource.
-  if let Some(source) = source.downcast_ref::<BoxSource>() {
-    return is_buffer_source(source.as_ref());
-  }
   if source.is::<RawBufferSource>() {
     return true;
   }
@@ -30,9 +26,6 @@ pub fn is_buffer_source(source: &dyn Source) -> bool {
   }
   if let Some(source) = source.downcast_ref::<ConcatSource>() {
     return matches!(source.children(), [child] if is_buffer_source(child.as_ref()));
-  }
-  if let Some(source) = source.downcast_ref::<DevToolCodeSource>() {
-    return source.suffix().size() == 0 && is_buffer_source(source.inner().as_ref());
   }
   if let Some(source) = source.downcast_ref::<ReplaceSource>() {
     return source.replacements().is_empty() && is_buffer_source(source.inner().as_ref());
