@@ -122,7 +122,7 @@ use crate::{
 
 type KeepRight = bool;
 
-pub trait JavascriptParserPlugin<'p, 'a> {
+pub trait JavascriptParserPlugin<'p, 'a>: rspack_util::ext::AsAny {
   /// Reports the hooks implemented by this plugin.
   ///
   /// Use `#[rspack_plugin_javascript::implemented_javascript_parser_hooks]` on

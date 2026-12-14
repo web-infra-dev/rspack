@@ -216,7 +216,7 @@ fn parse_benchmark_program(
   let program = ast.root_program();
 
   let mut semicolons = FxHashSet::default();
-  let scan_diagnostics = AstScanner::new(&mut semicolons, &tokens).scan(ast);
+  let scan_diagnostics = AstScanner::new(source_text, &mut semicolons, &tokens).scan(ast);
   assert!(
     scan_diagnostics.is_empty(),
     "scan_dependencies benchmark source should pass AST scanning: {scan_diagnostics:#?}"

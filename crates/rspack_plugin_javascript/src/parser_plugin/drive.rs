@@ -1,5 +1,6 @@
 #[cfg(allocative)]
 use rspack_util::rspack_allocative;
+use rustc_hash::FxHashSet;
 use swc_next_ecma_ast::{
   AssignmentExpression, AwaitExpression, BinaryExpression, CallExpression, ChainExpression, Class,
   ClassElement, ConditionalExpression, ExportDefaultDeclarationKind, Expr, ForOfStatement,
@@ -8,7 +9,10 @@ use swc_next_ecma_ast::{
   VariableDeclaration, VariableDeclarator,
 };
 
-use super::{BoxJavascriptParserPlugin, JavascriptParserPlugin, JavascriptParserPluginHook};
+use super::{
+  BoxJavascriptParserPlugin, JavascriptParserPlugin, JavascriptParserPluginHook,
+  JavascriptParserPluginHooks,
+};
 use crate::{
   Atom,
   utils::eval::BasicEvaluatedExpression,
@@ -100,6 +104,198 @@ macro_rules! dispatch {
 
 const PLUGIN_BITMASK_BITS: usize = u64::BITS as usize;
 
+/// Hooks that dispatch on a free (untagged, non-local) root identifier or `this`.
+/// Any dynamic plugin implementing none of these cannot observe arbitrary free roots.
+const FREE_ROOT_HOOKS: JavascriptParserPluginHooks = JavascriptParserPluginHooks::empty()
+  .with(JavascriptParserPluginHook::CanRename)
+  .with(JavascriptParserPluginHook::Member)
+  .with(JavascriptParserPluginHook::MemberChain)
+  .with(JavascriptParserPluginHook::UnhandledExpressionMemberChain)
+  .with(JavascriptParserPluginHook::Call)
+  .with(JavascriptParserPluginHook::CallMemberChain)
+  .with(JavascriptParserPluginHook::MemberChainOfCallMemberChain)
+  .with(JavascriptParserPluginHook::CallMemberChainOfCallMemberChain)
+  .with(JavascriptParserPluginHook::Identifier)
+  .with(JavascriptParserPluginHook::EvaluateIdentifier)
+  .with(JavascriptParserPluginHook::EvaluateTypeof)
+  .with(JavascriptParserPluginHook::Evaluate)
+  .with(JavascriptParserPluginHook::Typeof)
+  .with(JavascriptParserPluginHook::NewExpression)
+  .with(JavascriptParserPluginHook::Assign)
+  .with(JavascriptParserPluginHook::AssignMemberChain)
+  .with(JavascriptParserPluginHook::This);
+
+/// Precomputed set of free root names that active parser plugins can handle.
+/// Allows the expression walker and evaluator to skip member-chain materialization,
+/// `String` key construction, and plugin loops for common globals (`Math`, `Array`,
+/// `Float32Array`, `console`, etc.) and non-top-level `this`.
+#[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
+struct FreeRootFilter {
+  first_byte_mask: u128,
+  roots: FxHashSet<Box<str>>,
+  this_always_handled: bool,
+  this_top_level_handled: bool,
+  object_cjs_handled: bool,
+}
+
+impl FreeRootFilter {
+  fn build(plugins: &[BoxJavascriptParserPlugin], builtins: &BuiltinPlugins) -> Option<Self> {
+    let mut roots: FxHashSet<Box<str>> = FxHashSet::default();
+    let mut this_always_handled = false;
+    let mut this_top_level_handled = false;
+    let mut object_cjs_handled = false;
+
+    let mut insert_root = |root: &str, always_this: bool| {
+      if root == "this" {
+        if always_this {
+          this_always_handled = true;
+        } else {
+          this_top_level_handled = true;
+        }
+      } else {
+        roots.insert(root.into());
+        if root == "import" {
+          roots.insert("import.meta".into());
+        }
+      }
+    };
+
+    // Inspect dynamic plugins; fall back conservatively if an unknown plugin
+    // implements any free-root hook.
+    for plugin in plugins {
+      if plugin.implemented_hooks().bits() & FREE_ROOT_HOOKS.bits() == 0 {
+        continue;
+      }
+      let any = plugin.as_any();
+      if let Some(define) = any.downcast_ref::<super::define_plugin::DefineParserPlugin>() {
+        define.collect_free_roots(|r| insert_root(r, true));
+      } else if let Some(provide) = any.downcast_ref::<super::provide_plugin::ProvideParserPlugin>()
+      {
+        provide.collect_free_roots(|r| insert_root(r, true));
+      } else if any
+        .downcast_ref::<super::hot_module_replacement_plugin::ModuleHotReplacementParserPlugin>()
+        .is_some()
+      {
+        insert_root("module", false);
+      } else if any
+        .downcast_ref::<super::hot_module_replacement_plugin::ImportMetaHotReplacementParserPlugin>(
+        )
+        .is_some()
+      {
+        insert_root("import.meta", false);
+      } else if any.downcast_ref::<super::URLPlugin>().is_some() {
+        insert_root("URL", false);
+      } else {
+        return None;
+      }
+    }
+
+    // Core evaluator (`String.raw`) and always-enabled built-ins.
+    insert_root("String", false);
+    insert_root("eval", false);
+    insert_root("__resourceQuery", false);
+    insert_root("__resourceFragment", false);
+    insert_root("require", false);
+    insert_root("exports", false);
+
+    if builtins.require_context_dependency.is_some()
+      || builtins.require_ensure_dependencies_block.is_some()
+    {
+      insert_root("require", false);
+    }
+    if builtins.esm_detection.is_some() {
+      insert_root("exports", false);
+      insert_root("define", false);
+      insert_root("this", false);
+    }
+    if builtins.import_meta_context_dependency.is_some()
+      || builtins.import_meta.is_some()
+      || builtins.import_meta_disabled.is_some()
+    {
+      insert_root("import.meta", false);
+    }
+    if builtins.amd_require_dependencies_block.is_some()
+      || builtins.amd_define_dependency.is_some()
+      || builtins.amd.is_some()
+    {
+      insert_root("require", false);
+      insert_root("requirejs", false);
+      insert_root("define", false);
+    }
+    if builtins.common_js_imports.is_some() {
+      insert_root("require", false);
+      insert_root("module", false);
+    }
+    if builtins.common_js.is_some() {
+      insert_root("module", false);
+      insert_root("exports", false);
+      insert_root("require", false);
+      insert_root("arguments", false);
+    }
+    if builtins.common_js_exports.is_some() {
+      insert_root("exports", false);
+      insert_root("module", false);
+      insert_root("this", false);
+      object_cjs_handled = true;
+    }
+    if builtins.node_stuff.is_some() {
+      insert_root("__dirname", false);
+      insert_root("__filename", false);
+      insert_root("global", false);
+    }
+    if builtins.api.is_some() {
+      insert_root("require", false);
+      insert_root("module", false);
+      insert_root("System", false);
+      super::api_plugin::collect_runtime_api_roots(|r| insert_root(r, false));
+    }
+    if let Some(worker) = &builtins.worker {
+      worker.collect_free_roots(|r| insert_root(r, false));
+    }
+
+    let mut first_byte_mask = 0u128;
+    for root in &roots {
+      if let Some(&b) = root.as_bytes().first()
+        && b < 128
+      {
+        first_byte_mask |= 1u128 << b;
+      }
+    }
+
+    Some(Self {
+      first_byte_mask,
+      roots,
+      this_always_handled,
+      this_top_level_handled,
+      object_cjs_handled,
+    })
+  }
+
+  #[inline]
+  fn is_handled(
+    &self,
+    root: &str,
+    is_esm: bool,
+    is_top_level_scope: bool,
+    is_top_level_this: bool,
+  ) -> bool {
+    if root == "this" {
+      return self.this_always_handled
+        || (self.this_top_level_handled && (is_top_level_scope || is_top_level_this));
+    }
+    if root == "Object" && !is_esm && self.object_cjs_handled {
+      return true;
+    }
+    let Some(&first) = root.as_bytes().first() else {
+      return false;
+    };
+    if first < 128 && (self.first_byte_mask & (1u128 << first)) == 0 {
+      return false;
+    }
+    self.roots.contains(root)
+  }
+}
+
 // Keep typed array traversal: the pinned reflection compiler does not normalize const lengths.
 #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
 pub struct JavaScriptParserPluginDrive {
@@ -108,6 +304,7 @@ pub struct JavaScriptParserPluginDrive {
   // Each bit stores whether the plugin at the same index implements the hook.
   // This keeps hook dispatch allocation-free for the common case while preserving plugin order.
   plugins_by_hook: [u64; JavascriptParserPluginHook::COUNT],
+  free_root_filter: Option<FreeRootFilter>,
 }
 
 struct PluginBitmaskIter<'a> {
@@ -150,11 +347,34 @@ impl JavaScriptParserPluginDrive {
       }
     }
 
+    let free_root_filter = FreeRootFilter::build(&plugins, &builtins);
+
     Self {
       builtins,
       plugins,
       plugins_by_hook,
+      free_root_filter,
     }
+  }
+
+  #[inline]
+  pub(crate) fn is_free_root_handled(
+    &self,
+    root: &str,
+    is_esm: bool,
+    is_top_level_scope: bool,
+    is_top_level_this: bool,
+  ) -> bool {
+    match &self.free_root_filter {
+      Some(filter) => filter.is_handled(root, is_esm, is_top_level_scope, is_top_level_this),
+      None => true,
+    }
+  }
+
+  #[inline]
+  pub(crate) fn has_dynamic_hook(&self, hook: JavascriptParserPluginHook) -> bool {
+    // SAFETY: `hook` is a valid `JavascriptParserPluginHook` discriminant within `0..COUNT`.
+    unsafe { *self.plugins_by_hook.get_unchecked(hook as usize) != 0 }
   }
 
   #[inline]

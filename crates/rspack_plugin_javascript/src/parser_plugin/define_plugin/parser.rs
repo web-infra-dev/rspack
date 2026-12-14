@@ -42,6 +42,23 @@ impl DefineParserPlugin {
     }
   }
 
+  pub(crate) fn collect_free_roots(&self, mut add: impl FnMut(&str)) {
+    for key in self
+      .walk_data
+      .define_record
+      .keys()
+      .chain(self.walk_data.object_define_record.keys())
+      .chain(self.walk_data.typeof_define_record.keys())
+      .chain(self.walk_data.can_rename.keys())
+    {
+      let key: &str = key.as_ref();
+      let key = key.strip_prefix("typeof ").unwrap_or(key);
+      if let Some(root) = key.split('.').next() {
+        add(root);
+      }
+    }
+  }
+
   fn get_define_record(&self, for_name: &str) -> Option<&DefineRecord> {
     self
       .walk_data

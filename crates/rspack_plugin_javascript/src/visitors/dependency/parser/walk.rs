@@ -20,7 +20,8 @@ use crate::{
   dependency::DependencyBranchGuard,
   parser_plugin::{
     CREATE_REQUIRE_EVALUATED_TAG, CREATE_REQUIRE_SPECIFIER_TAG, CREATED_REQUIRE_IDENTIFIER_TAG,
-    CreatedRequireTagData, JavascriptParserPlugin, is_create_require_namespace_member,
+    CreatedRequireTagData, JavascriptParserPlugin, JavascriptParserPluginHook,
+    is_create_require_namespace_member,
   },
   utils::eval::{BasicEvaluatedExpression, DependencyData, eval_member_expression_with_info},
   visitors::{
@@ -216,10 +217,19 @@ impl JavascriptParser<'_> {
 
   pub(crate) fn walk_statement(&mut self, statement: Stmt) {
     let drive = self.plugin_drive();
+    let skip_statement_hook = !self.is_top_level_scope()
+      && self.build_info.module_exports_accessed != Some(false)
+      && !drive.has_dynamic_hook(JavascriptParserPluginHook::Statement);
     self.enter_statement(
       statement.span(self.ast.ast),
       statement,
-      |parser, _| drive.statement(parser, statement).unwrap_or_default(),
+      |parser, _| {
+        if skip_statement_hook {
+          false
+        } else {
+          drive.statement(parser, statement).unwrap_or_default()
+        }
+      },
       |parser, _| match parser.ast.ast.kind_data(statement.node_id()) {
         NodeKindData::BlockStatement(stmt) => parser.in_semantic_scope(stmt.node_id(), |parser| {
           parser.walk_block_statement(stmt);
@@ -575,8 +585,8 @@ impl JavascriptParser<'_> {
         continue;
       }
       if let Some(init) = init
-        && let Some(renamed_identifier) = self.get_rename_identifier(init)
         && let BindingPatternData::BindingIdentifier(ident) = ast.binding_pattern_data(id)
+        && let Some(renamed_identifier) = self.get_rename_identifier(init)
       {
         if self.javascript_options.is_create_require_enabled()
           && renamed_identifier == CREATE_REQUIRE_EVALUATED_TAG
@@ -931,6 +941,9 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_this_expression(&mut self, expr: ThisExpression) {
+    if self.is_ignored_member_root(Expr::ThisExpression(expr)) {
+      return;
+    }
     let drive = self.plugin_drive();
     self.call_hooks_name("this", |this, for_name| drive.this(this, expr, for_name));
   }
@@ -1282,8 +1295,64 @@ impl JavascriptParser<'_> {
 
   fn walk_member_expression(&mut self, expr: MemberExpression) {
     let ast = self.ast.ast;
+    let direct_object = expr.object(ast);
+    if matches!(
+      ast.expr_data(direct_object),
+      ExprData::ThisExpression(_) | ExprData::IdentifierReference(_)
+    ) && self.is_ignored_member_root(direct_object)
+    {
+      self.member_expr_in_optional_chain = false;
+      if expr.computed(ast)
+        && let PropertyKeyData::Expr(property) = ast.property_key_data(expr.property(ast))
+        && !super::member_property_key_data_can_be_atom(ast, PropertyKeyData::Expr(property))
+      {
+        self.walk_expression(property);
+      }
+      return;
+    }
+
+    let root = self.peek_member_chain_root(Expr::MemberExpression(expr));
+    if matches!(
+      ast.expr_data(root),
+      ExprData::ThisExpression(_) | ExprData::IdentifierReference(_)
+    ) && self.is_ignored_member_root(root)
+    {
+      self.member_expr_in_optional_chain = false;
+      return;
+    }
+    if root != Expr::MemberExpression(expr)
+      && !matches!(
+        ast.expr_data(root),
+        ExprData::ThisExpression(_)
+          | ExprData::IdentifierReference(_)
+          | ExprData::MetaProperty(_)
+          | ExprData::CallExpression(_)
+          | ExprData::AwaitExpression(_)
+      )
+    {
+      self.member_expr_in_optional_chain = false;
+      self.walk_expression(root);
+      return;
+    }
+
     let drive = self.plugin_drive();
-    let (expr_info, await_import_member) = self.get_member_expression_info_and_await_import(expr);
+    let super::RawExtractedMemberExpressionChainData { object, members } =
+      self.extract_member_expression_chain_raw(Expr::MemberExpression(expr));
+    let (expr_info, await_import_member) = if let ExprData::AwaitExpression(await_expr) =
+      ast.expr_data(object)
+      && let Some(call) = await_expr.argument(ast).as_import_expression(ast)
+    {
+      let members = members
+        .iter()
+        .rev()
+        .take_while(|member| !member.optional)
+        .map(|member| member.atom(ast))
+        .collect::<AtomMembers>();
+      (None, Some((call, members, await_expr)))
+    } else {
+      let info = self._get_member_expression_info(object, members, AllowedMemberTypes::all());
+      (info, None)
+    };
     if let Some(expr_info) = expr_info {
       match expr_info {
         MemberExpressionInfo::Expression(expr_info) => {
@@ -1343,9 +1412,19 @@ impl JavascriptParser<'_> {
       }
     }
 
-    let object = expr.object(ast);
-    if object.is_meta_property(ast)
-      && let Some(root_name) = object.get_root_name(ast)
+    if matches!(
+      ast.expr_data(object),
+      ExprData::ThisExpression(_) | ExprData::IdentifierReference(_)
+    ) {
+      // Every link in the extracted chain had an atom-compatible property and
+      // the root is an untagged local variable or unhandled free global, so
+      // no intermediate link or root can trigger any hook.
+      self.member_expr_in_optional_chain = false;
+      return;
+    }
+
+    if direct_object.is_meta_property(ast)
+      && let Some(root_name) = direct_object.get_root_name(ast)
     {
       let root_info = ExportedVariableInfo::Name(Atom::from(root_name));
       if drive
@@ -1376,11 +1455,17 @@ impl JavascriptParser<'_> {
     }
 
     self.member_expr_in_optional_chain = false;
-    self.walk_expression(object);
-    if expr.computed(ast)
-      && let PropertyKeyData::Expr(property) = ast.property_key_data(expr.property(ast))
-    {
-      self.walk_expression(property)
+    if object != Expr::MemberExpression(expr) {
+      // Jump straight to the stopped chain base instead of re-extracting every
+      // intermediate MemberExpression in O(depth^2).
+      self.walk_expression(object);
+    } else {
+      self.walk_expression(direct_object);
+      if expr.computed(ast)
+        && let PropertyKeyData::Expr(property) = ast.property_key_data(expr.property(ast))
+      {
+        self.walk_expression(property)
+      }
     }
   }
 
@@ -1676,10 +1761,59 @@ impl JavascriptParser<'_> {
       return;
     }
 
+    if matches!(callee_data, ExprData::IdentifierReference(_))
+      && self.is_ignored_member_root(callee)
+    {
+      self.walk_arguments(ast.nodes(arguments));
+      return;
+    }
+
     let mut callee_expression_info = None;
     if let Some(member) = callee_member {
-      let (member_info, await_import_member) =
-        self.get_member_expression_info_and_await_import(member);
+      let direct_object = member.object(ast);
+      if matches!(
+        ast.expr_data(direct_object),
+        ExprData::ThisExpression(_) | ExprData::IdentifierReference(_)
+      ) && self.is_ignored_member_root(direct_object)
+      {
+        self.member_expr_in_optional_chain = false;
+        if member.computed(ast)
+          && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
+          && !super::member_property_key_data_can_be_atom(ast, PropertyKeyData::Expr(property))
+        {
+          self.walk_expression(property);
+        }
+        self.walk_arguments(ast.nodes(arguments));
+        return;
+      }
+      let root = self.peek_member_chain_root(Expr::MemberExpression(member));
+      if matches!(
+        ast.expr_data(root),
+        ExprData::ThisExpression(_) | ExprData::IdentifierReference(_)
+      ) && self.is_ignored_member_root(root)
+      {
+        self.member_expr_in_optional_chain = false;
+        self.walk_arguments(ast.nodes(arguments));
+        return;
+      }
+
+      let super::RawExtractedMemberExpressionChainData { object, members } =
+        self.extract_member_expression_chain_raw(Expr::MemberExpression(member));
+      let (member_info, await_import_member) = if let ExprData::AwaitExpression(await_expr) =
+        ast.expr_data(object)
+        && let Some(call) = await_expr.argument(ast).as_import_expression(ast)
+      {
+        let members = members
+          .iter()
+          .rev()
+          .take_while(|member| !member.optional)
+          .map(|member| member.atom(ast))
+          .collect::<AtomMembers>();
+        (None, Some((call, members, await_expr)))
+      } else {
+        let info = self._get_member_expression_info(object, members, AllowedMemberTypes::all());
+        (info, None)
+      };
       match member_info {
         Some(MemberExpressionInfo::Call(expr_info))
           if expr_info
@@ -1700,7 +1834,15 @@ impl JavascriptParser<'_> {
           return;
         }
         Some(MemberExpressionInfo::Expression(info)) => callee_expression_info = Some(info),
-        _ => {}
+        _ => {
+          if matches!(
+            ast.expr_data(object),
+            ExprData::ThisExpression(_) | ExprData::IdentifierReference(_)
+          ) {
+            self.walk_arguments(ast.nodes(arguments));
+            return;
+          }
+        }
       }
       // import(...).then(...)
       if let Some(import) = member.object(ast).as_import_expression(ast)
@@ -1781,33 +1923,6 @@ impl JavascriptParser<'_> {
     self.walk_arguments(ast.nodes(arguments));
   }
 
-  fn get_member_expression_info_and_await_import(
-    &mut self,
-    expr: MemberExpression,
-  ) -> (
-    Option<MemberExpressionInfo>,
-    Option<(ImportExpression, AtomMembers, AwaitExpression)>,
-  ) {
-    let ast = self.ast.ast;
-    let super::RawExtractedMemberExpressionChainData { object, members } =
-      self.extract_member_expression_chain_raw(Expr::MemberExpression(expr));
-    if let ExprData::AwaitExpression(await_expr) = ast.expr_data(object)
-      && let Some(call) = await_expr.argument(ast).as_import_expression(ast)
-    {
-      let members = members
-        .iter()
-        .rev()
-        .take_while(|member| !member.optional)
-        .map(|member| member.atom(ast))
-        .collect();
-      return (None, Some((call, members, await_expr)));
-    }
-    (
-      self._get_member_expression_info(object, members, AllowedMemberTypes::all()),
-      None,
-    )
-  }
-
   pub fn walk_arguments<I>(&mut self, arguments: I)
   where
     I: Iterator<Item = Argument>,
@@ -1827,10 +1942,15 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_binary_expression(&mut self, expr: BinaryExpression) {
-    if self.plugin_drive().binary_expression(self, expr).is_none() {
-      let ast = self.ast.ast;
-      self.walk_left_right_expression(expr.left(ast), expr.right(ast));
+    let ast = self.ast.ast;
+    let drive = self.plugin_drive();
+    if (expr.operator(ast) == BinaryOperator::In
+      || drive.has_dynamic_hook(JavascriptParserPluginHook::BinaryExpression))
+      && drive.binary_expression(self, expr).is_some()
+    {
+      return;
     }
+    self.walk_left_right_expression(expr.left(ast), expr.right(ast));
   }
 
   fn walk_logical_expression(&mut self, expr: LogicalExpression) {
@@ -1912,10 +2032,29 @@ impl JavascriptParser<'_> {
 
   fn walk_identifier(&mut self, identifier: IdentifierReference) {
     let ast = self.ast.ast;
+    let resolution = self
+      .definitions_db
+      .semantic_context
+      .identifier_resolution(self.ast, identifier);
     let drive = self.plugin_drive();
-    identifier.call_hooks_name(self, |this, for_name| {
-      drive.identifier(this, identifier.span(ast), for_name)
-    });
+    if let Some(state) = self
+      .definitions_db
+      .resolve_identifier(self.ast, identifier, resolution)
+    {
+      super::call_hooks_name::call_hooks_info(state, self, |this, for_name| {
+        drive.identifier(this, identifier.span(ast), for_name)
+      });
+    } else {
+      let name = ast.get_utf8(identifier.name(ast));
+      if drive.is_free_root_handled(
+        name,
+        self.is_esm,
+        self.is_top_level_scope(),
+        self.is_top_level_this(),
+      ) {
+        drive.identifier(self, identifier.span(ast), name);
+      }
+    }
   }
 
   fn walk_identifier_name(&mut self, name: &str, span: Span) {
@@ -1926,6 +2065,56 @@ impl JavascriptParser<'_> {
   }
 
   fn get_rename_identifier(&mut self, expr: Expr) -> Option<Atom> {
+    let ast = self.ast.ast;
+    let drive = self.plugin_drive();
+    match ast.expr_data(expr) {
+      ExprData::IdentifierReference(_) | ExprData::ThisExpression(_) => {
+        if self.is_ignored_member_root(expr) {
+          return None;
+        }
+      }
+      ExprData::MemberExpression(_) => {
+        let root = self.peek_member_chain_root(expr);
+        match ast.expr_data(root) {
+          ExprData::IdentifierReference(_) | ExprData::ThisExpression(_) => {
+            if self.is_ignored_member_root(root) {
+              return None;
+            }
+          }
+          ExprData::MetaProperty(_) => {}
+          _ => return None,
+        }
+      }
+      ExprData::ConditionalExpression(_)
+      | ExprData::LogicalExpression(_)
+      | ExprData::ChainExpression(_) => {}
+      ExprData::CallExpression(_) => {
+        if !self.javascript_options.is_create_require_enabled()
+          && !drive.has_dynamic_hook(JavascriptParserPluginHook::EvaluateCallExpression)
+          && !drive.has_dynamic_hook(JavascriptParserPluginHook::EvaluateCallExpressionMember)
+        {
+          return None;
+        }
+      }
+      ExprData::NewExpression(_) => {
+        if !self.javascript_options.is_create_require_enabled() {
+          return None;
+        }
+      }
+      ExprData::BinaryExpression(_) => {
+        if !drive.has_dynamic_hook(JavascriptParserPluginHook::EvaluateBinaryExpression) {
+          return None;
+        }
+      }
+      ExprData::UnaryExpression(unary) => {
+        if unary.operator(ast) != UnaryOperator::Typeof
+          || !drive.has_dynamic_hook(JavascriptParserPluginHook::EvaluateTypeof)
+        {
+          return None;
+        }
+      }
+      _ => return None,
+    }
     let result = self.evaluate_expression(expr);
     result.is_identifier().then(|| result.identifier().clone())
   }
@@ -2109,6 +2298,30 @@ impl JavascriptParser<'_> {
       .as_simple_assignment_target(ast)
       .and_then(|target| target.as_member_expression(ast))
     {
+      let direct_object = member.object(ast);
+      if matches!(
+        ast.expr_data(direct_object),
+        ExprData::ThisExpression(_) | ExprData::IdentifierReference(_)
+      ) && self.is_ignored_member_root(direct_object)
+      {
+        self.walk_expression(right);
+        if member.computed(ast)
+          && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
+          && !super::member_property_key_data_can_be_atom(ast, PropertyKeyData::Expr(property))
+        {
+          self.walk_expression(property);
+        }
+        return;
+      }
+      let root = self.peek_member_chain_root(Expr::MemberExpression(member));
+      if matches!(
+        ast.expr_data(root),
+        ExprData::ThisExpression(_) | ExprData::IdentifierReference(_)
+      ) && self.is_ignored_member_root(root)
+      {
+        self.walk_expression(right);
+        return;
+      }
       if let Some(MemberExpressionInfo::Expression(expr_name)) = self.get_member_expression_info(
         Expr::MemberExpression(member),
         AllowedMemberTypes::Expression,

@@ -6,7 +6,9 @@ use swc_next_ecma_ast::*;
 
 use super::{DestructuringAssignmentProperty, JavascriptParser, PatRef};
 use crate::{
-  Atom, parser_plugin::JavascriptParserPlugin, utils::eval::BasicEvaluatedExpression,
+  Atom,
+  parser_plugin::{JavascriptParserPlugin, JavascriptParserPluginHook},
+  utils::eval::BasicEvaluatedExpression,
   visitors::DestructuringAssignmentProperties,
 };
 
@@ -64,9 +66,113 @@ impl JavascriptParser<'_> {
   }
 
   pub fn pre_walk_statement(&mut self, statement: Stmt) {
+    let ast = self.ast.ast;
     let drive = self.plugin_drive();
+    if !drive.has_dynamic_hook(JavascriptParserPluginHook::PreStatement) {
+      let kind_data = ast.kind_data(statement.node_id());
+      match kind_data {
+        NodeKindData::Function(function) => {
+          self.statement_path.push(statement.span(ast).into());
+          if !self.is_block_scoped_function(function) {
+            drive.pre_statement(self, statement);
+          }
+          self.prev_statement = self.statement_path.pop();
+          return;
+        }
+        NodeKindData::Class(_) => {
+          if self.is_top_level_scope() {
+            self.statement_path.push(statement.span(ast).into());
+            drive.pre_statement(self, statement);
+            self.prev_statement = self.statement_path.pop();
+          } else {
+            self.prev_statement = Some(statement.span(ast).into());
+          }
+          return;
+        }
+        NodeKindData::BlockStatement(stmt) => {
+          self.statement_path.push(statement.span(ast).into());
+          self.pre_walk_block_statement(stmt);
+          self.prev_statement = self.statement_path.pop();
+          return;
+        }
+        NodeKindData::DoWhileStatement(stmt) => {
+          self.statement_path.push(statement.span(ast).into());
+          self.pre_walk_do_while_statement(stmt);
+          self.prev_statement = self.statement_path.pop();
+          return;
+        }
+        NodeKindData::ForInStatement(stmt) => {
+          self.statement_path.push(statement.span(ast).into());
+          self.pre_walk_for_in_statement(stmt);
+          self.prev_statement = self.statement_path.pop();
+          return;
+        }
+        NodeKindData::ForOfStatement(stmt) => {
+          self.statement_path.push(statement.span(ast).into());
+          self.pre_walk_for_of_statement(stmt);
+          self.prev_statement = self.statement_path.pop();
+          return;
+        }
+        NodeKindData::ForStatement(stmt) => {
+          self.statement_path.push(statement.span(ast).into());
+          self.pre_walk_for_statement(stmt);
+          self.prev_statement = self.statement_path.pop();
+          return;
+        }
+        NodeKindData::VariableDeclaration(stmt) => {
+          if stmt.kind(ast) == VariableKind::Var {
+            self.statement_path.push(statement.span(ast).into());
+            self._pre_walk_variable_declaration(stmt);
+            self.prev_statement = self.statement_path.pop();
+          } else {
+            self.prev_statement = Some(statement.span(ast).into());
+          }
+          return;
+        }
+        NodeKindData::IfStatement(stmt) => {
+          self.statement_path.push(statement.span(ast).into());
+          self.pre_walk_if_statement(stmt);
+          self.prev_statement = self.statement_path.pop();
+          return;
+        }
+        NodeKindData::LabeledStatement(stmt) => {
+          self.statement_path.push(statement.span(ast).into());
+          self.pre_walk_labeled_statement(stmt);
+          self.prev_statement = self.statement_path.pop();
+          return;
+        }
+        NodeKindData::SwitchStatement(stmt) => {
+          self.statement_path.push(statement.span(ast).into());
+          self.pre_walk_switch_statement(stmt);
+          self.prev_statement = self.statement_path.pop();
+          return;
+        }
+        NodeKindData::TryStatement(stmt) => {
+          self.statement_path.push(statement.span(ast).into());
+          self.pre_walk_try_statement(stmt);
+          self.prev_statement = self.statement_path.pop();
+          return;
+        }
+        NodeKindData::WhileStatement(stmt) => {
+          self.statement_path.push(statement.span(ast).into());
+          self.pre_walk_while_statement(stmt);
+          self.prev_statement = self.statement_path.pop();
+          return;
+        }
+        NodeKindData::WithStatement(stmt) => {
+          self.statement_path.push(statement.span(ast).into());
+          self.pre_walk_with_statement(stmt);
+          self.prev_statement = self.statement_path.pop();
+          return;
+        }
+        _ => {
+          self.prev_statement = Some(statement.span(ast).into());
+          return;
+        }
+      }
+    }
     self.enter_statement(
-      statement.span(self.ast.ast),
+      statement.span(ast),
       statement,
       |parser, node| {
         // Lexical block functions belong to the block pass. Hoisting hooks

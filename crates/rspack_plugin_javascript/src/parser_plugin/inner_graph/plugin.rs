@@ -110,147 +110,143 @@ impl InnerGraphParserPlugin {
     state: &mut InnerGraphState,
     deferred_pure_checks_by_symbol: &[Vec<UsedByExportsDeferredPureCheck>],
   ) -> Vec<(InnerGraphUsageOperation, Arc<UsedByExports>)> {
-    let mut non_terminal = state
-      .symbols
-      .iter()
-      .enumerate()
-      .filter_map(|(index, symbol)| symbol.graph.is_some().then_some(index))
-      .collect::<Vec<_>>();
-    let mut processed = vec![HashSet::default(); state.symbols.len()];
-    // Reuse a drained source set as the next propagation buffer.
-    let mut new_set = HashSet::default();
+    struct TraversalScratch {
+      visited: Vec<u32>,
+      stamp: u32,
+      stack: Vec<usize>,
+    }
 
-    while !non_terminal.is_empty() {
-      non_terminal.retain(|&key| {
-        // Using enum to manipulate original is pretty hard, so I use an extra variable to
-        // flagging the new set has changed to boolean `true`
-        // you could refer https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/InnerGraph.js#L150
-        let mut set_is_true = false;
-        let mut is_terminal = true;
-        let already_processed = &mut processed[key];
-        if matches!(state.symbols[key].graph, Some(InnerGraphMapValue::Set(_))) {
-          let Some(InnerGraphMapValue::Set(mut names)) = state.symbols[key].graph.take() else {
-            unreachable!("checked Set value before removing inner graph entry")
-          };
-          already_processed.extend(names.iter().cloned());
-          for name in names.drain() {
-            match name {
-              InnerGraphMapSetValue::Str(v) => {
-                new_set.insert(InnerGraphMapSetValue::Str(v));
-              }
-              InnerGraphMapSetValue::TopLevel(dep_symbol) => {
-                if dep_symbol.index() == key {
-                  continue;
-                }
-                if !deferred_pure_checks_by_symbol[dep_symbol.index()].is_empty() {
-                  new_set.insert(InnerGraphMapSetValue::TopLevel(dep_symbol));
-                }
-                match state.symbols[dep_symbol.index()].graph.as_ref() {
-                  Some(InnerGraphMapValue::True) => {
-                    set_is_true = true;
-                    break;
+    impl TraversalScratch {
+      fn traverse(
+        &mut self,
+        symbols: &[super::state::TopLevelSymbolData],
+        deferred_pure_checks_by_symbol: &[Vec<UsedByExportsDeferredPureCheck>],
+        start: usize,
+        exports: &mut HashSet<Atom>,
+        deferred_deps: &mut Vec<usize>,
+      ) -> bool {
+        self.stamp += 1;
+        let cur_stamp = self.stamp;
+        self.visited[start] = cur_stamp;
+        self.stack.clear();
+        self.stack.push(start);
+
+        while let Some(node) = self.stack.pop() {
+          if node != start && !deferred_pure_checks_by_symbol[node].is_empty() {
+            deferred_deps.push(node);
+          }
+          match symbols[node].graph.as_ref() {
+            Some(InnerGraphMapValue::True) => {
+              self.stack.clear();
+              return true;
+            }
+            Some(InnerGraphMapValue::Set(set)) => {
+              for item in set {
+                match item {
+                  InnerGraphMapSetValue::Str(export_name) => {
+                    exports.insert(export_name.clone());
                   }
-                  Some(InnerGraphMapValue::Set(item_value)) => {
-                    for i in item_value {
-                      if matches!(i, InnerGraphMapSetValue::TopLevel(value) if value.index() == key)
-                      {
-                        continue;
-                      }
-                      if already_processed.contains(i) {
-                        continue;
-                      }
-                      new_set.insert(i.clone());
-                      if matches!(i, InnerGraphMapSetValue::TopLevel(_)) {
-                        is_terminal = false;
-                      }
+                  InnerGraphMapSetValue::TopLevel(dep_symbol) => {
+                    let dep_idx = dep_symbol.index();
+                    if self.visited[dep_idx] != cur_stamp {
+                      self.visited[dep_idx] = cur_stamp;
+                      self.stack.push(dep_idx);
                     }
                   }
-                  _ => {}
                 }
               }
             }
-          }
-          if set_is_true {
-            new_set.clear();
-            state.symbols[key].graph = Some(InnerGraphMapValue::True);
-          } else if new_set.is_empty() {
-            state.symbols[key].graph = Some(InnerGraphMapValue::Nil);
-          } else {
-            state.symbols[key].graph = Some(InnerGraphMapValue::Set(std::mem::replace(
-              &mut new_set,
-              names,
-            )));
+            _ => {}
           }
         }
+        false
+      }
+    }
 
-        // We use `""` to represent global_key.
-        if is_terminal && key == TopLevelSymbol::global().index() {
-          let (global, symbols) = state.symbols.split_first_mut().expect("global symbol");
-          if let Some(global_value) = &global.graph {
-            for symbol in symbols {
-              let Some(value) = symbol.graph.as_mut() else {
-                continue;
-              };
-              if !matches!(value, InnerGraphMapValue::True) {
-                if matches!(global_value, InnerGraphMapValue::True) {
-                  *value = InnerGraphMapValue::True;
-                } else {
-                  let mut merged_set = match value {
-                    InnerGraphMapValue::Set(set) => std::mem::take(set),
-                    InnerGraphMapValue::True => unreachable!(),
-                    InnerGraphMapValue::Nil => HashSet::default(),
-                  };
-                  if let InnerGraphMapValue::Set(global_set) = global_value {
-                    merged_set.extend(global_set.iter().cloned());
-                  }
-                  *value = InnerGraphMapValue::Set(merged_set);
-                }
-              }
-            }
-          }
-        }
-        !is_terminal
-      });
+    let symbol_count = state.symbols.len();
+    let mut scratch = TraversalScratch {
+      visited: vec![0u32; symbol_count],
+      stamp: 0,
+      stack: Vec::new(),
+    };
+
+    // Precompute the global symbol's transitive closure once (symbol 0 merges
+    // into every other symbol that has `graph.is_some()`).
+    let global_idx = TopLevelSymbol::global().index();
+    let global_has_graph = state.symbols[global_idx].graph.is_some();
+    let mut global_is_true = false;
+    let mut global_exports = HashSet::default();
+    let mut global_deferred_deps = Vec::new();
+    if global_has_graph {
+      global_is_true = scratch.traverse(
+        &state.symbols,
+        deferred_pure_checks_by_symbol,
+        global_idx,
+        &mut global_exports,
+        &mut global_deferred_deps,
+      );
     }
 
     let mut finalized = vec![];
-    for (index, symbol) in state.symbols.iter_mut().enumerate() {
-      if symbol.usages.is_empty() {
+    let mut deferred_deps = Vec::new();
+    for index in 0..symbol_count {
+      if state.symbols[index].usages.is_empty() {
         continue;
       }
+
       let mut deferred_pure_checks = deferred_pure_checks_by_symbol[index].clone();
-      let usage = symbol.graph.as_ref();
-      let used_by_exports = if let Some(usage) = usage {
-        match usage {
-          InnerGraphMapValue::Set(set) => {
-            let mut finalized_set = HashSet::default();
-            for item in set {
-              match item {
-                InnerGraphMapSetValue::TopLevel(dep_symbol) => {
-                  deferred_pure_checks.extend(
-                    deferred_pure_checks_by_symbol[dep_symbol.index()]
-                      .iter()
-                      .cloned(),
-                  );
-                }
-                InnerGraphMapSetValue::Str(export_name) => {
-                  finalized_set.insert(export_name.clone());
-                }
+      let used_by_exports = if state.symbols[index].graph.is_none() {
+        UsedByExports::bool(false)
+      } else if index == global_idx {
+        if global_is_true {
+          UsedByExports::bool(true)
+        } else if global_exports.is_empty() && global_deferred_deps.is_empty() {
+          UsedByExports::bool(false)
+        } else {
+          for &dep_idx in &global_deferred_deps {
+            deferred_pure_checks.extend(deferred_pure_checks_by_symbol[dep_idx].iter().cloned());
+          }
+          UsedByExports::set(global_exports.clone())
+        }
+      } else if global_is_true {
+        UsedByExports::bool(true)
+      } else {
+        let mut finalized_set = HashSet::default();
+        deferred_deps.clear();
+        let is_true = scratch.traverse(
+          &state.symbols,
+          deferred_pure_checks_by_symbol,
+          index,
+          &mut finalized_set,
+          &mut deferred_deps,
+        );
+        if is_true {
+          UsedByExports::bool(true)
+        } else {
+          if global_has_graph {
+            finalized_set.extend(global_exports.iter().cloned());
+            for &dep_idx in &global_deferred_deps {
+              if dep_idx != index && scratch.visited[dep_idx] != scratch.stamp {
+                deferred_deps.push(dep_idx);
               }
             }
+          }
+          for &dep_idx in &deferred_deps {
+            deferred_pure_checks.extend(deferred_pure_checks_by_symbol[dep_idx].iter().cloned());
+          }
+          if finalized_set.is_empty() && deferred_deps.is_empty() && !global_has_graph {
+            UsedByExports::bool(false)
+          } else {
             UsedByExports::set(finalized_set)
           }
-          InnerGraphMapValue::True => UsedByExports::bool(true),
-          InnerGraphMapValue::Nil => UsedByExports::bool(false),
         }
-      } else {
-        UsedByExports::bool(false)
       }
       .with_deferred_pure_checks(deferred_pure_checks);
+
       // One payload per top level symbol: several dependencies can refer to the same
       // symbol and used to each clone the heap allocated export set.
       let used_by_exports = Arc::new(used_by_exports);
-      for cb in symbol.usages.drain(..) {
+      for cb in state.symbols[index].usages.drain(..) {
         finalized.push((cb, Arc::clone(&used_by_exports)));
       }
     }

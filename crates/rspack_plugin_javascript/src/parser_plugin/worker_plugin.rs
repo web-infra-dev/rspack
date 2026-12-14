@@ -462,6 +462,20 @@ impl WorkerPlugin {
       url_mode: options.url,
     }
   }
+
+  pub(crate) fn collect_free_roots(&self, mut add: impl FnMut(&str)) {
+    for syntax in self
+      .inner
+      .call_syntax
+      .iter()
+      .chain(self.inner.new_syntax.iter())
+      .chain(self.inner.pattern_syntax.keys())
+    {
+      if let Some(root) = syntax.split('.').next() {
+        add(root);
+      }
+    }
+  }
 }
 
 #[rspack_macros::implemented_javascript_parser_hooks(builtin)]

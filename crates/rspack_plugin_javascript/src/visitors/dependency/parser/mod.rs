@@ -1152,9 +1152,23 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   /// Resolves a member-chain root for alias- and tag-aware hook dispatch.
+  /// Returns `None` for normal (untagged, non-free) local bindings and for
+  /// free roots that no active parser plugin can handle.
+  #[inline]
   fn get_name_info_from_root(&mut self, root: Expr) -> Option<NameInfo<'_>> {
     let ExprData::IdentifierReference(identifier) = self.ast.ast.expr_data(root) else {
-      return self.get_name_info_from_variable(root.get_root_name(self.ast.ast)?);
+      let root_name = root.get_root_name(self.ast.ast)?;
+      let is_esm = self.is_esm;
+      let is_top_level_scope = self.is_top_level_scope();
+      let is_top_level_this = self.is_top_level_this();
+      let drive = self.plugin_drive();
+      let info = self.get_name_info_from_variable(root_name)?;
+      if info.info.is_none()
+        && !drive.is_free_root_handled(info.name, is_esm, is_top_level_scope, is_top_level_this)
+      {
+        return None;
+      }
+      return Some(info);
     };
     let resolution = self
       .definitions_db
@@ -1165,11 +1179,20 @@ impl<'parser> JavascriptParser<'parser> {
       .resolve_identifier(self.ast, identifier, resolution)
     else {
       let ast = self.ast.ast;
-      return Some(NameInfo {
-        name: ast.get_utf8(identifier.name(ast)),
-        info: None,
-      });
+      let name = ast.get_utf8(identifier.name(ast));
+      if !self.plugin_drive().is_free_root_handled(
+        name,
+        self.is_esm,
+        self.is_top_level_scope(),
+        self.is_top_level_this(),
+      ) {
+        return None;
+      }
+      return Some(NameInfo { name, info: None });
     };
+    if matches!(state, BindingState::Normal(_)) {
+      return None;
+    }
     let info = self.definitions_db.expect_get_variable(state);
     if !info.is_free() && !info.is_tagged() {
       return None;
@@ -1178,6 +1201,56 @@ impl<'parser> JavascriptParser<'parser> {
       name: info.name?,
       info: Some(info),
     })
+  }
+
+  /// Fast check for whether an `IdentifierReference` or `ThisExpression` root can
+  /// never trigger any hook (normal local variable or unhandled free root).
+  #[inline]
+  pub(super) fn is_ignored_member_root(&mut self, root: Expr) -> bool {
+    let ast = self.ast.ast;
+    match ast.expr_data(root) {
+      ExprData::IdentifierReference(identifier) => {
+        let resolution = self
+          .definitions_db
+          .semantic_context
+          .identifier_resolution(self.ast, identifier);
+        match self
+          .definitions_db
+          .resolve_identifier(self.ast, identifier, resolution)
+        {
+          Some(BindingState::Normal(_)) => true,
+          Some(state) => {
+            let info = self.definitions_db.expect_get_variable(state);
+            !info.is_free() && !info.is_tagged()
+          }
+          None => !self.plugin_drive().is_free_root_handled(
+            ast.get_utf8(identifier.name(ast)),
+            self.is_esm,
+            self.is_top_level_scope(),
+            self.is_top_level_this(),
+          ),
+        }
+      }
+      ExprData::ThisExpression(_) => {
+        if let Some(state) = self.definitions_db.resolve("this") {
+          match state {
+            BindingState::Normal(_) => true,
+            _ => {
+              let info = self.definitions_db.expect_get_variable(state);
+              !info.is_free() && !info.is_tagged()
+            }
+          }
+        } else {
+          !self.plugin_drive().is_free_root_handled(
+            "this",
+            self.is_esm,
+            self.is_top_level_scope(),
+            self.is_top_level_this(),
+          )
+        }
+      }
+      _ => false,
+    }
   }
 
   /// Captures a variable's current binding state, or keeps its free name for an alias.
@@ -1411,11 +1484,65 @@ impl<'parser> JavascriptParser<'parser> {
     }
   }
 
+  /// Walks a member-expression chain without populating `RawMembers`, stopping at the
+  /// same boundary as `extract_member_expression_chain_raw`.
+  #[inline]
+  pub(super) fn peek_member_chain_root(&self, expr: Expr) -> Expr {
+    let ast = self.ast.ast;
+    let mut object = expr;
+    loop {
+      match ast.expr_data(object) {
+        ExprData::MemberExpression(member) => {
+          let property = member.property(ast);
+          if member.computed(ast) {
+            if !member_property_key_data_can_be_atom(ast, ast.property_key_data(property)) {
+              break;
+            }
+          } else if !property.is_identifier_name(ast) {
+            break;
+          }
+          object = member.object(ast);
+        }
+        ExprData::ChainExpression(chain) => {
+          let expression = chain.expression(ast);
+          if let Some(member) = expression.as_member_expression(ast) {
+            object = Expr::MemberExpression(member);
+          } else {
+            break;
+          }
+        }
+        _ => break,
+      }
+    }
+    object
+  }
+
   pub fn get_member_expression_info(
     &mut self,
     expr: Expr,
     allowed_types: AllowedMemberTypes,
   ) -> Option<MemberExpressionInfo> {
+    let root = self.peek_member_chain_root(expr);
+    match self.ast.ast.expr_data(root) {
+      ExprData::IdentifierReference(_) | ExprData::ThisExpression(_) => {
+        if !allowed_types.contains(AllowedMemberTypes::Expression)
+          || self.is_ignored_member_root(root)
+        {
+          return None;
+        }
+      }
+      ExprData::MetaProperty(_) => {
+        if !allowed_types.contains(AllowedMemberTypes::Expression) {
+          return None;
+        }
+      }
+      ExprData::CallExpression(_) => {
+        if !allowed_types.contains(AllowedMemberTypes::CallExpression) {
+          return None;
+        }
+      }
+      _ => return None,
+    }
     let RawExtractedMemberExpressionChainData { object, members } =
       self.extract_member_expression_chain_raw(expr);
     self._get_member_expression_info(object, members, allowed_types)
@@ -1838,15 +1965,25 @@ impl<'parser> JavascriptParser<'parser> {
         let evaluate = |parser: &mut Self, name: &str| {
           drive.evaluate_identifier(parser, name, None, span.real_lo(), span.real_hi())
         };
-        let result = if let Some(state) = self
+        let state = self
           .definitions_db
-          .resolve_identifier(self.ast, ident, resolution)
-        {
+          .resolve_identifier(self.ast, ident, resolution);
+        if matches!(state, Some(BindingState::Normal(_))) {
+          return None;
+        }
+        let result = if let Some(state) = state {
           call_hooks_name::call_hooks_info(state, self, evaluate)
         } else if name == "undefined" {
           Some(eval::evaluate_to_undefined(span.real_lo(), span.real_hi()))
-        } else {
+        } else if drive.is_free_root_handled(
+          name,
+          self.is_esm,
+          self.is_top_level_scope(),
+          self.is_top_level_this(),
+        ) {
           evaluate(self, name)
+        } else {
+          None
         };
         result.or_else(|| {
           // Hooks can change binding state, but not this AST's resolution.

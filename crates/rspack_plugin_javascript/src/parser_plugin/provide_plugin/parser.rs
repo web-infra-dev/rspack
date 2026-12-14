@@ -27,6 +27,14 @@ impl ProvideParserPlugin {
     Self { provide, names }
   }
 
+  pub(crate) fn collect_free_roots(&self, mut add: impl FnMut(&str)) {
+    for key in self.names.iter().chain(self.provide.keys()) {
+      if let Some(root) = key.split('.').next() {
+        add(root);
+      }
+    }
+  }
+
   fn add_provide_dep(&self, name: &str, span: Span, parser: &mut JavascriptParser) -> bool {
     if let Some(requests) = self.provide.get(name) {
       let name_identifier = if name.contains(SOURCE_DOT) {

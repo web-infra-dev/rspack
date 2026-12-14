@@ -320,7 +320,8 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
 
     let mut semicolons = Default::default();
     // SAFETY: The scanner only reads nodes and tokens from this parsed AST.
-    let scan_diagnostics = AstScanner::new(&mut semicolons, &tokens).scan(unsafe { ast.ast() });
+    let scan_diagnostics =
+      AstScanner::new(source_string.as_ref(), &mut semicolons, &tokens).scan(unsafe { ast.ast() });
     if !scan_diagnostics.is_empty() {
       append_swc_next_diagnostics(&mut diagnostics, &source_string, scan_diagnostics);
       return default_with_diagnostics(source, diagnostics);
@@ -496,28 +497,104 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
 /// Collects inserted semicolon positions and rejects syntax unsupported by the
 /// legacy parser in a single pass over the flat AST.
 pub struct AstScanner<'view> {
+  source: &'view [u8],
   semicolons: &'view mut FxHashSet<u32>,
   tokens: &'view [Token],
+  token_cursor: usize,
 }
 
 impl<'view> AstScanner<'view> {
-  pub fn new(semicolons: &'view mut FxHashSet<u32>, tokens: &'view [Token]) -> Self {
-    Self { semicolons, tokens }
+  pub fn new(
+    source: &'view str,
+    semicolons: &'view mut FxHashSet<u32>,
+    tokens: &'view [Token],
+  ) -> Self {
+    Self {
+      source: source.as_bytes(),
+      semicolons,
+      tokens,
+      token_cursor: 0,
+    }
   }
 
   #[inline]
-  fn curr_token(&self, span: Span) -> Option<usize> {
+  fn curr_token(&mut self, span: Span) -> Option<usize> {
+    let target = span.start;
+    let len = self.tokens.len();
+    if self.token_cursor < len {
+      let cur_start = self.tokens[self.token_cursor].span().start;
+      if cur_start <= target {
+        let probe_end = (self.token_cursor + 16).min(len);
+        for (i, token) in self.tokens[self.token_cursor..probe_end].iter().enumerate() {
+          let s = token.span().start;
+          if s >= target {
+            if s == target {
+              let idx = self.token_cursor + i;
+              self.token_cursor = idx;
+              return Some(idx);
+            }
+            return None;
+          }
+        }
+        if let Ok(rel) = self.tokens[probe_end..].binary_search_by(|t| t.span().start.cmp(&target))
+        {
+          let idx = probe_end + rel;
+          self.token_cursor = idx;
+          return Some(idx);
+        }
+        return None;
+      }
+      if let Ok(idx) =
+        self.tokens[..self.token_cursor].binary_search_by(|t| t.span().start.cmp(&target))
+      {
+        self.token_cursor = idx;
+        return Some(idx);
+      }
+      return None;
+    }
     self
       .tokens
-      .binary_search_by(|token| token.span().start.cmp(&span.start))
+      .binary_search_by(|token| token.span().start.cmp(&target))
       .ok()
   }
 
   #[inline]
-  fn next_token(&self, span: Span) -> Option<usize> {
+  fn next_token(&mut self, span: Span) -> Option<usize> {
+    let target = span.end;
+    let len = self.tokens.len();
+    if self.token_cursor < len {
+      let cur_end = self.tokens[self.token_cursor].span().end;
+      if cur_end <= target {
+        let probe_end = (self.token_cursor + 16).min(len);
+        for (i, token) in self.tokens[self.token_cursor..probe_end].iter().enumerate() {
+          let e = token.span().end;
+          if e >= target {
+            if e == target {
+              let idx = self.token_cursor + i;
+              self.token_cursor = idx;
+              return Some(idx + 1);
+            }
+            return None;
+          }
+        }
+        if let Ok(rel) = self.tokens[probe_end..].binary_search_by(|t| t.span().end.cmp(&target)) {
+          let idx = probe_end + rel;
+          self.token_cursor = idx;
+          return Some(idx + 1);
+        }
+        return None;
+      }
+      if let Ok(idx) =
+        self.tokens[..self.token_cursor].binary_search_by(|t| t.span().end.cmp(&target))
+      {
+        self.token_cursor = idx;
+        return Some(idx + 1);
+      }
+      return None;
+    }
     self
       .tokens
-      .binary_search_by(|token| token.span().end.cmp(&span.end))
+      .binary_search_by(|token| token.span().end.cmp(&target))
       .ok()
       .map(|index| index + 1)
   }
@@ -546,6 +623,12 @@ impl<'view> AstScanner<'view> {
 
   #[inline]
   fn post_semi(&mut self, span: Span) {
+    // A statement span ending with `;` always has `TokenTag::Semicolon` as its
+    // final token, so ASI cannot insert a semicolon after it.
+    let end = span.end as usize;
+    if end > 0 && self.source.get(end - 1) == Some(&b';') {
+      return;
+    }
     let Some(index) = self.next_token(span) else {
       return;
     };

@@ -10,7 +10,7 @@ use rspack_error::{Diagnostic, Error, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use self::parser::ProvideParserPlugin;
+pub(crate) use self::parser::ProvideParserPlugin;
 use crate::parser_and_generator::JavaScriptParserAndGenerator;
 
 const VALUE_DEP_PREFIX: &str = "rspack/ProvidePlugin ";

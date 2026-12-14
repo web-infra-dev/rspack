@@ -5,7 +5,7 @@ mod walk_data;
 use std::sync::Arc;
 
 use itertools::Itertools;
-use parser::DefineParserPlugin;
+pub(crate) use parser::DefineParserPlugin;
 use rspack_core::{
   Compilation, CompilationParams, CompilerCompilation, ModuleType, NormalModuleFactoryParser,
   ParserAndGenerator, ParserOptions, Plugin,

@@ -359,6 +359,14 @@ impl APIPlugin {
   }
 }
 
+pub(crate) fn collect_runtime_api_roots(mut add: impl FnMut(&str)) {
+  for api in RUNTIME_APIS {
+    if let Some(root) = api.name.split('.').next() {
+      add(root);
+    }
+  }
+}
+
 fn runtime_api_from_name(name: &str) -> Option<&'static RuntimeApi> {
   RUNTIME_APIS.iter().find(|api| api.name == name)
 }

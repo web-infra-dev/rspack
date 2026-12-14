@@ -8,7 +8,10 @@ use super::{
   JavascriptParser,
   estree::{ExportDefaultDeclaration, ExportLocal, ExportNamedDeclaration},
 };
-use crate::{Atom, JS_DEFAULT_KEYWORD, parser_plugin::JavascriptParserPlugin};
+use crate::{
+  Atom, JS_DEFAULT_KEYWORD,
+  parser_plugin::{JavascriptParserPlugin, JavascriptParserPluginHook},
+};
 
 impl JavascriptParser<'_> {
   pub fn block_pre_walk_module_items(&mut self, statements: SubRange<Stmt>) {
@@ -56,9 +59,50 @@ impl JavascriptParser<'_> {
   }
 
   pub fn block_pre_walk_statement(&mut self, statement: Stmt) {
+    let ast = self.ast.ast;
     let drive = self.plugin_drive();
+    if !self.is_top_level_scope()
+      && !drive.has_dynamic_hook(JavascriptParserPluginHook::BlockPreStatement)
+    {
+      match ast.kind_data(statement.node_id()) {
+        NodeKindData::VariableDeclaration(declaration) => {
+          if declaration.kind(ast) != VariableKind::Var {
+            self.statement_path.push(statement.span(ast).into());
+            self.block_pre_walk_variable_declaration(declaration);
+            self.prev_statement = self.statement_path.pop();
+          } else {
+            self.prev_statement = Some(statement.span(ast).into());
+          }
+        }
+        NodeKindData::Function(function) => {
+          if self.is_block_scoped_function(function)
+            && let Some(identifier) = function.id(ast)
+          {
+            self.statement_path.push(statement.span(ast).into());
+            self.enter_ident(identifier, |_, _, _| {});
+            self.prev_statement = self.statement_path.pop();
+          } else {
+            self.prev_statement = Some(statement.span(ast).into());
+          }
+        }
+        NodeKindData::ExpressionStatement(expression) => {
+          let expr = expression.expression(ast);
+          if let ExprData::AssignmentExpression(assignment) = ast.expr_data(expr) {
+            self.statement_path.push(statement.span(ast).into());
+            self.pre_walk_assignment_expression(assignment);
+            self.prev_statement = self.statement_path.pop();
+          } else {
+            self.prev_statement = Some(statement.span(ast).into());
+          }
+        }
+        _ => {
+          self.prev_statement = Some(statement.span(ast).into());
+        }
+      }
+      return;
+    }
     self.enter_statement(
-      statement.span(self.ast.ast),
+      statement.span(ast),
       statement,
       |parser, node| drive.block_pre_statement(parser, node).unwrap_or_default(),
       |parser, node| match parser.ast.ast.kind_data(node.node_id()) {

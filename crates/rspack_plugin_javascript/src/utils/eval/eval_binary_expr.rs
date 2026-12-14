@@ -1,11 +1,13 @@
 use rspack_core::DependencyRange;
 use rspack_util::{SpanExt, ryu_js};
+use smallvec::SmallVec;
 use swc_next_ecma_ast::{
-  BinaryExpression, BinaryOperator, GetSpan, LogicalExpression, LogicalOperator,
+  BinaryExpression, BinaryOperator, ExprData, GetSpan, LogicalExpression, LogicalOperator,
 };
 
 use crate::{
-  parser_plugin::JavascriptParserPlugin, utils::eval::BasicEvaluatedExpression,
+  parser_plugin::{JavascriptParserPlugin, JavascriptParserPluginHook},
+  utils::eval::BasicEvaluatedExpression,
   visitors::JavascriptParser,
 };
 
@@ -85,6 +87,20 @@ fn handle_strict_equality_comparison<'parser>(
     expr.operator(ast),
     BinaryOperator::StrictEqual | BinaryOperator::StrictNotEqual
   ));
+  if left.is_unknown()
+    && left.as_bool().is_none()
+    && left.as_nullish().is_none()
+    && matches!(
+      ast.expr_data(expr.right(ast)),
+      ExprData::NumericLiteral(_)
+        | ExprData::StringLiteral(_)
+        | ExprData::BooleanLiteral(_)
+        | ExprData::NullLiteral(_)
+        | ExprData::BigIntLiteral(_)
+    )
+  {
+    return None;
+  }
   let right = scanner.evaluate_expression(expr.right(ast));
   let mut res =
     BasicEvaluatedExpression::with_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
@@ -135,6 +151,21 @@ fn handle_abstract_equality_comparison<'parser>(
     expr.operator(ast),
     BinaryOperator::Equal | BinaryOperator::NotEqual
   ));
+  if !left.is_compile_time_value()
+    && !left.is_array()
+    && !left.is_template_string()
+    && matches!(
+      ast.expr_data(expr.right(ast)),
+      ExprData::NumericLiteral(_)
+        | ExprData::StringLiteral(_)
+        | ExprData::BooleanLiteral(_)
+        | ExprData::NullLiteral(_)
+        | ExprData::BigIntLiteral(_)
+        | ExprData::RegExpLiteral(_)
+    )
+  {
+    return None;
+  }
   let right = scanner.evaluate_expression(expr.right(ast));
   let mut res =
     BasicEvaluatedExpression::with_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
@@ -588,13 +619,45 @@ pub fn handle_const_operation<'parser>(
   }
 }
 
+#[inline(always)]
+fn eval_single_binary<'parser>(
+  scanner: &mut JavascriptParser<'parser>,
+  expr: BinaryExpression,
+  left: BasicEvaluatedExpression<'parser>,
+) -> Option<BasicEvaluatedExpression<'parser>> {
+  let ast = scanner.ast.ast;
+  let op = expr.operator(ast);
+  let drive = scanner.plugin_drive();
+  let hook_result = if op == BinaryOperator::In
+    || drive.has_dynamic_hook(JavascriptParserPluginHook::EvaluateBinaryExpression)
+  {
+    drive.evaluate_binary_expression(scanner, expr, &left)
+  } else {
+    None
+  };
+  hook_result.or_else(|| match op {
+    BinaryOperator::Equal => handle_abstract_equality_comparison(true, left, expr, scanner),
+    BinaryOperator::NotEqual => handle_abstract_equality_comparison(false, left, expr, scanner),
+    BinaryOperator::StrictEqual => handle_strict_equality_comparison(true, left, expr, scanner),
+    BinaryOperator::StrictNotEqual => handle_strict_equality_comparison(false, left, expr, scanner),
+    BinaryOperator::Add => handle_add(left, expr, scanner),
+    _ => handle_const_operation(left, expr, scanner),
+  })
+}
+
 pub fn eval_binary_expression<'parser>(
   scanner: &mut JavascriptParser<'parser>,
   expr: BinaryExpression,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
   let ast = scanner.ast.ast;
-  let mut stack = vec![expr];
-  let mut left_expression = expr.left(ast);
+  let left_expression = expr.left(ast);
+  if !left_expression.is_binary_expression(ast) {
+    let left = scanner.evaluate_expression(left_expression);
+    return eval_single_binary(scanner, expr, left);
+  }
+  let mut stack: SmallVec<[BinaryExpression; 4]> = SmallVec::new();
+  stack.push(expr);
+  let mut left_expression = left_expression;
   while let Some(bin) = left_expression.as_binary_expression(ast) {
     stack.push(bin);
     left_expression = bin.left(ast);
@@ -602,27 +665,27 @@ pub fn eval_binary_expression<'parser>(
   let mut evaluated = None;
   while let Some(expr) = stack.pop() {
     let left = evaluated.unwrap_or_else(|| scanner.evaluate_expression(expr.left(ast)));
-    let drive = scanner.plugin_drive();
-    evaluated = drive
-      .evaluate_binary_expression(scanner, expr, &left)
-      .or_else(|| match expr.operator(ast) {
-        BinaryOperator::Equal => handle_abstract_equality_comparison(true, left, expr, scanner),
-        BinaryOperator::NotEqual => handle_abstract_equality_comparison(false, left, expr, scanner),
-        BinaryOperator::StrictEqual => handle_strict_equality_comparison(true, left, expr, scanner),
-        BinaryOperator::StrictNotEqual => {
-          handle_strict_equality_comparison(false, left, expr, scanner)
-        }
-        BinaryOperator::Add => handle_add(left, expr, scanner),
-        _ => handle_const_operation(left, expr, scanner),
-      })
-      .or_else(|| {
-        Some(BasicEvaluatedExpression::with_range(
-          expr.span(ast).real_lo(),
-          expr.span(ast).real_hi(),
-        ))
-      });
+    evaluated = eval_single_binary(scanner, expr, left).or_else(|| {
+      Some(BasicEvaluatedExpression::with_range(
+        expr.span(ast).real_lo(),
+        expr.span(ast).real_hi(),
+      ))
+    });
   }
   evaluated
+}
+
+#[inline(always)]
+fn eval_single_logical<'parser>(
+  scanner: &mut JavascriptParser<'parser>,
+  expr: LogicalExpression,
+  left: BasicEvaluatedExpression<'parser>,
+) -> Option<BasicEvaluatedExpression<'parser>> {
+  match expr.operator(scanner.ast.ast) {
+    LogicalOperator::And => handle_logical_and(left, expr, scanner),
+    LogicalOperator::Or => handle_logical_or(left, expr, scanner),
+    LogicalOperator::NullishCoalescing => handle_nullish_coalescing(left, expr, scanner),
+  }
 }
 
 pub fn eval_logical_expression<'parser>(
@@ -630,8 +693,14 @@ pub fn eval_logical_expression<'parser>(
   expr: LogicalExpression,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
   let ast = scanner.ast.ast;
-  let mut stack = vec![expr];
-  let mut left_expression = expr.left(ast);
+  let left_expression = expr.left(ast);
+  if !left_expression.is_logical_expression(ast) {
+    let left = scanner.evaluate_expression(left_expression);
+    return eval_single_logical(scanner, expr, left);
+  }
+  let mut stack: SmallVec<[LogicalExpression; 4]> = SmallVec::new();
+  stack.push(expr);
+  let mut left_expression = left_expression;
   while let Some(logical) = left_expression.as_logical_expression(ast) {
     stack.push(logical);
     left_expression = logical.left(ast);
@@ -639,12 +708,7 @@ pub fn eval_logical_expression<'parser>(
   let mut evaluated = None;
   while let Some(expr) = stack.pop() {
     let left = evaluated.unwrap_or_else(|| scanner.evaluate_expression(expr.left(ast)));
-    evaluated = match expr.operator(ast) {
-      LogicalOperator::And => handle_logical_and(left, expr, scanner),
-      LogicalOperator::Or => handle_logical_or(left, expr, scanner),
-      LogicalOperator::NullishCoalescing => handle_nullish_coalescing(left, expr, scanner),
-    }
-    .or_else(|| {
+    evaluated = eval_single_logical(scanner, expr, left).or_else(|| {
       Some(BasicEvaluatedExpression::with_range(
         expr.span(ast).real_lo(),
         expr.span(ast).real_hi(),
