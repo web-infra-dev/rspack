@@ -32,11 +32,13 @@ pub struct DirectoryWatcher {
   observed_dir_time: Option<FileTime>,
   pub context_files: InternedPathSet,
   pub parent_context: Option<InternedPath>,
-  /// Direct child directories that asked this watcher to observe them
-  /// (either absent child contexts waiting to appear or explicit directory symlinks).
+  /// Explicit directory symlinks keep their parent subscription after they appear.
   parent_watch_targets: InternedPathSet,
   /// Whether this directory watcher registered itself in its parent's `parent_watch_targets`.
   watching_parent: bool,
+  /// Missing direct children that will release their subscription on handoff.
+  pub(crate) waiting_children: InternedPathSet,
+  pub(crate) waiting_for_parent: bool,
   scan: ScanState,
 }
 
@@ -60,6 +62,8 @@ impl DirectoryWatcher {
       parent_context: None,
       parent_watch_targets: Default::default(),
       watching_parent: false,
+      waiting_children: Default::default(),
+      waiting_for_parent: false,
       scan: ScanState::new(),
     }
   }
@@ -118,6 +122,7 @@ impl DirectoryWatcher {
     self.has_any_subscriber()
       || self.parent_context.is_some()
       || !self.parent_watch_targets.is_empty()
+      || !self.waiting_children.is_empty()
   }
 
   pub(crate) fn is_unused(&self) -> bool {

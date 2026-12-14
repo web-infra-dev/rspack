@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use associations::{PresentPathKind, collect_present_associations};
 use present::{PresentEntry, PresentUpdate, update_present_entry};
+pub(crate) use recover::check_parent_subscription;
 use recover::{
-  RecoveryAccumulator, recover_absent_explicit_dirs, recover_reappeared_subtrees, scan_new_subdir,
+  RecoveryAccumulator, recover_reappeared_subtrees, resume_waiting_directories, scan_new_subdir,
 };
 use remove::{RemoveOptions, handle_remove_event};
 use rspack_paths::InternedPath;
@@ -117,29 +118,29 @@ pub(crate) async fn process_watch_event(
     clear_replaced_entry(manager, &target, matches!(origin, EventOrigin::Scan));
   }
 
-  let PresentUpdate::Proceed {
-    scan_new_subdir: needs_new_subdir_scan,
-  } = update_present_entry(manager, &target, &entry, origin, appeared)
-  else {
-    return None;
-  };
-
   let mut recovery = RecoveryAccumulator::default();
-  if needs_new_subdir_scan {
+  let waiting = entry.effective_dir && manager.is_waiting_for_parent(&target.norm);
+  let present = update_present_entry(manager, &target, &entry, origin, appeared);
+  let needs_new_subdir_scan = match present {
+    PresentUpdate::Proceed { scan_new_subdir } => scan_new_subdir,
+    PresentUpdate::Skip if waiting => false,
+    PresentUpdate::Skip => return None,
+  };
+  let resumed = waiting
+    && resume_waiting_directories(manager, analyzer, &target.norm, disk_watcher, &mut recovery)
+      .await;
+  if needs_new_subdir_scan && !resumed {
     scan_new_subdir(manager, &target.norm, disk_watcher, &mut recovery).await;
   }
-  if entry.effective_dir {
-    recover_absent_explicit_dirs(manager, &target.norm, disk_watcher, &mut recovery).await;
-    if (appeared || replaced_on_disk) && !entry.is_symlink {
-      recover_reappeared_subtrees(
-        manager,
-        &target.norm,
-        needs_new_subdir_scan,
-        disk_watcher,
-        &mut recovery,
-      )
-      .await;
-    }
+  if entry.effective_dir && !resumed && (appeared || replaced_on_disk) && !entry.is_symlink {
+    recover_reappeared_subtrees(
+      manager,
+      &target.norm,
+      needs_new_subdir_scan,
+      disk_watcher,
+      &mut recovery,
+    )
+    .await;
   }
 
   let mut assoc = collect_present_associations(
@@ -216,7 +217,7 @@ fn clear_replaced_entry(manager: &WatcherManager, target: &EventTarget<'_>, is_s
 }
 
 fn is_relevant_disk_event(manager: &WatcherManager, target: &EventTarget<'_>) -> bool {
-  if !manager.absent_dws.is_empty() || manager.directories.contains_key(&target.norm) {
+  if manager.directories.contains_key(&target.norm) {
     return true;
   }
   if let Some(owner_dir) = target.owner.as_ref()

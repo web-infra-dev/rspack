@@ -1,17 +1,50 @@
+#[cfg(target_os = "linux")]
+use std::{collections::BTreeMap, ops::Bound};
 use std::{sync::Arc, time::Duration};
 
 use notify::{
   Event, EventKind, RecommendedWatcher, Watcher,
   event::{ModifyKind, RenameMode},
 };
+use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap};
 #[cfg(target_os = "linux")]
-use rspack_paths::Utf8Path as Path;
-use rspack_paths::{AssertUtf8, InternedPath};
+use rspack_paths::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 #[cfg(target_os = "linux")]
 use rspack_util::fx_hash::FxHashMap;
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
 use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
+
+#[cfg(target_os = "linux")]
+struct InodeWatch {
+  paths: usize,
+  // notify delivers events on a shared descriptor using the last registered name.
+  verified_path: Option<InternedPath>,
+}
+
+#[cfg(target_os = "linux")]
+fn dir_identity(path: &Path) -> Option<(u64, u64)> {
+  use std::os::unix::fs::MetadataExt;
+  let meta = std::fs::metadata(path).ok()?;
+  meta.is_dir().then(|| (meta.dev(), meta.ino()))
+}
+
+pub(crate) struct WatchUpdate {
+  pub recheck: Vec<InternedPath>,
+  pub vanished: InternedPathMap<notify::Error>,
+}
+
+fn is_missing_watch_root(error: &notify::Error, root: &rspack_paths::Utf8Path) -> bool {
+  let missing = match &error.kind {
+    notify::ErrorKind::PathNotFound => true,
+    notify::ErrorKind::Io(e) => matches!(
+      e.kind(),
+      std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    ),
+    _ => false,
+  };
+  missing && error.paths.iter().all(|path| path == root.as_std_path())
+}
 
 /// `DiskWatcher` is responsible for managing the underlying file system watcher
 /// and keeping track of the currently watched paths.
@@ -25,9 +58,9 @@ pub struct DiskWatcher {
   /// detect when unwatching a stale symlink invalidated a surviving directory's
   /// shared kernel descriptor so it is immediately re-watched.
   #[cfg(target_os = "linux")]
-  watched_inodes: FxHashMap<InternedPath, (u64, u64)>,
+  watched_inodes: BTreeMap<PathBuf, (u64, u64)>,
   #[cfg(target_os = "linux")]
-  inode_watch_counts: FxHashMap<(u64, u64), usize>,
+  inode_watches: FxHashMap<(u64, u64), InodeWatch>,
 }
 
 impl DiskWatcher {
@@ -61,53 +94,97 @@ impl DiskWatcher {
       inner: Some(inner),
       watch_patterns: HashSet::default(),
       #[cfg(target_os = "linux")]
-      watched_inodes: FxHashMap::default(),
+      watched_inodes: BTreeMap::new(),
       #[cfg(target_os = "linux")]
-      inode_watch_counts: FxHashMap::default(),
+      inode_watches: FxHashMap::default(),
     }
   }
 
   #[cfg(target_os = "linux")]
-  fn record_linux_inode(&mut self, path: &InternedPath, os_path: &Path) {
-    use std::os::unix::fs::MetadataExt;
-    if let Ok(meta) = std::fs::metadata(os_path) {
-      let inode = (meta.dev(), meta.ino());
-      if let Some(prev) = self.watched_inodes.insert(path.clone(), inode) {
-        self.decrement_inode_count(prev);
-      }
-      *self.inode_watch_counts.entry(inode).or_default() += 1;
+  fn record_linux_inode(&mut self, path: &Path, before: Option<(u64, u64)>) -> bool {
+    let Some(identity) = dir_identity(path) else {
+      self.remove_linux_inode(path);
+      return false;
+    };
+    let verified = before == Some(identity);
+    if let Some(prev) = self.watched_inodes.insert(path.to_owned(), identity) {
+      self.decrement_inode_count(prev);
     }
+    let watch = self.inode_watches.entry(identity).or_insert(InodeWatch {
+      paths: 0,
+      verified_path: None,
+    });
+    watch.paths += 1;
+    watch.verified_path = verified.then(|| InternedPath::from(path));
+    verified
+  }
+
+  /// notify can revoke descendant watches on a move, even if the same inode
+  /// subsequently comes back. Keep the inode for shared-descriptor accounting.
+  #[cfg(target_os = "linux")]
+  pub(crate) fn invalidate_parent_watches(&mut self, path: &Path) -> Vec<InternedPath> {
+    self
+      .watched_inodes
+      .range::<Path, _>((Bound::Included(path), Bound::Unbounded))
+      .take_while(|(dir, _)| dir.starts_with(path))
+      .filter_map(|(_, inode)| self.inode_watches.get_mut(inode)?.verified_path.take())
+      .collect()
   }
 
   #[cfg(target_os = "linux")]
   fn decrement_inode_count(&mut self, inode: (u64, u64)) -> usize {
-    if let Some(count) = self.inode_watch_counts.get_mut(&inode) {
-      *count = count.saturating_sub(1);
-      if *count == 0 {
-        self.inode_watch_counts.remove(&inode);
+    if let Some(watch) = self.inode_watches.get_mut(&inode) {
+      watch.verified_path = None;
+      watch.paths -= 1;
+      if watch.paths == 0 {
+        self.inode_watches.remove(&inode);
         return 0;
       }
-      return *count;
+      return watch.paths;
     }
     0
   }
 
   #[cfg(target_os = "linux")]
-  fn remove_linux_inode(&mut self, path: &InternedPath) -> Option<(u64, u64)> {
+  fn remove_linux_inode(&mut self, path: &Path) -> Option<(u64, u64)> {
     let inode = self.watched_inodes.remove(path)?;
     let remaining = self.decrement_inode_count(inode);
     (remaining > 0).then_some(inode)
   }
 
+  #[cfg(target_os = "linux")]
+  fn descendants_to_rearm(
+    &self,
+    stale_paths: &HashSet<InternedPath>,
+    new_patterns: &HashSet<WatchPattern>,
+  ) -> HashSet<InternedPath> {
+    // notify removes descendant descriptors along with a recursive ancestor.
+    let removed_roots: HashSet<_> = self
+      .watch_patterns
+      .iter()
+      .filter(|p| p.mode == notify::RecursiveMode::Recursive && stale_paths.contains(&p.path))
+      .map(|p| &p.path)
+      .collect();
+    if removed_roots.is_empty() {
+      return HashSet::default();
+    }
+    new_patterns
+      .iter()
+      .filter(|p| {
+        p.path
+          .ancestors()
+          .skip(1)
+          .any(|dir| removed_roots.contains(&InternedPath::from(dir)))
+      })
+      .map(|p| p.path.clone())
+      .collect()
+  }
+
   /// Watches the given path with the specified recursive mode.
-  ///
-  /// # Returns
-  ///
-  /// * `rspack_error::Result<()>` - Ok if successful, otherwise an error.
   pub fn watch(
     &mut self,
     patterns: impl Iterator<Item = WatchPattern>,
-  ) -> rspack_error::Result<()> {
+  ) -> rspack_error::Result<WatchUpdate> {
     let new_patterns: HashSet<WatchPattern> = patterns
       .map(|pattern| WatchPattern {
         path: normalize_dir_path(&pattern.path),
@@ -126,7 +203,23 @@ impl DiskWatcher {
       .collect();
 
     #[cfg(target_os = "linux")]
-    let mut invalidated_inodes: HashSet<(u64, u64)> = HashSet::default();
+    let recheck = self.descendants_to_rearm(&stale_paths, &new_patterns);
+    #[cfg(not(target_os = "linux"))]
+    let recheck = HashSet::<InternedPath>::default();
+
+    #[cfg(target_os = "linux")]
+    let mut invalidated_inodes = HashSet::default();
+    #[cfg(target_os = "linux")]
+    for path in &recheck {
+      if let Some(inode) = self.watched_inodes.get(path.as_path())
+        && let Some(watch) = self.inode_watches.get_mut(inode)
+      {
+        watch.verified_path = None;
+        if watch.paths > 1 {
+          invalidated_inodes.insert(*inode);
+        }
+      }
+    }
 
     for path in &stale_paths {
       // A failed unwatch must not stop the new patterns from being watched. For example, on
@@ -160,7 +253,7 @@ impl DiskWatcher {
         .filter(|p| {
           self
             .watched_inodes
-            .get(&p.path)
+            .get(p.path.as_path())
             .is_some_and(|inode| invalidated_inodes.contains(inode))
         })
         .map(|p| p.path.clone())
@@ -173,24 +266,99 @@ impl DiskWatcher {
         .retain(|p| !rewatch_paths.contains(&p.path));
     }
 
+    let mut vanished = InternedPathMap::default();
     for pattern in new_patterns {
-      if self.watch_patterns.contains(&pattern) {
+      if !recheck.contains(&pattern.path) && self.watch_patterns.contains(&pattern) {
         continue;
       }
 
       let os_path = os_dir_path(&pattern.path);
-      if let Some(watcher) = &mut self.inner {
-        watcher
-          .watch(os_path.as_std_path(), pattern.mode)
-          .map_err(|e| rspack_error::error!(e.to_string()))?;
+      #[cfg(target_os = "linux")]
+      let before = dir_identity(&os_path);
+      if let Some(watcher) = &mut self.inner
+        && let Err(error) = watcher.watch(os_path.as_std_path(), pattern.mode)
+      {
+        if !is_missing_watch_root(&error, &os_path) {
+          return Err(rspack_error::error!(error.to_string()));
+        }
+        for mode in [
+          notify::RecursiveMode::Recursive,
+          notify::RecursiveMode::NonRecursive,
+        ] {
+          self.watch_patterns.remove(&WatchPattern {
+            path: pattern.path.clone(),
+            mode,
+          });
+        }
+        #[cfg(target_os = "linux")]
+        self.remove_linux_inode(&os_path);
+        vanished.insert(pattern.path, error);
+        continue;
       }
 
       #[cfg(target_os = "linux")]
-      self.record_linux_inode(&pattern.path, &os_path);
+      self.record_linux_inode(&os_path, before);
       self.watch_patterns.insert(pattern);
     }
 
-    Ok(())
+    Ok(WatchUpdate {
+      recheck: recheck
+        .into_iter()
+        .filter(|dir| !vanished.contains_key(dir))
+        .collect(),
+      vanished,
+    })
+  }
+
+  pub(crate) fn ensure_parent_watch(&mut self, dir: &InternedPath) -> bool {
+    #[cfg(target_os = "linux")]
+    if self.inner.is_some()
+      && let Some(inode) = self.watched_inodes.get(dir.as_path())
+      && self
+        .inode_watches
+        .get(inode)
+        .and_then(|watch| watch.verified_path.as_ref())
+        == Some(dir)
+      && dir_identity(dir) == Some(*inode)
+    {
+      return true;
+    }
+    self.arm_for_handoff(dir)
+  }
+
+  /// Re-arm the path even when it is in the plan: after a move that cached
+  /// entry can still describe the old directory at this name.
+  pub(crate) fn arm_for_handoff(&mut self, dir: &InternedPath) -> bool {
+    let path = os_dir_path(dir);
+    let Ok(before) = std::fs::metadata(&*path) else {
+      return false;
+    };
+    if !before.is_dir() {
+      return false;
+    }
+    let Some(watcher) = self.inner.as_mut() else {
+      return false;
+    };
+    let mut pattern = WatchPattern {
+      path: dir.clone(),
+      mode: notify::RecursiveMode::Recursive,
+    };
+    if !self.watch_patterns.contains(&pattern) {
+      pattern.mode = notify::RecursiveMode::NonRecursive;
+    }
+    if let Err(error) = watcher.watch(path.as_std_path(), pattern.mode) {
+      tracing::debug!(?dir, %error, "could not arm directory during handoff");
+      return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+      use std::os::unix::fs::MetadataExt;
+      if !self.record_linux_inode(&path, Some((before.dev(), before.ino()))) {
+        return false;
+      }
+    }
+    self.watch_patterns.insert(pattern);
+    true
   }
 
   /// Adds non-recursive OS watches for newly discovered context subdirectories
@@ -210,11 +378,13 @@ impl DiskWatcher {
         continue;
       }
       let os_path = os_dir_path(&pattern.path);
+      #[cfg(target_os = "linux")]
+      let before = dir_identity(&os_path);
       if let Some(watcher) = &mut self.inner
         && watcher.watch(os_path.as_std_path(), pattern.mode).is_ok()
       {
         #[cfg(target_os = "linux")]
-        self.record_linux_inode(&pattern.path, &os_path);
+        self.record_linux_inode(&os_path, before);
         self.watch_patterns.insert(pattern);
       }
     }
@@ -246,7 +416,7 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::Trigger) {
   );
 
   if event.need_rescan() {
-    trigger.analyzer.invalidate_all();
+    trigger.on_rescan();
   }
   if event.paths.is_empty() {
     return;

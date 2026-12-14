@@ -1,11 +1,12 @@
 mod attach;
+mod parent;
 mod prune;
 mod time_info;
 
 use std::{
   borrow::Cow,
   sync::{
-    Arc, RwLock,
+    Arc, Mutex, OnceLock, RwLock, Weak,
     atomic::{AtomicBool, Ordering},
   },
 };
@@ -13,9 +14,7 @@ use std::{
 use dashmap::mapref::one::{Ref, RefMut};
 #[cfg(not(unix))]
 use rspack_paths::Utf8PathBuf as PathBuf;
-use rspack_paths::{
-  InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet, Utf8Path as Path,
-};
+use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathSet, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashMap;
 
 #[cfg(feature = "testing")]
@@ -72,6 +71,7 @@ pub(crate) fn os_dir_path(path: &Path) -> Cow<'_, Path> {
 }
 
 pub(crate) struct FileAttachOutcome {
+  pub absent: bool,
   pub dir: InternedPath,
   pub needs_initial_scan: bool,
   pub event: Option<(InternedPath, FsEventKind)>,
@@ -92,7 +92,8 @@ pub(crate) struct DirAttachOutcome {
 pub struct WatcherManager {
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
-  pub(crate) absent_dws: InternedPathDashSet,
+  parent_links: Mutex<()>,
+  pub(crate) parent_trigger: OnceLock<Weak<crate::trigger::Trigger>>,
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
   pub(crate) closed: Arc<AtomicBool>,
@@ -109,7 +110,8 @@ impl WatcherManager {
     Self {
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
-      absent_dws: InternedPathDashSet::default(),
+      parent_links: Mutex::default(),
+      parent_trigger: OnceLock::new(),
       ignored,
       follow_symlinks,
       closed: Arc::new(AtomicBool::new(false)),
@@ -168,12 +170,14 @@ impl WatcherManager {
     key: &InternedPath,
     update: &mut dyn FnMut(&mut DirectoryWatcher) -> bool,
   ) {
-    if self
-      .directories
-      .remove_if_mut(key, |_, dw| update(dw))
-      .is_some()
-    {
+    if let Some((_, dw)) = self.directories.remove_if_mut(key, |_, dw| update(dw)) {
       self.record_ancestor_dw_remove(key);
+      if dw.waiting_for_parent {
+        let _links = self.parent_links.lock().expect("parent subscription lock");
+        if !self.is_waiting_for_parent(key) {
+          self.unlink_wait_locked(key);
+        }
+      }
     }
   }
 
@@ -316,12 +320,14 @@ impl WatcherManager {
     min_start
   }
 
-  pub(crate) fn active_nested_directories(&self) -> Vec<InternedPath> {
+  pub(crate) fn additional_watch_directories(&self) -> Vec<InternedPath> {
     self
       .directories
       .iter()
       .filter(|entry| {
-        entry.nested_watching && entry.exists_on_disk && !entry.has_explicit_directory_sub()
+        entry.exists_on_disk
+          && ((entry.nested_watching && !entry.has_explicit_directory_sub())
+            || !entry.waiting_children.is_empty())
       })
       .map(|entry| entry.key().clone())
       .collect()

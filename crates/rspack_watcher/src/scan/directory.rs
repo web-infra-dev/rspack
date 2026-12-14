@@ -41,6 +41,7 @@ pub(super) enum DirectoryScanOutcome {
 
 #[derive(Default)]
 struct ScanApplyDiff {
+  waiting_children: Vec<InternedPath>,
   discovered_child_dirs: Vec<(InternedPath, Option<SystemTime>)>,
   removed_subdirs: Vec<InternedPath>,
   replaced_subdirs: Vec<InternedPath>,
@@ -90,9 +91,7 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
   let parent_missing_logicals = manager.parent_missing_logical_paths(dir);
   let Some((removed_subdirs, events)) = task.commit(|dw| {
     let removed_subdirs = dw.clear_for_unreadable_scan();
-    if dw.has_explicit_directory_sub() {
-      manager.absent_dws.insert(dir.clone());
-    }
+
     let events = if initial {
       dw.collect_unreadable_initial_missing(&parent_missing_logicals)
         .into_iter()
@@ -108,6 +107,7 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
   }) else {
     return DirectoryScanOutcome::Stop;
   };
+  manager.wait_in_parent(dir);
   manager.clear_removed_subdirs(removed_subdirs);
 
   DirectoryScanOutcome::Done {
@@ -129,6 +129,9 @@ fn apply_scanned_entries(
   let mut seen_paths = InternedPathSet::default();
 
   for entry in accepted {
+    if dw.waiting_children.contains(&entry.path) {
+      diff.waiting_children.push(entry.path.clone());
+    }
     seen_paths.insert(entry.path.clone());
     match entry.kind {
       ScannedEntryKind::Directory { birthtime, mtime } => {
@@ -283,19 +286,21 @@ fn attach_discovered_children(
           child.clear_parent_context();
           if !prev_exists {
             child.mark_exists_on_disk(false);
-            manager.absent_dws.insert(child_dir.clone());
           }
           true
         } else {
           false
         }
       };
+      if kept_explicit && !prev_exists {
+        manager.wait_in_parent(&child_dir);
+      }
       if !kept_explicit {
         manager.unsubscribe_parents(vec![child_dir]);
       }
       continue;
     }
-    manager.absent_dws.remove(&child_dir);
+
     if !was_initial && prev_exists {
       if rescan_self {
         events.extend(attach_events);
@@ -408,7 +413,7 @@ pub(super) async fn scan_watched_directory(
   let mut events = Vec::new();
   let Some(diff) = task.commit(|dw| {
     dw.mark_exists_on_disk(true);
-    manager.absent_dws.remove(dir);
+
     if config.initial
       && let Some(mtime) = dir_mtime
     {
@@ -436,6 +441,9 @@ pub(super) async fn scan_watched_directory(
     return DirectoryScanOutcome::Stop;
   };
 
+  for child in diff.waiting_children {
+    manager.check_parent_subscription(child);
+  }
   for stale_dir in diff.removed_subdirs {
     manager.handle_directory_removed(&stale_dir);
   }
