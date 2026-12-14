@@ -188,7 +188,14 @@ pub(crate) async fn check_parent_subscription(
   if !manager.is_waiting_for_parent(child) || manager.is_ignored_path(parent.as_ref()).await {
     return None;
   }
-  if !arm_directory(&parent, disk) {
+  let covered = match disk {
+    Some(disk) => disk
+      .lock()
+      .expect("lock disk watcher")
+      .ensure_parent_watch(&parent),
+    None => os_dir_path(&parent).is_dir(),
+  };
+  if !covered {
     if !os_dir_path(&parent).is_dir() {
       manager.wait_in_parent(&parent);
     }

@@ -267,4 +267,107 @@ mod linux {
     expect_change(&mut second, &entry).await;
     watcher.close().await.expect("close watcher");
   }
+
+  #[tokio::test]
+  async fn adding_missing_siblings_does_not_reopen_an_unrelated_directory() {
+    use notify::{RecursiveMode, Watcher, event::AccessKind};
+
+    let temp = tempfile::tempdir().expect("create fixture");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("resolve fixture")
+      .assert_utf8();
+    let project = root.join("project");
+    let untouched = project.join("existing");
+    let barrier = untouched.join("barrier");
+    fs::create_dir_all(&untouched).expect("create existing subtree");
+    fs::write(&barrier, "").expect("create barrier");
+    let marker = InternedPath::from(root.join("marker"));
+    let watcher = FsWatcher::new(Default::default(), Default::default());
+    let mut first = next_watch(
+      &watcher,
+      vec![
+        marker.clone(),
+        InternedPath::from(project.join("first/entry")),
+      ],
+    )
+    .await;
+    fs::write(&marker, "ready").expect("signal first cycle");
+    expect_change(&mut first, &marker).await;
+
+    // WalkDir opens this directory on a recursive reinstall. An open of the
+    // barrier file on the same inotify stream fences all earlier open events.
+    let (tx, mut opens) = mpsc::unbounded_channel();
+    let mut observer = notify::recommended_watcher(move |event: notify::Result<Event>| {
+      let event = event.expect("observe access");
+      if matches!(event.kind, EventKind::Access(AccessKind::Open(_))) {
+        for path in event.paths {
+          let _ = tx.send(path);
+        }
+      }
+    })
+    .expect("create observer");
+    observer
+      .watch(untouched.as_std_path(), RecursiveMode::NonRecursive)
+      .expect("observe sentinel");
+    let siblings = (0..32)
+      .map(|n| InternedPath::from(project.join(format!("missing-{n}/entry"))))
+      .collect();
+    let mut second = next_watch(&watcher, siblings).await;
+    fs::write(&marker, "done").expect("signal second cycle");
+    expect_change(&mut second, &marker).await;
+    drop(fs::File::open(&barrier).expect("open barrier"));
+    tokio::time::timeout(Duration::from_secs(5), async {
+      loop {
+        let path = opens.recv().await.expect("access notification");
+        assert_ne!(
+          path,
+          untouched.as_std_path(),
+          "reopened an untouched directory"
+        );
+        if path == barrier.as_std_path() {
+          break;
+        }
+      }
+    })
+    .await
+    .expect("observe barrier");
+    watcher.close().await.expect("close watcher");
+  }
+
+  #[tokio::test]
+  async fn pending_child_recovers_after_its_watched_parent_moves_out_and_back() {
+    let temp = tempfile::tempdir().expect("create fixture");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("resolve fixture")
+      .assert_utf8();
+    let project = root.join("project");
+    let parent = project.join("parent");
+    fs::create_dir_all(&parent).expect("create parent");
+    let marker = InternedPath::from(project.join("marker"));
+    let entry = InternedPath::from(parent.join("missing/entry"));
+    let watcher = FsWatcher::new(Default::default(), Default::default());
+    let mut changes = next_watch(&watcher, vec![entry.clone(), marker.clone()]).await;
+    fs::write(&marker, "ready").expect("signal registration");
+    expect_change(&mut changes, &marker).await;
+
+    let moved = root.join("moved");
+    fs::rename(&parent, &moved).expect("move out of watched parent");
+    // Wait for notify to revoke the watch before bringing back the same inode.
+    tokio::time::timeout(Duration::from_secs(5), async {
+      while watches_inode(&moved) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+      }
+    })
+    .await
+    .expect("old watch must be removed");
+    fs::rename(&moved, &parent).expect("move same directory back");
+    fs::create_dir(parent.join("missing")).expect("create missing directory");
+    fs::write(&entry, "created").expect("create entry");
+    expect_change(&mut changes, &entry).await;
+    watcher.close().await.expect("close watcher");
+  }
 }

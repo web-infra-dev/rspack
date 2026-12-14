@@ -1,17 +1,33 @@
+#[cfg(target_os = "linux")]
+use std::{collections::BTreeMap, ops::Bound};
 use std::{sync::Arc, time::Duration};
 
 use notify::{
   Event, EventKind, RecommendedWatcher, Watcher,
   event::{ModifyKind, RenameMode},
 };
-#[cfg(target_os = "linux")]
-use rspack_paths::Utf8Path as Path;
 use rspack_paths::{AssertUtf8, InternedPath};
+#[cfg(target_os = "linux")]
+use rspack_paths::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 #[cfg(target_os = "linux")]
 use rspack_util::fx_hash::FxHashMap;
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
 use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
+
+#[cfg(target_os = "linux")]
+struct InodeWatch {
+  paths: usize,
+  // notify delivers events on a shared descriptor using the last registered name.
+  verified_path: Option<InternedPath>,
+}
+
+#[cfg(target_os = "linux")]
+fn dir_identity(path: &Path) -> Option<(u64, u64)> {
+  use std::os::unix::fs::MetadataExt;
+  let meta = std::fs::metadata(path).ok()?;
+  meta.is_dir().then(|| (meta.dev(), meta.ino()))
+}
 
 /// `DiskWatcher` is responsible for managing the underlying file system watcher
 /// and keeping track of the currently watched paths.
@@ -25,9 +41,9 @@ pub struct DiskWatcher {
   /// detect when unwatching a stale symlink invalidated a surviving directory's
   /// shared kernel descriptor so it is immediately re-watched.
   #[cfg(target_os = "linux")]
-  watched_inodes: FxHashMap<InternedPath, (u64, u64)>,
+  watched_inodes: BTreeMap<PathBuf, (u64, u64)>,
   #[cfg(target_os = "linux")]
-  inode_watch_counts: FxHashMap<(u64, u64), usize>,
+  inode_watches: FxHashMap<(u64, u64), InodeWatch>,
 }
 
 impl DiskWatcher {
@@ -61,43 +77,59 @@ impl DiskWatcher {
       inner: Some(inner),
       watch_patterns: HashSet::default(),
       #[cfg(target_os = "linux")]
-      watched_inodes: FxHashMap::default(),
+      watched_inodes: BTreeMap::new(),
       #[cfg(target_os = "linux")]
-      inode_watch_counts: FxHashMap::default(),
+      inode_watches: FxHashMap::default(),
     }
   }
 
   #[cfg(target_os = "linux")]
-  fn record_linux_inode(&mut self, path: &InternedPath, os_path: &Path) {
-    use std::os::unix::fs::MetadataExt;
-    if let Ok(meta) = std::fs::metadata(os_path) {
-      self.set_linux_inode(path, (meta.dev(), meta.ino()));
-    }
-  }
-
-  #[cfg(target_os = "linux")]
-  fn set_linux_inode(&mut self, path: &InternedPath, inode: (u64, u64)) {
-    if let Some(prev) = self.watched_inodes.insert(path.clone(), inode) {
+  fn record_linux_inode(&mut self, path: &Path, before: Option<(u64, u64)>) -> bool {
+    let Some(identity) = dir_identity(path) else {
+      self.remove_linux_inode(path);
+      return false;
+    };
+    let verified = before == Some(identity);
+    if let Some(prev) = self.watched_inodes.insert(path.to_owned(), identity) {
       self.decrement_inode_count(prev);
     }
-    *self.inode_watch_counts.entry(inode).or_default() += 1;
+    let watch = self.inode_watches.entry(identity).or_insert(InodeWatch {
+      paths: 0,
+      verified_path: None,
+    });
+    watch.paths += 1;
+    watch.verified_path = verified.then(|| InternedPath::from(path));
+    verified
+  }
+
+  /// notify can revoke descendant watches on a move, even if the same inode
+  /// subsequently comes back. Keep the inode for shared-descriptor accounting.
+  #[cfg(target_os = "linux")]
+  pub(crate) fn invalidate_parent_watches(&mut self, path: &Path) -> Vec<InternedPath> {
+    self
+      .watched_inodes
+      .range::<Path, _>((Bound::Included(path), Bound::Unbounded))
+      .take_while(|(dir, _)| dir.starts_with(path))
+      .filter_map(|(_, inode)| self.inode_watches.get_mut(inode)?.verified_path.take())
+      .collect()
   }
 
   #[cfg(target_os = "linux")]
   fn decrement_inode_count(&mut self, inode: (u64, u64)) -> usize {
-    if let Some(count) = self.inode_watch_counts.get_mut(&inode) {
-      *count = count.saturating_sub(1);
-      if *count == 0 {
-        self.inode_watch_counts.remove(&inode);
+    if let Some(watch) = self.inode_watches.get_mut(&inode) {
+      watch.verified_path = None;
+      watch.paths -= 1;
+      if watch.paths == 0 {
+        self.inode_watches.remove(&inode);
         return 0;
       }
-      return *count;
+      return watch.paths;
     }
     0
   }
 
   #[cfg(target_os = "linux")]
-  fn remove_linux_inode(&mut self, path: &InternedPath) -> Option<(u64, u64)> {
+  fn remove_linux_inode(&mut self, path: &Path) -> Option<(u64, u64)> {
     let inode = self.watched_inodes.remove(path)?;
     let remaining = self.decrement_inode_count(inode);
     (remaining > 0).then_some(inode)
@@ -163,17 +195,18 @@ impl DiskWatcher {
     let recheck = HashSet::<InternedPath>::default();
 
     #[cfg(target_os = "linux")]
-    let mut invalidated_inodes: HashSet<(u64, u64)> = recheck
-      .iter()
-      .filter_map(|dir| self.watched_inodes.get(dir))
-      .filter(|inode| {
-        self
-          .inode_watch_counts
-          .get(inode)
-          .is_some_and(|count| *count > 1)
-      })
-      .copied()
-      .collect();
+    let mut invalidated_inodes = HashSet::default();
+    #[cfg(target_os = "linux")]
+    for path in &recheck {
+      if let Some(inode) = self.watched_inodes.get(path.as_path())
+        && let Some(watch) = self.inode_watches.get_mut(inode)
+      {
+        watch.verified_path = None;
+        if watch.paths > 1 {
+          invalidated_inodes.insert(*inode);
+        }
+      }
+    }
 
     for path in &stale_paths {
       // A failed unwatch must not stop the new patterns from being watched. For example, on
@@ -207,7 +240,7 @@ impl DiskWatcher {
         .filter(|p| {
           self
             .watched_inodes
-            .get(&p.path)
+            .get(p.path.as_path())
             .is_some_and(|inode| invalidated_inodes.contains(inode))
         })
         .map(|p| p.path.clone())
@@ -226,6 +259,8 @@ impl DiskWatcher {
       }
 
       let os_path = os_dir_path(&pattern.path);
+      #[cfg(target_os = "linux")]
+      let before = dir_identity(&os_path);
       if let Some(watcher) = &mut self.inner {
         watcher
           .watch(os_path.as_std_path(), pattern.mode)
@@ -233,11 +268,27 @@ impl DiskWatcher {
       }
 
       #[cfg(target_os = "linux")]
-      self.record_linux_inode(&pattern.path, &os_path);
+      self.record_linux_inode(&os_path, before);
       self.watch_patterns.insert(pattern);
     }
 
     Ok(recheck.into_iter().collect())
+  }
+
+  pub(crate) fn ensure_parent_watch(&mut self, dir: &InternedPath) -> bool {
+    #[cfg(target_os = "linux")]
+    if self.inner.is_some()
+      && let Some(inode) = self.watched_inodes.get(dir.as_path())
+      && self
+        .inode_watches
+        .get(inode)
+        .and_then(|watch| watch.verified_path.as_ref())
+        == Some(dir)
+      && dir_identity(dir) == Some(*inode)
+    {
+      return true;
+    }
+    self.arm_for_handoff(dir)
   }
 
   /// Re-arm the path even when it is in the plan: after a move that cached
@@ -267,13 +318,9 @@ impl DiskWatcher {
     #[cfg(target_os = "linux")]
     {
       use std::os::unix::fs::MetadataExt;
-      let Ok(after) = std::fs::metadata(&*path) else {
-        return false;
-      };
-      if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+      if !self.record_linux_inode(&path, Some((before.dev(), before.ino()))) {
         return false;
       }
-      self.set_linux_inode(dir, (after.dev(), after.ino()));
     }
     self.watch_patterns.insert(pattern);
     true
@@ -296,11 +343,13 @@ impl DiskWatcher {
         continue;
       }
       let os_path = os_dir_path(&pattern.path);
+      #[cfg(target_os = "linux")]
+      let before = dir_identity(&os_path);
       if let Some(watcher) = &mut self.inner
         && watcher.watch(os_path.as_std_path(), pattern.mode).is_ok()
       {
         #[cfg(target_os = "linux")]
-        self.record_linux_inode(&pattern.path, &os_path);
+        self.record_linux_inode(&os_path, before);
         self.watch_patterns.insert(pattern);
       }
     }
@@ -332,7 +381,7 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::Trigger) {
   );
 
   if event.need_rescan() {
-    trigger.analyzer.invalidate_all();
+    trigger.on_rescan();
   }
   if event.paths.is_empty() {
     return;

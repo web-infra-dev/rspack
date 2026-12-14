@@ -12,6 +12,8 @@ use crate::{
 };
 
 enum TriggerMessage {
+  #[cfg(target_os = "linux")]
+  RescanParentWatches,
   CheckParentSubscription(InternedPath),
   Event {
     path: InternedPath,
@@ -67,7 +69,16 @@ impl Trigger {
               )
               .await
             }
+            #[cfg(target_os = "linux")]
+            TriggerMessage::RescanParentWatches => {
+              recheck_revoked_parents(&manager, disk.as_ref(), rspack_paths::Utf8Path::new("/"));
+              None
+            }
             TriggerMessage::Event { path, kind, origin } => {
+              #[cfg(target_os = "linux")]
+              if kind == FsEventKind::Remove && matches!(origin, EventOrigin::Disk { .. }) {
+                recheck_revoked_parents(&manager, disk.as_ref(), &path);
+              }
               process_watch_event(
                 &manager,
                 &processor_analyzer,
@@ -99,6 +110,12 @@ impl Trigger {
     );
 
     Self { pending, analyzer }
+  }
+
+  pub(crate) fn on_rescan(&self) {
+    self.analyzer.invalidate_all();
+    #[cfg(target_os = "linux")]
+    let _ = self.pending.send(TriggerMessage::RescanParentWatches);
   }
 
   pub(crate) fn check_parent_subscription(&self, child: InternedPath) {
@@ -142,5 +159,23 @@ impl Trigger {
     let _ = self
       .pending
       .send(TriggerMessage::Attached { dep, raw, kind });
+  }
+}
+
+#[cfg(target_os = "linux")]
+fn recheck_revoked_parents(
+  manager: &WatcherManager,
+  disk: Option<&Arc<Mutex<DiskWatcher>>>,
+  path: &rspack_paths::Utf8Path,
+) {
+  let Some(disk) = disk else { return };
+  let revoked = disk
+    .lock()
+    .expect("lock disk watcher")
+    .invalidate_parent_watches(path);
+  for parent in revoked {
+    for child in manager.waiting_children(&parent) {
+      manager.check_parent_subscription(child);
+    }
   }
 }
