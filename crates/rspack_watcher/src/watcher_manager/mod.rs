@@ -93,6 +93,7 @@ pub struct WatcherManager {
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) absent_dws: InternedPathDashSet,
+  swept_absent_subtrees: InternedPathDashSet,
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
   pub(crate) closed: Arc<AtomicBool>,
@@ -110,6 +111,7 @@ impl WatcherManager {
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
       absent_dws: InternedPathDashSet::default(),
+      swept_absent_subtrees: InternedPathDashSet::default(),
       ignored,
       follow_symlinks,
       closed: Arc::new(AtomicBool::new(false)),
@@ -138,6 +140,7 @@ impl WatcherManager {
         *count = count.saturating_sub(1);
         if *count == 0 {
           counts.remove(&key);
+          self.swept_absent_subtrees.remove(&key);
         }
       }
     }
@@ -174,6 +177,9 @@ impl WatcherManager {
       .is_some()
     {
       self.record_ancestor_dw_remove(key);
+      if !self.has_descendant_dw(key) {
+        self.swept_absent_subtrees.remove(key);
+      }
     }
   }
 
@@ -272,6 +278,34 @@ impl WatcherManager {
       .read()
       .expect("ancestor_dw_counts poisoned")
       .contains_key(norm)
+  }
+
+  pub(crate) fn is_subtree_swept(&self, norm: &InternedPath) -> bool {
+    if self.swept_absent_subtrees.is_empty() {
+      return false;
+    }
+    norm.ancestors().any(|ancestor| {
+      self
+        .swept_absent_subtrees
+        .contains(&normalize_dir_path(&InternedPath::from(ancestor)))
+    })
+  }
+
+  pub(crate) fn mark_subtree_swept(&self, norm: &InternedPath) {
+    if self.directories.contains_key(norm) || self.has_descendant_dw(norm) {
+      self.swept_absent_subtrees.insert(norm.clone());
+    }
+  }
+
+  pub(crate) fn clear_swept_absent_ancestors(&self, path: &InternedPath) {
+    if self.swept_absent_subtrees.is_empty() {
+      return;
+    }
+    for ancestor in path.ancestors() {
+      self
+        .swept_absent_subtrees
+        .remove(&normalize_dir_path(&InternedPath::from(ancestor)));
+    }
   }
 
   pub(crate) fn parent_missing_logical_paths(&self, norm: &InternedPath) -> InternedPathSet {
