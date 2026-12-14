@@ -32,7 +32,7 @@ use executor::{Aggregated, Executor};
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
 use rspack_error::Result;
-use rspack_paths::{InternedPath, InternedPathMap};
+use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet as HashSet;
 use subscriptions::SubscriptionState;
 use tokio::sync::{mpsc, oneshot};
@@ -161,37 +161,16 @@ pub(crate) fn spawn_current_thread_runtime(
     .expect("spawn watcher thread");
 }
 
-#[inline(never)]
 fn merge_watch_patterns(
   explicit: Vec<WatchPattern>,
   nested_dirs: Vec<InternedPath>,
-) -> Vec<WatchPattern> {
-  let mut by_path: InternedPathMap<notify::RecursiveMode> =
-    InternedPathMap::with_capacity_and_hasher(
-      explicit.len() + nested_dirs.len(),
-      Default::default(),
-    );
-  for pattern in explicit {
-    let key = watcher_manager::normalize_dir_path(&pattern.path);
-    by_path
-      .entry(key)
-      .and_modify(|mode| {
-        if pattern.mode == notify::RecursiveMode::Recursive {
-          *mode = notify::RecursiveMode::Recursive;
-        }
-      })
-      .or_insert(pattern.mode);
-  }
-  for path in nested_dirs {
-    let key = watcher_manager::normalize_dir_path(&path);
-    by_path
-      .entry(key)
-      .or_insert(notify::RecursiveMode::NonRecursive);
-  }
-  by_path
+) -> impl Iterator<Item = WatchPattern> {
+  explicit
     .into_iter()
-    .map(|(path, mode)| WatchPattern { path, mode })
-    .collect()
+    .chain(nested_dirs.into_iter().map(|path| WatchPattern {
+      path,
+      mode: notify::RecursiveMode::NonRecursive,
+    }))
 }
 
 enum WatcherOp {
@@ -522,7 +501,7 @@ impl FsWatcherInner {
         Vec::new()
       };
       let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
-      disk_watcher.watch(watch_patterns.into_iter())
+      disk_watcher.watch(watch_patterns)
     };
     if let Err(error) = watch_result {
       self.analyzer.invalidate_all();
