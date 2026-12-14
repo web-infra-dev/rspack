@@ -11,5 +11,7 @@ it('relativizes plain paths and preserves identifier separators', () => {
   );
   expect(relative('!!/app/a.js|')).toBe('!!./a.js|');
   expect(relative('')).toBe('');
-  expect(makePathsRelative('C:\\app', 'C:\\app\\a.js')).toBe('./a.js');
+  expect(makePathsRelative('C:\\app', 'C:\\app\\a.js', undefined)).toBe(
+    './a.js',
+  );
 });
