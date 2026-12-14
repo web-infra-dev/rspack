@@ -165,11 +165,27 @@ export default [
 				}
 			};
 		},
-		compiler(_context, compiler) {
+		compiler(context, compiler) {
 			compiler.outputFileSystem = null;
+			const events = [];
+			context.setValue("emitEvents", events);
+			compiler.hooks.emit.tap("NoOutput", () => {
+				events.push("emit");
+			});
+			compiler.hooks.assetEmitted.tap("NoOutput", (filename, info) => {
+				events.push(filename);
+				expect(info.targetPath).toBe(context.getDist("no-output/bundle.js"));
+				expect(info.content).toEqual(info.source.buffer());
+			});
+			compiler.hooks.afterEmit.tap("NoOutput", () => {
+				events.push("afterEmit");
+			});
 		},
 		check({ context, stats }) {
-			expect(stats.assets.some(asset => asset.name === "bundle.js")).toBe(true);
+			expect(context.getValue("emitEvents")).toEqual(["emit", "bundle.js", "afterEmit"]);
+			expect(stats.assets).toContainEqual(
+				expect.objectContaining({ name: "bundle.js", emitted: true })
+			);
 			expect(fs.existsSync(context.getDist("no-output"))).toBe(false);
 		}
 	}

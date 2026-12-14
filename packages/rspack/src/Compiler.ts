@@ -959,7 +959,7 @@ class Compiler {
         this.#rawOptions,
         this.#builtinPlugins,
         this.#registers,
-        getOutputFileSystemForBinding(this),
+        getOutputFileSystemForBinding(this.outputFileSystem),
         this.intermediateFileSystem
           ? ThreadsafeIntermediateNodeFS.__to_binding(
               this.intermediateFileSystem,

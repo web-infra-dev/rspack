@@ -122,7 +122,9 @@ use rspack_core::{
   ModuleIdentifier, Plugin, PluginExt,
 };
 use rspack_error::Diagnostic;
-use rspack_fs::{IntermediateFileSystem, NativeFileSystem, ReadableFileSystem, WritableFileSystem};
+use rspack_fs::{
+  IntermediateFileSystem, NativeFileSystem, NoopFileSystem, ReadableFileSystem, WritableFileSystem,
+};
 use rspack_tasks::{CURRENT_COMPILER_CONTEXT, CompilerContext, within_compiler_context_sync};
 use rustc_hash::{FxHashMap, FxHashSet};
 use swc_core::common::util::take::Take;
@@ -168,6 +170,8 @@ pub const EXPECTED_RSPACK_CORE_VERSION: &str = rspack_workspace::rspack_pkg_vers
 pub enum OutputFileSystemKind {
   #[napi(value = "NativeFileSystem")]
   Native,
+  #[napi(value = "NoopFileSystem")]
+  Noop,
 }
 
 thread_local! {
@@ -406,6 +410,7 @@ impl JsCompiler {
             }
             Arc::new(NativeFileSystem::new(false))
           }
+          Either::A(OutputFileSystemKind::Noop) => Arc::new(NoopFileSystem),
           Either::B(fs) => Arc::new(NodeFileSystem::new(fs).to_napi_result_with_message(|e| {
             format!("Failed to create writable filesystem: {e}")
           })?),

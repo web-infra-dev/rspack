@@ -7,6 +7,11 @@ use crate::file_metadata::FilePermissions;
 
 #[async_trait::async_trait]
 pub trait WritableFileSystem: Debug + Send + Sync {
+  /// Whether writes can be skipped without materializing their contents.
+  fn is_noop(&self) -> bool {
+    false
+  }
+
   /// Creates a new, empty directory at the provided path.
   ///
   /// NOTE: If a parent of the given path doesn’t exist, this function is supposed to return an error.

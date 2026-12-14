@@ -39,8 +39,12 @@ const originalOutputMethods = (
   ] as const
 ).map((method) => [method, nodeOutputFileSystem[method]] as const);
 
-export function getOutputFileSystemForBinding(compiler: Compiler) {
-  const { outputFileSystem } = compiler;
+export function getOutputFileSystemForBinding(
+  outputFileSystem: OutputFileSystem | null | undefined,
+) {
+  if (!outputFileSystem) {
+    return binding.OutputFileSystemKind.Noop;
+  }
   const nativeOutputFileSystem = binding.nativeOutputFileSystem;
   if (
     nativeOutputFileSystem !== undefined &&
@@ -52,7 +56,7 @@ export function getOutputFileSystemForBinding(compiler: Compiler) {
   ) {
     return nativeOutputFileSystem;
   }
-  return ThreadsafeOutputNodeFS.__to_binding(outputFileSystem ?? undefined);
+  return ThreadsafeOutputNodeFS.__to_binding(outputFileSystem);
 }
 
 export interface NodeEnvironmentPluginOptions {

@@ -63,7 +63,7 @@ export type CompilerId = number;
 export type CompilationId = number;
 
 /** @internal */
-export declare const nativeOutputFileSystem: OutputFileSystemKind | undefined;
+export declare const nativeOutputFileSystem: OutputFileSystemKind.Native | undefined;
 
 /* -- banner.d.ts end -- */
 
@@ -1997,6 +1997,7 @@ export declare function normalModuleSetMatchResource(module: Module, value: stri
 /** @internal */
 export declare enum OutputFileSystemKind {
   Native = 'NativeFileSystem',
+  Noop = 'NoopFileSystem',
 }
 
 export interface PathWithInfo {
