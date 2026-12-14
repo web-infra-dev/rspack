@@ -64,6 +64,7 @@ impl WatcherManager {
   ) -> Option<FileAttachOutcome> {
     let target_path = target.as_interned();
     let dir = DirectoryWatcher::owner(target_path)?;
+    self.clear_swept_absent_ancestors(&dir);
     let mut dw = self.watcher_mut(&dir);
     dw.entry_subscribers_mut()
       .add(target, kind, logical_path, start_time);
@@ -118,6 +119,7 @@ impl WatcherManager {
 
     if is_dir {
       self.absent_dws.remove(&norm);
+      self.clear_swept_absent_ancestors(&norm);
       if is_symlink {
         self.attach_symlink_parent_watch(&norm, false);
       }
@@ -171,6 +173,7 @@ impl WatcherManager {
           }
         };
         self.absent_dws.remove(&child_dir);
+        self.clear_swept_absent_ancestors(&child_dir);
         events.extend(attach.events);
         if attach.needs_scan {
           dirs_to_scan.push(child_dir);
@@ -251,6 +254,7 @@ impl WatcherManager {
       return false;
     }
     self.absent_dws.remove(&norm);
+    self.clear_swept_absent_ancestors(&norm);
     added
   }
 }

@@ -19,9 +19,9 @@ import {
   type LoaderSyncRequestMap,
   RequestType,
   type WorkerArgs,
-} from '../../src/loader-runner/protocol';
-import { attachLoaderTaskServer } from '../../src/loader-runner/service';
-import worker from '../../src/loader-runner/worker';
+} from '../../src/loader-runner/parallel-v1/protocol';
+import { attachLoaderTaskServer } from '../../src/loader-runner/parallel-v1/service';
+import worker from '../../src/loader-runner/parallel-v1/worker';
 import { WorkerRpcClient } from '../../src/util/worker/client';
 import type { WorkerError } from '../../src/util/worker/types';
 
@@ -45,6 +45,7 @@ async function runWorkerLoaderTest(options: {
   loaderFileName: string;
   loaderCode: string;
   handleIncomingRequest: HandleIncomingRequest;
+  loaderContextOverrides?: Record<string, any>;
   onPorts?: (ports: { mainPort: MessagePort; workerPort: MessagePort }) => void;
   verify: (promise: Promise<WorkerArgs>) => Promise<void>;
 }) {
@@ -111,6 +112,7 @@ async function runWorkerLoaderTest(options: {
           rawRequest: './entry.js',
           buildInfo: {},
         },
+        ...options.loaderContextOverrides,
       } as any,
       workerData: { workerPort },
     });
@@ -342,5 +344,102 @@ describe('loader-runner WorkerRpcServer lifecycle', () => {
         await expect(promise).rejects.toThrow('second emitFile failed');
       },
     });
+  });
+
+  it('preserves serialized compiler and compilation fields and dynamic hash lookup', async () => {
+    await runWorkerLoaderTest({
+      loaderFileName: 'shim-fields-loader.mjs',
+      loaderContextOverrides: {
+        _compiler: {
+          options: {
+            mode: 'production',
+            experiments: { css: true, customExp: 'kept' },
+          },
+          customField: 42,
+        },
+        _compilation: {
+          hash: 'abc123',
+          options: {
+            output: {
+              environment: { arrowFunction: false },
+              publicPath: '/static/',
+            },
+          },
+          outputOptions: {
+            environment: { arrowFunction: true },
+            hashFunction: 'xxhash64',
+          },
+          customCompilationField: 'ok',
+        },
+      },
+      loaderCode: [
+        'export default function() {',
+        '  const before = this.utils.createHash().update("a").digest("hex").length;',
+        '  this._compilation.outputOptions = {',
+        '    ...this._compilation.outputOptions,',
+        '    hashFunction: "sha256",',
+        '  };',
+        '  const after = this.utils.createHash().update("a").digest("hex").length;',
+        '  return JSON.stringify({',
+        '    mode: this._compiler.options.mode,',
+        '    css: this._compiler.options.experiments.css,',
+        '    customExp: this._compiler.options.experiments.customExp,',
+        '    customField: this._compiler.customField,',
+        '    hash: this._compilation.hash,',
+        '    environment: this._compilation.options.output.environment,',
+        '    outputEnvironment: this._compilation.outputOptions.environment,',
+        '    publicPath: this._compilation.options.output.publicPath,',
+        '    customCompilationField: this._compilation.customCompilationField,',
+        '    before,',
+        '    after,',
+        '  });',
+        '}',
+      ].join('\n'),
+      handleIncomingRequest: () => undefined,
+      async verify(promise) {
+        await expect(promise).resolves.toEqual([
+          JSON.stringify({
+            mode: 'production',
+            css: true,
+            customExp: 'kept',
+            customField: 42,
+            hash: 'abc123',
+            environment: { arrowFunction: false },
+            outputEnvironment: { arrowFunction: true },
+            publicPath: '/static/',
+            customCompilationField: 'ok',
+            before: 16,
+            after: 64,
+          }),
+        ]);
+      },
+    });
+  });
+
+  it('reports done-error when flushing an uncloneable log entry fails', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      await runWorkerLoaderTest({
+        loaderFileName: 'uncloneable-log-loader.mjs',
+        loaderCode: [
+          'export default function(source) {',
+          '  this.getLogger("test").log(() => {});',
+          '  return source;',
+          '}',
+        ].join('\n'),
+        handleIncomingRequest: () => undefined,
+        async verify(promise) {
+          await expect(promise).rejects.toThrow(/could not be cloned/i);
+          expect(unhandled).toEqual([]);
+        },
+      });
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });
