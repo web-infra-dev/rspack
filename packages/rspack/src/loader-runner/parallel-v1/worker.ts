@@ -4,7 +4,6 @@ import type { MessagePort } from 'node:worker_threads';
 import { JsLoaderState } from '@rspack/binding';
 import type { LoaderContext } from '../../config';
 import type { ResolveCallback } from '../../config/adapterRuleUse';
-import { Logger } from '../../logging/Logger';
 import type { NormalModule } from '../../NormalModule';
 import { WorkerRpcClient } from '../../util/worker/client';
 import { serializeError } from '../../util/worker/error';
@@ -27,57 +26,16 @@ import {
 import {
   createWorkerCompilation,
   createWorkerCompiler,
+  createWorkerLogger,
   type WorkerCompilerOptions,
+  type WorkerLogEntry,
 } from '../workerShared';
 import {
   type LoaderNotificationMap,
   type LoaderRequestMap,
   type LoaderSyncRequestMap,
   RequestType,
-  type WorkerLogEntry,
 } from './protocol';
-
-function resolveLoggerName(
-  name: string | (() => string),
-  errorMessage: string,
-): string {
-  const resolved = typeof name === 'function' ? name() : name;
-  if (!resolved) {
-    throw new TypeError(errorMessage);
-  }
-  return resolved;
-}
-
-function createWorkerLogger(
-  name: string | (() => string),
-  pendingLogs: WorkerLogEntry[],
-): Logger {
-  if (!name) {
-    throw new TypeError('Compilation.getLogger(name) called without a name');
-  }
-  let cachedName: string | undefined;
-  const getName = () =>
-    (cachedName ??= resolveLoggerName(
-      name,
-      'Compilation.getLogger(name) called with a function not returning a name',
-    ));
-  return new Logger(
-    (type, args) => {
-      pendingLogs.push({ name: getName(), type, args });
-    },
-    (childName) =>
-      createWorkerLogger(
-        typeof name === 'function' || typeof childName === 'function'
-          ? () =>
-              `${getName()}/${resolveLoggerName(
-                childName,
-                'Logger.getChildLogger(name) called with a function not returning a name',
-              )}`
-          : `${name}/${childName}`,
-        pendingLogs,
-      ),
-  );
-}
 
 interface WorkerOptions {
   loaderContext: LoaderContext & {

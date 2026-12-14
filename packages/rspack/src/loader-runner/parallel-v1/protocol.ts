@@ -1,12 +1,6 @@
-import type { LogTypeEnum } from '../../logging/Logger';
 import type { ResolveRequest } from '../../Resolver';
 import type { WorkerError } from '../../util/worker/types';
-
-export interface WorkerLogEntry {
-  name: string;
-  type: LogTypeEnum;
-  args: any[];
-}
+import type { WorkerLogEntry } from '../workerShared';
 
 export enum RequestType {
   AddDependency = 'AddDependency',
