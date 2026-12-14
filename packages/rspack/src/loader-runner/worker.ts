@@ -1,15 +1,11 @@
 import fs from 'node:fs';
-import { promisify } from 'node:util';
 import type { MessagePort } from 'node:worker_threads';
 
 import { JsLoaderState } from '@rspack/binding';
-import type { Logger } from '../logging/Logger';
-import type { NormalModule } from '../NormalModule';
 import type { LoaderContext } from '../config';
 import type { ResolveCallback } from '../config/adapterRuleUse';
-import * as swc from '../swc';
-import { cleverMerge } from '../util/cleverMerge';
-import { createHash } from '../util/createHash';
+import type { Logger } from '../logging/Logger';
+import type { NormalModule } from '../NormalModule';
 import { WorkerRpcClient } from '../util/worker/client';
 import { serializeError } from '../util/worker/error';
 import {
@@ -17,7 +13,6 @@ import {
   invalidateCodeFilterTextCache,
   matchesCodeFilter,
 } from './codeFilter';
-import loadLoader from './loadLoader';
 import {
   type LoaderNotificationMap,
   type LoaderRequestMap,
@@ -29,7 +24,17 @@ import {
   defineLoaderDataProperty,
   defineLoaderRequestProperties,
 } from './shared';
-import { convertArgs, getLoaderOptions, runSyncOrAsync } from './utils';
+import {
+  convertArgs,
+  getLoaderOptions,
+  loadLoader,
+  runSyncOrAsync,
+} from './utils';
+import {
+  createWorkerCompilation,
+  createWorkerCompiler,
+  type WorkerCompilerOptions,
+} from './workerShared';
 
 interface WorkerOptions {
   loaderContext: LoaderContext & {
@@ -43,11 +48,6 @@ interface WorkerOptions {
     workerPort: MessagePort;
   };
 }
-
-const loadLoaderAsync: (
-  loaderObject: any,
-  loaderContext: any,
-) => Promise<void> = promisify(loadLoader);
 
 type LoaderWorkerRpcClient = WorkerRpcClient<
   LoaderRequestMap,
@@ -248,84 +248,48 @@ async function loaderImpl(
     },
   };
 
+  const initialCompilation = loaderContext._compilation as unknown as {
+    hash: string | null;
+    options?: {
+      output?: {
+        environment?: WorkerCompilerOptions['outputOptions']['environment'];
+      };
+    };
+    outputOptions?: Partial<WorkerCompilerOptions['outputOptions']>;
+  };
+  const outputOptions = {
+    ...initialCompilation?.outputOptions,
+    environment:
+      initialCompilation?.outputOptions?.environment ??
+      initialCompilation?.options?.output?.environment,
+  } as WorkerCompilerOptions['outputOptions'];
   loaderContext.utils = createLoaderUtils(
     loaderContext.context,
     undefined,
-    () => loaderContext._compilation.outputOptions.hashFunction,
+    () => loaderContext._compilation?.outputOptions?.hashFunction,
   );
-
-  loaderContext._compiler = {
-    ...loaderContext._compiler,
-    rspack: {
-      version: WEBPACK_VERSION,
-      rspackVersion: RSPACK_VERSION,
-      // @ts-expect-error: some properties are missing.
-      experiments: {
-        swc,
-      },
-    },
-    // @ts-expect-error: some properties are missing.
-    webpack: {
-      version: WEBPACK_VERSION,
-      rspackVersion: RSPACK_VERSION,
-      util: {
-        createHash,
-        cleverMerge,
-      },
-    },
-  };
-
-  loaderContext._compilation = {
-    ...loaderContext._compilation,
-    getPath(filename, data = {}) {
-      if (!data.hash) {
-        data = {
-          hash: loaderContext._compilation.hash ?? undefined,
-          ...data,
-        };
-      }
-      const template =
-        typeof filename === 'function' ? filename(data) : filename;
-      return sendSync(RequestType.CompilationGetPath, template, data);
-    },
-    getPathWithInfo(filename, data = {}) {
-      if (!data.hash) {
-        data = {
-          hash: loaderContext._compilation.hash ?? undefined,
-          ...data,
-        };
-      }
-      const info = {};
-      const template =
-        typeof filename === 'function' ? filename(data, info) : filename;
-      const result = sendSync(
-        RequestType.CompilationGetPathWithInfo,
-        template,
-        data,
-        info,
-      );
-      Object.assign(info, result.info);
-      return { path: result.path, info };
-    },
-    getAssetPath(filename, data = {}) {
-      const template =
-        typeof filename === 'function' ? filename(data) : filename;
-      return sendSync(RequestType.CompilationGetAssetPath, template, data);
-    },
-    getAssetPathWithInfo(filename, data = {}) {
-      const info = {};
-      const template =
-        typeof filename === 'function' ? filename(data, info) : filename;
-      const result = sendSync(
+  loaderContext._compiler = createWorkerCompiler(
+    loaderContext._compiler?.options?.experiments?.css,
+    loaderContext._compiler as Record<string, any> | undefined,
+  ) as unknown as LoaderContext['_compiler'];
+  loaderContext._compilation = createWorkerCompilation({
+    base: initialCompilation,
+    getHash: () => initialCompilation?.hash ?? null,
+    outputOptions,
+    getPath: (template, data) =>
+      sendSync(RequestType.CompilationGetPath, template, data),
+    getPathWithInfo: (template, data, info) =>
+      sendSync(RequestType.CompilationGetPathWithInfo, template, data, info),
+    getAssetPath: (template, data) =>
+      sendSync(RequestType.CompilationGetAssetPath, template, data),
+    getAssetPathWithInfo: (template, data, info) =>
+      sendSync(
         RequestType.CompilationGetAssetPathWithInfo,
         template,
         data,
         info,
-      );
-      Object.assign(info, result.info);
-      return { path: result.path, info };
-    },
-  } as LoaderContext['_compilation'];
+      ),
+  }) as unknown as LoaderContext['_compilation'];
 
   const _module = loaderContext._module as any;
   const buildInfo: Record<string, unknown> = { ...(_module.buildInfo ?? {}) };
@@ -402,7 +366,7 @@ async function loaderImpl(
           continue;
         }
 
-        await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
+        await loadLoader(currentLoaderObject, undefined);
         const fn = currentLoaderObject.pitch;
         currentLoaderObject.pitchExecuted = true;
         if (!fn) continue;
@@ -448,7 +412,7 @@ async function loaderImpl(
 
         if (shouldYieldToMainThread(currentLoaderObject)) break;
 
-        await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
+        await loadLoader(currentLoaderObject, undefined);
         const fn = currentLoaderObject.normal;
         currentLoaderObject.normalExecuted = true;
         if (!fn) continue;
