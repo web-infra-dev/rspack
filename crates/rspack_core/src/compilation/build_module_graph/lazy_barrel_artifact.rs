@@ -19,7 +19,7 @@ pub enum ForwardId {
 
 #[cacheable]
 #[derive(Debug, Clone)]
-enum ForwardedIdSet {
+pub(crate) enum ForwardedIdSet {
   All,
   IdSet(#[cacheable(with=AsVec<AsPreset>)] FxHashSet<Atom>),
 }
@@ -396,20 +396,28 @@ impl ModuleToLazyMake {
     }
   }
 
-  pub fn unlazy_dependencies(
-    &mut self,
+  pub(crate) fn resolve_unlazy_ids(
+    &self,
     original_module: ModuleIdentifier,
     dependencies: &[DependencyRef],
-    module_graph: &mut ModuleGraph,
-  ) -> Vec<(ModuleIdentifier, Vec<DependencyId>)> {
+    module_graph: &ModuleGraph,
+  ) -> Option<ForwardedIdSet> {
     if self
       .modules
       .get(&original_module)
       .is_none_or(|state| matches!(state.forwarded_ids, ForwardedIdSet::All))
     {
-      return vec![];
+      return None;
     }
-    let ids = self.resolve_forwarded_ids(dependencies, module_graph, true);
+    Some(self.resolve_forwarded_ids(dependencies, module_graph, true))
+  }
+
+  pub(crate) fn unlazy_dependencies(
+    &mut self,
+    original_module: ModuleIdentifier,
+    ids: ForwardedIdSet,
+    module_graph: &mut ModuleGraph,
+  ) -> Vec<(ModuleIdentifier, Vec<DependencyId>)> {
     self.propagate_forwarded_ids(original_module, ids, module_graph)
   }
 
