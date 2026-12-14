@@ -1156,6 +1156,8 @@ impl ModuleCodeTemplate {
       && let Some(chunk) = chunk_group.get_hmr_loading_chunk(compilation)
     {
       vec![chunk]
+    } else if let Some(chunks) = block.narrowed_loading_chunks(compilation) {
+      chunks.collect()
     } else {
       chunk_group
         .get_loading_chunks(compilation)

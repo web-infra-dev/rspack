@@ -5,7 +5,7 @@ use rspack_collections::{Identifier, IdentifierHasher};
 use rspack_hash::{RspackHash, RspackHasher};
 
 use crate::{
-  BoxDependency, Compilation, Dependency, DependencyId, DependencyLocation, DependencyRef,
+  BoxDependency, Chunk, Compilation, Dependency, DependencyId, DependencyLocation, DependencyRef,
   GroupOptions, Module, ModuleIdentifier, RuntimeSpec,
 };
 
@@ -286,6 +286,18 @@ impl AsyncDependenciesBlock {
     &self.request
   }
 
+  pub(crate) fn narrowed_loading_chunks<'a>(
+    &self,
+    compilation: &'a Compilation,
+  ) -> Option<impl Iterator<Item = &'a Chunk>> {
+    let graph = &compilation.build_chunk_graph_artifact;
+    graph
+      .chunk_graph
+      .block_loading_chunks
+      .get(&self.id)
+      .map(|keys| keys.iter().map(|key| graph.chunk_by_ukey.expect_get(key)))
+  }
+
   pub fn update_hash(
     &self,
     hasher: &mut RspackHasher,
@@ -305,6 +317,11 @@ impl AsyncDependenciesBlock {
         && let Some(chunk) = chunk_group.get_hmr_loading_chunk(compilation)
       {
         chunk.expect_id().hash(hasher);
+      } else if let Some(chunks) = self.narrowed_loading_chunks(compilation) {
+        "narrowChunkLoading".hash(hasher);
+        for chunk in chunks {
+          chunk.expect_id().hash(hasher);
+        }
       } else {
         chunk_group.id(compilation).hash(hasher);
       }
