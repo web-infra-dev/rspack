@@ -1,5 +1,5 @@
 asset main-xxx.js xx KiB [emitted] [immutable] (name: main)
-asset 860-xxx.js xx bytes [emitted] [immutable]
+asset 8-xxx.js xx bytes [emitted] [immutable]
 runtime modules xx KiB 4 modules
 cacheable modules xx bytes
   ./index.js xx bytes [built] [code generated]

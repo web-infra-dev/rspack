@@ -1547,6 +1547,7 @@ export const normalModuleGetResource = __napiModule.exports.normalModuleGetResou
 export const normalModuleGetResourceResolveData = __napiModule.exports.normalModuleGetResourceResolveData
 export const normalModuleGetUserRequest = __napiModule.exports.normalModuleGetUserRequest
 export const normalModuleSetMatchResource = __napiModule.exports.normalModuleSetMatchResource
+export const OutputFileSystemKind = __napiModule.exports.OutputFileSystemKind
 export const RawJavascriptParserCommonjsExports = __napiModule.exports.RawJavascriptParserCommonjsExports
 export const RawRuleSetConditionType = __napiModule.exports.RawRuleSetConditionType
 export const RawSyncModuleIdsPluginMode = __napiModule.exports.RawSyncModuleIdsPluginMode

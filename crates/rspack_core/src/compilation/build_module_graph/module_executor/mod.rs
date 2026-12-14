@@ -65,8 +65,10 @@ pub struct ModuleExecutor {
 
 impl Default for ModuleExecutor {
   fn default() -> Self {
+    let mut make_artifact = BuildModuleGraphArtifact::new();
+    make_artifact.module_to_lazy_make.eager_on_star_reexports = true;
     Self {
-      make_artifact: StealCell::new(BuildModuleGraphArtifact::new()),
+      make_artifact: StealCell::new(make_artifact),
       entries: Default::default(),
       exports_info_artifact: StealCell::new(Default::default()),
       has_build_cycle: false,

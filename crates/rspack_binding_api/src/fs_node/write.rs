@@ -133,6 +133,10 @@ impl WritableFileSystem for NodeFileSystem {
     }
   }
 
+  async fn lstat(&self, file: &Utf8Path) -> Result<FileMetadata> {
+    ReadableFileSystem::symlink_metadata(self, file).await
+  }
+
   async fn set_permissions(&self, path: &Utf8Path, perm: FilePermissions) -> Result<()> {
     if let Some(mode) = perm.into_mode()
       && let Some(chmod) = &self.0.chmod

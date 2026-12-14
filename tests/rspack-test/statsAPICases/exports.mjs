@@ -43,7 +43,7 @@ export default {
 			        main,
 			      ],
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      emitted: true,
 			      filteredRelated: 0,
@@ -79,8 +79,8 @@ export default {
 			        main.js,
 			      ],
 			      filteredModules: undefined,
-			      hash: 90933ef32dcd9dfa,
-			      id: 889,
+			      hash: a462f92155c1313d,
+			      id: 6,
 			      idHints: Array [],
 			      initial: true,
 			      modules: Array [
@@ -91,7 +91,7 @@ export default {
 			          cacheable: true,
 			          cached: false,
 			          chunks: Array [
-			            889,
+			            6,
 			          ],
 			          codeGenerated: true,
 			          dependent: false,
@@ -100,7 +100,7 @@ export default {
 			          failed: false,
 			          filteredModules: undefined,
 			          filteredReasons: undefined,
-			          id: 19,
+			          id: S,
 			          identifier: <TEST_ROOT>/fixtures/esm/abc.js|03380b8b9c8c2fbd,
 			          index: 0,
 			          index2: 3,
@@ -456,7 +456,7 @@ export default {
 			      childAssets: Object {},
 			      children: Object {},
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      filteredAssets: 0,
 			      isOverSizeLimit: false,
@@ -467,7 +467,7 @@ export default {
 			  errorsCount: 0,
 			  filteredAssets: undefined,
 			  filteredModules: undefined,
-			  hash: e31d04ef3de78625,
+			  hash: b0b753f54ba16bb8,
 			  modules: Array [
 			    Object {
 			      assets: Array [],
@@ -518,7 +518,7 @@ export default {
 			      cacheable: true,
 			      cached: false,
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      codeGenerated: true,
 			      dependent: undefined,
@@ -527,7 +527,7 @@ export default {
 			      failed: false,
 			      filteredModules: undefined,
 			      filteredReasons: undefined,
-			      id: 19,
+			      id: S,
 			      identifier: <TEST_ROOT>/fixtures/esm/abc.js|03380b8b9c8c2fbd,
 			      index: 0,
 			      index2: 3,
@@ -1079,7 +1079,7 @@ export default {
 			      cacheable: true,
 			      cached: false,
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      codeGenerated: true,
 			      dependent: false,
@@ -1121,7 +1121,7 @@ export default {
 			      cacheable: true,
 			      cached: false,
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      codeGenerated: true,
 			      dependent: false,
@@ -1163,7 +1163,7 @@ export default {
 			      cacheable: true,
 			      cached: false,
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      codeGenerated: true,
 			      dependent: false,
@@ -1213,7 +1213,7 @@ export default {
 			      childAssets: Object {},
 			      children: Object {},
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      filteredAssets: 0,
 			      isOverSizeLimit: false,
