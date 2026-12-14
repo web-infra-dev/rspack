@@ -396,7 +396,7 @@ impl ModuleToLazyMake {
     }
   }
 
-  pub(crate) fn resolve_unlazy_ids(
+  pub(crate) fn requested_forwarded_ids(
     &self,
     original_module: ModuleIdentifier,
     dependencies: &[DependencyRef],
@@ -410,15 +410,6 @@ impl ModuleToLazyMake {
       return None;
     }
     Some(self.resolve_forwarded_ids(dependencies, module_graph, true))
-  }
-
-  pub(crate) fn unlazy_dependencies(
-    &mut self,
-    original_module: ModuleIdentifier,
-    ids: ForwardedIdSet,
-    module_graph: &mut ModuleGraph,
-  ) -> Vec<(ModuleIdentifier, Vec<DependencyId>)> {
-    self.propagate_forwarded_ids(original_module, ids, module_graph)
   }
 
   fn resolve_forwarded_ids(
@@ -451,7 +442,7 @@ impl ModuleToLazyMake {
     ForwardedIdSet::IdSet(ids)
   }
 
-  fn propagate_forwarded_ids(
+  pub(crate) fn propagate_forwarded_ids(
     &mut self,
     module: ModuleIdentifier,
     ids: ForwardedIdSet,

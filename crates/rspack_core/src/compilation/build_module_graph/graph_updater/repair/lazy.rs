@@ -10,10 +10,10 @@ pub fn process_unlazy_dependencies(
   module_to_lazy_make: &mut ModuleToLazyMake,
   module_graph: &mut ModuleGraph,
   original_module_identifier: ModuleIdentifier,
-  ids: ForwardedIdSet,
+  forwarded_ids: ForwardedIdSet,
 ) -> Vec<Box<dyn Task<TaskContext>>> {
   module_to_lazy_make
-    .unlazy_dependencies(original_module_identifier, ids, module_graph)
+    .propagate_forwarded_ids(original_module_identifier, forwarded_ids, module_graph)
     .into_iter()
     .map(|(original_module_identifier, dependencies)| {
       Box::new(ProcessDependenciesTask {
