@@ -1,4 +1,5 @@
 use std::{
+  io::ErrorKind,
   sync::Arc,
   time::{Duration, SystemTime},
 };
@@ -79,7 +80,11 @@ async fn read_dir_paths_with_retry(
         attempt += 1;
         tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt))).await;
       }
-      Ok(Err(_)) | Err(_) => return Some(DirPathsResult::Unreadable),
+      Ok(Err(err)) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+        return Some(DirPathsResult::Unreadable);
+      }
+      // A failed read alone doesn't establish that the subtree disappeared.
+      Ok(Err(_)) | Err(_) => return None,
     }
   }
 }
@@ -88,15 +93,18 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
   let manager = task.manager();
   let dir = task.dir();
   let parent_missing_logicals = manager.parent_missing_logical_paths(dir);
-  let Some((removed_subdirs, events)) = task.commit(|dw| {
-    let removed_subdirs = dw.clear_for_unreadable_scan();
+  let Some((subdirs, mut events)) = task.commit(|dw| {
+    let mut subdirs = manager.take_live_subtree(dir);
+    subdirs.retain(|child| child != dir);
+    let outcome = dw.clear_for_unreadable_scan();
+    subdirs.extend(outcome.subdirs);
     if dw.has_explicit_directory_sub() {
       manager.absent_dws.insert(dir.clone());
     }
-    let events = if initial {
+    let mut events: Vec<_> = if initial {
       dw.collect_unreadable_initial_missing(&parent_missing_logicals)
         .into_iter()
-        .map(|path| ScannedEvent {
+        .map(|path| ScannedEvent::Entry {
           path,
           kind: FsEventKind::Remove,
         })
@@ -104,11 +112,22 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
     } else {
       Vec::new()
     };
-    (removed_subdirs, events)
+    events.extend(
+      outcome
+        .removed_files
+        .into_iter()
+        .map(ScannedEvent::RemovedFile),
+    );
+    (subdirs, events)
   }) else {
     return DirectoryScanOutcome::Stop;
   };
-  manager.clear_removed_subdirs(removed_subdirs);
+  events.extend(
+    manager
+      .clear_removed_subdirs(subdirs)
+      .into_iter()
+      .map(ScannedEvent::RemovedFile),
+  );
 
   DirectoryScanOutcome::Done {
     events,
@@ -140,7 +159,7 @@ fn apply_scanned_entries(
         let (added, event) =
           dw.apply_scan_directory(&entry.path, birthtime, mtime, initial, min_dir_start_time);
         if let Some(kind) = event {
-          events.push(ScannedEvent {
+          events.push(ScannedEvent::Entry {
             path: entry.path,
             kind,
           });
@@ -158,7 +177,7 @@ fn apply_scanned_entries(
           diff.replaced_subdirs.push(file_norm);
         }
         if let Some(kind) = dw.apply_scan_file(&entry.path, mtime, initial, min_dir_start_time) {
-          events.push(ScannedEvent {
+          events.push(ScannedEvent::Entry {
             path: entry.path,
             kind,
           });
@@ -179,12 +198,12 @@ fn apply_scanned_entries(
     let had_sub = dw.entry_subscribers().has_file_or_missing(&stale);
     dw.set_missing(&stale, initial);
     if had_sub {
-      events.push(ScannedEvent {
+      events.push(ScannedEvent::Entry {
         path: stale,
         kind: FsEventKind::Remove,
       });
     } else if !initial && min_dir_start_time.is_some() {
-      events.push(ScannedEvent {
+      events.push(ScannedEvent::Entry {
         path: stale,
         kind: FsEventKind::Change,
       });
@@ -202,12 +221,12 @@ fn apply_scanned_entries(
     dw.set_missing(&stale_dir, initial);
     diff.removed_subdirs.push(stale_dir.clone());
     if had_sub {
-      events.push(ScannedEvent {
+      events.push(ScannedEvent::Entry {
         path: stale_dir,
         kind: FsEventKind::Remove,
       });
     } else if !initial && min_dir_start_time.is_some() {
-      events.push(ScannedEvent {
+      events.push(ScannedEvent::Entry {
         path: stale_dir,
         kind: FsEventKind::Change,
       });
@@ -216,7 +235,7 @@ fn apply_scanned_entries(
 
   if initial && dw.scan().is_initial() && !dw.scan().has_initial_scan_again() {
     for missing_path in dw.finish_initial_scan_and_collect_missing(&seen_paths) {
-      events.push(ScannedEvent {
+      events.push(ScannedEvent::Entry {
         path: missing_path,
         kind: FsEventKind::Remove,
       });
@@ -248,12 +267,13 @@ fn attach_discovered_children(
       let prev_exists = child.exists_on_disk;
       let was_initial = child.scan().is_initial();
       let turned_nested = child.attach_parent_context(dir.clone());
+      manager.mark_dw_live(&child);
       if !was_initial && prev_exists {
         let attach_events = if let Some(min_st) = min_dir_start_time {
           child
             .collect_directory_attach_events(min_st, false, child_mtime)
             .into_iter()
-            .map(|(path, kind)| ScannedEvent { path, kind })
+            .map(|(path, kind)| ScannedEvent::Entry { path, kind })
             .collect()
         } else {
           Vec::new()
@@ -392,7 +412,7 @@ pub(super) async fn scan_watched_directory(
     let real_dir_arg = real_dir.clone();
     let watched_paths = config.watched_paths;
     let follow_symlinks = manager.follow_symlinks;
-    tokio::task::spawn_blocking(move || {
+    let Ok(entries) = tokio::task::spawn_blocking(move || {
       stat_accepted_entries(
         real_dir_arg.as_ref(),
         accepted_paths,
@@ -401,13 +421,17 @@ pub(super) async fn scan_watched_directory(
       )
     })
     .await
-    .unwrap_or_default()
+    else {
+      return DirectoryScanOutcome::Stop;
+    };
+    entries
   };
 
   let min_dir_start_time = manager.min_ancestor_dir_start_time(dir);
   let mut events = Vec::new();
   let Some(diff) = task.commit(|dw| {
     dw.mark_exists_on_disk(true);
+    manager.mark_dw_live(dw);
     manager.absent_dws.remove(dir);
     if config.initial
       && let Some(mtime) = dir_mtime
@@ -419,7 +443,7 @@ pub(super) async fn scan_watched_directory(
       };
       if effective_start.is_some_and(|st| st > 0 && dir_time.safe_time >= st) {
         dw.record_observed_dir_time(dir_time);
-        events.push(ScannedEvent {
+        events.push(ScannedEvent::Entry {
           path: dir.clone(),
           kind: FsEventKind::Change,
         });
@@ -437,10 +461,20 @@ pub(super) async fn scan_watched_directory(
   };
 
   for stale_dir in diff.removed_subdirs {
-    manager.handle_directory_removed(&stale_dir);
+    events.extend(
+      manager
+        .handle_directory_removed(&stale_dir)
+        .into_iter()
+        .map(ScannedEvent::RemovedFile),
+    );
   }
   for replaced_dir in diff.replaced_subdirs {
-    manager.handle_directory_not_dir(&replaced_dir);
+    events.extend(
+      manager
+        .handle_directory_not_dir(&replaced_dir)
+        .into_iter()
+        .map(ScannedEvent::RemovedFile),
+    );
   }
 
   let (child_dirs, already_scanned_children) = if diff.discovered_child_dirs.is_empty() {

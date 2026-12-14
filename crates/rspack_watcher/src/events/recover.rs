@@ -5,11 +5,9 @@ use std::{
 
 use rspack_paths::InternedPath;
 
-use super::associations::{
-  PresentPathKind, UniqueEvents, collect_present_associations, collect_scanned_discoveries,
-};
+use super::associations::{PresentPathKind, UniqueEvents, collect_present_associations};
 use crate::{
-  EventBatch, FsEventKind,
+  EventBatch, FsEvent, FsEventKind,
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
   scan::{DirWatchHook, ScannedEvent, scan_directory_tree},
@@ -24,33 +22,43 @@ pub(super) struct RecoveryAccumulator {
 }
 
 impl RecoveryAccumulator {
-  fn record_scanned(&mut self, manager: &WatcherManager, scanned: Vec<ScannedEvent>) {
-    collect_scanned_discoveries(
-      manager,
-      scanned,
-      &mut self.recovered,
-      &mut self.dependencies,
-    );
-  }
-
-  fn record_reappeared_entries(&mut self, manager: &WatcherManager, scanned: Vec<ScannedEvent>) {
-    for ev in scanned {
-      let ev_kind = if ev.kind == FsEventKind::Change
-        && DirectoryWatcher::owner(&ev.path)
+  fn record_scanned(
+    &mut self,
+    manager: &WatcherManager,
+    scanned: Vec<ScannedEvent>,
+    reappeared_files: bool,
+  ) {
+    for event in scanned {
+      let (path, kind) = match event {
+        ScannedEvent::RemovedFile(logical) => {
+          let path = logical.into_interned();
+          self.recovered.push(path.clone(), FsEventKind::Remove);
+          self.dependencies.push(FsEvent {
+            path,
+            kind: FsEventKind::Remove,
+          });
+          continue;
+        }
+        ScannedEvent::Entry { path, kind } => (path, kind),
+      };
+      let norm = normalize_dir_path(&path);
+      let is_dir = !reappeared_files && manager.directories.contains_key(&norm);
+      let ev_kind = if reappeared_files
+        && kind == FsEventKind::Change
+        && DirectoryWatcher::owner(&path)
           .and_then(|owner_dir| manager.directories.get(&owner_dir))
           .is_some_and(|dw| {
-            dw.entry_subscribers().has_missing(&ev.path)
-              && !dw.entry_subscribers().has_file(&ev.path)
+            dw.entry_subscribers().has_missing(&path) && !dw.entry_subscribers().has_file(&path)
           }) {
         FsEventKind::Create
       } else {
-        ev.kind
+        kind
       };
       let assoc = collect_present_associations(
         manager,
-        &ev.path,
-        &normalize_dir_path(&ev.path),
-        PresentPathKind::FILE,
+        &path,
+        &norm,
+        PresentPathKind::from_is_dir(is_dir),
         ev_kind,
         None,
       );
@@ -72,7 +80,7 @@ pub(super) async fn scan_new_subdir(
 ) {
   let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
   let scanned = scan_directory_tree(manager, vec![norm.clone()], false, watch_hook).await;
-  acc.record_scanned(manager, scanned);
+  acc.record_scanned(manager, scanned, false);
 }
 
 /// Recover any absent explicit directories at or below `norm` (e.g. parent
@@ -105,7 +113,7 @@ pub(super) async fn recover_absent_explicit_dirs(
     }
     let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
     let scanned = scan_directory_tree(manager, vec![dir], false, watch_hook).await;
-    acc.record_scanned(manager, scanned);
+    acc.record_scanned(manager, scanned, false);
   }
 }
 
@@ -135,6 +143,7 @@ fn reattach_absent_explicit_dir(manager: &WatcherManager, dir: &InternedPath) ->
     let mtime = dir_lstat.as_ref().and_then(metadata_mtime);
     parent_dw.set_directory(dir, birthtime, mtime, false);
     parent_dw.scan_mut().record_live_update(dir);
+    manager.mark_dw_live(&parent_dw);
     linked_parent = Some(parent);
   }
   if let Some(mut dw) = manager.directories.get_mut(dir) {
@@ -143,6 +152,7 @@ fn reattach_absent_explicit_dir(manager: &WatcherManager, dir: &InternedPath) ->
     } else {
       dw.mark_exists_on_disk(true);
     }
+    manager.mark_dw_live(&dw);
   } else {
     return false;
   }
@@ -171,7 +181,7 @@ pub(super) async fn recover_reappeared_subtrees(
     .collect();
   if !candidate_dirs.is_empty() {
     let scanned = scan_directory_tree(manager, candidate_dirs, false, None).await;
-    acc.record_reappeared_entries(manager, scanned);
+    acc.record_scanned(manager, scanned, true);
   }
   if !already_scanned_new_subdir {
     let nested_candidates: Vec<InternedPath> = manager
@@ -186,7 +196,7 @@ pub(super) async fn recover_reappeared_subtrees(
     if !nested_candidates.is_empty() {
       let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
       let scanned = scan_directory_tree(manager, nested_candidates, false, watch_hook).await;
-      acc.record_scanned(manager, scanned);
+      acc.record_scanned(manager, scanned, false);
     }
   }
 }

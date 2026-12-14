@@ -15,7 +15,7 @@ use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 
 use crate::{
-  FsEventKind, ResolvedEvents,
+  FsEvent, FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
@@ -101,6 +101,7 @@ pub(crate) async fn process_watch_event(
         &target,
         RemoveOptions {
           initial_missing,
+          is_disk: matches!(origin, EventOrigin::Disk { .. }),
           is_scan: matches!(origin, EventOrigin::Scan),
           now,
         },
@@ -119,6 +120,7 @@ pub(crate) async fn process_watch_event(
 
   let PresentUpdate::Proceed {
     scan_new_subdir: needs_new_subdir_scan,
+    removed_files,
   } = update_present_entry(manager, &target, &entry, origin, appeared)
   else {
     return None;
@@ -150,6 +152,14 @@ pub(crate) async fn process_watch_event(
     effective_kind,
     (!matches!(origin, EventOrigin::Scan)).then_some(now),
   );
+  for logical in removed_files {
+    let event = FsEvent {
+      path: logical.into_interned(),
+      kind: FsEventKind::Remove,
+    };
+    assoc.raw.push(event.clone());
+    assoc.dependencies.push(event);
+  }
   assoc.dependencies.extend(recovery.dependencies);
 
   if matches!(origin, EventOrigin::Scan) {

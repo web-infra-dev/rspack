@@ -1,4 +1,5 @@
 mod attach;
+mod live_index;
 mod prune;
 mod time_info;
 
@@ -91,6 +92,7 @@ pub(crate) struct DirAttachOutcome {
 /// simultaneously, and never hold a shard guard across an `.await` point.
 pub struct WatcherManager {
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
+  live_index: RwLock<live_index::LiveDwIndex>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) absent_dws: InternedPathDashSet,
   pub(crate) ignored: Arc<IgnoredMatcher>,
@@ -108,6 +110,7 @@ impl WatcherManager {
   pub(crate) fn new(ignored: Arc<IgnoredMatcher>, follow_symlinks: bool) -> Self {
     Self {
       directories: Arc::new(InternedPathDashMap::default()),
+      live_index: RwLock::default(),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
       absent_dws: InternedPathDashSet::default(),
       ignored,
@@ -154,6 +157,9 @@ impl WatcherManager {
     });
     if inserted {
       self.record_ancestor_dw_insert(norm);
+      if guard.exists_on_disk {
+        self.mark_dw_live(&guard);
+      }
     }
     guard
   }
@@ -170,7 +176,13 @@ impl WatcherManager {
   ) {
     if self
       .directories
-      .remove_if_mut(key, |_, dw| update(dw))
+      .remove_if_mut(key, |_, dw| {
+        if !update(dw) {
+          return false;
+        }
+        self.remove_live_dw(key);
+        true
+      })
       .is_some()
     {
       self.record_ancestor_dw_remove(key);
@@ -218,6 +230,9 @@ impl WatcherManager {
     watcher.dir_subscribers_mut().add(&logical, start_time);
     watcher.set_nested_watching(true);
     watcher.mark_exists_on_disk(os_dir_path(&norm).is_dir());
+    if watcher.exists_on_disk {
+      self.mark_dw_live(&watcher);
+    }
     norm
   }
 

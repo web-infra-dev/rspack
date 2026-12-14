@@ -10,6 +10,7 @@ use crate::{
   FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   paths::LogicalPath,
+  time::ReportedBaseline,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
 
@@ -17,6 +18,7 @@ use crate::{
 pub(super) struct RemoveOptions {
   pub(super) initial_missing: bool,
   pub(super) is_scan: bool,
+  pub(super) is_disk: bool,
   pub(super) now: u64,
 }
 
@@ -57,15 +59,18 @@ impl RemoveAccumulator {
       }
     }
 
-    for logical in direct_logical_deps {
-      let logical = logical.into_interned();
-      acc.direct_file_deps.insert(logical.clone());
-      acc.associated.push(logical.clone(), FsEventKind::Remove);
-      acc.raw.push(logical, FsEventKind::Remove);
-    }
-
-    acc.file_or_missing_deps = acc.direct_file_deps.clone();
+    acc.record_removed_files(direct_logical_deps);
     acc
+  }
+
+  fn record_removed_files(&mut self, files: Vec<LogicalPath>) {
+    for logical in files {
+      let path = logical.into_interned();
+      self.direct_file_deps.insert(path.clone());
+      self.file_or_missing_deps.insert(path.clone());
+      self.associated.push(path.clone(), FsEventKind::Remove);
+      self.raw.push(path, FsEventKind::Remove);
+    }
   }
 
   fn into_resolved(
@@ -152,6 +157,14 @@ fn clear_removed_target(
       direct_logical_deps = if options.initial_missing {
         dw.entry_subscribers()
           .initial_missing_logical_paths(target.path)
+      } else if options.is_disk
+        && !was_dir
+        && dw
+          .files
+          .get(target.path)
+          .is_some_and(|rec| rec.time.is_none() && rec.reported == ReportedBaseline::Absent)
+      {
+        Vec::new()
       } else {
         dw.entry_subscribers()
           .file_or_missing_logical_paths(target.path, true, true)
@@ -170,25 +183,8 @@ fn clear_removed_target(
     });
   }
 
-  if was_dir || manager.directories.contains_key(&target.norm) {
-    manager.handle_directory_removed(&target.norm);
-  }
-
-  // If an unwatched ancestor directory moved away (e.g. `parent` moved while
-  // only `parent/ctx` is watched), sweep descendant DWs cleanly.
-  if !was_file && manager.has_descendant_dw(&target.norm) {
-    let affected_dws: Vec<InternedPath> = manager
-      .directories
-      .iter()
-      .filter(|entry| {
-        let key = entry.key();
-        *key != target.norm && key.starts_with(&target.norm)
-      })
-      .map(|entry| entry.key().clone())
-      .collect();
-    for dw_key in affected_dws {
-      manager.handle_directory_removed(&dw_key);
-    }
+  if was_dir || (!was_file && manager.has_live_subtree(&target.norm)) {
+    direct_logical_deps.extend(manager.handle_directory_removed(&target.norm));
   }
 
   direct_logical_deps
@@ -211,7 +207,7 @@ fn propagate_removed_ancestors(
         checking_disk = false;
       } else {
         analyzer.invalidate_path(&ancestor);
-        manager.handle_directory_removed(&ancestor);
+        acc.record_removed_files(manager.handle_directory_removed(&ancestor));
         record_ancestor_removal(
           manager,
           &ancestor,

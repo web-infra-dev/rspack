@@ -415,14 +415,33 @@ impl<'a> UpdateBatch<'a> {
 
   async fn prune_removed(&mut self, defer_dir_prune: bool) -> Vec<InternedPath> {
     let mut deferred_prune = Vec::new();
+    let mut removed_files = Vec::new();
     for target in std::mem::take(&mut self.prune_candidates.directories) {
       if let Some(norm) = self
         .state
         .manager
-        .prune_directory(&target, defer_dir_prune)
+        .prune_directory(&target, defer_dir_prune, &mut removed_files)
         .await
       {
         deferred_prune.push(norm);
+      }
+    }
+    if !removed_files.is_empty() {
+      let mut reported: InternedPathSet = self
+        .attach_events
+        .iter()
+        .filter(|event| event.kind == FsEventKind::Remove)
+        .map(|event| event.dep.as_interned().clone())
+        .collect();
+      for dep in removed_files {
+        let raw = dep.as_interned().clone();
+        if reported.insert(raw.clone()) {
+          self.attach_events.push(AttachEvent {
+            dep,
+            raw,
+            kind: FsEventKind::Remove,
+          });
+        }
       }
     }
     for target in std::mem::take(&mut self.prune_candidates.files) {

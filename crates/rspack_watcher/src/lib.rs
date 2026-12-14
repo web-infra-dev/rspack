@@ -471,7 +471,7 @@ impl FsWatcherInner {
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = &trigger {
       for event in delta.attach_events {
-        trigger.on_attached_event(event.dep.into_interned(), event.raw, event.kind);
+        trigger.on_resolved_event(event.dep.into_interned(), event.raw, event.kind);
       }
     }
 
@@ -482,7 +482,7 @@ impl FsWatcherInner {
       let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
       if let Some(trigger) = &trigger {
         for ev in scanned {
-          trigger.on_scanned_event(&ev.path, ev.kind);
+          trigger.on_scan_result(ev);
         }
       }
     }

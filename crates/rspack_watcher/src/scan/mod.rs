@@ -9,6 +9,7 @@ use rspack_paths::{InternedPath, InternedPathMap, Utf8PathBuf as PathBuf};
 use self::{directory::AlreadyScannedChild, task::ScanTask};
 use crate::{
   FsEventKind,
+  paths::LogicalPath,
   watcher_manager::{WatcherManager, normalize_dir_path},
 };
 
@@ -21,9 +22,23 @@ pub(crate) trait DirWatchHook: Send + Sync {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ScannedEvent {
-  pub(crate) path: InternedPath,
-  pub(crate) kind: FsEventKind,
+pub(crate) enum ScannedEvent {
+  Entry {
+    path: InternedPath,
+    kind: FsEventKind,
+  },
+  // Already resolved under the owning watcher's lock, including symlink aliases.
+  RemovedFile(LogicalPath),
+}
+
+#[cfg(feature = "testing")]
+impl ScannedEvent {
+  pub(crate) fn into_pair(self) -> (InternedPath, FsEventKind) {
+    match self {
+      Self::Entry { path, kind } => (path, kind),
+      Self::RemovedFile(path) => (path.into_interned(), FsEventKind::Remove),
+    }
+  }
 }
 
 /// Shared, immutable chain of canonical ancestor directories visited along the
@@ -323,7 +338,7 @@ impl<'a> TreeScanner<'a> {
           already.min_dir_start_time,
         );
         for (path, kind) in sub_events {
-          self.events.push(ScannedEvent { path, kind });
+          self.events.push(ScannedEvent::Entry { path, kind });
         }
         for sub_dir in sub_dirs_to_scan {
           pending_children.push(PendingScan {
