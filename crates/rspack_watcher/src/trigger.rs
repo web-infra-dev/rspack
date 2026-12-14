@@ -54,12 +54,6 @@ impl Trigger {
           }
           match msg {
             TriggerMessage::Event { path, kind, origin } => {
-              let path = if manager.follow_symlinks && matches!(origin, EventOrigin::Injected) {
-                // A virtual file can be absent even when its parent resolves through a link.
-                crate::link_resolver::LinkResolver::default().resolve(&path)[0].clone()
-              } else {
-                path
-              };
               let disk_watcher_arc = disk_watcher
                 .as_deref()
                 .and_then(OnceLock::get)
