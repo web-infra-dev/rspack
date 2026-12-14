@@ -49,6 +49,14 @@ When an async chunk needs a module that is guaranteed to be loaded on every path
 
 For example, if a parent chunk contains `shared.js` and dynamically imports a child that also imports `shared.js`, the child can reuse the parent's module. Imports with the same `webpackChunkName` may add modules to that parent later during graph traversal; Rspack updates availability for its descendants as well. If another path reaches the child without loading `shared.js`, the child must retain its copy. Independent entries and workers have separate loading boundaries.
 
+### Imports that share a chunk name
+
+In production, two `import()` calls with the same [`rspackChunkName`](/api/runtime-api/module-methods#rspackchunkname) or `webpackChunkName` can load different sets of files. For example, if both imports load `editor.js` and only one needs a library that `splitChunks` moved into `charts.js`, the other can skip `charts.js`. The modules stay in the same chunks. If you inspect `__webpack_modules__` after the import resolves, factories from skipped chunks may still be absent.
+
+Rspack still requests chunks containing CSS. A [weak import](/api/runtime-api/module-methods#rspackmode) cannot fetch missing code, so Rspack also keeps its target and the target's synchronous dependencies available. If the imported module or one of its synchronous dependencies contains another dynamic import, Rspack loads the full group so the nested import can reuse its parent's modules.
+
+This optimization applies to the `array-push` and `commonjs` [chunk formats](/config/output#outputchunkformat). Native ES module output and builds with hot module replacement keep the original loading behavior.
+
 ## Entry point
 
 This is the simplest and most intuitive way to split the code, but it requires manual configuration. Let's start by looking at how to create multiple Chunks from multiple entry points.
