@@ -134,14 +134,14 @@ export * from './Modal';
 在以下情况下，lazy barrel 仍会构建星号重导出：
 
 1. barrel 文件不是无副作用的，或者
-2. 你导入的特定导出在 barrel 的具名导出中未找到
+2. 你导入的特定导出在 barrel 的具名导出中未找到，且不是 `default`
 
 ### Lazy barrel 仍可优化的情况
 
 Lazy barrel 将跳过构建星号重导出仅当：
 
 1. barrel 文件是无副作用的，并且
-2. 导入的标识符在 barrel 的具名导出中找到
+2. 导入的标识符在 barrel 的具名导出中找到，或者是 `default`（`export *` 不会重导出 `default`）
 
 优化生效的场景示例：
 
