@@ -197,7 +197,7 @@ pub(crate) async fn check_parent_subscription(
   };
   if !covered {
     if !os_dir_path(&parent).is_dir() {
-      manager.wait_in_parent(&parent);
+      manager.handle_directory_not_dir(&parent);
     }
     return None;
   }

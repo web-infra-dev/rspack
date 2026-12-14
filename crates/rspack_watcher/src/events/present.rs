@@ -128,12 +128,18 @@ pub(super) fn update_present_entry(
     }
   }
 
-  if !should_proceed {
-    return PresentUpdate::Skip;
+  if was_dir_now_file
+    || (!entry.effective_dir
+      && manager
+        .directories
+        .get(&target.norm)
+        .is_some_and(|dw| dw.exists_on_disk))
+  {
+    manager.handle_directory_not_dir(&target.norm);
   }
 
-  if was_dir_now_file {
-    manager.handle_directory_not_dir(&target.norm);
+  if !should_proceed {
+    return PresentUpdate::Skip;
   }
 
   if need_record_new_dir {

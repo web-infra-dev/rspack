@@ -164,7 +164,7 @@ pub(crate) fn spawn_current_thread_runtime(
 #[inline(never)]
 fn merge_watch_patterns(
   explicit: Vec<WatchPattern>,
-  additional_dirs: Vec<InternedPath>,
+  additional_dirs: &[InternedPath],
 ) -> Vec<WatchPattern> {
   let mut by_path: InternedPathMap<notify::RecursiveMode> =
     InternedPathMap::with_capacity_and_hasher(
@@ -183,7 +183,7 @@ fn merge_watch_patterns(
       .or_insert(pattern.mode);
   }
   for path in additional_dirs {
-    let key = watcher_manager::normalize_dir_path(&path);
+    let key = watcher_manager::normalize_dir_path(path);
     by_path
       .entry(key)
       .or_insert(notify::RecursiveMode::NonRecursive);
@@ -522,18 +522,34 @@ impl FsWatcherInner {
       .await?;
 
     let explicit_patterns = self.analyzer.analyze(self.state.view());
-    let watch_result = {
+    let (mut update, additional_dirs) = {
       let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
       let additional_dirs = if USE_DIRECTORY_WATCHES {
         self.state.manager.additional_watch_directories()
       } else {
         Vec::new()
       };
-      let watch_patterns = merge_watch_patterns(explicit_patterns, additional_dirs);
-      disk_watcher.watch(watch_patterns.into_iter())
+      let watch_patterns = merge_watch_patterns(explicit_patterns, &additional_dirs);
+      let update = disk_watcher
+        .watch(watch_patterns.into_iter())
+        .inspect_err(|_| self.analyzer.invalidate_all())?;
+      (update, additional_dirs)
     };
-    let recheck = watch_result.inspect_err(|_| self.analyzer.invalidate_all())?;
-    delta.dirs_to_scan.extend(recheck);
+    if !update.vanished.is_empty() {
+      // These DWs were present when the plan was collected. Complete their
+      // transition to missing even if the OS removal event is still queued.
+      for dir in additional_dirs {
+        if update.vanished.remove(&dir).is_some() {
+          self.analyzer.invalidate_path(&dir);
+          self.state.manager.handle_directory_not_dir(&dir);
+        }
+      }
+      if let Some(error) = update.vanished.into_values().next() {
+        self.analyzer.invalidate_all();
+        return Err(rspack_error::error!(error.to_string()));
+      }
+    }
+    delta.dirs_to_scan.extend(update.recheck);
 
     Ok(delta)
   }

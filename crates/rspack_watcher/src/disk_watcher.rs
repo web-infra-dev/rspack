@@ -6,7 +6,7 @@ use notify::{
   Event, EventKind, RecommendedWatcher, Watcher,
   event::{ModifyKind, RenameMode},
 };
-use rspack_paths::{AssertUtf8, InternedPath};
+use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap};
 #[cfg(target_os = "linux")]
 use rspack_paths::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 #[cfg(target_os = "linux")]
@@ -27,6 +27,23 @@ fn dir_identity(path: &Path) -> Option<(u64, u64)> {
   use std::os::unix::fs::MetadataExt;
   let meta = std::fs::metadata(path).ok()?;
   meta.is_dir().then(|| (meta.dev(), meta.ino()))
+}
+
+pub(crate) struct WatchUpdate {
+  pub recheck: Vec<InternedPath>,
+  pub vanished: InternedPathMap<notify::Error>,
+}
+
+fn is_missing_watch_root(error: &notify::Error, root: &rspack_paths::Utf8Path) -> bool {
+  let missing = match &error.kind {
+    notify::ErrorKind::PathNotFound => true,
+    notify::ErrorKind::Io(e) => matches!(
+      e.kind(),
+      std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    ),
+    _ => false,
+  };
+  missing && error.paths.iter().all(|path| path == root.as_std_path())
 }
 
 /// `DiskWatcher` is responsible for managing the underlying file system watcher
@@ -164,14 +181,10 @@ impl DiskWatcher {
   }
 
   /// Watches the given path with the specified recursive mode.
-  ///
-  /// # Returns
-  ///
-  /// * Directories that need a catch-up scan after replacing a recursive watch.
   pub fn watch(
     &mut self,
     patterns: impl Iterator<Item = WatchPattern>,
-  ) -> rspack_error::Result<Vec<InternedPath>> {
+  ) -> rspack_error::Result<WatchUpdate> {
     let new_patterns: HashSet<WatchPattern> = patterns
       .map(|pattern| WatchPattern {
         path: normalize_dir_path(&pattern.path),
@@ -253,6 +266,7 @@ impl DiskWatcher {
         .retain(|p| !rewatch_paths.contains(&p.path));
     }
 
+    let mut vanished = InternedPathMap::default();
     for pattern in new_patterns {
       if !recheck.contains(&pattern.path) && self.watch_patterns.contains(&pattern) {
         continue;
@@ -261,10 +275,25 @@ impl DiskWatcher {
       let os_path = os_dir_path(&pattern.path);
       #[cfg(target_os = "linux")]
       let before = dir_identity(&os_path);
-      if let Some(watcher) = &mut self.inner {
-        watcher
-          .watch(os_path.as_std_path(), pattern.mode)
-          .map_err(|e| rspack_error::error!(e.to_string()))?;
+      if let Some(watcher) = &mut self.inner
+        && let Err(error) = watcher.watch(os_path.as_std_path(), pattern.mode)
+      {
+        if !is_missing_watch_root(&error, &os_path) {
+          return Err(rspack_error::error!(error.to_string()));
+        }
+        for mode in [
+          notify::RecursiveMode::Recursive,
+          notify::RecursiveMode::NonRecursive,
+        ] {
+          self.watch_patterns.remove(&WatchPattern {
+            path: pattern.path.clone(),
+            mode,
+          });
+        }
+        #[cfg(target_os = "linux")]
+        self.remove_linux_inode(&os_path);
+        vanished.insert(pattern.path, error);
+        continue;
       }
 
       #[cfg(target_os = "linux")]
@@ -272,7 +301,13 @@ impl DiskWatcher {
       self.watch_patterns.insert(pattern);
     }
 
-    Ok(recheck.into_iter().collect())
+    Ok(WatchUpdate {
+      recheck: recheck
+        .into_iter()
+        .filter(|dir| !vanished.contains_key(dir))
+        .collect(),
+      vanished,
+    })
   }
 
   pub(crate) fn ensure_parent_watch(&mut self, dir: &InternedPath) -> bool {
