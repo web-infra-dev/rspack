@@ -116,17 +116,9 @@ const knownBuildInfoFields: Set<string> = new Set([
   'buildDependencies',
 ]);
 
-export const commitCustomFieldsToRust = (
-  buildInfo: binding.BuildInfo,
-  force = false,
-) => {
+export const commitCustomFieldsToRust = (buildInfo: binding.BuildInfo) => {
   // Sync custom buildInfo fields to the Rust side for later persistent caching by Rust.
-  if (
-    force ||
-    Object.keys(buildInfo).some((key) => !knownBuildInfoFields.has(key))
-  ) {
-    buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
-  }
+  buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
 };
 
 export const pickCustomBuildInfoFields = (

@@ -416,7 +416,7 @@ impl ToNapiValue for BuildInfo<'_> {
                     *target = extras;
                     module_bridge::mark_build_info_stale(compiler_id, identifier);
                   }
-                } else {
+                } else if !target.is_empty() || !extras.is_empty() {
                   *target = extras;
                 }
                 Ok(())
