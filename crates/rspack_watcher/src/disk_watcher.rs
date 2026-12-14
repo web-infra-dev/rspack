@@ -207,8 +207,25 @@ impl DiskWatcher {
         mode: notify::RecursiveMode::Recursive,
       };
       if self.watch_patterns.contains(&pattern) || self.watch_patterns.contains(&recursive) {
+        #[cfg(not(target_os = "linux"))]
         continue;
+        #[cfg(target_os = "linux")]
+        {
+          use std::os::unix::fs::MetadataExt;
+          let stale = self.watched_inodes.get(&pattern.path).is_some_and(|inode| {
+            std::fs::metadata(os_dir_path(&pattern.path).as_ref())
+              .is_ok_and(|meta| (meta.dev(), meta.ino()) != *inode)
+          });
+          if !stale {
+            continue;
+          }
+        }
       }
+      let pattern = if self.watch_patterns.contains(&recursive) {
+        recursive
+      } else {
+        pattern
+      };
       let os_path = os_dir_path(&pattern.path);
       if let Some(watcher) = &mut self.inner
         && watcher.watch(os_path.as_std_path(), pattern.mode).is_ok()

@@ -95,6 +95,13 @@ pub(crate) async fn process_watch_event(
       {
         return None;
       }
+      if manager.follow_symlinks
+        && disk_watcher.is_some()
+        && (manager.directories.contains_key(&target.norm)
+          || manager.has_descendant_dw(&target.norm))
+      {
+        recover::watch_until_present(&target.norm, disk_watcher);
+      }
       return handle_remove_event(
         manager,
         analyzer,
@@ -134,7 +141,12 @@ pub(crate) async fn process_watch_event(
   }
   if entry.effective_dir {
     recover_absent_explicit_dirs(manager, &target.norm, disk_watcher, &mut recovery).await;
-    if (appeared || replaced_on_disk) && !entry.is_symlink {
+    let reappeared = manager.follow_symlinks
+      && manager
+        .directories
+        .get(&target.norm)
+        .is_some_and(|dw| !dw.exists_on_disk);
+    if (appeared || replaced_on_disk || reappeared) && !entry.is_symlink {
       recover_reappeared_subtrees(
         manager,
         &target.norm,

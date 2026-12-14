@@ -75,6 +75,42 @@ pub(super) async fn scan_new_subdir(
   acc.record_scanned(manager, scanned);
 }
 
+/// Keep the nearest existing directory watched while missing components reappear.
+/// Probe again after arming to catch a concurrent mkdir -p.
+pub(super) fn watch_until_present(
+  dir: &InternedPath,
+  disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
+) -> bool {
+  let Some(watcher) = disk_watcher else {
+    return os_dir_path(dir).is_dir();
+  };
+  let mut last = None;
+  loop {
+    if os_dir_path(dir).is_dir() {
+      return true;
+    }
+    let Some(parent) = dir
+      .ancestors()
+      .skip(1)
+      .map(InternedPath::from)
+      .find(|p| os_dir_path(p).is_dir())
+    else {
+      return false;
+    };
+    if last
+      .as_ref()
+      .is_some_and(|prev: &InternedPath| !parent.starts_with(prev) || *prev == parent)
+    {
+      return false;
+    }
+    watcher
+      .lock()
+      .expect("lock disk watcher")
+      .watch_additional([parent.clone()]);
+    last = Some(parent);
+  }
+}
+
 /// Recover any absent explicit directories at or below `norm` (e.g. parent
 /// directory moved back into place, or explicit directory symlink appeared).
 /// O(1) when `absent_dws` is empty.
@@ -92,7 +128,7 @@ pub(super) async fn recover_absent_explicit_dirs(
     .iter()
     .filter(|entry| {
       let candidate = entry.key();
-      (*candidate == *norm || candidate.starts_with(norm)) && os_dir_path(candidate).is_dir()
+      *candidate == *norm || candidate.starts_with(norm)
     })
     .map(|entry| entry.key().clone())
     .collect();
@@ -100,7 +136,9 @@ pub(super) async fn recover_absent_explicit_dirs(
     if manager.is_closed() {
       break;
     }
-    if !reattach_absent_explicit_dir(manager, &dir) {
+    if !watch_until_present(&dir, disk_watcher.filter(|_| manager.follow_symlinks))
+      || !reattach_absent_explicit_dir(manager, &dir)
+    {
       continue;
     }
     let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
@@ -170,7 +208,13 @@ pub(super) async fn recover_reappeared_subtrees(
     .map(|entry| entry.key().clone())
     .collect();
   if !candidate_dirs.is_empty() {
-    let scanned = scan_directory_tree(manager, candidate_dirs, false, None).await;
+    let disk_watcher = disk_watcher.filter(|_| manager.follow_symlinks);
+    let existing = candidate_dirs
+      .into_iter()
+      .filter(|dir| disk_watcher.is_none() || watch_until_present(dir, disk_watcher))
+      .collect();
+    let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
+    let scanned = scan_directory_tree(manager, existing, false, watch_hook).await;
     acc.record_reappeared_entries(manager, scanned);
   }
   if !already_scanned_new_subdir {
