@@ -353,8 +353,12 @@ export declare class JsExportsInfo {
 }
 
 export declare class JsLoaderContext {
+  get workerContext(): JsWorkerLoaderContext | null
+  getCompilerOptionsSerialized(): Buffer | null
+  getLoaderOptionsSerialized(index: number): Buffer | null
   getResolver(options?: RawResolveOptionsWithDependencyType): JsResolver
   importModule(request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
+  dispose(module?: Module): void
 }
 
 export declare class JsModuleGraph {
@@ -985,6 +989,7 @@ export interface JsLoaderRunInputs {
   loaderState: Readonly<JsLoaderState>
   loaderChainStart: number
   loaderChainEnd: number
+  additionalDataNeedsSerialization: boolean
 }
 
 export interface JsLoaderRunRequest {
@@ -1002,6 +1007,7 @@ export interface JsLoaderRunState {
   /** Content maybe empty in pitching stage */
   content: string | Buffer | null
   additionalData?: any
+  additionalDataSerialized?: Buffer
   sourceMap?: Buffer
   cacheable: boolean
   dependencies: JsLoaderDependencies
@@ -1626,6 +1632,12 @@ export interface JsTap {
 export interface JsVirtualFile {
   path: string
   content: string
+}
+
+export interface JsWorkerLoaderContext {
+  compilerId: CompilerId
+  compilationId: CompilationId
+  compilerThreadId: number
 }
 
 export interface KnownAssetInfo {
@@ -2840,6 +2852,7 @@ export interface RawLoaderMetadata {
   cacheVersion?: string
   codeFilter?: string | RegExp
   parallel?: boolean
+  optionsSerialized?: Buffer
 }
 
 export interface RawManifestExposeOption {
