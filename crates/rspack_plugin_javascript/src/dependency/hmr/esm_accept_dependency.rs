@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
@@ -67,7 +69,7 @@ impl DependencyTemplate for ESMAcceptDependencyTemplate {
       ..
     } = code_generatable_context;
 
-    let mut content = String::default();
+    let mut content = String::new();
     let module_graph = compilation.get_module_graph();
     for id in &dep.dependency_ids {
       let Some(bindings) = module_graph
@@ -103,9 +105,8 @@ impl DependencyTemplate for ESMAcceptDependencyTemplate {
         if condition == "true" {
           content.push_str(&stmts);
         } else {
-          content.push_str(format!("if ({condition}) {{\n").as_str());
-          content.push_str(&stmts);
-          content.push_str("\n}\n");
+          writeln!(content, "if ({condition}) {{\n{stmts}\n}}")
+            .expect("infallible write to String");
         }
       }
     }

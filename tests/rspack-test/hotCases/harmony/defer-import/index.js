@@ -12,3 +12,11 @@ it("should refresh eager and deferred bindings after switching to import defer",
 	await NEXT_HMR();
 	expect([read(), value, ns.value]).toEqual([2, 2, 2]);
 });
+
+it("should load deferred imports through either runtime receiver", () => {
+	const id = require.resolve("./dep");
+	const loader = __webpack_require__;
+	const context = { r: loader, zO: loader.zO };
+	expect(loader.zO(id, 8).a.value).toBe(value);
+	expect(context.zO(id, 8).a.value).toBe(value);
+});
