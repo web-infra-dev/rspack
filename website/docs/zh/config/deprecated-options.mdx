@@ -58,24 +58,12 @@ export default {
 
 <ApiMeta stability={Stability.Deprecated} />
 
-- **类型：** `boolean | CachePasses`
+- **类型：** `boolean | object`
 
-Rspack 会忽略 `experiments.newCache` 并输出弃用提示。请使用 [`cache`](/config/cache) 开启缓存，通过 [`cache.passes`](/config/cache#passes) 配置各阶段。
+Rspack 会忽略 `experiments.newCache` 并输出弃用提示。请使用 [`cache`](/config/cache) 开启缓存。
 
-- 如果设置为 `true`，删除该选项，保留已有的 `cache` 配置。
-- 如果传入了对象，将其中的属性移至 `cache.passes`。
+- 如果设置为 `true` 或传入了对象，删除该选项，保留已有的 `cache` 配置。
 - 如果之前通过 `false` 关闭缓存，请改用 `cache: false`。
-
-例如，使用持久化缓存的项目可以将 `experiments.newCache: { resolver: true }` 迁移为以下配置。
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    passes: { resolver: true },
-  },
-};
-```
 
 ## rules[].loaders
 
