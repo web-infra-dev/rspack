@@ -137,11 +137,13 @@ pub fn module_get_build_info<'env>(
   let mut this = module;
   let raw_env = env.raw();
   let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
-  let stale = !reference.is_worker()
-    && module_bridge::take_build_info_stale(reference.compiler_id, &reference.identifier);
   if let Some(mut build_info) = reference.get_build_info_ref(env)? {
-    if stale {
-      crate::build_info::refresh_build_info_extras(env, &reference, &mut build_info)?;
+    if let Some(delta) = module_bridge::take_build_info_stale_if_current(&reference)
+      && let Err(err) =
+        crate::build_info::refresh_build_info_extras(env, &reference, &mut build_info, &delta)
+    {
+      module_bridge::restore_build_info_stale(reference.compiler_id, reference.identifier, delta);
+      return Err(err);
     }
     return Ok(build_info);
   }
@@ -151,9 +153,10 @@ pub fn module_get_build_info<'env>(
     build_info,
   )?;
   let r = WeakRef::new(raw_env, &mut build_info)?;
-  let result = r.as_object(env);
+  let result = r.as_object(env)?;
   *reference.build_info_ref.borrow_mut() = Some(r);
-  result
+  module_bridge::take_build_info_stale_if_current(&reference);
+  Ok(result)
 }
 
 #[napi(ts_args_type = "module: Module, value: BuildInfo")]
@@ -191,9 +194,7 @@ pub fn module_set_build_info(
     new_instance,
   )?;
   *reference.build_info_ref.borrow_mut() = Some(WeakRef::new(raw_env, &mut new_instance)?);
-  if !reference.is_worker() {
-    module_bridge::take_build_info_stale(reference.compiler_id, &reference.identifier);
-  }
+  module_bridge::take_build_info_stale_if_current(&reference);
   Ok(())
 }
 

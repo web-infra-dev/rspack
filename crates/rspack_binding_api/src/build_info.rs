@@ -15,7 +15,10 @@ use rspack_napi::unknown_to_json_value;
 use rustc_hash::FxHashSet;
 
 use crate::{
-  module::ModuleHandle, module_bridge, shared_properties::define_shared_properties, symbols,
+  module::ModuleHandle,
+  module_bridge::{self, BuildInfoExtrasDelta},
+  shared_properties::define_shared_properties,
+  symbols,
 };
 
 enum AssetsBackend {
@@ -169,22 +172,40 @@ pub(crate) fn refresh_build_info_extras(
   env: &Env,
   module: &ModuleHandle,
   build_info: &mut Object<'_>,
+  delta: &BuildInfoExtrasDelta,
 ) -> napi::Result<()> {
-  // Snapshot Rust extras before mutating JS properties so user setters cannot
-  // re-enter while borrowing the compiler or module.
-  let extras = module.with_local_ref(|module| Ok(module.build_info().extras.clone()))?;
+  // Snapshot only the Rust extras changed by the worker before mutating JS
+  // properties so user setters cannot re-enter while borrowing the compiler or module.
+  let updates = if delta.updated.is_empty() {
+    Vec::new()
+  } else {
+    module.with_local_ref(|module| {
+      let extras = &module.build_info().extras;
+      Ok(
+        extras
+          .iter()
+          .filter(|(key, _)| {
+            !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) && delta.updated.contains(*key)
+          })
+          .map(|(key, value)| (key.clone(), value.clone()))
+          .collect::<Vec<_>>(),
+      )
+    })?
+  };
 
-  for key in Object::keys(build_info)? {
-    if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) && !extras.contains_key(&key) {
-      let js_key = env.create_string(&key)?;
-      build_info.delete_property(js_key)?;
-    }
-  }
-
-  for (key, value) in &extras {
+  for key in &delta.deleted {
     if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
       continue;
     }
+    let js_key = env.create_string(key)?;
+    if !build_info.delete_property(js_key)? {
+      return Err(napi::Error::from_reason(format!(
+        "Cannot delete property '{key}' of buildInfo"
+      )));
+    }
+  }
+
+  for (key, value) in &updates {
     let js_key = env.create_string(key)?;
     let napi_val = unsafe { ToNapiValue::to_napi_value(env.raw(), value)? };
     let js_val = unsafe { Unknown::from_raw_unchecked(env.raw(), napi_val) };
@@ -369,11 +390,24 @@ impl ToNapiValue for BuildInfo<'_> {
               let identifier = this.identifier;
               this.with_mut(|module| {
                 let target = &mut module.build_result_mut().build_info_mut().extras;
-                if *target != extras {
-                  *target = extras;
-                  if is_worker {
-                    module_bridge::mark_build_info_stale(compiler_id, identifier);
+                if is_worker {
+                  let mut delta = BuildInfoExtrasDelta::default();
+                  for (key, value) in &extras {
+                    if target.get(key) != Some(value) {
+                      delta.updated.insert(key.clone());
+                    }
                   }
+                  for key in target.keys() {
+                    if !extras.contains_key(key) {
+                      delta.deleted.insert(key.clone());
+                    }
+                  }
+                  if !delta.is_empty() {
+                    *target = extras;
+                    module_bridge::mark_build_info_stale(compiler_id, identifier, delta);
+                  }
+                } else if *target != extras {
+                  *target = extras;
                 }
                 Ok(())
               })
