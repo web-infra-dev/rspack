@@ -235,8 +235,7 @@ export declare class JsCompilation {
   updateAsset(filename: string, newSourceOrFunction: JsSourceFromJs | ((source: JsSource) => JsSourceFromJs), assetInfoUpdateOrFunction?: AssetInfo | ((assetInfo: AssetInfo) => AssetInfo | undefined)): void
   getAssets(): Readonly<JsAsset>[]
   getAsset(name: string): JsAsset | null
-  getAssetSource(name: string): JsSource | null
-  getAssetNativeSource(name: string): JsNativeSource | null
+  getAssetSource(name: string): JsAssetSource | null
   get modules(): Modules
   get builtModules(): BuiltModules
   getOptimizationBailout(): Array<JsStatsOptimizationBailout>
@@ -376,9 +375,10 @@ export declare class JsModuleGraph {
 /**
  * An owned source reference transferred from the compiler to JavaScript.
  *
- * JavaScript uses this as an opaque handle when updating an existing asset.
+ * JavaScript can reuse this snapshot even after the asset has been replaced.
  */
 export declare class JsNativeSource {
+  getText(): string
   static fromSource(source: JsSourceFromJs): JsNativeSource
 }
 
@@ -683,6 +683,13 @@ export interface JsAssetEmittedArgs {
   filename: string
   outputPath: string
   targetPath: string
+}
+
+export interface JsAssetSource {
+  source: Buffer
+  isText: boolean
+  map?: string
+  nativeSource: JsNativeSource
 }
 
 export interface JsBannerContentFnCtx {

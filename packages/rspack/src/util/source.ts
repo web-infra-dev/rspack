@@ -1,4 +1,5 @@
 import type {
+  JsAssetSource,
   JsNativeSource,
   JsSource,
   JsSourceFromJs,
@@ -117,11 +118,59 @@ export class RspackReplaceSource extends webpackSources.ReplaceSource {
   }
 }
 
+const { isDualStringBufferCachingEnabled, internString } =
+  webpackSources.util.stringBufferUtils;
+const exposedBuffers = new WeakSet<Source>();
+
+function assetBuffer(this: RawSource | SourceMapSource) {
+  // RawSource.clearCache() can discard the buffer after decoding the text.
+  const bytes =
+    this instanceof RawSource
+      ? RawSource.prototype.buffer.call(this)
+      : SourceMapSource.prototype.buffer.call(this);
+  if (!isDualStringBufferCachingEnabled()) return Buffer.from(bytes);
+  exposedBuffers.add(this);
+  return bytes;
+}
+
+function assetText(this: RawSource | SourceMapSource) {
+  if (this._valueAsString !== undefined) return this._valueAsString;
+
+  // A plugin may have modified the returned buffer. Read the original snapshot
+  // in that case, even if the compilation has since replaced or deleted it.
+  const text = exposedBuffers.has(this)
+    ? nativeSources.get(this)!.getText()
+    : this._valueAsBuffer!.toString('utf8');
+  if (!isDualStringBufferCachingEnabled() || Object.isFrozen(this)) return text;
+  if (this instanceof RawSource) {
+    this._value = this._valueAsString = internString(text);
+  } else {
+    this._valueAsString = text;
+  }
+  return this._valueAsString;
+}
+
 export class SourceAdapter {
-  static fromBinding(
-    cache: JsSource | JsSourceWithLazyMap,
-    nativeSource?: JsNativeSource | null,
-  ): Source {
+  static fromAsset({
+    source,
+    isText,
+    map,
+    nativeSource,
+  }: JsAssetSource): Source {
+    const asset = map
+      ? new SourceMapSource(source, 'inmemory://from rust', map)
+      : new RawSource(source, isText);
+    if (isText) {
+      Object.defineProperties(asset, {
+        buffer: { value: assetBuffer, writable: true, configurable: true },
+        source: { value: assetText, writable: true, configurable: true },
+      });
+    }
+    nativeSources.set(asset, nativeSource);
+    return asset;
+  }
+
+  static fromBinding(cache: JsSource | JsSourceWithLazyMap): Source {
     let source: Source;
     if (!cache.map) {
       source = new RawSource(cache.source);
@@ -154,9 +203,6 @@ export class SourceAdapter {
       source = sourceMapSource;
     }
 
-    if (nativeSource) {
-      nativeSources.set(source, nativeSource);
-    }
     return source;
   }
 

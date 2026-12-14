@@ -125,6 +125,35 @@ impl<'jsobject> TryFrom<JsSourceFromJs<'jsobject>> for BoxSource {
   }
 }
 
+#[napi(object, object_from_js = false)]
+pub struct JsAssetSource<'a> {
+  pub source: BufferSlice<'a>,
+  pub is_text: bool,
+  pub map: Option<String>,
+  pub native_source: JsNativeSource,
+}
+
+impl<'a> JsAssetSource<'a> {
+  pub fn new(env: &'a Env, source: &BoxSource) -> Result<Self> {
+    let value = source.source();
+    let is_text = matches!(value, SourceValue::String(_));
+    let map = if is_text {
+      source.map(&MapOptions::default()).map(|map| map.to_json())
+    } else {
+      None
+    };
+    Ok(Self {
+      // Keep the writable JS buffer separate from the immutable source snapshot.
+      source: BufferSlice::copy_from(env, value.as_bytes())?,
+      is_text,
+      map,
+      native_source: JsNativeSource {
+        inner: Arc::clone(source),
+      },
+    })
+  }
+}
+
 #[napi(object)]
 pub struct JsSourceToJs {
   pub source: Either<String, Buffer>,
@@ -267,7 +296,7 @@ impl LazySourceMap {
 
 /// An owned source reference transferred from the compiler to JavaScript.
 ///
-/// JavaScript uses this as an opaque handle when updating an existing asset.
+/// JavaScript can reuse this snapshot even after the asset has been replaced.
 #[napi]
 pub struct JsNativeSource {
   pub(crate) inner: BoxSource,
@@ -294,6 +323,11 @@ fn floor_js_source_index(index: f64) -> Option<u32> {
 
 #[napi]
 impl JsNativeSource {
+  #[napi]
+  pub fn get_text(&self) -> String {
+    self.inner.source().into_string_lossy().into_owned()
+  }
+
   #[napi(factory, ts_args_type = "source: JsSourceFromJs")]
   pub fn from_source(source: JsSourceFromJs) -> Result<Self> {
     Ok(Self {
