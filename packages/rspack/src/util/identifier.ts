@@ -288,13 +288,16 @@ const makeCacheableWithContext = (
  * @returns {string} a converted relative path
  */
 const _makePathsRelative = (context: string, identifier: string): string => {
-  if (!SEGMENTS_SPLIT_REGEXP.test(identifier)) {
+  if (!identifier.includes('!') && !identifier.includes('|')) {
     return absoluteToRequest(context, identifier);
   }
-  return identifier
-    .split(SEGMENTS_SPLIT_REGEXP)
-    .map((str) => absoluteToRequest(context, str))
-    .join('');
+
+  const parts = identifier.split(SEGMENTS_SPLIT_REGEXP);
+  // Captured separators occupy the odd indices.
+  for (let i = 0; i < parts.length; i += 2) {
+    parts[i] = absoluteToRequest(context, parts[i]);
+  }
+  return parts.join('');
 };
 
 export const makePathsRelative = makeCacheableWithContext(_makePathsRelative);
