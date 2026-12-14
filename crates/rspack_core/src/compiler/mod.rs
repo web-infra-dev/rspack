@@ -17,10 +17,9 @@ use tracing::instrument;
 
 pub use self::rebuild::CompilationRecords;
 use crate::{
-  AssetInfo, BoxPlugin, CacheOptions, CleanOptions, Compilation, CompilationAsset,
-  CompilationLogging, CompilerOptions, CompilerPlatform, ContextModuleFactory, Filename,
-  InfrastructureLogSink, KeepPattern, NormalModuleFactory, PluginDriver, ResolverFactory,
-  SharedPluginDriver,
+  BoxPlugin, CacheOptions, CleanOptions, Compilation, CompilationAsset, CompilationLogging,
+  CompilerOptions, CompilerPlatform, ContextModuleFactory, Filename, InfrastructureLogSink,
+  KeepPattern, NormalModuleFactory, PluginDriver, ResolverFactory, SharedPluginDriver,
   artifacts::IncrementalArtifacts,
   compilation::build_module_graph::ModuleExecutor,
   fast_set,
@@ -452,8 +451,8 @@ impl Compiler {
       )
       .await?;
     let output_path = Utf8Path::new(&output_path_str);
-    let skip_writes = self.output_filesystem.is_noop();
-    if !skip_writes {
+    let write_files = !self.output_filesystem.is_noop();
+    if write_files {
       self.run_clean_options(output_path).await?;
     }
 
@@ -464,7 +463,7 @@ impl Compiler {
       .call(&mut self.compilation)
       .await?;
 
-    if !skip_writes {
+    if write_files {
       self.output_filesystem.create_dir_all(output_path).await?;
     }
 
@@ -498,14 +497,12 @@ impl Compiler {
           let s = unsafe { token.used((&self, filename, asset, output_path)) };
 
           let emit_limit = emit_limit.clone();
-          s.spawn(move |(this, filename, asset, output_path)| async move {
+          s.spawn(|(this, filename, asset, output_path)| async move {
             let _permit = emit_limit
               .acquire()
               .await
               .expect("emit limit semaphore should not be closed");
-            this
-              .emit_asset(output_path, filename, asset, skip_writes)
-              .await
+            this.emit_asset(output_path, filename, asset).await
           });
         })
     })
@@ -524,92 +521,72 @@ impl Compiler {
       .call(&mut self.compilation)
       .await
   }
+
   async fn emit_asset(
     &self,
     output_path: &Utf8Path,
     filename: &str,
     asset: &CompilationAsset,
-    skip_writes: bool,
   ) -> Result<()> {
-    if let Some(source) = asset.get_source() {
-      let (target_file, query) = filename.split_once('?').unwrap_or((filename, ""));
-      let file_path = output_path.node_join(target_file);
-      // A no-op write still counts as emitted for stats and plugins.
-      if skip_writes
-        || self
-          .write_asset(&file_path, target_file, query, asset.get_info(), source)
-          .await?
-      {
-        self.compilation.emitted_assets.insert(filename.to_string());
-      }
-
-      let info = AssetEmittedInfo {
-        output_path: output_path.to_owned(),
-        source: source.clone(),
-        target_path: file_path,
-      };
-      self
-        .plugin_driver
-        .compiler_hooks
-        .asset_emitted
-        .call(&self.compilation, filename, &info)
-        .await?;
-    }
-    Ok(())
-  }
-
-  async fn write_asset(
-    &self,
-    file_path: &Utf8Path,
-    target_file: &str,
-    query: &str,
-    info: &AssetInfo,
-    source: &BoxSource,
-  ) -> Result<bool> {
-    if target_file.contains(['/', '\\']) {
-      let parent = file_path.parent().unwrap_or(file_path);
-      self.output_filesystem.create_dir_all(parent).await?;
-    }
-
-    let existing_file = if self.options.output.compare_before_emit {
-      self
-        .output_filesystem
-        .stat(file_path)
-        .await
-        .ok()
-        .filter(|stat| stat.is_file)
-    } else {
-      None
+    let Some(source) = asset.get_source() else {
+      return Ok(());
     };
 
-    let reuse_immutable = existing_file.is_some()
-      && info.immutable.unwrap_or(false)
-      && (query.is_empty()
-        || info
-          .content_hash
-          .iter()
-          .chain(&info.chunk_hash)
-          .chain(&info.full_hash)
-          .any(|hash| target_file.contains(hash)));
+    let (target_file, query) = filename.split_once('?').unwrap_or((filename, ""));
+    let file_path = output_path.node_join(target_file);
+    let fs = &self.output_filesystem;
 
-    if reuse_immutable {
-      return Ok(false);
+    if fs.is_noop() {
+      // A no-op write still counts as emitted, without materializing the source.
+      self.compilation.emitted_assets.insert(filename.to_string());
+    } else {
+      if target_file.contains(['/', '\\']) {
+        fs.create_dir_all(file_path.parent().unwrap_or(&file_path))
+          .await?;
+      }
+
+      let existing_file = if self.options.output.compare_before_emit {
+        fs.stat(&file_path).await.ok().filter(|stat| stat.is_file)
+      } else {
+        None
+      };
+
+      let info = asset.get_info();
+      let reuse_immutable = existing_file.is_some()
+        && info.immutable.unwrap_or(false)
+        && (query.is_empty()
+          || info
+            .content_hash
+            .iter()
+            .chain(&info.chunk_hash)
+            .chain(&info.full_hash)
+            .any(|hash| target_file.contains(hash)));
+
+      if !reuse_immutable {
+        let content = source.buffer();
+        let unchanged = existing_file.is_some_and(|stat| stat.size == content.len() as u64)
+          && fs
+            .read_file(&file_path)
+            .await
+            .is_ok_and(|previous| content == previous);
+        if !unchanged {
+          fs.write_buffer(&file_path, content).await?;
+          self.compilation.emitted_assets.insert(filename.to_string());
+        }
+      }
     }
 
-    let content = source.buffer();
-    if let Some(stat) = existing_file
-      && content.len() as u64 == stat.size
-      && let Ok(previous) = self.output_filesystem.read_file(file_path).await
-      && content == previous
-    {
-      return Ok(false);
-    }
-
+    let info = AssetEmittedInfo {
+      output_path: output_path.to_owned(),
+      source: source.clone(),
+      target_path: file_path,
+    };
     self
-      .output_filesystem
-      .write_buffer(file_path, content)
-      .await?;
-    Ok(true)
+      .plugin_driver
+      .compiler_hooks
+      .asset_emitted
+      .call(&self.compilation, filename, &info)
+      .await
   }
 
   async fn run_clean_options(&mut self, output_path: &Utf8Path) -> Result<()> {
