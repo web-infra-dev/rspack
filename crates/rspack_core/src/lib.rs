@@ -10,6 +10,7 @@ mod compilation;
 mod transient_cache;
 
 mod exports;
+mod extras;
 pub mod legacy_cache;
 mod new_cache;
 mod value_cache_versions;
@@ -22,6 +23,7 @@ pub use compilation::{
   *,
 };
 pub use exports::*;
+pub use extras::*;
 pub use new_cache::{
   Cache, CacheCounters, CacheFacade, CacheInfo, CacheRecord, CacheValue, CompilerCache, Etag,
   FileSystemInfo, ItemCacheFacade, LoaderCache, MultiItemCache, Snapshot, SnapshotValidationResult,
