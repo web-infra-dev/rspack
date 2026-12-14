@@ -1,5 +1,6 @@
 use std::{cell::Cell, hash::Hash, sync::Arc};
 
+use napi::JsString;
 use napi_derive::napi;
 use rspack_core::rspack_sources::{
   BoxSource, CachedSource, ConcatSource, MapOptions, OriginalSource, RawBufferSource,
@@ -125,35 +126,6 @@ impl<'jsobject> TryFrom<JsSourceFromJs<'jsobject>> for BoxSource {
   }
 }
 
-#[napi(object, object_from_js = false)]
-pub struct JsAssetSource<'a> {
-  pub source: BufferSlice<'a>,
-  pub is_text: bool,
-  pub map: Option<String>,
-  pub native_source: JsNativeSource,
-}
-
-impl<'a> JsAssetSource<'a> {
-  pub fn new(env: &'a Env, source: &BoxSource) -> Result<Self> {
-    let value = source.source();
-    let is_text = matches!(value, SourceValue::String(_));
-    let map = if is_text {
-      source.map(&MapOptions::default()).map(|map| map.to_json())
-    } else {
-      None
-    };
-    Ok(Self {
-      // Keep the writable JS buffer separate from the immutable source snapshot.
-      source: BufferSlice::copy_from(env, value.as_bytes())?,
-      is_text,
-      map,
-      native_source: JsNativeSource {
-        inner: Arc::clone(source),
-      },
-    })
-  }
-}
-
 #[napi(object)]
 pub struct JsSourceToJs {
   pub source: Either<String, Buffer>,
@@ -213,36 +185,44 @@ pub struct JsSourceWithLazyMap<'a> {
   pub source: Either<&'a str, BufferSlice<'a>>,
   #[napi(ts_type = "string | (() => string)")]
   pub map: Option<Function<'a, (), String>>,
+  // Assets retain a native snapshot and send text as bytes for buffer-only reads.
+  pub native_source: Option<JsNativeSource>,
+  pub convert_to_string: Option<bool>,
 }
 
-impl JsSourceWithLazyMap<'_> {
-  pub fn to_js<'a>(env: &'a Env, source: &BoxSource) -> Result<Unknown<'a>> {
+impl<'a> JsSourceWithLazyMap<'a> {
+  pub fn from_asset(env: &'a Env, source: &BoxSource) -> Result<Self> {
+    let value = source.source();
+    let is_text = !value.is_buffer();
+    Ok(Self {
+      // JS may modify these bytes independently of the retained snapshot.
+      source: Either::B(BufferSlice::copy_from(env, value.as_bytes())?),
+      map: if is_text {
+        LazySourceMap::to_js(env, source)?
+      } else {
+        None
+      },
+      native_source: Some(JsNativeSource {
+        inner: Arc::clone(source),
+      }),
+      convert_to_string: Some(is_text),
+    })
+  }
+
+  pub fn to_js<'env>(env: &'env Env, source: &BoxSource) -> Result<Unknown<'env>> {
     // Keep owned SourceValue content alive until N-API has copied the borrowed string.
     let value = source.source();
-    let binding = match &value {
-      SourceValue::String(string) => JsSourceWithLazyMap {
-        source: Either::A(string.as_ref()),
-        map: LazySourceMap::from_source(source)
-          .map(|map| {
-            // The callback owns the snapshot until its first call or JavaScript GC.
-            let pending = Cell::new(Some(map));
-            env.create_function_from_closure("map", move |_| {
-              pending
-                .take()
-                .ok_or_else(|| napi::Error::from_reason("Source map has already been consumed"))?
-                .to_json()
-            })
-          })
-          .transpose()?,
-      },
-      SourceValue::Buffer(bytes) => JsSourceWithLazyMap {
-        // JS buffers are mutable, so copy directly into JS-owned storage rather than
-        // sharing the source's immutable bytes or allocating an intermediate Vec.
-        source: Either::B(BufferSlice::copy_from(env, bytes)?),
-        map: None,
-      },
+    let (source, map) = match &value {
+      SourceValue::String(text) => (Either::A(text.as_ref()), LazySourceMap::to_js(env, source)?),
+      SourceValue::Buffer(bytes) => (Either::B(BufferSlice::copy_from(env, bytes)?), None),
     };
-    binding.into_unknown(env)
+    JsSourceWithLazyMap {
+      source,
+      map,
+      native_source: None,
+      convert_to_string: None,
+    }
+    .into_unknown(env)
   }
 }
 
@@ -281,6 +261,21 @@ impl LazySourceMap {
         .map(&MapOptions::default())
         .map(|map| Self::Map(Box::new(map))),
     }
+  }
+
+  fn to_js<'a>(env: &'a Env, source: &BoxSource) -> Result<Option<Function<'a, (), String>>> {
+    Self::from_source(source)
+      .map(|map| {
+        // The callback owns the snapshot until its first call or JavaScript GC.
+        let pending = Cell::new(Some(map));
+        env.create_function_from_closure("map", move |_| {
+          pending
+            .take()
+            .ok_or_else(|| napi::Error::from_reason("Source map has already been consumed"))?
+            .to_json()
+        })
+      })
+      .transpose()
   }
 
   fn to_json(&self) -> Result<String> {
@@ -324,8 +319,8 @@ fn floor_js_source_index(index: f64) -> Option<u32> {
 #[napi]
 impl JsNativeSource {
   #[napi]
-  pub fn get_text(&self) -> String {
-    self.inner.source().into_string_lossy().into_owned()
+  pub fn get_text<'a>(&self, env: &'a Env) -> Result<JsString<'a>> {
+    env.create_string(self.inner.source().into_string_lossy())
   }
 
   #[napi(factory, ts_args_type = "source: JsSourceFromJs")]

@@ -1123,7 +1123,7 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
     if (!rawSource) {
       return;
     }
-    return SourceAdapter.fromAsset(rawSource);
+    return SourceAdapter.fromBinding(rawSource);
   }
 
   /**

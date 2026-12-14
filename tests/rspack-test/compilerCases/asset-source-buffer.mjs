@@ -25,17 +25,24 @@ export default {
         const bytes = source.buffer();
         expect(bytes).toEqual(Buffer.from(expected));
         expect(source._valueAsString).toBeUndefined();
+        source.clearCache();
+        if (input instanceof SourceMapSource) {
+          // Reading bytes and clearing caches must leave the map pending.
+          const cache = source[Symbol.for('rspack.originalSource')];
+          expect(typeof cache.map).toBe('function');
+        }
         bytes.fill(0);
 
         const fresh = compilation.getAsset(name).source;
         expect(fresh.source()).toBe(expected);
+        fresh.clearCache();
         expect(fresh.buffer()).toEqual(Buffer.from(expected));
         compilation.updateAsset(name, new RawSource('updated'));
         expect(compilation.assets[name].source()).toBe('updated');
         expect(source.source()).toBe(expected);
         expect(source.map()).toEqual(input.map());
         source.clearCache();
-        expect(source.source()).toBe(expected);
+        expect(source.sourceAndMap()).toEqual(input.sourceAndMap());
       }
 
       compilation.emitAsset('snapshot.txt', new RawSource(text));

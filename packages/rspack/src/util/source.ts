@@ -1,7 +1,5 @@
 import type {
-  JsAssetSource,
   JsNativeSource,
-  JsSource,
   JsSourceFromJs,
   JsSourceWithLazyMap,
 } from '@rspack/binding';
@@ -10,7 +8,10 @@ import * as webpackSources from 'webpack-sources';
 import { RawSource, type Source, SourceMapSource } from 'webpack-sources';
 
 const sourceCacheSymbol = Symbol.for('rspack.originalSource');
-const nativeSources = new WeakMap<Source, JsNativeSource>();
+const nativeSources = new WeakMap<
+  Source,
+  { handle: JsNativeSource; bufferExposed: boolean }
+>();
 const toBindingSource = Symbol('rspack.toBindingSource');
 const sourceMapOverrides = new WeakMap<
   SourceMapSource,
@@ -25,7 +26,7 @@ type SourceWithBinding = Source & {
 
 function toSourceGraph(source: Source): JsSourceFromJs {
   const native = nativeSources.get(source);
-  if (native) return { kind: 'native', handle: native };
+  if (native) return { kind: 'native', handle: native.handle };
   return (
     (source as SourceWithBinding)[toBindingSource]?.call(source) ??
     serializeSource(source)
@@ -120,26 +121,22 @@ export class RspackReplaceSource extends webpackSources.ReplaceSource {
 
 const { isDualStringBufferCachingEnabled, internString } =
   webpackSources.util.stringBufferUtils;
-const exposedBuffers = new WeakSet<Source>();
 
 function assetBuffer(this: RawSource | SourceMapSource) {
-  // RawSource.clearCache() can discard the buffer after decoding the text.
-  const bytes =
-    this instanceof RawSource
-      ? RawSource.prototype.buffer.call(this)
-      : SourceMapSource.prototype.buffer.call(this);
+  const bytes = this._valueAsBuffer;
+  // Only RawSource.clearCache() drops the buffer in favor of cached text.
+  if (bytes === undefined) return RawSource.prototype.buffer.call(this);
   if (!isDualStringBufferCachingEnabled()) return Buffer.from(bytes);
-  exposedBuffers.add(this);
+  nativeSources.get(this)!.bufferExposed = true;
   return bytes;
 }
 
 function assetText(this: RawSource | SourceMapSource) {
   if (this._valueAsString !== undefined) return this._valueAsString;
-
-  // A plugin may have modified the returned buffer. Read the original snapshot
-  // in that case, even if the compilation has since replaced or deleted it.
-  const text = exposedBuffers.has(this)
-    ? nativeSources.get(this)!.getText()
+  // Decode locally unless a plugin could have changed the bytes.
+  const native = nativeSources.get(this)!;
+  const text = native.bufferExposed
+    ? native.handle.getText()
     : this._valueAsBuffer!.toString('utf8');
   if (!isDualStringBufferCachingEnabled() || Object.isFrozen(this)) return text;
   if (this instanceof RawSource) {
@@ -150,30 +147,16 @@ function assetText(this: RawSource | SourceMapSource) {
   return this._valueAsString;
 }
 
-export class SourceAdapter {
-  static fromAsset({
-    source,
-    isText,
-    map,
-    nativeSource,
-  }: JsAssetSource): Source {
-    const asset = map
-      ? new SourceMapSource(source, 'inmemory://from rust', map)
-      : new RawSource(source, isText);
-    if (isText) {
-      Object.defineProperties(asset, {
-        buffer: { value: assetBuffer, writable: true, configurable: true },
-        source: { value: assetText, writable: true, configurable: true },
-      });
-    }
-    nativeSources.set(asset, nativeSource);
-    return asset;
-  }
+const textAssetMethods = {
+  buffer: { value: assetBuffer, writable: true, configurable: true },
+  source: { value: assetText, writable: true, configurable: true },
+};
 
-  static fromBinding(cache: JsSource | JsSourceWithLazyMap): Source {
+export class SourceAdapter {
+  static fromBinding(cache: JsSourceWithLazyMap): Source {
     let source: Source;
     if (!cache.map) {
-      source = new RawSource(cache.source);
+      source = new RawSource(cache.source, cache.convertToString);
     } else if (typeof cache.map === 'string') {
       source = new SourceMapSource(
         cache.source,
@@ -203,6 +186,15 @@ export class SourceAdapter {
       source = sourceMapSource;
     }
 
+    if (cache.nativeSource) {
+      nativeSources.set(source, {
+        handle: cache.nativeSource,
+        bufferExposed: false,
+      });
+      if (cache.convertToString) {
+        Object.defineProperties(source, textAssetMethods);
+      }
+    }
     return source;
   }
 

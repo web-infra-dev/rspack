@@ -40,7 +40,7 @@ use crate::{
   module_graph::JsModuleGraph,
   options::entry::JsEntryOptions,
   path_data::{JsPathData, PathWithInfo},
-  source::{JsAssetSource, JsSourceFromJs, JsSourceToJs},
+  source::{JsSourceFromJs, JsSourceToJs, JsSourceWithLazyMap},
   stats::{JsStats, JsStatsOptimizationBailout, create_stats_warnings},
   utils::callbackify,
   with_compilation,
@@ -224,13 +224,13 @@ impl JsCompilation {
     &self,
     env: &'a Env,
     name: String,
-  ) -> Result<Option<JsAssetSource<'a>>> {
+  ) -> Result<Option<JsSourceWithLazyMap<'a>>> {
     self
       .as_ref()?
       .assets()
       .get(&name)
       .and_then(|asset| asset.source.as_ref())
-      .map(|source| JsAssetSource::new(env, source))
+      .map(|source| JsSourceWithLazyMap::from_asset(env, source))
       .transpose()
   }
 
