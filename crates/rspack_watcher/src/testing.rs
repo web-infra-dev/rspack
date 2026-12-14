@@ -322,6 +322,9 @@ impl WatchOrderRecorder {
 }
 
 impl crate::scan::DirWatchHook for WatchOrderRecorder {
+  fn watch_external(&self, dirs: &[InternedPath]) {
+    self.watch_dirs(dirs);
+  }
   fn watch_dirs(&self, dirs: &[InternedPath]) {
     self
       .watched

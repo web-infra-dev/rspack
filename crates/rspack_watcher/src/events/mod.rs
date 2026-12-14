@@ -26,6 +26,7 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(crate) enum EventOrigin {
   Disk { appeared: bool },
+  Linked(std::time::SystemTime),
   Injected,
   Scan,
 }
@@ -113,6 +114,32 @@ pub(crate) async fn process_watch_event(
     } => (kind, replaced_on_disk, entry),
   };
 
+  if manager.follow_symlinks
+    && !matches!(origin, EventOrigin::Scan | EventOrigin::Linked(_))
+    && let Some(owner) = target.owner.as_ref()
+    && manager
+      .directories
+      .get(owner)
+      .is_some_and(|dw| dw.nested_watching && (entry.is_symlink || dw.links.is_some()))
+  {
+    let link_target = if entry.is_symlink {
+      crate::scan::resolve_context_link(&os_dir_path(path), path, owner.as_path())
+        .filter(|(_, meta)| meta.is_file())
+        .map(|(target, _)| target)
+    } else {
+      None
+    };
+    let parent = link_target.as_ref().and_then(DirectoryWatcher::owner);
+    if let Some(mut dw) = manager.directories.get_mut(owner) {
+      dw.update_link(&manager.links, path, link_target);
+    }
+    if let (Some(disk), Some(dir)) = (disk_watcher, parent) {
+      disk
+        .lock()
+        .expect("lock disk watcher")
+        .watch_additional([dir]);
+    }
+  }
   if explicit_remove {
     clear_replaced_entry(manager, &target, matches!(origin, EventOrigin::Scan));
   }

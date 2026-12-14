@@ -58,6 +58,28 @@ impl Trigger {
                 .as_deref()
                 .and_then(OnceLock::get)
                 .and_then(Weak::upgrade);
+              if manager.follow_symlinks && matches!(origin, EventOrigin::Disk { .. }) {
+                let aliases = manager.links.aliases(&path);
+                if !aliases.is_empty()
+                  && !manager.is_ignored_path(path.as_path()).await
+                  && let Some(mtime) = crate::time::disk_mtime(&path)
+                {
+                  for alias in aliases {
+                    if let Some(resolved) = process_watch_event(
+                      &manager,
+                      &processor_analyzer,
+                      &alias,
+                      FsEventKind::Change,
+                      EventOrigin::Linked(mtime),
+                      disk_watcher_arc.as_ref(),
+                    )
+                    .await
+                    {
+                      let _ = tx.send(resolved);
+                    }
+                  }
+                }
+              }
               if let Some(resolved) = process_watch_event(
                 &manager,
                 &processor_analyzer,

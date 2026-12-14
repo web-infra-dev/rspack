@@ -215,7 +215,11 @@ fn update_non_dir_entry(
   if !followed_dir_symlink {
     if !is_watched_path && !matches!(origin, EventOrigin::Scan) {
       let initial = dw.scan().is_initial();
-      if let Some(current_mtime) = entry.mtime
+      let mtime = match origin {
+        EventOrigin::Linked(mtime) if entry.is_symlink => Some(mtime),
+        _ => entry.mtime,
+      };
+      if let Some(current_mtime) = mtime
         && !dw.set_file_time(target.path, current_mtime, initial, false)
       {
         proceed = false;

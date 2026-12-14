@@ -119,6 +119,7 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
 }
 
 fn apply_scanned_entries(
+  manager: &WatcherManager,
   dw: &mut DirectoryWatcher,
   accepted: Vec<ScannedEntry>,
   initial: bool,
@@ -137,6 +138,7 @@ fn apply_scanned_entries(
         if dw.scan().is_live_updated(&entry.path) || dw.scan().is_live_updated(&subdir_norm) {
           continue;
         }
+        dw.update_link(&manager.links, &entry.path, entry.link_target);
         let (added, event) =
           dw.apply_scan_directory(&entry.path, birthtime, mtime, initial, min_dir_start_time);
         if let Some(kind) = event {
@@ -153,6 +155,7 @@ fn apply_scanned_entries(
         if dw.scan().is_live_updated(&entry.path) {
           continue;
         }
+        dw.update_link(&manager.links, &entry.path, entry.link_target);
         let file_norm = normalize_dir_path(&entry.path);
         if dw.remove_subdir(&file_norm) {
           diff.replaced_subdirs.push(file_norm);
@@ -426,6 +429,7 @@ pub(super) async fn scan_watched_directory(
       }
     }
     apply_scanned_entries(
+      manager,
       dw,
       accepted,
       config.initial,

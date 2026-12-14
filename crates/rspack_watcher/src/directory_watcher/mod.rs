@@ -30,6 +30,7 @@ pub struct DirectoryWatcher {
   pub exists_on_disk: bool,
   pub last_watch_event: u64,
   observed_dir_time: Option<FileTime>,
+  pub(crate) links: Option<Box<crate::context_links::DirectoryLinks>>,
   pub context_files: InternedPathSet,
   pub parent_context: Option<InternedPath>,
   /// Direct child directories that asked this watcher to observe them
@@ -56,6 +57,7 @@ impl DirectoryWatcher {
       nested_watching: false,
       last_watch_event: 0,
       observed_dir_time: None,
+      links: None,
       context_files: Default::default(),
       parent_context: None,
       parent_watch_targets: Default::default(),
@@ -129,6 +131,9 @@ impl DirectoryWatcher {
   }
 
   pub fn set_nested_watching(&mut self, flag: bool) -> bool {
+    if !flag {
+      self.links = None;
+    }
     std::mem::replace(&mut self.nested_watching, flag) != flag
   }
 

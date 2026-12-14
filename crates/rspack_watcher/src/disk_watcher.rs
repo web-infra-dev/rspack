@@ -227,6 +227,12 @@ impl DiskWatcher {
 }
 
 impl crate::scan::DirWatchHook for std::sync::Mutex<DiskWatcher> {
+  fn watch_external(&self, dirs: &[InternedPath]) {
+    self
+      .lock()
+      .expect("lock disk watcher")
+      .watch_additional(dirs.iter().cloned());
+  }
   fn watch_dirs(&self, dirs: &[InternedPath]) {
     if crate::USE_DIRECTORY_WATCHES {
       self
