@@ -199,9 +199,15 @@ pub(crate) fn refresh_build_info_extras(
   // Snapshot Rust extras before mutating JS properties so user setters cannot
   // re-enter while borrowing the compiler or module.
   let extras = module.with_local_ref(|module| Ok(module.build_info().extras.clone()))?;
+  let undefined_keys =
+    module_bridge::get_build_info_undefined_keys(module.compiler_id, &module.identifier);
+  let undefined_key_set: FxHashSet<&str> = undefined_keys.iter().map(String::as_str).collect();
 
   for key in Object::keys(build_info)? {
-    if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) && !extras.contains_key(&key) {
+    if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str())
+      && !extras.contains_key(&key)
+      && !undefined_key_set.contains(key.as_str())
+    {
       let js_key = env.create_string(&key)?;
       if !build_info.delete_property(js_key)? {
         return Err(napi::Error::from_reason(format!(
@@ -211,7 +217,7 @@ pub(crate) fn refresh_build_info_extras(
     }
   }
 
-  if !extras.is_empty() {
+  if !extras.is_empty() || !undefined_keys.is_empty() {
     // `napi_set_property` uses non-strict `[[Set]]` and returns `napi_ok` even when
     // assigning to a read-only or non-extensible property fails. Use `Reflect.set`
     // so failed updates return an error and keep the stale flag for retry.
@@ -229,6 +235,21 @@ pub(crate) fn refresh_build_info_extras(
         return Err(napi::Error::from_reason(format!(
           "Cannot set property '{key}' of buildInfo"
         )));
+      }
+    }
+    if !undefined_keys.is_empty() {
+      let raw_undefined = unsafe { ToNapiValue::to_napi_value(env.raw(), ())? };
+      for key in &undefined_keys {
+        if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) || extras.contains_key(key) {
+          continue;
+        }
+        let js_key = env.create_string(key)?;
+        let js_val = unsafe { Unknown::from_raw_unchecked(env.raw(), raw_undefined) };
+        if !reflect_set.call((*build_info, js_key, js_val).into())? {
+          return Err(napi::Error::from_reason(format!(
+            "Cannot set property '{key}' of buildInfo"
+          )));
+        }
       }
     }
   }
@@ -391,13 +412,16 @@ impl ToNapiValue for BuildInfo<'_> {
               // Reading custom properties can invoke user getters that re-enter
               // BuildInfo or the module cache. Finish that work before borrowing either.
               let mut extras = serde_json::Map::new();
+              let mut undefined_keys = Vec::new();
               let names = Array::from_unknown(object.get_property_names()?.to_unknown())?;
               for index in 0..names.len() {
                 if let Some(name) = names.get::<String>(index)?
                   && !KNOWN_BUILD_INFO_FIELD_NAMES.contains(name.as_str())
                 {
                   let value = object.get_named_property::<Unknown>(&name)?;
-                  if let Some(json_value) = unknown_to_json_value(value)? {
+                  if value.get_type()? == napi::ValueType::Undefined {
+                    undefined_keys.push(name);
+                  } else if let Some(json_value) = unknown_to_json_value(value)? {
                     extras.insert(name, json_value);
                   }
                 }
@@ -412,12 +436,27 @@ impl ToNapiValue for BuildInfo<'_> {
               this.with_mut(|module| {
                 let target = &mut module.build_result_mut().build_info_mut().extras;
                 if is_worker {
-                  if !json_map_eq_ordered(target, &extras) {
+                  let extras_changed = !json_map_eq_ordered(target, &extras);
+                  let undefined_changed = module_bridge::set_build_info_undefined_keys(
+                    compiler_id,
+                    identifier,
+                    undefined_keys,
+                  );
+                  if extras_changed {
                     *target = extras;
+                  }
+                  if extras_changed || undefined_changed {
                     module_bridge::mark_build_info_stale(compiler_id, identifier);
                   }
-                } else if !target.is_empty() || !extras.is_empty() {
-                  *target = extras;
+                } else {
+                  if !target.is_empty() || !extras.is_empty() {
+                    *target = extras;
+                  }
+                  module_bridge::set_build_info_undefined_keys(
+                    compiler_id,
+                    identifier,
+                    undefined_keys,
+                  );
                 }
                 Ok(())
               })
@@ -435,9 +474,14 @@ impl ToNapiValue for BuildInfo<'_> {
           Ok(properties)
         })?;
 
+        let undefined_keys = module_bridge::get_build_info_undefined_keys(
+          val.module.compiler_id,
+          &val.module.identifier,
+        );
         val.module.with_local_ref(|module| {
           let extras = &module.build_info().extras;
-          properties.reserve(extras.len() + usize::from(val.module.is_worker()));
+          properties
+            .reserve(extras.len() + undefined_keys.len() + usize::from(val.module.is_worker()));
           for (key, value) in extras {
             let napi_val = ToNapiValue::to_napi_value(env, value)?;
             properties.push(
@@ -445,6 +489,20 @@ impl ToNapiValue for BuildInfo<'_> {
                 .with_utf8_name(key)?
                 .with_value(&Object::from_raw(env, napi_val)),
             );
+          }
+          if !undefined_keys.is_empty() {
+            let raw_undefined = ToNapiValue::to_napi_value(env, ())?;
+            let undefined = Unknown::from_raw_unchecked(env, raw_undefined);
+            for key in &undefined_keys {
+              if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) || extras.contains_key(key) {
+                continue;
+              }
+              properties.push(
+                Property::new()
+                  .with_name(&env_wrapper, env_wrapper.create_string(key)?)?
+                  .with_value(&undefined),
+              );
+            }
           }
           Ok(())
         })?;
