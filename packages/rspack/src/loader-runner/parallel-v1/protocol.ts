@@ -1,6 +1,12 @@
-import type { Logger } from '../../logging/Logger';
+import type { LogTypeEnum } from '../../logging/Logger';
 import type { ResolveRequest } from '../../Resolver';
 import type { WorkerError } from '../../util/worker/types';
+
+export interface WorkerLogEntry {
+  name: string;
+  type: LogTypeEnum;
+  args: any[];
+}
 
 export enum RequestType {
   AddDependency = 'AddDependency',
@@ -13,7 +19,7 @@ export enum RequestType {
   ClearDependencies = 'ClearDependencies',
   Resolve = 'Resolve',
   GetResolve = 'GetResolve',
-  GetLogger = 'GetLogger',
+  FlushLogs = 'FlushLogs',
   EmitError = 'EmitError',
   EmitWarning = 'EmitWarning',
   EmitFile = 'EmitFile',
@@ -34,7 +40,7 @@ export type WorkerNotificationRequestType =
   | RequestType.AddMissingDependency
   | RequestType.AddBuildDependency
   | RequestType.ClearDependencies
-  | RequestType.GetLogger
+  | RequestType.FlushLogs
   | RequestType.EmitWarning
   | RequestType.EmitError
   | RequestType.UpdateLoaderObjects
@@ -116,12 +122,7 @@ export interface LoaderNotificationMap {
   [RequestType.AddMissingDependency](missing: string): void;
   [RequestType.AddBuildDependency](file: string): void;
   [RequestType.ClearDependencies](): void;
-  [RequestType.GetLogger](
-    id: number,
-    name: any,
-    method: keyof Logger,
-    args: unknown[],
-  ): void;
+  [RequestType.FlushLogs](logs: WorkerLogEntry[]): void;
   [RequestType.EmitError](error: WorkerError): void;
   [RequestType.EmitWarning](warning: WorkerError): void;
   [RequestType.UpdateLoaderObjects](

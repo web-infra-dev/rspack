@@ -4,7 +4,7 @@ import type { MessagePort } from 'node:worker_threads';
 import { JsLoaderState } from '@rspack/binding';
 import type { LoaderContext } from '../../config';
 import type { ResolveCallback } from '../../config/adapterRuleUse';
-import type { Logger } from '../../logging/Logger';
+import { Logger } from '../../logging/Logger';
 import type { NormalModule } from '../../NormalModule';
 import { WorkerRpcClient } from '../../util/worker/client';
 import { serializeError } from '../../util/worker/error';
@@ -34,7 +34,50 @@ import {
   type LoaderRequestMap,
   type LoaderSyncRequestMap,
   RequestType,
+  type WorkerLogEntry,
 } from './protocol';
+
+function resolveLoggerName(
+  name: string | (() => string),
+  errorMessage: string,
+): string {
+  const resolved = typeof name === 'function' ? name() : name;
+  if (!resolved) {
+    throw new TypeError(errorMessage);
+  }
+  return resolved;
+}
+
+function createWorkerLogger(
+  name: string | (() => string),
+  pendingLogs: WorkerLogEntry[],
+): Logger {
+  if (!name) {
+    throw new TypeError('Compilation.getLogger(name) called without a name');
+  }
+  let cachedName: string | undefined;
+  const getName = () =>
+    (cachedName ??= resolveLoggerName(
+      name,
+      'Compilation.getLogger(name) called with a function not returning a name',
+    ));
+  return new Logger(
+    (type, args) => {
+      pendingLogs.push({ name: getName(), type, args });
+    },
+    (childName) =>
+      createWorkerLogger(
+        typeof name === 'function' || typeof childName === 'function'
+          ? () =>
+              `${getName()}/${resolveLoggerName(
+                childName,
+                'Logger.getChildLogger(name) called with a function not returning a name',
+              )}`
+          : `${name}/${childName}`,
+        pendingLogs,
+      ),
+  );
+}
 
 interface WorkerOptions {
   loaderContext: LoaderContext & {
@@ -59,6 +102,7 @@ async function loaderImpl(
   { args, loaderContext, loaderState }: WorkerOptions,
   client: LoaderWorkerRpcClient,
   taskState: { finished: boolean },
+  pendingLogs: WorkerLogEntry[],
 ) {
   const pendingRequests: Promise<unknown>[] = [];
   const queueSideEffect = (promise: Promise<unknown>) => {
@@ -151,79 +195,11 @@ async function loaderImpl(
 
     return resolveWithOptions;
   };
-  let nextLoggerId = 0;
-  loaderContext.getLogger = function getLogger(name) {
-    let loggerId: number | undefined;
-    const sendLog = (method: keyof Logger, args: unknown[]) => {
-      client.notify(
-        RequestType.GetLogger,
-        (loggerId ??= nextLoggerId++),
-        name,
-        method,
-        args,
-      );
-    };
-    return {
-      error(...args) {
-        sendLog('error', args);
-      },
-      warn(...args) {
-        sendLog('warn', args);
-      },
-      info(...args) {
-        sendLog('info', args);
-      },
-      log(...args) {
-        sendLog('log', args);
-      },
-      debug(...args) {
-        sendLog('debug', args);
-      },
-      assert(assertion, ...args) {
-        if (!assertion) {
-          sendLog('error', args);
-        }
-      },
-      trace() {
-        sendLog('trace', ['Trace']);
-      },
-      clear() {
-        sendLog('clear', []);
-      },
-      status(...args) {
-        sendLog('status', args);
-      },
-      group(...args) {
-        sendLog('group', args);
-      },
-      groupCollapsed(...args) {
-        sendLog('groupCollapsed', args);
-      },
-      groupEnd(...args) {
-        sendLog('groupEnd', args);
-      },
-      profile(label) {
-        sendLog('profile', [label]);
-      },
-      profileEnd(label) {
-        sendLog('profileEnd', [label]);
-      },
-      time(label) {
-        sendLog('time', [label]);
-      },
-      timeEnd(label) {
-        sendLog('timeEnd', [label]);
-      },
-      timeLog(label, ...args) {
-        sendLog('timeLog', [label, ...args]);
-      },
-      timeAggregate(label) {
-        sendLog('timeAggregate', [label]);
-      },
-      timeAggregateEnd(label) {
-        sendLog('timeAggregateEnd', [label]);
-      },
-    };
+  loaderContext.getLogger = function getLogger(name?: string) {
+    return createWorkerLogger(
+      [name, loaderContext.resource].filter(Boolean).join('|'),
+      pendingLogs,
+    );
   } as LoaderContext['getLogger'];
 
   loaderContext.emitError = function emitError(err) {
@@ -452,12 +428,22 @@ function worker(workerOptions: WorkerOptions) {
     workerData.workerPort,
   );
   const taskState = { finished: false };
-  loaderImpl(workerOptions, client, taskState)
+  const pendingLogs: WorkerLogEntry[] = [];
+  const flushLogs = () => {
+    if (pendingLogs.length > 0) {
+      client.notify(RequestType.FlushLogs, pendingLogs.splice(0));
+    }
+  };
+  loaderImpl(workerOptions, client, taskState, pendingLogs)
     .then((data) => {
+      flushLogs();
       taskState.finished = true;
       client.notify('done', ...data);
     })
     .catch((err) => {
+      try {
+        flushLogs();
+      } catch {}
       taskState.finished = true;
       client.notify('done-error', serializeError(err));
     });
