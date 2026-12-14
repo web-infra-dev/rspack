@@ -278,8 +278,8 @@ catalogs:
       specifier: 0.12.6
       version: 0.12.6
     '@swc-next/parser':
-      specifier: 0.9.1
-      version: 0.9.1
+      specifier: 0.11.0
+      version: 0.11.0
     '@swc/helpers':
       specifier: 0.5.24
       version: 0.5.24
@@ -1248,7 +1248,7 @@ importers:
         version: link:../../packages/rspack-test-tools
       '@swc-next/parser':
         specifier: 'catalog:'
-        version: 0.9.1
+        version: 0.11.0
       '@swc/helpers':
         specifier: 'catalog:'
         version: 0.5.24
@@ -1477,10 +1477,10 @@ importers:
         version: 2.1.0(@rsbuild/core@2.3.0)
       '@rsbuild/plugin-tailwindcss':
         specifier: 'catalog:'
-        version: 2.0.5(@rsbuild/core@2.3.0)(@rspack/core@2.3.6)
+        version: 2.0.5(@rsbuild/core@2.3.0)(@rspack/core@2.3.7)
       '@rspress/core':
         specifier: 'catalog:'
-        version: 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.6)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
+        version: 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
       '@rspress/plugin-algolia':
         specifier: 'catalog:'
         version: 2.2.0(@rspress/core@2.2.0)(@types/react@19.3.3)(react-dom@19.3.1)(react@19.3.1)
@@ -3849,8 +3849,8 @@ packages:
     cpu: [arm64]
     os: [darwin]
 
-  '@swc-next/parser-binding-darwin-arm64@0.9.1':
-    resolution: {integrity: sha512-y50NPHrTm7IbudlM3OJgMg1WbVv01MN95UxFkASbwe6V3XYyrjBODJ5ho1Ve2JqqoHQ8V7xC3bkxNCesjLZwrA==}
+  '@swc-next/parser-binding-darwin-arm64@0.11.0':
+    resolution: {integrity: sha512-XyALqQW/iPWWDW3+kJFkQ2f6c6Sf551frazFWgPNywxwUoUXQb+WzjXj5ckL9DWmykd1Y0gR0AC5dCcdB3V3Sw==}
     cpu: [arm64]
     os: [darwin]
 
@@ -3859,8 +3859,8 @@ packages:
     cpu: [x64]
     os: [darwin]
 
-  '@swc-next/parser-binding-darwin-x64@0.9.1':
-    resolution: {integrity: sha512-tuNN6nP9TWjBgu0u4nt8rCB4IU05nsBzZdbQvcprPas1Kf2dBFHsPc0VqtvwV5L1ZKYlM20nwmfydP8TfDyiWA==}
+  '@swc-next/parser-binding-darwin-x64@0.11.0':
+    resolution: {integrity: sha512-CvSt+rM9wx8Nuuwevrdz+Juw01aaUy2oQdFUE24FQQoUc8tCvP4qvpGyguuGbXf62m2IStjfn6Yt7HSvYgxkHw==}
     cpu: [x64]
     os: [darwin]
 
@@ -3869,8 +3869,8 @@ packages:
     cpu: [arm]
     os: [linux]
 
-  '@swc-next/parser-binding-linux-arm-gnueabihf@0.9.1':
-    resolution: {integrity: sha512-JzRFbmnoyZQ+EY66UK+B4X7AmxuQq4My6DX+R3LjoxyBlmkz8dPljP82w1CqcQeU+FE8K/kTl6Y4y/JETm/LnQ==}
+  '@swc-next/parser-binding-linux-arm-gnueabihf@0.11.0':
+    resolution: {integrity: sha512-j1abcAgMbuTSIpiSvYrBzw23GPDAG617vEH2RPTYQLodYtDwI9phKqBAYsAkPpFcblpp4K6fesbthSRM8WCVlA==}
     cpu: [arm]
     os: [linux]
 
@@ -3880,8 +3880,8 @@ packages:
     os: [linux]
     libc: [glibc]
 
-  '@swc-next/parser-binding-linux-arm64-gnu@0.9.1':
-    resolution: {integrity: sha512-eOJgvwRLDTUoug7RtjXj0iKqQYj1HzVSXi5EHO95FbFJ0YOtrFMrPTdiZ9eF4c898jch6xBKyiq0/fZqbK2yng==}
+  '@swc-next/parser-binding-linux-arm64-gnu@0.11.0':
+    resolution: {integrity: sha512-6XCIgRSfGLXH/krb0KPGvH3YVFoLiAlEo07LGp81hYzw6hAR2/uohlyamTYIGnso1xVe8UV7c+0GJaBzIVULuw==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
@@ -3892,8 +3892,8 @@ packages:
     os: [linux]
     libc: [musl]
 
-  '@swc-next/parser-binding-linux-arm64-musl@0.9.1':
-    resolution: {integrity: sha512-sdlJJuddrZs9pt5ZTFySOOfHHpOTY39demzLrkU59v2zetG7b9cB+E/bOLyDD8nK/V2SHMl/E4cBf19ESGXzNg==}
+  '@swc-next/parser-binding-linux-arm64-musl@0.11.0':
+    resolution: {integrity: sha512-BaSk2F+RVJlNOil3YR6mI+6ftIvS/hgjRoqnYkD1iJcU1yw3wj3aLSZaPg5GzdI3UbSvPL7sj6gkO5XX4xzFYw==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
@@ -3904,8 +3904,8 @@ packages:
     os: [linux]
     libc: [glibc]
 
-  '@swc-next/parser-binding-linux-ppc64-gnu@0.9.1':
-    resolution: {integrity: sha512-zFw4fCFy7I2kKRe8HGe8ed4o0gxdwIlFGmCLWBfV4U13lAThCMbx/rPwvhyomY/nd78Y+zfxe/Hycc4CWi367Q==}
+  '@swc-next/parser-binding-linux-ppc64-gnu@0.11.0':
+    resolution: {integrity: sha512-OAvi5hzVPv7w6KLIu0UVzRrE+xyvzJfsoZuZJWjN6ES4WFa/UiXry0BnxiqnHXZwWkJYkWIcPCEH1oFqP3XBYQ==}
     cpu: [ppc64]
     os: [linux]
     libc: [glibc]
@@ -3916,8 +3916,8 @@ packages:
     os: [linux]
     libc: [glibc]
 
-  '@swc-next/parser-binding-linux-riscv64-gnu@0.9.1':
-    resolution: {integrity: sha512-JR5NyMlHynXvfniQGZPRny4feLAXg1qvykFmd5Ti332FsFKkrB0Qve9aUN5M/ssxddloiYtln/2KschMBh6w8Q==}
+  '@swc-next/parser-binding-linux-riscv64-gnu@0.11.0':
+    resolution: {integrity: sha512-SoVCDiiNADEXOZTwglhwzLnqnUM6viZ34f6KfHv3I6P5dTXRwJI8hifcvrYw+NHcDwVlChQSsl2fSt6HwEWqQA==}
     cpu: [riscv64]
     os: [linux]
     libc: [glibc]
@@ -3928,8 +3928,8 @@ packages:
     os: [linux]
     libc: [musl]
 
-  '@swc-next/parser-binding-linux-riscv64-musl@0.9.1':
-    resolution: {integrity: sha512-ehzy382AugXZRFDzk1j2neJqd6USLIlG7XPixN16HLyKVvV4326khi7pQY82/u5HKdxLIDByzPJ0ia0seYqhvg==}
+  '@swc-next/parser-binding-linux-riscv64-musl@0.11.0':
+    resolution: {integrity: sha512-GtrjqTloRnEXNHKkGwOSnUxHFt2qSo9ogH5YZVz3MiaOz8kn9YTdDZq0mg7IXjzLy9cZtlPrr1sLycZqMv7Dbg==}
     cpu: [riscv64]
     os: [linux]
     libc: [musl]
@@ -3940,8 +3940,8 @@ packages:
     os: [linux]
     libc: [glibc]
 
-  '@swc-next/parser-binding-linux-s390x-gnu@0.9.1':
-    resolution: {integrity: sha512-eHcWZWAB0lwpYXspk6t5GUM6mGEuaH0zmJgJoWndz5gYDzFmg97ti6YTPdKU2DZfQYkv+gFOFepVscHyHiKl/w==}
+  '@swc-next/parser-binding-linux-s390x-gnu@0.11.0':
+    resolution: {integrity: sha512-BHswv3H0N5bfAABpJIDs3SLeOc0kxFNybNhD/uzofQKKlHGUccdjA10aLnsjlAWBisnRHamKhMegSycmTBVx1w==}
     cpu: [s390x]
     os: [linux]
     libc: [glibc]
@@ -3952,8 +3952,8 @@ packages:
     os: [linux]
     libc: [glibc]
 
-  '@swc-next/parser-binding-linux-x64-gnu@0.9.1':
-    resolution: {integrity: sha512-Z1u6ZLVDbix9bSAeUunel2zw2pEXdbgIPvqGMLsafWejaI2MDuBNnsLutDVgNMfX9dVewvWoKN3Mo0Ek1tjdfg==}
+  '@swc-next/parser-binding-linux-x64-gnu@0.11.0':
+    resolution: {integrity: sha512-qraM7+7Z5twrpQPtvVGPmezwHw2JawHawWN9NzWvp5TDIjer8Nk6iqE3dElWHihidUjrbhE0zd0pBnX/B57lXA==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
@@ -3964,8 +3964,8 @@ packages:
     os: [linux]
     libc: [musl]
 
-  '@swc-next/parser-binding-linux-x64-musl@0.9.1':
-    resolution: {integrity: sha512-nMt1aEr/oetuMgYPVEvq2I0gMSO2hNudH083KPR3EQkHyRJs//lmX49XgGFdumRLLdArhHapedxjtxfAzBmYJQ==}
+  '@swc-next/parser-binding-linux-x64-musl@0.11.0':
+    resolution: {integrity: sha512-0A24h7/onrx5/EumHkLd/ystq8oTXgP8PbhZCLf41k8H26SyLDV3zCvRRkHzDire0fpRIi3v/OH41kAmQGtgxw==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
@@ -3975,8 +3975,8 @@ packages:
     cpu: [arm64]
     os: [win32]
 
-  '@swc-next/parser-binding-win32-arm64-msvc@0.9.1':
-    resolution: {integrity: sha512-ok0zkCUd04OCOzhIF7rkAwHEHaI3qqwV3wuPzH1l/DmYod5Isftyb3Jy/KdLsFhLBilly5w1JKDVsV6gz5R0Tw==}
+  '@swc-next/parser-binding-win32-arm64-msvc@0.11.0':
+    resolution: {integrity: sha512-PpbIc3QPcrwSMiWGrOM+bFPr9YzpxGR9SbD6ABtIvTgUeFH0ZlE0aIEVQ8h1RD5ynCAyojY1OIPb/DPRn5w8rQ==}
     cpu: [arm64]
     os: [win32]
 
@@ -3985,8 +3985,8 @@ packages:
     cpu: [ia32]
     os: [win32]
 
-  '@swc-next/parser-binding-win32-ia32-msvc@0.9.1':
-    resolution: {integrity: sha512-lLZAECu6lFLGTLoi3gbh4T4ESqu2qGcbAHM7ov7j5gNYgWbxkAF5drQhG04KdmjoBZV0PwBmt9q/SCcHLvJEVg==}
+  '@swc-next/parser-binding-win32-ia32-msvc@0.11.0':
+    resolution: {integrity: sha512-0eLyNQa/Jev/tWz3zH0S5drjV7dOSgfXsd1MJYz3lyB1l+vJLqDR6OG7RZX6gh3T+CEcRIBhTwY4fe9ntRvD8Q==}
     cpu: [ia32]
     os: [win32]
 
@@ -3995,8 +3995,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@swc-next/parser-binding-win32-x64-msvc@0.9.1':
-    resolution: {integrity: sha512-LSF9NSnkVekafiwdGA+n0vRirJUeiMDF3SjiUOzr5fVOAzsHNU49GUzq/dIOMEttFsWj/WJ6u3qLZSpMKqf8mw==}
+  '@swc-next/parser-binding-win32-x64-msvc@0.11.0':
+    resolution: {integrity: sha512-vOqhaRSUpxQf28827cEM8h9xJO6fucQDkStDfv/uP2hz+3W0EDUvlzhuKgoSeh6xjQxXxNBqtXimwaWLmz1gjw==}
     cpu: [x64]
     os: [win32]
 
@@ -4008,19 +4008,19 @@ packages:
       '@swc-next/parser-binding-wasm':
         optional: true
 
-  '@swc-next/parser@0.9.1':
-    resolution: {integrity: sha512-ijYn2atWK6SIvcYIZyAEVVrEVIOkxdOomOgv8k8B3gAF3YL2zO2/gc0FXBWCIX/ClF9/jW9SZ/imWmrKLUpwIA==}
+  '@swc-next/parser@0.11.0':
+    resolution: {integrity: sha512-oFs41QezarO6kguJlbEV46KyhjYF/sozguFA2hBA+O7X1itQ4CT5uDPsLRE+bNOW098h75SUrHajaljuMhh2NA==}
     peerDependencies:
-      '@swc-next/parser-binding-wasm': 0.9.1
+      '@swc-next/parser-wasm': 0.11.0
     peerDependenciesMeta:
-      '@swc-next/parser-binding-wasm':
+      '@swc-next/parser-wasm':
         optional: true
 
   '@swc-next/types@0.10.1':
     resolution: {integrity: sha512-CfmAr3x2ivlSszuiIL4l1OU7FKqXes6nx0bz/7Um8PhKQgPTNTnKVCvr1Vvysz4QtKTHSJSEdAVu/lJcdiGVwQ==}
 
-  '@swc-next/types@0.9.1':
-    resolution: {integrity: sha512-+JunsL9Yhy+ZhE/VfeIi5zsVjJ5yi8JtXZzs5MHTfPeSZnRFj4yvurCfgYZoL+1f8K9xwSRU2rSLnPPLFnwbcQ==}
+  '@swc-next/types@0.11.0':
+    resolution: {integrity: sha512-d8CX3JUStY7bRnWiMWnfthgmVrTTGsSGPEC4MIUJoRvggugkOaaiNmvRVt6cF6Obp1qgWDtw9YbHM3r05h10pg==}
 
   '@swc-next/walker@0.10.1':
     resolution: {integrity: sha512-uAf/yNcL/QBjne2dheZTT9KlEM3VTzf8TXX3I0R7GrHscU8U7gwILxzPAvr/GwRoxb15jlTvpkoiEftTk83e4A==}
@@ -9726,15 +9726,6 @@ snapshots:
     optionalDependencies:
       '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
 
-  '@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.8)(@rspack/core@2.3.6)':
-    dependencies:
-      '@rspack/plugin-react-refresh': 2.0.4(@rspack/core@2.3.6)(react-refresh@0.19.0)
-      react-refresh: 0.19.0
-    optionalDependencies:
-      '@rsbuild/core': 2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
-    transitivePeerDependencies:
-      - '@rspack/core'
-
   '@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.8)(@rspack/core@2.3.7)':
     dependencies:
       '@rspack/plugin-react-refresh': 2.0.4(@rspack/core@2.3.7)(react-refresh@0.19.0)
@@ -9743,7 +9734,6 @@ snapshots:
       '@rsbuild/core': 2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
     transitivePeerDependencies:
       - '@rspack/core'
-    optional: true
 
   '@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.8)(@rspack/core@packages+rspack)':
     dependencies:
@@ -9764,9 +9754,9 @@ snapshots:
     optionalDependencies:
       '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
 
-  '@rsbuild/plugin-tailwindcss@2.0.5(@rsbuild/core@2.3.0)(@rspack/core@2.3.6)':
+  '@rsbuild/plugin-tailwindcss@2.0.5(@rsbuild/core@2.3.0)(@rspack/core@2.3.7)':
     dependencies:
-      '@tailwindcss/webpack': 4.3.5(@rspack/core@2.3.6)
+      '@tailwindcss/webpack': 4.3.5(@rspack/core@2.3.7)
     optionalDependencies:
       '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
     transitivePeerDependencies:
@@ -10049,76 +10039,17 @@ snapshots:
     optionalDependencies:
       '@rspack/core': link:packages/rspack
 
-  '@rspack/plugin-react-refresh@2.0.4(@rspack/core@2.3.6)(react-refresh@0.19.0)':
-    dependencies:
-      react-refresh: 0.19.0
-    optionalDependencies:
-      '@rspack/core': 2.3.6(@module-federation/runtime-tools@2.9.7)(@swc/helpers@0.5.24)
-
   '@rspack/plugin-react-refresh@2.0.4(@rspack/core@2.3.7)(react-refresh@0.19.0)':
     dependencies:
       react-refresh: 0.19.0
     optionalDependencies:
       '@rspack/core': 2.3.7(@module-federation/runtime-tools@2.9.7)(@swc/helpers@0.5.24)
-    optional: true
 
   '@rspack/plugin-react-refresh@2.0.4(@rspack/core@packages+rspack)(react-refresh@0.19.0)':
     dependencies:
       react-refresh: 0.19.0
     optionalDependencies:
       '@rspack/core': link:packages/rspack
-
-  '@rspress/core@2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.6)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)':
-    dependencies:
-      '@fumari/image-size': 0.1.1
-      '@mdx-js/mdx': 3.1.1(supports-color@8.1.1)
-      '@mdx-js/react': 3.1.1(@types/react@19.3.3)(react@19.3.1)
-      '@rsbuild/core': 2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
-      '@rsbuild/plugin-react': 2.1.1(@rsbuild/core@2.3.8)(@rspack/core@2.3.6)
-      '@rspress/shared': 2.2.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)(supports-color@8.1.1)
-      '@shikijs/rehype': 4.4.2
-      '@shikijs/transformers': 4.5.0
-      '@types/mdast': 4.0.4
-      '@types/react': 19.3.3
-      '@unhead/react': 2.1.19(react@19.3.1)
-      body-scroll-lock: 4.0.0-beta.0
-      clsx: 2.1.1
-      copy-to-clipboard: 3.3.3
-      flexsearch: 0.8.212
-      hast-util-heading-rank: 3.0.0
-      hast-util-to-jsx-runtime: 2.3.7(supports-color@8.1.1)
-      mdast-util-gfm: 3.1.0(supports-color@8.1.1)
-      mdast-util-mdx: 3.0.0(supports-color@8.1.1)
-      mdast-util-mdxjs-esm: 2.0.1(supports-color@8.1.1)
-      mdast-util-to-markdown: 2.2.6
-      medium-zoom: 1.1.2
-      nprogress: 0.2.0
-      react: 19.3.1
-      react-dom: 19.3.1(react@19.3.1)
-      react-lazy-with-preload: 2.2.1
-      react-render-to-markdown: 19.2.0(react@19.3.1)
-      react-router-dom: 7.18.7(@types/react@19.3.3)(react-dom@19.3.1)(react@19.3.1)
-      rehype-external-links: 3.0.0
-      rehype-raw: 7.0.0
-      remark-cjk-friendly: 2.3.4(@types/mdast@4.0.4)(micromark-util-types@2.0.2)(micromark@4.0.2)(unified@11.0.5)
-      remark-cjk-friendly-gfm-strikethrough: 2.3.3(@types/mdast@4.0.4)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)(unified@11.0.5)
-      remark-gfm: 4.0.1(supports-color@8.1.1)
-      remark-mdx: 3.1.1(supports-color@8.1.1)
-      remark-parse: 11.0.0(supports-color@8.1.1)
-      remark-stringify: 11.0.0
-      scroll-into-view-if-needed: 3.1.0
-      shiki: 4.4.2
-      unified: 11.0.5
-      unist-util-visit: 5.1.0
-      unist-util-visit-children: 3.0.0
-      vfile: 6.0.3
-    transitivePeerDependencies:
-      - '@module-federation/runtime-tools'
-      - '@rspack/core'
-      - core-js
-      - micromark
-      - micromark-util-types
-      - supports-color
 
   '@rspress/core@2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)':
     dependencies:
@@ -10171,7 +10102,6 @@ snapshots:
       - micromark
       - micromark-util-types
       - supports-color
-    optional: true
 
   '@rspress/core@2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@packages+rspack)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)':
     dependencies:
@@ -10229,7 +10159,7 @@ snapshots:
     dependencies:
       '@docsearch/css': 4.7.1
       '@docsearch/react': 4.7.1(@types/react@19.3.3)(react-dom@19.3.1)(react@19.3.1)
-      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.6)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
+      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
     transitivePeerDependencies:
@@ -10240,7 +10170,7 @@ snapshots:
 
   '@rspress/plugin-rss@2.2.0(@rspress/core@2.2.0)':
     dependencies:
-      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.6)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
+      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
       feed: 5.2.1
 
   '@rspress/shared@2.2.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)(supports-color@8.1.1)':
@@ -10298,7 +10228,7 @@ snapshots:
 
   '@rstackjs/doc-ui@1.15.1(@rspress/core@2.2.0)':
     optionalDependencies:
-      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.6)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
+      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
 
   '@rstackjs/load-config@1.0.2(jiti@2.7.0)':
     optionalDependencies:
@@ -10460,85 +10390,85 @@ snapshots:
   '@swc-next/parser-binding-darwin-arm64@0.10.1':
     optional: true
 
-  '@swc-next/parser-binding-darwin-arm64@0.9.1':
+  '@swc-next/parser-binding-darwin-arm64@0.11.0':
     optional: true
 
   '@swc-next/parser-binding-darwin-x64@0.10.1':
     optional: true
 
-  '@swc-next/parser-binding-darwin-x64@0.9.1':
+  '@swc-next/parser-binding-darwin-x64@0.11.0':
     optional: true
 
   '@swc-next/parser-binding-linux-arm-gnueabihf@0.10.1':
     optional: true
 
-  '@swc-next/parser-binding-linux-arm-gnueabihf@0.9.1':
+  '@swc-next/parser-binding-linux-arm-gnueabihf@0.11.0':
     optional: true
 
   '@swc-next/parser-binding-linux-arm64-gnu@0.10.1':
     optional: true
 
-  '@swc-next/parser-binding-linux-arm64-gnu@0.9.1':
+  '@swc-next/parser-binding-linux-arm64-gnu@0.11.0':
     optional: true
 
   '@swc-next/parser-binding-linux-arm64-musl@0.10.1':
     optional: true
 
-  '@swc-next/parser-binding-linux-arm64-musl@0.9.1':
+  '@swc-next/parser-binding-linux-arm64-musl@0.11.0':
     optional: true
 
   '@swc-next/parser-binding-linux-ppc64-gnu@0.10.1':
     optional: true
 
-  '@swc-next/parser-binding-linux-ppc64-gnu@0.9.1':
+  '@swc-next/parser-binding-linux-ppc64-gnu@0.11.0':
     optional: true
 
   '@swc-next/parser-binding-linux-riscv64-gnu@0.10.1':
     optional: true
 
-  '@swc-next/parser-binding-linux-riscv64-gnu@0.9.1':
+  '@swc-next/parser-binding-linux-riscv64-gnu@0.11.0':
     optional: true
 
   '@swc-next/parser-binding-linux-riscv64-musl@0.10.1':
     optional: true
 
-  '@swc-next/parser-binding-linux-riscv64-musl@0.9.1':
+  '@swc-next/parser-binding-linux-riscv64-musl@0.11.0':
     optional: true
 
   '@swc-next/parser-binding-linux-s390x-gnu@0.10.1':
     optional: true
 
-  '@swc-next/parser-binding-linux-s390x-gnu@0.9.1':
+  '@swc-next/parser-binding-linux-s390x-gnu@0.11.0':
     optional: true
 
   '@swc-next/parser-binding-linux-x64-gnu@0.10.1':
     optional: true
 
-  '@swc-next/parser-binding-linux-x64-gnu@0.9.1':
+  '@swc-next/parser-binding-linux-x64-gnu@0.11.0':
     optional: true
 
   '@swc-next/parser-binding-linux-x64-musl@0.10.1':
     optional: true
 
-  '@swc-next/parser-binding-linux-x64-musl@0.9.1':
+  '@swc-next/parser-binding-linux-x64-musl@0.11.0':
     optional: true
 
   '@swc-next/parser-binding-win32-arm64-msvc@0.10.1':
     optional: true
 
-  '@swc-next/parser-binding-win32-arm64-msvc@0.9.1':
+  '@swc-next/parser-binding-win32-arm64-msvc@0.11.0':
     optional: true
 
   '@swc-next/parser-binding-win32-ia32-msvc@0.10.1':
     optional: true
 
-  '@swc-next/parser-binding-win32-ia32-msvc@0.9.1':
+  '@swc-next/parser-binding-win32-ia32-msvc@0.11.0':
     optional: true
 
   '@swc-next/parser-binding-win32-x64-msvc@0.10.1':
     optional: true
 
-  '@swc-next/parser-binding-win32-x64-msvc@0.9.1':
+  '@swc-next/parser-binding-win32-x64-msvc@0.11.0':
     optional: true
 
   '@swc-next/parser@0.10.1':
@@ -10560,28 +10490,28 @@ snapshots:
       '@swc-next/parser-binding-win32-ia32-msvc': 0.10.1
       '@swc-next/parser-binding-win32-x64-msvc': 0.10.1
 
-  '@swc-next/parser@0.9.1':
+  '@swc-next/parser@0.11.0':
     dependencies:
-      '@swc-next/types': 0.9.1
+      '@swc-next/types': 0.11.0
     optionalDependencies:
-      '@swc-next/parser-binding-darwin-arm64': 0.9.1
-      '@swc-next/parser-binding-darwin-x64': 0.9.1
-      '@swc-next/parser-binding-linux-arm-gnueabihf': 0.9.1
-      '@swc-next/parser-binding-linux-arm64-gnu': 0.9.1
-      '@swc-next/parser-binding-linux-arm64-musl': 0.9.1
-      '@swc-next/parser-binding-linux-ppc64-gnu': 0.9.1
-      '@swc-next/parser-binding-linux-riscv64-gnu': 0.9.1
-      '@swc-next/parser-binding-linux-riscv64-musl': 0.9.1
-      '@swc-next/parser-binding-linux-s390x-gnu': 0.9.1
-      '@swc-next/parser-binding-linux-x64-gnu': 0.9.1
-      '@swc-next/parser-binding-linux-x64-musl': 0.9.1
-      '@swc-next/parser-binding-win32-arm64-msvc': 0.9.1
-      '@swc-next/parser-binding-win32-ia32-msvc': 0.9.1
-      '@swc-next/parser-binding-win32-x64-msvc': 0.9.1
+      '@swc-next/parser-binding-darwin-arm64': 0.11.0
+      '@swc-next/parser-binding-darwin-x64': 0.11.0
+      '@swc-next/parser-binding-linux-arm-gnueabihf': 0.11.0
+      '@swc-next/parser-binding-linux-arm64-gnu': 0.11.0
+      '@swc-next/parser-binding-linux-arm64-musl': 0.11.0
+      '@swc-next/parser-binding-linux-ppc64-gnu': 0.11.0
+      '@swc-next/parser-binding-linux-riscv64-gnu': 0.11.0
+      '@swc-next/parser-binding-linux-riscv64-musl': 0.11.0
+      '@swc-next/parser-binding-linux-s390x-gnu': 0.11.0
+      '@swc-next/parser-binding-linux-x64-gnu': 0.11.0
+      '@swc-next/parser-binding-linux-x64-musl': 0.11.0
+      '@swc-next/parser-binding-win32-arm64-msvc': 0.11.0
+      '@swc-next/parser-binding-win32-ia32-msvc': 0.11.0
+      '@swc-next/parser-binding-win32-x64-msvc': 0.11.0
 
   '@swc-next/types@0.10.1': {}
 
-  '@swc-next/types@0.9.1': {}
+  '@swc-next/types@0.11.0': {}
 
   '@swc-next/walker@0.10.1': {}
 
@@ -10658,14 +10588,14 @@ snapshots:
       '@tailwindcss/oxide-win32-arm64-msvc': 4.3.5
       '@tailwindcss/oxide-win32-x64-msvc': 4.3.5
 
-  '@tailwindcss/webpack@4.3.5(@rspack/core@2.3.6)':
+  '@tailwindcss/webpack@4.3.5(@rspack/core@2.3.7)':
     dependencies:
       '@alloc/quick-lru': 5.2.0
       '@tailwindcss/node': 4.3.5
       '@tailwindcss/oxide': 4.3.5
       tailwindcss: 4.3.5
     optionalDependencies:
-      '@rspack/core': 2.3.6(@module-federation/runtime-tools@2.9.7)(@swc/helpers@0.5.24)
+      '@rspack/core': 2.3.7(@module-federation/runtime-tools@2.9.7)(@swc/helpers@0.5.24)
 
   '@taplo/core@0.2.0': {}
 
@@ -14333,7 +14263,7 @@ snapshots:
 
   rspress-plugin-font-open-sans@1.0.4(@rspress/core@2.2.0):
     dependencies:
-      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.6)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
+      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
 
   rstack@0.10.2(@microsoft/api-extractor@7.61.0)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.51.0)(jiti@2.7.0)(jsdom@31.2.0)(typescript@6.0.3):
     dependencies:

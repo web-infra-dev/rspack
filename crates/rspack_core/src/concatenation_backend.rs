@@ -598,6 +598,7 @@ fn analyze_identifiers<T>(
       lang: if jsx { Lang::Jsx } else { Lang::Js },
       preserve_parens: true,
       comments: CommentMode::None,
+      decode_jsx_html_entities: false,
     },
     NoTokenParserConfig,
   )
