@@ -72,7 +72,7 @@ pub(super) async fn scan_new_subdir(
   acc: &mut RecoveryAccumulator,
 ) {
   let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
-  let scanned = scan_directory_tree(manager, vec![norm.clone()], false, watch_hook).await;
+  let scanned = scan_directory_tree(manager, &[], std::slice::from_ref(norm), watch_hook).await;
   acc.record_scanned(manager, scanned);
 }
 
@@ -154,7 +154,7 @@ pub(super) async fn resume_waiting_directories(
       continue;
     }
     let hook = disk.map(|disk| disk.as_ref() as &dyn DirWatchHook);
-    let scanned = scan_directory_tree(manager, vec![dir.clone()], false, hook).await;
+    let scanned = scan_directory_tree(manager, &[], std::slice::from_ref(&dir), hook).await;
     if nested {
       acc.record_scanned(manager, scanned);
     } else {
@@ -250,7 +250,7 @@ pub(super) async fn recover_reappeared_subtrees(
     .map(|entry| entry.key().clone())
     .collect();
   if !candidate_dirs.is_empty() {
-    let scanned = scan_directory_tree(manager, candidate_dirs, false, None).await;
+    let scanned = scan_directory_tree(manager, &[], &candidate_dirs, None).await;
     acc.record_reappeared_entries(manager, scanned);
   }
   if !already_scanned_new_subdir {
@@ -268,7 +268,7 @@ pub(super) async fn recover_reappeared_subtrees(
       .collect();
     if !nested_candidates.is_empty() {
       let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
-      let scanned = scan_directory_tree(manager, nested_candidates, false, watch_hook).await;
+      let scanned = scan_directory_tree(manager, &[], &nested_candidates, watch_hook).await;
       acc.record_scanned(manager, scanned);
     }
   }

@@ -118,7 +118,7 @@ impl DirectoryAnalyzer {
       .map(|event| event.raw)
       .collect();
     let scanned =
-      scan::scan_directory_tree(&self.state.manager, delta.dirs_to_scan, true, None).await;
+      scan::scan_directory_tree(&self.state.manager, &delta.dirs_to_scan, &[], None).await;
     changed.extend(scanned.into_iter().map(|event| event.path));
     Ok(changed)
   }
@@ -232,7 +232,7 @@ impl DirectoryAnalyzer {
       }
 
       if !initial_scan_dirs.is_empty() {
-        let scanned = scan::scan_directory_tree(&manager, initial_scan_dirs, true, None).await;
+        let scanned = scan::scan_directory_tree(&manager, &initial_scan_dirs, &[], None).await;
         for ev in scanned {
           trigger.on_scanned_event(&ev.path, ev.kind);
         }
@@ -402,7 +402,12 @@ impl ScanHarness {
     watch_recorder: Option<&WatchOrderRecorder>,
   ) -> Vec<(InternedPath, FsEventKind)> {
     let hook = watch_recorder.map(|rec| rec as &dyn crate::scan::DirWatchHook);
-    crate::scan::scan_directory_tree(&self.state.manager, roots, initial, hook)
+    let (initial_roots, incremental_roots): (&[_], &[_]) = if initial {
+      (&roots, &[])
+    } else {
+      (&[], &roots)
+    };
+    crate::scan::scan_directory_tree(&self.state.manager, initial_roots, incremental_roots, hook)
       .await
       .into_iter()
       .map(|event| (event.path, event.kind))

@@ -138,12 +138,13 @@ async fn scan_directory_with_ancestry(
 #[inline(never)]
 pub(crate) async fn scan_directory_tree(
   manager: &Arc<WatcherManager>,
-  roots: Vec<InternedPath>,
-  initial: bool,
+  initial_roots: &[InternedPath],
+  incremental_roots: &[InternedPath],
   watch_hook: Option<&dyn DirWatchHook>,
 ) -> Vec<ScannedEvent> {
   let mut scanner = TreeScanner::new(manager, watch_hook);
-  if !scanner.seed_roots(roots, initial) {
+  // A newly subscribed root still needs its start-time checks if its OS watch was also rearmed.
+  if !scanner.seed_roots(initial_roots, true) || !scanner.seed_roots(incremental_roots, false) {
     return scanner.events;
   }
   scanner.run().await
@@ -215,10 +216,10 @@ impl<'a> TreeScanner<'a> {
     }
   }
 
-  fn seed_roots(&mut self, roots: Vec<InternedPath>, initial: bool) -> bool {
+  fn seed_roots(&mut self, roots: &[InternedPath], initial: bool) -> bool {
     let mut deduped_roots = Vec::with_capacity(roots.len());
     for raw in roots {
-      let norm = normalize_dir_path(&raw);
+      let norm = normalize_dir_path(raw);
       if !self.visited.contains_key(&norm) {
         let state = VisitState::from_nested(self.is_nested_active(&norm));
         self.visited.insert(norm.clone(), state);

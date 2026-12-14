@@ -460,7 +460,7 @@ impl FsWatcherInner {
   ) {
     self.state.reset();
 
-    let delta = match self
+    let (delta, recheck) = match self
       .prepare_watch(files, directories, missing, start_time)
       .await
     {
@@ -483,11 +483,12 @@ impl FsWatcherInner {
       }
     }
 
-    if !delta.dirs_to_scan.is_empty() {
+    if !delta.dirs_to_scan.is_empty() || !recheck.is_empty() {
       let manager = &self.state.manager;
       let watch_hook =
         USE_DIRECTORY_WATCHES.then_some(self.disk_watcher.as_ref() as &dyn scan::DirWatchHook);
-      let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
+      let scanned =
+        scan::scan_directory_tree(manager, &delta.dirs_to_scan, &recheck, watch_hook).await;
       if let Some(trigger) = &trigger {
         for ev in scanned {
           trigger.on_scanned_event(&ev.path, ev.kind);
@@ -515,8 +516,8 @@ impl FsWatcherInner {
     directories: (Vec<InternedPath>, Vec<InternedPath>),
     missing: (Vec<InternedPath>, Vec<InternedPath>),
     start_time: SystemTime,
-  ) -> Result<subscriptions::SubscriptionDelta> {
-    let mut delta = self
+  ) -> Result<(subscriptions::SubscriptionDelta, Vec<InternedPath>)> {
+    let delta = self
       .state
       .update_with_start_time(files, directories, missing, start_time)
       .await?;
@@ -549,8 +550,6 @@ impl FsWatcherInner {
         return Err(rspack_error::error!(error.to_string()));
       }
     }
-    delta.dirs_to_scan.extend(update.recheck);
-
-    Ok(delta)
+    Ok((delta, update.recheck))
   }
 }
