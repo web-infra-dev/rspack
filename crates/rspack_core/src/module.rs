@@ -10,7 +10,7 @@ use json::JsonValue;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{
-    AsCacheable, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Unsupported,
+    AsCacheable, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Skip, Unsupported,
   },
 };
 use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
@@ -478,6 +478,10 @@ pub struct BuildInfo {
   /// `None` preserves own properties explicitly assigned `undefined`.
   #[cacheable(with=AsMap<AsCacheable, AsOption<AsPreset>>)]
   pub extras: FxIndexMap<String, Option<serde_json::Value>>,
+  /// Monotonic version bumped whenever a worker mutates `extras`, used by the
+  /// binding layer to detect stale cached JS `buildInfo` objects.
+  #[cacheable(with=Skip)]
+  pub extras_version: u64,
   #[cacheable(with=AsVec)]
   pub deferred_pure_checks: HashSet<DeferredPureCheck>,
 }
@@ -515,6 +519,7 @@ impl Default for BuildInfo {
       import_phase: ImportPhase::Evaluation,
       isolated_dts: None,
       extras: Default::default(),
+      extras_version: 0,
       deferred_pure_checks: HashSet::default(),
     }
   }

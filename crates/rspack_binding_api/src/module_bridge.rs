@@ -5,17 +5,12 @@ use std::{
   ffi::c_void,
   ptr::{self, NonNull},
   rc::Rc,
-  sync::{
-    LazyLock,
-    atomic::{AtomicUsize, Ordering},
-  },
 };
 
 use napi::{Env, Result, bindgen_prelude::*, sys};
-use rspack_collections::{IdentifierDashMap, IdentifierMap};
+use rspack_collections::IdentifierMap;
 use rspack_core::{CompilerId, ModuleIdentifier};
 use rspack_napi::OneShotRef;
-use rspack_util::fx_hash::FxDashMap;
 use rustc_hash::FxHashMap;
 
 use crate::module::{ModuleHandle, ModuleObject};
@@ -66,53 +61,6 @@ struct Instance {
 type Instances = FxHashMap<CompilerId, IdentifierMap<Instance>>;
 thread_local! {
   static MODULE_INSTANCE_REFS: RefCell<Instances> = RefCell::default();
-}
-
-static STALE_BUILD_INFO_COUNT: AtomicUsize = AtomicUsize::new(0);
-static STALE_BUILD_INFO: LazyLock<FxDashMap<CompilerId, IdentifierDashMap<()>>> =
-  LazyLock::new(Default::default);
-
-pub(crate) fn mark_build_info_stale(compiler_id: CompilerId, identifier: ModuleIdentifier) {
-  let insert = |modules: &IdentifierDashMap<()>| {
-    modules.entry(identifier).or_insert_with(|| {
-      // Increment while holding the shard write lock so a concurrent remove
-      // cannot observe this entry and underflow the counter first.
-      STALE_BUILD_INFO_COUNT.fetch_add(1, Ordering::Release);
-    });
-  };
-  if let Some(modules) = STALE_BUILD_INFO.get(&compiler_id) {
-    insert(modules.value());
-    return;
-  }
-  let modules = STALE_BUILD_INFO.entry(compiler_id).or_default();
-  insert(modules.value());
-}
-
-pub(crate) fn take_build_info_stale(
-  compiler_id: CompilerId,
-  identifier: &ModuleIdentifier,
-) -> bool {
-  if STALE_BUILD_INFO_COUNT.load(Ordering::Acquire) == 0 {
-    return false;
-  }
-  let removed = STALE_BUILD_INFO
-    .get(&compiler_id)
-    .and_then(|modules| modules.remove(identifier))
-    .is_some();
-  if removed {
-    STALE_BUILD_INFO_COUNT.fetch_sub(1, Ordering::AcqRel);
-  }
-  removed
-}
-
-pub(crate) fn take_build_info_stale_if_current(handle: &ModuleHandle) -> bool {
-  if handle.is_worker() || STALE_BUILD_INFO_COUNT.load(Ordering::Acquire) == 0 {
-    return false;
-  }
-  if !is_current_handle(handle) {
-    return false;
-  }
-  take_build_info_stale(handle.compiler_id, &handle.identifier)
 }
 
 pub(crate) fn is_current_handle(handle: &ModuleHandle) -> bool {
@@ -185,19 +133,20 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
       if installed_direct_access {
         instance.handle.set_direct_access(&mut value);
       }
-      let stale_handle = take_build_info_stale(value.compiler_id, &value.identifier)
-        .then(|| Rc::clone(&instance.handle));
+      let check_handle = (crate::build_info::has_worker_build_info_mutations()
+        && instance.handle.has_build_info_ref())
+      .then(|| Rc::clone(&instance.handle));
       Ok(Some((
         Object::from_raw(env.raw(), object),
         installed_direct_access,
-        stale_handle,
+        check_handle,
       )))
     })?;
-    if let Some((object, installed_direct_access, stale_handle)) = cached {
-      if let Some(handle) = stale_handle {
+    if let Some((object, installed_direct_access, check_handle)) = cached {
+      if let Some(handle) = check_handle {
         let refresh_result = (|| -> Result<()> {
           if let Some(mut build_info) = handle.get_build_info_ref(env)? {
-            crate::build_info::refresh_build_info_extras(env, &handle, &mut build_info)?;
+            crate::build_info::sync_build_info_extras(env, &handle, &mut build_info)?;
           }
           Ok(())
         })();
@@ -205,7 +154,6 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
           if installed_direct_access {
             handle.revoke_direct_access();
           }
-          mark_build_info_stale(handle.compiler_id, handle.identifier);
           return Err(err);
         }
       }
@@ -226,7 +174,6 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
     // there will be no revocation entry to clear its loader-scoped pointer.
     handle.revoke_direct_access();
   })?;
-  take_build_info_stale(compiler_id, &identifier);
   MODULE_INSTANCE_REFS.with_borrow_mut(|instances| {
     instances
       .entry(compiler_id)
@@ -262,12 +209,6 @@ fn wrap(env: &Env, object: Object<'_>, handle: &Rc<ModuleHandle>) -> Result<()> 
 }
 
 pub(crate) fn cleanup_compiler(compiler_id: &CompilerId) {
-  if let Some((_, modules)) = STALE_BUILD_INFO.remove(compiler_id) {
-    let removed = modules.len();
-    if removed > 0 {
-      STALE_BUILD_INFO_COUNT.fetch_sub(removed, Ordering::AcqRel);
-    }
-  }
   let removed = MODULE_INSTANCE_REFS.with_borrow_mut(|instances| instances.remove(compiler_id));
   if let Some(modules) = &removed {
     for instance in modules.values() {
@@ -278,19 +219,6 @@ pub(crate) fn cleanup_compiler(compiler_id: &CompilerId) {
 }
 
 pub(crate) fn cleanup_modules(compiler_id: &CompilerId, identifiers: &[ModuleIdentifier]) {
-  if STALE_BUILD_INFO_COUNT.load(Ordering::Acquire) != 0
-    && let Some(modules) = STALE_BUILD_INFO.get(compiler_id)
-  {
-    let mut removed_count = 0;
-    for identifier in identifiers {
-      if modules.remove(identifier).is_some() {
-        removed_count += 1;
-      }
-    }
-    if removed_count > 0 {
-      STALE_BUILD_INFO_COUNT.fetch_sub(removed_count, Ordering::AcqRel);
-    }
-  }
   let removed = MODULE_INSTANCE_REFS.with_borrow_mut(|instances| {
     let mut removed = Vec::new();
     if let Some(modules) = instances.get_mut(compiler_id) {
