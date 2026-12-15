@@ -136,9 +136,10 @@ impl DiskWatcher {
     if !self.watch_patterns.contains_key(dir) {
       return;
     }
-    let new_parent = !self.watch_patterns.contains_key(parent);
+    let previous = self.watch_patterns.get(parent);
+    let temporary = matches!(previous, None | Some(WatchState::TemporaryParent));
     self.watch_additional([parent.clone()]);
-    if new_parent && let Some(state) = self.watch_patterns.get_mut(parent) {
+    if temporary && let Some(state) = self.watch_patterns.get_mut(parent) {
       *state = WatchState::TemporaryParent;
     }
     // A recreated subtree can reuse every pathname but none of its old watches.
@@ -160,8 +161,8 @@ impl DiskWatcher {
       let path = normalize_dir_path(&dir);
       let mode = match self.watch_patterns.get(&path) {
         Some(WatchState::Stale(mode)) => *mode,
-        Some(_) => continue,
-        None => RecursiveMode::NonRecursive,
+        None | Some(WatchState::TemporaryParent) => RecursiveMode::NonRecursive,
+        Some(WatchState::Active(_) | WatchState::Failed) => continue,
       };
       // A directory can disappear again before registration. Leave stale
       // watches retryable with their original mode on the next discovery.
