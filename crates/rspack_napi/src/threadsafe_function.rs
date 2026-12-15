@@ -135,30 +135,17 @@ impl ThreadsafeFunctionInner {
     rx.await.expect("failed to resolve js error")
   }
 
-  fn call_raw(
-    &self,
-    args: DynJsArgs,
-    on_return: Box<dyn FnOnce(napi::Result<Unknown<'static>>, Env)>,
-  ) {
+  fn call_with_return<D: 'static + FromNapiValue>(&self, args: DynJsArgs) -> Receiver<Result<D>> {
+    let (tx, rx) = channel::<Result<D>>();
     self.inner.call_with_return_value(
       args,
       ThreadsafeFunctionCallMode::NonBlocking,
       move |r: napi::Result<Unknown>, env| {
-        on_return(r, env);
-        Ok(())
-      },
-    );
-  }
-
-  fn call_with_return<D: 'static + FromNapiValue>(&self, args: DynJsArgs) -> Receiver<Result<D>> {
-    let (tx, rx) = channel::<Result<D>>();
-    self.call_raw(
-      args,
-      Box::new(move |r, env| {
         let r = convert_napi_return::<D>(r, &env);
         tx.send(r)
           .unwrap_or_else(|_| panic!("failed to send tsfn value"));
-      }),
+        Ok(())
+      },
     );
     rx
   }
