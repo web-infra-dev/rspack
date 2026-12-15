@@ -1,3 +1,6 @@
 export function WithReceiver() {
-  return this.Unused;
+  return "initial";
 }
+ALIAS = function () {
+  return this.Unused;
+};

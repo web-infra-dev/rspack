@@ -13,19 +13,20 @@ use rspack_core::{
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleReferenceOptions, ReferencedExport,
   ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
-  TemplateReplaceSource, TerminalBinding, UsedByExports, UsedName,
-  create_exports_object_referenced, is_this_free_export, property_access,
-  should_reference_call_receiver, to_normal_comment,
+  TemplateReplaceSource, UsedByExports, UsedName, create_exports_object_referenced,
+  is_this_free_export, property_access, should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_util::json_stringify_str;
+use rustc_hash::FxHashSet;
 
 use super::{
   esm_import_dependency::esm_import_dependency_get_linking_error, esm_import_dependency_apply,
 };
 use crate::{
   Atom, connection_active_inline_value_for_esm_import_specifier, connection_active_used_by_exports,
+  define_plugin::VALUE_DEP_PREFIX,
   dependency::{
     DependencyBranchGuard, compose_dependency_condition, is_dependency_export_presence_guarded,
   },
@@ -111,6 +112,48 @@ impl ESMImportSpecifierDependency {
       resource_identifier,
       loc,
     }
+  }
+
+  fn computed_export_this_free(
+    &self,
+    name: &Atom,
+    module_graph: &ModuleGraph,
+    module_graph_cache: &ModuleGraphCacheArtifact,
+    exports: &ExportsInfoArtifact,
+  ) -> Option<bool> {
+    let mut module = module_graph.get_module_by_dependency_id(&self.id)?;
+    let mut info = exports
+      .get_exports_info_data(&module.identifier())
+      .named_exports(name)?;
+    module_graph_cache.cached_esm_export_this_free(info.id(), || {
+      // A CommonJS getter anywhere in the chain can observe other properties.
+      let mut seen = FxHashSet::default();
+      while module.build_meta().esm() && matches!(info.provided(), Some(ExportProvided::Provided)) {
+        if info.terminal_binding() {
+          // DefinePlugin can introduce receiver uses or binding writes after AST analysis.
+          return Some(
+            info.this_free()
+              && !module
+                .build_info()
+                .value_dependencies
+                .keys()
+                .any(|key| key.starts_with(VALUE_DEP_PREFIX)),
+          );
+        }
+        if info.target().len() != 1 || !seen.insert(info.id()) {
+          break;
+        }
+        let target = info.target().values().next()?;
+        let [name] = target.export.as_deref()? else {
+          break;
+        };
+        module = module_graph.get_module_by_dependency_id(&target.dependency?)?;
+        info = exports
+          .get_exports_info_data(&module.identifier())
+          .named_exports(name)?;
+      }
+      None
+    })
   }
 
   fn is_this_free_call(&self, ids: &[Atom], compilation: &rspack_core::Compilation) -> bool {
@@ -296,18 +339,14 @@ impl Dependency for ESMImportSpecifierDependency {
     let mut ids = self.get_ids(module_graph);
     // namespace import
     if ids.is_empty() {
-      // A CommonJS getter can read other properties through `this` even on a plain read.
       if let Some(name) = &self.computed_export
-        && let Some(module) = module_graph.module_identifier_by_dependency_id(&self.id)
-        && let Some(info) = exports_info_artifact
-          .get_exports_info_data(module)
-          .named_exports(name)
-        && matches!(info.provided(), Some(ExportProvided::Provided))
-        && let Some(TerminalBinding::ExportInfo(id)) =
-          module_graph_cache.cached_get_terminal_binding(info, module_graph, exports_info_artifact)
-        && let binding = id.as_data(exports_info_artifact)
-        && binding.terminal_binding()
-        && (!self.namespace_object_as_context || binding.this_free())
+        && let Some(this_free) = self.computed_export_this_free(
+          name,
+          module_graph,
+          module_graph_cache,
+          exports_info_artifact,
+        )
+        && (!self.namespace_object_as_context || this_free)
       {
         return vec![
           ReferencedExport::from(name)

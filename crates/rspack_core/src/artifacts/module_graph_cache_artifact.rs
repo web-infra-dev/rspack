@@ -17,9 +17,8 @@ use rspack_util::fx_hash::FxDashMap;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::{
-  ConcatenationEntry, ConnectionState, DependencyId, ExportInfo, ExportInfoData,
-  ExportsInfoArtifact, ExportsType, ModuleGraph, ModuleIdentifier, RuntimeKey, TerminalBinding,
-  get_terminal_binding,
+  ConcatenationEntry, ConnectionState, DependencyId, ExportInfo, ExportsType, ModuleIdentifier,
+  RuntimeKey,
 };
 pub type ModuleGraphCacheArtifact = Arc<ModuleGraphCacheArtifactInner>;
 
@@ -33,7 +32,7 @@ pub struct ModuleGraphCacheArtifactInner {
   get_mode_cache: GetModeCache,
   determine_export_assignments_cache: DetermineExportAssignmentsCache,
   get_exports_type_cache: GetExportsTypeCache,
-  terminal_bindings: OnceLock<FxDashMap<ExportInfo, Option<TerminalBinding>>>,
+  esm_export_this_free: OnceLock<FxDashMap<ExportInfo, Option<bool>>>,
   get_side_effects_connection_state_cache: GetSideEffectsConnectionStateCache,
   concatenated_module_entries: ConcatenatedModuleEntriesCache,
   module_graph_hash_cache: ModuleGraphHashCache,
@@ -44,7 +43,7 @@ impl ModuleGraphCacheArtifactInner {
     self.get_mode_cache.freeze();
     self.determine_export_assignments_cache.freeze();
     self.get_exports_type_cache.freeze();
-    if let Some(bindings) = self.terminal_bindings.get() {
+    if let Some(bindings) = self.esm_export_this_free.get() {
       bindings.clear();
     }
     self.get_side_effects_connection_state_cache.freeze();
@@ -57,23 +56,20 @@ impl ModuleGraphCacheArtifactInner {
     self.freezed.store(false, Ordering::Release);
   }
 
-  pub fn cached_get_terminal_binding(
+  /// None means the export could not be resolved through ESM bindings alone.
+  pub fn cached_esm_export_this_free(
     &self,
-    info: &ExportInfoData,
-    module_graph: &ModuleGraph,
-    exports_info_artifact: &ExportsInfoArtifact,
-  ) -> Option<TerminalBinding> {
-    let resolve = || get_terminal_binding(info, module_graph, exports_info_artifact);
-    if info.terminal_binding() || !self.freezed.load(Ordering::Acquire) {
+    export: ExportInfo,
+    resolve: impl FnOnce() -> Option<bool>,
+  ) -> Option<bool> {
+    if !self.freezed.load(Ordering::Acquire) {
       return resolve();
     }
-    self
-      .terminal_bindings
+    *self
+      .esm_export_this_free
       .get_or_init(Default::default)
-      .entry(info.id())
+      .entry(export)
       .or_insert_with(resolve)
-      .value()
-      .clone()
   }
 
   pub fn cached_get_exports_type<F: FnOnce() -> ExportsType>(
