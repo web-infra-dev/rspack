@@ -11,7 +11,8 @@ export function mixed() {
   const first = () => import('./missing-first'), kept = 1, last = function () {
     return import('./missing-last');
   };
-  let a = 2, b = () => import('./missing-middle'), c = 3;
+  let a = 2, b = () => import('./missing-middle'), alsoDead = b, c = 3;
+  const dead = () => import('./missing-all'), alias = dead;
   var d = () => import('./missing-var'), e = 4;
   const recursive = () => new Loop();
   class Loop {
@@ -28,6 +29,9 @@ export function branches() {
   if ('production' === 'development') discarded();
   false && discarded();
   true || discarded();
+  switch (1) {
+    case 2: discarded();
+  }
   const disabled = 1 === 2;
   if (disabled) discarded();
   disabled && discarded();

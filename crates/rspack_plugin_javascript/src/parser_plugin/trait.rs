@@ -118,12 +118,6 @@ use crate::{
 type KeepRight = bool;
 
 pub trait JavascriptParserPlugin<'p, 'a> {
-  /// Return true if eliminating dead code before dependency collection could change module behavior.
-  /// Document the reason for each bailout.
-  fn dce_bailout(&self) -> bool {
-    false
-  }
-
   /// Used by the parser drive to precompute which hook paths this plugin
   /// actually implements.
   ///

@@ -242,6 +242,8 @@ pub(crate) enum RegisteredParserPlugin {
 pub struct JavaScriptParserAndGenerator {
   #[cacheable(with=Skip)]
   parser_plugins: Vec<RegisteredParserPlugin>,
+  #[cacheable(with=Skip)]
+  dce_disabled: bool,
 }
 
 impl std::fmt::Debug for JavaScriptParserAndGenerator {
@@ -276,6 +278,11 @@ impl JavaScriptParserAndGenerator {
       return Some(format!("Module uses {bailout}").into());
     }
     None
+  }
+
+  /// Use when a parser plugin can move code out of an unreachable declaration.
+  pub fn disable_dce(&mut self) {
+    self.dce_disabled = true;
   }
 
   pub fn add_parser_plugin(&mut self, parser_plugin: BoxJavascriptParserPlugin) {
@@ -427,10 +434,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     let parser_runtime_requirements = ParserRuntimeRequirementsData::new(runtime_template);
     let mut rewrite: Option<DefineRewrite> = None;
     let mut provide = ProvideHooks::default();
-    let mut allow_dce = (module_type.is_js_auto() || module_type.is_js_esm())
-      && !self.parser_plugins.iter().any(
-        |plugin| matches!(plugin, RegisteredParserPlugin::Other(plugin) if plugin.dce_bailout()),
-      );
+    let mut allow_dce = !self.dce_disabled && (module_type.is_js_auto() || module_type.is_js_esm());
     let scan_result = loop {
       let source = rewrite
         .as_ref()
@@ -504,7 +508,6 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       let program = ast.root_program();
       let comments = RspackComments::from_ast(ast);
       let parsed_ast = ParsedJavaScriptAst {
-        literals: literals.as_ref(),
         ast,
         comments: &comments,
         semantic: &semantic,
@@ -558,7 +561,10 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
           RegisteredParserPlugin::Other(plugin) => Some(plugin),
         });
       let mode = if dce {
-        WalkMode::PrepareDce((!provide.plugins.is_empty()).then_some(&provide))
+        WalkMode::PrepareDce {
+          provide: (!provide.plugins.is_empty()).then_some(&provide),
+          literals: literals.as_ref().filter(|plan| !plan.is_empty()),
+        }
       } else {
         WalkMode::CollectDependencies(Default::default())
       };

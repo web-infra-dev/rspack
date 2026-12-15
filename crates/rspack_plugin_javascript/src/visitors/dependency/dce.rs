@@ -19,11 +19,6 @@ use crate::{
   utils::eval::{BasicEvaluatedExpression, evaluate_to_boolean},
 };
 
-enum SwitchEntry {
-  Case(NodeId),
-  NoMatch,
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct LogicalBranch {
   pub keep_right: bool,
@@ -91,9 +86,9 @@ impl<'a> JavascriptParser<'a> {
       Some(Action::Remove) => {
         let span = stmt.span(self.ast.ast);
         self.walk_removed(span, |parser| parser.walk_statement(stmt));
-        self.remove_statement(span);
+        self.replace_span(span, ";");
       }
-      Some(Action::RemoveUnreachable) => self.remove_statement(stmt.span(self.ast.ast)),
+      Some(Action::RemoveUnreachable) => self.replace_span(stmt.span(self.ast.ast), ";"),
       Some(Action::Unreachable) => crate::parser_plugin::replace_unreachable_statement(self, stmt),
       _ => return false,
     }
@@ -317,7 +312,6 @@ impl<'a> Analysis<'_, 'a> {
     let boolean = |value| evaluate_to_boolean(value, span.start, span.end);
     if let Some(value) = self
       .parser
-      .ast
       .literals
       .and_then(|map| map.get(&expr.node_id()))
     {
@@ -377,7 +371,7 @@ impl<'a> Analysis<'_, 'a> {
           budget,
         )
       }
-      _ if constant(self.parser.ast, expr) => {
+      _ if constant(self.parser, expr) => {
         let value = self.parser.evaluate_expression(expr);
         (value.is_compile_time_value() && !value.could_have_side_effects()).then_some(value)
       }
@@ -439,20 +433,22 @@ impl<'a> Analysis<'_, 'a> {
 
   // An unknown case test may run code or select an earlier arm. In that
   // situation every case remains a possible entry point.
-  fn switch_entry(&mut self, stmt: SwitchStatement) -> Option<SwitchEntry> {
+  // The index past the last case means no case matches and there is no default.
+  fn switch_entry(&mut self, stmt: SwitchStatement) -> Option<usize> {
     let ast = self.parser.ast.ast;
     let value = self.value(stmt.discriminant(ast))?;
-    let mut default = None;
-    for case in ast.nodes(stmt.cases(ast)) {
+    let cases = stmt.cases(ast);
+    let mut default = cases.len();
+    for (index, case) in ast.nodes(cases).enumerate() {
       if let Some(test) = case.test(ast) {
         if value.compare_compile_time_value(&self.value(test)?) {
-          return Some(SwitchEntry::Case(case.node_id()));
+          return Some(index);
         }
       } else {
-        default = Some(case.node_id());
+        default = index;
       }
     }
-    Some(default.map_or(SwitchEntry::NoMatch, SwitchEntry::Case))
+    Some(default)
   }
 
   // Worklist order says nothing about execution order. Only an earlier
@@ -484,12 +480,7 @@ impl<'a> Analysis<'_, 'a> {
       | ExprData::RegExpLiteral(_)
       | ExprData::BigIntLiteral(_) => true,
       ExprData::IdentifierReference(id) => {
-        if self
-          .parser
-          .ast
-          .literals
-          .is_some_and(|map| map.contains_key(&expr.node_id()))
-        {
+        if constant(self.parser, expr) {
           return true;
         }
         let Some(reference) = semantic.reference_of(id.node_id()) else {
@@ -549,7 +540,9 @@ impl<'a> Analysis<'_, 'a> {
       ExprData::NewExpression(call) => {
         self.annotated_pure(expr, call.callee(ast), call.arguments(ast))
       }
-      _ => constant(self.parser.ast, expr) || self.value(expr).is_some(),
+      // Comparisons can also fold through initialized const bindings.
+      ExprData::BinaryExpression(_) => constant(self.parser, expr) || self.value(expr).is_some(),
+      _ => constant(self.parser, expr),
     }
   }
 
@@ -582,28 +575,25 @@ impl<'a> Analysis<'_, 'a> {
   }
 }
 
-fn constant(parsed: &super::ParsedJavaScriptAst<'_>, expr: Expr) -> bool {
-  let ast = parsed.ast;
-  if parsed
-    .literals
-    .is_some_and(|map| map.contains_key(&expr.node_id()))
-  {
-    return true;
-  }
+fn constant(parser: &JavascriptParser<'_>, expr: Expr) -> bool {
+  let ast = parser.ast.ast;
   match ast.expr_data(expr) {
+    ExprData::IdentifierReference(_) | ExprData::MemberExpression(_) => parser
+      .literals
+      .is_some_and(|map| map.contains_key(&expr.node_id())),
     ExprData::BooleanLiteral(_)
     | ExprData::StringLiteral(_)
     | ExprData::NumericLiteral(_)
     | ExprData::NullLiteral(_) => true,
     ExprData::UnaryExpression(unary) => {
-      unary.operator(ast) != UnaryOperator::Delete && constant(parsed, unary.argument(ast))
+      unary.operator(ast) != UnaryOperator::Delete && constant(parser, unary.argument(ast))
     }
     ExprData::BinaryExpression(binary) => {
       !matches!(
         binary.operator(ast),
         BinaryOperator::In | BinaryOperator::Instanceof
-      ) && constant(parsed, binary.left(ast))
-        && constant(parsed, binary.right(ast))
+      ) && constant(parser, binary.left(ast))
+        && constant(parser, binary.right(ast))
     }
     _ => false,
   }
@@ -742,18 +732,16 @@ impl<'a> Visit<'a> for Analysis<'_, 'a> {
     stmt.discriminant(ast).visit_with(self);
     let mut fallthrough = false;
     let mut matched = false;
-    for case in ast.nodes(stmt.cases(ast)) {
+    for (index, case) in ast.nodes(stmt.cases(ast)).enumerate() {
       if let Some(test) = case.test(ast) {
         if matched {
           self.plan.insert(case.node_id(), Action::SkipCaseTest);
         } else {
           test.visit_with(self);
-          matched = matches!(entry, Some(SwitchEntry::Case(id)) if id == case.node_id());
+          matched = entry == Some(index);
         }
       }
-      let reachable = fallthrough
-        || entry.is_none()
-        || matches!(entry, Some(SwitchEntry::Case(id)) if id == case.node_id());
+      let reachable = fallthrough || entry.is_none() || entry == Some(index);
       fallthrough = self.statements(case.consequent(ast), reachable);
     }
   }

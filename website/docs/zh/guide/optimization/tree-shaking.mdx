@@ -32,7 +32,7 @@ export {};
 
 如果导出 `bar`，这两个声明在此阶段都会保留。如果改写为 `const bar = import('./heavy.js')`，动态导入会立即执行，因此即使没有使用 `bar`，Rspack 也会保留加载行为。模块顶层的静态导入仍参与模块求值。可达代码中直接调用的 `eval` 会保留当前作用域和上层作用域中的声明。
 
-此优化在所有模式下默认生效，即使关闭压缩和 `optimization.innerGraph` 也会执行。解析器插件可以禁用此优化。例如，配置了非空映射的 `ProvidePlugin` 会禁用此优化，因为函数体内的引用可能触发模块初始化。
+此优化在所有模式下默认生效，即使关闭压缩和 `optimization.innerGraph` 也会执行。如果被删除的函数引用了 `ProvidePlugin` 提供的变量，Rspack 仍会初始化对应模块。需要将函数内的代码提升到模块顶层的插件可以禁用 DCE，例如开启 mock 提升的 Rstest。
 
 :::tip 什么是死代码
 [死代码（dead code）](https://en.wikipedia.org/wiki/Dead_code) 是指程序中一段已经不会被执行的代码，通常是因为重构、优化或者逻辑错误导致的。这些代码可能是之前版本的遗留物，或者某些条件下永远不会被执行的代码。

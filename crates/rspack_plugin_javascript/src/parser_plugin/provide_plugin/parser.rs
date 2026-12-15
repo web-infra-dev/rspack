@@ -54,7 +54,7 @@ impl ProvideParserPlugin {
     if let Some(requests) = self.provide.get(name) {
       // Respect plugin order during Define rewriting, but wait for the
       // dependency walk to decide whether this reference survives.
-      if matches!(parser.walk_mode, WalkMode::RewriteDefines(_)) {
+      if matches!(parser.walk_mode, WalkMode::RewriteDefines { .. }) {
         return true;
       }
       if parser

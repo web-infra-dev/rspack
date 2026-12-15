@@ -29,12 +29,16 @@ pub(super) fn replace_define(
     None
   };
 
-  if let WalkMode::RewriteDefines(edits) = &mut parser.walk_mode {
+  if let WalkMode::RewriteDefines {
+    source,
+    runtime_requirements,
+  } = &mut parser.walk_mode
+  {
     if parser.source.get(start as usize..end as usize) != Some(code.as_ref()) {
-      edits.source.replace(start, end, code.into_owned(), None);
+      source.replace(start, end, code.into_owned(), None);
     }
     if let Some(requirement) = requirement {
-      edits.runtime_requirements.insert(requirement);
+      runtime_requirements.insert(requirement);
     }
   } else {
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(

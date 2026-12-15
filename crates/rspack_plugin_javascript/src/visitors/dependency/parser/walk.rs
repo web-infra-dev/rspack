@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use rspack_core::ConstDependency;
 use rspack_intern::AtomRef;
 use rspack_util::{
   SpanExt,
@@ -340,9 +343,7 @@ impl JavascriptParser<'_> {
       for case in ast.nodes(cases) {
         if let Some(test) = case.test(ast) {
           if this.skip_case_test(case) {
-            this.add_presentational_dependency(std::sync::Arc::new(
-              rspack_core::ConstDependency::new(test.span(ast).into(), "0".into()),
-            ));
+            this.replace_span(test.span(ast), "0");
           } else {
             this.walk_expression(test);
           }
@@ -427,13 +428,9 @@ impl JavascriptParser<'_> {
       if let Some(test) = stmt.test(ast) {
         if this.skip_loop(stmt.node_id()) {
           // Keep the initializer and its scope. The update never runs.
-          this.add_presentational_dependency(std::sync::Arc::new(
-            rspack_core::ConstDependency::new(test.span(ast).into(), "false".into()),
-          ));
+          this.replace_span(test.span(ast), "false");
           if let Some(update) = stmt.update(ast) {
-            this.add_presentational_dependency(std::sync::Arc::new(
-              rspack_core::ConstDependency::new(update.span(ast).into(), "0".into()),
-            ));
+            this.replace_span(update.span(ast), "0");
           }
           crate::parser_plugin::replace_dead_branch(this, stmt.body(ast));
           return;
@@ -531,61 +528,31 @@ impl JavascriptParser<'_> {
     }
   }
 
-  pub(in crate::visitors::dependency) fn remove_statement(&mut self, span: Span) {
-    self.add_presentational_dependency(std::sync::Arc::new(rspack_core::ConstDependency::new(
-      span.into(),
-      ";".into(),
-    )));
-  }
-
-  // Remove each run of dead declarators together with one adjoining comma.
-  // Retain the original source spans of the remaining initializers.
-  fn remove_dead_declarators(&mut self, decl: VariableDeclaration) {
-    let ast = self.ast.ast;
-    let mut previous = None;
-    let mut first = None;
-    let mut end = 0;
-    for item in ast.nodes(decl.declarators(ast)) {
-      let span = item.span(ast);
-      if self.is_dead(item.node_id()) {
-        first.get_or_insert(span.start);
-        end = span.end;
-      } else {
-        if let Some(start) = first.take() {
-          self.add_presentational_dependency(std::sync::Arc::new(
-            rspack_core::ConstDependency::new((start, span.start).into(), "".into()),
-          ));
-        }
-        previous = Some(span.end);
-      }
-    }
-    if first.is_some() {
-      let Some(start) = previous else {
-        return self.remove_statement(decl.span(ast));
-      };
-      self.add_presentational_dependency(std::sync::Arc::new(rspack_core::ConstDependency::new(
-        (start, end).into(),
-        "".into(),
-      )));
-    }
+  pub(in crate::visitors::dependency) fn replace_span(&mut self, span: Span, code: &'static str) {
+    self.add_presentational_dependency(Arc::new(ConstDependency::new(span.into(), code.into())));
   }
 
   fn walk_variable_declaration(&mut self, decl: VariableDeclaration) {
     let drive = self.plugin_drive();
     let ast = self.ast.ast;
-    let mut removed = false;
+    // Delete a run together with its following comma. A trailing run takes
+    // the preceding comma instead. Keep live initializers at their original spans.
+    let mut dead: Option<Span> = None;
+    let mut last_live = None;
     for declarator in ast.nodes(decl.declarators(ast)) {
+      let init = declarator.init(ast);
       if self.is_dead(declarator.node_id()) {
-        if let Some(init) = declarator.init(ast) {
+        if let Some(init) = init {
           self.walk_removed(init.span(ast), |parser| parser.walk_expression(init));
         }
-        if !removed {
-          self.remove_dead_declarators(decl);
-          removed = true;
-        }
+        let span = declarator.span(ast);
+        dead.get_or_insert(span).end = span.end;
         continue;
       }
-      let init = declarator.init(ast);
+      if let Some(span) = dead.take() {
+        self.replace_span(Span::new(span.start, declarator.span(ast).start), "");
+      }
+      last_live = Some(declarator);
       let id = declarator.id(ast);
       if self.javascript_options.is_create_require_enabled()
         && let Some(init) = init
@@ -651,6 +618,13 @@ impl JavascriptParser<'_> {
         if let Some(init) = init {
           self.walk_expression(init);
         }
+      }
+    }
+    if let Some(span) = dead {
+      if let Some(last) = last_live {
+        self.replace_span(Span::new(last.span(ast).end, span.end), "");
+      } else {
+        self.replace_span(decl.span(ast), ";");
       }
     }
   }
@@ -1710,7 +1684,7 @@ impl JavascriptParser<'_> {
 
     // Define replaces expressions. Visit the whole callee (including a dotted
     // key) before ordinary call hooks interpret it as a dependency.
-    if callee_member.is_some() && matches!(self.walk_mode, WalkMode::RewriteDefines(_)) {
+    if callee_member.is_some() && matches!(self.walk_mode, WalkMode::RewriteDefines { .. }) {
       self.walk_expression(callee);
       self.walk_arguments(ast.nodes(arguments));
       return;

@@ -30,7 +30,7 @@ If the only use of `bar` is `if (__DEV__) bar()` and `DefinePlugin` sets `__DEV_
 
 Exporting `bar` keeps both declarations at this stage. Changing the initializer to `const bar = import('./heavy.js')` also keeps the dynamic import because it runs immediately. Static imports at module scope still participate in module evaluation. A reachable direct call to `eval` keeps declarations in its scope and enclosing scopes.
 
-This optimization runs in every mode, even when minification and `optimization.innerGraph` are disabled. Parser plugins can opt out. For example, `ProvidePlugin` disables this optimization when it has at least one mapping because a reference inside a function can trigger module initialization.
+This optimization runs in every mode, even when minification and `optimization.innerGraph` are disabled. If a removed function references a name supplied by `ProvidePlugin`, Rspack still initializes the provided module. Plugins that hoist code out of functions, such as Rstest with mock hoisting enabled, can disable DCE.
 
 :::tip What is dead code
 [Dead code](https://en.wikipedia.org/wiki/Dead_code) is code that's no longer executed, typically due to refactoring, optimization, or logical errors. It may be a remnant from previous versions or code that never executes under any condition.

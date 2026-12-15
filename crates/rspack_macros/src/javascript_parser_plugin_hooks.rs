@@ -55,10 +55,6 @@ fn expand_impl(input: &mut ItemImpl) -> Result<()> {
       ));
     }
 
-    // Registration-time policy is not an AST hook.
-    if normalized_name == "dce_bailout" {
-      continue;
-    }
     hook_variants.push(hook_variant_ident(&func.sig.ident)?);
   }
 

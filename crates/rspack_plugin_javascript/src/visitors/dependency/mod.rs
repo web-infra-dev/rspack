@@ -38,11 +38,6 @@ use crate::{
   parser_and_generator::{ParserRuntimeRequirementsData, RegisteredParserPlugin},
 };
 
-pub(crate) struct DefineEdits {
-  pub source: ReplaceSource,
-  pub runtime_requirements: RuntimeGlobals,
-}
-
 pub(crate) struct DefineRewrite {
   pub source: BoxSource,
   pub warnings: Vec<Diagnostic>,
@@ -51,9 +46,15 @@ pub(crate) struct DefineRewrite {
 
 pub(crate) enum WalkMode<'a> {
   CollectDependencies(dce::Plan),
-  PrepareDce(Option<&'a crate::provide_plugin::ProvideHooks>),
+  PrepareDce {
+    provide: Option<&'a crate::provide_plugin::ProvideHooks>,
+    literals: Option<&'a crate::define_plugin::LiteralPlan>,
+  },
   Dce(dce::Plan),
-  RewriteDefines(&'a mut DefineEdits),
+  RewriteDefines {
+    source: &'a mut ReplaceSource,
+    runtime_requirements: &'a mut RuntimeGlobals,
+  },
 }
 
 pub struct ScanDependenciesResult {
@@ -65,7 +66,6 @@ pub struct ScanDependenciesResult {
 }
 
 pub struct ParsedJavaScriptAst<'ast> {
-  pub(crate) literals: Option<&'ast crate::define_plugin::LiteralPlan>,
   pub ast: &'ast Ast<'ast>,
   pub comments: &'ast RspackComments<'ast>,
   pub semantic: &'ast Semantic<'ast>,
@@ -149,13 +149,14 @@ impl ScanContext<'_> {
     define_hooks.push(Box::new(crate::ESMImportDependencyParserPlugin));
     let drive = JavaScriptParserPluginDrive::new(define_hooks);
     let mut define_build_info = BuildInfo::default();
-    let mut edits = DefineEdits {
-      source: ReplaceSource::new(Arc::clone(source)),
-      runtime_requirements: RuntimeGlobals::empty(),
-    };
+    let mut source = ReplaceSource::new(Arc::clone(source));
+    let mut runtime_requirements = RuntimeGlobals::empty();
     let result = self.walk(
       &drive,
-      WalkMode::RewriteDefines(&mut edits),
+      WalkMode::RewriteDefines {
+        source: &mut source,
+        runtime_requirements: &mut runtime_requirements,
+      },
       &mut BuildMeta::default(),
       &mut define_build_info,
       &mut semicolons.clone(),
@@ -165,16 +166,16 @@ impl ScanContext<'_> {
     build_info
       .value_dependencies
       .extend(define_build_info.value_dependencies);
-    if edits.source.replacements().is_empty() {
+    if source.replacements().is_empty() {
       return Ok(None);
     }
     if !provide.plugins.is_empty() {
-      provide.record_replacements(&edits.source);
+      provide.record_replacements(&source);
     }
     Ok(Some(DefineRewrite {
-      source: edits.source.boxed(),
+      source: source.boxed(),
       warnings: result.warning_diagnostics,
-      runtime_requirements: edits.runtime_requirements,
+      runtime_requirements,
     }))
   }
 
@@ -221,8 +222,7 @@ pub fn scan_dependencies(
     .and_then(|p| p.get_javascript())
     .expect("should at least have a global javascript parser options");
   let dce = ast.ast.source_type() == swc_next_ecma_ast::SourceType::Module
-    && (module_type.is_js_auto() || module_type.is_js_esm())
-    && !parser_plugins.iter().any(|plugin| plugin.dce_bailout());
+    && (module_type.is_js_auto() || module_type.is_js_esm());
   ScanContext {
     source,
     ast,
@@ -239,7 +239,10 @@ pub fn scan_dependencies(
   .scan_dependencies(
     parser_plugins.drain(..),
     if dce {
-      WalkMode::PrepareDce(None)
+      WalkMode::PrepareDce {
+        provide: None,
+        literals: None,
+      }
     } else {
       WalkMode::CollectDependencies(Default::default())
     },

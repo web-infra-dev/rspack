@@ -503,6 +503,7 @@ pub struct JavascriptParser<'parser> {
   // how conditions such as typeof require are evaluated.
   pub(crate) evaluation_drive: &'parser JavaScriptParserPluginDrive,
   pub(crate) provide: Option<&'parser crate::provide_plugin::ProvideHooks>,
+  pub(super) literals: Option<&'parser crate::define_plugin::LiteralPlan>,
   // ===== states =======
   pub(crate) definitions_db: ScopeInfoDB<'parser>,
   /// Root Rspack scope created with the module AST; used to decide whether a
@@ -726,6 +727,7 @@ impl<'parser> JavascriptParser<'parser> {
       plugin_drive,
       evaluation_drive: plugin_drive,
       provide: None,
+      literals: None,
       resource_data,
       factory_meta,
       build_meta,
@@ -1692,9 +1694,10 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn walk_program(&mut self, program: Program) {
     let drive = self.plugin_drive();
     if drive.program(self, program).is_none() {
-      if let super::WalkMode::PrepareDce(provide) = self.walk_mode {
+      if let super::WalkMode::PrepareDce { provide, literals } = self.walk_mode {
         self.walk_mode = if self.build_meta.esm() {
           self.provide = provide;
+          self.literals = literals;
           super::WalkMode::Dce(super::dce::analyze(self))
         } else {
           super::WalkMode::CollectDependencies(Default::default())
@@ -1822,7 +1825,9 @@ impl<'parser> JavascriptParser<'parser> {
   // same as `JavascriptParser._initializeEvaluating` in webpack
   // FIXME: should mv it to plugin(for example `parse.hooks.evaluate for`)
   fn evaluating(&mut self, expr: Expr) -> Option<BasicEvaluatedExpression<'parser>> {
-    if let Some(value) = self.ast.literals.and_then(|map| map.get(&expr.node_id())) {
+    if self.active_synthetic_ast.is_none()
+      && let Some(value) = self.literals.and_then(|map| map.get(&expr.node_id()))
+    {
       let span = expr.span(self.ast.ast);
       return Some(value.evaluate(false, span.start, span.end));
     }
