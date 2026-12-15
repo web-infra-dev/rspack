@@ -1,10 +1,7 @@
 use rspack_error::Result;
 
-use crate::cache::{
-  CacheKey,
-  db::{DatabaseFamily, DatabaseValue},
-  file_cache_strategy::WriteBatch,
-};
+use super::{DatabaseFamily, DatabaseValue};
+use crate::cache::{CacheKey, file_cache_strategy::WriteBatch};
 
 pub struct NoopDatabase;
 

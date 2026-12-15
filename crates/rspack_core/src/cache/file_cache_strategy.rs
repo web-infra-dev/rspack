@@ -1,3 +1,5 @@
+mod db;
+
 use std::{
   fmt,
   sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
@@ -10,10 +12,10 @@ use rspack_paths::{InternedPathSet, Utf8PathBuf};
 use rspack_util::fx_hash::FxDashMap;
 use tokio::sync::Notify;
 
+use self::db::{Database, DatabaseFamily};
 use super::{
   CacheKey, Etag,
   cache_value::{CacheEntry, CacheValueDecoder, CacheValueEncoder, ErasedCacheValue},
-  db::{Database, DatabaseFamily, DatabaseWrite},
   snapshot::FileSystemInfo,
   validator::{CacheValidator, CacheValidatorResult},
 };
@@ -43,14 +45,16 @@ impl PendingWrites {
   }
 }
 
-pub(super) struct WriteBatch<'a> {
+type DatabaseWrite = (DatabaseFamily, CacheKey, Vec<u8>);
+
+struct WriteBatch<'a> {
   entries: FxDashMap<CacheKey, PendingWrite>,
   validator: Option<DatabaseWrite>,
   strategy: &'a FileCacheStrategy,
 }
 
 impl WriteBatch<'_> {
-  pub(super) fn into_iter(self) -> impl Iterator<Item = DatabaseWrite> {
+  fn into_iter(self) -> impl Iterator<Item = DatabaseWrite> {
     self
       .entries
       .into_iter()
@@ -59,7 +63,7 @@ impl WriteBatch<'_> {
   }
 
   #[cfg(not(target_family = "wasm"))]
-  pub(super) fn into_par_iter(self) -> impl ParallelIterator<Item = DatabaseWrite> {
+  fn into_par_iter(self) -> impl ParallelIterator<Item = DatabaseWrite> {
     self
       .entries
       .into_par_iter()
