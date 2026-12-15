@@ -121,7 +121,7 @@ impl MergeFrom for HashSalt {
 /// semantics instead of Rust collection-key hashing semantics.
 #[derive(Clone)]
 pub enum RspackHasher {
-  Xxhash64(Box<Xxh64>),
+  Xxhash64(Xxh64),
   Xxh3(Box<Xxh3Default>),
   MD4(Box<md4::Md4>),
   SHA256(Box<sha2::Sha256>),
@@ -213,9 +213,10 @@ impl fmt::Debug for RspackHasher {
 }
 
 impl RspackHasher {
+  #[inline]
   pub fn new(function: &HashFunction) -> Self {
     match function {
-      HashFunction::Xxhash64 => Self::Xxhash64(Box::new(Xxh64::new(0))),
+      HashFunction::Xxhash64 => Self::Xxhash64(Xxh64::new(0)),
       HashFunction::MD4 => Self::MD4(Box::new(md4::Md4::new())),
       HashFunction::SHA256 => Self::SHA256(Box::new(sha2::Sha256::new())),
     }
@@ -250,10 +251,12 @@ impl RspackHasher {
     }
   }
 
+  #[inline]
   pub fn update<T: RspackHash + ?Sized>(&mut self, value: &T) {
     value.hash(self);
   }
 
+  #[inline]
   pub fn write(&mut self, bytes: &[u8]) {
     match self {
       RspackHasher::Xxhash64(hasher) => hasher.write(bytes),
