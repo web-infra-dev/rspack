@@ -1,4 +1,5 @@
 mod context_dependency_helper;
+mod dce;
 mod parser;
 mod util;
 
@@ -27,7 +28,7 @@ pub use self::{
     AllowedMemberTypes, AtomMembers, CallExpressionInfo, CallHooksName,
     DestructuringAssignmentProperties, DestructuringAssignmentProperty, ExportedVariableInfo,
     ExpressionExpressionInfo, JavascriptParser, MemberExpressionInfo, MemberRanges,
-    OptionalMembers, PatRef, RootName, ScopeTerminated, TagInfoData, TopLevelScope, estree::*,
+    OptionalMembers, PatRef, RootName, TagInfoData, TopLevelScope, estree::*,
   },
   util::*,
 };
@@ -39,14 +40,20 @@ use crate::{
 
 pub(crate) struct DefineEdits {
   pub source: ReplaceSource,
-  pub has_complex_edit: bool,
+  pub runtime_requirements: RuntimeGlobals,
+}
+
+pub(crate) struct DefineRewrite {
+  pub source: BoxSource,
+  pub warnings: Vec<Diagnostic>,
   pub runtime_requirements: RuntimeGlobals,
 }
 
 pub(crate) enum WalkMode<'a> {
-  Defines(&'a mut DefineEdits),
-  LocalDce,
-  Dependencies,
+  CollectDependencies(dce::Plan),
+  PrepareDce,
+  Dce(dce::Plan),
+  RewriteDefines(&'a mut DefineEdits),
 }
 
 pub struct ScanDependenciesResult {
@@ -79,7 +86,6 @@ pub(crate) struct ScanContext<'a> {
 }
 
 impl ScanContext<'_> {
-  #[allow(clippy::too_many_arguments)]
   fn walk(
     &self,
     drive: &JavaScriptParserPluginDrive,
@@ -114,72 +120,56 @@ impl ScanContext<'_> {
 
   // Only Define edits escape this walk. Import and evaluation hooks supply the
   // same binding information used by the ordinary parser.
-  #[allow(clippy::too_many_arguments)]
-  pub fn apply_defines(
+  pub fn rewrite_defines(
     &self,
     source: &BoxSource,
     plugins: &[RegisteredParserPlugin],
     build_info: &mut BuildInfo,
     semicolons: &FxHashSet<u32>,
-    diagnostics: &mut Vec<Diagnostic>,
-    runtime_requirements: &mut RuntimeGlobals,
-  ) -> Result<Option<BoxSource>, Vec<Diagnostic>> {
-    if self.ast.ast.source_type() != swc_next_ecma_ast::SourceType::Module {
-      return Ok(None);
+  ) -> Result<Option<DefineRewrite>, Vec<Diagnostic>> {
+    let mut define_hooks: Vec<BoxJavascriptParserPlugin> = Vec::new();
+    for plugin in plugins {
+      if let RegisteredParserPlugin::Define(table) = plugin {
+        define_hooks.push(Box::new(DefineParserPlugin::new(Arc::clone(table))));
+      }
     }
-    let definitions = plugins.iter().filter_map(|plugin| match plugin {
-      RegisteredParserPlugin::Define(data) => Some(data),
-      RegisteredParserPlugin::Other(_) => None,
-    });
-    // this and meta properties don't necessarily have an IdentifierReference.
-    let may_match = definitions.clone().any(|d| {
-      ["this", "import", "new"]
-        .iter()
-        .any(|root| d.complex_roots.contains(*root))
-    }) || self.ast.semantic.iter_references().any(|r| {
-      let name = self.ast.ast.get_utf8(r.reference.name);
-      definitions.clone().any(|d| d.complex_roots.contains(name))
-    });
-    if !may_match {
+    if define_hooks.is_empty() {
       return Ok(None);
-    }
-    let mut define_hooks: Vec<BoxJavascriptParserPlugin> = Vec::with_capacity(plugins.len() + 2);
-    for data in definitions {
-      define_hooks.push(Box::new(DefineParserPlugin::new(Arc::clone(data))));
     }
     define_hooks.push(Box::new(InitializeEvaluating));
     define_hooks.push(Box::new(crate::ESMImportDependencyParserPlugin));
     let drive = JavaScriptParserPluginDrive::new(define_hooks);
-    let mut info = BuildInfo::default();
+    let mut define_build_info = BuildInfo::default();
     let mut edits = DefineEdits {
       source: ReplaceSource::new(Arc::clone(source)),
-      has_complex_edit: false,
       runtime_requirements: RuntimeGlobals::empty(),
     };
     let result = self.walk(
       &drive,
-      WalkMode::Defines(&mut edits),
+      WalkMode::RewriteDefines(&mut edits),
       &mut BuildMeta::default(),
-      &mut info,
+      &mut define_build_info,
       &mut semicolons.clone(),
       ParseMeta::default(),
     )?;
     // Even an identity replacement can become a real edit after a config change.
     build_info
       .value_dependencies
-      .extend(info.value_dependencies);
-    if !edits.has_complex_edit {
+      .extend(define_build_info.value_dependencies);
+    if edits.source.replacements().is_empty() {
       return Ok(None);
     }
-    diagnostics.extend(result.warning_diagnostics);
-    *runtime_requirements = edits.runtime_requirements;
-    Ok(Some(edits.source.boxed()))
+    Ok(Some(DefineRewrite {
+      source: edits.source.boxed(),
+      warnings: result.warning_diagnostics,
+      runtime_requirements: edits.runtime_requirements,
+    }))
   }
 
   pub fn scan_dependencies(
     &self,
     plugins: impl Iterator<Item = BoxJavascriptParserPlugin>,
-    local_dce: bool,
+    dce: bool,
     build_meta: &mut BuildMeta,
     build_info: &mut BuildInfo,
     semicolons: &mut FxHashSet<u32>,
@@ -194,10 +184,10 @@ impl ScanContext<'_> {
     );
     self.walk(
       &drive,
-      if local_dce && self.ast.ast.source_type() == swc_next_ecma_ast::SourceType::Module {
-        WalkMode::LocalDce
+      if dce {
+        WalkMode::PrepareDce
       } else {
-        WalkMode::Dependencies
+        WalkMode::CollectDependencies(Default::default())
       },
       build_meta,
       build_info,
@@ -229,10 +219,9 @@ pub fn scan_dependencies(
   let javascript_options = module_parser_options
     .and_then(|p| p.get_javascript())
     .expect("should at least have a global javascript parser options");
-  let local_dce = (module_type.is_js_auto() || module_type.is_js_esm())
-    && !parser_plugins
-      .iter()
-      .any(|plugin| plugin.local_dce_bailout());
+  let dce = ast.ast.source_type() == swc_next_ecma_ast::SourceType::Module
+    && (module_type.is_js_auto() || module_type.is_js_esm())
+    && !parser_plugins.iter().any(|plugin| plugin.dce_bailout());
   ScanContext {
     source,
     ast,
@@ -248,7 +237,7 @@ pub fn scan_dependencies(
   }
   .scan_dependencies(
     parser_plugins.drain(..),
-    local_dce,
+    dce,
     build_meta,
     build_info,
     semicolons,

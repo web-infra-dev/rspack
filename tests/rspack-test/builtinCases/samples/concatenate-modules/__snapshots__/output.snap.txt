@@ -14,7 +14,7 @@ function index_answer() {}
 
 index_answer();
 
-function test() {}
+;
 
 
 },

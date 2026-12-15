@@ -10,9 +10,7 @@ __webpack_require__.d(__webpack_exports__, {
 
 class Lib extends (/* unused pure expression or super */ null && (OriginLib) || class {}) {}
 
-function foo() {
-	return { OriginLib };
-}
+;
 
 const v = _lib__rspack_import_0.value;
 

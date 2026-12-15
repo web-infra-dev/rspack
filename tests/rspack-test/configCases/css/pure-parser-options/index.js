@@ -3,9 +3,8 @@ import * as nocheck from "./no-check.module.css";
 import * as autoPure from "./auto-pure.module.css";
 import "./auto-non-module.css";
 
-const never = false;
-
-if (never) {
+// Include the invalid modules for compile-time diagnostics only.
+if (globalThis.testInvalidCss) {
 	require("./invalid.module.css");
 	require("./auto-impure.module.css");
 }

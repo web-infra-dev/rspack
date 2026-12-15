@@ -91,11 +91,7 @@ function withB(v) {
 	return _inner__rspack_import_0.B(value);
 }
 
-function withC(v) {
-	const value = x(v);
-
-	return C(value);
-}
+;
 
 
 

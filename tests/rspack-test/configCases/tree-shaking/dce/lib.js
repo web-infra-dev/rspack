@@ -1,2 +1,2 @@
-globalThis.localDceLog = ['init'];
+globalThis.dceLog = ['init'];
 export default 'unused import value';

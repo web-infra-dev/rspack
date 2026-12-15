@@ -12,9 +12,25 @@ Think of your application as a tree. The source code and libraries you actually 
 
 Rspack marks unused exports for removal during [minification](/config/optimization#optimizationminimize).
 
-When parsing ES modules, Rspack also removes unreferenced ordinary function declarations directly inside function bodies. This happens in every mode, including when minification and `optimization.innerGraph` are disabled. Rspack skips the removed function's default parameters and body during dependency collection, so a dynamic import used only there creates no chunk. Static imports at module scope still participate in module evaluation.
+## Dead code elimination (DCE)
 
-Rspack preserves these declarations when the module references `eval` or a parser plugin has unknown compatibility with skipping function bodies.
+Before collecting dependencies in an ES module, Rspack evaluates conditions using values from [DefinePlugin](/plugins/define-plugin) and constants it can safely propagate. It then follows references from exports and code that can run. It can remove unreachable functions, variables, classes, and unused expressions when doing so preserves side effects. In this example, only `bar` references `foo`. Since nothing uses `bar`, Rspack removes both declarations and creates no chunk for `./heavy.js`.
+
+```js
+function foo() {
+  return import('./heavy.js');
+}
+
+const bar = () => foo();
+
+export {};
+```
+
+If the only use of `bar` is `if (__DEV__) bar()` and `DefinePlugin` sets `__DEV__` to `false`, Rspack can still remove both declarations. A parameter named `__DEV__` shadows that definition.
+
+Exporting `bar` keeps both declarations at this stage. Changing the initializer to `const bar = import('./heavy.js')` also keeps the dynamic import because it runs immediately. Static imports at module scope still participate in module evaluation. A reachable direct call to `eval` keeps declarations in its scope and enclosing scopes.
+
+This optimization runs in every mode, even when minification and `optimization.innerGraph` are disabled. Parser plugins can opt out. For example, `ProvidePlugin` disables this optimization when it has at least one mapping because a reference inside a function can trigger module initialization.
 
 :::tip What is dead code
 [Dead code](https://en.wikipedia.org/wiki/Dead_code) is code that's no longer executed, typically due to refactoring, optimization, or logical errors. It may be a remnant from previous versions or code that never executes under any condition.

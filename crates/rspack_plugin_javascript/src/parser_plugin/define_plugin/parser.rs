@@ -9,45 +9,77 @@ use std::{
 use rspack_util::SpanExt;
 use swc_next_ecma_ast::{Expr, GetSpan, Program, Span, UnaryExpression};
 
-use super::{VALUE_DEP_MAIN, VALUE_DEP_PREFIX, utils::replace_define, walk_data::WalkData};
+use super::{
+  VALUE_DEP_MAIN,
+  utils::{code_to_string, replace_define},
+  walk_data::{DefineRecord, DefineTable},
+};
 use crate::{
   JavascriptParserPlugin,
-  define_plugin::walk_data::DefineRecord,
   utils::eval::{BasicEvaluatedExpression, evaluate_to_string},
   visitors::{AllowedMemberTypes, HookMemberExpression, JavascriptParser, MemberExpressionInfo},
 };
 
 pub struct DefineParserPlugin {
-  recurse: AtomicBool,
-  recurse_typeof: AtomicBool,
-  walk_data: Arc<WalkData>,
+  evaluating_identifier: AtomicBool,
+  evaluating_typeof: AtomicBool,
+  definitions: Arc<DefineTable>,
 }
 
 impl DefineParserPlugin {
-  pub fn new(walk_data: Arc<WalkData>) -> Self {
+  pub fn new(definitions: Arc<DefineTable>) -> Self {
     Self {
-      recurse: AtomicBool::new(false),
-      recurse_typeof: AtomicBool::new(false),
-      walk_data,
+      evaluating_identifier: AtomicBool::new(false),
+      evaluating_typeof: AtomicBool::new(false),
+      definitions,
+    }
+  }
+}
+
+impl DefineTable {
+  fn add_value_dependency(&self, parser: &mut JavascriptParser, name: &str) {
+    if let Some(entry) = self.cache_entries.get(name) {
+      let dependencies = &mut parser.build_info.value_dependencies;
+      if dependencies.get(&entry.key) != Some(&entry.value) {
+        dependencies.insert(entry.key.clone(), entry.value.clone());
+      }
     }
   }
 
-  fn add_value_dependency(&self, parser: &mut JavascriptParser, key: &str) {
-    if let Some(value) = self.walk_data.tiling_definitions.get(key) {
-      let cache_key = format!("{VALUE_DEP_PREFIX}{key}");
-      parser
-        .build_info
-        .value_dependencies
-        .insert(cache_key, value.clone());
+  fn typeof_definition(&self, for_name: &str) -> Option<(&DefineRecord, bool)> {
+    // A definition for `typeof x` already supplies the result of the operator.
+    if let Some(record) = self.expressions.get(for_name) {
+      return Some((record, true));
     }
-  }
-
-  fn get_define_record(&self, for_name: &str) -> Option<&DefineRecord> {
     self
-      .walk_data
-      .define_record
+      .typeof_expressions
       .get(for_name)
-      .or_else(|| self.walk_data.typeof_define_record.get(for_name))
+      .map(|record| (record, false))
+  }
+}
+
+impl DefineParserPlugin {
+  fn replace_expression(
+    &self,
+    parser: &mut JavascriptParser,
+    span: Span,
+    name: &str,
+  ) -> Option<bool> {
+    let value = self
+      .definitions
+      .expressions
+      .get(name)
+      .map(|record| &record.code)
+      .or_else(|| self.definitions.objects.get(name))?;
+    self.definitions.add_value_dependency(parser, name);
+    let properties = if value.is_object() {
+      parser.destructuring_assignment_properties.get(&span)
+    } else {
+      None
+    };
+    let code = code_to_string(value, Some(!parser.is_asi_position(span.start)), properties);
+    replace_define(parser, code, name, span);
+    Some(true)
   }
 }
 
@@ -68,11 +100,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
     None
   }
 
-  fn can_rename(&self, parser: &mut JavascriptParser<'p>, str: &str) -> Option<bool> {
-    if let Some(first_key) = self.walk_data.can_rename.get(str) {
-      self.add_value_dependency(parser, str);
-      if let Some(first_key) = first_key
-        && let Some(info) = parser.get_variable_info(first_key.as_ref())
+  fn can_rename(&self, parser: &mut JavascriptParser<'p>, name: &str) -> Option<bool> {
+    if let Some(root) = self.definitions.rename_roots.get(name) {
+      self.definitions.add_value_dependency(parser, name);
+      if let Some(root) = root
+        && let Some(info) = parser.get_variable_info(root.as_ref())
         && !info.is_free()
       {
         return Some(false);
@@ -88,21 +120,19 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
     expr: UnaryExpression,
     for_name: &str,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    if let Some(record) = self.get_define_record(for_name)
-      && let Some(on_evaluate_typeof) = &record.on_evaluate_typeof
-    {
+    if let Some((record, wrap_typeof)) = self.definitions.typeof_definition(for_name) {
       // Avoid endless recursion, for example: new DefinePlugin({ "typeof a": "typeof a" })
-      if self.recurse_typeof.swap(true, Ordering::Acquire) {
+      if self.evaluating_typeof.swap(true, Ordering::Acquire) {
         return None;
       }
-      self.add_value_dependency(parser, &record.name);
+      self.definitions.add_value_dependency(parser, &record.name);
       let span = expr.span(parser.ast.ast);
-      let evaluated = on_evaluate_typeof(record, parser, span.real_lo(), span.real_hi());
-      self.recurse_typeof.store(false, Ordering::Release);
+      let evaluated = record.evaluate(parser, wrap_typeof, span.real_lo(), span.real_hi());
+      self.evaluating_typeof.store(false, Ordering::Release);
       return evaluated;
     }
-    if self.walk_data.object_define_record.contains_key(for_name) {
-      self.add_value_dependency(parser, for_name);
+    if self.definitions.objects.contains_key(for_name) {
+      self.definitions.add_value_dependency(parser, for_name);
       return Some(evaluate_to_string(
         "object",
         expr.span(parser.ast.ast).real_lo(),
@@ -119,21 +149,23 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
     _member_expr_info: Option<&crate::visitors::ExpressionExpressionInfo>,
     start: u32,
     end: u32,
-  ) -> Option<crate::utils::eval::BasicEvaluatedExpression<'p>> {
-    if let Some(record) = self.walk_data.define_record.get(for_name) {
+  ) -> Option<BasicEvaluatedExpression<'p>> {
+    if let Some(record) = self.definitions.expressions.get(for_name) {
       // Avoid endless recursion, for example: new DefinePlugin({ "a": "a" })
-      if self.recurse.swap(true, Ordering::Acquire) {
+      if self.evaluating_identifier.swap(true, Ordering::Acquire) {
         return None;
       }
-      self.add_value_dependency(parser, for_name);
+      self.definitions.add_value_dependency(parser, for_name);
       let evaluated = record.evaluate(parser, false, start, end);
-      self.recurse.store(false, Ordering::Release);
+      self.evaluating_identifier.store(false, Ordering::Release);
       return evaluated;
-    } else if let Some(record) = self.walk_data.object_define_record.get(for_name)
-      && let Some(on_evaluate_identifier) = &record.on_evaluate_identifier
-    {
-      self.add_value_dependency(parser, for_name);
-      return on_evaluate_identifier(record, parser, for_name, start, end);
+    }
+    if self.definitions.objects.contains_key(for_name) {
+      self.definitions.add_value_dependency(parser, for_name);
+      let mut evaluated = BasicEvaluatedExpression::with_range(start, end);
+      evaluated.set_truthy();
+      evaluated.set_side_effects(false);
+      return Some(evaluated);
     }
     None
   }
@@ -144,27 +176,23 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
     expr: UnaryExpression,
     for_name: &str,
   ) -> Option<bool> {
-    if let Some(record) = self.get_define_record(for_name)
-      && let Some(on_typeof) = &record.on_typeof
-    {
-      self.add_value_dependency(parser, &record.name);
-      let span = expr.span(parser.ast.ast);
-      return on_typeof(record, parser, span.real_lo(), span.real_hi());
-    } else if self.walk_data.object_define_record.contains_key(for_name) {
-      self.add_value_dependency(parser, for_name);
-      debug_assert!(!parser.in_short_hand);
-      replace_define(
-        parser,
-        Cow::Borrowed(r#""object""#),
-        for_name,
-        expr.span(parser.ast.ast).real_lo(),
-        expr.span(parser.ast.ast).real_hi(),
-        false,
-      );
-
-      return Some(true);
-    }
-    None
+    let span = expr.span(parser.ast.ast);
+    let code = if let Some((record, wrap_typeof)) = self.definitions.typeof_definition(for_name) {
+      self.definitions.add_value_dependency(parser, &record.name);
+      let evaluated = record.evaluate(parser, wrap_typeof, span.real_lo(), span.real_hi())?;
+      if !evaluated.is_string() {
+        return None;
+      }
+      Cow::Owned(serde_json::json!(evaluated.string()).to_string())
+    } else if self.definitions.objects.contains_key(for_name) {
+      self.definitions.add_value_dependency(parser, for_name);
+      Cow::Borrowed(r#""object""#)
+    } else {
+      return None;
+    };
+    debug_assert!(!parser.in_short_hand);
+    replace_define(parser, code, for_name, span);
+    Some(true)
   }
 
   fn can_collect_destructuring_assignment_properties(
@@ -175,13 +203,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
     if let MemberExpressionInfo::Expression(info) =
       parser.get_member_expression_info_from_expr(expr, AllowedMemberTypes::Expression)?
       && (self
-        .walk_data
-        .define_record
+        .definitions
+        .expressions
         .contains_key(info.name.as_str())
-        || self
-          .walk_data
-          .object_define_record
-          .contains_key(info.name.as_str()))
+        || self.definitions.objects.contains_key(info.name.as_str()))
     {
       return Some(true);
     }
@@ -194,34 +219,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
     expr: HookMemberExpression,
     for_name: &str,
   ) -> Option<bool> {
-    if let Some(record) = self.get_define_record(for_name)
-      && let Some(on_expression) = &record.on_expression
-    {
-      self.add_value_dependency(parser, for_name);
-      let span = expr.span(parser.ast.ast);
-      return on_expression(
-        record,
-        parser,
-        span,
-        span.real_lo(),
-        span.real_hi(),
-        for_name,
-      );
-    } else if let Some(record) = self.walk_data.object_define_record.get(for_name)
-      && let Some(on_expression) = &record.on_expression
-    {
-      self.add_value_dependency(parser, for_name);
-      let span = expr.span(parser.ast.ast);
-      return on_expression(
-        record,
-        parser,
-        span,
-        span.real_lo(),
-        span.real_hi(),
-        for_name,
-      );
-    }
-    None
+    self.replace_expression(parser, expr.span(parser.ast.ast), for_name)
   }
 
   fn identifier(
@@ -230,31 +228,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
     span: Span,
     for_name: &str,
   ) -> Option<bool> {
-    if let Some(record) = self.get_define_record(for_name)
-      && let Some(on_expression) = &record.on_expression
-    {
-      self.add_value_dependency(parser, for_name);
-      return on_expression(
-        record,
-        parser,
-        span,
-        span.real_lo(),
-        span.real_hi(),
-        for_name,
-      );
-    } else if let Some(record) = self.walk_data.object_define_record.get(for_name)
-      && let Some(on_expression) = &record.on_expression
-    {
-      self.add_value_dependency(parser, for_name);
-      return on_expression(
-        record,
-        parser,
-        span,
-        span.real_lo(),
-        span.real_hi(),
-        for_name,
-      );
-    }
-    None
+    self.replace_expression(parser, span, for_name)
   }
 }

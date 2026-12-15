@@ -3,9 +3,7 @@
 (self["rspackChunk"] ||= []).push([["main"], {
 "./index.js"() {
 
-function test() {
-	a;
-}
+;
 
 
 },

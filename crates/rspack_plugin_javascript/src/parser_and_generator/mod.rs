@@ -33,9 +33,9 @@ use swc_next_ecma_semantic::{AnalyzeOptions, Semantic, SemanticReturn, SyntaxChe
 
 use crate::{
   BoxJavascriptParserPlugin,
-  define_plugin::{DefineParserPlugin, WalkData},
+  define_plugin::{DefineParserPlugin, DefineTable},
   dependency::ESMCompatibilityDependency,
-  visitors::{ParsedJavaScriptAst, ScanContext, ScanDependenciesResult},
+  visitors::{DefineRewrite, ParsedJavaScriptAst, ScanContext, ScanDependenciesResult},
 };
 
 #[derive(Debug)]
@@ -62,7 +62,7 @@ struct AnalyzedModule<'a> {
   semicolons: FxHashSet<u32>,
 }
 
-fn parse_module<'a>(
+fn parse_and_analyze<'a>(
   allocator: &'a Allocator,
   source: &'a str,
   source_type: SwcSourceType,
@@ -198,17 +198,15 @@ impl ParserRuntimeRequirementsData {
 }
 
 pub(crate) enum RegisteredParserPlugin {
-  Define(Arc<WalkData>),
+  Define(Arc<DefineTable>),
   Other(BoxJavascriptParserPlugin),
 }
 
 #[cacheable]
+#[derive(Default)]
 pub struct JavaScriptParserAndGenerator {
   #[cacheable(with=Skip)]
   parser_plugins: Vec<RegisteredParserPlugin>,
-  #[cacheable(with=Skip)]
-  has_complex_defines: bool,
-  local_dce: bool,
 }
 
 impl std::fmt::Debug for JavaScriptParserAndGenerator {
@@ -219,21 +217,7 @@ impl std::fmt::Debug for JavaScriptParserAndGenerator {
   }
 }
 
-impl Default for JavaScriptParserAndGenerator {
-  fn default() -> Self {
-    Self::new(ModuleType::JsAuto)
-  }
-}
-
 impl JavaScriptParserAndGenerator {
-  pub(crate) fn new(module_type: ModuleType) -> Self {
-    Self {
-      parser_plugins: Vec::new(),
-      has_complex_defines: false,
-      local_dce: module_type.is_js_auto() || module_type.is_js_esm(),
-    }
-  }
-
   pub(crate) fn concatenation_bailout_reason(
     &self,
     module: &dyn rspack_core::Module,
@@ -260,19 +244,15 @@ impl JavaScriptParserAndGenerator {
   }
 
   pub fn add_parser_plugin(&mut self, parser_plugin: BoxJavascriptParserPlugin) {
-    if parser_plugin.local_dce_bailout() {
-      self.local_dce = false;
-    }
     self
       .parser_plugins
       .push(RegisteredParserPlugin::Other(parser_plugin));
   }
 
-  pub(crate) fn add_define_plugin(&mut self, data: &Arc<WalkData>) {
-    self.has_complex_defines |= !data.complex_roots.is_empty();
+  pub(crate) fn add_define_plugin(&mut self, definitions: &Arc<DefineTable>) {
     self
       .parser_plugins
-      .push(RegisteredParserPlugin::Define(Arc::clone(data)));
+      .push(RegisteredParserPlugin::Define(Arc::clone(definitions)));
   }
 
   fn source_block(
@@ -391,7 +371,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       )
     };
 
-    let mut source = remove_bom(source);
+    let original_source = remove_bom(source);
 
     let jsx = module_parser_options
       .and_then(|options| options.get_javascript())
@@ -404,36 +384,33 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       _ => SwcSourceType::Unambiguous,
     };
     let parser_runtime_requirements = ParserRuntimeRequirementsData::new(runtime_template);
-    let mut original_source = None;
-    let mut local_dce = self.local_dce;
-    let mut define_runtime_requirements = RuntimeGlobals::empty();
-    let ScanDependenciesResult {
-      dependencies,
-      blocks,
-      mut presentational_dependencies,
-      mut warning_diagnostics,
-      mut side_effects_item,
-    } = loop {
+    let mut rewrite: Option<DefineRewrite> = None;
+    let mut allow_dce = (module_type.is_js_auto() || module_type.is_js_esm())
+      && !self.parser_plugins.iter().any(
+        |plugin| matches!(plugin, RegisteredParserPlugin::Other(plugin) if plugin.dce_bailout()),
+      );
+    let scan_result = loop {
+      let source = rewrite
+        .as_ref()
+        .map_or(&original_source, |rewrite| &rewrite.source);
       let source_string = source.source().into_string_lossy();
       let allocator = Allocator::new();
       let AnalyzedModule {
         ast,
         semantic,
         mut semicolons,
-      } = match parse_module(&allocator, &source_string, source_type, jsx) {
+      } = match parse_and_analyze(&allocator, &source_string, source_type, jsx) {
         Ok(parsed) => parsed,
         Err(errors) => {
-          if let Some(original) = original_source.take() {
+          if rewrite.is_some() {
+            rewrite = None;
             // DefinePlugin normally substitutes source during code generation. If the
             // replacement cannot be parsed, preserve that behavior and its diagnostics.
-            source = original;
-            local_dce = false;
-            diagnostics.clear();
-            define_runtime_requirements = RuntimeGlobals::empty();
+            allow_dce = false;
             continue;
           }
           append_swc_next_diagnostics(&mut diagnostics, &source_string, errors);
-          return default_with_diagnostics(source, diagnostics);
+          return default_with_diagnostics(Arc::clone(source), diagnostics);
         }
       };
       // SAFETY: The dependency scan keeps handles with their owning AST and does not mutate it.
@@ -461,57 +438,64 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
           .expect("should at least have a global javascript parser options"),
         parser_runtime_requirements: &parser_runtime_requirements,
       };
-      if local_dce && self.has_complex_defines && original_source.is_none() {
-        match scan.apply_defines(
-          &source,
-          &self.parser_plugins,
-          build_info,
-          &semicolons,
-          &mut diagnostics,
-          &mut define_runtime_requirements,
-        ) {
-          Ok(Some(new_source)) => {
-            // Discard all handles into the old tree. Reparse with the same
-            // options and byte ranges that code generation will consume.
-            original_source = Some(std::mem::replace(&mut source, new_source));
+      let dce = allow_dce && ast.source_type() == SwcSourceType::Module;
+      if dce && rewrite.is_none() {
+        match scan.rewrite_defines(source, &self.parser_plugins, build_info, &semicolons) {
+          Ok(Some(rewritten)) => {
+            // Reparse all Define edits together, including literals. DCE and the
+            // dependency walk use the same bindings and rewritten source ranges.
+            rewrite = Some(rewritten);
             continue;
           }
           Ok(None) => {}
           Err(errors) => {
             diagnostics.extend(errors);
-            return default_with_diagnostics(source, diagnostics);
+            return default_with_diagnostics(Arc::clone(source), diagnostics);
           }
         }
       }
       // Materialized replacements must not expand a second time.
-      let plugins = self
-        .parser_plugins
-        .drain(..)
+      let plugins = std::mem::take(&mut self.parser_plugins)
+        .into_iter()
         .filter_map(|plugin| match plugin {
-          RegisteredParserPlugin::Define(_) if original_source.is_some() => None,
-          RegisteredParserPlugin::Define(data) => {
-            Some(Box::new(DefineParserPlugin::new(data)) as BoxJavascriptParserPlugin)
+          RegisteredParserPlugin::Define(_) if rewrite.is_some() => None,
+          RegisteredParserPlugin::Define(definitions) => {
+            Some(Box::new(DefineParserPlugin::new(definitions)) as BoxJavascriptParserPlugin)
           }
           RegisteredParserPlugin::Other(plugin) => Some(plugin),
         });
-      match scan.scan_dependencies(
+      break scan.scan_dependencies(
         plugins,
-        local_dce,
+        dce,
         build_meta,
         build_info,
         &mut semicolons,
         parse_meta,
-      ) {
-        Ok(result) => break result,
-        Err(errors) => {
-          diagnostics.extend(errors);
-          return default_with_diagnostics(source, diagnostics);
-        }
+      );
+    };
+    let (source, runtime_requirements) = match rewrite {
+      Some(rewrite) => {
+        diagnostics.extend(rewrite.warnings);
+        (rewrite.source, rewrite.runtime_requirements)
+      }
+      None => (original_source, RuntimeGlobals::empty()),
+    };
+    let ScanDependenciesResult {
+      dependencies,
+      blocks,
+      mut presentational_dependencies,
+      mut warning_diagnostics,
+      mut side_effects_item,
+    } = match scan_result {
+      Ok(result) => result,
+      Err(errors) => {
+        diagnostics.extend(errors);
+        return default_with_diagnostics(source, diagnostics);
       }
     };
-    if !define_runtime_requirements.is_empty() {
+    if !runtime_requirements.is_empty() {
       presentational_dependencies.push(Arc::new(
-        rspack_core::RuntimeRequirementsDependency::add_only(define_runtime_requirements),
+        rspack_core::RuntimeRequirementsDependency::add_only(runtime_requirements),
       ));
     }
     diagnostics.append(&mut warning_diagnostics);

@@ -14,9 +14,25 @@ Rspack 支持 [tree shaking](https://developer.mozilla.org/zh-CN/docs/Glossary/T
 
 Rspack 会标记未使用的导出，供[压缩工具](/config/optimization#optimizationminimize)移除。
 
-解析 ES 模块时，Rspack 还会移除直接声明在函数体内、没有任何引用的普通函数。此优化在所有模式下默认生效，即使关闭压缩和 `optimization.innerGraph` 也会执行。收集依赖时，Rspack 会跳过被移除函数的默认参数和函数体，因此仅在其中出现的动态导入不会生成 chunk。模块顶层的静态导入仍参与模块求值。
+## 死代码消除（DCE）
 
-如果模块引用了 `eval`，或 无法确定某个 parser 插件是否支持跳过函数体，Rspack 会保留这些声明。
+收集 ES 模块的依赖前，Rspack 会利用 [DefinePlugin](/plugins/define-plugin) 的定义和可以安全传播的常量判断分支是否可达，再从导出和可能执行的代码出发，沿引用关系查找可达的声明。在保留副作用的前提下，Rspack 可以移除不可达的函数、变量、类以及无用的表达式。在下面的例子中，只有 `bar` 引用了 `foo`，而 `bar` 没有被使用，因此 Rspack 会移除这两个声明，也不会为 `./heavy.js` 生成 chunk。
+
+```js
+function foo() {
+  return import('./heavy.js');
+}
+
+const bar = () => foo();
+
+export {};
+```
+
+如果只有 `if (__DEV__) bar()` 用到了 `bar`，并且 `DefinePlugin` 将 `__DEV__` 定义为 `false`，Rspack 仍然可以移除两个声明。同名函数参数会遮蔽这项定义。
+
+如果导出 `bar`，这两个声明在此阶段都会保留。如果改写为 `const bar = import('./heavy.js')`，动态导入会立即执行，因此即使没有使用 `bar`，Rspack 也会保留加载行为。模块顶层的静态导入仍参与模块求值。可达代码中直接调用的 `eval` 会保留当前作用域和上层作用域中的声明。
+
+此优化在所有模式下默认生效，即使关闭压缩和 `optimization.innerGraph` 也会执行。解析器插件可以禁用此优化。例如，配置了非空映射的 `ProvidePlugin` 会禁用此优化，因为函数体内的引用可能触发模块初始化。
 
 :::tip 什么是死代码
 [死代码（dead code）](https://en.wikipedia.org/wiki/Dead_code) 是指程序中一段已经不会被执行的代码，通常是因为重构、优化或者逻辑错误导致的。这些代码可能是之前版本的遗留物，或者某些条件下永远不会被执行的代码。

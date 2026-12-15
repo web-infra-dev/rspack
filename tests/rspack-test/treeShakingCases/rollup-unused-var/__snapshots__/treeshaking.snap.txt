@@ -6,9 +6,9 @@ __webpack_require__.d(__webpack_exports__, {
   foo: () => (foo)
 });
 var foo = "lol";
-var bar = "wut";
+;
 
-var baz = (/* unused pure expression or super */ null && (bar || foo));
+;
 
 
 

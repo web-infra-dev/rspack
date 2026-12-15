@@ -404,17 +404,6 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     None
   }
 
-  fn unused_statement(&self, parser: &mut JavascriptParser<'p>, stmt: Stmt) -> Option<bool> {
-    for plugin in self.plugins_for(JavascriptParserPluginHook::UnusedStatement) {
-      let res = plugin.unused_statement(parser, stmt);
-      // `SyncBailHook`
-      if res.is_some() {
-        return res;
-      }
-    }
-    None
-  }
-
   fn statement_if(&self, parser: &mut JavascriptParser<'p>, expr: IfStatement) -> Option<bool> {
     for plugin in self.plugins_for(JavascriptParserPluginHook::StatementIf) {
       let res = plugin.statement_if(parser, expr);

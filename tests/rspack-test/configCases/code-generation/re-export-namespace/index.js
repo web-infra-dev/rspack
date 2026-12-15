@@ -13,10 +13,8 @@ it("should use/preserve accessor form for import object and namespaces", functio
 	var fs = require("fs");
 	var source = fs.readFileSync(__filename, "utf-8").toString();
 
-	// Reference the imports to generate uses in the source.
-
-	const f = false;
-	if (f) {
+	// Keep the accessor expressions in the bundle without executing them.
+	if (source.length === 0) {
 		const x1 = m_1;
 		const x2 = obj1;
 

@@ -49,7 +49,7 @@ pub(crate) use self::{
   },
   common_js_plugin::CommonJsPlugin,
   compatibility_plugin::{CompatibilityPlugin, NESTED_IDENTIFIER_TAG, NestedRequireData},
-  r#const::ConstPlugin,
+  r#const::{ConstPlugin, replace_dead_branch, replace_unreachable_statement},
   drive::JavaScriptParserPluginDrive,
   esm_detection_parser_plugin::ESMDetectionParserPlugin,
   esm_export_dependency_parser_plugin::ESMExportDependencyParserPlugin,

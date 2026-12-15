@@ -15,6 +15,8 @@ export default defineConfig({
   plugins: [
     new DefinePlugin({
       RUN: 'bar',
+      HANDLERS: { run: 'handler', unused: 'unusedHandler' },
+      HANDLER_LIST: ['handler'],
       INVALID: '1 2 3',
       FACTOR: '1 + 2',
       FIRST: 'Math.E',
@@ -26,13 +28,15 @@ export default defineConfig({
       TEXT: "'a\\x62'",
       COUNT: '0x10',
       FLAG: false,
+      'import.meta.env.DEV': false,
+      'typeof FEATURE': JSON.stringify('undefined'),
       EMPTY: null,
       LAZY_PATH: JSON.stringify('./from-define.js'),
       READ_HIDDEN: 'eval("hidden()")',
     }),
     new DefinePlugin({ SECOND: 'bar' }),
     definePlugin((compiler) => {
-      compiler.hooks.done.tap('local-dce-define', (stats) => {
+      compiler.hooks.done.tap('dce-define', (stats) => {
         const result = stats.toJson({
           all: false,
           chunks: true,
@@ -48,7 +52,7 @@ export default defineConfig({
             expect.objectContaining({
               moduleName: './literal.js',
               type: 'esm import specifier',
-              loc: '11:47-53',
+              loc: '11:39-45',
             }),
           ]),
         );
@@ -65,10 +69,11 @@ export default defineConfig({
             m instanceof NormalModule &&
             path.basename(m.resource) === 'literal.js',
         );
-        // A shared root with OPTIONS.handler must not reparse this module.
-        expect(literal?.originalSource()?.source().toString()).toContain(
-          'import(LAZY_PATH)',
-        );
+        // Dependency locations and DCE must both refer to the rewritten source.
+        const source = literal?.originalSource()?.source().toString();
+        expect(source).toContain('import("./from-define.js")');
+        expect(source).toContain('if (!true)');
+        expect(source).toContain('"production" + marker()');
       });
     }),
   ],

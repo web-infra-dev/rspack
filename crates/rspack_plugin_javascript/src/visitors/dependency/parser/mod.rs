@@ -341,12 +341,6 @@ impl PatRef {
   }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScopeTerminated {
-  Return,
-  Throw,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub enum TopLevelScope {
   Top,
@@ -513,7 +507,6 @@ pub struct JavascriptParser<'parser> {
   pub(crate) top_level_scope: TopLevelScope,
   pub(crate) current_tag_info: Option<TagInfoId>,
   pub in_try: bool,
-  pub(crate) terminated: Option<ScopeTerminated>,
   pub(crate) in_short_hand: bool,
   pub(crate) in_assignment_pattern: bool,
   pub(crate) in_tagged_template_tag: bool,
@@ -521,7 +514,6 @@ pub struct JavascriptParser<'parser> {
   pub(crate) semicolons: &'parser mut FxHashSet<u32>,
   pub(crate) statement_path: Vec<StatementPath>,
   pub(crate) walk_mode: super::WalkMode<'parser>,
-  local_dce_has_eval: Option<bool>,
   pub(crate) prev_statement: Option<StatementPath>,
   pub is_esm: bool,
   pub(crate) destructuring_assignment_properties: DestructuringAssignmentPropertiesMap,
@@ -720,7 +712,6 @@ impl<'parser> JavascriptParser<'parser> {
       presentational_dependencies,
       blocks,
       in_try: false,
-      terminated: None,
       in_short_hand: false,
       in_assignment_pattern: false,
       top_level_scope: TopLevelScope::Top,
@@ -748,8 +739,7 @@ impl<'parser> JavascriptParser<'parser> {
       semicolons,
       statement_path: Default::default(),
       current_tag_info: None,
-      walk_mode: super::WalkMode::Dependencies,
-      local_dce_has_eval: None,
+      walk_mode: super::WalkMode::CollectDependencies(Default::default()),
       prev_statement: None,
       inner_graph: InnerGraphState::new(),
       parse_meta,
@@ -1696,6 +1686,13 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn walk_program(&mut self, program: Program) {
     let drive = self.plugin_drive();
     if drive.program(self, program).is_none() {
+      if matches!(self.walk_mode, super::WalkMode::PrepareDce) {
+        self.walk_mode = if self.build_meta.esm() {
+          super::WalkMode::Dce(super::dce::analyze(self))
+        } else {
+          super::WalkMode::CollectDependencies(Default::default())
+        };
+      }
       let ast = self.ast.ast;
       let body = program.body(ast);
       if matches!(ast.source_type(), SourceType::Module) {
@@ -1743,7 +1740,7 @@ impl<'parser> JavascriptParser<'parser> {
     }
   }
 
-  pub fn is_strict(&mut self) -> bool {
+  pub fn is_strict(&self) -> bool {
     let scope = self
       .definitions_db
       .expect_get_scope(self.definitions_db.current_scope());

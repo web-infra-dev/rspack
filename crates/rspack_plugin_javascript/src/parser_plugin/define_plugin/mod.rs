@@ -16,7 +16,7 @@ use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 
-pub(crate) use self::walk_data::WalkData;
+pub(crate) use self::walk_data::DefineTable;
 use crate::parser_and_generator::JavaScriptParserAndGenerator;
 
 const VALUE_DEP_PREFIX: &str = "rspack/DefinePlugin ";
@@ -58,12 +58,12 @@ pub type DefineValue = FxHashMap<String, Value>;
 #[plugin]
 #[derive(Debug)]
 pub struct DefinePlugin {
-  walk_data: Arc<WalkData>,
+  definitions: Arc<DefineTable>,
 }
 
 impl DefinePlugin {
   pub fn new(definitions: DefineValue) -> Self {
-    Self::new_inner(Arc::new(WalkData::new(&definitions)))
+    Self::new_inner(Arc::new(DefineTable::new(definitions)))
   }
 }
 
@@ -73,36 +73,30 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  compilation.extend_diagnostics(self.walk_data.diagnostics.clone());
+  compilation.extend_diagnostics(self.definitions.diagnostics.clone());
   let mut hasher = RspackHasher::new(&compilation.options.output.hash_function);
   // Include earlier plugin instances, and sort keys for a stable hash across processes.
   hasher.update(&compilation.value_cache_versions.get(VALUE_DEP_MAIN));
-  for (key, value) in self
-    .walk_data
-    .tiling_definitions
+  for (name, entry) in self
+    .definitions
+    .cache_entries
     .iter()
-    .sorted_unstable_by_key(|(key, _)| *key)
+    .sorted_unstable_by_key(|(name, _)| *name)
   {
-    hasher.write(&key.len().to_le_bytes());
-    hasher.update(key);
-    let cache_key = format!("{VALUE_DEP_PREFIX}{key}");
-    if let Some(prev) = compilation.value_cache_versions.get(&cache_key)
-      && prev != value
+    hasher.write(&name.len().to_le_bytes());
+    hasher.update(name.as_ref());
+    if let Some(prev) = compilation.value_cache_versions.get(&entry.key)
+      && prev != &entry.value
     {
       compilation.push_diagnostic(
-        ConflictingValuesError(key.clone(), prev.clone(), value.clone()).into_diagnostic(),
+        ConflictingValuesError(name.to_string(), prev.clone(), entry.value.clone())
+          .into_diagnostic(),
       );
     } else {
       compilation
         .value_cache_versions
-        .insert(cache_key, value.clone());
+        .insert(entry.key.clone(), entry.value.clone());
     }
-  }
-  // Changing a root from literal-only to complex can expose Define uses
-  // inside function bodies skipped by the previous dependency walk.
-  for root in self.walk_data.complex_roots.iter().sorted_unstable() {
-    hasher.write(&root.len().to_le_bytes());
-    hasher.update(&root.as_ref());
   }
   compilation.value_cache_versions.insert(
     VALUE_DEP_MAIN.to_string(),
@@ -125,7 +119,7 @@ async fn nmf_parser(
   if module_type.is_js_like()
     && let Some(parser) = parser.downcast_mut::<JavaScriptParserAndGenerator>()
   {
-    parser.add_define_plugin(&self.walk_data);
+    parser.add_define_plugin(&self.definitions);
   }
   Ok(())
 }

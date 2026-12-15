@@ -11,13 +11,12 @@ f();
 
 function getClass() {
 	class MyClass {}
-	class UnusedInnerClass1 {}
+	;
 	return MyClass;
-	// removed by dead control flow
-{}
+	;
 }
 
-class UnusedClass {}
+;
 
 console.log(getClass().name);
 

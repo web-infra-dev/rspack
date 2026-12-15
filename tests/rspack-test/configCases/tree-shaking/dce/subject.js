@@ -5,6 +5,6 @@ export function subject() {
     import('./missing-async');
     return lib + value;
   }
-  globalThis.localDceLog.push('subject');
+  globalThis.dceLog.push('subject');
   return 'surviving statement';
 }

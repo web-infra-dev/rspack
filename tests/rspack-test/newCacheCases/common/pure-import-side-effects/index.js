@@ -1,10 +1,11 @@
 import { value as direct } from "./direct";
 import { value as transitive } from "./barrel";
 
-// Keep both specifier connections active; the minifier removes this function.
 function unused() {
 	return [direct, transitive];
 }
+// Keep both import connections active until the minifier removes the function.
+if (typeof unused !== "function") throw new Error("Expected a function");
 
 it("should invalidate cached import annotations when dependency side effects change", async () => {
 	expect(globalThis.pureImportCacheEffects || []).toEqual(

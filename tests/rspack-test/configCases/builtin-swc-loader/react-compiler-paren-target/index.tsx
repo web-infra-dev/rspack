@@ -12,6 +12,7 @@ const App = () => {
 };
 
 it("should build successfully with react compiler enabled (paren assignment target)", () => {
+  expect(App).toBeDefined();
   const fs = require("fs");
   const source = fs.readFileSync(__filename, "utf-8");
   expect(source).toContain(["Rsbuild", "with", "React"].join(" "));

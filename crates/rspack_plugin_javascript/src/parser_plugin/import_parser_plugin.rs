@@ -518,13 +518,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
     import_then: Option<CallExpression>,
     referenced_in_members: Option<(&[Atom], bool)>,
   ) -> Option<bool> {
-    // Skip unreachable dynamic imports that are placed after a terminating
-    // statement like `return` / `throw` (non top-level). This relies on
-    // `parser.terminated` which mirrors webpack's `scope.terminated` logic.
-    if parser.terminated.is_some() && !parser.is_top_level_scope() {
-      return Some(true);
-    }
-
     let ast = parser.ast.ast;
     let dyn_imported = node.source(ast);
     let import_call_span = node.span(ast);

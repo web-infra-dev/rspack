@@ -17,3 +17,10 @@ export function lazy() { return LOAD; }
 export function afterDefine() { return 'after-multiline-define'; }
 export { readHidden } from './eval';
 export function singlePass() { return FIRST; }
+
+export function destructure() {
+  function handler() { return 42; }
+  function unusedHandler() { return import('./missing-handler'); }
+  const { run } = HANDLERS;
+  return [run(), typeof HANDLERS, typeof HANDLERS.run, HANDLER_LIST[0]()];
+}

@@ -96,7 +96,7 @@ fn expr_ctx<'a, 'parser>(
   )
 }
 
-fn has_pure_comment(comments: &RspackComments<'_>, pos: u32) -> bool {
+pub(crate) fn has_pure_comment(comments: &RspackComments<'_>, pos: u32) -> bool {
   comments.leading.get(&pos).is_some_and(|comment_list| {
     comment_list
       .iter()

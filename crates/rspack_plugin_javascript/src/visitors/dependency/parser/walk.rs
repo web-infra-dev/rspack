@@ -8,7 +8,7 @@ use swc_next_ecma_ast::*;
 
 use super::{
   AllowedMemberTypes, CallHooksName, ExpressionExpressionInfo, JavascriptParser,
-  MemberExpressionInfo, PatRef, RootName, ScopeTerminated, TopLevelScope,
+  MemberExpressionInfo, PatRef, RootName, TopLevelScope,
   estree::{
     ExportDefaultDeclaration, formal_parameter_patterns, formal_parameter_patterns_with_defaults,
     formal_parameters_are_simple_identifiers, simple_assignment_target_identifier,
@@ -24,7 +24,7 @@ use crate::{
   },
   utils::eval::{BasicEvaluatedExpression, DependencyData, eval_member_expression_with_info},
   visitors::{
-    AtomMembers, ExportedVariableInfo, PatternIdentifier, VariableInfo, VariableInfoFlags,
+    AtomMembers, ExportedVariableInfo, PatternIdentifier, VariableInfo, VariableInfoFlags, WalkMode,
   },
 };
 
@@ -47,14 +47,13 @@ impl JavascriptParser<'_> {
     result
   }
 
-  fn in_block_scope<F>(&mut self, in_executed_path: bool, f: F)
+  fn in_block_scope<F>(&mut self, f: F)
   where
     F: FnOnce(&mut Self),
   {
     let old_top_level_scope = self.top_level_scope;
     let old_in_tagged_template_tag = self.in_tagged_template_tag;
     let old_in_try = self.in_try;
-    let old_terminated = self.terminated;
 
     self.in_tagged_template_tag = false;
     let definitions = self
@@ -62,17 +61,10 @@ impl JavascriptParser<'_> {
       .create_child(self.definitions_db.current_scope());
     f(self);
 
-    let terminated = self.terminated;
-
     self.definitions_db.exit_scope(definitions);
     self.top_level_scope = old_top_level_scope;
     self.in_tagged_template_tag = old_in_tagged_template_tag;
     self.in_try = old_in_try;
-    self.terminated = old_terminated;
-
-    if in_executed_path && let Some(t) = terminated {
-      self.terminated = Some(t);
-    }
   }
 
   pub fn in_class_scope<I, F>(&mut self, has_this: bool, params: I, f: F)
@@ -83,11 +75,9 @@ impl JavascriptParser<'_> {
     let old_in_try = self.in_try;
     let old_top_level_scope = self.top_level_scope;
     let old_in_tagged_template_tag = self.in_tagged_template_tag;
-    let old_terminated = self.terminated;
 
     self.in_try = false;
     self.in_tagged_template_tag = false;
-    self.terminated = None;
     let definitions = self
       .definitions_db
       .create_child(self.definitions_db.current_scope());
@@ -105,7 +95,6 @@ impl JavascriptParser<'_> {
     self.definitions_db.exit_scope(definitions);
     self.top_level_scope = old_top_level_scope;
     self.in_tagged_template_tag = old_in_tagged_template_tag;
-    self.terminated = old_terminated;
   }
 
   pub(crate) fn in_function_scope<I, F>(&mut self, has_this: bool, params: I, f: F)
@@ -115,14 +104,12 @@ impl JavascriptParser<'_> {
   {
     let old_top_level_scope = self.top_level_scope;
     let old_in_tagged_template_tag = self.in_tagged_template_tag;
-    let old_terminated = self.terminated;
 
     let definitions = self
       .definitions_db
       .create_child(self.definitions_db.current_scope());
     self.definitions_db.initialize_scope_bindings();
     self.in_tagged_template_tag = false;
-    self.terminated = None;
     if has_this {
       self.undefined_variable(&"this".into());
     }
@@ -132,7 +119,6 @@ impl JavascriptParser<'_> {
     self.definitions_db.exit_scope(definitions);
     self.top_level_scope = old_top_level_scope;
     self.in_tagged_template_tag = old_in_tagged_template_tag;
-    self.terminated = old_terminated;
   }
 
   pub fn walk_module_items(&mut self, statements: SubRange<Stmt>) {
@@ -188,76 +174,26 @@ impl JavascriptParser<'_> {
   }
 
   pub fn walk_statements(&mut self, statements: SubRange<Stmt>) {
-    self.walk_statement_list(statements, false);
+    self.walk_statement_list(statements, None);
   }
 
-  fn walk_statement_list(&mut self, statements: SubRange<Stmt>, local_dce: bool) {
-    let ast = self.ast.ast;
-    // A nested statement list can be part of an expression (e.g. a function
-    // on the right of an assignment). Its last statement is only local to it.
+  fn walk_statement_list(&mut self, statements: SubRange<Stmt>, block: Option<NodeId>) {
     let prev = self.prev_statement;
-    let mut only_function_declaration = false;
-    for statement in ast.nodes(statements) {
-      if only_function_declaration
-        && !matches!(
-          ast.kind_data(statement.node_id()),
-          NodeKindData::Function(_)
-        )
-        && self
-          .plugin_drive()
-          .unused_statement(self, statement)
-          .unwrap_or(false)
-      {
-        continue;
-      }
-      if local_dce
-        && let NodeKindData::Function(function) = ast.kind_data(statement.node_id())
-        && self.remove_unused_local_function(function)
-      {
-        self.prev_statement = Some(statement.span(ast).into());
-        continue;
-      }
-      self.walk_statement(statement);
-      if self.terminated.is_some() {
-        only_function_declaration = true;
+    if matches!(self.walk_mode, WalkMode::CollectDependencies(_)) && !self.is_top_level_scope() {
+      self.walk_statements_without_plan(statements, block);
+    } else {
+      for statement in self.ast.ast.nodes(statements) {
+        self.walk_statement(statement);
       }
     }
     self.prev_statement = prev;
   }
 
-  fn remove_unused_local_function(&mut self, function: Function) -> bool {
-    let ast = self.ast.ast;
-    let semantic = self.ast.semantic;
-    if function.r#async(ast) || function.generator(ast) {
-      return false;
-    }
-    let Some(symbol) = function
-      .id(ast)
-      .and_then(|id| semantic.symbol_of(id.node_id()))
-    else {
-      return false;
-    };
-    // SWC already indexes all possible reference targets, including ambiguous ones.
-    if semantic.declarations(symbol).len() != 1 || !semantic.uses(symbol).is_empty() {
-      return false;
-    }
-    if *self.local_dce_has_eval.get_or_insert_with(|| {
-      semantic
-        .iter_references()
-        .any(|entry| ast.get_utf8(entry.reference.name) == "eval")
-    }) {
-      return false;
-    }
-
-    let range = function.span(ast).into();
-    self.add_presentational_dependency(std::sync::Arc::new(rspack_core::ConstDependency::new(
-      range,
-      ";".into(),
-    )));
-    true
-  }
-
   pub(crate) fn walk_statement(&mut self, statement: Stmt) {
+    if self.apply_statement_action(statement) {
+      self.prev_statement = Some(statement.span(self.ast.ast).into());
+      return;
+    }
     let drive = self.plugin_drive();
     self.enter_statement(
       statement.span(self.ast.ast),
@@ -268,9 +204,11 @@ impl JavascriptParser<'_> {
           parser.walk_block_statement(stmt);
         }),
         NodeKindData::Class(decl) => parser.walk_class_declaration(decl),
-        NodeKindData::Function(decl) => parser.in_semantic_scope(decl.node_id(), |parser| {
-          parser.walk_function_declaration(decl);
-        }),
+        NodeKindData::Function(decl) => {
+          parser.in_semantic_scope(decl.node_id(), |parser| {
+            parser.walk_function_declaration(decl);
+          });
+        }
         NodeKindData::VariableDeclaration(decl) => parser.walk_variable_declaration(decl),
         NodeKindData::DoWhileStatement(stmt) => parser.walk_do_while_statement(stmt),
         NodeKindData::ExpressionStatement(stmt) => {
@@ -307,7 +245,7 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_with_statement(&mut self, stmt: WithStatement) {
-    self.in_block_scope(true, |this| {
+    self.in_block_scope(|this| {
       this.walk_expression(stmt.object(this.ast.ast));
       this.in_semantic_scope(stmt.node_id(), |this| {
         this.walk_nested_statement(stmt.body(this.ast.ast));
@@ -316,7 +254,11 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_while_statement(&mut self, stmt: WhileStatement) {
-    self.in_block_scope(false, |this| {
+    if self.skip_loop(stmt.node_id()) {
+      crate::parser_plugin::replace_dead_branch(self, Stmt::WhileStatement(stmt));
+      return;
+    }
+    self.in_block_scope(|this| {
       this.walk_expression(stmt.test(this.ast.ast));
       this.walk_nested_statement(stmt.body(this.ast.ast));
     });
@@ -326,44 +268,19 @@ impl JavascriptParser<'_> {
     let ast = self.ast.ast;
     let block = stmt.block(ast);
     let was_in_try = self.in_try;
-    if self.in_try {
-      self.walk_statement(Stmt::BlockStatement(block));
-    } else {
-      self.in_try = true;
-      self.walk_statement(Stmt::BlockStatement(block));
-      self.in_try = false;
-    }
-
-    let try_terminated = self.terminated;
-    self.terminated = None;
-
-    let mut handler_terminated = None;
+    self.in_try = true;
+    self.walk_statement(Stmt::BlockStatement(block));
+    self.in_try = was_in_try;
     if let Some(handler) = stmt.handler(ast) {
       self.in_semantic_scope(handler.node_id(), |this| this.walk_catch_clause(handler));
-      handler_terminated = self.terminated;
-      self.terminated = None;
     }
-
-    let mut finalizer_terminated = None;
     if let Some(finalizer) = stmt.finalizer(ast) {
       self.walk_statement(Stmt::BlockStatement(finalizer));
-      finalizer_terminated = self.terminated;
-      self.terminated = None;
     }
-
-    if let Some(t) = finalizer_terminated {
-      self.terminated = Some(t);
-    } else if let Some(t) = try_terminated
-      && (stmt.handler(ast).is_none() || handler_terminated.is_some())
-    {
-      self.terminated = handler_terminated.or(Some(t));
-    }
-
-    self.in_try = was_in_try;
   }
 
   fn walk_catch_clause(&mut self, catch_clause: CatchClause) {
-    self.in_block_scope(true, |this| {
+    self.in_block_scope(|this| {
       this.definitions_db.initialize_scope_bindings();
       let ast = this.ast.ast;
       if let Some(param) = catch_clause.param(ast) {
@@ -384,7 +301,7 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_switch_cases(&mut self, cases: SubRange<SwitchCase>) {
-    self.in_block_scope(false, |this| {
+    self.in_block_scope(|this| {
       this.definitions_db.initialize_scope_bindings();
       let ast = this.ast.ast;
       for case in ast.nodes(cases) {
@@ -397,10 +314,15 @@ impl JavascriptParser<'_> {
       }
       for case in ast.nodes(cases) {
         if let Some(test) = case.test(ast) {
-          this.walk_expression(test);
+          if this.skip_case_test(case) {
+            this.add_presentational_dependency(std::sync::Arc::new(
+              rspack_core::ConstDependency::new(test.span(ast).into(), "0".into()),
+            ));
+          } else {
+            this.walk_expression(test);
+          }
         }
         this.walk_statements(case.consequent(ast));
-        this.terminated = None;
       }
     })
   }
@@ -409,41 +331,28 @@ impl JavascriptParser<'_> {
     if let Some(arg) = stmt.argument(self.ast.ast) {
       self.walk_expression(arg);
     }
-    if self.is_top_level_scope() {
-      return;
-    }
-    // Mark current scope as terminated by return. This mirrors webpack's
-    // `scope.terminated` behavior driven by `hooks.terminate`, which is
-    // always tapped to `true` by its ConstPlugin for return statements.
-    self.terminated = Some(ScopeTerminated::Return);
   }
 
   fn walk_throw_stmt(&mut self, stmt: ThrowStatement) {
     self.walk_expression(stmt.argument(self.ast.ast));
-    if self.is_top_level_scope() {
-      return;
-    }
-    // Same as above but for throw statements.
-    self.terminated = Some(ScopeTerminated::Throw);
   }
 
   fn walk_labeled_statement(&mut self, stmt: LabeledStatement) {
     // TODO: self.hooks.label.get
-    self.in_block_scope(false, |this| {
+    self.in_block_scope(|this| {
       this.walk_nested_statement(stmt.body(this.ast.ast));
     });
   }
 
   fn walk_if_statement(&mut self, stmt: IfStatement) {
     if let Some(result) = self.plugin_drive().statement_if(self, stmt) {
+      self.record_branch(stmt, result);
       if result {
         self.walk_nested_statement(stmt.consequent(self.ast.ast));
       } else if let Some(alt) = stmt.alternate(self.ast.ast) {
         self.walk_nested_statement(alt);
       }
     } else {
-      // Unknown or non-constant condition – walk the test for side effects and
-      // both branches, only keeping termination when *both* are terminated.
       let guard = self.collect_dependencies_in_branch_guard(|parser| {
         parser.walk_expression(stmt.test(parser.ast.ast));
         let deps_in_guard = parser.dependencies_in_branch_guard.as_ref()?;
@@ -464,8 +373,6 @@ impl JavascriptParser<'_> {
       } else {
         self.walk_nested_statement(stmt.consequent(self.ast.ast));
       }
-      let consequent_terminated = self.terminated;
-      self.terminated = None;
       if let Some(alt) = stmt.alternate(self.ast.ast) {
         if let Some(guard) = guard {
           self.with_branch_guard(DependencyBranchGuard::new(guard.not()), |this| {
@@ -475,17 +382,11 @@ impl JavascriptParser<'_> {
           self.walk_nested_statement(alt);
         }
       }
-      let alternate_terminated = self.terminated;
-      self.terminated = if consequent_terminated.is_some() && alternate_terminated.is_some() {
-        alternate_terminated
-      } else {
-        None
-      };
     }
   }
 
   fn walk_for_statement(&mut self, stmt: ForStatement) {
-    self.in_block_scope(false, |this| {
+    self.in_block_scope(|this| {
       this.definitions_db.initialize_scope_bindings();
       let ast = this.ast.ast;
       if let Some(init) = stmt.init(ast) {
@@ -499,6 +400,19 @@ impl JavascriptParser<'_> {
         }
       }
       if let Some(test) = stmt.test(ast) {
+        if this.skip_loop(stmt.node_id()) {
+          // Keep the initializer and its scope. The update never runs.
+          this.add_presentational_dependency(std::sync::Arc::new(
+            rspack_core::ConstDependency::new(test.span(ast).into(), "false".into()),
+          ));
+          if let Some(update) = stmt.update(ast) {
+            this.add_presentational_dependency(std::sync::Arc::new(
+              rspack_core::ConstDependency::new(update.span(ast).into(), "0".into()),
+            ));
+          }
+          crate::parser_plugin::replace_dead_branch(this, stmt.body(ast));
+          return;
+        }
         this.walk_expression(test)
       }
       if let Some(update) = stmt.update(ast) {
@@ -509,7 +423,7 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_for_of_statement(&mut self, stmt: ForOfStatement) {
-    self.in_block_scope(false, |this| {
+    self.in_block_scope(|this| {
       this.definitions_db.initialize_scope_bindings();
       let ast = this.ast.ast;
       let left = stmt.left(ast);
@@ -523,7 +437,7 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_for_in_statement(&mut self, stmt: ForInStatement) {
-    self.in_block_scope(false, |this| {
+    self.in_block_scope(|this| {
       this.definitions_db.initialize_scope_bindings();
       let ast = this.ast.ast;
       let left = stmt.left(ast);
@@ -592,10 +506,57 @@ impl JavascriptParser<'_> {
     }
   }
 
+  pub(in crate::visitors::dependency) fn remove_statement(&mut self, span: Span) {
+    self.add_presentational_dependency(std::sync::Arc::new(rspack_core::ConstDependency::new(
+      span.into(),
+      ";".into(),
+    )));
+  }
+
+  // Remove each run of dead declarators together with one adjoining comma.
+  // Retain the original source spans of the remaining initializers.
+  fn remove_dead_declarators(&mut self, decl: VariableDeclaration) {
+    let ast = self.ast.ast;
+    let mut previous = None;
+    let mut first = None;
+    let mut end = 0;
+    for item in ast.nodes(decl.declarators(ast)) {
+      let span = item.span(ast);
+      if self.is_dead(item.node_id()) {
+        first.get_or_insert(span.start);
+        end = span.end;
+      } else {
+        if let Some(start) = first.take() {
+          self.add_presentational_dependency(std::sync::Arc::new(
+            rspack_core::ConstDependency::new((start, span.start).into(), "".into()),
+          ));
+        }
+        previous = Some(span.end);
+      }
+    }
+    if first.is_some() {
+      let Some(start) = previous else {
+        return self.remove_statement(decl.span(ast));
+      };
+      self.add_presentational_dependency(std::sync::Arc::new(rspack_core::ConstDependency::new(
+        (start, end).into(),
+        "".into(),
+      )));
+    }
+  }
+
   fn walk_variable_declaration(&mut self, decl: VariableDeclaration) {
     let drive = self.plugin_drive();
     let ast = self.ast.ast;
+    let mut removed = false;
     for declarator in ast.nodes(decl.declarators(ast)) {
+      if self.is_dead(declarator.node_id()) {
+        if !removed {
+          self.remove_dead_declarators(decl);
+          removed = true;
+        }
+        continue;
+      }
       let init = declarator.init(ast);
       let id = declarator.id(ast);
       if self.javascript_options.is_create_require_enabled()
@@ -1540,12 +1501,7 @@ impl JavascriptParser<'_> {
       this.prev_statement = prev;
       this.block_pre_walk_statements(statements);
       this.prev_statement = prev;
-      this.walk_statement_list(
-        statements,
-        matches!(this.walk_mode, super::super::WalkMode::LocalDce)
-          && this.is_esm
-          && this.active_synthetic_ast.is_none(),
-      );
+      this.walk_statements(statements);
     });
   }
 
@@ -1726,7 +1682,7 @@ impl JavascriptParser<'_> {
 
     // Define replaces expressions. Visit the whole callee (including a dotted
     // key) before ordinary call hooks interpret it as a dependency.
-    if callee_member.is_some() && matches!(self.walk_mode, super::super::WalkMode::Defines(_)) {
+    if callee_member.is_some() && matches!(self.walk_mode, WalkMode::RewriteDefines(_)) {
       self.walk_expression(callee);
       self.walk_arguments(ast.nodes(arguments));
       return;
@@ -1793,16 +1749,6 @@ impl JavascriptParser<'_> {
     } else {
       self.evaluate_expression(callee)
     };
-    // A dotted Define can replace the callee itself. Visiting only its
-    // object would leave the original free name in the generated call.
-    if callee_member.is_some()
-      && matches!(self.walk_mode, super::super::WalkMode::LocalDce)
-      && evaluated_callee.is_primitive_type() == Some(true)
-    {
-      self.walk_expression(callee);
-      self.walk_arguments(ast.nodes(arguments));
-      return;
-    }
     if evaluated_callee.is_identifier() {
       let (members, members_optionals, member_ranges) =
         evaluated_callee.member_path().unwrap_or((&[], &[], &[]));
@@ -2252,7 +2198,7 @@ impl JavascriptParser<'_> {
 
   fn walk_do_while_statement(&mut self, stmt: DoWhileStatement) {
     let ast = self.ast.ast;
-    self.in_block_scope(false, |this| {
+    self.in_block_scope(|this| {
       this.walk_nested_statement(stmt.body(ast));
       this.walk_expression(stmt.test(ast));
     });
@@ -2261,12 +2207,12 @@ impl JavascriptParser<'_> {
   fn walk_block_statement(&mut self, stmt: BlockStatement) {
     let ast = self.ast.ast;
     let statements = stmt.body(ast);
-    self.in_block_scope(true, |this| {
+    self.in_block_scope(|this| {
       this.definitions_db.initialize_scope_bindings();
       let prev = this.prev_statement;
       this.block_pre_walk_statements(statements);
       this.prev_statement = prev;
-      this.walk_statements(statements);
+      this.walk_statement_list(statements, Some(stmt.node_id()));
     })
   }
 
@@ -2488,7 +2434,7 @@ impl JavascriptParser<'_> {
               let ast = this.ast.ast;
               let statements = block.body(ast);
               this.in_semantic_scope(block.node_id(), |this| {
-                this.in_block_scope(true, |this| {
+                this.in_block_scope(|this| {
                   this.definitions_db.initialize_scope_bindings();
                   let prev = this.prev_statement;
                   this.block_pre_walk_statements(statements);

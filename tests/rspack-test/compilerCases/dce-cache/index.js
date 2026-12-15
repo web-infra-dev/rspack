@@ -5,3 +5,10 @@ export function run() {
   return typeof SELECT === 'function' ? SELECT() : SELECT;
 }
 export const typeName = typeof TYPED;
+
+export function feature() {
+  function enabled() { return 42; }
+  const flag = FEATURE;
+  if (flag) return enabled();
+  return 0;
+}

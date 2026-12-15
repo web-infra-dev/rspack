@@ -20,7 +20,7 @@ export default defineConfig({
     new CssExtractRspackPlugin(),
     new HotModuleReplacementPlugin(),
     definePlugin((compiler) => {
-      compiler.hooks.done.tap('local-dce', (stats) => {
+      compiler.hooks.done.tap('dce', (stats) => {
         const json = stats.toJson({
           all: false,
           modules: true,

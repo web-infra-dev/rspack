@@ -1917,14 +1917,6 @@ impl CommonJsImportsParserPlugin {
       .expect("argument index should be within range")
       .as_expr(ast)?;
 
-    // Skip adding require() as a dependency when in unreachable code after
-    // return/throw (e.g. require("fail") in dead code should not be resolved).
-    // We still walk the AST so scope and other code are correct (issue-19514,
-    // dead-code-elimination). Mirrors import_parser_plugin's dynamic import check.
-    if parser.terminated.is_some() && !parser.is_top_level_scope() {
-      return Some(true);
-    }
-
     if Self::has_ignore_comment(parser, expr_span, argument_expr.span(ast)) {
       return Some(true);
     }

@@ -2,7 +2,9 @@ use std::{borrow::Cow, sync::Arc};
 
 use itertools::Itertools as _;
 use rspack_core::{ConstDependency, RuntimeGlobals, RuntimeRequirementsDependency};
+use rspack_util::SpanExt;
 use serde_json::{Value, json};
+use swc_next_ecma_ast::Span;
 
 use crate::visitors::{DestructuringAssignmentProperties, JavascriptParser, WalkMode};
 
@@ -10,10 +12,9 @@ pub(super) fn replace_define(
   parser: &mut JavascriptParser,
   code: Cow<str>,
   for_name: &str,
-  start: u32,
-  end: u32,
-  complex: bool,
+  span: Span,
 ) {
+  let (start, end) = (span.real_lo(), span.real_hi());
   let code = if parser.in_short_hand {
     Cow::Owned(format!("{for_name}: {code}"))
   } else {
@@ -28,10 +29,9 @@ pub(super) fn replace_define(
     None
   };
 
-  if let WalkMode::Defines(edits) = &mut parser.walk_mode {
+  if let WalkMode::RewriteDefines(edits) = &mut parser.walk_mode {
     if parser.source.get(start as usize..end as usize) != Some(code.as_ref()) {
       edits.source.replace(start, end, code.into_owned(), None);
-      edits.has_complex_edit |= complex;
     }
     if let Some(requirement) = requirement {
       edits.runtime_requirements.insert(requirement);

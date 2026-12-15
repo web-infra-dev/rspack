@@ -21,7 +21,6 @@ pub enum JavascriptParserPluginHook {
   Rename,
   Program,
   Statement,
-  UnusedStatement,
   ModuleDeclaration,
   BlockPreModuleDeclaration,
   PreDeclarator,
@@ -119,9 +118,9 @@ use crate::{
 type KeepRight = bool;
 
 pub trait JavascriptParserPlugin<'p, 'a> {
-  /// Return true if skipping an unused local function could change module behavior.
-  /// Checked once when registering the plugin. Document the reason for each bailout.
-  fn local_dce_bailout(&self) -> bool {
+  /// Return true if eliminating dead code before dependency collection could change module behavior.
+  /// Document the reason for each bailout.
+  fn dce_bailout(&self) -> bool {
     false
   }
 
@@ -205,17 +204,6 @@ Please annotate your `impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ...` block
   }
 
   fn statement(&self, _parser: &mut JavascriptParser<'p>, _stmt: Stmt) -> Option<bool> {
-    None
-  }
-
-  /// Called for statements after a terminating point (when only function
-  /// declarations should still be processed). Plugins may eliminate or
-  /// transform such unused statements.
-  ///
-  /// Return:
-  /// - `Some(true)` means the statement is fully handled and should be skipped
-  /// - Other values mean the parser should still walk the statement
-  fn unused_statement(&self, _parser: &mut JavascriptParser<'p>, _stmt: Stmt) -> Option<bool> {
     None
   }
 

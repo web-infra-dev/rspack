@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
-use rspack_util::SpanExt;
 mod if_stmt;
-mod logic_expr;
-
+pub(crate) use if_stmt::{replace_dead_branch, replace_unreachable_statement};
 use rspack_core::{CachedConstDependency, ConstDependency};
 use swc_next_ecma_ast::{
-  ConditionalExpression, GetSpan, IfStatement, LogicalExpression, Span, Stmt,
+  ConditionalExpression, Expr, GetSpan, IfStatement, LogicalExpression, LogicalOperator, Span,
 };
 
 use super::JavascriptParserPlugin;
@@ -24,7 +22,29 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
     parser: &mut JavascriptParser<'p>,
     expr: LogicalExpression,
   ) -> Option<bool> {
-    self::logic_expr::expression_logic_operator(parser, expr)
+    let ast = parser.ast.ast;
+    let branch = parser.logical_branch(expr)?;
+    if branch.replace_left {
+      let replacement = match expr.operator(ast) {
+        LogicalOperator::NullishCoalescing => " null",
+        LogicalOperator::And if branch.keep_right => " true",
+        LogicalOperator::Or if !branch.keep_right => " true",
+        _ => " false",
+      };
+      parser.add_presentational_dependency(Arc::new(ConstDependency::new(
+        expr.left(ast).span(ast).into(),
+        replacement.into(),
+      )));
+    } else {
+      parser.walk_expression(expr.left(ast));
+    }
+    if !branch.keep_right {
+      parser.add_presentational_dependency(Arc::new(ConstDependency::new(
+        expr.right(ast).span(ast).into(),
+        "0".into(),
+      )));
+    }
+    Some(branch.keep_right)
   }
 
   fn expression_conditional_operation(
@@ -33,35 +53,30 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
     expression: ConditionalExpression,
   ) -> Option<bool> {
     let ast = parser.ast.ast;
-    let param = parser.evaluate_expression(expression.test(ast));
-    if let Some(bool) = param.as_bool() {
-      if !param.could_have_side_effects() {
-        parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-          param.range().into(),
-          format!(" {bool}").into(),
-        )));
-      } else {
-        parser.walk_expression(expression.test(ast));
-      }
-      if bool {
-        parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-          expression.alternate(ast).span(ast).into(),
-          "0".into(),
-        )));
-      } else {
-        parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-          expression.consequent(ast).span(ast).into(),
-          "0".into(),
-        )));
-      }
-      Some(bool)
+    let result = fold_test(parser, expression.test(ast), true)?;
+    let dead = if result {
+      expression.alternate(ast)
     } else {
-      None
-    }
+      expression.consequent(ast)
+    };
+    parser.add_presentational_dependency(Arc::new(ConstDependency::new(
+      dead.span(ast).into(),
+      "0".into(),
+    )));
+    Some(result)
   }
 
   fn statement_if(&self, parser: &mut JavascriptParser<'p>, expr: IfStatement) -> Option<bool> {
-    self::if_stmt::statement_if(parser, expr)
+    let ast = parser.ast.ast;
+    let result = fold_test(parser, expr.test(ast), false)?;
+    if result {
+      if let Some(dead) = expr.alternate(ast) {
+        replace_dead_branch(parser, dead);
+      }
+    } else {
+      replace_dead_branch(parser, expr.consequent(ast));
+    }
+    Some(result)
   }
 
   fn identifier(
@@ -121,36 +136,29 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
       _ => None,
     }
   }
+}
 
-  fn unused_statement(&self, parser: &mut JavascriptParser<'p>, stmt: Stmt) -> Option<bool> {
-    // Skip top level scope to align with webpack's ConstPlugin behavior.
-    if parser.is_top_level_scope() {
-      return None;
+fn fold_test(parser: &mut JavascriptParser, test: Expr, leading_space: bool) -> Option<bool> {
+  let value = if let Some(value) = parser.known_condition(test) {
+    value
+  } else {
+    let evaluated = parser.evaluate_expression(test);
+    let value = evaluated.as_bool()?;
+    if evaluated.could_have_side_effects() {
+      parser.walk_expression(test);
+      return Some(value);
     }
-
-    // Compute hoisted declarations from the dead statement without cloning the AST.
-    let include_function_declarations = !parser.is_strict();
-    let declarations =
-      self::if_stmt::get_hoisted_declarations(parser.ast.ast, stmt, include_function_declarations);
-
-    let replacement_body = if declarations.is_empty() {
-      "{}".to_string()
-    } else {
-      let mut names: Vec<&str> = declarations.iter().copied().collect();
-      names.sort_unstable();
-      format!("{{ var {} }}", names.join(", "))
-    };
-
-    // Prepend the same comment as webpack for easier debugging.
-    let mut replacement = String::from("// removed by dead control flow\n");
-    replacement.push_str(&replacement_body);
-
-    let span = stmt.span(parser.ast.ast);
-    parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-      (span.real_lo(), span.real_hi()).into(),
-      replacement.into_boxed_str(),
-    )));
-
-    Some(true)
-  }
+    value
+  };
+  let code = match (leading_space, value) {
+    (true, true) => " true",
+    (true, false) => " false",
+    (false, true) => "true",
+    (false, false) => "false",
+  };
+  parser.add_presentational_dependency(Arc::new(ConstDependency::new(
+    test.span(parser.ast.ast).into(),
+    code.into(),
+  )));
+  Some(value)
 }
