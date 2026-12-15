@@ -1,7 +1,6 @@
 [workspace]
-exclude  = ["vendor/swc_next_ecma_transformer_plugins"]
 members  = ["crates/*", "xtask/benchmark", "xtask"]
-resolver = "2"                                          # See https://doc.rust-lang.org/cargo/reference/resolver.html#feature-resolver-version-2
+resolver = "2"                                      # See https://doc.rust-lang.org/cargo/reference/resolver.html#feature-resolver-version-2
 
 [workspace.package]
 authors = ["Rspack Teams"]
@@ -157,11 +156,12 @@ swc_html_minifier   = { version = "65.0.0", default-features = false }
 swc_plugin_runner   = { version = "36.0.0", default-features = false }
 swc_typescript      = { version = "36.0.0", default-features = false }
 
-swc_next_allocator                = { version = "0.9.1", default-features = false }
-swc_next_ecma_ast                 = { version = "0.9.1", default-features = false }
-swc_next_ecma_parser              = { version = "0.9.1", default-features = false }
-swc_next_ecma_semantic            = { version = "0.9.1", default-features = false }
-swc_next_ecma_transformer_plugins = { path = "vendor/swc_next_ecma_transformer_plugins" }
+# Keep the parser and plugin on a single source so their AST and semantic types match.
+swc_next_allocator                = { git = "https://github.com/SyMind/swc-next.git", rev = "d0a21941c82eb93a7a33c11714841ebc077f4ed6", default-features = false }
+swc_next_ecma_ast                 = { git = "https://github.com/SyMind/swc-next.git", rev = "d0a21941c82eb93a7a33c11714841ebc077f4ed6", default-features = false }
+swc_next_ecma_parser              = { git = "https://github.com/SyMind/swc-next.git", rev = "d0a21941c82eb93a7a33c11714841ebc077f4ed6", default-features = false }
+swc_next_ecma_semantic            = { git = "https://github.com/SyMind/swc-next.git", rev = "d0a21941c82eb93a7a33c11714841ebc077f4ed6", default-features = false }
+swc_next_ecma_transformer_plugins = { git = "https://github.com/SyMind/swc-next.git", rev = "d0a21941c82eb93a7a33c11714841ebc077f4ed6", default-features = false }
 
 tracy-client = { version = "=0.18.4", default-features = false, features = ["enable", "sampling", "demangle", "system-tracing"] }
 wasi-common  = { version = "36.0.23", default-features = false }
