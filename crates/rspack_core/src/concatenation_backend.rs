@@ -717,20 +717,10 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
       id,
     )
   });
-  let mut unresolved_atoms: FxHashMap<&str, Atom> = FxHashMap::default();
   for entry in semantic.iter_references() {
     if entry.reference.symbol.is_none() {
-      let name_str = ast.get_utf8(entry.reference.name);
-      let name = if name_str.len() <= 7 {
-        Atom::from(name_str)
-      } else {
-        unresolved_atoms
-          .entry(name_str)
-          .or_insert_with(|| Atom::from(name_str))
-          .clone()
-      };
       analysis.global_scope_ident.push(ConcatenatedModuleIdent {
-        name,
+        name: Atom::from(ast.get_utf8(entry.reference.name)),
         span: ast.span(entry.reference.node),
         shorthand: has_shorthand && shorthand.contains(&entry.reference.node),
       });
