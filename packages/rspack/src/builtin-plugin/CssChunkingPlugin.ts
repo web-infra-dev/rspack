@@ -27,15 +27,24 @@ export const CssChunkingPlugin = create(
         exclude: /^pages\//,
       };
     }
-    // Wait for '...' to expand and CssExtractRspackPlugin to register its size type.
-    this.hooks.afterEnvironment.tap('CssChunkingPlugin', () => {
+    const removeCssSizeTypes = () => {
       const { splitChunks } = this.options.optimization;
-      if (splitChunks) {
-        splitChunks.defaultSizeTypes = splitChunks.defaultSizeTypes?.filter(
-          (type) => type !== 'css' && type !== 'css/mini-extract',
-        );
+      const types = splitChunks && splitChunks.defaultSizeTypes;
+      if (!types) {
+        return;
       }
-    });
+
+      for (let i = types.length - 1; i >= 0; i--) {
+        if (types[i] === 'css' || types[i] === 'css/mini-extract') {
+          types.splice(i, 1);
+        }
+      }
+    };
+
+    // SplitChunks may already hold this array when applied after rspack() returns.
+    removeCssSizeTypes();
+    // Filter again after '...' expands and CssExtractRspackPlugin adds its type.
+    this.hooks.afterEnvironment.tap('CssChunkingPlugin', removeCssSizeTypes);
     return options;
   },
 );

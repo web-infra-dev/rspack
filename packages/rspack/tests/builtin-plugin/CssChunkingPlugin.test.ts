@@ -37,3 +37,20 @@ it.each([
     expect(splitChunks && splitChunks.defaultSizeTypes).toEqual(expected);
   },
 );
+
+it('removes CSS in place when applied after compiler creation', async () => {
+  const compiler = rspack({
+    optimization: {
+      splitChunks: {
+        defaultSizeTypes: ['javascript', 'css', 'css/mini-extract'],
+      },
+    },
+  });
+  const { splitChunks } = compiler.options.optimization;
+  const sizeTypes = splitChunks && splitChunks.defaultSizeTypes;
+
+  new CssChunkingPlugin().apply(compiler);
+  await promisify(compiler.close.bind(compiler))();
+
+  expect(sizeTypes).toEqual(['javascript']);
+});
