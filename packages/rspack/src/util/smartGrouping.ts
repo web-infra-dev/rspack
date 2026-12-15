@@ -46,26 +46,28 @@ export const smartGrouping = <T, R>(
   groupConfigs: GroupConfig<T, R>[],
 ): (T | R)[] => {
   const itemsWithGroups: Set<ItemWithGroups<T, R>> = new Set();
-  const allGroups: Map<string, Group<T, R>> = new Map();
+  const allGroups: Group<T, R>[] = [];
+  const groupsByConfig = groupConfigs.map(() => new Map<string, Group<T, R>>());
   for (const item of items) {
     const groups: Set<Group<T, R>> = new Set();
     for (let i = 0; i < groupConfigs.length; i++) {
       const groupConfig = groupConfigs[i];
       const keys = groupConfig.getKeys(item);
       if (keys) {
+        const groupsByName = groupsByConfig[i];
         for (const name of keys) {
-          const key = `${i}:${name}`;
-          let group = allGroups.get(key);
+          // A missing layer and "undefined" share a key, but keep the first raw name.
+          const key = String(name);
+          let group = groupsByName.get(key);
           if (group === undefined) {
-            allGroups.set(
-              key,
-              (group = {
-                config: groupConfig,
-                name,
-                alreadyGrouped: false,
-                items: undefined,
-              }),
-            );
+            group = {
+              config: groupConfig,
+              name,
+              alreadyGrouped: false,
+              items: undefined,
+            };
+            groupsByName.set(key, group);
+            allGroups.push(group);
           }
           groups.add(group);
         }
@@ -102,7 +104,7 @@ export const smartGrouping = <T, R>(
         used: boolean;
       }
     > = new Map();
-    for (const group of allGroups.values()) {
+    for (const group of allGroups) {
       if (group.items) {
         const items = group.items;
         group.items = undefined;
