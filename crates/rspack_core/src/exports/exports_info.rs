@@ -13,10 +13,24 @@ use crate::{ExportsInfoArtifact, RuntimeSpec};
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub struct ExportsInfo(u32);
 
+impl std::ops::Deref for ExportsInfo {
+  type Target = u32;
+
+  #[inline]
+  fn deref(&self) -> &Self::Target {
+    &self.0
+  }
+}
+
 impl ExportsInfo {
   #[allow(clippy::new_without_default)]
   pub fn new() -> Self {
     Self(NEXT_EXPORTS_INFO_UKEY.fetch_add(1, Relaxed))
+  }
+
+  #[inline]
+  pub fn as_u32(self) -> u32 {
+    self.0
   }
 
   pub fn as_data<'a>(&self, exports_info_artifact: &'a ExportsInfoArtifact) -> &'a ExportsInfoData {

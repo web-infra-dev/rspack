@@ -24,6 +24,34 @@ impl<K, V> Default for DenseIdOverlayMap<K, V> {
 }
 
 impl<K: Deref<Target = u32>, V> DenseIdOverlayMap<K, V> {
+  /// Number of live entries visible in the current snapshot.
+  #[inline]
+  pub fn len(&self) -> usize {
+    let Some(overlay) = &self.overlay else {
+      return self.base.len();
+    };
+    let mut count = self.base.len();
+    for (index, value) in overlay.iter() {
+      let in_base = self.base.contains(index);
+      match (in_base, value) {
+        (true, OverlayValue::Tombstone) => count -= 1,
+        (false, OverlayValue::Value(_)) => count += 1,
+        _ => {}
+      }
+    }
+    count
+  }
+
+  #[inline]
+  pub fn is_empty(&self) -> bool {
+    self.len() == 0
+  }
+
+  #[inline]
+  pub fn has_checkpoint(&self) -> bool {
+    self.checkpointed
+  }
+
   /// The first index beyond all allocated slots in the current graph snapshot.
   #[inline]
   pub fn next_index(&self) -> usize {
@@ -99,6 +127,27 @@ impl<K: Deref<Target = u32>, V> DenseIdOverlayMap<K, V> {
       Some(OverlayValue::Value(value)) => Some(value),
       _ => None,
     }
+  }
+
+  pub fn par_for_each_mut(&mut self, f: impl Fn(&mut V) + Sync)
+  where
+    V: Clone + Send,
+  {
+    if !self.checkpointed {
+      self.base.par_for_each_mut(f);
+      return;
+    }
+    let overlay = self.overlay.get_or_insert_with(PagedSlots::default);
+    for (index, value) in self.base.iter() {
+      if !overlay.contains(index) {
+        overlay.insert(index, OverlayValue::Value(value.clone()));
+      }
+    }
+    overlay.par_for_each_mut(|entry| {
+      if let OverlayValue::Value(value) = entry {
+        f(value);
+      }
+    });
   }
 
   /// Returns base and overlay stats.

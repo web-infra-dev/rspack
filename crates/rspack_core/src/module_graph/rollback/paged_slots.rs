@@ -1,5 +1,7 @@
 use std::fmt;
 
+use rayon::prelude::*;
+
 const PAGE_BITS: usize = 10;
 const PAGE_SIZE: usize = 1 << PAGE_BITS;
 // Array lengths in type positions must be literals: allocative reflection
@@ -74,6 +76,17 @@ impl<V: fmt::Debug> fmt::Debug for PagedSlots<V> {
 }
 
 impl<V> PagedSlots<V> {
+  /// Number of live entries stored in the table.
+  #[inline]
+  pub fn len(&self) -> usize {
+    self.flat_live + self.paged_live
+  }
+
+  #[inline]
+  pub fn is_empty(&self) -> bool {
+    self.len() == 0
+  }
+
   /// One past the largest inserted index. Removals do not lower it.
   #[inline]
   pub fn end(&self) -> usize {
@@ -159,6 +172,30 @@ impl<V> PagedSlots<V> {
           .filter_map(move |(offset, value)| Some((page_start + offset, value.as_ref()?)))
       });
     flat.chain(paged)
+  }
+
+  pub fn par_for_each_mut(&mut self, f: impl Fn(&mut V) + Sync)
+  where
+    V: Send,
+  {
+    if self.flat_live > 0 {
+      self.flat.par_iter_mut().for_each(|slot| {
+        if let Some(value) = slot {
+          f(value);
+        }
+      });
+    }
+    if self.paged_live > 0 {
+      self.pages.par_iter_mut().for_each(|page| {
+        if let Some(page) = page
+          && page.live > 0
+        {
+          for value in page.slots.iter_mut().flatten() {
+            f(value);
+          }
+        }
+      });
+    }
   }
 
   pub fn stats(&self) -> DenseStorageStats {
