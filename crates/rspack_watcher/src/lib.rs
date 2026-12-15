@@ -1,4 +1,5 @@
 mod analyzer;
+mod context_links;
 mod directory_watcher;
 mod disk_watcher;
 mod events;
@@ -32,7 +33,7 @@ use executor::{Aggregated, Executor};
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
 use rspack_error::Result;
-use rspack_paths::{InternedPath, InternedPathMap};
+use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet as HashSet;
 use subscriptions::SubscriptionState;
 use tokio::sync::{mpsc, oneshot};
@@ -161,37 +162,16 @@ pub(crate) fn spawn_current_thread_runtime(
     .expect("spawn watcher thread");
 }
 
-#[inline(never)]
 fn merge_watch_patterns(
   explicit: Vec<WatchPattern>,
   nested_dirs: Vec<InternedPath>,
-) -> Vec<WatchPattern> {
-  let mut by_path: InternedPathMap<notify::RecursiveMode> =
-    InternedPathMap::with_capacity_and_hasher(
-      explicit.len() + nested_dirs.len(),
-      Default::default(),
-    );
-  for pattern in explicit {
-    let key = watcher_manager::normalize_dir_path(&pattern.path);
-    by_path
-      .entry(key)
-      .and_modify(|mode| {
-        if pattern.mode == notify::RecursiveMode::Recursive {
-          *mode = notify::RecursiveMode::Recursive;
-        }
-      })
-      .or_insert(pattern.mode);
-  }
-  for path in nested_dirs {
-    let key = watcher_manager::normalize_dir_path(&path);
-    by_path
-      .entry(key)
-      .or_insert(notify::RecursiveMode::NonRecursive);
-  }
-  by_path
+) -> impl Iterator<Item = WatchPattern> {
+  explicit
     .into_iter()
-    .map(|(path, mode)| WatchPattern { path, mode })
-    .collect()
+    .chain(nested_dirs.into_iter().map(|path| WatchPattern {
+      path,
+      mode: notify::RecursiveMode::NonRecursive,
+    }))
 }
 
 enum WatcherOp {
@@ -238,7 +218,8 @@ impl FsWatcher {
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
     let manager = Arc::new(WatcherManager::new(matcher, options.follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
-    let disk_watcher_cell = USE_DIRECTORY_WATCHES.then(|| Arc::new(OnceLock::new()));
+    let disk_watcher_cell =
+      (USE_DIRECTORY_WATCHES || options.follow_symlinks).then(|| Arc::new(OnceLock::new()));
     let trigger = Arc::new(Trigger::new(manager, tx, disk_watcher_cell.clone()));
     let analyzer = Arc::clone(&trigger.analyzer);
     let disk_watcher = Arc::new(Mutex::new(DiskWatcher::new(
@@ -468,6 +449,10 @@ impl FsWatcherInner {
       .wait_for_execute(event_aggregate_handler, event_handler)
       .await;
 
+    self.dispatch_delta_followups(delta).await;
+  }
+
+  async fn dispatch_delta_followups(&self, delta: subscriptions::SubscriptionDelta) {
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = &trigger {
       for event in delta.attach_events {
@@ -477,8 +462,8 @@ impl FsWatcherInner {
 
     if !delta.dirs_to_scan.is_empty() {
       let manager = &self.state.manager;
-      let watch_hook =
-        USE_DIRECTORY_WATCHES.then_some(self.disk_watcher.as_ref() as &dyn scan::DirWatchHook);
+      let watch_hook = (USE_DIRECTORY_WATCHES || manager.follow_symlinks)
+        .then_some(self.disk_watcher.as_ref() as &dyn scan::DirWatchHook);
       let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
       if let Some(trigger) = &trigger {
         for ev in scanned {
@@ -513,6 +498,11 @@ impl FsWatcherInner {
       .update_with_start_time(files, directories, missing, start_time)
       .await?;
 
+    self.sync_disk_watcher()?;
+    Ok(delta)
+  }
+
+  fn sync_disk_watcher(&self) -> Result<()> {
     let explicit_patterns = self.analyzer.analyze(self.state.view());
     let watch_result = {
       let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
@@ -522,13 +512,17 @@ impl FsWatcherInner {
         Vec::new()
       };
       let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
-      disk_watcher.watch(watch_patterns.into_iter())
+      if self.state.manager.follow_symlinks {
+        disk_watcher.watch_with_external(watch_patterns, self.state.manager.links.watch_dirs())
+      } else {
+        disk_watcher.watch(watch_patterns)
+      }
     };
     if let Err(error) = watch_result {
       self.analyzer.invalidate_all();
       return Err(error);
     }
 
-    Ok(delta)
+    Ok(())
   }
 }

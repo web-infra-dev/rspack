@@ -33,7 +33,7 @@ use swc_next_ecma_semantic::{AnalyzeOptions, SemanticReturn, SyntaxChecks, analy
 
 use crate::{
   BoxJavascriptParserPlugin,
-  dependency::ESMCompatibilityDependency,
+  dependency::{ESMAcceptDependency, ESMCompatibilityDependency},
   visitors::{ParsedJavaScriptAst, ScanDependenciesResult, scan_dependencies},
 };
 
@@ -262,7 +262,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         .and_then(|options| options.get_javascript())
         .and_then(|options| options.type_reexports_presence)
         .unwrap_or_default();
-      build_info.collected_typescript_info = Some(*collected_ts_info);
+      build_info.collected_typescript_info = Some(collected_ts_info);
     }
 
     let default_with_diagnostics = |source: Arc<dyn Source>, diagnostics: Vec<Diagnostic>| {
@@ -441,10 +441,16 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       let mut source = ReplaceSource::new(source.clone());
       let compilation = generate_context.compilation;
       let mut init_fragments = vec![];
+      let presentational_dependencies = &module.build_result().presentational_dependencies;
+      let has_esm_accept = compilation.hot
+        && presentational_dependencies
+          .iter()
+          .any(|dep| dep.as_any().is::<ESMAcceptDependency>());
       let mut context = TemplateContext {
         compilation,
         module,
         init_fragments: &mut init_fragments,
+        emitted_imports: has_esm_accept.then(Default::default),
         runtime: generate_context.runtime,
         concatenation_scope: generate_context.concatenation_scope.take(),
         data: generate_context.data,
@@ -455,7 +461,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         self.source_dependency(compilation, dependency.as_ref(), &mut source, &mut context)
       });
 
-      for dependency in &module.build_result().presentational_dependencies {
+      for dependency in presentational_dependencies {
         if let Some(template) = dependency
           .dependency_template()
           .and_then(|template_type| compilation.get_dependency_template(template_type))

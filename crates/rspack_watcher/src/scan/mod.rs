@@ -1,5 +1,6 @@
 mod directory;
 mod fs;
+pub(crate) use fs::resolve_context_link;
 mod task;
 
 use std::{collections::VecDeque, sync::Arc};
@@ -18,6 +19,7 @@ const MAX_TREE_SCAN_CONCURRENCY: usize = 8;
 /// before their scan runs.
 pub(crate) trait DirWatchHook: Send + Sync {
   fn watch_dirs(&self, dirs: &[InternedPath]);
+  fn watch_external(&self, dirs: &[InternedPath]);
 }
 
 #[derive(Debug, Clone)]
@@ -295,6 +297,18 @@ impl<'a> TreeScanner<'a> {
   }
 
   fn ingest_output(&mut self, out: SingleScanOutput) {
+    if self.manager.follow_symlinks
+      && let Some(hook) = self.watch_hook
+    {
+      let dirs = self
+        .manager
+        .directories
+        .get(&out.dir)
+        .and_then(|dw| dw.links.as_ref().map(|links| links.watch_dirs()));
+      if let Some(dirs) = dirs {
+        hook.watch_external(&dirs);
+      }
+    }
     self.events.extend(out.events);
     if self.manager.is_closed() {
       return;

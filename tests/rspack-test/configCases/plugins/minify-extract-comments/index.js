@@ -36,6 +36,15 @@ const path = require("path");
  */
 // @lic
 
+//! line banner
+/****! starred banner */
+/* 中文 @licence marker */
+// prefix @cc_on marker
+/* @LICENSE uppercase */
+/* @copyright only */
+/** ! space before bang */
+/* prefix ! unanchored */
+
 function getComments(content, regex) {
 	const comments = [];
 	while ((array1 = regex.exec(content)) !== null) {
@@ -50,4 +59,12 @@ it("should minify and extract comments", () => {
 	);
 	expect(getComments(content, /@preserve/g).length).toBe(1);
 	expect(getComments(content, /@license/g).length).toBe(2);
+	expect(content).toContain("//! line banner");
+	expect(content).toContain("/****! starred banner */");
+	expect(content).toContain("中文 @licence marker");
+	expect(content).toContain("// prefix @cc_on marker");
+	expect(content).not.toContain("@LICENSE uppercase");
+	expect(content).not.toContain("@copyright only");
+	expect(content).not.toContain("space before bang");
+	expect(content).not.toContain("unanchored");
 });

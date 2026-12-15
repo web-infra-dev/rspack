@@ -58,7 +58,7 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
       resolveRequest = JSON.parse(text) as ResolveRequest;
       this.#resolveRequestCache.set(text, resolveRequest);
     }
-    return { ...resolveRequest };
+    return resolveRequest;
   };
 
   // Reference: webpack/enhanced-resolve#255
@@ -121,7 +121,11 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
                         callback(error);
                       } else {
                         const req = processResolveResult(text);
-                        callback(null, req ? processRequest(req) : false, req);
+                        callback(
+                          null,
+                          req ? processRequest(req) : false,
+                          req ? { ...req } : undefined,
+                        );
                       }
                     });
                   } else {
@@ -159,7 +163,7 @@ export class ExternalsPlugin extends RspackBuiltinPlugin {
                   result: getRawExternalItemValueFormFnResult(result),
                   externalType: undefined,
                 }),
-              (e) => reject(e),
+              reject,
             );
           } else if (item.length === 1) {
             // No callback and no promise returned, regarded as a synchronous function

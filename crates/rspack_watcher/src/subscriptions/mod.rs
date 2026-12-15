@@ -39,67 +39,58 @@ impl LogicalEntryKind {
 }
 
 #[derive(Clone)]
-enum FileResolution {
+enum Resolution {
   Direct,
-  Targets(Arc<[TargetPath]>),
+  Resolved(Arc<ResolvedTargets>),
 }
 
-impl FileResolution {
-  fn for_each_target<'a>(&'a self, logical: &'a LogicalPath, mut f: impl FnMut(TargetRef<'a>)) {
-    match self {
-      Self::Direct => f(logical.as_direct_target()),
-      Self::Targets(targets) => {
-        for target in targets.iter() {
-          f(target.as_ref());
-        }
-      }
-    }
-  }
+struct ResolvedTargets {
+  // The resolver's first element can be ignored while its hops remain subscribed.
+  target: Option<TargetPath>,
+  hops: Vec<TargetPath>,
 }
 
-#[derive(Clone)]
-enum DirResolution {
-  /// Unaliased directory where the logical path itself is the sole target and there are no hops.
-  Direct,
-  /// Symlink-resolved or target-filtered directory with an optional target and shared hops slice.
-  Resolved {
-    target: Option<TargetPath>,
-    hops: Arc<[TargetPath]>,
-  },
-}
-
-impl DirResolution {
+impl Resolution {
   fn target<'a>(&'a self, logical: &'a LogicalPath) -> Option<TargetRef<'a>> {
     match self {
       Self::Direct => Some(logical.as_direct_target()),
-      Self::Resolved { target, .. } => target.as_ref().map(TargetPath::as_ref),
+      Self::Resolved(paths) => paths.target.as_ref().map(TargetPath::as_ref),
     }
   }
 
   fn hops(&self) -> &[TargetPath] {
     match self {
       Self::Direct => &[],
-      Self::Resolved { hops, .. } => hops,
+      Self::Resolved(paths) => &paths.hops,
+    }
+  }
+
+  fn for_each_target<'a>(&'a self, logical: &'a LogicalPath, mut f: impl FnMut(TargetRef<'a>)) {
+    if let Some(target) = self.target(logical) {
+      f(target);
+    }
+    for hop in self.hops() {
+      f(hop.as_ref());
     }
   }
 }
 
 #[derive(Default)]
 struct LogicalSubscriptions {
-  files: LogicalPathMap<FileResolution>,
-  directories: LogicalPathMap<DirResolution>,
-  missing: LogicalPathMap<FileResolution>,
+  files: LogicalPathMap<Resolution>,
+  directories: LogicalPathMap<Resolution>,
+  missing: LogicalPathMap<Resolution>,
 }
 
 impl LogicalSubscriptions {
-  fn entry_map(&self, kind: LogicalEntryKind) -> &LogicalPathMap<FileResolution> {
+  fn entry_map(&self, kind: LogicalEntryKind) -> &LogicalPathMap<Resolution> {
     match kind {
       LogicalEntryKind::File => &self.files,
       LogicalEntryKind::Missing => &self.missing,
     }
   }
 
-  fn entry_map_mut(&mut self, kind: LogicalEntryKind) -> &mut LogicalPathMap<FileResolution> {
+  fn entry_map_mut(&mut self, kind: LogicalEntryKind) -> &mut LogicalPathMap<Resolution> {
     match kind {
       LogicalEntryKind::File => &mut self.files,
       LogicalEntryKind::Missing => &mut self.missing,
@@ -118,7 +109,7 @@ impl LogicalSubscriptions {
     &mut self,
     kind: LogicalEntryKind,
     path: LogicalPath,
-    resolution: FileResolution,
+    resolution: Resolution,
   ) -> bool {
     match self.entry_map_mut(kind).entry(path) {
       Entry::Vacant(slot) => {
@@ -129,7 +120,7 @@ impl LogicalSubscriptions {
     }
   }
 
-  fn remove_entry(&mut self, kind: LogicalEntryKind, path: &LogicalPath) -> Option<FileResolution> {
+  fn remove_entry(&mut self, kind: LogicalEntryKind, path: &LogicalPath) -> Option<Resolution> {
     self.entry_map_mut(kind).remove(path)
   }
 
@@ -137,7 +128,7 @@ impl LogicalSubscriptions {
     self.directories.contains_key(path)
   }
 
-  fn insert_directory(&mut self, path: LogicalPath, resolution: DirResolution) -> bool {
+  fn insert_directory(&mut self, path: LogicalPath, resolution: Resolution) -> bool {
     match self.directories.entry(path) {
       Entry::Vacant(slot) => {
         slot.insert(resolution);
@@ -147,7 +138,7 @@ impl LogicalSubscriptions {
     }
   }
 
-  fn remove_directory(&mut self, path: &LogicalPath) -> Option<DirResolution> {
+  fn remove_directory(&mut self, path: &LogicalPath) -> Option<Resolution> {
     self.directories.remove(path)
   }
 }
@@ -160,11 +151,11 @@ pub(crate) struct AttachEvent {
 }
 
 pub(crate) struct SubscriptionDelta {
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  #[cfg(feature = "testing")]
   pub(crate) added_files: Vec<LogicalPath>,
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  #[cfg(feature = "testing")]
   pub(crate) added_directories: Vec<LogicalPath>,
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+  #[cfg(feature = "testing")]
   pub(crate) added_missing: Vec<LogicalPath>,
   pub(crate) dirs_to_scan: Vec<InternedPath>,
   pub(crate) attach_events: Vec<AttachEvent>,

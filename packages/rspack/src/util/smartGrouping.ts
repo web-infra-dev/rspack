@@ -32,6 +32,15 @@ type ItemWithGroups<T, R> = {
   groups: Set<Group<T, R>>;
 };
 
+function getGroupItems<T, R>(items: Set<ItemWithGroups<T, R>>): T[] {
+  const result = new Array<T>(items.size);
+  let index = 0;
+  for (const entry of items) {
+    result[index++] = entry.item;
+  }
+  return result;
+}
+
 export const smartGrouping = <T, R>(
   items: T[],
   groupConfigs: GroupConfig<T, R>[],
@@ -87,6 +96,7 @@ export const smartGrouping = <T, R>(
     const groupMap: Map<
       Group<T, R>,
       {
+        group: Group<T, R>;
         items: Set<ItemWithGroups<T, R>>;
         options: GroupOptions | false | undefined;
         used: boolean;
@@ -97,6 +107,7 @@ export const smartGrouping = <T, R>(
         const items = group.items;
         group.items = undefined;
         groupMap.set(group, {
+          group,
           items,
           options: undefined,
           used: false,
@@ -110,16 +121,13 @@ export const smartGrouping = <T, R>(
       let bestGroupSize = -1;
       let bestGroupItems: Set<ItemWithGroups<T, R>> | undefined;
       let bestGroupOptions: GroupOptions | false | undefined;
-      for (const [group, state] of groupMap) {
-        const { items, used } = state;
+      for (const state of groupMap.values()) {
+        const { group, items, used } = state;
         let options = state.options;
         if (options === undefined) {
           const groupConfig = group.config;
           state.options = options =
-            groupConfig.getOptions?.(
-              group.name,
-              Array.from(items, ({ item }) => item),
-            ) || false;
+            groupConfig.getOptions?.(group.name, getGroupItems(items)) || false;
         }
 
         const force = options !== false && options.force;
@@ -150,10 +158,12 @@ export const smartGrouping = <T, R>(
           bestGroupOptions = options;
         }
       }
-      if (bestGroup === undefined) {
+      if (bestGroup === undefined || bestGroupItems === undefined) {
         break;
       }
-      const items = new Set(bestGroupItems);
+      // Detach the selected set before removing its items from overlapping groups.
+      groupMap.delete(bestGroup);
+      const items = bestGroupItems;
       const options = bestGroupOptions;
 
       const groupChildren = !options || options.groupChildren !== false;
@@ -176,12 +186,11 @@ export const smartGrouping = <T, R>(
           }
         }
       }
-      groupMap.delete(bestGroup);
 
       const key = bestGroup.name;
       const groupConfig = bestGroup.config;
 
-      const allItems = Array.from(items, ({ item }) => item);
+      const allItems = getGroupItems(items);
 
       bestGroup.alreadyGrouped = true;
       const children = groupChildren ? runGrouping(items) : allItems;

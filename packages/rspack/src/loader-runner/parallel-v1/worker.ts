@@ -1,31 +1,41 @@
 import fs from 'node:fs';
-import { promisify } from 'node:util';
 import type { MessagePort } from 'node:worker_threads';
 
 import { JsLoaderState } from '@rspack/binding';
-import type { Logger } from '../logging/Logger';
-import type { NormalModule } from '../NormalModule';
-import type { LoaderContext } from '../config';
-import type { ResolveCallback } from '../config/adapterRuleUse';
-import * as swc from '../swc';
-import { cleverMerge } from '../util/cleverMerge';
-import { createHash } from '../util/createHash';
-import { absolutify, contextify } from '../util/identifier';
-import { WorkerRpcClient } from '../util/worker/client';
-import { serializeError } from '../util/worker/error';
+import type { LoaderContext } from '../../config';
+import type { ResolveCallback } from '../../config/adapterRuleUse';
+import type { NormalModule } from '../../NormalModule';
+import { WorkerRpcClient } from '../../util/worker/client';
+import { serializeError } from '../../util/worker/error';
 import {
   createCodeFilterTextCache,
   invalidateCodeFilterTextCache,
   matchesCodeFilter,
-} from './codeFilter';
-import loadLoader from './loadLoader';
+} from '../codeFilter';
+import {
+  createLoaderUtils,
+  defineLoaderDataProperty,
+  defineLoaderRequestProperties,
+} from '../shared';
+import {
+  convertArgs,
+  getLoaderOptions,
+  loadLoader,
+  runSyncOrAsync,
+} from '../utils';
+import {
+  createWorkerCompilation,
+  createWorkerCompiler,
+  createWorkerLogger,
+  type WorkerCompilerOptions,
+  type WorkerLogEntry,
+} from '../workerShared';
 import {
   type LoaderNotificationMap,
   type LoaderRequestMap,
   type LoaderSyncRequestMap,
   RequestType,
 } from './protocol';
-import { convertArgs, getLoaderOptions, runSyncOrAsync } from './utils';
 
 interface WorkerOptions {
   loaderContext: LoaderContext & {
@@ -40,11 +50,6 @@ interface WorkerOptions {
   };
 }
 
-const loadLoaderAsync: (
-  loaderObject: any,
-  loaderContext: any,
-) => Promise<void> = promisify(loadLoader);
-
 type LoaderWorkerRpcClient = WorkerRpcClient<
   LoaderRequestMap,
   LoaderSyncRequestMap,
@@ -55,6 +60,7 @@ async function loaderImpl(
   { args, loaderContext, loaderState }: WorkerOptions,
   client: LoaderWorkerRpcClient,
   taskState: { finished: boolean },
+  pendingLogs: WorkerLogEntry[],
 ) {
   const pendingRequests: Promise<unknown>[] = [];
   const queueSideEffect = (promise: Promise<unknown>) => {
@@ -147,79 +153,11 @@ async function loaderImpl(
 
     return resolveWithOptions;
   };
-  let nextLoggerId = 0;
-  loaderContext.getLogger = function getLogger(name) {
-    let loggerId: number | undefined;
-    const sendLog = (method: keyof Logger, args: unknown[]) => {
-      client.notify(
-        RequestType.GetLogger,
-        (loggerId ??= nextLoggerId++),
-        name,
-        method,
-        args,
-      );
-    };
-    return {
-      error(...args) {
-        sendLog('error', args);
-      },
-      warn(...args) {
-        sendLog('warn', args);
-      },
-      info(...args) {
-        sendLog('info', args);
-      },
-      log(...args) {
-        sendLog('log', args);
-      },
-      debug(...args) {
-        sendLog('debug', args);
-      },
-      assert(assertion, ...args) {
-        if (!assertion) {
-          sendLog('error', args);
-        }
-      },
-      trace() {
-        sendLog('trace', ['Trace']);
-      },
-      clear() {
-        sendLog('clear', []);
-      },
-      status(...args) {
-        sendLog('status', args);
-      },
-      group(...args) {
-        sendLog('group', args);
-      },
-      groupCollapsed(...args) {
-        sendLog('groupCollapsed', args);
-      },
-      groupEnd(...args) {
-        sendLog('groupEnd', args);
-      },
-      profile(label) {
-        sendLog('profile', [label]);
-      },
-      profileEnd(label) {
-        sendLog('profileEnd', [label]);
-      },
-      time(label) {
-        sendLog('time', [label]);
-      },
-      timeEnd(label) {
-        sendLog('timeEnd', [label]);
-      },
-      timeLog(label, ...args) {
-        sendLog('timeLog', [label, ...args]);
-      },
-      timeAggregate(label) {
-        sendLog('timeAggregate', [label]);
-      },
-      timeAggregateEnd(label) {
-        sendLog('timeAggregateEnd', [label]);
-      },
-    };
+  loaderContext.getLogger = function getLogger(name?: string) {
+    return createWorkerLogger(
+      [name, loaderContext.resource].filter(Boolean).join('|'),
+      pendingLogs,
+    );
   } as LoaderContext['getLogger'];
 
   loaderContext.emitError = function emitError(err) {
@@ -244,97 +182,48 @@ async function loaderImpl(
     },
   };
 
-  let absolutifyRequest: ReturnType<typeof absolutify.bindCache> | undefined;
-  let contextifyRequest: ReturnType<typeof contextify.bindCache> | undefined;
-
-  loaderContext.utils = {
-    absolutify: (context, request) => {
-      absolutifyRequest ??= absolutify.bindCache(undefined);
-      return absolutifyRequest(context, request);
-    },
-    contextify: (context, request) => {
-      contextifyRequest ??= contextify.bindCache(undefined);
-      return contextifyRequest(context, request);
-    },
-    createHash: (type) => {
-      return createHash(
-        type || loaderContext._compilation.outputOptions.hashFunction!,
-      );
-    },
+  const initialCompilation = loaderContext._compilation as unknown as {
+    hash: string | null;
+    options?: {
+      output?: {
+        environment?: WorkerCompilerOptions['outputOptions']['environment'];
+      };
+    };
+    outputOptions?: Partial<WorkerCompilerOptions['outputOptions']>;
   };
-
-  loaderContext._compiler = {
-    ...loaderContext._compiler,
-    rspack: {
-      version: WEBPACK_VERSION,
-      rspackVersion: RSPACK_VERSION,
-      // @ts-expect-error: some properties are missing.
-      experiments: {
-        swc,
-      },
-    },
-    // @ts-expect-error: some properties are missing.
-    webpack: {
-      version: WEBPACK_VERSION,
-      rspackVersion: RSPACK_VERSION,
-      util: {
-        createHash,
-        cleverMerge,
-      },
-    },
-  };
-
-  loaderContext._compilation = {
-    ...loaderContext._compilation,
-    getPath(filename, data = {}) {
-      if (!data.hash) {
-        data = {
-          hash: loaderContext._compilation.hash ?? undefined,
-          ...data,
-        };
-      }
-      const template =
-        typeof filename === 'function' ? filename(data) : filename;
-      return sendSync(RequestType.CompilationGetPath, template, data);
-    },
-    getPathWithInfo(filename, data = {}) {
-      if (!data.hash) {
-        data = {
-          hash: loaderContext._compilation.hash ?? undefined,
-          ...data,
-        };
-      }
-      const info = {};
-      const template =
-        typeof filename === 'function' ? filename(data, info) : filename;
-      const result = sendSync(
-        RequestType.CompilationGetPathWithInfo,
-        template,
-        data,
-        info,
-      );
-      Object.assign(info, result.info);
-      return { path: result.path, info };
-    },
-    getAssetPath(filename, data = {}) {
-      const template =
-        typeof filename === 'function' ? filename(data) : filename;
-      return sendSync(RequestType.CompilationGetAssetPath, template, data);
-    },
-    getAssetPathWithInfo(filename, data = {}) {
-      const info = {};
-      const template =
-        typeof filename === 'function' ? filename(data, info) : filename;
-      const result = sendSync(
+  const outputOptions = {
+    ...initialCompilation?.outputOptions,
+    environment:
+      initialCompilation?.outputOptions?.environment ??
+      initialCompilation?.options?.output?.environment,
+  } as WorkerCompilerOptions['outputOptions'];
+  loaderContext.utils = createLoaderUtils(
+    loaderContext.context,
+    undefined,
+    () => loaderContext._compilation?.outputOptions?.hashFunction,
+  );
+  loaderContext._compiler = createWorkerCompiler(
+    loaderContext._compiler?.options?.experiments?.css,
+    loaderContext._compiler as Record<string, any> | undefined,
+  ) as unknown as LoaderContext['_compiler'];
+  loaderContext._compilation = createWorkerCompilation({
+    base: initialCompilation,
+    getHash: () => initialCompilation?.hash ?? null,
+    outputOptions,
+    getPath: (template, data) =>
+      sendSync(RequestType.CompilationGetPath, template, data),
+    getPathWithInfo: (template, data, info) =>
+      sendSync(RequestType.CompilationGetPathWithInfo, template, data, info),
+    getAssetPath: (template, data) =>
+      sendSync(RequestType.CompilationGetAssetPath, template, data),
+    getAssetPathWithInfo: (template, data, info) =>
+      sendSync(
         RequestType.CompilationGetAssetPathWithInfo,
         template,
         data,
         info,
-      );
-      Object.assign(info, result.info);
-      return { path: result.path, info };
-    },
-  } as LoaderContext['_compilation'];
+      ),
+  }) as unknown as LoaderContext['_compilation'];
 
   const _module = loaderContext._module as any;
   const buildInfo: Record<string, unknown> = { ...(_module.buildInfo ?? {}) };
@@ -379,59 +268,7 @@ async function loaderImpl(
   };
 
   loaderContext.fs = fs;
-
-  Object.defineProperty(loaderContext, 'request', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'remainingRequest', {
-    enumerable: true,
-    get: () => {
-      if (
-        loaderContext.loaderIndex >= loaderContext.loaders.length - 1 &&
-        !loaderContext.resource
-      )
-        return '';
-      return loaderContext.loaders
-        .slice(loaderContext.loaderIndex + 1)
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!');
-    },
-  });
-  Object.defineProperty(loaderContext, 'currentRequest', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .slice(loaderContext.loaderIndex)
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'previousRequest', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .slice(0, loaderContext.loaderIndex)
-        .map((o) => o.request)
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'query', {
-    enumerable: true,
-    get: () => {
-      const entry = loaderContext.loaders[loaderContext.loaderIndex];
-      return entry.options && typeof entry.options === 'object'
-        ? entry.options
-        : entry.ident && entry.options === undefined
-          ? ''
-          : entry.query;
-    },
-  });
-
+  defineLoaderRequestProperties(loaderContext);
   loaderContext.getOptions = () => getLoaderOptions(loaderContext);
 
   loaderContext.cacheable = function cacheable(flag?: boolean) {
@@ -439,14 +276,7 @@ async function loaderImpl(
       queueSideEffect(client.send(RequestType.SetCacheable, false));
     }
   };
-
-  Object.defineProperty(loaderContext, 'data', {
-    enumerable: true,
-    get: () => loaderContext.loaders[loaderContext.loaderIndex].data,
-    set: (value) => {
-      loaderContext.loaders[loaderContext.loaderIndex].data = value;
-    },
-  });
+  defineLoaderDataProperty(loaderContext);
 
   const shouldYieldToMainThread = (currentLoaderObject: any) => {
     if (!currentLoaderObject?.parallel) {
@@ -470,7 +300,7 @@ async function loaderImpl(
           continue;
         }
 
-        await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
+        await loadLoader(currentLoaderObject, undefined);
         const fn = currentLoaderObject.pitch;
         currentLoaderObject.pitchExecuted = true;
         if (!fn) continue;
@@ -516,7 +346,7 @@ async function loaderImpl(
 
         if (shouldYieldToMainThread(currentLoaderObject)) break;
 
-        await loadLoaderAsync(currentLoaderObject, loaderContext._compiler);
+        await loadLoader(currentLoaderObject, undefined);
         const fn = currentLoaderObject.normal;
         currentLoaderObject.normalExecuted = true;
         if (!fn) continue;
@@ -556,12 +386,22 @@ function worker(workerOptions: WorkerOptions) {
     workerData.workerPort,
   );
   const taskState = { finished: false };
-  loaderImpl(workerOptions, client, taskState)
+  const pendingLogs: WorkerLogEntry[] = [];
+  const flushLogs = () => {
+    if (pendingLogs.length > 0) {
+      client.notify(RequestType.FlushLogs, pendingLogs.splice(0));
+    }
+  };
+  loaderImpl(workerOptions, client, taskState, pendingLogs)
     .then((data) => {
+      flushLogs();
       taskState.finished = true;
       client.notify('done', ...data);
     })
     .catch((err) => {
+      try {
+        flushLogs();
+      } catch {}
       taskState.finished = true;
       client.notify('done-error', serializeError(err));
     });

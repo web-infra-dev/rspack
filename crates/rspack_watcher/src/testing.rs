@@ -73,7 +73,12 @@ impl Default for DirectoryAnalyzer {
 
 impl DirectoryAnalyzer {
   pub fn with_follow_symlinks(follow_symlinks: bool) -> Self {
-    let manager = Arc::new(WatcherManager::default().with_follow_symlinks(follow_symlinks));
+    Self::with_options(crate::FsWatcherIgnored::None, follow_symlinks)
+  }
+
+  pub fn with_options(ignored: crate::FsWatcherIgnored, follow_symlinks: bool) -> Self {
+    let matcher = Arc::new(crate::ignored::IgnoredMatcher::new(ignored));
+    let manager = Arc::new(WatcherManager::new(matcher, follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let (tx, events) = unbounded_channel();
     let trigger = Arc::new(Trigger::new(manager, tx, None));
@@ -83,6 +88,11 @@ impl DirectoryAnalyzer {
       events,
     }
   }
+
+  pub fn context_link_aliases(&self, target: &InternedPath) -> Vec<InternedPath> {
+    self.state.manager.links.aliases(target)
+  }
+
   pub async fn update(
     &self,
     files: (Vec<InternedPath>, Vec<InternedPath>),
@@ -322,6 +332,9 @@ impl WatchOrderRecorder {
 }
 
 impl crate::scan::DirWatchHook for WatchOrderRecorder {
+  fn watch_external(&self, dirs: &[InternedPath]) {
+    self.watch_dirs(dirs);
+  }
   fn watch_dirs(&self, dirs: &[InternedPath]) {
     self
       .watched
@@ -411,6 +424,13 @@ impl ScanHarness {
 
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
     self.state.manager.collect_time_info_entries()
+  }
+
+  pub fn watcher_counts(&self) -> (usize, (usize, usize)) {
+    (
+      self.state.manager.directories.len(),
+      self.state.index_sizes(),
+    )
   }
 
   pub fn reset(&self) {

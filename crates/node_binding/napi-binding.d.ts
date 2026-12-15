@@ -294,7 +294,7 @@ export declare class JsCompilation {
 }
 
 export declare class JsCompiler {
-  constructor(compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers)
+  constructor(compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: OutputFileSystemKind | ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers)
   setNonSkippableRegisters(kinds: Array<RegisterJsTapKind>): void
   /** Build with the given option passed to the constructor */
   build(callback: (err: null | Error) => void): void
@@ -354,7 +354,12 @@ export declare class JsExportsInfo {
 }
 
 export declare class JsLoaderContext {
+  get workerContext(): JsWorkerLoaderContext | null
+  getCompilerOptionsSerialized(): Buffer | null
+  getLoaderOptionsSerialized(index: number): Buffer | null
+  getResolver(options?: RawResolveOptionsWithDependencyType): JsResolver
   importModule(request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
+  dispose(module?: Module): void
 }
 
 export declare class JsModuleGraph {
@@ -985,6 +990,7 @@ export interface JsLoaderRunInputs {
   loaderState: Readonly<JsLoaderState>
   loaderChainStart: number
   loaderChainEnd: number
+  additionalDataNeedsSerialization: boolean
 }
 
 export interface JsLoaderRunRequest {
@@ -1002,6 +1008,7 @@ export interface JsLoaderRunState {
   /** Content maybe empty in pitching stage */
   content: string | Buffer | null
   additionalData?: any
+  additionalDataSerialized?: Buffer
   sourceMap?: Buffer
   cacheable: boolean
   dependencies: JsLoaderDependencies
@@ -1628,6 +1635,12 @@ export interface JsVirtualFile {
   content: string
 }
 
+export interface JsWorkerLoaderContext {
+  compilerId: CompilerId
+  compilationId: CompilationId
+  compilerThreadId: number
+}
+
 export interface KnownAssetInfo {
   /** if the asset can be long term cached forever (contains a hash) */
   immutable?: boolean
@@ -1990,6 +2003,12 @@ export declare function normalModuleGetResourceResolveData(module: Module): Read
 export declare function normalModuleGetUserRequest(module: Module): string
 
 export declare function normalModuleSetMatchResource(module: Module, value: string | undefined): void
+
+/** @internal */
+export declare enum OutputFileSystemKind {
+  Native = 'NativeFileSystem',
+  Noop = 'NoopFileSystem',
+}
 
 export interface PathWithInfo {
   path: string
@@ -2834,6 +2853,7 @@ export interface RawLoaderMetadata {
   cacheVersion?: string
   codeFilter?: string | RegExp
   parallel?: boolean
+  optionsSerialized?: Buffer
 }
 
 export interface RawManifestExposeOption {
