@@ -168,6 +168,21 @@ jobs:
       - name: Run directory analyzer regression tests
         run: cargo test -p rspack_watcher_testing -- --nocapture
 
+      - name: Repeat native event and initial snapshot regressions
+        if: github.head_ref == 'fix/watcher-initial-scan-and-event-order'
+        shell: bash
+        run: |
+          for round in {1..10}; do
+            echo "Watcher stability round $round/10 on $RUNNER_OS"
+            cargo test --locked -p rspack_watcher --test watcher -- \
+              collect_time_info_entries_ a_context_file_changed unregistering_ \
+              aggregated_ a_context_whose_parent a_link_created_after
+            cargo test --locked -p rspack_watcher_testing --test time_info_without_follow_symlinks \
+              --test macos_context_directory_watches
+            cargo test --locked -p rspack_watcher_testing --test scan --test directory_analyzer -- \
+              initial_tree_scan_ an_event_on_a_known_directory
+          done
+
   test_required_check:
     name: Rust Test Required Check
     needs:
