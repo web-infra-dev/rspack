@@ -354,7 +354,7 @@ impl FileCacheStrategy {
             }
           },
         )
-        .chain(validator.into_iter().map(|validator| {
+        .chain(validator.map(|validator| {
           (
             DatabaseFamily::Validator,
             CacheKey::from(VALIDATOR_KEY),

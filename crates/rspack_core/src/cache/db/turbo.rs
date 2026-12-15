@@ -33,17 +33,17 @@ const COMPACT_CONFIG: CompactConfig = CompactConfig {
   max_merge_segment_count: 1,
 };
 
-#[derive(Clone, Copy, Default)]
-struct RayonParallelScheduler;
-
 // The only Rayon worker may be the compiler thread waiting for this cache job.
 fn is_single_threaded() -> bool {
-  rayon::current_num_threads() <= 1
+  rayon::current_num_threads() == 1
 }
 
 fn should_run_serially(len: usize) -> bool {
   len <= 1 || is_single_threaded()
 }
+
+#[derive(Clone, Copy, Default)]
+struct RayonParallelScheduler;
 
 impl ParallelScheduler for RayonParallelScheduler {
   fn block_in_place<R>(&self, f: impl FnOnce() -> R + Send) -> R
