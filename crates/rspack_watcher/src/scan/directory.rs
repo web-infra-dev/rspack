@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{
   FsEventKind,
+  context_links::FileLink,
   directory_watcher::{DirectoryWatcher, NestedAttachPlan},
   time::FileTime,
   watcher_manager::{WatcherManager, normalize_dir_path},
@@ -410,7 +411,7 @@ pub(super) async fn scan_watched_directory(
   // Keep the logical entry in the snapshot even when its target is ignored.
   if follow_symlinks && !manager.has_no_ignored() {
     for entry in &mut accepted {
-      let Some(target) = &entry.link_target else {
+      let Some(FileLink::Resolved(target)) = &entry.link_target else {
         continue;
       };
       if manager.is_ignored_path(target.as_path()).await {

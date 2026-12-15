@@ -293,22 +293,174 @@ async fn context_file_symlink_same_dir_two_aliases_keeps_target_when_one_deleted
 
 #[tokio::test]
 async fn deleting_an_external_file_keeps_its_link_and_recreation_notifies_the_context() {
-  let tmp = tempfile::tempdir().unwrap();
-  let root = tmp.path().canonicalize().unwrap().assert_utf8();
+  check_target_recreation(false).await;
+}
+
+#[tokio::test]
+async fn replacing_a_watched_file_with_a_directory_notifies_the_context() {
+  check_target_recreation(true).await;
+}
+
+async fn check_target_recreation(as_directory: bool) {
+  use notify::{
+    Event, EventKind,
+    event::{CreateKind, RemoveKind},
+  };
+  use rspack_watcher::{FsEventKind, testing::DirectoryAnalyzer};
+
+  let tmp = tempfile::tempdir().expect("create fixture");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
   let ctx = root.join("ctx");
-  fs::create_dir(&ctx).unwrap();
   let target = root.join("file");
-  write_aged(&target, "first");
-  symlink(&target, ctx.join("link")).unwrap();
-  let watcher = new_follow_watcher();
-  let recorder = EventRecorder::default();
-  watch_dirs(&watcher, &recorder, &[&ctx], &[]).await;
-  tokio::time::sleep(Duration::from_millis(300)).await;
-  recorder.clear();
-  fs::remove_file(&target).unwrap();
-  tokio::time::sleep(Duration::from_millis(300)).await;
-  assert!(!recorder.has_changed(&ctx));
-  fs::write(&target, "second").unwrap();
-  wait_until(|| recorder.has_changed(&ctx), "external file reappears").await;
-  watcher.close().await.unwrap();
+  let link = ctx.join("link");
+  fs::create_dir(&ctx).expect("create context");
+  fs::write(&target, "first").expect("write external file");
+  symlink("../file", &link).expect("create relative link");
+
+  let mut analyzer = DirectoryAnalyzer::with_follow_symlinks(true);
+  analyzer
+    .register_and_scan_context(intern(&ctx), SystemTime::now())
+    .await
+    .expect("scan context");
+
+  fs::remove_file(&target).expect("delete external file");
+  analyzer.on_native_event(
+    Event::new(EventKind::Remove(RemoveKind::File)).add_path(target.clone().into_std_path_buf()),
+  );
+  // A delayed directory creation event can rescan the context while the link
+  // is dangling. This must be the first notification after deleting the file.
+  analyzer.on_native_event(
+    Event::new(EventKind::Create(CreateKind::Folder)).add_path(ctx.clone().into_std_path_buf()),
+  );
+  let rescan = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("context rescan");
+  assert_eq!(rescan.raw, [(intern(&ctx), FsEventKind::Create)]);
+  assert_eq!(
+    analyzer.context_link_aliases(&intern(&target)),
+    [intern(&link)]
+  );
+
+  // Keep the recreated target's mtime distinct from the symlink's own mtime.
+  let kind = if as_directory {
+    fs::create_dir(&target).expect("replace target with a directory");
+    fs::File::open(&target)
+      .expect("open directory")
+      .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+      .expect("age directory");
+    CreateKind::Folder
+  } else {
+    write_aged(&target, "second");
+    CreateKind::File
+  };
+  analyzer
+    .on_native_event(Event::new(EventKind::Create(kind)).add_path(target.into_std_path_buf()));
+  let recreated = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("external target reappears");
+  assert_eq!(recreated.raw, [(intern(&link), FsEventKind::Change)]);
+  assert_eq!(
+    recreated.dependencies,
+    [(intern(&ctx), FsEventKind::Change)]
+  );
+}
+
+#[tokio::test]
+async fn initially_dangling_context_links_do_not_subscribe_to_a_guessed_target() {
+  use notify::{
+    Event, EventKind,
+    event::{CreateKind, DataChange, ModifyKind},
+  };
+  use rspack_watcher::{FsEventKind, testing::DirectoryAnalyzer};
+
+  let tmp = tempfile::tempdir().expect("create fixture");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let target = root.join("file");
+  let absent = root.join("absent");
+  let marker = ctx.join("marker");
+  fs::create_dir(&ctx).expect("create context");
+  fs::write(&target, "first").expect("write unrelated file");
+  symlink("../missing/../file", ctx.join("link")).expect("create link through missing directory");
+  symlink("../absent", ctx.join("other")).expect("create dangling link");
+
+  let mut analyzer = DirectoryAnalyzer::with_follow_symlinks(true);
+  analyzer
+    .register_and_scan_context(intern(&ctx), SystemTime::now())
+    .await
+    .expect("scan context");
+  assert!(analyzer.context_link_aliases(&intern(&target)).is_empty());
+  assert!(analyzer.context_link_aliases(&intern(&absent)).is_empty());
+
+  write_aged(&target, "second");
+  analyzer.on_native_event(
+    Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))
+      .add_path(target.into_std_path_buf()),
+  );
+  // The next notification must be for the marker, even after editing the unrelated file.
+  fs::write(&marker, "change").expect("write marker");
+  analyzer.on_native_event(
+    Event::new(EventKind::Create(CreateKind::File)).add_path(marker.clone().into_std_path_buf()),
+  );
+  let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("marker event");
+  assert_eq!(batch.raw, [(intern(&marker), FsEventKind::Create)]);
+}
+
+#[tokio::test]
+async fn retargeting_to_a_missing_file_drops_the_old_context_subscription() {
+  use notify::{
+    Event, EventKind,
+    event::{ModifyKind, RenameMode},
+  };
+  use rspack_watcher::{FsEventKind, testing::DirectoryAnalyzer};
+
+  let tmp = tempfile::tempdir().expect("create fixture");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let target = root.join("file");
+  let link = ctx.join("link");
+  let staged = root.join("staged");
+  fs::create_dir(&ctx).expect("create context");
+  fs::write(&target, "first").expect("write external file");
+  symlink("../file", &link).expect("create relative link");
+  let mut analyzer = DirectoryAnalyzer::with_follow_symlinks(true);
+  analyzer
+    .register_and_scan_context(intern(&ctx), SystemTime::now())
+    .await
+    .expect("scan context");
+  assert_eq!(
+    analyzer.context_link_aliases(&intern(&target)),
+    [intern(&link)]
+  );
+
+  symlink("../absent", &staged).expect("stage dangling link");
+  fs::rename(staged, &link).expect("retarget link");
+  analyzer.on_native_event(
+    Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::To)))
+      .add_path(link.into_std_path_buf()),
+  );
+  let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("retarget event");
+  assert_eq!(batch.dependencies, [(intern(&ctx), FsEventKind::Change)]);
+  assert!(analyzer.context_link_aliases(&intern(&target)).is_empty());
+  assert!(
+    analyzer
+      .context_link_aliases(&intern(root.join("absent")))
+      .is_empty()
+  );
 }
