@@ -21,6 +21,7 @@ pub struct ExtendedStatsOptions {
   pub chunk_group_children: bool,
   pub chunk_groups: bool,
   pub chunk_modules: bool,
+  pub chunk_origins: bool,
   pub chunk_relations: bool,
   pub depth: bool,
   pub entrypoints: EntrypointsStatsOption,
@@ -43,6 +44,7 @@ impl Default for ExtendedStatsOptions {
     Self {
       chunks: true,
       chunk_modules: true,
+      chunk_origins: true,
       errors: true,
       warnings: true,
       assets: true,
@@ -233,7 +235,7 @@ pub struct StatsChunk<'a> {
   pub sizes: HashMap<SourceType, f64>,
   pub reason: Option<&'a str>,
   pub rendered: bool,
-  pub origins: Vec<StatsOriginRecord<'a>>,
+  pub origins: Option<Vec<StatsOriginRecord<'a>>>,
   pub id_hints: Vec<&'a str>,
   pub hash: Option<&'a str>,
 }

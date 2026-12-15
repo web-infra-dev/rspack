@@ -238,6 +238,7 @@ export interface KnownNormalizedStatsOptions {
   loggingDebug: ((value: string) => boolean)[];
   loggingTrace: boolean;
   chunkModules: boolean;
+  chunkOrigins: boolean;
   chunkRelations: boolean;
   reasons: boolean;
   moduleAssets: boolean;

@@ -24,6 +24,19 @@ export default {
 		};
 	},
 	async check(stats) {
+		const options = { all: false, chunks: true };
+		const { compilation } = stats;
+		const raw = compilation.__internal_getInner().getStats().toJson(
+			compilation.createStatsOptions(options, {})
+		);
+		expect(raw.chunks.length).toBeGreaterThan(0);
+		for (const chunk of raw.chunks) {
+			expect(chunk.origins).toBeUndefined();
+		}
+		const withOrigins = stats.toJson({ ...options, chunkOrigins: true });
+		const asyncChunk = withOrigins.chunks.find(chunk => chunk.names.includes("chunkB"));
+		expect(asyncChunk.origins).toMatchObject([{ request: "./b" }]);
+
 		const statsChunks = stats?.toJson({
 			assets: true,
 			modules: true,
