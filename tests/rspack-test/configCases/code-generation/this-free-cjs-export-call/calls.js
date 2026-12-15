@@ -37,6 +37,8 @@ import { namedForwardWritten } from "./named-forward-written";
 import { reexportedOverwrite } from "./reexport-overwrite";
 import { subForwardOverwrite } from "./sub-forward-overwrite";
 import { conditionalSubForward } from "./conditional-sub-forward";
+import { conditionalForward } from "./conditional-forward";
+import { toString as conditionalForwardInherited } from "./conditional-forward-inherited";
 import { nestedNsOverwrite } from "./nested-ns-overwrite";
 import { nestedNsProp } from "./nested-ns-prop-overwrite";
 import { viaDescriptorAccessor, triggerAccessor } from "./descriptor-accessor";
@@ -66,21 +68,26 @@ it("should call CommonJS exports that read this without a receiver", () => {
 	expect(reexportedThis()).toBeUndefined();
 });
 
-it("should keep the call wrapper for exports written by a method", () => {
-	expect(writtenByMethod()).toBe("first");
-	require("./written-by-method").install();
-	expect(writtenByMethod()).toBeUndefined();
-	expect(untouchedByMethod()).toBe("untouched");
+it("should keep the call wrapper for exports the module's own code writes", () => {
 	expect(writtenInternally()).toBeUndefined();
 	expect(trigger).toBe(true);
 	expect(viaGetter()).toBeUndefined();
 });
 
-it("should keep the call wrapper for re-exported names that a method may write through this", () => {
+it("should keep the call wrapper for a forward that the forwarder writes after", () => {
 	expect(forwardedThroughThis()).toBe("target");
+});
+
+it("should not track writes made by a method that another module calls on the exports object", () => {
+	expect(writtenByMethod()).toBe("first");
+	const writtenByMethodExports = require("./written-by-method");
+	writtenByMethodExports.install();
+	expect(writtenByMethod()).toBe(writtenByMethodExports);
+	expect(untouchedByMethod()).toBe("untouched");
 	expect(namedForwardWritten()).toBe("target");
-	require("./named-forward-written").install();
-	expect(namedForwardWritten()).toBeUndefined();
+	const namedForwardExports = require("./named-forward-written");
+	namedForwardExports.install();
+	expect(namedForwardWritten()).toBe(namedForwardExports);
 });
 
 it("should keep the call wrapper for an ESM re-export of an overwritten CommonJS export", () => {
@@ -129,6 +136,8 @@ it("should follow a CommonJS re-export that is the only write to its name", () =
 it("should keep the call wrapper for sub-property whole-object forwards and nested namespace overwrites", () => {
 	expect(subForwardOverwrite()).toBeUndefined();
 	expect(conditionalSubForward()).toBeUndefined();
+	expect(conditionalForward()).toBeUndefined();
+	expect(conditionalForwardInherited()).toBe("[object Undefined]");
 	expect(nestedNsOverwrite()).toBeUndefined();
 	expect(nestedNsProp()).toBeUndefined();
 });

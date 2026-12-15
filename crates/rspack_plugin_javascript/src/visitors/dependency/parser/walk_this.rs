@@ -20,7 +20,7 @@ enum TopLevelFunction {
 #[derive(Debug, Default)]
 pub(super) struct ThisFreeState {
   top_level_functions: Option<FxHashMap<Atom, TopLevelFunction>>,
-  pending: Vec<(usize, Atom)>,
+  pending: Vec<usize>,
   common_js: CommonJsThisFreeState,
 }
 
@@ -29,7 +29,7 @@ struct CommonJsThisFreeState {
   /// Dependency index and export name (`None` for `module.exports = require(...)`).
   candidates: Vec<(usize, Option<Atom>)>,
   writes: FxHashMap<Atom, usize>,
-  replaced: bool,
+  replace_count: usize,
   disabled: bool,
 }
 
@@ -313,7 +313,7 @@ impl JavascriptParser<'_> {
   }
 
   pub(crate) fn record_common_js_module_exports_replace(&mut self) {
-    self.this_free.common_js.replaced = true;
+    self.this_free.common_js.replace_count += 1;
   }
 
   pub(crate) fn disable_common_js_exports_this_free(&mut self) {
@@ -330,8 +330,8 @@ impl JavascriptParser<'_> {
       .candidates
       .into_iter()
       .filter(|(_, name)| match name {
-        Some(name) => !state.replaced && state.writes.get(name) == Some(&1),
-        None => state.writes.is_empty(),
+        Some(name) => state.replace_count == 0 && state.writes.get(name) == Some(&1),
+        None => state.replace_count == 1 && state.writes.is_empty(),
       })
       .map(|(index, _)| index)
       .collect()
@@ -362,20 +362,17 @@ impl JavascriptParser<'_> {
     })
   }
 
-  pub(crate) fn record_next_this_free_dependency(&mut self, binding: Atom) {
+  pub(crate) fn record_next_this_free_dependency(&mut self) {
     let index = self.next_dependency_idx();
-    self.this_free.pending.push((index, binding));
+    self.this_free.pending.push(index);
   }
 
-  pub(crate) fn take_mutated_this_free_dependencies(&mut self) -> Vec<usize> {
+  pub(crate) fn take_this_free_dependencies_under_direct_eval(&mut self) -> Vec<usize> {
     let pending = std::mem::take(&mut self.this_free.pending);
-    let build_info = &self.build_info;
-    pending
-      .into_iter()
-      .filter(|(_, binding)| {
-        build_info.has_direct_eval || build_info.mutated_bindings.contains(binding)
-      })
-      .map(|(index, _)| index)
-      .collect()
+    if self.build_info.has_direct_eval {
+      pending
+    } else {
+      Vec::new()
+    }
   }
 }

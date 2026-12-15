@@ -378,14 +378,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
         ExportsBase::ModuleExports,
       );
     }
-    if for_name == "this" {
-      if parser.is_top_level_scope() {
-        // this.x = y
-        return handle_assign_export(parser, assign_expr, remaining, ExportsBase::This);
-      }
-      if !parser.is_esm {
-        parser.record_common_js_export_write(remaining);
-      }
+    if for_name == "this" && parser.is_top_level_scope() {
+      // this.x = y
+      return handle_assign_export(parser, assign_expr, remaining, ExportsBase::This);
     }
     None
   }

@@ -123,7 +123,7 @@ impl Dependency for CommonJsExportsDependency {
       // Check out test case `configCases/mangle/mangle-with-object-prop`
       can_mangle: Some(!OBJECT_PROTOTYPE_METHODS.contains(&name.as_str())),
       name,
-      this_free: (self.this_free && self.names.len() == 1).then_some(true),
+      this_free: self.this_free.then_some(true),
       ..Default::default()
     })];
     Some(ExportsSpec {

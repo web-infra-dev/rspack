@@ -22,6 +22,7 @@ import defaultIdentifier from "./default-identifier";
 import defaultThis from "./default-this";
 import namedDefault from "./named-default";
 import defaultNamedThis from "./default-named-this";
+import defaultReassigned, { reassignDefault } from "./default-reassigned";
 import { evalNeighbor, runEval } from "./eval-module";
 
 it("should keep the same results for this-free exports", () => {
@@ -56,5 +57,8 @@ it("should call exports that read this without a receiver", () => {
 	expect(letReassigned()).toBe("original");
 	reassignLet();
 	expect(letReassigned()).toBeUndefined();
+	expect(defaultReassigned()).toBe("original");
+	reassignDefault();
+	expect(defaultReassigned()).toBeUndefined();
 });
 

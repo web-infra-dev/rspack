@@ -1,6 +1,5 @@
 use swc_next_ecma_ast::{ExportDefaultDeclarationKindData, ExprData};
 
-use super::DEFAULT_STAR_JS_WORD;
 use crate::{
   Atom,
   dependency::{
@@ -10,14 +9,10 @@ use crate::{
   visitors::{JavascriptParser, is_this_free_function, is_this_free_function_expression},
 };
 
-pub(super) fn local_export_this_free(
-  parser: &mut JavascriptParser,
-  local_id: &Atom,
-  binding: &Atom,
-) -> bool {
+pub(super) fn local_export_this_free(parser: &mut JavascriptParser, local_id: &Atom) -> bool {
   let this_free = parser.is_this_free_top_level_function(local_id);
   if this_free {
-    parser.record_next_this_free_dependency(binding.clone());
+    parser.record_next_this_free_dependency();
   }
   this_free
 }
@@ -27,32 +22,24 @@ pub(super) fn default_export_this_free(
   expr_data: ExportDefaultDeclarationKindData,
 ) -> bool {
   let ast = parser.ast.ast;
-  let binding = match expr_data {
-    ExportDefaultDeclarationKindData::Function(function) => is_this_free_function(ast, function)
-      .then(|| {
-        function.id(ast).map_or_else(
-          || DEFAULT_STAR_JS_WORD.clone(),
-          |identifier| Atom::from(ast.get_utf8(identifier.name(ast))),
-        )
-      }),
+  let this_free = match expr_data {
+    ExportDefaultDeclarationKindData::Function(function) => is_this_free_function(ast, function),
     ExportDefaultDeclarationKindData::Expr(expression) => match ast.expr_data(expression) {
       ExprData::IdentifierReference(identifier) => {
-        let name = Atom::from(ast.get_utf8(identifier.name(ast)));
-        parser
-          .is_this_free_top_level_function(&name)
-          .then_some(name)
+        parser.is_this_free_top_level_function(&Atom::from(ast.get_utf8(identifier.name(ast))))
       }
-      _ => is_this_free_function_expression(ast, expression).then(|| DEFAULT_STAR_JS_WORD.clone()),
+      _ => is_this_free_function_expression(ast, expression),
     },
-    _ => None,
+    _ => false,
   };
-  binding
-    .map(|binding| parser.record_next_this_free_dependency(binding))
-    .is_some()
+  if this_free {
+    parser.record_next_this_free_dependency();
+  }
+  this_free
 }
 
 pub(super) fn finish_this_free_exports(parser: &mut JavascriptParser) {
-  for index in parser.take_mutated_this_free_dependencies() {
+  for index in parser.take_this_free_dependencies_under_direct_eval() {
     let Some(dependency) = parser.get_dependency_mut(index) else {
       continue;
     };
