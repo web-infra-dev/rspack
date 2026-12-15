@@ -82,10 +82,11 @@ jobs:
 
       - name: Install cargo-zigbuild for musl build
         if: ${{ contains(inputs.target, 'musl') }}
-        run: |
-          cargo install cargo-zigbuild --locked \
-            --git https://github.com/rust-cross/cargo-zigbuild \
-            --rev 875d3aa050975e468e4771686f1cdbf35adaeccb
+        uses: taiki-e/install-action@aabefa73125fb449894f46b2eee81db307f1f172
+        with:
+          tool: cargo-zigbuild@0.25.0
+          checksum: true
+          fallback: none
 
       - name: Install clang with PowerPC and SystemZ backends
         if: ${{ inputs.target == 'powerpc64le-unknown-linux-gnu' || inputs.target == 's390x-unknown-linux-gnu' }}

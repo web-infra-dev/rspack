@@ -3627,6 +3627,8 @@ export interface SourcePosition {
   column?: number
 }
 
+export declare function subscribeJsTasks(ownerThreadId: number, runner: (request: JsLoaderRunRequest) => Promise<JsLoaderRunResult>, helpers: JsHelpers): void
+
 export declare function sync(path: string, request: string): ResolveResult
 
 export declare function syncTraceEvent(events: Array<RawTraceEvent>): void

@@ -116,7 +116,11 @@ unsafe extern "C" fn finalize(_env: sys::napi_env, data: *mut c_void, _hint: *mu
 
 pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'_>> {
   let is_worker = value.is_worker();
-  if !is_worker {
+  if is_worker {
+    if !crate::js_tasks::is_worker_subscribed() {
+      return Err(napi::Error::from_reason("JS task subscription has closed"));
+    }
+  } else {
     let cached = MODULE_INSTANCE_REFS.with_borrow(|instances| -> Result<Option<_>> {
       let Some(instance) = instances
         .get(&value.compiler_id)
