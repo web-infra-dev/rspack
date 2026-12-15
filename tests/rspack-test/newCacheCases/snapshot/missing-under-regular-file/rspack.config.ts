@@ -27,16 +27,13 @@ export default defineConfig({
 
         compiler.hooks.beforeRun.tapPromise(pluginName, async () => {
           if (generation === 0) {
-            await fs.utimes(
-              path.join(compiler.context, 'index.js'),
-              fixtureTime,
-              fixtureTime,
-            );
-            await fs.utimes(
-              path.join(compiler.context, 'input.js'),
-              fixtureTime,
-              fixtureTime,
-            );
+            for (const file of ['index.js', 'input.js', 'loader.mjs']) {
+              await fs.utimes(
+                path.join(compiler.context, file),
+                fixtureTime,
+                fixtureTime,
+              );
+            }
             await fs.writeFile(parentPath, 'regular file\n');
           } else if (generation === 2) {
             await fs.rm(parentPath, { force: true });
