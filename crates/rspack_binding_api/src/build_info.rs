@@ -1,21 +1,30 @@
 use std::{
   cell::RefCell,
+  ptr,
   rc::{Rc, Weak},
   sync::LazyLock,
 };
 
 use napi::{
-  Env, JsString, JsValue, Property, PropertyAttributes, Unknown,
+  Either, Env, JsString, JsValue, Property, PropertyAttributes, Unknown,
   bindgen_prelude::{
-    Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
+    Array, BufferSlice, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue,
+    ValidateNapiValue,
   },
 };
 use rspack_core::{
-  CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, SerializedJsValue, WeakBindingCell,
+  CompilationAssets, CompilerId, Extras, FreezeLock, ModuleIdentifier, SerializedJsValue,
+  WeakBindingCell,
 };
 use rspack_intern::{Atom, IndexAtomMap};
 use rspack_napi::unknown_to_json_value;
 use rustc_hash::FxHashSet;
+use serde::{
+  Serialize, Serializer,
+  de::{DeserializeSeed, Error as _, SeqAccess, Visitor},
+  ser::{Error as _, SerializeMap},
+};
+use serde_json::value::RawValue;
 
 use crate::{module::ModuleHandle, shared_properties::define_shared_properties, symbols};
 
@@ -94,6 +103,17 @@ static KNOWN_BUILD_INFO_FIELD_NAMES: LazyLock<FxHashSet<&'static str>> = LazyLoc
     "buildDependencies",
   ])
 });
+
+const MAX_REUSED_JSON_BUFFER_CAPACITY: usize = 64 * 1024;
+const DIRECT_NAPI_MAX_FIELDS: usize = 3;
+const DIRECT_NAPI_MAX_ENTRY_BYTES: usize = 256;
+const DIRECT_NAPI_MAX_ARRAY_LEN: usize = 8;
+const INLINE_JSON_MAX_ENTRY_BYTES: usize = 512;
+const INLINE_JSON_MAX_TOTAL_BYTES: usize = 1024;
+
+thread_local! {
+  static BUILD_INFO_JSON_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
 #[napi]
 pub struct KnownBuildInfo {
@@ -291,8 +311,383 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
   Ok(())
 }
 
-thread_local! {
-  static BUILD_INFO_PROPERTIES_BUFFER: RefCell<Vec<Property>> = const { RefCell::new(Vec::new()) };
+pub(crate) type EncodedExtrasForJs<'env> = (Option<JsString<'env>>, Option<Vec<JsString<'env>>>);
+
+struct DirectNapiValueSeed<'a> {
+  env: &'a Env,
+  allow_seq: bool,
+  napi_err: &'a mut Option<napi::Error>,
+}
+
+impl DirectNapiValueSeed<'_> {
+  fn fail_napi<E: serde::de::Error>(&mut self, err: napi::Error) -> E {
+    *self.napi_err = Some(err);
+    E::custom("napi error")
+  }
+}
+
+impl<'de> DeserializeSeed<'de> for DirectNapiValueSeed<'_> {
+  type Value = napi::sys::napi_value;
+
+  fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+  where
+    D: serde::Deserializer<'de>,
+  {
+    deserializer.deserialize_any(self)
+  }
+}
+
+impl<'de> Visitor<'de> for DirectNapiValueSeed<'_> {
+  type Value = napi::sys::napi_value;
+
+  fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+    formatter.write_str("a flat JSON primitive or short primitive array")
+  }
+
+  fn visit_unit<E: serde::de::Error>(mut self) -> Result<Self::Value, E> {
+    let mut val = ptr::null_mut();
+    let status = unsafe { napi::sys::napi_get_null(self.env.raw(), &mut val) };
+    if status != napi::sys::Status::napi_ok {
+      return Err(self.fail_napi(napi::Error::from_status(napi::Status::from(status))));
+    }
+    Ok(val)
+  }
+
+  fn visit_bool<E: serde::de::Error>(mut self, v: bool) -> Result<Self::Value, E> {
+    let mut val = ptr::null_mut();
+    let status = unsafe { napi::sys::napi_get_boolean(self.env.raw(), v, &mut val) };
+    if status != napi::sys::Status::napi_ok {
+      return Err(self.fail_napi(napi::Error::from_status(napi::Status::from(status))));
+    }
+    Ok(val)
+  }
+
+  fn visit_i64<E: serde::de::Error>(mut self, v: i64) -> Result<Self::Value, E> {
+    let mut val = ptr::null_mut();
+    let status = if let Ok(i) = i32::try_from(v) {
+      unsafe { napi::sys::napi_create_int32(self.env.raw(), i, &mut val) }
+    } else {
+      unsafe { napi::sys::napi_create_double(self.env.raw(), v as f64, &mut val) }
+    };
+    if status != napi::sys::Status::napi_ok {
+      return Err(self.fail_napi(napi::Error::from_status(napi::Status::from(status))));
+    }
+    Ok(val)
+  }
+
+  fn visit_u64<E: serde::de::Error>(mut self, v: u64) -> Result<Self::Value, E> {
+    let mut val = ptr::null_mut();
+    let status = if let Ok(i) = u32::try_from(v) {
+      unsafe { napi::sys::napi_create_uint32(self.env.raw(), i, &mut val) }
+    } else {
+      unsafe { napi::sys::napi_create_double(self.env.raw(), v as f64, &mut val) }
+    };
+    if status != napi::sys::Status::napi_ok {
+      return Err(self.fail_napi(napi::Error::from_status(napi::Status::from(status))));
+    }
+    Ok(val)
+  }
+
+  fn visit_f64<E: serde::de::Error>(mut self, v: f64) -> Result<Self::Value, E> {
+    let mut val = ptr::null_mut();
+    let status = unsafe { napi::sys::napi_create_double(self.env.raw(), v, &mut val) };
+    if status != napi::sys::Status::napi_ok {
+      return Err(self.fail_napi(napi::Error::from_status(napi::Status::from(status))));
+    }
+    Ok(val)
+  }
+
+  fn visit_str<E: serde::de::Error>(mut self, v: &str) -> Result<Self::Value, E> {
+    match self.env.create_string(v) {
+      Ok(js_str) => Ok(js_str.raw()),
+      Err(err) => Err(self.fail_napi(err)),
+    }
+  }
+
+  fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<Self::Value, A::Error> {
+    if !self.allow_seq {
+      return Err(A::Error::custom("nested array"));
+    }
+    let mut elements = [ptr::null_mut(); DIRECT_NAPI_MAX_ARRAY_LEN];
+    let mut len = 0usize;
+    while let Some(elem) = seq.next_element_seed(DirectNapiValueSeed {
+      env: self.env,
+      allow_seq: false,
+      napi_err: self.napi_err,
+    })? {
+      if len >= DIRECT_NAPI_MAX_ARRAY_LEN {
+        return Err(A::Error::custom("array too large"));
+      }
+      elements[len] = elem;
+      len += 1;
+    }
+    let raw_env = self.env.raw();
+    let mut arr = ptr::null_mut();
+    let status = unsafe { napi::sys::napi_create_array_with_length(raw_env, len, &mut arr) };
+    if status != napi::sys::Status::napi_ok {
+      return Err(self.fail_napi(napi::Error::from_status(napi::Status::from(status))));
+    }
+    for (idx, elem) in elements[..len].iter().enumerate() {
+      let status = unsafe { napi::sys::napi_set_element(raw_env, arr, idx as u32, *elem) };
+      if status != napi::sys::Status::napi_ok {
+        return Err(self.fail_napi(napi::Error::from_status(napi::Status::from(status))));
+      }
+    }
+    Ok(arr)
+  }
+}
+
+fn try_json_to_direct_napi_value(
+  env: &Env,
+  json: &str,
+) -> napi::Result<Option<napi::sys::napi_value>> {
+  let bytes = json.as_bytes();
+  if bytes.is_empty() || bytes.len() > DIRECT_NAPI_MAX_ENTRY_BYTES || bytes[0] == b'{' {
+    return Ok(None);
+  }
+  if bytes[0] == b'"' && bytes.len() >= 2 && bytes[bytes.len() - 1] == b'"' {
+    let inner = &json[1..json.len() - 1];
+    if !inner
+      .as_bytes()
+      .iter()
+      .any(|&b| b == b'\\' || b == b'"' || b < 0x20)
+    {
+      return Ok(Some(env.create_string(inner)?.raw()));
+    }
+  } else if json == "true" || json == "false" {
+    let mut val = ptr::null_mut();
+    let status = unsafe { napi::sys::napi_get_boolean(env.raw(), bytes[0] == b't', &mut val) };
+    if status != napi::sys::Status::napi_ok {
+      return Err(napi::Error::from_status(napi::Status::from(status)));
+    }
+    return Ok(Some(val));
+  } else if json == "null" {
+    let mut val = ptr::null_mut();
+    let status = unsafe { napi::sys::napi_get_null(env.raw(), &mut val) };
+    if status != napi::sys::Status::napi_ok {
+      return Err(napi::Error::from_status(napi::Status::from(status)));
+    }
+    return Ok(Some(val));
+  }
+
+  let mut napi_err = None;
+  let mut de = serde_json::Deserializer::from_str(json);
+  let seed = DirectNapiValueSeed {
+    env,
+    allow_seq: true,
+    napi_err: &mut napi_err,
+  };
+  match seed.deserialize(&mut de) {
+    Ok(val) if de.end().is_ok() => Ok(Some(val)),
+    Ok(_) => Ok(None),
+    Err(_) => {
+      if let Some(err) = napi_err {
+        Err(err)
+      } else {
+        Ok(None)
+      }
+    }
+  }
+}
+
+fn try_define_direct_napi_extras(
+  env: &Env,
+  extras: &Extras,
+  target: Object<'_>,
+) -> napi::Result<bool> {
+  let len = extras.len();
+  if len == 0 || len > DIRECT_NAPI_MAX_FIELDS {
+    return Ok(false);
+  }
+
+  let attrs = napi::sys::PropertyAttributes::writable
+    | napi::sys::PropertyAttributes::enumerable
+    | napi::sys::PropertyAttributes::configurable;
+  let mut descriptors = [napi::sys::napi_property_descriptor {
+    utf8name: ptr::null(),
+    name: ptr::null_mut(),
+    method: None,
+    getter: None,
+    setter: None,
+    value: ptr::null_mut(),
+    attributes: attrs,
+    data: ptr::null_mut(),
+  }; DIRECT_NAPI_MAX_FIELDS];
+
+  let mut count = 0usize;
+  for (key, value) in extras.iter() {
+    let Some(json) = value.as_json() else {
+      return Ok(false);
+    };
+    let Some(napi_val) = try_json_to_direct_napi_value(env, json)? else {
+      return Ok(false);
+    };
+    let key_js = env.create_string(key.as_str())?;
+    descriptors[count].name = key_js.raw();
+    descriptors[count].value = napi_val;
+    count += 1;
+  }
+
+  let status = unsafe {
+    napi::sys::napi_define_properties(env.raw(), target.raw(), count, descriptors.as_ptr())
+  };
+  if status != napi::sys::Status::napi_ok {
+    return Err(napi::Error::from_status(napi::Status::from(status)));
+  }
+  Ok(true)
+}
+
+struct InlineJsonSlice<'a>(&'a [(&'a str, &'a str)]);
+
+impl Serialize for InlineJsonSlice<'_> {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    let mut map = serializer.serialize_map(Some(self.0.len()))?;
+    for &(key, json) in self.0 {
+      let raw = serde_json::from_str::<&RawValue>(json).map_err(S::Error::custom)?;
+      map.serialize_entry(key, raw)?;
+    }
+    map.end()
+  }
+}
+
+fn serialize_to_js_string<'env, T: Serialize + ?Sized>(
+  env: &'env Env,
+  value: &T,
+) -> napi::Result<JsString<'env>> {
+  BUILD_INFO_JSON_BUFFER.with(|buffer| {
+    let mut buf = buffer.borrow_mut();
+    buf.clear();
+    let res = serde_json::to_writer(&mut *buf, value)
+      .map_err(|err| {
+        napi::Error::from_reason(format!("Failed to serialize buildInfo extras JSON: {err}"))
+      })
+      .and_then(|()| {
+        let json = std::str::from_utf8(&buf).map_err(|err| {
+          napi::Error::from_reason(format!(
+            "Failed to encode buildInfo extras JSON as UTF-8: {err}"
+          ))
+        })?;
+        env.create_string(json)
+      });
+    buf.clear();
+    if buf.capacity() > MAX_REUSED_JSON_BUFFER_CAPACITY {
+      buf.shrink_to(MAX_REUSED_JSON_BUFFER_CAPACITY);
+    }
+    res
+  })
+}
+
+fn hydrate_or_encode_extras<'env>(
+  env: &'env Env,
+  extras: &Extras,
+  target: Object<'_>,
+) -> napi::Result<EncodedExtrasForJs<'env>> {
+  if extras.is_empty() || try_define_direct_napi_extras(env, extras, target)? {
+    return Ok((None, None));
+  }
+
+  let mut all_json_inline = true;
+  let mut has_inline_json = false;
+  let mut inline_total_bytes = 0usize;
+  let mut extra_keys: Option<Vec<JsString<'env>>> = None;
+
+  for (key, value) in extras.iter() {
+    match value {
+      SerializedJsValue::Json(json) => {
+        let next_total = inline_total_bytes.saturating_add(json.len());
+        if json.len() <= INLINE_JSON_MAX_ENTRY_BYTES && next_total <= INLINE_JSON_MAX_TOTAL_BYTES {
+          inline_total_bytes = next_total;
+          has_inline_json = true;
+        } else {
+          all_json_inline = false;
+          extra_keys
+            .get_or_insert_with(Vec::new)
+            .push(env.create_string(key.as_str())?);
+        }
+      }
+      SerializedJsValue::Buffer(_) => {
+        extra_keys
+          .get_or_insert_with(Vec::new)
+          .push(env.create_string(key.as_str())?);
+      }
+    }
+  }
+
+  let inline_json = if !has_inline_json {
+    None
+  } else if all_json_inline {
+    Some(serialize_to_js_string(env, extras)?)
+  } else {
+    let mut inline_entries = Vec::new();
+    let mut total_bytes = 0usize;
+    for (key, value) in extras.iter() {
+      if let SerializedJsValue::Json(json) = value {
+        let next_total = total_bytes.saturating_add(json.len());
+        if json.len() <= INLINE_JSON_MAX_ENTRY_BYTES && next_total <= INLINE_JSON_MAX_TOTAL_BYTES {
+          total_bytes = next_total;
+          inline_entries.push((key.as_str(), json.as_ref()));
+        }
+      }
+    }
+    Some(serialize_to_js_string(
+      env,
+      &InlineJsonSlice(&inline_entries),
+    )?)
+  };
+
+  Ok((inline_json, extra_keys))
+}
+
+pub(crate) fn hydrate_or_encode_extras_for_js<'env>(
+  env: &'env Env,
+  reference: &Rc<ModuleHandle>,
+  target: Object<'_>,
+) -> napi::Result<EncodedExtrasForJs<'env>> {
+  reference
+    .with_local_ref(|module| hydrate_or_encode_extras(env, &module.build_info().extras, target))
+}
+
+pub(crate) fn write_extras_out<'env>(
+  extras_out: &mut Array<'env>,
+  encoded: EncodedExtrasForJs<'env>,
+) -> napi::Result<()> {
+  let (inline_json, extra_keys) = encoded;
+  if let Some(json) = inline_json {
+    extras_out.set(0, json)?;
+  }
+  if let Some(keys) = extra_keys
+    && let Err(err) = extras_out.set(1, keys)
+  {
+    let _ = extras_out.set(0, ());
+    return Err(err);
+  }
+  Ok(())
+}
+
+#[napi(ts_args_type = "buildInfo: KnownBuildInfo, key: string")]
+pub fn build_info_get_extra<'env>(
+  env: &'env Env,
+  build_info: Object<'_>,
+  key: String,
+) -> napi::Result<Option<Either<JsString<'env>, BufferSlice<'env>>>> {
+  unsafe {
+    <&KnownBuildInfo>::validate(env.raw(), build_info.raw())?;
+  }
+  let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
+  let this: &mut KnownBuildInfo =
+    unsafe { FromNapiMutRef::from_napi_mut_ref(env.raw(), build_info.raw())? };
+  this.with_ref(|module| {
+    let Some(value) = module.build_info().extras.get(key.as_str()) else {
+      return Ok(None);
+    };
+    match value {
+      SerializedJsValue::Json(json) => Ok(Some(Either::A(env.create_string(json)?))),
+      SerializedJsValue::Buffer(bytes) => Ok(Some(Either::B(BufferSlice::copy_from(env, bytes)?))),
+    }
+  })
 }
 
 impl ToNapiValue for BuildInfo<'_> {
@@ -306,101 +701,75 @@ impl ToNapiValue for BuildInfo<'_> {
       let napi_val = ToNapiValue::to_napi_value(env, known)?;
       let mut object = Object::from_raw(env, napi_val);
 
-      BUILD_INFO_PROPERTIES_BUFFER.with(|ref_cell| {
-        let mut properties = ref_cell.borrow_mut();
-        properties.clear();
-        define_shared_properties::<KnownBuildInfo>(&env_wrapper, object, || {
-          let mut properties = Vec::with_capacity(6);
-          create_known_private_properties(&env_wrapper, &mut properties)?;
+      define_shared_properties::<KnownBuildInfo>(&env_wrapper, object, || {
+        let mut properties = Vec::with_capacity(6);
+        create_known_private_properties(&env_wrapper, &mut properties)?;
 
-          let commit_custom_fields_fn: napi::bindgen_prelude::Function<'_, (), ()> = env_wrapper
-            .create_function_from_closure("commitCustomFieldsToRust", |ctx| {
-              let object = ctx.this::<Object>()?;
-              let env = ctx.env;
-              <&KnownBuildInfo>::validate(env.raw(), object.raw())?;
-              // Reading custom properties can invoke user getters that re-enter
-              // BuildInfo or the module cache. Finish that work before borrowing either.
-              let mut extras = IndexAtomMap::default();
-              let names = Array::from_unknown(object.get_property_names()?.to_unknown())?;
-              for index in 0..names.len() {
-                if let Some(name) = names.get::<String>(index)?
-                  && !KNOWN_BUILD_INFO_FIELD_NAMES.contains(name.as_str())
-                {
-                  let value = object.get_named_property::<Unknown>(&name)?;
-                  if let Some(json_value) = unknown_to_json_value(value)? {
-                    let serialized =
-                      SerializedJsValue::from_serialize(&json_value).map_err(|err| {
-                        napi::Error::from_reason(format!(
-                          "Failed to serialize buildInfo extra value: {err}"
-                        ))
-                      })?;
-                    extras.insert(Atom::from(name), serialized);
-                  }
+        let commit_custom_fields_fn: napi::bindgen_prelude::Function<'_, (), ()> = env_wrapper
+          .create_function_from_closure("commitCustomFieldsToRust", |ctx| {
+            let object = ctx.this::<Object>()?;
+            let env = ctx.env;
+            <&KnownBuildInfo>::validate(env.raw(), object.raw())?;
+            // Reading custom properties can invoke user getters that re-enter
+            // BuildInfo or the module cache. Finish that work before borrowing either.
+            let mut extras = IndexAtomMap::default();
+            let names = Array::from_unknown(object.get_property_names()?.to_unknown())?;
+            for index in 0..names.len() {
+              if let Some(name) = names.get::<String>(index)?
+                && !KNOWN_BUILD_INFO_FIELD_NAMES.contains(name.as_str())
+              {
+                let value = object.get_named_property::<Unknown>(&name)?;
+                if let Some(json_value) = unknown_to_json_value(value)? {
+                  let serialized =
+                    SerializedJsValue::from_serialize(&json_value).map_err(|err| {
+                      napi::Error::from_reason(format!(
+                        "Failed to serialize buildInfo extra value: {err}"
+                      ))
+                    })?;
+                  extras.insert(Atom::from(name), serialized);
                 }
               }
+            }
 
-              let _borrow_scope = napi::bindgen_prelude::NativeBorrowScope::new();
-              let this: &mut KnownBuildInfo =
-                FromNapiMutRef::from_napi_mut_ref(env.raw(), object.raw())?;
-              this.with_mut(|module| {
-                module
-                  .build_result_mut()
-                  .build_info_mut()
-                  .extras
-                  .replace(extras);
-                Ok(())
-              })
-            })?;
+            let _borrow_scope = napi::bindgen_prelude::NativeBorrowScope::new();
+            let this: &mut KnownBuildInfo =
+              FromNapiMutRef::from_napi_mut_ref(env.raw(), object.raw())?;
+            this.with_mut(|module| {
+              module
+                .build_result_mut()
+                .build_info_mut()
+                .extras
+                .replace(extras);
+              Ok(())
+            })
+          })?;
 
-          properties.push(
-            Property::new()
-              .with_name(
-                &env_wrapper,
-                env_wrapper.symbol_for(symbols::COMMIT_CUSTOM_FIELDS_SYMBOL)?,
-              )?
-              .with_value(&commit_custom_fields_fn)
-              .with_property_attributes(PropertyAttributes::Configurable),
-          );
-          Ok(properties)
-        })?;
-
-        val.module.with_local_ref(|module| {
-          let extras = &module.build_info().extras;
-          properties.reserve(extras.len() + usize::from(val.module.is_worker()));
-          for (key, value) in extras.iter() {
-            let Some(json) = value.as_json() else {
-              continue;
-            };
-            let Ok(json_value) = serde_json::from_str::<serde_json::Value>(json) else {
-              continue;
-            };
-            let napi_val = ToNapiValue::to_napi_value(env, &json_value)?;
-            properties.push(
-              Property::new()
-                .with_utf8_name(key.as_str())?
-                .with_value(&Object::from_raw(env, napi_val)),
-            );
-          }
-          Ok(())
-        })?;
-        if val.module.is_worker() {
-          // Install the worker-scoped Assets wrapper before exposing buildInfo so
-          // worker reads avoid the shared BindingCell reflector and still work
-          // if JS freezes or seals buildInfo.
-          let assets = Assets::new_worker(Rc::downgrade(val.module), val.module.identifier);
-          let raw_assets = ToNapiValue::to_napi_value(env, assets)?;
-          properties.push(
-            Property::new()
-              .with_name(
-                &env_wrapper,
-                env_wrapper.symbol_for(symbols::BUILD_INFO_ASSETS_SYMBOL)?,
-              )?
-              .with_value(&Object::from_raw(env, raw_assets))
-              .with_property_attributes(PropertyAttributes::Configurable),
-          );
-        }
-        object.define_properties(&properties)
+        properties.push(
+          Property::new()
+            .with_name(
+              &env_wrapper,
+              env_wrapper.symbol_for(symbols::COMMIT_CUSTOM_FIELDS_SYMBOL)?,
+            )?
+            .with_value(&commit_custom_fields_fn)
+            .with_property_attributes(PropertyAttributes::Configurable),
+        );
+        Ok(properties)
       })?;
+
+      if val.module.is_worker() {
+        // Install the worker-scoped Assets wrapper before exposing buildInfo so
+        // worker reads avoid the shared BindingCell reflector and still work
+        // if JS freezes or seals buildInfo.
+        let assets = Assets::new_worker(Rc::downgrade(val.module), val.module.identifier);
+        let raw_assets = ToNapiValue::to_napi_value(env, assets)?;
+        object.define_properties(&[Property::new()
+          .with_name(
+            &env_wrapper,
+            env_wrapper.symbol_for(symbols::BUILD_INFO_ASSETS_SYMBOL)?,
+          )?
+          .with_value(&Object::from_raw(env, raw_assets))
+          .with_property_attributes(PropertyAttributes::Configurable)])?;
+      }
 
       Ok(napi_val)
     }

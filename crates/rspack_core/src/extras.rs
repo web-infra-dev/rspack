@@ -5,7 +5,12 @@ use rspack_cacheable::{
   with::{AsMap, AsPreset},
 };
 use rspack_intern::{Atom, AtomRef, IndexAtomMap};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{
+  Serialize, Serializer,
+  de::DeserializeOwned,
+  ser::{Error as _, SerializeMap},
+};
+use serde_json::value::RawValue;
 
 fn parse_json_str(json: &str) -> Option<Cow<'_, str>> {
   if json.len() >= 2 && json.starts_with('"') && json.ends_with('"') {
@@ -192,5 +197,23 @@ impl Extras {
   /// Replaces the full map with `map`.
   pub fn replace(&mut self, map: IndexAtomMap<SerializedJsValue>) {
     self.entries = map;
+  }
+}
+
+/// Serializes all [`SerializedJsValue::Json`] entries into a single JSON object
+/// using borrowed [`RawValue`] segments, skipping [`SerializedJsValue::Buffer`] entries.
+impl Serialize for Extras {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    let mut map = serializer.serialize_map(None)?;
+    for (key, value) in self.entries.iter() {
+      if let SerializedJsValue::Json(json) = value {
+        let raw = serde_json::from_str::<&RawValue>(json).map_err(S::Error::custom)?;
+        map.serialize_entry(key.as_str(), raw)?;
+      }
+    }
+    map.end()
   }
 }
