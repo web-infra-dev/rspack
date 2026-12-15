@@ -23,6 +23,7 @@ export type GroupConfig<T, R = T> = {
 type Group<T, R> = {
   config: GroupConfig<T, R>;
   name: string;
+  index: number;
   alreadyGrouped: boolean;
   items: Set<ItemWithGroups<T, R>> | undefined;
 };
@@ -46,7 +47,7 @@ export const smartGrouping = <T, R>(
   groupConfigs: GroupConfig<T, R>[],
 ): (T | R)[] => {
   const itemsWithGroups: Set<ItemWithGroups<T, R>> = new Set();
-  const allGroups: Group<T, R>[] = [];
+  let groupCount = 0;
   const groupsByConfig = groupConfigs.map(() => new Map<string, Group<T, R>>());
   for (const item of items) {
     const groups: Set<Group<T, R>> = new Set();
@@ -63,11 +64,11 @@ export const smartGrouping = <T, R>(
             group = {
               config: groupConfig,
               name,
+              index: groupCount++,
               alreadyGrouped: false,
               items: undefined,
             };
             groupsByName.set(key, group);
-            allGroups.push(group);
           }
           groups.add(group);
         }
@@ -83,12 +84,14 @@ export const smartGrouping = <T, R>(
     itemsWithGroups: Set<ItemWithGroups<T, R>>,
   ): (T | R)[] => {
     const totalSize = itemsWithGroups.size;
+    const activeGroups: Group<T, R>[] = [];
     for (const entry of itemsWithGroups) {
       for (const group of entry.groups) {
         if (group.alreadyGrouped) continue;
         const items = group.items;
         if (items === undefined) {
           group.items = new Set([entry]);
+          activeGroups.push(group);
         } else {
           items.add(entry);
         }
@@ -104,7 +107,11 @@ export const smartGrouping = <T, R>(
         used: boolean;
       }
     > = new Map();
-    for (const group of allGroups) {
+    // Nested groups can encounter tied candidates in a different order.
+    if (activeGroups.length < groupCount) {
+      activeGroups.sort((a, b) => a.index - b.index);
+    }
+    for (const group of activeGroups) {
       if (group.items) {
         const items = group.items;
         group.items = undefined;
