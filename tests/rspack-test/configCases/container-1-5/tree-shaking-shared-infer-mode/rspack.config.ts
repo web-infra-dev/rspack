@@ -32,7 +32,7 @@ export default defineConfig({
       exposes: {
         './App': './App.js',
       },
-      runtimePlugins: ['./runtime-plugin.js'],
+      runtimePlugins: ['./runtime-plugin.js', 'runtime-plugin'],
       shared: {
         '@scope-sc/ui-lib': {
           requiredVersion: '*',

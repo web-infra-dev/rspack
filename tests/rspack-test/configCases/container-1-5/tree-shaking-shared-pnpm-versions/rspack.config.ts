@@ -13,7 +13,7 @@ export default defineConfig({
   target: 'async-node',
   plugins: [
     new NormalModuleReplacementPlugin(
-      /[\\/]\.rspack-mf-runtime[\\/]/,
+      /[\\/]\.rspack-mf-runtime-/,
       ({ createData }) => {
         if (createData) {
           createData.context = resolve(import.meta.dirname, 'plugins');

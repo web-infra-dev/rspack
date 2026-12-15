@@ -590,14 +590,7 @@ module.exports = "data:,";
           .as_ref()
           .map(|d| d.resource().to_owned()),
         side_effects: resolved_side_effects,
-        context: resource_data.context().map(str::to_owned).or_else(|| {
-          // The virtual federation entry lives under node_modules, but its runtime
-          // plugin requests are relative to the compiler context.
-          (dependency_type == DependencyType::FederationRuntime
-            && scheme.is_none()
-            && data.build_context.fs.is_virtual(resource_data.path()?))
-          .then(|| self.options.context.to_string())
-        }),
+        context: resource_data.context().map(str::to_owned),
         parser_options: rule_options.parser.clone(),
         generator_options: rule_options.generator.clone(),
         resource_resolve_data: UniqueArc::into_arc(resource_data),
