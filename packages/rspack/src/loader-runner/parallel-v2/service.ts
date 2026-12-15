@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { MessagePort } from 'node:worker_threads';
 import {
   type CompilationId,
@@ -26,6 +27,7 @@ import {
 } from './protocol';
 
 const owner = getCompilerThreadId();
+const poolId = randomUUID();
 const workerServers = new Map<
   number,
   WorkerRpcServer<WorkerRpcRequest, WorkerRpcSyncRequest, never>
@@ -39,21 +41,51 @@ const ensureLoaderWorkerPool = () => {
   }
   ensureJsTaskPool(owner);
   ensureCompilerBridgeHost();
+  let createdPool: Tinypool | undefined;
   return (pool = createLoaderTinypool('parallelV2Worker.js', {
     ownerThreadId: owner,
+    poolId,
   })
     .then(async (workerPool) => {
-      await workerPool.run(undefined);
+      createdPool = workerPool;
+      let warmingUp = true;
+      let rejectWarmup: ((error: unknown) => void) | undefined;
+      const warmupError = new Promise<never>((_resolve, reject) => {
+        rejectWarmup = reject;
+      });
+      void warmupError.catch(() => {});
+
+      // Keep a pool-level `error` listener both during warm-up and after:
+      // Tinypool emits `error` on the pool whenever a worker without an active
+      // Tinypool task fails (including sibling workers booting during warm-up,
+      // and all native-MPMC tasks after warm-up).
+      workerPool.on('error', (error: unknown) => {
+        if (warmingUp) {
+          rejectWarmup?.(error);
+        }
+      });
+
+      const warmupRun = workerPool.run(undefined);
+      void warmupRun.catch(() => {});
+      try {
+        await Promise.race([warmupRun, warmupError]);
+      } finally {
+        warmingUp = false;
+      }
       return workerPool;
     })
-    .catch((error) => {
+    .catch(async (error) => {
       closeJsTaskPool(owner);
+      if (createdPool) {
+        await createdPool.destroy().catch(() => {});
+      }
       throw error;
     }));
 };
 
 type BridgeConnectMessage = {
   [BRIDGE_CONNECT_KEY]: true;
+  poolId: string;
   workerThreadId: number;
   port: MessagePort;
 };
@@ -180,7 +212,14 @@ function ensureCompilerBridgeHost(): void {
     if (!value || typeof value !== 'object' || !(BRIDGE_CONNECT_KEY in value)) {
       return;
     }
-    const { workerThreadId, port } = value as BridgeConnectMessage;
+    const {
+      poolId: messagePoolId,
+      workerThreadId,
+      port,
+    } = value as BridgeConnectMessage;
+    if (messagePoolId !== poolId) {
+      return;
+    }
     attachWorkerRequestPort(port, workerThreadId);
   });
 }
