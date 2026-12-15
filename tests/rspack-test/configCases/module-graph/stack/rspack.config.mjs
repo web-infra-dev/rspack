@@ -1,22 +1,36 @@
 import assert from 'node:assert/strict';
-import {
-  assertPluginStack,
-  moduleGraphUnavailable,
-} from '../../../fixtures/module-graph-stack.mjs';
+import path from 'node:path';
+
+const moduleGraphUnavailable =
+  'ModuleGraph is not available during module graph building phase';
+
+function assertPluginStack(error, method, caller) {
+  assert(error instanceof Error);
+  const lines = error.stack.split('\n');
+  const apiFrame = lines.findIndex((line) =>
+    line.startsWith(`    at ${method} (`),
+  );
+  const pluginFrame = lines.findIndex(
+    (line) =>
+      line.includes(caller) &&
+      line.includes(path.basename(import.meta.filename) + ':') &&
+      /^\s+at .*:\d+:\d+\)$/.test(line),
+  );
+  assert(apiFrame > 0 && pluginFrame > apiFrame, error.stack);
+}
 
 const exportsInfoUnavailable =
   'Exports info is not available while a compilation pass is updating it';
 
 function assertGraphError(method, message, fn) {
   assert.throws(fn, (error) => {
-    assertPluginStack(error, method, fn.name, import.meta.filename);
+    assertPluginStack(error, method, fn.name);
     assert.equal(error.message, message);
     return true;
   });
 }
 
 export default {
-  entry: '../../../fixtures/a.js',
   plugins: [
     (compiler) => {
       let checkedModule = false;

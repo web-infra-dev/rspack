@@ -5,7 +5,7 @@ export default ['layer', 'issuerLayer'].map((field) => ({
   description: 'SharePlugin rejects an empty ' + field,
   options() {
     return {
-      entry: './file',
+      entry: {},
       plugins: [
         new sharing.SharePlugin({
           enhanced: true,

@@ -3,7 +3,6 @@ import { createFsFromVolume, Volume } from 'memfs';
 import { sources } from '@rspack/core';
 
 export default {
-  entry: '../../../fixtures/a.js',
   output: { filename: 'main.js', compareBeforeEmit: false },
   plugins: [
     (compiler) => {

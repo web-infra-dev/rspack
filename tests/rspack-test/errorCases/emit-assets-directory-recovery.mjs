@@ -9,7 +9,8 @@ export default {
     'should report ENOENT from a write when the output directory exists',
   options(context) {
     return {
-      entry: '../a.js',
+      context: path.join(import.meta.dirname, 'emit-assets-directory-recovery'),
+      entry: './index.js',
       output: {
         path: context.getDist(),
         filename: 'main.js',

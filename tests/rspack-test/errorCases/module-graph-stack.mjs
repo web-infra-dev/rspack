@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
-import {
-  assertPluginStack,
-  moduleGraphUnavailable,
-} from '../fixtures/module-graph-stack.mjs';
+import path from 'node:path';
 
 let originalStack;
 
@@ -11,7 +8,10 @@ export default {
   description:
     'should preserve the original make error stack in the compiler callback',
   options() {
-    return { entry: '../a.js' };
+    return {
+      context: path.join(import.meta.dirname, 'module-graph-stack'),
+      entry: './index.js',
+    };
   },
   compiler(_, compiler) {
     compiler.hooks.thisCompilation.tap('ModuleGraphStack', (compilation) => {
@@ -31,15 +31,25 @@ export default {
   check({ errors }) {
     assert.equal(errors.length, 1);
     const [error] = errors;
-    assertPluginStack(
-      error,
-      'ModuleGraph.getIssuer',
-      'readIssuerDuringMake',
-      import.meta.filename,
+    assert(error instanceof Error);
+    const frames = error.stack.split('\n');
+    const apiFrame = frames.findIndex((line) =>
+      line.startsWith('    at ModuleGraph.getIssuer ('),
+    );
+    assert(apiFrame > 0, error.stack);
+    assert(
+      frames
+        .slice(apiFrame + 1)
+        .some((line) =>
+          /^\s+at .*readIssuerDuringMake.*module-graph-stack\.mjs:\d+:\d+\)$/.test(
+            line,
+          ),
+        ),
+      error.stack,
     );
     assert.equal(
       error.message.split('\n', 1)[0].trim(),
-      `× Error: ${moduleGraphUnavailable}`,
+      '× Error: ModuleGraph is not available during module graph building phase',
     );
     assert.equal(error.stack, originalStack);
   },

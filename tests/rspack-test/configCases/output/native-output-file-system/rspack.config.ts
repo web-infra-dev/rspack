@@ -3,8 +3,6 @@ import path from 'node:path';
 import { definePlugin } from '@rspack/cli';
 import type { Compiler, RspackOptions } from '@rspack/core';
 
-const entry = '../../../fixtures/a.js';
-
 type OutputCase = {
   name: string;
   clean?: NonNullable<RspackOptions['output']>['clean'];
@@ -149,7 +147,6 @@ export default (
     const outputPath = path.join(testPath, name);
     return {
       name,
-      entry,
       output: {
         path: outputPath,
         filename: 'bundle.js',
@@ -174,7 +171,6 @@ export default (
   }),
   {
     name: 'no-output',
-    entry,
     output: {
       path: path.join(testPath, 'no-output'),
       filename: 'bundle.js',
@@ -212,7 +208,6 @@ export default (
   {
     name: 'initialize',
     mode: 'none',
-    entry,
     output: { path: path.join(testPath, 'initialize'), filename: 'bundle.js' },
     plugins: [
       definePlugin((compiler) => {
