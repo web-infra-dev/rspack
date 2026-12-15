@@ -163,7 +163,8 @@ jobs:
           echo 'debug = false' >> Cargo.toml
 
       - name: Run watcher tests
-        run: cargo test -p rspack_watcher -- --nocapture
+        # Concurrent FSEvents tests can observe a directory change before its nested files.
+        run: cargo test -p rspack_watcher -- --nocapture ${{ runner.os == 'macOS' && '--test-threads=1' || '' }}
 
       - name: Run directory analyzer regression tests
         run: cargo test -p rspack_watcher_testing -- --nocapture
