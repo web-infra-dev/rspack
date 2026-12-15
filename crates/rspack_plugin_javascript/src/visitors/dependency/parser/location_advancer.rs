@@ -1,25 +1,5 @@
-use memchr;
 use rspack_core::{DependencyLocation, DependencyRange, RealDependencyLocation, SourcePosition};
 use simd_utf16_len::utf16_len;
-
-#[inline]
-fn count_newlines(bytes: &[u8]) -> usize {
-  let mut total = 0usize;
-  for block in bytes.chunks(255 * 32) {
-    let mut acc = [0u8; 32];
-    let (chunks, remainder) = block.as_chunks::<32>();
-    for chunk in chunks {
-      for (a, &b) in acc.iter_mut().zip(chunk) {
-        *a += u8::from(b == b'\n');
-      }
-    }
-    total += acc.iter().map(|&c| usize::from(c)).sum::<usize>();
-    for &b in remainder {
-      total += usize::from(b == b'\n');
-    }
-  }
-  total
-}
 
 /// Advances source positions incrementally to compute dependency locations efficiently.
 /// This optimization reduces repeated source scans when processing dependencies
@@ -56,7 +36,7 @@ impl DependencyLocationAdvancer {
     let bytes = segment.as_bytes();
 
     if let Some(last_idx) = memchr::memrchr(b'\n', bytes) {
-      let newline_count = 1 + count_newlines(&bytes[..last_idx]);
+      let newline_count = 1 + memchr::memchr_iter(b'\n', &bytes[..last_idx]).count();
       let line = from_pos
         .line
         .checked_add(u32::try_from(newline_count).ok()?)?;
