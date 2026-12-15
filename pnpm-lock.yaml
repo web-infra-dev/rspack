@@ -1282,6 +1282,15 @@ importers:
       babel-plugin-import:
         specifier: 'catalog:'
         version: 1.13.8(supports-color@8.1.1)
+      browserslist-config-mycompany:
+        specifier: link:./fixtures/browserslist-config/production
+        version: link:fixtures/browserslist-config/production
+      browserslist-config-mycompany1:
+        specifier: link:./fixtures/browserslist-config/test
+        version: link:fixtures/browserslist-config/test
+      browserslist-config-mycompany2:
+        specifier: link:./fixtures/browserslist-config/test
+        version: link:fixtures/browserslist-config/test
       bundle-loader:
         specifier: 'catalog:'
         version: 0.5.6
