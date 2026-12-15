@@ -4,6 +4,12 @@ use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 
 use crate::directory_watcher::DirectoryWatcher;
 
+pub(crate) enum FileLink {
+  Resolved(InternedPath),
+  // A failed realpath can preserve an existing subscription, never create one.
+  Dangling(InternedPath),
+}
+
 #[derive(Default)]
 pub(crate) struct ContextLinks {
   aliases: RwLock<InternedPathMap<InternedPathSet>>,
@@ -70,18 +76,22 @@ impl Drop for DirectoryLinks {
 }
 
 impl DirectoryWatcher {
-  /// Both existing and dangling file links supply a target path. Only clear
-  /// the alias when the entry no longer points to a tracked path.
   pub(crate) fn update_link(
     &mut self,
     index: &Arc<ContextLinks>,
     link: &InternedPath,
-    target: Option<InternedPath>,
+    target: Option<FileLink>,
   ) {
-    let Some(target) = target.filter(|_| self.nested_watching) else {
-      if let Some(links) = &mut self.links {
-        links.remove(link);
+    let target = target.filter(|_| self.nested_watching);
+    if let Some(links) = &mut self.links {
+      if let Some(FileLink::Resolved(path) | FileLink::Dangling(path)) = &target
+        && links.targets.get(link) == Some(path)
+      {
+        return;
       }
+      links.remove(link);
+    }
+    let Some(FileLink::Resolved(target)) = target else {
       return;
     };
     let links = self.links.get_or_insert_with(|| {
@@ -90,10 +100,6 @@ impl DirectoryWatcher {
         targets: InternedPathMap::default(),
       })
     });
-    if links.targets.get(link) == Some(&target) {
-      return;
-    }
-    links.remove(link);
     links.targets.insert(link.clone(), target.clone());
     index
       .aliases

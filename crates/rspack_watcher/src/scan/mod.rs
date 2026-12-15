@@ -1,5 +1,6 @@
 mod directory;
 mod fs;
+pub(crate) use fs::{ContextLink, resolve_context_link};
 mod task;
 
 use std::{collections::VecDeque, sync::Arc};

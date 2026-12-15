@@ -1,12 +1,8 @@
 use std::{io::ErrorKind, time::SystemTime};
 
-use rspack_paths::{AssertUtf8, InternedPath, Utf8PathBuf as PathBuf};
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
 
-use crate::{
-  link_resolver::{LinkResolution, LinkResolver},
-  time::metadata_mtime,
-  watcher_manager::os_dir_path,
-};
+use crate::{context_links::FileLink, time::metadata_mtime, watcher_manager::os_dir_path};
 
 pub(super) const EBUSY_MAX_RETRIES: u32 = 5;
 
@@ -21,7 +17,7 @@ pub(super) enum ScannedEntryKind {
 }
 
 pub(super) struct ScannedEntry {
-  pub(super) link_target: Option<InternedPath>,
+  pub(super) link_target: Option<FileLink>,
   pub(super) path: InternedPath,
   pub(super) kind: ScannedEntryKind,
 }
@@ -50,6 +46,49 @@ pub(super) fn is_retryable_ebusy(err: &std::io::Error) -> bool {
   false
 }
 
+pub(crate) enum ContextLink {
+  File(FileLink),
+  Directory(std::fs::Metadata),
+}
+
+/// Like Watchpack's DirectoryWatcher, only subscribe to a real external file.
+/// When a target disappears, use the link text solely to check whether a
+/// previous subscription still matches, including across a context rescan.
+pub(crate) fn resolve_context_link(
+  os_path: &Path,
+  path: &InternedPath,
+  real_dir: &Path,
+) -> Option<ContextLink> {
+  let resolved = std::fs::canonicalize(os_path).and_then(|target| {
+    let meta = std::fs::metadata(&target)?;
+    Ok((target, meta))
+  });
+  let (target, meta) = match resolved {
+    Ok((target, meta)) => (
+      crate::link_resolver::strip_windows_verbatim(target.assert_utf8()),
+      meta,
+    ),
+    Err(err) if err.kind() == ErrorKind::NotFound => {
+      let candidate = crate::link_resolver::LinkResolver::default().resolve(path);
+      return Some(ContextLink::File(FileLink::Dangling(candidate[0].clone())));
+    }
+    Err(_) => return None,
+  };
+  let into_own_directory = target.parent() == Some(real_dir);
+  let above_itself = path
+    .file_name()
+    .is_some_and(|name| real_dir.join(name).starts_with(&target));
+  if into_own_directory || above_itself {
+    return None;
+  }
+  if meta.is_dir() {
+    return Some(ContextLink::Directory(meta));
+  }
+  meta
+    .is_file()
+    .then(|| ContextLink::File(FileLink::Resolved(InternedPath::from(target))))
+}
+
 fn metadata_birthtime(meta: &std::fs::Metadata) -> SystemTime {
   meta
     .created()
@@ -58,7 +97,7 @@ fn metadata_birthtime(meta: &std::fs::Metadata) -> SystemTime {
 }
 
 fn stat_scanned_entry(
-  resolver: Option<&mut LinkResolver>,
+  real_dir: Option<&PathBuf>,
   path: InternedPath,
   follow_target_mtime: bool,
 ) -> Option<ScannedEntry> {
@@ -66,19 +105,21 @@ fn stat_scanned_entry(
   let own = std::fs::symlink_metadata(&*os_path).ok()?;
   let is_symlink = own.file_type().is_symlink();
 
-  let link_target = if is_symlink && let Some(resolver) = resolver {
-    let resolution = resolver.resolve_context_link(&path);
-    if let LinkResolution::Directory(meta) = resolution {
-      return Some(ScannedEntry {
-        path,
-        link_target: None,
-        kind: ScannedEntryKind::Directory {
-          birthtime: metadata_birthtime(&meta),
-          mtime: meta.modified().ok(),
-        },
-      });
+  let link_target = if is_symlink && let Some(real_dir) = real_dir {
+    match resolve_context_link(&os_path, &path, real_dir.as_path()) {
+      Some(ContextLink::Directory(meta)) => {
+        return Some(ScannedEntry {
+          path,
+          link_target: None,
+          kind: ScannedEntryKind::Directory {
+            birthtime: metadata_birthtime(&meta),
+            mtime: meta.modified().ok(),
+          },
+        });
+      }
+      Some(ContextLink::File(target)) => Some(target),
+      None => None,
     }
-    resolution.file_target()
   } else {
     None
   };
@@ -160,7 +201,7 @@ pub(super) fn read_single_directory_paths(
 }
 
 pub(super) fn stat_accepted_entries(
-  mut resolver: Option<LinkResolver>,
+  real_dir: Option<&PathBuf>,
   paths: Vec<InternedPath>,
   watched_paths: &rspack_paths::InternedPathSet,
   follow_symlinks: bool,
@@ -168,7 +209,7 @@ pub(super) fn stat_accepted_entries(
   let mut entries = Vec::with_capacity(paths.len());
   for path in paths {
     let follow_target_mtime = !follow_symlinks && watched_paths.contains(&path);
-    if let Some(entry) = stat_scanned_entry(resolver.as_mut(), path, follow_target_mtime) {
+    if let Some(entry) = stat_scanned_entry(real_dir, path, follow_target_mtime) {
       entries.push(entry);
     }
   }
