@@ -1,5 +1,5 @@
 use std::sync::{
-  Arc, RwLock,
+  Arc, OnceLock, RwLock,
   atomic::{AtomicBool, Ordering},
 };
 
@@ -13,6 +13,7 @@ use get_mode::*;
 use get_side_effects_connection_state::*;
 use module_graph_hash::*;
 use rspack_intern::{Atom, IndexAtomSet};
+use rspack_util::fx_hash::FxDashMap;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::{
@@ -31,6 +32,7 @@ pub struct ModuleGraphCacheArtifactInner {
   get_mode_cache: GetModeCache,
   determine_export_assignments_cache: DetermineExportAssignmentsCache,
   get_exports_type_cache: GetExportsTypeCache,
+  esm_export_this_free: OnceLock<FxDashMap<ExportInfo, Option<bool>>>,
   get_side_effects_connection_state_cache: GetSideEffectsConnectionStateCache,
   concatenated_module_entries: ConcatenatedModuleEntriesCache,
   module_graph_hash_cache: ModuleGraphHashCache,
@@ -41,6 +43,9 @@ impl ModuleGraphCacheArtifactInner {
     self.get_mode_cache.freeze();
     self.determine_export_assignments_cache.freeze();
     self.get_exports_type_cache.freeze();
+    if let Some(bindings) = self.esm_export_this_free.get() {
+      bindings.clear();
+    }
     self.get_side_effects_connection_state_cache.freeze();
     self.concatenated_module_entries.freeze();
     self.module_graph_hash_cache.freeze();
@@ -49,6 +54,22 @@ impl ModuleGraphCacheArtifactInner {
 
   pub fn unfreeze(&self) {
     self.freezed.store(false, Ordering::Release);
+  }
+
+  /// None means the export could not be resolved through ESM bindings alone.
+  pub fn cached_esm_export_this_free(
+    &self,
+    export: ExportInfo,
+    resolve: impl FnOnce() -> Option<bool>,
+  ) -> Option<bool> {
+    if !self.freezed.load(Ordering::Acquire) {
+      return resolve();
+    }
+    *self
+      .esm_export_this_free
+      .get_or_init(Default::default)
+      .entry(export)
+      .or_insert_with(resolve)
   }
 
   pub fn cached_get_exports_type<F: FnOnce() -> ExportsType>(

@@ -37,7 +37,7 @@ use swc_next_ecma_ast::{
   ArrayPattern, AssignmentPattern, Ast, BindingIdentifier, BindingPattern, BindingPatternData,
   BindingRestElement, CallExpression, Decl, DeclData, Expr, ExprData, GetSpan, IdentifierReference,
   MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
-  SourceType, Span, ThisExpression,
+  SourceType, Span, SymbolId, ThisExpression,
 };
 pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
@@ -517,6 +517,9 @@ pub struct JavascriptParser<'parser> {
   pub(crate) in_short_hand: bool,
   pub(crate) in_assignment_pattern: bool,
   pub(crate) in_tagged_template_tag: bool,
+  /// The key and whether the object is the call receiver while walking `obj[key]`.
+  pub(crate) computed_member: Option<(IdentifierReference, bool)>,
+  pub(crate) namespace_keys: Option<FxHashMap<SymbolId, &'parser str>>,
   pub(crate) member_expr_in_optional_chain: bool,
   pub(crate) semicolons: &'parser mut FxHashSet<u32>,
   pub(crate) statement_path: Vec<StatementPath>,
@@ -709,6 +712,8 @@ impl<'parser> JavascriptParser<'parser> {
       top_level_scope: TopLevelScope::Top,
       is_esm: matches!(module_type, ModuleType::JsEsm),
       in_tagged_template_tag: false,
+      computed_member: None,
+      namespace_keys: None,
       definitions_db,
       top_level_definitions,
       plugin_drive,
