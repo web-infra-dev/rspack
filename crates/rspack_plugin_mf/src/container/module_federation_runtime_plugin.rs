@@ -8,7 +8,8 @@ use rspack_core::{
   AsyncModulesArtifact, BoxDependency, ChunkUkey, Compilation,
   CompilationAdditionalTreeRuntimeRequirements, CompilationFinishModules, CompilationParams,
   CompilerCompilation, CompilerFinishMake, DependencyType, EntryOptions, ExportsInfoArtifact,
-  Plugin, RuntimeGlobals, RuntimeModule, SideEffectsStateArtifact,
+  ModuleFactoryCreateData, NormalModuleCreateData, NormalModuleFactoryAfterResolve, Plugin,
+  RuntimeGlobals, RuntimeModule, SideEffectsStateArtifact,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
@@ -60,6 +61,25 @@ async fn compilation(
     params.normal_module_factory.clone(),
   );
   Ok(())
+}
+
+#[plugin_hook(NormalModuleFactoryAfterResolve for ModuleFederationRuntimePlugin)]
+async fn after_resolve(
+  &self,
+  data: &mut ModuleFactoryCreateData,
+  create_data: &mut NormalModuleCreateData,
+) -> Result<Option<bool>> {
+  if matches!(
+    data.dependencies[0].dependency_type(),
+    DependencyType::FederationRuntime
+  ) && let Some(path) = create_data.resource_resolve_data().path()
+    && data.build_context.fs.is_virtual(path)
+  {
+    // The virtual runtime lives under node_modules. Resolve its imports from the
+    // compiler context while keeping the original requests available to aliases.
+    create_data.context = Some(data.build_context.compiler_options.context.to_string());
+  }
+  Ok(None)
 }
 
 #[plugin_hook(CompilationAdditionalTreeRuntimeRequirements for ModuleFederationRuntimePlugin)]
@@ -135,6 +155,11 @@ impl Plugin for ModuleFederationRuntimePlugin {
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
+
+    ctx
+      .normal_module_factory_hooks
+      .after_resolve
+      .tap(after_resolve::new(self));
 
     ctx
       .compilation_hooks
