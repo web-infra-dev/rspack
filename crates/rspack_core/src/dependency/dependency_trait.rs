@@ -175,6 +175,10 @@ pub trait Dependency:
   fn lazy_until(&self) -> Option<LazyUntil> {
     None
   }
+
+  fn forwards_this_free(&self) -> bool {
+    true
+  }
 }
 
 impl dyn Dependency + '_ {

@@ -58,14 +58,10 @@ exports.assignedTwice = function () {
 	return this;
 };
 
-exports.destructured = function () {
+exports.assignedTwiceThisFree = function () {
 	return "first";
 };
-[exports.destructured] = [
-	function () {
-		return this;
-	}
-];
+exports.assignedTwiceThisFree = () => "second";
 
 exports.definedAgain = function () {
 	return "first";
@@ -75,12 +71,3 @@ Object.defineProperty(exports, "definedAgain", {
 		return this;
 	}
 });
-
-exports.writtenByMethod = function () {
-	return "first";
-};
-exports.install = function () {
-	this.writtenByMethod = function () {
-		return this;
-	};
-};

@@ -1,16 +1,14 @@
-use rspack_util::swc::AstSubRangeExt;
+use rspack_util::swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key};
 use rustc_hash::FxHashMap;
 use swc_next_ecma_ast::{
-  AssignmentExpression, AssignmentOperator, Ast, CallExpression, DeclData,
-  ExportDefaultDeclarationKindData, Expr, ExprData, Function, IdentifierReference, JsxElementName,
-  JsxElementNameData, JsxIdentifier, JsxMemberExpressionObject, JsxMemberExpressionObjectData,
-  MemberExpression, PropertyDefinition, PropertyKeyData, SimpleAssignmentTarget,
-  SimpleAssignmentTargetData, StaticBlock, Stmt, StmtData, SubRange, SymbolId, ThisExpression,
-  UnaryOperator, Visit, VisitWith,
+  AssignmentOperator, Ast, DeclData, ExportDefaultDeclarationKindData, Expr, ExprData, Function,
+  IdentifierReference, JsxElementName, JsxElementNameData, JsxIdentifier,
+  JsxMemberExpressionObject, JsxMemberExpressionObjectData, PropertyDefinition, PropertyKind,
+  StaticBlock, Stmt, StmtData, SubRange, SymbolId, ThisExpression, UnaryOperator, Visit, VisitWith,
 };
 use swc_next_ecma_semantic::{NameResolution, scope::ScopeKind};
 
-use super::{JavascriptParser, member_property_to_atom};
+use super::JavascriptParser;
 use crate::{Atom, visitors::dependency::ParsedJavaScriptAst};
 
 #[derive(Debug, Clone, Copy)]
@@ -20,24 +18,19 @@ enum TopLevelFunction {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct ThisFreeExports {
+pub(super) struct ThisFreeState {
   top_level_functions: Option<FxHashMap<Atom, TopLevelFunction>>,
   pending: Vec<(usize, Atom)>,
-  common_js: CommonJsThisFreeExports,
+  common_js: CommonJsThisFreeState,
 }
 
-/// CommonJS export assignments whose value is a this-free function.
-///
-/// A candidate is only a proposal. The final decision in
-/// [`JavascriptParser::take_this_free_common_js_dependencies`] also requires
-/// that the candidate is the only write to its export name.
 #[derive(Debug, Default)]
-struct CommonJsThisFreeExports {
-  /// Dependency index and export name of each candidate assignment.
-  candidates: Vec<(usize, Atom)>,
-  /// An export write was seen that the final scan can not see, so no export
-  /// of this module is this-free.
-  unknown: bool,
+struct CommonJsThisFreeState {
+  /// Dependency index and export name (`None` for `module.exports = require(...)`).
+  candidates: Vec<(usize, Option<Atom>)>,
+  writes: FxHashMap<Atom, usize>,
+  replaced: bool,
+  disabled: bool,
 }
 
 struct ThisExpressionFinder<'a> {
@@ -224,185 +217,6 @@ fn is_undefined_value(ast: &Ast, expr: Expr) -> bool {
   )
 }
 
-fn unwrap_simple_assignment_target(ast: &Ast, target: SimpleAssignmentTarget) -> Expr {
-  let expr = match ast.simple_assignment_target_data(target) {
-    SimpleAssignmentTargetData::IdentifierReference(identifier) => {
-      Expr::IdentifierReference(identifier)
-    }
-    SimpleAssignmentTargetData::MemberExpression(member) => Expr::MemberExpression(member),
-    SimpleAssignmentTargetData::TsAsExpression(inner) => inner.expression(ast),
-    SimpleAssignmentTargetData::TsSatisfiesExpression(inner) => inner.expression(ast),
-    SimpleAssignmentTargetData::TsTypeAssertion(inner) => inner.expression(ast),
-    SimpleAssignmentTargetData::TsNonNullExpression(inner) => inner.expression(ast),
-  };
-  unwrap_value_expression(ast, expr)
-}
-
-fn static_member_name(ast: &Ast, member: MemberExpression) -> Option<Atom> {
-  match ast.property_key_data(member.property(ast)) {
-    PropertyKeyData::IdentifierName(name) if !member.computed(ast) => {
-      Some(Atom::from(ast.get_utf8(name.name(ast))))
-    }
-    PropertyKeyData::Expr(expr) if member.computed(ast) => member_property_to_atom(ast, expr),
-    _ => None,
-  }
-}
-
-fn is_identifier_named(ast: &Ast, expr: Expr, name: &str) -> bool {
-  matches!(
-    ast.expr_data(unwrap_value_expression(ast, expr)),
-    ExprData::IdentifierReference(identifier) if ast.get_utf8(identifier.name(ast)) == name
-  )
-}
-
-/// Counts the writes to each property of a CommonJS exports object.
-///
-/// The scan is conservative. It treats every `exports` and `module`
-/// identifier as the CommonJS one, even when a local binding shadows it, and it
-/// treats every `this` as the exports object, because a function called as
-/// `exports.fn()` receives the exports object as `this`.
-struct CommonJsExportWriteScanner<'a> {
-  ast: &'a Ast<'a>,
-  writes: FxHashMap<Atom, usize>,
-  /// A write to an unknown property, or a replacement of the whole exports
-  /// object.
-  unknown: bool,
-}
-
-impl CommonJsExportWriteScanner<'_> {
-  /// `exports`, `module.exports`, `module[...]`, or `this`.
-  fn is_exports_object(&self, expr: Expr) -> bool {
-    let ast = self.ast;
-    match ast.expr_data(unwrap_value_expression(ast, expr)) {
-      ExprData::IdentifierReference(identifier) => ast.get_utf8(identifier.name(ast)) == "exports",
-      ExprData::ThisExpression(_) => true,
-      ExprData::MemberExpression(member) => self.is_module_exports(member),
-      _ => false,
-    }
-  }
-
-  /// `module.exports`, or `module[...]` with a key that is not known.
-  fn is_module_exports(&self, member: MemberExpression) -> bool {
-    is_identifier_named(self.ast, member.object(self.ast), "module")
-      && static_member_name(self.ast, member).is_none_or(|name| name == "exports")
-  }
-
-  fn record_write(&mut self, name: Option<Atom>) {
-    match name {
-      Some(name) => *self.writes.entry(name).or_default() += 1,
-      None => self.unknown = true,
-    }
-  }
-
-  fn record_target_write(&mut self, target: Expr) {
-    let ast = self.ast;
-    match ast.expr_data(target) {
-      ExprData::IdentifierReference(identifier) => {
-        // `exports = ...` and `module = ...` change which object later
-        // writes go to.
-        let name = ast.get_utf8(identifier.name(ast));
-        if name == "exports" || name == "module" {
-          self.unknown = true;
-        }
-      }
-      ExprData::MemberExpression(member) => {
-        if self.is_module_exports(member) {
-          // `module.exports = ...`
-          self.unknown = true;
-        } else if self.is_exports_object(member.object(ast)) {
-          self.record_write(static_member_name(ast, member));
-        }
-      }
-      _ => {}
-    }
-  }
-
-  /// The export name that a call defines on an exports object:
-  /// `Object.defineProperty(exports, "name", ...)`,
-  /// `Reflect.defineProperty(exports, "name", ...)` and
-  /// `exports.__defineGetter__("name", ...)`. Other `Object` and `Reflect`
-  /// calls that receive an exports object can change any property.
-  fn record_call_write(&mut self, call: CallExpression) {
-    let ast = self.ast;
-    let Some(callee) = unwrap_value_expression(ast, call.callee(ast)).as_member_expression(ast)
-    else {
-      return;
-    };
-    let arguments = call.arguments(ast);
-    let argument = |index: usize| {
-      arguments
-        .get_node(ast, index)
-        .and_then(|argument| argument.as_expr(ast))
-    };
-    let name_argument = |index: usize| {
-      argument(index).and_then(|expr| match ast.expr_data(expr) {
-        ExprData::StringLiteral(_) | ExprData::TemplateLiteral(_) | ExprData::NumericLiteral(_) => {
-          member_property_to_atom(ast, expr)
-        }
-        _ => None,
-      })
-    };
-    let method = static_member_name(ast, callee);
-    let object = callee.object(ast);
-    if is_identifier_named(ast, object, "Object") || is_identifier_named(ast, object, "Reflect") {
-      let receives_exports = ast
-        .nodes(arguments)
-        .filter_map(|argument| argument.as_expr(ast))
-        .any(|argument| self.is_exports_object(argument));
-      if !receives_exports {
-        return;
-      }
-      if method.as_deref() == Some("defineProperty")
-        && argument(0).is_some_and(|target| self.is_exports_object(target))
-      {
-        self.record_write(name_argument(1));
-      } else {
-        self.unknown = true;
-      }
-    } else if self.is_exports_object(object)
-      && matches!(
-        method.as_deref(),
-        Some("__defineGetter__" | "__defineSetter__")
-      )
-    {
-      self.record_write(name_argument(0));
-    }
-  }
-}
-
-impl<'a> Visit<'a> for CommonJsExportWriteScanner<'a> {
-  fn ast(&self) -> &Ast<'a> {
-    self.ast
-  }
-
-  fn visit_assignment_expression(&mut self, node: AssignmentExpression) {
-    let ast = self.ast;
-    // A write of `undefined` is not counted. Calling `undefined` throws with
-    // and without the `(0, fn)()` wrapper.
-    if node.operator(ast) == AssignmentOperator::Assign
-      && is_undefined_value(ast, node.right(ast))
-      && let Some(target) = node.left(ast).as_simple_assignment_target(ast)
-      && let Some(member) = unwrap_simple_assignment_target(ast, target).as_member_expression(ast)
-      && !self.is_module_exports(member)
-    {
-      member.visit_children_with(self);
-      node.right(ast).visit_with(self);
-      return;
-    }
-    node.visit_children_with(self);
-  }
-
-  fn visit_simple_assignment_target(&mut self, node: SimpleAssignmentTarget) {
-    self.record_target_write(unwrap_simple_assignment_target(self.ast, node));
-    node.visit_children_with(self);
-  }
-
-  fn visit_call_expression(&mut self, node: CallExpression) {
-    self.record_call_write(node);
-    node.visit_children_with(self);
-  }
-}
-
 impl JavascriptParser<'_> {
   /// The symbol of the top-level binding `name` when its value is always a
   /// function that does not use `this`.
@@ -413,7 +227,7 @@ impl JavascriptParser<'_> {
     let parsed = self.ast;
     let ast = parsed.ast;
     let functions = self
-      .this_free_exports
+      .this_free
       .top_level_functions
       .get_or_insert_with(|| collect_top_level_functions(ast, parsed.program.body(ast)));
     let this_free = match functions.get(name) {
@@ -425,6 +239,10 @@ impl JavascriptParser<'_> {
       return None;
     }
     unwritten_top_level_symbol(parsed, name)
+  }
+
+  pub(crate) fn is_undefined_value(&self, expr: Expr) -> bool {
+    is_undefined_value(self.ast.ast, expr)
   }
 
   pub(crate) fn is_this_free_top_level_function(&mut self, name: &Atom) -> bool {
@@ -468,68 +286,89 @@ impl JavascriptParser<'_> {
     self.this_free_top_level_symbol(&name) == Some(symbol)
   }
 
-  /// Records a CommonJS export assignment whose value is this-free. Call it
-  /// just before the parser adds the `CommonJsExportsDependency`.
-  pub(crate) fn record_this_free_common_js_export(&mut self, name: Atom) {
-    if self.active_synthetic_ast.is_some() || self.collecting_dependencies_for_block.is_some() {
-      // The final scan reads only the module AST, and block dependencies
-      // are stored apart from the module dependencies.
-      self.this_free_exports.common_js.unknown = true;
+  pub(crate) fn is_detached_code(&self) -> bool {
+    self.active_synthetic_ast.is_some() || self.collecting_dependencies_for_block.is_some()
+  }
+
+  /// Records a CommonJS export dependency candidate (`None` for a whole-object
+  /// `module.exports = require(...)` forward). Call it just before adding the
+  /// dependency to the parser.
+  pub(crate) fn record_this_free_common_js_export(&mut self, name: Option<Atom>) {
+    if self.is_detached_code() {
       return;
     }
     let index = self.next_dependency_idx();
-    self
-      .this_free_exports
-      .common_js
-      .candidates
-      .push((index, name));
+    self.this_free.common_js.candidates.push((index, name));
   }
 
-  /// Marks an export write that the final scan can not see.
-  pub(crate) fn record_unknown_common_js_export_write(&mut self) {
-    if self.active_synthetic_ast.is_some() {
-      self.this_free_exports.common_js.unknown = true;
+  pub(crate) fn record_common_js_export_write(&mut self, names: &[Atom]) {
+    if let Some(name) = names.first() {
+      *self
+        .this_free
+        .common_js
+        .writes
+        .entry(name.clone())
+        .or_default() += 1;
     }
   }
 
-  /// The indexes of the candidate dependencies whose export is this-free.
-  ///
-  /// A candidate is accepted only when the module keeps its CommonJS exports
-  /// analysis, has no direct `eval`, and the candidate is the only write to
-  /// its export name.
-  pub(crate) fn take_this_free_common_js_dependencies(&mut self) -> Vec<(usize, Atom)> {
-    let state = std::mem::take(&mut self.this_free_exports.common_js);
-    if state.candidates.is_empty()
-      || state.unknown
-      || self.parser_exports_state != Some(true)
-      || self.build_info.has_direct_eval
+  pub(crate) fn record_common_js_module_exports_replace(&mut self) {
+    self.this_free.common_js.replaced = true;
+  }
+
+  pub(crate) fn disable_common_js_exports_this_free(&mut self) {
+    self.this_free.common_js.disabled = true;
+  }
+
+  pub(crate) fn take_this_free_common_js_dependencies(&mut self) -> Vec<usize> {
+    let state = std::mem::take(&mut self.this_free.common_js);
+    if state.disabled || self.parser_exports_state != Some(true) || self.build_info.has_direct_eval
     {
-      return Vec::new();
-    }
-    let parsed = self.ast;
-    let mut scanner = CommonJsExportWriteScanner {
-      ast: parsed.ast,
-      writes: FxHashMap::default(),
-      unknown: false,
-    };
-    parsed.program.visit_with(&mut scanner);
-    if scanner.unknown {
       return Vec::new();
     }
     state
       .candidates
       .into_iter()
-      .filter(|(_, name)| scanner.writes.get(name) == Some(&1))
+      .filter(|(_, name)| match name {
+        Some(name) => !state.replaced && state.writes.get(name) == Some(&1),
+        None => state.writes.is_empty(),
+      })
+      .map(|(index, _)| index)
       .collect()
+  }
+
+  pub(crate) fn is_this_free_property_descriptor(&mut self, descriptor: Expr) -> bool {
+    let ast = self.ast.ast;
+    let Some(object) = unwrap_value_expression(ast, descriptor).as_object_expression(ast) else {
+      return false;
+    };
+    ast.nodes(object.properties(ast)).all(|property| {
+      let Some(property) = property.as_object_property(ast) else {
+        return false;
+      };
+      if property.kind(ast) != PropertyKind::Init {
+        return false;
+      }
+      let name = match classify_property_key(ast, property.key(ast)) {
+        PropertyKeyValue::IdentifierName(identifier) => Some(ast.get_utf8(identifier.name(ast))),
+        PropertyKeyValue::StringLiteral(string) => ast.get_wtf8(string.value(ast)).as_str(),
+        _ => None,
+      };
+      match name {
+        Some("get" | "set") => self.is_this_free_value(property.value(ast)),
+        Some("__proto__") | None => false,
+        Some(_) => true,
+      }
+    })
   }
 
   pub(crate) fn record_next_this_free_dependency(&mut self, binding: Atom) {
     let index = self.next_dependency_idx();
-    self.this_free_exports.pending.push((index, binding));
+    self.this_free.pending.push((index, binding));
   }
 
   pub(crate) fn take_mutated_this_free_dependencies(&mut self) -> Vec<usize> {
-    let pending = std::mem::take(&mut self.this_free_exports.pending);
+    let pending = std::mem::take(&mut self.this_free.pending);
     let build_info = &self.build_info;
     pending
       .into_iter()

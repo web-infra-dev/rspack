@@ -20,7 +20,11 @@ it("should drop the indirect call wrapper only for this-free CommonJS exports", 
 		// With concatenateModules, the re-export is rendered as the target export.
 		["(?:reexport|functions)", "(?:reexportedPlain|plainFunction)"],
 		["react_like", "useState"],
-		["react_like", "jsx"]
+		["react_like", "jsx"],
+		["(?:named_reexport|named_target)", "(?:namedReexport|namedTarget)"],
+		["written_by_method", "untouchedByMethod"],
+		["required_elsewhere", "requiredElsewhere"],
+		["namespace_imported", "namespaceImported"]
 	]) {
 		expect(source).toMatch(bareCall(module, name));
 		expect(source).not.toMatch(wrappedCall(module, name));
@@ -31,13 +35,31 @@ it("should drop the indirect call wrapper only for this-free CommonJS exports", 
 		["functions", "localThis"],
 		["functions", "reassignedLocal"],
 		["functions", "assignedTwice"],
-		["functions", "destructured"],
 		["functions", "definedAgain"],
-		["functions", "writtenByMethod"],
+		["destructured", "destructured"],
+		["destructured", "destructuredNeighbor"],
+		["written_by_method", "writtenByMethod"],
+		["written_internally", "writtenInternally"],
+		["getter_write", "viaGetter"],
 		["escaped", "escapedFunction"],
 		["eval_module", "evalNeighbor"],
 		["annex_b", "annexB"],
-		["(?:reexport|functions)", "(?:reexportedThis|usesThis)"]
+		["(?:reexport|functions)", "(?:reexportedThis|usesThis)"],
+		["same_file_overwrite", "sameFileOverwrite"],
+		["module_exports_overwrite", "moduleExportsOverwrite"],
+		["object_assign_overwrite", "objectAssignOverwrite"],
+		["local_then_forward", "localThenForward"],
+		["replaced_by_forward", "replacedByForward"],
+		["functions", "assignedTwiceThisFree"],
+		["forwarded_through_this", "forwardedThroughThis"],
+		["named_forward_written", "namedForwardWritten"],
+		["(?:reexport_overwrite|same_file_overwrite)", "(?:reexportedOverwrite|sameFileOverwrite)"],
+		["sub_forward_overwrite", "subForwardOverwrite"],
+		["conditional_sub_forward", "conditionalSubForward"],
+		["nested_ns_overwrite", "nestedNsOverwrite"],
+		["nested_ns_prop_overwrite", "nestedNsProp"],
+		["descriptor_accessor", "viaDescriptorAccessor"],
+		["descriptor_proto", "viaDescriptorProto"]
 	]) {
 		expect(source).toMatch(wrappedCall(module, name));
 		expect(source).not.toMatch(bareCall(module, name));

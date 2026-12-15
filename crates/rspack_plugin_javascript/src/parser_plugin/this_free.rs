@@ -4,7 +4,8 @@ use super::DEFAULT_STAR_JS_WORD;
 use crate::{
   Atom,
   dependency::{
-    CommonJsExportsDependency, ESMExportExpressionDependency, ESMExportSpecifierDependency,
+    CommonJsExportRequireDependency, CommonJsExportsDependency, ESMExportExpressionDependency,
+    ESMExportSpecifierDependency,
   },
   visitors::{JavascriptParser, is_this_free_function, is_this_free_function_expression},
 };
@@ -64,14 +65,13 @@ pub(super) fn finish_this_free_exports(parser: &mut JavascriptParser) {
 }
 
 pub(super) fn finish_this_free_common_js_exports(parser: &mut JavascriptParser) {
-  for (index, name) in parser.take_this_free_common_js_dependencies() {
-    let Some(dependency) = parser
-      .get_dependency_mut(index)
-      .and_then(|dependency| dependency.downcast_mut::<CommonJsExportsDependency>())
-    else {
+  for index in parser.take_this_free_common_js_dependencies() {
+    let Some(dependency) = parser.get_dependency_mut(index) else {
       continue;
     };
-    if dependency.names() == [name] {
+    if let Some(dependency) = dependency.downcast_mut::<CommonJsExportsDependency>() {
+      dependency.set_this_free();
+    } else if let Some(dependency) = dependency.downcast_mut::<CommonJsExportRequireDependency>() {
       dependency.set_this_free();
     }
   }

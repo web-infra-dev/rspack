@@ -39,6 +39,7 @@ use swc_next_ecma_ast::{
   MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
   SourceType, Span, ThisExpression,
 };
+use walk_this::ThisFreeState;
 pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
 use crate::{
@@ -540,7 +541,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) collecting_dependencies_for_block: Option<usize>,
   pub(crate) dependencies_in_branch_guard: Option<FxHashMap<DependencyRange, DependencyId>>,
   pub(crate) current_branch_guard: Option<DependencyBranchGuard>,
-  this_free_exports: walk_this::ThisFreeExports,
+  this_free: ThisFreeState,
 }
 
 impl<'parser> JavascriptParser<'parser> {
@@ -757,7 +758,7 @@ impl<'parser> JavascriptParser<'parser> {
       block_parents: Vec::new(),
       dependencies_in_branch_guard: None,
       current_branch_guard: None,
-      this_free_exports: Default::default(),
+      this_free: Default::default(),
     }
   }
 

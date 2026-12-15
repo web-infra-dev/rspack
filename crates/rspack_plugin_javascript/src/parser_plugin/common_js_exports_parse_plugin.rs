@@ -174,7 +174,9 @@ fn handle_assign_export(
   if parser.is_esm {
     return None;
   }
-  parser.record_unknown_common_js_export_write();
+  if remaining.first().is_some_and(|name| name == "__proto__") || parser.is_detached_code() {
+    parser.disable_common_js_exports_this_free();
+  }
   let assign_span = assign_expr.span(parser.ast.ast);
   if (remaining.is_empty() || remaining.first().is_some_and(|i| i != "__esModule"))
     && let Some((arg, ids)) = parse_require_call(parser, assign_expr.right(parser.ast.ast))
@@ -192,15 +194,19 @@ fn handle_assign_export(
     // module.exports.aaa = require('xx');
     // this.aaa = require('xx');
     let range: DependencyRange = assign_span.into();
-    parser.add_dependency(BoxDependency::new(CommonJsExportRequireDependency::new(
+    let result_used = !parser.is_statement_level_expression(assign_span);
+    let has_ids = !ids.is_empty();
+    let dependency = CommonJsExportRequireDependency::new(
       arg.string().to_owned(),
       parser.in_try,
       range,
       base,
       remaining.to_vec(),
       ids,
-      !parser.is_statement_level_expression(assign_span),
-    )));
+      result_used,
+    );
+    track_export_require(parser, remaining, has_ids, result_used);
+    parser.add_dependency(BoxDependency::new(dependency));
     return Some(true);
   }
 
@@ -223,27 +229,68 @@ fn handle_assign_export(
       Some(assign_expr.right(parser.ast.ast)),
     );
   }
+  // exports.a = 1;
+  // module.exports.a = 1;
+  // this.a = 1;
+  let dependency = CommonJsExportsDependency::new(
+    assign_expr.left(parser.ast.ast).span(parser.ast.ast).into(),
+    None,
+    base,
+    remaining.to_owned(),
+  );
+  track_export_value(parser, assign_expr, remaining, base);
+  parser.add_dependency(BoxDependency::new(dependency));
+  parser.walk_expression(assign_expr.right(parser.ast.ast));
+  Some(true)
+}
+
+fn track_export_require(
+  parser: &mut JavascriptParser,
+  remaining: &[Atom],
+  has_ids: bool,
+  result_used: bool,
+) {
+  match remaining {
+    [] => {
+      parser.record_common_js_module_exports_replace();
+      if has_ids || result_used {
+        parser.disable_common_js_exports_this_free();
+      } else {
+        parser.record_this_free_common_js_export(None);
+      }
+    }
+    [name] => {
+      parser.record_common_js_export_write(remaining);
+      parser.record_this_free_common_js_export(Some(name.clone()));
+    }
+    _ => {
+      parser.record_common_js_export_write(remaining);
+    }
+  }
+}
+
+fn track_export_value(
+  parser: &mut JavascriptParser,
+  assign_expr: AssignmentExpression,
+  remaining: &[Atom],
+  base: ExportsBase,
+) {
+  let value = assign_expr.right(parser.ast.ast);
+  let is_plain_assign = assign_expr.operator(parser.ast.ast) == AssignmentOperator::Assign;
+  if is_plain_assign && parser.is_undefined_value(value) {
+    return;
+  }
+  parser.record_common_js_export_write(remaining);
   // exports.a = function () {};
   // module.exports.a = () => {};
   // Importers may call these without the `(0, fn)()` wrapper.
   if let [name] = remaining
     && (base.is_exports() || base.is_module_exports())
-    && assign_expr.operator(parser.ast.ast) == AssignmentOperator::Assign
-    && parser.is_this_free_value(assign_expr.right(parser.ast.ast))
+    && is_plain_assign
+    && parser.is_this_free_value(value)
   {
-    parser.record_this_free_common_js_export(name.clone());
+    parser.record_this_free_common_js_export(Some(name.clone()));
   }
-  // exports.a = 1;
-  // module.exports.a = 1;
-  // this.a = 1;
-  parser.add_dependency(BoxDependency::new(CommonJsExportsDependency::new(
-    assign_expr.left(parser.ast.ast).span(parser.ast.ast).into(),
-    None,
-    base,
-    remaining.to_owned(),
-  )));
-  parser.walk_expression(assign_expr.right(parser.ast.ast));
-  Some(true)
 }
 
 fn handle_access_export(
@@ -260,6 +307,7 @@ fn handle_access_export(
   if remaining.is_empty() {
     parser.bailout();
   }
+  parser.disable_common_js_exports_this_free();
   parser.add_dependency(BoxDependency::new(CommonJsSelfReferenceDependency::new(
     expr_span.into(),
     base,
@@ -290,6 +338,22 @@ impl CommonJsExportsParserPlugin {
 
 #[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
+  fn assign(
+    &self,
+    parser: &mut JavascriptParser<'p>,
+    _expr: AssignmentExpression,
+    _span: Span,
+    for_name: &str,
+  ) -> Option<bool> {
+    if self.should_skip_handler(parser) || parser.is_esm {
+      return None;
+    }
+    if for_name == "exports" || for_name == "module" {
+      parser.disable_common_js_exports_this_free();
+    }
+    None
+  }
+
   fn assign_member_chain(
     &self,
     parser: &mut JavascriptParser<'p>,
@@ -314,9 +378,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
         ExportsBase::ModuleExports,
       );
     }
-    if for_name == "this" && parser.is_top_level_scope() {
-      // this.x = y
-      return handle_assign_export(parser, assign_expr, remaining, ExportsBase::This);
+    if for_name == "this" {
+      if parser.is_top_level_scope() {
+        // this.x = y
+        return handle_assign_export(parser, assign_expr, remaining, ExportsBase::This);
+      }
+      if !parser.is_esm {
+        parser.record_common_js_export_write(remaining);
+      }
     }
     None
   }
@@ -357,7 +426,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
         _ => return None,
       };
       let property = parser.evaluate_expression(arg1).as_string()?;
-      parser.record_unknown_common_js_export_write();
+      if property == "__proto__"
+        || parser.is_detached_code()
+        || !parser.is_this_free_property_descriptor(arg2)
+      {
+        parser.disable_common_js_exports_this_free();
+      }
       parser.enable();
       // Object.defineProperty(exports, "__esModule", { value: true });
       // Object.defineProperty(module.exports, "__esModule", { value: true });
@@ -368,11 +442,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
           get_value_of_property_description(parser.ast.ast, arg2),
         );
       }
+      let names = vec![Atom::from(property)];
+      parser.record_common_js_export_write(&names);
       parser.add_dependency(BoxDependency::new(CommonJsExportsDependency::new(
         call_span.into(),
         Some(arg2.span(parser.ast.ast).into()),
         base,
-        vec![property.into()],
+        names,
       )));
 
       parser.walk_expression(arg2);
@@ -570,7 +646,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
   }
 
   fn finish(&self, parser: &mut JavascriptParser<'p>) -> Option<bool> {
-    finish_this_free_common_js_exports(parser);
+    if !self.should_skip_handler(parser) {
+      finish_this_free_common_js_exports(parser);
+    }
     None
   }
 

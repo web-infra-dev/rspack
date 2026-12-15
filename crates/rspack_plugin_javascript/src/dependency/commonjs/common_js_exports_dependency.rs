@@ -87,10 +87,6 @@ impl CommonJsExportsDependency {
     }
   }
 
-  pub(crate) fn names(&self) -> &[Atom] {
-    &self.names
-  }
-
   pub(crate) fn set_this_free(&mut self) {
     self.this_free = true;
   }
