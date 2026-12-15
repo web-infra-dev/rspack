@@ -92,6 +92,15 @@ fn collect_time_info_entries_restamps_a_context_file_changed_again_with_the_same
   });
   let first =
     safe_time_of(helper.time_info_entry(&helper.collect_time_info_entries().0, "ctx/inner"));
+  // A later native notification can restamp the file as we read the first batch.
+  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+  while now_millis() <= first {
+    assert!(
+      std::time::Instant::now() < deadline,
+      "clock did not advance past {first}"
+    );
+    std::thread::yield_now();
+  }
   let second_at = now_millis();
   helper.trigger_event("ctx/inner", rspack_watcher::FsEventKind::Change);
   helper.wait_for_change(&rx, "ctx/inner", "ctx", |entry| {
@@ -102,7 +111,7 @@ fn collect_time_info_entries_restamps_a_context_file_changed_again_with_the_same
   let inner = safe_time_of(helper.time_info_entry(&file_timestamps, "ctx/inner"));
   assert!(
     inner >= second_at && inner > first,
-    "safeTime {inner} must reach the second change at {second_at}"
+    "safeTime {inner} must advance past {first} and reach the second change at {second_at}"
   );
 }
 
