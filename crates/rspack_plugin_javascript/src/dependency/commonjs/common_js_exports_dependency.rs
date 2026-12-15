@@ -65,6 +65,7 @@ pub struct CommonJsExportsDependency {
   base: ExportsBase,
   #[cacheable(with=AsVec<AsPreset>)]
   names: Vec<Atom>,
+  this_free: bool,
 }
 
 impl CommonJsExportsDependency {
@@ -73,6 +74,7 @@ impl CommonJsExportsDependency {
     value_range: Option<DependencyRange>,
     base: ExportsBase,
     names: Vec<Atom>,
+    this_free: bool,
   ) -> Self {
     Self {
       id: DependencyId::new(),
@@ -80,6 +82,7 @@ impl CommonJsExportsDependency {
       value_range,
       base,
       names,
+      this_free,
     }
   }
 }
@@ -115,6 +118,7 @@ impl Dependency for CommonJsExportsDependency {
       // Check out test case `configCases/mangle/mangle-with-object-prop`
       can_mangle: Some(!OBJECT_PROTOTYPE_METHODS.contains(&name.as_str())),
       name,
+      this_free: self.this_free.then_some(true),
       ..Default::default()
     })];
     Some(ExportsSpec {
