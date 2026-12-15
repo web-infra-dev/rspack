@@ -1,3 +1,5 @@
+use std::mem::MaybeUninit;
+
 use crate::Mapping;
 
 const B64_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -11,38 +13,26 @@ const MAX_FULL_SEGMENT_BYTES: usize = 1 + 5 * MAX_VLQ_BYTES;
 // Up to 2 fixed 'A' bytes + 2 VLQ fields per line-only segment.
 const MAX_LINES_ONLY_SEGMENT_BYTES: usize = 2 + 2 * MAX_VLQ_BYTES;
 
-/// # Safety
-/// `ptr` must be valid for writing at least `MAX_VLQ_BYTES` (7) bytes.
 #[inline(always)]
-#[allow(unsafe_code)]
-unsafe fn encode_vlq_ptr(mut ptr: *mut u8, a: u32, b: u32) -> *mut u8 {
+fn encode_vlq_into(buf: &mut [MaybeUninit<u8>], mut pos: usize, a: u32, b: u32) -> usize {
   if a == b {
-    // SAFETY: Caller guarantees at least 7 writable bytes at `ptr`.
-    unsafe {
-      *ptr = b'A';
-      return ptr.add(1);
-    }
+    buf[pos].write(b'A');
+    return pos + 1;
   }
 
   // A delta between two u32 columns needs one more bit for its sign.
   let mut num = (u64::from(a.abs_diff(b)) << 1) | u64::from(a < b);
 
   if num < 0b100000 {
-    // SAFETY: `num < 32 < 64` and caller guarantees at least 7 writable bytes.
-    unsafe {
-      *ptr = *B64_CHARS.get_unchecked(num as usize);
-      return ptr.add(1);
-    }
+    buf[pos].write(B64_CHARS[num as usize]);
+    return pos + 1;
   }
 
   if num < (1 << 10) {
     // Fast path for 2-byte VLQ values (deltas up to +-511).
-    // SAFETY: Both indices are `< 64` and caller guarantees at least 7 writable bytes.
-    unsafe {
-      *ptr = *B64_CHARS.get_unchecked(((num & 0b11111) | (1 << 5)) as usize);
-      *ptr.add(1) = *B64_CHARS.get_unchecked((num >> 5) as usize);
-      return ptr.add(2);
-    }
+    buf[pos].write(B64_CHARS[((num & 0b11111) | (1 << 5)) as usize]);
+    buf[pos + 1].write(B64_CHARS[(num >> 5) as usize]);
+    return pos + 2;
   }
 
   loop {
@@ -51,16 +41,13 @@ unsafe fn encode_vlq_ptr(mut ptr: *mut u8, a: u32, b: u32) -> *mut u8 {
     if num > 0 {
       digit |= 1 << 5;
     }
-    // SAFETY: `digit < 64` and a 33-bit value takes at most 7 iterations.
-    unsafe {
-      *ptr = *B64_CHARS.get_unchecked(digit as usize);
-      ptr = ptr.add(1);
-    }
+    buf[pos].write(B64_CHARS[digit as usize]);
+    pos += 1;
     if num == 0 {
       break;
     }
   }
-  ptr
+  pos
 }
 
 pub(crate) enum MappingsEncoder {
@@ -178,56 +165,64 @@ impl FullMappingsEncoder {
 
     self.mappings.reserve(MAX_FULL_SEGMENT_BYTES);
     let base_len = self.mappings.len();
-    // SAFETY: `reserve(MAX_FULL_SEGMENT_BYTES)` guarantees at least 36 writable bytes,
-    // which is sufficient for 1 comma plus at most 5 VLQ fields (7 bytes each).
-    unsafe {
-      let start = self.mappings.as_mut_ptr().add(base_len);
-      let mut ptr = start;
-      if write_comma {
-        *ptr = b',';
-        ptr = ptr.add(1);
-      }
+    let spare = &mut self.mappings.spare_capacity_mut()[..MAX_FULL_SEGMENT_BYTES];
+    let mut pos = 0;
+    if write_comma {
+      spare[pos].write(b',');
+      pos += 1;
+    }
 
-      ptr = encode_vlq_ptr(ptr, mapping.generated_column, self.current_column);
-      self.current_column = mapping.generated_column;
+    pos = encode_vlq_into(spare, pos, mapping.generated_column, self.current_column);
+    self.current_column = mapping.generated_column;
 
-      if let Some(original) = &mapping.original {
-        self.active_mapping = true;
-        if original.source_index == self.current_source_index {
-          *ptr = b'A';
-          ptr = ptr.add(1);
-        } else {
-          ptr = encode_vlq_ptr(ptr, original.source_index, self.current_source_index);
-          self.current_source_index = original.source_index;
-        }
-        if original.original_line == self.current_original_line {
-          *ptr = b'A';
-          ptr = ptr.add(1);
-        } else {
-          ptr = encode_vlq_ptr(ptr, original.original_line, self.current_original_line);
-          self.current_original_line = original.original_line;
-        }
-        if original.original_column == self.current_original_column {
-          *ptr = b'A';
-          ptr = ptr.add(1);
-        } else {
-          ptr = encode_vlq_ptr(ptr, original.original_column, self.current_original_column);
-          self.current_original_column = original.original_column;
-        }
-        if let Some(name_index) = original.name_index {
-          ptr = encode_vlq_ptr(ptr, name_index, self.current_name_index);
-          self.current_name_index = name_index;
-          self.active_name = true;
-        } else {
-          self.active_name = false;
-        }
+    if let Some(original) = &mapping.original {
+      self.active_mapping = true;
+      if original.source_index == self.current_source_index {
+        spare[pos].write(b'A');
+        pos += 1;
       } else {
-        self.active_mapping = false;
+        pos = encode_vlq_into(spare, pos, original.source_index, self.current_source_index);
+        self.current_source_index = original.source_index;
       }
+      if original.original_line == self.current_original_line {
+        spare[pos].write(b'A');
+        pos += 1;
+      } else {
+        pos = encode_vlq_into(
+          spare,
+          pos,
+          original.original_line,
+          self.current_original_line,
+        );
+        self.current_original_line = original.original_line;
+      }
+      if original.original_column == self.current_original_column {
+        spare[pos].write(b'A');
+        pos += 1;
+      } else {
+        pos = encode_vlq_into(
+          spare,
+          pos,
+          original.original_column,
+          self.current_original_column,
+        );
+        self.current_original_column = original.original_column;
+      }
+      if let Some(name_index) = original.name_index {
+        pos = encode_vlq_into(spare, pos, name_index, self.current_name_index);
+        self.current_name_index = name_index;
+        self.active_name = true;
+      } else {
+        self.active_name = false;
+      }
+    } else {
+      self.active_mapping = false;
+    }
 
-      self
-        .mappings
-        .set_len(base_len + ptr.offset_from_unsigned(start));
+    // SAFETY: `spare[..pos]` was initialized above via `MaybeUninit::write` and
+    // `pos <= MAX_FULL_SEGMENT_BYTES <= spare_capacity_mut().len()`.
+    unsafe {
+      self.mappings.set_len(base_len + pos);
     }
   }
 
@@ -282,40 +277,41 @@ impl LinesOnlyMappingsEncoder {
 
       self.mappings.reserve(MAX_LINES_ONLY_SEGMENT_BYTES);
       let base_len = self.mappings.len();
-      // SAFETY: `reserve(MAX_LINES_ONLY_SEGMENT_BYTES)` guarantees at least 16 writable bytes,
-      // covering up to 2 fixed 'A' bytes plus 2 VLQ fields (7 bytes each).
-      unsafe {
-        let start = self.mappings.as_mut_ptr().add(base_len);
-        let mut ptr = start;
-        if original.source_index == self.current_source_index {
-          if original.original_line == self.current_original_line + 1 {
-            self.current_original_line = original.original_line;
-            std::ptr::copy_nonoverlapping(b"AACA".as_ptr(), ptr, 4);
-            ptr = ptr.add(4);
-          } else {
-            *ptr = b'A';
-            *ptr.add(1) = b'A';
-            ptr = encode_vlq_ptr(
-              ptr.add(2),
-              original.original_line,
-              self.current_original_line,
-            );
-            self.current_original_line = original.original_line;
-            *ptr = b'A';
-            ptr = ptr.add(1);
-          }
-        } else {
-          *ptr = b'A';
-          ptr = encode_vlq_ptr(ptr.add(1), original.source_index, self.current_source_index);
-          self.current_source_index = original.source_index;
-          ptr = encode_vlq_ptr(ptr, original.original_line, self.current_original_line);
+      let spare = &mut self.mappings.spare_capacity_mut()[..MAX_LINES_ONLY_SEGMENT_BYTES];
+      let pos = if original.source_index == self.current_source_index {
+        if original.original_line == self.current_original_line + 1 {
           self.current_original_line = original.original_line;
-          *ptr = b'A';
-          ptr = ptr.add(1);
+          spare[0].write(b'A');
+          spare[1].write(b'A');
+          spare[2].write(b'C');
+          spare[3].write(b'A');
+          4
+        } else {
+          spare[0].write(b'A');
+          spare[1].write(b'A');
+          let pos = encode_vlq_into(spare, 2, original.original_line, self.current_original_line);
+          self.current_original_line = original.original_line;
+          spare[pos].write(b'A');
+          pos + 1
         }
-        self
-          .mappings
-          .set_len(base_len + ptr.offset_from_unsigned(start));
+      } else {
+        spare[0].write(b'A');
+        let pos = encode_vlq_into(spare, 1, original.source_index, self.current_source_index);
+        self.current_source_index = original.source_index;
+        let pos = encode_vlq_into(
+          spare,
+          pos,
+          original.original_line,
+          self.current_original_line,
+        );
+        self.current_original_line = original.original_line;
+        spare[pos].write(b'A');
+        pos + 1
+      };
+      // SAFETY: `spare[..pos]` was initialized above via `MaybeUninit::write` and
+      // `pos <= MAX_LINES_ONLY_SEGMENT_BYTES <= spare_capacity_mut().len()`.
+      unsafe {
+        self.mappings.set_len(base_len + pos);
       }
     }
   }

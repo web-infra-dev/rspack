@@ -95,17 +95,14 @@ enum VlqStep {
 /// Slow path for 3+ byte VLQs or malformed continuation bytes followed by a delimiter/EOF.
 #[cold]
 #[inline(never)]
-#[allow(unsafe_code)]
 fn decode_vlq_multibyte_slow(bytes: &[u8], idx: &mut usize, first: i8) -> VlqStep {
   let mut acc = i64::from(first & DATA_MASK);
   let mut shift = 5u32;
   let len = bytes.len();
   while *idx < len {
-    // SAFETY: `*idx < len` guarantees the read is in bounds.
-    let byte = unsafe { *bytes.get_unchecked(*idx) };
+    let byte = bytes[*idx];
     *idx += 1;
-    // SAFETY: `B64` has 256 entries, covering all `u8` values.
-    let value = unsafe { *B64.get_unchecked(byte as usize) };
+    let value = B64[byte as usize];
     if (value as u8) < 32 {
       let combined = acc | i64::from(value).wrapping_shl(shift);
       let mag = combined >> 1;
@@ -126,27 +123,21 @@ fn decode_vlq_multibyte_slow(bytes: &[u8], idx: &mut usize, first: i8) -> VlqSte
 }
 
 #[inline(always)]
-#[allow(unsafe_code)]
 fn next_vlq(bytes: &[u8], idx: &mut usize) -> VlqStep {
   let len = bytes.len();
   while *idx < len {
-    // SAFETY: `*idx < len` guarantees the read is in bounds.
-    let byte = unsafe { *bytes.get_unchecked(*idx) };
+    let byte = bytes[*idx];
     *idx += 1;
-    // SAFETY: `B64` has 256 entries, covering all `u8` values.
-    let value = unsafe { *B64.get_unchecked(byte as usize) };
+    let value = B64[byte as usize];
     if (value as u8) < 32 {
       // Fast path: 1-byte VLQ (0..=31).
-      // SAFETY: `(value as u8) < 32` guarantees `value` is in `0..32`.
-      return VlqStep::Value(unsafe { *VLQ_1BYTE.get_unchecked(value as usize) });
+      return VlqStep::Value(VLQ_1BYTE[value as usize]);
     }
     if value >= 32 {
       // Fast path: 2-byte VLQ (deltas up to +-511).
       if *idx < len {
-        // SAFETY: `*idx < len` guarantees the read is in bounds.
-        let b2 = unsafe { *bytes.get_unchecked(*idx) };
-        // SAFETY: `B64` has 256 entries, covering all `u8` values.
-        let v2 = unsafe { *B64.get_unchecked(b2 as usize) };
+        let b2 = bytes[*idx];
+        let v2 = B64[b2 as usize];
         if (v2 as u8) < 32 {
           *idx += 1;
           let combined = i32::from(value & DATA_MASK) | (i32::from(v2) << 5);
@@ -172,7 +163,6 @@ impl Iterator for MappingsDecoder<'_> {
   type Item = Mapping;
 
   #[inline]
-  #[allow(unsafe_code)]
   fn next(&mut self) -> Option<Self::Item> {
     let bytes = self.bytes;
     let mut idx = 0usize;
@@ -322,8 +312,7 @@ impl Iterator for MappingsDecoder<'_> {
       }
     };
 
-    // SAFETY: `idx <= bytes.len()` is preserved by `next_vlq`.
-    self.bytes = unsafe { bytes.get_unchecked(idx..) };
+    self.bytes = &bytes[idx..];
     self.current_data = [d0, d1, d2, d3, d4];
     self.generated_line = generated_line;
     result
