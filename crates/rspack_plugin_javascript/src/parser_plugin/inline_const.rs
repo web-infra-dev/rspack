@@ -13,7 +13,7 @@ use crate::{
 };
 
 pub const INLINABLE_CONST_TAG: &str = "inlinable const";
-const MAX_EVALUATED_CONST_STRING_LEN: usize = 4096;
+pub(super) const MAX_EVALUATED_CONST_STRING_LEN: usize = 4096;
 
 #[derive(Debug, Clone)]
 pub enum EvaluatedConstValue {

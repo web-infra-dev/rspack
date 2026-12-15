@@ -14,6 +14,7 @@ use super::{
   InnerGraphParserPlugin, JavascriptParserPlugin,
   common_js_imports_parse_plugin::{is_create_require_import, tag_create_require},
   import_phase::get_import_phase,
+  inline_const::MAX_EVALUATED_CONST_STRING_LEN,
   inner_graph::state::InnerGraphUsageOperation,
 };
 use crate::{
@@ -180,9 +181,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     // just to infer a property name.
     if parser.active_synthetic_ast.is_none() && declaration.kind(ast) == VariableKind::Const {
       let literal = declarator.init(ast)?.as_string_literal(ast)?;
+      let name = ast.get_wtf8(literal.value(ast)).as_str()?;
+      // Each access serializes the key in its own dependency.
+      if name.len() > MAX_EVALUATED_CONST_STRING_LEN {
+        return None;
+      }
       let binding = declarator.id(ast).as_binding_identifier(ast)?;
       let symbol = parser.ast.semantic.symbol_of(binding.node_id())?;
-      keys.insert(symbol, ast.get_wtf8(literal.value(ast)).as_str()?);
+      keys.insert(symbol, name);
     }
     None
   }
