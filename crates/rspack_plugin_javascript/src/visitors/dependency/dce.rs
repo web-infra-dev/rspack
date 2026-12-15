@@ -2,14 +2,14 @@
 //! See Oxc's tree-shake-only pass and symbol liveness analysis:
 //! https://github.com/oxc-project/oxc/tree/574b02ecbd6084c438b4b07d73afa7cae43c514c/crates/oxc_minifier/src
 //!
-//! Each reference belongs to the innermost removable declaration containing it. A work
-//! list propagates liveness to a fixed point, including mixed cycles of functions,
-//! classes and initializers. References in discarded expressions and constant
-//! branches never enter the graph. Only the final walk emits DCE edits.
+//! Scan executable code first. A removable declaration is visited only when
+//! a live reference or direct eval reaches it. Marking before expanding a
+//! declaration handles cycles without building a graph of reference edges.
+//! Only the final dependency walk emits edits.
 
+use fixedbitset::FixedBitSet;
 use rspack_util::swc::AstSubRangeExt;
 use rustc_hash::{FxHashMap, FxHashSet};
-use smallvec::SmallVec;
 use swc_next_ecma_ast::*;
 use swc_next_ecma_semantic::SymbolFlags;
 
@@ -18,12 +18,6 @@ use crate::{
   parser_plugin::side_effects_parser_plugin::has_pure_comment,
   utils::eval::{BasicEvaluatedExpression, evaluate_to_boolean},
 };
-
-#[derive(Clone, Copy)]
-enum Target {
-  Binding(SymbolId),
-  Eval(ScopeId),
-}
 
 enum SwitchEntry {
   Case(NodeId),
@@ -189,29 +183,27 @@ fn exits(ast: &Ast<'_>, plan: &Plan, stmt: Stmt) -> bool {
   }
 }
 
-type Edges = SmallVec<[Target; 2]>;
-
-struct Candidate {
-  node: NodeId,
-  edges: Edges,
-}
-
 struct Analysis<'p, 'a> {
   parser: &'p mut JavascriptParser<'a>,
-  candidates: FxHashMap<SymbolId, Candidate>,
-  edges: Edges,
+  // Both tables use the original SWC symbol indices. Keep live declarations
+  // available for constant evaluation after their children have been visited.
+  candidates: Vec<Option<NodeId>>,
+  live: FixedBitSet,
+  pending: Vec<NodeId>,
+  observed: FxHashSet<ScopeId>,
   plan: Plan,
-  has_eval: bool,
 }
 
 pub(super) fn analyze(parser: &mut JavascriptParser<'_>) -> Plan {
   let program = parser.ast.program;
+  let count = parser.definitions_db.symbol_count();
   let mut analysis = Analysis {
     parser,
-    candidates: FxHashMap::default(),
-    edges: Edges::default(),
+    candidates: vec![None; count],
+    live: FixedBitSet::with_capacity(count),
+    pending: Vec::new(),
+    observed: FxHashSet::default(),
     plan: Plan::default(),
-    has_eval: false,
   };
   program.visit_with(&mut analysis);
   analysis.finish()
@@ -219,56 +211,60 @@ pub(super) fn analyze(parser: &mut JavascriptParser<'_>) -> Plan {
 
 impl<'a> Analysis<'_, 'a> {
   fn finish(mut self) -> Plan {
-    let semantic = self.parser.ast.semantic;
-    // A live direct eval may expose declarations which themselves call eval.
-    let mut visible = FxHashMap::<ScopeId, Vec<SymbolId>>::default();
-    if self.has_eval {
-      for &symbol in self.candidates.keys() {
-        visible
-          .entry(semantic.scope_of_symbol(symbol))
-          .or_default()
-          .push(symbol);
+    let ast = self.parser.ast.ast;
+    while let Some(node) = self.pending.pop() {
+      // A live lexical binding after a jump must stay in the TDZ. Its
+      // initializer is still unreachable.
+      if matches!(self.plan.get(&node), Some(Action::Unreachable)) {
+        continue;
+      }
+      match ast.kind_data(node) {
+        NodeKindData::Function(f) => f.visit_children_with(&mut self),
+        NodeKindData::Class(class) => class.visit_children_with(&mut self),
+        NodeKindData::VariableDeclarator(item) => item.visit_children_with(&mut self),
+        _ => unreachable!("unexpected DCE candidate"),
       }
     }
-    let mut observed = FxHashSet::default();
-    let mut pending = self.edges;
-    while let Some(target) = pending.pop() {
-      match target {
-        Target::Binding(symbol) => {
-          if let Some(candidate) = self.candidates.remove(&symbol) {
-            pending.extend_from_slice(&candidate.edges);
-          }
-        }
-        Target::Eval(mut scope) => {
-          while observed.insert(scope) {
-            if let Some(symbols) = visible.remove(&scope) {
-              pending.extend(symbols.into_iter().map(Target::Binding));
-            }
-            let Some(parent) = semantic.scope(scope).parent else {
-              break;
-            };
-            scope = parent;
-          }
-        }
+    for (index, node) in self.candidates.into_iter().enumerate() {
+      if let Some(node) = node
+        && !self.live.contains(index)
+      {
+        self.plan.insert(node, Action::Remove);
       }
     }
-    self.plan.extend(
-      self
-        .candidates
-        .into_values()
-        .map(|c| (c.node, Action::Remove)),
-    );
     self.plan
+  }
+
+  // The first reference may precede the declaration. Whichever comes
+  // second queues the node exactly once.
+  fn mark(&mut self, symbol: SymbolId) {
+    let index = symbol.index();
+    if !self.live.put(index)
+      && let Some(node) = self.candidates[index]
+    {
+      self.pending.push(node);
+    }
   }
 
   fn reference(&mut self, node: NodeId) {
     let semantic = self.parser.ast.semantic;
     if let Some(reference) = semantic.reference_of(node) {
-      self.edges.extend(
-        semantic
-          .reference_candidates(reference)
-          .map(Target::Binding),
-      );
+      for symbol in semantic.reference_candidates(reference) {
+        self.mark(symbol);
+      }
+    }
+  }
+
+  fn observe_scope(&mut self, mut scope: ScopeId) {
+    let semantic = self.parser.ast.semantic;
+    while self.observed.insert(scope) {
+      for symbol in semantic.bindings(scope) {
+        self.mark(symbol);
+      }
+      let Some(parent) = semantic.scope(scope).parent else {
+        break;
+      };
+      scope = parent;
     }
   }
 
@@ -286,10 +282,10 @@ impl<'a> Analysis<'_, 'a> {
     {
       return visit(self);
     }
-    let parent = std::mem::take(&mut self.edges);
-    visit(self);
-    let edges = std::mem::replace(&mut self.edges, parent);
-    self.candidates.insert(symbol, Candidate { node, edges });
+    self.candidates[symbol.index()] = Some(node);
+    if self.live.contains(symbol.index()) {
+      self.pending.push(node);
+    }
   }
 
   // Bound work even for long or branching alias chains. Failure to prove a
@@ -312,12 +308,12 @@ impl<'a> Analysis<'_, 'a> {
           .symbol(symbol)
           .flags
           .contains(SymbolFlags::CONST_VAR)
-          || !self.initialized(symbol, reference.scope)
+          || !self.initialized(symbol, reference.scope, id.node_id())
         {
           return None;
         }
         let NodeKindData::VariableDeclarator(decl) =
-          ast.kind_data(self.candidates.get(&symbol)?.node)
+          ast.kind_data(self.candidates[symbol.index()]?)
         else {
           return None;
         };
@@ -436,17 +432,22 @@ impl<'a> Analysis<'_, 'a> {
     Some(default.map_or(SwitchEntry::NoMatch, SwitchEntry::Case))
   }
 
-  // Candidates are registered after visiting the initializer. An earlier
-  // binding in the same scope has passed its TDZ, except in switch arms
-  // where execution may jump past the declaration.
-  fn initialized(&self, symbol: SymbolId, scope: ScopeId) -> bool {
+  // Worklist order says nothing about execution order. Only an earlier
+  // declaration in the same scope proves initialization. A switch may
+  // jump past it, and a declaration after a jump never initializes.
+  fn initialized(&self, symbol: SymbolId, scope: ScopeId, read: NodeId) -> bool {
+    let Some(node) = self.candidates[symbol.index()] else {
+      return false;
+    };
+    let ast = self.parser.ast.ast;
     let semantic = self.parser.ast.semantic;
-    self.candidates.contains_key(&symbol)
-      && semantic.scope_of_symbol(symbol) == scope
+    semantic.scope_of_symbol(symbol) == scope
+      && ast.span(node).end <= ast.span(read).start
       && !matches!(
-        self.parser.ast.ast.kind_data(semantic.scope(scope).node),
+        ast.kind_data(semantic.scope(scope).node),
         NodeKindData::SwitchStatement(_)
       )
+      && !matches!(self.plan.get(&node), Some(Action::Unreachable))
   }
 
   // This is stricter than module-side-effects analysis. Dropping a read
@@ -474,7 +475,7 @@ impl<'a> Analysis<'_, 'a> {
         if flags.intersects(SymbolFlags::FUNCTION | SymbolFlags::FUNCTION_SCOPED_VAR) {
           return true;
         }
-        self.initialized(symbol, reference.scope)
+        self.initialized(symbol, reference.scope, id.node_id())
       }
       ExprData::Class(class) => self.pure_class(class),
       ExprData::ArrayExpression(array) => ast
@@ -629,10 +630,7 @@ impl<'a> Visit<'a> for Analysis<'_, 'a> {
       && ast.get_utf8(id.name(ast)) == "eval"
       && let Some(reference) = self.parser.ast.semantic.reference_of(id.node_id())
     {
-      self.has_eval = true;
-      self.edges.push(Target::Eval(
-        self.parser.ast.semantic.reference(reference).scope,
-      ));
+      self.observe_scope(self.parser.ast.semantic.reference(reference).scope);
     }
     call.visit_children_with(self);
   }

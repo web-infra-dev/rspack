@@ -25,3 +25,12 @@ export function evalBindings() {
   const build = () => new Visible().get();
   return eval('build()');
 }
+
+export function evalBeforeDeclaration() {
+  const outer = 7;
+  function invoked() {
+    return eval('indirectTarget()');
+    function indirectTarget() { return outer + 2; }
+  }
+  return invoked();
+}

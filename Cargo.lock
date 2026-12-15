@@ -4978,6 +4978,7 @@ dependencies = [
  "cow-utils",
  "either",
  "fast-glob",
+ "fixedbitset",
  "form_urlencoded",
  "indexmap",
  "itertools 0.14.0",

@@ -1,7 +1,7 @@
 import { annotated, mixed, effects, live, branches, switchTDZ, tdz } from './declarations.mjs';
 import { subject } from './subject';
 import { bindings, excluded } from './bindings.mjs';
-import { evalBindings, evaluate, indirectEval, noEvalHere, reachableEval } from './evaluation.mjs';
+import { evalBeforeDeclaration, evalBindings, evaluate, indirectEval, noEvalHere, reachableEval } from './evaluation.mjs';
 import defaultEntry, { exported, nested } from './graph.mjs';
 import fs from 'node:fs';
 import { SourceMapConsumer } from 'source-map';
@@ -31,6 +31,7 @@ it('follows live references through cycles, closures and default parameters', ()
 it('protects functions visible to reachable eval calls', () => {
   expect(evaluate()).toBe(5);
   expect(reachableEval()).toBe(9);
+  expect(evalBeforeDeclaration()).toBe(9);
   expect(indirectEval()).toBe(7);
   expect(noEvalHere()).toBe(6);
 });

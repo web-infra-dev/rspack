@@ -1,3 +1,4 @@
+import { disabled, enabled, middle, afterJump, deadEval } from './worklist';
 import { branches, shortCircuit, loops, afterReturn, shadowed, sideEffects, controlFlow, unknownCase, lexicalAfterReturn, lexicalInSwitch, meta, afterTry, withFinally, canContinue } from './conditions';
 import fs from 'node:fs';
 import { SourceMapConsumer } from 'source-map';
@@ -100,4 +101,16 @@ it('uses a single reachability decision for declarations and dependencies after 
   expect(log).toEqual(['try']);
   expect(canContinue(true)).toBe(5);
   expect(canContinue(false)).toBe(4);
+});
+
+it('expands only reachable declaration chains after Define', async () => {
+  expect(disabled()).toBe(42);
+  for (const name of ['function a', 'const b', 'class C', 'function recursive']) {
+    expect(disabled.toString()).not.toContain(name);
+  }
+  expect((await enabled()).default).toBe(9);
+  expect(middle()).toBe(42);
+  expect(afterJump()).toThrow(ReferenceError);
+  expect(deadEval()).toBe(42);
+  expect(deadEval.toString()).not.toContain('function target');
 });
