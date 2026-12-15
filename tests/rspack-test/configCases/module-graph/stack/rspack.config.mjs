@@ -23,11 +23,18 @@ const exportsInfoUnavailable =
   'Exports info is not available while a compilation pass is updating it';
 
 function assertGraphError(method, message, fn) {
-  assert.throws(fn, (error) => {
-    assertPluginStack(error, method, fn.name);
-    assert.equal(error.message, message);
-    return true;
-  });
+  // WASM binding frames can push the plugin caller past V8's default 10 frames.
+  const previousLimit = Error.stackTraceLimit;
+  try {
+    Error.stackTraceLimit = Math.max(previousLimit, 32);
+    assert.throws(fn, (error) => {
+      assertPluginStack(error, method, fn.name);
+      assert.equal(error.message, message);
+      return true;
+    });
+  } finally {
+    Error.stackTraceLimit = previousLimit;
+  }
 }
 
 export default {
