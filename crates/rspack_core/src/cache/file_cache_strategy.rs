@@ -3,6 +3,7 @@ use std::{
   sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
+#[cfg(not(target_family = "wasm"))]
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use rspack_error::Result;
 use rspack_paths::{InternedPathSet, Utf8PathBuf};
@@ -12,7 +13,7 @@ use tokio::sync::Notify;
 use super::{
   CacheKey, Etag,
   cache_value::{CacheEntry, CacheValueDecoder, CacheValueEncoder, ErasedCacheValue},
-  db::{Database, DatabaseFamily},
+  db::{Database, DatabaseFamily, DatabaseWrite},
   snapshot::FileSystemInfo,
   validator::{CacheValidator, CacheValidatorResult},
 };
@@ -39,6 +40,31 @@ impl PendingWrites {
 
   fn is_empty(&self) -> bool {
     self.entries.is_empty() && self.new_build_dependencies().is_none()
+  }
+}
+
+pub struct WriteBatch<'a> {
+  entries: FxDashMap<CacheKey, PendingWrite>,
+  validator: Option<DatabaseWrite>,
+  strategy: &'a FileCacheStrategy,
+}
+
+impl WriteBatch<'_> {
+  pub fn into_iter(self) -> impl Iterator<Item = DatabaseWrite> {
+    self
+      .entries
+      .into_iter()
+      .filter_map(|entry| self.strategy.encode(entry))
+      .chain(self.validator)
+  }
+
+  #[cfg(not(target_family = "wasm"))]
+  pub fn into_par_iter(self) -> impl ParallelIterator<Item = DatabaseWrite> {
+    self
+      .entries
+      .into_par_iter()
+      .filter_map(|entry| self.strategy.encode(entry))
+      .chain(self.validator)
   }
 }
 
@@ -302,6 +328,18 @@ impl FileCacheStrategy {
     }
   }
 
+  fn encode(&self, (key, pending): (CacheKey, PendingWrite)) -> Option<DatabaseWrite> {
+    match (pending.encoder)(&pending.entry, &self.codec) {
+      Ok(value) => Some((DatabaseFamily::Cache, key, value)),
+      Err(error) => {
+        self.logger.warn(format!(
+          "Failed to encode cache entry for key {key}: {error}"
+        ));
+        None
+      }
+    }
+  }
+
   pub(super) async fn after_all_stored(
     &self,
     max_compaction_passes: usize,
@@ -327,7 +365,6 @@ impl FileCacheStrategy {
     if self.has_pending_writes() {
       self.logger.log("Storing cache...");
       let start = self.logger.time("store cache");
-      let codec = &self.codec;
 
       let (entries, new_build_dependencies) = {
         let mut state = self.write_state();
@@ -340,35 +377,28 @@ impl FileCacheStrategy {
         )
       };
 
-      let validator = self.validator.update(new_build_dependencies).await?;
-
-      let writes = entries
-        .into_par_iter()
-        .filter_map(
-          |(key, pending)| match (pending.encoder)(&pending.entry, codec) {
-            Ok(value) => Some((DatabaseFamily::Cache, key, value)),
-            Err(error) => {
-              self.logger.warn(format!(
-                "Failed to encode cache entry for key {key}: {error}"
-              ));
-              None
-            }
-          },
-        )
-        .chain(validator.into_par_iter().map(|validator| {
+      let validator = self
+        .validator
+        .update(new_build_dependencies)
+        .await?
+        .map(|value| {
           (
             DatabaseFamily::Validator,
             CacheKey::from(VALIDATOR_KEY),
-            validator,
+            value,
           )
-        }));
+        });
 
       let writes_len = {
         let state = self.read_state();
         let Some(state) = state.as_ref() else {
           return Ok(());
         };
-        state.database.write_batch(writes)?
+        state.database.write_batch(WriteBatch {
+          entries,
+          validator,
+          strategy: self,
+        })?
       };
       self.logger.time_end(start);
 

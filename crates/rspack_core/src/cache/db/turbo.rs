@@ -14,7 +14,8 @@ use turbo_persistence::{
 
 use crate::cache::{
   CacheKey,
-  db::{DatabaseFamily, DatabaseValue},
+  db::{DatabaseFamily, DatabaseValue, DatabaseWrite},
+  file_cache_strategy::WriteBatch,
 };
 
 const STALE_DIRECTORY: &str = "_stale";
@@ -33,6 +34,15 @@ const COMPACT_CONFIG: CompactConfig = CompactConfig {
   max_merge_segment_count: 1,
 };
 
+// The only Rayon worker may be the compiler thread waiting for this cache job.
+fn is_single_threaded() -> bool {
+  rayon::current_num_threads() == 1
+}
+
+fn should_run_serially(len: usize) -> bool {
+  len <= 1 || is_single_threaded()
+}
+
 #[derive(Clone, Copy, Default)]
 struct RayonParallelScheduler;
 
@@ -48,7 +58,7 @@ impl ParallelScheduler for RayonParallelScheduler {
   where
     T: Sync,
   {
-    if items.len() <= 1 {
+    if should_run_serially(items.len()) {
       items.iter().for_each(f);
       return;
     }
@@ -65,7 +75,7 @@ impl ParallelScheduler for RayonParallelScheduler {
     T: Sync,
     E: Send + 'static,
   {
-    if items.len() <= 1 {
+    if should_run_serially(items.len()) {
       for item in items {
         f(item)?;
       }
@@ -84,7 +94,7 @@ impl ParallelScheduler for RayonParallelScheduler {
     T: Send + Sync,
     E: Send + 'static,
   {
-    if items.len() <= 1 {
+    if should_run_serially(items.len()) {
       for item in items {
         f(item)?;
       }
@@ -103,7 +113,7 @@ impl ParallelScheduler for RayonParallelScheduler {
     T: Send + Sync,
     E: Send + 'static,
   {
-    if items.len() <= 1 {
+    if should_run_serially(items.len()) {
       for item in items {
         f(item)?;
       }
@@ -123,7 +133,7 @@ impl ParallelScheduler for RayonParallelScheduler {
     PerItemResult: Send + Sync + 'l,
     Output: FromIterator<PerItemResult>,
   {
-    if items.len() <= 1 {
+    if should_run_serially(items.len()) {
       return items.iter().map(f).collect();
     }
 
@@ -146,7 +156,7 @@ impl ParallelScheduler for RayonParallelScheduler {
     PerItemResult: Send + Sync,
     Output: FromIterator<PerItemResult>,
   {
-    if items.len() <= 1 {
+    if should_run_serially(items.len()) {
       return items.into_iter().map(f).collect();
     }
 
@@ -241,20 +251,20 @@ impl TurboDatabase {
     self.inner.is_empty()
   }
 
-  pub fn write_batch(
-    &self,
-    writes: impl ParallelIterator<Item = (DatabaseFamily, CacheKey, Vec<u8>)>,
-  ) -> Result<usize> {
+  pub fn write_batch(&self, entries: WriteBatch<'_>) -> Result<usize> {
     let batch = self.inner.write_batch::<CacheKey>()?;
-    let writes_len = writes
-      .try_fold(
-        || 0,
-        |count, (family, key, value)| -> Result<usize> {
-          batch.put(family.index() as u32, key, value.into())?;
-          Ok(count + 1)
-        },
-      )
-      .try_reduce(|| 0, |a, b| Ok(a + b))?;
+    let put = |count, (family, key, value): DatabaseWrite| -> Result<usize> {
+      batch.put(family.index() as u32, key, value.into())?;
+      Ok(count + 1)
+    };
+    let writes_len = if is_single_threaded() {
+      entries.into_iter().try_fold(0, put)?
+    } else {
+      entries
+        .into_par_iter()
+        .try_fold(|| 0, put)
+        .try_reduce(|| 0, |a, b| Ok(a + b))?
+    };
     if writes_len > 0 {
       self.inner.commit_write_batch(batch)?;
     }
