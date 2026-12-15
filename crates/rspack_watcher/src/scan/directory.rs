@@ -415,7 +415,7 @@ pub(super) async fn scan_watched_directory(
         continue;
       };
       if manager.is_ignored_path(target.as_path()).await {
-        entry.link_target = None;
+        entry.link_target = Some(FileLink::Ignored(target.clone()));
       }
       if manager.has_async_ignored() {
         match task.control() {
