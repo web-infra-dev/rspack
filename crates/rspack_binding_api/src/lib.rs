@@ -76,6 +76,7 @@ mod fs_node;
 mod html;
 mod identifier;
 mod js_helpers;
+mod js_tasks;
 mod location;
 mod logging;
 mod module;
