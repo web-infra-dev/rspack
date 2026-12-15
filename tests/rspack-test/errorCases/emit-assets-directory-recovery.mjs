@@ -40,6 +40,7 @@ export default {
   },
   check({ errors }) {
     expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(Error);
     expect(errors[0].message).toContain('output write failed');
     expect(writes).toBe(1);
   },
