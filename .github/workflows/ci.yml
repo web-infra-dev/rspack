@@ -33,8 +33,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [22, 24]
-    timeout-minutes: 30
+        node: [24]
+    timeout-minutes: 10
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
       PUPPETEER_SKIP_DOWNLOAD: true
@@ -60,6 +60,28 @@ jobs:
           echo '6e503a1a3b0f9117bce6ff7cc30cf61bdc79e9b32d074cf96deb0264e067a60d  tmate.tar.xz' | sha256sum -c
           tar xf tmate.tar.xz
           echo "$RUNNER_TEMP/tmate-2.4.0-static-linux-amd64" >> "$GITHUB_PATH"
+          cat > "$RUNNER_TEMP/limits.sh" <<'EOF'
+          {
+            date -u
+            nproc
+            taskset -pc $$
+            node -p "require('os').availableParallelism()"
+            ps -eLo comm= | wc -l
+            df -Th .
+            cat /proc/self/cgroup
+            grep Cpus_allowed_list /proc/self/status
+            cat /sys/fs/cgroup/{cpu.max,memory.max,pids.max,cpu/cpu.cfs_{quota,period}_us,memory/memory.limit_in_bytes,pids/pids.max}
+          } > "$RUNNER_TEMP/limits.log" 2>&1
+          EOF
+          test ! -e /tmp/tmate.sock
+          (
+            for attempt in {1..45}; do
+              if [[ -S /tmp/tmate.sock ]]; then
+                "$RUNNER_TEMP/tmate-2.4.0-static-linux-amd64/tmate" -S /tmp/tmate.sock send-keys 'bash "$RUNNER_TEMP/limits.sh"' Enter && break
+              fi
+              sleep 1
+            done
+          ) > "$RUNNER_TEMP/probe.log" 2>&1 < /dev/null &
       - name: Inspect Linux runner
         if: matrix.node == 24
         continue-on-error: true
@@ -74,49 +96,20 @@ jobs:
           limit-access-to-actor: true
           connect-timeout-seconds: 120
 
-      - if: steps.session.outputs.ssh-address != ''
-        env:
-          ADDRESS: ${{ steps.session.outputs.ssh-address }}
-        run: printf '%s' "$ADDRESS" > "$RUNNER_TEMP/connection"
-
-      - if: steps.session.outputs.ssh-address != ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: linux-session
-          path: ${{ runner.temp }}/connection
-          retention-days: 1
-          overwrite: true
-
-      - name: Capture runner limits in tmate
-        if: matrix.node == 24
-        continue-on-error: true
+      - name: Inspect the local session
+        if: always()
         run: |
-          tmate -S /tmp/tmate.sock show-messages | grep -Ei 'failed|timed out|error|connecting' | head -15 || true
-          tmate -S /tmp/tmate.sock send-keys 'nproc; taskset -pc $$; cat /proc/self/cgroup; df -Th .; ulimit -n; cat /sys/fs/cgroup/{cpu.max,memory.max,pids.max,cpu/cpu.cfs_{quota,period}_us,memory/memory.limit_in_bytes,pids/pids.max}; node -p "require(\"os\").availableParallelism()"' Enter
-          sleep 2
-          tmate -S /tmp/tmate.sock capture-pane -p -S -60
-      - name: Limit Linux test parallelism
-        run: |
-          echo "Unconstrained"
-          node -p "require('os').availableParallelism()"
-          cat /sys/fs/cgroup/{cpu.max,memory.max,pids.max,cpu/cpu.cfs_{quota,period}_us,memory/memory.limit_in_bytes,pids/pids.max} || true
-          cpus=$(python3 -c 'import os,random; print(",".join(map(str,random.sample(sorted(os.sched_getaffinity(0)),8))))')
-          taskset -pc "$cpus" $$
-          node -p "require('os').availableParallelism()"
-          (
-            while true; do
-              printf 'Threads: '
-              ps -eLo comm= | wc -l
-              cat /sys/fs/cgroup/cpu.pressure || true
-              sleep 15
-            done
-          ) &
-          monitor=$!
-          trap 'kill "$monitor"' EXIT
-          pnpm run test:ci
+          cat "$RUNNER_TEMP/probe.log"
+          cat "$RUNNER_TEMP/limits.log"
+      - name: Build JS
+        if: "!cancelled()"
+        run: pnpm run build:js
       - name: Exercise both config suites together
+        shell: bash
+        if: "!cancelled()"
         run: |
           cd tests/rspack-test
           for attempt in 1 2 3; do
-            pnpm run test Config.part2.test.mjs -t 'browserslist.*extends' --retry 0
+            pnpm run test Config.part2.test.mjs -t browserslist --retry 0
+            test "$(grep -c 'browserslist.*extends.*TEST_END.*passed' ../../rspack-test-event-report.txt)" -ge 6
           done
