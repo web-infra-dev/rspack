@@ -565,14 +565,14 @@ impl FileSystemInfo {
           timestamp: None,
         }
       } else {
-        let timestamp = metadata.mtime_ms;
+        // A rename can change ctime while preserving the file's mtime.
+        let timestamp = metadata.mtime_ms.max(metadata.ctime_ms);
         let accuracy = mtime_accuracy(timestamp);
         FileSystemInfoEntry {
           safe_time: if timestamp == 0 {
             u64::MAX
           } else {
-            // A rename can change ctime while preserving the file's mtime.
-            timestamp.max(metadata.ctime_ms).saturating_add(accuracy)
+            timestamp.saturating_add(accuracy)
           },
           timestamp: Some(timestamp),
         }
