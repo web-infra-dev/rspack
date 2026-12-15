@@ -153,13 +153,45 @@ impl<'text> LineIndex<'text> {
     self.finish_line(&mut state);
   }
 
+  #[cfg(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+  ))]
+  #[inline(always)]
+  fn record_ascii_newlines(&mut self, base: usize, mut mask: u64, state: &mut ScanState) {
+    let text_len = self.text.len();
+    if state.chars.is_empty() && self.line_wide_chars.is_empty() {
+      let mut last_next = state.line_start;
+      while mask != 0 {
+        let bit = mask.trailing_zeros() as usize;
+        let next = base + bit + 1;
+        if next < text_len {
+          self.line_starts.push(next as u32);
+        }
+        last_next = next;
+        mask &= mask - 1;
+      }
+      state.line_start = last_next;
+    } else {
+      while mask != 0 {
+        let bit = mask.trailing_zeros() as usize;
+        self.record_newline(base + bit, state);
+        mask &= mask - 1;
+      }
+    }
+  }
+
   // Adapted from rust-analyzer's line-index scanner: ASCII blocks record
   // newlines in parallel; blocks containing UTF-8 are decoded one character
   // at a time. The other architectures use the scalar scanner.
   #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
   fn scan(&mut self) {
-    if is_x86_feature_detected!("sse2") {
-      // SAFETY: Runtime detection guarantees SSE2 support.
+    if is_x86_feature_detected!("avx2") {
+      // SAFETY: Runtime detection guarantees AVX2 support.
+      unsafe { self.scan_avx2() }
+    } else if cfg!(target_feature = "sse2") || is_x86_feature_detected!("sse2") {
+      // SAFETY: Compile-time or runtime detection guarantees SSE2 support.
       unsafe { self.scan_sse2() }
     } else {
       self.scan_generic();
@@ -168,8 +200,8 @@ impl<'text> LineIndex<'text> {
 
   #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
   fn scan(&mut self) {
-    if std::arch::is_aarch64_feature_detected!("neon") {
-      // SAFETY: Runtime detection guarantees NEON support.
+    if cfg!(target_feature = "neon") || std::arch::is_aarch64_feature_detected!("neon") {
+      // SAFETY: Compile-time or runtime detection guarantees NEON support.
       unsafe { self.scan_neon() }
     } else {
       self.scan_generic();
@@ -186,6 +218,58 @@ impl<'text> LineIndex<'text> {
   }
 
   #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+  #[target_feature(enable = "avx2")]
+  #[allow(unsafe_code)]
+  unsafe fn scan_avx2(&mut self) {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::*;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::*;
+
+    let ptr = self.text.as_ptr();
+    let len = self.text.len();
+    let mut cursor = 0;
+    let mut state = ScanState::default();
+    let newline = _mm256_set1_epi8(b'\n' as i8);
+
+    while cursor + 64 <= len {
+      // SAFETY: The loop condition keeps both 32-byte unaligned loads inside `text`.
+      let c0 = unsafe { _mm256_loadu_si256(ptr.add(cursor).cast::<__m256i>()) };
+      let c1 = unsafe { _mm256_loadu_si256(ptr.add(cursor + 32).cast::<__m256i>()) };
+      if _mm256_movemask_epi8(_mm256_or_si256(c0, c1)) == 0 {
+        let m0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(c0, newline)) as u32;
+        let m1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(c1, newline)) as u32;
+        let mask = u64::from(m0) | (u64::from(m1) << 32);
+        if mask != 0 {
+          self.record_ascii_newlines(cursor, mask, &mut state);
+        }
+        cursor += 64;
+      } else {
+        let limit = cursor + 64;
+        self.scan_scalar_to(&mut cursor, limit, &mut state);
+      }
+    }
+
+    while cursor + 32 <= len {
+      // SAFETY: The loop condition keeps the 32-byte unaligned load inside `text`.
+      let chunk = unsafe { _mm256_loadu_si256(ptr.add(cursor).cast::<__m256i>()) };
+      if _mm256_movemask_epi8(chunk) == 0 {
+        let mask = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, newline)) as u32);
+        if mask != 0 {
+          self.record_ascii_newlines(cursor, mask, &mut state);
+        }
+        cursor += 32;
+      } else {
+        let limit = cursor + 32;
+        self.scan_scalar_to(&mut cursor, limit, &mut state);
+      }
+    }
+
+    self.scan_scalar_to(&mut cursor, len, &mut state);
+    self.finish_line(&mut state);
+  }
+
+  #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
   #[target_feature(enable = "sse2")]
   #[allow(unsafe_code)]
   unsafe fn scan_sse2(&mut self) {
@@ -194,25 +278,41 @@ impl<'text> LineIndex<'text> {
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
-    const CHUNK_SIZE: usize = 16;
     let ptr = self.text.as_ptr();
     let len = self.text.len();
     let mut cursor = 0;
     let mut state = ScanState::default();
-    while cursor + CHUNK_SIZE <= len {
+    let newline = _mm_set1_epi8(b'\n' as i8);
+
+    while cursor + 32 <= len {
+      // SAFETY: The loop condition keeps both 16-byte unaligned loads inside `text`.
+      let c0 = unsafe { _mm_loadu_si128(ptr.add(cursor).cast::<__m128i>()) };
+      let c1 = unsafe { _mm_loadu_si128(ptr.add(cursor + 16).cast::<__m128i>()) };
+      if _mm_movemask_epi8(_mm_or_si128(c0, c1)) == 0 {
+        let m0 = _mm_movemask_epi8(_mm_cmpeq_epi8(c0, newline)) as u32;
+        let m1 = _mm_movemask_epi8(_mm_cmpeq_epi8(c1, newline)) as u32;
+        let mask = u64::from(m0 | (m1 << 16));
+        if mask != 0 {
+          self.record_ascii_newlines(cursor, mask, &mut state);
+        }
+        cursor += 32;
+      } else {
+        let limit = cursor + 32;
+        self.scan_scalar_to(&mut cursor, limit, &mut state);
+      }
+    }
+
+    while cursor + 16 <= len {
       // SAFETY: The loop condition keeps the unaligned load inside `text`.
       let chunk = unsafe { _mm_loadu_si128(ptr.add(cursor).cast::<__m128i>()) };
       if _mm_movemask_epi8(chunk) == 0 {
-        let matches = _mm_cmpeq_epi8(chunk, _mm_set1_epi8(b'\n' as i8));
-        let mut mask = _mm_movemask_epi8(matches) as u32;
-        while mask != 0 {
-          let bit = mask.trailing_zeros() as usize;
-          self.record_newline(cursor + bit, &mut state);
-          mask &= mask - 1;
+        let mask = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(chunk, newline)) as u32);
+        if mask != 0 {
+          self.record_ascii_newlines(cursor, mask, &mut state);
         }
-        cursor += CHUNK_SIZE;
+        cursor += 16;
       } else {
-        let limit = cursor + CHUNK_SIZE;
+        let limit = cursor + 16;
         self.scan_scalar_to(&mut cursor, limit, &mut state);
       }
     }
@@ -223,42 +323,63 @@ impl<'text> LineIndex<'text> {
   #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
   #[target_feature(enable = "neon")]
   #[allow(unsafe_code)]
-  unsafe fn neon_mask(v: std::arch::aarch64::uint8x16_t) -> u64 {
-    use std::arch::aarch64::*;
-
-    let nibbles = vshrn_n_u16(vreinterpretq_u16_u8(v), 4);
-    vget_lane_u64(vreinterpret_u64_u8(nibbles), 0)
-  }
-
-  #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-  #[target_feature(enable = "neon")]
-  #[allow(unsafe_code)]
   unsafe fn scan_neon(&mut self) {
     use std::arch::aarch64::*;
 
-    const CHUNK_SIZE: usize = 16;
+    const BIT_MASK_ARRAY: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+
     let ptr = self.text.as_ptr();
     let len = self.text.len();
     let mut cursor = 0;
     let mut state = ScanState::default();
     let newline = vdupq_n_u8(b'\n');
-    while cursor + CHUNK_SIZE <= len {
-      // SAFETY: The loop condition keeps the load inside `text`.
-      let chunk = unsafe { vld1q_u8(ptr.add(cursor)) };
-      let non_ascii = vcltzq_s8(vreinterpretq_s8_u8(chunk));
-      // SAFETY: This function has the same NEON target feature.
-      if unsafe { Self::neon_mask(non_ascii) } == 0 {
-        let matches = vceqq_u8(chunk, newline);
-        // SAFETY: This function has the same NEON target feature.
-        let mut mask = unsafe { Self::neon_mask(matches) };
-        while mask != 0 {
-          let bit = (mask.trailing_zeros() / 4) as usize;
-          self.record_newline(cursor + bit, &mut state);
-          mask &= !(0xF_u64 << (bit * 4));
+    // SAFETY: `BIT_MASK_ARRAY` is a 16-byte static array.
+    let bit_mask = unsafe { vld1q_u8(BIT_MASK_ARRAY.as_ptr()) };
+
+    while cursor + 64 <= len {
+      // SAFETY: The loop condition keeps all four 16-byte loads inside `text`.
+      let v0 = unsafe { vld1q_u8(ptr.add(cursor)) };
+      let v1 = unsafe { vld1q_u8(ptr.add(cursor + 16)) };
+      let v2 = unsafe { vld1q_u8(ptr.add(cursor + 32)) };
+      let v3 = unsafe { vld1q_u8(ptr.add(cursor + 48)) };
+
+      let or_all = vorrq_u8(vorrq_u8(v0, v1), vorrq_u8(v2, v3));
+      if vmaxvq_u8(or_all) < 0x80 {
+        let m0 = vandq_u8(vceqq_u8(v0, newline), bit_mask);
+        let m1 = vandq_u8(vceqq_u8(v1, newline), bit_mask);
+        let m2 = vandq_u8(vceqq_u8(v2, newline), bit_mask);
+        let m3 = vandq_u8(vceqq_u8(v3, newline), bit_mask);
+        let p01 = vpaddq_u8(m0, m1);
+        let p23 = vpaddq_u8(m2, m3);
+        let p0123 = vpaddq_u8(p01, p23);
+        let packed = vpaddq_u8(p0123, p0123);
+        let mask = vgetq_lane_u64(vreinterpretq_u64_u8(packed), 0);
+        if mask != 0 {
+          self.record_ascii_newlines(cursor, mask, &mut state);
         }
-        cursor += CHUNK_SIZE;
+        cursor += 64;
       } else {
-        let limit = cursor + CHUNK_SIZE;
+        let limit = cursor + 64;
+        self.scan_scalar_to(&mut cursor, limit, &mut state);
+      }
+    }
+
+    while cursor + 16 <= len {
+      // SAFETY: The loop condition keeps the 16-byte load inside `text`.
+      let chunk = unsafe { vld1q_u8(ptr.add(cursor)) };
+      if vmaxvq_u8(chunk) < 0x80 {
+        let matches = vceqq_u8(chunk, newline);
+        let masked = vandq_u8(matches, bit_mask);
+        let sum = vpaddq_u8(masked, masked);
+        let sum = vpaddq_u8(sum, sum);
+        let sum = vpaddq_u8(sum, sum);
+        let mask = u64::from(vgetq_lane_u16(vreinterpretq_u16_u8(sum), 0));
+        if mask != 0 {
+          self.record_ascii_newlines(cursor, mask, &mut state);
+        }
+        cursor += 16;
+      } else {
+        let limit = cursor + 16;
         self.scan_scalar_to(&mut cursor, limit, &mut state);
       }
     }
