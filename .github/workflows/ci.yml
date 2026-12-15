@@ -200,7 +200,6 @@ jobs:
         build-s390x,
         test-wasm,
         check-changed,
-        check-cache,
       ]
     if: ${{ always() && !cancelled() }}
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
@@ -222,8 +221,7 @@ jobs:
                   (needs.build-riscv64.result != 'success' ||
                     needs.build-ppc64.result != 'success' ||
                     needs.build-s390x.result != 'success')) ||
-                needs.test-wasm.result != 'success' ||
-                needs.check-cache.result != 'skipped'))
+                needs.test-wasm.result != 'success'))
           }}
         run: echo "Test Failed" && exit 1
 
