@@ -4,6 +4,7 @@ mod cache_facade;
 mod cache_key;
 mod cache_value;
 mod codec;
+mod db;
 mod etag;
 mod file_cache_strategy;
 mod idle_file_cache;

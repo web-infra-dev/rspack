@@ -12,10 +12,10 @@ use turbo_persistence::{
   StoreKey, TurboPersistence,
 };
 
-use super::{DatabaseFamily, DatabaseValue};
 use crate::cache::{
   CacheKey,
-  file_cache_strategy::{DatabaseWrite, WriteBatch},
+  db::{DatabaseFamily, DatabaseValue, DatabaseWrite},
+  file_cache_strategy::WriteBatch,
 };
 
 const STALE_DIRECTORY: &str = "_stale";
