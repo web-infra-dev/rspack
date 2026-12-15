@@ -81,7 +81,6 @@ async function run(operation) {
 			if (operation.startsWith("roundtrip")) fs.renameSync(backup, file);
 		}
 		await sleep(1500);
-		// Pin Watchpack's expected batches without coupling two independent timers.
 		if (operation === "rename") {
 			expect(batches).toEqual([{ changed: [backupName], removed: [filename] }]);
 		} else if (operation === "directory") {
@@ -117,6 +116,6 @@ export default [
 	"directory"
 ].map(operation => ({
 	name: operation,
-	description: `should aggregate ${operation} like watchpack`,
+	description: `should aggregate ${operation} notifications`,
 	run: () => run(operation)
 }));
