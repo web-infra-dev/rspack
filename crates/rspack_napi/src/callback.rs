@@ -3,7 +3,10 @@ use std::{
   marker::PhantomData,
   os::raw::c_void,
   ptr::{self, NonNull},
-  sync::{Arc, RwLock},
+  sync::{
+    Arc, RwLock,
+    atomic::{AtomicUsize, Ordering},
+  },
 };
 
 use napi::{Env, Result, check_status, sys};
@@ -14,46 +17,45 @@ struct DeferredData<Resolver: FnOnce(Env)> {
   resolver: Resolver,
 }
 
-struct CallbackState {
+struct JsCallbackInfo {
   // `Some(tsfn)` while the native threadsafe function is live; `None` once
-  // either `napi_js_finalize_cb` or `JsCallbackHandle::drop` has invalidated it.
-  // Keeping this state in an `Arc` shared with the finalizer avoids the race
-  // where `Weak::upgrade()` fails after the last handle's strong count drops to
-  // zero but before `Drop` runs `napi_release_threadsafe_function`.
+  // either `napi_js_finalize_cb` or the last `JsCallback::drop` has invalidated it.
   tsfn: RwLock<Option<NonNull<sys::napi_threadsafe_function__>>>,
+  // Number of live Rust `JsCallback` handles. Kept separate from `Arc`'s strong
+  // count so `napi_js_finalize_cb` can hold a strong `Arc<JsCallbackInfo>` and
+  // always synchronize finalization with `Drop` under the same lock.
+  handles: AtomicUsize,
 }
 
 // SAFETY: Access to the raw `napi_threadsafe_function` is synchronized through
 // `tsfn`: callers hold a read lock while invoking `napi_call_threadsafe_function`,
-// `JsCallbackHandle::drop` holds a write lock while releasing the native handle,
-// and `napi_js_finalize_cb` holds a write lock to clear it before Node destroys
-// the native TSFN.
-unsafe impl Send for CallbackState {}
-unsafe impl Sync for CallbackState {}
+// the last `JsCallback::drop` holds a write lock while releasing the native
+// handle, and `napi_js_finalize_cb` holds a write lock to clear it before Node
+// destroys the native TSFN.
+unsafe impl Send for JsCallbackInfo {}
+unsafe impl Sync for JsCallbackInfo {}
 
-struct JsCallbackHandle {
-  state: Arc<CallbackState>,
-}
-
-impl Drop for JsCallbackHandle {
-  fn drop(&mut self) {
-    let mut guard = self.state.tsfn.write().unwrap_or_else(|e| e.into_inner());
-    if let Some(tsfn) = guard.take() {
-      // Release while holding the write lock so `napi_js_finalize_cb` cannot
-      // return and let Node free the native TSFN before this call completes.
-      // Ignore non-ok statuses (e.g. `napi_closing`) to avoid panicking in Drop.
-      let _ = unsafe {
-        sys::napi_release_threadsafe_function(
-          tsfn.as_ptr(),
-          sys::ThreadsafeFunctionReleaseMode::release,
-        )
-      };
+impl JsCallbackInfo {
+  fn release_handle(&self) {
+    if self.handles.fetch_sub(1, Ordering::AcqRel) == 1 {
+      let mut guard = self.tsfn.write().unwrap_or_else(|e| e.into_inner());
+      if let Some(tsfn) = guard.take() {
+        // Release while holding the write lock so `napi_js_finalize_cb` cannot
+        // return and let Node free the native TSFN before this call completes.
+        // Ignore non-ok statuses (e.g. `napi_closing`) to avoid panicking in Drop.
+        let _ = unsafe {
+          sys::napi_release_threadsafe_function(
+            tsfn.as_ptr(),
+            sys::ThreadsafeFunctionReleaseMode::release,
+          )
+        };
+      }
     }
   }
 }
 
 pub struct JsCallback<Resolver: FnOnce(Env)> {
-  handle: Arc<JsCallbackHandle>,
+  callback_info: Arc<JsCallbackInfo>,
   _resolver: PhantomData<Resolver>,
 }
 
@@ -80,12 +82,14 @@ impl<Resolver: FnOnce(Env)> JsCallback<Resolver> {
       "Create async resource name in JsCallback failed"
     )?;
 
-    let state = Arc::new(CallbackState {
+    let callback_info = Arc::new(JsCallbackInfo {
       tsfn: RwLock::new(None),
+      handles: AtomicUsize::new(1),
     });
-    let finalize_data_guard = scopeguard::guard(Arc::into_raw(Arc::clone(&state)), |data| unsafe {
-      drop(Arc::from_raw(data));
-    });
+    let finalize_data_guard =
+      scopeguard::guard(Arc::into_raw(Arc::clone(&callback_info)), |data| unsafe {
+        drop(Arc::from_raw(data));
+      });
     let mut tsfn = ptr::null_mut();
     check_status!(
       unsafe {
@@ -106,14 +110,17 @@ impl<Resolver: FnOnce(Env)> JsCallback<Resolver> {
       "Create threadsafe function in JsCallback failed"
     )?;
     scopeguard::ScopeGuard::into_inner(finalize_data_guard);
-    *state.tsfn.write().unwrap_or_else(|e| e.into_inner()) = NonNull::new(tsfn);
-    let handle = Arc::new(JsCallbackHandle { state });
+    *callback_info
+      .tsfn
+      .write()
+      .unwrap_or_else(|e| e.into_inner()) = NonNull::new(tsfn);
+    let callback = Self {
+      callback_info,
+      _resolver: PhantomData,
+    };
     check_status!(unsafe { sys::napi_unref_threadsafe_function(env, tsfn) })?;
 
-    Ok(Self {
-      handle,
-      _resolver: PhantomData,
-    })
+    Ok(callback)
   }
 
   /// The provided function will be called from the JavaScript thread
@@ -127,8 +134,7 @@ impl<Resolver: FnOnce(Env)> JsCallback<Resolver> {
     let mut reclaimed: Option<Box<DeferredData<Resolver>>> = None;
     let status = {
       let guard = self
-        .handle
-        .state
+        .callback_info
         .tsfn
         .read()
         .unwrap_or_else(|e| e.into_inner());
@@ -159,10 +165,20 @@ impl<Resolver: FnOnce(Env)> JsCallback<Resolver> {
 
 impl<Resolver: FnOnce(Env)> Clone for JsCallback<Resolver> {
   fn clone(&self) -> Self {
+    let prev = self.callback_info.handles.fetch_add(1, Ordering::Relaxed);
+    if prev > isize::MAX as usize {
+      std::process::abort();
+    }
     Self {
-      handle: self.handle.clone(),
+      callback_info: Arc::clone(&self.callback_info),
       _resolver: PhantomData,
     }
+  }
+}
+
+impl<Resolver: FnOnce(Env)> Drop for JsCallback<Resolver> {
+  fn drop(&mut self) {
+    self.callback_info.release_handle();
   }
 }
 
@@ -171,8 +187,11 @@ unsafe extern "C" fn napi_js_finalize_cb(
   finalize_data: *mut c_void,
   _finalize_hint: *mut c_void,
 ) {
-  let state = unsafe { Arc::<CallbackState>::from_raw(finalize_data.cast()) };
-  let mut guard = state.tsfn.write().unwrap_or_else(|e| e.into_inner());
+  let callback_info = unsafe { Arc::<JsCallbackInfo>::from_raw(finalize_data.cast()) };
+  let mut guard = callback_info
+    .tsfn
+    .write()
+    .unwrap_or_else(|e| e.into_inner());
   *guard = None;
 }
 
