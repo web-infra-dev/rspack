@@ -192,9 +192,6 @@ export default [
 			return {
 				context: context.getSource(),
 				entry: "./a",
-				experiments: {
-					newCache: true
-				},
 				cache: {
 					type: "persistent",
 					storage: {

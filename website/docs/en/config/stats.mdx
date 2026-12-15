@@ -558,15 +558,15 @@ When an object is provided, it customizes the ANSI escape sequences used for eac
 
 - **Version:** `>= 2.3.0`
 
-Includes cache statistics in [Stats JSON](/api/javascript-api/stats-json#cacheinfo). To use this option, enable caching and the experimental [experiments.newCache](/config/experiments#experimentsnewcache) option, which is disabled by default:
+Includes cache statistics in [Stats JSON](/api/javascript-api/stats-json#cacheinfo) when [caching](/config/cache) is enabled.
 
 ```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
   },
-  experiments: {
-    newCache: true,
+  stats: {
+    cacheInfo: true,
   },
 };
 ```

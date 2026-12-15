@@ -5,11 +5,10 @@ use std::{
 
 use camino::Utf8Path as Path;
 use regex::Regex;
-use rspack_collections::IdentifierSet;
 use rspack_core::{
-  BoxDependency, BoxModule, CacheOptions, Compilation, CompilationParams, CompilerCompilation,
-  CompilerFinishMake, Dependency, DependencyId, DependencyType, EntryOptions,
-  ModuleFactoryCreateData, NormalModule, NormalModuleCreateData, NormalModuleFactoryModule, Plugin,
+  BoxDependency, BoxModule, Compilation, CompilationParams, CompilerCompilation,
+  CompilerFinishMake, Dependency, DependencyType, EntryOptions, ModuleFactoryCreateData,
+  NormalModuleCreateData, NormalModuleFactoryModule, Plugin,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -292,68 +291,6 @@ impl ProvideSharedPlugin {
     }
   }
 
-  async fn collect_restored_providers(
-    &self,
-    compilation: &Compilation,
-    visited_entries: &mut FxHashSet<DependencyId>,
-    visited_modules: &mut IdentifierSet,
-  ) {
-    let artifact = &compilation.build_module_graph_artifact;
-    let graph = artifact.get_module_graph();
-    let mut dependencies = compilation
-      .entries
-      .values()
-      .chain(std::iter::once(&compilation.global_entry))
-      .flat_map(|entry| entry.all_dependencies())
-      .copied()
-      .filter(|dep_id| visited_entries.insert(*dep_id))
-      .collect::<Vec<_>>();
-    while let Some(dep_id) = dependencies.pop() {
-      let Some(module) = graph.get_module_by_dependency_id(&dep_id) else {
-        continue;
-      };
-      let module_id = module.identifier();
-      if visited_modules.insert(module_id) {
-        dependencies.extend(
-          graph
-            .get_outgoing_connections(&module_id)
-            .map(|connection| connection.dependency_id),
-        );
-      }
-      if artifact.affected_dependencies.added().contains(&dep_id)
-        || artifact.affected_dependencies.updated().contains(&dep_id)
-        || !artifact
-          .factorize_info(&dep_id)
-          .is_some_and(|info| info.owner_dep_id() == dep_id)
-      {
-        continue;
-      }
-      let (Some(normal_module), Some(dependency)) = (
-        module.as_any().downcast_ref::<NormalModule>(),
-        graph.dependency_by_id(&dep_id).as_module_dependency(),
-      ) else {
-        continue;
-      };
-      let layer = module
-        .get_layer()
-        .or_else(|| dependency.get_layer())
-        .or_else(|| {
-          graph
-            .get_parent_module(&dep_id)
-            .and_then(|parent| graph.module_by_identifier(parent))
-            .and_then(|parent| parent.get_layer())
-        });
-      self
-        .collect_providers(
-          dependency.request(),
-          layer.map(String::as_str),
-          normal_module.resource_resolved_data(),
-          |_| {},
-        )
-        .await;
-    }
-  }
-
   /// For secondary entry points (e.g. `@mui/material/styles`) whose own
   /// `package.json` has no `version`, walk up to the parent package and use
   /// its version — but only when the shared key matches
@@ -512,20 +449,8 @@ async fn compilation(
 
 #[plugin_hook(CompilerFinishMake for ProvideSharedPlugin)]
 async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
-  let restore_providers = !compilation.is_rebuild
-    && matches!(&compilation.options.cache, CacheOptions::Persistent(_))
-    && !compilation.options.experiments.new_cache.is_enabled()
-    && (!self.match_provides.read().await.is_empty()
-      || !self.prefix_match_provides.read().await.is_empty());
-  let mut visited_entries = FxHashSet::default();
-  let mut visited_modules = IdentifierSet::default();
   let mut included = FxHashSet::default();
   loop {
-    if restore_providers {
-      self
-        .collect_restored_providers(compilation, &mut visited_entries, &mut visited_modules)
-        .await;
-    }
     // Release the lock before building: included modules can discover more
     // providers through `normal_module_factory_module` on the same map.
     let dependencies = {

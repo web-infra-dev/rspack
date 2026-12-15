@@ -33,22 +33,22 @@ export default {
 
     expect(
       clientStats.toJson({ all: false, cacheInfo: true }).cacheInfo?.[
-        'client|loader'
+        'client|LoaderRunner'
       ],
     ).toEqual({ hits: 0, misses: 12, reused: 0, stores: 12 });
     expect(
       serverStats.toJson({ all: false, cacheInfo: true }).cacheInfo?.[
-        'server|loader'
+        'server|LoaderRunner'
       ],
     ).toEqual({ hits: 7, misses: 0, reused: 7, stores: 0 });
     expect(
       extractReuseStats.toJson({ all: false, cacheInfo: true }).cacheInfo?.[
-        'extract-reuse|loader'
+        'extract-reuse|LoaderRunner'
       ],
     ).toEqual({ hits: 3, misses: 0, reused: 3, stores: 0 });
     expect(
       invalidateStats.toJson({ all: false, cacheInfo: true }).cacheInfo?.[
-        'invalidate|loader'
+        'invalidate|LoaderRunner'
       ],
     ).toEqual({ hits: 3, misses: 2, reused: 3, stores: 2 });
 
@@ -122,7 +122,7 @@ export default {
         expect(invalidatedStats.hasErrors()).toBe(false);
         expect(
           invalidatedStats.toJson({ all: false, cacheInfo: true }).cacheInfo?.[
-            'server-invalidated|loader'
+            'server-invalidated|LoaderRunner'
           ],
         ).toEqual({ hits: 2, misses: 0, reused: 1, stores: 1 });
         expect(readCounts(counterFile)).toEqual(expectedCounts);
@@ -150,7 +150,7 @@ export default {
         expect(clientReopenStats.hasErrors()).toBe(false);
         expect(
           clientReopenStats.toJson({ all: false, cacheInfo: true }).cacheInfo?.[
-            'client-reopen|loader'
+            'client-reopen|LoaderRunner'
           ],
         ).toEqual({ hits: 4, misses: 0, reused: 4, stores: 0 });
         expect(readCounts(counterFile)).toEqual(expectedCounts);

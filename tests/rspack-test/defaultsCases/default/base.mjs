@@ -24,7 +24,6 @@ export default {
 			    buildHttp: undefined,
 			    deferImport: false,
 			    futureDefaults: false,
-			    newCache: false,
 			    pureFunctions: false,
 			    runtimeMode: webpack,
 			    sourceImport: false,

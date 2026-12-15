@@ -2510,7 +2510,6 @@ export interface RawEvalDevToolModulePluginOptions {
 export interface RawExperiments {
   useInputFileSystem?: false | Array<RegExp>
   css?: boolean
-  newCache: false | RawNewCache
   deferImport: boolean
   sourceImport: boolean
   pureFunctions: boolean
@@ -2982,15 +2981,6 @@ export interface RawModuleRuleUse {
   metadata?: RawLoaderMetadata
 }
 
-export interface RawNewCache {
-  codeGeneration: boolean
-  module: boolean
-  devtool: boolean
-  loader: boolean
-  minimize: boolean
-  resolver: boolean
-}
-
 export interface RawNodeOption {
   dirname: string
   filename: string
@@ -3044,7 +3034,7 @@ export interface RawOptions {
   module: RawModuleOptions
   optimization: RawOptimizationOptions
   stats: RawStatsOptions
-  cache: boolean | { type: "memory" } | ({ type: "persistent" } & RawCacheOptionsPersistent)
+  cache: false | ({ type: "memory" } & RawCacheOptionsMemory) | ({ type: "persistent" } & RawCacheOptionsPersistent)
   snapshot: RawSnapshotOptions
   experiments: RawExperiments
   incremental?: false | { [key: string]: boolean }

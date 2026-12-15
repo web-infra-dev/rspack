@@ -35,15 +35,6 @@ function createOptions(
               directory: context.getDist('cache'),
             },
           },
-    experiments: {
-      newCache: {
-        codeGeneration: false,
-        devtool: false,
-        loader: true,
-        minimize: false,
-        module: false,
-      },
-    },
     module: {
       rules: [
         {
@@ -125,7 +116,7 @@ const readonlyCase = {
       const stats = await runCompiler(compiler);
       expect(stats.hasErrors()).toBe(false);
       const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
-      expect(cacheInfo?.[`${compiler.compilerPath}|loader`]).toEqual(expected);
+      expect(cacheInfo?.[`${compiler.compilerPath}|LoaderRunner`]).toEqual(expected);
     }
 
     const writer = createCompiler('writer', false);
@@ -168,7 +159,7 @@ const sourceMapCase = {
         const stats = await runCompiler(compiler);
         expect(stats.hasErrors()).toBe(false);
         const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
-        expect(cacheInfo?.[`${compiler.compilerPath}|loader`]).toEqual({
+        expect(cacheInfo?.[`${compiler.compilerPath}|LoaderRunner`]).toEqual({
           hits,
           misses: 1 - hits,
           reused: hits,
@@ -217,7 +208,7 @@ const loaderOptionsCase = {
       const stats = await runCompiler(compiler);
       expect(stats.hasErrors()).toBe(false);
       const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
-      expect(cacheInfo?.[`${compiler.compilerPath}|loader`]).toEqual(expected);
+      expect(cacheInfo?.[`${compiler.compilerPath}|LoaderRunner`]).toEqual(expected);
       const bundle = stats.compilation.getAsset('main.js').source.source();
       expect(bundle.toString()).toContain(`expect(${sourceMap}).toBe(true)`);
     }
@@ -261,7 +252,7 @@ const swcSourceMapCase = {
       const stats = await runCompiler(compiler);
       expect(stats.hasErrors()).toBe(false);
       const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
-      expect(cacheInfo?.[`${compiler.compilerPath}|loader`]).toEqual({
+      expect(cacheInfo?.[`${compiler.compilerPath}|LoaderRunner`]).toEqual({
         hits,
         misses: 1 - hits,
         reused: hits,
