@@ -1,0 +1,26 @@
+name: Verify musl release bindings (cargo-zigbuild 0.25.0)
+on:
+  push:
+    branches:
+      - codex/verify-musl-zigbuild-0.25.0
+    paths:
+      - .github/workflows/verify-musl-zigbuild-025.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - aarch64-unknown-linux-musl
+          - x86_64-unknown-linux-musl
+          - riscv64gc-unknown-linux-musl
+    uses: ./.github/workflows/reusable-build-build.yml
+    with:
+      target: ${{ matrix.target }}
+      runner: ${{ vars.LINUX_SELF_HOSTED_RUNNER_LABELS || '"ubuntu-22.04"' }}
+      profile: release
+      ref: 3277f3531698b457735774891eb8f49cabad5a91
