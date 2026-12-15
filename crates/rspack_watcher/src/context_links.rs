@@ -70,6 +70,8 @@ impl Drop for DirectoryLinks {
 }
 
 impl DirectoryWatcher {
+  /// Both existing and dangling file links supply a target path. Only clear
+  /// the alias when the entry no longer points to a tracked path.
   pub(crate) fn update_link(
     &mut self,
     index: &Arc<ContextLinks>,

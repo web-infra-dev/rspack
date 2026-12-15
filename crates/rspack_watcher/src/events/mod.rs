@@ -19,6 +19,7 @@ use crate::{
   analyzer::{Analyzer, RecommendedAnalyzer},
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
+  link_resolver::LinkResolver,
   time::{FileRecord, ReportedBaseline},
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
@@ -86,7 +87,12 @@ pub(crate) async fn process_watch_event(
       if aliases.is_empty() {
         return primary;
       }
-      let Some(mtime) = crate::time::disk_mtime(path) else {
+      // A dangling target may reappear as a directory instead of a file.
+      let Some(mtime) = std::fs::metadata(os_dir_path(path).as_ref())
+        .ok()
+        .filter(|meta| meta.is_file())
+        .and_then(|meta| crate::time::metadata_mtime(&meta))
+      else {
         return primary;
       };
       let mut linked = Vec::new();
@@ -109,7 +115,7 @@ pub(crate) async fn process_watch_event(
     }
     EventOrigin::Injected => {
       // Virtual files can be absent even when a parent resolves through a link.
-      let resolved = crate::link_resolver::LinkResolver::default().resolve(path);
+      let resolved = LinkResolver::default().resolve(path);
       let physical = &resolved[0];
       if physical == path || manager.is_ignored_path(physical.as_ref()).await {
         return primary;
@@ -212,9 +218,9 @@ async fn process_accepted_event(
       .is_some_and(|dw| dw.nested_watching && (entry.is_symlink || dw.links.is_some()))
   {
     let link_target = if entry.is_symlink
-      && let Some((resolved, meta)) =
-        crate::scan::resolve_context_link(&os_dir_path(path), path, owner.as_path())
-      && meta.is_file()
+      && let Some(resolved) = LinkResolver::default()
+        .resolve_context_link(path)
+        .file_target()
       && !manager.is_ignored_path(resolved.as_path()).await
     {
       Some(resolved)

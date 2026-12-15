@@ -293,22 +293,60 @@ async fn context_file_symlink_same_dir_two_aliases_keeps_target_when_one_deleted
 
 #[tokio::test]
 async fn deleting_an_external_file_keeps_its_link_and_recreation_notifies_the_context() {
-  let tmp = tempfile::tempdir().unwrap();
-  let root = tmp.path().canonicalize().unwrap().assert_utf8();
+  use notify::{
+    Event, EventKind,
+    event::{CreateKind, RemoveKind},
+  };
+  use rspack_watcher::{FsEventKind, testing::DirectoryAnalyzer};
+
+  let tmp = tempfile::tempdir().expect("create fixture");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
   let ctx = root.join("ctx");
-  fs::create_dir(&ctx).unwrap();
   let target = root.join("file");
-  write_aged(&target, "first");
-  symlink(&target, ctx.join("link")).unwrap();
-  let watcher = new_follow_watcher();
-  let recorder = EventRecorder::default();
-  watch_dirs(&watcher, &recorder, &[&ctx], &[]).await;
-  tokio::time::sleep(Duration::from_millis(300)).await;
-  recorder.clear();
-  fs::remove_file(&target).unwrap();
-  tokio::time::sleep(Duration::from_millis(300)).await;
-  assert!(!recorder.has_changed(&ctx));
-  fs::write(&target, "second").unwrap();
-  wait_until(|| recorder.has_changed(&ctx), "external file reappears").await;
-  watcher.close().await.unwrap();
+  let link = ctx.join("link");
+  fs::create_dir(&ctx).expect("create context");
+  fs::write(&target, "first").expect("write external file");
+  symlink("../file", &link).expect("create relative link");
+
+  let mut analyzer = DirectoryAnalyzer::with_follow_symlinks(true);
+  analyzer
+    .register_and_scan_context(intern(&ctx), SystemTime::now())
+    .await
+    .expect("scan context");
+
+  fs::remove_file(&target).expect("delete external file");
+  analyzer.on_native_event(
+    Event::new(EventKind::Remove(RemoveKind::File)).add_path(target.clone().into_std_path_buf()),
+  );
+  // A delayed directory creation event can rescan the context while the link
+  // is dangling. This must be the first notification after deleting the file.
+  analyzer.on_native_event(
+    Event::new(EventKind::Create(CreateKind::Folder)).add_path(ctx.clone().into_std_path_buf()),
+  );
+  let rescan = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("context rescan");
+  assert_eq!(rescan.raw, [(intern(&ctx), FsEventKind::Create)]);
+  assert_eq!(
+    analyzer.context_link_aliases(&intern(&target)),
+    [intern(&link)]
+  );
+
+  // Keep the recreated file's mtime distinct from the symlink's own mtime.
+  write_aged(&target, "second");
+  analyzer.on_native_event(
+    Event::new(EventKind::Create(CreateKind::File)).add_path(target.into_std_path_buf()),
+  );
+  let recreated = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("external file reappears");
+  assert_eq!(recreated.raw, [(intern(&link), FsEventKind::Change)]);
+  assert_eq!(
+    recreated.dependencies,
+    [(intern(&ctx), FsEventKind::Change)]
+  );
 }

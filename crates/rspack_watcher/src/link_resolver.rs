@@ -7,6 +7,23 @@ use rspack_paths::{
 
 use crate::watcher_manager::{normalize_dir_path, os_dir_path};
 
+pub(crate) enum LinkResolution {
+  File(InternedPath),
+  /// Keep watching the target path so a later file creation reaches the alias.
+  Dangling(InternedPath),
+  Directory(std::fs::Metadata),
+  Untracked,
+}
+
+impl LinkResolution {
+  pub(crate) fn file_target(self) -> Option<InternedPath> {
+    match self {
+      Self::File(target) | Self::Dangling(target) => Some(target),
+      Self::Directory(_) | Self::Untracked => None,
+    }
+  }
+}
+
 /// Resolves logical paths through symlinks into `[real_target, ...hops]`,
 /// matching Watchpack's `LinkResolver` with cycle protection and per-`watch()` caching.
 #[derive(Default)]
@@ -17,6 +34,30 @@ pub struct LinkResolver {
 }
 
 impl LinkResolver {
+  /// Resolve the link text independently of the target's existence. Both scans
+  /// and live events must retain the same alias while the target is absent.
+  pub(crate) fn resolve_context_link(&mut self, path: &InternedPath) -> LinkResolution {
+    let Some(parent) = path.parent() else {
+      return LinkResolution::Untracked;
+    };
+    let real_dir = self.resolve(&InternedPath::from(parent));
+    let resolved = self.resolve(path);
+    let target = &resolved[0];
+    // Skip links into their own directory and links back up the tree.
+    if target.parent() == Some(real_dir[0].as_path()) || real_dir[0].starts_with(target.as_path()) {
+      return LinkResolution::Untracked;
+    }
+
+    match std::fs::metadata(os_dir_path(path).as_ref()) {
+      Ok(meta) if meta.is_file() => LinkResolution::File(target.clone()),
+      Ok(meta) if meta.is_dir() => LinkResolution::Directory(meta),
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+        LinkResolution::Dangling(target.clone())
+      }
+      _ => LinkResolution::Untracked,
+    }
+  }
+
   pub fn resolve(&mut self, path: &InternedPath) -> Arc<[InternedPath]> {
     let norm = normalize_dir_path(path);
     if let Some(cached) = self.cache.get(&norm) {

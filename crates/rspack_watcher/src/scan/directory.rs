@@ -16,6 +16,7 @@ use super::{
 use crate::{
   FsEventKind,
   directory_watcher::{DirectoryWatcher, NestedAttachPlan},
+  link_resolver::LinkResolver,
   time::FileTime,
   watcher_manager::{WatcherManager, normalize_dir_path},
 };
@@ -392,16 +393,11 @@ pub(super) async fn scan_watched_directory(
   let mut accepted = if accepted_paths.is_empty() {
     Vec::new()
   } else {
-    let real_dir_arg = real_dir.clone();
+    let resolver = follow_symlinks.then(LinkResolver::default);
     let watched_paths = config.watched_paths;
     let follow_symlinks = manager.follow_symlinks;
     tokio::task::spawn_blocking(move || {
-      stat_accepted_entries(
-        real_dir_arg.as_ref(),
-        accepted_paths,
-        &watched_paths,
-        follow_symlinks,
-      )
+      stat_accepted_entries(resolver, accepted_paths, &watched_paths, follow_symlinks)
     })
     .await
     .unwrap_or_default()

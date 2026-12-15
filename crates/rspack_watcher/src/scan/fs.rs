@@ -1,8 +1,12 @@
 use std::{io::ErrorKind, time::SystemTime};
 
-use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
+use rspack_paths::{AssertUtf8, InternedPath, Utf8PathBuf as PathBuf};
 
-use crate::{time::metadata_mtime, watcher_manager::os_dir_path};
+use crate::{
+  link_resolver::{LinkResolution, LinkResolver},
+  time::metadata_mtime,
+  watcher_manager::os_dir_path,
+};
 
 pub(super) const EBUSY_MAX_RETRIES: u32 = 5;
 
@@ -46,28 +50,6 @@ pub(super) fn is_retryable_ebusy(err: &std::io::Error) -> bool {
   false
 }
 
-/// Resolves a symlink entry under `follow_symlinks && nested_watching`: follows
-/// file and directory links except dangling links, links into their own directory, or
-/// links pointing above themselves.
-pub(crate) fn resolve_context_link(
-  os_path: &Path,
-  path: &InternedPath,
-  real_dir: &Path,
-) -> Option<(InternedPath, std::fs::Metadata)> {
-  let target = crate::link_resolver::strip_windows_verbatim(
-    std::fs::canonicalize(os_path).ok()?.assert_utf8(),
-  );
-  let into_own_directory = target.parent() == Some(real_dir);
-  let above_itself = path
-    .file_name()
-    .is_some_and(|name| real_dir.join(name).starts_with(&target));
-  if into_own_directory || above_itself {
-    return None;
-  }
-  let meta = std::fs::metadata(&target).ok()?;
-  Some((InternedPath::from(target), meta))
-}
-
 fn metadata_birthtime(meta: &std::fs::Metadata) -> SystemTime {
   meta
     .created()
@@ -76,7 +58,7 @@ fn metadata_birthtime(meta: &std::fs::Metadata) -> SystemTime {
 }
 
 fn stat_scanned_entry(
-  real_dir: Option<&PathBuf>,
+  resolver: Option<&mut LinkResolver>,
   path: InternedPath,
   follow_target_mtime: bool,
 ) -> Option<ScannedEntry> {
@@ -84,12 +66,9 @@ fn stat_scanned_entry(
   let own = std::fs::symlink_metadata(&*os_path).ok()?;
   let is_symlink = own.file_type().is_symlink();
 
-  let mut link_target = None;
-  if is_symlink
-    && let Some(real_dir) = real_dir
-    && let Some((target, meta)) = resolve_context_link(&os_path, &path, real_dir.as_path())
-  {
-    if meta.is_dir() {
+  let link_target = if is_symlink && let Some(resolver) = resolver {
+    let resolution = resolver.resolve_context_link(&path);
+    if let LinkResolution::Directory(meta) = resolution {
       return Some(ScannedEntry {
         path,
         link_target: None,
@@ -99,10 +78,10 @@ fn stat_scanned_entry(
         },
       });
     }
-    if meta.is_file() {
-      link_target = Some(target);
-    }
-  }
+    resolution.file_target()
+  } else {
+    None
+  };
   if !is_symlink && own.is_dir() {
     return Some(ScannedEntry {
       path,
@@ -181,7 +160,7 @@ pub(super) fn read_single_directory_paths(
 }
 
 pub(super) fn stat_accepted_entries(
-  real_dir: Option<&PathBuf>,
+  mut resolver: Option<LinkResolver>,
   paths: Vec<InternedPath>,
   watched_paths: &rspack_paths::InternedPathSet,
   follow_symlinks: bool,
@@ -189,7 +168,7 @@ pub(super) fn stat_accepted_entries(
   let mut entries = Vec::with_capacity(paths.len());
   for path in paths {
     let follow_target_mtime = !follow_symlinks && watched_paths.contains(&path);
-    if let Some(entry) = stat_scanned_entry(real_dir, path, follow_target_mtime) {
+    if let Some(entry) = stat_scanned_entry(resolver.as_mut(), path, follow_target_mtime) {
       entries.push(entry);
     }
   }
