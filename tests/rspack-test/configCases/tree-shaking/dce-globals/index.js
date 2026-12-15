@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { SourceMapConsumer } from 'source-map';
+import { pad, options } from './fallback.mjs';
 import { run, shadow } from './subject.mjs';
 
 it('resolves literal reads and preserves the provided initializer in a removed function', async () => {
@@ -19,4 +20,10 @@ it('resolves literal reads and preserves the provided initializer in a removed f
   } finally {
     consumer.destroy?.();
   }
+});
+
+it('retains initialization after a Define rewrite moves a provided reference', () => {
+  expect(options).toEqual({ DEBUG: false });
+  expect(pad).toHaveLength(256);
+  expect(globalThis.dceGlobals).toBe(1);
 });

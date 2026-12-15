@@ -103,7 +103,7 @@ impl DefineLiteral {
 pub(super) struct DefineRecord {
   pub name: Arc<str>,
   pub code: Value,
-  literal: Option<Arc<DefineLiteral>>,
+  pub(super) literal: Option<Arc<DefineLiteral>>,
 }
 
 impl DefineRecord {
@@ -147,13 +147,10 @@ pub(super) struct DefineCacheEntry {
   pub value: String,
 }
 
-pub(crate) type LiteralRules =
-  swc_next_ecma_transformer_plugins::DefinePlugin<(Arc<str>, Arc<DefineLiteral>)>;
-
 /// Compiled once per plugin and shared by all modules.
 #[derive(Debug, Default)]
 pub(crate) struct DefineTable {
-  pub literals: Option<LiteralRules>,
+  pub(super) can_plan_literals: bool,
   pub(super) cache_entries: FxHashMap<Arc<str>, DefineCacheEntry>,
   pub(super) diagnostics: Vec<Diagnostic>,
   pub(super) rename_roots: FxHashMap<Arc<str>, Option<Arc<str>>>,
@@ -186,37 +183,8 @@ impl DefineTable {
     for (name, value) in definitions {
       table.register("", &name, value);
     }
-    if table.objects.is_empty() && table.typeof_expressions.is_empty() {
-      table.literals = table.literal_rules();
-    }
+    table.can_plan_literals = table.supports_literal_plan();
     table
-  }
-
-  fn literal_rules(&self) -> Option<LiteralRules> {
-    let mut rules = LiteralRules::default();
-    for (key, record) in &self.expressions {
-      let root = key.split('.').next()?;
-      // Meta properties, this, and bundler intrinsics have separate hooks.
-      if matches!(
-        root,
-        "import" | "this" | "require" | "module" | "exports" | "undefined" | "NaN" | "Infinity"
-      ) || root.starts_with("__webpack")
-        || root.starts_with("__rspack")
-      {
-        return None;
-      }
-      rules.define(key, (Arc::clone(key), Arc::clone(record.literal.as_ref()?)));
-    }
-    Some(rules)
-  }
-
-  pub(crate) fn track_literal(&self, build_info: &mut rspack_core::BuildInfo, name: &str) {
-    if let Some(entry) = self.cache_entries.get(name) {
-      build_info
-        .value_dependencies
-        .entry(entry.key.clone())
-        .or_insert_with(|| entry.value.clone());
-    }
   }
 
   fn register(&mut self, prefix: &str, key: &str, value: Value) {

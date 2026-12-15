@@ -6,11 +6,12 @@ use std::{
 use regex::Regex;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::Skip};
 use rspack_core::{
-  AsyncDependenciesBlockIdentifier, BuildMetaExportsType, COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY,
-  ChunkGraph, CollectedTypeScriptInfo, Compilation, DependenciesBlock, Dependency, GenerateContext,
-  Module, ModuleArgument, ModuleCodeTemplate, ModuleGraph, ModuleType, ParseContext, ParseResult,
-  ParserAndGenerator, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeVariable,
-  SideEffectsBailoutItem, SourceType, TemplateContext, TemplateReplaceSource,
+  AsyncDependenciesBlockIdentifier, BuildInfo, BuildMetaExportsType,
+  COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY, ChunkGraph, CollectedTypeScriptInfo, Compilation,
+  DependenciesBlock, Dependency, GenerateContext, Module, ModuleArgument, ModuleCodeTemplate,
+  ModuleGraph, ModuleType, ParseContext, ParseResult, ParserAndGenerator, RuntimeGlobals,
+  RuntimeGlobalsRenderMode, RuntimeVariable, SideEffectsBailoutItem, SourceType, TemplateContext,
+  TemplateReplaceSource,
   diagnostics::map_box_diagnostics_to_module_parse_diagnostics,
   remove_bom, render_init_fragments,
   rspack_sources::{BoxSource, ReplaceSource, Source, SourceExt},
@@ -20,7 +21,7 @@ use rspack_error::{
   TWithDiagnosticArray,
 };
 use rspack_util::swc::RspackComments;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
   Ast, AstCtx, Diagnostic as SwcDiagnostic, GetSpan, Lang, NodeId, NodeKindData,
@@ -33,7 +34,7 @@ use swc_next_ecma_semantic::{AnalyzeOptions, Semantic, SemanticReturn, SyntaxChe
 
 use crate::{
   BoxJavascriptParserPlugin,
-  define_plugin::{DefineLiteral, DefineParserPlugin, DefineTable},
+  define_plugin::{DefineParserPlugin, DefineTable, LiteralPlan},
   dependency::ESMCompatibilityDependency,
   provide_plugin::{ProvideHooks, ProvideParserPlugin},
   visitors::{DefineRewrite, ParsedJavaScriptAst, ScanContext, ScanDependenciesResult, WalkMode},
@@ -57,8 +58,6 @@ static LEGACY_REQUIRE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new("__webpack_require__\\s*(!?\\.)").expect("should init `REQUIRE_FUNCTION_REGEX`")
 });
 
-type LiteralPlan = FxHashMap<NodeId, Arc<DefineLiteral>>;
-
 struct AnalyzedModule<'a> {
   literals: Option<LiteralPlan>,
   ast: AstCtx<'a>,
@@ -66,13 +65,14 @@ struct AnalyzedModule<'a> {
   semicolons: FxHashSet<u32>,
 }
 
-fn parse_and_analyze<'a>(
+fn parse_and_analyze<'a, 'plugins>(
   allocator: &'a Allocator,
   source: &'a str,
   source_type: SwcSourceType,
   jsx: bool,
-  prepare: impl FnOnce(&Ast<'_>, &mut rspack_core::BuildInfo) -> Option<Arc<DefineTable>>,
-  build_info: &mut rspack_core::BuildInfo,
+  provide: &mut ProvideHooks,
+  prepare: impl FnOnce(&Ast<'_>, &mut BuildInfo, &mut ProvideHooks) -> Option<&'plugins DefineTable>,
+  build_info: &mut BuildInfo,
 ) -> std::result::Result<AnalyzedModule<'a>, Vec<SwcDiagnostic>> {
   let ParseReturn {
     ast,
@@ -122,14 +122,28 @@ fn parse_and_analyze<'a>(
   let tree = unsafe { semantic.ctx().ast() };
   // Match only free roots. Fuse validation of their expression positions
   // into the existing semicolon scan. No partial plan escapes this function.
-  let table = prepare(tree, build_info);
-  let mut pending = table
-    .as_ref()
-    .and_then(|t| t.literals.as_ref())
-    .map(|rules| rules.start(tree, semantic.semantic()));
+  let table = prepare(tree, build_info, provide);
+  let mut pending = table.and_then(DefineTable::literal_scan);
+  let index_provide = provide.begin_index();
+  if pending.is_some() || index_provide {
+    for entry in semantic.semantic().iter_references() {
+      let reference = entry.reference;
+      if reference.symbol.is_some() {
+        continue;
+      }
+      let name = tree.get_utf8(reference.name);
+      if let Some(scan) = &mut pending {
+        scan.reference(reference.node, name);
+      }
+      if index_provide {
+        provide.reference(name, tree.span(reference.node).start);
+      }
+    }
+    provide.finish_index();
+  }
   let mut semicolons = Default::default();
   let scanner = &mut AstScanner::new(&mut semicolons, &tokens);
-  let diagnostics = if let Some(scan) = pending.as_mut().filter(|s| !s.is_complete()) {
+  let diagnostics = if let Some(scan) = pending.as_mut().filter(|scan| scan.has_pending()) {
     scanner.scan_with(tree, |node| scan.visit(tree, node))
   } else {
     scanner.scan(tree)
@@ -137,18 +151,7 @@ fn parse_and_analyze<'a>(
   if !diagnostics.is_empty() {
     return Err(diagnostics);
   }
-  let literals = table.as_ref().and_then(|table| {
-    let sites = pending?.finish()?;
-    Some(
-      sites
-        .into_iter()
-        .map(|(node, (key, literal))| {
-          table.track_literal(build_info, key);
-          (node, Arc::clone(literal))
-        })
-        .collect(),
-    )
-  });
+  let literals = pending.and_then(|scan| scan.finish(build_info));
   if !semantic_diagnostics.is_empty() {
     return Err(semantic_diagnostics);
   }
@@ -444,7 +447,8 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         &source_string,
         source_type,
         jsx,
-        |tree, build_info| {
+        &mut provide,
+        |tree, build_info, provide| {
           if !allow_dce || rewrite.is_some() || tree.source_type() != SwcSourceType::Module {
             return None;
           }
@@ -478,7 +482,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
           if definitions.next().is_some() || provide.plugins.iter().any(|p| p.conflicts(table)) {
             return None;
           }
-          Some(Arc::clone(table))
+          Some(table.as_ref())
         },
         build_info,
       ) {
@@ -542,7 +546,6 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
           }
         }
       }
-      provide.index(ast, &semantic);
       // Materialized replacements must not expand a second time.
       let plugins = std::mem::take(&mut self.parser_plugins)
         .into_iter()

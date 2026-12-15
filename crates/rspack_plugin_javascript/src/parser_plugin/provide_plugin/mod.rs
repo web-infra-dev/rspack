@@ -1,4 +1,5 @@
 mod parser;
+mod plan;
 
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use rspack_error::{Diagnostic, Error, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-pub(crate) use self::parser::{ProvideHooks, ProvideParserPlugin};
+pub(crate) use self::{parser::ProvideParserPlugin, plan::ProvideHooks};
 use crate::parser_and_generator::JavaScriptParserAndGenerator;
 
 const VALUE_DEP_PREFIX: &str = "rspack/ProvidePlugin ";

@@ -5,7 +5,7 @@ export function run() {
   }
   function shadow(skipped) { return skipped; }
   const flag = DEBUG;
-  if (flag || env.mode !== 'production') unused();
+  if (flag || env /* mode */ .mode !== 'production') unused();
   if (COUNT + 1 !== 17) return import('./missing-number.mjs');
   return env.mode + marker();
 }

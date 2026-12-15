@@ -1,4 +1,4 @@
-use std::{cell::OnceCell, sync::Arc};
+use std::sync::Arc;
 
 use cow_utils::CowUtils;
 use itertools::Itertools;
@@ -6,12 +6,10 @@ use rspack_core::{BoxDependency, DependencyRange};
 use rspack_intern::Atom;
 use rspack_util::swc::AstSubRangeExt;
 use rustc_hash::FxHashSet as HashSet;
-use smallvec::SmallVec;
 use swc_next_ecma_ast::{CallExpression, GetSpan, Span};
 
 use super::{super::JavascriptParserPlugin, ProvideValue, VALUE_DEP_PREFIX};
 use crate::{
-  BoxJavascriptParserPlugin, ConstPlugin, JavaScriptParserPluginDrive,
   dependency::ProvideDependency,
   visitors::{HookMemberExpression, JavascriptParser, WalkMode},
 };
@@ -19,97 +17,11 @@ use crate::{
 const SOURCE_DOT: &str = r#"."#;
 const MODULE_DOT: &str = r#"_dot_"#;
 
-/// Only visit removed subtrees that might inject a module initializer. The
-/// ordinary parser supplies lexical scopes and aliases, but dependency hooks
-/// for imports, require, etc. must never see the removed code.
-#[derive(Default)]
-pub(crate) struct ProvideHooks {
-  pub plugins: SmallVec<[ProvideParserPlugin; 2]>,
-  drive: OnceCell<Box<JavaScriptParserPluginDrive>>,
-  replacements: Vec<Span>,
-  sites: Option<Vec<swc_next_ecma_transformer_plugins::Injection<()>>>,
-}
-
-impl ProvideHooks {
-  // Only a negative result lets us skip a removed subtree. The reduced
-  // dependency walk still decides which sites actually initialize imports.
-  pub(crate) fn index(
-    &mut self,
-    ast: &swc_next_ecma_ast::Ast<'_>,
-    semantic: &swc_next_ecma_semantic::Semantic<'_>,
-  ) {
-    if self.plugins.is_empty() || self.plugins.iter().any(|p| !p.names.is_empty()) {
-      return;
-    }
-    self.sites = Some(swc_next_ecma_transformer_plugins::ProvidePlugin::plan(
-      ast,
-      semantic,
-      |name| {
-        self
-          .plugins
-          .iter()
-          .any(|p| p.provide.contains_key(name))
-          .then_some(())
-      },
-    ));
-  }
-
-  // Provide matches original references, not new names in Define's text.
-  // ReplaceSource returns sorted edits in the original byte coordinates.
-  pub fn record_replacements(&mut self, source: &rspack_core::rspack_sources::ReplaceSource) {
-    let mut original = 0;
-    let mut generated = 0;
-    for edit in source.replacements() {
-      let start = generated + edit.start().saturating_sub(original);
-      generated = start + edit.content().len() as u32;
-      original = original.max(edit.end());
-      self.replacements.push(Span::new(start, generated));
-    }
-  }
-
-  fn is_replacement(&self, span: Span) -> bool {
-    let index = self
-      .replacements
-      .partition_point(|edit| edit.end <= span.start);
-    self
-      .replacements
-      .get(index)
-      .is_some_and(|edit| edit.start < span.end)
-  }
-
-  pub fn drive_for(&self, source: &str, span: Span) -> Option<&JavaScriptParserPluginDrive> {
-    // Member roots can be aliased outside this span. Escaped identifiers
-    // also need the full name lookup. A substring hit alone never injects.
-    if let Some(sites) = &self.sites {
-      let i = sites.partition_point(|site| site.span.start < span.start);
-      if sites.get(i).is_none_or(|site| site.span.start >= span.end) {
-        return None;
-      }
-    } else if !self
-      .plugins
-      .iter()
-      .any(|plugin| plugin.may_match(&source[span.start as usize..span.end as usize]))
-    {
-      return None;
-    }
-    Some(self.drive.get_or_init(|| {
-      let mut plugins: Vec<BoxJavascriptParserPlugin> = Vec::new();
-      for plugin in &self.plugins {
-        let mut plugin = plugin.clone();
-        plugin.initialization_only = true;
-        plugins.push(Box::new(plugin));
-      }
-      plugins.push(Box::new(ConstPlugin));
-      Box::new(JavaScriptParserPluginDrive::new(plugins))
-    }))
-  }
-}
-
 #[derive(Clone)]
 pub(crate) struct ProvideParserPlugin {
-  provide: Arc<ProvideValue>,
-  names: Arc<HashSet<String>>,
-  initialization_only: bool,
+  pub(super) provide: Arc<ProvideValue>,
+  pub(super) names: Arc<HashSet<String>>,
+  pub(super) initialization_only: bool,
 }
 
 impl ProvideParserPlugin {
@@ -122,12 +34,10 @@ impl ProvideParserPlugin {
   }
 
   pub(crate) fn conflicts(&self, table: &crate::define_plugin::DefineTable) -> bool {
-    table.literals.as_ref().is_some_and(|rules| {
-      self
-        .provide
-        .keys()
-        .any(|name| rules.contains_root(name.split('.').next().unwrap_or_default()))
-    })
+    self
+      .provide
+      .keys()
+      .any(|name| table.has_literal_root(name.split('.').next().unwrap_or_default()))
   }
 
   pub(crate) fn may_match(&self, source: &str) -> bool {

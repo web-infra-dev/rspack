@@ -1,4 +1,5 @@
 mod parser;
+mod plan;
 mod utils;
 mod walk_data;
 
@@ -16,7 +17,7 @@ use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 
-pub(crate) use self::walk_data::{DefineLiteral, DefineTable};
+pub(crate) use self::{plan::LiteralPlan, walk_data::DefineTable};
 use crate::parser_and_generator::JavaScriptParserAndGenerator;
 
 const VALUE_DEP_PREFIX: &str = "rspack/DefinePlugin ";

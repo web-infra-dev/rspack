@@ -17,6 +17,7 @@ export default defineConfig({
       DEBUG: false,
       'env.mode': '"production"',
       COUNT: '0x10',
+      PAD: JSON.stringify('x'.repeat(256)),
     }),
     new ProvidePlugin({
       provided: './side.cjs',
@@ -41,8 +42,11 @@ export default defineConfig({
         expect(chunks).toHaveLength(1);
         const side = modules?.find((m) => m.name === './side.cjs');
         expect(
-          side?.reasons?.filter((r) => r.type === 'provided'),
-        ).toHaveLength(1);
+          side?.reasons
+            ?.filter((r) => r.type === 'provided')
+            .map((r) => r.moduleName)
+            .sort(),
+        ).toEqual(['./fallback.mjs', './subject.mjs']);
       });
     }),
   ],

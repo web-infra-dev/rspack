@@ -50,9 +50,9 @@ impl DefineParserPlugin {
 }
 
 impl DefineTable {
-  fn add_value_dependency(&self, parser: &mut JavascriptParser, name: &str) {
+  pub(super) fn add_value_dependency(&self, build_info: &mut BuildInfo, name: &str) {
     if let Some(entry) = self.cache_entries.get(name) {
-      let dependencies = &mut parser.build_info.value_dependencies;
+      let dependencies = &mut build_info.value_dependencies;
       if dependencies.get(&entry.key) != Some(&entry.value) {
         dependencies.insert(entry.key.clone(), entry.value.clone());
       }
@@ -84,7 +84,9 @@ impl DefineParserPlugin {
       .get(name)
       .map(|record| &record.code)
       .or_else(|| self.definitions.objects.get(name))?;
-    self.definitions.add_value_dependency(parser, name);
+    self
+      .definitions
+      .add_value_dependency(parser.build_info, name);
     let properties = if value.is_object() {
       parser.destructuring_assignment_properties.get(&span)
     } else {
@@ -105,7 +107,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
 
   fn can_rename(&self, parser: &mut JavascriptParser<'p>, name: &str) -> Option<bool> {
     if let Some(root) = self.definitions.rename_roots.get(name) {
-      self.definitions.add_value_dependency(parser, name);
+      self
+        .definitions
+        .add_value_dependency(parser.build_info, name);
       if let Some(root) = root
         && let Some(info) = parser.get_variable_info(root.as_ref())
         && !info.is_free()
@@ -128,14 +132,18 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
       if self.evaluating_typeof.swap(true, Ordering::Acquire) {
         return None;
       }
-      self.definitions.add_value_dependency(parser, &record.name);
+      self
+        .definitions
+        .add_value_dependency(parser.build_info, &record.name);
       let span = expr.span(parser.ast.ast);
       let evaluated = record.evaluate(parser, wrap_typeof, span.real_lo(), span.real_hi());
       self.evaluating_typeof.store(false, Ordering::Release);
       return evaluated;
     }
     if self.definitions.objects.contains_key(for_name) {
-      self.definitions.add_value_dependency(parser, for_name);
+      self
+        .definitions
+        .add_value_dependency(parser.build_info, for_name);
       return Some(evaluate_to_string(
         "object",
         expr.span(parser.ast.ast).real_lo(),
@@ -158,13 +166,17 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
       if self.evaluating_identifier.swap(true, Ordering::Acquire) {
         return None;
       }
-      self.definitions.add_value_dependency(parser, for_name);
+      self
+        .definitions
+        .add_value_dependency(parser.build_info, for_name);
       let evaluated = record.evaluate(parser, false, start, end);
       self.evaluating_identifier.store(false, Ordering::Release);
       return evaluated;
     }
     if self.definitions.objects.contains_key(for_name) {
-      self.definitions.add_value_dependency(parser, for_name);
+      self
+        .definitions
+        .add_value_dependency(parser.build_info, for_name);
       let mut evaluated = BasicEvaluatedExpression::with_range(start, end);
       evaluated.set_truthy();
       evaluated.set_side_effects(false);
@@ -181,14 +193,18 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
   ) -> Option<bool> {
     let span = expr.span(parser.ast.ast);
     let code = if let Some((record, wrap_typeof)) = self.definitions.typeof_definition(for_name) {
-      self.definitions.add_value_dependency(parser, &record.name);
+      self
+        .definitions
+        .add_value_dependency(parser.build_info, &record.name);
       let evaluated = record.evaluate(parser, wrap_typeof, span.real_lo(), span.real_hi())?;
       if !evaluated.is_string() {
         return None;
       }
       Cow::Owned(serde_json::json!(evaluated.string()).to_string())
     } else if self.definitions.objects.contains_key(for_name) {
-      self.definitions.add_value_dependency(parser, for_name);
+      self
+        .definitions
+        .add_value_dependency(parser.build_info, for_name);
       Cow::Borrowed(r#""object""#)
     } else {
       return None;
