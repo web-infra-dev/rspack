@@ -163,22 +163,22 @@ impl ThreadsafeFunctionInner {
     }
   }
 
-  async fn call_with_sync<T, R>(&self, value: T) -> Result<R>
+  fn call_with_sync<T, R>(&self, value: T) -> impl Future<Output = Result<R>>
   where
     T: 'static + JsValuesTupleIntoVec,
     R: 'static + FromNapiValue,
   {
     let rx = self.call_with_return::<R>(DynJsArgs(Box::new(value)));
-    await_tsfn_receiver(rx).await
+    await_tsfn_receiver(rx)
   }
 
-  async fn call_with_promise<T, R>(&self, value: T) -> Result<R>
+  fn call_with_promise<T, R>(&self, value: T) -> impl Future<Output = Result<R>>
   where
     T: 'static + JsValuesTupleIntoVec,
     R: 'static + FromNapiValue,
   {
     let rx = self.call_with_return::<Promise<R>>(DynJsArgs(Box::new(value)));
-    self.await_tsfn_promise(rx).await
+    self.await_tsfn_promise(rx)
   }
 }
 
@@ -260,30 +260,33 @@ impl DynThreadsafeFunction {
   }
 
   /// Call the JS function.
-  pub async fn call_with_sync<T, R>(&self, value: T) -> Result<R>
+  #[inline]
+  pub fn call_with_sync<T, R>(&self, value: T) -> impl Future<Output = Result<R>>
   where
     T: 'static + JsValuesTupleIntoVec,
     R: 'static + FromNapiValue,
   {
-    self.inner.call_with_sync(value).await
+    self.inner.call_with_sync(value)
   }
 
   /// Call the JS function.
   /// If `Promise<T>` is returned, it will be awaited and its value `T` will be returned.
   /// Otherwise, an [napi::Error] is returned.
-  pub async fn call_with_promise<T, R>(&self, value: T) -> Result<R>
+  #[inline]
+  pub fn call_with_promise<T, R>(&self, value: T) -> impl Future<Output = Result<R>>
   where
     T: 'static + JsValuesTupleIntoVec,
     R: 'static + FromNapiValue,
   {
-    self.inner.call_with_promise(value).await
+    self.inner.call_with_promise(value)
   }
 }
 
 impl<T: 'static + JsValuesTupleIntoVec, R: 'static + FromNapiValue> ThreadsafeFunction<T, R> {
   /// Call the JS function.
-  pub async fn call_with_sync(&self, value: T) -> Result<R> {
-    self.inner.call_with_sync(value).await
+  #[inline]
+  pub fn call_with_sync(&self, value: T) -> impl Future<Output = Result<R>> {
+    self.inner.call_with_sync(value)
   }
 }
 
@@ -293,8 +296,9 @@ impl<T: 'static + JsValuesTupleIntoVec, R: 'static + FromNapiValue>
   /// Call the JS function.
   /// If `Promise<T>` is returned, it will be awaited and its value `T` will be returned.
   /// Otherwise, an [napi::Error] is returned.
-  pub async fn call_with_promise(&self, value: T) -> Result<R> {
-    self.inner.call_with_promise(value).await
+  #[inline]
+  pub fn call_with_promise(&self, value: T) -> impl Future<Output = Result<R>> {
+    self.inner.call_with_promise(value)
   }
 }
 
