@@ -40,22 +40,27 @@ pub(crate) fn ensure_owner_dispatcher(env: &Env, owner: WorkerThreadId) -> napi:
   if cfg!(target_family = "wasm") {
     return Ok(());
   }
-  let inserted = {
+  let existing = {
     let mut dispatchers = DISPATCHERS_BY_OWNER
       .lock()
       .expect("owner dispatchers lock poisoned");
-    if let std::collections::hash_map::Entry::Vacant(entry) = dispatchers.entry(owner) {
-      entry.insert(Arc::new(JsTaskDispatcher::new()));
-      true
-    } else {
-      false
+    match dispatchers.entry(owner) {
+      std::collections::hash_map::Entry::Vacant(entry) => {
+        entry.insert(Arc::new(JsTaskDispatcher::new()));
+        None
+      }
+      std::collections::hash_map::Entry::Occupied(entry) => Some(Arc::clone(entry.get())),
     }
   };
-  if inserted
-    && let Err(error) = env.add_env_cleanup_hook((), move |_| {
-      remove_and_close_owner_dispatcher(owner);
-    })
-  {
+  if let Some(dispatcher) = existing {
+    if dispatcher.is_closed() {
+      return Err(napi::Error::from_reason("JS task pool is closed"));
+    }
+    return Ok(());
+  }
+  if let Err(error) = env.add_env_cleanup_hook((), move |_| {
+    remove_and_close_owner_dispatcher(owner);
+  }) {
     remove_and_close_owner_dispatcher(owner);
     return Err(error);
   }
@@ -63,11 +68,24 @@ pub(crate) fn ensure_owner_dispatcher(env: &Env, owner: WorkerThreadId) -> napi:
 }
 
 /// A receiver cannot close the shared channel or access its sender.
-pub struct JsTaskReceiver(Receiver<JsTask>);
+pub struct JsTaskReceiver {
+  receiver: Receiver<JsTask>,
+  state: Arc<Mutex<DispatcherState>>,
+}
 
 impl JsTaskReceiver {
   pub async fn recv(&self) -> Option<JsTask> {
-    self.0.recv().await.ok()
+    let task = self.receiver.recv().await.ok()?;
+    let closed = self
+      .state
+      .lock()
+      .expect("JS task queue lock poisoned")
+      .closed;
+    if closed {
+      task.fail("JS task queue is closed");
+      return None;
+    }
+    Some(task)
   }
 }
 
@@ -81,7 +99,7 @@ struct DispatcherState {
 pub struct JsTaskDispatcher {
   sender: Sender<JsTask>,
   receiver: Receiver<JsTask>,
-  state: Mutex<DispatcherState>,
+  state: Arc<Mutex<DispatcherState>>,
 }
 
 impl JsTaskDispatcher {
@@ -90,8 +108,16 @@ impl JsTaskDispatcher {
     Self {
       sender,
       receiver,
-      state: Mutex::new(DispatcherState::default()),
+      state: Arc::new(Mutex::new(DispatcherState::default())),
     }
+  }
+
+  pub fn is_closed(&self) -> bool {
+    self
+      .state
+      .lock()
+      .expect("JS task queue lock poisoned")
+      .closed
   }
 
   pub fn register_worker(&self) -> bool {
@@ -108,17 +134,24 @@ impl JsTaskDispatcher {
     let mut state = self.state.lock().expect("JS task queue lock poisoned");
     state.active_workers = state.active_workers.saturating_sub(1);
     if state.active_workers == 0 {
-      self.fail_queued_tasks();
+      self.fail_queued_tasks("No parallel loader workers are available");
     }
   }
 
   pub fn subscribe_worker(&self) -> JsTaskReceiver {
-    JsTaskReceiver(self.receiver.clone())
+    JsTaskReceiver {
+      receiver: self.receiver.clone(),
+      state: Arc::clone(&self.state),
+    }
   }
 
   pub fn dispatch_worker(&self, task: JsTask) {
     let state = self.state.lock().expect("JS task queue lock poisoned");
-    if state.closed || (state.had_worker && state.active_workers == 0) {
+    if state.closed {
+      task.fail("JS task queue is closed");
+      return;
+    }
+    if state.had_worker && state.active_workers == 0 {
       task.fail("No parallel loader workers are available");
       return;
     }
@@ -130,13 +163,13 @@ impl JsTaskDispatcher {
   pub fn close(&self) {
     let mut state = self.state.lock().expect("JS task queue lock poisoned");
     state.closed = true;
+    self.fail_queued_tasks("JS task queue is closed");
     self.sender.close();
-    self.fail_queued_tasks();
   }
 
-  fn fail_queued_tasks(&self) {
+  fn fail_queued_tasks(&self, reason: &str) {
     while let Ok(task) = self.receiver.try_recv() {
-      task.fail("No parallel loader workers are available");
+      task.fail(reason);
     }
   }
 }
