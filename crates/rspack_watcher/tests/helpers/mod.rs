@@ -6,7 +6,7 @@ use std::{
     Arc, Condvar, Mutex,
     mpsc::{Receiver, Sender},
   },
-  time::SystemTime,
+  time::{Duration, Instant, SystemTime},
 };
 
 use rspack_paths::{AssertUtf8, InternedPath, Utf8PathBuf};
@@ -222,6 +222,62 @@ impl TestHelper {
   /// watchpack's `collectTimeInfoEntries`, as `(fileTimestamps, directoryTimestamps)`.
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
     self.watcher.blocking_read().collect_time_info_entries()
+  }
+
+  /// Raw callbacks precede the aggregate that contains their dependency.
+  pub fn wait_for_change(
+    &self,
+    rx: &Receiver<Event>,
+    source: &str,
+    dependency: &str,
+    ready: impl Fn(Option<&TimeInfoEntry>) -> bool,
+  ) {
+    let source = self.join(source);
+    let dependency = self.join(dependency);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut saw_source = false;
+    let mut last = None;
+    loop {
+      match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Event::Changed(ChangedEvent::Changed(path))) if path == source.as_str() => {
+          saw_source = true;
+        }
+        Ok(Event::Aggregated(batch)) => {
+          if saw_source && batch.changed_files.contains(dependency.as_str()) {
+            let (files, _) = self.collect_time_info_entries();
+            let entry = files.iter().find(|(path, _)| path == source.as_str());
+            if ready(entry.map(|(_, entry)| entry)) {
+              return;
+            }
+          }
+          saw_source = false;
+          last = Some(batch);
+        }
+        Ok(_) => {}
+        Err(err) => panic!(
+          "waiting for {source} to change {dependency}: {err}, last batch {last:?}, snapshot {:?}",
+          self.collect_time_info_entries()
+        ),
+      }
+    }
+  }
+
+  pub fn wait_for_snapshot(
+    &self,
+    ready: impl Fn(&TimeInfoEntries, &TimeInfoEntries) -> bool,
+  ) -> (TimeInfoEntries, TimeInfoEntries) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+      let (files, dirs) = self.collect_time_info_entries();
+      if ready(&files, &dirs) {
+        return (files, dirs);
+      }
+      assert!(
+        Instant::now() < deadline,
+        "last snapshot: {files:?}, {dirs:?}"
+      );
+      std::thread::sleep(Duration::from_millis(10));
+    }
   }
 
   /// The entry recorded for `name` (relative to the temporary directory) in

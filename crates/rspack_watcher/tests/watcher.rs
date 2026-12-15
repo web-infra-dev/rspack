@@ -396,35 +396,28 @@ fn collect_time_info_entries_advances_a_context_for_an_edit_inside_it() {
   });
   std::fs::create_dir_all(helper.join("ctx")).unwrap();
   helper.file("ctx/inner");
-  // Park the directory's mtime in the past so its own (accuracy-padded) mtime
-  // cannot mask the `lastWatchEvent` floor under test; where the platform
-  // refuses to retime a directory, wait out the widest padding instead.
-  let parked = std::fs::File::open(helper.join("ctx")).and_then(|dir| {
-    dir.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
-  });
-  if parked.is_err() {
-    std::thread::sleep(std::time::Duration::from_millis(2100));
-  }
+  // Neither initial mtime should satisfy the live observation floor.
+  let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+  set_modified(helper.join("ctx/inner"), past).unwrap();
+  set_modified(helper.join("ctx"), past).unwrap();
 
   let rx = helper.watch(e!(), f!("ctx"), e!());
 
-  // Let the start-up scan and any stale FSEvents for the pre-watch write of
-  // `ctx/inner` settle and drain them, so the batch waited on below is the
-  // edit's own.
-  std::thread::sleep(std::time::Duration::from_millis(300));
-  while rx.try_recv().is_ok() {}
-
+  let (files, _) = helper.collect_time_info_entries();
+  let TimeInfoEntry::Entry {
+    timestamp: before, ..
+  } = helper.time_info_entry(&files, "ctx/inner")
+  else {
+    panic!("initial scan missed ctx/inner");
+  };
   let edited_at = now_millis();
-  helper.tick(|| helper.file("ctx/inner"));
-  let context = helper.join("ctx");
-  wait_for_aggregated(&helper, rx, |batch| {
-    batch.changed_files.contains(context.as_str())
+  helper.file("ctx/inner");
+  helper.wait_for_change(&rx, "ctx/inner", "ctx", |entry| {
+    matches!(entry, Some(TimeInfoEntry::Entry { safe_time, accuracy: 0, timestamp })
+      if *safe_time >= edited_at && timestamp != before)
   });
 
   let after = safe_time_of(helper.time_info_entry(&helper.collect_time_info_entries().1, "ctx"));
-  // Only a floor: the scan's accuracy-padded record for `ctx/inner` can sit
-  // ahead of the live observation that replaces it, so the context's safe
-  // time need not grow (watchpack's `setFileTime` behaves the same).
   assert!(
     after >= edited_at,
     "context safeTime {after} must reach the edit observed at {edited_at}"
@@ -444,10 +437,6 @@ fn collect_time_info_entries_stamps_a_live_event_with_the_observed_time() {
   helper.file("a");
 
   let rx = watch!(helper, "a");
-  // Drain the start-up scan and any stale FSEvents for the pre-watch write.
-  std::thread::sleep(std::time::Duration::from_millis(300));
-  while rx.try_recv().is_ok() {}
-
   let an_hour = std::time::Duration::from_secs(3600);
   let parked = std::time::SystemTime::now() - an_hour;
   let edited_at = now_millis();
@@ -464,9 +453,8 @@ fn collect_time_info_entries_stamps_a_live_event_with_the_observed_time() {
       .unwrap();
     std::fs::rename(&staged, helper.join("a")).unwrap();
   });
-  let swapped = helper.join("a");
-  wait_for_aggregated(&helper, rx, |batch| {
-    batch.changed_files.contains(swapped.as_str())
+  helper.wait_for_change(&rx, "a", "a", |entry| {
+    matches!(entry, Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp + an_hour.as_millis() as u64 / 2 < edited_at)
   });
 
   let entry = helper
@@ -569,6 +557,33 @@ fn collect_time_info_entries_nulls_a_moved_away_context_and_its_files() {
   );
 }
 
+fn edit_while_paused(
+  helper: &mut helpers::TestHelper,
+) -> std::sync::mpsc::Receiver<helpers::Event> {
+  let now = std::time::SystemTime::now();
+  for (name, age) in [("a", 3600), ("staged", 1800)] {
+    helper.file(name);
+    set_modified(helper.join(name), now - std::time::Duration::from_secs(age))
+      .expect("age fixture");
+  }
+  let rx = watch!(helper, "a");
+  helper.pause();
+  let edited = helper.join("a");
+  std::fs::rename(helper.join("staged"), &edited).expect("replace paused file");
+  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+  loop {
+    let pending = helper.peek_aggregated();
+    if pending.0.contains(edited.as_str()) {
+      return rx;
+    }
+    assert!(
+      std::time::Instant::now() < deadline,
+      "missing paused edit for {edited}: {pending:?}"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(10));
+  }
+}
+
 /// Events that arrive while the watcher is paused are pending, like
 /// watchpack's `aggregatedChanges`: `aggregated` reports them without
 /// consuming them, so resuming still delivers them as a batch.
@@ -578,15 +593,7 @@ fn aggregated_reports_the_paused_events_without_consuming_them() {
     aggregate_timeout: Some(100),
     ..Default::default()
   });
-  helper.file("a");
-
-  let rx = watch!(helper, "a");
-  std::thread::sleep(std::time::Duration::from_millis(300));
-  while rx.try_recv().is_ok() {}
-  helper.pause();
-
-  helper.tick(|| helper.file("a"));
-  std::thread::sleep(std::time::Duration::from_millis(300));
+  let rx = edit_while_paused(&mut helper);
   // Individual `change` events still flow while paused; only aggregation stops.
   while let Ok(event) = rx.try_recv() {
     assert!(
@@ -680,8 +687,6 @@ fn collect_time_info_entries_follows_a_file_created_and_removed_under_a_context(
   std::fs::create_dir_all(helper.join("ctx")).unwrap();
 
   let rx = helper.watch(e!(), f!("ctx"), e!());
-  std::thread::sleep(std::time::Duration::from_millis(300));
-  while rx.try_recv().is_ok() {}
   assert!(!has_time_info_entry(
     &helper,
     &helper.collect_time_info_entries().0,
@@ -690,10 +695,9 @@ fn collect_time_info_entries_follows_a_file_created_and_removed_under_a_context(
 
   let created_at = now_millis();
   helper.tick(|| helper.file("ctx/later"));
-  let context = helper.join("ctx");
-  let matches_context =
-    |batch: &helpers::AggregatedEvent| batch.changed_files.contains(context.as_str());
-  wait_for_aggregated_ref(&rx, matches_context);
+  helper.wait_for_change(&rx, "ctx/later", "ctx", |entry| {
+    matches!(entry, Some(TimeInfoEntry::Entry { .. }))
+  });
 
   let entry = helper
     .time_info_entry(&helper.collect_time_info_entries().0, "ctx/later")
@@ -713,7 +717,7 @@ fn collect_time_info_entries_follows_a_file_created_and_removed_under_a_context(
   assert_eq!(accuracy, 0);
 
   helper.tick(|| std::fs::remove_file(helper.join("ctx/later")).unwrap());
-  wait_for_aggregated_ref(&rx, matches_context);
+  helper.wait_for_change(&rx, "ctx/later", "ctx", |entry| entry.is_none());
   assert!(
     !has_time_info_entry(&helper, &helper.collect_time_info_entries().0, "ctx/later"),
     "a removed file below a context is no longer reported"
@@ -765,12 +769,15 @@ fn collect_time_info_entries_scans_a_directory_moved_into_a_context() {
   helper.file("sibling");
 
   let rx = helper.watch(f!("sibling"), f!("ctx"), e!());
-  std::thread::sleep(std::time::Duration::from_millis(300));
-  while rx.try_recv().is_ok() {}
 
   helper.tick(|| std::fs::rename(helper.join("outside"), helper.join("ctx/moved")).unwrap());
-  let context = helper.join("ctx");
-  wait_for_aggregated_ref(&rx, |batch| batch.changed_files.contains(context.as_str()));
+  helper.wait_for_change(&rx, "ctx/moved", "ctx", |_| {
+    has_time_info_entry(
+      &helper,
+      &helper.collect_time_info_entries().0,
+      "ctx/moved/nested/deep",
+    )
+  });
 
   let (file_timestamps, directory_timestamps) = helper.collect_time_info_entries();
   let deep = helper.time_info_entry(&file_timestamps, "ctx/moved/nested/deep");

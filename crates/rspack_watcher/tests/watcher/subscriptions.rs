@@ -2,7 +2,7 @@ use super::*;
 
 /// An `ignored` predicate that records every path it is asked about, to see
 /// what a scan visited.
-pub(super) fn recording_ignored() -> (
+fn recording_ignored() -> (
   rspack_watcher::FsWatcherIgnored,
   std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 ) {
@@ -282,18 +282,13 @@ fn a_link_created_after_the_watch_is_recorded_as_itself_with_follow_symlinks() {
   std::fs::create_dir_all(helper.join("ctx")).unwrap();
   helper.file("ctx/inside");
   helper.file("sibling");
-  // Let the setup's own writes age out, so FSEvents cannot deliver them late.
-  std::thread::sleep(std::time::Duration::from_millis(1000));
 
   let rx = helper.watch(f!("sibling"), f!("ctx"), e!());
-  std::thread::sleep(std::time::Duration::from_millis(300));
-  while rx.try_recv().is_ok() {}
 
   std::os::unix::fs::symlink(helper.join("ctx"), helper.join("ctx/loop")).unwrap();
   helper.trigger_event("ctx/loop", rspack_watcher::FsEventKind::Create);
-  let context = helper.join("ctx");
-  wait_for_aggregated(&helper, rx, |batch| {
-    batch.changed_files.contains(context.as_str())
+  helper.wait_for_change(&rx, "ctx/loop", "ctx", |entry| {
+    matches!(entry, Some(TimeInfoEntry::Entry { .. }))
   });
 
   let (file_timestamps, directory_timestamps) = helper.collect_time_info_entries();

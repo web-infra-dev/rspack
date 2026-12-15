@@ -17,14 +17,16 @@ fn a_context_file_changed_within_the_accuracy_with_the_same_mtime_still_notifies
   let just_written = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
   set_modified(helper.join("ctx/inner"), just_written).unwrap();
 
-  let rx = helper.watch(f!("sibling"), f!("ctx"), e!());
-  std::thread::sleep(std::time::Duration::from_millis(300));
-  while rx.try_recv().is_ok() {}
-
+  let rx = helper.watch_since(
+    f!("sibling"),
+    f!("ctx"),
+    e!(),
+    just_written + std::time::Duration::from_secs(60),
+  );
+  let event_at = now_millis();
   helper.trigger_event("ctx/inner", rspack_watcher::FsEventKind::Change);
-  let context = helper.join("ctx");
-  wait_for_aggregated(&helper, rx, |batch| {
-    batch.changed_files.contains(context.as_str())
+  helper.wait_for_change(&rx, "ctx/inner", "ctx", |entry| {
+    matches!(entry, Some(TimeInfoEntry::Entry { safe_time, accuracy: 0, .. }) if *safe_time >= event_at)
   });
 }
 
@@ -77,23 +79,29 @@ fn collect_time_info_entries_restamps_a_context_file_changed_again_with_the_same
   let just_written = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
   set_modified(helper.join("ctx/inner"), just_written).unwrap();
 
-  let rx = helper.watch(f!("sibling"), f!("ctx"), e!());
-  std::thread::sleep(std::time::Duration::from_millis(300));
-  while rx.try_recv().is_ok() {}
-  let context = helper.join("ctx");
-
+  let rx = helper.watch_since(
+    f!("sibling"),
+    f!("ctx"),
+    e!(),
+    just_written + std::time::Duration::from_secs(60),
+  );
+  let event_at = now_millis();
   helper.trigger_event("ctx/inner", rspack_watcher::FsEventKind::Change);
-  wait_for_aggregated_ref(&rx, |batch| batch.changed_files.contains(context.as_str()));
-  std::thread::sleep(std::time::Duration::from_millis(50));
-
+  helper.wait_for_change(&rx, "ctx/inner", "ctx", |entry| {
+    matches!(entry, Some(TimeInfoEntry::Entry { safe_time, accuracy: 0, .. }) if *safe_time >= event_at)
+  });
+  let first =
+    safe_time_of(helper.time_info_entry(&helper.collect_time_info_entries().0, "ctx/inner"));
   let second_at = now_millis();
   helper.trigger_event("ctx/inner", rspack_watcher::FsEventKind::Change);
-  wait_for_aggregated_ref(&rx, |batch| batch.changed_files.contains(context.as_str()));
+  helper.wait_for_change(&rx, "ctx/inner", "ctx", |entry| {
+    matches!(entry, Some(TimeInfoEntry::Entry { safe_time, accuracy: 0, .. }) if *safe_time >= second_at)
+  });
 
   let (file_timestamps, _) = helper.collect_time_info_entries();
   let inner = safe_time_of(helper.time_info_entry(&file_timestamps, "ctx/inner"));
   assert!(
-    inner >= second_at,
+    inner >= second_at && inner > first,
     "safeTime {inner} must reach the second change at {second_at}"
   );
 }
@@ -138,13 +146,14 @@ fn collect_time_info_entries_nulls_a_registered_file_whose_directory_is_removed(
   helper.file("sibling");
 
   let _rx = helper.watch(f!("dir/a", "sibling"), e!(), e!());
-  std::thread::sleep(std::time::Duration::from_millis(300));
-
+  assert!(matches!(
+    helper.time_info_entry(&helper.collect_time_info_entries().0, "dir/a"),
+    TimeInfoEntry::Entry { .. }
+  ));
   std::fs::rename(helper.join("dir"), helper.join("dir.moved")).unwrap();
   helper.trigger_event("dir", rspack_watcher::FsEventKind::Remove);
-  std::thread::sleep(std::time::Duration::from_millis(300));
-
-  let (file_timestamps, _) = helper.collect_time_info_entries();
+  let (file_timestamps, _) = helper
+    .wait_for_snapshot(|files, _| helper.time_info_entry(files, "dir/a") == &TimeInfoEntry::Null);
   assert_eq!(
     *helper.time_info_entry(&file_timestamps, "dir/a"),
     TimeInfoEntry::Null
@@ -254,14 +263,11 @@ fn collect_time_info_entries_does_not_follow_a_new_link_without_follow_symlinks(
   helper.file("sibling");
 
   let rx = helper.watch(f!("sibling"), f!("ctx"), e!());
-  std::thread::sleep(std::time::Duration::from_millis(300));
-  while rx.try_recv().is_ok() {}
 
   std::os::unix::fs::symlink(helper.join("outside"), helper.join("ctx/link")).unwrap();
   helper.trigger_event("ctx/link", rspack_watcher::FsEventKind::Create);
-  let context = helper.join("ctx");
-  wait_for_aggregated(&helper, rx, |batch| {
-    batch.changed_files.contains(context.as_str())
+  helper.wait_for_change(&rx, "ctx/link", "ctx", |entry| {
+    matches!(entry, Some(TimeInfoEntry::Entry { .. }))
   });
 
   let (file_timestamps, _) = helper.collect_time_info_entries();
@@ -316,12 +322,17 @@ fn watch_nested_contexts_after_an_event(helper: &mut helpers::TestHelper) -> u64
   // second event with it is a change watchpack keeps.
   let just_written = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
   set_modified(helper.join("ctx/sub/inner"), just_written).expect("date ctx/sub/inner");
-  let rx = helper.watch(e!(), f!("ctx", "ctx/sub"), e!());
-  std::thread::sleep(std::time::Duration::from_millis(300));
-  while rx.try_recv().is_ok() {}
+  let rx = helper.watch_since(
+    e!(),
+    f!("ctx", "ctx/sub"),
+    e!(),
+    just_written + std::time::Duration::from_secs(60),
+  );
   let event_at = now_millis();
   helper.trigger_event("ctx/sub/inner", rspack_watcher::FsEventKind::Change);
-  wait_for_aggregated_ref(&rx, |_| true);
+  helper.wait_for_change(&rx, "ctx/sub/inner", "ctx/sub", |entry| {
+    matches!(entry, Some(TimeInfoEntry::Entry { safe_time, accuracy: 0, .. }) if *safe_time >= event_at)
+  });
   event_at
 }
 
@@ -385,31 +396,22 @@ fn take_aggregated_hands_the_paused_events_over_once() {
     aggregate_timeout: Some(100),
     ..Default::default()
   });
-  helper.file("a");
-
-  let rx = watch!(helper, "a");
-  std::thread::sleep(std::time::Duration::from_millis(300));
-  while rx.try_recv().is_ok() {}
-  helper.pause();
-
-  helper.tick(|| helper.file("a"));
-  std::thread::sleep(std::time::Duration::from_millis(300));
+  let _rx = edit_while_paused(&mut helper);
   let edited = helper.join("a");
   let (changed, _) = helper.take_aggregated();
   assert!(changed.contains(edited.as_str()), "taken: {changed:?}");
   let (changed, deleted) = helper.take_aggregated();
   assert!(changed.is_empty() && deleted.is_empty(), "handed over once");
 
-  let rx = helper.watch(e!(), e!(), e!());
-  std::thread::sleep(std::time::Duration::from_millis(500));
-  while let Ok(event) = rx.try_recv() {
-    if let helpers::Event::Aggregated(batch) = event {
-      assert!(
-        !batch.changed_files.contains(edited.as_str()),
-        "a taken event is not delivered again: {batch:?}"
-      );
-    }
-  }
+  let rx = helper.watch(e!(), e!(), f!("marker"));
+  helper.file("marker");
+  wait_for_aggregated(&helper, rx, |batch| {
+    assert!(
+      !batch.changed_files.contains(edited.as_str()),
+      "a taken event is not delivered again: {batch:?}"
+    );
+    batch.changed_files.contains(helper.join("marker").as_str())
+  });
 }
 
 /// Without `followSymlinks`, a registered file that is a link below a context
@@ -446,44 +448,6 @@ fn a_registered_link_below_a_context_still_deduplicates_repeated_events() {
   }
 }
 
-/// Like watchpack's `setDirectory`, only a directory not seen before is
-/// scanned: an event on a known one (e.g. a `chmod`) leaves its subtree alone.
-#[test]
-fn an_event_on_a_known_directory_does_not_rescan_it() {
-  let (ignored, queried) = subscriptions::recording_ignored();
-  let mut helper = h!(
-    FsWatcherOptions {
-      aggregate_timeout: Some(100),
-      ..Default::default()
-    },
-    ignored
-  );
-  std::fs::create_dir_all(helper.join("ctx/sub")).unwrap();
-  helper.file("ctx/sub/inner");
-  helper.file("sibling");
-
-  let rx = helper.watch(f!("sibling"), f!("ctx"), e!());
-  std::thread::sleep(std::time::Duration::from_millis(300));
-  while rx.try_recv().is_ok() {}
-  queried.lock().unwrap().clear();
-
-  helper.trigger_event("ctx/sub", rspack_watcher::FsEventKind::Change);
-  let context = helper.join("ctx");
-  wait_for_aggregated(&helper, rx, |batch| {
-    batch.changed_files.contains(context.as_str())
-  });
-
-  let inner = helper.join("ctx/sub/inner");
-  assert!(
-    !queried
-      .lock()
-      .unwrap()
-      .iter()
-      .any(|path| path == inner.as_str()),
-    "the known directory was scanned again"
-  );
-}
-
 /// A context whose parent is moved away goes with it in one event: it reads as
 /// null, and so does what its scan found, though neither had its own event.
 #[test]
@@ -496,9 +460,7 @@ fn collect_time_info_entries_nulls_a_context_whose_parent_moved_away() {
   helper.file("parent/ctx/found");
   helper.file("sibling");
 
-  let rx = helper.watch(f!("sibling"), f!("parent/ctx"), e!());
-  std::thread::sleep(std::time::Duration::from_millis(300));
-  while rx.try_recv().is_ok() {}
+  let _rx = helper.watch(f!("sibling"), f!("parent/ctx"), e!());
   let (file_timestamps, _) = helper.collect_time_info_entries();
   assert!(has_time_info_entry(
     &helper,
@@ -507,9 +469,11 @@ fn collect_time_info_entries_nulls_a_context_whose_parent_moved_away() {
   ));
 
   helper.tick(|| std::fs::rename(helper.join("parent"), helper.join("parent.moved")).unwrap());
-  std::thread::sleep(std::time::Duration::from_millis(500));
+  let (file_timestamps, directory_timestamps) = helper.wait_for_snapshot(|files, dirs| {
+    !has_time_info_entry(&helper, files, "parent/ctx/found")
+      && helper.time_info_entry(dirs, "parent/ctx") == &TimeInfoEntry::Null
+  });
 
-  let (file_timestamps, directory_timestamps) = helper.collect_time_info_entries();
   assert!(
     !has_time_info_entry(&helper, &file_timestamps, "parent/ctx/found"),
     "what the scan found went with the context"
@@ -744,11 +708,13 @@ fn a_context_whose_parent_moved_back_is_scanned_again() {
   helper.file("sibling");
 
   let _rx = helper.watch(f!("sibling"), f!("parent/ctx"), e!());
-  std::thread::sleep(std::time::Duration::from_millis(300));
 
   helper.tick(|| std::fs::rename(helper.join("parent"), helper.join("parent.moved")).unwrap());
-  std::thread::sleep(std::time::Duration::from_millis(500));
-  let (file_timestamps, _) = helper.collect_time_info_entries();
+  let (file_timestamps, _) = helper.wait_for_snapshot(|files, dirs| {
+    !has_time_info_entry(&helper, files, "parent/ctx/found")
+      && helper.time_info_entry(dirs, "parent/ctx") == &TimeInfoEntry::Null
+  });
+
   assert!(!has_time_info_entry(
     &helper,
     &file_timestamps,
@@ -756,7 +722,13 @@ fn a_context_whose_parent_moved_back_is_scanned_again() {
   ));
 
   helper.tick(|| std::fs::rename(helper.join("parent.moved"), helper.join("parent")).unwrap());
-  wait_for_file_entry(&helper, "parent/ctx/found", 3);
+  helper.wait_for_snapshot(|files, dirs| {
+    has_time_info_entry(&helper, files, "parent/ctx/found")
+      && matches!(
+        helper.time_info_entry(dirs, "parent/ctx"),
+        TimeInfoEntry::OnlySafeTimeEntry { .. }
+      )
+  });
 }
 
 /// Like watchpack recovering a removed `DirectoryWatcher` with

@@ -726,3 +726,54 @@ async fn removing_nested_context_members_reports_each_path_and_its_affected_depe
     .await;
   }
 }
+
+#[tokio::test]
+async fn an_event_on_a_known_directory_does_not_rescan_it() {
+  use std::sync::{Arc, Mutex};
+
+  use notify::event::ModifyKind;
+  use rspack_watcher::FsWatcherIgnored;
+
+  let temp = TempDir::new().expect("create fixture");
+  let ctx = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
+  let sub = ctx.join("sub");
+  let inner = sub.join("inner");
+  fs::create_dir(&sub).expect("create subdirectory");
+  fs::write(&inner, "before").expect("write member");
+
+  let queried = Arc::new(Mutex::new(Vec::new()));
+  let log = Arc::clone(&queried);
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |path| {
+    log.lock().expect("record query").push(path);
+    Box::pin(async { false })
+  }));
+  let mut analyzer = DirectoryAnalyzer::with_options(ignored, false);
+  let context = InternedPath::from(ctx);
+  analyzer
+    .register_and_scan_context(context.clone(), std::time::SystemTime::now())
+    .await
+    .expect("initial scan");
+  let visited_inner = || {
+    queried
+      .lock()
+      .expect("read queries")
+      .iter()
+      .any(|path| rspack_paths::Utf8Path::new(path) == inner)
+  };
+  assert!(visited_inner(), "initial scan must visit the member");
+  queried.lock().expect("reset queries").clear();
+
+  analyzer.on_native_event(
+    Event::new(EventKind::Modify(ModifyKind::Any)).add_path(sub.into_std_path_buf()),
+  );
+  assert!(
+    next_events(&mut analyzer)
+      .await
+      .contains(&(context, FsEventKind::Change))
+  );
+  assert!(!visited_inner(), "the known directory was scanned again");
+}
