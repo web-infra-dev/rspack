@@ -13,6 +13,8 @@ use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_mana
 #[derive(PartialEq, Eq)]
 enum WatchState {
   Active(RecursiveMode),
+  // A temporary parent can be replaced without a logical directory removal event.
+  TemporaryParent,
   Stale(RecursiveMode),
   // A failed replacement may leave the old watch active or remove it. Keep the
   // path for cleanup, but retry any requested mode on the next watch cycle.
@@ -108,14 +110,11 @@ impl DiskWatcher {
         return Ok(());
       }
       let result = watcher.watch(os_dir_path(path).as_std_path(), mode);
-      self.watch_patterns.insert(
-        path.clone(),
-        if result.is_ok() {
-          WatchState::Active(mode)
-        } else {
-          WatchState::Failed
-        },
-      );
+      let state = match result {
+        Ok(()) => WatchState::Active(mode),
+        Err(_) => WatchState::Failed,
+      };
+      self.watch_patterns.insert(path.clone(), state);
       result
     };
     for (path, &mode) in &desired {
@@ -137,8 +136,11 @@ impl DiskWatcher {
     if !self.watch_patterns.contains_key(dir) {
       return;
     }
-    // The parent is pruned by the next watch cycle unless still needed.
+    let new_parent = !self.watch_patterns.contains_key(parent);
     self.watch_additional([parent.clone()]);
+    if new_parent && let Some(state) = self.watch_patterns.get_mut(parent) {
+      *state = WatchState::TemporaryParent;
+    }
     // A recreated subtree can reuse every pathname but none of its old watches.
     for (path, state) in &mut self.watch_patterns {
       if let WatchState::Active(mode) = *state
@@ -163,10 +165,8 @@ impl DiskWatcher {
       };
       // A directory can disappear again before registration. Leave stale
       // watches retryable with their original mode on the next discovery.
-      if watcher
-        .watch(os_dir_path(&path).as_std_path(), mode)
-        .is_ok()
-      {
+      let dir = os_dir_path(&path);
+      if watcher.watch(dir.as_std_path(), mode).is_ok() {
         self.watch_patterns.insert(path, WatchState::Active(mode));
       }
     }
