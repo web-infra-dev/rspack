@@ -137,6 +137,10 @@ fn apply_scanned_entries(
         let subdir_norm = normalize_dir_path(&entry.path);
         seen_paths.insert(subdir_norm.clone());
         if dw.scan().is_live_updated(&entry.path) || dw.scan().is_live_updated(&subdir_norm) {
+          // The live event installed the child, but its recovery scan may still be queued.
+          if initial && dw.nested_watching && dw.directories.contains(&subdir_norm) {
+            diff.discovered_child_dirs.push((subdir_norm, mtime));
+          }
           continue;
         }
         dw.update_link(&manager.links, &entry.path, entry.link_target);

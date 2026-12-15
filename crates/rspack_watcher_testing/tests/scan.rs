@@ -663,3 +663,101 @@ async fn upgrading_non_nested_dir_to_nested_attaches_and_scans_known_subdirs() {
     Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
   ));
 }
+
+#[tokio::test]
+async fn initial_tree_scan_waits_for_recovery_to_populate_the_snapshot() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("resolve root")
+    .assert_utf8();
+  let file = root.join("pages/route.js");
+  write_with_mtime(&file, "route", SystemTime::now());
+  let (ignored, entered, gate) = pause_once_on(root.join("pages"));
+  let _release = ReleaseOnDrop(Arc::clone(&gate));
+  let harness = Arc::new(ScanHarness::new(ignored, false));
+  let delta = harness
+    .update(
+      Default::default(),
+      (vec![intern(&root)], vec![]),
+      Default::default(),
+      SystemTime::now(),
+    )
+    .await
+    .expect("subscribe context");
+
+  let recovery = {
+    let harness = Arc::clone(&harness);
+    let dir = intern(&root);
+    tokio::spawn(async move { harness.scan_directory_tree(vec![dir], false, None).await })
+  };
+  tokio::time::timeout(Duration::from_secs(5), entered.wait())
+    .await
+    .expect("recovery starts before the initial scan");
+
+  let initial = harness.scan_directory_tree(delta.dirs_to_scan, true, None);
+  tokio::pin!(initial);
+  tokio::select! {
+    biased;
+    _ = &mut initial => panic!("initial scan returned during recovery: {:?}", harness.collect_time_info_entries()),
+    _ = std::future::ready(()) => gate.release(),
+  }
+  tokio::time::timeout(Duration::from_secs(5), initial)
+    .await
+    .expect("initial scan completes");
+  let (files, _) = harness.collect_time_info_entries();
+  assert!(
+    matches!(find_entry(&files, &file), Some(TimeInfoEntry::Entry { .. })),
+    "{files:?}"
+  );
+  recovery.await.expect("recovery completes");
+}
+
+#[tokio::test]
+async fn initial_tree_scan_descends_into_a_child_discovered_by_a_live_event() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("resolve root")
+    .assert_utf8();
+  let child = root.join("pages");
+  let file = child.join("route.js");
+  let start = SystemTime::now();
+  write_with_mtime(&file, "route", start);
+  let (ignored, entered, gate) = pause_once_on(child.clone());
+  let _release = ReleaseOnDrop(Arc::clone(&gate));
+  let harness = Arc::new(ScanHarness::new(ignored, false));
+  let delta = harness
+    .update(
+      Default::default(),
+      (vec![intern(&root)], vec![]),
+      Default::default(),
+      start,
+    )
+    .await
+    .expect("subscribe context");
+  let initial = {
+    let harness = Arc::clone(&harness);
+    tokio::spawn(async move {
+      harness
+        .scan_directory_tree(delta.dirs_to_scan, true, None)
+        .await
+    })
+  };
+  tokio::time::timeout(Duration::from_secs(5), entered.wait())
+    .await
+    .expect("initial scan reaches child");
+  assert!(harness.record_discovered_directory(&intern(&child), start, Some(start), false));
+  gate.release();
+  tokio::time::timeout(Duration::from_secs(5), initial)
+    .await
+    .expect("initial scan completes")
+    .expect("join initial scan");
+  let (files, _) = harness.collect_time_info_entries();
+  assert!(
+    matches!(find_entry(&files, &file), Some(TimeInfoEntry::Entry { .. })),
+    "{files:?}"
+  );
+}
