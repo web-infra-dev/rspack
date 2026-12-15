@@ -110,6 +110,10 @@ jobs:
           script: |
             export PATH="${{ steps.calculate-bin-paths.outputs.node }}:${{ steps.calculate-bin-paths.outputs.pnpm }}:$PATH"
             pnpm run build:js
+            # File removals can go unnoticed on the bind-mounted workspace.
+            if [[ "${{ runner.environment }}" == "self-hosted" ]]; then
+              export WATCHPACK_POLLING=100
+            fi
             bash scripts/ci/run-linux-test.sh 8 pnpm run test:e2e
 
       - name: Run e2e for @rspack/browser
