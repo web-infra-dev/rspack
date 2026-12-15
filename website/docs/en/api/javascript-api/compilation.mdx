@@ -272,6 +272,18 @@ compiler.hooks.compilation.tap('MyPlugin', (compilation) => {
   </CollapsePanel>
 </Collapse>
 
+### getAssetBuffer
+
+- **Version:** `>= 2.4.0`
+
+Returns the named asset's contents as a Node.js `Buffer`, or `undefined` if the asset is missing or has no source.
+
+Use this method when you need the bytes to hash or compress an asset. It avoids creating a JavaScript `Source` object. Each call returns a fresh copy, so modifying the buffer leaves the asset unchanged.
+
+```ts
+getAssetBuffer(name: string): Buffer | undefined;
+```
+
 ### getPath
 
 Generate path string based on the Filename template, see [Filename placeholders](/config/filename-placeholders) for the template rules.
