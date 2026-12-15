@@ -96,6 +96,7 @@ export const smartGrouping = <T, R>(
     const groupMap: Map<
       Group<T, R>,
       {
+        group: Group<T, R>;
         items: Set<ItemWithGroups<T, R>>;
         options: GroupOptions | false | undefined;
         used: boolean;
@@ -106,6 +107,7 @@ export const smartGrouping = <T, R>(
         const items = group.items;
         group.items = undefined;
         groupMap.set(group, {
+          group,
           items,
           options: undefined,
           used: false,
@@ -119,8 +121,8 @@ export const smartGrouping = <T, R>(
       let bestGroupSize = -1;
       let bestGroupItems: Set<ItemWithGroups<T, R>> | undefined;
       let bestGroupOptions: GroupOptions | false | undefined;
-      for (const [group, state] of groupMap) {
-        const { items, used } = state;
+      for (const state of groupMap.values()) {
+        const { group, items, used } = state;
         let options = state.options;
         if (options === undefined) {
           const groupConfig = group.config;
