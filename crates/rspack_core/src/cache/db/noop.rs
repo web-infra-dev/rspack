@@ -2,7 +2,8 @@ use rspack_error::Result;
 
 use crate::cache::{
   CacheKey,
-  db::{DatabaseFamily, DatabaseValue, DatabaseWrite},
+  db::{DatabaseFamily, DatabaseValue},
+  file_cache_strategy::WriteBatch,
 };
 
 pub struct NoopDatabase;
@@ -24,8 +25,8 @@ impl NoopDatabase {
     true
   }
 
-  pub fn write_batch(&self, entries: impl Iterator<Item = DatabaseWrite> + Send) -> Result<usize> {
-    Ok(entries.count())
+  pub fn write_batch(&self, entries: WriteBatch<'_>) -> Result<usize> {
+    Ok(entries.into_iter().count())
   }
 
   pub fn compact(&self) -> Result<()> {

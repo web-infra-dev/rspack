@@ -4,7 +4,7 @@ use std::{
   time::{SystemTime, UNIX_EPOCH},
 };
 
-use rayon::iter::{IntoParallelIterator, ParallelBridge, ParallelIterator};
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use rspack_error::Result;
 use rspack_paths::Utf8PathBuf;
 use turbo_persistence::{
@@ -15,6 +15,7 @@ use turbo_persistence::{
 use crate::cache::{
   CacheKey,
   db::{DatabaseFamily, DatabaseValue, DatabaseWrite},
+  file_cache_strategy::WriteBatch,
 };
 
 const STALE_DIRECTORY: &str = "_stale";
@@ -250,20 +251,17 @@ impl TurboDatabase {
     self.inner.is_empty()
   }
 
-  pub fn write_batch(
-    &self,
-    mut entries: impl Iterator<Item = DatabaseWrite> + Send,
-  ) -> Result<usize> {
+  pub fn write_batch(&self, entries: WriteBatch<'_>) -> Result<usize> {
     let batch = self.inner.write_batch::<CacheKey>()?;
     let put = |count, (family, key, value): DatabaseWrite| -> Result<usize> {
       batch.put(family.index() as u32, key, value.into())?;
       Ok(count + 1)
     };
     let writes_len = if is_single_threaded() {
-      entries.try_fold(0, put)?
+      entries.into_iter().try_fold(0, put)?
     } else {
       entries
-        .par_bridge()
+        .into_par_iter()
         .try_fold(|| 0, put)
         .try_reduce(|| 0, |a, b| Ok(a + b))?
     };
