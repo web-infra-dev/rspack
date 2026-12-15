@@ -1,7 +1,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
-use rspack_cacheable::{cacheable, cacheable_dyn, with::Unsupported};
+use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext,
@@ -29,7 +29,6 @@ use crate::{
 #[cacheable]
 #[derive(Debug)]
 pub struct ConsumeSharedModule {
-  #[cacheable(with=Unsupported)]
   build_result: ModuleBuildResultState,
   identifier: ModuleIdentifier,
   lib_ident: String,

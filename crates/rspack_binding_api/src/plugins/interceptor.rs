@@ -211,8 +211,9 @@ where
   T: 'static + JsValuesTupleIntoVec,
   R: 'static + FromNapiValue,
 {
-  async fn call_with_sync(&self, value: T) -> rspack_error::Result<R> {
-    self.inner.call_with_sync::<T, R>(value).await
+  #[inline]
+  fn call_with_sync(&self, value: T) -> impl Future<Output = rspack_error::Result<R>> {
+    self.inner.call_with_sync::<T, R>(value)
   }
 }
 
@@ -221,8 +222,9 @@ where
   T: 'static + JsValuesTupleIntoVec,
   R: 'static + FromNapiValue,
 {
-  async fn call_with_promise(&self, value: T) -> rspack_error::Result<R> {
-    self.inner.call_with_promise::<T, R>(value).await
+  #[inline]
+  fn call_with_promise(&self, value: T) -> impl Future<Output = rspack_error::Result<R>> {
+    self.inner.call_with_promise::<T, R>(value)
   }
 }
 
