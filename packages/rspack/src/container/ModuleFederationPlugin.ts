@@ -10,6 +10,7 @@ import type {
 import type { SharedConfig, ShareScope } from '../sharing/SharePlugin';
 import { TreeShakingSharedPlugin } from '../sharing/TreeShakingSharedPlugin';
 import { isRequiredVersion } from '../sharing/utils';
+import { absolutify } from '../util/identifier';
 import {
   ModuleFederationManifestPlugin,
   type ModuleFederationManifestPluginOptions,
@@ -369,7 +370,7 @@ function getDefaultEntryRuntimeSource(
   const runtimePluginImports = [];
   const runtimePluginVars = [];
   const libraryType = options.library?.type || 'var';
-  const shouldInitializePublicPath = getSharedOptions(options).some(
+  const hasTreeShaking = getSharedOptions(options).some(
     ([, config]) => config.treeShaking,
   );
   for (let i = 0; i < runtimePlugins.length; i++) {
@@ -378,8 +379,13 @@ function getDefaultEntryRuntimeSource(
     const pluginPath = Array.isArray(pluginSpec) ? pluginSpec[0] : pluginSpec;
     const pluginParams = Array.isArray(pluginSpec) ? pluginSpec[1] : undefined;
 
+    // The virtual runtime lives under node_modules, but relative plugin
+    // requests still resolve from the compiler context.
+    const pluginRequest = hasTreeShaking
+      ? absolutify(compiler.context, pluginPath, compiler.root)
+      : pluginPath;
     runtimePluginImports.push(
-      `import ${runtimePluginVar} from ${JSON.stringify(pluginPath)}`,
+      `import ${runtimePluginVar} from ${JSON.stringify(pluginRequest)}`,
     );
     const paramsCode =
       pluginParams === undefined ? 'undefined' : JSON.stringify(pluginParams);
@@ -415,9 +421,7 @@ function getDefaultEntryRuntimeSource(
       paths.bundlerRuntime,
     )}`,
     ...runtimePluginImports,
-    shouldInitializePublicPath
-      ? getPublicPathRuntimeSource(compiler)
-      : undefined,
+    hasTreeShaking ? getPublicPathRuntimeSource(compiler) : undefined,
     `const __module_federation_runtime_plugins__ = [${runtimePluginVars.join(
       ', ',
     )}].filter(({ plugin }) => plugin).map(({ plugin, params }) => plugin(params))`,
