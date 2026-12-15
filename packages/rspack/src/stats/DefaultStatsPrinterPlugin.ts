@@ -917,6 +917,9 @@ const joinOneLine = (items: { content?: string }[]) => {
 };
 
 const indent = (str: string, prefix: string, noPrefixInFirstLine?: boolean) => {
+  if (!str.includes('\n')) {
+    return noPrefixInFirstLine ? str : prefix + str;
+  }
   const rem = str.replace(/\n([^\n])/g, `\n${prefix}$1`);
   if (noPrefixInFirstLine) return rem;
   const ind = str[0] === '\n' ? '' : prefix;
