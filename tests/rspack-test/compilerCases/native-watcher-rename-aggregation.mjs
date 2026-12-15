@@ -1,22 +1,15 @@
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const require = createRequire(import.meta.url);
-const coreDir = path.dirname(require.resolve("@rspack/core/package.json"));
-const Watchpack = require(path.join(coreDir, "compiled/watchpack"));
-const { NativeWatcher } = require(
-	require.resolve("@rspack/binding", { paths: [coreDir] })
+const { NativeWatcher } = createRequire(require.resolve("@rspack/core"))(
+	"@rspack/binding"
 );
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(predicate) {
-	const end = Date.now() + 5000;
-	while (!predicate()) {
-		if (Date.now() > end) throw new Error("condition timed out");
-		await sleep(10);
-	}
-}
+
 async function run(operation) {
 	const dir = fs.mkdtempSync(
 		path.join(fs.realpathSync(os.tmpdir()), "rename-parity-")
@@ -41,87 +34,68 @@ async function run(operation) {
 		fs.writeFileSync(path.join(dir, "staged/nested/child.js"), "child");
 		missing.push(path.join(dir, "modules/nested/child.js"));
 	}
-	// Both backends must check the path after the synchronous rename sequence.
-	const ignored = () => false;
-	const wp = new Watchpack({ aggregateTimeout: 500, ignored });
-	const native = new NativeWatcher({ aggregateTimeout: 500, ignored });
-	const data = {
-		watchpack: { raw: [], batches: [] },
-		native: { raw: [], batches: [] }
-	};
+	// The JS predicate defers the stat until synchronous renames have finished.
+	const native = new NativeWatcher({
+		aggregateTimeout: 500,
+		ignored: () => false
+	});
+	const events = new EventEmitter();
+	const waitFor = event =>
+		once(events, event, { signal: AbortSignal.timeout(5000) });
+	const batches = [];
 	const normalize = values =>
 		[...values].map(p => path.relative(dir, p)).sort();
-	wp.on("change", p =>
-		data.watchpack.raw.push(["change", path.relative(dir, p)])
-	);
-	wp.on("remove", p =>
-		data.watchpack.raw.push(["remove", path.relative(dir, p)])
-	);
-	wp.on("aggregated", (changed, removed) =>
-		data.watchpack.batches.push({
-			changed: normalize(changed),
-			removed: normalize(removed)
-		})
-	);
-	// Start at the epoch so both initial scans deliver a batch, even for past mtimes.
-	const startTime = 0;
-	native.watch(
-		[files, []],
-		[[], []],
-		[missing, []],
-		BigInt(startTime),
-		(err, batch) => {
-			if (err) throw err;
-			data.native.batches.push({
-				changed: normalize(batch.changedFiles),
-				removed: normalize(batch.removedFiles)
-			});
-		},
-		event => data.native.raw.push([event.kind, path.relative(dir, event.path)])
-	);
-	wp.watch({ files, missing, startTime });
 	try {
-		await until(() =>
-			Object.values(data).every(({ batches }) => batches.length > 0)
+		const initial = waitFor("batch");
+		native.watch(
+			[files, []],
+			[[], []],
+			[missing, []],
+			0n, // Include past mtimes in the initial batch.
+			(err, batch) => {
+				if (err) return events.emit("error", err);
+				batches.push({
+					changed: normalize(batch.changedFiles),
+					removed: normalize(batch.removedFiles)
+				});
+				events.emit("batch");
+			},
+			event => {
+				if (event.kind === "remove" && event.path === file) {
+					events.emit("remove");
+				}
+			}
 		);
-		for (const value of Object.values(data)) {
-			value.raw.length = 0;
-			value.batches.length = 0;
-		}
+		await initial;
+		batches.length = 0;
 		if (operation === "directory") {
 			fs.renameSync(path.join(dir, "staged"), path.join(dir, "modules"));
 		} else {
+			// Restore as soon as native observes the removal, within its aggregate window.
+			const removal = operation.includes("observed") && waitFor("remove");
 			if (operation.startsWith("recreate")) fs.unlinkSync(file);
 			else fs.renameSync(file, backup);
-			if (operation.includes("observed"))
-				await until(
-					() =>
-						data.watchpack.raw.some(e => e[0] === "remove") &&
-						data.native.raw.some(e => e[0] === "remove")
-				);
+			if (removal) await removal;
 			if (operation.startsWith("replace") || operation.startsWith("recreate"))
 				fs.renameSync(replacement, file);
 			if (operation.startsWith("roundtrip")) fs.renameSync(backup, file);
 		}
 		await sleep(1500);
-		const expected =
-			operation === "rename"
-				? [{ changed: [backupName], removed: [filename] }]
-				: operation === "directory"
-					? [
-							{
-								changed: [path.join("modules", "nested", "child.js")],
-								removed: []
-							}
-						]
-					: operation === "replace-same-immediate" ||
-						  operation === "roundtrip-immediate"
-						? []
-						: [{ changed: [filename], removed: [] }];
-		expect(data.watchpack.batches).toEqual(expected);
-		expect(data.native.batches).toEqual(expected);
+		if (operation === "rename") {
+			expect(batches).toEqual([{ changed: [backupName], removed: [filename] }]);
+		} else if (operation === "directory") {
+			expect(batches).toEqual([
+				{ changed: [path.join("modules", "nested", "child.js")], removed: [] }
+			]);
+		} else if (
+			operation === "replace-same-immediate" ||
+			operation === "roundtrip-immediate"
+		) {
+			expect(batches).toEqual([]);
+		} else {
+			expect(batches).toEqual([{ changed: [filename], removed: [] }]);
+		}
 	} finally {
-		wp.close();
 		await native.close();
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
@@ -142,6 +116,6 @@ export default [
 	"directory"
 ].map(operation => ({
 	name: operation,
-	description: `should aggregate ${operation} like watchpack`,
+	description: `should aggregate ${operation} notifications`,
 	run: () => run(operation)
 }));
