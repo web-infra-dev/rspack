@@ -18,10 +18,12 @@
 //! - `LOOKUP_LOOP` (default 0): time this many iterations of the
 //!   `rust@module_graph_api` lookups after the first and the last build.
 
-use std::{fmt::Write as _, fs, hint::black_box, sync::Arc, time::Instant};
+use std::{fmt::Write as _, fs, hint::black_box, num::NonZeroU32, sync::Arc, time::Instant};
 
 use rspack::builder::{Builder, CompilerBuilder};
-use rspack_core::{CacheOptions, Compiler, DependencyId, Mode, ModuleGraph, ModuleIdentifier};
+use rspack_core::{
+  CacheOptions, Compiler, DependencyId, MemoryCacheGenerations, Mode, ModuleGraph, ModuleIdentifier,
+};
 use rspack_fs::{MemoryFileSystem, NativeFileSystem};
 use rspack_paths::{AssertUtf8, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_tasks::{CompilerContext, within_compiler_context_sync};
@@ -134,7 +136,9 @@ fn compiler_builder(dir: &Path) -> CompilerBuilder {
     .context(dir.as_str().to_string())
     .mode(Mode::Development)
     .entry("main", "./src/index.js")
-    .cache(CacheOptions::Memory { max_generations: 1 })
+    .cache(CacheOptions::Memory {
+      max_generations: MemoryCacheGenerations::Finite(NonZeroU32::MIN),
+    })
     .input_filesystem(Arc::new(NativeFileSystem::new(false)))
     .output_filesystem(Arc::new(MemoryFileSystem::default()));
   builder

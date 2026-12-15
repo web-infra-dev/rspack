@@ -28,7 +28,7 @@ export default {
 				main: "./index.js",
 				chunk: "./chunk.js"
 			},
-			context: path.resolve(import.meta.dirname, "../configCases/hooks/runtime-module"),
+			context: path.resolve(import.meta.dirname, "runtime-module-source-rspack-mode"),
 			experiments: {
 				runtimeMode: "rspack"
 			},

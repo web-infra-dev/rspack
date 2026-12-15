@@ -303,6 +303,7 @@ fn inline_module_imports(
       lang: Lang::Js,
       preserve_parens: false,
       comments: CommentMode::None,
+      decode_jsx_html_entities: false,
     },
     NoTokenParserConfig,
   )

@@ -32,8 +32,8 @@ use crate::{
   CompilationAssets, CompilationLogging, CompilerOptions, ConcatenatedModule, ExportsInfoArtifact,
   LogType, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact, ModuleRef,
   OptimizationBailoutItem, ProvidedExports, SourceType, StealCell, UsedExports,
+  cache::{CacheInfo, CompilerCache},
   compilation::build_module_graph::{ExecutedRuntimeModule, ModuleExecutor},
-  new_cache::{CacheInfo, CompilerCache},
   rspack_sources::BoxSource,
 };
 
@@ -630,17 +630,6 @@ impl Stats<'_> {
           vec
         };
 
-        let root_modules = chunk_graph
-          .get_chunk_root_modules(
-            &c.ukey(),
-            module_graph,
-            module_graph_cache,
-            &build_module_graph_artifact_for_module_graph.side_effects_state_artifact,
-            exports_info_artifact,
-          )
-          .into_iter()
-          .collect::<IdentifierSet>();
-
         let mut auxiliary_files = c
           .auxiliary_files()
           .iter()
@@ -649,6 +638,16 @@ impl Stats<'_> {
         auxiliary_files.sort_unstable();
 
         let chunk_modules = if options.chunk_modules {
+          let root_modules = chunk_graph
+            .get_chunk_root_modules(
+              &c.ukey(),
+              module_graph,
+              module_graph_cache,
+              &build_module_graph_artifact_for_module_graph.side_effects_state_artifact,
+              exports_info_artifact,
+            )
+            .into_iter()
+            .collect::<IdentifierSet>();
           let chunk_modules = build_chunk_graph_artifact
             .chunk_graph
             .get_chunk_modules(&c.ukey(), module_graph);

@@ -3,8 +3,7 @@ use std::sync::Arc;
 use rspack_paths::{AssertUtf8, InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
 
 use super::{
-  AttachEvent, DirResolution, FileResolution, LogicalEntryKind, SubscriptionDelta,
-  SubscriptionState,
+  AttachEvent, LogicalEntryKind, Resolution, ResolvedTargets, SubscriptionDelta, SubscriptionState,
 };
 use crate::{
   FsEventKind,
@@ -95,16 +94,19 @@ impl<'a> UpdateBatch<'a> {
 
     self.apply_removals(files.1, directories.1, missing.1);
 
-    let added_files = self.add_entries(files.0, LogicalEntryKind::File).await;
-    let added_directories = self.add_directories(added_dir_candidates).await;
+    let _added_files = self.add_entries(files.0, LogicalEntryKind::File).await;
+    let _added_directories = self.add_directories(added_dir_candidates).await;
     let added_missing = self.add_entries(missing.0, LogicalEntryKind::Missing).await;
 
     self.suppress_masked_removals(&added_missing);
     let deferred_prune = self.prune_removed(defer_dir_prune).await;
 
     SubscriptionDelta {
-      added_files,
-      added_directories,
+      #[cfg(feature = "testing")]
+      added_files: _added_files,
+      #[cfg(feature = "testing")]
+      added_directories: _added_directories,
+      #[cfg(feature = "testing")]
       added_missing,
       dirs_to_scan: self.dirs_to_scan,
       attach_events: self.attach_events,
@@ -213,46 +215,28 @@ impl<'a> UpdateBatch<'a> {
     }
   }
 
-  async fn resolve_file_targets(&mut self, logical_path: &LogicalPath) -> FileResolution {
+  async fn resolve_targets(
+    &mut self,
+    logical_path: &LogicalPath,
+    is_directory: bool,
+  ) -> Resolution {
     let Some(resolver) = self.resolver.as_mut() else {
-      return FileResolution::Direct;
+      return Resolution::Direct;
     };
     let resolved = resolver.resolve(logical_path.as_interned());
     if resolved.len() == 1 && &resolved[0] == logical_path.as_interned() {
-      return FileResolution::Direct;
+      return Resolution::Direct;
     }
-    let mut targets = Vec::with_capacity(resolved.len());
-    for inner in resolved.iter() {
-      if inner == logical_path.as_interned()
-        || !self.state.manager.is_ignored_path(inner.as_path()).await
-      {
-        targets.push(TargetPath::new(inner.clone()));
-      }
-    }
-    if targets.len() == 1 && targets[0].same_spelling_as(logical_path) {
-      FileResolution::Direct
+    let accepted_logical = if is_directory {
+      &logical_path.normalized_dir()
     } else {
-      FileResolution::Targets(Arc::from(targets))
-    }
-  }
-
-  async fn resolve_directory_targets(&mut self, logical_path: &LogicalPath) -> DirResolution {
-    let Some(resolver) = self.resolver.as_mut() else {
-      return DirResolution::Direct;
+      logical_path.as_interned()
     };
-    let norm_logical = logical_path.normalized_dir();
-    let resolved = resolver.resolve(logical_path.as_interned());
-    if resolved.len() == 1
-      && resolved[0] == norm_logical
-      && &resolved[0] == logical_path.as_interned()
-    {
-      return DirResolution::Direct;
-    }
     let mut target = None;
     let mut hops = Vec::with_capacity(resolved.len().saturating_sub(1));
     for (idx, inner) in resolved.iter().enumerate() {
       let accepted =
-        *inner == norm_logical || !self.state.manager.is_ignored_path(inner.as_ref()).await;
+        inner == accepted_logical || !self.state.manager.is_ignored_path(inner.as_ref()).await;
       if accepted {
         let physical = TargetPath::new(inner.clone());
         if idx == 0 {
@@ -267,12 +251,9 @@ impl<'a> UpdateBatch<'a> {
         .as_ref()
         .is_some_and(|resolved_target| resolved_target.same_spelling_as(logical_path))
     {
-      DirResolution::Direct
+      Resolution::Direct
     } else {
-      DirResolution::Resolved {
-        target,
-        hops: Arc::from(hops),
-      }
+      Resolution::Resolved(Arc::new(ResolvedTargets { target, hops }))
     }
   }
 
@@ -316,7 +297,7 @@ impl<'a> UpdateBatch<'a> {
       {
         continue;
       }
-      let resolution = self.resolve_file_targets(&logical_path).await;
+      let resolution = self.resolve_targets(&logical_path, false).await;
       if !self
         .state
         .lock_logical()
@@ -332,7 +313,9 @@ impl<'a> UpdateBatch<'a> {
           deduper.push_self(&mut self.attach_events, &logical_path, ev_kind);
         }
       });
-      added.push(logical_path);
+      if cfg!(feature = "testing") || matches!(kind, LogicalEntryKind::Missing) {
+        added.push(logical_path);
+      }
     }
     added
   }
@@ -350,7 +333,7 @@ impl<'a> UpdateBatch<'a> {
       {
         continue;
       }
-      let resolution = self.resolve_directory_targets(&logical_path).await;
+      let resolution = self.resolve_targets(&logical_path, true).await;
       if !self
         .state
         .lock_logical()
@@ -359,7 +342,9 @@ impl<'a> UpdateBatch<'a> {
         continue;
       }
       self.attach_directory_resolution(&logical_path, &resolution, self.start_ms);
-      added.push(logical_path);
+      if cfg!(feature = "testing") {
+        added.push(logical_path);
+      }
     }
     added
   }
@@ -414,7 +399,7 @@ impl<'a> UpdateBatch<'a> {
   fn attach_directory_resolution(
     &mut self,
     logical_path: &LogicalPath,
-    res: &DirResolution,
+    res: &Resolution,
     start_ms: u64,
   ) {
     let mut deduper = LogicalEventDeduper::default();

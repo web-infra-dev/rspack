@@ -11,9 +11,7 @@ use rustc_hash::FxHasher;
 use tokio::sync::Mutex;
 
 use super::{ResolveDependencies, ResolveInnerError, ResolveResult};
-use crate::new_cache::{
-  CacheFacade, CacheValue, FileSystemInfo, Snapshot, SnapshotValidationResult,
-};
+use crate::cache::{CacheFacade, CacheValue, FileSystemInfo, Snapshot, SnapshotValidationResult};
 
 #[cacheable]
 enum CachedResolutionResult {

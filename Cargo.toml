@@ -21,6 +21,7 @@ aho-corasick    = { version = "1.1.5", default-features = false }
 anyhow          = { version = "1.0.105", default-features = false, features = ["backtrace", "std"] }
 anymap          = { package = "anymap3", version = "1.1.0", default-features = false, features = ["std"] }
 arc-swap        = { version = "1.9.5", default-features = false }
+async-channel   = { version = "2.5.0", default-features = false }
 async-recursion = { version = "1.2.0", default-features = false }
 async-trait     = { version = "0.1.92", default-features = false }
 atomic_refcell  = { version = "0.1.14", default-features = false }
@@ -156,10 +157,10 @@ swc_html_minifier   = { version = "65.0.0", default-features = false }
 swc_plugin_runner   = { version = "36.0.0", default-features = false }
 swc_typescript      = { version = "36.0.0", default-features = false }
 
-swc_next_allocator     = { version = "0.9.1", default-features = false }
-swc_next_ecma_ast      = { version = "0.9.1", default-features = false }
-swc_next_ecma_parser   = { version = "0.9.1", default-features = false }
-swc_next_ecma_semantic = { version = "0.9.1", default-features = false }
+swc_next_allocator     = { version = "0.11.0", default-features = false }
+swc_next_ecma_ast      = { version = "0.11.0", default-features = false }
+swc_next_ecma_parser   = { version = "0.11.0", default-features = false }
+swc_next_ecma_semantic = { version = "0.11.0", default-features = false }
 
 tracy-client = { version = "=0.18.4", default-features = false, features = ["enable", "sampling", "demangle", "system-tracing"] }
 wasi-common  = { version = "36.0.24", default-features = false }
@@ -251,7 +252,6 @@ rspack_plugin_worker                   = { version = "=0.103.7", path = "crates/
 rspack_regex                           = { version = "=0.103.7", path = "crates/rspack_regex", default-features = false }
 rspack_resolver                        = { version = "=0.103.7", path = "crates/rspack_resolver", default-features = false, features = ["package_json_raw_json_api", "yarn_pnp"] }
 rspack_sources                         = { version = "=0.103.7", path = "crates/rspack_sources", default-features = false, features = ["rspack_cacheable"] }
-rspack_storage                         = { version = "=0.103.7", path = "crates/rspack_storage", default-features = false }
 rspack_swc_plugin_import               = { version = "=0.103.7", path = "crates/swc_plugin_import", default-features = false }
 rspack_swc_plugin_ts_collector         = { version = "=0.103.7", path = "crates/swc_plugin_ts_collector", default-features = false }
 rspack_tasks                           = { version = "=0.103.7", path = "crates/rspack_tasks", default-features = false }

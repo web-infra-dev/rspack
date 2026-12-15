@@ -1,6 +1,6 @@
 use std::fmt;
 
-use rspack_cacheable::{cacheable, with::Skip};
+use rspack_cacheable::cacheable;
 use rustc_hash::FxHashSet;
 
 use crate::{DependencyId, ModuleGraphConnectionId, ModuleIdentifier, ModuleIssuer};
@@ -34,13 +34,10 @@ impl fmt::Display for OptimizationBailoutItem {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct ModuleGraphModule {
   // edges from module to module
   outgoing_connections: FxHashSet<ModuleGraphConnectionId>,
-  // incoming connections will regenerate by persistent cache recovery.
-  #[cacheable(with=Skip)]
   incoming_connections: FxHashSet<ModuleGraphConnectionId>,
 
   issuer: ModuleIssuer,

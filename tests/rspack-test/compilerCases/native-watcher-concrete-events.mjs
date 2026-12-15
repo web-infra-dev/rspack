@@ -128,10 +128,14 @@ export default scenarios.map((scenario) => ({
 						(event) => event.path === existing && event.kind === "change",
 					),
 				).toBe(true);
-			if (scenario.filtered)
-				expect([...new Set(events.map((event) => event.path))]).toEqual([
-					existing,
-				]);
+			if (scenario.filtered) {
+				// macOS FSEvents can report the watched directory itself after
+				// the initial aggregate. Only it and the edited file may change.
+				for (const event of events) {
+					expect(event.kind).toBe("change");
+					expect([existing, source]).toContain(event.path);
+				}
+			}
 		} finally {
 			await watcher.close();
 			fs.rmSync(root, { recursive: true, force: true });

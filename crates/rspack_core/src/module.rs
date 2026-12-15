@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Unsupported},
+  with::{AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Unsupported},
 };
 use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnosable, Diagnostic, Result};
@@ -32,7 +32,7 @@ use crate::{
   ModuleCodeTemplate, ModuleExecutorHandle, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer,
   ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory, RuntimeSpec,
   SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType, TypeReexportPresenceMode,
-  dependencies_block::dependencies_block_update_hash, get_target, new_cache::Etag,
+  cache::Etag, dependencies_block::dependencies_block_update_hash, get_target,
   value_cache_versions::ValueCacheVersions,
 };
 
@@ -818,32 +818,90 @@ impl RspackHash for ExportsArgument {
 }
 
 #[cacheable]
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FactoryMeta {
   pub side_effect_free: Option<bool>,
 }
 
-/// Atomically replaceable factory metadata. Readers retain an `Arc` snapshot
-/// without holding a lock or copying the metadata.
-#[cacheable]
+/// Lock-free, allocation-free atomic storage for [`FactoryMeta`].
+///
+/// Encoding:
+/// - `0`: `None`
+/// - `1`: `Some(FactoryMeta { side_effect_free: None })`
+/// - `2`: `Some(FactoryMeta { side_effect_free: Some(false) })`
+/// - `3`: `Some(FactoryMeta { side_effect_free: Some(true) })`
+#[cacheable(with=rspack_cacheable::with::Custom)]
 #[derive(Debug, Default)]
-pub struct FactoryMetaStore(
-  #[cacheable(with=As<Option<Arc<FactoryMeta>>>)] arc_swap::ArcSwapOption<FactoryMeta>,
-);
+pub struct FactoryMetaStore(std::sync::atomic::AtomicU8);
 
 impl FactoryMetaStore {
-  pub fn get(&self) -> Option<Arc<FactoryMeta>> {
-    self.0.load_full()
+  #[inline]
+  const fn encode(value: Option<FactoryMeta>) -> u8 {
+    match value {
+      None => 0,
+      Some(FactoryMeta {
+        side_effect_free: None,
+      }) => 1,
+      Some(FactoryMeta {
+        side_effect_free: Some(false),
+      }) => 2,
+      Some(FactoryMeta {
+        side_effect_free: Some(true),
+      }) => 3,
+    }
   }
 
-  pub fn set(&self, value: Option<Arc<FactoryMeta>>) {
-    self.0.store(value);
+  #[inline]
+  const fn decode(raw: u8) -> Option<FactoryMeta> {
+    match raw {
+      1 => Some(FactoryMeta {
+        side_effect_free: None,
+      }),
+      2 => Some(FactoryMeta {
+        side_effect_free: Some(false),
+      }),
+      3 => Some(FactoryMeta {
+        side_effect_free: Some(true),
+      }),
+      _ => None,
+    }
+  }
+
+  #[inline]
+  pub fn get(&self) -> Option<FactoryMeta> {
+    Self::decode(self.0.load(std::sync::atomic::Ordering::Acquire))
+  }
+
+  #[inline]
+  pub fn set(&self, value: Option<FactoryMeta>) {
+    self
+      .0
+      .store(Self::encode(value), std::sync::atomic::Ordering::Release);
   }
 }
 
-impl From<Option<Arc<FactoryMeta>>> for FactoryMetaStore {
-  fn from(value: Option<Arc<FactoryMeta>>) -> Self {
-    Self(value.into())
+impl From<Option<FactoryMeta>> for FactoryMetaStore {
+  #[inline]
+  fn from(value: Option<FactoryMeta>) -> Self {
+    Self(std::sync::atomic::AtomicU8::new(Self::encode(value)))
+  }
+}
+
+impl rspack_cacheable::with::CustomConverter for FactoryMetaStore {
+  type Target = Option<FactoryMeta>;
+
+  fn serialize(
+    &self,
+    _guard: &rspack_cacheable::ContextGuard,
+  ) -> rspack_cacheable::Result<Self::Target> {
+    Ok(self.get())
+  }
+
+  fn deserialize(
+    data: Self::Target,
+    _guard: &rspack_cacheable::ContextGuard,
+  ) -> rspack_cacheable::Result<Self> {
+    Ok(Self::from(data))
   }
 }
 
@@ -884,7 +942,7 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule>;
 
-  fn factory_meta(&self) -> Option<Arc<FactoryMeta>>;
+  fn factory_meta(&self) -> Option<FactoryMeta>;
 
   fn set_factory_meta(&self, factory_meta: FactoryMeta);
 
@@ -1298,12 +1356,12 @@ impl dyn Module {
 #[macro_export]
 macro_rules! impl_module_state {
   () => {
-    fn factory_meta(&self) -> Option<std::sync::Arc<$crate::FactoryMeta>> {
+    fn factory_meta(&self) -> Option<$crate::FactoryMeta> {
       self.factory_meta.get()
     }
 
     fn set_factory_meta(&self, v: $crate::FactoryMeta) {
-      self.factory_meta.set(Some(std::sync::Arc::new(v)));
+      self.factory_meta.set(Some(v));
     }
 
     fn build_result(&self) -> &$crate::ModuleBuildResultState {
@@ -1393,7 +1451,7 @@ mod test {
           unreachable!()
         }
 
-        fn factory_meta(&self) -> Option<std::sync::Arc<crate::FactoryMeta>> {
+        fn factory_meta(&self) -> Option<crate::FactoryMeta> {
           unreachable!()
         }
 

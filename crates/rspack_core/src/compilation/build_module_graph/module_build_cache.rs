@@ -6,7 +6,7 @@ use rspack_error::{Result, ToStringResultToRspackResultExt};
 use crate::{
   BoxModule, BuildCachePolicy, BuildContext, BuildModuleGraphArtifact, CompilerOptions,
   FileSystemInfo, ModuleBuildResult, ModuleIdentifier, NeedBuildContext,
-  new_cache::{CacheFacade, CacheValue},
+  cache::{CacheFacade, CacheValue},
 };
 
 /// Cache for completed module build results, validated by each module's `need_build` implementation.

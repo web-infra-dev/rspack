@@ -20,7 +20,8 @@ use std::{
 use async_trait::async_trait;
 use rspack_collections::IdentifierSet;
 use rspack_core::{
-  Compilation, CompilationOptimizeChunks, CompilerCompilation, Dependency, DependencyId,
+  Compilation, CompilationId, CompilationOptimizeChunks, CompilationStillValidModule,
+  CompilerCompilation, CompilerId, DependenciesBlock, Dependency, DependencyId, Module,
   ModuleIdentifier, Plugin, incremental::Mutation,
 };
 use rspack_error::Result;
@@ -30,7 +31,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{
   container_entry_dependency::ContainerEntryDependency, fallback_dependency::FallbackDependency,
   federation_modules_plugin::FederationModulesPlugin,
-  federation_runtime_dependency::FederationRuntimeDependency,
+  federation_runtime_dependency::FederationRuntimeDependency, remote_module::RemoteModule,
   remote_to_external_dependency::RemoteToExternalDependency,
 };
 
@@ -133,6 +134,24 @@ async fn compilation(
       set: Arc::clone(&self.federation_deps),
     });
 
+  Ok(())
+}
+
+#[plugin_hook(CompilationStillValidModule for HoistContainerReferencesPlugin)]
+async fn still_valid_module(
+  &self,
+  _compiler_id: CompilerId,
+  _compilation_id: CompilationId,
+  module: &dyn Module,
+) -> Result<()> {
+  // A cache hit skips RemoteModule::build and its add_remote_dependency hook.
+  if module.is::<RemoteModule>() {
+    self
+      .federation_deps
+      .lock()
+      .expect("Failed to lock federation deps")
+      .extend(module.get_dependency_ids());
+  }
   Ok(())
 }
 
@@ -302,6 +321,10 @@ impl Plugin for HoistContainerReferencesPlugin {
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
+    ctx
+      .compilation_hooks
+      .still_valid_module
+      .tap(still_valid_module::new(self));
     ctx
       .compilation_hooks
       .optimize_chunks
