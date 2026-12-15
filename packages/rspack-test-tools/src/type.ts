@@ -209,6 +209,7 @@ export type TTestConfig = {
   // Only valid for Hot tests
   checkSteps?: boolean;
   // Only valid for Watch tests
+  waitForInitialWatchFiles?: string[];
   ignoreNotFriendlyForIncrementalWarnings?: boolean;
   resourceLoader?: (
     url: string,
