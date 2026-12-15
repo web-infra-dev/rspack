@@ -6,7 +6,7 @@ export default function () {
 
 export function pitch() {
 	if (this.resourcePath.endsWith('first.js')) {
-		this.addDependency(path.join(import.meta.dirname, 'watched.txt'));
+		this.addDependency(path.join(this.context, 'watched.txt'));
 		this.loaders.reverse();
 		throw new Error('pitch failure from B');
 	}
