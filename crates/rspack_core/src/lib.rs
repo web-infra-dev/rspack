@@ -10,11 +10,14 @@ mod compilation;
 mod transient_cache;
 
 mod exports;
-pub mod legacy_cache;
-mod new_cache;
 mod value_cache_versions;
 pub use artifacts::*;
 pub use binding::*;
+pub use cache::{
+  Cache, CacheCounters, CacheFacade, CacheInfo, CacheRecord, CacheValue, CompilerCache, Etag,
+  FileSystemInfo, ItemCacheFacade, LoaderCache, MultiItemCache, Snapshot, SnapshotValidationResult,
+  create_cache,
+};
 pub use compilation::{
   build_module_graph::{
     ExecuteModuleId, ExecuteModuleResult, ForwardId, LazyRole, ModuleExecutorHandle,
@@ -22,11 +25,6 @@ pub use compilation::{
   *,
 };
 pub use exports::*;
-pub use new_cache::{
-  Cache, CacheCounters, CacheFacade, CacheInfo, CacheRecord, CacheValue, CompilerCache, Etag,
-  FileSystemInfo, ItemCacheFacade, LoaderCache, MultiItemCache, Snapshot, SnapshotValidationResult,
-  create_cache,
-};
 pub use transient_cache::*;
 pub use value_cache_versions::ValueCacheVersions;
 mod concatenation_backend;

@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
 use super::*;
-use crate::{compilation::pass::PassExt, legacy_cache::Cache};
+use crate::compilation::pass::PassExt;
 
 pub struct ProcessAssetsPass;
 
@@ -11,27 +11,8 @@ impl PassExt for ProcessAssetsPass {
     "process assets"
   }
 
-  async fn before_pass(&self, compilation: &mut Compilation, cache: &mut dyn Cache) {
-    cache.before_process_assets(compilation).await;
-  }
-
   async fn run_pass(&self, compilation: &mut Compilation) -> Result<()> {
-    let plugin_driver = compilation.plugin_driver.clone();
-    let result = process_assets(compilation, plugin_driver).await;
-    if result.is_err()
-      && let Some(cache) = &mut compilation.source_map_dev_tool_plugin_cache
-    {
-      cache.rollback();
-    }
-    result
-  }
-
-  async fn after_pass(&self, compilation: &mut Compilation, cache: &mut dyn Cache) -> Result<()> {
-    cache.after_process_assets(compilation).await;
-    if let Some(cache) = &mut compilation.source_map_dev_tool_plugin_cache {
-      cache.commit();
-    }
-    Ok(())
+    process_assets(compilation, compilation.plugin_driver.clone()).await
   }
 }
 

@@ -68,3 +68,14 @@ it('rejects multiple container share scopes without the enhanced runtime', () =>
     'shareScope as an array with multiple entries requires enhanced=true',
   );
 });
+
+it('rejects an empty layer on an exposed module', () => {
+  expect(
+    () =>
+      new ContainerPlugin({
+        enhanced: true,
+        name: 'layers',
+        exposes: { './module': { import: './module', layer: '' } },
+      }),
+  ).toThrow(/layer.*non-empty/);
+});

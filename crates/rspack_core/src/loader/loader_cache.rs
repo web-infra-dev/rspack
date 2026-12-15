@@ -14,7 +14,7 @@ use tokio::sync::OnceCell;
 use crate::{
   CacheOptions, CacheRecord, CacheValue, Etag, FileSystemInfo, IsolatedDts, Module, RscMeta,
   RunnerContext,
-  new_cache::{CacheKey, Snapshot, SnapshotValidationResult},
+  cache::{CacheKey, Snapshot, SnapshotValidationResult},
 };
 
 /// Per-compilation cache for hashing resolved loader build dependencies.

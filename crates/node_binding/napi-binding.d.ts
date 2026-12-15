@@ -235,6 +235,7 @@ export declare class JsCompilation {
   updateAsset(filename: string, newSourceOrFunction: JsSourceFromJs | ((source: JsSource) => JsSourceFromJs), assetInfoUpdateOrFunction?: AssetInfo | ((assetInfo: AssetInfo) => AssetInfo | undefined)): void
   getAssets(): Readonly<JsAsset>[]
   getAsset(name: string): JsAsset | null
+  getAssetBuffer(name: string): Buffer | null
   getAssetSource(name: string): JsSource | null
   getAssetNativeSource(name: string): JsNativeSource | null
   get modules(): Modules
@@ -353,8 +354,12 @@ export declare class JsExportsInfo {
 }
 
 export declare class JsLoaderContext {
+  get workerContext(): JsWorkerLoaderContext | null
+  getCompilerOptionsSerialized(): Buffer | null
+  getLoaderOptionsSerialized(index: number): Buffer | null
   getResolver(options?: RawResolveOptionsWithDependencyType): JsResolver
   importModule(request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
+  dispose(module?: Module): void
 }
 
 export declare class JsModuleGraph {
@@ -599,6 +604,8 @@ export declare enum BuiltinPluginName {
 
 export declare function cleanupGlobalTrace(): void
 
+export declare function closeJsTaskPool(ownerThreadId: number): void
+
 export declare function concatenatedModuleGetModules(module: Module): Module[]
 
 export declare function concatenatedModuleGetRootModule(module: Module): Module
@@ -613,6 +620,8 @@ export declare enum EnforceExtension {
   Enabled = 1,
   Disabled = 2,
 }
+
+export declare function ensureJsTaskPool(ownerThreadId: number): void
 
 /**
  * Expected version of @rspack/core to the current binding version
@@ -985,6 +994,7 @@ export interface JsLoaderRunInputs {
   loaderState: Readonly<JsLoaderState>
   loaderChainStart: number
   loaderChainEnd: number
+  additionalDataNeedsSerialization: boolean
 }
 
 export interface JsLoaderRunRequest {
@@ -1002,6 +1012,7 @@ export interface JsLoaderRunState {
   /** Content maybe empty in pitching stage */
   content: string | Buffer | null
   additionalData?: any
+  additionalDataSerialized?: Buffer
   sourceMap?: Buffer
   cacheable: boolean
   dependencies: JsLoaderDependencies
@@ -1626,6 +1637,12 @@ export interface JsTap {
 export interface JsVirtualFile {
   path: string
   content: string
+}
+
+export interface JsWorkerLoaderContext {
+  compilerId: CompilerId
+  compilationId: CompilationId
+  compilerThreadId: number
 }
 
 export interface KnownAssetInfo {
@@ -2493,7 +2510,6 @@ export interface RawEvalDevToolModulePluginOptions {
 export interface RawExperiments {
   useInputFileSystem?: false | Array<RegExp>
   css?: boolean
-  newCache: false | RawNewCache
   deferImport: boolean
   sourceImport: boolean
   pureFunctions: boolean
@@ -2840,6 +2856,7 @@ export interface RawLoaderMetadata {
   cacheVersion?: string
   codeFilter?: string | RegExp
   parallel?: boolean
+  optionsSerialized?: Buffer
 }
 
 export interface RawManifestExposeOption {
@@ -2964,15 +2981,6 @@ export interface RawModuleRuleUse {
   metadata?: RawLoaderMetadata
 }
 
-export interface RawNewCache {
-  codeGeneration: boolean
-  module: boolean
-  devtool: boolean
-  loader: boolean
-  minimize: boolean
-  resolver: boolean
-}
-
 export interface RawNodeOption {
   dirname: string
   filename: string
@@ -3026,7 +3034,7 @@ export interface RawOptions {
   module: RawModuleOptions
   optimization: RawOptimizationOptions
   stats: RawStatsOptions
-  cache: boolean | { type: "memory" } | ({ type: "persistent" } & RawCacheOptionsPersistent)
+  cache: false | ({ type: "memory" } & RawCacheOptionsMemory) | ({ type: "persistent" } & RawCacheOptionsPersistent)
   snapshot: RawSnapshotOptions
   experiments: RawExperiments
   incremental?: false | { [key: string]: boolean }

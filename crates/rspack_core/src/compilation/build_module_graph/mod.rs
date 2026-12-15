@@ -14,7 +14,7 @@ pub use self::{
   graph_updater::{
     ModuleGraphUpdateResult, UpdateParam, expand_module_executor_results, update_module_graph,
   },
-  lazy_barrel_artifact::{ForwardId, LazyMakeState, LazyRole, ModuleToLazyMake},
+  lazy_barrel_artifact::{ForwardId, LazyRole, ModuleToLazyMake},
   module_executor::{
     ExecuteModuleId, ExecuteModuleResult, ExecutedRuntimeModule, ModuleExecutor,
     ModuleExecutorHandle,

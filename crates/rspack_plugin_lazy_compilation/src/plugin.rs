@@ -176,11 +176,12 @@ async fn compilation(
     .value_cache_versions
     .insert(calc_value_dependency_key("client"), self.client.clone());
 
-  if compilation.is_rebuild || !compilation.cache.is_enabled() {
+  if compilation.is_rebuild {
     return Ok(());
   }
-  let cache = compilation.get_cache(PLUGIN_NAME);
-  if let Some(restored) = cache.get::<CachedActiveModules>(ACTIVE_MODULES_CACHE_KEY, None) {
+  if let Some(cache) = compilation.get_cache(PLUGIN_NAME)
+    && let Some(restored) = cache.get::<CachedActiveModules>(ACTIVE_MODULES_CACHE_KEY, None)
+  {
     self.active_modules.write().await.restore(restored);
     cache.record_reuse();
   }
@@ -493,7 +494,10 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
 
 #[plugin_hook(CompilerDone for LazyCompilationPlugin<T: Backend, F: LazyCompilationTestCheck>, stage = i32::MAX)]
 async fn compiler_done(&self, compilation: &Compilation) -> Result<()> {
-  if !compilation.cache.is_enabled() || compilation.get_errors().next().is_some() {
+  let Some(cache) = compilation.get_cache(PLUGIN_NAME) else {
+    return Ok(());
+  };
+  if compilation.get_errors().next().is_some() {
     return Ok(());
   }
   let Some(value) = self
@@ -504,9 +508,7 @@ async fn compiler_done(&self, compilation: &Compilation) -> Result<()> {
   else {
     return Ok(());
   };
-  compilation
-    .get_cache(PLUGIN_NAME)
-    .store(ACTIVE_MODULES_CACHE_KEY, None, value);
+  cache.store(ACTIVE_MODULES_CACHE_KEY, None, value);
   Ok(())
 }
 

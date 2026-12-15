@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{
   FsEventKind,
+  context_links::FileLink,
   directory_watcher::{DirectoryWatcher, NestedAttachPlan},
   time::FileTime,
   watcher_manager::{WatcherManager, normalize_dir_path},
@@ -119,6 +120,7 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
 }
 
 fn apply_scanned_entries(
+  manager: &WatcherManager,
   dw: &mut DirectoryWatcher,
   accepted: Vec<ScannedEntry>,
   initial: bool,
@@ -137,6 +139,7 @@ fn apply_scanned_entries(
         if dw.scan().is_live_updated(&entry.path) || dw.scan().is_live_updated(&subdir_norm) {
           continue;
         }
+        dw.update_link(&manager.links, &entry.path, entry.link_target);
         let (added, event) =
           dw.apply_scan_directory(&entry.path, birthtime, mtime, initial, min_dir_start_time);
         if let Some(kind) = event {
@@ -153,6 +156,7 @@ fn apply_scanned_entries(
         if dw.scan().is_live_updated(&entry.path) {
           continue;
         }
+        dw.update_link(&manager.links, &entry.path, entry.link_target);
         let file_norm = normalize_dir_path(&entry.path);
         if dw.remove_subdir(&file_norm) {
           diff.replaced_subdirs.push(file_norm);
@@ -386,7 +390,7 @@ pub(super) async fn scan_watched_directory(
     ScanControl::Stop => return DirectoryScanOutcome::Stop,
   }
 
-  let accepted = if accepted_paths.is_empty() {
+  let mut accepted = if accepted_paths.is_empty() {
     Vec::new()
   } else {
     let real_dir_arg = real_dir.clone();
@@ -403,6 +407,25 @@ pub(super) async fn scan_watched_directory(
     .await
     .unwrap_or_default()
   };
+
+  // Keep the logical entry in the snapshot even when its target is ignored.
+  if follow_symlinks && !manager.has_no_ignored() {
+    for entry in &mut accepted {
+      let Some(FileLink::Resolved(target)) = &entry.link_target else {
+        continue;
+      };
+      if manager.is_ignored_path(target.as_path()).await {
+        entry.link_target = None;
+      }
+      if manager.has_async_ignored() {
+        match task.control() {
+          ScanControl::Continue => {}
+          ScanControl::Restart => return DirectoryScanOutcome::Restart,
+          ScanControl::Stop => return DirectoryScanOutcome::Stop,
+        }
+      }
+    }
+  }
 
   let min_dir_start_time = manager.min_ancestor_dir_start_time(dir);
   let mut events = Vec::new();
@@ -427,6 +450,7 @@ pub(super) async fn scan_watched_directory(
       }
     }
     apply_scanned_entries(
+      manager,
       dw,
       accepted,
       config.initial,

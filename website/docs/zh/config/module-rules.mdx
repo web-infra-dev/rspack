@@ -947,7 +947,7 @@ export default {
 - **类型：** `boolean | { version?: string }`
 - **默认值：** `false`
 
-设为 `true` 或对象可缓存该 loader 的转换结果，同时需要开启顶层 `cache` 和 `experiments.newCache.loader`。
+要缓存该 loader 的转换结果，请开启顶层 [`cache`](/config/cache)，并将此选项设为 `true` 或对象。
 
 - `version`：可选的版本字符串，用于控制该 loader 缓存失效。当 `options` 之外的值（如 `mode` 或环境变量）会影响 loader 输出时，可以通过该字段区分缓存。顶层 [`cache.version`](/config/cache#version) 不会使 loader 缓存失效。
 

@@ -308,6 +308,7 @@ export const makePathsRelative = makeCacheableWithContext(_makePathsRelative);
  * @returns {string} a new request string avoiding absolute paths when possible
  */
 const _contextify = (context: string, request: string): string => {
+  if (!request.includes('!')) return absoluteToRequest(context, request);
   return request
     .split('!')
     .map((r) => absoluteToRequest(context, r))
@@ -322,6 +323,7 @@ export const contextify = makeCacheableWithContext(_contextify);
  * @returns {string} a new request string using absolute paths when possible
  */
 const _absolutify = (context: string, request: string): string => {
+  if (!request.includes('!')) return requestToAbsolute(context, request);
   return request
     .split('!')
     .map((r) => requestToAbsolute(context, r))

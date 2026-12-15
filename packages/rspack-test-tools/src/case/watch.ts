@@ -346,6 +346,8 @@ const creator = new BasicCaseCreator({
     );
   },
   concurrent: true,
+  // Retrying a step only awaits the same promise without replaying the file changes.
+  retry: 0,
 });
 
 export function createWatchCase(

@@ -32,16 +32,15 @@ use crate::{
   ModuleLayer, ModuleOptions, ModuleRuleEffectIndices, ModuleType, NeedBuildContext,
   OptimizationBailoutItem, OutputOptions, ParseContext, ParseResult, ParserAndGenerator,
   ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext, RuntimeGlobals, RuntimeSpec,
-  SideEffectsStateArtifact, SnapshotValidationResult, SourceType, ValueCacheVersions, contextify,
-  contextify_source_map, contextify_source_url,
+  SideEffectsStateArtifact, SnapshotValidationResult, SourceType, ValueCacheVersions,
+  cache::FileSystemInfo,
+  contextify, contextify_source_map, contextify_source_url,
   diagnostics::ModuleBuildError,
   get_context, impl_module_state, module_analyzed_side_effect_free,
   module_declared_side_effect_free, module_update_hash,
-  new_cache::FileSystemInfo,
   utils::{SourceSizeCache, SourceSizeCacheSerde},
 };
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub enum ModuleIssuer {
   Unset,
@@ -578,7 +577,7 @@ impl Module for NormalModule {
         compiler_options: &build_context.compiler_options,
         value_cache_versions: &build_context.value_cache_versions,
         additional_data: loader_result.additional_data,
-        factory_meta: factory_meta.as_deref(),
+        factory_meta: factory_meta.as_ref(),
         build_info: &mut build_result.build_info,
         build_meta: &mut build_result.build_meta,
         parse_meta: loader_result.parse_meta,

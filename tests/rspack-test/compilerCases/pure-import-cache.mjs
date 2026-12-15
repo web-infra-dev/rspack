@@ -11,7 +11,7 @@ function rebuild(compiler, changed = []) {
   });
 }
 
-function cacheCase(newCache, incremental, concatenateModules) {
+function cacheCase(cache, incremental, concatenateModules) {
   let root;
   function write(effectful) {
     for (const name of ["direct", "transitive"]) {
@@ -35,10 +35,10 @@ function cacheCase(newCache, incremental, concatenateModules) {
     }
   }
   return {
-    description: `should refresh import annotations with memory cache (newCache=${newCache}, incremental=${incremental}, concatenate=${concatenateModules})`,
+    description: `should refresh import annotations with cache options (cache=${cache}, incremental=${incremental}, concatenate=${concatenateModules})`,
     options(context) {
       root = context.getDist(
-        `src-${newCache}-${incremental}-${concatenateModules}`,
+        `src-${cache}-${incremental}-${concatenateModules}`,
       );
       fs.mkdirSync(root, { recursive: true });
       fs.writeFileSync(
@@ -68,9 +68,8 @@ function cacheCase(newCache, incremental, concatenateModules) {
         entry: "./index.js",
         mode: "development",
         devtool: false,
-        cache: true,
+        cache,
         incremental,
-        experiments: { newCache },
         output: {
           path: context.getDist("output"),
           module: true,
@@ -125,10 +124,10 @@ function cacheCase(newCache, incremental, concatenateModules) {
   };
 }
 
-export default [false, true].flatMap((newCache) =>
+export default [false, true].flatMap((cache) =>
   [false, true].flatMap((incremental) =>
     [false, true].map((concatenate) =>
-      cacheCase(newCache, incremental, concatenate),
+      cacheCase(cache, incremental, concatenate),
     ),
   ),
 );

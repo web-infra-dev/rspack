@@ -558,15 +558,15 @@ type StatsColors = boolean | StatsColorOptions;
 
 - **版本：** `>= 2.3.0`
 
-在 [Stats JSON](/api/javascript-api/stats-json#cacheinfo) 中包含缓存统计信息。使用此选项前，需要启用缓存，并开启默认关闭的实验性选项 [experiments.newCache](/config/experiments#experimentsnewcache)：
+开启[缓存](/config/cache) 后，可以使用此选项在 [Stats JSON](/api/javascript-api/stats-json#cacheinfo) 中查看缓存统计信息。
 
 ```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
   },
-  experiments: {
-    newCache: true,
+  stats: {
+    cacheInfo: true,
   },
 };
 ```

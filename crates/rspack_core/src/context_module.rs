@@ -31,10 +31,9 @@ use crate::{
   ModuleBuildResultState, ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleGraph, ModuleId,
   ModuleIdsArtifact, ModuleLayer, ModuleType, NeedBuildContext, RealDependencyLocation,
   ReferencedSpecifier, Resolve, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec, SourceType,
+  cache::{FileSystemInfo, SnapshotValidationResult},
   contextify, get_exports_type_with_strict, get_outgoing_async_modules, impl_module_state,
-  module_update_hash,
-  new_cache::{FileSystemInfo, SnapshotValidationResult},
-  property_access, to_path,
+  module_update_hash, property_access, to_path,
 };
 
 static CHUNK_NAME_INDEX_PLACEHOLDER: &str = "[index]";
