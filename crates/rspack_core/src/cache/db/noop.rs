@@ -1,9 +1,8 @@
-use rayon::iter::ParallelIterator;
 use rspack_error::Result;
 
 use crate::cache::{
   CacheKey,
-  db::{DatabaseFamily, DatabaseValue},
+  db::{DatabaseFamily, DatabaseValue, DatabaseWrite},
 };
 
 pub struct NoopDatabase;
@@ -25,11 +24,8 @@ impl NoopDatabase {
     true
   }
 
-  pub fn write_batch(
-    &self,
-    writes: impl ParallelIterator<Item = (DatabaseFamily, CacheKey, Vec<u8>)>,
-  ) -> Result<usize> {
-    Ok(writes.count())
+  pub fn write_batch(&self, entries: impl Iterator<Item = DatabaseWrite> + Send) -> Result<usize> {
+    Ok(entries.count())
   }
 
   pub fn compact(&self) -> Result<()> {

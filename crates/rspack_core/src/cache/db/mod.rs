@@ -3,6 +3,8 @@ mod noop;
 #[cfg(not(target_family = "wasm"))]
 mod turbo;
 
+type DatabaseWrite = (DatabaseFamily, super::CacheKey, Vec<u8>);
+
 #[derive(Debug, Clone, Copy)]
 pub enum DatabaseFamily {
   Cache,

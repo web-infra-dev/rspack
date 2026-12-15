@@ -3,7 +3,6 @@ use std::{
   sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use rspack_error::Result;
 use rspack_paths::{InternedPathSet, Utf8PathBuf};
 use rspack_util::fx_hash::FxDashMap;
@@ -343,7 +342,7 @@ impl FileCacheStrategy {
       let validator = self.validator.update(new_build_dependencies).await?;
 
       let writes = entries
-        .into_par_iter()
+        .into_iter()
         .filter_map(
           |(key, pending)| match (pending.encoder)(&pending.entry, codec) {
             Ok(value) => Some((DatabaseFamily::Cache, key, value)),
@@ -355,7 +354,7 @@ impl FileCacheStrategy {
             }
           },
         )
-        .chain(validator.into_par_iter().map(|validator| {
+        .chain(validator.into_iter().map(|validator| {
           (
             DatabaseFamily::Validator,
             CacheKey::from(VALIDATOR_KEY),
