@@ -162,10 +162,6 @@ impl<'ast> ScopeInfoDB<'ast> {
     }
   }
 
-  pub(super) fn symbol_count(&self) -> usize {
-    self.symbols.len()
-  }
-
   fn _create(&mut self, parent: Option<ScopeInfoId>) -> ScopeInfoId {
     let is_strict = match parent {
       Some(parent) => self.expect_get_scope(parent).is_strict,

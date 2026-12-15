@@ -189,6 +189,9 @@ impl DirectoryWatcher {
 
   pub fn set_missing(&mut self, item: &InternedPath, initial: bool) -> bool {
     let norm = normalize_dir_path(item);
+    if let Some(links) = &mut self.links {
+      links.remove(&norm);
+    }
     self.scan.record_initial_removed(&norm);
     let was_dir = self.remove_subdir(&norm);
     let mut had_record = false;
@@ -206,6 +209,7 @@ impl DirectoryWatcher {
   }
 
   fn clear_common_snapshot_state(&mut self) {
+    self.links = None;
     self.last_watch_event = 0;
     self.observed_dir_time = None;
     self.directory_safe_times.clear();

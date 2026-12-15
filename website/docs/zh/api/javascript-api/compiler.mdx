@@ -408,9 +408,9 @@ export default function myLoader(source) {
 
 ### outputFileSystem
 
-- **类型：** `OutputFileSystem`
+- **类型：** `OutputFileSystem | null`
 
-获取用于输出到文件系统的代理对象，默认使用 `fs`。
+默认情况下，`compiler.outputFileSystem` 在 Node.js 侧返回 `node:fs`，Rust 侧使用原生文件系统写入产物，设为 `null` 可禁用写入。
 
 <Collapse>
   <CollapsePanel
@@ -605,9 +605,9 @@ getInfrastructureLogger(name: string): Logger;
 
 <Badge text="只写" type="info" />
 
-- **类型：** `OutputFileSystem`
+- **类型：** `OutputFileSystem | null`
 
-为各个 Compiler 设置用于输出到文件系统的代理对象。
+为每个 Compiler 设置[输出文件系统](#outputfilesystem)。
 
 <Collapse>
   <CollapsePanel

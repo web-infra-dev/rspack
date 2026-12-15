@@ -15,9 +15,12 @@ export default {
 
   async check({ files, stats }) {
     expect(stats.chunks).toHaveLength(2);
-    expect(Object.keys(files).sort().reverse()).toEqual(["/main.js", "/555.js"]); // CHANGE
+    const asyncChunk = stats.chunks.find(chunk => !chunk.initial);
+    expect(asyncChunk.files).toHaveLength(1);
+    const chunkPath = `/${asyncChunk.files[0]}`;
+    expect(Object.keys(files).sort()).toEqual(["/main.js", chunkPath].sort());
     const bundle = files["/main.js"];
-    const chunk = files["/555.js"]; // CHANGE
+    const chunk = files[chunkPath];
     expect(bundle).toMatch("function __webpack_require__(");
     expect(bundle).toMatch("__webpack_require__(/*! ./b */");
     expect(chunk).not.toMatch("__webpack_require__(/* ./b */");

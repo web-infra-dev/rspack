@@ -147,7 +147,7 @@ impl ScanContext<'_> {
     }
     define_hooks.push(Box::new(InitializeEvaluating));
     define_hooks.push(Box::new(crate::ESMImportDependencyParserPlugin));
-    let drive = JavaScriptParserPluginDrive::new(define_hooks);
+    let drive = JavaScriptParserPluginDrive::new(define_hooks, None);
     let mut define_build_info = BuildInfo::default();
     let mut source = ReplaceSource::new(Arc::clone(source));
     let mut runtime_requirements = RuntimeGlobals::empty();

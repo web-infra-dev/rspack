@@ -800,7 +800,8 @@ export class IndependentSharedPlugin {
     const compiler = rspack.rspack(compilerConfig);
 
     compiler.inputFileSystem = parentCompiler.inputFileSystem;
-    compiler.outputFileSystem = parentCompiler.outputFileSystem;
+    compiler.outputFileSystem =
+      parentCompiler.__internal__outputFileSystemOverride;
     compiler.intermediateFileSystem = parentCompiler.intermediateFileSystem;
 
     const [error, stats] = await new Promise<[Error | null, Stats?]>(

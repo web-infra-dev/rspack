@@ -35,7 +35,7 @@ use swc_next_ecma_semantic::{AnalyzeOptions, Semantic, SemanticReturn, SyntaxChe
 use crate::{
   BoxJavascriptParserPlugin,
   define_plugin::{DefineParserPlugin, DefineTable, LiteralPlan},
-  dependency::ESMCompatibilityDependency,
+  dependency::{ESMAcceptDependency, ESMCompatibilityDependency},
   provide_plugin::{ProvideHooks, ProvideParserPlugin},
   visitors::{DefineRewrite, ParsedJavaScriptAst, ScanContext, ScanDependenciesResult, WalkMode},
 };
@@ -86,6 +86,7 @@ fn parse_and_analyze<'a, 'plugins>(
       lang: if jsx { Lang::Jsx } else { Lang::Js },
       preserve_parens: false,
       comments: CommentMode::Flat,
+      decode_jsx_html_entities: false,
     },
     TokenParserConfig,
   )
@@ -399,7 +400,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         .and_then(|options| options.get_javascript())
         .and_then(|options| options.type_reexports_presence)
         .unwrap_or_default();
-      build_info.collected_typescript_info = Some(*collected_ts_info);
+      build_info.collected_typescript_info = Some(collected_ts_info);
     }
 
     let default_with_diagnostics = |source: Arc<dyn Source>, diagnostics: Vec<Diagnostic>| {
@@ -646,10 +647,16 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       let mut source = ReplaceSource::new(source.clone());
       let compilation = generate_context.compilation;
       let mut init_fragments = vec![];
+      let presentational_dependencies = &module.build_result().presentational_dependencies;
+      let has_esm_accept = compilation.hot
+        && presentational_dependencies
+          .iter()
+          .any(|dep| dep.as_any().is::<ESMAcceptDependency>());
       let mut context = TemplateContext {
         compilation,
         module,
         init_fragments: &mut init_fragments,
+        emitted_imports: has_esm_accept.then(Default::default),
         runtime: generate_context.runtime,
         concatenation_scope: generate_context.concatenation_scope.take(),
         data: generate_context.data,
@@ -660,7 +667,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         self.source_dependency(compilation, dependency.as_ref(), &mut source, &mut context)
       });
 
-      for dependency in &module.build_result().presentational_dependencies {
+      for dependency in presentational_dependencies {
         if let Some(template) = dependency
           .dependency_template()
           .and_then(|template_type| compilation.get_dependency_template(template_type))
@@ -750,15 +757,17 @@ impl<'view> AstScanner<'view> {
   }
 
   #[inline]
-  fn post_semi(&mut self, span: Span) {
-    let Some(index) = self.next_token(span) else {
+  fn post_semi(&mut self, ast: &Ast<'_>, node: NodeId) {
+    let span = ast.span(node);
+    // An explicit terminator cannot be an ASI site. Avoid searching the
+    // token stream for it during the combined Define and semicolon scan.
+    if span.end > 0 && ast.source().as_bytes()[span.end as usize - 1] == b';' {
       return;
-    };
-    if index > 0 {
-      let previous = self.tokens[index - 1];
-      if previous.tag() != TokenTag::Semicolon && self.can_insert_semi(index) {
-        self.semicolons.insert(previous.span().end);
-      }
+    }
+    if let Some(index) = self.next_token(span)
+      && self.can_insert_semi(index)
+    {
+      self.semicolons.insert(span.end);
     }
   }
 
@@ -792,7 +801,7 @@ impl<'view> AstScanner<'view> {
               property.key(ast).span(ast),
             ));
           }
-          self.post_semi(ast.span(node));
+          self.post_semi(ast, node);
         }
         NodeKindData::UpdateExpression(_) => self.semi(ast.span(node)),
         NodeKindData::ExpressionStatement(_)
@@ -806,7 +815,7 @@ impl<'view> AstScanner<'view> {
         | NodeKindData::ExportNamedDeclaration(_)
         | NodeKindData::ExportDefaultDeclaration(_)
         | NodeKindData::ExportAllDeclaration(_)
-        | NodeKindData::DebuggerStatement(_) => self.post_semi(ast.span(node)),
+        | NodeKindData::DebuggerStatement(_) => self.post_semi(ast, node),
         _ => {}
       }
     }

@@ -7,6 +7,11 @@ use crate::file_metadata::FilePermissions;
 
 #[async_trait::async_trait]
 pub trait WritableFileSystem: Debug + Send + Sync {
+  /// Whether writes can be skipped without materializing their contents.
+  fn is_noop(&self) -> bool {
+    false
+  }
+
   /// Creates a new, empty directory at the provided path.
   ///
   /// NOTE: If a parent of the given path doesn’t exist, this function is supposed to return an error.
@@ -44,6 +49,11 @@ pub trait WritableFileSystem: Debug + Send + Sync {
   async fn read_file(&self, file: &Utf8Path) -> Result<Vec<u8>>;
 
   async fn stat(&self, file: &Utf8Path) -> Result<FileMetadata>;
+
+  /// Returns metadata for the path itself, without following symbolic links.
+  async fn lstat(&self, file: &Utf8Path) -> Result<FileMetadata> {
+    self.stat(file).await
+  }
 
   /// See [std::fs::set_permissions]
   async fn set_permissions(&self, _path: &Utf8Path, _perm: FilePermissions) -> Result<()>;

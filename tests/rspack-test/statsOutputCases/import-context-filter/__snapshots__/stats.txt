@@ -1,7 +1,7 @@
 asset entry.js xx KiB [emitted] (name: entry)
-asset 870.js xx bytes [emitted]
-asset 897.js xx bytes [emitted]
-asset 985.js xx bytes [emitted]
+asset p.js xx bytes [emitted]
+asset x.js xx bytes [emitted]
+asset y.js xx bytes [emitted]
 runtime modules xx KiB 9 modules
 cacheable modules xx bytes
   modules by path ./templates/*.js xx bytes

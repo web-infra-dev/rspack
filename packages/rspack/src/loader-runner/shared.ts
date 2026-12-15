@@ -1,4 +1,5 @@
 import {
+  formatDiagnostic,
   type JsExecuteModuleResult,
   type JsLoaderDescriptor,
   type JsLoaderItemState,
@@ -16,7 +17,9 @@ import {
   SourceMapSource,
 } from 'webpack-sources';
 
+import type { Compilation } from '../Compilation';
 import type {
+  Diagnostic,
   ImportModuleOptions,
   LoaderContext,
   RawSourceMap,
@@ -32,7 +35,10 @@ import {
   toBuffer,
   toObject,
 } from '../util';
+import { createHash } from '../util/createHash';
 import {
+  absolutify,
+  contextify,
   makePathsRelative,
   parseResource,
   parseResourceWithoutFragment,
@@ -63,7 +69,6 @@ export type LoaderObjectOptions =
 export interface LoaderOptionsResolver {
   parseCache?: object;
   resolveIdent?: (ident: string) => LoaderObjectOptions | undefined;
-  defineIdentOptions?: (loader: LoaderObject, ident: string) => void;
 }
 
 export class LoaderObject {
@@ -103,22 +108,17 @@ export class LoaderObject {
     if (typeof this.options === 'string' && this.options[0] === '?') {
       const ident = this.options.slice(1);
       this.ident = ident;
-      if (optionsResolver.defineIdentOptions) {
-        this.options = undefined;
-        optionsResolver.defineIdentOptions(this, ident);
-      } else {
-        if (ident === '[[missing ident]]') {
-          throw new Error(
-            'No ident is provided by referenced loader. ' +
-              'When using a function for Rule.use in config you need to ' +
-              "provide an 'ident' property for referenced loader options.",
-          );
-        }
-        if (!optionsResolver.resolveIdent) {
-          throw new Error('Invalid ident is provided by referenced loader');
-        }
-        this.options = optionsResolver.resolveIdent(ident);
+      if (ident === '[[missing ident]]') {
+        throw new Error(
+          'No ident is provided by referenced loader. ' +
+            'When using a function for Rule.use in config you need to ' +
+            "provide an 'ident' property for referenced loader options.",
+        );
       }
+      if (!optionsResolver.resolveIdent) {
+        throw new Error('Invalid ident is provided by referenced loader');
+      }
+      this.options = optionsResolver.resolveIdent(ident);
     }
 
     // CHANGE: `rspack_core` returns empty string for `undefined` type.
@@ -226,6 +226,122 @@ export function normalizeExecutionError(e: unknown): RspackError {
   return e as RspackError;
 }
 
+export function pushFormattedDiagnostic(
+  compilation: Compilation,
+  diagnostic: Diagnostic,
+  moduleIdentifier: string,
+): void {
+  const formatted = Object.assign({}, diagnostic, {
+    message:
+      diagnostic.severity === 'warning'
+        ? `ModuleWarning: ${diagnostic.message}`
+        : `ModuleError: ${diagnostic.message}`,
+    moduleIdentifier,
+  });
+  compilation.__internal__pushDiagnostic(formatDiagnostic(formatted));
+}
+
+export function wrapInitialPathInfo(
+  filename: string,
+  initialInfo: Record<string, any> | undefined,
+) {
+  return initialInfo
+    ? (_pathData: unknown, info?: Record<string, any>) => {
+        Object.assign(info!, initialInfo);
+        return filename;
+      }
+    : filename;
+}
+
+export function defineLoaderRequestProperties(
+  loaderContext: LoaderContext,
+): void {
+  Object.defineProperty(loaderContext, 'request', {
+    enumerable: true,
+    get: () =>
+      loaderContext.loaders
+        .map((o) => o.request)
+        .concat(loaderContext.resource || '')
+        .join('!'),
+  });
+  Object.defineProperty(loaderContext, 'remainingRequest', {
+    enumerable: true,
+    get: () => {
+      if (loaderContext.loaderIndex >= loaderContext.loaders.length - 1) {
+        return loaderContext.resource || '';
+      }
+      return loaderContext.loaders
+        .slice(loaderContext.loaderIndex + 1)
+        .map((o) => o.request)
+        .concat(loaderContext.resource || '')
+        .join('!');
+    },
+  });
+  Object.defineProperty(loaderContext, 'currentRequest', {
+    enumerable: true,
+    get: () =>
+      loaderContext.loaders
+        .slice(loaderContext.loaderIndex)
+        .map((o) => o.request)
+        .concat(loaderContext.resource || '')
+        .join('!'),
+  });
+  Object.defineProperty(loaderContext, 'previousRequest', {
+    enumerable: true,
+    get: () =>
+      loaderContext.loaders
+        .slice(0, loaderContext.loaderIndex)
+        .map((o) => o.request)
+        .join('!'),
+  });
+  Object.defineProperty(loaderContext, 'query', {
+    enumerable: true,
+    get: () => {
+      const entry = loaderContext.loaders[loaderContext.loaderIndex];
+      const opts = entry.options;
+      return opts && typeof opts === 'object'
+        ? opts
+        : entry.ident && opts === undefined
+          ? ''
+          : entry.query;
+    },
+  });
+}
+
+export function defineLoaderDataProperty(loaderContext: LoaderContext): void {
+  Object.defineProperty(loaderContext, 'data', {
+    enumerable: true,
+    get: () => loaderContext.loaders[loaderContext.loaderIndex].data,
+    set: (data) =>
+      (loaderContext.loaders[loaderContext.loaderIndex].data = data),
+  });
+}
+
+export function createLoaderUtils(
+  contextDirectory: string | null | undefined,
+  pathCacheRoot: object | undefined,
+  getHashFunction?: () => Parameters<typeof createHash>[0] | undefined,
+): LoaderContext['utils'] {
+  const bindPathUtils = (convert: typeof absolutify) => {
+    let inContext: ReturnType<typeof convert.bindContextCache>;
+    let other: ReturnType<typeof convert.bindCache>;
+    return (context: string, request: string) => {
+      if (contextDirectory && context === contextDirectory) {
+        inContext ??= convert.bindContextCache(context, pathCacheRoot);
+        return inContext(request);
+      }
+      other ??= convert.bindCache(pathCacheRoot);
+      return other(context, request);
+    };
+  };
+
+  return {
+    absolutify: bindPathUtils(absolutify),
+    contextify: bindPathUtils(contextify),
+    createHash: (type) => createHash(type || getHashFunction?.() || 'xxhash64'),
+  };
+}
+
 export function createEmittedFileSource(
   name: string,
   content: string | Buffer,
@@ -307,6 +423,9 @@ export interface InitCommonLoaderContextOptions {
     callback: (err: unknown, exports?: unknown) => void,
   ) => void;
   getModuleIdentifier: () => string;
+  getHashFunction?: () => string;
+  pathCacheRoot?: object;
+  sourceMapRoot?: object;
   onImportTraceStart?: () => void;
   onImportTraceEnd?: () => void;
 }
@@ -328,6 +447,9 @@ export function initCommonLoaderContext(
     importModuleNative,
     takeModuleExecutionResult,
     getModuleIdentifier,
+    getHashFunction,
+    pathCacheRoot,
+    sourceMapRoot,
     onImportTraceStart,
     onImportTraceEnd,
   }: InitCommonLoaderContextOptions,
@@ -516,59 +638,7 @@ export function initCommonLoaderContext(
         : undefined!;
     },
   });
-  Object.defineProperty(loaderContext, 'request', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'remainingRequest', {
-    enumerable: true,
-    get: () => {
-      if (
-        loaderContext.loaderIndex >= loaderContext.loaders.length - 1 &&
-        !loaderContext.resource
-      ) {
-        return '';
-      }
-      return loaderContext.loaders
-        .slice(loaderContext.loaderIndex + 1)
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!');
-    },
-  });
-  Object.defineProperty(loaderContext, 'currentRequest', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .slice(loaderContext.loaderIndex)
-        .map((o) => o.request)
-        .concat(loaderContext.resource || '')
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'previousRequest', {
-    enumerable: true,
-    get: () =>
-      loaderContext.loaders
-        .slice(0, loaderContext.loaderIndex)
-        .map((o) => o.request)
-        .join('!'),
-  });
-  Object.defineProperty(loaderContext, 'query', {
-    enumerable: true,
-    get: () => {
-      const entry = loaderContext.loaders[loaderContext.loaderIndex];
-      const opts = entry.options;
-      return opts && typeof opts === 'object'
-        ? opts
-        : entry.ident && opts === undefined
-          ? ''
-          : entry.query;
-    },
-  });
+  defineLoaderRequestProperties(loaderContext);
 
   Object.assign(loaderContext, loaderOptions);
 
@@ -681,12 +751,32 @@ export function initCommonLoaderContext(
       }
     },
   });
-  Object.defineProperty(loaderContext, 'data', {
-    enumerable: true,
-    get: () => loaderContext.loaders[loaderContext.loaderIndex].data,
-    set: (data) =>
-      (loaderContext.loaders[loaderContext.loaderIndex].data = data),
-  });
+  defineLoaderDataProperty(loaderContext);
+
+  loaderContext.emitFile = function emitFile(
+    name,
+    content,
+    sourceMapArg?,
+    assetInfo?,
+  ) {
+    const module = loaderContext._module;
+    const source = createEmittedFileSource(
+      name,
+      content,
+      sourceMapArg,
+      contextDirectory,
+      loaderContext.sourceMap,
+      module.useSimpleSourceMap,
+      sourceMapRoot,
+    );
+    module.emitFile(name, source!, assetInfo);
+  };
+
+  loaderContext.utils = createLoaderUtils(
+    contextDirectory,
+    pathCacheRoot,
+    getHashFunction,
+  );
 
   /// Rspack private
   loaderContext.__internal__setParseMeta = (key: string, value: string) => {
@@ -745,14 +835,16 @@ export async function executeLoaderChain({
     fn: Function,
     args: any[],
   ) => {
-    if (executeLoader) {
-      return executeLoader(currentLoaderObject, fn, args);
-    }
     const loaderName = onLoaderStart?.(currentLoaderObject);
-    if (loaderState === JsLoaderState.Normal) {
-      convertArgs(args, !!currentLoaderObject.raw);
+    let result: any[];
+    if (executeLoader) {
+      result = (await executeLoader(currentLoaderObject, fn, args)) || [];
+    } else {
+      if (loaderState === JsLoaderState.Normal) {
+        convertArgs(args, !!currentLoaderObject.raw);
+      }
+      result = (await runSyncOrAsync(fn, receiver, args)) || [];
     }
-    const result = (await runSyncOrAsync(fn, receiver, args)) || [];
     onLoaderEnd?.(loaderName);
     return result;
   };
@@ -876,6 +968,6 @@ export async function executeLoaderChain({
     effects.error = normalizeExecutionError(e);
     state.content = null;
     state.sourceMap = undefined;
-    state.additionalData = undefined;
+    writeAdditionalData(state, undefined);
   }
 }

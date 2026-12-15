@@ -102,7 +102,6 @@ define.test(() => {
     output: {
       externals: [/.*/],
     },
-    passWithNoTests: true,
     hideSkippedTests: true,
     hideSkippedTestFiles: true,
     snapshotFormat: {

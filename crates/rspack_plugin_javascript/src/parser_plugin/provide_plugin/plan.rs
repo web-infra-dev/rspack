@@ -87,7 +87,7 @@ impl ProvideHooks {
         plugins.push(Box::new(plugin));
       }
       plugins.push(Box::new(ConstPlugin));
-      Box::new(JavaScriptParserPluginDrive::new(plugins))
+      Box::new(JavaScriptParserPluginDrive::new(plugins, None))
     }))
   }
 }

@@ -1400,16 +1400,13 @@ impl RuleSetCondition {
   }
 
   fn try_match_async<'a>(&'a self, data: DataRef<'a>) -> BoxFuture<'a, Result<bool>> {
-    Box::pin(async move {
-      match self {
-        Self::String(_) | Self::Regexp(_) => self
-          .try_match_sync(data)
-          .expect("non-function condition should match synchronously"),
-        Self::Logical(g) => g.try_match_async(data).await,
-        Self::Array { items, .. } => try_any(items, |i| i.try_match(data)).await,
-        Self::Func(f) => f(data).await,
-      }
-    })
+    match self {
+      Self::String(_) | Self::Regexp(_) => unreachable!("matched synchronously"),
+      Self::Logical(g) => g.try_match_async(data),
+      Self::Array { items, .. } => Box::pin(try_any(items, move |i| i.try_match(data))),
+      // The JS callback already returns a boxed future.
+      Self::Func(f) => f(data),
+    }
   }
 
   fn match_when_empty_sync(&self) -> Option<Result<bool>> {

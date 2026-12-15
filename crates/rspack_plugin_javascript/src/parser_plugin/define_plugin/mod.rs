@@ -20,7 +20,7 @@ use serde_json::Value;
 pub(crate) use self::{plan::LiteralPlan, walk_data::DefineTable};
 use crate::parser_and_generator::JavaScriptParserAndGenerator;
 
-const VALUE_DEP_PREFIX: &str = "rspack/DefinePlugin ";
+pub(crate) const VALUE_DEP_PREFIX: &str = "rspack/DefinePlugin ";
 const VALUE_DEP_MAIN: &str = "rspack/DefinePlugin_hash";
 
 #[derive(Debug)]

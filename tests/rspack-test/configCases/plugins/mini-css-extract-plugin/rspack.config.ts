@@ -53,9 +53,9 @@ const config = (i: number) =>
                   'a',
                   'b',
                   'c',
-                  'chunk_js-_d5940',
-                  'chunk_js-_d5941',
-                  'chunk_js-_d5942',
+                  'chunk_js-_bcb50',
+                  'chunk_js-_bcb51',
+                  'chunk_js-_bcb52',
                   'd_css',
                   'x',
                 ]

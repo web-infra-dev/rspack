@@ -7,7 +7,7 @@
 - Bundle: bundle.js
 - Bundle: consumer_js.chunk.CURRENT_HASH.js
 - Manifest: main.LAST_HASH.hot-update.json, size: 28
-- Update: main.LAST_HASH.hot-update.js, size: 33021
+- Update: main.LAST_HASH.hot-update.js, size: 33077
 
 ## Manifest
 
@@ -312,7 +312,7 @@ __webpack_require__.z = (moduleId, mode) => {
 // webpack/runtime/make_optimized_deferred_namespace_object
 (() => {
 __webpack_require__.zO = function(moduleId, mode, asyncDeps) {
-	var r = __webpack_require__;
+	var r = typeof this === "function" ? this : (this && this.r) || __webpack_require__;
 	
 	var isAsync = asyncDeps && asyncDeps.length;
 	

@@ -119,6 +119,17 @@ const MERGER: Record<
   'compilation.namedChunkGroups': mergeToObject,
 };
 
+function addPathKeys(keys: string[], directory: string, extension: string) {
+  const prefix = directory ? `${directory.replaceAll('\\', '/')}/` : '';
+  if (extension) keys.push(`${prefix}*${extension}`);
+  let end = prefix.length;
+  while (end > 0) {
+    keys.push(prefix.slice(0, end));
+    if (end === 1) break;
+    end = prefix.lastIndexOf('/', end - 2) + 1;
+  }
+}
+
 const ASSETS_GROUPERS: Record<
   string,
   (
@@ -182,22 +193,12 @@ const ASSETS_GROUPERS: Record<
           const extension = extensionMatch ? extensionMatch[1] : '';
           const pathMatch =
             groupAssetsByPath && GROUP_PATH_REGEXP.exec(asset.name);
-          const path = pathMatch ? pathMatch[1].split(/[/\\]/) : [];
-          const keys = [];
+          const keys: string[] = [];
           if (groupAssetsByPath) {
             keys.push('.');
-            if (extension)
-              keys.push(
-                path.length
-                  ? `${path.join('/')}/*${extension}`
-                  : `*${extension}`,
-              );
-            while (path.length > 0) {
-              keys.push(`${path.join('/')}/`);
-              path.pop();
-            }
-          } else {
-            if (extension) keys.push(`*${extension}`);
+            addPathKeys(keys, pathMatch ? pathMatch[1] : '', extension);
+          } else if (extension) {
+            keys.push(`*${extension}`);
           }
           return keys;
         },
@@ -407,21 +408,11 @@ const MODULES_GROUPERS = (
           const extension = extensionMatch ? extensionMatch[1] : '';
           const pathMatch =
             groupModulesByPath && GROUP_PATH_REGEXP.exec(resource);
-          const path = pathMatch ? pathMatch[1].split(/[/\\]/) : [];
-          const keys = [];
+          const keys: string[] = [];
           if (groupModulesByPath) {
-            if (extension)
-              keys.push(
-                path.length
-                  ? `${path.join('/')}/*${extension}`
-                  : `*${extension}`,
-              );
-            while (path.length > 0) {
-              keys.push(`${path.join('/')}/`);
-              path.pop();
-            }
-          } else {
-            if (extension) keys.push(`*${extension}`);
+            addPathKeys(keys, pathMatch ? pathMatch[1] : '', extension);
+          } else if (extension) {
+            keys.push(`*${extension}`);
           }
           return keys;
         },
@@ -1375,7 +1366,19 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
     },
   },
   module: {
-    _: (object, module, context, options, factory) => {
+    _: (
+      object,
+      module,
+      context,
+      options,
+      factory,
+      extractInto?: (
+        type: string,
+        data: ModuleSnapshot,
+        context: StatsFactoryContext,
+        target: StatsModule,
+      ) => void,
+    ) => {
       const { type } = context;
       object.type = module.type;
       object.moduleType = module.moduleType;
@@ -1388,10 +1391,13 @@ const SIMPLE_EXTRACTORS: SimpleExtractors = {
       object.buildTimeExecuted = module.buildTimeExecuted;
       object.cached = module.cached;
       if (module.built || module.codeGenerated || options.cachedModules) {
-        Object.assign(
-          object,
-          factory.create(`${type}$visible`, module, context),
-        );
+        const visibleType = `${type}$visible`;
+        if (extractInto) {
+          extractInto(visibleType, module, context, object);
+        } else {
+          // Hooks can replace the visible result and must receive a fresh object.
+          Object.assign(object, factory.create(visibleType, module, context));
+        }
       }
     },
   },
@@ -1784,7 +1790,12 @@ export function createDefaultStatsJson(
   }
 
   const factory = { create };
-  function create(type: string, data: any, context: StatsFactoryContext): any {
+  function create(
+    type: string,
+    data: any,
+    context: StatsFactoryContext,
+    target?: StatsModule,
+  ): any {
     const parentType = context.type;
     context.type = type;
     try {
@@ -1794,9 +1805,9 @@ export function createDefaultStatsJson(
           extractors = callbacksForType(extracts, type);
           extractByType.set(type, extractors);
         }
-        const object = {};
+        const object = target ?? {};
         for (const extract of extractors) {
-          extract(object, data, context, options, factory);
+          extract(object, data, context, options, factory, create);
         }
         return object;
       }

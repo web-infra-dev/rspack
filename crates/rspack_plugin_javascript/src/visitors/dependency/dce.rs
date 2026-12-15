@@ -197,7 +197,7 @@ struct Analysis<'p, 'a> {
 
 pub(super) fn analyze(parser: &mut JavascriptParser<'_>) -> Plan {
   let program = parser.ast.program;
-  let count = parser.definitions_db.symbol_count();
+  let count = parser.ast.semantic.iter_symbols().len();
   let mut analysis = Analysis {
     parser,
     candidates: vec![None; count],
