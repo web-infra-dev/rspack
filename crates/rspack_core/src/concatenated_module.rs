@@ -693,12 +693,12 @@ impl Module for ConcatenatedModule {
     &ModuleType::JsEsm
   }
 
-  fn factory_meta(&self) -> Option<Arc<FactoryMeta>> {
+  fn factory_meta(&self) -> Option<FactoryMeta> {
     self.root_module_ctxt.factory_meta.get()
   }
 
   fn set_factory_meta(&self, v: FactoryMeta) {
-    self.root_module_ctxt.factory_meta.set(Some(Arc::new(v)));
+    self.root_module_ctxt.factory_meta.set(Some(v));
   }
 
   fn build_result(&self) -> &ModuleBuildResultState {
