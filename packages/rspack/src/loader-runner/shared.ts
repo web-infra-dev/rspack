@@ -43,7 +43,6 @@ import {
   parseResource,
   parseResourceWithoutFragment,
 } from '../util/identifier';
-import { memoize } from '../util/memoize';
 import {
   getRawResolveOptionsWithDependencyType,
   ResolveOptionsCache,
@@ -323,23 +322,22 @@ export function createLoaderUtils(
   pathCacheRoot: object | undefined,
   getHashFunction?: () => Parameters<typeof createHash>[0] | undefined,
 ): LoaderContext['utils'] {
-  const getAbsolutify = memoize(() => absolutify.bindCache(pathCacheRoot));
-  const getAbsolutifyInContext = memoize(() =>
-    absolutify.bindContextCache(contextDirectory!, pathCacheRoot),
-  );
-  const getContextify = memoize(() => contextify.bindCache(pathCacheRoot));
-  const getContextifyInContext = memoize(() =>
-    contextify.bindContextCache(contextDirectory!, pathCacheRoot),
-  );
+  const bindPathUtils = (convert: typeof absolutify) => {
+    let inContext: ReturnType<typeof convert.bindContextCache>;
+    let other: ReturnType<typeof convert.bindCache>;
+    return (context: string, request: string) => {
+      if (contextDirectory && context === contextDirectory) {
+        inContext ??= convert.bindContextCache(context, pathCacheRoot);
+        return inContext(request);
+      }
+      other ??= convert.bindCache(pathCacheRoot);
+      return other(context, request);
+    };
+  };
+
   return {
-    absolutify: (context, request) =>
-      contextDirectory && context === contextDirectory
-        ? getAbsolutifyInContext()(request)
-        : getAbsolutify()(context, request),
-    contextify: (context, request) =>
-      contextDirectory && context === contextDirectory
-        ? getContextifyInContext()(request)
-        : getContextify()(context, request),
+    absolutify: bindPathUtils(absolutify),
+    contextify: bindPathUtils(contextify),
     createHash: (type) => createHash(type || getHashFunction?.() || 'xxhash64'),
   };
 }

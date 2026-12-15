@@ -308,6 +308,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         lang: if jsx { Lang::Jsx } else { Lang::Js },
         preserve_parens: false,
         comments: CommentMode::Flat,
+        decode_jsx_html_entities: false,
       },
       TokenParserConfig,
     )

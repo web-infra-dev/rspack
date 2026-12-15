@@ -23,6 +23,7 @@ export type GroupConfig<T, R = T> = {
 type Group<T, R> = {
   config: GroupConfig<T, R>;
   name: string;
+  index: number;
   alreadyGrouped: boolean;
   items: Set<ItemWithGroups<T, R>> | undefined;
 };
@@ -46,26 +47,28 @@ export const smartGrouping = <T, R>(
   groupConfigs: GroupConfig<T, R>[],
 ): (T | R)[] => {
   const itemsWithGroups: Set<ItemWithGroups<T, R>> = new Set();
-  const allGroups: Map<string, Group<T, R>> = new Map();
+  let groupCount = 0;
+  const groupsByConfig = groupConfigs.map(() => new Map<string, Group<T, R>>());
   for (const item of items) {
     const groups: Set<Group<T, R>> = new Set();
     for (let i = 0; i < groupConfigs.length; i++) {
       const groupConfig = groupConfigs[i];
       const keys = groupConfig.getKeys(item);
       if (keys) {
+        const groupsByName = groupsByConfig[i];
         for (const name of keys) {
-          const key = `${i}:${name}`;
-          let group = allGroups.get(key);
+          // A missing layer and "undefined" share a key, but keep the first raw name.
+          const key = String(name);
+          let group = groupsByName.get(key);
           if (group === undefined) {
-            allGroups.set(
-              key,
-              (group = {
-                config: groupConfig,
-                name,
-                alreadyGrouped: false,
-                items: undefined,
-              }),
-            );
+            group = {
+              config: groupConfig,
+              name,
+              index: groupCount++,
+              alreadyGrouped: false,
+              items: undefined,
+            };
+            groupsByName.set(key, group);
           }
           groups.add(group);
         }
@@ -81,12 +84,14 @@ export const smartGrouping = <T, R>(
     itemsWithGroups: Set<ItemWithGroups<T, R>>,
   ): (T | R)[] => {
     const totalSize = itemsWithGroups.size;
+    const activeGroups: Group<T, R>[] = [];
     for (const entry of itemsWithGroups) {
       for (const group of entry.groups) {
         if (group.alreadyGrouped) continue;
         const items = group.items;
         if (items === undefined) {
           group.items = new Set([entry]);
+          activeGroups.push(group);
         } else {
           items.add(entry);
         }
@@ -96,16 +101,22 @@ export const smartGrouping = <T, R>(
     const groupMap: Map<
       Group<T, R>,
       {
+        group: Group<T, R>;
         items: Set<ItemWithGroups<T, R>>;
         options: GroupOptions | false | undefined;
         used: boolean;
       }
     > = new Map();
-    for (const group of allGroups.values()) {
+    // Nested groups can encounter tied candidates in a different order.
+    if (activeGroups.length < groupCount) {
+      activeGroups.sort((a, b) => a.index - b.index);
+    }
+    for (const group of activeGroups) {
       if (group.items) {
         const items = group.items;
         group.items = undefined;
         groupMap.set(group, {
+          group,
           items,
           options: undefined,
           used: false,
@@ -119,8 +130,8 @@ export const smartGrouping = <T, R>(
       let bestGroupSize = -1;
       let bestGroupItems: Set<ItemWithGroups<T, R>> | undefined;
       let bestGroupOptions: GroupOptions | false | undefined;
-      for (const [group, state] of groupMap) {
-        const { items, used } = state;
+      for (const state of groupMap.values()) {
+        const { group, items, used } = state;
         let options = state.options;
         if (options === undefined) {
           const groupConfig = group.config;
