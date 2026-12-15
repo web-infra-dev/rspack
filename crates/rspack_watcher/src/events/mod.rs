@@ -242,16 +242,16 @@ async fn process_accepted_event(
     if let Some(FileLink::Resolved(target)) = &link_target
       && manager.is_ignored_path(target.as_path()).await
     {
-      link_target = None;
+      link_target = Some(FileLink::Ignored(target.clone()));
     }
     let parent = manager.directories.get_mut(owner).and_then(|mut dw| {
       if !dw.nested_watching {
         return None;
       }
-      let parent = match &link_target {
-        Some(FileLink::Resolved(target)) => DirectoryWatcher::owner(target),
-        _ => None,
-      };
+      let parent = link_target
+        .as_ref()
+        .and_then(FileLink::watched_target)
+        .and_then(DirectoryWatcher::owner);
       let link_changed = dw.update_link(&manager.links, path, link_target);
       if link_changed {
         // A replacement can carry the same mtime as the link it displaced.
