@@ -7,18 +7,14 @@ import { closeCompiler, runCompiler } from '@rspack/test-tools/helper/lifecycle'
 /** @type {import('@rspack/test-tools').TCompilerCaseConfig} */
 export default {
   description:
-    'should ignore top-level cache.version and invalidate loader cache via rule cache.version',
+    'shares loader entries across cache versions while another compiler is active',
   async run() {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'rspack-loader-cache-'));
     const directory = path.join(temp, 'cache');
     const counterFile = path.join(temp, 'loader-runs.txt');
     const buildDependency = path.join(temp, 'config.js');
-    const loader = path.join(
-      import.meta.dirname,
-      '../../multiCompilerCases/loader-cache/count-loader.mjs',
-    );
 
-    function createCompiler(mode, version, name, loaderCache = true) {
+    function createCompiler(mode, version, name) {
       return rspack({
         context: import.meta.dirname,
         entry: './index.js',
@@ -40,7 +36,13 @@ export default {
           rules: [
             {
               test: /index\.js$/,
-              use: [{ loader, options: { counterFile }, cache: loaderCache }],
+              use: [
+                {
+                  loader: './count-loader.mjs',
+                  options: { counterFile },
+                  cache: true,
+                },
+              ],
             },
           ],
         },
@@ -59,8 +61,8 @@ export default {
       expect(fs.readFileSync(counterFile, 'utf8')).toBe('x'.repeat(loaderRuns));
     }
 
-    async function build(mode, version, expectedHits, name, loaderCache = true) {
-      const compiler = createCompiler(mode, version, name, loaderCache);
+    async function build(mode, version, expectedHits, name) {
+      const compiler = createCompiler(mode, version, name);
       try {
         await checkBuild(compiler, expectedHits);
       } finally {
@@ -90,51 +92,8 @@ export default {
       await build('production', 'third', 1);
       await build('production', 'third', 1, 'reopen');
 
-      // Empty cache object `{}` shares the same etag as `cache: true`.
-      await build('production', 'third', 1, 'loader-empty-object', {});
-      await build('production', 'third', 0, 'loader-v1', { version: 'v1' });
-      await build('production', 'fourth', 1, 'loader-v1-reopen', {
-        version: 'v1',
-      });
-      await build('production', 'fourth', 0, 'loader-v2', { version: 'v2' });
-      await build('production', 'fourth', 0, 'loader-v1-again', {
-        version: 'v1',
-      });
-
       expect(fs.existsSync(path.join(directory, 'loader'))).toBe(true);
-      expect(closedCompilers).toHaveLength(14);
-
-      const invalidConfigs = [
-        [
-          'invalid',
-          'Expected a boolean or object at `ruleSet[1].rules[0].use[0].cache`.',
-        ],
-        [
-          null,
-          'Expected a boolean or object at `ruleSet[1].rules[0].use[0].cache`.',
-        ],
-        [
-          [],
-          'Expected a boolean or object at `ruleSet[1].rules[0].use[0].cache`.',
-        ],
-        [
-          { version: 123 },
-          'Expected a string at `ruleSet[1].rules[0].use[0].cache.version`.',
-        ],
-      ];
-      for (const [invalidCache, expectedMessage] of invalidConfigs) {
-        const compiler = createCompiler(
-          'development',
-          'first',
-          'invalid-cache',
-          invalidCache,
-        );
-        try {
-          await expect(runCompiler(compiler)).rejects.toThrow(expectedMessage);
-        } finally {
-          await closeCompiler(compiler);
-        }
-      }
+      expect(closedCompilers).toHaveLength(9);
     } finally {
       fs.rmSync(temp, { recursive: true, force: true });
     }

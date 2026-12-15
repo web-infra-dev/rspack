@@ -1,5 +1,7 @@
 import { rspack } from "@rspack/core";
 import path from "node:path";
+
+const sourceDir = path.join(import.meta.dirname, "pressure");
 const total = 100;
 const runnings = [];
 let finish = 0;
@@ -9,7 +11,7 @@ export default [{
   description: "should work well in multiCompilers",
   options(context) {
     return Array(total).fill({
-      context: path.join(import.meta.dirname, "fixtures"),
+      context: sourceDir,
       entry: "./a.js"
     });
   }
@@ -21,7 +23,7 @@ export default [{
         // Insert new instance while we are running
         rspack(
           {
-            context: path.join(import.meta.dirname, "fixtures"),
+            context: sourceDir,
             entry: "./a.js"
           },
           () => { }
@@ -32,7 +34,7 @@ export default [{
         new Promise(resolve => {
           rspack(
             {
-              context: path.join(import.meta.dirname, "fixtures"),
+              context: sourceDir,
               entry: "./a.js"
             },
             err => {
