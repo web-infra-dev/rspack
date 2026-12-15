@@ -293,6 +293,15 @@ async fn context_file_symlink_same_dir_two_aliases_keeps_target_when_one_deleted
 
 #[tokio::test]
 async fn deleting_an_external_file_keeps_its_link_and_recreation_notifies_the_context() {
+  check_target_recreation(false).await;
+}
+
+#[tokio::test]
+async fn replacing_a_watched_file_with_a_directory_notifies_the_context() {
+  check_target_recreation(true).await;
+}
+
+async fn check_target_recreation(as_directory: bool) {
   use notify::{
     Event, EventKind,
     event::{CreateKind, RemoveKind},
@@ -336,14 +345,23 @@ async fn deleting_an_external_file_keeps_its_link_and_recreation_notifies_the_co
     [intern(&link)]
   );
 
-  // Keep the recreated file's mtime distinct from the symlink's own mtime.
-  write_aged(&target, "second");
-  analyzer.on_native_event(
-    Event::new(EventKind::Create(CreateKind::File)).add_path(target.into_std_path_buf()),
-  );
+  // Keep the recreated target's mtime distinct from the symlink's own mtime.
+  let kind = if as_directory {
+    fs::create_dir(&target).expect("replace target with a directory");
+    fs::File::open(&target)
+      .expect("open directory")
+      .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+      .expect("age directory");
+    CreateKind::Folder
+  } else {
+    write_aged(&target, "second");
+    CreateKind::File
+  };
+  analyzer
+    .on_native_event(Event::new(EventKind::Create(kind)).add_path(target.into_std_path_buf()));
   let recreated = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
     .await
-    .expect("external file reappears");
+    .expect("external target reappears");
   assert_eq!(recreated.raw, [(intern(&link), FsEventKind::Change)]);
   assert_eq!(
     recreated.dependencies,

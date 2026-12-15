@@ -88,12 +88,7 @@ pub(crate) async fn process_watch_event(
       if aliases.is_empty() {
         return primary;
       }
-      // A dangling target may reappear as a directory instead of a file.
-      let Some(mtime) = std::fs::metadata(os_dir_path(path).as_ref())
-        .ok()
-        .filter(|meta| meta.is_file())
-        .and_then(|meta| crate::time::metadata_mtime(&meta))
-      else {
+      let Some(mtime) = crate::time::disk_mtime(path) else {
         return primary;
       };
       let mut linked = Vec::new();
