@@ -163,22 +163,22 @@ impl ThreadsafeFunctionInner {
     }
   }
 
-  fn call_with_sync<T, R>(&self, value: T) -> impl Future<Output = Result<R>>
+  async fn call_with_sync<T, R>(&self, value: T) -> Result<R>
   where
     T: 'static + JsValuesTupleIntoVec,
     R: 'static + FromNapiValue,
   {
     let rx = self.call_with_return::<R>(DynJsArgs(Box::new(value)));
-    await_tsfn_receiver(rx)
+    await_tsfn_receiver(rx).await
   }
 
-  fn call_with_promise<T, R>(&self, value: T) -> impl Future<Output = Result<R>>
+  async fn call_with_promise<T, R>(&self, value: T) -> Result<R>
   where
     T: 'static + JsValuesTupleIntoVec,
     R: 'static + FromNapiValue,
   {
     let rx = self.call_with_return::<Promise<R>>(DynJsArgs(Box::new(value)));
-    self.await_tsfn_promise(rx)
+    self.await_tsfn_promise(rx).await
   }
 }
 
