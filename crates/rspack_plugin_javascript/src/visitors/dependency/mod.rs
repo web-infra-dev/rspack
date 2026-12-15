@@ -65,6 +65,12 @@ pub struct ScanDependenciesResult {
 }
 
 pub struct ParsedJavaScriptAst<'ast> {
+  pub(crate) literals: Option<
+    &'ast rustc_hash::FxHashMap<
+      swc_next_ecma_ast::NodeId,
+      Arc<crate::define_plugin::DefineLiteral>,
+    >,
+  >,
   pub ast: &'ast Ast<'ast>,
   pub comments: &'ast RspackComments<'ast>,
   pub semantic: &'ast Semantic<'ast>,

@@ -5010,6 +5010,7 @@ dependencies = [
  "swc_next_ecma_ast",
  "swc_next_ecma_parser",
  "swc_next_ecma_semantic",
+ "swc_next_ecma_transformer_plugins",
  "tokio",
  "url",
 ]
@@ -7579,6 +7580,15 @@ dependencies = [
  "swc_next_ecma_ast",
  "unicode-id-start",
  "zmij_ecma",
+]
+
+[[package]]
+name = "swc_next_ecma_transformer_plugins"
+version = "0.9.1"
+dependencies = [
+ "rustc-hash",
+ "swc_next_ecma_ast",
+ "swc_next_ecma_semantic",
 ]
 
 [[package]]

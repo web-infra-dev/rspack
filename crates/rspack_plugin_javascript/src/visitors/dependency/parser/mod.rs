@@ -1822,6 +1822,10 @@ impl<'parser> JavascriptParser<'parser> {
   // same as `JavascriptParser._initializeEvaluating` in webpack
   // FIXME: should mv it to plugin(for example `parse.hooks.evaluate for`)
   fn evaluating(&mut self, expr: Expr) -> Option<BasicEvaluatedExpression<'parser>> {
+    if let Some(value) = self.ast.literals.and_then(|map| map.get(&expr.node_id())) {
+      let span = expr.span(self.ast.ast);
+      return Some(value.evaluate(false, span.start, span.end));
+    }
     let ast = self.ast.ast;
     match ast.expr_data(expr) {
       ExprData::TemplateLiteral(tpl) => eval::eval_tpl_expression(self, tpl),

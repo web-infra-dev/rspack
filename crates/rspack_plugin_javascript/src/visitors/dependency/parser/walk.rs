@@ -197,8 +197,7 @@ impl JavascriptParser<'_> {
     let Some(provide) = self.provide else {
       return;
     };
-    let Some(drive) = provide.drive_for(&self.source[span.start as usize..span.end as usize])
-    else {
+    let Some(drive) = provide.drive_for(self.source, span) else {
       return;
     };
     let previous_drive = std::mem::replace(&mut self.plugin_drive, drive);

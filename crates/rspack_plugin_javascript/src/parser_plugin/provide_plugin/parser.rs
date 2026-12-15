@@ -27,9 +27,33 @@ pub(crate) struct ProvideHooks {
   pub plugins: SmallVec<[ProvideParserPlugin; 2]>,
   drive: OnceCell<Box<JavaScriptParserPluginDrive>>,
   replacements: Vec<Span>,
+  sites: Option<Vec<swc_next_ecma_transformer_plugins::Injection<()>>>,
 }
 
 impl ProvideHooks {
+  // Only a negative result lets us skip a removed subtree. The reduced
+  // dependency walk still decides which sites actually initialize imports.
+  pub(crate) fn index(
+    &mut self,
+    ast: &swc_next_ecma_ast::Ast<'_>,
+    semantic: &swc_next_ecma_semantic::Semantic<'_>,
+  ) {
+    if self.plugins.is_empty() || self.plugins.iter().any(|p| !p.names.is_empty()) {
+      return;
+    }
+    self.sites = Some(swc_next_ecma_transformer_plugins::ProvidePlugin::plan(
+      ast,
+      semantic,
+      |name| {
+        self
+          .plugins
+          .iter()
+          .any(|p| p.provide.contains_key(name))
+          .then_some(())
+      },
+    ));
+  }
+
   // Provide matches original references, not new names in Define's text.
   // ReplaceSource returns sorted edits in the original byte coordinates.
   pub fn record_replacements(&mut self, source: &rspack_core::rspack_sources::ReplaceSource) {
@@ -53,10 +77,19 @@ impl ProvideHooks {
       .is_some_and(|edit| edit.start < span.end)
   }
 
-  pub fn drive_for(&self, source: &str) -> Option<&JavaScriptParserPluginDrive> {
+  pub fn drive_for(&self, source: &str, span: Span) -> Option<&JavaScriptParserPluginDrive> {
     // Member roots can be aliased outside this span. Escaped identifiers
     // also need the full name lookup. A substring hit alone never injects.
-    if !self.plugins.iter().any(|plugin| plugin.may_match(source)) {
+    if let Some(sites) = &self.sites {
+      let i = sites.partition_point(|site| site.span.start < span.start);
+      if sites.get(i).is_none_or(|site| site.span.start >= span.end) {
+        return None;
+      }
+    } else if !self
+      .plugins
+      .iter()
+      .any(|plugin| plugin.may_match(&source[span.start as usize..span.end as usize]))
+    {
       return None;
     }
     Some(self.drive.get_or_init(|| {
@@ -86,6 +119,15 @@ impl ProvideParserPlugin {
       names,
       initialization_only: false,
     }
+  }
+
+  pub(crate) fn conflicts(&self, table: &crate::define_plugin::DefineTable) -> bool {
+    table.literals.as_ref().is_some_and(|rules| {
+      self
+        .provide
+        .keys()
+        .any(|name| rules.contains_root(name.split('.').next().unwrap_or_default()))
+    })
   }
 
   pub(crate) fn may_match(&self, source: &str) -> bool {

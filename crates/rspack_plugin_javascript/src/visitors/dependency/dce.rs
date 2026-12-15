@@ -1,4 +1,4 @@
-//! DCE after Define rewriting and before dependency collection.
+//! DCE consumes either a literal plan or rewritten source before dependency collection.
 //! See Oxc's tree-shake-only pass and symbol liveness analysis:
 //! https://github.com/oxc-project/oxc/tree/574b02ecbd6084c438b4b07d73afa7cae43c514c/crates/oxc_minifier/src
 //!
@@ -315,6 +315,14 @@ impl<'a> Analysis<'_, 'a> {
     let semantic = self.parser.ast.semantic;
     let span = expr.span(ast);
     let boolean = |value| evaluate_to_boolean(value, span.start, span.end);
+    if let Some(value) = self
+      .parser
+      .ast
+      .literals
+      .and_then(|map| map.get(&expr.node_id()))
+    {
+      return Some(value.evaluate(false, span.start, span.end));
+    }
     match ast.expr_data(expr) {
       ExprData::IdentifierReference(id) => {
         let reference = semantic.reference(semantic.reference_of(id.node_id())?);
@@ -369,7 +377,7 @@ impl<'a> Analysis<'_, 'a> {
           budget,
         )
       }
-      _ if constant(ast, expr) => {
+      _ if constant(self.parser.ast, expr) => {
         let value = self.parser.evaluate_expression(expr);
         (value.is_compile_time_value() && !value.could_have_side_effects()).then_some(value)
       }
@@ -476,6 +484,14 @@ impl<'a> Analysis<'_, 'a> {
       | ExprData::RegExpLiteral(_)
       | ExprData::BigIntLiteral(_) => true,
       ExprData::IdentifierReference(id) => {
+        if self
+          .parser
+          .ast
+          .literals
+          .is_some_and(|map| map.contains_key(&expr.node_id()))
+        {
+          return true;
+        }
         let Some(reference) = semantic.reference_of(id.node_id()) else {
           return false;
         };
@@ -533,7 +549,7 @@ impl<'a> Analysis<'_, 'a> {
       ExprData::NewExpression(call) => {
         self.annotated_pure(expr, call.callee(ast), call.arguments(ast))
       }
-      _ => constant(ast, expr) || self.value(expr).is_some(),
+      _ => constant(self.parser.ast, expr) || self.value(expr).is_some(),
     }
   }
 
@@ -566,21 +582,28 @@ impl<'a> Analysis<'_, 'a> {
   }
 }
 
-fn constant(ast: &Ast<'_>, expr: Expr) -> bool {
+fn constant(parsed: &super::ParsedJavaScriptAst<'_>, expr: Expr) -> bool {
+  let ast = parsed.ast;
+  if parsed
+    .literals
+    .is_some_and(|map| map.contains_key(&expr.node_id()))
+  {
+    return true;
+  }
   match ast.expr_data(expr) {
     ExprData::BooleanLiteral(_)
     | ExprData::StringLiteral(_)
     | ExprData::NumericLiteral(_)
     | ExprData::NullLiteral(_) => true,
     ExprData::UnaryExpression(unary) => {
-      unary.operator(ast) != UnaryOperator::Delete && constant(ast, unary.argument(ast))
+      unary.operator(ast) != UnaryOperator::Delete && constant(parsed, unary.argument(ast))
     }
     ExprData::BinaryExpression(binary) => {
       !matches!(
         binary.operator(ast),
         BinaryOperator::In | BinaryOperator::Instanceof
-      ) && constant(ast, binary.left(ast))
-        && constant(ast, binary.right(ast))
+      ) && constant(parsed, binary.left(ast))
+        && constant(parsed, binary.right(ast))
     }
     _ => false,
   }

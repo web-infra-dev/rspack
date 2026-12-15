@@ -1,0 +1,16 @@
+# Temporary source distribution until the SWC Next plugin crate is published.
+# swc-project/swc-next v0.9.1 + d0a21941c82eb93a7a33c11714841ebc077f4ed6
+[package]
+edition    = "2024"
+license    = "Apache-2.0"
+name       = "swc_next_ecma_transformer_plugins"
+publish    = false
+repository = "https://github.com/swc-project/swc-next"
+version    = "0.9.1"
+
+[dependencies]
+rustc-hash             = "2.1.3"
+swc_next_ecma_ast      = "0.9.1"
+swc_next_ecma_semantic = "0.9.1"
+
+[lints]

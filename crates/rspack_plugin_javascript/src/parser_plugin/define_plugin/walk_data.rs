@@ -24,7 +24,7 @@ static TYPEOF_OPERATOR_REGEXP: LazyLock<Regex> =
   LazyLock::new(|| Regex::new("^typeof\\s+").expect("should init `TYPEOF_OPERATOR_REGEXP`"));
 
 #[derive(Debug)]
-enum DefineLiteral {
+pub(crate) enum DefineLiteral {
   Null,
   Bool(bool),
   Number(f64),
@@ -75,7 +75,12 @@ impl DefineLiteral {
     }
   }
 
-  fn evaluate(&self, wrap_typeof: bool, start: u32, end: u32) -> BasicEvaluatedExpression<'static> {
+  pub(crate) fn evaluate(
+    &self,
+    wrap_typeof: bool,
+    start: u32,
+    end: u32,
+  ) -> BasicEvaluatedExpression<'static> {
     if wrap_typeof {
       let name = match self {
         Self::Null => "object",
@@ -98,7 +103,7 @@ impl DefineLiteral {
 pub(super) struct DefineRecord {
   pub name: Arc<str>,
   pub code: Value,
-  literal: Option<DefineLiteral>,
+  literal: Option<Arc<DefineLiteral>>,
 }
 
 impl DefineRecord {
@@ -142,9 +147,13 @@ pub(super) struct DefineCacheEntry {
   pub value: String,
 }
 
-/// Shared by the Define prepass and the dependency walk of every module.
+pub(crate) type LiteralRules =
+  swc_next_ecma_transformer_plugins::DefinePlugin<(Arc<str>, Arc<DefineLiteral>)>;
+
+/// Compiled once per plugin and shared by all modules.
 #[derive(Debug, Default)]
 pub(crate) struct DefineTable {
+  pub literals: Option<LiteralRules>,
   pub(super) cache_entries: FxHashMap<Arc<str>, DefineCacheEntry>,
   pub(super) diagnostics: Vec<Diagnostic>,
   pub(super) rename_roots: FxHashMap<Arc<str>, Option<Arc<str>>>,
@@ -177,7 +186,37 @@ impl DefineTable {
     for (name, value) in definitions {
       table.register("", &name, value);
     }
+    if table.objects.is_empty() && table.typeof_expressions.is_empty() {
+      table.literals = table.literal_rules();
+    }
     table
+  }
+
+  fn literal_rules(&self) -> Option<LiteralRules> {
+    let mut rules = LiteralRules::default();
+    for (key, record) in &self.expressions {
+      let root = key.split('.').next()?;
+      // Meta properties, this, and bundler intrinsics have separate hooks.
+      if matches!(
+        root,
+        "import" | "this" | "require" | "module" | "exports" | "undefined" | "NaN" | "Infinity"
+      ) || root.starts_with("__webpack")
+        || root.starts_with("__rspack")
+      {
+        return None;
+      }
+      rules.define(key, (Arc::clone(key), Arc::clone(record.literal.as_ref()?)));
+    }
+    Some(rules)
+  }
+
+  pub(crate) fn track_literal(&self, build_info: &mut rspack_core::BuildInfo, name: &str) {
+    if let Some(entry) = self.cache_entries.get(name) {
+      build_info
+        .value_dependencies
+        .entry(entry.key.clone())
+        .or_insert_with(|| entry.value.clone());
+    }
   }
 
   fn register(&mut self, prefix: &str, key: &str, value: Value) {
@@ -244,7 +283,7 @@ impl DefineTable {
       .find(&name)
       .map(|prefix| prefix.end());
     let key = typeof_prefix_end.map_or_else(|| Arc::clone(&name), |end| Arc::from(&name[end..]));
-    let literal = DefineLiteral::from_code(&code);
+    let literal = DefineLiteral::from_code(&code).map(Arc::new);
     let record = DefineRecord {
       name,
       code,

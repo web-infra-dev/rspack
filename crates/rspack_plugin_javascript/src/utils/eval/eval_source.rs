@@ -90,6 +90,7 @@ pub(crate) fn eval_source_with_warning<'parser>(
       let comments = &*allocator.alloc(RspackComments::from_ast(ast));
       let semantic = &*allocator.alloc(semantic);
       let fragment_ast = &*allocator.alloc(ParsedJavaScriptAst {
+        literals: None,
         ast,
         comments,
         semantic,

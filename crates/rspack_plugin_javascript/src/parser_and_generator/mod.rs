@@ -20,7 +20,7 @@ use rspack_error::{
   TWithDiagnosticArray,
 };
 use rspack_util::swc::RspackComments;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
   Ast, AstCtx, Diagnostic as SwcDiagnostic, GetSpan, Lang, NodeId, NodeKindData,
@@ -33,7 +33,7 @@ use swc_next_ecma_semantic::{AnalyzeOptions, Semantic, SemanticReturn, SyntaxChe
 
 use crate::{
   BoxJavascriptParserPlugin,
-  define_plugin::{DefineParserPlugin, DefineTable},
+  define_plugin::{DefineLiteral, DefineParserPlugin, DefineTable},
   dependency::ESMCompatibilityDependency,
   provide_plugin::{ProvideHooks, ProvideParserPlugin},
   visitors::{DefineRewrite, ParsedJavaScriptAst, ScanContext, ScanDependenciesResult, WalkMode},
@@ -57,7 +57,10 @@ static LEGACY_REQUIRE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new("__webpack_require__\\s*(!?\\.)").expect("should init `REQUIRE_FUNCTION_REGEX`")
 });
 
+type LiteralPlan = FxHashMap<NodeId, Arc<DefineLiteral>>;
+
 struct AnalyzedModule<'a> {
+  literals: Option<LiteralPlan>,
   ast: AstCtx<'a>,
   semantic: Semantic<'a>,
   semicolons: FxHashSet<u32>,
@@ -68,6 +71,8 @@ fn parse_and_analyze<'a>(
   source: &'a str,
   source_type: SwcSourceType,
   jsx: bool,
+  prepare: impl FnOnce(&Ast<'_>, &mut rspack_core::BuildInfo) -> Option<Arc<DefineTable>>,
+  build_info: &mut rspack_core::BuildInfo,
 ) -> std::result::Result<AnalyzedModule<'a>, Vec<SwcDiagnostic>> {
   let ParseReturn {
     ast,
@@ -88,13 +93,6 @@ fn parse_and_analyze<'a>(
 
   if !parse_diagnostics.is_empty() {
     return Err(parse_diagnostics);
-  }
-
-  let mut semicolons = Default::default();
-  // SAFETY: The scanner only reads nodes and tokens from this parsed AST.
-  let scan_diagnostics = AstScanner::new(&mut semicolons, &tokens).scan(unsafe { ast.ast() });
-  if !scan_diagnostics.is_empty() {
-    return Err(scan_diagnostics);
   }
 
   // Keep the legacy SWC parser's permissive behavior for these semantic checks.
@@ -120,12 +118,44 @@ fn parse_and_analyze<'a>(
     semantic,
     diagnostics: semantic_diagnostics,
   } = analyze(ast, AnalyzeOptions { check_syntax });
+  // SAFETY: The scanner only reads nodes and tokens from this parsed AST.
+  let tree = unsafe { semantic.ctx().ast() };
+  // Match only free roots. Fuse validation of their expression positions
+  // into the existing semicolon scan. No partial plan escapes this function.
+  let table = prepare(tree, build_info);
+  let mut pending = table
+    .as_ref()
+    .and_then(|t| t.literals.as_ref())
+    .map(|rules| rules.start(tree, semantic.semantic()));
+  let mut semicolons = Default::default();
+  let scanner = &mut AstScanner::new(&mut semicolons, &tokens);
+  let diagnostics = if let Some(scan) = pending.as_mut().filter(|s| !s.is_complete()) {
+    scanner.scan_with(tree, |node| scan.visit(tree, node))
+  } else {
+    scanner.scan(tree)
+  };
+  if !diagnostics.is_empty() {
+    return Err(diagnostics);
+  }
+  let literals = table.as_ref().and_then(|table| {
+    let sites = pending?.finish()?;
+    Some(
+      sites
+        .into_iter()
+        .map(|(node, (key, literal))| {
+          table.track_literal(build_info, key);
+          (node, Arc::clone(literal))
+        })
+        .collect(),
+    )
+  });
   if !semantic_diagnostics.is_empty() {
     return Err(semantic_diagnostics);
   }
 
   let (ast, semantic) = semantic.into_parts();
   Ok(AnalyzedModule {
+    literals,
     ast,
     semantic,
     semicolons,
@@ -408,7 +438,50 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         ast,
         semantic,
         mut semicolons,
-      } = match parse_and_analyze(&allocator, &source_string, source_type, jsx) {
+        literals,
+      } = match parse_and_analyze(
+        &allocator,
+        &source_string,
+        source_type,
+        jsx,
+        |tree, build_info| {
+          if !allow_dce || rewrite.is_some() || tree.source_type() != SwcSourceType::Module {
+            return None;
+          }
+          // Both walks can omit hooks whose names cannot occur in the input.
+          // Bindings and control flow still decide every actual match.
+          self.parser_plugins.retain(|plugin| match plugin {
+            RegisteredParserPlugin::Define(table) if !table.may_match(&source_string) => {
+              DefineParserPlugin::track_keys(build_info, value_cache_versions);
+              false
+            }
+            RegisteredParserPlugin::Provide(plugin) => {
+              if !plugin.may_match(&source_string) {
+                return false;
+              }
+              provide.plugins.push(plugin.clone());
+              true
+            }
+            _ => true,
+          });
+
+          // Overlapping hooks can change which replacement wins. Let the
+          // original plugin drive handle multiple active tables or a shared root.
+          let mut definitions = self
+            .parser_plugins
+            .iter()
+            .filter_map(|plugin| match plugin {
+              RegisteredParserPlugin::Define(table) => Some(table),
+              _ => None,
+            });
+          let table = definitions.next()?;
+          if definitions.next().is_some() || provide.plugins.iter().any(|p| p.conflicts(table)) {
+            return None;
+          }
+          Some(Arc::clone(table))
+        },
+        build_info,
+      ) {
         Ok(parsed) => parsed,
         Err(errors) => {
           if rewrite.is_some() {
@@ -427,6 +500,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       let program = ast.root_program();
       let comments = RspackComments::from_ast(ast);
       let parsed_ast = ParsedJavaScriptAst {
+        literals: literals.as_ref(),
         ast,
         comments: &comments,
         semantic: &semantic,
@@ -448,23 +522,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         parser_runtime_requirements: &parser_runtime_requirements,
       };
       let dce = allow_dce && ast.source_type() == SwcSourceType::Module;
-      if dce && rewrite.is_none() {
-        // Both walks can omit hooks whose names cannot occur in the input.
-        // Bindings and control flow still decide every actual match.
-        self.parser_plugins.retain(|plugin| match plugin {
-          RegisteredParserPlugin::Define(table) if !table.may_match(&source_string) => {
-            DefineParserPlugin::track_keys(build_info, value_cache_versions);
-            false
-          }
-          RegisteredParserPlugin::Provide(plugin) => {
-            if !plugin.may_match(&source_string) {
-              return false;
-            }
-            provide.plugins.push(plugin.clone());
-            true
-          }
-          _ => true,
-        });
+      if dce && rewrite.is_none() && literals.is_none() {
         match scan.rewrite_defines(
           source,
           &self.parser_plugins,
@@ -473,8 +531,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
           &semicolons,
         ) {
           Ok(Some(rewritten)) => {
-            // Reparse all Define edits together, including literals. DCE and the
-            // dependency walk use the same bindings and rewritten source ranges.
+            // Unhandled syntax and complex Define values keep text replacement semantics.
             rewrite = Some(rewritten);
             continue;
           }
@@ -485,6 +542,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
           }
         }
       }
+      provide.index(ast, &semantic);
       // Materialized replacements must not expand a second time.
       let plugins = std::mem::take(&mut self.parser_plugins)
         .into_iter()
@@ -697,10 +755,20 @@ impl<'view> AstScanner<'view> {
 
   /// Requires successful parser output before transformations can detach nodes.
   pub fn scan(&mut self, ast: &Ast<'_>) -> Vec<SwcDiagnostic> {
+    self.scan_with(ast, |_| {})
+  }
+
+  fn scan_with(
+    &mut self,
+    ast: &Ast<'_>,
+    mut visit: impl FnMut(NodeKindData),
+  ) -> Vec<SwcDiagnostic> {
     let mut diagnostics = Vec::new();
     for index in 0..ast.node_count() {
       let node = NodeId::from_raw_unchecked(index as u32);
-      match ast.kind_data(node) {
+      let data = ast.kind_data(node);
+      visit(data);
+      match data {
         NodeKindData::Decorator(_) => {
           let start = ast.span(node).start;
           diagnostics.push(SwcDiagnostic::error(
