@@ -181,7 +181,17 @@ jobs:
       - name: Test x86_64-unknown-linux-gnu
         timeout-minutes: 15 # Tests should finish within 15 mins, please fix your tests instead of changing this to a higher timeout.
         if: ${{ inputs.target == 'x86_64-unknown-linux-gnu' }}
-        run: pnpm run test:ci
+        shell: python3 {0}
+        run: |
+          import os
+          import random
+
+          # Bound both Rstest workers and their Rust thread pools on shared hosts.
+          # Spread concurrent jobs across the CPUs available to each runner.
+          cpus = sorted(os.sched_getaffinity(0))
+          if "${{ runner.environment }}" == "self-hosted" and len(cpus) > 8:
+              os.sched_setaffinity(0, random.sample(cpus, 8))
+          os.execvp("pnpm", ["pnpm", "run", "test:ci"])
 
       ### *-apple-darwin
       - name: Test apple-darwin
