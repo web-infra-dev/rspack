@@ -4,7 +4,7 @@ use notify::{
   Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
   event::{ModifyKind, RenameMode},
 };
-use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap};
+use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap, InternedPathSet};
 #[cfg(test)]
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
@@ -64,6 +64,14 @@ impl DiskWatcher {
     &mut self,
     patterns: impl Iterator<Item = WatchPattern>,
   ) -> rspack_error::Result<()> {
+    self.watch_with_external(patterns, InternedPathSet::default())
+  }
+
+  pub fn watch_with_external(
+    &mut self,
+    patterns: impl Iterator<Item = WatchPattern>,
+    external: InternedPathSet,
+  ) -> rspack_error::Result<()> {
     let Some(watcher) = &mut self.inner else {
       return Ok(());
     };
@@ -79,7 +87,7 @@ impl DiskWatcher {
     }
 
     self.watch_patterns.retain(|path, _| {
-      if desired.contains_key(path) {
+      if desired.contains_key(path) || external.contains(path) {
         return true;
       }
       if let Err(e) = watcher.unwatch(os_dir_path(path).as_std_path())
@@ -95,20 +103,32 @@ impl DiskWatcher {
     });
 
     // notify 9 replaces the mode when watching the same path again.
-    for (path, mode) in desired {
-      if self.watch_patterns.get(&path) == Some(&WatchState::Active(mode)) {
-        continue;
+    let mut install = |path: &InternedPath, mode| {
+      if self.watch_patterns.get(path) == Some(&WatchState::Active(mode)) {
+        return Ok(());
       }
-      let result = watcher.watch(os_dir_path(&path).as_std_path(), mode);
+      let result = watcher.watch(os_dir_path(path).as_std_path(), mode);
       self.watch_patterns.insert(
-        path,
+        path.clone(),
         if result.is_ok() {
           WatchState::Active(mode)
         } else {
           WatchState::Failed
         },
       );
-      result.map_err(|e| rspack_error::error!(e.to_string()))?;
+      result
+    };
+    for (path, &mode) in &desired {
+      install(path, mode).map_err(|e| rspack_error::error!(e.to_string()))?;
+    }
+
+    // Retry supplemental watches without blocking unrelated subscriptions.
+    for path in external {
+      if !desired.contains_key(&path)
+        && let Err(error) = install(&path, RecursiveMode::NonRecursive)
+      {
+        tracing::warn!(target: "rspack_watcher::disk_watcher", ?path, %error, "failed to watch context link target directory");
+      }
     }
     Ok(())
   }
@@ -159,6 +179,12 @@ impl DiskWatcher {
 }
 
 impl crate::scan::DirWatchHook for std::sync::Mutex<DiskWatcher> {
+  fn watch_external(&self, dirs: &[InternedPath]) {
+    self
+      .lock()
+      .expect("lock disk watcher")
+      .watch_additional(dirs.iter().cloned());
+  }
   fn watch_dirs(&self, dirs: &[InternedPath]) {
     if crate::USE_DIRECTORY_WATCHES {
       self

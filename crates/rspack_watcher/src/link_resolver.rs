@@ -205,7 +205,7 @@ fn push_unique(out: &mut Vec<InternedPath>, path: InternedPath) {
   }
 }
 
-fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+pub(crate) fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
   #[cfg(windows)]
   {
     let raw = path.as_str();
