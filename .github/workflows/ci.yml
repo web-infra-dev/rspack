@@ -30,6 +30,10 @@ jobs:
   test-linux:
     if: github.actor == 'stormslowly' && github.head_ref == 'ci/self-hosted-tests' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ fromJSON(vars.LINUX_SELF_HOSTED_RUNNER_LABELS) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
     timeout-minutes: 30
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
@@ -46,9 +50,10 @@ jobs:
           run-id: 49497149720
       - uses: ./.github/actions/pnpm/setup
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
       - run: pnpm i
       - name: Prepare tmate
+        if: matrix.node == 24
         run: |
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 -o tmate.tar.xz https://github.com/tmate-io/tmate/releases/download/2.4.0/tmate-2.4.0-static-linux-amd64.tar.xz
@@ -56,8 +61,10 @@ jobs:
           tar xf tmate.tar.xz
           echo "$RUNNER_TEMP/tmate-2.4.0-static-linux-amd64" >> "$GITHUB_PATH"
       - name: Inspect Linux runner
+        if: matrix.node == 24
+        continue-on-error: true
         id: session
-        timeout-minutes: 3
+        timeout-minutes: 1
         uses: mxschmitt/action-tmate@7a47031e0b4a52c4e72f1b5ab2b123f8063a5a67
         env:
           HOME: ${{ runner.temp }}/tmate-home
@@ -81,13 +88,35 @@ jobs:
           overwrite: true
 
       - name: Capture runner limits in tmate
+        if: matrix.node == 24
+        continue-on-error: true
         run: |
+          tmate -S /tmp/tmate.sock show-messages | grep -Ei 'failed|timed out|error|connecting' | head -15 || true
           tmate -S /tmp/tmate.sock send-keys 'nproc; taskset -pc $$; cat /proc/self/cgroup; df -Th .; ulimit -n; cat /sys/fs/cgroup/{cpu.max,memory.max,pids.max,cpu/cpu.cfs_{quota,period}_us,memory/memory.limit_in_bytes,pids/pids.max}; node -p "require(\"os\").availableParallelism()"' Enter
           sleep 2
           tmate -S /tmp/tmate.sock capture-pane -p -S -60
       - name: Limit Linux test parallelism
         run: |
+          echo "Unconstrained"
+          node -p "require('os').availableParallelism()"
+          cat /sys/fs/cgroup/{cpu.max,memory.max,pids.max,cpu/cpu.cfs_{quota,period}_us,memory/memory.limit_in_bytes,pids/pids.max} || true
           cpus=$(python3 -c 'import os,random; print(",".join(map(str,random.sample(sorted(os.sched_getaffinity(0)),8))))')
           taskset -pc "$cpus" $$
           node -p "require('os').availableParallelism()"
+          (
+            while true; do
+              printf 'Threads: '
+              ps -eLo comm= | wc -l
+              cat /sys/fs/cgroup/cpu.pressure || true
+              sleep 15
+            done
+          ) &
+          monitor=$!
+          trap 'kill "$monitor"' EXIT
           pnpm run test:ci
+      - name: Exercise both config suites together
+        run: |
+          cd tests/rspack-test
+          for attempt in 1 2 3; do
+            pnpm run test Config.part2.test.mjs -t 'browserslist.*extends' --retry 0
+          done
