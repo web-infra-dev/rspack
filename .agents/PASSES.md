@@ -12,10 +12,10 @@ The compilation process is organized into independent modules, each responsible 
 compilation/
 ├── mod.rs                        # Main Compilation struct which exposes the public API
 ├── run_passes.rs                 # Pass driver invoked from Compiler that runs make + seal passes
-├── make/                         # make_hook_pass: make hook + cache.before_build_module_graph
+├── make/                         # make_hook_pass: make hook
 ├── build_module_graph/           # build_module_graph_pass: module graph construction
 ├── finish_make/                  # finish_make_pass: finish_make hook
-├── finish_module_graph/          # finish_module_graph_pass: finalize module graph + cache
+├── finish_module_graph/          # finish_module_graph_pass: finalize module graph
 ├── finish_modules/               # finish_modules_pass: finish_modules hook, diagnostics, checkpoint
 ├── seal/                         # seal_pass: seal hook
 ├── optimize_dependencies/        # optimizeDependencies hook + side effects artifact
@@ -47,10 +47,10 @@ compilation/
 
 `run_passes` orchestrates the full pipeline (make + seal) in this order:
 
-1. `make_hook_pass`: `make` hook + cache.before_build_module_graph
+1. `make_hook_pass`: `make` hook
 2. `build_module_graph_pass`: build module graph
 3. `finish_make_pass`: `finish_make` hook
-4. `finish_module_graph_pass`: `finish_build_module_graph` + cache.after_build_module_graph
+4. `finish_module_graph_pass`: `finish_build_module_graph`
 5. `finish_modules_pass`: `finish_modules` hook, collect diagnostics, incremental checkpoint
 6. Freeze module static cache in production
 7. `seal_pass`: `seal` hook

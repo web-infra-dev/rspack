@@ -1829,14 +1829,6 @@ CompilerOptions {
     },
     experiments: Experiments {
         css: false,
-        new_cache: NewCacheOptions {
-            code_generation: false,
-            module: false,
-            devtool: false,
-            loader: false,
-            minimize: false,
-            resolver: false,
-        },
         defer_import: false,
         source_import: false,
         pure_functions: false,

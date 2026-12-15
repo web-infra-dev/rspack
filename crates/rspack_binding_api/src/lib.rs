@@ -76,6 +76,7 @@ mod fs_node;
 mod html;
 mod identifier;
 mod js_helpers;
+mod js_tasks;
 mod location;
 mod logging;
 mod module;
@@ -418,7 +419,7 @@ impl JsCompiler {
       let cache = cache.get_or_initialize(
         &compiler_options,
         input_file_system.clone(),
-        infrastructure_log_sink.clone(),
+        infrastructure_log_sink,
       );
 
       let rspack = rspack_core::Compiler::new(
@@ -434,7 +435,6 @@ impl JsCompiler {
         Some(compiler_context.clone()),
         platform,
         cache,
-        infrastructure_log_sink,
       );
 
       Ok(Self {

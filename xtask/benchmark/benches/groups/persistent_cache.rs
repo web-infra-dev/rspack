@@ -9,7 +9,7 @@ use std::{
 
 use criterion::{BatchSize, Criterion};
 use rspack_core::{
-  CacheOptions, MaxMemoryGenerations, Mode, PersistentCacheOptions, StorageOptions,
+  CacheOptions, MemoryCacheGenerations, Mode, PersistentCacheOptions, StorageOptions,
 };
 use rspack_fs::{NativeFileSystem, NoopFileSystem};
 use rspack_paths::{AssertUtf8, Utf8Path as Path, Utf8PathBuf as PathBuf};
@@ -200,7 +200,7 @@ fn persistent_compiler(project_dir: &Path, cache_dir: &Path) -> rspack::builder:
       portable: false,
       readonly: false,
       max_age: 0,
-      max_memory_generations: MaxMemoryGenerations::Infinity,
+      max_memory_generations: Some(MemoryCacheGenerations::Unlimited),
     }))
     .input_filesystem(Arc::new(NativeFileSystem::new(false)))
     .output_filesystem(Arc::new(NoopFileSystem));

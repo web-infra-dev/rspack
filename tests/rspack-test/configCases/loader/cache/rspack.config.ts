@@ -45,16 +45,6 @@ export default defineConfig((_env, { testPath }) => {
     snapshot: {
       module: { timestamp: true, hash: true },
     },
-    experiments: {
-      newCache: {
-        codeGeneration: false,
-        devtool: false,
-        loader: true,
-        minimize: false,
-        module: false,
-        resolver: false,
-      },
-    },
   };
 
   const sharedRules = [

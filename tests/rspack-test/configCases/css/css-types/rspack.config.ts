@@ -16,6 +16,16 @@ export default defineConfig({
       {
         test: /\.global\.css$/i,
         type: 'css/global',
+        oneOf: [
+          {
+            resourceQuery: /^\?default$/,
+            parser: { namedExports: false },
+          },
+          {
+            resourceQuery: /^\?text$/,
+            parser: { exportType: 'text' },
+          },
+        ],
       },
       {
         test: /\.auto\.css$/i,

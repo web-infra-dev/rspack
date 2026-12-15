@@ -235,6 +235,7 @@ export declare class JsCompilation {
   updateAsset(filename: string, newSourceOrFunction: JsSourceFromJs | ((source: JsSource) => JsSourceFromJs), assetInfoUpdateOrFunction?: AssetInfo | ((assetInfo: AssetInfo) => AssetInfo | undefined)): void
   getAssets(): Readonly<JsAsset>[]
   getAsset(name: string): JsAsset | null
+  getAssetBuffer(name: string): Buffer | null
   getAssetSource(name: string): JsSource | null
   getAssetNativeSource(name: string): JsNativeSource | null
   get modules(): Modules
@@ -603,6 +604,8 @@ export declare enum BuiltinPluginName {
 
 export declare function cleanupGlobalTrace(): void
 
+export declare function closeJsTaskPool(ownerThreadId: number): void
+
 export declare function concatenatedModuleGetModules(module: Module): Module[]
 
 export declare function concatenatedModuleGetRootModule(module: Module): Module
@@ -617,6 +620,8 @@ export declare enum EnforceExtension {
   Enabled = 1,
   Disabled = 2,
 }
+
+export declare function ensureJsTaskPool(ownerThreadId: number): void
 
 /**
  * Expected version of @rspack/core to the current binding version
@@ -2505,7 +2510,6 @@ export interface RawEvalDevToolModulePluginOptions {
 export interface RawExperiments {
   useInputFileSystem?: false | Array<RegExp>
   css?: boolean
-  newCache: false | RawNewCache
   deferImport: boolean
   sourceImport: boolean
   pureFunctions: boolean
@@ -2977,15 +2981,6 @@ export interface RawModuleRuleUse {
   metadata?: RawLoaderMetadata
 }
 
-export interface RawNewCache {
-  codeGeneration: boolean
-  module: boolean
-  devtool: boolean
-  loader: boolean
-  minimize: boolean
-  resolver: boolean
-}
-
 export interface RawNodeOption {
   dirname: string
   filename: string
@@ -3039,7 +3034,7 @@ export interface RawOptions {
   module: RawModuleOptions
   optimization: RawOptimizationOptions
   stats: RawStatsOptions
-  cache: boolean | { type: "memory" } | ({ type: "persistent" } & RawCacheOptionsPersistent)
+  cache: false | ({ type: "memory" } & RawCacheOptionsMemory) | ({ type: "persistent" } & RawCacheOptionsPersistent)
   snapshot: RawSnapshotOptions
   experiments: RawExperiments
   incremental?: false | { [key: string]: boolean }

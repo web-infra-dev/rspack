@@ -16,7 +16,7 @@ Before testing changed code, build the artifacts those tests consume using the [
 ## Pull requests
 
 - Follow [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md).
-- Update relevant English and Chinese docs when public behavior or APIs change.
+- When updating docs, keep the English and Chinese versions in sync.
 
 ## References
 

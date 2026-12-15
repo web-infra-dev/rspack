@@ -29,15 +29,6 @@ export default {
 					location: cacheLocation
 				}
 			},
-			experiments: {
-				newCache: {
-					codeGeneration: false,
-					devtool: false,
-					loader: false,
-					minimize: false,
-					module: true
-				}
-			},
 			module: {
 				rules: [
 					{

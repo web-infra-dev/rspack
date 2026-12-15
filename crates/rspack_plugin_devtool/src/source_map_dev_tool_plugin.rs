@@ -9,11 +9,9 @@ use futures::future::BoxFuture;
 use itertools::Itertools;
 use regex::Regex;
 use rspack_core::{
-  AssetInfo, CacheCount, CacheFacade, CacheValue, Chunk, ChunkUkey, Compilation, CompilationAsset,
-  CompilationParams, CompilationProcessAssets, CompilerCompilation, Etag, Filename, Logger,
-  PathData, Plugin,
+  AssetInfo, CacheFacade, CacheValue, Chunk, ChunkUkey, Compilation, CompilationAsset,
+  CompilationProcessAssets, Etag, Filename, Logger, PathData, Plugin,
   cache::CachedSourceMapDevToolPluginEntry,
-  legacy_cache::persistent::occasion::SourceMapDevToolPluginCache,
   rspack_sources::{
     BoxSource, DevToolCodeSource, DevToolMapSource, MapOptions, RawStringSource, Source, SourceExt,
     SourceMap, update_content_hash,
@@ -421,7 +419,7 @@ impl SourceMapDevToolPlugin {
     self.source_map_filename.is_none() || self.no_sources || info.minimized == Some(true)
   }
 
-  async fn use_new_cache(
+  async fn map_assets_with_cache(
     &self,
     compilation: &Compilation,
     file_to_chunk: &HashMap<&str, &Chunk>,
@@ -489,71 +487,6 @@ impl SourceMapDevToolPlugin {
         );
       }
 
-      mapped_assets.extend(new_mapped_assets);
-    }
-
-    Ok(mapped_assets)
-  }
-
-  async fn use_legacy_cache(
-    &self,
-    compilation: &Compilation,
-    file_to_chunk: &HashMap<&str, &Chunk>,
-    output_path: &Utf8Path,
-    compilation_assets: Vec<(String, &CompilationAsset)>,
-    cache: Option<&mut SourceMapDevToolPluginCache>,
-    cache_counter: Option<&CacheCount>,
-  ) -> Result<Vec<MappedAsset>> {
-    let Some(cache) = cache else {
-      return self
-        .map_assets(compilation, file_to_chunk, output_path, compilation_assets)
-        .await;
-    };
-
-    let asset_count = compilation_assets.len();
-    let mut mapped_assets = Vec::with_capacity(asset_count);
-    let mut vanilla_assets = Vec::new();
-
-    for (index, (filename, asset)) in compilation_assets.into_iter().enumerate() {
-      if let Some((source_asset, source_map, asset_append)) =
-        cache.take(&filename, asset, self.should_detach_source(&asset.info))
-      {
-        if let Some(counter) = cache_counter {
-          counter.hit();
-        }
-        mapped_assets.push(MappedAsset {
-          asset: (Arc::from(filename), source_asset),
-          asset_append,
-          source_map,
-        });
-        continue;
-      }
-
-      if let Some(counter) = cache_counter {
-        counter.miss();
-      }
-
-      if vanilla_assets.is_empty() {
-        vanilla_assets.reserve(asset_count - index);
-      }
-      vanilla_assets.push((filename, asset));
-    }
-
-    if !vanilla_assets.is_empty() {
-      let new_mapped_assets = self
-        .map_assets(compilation, file_to_chunk, output_path, vanilla_assets)
-        .await?;
-      cache.store(new_mapped_assets.iter().map(|mapped_asset| {
-        (
-          mapped_asset.asset.0.as_ref(),
-          &mapped_asset.asset.1,
-          mapped_asset.asset_append.as_slice(),
-          mapped_asset
-            .source_map
-            .as_ref()
-            .map(|(filename, asset)| (filename.as_str(), asset)),
-        )
-      }));
       mapped_assets.extend(new_mapped_assets);
     }
 
@@ -1155,18 +1088,6 @@ impl SourceMapDevToolPlugin {
   }
 }
 
-#[plugin_hook(CompilerCompilation for SourceMapDevToolPlugin)]
-async fn compilation(
-  &self,
-  compilation: &mut Compilation,
-  _params: &mut CompilationParams,
-) -> Result<()> {
-  if !compilation.options.experiments.new_cache.devtool {
-    compilation.use_source_map_dev_tool_plugin_cache = true;
-  }
-  Ok(())
-}
-
 #[plugin_hook(CompilationProcessAssets for SourceMapDevToolPlugin, stage = Compilation::PROCESS_ASSETS_STAGE_DEV_TOOLING)]
 async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   let logger = compilation.get_logger(PLUGIN_NAME);
@@ -1201,21 +1122,6 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       .await?,
   );
 
-  let new_cache = compilation
-    .options
-    .experiments
-    .new_cache
-    .devtool
-    .then(|| compilation.get_cache(PLUGIN_NAME));
-  let mut legacy_cache = if new_cache.is_some() {
-    None
-  } else {
-    compilation.source_map_dev_tool_plugin_cache.take()
-  };
-  let cache_counter = legacy_cache
-    .is_some()
-    .then(|| logger.cache("source map persistent cache"));
-
   let start = logger.time("collect source maps");
   let condition_object = (self.test.is_some() || self.include.is_some() || self.exclude.is_some())
     .then(|| AssetConditionsObject {
@@ -1234,36 +1140,27 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     })
     .map(|(filename, asset)| (filename.clone(), asset))
     .collect();
-  let mapped_assets = if let Some(cache) = &new_cache {
+  let mapped_assets = if let Some(cache) = compilation.get_cache(PLUGIN_NAME) {
     self
-      .use_new_cache(
+      .map_assets_with_cache(
         compilation,
         &file_to_chunk,
         &output_path,
         compilation_assets,
-        cache,
+        &cache,
       )
       .await
   } else {
     self
-      .use_legacy_cache(
+      .map_assets(
         compilation,
         &file_to_chunk,
         &output_path,
         compilation_assets,
-        legacy_cache.as_mut(),
-        cache_counter.as_ref(),
       )
       .await
   };
   logger.time_end(start);
-
-  if let Some(cache) = legacy_cache {
-    compilation.source_map_dev_tool_plugin_cache = Some(cache);
-  }
-  if let Some(counter) = cache_counter {
-    logger.cache_end(counter);
-  }
 
   let mapped_assets = mapped_assets?;
   let start = logger.time("emit source map assets");
@@ -1312,7 +1209,6 @@ impl Plugin for SourceMapDevToolPlugin {
     })
     .apply(ctx)?;
 
-    ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx
       .compilation_hooks
       .process_assets

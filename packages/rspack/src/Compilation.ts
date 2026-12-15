@@ -775,6 +775,11 @@ BREAKING CHANGE: Asset processing hooks in Compilation has been merged into a si
     return this.#createAsset(asset);
   }
 
+  /** Returns an independent copy of the asset's current bytes. */
+  getAssetBuffer(name: string): Buffer | undefined {
+    return this.#inner.getAssetBuffer(name) ?? undefined;
+  }
+
   #createAsset(asset: JsAsset): Asset {
     Object.defineProperty(asset, 'source', {
       get: () => this.__internal__getAssetSource(asset.name),

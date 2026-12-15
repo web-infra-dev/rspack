@@ -49,7 +49,7 @@ const DEFAULT_MAX_CONCURRENT = Number(process.env.DEFAULT_MAX_CONCURRENT) || 5;
 
 export class BasicCaseCreator {
   protected currentConcurrent = 0;
-  protected tasks: [string, () => void][] = [];
+  protected tasks: { name: string; starter: () => void; slots: number }[] = [];
 
   constructor(protected _options: IBasicCaseCreatorOptions) {}
 
@@ -146,6 +146,7 @@ export class BasicCaseCreator {
       name,
       starter!,
       options.concurrent as number,
+      testConfig.concurrent === false,
     );
     const env = this.createConcurrentEnv();
     for (let index = 0; index < tester.total; index++) {
@@ -417,12 +418,13 @@ export class BasicCaseCreator {
   }
 
   protected tryRunTask(concurrent?: number) {
+    const limit = this.getMaxConcurrent(concurrent);
     while (
       this.tasks.length !== 0 &&
-      this.currentConcurrent < this.getMaxConcurrent(concurrent)
+      this.currentConcurrent + this.tasks[0]!.slots <= limit
     ) {
-      const [_name, starter] = this.tasks.shift()!;
-      this.currentConcurrent++;
+      const { starter, slots } = this.tasks.shift()!;
+      this.currentConcurrent += slots;
       starter();
     }
   }
@@ -435,11 +437,13 @@ export class BasicCaseCreator {
     name: string,
     starter: () => void,
     concurrent?: number,
+    exclusive = false,
   ) {
-    this.tasks.push([name, starter]);
+    const slots = exclusive ? this.getMaxConcurrent(concurrent) : 1;
+    this.tasks.push({ name, starter, slots });
     this.tryRunTask(concurrent);
     return () => {
-      this.currentConcurrent--;
+      this.currentConcurrent -= slots;
       this.tryRunTask(concurrent);
     };
   }

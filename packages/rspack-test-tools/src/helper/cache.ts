@@ -39,17 +39,6 @@ export async function checkPersistentCache(
         directory: path.join(cacheDirectory, String(index)),
       },
     },
-    experiments: {
-      ...options.experiments,
-      newCache: {
-        codeGeneration: true,
-        module: true,
-        devtool: true,
-        loader: true,
-        minimize: true,
-        resolver: true,
-      },
-    },
   });
   manager.setOptions(
     (Array.isArray(options)

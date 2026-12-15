@@ -18,15 +18,16 @@ use tracing::instrument;
 pub use self::rebuild::CompilationRecords;
 use crate::{
   BoxPlugin, CacheOptions, CleanOptions, Compilation, CompilationAsset, CompilationLogging,
-  CompilerOptions, CompilerPlatform, ContextModuleFactory, Filename, InfrastructureLogSink,
-  KeepPattern, NormalModuleFactory, PluginDriver, ResolverFactory, SharedPluginDriver,
+  CompilerOptions, CompilerPlatform, ContextModuleFactory, Filename, KeepPattern,
+  NormalModuleFactory, PluginDriver, ResolverFactory, SharedPluginDriver,
   artifacts::IncrementalArtifacts,
+  cache::{
+    Cache, CacheFacade, CacheValue, CompilerCache, LoaderCache, create_loader_cache, namespace,
+  },
   compilation::build_module_graph::ModuleExecutor,
   fast_set,
   incremental::{Incremental, IncrementalPasses},
-  legacy_cache::{Cache as LegacyCache, create_cache as create_legacy_cache},
   logger::Logger,
-  new_cache::{Cache, CacheFacade, CacheValue, CompilerCache, LoaderCache, create_loader_cache},
   trim_dir,
 };
 
@@ -114,9 +115,8 @@ pub struct Compiler {
   pub buildtime_plugin_driver: SharedPluginDriver,
   pub resolver_factory: Arc<ResolverFactory>,
   pub loader_resolver_factory: Arc<ResolverFactory>,
-  pub cache: Box<dyn LegacyCache>,
   incremental_artifacts: IncrementalArtifacts,
-  new_cache: CompilerCache,
+  cache: CompilerCache,
   loader_cache: ArcSwapOption<LoaderCache>,
   /// emitted asset versions
   /// the key of HashMap is filename, the value of HashMap is version
@@ -141,7 +141,6 @@ impl Compiler {
     compiler_context: Option<Arc<CompilerContext>>,
     platform: Arc<CompilerPlatform>,
     cache: Arc<Cache>,
-    _infrastructure_log_sink: Arc<dyn InfrastructureLogSink>,
   ) -> Self {
     #[cfg(debug_assertions)]
     {
@@ -155,15 +154,8 @@ impl Compiler {
     let plugin_driver = PluginDriver::new(options.clone(), plugins, resolver_factory.clone());
     let buildtime_plugin_driver =
       PluginDriver::new(options.clone(), buildtime_plugins, resolver_factory.clone());
-    let new_cache = CompilerCache::new(cache, compiler_path.clone());
-    let loader_cache = create_loader_cache(&options, &new_cache);
-    let cache = create_legacy_cache(
-      &compiler_path,
-      options.clone(),
-      input_filesystem.clone(),
-      intermediate_filesystem.clone(),
-      compilation_logging.clone(),
-    );
+    let cache = CompilerCache::new(cache, compiler_path.clone(), &options.cache);
+    let loader_cache = create_loader_cache(&options, &cache);
     let incremental = Incremental::new_cold(options.incremental);
     let module_executor = ModuleExecutor::default();
 
@@ -184,7 +176,7 @@ impl Compiler {
         incremental,
         Some(module_executor),
         compilation_logging,
-        new_cache.clone(),
+        cache.clone(),
         loader_cache.as_ref().map_or_default(Arc::downgrade),
         Default::default(),
         Default::default(),
@@ -203,7 +195,6 @@ impl Compiler {
       loader_resolver_factory,
       cache,
       incremental_artifacts: IncrementalArtifacts::default(),
-      new_cache,
       loader_cache: ArcSwapOption::new(loader_cache),
       emitted_asset_versions: Default::default(),
       input_filesystem,
@@ -217,36 +208,44 @@ impl Compiler {
     self.id
   }
 
-  pub fn get_cache(&self, name: &str) -> CacheFacade {
-    self.new_cache.facade(name)
+  pub fn get_cache(&self, name: &str) -> Option<CacheFacade> {
+    self.cache.facade(name)
+  }
+
+  fn meta_cache(&self) -> Option<CacheFacade> {
+    if !self.cache.has_file_cache() {
+      return None;
+    }
+    self.get_cache(namespace::COMPILER_METADATA)
   }
 
   fn store_cache_metadata(&mut self, build_succeeded: bool) {
-    if self.new_cache.has_file_cache() {
-      // A fatal error can leave the module graph artifact unavailable.
-      if build_succeeded {
-        if let CacheOptions::Persistent(options) = &self.options.cache {
-          self.compilation.build_dependencies.extend(
-            options
-              .build_dependencies
-              .iter()
-              .map(|path| InternedPath::from(path.as_path())),
-          );
-        }
-        let (build_dependencies, _, _, _) = self.compilation.build_dependencies();
-        self
-          .new_cache
-          .store_build_dependencies(build_dependencies.cloned().collect());
-      }
-
-      self.get_cache("meta").store(
-        "state",
-        None,
-        CacheValue::new(Meta {
-          max_dependency_id: self.compiler_context.dependency_id(),
-        }),
-      );
+    let Some(meta_cache) = self.meta_cache() else {
+      return;
     };
+    // A fatal error can leave the module graph artifact unavailable.
+    if build_succeeded {
+      if let CacheOptions::Persistent(options) = &self.options.cache {
+        self.compilation.build_dependencies.extend(
+          options
+            .build_dependencies
+            .iter()
+            .map(|path| InternedPath::from(path.as_path())),
+        );
+      }
+      let (build_dependencies, _, _, _) = self.compilation.build_dependencies();
+      self
+        .cache
+        .store_build_dependencies(build_dependencies.cloned().collect());
+    }
+
+    meta_cache.store(
+      "state",
+      None,
+      CacheValue::new(Meta {
+        max_dependency_id: self.compiler_context.dependency_id(),
+      }),
+    );
   }
 
   pub async fn run(&mut self) -> Result<()> {
@@ -256,7 +255,9 @@ impl Compiler {
 
   pub async fn build(&mut self) -> Result<()> {
     let compiler_context = self.compiler_context.clone();
-    let result = match within_compiler_context(compiler_context, self.build_inner()).await {
+    let result = within_compiler_context(compiler_context, self.build_inner()).await;
+    self.store_cache_metadata(result.is_ok());
+    match result {
       Ok(_) => {
         self
           .plugin_driver
@@ -274,24 +275,19 @@ impl Compiler {
           .await;
         failed.and(Err(e))
       }
-    };
-    self.store_cache_metadata(result.is_ok());
-    result
+    }
   }
 
   #[instrument("Compiler:build",target=TRACING_BENCH_TARGET, skip_all)]
   async fn build_inner(&mut self) -> Result<()> {
-    if self.new_cache.has_file_cache() {
-      let meta_cache = self.get_cache("meta");
-      if let Some(restored) = meta_cache.get::<Meta>("state", None) {
-        let current = self.compiler_context.dependency_id();
-        if current == 0 {
-          self
-            .compiler_context
-            .set_dependency_id(restored.max_dependency_id);
-          meta_cache.record_reuse();
-        }
-      }
+    if let Some(meta_cache) = self.meta_cache()
+      && let Some(restored) = meta_cache.get::<Meta>("state", None)
+      && self.compiler_context.dependency_id() == 0
+    {
+      self
+        .compiler_context
+        .set_dependency_id(restored.max_dependency_id);
+      meta_cache.record_reuse();
     }
     // TODO: clear the outdated cache entries in resolver,
     // TODO: maybe it's better to use external entries.
@@ -322,7 +318,7 @@ impl Compiler {
         Incremental::new_cold(self.options.incremental),
         Some(Default::default()),
         compilation_logging,
-        self.new_cache.clone(),
+        self.cache.clone(),
         self
           .loader_cache
           .load()
@@ -345,7 +341,6 @@ impl Compiler {
       .call(&mut self.compilation)
       .await?;
     self.compile_done().await?;
-    self.cache.after_compile(&self.compilation).await;
     #[cfg(allocative)]
     crate::utils::snapshot_allocative("build", self)?;
 
@@ -380,9 +375,6 @@ impl Compiler {
       .call(&mut self.compilation, &mut compilation_params)
       .await?;
 
-    // Validate snapshots after the compilation hooks can write virtual files.
-    self.cache.before_compile(&mut self.compilation).await;
-
     let logger = self.compilation.get_logger("rspack.Compiler");
     let start = logger.time("seal compilation");
     self
@@ -390,7 +382,6 @@ impl Compiler {
       .run_passes_with_incremental_artifacts(
         self.plugin_driver.clone(),
         &mut self.incremental_artifacts,
-        &mut *self.cache,
       )
       .await?;
     logger.time_end(start);
@@ -667,7 +658,6 @@ impl Compiler {
       .call(&self.compilation)
       .await;
 
-    self.cache.close().await;
     let loader_cache = self.loader_cache.swap(None);
     if let Some(loader_cache) = loader_cache {
       // The last owner's Drop flushes and joins the filesystem cache worker.

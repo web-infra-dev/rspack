@@ -62,8 +62,6 @@ import type {
   LibraryOptions,
   Loader,
   Mode,
-  NewCache,
-  NewCachePresets,
   Name,
   Node,
   NoParseOption,
@@ -281,16 +279,14 @@ export const getNormalizedRspackOptions = (
     loader: cloneObject(config.loader),
     cache: optionalNestedConfig(config.cache, (cache) => {
       if (cache === false) return false;
-      if (cache === true) {
-        return {
-          type: 'memory',
-        };
-      }
-      switch (cache.type) {
+      if (cache === true) return { type: 'memory' };
+      const { type } = cache;
+      switch (type) {
         case undefined:
         case 'memory':
           return {
             type: 'memory',
+            maxGenerations: cache.maxGenerations,
           };
         case 'persistent': {
           const hasMaxVersions = Object.hasOwn(cache, 'maxVersions');
@@ -324,7 +320,7 @@ export const getNormalizedRspackOptions = (
           };
         }
         default:
-          throw new Error(`Not implemented cache.type ${(cache as any).type}`);
+          throw new Error(`Not implemented cache.type ${type}`);
       }
     }),
     snapshot: getNormalizedSnapshot({
@@ -374,17 +370,21 @@ export const getNormalizedRspackOptions = (
     }),
     performance: config.performance,
     plugins: nestedArray(config.plugins, (p) => [...p]),
-    experiments: nestedConfig(config.experiments, (experiments) => {
-      return {
-        ...experiments,
-        newCache:
-          experiments.newCache === undefined
-            ? undefined
-            : getNormalizedNewCacheOptions(experiments.newCache),
-        buildHttp: experiments.buildHttp,
-        useInputFileSystem: experiments.useInputFileSystem,
-      };
-    }),
+    experiments: nestedConfig(
+      config.experiments,
+      ({ newCache, ...experiments }) => {
+        if (newCache !== undefined) {
+          deprecate(
+            '`experiments.newCache` is deprecated and has no effect. Use `cache` to enable caching.',
+          );
+        }
+        return {
+          ...experiments,
+          buildHttp: experiments.buildHttp,
+          useInputFileSystem: experiments.useInputFileSystem,
+        };
+      },
+    ),
     watch: config.watch,
     watchOptions: cloneObject(config.watchOptions),
     devServer: config.devServer,
@@ -497,14 +497,6 @@ const getNormalizedIncrementalOptions = (
     return { silent: false };
   }
   return incremental;
-};
-
-const getNormalizedNewCacheOptions = (
-  newCache: NewCachePresets | NewCache,
-): false | NewCache => {
-  if (newCache === false) return false;
-  if (newCache === true) return {};
-  return newCache;
 };
 
 const getNormalizedSnapshot = (snapshot?: SnapshotOptions): SnapshotOptions =>
@@ -650,13 +642,11 @@ export interface ModuleOptionsNormalized {
   noParse?: NoParseOption;
 }
 
-/** @deprecated Use the top-level `snapshot` option. */
-export type CacheSnapshotNormalized = SnapshotOptions;
-
 export type CacheNormalized =
   | false
   | {
       type: 'memory';
+      maxGenerations?: number;
     }
   | {
       type: 'persistent';
@@ -679,7 +669,6 @@ export interface ExperimentsNormalized {
   asyncWebAssembly?: boolean;
   css?: boolean;
   futureDefaults?: boolean;
-  newCache?: false | NewCache;
   buildHttp?: HttpUriPluginOptions;
   useInputFileSystem?: false | RegExp[];
   nativeWatcher?: boolean;

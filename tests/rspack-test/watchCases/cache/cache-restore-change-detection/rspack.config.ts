@@ -7,7 +7,6 @@ const run = promisify(execFile);
 const pluginName = 'CacheRestoreChangeDetection';
 
 export default defineConfig({
-  experiments: { newCache: true },
   cache: { type: 'persistent' },
   plugins: [
     definePlugin({

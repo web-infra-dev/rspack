@@ -6,11 +6,11 @@ use rspack_error::Result;
 use super::{build_module_graph_pass, module_build_cache::ModuleBuildCache};
 use crate::{
   Compilation,
+  cache::namespace,
   compilation::{
     finish_make::finish_make_pass, finish_module_graph::finish_module_graph_pass,
     make::make_hook_pass, pass::PassExt,
   },
-  legacy_cache::Cache,
   logger::Logger,
 };
 
@@ -33,20 +33,12 @@ impl PassExt for BuildModuleGraphPhasePass {
     crate::incremental::IncrementalPasses::BUILD_MODULE_GRAPH
   }
 
-  async fn before_pass(&self, compilation: &mut Compilation, cache: &mut dyn Cache) {
-    cache.before_build_module_graph(compilation).await;
+  async fn run_pass(&self, compilation: &mut Compilation) -> Result<()> {
     // Initialize after recovery and before make can build modules.
     // Rebuilds publish modules but handle invalidation without cache restoration.
-    compilation.build_module_graph_artifact.module_build_cache =
-      compilation.options.experiments.new_cache.module.then(|| {
-        ModuleBuildCache::new(
-          compilation.cache.facade("Compilation/modules"),
-          !compilation.is_rebuild,
-        )
-      });
-  }
-
-  async fn run_pass(&self, compilation: &mut Compilation) -> Result<()> {
+    compilation.build_module_graph_artifact.module_build_cache = compilation
+      .get_cache(namespace::MODULES)
+      .map(|cache| ModuleBuildCache::new(cache, !compilation.is_rebuild));
     let _loader_cache_guard = compilation
       .loader_cache()
       .upgrade()
@@ -61,7 +53,7 @@ impl PassExt for BuildModuleGraphPhasePass {
     result
   }
 
-  async fn after_pass(&self, compilation: &mut Compilation, cache: &mut dyn Cache) -> Result<()> {
+  async fn after_pass(&self, compilation: &mut Compilation) -> Result<()> {
     if let Some(module_build_cache) = &compilation.build_module_graph_artifact.module_build_cache {
       module_build_cache
         .store_pending(
@@ -74,7 +66,6 @@ impl PassExt for BuildModuleGraphPhasePass {
     for (_, module) in compilation.get_module_graph().modules() {
       module.build_result().freeze_build_assets();
     }
-    cache.after_build_module_graph(compilation).await;
     Ok(())
   }
 }
