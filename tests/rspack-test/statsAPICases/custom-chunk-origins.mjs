@@ -21,10 +21,14 @@ export default {
 			});
 		});
 
-		const { chunks } = stats.toJson({ all: false, chunks: true });
-		const asyncChunk = chunks.find(chunk => chunk.names.includes("chunkB"));
-		expect(asyncChunk.originCount).toBe(1);
-		expect(asyncChunk).not.toHaveProperty("origins");
+		for (const { chunks } of [
+			stats.toJson({ all: false, chunks: true }),
+			stats.toJson({ chunks: true }, true)
+		]) {
+			const asyncChunk = chunks.find(chunk => chunk.names.includes("chunkB"));
+			expect(asyncChunk.originCount).toBe(1);
+			expect(asyncChunk).not.toHaveProperty("origins");
+		}
 		expect(stats.toString({ chunks: true })).toContain("chunkB origins=1");
 	}
 };

@@ -30,24 +30,24 @@ export type {
   StatsModule,
 } from './stats/statsFactoryUtils';
 
-function isDefaultStatsFactory(
+function getStatsFactoryConfig(
   compilation: Compilation,
-  createStatsFactory: Compilation['createStatsFactory'],
-) {
-  return (
-    createStatsFactory === originalCreateStatsFactory &&
-    canCreateDefaultStatsJson(compilation)
-  );
-}
-
-function getBindingStatsOptions(
   options: NormalizedStatsOptions,
-  useDefaultFactory: boolean,
+  forToString = false,
 ) {
-  // Custom extractors can read raw origins even when the output omits them.
-  return useDefaultFactory || !options.chunks || options.chunkOrigins
-    ? options
-    : { ...options, chunkOrigins: true };
+  const createStatsFactory = compilation.createStatsFactory;
+  const omitOrigins = options.chunks && !options.chunkOrigins;
+  const useDefaultFactory =
+    (!forToString || omitOrigins) &&
+    createStatsFactory === originalCreateStatsFactory &&
+    canCreateDefaultStatsJson(compilation);
+
+  return {
+    createStatsFactory,
+    useDefaultStatsJson: !forToString && useDefaultFactory,
+    // Custom extractors can read raw origins even when the output omits them.
+    preserveOrigins: omitOrigins && !useDefaultFactory,
+  };
 }
 
 export class Stats {
@@ -112,11 +112,9 @@ export class Stats {
   toJson(opts?: StatsValue, forToString?: boolean): StatsCompilation {
     const rootCompilation = this.compilation;
     const options = rootCompilation.createStatsOptions(opts, { forToString });
-    const createStatsFactory = rootCompilation.createStatsFactory;
-    const useDefaultFactory = isDefaultStatsFactory(
-      rootCompilation,
-      createStatsFactory,
-    );
+    const { createStatsFactory, useDefaultStatsJson, preserveOrigins } =
+      getStatsFactoryConfig(rootCompilation, options, forToString);
+    let bindingOptions = options;
     const statsCompilationMap = new Map<
       Compilation,
       binding.JsStatsCompilation
@@ -146,23 +144,24 @@ export class Stats {
           };
         }
         const innerStats = this.#getInnerByCompilation(compilation);
-        options.warnings = false;
-        const innerStatsCompilation = innerStats.toJson(
-          getBindingStatsOptions(options, useDefaultFactory),
-        );
+        bindingOptions.warnings = false;
+        const innerStatsCompilation = innerStats.toJson(bindingOptions);
         statsCompilationMap.set(compilation, innerStatsCompilation);
         return innerStatsCompilation;
       },
       getInner: this.#getInnerByCompilation.bind(this),
     };
 
-    if (!forToString && useDefaultFactory) {
+    if (useDefaultStatsJson) {
       return createDefaultStatsJson(rootCompilation, options, context);
     }
 
     const statsFactory = Reflect.apply(createStatsFactory, rootCompilation, [
       options,
     ]);
+    if (preserveOrigins) {
+      bindingOptions = { ...options, chunkOrigins: true };
+    }
     return statsFactory.create(
       'compilation',
       rootCompilation,
@@ -175,16 +174,19 @@ export class Stats {
     const options = rootCompilation.createStatsOptions(opts, {
       forToString: true,
     });
-    const createStatsFactory = rootCompilation.createStatsFactory;
-    const useDefaultFactory = isDefaultStatsFactory(
+    const { createStatsFactory, preserveOrigins } = getStatsFactoryConfig(
       rootCompilation,
-      createStatsFactory,
+      options,
+      true,
     );
     const statsFactory = Reflect.apply(createStatsFactory, rootCompilation, [
       options,
     ]);
 
     const statsPrinter = rootCompilation.createStatsPrinter(options);
+    const bindingOptions = preserveOrigins
+      ? { ...options, chunkOrigins: true }
+      : options;
 
     const statsCompilationMap = new Map<
       Compilation,
@@ -215,9 +217,7 @@ export class Stats {
           };
         }
         const innerStats = this.#getInnerByCompilation(compilation);
-        const innerStatsCompilation = innerStats.toJson(
-          getBindingStatsOptions(options, useDefaultFactory),
-        );
+        const innerStatsCompilation = innerStats.toJson(bindingOptions);
         statsCompilationMap.set(compilation, innerStatsCompilation);
         return innerStatsCompilation;
       },
