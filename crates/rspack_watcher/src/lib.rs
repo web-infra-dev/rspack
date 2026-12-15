@@ -178,6 +178,7 @@ fn merge_watch_patterns(
 }
 
 enum WatcherOp {
+  RefreshFileLink(InternedPath, oneshot::Sender<bool>),
   Watch {
     files: (Vec<InternedPath>, Vec<InternedPath>),
     directories: (Vec<InternedPath>, Vec<InternedPath>),
@@ -219,7 +220,10 @@ impl FsWatcher {
     let (tx, rx) = mpsc::unbounded_channel();
 
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
-    let manager = Arc::new(WatcherManager::new(matcher, options.follow_symlinks));
+    let (op_tx, op_rx) = mpsc::unbounded_channel();
+    let mut manager = WatcherManager::new(matcher, options.follow_symlinks);
+    manager.file_link_owner = options.follow_symlinks.then(|| op_tx.downgrade());
+    let manager = Arc::new(manager);
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let disk_watcher_cell =
       (USE_DIRECTORY_WATCHES || options.follow_symlinks).then(|| Arc::new(OnceLock::new()));
@@ -248,10 +252,11 @@ impl FsWatcher {
       trigger: Arc::clone(&trigger),
     };
 
+    spawn_owner_thread(inner, op_rx);
     Self {
       paused,
       trigger,
-      op_tx: spawn_owner_thread(inner),
+      op_tx,
       state,
       aggregated,
       #[cfg(feature = "testing")]
@@ -372,13 +377,15 @@ impl FsWatcher {
   }
 }
 
-fn spawn_owner_thread(mut inner: FsWatcherInner) -> mpsc::UnboundedSender<WatcherOp> {
-  let (tx, mut rx) = mpsc::unbounded_channel::<WatcherOp>();
-
+fn spawn_owner_thread(mut inner: FsWatcherInner, mut rx: mpsc::UnboundedReceiver<WatcherOp>) {
   let owner_loop = async move {
     let mut closed = false;
     while let Some(op) = rx.recv().await {
       match op {
+        WatcherOp::RefreshFileLink(path, done) => {
+          let changed = !closed && inner.refresh_file_link(path).await;
+          let _ = done.send(changed);
+        }
         WatcherOp::Watch {
           event_aggregate_handler,
           done,
@@ -420,11 +427,21 @@ fn spawn_owner_thread(mut inner: FsWatcherInner) -> mpsc::UnboundedSender<Watche
   };
 
   spawn_current_thread_runtime("rspack-fs-watcher", Box::pin(owner_loop));
-
-  tx
 }
 
 impl FsWatcherInner {
+  async fn refresh_file_link(&self, path: InternedPath) -> bool {
+    let Some(delta) = self.state.refresh_file_link(path).await else {
+      return false;
+    };
+    if let Err(error) = self.sync_disk_watcher() {
+      self.executor.report_error(error);
+      return false;
+    }
+    self.dispatch_delta_followups(delta).await;
+    true
+  }
+
   async fn watch(
     &mut self,
     files: (Vec<InternedPath>, Vec<InternedPath>),
