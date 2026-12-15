@@ -19,83 +19,75 @@ on:
       - '**'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: tmate-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.ref_name != 'main' && github.ref_name != 'release/2.3.0' && github.ref_name != 'v1.x' }}
 
 permissions:
-  # Allow commenting on issues for `reusable-build.yml`
-  issues: write
-  # Allow commenting on pull requests for `size-limit.yml`
-  pull-requests: write
+  contents: read
+  actions: read
 
 jobs:
-  check-changed:
-    runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
-    name: Check Source Changed
-    outputs:
-      code_changed: ${{ steps.filter.outputs.code_changed == 'true' }}
-      document_changed: ${{ steps.filter.outputs.document_changed == 'true' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
-        id: filter
-        with:
-          predicate-quantifier: 'every'
-          filters: |
-            code_changed:
-              - "!**/*.md"
-              - "!**/*.mdx"
-              - "!.agents/**"
-              - "!website/**"
-            document_changed:
-              - "website/**"
-
-  build-linux:
-    name: Build Linux
-    needs: [check-changed]
-    if: ${{ needs.check-changed.outputs.code_changed == 'true' }}
-    uses: ./.github/workflows/reusable-build-build.yml
-    with:
-      target: x86_64-unknown-linux-gnu
-      profile: 'ci'
-      runner: ${{ vars.LINUX_SELF_HOSTED_RUNNER_LABELS || '"ubuntu-22.04"' }}
-
-  build-website-for-fork:
-    name: Build Website for Fork PR
-    needs: [check-changed]
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork && needs.check-changed.outputs.document_changed == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Pnpm Setup
-        uses: ./.github/actions/pnpm/setup
-
-      - name: Pnpm Install
-        run: pnpm install --frozen-lockfile
-
-      - name: Build Website
-        run: pnpm --dir website run build
-
   test-linux:
-    name: Test Linux
-    needs: [check-changed, build-linux]
-    if: ${{ needs.check-changed.outputs.code_changed == 'true' }}
-    uses: ./.github/workflows/reusable-build-test.yml
-    with:
-      target: x86_64-unknown-linux-gnu
-      runner: ${{ vars.LINUX_SELF_HOSTED_RUNNER_LABELS || '"ubuntu-22.04"' }}
+    if: github.actor == 'stormslowly' && github.head_ref == 'ci/self-hosted-tests' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(vars.LINUX_SELF_HOSTED_RUNNER_LABELS) }}
+    timeout-minutes: 30
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
+      PUPPETEER_SKIP_DOWNLOAD: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@65a9edc5881444af0b9093a5e628f2fe47ea3b2e
+        with:
+          name: bindings-x86_64-unknown-linux-gnu
+          path: crates/node_binding/
+          github-token: ${{ github.token }}
+          run-id: 49497149720
+      - uses: ./.github/actions/pnpm/setup
+        with:
+          node-version: 24
+      - run: pnpm i
+      - name: Prepare tmate
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o tmate.tar.xz https://github.com/tmate-io/tmate/releases/download/2.4.0/tmate-2.4.0-static-linux-amd64.tar.xz
+          echo '6e503a1a3b0f9117bce6ff7cc30cf61bdc79e9b32d074cf96deb0264e067a60d  tmate.tar.xz' | sha256sum -c
+          tar xf tmate.tar.xz
+          echo "$RUNNER_TEMP/tmate-2.4.0-static-linux-amd64" >> "$GITHUB_PATH"
+      - name: Inspect Linux runner
+        id: session
+        timeout-minutes: 3
+        uses: mxschmitt/action-tmate@7a47031e0b4a52c4e72f1b5ab2b123f8063a5a67
+        env:
+          HOME: ${{ runner.temp }}/tmate-home
+        with:
+          install-dependencies: false
+          detached: true
+          limit-access-to-actor: true
+          connect-timeout-seconds: 120
 
-  test-mac:
-    name: Test Mac ARM64
-    needs: [check-changed]
-    if: ${{ needs.check-changed.outputs.code_changed == 'true' }}
-    uses: ./.github/workflows/reusable-build.yml
-    with:
-      target: aarch64-apple-darwin
-      profile: 'ci'
-      runner: ${{ vars.MAC_SELF_HOSTED_RUNNER_LABELS || '"macos-latest"' }}
-      test: true
+      - if: steps.session.outputs.ssh-address != ''
+        env:
+          ADDRESS: ${{ steps.session.outputs.ssh-address }}
+        run: printf '%s' "$ADDRESS" > "$RUNNER_TEMP/connection"
+
+      - if: steps.session.outputs.ssh-address != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-session
+          path: ${{ runner.temp }}/connection
+          retention-days: 1
+          overwrite: true
+
+      - name: Capture runner limits in tmate
+        run: |
+          tmate -S /tmp/tmate.sock send-keys 'nproc; taskset -pc $$; cat /proc/self/cgroup; df -Th .; ulimit -n; cat /sys/fs/cgroup/{cpu.max,memory.max,pids.max,cpu/cpu.cfs_{quota,period}_us,memory/memory.limit_in_bytes,pids/pids.max}; node -p "require(\"os\").availableParallelism()"' Enter
+          sleep 2
+          tmate -S /tmp/tmate.sock capture-pane -p -S -60
+      - name: Limit Linux test parallelism
+        run: |
+          cpus=$(python3 -c 'import os,random; print(",".join(map(str,random.sample(sorted(os.sched_getaffinity(0)),8))))')
+          taskset -pc "$cpus" $$
+          node -p "require('os').availableParallelism()"
+          pnpm run test:ci

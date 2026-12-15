@@ -177,33 +177,11 @@ jobs:
       - name: Pnpm Install
         run: pnpm i
 
-      - name: Record test environment
-        run: |
-          uname -a
-          node -p "({ available: require('os').availableParallelism(), cpus: require('os').cpus().length })"
-          ulimit -a
-          df -h .
-          if [[ $RUNNER_OS == Linux ]]; then
-            grep Cpus_allowed_list /proc/self/status
-            cat /sys/fs/cgroup/{cpu.max,cpu.stat,memory.max,pids.max} /proc/sys/fs/inotify/* || true
-          fi
-
       ### x86_64-unknown-linux-gnu
       - name: Test x86_64-unknown-linux-gnu
         timeout-minutes: 15 # Tests should finish within 15 mins, please fix your tests instead of changing this to a higher timeout.
         if: ${{ inputs.target == 'x86_64-unknown-linux-gnu' }}
-        run: |
-          (
-            while true; do
-              date -u
-              ps -eLo comm= | sort | uniq -c | sort -nr | head -10
-              cat /sys/fs/cgroup/{cpu.stat,cpu.pressure,memory.current,memory.events,pids.current} || true
-              sleep 15
-            done
-          ) &
-          monitor=$!
-          trap 'kill "$monitor"' EXIT
-          pnpm run test:ci
+        run: pnpm run test:ci
 
       ### *-apple-darwin
       - name: Test apple-darwin
