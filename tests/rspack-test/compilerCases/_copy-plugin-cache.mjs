@@ -71,19 +71,6 @@ function rebuild(compiler, modifiedFiles = [], removedFiles = []) {
 	});
 }
 
-function rebuildAllowErrors(compiler, modifiedFiles = [], removedFiles = []) {
-	return new Promise((resolve, reject) => {
-		compiler.__internal__rebuild(
-			new Set(modifiedFiles),
-			new Set(removedFiles),
-			error => {
-				if (error) return reject(error);
-				resolve(compiler._lastCompilation);
-			}
-		);
-	});
-}
-
 function asset(compilation, filename) {
 	return compilation.getAsset(filename)?.source.source().toString();
 }
@@ -110,7 +97,6 @@ export {
 	compile,
 	createProject,
 	rebuild,
-	rebuildAllowErrors,
 	remove,
 	reusedPatterns,
 	useRealOutputFileSystem,

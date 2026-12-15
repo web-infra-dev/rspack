@@ -4,11 +4,6 @@ import path from 'node:path';
 import { rspack } from '@rspack/core';
 import { closeCompiler, runCompiler } from '@rspack/test-tools/helper/lifecycle';
 
-const scriptFixture = path.join(
-  import.meta.dirname,
-  '../../multiCompilerCases/loader-cache',
-);
-
 /** @type {import('@rspack/test-tools').TCompilerCaseConfig} */
 export default {
   description:
@@ -33,7 +28,7 @@ export default {
         mode: 'development',
         devtool: false,
         entry: {
-          script: path.join(scriptFixture, 'index.js'),
+          script: './index.js',
           style: './style.css',
         },
         output: { path: path.join(temp, name) },
@@ -44,7 +39,7 @@ export default {
               test: /index\.js$/,
               use: [
                 {
-                  loader: path.join(scriptFixture, 'count-loader.mjs'),
+                  loader: './count-loader.mjs',
                   options: { counterFile: scriptRuns },
                   cache: true,
                 },

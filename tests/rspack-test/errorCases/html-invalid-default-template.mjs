@@ -1,7 +1,7 @@
 import path from "node:path";
 import { HtmlRspackPlugin } from "@rspack/core";
 
-const context = path.resolve(import.meta.dirname, "../fixtures/errors/html-invalid-template");
+const context = path.resolve(import.meta.dirname, "html-invalid-default-template");
 
 /** @type {import('@rspack/test-tools').TErrorCaseConfig} */
 export default {
