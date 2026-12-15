@@ -5,7 +5,10 @@ use rspack_hook::plugin_hook;
 use rspack_loader_runner::State as LoaderState;
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner, JsLoaderRunResult, JsLoaderRunState};
+use super::{
+  JsLoaderRspackPlugin, JsLoaderRspackPluginInner, JsLoaderRunRequest, JsLoaderRunResult,
+  JsLoaderRunState,
+};
 
 impl JsLoaderRspackPlugin {
   async fn update_loaders_without_pitch(&self, list: Vec<String>) {
@@ -29,8 +32,13 @@ impl JsLoaderRspackPlugin {
       .await
       .to_rspack_result()?;
 
+    let chain = loader_context
+      .current_chain()
+      .expect("yield requires a current execution chain");
+    let request = JsLoaderRunRequest::try_from_loader_context(loader_context, chain, None, false)?;
+
     runner
-      .call_async(loader_context.try_into()?)
+      .call_async(request)
       .await
       .to_rspack_result()?
       .await

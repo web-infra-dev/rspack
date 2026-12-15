@@ -17,6 +17,7 @@ pub(super) enum ScannedEntryKind {
 }
 
 pub(super) struct ScannedEntry {
+  pub(super) link_target: Option<InternedPath>,
   pub(super) path: InternedPath,
   pub(super) kind: ScannedEntryKind,
 }
@@ -46,14 +47,16 @@ pub(super) fn is_retryable_ebusy(err: &std::io::Error) -> bool {
 }
 
 /// Resolves a symlink entry under `follow_symlinks && nested_watching`: follows
-/// directory symlinks except dangling links, links into their own directory, or
+/// file and directory links except dangling links, links into their own directory, or
 /// links pointing above themselves.
-fn resolve_followed_dir_symlink(
+pub(crate) fn resolve_context_link(
   os_path: &Path,
   path: &InternedPath,
   real_dir: &Path,
-) -> Option<std::fs::Metadata> {
-  let target = std::fs::canonicalize(os_path).ok()?.assert_utf8();
+) -> Option<(InternedPath, std::fs::Metadata)> {
+  let target = crate::link_resolver::strip_windows_verbatim(
+    std::fs::canonicalize(os_path).ok()?.assert_utf8(),
+  );
   let into_own_directory = target.parent() == Some(real_dir);
   let above_itself = path
     .file_name()
@@ -61,9 +64,8 @@ fn resolve_followed_dir_symlink(
   if into_own_directory || above_itself {
     return None;
   }
-  std::fs::metadata(&target)
-    .ok()
-    .filter(std::fs::Metadata::is_dir)
+  let meta = std::fs::metadata(&target).ok()?;
+  Some((InternedPath::from(target), meta))
 }
 
 fn metadata_birthtime(meta: &std::fs::Metadata) -> SystemTime {
@@ -82,22 +84,29 @@ fn stat_scanned_entry(
   let own = std::fs::symlink_metadata(&*os_path).ok()?;
   let is_symlink = own.file_type().is_symlink();
 
+  let mut link_target = None;
   if is_symlink
     && let Some(real_dir) = real_dir
-    && let Some(dir_meta) = resolve_followed_dir_symlink(&os_path, &path, real_dir.as_path())
+    && let Some((target, meta)) = resolve_context_link(&os_path, &path, real_dir.as_path())
   {
-    return Some(ScannedEntry {
-      path,
-      kind: ScannedEntryKind::Directory {
-        birthtime: metadata_birthtime(&dir_meta),
-        mtime: dir_meta.modified().ok(),
-      },
-    });
+    if meta.is_dir() {
+      return Some(ScannedEntry {
+        path,
+        link_target: None,
+        kind: ScannedEntryKind::Directory {
+          birthtime: metadata_birthtime(&meta),
+          mtime: meta.modified().ok(),
+        },
+      });
+    }
+    if meta.is_file() {
+      link_target = Some(target);
+    }
   }
-
   if !is_symlink && own.is_dir() {
     return Some(ScannedEntry {
       path,
+      link_target,
       kind: ScannedEntryKind::Directory {
         birthtime: metadata_birthtime(&own),
         mtime: own.modified().ok(),
@@ -113,6 +122,7 @@ fn stat_scanned_entry(
   let mtime = metadata_mtime(&mtime_meta)?;
   Some(ScannedEntry {
     path,
+    link_target,
     kind: ScannedEntryKind::File { mtime },
   })
 }
@@ -135,7 +145,7 @@ pub(super) fn read_single_directory_paths(
   let real_dir = if follow_symlinks {
     match std::fs::canonicalize(&*dir_os) {
       Ok(real) => {
-        let real = real.assert_utf8();
+        let real = crate::link_resolver::strip_windows_verbatim(real.assert_utf8());
         if ancestry.contains(&real) {
           return Ok(DirPathsResult::Paths {
             real_dir: None,

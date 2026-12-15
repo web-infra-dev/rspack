@@ -22,11 +22,18 @@ pub(super) struct PresentEntry {
 }
 
 impl PresentEntry {
-  pub(super) fn from_metadata(path: &InternedPath, meta: std::fs::Metadata) -> Self {
+  pub(super) fn from_metadata(
+    path: &InternedPath,
+    meta: std::fs::Metadata,
+    origin: EventOrigin,
+  ) -> Self {
     let is_symlink = meta.file_type().is_symlink();
     let is_dir = meta.is_dir();
     let effective_dir = is_dir || (is_symlink && os_dir_path(path).is_dir());
-    let mtime = metadata_mtime(&meta);
+    let mtime = match origin {
+      EventOrigin::Linked(mtime) if is_symlink => Some(mtime),
+      _ => metadata_mtime(&meta),
+    };
     let birthtime = if is_dir {
       meta
         .created()

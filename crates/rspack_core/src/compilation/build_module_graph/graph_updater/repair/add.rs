@@ -59,18 +59,20 @@ impl Task<TaskContext> for AddTask {
       .module_graph_module_by_identifier(&module_identifier)
       .is_some()
     {
-      let tasks = if context
+      let built = context
         .artifact
         .module_graph
         .module_by_identifier(&module_identifier)
-        .is_some()
-      {
-        process_unlazy_dependencies(
-          &mut context.artifact.module_to_lazy_make,
-          &mut context.artifact.module_graph,
-          module_identifier,
-          &dependencies,
-        )
+        .is_some();
+      let requested_ids = if built {
+        context
+          .artifact
+          .module_to_lazy_make
+          .requested_forwarded_ids(
+            module_identifier,
+            &dependencies,
+            &context.artifact.module_graph,
+          )
       } else {
         context
           .artifact
@@ -80,7 +82,7 @@ impl Task<TaskContext> for AddTask {
             &dependencies,
             &context.artifact.module_graph,
           );
-        vec![]
+        None
       };
 
       set_resolved_module(
@@ -90,13 +92,16 @@ impl Task<TaskContext> for AddTask {
         module_identifier,
       )?;
 
-      if from_unlazy
-        && context
-          .artifact
-          .module_graph
-          .module_by_identifier(&module_identifier)
-          .is_some()
-      {
+      let tasks = requested_ids.map_or_else(Vec::new, |forwarded_ids| {
+        process_unlazy_dependencies(
+          &mut context.artifact.module_to_lazy_make,
+          &mut context.artifact.module_graph,
+          module_identifier,
+          forwarded_ids,
+        )
+      });
+
+      if from_unlazy && built {
         context
           .artifact
           .affected_modules
