@@ -14,7 +14,7 @@ use rspack_core::{
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleReferenceOptions, ReferencedExport,
   ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
   TemplateReplaceSource, TerminalBinding, UsedByExports, UsedName,
-  create_exports_object_referenced, get_terminal_binding, is_this_free_export, property_access,
+  create_exports_object_referenced, is_this_free_export, property_access,
   should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
@@ -304,7 +304,7 @@ impl Dependency for ESMImportSpecifierDependency {
           .named_exports(name)
         && matches!(info.provided(), Some(ExportProvided::Provided))
         && let Some(TerminalBinding::ExportInfo(id)) =
-          get_terminal_binding(info, module_graph, exports_info_artifact)
+          module_graph_cache.cached_get_terminal_binding(info, module_graph, exports_info_artifact)
         && let binding = id.as_data(exports_info_artifact)
         && binding.terminal_binding()
         && (!self.namespace_object_as_context || binding.this_free())

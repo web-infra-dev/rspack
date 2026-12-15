@@ -14,5 +14,6 @@ it("keeps the namespace only when the call needs its receiver", () => {
   const key = "WithReceiver";
   const method = Icons[key];
   expect(method.call({ Unused: "local" })).toBe("local");
+  expect(Methods[key]).toBe(method);
   expect(Methods[key]()).toBe("unused");
 });

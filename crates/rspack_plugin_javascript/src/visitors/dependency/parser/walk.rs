@@ -1379,27 +1379,28 @@ impl JavascriptParser<'_> {
     self.walk_member_parts(expr, None);
   }
 
+  #[inline]
   fn walk_member_parts(&mut self, member: MemberExpression, call: Option<CallExpression>) {
     let ast = self.ast.ast;
     let object = member.object(ast);
-    let property = member.property(ast).as_expr(ast);
-    let previous = self.computed_member;
-    self.computed_member = if object.is_identifier_reference(ast)
-      && !member.optional(ast)
-      && call.is_none_or(|call| !call.optional(ast))
-    {
-      property
-        .and_then(|key| key.as_identifier_reference(ast))
-        .map(|key| (key, call.is_some()))
-    } else {
-      None
-    };
-    self.walk_expression(object);
-    self.computed_member = previous;
     if member.computed(ast)
-      && let Some(property) = property
+      && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
     {
+      if self.namespace_keys.is_some()
+        && let Some(id) = object.as_identifier_reference(ast)
+        && let Some(key) = property.as_identifier_reference(ast)
+        && !member.optional(ast)
+        && call.is_none_or(|call| !call.optional(ast))
+      {
+        let previous = self.computed_member.replace((key, call.is_some()));
+        self.walk_identifier(id);
+        self.computed_member = previous;
+      } else {
+        self.walk_expression(object);
+      }
       self.walk_expression(property);
+    } else {
+      self.walk_expression(object);
     }
   }
 
