@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import throwErrorPlugin from "../fixtures/errors/throw-error-plugin.mjs";
+import path from "node:path";
+import throwErrorPlugin from "./error-sync-plugin/throw-error-plugin.mjs";
 
 /** @type {import('@rspack/test-tools').TErrorCaseConfig} */
 export default {
 	description: "should thrown sync error from plugin",
 	options() {
 		return {
-			entry: "./no-errors-deprecate",
+			context: path.join(import.meta.dirname, "error-sync-plugin"),
+			entry: "./index.js",
 			plugins: [throwErrorPlugin]
 		};
 	},
@@ -15,7 +17,7 @@ export default {
 		assert.deepEqual(warnings, []);
 
 		const [error] = errors;
-		const pluginLocation = /[/\\]fixtures[/\\]errors[/\\]throw-error-plugin\.mjs:\d+:\d+/;
+		const pluginLocation = /[/\\]errorCases[/\\]error-sync-plugin[/\\]throw-error-plugin\.mjs:\d+:\d+/;
 		assert.equal(error.code, "GenericFailure");
 		assert.match(error.message, /^\s*× Error: foo\r?\n/);
 		assert.match(error.message, pluginLocation);

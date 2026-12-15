@@ -1555,6 +1555,7 @@ export const RawRuleSetConditionType = __napiModule.exports.RawRuleSetConditionT
 export const RawSyncModuleIdsPluginMode = __napiModule.exports.RawSyncModuleIdsPluginMode
 export const registerGlobalTrace = __napiModule.exports.registerGlobalTrace
 export const RegisterJsTapKind = __napiModule.exports.RegisterJsTapKind
+export const subscribeJsTasks = __napiModule.exports.subscribeJsTasks
 export const sync = __napiModule.exports.sync
 export const syncTraceEvent = __napiModule.exports.syncTraceEvent
 export const transform = __napiModule.exports.transform

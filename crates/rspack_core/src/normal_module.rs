@@ -577,7 +577,7 @@ impl Module for NormalModule {
         compiler_options: &build_context.compiler_options,
         value_cache_versions: &build_context.value_cache_versions,
         additional_data: loader_result.additional_data,
-        factory_meta: factory_meta.as_deref(),
+        factory_meta: factory_meta.as_ref(),
         build_info: &mut build_result.build_info,
         build_meta: &mut build_result.build_meta,
         parse_meta: loader_result.parse_meta,

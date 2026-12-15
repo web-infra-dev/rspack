@@ -17,8 +17,10 @@ use rspack_util::time::current_time;
 use crate::{
   FsEventKind, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
+  context_links::FileLink,
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
+  scan::{ContextLink, resolve_context_link},
   time::{FileRecord, ReportedBaseline},
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
 };
@@ -168,6 +170,24 @@ async fn process_accepted_event(
     return None;
   }
 
+  // Watch the parent before lstat so a concurrent recreation either shows up
+  // as a replacement below or queues a new event on the parent.
+  if kind == FsEventKind::Remove
+    && matches!(origin, EventOrigin::Disk { .. })
+    && manager.follow_symlinks
+    && let (Some(disk), Some(parent)) = (disk_watcher, &target.owner)
+    && manager.directories.get(&target.norm).is_some_and(|dw| {
+      dw.logical_directories()
+        .iter()
+        .any(|logical| logical.normalized_dir() != target.norm)
+    })
+  {
+    disk
+      .lock()
+      .expect("lock disk watcher")
+      .invalidate_removed_directory(&target.norm, parent);
+  }
+
   let explicit_remove = kind == FsEventKind::Remove && !matches!(origin, EventOrigin::Disk { .. });
   let initial_missing = explicit_remove && matches!(origin, EventOrigin::Scan);
   let classified = classify_event(manager, &target, kind, origin, initial_missing);
@@ -211,22 +231,32 @@ async fn process_accepted_event(
       .get(owner)
       .is_some_and(|dw| dw.nested_watching && (entry.is_symlink || dw.links.is_some()))
   {
-    let link_target = if entry.is_symlink
-      && let Some((resolved, meta)) =
-        crate::scan::resolve_context_link(&os_dir_path(path), path, owner.as_path())
-      && meta.is_file()
-      && !manager.is_ignored_path(resolved.as_path()).await
+    let mut link_target = if entry.is_symlink
+      && let Some(ContextLink::File(target)) =
+        resolve_context_link(&os_dir_path(path), path, owner.as_path())
     {
-      Some(resolved)
+      Some(target)
     } else {
       None
     };
+    if let Some(FileLink::Resolved(target)) = &link_target
+      && manager.is_ignored_path(target.as_path()).await
+    {
+      link_target = Some(FileLink::Ignored(target.clone()));
+    }
     let parent = manager.directories.get_mut(owner).and_then(|mut dw| {
       if !dw.nested_watching {
         return None;
       }
-      let parent = link_target.as_ref().and_then(DirectoryWatcher::owner);
-      dw.update_link(&manager.links, path, link_target);
+      let parent = link_target
+        .as_ref()
+        .and_then(FileLink::watched_target)
+        .and_then(DirectoryWatcher::owner);
+      let link_changed = dw.update_link(&manager.links, path, link_target);
+      if link_changed {
+        // A replacement can carry the same mtime as the link it displaced.
+        dw.clear_file(path, FileRecord::clear_present);
+      }
       parent
     });
     if let (Some(disk), Some(dir)) = (disk_watcher, parent) {

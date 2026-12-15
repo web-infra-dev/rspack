@@ -131,11 +131,20 @@ async fn retargeting_to_an_ignored_search_only_directory_preserves_the_next_watc
 
 #[tokio::test]
 async fn retargeting_to_an_ignored_file_removes_the_old_alias_without_indexing_the_new_one() {
+  check_retarget_to_ignored_file(false).await;
+}
+
+#[tokio::test]
+async fn retargeting_between_ignored_files_notifies_the_context_without_indexing_either() {
+  check_retarget_to_ignored_file(true).await;
+}
+
+async fn check_retarget_to_ignored_file(ignore_original: bool) {
   use std::time::Duration;
 
   use notify::{
     Event, EventKind,
-    event::{ModifyKind, RenameMode},
+    event::{CreateKind, ModifyKind, RenameMode},
   };
   use rspack_watcher::{FsEventKind, testing::DirectoryAnalyzer};
 
@@ -150,13 +159,24 @@ async fn retargeting_to_an_ignored_file_removes_the_old_alias_without_indexing_t
   let ignored = root.join("ignored.json");
   let link = ctx.join("config.json");
   let staged = root.join("next");
+  let marker = ctx.join("marker");
   fs::create_dir(&ctx).expect("create context");
   fs::write(&original, "1").expect("write original");
   fs::write(&ignored, "2").expect("write ignored target");
   symlink(&original, &link).expect("create link");
+  symlink(&ignored, &staged).expect("stage new link");
 
-  let mut analyzer =
-    DirectoryAnalyzer::with_options(FsWatcherIgnored::Path(ignored.to_string()), true);
+  // A rename can replace a link with another one carrying the same, already aged mtime.
+  let times = fs::FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(60));
+  fs::set_times_nofollow(&link, times).expect("age original link");
+  fs::set_times_nofollow(&staged, times).expect("age staged link");
+
+  let filter = if ignore_original {
+    FsWatcherIgnored::Paths(vec![original.to_string(), ignored.to_string()])
+  } else {
+    FsWatcherIgnored::Path(ignored.to_string())
+  };
+  let mut analyzer = DirectoryAnalyzer::with_options(filter, true);
   let ctx = InternedPath::from(ctx);
   let original = InternedPath::from(original);
   let ignored = InternedPath::from(ignored);
@@ -165,17 +185,33 @@ async fn retargeting_to_an_ignored_file_removes_the_old_alias_without_indexing_t
     .register_and_scan_context(ctx.clone(), SystemTime::now())
     .await
     .expect("scan context");
+  if ignore_original {
+    assert!(analyzer.context_link_aliases(&original).is_empty());
+  } else {
+    assert_eq!(
+      analyzer.context_link_aliases(&original),
+      std::slice::from_ref(&alias)
+    );
+  }
+
+  // A duplicate event for the scanned target must still be deduplicated.
+  let rename = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::To)))
+    .add_path(link.clone().into_std_path_buf());
+  analyzer.on_native_event(rename.clone());
+  fs::write(&marker, "change").expect("write marker");
+  analyzer.on_native_event(
+    Event::new(EventKind::Create(CreateKind::File)).add_path(marker.clone().into_std_path_buf()),
+  );
+  let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("marker event");
   assert_eq!(
-    analyzer.context_link_aliases(&original),
-    std::slice::from_ref(&alias)
+    batch.raw,
+    [(InternedPath::from(marker), FsEventKind::Create)]
   );
 
-  symlink(&ignored, &staged).expect("stage new link");
   fs::rename(staged, &link).expect("retarget link");
-  analyzer.on_native_event(
-    Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::To)))
-      .add_path(link.into_std_path_buf()),
-  );
+  analyzer.on_native_event(rename);
   let events = tokio::time::timeout(Duration::from_secs(5), analyzer.next_events())
     .await
     .expect("retarget event");

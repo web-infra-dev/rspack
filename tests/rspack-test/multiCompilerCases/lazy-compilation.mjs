@@ -1,7 +1,7 @@
 import { LazyCompilationTestPlugin } from "@rspack/test-tools";
 import { lazyCompilationMiddleware } from "@rspack/core";
 import path from "node:path";
-const context = path.join(import.meta.dirname, "../fixtures");
+const context = path.join(import.meta.dirname, "lazy-compilation");
 
 /** @type {import('@rspack/test-tools').TMultiCompilerCaseConfig[]} */
 export default [{

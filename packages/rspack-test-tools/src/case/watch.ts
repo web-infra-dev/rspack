@@ -1,5 +1,11 @@
 import path from 'node:path';
-import type { RspackOptions, StatsCompilation } from '@rspack/core';
+import { setTimeout as delay } from 'node:timers/promises';
+import type {
+  Compiler,
+  MultiCompiler,
+  RspackOptions,
+  StatsCompilation,
+} from '@rspack/core';
 import fs from 'fs-extra';
 import merge from 'rspack-merge';
 import { ECompilerEvent } from '../compiler';
@@ -30,6 +36,35 @@ type TWatchContext = {
 };
 
 const MACOS_FIXTURE_SETTLE_MS = 1000;
+
+// Watchpack can miss a removal between the initial readdir and lstat.
+// Wait for each compiler to record the files that the next step deletes.
+async function waitForInitialWatchFiles(
+  compiler: Compiler | MultiCompiler,
+  files: string[],
+) {
+  const compilers = 'compilers' in compiler ? compiler.compilers : [compiler];
+  const deadline = Date.now() + 10000;
+  for (const [index, child] of compilers.entries()) {
+    const paths = files.map((file) => path.resolve(child.context, file));
+    for (;;) {
+      const entries = child.watchFileSystem?.getTimeInfoEntries?.();
+      const pending = paths.find((file) => {
+        const entry = entries?.get(file);
+        return (
+          !entry || entry === 'ignore' || typeof entry.timestamp !== 'number'
+        );
+      });
+      if (!pending) break;
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Timed out waiting for compiler ${index} to watch ${pending}`,
+        );
+      }
+      await delay(20);
+    }
+  }
+}
 
 export function createWatchInitialProcessor(
   name: string,
@@ -125,6 +160,10 @@ export function createWatchInitialProcessor(
       });
       compiler.watch();
       await task;
+      const files = context.getTestConfig().waitForInitialWatchFiles;
+      if (!nativeWatcher && files?.length) {
+        await waitForInitialWatchFiles(compiler.getCompiler()!, files);
+      }
     },
     run: async (env: ITestEnv, context: ITestContext) => {
       await run(env, context, name, (context: ITestContext) =>

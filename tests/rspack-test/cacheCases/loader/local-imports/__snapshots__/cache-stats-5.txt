@@ -1,0 +1,28 @@
+[
+  {
+    "local-5|Compilation/codeGeneration": {
+      "hits": 0,
+      "misses": 2,
+      "reused": 0,
+      "stores": 2
+    },
+    "local-5|Compilation/modules": {
+      "hits": 0,
+      "misses": 2,
+      "reused": 0,
+      "stores": 2
+    },
+    "local-5|Compiler/metadata": {
+      "hits": 0,
+      "misses": 1,
+      "reused": 0,
+      "stores": 1
+    },
+    "local-5|LoaderRunner": {
+      "hits": 0,
+      "misses": 1,
+      "reused": 0,
+      "stores": 1
+    }
+  }
+]

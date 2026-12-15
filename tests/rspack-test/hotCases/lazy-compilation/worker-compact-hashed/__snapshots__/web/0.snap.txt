@@ -1,0 +1,14 @@
+# Case worker-compact-hashed: Step 0
+
+## Changed Files
+
+
+## Asset Files
+- Bundle: [runtime of 6].js
+- Bundle: m.js
+- Bundle: mj.js
+
+## Manifest
+
+
+## Update

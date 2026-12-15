@@ -4,6 +4,31 @@ use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 
 use crate::directory_watcher::DirectoryWatcher;
 
+pub(crate) enum FileLink {
+  Resolved(InternedPath),
+  // Keep the target identity for retargets without subscribing to it.
+  Ignored(InternedPath),
+  // A failed realpath can preserve an existing subscription, never create one.
+  Dangling(InternedPath),
+}
+
+impl FileLink {
+  fn preserves(&self, previous: &Self) -> bool {
+    match (self, previous) {
+      (Self::Resolved(path) | Self::Dangling(path), Self::Resolved(old))
+      | (Self::Ignored(path) | Self::Dangling(path), Self::Ignored(old)) => path == old,
+      _ => false,
+    }
+  }
+
+  pub(crate) fn watched_target(&self) -> Option<&InternedPath> {
+    match self {
+      Self::Resolved(path) => Some(path),
+      Self::Ignored(_) | Self::Dangling(_) => None,
+    }
+  }
+}
+
 #[derive(Default)]
 pub(crate) struct ContextLinks {
   aliases: RwLock<InternedPathMap<InternedPathSet>>,
@@ -42,20 +67,25 @@ impl ContextLinks {
 // just those aliases from the shared target index.
 pub(crate) struct DirectoryLinks {
   index: Arc<ContextLinks>,
-  targets: InternedPathMap<InternedPath>,
+  targets: InternedPathMap<FileLink>,
 }
 
 impl DirectoryLinks {
-  pub(crate) fn remove(&mut self, link: &InternedPath) {
-    if let Some(old) = self.targets.remove(link) {
-      self.index.remove(link, &old);
+  pub(crate) fn remove(&mut self, link: &InternedPath) -> bool {
+    let Some(old) = self.targets.remove(link) else {
+      return false;
+    };
+    if let Some(target) = old.watched_target() {
+      self.index.remove(link, target);
     }
+    true
   }
 
   pub(crate) fn watch_dirs(&self) -> Vec<InternedPath> {
     self
       .targets
       .values()
+      .filter_map(FileLink::watched_target)
       .filter_map(DirectoryWatcher::owner)
       .collect()
   }
@@ -64,23 +94,35 @@ impl DirectoryLinks {
 impl Drop for DirectoryLinks {
   fn drop(&mut self) {
     for (link, target) in &self.targets {
-      self.index.remove(link, target);
+      if let Some(path) = target.watched_target() {
+        self.index.remove(link, path);
+      }
     }
   }
 }
 
 impl DirectoryWatcher {
+  /// Returns whether the file link changed, including retargets between ignored files.
   pub(crate) fn update_link(
     &mut self,
     index: &Arc<ContextLinks>,
     link: &InternedPath,
-    target: Option<InternedPath>,
-  ) {
-    let Some(target) = target.filter(|_| self.nested_watching) else {
-      if let Some(links) = &mut self.links {
-        links.remove(link);
+    target: Option<FileLink>,
+  ) -> bool {
+    let target = target.filter(|_| self.nested_watching);
+    let removed = if let Some(links) = &mut self.links {
+      if let Some(target) = &target
+        && let Some(previous) = links.targets.get(link)
+        && target.preserves(previous)
+      {
+        return false;
       }
-      return;
+      links.remove(link)
+    } else {
+      false
+    };
+    let Some(target @ (FileLink::Resolved(_) | FileLink::Ignored(_))) = target else {
+      return removed;
     };
     let links = self.links.get_or_insert_with(|| {
       Box::new(DirectoryLinks {
@@ -88,17 +130,16 @@ impl DirectoryWatcher {
         targets: InternedPathMap::default(),
       })
     });
-    if links.targets.get(link) == Some(&target) {
-      return;
+    if let Some(path) = target.watched_target() {
+      index
+        .aliases
+        .write()
+        .expect("write context links")
+        .entry(path.clone())
+        .or_default()
+        .insert(link.clone());
     }
-    links.remove(link);
-    links.targets.insert(link.clone(), target.clone());
-    index
-      .aliases
-      .write()
-      .expect("write context links")
-      .entry(target)
-      .or_default()
-      .insert(link.clone());
+    links.targets.insert(link.clone(), target);
+    true
   }
 }
