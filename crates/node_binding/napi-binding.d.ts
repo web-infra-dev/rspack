@@ -603,6 +603,8 @@ export declare enum BuiltinPluginName {
 
 export declare function cleanupGlobalTrace(): void
 
+export declare function closeJsTaskPool(ownerThreadId: number): void
+
 export declare function concatenatedModuleGetModules(module: Module): Module[]
 
 export declare function concatenatedModuleGetRootModule(module: Module): Module
@@ -617,6 +619,8 @@ export declare enum EnforceExtension {
   Enabled = 1,
   Disabled = 2,
 }
+
+export declare function ensureJsTaskPool(ownerThreadId: number): void
 
 /**
  * Expected version of @rspack/core to the current binding version
