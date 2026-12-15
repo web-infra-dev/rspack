@@ -4,7 +4,7 @@
 use std::alloc::System;
 use std::{
   alloc::{GlobalAlloc, Layout},
-  sync::Once,
+  sync::OnceLock,
 };
 
 pub use criterion::*;
@@ -15,7 +15,7 @@ const SIMULATION_BENCHMARK_BLOCKING_THREADS: usize = 8;
 const SIMULATION_BENCHMARK_RAYON_THREADS: usize = 1;
 const WALLTIME_BENCHMARK_THREAD_LIMIT: usize = 16;
 
-static RAYON_FOR_BENCHMARK: Once = Once::new();
+static RAYON_FOR_BENCHMARK: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BenchMode {
@@ -118,12 +118,25 @@ fn walltime_benchmark_thread_count() -> usize {
 }
 
 pub fn configure_rayon_for_benchmark() {
-  RAYON_FOR_BENCHMARK.call_once(|| {
-    rayon::ThreadPoolBuilder::new()
+  RAYON_FOR_BENCHMARK.get_or_init(|| {
+    let threads = BenchMode::current().rayon_threads();
+    let pool = rayon::ThreadPoolBuilder::new()
       .use_current_thread()
-      .num_threads(BenchMode::current().rayon_threads())
-      .build_global()
-      .expect("rayon global thread pool should be configured before rayon is used");
+      .num_threads(threads);
+    if threads == 1 {
+      // Keep foreground work on the measured thread for CodSpeed. Background
+      // cache writes need a global worker while that thread awaits shutdown.
+      rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build_global()
+        .expect("should configure the background Rayon worker");
+      Some(pool.build().expect("should register the benchmark thread"))
+    } else {
+      pool
+        .build_global()
+        .expect("rayon global thread pool should be configured before rayon is used");
+      None
+    }
   });
 }
 
