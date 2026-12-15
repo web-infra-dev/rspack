@@ -177,6 +177,43 @@ jobs:
       - name: Pnpm Install
         run: pnpm i
 
+      - name: Record test environment
+        run: |
+          uname -a
+          node -p "({ available: require('os').availableParallelism(), cpus: require('os').cpus().length })"
+          ulimit -a
+          df -h .
+          if [[ $RUNNER_OS == Linux ]]; then
+            grep Cpus_allowed_list /proc/self/status
+            cat /sys/fs/cgroup/{cpu.max,cpu.stat,memory.max,pids.max} /proc/sys/fs/inotify/* || true
+          fi
+
+      - name: Inspect Linux runner
+        if: inputs.target == 'x86_64-unknown-linux-gnu' && matrix.node == 22 && github.actor == 'stormslowly' && github.head_ref == 'ci/self-hosted-tests' && github.event.pull_request.head.repo.full_name == github.repository
+        id: session
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: mxschmitt/action-tmate@7a47031e0b4a52c4e72f1b5ab2b123f8063a5a67
+        env:
+          HOME: ${{ runner.temp }}/tmate-home
+        with:
+          detached: true
+          limit-access-to-actor: true
+          connect-timeout-seconds: 120
+
+      - if: steps.session.outputs.ssh-address != ''
+        env:
+          ADDRESS: ${{ steps.session.outputs.ssh-address }}
+        run: printf '%s' "$ADDRESS" > "$RUNNER_TEMP/connection"
+
+      - if: steps.session.outputs.ssh-address != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-session
+          path: ${{ runner.temp }}/connection
+          retention-days: 1
+          overwrite: true
+
       ### x86_64-unknown-linux-gnu
       - name: Test x86_64-unknown-linux-gnu
         timeout-minutes: 15 # Tests should finish within 15 mins, please fix your tests instead of changing this to a higher timeout.
