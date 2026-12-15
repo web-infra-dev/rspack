@@ -189,6 +189,32 @@ impl JavascriptParser<'_> {
     self.prev_statement = prev;
   }
 
+  pub(in crate::visitors::dependency) fn walk_removed(
+    &mut self,
+    span: Span,
+    walk: impl FnOnce(&mut Self),
+  ) {
+    let Some(provide) = self.provide else {
+      return;
+    };
+    let Some(drive) = provide.drive_for(&self.source[span.start as usize..span.end as usize])
+    else {
+      return;
+    };
+    let previous_drive = std::mem::replace(&mut self.plugin_drive, drive);
+    let previous_mode = std::mem::replace(
+      &mut self.walk_mode,
+      WalkMode::CollectDependencies(Default::default()),
+    );
+    // Branch evaluation still applies, but its source edits would overlap
+    // the enclosing deletion. Only Provide dependencies escape this walk.
+    let edits = self.presentational_dependencies.len();
+    walk(self);
+    self.presentational_dependencies.truncate(edits);
+    self.walk_mode = previous_mode;
+    self.plugin_drive = previous_drive;
+  }
+
   pub(crate) fn walk_statement(&mut self, statement: Stmt) {
     if self.apply_statement_action(statement) {
       self.prev_statement = Some(statement.span(self.ast.ast).into());
@@ -551,6 +577,9 @@ impl JavascriptParser<'_> {
     let mut removed = false;
     for declarator in ast.nodes(decl.declarators(ast)) {
       if self.is_dead(declarator.node_id()) {
+        if let Some(init) = declarator.init(ast) {
+          self.walk_removed(init.span(ast), |parser| parser.walk_expression(init));
+        }
         if !removed {
           self.remove_dead_declarators(decl);
           removed = true;

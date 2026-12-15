@@ -6,6 +6,7 @@ use std::{
   },
 };
 
+use rspack_core::{BuildInfo, ValueCacheVersions};
 use rspack_util::SpanExt;
 use swc_next_ecma_ast::{Expr, GetSpan, Program, Span, UnaryExpression};
 
@@ -27,6 +28,18 @@ pub struct DefineParserPlugin {
 }
 
 impl DefineParserPlugin {
+  pub(crate) fn track_keys(build_info: &mut BuildInfo, value_cache_versions: &ValueCacheVersions) {
+    // Track the key set even when this module did not use any existing definition.
+    let value = value_cache_versions
+      .get(VALUE_DEP_MAIN)
+      .expect("DefinePlugin should register its key hash");
+    if build_info.value_dependencies.get(VALUE_DEP_MAIN) != Some(value) {
+      build_info
+        .value_dependencies
+        .insert(VALUE_DEP_MAIN.to_string(), value.clone());
+    }
+  }
+
   pub fn new(definitions: Arc<DefineTable>) -> Self {
     Self {
       evaluating_identifier: AtomicBool::new(false),
@@ -86,17 +99,7 @@ impl DefineParserPlugin {
 #[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, _ast: Program) -> Option<bool> {
-    // Track the key set even when this module did not use any existing definition.
-    let value = parser
-      .value_cache_versions
-      .get(VALUE_DEP_MAIN)
-      .expect("DefinePlugin should register its key hash");
-    if parser.build_info.value_dependencies.get(VALUE_DEP_MAIN) != Some(value) {
-      parser
-        .build_info
-        .value_dependencies
-        .insert(VALUE_DEP_MAIN.to_string(), value.clone());
-    }
+    Self::track_keys(parser.build_info, parser.value_cache_versions);
     None
   }
 

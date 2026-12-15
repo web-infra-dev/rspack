@@ -51,7 +51,7 @@ pub(crate) struct DefineRewrite {
 
 pub(crate) enum WalkMode<'a> {
   CollectDependencies(dce::Plan),
-  PrepareDce,
+  PrepareDce(Option<&'a crate::provide_plugin::ProvideHooks>),
   Dce(dce::Plan),
   RewriteDefines(&'a mut DefineEdits),
 }
@@ -124,17 +124,25 @@ impl ScanContext<'_> {
     &self,
     source: &BoxSource,
     plugins: &[RegisteredParserPlugin],
+    provide: &mut crate::provide_plugin::ProvideHooks,
     build_info: &mut BuildInfo,
     semicolons: &FxHashSet<u32>,
   ) -> Result<Option<DefineRewrite>, Vec<Diagnostic>> {
+    if !plugins
+      .iter()
+      .any(|p| matches!(p, RegisteredParserPlugin::Define(_)))
+    {
+      return Ok(None);
+    }
     let mut define_hooks: Vec<BoxJavascriptParserPlugin> = Vec::new();
     for plugin in plugins {
-      if let RegisteredParserPlugin::Define(table) = plugin {
-        define_hooks.push(Box::new(DefineParserPlugin::new(Arc::clone(table))));
+      match plugin {
+        RegisteredParserPlugin::Define(table) => {
+          define_hooks.push(Box::new(DefineParserPlugin::new(Arc::clone(table))))
+        }
+        RegisteredParserPlugin::Provide(plugin) => define_hooks.push(Box::new(plugin.clone())),
+        RegisteredParserPlugin::Other(_) => {}
       }
-    }
-    if define_hooks.is_empty() {
-      return Ok(None);
     }
     define_hooks.push(Box::new(InitializeEvaluating));
     define_hooks.push(Box::new(crate::ESMImportDependencyParserPlugin));
@@ -159,6 +167,9 @@ impl ScanContext<'_> {
     if edits.source.replacements().is_empty() {
       return Ok(None);
     }
+    if !provide.plugins.is_empty() {
+      provide.record_replacements(&edits.source);
+    }
     Ok(Some(DefineRewrite {
       source: edits.source.boxed(),
       warnings: result.warning_diagnostics,
@@ -169,7 +180,7 @@ impl ScanContext<'_> {
   pub fn scan_dependencies(
     &self,
     plugins: impl Iterator<Item = BoxJavascriptParserPlugin>,
-    dce: bool,
+    mode: WalkMode<'_>,
     build_meta: &mut BuildMeta,
     build_info: &mut BuildInfo,
     semicolons: &mut FxHashSet<u32>,
@@ -182,18 +193,7 @@ impl ScanContext<'_> {
       build_info,
       plugins,
     );
-    self.walk(
-      &drive,
-      if dce {
-        WalkMode::PrepareDce
-      } else {
-        WalkMode::CollectDependencies(Default::default())
-      },
-      build_meta,
-      build_info,
-      semicolons,
-      parse_meta,
-    )
+    self.walk(&drive, mode, build_meta, build_info, semicolons, parse_meta)
   }
 }
 
@@ -237,7 +237,11 @@ pub fn scan_dependencies(
   }
   .scan_dependencies(
     parser_plugins.drain(..),
-    dce,
+    if dce {
+      WalkMode::PrepareDce(None)
+    } else {
+      WalkMode::CollectDependencies(Default::default())
+    },
     build_meta,
     build_info,
     semicolons,

@@ -154,6 +154,23 @@ pub(crate) struct DefineTable {
 }
 
 impl DefineTable {
+  // A module without any of the free roots cannot need a Define rewrite.
+  // Keep the normal walk for escaped identifiers or large configurations
+  // rather than scanning the source once per key.
+  pub(crate) fn may_match(&self, source: &str) -> bool {
+    self.cache_entries.len() > 8
+      || memchr::memmem::find(source.as_bytes(), br"\u").is_some()
+      || self
+        .expressions
+        .keys()
+        .chain(self.typeof_expressions.keys())
+        .chain(self.objects.keys())
+        .any(|key| {
+          let root = key.split_once('.').map_or(key.as_ref(), |(root, _)| root);
+          memchr::memmem::find(source.as_bytes(), root.as_bytes()).is_some()
+        })
+  }
+
   pub fn new(definitions: DefineValue) -> Self {
     let mut table = Self::default();
     table.cache_entries.reserve(definitions.len());

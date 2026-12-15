@@ -499,6 +499,10 @@ pub struct JavascriptParser<'parser> {
   /// an Rc field could only express that by cloning the handle on every call,
   /// while a reference field is copied out for free.
   pub(crate) plugin_drive: &'parser JavaScriptParserPluginDrive,
+  // Removing a declaration restricts dependency hooks, but must not change
+  // how conditions such as typeof require are evaluated.
+  pub(crate) evaluation_drive: &'parser JavaScriptParserPluginDrive,
+  pub(crate) provide: Option<&'parser crate::provide_plugin::ProvideHooks>,
   // ===== states =======
   pub(crate) definitions_db: ScopeInfoDB<'parser>,
   /// Root Rspack scope created with the module AST; used to decide whether a
@@ -720,6 +724,8 @@ impl<'parser> JavascriptParser<'parser> {
       definitions_db,
       top_level_definitions,
       plugin_drive,
+      evaluation_drive: plugin_drive,
+      provide: None,
       resource_data,
       factory_meta,
       build_meta,
@@ -1686,8 +1692,9 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn walk_program(&mut self, program: Program) {
     let drive = self.plugin_drive();
     if drive.program(self, program).is_none() {
-      if matches!(self.walk_mode, super::WalkMode::PrepareDce) {
+      if let super::WalkMode::PrepareDce(provide) = self.walk_mode {
         self.walk_mode = if self.build_meta.esm() {
+          self.provide = provide;
           super::WalkMode::Dce(super::dce::analyze(self))
         } else {
           super::WalkMode::CollectDependencies(Default::default())
@@ -1846,7 +1853,7 @@ impl<'parser> JavascriptParser<'parser> {
       ExprData::IdentifierReference(ident) => {
         let span = ident.span(ast);
         let name = ast.get_utf8(ident.name(ast));
-        let drive = self.plugin_drive();
+        let drive = self.evaluation_drive;
         let resolution = self
           .definitions_db
           .semantic_context
@@ -1897,7 +1904,7 @@ impl<'parser> JavascriptParser<'parser> {
       }
       ExprData::ThisExpression(this) => {
         let span = this.span(ast);
-        let drive = self.plugin_drive();
+        let drive = self.evaluation_drive;
         let default_eval = || {
           let mut eval = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
           eval.set_identifier(

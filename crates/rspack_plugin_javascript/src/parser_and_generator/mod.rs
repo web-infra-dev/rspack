@@ -35,7 +35,8 @@ use crate::{
   BoxJavascriptParserPlugin,
   define_plugin::{DefineParserPlugin, DefineTable},
   dependency::ESMCompatibilityDependency,
-  visitors::{DefineRewrite, ParsedJavaScriptAst, ScanContext, ScanDependenciesResult},
+  provide_plugin::{ProvideHooks, ProvideParserPlugin},
+  visitors::{DefineRewrite, ParsedJavaScriptAst, ScanContext, ScanDependenciesResult, WalkMode},
 };
 
 #[derive(Debug)]
@@ -199,6 +200,7 @@ impl ParserRuntimeRequirementsData {
 
 pub(crate) enum RegisteredParserPlugin {
   Define(Arc<DefineTable>),
+  Provide(ProvideParserPlugin),
   Other(BoxJavascriptParserPlugin),
 }
 
@@ -253,6 +255,12 @@ impl JavaScriptParserAndGenerator {
     self
       .parser_plugins
       .push(RegisteredParserPlugin::Define(Arc::clone(definitions)));
+  }
+
+  pub(crate) fn add_provide_plugin(&mut self, plugin: ProvideParserPlugin) {
+    self
+      .parser_plugins
+      .push(RegisteredParserPlugin::Provide(plugin));
   }
 
   fn source_block(
@@ -385,6 +393,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     };
     let parser_runtime_requirements = ParserRuntimeRequirementsData::new(runtime_template);
     let mut rewrite: Option<DefineRewrite> = None;
+    let mut provide = ProvideHooks::default();
     let mut allow_dce = (module_type.is_js_auto() || module_type.is_js_esm())
       && !self.parser_plugins.iter().any(
         |plugin| matches!(plugin, RegisteredParserPlugin::Other(plugin) if plugin.dce_bailout()),
@@ -440,7 +449,29 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       };
       let dce = allow_dce && ast.source_type() == SwcSourceType::Module;
       if dce && rewrite.is_none() {
-        match scan.rewrite_defines(source, &self.parser_plugins, build_info, &semicolons) {
+        // Both walks can omit hooks whose names cannot occur in the input.
+        // Bindings and control flow still decide every actual match.
+        self.parser_plugins.retain(|plugin| match plugin {
+          RegisteredParserPlugin::Define(table) if !table.may_match(&source_string) => {
+            DefineParserPlugin::track_keys(build_info, value_cache_versions);
+            false
+          }
+          RegisteredParserPlugin::Provide(plugin) => {
+            if !plugin.may_match(&source_string) {
+              return false;
+            }
+            provide.plugins.push(plugin.clone());
+            true
+          }
+          _ => true,
+        });
+        match scan.rewrite_defines(
+          source,
+          &self.parser_plugins,
+          &mut provide,
+          build_info,
+          &semicolons,
+        ) {
           Ok(Some(rewritten)) => {
             // Reparse all Define edits together, including literals. DCE and the
             // dependency walk use the same bindings and rewritten source ranges.
@@ -462,11 +493,17 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
           RegisteredParserPlugin::Define(definitions) => {
             Some(Box::new(DefineParserPlugin::new(definitions)) as BoxJavascriptParserPlugin)
           }
+          RegisteredParserPlugin::Provide(plugin) => Some(Box::new(plugin)),
           RegisteredParserPlugin::Other(plugin) => Some(plugin),
         });
+      let mode = if dce {
+        WalkMode::PrepareDce((!provide.plugins.is_empty()).then_some(&provide))
+      } else {
+        WalkMode::CollectDependencies(Default::default())
+      };
       break scan.scan_dependencies(
         plugins,
-        dce,
+        mode,
         build_meta,
         build_info,
         &mut semicolons,

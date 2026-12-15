@@ -24,11 +24,18 @@ pub struct ProvideDependency {
   identifier: String,
   #[cacheable(with=AsVec<AsPreset>)]
   ids: Vec<Atom>,
-  range: DependencyRange,
+  range: Option<DependencyRange>,
   loc: Option<DependencyLocation>,
 }
 
 impl ProvideDependency {
+  // A removed declaration can still cause module initialization. Keep its
+  // original location for diagnostics without editing inside the removed span.
+  pub(crate) fn initialization_only(mut self) -> Self {
+    self.range = None;
+    self
+  }
+
   pub fn new(
     range: DependencyRange,
     request: Atom,
@@ -37,7 +44,7 @@ impl ProvideDependency {
     loc: Option<DependencyLocation>,
   ) -> Self {
     Self {
-      range,
+      range: Some(range),
       request,
       loc,
       identifier,
@@ -107,6 +114,7 @@ impl DependencyCodeGeneration for ProvideDependency {
     compilation: &Compilation,
     runtime: Option<&RuntimeSpec>,
   ) {
+    self.range.is_some().hash(hasher);
     self.identifier.hash(hasher);
     self.ids.hash(hasher);
     // Case: a ProvidePlugin variable is replaced by an inlined const export,
@@ -243,6 +251,8 @@ impl DependencyTemplate for ProvideDependencyTemplate {
         )));
       }
     }
-    source.replace(dep.range.start, dep.range.end, dep.identifier.clone(), None);
+    if let Some(range) = dep.range {
+      source.replace(range.start, range.end, dep.identifier.clone(), None);
+    }
   }
 }

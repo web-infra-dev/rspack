@@ -1,6 +1,7 @@
 import lib from './lib';
 export function run() {
   function fromDefine() { HIDDEN; return lib; }
+  function unusedProvider() { return UNUSED; }
   function alternate() { return 'alternate'; }
   return typeof SELECT === 'function' ? SELECT() : SELECT;
 }

@@ -54,6 +54,7 @@ impl LogicalBranch {
 
 pub(crate) enum Action {
   Remove,
+  RemoveUnreachable,
   Boolean(bool),
   Logical(LogicalBranch),
   SkipLoop,
@@ -87,7 +88,12 @@ impl<'a> JavascriptParser<'a> {
 
   pub(super) fn apply_statement_action(&mut self, stmt: Stmt) -> bool {
     match self.dce_action(stmt.node_id()) {
-      Some(Action::Remove) => self.remove_statement(stmt.span(self.ast.ast)),
+      Some(Action::Remove) => {
+        let span = stmt.span(self.ast.ast);
+        self.walk_removed(span, |parser| parser.walk_statement(stmt));
+        self.remove_statement(span);
+      }
+      Some(Action::RemoveUnreachable) => self.remove_statement(stmt.span(self.ast.ast)),
       Some(Action::Unreachable) => crate::parser_plugin::replace_unreachable_statement(self, stmt),
       _ => return false,
     }
@@ -229,7 +235,16 @@ impl<'a> Analysis<'_, 'a> {
       if let Some(node) = node
         && !self.live.contains(index)
       {
-        self.plan.insert(node, Action::Remove);
+        // After a jump the original walker never saw the initializer,
+        // so it cannot contribute a Provide dependency either.
+        self
+          .plan
+          .entry(node)
+          .and_modify(|action| {
+            debug_assert!(matches!(action, Action::Unreachable));
+            *action = Action::RemoveUnreachable;
+          })
+          .or_insert(Action::Remove);
       }
     }
     self.plan

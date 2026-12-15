@@ -23,7 +23,7 @@ export default {
         output: { path: root, filename: 'bundle.js', library: { type: 'commonjs2' } },
         plugins: [
           new DefinePlugin({ FEATURE: feature, SELECT: replacement, HIDDEN: hidden, 'typeof TYPED': JSON.stringify(typeName) }),
-          ...(provide ? [new ProvidePlugin({ UNUSED: './lib' })] : []),
+          ...(provide ? [new ProvidePlugin({ UNUSED: './provided.cjs' })] : []),
         ],
       });
       let builtEntry = false;
@@ -44,7 +44,7 @@ export default {
         const code = fs.readFileSync(path.join(root, 'bundle.js'), 'utf8');
         const sandbox = { SELECT: 20, module: { exports: {} } };
         vm.runInNewContext(code, sandbox);
-        return { builtEntry, output: { code, readsImport, usedExports: lib.usedExports, feature: sandbox.module.exports.feature(), typeName: sandbox.module.exports.typeName, value: sandbox.module.exports.run() } };
+        return { builtEntry, output: { code, provided: sandbox.provided, readsImport, usedExports: lib.usedExports, feature: sandbox.module.exports.feature(), typeName: sandbox.module.exports.typeName, value: sandbox.module.exports.run() } };
       } finally {
         await closeCompiler(compiler);
       }
@@ -68,8 +68,8 @@ export default {
           ['SELECT', false, 20, true, true],
           ['fromDefine', false, 'from lib', false],
           ['0', false, 0, true],
-          ['0', true, 0, false],
-          ['0', true, 0, false, true],
+          ['0', true, 0, true],
+          ['0', true, 0, true, true],
           ['0', false, 0, true],
         ]) {
           const warm = await build(newCache, cache, expression, provide);
@@ -80,6 +80,8 @@ export default {
           expect(warm.output.usedExports).toEqual(removed ? false : ['default']);
           expect(warm.output.readsImport).toBe(!removed);
           expect(warm.output.value).toBe(expectedValue);
+          expect(warm.output.provided).toBe(provide ? 1 : undefined);
+          if (provide) expect(warm.output.code).not.toContain('function unusedProvider');
           expect(warm.output.code.includes('function fromDefine')).toBe(!removed);
         }
         // A change from a literal to an expression must invalidate the cached
