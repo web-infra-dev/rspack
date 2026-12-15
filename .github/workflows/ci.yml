@@ -20,17 +20,14 @@ jobs:
           save-if: true
           key: test-os-${{ vars.MAC_SELF_HOSTED_RUNNER_LABELS }}
       - run: cargo test -p rspack_watcher --test watcher --no-run
-      - name: Compare watcher schedules
+      - name: Repeat isolated moves
         run: |
-          set -uo pipefail
-          sysctl -n hw.ncpu
-          for threads in 4 1 4 1; do
-            echo "Testing with $threads threads"
-            cargo test -p rspack_watcher --test watcher -- --test-threads="$threads" --nocapture || echo "Failure with $threads threads"
-          done
-      - name: Compare isolated moves
-        run: |
-          bin=$(find target/debug/deps -type f -name 'watcher-*' -perm -111 | head -1)
           for i in {1..12}; do
-            "$bin" --exact collect_time_info_entries_scans_a_directory_moved_into_a_context || echo "Failure in isolated run $i"
+            cargo test -p rspack_watcher --test watcher -- --exact collect_time_info_entries_scans_a_directory_moved_into_a_context
+          done
+      - name: Repeat serial watcher suite
+        if: "!cancelled()"
+        run: |
+          for i in {1..3}; do
+            cargo test -p rspack_watcher --test watcher -- --test-threads=1 --nocapture
           done
