@@ -154,6 +154,12 @@ async fn retargeting_to_an_ignored_file_removes_the_old_alias_without_indexing_t
   fs::write(&original, "1").expect("write original");
   fs::write(&ignored, "2").expect("write ignored target");
   symlink(&original, &link).expect("create link");
+  symlink(&ignored, &staged).expect("stage new link");
+
+  // A rename can replace a link with another one carrying the same, already aged mtime.
+  let times = fs::FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(60));
+  fs::set_times_nofollow(&link, times).expect("age original link");
+  fs::set_times_nofollow(&staged, times).expect("age staged link");
 
   let mut analyzer =
     DirectoryAnalyzer::with_options(FsWatcherIgnored::Path(ignored.to_string()), true);
@@ -170,7 +176,6 @@ async fn retargeting_to_an_ignored_file_removes_the_old_alias_without_indexing_t
     std::slice::from_ref(&alias)
   );
 
-  symlink(&ignored, &staged).expect("stage new link");
   fs::rename(staged, &link).expect("retarget link");
   analyzer.on_native_event(
     Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::To)))

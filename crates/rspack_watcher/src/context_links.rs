@@ -52,10 +52,12 @@ pub(crate) struct DirectoryLinks {
 }
 
 impl DirectoryLinks {
-  pub(crate) fn remove(&mut self, link: &InternedPath) {
-    if let Some(old) = self.targets.remove(link) {
-      self.index.remove(link, &old);
-    }
+  pub(crate) fn remove(&mut self, link: &InternedPath) -> bool {
+    let Some(old) = self.targets.remove(link) else {
+      return false;
+    };
+    self.index.remove(link, &old);
+    true
   }
 
   pub(crate) fn watch_dirs(&self) -> Vec<InternedPath> {
@@ -76,23 +78,26 @@ impl Drop for DirectoryLinks {
 }
 
 impl DirectoryWatcher {
+  /// Returns whether the tracked file target changed.
   pub(crate) fn update_link(
     &mut self,
     index: &Arc<ContextLinks>,
     link: &InternedPath,
     target: Option<FileLink>,
-  ) {
+  ) -> bool {
     let target = target.filter(|_| self.nested_watching);
-    if let Some(links) = &mut self.links {
+    let removed = if let Some(links) = &mut self.links {
       if let Some(FileLink::Resolved(path) | FileLink::Dangling(path)) = &target
         && links.targets.get(link) == Some(path)
       {
-        return;
+        return false;
       }
-      links.remove(link);
-    }
+      links.remove(link)
+    } else {
+      false
+    };
     let Some(FileLink::Resolved(target)) = target else {
-      return;
+      return removed;
     };
     let links = self.links.get_or_insert_with(|| {
       Box::new(DirectoryLinks {
@@ -108,5 +113,6 @@ impl DirectoryWatcher {
       .entry(target)
       .or_default()
       .insert(link.clone());
+    true
   }
 }

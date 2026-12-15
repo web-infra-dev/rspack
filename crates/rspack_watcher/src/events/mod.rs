@@ -234,7 +234,11 @@ async fn process_accepted_event(
         Some(FileLink::Resolved(target)) => DirectoryWatcher::owner(target),
         _ => None,
       };
-      dw.update_link(&manager.links, path, link_target);
+      let link_changed = dw.update_link(&manager.links, path, link_target);
+      if link_changed {
+        // A replacement can carry the same mtime as the link it displaced.
+        dw.clear_file(path, FileRecord::clear_present);
+      }
       parent
     });
     if let (Some(disk), Some(dir)) = (disk_watcher, parent) {
