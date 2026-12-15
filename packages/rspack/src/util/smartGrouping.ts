@@ -56,7 +56,9 @@ export const smartGrouping = <T, R>(
       if (keys) {
         const groupsByName = groupsByConfig[i];
         for (const name of keys) {
-          let group = groupsByName.get(name);
+          // A missing layer and "undefined" share a key, but keep the first raw name.
+          const key = String(name);
+          let group = groupsByName.get(key);
           if (group === undefined) {
             group = {
               config: groupConfig,
@@ -64,7 +66,7 @@ export const smartGrouping = <T, R>(
               alreadyGrouped: false,
               items: undefined,
             };
-            groupsByName.set(name, group);
+            groupsByName.set(key, group);
             allGroups.push(group);
           }
           groups.add(group);
