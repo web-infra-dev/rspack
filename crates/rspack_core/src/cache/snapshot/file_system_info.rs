@@ -571,7 +571,8 @@ impl FileSystemInfo {
           safe_time: if timestamp == 0 {
             u64::MAX
           } else {
-            timestamp.saturating_add(accuracy)
+            // A rename can change ctime while preserving the file's mtime.
+            timestamp.max(metadata.ctime_ms).saturating_add(accuracy)
           },
           timestamp: Some(timestamp),
         }
