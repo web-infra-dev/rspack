@@ -21,6 +21,7 @@ import type { Compiler } from '../Compiler';
 import type { Diagnostic, LoaderContext } from '../config/adapterRuleUse';
 import { NormalModule } from '../NormalModule';
 import { JavaScriptTracer } from '../trace';
+import { isNil } from '../util';
 import { MODULE_BUILD_INFO_SYMBOL } from '../util/symbols';
 import {
   assertCloneableBuildInfo,
@@ -250,14 +251,16 @@ export async function runLoaders(
   }
 
   if (Object.hasOwn(inputs._module, MODULE_BUILD_INFO_SYMBOL)) {
+    const remainingLoaders =
+      loaderState === JsLoaderState.Pitching
+        ? !isNil(state.content)
+          ? loaders.slice(0, Math.max(0, state.loaderIndex))
+          : loaders
+        : loaders.slice(0, loaderChainStart);
     const nextParallelLoader =
       IS_BROWSER || parallelV1
         ? undefined
-        : loaderState === JsLoaderState.Pitching
-          ? loaders.find((loader) => Boolean(loader.parallel))
-          : loaders
-              .slice(0, loaderChainStart)
-              .find((loader) => Boolean(loader.parallel));
+        : remainingLoaders.find((loader) => Boolean(loader.parallel));
     if (nextParallelLoader) {
       try {
         if (!effects.error) {

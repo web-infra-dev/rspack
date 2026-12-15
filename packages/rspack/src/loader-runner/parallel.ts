@@ -64,10 +64,19 @@ export function writeAdditionalData(
 ): void {
   state.additionalData = undefined;
   state.additionalDataSerialized = undefined;
-  if (!value) return;
-  if (mode !== 'worker') {
+  if (mode === 'main') {
+    if (value) {
+      state.additionalData = value;
+    }
+    return;
+  }
+  if (value === undefined) return;
+  if (
+    mode === 'main-serialized' &&
+    value !== null &&
+    (typeof value === 'object' || typeof value === 'function')
+  ) {
     state.additionalData = value;
-    if (mode !== 'main-serialized') return;
   }
   if (isWasmBinding()) return;
   try {
