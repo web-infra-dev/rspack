@@ -24,12 +24,13 @@ type Group<T, R> = {
   config: GroupConfig<T, R>;
   name: string;
   alreadyGrouped: boolean;
+  lastItemIndex: number;
   items: Set<ItemWithGroups<T, R>> | undefined;
 };
 
 type ItemWithGroups<T, R> = {
   item: T;
-  groups: Set<Group<T, R>>;
+  groups: Group<T, R>[];
 };
 
 function getGroupItems<T, R>(items: Set<ItemWithGroups<T, R>>): T[] {
@@ -49,7 +50,8 @@ export const smartGrouping = <T, R>(
   const allGroups: Group<T, R>[] = [];
   const groupsByConfig = groupConfigs.map(() => new Map<string, Group<T, R>>());
   for (const item of items) {
-    const groups: Set<Group<T, R>> = new Set();
+    const itemIndex = itemsWithGroups.size;
+    const groups: Group<T, R>[] = [];
     for (let i = 0; i < groupConfigs.length; i++) {
       const groupConfig = groupConfigs[i];
       const keys = groupConfig.getKeys(item);
@@ -64,12 +66,17 @@ export const smartGrouping = <T, R>(
               config: groupConfig,
               name,
               alreadyGrouped: false,
+              lastItemIndex: -1,
               items: undefined,
             };
             groupsByName.set(key, group);
             allGroups.push(group);
           }
-          groups.add(group);
+          // A rule can repeat keys, and the same item can appear at different positions.
+          if (group.lastItemIndex !== itemIndex) {
+            group.lastItemIndex = itemIndex;
+            groups.push(group);
+          }
         }
       }
     }
