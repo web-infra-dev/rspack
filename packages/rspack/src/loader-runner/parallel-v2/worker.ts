@@ -325,7 +325,13 @@ async function executeWorkerLoaders({
     });
 
     if (Object.hasOwn(_module, MODULE_BUILD_INFO_SYMBOL)) {
-      _module.buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
+      try {
+        _module.buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
+      } catch (error) {
+        if (!effects.error) {
+          effects.error = normalizeExecutionError(error);
+        }
+      }
     }
 
     if (pendingAsync.length > 0) {
