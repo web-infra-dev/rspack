@@ -33,7 +33,7 @@ use executor::{Aggregated, Executor};
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
 use rspack_error::Result;
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathMap};
 use rspack_util::fx_hash::FxHashSet as HashSet;
 use subscriptions::SubscriptionState;
 use tokio::sync::{mpsc, oneshot};
@@ -207,6 +207,7 @@ pub struct FsWatcher {
 }
 
 struct FsWatcherInner {
+  pending_file_links: InternedPathMap<subscriptions::SubscriptionDelta>,
   state: Arc<SubscriptionState>,
   disk_watcher: Arc<Mutex<DiskWatcher>>,
   executor: Executor,
@@ -245,6 +246,7 @@ impl FsWatcher {
     let trigger = Arc::new(Mutex::new(Some(trigger)));
 
     let inner = FsWatcherInner {
+      pending_file_links: Default::default(),
       state: Arc::clone(&state),
       disk_watcher,
       executor,
@@ -430,11 +432,19 @@ fn spawn_owner_thread(mut inner: FsWatcherInner, mut rx: mpsc::UnboundedReceiver
 }
 
 impl FsWatcherInner {
-  async fn refresh_file_link(&self, path: InternedPath) -> bool {
-    let Some(delta) = self.state.refresh_file_link(path).await else {
-      return false;
+  async fn refresh_file_link(&mut self, path: InternedPath) -> bool {
+    let delta = match self.state.refresh_file_link(path.clone()).await {
+      Some(delta) => delta,
+      None => {
+        let Some(pending) = self.pending_file_links.remove(&path) else {
+          return false;
+        };
+        self.state.reset();
+        pending
+      }
     };
     if let Err(error) = self.sync_disk_watcher() {
+      self.pending_file_links.insert(path, delta);
       self.executor.report_error(error);
       return false;
     }
@@ -472,7 +482,19 @@ impl FsWatcherInner {
     self.dispatch_delta_followups(delta).await;
   }
 
-  async fn dispatch_delta_followups(&self, delta: subscriptions::SubscriptionDelta) {
+  async fn dispatch_delta_followups(&mut self, mut delta: subscriptions::SubscriptionDelta) {
+    // A successful disk sync covers all subscriptions, including earlier failed refreshes.
+    for (_, pending) in self.pending_file_links.drain() {
+      delta
+        .dirs_to_scan
+        .extend(pending.dirs_to_scan.into_iter().filter(|dir| {
+          self
+            .state
+            .manager
+            .get(dir)
+            .is_some_and(|dw| dw.scan().needs_initial_scan())
+        }));
+    }
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = &trigger {
       for event in delta.attach_events {
