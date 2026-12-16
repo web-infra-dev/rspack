@@ -267,6 +267,7 @@ impl SplitChunksPlugin {
             settings: non_used_exports_intersection_settings,
             module_sizes: &module_sizes,
             compilation,
+            native_matches: native_matches.as_deref(),
           },
         );
       }
@@ -287,6 +288,7 @@ impl SplitChunksPlugin {
             settings: used_exports_intersection_settings,
             module_sizes: &module_sizes,
             compilation,
+            native_matches: native_matches.as_deref(),
           },
         );
       }

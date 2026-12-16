@@ -113,6 +113,7 @@ struct CandidateRelations {
 pub(super) struct IntersectionPreparation<'a> {
   pub dedup_depth: u32,
   pub settings: Option<(usize, Vec<&'a CacheGroup>)>,
+  pub native_matches: Option<&'a [FixedBitSet]>,
   pub module_sizes: &'a ModuleSizes,
   pub compilation: &'a Compilation,
 }
@@ -145,17 +146,31 @@ impl IntersectionPreparation<'_> {
       .unwrap_or(0)
   }
 
-  fn module_size_bound(&self, module: &ModuleIdentifier) -> u64 {
-    let Some((_, groups)) = &self.settings else {
-      return u64::MAX;
-    };
+  fn matches_group_test(
+    &self,
+    groups: &[&CacheGroup],
+    module: &ModuleIdentifier,
+    module_index: usize,
+  ) -> bool {
+    // The stage bitmaps also include type and layer filters. They are
+    // equivalent to the test-only bound when the same groups participate
+    // and neither filter narrows the match.
+    if let Some(matches) = self.native_matches
+      && matches.len() == groups.len()
+      && groups.iter().all(|group| {
+        is_default_module_type_filter(&group.r#type) && is_default_module_layer_filter(&group.layer)
+      })
+    {
+      return matches.iter().any(|set| set.contains(module_index));
+    }
+
     let graph = self.compilation.get_module_graph();
     let item = graph
       .module_by_identifier(module)
       .expect("module should exist");
     // Native string/regexp tests are exact and independent of enumeration.
     // Callback tests remain possible matches, so no callback is called twice.
-    if !groups.iter().any(|group| match &group.test {
+    groups.iter().any(|group| match &group.test {
       CacheGroupTest::String(test) => item
         .name_for_condition()
         .is_some_and(|name| name.starts_with(test)),
@@ -163,7 +178,14 @@ impl IntersectionPreparation<'_> {
         .name_for_condition()
         .is_some_and(|name| test.test(&name)),
       CacheGroupTest::Fn(_) | CacheGroupTest::Enabled => true,
-    }) {
+    })
+  }
+
+  fn module_size_bound(&self, module: &ModuleIdentifier, module_index: usize) -> u64 {
+    let Some((_, groups)) = &self.settings else {
+      return u64::MAX;
+    };
+    if !self.matches_group_test(groups, module, module_index) {
       return 0;
     }
     let sizes = self
@@ -787,7 +809,8 @@ impl Combinator {
       .filter_map(|(module_index, chunk_key)| chunk_key.map(|chunk_key| (module_index, chunk_key)))
     {
       if intersection_min_chunks.is_some() {
-        let size = intersection_preparation.module_size_bound(&all_modules[module_index]);
+        let size =
+          intersection_preparation.module_size_bound(&all_modules[module_index], module_index);
         let total = chunk_set_size_bounds.entry(chunk_key).or_default();
         *total = total.saturating_add(size);
       }
@@ -875,7 +898,8 @@ impl Combinator {
       for chunks in used_exports_chunks {
         let chunk_key = chunks.key;
         if intersection_min_chunks.is_some() {
-          let size = intersection_preparation.module_size_bound(&all_modules[module_index]);
+          let size =
+            intersection_preparation.module_size_bound(&all_modules[module_index], module_index);
           let total = chunk_set_size_bounds.entry(chunk_key).or_default();
           *total = total.saturating_add(size);
         }
