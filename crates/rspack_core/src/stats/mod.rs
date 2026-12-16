@@ -524,7 +524,7 @@ impl Stats<'_> {
           options,
         )
       })
-      .collect::<Result<_>>()?;
+      .collect();
 
     let runtime_modules = self
       .runtime_modules()
@@ -558,7 +558,7 @@ impl Stats<'_> {
             options,
           )
         })
-        .collect::<Result<_>>()?;
+        .collect();
 
       modules.extend(executed_modules);
     }
@@ -618,8 +618,9 @@ impl Stats<'_> {
       .build_chunk_graph_artifact()
       .chunk_by_ukey
       .values()
-      .par_bridge()
-      .map(|c| -> Result<_> {
+      .collect_vec()
+      .into_par_iter()
+      .map(|c| {
         let files: Vec<_> = {
           let mut vec = c.files().iter().map(|s| s.as_str()).collect::<Vec<_>>();
           vec.sort_unstable();
@@ -664,7 +665,7 @@ impl Stats<'_> {
                 options,
               )
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Vec<_>>();
           sort_modules(&mut chunk_modules);
           Some(chunk_modules)
         } else {
@@ -733,7 +734,7 @@ impl Stats<'_> {
         let mut id_hints = c.id_name_hints().iter().map(|s| s.as_str()).collect_vec();
         id_hints.sort_unstable();
 
-        Ok(StatsChunk {
+        StatsChunk {
           r#type: "chunk",
           files,
           auxiliary_files,
@@ -763,9 +764,9 @@ impl Stats<'_> {
             chunk_hashes_artifact,
             self.options().output.hash_digest_length,
           ),
-        })
+        }
       })
-      .collect::<Result<_>>()?;
+      .collect();
 
     // make result deterministic
     chunks.sort_unstable_by_key(|v| {
@@ -1153,7 +1154,7 @@ impl Stats<'_> {
     concatenated: bool,
     root_modules: Option<&IdentifierSet>,
     options: &ExtendedStatsOptions,
-  ) -> Result<StatsModule<'a>> {
+  ) -> StatsModule<'a> {
     let identifier = module.identifier();
     let mgm = module_graph
       .module_graph_module_by_identifier(&identifier)
@@ -1437,7 +1438,7 @@ impl Stats<'_> {
             options,
           )
         })
-        .collect::<Result<_>>()?;
+        .collect();
       sort_modules(&mut modules);
       stats.modules = Some(modules);
     };
@@ -1446,7 +1447,7 @@ impl Stats<'_> {
       stats.source = module.build_result().source.as_ref();
     }
 
-    Ok(stats)
+    stats
   }
 
   fn get_executed_runtime_module(
