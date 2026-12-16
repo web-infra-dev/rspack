@@ -1,5 +1,8 @@
 #![cfg(target_os = "macos")]
 
+#[path = "../../rspack_watcher/tests/helpers/snapshot.rs"]
+mod snapshot;
+
 use std::{
   fs,
   iter::{empty, once},
@@ -11,10 +14,8 @@ use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherOptions, TimeInfoEntry,
 };
-use tokio::{
-  sync::mpsc,
-  time::{Instant, timeout, timeout_at},
-};
+use snapshot::{entry, has_file, wait_for_snapshot};
+use tokio::{sync::mpsc, time::timeout};
 
 struct Changes(mpsc::UnboundedSender<FxHashSet<String>>);
 
@@ -64,25 +65,33 @@ async fn context_reports_edits_in_an_existing_subdirectory() {
       Box::new(Changes(tx)),
     )
     .await;
-  assert!(
-    watcher
-      .collect_time_info_entries()
-      .0
-      .iter()
-      .any(|(path, entry)| path == file.as_str() && matches!(entry, TimeInfoEntry::Entry { .. })),
-    "initial scan missed sub/a.js"
-  );
-  // Discard any initial batches before the only edit under test.
-  let deadline = Instant::now() + Duration::from_millis(300);
-  while let Ok(batch) = timeout_at(deadline, rx.recv()).await {
-    batch.expect("watcher stopped during initialization");
-  }
-
+  let (initial, _) = wait_for_snapshot(&watcher, |files, _| has_file(files, &file)).await;
+  let Some(TimeInfoEntry::Entry {
+    timestamp: before, ..
+  }) = entry(&initial, &file)
+  else {
+    panic!("initial scan missed sub/a.js");
+  };
+  let edited_at = rspack_util::time::current_time();
   fs::write(&file, "after").expect("edit sub/a.js");
-  let changed = timeout(Duration::from_secs(5), rx.recv())
-    .await
-    .expect("timed out waiting for context change after editing sub/a.js")
-    .expect("watcher stopped");
-  assert!(changed.contains(context.as_str()), "{changed:?}");
+  let mut last = None;
+  let result = timeout(Duration::from_secs(5), async {
+    loop {
+      let changed = rx.recv().await.expect("watcher stopped");
+      if changed.contains(context.as_str())
+        && matches!(entry(&watcher.collect_time_info_entries().0, &file), Some(TimeInfoEntry::Entry { safe_time, accuracy: 0, timestamp })
+              if *safe_time >= edited_at && timestamp != before)
+      {
+        return;
+      }
+      last = Some(changed);
+    }
+  })
+  .await;
+  assert!(
+    result.is_ok(),
+    "edit to {file} missing: {last:?}, {:?}",
+    watcher.collect_time_info_entries()
+  );
   watcher.close().await.expect("close watcher");
 }

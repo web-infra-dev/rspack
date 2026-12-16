@@ -1,8 +1,11 @@
+mod accuracy;
+
 use std::{
   fs,
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use accuracy::{coarse_file, set_modified};
 use notify::{
   Event, EventKind,
   event::{MetadataKind, ModifyKind},
@@ -10,7 +13,7 @@ use notify::{
 use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
-  EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherOptions, TimeInfoEntry,
+  EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherOptions,
   testing::DirectoryAnalyzer,
 };
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -27,22 +30,6 @@ impl EventAggregateHandler for Handler {
   }
 }
 impl EventHandler for Handler {}
-
-fn set_modified(path: &InternedPath, mtime: SystemTime) {
-  let mut options = fs::File::options();
-  #[cfg(windows)]
-  {
-    use std::os::windows::fs::OpenOptionsExt;
-    options.write(true).custom_flags(0x0200_0000);
-  }
-  #[cfg(not(windows))]
-  options.read(true);
-  options
-    .open(path)
-    .expect("open fixture")
-    .set_modified(mtime)
-    .expect("set fixture mtime");
-}
 
 async fn watch(
   watcher: &FsWatcher,
@@ -62,24 +49,6 @@ async fn watch(
     .await;
 }
 
-fn assert_accuracy(watcher: &FsWatcher, file: &InternedPath, expected: u64) {
-  let (entries, _) = watcher.collect_time_info_entries();
-  let (_, entry) = entries
-    .iter()
-    .find(|(name, _)| name == file.as_str())
-    .expect("file entry");
-  let TimeInfoEntry::Entry {
-    accuracy,
-    safe_time,
-    timestamp,
-  } = entry
-  else {
-    panic!("expected file time info");
-  };
-  assert_eq!(*accuracy, expected);
-  assert_eq!(*safe_time, timestamp + expected);
-}
-
 // Keep the process-wide accuracy pristine before exercising each finer tier.
 #[tokio::test]
 async fn directory_mtimes_narrow_accuracy_during_scans_and_events() {
@@ -90,12 +59,8 @@ async fn directory_mtimes_narrow_accuracy_during_scans_and_events() {
     .expect("resolve fixture")
     .assert_utf8();
   let round = UNIX_EPOCH + Duration::from_millis(1_700_000_000_000);
-  let coarse = InternedPath::from(base.join("coarse"));
-  fs::write(&coarse, "coarse").expect("create coarse file");
-  set_modified(&coarse, round);
-  let first = FsWatcher::new(Default::default(), Default::default());
-  watch(&first, vec![coarse.clone()], vec![], Handler(None)).await;
-  assert_accuracy(&first, &coarse, 2000);
+  let assert_accuracy = coarse_file(&base, round).await;
+  assert_accuracy(2000);
 
   let context = InternedPath::from(base.join("context"));
   let child = InternedPath::from(base.join("context/empty"));
@@ -118,7 +83,7 @@ async fn directory_mtimes_narrow_accuracy_during_scans_and_events() {
     Handler(Some(tx)),
   )
   .await;
-  assert_accuracy(&first, &coarse, 1000);
+  assert_accuracy(1000);
   assert!(
     tokio::time::timeout(Duration::from_millis(100), rx.recv())
       .await
@@ -143,7 +108,7 @@ async fn directory_mtimes_narrow_accuracy_during_scans_and_events() {
   tokio::time::timeout(Duration::from_secs(5), analyzer.next_events())
     .await
     .expect("report directory event");
-  assert_accuracy(&first, &coarse, 100);
+  assert_accuracy(100);
 
   let scanned = InternedPath::from(base.join("scanned"));
   fs::create_dir(&scanned).expect("create scanned directory");
@@ -162,6 +127,5 @@ async fn directory_mtimes_narrow_accuracy_during_scans_and_events() {
     .await
     .expect("report scanned directory");
   assert!(events.contains(&(scanned, FsEventKind::Change)));
-  assert_accuracy(&first, &coarse, 10);
-  first.close().await.expect("close coarse watcher");
+  assert_accuracy(10);
 }

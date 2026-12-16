@@ -1,12 +1,14 @@
 #![allow(clippy::unwrap_used)]
 
+pub mod snapshot;
+
 use std::{
   mem::ManuallyDrop,
   sync::{
     Arc, Condvar, Mutex,
     mpsc::{Receiver, Sender},
   },
-  time::SystemTime,
+  time::{Duration, Instant, SystemTime},
 };
 
 use rspack_paths::{AssertUtf8, InternedPath, Utf8PathBuf};
@@ -224,17 +226,63 @@ impl TestHelper {
     self.watcher.blocking_read().collect_time_info_entries()
   }
 
+  /// Raw callbacks precede the aggregate that contains their dependency.
+  pub fn wait_for_change(
+    &self,
+    rx: &Receiver<Event>,
+    source: &str,
+    dependency: &str,
+    ready: impl Fn(Option<&TimeInfoEntry>) -> bool,
+  ) {
+    let source = self.join(source);
+    let dependency = self.join(dependency);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut saw_source = false;
+    let mut last = None;
+    loop {
+      match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Event::Changed(ChangedEvent::Changed(path))) if path == source.as_str() => {
+          saw_source = true;
+        }
+        Ok(Event::Aggregated(batch)) => {
+          if saw_source && batch.changed_files.contains(dependency.as_str()) {
+            let (files, _) = self.collect_time_info_entries();
+            if ready(snapshot::entry(&files, &source)) {
+              return;
+            }
+          }
+          saw_source = false;
+          last = Some(batch);
+        }
+        Ok(_) => {}
+        Err(err) => panic!(
+          "waiting for {source} to change {dependency}: {err}, last batch {last:?}, snapshot {:?}",
+          self.collect_time_info_entries()
+        ),
+      }
+    }
+  }
+
+  pub fn wait_for_snapshot(
+    &self,
+    ready: impl Fn(&TimeInfoEntries, &TimeInfoEntries) -> bool,
+  ) -> (TimeInfoEntries, TimeInfoEntries) {
+    let watcher = self.watcher.blocking_read();
+    TOKIO_RUNTIME.block_on(snapshot::wait_for_snapshot(&watcher, ready))
+  }
+
+  // Explicit file subscriptions can be stat'ed on demand. Include an unregistered
+  // sibling when the next operation depends on the directory scan.
+  pub fn wait_for_files(&self, names: &[&str]) -> (TimeInfoEntries, TimeInfoEntries) {
+    let paths = names.iter().map(|name| self.join(name)).collect::<Vec<_>>();
+    self.wait_for_snapshot(|files, _| paths.iter().all(|path| snapshot::has_file(files, path)))
+  }
+
   /// The entry recorded for `name` (relative to the temporary directory) in
   /// `entries`, panicking when the path was never reported.
   pub fn time_info_entry<'a>(&self, entries: &'a TimeInfoEntries, name: &str) -> &'a TimeInfoEntry {
     let path = self.join(name);
-    entries
-      .iter()
-      .find(|(entry_path, _)| entry_path == path.as_str())
-      .map_or_else(
-        || panic!("no time-info entry for {path}"),
-        |(_, entry)| entry,
-      )
+    snapshot::entry(entries, &path).unwrap_or_else(|| panic!("no time-info entry for {path}"))
   }
 
   /// Watches the specified files, directories, and missing paths.
