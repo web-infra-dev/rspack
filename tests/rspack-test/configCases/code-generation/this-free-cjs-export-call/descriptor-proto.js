@@ -1,11 +1,8 @@
 "use strict";
 
-const evil = require("./descriptor-evil-getter");
-
-exports.viaDescriptorProto = function () {
-	return "first";
-};
+const { descriptorGetter } = require("./targets");
+exports.viaDescriptorProto = () => "first";
 Object.defineProperty(exports, "triggerProto", {
-	__proto__: { get: evil },
+	__proto__: { get: descriptorGetter },
 	enumerable: true
 });

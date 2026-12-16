@@ -1,8 +1,8 @@
 "use strict";
 
-module.exports = require("./object-assign-target");
+module.exports = require("./targets");
 Object.assign(module.exports, {
-	objectAssignOverwrite: function () {
+	objectAssignOverwrite() {
 		return this;
 	}
 });

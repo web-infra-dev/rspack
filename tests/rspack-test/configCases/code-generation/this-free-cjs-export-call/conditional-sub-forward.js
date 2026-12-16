@@ -1,7 +1,7 @@
 "use strict";
 
 if (globalThis.__rspack_never_true__) {
-	module.exports = require("./conditional-sub-forward-safe");
+	module.exports = require("./targets");
 } else {
-	module.exports = require("./sub-forward-target").sub;
+	module.exports = require("./targets").sub;
 }
