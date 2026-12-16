@@ -65,6 +65,10 @@ impl Resolution {
     }
   }
 
+  fn contains_target(&self, logical: &LogicalPath, target: TargetRef<'_>) -> bool {
+    self.target(logical) == Some(target) || self.hops().iter().any(|hop| hop.as_ref() == target)
+  }
+
   fn for_each_target<'a>(&'a self, logical: &'a LogicalPath, mut f: impl FnMut(TargetRef<'a>)) {
     if let Some(target) = self.target(logical) {
       f(target);

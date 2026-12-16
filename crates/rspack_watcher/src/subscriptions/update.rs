@@ -83,11 +83,13 @@ impl FileLinkTarget {
       Err(err) => err.kind(),
     };
     // Check before filtering: an ignored hop can hide a multi-hop link.
-    let [_, hop] = resolved else {
-      return None;
-    };
-    if hop != logical.as_interned() {
-      return (error == ErrorKind::NotFound && link.parent()?.is_dir()).then_some(Self::Missing);
+    let (_, hops) = resolved.split_first()?;
+    if !matches!(hops, [hop] if hop == logical.as_interned()) {
+      // The output directory can be absent even though all directory links resolve.
+      return (error == ErrorKind::NotFound
+        && !hops.is_empty()
+        && hops.iter().all(|hop| hop.is_dir()))
+      .then_some(Self::Missing);
     }
     match error {
       ErrorKind::NotADirectory => return Some(Self::Unreachable),
@@ -122,7 +124,7 @@ impl SubscriptionState {
       let Some(old) = self.lock_logical().files.get(&logical).cloned() else {
         continue;
       };
-      if !matches!(old.hops(), [hop] if hop.as_interned() == &path) {
+      if !old.hops().iter().any(|hop| hop.as_interned() == &path) {
         continue;
       }
       let Some((new, target_state)) = batch.resolve_file_link(&logical, &old).await else {
@@ -132,15 +134,20 @@ impl SubscriptionState {
         self.reset();
         changed = true;
       }
-      if let Some(target) = new.target(&logical) {
+      new.for_each_target(&logical, |target| {
+        if old.contains_target(&logical, target) {
+          return;
+        }
         batch.attach_entry_target(target, WatcherSubKind::File, &logical, batch.start_ms);
-        if matches!(target_state, FileLinkTarget::Missing) {
+        if matches!(target_state, FileLinkTarget::Missing) && new.target(&logical) == Some(target) {
           dangling_links.push((target.to_owned(), logical.clone()));
         }
-      }
-      if let Some(target) = old.target(&logical) {
-        batch.detach_entry_target(LogicalEntryKind::File, target.to_owned(), &logical);
-      }
+      });
+      old.for_each_target(&logical, |target| {
+        if !new.contains_target(&logical, target) {
+          batch.detach_entry_target(LogicalEntryKind::File, target.to_owned(), &logical);
+        }
+      });
       self.lock_logical().files.insert(logical, new);
     }
     if !changed {
@@ -172,7 +179,7 @@ impl<'a> UpdateBatch<'a> {
         self.filter_targets(logical, false, &resolved).await
       }
     };
-    if new.hops() != old.hops() || new.target(logical) == old.target(logical) {
+    if new.hops() == old.hops() && new.target(logical) == old.target(logical) {
       return None;
     }
     Some((new, target_state))
