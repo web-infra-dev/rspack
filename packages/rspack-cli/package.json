@@ -1,6 +1,6 @@
 {
   "name": "@rspack/cli",
-  "version": "2.3.7",
+  "version": "2.4.0-beta.0",
   "description": "CLI for rspack",
   "homepage": "https://rspack.rs",
   "bugs": "https://github.com/web-infra-dev/rspack/issues",
@@ -48,7 +48,7 @@
     "typescript": "catalog:"
   },
   "peerDependencies": {
-    "@rspack/core": "^2.3.0-0",
+    "@rspack/core": "^2.4.0-0",
     "@rspack/dev-server": "^2.0.0-0"
   },
   "peerDependenciesMeta": {
