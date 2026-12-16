@@ -1,0 +1,5 @@
+<%- include_template(_template_prefix + "_link_runtime") %>
+<% if (_with_loading) { %><%- include_template(_template_prefix + "_with_loading") %><% } else { %>// no chunk loading<% } %>
+<% if (_with_hmr) { %><%- include_template(_template_prefix + "_with_hmr") %><% } else { %>// no hmr<% } %>
+<% if (_with_prefetch) { %><%- include_template(_template_prefix + "_with_prefetch") %><% } else { %>// no prefetch<% } %>
+<% if (_with_preload) { %><%- include_template(_template_prefix + "_with_preload") %><% } else { %>// no preload<% } %>

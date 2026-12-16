@@ -20,7 +20,7 @@ import { PackageManagerTabs } from '@theme';
 
 Rspack 在 dev 模式下默认开启了 HMR，你也可以在 Rspack 配置中设置 `devServer.hot` 选项来关闭 HMR。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     hot: false,
@@ -36,7 +36,7 @@ export default {
 
 开发服务器内置代理能力。你可以在 Rspack 配置中添加 `devServer.proxy` 选项来代理匹配的请求。该功能基于 [http-proxy-middleware](https://github.com/chimurai/http-proxy-middleware) 实现。例如我们可以通过如下方式将 `/api` 代理到 `http://localhost:3000`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     proxy: [

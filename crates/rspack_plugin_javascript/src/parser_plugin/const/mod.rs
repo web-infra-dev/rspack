@@ -17,7 +17,7 @@ pub struct ConstPlugin;
 const RESOURCE_FRAGMENT: &str = "__resourceFragment";
 const RESOURCE_QUERY: &str = "__resourceQuery";
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
   fn expression_logical_operator(
     &self,
@@ -106,8 +106,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
         parser
           .resource_data
           .query()
-          .map(ToOwned::to_owned)
-          .unwrap_or_default(),
+          .map_or_default(ToOwned::to_owned),
         start,
         end,
       )),
@@ -115,8 +114,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
         parser
           .resource_data
           .fragment()
-          .map(ToOwned::to_owned)
-          .unwrap_or_default(),
+          .map_or_default(ToOwned::to_owned),
         start,
         end,
       )),

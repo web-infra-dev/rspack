@@ -51,7 +51,7 @@ Lazy compilation 是一个提升启动性能的良好手段，它可以按需编
 
 在开启 lazy compilation 后，Rspack 会将「页面入口」和「dynamic import」作为分割点，例如：
 
-```js title="src/a.js"
+```js filename="src/a.js"
 if (someCondition) {
   import('./b.js');
 }
@@ -69,7 +69,7 @@ if (someCondition) {
 
 现在，你可以通过 [experiments.lazyCompilation](/config/lazy-compilation) 配置项来开启懒编译功能：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';
 
 export default {
@@ -91,7 +91,7 @@ export default {
 
 在接入 css-module-lexer 后，Rspack 能够支持更复杂的 CSS Modules 语法，对齐了 webpack 的 `css-loader` 的行为。比如能够支持以下 CSS Modules 语法：
 
-```css title="style.module.css"
+```css filename="style.module.css"
 :local(.parent):global(.child) > ul {
   color: red;
 }

@@ -163,7 +163,7 @@ impl ExternalsPlugin {
       css_import_conditions: dependency
         .as_any()
         .downcast_ref::<CssImportDependency>()
-        .map(|dependency| dependency.render_condition().clone()),
+        .and_then(CssImportDependency::merged_render_condition),
     };
 
     let external_module_type = r#type.unwrap_or(external_module_type);
@@ -261,13 +261,9 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
         let result = f(ExternalItemFnCtx {
           context: context.to_string(),
           request: request.to_string(),
-          dependency_type: dependency.category().to_string(),
+          dependency_type: dependency.category().as_str().to_owned(),
           context_info: ContextInfo {
-            issuer: data
-              .issuer
-              .clone()
-              .map(|i| i.to_string())
-              .unwrap_or_default(),
+            issuer: data.issuer.as_deref().unwrap_or_default().to_owned(),
             issuer_layer: data.issuer_layer.clone(),
           },
           resolve_options_with_dependency_type: ResolveOptionsWithDependencyType {

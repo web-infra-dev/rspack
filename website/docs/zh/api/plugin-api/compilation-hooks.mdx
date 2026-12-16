@@ -457,6 +457,8 @@ type ExecuteModuleContext = {
 
 当所有模块都没有错误地构建完成时调用。
 
+此 hook 中的模块图结构已固定。如需重写模块内容并调用 `compilation.rebuildModule`，请使用 [`compiler.hooks.finishMake`](/api/plugin-api/compiler-hooks#finishmake)。
+
 - **类型：** `AsyncSeriesHook<[Iterable<Module>]>`
 - **参数：**
   - `Iterable<Module>`：模块实例的可迭代对象
@@ -576,7 +578,7 @@ type ExecuteModuleContext = {
 
 可在此修改 Rspack 运行时依赖集合，以添加所需的内置 [Rspack 运行时模块](/misc/glossary#rspack-runtime-module)：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: './index.js',
   plugins: [
@@ -598,7 +600,7 @@ export default {
 };
 ```
 
-```js title="index.js"
+```js filename="index.js"
 // 将打印 compilation 的哈希值
 console.log(__webpack_require__.h());
 ```
@@ -614,7 +616,7 @@ console.log(__webpack_require__.h());
 
 可在此修改 Rspack 运行时依赖集合，以添加所需的内置模块，也可通过 [`compilation.addRuntimeModule`](/api/javascript-api/compilation#addruntimemodule) 添加自定义模块：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: './index.js',
   plugins: [
@@ -652,7 +654,7 @@ export default {
 };
 ```
 
-```js title="index.js"
+```js filename="index.js"
 // 将打印 "/subpath/index.js"
 console.log(__webpack_require__.mock('index.js'));
 ```
@@ -668,7 +670,7 @@ console.log(__webpack_require__.mock('index.js'));
 
 可通过 `source` 字段修改该 Rspack 运行时模块生成的代码。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     {
@@ -694,7 +696,7 @@ export default {
 };
 ```
 
-```js title="index.js"
+```js filename="index.js"
 // 将打印 "/override/public/path"
 console.log(__webpack_require__.p);
 ```

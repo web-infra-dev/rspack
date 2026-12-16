@@ -1,0 +1,34 @@
+@value animName: globalPulse;
+@value counterName: globalCounter;
+@value containerName: globalContainer;
+@value containerWidth: 400px;
+
+.global-at-rules {
+	animation: animName 2s linear;
+	list-style: counterName;
+	container-name: containerName;
+}
+
+@keyframes animName {
+	from { opacity: 0; }
+}
+
+@-webkit-keyframes animName {
+	from { opacity: 0; }
+}
+
+@counter-style counterName {
+	system: cyclic;
+	symbols: "*";
+}
+
+@counter-style plainGlobalCounter {
+	system: cyclic;
+	symbols: "+";
+}
+
+@container containerName (min-width: containerWidth) {
+	.in-global-container {
+		color: red;
+	}
+}

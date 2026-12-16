@@ -1,13 +1,17 @@
 //! Test public APIs
 
-use std::{env, path::PathBuf};
+use std::env;
 
+use rspack_paths::AssertUtf8;
 use rspack_resolver::{
   EnforceExtension, ModuleType, Resolution, ResolveContext, ResolveOptions, Resolver,
+  Utf8PathBuf as PathBuf,
 };
 
 fn dir() -> PathBuf {
-  env::current_dir().expect("current dir should be accessible")
+  env::current_dir()
+    .expect("current dir should be accessible")
+    .assert_utf8()
 }
 
 async fn resolve(specifier: &str) -> Resolution {
@@ -16,6 +20,17 @@ async fn resolve(specifier: &str) -> Resolution {
     .resolve(path, specifier)
     .await
     .expect("specifier should resolve")
+}
+
+#[tokio::test]
+async fn escaped_hash_in_path_and_query() {
+  let resolution = resolve("./fixtures/enhanced_resolve/test/fixtures/\0#/a.js?q\0#x#f").await;
+  assert_eq!(
+    resolution.path(),
+    dir().join("fixtures/enhanced_resolve/test/fixtures/#/a.js")
+  );
+  assert_eq!(resolution.query(), Some("?q\0#x"));
+  assert_eq!(resolution.fragment(), Some("#f"));
 }
 
 #[tokio::test]
@@ -111,9 +126,6 @@ async fn options_api() {
 #[tokio::test]
 async fn windows_dos_device_paths() {
   let tests_dir = dir().join("tests");
-  let tests_dir = tests_dir
-    .to_str()
-    .expect("resolver test directory should be UTF-8");
   let contexts = [
     PathBuf::from(format!(r"\\?\{tests_dir}")),
     PathBuf::from(format!(r"\\.\{tests_dir}")),
@@ -131,7 +143,7 @@ async fn windows_dos_device_paths() {
       .expect("relative request should resolve from a DOS device path");
     assert_eq!(resolution.path(), expected.as_path());
 
-    let request = format!("{}?foo=bar#fragment", expected.display());
+    let request = format!("{expected}?foo=bar#fragment");
     let resolution = resolver
       .resolve(dir(), &request)
       .await

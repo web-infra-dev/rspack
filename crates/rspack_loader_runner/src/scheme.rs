@@ -33,6 +33,17 @@ impl Scheme {
   pub fn is_https(&self) -> bool {
     matches!(self, Self::Https)
   }
+
+  pub fn as_str(&self) -> &str {
+    match self {
+      Self::None => "",
+      Self::Data => "data",
+      Self::File => "file",
+      Self::Http => "http",
+      Self::Https => "https",
+      Self::Custom(value) => value,
+    }
+  }
 }
 
 impl From<&str> for Scheme {
@@ -48,94 +59,43 @@ impl From<&str> for Scheme {
     } else if value.eq_ignore_ascii_case("https") {
       Self::Https
     } else {
-      Self::Custom(value.to_string())
-    }
-  }
-}
-
-impl Scheme {
-  pub fn as_str(&self) -> &str {
-    match self {
-      Self::None => "",
-      Self::Data => "data",
-      Self::File => "file",
-      Self::Http => "http",
-      Self::Https => "https",
-      Self::Custom(v) => v,
+      Self::Custom(value.to_owned())
     }
   }
 }
 
 impl fmt::Display for Scheme {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "{}", self.as_str())
+    f.write_str(self.as_str())
   }
 }
 
-const BACK_SLASH: char = '\\';
-const SLASH: char = '/';
-const A_LOWER_CASE: char = 'a';
-const Z_LOWER_CASE: char = 'z';
-const A_UPPER_CASE: char = 'A';
-const Z_UPPER_CASE: char = 'Z';
-const ZERO: char = '0';
-const NINE: char = '9';
-const PLUS: char = '+';
-const HYPHEN: char = '-';
-const COLON: char = ':';
-const HASH: char = '#';
-const QUERY: char = '?';
-
 pub fn get_scheme(specifier: &str) -> Scheme {
-  // Fast path: most modules don't have a scheme
-  let bytes = specifier.as_bytes();
-  if memchr::memchr(b':', bytes).is_none() {
+  let [first, rest @ ..] = specifier.as_bytes() else {
+    return Scheme::None;
+  };
+  if !first.is_ascii_alphabetic() {
     return Scheme::None;
   }
 
-  let mut chars = specifier.chars().enumerate().peekable();
+  // A single letter before ':' can be a Windows drive.
+  if let [b':', tail @ ..] = rest {
+    return match tail.first() {
+      None | Some(b'/' | b'\\' | b'?' | b'#') => Scheme::None,
+      Some(_) => Scheme::from(&specifier[..1]),
+    };
+  }
 
-  // First char maybe only a letter
-  let start = chars.next();
-  if start.is_none()
-    || matches!(start, Some((_, c)) if (c < A_LOWER_CASE || c > Z_LOWER_CASE) && (c < A_UPPER_CASE || c > Z_UPPER_CASE))
+  let Some(end) = memchr::memchr(b':', rest) else {
+    return Scheme::None;
+  };
+  if !rest[..end]
+    .iter()
+    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-'))
   {
     return Scheme::None;
   }
-
-  let mut next = chars.next();
-  while let Some((_, ch)) = next
-    && ((ch >= A_LOWER_CASE && ch <= Z_LOWER_CASE)
-      || (ch >= A_UPPER_CASE && ch <= Z_UPPER_CASE)
-      || (ch >= ZERO && ch <= NINE)
-      || ch == PLUS
-      || ch == HYPHEN)
-  {
-    if chars.peek().is_none() {
-      return Scheme::None;
-    }
-    next = chars.next();
-  }
-
-  // Scheme must end with colon
-  let maybe_colon = next;
-  if maybe_colon.is_none() || matches!(maybe_colon, Some((_, c)) if c != COLON) {
-    return Scheme::None;
-  }
-
-  // Check for Windows absolute path
-  // https://url.spec.whatwg.org/#url-miscellaneous
-  let (i, _) = maybe_colon.expect("should not be None");
-  if i == 1 {
-    let next_ch = chars.next();
-    if next_ch.is_none()
-      || matches!(next_ch, Some((_, ch)) if ch == BACK_SLASH || ch == SLASH || ch == HASH || ch == QUERY)
-    {
-      return Scheme::None;
-    }
-  }
-
-  Scheme::from(&specifier[..i])
+  Scheme::from(&specifier[..end + 1])
 }
 
 #[cfg(test)]

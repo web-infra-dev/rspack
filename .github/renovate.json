@@ -12,7 +12,8 @@
     "**/fixtures/**",
     "**/no-override-loaded/**",
     "**/share-plugin-dual-mode/**",
-    "**/resolve-plugin-context/**"
+    "**/resolve-plugin-context/**",
+    "tests/rspack-test/serialCases/container-1-5/*/package.json"
   ],
   "labels": ["dependencies"],
   "packageRules": [
@@ -54,9 +55,10 @@
       "matchPackageNames": ["napi{/,}**", "@napi-rs/{/,}**"]
     },
     {
-      "groupName": "emnapi",
+      "description": "Update emnapi manually to match the peer dependencies of @napi-rs/wasm-runtime.",
       "matchManagers": ["npm"],
-      "matchPackageNames": ["emnapi", "/^@emnapi\\//"]
+      "matchPackageNames": ["emnapi", "/^@emnapi\\//"],
+      "enabled": false
     },
     {
       "description": "Group non-major Rstack npm package updates.",
@@ -108,16 +110,14 @@
         "miette",
         "mimalloc",
         "rkyv",
-        "inventory",
-        "rspack-sources"
+        "inventory"
       ],
       "enabled": false
     },
     {
-      "groupName": "ignored indexmap",
+      "description": "Keep pnp at 0.12.11 until swc_config supports regress 0.12 to avoid duplicate regress versions and binary size growth.",
       "matchManagers": ["cargo"],
-      "matchFileNames": ["crates/rspack_plugin_css/Cargo.toml"],
-      "matchPackageNames": ["indexmap"],
+      "matchPackageNames": ["pnp"],
       "enabled": false
     },
     {

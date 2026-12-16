@@ -27,7 +27,6 @@ mimalloc = { workspace = true, features = ["v3"] }
 
 [dev-dependencies]
 # Make rust analyzer happy
-async-trait                = { workspace = true }
 rspack                     = { workspace = true, features = ["codspeed", "full"] }
 rspack_cacheable           = { workspace = true }
 rspack_collections         = { workspace = true }
@@ -36,6 +35,7 @@ rspack_error               = { workspace = true }
 rspack_fs                  = { workspace = true }
 rspack_hash                = { workspace = true }
 rspack_javascript_compiler = { workspace = true, features = ["codspeed"] }
+rspack_paths               = { workspace = true }
 rspack_plugin_javascript   = { workspace = true }
 rspack_plugin_split_chunks = { workspace = true }
 rspack_regex               = { workspace = true }
@@ -63,7 +63,9 @@ harness = false
 name    = "walltime"
 
 [package.metadata.cargo-shear]
-ignored = ["rspack_cacheable"]
+# Linked from benches/walltime_groups/bundle.rs via #[path].
+ignored       = ["rspack_cacheable"]
+ignored-paths = ["benches/groups/bundle/threejs_10x.rs"]
 
 [lints]
 workspace = true

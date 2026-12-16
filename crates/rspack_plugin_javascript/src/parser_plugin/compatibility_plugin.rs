@@ -44,16 +44,7 @@ impl CompatibilityPlugin {
     ident_span: Span,
     in_short_hand: bool,
   ) -> Option<bool> {
-    let ident_name = parser
-      .ast
-      .ast
-      .get_utf8(
-        parser
-          .ast
-          .ast
-          .source_slice(ident_span.start, ident_span.end),
-      )
-      .to_string();
+    let ident_name = &parser.ast.ast.source()[ident_span.start as usize..ident_span.end as usize];
     let tag_info = parser
       .definitions_db
       .expect_get_mut_tag_info(parser.current_tag_info?)
@@ -170,7 +161,7 @@ impl CompatibilityPlugin {
   }
 }
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CompatibilityPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, ast: Program) -> Option<bool> {
     if ast.hashbang(parser.ast.ast).is_some() {

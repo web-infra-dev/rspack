@@ -2,36 +2,32 @@ use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_core::{
-  BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta, ChunkGraph, ChunkUkey,
-  CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock, DependenciesBlockData,
-  FactoryMetaStore, FreezeLock, LibIdentOptions, Module, ModuleArgument,
-  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleType, NeedBuildContext,
-  RuntimeGlobals, RuntimeSpec, SourceType, impl_module_meta_info, impl_source_map_config,
-  module_update_hash,
-  rspack_sources::{BoxSource, RawStringSource, SourceExt},
+  BoxDependency, BoxModule, BuildContext, ChunkGraph, ChunkUkey, CodeGenerationResultBuilder,
+  Compilation, Context, DependenciesBlock, DependenciesBlockData, FactoryMetaStore,
+  LibIdentOptions, Module, ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext,
+  ModuleGraph, ModuleIdentifier, ModuleType, NeedBuildContext, RuntimeGlobals, RuntimeSpec,
+  SourceType, impl_module_state, module_update_hash,
+  rspack_sources::{RawStringSource, SourceExt},
   runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
-use rspack_util::{itoa, source_map::SourceMapKind};
+use rspack_util::itoa;
 
 use super::fallback_item_dependency::FallbackItemDependency;
 use crate::utils::{json_stringify, module_identifier_namespace};
 
-#[impl_source_map_config]
 #[cacheable]
 #[derive(Debug)]
 pub struct FallbackModule {
-  dependencies_block: DependenciesBlockData,
   identifier: ModuleIdentifier,
   readable_identifier: String,
   lib_ident: String,
   requests: Vec<String>,
   factory_meta: FactoryMetaStore,
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
+  build_result: ModuleBuildResultState,
 }
 
 impl FallbackModule {
@@ -47,44 +43,27 @@ impl FallbackModule {
         .expect("should have at one more requests in FallbackModule"),
       requests_len_minus_one
     );
+    let mut build_result = ModuleBuildResultState::default();
+    build_result.get_mut().build_info_mut().strict = true;
     Self {
-      dependencies_block: Default::default(),
       identifier: ModuleIdentifier::from(identifier.as_str()),
       readable_identifier: identifier,
       lib_ident,
       requests,
       factory_meta: Default::default(),
-      build_info: BuildInfo {
-        strict: true,
-        ..Default::default()
-      }
-      .into(),
-      build_meta: Default::default(),
-      source_map_kind: SourceMapKind::empty(),
+      build_result,
     }
-  }
-}
-
-impl Identifiable for FallbackModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
-
-impl DependenciesBlock for FallbackModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
   }
 }
 
 #[cacheable_dyn]
 #[async_trait]
 impl Module for FallbackModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
 
   fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     self.requests.len() as f64 * 5.0 + 42.0
@@ -96,10 +75,6 @@ impl Module for FallbackModule {
 
   fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
     &[SourceType::JavaScript]
-  }
-
-  fn source(&self) -> Option<&BoxSource> {
-    None
   }
 
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
@@ -120,8 +95,8 @@ impl Module for FallbackModule {
     )
   }
 
-  async fn need_build(&self, _context: &NeedBuildContext<'_>) -> Result<bool> {
-    Ok(self.build_info.frozen().is_none())
+  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
+    Ok(context.force_build)
   }
 
   async fn build(
@@ -129,17 +104,15 @@ impl Module for FallbackModule {
     _build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    let mut dependencies: Vec<BoxDependency> = Vec::new();
-    for request in &self.requests {
-      dependencies.push(BoxDependency::new(FallbackItemDependency::new(
-        request.clone(),
-      )))
-    }
+    let dependencies = self
+      .requests
+      .iter()
+      .cloned()
+      .map(FallbackItemDependency::new)
+      .map(BoxDependency::new);
 
-    Ok(
-      BoxModule::new(self)
-        .with_dependencies(dependencies.into_iter().map(Into::into).collect(), vec![]),
-    )
+    self.build_result.get_mut().dependencies_block = DependenciesBlockData::new(dependencies, []);
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("FallbackModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]

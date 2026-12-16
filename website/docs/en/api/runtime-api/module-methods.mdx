@@ -111,6 +111,10 @@ loadLocale('english');
 
 Rspack can now find and bundle the `.json` files under `./locale`. When your application runs, `loadLocale('english')` loads `./locale/english.json`, and `loadLocale('german')` loads `./locale/german.json`, provided those files exist when you build the application.
 
+To tell Rspack to skip an `import(path)` with a fully dynamic path, write `import(/* rspackIgnore: true */ path)`. The runtime then handles the import directly.
+
+If the `import(path)` call is inside a third-party package, add a rule to `module.rules` that matches the package and set the rule's [`parser.importDynamic`](/config/module-parser#javascriptimportdynamic) to `false`. See [Solid's hydration module example](/guide/integrations/solid#load-hydration-modules).
+
 ### Magic comments in import() \{#magic-comments}
 
 <ApiMeta specific={['Rspack', 'Webpack']} />
@@ -581,7 +585,7 @@ const defaultMimeRules = [
 
 You can also use [rules[].mimetype](/config/module-rules#rulesmimetype) to extend the matching rules for Data URI modules, for example, to add custom loaders for `text/javascript`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [

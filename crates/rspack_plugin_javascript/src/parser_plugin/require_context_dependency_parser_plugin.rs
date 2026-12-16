@@ -1,6 +1,5 @@
 use rspack_core::{
-  BoxDependency, ContextMode, ContextOptions, DependencyCategory, get_context,
-  try_convert_str_to_context_mode,
+  BoxDependency, ContextMode, ContextOptions, DependencyCategory, try_convert_str_to_context_mode,
 };
 use rspack_error::Error;
 use rspack_regex::RspackRegex;
@@ -18,7 +17,7 @@ use crate::{
 
 pub struct RequireContextDependencyParserPlugin;
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireContextDependencyParserPlugin {
   fn call(
     &self,
@@ -101,8 +100,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireContextDependencyParserPl
         pattern: reg_exp.into(),
         category: DependencyCategory::CommonJS,
         request: request_expr.string().to_owned(),
-        context: get_context(parser.resource_data).to_string(),
-        compiler_context: parser.compiler_options.context.clone(),
         start: expr.span(ast).real_lo(),
         end: expr.span(ast).real_hi(),
         ..Default::default()

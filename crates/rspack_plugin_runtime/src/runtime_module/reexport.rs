@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 static REEXPORT_TEMPLATE: &str = include_str!("runtime/reexport.ejs");
@@ -32,27 +32,12 @@ impl RuntimeModule for ReexportRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(self.id().to_string(), REEXPORT_TEMPLATE.to_string())]
-  }
+  runtime_module_template!(source = REEXPORT_TEMPLATE);
 
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
-    let environment = context.compilation.options.output.environment;
-    let supports_const = environment.supports_const();
-    let getter = if environment.supports_arrow_function() && supports_const {
-      "() => source[key]"
-    } else {
-      "function(key) { return source[key]; }.bind(0, key)"
-    };
-    context.runtime_template.render(
-      self.id(),
-      Some(serde_json::json!({
-        "_key_decl": if supports_const { "const" } else { "var" },
-        "_getter": getter,
-      })),
-    )
+    context.runtime_template.render(self.id(), None)
   }
 }

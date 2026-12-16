@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use css_module_lexer::{Dependency, Lexer, Mode, Range, Warning, collect_dependencies};
+use css_module_lexer::{
+  Dependency, Lexer, LocalIdentKind, Mode, Range, Warning, collect_dependencies,
+};
 use indoc::indoc;
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -42,7 +44,11 @@ impl LocalByDefault {
           );
           index = range.end;
         }
-        Dependency::LocalKeyframes { name, range } => {
+        Dependency::LocalIdent {
+          kind: LocalIdentKind::Keyframes,
+          name,
+          range,
+        } => {
           if local_alias.contains(*name) {
             continue;
           }
@@ -54,7 +60,11 @@ impl LocalByDefault {
           );
           index = range.end;
         }
-        Dependency::LocalKeyframesDecl { range, .. } => {
+        Dependency::LocalIdentDecl {
+          kind: LocalIdentKind::Keyframes,
+          range,
+          ..
+        } => {
           result += Lexer::slice_range(input, &Range::new(index, range.start))
             .expect("test setup must produce the expected value");
           add_local(

@@ -255,6 +255,7 @@ struct PendingNameRequest {
 
 // Keep each N-API payload bounded while amortizing the fixed cost of crossing into JavaScript.
 const JS_CHUNK_NAME_BATCH_SIZE: usize = 128;
+const PARALLEL_MODULE_GROUP_THRESHOLD: usize = 1024;
 
 pub(super) fn cache_group_uses_intersections(
   cache_group: &CacheGroup,
@@ -1431,93 +1432,138 @@ impl SplitChunksPlugin {
   ) {
     // remove all modules from other entries and update size
     let placed_chunk_mask = placed_module_chunks.chunk_mask();
-    let keys_of_invalid_group = module_group_map
-      .par_iter_mut()
-      .map_init(Vec::new, |duplicated_modules, (key, other_module_group)| {
-        // Keep the exact intersection order, but reuse this job's temporary
-        // storage across groups instead of allocating for every intersection.
-        duplicated_modules.clear();
-        if !other_module_group.may_have_chunks_in_mask(placed_chunk_mask) {
-          return None;
-        }
-        let cache_group = other_module_group.get_cache_group(&self.cache_groups);
-        match other_module_group.update_candidate(
-          placed_module_chunks,
-          cache_group,
-          module_sizes,
-          duplicated_modules,
-        ) {
-          CandidateUpdate::Unchanged => return None,
-          CandidateUpdate::Discard => return Some(key.clone()),
-          CandidateUpdate::Updated => {}
-        }
-
-        if other_module_group.modules.is_empty() {
-          tracing::trace!(
-            "{key} is deleted for having empty modules",
-          );
-          return Some(key.clone());
-        }
-
-        tracing::trace!("other_module_group: {other_module_group:#?}");
-        tracing::trace!("placed_module_chunks: {placed_module_chunks:#?}");
-
-        // Since we removed some modules and chunks from the `other_module_group`. There are chances
-        // that the `min_chunks` and `min_size` validation is not satisfied anymore.
-
-        // Validate `min_size` again
-        if remove_min_size_violating_modules(key, other_module_group, cache_group, module_sizes) {
-          tracing::trace!(
-            "{key} is deleted for violating min_size {:#?}",
-            cache_group.min_size,
-          );
-          return Some(key.clone());
-        }
-
-        other_module_group.rebuild_chunks();
-
-        // Validate `min_chunks` again
-        if other_module_group.chunks.len() < cache_group.min_chunks as usize {
-          tracing::trace!(
-            "{key} is deleted for each_module_group.chunks.len()({:?}) < cache_group.min_chunks({:?})",
-            other_module_group.chunks.len(),
-            cache_group.min_chunks
-          );
-          return Some(key.clone());
-        }
-
-        let chunks_len = other_module_group.chunks.len();
-        if !Self::check_min_size_reduction(
-          other_module_group.get_sizes(module_sizes),
-          &cache_group.min_size_reduction,
-          chunks_len,
-        ) {
-          // Deleting one source type can temporarily leave another below
-          // minSizeReduction. Further native placements may remove that type;
-          // keep the remaining candidate in place when another type still fits.
-          if other_module_group.can_recover(cache_group, module_sizes, chunks_len) {
-            other_module_group.set_selectable(false);
-            other_module_group.mark_placement_changed();
-            return None;
-          }
-          tracing::trace!(
-            "{key} is deleted for violating min_size {:#?}",
-            cache_group.min_size,
-          );
-          return Some(key.clone());
-        }
-
-        other_module_group.set_selectable(true);
-        None
+    let candidates = module_group_map
+      .values()
+      .enumerate()
+      .filter_map(|(index, module_group)| {
+        module_group
+          .may_have_chunks_in_mask(placed_chunk_mask)
+          .then_some(index)
       })
-      .filter_map(std::convert::identity)
+      .take(PARALLEL_MODULE_GROUP_THRESHOLD)
       .collect::<Vec<_>>();
+    let keys_of_invalid_group = if candidates.len() < PARALLEL_MODULE_GROUP_THRESHOLD {
+      let mut duplicated_modules = Vec::new();
+      candidates
+        .into_iter()
+        .filter_map(|index| {
+          let (key, other_module_group) = module_group_map
+            .get_index_mut(index)
+            .expect("candidate index should be valid");
+          self
+            .is_invalid_after_placement(
+              key,
+              other_module_group,
+              placed_module_chunks,
+              module_sizes,
+              &mut duplicated_modules,
+            )
+            .then(|| key.clone())
+        })
+        .collect::<Vec<_>>()
+    } else {
+      module_group_map
+        .par_iter_mut()
+        .map_init(Vec::new, |duplicated_modules, (key, other_module_group)| {
+          (other_module_group.may_have_chunks_in_mask(placed_chunk_mask)
+            && self.is_invalid_after_placement(
+              key,
+              other_module_group,
+              placed_module_chunks,
+              module_sizes,
+              duplicated_modules,
+            ))
+          .then(|| key.clone())
+        })
+        .filter_map(std::convert::identity)
+        .collect::<Vec<_>>()
+    };
 
     let removed = keys_of_invalid_group
       .into_iter()
       .filter_map(|key| module_group_map.swap_remove(&key))
       .collect::<Vec<_>>();
-    removed.into_par_iter().for_each(drop);
+    if removed.len() >= PARALLEL_MODULE_GROUP_THRESHOLD {
+      removed.into_par_iter().for_each(drop);
+    }
+  }
+
+  fn is_invalid_after_placement(
+    &self,
+    key: &ModuleGroupKey,
+    other_module_group: &mut ModuleGroup,
+    placed_module_chunks: &ModuleChunkMap,
+    module_sizes: &ModuleSizes,
+    duplicated_modules: &mut Vec<ModuleIdentifier>,
+  ) -> bool {
+    duplicated_modules.clear();
+    let cache_group = other_module_group.get_cache_group(&self.cache_groups);
+    match other_module_group.update_candidate(
+      placed_module_chunks,
+      cache_group,
+      module_sizes,
+      duplicated_modules,
+    ) {
+      CandidateUpdate::Unchanged => return false,
+      CandidateUpdate::Discard => return true,
+      CandidateUpdate::Updated => {}
+    }
+
+    if other_module_group.modules.is_empty() {
+      tracing::trace!("{key} is deleted for having empty modules");
+      return true;
+    }
+
+    tracing::trace!("other_module_group: {other_module_group:#?}");
+    tracing::trace!("placed_module_chunks: {placed_module_chunks:#?}");
+
+    // Since we removed some modules and chunks from the `other_module_group`. There are chances
+    // that the `min_chunks` and `min_size` validation is not satisfied anymore.
+
+    // Validate `min_size` again
+    if remove_min_size_violating_modules(key, other_module_group, cache_group, module_sizes) {
+      tracing::trace!(
+        "{key} is deleted for violating min_size {:#?}",
+        cache_group.min_size,
+      );
+      return true;
+    }
+
+    other_module_group.rebuild_chunks();
+
+    // Validate `min_chunks` again
+    if other_module_group.chunks.len() < cache_group.min_chunks as usize {
+      tracing::trace!(
+        "{key} is deleted for each_module_group.chunks.len()({:?}) < cache_group.min_chunks({:?})",
+        other_module_group.chunks.len(),
+        cache_group.min_chunks
+      );
+      return true;
+    }
+
+    let chunks_len = other_module_group.chunks.len();
+    if !Self::check_min_size_reduction(
+      other_module_group.get_sizes(module_sizes),
+      &cache_group.min_size_reduction,
+      chunks_len,
+    ) {
+      // Deleting one source type can temporarily leave another below
+      // minSizeReduction. Further native placements may remove that type;
+      // keep the remaining candidate in place when another type still fits.
+      if other_module_group.can_recover(cache_group, module_sizes, chunks_len) {
+        other_module_group.set_selectable(false);
+        other_module_group.mark_placement_changed();
+        return false;
+      }
+      tracing::trace!(
+        "{key} is deleted for violating min_size {:#?}",
+        cache_group.min_size,
+      );
+      return true;
+    }
+
+    other_module_group.set_selectable(true);
+    false
   }
 }
 

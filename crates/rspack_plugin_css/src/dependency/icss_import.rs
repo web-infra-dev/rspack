@@ -49,6 +49,10 @@ impl CssIcssImportDependency {
     self.import_name.as_str()
   }
 
+  pub(crate) fn local_name(&self) -> &str {
+    self.local_name.as_str()
+  }
+
   pub fn set_source_order(&mut self, source_order: i32) {
     self.source_order = Some(source_order);
   }

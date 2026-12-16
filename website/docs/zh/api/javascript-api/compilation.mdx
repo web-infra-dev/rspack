@@ -272,6 +272,18 @@ compiler.hooks.compilation.tap('MyPlugin', (compilation) => {
   </CollapsePanel>
 </Collapse>
 
+### getAssetBuffer
+
+- **版本：** `>= 2.4.0`
+
+以 Node.js `Buffer` 的形式返回指定产物的内容。如果产物不存在或没有对应的 `Source`，则返回 `undefined`。
+
+计算哈希或压缩产物时，可以用这个方法直接读取字节，省去创建 JavaScript `Source` 对象的开销。每次调用都会返回独立的副本，修改返回的 `Buffer` 不会影响产物本身。
+
+```ts
+getAssetBuffer(name: string): Buffer | undefined;
+```
+
 ### getPath
 
 基于模板生成路径字符串，模板规则见 [文件名占位符](/config/filename-placeholders)。
@@ -448,7 +460,7 @@ addRuntimeModule(
 
 以下代码向 `"main"` chunk 添加一个 Rspack 运行时模块，用于定义 `__webpack_require__.mock`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: './index.js',
   plugins: [
@@ -498,6 +510,8 @@ export default {
 
 重新构建指定模块。
 
+此方法只能在 [`compiler.hooks.finishMake`](/api/plugin-api/compiler-hooks#finishmake) 中调用，不能在 `compilation.hooks.finishModules` 中调用。受当前架构限制，在 `finishModules` 中重建模块会导致增量构建异常。
+
 ```ts
 rebuildModule(m: Module, f: (err: Error | null, m: Module | null) => void): void;
 ```
@@ -505,24 +519,22 @@ rebuildModule(m: Module, f: (err: Error | null, m: Module | null) => void): void
 以下示例将重新构建结尾为 `a.js` 模块：
 
 ```js
-compiler.hooks.compilation.tap('MyPlugin', (compilation) => {
-  compilation.hooks.finishModules.tapPromise('MyPlugin', async (modules) => {
-    const oldModule = Array.from(modules).find((item) =>
-      item.resource?.endsWith('a.js'),
-    );
-    if (!oldModule) {
-      return;
-    }
+compiler.hooks.finishMake.tapPromise('MyPlugin', async (compilation) => {
+  const oldModule = Array.from(compilation.modules).find((item) =>
+    item.resource?.endsWith('a.js'),
+  );
+  if (!oldModule) {
+    return;
+  }
 
-    await new Promise((resolve, reject) => {
-      compilation.rebuildModule(oldModule, (err, rebuiltModule) => {
-        if (err) {
-          reject(err);
-          return;
-        }
-        console.log(`Rebuilt ${rebuiltModule.identifier()}.`);
-        resolve();
-      });
+  await new Promise((resolve, reject) => {
+    compilation.rebuildModule(oldModule, (err, rebuiltModule) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      console.log(`Rebuilt ${rebuiltModule.identifier()}.`);
+      resolve();
     });
   });
 });
@@ -743,7 +755,7 @@ class EntryManifestPlugin {
 
 清单以入口名称为键、文件名数组为值。例如，`main` 入口生成了入口脚本、独立的 Rspack 运行时和 CSS 文件时，清单可能如下：
 
-```json title="entrypoints.json"
+```json filename="entrypoints.json"
 {
   "main": ["runtime.js", "main.js", "main.css"]
 }
@@ -821,7 +833,9 @@ class EntryManifestPlugin {
 - `getOutgoingConnections(module)`：获取该模块对其他模块的引用，`connection.module` 是被引用的模块，可能为 `null`。
 - `getIncomingConnections(module)`：获取其他模块对该模块的引用，`connection.originModule` 是发起引用的模块，可能为 `null`。
 
-可以在模块构建完成后的 `finishModules` 钩子中查询这些依赖关系。例如，打印每个模块及其依赖的模块：
+可以在 `compiler.hooks.finishMake` 或 `compilation.hooks.finishModules` 中查询这些依赖关系。在 `make` 阶段构建模块图时，模块图暂不可访问。例如，在 `compilation.hooks.buildModule` 中查询模块图会抛出异常。可以在 `finishModules` 完成后，通过 `compilation.hooks.afterOptimizeModules` 等后续钩子查询导出信息或模块的异步状态。
+
+例如，打印每个模块及其依赖的模块：
 
 ```js
 compiler.hooks.compilation.tap('InspectModules', (compilation) => {

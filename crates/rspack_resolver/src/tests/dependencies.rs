@@ -4,7 +4,7 @@
 // webpack/rspack watchers can track non-existent node_modules dirs across multiple resolves.
 #[cfg(not(target_os = "windows"))]
 mod warm_cache_missing_dependencies {
-  use std::path::PathBuf;
+  use camino::Utf8PathBuf as PathBuf;
 
   use super::super::memory_fs::MemoryFS;
   use crate::{ResolveContext, ResolveOptions, ResolverGeneric};
@@ -59,7 +59,7 @@ mod warm_cache_missing_dependencies {
 
 #[cfg(not(target_os = "windows"))] // MemoryFS's path separator is always `/` so the test will not pass in windows.
 mod windows {
-  use std::path::PathBuf;
+  use camino::Utf8PathBuf as PathBuf;
 
   use super::super::memory_fs::MemoryFS;
   use crate::{InternedPath, InternedPathSet, ResolveContext, ResolveOptions, ResolverGeneric};
@@ -161,11 +161,11 @@ mod windows {
       assert_eq!(resolved, Ok(PathBuf::from(result)));
       let file_dependencies: InternedPathSet = file_dependencies
         .iter()
-        .map(|p| InternedPath::from(PathBuf::from(p)))
+        .map(|p| InternedPath::from(*p))
         .collect();
       let missing_dependencies: InternedPathSet = missing_dependencies
         .iter()
-        .map(|p| InternedPath::from(PathBuf::from(p)))
+        .map(|p| InternedPath::from(*p))
         .collect();
       assert_eq!(ctx.file_dependencies, file_dependencies, "{name}");
       assert_eq!(ctx.missing_dependencies, missing_dependencies, "{name}");

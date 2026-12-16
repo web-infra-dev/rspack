@@ -1,0 +1,13 @@
+<%# Keep the original separators supplied by each fragment.
+%>var readFileVmInstalledChunks = <% if (_with_hmr) { %><%- _hmr.state %> = <%- _hmr.state %> || <% } %><%- _initial_chunks %>;
+<% if (_with_on_chunk_load) { %><%- include_template(_template_prefix + "_with_on_chunk_load") %><% } %><%#
+%><% if (_with_loading || _with_external_install_chunk || _with_hmr) { %><%- include_template(_template_prefix + "_install") %><% } %><%#
+%><% if (_with_loading) { %>
+        // ReadFile + VM.run chunk loading for javascript"
+        <%- ENSURE_CHUNK_HANDLERS %>.readFileVm = function (chunkId, promises) {
+          <% if (_has_js) { %><%- include_template(_template_prefix + "_with_loading") %><% } else { %>readFileVmInstalledChunks[chunkId] = 0;<% } %>
+        };
+        <% } %><%#
+%><% if (_with_external_install_chunk) { %><%- include_template(_template_prefix + "_with_external_install_chunk") %><% } %><%#
+%><% if (_with_hmr) { %><%- include_template(_template_prefix + "_with_hmr") %><%- include_template(_template_prefix + "_hmr_runtime") %><% } %><%#
+%><% if (_with_hmr_manifest) { %><%- include_template(_template_prefix + "_with_hmr_manifest") %><% } %>

@@ -12,6 +12,10 @@ use swc_plugin_runner::runtime;
 const MODULE_SERIALIZATION_IDENTIFIER: &str = concat!("wasmtime", "-", "v36");
 
 static ENGINE: OnceCell<wasmtime::Engine> = OnceCell::new();
+static WASI_LINKER: OnceCell<wasmtime::Linker<WasmtimeTable>> = OnceCell::new();
+// Keep the common SWC host signatures registered with the shared engine.
+static I32_FUNC_TYPES: [[OnceCell<wasmtime::FuncType>; 2]; 9] =
+  [const { [const { OnceCell::new() }; 2] }; 9];
 
 #[derive(Clone, Copy, Debug)]
 pub struct WasmtimeRuntime;
@@ -55,6 +59,26 @@ fn init_engine() -> anyhow::Result<wasmtime::Engine> {
   wasmtime::Engine::new(&config)
 }
 
+fn swc_host_func_type(
+  engine: &wasmtime::Engine,
+  (params, results): (u8, u8),
+) -> wasmtime::FuncType {
+  let create = || {
+    wasmtime::FuncType::new(
+      engine,
+      (0..params).map(|_| wasmtime::ValType::I32),
+      (0..results).map(|_| wasmtime::ValType::I32),
+    )
+  };
+  if let Some(entry) = I32_FUNC_TYPES
+    .get(usize::from(params))
+    .and_then(|row| row.get(usize::from(results)))
+  {
+    return entry.get_or_init(create).clone();
+  }
+  create()
+}
+
 impl runtime::Runtime for WasmtimeRuntime {
   fn identifier(&self) -> &'static str {
     MODULE_SERIALIZATION_IDENTIFIER
@@ -72,6 +96,7 @@ impl runtime::Runtime for WasmtimeRuntime {
     Some(runtime::ModuleCache(Box::new(cache)))
   }
 
+  #[allow(clippy::disallowed_types)]
   unsafe fn load_cache(&self, path: &Path) -> Option<runtime::ModuleCache> {
     let module = std::fs::read(path).ok()?;
     let engine = ENGINE.get_or_try_init(init_engine).ok()?;
@@ -80,6 +105,7 @@ impl runtime::Runtime for WasmtimeRuntime {
     Some(runtime::ModuleCache(Box::new(cache)))
   }
 
+  #[allow(clippy::disallowed_types)]
   fn store_cache(&self, path: &Path, cache: &runtime::ModuleCache) -> anyhow::Result<()> {
     use std::io::{ErrorKind, Write};
 
@@ -143,19 +169,20 @@ impl runtime::Runtime for WasmtimeRuntime {
 
       wasi,
     };
-    let mut linker: wasmtime::Linker<WasmtimeTable> = wasmtime::Linker::new(engine);
+    // The WASI definitions obtain their context from the current store.
+    let mut linker = WASI_LINKER
+      .get_or_try_init(|| -> anyhow::Result<_> {
+        let mut linker = wasmtime::Linker::new(engine);
+        wasi_common::sync::add_to_linker(&mut linker, |t: &mut WasmtimeTable| &mut t.wasi)?;
+        Ok(linker)
+      })?
+      .clone();
     for (name, func) in imports {
-      let ty = wasmtime::FuncType::new(
-        engine,
-        (0..func.sign.0).map(|_| wasmtime::ValType::I32),
-        (0..func.sign.1).map(|_| wasmtime::ValType::I32),
-      );
+      let ty = swc_host_func_type(engine, func.sign);
       linker.func_new("env", &name, ty, move |caller, input, output| {
         wasmtime_func_call(caller, input, output, &func)
       })?;
     }
-
-    wasi_common::sync::add_to_linker(&mut linker, |t| &mut t.wasi)?;
 
     let mut store = wasmtime::Store::new(engine, table);
     let instance = linker.instantiate(&mut store, &module)?;

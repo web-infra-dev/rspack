@@ -25,7 +25,7 @@ pub fn track_server_component_changes(
     visited_modules.clear();
 
     let changed_server_components = changed_server_components_per_entry
-      .entry(entry_name.clone())
+      .entry(entry_name)
       .or_default();
 
     for entry_dependency_id in &entry_data.dependencies {
@@ -81,7 +81,7 @@ fn collect_changed_server_components(
     let Some(module) = compilation.module_by_identifier(&module_identifier) else {
       return;
     };
-    let Some(source) = module.source() else {
+    let Some(source) = module.build_result().source.as_ref() else {
       return;
     };
     let mut hasher = FxHasher::default();

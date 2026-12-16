@@ -5,8 +5,8 @@ use rspack_error::Diagnostic;
 use rustc_hash::FxHashSet;
 
 use crate::{
-  ArtifactExt, BuildDependency, DependencyId, DependencyRef, FactorizationArtifact, FactorizeInfo,
-  ModuleGraph, ModuleIdentifier, SideEffectsStateArtifact,
+  ArtifactExt, BuildDependency, DependencyId, FactorizationArtifact, FactorizeInfo, ModuleGraph,
+  ModuleIdentifier, SideEffectsStateArtifact,
   compilation::build_module_graph::{ModuleToLazyMake, module_build_cache::ModuleBuildCache},
   incremental::IncrementalPasses,
   incremental_info::IncrementalInfo,
@@ -19,16 +19,12 @@ pub struct BuildModuleGraphArtifact {
   // temporary data, used by subsequent steps of BuildModuleGraph, should be reset when rebuild.
   /// BuildModuleGraph stage affected modules.
   ///
-  /// This field will contain added modules, updated modules, removed modules.
+  /// Added and updated modules are present in the module graph.
   pub affected_modules: IncrementalInfo<ModuleIdentifier, BuildHasherDefault<IdentifierHasher>>,
   /// BuildModuleGraph stage affected dependencies.
   ///
   /// This field will contain added dependencies, updated dependencies, removed dependencies.
   pub affected_dependencies: IncrementalInfo<DependencyId>,
-  /// The modules which mgm.issuer() has been updated in cutout::fix_issuers.
-  ///
-  /// This field is empty on the initial compilation.
-  pub issuer_update_modules: IdentifierSet,
   /// Main-graph cache session for the current build; never recovered or persisted.
   pub(crate) module_build_cache: Option<ModuleBuildCache>,
 
@@ -63,7 +59,6 @@ impl BuildModuleGraphArtifact {
     Self {
       affected_modules: Default::default(),
       affected_dependencies: Default::default(),
-      issuer_update_modules: Default::default(),
       module_build_cache: None,
       module_graph: Default::default(),
       factorization_artifact: Default::default(),
@@ -84,15 +79,6 @@ impl BuildModuleGraphArtifact {
   }
   pub fn get_module_graph_mut(&mut self) -> &mut ModuleGraph {
     &mut self.module_graph
-  }
-
-  /// Add a dependency that has not been factorized in the current build.
-  ///
-  /// Replacing a dependency with the same id must also discard the previous
-  /// dependency's factorization result.
-  pub(crate) fn add_unfactorized_dependency(&mut self, dependency: DependencyRef) {
-    self.revoke_factorization(dependency.id());
-    self.module_graph.add_dependency_ref(dependency);
   }
 
   pub fn factorize_info(&self, dep_id: &DependencyId) -> Option<&FactorizeInfo> {
@@ -170,7 +156,6 @@ impl BuildModuleGraphArtifact {
     self
       .build_dependencies
       .remove_module_files(*module_identifier, &build_info.dependencies.build);
-    drop(build_info);
     self.make_failed_module.remove(module_identifier);
 
     // clean incoming & all_dependencies(outgoing) factorize info
@@ -196,7 +181,7 @@ impl BuildModuleGraphArtifact {
     }
 
     self.affected_modules.mark_as_remove(module_identifier);
-    self.issuer_update_modules.remove(module_identifier);
+    self.module_to_lazy_make.revoke_module(module_identifier);
     self.module_graph.revoke_module(module_identifier)
   }
 
@@ -258,7 +243,6 @@ impl BuildModuleGraphArtifact {
   pub fn reset_temporary_data(&mut self) {
     self.affected_modules.reset();
     self.affected_dependencies.reset();
-    self.issuer_update_modules.clear();
     self.side_effects_state_artifact = Default::default();
 
     self.file_dependencies.reset_incremental_info();
@@ -270,6 +254,11 @@ impl BuildModuleGraphArtifact {
   pub fn built_modules(&self) -> impl Iterator<Item = &ModuleIdentifier> {
     self.affected_modules.active()
   }
+
+  pub fn built_modules_len(&self) -> usize {
+    self.affected_modules.added().len() + self.affected_modules.updated().len()
+  }
+
   pub fn revoked_modules(&self) -> impl Iterator<Item = &ModuleIdentifier> {
     self.affected_modules.dirty()
   }
@@ -281,6 +270,8 @@ impl ArtifactExt for BuildModuleGraphArtifact {
     if incremental.mutations_readable(Self::PASS) {
       std::mem::swap(new, old);
       new.module_build_cache = None;
+      // Make hooks can read built modules before reset_temporary_data runs.
+      new.affected_modules.reset();
       new.get_module_graph_mut().reset();
       new.side_effects_state_artifact = Default::default();
     }

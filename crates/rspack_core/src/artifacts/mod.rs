@@ -9,7 +9,6 @@ mod chunk_ids_artifact;
 mod chunk_render_artifact;
 mod chunk_render_cache_artifact;
 mod circular_modules_info;
-mod code_generate_cache_artifact;
 mod code_generation_results;
 mod dependencies_diagnostics_artifact;
 mod exports_info_artifact;
@@ -97,7 +96,6 @@ pub use chunk_ids_artifact::*;
 pub use chunk_render_artifact::ChunkRenderArtifact;
 pub use chunk_render_cache_artifact::ChunkRenderCacheArtifact;
 pub use circular_modules_info::*;
-pub use code_generate_cache_artifact::CodeGenerateCacheArtifact;
 pub use code_generation_results::*;
 pub use dependencies_diagnostics_artifact::DependenciesDiagnosticsArtifact;
 pub use exports_info_artifact::ExportsInfoArtifact;
@@ -109,7 +107,8 @@ pub use module_graph_cache_artifact::*;
 pub use module_ids_artifact::ModuleIdsArtifact;
 pub use process_runtime_requirements_cache_artifact::ProcessRuntimeRequirementsCacheArtifact;
 pub use runtime_proxy_metadata_artifact::{
-  RuntimeProxyMetadata, RuntimeProxyMetadataArtifact, render_lexical_declarations,
+  RuntimeModuleBridge, RuntimeProxyMetadata, RuntimeProxyMetadataArtifact,
+  render_lexical_declarations,
 };
 pub use side_effects_do_optimize_artifact::*;
 pub use side_effects_state_artifact::*;

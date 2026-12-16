@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 #[impl_runtime_module]
@@ -32,28 +32,18 @@ impl RuntimeModule for ChunkPrefetchPreloadFunctionRuntimeModule {
     &[]
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      include_str!("runtime/chunk_prefetch_preload_function.ejs").to_string(),
-    )]
-  }
+  runtime_module_template!("runtime/chunk_prefetch_preload_function.ejs");
 
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
-    let runtime_template = context.runtime_template;
-    let source = runtime_template.render(
+    context.runtime_template.render(
       self.id(),
       Some(serde_json::json!({
-        "_runtime_handlers":  runtime_template.render_runtime_globals(&self.runtime_handlers),
-        "_runtime_handlers_define":  runtime_template.render_runtime_global_definition(&self.runtime_handlers),
-        "_runtime_function_define": runtime_template.render_runtime_global_definition(&self.runtime_function),
+        "_is_prefetch": self.runtime_function == RuntimeGlobals::PREFETCH_CHUNK,
       })),
-    )?;
-
-    Ok(source)
+    )
   }
   fn runtime_requirements(
     &self,

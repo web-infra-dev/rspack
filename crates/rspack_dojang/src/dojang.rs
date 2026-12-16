@@ -1,5 +1,6 @@
-use std::{fs, io, path::PathBuf, sync::Mutex};
+use std::{fs, io, sync::Mutex};
 
+use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
 use rustc_hash::FxHashMap as HashMap;
 use serde_json::Value;
 
@@ -277,12 +278,7 @@ impl Dojang {
     match get_all_file_path_under_dir(dir_name) {
       Ok(files) => {
         for file in files {
-          let file_name = file
-            .file_name()
-            .unwrap()
-            .to_os_string()
-            .into_string()
-            .unwrap();
+          let file_name = file.file_name().unwrap().to_owned();
 
           if self.templates.contains_key(&file_name) {
             println!("Template {file_name} is already added");
@@ -345,7 +341,7 @@ impl Dojang {
 
 fn get_all_file_path_under_dir(dir_name: &str) -> io::Result<Vec<PathBuf>> {
   fs::read_dir(dir_name)?
-    .map(|x| x.map(|entry| entry.path()))
+    .map(|x| x.map(|entry| entry.path().assert_utf8()))
     .collect()
 }
 

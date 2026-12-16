@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt::Debug};
+use std::{borrow::Cow, fmt::Debug, sync::Arc};
 
 use rspack_intern::Atom;
 use rspack_paths::Utf8Path;
@@ -91,13 +91,15 @@ pub struct StatsError<'a> {
 
 #[derive(Debug)]
 pub struct StatsModuleTrace<'a> {
-  pub origin: StatsErrorModuleTraceModule<'a>,
-  pub module: StatsErrorModuleTraceModule<'a>,
+  pub origin: StatsModuleReference<'a>,
+  pub module: StatsModuleReference<'a>,
   pub dependencies: Vec<StatsErrorModuleTraceDependency>,
 }
 
-#[derive(Debug)]
-pub struct StatsErrorModuleTraceModule<'a> {
+/// Module identity carried by issuer paths, reason origins, and diagnostic traces.
+/// Issuer entries are cloned when extending a cached path with a new suffix.
+#[derive(Debug, Clone)]
+pub struct StatsModuleReference<'a> {
   pub identifier: ModuleIdentifier,
   pub name: Cow<'a, str>,
   pub id: Option<ModuleId>,
@@ -164,11 +166,10 @@ pub struct StatsModule<'a> {
   pub size: f64,
   pub sizes: Vec<StatsSourceTypeSize>,
   pub dependent: Option<bool>,
-  pub issuer: Option<ModuleIdentifier>,
-  pub issuer_name: Option<Cow<'a, str>>,
-  pub issuer_id: Option<ModuleId>,
-  pub issuer_path: Option<Vec<StatsModuleIssuer<'a>>>,
-  pub reasons: Option<Vec<StatsModuleReason<'a>>>,
+  /// Issuers from the entry to the immediate issuer, which is the last item.
+  pub issuer_path: Option<Arc<[StatsModuleReference<'a>]>>,
+  pub reason_target: Option<ModuleIdentifier>,
+  pub reasons_depend_on_runtime: bool,
   pub assets: Option<Vec<String>>,
   pub modules: Option<Vec<StatsModule<'a>>>,
   pub source: Option<&'a BoxSource>,
@@ -268,19 +269,11 @@ pub struct StatschunkGroupChildAssets<'a> {
   pub prefetch: Vec<&'a str>,
 }
 
-#[derive(Debug)]
-pub struct StatsModuleIssuer<'s> {
-  pub identifier: ModuleIdentifier,
-  pub name: Cow<'s, str>,
-  pub id: Option<ModuleId>,
-}
-
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StatsModuleReason<'s> {
   pub module_identifier: Option<ModuleIdentifier>,
   pub module_name: Option<Cow<'s, str>>,
   pub module_id: Option<ModuleId>,
-  pub module_chunks: Option<u32>,
   pub resolved_module_identifier: Option<ModuleIdentifier>,
   pub resolved_module_name: Option<Cow<'s, str>>,
   pub resolved_module_id: Option<ModuleId>,

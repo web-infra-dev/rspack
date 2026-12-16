@@ -20,13 +20,13 @@ Rspack 会使用[上下文模块](/misc/glossary#context-module)表示这些请�
 
 假设 `src/locales` 中包含 `en.js`、`fr.js` 和 `zh.js`，入口文件会动态加载语言模块：
 
-```js title="src/index.js"
+```js filename="src/index.js"
 export const loadLocale = (name) => import(`./locales/${name}.js`);
 ```
 
 以下配置只扫描 `src/locales` 的当前目录，并且只包含英文和中文语言模块：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {

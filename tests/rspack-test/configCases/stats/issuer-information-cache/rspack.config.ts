@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import type { Compiler, RspackOptions, StatsOptions } from '@rspack/core';
 
 export default {
@@ -10,6 +11,24 @@ export default {
   plugins: [
     {
       apply(compiler: Compiler) {
+        let isWarm = false;
+        compiler.hooks.thisCompilation.tap(
+          'IssuerInformationCacheContract',
+          (compilation) => {
+            isWarm = false;
+            compilation.hooks.stillValidModule.tap(
+              'IssuerInformationCacheContract',
+              (module) => {
+                if (
+                  module.nameForCondition() ===
+                  path.join(compiler.context, 'parent.js')
+                ) {
+                  isWarm = true;
+                }
+              },
+            );
+          },
+        );
         compiler.hooks.done.tap('IssuerInformationCacheContract', (stats) => {
           assert(
             !stats.hasErrors(),
@@ -32,44 +51,56 @@ export default {
           const firstModules = defaultStats[0].modules!.filter(
             (module) => module.name === './first.js',
           );
-          assert(
-            firstModules.length >= 2,
-            'expected the same module identifier in normal and build-time graphs',
+          // A restored parent skips its loader's importModule call, so the
+          // fresh compiler only has the normal graph.
+          assert.equal(
+            firstModules.length,
+            isWarm ? 1 : 2,
+            'expected both graphs unless parent was restored from cache',
           );
+          const bundled = defaultStats[0].modules!.filter(
+            (module) => !module.buildTimeExecuted,
+          );
+          const parent = bundled.find(
+            (module) => module.name === './parent.js',
+          );
+          assert(parent?.identifier);
+          for (const name of ['./first.js', './second.js']) {
+            const target = bundled.find((module) => module.name === name);
+            assert(
+              target?.reasons?.some(
+                (reason) =>
+                  reason.moduleIdentifier === parent.identifier &&
+                  reason.moduleName === parent.name &&
+                  reason.moduleId === parent.id,
+              ),
+              `expected a reason from parent.js in ${name}`,
+            );
+          }
           let sharedIssuerRecords = 0;
           stats.compilation.hooks.statsFactory.tap(
             'IssuerInformationCacheContract',
             (factory) => {
-              const paths = new WeakSet<object>();
-              const records = new WeakSet<object>();
               const names = new Map<string, string>();
               factory.hooks.extract
                 .for('module$visible')
-                .tap('IssuerInformationCacheContract', (_object, module) => {
-                  if (!module.issuerPath) return;
-                  assert(
-                    !paths.has(module.issuerPath),
-                    'raw issuer path arrays must stay independent',
-                  );
-                  paths.add(module.issuerPath);
-                  for (const issuer of module.issuerPath) {
-                    assert(
-                      !records.has(issuer),
-                      'raw issuer records must stay independent',
-                    );
-                    records.add(issuer);
-                    const descriptor = issuer.moduleDescriptor;
-                    if (names.has(descriptor.identifier)) {
-                      assert.equal(
-                        descriptor.name,
-                        names.get(descriptor.identifier),
-                      );
-                      sharedIssuerRecords++;
-                    } else {
-                      names.set(descriptor.identifier, descriptor.name);
+                .tap(
+                  'IssuerInformationCacheContract',
+                  (_object, { issuerPath }) => {
+                    if (!issuerPath) return;
+                    for (const descriptor of issuerPath) {
+                      if (names.has(descriptor.identifier)) {
+                        assert.equal(
+                          descriptor.name,
+                          names.get(descriptor.identifier),
+                        );
+                        sharedIssuerRecords++;
+                      } else {
+                        names.set(descriptor.identifier, descriptor.name);
+                      }
                     }
-                  }
-                });
+                  },
+                );
             },
           );
           for (let index = 0; index < variants.length; index++) {

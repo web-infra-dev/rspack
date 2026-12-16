@@ -26,7 +26,11 @@
 }
 
 <%- fn("insertStyleElement") %>(key) {
-	<%- _create_style %>
+	var style = document.createElement("style");
+<% if (_with_script_nonce) { %>if (<%- _script_nonce %>) {
+  style.setAttribute("nonce", <%- _script_nonce %>);
+}
+<% } %>style.setAttribute("data-rspack", getDataRspackId(key));
 	document.head.appendChild(style);
 	return style;
 }

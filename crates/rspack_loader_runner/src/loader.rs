@@ -1,4 +1,5 @@
 use std::{
+  borrow::Cow,
   fmt::Display,
   ops::Deref,
   sync::{
@@ -9,42 +10,38 @@ use std::{
 
 use async_trait::async_trait;
 use derive_more::Debug;
-use memchr::{memchr2, memchr3};
 use rspack_cacheable::cacheable_dyn;
-use rspack_collections::Identifier;
 use rspack_error::Result;
-use rspack_paths::{Utf8Path, Utf8PathBuf};
-use rspack_util::identifier::strip_zero_width_space_for_fragment;
+use rspack_hash::RspackHasher;
+use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
+use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
 
-use super::{Content, LoaderContext, LoaderFilter, LoaderRunnerOptions};
+use super::{Content, LoaderCacheMetadata, LoaderContext, LoaderFilter, LoaderMetadata};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoaderExecutionKind {
   Native,
-  JavaScript,
+  JavaScript { parallel: bool },
 }
 
-#[derive(Debug)]
-struct LoaderFilterExecution {
-  filter: Arc<LoaderFilter>,
-  matched: AtomicBool,
-}
+impl LoaderExecutionKind {
+  #[inline]
+  pub fn is_native(self) -> bool {
+    matches!(self, Self::Native)
+  }
 
-impl LoaderFilterExecution {
-  fn new(filter: Arc<LoaderFilter>) -> Self {
-    Self {
-      filter,
-      matched: AtomicBool::new(false),
-    }
+  #[inline]
+  pub fn is_javascript(self) -> bool {
+    matches!(self, Self::JavaScript { .. })
   }
 }
 
 #[derive(Debug)]
 pub struct LoaderItem<Context: Send> {
-  #[debug("{}", loader.identifier())]
+  #[debug("{}", loader.request())]
   loader: Arc<dyn Loader<Context>>,
-  /// Loader identifier
-  request: Identifier,
+  /// Loader request
+  request: String,
   /// An absolute path or a virtual path for represent the loader.
   /// The absolute path is used to represent a loader stayed on the JS side.
   /// `$` split chain may be used to represent a composed loader chain from the JS side.
@@ -60,11 +57,11 @@ pub struct LoaderItem<Context: Send> {
   /// Data shared between pitching and normal
   data: serde_json::Value,
   r#type: String,
-  cache_options: Option<Box<LoaderRunnerOptions>>,
-  filter: Option<LoaderFilterExecution>,
+  metadata: Option<Arc<LoaderMetadata>>,
   execution_kind: LoaderExecutionKind,
   pitch_executed: AtomicBool,
   normal_executed: AtomicBool,
+  filter_matched: AtomicBool,
   /// Whether loader was called with [LoaderContext::finish_with].
   ///
   /// Indicates that the loader has finished its work,
@@ -86,8 +83,8 @@ impl<C: Send> LoaderItem<C> {
   }
 
   #[inline]
-  pub fn request(&self) -> Identifier {
-    self.request
+  pub fn request(&self) -> &str {
+    &self.request
   }
 
   #[inline]
@@ -107,36 +104,22 @@ impl<C: Send> LoaderItem<C> {
 
   #[inline]
   pub fn cache(&self) -> bool {
-    self.cache_options.is_some()
+    self.cache_metadata().is_some()
   }
 
   #[inline]
-  pub fn loader_name(&self) -> &str {
+  pub fn cache_metadata(&self) -> Option<&LoaderCacheMetadata> {
     self
-      .cache_options
+      .metadata
       .as_deref()
-      .map_or("", |options| &options.loader_name)
+      .and_then(|metadata| metadata.cache.as_ref())
   }
 
   #[inline]
-  pub fn options_cache_key(&self) -> &str {
+  pub fn cache_version(&self) -> &str {
     self
-      .cache_options
-      .as_deref()
-      .map_or("", |options| &options.options_cache_key)
-  }
-
-  #[inline]
-  pub fn loader_version(&self) -> &str {
-    self
-      .cache_options
-      .as_deref()
-      .map_or("", |options| &options.loader_version)
-  }
-
-  #[inline]
-  pub fn cache_options(&self) -> Option<&LoaderRunnerOptions> {
-    self.cache_options.as_deref()
+      .cache_metadata()
+      .map_or("", |cache| cache.cache_version.as_str())
   }
 
   #[inline]
@@ -163,23 +146,36 @@ impl<C: Send> LoaderItem<C> {
 
   #[inline]
   pub fn filter(&self) -> Option<&LoaderFilter> {
-    self.filter.as_ref().map(|entry| entry.filter.as_ref())
+    self
+      .metadata
+      .as_deref()
+      .and_then(|metadata| metadata.filter.as_ref())
+  }
+
+  #[inline]
+  pub fn parallel(&self) -> bool {
+    self
+      .metadata
+      .as_deref()
+      .is_some_and(|metadata| metadata.parallel)
+  }
+
+  #[inline]
+  pub fn metadata(&self) -> Option<&Arc<LoaderMetadata>> {
+    self.metadata.as_ref()
   }
 
   #[inline]
   pub fn filter_matched(&self) -> bool {
-    self
-      .filter
-      .as_ref()
-      .is_some_and(|entry| entry.matched.load(Ordering::Relaxed))
+    self.filter().is_some() && self.filter_matched.load(Ordering::Relaxed)
   }
 
   #[inline]
   pub fn should_skip_normal(&self, content: Option<&Content>) -> bool {
-    let Some(entry) = &self.filter else {
+    let Some(filter) = self.filter() else {
       return false;
     };
-    if entry.matched.load(Ordering::Relaxed) {
+    if self.filter_matched.load(Ordering::Relaxed) {
       return false;
     }
     let Some(content) = content else {
@@ -195,9 +191,9 @@ impl<C: Send> LoaderItem<C> {
         content.strip_prefix('\u{feff}').unwrap_or(content)
       }
     };
-    let matched = entry.filter.matches(content);
+    let matched = filter.matches(content);
     if matched {
-      entry.matched.store(true, Ordering::Relaxed);
+      self.filter_matched.store(true, Ordering::Relaxed);
     }
     !matched
   }
@@ -223,8 +219,8 @@ impl<C: Send> LoaderItem<C> {
   #[inline]
   #[doc(hidden)]
   pub fn set_filter_matched(&self) {
-    if let Some(entry) = &self.filter {
-      entry.matched.store(true, Ordering::Relaxed);
+    if self.filter().is_some() {
+      self.filter_matched.store(true, Ordering::Relaxed);
     }
   }
 
@@ -237,7 +233,7 @@ impl<C: Send> LoaderItem<C> {
 
 impl<C: Send> Display for LoaderItem<C> {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(f, "{}", self.loader.identifier())
+    write!(f, "{}", self.request)
   }
 }
 
@@ -289,8 +285,8 @@ pub trait Loader<Context = ()>: Send + Sync
 where
   Context: Send,
 {
-  /// Returns the unique identifier for this loader
-  fn identifier(&self) -> Identifier;
+  /// Returns the request string for this loader
+  fn request(&self) -> Cow<'_, str>;
 
   async fn run(&self, loader_context: &mut LoaderContext<Context>) -> Result<()> {
     // If loader does not implement normal stage,
@@ -310,10 +306,23 @@ where
     None
   }
 
+  /// Canonical package loader name used by loader caching when resolved from `node_modules`.
+  fn cache_name(&self) -> Option<&str> {
+    None
+  }
+
   /// Version identity used by loader caching.
   fn cache_version(&self) -> Option<&str> {
     None
   }
+
+  /// Build dependency paths that fingerprint this loader implementation for caching.
+  fn build_dependencies(&self) -> &[InternedPath] {
+    &[]
+  }
+
+  /// Hashes loader-specific inputs into the cache etag before the chain runs.
+  fn etag(&self, _context: &Context, _hasher: &mut RspackHasher) {}
 
   /// Selects the runtime responsible for executing this loader.
   fn execution_kind(&self) -> LoaderExecutionKind {
@@ -323,62 +332,42 @@ where
 
 impl<C: Send> From<Arc<dyn Loader<C>>> for LoaderItem<C> {
   fn from(loader: Arc<dyn Loader<C>>) -> Self {
-    Self::new(loader, LoaderRunnerOptions::default(), None)
+    Self::new(loader, None)
   }
 }
 
 impl<C: Send> LoaderItem<C> {
-  pub(crate) fn new(
-    loader: Arc<dyn Loader<C>>,
-    options: LoaderRunnerOptions,
-    filter: Option<Arc<LoaderFilter>>,
-  ) -> Self {
-    let cache_options = options.cache.then(|| Box::new(options));
-    let filter = filter.map(LoaderFilterExecution::new);
-    let ident = &**loader.identifier();
-    let execution_kind = loader.execution_kind();
-    if let Some(r#type) = loader.r#type() {
-      let ResourceParsedData {
-        path,
-        query,
-        fragment,
-      } = parse_resource(ident).expect("identifier should be valid");
-      let ty = r#type.to_string();
-      return Self {
-        loader,
-        request: ident.into(),
-        path,
-        query,
-        fragment,
-        data: serde_json::Value::Null,
-        r#type: ty,
-        cache_options,
-        filter,
-        execution_kind,
-        pitch_executed: AtomicBool::new(false),
-        normal_executed: AtomicBool::new(false),
-        finish_called: AtomicBool::new(false),
-      };
-    }
-    let ident = loader.identifier();
+  pub(crate) fn new(loader: Arc<dyn Loader<C>>, metadata: Option<Arc<LoaderMetadata>>) -> Self {
+    let request = loader.request().into_owned();
+    let execution_kind = match loader.execution_kind() {
+      LoaderExecutionKind::Native => LoaderExecutionKind::Native,
+      LoaderExecutionKind::JavaScript { parallel } => LoaderExecutionKind::JavaScript {
+        parallel: !cfg!(target_family = "wasm")
+          && (parallel
+            || metadata
+              .as_deref()
+              .is_some_and(|metadata| metadata.parallel)),
+      },
+    };
     let ResourceParsedData {
       path,
       query,
       fragment,
-    } = parse_resource(&ident).expect("identifier should be valid");
+    } = parse_resource(&request);
+    let r#type = loader.r#type().map_or_default(str::to_owned);
     Self {
       loader,
-      request: ident,
+      request,
       path,
       query,
       fragment,
       data: serde_json::Value::Null,
-      r#type: String::default(),
-      cache_options,
-      filter,
+      r#type,
+      metadata,
       execution_kind,
       pitch_executed: AtomicBool::new(false),
       normal_executed: AtomicBool::new(false),
+      filter_matched: AtomicBool::new(false),
       finish_called: AtomicBool::new(false),
     }
   }
@@ -391,70 +380,24 @@ pub struct ResourceParsedData {
   pub fragment: Option<String>,
 }
 
-pub fn parse_resource(resource: &str) -> Option<ResourceParsedData> {
-  let (path, query, fragment) = path_query_fragment(resource);
+pub fn parse_resource(resource: &str) -> ResourceParsedData {
+  let (path, query, fragment) = split_resource(resource);
 
-  Some(ResourceParsedData {
+  ResourceParsedData {
     path: strip_zero_width_space_for_fragment(path)
       .into_owned()
       .into(),
     query: query.map(|q| strip_zero_width_space_for_fragment(q).into_owned()),
-    fragment: fragment.map(|f| f.to_owned()),
-  })
-}
-
-fn path_query_fragment(input: &str) -> (&str, Option<&str>, Option<&str>) {
-  #[cfg(windows)]
-  let prefix_len = rspack_paths::dos_device_path_prefix_len(input);
-  #[cfg(not(windows))]
-  let prefix_len = 0;
-
-  let path_end = prefix_len + find_resource_delimiter(&input[prefix_len..], true);
-  let (path, rest) = input.split_at(path_end);
-  let (query, rest) = if let Some(query_body) = rest.strip_prefix('?') {
-    let (query, rest) = rest.split_at(1 + find_resource_delimiter(query_body, false));
-    (Some(query), rest)
-  } else {
-    (None, rest)
-  };
-  (path, query, rest.starts_with('#').then_some(rest))
-}
-
-fn find_resource_delimiter(input: &str, allow_query: bool) -> usize {
-  const ESCAPE_START: u8 = 0xe2; // The first UTF-8 byte of U+200B.
-
-  let mut offset = 0;
-  loop {
-    let tail = &input[offset..];
-    let bytes = tail.as_bytes();
-    let next = if allow_query {
-      memchr3(b'?', b'#', ESCAPE_START, bytes)
-    } else {
-      memchr2(b'#', ESCAPE_START, bytes)
-    };
-    let Some(next) = next else {
-      return input.len();
-    };
-    if bytes[next] != ESCAPE_START {
-      return offset + next;
-    }
-
-    // The UTF-8 leading byte can also match other characters.
-    let mut chars = tail[next..].chars();
-    if chars.next() == Some('\u{200b}') && chars.next().is_none() {
-      // A trailing escape ends the path or query without becoming part of it.
-      return offset + next;
-    }
-    offset = input.len() - chars.as_str().len();
+    fragment: fragment.map(str::to_owned),
   }
 }
 
 #[cfg(test)]
 pub(crate) mod test {
-  use std::{path::PathBuf, sync::Arc};
+  use std::{borrow::Cow, sync::Arc};
 
   use rspack_cacheable::{cacheable, cacheable_dyn};
-  use rspack_collections::Identifier;
+  use rspack_paths::Utf8PathBuf;
 
   use super::{Loader, LoaderItem};
 
@@ -464,7 +407,7 @@ pub(crate) mod test {
   #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for Custom {
-    fn identifier(&self) -> Identifier {
+    fn request(&self) -> Cow<'_, str> {
       "/rspack/custom-loader-1/index.js?foo=1#baz".into()
     }
   }
@@ -475,7 +418,7 @@ pub(crate) mod test {
   #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for Custom2 {
-    fn identifier(&self) -> Identifier {
+    fn request(&self) -> Cow<'_, str> {
       "/rspack/custom-loader-2/index.js?bar=2#baz".into()
     }
   }
@@ -486,7 +429,7 @@ pub(crate) mod test {
   #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for Builtin {
-    fn identifier(&self) -> Identifier {
+    fn request(&self) -> Cow<'_, str> {
       "builtin:test-loader".into()
     }
   }
@@ -497,7 +440,7 @@ pub(crate) mod test {
   #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for PosixNonLenBlankUnicode {
-    fn identifier(&self) -> Identifier {
+    fn request(&self) -> Cow<'_, str> {
       "/a/b/c.js?{\"c\": \"\u{200b}#foo\"}".into()
     }
   }
@@ -507,7 +450,7 @@ pub(crate) mod test {
   #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for WinNonLenBlankUnicode {
-    fn identifier(&self) -> Identifier {
+    fn request(&self) -> Cow<'_, str> {
       "\\a\\b\\c.js?{\"c\": \"\u{200b}#foo\"}".into()
     }
   }
@@ -516,7 +459,7 @@ pub(crate) mod test {
   fn should_handle_posix_non_len_blank_unicode_correctly() {
     let c1 = Arc::new(PosixNonLenBlankUnicode) as Arc<dyn Loader<()>>;
     let l: LoaderItem<()> = c1.into();
-    assert_eq!(l.path, PathBuf::from("/a/b/c.js"));
+    assert_eq!(l.path, Utf8PathBuf::from("/a/b/c.js"));
     assert_eq!(l.query, Some("?{\"c\": \"#foo\"}".into()));
     assert_eq!(l.fragment, None);
   }
@@ -525,7 +468,7 @@ pub(crate) mod test {
   fn should_handle_win_non_len_blank_unicode_correctly() {
     let c1 = Arc::new(WinNonLenBlankUnicode) as Arc<dyn Loader<()>>;
     let l: LoaderItem<()> = c1.into();
-    assert_eq!(l.path, PathBuf::from(r#"\a\b\c.js"#));
+    assert_eq!(l.path, Utf8PathBuf::from(r#"\a\b\c.js"#));
     assert_eq!(l.query, Some("?{\"c\": \"#foo\"}".into()));
     assert_eq!(l.fragment, None);
   }

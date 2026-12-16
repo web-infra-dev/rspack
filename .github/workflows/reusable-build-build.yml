@@ -51,10 +51,10 @@ jobs:
 
       - name: Download and install zstd
         if: ${{ runner.os == 'Windows' }}
-        shell: bash # Use bash for curl and unzip commands
         run: |
           curl -L https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-v1.5.7-win64.zip --output zstd.zip
-          unzip zstd.zip
+          # Use Windows' built-in bsdtar for ZIP support.
+          C:/Windows/System32/tar.exe -xf zstd.zip
           mv zstd-v1.5.7-win64/zstd.exe C:/Windows/System32/
           # Verify installation
           zstd --version
@@ -82,9 +82,11 @@ jobs:
 
       - name: Install cargo-zigbuild for musl build
         if: ${{ contains(inputs.target, 'musl') }}
-        uses: taiki-e/install-action@16b05812d776ae1dfaabc8277e421fb6d2506419 # v2
+        uses: taiki-e/install-action@aabefa73125fb449894f46b2eee81db307f1f172
         with:
-          tool: cargo-zigbuild
+          tool: cargo-zigbuild@0.25.0
+          checksum: true
+          fallback: none
 
       - name: Install clang with PowerPC and SystemZ backends
         if: ${{ inputs.target == 'powerpc64le-unknown-linux-gnu' || inputs.target == 's390x-unknown-linux-gnu' }}
@@ -98,9 +100,7 @@ jobs:
         run: cargo codegen
 
       - name: Trim paths
-        run: |
-          echo $'\n' >> .cargo/config.toml
-          echo 'trim-paths = true' >> .cargo/config.toml
+        run: echo 'CARGO_PROFILE_RELEASE_TRIM_PATHS=object' >> "$GITHUB_ENV"
 
       - name: Enable checksum-freshness (CI profile only)
         if: ${{ inputs.profile == 'ci' }}

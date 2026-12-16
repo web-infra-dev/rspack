@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 static COMPAT_GET_DEFAULT_EXPORT_TEMPLATE: &str =
@@ -33,12 +33,7 @@ impl RuntimeModule for CompatGetDefaultExportRuntimeModule {
     }
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      COMPAT_GET_DEFAULT_EXPORT_TEMPLATE.to_string(),
-    )]
-  }
+  runtime_module_template!(source = COMPAT_GET_DEFAULT_EXPORT_TEMPLATE);
 
   async fn generate(
     &self,

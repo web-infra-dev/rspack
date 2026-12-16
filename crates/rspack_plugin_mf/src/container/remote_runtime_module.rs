@@ -1,10 +1,9 @@
 use std::sync::LazyLock;
 
-use rspack_collections::Identifiable;
 use rspack_core::{
-  ChunkGraph, Compilation, DependenciesBlock, ModuleId, RuntimeGlobals, RuntimeModule,
+  ChunkGraph, Compilation, DependenciesBlock, Module, ModuleId, RuntimeGlobals, RuntimeModule,
   RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements, RuntimeModuleStage,
-  RuntimeTemplate, SourceType, impl_runtime_module,
+  RuntimeTemplate, SourceType, impl_runtime_module, runtime_module_template,
 };
 use rspack_plugin_runtime::extract_runtime_globals_from_ejs;
 use rustc_hash::FxHashMap;
@@ -58,9 +57,7 @@ impl RuntimeModule for RemoteRuntimeModule {
     RuntimeModuleStage::Attach
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(self.id().to_string(), REMOTES_LOADING_TEMPLATE.to_string())]
-  }
+  runtime_module_template!(source = REMOTES_LOADING_TEMPLATE);
 
   async fn generate(
     &self,

@@ -51,6 +51,7 @@ pub const C_RIGHT_CURLY: u8 = b'}';
 pub const C_LEFT_SQUARE: u8 = b'[';
 pub const C_RIGHT_SQUARE: u8 = b']';
 
+pub const C_EXCLAMATION_MARK: u8 = b'!';
 pub const C_QUOTATION_MARK: u8 = b'"';
 pub const C_APOSTROPHE: u8 = b'\'';
 
@@ -234,48 +235,21 @@ pub struct TokenWithTrivia {
   pub leading: Trivia,
 }
 
-pub trait LexerVisitor {
-  fn visit_ident(&mut self, name: &str, range: Range);
-}
-
-impl LexerVisitor for () {
-  #[inline(always)]
-  fn visit_ident(&mut self, _name: &str, _range: Range) {}
-}
-
 #[derive(Debug)]
-pub struct Lexer<'s, V: LexerVisitor = ()> {
+pub struct Lexer<'s> {
   value: &'s [u8],
   scan_pos: Pos,
-  visitor: V,
   function_kind: FunctionKind,
 }
 
-impl<'s, V: LexerVisitor> Lexer<'s, V> {
-  pub fn new(value: &'s str, visitor: V) -> Self {
+impl<'s> Lexer<'s> {
+  pub fn new(value: &'s str) -> Self {
     assert!(value.len() <= Pos::MAX as usize, "CSS input is too large");
     Self {
       value: value.as_bytes(),
       scan_pos: 0,
-      visitor,
       function_kind: FunctionKind::Other,
     }
-  }
-
-  #[inline]
-  pub(crate) fn visitor_mut(&mut self) -> &mut V {
-    &mut self.visitor
-  }
-
-  #[inline]
-  fn visit_ident(&mut self, kind: TokenKind, range: Range) {
-    if !matches!(kind, TokenKind::Ident | TokenKind::Function) {
-      return;
-    }
-    let value = &self.value[range.start as usize..range.end as usize];
-    // SAFETY: token value ranges always lie on UTF-8 boundaries.
-    let value = unsafe { str::from_utf8_unchecked(value) };
-    self.visitor.visit_ident(value, range);
   }
 
   #[inline]
@@ -383,12 +357,7 @@ impl<'s, V: LexerVisitor> Lexer<'s, V> {
       && candidate.flat_probe_start != Some(position as Pos)
     {
       candidate.flat_probe_start = Some(position as Pos);
-      if let Some(end) = self.scan_flat_value(position)
-        && (!candidate.collect_dashed
-          || !self.value[position..end]
-            .windows(2)
-            .any(|bytes| bytes == b"--"))
-      {
+      if let Some(end) = self.scan_flat_value(position) {
         if end > position {
           note_opaque_value(&mut block_item);
         }
@@ -480,6 +449,12 @@ impl<'s, V: LexerVisitor> Lexer<'s, V> {
             || options
               .property
               .is_some_and(|property| special_value_is_candidate(property, name, icss_symbols)));
+        let is_dependency_function = is_function
+          && if options.track_local_functions {
+            function.is_dependency()
+          } else {
+            function.is_url_dependency()
+          };
         if block_item.as_ref().is_some_and(|candidate| {
           candidate.preserve_selector_tokens()
             && ((is_function && !defer_rule_events)
@@ -487,7 +462,7 @@ impl<'s, V: LexerVisitor> Lexer<'s, V> {
               || (!is_function && candidate.preserve_ident()))
         }) || flags.has_escape()
           || is_candidate
-          || (is_function && function.is_dependency())
+          || is_dependency_function
           || (is_function && preserve_delimiters)
         {
           let is_url = function == FunctionKind::Url;
@@ -526,9 +501,6 @@ impl<'s, V: LexerVisitor> Lexer<'s, V> {
         } else {
           note_opaque_value(&mut block_item);
         }
-        self
-          .visitor
-          .visit_ident(name, Range::new(position as Pos, end as Pos));
         if is_function {
           if !validating {
             state.consume(TokenKind::LeftParenthesis);
@@ -730,6 +702,11 @@ impl<'s, V: LexerVisitor> Lexer<'s, V> {
         {
           break;
         }
+        C_EXCLAMATION_MARK
+          if options.property.is_some() && !value_is_nested(state, &block_item) =>
+        {
+          break;
+        }
         _ => {
           note_opaque_value(&mut block_item);
           position += 1;
@@ -844,9 +821,6 @@ impl<'s, V: LexerVisitor> Lexer<'s, V> {
         if is_ident_candidate(name) {
           break;
         }
-        self
-          .visitor
-          .visit_ident(name, Range::new(position as Pos, end as Pos));
         invalidates_composes = true;
         trivia_start = None;
         position = end;
@@ -1023,7 +997,7 @@ impl<'s, V: LexerVisitor> Lexer<'s, V> {
   }
 }
 
-impl Lexer<'_, ()> {
+impl Lexer<'_> {
   pub fn slice_range<'a>(input: &'a str, range: &Range) -> Option<&'a str> {
     let start = range.start as usize;
     let end = range.end as usize;
@@ -1046,14 +1020,14 @@ unsafe fn slice_unchecked<'a>(input: &'a [u8], range: &Range) -> &'a str {
   }
 }
 
-impl<V: LexerVisitor> Lexer<'_, V> {
+impl Lexer<'_> {
   #[inline]
   pub(crate) fn scan_pos(&self) -> Pos {
     self.scan_pos
   }
 }
 
-impl<'s, V: LexerVisitor> Lexer<'s, V> {
+impl<'s> Lexer<'s> {
   /// Return the next CSS token without allocating or decoding its value.
   ///
   /// `TokenKind::Eof` is returned after the input is exhausted. Unterminated
@@ -1061,12 +1035,6 @@ impl<'s, V: LexerVisitor> Lexer<'s, V> {
   /// `Bad*` token kinds, so EOF and tokenizer errors are never conflated.
   #[inline]
   pub fn next_token(&mut self) -> Token {
-    let token = self.next_token_without_visit();
-    self.visit_ident(token.kind, token.value_range);
-    token
-  }
-
-  fn next_token_without_visit(&mut self) -> Token {
     self.function_kind = FunctionKind::Other;
     let start = self.scan_pos as usize;
     let len = self.value.len();
@@ -1905,8 +1873,8 @@ impl<'s, V: LexerVisitor> Lexer<'s, V> {
 /// source range is tokenized at most once. A speculative declaration consumes
 /// tokens immediately; a surviving rule can replay its saved semantic events
 /// after declaration effects are rolled back. The source scanner never rewinds.
-pub(crate) struct TokenStream<'a, 's, V: LexerVisitor = ()> {
-  lexer: &'a mut Lexer<'s, V>,
+pub(crate) struct TokenStream<'a, 's> {
+  lexer: &'a mut Lexer<'s>,
   consumed: Pos,
   buffered: VecDeque<BufferedToken>,
   value_state: GenericValueScanState,
@@ -1999,6 +1967,7 @@ struct GenericValueScanOptions {
   keep_comments: bool,
   preserve_strings: bool,
   preserve_delimiters: bool,
+  track_local_functions: bool,
   property: Option<PropertyKind>,
   stop_at_top_level_left_curly: bool,
   allow_flat_scan: bool,
@@ -2044,8 +2013,24 @@ impl FunctionKind {
   }
 
   #[inline]
+  fn is_url_dependency(self) -> bool {
+    matches!(self, Self::Url | Self::ImageSet)
+  }
+
+  #[inline]
   fn is_dependency(self) -> bool {
-    matches!(self, Self::Url | Self::ImageSet | Self::Var | Self::Dashed)
+    matches!(
+      self,
+      Self::Url | Self::ImageSet | Self::PaletteMix | Self::Var | Self::Dashed
+    )
+  }
+
+  #[inline]
+  pub(crate) const fn tracks_balanced_function(self) -> bool {
+    matches!(
+      self,
+      Self::Url | Self::ImageSet | Self::Layer | Self::Supports | Self::PaletteMix
+    )
   }
 }
 
@@ -2093,8 +2078,8 @@ fn never_fast_forward_candidate(_: &str) -> bool {
   false
 }
 
-impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
-  pub(crate) fn from_lexer(lexer: &'a mut Lexer<'s, V>) -> Self {
+impl<'a, 's> TokenStream<'a, 's> {
+  pub(crate) fn from_lexer(lexer: &'a mut Lexer<'s>) -> Self {
     Self {
       lexer,
       consumed: 0,
@@ -2130,9 +2115,6 @@ impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
       }
     }
     self.function_kind = token.function;
-    self
-      .lexer
-      .visit_ident(token.token.kind, token.token.value_range);
     self.consumed = token.token.range.end;
     debug_assert!(
       self.consumed <= self.lexer.scan_pos(),
@@ -2174,7 +2156,6 @@ impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
     ident: Token,
     custom: bool,
     flat: bool,
-    collect_dashed: bool,
   ) -> (bool, Option<Pos>) {
     let mut flat_probe_start = None;
     if self.byte_at(ident.range.end) != Some(C_COLON) {
@@ -2190,13 +2171,6 @@ impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
       let Some(end) = self.lexer.scan_flat_value(ident.range.end as usize + 1) else {
         return (false, flat_probe_start);
       };
-      if collect_dashed
-        && self.lexer.value[ident.range.end as usize + 1..end]
-          .windows(2)
-          .any(|bytes| bytes == b"--")
-      {
-        return (false, flat_probe_start);
-      }
       Some(end as Pos)
     };
     // `peek` has already buffered the identifier. Its colon is read once too.
@@ -2214,12 +2188,10 @@ impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
     &mut self,
     custom: bool,
     has_mode: bool,
-    collect_dashed: bool,
     flat_probe_start: Option<Pos>,
   ) {
     let mut candidate = BlockItemCandidates::new(custom, has_mode);
     candidate.flat_probe_start = flat_probe_start;
-    candidate.collect_dashed = collect_dashed;
     self.block_item = Some(candidate);
   }
 
@@ -2379,11 +2351,13 @@ impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
   /// The position of the next yet-untokenized source byte. The buffer may
   /// still hold tokens; callers must drain `next` before fast-forwarding.
   #[inline]
+  #[allow(clippy::fn_params_excessive_bools)]
   pub(crate) fn fast_forward_generic_value_if_buffer_empty<F, C>(
     &mut self,
     keep_comments: bool,
     preserve_strings: bool,
     preserve_delimiters: bool,
+    track_local_functions: bool,
     mut is_candidate: F,
     mut is_comment_candidate: C,
   ) where
@@ -2399,6 +2373,7 @@ impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
         keep_comments,
         preserve_strings,
         preserve_delimiters,
+        track_local_functions,
         property: None,
         stop_at_top_level_left_curly: false,
         allow_flat_scan: false,
@@ -2419,6 +2394,7 @@ impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
     &mut self,
     preserve_strings: bool,
     preserve_delimiters: bool,
+    track_local_functions: bool,
   ) {
     if !self.buffered.is_empty() {
       return;
@@ -2435,6 +2411,7 @@ impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
         keep_comments: false,
         preserve_strings,
         preserve_delimiters,
+        track_local_functions,
         property: None,
         stop_at_top_level_left_curly: false,
         allow_flat_scan: true,
@@ -2451,11 +2428,13 @@ impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
   }
 
   #[inline]
+  #[allow(clippy::fn_params_excessive_bools)]
   pub(crate) fn fast_forward_at_rule_if_buffer_empty<F, C>(
     &mut self,
     keep_comments: bool,
     preserve_strings: bool,
     preserve_delimiters: bool,
+    track_local_functions: bool,
     mut is_candidate: F,
     mut is_comment_candidate: C,
   ) where
@@ -2471,6 +2450,7 @@ impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
         keep_comments,
         preserve_strings,
         preserve_delimiters,
+        track_local_functions,
         property: None,
         stop_at_top_level_left_curly: true,
         allow_flat_scan: false,
@@ -2489,11 +2469,13 @@ impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
   }
 
   #[inline]
+  #[allow(clippy::fn_params_excessive_bools)]
   pub(crate) fn fast_forward_special_value_if_buffer_empty(
     &mut self,
     keep_comments: bool,
     preserve_strings: bool,
     preserve_delimiters: bool,
+    track_local_functions: bool,
     property: PropertyKind,
     icss_symbols: Option<&FxHashSet<&str>>,
   ) {
@@ -2506,6 +2488,7 @@ impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
         keep_comments,
         preserve_strings,
         preserve_delimiters,
+        track_local_functions,
         property: Some(property),
         stop_at_top_level_left_curly: false,
         allow_flat_scan: false,
@@ -2623,12 +2606,12 @@ impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
   }
 
   #[inline]
-  pub(crate) fn lexer(&self) -> &Lexer<'s, V> {
+  pub(crate) fn lexer(&self) -> &Lexer<'s> {
     self.lexer
   }
 
   #[inline]
-  pub(crate) fn lexer_mut(&mut self) -> &mut Lexer<'s, V> {
+  pub(crate) fn lexer_mut(&mut self) -> &mut Lexer<'s> {
     self.lexer
   }
 
@@ -2659,7 +2642,7 @@ impl<'a, 's, V: LexerVisitor> TokenStream<'a, 's, V> {
     let mut first_comment_start = None;
     let mut has_white_space = false;
     loop {
-      let token = self.lexer.next_token_without_visit();
+      let token = self.lexer.next_token();
       debug_assert!(token.range.start >= end);
       if token.kind == TokenKind::WhiteSpace {
         has_white_space = true;

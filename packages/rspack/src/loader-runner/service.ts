@@ -1,471 +1,57 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { MessageChannel } from 'node:worker_threads';
+import { SHARE_ENV } from 'node:worker_threads';
 import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
 
 const require = createRequire(import.meta.url);
 
-let pool: Promise<Tinypool> | undefined;
-const ensureLoaderWorkerPool = async (workerOptions?: {
-  maxWorkers?: number;
-}) => {
-  if (pool) {
-    return pool;
+let maxWorkers: number | undefined;
+let deprecatedMaxWorkers: number | undefined;
+
+export function setMaxWorkers(
+  value: number | undefined,
+  deprecated = false,
+): void {
+  const normalized =
+    value === undefined ? undefined : Math.max(Math.trunc(value), 1);
+  if (deprecated) {
+    deprecatedMaxWorkers = normalized;
+    return;
   }
-  return (pool = import('tinypool').then(({ Tinypool }) => {
-    const cpus = require('node:os').cpus().length;
-    const availableThreads = Math.max(cpus - 1, 1);
-    const maxWorkers = workerOptions?.maxWorkers
-      ? Math.max(workerOptions.maxWorkers, 1)
-      : undefined;
-    const maxWorkersFromEnv = parseInt(
-      process.env.RSPACK_LOADER_WORKER_THREADS || '',
-      10,
-    );
-
-    const pool = new Tinypool({
-      filename: path.resolve(import.meta.dirname, 'worker.js'),
-      useAtomics: false,
-
-      maxThreads: maxWorkers || maxWorkersFromEnv || availableThreads,
-      minThreads: maxWorkers || maxWorkersFromEnv || availableThreads,
-      concurrentTasksPerWorker: 1,
-    });
-
-    return pool;
-  }));
-};
-
-type RunOptions = Parameters<Tinypool['run']>[1];
-
-export interface WorkerResponseMessage {
-  type: 'response';
-  id: number;
-
-  data: any;
+  maxWorkers = normalized;
 }
 
-export interface WorkerResponseErrorMessage {
-  type: 'response-error';
-  id: number;
-
-  error: WorkerError;
+export function getMaxWorkers(): number | undefined {
+  return maxWorkers ?? deprecatedMaxWorkers;
 }
 
-interface WorkerDoneMessage {
-  type: 'done';
-  data: WorkerArgs;
-}
-
-interface WorkerDoneErrorMessage {
-  type: 'done-error';
-  error: WorkerError;
-}
-
-export interface WorkerRequestMessage {
-  type: 'request';
-  id: number;
-
-  requestType: RequestType;
-  data: WorkerArgs;
-}
-
-export interface WorkerRequestSyncMessage {
-  type: 'request-sync';
-  id: number;
-
-  requestType: RequestSyncType;
-  data: WorkerArgs;
-  sharedBuffer: SharedArrayBuffer;
-}
-export type WorkerMessage =
-  | WorkerResponseMessage
-  | WorkerDoneMessage
-  | WorkerRequestMessage
-  | WorkerResponseErrorMessage
-  | WorkerDoneErrorMessage
-  | WorkerRequestSyncMessage;
-
-export function isWorkerResponseMessage(
-  message: WorkerMessage,
-): message is WorkerResponseMessage {
-  return message.type === 'response';
-}
-
-function isWorkerDoneMessage(
-  message: WorkerMessage,
-): message is WorkerDoneMessage {
-  return message.type === 'done';
-}
-
-function isWorkerDoneErrorMessage(
-  message: WorkerMessage,
-): message is WorkerDoneErrorMessage {
-  return message.type === 'done-error';
-}
-
-function isWorkerRequestMessage(
-  message: WorkerMessage,
-): message is WorkerRequestMessage {
-  return message.type === 'request';
-}
-
-function isWorkerRequestSyncMessage(
-  message: WorkerMessage,
-): message is WorkerRequestSyncMessage {
-  return message.type === 'request-sync';
-}
-
-export function isWorkerResponseErrorMessage(
-  message: WorkerMessage,
-): message is WorkerResponseErrorMessage {
-  return message.type === 'response-error';
-}
-
-export enum RequestType {
-  AddDependency = 'AddDependency',
-  AddContextDependency = 'AddContextDependency',
-  AddMissingDependency = 'AddMissingDependency',
-  AddBuildDependency = 'AddBuildDependency',
-  GetDependencies = 'GetDependencies',
-  GetContextDependencies = 'GetContextDependencies',
-  GetMissingDependencies = 'GetMissingDependencies',
-  ClearDependencies = 'ClearDependencies',
-  Resolve = 'Resolve',
-  GetResolve = 'GetResolve',
-  GetLogger = 'GetLogger',
-  EmitError = 'EmitError',
-  EmitWarning = 'EmitWarning',
-  EmitFile = 'EmitFile',
-  EmitDiagnostic = 'EmitDiagnostic',
-  SetCacheable = 'SetCacheable',
-  ImportModule = 'ImportModule',
-  UpdateLoaderObjects = 'UpdateLoaderObjects',
-  UpdateBuildInfo = 'UpdateBuildInfo',
-  CompilationGetPath = 'CompilationGetPath',
-  CompilationGetPathWithInfo = 'CompilationGetPathWithInfo',
-  CompilationGetAssetPath = 'CompilationGetAssetPath',
-  CompilationGetAssetPathWithInfo = 'CompilationGetAssetPathWithInfo',
-}
-
-export enum RequestSyncType {
-  WaitForPendingRequest = 'WaitForPendingRequest',
-}
-
-export type HandleIncomingRequest = (
-  requestType: RequestType,
-  ...args: any[]
-) => any;
-
-// content, sourceMap, additionalData
-type WorkerArgs = any[];
-
-type SerializedAggregateErrorMember =
-  | {
-      __internal__type: 'error';
-      value: WorkerError;
-    }
-  | {
-      __internal__type: 'value';
-      value: unknown;
-    };
-
-export type WorkerError = Error & {
-  __internal__isAggregateError?: boolean;
-  errors?: unknown;
-};
-
-function serializeAggregateErrorMember(
-  value: unknown,
-): SerializedAggregateErrorMember {
-  return value instanceof Error
-    ? {
-        __internal__type: 'error',
-        value: serializeErrorWithoutCloneCheck(value),
-      }
-    : {
-        __internal__type: 'value',
-        value,
-      };
-}
-
-function serializeErrorWithoutCloneCheck(error: unknown): WorkerError {
-  if (
-    error instanceof Error ||
-    (error && typeof error === 'object' && 'message' in error)
-  ) {
-    // Consider object with message property as an error
-    const serializedError = {
-      ...error,
-      name: (error as Error).name,
-      stack: (error as Error).stack,
-      message: (error as Error).message,
-    } as WorkerError;
-    if (error instanceof AggregateError) {
-      serializedError.__internal__isAggregateError = true;
-      serializedError.errors = error.errors.map(serializeAggregateErrorMember);
-    } else {
-      delete serializedError.__internal__isAggregateError;
-    }
-    return serializedError;
-  }
-
-  if (typeof error === 'string') {
-    return {
-      name: 'Error',
-      message: error,
-    };
-  }
-
-  throw new Error(
-    'Failed to serialize error, only string, Error instances and objects with a message property are supported',
+export async function createLoaderTinypool(
+  filename: string,
+  workerData?: Record<string, unknown>,
+): Promise<Tinypool> {
+  const { Tinypool } = await import('tinypool');
+  const cpus = require('node:os').cpus().length;
+  const availableThreads = Math.max(cpus - 1, 1);
+  const configuredMaxWorkers = getMaxWorkers();
+  const maxWorkersFromEnv = parseInt(
+    process.env.RSPACK_LOADER_WORKER_THREADS || '',
+    10,
   );
-}
+  const resolvedMaxWorkers =
+    configuredMaxWorkers ||
+    (maxWorkersFromEnv > 0 ? maxWorkersFromEnv : undefined) ||
+    availableThreads;
 
-export function serializeError(error: unknown): WorkerError {
-  try {
-    const serializedError = serializeErrorWithoutCloneCheck(error);
-    structuredClone(serializedError);
-    return serializedError;
-  } catch (serializationError) {
-    const reason =
-      serializationError instanceof Error
-        ? serializationError.message
-        : 'unknown reason';
-    return serializeErrorWithoutCloneCheck(
-      new Error(`Failed to serialize error: ${reason}`),
-    );
-  }
-}
+  return new Tinypool({
+    filename: path.resolve(import.meta.dirname, filename),
+    runtime: 'worker_threads',
+    // @ts-expect-error TODO: Remove when Tinypool types support SHARE_ENV (https://github.com/tinylibs/tinypool/issues/136).
+    env: SHARE_ENV,
+    useAtomics: false,
 
-function deserializeAggregateErrorMember(
-  member: SerializedAggregateErrorMember,
-): unknown {
-  return member.__internal__type === 'error'
-    ? deserializeError(member.value)
-    : member.value;
-}
-
-export function deserializeError(error: WorkerError): WorkerError {
-  const { __internal__isAggregateError, errors, ...properties } = error;
-  const shouldDeserializeAsAggregate =
-    __internal__isAggregateError === true && Array.isArray(errors);
-  const deserializedError = (
-    shouldDeserializeAsAggregate
-      ? new AggregateError(
-          errors.map(deserializeAggregateErrorMember),
-          error.message,
-        )
-      : new Error(error.message)
-  ) as WorkerError;
-  Object.assign(deserializedError, properties);
-  if (!shouldDeserializeAsAggregate && errors !== undefined) {
-    deserializedError.errors = errors;
-  }
-  return deserializedError;
-}
-
-const UNCLONEABLE_PATH_DEPTH = 6;
-
-function findUncloneablePath(
-  value: unknown,
-  path: string,
-  depth: number,
-): { path: string; reason: string } | undefined {
-  try {
-    structuredClone(value);
-    return undefined;
-  } catch (e: any) {
-    if (depth > 0 && typeof value === 'object' && value !== null) {
-      for (const key of Object.keys(value)) {
-        const deeper = findUncloneablePath(
-          (value as Record<string, unknown>)[key],
-          `${path}.${key}`,
-          depth - 1,
-        );
-        if (deeper) {
-          return deeper;
-        }
-      }
-    }
-    return { path, reason: e.message };
-  }
-}
-
-const readablePath = (path: string) =>
-  path
-    .replace(/^loaderContext\._module\.buildInfo/, 'module.buildInfo')
-    .replace(/^loaderContext\.loaders\.\d+\.options/, 'options')
-    .replace(/^loaderContext\.?/, '');
-
-function checkCloneableProps(task: any, loaderName: string) {
-  const found = [];
-
-  for (const key of Object.keys(task)) {
-    const uncloneable = findUncloneablePath(
-      task[key],
-      key,
-      UNCLONEABLE_PATH_DEPTH,
-    );
-    if (uncloneable) {
-      found.push(uncloneable);
-    }
-  }
-
-  if (found.length > 0) {
-    const details = found
-      .map((item) => `  ${readablePath(item.path)}: ${item.reason}`)
-      .join('\n');
-
-    throw new Error(
-      `${loaderName} cannot run with \`parallel: true\`. A parallel loader runs in a worker thread and receives its loader context through a structured clone, so the loader options and the custom \`module.buildInfo\` fields the module already carries all have to be cloneable:\n${details}\nEither remove \`parallel\` from this loader, or keep the value above out of the loader options and \`module.buildInfo\`.`,
-    );
-  }
-}
-
-export const run = async (
-  loaderName: string,
-  task: any,
-  options: RunOptions & {
-    handleIncomingRequest: HandleIncomingRequest;
-  },
-  workerOptions?: { maxWorkers?: number },
-) =>
-  ensureLoaderWorkerPool(workerOptions).then((pool) => {
-    const { port1: mainPort, port2: workerPort } = new MessageChannel();
-    // Synchronous requests share the regular request channel to preserve message
-    // ordering. This channel only carries their responses back to workers.
-    const { port1: mainSyncPort, port2: workerSyncPort } = new MessageChannel();
-    return new Promise<WorkerArgs>((resolve, reject) => {
-      const handleError = (error: any) => {
-        mainPort.close();
-        mainSyncPort.close();
-        reject(error);
-      };
-      const pendingRequests: Map<number, Promise<any>> = new Map();
-      mainPort.on('message', (message: WorkerMessage) => {
-        if (isWorkerDoneMessage(message)) {
-          Promise.allSettled(pendingRequests.values()).then(() => {
-            mainPort.close();
-            mainSyncPort.close();
-            resolve(message.data);
-          });
-        } else if (isWorkerDoneErrorMessage(message)) {
-          Promise.allSettled(pendingRequests.values()).then(() => {
-            mainPort.close();
-            mainSyncPort.close();
-            reject(deserializeError(message.error));
-          });
-        } else if (isWorkerRequestMessage(message)) {
-          pendingRequests.set(
-            message.id,
-            Promise.resolve()
-              .then(() =>
-                options.handleIncomingRequest(
-                  message.requestType,
-                  ...message.data,
-                ),
-              )
-              .then((result) => {
-                mainPort.postMessage({
-                  type: 'response',
-                  id: message.id,
-                  data: result,
-                } satisfies WorkerResponseMessage);
-                return result;
-              })
-              .catch((error) => {
-                mainPort.postMessage({
-                  type: 'response-error',
-                  id: message.id,
-                  error: serializeError(error),
-                } satisfies WorkerResponseErrorMessage);
-              }),
-          );
-        } else if (isWorkerRequestSyncMessage(message)) {
-          void handleSyncRequest(message);
-        }
-      });
-      mainPort.on('messageerror', handleError);
-
-      async function handleSyncRequest(message: WorkerRequestSyncMessage) {
-        const { sharedBuffer } = message;
-        const sharedBufferView = new Int32Array(sharedBuffer);
-
-        let result: any;
-        try {
-          switch (message.requestType) {
-            case RequestSyncType.WaitForPendingRequest: {
-              const pendingRequestId = message.data[0];
-              const isArray = Array.isArray(pendingRequestId);
-
-              const ids = isArray ? pendingRequestId : [pendingRequestId];
-              // Pending requests now are not returning errors.
-              // To handle errors, you should not call `wait()` on send request
-              // result;
-              result = await Promise.all(
-                ids.map((id) => {
-                  const pendingRequest = pendingRequests.get(id);
-                  if (!pendingRequest) {
-                    throw new Error(`Unknown pending request: ${id}`);
-                  }
-                  return pendingRequest;
-                }),
-              );
-
-              if (!isArray) {
-                result = result[0];
-              }
-              break;
-            }
-            default:
-              throw new Error(`Unknown request type: ${message.requestType}`);
-          }
-
-          mainSyncPort.postMessage({
-            type: 'response',
-            id: message.id,
-            data: result,
-          } satisfies WorkerResponseMessage);
-        } catch (e: unknown) {
-          mainSyncPort.postMessage({
-            type: 'response-error',
-            id: message.id,
-            error: serializeError(e),
-          } satisfies WorkerResponseErrorMessage);
-        }
-
-        // If `Atomics.wait` on the worker side is called after this
-        // `Atomics.add` call, `Atomics.wait` will return immediately
-        // without putting the worker to sleep.
-        Atomics.add(sharedBufferView, 0, 1);
-
-        // Otherwise, if `Atomics.wait` is called before this `Atomics.add` call,
-        // we use `Atomics.notify` to wake up the worker instead.
-        Atomics.notify(sharedBufferView, 0, Number.POSITIVE_INFINITY);
-      }
-
-      checkCloneableProps(task, loaderName);
-      pool
-        .run(
-          {
-            ...task,
-            // Internal worker data. Tinypool does not support passing `transferList` to
-            // `new Worker(..)`
-            workerData: {
-              workerPort,
-              workerSyncPort,
-            },
-          },
-          {
-            ...options,
-            transferList: [
-              ...(options?.transferList || []),
-              workerPort,
-              workerSyncPort,
-            ],
-          },
-        )
-        .catch(handleError);
-    });
+    maxThreads: resolvedMaxWorkers,
+    minThreads: resolvedMaxWorkers,
+    concurrentTasksPerWorker: 1,
+    workerData,
   });
+}

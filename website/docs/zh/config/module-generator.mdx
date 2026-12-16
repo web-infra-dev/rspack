@@ -22,7 +22,7 @@ import Attribution from '@components/Attribution';
 - `css`, `css/auto`, `css/global`, `css/module`: [CSS generator 选项](/config/module-generator#cssauto)
 - `json`: [JSON generator 选项](/config/module-generator#jsonjsonparse)
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -99,7 +99,7 @@ export default {
 
 `asset` 模块的生成器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -118,7 +118,7 @@ export default {
 
 是否将 asset 视为二进制文件，设置为 `false` 时模块会被当作文本处理。不设置将根据模块类型自动判断。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -137,7 +137,7 @@ export default {
 
 仅对模块类型为 `asset` 或 `'asset/inline'` 的模块生效。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -154,7 +154,7 @@ export default {
 
 当被作为一个函数使用，它必须为每个模块执行且并须返回一个 data URI 字符串。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import svgToMiniDataURI from 'mini-svg-data-uri';
 
 export default {
@@ -177,7 +177,7 @@ export default {
 
 设置为 base64 时，模块将使用 base64 算法进行编码。将编码设置为 false 将禁用编码。仅对模块类型为 `'asset'` 或 `'asset/inline'` 的模块生效。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -198,7 +198,7 @@ export default {
 
 dataUrl 的 MIME 类型，默认从模块资源扩展名解析。仅对模块类型为 `'asset'` 或 `'asset/inline'` 的模块生效。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -224,7 +224,7 @@ export default {
 
 - `'asset'`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -238,7 +238,7 @@ export default {
 
 - `'asset/resource'`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -258,7 +258,7 @@ export default {
 
 覆盖 [`output.assetModuleFilename`](/config/output#outputassetmodulefilename)，仅对模块类型为 `'asset'` 和 `'asset/resource'` 的模块生效。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -279,7 +279,7 @@ export default {
 
 仅对模块类型为 `'asset'` 和 `'asset/resource'` 的模块生效。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -298,7 +298,7 @@ export default {
 
 覆盖 [`output.publicPath`](/config/output#outputpublicpath)，仅对模块类型为 `'asset'` 和 `'asset/resource'` 的模块生效。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -321,7 +321,7 @@ export default {
 
 - `'asset'`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -335,7 +335,7 @@ export default {
 
 - `'asset/resource'`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -351,7 +351,7 @@ export default {
 
 `asset/inline` 模块的生成器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -367,7 +367,7 @@ export default {
 
 和 [`module.generator["asset"].binary`](#assetbinary) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -383,7 +383,7 @@ export default {
 
 和 [`module.generator["asset"].dataUrl`](#assetdataurl) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -401,7 +401,7 @@ export default {
 
 和 [`module.generator["asset"].dataUrl.encoding`](#assetdataurlencoding) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -419,7 +419,7 @@ export default {
 
 和 [`module.generator["asset"].dataUrl.mimetype`](#assetdataurlmimetype) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -437,7 +437,7 @@ export default {
 
 `asset/resource` 模块的生成器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -453,7 +453,7 @@ export default {
 
 和 [`module.generator["asset"].binary`](#assetbinary) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -469,7 +469,7 @@ export default {
 
 和 [`module.generator["asset"].importMode`](#assetimportmode) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -485,7 +485,7 @@ export default {
 
 和 [`module.generator["asset"].filename`](#assetfilename) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -501,7 +501,7 @@ export default {
 
 和 [`module.generator["asset"].outputPath`](#assetoutputpath) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -517,7 +517,7 @@ export default {
 
 和 [`module.generator["asset"].publicPath`](#assetpublicpath) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -533,7 +533,7 @@ export default {
 
 和 [`module.generator["asset"].emit`](#assetemit) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -549,7 +549,7 @@ export default {
 
 `css/auto` 模块的生成器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -566,9 +566,19 @@ export default {
 - **类型：** `'as-is' | 'camel-case' | 'camel-case-only' | 'dashes' | 'dashes-only'`
 - **默认值：** `'as-is'`
 
-自定义 CSS 导出名称如何导出到 JavaScript 模块，例如保留原样、转换为驼峰命名等等。
+`exportsConvention` 控制 CSS Modules 中的局部类名以哪些键名导出到 JavaScript。
 
-```js title="rspack.config.mjs"
+| 配置值              | 导出方式                         | `.foo-bar` 的导出键 | `.navItem` 的导出键   |
+| ------------------- | -------------------------------- | ------------------- | --------------------- |
+| `'as-is'`           | 使用原名                         | `foo-bar`           | `navItem`             |
+| `'camel-case'`      | 保留原名，并添加驼峰形式的别名   | `foo-bar`, `fooBar` | `navItem`             |
+| `'camel-case-only'` | 只使用驼峰形式                   | `fooBar`            | `navItem`             |
+| `'dashes'`          | 保留原名，并添加短横线分隔的别名 | `foo-bar`           | `navItem`, `nav-item` |
+| `'dashes-only'`     | 只使用短横线分隔的形式           | `foo-bar`           | `nav-item`            |
+
+例如，选择 `'camel-case'` 时，既可以用 `styles.fooBar`，也可以用 `styles['foo-bar']` 访问 `.foo-bar`。如果只需要 `styles.fooBar`，可以选择 `'camel-case-only'`。
+
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -583,14 +593,22 @@ export default {
 ### ["css/auto"].exportsOnly
 
 - **类型：** `boolean`
-- **默认值：** 当 target 不支持 document 时为 `true`，否则为 `false`。
+- **默认值：** 不支持 `document` 的目标环境（如 `'node'` 和 `'webworker'`）为 `true`，其余目标环境（如 `'web'`）为 `false`
 
-如果为 `true`，仅从 CSS 中导出标识符映射表到 JavaScript 文件中，而不在 template 中注入任何 stylesheets。适用于使用 CSS Modules 进行预渲染的场景（例如 SSR）。
+设置 `exportsOnly: true` 后，导入普通 CSS 或 CSS Modules 都不会生成 `.css` 文件。JavaScript 仍可读取 CSS Modules 导出的类名。
 
-如果为 `false`，生成 stylesheets 并将其注入到 template 中。
+使用默认的 `exportType: 'link'` 时，两种设置的产物如下：
 
-```js title="rspack.config.mjs"
+| 导入方式                                    | `exportsOnly: true`      | `exportsOnly: false`               |
+| ------------------------------------------- | ------------------------ | ---------------------------------- |
+| `import './global.css'`                     | 不输出样式               | 将样式写入 `.css` 文件             |
+| `import { title } from './card.module.css'` | 导出 `.title` 对应的类名 | 导出类名，并将样式写入 `.css` 文件 |
+
+例如，要让 Node.js 构建输出样式表，可以设置 `exportsOnly: false`：
+
+```js filename="rspack.config.mjs"
 export default {
+  target: 'node',
   module: {
     generator: {
       'css/auto': {
@@ -635,7 +653,7 @@ export default {
 
 配置了自身 [`generator.publicPath`](#assetpublicpath) 的资源会保留该值。内联 data URL 和外部 URL 保持不变。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -663,7 +681,7 @@ export default {
 
 从 Rspack `2.0.7` 开始，`localIdentName` 中的 `[hash]` 占位符会根据模板中是否包含 `[local]` 使用不同的哈希输入。当 `localIdentName` 不包含 `[local]` 时，局部类名会作为哈希输入的一部分，因此同一个 CSS Module 中不同的局部类名会生成不同的值。当 `localIdentName` 包含 `[local]` 时，局部类名不会再作为 `[hash]` 的输入，因为 `[local]` 已经能保证最终生成的类名唯一。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -686,7 +704,7 @@ export default {
 
 配置生成 CSS Modules 局部标识符时使用的哈希摘要编码。支持的值与 [`output.hashDigest`](/config/output#outputhashdigest) 相同。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -705,7 +723,7 @@ export default {
 
 配置生成 CSS Modules 局部标识符时使用的哈希字符数。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -724,7 +742,7 @@ export default {
 
 配置生成 CSS Modules 局部标识符时使用的哈希函数。支持的值与 [`output.hashFunction`](/config/output#outputhashfunction) 相同。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -743,7 +761,7 @@ export default {
 
 配置生成 CSS Modules 局部标识符时添加到哈希中的盐值。未设置时，Rspack 会使用 [`output.hashSalt`](/config/output#outputhashsalt)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -762,7 +780,7 @@ export default {
 
 是否为 CSS 的导出添加 `__esModule`，如果添加则会在 ESM-CJS interop 时当作 ES modules，否则当作 CommonJS modules。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -811,7 +829,7 @@ function Button() {
 
 `css` 模块的生成器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -827,7 +845,7 @@ export default {
 
 和 [`module.generator["css/auto"].exportsOnly`](#cssautoexportsonly) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -847,7 +865,7 @@ export default {
 
 和 [`module.generator["css/auto"].esModule`](#cssautoesmodule) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -863,7 +881,7 @@ export default {
 
 `css/global` 模块的生成器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -879,7 +897,7 @@ export default {
 
 和 [`module.generator["css/auto"].exportsConvention`](#cssautoexportsconvention) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -895,7 +913,7 @@ export default {
 
 和 [`module.generator["css/auto"].exportsOnly`](#cssautoexportsonly) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -915,7 +933,7 @@ export default {
 
 和 [`module.generator["css/auto"].localIdentName`](#cssautolocalidentname) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -931,7 +949,7 @@ export default {
 
 和 [`module.generator["css/auto"].localIdentHashDigest`](#cssautolocalidenthashdigest) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -947,7 +965,7 @@ export default {
 
 和 [`module.generator["css/auto"].localIdentHashDigestLength`](#cssautolocalidenthashdigestlength) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -963,7 +981,7 @@ export default {
 
 和 [`module.generator["css/auto"].localIdentHashFunction`](#cssautolocalidenthashfunction) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -979,7 +997,7 @@ export default {
 
 和 [`module.generator["css/auto"].localIdentHashSalt`](#cssautolocalidenthashsalt) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -995,7 +1013,7 @@ export default {
 
 和 [`module.generator["css/auto"].esModule`](#cssautoesmodule) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1011,7 +1029,7 @@ export default {
 
 `css/module` 模块的生成器选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1027,7 +1045,7 @@ export default {
 
 和 [`module.generator["css/auto"].exportsConvention`](#cssautoexportsconvention) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1043,7 +1061,7 @@ export default {
 
 和 [`module.generator["css/auto"].exportsOnly`](#cssautoexportsonly) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1063,7 +1081,7 @@ export default {
 
 和 [`module.generator["css/auto"].localIdentName`](#cssautolocalidentname) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1079,7 +1097,7 @@ export default {
 
 和 [`module.generator["css/auto"].localIdentHashDigest`](#cssautolocalidenthashdigest) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1095,7 +1113,7 @@ export default {
 
 和 [`module.generator["css/auto"].localIdentHashDigestLength`](#cssautolocalidenthashdigestlength) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1111,7 +1129,7 @@ export default {
 
 和 [`module.generator["css/auto"].localIdentHashFunction`](#cssautolocalidenthashfunction) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1127,7 +1145,7 @@ export default {
 
 和 [`module.generator["css/auto"].localIdentHashSalt`](#cssautolocalidenthashsalt) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1143,7 +1161,7 @@ export default {
 
 和 [`module.generator["css/auto"].esModule`](#cssautoesmodule) 一样。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {
@@ -1162,7 +1180,7 @@ export default {
 
 当 JSON 字符串长度大于 20 时，使用 `JSON.parse`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     generator: {

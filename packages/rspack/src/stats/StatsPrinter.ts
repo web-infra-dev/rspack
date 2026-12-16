@@ -150,12 +150,15 @@ export class StatsPrinter {
       return cacheEntry;
     }
     const hooks: T[] = [];
-    const typeParts = type.split('.');
-    for (let i = 0; i < typeParts.length; i++) {
-      const hook = hookMap.get(typeParts.slice(i).join('.'));
+    let index = 0;
+    while (true) {
+      const hook = hookMap.get(type.slice(index));
       if (hook) {
         hooks.push(hook);
       }
+      const dot = type.indexOf('.', index);
+      if (dot === -1) break;
+      index = dot + 1;
     }
     cache.set(type, hooks);
     return hooks;
@@ -176,11 +179,9 @@ export class StatsPrinter {
     hookMap: HookMap<SyncWaterfallHook<T>>,
     type: string,
     data: AsArray<T>[0],
-    fn: (hook: SyncWaterfallHook<T>, data: AsArray<T>[0]) => AsArray<T>[0],
+    fn: (data: AsArray<T>[0], hook: SyncWaterfallHook<T>) => AsArray<T>[0],
   ): AsArray<T>[0] {
-    return this._getAllLevelHooks(hookMap, type).reduce((data, hook) => {
-      return fn(hook, data);
-    }, data);
+    return this._getAllLevelHooks(hookMap, type).reduce(fn, data);
   }
 
   print(
@@ -284,7 +285,7 @@ export class StatsPrinter {
       this.hooks.result,
       type,
       printResult!,
-      (h, r) => h.call(r, context),
+      (r, h) => h.call(r, context),
     );
   }
 }

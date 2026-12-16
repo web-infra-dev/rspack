@@ -140,7 +140,7 @@ const codmodPlugin: RsbuildPlugin = {
     }
 
     api.onAfterBuild(() => {
-      for (const filename of ['index.js', 'worker.js']) {
+      for (const filename of ['index.js', 'parallelV1Worker.js']) {
         const distPath = require.resolve(
           path.resolve(import.meta.dirname, 'dist', filename),
         );
@@ -177,11 +177,17 @@ const removeDtsExportPlugin: RsbuildPlugin = {
 };
 
 define.lib({
+  exports: {
+    include: ['index'],
+    custom: {
+      './hot/*': './hot/*.js',
+      './hot/*.js': './hot/*.js',
+      './package.json': './package.json',
+      './module': './module.d.ts',
+    },
+  },
   tools: {
     rspack: {
-      experiments: {
-        runtimeMode: 'rspack',
-      },
       module: {
         parser: {
           javascript: {
@@ -244,9 +250,13 @@ define.lib({
     merge(commonLibConfig, {
       source: {
         entry: {
-          worker: './src/loader-runner/worker.ts',
+          parallelV1Worker: './src/loader-runner/parallel-v1/worker.ts',
         },
       },
     }),
   ],
+});
+
+define.test({
+  include: ['tests/**/*.test.ts'],
 });

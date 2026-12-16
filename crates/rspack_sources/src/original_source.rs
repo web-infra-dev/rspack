@@ -11,7 +11,7 @@ use crate::{
     Chunks, GeneratedInfo, StreamChunks, TextSpan, get_generated_source_info, get_map,
     split_into_lines, split_into_potential_tokens,
   },
-  source::{Mapping, OriginalLocation},
+  source_map::{Mapping, OriginalLocation},
 };
 
 /// Represents source code, it will create source map for the source code,

@@ -1,7 +1,10 @@
 #![allow(clippy::ref_option_ref)]
 use std::sync::Arc;
 
-use rspack_core::{ChunkGraph, Compilation, Module, ModuleGraph, ModuleId, ModuleIdentifier};
+use rspack_core::{
+  ChunkGraph, Compilation, ConcatenatedModule, Module, ModuleGraph, ModuleId, ModuleIdentifier,
+  NormalModule,
+};
 use rspack_error::Result;
 use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
 use rustc_hash::FxHashMap;
@@ -9,7 +12,7 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 
 use crate::{
   constants::LAYERS_NAMES,
-  loaders::action_entry_loader::{ACTION_ENTRY_LOADER_IDENTIFIER, parse_action_entries},
+  loaders::action_entry_loader::{ACTION_ENTRY_LOADER_REQUEST, parse_action_entries},
   plugin_state::{PluginState, ServerEntryState},
   utils::{ChunkModules, get_module_resource},
 };
@@ -68,7 +71,7 @@ where
 }
 
 fn serialize_server_entries_css_files<S>(
-  server_entries: &FxHashMap<String, ServerEntryState>,
+  server_entries: &FxIndexMap<String, ServerEntryState>,
   serializer: S,
 ) -> Result<S::Ok, S::Error>
 where
@@ -101,7 +104,7 @@ pub struct RscEntryManifest<'a> {
     rename = "entryCssFiles",
     serialize_with = "serialize_server_entries_css_files"
   )]
-  pub server_entries: &'a FxHashMap<String, ServerEntryState>,
+  pub server_entries: &'a FxIndexMap<String, ServerEntryState>,
   #[serde(rename = "entryJsFiles")]
   pub bootstrap_scripts: &'a FxIndexSet<String>,
   pub css_link_props: &'a RscCssLinkProps,
@@ -122,22 +125,20 @@ fn build_server_manifest_per_entry(
       let Some(module) = module_graph.module_by_identifier(module_identifier) else {
         return Ok(());
       };
-      let Some(normal_module) = module.as_normal_module() else {
+      let Some(normal_module) = module.downcast_ref::<NormalModule>() else {
         return Ok(());
       };
 
       let request = normal_module.request();
-      if !request.starts_with(ACTION_ENTRY_LOADER_IDENTIFIER) {
+      if !request.starts_with(ACTION_ENTRY_LOADER_REQUEST) {
         return Ok(());
       }
 
       let loader_query = request
         .split_once('?')
-        .map(|x| x.1)
-        .unwrap_or_default()
+        .map_or_default(|x| x.1)
         .rsplit_once('!')
-        .map(|x| x.0)
-        .unwrap_or_default();
+        .map_or_default(|x| x.0);
 
       let loader_options = form_urlencoded::parse(loader_query.as_bytes());
       for (k, v) in loader_options {
@@ -151,7 +152,7 @@ fn build_server_manifest_per_entry(
               action.id.clone(),
               ManifestExport {
                 id: module_id.to_string(),
-                name: action.id.clone(),
+                name: action.id,
                 // Server Action modules serve as endpoints rather than code splitting points,
                 // so ensuring chunk loading at runtime is unnecessary.
                 chunks: vec![],
@@ -189,7 +190,7 @@ fn build_server_manifest_per_entry(
         None => continue,
       };
 
-    if let Some(concatenated_module) = module.as_concatenated_module() {
+    if let Some(concatenated_module) = module.downcast_ref::<ConcatenatedModule>() {
       for inner_module in concatenated_module.get_modules() {
         record_module(&inner_module.id, module_id)?;
       }
@@ -226,7 +227,7 @@ pub fn build_server_consumer_module_map(
     let Some(module) = module_graph.module_by_identifier(module_identifier) else {
       return;
     };
-    let Some(normal_module) = module.as_normal_module() else {
+    let Some(normal_module) = module.downcast_ref::<NormalModule>() else {
       return;
     };
 
@@ -266,7 +267,7 @@ pub fn build_server_consumer_module_map(
       continue;
     };
 
-    if let Some(concatenated_module) = module.as_concatenated_module() {
+    if let Some(concatenated_module) = module.downcast_ref::<ConcatenatedModule>() {
       for inner_module in concatenated_module.get_modules() {
         record_module(&inner_module.id, &module_id);
       }

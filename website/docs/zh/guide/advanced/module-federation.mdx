@@ -43,7 +43,7 @@ Module Federation（MF） 目前有多个主要版本，你可以根据你的需
 
 你需要安装额外的 `@module-federation/enhanced` 插件，才能使用 Module Federation v2.0。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { ModuleFederationPlugin } from '@module-federation/enhanced/rspack';
 
 export default {
@@ -65,7 +65,7 @@ export default {
 
 你可以通过 Rspack 的 [ModuleFederationPlugin](/plugins/module-federation-plugin) 来使用它，无须安装任何插件。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {

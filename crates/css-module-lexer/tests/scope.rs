@@ -1,4 +1,6 @@
-use css_module_lexer::{Dependency, Lexer, Mode, Range, Warning, collect_dependencies};
+use css_module_lexer::{
+  Dependency, Lexer, LocalIdentKind, Mode, Range, Warning, collect_dependencies,
+};
 use indoc::indoc;
 use linked_hash_map::LinkedHashMap;
 
@@ -43,15 +45,16 @@ impl Scope {
           exports.insert(name.to_string(), vec![new_name]);
           index = range.end;
         }
-        Dependency::LocalKeyframes { name, range } => {
-          result += Lexer::slice_range(input, &Range::new(index, range.start))
-            .expect("test setup must produce the expected value");
-          let new_name = generate_local_name(name);
-          result += &new_name;
-          exports.insert(name.to_string(), vec![new_name]);
-          index = range.end;
+        Dependency::LocalIdent {
+          kind: LocalIdentKind::Keyframes,
+          name,
+          range,
         }
-        Dependency::LocalKeyframesDecl { name, range } => {
+        | Dependency::LocalIdentDecl {
+          kind: LocalIdentKind::Keyframes,
+          name,
+          range,
+        } => {
           result += Lexer::slice_range(input, &Range::new(index, range.start))
             .expect("test setup must produce the expected value");
           let new_name = generate_local_name(name);

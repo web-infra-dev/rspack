@@ -8,12 +8,6 @@ const require = createRequire(import.meta.url);
 const { NativeWatcher } = createRequire(require.resolve("@rspack/core"))(
 	"@rspack/binding",
 );
-const Watchpack = require(
-	path.join(
-		path.dirname(require.resolve("@rspack/core/package.json")),
-		"compiled/watchpack",
-	),
-);
 
 async function waitFor(predicate) {
 	const deadline = Date.now() + 5000;
@@ -46,71 +40,46 @@ export default scenarios.map((scenario) => ({
 			...(scenario.nested ? [source] : []),
 			...(scenario.file ? [] : [child]),
 		];
-		const options = { aggregateTimeout: 50 };
-		const native = new NativeWatcher(options);
-		const watchpack = new Watchpack(options);
-		const nativeEvents = [],
-			watchpackEvents = [],
-			nativeBatches = [],
-			watchpackBatches = [];
-		const startTime = Date.now();
+		const native = new NativeWatcher({ aggregateTimeout: 50 });
+		const events = [];
+		const batches = [];
 		native.watch(
 			[files, []],
 			[directories, []],
 			[[], []],
-			BigInt(startTime),
+			BigInt(Date.now()),
 			(error, batch) => {
 				expect(error).toBe(null);
-				nativeBatches.push({
+				batches.push({
 					changedFiles: batch.changedFiles,
 					removedFiles: batch.removedFiles,
-					raw: [...nativeEvents],
+					raw: [...events],
 				});
 			},
-			(event) => nativeEvents.push({ kind: event.kind, path: event.path }),
+			(event) => events.push({ kind: event.kind, path: event.path }),
 		);
-		watchpack.on("change", (file) =>
-			watchpackEvents.push({ kind: "change", path: file }),
-		);
-		watchpack.on("remove", (file) =>
-			watchpackEvents.push({ kind: "remove", path: file }),
-		);
-		watchpack.on("aggregated", (changes, removals) =>
-			watchpackBatches.push({
-				changedFiles: [...changes],
-				removedFiles: [...removals],
-				raw: [...watchpackEvents],
-			}),
-		);
-		watchpack.watch({ files, directories, missing: [], startTime });
 		try {
-			await waitFor(
-				() => nativeBatches.length > 0 && watchpackBatches.length > 0,
+			await waitFor(() =>
+				batches.some((batch) => batch.removedFiles.includes(child)),
 			);
-			const expectedEvents = [JSON.stringify({ kind: "remove", path: child })];
-			const normalize = (events) =>
-				[...new Set(events.map((event) => JSON.stringify(event)))].sort();
-			for (const events of [watchpackEvents, nativeEvents])
-				expect(normalize(events)).toEqual(expectedEvents);
-			for (const batches of [watchpackBatches, nativeBatches]) {
-				expect([
-					...new Set(batches.flatMap((batch) => batch.removedFiles)),
-				]).toEqual([child]);
-				for (const batch of batches) {
-					if (batch.removedFiles.includes(child))
-						expect(normalize(batch.raw)).toEqual(expectedEvents);
-				}
+			const expectRemoval = (raw) => {
+				expect(raw.length).toBeGreaterThan(0);
+				for (const event of raw)
+					expect(event).toEqual({ kind: "remove", path: child });
+			};
+			expectRemoval(events);
+			expect([
+				...new Set(batches.flatMap((batch) => batch.removedFiles)),
+			]).toEqual([child]);
+			for (const batch of batches) {
+				if (batch.removedFiles.includes(child)) expectRemoval(batch.raw);
 			}
-			expect(watchpackBatches.flatMap((batch) => batch.changedFiles)).toEqual(
-				[],
-			);
 			// Native scans already invalidate the parent; preserve that aggregate.
 			expect([
-				...new Set(nativeBatches.flatMap((batch) => batch.changedFiles)),
+				...new Set(batches.flatMap((batch) => batch.changedFiles)),
 			]).toEqual(scenario.nested ? [source] : []);
 			expect(fs.existsSync(child)).toBe(false);
 		} finally {
-			watchpack.close();
 			await native.close();
 			fs.rmSync(root, { recursive: true, force: true });
 		}

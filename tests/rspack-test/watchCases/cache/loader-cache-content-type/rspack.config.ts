@@ -1,5 +1,4 @@
 import { defineConfig } from '@rspack/cli';
-import { rspack } from '@rspack/core';
 import { fileURLToPath } from 'node:url';
 
 export default defineConfig(
@@ -11,14 +10,7 @@ export default defineConfig(
           filename: `bundle-${cache}-${parallel}-${mixed}.js`,
         },
         incremental: false,
-        cache: cache ? { type: 'memory' } : false,
-        experiments: {
-          newCache: {
-            codeGeneration: false,
-            loader: cache,
-            minimize: false,
-          },
-        },
+        cache,
         module: {
           rules: [
             {
@@ -45,7 +37,6 @@ export default defineConfig(
             },
           ],
         },
-        plugins: [new rspack.DefinePlugin({ LOADER_CACHE_ENABLED: cache })],
       })),
     ),
   ),

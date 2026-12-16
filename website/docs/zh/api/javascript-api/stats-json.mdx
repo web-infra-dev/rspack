@@ -78,7 +78,7 @@ type StatsCompilation = {
 
 - **版本：** `>= 2.3.0`
 
-启用 [stats.cacheInfo](/config/stats#statscacheinfo) 后，`cacheInfo` 会提供实验性 [experiments.newCache](/config/experiments#experimentsnewcache) 实现的统计信息。每个键都是包含编译器路径的完整缓存名称，例如 `web|Compilation/modules`。
+启用 [stats.cacheInfo](/config/stats#statscacheinfo) 后，`cacheInfo` 会提供各个活跃缓存的统计信息。每个键都由编译器路径和缓存名称组成。以名为 `web` 的编译器为例，`web|Compilation/modules` 对应模块构建结果，`web|Compiler/metadata` 对应编译器元数据，`web|LoaderRunner` 对应 Loader 执行结果。
 
 ```ts
 type StatsCacheInfo = {

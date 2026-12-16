@@ -1,4 +1,8 @@
-use std::{cell::RefCell, sync::LazyLock};
+use std::{
+  cell::RefCell,
+  rc::{Rc, Weak},
+  sync::LazyLock,
+};
 
 use napi::{
   Env, JsString, JsValue, Property, PropertyAttributes, Unknown,
@@ -6,32 +10,61 @@ use napi::{
     Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
   },
 };
-use rspack_core::{CompilerId, ModuleIdentifier, WeakBindingCell};
+use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
 use rspack_napi::unknown_to_json_value;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
-use crate::{module::with_module_instance, shared_properties::define_shared_properties, symbols};
+use crate::{module::ModuleHandle, shared_properties::define_shared_properties, symbols};
+
+enum AssetsBackend {
+  Cell(WeakBindingCell<FreezeLock<CompilationAssets>>),
+  Worker {
+    module: Weak<ModuleHandle>,
+    identifier: ModuleIdentifier,
+  },
+}
 
 // Record<string, Source>
 #[napi]
 pub struct Assets {
-  i: WeakBindingCell<FxHashMap<String, rspack_core::CompilationAsset>>,
+  backend: AssetsBackend,
 }
 
 impl Assets {
-  pub fn new(i: WeakBindingCell<FxHashMap<String, rspack_core::CompilationAsset>>) -> Self {
-    Self { i }
+  pub fn new(i: WeakBindingCell<FreezeLock<CompilationAssets>>) -> Self {
+    Self {
+      backend: AssetsBackend::Cell(i),
+    }
   }
 
-  fn with_ref<T>(
-    &self,
-    f: impl FnOnce(&FxHashMap<String, rspack_core::CompilationAsset>) -> napi::Result<T>,
-  ) -> napi::Result<T> {
-    match self.i.upgrade() {
-      Some(reference) => f(reference.as_ref()),
-      None => Err(napi::Error::from_reason(
-        "Unable to access assets. The assets has been dropped by Rust.".to_string(),
-      )),
+  fn new_worker(module: Weak<ModuleHandle>, identifier: ModuleIdentifier) -> Self {
+    Self {
+      backend: AssetsBackend::Worker { module, identifier },
+    }
+  }
+
+  fn with_ref<T>(&self, f: impl FnOnce(&CompilationAssets) -> napi::Result<T>) -> napi::Result<T> {
+    match &self.backend {
+      AssetsBackend::Cell(cell) => match cell.upgrade() {
+        Some(reference) => {
+          let assets = reference.as_ref().read();
+          f(&assets)
+        }
+        None => Err(napi::Error::from_reason(
+          "Unable to access assets. The assets has been dropped by Rust.".to_string(),
+        )),
+      },
+      AssetsBackend::Worker { module, identifier } => {
+        let Some(module) = module.upgrade() else {
+          return Err(napi::Error::from_reason(format!(
+            "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
+          )));
+        };
+        module.with_local_ref(|module| {
+          let assets = module.build_info().assets.read();
+          f(&assets)
+        })
+      }
     }
   }
 }
@@ -61,54 +94,19 @@ static KNOWN_BUILD_INFO_FIELD_NAMES: LazyLock<FxHashSet<&'static str>> = LazyLoc
 
 #[napi]
 pub struct KnownBuildInfo {
+  module: Weak<ModuleHandle>,
   compiler_id: CompilerId,
-  module_identifier: ModuleIdentifier,
+  identifier: ModuleIdentifier,
+  worker: bool,
 }
 
 impl KnownBuildInfo {
-  pub(crate) fn new(compiler_id: CompilerId, module_identifier: ModuleIdentifier) -> Self {
+  fn new(module: &Rc<ModuleHandle>) -> Self {
     Self {
-      compiler_id,
-      module_identifier,
-    }
-  }
-
-  pub fn get_jsobject(self, env: &Env) -> napi::Result<Object<'_>> {
-    let raw_env = env.raw();
-    let napi_val = unsafe { ToNapiValue::to_napi_value(raw_env, self)? };
-    Ok(Object::from_raw(raw_env, napi_val))
-  }
-
-  pub fn with_ref<T>(
-    &mut self,
-    f: impl FnOnce(&dyn rspack_core::Module) -> napi::Result<T>,
-  ) -> napi::Result<T> {
-    with_module_instance(self.compiler_id, self.module_identifier, |reference| {
-      reference.with_ref(|_, module| f(module))
-    })
-  }
-
-  pub fn with_mut<T>(
-    &mut self,
-    f: impl FnOnce(&mut dyn rspack_core::Module) -> napi::Result<T>,
-  ) -> napi::Result<T> {
-    with_module_instance(self.compiler_id, self.module_identifier, |reference| {
-      f(reference.as_mut()?)
-    })
-  }
-}
-
-// KnownBuildInfo & Record<string, any>
-pub struct BuildInfo {
-  compiler_id: CompilerId,
-  module_identifier: ModuleIdentifier,
-}
-
-impl BuildInfo {
-  pub(crate) fn new(compiler_id: CompilerId, module_identifier: ModuleIdentifier) -> Self {
-    Self {
-      compiler_id,
-      module_identifier,
+      module: Rc::downgrade(module),
+      compiler_id: module.compiler_id,
+      identifier: module.identifier,
+      worker: module.is_worker(),
     }
   }
 
@@ -119,12 +117,49 @@ impl BuildInfo {
   }
 
   fn with_ref<T>(
-    &mut self,
+    &self,
     f: impl FnOnce(&dyn rspack_core::Module) -> napi::Result<T>,
   ) -> napi::Result<T> {
-    with_module_instance(self.compiler_id, self.module_identifier, |reference| {
-      reference.with_ref(|_, module| f(module))
-    })
+    if let Some(module) = self.module.upgrade() {
+      return module.with_local_ref(f);
+    }
+    if self.worker {
+      return Err(napi::Error::from_reason(format!(
+        "Unable to access module with id = {} now. The module have been removed on the Rust side.",
+        self.identifier
+      )));
+    }
+    ModuleHandle::with_module_by_id(self.compiler_id, &self.identifier, |_, module| f(module))
+  }
+
+  fn with_mut<T>(
+    &self,
+    f: impl FnOnce(&mut dyn rspack_core::Module) -> napi::Result<T>,
+  ) -> napi::Result<T> {
+    if let Some(module) = self.module.upgrade() {
+      return module.with_mut(f);
+    }
+    Err(napi::Error::from_reason(format!(
+      "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
+      self.identifier
+    )))
+  }
+}
+
+// KnownBuildInfo & Record<string, any>
+pub struct BuildInfo<'a> {
+  module: &'a Rc<ModuleHandle>,
+}
+
+impl<'a> BuildInfo<'a> {
+  pub(crate) fn new(module: &'a Rc<ModuleHandle>) -> Self {
+    Self { module }
+  }
+
+  pub fn get_jsobject(self, env: &Env) -> napi::Result<Object<'_>> {
+    let raw_env = env.raw();
+    let napi_val = unsafe { ToNapiValue::to_napi_value(raw_env, self)? };
+    Ok(Object::from_raw(raw_env, napi_val))
   }
 }
 
@@ -133,10 +168,19 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
     Property::new()
       .with_name(env, env.symbol_for(symbols::BUILD_INFO_ASSETS_SYMBOL)?)?
       .with_getter_closure(|env, this| {
-        // Native references do not escape this synchronous getter.
-        let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
-        let wrapped_value = unsafe { KnownBuildInfo::from_napi_mut_ref(env.raw(), this.raw())? };
-        wrapped_value.with_ref(|module| Ok(module.build_info().assets.reflector()))
+        let reflector = {
+          // Native references do not escape this synchronous borrow scope.
+          let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
+          let wrapped_value = unsafe { KnownBuildInfo::from_napi_mut_ref(env.raw(), this.raw())? };
+          if wrapped_value.worker {
+            return Err(napi::Error::from_reason(format!(
+              "Unable to access module with id = {} now. The module have been removed on the Rust side.",
+              wrapped_value.identifier
+            )));
+          }
+          wrapped_value.with_ref(|module| Ok(module.build_info().assets.reflector()))?
+        };
+        unsafe { ToNapiValue::to_napi_value(env.raw(), reflector) }
       })
       .with_property_attributes(PropertyAttributes::Configurable),
   );
@@ -158,7 +202,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
             .dependencies
             .file
             .iter()
-            .map(|dependency| env_ref.create_string(dependency.to_string_lossy().as_ref()))
+            .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()
         });
         unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
@@ -183,7 +227,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
             .dependencies
             .context
             .iter()
-            .map(|dependency| env_ref.create_string(dependency.to_string_lossy().as_ref()))
+            .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()
         });
         unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
@@ -208,7 +252,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
             .dependencies
             .missing
             .iter()
-            .map(|dependency| env_ref.create_string(dependency.to_string_lossy().as_ref()))
+            .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()
         });
         unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
@@ -233,7 +277,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
             .dependencies
             .build
             .iter()
-            .map(|dependency| env_ref.create_string(dependency.to_string_lossy().as_ref()))
+            .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()
         });
         unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
@@ -248,14 +292,14 @@ thread_local! {
   static BUILD_INFO_PROPERTIES_BUFFER: RefCell<Vec<Property>> = const { RefCell::new(Vec::new()) };
 }
 
-impl ToNapiValue for BuildInfo {
+impl ToNapiValue for BuildInfo<'_> {
   unsafe fn to_napi_value(
     env: napi::sys::napi_env,
-    mut val: Self,
+    val: Self,
   ) -> napi::Result<napi::sys::napi_value> {
     unsafe {
       let env_wrapper = Env::from_raw(env);
-      let known = KnownBuildInfo::new(val.compiler_id, val.module_identifier);
+      let known = KnownBuildInfo::new(val.module);
       let napi_val = ToNapiValue::to_napi_value(env, known)?;
       let mut object = Object::from_raw(env, napi_val);
 
@@ -290,7 +334,7 @@ impl ToNapiValue for BuildInfo {
               let this: &mut KnownBuildInfo =
                 FromNapiMutRef::from_napi_mut_ref(env.raw(), object.raw())?;
               this.with_mut(|module| {
-                module.build_info_mut().extras = extras;
+                module.build_result_mut().build_info_mut().extras = extras;
                 Ok(())
               })
             })?;
@@ -307,9 +351,9 @@ impl ToNapiValue for BuildInfo {
           Ok(properties)
         })?;
 
-        val.with_ref(|module| {
+        val.module.with_local_ref(|module| {
           let extras = &module.build_info().extras;
-          properties.reserve(extras.len() + 1);
+          properties.reserve(extras.len() + usize::from(val.module.is_worker()));
           for (key, value) in extras {
             let napi_val = ToNapiValue::to_napi_value(env, value)?;
             properties.push(
@@ -320,6 +364,22 @@ impl ToNapiValue for BuildInfo {
           }
           Ok(())
         })?;
+        if val.module.is_worker() {
+          // Install the worker-scoped Assets wrapper before exposing buildInfo so
+          // worker reads avoid the shared BindingCell reflector and still work
+          // if JS freezes or seals buildInfo.
+          let assets = Assets::new_worker(Rc::downgrade(val.module), val.module.identifier);
+          let raw_assets = ToNapiValue::to_napi_value(env, assets)?;
+          properties.push(
+            Property::new()
+              .with_name(
+                &env_wrapper,
+                env_wrapper.symbol_for(symbols::BUILD_INFO_ASSETS_SYMBOL)?,
+              )?
+              .with_value(&Object::from_raw(env, raw_assets))
+              .with_property_attributes(PropertyAttributes::Configurable),
+          );
+        }
         object.define_properties(&properties)
       })?;
 

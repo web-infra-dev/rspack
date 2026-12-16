@@ -38,6 +38,6 @@
 	<% } %>
 };
 
-<%- var("jsonpChunkLoadingGlobal") %> = <%- _chunk_loading_global_init_expr %>;
+<%- var("jsonpChunkLoadingGlobal") %> = <%- _chunk_loading_global_expr %> <% if (supports("logicalAssignment")) { %>||=<% } else { %>= <%- _chunk_loading_global_expr %> ||<% } %> [];
 jsonpChunkLoadingGlobal.forEach(__rspack_jsonp.bind(null, 0));
 jsonpChunkLoadingGlobal.push = __rspack_jsonp.bind(null, jsonpChunkLoadingGlobal.push.bind(jsonpChunkLoadingGlobal));

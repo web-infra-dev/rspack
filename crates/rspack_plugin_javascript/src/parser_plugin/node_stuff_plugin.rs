@@ -6,8 +6,7 @@ use rspack_core::{
   parse_resource,
 };
 use rspack_error::{Diagnostic, cyan, yellow};
-use rspack_util::SpanExt;
-use sugar_path::SugarPath;
+use rspack_paths::Utf8PathExt;
 use swc_next_ecma_ast::{Expr, GetSpan, Span, UnaryExpression};
 
 use crate::{
@@ -63,20 +62,16 @@ impl NodeStuffPlugin {
         parser
           .resource_data
           .path()?
-          .as_std_path()
           .relative(&parser.compiler_options.context)
-          .to_string_lossy()
-          .to_string(),
+          .into_string(),
       ),
       NodeMetaProperty::Dirname => Some(
         parser
           .resource_data
           .path()?
           .parent()?
-          .as_std_path()
           .relative(&parser.compiler_options.context)
-          .to_string_lossy()
-          .to_string(),
+          .into_string(),
       ),
     }
   }
@@ -109,6 +104,7 @@ impl NodeStuffPlugin {
     property: NodeMetaProperty,
   ) {
     Self::add_node_module_dependencies(parser, property);
+    parser.preserve_shorthand_key(ident_span);
     let place = if parser.compiler_options.output.module {
       CachedConstDependencyPlace::Chunk
     } else {
@@ -129,7 +125,7 @@ impl NodeStuffPlugin {
   }
 }
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for NodeStuffPlugin {
   fn identifier(
     &self,
@@ -174,6 +170,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for NodeStuffPlugin {
         NodeDirnameOption::False => None,
       };
       if let Some(dirname) = dirname {
+        parser.preserve_shorthand_key(span);
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(
           span.into(),
           rspack_util::json_stringify_str(&dirname).into(),
@@ -208,6 +205,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for NodeStuffPlugin {
         NodeFilenameOption::False => None,
       };
       if let Some(filename) = filename {
+        parser.preserve_shorthand_key(span);
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(
           span.into(),
           rspack_util::json_stringify_str(&filename).into(),
@@ -220,13 +218,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for NodeStuffPlugin {
         NodeGlobalOption::True | NodeGlobalOption::Warn
       )
     {
-      if parser.in_short_hand {
-        let start = span.real_lo();
-        parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-          (start, start).into(),
-          format!("{for_name}: ").into(),
-        )));
-      }
+      parser.preserve_shorthand_key(span);
       parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::new(
         span.into(),
         RuntimeGlobals::GLOBAL,
@@ -350,7 +342,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for NodeStuffPlugin {
       {
         return None;
       }
-      let resource = parse_resource(parser.resource_data.path()?.as_str())?;
+      let resource = parse_resource(parser.resource_data.path()?.as_str());
       Some(eval::evaluate_to_string(
         resource.path.to_string(),
         start,

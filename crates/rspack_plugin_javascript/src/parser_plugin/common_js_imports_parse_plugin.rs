@@ -1,14 +1,14 @@
-#[cfg(windows)]
-use std::path::Path;
 use std::sync::Arc;
 
 use rspack_core::{
   BoxDependency, ConstDependency, Context, ContextDependency, ContextMode, ContextModulePattern,
   ContextOptions, DependencyCategory, DependencyRange, DependencyType, ImportMetaKnownProperties,
-  ModuleType, ReferencedSpecifier, RuntimeGlobals, RuntimeRequirementsDependency, get_context,
+  ModuleType, ReferencedSpecifier, RuntimeGlobals, RuntimeRequirementsDependency,
 };
 use rspack_error::{Diagnostic, Severity};
 use rspack_intern::AtomRef;
+#[cfg(windows)]
+use rspack_paths::Utf8Path as Path;
 use rspack_util::{
   SpanExt, json_stringify_str,
   swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key},
@@ -458,12 +458,9 @@ fn create_require_context_from_path(value: &str) -> Option<Context> {
       path.parent()?
     };
     let context = if context.parent().is_none() {
-      context.to_string_lossy().to_string()
+      context.as_str().to_owned()
     } else {
-      context
-        .to_string_lossy()
-        .trim_end_matches(['/', '\\'])
-        .to_string()
+      context.as_str().trim_end_matches(['/', '\\']).to_owned()
     };
     Some(Context::new(context.into()))
   }
@@ -1029,8 +1026,7 @@ fn current_created_require_side_effects(parser: &mut JavascriptParser) -> String
         .clone()
     })
     .map(CreatedRequireTagData::downcast)
-    .map(|data| data.side_effects)
-    .unwrap_or_default()
+    .map_or_default(|data| data.side_effects)
 }
 
 #[inline(never)]
@@ -1470,8 +1466,6 @@ fn create_commonjs_require_context_dependency(
     pattern: context_reg_exp(&result.reg, "", None, parser).into(),
     category: DependencyCategory::CommonJS,
     request,
-    context: get_context(parser.resource_data).to_string(),
-    compiler_context: parser.compiler_options.context.clone(),
     replaces: result.replaces,
     start: span.real_lo(),
     end: span.real_hi(),
@@ -1519,8 +1513,6 @@ fn create_require_resolve_context_dependency(
     pattern: context_reg_exp(&result.reg, "", None, parser).into(),
     category: DependencyCategory::CommonJS,
     request,
-    context: get_context(parser.resource_data).to_string(),
-    compiler_context: parser.compiler_options.context.clone(),
     replaces: result.replaces,
     start,
     end,
@@ -1624,17 +1616,13 @@ impl CommonJsImportsParserPlugin {
     let ident_name = ast.get_utf8(ident.name(ast));
     // A tag on an otherwise free name is not shadowing. Keep local bindings and aliases on
     // their existing path, but allow observers to attach metadata to the original `require`.
-    if parser.get_variable_info(ident_name).is_some_and(|info| {
+    !parser.get_variable_info(ident_name).is_some_and(|info| {
       !info.is_free()
         || info
           .name
           .as_ref()
           .is_none_or(|name| name.as_str() != ident_name)
-    }) {
-      return false;
-    }
-
-    true
+    })
   }
 
   fn process_resolve(
@@ -2009,8 +1997,6 @@ impl CommonJsImportsParserPlugin {
         recursive: true,
         pattern: ContextModulePattern::None,
         request: ".".to_string(),
-        context: get_context(parser.resource_data).to_string(),
-        compiler_context: parser.compiler_options.context.clone(),
         start,
         end,
         ..Default::default()
@@ -2041,12 +2027,13 @@ impl CommonJsImportsParserPlugin {
       error.severity = Severity::Warning;
       dep.set_critical(Some(Diagnostic::from(error)));
     }
+    parser.preserve_shorthand_key(span);
     parser.add_dependency(BoxDependency::new(dep));
     Some(true)
   }
 }
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
   fn can_collect_destructuring_assignment_properties(
     &self,

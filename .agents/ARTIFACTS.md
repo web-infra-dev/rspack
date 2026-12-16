@@ -9,8 +9,8 @@ compilation, they can be recovered into the next compilation so the associated p
 the work affected by known mutations instead of recomputing all prior state.
 
 Artifacts belong to Incremental compilation, not to Cache. `Compiler::incremental_artifacts` owns
-the previous compilation state used for artifact recovery, independently from `cache` configuration
-and from the selected Cache backend. See [Cache and Incremental Compilation](./CACHE_AND_INCREMENTAL.md)
+the previous compilation state used for artifact recovery, independently from `cache` configuration.
+See [Cache and Incremental Compilation](./CACHE_AND_INCREMENTAL.md)
 for the complete ownership model.
 
 Use **cache entry** or **cache value** for data whose lifecycle is controlled by Cache keys,
@@ -88,7 +88,6 @@ The following historical `*CacheArtifact` types have custom `recover` implementa
 | Artifact                                  | PASS                           | Description                |
 | ----------------------------------------- | ------------------------------ | -------------------------- |
 | `ChunkRenderCacheArtifact`                | `CHUNK_ASSET`                  | Chunk render cache         |
-| `CodeGenerateCacheArtifact`               | `MODULES_CODEGEN`              | Code generation cache      |
 | `ProcessRuntimeRequirementsCacheArtifact` | `MODULES_RUNTIME_REQUIREMENTS` | Runtime requirements cache |
 
 These are transitional co-located Cache structures, not the preferred shape for new Incremental
@@ -124,16 +123,12 @@ special snapshots after a successful pass:
 ```rust
 let incremental_passes = pass.incremental_passes();
 incremental_artifacts.recover(incremental_passes, compilation);
-pass.before_pass(compilation, cache).await;
-let result = pass.run_pass_with_cache(compilation, cache).await;
-if result.is_ok() {
-  incremental_artifacts.capture(incremental_passes, compilation);
-  pass.after_pass(compilation, cache).await;
-}
+pass.run_pass(compilation).await?;
+pass.after_pass(compilation).await?;
+incremental_artifacts.capture(incremental_passes, compilation);
 ```
 
-Artifact recovery and Cache hooks are deliberately separate operations. `cache: false` changes the
-Cache hooks but must not prevent `IncrementalArtifacts::recover` from running.
+`IncrementalArtifacts::recover` runs independently of the `cache` option.
 
 ## Implementing a new artifact
 

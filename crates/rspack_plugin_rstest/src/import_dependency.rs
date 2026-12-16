@@ -3,9 +3,9 @@ use rspack_core::{
   AsContextDependency, AsyncDependenciesBlockIdentifier, ChunkGraph, Compilation, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyId, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact, ExportsType,
-  FakeNamespaceObjectMode, ImportAttributes, ImportPhase, ModuleCodeTemplate, ModuleDependency,
-  ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport, RuntimeGlobals, TemplateContext,
-  TemplateReplaceSource, get_exports_type_with_strict,
+  ExternalModule, FakeNamespaceObjectMode, ImportAttributes, ImportPhase, ModuleCodeTemplate,
+  ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport, RuntimeGlobals,
+  TemplateContext, TemplateReplaceSource, get_exports_type_with_strict,
 };
 use rspack_plugin_javascript::dependency::ImportDependency;
 use rspack_util::json_stringify_str;
@@ -214,7 +214,21 @@ fn module_namespace_promise_rstest(
         json_stringify_str(&fallback_error),
       )
     } else {
-      format!("{require}(\"{request}\")")
+      // Rstest can supply an unresolved import through a runtime mock.
+      let cache = runtime_template.render_runtime_globals(&RuntimeGlobals::MODULE_CACHE);
+      let factories = runtime_template.render_runtime_globals(&RuntimeGlobals::MODULE_FACTORIES);
+      let has_own = runtime_template.render_runtime_globals(&RuntimeGlobals::HAS_OWN_PROPERTY);
+      let missing = runtime_template.throw_missing_module_error_block(request);
+      let load = runtime_template.basic_function(
+        "id",
+        &format!(
+          "if ({has_own}({cache}, id) || {has_own}({factories}, id)) {{ return {require}(id); }}\n{missing}"
+        ),
+      );
+      format!(
+        "Promise.resolve({}).then({load})",
+        json_stringify_str(request)
+      )
     };
   };
 
@@ -255,7 +269,7 @@ fn module_namespace_promise_rstest(
     compilation
       .get_module_graph()
       .get_module_by_dependency_id(dep_id)
-      .is_some_and(|m| m.as_external_module().is_some())
+      .is_some_and(|m| m.is::<ExternalModule>())
   };
 
   let header = if weak {

@@ -23,19 +23,21 @@ mod utils;
 pub use utils::*;
 mod r#struct;
 pub use r#struct::*;
+mod reasons;
+pub use reasons::{StatsReasonList, StatsReasonRequest, StatsReasonViewRequest};
 
 use crate::{
   BoxRuntimeModule, BuildChunkGraphArtifact, BuildModuleGraphArtifact, Chunk, ChunkGraph,
   ChunkGroupOrderKey, ChunkGroupUkey, ChunkHashesArtifact, ChunkUkey, Compilation,
-  CompilationAssets, CompilationLogging, CompilerOptions, ExportsInfoArtifact, LogType,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, ModuleIdsArtifact, ModuleRef,
-  OptimizationBailoutItem, ProvidedExports, RuntimeSpec, SourceType, StealCell, UsedExports,
+  CompilationAssets, CompilationLogging, CompilerOptions, ConcatenatedModule, ExportsInfoArtifact,
+  LogType, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact, ModuleRef,
+  OptimizationBailoutItem, ProvidedExports, SourceType, StealCell, UsedExports,
+  cache::{CacheInfo, CompilerCache},
   compilation::build_module_graph::{ExecutedRuntimeModule, ModuleExecutor},
-  new_cache::{CacheInfo, CompilerCache},
   rspack_sources::BoxSource,
 };
 
-type StatsIssuerPath<'a> = Arc<[(ModuleIdentifier, Cow<'a, str>, Option<ModuleId>)]>;
+type StatsIssuerPath<'a> = Arc<[StatsModuleReference<'a>]>;
 type StatsIssuerCache<'a> = IdentifierDashMap<StatsIssuerPath<'a>>;
 
 const STATS_ARTIFACT_FALLBACK_EXPORTS_INFO: u8 = 1 << 0;
@@ -478,10 +480,10 @@ impl Stats<'_> {
     (assets, assets_by_chunk_name)
   }
   #[allow(clippy::too_many_arguments)]
-  pub fn get_modules<T>(
-    &self,
+  pub fn get_modules<'a, T>(
+    &'a self,
     options: &ExtendedStatsOptions,
-    f: impl Fn(Vec<StatsModule>) -> T,
+    f: impl Fn(Vec<StatsModule<'a>>) -> T,
   ) -> Result<T> {
     let Some(build_module_graph_artifact) = self.try_build_module_graph_artifact() else {
       return Ok(f(vec![]));
@@ -498,7 +500,7 @@ impl Stats<'_> {
     let module_graph = build_module_graph_artifact.get_module_graph();
     let mut concatenated_modules = IdentifierSet::default();
     for (_, m) in module_graph.modules() {
-      let Some(m) = m.as_concatenated_module() else {
+      let Some(m) = m.downcast_ref::<ConcatenatedModule>() else {
         continue;
       };
       concatenated_modules.extend(m.get_modules().iter().map(|inner_module| inner_module.id));
@@ -520,7 +522,6 @@ impl Stats<'_> {
           module,
           false,
           concatenated_modules.contains(&module.identifier()),
-          None,
           None,
           options,
         )
@@ -558,7 +559,6 @@ impl Stats<'_> {
             true,
             false,
             None,
-            None,
             options,
           )
         })
@@ -569,7 +569,7 @@ impl Stats<'_> {
 
     if let Some(executed_runtime_modules) = self
       .module_executor()
-      .map(|me| &me.executed_runtime_modules)
+      .map(ModuleExecutor::executed_runtime_modules)
     {
       let runtime_modules: Vec<StatsModule> = executed_runtime_modules
         .iter()
@@ -588,10 +588,10 @@ impl Stats<'_> {
   }
 
   #[allow(clippy::too_many_arguments)]
-  pub fn get_chunks<T>(
-    &self,
+  pub fn get_chunks<'a, T>(
+    &'a self,
     options: &ExtendedStatsOptions,
-    f: impl Fn(Vec<StatsChunk>) -> T,
+    f: impl Fn(Vec<StatsChunk<'a>>) -> T,
   ) -> Result<T> {
     let Some(build_module_graph_artifact_for_module_graph) = self.try_build_module_graph_artifact()
     else {
@@ -630,17 +630,6 @@ impl Stats<'_> {
           vec
         };
 
-        let root_modules = chunk_graph
-          .get_chunk_root_modules(
-            &c.ukey(),
-            module_graph,
-            module_graph_cache,
-            &build_module_graph_artifact_for_module_graph.side_effects_state_artifact,
-            exports_info_artifact,
-          )
-          .into_iter()
-          .collect::<IdentifierSet>();
-
         let mut auxiliary_files = c
           .auxiliary_files()
           .iter()
@@ -649,6 +638,16 @@ impl Stats<'_> {
         auxiliary_files.sort_unstable();
 
         let chunk_modules = if options.chunk_modules {
+          let root_modules = chunk_graph
+            .get_chunk_root_modules(
+              &c.ukey(),
+              module_graph,
+              module_graph_cache,
+              &build_module_graph_artifact_for_module_graph.side_effects_state_artifact,
+              exports_info_artifact,
+            )
+            .into_iter()
+            .collect::<IdentifierSet>();
           let chunk_modules = build_chunk_graph_artifact
             .chunk_graph
             .get_chunk_modules(&c.ukey(), module_graph);
@@ -666,7 +665,6 @@ impl Stats<'_> {
                 false,
                 false,
                 Some(&root_modules),
-                Some(c.runtime()),
                 options,
               )
             })
@@ -713,15 +711,11 @@ impl Stats<'_> {
             chunk_group.origins().iter().map(|origin| {
               let module_identifier = origin.module;
 
-              let module_name = origin
-                .module
-                .map(|identifier| {
-                  module_graph
-                    .module_by_identifier(&identifier)
-                    .map(|module| module.readable_identifier(context))
-                    .unwrap_or_default()
-                })
-                .unwrap_or_default();
+              let module_name = origin.module.map_or_default(|identifier| {
+                module_graph
+                  .module_by_identifier(&identifier)
+                  .map_or_default(|module| module.readable_identifier(context))
+              });
 
               let module_id = origin.module.and_then(|identifier| {
                 ChunkGraph::get_module_id(module_ids_artifact, identifier).cloned()
@@ -732,11 +726,7 @@ impl Stats<'_> {
                 module_id,
                 module_identifier,
                 module_name,
-                loc: origin
-                  .loc
-                  .as_ref()
-                  .map(|loc| loc.to_string())
-                  .unwrap_or_default(),
+                loc: origin.loc.as_ref().map_or_default(|loc| loc.to_string()),
                 request: origin.request.as_deref().unwrap_or_default(),
               }
             })
@@ -752,7 +742,7 @@ impl Stats<'_> {
           auxiliary_files,
           id: c.id().map(|id| id.as_str()),
           id_hints,
-          names: c.name().map(|n| vec![n]).unwrap_or_default(),
+          names: c.name().map_or_default(|n| vec![n]),
           entry: c.has_entry_module(chunk_graph),
           initial: c.can_be_initial(&build_chunk_graph_artifact.chunk_group_by_ukey),
           size: get_chunk_modules_size(&c.ukey(), chunk_graph, module_graph),
@@ -963,7 +953,7 @@ impl Stats<'_> {
     named_chunk_groups
   }
 
-  pub fn get_errors<T>(&self, f: impl Fn(Vec<StatsError>) -> T) -> T {
+  pub fn get_errors<'a, T>(&'a self, f: impl FnOnce(Vec<StatsError<'a>>) -> T) -> T {
     let Some(module_graph) = self.module_graph() else {
       return f(vec![]);
     };
@@ -976,8 +966,7 @@ impl Stats<'_> {
       d.labels
         .as_ref()
         .and_then(|l| l.first())
-        .map(|l| l.offset)
-        .unwrap_or_default()
+        .map_or_default(|l| l.offset)
     };
     let mut sorted_errors = self
       .diagnostics()
@@ -1046,7 +1035,7 @@ impl Stats<'_> {
     f(errors)
   }
 
-  pub fn get_warnings<T>(&self, f: impl Fn(Vec<StatsError>) -> T) -> T {
+  pub fn get_warnings<'a, T>(&'a self, f: impl FnOnce(Vec<StatsError<'a>>) -> T) -> T {
     let Some(module_graph) = self.module_graph() else {
       return f(vec![]);
     };
@@ -1059,8 +1048,7 @@ impl Stats<'_> {
       d.labels
         .as_ref()
         .and_then(|l| l.first())
-        .map(|l| l.offset)
-        .unwrap_or_default()
+        .map_or_default(|l| l.offset)
     };
     let mut sorted_warnings = self
       .diagnostics()
@@ -1158,7 +1146,7 @@ impl Stats<'_> {
   fn get_module<'a>(
     &'a self,
     module_graph: &'a ModuleGraph,
-    module_graph_cache: &'a ModuleGraphCacheArtifact,
+    module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &'a ExportsInfoArtifact,
     build_module_graph_artifact: &'a BuildModuleGraphArtifact,
     module_ids_artifact: &'a ModuleIdsArtifact,
@@ -1167,7 +1155,6 @@ impl Stats<'_> {
     executed: bool,
     concatenated: bool,
     root_modules: Option<&IdentifierSet>,
-    runtime: Option<&RuntimeSpec>,
     options: &ExtendedStatsOptions,
   ) -> Result<StatsModule<'a>> {
     let identifier = module.identifier();
@@ -1194,9 +1181,8 @@ impl Stats<'_> {
       })
       .collect_vec();
 
-    let issuer = module_graph.get_issuer(&module.identifier());
     let issuer_path = if built || code_generated || options.cached_modules {
-      issuer.map(|issuer| {
+      module_graph.get_issuer(&identifier).map(|issuer| {
         if let Some(path) = issuer_cache.get(&issuer.identifier()) {
           return Arc::clone(path.value());
         }
@@ -1213,7 +1199,11 @@ impl Stats<'_> {
           } else {
             get_stats_module_name_and_id(current, module_ids_artifact, &self.options().context)
           };
-          suffix.push((current.identifier(), name, id));
+          suffix.push(StatsModuleReference {
+            identifier: current.identifier(),
+            name,
+            id,
+          });
           current_issuer = module_graph.get_issuer(&current.identifier());
         }
         let path: StatsIssuerPath<'a> = prefix
@@ -1232,20 +1222,6 @@ impl Stats<'_> {
     } else {
       None
     };
-    let (issuer_name, issuer_id) = issuer_path
-      .as_ref()
-      .and_then(|path| path.last())
-      .map(|(_, name, id)| (name.clone(), id.clone()))
-      .or_else(|| {
-        issuer.map(|issuer| {
-          if executed {
-            (issuer.readable_identifier(&self.options().context), None)
-          } else {
-            get_stats_module_name_and_id(issuer, module_ids_artifact, &self.options().context)
-          }
-        })
-      })
-      .unzip();
 
     let mut stats = StatsModule {
       r#type: "module",
@@ -1263,11 +1239,9 @@ impl Stats<'_> {
       id: None,
       chunks: None,
       dependent: None,
-      issuer: None,
-      issuer_name: None,
-      issuer_id: None,
       issuer_path: None,
-      reasons: None,
+      reason_target: None,
+      reasons_depend_on_runtime: false,
       assets: None,
       modules: None,
       source: None,
@@ -1334,19 +1308,7 @@ impl Stats<'_> {
       ));
       stats.orphan = Some(orphan);
       stats.dependent = dependent;
-      stats.issuer = issuer.map(|i| i.identifier());
-      stats.issuer_name = issuer_name;
-      stats.issuer_path = Some(
-        issuer_path
-          .iter()
-          .flat_map(|path| path.iter())
-          .map(|(identifier, name, id)| StatsModuleIssuer {
-            identifier: *identifier,
-            name: name.clone(),
-            id: id.clone(),
-          })
-          .collect(),
-      );
+      stats.issuer_path = Some(issuer_path.unwrap_or_default());
       stats.failed = Some(errors > 0);
       stats.errors = Some(errors);
       stats.warnings = Some(warnings);
@@ -1358,7 +1320,6 @@ impl Stats<'_> {
       } else {
         ChunkGraph::get_module_id(module_ids_artifact, identifier).cloned()
       };
-      stats.issuer_id = issuer_id.flatten();
 
       let mut chunks: Vec<&str> = if executed {
         vec![]
@@ -1367,7 +1328,7 @@ impl Stats<'_> {
           .build_chunk_graph_artifact()
           .chunk_graph
           .get_chunk_graph_module(mgm.module_identifier)
-          .map(|cgm| {
+          .map_or_default(|cgm| {
             cgm
               .chunks
               .iter()
@@ -1381,7 +1342,6 @@ impl Stats<'_> {
               })
               .collect::<Vec<_>>()
           })
-          .unwrap_or_default()
       };
       chunks.sort_unstable();
       stats.chunks = Some(chunks);
@@ -1394,96 +1354,25 @@ impl Stats<'_> {
         let module = module_graph
           .module_by_identifier(&identifier)
           .expect("should have module");
-        let mut assets = module.build_info().assets.keys().cloned().collect_vec();
+        let mut assets = module
+          .build_info()
+          .assets
+          .read()
+          .keys()
+          .cloned()
+          .collect_vec();
         assets.sort_unstable();
         Some(assets)
       };
     }
 
-    if options.reasons {
-      let mut reasons: Vec<StatsModuleReason> = mgm
-        .incoming_connections()
-        .iter()
-        .filter_map(|connection_id| {
-          // the connection is removed
-          let connection = module_graph.connection_by_id(connection_id)?;
-          let (module_name, module_id) = connection
-            .original_module_identifier
-            .and_then(|i| module_graph.module_by_identifier(&i))
-            .map(|m| {
-              if executed {
-                (m.readable_identifier(&self.options().context), None)
-              } else {
-                get_stats_module_name_and_id(m, module_ids_artifact, &self.options().context)
-              }
-            })
-            .unzip();
-          let (resolved_module_name, resolved_module_id) = connection
-            .resolved_original_module_identifier
-            .and_then(|i| module_graph.module_by_identifier(&i))
-            .map(|m| {
-              if executed {
-                (m.readable_identifier(&self.options().context), None)
-              } else {
-                get_stats_module_name_and_id(m, module_ids_artifact, &self.options().context)
-              }
-            })
-            .unzip();
-          let dependency = module_graph.dependency_by_id(&connection.dependency_id);
-          let (r#type, user_request) = if let Some(d) = dependency.as_module_dependency() {
-            (Some(d.dependency_type().as_str()), Some(d.user_request()))
-          } else if let Some(d) = dependency.as_context_dependency() {
-            (Some(d.dependency_type().as_str()), Some(d.request()))
-          } else {
-            (None, None)
-          };
-          let loc = dependency.loc().map(|l| l.to_string());
-          let explanation = module_graph
-            .get_dep_meta_if_existing(&connection.dependency_id)
-            .and_then(|extra| extra.explanation);
-          Some(StatsModuleReason {
-            module_identifier: connection.original_module_identifier,
-            module_name,
-            module_id: module_id.flatten(),
-            module_chunks: connection.original_module_identifier.and_then(|id| {
-              if self
-                .build_chunk_graph_artifact()
-                .chunk_graph
-                .chunk_graph_module_by_module_identifier
-                .contains_key(&id)
-              {
-                Some(
-                  self
-                    .build_chunk_graph_artifact()
-                    .chunk_graph
-                    .get_number_of_module_chunks(id) as u32,
-                )
-              } else {
-                None
-              }
-            }),
-            resolved_module_identifier: connection.resolved_original_module_identifier,
-            resolved_module_name,
-            resolved_module_id: resolved_module_id.and_then(|i| i),
-            r#type,
-            user_request,
-            explanation,
-            active: connection.is_active(
-              module_graph,
-              runtime,
-              module_graph_cache,
-              &self
-                .try_build_module_graph_artifact()
-                .expect("build module graph artifact should be available for stats")
-                .side_effects_state_artifact,
-              exports_info_artifact,
-            ),
-            loc,
-          })
-        })
-        .collect();
-      reasons.sort_unstable();
-      stats.reasons = Some(reasons);
+    if options.reasons && !mgm.incoming_connections().is_empty() {
+      stats.reason_target = Some(identifier);
+      stats.reasons_depend_on_runtime = mgm.incoming_connections().iter().any(|id| {
+        module_graph
+          .connection_by_id(id)
+          .is_some_and(|connection| connection.conditional)
+      });
     }
 
     if options.used_exports {
@@ -1530,7 +1419,7 @@ impl Stats<'_> {
     stats.depth = module_graph.get_depth(&identifier);
 
     if options.nested_modules
-      && let Some(module) = module.as_concatenated_module()
+      && let Some(module) = module.downcast_ref::<ConcatenatedModule>()
     {
       let mut modules: Vec<StatsModule> = module
         .get_modules()
@@ -1548,7 +1437,6 @@ impl Stats<'_> {
             executed,
             true,
             root_modules,
-            runtime,
             options,
           )
         })
@@ -1558,7 +1446,7 @@ impl Stats<'_> {
     };
 
     if options.source {
-      stats.source = module.source();
+      stats.source = module.build_result().source.as_ref();
     }
 
     Ok(stats)
@@ -1592,11 +1480,9 @@ impl Stats<'_> {
       id: None,
       chunks: None,
       dependent: None,
-      issuer: None,
-      issuer_name: None,
-      issuer_id: None,
       issuer_path: None,
-      reasons: None,
+      reason_target: None,
+      reasons_depend_on_runtime: false,
       assets: None,
       modules: None,
       source: None,
@@ -1624,9 +1510,6 @@ impl Stats<'_> {
       stats.cacheable = Some(module.cacheable);
       stats.optional = Some(false);
       stats.orphan = Some(true);
-      stats.issuer = None;
-      stats.issuer_name = None;
-      stats.issuer_path = None;
       stats.failed = Some(false);
       stats.errors = Some(0);
       stats.warnings = Some(0);
@@ -1635,10 +1518,6 @@ impl Stats<'_> {
     if options.ids {
       stats.id = Some("".into());
       stats.chunks = Some(vec![]);
-    }
-
-    if options.reasons {
-      stats.reasons = Some(vec![]);
     }
 
     if options.module_assets {
@@ -1708,11 +1587,9 @@ impl Stats<'_> {
       id: None,
       chunks: None,
       dependent: None,
-      issuer: None,
-      issuer_name: None,
-      issuer_id: None,
       issuer_path: None,
-      reasons: None,
+      reason_target: None,
+      reasons_depend_on_runtime: false,
       assets: None,
       modules: None,
       source: None,
@@ -1752,10 +1629,6 @@ impl Stats<'_> {
     if options.ids {
       stats.id = Some("".into());
       stats.chunks = Some(chunks);
-    }
-
-    if options.reasons {
-      stats.reasons = Some(vec![]);
     }
 
     if options.module_assets {

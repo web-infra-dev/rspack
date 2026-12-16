@@ -17,7 +17,7 @@ const REQUIRE: &str = "require";
 const DEFINE_AMD: &str = "define.amd";
 const REQUIRE_AMD: &str = "require.amd";
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for AMDParserPlugin {
   fn call(
     &self,
@@ -129,6 +129,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for AMDParserPlugin {
     for_name: &str,
   ) -> Option<bool> {
     if for_name == DEFINE {
+      parser.preserve_shorthand_key(span);
       parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::new(
         span.into(),
         RuntimeGlobals::AMD_DEFINE,

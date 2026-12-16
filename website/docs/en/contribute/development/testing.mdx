@@ -129,7 +129,7 @@ The writing of the case is the same as a regular rspack project, but it does not
 
 This test case is similar to a regular rspack project. You can specify the build configuration by adding a `rspack.config.js` and control various behaviors during testing by adding a `test.config.js`. The structure of the `test.config.js` file is as follows:
 
-```ts {16-20} title="test.config.js"
+```ts {16-20} filename="test.config.js"
 type TConfigCaseConfig = {
   noTests?: boolean; // Do not run the test output and end the test
   beforeExecute?: () => void; // Callback before running the output
@@ -165,7 +165,7 @@ This test case is similar to a regular rspack project. You can specify the build
 
 And also, within the file that has changed, use `---` to separate the code before and after the change:
 
-```js file.js title="file.js"
+```js file.js filename="file.js"
 module.exports = 1; // Initial build
 ---
 module.exports = 2; // First hot update
@@ -175,7 +175,7 @@ module.exports = 3; // Second hot update
 
 In the test case code, use the `NEXT_HMR` method to control the timing of file changes and add test code within it:
 
-```js title="index.js"
+```js filename="index.js"
 import value from './file';
 
 it('should hot update', done => {
@@ -295,7 +295,7 @@ This test case is similar to a typical rspack project and can specify build conf
 
 This test case is similar to a typical rspack project, but it will add a `test.config.js` file in the case directory and specify a `validate()` method to check the hash information in the `stats` object after the build is complete:
 
-```js title="test.config.js"
+```js filename="test.config.js"
 type THashCaseConfig = {
   validate?: (stats: TCompilerStats<T>) => void,
 };
@@ -320,7 +320,7 @@ Compiler cases support both existing single files and self-contained directories
 
 The config exports one `TCompilerCaseConfig` or an array. Ordinary cases use `options`, `compiler`, `build`, and `check` to customize the managed compiler. For GC tests or scenarios that manage their own compilers, use `run` instead:
 
-```js title="object-lifecycle/test.config.mjs"
+```js filename="object-lifecycle/test.config.mjs"
 /** @type {import('@rspack/test-tools').TCompilerCaseConfig[]} */
 export default [
   {

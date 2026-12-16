@@ -46,7 +46,6 @@ hook bridge, and lifecycle relationships between these crates and `@rspack/core`
 - **`rspack_cacheable`**: Caching system providing serialization and deserialization for cacheable data
 - **`rspack_cacheable_macros`**: Caching system macros for auto-generating cache-related code
 - **`rspack_cacheable_test`**: Caching system tests
-- **`rspack_storage`**: Storage abstraction layer providing persistent storage interfaces
 
 ### Hook system
 
@@ -163,7 +162,7 @@ hook bridge, and lifecycle relationships between these crates and `@rspack/core`
 ### CLI tools
 
 - **`@rspack/cli`**: Command-line interface providing build, serve, and preview commands for running Rspack from the terminal
-- **`create-rspack`**: Project scaffolding tool for creating new Rspack projects with various templates (vanilla, React, Vue) supporting both JavaScript and TypeScript
+- **`create-rspack`**: Project scaffolding tool for creating new Rspack projects with various templates
 
 ### Browser support
 
@@ -195,7 +194,7 @@ The main test suite for Rspack core functionality, containing various test types
 - **`hookCases/`** (`Hook.test.js`): Test cases for various hook functionalities, recording hook input/output in snapshots
 - **`treeShakingCases/`** (`TreeShaking.test.js`): Test cases for Tree Shaking-related features, with product snapshots stored in `__snapshots__/treeshaking.snap.txt`
 - **`builtinCases/`** (`Builtin.test.js`): Test cases for plugins with built-in native implementations, generating different snapshots based on plugin type (CSS, CSS modules, HTML, JavaScript)
-- **`cacheCases/`** (`Cache.test.js`): Test cases for caching functionality, including common cache, invalidation, snapshot, storage, and portable cache scenarios
+- **`cacheCases/`** (`Cache.test.mjs`) covers cache reuse, invalidation, snapshots, and storage across compiler restarts.
 - **`serialCases/`** (`Serial.test.js`): Test cases for serial execution scenarios
 - **`exampleCases/`** (`Example.test.js`): Example test cases demonstrating various Rspack features
 - **`esmOutputCases/`** (`EsmOutput.test.js`): Test cases for ES module output functionality, including basic output, deconflict, dynamic import, externals, interop, namespace, preserve-modules, re-exports, and split-chunks scenarios

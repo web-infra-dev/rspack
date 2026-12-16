@@ -8,11 +8,13 @@ use rspack_core::{
   DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportNameOrSpec, ExportSpec, ExportsInfoArtifact,
   ExportsOfExportsSpec, ExportsSpec, InitFragmentExt, InitFragmentKey, InitFragmentStage,
-  ModuleGraph, ModuleGraphCacheArtifact, NormalInitFragment, SideEffectsStateArtifact,
-  TemplateContext, TemplateReplaceSource, UsedName, property_access,
+  ModuleGraph, ModuleGraphCacheArtifact, NormalInitFragment, RuntimeGlobals, RuntimeSpec,
+  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedName, property_access,
 };
+use rspack_hash::RspackHasher;
 use rspack_util::json_stringify_str;
 
+use super::common_js_dependency_helpers::{is_worker_entry_this, update_worker_entry_this_hash};
 use crate::{Atom, dependency::commonjs::OBJECT_PROTOTYPE_METHODS};
 
 #[cacheable]
@@ -63,6 +65,9 @@ pub struct CommonJsExportsDependency {
   base: ExportsBase,
   #[cacheable(with=AsVec<AsPreset>)]
   names: Vec<Atom>,
+  /// The assigned value is a function that never observes its `this` value,
+  /// so importers may call it without the `(0, fn)()` wrapper.
+  this_free: bool,
 }
 
 impl CommonJsExportsDependency {
@@ -78,7 +83,12 @@ impl CommonJsExportsDependency {
       value_range,
       base,
       names,
+      this_free: false,
     }
+  }
+
+  pub(crate) fn set_this_free(&mut self) {
+    self.this_free = true;
   }
 }
 
@@ -113,6 +123,7 @@ impl Dependency for CommonJsExportsDependency {
       // Check out test case `configCases/mangle/mangle-with-object-prop`
       can_mangle: Some(!OBJECT_PROTOTYPE_METHODS.contains(&name.as_str())),
       name,
+      this_free: self.this_free.then_some(true),
       ..Default::default()
     })];
     Some(ExportsSpec {
@@ -149,6 +160,18 @@ impl AsModuleDependency for CommonJsExportsDependency {}
 impl DependencyCodeGeneration for CommonJsExportsDependency {
   fn dependency_template(&self) -> Option<DependencyTemplateType> {
     Some(CommonJsExportsDependencyTemplate::template_type())
+  }
+
+  fn update_hash(
+    &self,
+    hasher: &mut RspackHasher,
+    compilation: &rspack_core::Compilation,
+    runtime: Option<&RuntimeSpec>,
+  ) {
+    if !self.base.is_this() {
+      return;
+    }
+    update_worker_entry_this_hash(&self.id, hasher, compilation, runtime);
   }
 }
 
@@ -187,10 +210,17 @@ impl DependencyTemplate for CommonJsExportsDependencyTemplate {
       ..
     } = code_generatable_context;
 
+    let is_worker_entry =
+      dep.base.is_this() && is_worker_entry_this(compilation, module.identifier(), *runtime);
+
     let exports_info = compilation
       .exports_info_artifact
       .get_exports_info_data(&module.identifier());
-    let used = exports_info.get_used_name(&compilation.exports_info_artifact, *runtime, &dep.names);
+    let used = if is_worker_entry {
+      Some(UsedName::Normal(dep.names.clone()))
+    } else {
+      exports_info.get_used_name(&compilation.exports_info_artifact, *runtime, &dep.names)
+    };
 
     let exports_argument = module.get_exports_argument();
     let module_argument = module.get_module_argument();
@@ -202,6 +232,8 @@ impl DependencyTemplate for CommonJsExportsDependencyTemplate {
         "{}.exports",
         runtime_template.render_module_argument(module_argument)
       )
+    } else if is_worker_entry {
+      runtime_template.render_runtime_globals(&RuntimeGlobals::GLOBAL)
     } else if dep.base.is_this() {
       runtime_template.render_this_exports()
     } else {

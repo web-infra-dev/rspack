@@ -1,6 +1,6 @@
 use rspack_core::{
   ChunkUkey, Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
-  RuntimeTemplate, impl_runtime_module,
+  RuntimeTemplate, impl_runtime_module, runtime_module_template,
 };
 
 use crate::get_chunk_runtime_requirements;
@@ -26,12 +26,7 @@ impl RuntimeModule for MakeOptimizedDeferredNamespaceObjectRuntimeModule {
     &[]
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      MAKE_OPTIMIZED_DEFERRED_NAMESPACE_OBJECT_TEMPLATE.to_string(),
-    )]
-  }
+  runtime_module_template!(source = MAKE_OPTIMIZED_DEFERRED_NAMESPACE_OBJECT_TEMPLATE);
 
   async fn generate(
     &self,

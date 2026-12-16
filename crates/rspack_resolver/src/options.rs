@@ -1,10 +1,6 @@
-use std::{
-  fmt,
-  path::{Path, PathBuf},
-  sync::Arc,
-};
+use std::{fmt, sync::Arc};
 
-use camino::Utf8Path;
+use camino::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 
 use crate::path::PathUtil;
 
@@ -213,12 +209,10 @@ impl ResolveOptions {
   /// ## Examples
   ///
   /// ```
-  /// use std::path::{Path, PathBuf};
-  ///
-  /// use rspack_resolver::ResolveOptions;
+  /// use rspack_resolver::{ResolveOptions, Utf8PathBuf};
   ///
   /// let options = ResolveOptions::default().with_root("foo");
-  /// assert_eq!(options.roots, vec![PathBuf::from("foo")])
+  /// assert_eq!(options.roots, vec![Utf8PathBuf::from("foo")])
   /// ```
   #[must_use]
   pub fn with_root<P: AsRef<Path>>(mut self, root: P) -> Self {
@@ -231,8 +225,6 @@ impl ResolveOptions {
   /// ## Examples
   ///
   /// ```
-  /// use std::path::{Path, PathBuf};
-  ///
   /// use rspack_resolver::ResolveOptions;
   ///
   /// let options = ResolveOptions::default().with_extension("jsonc");
@@ -249,8 +241,6 @@ impl ResolveOptions {
   /// ## Examples
   ///
   /// ```
-  /// use std::path::{Path, PathBuf};
-  ///
   /// use rspack_resolver::ResolveOptions;
   ///
   /// let options = ResolveOptions::default().with_main_field("something");
@@ -267,8 +257,6 @@ impl ResolveOptions {
   /// ## Examples
   ///
   /// ```
-  /// use std::path::{Path, PathBuf};
-  ///
   /// use rspack_resolver::{EnforceExtension, ResolveOptions};
   ///
   /// let options = ResolveOptions::default().with_force_extension(EnforceExtension::Enabled);
@@ -285,8 +273,6 @@ impl ResolveOptions {
   /// ## Examples
   ///
   /// ```
-  /// use std::path::{Path, PathBuf};
-  ///
   /// use rspack_resolver::ResolveOptions;
   ///
   /// let options = ResolveOptions::default().with_fully_specified(true);
@@ -302,8 +288,6 @@ impl ResolveOptions {
   /// ## Examples
   ///
   /// ```
-  /// use std::path::{Path, PathBuf};
-  ///
   /// use rspack_resolver::ResolveOptions;
   ///
   /// let options = ResolveOptions::default().with_prefer_relative(true);
@@ -319,8 +303,6 @@ impl ResolveOptions {
   /// ## Examples
   ///
   /// ```
-  /// use std::path::{Path, PathBuf};
-  ///
   /// use rspack_resolver::ResolveOptions;
   ///
   /// let options = ResolveOptions::default().with_prefer_absolute(true);
@@ -400,9 +382,9 @@ impl ResolveOptions {
     }
     for restriction in &mut self.restrictions {
       if let Restriction::Path(path) = restriction {
-        let normalized = Utf8Path::from_path(path).map(PathUtil::normalize);
-        if let Some(normalized) = normalized.filter(|p| !p.as_str().is_empty()) {
-          *path = normalized.into_std_path_buf();
+        let normalized = path.normalize();
+        if !normalized.as_str().is_empty() {
+          *path = normalized;
         }
       }
     }
@@ -602,7 +584,7 @@ impl fmt::Display for ResolveOptions {
 
 #[cfg(test)]
 mod test {
-  use std::path::PathBuf;
+  use camino::Utf8PathBuf as PathBuf;
 
   use super::{
     AliasValue, EnforceExtension, ResolveOptions, Restriction, TsconfigOptions, TsconfigReferences,

@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, Filename, PublicPath, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
-  RuntimeTemplate, impl_runtime_module,
+  RuntimeTemplate, impl_runtime_module, runtime_module_template,
 };
 
 #[impl_runtime_module]
@@ -32,18 +32,17 @@ impl RuntimeModule for PublicPathRuntimeModule {
     }
   }
 
+  runtime_module_template!("runtime/public_path.ejs");
+
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
-    let compilation = context.compilation;
-    Ok(format!(
-      "{} = \"{}\";",
-      context
-        .runtime_template
-        .render_runtime_global_definition(&RuntimeGlobals::PUBLIC_PATH),
-      &PublicPath::render_filename(compilation, &self.public_path).await,
-    ))
+    let public_path = PublicPath::render_filename(context.compilation, &self.public_path).await;
+    context.runtime_template.render_preserving_line_endings(
+      self.id(),
+      Some(serde_json::json!({ "_public_path": public_path })),
+    )
   }
 
   // be cacheable only when the template does not contain a hash placeholder

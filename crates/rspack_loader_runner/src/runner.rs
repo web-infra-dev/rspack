@@ -7,20 +7,16 @@ use rspack_sources::SourceMap;
 use tracing::{Instrument, info_span};
 
 use crate::{
-  LoaderExecutionKind, LoaderFilter, LoaderRunnerOptions, ParseMeta,
-  chain::LoaderChains,
+  LoaderMetadataList, ParseMeta,
   content::{AdditionalData, Content, ResourceData},
   context::{LoaderContext, LoaderDependencies, State},
   loader::{Loader, LoaderItem},
   plugin::LoaderRunnerPlugin,
 };
 
-/// Normal-stage preconditions aligned with the loaders in the chain.
-pub type LoaderFilters = Box<[Option<Arc<LoaderFilter>>]>;
-
 impl<Context: Send> LoaderContext<Context> {
   async fn start_yielding(&mut self) -> Result<bool> {
-    if self.current_loader().execution_kind() == LoaderExecutionKind::JavaScript
+    if self.current_loader().execution_kind().is_javascript()
       && let Some(plugin) = &self.plugin
     {
       plugin.clone().start_yielding(self).await?;
@@ -37,14 +33,14 @@ async fn run_pitch_chain<Context: Send>(
   let chain = cx
     .current_chain()
     .expect("pitching requires a current loader chain");
-  let chain_end = chain.end() as i32;
+  let chain_end = chain.end as i32;
   let span = info_span!(
     "run_loader_chain:pitch",
     resource,
     chain_len = chain.len(),
-    chain_start = chain.start(),
-    chain_end = chain.end(),
-    execution_kind = ?chain.execution_kind(),
+    chain_start = chain.start,
+    chain_end = chain.end,
+    execution_kind = ?cx.current_loader().execution_kind(),
   );
 
   async {
@@ -86,14 +82,14 @@ impl<Context: Send> LoaderContext<Context> {
     let chain = cx
       .current_root_chain()
       .expect("normal execution requires a current root chain");
-    let chain_start = chain.start() as i32;
+    let chain_start = chain.start as i32;
     let span = info_span!(
       "run_loader_chain:normal",
       resource = cx.resource(),
       chain_len = chain.len(),
-      chain_start = chain.start(),
-      chain_end = chain.end(),
-      execution_kind = ?chain.execution_kind(),
+      chain_start = chain.start,
+      chain_end = chain.end,
+      is_cache = cx.current_loader().cache(),
     );
 
     async {
@@ -147,22 +143,23 @@ async fn process_resource<Context: Send>(
   fs: Arc<dyn ReadableFileSystem>,
 ) -> Result<()> {
   if let Some(plugin) = &loader_context.plugin
-    && let Some((content, source_map, file_dependencies)) = plugin
-      .process_resource(&loader_context.resource_data, fs)
+    && let Some((content, source_map)) = plugin
+      .process_resource(
+        &loader_context.resource_data,
+        &mut loader_context.diagnostics,
+        &mut loader_context.added_dependencies,
+        fs,
+      )
       .await?
   {
     loader_context.content = Some(content);
     loader_context.source_map = source_map.map(Box::new);
-    for dependency in file_dependencies {
-      loader_context.add_file_dependency(dependency);
-    }
     loader_context.merge_dependency_changes();
     return Ok(());
   }
 
   let resource_data = &loader_context.resource_data;
   let scheme = resource_data.get_scheme();
-
   if scheme.is_none() {
     return Ok(());
   }
@@ -182,7 +179,8 @@ fn create_loader_context<Context: Send>(
   context: Context,
 ) -> LoaderContext<Context> {
   let mut dependencies = LoaderDependencies::default();
-  if let Some(resource_path) = resource_data.path()
+  if resource_data.get_scheme().is_none()
+    && let Some(resource_path) = resource_data.path()
     && resource_path.is_absolute()
   {
     dependencies.file.insert(resource_path.into());
@@ -201,7 +199,6 @@ fn create_loader_context<Context: Send>(
     additional_data: None,
     state: State::Init,
     loader_index: 0,
-    loader_chains: LoaderChains::new(&loader_items),
     loader_items,
     plugin,
     resource_data,
@@ -212,41 +209,25 @@ fn create_loader_context<Context: Send>(
 #[tracing::instrument("LoaderRunner:run_loaders", skip_all, level = "trace")]
 pub async fn run_loaders<Context: Send>(
   loaders: Vec<Arc<dyn Loader<Context>>>,
-  loader_options: Option<Vec<LoaderRunnerOptions>>,
-  loader_filters: Option<LoaderFilters>,
+  loader_metadata: Option<LoaderMetadataList>,
   resource_data: Arc<ResourceData>,
   plugin: Option<Arc<dyn LoaderRunnerPlugin<Context = Context>>>,
   context: Context,
   fs: Arc<dyn ReadableFileSystem>,
 ) -> (LoaderResult<Context>, Option<Error>) {
-  if let Some(loader_options) = &loader_options {
+  if let Some(loader_metadata) = &loader_metadata {
     assert_eq!(
       loaders.len(),
-      loader_options.len(),
-      "loader options must stay aligned with loaders"
+      loader_metadata.len(),
+      "loader metadata must stay aligned with loaders"
     );
   }
-  if let Some(loader_filters) = &loader_filters {
-    assert_eq!(
-      loaders.len(),
-      loader_filters.len(),
-      "loader filters must stay aligned with loaders"
-    );
-  }
-  let mut loader_options = loader_options.map(Vec::into_iter);
-  let mut loader_filters = loader_filters.map(|filters| filters.into_vec().into_iter());
+  let mut loader_metadata = loader_metadata.map(|metadata| metadata.into_vec().into_iter());
   let loaders = loaders
     .into_iter()
     .map(|loader| {
-      let options = loader_options
-        .as_mut()
-        .map_or_else(LoaderRunnerOptions::default, |options| {
-          options
-            .next()
-            .expect("loader options must stay aligned with loaders")
-        });
-      let filter = loader_filters.as_mut().and_then(Iterator::next).flatten();
-      LoaderItem::new(loader, options, filter)
+      let metadata = loader_metadata.as_mut().and_then(Iterator::next).flatten();
+      LoaderItem::new(loader, metadata)
     })
     .collect::<Vec<LoaderItem<Context>>>();
   let mut cx = create_loader_context(loaders, resource_data, plugin, context);
@@ -357,17 +338,15 @@ impl<Context: Send> LoaderResult<Context> {
 
 #[cfg(test)]
 mod test {
-  use std::{cell::RefCell, sync::Arc};
+  use std::{borrow::Cow, cell::RefCell, sync::Arc};
 
   use rspack_cacheable::{cacheable, cacheable_dyn};
-  use rspack_collections::Identifier;
-  use rspack_error::Result;
+  use rspack_error::{Diagnostic, Result};
   use rspack_fs::{NativeFileSystem, ReadableFileSystem};
-  use rspack_paths::InternedPathSet;
   use rspack_sources::SourceMap;
 
   use super::{Loader, LoaderContext, ResourceData, run_loaders};
-  use crate::{AdditionalData, content::Content, plugin::LoaderRunnerPlugin};
+  use crate::{AdditionalData, LoaderDependencies, content::Content, plugin::LoaderRunnerPlugin};
 
   struct TestContentPlugin;
 
@@ -386,9 +365,11 @@ mod test {
     async fn process_resource(
       &self,
       _resource_data: &ResourceData,
+      _diagnostics: &mut Vec<Diagnostic>,
+      _dependencies: &mut LoaderDependencies,
       _fs: Arc<dyn ReadableFileSystem>,
-    ) -> Result<Option<(Content, Option<SourceMap>, InternedPathSet)>> {
-      Ok(Some((Content::Buffer(vec![]), None, Default::default())))
+    ) -> Result<Option<(Content, Option<SourceMap>)>> {
+      Ok(Some((Content::Buffer(vec![]), None)))
     }
   }
 
@@ -404,7 +385,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Pitching {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitching-loader1".into()
       }
 
@@ -420,7 +401,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Pitching2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitching-loader2".into()
       }
 
@@ -436,7 +417,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader1".into()
       }
 
@@ -452,7 +433,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader2".into()
       }
 
@@ -468,7 +449,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormalBase {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitch-normal-base-loader".into()
       }
 
@@ -489,7 +470,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitch-normal-loader".into()
       }
 
@@ -511,7 +492,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitch-normal-2-loader".into()
       }
 
@@ -532,7 +513,7 @@ mod test {
     let p1 = Arc::new(Pitching) as Arc<dyn Loader<()>>;
     let p2 = Arc::new(Pitching2) as Arc<dyn Loader<()>>;
 
-    let rs = Arc::new(ResourceData::new_with_resource(
+    let rs = Arc::new(ResourceData::parse(
       "/rspack/main.js?abc=123#efg".to_owned(),
     ));
 
@@ -540,7 +521,6 @@ mod test {
     assert!(
       run_loaders(
         vec![p1, p2, c1, c2],
-        None,
         None,
         rs.clone(),
         Some(Arc::new(TestContentPlugin)),
@@ -562,7 +542,6 @@ mod test {
     assert!(
       run_loaders(
         vec![p1, p2, p3],
-        None,
         None,
         rs.clone(),
         Some(Arc::new(TestContentPlugin)),
@@ -595,7 +574,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader1".into()
       }
 
@@ -618,7 +597,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader2".into()
       }
 
@@ -630,14 +609,13 @@ mod test {
       }
     }
 
-    let rs = Arc::new(ResourceData::new_with_resource(
+    let rs = Arc::new(ResourceData::parse(
       "/rspack/main.js?abc=123#efg".to_owned(),
     ));
 
     assert!(
       run_loaders(
         vec![Arc::new(Normal) as Arc<dyn Loader>, Arc::new(Normal2)],
-        None,
         None,
         rs,
         Some(Arc::new(TestContentPlugin)),
@@ -658,7 +636,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader1".into()
       }
 
@@ -669,7 +647,7 @@ mod test {
       }
     }
 
-    let rs = Arc::new(ResourceData::new_with_resource(
+    let rs = Arc::new(ResourceData::parse(
       "/rspack/main.js?abc=123#efg".to_owned(),
     ));
 
@@ -679,7 +657,7 @@ mod test {
     #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader2".into()
       }
 
@@ -696,7 +674,6 @@ mod test {
     assert!(
       run_loaders(
         vec![Arc::new(Normal2), Arc::new(Normal)],
-        None,
         None,
         rs,
         Some(Arc::new(TestContentPlugin)),

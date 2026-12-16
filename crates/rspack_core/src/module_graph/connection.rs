@@ -42,7 +42,7 @@ pub struct ModuleGraphConnection {
   module_identifier: ModuleIdentifier,
 
   active: bool,
-  conditional: bool,
+  pub conditional: bool,
 }
 
 impl std::hash::Hash for ModuleGraphConnection {

@@ -25,6 +25,7 @@ import asyncLib from './util/asyncLib';
 import type {
   InputFileSystem,
   IntermediateFileSystem,
+  OutputFileSystem,
   WatchFileSystem,
 } from './util/fs';
 
@@ -177,7 +178,7 @@ export class MultiCompiler {
     let commonPath = this.compilers[0].outputPath;
     for (const compiler of this.compilers) {
       while (
-        compiler.outputPath.indexOf(commonPath) !== 0 &&
+        !compiler.outputPath.startsWith(commonPath) &&
         /[/\\]/.test(commonPath)
       ) {
         commonPath = commonPath.replace(/[/\\][^/\\]*$/, '');
@@ -210,7 +211,7 @@ export class MultiCompiler {
     }
   }
 
-  set outputFileSystem(value: typeof import('fs')) {
+  set outputFileSystem(value: OutputFileSystem | null | undefined) {
     for (const compiler of this.compilers) {
       compiler.outputFileSystem = value;
     }

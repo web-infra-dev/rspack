@@ -4,16 +4,12 @@ use std::{
 };
 
 use regex::Regex;
-use rspack_cacheable::{
-  cacheable, cacheable_dyn,
-  with::{AsInner, Skip},
-};
+use rspack_cacheable::{cacheable, cacheable_dyn, with::Skip};
 use rspack_core::{
-  ArcComputed, AsyncDependenciesBlockIdentifier, BuildMetaExportsType,
-  COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY, ChunkGraph, CollectedTypeScriptInfo, Compilation,
-  DependenciesBlock, Dependency, GenerateContext, ImportMeta, Module, ModuleArgument,
-  ModuleCodeTemplate, ModuleGraph, ModuleType, ParseContext, ParseResult, ParserAndGenerator,
-  ResolvedModuleOptions, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeVariable,
+  AsyncDependenciesBlockIdentifier, BuildMetaExportsType, COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY,
+  ChunkGraph, CollectedTypeScriptInfo, Compilation, DependenciesBlock, Dependency, GenerateContext,
+  Module, ModuleArgument, ModuleCodeTemplate, ModuleGraph, ModuleType, ParseContext, ParseResult,
+  ParserAndGenerator, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeVariable,
   SideEffectsBailoutItem, SourceType, TemplateContext, TemplateReplaceSource,
   diagnostics::map_box_diagnostics_to_module_parse_diagnostics,
   remove_bom, render_init_fragments,
@@ -37,7 +33,7 @@ use swc_next_ecma_semantic::{AnalyzeOptions, SemanticReturn, SyntaxChecks, analy
 
 use crate::{
   BoxJavascriptParserPlugin,
-  dependency::ESMCompatibilityDependency,
+  dependency::{ESMAcceptDependency, ESMCompatibilityDependency},
   visitors::{ParsedJavaScriptAst, ScanDependenciesResult, scan_dependencies},
 };
 
@@ -59,10 +55,10 @@ static LEGACY_REQUIRE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new("__webpack_require__\\s*(!?\\.)").expect("should init `REQUIRE_FUNCTION_REGEX`")
 });
 
-fn append_swc_next_diagnostics<'a>(
+fn append_swc_next_diagnostics(
   diagnostics: &mut Vec<Diagnostic>,
   source: &str,
-  errors: impl IntoIterator<Item = swc_next_ecma_ast::Diagnostic<'a>>,
+  errors: impl IntoIterator<Item = swc_next_ecma_ast::Diagnostic>,
 ) {
   let mut visited = FxHashSet::default();
   let mut shared_source = None;
@@ -126,9 +122,8 @@ impl ParserRuntimeRequirementsData {
 }
 
 #[cacheable]
+#[derive(Default)]
 pub struct JavaScriptParserAndGenerator {
-  #[cacheable(with=AsInner)]
-  import_meta: ArcComputed<ResolvedModuleOptions, ImportMeta>,
   #[cacheable(with=Skip)]
   parser_plugins: Vec<BoxJavascriptParserPlugin>,
 }
@@ -147,39 +142,24 @@ impl JavaScriptParserAndGenerator {
     module: &dyn rspack_core::Module,
     allow_empty_commonjs: bool,
   ) -> Option<Cow<'static, str>> {
+    // https://github.com/webpack/webpack/blob/b9fb99c63ca433b24233e0bbc9ce336b47872c08/lib/javascript/JavascriptGenerator.js#L65-L74
     // Only ESM eligibility may be skipped for a validated empty CommonJS candidate.
     // All other bailouts stay on the ordinary concatenation path.
-    if !allow_empty_commonjs {
-      if module.build_meta().exports_type() != BuildMetaExportsType::Namespace {
-        return Some("Module is not an ECMAScript module".into());
-      }
-
-      if let Some(deps) = module.get_presentational_dependencies() {
-        if !deps.iter().any(|dep| {
-          // https://github.com/webpack/webpack/blob/b9fb99c63ca433b24233e0bbc9ce336b47872c08/lib/javascript/JavascriptGenerator.js#L65-L74
-          dep
-            .as_any()
-            .downcast_ref::<ESMCompatibilityDependency>()
-            .is_some()
-        }) {
-          return Some("Module is not an ECMAScript module".into());
-        }
-      } else {
-        return Some("Module is not an ECMAScript module".into());
-      }
+    if !allow_empty_commonjs
+      && (module.build_meta().exports_type() != BuildMetaExportsType::Namespace
+        || !module
+          .build_result()
+          .presentational_dependencies
+          .iter()
+          .any(|dep| dep.as_any().is::<ESMCompatibilityDependency>()))
+    {
+      return Some("Module is not an ECMAScript module".into());
     }
 
     if let Some(bailout) = module.build_info().module_concatenation_bailout.as_deref() {
       return Some(format!("Module uses {bailout}").into());
     }
     None
-  }
-
-  pub fn new(module_options: Arc<ResolvedModuleOptions>) -> Self {
-    Self {
-      import_meta: ArcComputed::new(module_options, |options| options.into()),
-      parser_plugins: Vec::default(),
-    }
   }
 
   pub fn add_parser_plugin(&mut self, parser_plugin: BoxJavascriptParserPlugin) {
@@ -240,7 +220,11 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
   }
 
   fn size(&self, module: &dyn Module, _source_type: Option<&SourceType>) -> f64 {
-    module.source().map_or(0, |source| source.size()) as f64
+    module
+      .build_result()
+      .source
+      .as_ref()
+      .map_or(0, |source| source.size()) as f64
   }
 
   #[tracing::instrument("JavaScriptParser:parse", skip_all,fields(
@@ -256,6 +240,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       module_layer,
       resource_data,
       compiler_options,
+      value_cache_versions,
       runtime_template,
       factory_meta,
       build_info,
@@ -273,7 +258,11 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         .into_any()
         .downcast::<CollectedTypeScriptInfo>()
     {
-      build_info.collected_typescript_info = Some(*collected_ts_info);
+      build_info.type_reexports_presence = module_parser_options
+        .and_then(|options| options.get_javascript())
+        .and_then(|options| options.type_reexports_presence)
+        .unwrap_or_default();
+      build_info.collected_typescript_info = Some(collected_ts_info);
     }
 
     let default_with_diagnostics = |source: Arc<dyn Source>, diagnostics: Vec<Diagnostic>| {
@@ -319,6 +308,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         lang: if jsx { Lang::Jsx } else { Lang::Js },
         preserve_parens: false,
         comments: CommentMode::Flat,
+        decode_jsx_html_entities: false,
       },
       TokenParserConfig,
     )
@@ -389,6 +379,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       &parsed_ast,
       resource_data,
       compiler_options,
+      value_cache_versions,
       module_type,
       module_layer,
       factory_meta,
@@ -396,7 +387,6 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       build_info,
       module_identifier,
       module_parser_options,
-      ArcComputed::clone(&self.import_meta),
       &mut semicolons,
       &mut self.parser_plugins,
       parse_meta,
@@ -452,10 +442,16 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       let mut source = ReplaceSource::new(source.clone());
       let compilation = generate_context.compilation;
       let mut init_fragments = vec![];
+      let presentational_dependencies = &module.build_result().presentational_dependencies;
+      let has_esm_accept = compilation.hot
+        && presentational_dependencies
+          .iter()
+          .any(|dep| dep.as_any().is::<ESMAcceptDependency>());
       let mut context = TemplateContext {
         compilation,
         module,
         init_fragments: &mut init_fragments,
+        emitted_imports: has_esm_accept.then(Default::default),
         runtime: generate_context.runtime,
         concatenation_scope: generate_context.concatenation_scope.take(),
         data: generate_context.data,
@@ -466,21 +462,19 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         self.source_dependency(compilation, dependency.as_ref(), &mut source, &mut context)
       });
 
-      if let Some(dependencies) = module.get_presentational_dependencies() {
-        dependencies.iter().for_each(|dependency| {
-          if let Some(template) = dependency
-            .dependency_template()
-            .and_then(|template_type| compilation.get_dependency_template(template_type))
-          {
-            template.render(dependency.as_ref(), &mut source, &mut context)
-          } else {
-            panic!(
-              "Can not find dependency template of {:?}",
-              dependency.dependency_template()
-            );
-          }
-        });
-      };
+      for dependency in presentational_dependencies {
+        if let Some(template) = dependency
+          .dependency_template()
+          .and_then(|template_type| compilation.get_dependency_template(template_type))
+        {
+          template.render(dependency.as_ref(), &mut source, &mut context)
+        } else {
+          panic!(
+            "Can not find dependency template of {:?}",
+            dependency.dependency_template()
+          );
+        }
+      }
 
       module
         .get_blocks()
@@ -571,7 +565,7 @@ impl<'view> AstScanner<'view> {
   }
 
   /// Requires successful parser output before transformations can detach nodes.
-  pub fn scan(&mut self, ast: &Ast<'_>) -> Vec<SwcDiagnostic<'static>> {
+  pub fn scan(&mut self, ast: &Ast<'_>) -> Vec<SwcDiagnostic> {
     let mut diagnostics = Vec::new();
     for index in 0..ast.node_count() {
       let node = NodeId::from_raw_unchecked(index as u32);

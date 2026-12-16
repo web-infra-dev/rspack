@@ -1,11 +1,13 @@
 import util from 'node:util';
-import type { Modules as BindingModules } from '@rspack/binding';
+import type { BuiltModules, Modules } from '@rspack/binding';
 import type { Module } from './Module';
 
-class ModulesWrapper implements ReadonlySet<Module> {
-  #inner: BindingModules;
+type BindingModuleCollection = Modules | BuiltModules;
 
-  constructor(inner: BindingModules) {
+class ModulesWrapper implements ReadonlySet<Module> {
+  #inner: BindingModuleCollection;
+
+  constructor(inner: BindingModuleCollection) {
     this.#inner = inner;
   }
 
@@ -79,6 +81,8 @@ for (const name of [
   }
 }
 
-export function createModules(inner: BindingModules): ReadonlySet<Module> {
+export function createModules(
+  inner: BindingModuleCollection,
+): ReadonlySet<Module> {
   return new ModulesWrapper(inner);
 }

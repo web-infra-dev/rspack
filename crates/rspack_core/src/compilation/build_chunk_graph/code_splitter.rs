@@ -156,7 +156,9 @@ fn prepare_module_connection_map(
     if module_dependency.is_none() && dependency.as_context_dependency().is_none() {
       continue;
     }
-    if module_dependency.is_some_and(|dependency| dependency.weak()) {
+    if module_graph.is_lazy_dependency(dependency_id)
+      || module_dependency.is_some_and(|dependency| dependency.weak())
+    {
       continue;
     }
     let Some(connection) = module_graph.connection_by_dependency_id(dependency_id) else {
@@ -284,6 +286,34 @@ impl ChunkGroupInfo {
 
   fn invalidate_resulting_available_modules(&mut self) {
     self.resulting_available_modules = None;
+  }
+
+  fn merge_available_modules(&mut self) -> bool {
+    let mut parents = std::mem::take(&mut self.available_modules_to_be_merged).into_iter();
+    let mut changed = false;
+
+    if !self.min_available_modules_init
+      && let Some(first) = parents.next()
+    {
+      self.min_available_modules_init = true;
+      self.min_available_modules = first;
+      changed = true;
+    }
+
+    // Until a parent removes a module, keep sharing the current bitmap.
+    if let Some(parent) = parents.find(|parent| {
+      !Arc::ptr_eq(&self.min_available_modules, parent)
+        && !self.min_available_modules.is_subset(parent)
+    }) {
+      let available = Arc::make_mut(&mut self.min_available_modules);
+      available.intersect_with(&parent);
+      for parent in parents {
+        available.intersect_with(&parent);
+      }
+      changed = true;
+    }
+
+    changed
   }
 }
 
@@ -542,8 +572,7 @@ impl CodeSplitter {
     let cached_blocks = self
       .prepared_blocks_map
       .get(&module_block)
-      .map(Vec::as_slice)
-      .unwrap_or_default();
+      .map_or_default(Vec::as_slice);
 
     if current_blocks != cached_blocks {
       return None;
@@ -622,8 +651,7 @@ impl CodeSplitter {
 
         let current_connections = current_connections_by_block
           .get(&block)
-          .map(Vec::as_slice)
-          .unwrap_or_default();
+          .map_or_default(Vec::as_slice);
         if current_connections.len() != cached_modules.len() {
           return None;
         }
@@ -668,10 +696,7 @@ impl CodeSplitter {
 
   pub fn get_module_ordinal(&self, module_id: ModuleIdentifier) -> u64 {
     *self.ordinal_by_module.get(&module_id).unwrap_or_else(|| {
-      panic!(
-        "expected a module ordinal for identifier '{}', but none was found.",
-        &module_id
-      )
+      panic!("expected a module ordinal for identifier '{module_id}', but none was found.")
     })
   }
 
@@ -914,7 +939,6 @@ Remove the 'runtime' option from the entrypoint."
       let mut entry_point_runtime = None;
       let mut depend_on_entries = vec![];
       let mut entry_point_parents = vec![];
-      let mut has_error = false;
 
       {
         let entry_point = compilation
@@ -929,36 +953,41 @@ Remove the 'runtime' option from the entrypoint."
           .get_all_referenced_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey);
 
         for dep in depend_on {
-          if let Some(dependency_ukey) = compilation.build_chunk_graph_artifact.entrypoints.get(dep)
+          let message = if let Some(dependency_ukey) =
+            compilation.build_chunk_graph_artifact.entrypoints.get(dep)
           {
             let dependency_chunk_ukey = compilation
               .build_chunk_graph_artifact
               .chunk_group_by_ukey
               .expect_get(dependency_ukey)
               .get_entrypoint_chunk();
-            if referenced_chunks.contains(&dependency_chunk_ukey) {
-              let mut diagnostic = Diagnostic::from(error!(
-                "Entrypoints '{name}' and '{dep}' use 'dependOn' to depend on each other in a circular way."
-              ));
-              diagnostic.chunk = Some(entry_point.get_entrypoint_chunk().as_u32());
-              runtime_errors.push(diagnostic);
-              entry_point_runtime = Some(entry_point_chunk.ukey());
-              has_error = true;
-              break;
+            if !referenced_chunks.contains(&dependency_chunk_ukey) {
+              depend_on_entries.push(dependency_ukey);
+              continue;
             }
-            depend_on_entries.push(dependency_ukey);
+            format!(
+              "Entrypoints '{name}' and '{dep}' use 'dependOn' to depend on each other in a circular way."
+            )
           } else {
-            panic!("Entry {name} depends on {dep}, but this entry was not found");
-          }
+            let entries = compilation.entries.keys().sorted().format("', '");
+            format!(
+              "Entrypoint '{name}' references unknown entry '{dep}' in 'dependOn'. Configured entries: '{entries}'."
+            )
+          };
+          let mut diagnostic = Diagnostic::from(Error::error(message));
+          diagnostic.chunk = Some(entry_point_chunk.ukey().as_u32());
+          runtime_errors.push(diagnostic);
+          entry_point_runtime = Some(entry_point_chunk.ukey());
+          break;
         }
       }
 
-      if has_error {
+      if let Some(runtime_chunk) = entry_point_runtime {
         let entry_point = compilation
           .build_chunk_graph_artifact
           .chunk_group_by_ukey
           .expect_get_mut(ukey);
-        entry_point.set_runtime_chunk(entry_point_runtime.expect("Should set runtime chunk"));
+        entry_point.set_runtime_chunk(runtime_chunk);
       } else {
         {
           for depend in depend_on_entries {
@@ -1514,7 +1543,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     let module_ordinal = *self.ordinal_by_module.get(&item.module).unwrap_or_else(|| {
       panic!(
         "expected a module ordinal for identifier '{}', but none was found.",
-        &item.module
+        item.module
       )
     });
 
@@ -1565,7 +1594,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     let module_ordinal = *self.ordinal_by_module.get(&item.module).unwrap_or_else(|| {
       panic!(
         "expected a module ordinal for identifier '{}', but none was found.",
-        &item.module
+        item.module
       )
     });
     let cgi = self.chunk_group_info_mut(&item.chunk_group_info);
@@ -2788,30 +2817,8 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
 
       let merge_chunk_group =
         |(info_ukey, process_block, mut cgi, new_block): (_, _, ChunkGroupInfo, _)| {
-          let mut changed = false;
           let available_modules_length = cgi.available_modules_to_be_merged.len() as u32;
-
-          if !cgi.available_modules_to_be_merged.is_empty() {
-            let available_modules_to_be_merged =
-              std::mem::take(&mut cgi.available_modules_to_be_merged);
-
-            for modules_to_be_merged in available_modules_to_be_merged {
-              if !cgi.min_available_modules_init {
-                cgi.min_available_modules_init = true;
-                cgi.min_available_modules = modules_to_be_merged;
-                changed = true;
-                continue;
-              }
-
-              let mut merged = cgi.min_available_modules.as_ref().clone();
-              merged.intersect_with(modules_to_be_merged.as_ref());
-              if &merged != cgi.min_available_modules.as_ref() {
-                cgi.min_available_modules = Arc::new(merged);
-                changed = true;
-              }
-            }
-          }
-
+          let changed = cgi.merge_available_modules();
           if changed {
             cgi.invalidate_resulting_available_modules();
           }
@@ -3037,8 +3044,7 @@ fn extract_block_modules(
   let block = module.into();
   let blocks = prepared_blocks_map
     .get(&block)
-    .map(|blocks| blocks.as_slice())
-    .unwrap_or_default();
+    .map_or_default(|blocks| blocks.as_slice());
   let connection_map = prepared_connection_map.get(&module);
 
   if blocks.is_empty() && connection_map.is_none() {
@@ -3076,7 +3082,7 @@ fn extract_block_modules(
   // Most roots have no async block or a single async block. Construct their results
   // directly, without a temporary hash map or repeatedly growing the output vectors.
   if blocks.len() <= 1 && !has_nested_async_blocks {
-    let connections = connection_map.map(Vec::as_slice).unwrap_or_default();
+    let connections = connection_map.map_or_default(Vec::as_slice);
     let root_cached = map.contains_key(&block);
     let async_block = blocks
       .first()

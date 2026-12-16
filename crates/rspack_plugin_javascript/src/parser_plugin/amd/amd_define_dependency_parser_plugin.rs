@@ -4,7 +4,7 @@ use either::Either;
 use rspack_core::{
   BoxDependency, BuildMetaDefaultObject, ContextDependency, ContextMode, ContextOptions,
   Dependency, DependencyCategory, DependencyCodeGenerationRef, RuntimeGlobals,
-  RuntimeRequirementsDependency, get_context,
+  RuntimeRequirementsDependency,
 };
 use rspack_intern::Atom;
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
@@ -49,11 +49,7 @@ fn is_bound_function_expression(ast: &Ast<'_>, expr: Expr) -> bool {
   else {
     return false;
   };
-  if ast.get_utf8(property.name(ast)) != "bind" {
-    return false;
-  }
-
-  true
+  ast.get_utf8(property.name(ast)) == "bind"
 }
 
 fn is_callable(ast: &Ast<'_>, expr: Expr) -> bool {
@@ -246,8 +242,6 @@ impl AMDDefineDependencyParserPlugin {
       pattern: context_reg_exp(&result.reg, "", Some(call_span.into()), parser).into(),
       category: DependencyCategory::Amd,
       request,
-      context: get_context(parser.resource_data).to_string(),
-      compiler_context: parser.compiler_options.context.clone(),
       replaces: result.replaces,
       start: call_span.real_lo(),
       end: call_span.real_hi(),
@@ -516,7 +510,7 @@ impl AMDDefineDependencyParserPlugin {
   }
 }
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for AMDDefineDependencyParserPlugin {
   fn call(
     &self,

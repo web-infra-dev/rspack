@@ -196,14 +196,10 @@ impl FileCounter {
   ) {
     for path in paths {
       let Some(entry) = self.inner.get_mut(path) else {
-        panic!("unable to remove untracked file {}", path.to_string_lossy());
+        panic!("unable to remove untracked file {path}");
       };
       if !entry.modules.remove(&module) {
-        panic!(
-          "unable to remove path '{}' with module '{}', it has not been added.",
-          path.to_string_lossy(),
-          module,
-        )
+        panic!("unable to remove path '{path}' with module '{module}', it has not been added.",)
       }
       if entry.is_empty() {
         self.incremental_info.mark_as_remove(path);
@@ -305,8 +301,8 @@ mod test {
   #[test]
   fn file_counter_is_available() {
     let mut counter = FileCounter::default();
-    let file_a = InternedPath::from(std::path::PathBuf::from("/a"));
-    let file_b = InternedPath::from(std::path::PathBuf::from("/b"));
+    let file_a = InternedPath::from("/a");
+    let file_b = InternedPath::from("/b");
     let file_list_a = {
       let mut list = InternedPathSet::default();
       list.insert(file_a.clone());
@@ -359,7 +355,7 @@ mod test {
   #[should_panic]
   fn file_counter_remove_file_with_panic() {
     let mut counter = FileCounter::default();
-    let file_a = InternedPath::from(std::path::PathBuf::from("/a"));
+    let file_a = InternedPath::from("/a");
     let file_list_a = {
       let mut list = InternedPathSet::default();
       list.insert(file_a);
@@ -372,7 +368,7 @@ mod test {
   #[test]
   fn file_counter_reset_incremental_info() {
     let mut counter = FileCounter::default();
-    let file_a = InternedPath::from(std::path::PathBuf::from("/a"));
+    let file_a = InternedPath::from("/a");
     let file_list_a = {
       let mut list = InternedPathSet::default();
       list.insert(file_a);
@@ -417,7 +413,7 @@ mod test {
   #[test]
   fn file_counter_tracks_modules_and_dependencies_separately() {
     let mut counter = FileCounter::default();
-    let file = InternedPath::from(std::path::PathBuf::from("/a"));
+    let file = InternedPath::from("/a");
     let dependency_list = InternedPathList::from_vec(vec![file.clone()]);
     let module: ModuleIdentifier = "A".into();
     let dependency = DependencyId::from(1);

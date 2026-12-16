@@ -5,7 +5,6 @@ use std::{
   hash::{BuildHasherDefault, Hash, Hasher},
   io,
   ops::Deref,
-  path::PathBuf,
   sync::Arc,
 };
 
@@ -22,15 +21,14 @@ use crate::{
   package_json::{PackageJson, off_to_location},
 };
 
-#[derive(Default)]
-pub struct Cache<Fs> {
-  pub(crate) fs: Fs,
+pub struct Cache {
+  pub(crate) fs: Box<dyn FileSystem + Send + Sync>,
   paths: DashSet<CachedPath, BuildHasherDefault<IdentityHasher>>,
-  tsconfigs: DashMap<PathBuf, Arc<TsConfig>, BuildHasherDefault<FxHasher>>,
+  tsconfigs: DashMap<Utf8PathBuf, Arc<TsConfig>, BuildHasherDefault<FxHasher>>,
 }
 
-impl<Fs: Send + Sync + FileSystem> Cache<Fs> {
-  pub fn new(fs: Fs) -> Self {
+impl Cache {
+  pub fn new(fs: Box<dyn FileSystem + Send + Sync>) -> Self {
     Self {
       fs,
       paths: DashSet::default(),
@@ -44,7 +42,7 @@ impl<Fs: Send + Sync + FileSystem> Cache<Fs> {
   }
 
   pub fn value(&self, path: &Utf8Path) -> CachedPath {
-    let hash = hash_path(path.as_std_path());
+    let hash = hash_path(path);
     if let Some(cache_entry) = self.paths.get((hash, path).borrow() as &dyn CacheKey) {
       return cache_entry.clone();
     }
@@ -77,7 +75,7 @@ impl<Fs: Send + Sync + FileSystem> Cache<Fs> {
       Cow::Owned(camino::absolute_utf8(path)?)
     };
     let path = path.as_ref();
-    if let Some(tsconfig_ref) = self.tsconfigs.get(path.as_std_path()) {
+    if let Some(tsconfig_ref) = self.tsconfigs.get(path) {
       if ctx.file_dependencies.is_some() {
         for dependency in &tsconfig_ref.file_dependencies {
           ctx.add_file_dependency(dependency.as_path());
@@ -85,7 +83,7 @@ impl<Fs: Send + Sync + FileSystem> Cache<Fs> {
       }
       return Ok(Arc::clone(tsconfig_ref.value()));
     }
-    let meta = self.fs.metadata(path.as_std_path()).await.ok();
+    let meta = self.fs.metadata(path).await.ok();
     let tsconfig_path = if meta.is_some_and(|m| m.is_file) {
       Cow::Borrowed(path)
     } else if meta.is_some_and(|m| m.is_dir) {
@@ -97,14 +95,14 @@ impl<Fs: Send + Sync + FileSystem> Cache<Fs> {
     };
     let mut tsconfig_string = self
       .fs
-      .read_to_string(tsconfig_path.as_std_path())
+      .read_to_string(&tsconfig_path)
       .await
-      .map_err(|_| ResolveError::TsconfigNotFound(path.as_std_path().to_path_buf()))?;
-    ctx.add_file_dependency(tsconfig_path.as_std_path());
+      .map_err(|_| ResolveError::TsconfigNotFound(path.to_path_buf()))?;
+    ctx.add_file_dependency(tsconfig_path.as_ref());
     let mut tsconfig =
       TsConfig::parse(root, &tsconfig_path, &mut tsconfig_string).map_err(|error| {
         ResolveError::from_serde_json_error(
-          tsconfig_path.as_std_path().to_path_buf(),
+          tsconfig_path.to_path_buf(),
           &error,
           Some(tsconfig_string),
         )
@@ -113,7 +111,7 @@ impl<Fs: Send + Sync + FileSystem> Cache<Fs> {
     let tsconfig = Arc::new(tsconfig.build());
     self
       .tsconfigs
-      .insert(path.as_std_path().to_path_buf(), Arc::clone(&tsconfig));
+      .insert(path.to_path_buf(), Arc::clone(&tsconfig));
     Ok(tsconfig)
   }
 }
@@ -127,17 +125,24 @@ impl Hash for CachedPath {
   }
 }
 
+/// Mirrors [`hash_path`]'s per-platform semantics while avoiding `Utf8Path::eq`'s unconditional
+/// component walk on identical strings: byte-wise on Unix, `memcmp` fast path + component equality
+/// on Windows so `pack1/foo` and `pack1\foo` stay the same entry.
+#[inline]
+fn path_eq(a: &Utf8Path, b: &Utf8Path) -> bool {
+  #[cfg(unix)]
+  {
+    a.as_str() == b.as_str()
+  }
+  #[cfg(not(unix))]
+  {
+    a.as_str() == b.as_str() || a == b
+  }
+}
+
 impl PartialEq for CachedPath {
   fn eq(&self, other: &Self) -> bool {
-    // Compare through std `Path`, not camino's `Utf8Path`. std `Path`/`Components`
-    // equality has a raw-byte `memcmp` fast path (its own comment: "for hashmap
-    // lookups"), whereas camino's `Utf8Path` always walks components with no fast
-    // path — that regressed this hottest cache-lookup equality. `as_std_path()`
-    // also preserves the per-platform semantics that match `hash_path`
-    // (byte-wise on Unix; component-wise on Windows, so `pack1/foo` and
-    // `pack1\foo` stay the same entry). A plain `as_str()` byte compare would be
-    // inconsistent with the component-wise hash on Windows and break dedup there.
-    self.0.path.as_std_path() == other.0.path.as_std_path()
+    path_eq(&self.0.path, &other.0.path)
   }
 }
 impl Eq for CachedPath {}
@@ -187,7 +192,7 @@ impl From<&CachedPathImpl> for InternedPath {
   /// dependency into the `ResolveContext` sink is a lookup with no rehashing, and allocates
   /// nothing at all for a path that has been seen before.
   fn from(cached: &CachedPathImpl) -> Self {
-    Self::from_parts(cached.hash, cached.path.as_std_path())
+    Self::from_parts(cached.hash, &cached.path)
   }
 }
 
@@ -226,7 +231,7 @@ impl CachedPathImpl {
     self.parent.as_ref()
   }
 
-  async fn meta<Fs: Send + Sync + FileSystem>(&self, fs: &Fs) -> Option<FileMetadata> {
+  async fn meta(&self, fs: &(dyn FileSystem + Send + Sync)) -> Option<FileMetadata> {
     // Skip the Future state-machine + poll on cache hit. `tokio::sync::OnceCell::get`
     // is sync and bypasses constructing the `get_or_init` future entirely.
     if let Some(m) = self.meta.get() {
@@ -234,11 +239,20 @@ impl CachedPathImpl {
     }
     *self
       .meta
-      .get_or_init(|| async { fs.metadata(self.path.as_std_path()).await.ok() })
+      .get_or_init(|| async {
+        let symlink_meta = fs.symlink_metadata(&self.path).await.ok()?;
+        if symlink_meta.is_symlink {
+          let mut target_meta = fs.metadata(&self.path).await.ok()?;
+          target_meta.is_symlink = true;
+          Some(target_meta)
+        } else {
+          Some(symlink_meta)
+        }
+      })
       .await
   }
 
-  pub async fn is_file<Fs: Send + Sync + FileSystem>(&self, fs: &Fs, ctx: &mut Ctx) -> bool {
+  pub async fn is_file(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
     if let Some(meta) = self.meta(fs).await {
       ctx.add_file_dependency(self);
       meta.is_file
@@ -248,7 +262,7 @@ impl CachedPathImpl {
     }
   }
 
-  pub async fn is_dir<Fs: Send + Sync + FileSystem>(&self, fs: &Fs, ctx: &mut Ctx) -> bool {
+  pub async fn is_dir(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
     self.meta(fs).await.map_or_else(
       || {
         ctx.add_missing_dependency(self);
@@ -258,7 +272,7 @@ impl CachedPathImpl {
     )
   }
 
-  pub async fn realpath<Fs: FileSystem + Send + Sync>(&self, fs: &Fs) -> io::Result<Utf8PathBuf> {
+  pub async fn realpath(&self, fs: &(dyn FileSystem + Send + Sync)) -> io::Result<Utf8PathBuf> {
     // Cache hit: avoid the heap-allocated `Box::pin` for the cache-miss state machine
     // by returning before delegating to the boxed recursive helper.
     if let Some(cached) = self.canonicalized.get() {
@@ -267,23 +281,23 @@ impl CachedPathImpl {
     self.realpath_uncached(fs).await
   }
 
-  fn realpath_uncached<'a, Fs: FileSystem + Send + Sync>(
+  fn realpath_uncached<'a>(
     &'a self,
-    fs: &'a Fs,
+    fs: &'a (dyn FileSystem + Send + Sync),
   ) -> BoxFuture<'a, io::Result<Utf8PathBuf>> {
     Box::pin(async move {
       self
         .canonicalized
         .get_or_try_init(|| async move {
-          if fs
-            .symlink_metadata(self.path.as_std_path())
-            .await
-            .is_ok_and(|m| m.is_symlink)
-          {
-            return fs
-              .canonicalize(self.path.as_std_path())
+          let is_symlink = match self.meta(fs).await {
+            Some(m) => m.is_symlink,
+            None => fs
+              .symlink_metadata(&self.path)
               .await
-              .map(|path| Some(Utf8PathBuf::from_path_buf(path).expect("path should be UTF-8")));
+              .is_ok_and(|m| m.is_symlink),
+          };
+          if is_symlink {
+            return fs.canonicalize(&self.path).await.map(Some);
           }
           if let Some(parent) = self.parent() {
             let mut real_path = parent.realpath(fs).await?;
@@ -307,24 +321,20 @@ impl CachedPathImpl {
     })
   }
 
-  pub async fn module_directory<Fs: Send + Sync + FileSystem>(
+  pub async fn module_directory(
     &self,
     module_name: &str,
-    cache: &Cache<Fs>,
+    cache: &Cache,
     ctx: &mut Ctx,
   ) -> Option<CachedPath> {
     let cached_path = cache.value(&self.path.join(module_name));
     cached_path
-      .is_dir(&cache.fs, ctx)
+      .is_dir(cache.fs.as_ref(), ctx)
       .await
       .then_some(cached_path)
   }
 
-  pub async fn cached_node_modules<Fs: Send + Sync + FileSystem>(
-    &self,
-    cache: &Cache<Fs>,
-    ctx: &mut Ctx,
-  ) -> Option<CachedPath> {
+  pub async fn cached_node_modules(&self, cache: &Cache, ctx: &mut Ctx) -> Option<CachedPath> {
     if let Some(nm) = self.node_modules.get() {
       // Replay ctx tracking from the cold path: module_directory -> is_dir calls
       // ctx.add_missing_dependency when node_modules doesn't exist on disk.
@@ -346,9 +356,9 @@ impl CachedPathImpl {
   ///
   /// * [ResolveError::JSON]
   #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = %self.path)))]
-  pub async fn find_package_json<Fs: FileSystem + Send + Sync>(
+  pub async fn find_package_json(
     &self,
-    fs: &Fs,
+    fs: &(dyn FileSystem + Send + Sync),
     options: &ResolveOptions,
     ctx: &mut Ctx,
   ) -> Result<Option<Arc<PackageJson>>, ResolveError> {
@@ -377,9 +387,9 @@ impl CachedPathImpl {
   ///
   /// * [ResolveError::JSON]
   #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = %self.path)))]
-  pub async fn package_json<Fs: FileSystem + Send + Sync>(
+  pub async fn package_json(
     &self,
-    fs: &Fs,
+    fs: &(dyn FileSystem + Send + Sync),
     options: &ResolveOptions,
     ctx: &mut Ctx,
   ) -> Result<Option<Arc<PackageJson>>, ResolveError> {
@@ -400,7 +410,7 @@ impl CachedPathImpl {
       .package_json
       .get_or_try_init(|| async {
         let package_json_path = self.path.join("package.json");
-        let Ok(package_json_string) = fs.read(package_json_path.as_std_path()).await else {
+        let Ok(package_json_string) = fs.read(&package_json_path).await else {
           return Ok(None);
         };
         let real_path = if options.symlinks {
@@ -408,16 +418,11 @@ impl CachedPathImpl {
         } else {
           package_json_path.clone()
         };
-        match PackageJson::parse(
-          package_json_path.clone().into(),
-          real_path.into(),
-          package_json_string,
-        ) {
+        match PackageJson::parse(package_json_path.clone(), real_path, package_json_string) {
           Ok(v) => Ok(Some(Arc::new(v))),
           Err(parse_err) => {
             let package_json_path = self.path.join("package.json");
-            let package_json_string = match fs.read_to_string(package_json_path.as_std_path()).await
-            {
+            let package_json_string = match fs.read_to_string(&package_json_path).await {
               Ok(c) => c,
               Err(io_err) => {
                 return Err(ResolveError::from(io_err));
@@ -427,7 +432,7 @@ impl CachedPathImpl {
 
             if let Some(err) = serde_err {
               Err(ResolveError::from_serde_json_error(
-                package_json_path.into(),
+                package_json_path,
                 &err,
                 Some(package_json_string),
               ))
@@ -435,7 +440,7 @@ impl CachedPathImpl {
               let (line, column) = off_to_location(&package_json_string, parse_err.index());
 
               Err(ResolveError::JSON(JSONError {
-                path: package_json_path.into(),
+                path: package_json_path,
                 message: parse_err.error().to_string(),
                 line,
                 column,
@@ -482,9 +487,7 @@ impl Hash for dyn CacheKey + '_ {
 
 impl PartialEq for dyn CacheKey + '_ {
   fn eq(&self, other: &Self) -> bool {
-    // std `Path` equality (memcmp fast path + per-platform semantics matching
-    // `hash_path`); see `CachedPath`'s `PartialEq` for the full rationale.
-    self.tuple().1.as_std_path() == other.tuple().1.as_std_path()
+    path_eq(self.tuple().1, other.tuple().1)
   }
 }
 

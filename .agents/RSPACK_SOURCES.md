@@ -264,8 +264,8 @@ Important implementation details:
   preceding segment. Avoid rebuilding shared maps or eagerly splitting all `sourcesContent`.
 - `DevToolCodeSource` keeps the generated code and rendered URL/debugId comment
   separate. It hides maps through both `map()` and `stream_chunks()`. The comment is a shared
-  raw source so devtool cache entries and the emitted asset do not copy inline-map URLs.
-  Both cache backends restore this wrapper, including hidden maps with an empty comment.
+  raw source. DevTool caches the input map before source name deduplication and rendering.
+  Each compilation recreates the wrapper, including hidden maps with an empty comment.
   For inline maps, `noSources` maps, and minimized assets, retain only the generated text
   and comment on both cache hits and misses. Otherwise the code can keep an inlined map,
   discarded source contents, or the entire unminified chunk alive.

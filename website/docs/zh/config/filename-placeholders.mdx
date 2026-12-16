@@ -14,7 +14,7 @@ Rspack 的文件名相关配置支持占位符，这样可以在构建过程中�
 
 下面是一个示例，展示了如何在 [output.filename](/config/output#outputfilename) 中结合使用 `[name]` 和 `[contenthash]` 占位符：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isProd = process.env.NODE_ENV === 'production';
 
 export default {
@@ -125,7 +125,7 @@ Hash 的长度（`[hash]`、`[contenthash]` 或 `[chunkhash]`）可以使用 `[h
 
 例如，将 `[contenthash]` 截断为 8 个字符：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isProd = process.env.NODE_ENV === 'production';
 
 export default {
@@ -137,7 +137,7 @@ export default {
 
 你也可以使用 `[hash:base64:8]` 来同时指定 digest（目前仅支持 base64）和长度：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isProd = process.env.NODE_ENV === 'production';
 
 export default {
@@ -163,7 +163,7 @@ export default {
 
 例如，你想让输出文件名为 `[name].js`，而不是将 `[name]` 替换为实际的名称，可以在方括号内加入反斜杠进行转义：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: '\[name\].js',
@@ -177,7 +177,7 @@ export default {
 
 例如，`output.filename` 选项可以传入一个函数，该函数会在每次生成文件名时被调用，接收一个包含上下文信息的 `PathData` 对象。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: (pathData) => {

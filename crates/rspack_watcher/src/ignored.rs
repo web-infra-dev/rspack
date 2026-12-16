@@ -212,6 +212,14 @@ impl IgnoredMatcher {
     }
   }
 
+  pub(crate) fn is_none(&self) -> bool {
+    matches!(self, Self::None)
+  }
+
+  pub(crate) fn is_async(&self) -> bool {
+    matches!(self, Self::Function(_))
+  }
+
   /// Whether `path` is ignored — directly or by living inside an ignored
   /// directory. Single regex test against the normalized path.
   pub async fn is_ignored(&self, path: &str) -> bool {

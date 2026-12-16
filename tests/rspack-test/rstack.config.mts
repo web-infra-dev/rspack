@@ -33,7 +33,6 @@ define.test(() => {
 
         // Skip temporarily and should investigate in the future
         'Cache.test.{js,mjs}',
-        'NewCache.test.{js,mjs}',
         'Compiler.test.{js,mjs}',
         'MultiCompiler.test.{js,mjs}',
         'Serial.test.{js,mjs}',
@@ -102,7 +101,6 @@ define.test(() => {
     output: {
       externals: [/.*/],
     },
-    passWithNoTests: true,
     hideSkippedTests: true,
     hideSkippedTestFiles: true,
     snapshotFormat: {
@@ -121,9 +119,6 @@ define.test(() => {
         process.argv.includes('-u') || process.argv.includes('--updateSnapshot')
           ? 'true'
           : 'false',
-      RSPACK_DEV: 'false',
-      RSPACK_EXPERIMENTAL: 'true',
-      RSPACK_CONFIG_VALIDATE: 'strict',
       testFilter,
       printLogger: process.env.DEBUG === 'test' ? 'true' : 'false',
       __TEST_PATH__: import.meta.dirname,

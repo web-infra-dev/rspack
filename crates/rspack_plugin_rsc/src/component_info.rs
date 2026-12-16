@@ -1,8 +1,8 @@
 use derive_more::Debug;
 use rspack_collections::IdentifierSet;
 use rspack_core::{
-  Compilation, DependencyId, Module, ModuleGraph, ModuleIdentifier, RscMeta, RscModuleType,
-  RuntimeSpec, module_declared_side_effect_free,
+  Compilation, DependencyId, Module, ModuleGraph, ModuleIdentifier, NormalModule, RscMeta,
+  RscModuleType, RuntimeSpec, module_declared_side_effect_free,
 };
 use rspack_intern::{Atom, IndexAtomMap, IndexAtomSet};
 use rspack_plugin_javascript::dependency::{
@@ -431,24 +431,19 @@ fn add_client_import(
 }
 
 // Gives { id: name } record of actions from the build info.
-fn get_actions_from_build_info(
-  module: &dyn Module,
-) -> Option<rspack_core::FreezeReadGuard<'_, IndexAtomMap<Atom>>> {
-  let rsc = get_module_rsc_information(module)?;
-  Some(rsc.map(|rsc| &rsc.action_ids))
+fn get_actions_from_build_info(module: &dyn Module) -> Option<&IndexAtomMap<Atom>> {
+  Some(&get_module_rsc_information(module)?.action_ids)
 }
 
-fn get_module_rsc_information(
-  module: &dyn Module,
-) -> Option<rspack_core::FreezeReadGuard<'_, RscMeta>> {
-  module.build_info().try_map(|info| info.rsc.as_deref())
+fn get_module_rsc_information(module: &dyn Module) -> Option<&RscMeta> {
+  module.build_info().rsc.as_deref()
 }
 
 fn is_client_component_entry_module(module: &dyn Module) -> bool {
   let rsc = get_module_rsc_information(module);
   let has_client_directive = matches!(rsc, Some(rsc) if rsc.module_type == RscModuleType::Client);
   let is_action_layer_entry = is_action_client_layer_module(module);
-  let is_image = if let Some(module) = module.as_normal_module() {
+  let is_image = if let Some(module) = module.downcast_ref::<NormalModule>() {
     IMAGE_REGEX.is_match(module.resource_resolved_data().resource())
   } else {
     false
@@ -473,8 +468,7 @@ fn get_assumed_source_type<'a>(module: &dyn Module, source_type: &'a str) -> &'a
   let is_cjs = rsc.as_ref().is_some_and(|rsc| rsc.is_cjs);
   let client_refs: &[Wtf8Atom] = rsc
     .as_ref()
-    .map(|rsc| rsc.client_refs.as_slice())
-    .unwrap_or_default();
+    .map_or_default(|rsc| rsc.client_refs.as_slice());
 
   // It's tricky to detect the type of a client boundary, but we should always
   // use the `module` type when we can, to support `export *` and `export from`

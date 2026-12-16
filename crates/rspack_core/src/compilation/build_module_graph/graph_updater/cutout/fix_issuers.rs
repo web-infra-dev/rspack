@@ -143,8 +143,6 @@ impl FixIssuers {
           .expect("should connection exist")
           .module_identifier();
         let Some(child_mgm) = module_graph.module_graph_module_by_identifier(child_mid) else {
-          // peresistent cache recovery module graph will lose some module and mgm.
-          // TODO replace to .expect() after all modules are cacheable.
           self.need_check_modules.insert(*child_mid);
           continue;
         };
@@ -182,7 +180,6 @@ impl FixIssuers {
       let Some(mgm) =
         module_graph.module_graph_module_by_identifier(connection.module_identifier())
       else {
-        // TODO: change to expect when persistent cache supports all modules
         continue;
       };
 
@@ -224,7 +221,6 @@ impl FixIssuers {
           return None;
         };
         if let Some(origin_issuer) = force_build_module_issuers.remove(&mid) {
-          artifact.issuer_update_modules.insert(mgm.module_identifier);
           mgm.set_issuer(origin_issuer);
         }
 
@@ -259,6 +255,7 @@ impl FixIssuers {
   fn try_set_first_incoming(
     artifact: &mut BuildModuleGraphArtifact,
     need_update_issuer_modules: IdentifierMap<Vec<Option<ModuleIdentifier>>>,
+    revoked_modules: &mut IdentifierSet,
   ) -> IdentifierMap<Vec<Option<ModuleIdentifier>>> {
     let mut queue = VecDeque::with_capacity(need_update_issuer_modules.len());
     for (mid, parents) in need_update_issuer_modules {
@@ -309,7 +306,6 @@ impl FixIssuers {
         continue;
       };
       let mgm = module_graph.module_graph_module_by_identifier_mut(&mid);
-      artifact.issuer_update_modules.insert(mgm.module_identifier);
       mgm.set_issuer(match first_parent {
         Some(id) => ModuleIssuer::Some(*id),
         None => ModuleIssuer::None,
@@ -333,6 +329,7 @@ impl FixIssuers {
     });
     for mid in revoke_module {
       artifact.revoke_module(&mid);
+      revoked_modules.insert(mid);
     }
     need_check_available_modules
   }
@@ -358,7 +355,6 @@ impl FixIssuers {
       match helper.calc_issuer(module_graph, &mid, parents) {
         CalcIssuerResult::Ok(issuer) => {
           let mgm = module_graph.module_graph_module_by_identifier_mut(&mid);
-          artifact.issuer_update_modules.insert(mgm.module_identifier);
           mgm.set_issuer(issuer);
           // check cycled modules.
           // the parent which cycle_paths contains current module can be set as issuer.
@@ -369,7 +365,6 @@ impl FixIssuers {
               for (issuer, cycle_paths) in paths {
                 if cycle_paths.contains(&current_id) {
                   let mgm = module_graph.module_graph_module_by_identifier_mut(id);
-                  artifact.issuer_update_modules.insert(mgm.module_identifier);
                   mgm.set_issuer(ModuleIssuer::Some(*issuer));
                   // this module issuer has been update, add module to queue to recheck need_clean_cycle_modules
                   queue.push_back(*id);
@@ -403,6 +398,7 @@ impl FixIssuers {
     artifact: &mut BuildModuleGraphArtifact,
     helper: &mut IssuerHelper,
     clean_modules: IdentifierMap<IdentifierSet>,
+    revoked_modules: &mut IdentifierSet,
   ) -> IdentifierMap<Vec<Option<ModuleIdentifier>>> {
     let mut revoke_module = IdentifierSet::default();
     let module_graph = &mut artifact.module_graph;
@@ -429,7 +425,6 @@ impl FixIssuers {
           match helper.calc_issuer(module_graph, &mid, parents) {
             CalcIssuerResult::Ok(issuer) => {
               let mgm = module_graph.module_graph_module_by_identifier_mut(&mid);
-              artifact.issuer_update_modules.insert(mgm.module_identifier);
               mgm.set_issuer(issuer);
               // fix child issuer
               let mut fixing_queue = VecDeque::new();
@@ -448,7 +443,6 @@ impl FixIssuers {
                 for child_mid in child_modules {
                   if useless_module.remove(&child_mid) {
                     let mgm = module_graph.module_graph_module_by_identifier_mut(&child_mid);
-                    artifact.issuer_update_modules.insert(mgm.module_identifier);
                     mgm.set_issuer(ModuleIssuer::Some(mid));
                     fixing_queue.push_back(child_mid);
                   }
@@ -501,34 +495,38 @@ impl FixIssuers {
     }
     for mid in revoke_module {
       artifact.revoke_module(&mid);
+      revoked_modules.insert(mid);
     }
 
     need_update_issuer_modules
   }
 
   /// fix artifact module graph issuers
-  pub fn fix_artifact(self, artifact: &mut BuildModuleGraphArtifact) {
+  pub fn fix_artifact(self, artifact: &mut BuildModuleGraphArtifact) -> IdentifierSet {
     let mut need_update_issuer_modules = self.apply_force_build_module_issuer(artifact);
+    let mut revoked_modules = IdentifierSet::default();
 
     let mut helper = IssuerHelper::default();
-    loop {
-      if need_update_issuer_modules.is_empty() {
-        return;
-      }
+    while !need_update_issuer_modules.is_empty() {
       let need_check_available_modules =
-        Self::try_set_first_incoming(artifact, need_update_issuer_modules);
+        Self::try_set_first_incoming(artifact, need_update_issuer_modules, &mut revoked_modules);
       if need_check_available_modules.is_empty() {
-        return;
+        break;
       }
 
       let need_clean_cycle_modules =
         Self::set_available_issuer(artifact, &mut helper, need_check_available_modules);
       if need_clean_cycle_modules.is_empty() {
-        return;
+        break;
       }
 
-      need_update_issuer_modules =
-        Self::clean_cycle_module(artifact, &mut helper, need_clean_cycle_modules);
+      need_update_issuer_modules = Self::clean_cycle_module(
+        artifact,
+        &mut helper,
+        need_clean_cycle_modules,
+        &mut revoked_modules,
+      );
     }
+    revoked_modules
   }
 }

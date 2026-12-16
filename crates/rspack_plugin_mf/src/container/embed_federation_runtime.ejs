@@ -1,0 +1,3 @@
+<% if (_async_startup) { %><%- include_template(_template_prefix + "_async_startup") %><%#
+%><% } else if (_module_executions == "") { %>// Federation runtime entry modules not found in this chunk.<%#
+%><% } else { %><%- include_template(_template_prefix + "_sync_startup") %><% } %>

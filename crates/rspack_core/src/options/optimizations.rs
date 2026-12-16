@@ -88,6 +88,36 @@ impl From<&str> for MangleExportsOption {
   }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ModuleIdsOption {
+  #[default]
+  False,
+  Named,
+  Natural,
+  Deterministic,
+  CompactHashed,
+  Hashed,
+}
+
+impl ModuleIdsOption {
+  pub fn is_named(&self) -> bool {
+    matches!(self, Self::Named)
+  }
+}
+
+impl From<&str> for ModuleIdsOption {
+  fn from(value: &str) -> Self {
+    match value {
+      "named" => Self::Named,
+      "natural" => Self::Natural,
+      "deterministic" => Self::Deterministic,
+      "compact-hashed" | "compat-hashed" => Self::CompactHashed,
+      "hashed" => Self::Hashed,
+      _ => Self::False,
+    }
+  }
+}
+
 // BE CAREFUL:
 // Add more fields to this struct should result in adding new fields to options builder.
 // `impl From<Optimization> for OptimizationBuilder` should be updated.
@@ -99,6 +129,7 @@ pub struct Optimization {
   pub inner_graph: bool,
   pub inline_exports: bool,
   pub mangle_exports: MangleExportsOption,
+  pub module_ids: ModuleIdsOption,
   pub concatenate_modules: bool,
   pub avoid_entry_iife: bool,
   pub real_content_hash: bool,

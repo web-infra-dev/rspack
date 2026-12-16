@@ -1,0 +1,6 @@
+<%# In this loader, 1 means the chunk is already loaded.
+%>var importScriptsInstalledChunks = <% if (_with_hmr) { %><%- _hmr.state %> = <%- _hmr.state %> || <% } %><%- _initial_chunks %>;
+<% if (_with_loading || _with_callback || _with_hmr) { %><%- include_template(_template_prefix + "_install") %><% } %><%#
+%><% if (_with_loading) { %><%- include_template(_template_prefix + "_with_loading") %><% } %><%#
+%><% if (_with_hmr) { %><%- include_template(_template_prefix + "_with_hmr") %><%- include_template(_template_prefix + "_hmr_runtime") %><% } %><%#
+%><% if (_with_hmr_manifest) { %><%- include_template(_template_prefix + "_with_hmr_manifest") %><% } %>

@@ -1,9 +1,9 @@
-use std::path::Path;
+use std::sync::Arc;
 
 use rspack_collections::IdentifierMap;
 use rspack_error::Result;
 use rspack_hash::RspackHashDigest;
-use rspack_paths::InternedPathSet;
+use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_tasks::within_compiler_context;
 use rustc_hash::FxHashSet;
 
@@ -21,12 +21,13 @@ impl Compiler {
     changed_files: FxHashSet<String>,
     deleted_files: FxHashSet<String>,
   ) -> Result<()> {
-    let result = match within_compiler_context(
+    let result = within_compiler_context(
       self.compiler_context.clone(),
       self.rebuild_inner(changed_files, deleted_files),
     )
-    .await
-    {
+    .await;
+    self.store_cache_metadata(result.is_ok());
+    match result {
       Ok(_) => {
         self
           .plugin_driver
@@ -40,13 +41,11 @@ impl Compiler {
           .plugin_driver
           .compiler_hooks
           .failed
-          .call(&self.compilation)
+          .call(&self.compilation, &e)
           .await;
         failed.and(Err(e))
       }
-    };
-    self.store_cache_metadata(result.is_ok());
-    result
+    }
   }
 
   #[tracing::instrument("Compiler:rebuild", skip_all, fields(
@@ -63,9 +62,9 @@ impl Compiler {
     // build without stats
     {
       let mut modified_files: InternedPathSet = InternedPathSet::default();
-      modified_files.extend(changed_files.iter().map(|files| Path::new(files).into()));
+      modified_files.extend(changed_files.iter().map(InternedPath::from));
       let mut removed_files: InternedPathSet = InternedPathSet::default();
-      removed_files.extend(deleted_files.iter().map(|files| Path::new(files).into()));
+      removed_files.extend(deleted_files.iter().map(InternedPath::from));
 
       let mut all_files = modified_files.clone();
       all_files.extend(removed_files.iter().cloned());
@@ -86,10 +85,28 @@ impl Compiler {
         self.resolver_factory.clone(),
         self.loader_resolver_factory.clone(),
         records,
-        Incremental::new_hot(self.options.incremental),
+        if !self
+          .options
+          .incremental
+          .passes
+          .contains(IncrementalPasses::BUILD_MODULE_GRAPH)
+          || self.compilation.exports_info_artifact.has_checkpoint()
+        {
+          Incremental::new_hot(self.options.incremental)
+        } else {
+          // Module graph recovery needs the checkpoint created after finishModules.
+          // A fatal make/finishMake error can stop before it, unlike module diagnostics.
+          self.incremental_artifacts.reset();
+          Incremental::new_cold(self.options.incremental)
+        },
         Some(ModuleExecutor::default()),
         compilation_logging,
-        self.new_cache.clone(),
+        self.cache.clone(),
+        self
+          .loader_cache
+          .load()
+          .as_ref()
+          .map_or_default(Arc::downgrade),
         modified_files,
         removed_files,
         self.input_filesystem.clone(),
@@ -100,15 +117,19 @@ impl Compiler {
       );
       next_compilation.hot_index = self.compilation.hot_index;
 
+      // Cycle errors have incomplete dependencies, so keep the fresh executor
+      // when the previous compilation encountered a cycle.
       if next_compilation
         .incremental
         .mutations_readable(IncrementalPasses::BUILD_MODULE_GRAPH)
+        && self
+          .compilation
+          .module_executor
+          .as_ref()
+          .is_some_and(|executor| !executor.has_build_cycle)
       {
-        // reuse module executor
         next_compilation.module_executor = std::mem::take(&mut self.compilation.module_executor);
       }
-
-      self.cache.store_hot_cache(&mut self.compilation);
 
       // Artifact recovery belongs to incremental compilation and is independent
       // from the configured build cache.
@@ -120,7 +141,6 @@ impl Compiler {
       // FOR BINDING SAFETY:
       // Update `compilation` for each rebuild.
       // Make sure `thisCompilation` hook was called before any other hooks that leverage `JsCompilation`.
-      self.cache.before_compile(&mut self.compilation).await;
       self.compile().await?;
     }
 
@@ -131,7 +151,6 @@ impl Compiler {
       .call(&mut self.compilation)
       .await?;
     self.compile_done().await?;
-    self.cache.after_compile(&self.compilation).await;
 
     #[cfg(allocative)]
     crate::utils::snapshot_allocative("rebuild", self)?;

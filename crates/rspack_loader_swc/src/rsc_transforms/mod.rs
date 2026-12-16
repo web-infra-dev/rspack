@@ -1,5 +1,4 @@
 mod cjs_finder;
-mod import_analyzer;
 mod react_server_components;
 mod server_actions;
 mod to_client_ref;

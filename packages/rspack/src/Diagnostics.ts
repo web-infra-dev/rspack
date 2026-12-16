@@ -186,10 +186,19 @@ export function createDiagnosticArray(adm: Diagnostics): RspackError[] {
       ) {
         return adm.get(Number.parseInt(name, 10));
       }
-      if (Object.prototype.hasOwnProperty.call(arrayExtensions, name)) {
+      if (Object.hasOwn(arrayExtensions, name)) {
         return arrayExtensions[name];
       }
       return target[name];
+    },
+    has(target, name) {
+      if (typeof name === 'string') {
+        const index = Number.parseInt(name, 10);
+        if (String(index) === name && index >= 0 && index < adm.length) {
+          return true;
+        }
+      }
+      return Reflect.has(target, name);
     },
     set(target, name, value): boolean {
       if (name === 'length') {
