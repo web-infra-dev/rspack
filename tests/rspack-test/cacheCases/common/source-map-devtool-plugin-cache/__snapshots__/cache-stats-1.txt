@@ -23,6 +23,12 @@
       "misses": 0,
       "reused": 2,
       "stores": 0
+    },
+    "|rspack.SwcJsMinimizerRspackPlugin": {
+      "hits": 2,
+      "misses": 0,
+      "reused": 2,
+      "stores": 0
     }
   }
 ]

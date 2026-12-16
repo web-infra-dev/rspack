@@ -5,8 +5,6 @@ let buildIndex = 0;
 
 export default defineConfig({
   devtool: false,
-  // A minimized asset already has a map and skips the DevTool cache.
-  optimization: { minimize: false },
   entry: {
     main: './index.js',
     vendors: './vendor.js',
@@ -18,6 +16,11 @@ export default defineConfig({
       chunk!.name === 'text' ? 'main.txt' : '[name].js',
   },
   plugins: [
+    // Shift the mappings after minification so DevTool has a map to compose.
+    new rspack.BannerPlugin({
+      banner: 'banner',
+      stage: rspack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1,
+    }),
     new rspack.SourceMapDevToolPlugin({
       filename: '[file].map',
       test: /\.js$/,
