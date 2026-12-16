@@ -116,6 +116,7 @@ async fn code_generation_modules(
     .compilation_hooks
     .concatenation_scope;
   let has_scope_taps = !scope_hook.is_empty();
+  let mut seen_runtimes = HashSet::default();
   for module in modules {
     let mut runtimes = chunk_graph
       .get_module_runtimes_iter(
@@ -146,9 +147,8 @@ async fn code_generation_modules(
 
     let mut map: HashMap<RspackHashDigest, CodeGenerationJob> = HashMap::default();
     map.insert(first_hash.clone(), first_job);
-    // Several chunks can share a runtime. Deduplicate by key before grouping
-    // by hash to avoid scanning a growing job when many runtimes share its hash.
-    let mut seen_runtimes = HashSet::default();
+    // Deduplicate runtimes per module, reusing the set's allocation across modules.
+    seen_runtimes.clear();
     seen_runtimes.insert(get_runtime_key(first_runtime));
     for runtime in runtimes {
       // Taps can have side effects or fail even when the job is shared.
@@ -179,6 +179,7 @@ async fn code_generation_modules(
     }
     jobs.extend(map.into_values());
   }
+  drop(seen_runtimes);
 
   let compilation_ref = &*compilation;
   let results = rspack_parallel::scope::<_, _>(|token| {
