@@ -570,6 +570,13 @@ impl EntrySubscriberTable {
       .map_or_else(Vec::new, |subs| subs.logical_paths_matching(MASK_FILE))
   }
 
+  pub(crate) fn all_file_logical_paths(&self) -> impl Iterator<Item = LogicalPath> + '_ {
+    self
+      .entries
+      .values()
+      .flat_map(|subs| subs.logical_paths_matching(MASK_FILE))
+  }
+
   pub(crate) fn has_missing(&self, target: &(impl Borrow<InternedPath> + ?Sized)) -> bool {
     self
       .entries

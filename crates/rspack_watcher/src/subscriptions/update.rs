@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
   FsEventKind,
-  directory_watcher::{DirectoryWatcher, WatcherSubKind},
+  directory_watcher::WatcherSubKind,
   link_resolver::LinkResolver,
   paths::{LogicalPath, TargetPath, TargetPathSet, TargetRef},
   watcher_manager::normalize_dir_path,
@@ -118,12 +118,7 @@ impl FileLinkTarget {
 
 impl SubscriptionState {
   pub(crate) async fn refresh_file_link(&self, path: InternedPath) -> Option<SubscriptionDelta> {
-    let dir = DirectoryWatcher::owner(&path)?;
-    let files = self
-      .manager
-      .get(&dir)?
-      .entry_subscribers()
-      .file_logical_paths(&path);
+    let files = self.manager.file_link_subscribers(&path);
     let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
     let mut changed = false;
     let mut dangling_links = Vec::new();
@@ -131,9 +126,6 @@ impl SubscriptionState {
       let Some(old) = self.lock_logical().files.get(&logical).cloned() else {
         continue;
       };
-      if !old.hops().iter().any(|hop| hop.as_interned() == &path) {
-        continue;
-      }
       let Some((new, target_state)) = batch.resolve_file_link(&logical, &old).await else {
         continue;
       };

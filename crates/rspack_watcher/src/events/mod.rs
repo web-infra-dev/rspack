@@ -328,9 +328,11 @@ async fn process_accepted_event(
     && matches!(origin, EventOrigin::Disk { .. } | EventOrigin::Injected)
     && let Some(owner) = &manager.file_link_owner
     && let Some(dir) = &target.owner
-    && manager
+    && (manager
       .get(dir)
       .is_some_and(|dw| dw.entry_subscribers().has_explicit_file(path))
+      || manager.directories.contains_key(&target.norm)
+      || manager.has_descendant_dw(&target.norm))
   {
     let (done, result) = tokio::sync::oneshot::channel();
     let op = crate::WatcherOp::RefreshFileLink(path.clone(), done);
