@@ -42,10 +42,6 @@ impl JsLoaderRspackPlugin {
   }
 }
 
-fn use_parallel_v2() -> bool {
-  false
-}
-
 fn is_parallel_js_loader(item: &rspack_loader_runner::LoaderItem<RunnerContext>) -> bool {
   matches!(
     item.execution_kind(),
@@ -68,7 +64,7 @@ pub(crate) async fn loader_yield(
       .execution_kind()
       .is_javascript()
   );
-  let parallel_v2_enabled = use_parallel_v2();
+  let parallel_v2_enabled = self.parallel_v2;
   let is_pitching = loader_context.state() == LoaderState::Pitching;
   let current = loader_context.loader_index as usize;
   let (is_parallel, execution_span) = if parallel_v2_enabled {
