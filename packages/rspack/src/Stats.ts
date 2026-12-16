@@ -36,17 +36,20 @@ function getStatsFactoryConfig(
   forToString = false,
 ) {
   const createStatsFactory = compilation.createStatsFactory;
-  const omitOrigins = options.chunks && !options.chunkOrigins;
   const useDefaultFactory =
-    (!forToString || omitOrigins) &&
+    (!forToString || (options.chunks && !options.chunkOrigins)) &&
     createStatsFactory === originalCreateStatsFactory &&
     canCreateDefaultStatsJson(compilation);
 
   return {
     createStatsFactory,
     useDefaultStatsJson: !forToString && useDefaultFactory,
-    // Custom extractors can read raw origins even when the output omits them.
-    preserveOrigins: omitOrigins && !useDefaultFactory,
+    getBindingOptions() {
+      // Factory taps can disable output origins while still reading raw origins.
+      return !useDefaultFactory && options.chunks && !options.chunkOrigins
+        ? { ...options, chunkOrigins: true }
+        : options;
+    },
   };
 }
 
@@ -112,7 +115,7 @@ export class Stats {
   toJson(opts?: StatsValue, forToString?: boolean): StatsCompilation {
     const rootCompilation = this.compilation;
     const options = rootCompilation.createStatsOptions(opts, { forToString });
-    const { createStatsFactory, useDefaultStatsJson, preserveOrigins } =
+    const { createStatsFactory, useDefaultStatsJson, getBindingOptions } =
       getStatsFactoryConfig(rootCompilation, options, forToString);
     let bindingOptions = options;
     const statsCompilationMap = new Map<
@@ -159,9 +162,7 @@ export class Stats {
     const statsFactory = Reflect.apply(createStatsFactory, rootCompilation, [
       options,
     ]);
-    if (preserveOrigins) {
-      bindingOptions = { ...options, chunkOrigins: true };
-    }
+    bindingOptions = getBindingOptions();
     return statsFactory.create(
       'compilation',
       rootCompilation,
@@ -174,7 +175,7 @@ export class Stats {
     const options = rootCompilation.createStatsOptions(opts, {
       forToString: true,
     });
-    const { createStatsFactory, preserveOrigins } = getStatsFactoryConfig(
+    const { createStatsFactory, getBindingOptions } = getStatsFactoryConfig(
       rootCompilation,
       options,
       true,
@@ -184,9 +185,7 @@ export class Stats {
     ]);
 
     const statsPrinter = rootCompilation.createStatsPrinter(options);
-    const bindingOptions = preserveOrigins
-      ? { ...options, chunkOrigins: true }
-      : options;
+    const bindingOptions = getBindingOptions();
 
     const statsCompilationMap = new Map<
       Compilation,

@@ -1593,7 +1593,7 @@ export interface JsStatsOptions {
   chunkGroupChildren: boolean
   chunkGroups: boolean
   chunkModules: boolean
-  chunkOrigins: boolean
+  chunkOrigins?: boolean
   chunkRelations: boolean
   depth: boolean
   entrypoints: boolean | string

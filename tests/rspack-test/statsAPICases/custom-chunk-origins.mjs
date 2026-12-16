@@ -30,5 +30,18 @@ export default {
 			expect(asyncChunk).not.toHaveProperty("origins");
 		}
 		expect(stats.toString({ chunks: true })).toContain("chunkB origins=1");
+
+		compilation.hooks.statsFactory.tap(
+			{ name: "DisableOrigins", before: "DefaultStatsFactoryPlugin" },
+			(_factory, options) => {
+				options.chunkOrigins = false;
+			}
+		);
+		const options = { all: false, chunks: true, chunkOrigins: true };
+		const { chunks } = stats.toJson(options);
+		const asyncChunk = chunks.find(chunk => chunk.names.includes("chunkB"));
+		expect(asyncChunk.originCount).toBe(1);
+		expect(asyncChunk).not.toHaveProperty("origins");
+		expect(stats.toString(options)).toContain("chunkB origins=1");
 	}
 };
