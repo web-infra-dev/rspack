@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::{
   JsLoaderRspackPlugin, JsLoaderRspackPluginInner, JsLoaderRunRequest, JsLoaderRunResult,
-  JsLoaderRunState,
+  JsLoaderRunState, context::SerializedLoaderData,
 };
 
 impl JsLoaderRspackPlugin {
@@ -18,10 +18,7 @@ impl JsLoaderRspackPlugin {
     }
   }
 
-  async fn run_loader(
-    &self,
-    loader_context: &mut LoaderContext<RunnerContext>,
-  ) -> Result<JsLoaderRunResult> {
+  async fn run_loader(&self, request: JsLoaderRunRequest) -> Result<JsLoaderRunResult> {
     let runner = self.runner.lock().expect("should get lock").clone();
     let runner = runner
       .get_or_try_init(|| async {
@@ -31,11 +28,6 @@ impl JsLoaderRspackPlugin {
       })
       .await
       .to_rspack_result()?;
-
-    let chain = loader_context
-      .current_chain()
-      .expect("yield requires a current execution chain");
-    let request = JsLoaderRunRequest::try_from_loader_context(loader_context, chain, None, false)?;
 
     runner
       .call_async(request)
@@ -74,7 +66,26 @@ pub(crate) async fn loader_yield(
     }
   }
 
-  let JsLoaderRunResult { mut state, effects } = self.run_loader(loader_context).await?;
+  let chain = loader_context
+    .current_chain()
+    .expect("yield requires a current execution chain");
+  let request = JsLoaderRunRequest::try_from_loader_context(loader_context, chain, None, false)?;
+  let JsLoaderRunResult {
+    mut state,
+    mut effects,
+  } = self.run_loader(request).await?;
+
+  // Own returned additionalData references before checking errors so they drop cleanly.
+  let additional_data = {
+    let mut additional = AdditionalData::default();
+    if let Some(reference) = state.additional_data.take() {
+      additional.insert(reference);
+    }
+    if let Some(bytes) = state.additional_data_serialized.take() {
+      additional.insert(SerializedLoaderData(bytes.to_vec()));
+    }
+    (!additional.is_empty()).then_some(additional)
+  };
 
   loader_context.cacheable = state.cacheable;
   loader_context.replace_dependencies(
@@ -82,7 +93,7 @@ pub(crate) async fn loader_yield(
     std::mem::take(&mut state.added_dependencies).into(),
     std::mem::take(&mut state.removed_dependencies).into(),
   );
-  for diagnostic in effects.diagnostics.into_iter().flatten() {
+  for diagnostic in effects.diagnostics.take().into_iter().flatten() {
     loader_context.emit_diagnostic(diagnostic.into());
   }
 
@@ -93,7 +104,7 @@ pub(crate) async fn loader_yield(
     return Err(error.with_parent_error_name("ModuleBuildError").into());
   }
 
-  apply_successful_run(loader_context, state, effects.parse_meta)?;
+  apply_successful_run(loader_context, state, additional_data, effects.parse_meta)?;
 
   if is_pitching
     && let Some(list) = effects.loaders_without_pitch
@@ -108,6 +119,7 @@ pub(crate) async fn loader_yield(
 pub(crate) fn apply_successful_run(
   to: &mut LoaderContext<RunnerContext>,
   mut from: JsLoaderRunState,
+  additional_data: Option<AdditionalData>,
   parse_meta: Option<HashMap<String, String>>,
 ) -> Result<()> {
   let content = match from.content {
@@ -120,11 +132,6 @@ pub(crate) fn apply_successful_run(
     .map(|buffer| rspack_core::rspack_sources::SourceMap::from_bytes(buffer.into()))
     .transpose()
     .to_rspack_result()?;
-  let additional_data = from.additional_data.take().map(|data| {
-    let mut additional = AdditionalData::default();
-    additional.insert(data);
-    additional
-  });
   to.__finish_with((content, source_map, additional_data));
 
   // update loader status

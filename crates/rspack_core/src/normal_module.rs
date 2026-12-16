@@ -244,6 +244,19 @@ impl NormalModule {
     &self.loaders
   }
 
+  pub fn has_parallel_js_loaders(&self) -> bool {
+    let metadata = self.loader_metadata.as_deref();
+    self.loaders.iter().enumerate().any(|(index, loader)| {
+      let metadata = metadata
+        .and_then(|list| list.get(index))
+        .and_then(Option::as_deref);
+      loader
+        .execution_kind()
+        .resolve(metadata)
+        .is_parallel_javascript()
+    })
+  }
+
   pub fn error(&self) -> Option<&Diagnostic> {
     self.build_result.get().error()
   }
