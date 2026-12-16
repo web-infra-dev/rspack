@@ -94,10 +94,6 @@ enum Part<'a> {
 
 impl MapData {
   fn json_bytes(self: &Arc<Self>) -> Vec<u8> {
-    // Concurrent assets already serialize in parallel. Give at most one of them
-    // extra workers and temporary buffers, without making others queue for Rayon.
-    static PARALLEL_MAP: Mutex<()> = Mutex::new(());
-
     // RealContentHash may have already counted the exact bytes while scanning.
     let content_bytes = self.map.sources_content_len();
     let capacity = self
@@ -109,7 +105,6 @@ impl MapData {
     if content_bytes >= MIN_PARALLEL_BYTES
       && self.map.sources_content().len() > 1
       && rayon::current_num_threads() > 1
-      && let Ok(_permit) = PARALLEL_MAP.try_lock()
     {
       // Reuse the same field order and omission rules as the rope representation.
       for part in self.json_parts() {
@@ -269,6 +264,10 @@ fn chunks_by_bytes(
 }
 
 fn write_sources_content(out: &mut Vec<u8>, data: &Arc<MapData>, bytes: usize) {
+  // Concurrent assets already serialize in parallel. Give at most one of them
+  // extra workers and temporary buffers, without making others queue for Rayon.
+  static PARALLEL_MAP: Mutex<()> = Mutex::new(());
+
   let values = data.map.sources_content();
   let tasks = bytes
     .div_ceil(BYTES_PER_TASK)
@@ -278,13 +277,23 @@ fn write_sources_content(out: &mut Vec<u8>, data: &Arc<MapData>, bytes: usize) {
   let share = SCRATCH_BUDGET / (tasks - 1);
   let mut chunks = chunks_by_bytes(values, target).peekable();
   let mut pending = Vec::new();
+  let mut serial_from = values.len();
   out.push(b'[');
-  while let Some((first, _)) = chunks.next() {
+  'batches: while let Some((first, _)) = chunks.next() {
     let mut remaining = SCRATCH_BUDGET;
+    let mut permit = None;
     for _ in 1..tasks {
       let Some((range, size)) = chunks.next_if(|&(_, size)| size + size / 10 <= remaining) else {
         break;
       };
+      // Only reserve the workers once a chunk fits the scratch budget.
+      if permit.is_none() {
+        let Ok(guard) = PARALLEL_MAP.try_lock() else {
+          serial_from = first.start;
+          break 'batches;
+        };
+        permit = Some(guard);
+      }
       // Use spare budget for escaping, up to twice the unescaped size.
       let capacity = share.clamp(size + size / 10, size * 2).min(remaining);
       remaining -= capacity;
@@ -329,16 +338,14 @@ fn write_sources_content(out: &mut Vec<u8>, data: &Arc<MapData>, bytes: usize) {
       }
     }
     // Avoid queueing further batches if no worker contributed to this one.
-    if !used_worker
-      && !pending.is_empty()
-      && let Some((next, _)) = chunks.next()
-    {
-      for i in next.start..values.len() {
-        write_entry(out, values, i);
-      }
+    if !used_worker && let Some((last, _)) = pending.last() {
+      serial_from = last.end;
       break;
     }
     pending.clear();
+  }
+  for i in serial_from..values.len() {
+    write_entry(out, values, i);
   }
   out.push(b']');
 }
