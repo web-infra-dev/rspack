@@ -133,6 +133,24 @@ async fn retarget_follows_creation_and_edits_in_an_unwatched_directory() {
 }
 
 #[tokio::test]
+async fn retarget_through_a_missing_directory_does_not_follow_the_normalized_path() {
+  let f = Fixture::new();
+  let files = [f.entry.as_path(), f.v2.as_path()];
+  let mut watch = Watch::start(&files, FsWatcherIgnored::None).await;
+  watch.expect("initial scan", &[&f.entry], &[&f.v2]).await;
+
+  f.retarget(Path::new("../pkg-v2/missing/../index.js"));
+  watch.expect("retarget", &[&f.entry], &[]).await;
+
+  fs::write(&f.v2, "two").expect("create v2");
+  assert!(!f.entry.try_exists().expect("check dangling link"));
+  watch.expect("create v2", &[&f.v2], &[]).await;
+  fs::write(&f.v2, "edited").expect("edit v2");
+  watch.expect("edit v2", &[&f.v2], &[]).await;
+  watch.finish(&files).await;
+}
+
+#[tokio::test]
 async fn retarget_stops_v1_notifications_and_can_be_unsubscribed_before_creation() {
   let f = Fixture::new();
   let files = [f.entry.as_path()];
