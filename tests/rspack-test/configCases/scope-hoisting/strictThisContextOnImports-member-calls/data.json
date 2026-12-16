@@ -1,0 +1,6 @@
+{
+	"items": [2, 4, 6],
+	"nested": {
+		"text": "json"
+	}
+}

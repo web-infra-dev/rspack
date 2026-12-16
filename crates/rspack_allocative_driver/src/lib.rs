@@ -47,7 +47,6 @@ fn ownership_traits(crate_name: &str) -> &'static [&'static str] {
       "CacheValueObject",
     ],
     "rspack_sources" => &["Source"],
-    "rspack_storage" => &["Storage"],
     "rspack_fs" => &["ReadableFileSystem", "WritableFileSystem"],
     "rspack_loader_runner" => &["Loader", "ParseMetaValue"],
     "rspack_binding_api" => &["VirtualFileStore"],

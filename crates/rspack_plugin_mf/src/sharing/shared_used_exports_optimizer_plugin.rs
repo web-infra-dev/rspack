@@ -404,7 +404,7 @@ async fn optimize_dependencies(
         matches!(
           export_info.get_used(None),
           rspack_core::UsageState::Unknown | rspack_core::UsageState::Unused
-        ) || runtime_reference_exports.contains(&name.to_string())
+        ) || runtime_reference_exports.contains(name.as_str())
       });
     if !can_update_module_used_stage {
       continue;

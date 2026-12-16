@@ -10,6 +10,7 @@ pub use subscribers::WatcherSubKind;
 pub(crate) use subscribers::{DirectorySubscribers, EntrySubscriberTable};
 
 use crate::{
+  paths::LogicalPath,
   time::{FileRecord, FileTime},
   watcher_manager::{normalize_dir_path, os_dir_path},
 };
@@ -29,6 +30,7 @@ pub struct DirectoryWatcher {
   pub exists_on_disk: bool,
   pub last_watch_event: u64,
   observed_dir_time: Option<FileTime>,
+  pub(crate) links: Option<Box<crate::context_links::DirectoryLinks>>,
   pub context_files: InternedPathSet,
   pub parent_context: Option<InternedPath>,
   /// Direct child directories that asked this watcher to observe them
@@ -55,6 +57,7 @@ impl DirectoryWatcher {
       nested_watching: false,
       last_watch_event: 0,
       observed_dir_time: None,
+      links: None,
       context_files: Default::default(),
       parent_context: None,
       parent_watch_targets: Default::default(),
@@ -97,7 +100,7 @@ impl DirectoryWatcher {
     !self.dir_subscribers.is_empty()
   }
 
-  pub(crate) fn logical_directories(&self) -> Vec<InternedPath> {
+  pub(crate) fn logical_directories(&self) -> Vec<LogicalPath> {
     self.dir_subscribers.logical_paths()
   }
 
@@ -128,6 +131,9 @@ impl DirectoryWatcher {
   }
 
   pub fn set_nested_watching(&mut self, flag: bool) -> bool {
+    if !flag {
+      self.links = None;
+    }
     std::mem::replace(&mut self.nested_watching, flag) != flag
   }
 

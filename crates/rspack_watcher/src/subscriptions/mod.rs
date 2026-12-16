@@ -8,13 +8,18 @@ use std::{
 };
 
 use rspack_error::Result;
-use rspack_paths::{InternedPath, InternedPathMap};
+use rspack_paths::InternedPath;
 use rspack_util::time::system_time_to_millis;
 use tracker::SubscriptionTracker;
 pub(crate) use tracker::SubscriptionView;
 use update::UpdateBatch;
 
-use crate::{FsEventKind, directory_watcher::WatcherSubKind, watcher_manager::WatcherManager};
+use crate::{
+  FsEventKind,
+  directory_watcher::WatcherSubKind,
+  paths::{LogicalPath, LogicalPathMap, TargetPath, TargetRef},
+  watcher_manager::WatcherManager,
+};
 
 /// Logical entry subscription kind (`files` vs `missing`), excluding internal
 /// `DirectoryHop` targets which are owned by directory resolutions.
@@ -34,63 +39,58 @@ impl LogicalEntryKind {
 }
 
 #[derive(Clone)]
-enum FileResolution {
+enum Resolution {
   Direct,
-  Targets(Arc<[InternedPath]>),
+  Resolved(Arc<ResolvedTargets>),
 }
 
-impl FileResolution {
-  fn as_slice<'a>(&'a self, logical: &'a InternedPath) -> &'a [InternedPath] {
+struct ResolvedTargets {
+  // The resolver's first element can be ignored while its hops remain subscribed.
+  target: Option<TargetPath>,
+  hops: Vec<TargetPath>,
+}
+
+impl Resolution {
+  fn target<'a>(&'a self, logical: &'a LogicalPath) -> Option<TargetRef<'a>> {
     match self {
-      Self::Direct => std::slice::from_ref(logical),
-      Self::Targets(targets) => targets,
-    }
-  }
-}
-
-#[derive(Clone)]
-enum DirResolution {
-  /// Unaliased directory where the logical path itself is the sole target and there are no hops.
-  Direct,
-  /// Symlink-resolved or target-filtered directory with an optional target and shared hops slice.
-  Resolved {
-    target: Option<InternedPath>,
-    hops: Arc<[InternedPath]>,
-  },
-}
-
-impl DirResolution {
-  fn target<'a>(&'a self, logical: &'a InternedPath) -> Option<&'a InternedPath> {
-    match self {
-      Self::Direct => Some(logical),
-      Self::Resolved { target, .. } => target.as_ref(),
+      Self::Direct => Some(logical.as_direct_target()),
+      Self::Resolved(paths) => paths.target.as_ref().map(TargetPath::as_ref),
     }
   }
 
-  fn hops(&self) -> &[InternedPath] {
+  fn hops(&self) -> &[TargetPath] {
     match self {
       Self::Direct => &[],
-      Self::Resolved { hops, .. } => hops,
+      Self::Resolved(paths) => &paths.hops,
+    }
+  }
+
+  fn for_each_target<'a>(&'a self, logical: &'a LogicalPath, mut f: impl FnMut(TargetRef<'a>)) {
+    if let Some(target) = self.target(logical) {
+      f(target);
+    }
+    for hop in self.hops() {
+      f(hop.as_ref());
     }
   }
 }
 
 #[derive(Default)]
 struct LogicalSubscriptions {
-  files: InternedPathMap<FileResolution>,
-  directories: InternedPathMap<DirResolution>,
-  missing: InternedPathMap<FileResolution>,
+  files: LogicalPathMap<Resolution>,
+  directories: LogicalPathMap<Resolution>,
+  missing: LogicalPathMap<Resolution>,
 }
 
 impl LogicalSubscriptions {
-  fn entry_map(&self, kind: LogicalEntryKind) -> &InternedPathMap<FileResolution> {
+  fn entry_map(&self, kind: LogicalEntryKind) -> &LogicalPathMap<Resolution> {
     match kind {
       LogicalEntryKind::File => &self.files,
       LogicalEntryKind::Missing => &self.missing,
     }
   }
 
-  fn entry_map_mut(&mut self, kind: LogicalEntryKind) -> &mut InternedPathMap<FileResolution> {
+  fn entry_map_mut(&mut self, kind: LogicalEntryKind) -> &mut LogicalPathMap<Resolution> {
     match kind {
       LogicalEntryKind::File => &mut self.files,
       LogicalEntryKind::Missing => &mut self.missing,
@@ -101,15 +101,15 @@ impl LogicalSubscriptions {
     self.files.len() + self.directories.len() + self.missing.len()
   }
 
-  fn contains_entry(&self, kind: LogicalEntryKind, path: &InternedPath) -> bool {
+  fn contains_entry(&self, kind: LogicalEntryKind, path: &LogicalPath) -> bool {
     self.entry_map(kind).contains_key(path)
   }
 
   fn insert_entry(
     &mut self,
     kind: LogicalEntryKind,
-    path: InternedPath,
-    resolution: FileResolution,
+    path: LogicalPath,
+    resolution: Resolution,
   ) -> bool {
     match self.entry_map_mut(kind).entry(path) {
       Entry::Vacant(slot) => {
@@ -120,19 +120,15 @@ impl LogicalSubscriptions {
     }
   }
 
-  fn remove_entry(
-    &mut self,
-    kind: LogicalEntryKind,
-    path: &InternedPath,
-  ) -> Option<FileResolution> {
+  fn remove_entry(&mut self, kind: LogicalEntryKind, path: &LogicalPath) -> Option<Resolution> {
     self.entry_map_mut(kind).remove(path)
   }
 
-  fn contains_directory(&self, path: &InternedPath) -> bool {
+  fn contains_directory(&self, path: &LogicalPath) -> bool {
     self.directories.contains_key(path)
   }
 
-  fn insert_directory(&mut self, path: InternedPath, resolution: DirResolution) -> bool {
+  fn insert_directory(&mut self, path: LogicalPath, resolution: Resolution) -> bool {
     match self.directories.entry(path) {
       Entry::Vacant(slot) => {
         slot.insert(resolution);
@@ -142,25 +138,26 @@ impl LogicalSubscriptions {
     }
   }
 
-  fn remove_directory(&mut self, path: &InternedPath) -> Option<DirResolution> {
+  fn remove_directory(&mut self, path: &LogicalPath) -> Option<Resolution> {
     self.directories.remove(path)
   }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AttachEvent {
-  pub(crate) dep: InternedPath,
+  pub(crate) dep: LogicalPath,
   pub(crate) raw: InternedPath,
   pub(crate) kind: FsEventKind,
 }
 
+#[derive(Default)]
 pub(crate) struct SubscriptionDelta {
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
-  pub(crate) added_files: Vec<InternedPath>,
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
-  pub(crate) added_directories: Vec<InternedPath>,
-  #[cfg_attr(not(feature = "testing"), allow(dead_code))]
-  pub(crate) added_missing: Vec<InternedPath>,
+  #[cfg(feature = "testing")]
+  pub(crate) added_files: Vec<LogicalPath>,
+  #[cfg(feature = "testing")]
+  pub(crate) added_directories: Vec<LogicalPath>,
+  #[cfg(feature = "testing")]
+  pub(crate) added_missing: Vec<LogicalPath>,
   pub(crate) dirs_to_scan: Vec<InternedPath>,
   pub(crate) attach_events: Vec<AttachEvent>,
   pub(crate) deferred_prune: Vec<InternedPath>,

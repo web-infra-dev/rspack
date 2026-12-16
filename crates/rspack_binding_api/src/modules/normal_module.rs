@@ -107,7 +107,7 @@ pub fn normal_module_set_match_resource(
       let module = module
         .downcast_mut::<NormalModule>()
         .ok_or_else(|| Error::from_reason("Module is not a NormalModule"))?;
-      *module.match_resource_mut() = Some(Box::new(ResourceData::from(value)));
+      *module.match_resource_mut() = Some(Box::new(ResourceData::parse(value)));
       Ok(())
     })?;
   }

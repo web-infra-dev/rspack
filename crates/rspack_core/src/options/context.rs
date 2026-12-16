@@ -124,7 +124,8 @@ fn dirname_non_ascii_path() {
 
 #[test]
 fn context_prefers_explicit_resource_context() {
-  let mut resource_data = ResourceData::from("http://test.rspack.rs/original/entry.js".to_owned());
+  let mut resource_data =
+    ResourceData::parse_raw("http://test.rspack.rs/original/entry.js".to_owned());
   resource_data.set_context(Some("http://test.rspack.rs/redirected".into()));
 
   assert_eq!(

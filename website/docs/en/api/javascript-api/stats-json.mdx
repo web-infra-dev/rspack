@@ -78,7 +78,7 @@ type StatsCompilation = {
 
 - **Version:** `>= 2.3.0`
 
-When [stats.cacheInfo](/config/stats#statscacheinfo) is enabled, `cacheInfo` reports statistics for the experimental [experiments.newCache](/config/experiments#experimentsnewcache) implementation. Each key is a full cache name that includes the compiler path, such as `web|Compilation/modules`.
+When [stats.cacheInfo](/config/stats#statscacheinfo) is enabled, `cacheInfo` reports statistics for each active cache. Each key combines the compiler path and cache name. For example, a compiler named `web` reports module builds under `web|Compilation/modules`, compiler metadata under `web|Compiler/metadata`, and loader results under `web|LoaderRunner`.
 
 ```ts
 type StatsCacheInfo = {

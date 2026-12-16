@@ -132,7 +132,7 @@ pub fn impl_runtime_module(
         self.name().as_str().into()
       }
 
-      fn factory_meta(&self) -> Option<::std::sync::Arc<::rspack_core::FactoryMeta>> {
+      fn factory_meta(&self) -> Option<::rspack_core::FactoryMeta> {
         None
       }
 

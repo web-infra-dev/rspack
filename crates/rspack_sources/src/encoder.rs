@@ -1,22 +1,38 @@
+use std::mem::MaybeUninit;
+
 use crate::Mapping;
 
-const B64_CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 // Covers common short mappings while keeping empty/no-map encoders cheap.
 const INITIAL_MAPPINGS_CAPACITY: usize = 512;
+// A delta between two u32 values has up to 33 bits (32-bit magnitude + sign),
+// which encodes in at most ceil(33 / 5) = 7 base64 VLQ bytes.
+const MAX_VLQ_BYTES: usize = 7;
+// Up to 1 separator (',') + 5 VLQ fields per segment.
+const MAX_FULL_SEGMENT_BYTES: usize = 1 + 5 * MAX_VLQ_BYTES;
+// Up to 2 fixed 'A' bytes + 2 VLQ fields per line-only segment.
+const MAX_LINES_ONLY_SEGMENT_BYTES: usize = 2 + 2 * MAX_VLQ_BYTES;
 
 #[inline(always)]
-pub fn encode_vlq(out: &mut Vec<u8>, a: u32, b: u32) {
+fn encode_vlq_into(buf: &mut [MaybeUninit<u8>], mut pos: usize, a: u32, b: u32) -> usize {
   if a == b {
-    out.push(b'A');
-    return;
+    buf[pos].write(b'A');
+    return pos + 1;
   }
 
   // A delta between two u32 columns needs one more bit for its sign.
   let mut num = (u64::from(a.abs_diff(b)) << 1) | u64::from(a < b);
 
   if num < 0b100000 {
-    out.push(B64_CHARS[num as usize]);
-    return;
+    buf[pos].write(B64_CHARS[num as usize]);
+    return pos + 1;
+  }
+
+  if num < (1 << 10) {
+    // Fast path for 2-byte VLQ values (deltas up to +-511).
+    buf[pos].write(B64_CHARS[((num & 0b11111) | (1 << 5)) as usize]);
+    buf[pos + 1].write(B64_CHARS[(num >> 5) as usize]);
+    return pos + 2;
   }
 
   loop {
@@ -25,11 +41,13 @@ pub fn encode_vlq(out: &mut Vec<u8>, a: u32, b: u32) {
     if num > 0 {
       digit |= 1 << 5;
     }
-    out.push(B64_CHARS[digit as usize]);
+    buf[pos].write(B64_CHARS[digit as usize]);
+    pos += 1;
     if num == 0 {
       break;
     }
   }
+  pos
 }
 
 pub(crate) enum MappingsEncoder {
@@ -128,59 +146,70 @@ impl FullMappingsEncoder {
 
   /// Write a segment verbatim after the caller has resolved mapping boundaries.
   #[inline(always)]
+  #[allow(unsafe_code)]
   pub(crate) fn encode_segment(&mut self, mapping: &Mapping) {
-    if self.current_line < mapping.generated_line {
+    let write_comma = if self.current_line < mapping.generated_line {
       let count = (mapping.generated_line - self.current_line) as usize;
-      self.mappings.extend(std::iter::repeat_n(b';', count));
+      let new_len = self.mappings.len() + count;
+      self.mappings.resize(new_len, b';');
       self.current_line = mapping.generated_line;
       self.current_column = 0;
       self.initial = false;
+      false
     } else if self.initial {
       self.initial = false;
+      false
     } else {
-      self.mappings.push(b',');
+      true
+    };
+
+    self.mappings.reserve(MAX_FULL_SEGMENT_BYTES);
+    let base_len = self.mappings.len();
+    let spare = &mut self.mappings.spare_capacity_mut()[..MAX_FULL_SEGMENT_BYTES];
+    let mut pos = 0;
+    if write_comma {
+      spare[pos].write(b',');
+      pos += 1;
     }
 
-    encode_vlq(
-      &mut self.mappings,
-      mapping.generated_column,
-      self.current_column,
-    );
+    pos = encode_vlq_into(spare, pos, mapping.generated_column, self.current_column);
     self.current_column = mapping.generated_column;
+
     if let Some(original) = &mapping.original {
       self.active_mapping = true;
       if original.source_index == self.current_source_index {
-        self.mappings.push(b'A');
+        spare[pos].write(b'A');
+        pos += 1;
       } else {
-        encode_vlq(
-          &mut self.mappings,
-          original.source_index,
-          self.current_source_index,
-        );
+        pos = encode_vlq_into(spare, pos, original.source_index, self.current_source_index);
         self.current_source_index = original.source_index;
       }
       if original.original_line == self.current_original_line {
-        self.mappings.push(b'A');
+        spare[pos].write(b'A');
+        pos += 1;
       } else {
-        encode_vlq(
-          &mut self.mappings,
+        pos = encode_vlq_into(
+          spare,
+          pos,
           original.original_line,
           self.current_original_line,
         );
         self.current_original_line = original.original_line;
       }
       if original.original_column == self.current_original_column {
-        self.mappings.push(b'A');
+        spare[pos].write(b'A');
+        pos += 1;
       } else {
-        encode_vlq(
-          &mut self.mappings,
+        pos = encode_vlq_into(
+          spare,
+          pos,
           original.original_column,
           self.current_original_column,
         );
         self.current_original_column = original.original_column;
       }
       if let Some(name_index) = original.name_index {
-        encode_vlq(&mut self.mappings, name_index, self.current_name_index);
+        pos = encode_vlq_into(spare, pos, name_index, self.current_name_index);
         self.current_name_index = name_index;
         self.active_name = true;
       } else {
@@ -188,6 +217,12 @@ impl FullMappingsEncoder {
       }
     } else {
       self.active_mapping = false;
+    }
+
+    // SAFETY: `spare[..pos]` was initialized above via `MaybeUninit::write` and
+    // `pos <= MAX_FULL_SEGMENT_BYTES <= spare_capacity_mut().len()`.
+    unsafe {
+      self.mappings.set_len(base_len + pos);
     }
   }
 
@@ -223,6 +258,7 @@ impl LinesOnlyMappingsEncoder {
 
 impl LinesOnlyMappingsEncoder {
   #[inline(always)]
+  #[allow(unsafe_code)]
   fn encode(&mut self, mapping: &Mapping) {
     if let Some(original) = &mapping.original {
       if self.last_written_line == mapping.generated_line {
@@ -233,42 +269,49 @@ impl LinesOnlyMappingsEncoder {
 
       let line_delta = mapping.generated_line - self.current_line;
       if line_delta > 0 {
-        self
-          .mappings
-          .extend(std::iter::repeat_n(b';', line_delta as usize));
+        let new_len = self.mappings.len() + line_delta as usize;
+        self.mappings.resize(new_len, b';');
       }
 
       self.current_line = mapping.generated_line;
 
-      if original.source_index == self.current_source_index {
+      self.mappings.reserve(MAX_LINES_ONLY_SEGMENT_BYTES);
+      let base_len = self.mappings.len();
+      let spare = &mut self.mappings.spare_capacity_mut()[..MAX_LINES_ONLY_SEGMENT_BYTES];
+      let pos = if original.source_index == self.current_source_index {
         if original.original_line == self.current_original_line + 1 {
           self.current_original_line = original.original_line;
-          self.mappings.extend(b"AACA");
+          spare[0].write(b'A');
+          spare[1].write(b'A');
+          spare[2].write(b'C');
+          spare[3].write(b'A');
+          4
         } else {
-          self.mappings.extend(b"AA");
-          encode_vlq(
-            &mut self.mappings,
-            original.original_line,
-            self.current_original_line,
-          );
+          spare[0].write(b'A');
+          spare[1].write(b'A');
+          let pos = encode_vlq_into(spare, 2, original.original_line, self.current_original_line);
           self.current_original_line = original.original_line;
-          self.mappings.push(b'A');
+          spare[pos].write(b'A');
+          pos + 1
         }
       } else {
-        self.mappings.extend(b"A");
-        encode_vlq(
-          &mut self.mappings,
-          original.source_index,
-          self.current_source_index,
-        );
+        spare[0].write(b'A');
+        let pos = encode_vlq_into(spare, 1, original.source_index, self.current_source_index);
         self.current_source_index = original.source_index;
-        encode_vlq(
-          &mut self.mappings,
+        let pos = encode_vlq_into(
+          spare,
+          pos,
           original.original_line,
           self.current_original_line,
         );
         self.current_original_line = original.original_line;
-        self.mappings.push(b'A');
+        spare[pos].write(b'A');
+        pos + 1
+      };
+      // SAFETY: `spare[..pos]` was initialized above via `MaybeUninit::write` and
+      // `pos <= MAX_LINES_ONLY_SEGMENT_BYTES <= spare_capacity_mut().len()`.
+      unsafe {
+        self.mappings.set_len(base_len + pos);
       }
     }
   }

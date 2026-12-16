@@ -32,16 +32,15 @@ use crate::{
   ModuleLayer, ModuleOptions, ModuleRuleEffectIndices, ModuleType, NeedBuildContext,
   OptimizationBailoutItem, OutputOptions, ParseContext, ParseResult, ParserAndGenerator,
   ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext, RuntimeGlobals, RuntimeSpec,
-  SideEffectsStateArtifact, SnapshotValidationResult, SourceType, ValueCacheVersions, contextify,
-  contextify_source_map, contextify_source_url,
+  SideEffectsStateArtifact, SnapshotValidationResult, SourceType, ValueCacheVersions,
+  cache::FileSystemInfo,
+  contextify, contextify_source_map, contextify_source_url,
   diagnostics::ModuleBuildError,
   get_context, impl_module_state, module_analyzed_side_effect_free,
   module_declared_side_effect_free, module_update_hash,
-  new_cache::FileSystemInfo,
   utils::{SourceSizeCache, SourceSizeCacheSerde},
 };
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub enum ModuleIssuer {
   Unset,
@@ -243,6 +242,19 @@ impl NormalModule {
 
   pub fn loaders(&self) -> &[BoxLoader] {
     &self.loaders
+  }
+
+  pub fn has_parallel_js_loaders(&self) -> bool {
+    let metadata = self.loader_metadata.as_deref();
+    self.loaders.iter().enumerate().any(|(index, loader)| {
+      let metadata = metadata
+        .and_then(|list| list.get(index))
+        .and_then(Option::as_deref);
+      loader
+        .execution_kind()
+        .resolve(metadata)
+        .is_parallel_javascript()
+    })
   }
 
   pub fn error(&self) -> Option<&Diagnostic> {
@@ -456,6 +468,7 @@ impl Module for NormalModule {
     let compilation_id = build_context.compilation_id;
     let compiler_options = build_context.compiler_options.clone();
     let resolver_factory = build_context.resolver_factory.clone();
+    let module_executor = build_context.module_executor.clone();
     let fs = build_context.fs.clone();
     let loader_cache = build_context.loader_cache.upgrade();
     let (loader_result, err) = run_loaders(
@@ -473,6 +486,7 @@ impl Module for NormalModule {
         loader_cache_counters: build_context.loader_cache_counters.clone(),
         file_system_info: build_context.file_system_info.clone(),
         resolver_factory,
+        module_executor,
         source_map_kind: self.build_result.get().source_map_kind,
         module: self,
       },
@@ -576,7 +590,7 @@ impl Module for NormalModule {
         compiler_options: &build_context.compiler_options,
         value_cache_versions: &build_context.value_cache_versions,
         additional_data: loader_result.additional_data,
-        factory_meta: factory_meta.as_deref(),
+        factory_meta: factory_meta.as_ref(),
         build_info: &mut build_result.build_info,
         build_meta: &mut build_result.build_meta,
         parse_meta: loader_result.parse_meta,

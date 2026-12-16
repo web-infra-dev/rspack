@@ -598,6 +598,7 @@ fn analyze_identifiers<T>(
       lang: if jsx { Lang::Jsx } else { Lang::Js },
       preserve_parens: true,
       comments: CommentMode::None,
+      decode_jsx_html_entities: false,
     },
     NoTokenParserConfig,
   )
@@ -640,29 +641,40 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
       _ => {}
     }
   }
+  let has_shorthand = !shorthand.is_empty();
   let mut analysis = ConcatenatedModuleAnalysis::default();
   let mut collected = FixedBitSet::with_capacity(semantic.iter_symbols().count());
-  // Reuse storage across rename groups, including declarations shared by linked symbols.
+  // Reuse storage across top-level rename groups, including declarations shared by linked symbols.
   let mut nodes = Vec::new();
+  let mut non_top_level_seen: FxHashSet<&str> = FxHashSet::default();
   let top_level_scope = ScopeId::program(ast.source_type());
   for entry in semantic.iter_symbols() {
     if collected.contains(entry.id.index()) {
       continue;
     }
+    let mut top_level = false;
+    for symbol in semantic.linked_symbols(entry.id) {
+      collected.insert(symbol.index());
+      top_level |= semantic.scope_of_symbol(symbol) == top_level_scope;
+    }
+    let name_str = ast
+      .get_wtf8(entry.symbol.name)
+      .as_str()
+      .expect("JavaScript identifier is UTF-8");
+    // Only top-level symbols are ever renamed during scope hoisting; non-top-level
+    // symbols only contribute their name to collision avoidance.
+    if !top_level {
+      if non_top_level_seen.insert(name_str) {
+        analysis.non_top_level_names.push(Atom::from(name_str));
+      }
+      continue;
+    }
     let symbols = semantic
       .linked_symbols(entry.id)
       .collect::<SmallVec<[_; 1]>>();
-    let name = Atom::from(
-      ast
-        .get_wtf8(entry.symbol.name)
-        .as_str()
-        .expect("JavaScript identifier is UTF-8"),
-    );
+    let name = Atom::from(name_str);
     nodes.clear();
-    let mut top_level = false;
     for &symbol in &symbols {
-      collected.insert(symbol.index());
-      top_level |= semantic.scope_of_symbol(symbol) == top_level_scope;
       nodes.extend(
         semantic
           .declarations(symbol)
@@ -682,7 +694,7 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
       .references
       .extend(nodes.iter().map(|&node| ConcatenatedModuleReference {
         span: ast.span(node),
-        shorthand: shorthand.contains(&node),
+        shorthand: has_shorthand && shorthand.contains(&node),
       }));
     let references = start..analysis.references.len();
     analysis.binding_to_ref.insert(
@@ -690,7 +702,7 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
       ConcatenatedModuleSymbol {
         name,
         symbols,
-        top_level,
+        top_level: true,
         references,
       },
     );
@@ -710,7 +722,7 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
       analysis.global_scope_ident.push(ConcatenatedModuleIdent {
         name: Atom::from(ast.get_utf8(entry.reference.name)),
         span: ast.span(entry.reference.node),
-        shorthand: shorthand.contains(&entry.reference.node),
+        shorthand: has_shorthand && shorthand.contains(&entry.reference.node),
       });
     }
   }
@@ -774,9 +786,9 @@ pub fn analyze_module_scope(
     module_info.trailing_semicolon_position = trailing_semicolon_position(ast, source);
     let analysis = collect_ident(ast, semantic);
     module_info.all_used_names = analysis
-      .symbol_groups()
-      .filter(|&symbol| !analysis.is_top_level(symbol))
-      .map(|symbol| analysis.symbol_name(symbol).clone())
+      .non_top_level_names()
+      .iter()
+      .cloned()
       .chain(
         analysis
           .unresolved_references()

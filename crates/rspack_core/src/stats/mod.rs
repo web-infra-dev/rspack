@@ -32,8 +32,8 @@ use crate::{
   CompilationAssets, CompilationLogging, CompilerOptions, ConcatenatedModule, ExportsInfoArtifact,
   LogType, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact, ModuleRef,
   OptimizationBailoutItem, ProvidedExports, SourceType, StealCell, UsedExports,
+  cache::{CacheInfo, CompilerCache},
   compilation::build_module_graph::{ExecutedRuntimeModule, ModuleExecutor},
-  new_cache::{CacheInfo, CompilerCache},
   rspack_sources::BoxSource,
 };
 
@@ -508,10 +508,8 @@ impl Stats<'_> {
 
     let issuer_cache = StatsIssuerCache::default();
     let mut modules: Vec<StatsModule> = module_graph
-      .modules()
-      .map(|(_, module)| module)
-      .par_bridge()
-      .map(|module| {
+      .modules_par()
+      .map(|(_, module)| {
         self.get_module(
           module_graph,
           module_graph_cache,
@@ -526,7 +524,7 @@ impl Stats<'_> {
           options,
         )
       })
-      .collect::<Result<_>>()?;
+      .collect();
 
     let runtime_modules = self
       .runtime_modules()
@@ -544,10 +542,8 @@ impl Stats<'_> {
       };
       let issuer_cache = StatsIssuerCache::default();
       let executed_modules: Vec<StatsModule> = executor_module_graph
-        .modules()
-        .map(|(_, module)| module)
-        .par_bridge()
-        .map(|module| {
+        .modules_par()
+        .map(|(_, module)| {
           self.get_module(
             executor_module_graph,
             &executor_module_graph_cache,
@@ -562,14 +558,14 @@ impl Stats<'_> {
             options,
           )
         })
-        .collect::<Result<_>>()?;
+        .collect();
 
       modules.extend(executed_modules);
     }
 
     if let Some(executed_runtime_modules) = self
       .module_executor()
-      .map(|me| &me.executed_runtime_modules)
+      .map(ModuleExecutor::executed_runtime_modules)
     {
       let runtime_modules: Vec<StatsModule> = executed_runtime_modules
         .iter()
@@ -622,24 +618,14 @@ impl Stats<'_> {
       .build_chunk_graph_artifact()
       .chunk_by_ukey
       .values()
-      .par_bridge()
-      .map(|c| -> Result<_> {
+      .collect_vec()
+      .into_par_iter()
+      .map(|c| {
         let files: Vec<_> = {
           let mut vec = c.files().iter().map(|s| s.as_str()).collect::<Vec<_>>();
           vec.sort_unstable();
           vec
         };
-
-        let root_modules = chunk_graph
-          .get_chunk_root_modules(
-            &c.ukey(),
-            module_graph,
-            module_graph_cache,
-            &build_module_graph_artifact_for_module_graph.side_effects_state_artifact,
-            exports_info_artifact,
-          )
-          .into_iter()
-          .collect::<IdentifierSet>();
 
         let mut auxiliary_files = c
           .auxiliary_files()
@@ -649,6 +635,16 @@ impl Stats<'_> {
         auxiliary_files.sort_unstable();
 
         let chunk_modules = if options.chunk_modules {
+          let root_modules = chunk_graph
+            .get_chunk_root_modules(
+              &c.ukey(),
+              module_graph,
+              module_graph_cache,
+              &build_module_graph_artifact_for_module_graph.side_effects_state_artifact,
+              exports_info_artifact,
+            )
+            .into_iter()
+            .collect::<IdentifierSet>();
           let chunk_modules = build_chunk_graph_artifact
             .chunk_graph
             .get_chunk_modules(&c.ukey(), module_graph);
@@ -669,7 +665,7 @@ impl Stats<'_> {
                 options,
               )
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Vec<_>>();
           sort_modules(&mut chunk_modules);
           Some(chunk_modules)
         } else {
@@ -703,41 +699,42 @@ impl Stats<'_> {
           }
         }
 
-        let origins = c
-          .groups()
-          .iter()
-          .sorted()
-          .flat_map(|ukey| {
-            let chunk_group = chunk_group_by_ukey.expect_get(ukey);
-            chunk_group.origins().iter().map(|origin| {
-              let module_identifier = origin.module;
+        let origins = options.chunk_origins.then(|| {
+          c.groups()
+            .iter()
+            .sorted()
+            .flat_map(|ukey| {
+              let chunk_group = chunk_group_by_ukey.expect_get(ukey);
+              chunk_group.origins().iter().map(|origin| {
+                let module_identifier = origin.module;
 
-              let module_name = origin.module.map_or_default(|identifier| {
-                module_graph
-                  .module_by_identifier(&identifier)
-                  .map_or_default(|module| module.readable_identifier(context))
-              });
+                let module_name = origin.module.map_or_default(|identifier| {
+                  module_graph
+                    .module_by_identifier(&identifier)
+                    .map_or_default(|module| module.readable_identifier(context))
+                });
 
-              let module_id = origin.module.and_then(|identifier| {
-                ChunkGraph::get_module_id(module_ids_artifact, identifier).cloned()
-              });
+                let module_id = origin.module.and_then(|identifier| {
+                  ChunkGraph::get_module_id(module_ids_artifact, identifier).cloned()
+                });
 
-              StatsOriginRecord {
-                module: module_identifier,
-                module_id,
-                module_identifier,
-                module_name,
-                loc: origin.loc.as_ref().map_or_default(|loc| loc.to_string()),
-                request: origin.request.as_deref().unwrap_or_default(),
-              }
+                StatsOriginRecord {
+                  module: module_identifier,
+                  module_id,
+                  module_identifier,
+                  module_name,
+                  loc: origin.loc.as_ref().map_or_default(|loc| loc.to_string()),
+                  request: origin.request.as_deref().unwrap_or_default(),
+                }
+              })
             })
-          })
-          .collect::<Vec<_>>();
+            .collect()
+        });
 
         let mut id_hints = c.id_name_hints().iter().map(|s| s.as_str()).collect_vec();
         id_hints.sort_unstable();
 
-        Ok(StatsChunk {
+        StatsChunk {
           r#type: "chunk",
           files,
           auxiliary_files,
@@ -767,9 +764,9 @@ impl Stats<'_> {
             chunk_hashes_artifact,
             self.options().output.hash_digest_length,
           ),
-        })
+        }
       })
-      .collect::<Result<_>>()?;
+      .collect();
 
     // make result deterministic
     chunks.sort_unstable_by_key(|v| {
@@ -1157,7 +1154,7 @@ impl Stats<'_> {
     concatenated: bool,
     root_modules: Option<&IdentifierSet>,
     options: &ExtendedStatsOptions,
-  ) -> Result<StatsModule<'a>> {
+  ) -> StatsModule<'a> {
     let identifier = module.identifier();
     let mgm = module_graph
       .module_graph_module_by_identifier(&identifier)
@@ -1441,7 +1438,7 @@ impl Stats<'_> {
             options,
           )
         })
-        .collect::<Result<_>>()?;
+        .collect();
       sort_modules(&mut modules);
       stats.modules = Some(modules);
     };
@@ -1450,7 +1447,7 @@ impl Stats<'_> {
       stats.source = module.build_result().source.as_ref();
     }
 
-    Ok(stats)
+    stats
   }
 
   fn get_executed_runtime_module(

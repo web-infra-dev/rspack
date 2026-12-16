@@ -1,4 +1,5 @@
-mod lifecycle;
+mod attach;
+mod prune;
 mod time_info;
 
 use std::{
@@ -20,7 +21,10 @@ use rspack_util::fx_hash::FxHashMap;
 #[cfg(feature = "testing")]
 use crate::directory_watcher::WatcherSubKind;
 use crate::{
-  FsEventKind, TimeInfoEntries, directory_watcher::DirectoryWatcher, ignored::IgnoredMatcher,
+  FsEventKind, TimeInfoEntries,
+  directory_watcher::DirectoryWatcher,
+  ignored::IgnoredMatcher,
+  paths::{LogicalPath, TargetRef},
 };
 
 #[cfg(feature = "testing")]
@@ -86,9 +90,12 @@ pub(crate) struct DirAttachOutcome {
 /// Lock-order invariant: never hold two `DashMap` shard guards on `directories`
 /// simultaneously, and never hold a shard guard across an `.await` point.
 pub struct WatcherManager {
+  pub(crate) file_link_owner: Option<tokio::sync::mpsc::WeakUnboundedSender<crate::WatcherOp>>,
+  pub(crate) links: Arc<crate::context_links::ContextLinks>,
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) absent_dws: InternedPathDashSet,
+  swept_absent_subtrees: InternedPathDashSet,
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
   pub(crate) closed: Arc<AtomicBool>,
@@ -103,9 +110,12 @@ impl Default for WatcherManager {
 impl WatcherManager {
   pub(crate) fn new(ignored: Arc<IgnoredMatcher>, follow_symlinks: bool) -> Self {
     Self {
+      file_link_owner: None,
+      links: Default::default(),
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
       absent_dws: InternedPathDashSet::default(),
+      swept_absent_subtrees: InternedPathDashSet::default(),
       ignored,
       follow_symlinks,
       closed: Arc::new(AtomicBool::new(false)),
@@ -134,6 +144,7 @@ impl WatcherManager {
         *count = count.saturating_sub(1);
         if *count == 0 {
           counts.remove(&key);
+          self.swept_absent_subtrees.remove(&key);
         }
       }
     }
@@ -170,6 +181,9 @@ impl WatcherManager {
       .is_some()
     {
       self.record_ancestor_dw_remove(key);
+      if !self.has_descendant_dw(key) {
+        self.swept_absent_subtrees.remove(key);
+      }
     }
   }
 
@@ -188,16 +202,14 @@ impl WatcherManager {
 
 impl WatcherManager {
   #[cfg(feature = "testing")]
-  pub(crate) fn with_follow_symlinks(mut self, follow_symlinks: bool) -> Self {
-    self.follow_symlinks = follow_symlinks;
-    self
-  }
-
-  #[cfg(feature = "testing")]
   pub fn unwatch_file(&self, path: &InternedPath, kind: WatcherSubKind) {
+    let target = TargetRef::from_interned(path);
+    let logical = LogicalPath::new(path.clone());
     if let Some(dir) = DirectoryWatcher::owner(path) {
       self.update_watcher(&dir, |watcher| {
-        watcher.entry_subscribers_mut().remove(path, kind, path)
+        watcher
+          .entry_subscribers_mut()
+          .remove(target, kind, &logical)
       });
     }
   }
@@ -205,8 +217,9 @@ impl WatcherManager {
   #[cfg(feature = "testing")]
   pub fn watch_directory(&self, dir: &InternedPath, start_time: u64) -> InternedPath {
     let norm = normalize_dir_path(dir);
+    let logical = LogicalPath::new(dir.clone());
     let mut watcher = self.watcher_mut(&norm);
-    watcher.dir_subscribers_mut().add(dir, start_time);
+    watcher.dir_subscribers_mut().add(&logical, start_time);
     watcher.set_nested_watching(true);
     watcher.mark_exists_on_disk(os_dir_path(&norm).is_dir());
     norm
@@ -214,8 +227,9 @@ impl WatcherManager {
 
   #[cfg(feature = "testing")]
   pub fn unwatch_directory(&self, dir: &InternedPath) {
+    let logical = LogicalPath::new(dir.clone());
     self.update_watcher(dir, |watcher| {
-      watcher.dir_subscribers_mut().remove(dir);
+      watcher.dir_subscribers_mut().remove(&logical);
       if !watcher.is_active_directory() {
         watcher.set_nested_watching(false);
       }
@@ -264,6 +278,34 @@ impl WatcherManager {
       .contains_key(norm)
   }
 
+  pub(crate) fn is_subtree_swept(&self, norm: &InternedPath) -> bool {
+    if self.swept_absent_subtrees.is_empty() {
+      return false;
+    }
+    norm.ancestors().any(|ancestor| {
+      self
+        .swept_absent_subtrees
+        .contains(&normalize_dir_path(&InternedPath::from(ancestor)))
+    })
+  }
+
+  pub(crate) fn mark_subtree_swept(&self, norm: &InternedPath) {
+    if self.directories.contains_key(norm) || self.has_descendant_dw(norm) {
+      self.swept_absent_subtrees.insert(norm.clone());
+    }
+  }
+
+  pub(crate) fn clear_swept_absent_ancestors(&self, path: &InternedPath) {
+    if self.swept_absent_subtrees.is_empty() {
+      return;
+    }
+    for ancestor in path.ancestors() {
+      self
+        .swept_absent_subtrees
+        .remove(&normalize_dir_path(&InternedPath::from(ancestor)));
+    }
+  }
+
   pub(crate) fn parent_missing_logical_paths(&self, norm: &InternedPath) -> InternedPathSet {
     DirectoryWatcher::owner(norm)
       .and_then(|parent| self.directories.get(&parent))
@@ -274,10 +316,10 @@ impl WatcherManager {
 
   pub(crate) fn parent_has_missing_sub_for_logical(
     &self,
-    norm: &InternedPath,
-    logical_dir: &InternedPath,
+    norm: TargetRef<'_>,
+    logical_dir: &LogicalPath,
   ) -> bool {
-    DirectoryWatcher::owner(norm)
+    DirectoryWatcher::owner(norm.as_interned())
       .and_then(|parent| self.directories.get(&parent))
       .is_some_and(|dw| {
         dw.entry_subscribers()
@@ -324,8 +366,10 @@ impl WatcherManager {
     kind: WatcherSubKind,
     start_time: u64,
   ) -> Option<InternedPath> {
+    let target = TargetRef::from_interned(path);
+    let logical = LogicalPath::new(path.clone());
     self
-      .attach_file(path, kind, path, start_time)
+      .attach_file(target, kind, &logical, start_time)
       .map(|o| o.dir)
   }
 }
@@ -342,8 +386,12 @@ impl ContextLookup for WatcherManager {
   }
 
   fn logical_directories(&self, path: &InternedPath) -> Vec<InternedPath> {
-    self
-      .get(path)
-      .map_or_else(Vec::new, |watcher| watcher.logical_directories())
+    self.get(path).map_or_else(Vec::new, |watcher| {
+      watcher
+        .logical_directories()
+        .into_iter()
+        .map(LogicalPath::into_interned)
+        .collect()
+    })
   }
 }

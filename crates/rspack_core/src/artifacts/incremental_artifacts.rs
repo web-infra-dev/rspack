@@ -6,7 +6,7 @@ use crate::{
 /// Owns the previous compilation artifacts used by incremental passes.
 ///
 /// Artifact recovery is part of incremental compilation itself. It must stay
-/// available regardless of which build cache implementation is selected.
+/// available even when caching is disabled.
 #[derive(Debug, Default)]
 pub(crate) struct IncrementalArtifacts {
   previous_compilation: Option<Box<Compilation>>,
@@ -126,11 +126,6 @@ impl IncrementalArtifacts {
         incremental,
         &mut compilation.code_generation_results,
         &mut previous.code_generation_results,
-      );
-      recover_artifact(
-        incremental,
-        &mut compilation.code_generate_cache_artifact,
-        &mut previous.code_generate_cache_artifact,
       );
     }
 

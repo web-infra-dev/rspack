@@ -30,15 +30,6 @@ export default ["persistent", "memory"].map(type => ({
 					directory: cacheDirectory
 				}
 			},
-			experiments: {
-				newCache: {
-					codeGeneration: false,
-					devtool: false,
-					loader: true,
-					minimize: false,
-					module: false
-				}
-			},
 			module: {
 				rules: [
 					{
@@ -74,20 +65,14 @@ export default ["persistent", "memory"].map(type => ({
 						{ filename: `${name}.js` },
 						[new parent.rspack.EntryPlugin(parent.context, entry, { name })]
 					);
-					child.options.experiments = {
-						...child.options.experiments,
-						newCache: {
-							...child.options.experiments.newCache,
-							loader: name !== "disabled-child"
-						}
-					};
+					if (name === "disabled-child") child.options.cache = false;
 					try {
 						await promisify(child.runAsChild.bind(child))();
 						const { cacheInfo } = child._lastCompilation.getStats().toJson({
 							all: false,
 							cacheInfo: true
 						});
-						expect(cacheInfo?.[`${child.compilerPath}|loader`]).toEqual(
+						expect(cacheInfo?.[`${child.compilerPath}|LoaderRunner`]).toEqual(
 							name === "disabled-child"
 								? undefined
 								: { hits: 1, misses: 0, reused: 1, stores: 0 }
@@ -104,7 +89,7 @@ export default ["persistent", "memory"].map(type => ({
 			expect(stats.hasErrors()).toBe(false);
 			const cacheInfo = stats.stats.map((stats, index) => {
 				const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
-				return cacheInfo[`${compiler.compilers[index].compilerPath}|loader`];
+				return cacheInfo[`${compiler.compilers[index].compilerPath}|LoaderRunner`];
 			});
 			expect(cacheInfo).toEqual([
 				{ hits: 0, misses: 1, reused: 0, stores: 1 },

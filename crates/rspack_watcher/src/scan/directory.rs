@@ -3,10 +3,10 @@ use std::{
   time::{Duration, SystemTime},
 };
 
-use rspack_paths::{InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
+use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::{
-  ScannedEvent,
+  PendingScan, ScanAncestry, ScannedEvent,
   fs::{
     DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntry, ScannedEntryKind, is_retryable_ebusy,
     read_single_directory_paths, stat_accepted_entries,
@@ -15,29 +15,24 @@ use super::{
 };
 use crate::{
   FsEventKind,
+  context_links::FileLink,
   directory_watcher::{DirectoryWatcher, NestedAttachPlan},
   time::FileTime,
   watcher_manager::{WatcherManager, normalize_dir_path},
 };
 
-pub(crate) struct DiscoveredChild {
-  pub(crate) dir: InternedPath,
-  pub(super) ancestry: Vec<PathBuf>,
-  pub(super) initial: bool,
-}
-
 pub(crate) struct AlreadyScannedChild {
   pub(super) dir: InternedPath,
   pub(super) attach_events: Vec<ScannedEvent>,
   pub(super) nested_subdirs: Vec<InternedPath>,
-  pub(super) ancestry: Vec<PathBuf>,
+  pub(super) ancestry: ScanAncestry,
   pub(super) min_dir_start_time: u64,
 }
 
 pub(super) enum DirectoryScanOutcome {
   Done {
     events: Vec<ScannedEvent>,
-    child_dirs: Vec<DiscoveredChild>,
+    child_dirs: Vec<PendingScan>,
     already_scanned_children: Vec<AlreadyScannedChild>,
     dir_read: bool,
   },
@@ -57,10 +52,9 @@ async fn read_dir_paths_with_retry(
   norm: &InternedPath,
   follow_symlinks: bool,
   read_dir_mtime: bool,
-  ancestry: &[PathBuf],
+  ancestry: &ScanAncestry,
 ) -> Option<DirPathsResult> {
   let dir_clone = norm.clone();
-  let ancestry_clone = ancestry.to_vec();
   let mut attempt = 0u32;
 
   loop {
@@ -69,9 +63,14 @@ async fn read_dir_paths_with_retry(
     }
 
     let dir_arg = dir_clone.clone();
-    let ancestry_arg = ancestry_clone.clone();
+    let ancestry_arg = ancestry.clone();
     let blocking_res = tokio::task::spawn_blocking(move || {
-      read_single_directory_paths(&dir_arg, follow_symlinks, read_dir_mtime, &ancestry_arg)
+      read_single_directory_paths(
+        &dir_arg,
+        follow_symlinks,
+        read_dir_mtime,
+        ancestry_arg.as_slice(),
+      )
     })
     .await;
 
@@ -121,6 +120,7 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
 }
 
 fn apply_scanned_entries(
+  manager: &WatcherManager,
   dw: &mut DirectoryWatcher,
   accepted: Vec<ScannedEntry>,
   initial: bool,
@@ -139,6 +139,7 @@ fn apply_scanned_entries(
         if dw.scan().is_live_updated(&entry.path) || dw.scan().is_live_updated(&subdir_norm) {
           continue;
         }
+        dw.update_link(&manager.links, &entry.path, entry.link_target);
         let (added, event) =
           dw.apply_scan_directory(&entry.path, birthtime, mtime, initial, min_dir_start_time);
         if let Some(kind) = event {
@@ -155,6 +156,7 @@ fn apply_scanned_entries(
         if dw.scan().is_live_updated(&entry.path) {
           continue;
         }
+        dw.update_link(&manager.links, &entry.path, entry.link_target);
         let file_norm = normalize_dir_path(&entry.path);
         if dw.remove_subdir(&file_norm) {
           diff.replaced_subdirs.push(file_norm);
@@ -231,10 +233,10 @@ fn apply_scanned_entries(
 fn attach_discovered_children(
   task: &ScanTask<'_>,
   child_dirs: Vec<(InternedPath, Option<SystemTime>)>,
-  next_ancestry: &[PathBuf],
+  next_ancestry: &ScanAncestry,
   min_dir_start_time: Option<u64>,
   events: &mut Vec<ScannedEvent>,
-) -> (Vec<DiscoveredChild>, Vec<AlreadyScannedChild>) {
+) -> (Vec<PendingScan>, Vec<AlreadyScannedChild>) {
   let manager = task.manager();
   let dir = task.dir();
   let mut children_to_scan = Vec::new();
@@ -301,9 +303,9 @@ fn attach_discovered_children(
     if !was_initial && prev_exists {
       if rescan_self {
         events.extend(attach_events);
-        children_to_scan.push(DiscoveredChild {
+        children_to_scan.push(PendingScan {
           dir: child_dir,
-          ancestry: next_ancestry.to_vec(),
+          ancestry: next_ancestry.clone(),
           initial: true,
         });
       } else {
@@ -311,14 +313,14 @@ fn attach_discovered_children(
           dir: child_dir,
           attach_events,
           nested_subdirs,
-          ancestry: next_ancestry.to_vec(),
+          ancestry: next_ancestry.clone(),
           min_dir_start_time: start_time,
         });
       }
     } else {
-      children_to_scan.push(DiscoveredChild {
+      children_to_scan.push(PendingScan {
         dir: child_dir,
-        ancestry: next_ancestry.to_vec(),
+        ancestry: next_ancestry.clone(),
         initial: was_initial,
       });
     }
@@ -331,7 +333,7 @@ fn attach_discovered_children(
 pub(super) async fn scan_watched_directory(
   task: &ScanTask<'_>,
   config: ScanRoundConfig,
-  ancestry: &[PathBuf],
+  ancestry: &ScanAncestry,
 ) -> DirectoryScanOutcome {
   let manager = task.manager();
   let dir = task.dir();
@@ -388,7 +390,7 @@ pub(super) async fn scan_watched_directory(
     ScanControl::Stop => return DirectoryScanOutcome::Stop,
   }
 
-  let accepted = if accepted_paths.is_empty() {
+  let mut accepted = if accepted_paths.is_empty() {
     Vec::new()
   } else {
     let real_dir_arg = real_dir.clone();
@@ -406,9 +408,23 @@ pub(super) async fn scan_watched_directory(
     .unwrap_or_default()
   };
 
-  let mut next_ancestry = ancestry.to_vec();
-  if let Some(real) = real_dir {
-    next_ancestry.push(real);
+  // Keep the logical entry in the snapshot even when its target is ignored.
+  if follow_symlinks && !manager.has_no_ignored() {
+    for entry in &mut accepted {
+      let Some(FileLink::Resolved(target)) = &entry.link_target else {
+        continue;
+      };
+      if manager.is_ignored_path(target.as_path()).await {
+        entry.link_target = Some(FileLink::Ignored(target.clone()));
+      }
+      if manager.has_async_ignored() {
+        match task.control() {
+          ScanControl::Continue => {}
+          ScanControl::Restart => return DirectoryScanOutcome::Restart,
+          ScanControl::Stop => return DirectoryScanOutcome::Stop,
+        }
+      }
+    }
   }
 
   let min_dir_start_time = manager.min_ancestor_dir_start_time(dir);
@@ -416,6 +432,7 @@ pub(super) async fn scan_watched_directory(
   let Some(diff) = task.commit(|dw| {
     dw.mark_exists_on_disk(true);
     manager.absent_dws.remove(dir);
+    manager.clear_swept_absent_ancestors(dir);
     if config.initial
       && let Some(mtime) = dir_mtime
     {
@@ -433,6 +450,7 @@ pub(super) async fn scan_watched_directory(
       }
     }
     apply_scanned_entries(
+      manager,
       dw,
       accepted,
       config.initial,
@@ -450,13 +468,21 @@ pub(super) async fn scan_watched_directory(
     manager.handle_directory_not_dir(&replaced_dir);
   }
 
-  let (child_dirs, already_scanned_children) = attach_discovered_children(
-    task,
-    diff.discovered_child_dirs,
-    &next_ancestry,
-    min_dir_start_time,
-    &mut events,
-  );
+  let (child_dirs, already_scanned_children) = if diff.discovered_child_dirs.is_empty() {
+    (Vec::new(), Vec::new())
+  } else {
+    let next_ancestry = match real_dir {
+      Some(real) => ancestry.pushed(real),
+      None => ancestry.clone(),
+    };
+    attach_discovered_children(
+      task,
+      diff.discovered_child_dirs,
+      &next_ancestry,
+      min_dir_start_time,
+      &mut events,
+    )
+  };
 
   DirectoryScanOutcome::Done {
     events,

@@ -934,7 +934,7 @@ export type RuleSetLoaderWithOptions = {
       };
 
   /**
-   * Cache this loader in `experiments.newCache`.
+   * Cache this loader when the top-level `cache` option is enabled.
    * This is an experimental API and may change or be removed in the future.
    * @experimental
    */
@@ -2201,9 +2201,6 @@ export type SnapshotStrategyOptions = {
   timestamp?: boolean;
 };
 
-/** @deprecated Use `SnapshotOptions` and the top-level `snapshot` option. */
-export type CacheSnapshotOptions = SnapshotOptions;
-
 /**
  * Storage options for persistent cache.
  */
@@ -2249,8 +2246,8 @@ export type PersistentCacheOptions = {
    */
   version?: string;
   /**
-   * Maximum age of unused filesystem cache in seconds. Must be an integer
-   * between 1 and 4294967295, or Infinity to disable age-based cleanup.
+   * Maximum age of unused filesystem cache entries in seconds, or Infinity.
+   * Accepted for compatibility. Age-based eviction is not implemented yet.
    * @default 7 * 24 * 60 * 60
    */
   maxAge?: number;
@@ -2267,14 +2264,14 @@ export type PersistentCacheOptions = {
    */
   maxVersions?: number;
   /** @deprecated Use the top-level `snapshot` option instead. */
-  snapshot?: CacheSnapshotOptions;
+  snapshot?: SnapshotOptions;
   /**
    * Storage options for cache.
    */
   storage?: CacheStorageOptions;
   /**
-   * Enable portable cache mode. When enabled, the generated cache content can be shared across different platforms and paths within the same project.
-   * @description Portable cache makes the cache platform-independent by converting platform-specific data (e.g., absolute paths to relative paths) during serialization and deserialization.
+   * Request portable cache paths. Accepted for compatibility.
+   * Cache paths are still stored in their native form.
    * @default false
    */
   portable?: boolean;
@@ -2293,7 +2290,13 @@ export type MemoryCacheOptions = {
   /**
    * Cache type.
    */
-  type: 'memory';
+  type?: 'memory';
+  /**
+   * Number of compilations to retain unused cache entries in memory.
+   * Set to Infinity to keep entries for the lifetime of the compiler.
+   * @default 5
+   */
+  maxGenerations?: number;
 };
 
 /**
@@ -3278,24 +3281,6 @@ export type HttpUriOptions = HttpUriPluginOptions;
  */
 export type UseInputFileSystem = false | RegExp[];
 
-/** Fine-grained switches for the experimental new cache implementation. */
-export type NewCache = {
-  /** Enable the module code generation cache. @default true */
-  codeGeneration?: boolean;
-  /** Enable the module build cache. @default true */
-  module?: boolean;
-  /** Enable the devtool asset cache. @default true */
-  devtool?: boolean;
-  /** Enable the per-loader cache. @default true */
-  loader?: boolean;
-  /** Enable the asset minimization cache. @default true */
-  minimize?: boolean;
-  /** Enable the module and loader resolution cache. @default false */
-  resolver?: boolean;
-};
-
-export type NewCachePresets = boolean;
-
 /**
  * Experimental features configuration.
  */
@@ -3333,10 +3318,18 @@ export type Experiments = {
    */
   futureDefaults?: boolean;
   /**
-   * Enable the experimental new cache implementation.
-   * @default false
+   * @deprecated This option has no effect. Use `cache` to enable caching.
    */
-  newCache?: NewCachePresets | NewCache;
+  newCache?:
+    | boolean
+    | {
+        codeGeneration?: boolean;
+        module?: boolean;
+        devtool?: boolean;
+        loader?: boolean;
+        minimize?: boolean;
+        resolver?: boolean;
+      };
   /**
    * Enable loading of modules via HTTP/HTTPS requests.
    * @default false

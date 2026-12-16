@@ -1,7 +1,7 @@
 /**
  * `RSPACK_PROFILE=ALL` // all trace events
  * `RSPACK_PROFILE=OVERVIEW` // overview trace events
- * `RSPACK_PROFILE=warn,tokio::net=info` // trace filter from  https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#example-syntax
+ * `RSPACK_PROFILE=warn,tokio::net=info` // comma-separated `level`, `target`, and `target=level` directives
  */
 import fs from 'node:fs';
 import path from 'node:path';

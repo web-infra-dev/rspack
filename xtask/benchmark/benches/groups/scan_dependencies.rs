@@ -158,7 +158,7 @@ fn prepare_scan_dependencies_benchmark_case(
     parsed_ast,
     module_identifier: resource_path.into(),
     module_type,
-    resource_data: ResourceData::from(resource_path.to_owned()),
+    resource_data: ResourceData::parse(resource_path.to_owned()),
     parser_runtime_requirements: ParserRuntimeRequirementsData::new(&runtime_template),
   }
 }
@@ -186,6 +186,7 @@ fn parse_benchmark_program(
       },
       preserve_parens: false,
       comments: CommentMode::Flat,
+      decode_jsx_html_entities: false,
     },
     TokenParserConfig,
   )

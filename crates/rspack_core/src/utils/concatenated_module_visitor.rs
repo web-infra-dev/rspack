@@ -36,7 +36,10 @@ pub struct ConcatenatedModuleSymbol {
 /// are collected once per rename group, including declarations without uses.
 #[derive(Debug, Default)]
 pub struct ConcatenatedModuleAnalysis {
+  /// Top-level rename groups keyed by representative `SymbolId`.
   pub binding_to_ref: FxIndexMap<SymbolId, ConcatenatedModuleSymbol>,
+  /// Deduplicated names of non-top-level bindings, used only to avoid name collisions.
+  pub non_top_level_names: Vec<Atom>,
   pub references: Vec<ConcatenatedModuleReference>,
   pub global_scope_ident: Vec<ConcatenatedModuleIdent>,
 }
@@ -47,12 +50,17 @@ impl ConcatenatedModuleAnalysis {
       .binding_to_ref
       .values()
       .map(|symbol| &symbol.name)
+      .chain(self.non_top_level_names.iter())
       .chain(
         self
           .global_scope_ident
           .iter()
           .map(|reference| &reference.name),
       )
+  }
+
+  pub fn non_top_level_names(&self) -> &[Atom] {
+    &self.non_top_level_names
   }
 
   pub fn symbol_groups(&self) -> impl Iterator<Item = SymbolId> + '_ {

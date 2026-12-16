@@ -1,6 +1,19 @@
 ERROR in ./index.js
   × Module parse failed:
-  ╰─▶   × JavaScript parse error: Top-level-await is only supported in ECMAScript Modules
+  ╰─▶   × JavaScript parse error: Await expressions are only allowed within async functions and at the top level of modules
+         ╭─[1:0]
+       1 │ await Promise.resolve("aaa");
+         · ────────────────────────────
+       2 │
+       3 │ for await (const _ of [Promise.resolve("bbbb")]) { }
+         ╰────
+      
+  help: 
+        You may need an appropriate loader to handle this file type.
+
+ERROR in ./index.js
+  × Module parse failed:
+  ╰─▶   × JavaScript parse error: 'for await' is only valid in async functions or at the top level of modules
          ╭─[3:4]
        1 │ await Promise.resolve("aaa");
        2 │
@@ -15,25 +28,12 @@ ERROR in ./index.js
 
 ERROR in ./index.js
   × Module parse failed:
-  ╰─▶   × JavaScript parse error: Top-level-await is only supported in ECMAScript Modules
+  ╰─▶   × JavaScript parse error: 'await using' is only valid in async functions or at the top level of modules
          ╭─[5:0]
        3 │ for await (const _ of [Promise.resolve("bbbb")]) { }
        4 │
        5 │ await using resource = { [Symbol.dispose]() {} };
          · ─────
-         ╰────
-      
-  help: 
-        You may need an appropriate loader to handle this file type.
-
-ERROR in ./index.js
-  × Module parse failed:
-  ╰─▶   × JavaScript parse error: Top-level-await is only supported in ECMAScript Modules
-         ╭─[1:0]
-       1 │ await Promise.resolve("aaa");
-         · ─────
-       2 │
-       3 │ for await (const _ of [Promise.resolve("bbbb")]) { }
          ╰────
       
   help: 

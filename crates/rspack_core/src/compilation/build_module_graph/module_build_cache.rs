@@ -4,9 +4,9 @@ use rspack_collections::IdentifierDashMap;
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 
 use crate::{
-  BoxModule, BuildContext, BuildModuleGraphArtifact, CompilerOptions, FileSystemInfo,
-  ModuleBuildResult, ModuleIdentifier, NeedBuildContext,
-  new_cache::{CacheFacade, CacheValue},
+  BoxModule, BuildCachePolicy, BuildContext, BuildModuleGraphArtifact, CompilerOptions,
+  FileSystemInfo, ModuleBuildResult, ModuleIdentifier, NeedBuildContext,
+  cache::{CacheFacade, CacheValue},
 };
 
 /// Cache for completed module build results, validated by each module's `need_build` implementation.
@@ -46,7 +46,11 @@ impl ModuleBuildCache {
     }
 
     let identifier = module.identifier();
-    let etag = module.build_cache_etag(&build_context.compiler_options);
+    let BuildCachePolicy::Enabled(etag) =
+      module.build_cache_policy(&build_context.compiler_options)
+    else {
+      return Ok(false);
+    };
     let Some(result) = self
       .cache
       .get::<ModuleBuildResult>(identifier.as_str(), etag)
@@ -95,13 +99,16 @@ impl ModuleBuildCache {
             let Some(module) = module_graph.module_by_identifier(&module_identifier) else {
               return Ok(None);
             };
+            let BuildCachePolicy::Enabled(etag) = module.build_cache_policy(compiler_options)
+            else {
+              return Ok(None);
+            };
             module
               .prepare_build_cache(file_system_info, build_start_time)
               .await?;
             let Some(build_result) = module.build_result().built() else {
               return Ok(None);
             };
-            let etag = module.build_cache_etag(compiler_options);
             Ok(Some((module_identifier, etag, Arc::clone(build_result))))
           },
         );

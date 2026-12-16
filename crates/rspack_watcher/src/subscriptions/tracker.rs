@@ -1,4 +1,6 @@
-use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet};
+use rspack_paths::{InternedPathDashMap, InternedPathDashSet};
+
+use crate::paths::TargetRef;
 
 /// Reference-counted set of watched physical targets with per-batch added/removed deltas.
 #[derive(Debug, Default)]
@@ -15,7 +17,8 @@ impl SubscriptionTracker {
     self.removed.clear();
   }
 
-  pub(super) fn add_target(&self, path: &InternedPath) -> bool {
+  pub(super) fn add_target(&self, target: TargetRef<'_>) -> bool {
+    let path = target.as_interned();
     let became_one = {
       let mut count = self.counts.entry(path.clone()).or_insert(0);
       *count += 1;
@@ -30,7 +33,8 @@ impl SubscriptionTracker {
     became_one
   }
 
-  pub(super) fn remove_target(&self, path: &InternedPath) -> bool {
+  pub(super) fn remove_target(&self, target: TargetRef<'_>) -> bool {
+    let path = target.as_interned();
     let became_zero = match self.counts.entry(path.clone()) {
       dashmap::mapref::entry::Entry::Occupied(mut entry) => {
         if *entry.get() <= 1 {

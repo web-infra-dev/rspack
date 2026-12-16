@@ -9,9 +9,10 @@ use rspack_paths::{InternedPath, InternedPathIndexSet, InternedPathSet};
 use crate::{
   COMPILER_REFERENCES,
   file_system_dependency_strings::{
-    FileSystemDependencyArrayCache, intern_js_values, refreshed_array, upgrade_compiler,
+    FileSystemDependencyArrayCache, intern_js_values, refreshed_array,
   },
   js_helpers::IndexedArrayUpdate,
+  upgrade_compiler,
 };
 
 /// Native operations on the owning compiler's current dependency collection.
@@ -26,34 +27,38 @@ pub struct FileSystemDependencies {
 
 // Retained JS dependency wrappers follow rebuilds, just like JsCompilation.
 // Resolve the weak compiler reference on each access without retaining its graph.
+#[cold]
+#[inline(never)]
+fn dependencies_gc_error(compiler_id: CompilerId) -> napi::Error {
+  COMPILER_REFERENCES.with(|references| {
+    references.gc_error(&format_args!(
+      "Unable to access dependencies for compiler with id = {compiler_id:?}"
+    ))
+  })
+}
+
 fn with_current_compilation<R>(
   compiler_id: CompilerId,
   f: impl FnOnce(&Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  let compiler_reference =
-    COMPILER_REFERENCES.with(|references| references.borrow().get(&compiler_id).cloned());
-  let compiler = compiler_reference
-    .as_ref()
-    .and_then(|reference| reference.get())
-    .ok_or_else(|| napi::Error::from_reason(format!(
-      "Unable to access dependencies for compiler with id = {compiler_id:?}. The Compiler has been garbage collected by JavaScript."
-    )))?;
-  f(&compiler.compiler.compilation)
+  COMPILER_REFERENCES
+    .with(|references| {
+      references.with_ref(&compiler_id, |compiler| f(&compiler.compiler.compilation))
+    })
+    .unwrap_or_else(|| Err(dependencies_gc_error(compiler_id)))
 }
 
 fn with_current_compilation_mut<R>(
   compiler_id: CompilerId,
   f: impl FnOnce(&mut Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  let mut compiler_reference =
-    COMPILER_REFERENCES.with(|references| references.borrow().get(&compiler_id).cloned());
-  let compiler = compiler_reference
-    .as_mut()
-    .and_then(|reference| reference.get_mut())
-    .ok_or_else(|| napi::Error::from_reason(format!(
-      "Unable to access dependencies for compiler with id = {compiler_id:?}. The Compiler has been garbage collected by JavaScript."
-    )))?;
-  f(&mut compiler.compiler.compilation)
+  COMPILER_REFERENCES
+    .with(|references| {
+      references.with_mut(&compiler_id, |compiler| {
+        f(&mut compiler.compiler.compilation)
+      })
+    })
+    .unwrap_or_else(|| Err(dependencies_gc_error(compiler_id)))
 }
 
 impl FileSystemDependencies {

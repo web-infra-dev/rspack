@@ -8,6 +8,7 @@
  * https://github.com/webpack/webpack/blob/main/LICENSE
  */
 
+import fs from 'node:fs';
 import binding from '@rspack/binding';
 import * as liteTapable from '@rspack/lite-tapable';
 import type { Source } from 'webpack-sources';
@@ -43,7 +44,6 @@ import * as rspackExports from './exports';
 import {
   ThreadsafeInputNodeFS,
   ThreadsafeIntermediateNodeFS,
-  ThreadsafeOutputNodeFS,
 } from './FileSystem';
 import type { FileSystemInfoEntry } from './FileSystemInfo';
 import type { rspack } from './index';
@@ -51,6 +51,7 @@ import Cache from './lib/Cache';
 import CacheFacade from './lib/CacheFacade';
 import { Logger, type LogTypeEnum } from './logging/Logger';
 import { NormalModuleFactory } from './NormalModuleFactory';
+import { getOutputFileSystemForBinding } from './node/NodeEnvironmentPlugin';
 import { ResolverFactory } from './ResolverFactory';
 import { RuleSetCompiler } from './RuleSetCompiler';
 import { createCompilerRuntimeGlobals } from './RuntimeGlobals';
@@ -138,6 +139,9 @@ export const GET_COMPILER_ID = Symbol('getCompilerId');
 
 const compilerByBinding = new WeakMap<binding.JsCompiler, Compiler>();
 
+export type ModuleExecutionResult =
+  { ok: true; exports: unknown } | { ok: false; error: unknown };
+
 class Compiler {
   #instance?: binding.JsCompiler;
   #initial: boolean;
@@ -147,7 +151,7 @@ class Compiler {
 
   #builtinPlugins: binding.BuiltinPlugin[];
 
-  #moduleExecutionResultsMap: Map<number, any>;
+  #moduleExecutionResultsMap: Map<number, ModuleExecutionResult>;
 
   #nonSkippableRegisters: binding.RegisterJsTapKind[];
   #registers?: binding.RegisterJsTaps;
@@ -171,7 +175,7 @@ class Compiler {
 
   inputFileSystem: InputFileSystem | null;
   intermediateFileSystem: IntermediateFileSystem | null;
-  outputFileSystem: OutputFileSystem | null;
+  #outputFileSystem?: OutputFileSystem | null;
   watchFileSystem: WatchFileSystem | null;
 
   records: Record<string, any[]>;
@@ -287,7 +291,6 @@ class Compiler {
 
     this.inputFileSystem = null;
     this.intermediateFileSystem = null;
-    this.outputFileSystem = null;
     this.watchFileSystem = null;
 
     this.records = {};
@@ -351,6 +354,20 @@ class Compiler {
         return this.#instance!.getCompilerId();
       },
     });
+  }
+
+  // Keep node:fs visible to plugins without treating a read as an explicit override.
+  get outputFileSystem(): OutputFileSystem | null {
+    return this.#outputFileSystem === undefined ? fs : this.#outputFileSystem;
+  }
+
+  set outputFileSystem(value: OutputFileSystem | null | undefined) {
+    this.#outputFileSystem = value;
+  }
+
+  /** @internal */
+  get __internal__outputFileSystemOverride() {
+    return this.#outputFileSystem;
   }
 
   get recordsInputPath() {
@@ -959,7 +976,7 @@ class Compiler {
         this.#rawOptions,
         this.#builtinPlugins,
         this.#registers,
-        ThreadsafeOutputNodeFS.__to_binding(this.outputFileSystem!),
+        getOutputFileSystemForBinding(this.#outputFileSystem),
         this.intermediateFileSystem
           ? ThreadsafeIntermediateNodeFS.__to_binding(
               this.intermediateFileSystem,

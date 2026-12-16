@@ -235,6 +235,7 @@ export declare class JsCompilation {
   updateAsset(filename: string, newSourceOrFunction: JsSourceFromJs | ((source: JsSource) => JsSourceFromJs), assetInfoUpdateOrFunction?: AssetInfo | ((assetInfo: AssetInfo) => AssetInfo | undefined)): void
   getAssets(): Readonly<JsAsset>[]
   getAsset(name: string): JsAsset | null
+  getAssetBuffer(name: string): Buffer | null
   getAssetSource(name: string): JsSource | null
   getAssetNativeSource(name: string): JsNativeSource | null
   get modules(): Modules
@@ -281,7 +282,6 @@ export declare class JsCompilation {
    * Using async and mutable reference to `Compilation` at the same time would likely to cause data races.
    */
   rebuildModule(module_identifiers: string[], callback: (...args: any[]) => any): void
-  importModule(request: string, layer: string | undefined, public_path: JsFilename | undefined, base_uri: string | undefined, original_module: string, original_module_context: string | undefined | null, callback: (...args: any[]) => any): void
   get entries(): JsEntries
   addRuntimeModule(chunk: Chunk, runtimeModule: JsAddingRuntimeModule): void
   get moduleGraph(): JsModuleGraph
@@ -294,7 +294,7 @@ export declare class JsCompilation {
 }
 
 export declare class JsCompiler {
-  constructor(compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers)
+  constructor(compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: OutputFileSystemKind | ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers)
   setNonSkippableRegisters(kinds: Array<RegisterJsTapKind>): void
   /** Build with the given option passed to the constructor */
   build(callback: (err: null | Error) => void): void
@@ -351,6 +351,15 @@ export declare class JsExportsInfo {
   isModuleUsed(runtime: string | string[] | undefined): boolean
   setUsedInUnknownWay(runtime: string | string[] | undefined): boolean
   getUsed(name: string | string[], runtime: string | string[] | undefined):  0 | 1 | 2 | 3 | 4
+}
+
+export declare class JsLoaderContext {
+  get workerContext(): JsWorkerLoaderContext | null
+  getCompilerOptionsSerialized(): Buffer | null
+  getLoaderOptionsSerialized(index: number): Buffer | null
+  getResolver(options?: RawResolveOptionsWithDependencyType): JsResolver
+  importModule(request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error | null, res?: JsExecuteModuleResult) => void): void
+  dispose(module?: Module): void
 }
 
 export declare class JsModuleGraph {
@@ -595,6 +604,8 @@ export declare enum BuiltinPluginName {
 
 export declare function cleanupGlobalTrace(): void
 
+export declare function closeJsTaskPool(ownerThreadId: number): void
+
 export declare function concatenatedModuleGetModules(module: Module): Module[]
 
 export declare function concatenatedModuleGetRootModule(module: Module): Module
@@ -609,6 +620,8 @@ export declare enum EnforceExtension {
   Enabled = 1,
   Disabled = 2,
 }
+
+export declare function ensureJsTaskPool(ownerThreadId: number): void
 
 /**
  * Expected version of @rspack/core to the current binding version
@@ -981,11 +994,13 @@ export interface JsLoaderRunInputs {
   loaderState: Readonly<JsLoaderState>
   loaderChainStart: number
   loaderChainEnd: number
+  additionalDataNeedsSerialization: boolean
 }
 
 export interface JsLoaderRunRequest {
   inputs: JsLoaderRunInputs
   state: JsLoaderRunState
+  context: JsLoaderContext
 }
 
 export interface JsLoaderRunResult {
@@ -997,6 +1012,7 @@ export interface JsLoaderRunState {
   /** Content maybe empty in pitching stage */
   content: string | Buffer | null
   additionalData?: any
+  additionalDataSerialized?: Buffer
   sourceMap?: Buffer
   cacheable: boolean
   dependencies: JsLoaderDependencies
@@ -1430,7 +1446,7 @@ export interface JsStatsChunk {
   reason?: string
   rendered: boolean
   sizes: Record<string, number>
-  origins: Array<JsOriginRecord>
+  origins?: Array<JsOriginRecord>
   moduleListId?: number
 }
 
@@ -1577,6 +1593,7 @@ export interface JsStatsOptions {
   chunkGroupChildren: boolean
   chunkGroups: boolean
   chunkModules: boolean
+  chunkOrigins?: boolean
   chunkRelations: boolean
   depth: boolean
   entrypoints: boolean | string
@@ -1621,6 +1638,12 @@ export interface JsTap {
 export interface JsVirtualFile {
   path: string
   content: string
+}
+
+export interface JsWorkerLoaderContext {
+  compilerId: CompilerId
+  compilationId: CompilationId
+  compilerThreadId: number
 }
 
 export interface KnownAssetInfo {
@@ -1985,6 +2008,12 @@ export declare function normalModuleGetResourceResolveData(module: Module): Read
 export declare function normalModuleGetUserRequest(module: Module): string
 
 export declare function normalModuleSetMatchResource(module: Module, value: string | undefined): void
+
+/** @internal */
+export declare enum OutputFileSystemKind {
+  Native = 'NativeFileSystem',
+  Noop = 'NoopFileSystem',
+}
 
 export interface PathWithInfo {
   path: string
@@ -2482,7 +2511,6 @@ export interface RawEvalDevToolModulePluginOptions {
 export interface RawExperiments {
   useInputFileSystem?: false | Array<RegExp>
   css?: boolean
-  newCache: false | RawNewCache
   deferImport: boolean
   sourceImport: boolean
   pureFunctions: boolean
@@ -2829,6 +2857,7 @@ export interface RawLoaderMetadata {
   cacheVersion?: string
   codeFilter?: string | RegExp
   parallel?: boolean
+  optionsSerialized?: Buffer
 }
 
 export interface RawManifestExposeOption {
@@ -2953,15 +2982,6 @@ export interface RawModuleRuleUse {
   metadata?: RawLoaderMetadata
 }
 
-export interface RawNewCache {
-  codeGeneration: boolean
-  module: boolean
-  devtool: boolean
-  loader: boolean
-  minimize: boolean
-  resolver: boolean
-}
-
 export interface RawNodeOption {
   dirname: string
   filename: string
@@ -3015,7 +3035,7 @@ export interface RawOptions {
   module: RawModuleOptions
   optimization: RawOptimizationOptions
   stats: RawStatsOptions
-  cache: boolean | { type: "memory" } | ({ type: "persistent" } & RawCacheOptionsPersistent)
+  cache: false | ({ type: "memory" } & RawCacheOptionsMemory) | ({ type: "persistent" } & RawCacheOptionsPersistent)
   snapshot: RawSnapshotOptions
   experiments: RawExperiments
   incremental?: false | { [key: string]: boolean }
@@ -3521,7 +3541,7 @@ export interface RegisterJsTaps {
   registerCompilerEmitTaps: (stages: Array<number>) => Array<{ function: (() => Promise<void>); stage: number; }>
   registerCompilerAfterEmitTaps: (stages: Array<number>) => Array<{ function: (() => Promise<void>); stage: number; }>
   registerCompilerAssetEmittedTaps: (stages: Array<number>) => Array<{ function: ((arg: JsAssetEmittedArgs) => Promise<void>); stage: number; }>
-  registerCompilationBuildModuleTaps: (stages: Array<number>) => Array<{ function: ((arg: Module) => void); stage: number; }>
+  registerCompilationBuildModuleTaps: (stages: Array<number>) => Array<{ function: ((module: Module, hasParallelLoaders: boolean) => void); stage: number; }>
   registerCompilationStillValidModuleTaps: (stages: Array<number>) => Array<{ function: ((arg: Module) => void); stage: number; }>
   registerCompilationSucceedModuleTaps: (stages: Array<number>) => Array<{ function: ((arg: Module) => void); stage: number; }>
   registerCompilationExecuteModuleTaps: (stages: Array<number>) => Array<{ function: ((arg: JsExecuteModuleArg) => void); stage: number; }>
@@ -3607,6 +3627,8 @@ export interface SourcePosition {
   line: number
   column?: number
 }
+
+export declare function subscribeJsTasks(ownerThreadId: number, runner: (request: JsLoaderRunRequest) => Promise<JsLoaderRunResult>, helpers: JsHelpers): void
 
 export declare function sync(path: string, request: string): ResolveResult
 

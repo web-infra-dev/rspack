@@ -25,10 +25,6 @@ pub struct BuildModuleGraphArtifact {
   ///
   /// This field will contain added dependencies, updated dependencies, removed dependencies.
   pub affected_dependencies: IncrementalInfo<DependencyId>,
-  /// The modules which mgm.issuer() has been updated in cutout::fix_issuers.
-  ///
-  /// This field is empty on the initial compilation.
-  pub issuer_update_modules: IdentifierSet,
   /// Main-graph cache session for the current build; never recovered or persisted.
   pub(crate) module_build_cache: Option<ModuleBuildCache>,
 
@@ -63,7 +59,6 @@ impl BuildModuleGraphArtifact {
     Self {
       affected_modules: Default::default(),
       affected_dependencies: Default::default(),
-      issuer_update_modules: Default::default(),
       module_build_cache: None,
       module_graph: Default::default(),
       factorization_artifact: Default::default(),
@@ -186,7 +181,7 @@ impl BuildModuleGraphArtifact {
     }
 
     self.affected_modules.mark_as_remove(module_identifier);
-    self.issuer_update_modules.remove(module_identifier);
+    self.module_to_lazy_make.revoke_module(module_identifier);
     self.module_graph.revoke_module(module_identifier)
   }
 
@@ -248,7 +243,6 @@ impl BuildModuleGraphArtifact {
   pub fn reset_temporary_data(&mut self) {
     self.affected_modules.reset();
     self.affected_dependencies.reset();
-    self.issuer_update_modules.clear();
     self.side_effects_state_artifact = Default::default();
 
     self.file_dependencies.reset_incremental_info();

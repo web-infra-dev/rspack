@@ -3,10 +3,11 @@ use std::sync::Arc;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
-  BoxModule, BuildContext, CodeGenerationResultBuilder, Compilation, CompilerOptions, Etag,
-  FactoryMetaStore, Module, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleExt,
-  ModuleFactory, ModuleFactoryCreateData, ModuleFactoryResult, ModuleGraph, ModuleLayer,
-  NeedBuildContext, RuntimeSpec, SourceType, impl_module_state, module_update_hash,
+  BoxModule, BuildCachePolicy, BuildContext, CodeGenerationResultBuilder, Compilation,
+  CompilerOptions, Etag, FactoryMetaStore, Module, ModuleBuildResultState,
+  ModuleCodeGenerationContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
+  ModuleFactoryResult, ModuleGraph, ModuleLayer, NeedBuildContext, RuntimeSpec, SourceType,
+  impl_module_state, module_update_hash,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
@@ -151,7 +152,7 @@ impl Module for CssModule {
     false
   }
 
-  fn build_cache_etag(&self, options: &CompilerOptions) -> Option<Etag> {
+  fn build_cache_policy(&self, options: &CompilerOptions) -> BuildCachePolicy {
     let mut hasher = RspackHasher::from(&options.output);
     std::hash::Hash::hash(
       &(
@@ -165,9 +166,9 @@ impl Module for CssModule {
       ),
       &mut hasher,
     );
-    Some(Etag::from(
+    BuildCachePolicy::Enabled(Some(Etag::from(
       hasher.digest(&options.output.hash_digest).encoded(),
-    ))
+    )))
   }
 
   async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {

@@ -26,6 +26,13 @@ export type {
   StatsModule,
 } from './stats/statsFactoryUtils';
 
+// Extractors can change the output options and still read raw chunk origins.
+function getFactoryBindingOptions(options: binding.JsStatsOptions) {
+  return options.chunks && !options.chunkOrigins
+    ? { ...options, chunkOrigins: true }
+    : options;
+}
+
 export class Stats {
   #inner: binding.JsStats;
   #compilation: Compilation;
@@ -123,7 +130,9 @@ export class Stats {
         }
         const innerStats = this.#getInnerByCompilation(compilation);
         options.warnings = false;
-        const innerStatsCompilation = innerStats.toJson(options);
+        const innerStatsCompilation = innerStats.toJson(
+          useDefaultStatsJson ? options : getFactoryBindingOptions(options),
+        );
         statsCompilationMap.set(compilation, innerStatsCompilation);
         return innerStatsCompilation;
       },
@@ -181,7 +190,9 @@ export class Stats {
           };
         }
         const innerStats = this.#getInnerByCompilation(compilation);
-        const innerStatsCompilation = innerStats.toJson(options);
+        const innerStatsCompilation = innerStats.toJson(
+          getFactoryBindingOptions(options),
+        );
         statsCompilationMap.set(compilation, innerStatsCompilation);
         return innerStatsCompilation;
       },

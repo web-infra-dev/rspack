@@ -693,12 +693,12 @@ impl Module for ConcatenatedModule {
     &ModuleType::JsEsm
   }
 
-  fn factory_meta(&self) -> Option<Arc<FactoryMeta>> {
+  fn factory_meta(&self) -> Option<FactoryMeta> {
     self.root_module_ctxt.factory_meta.get()
   }
 
   fn set_factory_meta(&self, v: FactoryMeta) {
-    self.root_module_ctxt.factory_meta.set(Some(Arc::new(v)));
+    self.root_module_ctxt.factory_meta.set(Some(v));
   }
 
   fn build_result(&self) -> &ModuleBuildResultState {
@@ -1048,8 +1048,7 @@ impl Module for ConcatenatedModule {
             && namespace_export_symbol.starts_with(NAMESPACE_OBJECT_EXPORT)
             && namespace_export_symbol.len() > NAMESPACE_OBJECT_EXPORT.len()
           {
-            let name =
-              Atom::from(namespace_export_symbol[NAMESPACE_OBJECT_EXPORT.len()..].to_string());
+            let name = Atom::from(&namespace_export_symbol[NAMESPACE_OBJECT_EXPORT.len()..]);
             name_allocator.insert(name.clone());
             info
               .internal_names
@@ -1164,11 +1163,7 @@ impl Module for ConcatenatedModule {
             let final_name = self.get_final_name(
               &binding_resolver,
               referenced_info_id,
-              match_info
-                .ids
-                .into_iter()
-                .map(|item| Atom::from(item.as_str()))
-                .collect::<Vec<_>>(),
+              match_info.ids,
               match_info.deferred_import,
               match_info.call,
               !match_info.direct_import || match_info.this_free,
@@ -2663,10 +2658,8 @@ impl ConcatenatedModule {
             info_id,
             raw_name: info
               .namespace_object_name
-              .as_ref()
-              .expect("should have raw name")
-              .as_str()
-              .into(),
+              .clone()
+              .expect("should have raw name"),
             ids: used_name,
           }),
           UsedName::Inlined(inlined) => Binding::Raw(RawBinding {

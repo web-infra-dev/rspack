@@ -91,7 +91,7 @@ impl CommonJsPlugin {
   }
 }
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, _ast: Program) -> Option<bool> {
     parser.build_info.module_exports_accessed =

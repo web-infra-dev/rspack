@@ -365,9 +365,13 @@ async fn asset_emitted(
 ) -> Result<()> {
   use rspack_fs::FilePermissions;
 
+  let output_fs = &compilation.output_filesystem;
+  if output_fs.is_noop() {
+    return Ok(());
+  }
+
   let content = info.source.source().into_string_lossy();
   if content.starts_with("#!") {
-    let output_fs = &compilation.output_filesystem;
     let permissions = FilePermissions::from_mode(0o755);
     output_fs
       .set_permissions(&info.target_path, permissions)

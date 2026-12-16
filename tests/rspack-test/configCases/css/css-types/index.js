@@ -1,6 +1,9 @@
 import './style.css';
 import * as style1 from './style1.local.css'
 import * as style2 from './style2.global.css'
+import globalStyles from './style2.global.css?default';
+import globalText from './style2.global.css?text';
+import nestedGlobalText from './style2.global.css?nested';
 import './style3.auto.css';
 import * as style3 from './style4.modules.css'
 
@@ -46,6 +49,20 @@ it("should compile type: css/global", () => {
     expect(style.getPropertyValue("color")).toBe("rgb(255, 0, 0)");
     expect(style2.class4).toBe('style2_global_css-class4');
     element.remove();
+});
+
+it("should apply rule-level namedExports to css/global", () => {
+    expect(globalStyles.class4).toBe(style2.class4);
+});
+
+it("should apply rule-level exportType to css/global", () => {
+    expect(globalText).toContain(".class3");
+    expect(globalText).toContain(`.${style2.class4}`);
+});
+
+it("should inherit the parent parser when a nested rule selects css/global", () => {
+    expect(nestedGlobalText).toContain(".class3");
+    expect(nestedGlobalText).toContain(`.${style2.class4}`);
 });
 
 it("should not parse css modules in type: css/auto", () => {
