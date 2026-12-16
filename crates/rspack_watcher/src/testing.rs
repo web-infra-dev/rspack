@@ -93,6 +93,19 @@ impl DirectoryAnalyzer {
     self.state.manager.links.aliases(target)
   }
 
+  /// Exercise single-root replacement even when the testing feature selects directory watches.
+  pub fn recursive_root_watcher(
+    &self,
+  ) -> impl FnMut(InternedPath) -> rspack_error::Result<()> + use<> {
+    let mut disk = crate::disk_watcher::DiskWatcher::new(true, None, Arc::clone(&self.trigger));
+    move |path| {
+      disk.watch(std::iter::once(crate::WatchPattern {
+        path,
+        mode: RecursiveMode::Recursive,
+      }))
+    }
+  }
+
   pub async fn update(
     &self,
     files: (Vec<InternedPath>, Vec<InternedPath>),

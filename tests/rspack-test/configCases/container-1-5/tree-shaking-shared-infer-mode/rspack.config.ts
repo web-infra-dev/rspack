@@ -1,7 +1,6 @@
 import { defineConfig } from '@rspack/cli';
 import { container } from '@rspack/core';
-import { fileURLToPath } from 'node:url';
-// eslint-disable-next-line node/no-unpublished-require
+
 const { ModuleFederationPlugin } = container;
 
 export default defineConfig({
@@ -33,9 +32,7 @@ export default defineConfig({
       exposes: {
         './App': './App.js',
       },
-      runtimePlugins: [
-        fileURLToPath(import.meta.resolve('./runtime-plugin.js')),
-      ],
+      runtimePlugins: ['./runtime-plugin.js', 'runtime-plugin'],
       shared: {
         '@scope-sc/ui-lib': {
           requiredVersion: '*',

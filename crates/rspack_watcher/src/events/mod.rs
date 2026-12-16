@@ -271,11 +271,26 @@ async fn process_accepted_event(
     clear_replaced_entry(manager, &target, matches!(origin, EventOrigin::Scan));
   }
 
-  let PresentUpdate::Proceed {
-    scan_new_subdir: needs_new_subdir_scan,
-  } = update_present_entry(manager, &target, &entry, origin, appeared)
-  else {
-    return None;
+  let retargeted = if entry.is_symlink
+    && !entry.effective_dir
+    && matches!(origin, EventOrigin::Disk { .. } | EventOrigin::Injected)
+    && let Some(owner) = &manager.file_link_owner
+    && let Some(dir) = &target.owner
+    && manager
+      .get(dir)
+      .is_some_and(|dw| dw.entry_subscribers().has_file(path))
+  {
+    let (done, result) = tokio::sync::oneshot::channel();
+    let op = crate::WatcherOp::RefreshFileLink(path.clone(), done);
+    owner.upgrade().is_some_and(|tx| tx.send(op).is_ok()) && result.await == Ok(true)
+  } else {
+    false
+  };
+  let needs_new_subdir_scan = match update_present_entry(manager, &target, &entry, origin, appeared)
+  {
+    PresentUpdate::Proceed { scan_new_subdir } => scan_new_subdir,
+    PresentUpdate::Skip if retargeted => false,
+    PresentUpdate::Skip => return None,
   };
 
   let mut recovery = RecoveryAccumulator::default();

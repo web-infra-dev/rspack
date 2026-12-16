@@ -24,6 +24,19 @@ export default {
 		};
 	},
 	async check(stats) {
+		const options = { all: false, chunks: true };
+		const { compilation } = stats;
+		const raw = compilation.__internal_getInner().getStats().toJson(
+			compilation.createStatsOptions(options, {})
+		);
+		expect(raw.chunks.length).toBeGreaterThan(0);
+		for (const chunk of raw.chunks) {
+			expect(chunk.origins).toBeUndefined();
+		}
+		const withOrigins = stats.toJson({ ...options, chunkOrigins: true });
+		const asyncChunk = withOrigins.chunks.find(chunk => chunk.names.includes("chunkB"));
+		expect(asyncChunk.origins).toMatchObject([{ request: "./b" }]);
+
 		const statsChunks = stats?.toJson({
 			assets: true,
 			modules: true,
@@ -47,5 +60,15 @@ export default {
 		expect(string).toContain(`./fixtures/b.js X.X bytes [built] [code generated]`);
 		expect(string).toContain(`chunk (runtime: main) main.js (main) X.X bytes (javascript) X.X KiB (runtime) [entry] [rendered]`);
 		expect(string).toContain(`./fixtures/chunk-b.js X.X bytes [built] [code generated]`);
+
+		compilation.hooks.statsNormalize.tap("RemoveChunkOrigins", options => {
+			delete options.chunkOrigins;
+		});
+		const withoutOrigins = stats.toJson(options);
+		expect(withoutOrigins.chunks.length).toBeGreaterThan(0);
+		for (const chunk of withoutOrigins.chunks) {
+			expect(chunk).not.toHaveProperty("origins");
+		}
+		expect(stats.toString(options)).toContain("chunkB.js");
 	}
 };

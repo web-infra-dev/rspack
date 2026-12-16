@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use cow_utils::CowUtils;
 use napi::{
   Either, Env, JsValue,
-  bindgen_prelude::{Buffer, FromNapiValue, Function, JsValuesTupleIntoVec, Promise},
+  bindgen_prelude::{Buffer, FnArgs, FromNapiValue, Function, JsValuesTupleIntoVec, Promise},
 };
 use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
 use rspack_core::{
@@ -37,7 +37,7 @@ use rspack_core::{
   ContextModuleFactoryAfterResolve, ContextModuleFactoryAfterResolveHook,
   ContextModuleFactoryBeforeResolve, ContextModuleFactoryBeforeResolveHook, ExecuteModuleId,
   ExternalModuleChunkCondition, ExternalModuleChunkConditionHook, Module, ModuleFactoryCreateData,
-  ModuleId, ModuleIdentifier, ModuleIdsArtifact, NormalModuleCreateData,
+  ModuleId, ModuleIdentifier, ModuleIdsArtifact, NormalModule, NormalModuleCreateData,
   NormalModuleFactoryAfterResolve, NormalModuleFactoryAfterResolveHook,
   NormalModuleFactoryBeforeResolve, NormalModuleFactoryBeforeResolveHook,
   NormalModuleFactoryCreateModule, NormalModuleFactoryCreateModuleHook,
@@ -566,7 +566,7 @@ pub struct RegisterJsTaps {
   )]
   pub register_compiler_asset_emitted_taps: RegisterFunction,
   #[napi(
-    ts_type = "(stages: Array<number>) => Array<{ function: ((arg: Module) => void); stage: number; }>"
+    ts_type = "(stages: Array<number>) => Array<{ function: ((module: Module, hasParallelLoaders: boolean) => void); stage: number; }>"
   )]
   pub register_compilation_build_module_taps: RegisterFunction,
   #[napi(
@@ -818,7 +818,7 @@ define_register!(
 /* Compilation Hooks */
 define_register!(
   RegisterCompilationBuildModuleTaps,
-  tap = CompilationBuildModuleTap<ModuleObject, ()> @ CompilationBuildModuleHook,
+  tap = CompilationBuildModuleTap<FnArgs<(ModuleObject, bool)>, ()> @ CompilationBuildModuleHook,
   cache = true,
   kind = RegisterJsTapKind::CompilationBuildModule,
   skip = true,
@@ -1287,9 +1287,15 @@ impl CompilationBuildModule for CompilationBuildModuleTap {
     _compilation_id: CompilationId,
     module: &mut BoxModule,
   ) -> rspack_error::Result<()> {
+    let has_parallel_loaders = module
+      .downcast_ref::<NormalModule>()
+      .is_some_and(NormalModule::has_parallel_js_loaders);
     self
       .function
-      .call_with_sync(ModuleObject::with_mut(module.as_mut(), compiler_id))
+      .call_with_sync(FnArgs::from((
+        ModuleObject::with_mut(module.as_mut(), compiler_id),
+        has_parallel_loaders,
+      )))
       .await
   }
 

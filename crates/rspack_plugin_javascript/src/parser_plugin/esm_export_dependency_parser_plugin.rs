@@ -214,8 +214,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         .as_ref()
         .and_then(|info| info.exported_enums.get(local_id).cloned());
       let variable = CompatibilityPlugin::update_nested_binding_declaration(parser, local_id);
-      let this_free =
-        local_export_this_free(parser, local_id, variable.as_ref().unwrap_or(local_id));
+      let this_free = local_export_this_free(parser, local_id);
 
       let range = DependencyRange::from(statement_span);
       let loc = parser.to_dependency_location(range);

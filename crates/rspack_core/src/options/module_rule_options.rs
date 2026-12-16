@@ -181,6 +181,10 @@ fn merge_parser_options_with_local(
       (ParserOptions::CssModule(a), ParserOptions::CssModule(b)) => {
         ParserOptions::CssModule(a.merge_from(b))
       }
+      // A nested css/global rule can inherit a css/module or css/auto parent's parser.
+      (ParserOptions::CssModule(a), ParserOptions::CssAutoOrModule(b)) => {
+        ParserOptions::CssAutoOrModule(CssAutoOrModuleParserOptions::from(a).merge_from(b))
+      }
       (ParserOptions::CssAutoOrModule(a), ParserOptions::CssAutoOrModule(b)) => {
         ParserOptions::CssAutoOrModule(a.merge_from(b))
       }
