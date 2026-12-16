@@ -325,13 +325,12 @@ async fn process_accepted_event(
   }
 
   let retargeted = if entry.is_symlink
-    && !entry.effective_dir
     && matches!(origin, EventOrigin::Disk { .. } | EventOrigin::Injected)
     && let Some(owner) = &manager.file_link_owner
     && let Some(dir) = &target.owner
     && manager
       .get(dir)
-      .is_some_and(|dw| dw.entry_subscribers().has_file(path))
+      .is_some_and(|dw| dw.entry_subscribers().has_explicit_file(path))
   {
     let (done, result) = tokio::sync::oneshot::channel();
     let op = crate::WatcherOp::RefreshFileLink(path.clone(), done);

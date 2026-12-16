@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
   FsEventKind,
-  directory_watcher::WatcherSubKind,
+  directory_watcher::{DirectoryWatcher, WatcherSubKind},
   link_resolver::LinkResolver,
   paths::{LogicalPath, TargetPath, TargetPathSet, TargetRef},
   watcher_manager::normalize_dir_path,
@@ -106,39 +106,43 @@ impl FileLinkTarget {
 
 impl SubscriptionState {
   pub(crate) async fn refresh_file_link(&self, path: InternedPath) -> Option<SubscriptionDelta> {
-    let logical = LogicalPath::new(path);
-    let old = self.lock_logical().files.get(&logical)?.clone();
-    if !matches!(old.hops(), [hop] if hop.same_spelling_as(&logical)) {
-      return None;
-    }
+    let dir = DirectoryWatcher::owner(&path)?;
+    let files = self
+      .manager
+      .get(&dir)?
+      .entry_subscribers()
+      .file_logical_paths(&path);
     let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
-    let resolved = batch.resolver.as_mut()?.resolve(logical.as_interned());
-    let target_state = FileLinkTarget::classify(&logical, &resolved)?;
-    let new = match target_state {
-      FileLinkTarget::Unreachable => Resolution::Resolved(Arc::new(ResolvedTargets {
-        target: None,
-        hops: old.hops().to_vec(),
-      })),
-      FileLinkTarget::Present | FileLinkTarget::Missing => {
-        batch.filter_targets(&logical, false, &resolved).await
+    let mut changed = false;
+    let mut dangling_link = None;
+    for logical in files {
+      let Some(old) = self.lock_logical().files.get(&logical).cloned() else {
+        continue;
+      };
+      if !matches!(old.hops(), [hop] if hop.as_interned() == &path) {
+        continue;
       }
-    };
-    if new.hops() != old.hops() || new.target(&logical) == old.target(&logical) {
+      let Some((new, target_state)) = batch.resolve_file_link(&logical, &old).await else {
+        continue;
+      };
+      if !changed {
+        self.reset();
+        changed = true;
+      }
+      if let Some(target) = new.target(&logical) {
+        batch.attach_entry_target(target, WatcherSubKind::File, &logical, batch.start_ms);
+        if matches!(target_state, FileLinkTarget::Missing) {
+          dangling_link = Some((target.to_owned(), logical.clone()));
+        }
+      }
+      if let Some(target) = old.target(&logical) {
+        batch.detach_entry_target(LogicalEntryKind::File, target.to_owned(), &logical);
+      }
+      self.lock_logical().files.insert(logical, new);
+    }
+    if !changed {
       return None;
     }
-
-    self.reset();
-    let mut dangling_link = None;
-    if let Some(target) = new.target(&logical) {
-      batch.attach_entry_target(target, WatcherSubKind::File, &logical, batch.start_ms);
-      if matches!(target_state, FileLinkTarget::Missing) {
-        dangling_link = Some((target.to_owned(), logical.clone()));
-      }
-    }
-    if let Some(target) = old.target(&logical) {
-      batch.detach_entry_target(LogicalEntryKind::File, target.to_owned(), &logical);
-    }
-    self.lock_logical().files.insert(logical, new);
     batch.prune_removed(false).await;
     Some(SubscriptionDelta {
       dirs_to_scan: batch.dirs_to_scan,
@@ -149,6 +153,28 @@ impl SubscriptionState {
 }
 
 impl<'a> UpdateBatch<'a> {
+  async fn resolve_file_link(
+    &mut self,
+    logical: &LogicalPath,
+    old: &Resolution,
+  ) -> Option<(Resolution, FileLinkTarget)> {
+    let resolved = self.resolver.as_mut()?.resolve(logical.as_interned());
+    let target_state = FileLinkTarget::classify(logical, &resolved)?;
+    let new = match target_state {
+      FileLinkTarget::Unreachable => Resolution::Resolved(Arc::new(ResolvedTargets {
+        target: None,
+        hops: old.hops().to_vec(),
+      })),
+      FileLinkTarget::Present | FileLinkTarget::Missing => {
+        self.filter_targets(logical, false, &resolved).await
+      }
+    };
+    if new.hops() != old.hops() || new.target(logical) == old.target(logical) {
+      return None;
+    }
+    Some((new, target_state))
+  }
+
   pub(super) fn new(state: &'a SubscriptionState, start_ms: u64) -> Self {
     Self {
       state,

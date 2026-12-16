@@ -556,6 +556,20 @@ impl EntrySubscriberTable {
       .is_some_and(EntrySubscribers::has_file)
   }
 
+  pub(crate) fn has_explicit_file(&self, target: &InternedPath) -> bool {
+    self.entries.get(target).is_some_and(|subs| match &subs.0 {
+      EntrySubscribersInner::Single(sub) => sub.kind == WatcherSubKind::File,
+      EntrySubscribersInner::Many(map) => map.file_count > 0,
+    })
+  }
+
+  pub(crate) fn file_logical_paths(&self, target: &InternedPath) -> Vec<LogicalPath> {
+    self
+      .entries
+      .get(target)
+      .map_or_else(Vec::new, |subs| subs.logical_paths_matching(MASK_FILE))
+  }
+
   pub(crate) fn has_missing(&self, target: &(impl Borrow<InternedPath> + ?Sized)) -> bool {
     self
       .entries
