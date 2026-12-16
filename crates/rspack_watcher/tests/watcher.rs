@@ -423,6 +423,25 @@ fn collect_time_info_entries_advances_a_context_for_an_edit_inside_it() {
   );
 }
 
+fn watch_before_replacement(
+  helper: &mut helpers::TestHelper,
+) -> (std::sync::mpsc::Receiver<helpers::Event>, u64) {
+  // Keep the original outside the scan's accuracy window so no initial change
+  // for "a" can be processed against the replacement's older mtime.
+  let now = std::time::SystemTime::now();
+  for (name, age) in [("a", 60), ("staged", 3600)] {
+    std::fs::write(helper.join(name), name).expect("write fixture");
+    set_modified(helper.join(name), now - std::time::Duration::from_secs(age))
+      .expect("age fixture");
+  }
+  let rx = watch!(helper, "a");
+  let (initial, _) = helper.wait_for_files(&["a", "staged"]);
+  let TimeInfoEntry::Entry { timestamp, .. } = helper.time_info_entry(&initial, "staged") else {
+    panic!("expected the staged file");
+  };
+  (rx, *timestamp)
+}
+
 /// A live event stamps the file safe as of the moment it was observed,
 /// whatever mtime the new content carries (watchpack's
 /// `setFileTime(initial = false)`): a file swapped for a copy that kept an
@@ -433,19 +452,11 @@ fn collect_time_info_entries_stamps_a_live_event_with_the_observed_time() {
     aggregate_timeout: Some(100),
     ..Default::default()
   });
-  helper.file("a");
-
-  let an_hour = std::time::Duration::from_secs(3600);
-  let staged = helper.join("a.staged");
-  std::fs::write(&staged, b"restored").unwrap();
-  set_modified(&staged, std::time::SystemTime::now() - an_hour).unwrap();
-  let rx = watch!(helper, "a");
-  helper.wait_for_files(&["a", "a.staged"]);
-
+  let (rx, replacement) = watch_before_replacement(&mut helper);
   let edited_at = now_millis();
-  std::fs::rename(&staged, helper.join("a")).unwrap();
+  std::fs::rename(helper.join("staged"), helper.join("a")).unwrap();
   helper.wait_for_change(&rx, "a", "a", |entry| {
-    matches!(entry, Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp + an_hour.as_millis() as u64 / 2 < edited_at)
+    matches!(entry, Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp == replacement)
   });
 
   let entry = helper
@@ -459,8 +470,9 @@ fn collect_time_info_entries_stamps_a_live_event_with_the_observed_time() {
   else {
     panic!("swapped file is an Entry: {entry:?}");
   };
+  assert_eq!(timestamp, replacement);
   assert!(
-    timestamp + an_hour.as_millis() as u64 / 2 < edited_at,
+    timestamp + 1_800_000 < edited_at,
     "timestamp {timestamp} carries the swapped-in file's old mtime"
   );
   assert!(
@@ -551,26 +563,12 @@ fn collect_time_info_entries_nulls_a_moved_away_context_and_its_files() {
 fn edit_while_paused(
   helper: &mut helpers::TestHelper,
 ) -> std::sync::mpsc::Receiver<helpers::Event> {
-  let now = std::time::SystemTime::now();
-  for (name, age) in [("a", 3600), ("staged", 1800)] {
-    helper.file(name);
-    set_modified(helper.join(name), now - std::time::Duration::from_secs(age))
-      .expect("age fixture");
-  }
-  let rx = watch!(helper, "a");
-  let (initial, _) = helper.wait_for_files(&["a", "staged"]);
-  let TimeInfoEntry::Entry {
-    timestamp: replacement,
-    ..
-  } = helper.time_info_entry(&initial, "staged")
-  else {
-    panic!("expected the staged file");
-  };
+  let (rx, replacement) = watch_before_replacement(helper);
   helper.pause();
   let edited = helper.join("a");
   std::fs::rename(helper.join("staged"), &edited).expect("replace paused file");
   helper.wait_for_snapshot(|files, _| {
-    matches!(entry(files, &edited), Some(TimeInfoEntry::Entry { timestamp, .. }) if timestamp == replacement)
+    matches!(entry(files, &edited), Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp == replacement)
   });
   let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
   while !helper.peek_aggregated().0.contains(edited.as_str()) {
