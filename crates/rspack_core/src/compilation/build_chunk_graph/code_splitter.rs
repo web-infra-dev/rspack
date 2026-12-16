@@ -2892,16 +2892,22 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       })
       .filter_map(|entry| entry)
       .collect::<IdentifierMap<_>>();
-    self.conditional_modules = self
-      .prepared_connection_map
-      .iter()
-      .filter_map(|(module, connections)| {
-        connections
-          .iter()
-          .any(|connection| connection.has_conditional_imports(mg))
-          .then_some(*module)
-      })
-      .collect();
+    // Only incremental chunk graph reuse revalidates conditional imports.
+    if compilation
+      .incremental
+      .passes_enabled(IncrementalPasses::BUILD_CHUNK_GRAPH)
+    {
+      self.conditional_modules = self
+        .prepared_connection_map
+        .iter()
+        .filter_map(|(module, connections)| {
+          connections
+            .iter()
+            .any(|connection| connection.has_conditional_imports(mg))
+            .then_some(*module)
+        })
+        .collect();
+    }
 
     let mut prepared_blocks_map = DependenciesBlockIdentifierMap::<
       Vec<AsyncDependenciesBlockIdentifier>,
