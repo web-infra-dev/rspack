@@ -1,41 +1,5 @@
 use std::simd::{Simd, cmp::SimdPartialOrd};
 
-pub(super) fn can_skip(patterns: &[&str]) -> bool {
-  // Leave small dictionaries to Aho-Corasick's packed literal search.
-  if patterns.len() <= 64 {
-    return false;
-  }
-
-  // Aho-Corasick can also use memchr when at most three distinct bytes
-  // cover every pattern. Each bit represents one of the first 128 patterns.
-  // A sample can only rule out this optimization. Check length and alphabet
-  // on every pattern, including those outside the sample.
-  let mut coverage = [0u128; 16];
-  for (i, pattern) in patterns.iter().enumerate() {
-    if pattern.len() < 8 {
-      return false;
-    }
-    let bit = 1u128.checked_shl(i as u32).unwrap_or(0);
-    for byte in pattern.bytes() {
-      let digit = match byte {
-        b'0'..=b'9' => byte - b'0',
-        b'a'..=b'f' => byte - b'a' + 10,
-        _ => return false,
-      };
-      coverage[digit as usize] |= bit;
-    }
-  }
-  let all = u128::MAX >> (128 - patterns.len().min(128));
-  for (i, &a) in coverage.iter().enumerate() {
-    for (j, &b) in coverage[..i].iter().enumerate() {
-      if coverage[..j].iter().any(|&c| a | b | c == all) {
-        return false;
-      }
-    }
-  }
-  true
-}
-
 /// Every match needs at least eight consecutive lowercase hex bytes.
 /// Stop at the first candidate and let Aho-Corasick handle the rest.
 pub(super) fn skip(bytes: &[u8]) -> usize {

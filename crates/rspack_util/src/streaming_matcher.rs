@@ -4,10 +4,32 @@ use std::io::{self, Write};
 
 use aho_corasick::{AhoCorasick, Input, Match};
 
+/// Non-overlapping search over an input window.
+pub trait MatchFinder {
+  /// Length in bytes of the longest possible match.
+  fn max_pattern_len(&self) -> usize;
+
+  /// Visit matches starting before the exclusive limit, even when they end after it.
+  fn for_each_match(&self, input: Input<'_>, limit: usize, on_match: impl FnMut(Match));
+}
+
+impl MatchFinder for AhoCorasick {
+  fn max_pattern_len(&self) -> usize {
+    self.max_pattern_len()
+  }
+
+  fn for_each_match(&self, input: Input<'_>, limit: usize, on_match: impl FnMut(Match)) {
+    self
+      .find_iter(input)
+      .take_while(|m| m.start() < limit)
+      .for_each(on_match)
+  }
+}
+
 /// Preserve leftmost match selection across arbitrary write boundaries. A suffix
 /// at least as long as the longest pattern stays pending until more input arrives.
-pub struct StreamingMatcher<'a, F> {
-  matcher: &'a AhoCorasick,
+pub struct StreamingMatcher<'a, F, M = AhoCorasick> {
+  matcher: &'a M,
   on_match: F,
   buffer: Vec<u8>,
   capacity: usize,
@@ -16,8 +38,8 @@ pub struct StreamingMatcher<'a, F> {
   last_match_end: Option<usize>,
 }
 
-impl<'a, F: FnMut(Match)> StreamingMatcher<'a, F> {
-  pub fn new(matcher: &'a AhoCorasick, on_match: F) -> Self {
+impl<'a, F: FnMut(Match), M: MatchFinder> StreamingMatcher<'a, F, M> {
+  pub fn new(matcher: &'a M, on_match: F) -> Self {
     let capacity = (64 * 1024).max(matcher.max_pattern_len().saturating_mul(2) + 1);
     Self {
       matcher,
@@ -45,18 +67,13 @@ impl<'a, F: FnMut(Match)> StreamingMatcher<'a, F> {
         .len()
         .saturating_sub(self.matcher.max_pattern_len().max(1))
     };
-    for found in self
-      .matcher
-      .find_iter(Input::new(&self.buffer).span(self.start - self.offset..self.buffer.len()))
-    {
-      if found.start() >= limit {
-        break;
-      }
+    let input = Input::new(&self.buffer).span(self.start - self.offset..self.buffer.len());
+    self.matcher.for_each_match(input, limit, |found| {
       let end = self.offset + found.end();
       // Match the iterator's suppression of an empty match abutting the
       // previous match, including when the two appear in different windows.
       if found.is_empty() && self.last_match_end == Some(end) {
-        continue;
+        return;
       }
       (self.on_match)(Match::new(
         found.pattern(),
@@ -64,7 +81,7 @@ impl<'a, F: FnMut(Match)> StreamingMatcher<'a, F> {
       ));
       self.last_match_end = Some(end);
       self.start = end;
-    }
+    });
     let consumed = limit.max(self.start - self.offset).min(self.buffer.len());
     self.buffer.drain(..consumed);
     self.offset += consumed;
@@ -72,7 +89,7 @@ impl<'a, F: FnMut(Match)> StreamingMatcher<'a, F> {
   }
 }
 
-impl<F: FnMut(Match)> Write for StreamingMatcher<'_, F> {
+impl<F: FnMut(Match), M: MatchFinder> Write for StreamingMatcher<'_, F, M> {
   fn write(&mut self, mut bytes: &[u8]) -> io::Result<usize> {
     let len = bytes.len();
     while !bytes.is_empty() {

@@ -8,7 +8,7 @@ const prefix = `_${'前😀'.repeat(1024)}${'x'.repeat(12)}`;
 const suffix = '后🌐'.repeat(1024);
 
 export default defineConfig(
-  [false, true].map((withEmptyHash) => ({
+  ['hex', 'large', 'empty'].map((scenario) => ({
     mode: 'production',
     entry: {},
     devtool: false,
@@ -25,7 +25,13 @@ export default defineConfig(
                 replacements.set(digit.repeat(length), 'unused');
               }
             }
-            if (withEmptyHash) {
+            if (scenario === 'large') {
+              // Cross the 128 KiB DFA limit while keeping the shared trie small.
+              for (let i = 0; i < 128; i++) {
+                replacements.set(i.toString(16).padStart(1024, '0'), 'unused');
+              }
+            }
+            if (scenario === 'empty') {
               // After the shared UTF-8 prefix of 😄 and 😀, the first empty
               // match is inside 😀 and must be ignored during replacement.
               replacements.set('😄', 'unused');
