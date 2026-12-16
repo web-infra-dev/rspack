@@ -43,6 +43,8 @@ const externalAlias: Rspack.Externals = ({ request }, callback) => {
   return callback();
 };
 
+const keepNames = { keep_fnames: true, keep_classnames: true };
+
 const commonLibConfig: LibConfig = {
   format: 'esm',
   syntax: ['es2023'],
@@ -65,10 +67,14 @@ const commonLibConfig: LibConfig = {
       js: true,
       jsOptions: {
         minimizerOptions: {
-          // preserve variable name and disable minify for easier debugging
-          mangle: false,
+          mangle: {
+            ...keepNames,
+            // replaceBinding matches this helper in the emitted bundles.
+            reserved: ['__rspack_createRequire_require'],
+          },
           minify: false,
           compress: {
+            ...keepNames,
             // enable to compress import.meta.url shims in top level scope
             toplevel: true,
             // keep debugger so we can debug in the debug terminal without need to search in minified dist
