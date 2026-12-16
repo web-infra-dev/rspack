@@ -330,3 +330,41 @@ async fn cyclic_references() {
     .map(|p| p.full_path());
   assert_eq!(resolved_path, Ok(f.join("b/src/index.ts")));
 }
+
+// `clone_with_options` shares the cache with the original resolver, so a
+// tsconfig cached under one `references` setting must not be served to a
+// clone that uses another.
+#[tokio::test]
+async fn clone_with_options_respects_references() {
+  let f = super::fixture_root().join("tsconfig/cases/project_references");
+  let options = |references| ResolveOptions {
+    tsconfig: Some(TsconfigOptions {
+      config_file: f.join("app"),
+      references,
+    }),
+    ..ResolveOptions::default()
+  };
+
+  let disabled = Resolver::new(options(TsconfigReferences::Disabled));
+  let auto = disabled.clone_with_options(options(TsconfigReferences::Auto));
+
+  // Populate the shared cache through the resolver without references first.
+  let resolved = disabled
+    .resolve(&f.join("project_a"), "@/index.ts")
+    .await
+    .map(|p| p.full_path());
+  assert_eq!(resolved, Ok(f.join("app/aliased/index.ts")));
+
+  let resolved = auto
+    .resolve(&f.join("project_a"), "@/index.ts")
+    .await
+    .map(|p| p.full_path());
+  assert_eq!(resolved, Ok(f.join("project_a/aliased/index.ts")));
+
+  // The original resolver is unaffected by the clone's load.
+  let resolved = disabled
+    .resolve(&f.join("project_a"), "@/index.ts")
+    .await
+    .map(|p| p.full_path());
+  assert_eq!(resolved, Ok(f.join("app/aliased/index.ts")));
+}

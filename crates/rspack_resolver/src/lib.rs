@@ -97,7 +97,7 @@ use rustc_hash::{FxBuildHasher, FxHashSet};
 pub use crate::package_json::PackageJsonData;
 use crate::{
   alias_trie::AliasTrie,
-  cache::{Cache, CachedPath},
+  cache::{Cache, CachedPath, TsconfigScope},
   context::ResolveContext as Ctx,
   package_json::{ExportsKeys, ImportsExportsEntry, ImportsExportsKind, ImportsExportsMap},
   path::{PathUtil, SLASH_START},
@@ -1614,38 +1614,48 @@ impl ResolverInner {
     let fut = async move {
       self
         .cache
-        .tsconfig(root, path, ctx, |mut tsconfig, ctx| async move {
-          let directory = self.cache.value(tsconfig.directory());
-          tracing::trace!(tsconfig = ?tsconfig, "load_tsconfig");
+        .tsconfig(
+          root,
+          if root {
+            TsconfigScope::Root(references)
+          } else {
+            TsconfigScope::Extended
+          },
+          path,
+          ctx,
+          |mut tsconfig, ctx| async move {
+            let directory = self.cache.value(tsconfig.directory());
+            tracing::trace!(tsconfig = ?tsconfig, "load_tsconfig");
 
-          // Extend tsconfig
-          self
-            .merge_tsconfig_extends(&mut tsconfig, &directory, extends_chain, ctx)
-            .await?;
+            // Extend tsconfig
+            self
+              .merge_tsconfig_extends(&mut tsconfig, &directory, extends_chain, ctx)
+              .await?;
 
-          // Load project references
-          match references {
-            TsconfigReferences::Disabled => {
-              tsconfig.references.drain(..);
+            // Load project references
+            match references {
+              TsconfigReferences::Disabled => {
+                tsconfig.references.drain(..);
+              }
+              TsconfigReferences::Auto => {}
+              TsconfigReferences::Paths(paths) => {
+                tsconfig.references = paths
+                  .iter()
+                  .map(|path| ProjectReference {
+                    path: path.clone(),
+                    tsconfig: None,
+                  })
+                  .collect();
+              }
             }
-            TsconfigReferences::Auto => {}
-            TsconfigReferences::Paths(paths) => {
-              tsconfig.references = paths
-                .iter()
-                .map(|path| ProjectReference {
-                  path: path.clone(),
-                  tsconfig: None,
-                })
-                .collect();
-            }
-          }
-          let mut visited = FxHashSet::default();
-          self
-            .load_references(&mut tsconfig, &mut visited, ctx)
-            .await?;
+            let mut visited = FxHashSet::default();
+            self
+              .load_references(&mut tsconfig, &mut visited, ctx)
+              .await?;
 
-          Ok(tsconfig)
-        })
+            Ok(tsconfig)
+          },
+        )
         .await
     };
     Box::pin(fut)
@@ -1684,6 +1694,7 @@ impl ResolverInner {
           .cache
           .tsconfig(
             /* root */ true,
+            TsconfigScope::Reference,
             &reference_tsconfig_path,
             ctx,
             |mut reference_tsconfig, ctx| {
