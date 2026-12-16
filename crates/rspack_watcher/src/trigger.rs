@@ -8,6 +8,7 @@ use crate::{
   analyzer::{Analyzer, RecommendedAnalyzer},
   disk_watcher::DiskWatcher,
   events::{EventOrigin, process_watch_event},
+  paths::LogicalPath,
   watcher_manager::WatcherManager,
 };
 
@@ -16,6 +17,7 @@ enum TriggerMessage {
     path: InternedPath,
     kind: FsEventKind,
     origin: EventOrigin,
+    retargeted_links: Box<[LogicalPath]>,
   },
   Attached {
     dep: InternedPath,
@@ -53,7 +55,12 @@ impl Trigger {
             break;
           }
           match msg {
-            TriggerMessage::Event { path, kind, origin } => {
+            TriggerMessage::Event {
+              path,
+              kind,
+              origin,
+              retargeted_links,
+            } => {
               let disk_watcher_arc = disk_watcher
                 .as_deref()
                 .and_then(OnceLock::get)
@@ -65,6 +72,7 @@ impl Trigger {
                 kind,
                 origin,
                 disk_watcher_arc.as_ref(),
+                &retargeted_links,
               )
               .await
               {
@@ -98,6 +106,7 @@ impl Trigger {
       path: path.clone(),
       kind,
       origin: EventOrigin::Injected,
+      retargeted_links: Box::default(),
     });
   }
 
@@ -108,6 +117,7 @@ impl Trigger {
       path: path.clone(),
       kind,
       origin: EventOrigin::Disk { appeared },
+      retargeted_links: Box::default(),
     });
   }
 
@@ -117,6 +127,20 @@ impl Trigger {
       path: path.clone(),
       kind,
       origin: EventOrigin::Scan,
+      retargeted_links: Box::default(),
+    });
+  }
+
+  pub(crate) fn on_scanned_removal_after_retarget(
+    &self,
+    path: &InternedPath,
+    links: Vec<LogicalPath>,
+  ) {
+    let _ = self.pending.send(TriggerMessage::Event {
+      path: path.clone(),
+      kind: FsEventKind::Remove,
+      origin: EventOrigin::Scan,
+      retargeted_links: links.into_boxed_slice(),
     });
   }
 

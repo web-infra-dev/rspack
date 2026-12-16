@@ -159,6 +159,7 @@ pub(crate) struct SubscriptionDelta {
   #[cfg(feature = "testing")]
   pub(crate) added_missing: Vec<LogicalPath>,
   pub(crate) dirs_to_scan: Vec<InternedPath>,
+  pub(crate) dangling_link: Option<(TargetPath, LogicalPath)>,
   pub(crate) attach_events: Vec<AttachEvent>,
   pub(crate) deferred_prune: Vec<InternedPath>,
 }

@@ -115,16 +115,24 @@ pub(super) fn handle_remove_event(
   manager: &Arc<WatcherManager>,
   analyzer: &Arc<RecommendedAnalyzer>,
   target: &EventTarget<'_>,
+  retargeted_links: &[LogicalPath],
   options: RemoveOptions,
 ) -> Option<ResolvedEvents> {
-  let direct_logical_deps = clear_removed_target(manager, target, options);
+  let mut direct_logical_deps = clear_removed_target(manager, target, options);
+  // A retargeted link already reported a change. Its absent target should
+  // only notify ancestors if another subscription needs the initial removal.
+  if !retargeted_links.is_empty() {
+    direct_logical_deps.retain(|dep| !retargeted_links.contains(dep));
+  }
   let mut acc = RemoveAccumulator::collect_direct(
     manager,
     target,
     direct_logical_deps,
     options.initial_missing,
   );
-  propagate_removed_ancestors(manager, analyzer, target, options.now, &mut acc);
+  if retargeted_links.is_empty() || !acc.associated.is_empty() {
+    propagate_removed_ancestors(manager, analyzer, target, options.now, &mut acc);
+  }
 
   if options.is_scan {
     analyzer.invalidate_path(target.path);
