@@ -84,6 +84,10 @@ impl CachedSource {
     &self.inner
   }
 
+  pub(crate) fn hash_cache(&self) -> &OnceLock<u64> {
+    &self.cache.hash
+  }
+
   fn get_or_init_chunks(&self) -> &[&str] {
     self.cache.chunks.get_or_init(|| {
       let mut chunks = Vec::new();
@@ -274,7 +278,7 @@ impl Clone for CachedSource {
 
 impl Hash for CachedSource {
   fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-    (self.cache.hash.get_or_init(|| {
+    (self.hash_cache().get_or_init(|| {
       let mut hasher = FxHasher::default();
       self.inner.hash(&mut hasher);
       hasher.finish()
