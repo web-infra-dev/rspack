@@ -342,9 +342,11 @@ async function executeWorkerLoaders({
     }
 
     if (pendingLogs.length > 0) {
-      await channel
-        .send(RequestType.FlushLogs, compilationId, pendingLogs)
-        .catch(() => {});
+      try {
+        await channel.send(RequestType.FlushLogs, compilationId, pendingLogs);
+      } catch (err) {
+        console.warn('Failed to flush parallel loader logs:', err);
+      }
     }
 
     const dependencies = getDependencies();
