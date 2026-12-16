@@ -210,14 +210,11 @@ pub async fn process_modules_runtime_requirements(
     .collect();
   let tasks = rayon::current_num_threads().saturating_mul(4).max(1);
   let batch_size = (module_identifiers.len() / tasks).max(1);
-  let module_results = rspack_parallel::scope::<_, Result<Vec<_>>>(|token| {
+  let module_results = rspack_parallel::scope::<_, Vec<Result<_>>>(|token| {
     for batch in module_identifiers.chunks(batch_size) {
       let s = unsafe { token.used((compilation_ref, &plugin_driver, batch)) };
       s.spawn(move |(compilation, plugin_driver, batch)| async move {
-        let mut batch_results: Vec<Result<(ModuleIdentifier, RuntimeSpecMap<RuntimeGlobals>)>> =
-          Vec::with_capacity(batch.len());
-        for module_identifier in batch {
-          let module = *module_identifier;
+        let process_module = async |module| {
           let mut map = RuntimeSpecMap::new();
           let runtimes = compilation
             .build_chunk_graph_artifact
@@ -287,9 +284,13 @@ pub async fn process_modules_runtime_requirements(
               .await?;
             map.set(runtime.clone(), runtime_requirements);
           }
-          batch_results.push(Ok((module, map)));
+          Ok((module, map))
+        };
+        let mut batch_results = Vec::with_capacity(batch.len());
+        for &module in batch {
+          batch_results.push(process_module(module).await);
         }
-        Ok::<Vec<_>, rspack_error::Error>(batch_results)
+        batch_results
       });
     }
   })
@@ -298,11 +299,9 @@ pub async fn process_modules_runtime_requirements(
   .map(|r| r.to_rspack_result())
   .collect::<Result<Vec<_>>>()?;
 
-  for batch in module_results {
-    for entry in batch? {
-      let (module, map) = entry?;
-      ChunkGraph::set_module_runtime_requirements(compilation, module, map);
-    }
+  for entry in module_results.into_iter().flatten() {
+    let (module, map) = entry?;
+    ChunkGraph::set_module_runtime_requirements(compilation, module, map);
   }
   logger.time_end(start);
   Ok(())
