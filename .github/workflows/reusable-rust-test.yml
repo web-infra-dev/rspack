@@ -138,7 +138,7 @@ jobs:
         array:
           - runner: ${{ vars.LINUX_SELF_HOSTED_RUNNER_LABELS || '"ubuntu-22.04"' }}
           - runner: ${{ '"windows-latest"' }}
-          - runner: ${{ '"macos-latest"' }}
+          - runner: ${{ vars.MAC_SELF_HOSTED_RUNNER_LABELS || '"macos-latest"' }}
     needs: [check-changed]
     if: ${{ needs.check-changed.outputs.code_changed == 'true' }}
     steps:
