@@ -1446,7 +1446,7 @@ export interface JsStatsChunk {
   reason?: string
   rendered: boolean
   sizes: Record<string, number>
-  origins: Array<JsOriginRecord>
+  origins?: Array<JsOriginRecord>
   moduleListId?: number
 }
 
@@ -1593,6 +1593,7 @@ export interface JsStatsOptions {
   chunkGroupChildren: boolean
   chunkGroups: boolean
   chunkModules: boolean
+  chunkOrigins?: boolean
   chunkRelations: boolean
   depth: boolean
   entrypoints: boolean | string
