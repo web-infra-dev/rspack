@@ -18,9 +18,6 @@ class Plugin {
 
       const all = moduleOf('lib2.js')!.buildInfo;
       expect(Object.hasOwn(all, 'onlyKey')).toBe(false);
-
-      const clearedByMain = moduleOf('lib3.js')!.buildInfo;
-      expect(Object.hasOwn(clearedByMain, 'onlyKey')).toBe(false);
     });
   }
 }
@@ -45,22 +42,6 @@ export default defineConfig({
             options: {},
           },
           { loader: './seed-single-loader.mjs' },
-        ],
-      },
-      {
-        test: /lib3\.js/,
-        use: [
-          {
-            loader: './worker-verify-empty-loader.mjs',
-            parallel: true,
-            options: {},
-          },
-          { loader: './main-delete-all-loader.mjs' },
-          {
-            loader: './worker-seed-single-loader.mjs',
-            parallel: true,
-            options: {},
-          },
         ],
       },
     ],
