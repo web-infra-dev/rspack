@@ -1,3 +1,4 @@
+mod literal;
 mod parser;
 mod utils;
 mod walk_data;
@@ -5,7 +6,7 @@ mod walk_data;
 use std::sync::Arc;
 
 use itertools::Itertools;
-use parser::DefineParserPlugin;
+pub(crate) use parser::DefineParserPlugin;
 use rspack_core::{
   Compilation, CompilationParams, CompilerCompilation, ModuleType, NormalModuleFactoryParser,
   ParserAndGenerator, ParserOptions, Plugin,
@@ -16,7 +17,10 @@ use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 
-use self::walk_data::WalkData;
+pub(crate) use self::{
+  literal::DefineLiteral,
+  walk_data::{DefinedValue, WalkData},
+};
 use crate::parser_and_generator::JavaScriptParserAndGenerator;
 
 pub(crate) const VALUE_DEP_PREFIX: &str = "rspack/DefinePlugin ";
@@ -119,7 +123,7 @@ async fn nmf_parser(
   if module_type.is_js_like()
     && let Some(parser) = parser.downcast_mut::<JavaScriptParserAndGenerator>()
   {
-    parser.add_parser_plugin(Box::new(DefineParserPlugin::new(self.walk_data.clone())));
+    parser.add_define_plugin(&self.walk_data);
   }
   Ok(())
 }

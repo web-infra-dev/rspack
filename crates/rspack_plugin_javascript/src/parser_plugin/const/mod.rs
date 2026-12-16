@@ -33,7 +33,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
     expression: ConditionalExpression,
   ) -> Option<bool> {
     let ast = parser.ast.ast;
-    let param = parser.evaluate_expression(expression.test(ast));
+    let param = parser.evaluate_condition(expression.test(ast));
     if let Some(bool) = param.as_bool() {
       if !param.could_have_side_effects() {
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(

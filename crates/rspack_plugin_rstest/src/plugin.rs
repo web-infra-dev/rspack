@@ -595,6 +595,9 @@ async fn nmf_parser(
       .and_then(|options| options.commonjs_magic_comments)
       .unwrap_or(false);
 
+    if self.options.hoist_mock_module {
+      parser.keep_define_dead_functions();
+    }
     parser.add_parser_plugin(Box::new(RstestParserPlugin::new(
       crate::parser_plugin::RstestParserPluginOptions {
         module_path_name: self.options.module_path_name,

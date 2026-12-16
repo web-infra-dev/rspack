@@ -53,7 +53,7 @@ use crate::{
   },
   utils::eval::{self, BasicEvaluatedExpression},
   visitors::{
-    ParsedJavaScriptAst, PatternIdentifier, ScanDependenciesResult,
+    DefineDce, ParsedJavaScriptAst, PatternIdentifier, ScanDependenciesResult,
     dependency::parser::location_advancer::DependencyLocationAdvancer,
     scope_info::{
       BindingState, ScopeInfoDB, ScopeInfoId, SymbolBinding, TagInfo, TagInfoId, VariableInfo,
@@ -545,6 +545,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) dependencies_in_branch_guard: Option<FxHashMap<DependencyRange, DependencyId>>,
   pub(crate) current_branch_guard: Option<DependencyBranchGuard>,
   this_free: ThisFreeState,
+  pub(crate) define_dce: Option<&'parser DefineDce>,
 }
 
 impl<'parser> JavascriptParser<'parser> {
@@ -699,6 +700,7 @@ impl<'parser> JavascriptParser<'parser> {
       ast,
       synthetic_asts: Vec::new(),
       active_synthetic_ast: None,
+      define_dce: None,
       javascript_options,
       source,
       errors,
@@ -1753,6 +1755,41 @@ impl<'parser> JavascriptParser<'parser> {
       None => BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi())
         .with_expression_ast(Some(expr), self.active_synthetic_ast),
     }
+  }
+
+  pub(crate) fn evaluate_condition(&mut self, expr: Expr) -> BasicEvaluatedExpression<'parser> {
+    if self.active_synthetic_ast.is_none()
+      && let Some(value) = self
+        .define_dce
+        .and_then(|define_dce| define_dce.condition(expr.node_id()))
+    {
+      let span = expr.span(self.ast.ast);
+      return value
+        .to_evaluated(span.real_lo(), span.real_hi())
+        .with_expression_ast(Some(expr), None);
+    }
+    self.evaluate_expression(expr)
+  }
+
+  pub(crate) fn replace_define_dead_function(
+    &mut self,
+    node: NodeId,
+    replacement: impl FnOnce(&Ast<'parser>) -> String,
+  ) -> bool {
+    if self.active_synthetic_ast.is_some()
+      || !self
+        .define_dce
+        .is_some_and(|define_dce| define_dce.is_dead_function(node))
+    {
+      return false;
+    }
+    let ast = self.ast.ast;
+    let span = ast.span(node);
+    self.add_presentational_dependency(Arc::new(ConstDependency::new(
+      (span.real_lo(), span.real_hi()).into(),
+      replacement(ast).into_boxed_str(),
+    )));
+    true
   }
 
   fn add_synthetic_ast(&mut self, ast: &'parser ParsedJavaScriptAst<'parser>) -> usize {

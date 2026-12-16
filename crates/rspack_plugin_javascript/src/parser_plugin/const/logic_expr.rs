@@ -13,7 +13,7 @@ pub fn expression_logic_operator(
   let ast = scanner.ast.ast;
   let operator = expr.operator(ast);
   if matches!(operator, LogicalOperator::And | LogicalOperator::Or) {
-    let param = scanner.evaluate_expression(expr.left(ast));
+    let param = scanner.evaluate_condition(expr.left(ast));
     let boolean = param.as_bool();
     let boolean = boolean?;
     let keep_right = if boolean {
@@ -41,7 +41,7 @@ pub fn expression_logic_operator(
     }
     Some(keep_right)
   } else if operator == LogicalOperator::NullishCoalescing {
-    let param = scanner.evaluate_expression(expr.left(ast));
+    let param = scanner.evaluate_condition(expr.left(ast));
     if let Some(keep_right) = param.as_nullish() {
       if !param.could_have_side_effects() && keep_right {
         scanner.add_presentational_dependency(Arc::new(ConstDependency::new(

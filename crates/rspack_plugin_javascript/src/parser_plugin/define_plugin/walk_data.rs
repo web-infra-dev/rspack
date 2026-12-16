@@ -6,12 +6,13 @@ use std::{
 use itertools::Itertools as _;
 use regex::Regex;
 use rspack_error::Diagnostic;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Map, Value, json};
 use swc_next_ecma_ast::Span;
 
 use super::{
-  ConflictingValuesError, DefineValue,
+  ConflictingValuesError, DefineValue, VALUE_DEP_PREFIX,
+  literal::{DefineLiteral, OpaqueDefineNames},
   utils::{code_to_string, gen_const_dep},
 };
 use crate::{
@@ -49,6 +50,7 @@ type OnTypeof = dyn Fn(&DefineRecord, &mut JavascriptParser, u32 /* start */, u3
 pub struct DefineRecord {
   name: Arc<str>,
   code: Value,
+  literal: Option<DefineLiteral>,
   pub on_evaluate_typeof: Option<Box<OnEvaluateTypeof>>,
   pub on_expression: Option<Box<OnExpression>>,
   pub on_typeof: Option<Box<OnTypeof>>,
@@ -82,6 +84,7 @@ impl DefineRecord {
   fn from_code(name: Arc<str>, code: Value) -> DefineRecord {
     Self {
       name,
+      literal: DefineLiteral::from_code(&code),
       code,
       on_evaluate_typeof: None,
       on_expression: None,
@@ -203,6 +206,14 @@ pub struct WalkData {
   pub define_record: FxHashMap<Arc<str>, DefineRecord>,
   pub typeof_define_record: FxHashMap<Arc<str>, DefineRecord>,
   pub object_define_record: FxHashMap<Arc<str>, ObjectDefineRecord>,
+  pub(crate) literal_roots: FxHashSet<Arc<str>>,
+  pub(crate) literal_import_meta: bool,
+  pub(crate) opaque_names: OpaqueDefineNames,
+}
+
+pub(crate) enum DefinedValue<'a> {
+  Literal(&'a DefineLiteral),
+  Opaque,
 }
 
 impl WalkData {
@@ -210,7 +221,63 @@ impl WalkData {
     let mut data = Self::default();
     data.setup_value_cache(definitions.iter(), "".into());
     data.setup_record(definitions);
+    data.setup_literals();
     data
+  }
+
+  fn setup_literals(&mut self) {
+    for (key, record) in self.define_record.iter().chain(&self.typeof_define_record) {
+      if record.literal.is_none() {
+        self.opaque_names.collect(&record.code);
+      } else if key.starts_with("import.meta.") {
+        self.literal_import_meta = true;
+      } else if let Some(root) = key.split('.').next() {
+        self.literal_roots.insert(root.into());
+      }
+    }
+    for record in self.object_define_record.values() {
+      self.opaque_names.collect(&record.object);
+    }
+  }
+
+  pub(crate) fn defined_value(&self, name: &str) -> Option<DefinedValue<'_>> {
+    if let Some(record) = self.define_record.get(name) {
+      return Some(
+        record
+          .literal
+          .as_ref()
+          .map_or(DefinedValue::Opaque, DefinedValue::Literal),
+      );
+    }
+    self
+      .object_define_record
+      .contains_key(name)
+      .then_some(DefinedValue::Opaque)
+  }
+
+  pub(crate) fn defined_typeof(&self, name: &str) -> Option<Option<DefineLiteral>> {
+    if let Some(record) = self.define_record.get(name) {
+      return Some(
+        record
+          .literal
+          .as_ref()
+          .map(|literal| DefineLiteral::String(literal.type_of().into())),
+      );
+    }
+    if let Some(record) = self.typeof_define_record.get(name) {
+      return Some(record.literal.clone());
+    }
+    self
+      .object_define_record
+      .contains_key(name)
+      .then(|| Some(DefineLiteral::String("object".into())))
+  }
+
+  pub(crate) fn value_dependency(&self, key: &str) -> Option<(String, String)> {
+    self
+      .tiling_definitions
+      .get(key)
+      .map(|value| (format!("{VALUE_DEP_PREFIX}{key}"), value.clone()))
   }
 
   fn setup_value_cache<'d, 's>(

@@ -144,7 +144,7 @@ pub fn statement_if<'p>(
   statement: IfStatement,
 ) -> Option<bool> {
   let ast = scanner.ast.ast;
-  let param = scanner.evaluate_expression(statement.test(ast));
+  let param = scanner.evaluate_condition(statement.test(ast));
   let boolean = param.as_bool()?;
   if !param.could_have_side_effects() {
     scanner.add_presentational_dependency(Arc::new(ConstDependency::new(

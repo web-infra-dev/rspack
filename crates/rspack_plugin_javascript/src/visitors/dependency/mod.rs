@@ -1,4 +1,5 @@
 mod context_dependency_helper;
+mod define_dce;
 mod parser;
 mod util;
 
@@ -19,6 +20,7 @@ pub(crate) use self::parser::{
 };
 pub use self::{
   context_dependency_helper::{ContextModuleScanResult, create_context_dependency},
+  define_dce::DefineDce,
   parser::{
     AllowedMemberTypes, AtomMembers, CallExpressionInfo, CallHooksName,
     DestructuringAssignmentProperties, DestructuringAssignmentProperty, ExportedVariableInfo,
@@ -62,6 +64,7 @@ pub fn scan_dependencies(
   parser_plugins: &mut Vec<BoxJavascriptParserPlugin>,
   parse_meta: ParseMeta,
   parser_runtime_requirements: &ParserRuntimeRequirementsData,
+  define_dce: Option<&DefineDce>,
 ) -> Result<ScanDependenciesResult, Vec<Diagnostic>> {
   let javascript_options = module_parser_options
     .and_then(|p| p.get_javascript())
@@ -94,6 +97,7 @@ pub fn scan_dependencies(
     parse_meta,
     parser_runtime_requirements,
   );
+  parser.define_dce = define_dce;
 
   parser.walk_program(ast.program);
   parser.into_results()
