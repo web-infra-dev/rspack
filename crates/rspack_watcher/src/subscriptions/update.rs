@@ -69,6 +69,37 @@ pub(super) struct UpdateBatch<'a> {
   prune_candidates: PruneCandidates,
 }
 
+impl SubscriptionState {
+  pub(crate) async fn refresh_file_link(&self, path: InternedPath) -> Option<SubscriptionDelta> {
+    let logical = LogicalPath::new(path);
+    let old = self.lock_logical().files.get(&logical)?.clone();
+    if !matches!(old.hops(), [hop] if hop.same_spelling_as(&logical))
+      || !logical.as_path().is_file()
+    {
+      return None;
+    }
+    let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
+    let new = batch.resolve_targets(&logical, false).await;
+    if new.hops() != old.hops() || new.target(&logical) == old.target(&logical) {
+      return None;
+    }
+
+    self.reset();
+    if let Some(target) = new.target(&logical) {
+      batch.attach_entry_target(target, WatcherSubKind::File, &logical, batch.start_ms);
+    }
+    if let Some(target) = old.target(&logical) {
+      batch.detach_entry_target(LogicalEntryKind::File, target.to_owned(), &logical);
+    }
+    self.lock_logical().files.insert(logical, new);
+    batch.prune_removed(false).await;
+    Some(SubscriptionDelta {
+      dirs_to_scan: batch.dirs_to_scan,
+      ..Default::default()
+    })
+  }
+}
+
 impl<'a> UpdateBatch<'a> {
   pub(super) fn new(state: &'a SubscriptionState, start_ms: u64) -> Self {
     Self {
