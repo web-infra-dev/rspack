@@ -1,6 +1,9 @@
 use napi::bindgen_prelude::Either3;
-use rspack_core::{AdditionalData, LoaderContext, NormalModuleLoaderStartYielding, RunnerContext};
-use rspack_error::{Result, ToStringResultToRspackResultExt};
+use rspack_core::{
+  AdditionalData, LoaderContext, LoaderExecutionKind, NormalModuleLoaderStartYielding,
+  RunnerContext,
+};
+use rspack_error::{Result, ToStringResultToRspackResultExt, error};
 use rspack_hook::plugin_hook;
 use rspack_loader_runner::State as LoaderState;
 use rustc_hash::FxHashMap as HashMap;
@@ -9,6 +12,7 @@ use super::{
   JsLoaderRspackPlugin, JsLoaderRspackPluginInner, JsLoaderRunRequest, JsLoaderRunResult,
   JsLoaderRunState, context::SerializedLoaderData,
 };
+use crate::js_tasks::{JsTask, LoaderTask, dispatcher_for_owner};
 
 impl JsLoaderRspackPlugin {
   async fn update_loaders_without_pitch(&self, list: Vec<String>) {
@@ -38,42 +42,105 @@ impl JsLoaderRspackPlugin {
   }
 }
 
+fn use_parallel_v2() -> bool {
+  false
+}
+
+fn is_parallel_js_loader(
+  item: &rspack_loader_runner::LoaderItem<RunnerContext>,
+  parallel_v2_enabled: bool,
+) -> bool {
+  parallel_v2_enabled
+    && matches!(
+      item.execution_kind(),
+      LoaderExecutionKind::JavaScript { parallel: true }
+    )
+}
+
 #[plugin_hook(NormalModuleLoaderStartYielding for JsLoaderRspackPlugin,tracing=false)]
 pub(crate) async fn loader_yield(
   &self,
   loader_context: &mut LoaderContext<RunnerContext>,
 ) -> Result<()> {
+  let chain = loader_context
+    .current_chain()
+    .expect("yield requires a current execution chain");
+  let chain_start = chain.start;
+  let chain_end = chain.end;
+  debug_assert!(
+    loader_context.loader_items[chain_start]
+      .execution_kind()
+      .is_javascript()
+  );
+  let parallel_v2_enabled = use_parallel_v2();
   let is_pitching = loader_context.state() == LoaderState::Pitching;
+  let current = loader_context.loader_index as usize;
+  let is_parallel =
+    is_parallel_js_loader(&loader_context.loader_items[current], parallel_v2_enabled);
+  let execution_span = if is_pitching {
+    let mut end = current + 1;
+    while end < chain_end
+      && is_parallel_js_loader(&loader_context.loader_items[end], parallel_v2_enabled)
+        == is_parallel
+    {
+      end += 1;
+    }
+    current..end
+  } else {
+    let mut start = current;
+    while start > chain_start
+      && is_parallel_js_loader(&loader_context.loader_items[start - 1], parallel_v2_enabled)
+        == is_parallel
+    {
+      start -= 1;
+    }
+    start..(current + 1)
+  };
   // Skip a JavaScript execution span when no remaining loader needs pitching.
   if is_pitching {
     let loaders_without_pitch = self.loaders_without_pitch.read().await;
-    let end = loader_context
-      .current_chain()
-      .expect("pitching requires a current execution chain")
-      .end;
-    let start = loader_context.loader_index as usize;
-    let needs_pitch = loader_context.loader_items[start..end]
+    let needs_pitch = loader_context.loader_items[current..execution_span.end]
       .iter()
       .any(|loader| {
         !loader.pitch_executed() && !loaders_without_pitch.contains(loader.path().as_str())
       });
     if !needs_pitch {
-      for loader in &mut loader_context.loader_items[start..end] {
+      for loader in &mut loader_context.loader_items[current..execution_span.end] {
         loader.set_pitch_executed();
       }
-      loader_context.loader_index = end as i32;
+      loader_context.loader_index = execution_span.end as i32;
       return Ok(());
     }
   }
 
-  let chain = loader_context
-    .current_chain()
-    .expect("yield requires a current execution chain");
-  let request = JsLoaderRunRequest::try_from_loader_context(loader_context, chain, None, false)?;
   let JsLoaderRunResult {
     mut state,
     mut effects,
-  } = self.run_loader(request).await?;
+  } = if is_parallel {
+    let (task, reply) = LoaderTask::try_from_loader_context(
+      loader_context,
+      execution_span,
+      self.compiler_thread_id,
+      self.worker_options.as_ref(),
+    )?;
+    let dispatcher = dispatcher_for_owner(self.compiler_thread_id)
+      .ok_or_else(|| error!("No parallel loader workers are available"))?;
+    dispatcher.dispatch_worker(JsTask::Loader(task));
+    reply
+      .await
+      .map_err(|_| error!("Parallel loader task was cancelled"))??
+  } else {
+    let needs_serialization = loader_context.loader_items[..execution_span.start]
+      .iter()
+      .any(|item| is_parallel_js_loader(item, parallel_v2_enabled));
+    let request = JsLoaderRunRequest::try_from_loader_context(
+      loader_context,
+      execution_span,
+      None,
+      needs_serialization,
+    )?;
+    self.run_loader(request).await?
+  };
 
   // Own returned additionalData references before checking errors so they drop cleanly.
   let additional_data = {
