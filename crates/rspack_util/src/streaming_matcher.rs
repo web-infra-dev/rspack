@@ -38,8 +38,15 @@ pub struct StreamingMatcher<'a, F, M = AhoCorasick> {
   last_match_end: Option<usize>,
 }
 
+impl<'a, F: FnMut(Match)> StreamingMatcher<'a, F> {
+  pub fn new(matcher: &'a AhoCorasick, on_match: F) -> Self {
+    Self::with_match_finder(matcher, on_match)
+  }
+}
+
 impl<'a, F: FnMut(Match), M: MatchFinder> StreamingMatcher<'a, F, M> {
-  pub fn new(matcher: &'a M, on_match: F) -> Self {
+  /// Scan a stream with a custom match finder.
+  pub fn with_match_finder(matcher: &'a M, on_match: F) -> Self {
     let capacity = (64 * 1024).max(matcher.max_pattern_len().saturating_mul(2) + 1);
     Self {
       matcher,

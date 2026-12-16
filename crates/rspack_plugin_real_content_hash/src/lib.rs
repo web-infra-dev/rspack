@@ -368,7 +368,7 @@ impl<'a> AssetData<'a> {
     if inner.as_any().is::<DevToolCodeSource>() || inner.as_any().is::<DevToolMapSource>() {
       let scan_source = edited.unwrap_or(inner);
       let mut matches = Vec::new();
-      let mut stream = StreamingMatcher::new(matcher, |found| {
+      let mut stream = StreamingMatcher::with_match_finder(matcher, |found| {
         record_hash(found);
         matches.push(found);
       });

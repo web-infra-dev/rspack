@@ -60,6 +60,11 @@ export default defineConfig(
                   new RawSource(`${prefix}${short}`),
                 );
                 compilation.emitAsset(
+                  'cross-block.txt',
+                  // The only hex run spans two full blocks, split after three bytes.
+                  new RawSource(`${prefix}${short}${suffix}`),
+                );
+                compilation.emitAsset(
                   'table.txt',
                   new RawSource(`${prefix}${long}${short}:${long}${suffix}`),
                   { contenthash: long },
@@ -75,6 +80,9 @@ export default defineConfig(
                 expect(
                   compilation.getAsset('single.txt')?.source.source(),
                 ).toBe(`${prefix}short`);
+                expect(
+                  compilation.getAsset('cross-block.txt')?.source.source(),
+                ).toBe(`${prefix}short${suffix}`);
                 expect(compilation.getAsset('table.txt')?.source.source()).toBe(
                   `${prefix}longshort:long${suffix}`,
                 );
