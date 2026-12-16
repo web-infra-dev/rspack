@@ -876,14 +876,71 @@ impl ModuleGraph {
     &mut self,
     tasks: Vec<(ModuleGraphConnectionId, ModuleIdentifier)>,
   ) {
-    for (connection_id, original_module_identifier) in tasks {
-      let mut connection = self
-        .connection_by_id(&connection_id)
-        .expect("should have connection")
-        .clone();
-      connection.id = self.next_connection_id();
-      connection.original_module_identifier = Some(original_module_identifier);
-      self.insert_connection(connection);
+    if tasks.is_empty() {
+      return;
+    }
+    let first_connection_id = *self.next_connection_id();
+    let copies = tasks
+      .par_iter()
+      .enumerate()
+      .map(|(index, (connection_id, original_module_identifier))| {
+        let mut connection = self
+          .connection_by_id(connection_id)
+          .expect("should have connection")
+          .clone();
+        let id = ModuleGraphConnectionId::from(
+          first_connection_id
+            .checked_add(u32::try_from(index).expect("connection count should fit in u32"))
+            .expect("too many module graph connections"),
+        );
+        connection.id = id;
+        connection.original_module_identifier = Some(*original_module_identifier);
+        (
+          id,
+          *connection.module_identifier(),
+          *original_module_identifier,
+          connection,
+        )
+      })
+      .collect::<Vec<_>>();
+
+    let mut updates: IdentifierMap<(Vec<ModuleGraphConnectionId>, Vec<ModuleGraphConnectionId>)> =
+      IdentifierMap::default();
+    for (id, target_module_identifier, original_module_identifier, connection) in copies {
+      self.inner.connections.insert(id, connection);
+      updates
+        .entry(original_module_identifier)
+        .or_default()
+        .0
+        .push(id);
+      updates
+        .entry(target_module_identifier)
+        .or_default()
+        .1
+        .push(id);
+    }
+
+    let changed = updates
+      .into_par_iter()
+      .map(|(module_identifier, (outgoing, incoming))| {
+        let mut mgm = self
+          .module_graph_module_by_identifier(&module_identifier)
+          .expect("should have mgm")
+          .clone();
+        for connection_id in outgoing {
+          mgm.add_outgoing_connection(connection_id);
+        }
+        for connection_id in incoming {
+          mgm.add_incoming_connection(connection_id);
+        }
+        (module_identifier, mgm)
+      })
+      .collect::<Vec<_>>();
+    for (module_identifier, mgm) in changed {
+      self
+        .inner
+        .module_graph_modules
+        .insert(module_identifier, mgm);
     }
   }
 
