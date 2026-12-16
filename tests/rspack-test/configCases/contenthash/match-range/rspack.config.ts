@@ -3,11 +3,12 @@ import { type Compiler, rspack } from '@rspack/core';
 
 const short = 'aabbccdd';
 const long = `${short}eeff`;
-const prefix = '前😀'.repeat(1024);
+// The hash starts at byte 13 of a 16-byte block that starts inside an emoji.
+const prefix = `_${'前😀'.repeat(1024)}${'x'.repeat(12)}`;
 const suffix = '后🌐'.repeat(1024);
 
 export default defineConfig(
-  [false, true].map((withEmptyHash) => ({
+  ['hex', 'large', 'empty'].map((scenario) => ({
     mode: 'production',
     entry: {},
     devtool: false,
@@ -18,7 +19,19 @@ export default defineConfig(
           compiler.hooks.thisCompilation.tap('Test', (compilation) => {
             const { RawSource } = compiler.webpack.sources;
             const replacements = new Map([[short, 'short']]);
-            if (withEmptyHash) {
+            // Exercise the hex prefix scan with a large, mixed-length dictionary.
+            for (const digit of '0123456789abcdef') {
+              for (let length = 8; length <= 12; length++) {
+                replacements.set(digit.repeat(length), 'unused');
+              }
+            }
+            if (scenario === 'large') {
+              // Cross the 128 KiB DFA limit while keeping the shared trie small.
+              for (let i = 0; i < 128; i++) {
+                replacements.set(i.toString(16).padStart(1024, '0'), 'unused');
+              }
+            }
+            if (scenario === 'empty') {
               // After the shared UTF-8 prefix of 😄 and 😀, the first empty
               // match is inside 😀 and must be ignored during replacement.
               replacements.set('😄', 'unused');
@@ -43,7 +56,13 @@ export default defineConfig(
                 });
                 compilation.emitAsset(
                   'single.txt',
-                  new RawSource(`😀${short}`),
+                  // The last five bytes of the match are in the partial tail.
+                  new RawSource(`${prefix}${short}`),
+                );
+                compilation.emitAsset(
+                  'cross-block.txt',
+                  // The only hex run spans two full blocks, split after three bytes.
+                  new RawSource(`${prefix}${short}${suffix}`),
                 );
                 compilation.emitAsset(
                   'table.txt',
@@ -60,7 +79,10 @@ export default defineConfig(
               () => {
                 expect(
                   compilation.getAsset('single.txt')?.source.source(),
-                ).toBe('😀short');
+                ).toBe(`${prefix}short`);
+                expect(
+                  compilation.getAsset('cross-block.txt')?.source.source(),
+                ).toBe(`${prefix}short${suffix}`);
                 expect(compilation.getAsset('table.txt')?.source.source()).toBe(
                   `${prefix}longshort:long${suffix}`,
                 );
