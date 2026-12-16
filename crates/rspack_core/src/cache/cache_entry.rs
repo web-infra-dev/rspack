@@ -3,8 +3,8 @@ use rspack_cacheable::{
   with::{As, AsPreset},
 };
 use rspack_sources::{
-  BoxSource, Source, SourceMap,
-  cacheable::{CacheableSourceMap, SourceContentIndices},
+  BoxSource, SourceMap,
+  cacheable::{CacheableSourceMap, SourceMapInput},
 };
 
 #[cacheable]
@@ -28,21 +28,21 @@ pub struct CachedExtractedComments {
 pub struct CachedSourceMapDevToolPluginEntry {
   #[cacheable(with=As<CacheableSourceMap>)]
   map: SourceMap,
-  content_indices: Option<SourceContentIndices>,
+  content_indices: Vec<u32>,
 }
 
 impl CachedSourceMapDevToolPluginEntry {
   pub fn new(
-    source: &dyn Source,
+    input: &SourceMapInput,
     map: &SourceMap,
     persistent: bool,
     no_sources: bool,
   ) -> Option<Self> {
     let mut map = map.clone();
     let content_indices = if persistent && !no_sources && !map.sources_content().is_empty() {
-      Some(SourceContentIndices::new(source, &map)?)
+      input.content_indices(&map)?
     } else {
-      None
+      Vec::new()
     };
     if persistent || no_sources {
       map.set_sources_content(Vec::new());
@@ -55,10 +55,10 @@ impl CachedSourceMapDevToolPluginEntry {
     })
   }
 
-  pub fn restore(&self, source: &dyn Source) -> Option<SourceMap> {
+  pub fn restore(&self, input: &SourceMapInput) -> Option<SourceMap> {
     let mut map = self.map.clone();
-    if let Some(indices) = &self.content_indices {
-      map.set_sources_content(indices.restore(source)?);
+    if !self.content_indices.is_empty() {
+      input.restore_contents(&mut map, &self.content_indices)?;
     }
     Some(map)
   }

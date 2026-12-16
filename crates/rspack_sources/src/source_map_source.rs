@@ -105,9 +105,13 @@ impl SourceMapSource {
     &self.source_map
   }
 
-  /// Borrow the original source text. Cloning the returned `BytesStr` shares its storage.
-  pub fn original_source(&self) -> Option<&BytesStr> {
+  pub(crate) fn shared_original_source(&self) -> Option<&BytesStr> {
     self.original_source.as_ref()
+  }
+
+  /// Get the original source code.
+  pub fn original_source(&self) -> Option<&str> {
+    self.original_source.as_deref()
   }
 
   /// Get the inner source map.
@@ -228,7 +232,7 @@ impl<'source, 'value> SourceMapSourceChunks<'source, 'value> {
       value,
       name: &source.name,
       source_map: &source.source_map,
-      original_source: source.original_source(),
+      original_source: source.original_source.as_ref(),
       inner_source_map: source.inner_source_map.as_ref(),
       remove_original_source: source.remove_original_source,
     }

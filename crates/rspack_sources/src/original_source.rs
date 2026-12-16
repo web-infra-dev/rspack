@@ -55,8 +55,12 @@ impl OriginalSource {
     &self.name
   }
 
-  /// Borrow the source text. Cloning the returned `BytesStr` shares its storage.
-  pub fn value(&self) -> &BytesStr {
+  pub(crate) fn shared_value(&self) -> &BytesStr {
+    &self.value
+  }
+
+  /// Get the value as a shared string reference.
+  pub fn value(&self) -> &str {
     &self.value
   }
 }

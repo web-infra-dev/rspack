@@ -1,7 +1,7 @@
 //! Cacheable source types for serialization/deserialization.
 #![allow(missing_docs)]
 
-mod source_content_indices;
+mod source_map_input;
 
 use bytes_str::BytesStr;
 use rkyv::{
@@ -11,7 +11,7 @@ use rkyv::{
   string::{ArchivedString, StringResolver},
   with::{ArchiveWith, DeserializeWith, Map, SerializeWith},
 };
-pub use source_content_indices::{SourceContentIndices, source_map_input_hash};
+pub use source_map_input::SourceMapInput;
 use triomphe::ThinArc;
 
 use crate::{

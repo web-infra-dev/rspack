@@ -1,6 +1,6 @@
 use std::{
   borrow::Cow,
-  hash::{BuildHasher, Hasher},
+  hash::BuildHasher,
   sync::{Arc, LazyLock},
 };
 
@@ -10,13 +10,13 @@ use futures::future::BoxFuture;
 use itertools::Itertools;
 use regex::Regex;
 use rspack_core::{
-  AssetInfo, CacheFacade, CacheOptions, CacheValue, Chunk, ChunkUkey, Compilation,
-  CompilationAsset, CompilationProcessAssets, Etag, Filename, Logger, PathData, Plugin,
+  AssetInfo, CacheFacade, CacheValue, Chunk, ChunkUkey, Compilation, CompilationAsset,
+  CompilationProcessAssets, Etag, Filename, Logger, PathData, Plugin,
   cache::CachedSourceMapDevToolPluginEntry,
   incremental::IncrementalPasses,
   rspack_sources::{
     BoxSource, DevToolCodeSource, DevToolMapSource, MapOptions, RawStringSource, Source, SourceExt,
-    SourceMap, cacheable::source_map_input_hash, update_content_hash,
+    SourceMap, cacheable::SourceMapInput, update_content_hash,
   },
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt, error};
@@ -29,7 +29,7 @@ use rspack_util::{
   node_path::NodePath,
   source_map::SourceMapKind,
 };
-use rustc_hash::{FxBuildHasher, FxHashMap as HashMap, FxHashSet as HashSet, FxHasher};
+use rustc_hash::{FxBuildHasher, FxHashMap as HashMap, FxHashSet as HashSet};
 use url::Url;
 
 use crate::{
@@ -320,51 +320,11 @@ type ReferenceToSourceNameMapping = FxIndexMap<SourceReference, SourceNameWithBa
 type TaskAndSourceNames = (SourceMapTask, Vec<(SourceReference, SourceNameWithBaseUrl)>);
 
 struct MappedAsset {
-  asset: (String, CompilationAsset),
+  filename: String,
+  source: BoxSource,
+  version: Option<String>,
   chunk: Option<ChunkUkey>,
   source_map: Option<(String, CompilationAsset)>,
-}
-
-struct SourceMapCache {
-  cache: Option<CacheFacade>,
-  persistent: bool,
-  options: MapOptions,
-  no_sources: bool,
-}
-
-impl SourceMapCache {
-  // Only the input map is per asset. Source names, paths and comments are rendered
-  // against the full current compilation, including assets restored from cache.
-  fn get_map(&self, filename: &str, version: &str, source: &dyn Source) -> Option<SourceMap> {
-    let Some(cache) = &self.cache else {
-      return source.map(&self.options);
-    };
-    if version.is_empty() || !source.mapped() {
-      return source.map(&self.options);
-    }
-    let Some(hash) = source_map_input_hash(source) else {
-      return source.map(&self.options);
-    };
-    let etag = Etag::from(format!(
-      "{version}|{hash:x}|{}|{}",
-      self.options.columns, self.no_sources
-    ));
-    let item = cache.get_item_cache(filename, Some(etag));
-    if let Some(entry) = item.get::<CachedSourceMapDevToolPluginEntry>()
-      && let Some(map) = entry.restore(source)
-    {
-      cache.record_reuse();
-      return Some(map);
-    }
-
-    let map = source.map(&self.options)?;
-    if let Some(entry) =
-      CachedSourceMapDevToolPluginEntry::new(source, &map, self.persistent, self.no_sources)
-    {
-      item.store(CacheValue::new(entry));
-    }
-    Some(map)
-  }
 }
 
 #[plugin]
@@ -477,35 +437,48 @@ impl SourceMapDevToolPlugin {
     }
   }
 
-  async fn map_assets(
-    &self,
-    compilation: &Compilation,
-    file_to_chunk: &HashMap<&str, &Chunk>,
-    output_path: &Utf8Path,
-    compilation_assets: Vec<(String, &CompilationAsset)>,
-  ) -> Result<Vec<MappedAsset>> {
-    let (tasks, mut reference_to_source_name_mapping) = self
-      .collect_tasks(compilation, file_to_chunk, output_path, compilation_assets)
-      .await?;
-
-    self
-      .deduplicate_source_names(compilation, &mut reference_to_source_name_mapping)
-      .await?;
-
-    self
-      .compute_mapped_assets(
-        compilation,
-        file_to_chunk,
-        &reference_to_source_name_mapping,
-        tasks,
-      )
-      .await
-  }
-
   fn should_detach_source(&self, info: &AssetInfo) -> bool {
     // Keeping the code's input graph would retain inlined maps, omitted source contents,
     // or the minimizer's unminified input.
     self.source_map_filename.is_none() || self.no_sources || info.minimized == Some(true)
+  }
+
+  // Cache only the composed map. Source names and comments depend on the current compilation.
+  fn get_source_map(
+    &self,
+    cache: Option<&CacheFacade>,
+    persistent: bool,
+    filename: &str,
+    version: &str,
+    source: &dyn Source,
+  ) -> Option<SourceMap> {
+    let options = MapOptions::new(self.columns);
+    let Some(cache) = cache.filter(|_| !version.is_empty()) else {
+      return source.map(&options);
+    };
+    // Plugins may replace an asset without changing its chunk version.
+    let Some(input) = SourceMapInput::new(source, persistent && !self.no_sources) else {
+      return source.map(&options);
+    };
+    let etag = Etag::from(format!(
+      "{version}|{:x}|{}|{}",
+      input.hash, self.columns, self.no_sources
+    ));
+    let item = cache.get_item_cache(filename, Some(etag));
+    if let Some(entry) = item.get::<CachedSourceMapDevToolPluginEntry>()
+      && let Some(map) = entry.restore(&input)
+    {
+      cache.record_reuse();
+      return Some(map);
+    }
+
+    let map = source.map(&options)?;
+    if let Some(entry) =
+      CachedSourceMapDevToolPluginEntry::new(&input, &map, persistent, self.no_sources)
+    {
+      item.store(CacheValue::new(entry));
+    }
+    Some(map)
   }
 
   /// Compute source maps and source names concurrently via `rspack_parallel::scope`.
@@ -515,7 +488,6 @@ impl SourceMapDevToolPlugin {
     compilation: &Compilation,
     file_to_chunk: &HashMap<&str, &Chunk>,
     output_path: &Utf8Path,
-    compilation_assets: Vec<(String, &CompilationAsset)>,
   ) -> Result<(Vec<SourceMapTask>, ReferenceToSourceNameMapping)> {
     let default_module_filename_template =
       default_source_map_module_filename_template(compilation.options.experiments.runtime_mode);
@@ -524,15 +496,29 @@ impl SourceMapDevToolPlugin {
       .as_ref()
       .unwrap_or(default_module_filename_template);
 
-    let cache = SourceMapCache {
-      cache: compilation.get_cache(PLUGIN_NAME),
-      persistent: matches!(compilation.options.cache, CacheOptions::Persistent(_)),
-      options: MapOptions::new(self.columns),
-      no_sources: self.no_sources,
-    };
+    let condition_object = (self.test.is_some()
+      || self.include.is_some()
+      || self.exclude.is_some())
+    .then(|| AssetConditionsObject {
+      test: self.test.as_ref(),
+      include: self.include.as_ref(),
+      exclude: self.exclude.as_ref(),
+    });
+    let cache = compilation.get_cache(PLUGIN_NAME);
     let results = rspack_parallel::scope::<_, Result<Option<TaskAndSourceNames>>>(|token| {
-      for (asset_filename, asset) in compilation_assets {
-        let chunk = file_to_chunk.get(asset_filename.as_str()).copied();
+      for (filename, asset) in compilation.assets() {
+        if asset.info.related.source_map.is_some()
+          || condition_object
+            .as_ref()
+            .is_some_and(|condition| !match_object(condition, filename))
+        {
+          continue;
+        }
+        let Some(source) = asset.get_source().filter(|source| source.mapped()) else {
+          continue;
+        };
+        let asset_filename = filename.clone();
+        let chunk = file_to_chunk.get(filename.as_str()).copied();
         let s = unsafe {
           token.used((
             self,
@@ -541,17 +527,19 @@ impl SourceMapDevToolPlugin {
             output_path,
             module_filename_template,
             &cache,
-            asset,
+            &asset.info.version,
+            source,
           ))
         };
         s.spawn(
-          |(plugin, compilation, chunk, output_path, template, cache, asset)| async move {
-            let Some(source) = asset.get_source() else {
-              return Ok(None);
-            };
-            let Some(source_map) =
-              cache.get_map(&asset_filename, &asset.info.version, source.as_ref())
-            else {
+          |(plugin, compilation, chunk, output_path, template, cache, version, source)| async move {
+            let Some(source_map) = plugin.get_source_map(
+              cache.as_ref(),
+              compilation.cache.has_file_cache(),
+              &asset_filename,
+              version,
+              source.as_ref(),
+            ) else {
               return Ok(None);
             };
             let source_references = compute_source_references(compilation, &source_map);
@@ -794,11 +782,10 @@ impl SourceMapDevToolPlugin {
       debug_id.as_deref(),
     );
 
-    let mut asset = compilation
+    let asset = compilation
       .assets()
       .get(&asset_filename)
-      .unwrap_or_else(|| panic!("expected to find '{asset_filename}' in compilation.assets"))
-      .clone();
+      .unwrap_or_else(|| panic!("expected to find '{asset_filename}' in compilation.assets"));
 
     let source = if self.should_detach_source(&asset.info) {
       RawStringSource::from(source.source().into_string_lossy().into_owned()).boxed()
@@ -826,7 +813,7 @@ impl SourceMapDevToolPlugin {
       && compilation
         .incremental
         .passes_enabled(IncrementalPasses::EMIT_ASSETS);
-    let source_map_asset = if let Some(source_map_filename_config) = &self.source_map_filename {
+    let (suffix, map) = if let Some(source_map_filename_config) = &self.source_map_filename {
       let mut map_info = AssetInfo::default().with_development(Some(true));
       if track_emitted_version {
         let hash = FxBuildHasher.hash_one((&source_map, source_map.get_debug_id()));
@@ -869,7 +856,7 @@ impl SourceMapDevToolPlugin {
         .get_asset_path(source_map_filename_config, data)
         .await?;
 
-      if let Some(current_source_mapping_url_comment) = current_source_mapping_url_comment {
+      let suffix = if let Some(comment) = current_source_mapping_url_comment {
         let source_map_url = if let Some(public_path) = &self.public_path {
           format!("{public_path}{source_map_filename}")
         } else {
@@ -889,7 +876,7 @@ impl SourceMapDevToolPlugin {
             .into_string()
         };
         let data = data.url(&source_map_url);
-        let current_source_mapping_url_comment = match &current_source_mapping_url_comment {
+        let current_source_mapping_url_comment = match &comment {
           SourceMappingUrlCommentRef::String(s) => {
             compilation
               .get_asset_path(&Filename::from(s.as_ref()), data)
@@ -906,16 +893,12 @@ impl SourceMapDevToolPlugin {
 
         let mut suffix = debug_id.map_or_default(|id| format!("\n//# debugId={id}"));
         suffix.push_str(&current_source_mapping_url_comment);
-        let suffix = RawStringSource::from(suffix).boxed();
-        asset.source = Some(DevToolCodeSource::new(source, suffix).boxed());
+        RawStringSource::from(suffix)
       } else {
-        asset.source =
-          Some(DevToolCodeSource::new(source, RawStringSource::from_static("").boxed()).boxed());
-      }
-      Some((
-        source_map_filename,
-        CompilationAsset::new(Some(dev_tool_map_source.boxed()), map_info),
-      ))
+        RawStringSource::from_static("")
+      };
+      let map_asset = CompilationAsset::new(Some(dev_tool_map_source.boxed()), map_info);
+      (suffix, Some((source_map_filename, map_asset)))
     } else {
       let current_source_mapping_url_comment = current_source_mapping_url_comment
         .expect("SourceMapDevToolPlugin: append can't be false when no filename is provided.");
@@ -929,18 +912,16 @@ impl SourceMapDevToolPlugin {
       };
       let append = inline_source_map_comment(&source_map, current_source_mapping_url_comment)
         .to_rspack_result()?;
-      let suffix = RawStringSource::from(append).boxed();
-      asset.source = Some(DevToolCodeSource::new(source, suffix).boxed());
-      None
+      (RawStringSource::from(append), None)
     };
-    if track_emitted_version && let Some(source) = asset.get_source() {
-      let mut hasher = FxHasher::default();
-      source.update_hash(&mut hasher);
-      asset.info.version = format!("devtool-{:x}", hasher.finish());
-    }
+    let source = DevToolCodeSource::new(source, suffix.boxed());
+    let version =
+      track_emitted_version.then(|| format!("devtool-{:x}", FxBuildHasher.hash_one(&source)));
     Ok(MappedAsset {
-      asset: (asset_filename, asset),
-      source_map: source_map_asset,
+      filename: asset_filename,
+      source: source.boxed(),
+      version,
+      source_map: map,
       chunk: chunk.map(Chunk::ukey),
     })
   }
@@ -973,30 +954,14 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   );
 
   let start = logger.time("collect source maps");
-  let condition_object = (self.test.is_some() || self.include.is_some() || self.exclude.is_some())
-    .then(|| AssetConditionsObject {
-      test: self.test.as_ref(),
-      include: self.include.as_ref(),
-      exclude: self.exclude.as_ref(),
-    });
-  let compilation_assets = compilation
-    .assets()
-    .iter()
-    .filter(|(_filename, asset)| asset.info.related.source_map.is_none())
-    .filter(|(filename, _asset)| {
-      condition_object
-        .as_ref()
-        .is_none_or(|condition| match_object(condition, filename))
-    })
-    .map(|(filename, asset)| (filename.clone(), asset))
-    .collect();
+  let (tasks, mut names) = self
+    .collect_tasks(compilation, &file_to_chunk, &output_path)
+    .await?;
+  self
+    .deduplicate_source_names(compilation, &mut names)
+    .await?;
   let mapped_assets = self
-    .map_assets(
-      compilation,
-      &file_to_chunk,
-      &output_path,
-      compilation_assets,
-    )
+    .compute_mapped_assets(compilation, &file_to_chunk, &names, tasks)
     .await?;
   logger.time_end(start);
 
@@ -1016,29 +981,33 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     _ => true,
   };
   let start = logger.time("emit source map assets");
-  for mapped_asset in mapped_assets {
-    let MappedAsset {
-      asset: (source_filename, mut source_asset),
-      source_map,
-      chunk,
-    } = mapped_asset;
-    if let Some(mut asset) = compilation.assets_mut().remove(&source_filename) {
-      asset.info.version = std::mem::take(&mut source_asset.info.version);
-      // A hash calculated before DevTool cannot guarantee the appended bytes are immutable.
-      if suffix_may_change
-        && asset.info.immutable == Some(true)
-        && (asset.info.content_hash.is_empty()
-          || !compilation.options.optimization.real_content_hash)
-      {
-        asset.info.immutable = Some(false);
-      }
-      source_asset.info = asset.info;
-      if let Some((ref source_map_filename, _)) = source_map {
-        source_asset.info.related.source_map = Some(source_map_filename.clone());
-      }
+  for MappedAsset {
+    filename,
+    source,
+    version,
+    source_map,
+    chunk,
+  } in mapped_assets
+  {
+    let mut asset = compilation
+      .assets_mut()
+      .remove(&filename)
+      .expect("mapped asset must exist in compilation");
+    asset.source = Some(source);
+    if let Some(version) = version {
+      asset.info.version = version;
     }
-
-    compilation.emit_asset(source_filename, source_asset);
+    // A hash calculated before DevTool cannot guarantee the appended bytes are immutable.
+    if suffix_may_change
+      && asset.info.immutable == Some(true)
+      && (asset.info.content_hash.is_empty() || !compilation.options.optimization.real_content_hash)
+    {
+      asset.info.immutable = Some(false);
+    }
+    if let Some((ref source_map_filename, _)) = source_map {
+      asset.info.related.source_map = Some(source_map_filename.clone());
+    }
+    compilation.emit_asset(filename, asset);
     if let Some((source_map_filename, source_map_asset)) = source_map {
       compilation.emit_asset(source_map_filename.clone(), source_map_asset);
 
