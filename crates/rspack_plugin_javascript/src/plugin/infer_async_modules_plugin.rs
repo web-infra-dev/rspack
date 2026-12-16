@@ -39,15 +39,19 @@ async fn finish_modules(
   }
 
   let module_graph = compilation.get_module_graph();
+  let artifact_has_async = !async_modules_artifact.is_empty();
   let mut sync_modules = IdentifierLinkedSet::default();
   let mut async_modules = IdentifierLinkedSet::default();
   for (module_identifier, module) in module_graph.modules() {
     let build_meta = module.build_meta();
     if build_meta.has_top_level_await() {
       async_modules.insert(*module_identifier);
-    } else {
+    } else if artifact_has_async {
       sync_modules.insert(*module_identifier);
     }
+  }
+  if async_modules.is_empty() && !artifact_has_async {
+    return Ok(());
   }
 
   let mut mutations = compilation
@@ -55,18 +59,22 @@ async fn finish_modules(
     .mutations_writable()
     .then(Mutations::default);
 
-  set_sync_modules(
-    module_graph,
-    async_modules_artifact,
-    sync_modules,
-    &mut mutations,
-  );
-  set_async_modules(
-    module_graph,
-    async_modules_artifact,
-    async_modules,
-    &mut mutations,
-  );
+  if artifact_has_async {
+    set_sync_modules(
+      module_graph,
+      async_modules_artifact,
+      sync_modules,
+      &mut mutations,
+    );
+  }
+  if !async_modules.is_empty() {
+    set_async_modules(
+      module_graph,
+      async_modules_artifact,
+      async_modules,
+      &mut mutations,
+    );
+  }
 
   if compilation
     .incremental
