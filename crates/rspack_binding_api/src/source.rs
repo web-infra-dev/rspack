@@ -144,7 +144,17 @@ impl TryFrom<&BoxSource> for JsSourceToJs {
   type Error = napi::Error;
 
   fn try_from(value: &BoxSource) -> Result<Self> {
-    match value.source() {
+    let content = value.source();
+    let _phase = tracing::info_span!(
+      target: "rspack_ast",
+      "binding.source",
+      bytes = match &content {
+        SourceValue::String(s) => s.len(),
+        SourceValue::Buffer(b) => b.len()
+      }
+    );
+    let _entered = _phase.enter();
+    match content {
       SourceValue::String(string) => {
         let map = value.map(&MapOptions::default());
         let json = map.map(|m| m.to_json());
@@ -190,6 +200,16 @@ impl JsSourceWithLazyMap<'_> {
   pub fn to_js<'a>(env: &'a Env, source: &BoxSource) -> Result<Unknown<'a>> {
     // Keep owned SourceValue content alive until N-API has copied the borrowed string.
     let value = source.source();
+    let _phase = tracing::info_span!(
+      target: "rspack_ast",
+      "binding.original",
+      bytes = match &value {
+        SourceValue::String(s) => s.len(),
+        SourceValue::Buffer(b) => b.len()
+      }
+    );
+    let _entered = _phase.enter();
+
     let binding = match &value {
       SourceValue::String(string) => JsSourceWithLazyMap {
         source: Either::A(string.as_ref()),

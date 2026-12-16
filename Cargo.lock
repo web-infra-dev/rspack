@@ -187,9 +187,9 @@ checksum = "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb"
 
 [[package]]
 name = "arrayvec"
-version = "0.7.6"
+version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c02d123df017efcdfbd739ef81735b36c5ba83ec3c59c80a9d7ecc718f92e50"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "ascii"
@@ -4452,6 +4452,7 @@ dependencies = [
  "rspack_error",
  "rspack_paths",
  "rspack_sources",
+ "rspack_tracing",
  "rspack_util",
  "rspack_workspace",
  "rustc-hash",
@@ -5051,6 +5052,7 @@ dependencies = [
  "smallvec",
  "swc_next_allocator",
  "swc_next_ecma_ast",
+ "swc_next_ecma_codegen",
  "swc_next_ecma_parser",
  "swc_next_ecma_semantic",
  "tokio",
@@ -5522,6 +5524,12 @@ dependencies = [
  "swc_config",
  "swc_core",
  "swc_ecma_minifier",
+ "swc_next_allocator",
+ "swc_next_ecma_ast",
+ "swc_next_ecma_codegen",
+ "swc_next_ecma_minifier",
+ "swc_next_ecma_parser",
+ "swc_next_ecma_semantic",
 ]
 
 [[package]]
@@ -7589,6 +7597,36 @@ dependencies = [
  "swc_next_allocator",
  "swc_next_ast_macros",
  "unicode-id-start",
+]
+
+[[package]]
+name = "swc_next_ecma_codegen"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae889054f6135709bb9bb8951f284f6ade5778fb5b555db90767dba6157a72a9"
+dependencies = [
+ "arrayvec",
+ "bitflags 2.13.2",
+ "memchr",
+ "rustc-hash",
+ "swc_next_allocator",
+ "swc_next_ecma_ast",
+ "swc_next_simd",
+ "zmij_ecma",
+]
+
+[[package]]
+name = "swc_next_ecma_minifier"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6a2c67ea17dd162894e31218f577791a3946d408444dc0999cfc5a88dfb327b"
+dependencies = [
+ "regex",
+ "rustc-hash",
+ "swc_next_allocator",
+ "swc_next_ecma_ast",
+ "swc_next_ecma_semantic",
+ "zmij_ecma",
 ]
 
 [[package]]

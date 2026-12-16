@@ -77,6 +77,42 @@ impl TryFrom<RawSwcJsMinimizerRspackPluginOptions> for PluginOptions {
   type Error = rspack_error::Error;
 
   fn try_from(value: RawSwcJsMinimizerRspackPluginOptions) -> Result<Self> {
+    // Keep the benchmark isolated from custom optimizer and printer options.
+    #[cfg(feature = "ast-bench")]
+    let bench_next = {
+      let raw = &value.minimizer_options;
+      (std::env::var("RSPACK_AST_BENCH").as_deref() == Ok("next")
+        || std::env::var("RSPACK_AST_CODEGEN").as_deref() == Ok("strict"))
+        && raw.minify != Some(false)
+        && raw.mangle.as_bool() == Some(true)
+        && raw.compress.as_object().is_some_and(|options| {
+          options
+            .keys()
+            .all(|key| matches!(key.as_str(), "passes" | "ecma" | "pure_funcs"))
+            && raw.compress["passes"] == 2
+            && raw.compress["ecma"] == raw.ecma
+            && options.get("pure_funcs").is_none_or(|functions| {
+              functions.as_array().is_some_and(|items| {
+                items.iter().all(|item| {
+                  item.as_str().is_some_and(|name| {
+                    name.split('.').all(|part| {
+                      !part.is_empty()
+                        && part
+                          .bytes()
+                          .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'$')
+                    })
+                  })
+                })
+              })
+            })
+        })
+        && raw.format.as_object().is_some_and(|options| {
+          options
+            .keys()
+            .all(|key| matches!(key.as_str(), "comments" | "asciiOnly"))
+            && raw.format["comments"].as_bool() == Some(false)
+        })
+    };
     let compress = try_deserialize_into::<
       BoolOrDataConfig<rspack_plugin_swc_js_minimizer::TerserCompressorOptions>,
     >(value.minimizer_options.compress)?
@@ -96,6 +132,8 @@ impl TryFrom<RawSwcJsMinimizerRspackPluginOptions> for PluginOptions {
       include: value.include.map(into_asset_conditions),
       exclude: value.exclude.map(into_asset_conditions),
       minimizer_options: MinimizerOptions {
+        #[cfg(feature = "ast-bench")]
+        bench_next,
         compress,
         mangle,
         ecma,

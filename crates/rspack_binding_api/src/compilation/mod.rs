@@ -134,6 +134,8 @@ impl JsCompilation {
 
     compilation
       .update_asset(&filename, |original_source, mut original_info| {
+        let _phase = tracing::info_span!(target: "rspack_ast", "binding.update");
+        let _entered = _phase.enter();
         let new_source: napi::Result<BoxSource> = (|| -> napi::Result<BoxSource> {
           let new_source = match new_source_or_function {
             Either::A(new_source) => new_source.try_into()?,

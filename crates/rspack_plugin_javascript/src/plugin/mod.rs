@@ -103,9 +103,18 @@ struct RenameInfoPatch {
   all_used_names: HashSet<Atom>,
 }
 
+// The plugin macro emits a constructor for every field, including cfg-gated
+// fields. Use a zero-sized placeholder in regular builds.
+#[cfg(feature = "ast-bench")]
+type AstCodegenSwitch = std::sync::OnceLock<bool>;
+#[cfg(not(feature = "ast-bench"))]
+type AstCodegenSwitch = ();
+
 #[plugin]
 #[derive(Debug, Default)]
 pub struct JsPlugin {
+  #[cfg_attr(not(feature = "ast-bench"), allow(dead_code))]
+  ast_codegen: AstCodegenSwitch,
   rename_module_cache: RenameModuleCache,
 }
 

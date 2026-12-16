@@ -25,6 +25,8 @@ define_hook!(JavascriptModulesUseSourceMap: SeriesBail(compilation: &Compilation
 #[derive(Debug, Default)]
 #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
 pub struct JavascriptModulesPluginHooks {
+  #[cfg(feature = "ast-bench")]
+  pub ast_minimizer: bool,
   #[cfg_attr(allocative, allocative(skip))]
   pub render_chunk: JavascriptModulesRenderChunkHook,
   #[cfg_attr(allocative, allocative(skip))]

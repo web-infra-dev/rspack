@@ -102,6 +102,8 @@ impl JavaScriptCompiler {
       ascii_only,
       inline_script,
     } = options;
+    let phase = tracing::info_span!(target: "rspack_ast", "js.print", bytes = source_len);
+    let _entered = phase.enter();
     let mut src_map_buf = vec![];
 
     if source_map_config.enabled() {
@@ -147,6 +149,12 @@ impl JavaScriptCompiler {
       unsafe { String::from_utf8_unchecked(buf) }
     };
 
+    drop(_entered);
+    drop(phase);
+    let _map_phase = source_map_config
+      .enabled()
+      .then(|| tracing::info_span!(target: "rspack_ast", "js.map", bytes = src.len()));
+    let _map_entered = _map_phase.as_ref().map(tracing::Span::enter);
     let map = if !source_map_config.enabled() {
       None
     } else if let (Some(map), Some(file)) = (input_source_map.as_ref(), single_source_file)

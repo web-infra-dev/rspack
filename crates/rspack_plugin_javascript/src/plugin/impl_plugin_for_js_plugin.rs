@@ -628,6 +628,22 @@ async fn render_manifest(
   let hooks = JsPlugin::get_compilation_hooks(compilation.id());
   let hooks = hooks.read().await;
 
+  #[cfg(feature = "ast-bench")]
+  if self.ast_codegen.get() == Some(&true) {
+    if compilation.get_errors().next().is_some() {
+      // Preserve the original diagnostic instead of reporting a missing AST.
+      return Ok(());
+    }
+    let source = crate::ast_codegen::render(compilation, chunk_ukey, chunk)?;
+    manifest.push(RenderManifestEntry {
+      source,
+      filename: output_path,
+      has_filename: false,
+      info: asset_info,
+      auxiliary: false,
+    });
+    return Ok(());
+  }
   let (source, _) = compilation
     .chunk_render_cache_artifact
     .use_cache(
@@ -690,10 +706,25 @@ impl Plugin for JsPlugin {
       .render_manifest
       .tap(render_manifest::new(self));
 
+    #[cfg(feature = "ast-bench")]
+    let budget = crate::ast_codegen::Budget::from_env()?;
+    #[cfg(feature = "ast-bench")]
+    self.ast_codegen.get_or_init(|| budget.is_some());
     for module_type in [ModuleType::JsAuto, ModuleType::JsEsm, ModuleType::JsDynamic] {
+      #[cfg(feature = "ast-bench")]
+      let budget = budget.clone();
       ctx.register_parser_and_generator_builder(
         module_type,
-        Box::new(|_, _| Box::<JavaScriptParserAndGenerator>::default()),
+        Box::new(move |_, _| {
+          let parser = Box::<JavaScriptParserAndGenerator>::default();
+          #[cfg(feature = "ast-bench")]
+          let parser = {
+            let mut parser = parser;
+            parser.retained = crate::ast_codegen::ModuleSlot::new(budget.clone());
+            parser
+          };
+          parser
+        }),
       );
     }
 

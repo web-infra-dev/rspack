@@ -23,6 +23,7 @@ swc_core            = { workspace = true, features = ["__ecma", "__visit", "__ut
 swc_ecma_minifier   = { workspace = true, features = ["concurrent"] }
 swc_error_reporters = { workspace = true }
 swc_typescript      = { workspace = true }
+tracing             = { workspace = true }
 url                 = { workspace = true }
 
 rspack_error     = { workspace = true }

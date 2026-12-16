@@ -40,6 +40,11 @@ pub use swc_ecma_minifier::option::{
   terser::{TerserCompressorOptions, TerserEcmaVersion},
 };
 
+#[cfg(feature = "ast-bench")]
+mod ast_bench;
+#[cfg(feature = "ast-bench")]
+use rspack_plugin_javascript::ast_codegen::ChunkSource;
+
 const PLUGIN_NAME: &str = "rspack.SwcJsMinimizerRspackPlugin";
 
 static JAVASCRIPT_ASSET_REGEXP: LazyLock<Regex> =
@@ -56,6 +61,8 @@ pub struct PluginOptions {
 
 #[derive(Debug, Default)]
 pub struct MinimizerOptions {
+  #[cfg(feature = "ast-bench")]
+  pub bench_next: bool,
   pub ecma: TerserEcmaVersion,
   pub minify: Option<bool>,
   pub compress: BoolOrDataConfig<TerserCompressorOptions>,
@@ -204,6 +211,10 @@ impl SwcJsMinimizerRspackPlugin {
     let mut hasher = FxHasher::default();
     PLUGIN_NAME.hash(&mut hasher);
     options.hash(&mut hasher);
+    #[cfg(feature = "ast-bench")]
+    if options.minimizer_options.bench_next {
+      ast_bench::VERSION.hash(&mut hasher);
+    }
     let options_hash = hasher.finish();
     Self::new_inner(options, options_hash)
   }
@@ -217,6 +228,10 @@ async fn compilation(
 ) -> Result<()> {
   let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
   let mut hooks = hooks.write().await;
+  #[cfg(feature = "ast-bench")]
+  {
+    hooks.ast_minimizer = true;
+  }
   hooks.chunk_hash.tap(js_chunk_hash::new(self));
   Ok(())
 }
@@ -228,6 +243,10 @@ async fn js_chunk_hash(
   _chunk_ukey: &ChunkUkey,
   hasher: &mut RspackHasher,
 ) -> Result<()> {
+  #[cfg(feature = "ast-bench")]
+  if self.options.minimizer_options.bench_next {
+    hasher.write(ast_bench::VERSION.as_bytes());
+  }
   rspack_hash::RspackHash::hash(&self.options, hasher);
   Ok(())
 }
@@ -284,7 +303,13 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       !(!is_matched || original.get_info().minimized.unwrap_or(false))
     })
     .map(|(filename, original)| {
-      let size = original.get_source().map_or(0, |source| source.size());
+      let size = original.get_source().map_or(0, |source| {
+        #[cfg(feature = "ast-bench")]
+        if let Some(chunk) = ChunkSource::get(source) {
+          return chunk.estimate();
+        }
+        source.size()
+      });
       (size, filename, original)
     })
     .collect::<Vec<_>>();
@@ -353,6 +378,14 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         if cache_key.is_some() && let Some(counter) = &minimize_cache_counter {
           counter.miss();
         }
+        #[cfg(feature = "ast-bench")]
+        if let Some(chunk) = ChunkSource::get(original_source) {
+          let output = ast_bench::from_chunk(chunk, minimizer_options)
+            .ok_or_else(|| rspack_error::error!("astCodegen strict: unsupported minimizer options or invalid linked AST for {filename}"))?;
+          original.set_source(Some(RawStringSource::from(output.code).boxed()));
+          original.get_info_mut().minimized.replace(true);
+          return Ok(());
+        }
         let input = original_source.source().into_string_lossy().into_owned();
         let input_source_map = original_source.map(&MapOptions::default());
 
@@ -386,6 +419,25 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           }
         });
 
+        let record_comments = |extracted_comments: FxHashSet<String>| {
+          if let Some(ref extract_comments) = extract_comments_option {
+            // if not matched comments, we don't need to emit .License.txt file
+            if !extracted_comments.is_empty() {
+              let mut extracted_comments = extracted_comments.into_iter().collect::<Vec<_>>();
+              extracted_comments.sort();
+              all_extracted_comments
+                .lock()
+                .expect("all_extract_comments lock failed")
+                .insert(
+                  filename.to_string(),
+                  ExtractedCommentsInfo {
+                    source: RawStringSource::from(extracted_comments.join("\n\n")).boxed(),
+                    comments_file_name: extract_comments.filename.clone(),
+                  },
+                );
+            }
+          }
+        };
         let comments_op = |comments: &SingleThreadedComments| {
           if let Some(ref extract_comments) = extract_comments_option {
             let mut extracted_comments = FxHashSet::default();
@@ -424,31 +476,32 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
               });
             });
 
-            // if not matched comments, we don't need to emit .License.txt file
-            if !extracted_comments.is_empty() {
-              let mut extracted_comments = extracted_comments.into_iter().collect::<Vec<_>>();
-              extracted_comments.sort();
-              all_extracted_comments
-                .lock()
-                .expect("all_extract_comments lock failed")
-                .insert(
-                  filename.to_string(),
-                  ExtractedCommentsInfo {
-                    source: RawStringSource::from(extracted_comments.join("\n\n")).boxed(),
-                    comments_file_name: extract_comments.filename.clone(),
-                  },
-                );
-            }
+            record_comments(extracted_comments);
           }
         };
 
-        let output = match JavaScriptCompiler::new().minify(
+        #[cfg(feature = "ast-bench")]
+        let next = if minimizer_options.bench_next {
+          ast_bench::from_text(
+            &input,
+            is_module,
+            minimizer_options,
+            input_source_map.as_ref(),
+            extract_comments_option.as_ref(),
+            record_comments
+          )
+        } else {
+          None
+        };
+        #[cfg(not(feature = "ast-bench"))]
+        let next = None;
+        let output = match next.map(Ok).unwrap_or_else(|| JavaScriptCompiler::new().minify(
           swc_core::common::FileName::Custom(filename.to_string()),
           input,
           js_minify_options,
           input_source_map,
           Some(comments_op),
-        ) {
+        )) {
             Ok(r) => r,
             Err(e) => {
               let errors = e.into_inner().into_iter().map(|err| {

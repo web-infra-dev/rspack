@@ -41,7 +41,7 @@ impl PureExpressionDependency {
     }
   }
 
-  fn get_runtime_condition(
+  pub(crate) fn get_runtime_condition(
     &self,
     compilation: &Compilation,
     runtime: Option<&RuntimeSpec>,

@@ -590,6 +590,8 @@ fn analyze_identifiers<T>(
   analyze_program: impl FnOnce(&Ast<'_>, &Semantic<'_>) -> T,
 ) -> Result<T> {
   let allocator = Allocator::new();
+  let phase = tracing::info_span!(target: "rspack_ast", "scope.parse", bytes = source.len());
+  let _entered = phase.enter();
   let parse_return = Parser::init(
     &allocator,
     source,
@@ -603,6 +605,8 @@ fn analyze_identifiers<T>(
     NoTokenParserConfig,
   )
   .parse();
+  drop(_entered);
+  drop(phase);
   if let Some(diagnostic) = parse_return.diagnostics.into_iter().next() {
     return Err(Error::from_string(
       Some(source.to_string()),
@@ -613,9 +617,13 @@ fn analyze_identifiers<T>(
     ));
   }
 
+  let phase = tracing::info_span!(target: "rspack_ast", "scope.semantic", bytes = source.len());
+  let _entered = phase.enter();
   let (ast, semantic) = analyze(parse_return.ast, AnalyzeOptions::default())
     .semantic
     .into_parts();
+  drop(_entered);
+  drop(phase);
   // SAFETY: Analysis only reads handles from this AST, which is never mutated.
   Ok(analyze_program(unsafe { ast.ast() }, &semantic))
 }

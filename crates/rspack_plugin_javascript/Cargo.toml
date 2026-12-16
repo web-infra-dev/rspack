@@ -6,6 +6,9 @@ name              = "rspack_plugin_javascript"
 repository        = "https://github.com/web-infra-dev/rspack"
 version.workspace = true
 
+[features]
+ast-bench = ["dep:swc_next_ecma_codegen", "rspack_core/ast-bench"]
+
 [dependencies]
 anymap                 = { workspace = true }
 async-trait            = { workspace = true }
@@ -41,6 +44,7 @@ simd-utf16-len         = { workspace = true }
 smallvec               = { workspace = true }
 swc_next_allocator     = { workspace = true }
 swc_next_ecma_ast      = { workspace = true }
+swc_next_ecma_codegen  = { version = "=0.11.0", optional = true }
 swc_next_ecma_parser   = { workspace = true }
 swc_next_ecma_semantic = { workspace = true }
 tokio                  = { workspace = true, features = ["sync"] }

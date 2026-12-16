@@ -2,6 +2,8 @@
 
 extern crate self as rspack_plugin_javascript;
 
+#[cfg(feature = "ast-bench")]
+pub mod ast_codegen;
 pub mod dependency;
 mod magic_comment;
 pub mod parser_and_generator;

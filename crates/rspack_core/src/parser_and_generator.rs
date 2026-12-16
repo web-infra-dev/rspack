@@ -164,6 +164,19 @@ pub trait ParserAndGenerator: Send + Sync + Debug + AsAny {
     generate_context: &mut GenerateContext,
   ) -> Result<BoxSource>;
 
+  /// A generator can consume an entire closed group in graph execution order.
+  /// None leaves all dependencies and runtime requirements to normal generation.
+  #[cfg(feature = "ast-bench")]
+  fn generate_concatenation(
+    &self,
+    _compilation: &Compilation,
+    _group: ModuleIdentifier,
+    _ordered: &[ModuleIdentifier],
+    _runtime: Option<&RuntimeSpec>,
+  ) -> Result<Option<BoxSource>> {
+    Ok(None)
+  }
+
   fn get_concatenation_bailout_reason(
     &self,
     _module: &dyn Module,

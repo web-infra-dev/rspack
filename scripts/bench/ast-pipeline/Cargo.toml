@@ -1,0 +1,19 @@
+[package]
+edition = "2024"
+name    = "ast-pipeline"
+publish = false
+version = "0.1.0"
+
+[workspace]
+
+[features]
+count-allocations = []
+
+[dependencies]
+swc_next_allocator        = "=0.11.0"
+swc_next_ecma_ast         = "=0.11.0"
+swc_next_ecma_codegen     = "=0.11.0"
+swc_next_ecma_minifier    = "=0.11.0"
+swc_next_ecma_parser      = "=0.11.0"
+swc_next_ecma_semantic    = "=0.11.0"
+swc_next_ecma_transformer = "=0.11.0"

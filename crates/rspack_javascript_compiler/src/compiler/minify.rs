@@ -181,6 +181,9 @@ impl JavaScriptCompiler {
         let comments = SingleThreadedComments::default();
 
         let target = opts.ecma.clone().into();
+        let phase =
+          tracing::info_span!(target: "rspack_ast", "minify.parse", bytes = fm.byte_length());
+        let _entered = phase.enter();
         let program = self.parse_js(
           fm.clone(),
           target,
@@ -195,15 +198,25 @@ impl JavaScriptCompiler {
           Some(&comments),
         )?;
 
+        drop(_entered);
+        drop(phase);
         let unresolved_mark = Mark::new();
         let top_level_mark = Mark::new();
 
         let is_mangler_enabled = min_opts.mangle.is_some();
 
         let program = HANDLER.set(handler, || {
+          let phase =
+            tracing::info_span!(target: "rspack_ast", "minify.resolve", bytes = fm.byte_length());
+          let _entered = phase.enter();
           let program = program
             .apply(&mut resolver(unresolved_mark, top_level_mark, false))
             .apply(&mut paren_remover(Some(&comments as &dyn Comments)));
+          drop(_entered);
+          drop(phase);
+          let phase =
+            tracing::info_span!(target: "rspack_ast", "minify.optimize", bytes = fm.byte_length());
+          let _entered = phase.enter();
           let mut program = swc_ecma_minifier::optimize(
             program,
             self.cm.clone(),
@@ -217,6 +230,8 @@ impl JavaScriptCompiler {
             },
           );
 
+          drop(_entered);
+          drop(phase);
           if !is_mangler_enabled {
             program.visit_mut_with(&mut hygiene())
           }

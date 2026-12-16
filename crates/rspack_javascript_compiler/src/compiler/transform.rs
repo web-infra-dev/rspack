@@ -382,7 +382,12 @@ impl<'a> JavaScriptTransformer<'a> {
       None => self.input_source_map(&built_input.input_source_map)?,
     };
 
+    let phase =
+      tracing::info_span!(target: "rspack_ast", "loader.transform", bytes = self.fm.byte_length());
+    let _entered = phase.enter();
     let diagnostics = self.transform_with_built_input(&mut built_input, inspect_parsed_ast)?;
+    drop(_entered);
+    drop(phase);
     let ascii_only = built_input
       .output
       .charset
@@ -464,6 +469,12 @@ impl<'a> JavaScriptTransformer<'a> {
           &self.cm.clone(),
           &self.fm.name,
           move |syntax, target, is_module| {
+            let _phase = tracing::info_span!(
+              target: "rspack_ast",
+              "loader.parse",
+              bytes = self.fm.byte_length()
+            );
+            let _entered = _phase.enter();
             self
               .parse_js(
                 self.fm.clone(),

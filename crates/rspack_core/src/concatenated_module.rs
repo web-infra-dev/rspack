@@ -878,6 +878,28 @@ impl Module for ConcatenatedModule {
       &compilation.exports_info_artifact,
     );
 
+    #[cfg(feature = "ast-bench")]
+    if module_to_info_map
+      .values()
+      .all(|m| matches!(m, ModuleInfo::Concatenated(_)))
+      && let Some(root) = module_graph
+        .module_by_identifier(&self.get_root())
+        .and_then(|m| m.downcast_ref::<crate::NormalModule>())
+      && let Some(source) = root.parser_and_generator().generate_concatenation(
+        compilation,
+        self.id,
+        &references_info
+          .iter()
+          .map(|(id, _)| *id)
+          .collect::<Vec<_>>(),
+        runtime,
+      )?
+    {
+      let mut result = CodeGenerationResultBuilder::default();
+      result.add(SourceType::JavaScript, source);
+      return Ok(result);
+    }
+
     // Set with modules that need a generated namespace object
     let mut needed_namespace_objects = IdentifierIndexSet::default();
     let mut needed_namespace_objects_queue = VecDeque::new();

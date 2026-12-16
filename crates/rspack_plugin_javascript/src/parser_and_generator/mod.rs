@@ -126,6 +126,9 @@ impl ParserRuntimeRequirementsData {
 pub struct JavaScriptParserAndGenerator {
   #[cacheable(with=Skip)]
   parser_plugins: Vec<BoxJavascriptParserPlugin>,
+  #[cfg(feature = "ast-bench")]
+  #[cacheable(with=Skip)]
+  pub(crate) retained: crate::ast_codegen::ModuleSlot,
 }
 
 impl std::fmt::Debug for JavaScriptParserAndGenerator {
@@ -251,6 +254,8 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       mut parse_meta,
       ..
     } = parse_context;
+    #[cfg(feature = "ast-bench")]
+    self.retained.reset();
     let mut diagnostics: Vec<Diagnostic> = vec![];
 
     if let Some(collected_ts_info) = parse_meta.remove(COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY)
@@ -296,6 +301,9 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       ModuleType::JsDynamic => SwcSourceType::CommonJs,
       _ => SwcSourceType::Unambiguous,
     };
+    let phase =
+      tracing::info_span!(target: "rspack_ast", "module.parse", bytes = source_string.len());
+    let _entered = phase.enter();
     let ParseReturn {
       ast,
       tokens,
@@ -314,6 +322,8 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     )
     .parse();
 
+    drop(_entered);
+    drop(phase);
     if !parse_diagnostics.is_empty() {
       append_swc_next_diagnostics(&mut diagnostics, &source_string, parse_diagnostics);
       return default_with_diagnostics(source, diagnostics);
@@ -346,18 +356,23 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       - SyntaxChecks::BREAK_STATEMENTS
       - SyntaxChecks::AWAIT_EXPRESSIONS
       - SyntaxChecks::YIELD_EXPRESSIONS;
+    let phase =
+      tracing::info_span!(target: "rspack_ast", "module.semantic", bytes = source_string.len());
+    let _entered = phase.enter();
     let SemanticReturn {
       semantic,
       diagnostics: semantic_diagnostics,
     } = analyze(ast, AnalyzeOptions { check_syntax });
+    drop(_entered);
+    drop(phase);
     if !semantic_diagnostics.is_empty() {
       append_swc_next_diagnostics(&mut diagnostics, &source_string, semantic_diagnostics);
       return default_with_diagnostics(source, diagnostics);
     }
 
-    let (ast, semantic) = semantic.into_parts();
+    let (ast_ctx, semantic) = semantic.into_parts();
     // SAFETY: The dependency scan keeps handles with their owning AST and does not mutate it.
-    let ast = unsafe { ast.ast() };
+    let ast = unsafe { ast_ctx.ast() };
     let program = ast.root_program();
     let comments = RspackComments::from_ast(ast);
     let parsed_ast = ParsedJavaScriptAst {
@@ -368,6 +383,9 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     };
     let parser_runtime_requirements = ParserRuntimeRequirementsData::new(runtime_template);
 
+    let phase =
+      tracing::info_span!(target: "rspack_ast", "module.scan", bytes = source_string.len());
+    let _entered = phase.enter();
     let ScanDependenciesResult {
       dependencies,
       blocks,
@@ -398,6 +416,8 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         return default_with_diagnostics(source, diagnostics);
       }
     };
+    drop(_entered);
+    drop(phase);
     diagnostics.append(&mut warning_diagnostics);
     let mut side_effects_bailout = None;
 
@@ -411,6 +431,18 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         let msg = item.loc?.to_string();
         Some(SideEffectsBailoutItem { msg, ty: item.ty })
       });
+    }
+
+    #[cfg(feature = "ast-bench")]
+    if self.retained.enabled() {
+      if !loaders.is_empty() || jsx {
+        return Err(rspack_error::error!(
+          "astCodegen strict: loaders and JSX not supported in {module_identifier}"
+        ));
+      }
+      self
+        .retained
+        .capture(ast_ctx, &semantic, module_identifier, &source)?;
     }
 
     Ok(
@@ -429,6 +461,20 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     )
   }
 
+  #[cfg(feature = "ast-bench")]
+  fn generate_concatenation(
+    &self,
+    compilation: &Compilation,
+    group: rspack_core::ModuleIdentifier,
+    ordered: &[rspack_core::ModuleIdentifier],
+    runtime: Option<&rspack_core::RuntimeSpec>,
+  ) -> Result<Option<BoxSource>> {
+    if !self.retained.enabled() {
+      return Ok(None);
+    }
+    crate::ast_codegen::link(compilation, group, ordered, runtime).map(Some)
+  }
+
   async fn generate(
     &self,
     source: &BoxSource,
@@ -439,6 +485,16 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       generate_context.requested_source_type,
       SourceType::JavaScript
     ) {
+      #[cfg(feature = "ast-bench")]
+      if self.retained.enabled() {
+        let id = module.identifier();
+        return crate::ast_codegen::link(
+          generate_context.compilation,
+          id,
+          &[id],
+          generate_context.runtime,
+        );
+      }
       let mut source = ReplaceSource::new(source.clone());
       let compilation = generate_context.compilation;
       let mut init_fragments = vec![];
