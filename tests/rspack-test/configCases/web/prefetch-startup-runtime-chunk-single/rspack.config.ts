@@ -8,7 +8,6 @@ export default defineConfig({
   target: 'web',
   output: {
     filename: '[name].js',
-    chunkFilename: '[name].js',
   },
   optimization: {
     chunkIds: 'named',
