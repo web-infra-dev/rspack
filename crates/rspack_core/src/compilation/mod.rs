@@ -1227,11 +1227,25 @@ impl Compilation {
       .build_chunk_graph_artifact
       .chunk_by_ukey
       .expect_get(chunk_ukey);
-    let runtime_module_identifier = ModuleIdentifier::from(format!(
-      "{}/{}",
-      get_runtime_key(chunk.runtime()),
-      module.identifier()
-    ));
+    // chunks without the runtime (e.g. entries sharing a `runtimeChunk`) share a runtime key,
+    // so their chunk-specific runtime modules also need the chunk id to stay apart
+    let runtime_module_identifier = match chunk.id() {
+      Some(chunk_id)
+        if !chunk.has_runtime(&self.build_chunk_graph_artifact.chunk_group_by_ukey) =>
+      {
+        ModuleIdentifier::from(format!(
+          "{}/{}/{}",
+          get_runtime_key(chunk.runtime()),
+          chunk_id,
+          module.identifier()
+        ))
+      }
+      _ => ModuleIdentifier::from(format!(
+        "{}/{}",
+        get_runtime_key(chunk.runtime()),
+        module.identifier()
+      )),
+    };
     module.attach(*chunk_ukey);
 
     self
