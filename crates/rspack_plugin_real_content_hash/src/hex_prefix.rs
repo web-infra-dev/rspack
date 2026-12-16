@@ -1,13 +1,6 @@
 use std::simd::{Simd, cmp::SimdPartialOrd};
 
 pub(super) fn can_skip(patterns: &[&str]) -> bool {
-  if !cfg!(any(
-    target_feature = "sse2",
-    target_feature = "neon",
-    target_feature = "simd128"
-  )) {
-    return false;
-  }
   // Leave small dictionaries to Aho-Corasick's packed literal search.
   if patterns.len() <= 64 {
     return false;
