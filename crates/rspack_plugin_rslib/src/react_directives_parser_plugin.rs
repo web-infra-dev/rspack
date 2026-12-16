@@ -27,7 +27,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ReactDirectivesParserPlugin {
     let directive_count = values.len();
     parser.build_info.extras.insert(
       "react_directives".to_string(),
-      Some(serde_json::Value::Array(values)),
+      serde_json::Value::Array(values),
     );
 
     for directive in ast.nodes(directives).take(directive_count) {

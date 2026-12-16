@@ -19,7 +19,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for HashbangParserPlugin {
     // Store hashbang in build_info for later use during rendering
     parser.build_info.extras.insert(
       "hashbang".to_string(),
-      Some(serde_json::Value::String(normalized_hashbang)),
+      serde_json::Value::String(normalized_hashbang),
     );
 
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(

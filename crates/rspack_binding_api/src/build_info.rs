@@ -15,7 +15,6 @@ use napi::{
 };
 use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
 use rspack_napi::unknown_to_json_value;
-use rspack_util::fx_hash::FxIndexMap;
 use rustc_hash::FxHashSet;
 
 use crate::{module::ModuleHandle, shared_properties::define_shared_properties, symbols};
@@ -181,46 +180,6 @@ impl<'a> BuildInfo<'a> {
   }
 }
 
-fn build_info_extras_eq_ordered(
-  a: &FxIndexMap<String, Option<serde_json::Value>>,
-  b: &FxIndexMap<String, Option<serde_json::Value>>,
-) -> bool {
-  a.len() == b.len()
-    && a.iter().zip(b.iter()).all(|((ka, va), (kb, vb))| {
-      ka == kb
-        && match (va, vb) {
-          (Some(va), Some(vb)) => json_value_eq_ordered(va, vb),
-          (None, None) => true,
-          _ => false,
-        }
-    })
-}
-
-fn json_map_eq_ordered(
-  a: &serde_json::Map<String, serde_json::Value>,
-  b: &serde_json::Map<String, serde_json::Value>,
-) -> bool {
-  a.len() == b.len()
-    && a
-      .iter()
-      .zip(b.iter())
-      .all(|((ka, va), (kb, vb))| ka == kb && json_value_eq_ordered(va, vb))
-}
-
-fn json_value_eq_ordered(a: &serde_json::Value, b: &serde_json::Value) -> bool {
-  match (a, b) {
-    (serde_json::Value::Object(a), serde_json::Value::Object(b)) => json_map_eq_ordered(a, b),
-    (serde_json::Value::Array(a), serde_json::Value::Array(b)) => {
-      a.len() == b.len()
-        && a
-          .iter()
-          .zip(b.iter())
-          .all(|(va, vb)| json_value_eq_ordered(va, vb))
-    }
-    _ => a == b,
-  }
-}
-
 fn own_enumerable_string_keys(object: &Object<'_>) -> napi::Result<Vec<String>> {
   let names = object.get_all_property_names(
     napi::KeyCollectionMode::OwnOnly,
@@ -274,7 +233,7 @@ pub(crate) fn sync_build_info_extras(
 fn apply_build_info_extras(
   env: &Env,
   build_info: &mut Object<'_>,
-  extras: &FxIndexMap<String, Option<serde_json::Value>>,
+  extras: &serde_json::Map<String, serde_json::Value>,
 ) -> napi::Result<()> {
   for key in own_enumerable_string_keys(build_info)? {
     if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) && !extras.contains_key(&key) {
@@ -292,10 +251,7 @@ fn apply_build_info_extras(
       continue;
     }
     let js_key = env.create_string(key)?;
-    let napi_val = match value {
-      Some(value) => unsafe { ToNapiValue::to_napi_value(env.raw(), value)? },
-      None => unsafe { ToNapiValue::to_napi_value(env.raw(), ())? },
-    };
+    let napi_val = unsafe { ToNapiValue::to_napi_value(env.raw(), value)? };
     let js_val = unsafe { Unknown::from_raw_unchecked(env.raw(), napi_val) };
     build_info.set_property(js_key, js_val)?;
   }
@@ -456,15 +412,13 @@ unsafe fn build_info_to_jsobject<'env>(
             <&KnownBuildInfo>::validate(env.raw(), object.raw())?;
             // Reading custom properties can invoke user getters that re-enter
             // BuildInfo or the module cache. Finish that work before borrowing either.
-            let mut extras = FxIndexMap::default();
+            let mut extras = serde_json::Map::new();
             for name in own_enumerable_string_keys(&object)? {
               if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(name.as_str()) {
                 let js_key = env.create_string(&name)?;
                 let value = object.get_property::<JsString, Unknown>(js_key)?;
-                if value.get_type()? == napi::ValueType::Undefined {
-                  extras.insert(name, None);
-                } else if let Some(json_value) = unknown_to_json_value(value)? {
-                  extras.insert(name, Some(json_value));
+                if let Some(json_value) = unknown_to_json_value(value)? {
+                  extras.insert(name, json_value);
                 }
               }
             }
@@ -477,7 +431,7 @@ unsafe fn build_info_to_jsobject<'env>(
               let build_info = module.build_result_mut().build_info_mut();
               let target = &mut build_info.extras;
               if is_worker {
-                if !build_info_extras_eq_ordered(target, &extras) {
+                if *target != extras {
                   *target = extras;
                   build_info.extras_version = next_build_info_extras_version();
                 }
@@ -508,10 +462,7 @@ unsafe fn build_info_to_jsobject<'env>(
           if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
             continue;
           }
-          let napi_val = match value {
-            Some(value) => ToNapiValue::to_napi_value(env, value)?,
-            None => ToNapiValue::to_napi_value(env, ())?,
-          };
+          let napi_val = ToNapiValue::to_napi_value(env, value)?;
           let js_val = Unknown::from_raw_unchecked(env, napi_val);
           properties.push(
             Property::new()
