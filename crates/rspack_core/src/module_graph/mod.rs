@@ -879,6 +879,19 @@ impl ModuleGraph {
     if tasks.is_empty() {
       return;
     }
+    const PARALLEL_THRESHOLD: usize = 4096;
+    if tasks.len() < PARALLEL_THRESHOLD {
+      for (connection_id, original_module_identifier) in tasks {
+        let mut connection = self
+          .connection_by_id(&connection_id)
+          .expect("should have connection")
+          .clone();
+        connection.id = self.next_connection_id();
+        connection.original_module_identifier = Some(original_module_identifier);
+        self.insert_connection(connection);
+      }
+      return;
+    }
     let first_connection_id = *self.next_connection_id();
     let copies = tasks
       .par_iter()
