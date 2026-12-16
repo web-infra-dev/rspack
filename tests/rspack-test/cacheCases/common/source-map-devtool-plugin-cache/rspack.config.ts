@@ -13,6 +13,9 @@ let updateIndex = 0;
 export default defineConfig({
   context: import.meta.dirname,
   devtool: false,
+  // SWC emits a SourceMapSource with a complete map, so DevTool skips its cache.
+  // Keep assets unminified to test map reuse across compiler restarts.
+  optimization: { minimize: false },
   output: {
     filename: 'bundle.js',
     chunkFilename: '[name].chunk.js',
@@ -21,11 +24,6 @@ export default defineConfig({
     type: 'persistent',
   },
   plugins: [
-    // Shift the mappings after minification so DevTool has a map to compose.
-    new rspack.BannerPlugin({
-      banner: 'banner',
-      stage: rspack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1,
-    }),
     new rspack.SourceMapDevToolPlugin({
       filename: '[file].map',
       append: () => `\n//# sourceMappingURL=[url]?build=${updateIndex}`,
