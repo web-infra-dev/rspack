@@ -10,8 +10,7 @@ use std::{
 use napi::{
   Env, JsString, JsValue, Property, PropertyAttributes, Unknown,
   bindgen_prelude::{
-    Array, FnArgs, FromNapiMutRef, FromNapiValue, Function, JsObjectValue, Object, ToNapiValue,
-    ValidateNapiValue,
+    Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
   },
 };
 use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
@@ -288,29 +287,17 @@ fn apply_build_info_extras(
     }
   }
 
-  if !extras.is_empty() {
-    // `napi_set_property` uses non-strict `[[Set]]` and returns `napi_ok` even when
-    // assigning to a read-only or non-extensible property fails. Use `Reflect.set`
-    // so failed updates return an error and keep the previous version for retry.
-    let reflect: Object = env.get_global()?.get_named_property("Reflect")?;
-    let reflect_set: Function<FnArgs<(Object, JsString, Unknown)>, bool> =
-      reflect.get_named_property("set")?;
-    for (key, value) in extras {
-      if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
-        continue;
-      }
-      let js_key = env.create_string(key)?;
-      let napi_val = match value {
-        Some(value) => unsafe { ToNapiValue::to_napi_value(env.raw(), value)? },
-        None => unsafe { ToNapiValue::to_napi_value(env.raw(), ())? },
-      };
-      let js_val = unsafe { Unknown::from_raw_unchecked(env.raw(), napi_val) };
-      if !reflect_set.call((*build_info, js_key, js_val).into())? {
-        return Err(napi::Error::from_reason(format!(
-          "Cannot set property '{key}' of buildInfo"
-        )));
-      }
+  for (key, value) in extras {
+    if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
+      continue;
     }
+    let js_key = env.create_string(key)?;
+    let napi_val = match value {
+      Some(value) => unsafe { ToNapiValue::to_napi_value(env.raw(), value)? },
+      None => unsafe { ToNapiValue::to_napi_value(env.raw(), ())? },
+    };
+    let js_val = unsafe { Unknown::from_raw_unchecked(env.raw(), napi_val) };
+    build_info.set_property(js_key, js_val)?;
   }
 
   Ok(())
