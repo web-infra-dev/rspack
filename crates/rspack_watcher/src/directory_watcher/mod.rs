@@ -27,6 +27,7 @@ pub struct DirectoryWatcher {
   dir_subscribers: DirectorySubscribers,
   entry_subscribers: EntrySubscriberTable,
   pub nested_watching: bool,
+  pub(crate) separate_link_watch: bool,
   pub exists_on_disk: bool,
   pub last_watch_event: u64,
   observed_dir_time: Option<FileTime>,
@@ -55,6 +56,7 @@ impl DirectoryWatcher {
       dir_subscribers: DirectorySubscribers::default(),
       entry_subscribers: EntrySubscriberTable::default(),
       nested_watching: false,
+      separate_link_watch: false,
       last_watch_event: 0,
       observed_dir_time: None,
       links: None,
@@ -151,6 +153,7 @@ impl DirectoryWatcher {
 
   pub(crate) fn clear_parent_context(&mut self) {
     self.parent_context = None;
+    self.separate_link_watch = false;
   }
 
   pub(crate) fn mark_exists_on_disk(&mut self, exists: bool) {

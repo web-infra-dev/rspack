@@ -345,6 +345,9 @@ impl WatchOrderRecorder {
 }
 
 impl crate::scan::DirWatchHook for WatchOrderRecorder {
+  fn watch_directory_link(&self, dir: &InternedPath) {
+    self.watch_dirs(std::slice::from_ref(dir));
+  }
   fn watch_external(&self, dirs: &[InternedPath]) {
     self.watch_dirs(dirs);
   }

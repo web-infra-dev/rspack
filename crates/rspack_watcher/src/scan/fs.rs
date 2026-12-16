@@ -11,6 +11,7 @@ pub(super) enum ScannedEntryKind {
     mtime: SystemTime,
   },
   Directory {
+    target: Option<PathBuf>,
     birthtime: SystemTime,
     mtime: Option<SystemTime>,
   },
@@ -48,7 +49,7 @@ pub(super) fn is_retryable_ebusy(err: &std::io::Error) -> bool {
 
 pub(crate) enum ContextLink {
   File(FileLink),
-  Directory(std::fs::Metadata),
+  Directory(PathBuf, std::fs::Metadata),
 }
 
 /// Like Watchpack's DirectoryWatcher, only subscribe to a real external file.
@@ -82,7 +83,7 @@ pub(crate) fn resolve_context_link(
     return None;
   }
   if meta.is_dir() {
-    return Some(ContextLink::Directory(meta));
+    return Some(ContextLink::Directory(target, meta));
   }
   meta
     .is_file()
@@ -107,11 +108,12 @@ fn stat_scanned_entry(
 
   let link_target = if is_symlink && let Some(real_dir) = real_dir {
     match resolve_context_link(&os_path, &path, real_dir.as_path()) {
-      Some(ContextLink::Directory(meta)) => {
+      Some(ContextLink::Directory(target, meta)) => {
         return Some(ScannedEntry {
           path,
           link_target: None,
           kind: ScannedEntryKind::Directory {
+            target: Some(target),
             birthtime: metadata_birthtime(&meta),
             mtime: meta.modified().ok(),
           },
@@ -128,6 +130,7 @@ fn stat_scanned_entry(
       path,
       link_target,
       kind: ScannedEntryKind::Directory {
+        target: None,
         birthtime: metadata_birthtime(&own),
         mtime: own.modified().ok(),
       },

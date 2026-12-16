@@ -36,3 +36,8 @@ workspace = true
 
 [lib]
 doctest = false
+
+# Exercise the default macOS root analyzer as well as the testing directory analyzer.
+[[test]]
+name = "context_directory_symlinks"
+path = "../rspack_watcher_testing/tests/context_directory_symlinks.rs"

@@ -3,7 +3,7 @@ use std::{
   time::{Duration, SystemTime},
 };
 
-use rspack_paths::{InternedPath, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathSet, Utf8PathBuf};
 
 use super::{
   PendingScan, ScanAncestry, ScannedEvent,
@@ -40,9 +40,11 @@ pub(super) enum DirectoryScanOutcome {
   Stop,
 }
 
+type DiscoveredDirectory = (InternedPath, Option<SystemTime>, Option<Utf8PathBuf>);
+
 #[derive(Default)]
 struct ScanApplyDiff {
-  discovered_child_dirs: Vec<(InternedPath, Option<SystemTime>)>,
+  discovered_child_dirs: Vec<DiscoveredDirectory>,
   removed_subdirs: Vec<InternedPath>,
   replaced_subdirs: Vec<InternedPath>,
 }
@@ -133,7 +135,11 @@ fn apply_scanned_entries(
   for entry in accepted {
     seen_paths.insert(entry.path.clone());
     match entry.kind {
-      ScannedEntryKind::Directory { birthtime, mtime } => {
+      ScannedEntryKind::Directory {
+        birthtime,
+        mtime,
+        target,
+      } => {
         let subdir_norm = normalize_dir_path(&entry.path);
         seen_paths.insert(subdir_norm.clone());
         if dw.scan().is_live_updated(&entry.path) || dw.scan().is_live_updated(&subdir_norm) {
@@ -149,7 +155,9 @@ fn apply_scanned_entries(
           });
         }
         if dw.nested_watching && (added || initial) {
-          diff.discovered_child_dirs.push((subdir_norm, mtime));
+          diff
+            .discovered_child_dirs
+            .push((subdir_norm, mtime, target));
         }
       }
       ScannedEntryKind::File { mtime } => {
@@ -232,7 +240,7 @@ fn apply_scanned_entries(
 
 fn attach_discovered_children(
   task: &ScanTask<'_>,
-  child_dirs: Vec<(InternedPath, Option<SystemTime>)>,
+  child_dirs: Vec<DiscoveredDirectory>,
   next_ancestry: &ScanAncestry,
   min_dir_start_time: Option<u64>,
   events: &mut Vec<ScannedEvent>,
@@ -243,12 +251,14 @@ fn attach_discovered_children(
   let mut already_scanned = Vec::new();
   let start_time = min_dir_start_time.unwrap_or(0);
 
-  for (child_dir, child_mtime) in child_dirs {
+  for (child_dir, child_mtime, link_target) in child_dirs {
     if !task.is_child_active(&child_dir) {
       continue;
     }
     let (prev_exists, was_initial, rescan_self, attach_events, nested_subdirs) = {
       let mut child = manager.watcher_mut(&child_dir);
+      child.separate_link_watch = crate::SEPARATE_LINK_WATCHES
+        && link_target.is_some_and(|target| !next_ancestry.as_slice().contains(&target));
       let prev_exists = child.exists_on_disk;
       let was_initial = child.scan().is_initial();
       let turned_nested = child.attach_parent_context(dir.clone());

@@ -26,13 +26,14 @@ enum WatchState {
 pub struct DiskWatcher {
   /// The actual file system watcher from the `notify` crate.
   inner: Option<RecommendedWatcher>,
+  directory_links: Option<Box<DirectoryLinkWatches>>,
   watch_patterns: InternedPathMap<WatchState>,
 }
 
 impl DiskWatcher {
   /// Creates a new `DiskWatcher` with the given configuration and trigger.
   pub fn new(
-    _follow_symlinks: bool,
+    follow_symlinks: bool,
     poll_interval: Option<u32>,
     trigger: Arc<trigger::Trigger>,
   ) -> Self {
@@ -43,7 +44,26 @@ impl DiskWatcher {
       None => notify::Config::default().with_follow_symlinks(false),
     };
 
-    let inner = RecommendedWatcher::new(
+    let directory_links = (follow_symlinks && crate::SEPARATE_LINK_WATCHES).then(|| {
+      Box::new(DirectoryLinkWatches {
+        trigger: Arc::clone(&trigger),
+        config: config.clone(),
+        watcher: None,
+        paths: Default::default(),
+      })
+    });
+    DiskWatcher {
+      inner: Some(Self::create_watcher(config, trigger).expect("Failed to create disk watcher")),
+      directory_links,
+      watch_patterns: InternedPathMap::default(),
+    }
+  }
+
+  fn create_watcher(
+    config: notify::Config,
+    trigger: Arc<trigger::Trigger>,
+  ) -> notify::Result<RecommendedWatcher> {
+    RecommendedWatcher::new(
       move |result: notify::Result<Event>| match result {
         Ok(event) => handle_event(event, &trigger),
 
@@ -54,11 +74,24 @@ impl DiskWatcher {
       },
       config,
     )
-    .expect("Failed to create disk watcher");
+  }
 
-    DiskWatcher {
-      inner: Some(inner),
-      watch_patterns: InternedPathMap::default(),
+  pub(crate) fn retain_directory_links(&mut self, manager: &WatcherManager) {
+    if let Some(links) = &mut self.directory_links
+      && let Some(watcher) = &mut links.watcher
+    {
+      links.paths.retain(|dir| {
+        if manager
+          .get(dir)
+          .is_some_and(|dw| dw.separate_link_watch && dw.nested_watching && dw.exists_on_disk)
+        {
+          return true;
+        }
+        if let Err(error) = watcher.unwatch(os_dir_path(dir).as_std_path()) {
+          tracing::warn!(?dir, %error, "failed to unwatch directory symlink");
+        }
+        false
+      });
     }
   }
 
@@ -177,7 +210,35 @@ impl DiskWatcher {
 
   pub fn close(&mut self) {
     // the trigger.tx is dropped in the FsWatcher
+    self.directory_links = None;
     std::mem::drop(self.inner.take());
+  }
+}
+
+// FSEvents keys registrations by canonical path. Keep logical link roots
+// separate so they cannot replace a file link's physical parent watch.
+struct DirectoryLinkWatches {
+  trigger: Arc<trigger::Trigger>,
+  config: notify::Config,
+  watcher: Option<RecommendedWatcher>,
+  paths: InternedPathSet,
+}
+
+impl DirectoryLinkWatches {
+  fn watch(&mut self, dir: &InternedPath) -> notify::Result<()> {
+    if self.paths.contains(dir) {
+      return Ok(());
+    }
+    let watcher = match &mut self.watcher {
+      Some(watcher) => watcher,
+      slot @ None => slot.insert(DiskWatcher::create_watcher(
+        self.config.clone(),
+        Arc::clone(&self.trigger),
+      )?),
+    };
+    watcher.watch(os_dir_path(dir).as_std_path(), RecursiveMode::Recursive)?;
+    self.paths.insert(dir.clone());
+    Ok(())
   }
 }
 
@@ -187,6 +248,13 @@ impl crate::scan::DirWatchHook for std::sync::Mutex<DiskWatcher> {
       .lock()
       .expect("lock disk watcher")
       .watch_additional(dirs.iter().cloned());
+  }
+  fn watch_directory_link(&self, dir: &InternedPath) {
+    if let Some(links) = &mut self.lock().expect("lock disk watcher").directory_links
+      && let Err(error) = links.watch(dir)
+    {
+      tracing::warn!(?dir, %error, "failed to watch directory symlink");
+    }
   }
   fn watch_dirs(&self, dirs: &[InternedPath]) {
     if crate::USE_DIRECTORY_WATCHES {

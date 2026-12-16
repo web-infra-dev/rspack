@@ -353,7 +353,10 @@ impl WatcherManager {
       .directories
       .iter()
       .filter(|entry| {
-        entry.nested_watching && entry.exists_on_disk && !entry.has_explicit_directory_sub()
+        entry.nested_watching
+          && entry.exists_on_disk
+          && !entry.separate_link_watch
+          && !entry.has_explicit_directory_sub()
       })
       .map(|entry| entry.key().clone())
       .collect()

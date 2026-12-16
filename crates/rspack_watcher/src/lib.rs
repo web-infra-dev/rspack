@@ -141,6 +141,9 @@ pub struct FsWatcherOptions {
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
 
+pub(crate) const SEPARATE_LINK_WATCHES: bool =
+  cfg!(any(target_os = "macos", target_os = "windows"));
+
 // On macOS, testing selects the non-recursive directory analyzer instead of the root analyzer.
 pub(crate) const USE_DIRECTORY_WATCHES: bool = cfg!(all(
   not(target_os = "windows"),
@@ -569,6 +572,7 @@ impl FsWatcherInner {
       };
       let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
       if self.state.manager.follow_symlinks {
+        disk_watcher.retain_directory_links(&self.state.manager);
         disk_watcher.watch_with_external(watch_patterns, self.state.manager.links.watch_dirs())
       } else {
         disk_watcher.watch(watch_patterns)

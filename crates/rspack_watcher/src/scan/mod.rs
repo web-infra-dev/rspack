@@ -19,6 +19,7 @@ const MAX_TREE_SCAN_CONCURRENCY: usize = 8;
 /// before their scan runs.
 pub(crate) trait DirWatchHook: Send + Sync {
   fn watch_dirs(&self, dirs: &[InternedPath]);
+  fn watch_directory_link(&self, dir: &InternedPath);
   fn watch_external(&self, dirs: &[InternedPath]);
 }
 
@@ -207,11 +208,22 @@ impl<'a> TreeScanner<'a> {
     if dirs.is_empty() || self.manager.is_closed() {
       return;
     }
-    let present_dirs: Vec<InternedPath> = dirs
-      .iter()
-      .filter(|dir| self.manager.directories.contains_key(*dir))
-      .cloned()
-      .collect();
+    let mut present_dirs = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+      let Some(separate) = self
+        .manager
+        .directories
+        .get(dir)
+        .map(|dw| dw.separate_link_watch)
+      else {
+        continue;
+      };
+      if separate {
+        hook.watch_directory_link(dir);
+      } else {
+        present_dirs.push(dir.clone());
+      }
+    }
     if !present_dirs.is_empty() && !self.manager.is_closed() {
       hook.watch_dirs(&present_dirs);
     }
