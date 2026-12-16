@@ -180,6 +180,7 @@ async fn process_accepted_event(
       dw.logical_directories()
         .iter()
         .any(|logical| logical.normalized_dir() != target.norm)
+        || dw.entry_subscribers().aliased_files().next().is_some()
     })
   {
     disk
@@ -288,6 +289,7 @@ async fn process_accepted_event(
         manager,
         &target.norm,
         needs_new_subdir_scan,
+        replaced_on_disk && matches!(origin, EventOrigin::Disk { .. }),
         disk_watcher,
         &mut recovery,
       )

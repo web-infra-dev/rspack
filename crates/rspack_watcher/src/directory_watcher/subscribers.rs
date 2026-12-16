@@ -475,6 +475,22 @@ pub(crate) struct EntrySubscriberTable {
 }
 
 impl EntrySubscriberTable {
+  pub(crate) fn aliased_files(&self) -> impl Iterator<Item = &InternedPath> {
+    self
+      .entries
+      .iter()
+      .filter(|(target, subs)| match &subs.0 {
+        EntrySubscribersInner::Single(sub) => {
+          sub.kind == WatcherSubKind::File && !target.same_spelling_as(&sub.logical_path)
+        }
+        EntrySubscribersInner::Many(map) => map
+          .entries
+          .iter()
+          .any(|(logical, sub)| sub.mask & MASK_FILE != 0 && !target.same_spelling_as(logical)),
+      })
+      .map(|(target, _)| target.as_interned())
+  }
+
   pub(crate) fn is_empty(&self) -> bool {
     self.entries.is_empty()
   }
