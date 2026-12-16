@@ -663,3 +663,6 @@ async fn upgrading_non_nested_dir_to_nested_attaches_and_scans_known_subdirs() {
     Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
   ));
 }
+
+#[path = "scan/context_snapshot.rs"]
+mod context_snapshot;
