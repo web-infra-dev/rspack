@@ -509,7 +509,14 @@ impl FsWatcherInner {
       let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
       if let Some(trigger) = &trigger {
         for ev in scanned {
-          trigger.on_scanned_event(&ev.path, ev.kind);
+          if ev.kind == FsEventKind::Remove
+            && let Some((target, link)) = &delta.dangling_link
+            && target.as_interned() == &ev.path
+          {
+            trigger.on_scanned_removal_after_retarget(&ev.path, link);
+          } else {
+            trigger.on_scanned_event(&ev.path, ev.kind);
+          }
         }
       }
     }

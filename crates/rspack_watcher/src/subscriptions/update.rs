@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{io::ErrorKind, sync::Arc};
 
 use rspack_paths::{AssertUtf8, InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
 
@@ -73,20 +73,37 @@ impl SubscriptionState {
   pub(crate) async fn refresh_file_link(&self, path: InternedPath) -> Option<SubscriptionDelta> {
     let logical = LogicalPath::new(path);
     let old = self.lock_logical().files.get(&logical)?.clone();
-    if !matches!(old.hops(), [hop] if hop.same_spelling_as(&logical))
-      || !logical.as_path().is_file()
-    {
+    if !matches!(old.hops(), [hop] if hop.same_spelling_as(&logical)) {
       return None;
     }
     let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
-    let new = batch.resolve_targets(&logical, false).await;
+    let resolved = batch.resolver.as_mut()?.resolve(logical.as_interned());
+    let dangling = match logical.as_path().metadata() {
+      Ok(meta) if meta.is_file() => false,
+      Err(err) if err.kind() == ErrorKind::NotFound => {
+        // Check before filtering: an ignored hop can hide a multi-hop link.
+        let [target, hop] = resolved.as_ref() else {
+          return None;
+        };
+        if hop != logical.as_interned() || !target.parent()?.is_dir() {
+          return None;
+        }
+        true
+      }
+      _ => return None,
+    };
+    let new = batch.filter_targets(&logical, false, &resolved).await;
     if new.hops() != old.hops() || new.target(&logical) == old.target(&logical) {
       return None;
     }
 
     self.reset();
+    let mut dangling_link = None;
     if let Some(target) = new.target(&logical) {
       batch.attach_entry_target(target, WatcherSubKind::File, &logical, batch.start_ms);
+      if dangling {
+        dangling_link = Some((target.to_owned(), logical.clone()));
+      }
     }
     if let Some(target) = old.target(&logical) {
       batch.detach_entry_target(LogicalEntryKind::File, target.to_owned(), &logical);
@@ -95,6 +112,7 @@ impl SubscriptionState {
     batch.prune_removed(false).await;
     Some(SubscriptionDelta {
       dirs_to_scan: batch.dirs_to_scan,
+      dangling_link,
       ..Default::default()
     })
   }
@@ -140,6 +158,7 @@ impl<'a> UpdateBatch<'a> {
       #[cfg(feature = "testing")]
       added_missing,
       dirs_to_scan: self.dirs_to_scan,
+      dangling_link: None,
       attach_events: self.attach_events,
       deferred_prune,
     }
@@ -255,6 +274,17 @@ impl<'a> UpdateBatch<'a> {
       return Resolution::Direct;
     };
     let resolved = resolver.resolve(logical_path.as_interned());
+    self
+      .filter_targets(logical_path, is_directory, &resolved)
+      .await
+  }
+
+  async fn filter_targets(
+    &self,
+    logical_path: &LogicalPath,
+    is_directory: bool,
+    resolved: &[InternedPath],
+  ) -> Resolution {
     if resolved.len() == 1 && &resolved[0] == logical_path.as_interned() {
       return Resolution::Direct;
     }

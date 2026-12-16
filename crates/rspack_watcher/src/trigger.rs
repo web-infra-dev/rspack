@@ -8,6 +8,7 @@ use crate::{
   analyzer::{Analyzer, RecommendedAnalyzer},
   disk_watcher::DiskWatcher,
   events::{EventOrigin, process_watch_event},
+  paths::LogicalPath,
   watcher_manager::WatcherManager,
 };
 
@@ -16,6 +17,7 @@ enum TriggerMessage {
     path: InternedPath,
     kind: FsEventKind,
     origin: EventOrigin,
+    retargeted_link: Option<LogicalPath>,
   },
   Attached {
     dep: InternedPath,
@@ -53,12 +55,17 @@ impl Trigger {
             break;
           }
           match msg {
-            TriggerMessage::Event { path, kind, origin } => {
+            TriggerMessage::Event {
+              path,
+              kind,
+              origin,
+              retargeted_link,
+            } => {
               let disk_watcher_arc = disk_watcher
                 .as_deref()
                 .and_then(OnceLock::get)
                 .and_then(Weak::upgrade);
-              if let Some(resolved) = process_watch_event(
+              if let Some(mut resolved) = process_watch_event(
                 &manager,
                 &processor_analyzer,
                 &path,
@@ -68,6 +75,17 @@ impl Trigger {
               )
               .await
               {
+                // The link itself changed. Its new target was already absent,
+                // but other subscribers still need their initial removals.
+                if let Some(link) = retargeted_link {
+                  let keep =
+                    |ev: &FsEvent| ev.kind != FsEventKind::Remove || &ev.path != link.as_interned();
+                  resolved.dependencies.retain(keep);
+                  resolved.raw.retain(keep);
+                  if resolved.dependencies.is_empty() {
+                    continue;
+                  }
+                }
                 let _ = tx.send(resolved);
               }
             }
@@ -98,6 +116,7 @@ impl Trigger {
       path: path.clone(),
       kind,
       origin: EventOrigin::Injected,
+      retargeted_link: None,
     });
   }
 
@@ -108,6 +127,7 @@ impl Trigger {
       path: path.clone(),
       kind,
       origin: EventOrigin::Disk { appeared },
+      retargeted_link: None,
     });
   }
 
@@ -117,6 +137,16 @@ impl Trigger {
       path: path.clone(),
       kind,
       origin: EventOrigin::Scan,
+      retargeted_link: None,
+    });
+  }
+
+  pub(crate) fn on_scanned_removal_after_retarget(&self, path: &InternedPath, link: &LogicalPath) {
+    let _ = self.pending.send(TriggerMessage::Event {
+      path: path.clone(),
+      kind: FsEventKind::Remove,
+      origin: EventOrigin::Scan,
+      retargeted_link: Some(link.clone()),
     });
   }
 
