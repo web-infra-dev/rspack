@@ -933,27 +933,14 @@ impl ModuleGraph {
         .push(id);
     }
 
-    let changed = updates
-      .into_par_iter()
-      .map(|(module_identifier, (outgoing, incoming))| {
-        let mut mgm = self
-          .module_graph_module_by_identifier(&module_identifier)
-          .expect("should have mgm")
-          .clone();
-        for connection_id in outgoing {
-          mgm.add_outgoing_connection(connection_id);
-        }
-        for connection_id in incoming {
-          mgm.add_incoming_connection(connection_id);
-        }
-        (module_identifier, mgm)
-      })
-      .collect::<Vec<_>>();
-    for (module_identifier, mgm) in changed {
-      self
-        .inner
-        .module_graph_modules
-        .insert(module_identifier, mgm);
+    for (module_identifier, (outgoing, incoming)) in updates {
+      let mgm = self.module_graph_module_by_identifier_mut(&module_identifier);
+      for connection_id in outgoing {
+        mgm.add_outgoing_connection(connection_id);
+      }
+      for connection_id in incoming {
+        mgm.add_incoming_connection(connection_id);
+      }
     }
   }
 
