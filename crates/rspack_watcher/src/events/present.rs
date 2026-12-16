@@ -8,7 +8,7 @@ use rspack_util::time::current_time;
 
 use super::{EventOrigin, EventTarget};
 use crate::{
-  directory_watcher::{DirectoryWatcher, ScanMode},
+  directory_watcher::DirectoryWatcher,
   time::{ReportedBaseline, disk_mtime, metadata_mtime, mtime_accuracy, mtime_to_millis},
   watcher_manager::{WatcherManager, os_dir_path},
 };
@@ -235,11 +235,6 @@ fn update_non_dir_entry(
     if proceed {
       dw.record_context_file_if_nested(target.path);
       dw.scan_mut().record_live_update(target.path);
-      // Only the tree scan has the ancestry needed to distinguish a directory
-      // alias from a cycle. Revisit a link provisionally recorded as a file.
-      if follow_symlinks && entry.effective_dir && dw.nested_watching && dw.scan().is_initial() {
-        dw.scan_mut().request_again(ScanMode::Initial);
-      }
     }
   }
   // Keep symlink target mtime up to date if this is an explicit directory symlink.

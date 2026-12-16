@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+mod scan;
+
 use std::{
   mem::ManuallyDrop,
   sync::{
@@ -14,6 +16,7 @@ use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, TimeInfoEntries, TimeInfoEntry,
 };
+pub use scan::ScanBarrier;
 use tempfile::TempDir;
 use tokio::sync::RwLock;
 
@@ -143,6 +146,18 @@ impl TestHelper {
       canonicalized_temp_dir,
       watcher: Arc::new(RwLock::new(watcher)),
     }
+  }
+
+  pub fn with_scan_barrier(options: rspack_watcher::FsWatcherOptions) -> (Self, ScanBarrier) {
+    let (watcher, scan) = ScanBarrier::watcher(options);
+    (Self::new(|| watcher), scan)
+  }
+
+  pub fn wait_for_scan(&self, scan: ScanBarrier) {
+    TOKIO_RUNTIME.block_on(async {
+      let watcher = self.watcher.read().await;
+      scan.wait(&watcher).await;
+    });
   }
 
   pub fn join(&self, name: &str) -> Utf8PathBuf {

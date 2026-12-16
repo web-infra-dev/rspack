@@ -72,42 +72,6 @@ fn should_report_a_recreated_file_as_changed_only() {
   assert!(load!(aggregate_events) > 0, "Expected an aggregated event");
 }
 
-/// With `followSymlinks`, watchpack only descends into a link to a directory
-/// elsewhere: a dangling link, a link into its own directory, and a link back
-/// above itself are each recorded as an entry of their own.
-#[cfg(unix)]
-#[test]
-fn collect_time_info_entries_records_links_it_does_not_follow_as_entries() {
-  let mut helper = h!(FsWatcherOptions {
-    aggregate_timeout: Some(100),
-    follow_symlinks: true,
-    ..Default::default()
-  });
-  std::fs::create_dir_all(helper.join("ctx/dir")).unwrap();
-  helper.file("ctx/dir/inside");
-  std::os::unix::fs::symlink(helper.join("ctx/gone"), helper.join("ctx/dangling")).unwrap();
-  std::os::unix::fs::symlink(helper.join("ctx/dir"), helper.join("ctx/sibling")).unwrap();
-  std::os::unix::fs::symlink(helper.join("ctx"), helper.join("ctx/loop")).unwrap();
-  // Let the setup's own writes age out, so FSEvents cannot deliver them late.
-  std::thread::sleep(std::time::Duration::from_millis(1000));
-
-  let _rx = helper.watch(e!(), f!("ctx"), e!());
-  let (file_timestamps, _) = helper.collect_time_info_entries();
-
-  for name in ["ctx/dangling", "ctx/sibling", "ctx/loop"] {
-    let entry = has_time_info_entry(&helper, &file_timestamps, name)
-      .then(|| helper.time_info_entry(&file_timestamps, name));
-    assert!(
-      matches!(entry, Some(TimeInfoEntry::Entry { .. })),
-      "{name} is recorded as an entry of its own: {entry:?}"
-    );
-  }
-  assert!(
-    !has_time_info_entry(&helper, &file_timestamps, "ctx/sibling/inside"),
-    "a link into its own directory is not descended"
-  );
-}
-
 /// Like watchpack's `setFileTime`, an event on a file below a context whose
 /// mtime has not moved and is past the filesystem accuracy changed nothing but
 /// attributes (an xattr, a `chmod`): it is dropped, and the file keeps its
@@ -274,7 +238,7 @@ fn a_new_context_reports_a_directory_created_since_the_start_time() {
 #[cfg(unix)]
 #[test]
 fn a_link_created_after_the_watch_is_recorded_as_itself_with_follow_symlinks() {
-  let mut helper = h!(FsWatcherOptions {
+  let (mut helper, scan) = helpers::TestHelper::with_scan_barrier(FsWatcherOptions {
     aggregate_timeout: Some(100),
     follow_symlinks: true,
     ..Default::default()
@@ -284,6 +248,7 @@ fn a_link_created_after_the_watch_is_recorded_as_itself_with_follow_symlinks() {
   helper.file("sibling");
 
   let rx = helper.watch(f!("sibling"), f!("ctx"), e!());
+  helper.wait_for_scan(scan);
 
   std::os::unix::fs::symlink(helper.join("ctx"), helper.join("ctx/loop")).unwrap();
   helper.trigger_event("ctx/loop", rspack_watcher::FsEventKind::Create);

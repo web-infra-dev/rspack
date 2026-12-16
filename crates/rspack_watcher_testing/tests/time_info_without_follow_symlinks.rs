@@ -1,3 +1,6 @@
+#[path = "../../rspack_watcher/tests/helpers/scan.rs"]
+mod scan;
+
 #[cfg(unix)]
 use std::os::unix::fs::symlink as symlink_dir;
 #[cfg(windows)]
@@ -7,8 +10,9 @@ use std::{fs, time::SystemTime};
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
-  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherOptions, TimeInfoEntries, TimeInfoEntry,
+  EventAggregateHandler, EventHandler, FsWatcherOptions, TimeInfoEntries, TimeInfoEntry,
 };
+use scan::ScanBarrier;
 
 struct Handler;
 
@@ -23,7 +27,7 @@ async fn snapshot(files: &[&Path], directories: &[&Path]) -> (TimeInfoEntries, T
     follow_symlinks: false,
     ..Default::default()
   };
-  let watcher = FsWatcher::new(options, Default::default());
+  let (watcher, scan) = ScanBarrier::watcher(options);
   watcher
     .watch(
       (
@@ -40,6 +44,7 @@ async fn snapshot(files: &[&Path], directories: &[&Path]) -> (TimeInfoEntries, T
       Box::new(Handler),
     )
     .await;
+  scan.wait(&watcher).await;
   let snapshot = watcher.collect_time_info_entries();
   watcher.close().await.expect("close watcher");
   snapshot
@@ -149,7 +154,7 @@ async fn removing_a_context_subdirectory_forgets_its_scanned_and_live_members() 
   fs::write(&scanned, "").expect("create initial member");
   fs::write(&sibling, "").expect("create sibling");
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let (watcher, scan) = ScanBarrier::watcher(Default::default());
   watcher
     .watch(
       (
@@ -166,6 +171,7 @@ async fn removing_a_context_subdirectory_forgets_its_scanned_and_live_members() 
       Box::new(Handler),
     )
     .await;
+  scan.wait(&watcher).await;
   let (files, directories) = watcher.collect_time_info_entries();
   assert!(matches!(
     entry(&files, &scanned),
@@ -228,7 +234,7 @@ async fn promoting_context_members_during_a_snapshot_keeps_their_timestamps() {
   let file = directory.join("route.js");
   fs::create_dir(&directory).expect("create directory member");
   fs::write(&file, "").expect("create file member");
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let (watcher, scan) = ScanBarrier::watcher(Default::default());
   let register = |files: Vec<InternedPath>, directories: Vec<InternedPath>| {
     watcher.watch(
       (files.into_iter(), std::iter::empty()),
@@ -240,6 +246,7 @@ async fn promoting_context_members_during_a_snapshot_keeps_their_timestamps() {
     )
   };
   register(vec![], vec![InternedPath::from(&root)]).await;
+  scan.wait(&watcher).await;
   let (initial_files, initial_directories) = watcher.collect_time_info_entries();
   let Some(TimeInfoEntry::Entry { timestamp, .. }) = entry(&initial_files, &file) else {
     panic!("expected the initial context scan to record the file timestamp");
@@ -286,7 +293,7 @@ async fn an_explicit_directory_link_keeps_its_file_time_after_its_parent_unsubsc
   fs::create_dir(&target).expect("create link target");
   symlink_dir(&target, &link).expect("create directory link");
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let (watcher, scan) = ScanBarrier::watcher(Default::default());
   let outer = InternedPath::from(context);
   for (added, removed) in [
     (vec![outer.clone(), InternedPath::from(&link)], vec![]),
@@ -302,6 +309,7 @@ async fn an_explicit_directory_link_keeps_its_file_time_after_its_parent_unsubsc
         Box::new(Handler),
       )
       .await;
+    scan.wait(&watcher).await;
     let (files, _) = watcher.collect_time_info_entries();
     let entries: Vec<_> = files
       .iter()

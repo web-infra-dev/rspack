@@ -1,5 +1,8 @@
 #![cfg(target_os = "macos")]
 
+#[path = "../../rspack_watcher/tests/helpers/scan.rs"]
+mod scan;
+
 use std::{
   fs,
   iter::{empty, once},
@@ -8,9 +11,8 @@ use std::{
 
 use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_util::fx_hash::FxHashSet;
-use rspack_watcher::{
-  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherOptions, TimeInfoEntry,
-};
+use rspack_watcher::{EventAggregateHandler, EventHandler, FsWatcherOptions, TimeInfoEntry};
+use scan::ScanBarrier;
 use tokio::{sync::mpsc, time::timeout};
 
 struct Changes(mpsc::UnboundedSender<FxHashSet<String>>);
@@ -43,13 +45,10 @@ async fn context_reports_edits_in_an_existing_subdirectory() {
       .expect("age fixture");
   }
 
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(50),
-      ..Default::default()
-    },
-    Default::default(),
-  );
+  let (watcher, scan) = ScanBarrier::watcher(FsWatcherOptions {
+    aggregate_timeout: Some(50),
+    ..Default::default()
+  });
   let (tx, mut rx) = mpsc::unbounded_channel();
   watcher
     .watch(
@@ -61,6 +60,7 @@ async fn context_reports_edits_in_an_existing_subdirectory() {
       Box::new(Changes(tx)),
     )
     .await;
+  scan.wait(&watcher).await;
   let file_entry = || {
     watcher
       .collect_time_info_entries()

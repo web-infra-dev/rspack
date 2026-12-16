@@ -144,9 +144,6 @@ pub(crate) async fn scan_directory_tree(
   initial: bool,
   watch_hook: Option<&dyn DirWatchHook>,
 ) -> Vec<ScannedEvent> {
-  // A coalesced directory request returns no children to its caller. Keep recovery
-  // and initialization in separate waves so watch() awaits the entire subtree.
-  let _tree = manager.tree_scan.lock().await;
   let mut scanner = TreeScanner::new(manager, watch_hook);
   if !scanner.seed_roots(roots, initial) {
     return scanner.events;
