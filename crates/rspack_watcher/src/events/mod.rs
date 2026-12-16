@@ -20,6 +20,7 @@ use crate::{
   context_links::FileLink,
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
+  paths::LogicalPath,
   scan::{ContextLink, resolve_context_link},
   time::{FileRecord, ReportedBaseline},
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
@@ -72,12 +73,22 @@ pub(crate) async fn process_watch_event(
   kind: FsEventKind,
   origin: EventOrigin,
   disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
+  retargeted_links: &[LogicalPath],
 ) -> Option<ResolvedEvents> {
   if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(path.as_ref()).await {
     return None;
   }
 
-  let primary = process_accepted_event(manager, analyzer, path, kind, origin, disk_watcher).await;
+  let primary = process_accepted_event(
+    manager,
+    analyzer,
+    path,
+    kind,
+    origin,
+    disk_watcher,
+    retargeted_links,
+  )
+  .await;
   if !manager.follow_symlinks {
     return primary;
   }
@@ -101,6 +112,7 @@ pub(crate) async fn process_watch_event(
             FsEventKind::Change,
             EventOrigin::Linked(mtime),
             disk_watcher,
+            &[],
           )
           .await
         {
@@ -118,7 +130,7 @@ pub(crate) async fn process_watch_event(
       }
       analyzer.invalidate_path(physical);
       let physical_events =
-        process_accepted_event(manager, analyzer, physical, kind, origin, disk_watcher).await;
+        process_accepted_event(manager, analyzer, physical, kind, origin, disk_watcher, &[]).await;
       merge_resolved(primary.into_iter().chain(physical_events))
     }
     EventOrigin::Scan | EventOrigin::Linked(_) => primary,
@@ -162,6 +174,7 @@ async fn process_accepted_event(
   kind: FsEventKind,
   origin: EventOrigin,
   disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
+  retargeted_links: &[LogicalPath],
 ) -> Option<ResolvedEvents> {
   let appeared = matches!(origin, EventOrigin::Disk { appeared: true })
     || (matches!(origin, EventOrigin::Injected) && kind == FsEventKind::Create);
@@ -205,6 +218,7 @@ async fn process_accepted_event(
         manager,
         analyzer,
         &target,
+        retargeted_links,
         RemoveOptions {
           initial_missing,
           is_scan: matches!(origin, EventOrigin::Scan),

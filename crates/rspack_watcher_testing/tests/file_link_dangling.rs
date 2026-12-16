@@ -187,3 +187,86 @@ async fn ignored_dangling_target_detaches_the_old_file_but_keeps_the_link() {
   watch.expect("edit v1 again", &files, &[]).await;
   watch.finish(&files).await;
 }
+
+#[tokio::test]
+async fn retarget_to_absent_file_does_not_change_its_parent() {
+  let f = Fixture::new();
+  let parent = f.v2.parent().expect("target parent");
+  let mut watch = Watch::start(&[&f.entry], FsWatcherIgnored::None).await;
+  watch.expect("initial scan", &[&f.entry], &[]).await;
+  watch
+    .watcher
+    .watch(
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (
+        std::iter::once(InternedPath::from(parent)),
+        std::iter::empty(),
+      ),
+      UNIX_EPOCH,
+      Box::new(Recorder(watch.tx.clone())),
+      Box::new(Recorder(watch.tx.clone())),
+    )
+    .await;
+  watch.expect("watch parent", &[parent], &[]).await;
+  f.retarget(&f.v2);
+  watch.expect("retarget", &[&f.entry], &[]).await;
+  fs::write(&f.v2, "two").expect("create target");
+  watch
+    .expect("create target", &[&f.entry, parent], &[])
+    .await;
+  watch.watcher.close().await.expect("close");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn retry_on_watch_preserves_initial_removal_only_for_direct_subscriber() {
+  let f = Fixture::new();
+  let mut watch = Watch::start(&[&f.entry], FsWatcherIgnored::None).await;
+  watch.expect("initial scan", &[&f.entry], &[]).await;
+  retarget_without_read_access(&f, &mut watch).await;
+  watch.update(&[&f.v2], &[]).await;
+  watch.expect("watch target", &[], &[&f.v2]).await;
+  fs::write(&f.v2, "two").expect("create target");
+  watch.expect("create target", &[&f.entry, &f.v2], &[]).await;
+  watch.finish(&[&f.entry, &f.v2]).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn retry_on_another_retarget_preserves_both_links_to_the_same_absent_file() {
+  let f = Fixture::new();
+  let alias = f.entry.with_file_name("alias.js");
+  symlink(&f.v1, &alias).expect("alias");
+  let files = [f.entry.as_path(), alias.as_path()];
+  let mut watch = Watch::start(&files, FsWatcherIgnored::None).await;
+  watch.expect("initial scan", &files, &[]).await;
+  retarget_without_read_access(&f, &mut watch).await;
+  let staged = alias.with_file_name(".next");
+  symlink(&f.v2, &staged).expect("stage alias");
+  fs::rename(staged, &alias).expect("retarget alias");
+  watch.expect("retarget alias", &[&alias], &[]).await;
+  fs::write(&f.v2, "two").expect("create target");
+  watch.expect("create target", &files, &[]).await;
+  watch.finish(&files).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn retarget_without_read_access(f: &Fixture, watch: &mut Watch) {
+  use std::os::unix::fs::PermissionsExt;
+
+  let parent = f.v2.parent().expect("target parent");
+
+  // Allow lookup through the link but deny inotify_add_watch until the next watch().
+  fs::set_permissions(parent, fs::Permissions::from_mode(0o111)).expect("deny read");
+  let can_read = fs::read_dir(parent).is_ok();
+  f.retarget(&f.v2);
+  watch.expect("retarget", &[&f.entry], &[]).await;
+  fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).expect("restore access");
+  if !can_read {
+    assert!(rspack_watcher::testing::directory_watcher_has_no_files(
+      &watch.watcher,
+      &InternedPath::from(parent)
+    ));
+  }
+}
