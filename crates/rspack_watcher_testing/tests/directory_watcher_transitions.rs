@@ -70,7 +70,9 @@ fn write_file_with_mtime(path: &Path, mtime: SystemTime) {
 }
 
 async fn apply_watch(watcher: &FsWatcher, recorder: &EventRecorder, update: WatchUpdate<'_>) {
-  apply_watch_at(watcher, recorder, update, SystemTime::now()).await;
+  // Exclude setup changes from batches intended for explicitly injected events.
+  let start = SystemTime::now() + Duration::from_secs(60);
+  apply_watch_at(watcher, recorder, update, start).await;
 }
 
 async fn apply_watch_at(
@@ -119,7 +121,7 @@ async fn context_entry_replaced_by_directory_and_back_to_file_keeps_notifying() 
   write_file_with_mtime(&item, old);
   write_file_with_mtime(&staging, old);
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let watcher = mock_watcher(Default::default(), Default::default());
   let recorder = EventRecorder::default();
   apply_watch(
     &watcher,
@@ -136,7 +138,7 @@ async fn context_entry_replaced_by_directory_and_back_to_file_keeps_notifying() 
   fs::remove_file(&item).expect("remove file");
   fs::create_dir(&item).expect("create dir");
   watcher.trigger_event(&intern(&item), FsEventKind::Remove);
-  wait_until(|| time_info_state(&watcher, &item).1).await;
+  wait_until(|| time_info_state(&watcher, &item).1 && recorder.has_changed(&templates)).await;
 
   // Replace directory back with a file via Change event (non-Remove origin) so
   // `unsubscribe_parent` must clear `last_watch_event` rather than leaking the DW.
@@ -202,7 +204,7 @@ async fn unwatching_directory_symlink_before_parent_preserves_registered_file_ti
     .expect("set target mtime");
   std::os::unix::fs::symlink(&target, &link).expect("create symlink");
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let watcher = mock_watcher(Default::default(), Default::default());
   let recorder = EventRecorder::default();
   apply_watch(
     &watcher,
@@ -215,9 +217,13 @@ async fn unwatching_directory_symlink_before_parent_preserves_registered_file_ti
   )
   .await;
 
-  // Stamp `link`'s DirectoryWatcher `last_watch_event` before demoting it to a context file.
+  // A fresh target time makes this event observable before the directory is demoted.
+  fs::File::open(&target)
+    .expect("open target")
+    .set_modified(old + Duration::from_secs(10))
+    .expect("retime target");
   watcher.trigger_event(&intern(&link), FsEventKind::Change);
-  tokio::time::sleep(Duration::from_millis(80)).await;
+  wait_until(|| recorder.has_changed(&link)).await;
 
   apply_watch(
     &watcher,
@@ -275,7 +281,15 @@ async fn stale_file_mtime_does_not_override_scanned_directory_baseline() {
   write_file_with_mtime(&item, old);
   write_file_with_mtime(&sentinel, old);
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  // Promoting an already scanned directory to a context rescans it only when
+  // following links. Otherwise it reuses its cached children.
+  let watcher = mock_watcher(
+    rspack_watcher::FsWatcherOptions {
+      follow_symlinks: true,
+      ..Default::default()
+    },
+    Default::default(),
+  );
   let recorder = EventRecorder::default();
   apply_watch(
     &watcher,
@@ -287,7 +301,8 @@ async fn stale_file_mtime_does_not_override_scanned_directory_baseline() {
     },
   )
   .await;
-  wait_until(|| time_info_state(&watcher, &item).0.is_some()).await;
+  assert!(time_info_state(&watcher, &item).0.is_some());
+  let before = directory_scan_id(&watcher, &intern(&out_dir)).expect("initial scan");
 
   // On macOS APFS, `set_modified(dir_mtime)` clamps `birthtime` down to `dir_mtime`.
   // Anchor `scan_start` before `dir_mtime` so `scan_contexts` deterministically sees
@@ -311,13 +326,14 @@ async fn stale_file_mtime_does_not_override_scanned_directory_baseline() {
     scan_start,
   )
   .await;
-  wait_until(|| time_info_state(&watcher, &item).1).await;
+  let after = directory_scan_id(&watcher, &intern(&out_dir)).expect("context scan");
+  assert_ne!(before, after);
+  assert!(time_info_state(&watcher, &item).1);
 
-  // Flush any in-flight scan/OS aggregate batch from replacing `item` before testing aged suppression.
+  // Flush the scan batch from replacing `item` before testing aged suppression.
   write_file_with_mtime(&sentinel, old + Duration::from_secs(45));
   watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
   wait_until(|| recorder.has_changed(&sentinel)).await;
-  tokio::time::sleep(Duration::from_millis(80)).await;
 
   recorder.clear();
   write_file_with_mtime(&sentinel, old + Duration::from_secs(60));
@@ -363,7 +379,7 @@ async fn missing_directory_backfilled_with_old_mtime_keeps_live_create_event() {
     .expect("set generated mtime");
   write_file_with_mtime(&sentinel, old);
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let watcher = mock_watcher(Default::default(), Default::default());
   let recorder = EventRecorder::default();
   apply_watch(
     &watcher,
@@ -377,16 +393,9 @@ async fn missing_directory_backfilled_with_old_mtime_keeps_live_create_event() {
   .await;
   wait_until(|| time_info_state(&watcher, &generated).1).await;
 
-  // Do not clear `recorder` before checking `#57`: on macOS, FSEvents can replay the
-  // pre-watch `create_dir(&generated)` first and consume `ReportedBaseline::Directory(None)`.
+  // The first live creation must still notify a missing subscriber.
   watcher.trigger_event(&intern(&generated), FsEventKind::Create);
   wait_until(|| recorder.has_changed(&generated)).await;
-
-  // Drain any pending scan/OS/injected batch before testing aged unchanged suppression (#53).
-  write_file_with_mtime(&sentinel, old + Duration::from_secs(10));
-  watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
-  wait_until(|| recorder.has_changed(&sentinel)).await;
-  tokio::time::sleep(Duration::from_millis(80)).await;
 
   // Once the live event confirms the directory baseline, an aged unchanged event is suppressed (#53).
   recorder.clear();
@@ -437,7 +446,7 @@ async fn retargeting_symlink_while_unwatching_its_directory_keeps_parent_notifie
   // Ensure both symlink mtimes are aged beyond filesystem accuracy so #58's suppression check engages.
   tokio::time::sleep(Duration::from_millis(2100)).await;
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let watcher = mock_watcher(Default::default(), Default::default());
   let recorder = EventRecorder::default();
   apply_watch(
     &watcher,
@@ -450,7 +459,6 @@ async fn retargeting_symlink_while_unwatching_its_directory_keeps_parent_notifie
   )
   .await;
   wait_until(|| time_info_state(&watcher, &link).0.is_some()).await;
-  tokio::time::sleep(Duration::from_millis(80)).await;
 
   recorder.clear();
   fs::rename(&staged, &link).expect("retarget link");
@@ -509,7 +517,7 @@ async fn moving_directory_over_registered_file_tree_discovers_nested_missing_lea
     .set_modified(old)
     .expect("set staged feature mtime");
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let watcher = mock_watcher(Default::default(), Default::default());
   let recorder = EventRecorder::default();
   apply_watch(
     &watcher,
@@ -523,12 +531,13 @@ async fn moving_directory_over_registered_file_tree_discovers_nested_missing_lea
   )
   .await;
   wait_until(|| time_info_state(&watcher, &feature_file).0.is_some()).await;
-  tokio::time::sleep(Duration::from_millis(80)).await;
 
   fs::rename(&tree, &old_tree).expect("move tree away");
   watcher.trigger_event(&intern(&tree), FsEventKind::Remove);
-  wait_until(|| time_info_state(&watcher, &feature_file).0.is_none()).await;
-  tokio::time::sleep(Duration::from_millis(80)).await;
+  wait_until(|| {
+    time_info_state(&watcher, &feature_file).0.is_none() && recorder.has_changed(&context)
+  })
+  .await;
 
   recorder.clear();
   fs::rename(&staged, &tree).expect("move staged tree into place");
@@ -579,7 +588,7 @@ async fn replacing_directory_symlink_with_directory_while_unwatching_keeps_paren
     .expect("set staged dir mtime");
   std::os::unix::fs::symlink(&shared, &link).expect("create link");
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let watcher = mock_watcher(Default::default(), Default::default());
   let recorder = EventRecorder::default();
   apply_watch(
     &watcher,
@@ -592,7 +601,6 @@ async fn replacing_directory_symlink_with_directory_while_unwatching_keeps_paren
   )
   .await;
   wait_until(|| time_info_state(&watcher, &link).0.is_some()).await;
-  tokio::time::sleep(Duration::from_millis(80)).await;
 
   fs::remove_file(&link).expect("unlink symlink");
   fs::rename(&staged, &link).expect("materialize directory");
@@ -646,7 +654,7 @@ async fn moving_away_nested_context_while_unwatching_it_sweeps_deleted_descendan
   write_file_with_mtime(&leaf, old);
   write_file_with_mtime(&sentinel, old);
 
-  let watcher = FsWatcher::new(Default::default(), Default::default());
+  let watcher = mock_watcher(Default::default(), Default::default());
   let recorder = EventRecorder::default();
   apply_watch(
     &watcher,
@@ -659,7 +667,6 @@ async fn moving_away_nested_context_while_unwatching_it_sweeps_deleted_descendan
   )
   .await;
   wait_until(|| time_info_state(&watcher, &leaf).0.is_some()).await;
-  tokio::time::sleep(Duration::from_millis(80)).await;
 
   recorder.clear();
   fs::rename(&inner, &archived).expect("move parts away");

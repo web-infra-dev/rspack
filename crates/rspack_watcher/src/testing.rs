@@ -20,6 +20,21 @@ use crate::{
   trigger::Trigger,
 };
 
+/// Uses the normal subscription, scan and delivery pipeline without registering OS watches.
+/// File metadata comes from disk. Tests supply live events with `FsWatcher::trigger_event`.
+pub fn mock_watcher(
+  options: crate::FsWatcherOptions,
+  ignored: crate::FsWatcherIgnored,
+) -> FsWatcher {
+  FsWatcher::with_disk_watcher(options, ignored, |_, _, _| {
+    crate::disk_watcher::DiskWatcher::mock()
+  })
+}
+
+pub fn directory_scan_id(watcher: &FsWatcher, dir: &InternedPath) -> Option<u64> {
+  watcher.state.manager.get(dir).map(|dw| dw.scan().scan_id())
+}
+
 /// Recorded under the aggregate-set lock to preserve acceptance and snapshot order.
 #[derive(Debug)]
 pub enum ExecutorEvent {

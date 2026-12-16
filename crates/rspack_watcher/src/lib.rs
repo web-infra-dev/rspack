@@ -216,6 +216,14 @@ struct FsWatcherInner {
 impl FsWatcher {
   /// Creates a new [`FsWatcher`] instance with the specified options and ignored paths.
   pub fn new(options: FsWatcherOptions, ignored: FsWatcherIgnored) -> Self {
+    Self::with_disk_watcher(options, ignored, DiskWatcher::new)
+  }
+
+  fn with_disk_watcher(
+    options: FsWatcherOptions,
+    ignored: FsWatcherIgnored,
+    create: impl FnOnce(bool, Option<u32>, Arc<Trigger>) -> DiskWatcher,
+  ) -> Self {
     let (tx, rx) = mpsc::unbounded_channel();
 
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
@@ -225,7 +233,7 @@ impl FsWatcher {
       (USE_DIRECTORY_WATCHES || options.follow_symlinks).then(|| Arc::new(OnceLock::new()));
     let trigger = Arc::new(Trigger::new(manager, tx, disk_watcher_cell.clone()));
     let analyzer = Arc::clone(&trigger.analyzer);
-    let disk_watcher = Arc::new(Mutex::new(DiskWatcher::new(
+    let disk_watcher = Arc::new(Mutex::new(create(
       options.follow_symlinks,
       options.poll_interval,
       trigger.clone(),

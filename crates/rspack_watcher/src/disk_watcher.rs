@@ -30,6 +30,14 @@ pub struct DiskWatcher {
 }
 
 impl DiskWatcher {
+  #[cfg(feature = "testing")]
+  pub(crate) fn mock() -> Self {
+    Self {
+      inner: None,
+      watch_patterns: Default::default(),
+    }
+  }
+
   /// Creates a new `DiskWatcher` with the given configuration and trigger.
   pub fn new(
     _follow_symlinks: bool,

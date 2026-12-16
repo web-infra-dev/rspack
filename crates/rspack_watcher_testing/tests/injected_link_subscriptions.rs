@@ -11,6 +11,7 @@ use rspack_paths::{AssertUtf8, InternedPath, Utf8Path};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
+  testing::mock_watcher,
 };
 
 #[derive(Clone, Default)]
@@ -84,7 +85,7 @@ async fn inject(scenario: Scenario) {
   } else {
     FsWatcherIgnored::None
   };
-  let watcher = FsWatcher::new(
+  let watcher = mock_watcher(
     FsWatcherOptions {
       follow_symlinks: true,
       aggregate_timeout: Some(30_000),

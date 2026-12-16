@@ -195,12 +195,6 @@ impl TestHelper {
     f();
   }
 
-  /// Deliver `kind` for `name` as if the OS had reported it.
-  pub fn trigger_event(&self, name: &str, kind: rspack_watcher::FsEventKind) {
-    let path = InternedPath::from(self.canonicalized_temp_dir.join(name));
-    self.watcher.blocking_read().trigger_event(&path, kind);
-  }
-
   pub fn pause(&self) {
     self.watcher.blocking_read().pause().unwrap();
   }
