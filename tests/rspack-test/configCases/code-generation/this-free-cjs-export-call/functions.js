@@ -3,19 +3,15 @@
 exports.plainFunction = function () {
 	return "plain";
 };
-
 exports.arrowFunction = () => "arrow";
-
 exports.usesThis = function () {
 	return this;
 };
-
 exports.nestedFunctionThis = function () {
 	return function () {
 		return this;
 	};
 };
-
 exports.nestedArrowThis = function () {
 	return () => this;
 };
@@ -38,36 +34,30 @@ exports.localThis = localThis;
 var reassignedLocal = function () {
 	return "first";
 };
-reassignedLocal = function () {
-	return this;
-};
+reassignedLocal = localThis;
 exports.reassignedLocal = reassignedLocal;
 
 module.exports.moduleExportsFunction = function () {
 	return "module.exports";
 };
-
 exports.typeScriptHeader = void 0;
 const typeScriptHeader = () => "typescript";
 exports.typeScriptHeader = typeScriptHeader;
 
-exports.assignedTwice = function () {
-	return "first";
-};
-exports.assignedTwice = function () {
-	return this;
-};
-
-exports.assignedTwiceThisFree = function () {
-	return "first";
-};
+exports.assignedTwice = () => "first";
+exports.assignedTwice = localThis;
+exports.assignedTwiceThisFree = () => "first";
 exports.assignedTwiceThisFree = () => "second";
+exports.definedAgain = () => "first";
+Object.defineProperty(exports, "definedAgain", { value: localThis });
 
-exports.definedAgain = function () {
-	return "first";
+exports.writtenByMethod = () => "first";
+exports.untouchedByMethod = () => "untouched";
+exports.install = function () {
+	this.writtenByMethod = localThis;
 };
-Object.defineProperty(exports, "definedAgain", {
-	value: function () {
-		return this;
-	}
-});
+
+exports.ns = require("./targets");
+exports.ns = { namedTarget: localThis };
+exports.props = require("./targets");
+exports.props.nestedNsProp = localThis;

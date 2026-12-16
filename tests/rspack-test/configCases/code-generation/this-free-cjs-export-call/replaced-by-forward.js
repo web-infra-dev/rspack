@@ -1,6 +1,4 @@
 "use strict";
 
-exports.replacedByForward = function () {
-	return "local";
-};
-module.exports = require("./replaced-by-forward-target");
+exports.replacedByForward = () => "local";
+module.exports = require("./targets");

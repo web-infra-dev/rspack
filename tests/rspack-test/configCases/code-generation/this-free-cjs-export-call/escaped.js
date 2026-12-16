@@ -1,10 +1,10 @@
 "use strict";
 
-exports.escapedFunction = function () {
-	return "escaped";
-};
+exports.escapedFunction = () => "escaped";
 
 function register(target) {
-	target.registered = true;
+	target.conditionalForward = function () {
+		return this;
+	};
 }
 register(exports);

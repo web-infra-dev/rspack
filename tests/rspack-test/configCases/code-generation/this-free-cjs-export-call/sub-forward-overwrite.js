@@ -1,4 +1,4 @@
 "use strict";
 
-exports.subForwardOverwrite = require("./named-target").namedTarget;
-module.exports = require("./sub-forward-target").sub;
+exports.subForwardOverwrite = require("./targets").namedTarget;
+module.exports = require("./targets").sub;

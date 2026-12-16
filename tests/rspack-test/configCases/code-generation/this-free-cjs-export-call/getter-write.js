@@ -1,8 +1,6 @@
 "use strict";
 
-exports.viaGetter = function () {
-	return "first";
-};
+exports.viaGetter = () => "first";
 Object.defineProperty(exports, "trigger", {
 	enumerable: true,
 	get: function () {
