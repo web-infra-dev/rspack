@@ -69,6 +69,41 @@ pub(super) struct UpdateBatch<'a> {
   prune_candidates: PruneCandidates,
 }
 
+enum FileLinkTarget {
+  Present,
+  Missing,
+  Unreachable,
+}
+
+impl FileLinkTarget {
+  fn classify(logical: &LogicalPath, resolved: &[InternedPath]) -> Option<Self> {
+    let link = logical.as_path();
+    let error = match link.metadata() {
+      Ok(meta) => return meta.is_file().then_some(Self::Present),
+      Err(err) => err.kind(),
+    };
+    // Check before filtering: an ignored hop can hide a multi-hop link.
+    if !matches!(resolved, [_, hop] if hop == logical.as_interned()) {
+      return None;
+    }
+    match error {
+      ErrorKind::NotADirectory => return Some(Self::Unreachable),
+      ErrorKind::NotFound => {}
+      _ => return None,
+    }
+    // Normalization loses directory-only suffixes and can collapse an unreachable `missing/..`.
+    let raw = link.read_link_utf8().ok()?;
+    if cfg!(unix) && matches!(raw.as_str().rsplit('/').next(), Some("" | "." | "..")) {
+      return Some(Self::Unreachable);
+    }
+    let destination = link.parent()?.join(raw);
+    if !destination.parent()?.is_dir() {
+      return Some(Self::Unreachable);
+    }
+    Some(Self::Missing)
+  }
+}
+
 impl SubscriptionState {
   pub(crate) async fn refresh_file_link(&self, path: InternedPath) -> Option<SubscriptionDelta> {
     let logical = LogicalPath::new(path);
@@ -78,24 +113,16 @@ impl SubscriptionState {
     }
     let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
     let resolved = batch.resolver.as_mut()?.resolve(logical.as_interned());
-    let link = logical.as_path();
-    let dangling = match link.metadata() {
-      Ok(meta) if meta.is_file() => false,
-      Err(err) if err.kind() == ErrorKind::NotFound => {
-        // Check before filtering: an ignored hop can hide a multi-hop link.
-        if !matches!(resolved.as_ref(), [_, hop] if hop == logical.as_interned()) {
-          return None;
-        }
-        // The filesystem must traverse components like `missing/..` even if the resolver folded them.
-        let destination = link.parent()?.join(link.read_link_utf8().ok()?);
-        if !destination.parent()?.is_dir() {
-          return None;
-        }
-        true
+    let target_state = FileLinkTarget::classify(&logical, &resolved)?;
+    let new = match target_state {
+      FileLinkTarget::Unreachable => Resolution::Resolved(Arc::new(ResolvedTargets {
+        target: None,
+        hops: old.hops().to_vec(),
+      })),
+      FileLinkTarget::Present | FileLinkTarget::Missing => {
+        batch.filter_targets(&logical, false, &resolved).await
       }
-      _ => return None,
     };
-    let new = batch.filter_targets(&logical, false, &resolved).await;
     if new.hops() != old.hops() || new.target(&logical) == old.target(&logical) {
       return None;
     }
@@ -104,7 +131,7 @@ impl SubscriptionState {
     let mut dangling_link = None;
     if let Some(target) = new.target(&logical) {
       batch.attach_entry_target(target, WatcherSubKind::File, &logical, batch.start_ms);
-      if dangling {
+      if matches!(target_state, FileLinkTarget::Missing) {
         dangling_link = Some((target.to_owned(), logical.clone()));
       }
     }

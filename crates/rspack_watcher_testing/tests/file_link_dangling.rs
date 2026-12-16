@@ -151,6 +151,48 @@ async fn retarget_through_a_missing_directory_does_not_follow_the_normalized_pat
 }
 
 #[tokio::test]
+async fn directory_only_link_does_not_follow_a_new_regular_file() {
+  for destination in ["../pkg-v2/index.js/", "../pkg-v2/index.js/."] {
+    let f = Fixture::new();
+    let files = [f.entry.as_path(), f.v2.as_path()];
+    let mut watch = Watch::start(&files, FsWatcherIgnored::None).await;
+    watch.expect("initial scan", &[&f.entry], &[&f.v2]).await;
+    f.retarget(Path::new(destination));
+    watch.expect("retarget", &[&f.entry], &[]).await;
+
+    fs::write(&f.v2, "two").expect("create v2");
+    assert_eq!(
+      fs::metadata(&f.entry)
+        .expect_err("link requires a directory")
+        .kind(),
+      std::io::ErrorKind::NotADirectory
+    );
+    watch.expect("create v2", &[&f.v2], &[]).await;
+    fs::write(&f.v2, "edited").expect("edit v2");
+    watch.expect("edit v2", &[&f.v2], &[]).await;
+    watch.finish(&files).await;
+  }
+}
+
+#[tokio::test]
+async fn directory_only_link_detaches_the_old_file_and_can_be_retargeted_again() {
+  let f = Fixture::new();
+  fs::write(&f.v2, "two").expect("create v2");
+  let files = [f.entry.as_path(), f.v1.as_path()];
+  let mut watch = Watch::start(&files, FsWatcherIgnored::None).await;
+  watch.expect("initial scan", &files, &[]).await;
+  f.retarget(Path::new("../pkg-v2/index.js/"));
+  watch.expect("retarget", &[&f.entry], &[]).await;
+  fs::write(&f.v1, "old").expect("edit v1");
+  watch.expect("edit v1", &[&f.v1], &[]).await;
+  f.retarget(&f.v2);
+  watch.expect("retarget to file", &[&f.entry], &[]).await;
+  fs::write(&f.v2, "edited").expect("edit v2");
+  watch.expect("edit v2", &[&f.entry], &[]).await;
+  watch.finish(&files).await;
+}
+
+#[tokio::test]
 async fn retarget_stops_v1_notifications_and_can_be_unsubscribed_before_creation() {
   let f = Fixture::new();
   let files = [f.entry.as_path()];
