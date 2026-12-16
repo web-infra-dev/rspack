@@ -110,7 +110,11 @@ jobs:
           script: |
             export PATH="${{ steps.calculate-bin-paths.outputs.node }}:${{ steps.calculate-bin-paths.outputs.pnpm }}:$PATH"
             pnpm run build:js
-            pnpm run test:e2e
+            # File removals can go unnoticed on the bind-mounted workspace.
+            if [[ "${{ runner.environment }}" == "self-hosted" ]]; then
+              export WATCHPACK_POLLING=100
+            fi
+            bash scripts/ci/run-linux-test.sh 8 pnpm run test:e2e
 
       - name: Run e2e for @rspack/browser
         uses: ./.github/actions/docker/run
@@ -181,7 +185,7 @@ jobs:
       - name: Test x86_64-unknown-linux-gnu
         timeout-minutes: 15 # Tests should finish within 15 mins, please fix your tests instead of changing this to a higher timeout.
         if: ${{ inputs.target == 'x86_64-unknown-linux-gnu' }}
-        run: pnpm run test:ci
+        run: bash scripts/ci/run-linux-test.sh 4 pnpm run test:ci
 
       ### *-apple-darwin
       - name: Test apple-darwin
