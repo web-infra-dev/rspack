@@ -178,9 +178,10 @@ export const createCompilationHooksRegisters: CreatePartialRegisters<
       },
 
       function (queried) {
-        return function (module: Module) {
+        return function (module: Module, hasParallelLoaders: boolean) {
           const result = queried.call(module);
           if (
+            hasParallelLoaders &&
             hasParallelCompiler(getCompiler()) &&
             Object.hasOwn(module, MODULE_BUILD_INFO_SYMBOL)
           ) {
