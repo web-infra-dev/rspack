@@ -2151,7 +2151,7 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_arrow_function_expression(&mut self, expr: ArrowFunctionExpression) {
-    if self.replace_define_dead_function(expr.node_id(), |_| "() => {}".to_string()) {
+    if self.replace_dead_function(expr.node_id(), |_| "() => {}".to_string()) {
       return;
     }
     let ast = self.ast.ast;
@@ -2223,7 +2223,7 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_function_declaration(&mut self, function: Function) {
-    if self.replace_define_dead_function(function.node_id(), |ast| {
+    if self.replace_dead_function(function.node_id(), |ast| {
       let name = function
         .id(ast)
         .map_or("", |identifier| ast.get_utf8(identifier.name(ast)));
@@ -2254,7 +2254,7 @@ impl JavascriptParser<'_> {
   }
 
   fn walk_function_expression(&mut self, expr: Function) {
-    if self.replace_define_dead_function(expr.node_id(), |_| "function () {}".to_string()) {
+    if self.replace_dead_function(expr.node_id(), |_| "function () {}".to_string()) {
       return;
     }
     let ast = self.ast.ast;

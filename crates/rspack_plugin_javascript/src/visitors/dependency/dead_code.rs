@@ -5,63 +5,59 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use swc_next_ecma_ast::{
   ArrowFunctionExpression, Ast, BinaryOperator, BindingPatternData, ConditionalExpression, Expr,
   ExprData, Function, FunctionType, GetSpan, IfStatement, LogicalExpression, LogicalOperator,
-  NodeId, NodeKindData, Program, PropertyKeyData, Span, Stmt, StmtData, SubRange, SymbolId,
-  UnaryOperator, Visit, VisitWith, WithStatement,
+  NodeId, NodeKind, NodeKindData, Program, PropertyKeyData, Span, Stmt, StmtData, SubRange,
+  SymbolId, UnaryOperator, Visit, VisitWith,
 };
 use swc_next_ecma_semantic::{Semantic, SymbolFlags, scope::ScopeKind};
 
 use crate::define_plugin::{DefineLiteral, DefinedValue, WalkData};
 
 #[derive(Debug, Default)]
-pub struct DefineDce {
+pub struct DeadCode {
   conditions: FxHashMap<NodeId, DefineLiteral>,
   dead_functions: FxHashSet<NodeId>,
   value_dependencies: Vec<(String, String)>,
 }
 
-impl DefineDce {
+impl DeadCode {
   pub fn analyze(
-    source: &str,
     ast: &Ast<'_>,
     semantic: &Semantic<'_>,
     program: Program,
     defines: &[Arc<WalkData>],
     remove_functions: bool,
   ) -> Option<Self> {
-    if defines.is_empty() {
-      return None;
-    }
-    let occurrences = collect_occurrences(source, ast, semantic, defines);
-    if occurrences.is_empty() {
-      return None;
-    }
     let mut analyzer = Analyzer {
       ast,
       semantic,
       defines,
-      occurrences: &occurrences,
+      sites: Vec::new(),
       conditions: FxHashMap::default(),
       dead: Vec::new(),
       value_dependencies: Vec::new(),
       function_depth: 0,
-      bailout: false,
+      recording: false,
     };
+    analyzer.collect_sites();
+    if analyzer.sites.is_empty() {
+      return None;
+    }
+    analyzer.recording = true;
     program.visit_with(&mut analyzer);
     let Analyzer {
       conditions,
       dead,
       value_dependencies,
-      bailout,
       ..
     } = analyzer;
-    if bailout || conditions.is_empty() {
-      return None;
-    }
     let dead_functions = if remove_functions && !dead.is_empty() {
       DeadFunctions::new(ast, semantic, defines, dead).collect()
     } else {
       FxHashSet::default()
     };
+    if conditions.is_empty() && dead_functions.is_empty() {
+      return None;
+    }
     Some(Self {
       conditions,
       dead_functions,
@@ -82,53 +78,139 @@ impl DefineDce {
   }
 }
 
-fn collect_occurrences(
-  source: &str,
-  ast: &Ast<'_>,
-  semantic: &Semantic<'_>,
-  defines: &[Arc<WalkData>],
-) -> Vec<u32> {
-  let mut occurrences = Vec::new();
-  for entry in semantic.iter_references() {
-    let reference = entry.reference;
-    if reference.symbol.is_some() {
-      continue;
+fn candidate_bit(kind: NodeKind) -> u16 {
+  let kind = kind as u8;
+  u16::from(kind == NodeKind::IfStatement as u8)
+    | u16::from(kind == NodeKind::ConditionalExpression as u8)
+    | u16::from(kind == NodeKind::LogicalExpression as u8)
+    | u16::from(kind == NodeKind::ReturnStatement as u8)
+    | u16::from(kind == NodeKind::ThrowStatement as u8)
+    | u16::from(kind == NodeKind::WithStatement as u8)
+}
+
+fn is_literal(kind: NodeKind) -> bool {
+  matches!(
+    kind,
+    NodeKind::StringLiteral
+      | NodeKind::NumericLiteral
+      | NodeKind::BooleanLiteral
+      | NodeKind::NullLiteral
+  )
+}
+
+fn target_bit(kind: NodeKind) -> u16 {
+  let kind = kind as u8;
+  u16::from(kind == NodeKind::Function as u8)
+    | u16::from(kind == NodeKind::VariableDeclarator as u8)
+}
+
+fn nodes_matching(kinds: &[NodeKind], bit: impl Fn(NodeKind) -> u16) -> Vec<u32> {
+  let mut nodes = Vec::new();
+  let (chunks, remainder) = kinds.as_chunks::<16>();
+  let mut base = 0u32;
+  for chunk in chunks {
+    let mut mask = 0u16;
+    for (offset, kind) in chunk.iter().enumerate() {
+      mask |= bit(*kind) << offset;
     }
-    let name = ast.get_utf8(reference.name);
-    if defines.iter().any(|data| data.literal_roots.contains(name)) {
-      occurrences.push(ast.span(reference.node).start);
+    while mask != 0 {
+      nodes.push(base + mask.trailing_zeros());
+      mask &= mask - 1;
+    }
+    base += 16;
+  }
+  for (offset, kind) in remainder.iter().enumerate() {
+    if bit(*kind) != 0 {
+      nodes.push(base + offset as u32);
     }
   }
-  if defines.iter().any(|data| data.literal_import_meta) {
-    occurrences.extend(
-      memchr::memmem::find_iter(source.as_bytes(), b"import.meta").map(|index| index as u32),
-    );
-  }
-  if !occurrences.is_sorted() {
-    occurrences.sort_unstable();
-  }
-  occurrences
+  nodes
+}
+
+fn followed_by_sibling(kinds: &[NodeKind], index: usize) -> bool {
+  kinds.get(index + 1).is_some_and(|next| {
+    !matches!(
+      next,
+      NodeKind::Program
+        | NodeKind::FunctionBody
+        | NodeKind::BlockStatement
+        | NodeKind::SwitchCase
+        | NodeKind::IfStatement
+        | NodeKind::LabeledStatement
+        | NodeKind::WhileStatement
+        | NodeKind::DoWhileStatement
+        | NodeKind::ForStatement
+        | NodeKind::ForInStatement
+        | NodeKind::ForOfStatement
+        | NodeKind::WithStatement
+        | NodeKind::StaticBlock
+    )
+  })
 }
 
 struct Analyzer<'s, 'a> {
   ast: &'s Ast<'a>,
   semantic: &'s Semantic<'a>,
   defines: &'s [Arc<WalkData>],
-  occurrences: &'s [u32],
+  sites: Vec<u32>,
   conditions: FxHashMap<NodeId, DefineLiteral>,
-  dead: Vec<Span>,
+  dead: Vec<Dead>,
   value_dependencies: Vec<(String, String)>,
   function_depth: u32,
-  bailout: bool,
+  recording: bool,
 }
 
 impl Analyzer<'_, '_> {
+  fn collect_sites(&mut self) {
+    let ast = self.ast;
+    let kinds = &ast.node_kinds().raw;
+    for index in nodes_matching(kinds, candidate_bit) {
+      let node = NodeId::from_raw_unchecked(index);
+      let is_site = match kinds[index as usize] {
+        NodeKind::ReturnStatement | NodeKind::ThrowStatement => {
+          followed_by_sibling(kinds, index as usize)
+        }
+        NodeKind::WithStatement => {
+          self.sites.clear();
+          return;
+        }
+        _ => match ast.kind_data(node) {
+          NodeKindData::IfStatement(statement) => self.is_constant(statement.test(ast)),
+          NodeKindData::ConditionalExpression(expression) => self.is_constant(expression.test(ast)),
+          NodeKindData::LogicalExpression(expression) => self.is_constant(expression.left(ast)),
+          _ => false,
+        },
+      };
+      if is_site {
+        self.sites.push(ast.span(node).start);
+      }
+    }
+    if !self.sites.is_sorted() {
+      self.sites.sort_unstable();
+    }
+  }
+
+  fn is_constant(&mut self, expr: Expr) -> bool {
+    matches!(
+      self.ast.node_kind(expr.node_id()),
+      NodeKind::StringLiteral
+        | NodeKind::NumericLiteral
+        | NodeKind::BooleanLiteral
+        | NodeKind::NullLiteral
+        | NodeKind::IdentifierReference
+        | NodeKind::MemberExpression
+        | NodeKind::MetaProperty
+        | NodeKind::UnaryExpression
+        | NodeKind::BinaryExpression
+    ) && self.evaluate(expr).is_some()
+  }
+
   fn touches(&self, span: Span) -> bool {
     let index = self
-      .occurrences
+      .sites
       .partition_point(|&position| position < span.start);
     self
-      .occurrences
+      .sites
       .get(index)
       .is_some_and(|&position| position < span.end)
   }
@@ -136,7 +218,9 @@ impl Analyzer<'_, '_> {
   fn lookup(&mut self, key: &str) -> Option<DefineLiteral> {
     for data in self.defines {
       if let Some(value) = data.defined_value(key) {
-        self.value_dependencies.extend(data.value_dependency(key));
+        if self.recording {
+          self.value_dependencies.extend(data.value_dependency(key));
+        }
         return match value {
           DefinedValue::Literal(literal) => Some(literal.clone()),
           DefinedValue::Opaque => None,
@@ -149,14 +233,37 @@ impl Analyzer<'_, '_> {
   fn lookup_typeof(&mut self, key: &str) -> Option<DefineLiteral> {
     for data in self.defines {
       if let Some(value) = data.defined_typeof(key) {
-        self.value_dependencies.extend(data.value_dependency(key));
+        if self.recording {
+          self.value_dependencies.extend(data.value_dependency(key));
+        }
         return value;
       }
     }
     (key == "undefined").then(|| DefineLiteral::String("undefined".into()))
   }
 
+  fn has_root(&self, name: &str) -> bool {
+    self.defines.iter().any(|data| data.has_root(name))
+  }
+
   fn free_name(&self, expr: Expr) -> Option<String> {
+    let ast = self.ast;
+    let mut root = expr;
+    while let ExprData::MemberExpression(member) = ast.expr_data(root) {
+      root = member.object(ast);
+    }
+    let root_name = match ast.expr_data(root) {
+      ExprData::IdentifierReference(identifier) => ast.get_utf8(identifier.name(ast)),
+      ExprData::MetaProperty(_) => "import",
+      _ => return None,
+    };
+    if (root != expr || root_name != "undefined") && !self.has_root(root_name) {
+      return None;
+    }
+    self.build_name(expr)
+  }
+
+  fn build_name(&self, expr: Expr) -> Option<String> {
     let ast = self.ast;
     match ast.expr_data(expr) {
       ExprData::IdentifierReference(identifier) => {
@@ -175,23 +282,21 @@ impl Analyzer<'_, '_> {
         }
         let property = match ast.property_key_data(member.property(ast)) {
           PropertyKeyData::IdentifierName(name) if !member.computed(ast) => {
-            ast.get_utf8(name.name(ast)).to_string()
+            ast.get_utf8(name.name(ast))
           }
           PropertyKeyData::Expr(property) if member.computed(ast) => {
             match ast.expr_data(property) {
               ExprData::StringLiteral(string) => {
-                std::str::from_utf8(ast.get_wtf8(string.value(ast)).as_bytes())
-                  .ok()?
-                  .to_string()
+                std::str::from_utf8(ast.get_wtf8(string.value(ast)).as_bytes()).ok()?
               }
               _ => return None,
             }
           }
           _ => return None,
         };
-        let mut object = self.free_name(member.object(ast))?;
+        let mut object = self.build_name(member.object(ast))?;
         object.push('.');
-        object.push_str(&property);
+        object.push_str(property);
         Some(object)
       }
       _ => None,
@@ -209,9 +314,18 @@ impl Analyzer<'_, '_> {
       ExprData::NumericLiteral(number) => Some(DefineLiteral::Number(number.value(ast))),
       ExprData::BooleanLiteral(boolean) => Some(DefineLiteral::Bool(boolean.value(ast))),
       ExprData::NullLiteral(_) => Some(DefineLiteral::Null),
-      ExprData::IdentifierReference(_)
-      | ExprData::MemberExpression(_)
-      | ExprData::MetaProperty(_) => {
+      ExprData::IdentifierReference(identifier) => {
+        let name = ast.get_utf8(identifier.name(ast));
+        if name != "undefined" && !self.has_root(name) {
+          return None;
+        }
+        let reference = self.semantic.reference_of(identifier.node_id())?;
+        if self.semantic.reference(reference).symbol.is_some() {
+          return None;
+        }
+        self.lookup(name)
+      }
+      ExprData::MemberExpression(_) | ExprData::MetaProperty(_) => {
         let key = self.free_name(expr)?;
         self.lookup(&key)
       }
@@ -246,8 +360,14 @@ impl Analyzer<'_, '_> {
         ) {
           return None;
         }
-        let left = self.evaluate(binary.left(ast))?;
-        let right = self.evaluate(binary.right(ast))?;
+        let (left, right) = (binary.left(ast), binary.right(ast));
+        let (left, right) = if is_literal(ast.node_kind(left.node_id())) {
+          let right = self.evaluate(right)?;
+          (self.evaluate(left)?, right)
+        } else {
+          let left = self.evaluate(left)?;
+          (left, self.evaluate(right)?)
+        };
         let equals = match operator {
           BinaryOperator::StrictEqual | BinaryOperator::StrictNotEqual => {
             left.strict_equals(&right)
@@ -305,13 +425,13 @@ impl<'a> Visit<'a> for Analyzer<'_, 'a> {
   }
 
   fn visit_stmt(&mut self, node: Stmt) {
-    if !self.bailout && self.touches(node.span(self.ast)) {
+    if self.touches(node.span(self.ast)) {
       node.visit_children_with(self);
     }
   }
 
   fn visit_expr(&mut self, node: Expr) {
-    if !self.bailout && self.touches(node.span(self.ast)) {
+    if self.touches(node.span(self.ast)) {
       node.visit_children_with(self);
     }
   }
@@ -321,8 +441,10 @@ impl<'a> Visit<'a> for Analyzer<'_, 'a> {
     let mut terminated = false;
     for stmt in ast.nodes(node) {
       if terminated {
-        if !matches!(ast.kind_data(stmt.node_id()), NodeKindData::Function(_)) {
-          self.dead.push(stmt.span(ast));
+        if matches!(ast.kind_data(stmt.node_id()), NodeKindData::Function(_)) {
+          self.visit_stmt(stmt);
+        } else {
+          self.dead.push(Dead::Stmt(stmt));
         }
         continue;
       }
@@ -346,9 +468,9 @@ impl<'a> Visit<'a> for Analyzer<'_, 'a> {
       (alternate, Some(consequent))
     };
     self.conditions.insert(test.node_id(), value);
-    self.dead.push(test.span(ast));
+    self.dead.push(Dead::Expr(test));
     if let Some(dead) = dead {
-      self.dead.push(dead.span(ast));
+      self.dead.push(Dead::Stmt(dead));
     }
     if let Some(live) = live {
       self.visit_stmt(live);
@@ -368,8 +490,8 @@ impl<'a> Visit<'a> for Analyzer<'_, 'a> {
       (node.alternate(ast), node.consequent(ast))
     };
     self.conditions.insert(test.node_id(), value);
-    self.dead.push(test.span(ast));
-    self.dead.push(dead.span(ast));
+    self.dead.push(Dead::Expr(test));
+    self.dead.push(Dead::Expr(dead));
     self.visit_expr(live);
   }
 
@@ -380,23 +502,30 @@ impl<'a> Visit<'a> for Analyzer<'_, 'a> {
       node.visit_children_with(self);
       return;
     };
-    let keep_right = match node.operator(ast) {
+    let operator = node.operator(ast);
+    let keep_right = match operator {
       LogicalOperator::And => value.truthy(),
       LogicalOperator::Or => !value.truthy(),
       LogicalOperator::NullishCoalescing => value.nullish(),
     };
+    let left_replaced = match operator {
+      LogicalOperator::And | LogicalOperator::Or => {
+        keep_right || matches!(value, DefineLiteral::Bool(_))
+      }
+      LogicalOperator::NullishCoalescing => keep_right,
+    };
     self.conditions.insert(left.node_id(), value);
-    self.dead.push(left.span(ast));
+    if left_replaced {
+      self.dead.push(Dead::Expr(left));
+    } else {
+      self.visit_expr(left);
+    }
     let right = node.right(ast);
     if keep_right {
       self.visit_expr(right);
     } else {
-      self.dead.push(right.span(ast));
+      self.dead.push(Dead::Expr(right));
     }
-  }
-
-  fn visit_with_statement(&mut self, _node: WithStatement) {
-    self.bailout = true;
   }
 
   fn visit_function(&mut self, node: Function) {
@@ -418,10 +547,40 @@ struct Target {
   span: Span,
 }
 
+#[derive(Clone, Copy)]
+enum Dead {
+  Stmt(Stmt),
+  Expr(Expr),
+}
+
+struct References<'s, 'a> {
+  ast: &'s Ast<'a>,
+  semantic: &'s Semantic<'a>,
+  symbols: Vec<SymbolId>,
+}
+
+impl<'a> Visit<'a> for References<'_, 'a> {
+  fn ast(&self) -> &Ast<'a> {
+    self.ast
+  }
+
+  fn enter_node(&mut self, node: NodeKindData) {
+    if let Some(reference) = self.semantic.reference_of(node.node_id()) {
+      let reference = self.semantic.reference(reference);
+      if let Some(symbol) = reference.symbol
+        && !reference.flags.is_uncertain()
+      {
+        self.symbols.push(symbol);
+      }
+    }
+  }
+}
+
 struct DeadFunctions<'s, 'a> {
   ast: &'s Ast<'a>,
   semantic: &'s Semantic<'a>,
   defines: &'s [Arc<WalkData>],
+  nodes: Vec<Dead>,
   dead: Vec<Span>,
 }
 
@@ -430,13 +589,23 @@ impl<'s, 'a> DeadFunctions<'s, 'a> {
     ast: &'s Ast<'a>,
     semantic: &'s Semantic<'a>,
     defines: &'s [Arc<WalkData>],
-    dead: Vec<Span>,
+    nodes: Vec<Dead>,
   ) -> Self {
+    let dead = merge_spans(
+      nodes
+        .iter()
+        .map(|node| match node {
+          Dead::Stmt(stmt) => stmt.span(ast),
+          Dead::Expr(expr) => expr.span(ast),
+        })
+        .collect(),
+    );
     Self {
       ast,
       semantic,
       defines,
-      dead: merge_spans(dead),
+      nodes,
+      dead,
     }
   }
 
@@ -449,49 +618,55 @@ impl<'s, 'a> DeadFunctions<'s, 'a> {
     {
       return FxHashSet::default();
     }
-    let mut references = Vec::new();
-    for entry in self.semantic.iter_references() {
-      let reference = entry.reference;
-      let position = self.ast.span(reference.node).start;
-      match reference.symbol {
-        Some(symbol) if !reference.flags.is_uncertain() => references.push((position, symbol)),
-        Some(_) => {}
-        None if self.ast.get_utf8(reference.name) == "eval" => return FxHashSet::default(),
-        None => {}
+    let mut references = References {
+      ast: self.ast,
+      semantic: self.semantic,
+      symbols: Vec::new(),
+    };
+    let mut targets = None;
+    let dead_size: usize = self
+      .dead
+      .iter()
+      .map(|span| (span.end - span.start) as usize)
+      .sum();
+    if dead_size * 2 > self.ast.source().len() {
+      let collected = self.collect_targets();
+      references.symbols = collected
+        .keys()
+        .copied()
+        .filter(|&symbol| self.used_in_dead_code(symbol))
+        .collect();
+      targets = Some(collected);
+    } else {
+      for node in &self.nodes {
+        match *node {
+          Dead::Stmt(stmt) => stmt.visit_with(&mut references),
+          Dead::Expr(expr) => expr.visit_with(&mut references),
+        }
       }
     }
-    if !references.is_sorted_by_key(|(position, _)| *position) {
-      references.sort_unstable_by_key(|(position, _)| *position);
-    }
-    let mut pending: Vec<SymbolId> = references
-      .iter()
-      .filter(|(position, _)| covers(&self.dead, *position))
-      .map(|(_, symbol)| *symbol)
-      .collect();
-    if pending.is_empty() {
+    if references.symbols.is_empty() || self.has_direct_eval() {
       return FxHashSet::default();
     }
-    let targets = self.collect_targets();
     let mut seen = FxHashSet::default();
     let mut candidates: Vec<(SymbolId, Target)> = Vec::new();
-    while let Some(symbol) = pending.pop() {
-      if !seen.insert(symbol) {
+    while let Some(symbol) = references.symbols.pop() {
+      if !seen.insert(symbol) || !self.is_removable(symbol) {
         continue;
       }
-      let Some(target) = targets.get(&symbol).copied() else {
+      let Some(target) = targets
+        .get_or_insert_with(|| self.collect_targets())
+        .get(&symbol)
+        .copied()
+      else {
         continue;
       };
-      if !self.is_removable(symbol) {
-        continue;
-      }
       candidates.push((symbol, target));
-      let start = references.partition_point(|(position, _)| *position < target.span.start);
-      pending.extend(
-        references[start..]
-          .iter()
-          .take_while(|(position, _)| *position < target.span.end)
-          .map(|(_, symbol)| *symbol),
-      );
+      match self.ast.kind_data(target.node) {
+        NodeKindData::Function(function) => function.visit_with(&mut references),
+        NodeKindData::ArrowFunctionExpression(arrow) => arrow.visit_with(&mut references),
+        _ => {}
+      }
     }
     let owners = Owners::new(&candidates);
     let mut edges = vec![Vec::new(); candidates.len()];
@@ -567,11 +742,30 @@ impl<'s, 'a> DeadFunctions<'s, 'a> {
       .any(|data| data.opaque_names.contains(name))
   }
 
+  fn used_in_dead_code(&self, symbol: SymbolId) -> bool {
+    self.semantic.uses(symbol).iter().any(|&reference| {
+      let reference = self.semantic.reference(reference);
+      !reference.flags.is_uncertain() && covers(&self.dead, self.ast.span(reference.node).start)
+    })
+  }
+
+  fn has_direct_eval(&self) -> bool {
+    let source = self.ast.source().as_bytes();
+    (memchr::memmem::find(source, b"eval").is_some()
+      || memchr::memmem::find(source, b"\\u").is_some())
+      && self.semantic.iter_references().any(|entry| {
+        entry.reference.symbol.is_none() && self.ast.get_utf8(entry.reference.name) == "eval"
+      })
+  }
+
   fn collect_targets(&self) -> FxHashMap<SymbolId, Target> {
     let ast = self.ast;
     let mut targets = FxHashMap::default();
-    for index in 0..ast.node_count() {
-      let node = NodeId::from_raw_unchecked(index as u32);
+    for index in nodes_matching(&ast.node_kinds().raw, target_bit) {
+      let node = NodeId::from_raw_unchecked(index);
+      if covers(&self.dead, ast.span(node).start) {
+        continue;
+      }
       match ast.kind_data(node) {
         NodeKindData::Function(function)
           if function.function_type(ast) == FunctionType::FunctionDeclaration =>

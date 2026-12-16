@@ -206,9 +206,8 @@ pub struct WalkData {
   pub define_record: FxHashMap<Arc<str>, DefineRecord>,
   pub typeof_define_record: FxHashMap<Arc<str>, DefineRecord>,
   pub object_define_record: FxHashMap<Arc<str>, ObjectDefineRecord>,
-  pub(crate) literal_roots: FxHashSet<Arc<str>>,
-  pub(crate) literal_import_meta: bool,
   pub(crate) opaque_names: OpaqueDefineNames,
+  roots: FxHashSet<Arc<str>>,
 }
 
 pub(crate) enum DefinedValue<'a> {
@@ -226,18 +225,29 @@ impl WalkData {
   }
 
   fn setup_literals(&mut self) {
-    for (key, record) in self.define_record.iter().chain(&self.typeof_define_record) {
+    for record in self
+      .define_record
+      .values()
+      .chain(self.typeof_define_record.values())
+    {
       if record.literal.is_none() {
         self.opaque_names.collect(&record.code);
-      } else if key.starts_with("import.meta.") {
-        self.literal_import_meta = true;
-      } else if let Some(root) = key.split('.').next() {
-        self.literal_roots.insert(root.into());
       }
     }
     for record in self.object_define_record.values() {
       self.opaque_names.collect(&record.object);
     }
+    self.roots = self
+      .define_record
+      .keys()
+      .chain(self.typeof_define_record.keys())
+      .chain(self.object_define_record.keys())
+      .map(|key| Arc::from(key.split('.').next().unwrap_or_default()))
+      .collect();
+  }
+
+  pub(crate) fn has_root(&self, name: &str) -> bool {
+    self.roots.contains(name)
   }
 
   pub(crate) fn defined_value(&self, name: &str) -> Option<DefinedValue<'_>> {

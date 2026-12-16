@@ -35,7 +35,7 @@ use crate::{
   BoxJavascriptParserPlugin,
   define_plugin::{DefineParserPlugin, WalkData},
   dependency::{ESMAcceptDependency, ESMCompatibilityDependency},
-  visitors::{DefineDce, ParsedJavaScriptAst, ScanDependenciesResult, scan_dependencies},
+  visitors::{DeadCode, ParsedJavaScriptAst, ScanDependenciesResult, scan_dependencies},
 };
 
 #[derive(Debug)]
@@ -130,7 +130,7 @@ pub struct JavaScriptParserAndGenerator {
   #[cacheable(with=Skip)]
   define_data: Vec<Arc<WalkData>>,
   #[cacheable(with=Skip)]
-  keep_define_dead_functions: bool,
+  keep_dead_functions: bool,
 }
 
 impl std::fmt::Debug for JavaScriptParserAndGenerator {
@@ -178,8 +178,8 @@ impl JavaScriptParserAndGenerator {
     self.define_data.push(walk_data.clone());
   }
 
-  pub fn keep_define_dead_functions(&mut self) {
-    self.keep_define_dead_functions = true;
+  pub fn keep_dead_functions(&mut self) {
+    self.keep_dead_functions = true;
   }
 
   fn source_block(
@@ -383,18 +383,17 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       program,
     };
     let parser_runtime_requirements = ParserRuntimeRequirementsData::new(runtime_template);
-    let mut define_dce = DefineDce::analyze(
-      &source_string,
+    let mut dead_code = DeadCode::analyze(
       ast,
       &semantic,
       program,
       &self.define_data,
-      !self.keep_define_dead_functions,
+      !self.keep_dead_functions,
     );
-    if let Some(define_dce) = &mut define_dce {
+    if let Some(dead_code) = &mut dead_code {
       build_info
         .value_dependencies
-        .extend(define_dce.take_value_dependencies());
+        .extend(dead_code.take_value_dependencies());
     }
 
     let ScanDependenciesResult {
@@ -420,7 +419,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       &mut self.parser_plugins,
       parse_meta,
       &parser_runtime_requirements,
-      define_dce.as_ref(),
+      dead_code.as_ref(),
     ) {
       Ok(result) => result,
       Err(mut e) => {

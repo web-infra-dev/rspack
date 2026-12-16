@@ -53,7 +53,7 @@ use crate::{
   },
   utils::eval::{self, BasicEvaluatedExpression},
   visitors::{
-    DefineDce, ParsedJavaScriptAst, PatternIdentifier, ScanDependenciesResult,
+    DeadCode, ParsedJavaScriptAst, PatternIdentifier, ScanDependenciesResult,
     dependency::parser::location_advancer::DependencyLocationAdvancer,
     scope_info::{
       BindingState, ScopeInfoDB, ScopeInfoId, SymbolBinding, TagInfo, TagInfoId, VariableInfo,
@@ -545,7 +545,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) dependencies_in_branch_guard: Option<FxHashMap<DependencyRange, DependencyId>>,
   pub(crate) current_branch_guard: Option<DependencyBranchGuard>,
   this_free: ThisFreeState,
-  pub(crate) define_dce: Option<&'parser DefineDce>,
+  pub(crate) dead_code: Option<&'parser DeadCode>,
 }
 
 impl<'parser> JavascriptParser<'parser> {
@@ -700,7 +700,7 @@ impl<'parser> JavascriptParser<'parser> {
       ast,
       synthetic_asts: Vec::new(),
       active_synthetic_ast: None,
-      define_dce: None,
+      dead_code: None,
       javascript_options,
       source,
       errors,
@@ -1760,8 +1760,8 @@ impl<'parser> JavascriptParser<'parser> {
   pub(crate) fn evaluate_condition(&mut self, expr: Expr) -> BasicEvaluatedExpression<'parser> {
     if self.active_synthetic_ast.is_none()
       && let Some(value) = self
-        .define_dce
-        .and_then(|define_dce| define_dce.condition(expr.node_id()))
+        .dead_code
+        .and_then(|dead_code| dead_code.condition(expr.node_id()))
     {
       let span = expr.span(self.ast.ast);
       return value
@@ -1771,15 +1771,15 @@ impl<'parser> JavascriptParser<'parser> {
     self.evaluate_expression(expr)
   }
 
-  pub(crate) fn replace_define_dead_function(
+  pub(crate) fn replace_dead_function(
     &mut self,
     node: NodeId,
     replacement: impl FnOnce(&Ast<'parser>) -> String,
   ) -> bool {
     if self.active_synthetic_ast.is_some()
       || !self
-        .define_dce
-        .is_some_and(|define_dce| define_dce.is_dead_function(node))
+        .dead_code
+        .is_some_and(|dead_code| dead_code.is_dead_function(node))
     {
       return false;
     }
