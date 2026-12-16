@@ -271,16 +271,17 @@ impl SplitChunksPlugin {
         );
       }
 
-      if cache_groups
+      if let Some(min_chunks) = cache_groups
         .iter()
-        .any(|cache_group| cache_group.cache_group.used_exports)
+        .filter(|group| group.cache_group.used_exports)
+        .map(|group| (group.cache_group.min_chunks as usize).max(1))
+        .min()
       {
         combinator.prepare_group_by_used_exports(
           &all_modules,
-          &compilation.exports_info_artifact,
-          &compilation.build_chunk_graph_artifact.chunk_by_ukey,
           available_module_chunks,
           &chunk_index_map,
+          min_chunks,
           module_group::IntersectionPreparation {
             dedup_depth: self.dedup_depth,
             settings: used_exports_intersection_settings,

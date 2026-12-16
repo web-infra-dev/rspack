@@ -808,12 +808,14 @@ impl Combinator {
   pub(super) fn prepare_group_by_used_exports(
     &mut self,
     all_modules: &[ModuleIdentifier],
-    exports_info_artifact: &ExportsInfoArtifact,
-    chunk_by_ukey: &ChunkByUkey,
     module_chunks: &[SsoHashSet<ChunkUkey>],
     chunk_index_map: &FxHashMap<ChunkUkey, u32>,
+    min_chunks: usize,
     intersection_preparation: IntersectionPreparation<'_>,
   ) {
+    let compilation = intersection_preparation.compilation;
+    let exports_info_artifact = &compilation.exports_info_artifact;
+    let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
     let intersection_min_chunks = intersection_preparation
       .settings
       .as_ref()
@@ -822,11 +824,16 @@ impl Combinator {
       .par_iter()
       .enumerate()
       .map(|(module_index, module)| {
+        let chunks = module_chunks
+          .get(module_index)
+          .expect("should have module chunks");
+        // Usage grouping and intersections can only shrink a chunk set.
+        if chunks.len() < min_chunks {
+          return (Vec::new(), Vec::new());
+        }
         let grouped_chunks = Self::group_chunks_by_exports(
           module,
-          module_chunks
-            .get(module_index)
-            .expect("should have module chunks"),
+          chunks,
           exports_info_artifact,
           chunk_by_ukey,
           chunk_index_map,
@@ -834,7 +841,7 @@ impl Combinator {
         let mut grouped_chunks_key = Vec::with_capacity(grouped_chunks.len());
         let mut used_exports_chunks = Vec::with_capacity(grouped_chunks.len());
         for chunks in grouped_chunks {
-          if chunks.is_empty() {
+          if chunks.len() < min_chunks {
             continue;
           }
           grouped_chunks_key.push(chunks.key);
