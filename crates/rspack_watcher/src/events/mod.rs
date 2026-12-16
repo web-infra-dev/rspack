@@ -74,7 +74,41 @@ pub(crate) async fn process_watch_event(
   disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
 ) -> Option<ResolvedEvents> {
   if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(path.as_ref()).await {
-    return None;
+    // An exact directory ignore can still allow explicit files inside it.
+    let EventOrigin::Disk { appeared } = origin else {
+      return None;
+    };
+    if !manager.follow_symlinks
+      || (!appeared && kind != FsEventKind::Remove)
+      || !manager
+        .get(path)
+        .is_some_and(|dw| dw.entry_subscribers().aliased_files().next().is_some())
+    {
+      return None;
+    }
+    let target = EventTarget::new(path);
+    if kind == FsEventKind::Remove {
+      invalidate_removed_directory(&target, disk_watcher);
+    }
+    if !os_dir_path(path).is_dir() {
+      return remove::remove_ignored_file_parent(manager, &target);
+    }
+    let mut recovery = RecoveryAccumulator::default();
+    recover_reappeared_subtrees(
+      manager,
+      &target.norm,
+      false,
+      kind == FsEventKind::Remove,
+      disk_watcher,
+      &mut recovery,
+    )
+    .await;
+    return (!recovery.dependencies.is_empty()).then(|| ResolvedEvents {
+      dependencies: recovery.dependencies,
+      raw: Vec::new(),
+      recovered: recovery.recovered.into_vec(),
+      context_removal: None,
+    });
   }
 
   let primary = process_accepted_event(manager, analyzer, path, kind, origin, disk_watcher).await;
@@ -155,6 +189,15 @@ fn merge_resolved(mut batches: impl Iterator<Item = ResolvedEvents>) -> Option<R
   })
 }
 
+fn invalidate_removed_directory(target: &EventTarget<'_>, disk: Option<&Arc<Mutex<DiskWatcher>>>) {
+  if let (Some(disk), Some(parent)) = (disk, &target.owner) {
+    disk
+      .lock()
+      .expect("lock disk watcher")
+      .invalidate_removed_directory(&target.norm, parent);
+  }
+}
+
 async fn process_accepted_event(
   manager: &Arc<WatcherManager>,
   analyzer: &Arc<RecommendedAnalyzer>,
@@ -175,17 +218,14 @@ async fn process_accepted_event(
   if kind == FsEventKind::Remove
     && matches!(origin, EventOrigin::Disk { .. })
     && manager.follow_symlinks
-    && let (Some(disk), Some(parent)) = (disk_watcher, &target.owner)
     && manager.directories.get(&target.norm).is_some_and(|dw| {
       dw.logical_directories()
         .iter()
         .any(|logical| logical.normalized_dir() != target.norm)
+        || dw.entry_subscribers().aliased_files().next().is_some()
     })
   {
-    disk
-      .lock()
-      .expect("lock disk watcher")
-      .invalidate_removed_directory(&target.norm, parent);
+    invalidate_removed_directory(&target, disk_watcher);
   }
 
   let explicit_remove = kind == FsEventKind::Remove && !matches!(origin, EventOrigin::Disk { .. });
@@ -303,6 +343,7 @@ async fn process_accepted_event(
         manager,
         &target.norm,
         needs_new_subdir_scan,
+        replaced_on_disk && matches!(origin, EventOrigin::Disk { .. }),
         disk_watcher,
         &mut recovery,
       )
