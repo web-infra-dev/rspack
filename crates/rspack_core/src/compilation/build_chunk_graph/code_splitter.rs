@@ -1394,11 +1394,9 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         continue;
       };
 
-      let mut visited = IdentifierSet::default();
-
       let mut ctx = (0, 0, Default::default());
       for root in roots {
-        self.calculate_order_index(root, runtime.clone(), &mut visited, &mut ctx, compilation);
+        self.calculate_order_index(root, &runtime, &mut ctx, compilation);
 
         let chunk_group = compilation
           .build_chunk_graph_artifact
@@ -1488,33 +1486,30 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
   fn calculate_order_index(
     &mut self,
     module_identifier: ModuleIdentifier,
-    runtime: Arc<RuntimeSpec>,
-    visited: &mut IdentifierSet,
+    runtime: &Arc<RuntimeSpec>,
     ctx: &mut (u32, u32, IdentifierIndexMap<(u32, u32)>),
     compilation: &Compilation,
   ) {
-    if !visited.insert(module_identifier) {
+    // Insert before descending to break cycles. Descendants only append, so the
+    // index remains valid even when the map grows during recursion.
+    let indexmap::map::Entry::Vacant(entry) = ctx.2.entry(module_identifier) else {
       return;
-    }
-    let block_modules =
-      self.get_block_modules(module_identifier.into(), Some(runtime.clone()), compilation);
-
-    let indices = ctx.2.entry(module_identifier).or_default();
-
-    indices.0 = ctx.0;
+    };
+    let index = entry.index();
+    entry.insert((ctx.0, 0));
     ctx.0 += 1;
 
+    let block_modules =
+      self.get_block_modules(module_identifier.into(), Some(runtime.clone()), compilation);
     for (module, state, _) in block_modules.iter() {
       if state.is_false() {
         continue;
       }
 
-      self.calculate_order_index(*module, runtime.clone(), visited, ctx, compilation);
+      self.calculate_order_index(*module, runtime, ctx, compilation);
     }
 
-    let indices = ctx.2.entry(module_identifier).or_default();
-
-    indices.1 = ctx.1;
+    ctx.2[index].1 = ctx.1;
     ctx.1 += 1;
   }
 
