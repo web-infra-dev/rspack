@@ -21,7 +21,13 @@ import type { Compiler } from '../Compiler';
 import type { Diagnostic, LoaderContext } from '../config/adapterRuleUse';
 import { NormalModule } from '../NormalModule';
 import { JavaScriptTracer } from '../trace';
+import { isNil } from '../util';
 import { MODULE_BUILD_INFO_SYMBOL } from '../util/symbols';
+import {
+  assertCloneableBuildInfo,
+  readAdditionalData,
+  writeAdditionalData,
+} from './parallel';
 import { createParallelV1Executor } from './parallel-v1';
 import {
   executeLoaderChain,
@@ -29,6 +35,7 @@ import {
   LoaderObject,
   type LoaderObjectOptions,
   LoaderResolverCache,
+  normalizeExecutionError,
   pushFormattedDiagnostic,
 } from './shared';
 import { extractLoaderName, loadLoader } from './utils';
@@ -201,6 +208,13 @@ export async function runLoaders(
     loaderChainEnd,
     getDependencies,
     loadLoader: (loaderObject) => loadLoader(loaderObject, compiler),
+    readAdditionalData,
+    writeAdditionalData: (runState, value) =>
+      writeAdditionalData(
+        runState,
+        value,
+        inputs.additionalDataNeedsSerialization ? 'main-serialized' : 'main',
+      ),
     shouldMarkExecuted: parallelV1?.shouldMarkExecuted,
     executeLoader: parallelV1?.executeLoader,
     onLoaderStart: traceData
@@ -236,11 +250,34 @@ export async function runLoaders(
     });
   }
 
-  if (
-    compiler.options?.cache &&
-    Object.hasOwn(inputs._module, MODULE_BUILD_INFO_SYMBOL)
-  ) {
-    commitCustomFieldsToRust(inputs._module.buildInfo);
+  if (Object.hasOwn(inputs._module, MODULE_BUILD_INFO_SYMBOL)) {
+    const remainingLoaders =
+      loaderState === JsLoaderState.Pitching
+        ? !isNil(state.content)
+          ? loaders.slice(0, Math.max(0, state.loaderIndex))
+          : loaders
+        : loaders.slice(0, loaderChainStart);
+    const nextParallelLoader =
+      IS_BROWSER || parallelV1
+        ? undefined
+        : remainingLoaders.find((loader) => Boolean(loader.parallel));
+    if (nextParallelLoader) {
+      try {
+        if (!effects.error) {
+          assertCloneableBuildInfo(
+            inputs._module.buildInfo as unknown as Record<string, unknown>,
+            nextParallelLoader.request,
+          );
+        }
+        commitCustomFieldsToRust(inputs._module.buildInfo);
+      } catch (error) {
+        if (!effects.error) {
+          effects.error = normalizeExecutionError(error);
+        }
+      }
+    } else if (compiler.options?.cache) {
+      commitCustomFieldsToRust(inputs._module.buildInfo);
+    }
   }
 
   const dependencies = getDependencies();

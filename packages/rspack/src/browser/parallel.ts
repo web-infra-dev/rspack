@@ -31,7 +31,7 @@ export function writeAdditionalData(
   value: unknown,
   _mode: 'main' | 'main-serialized' | 'worker',
 ): void {
-  state.additionalData = isNil(value) ? undefined : value;
+  state.additionalData = value || undefined;
   state.additionalDataSerialized = undefined;
 }
 
