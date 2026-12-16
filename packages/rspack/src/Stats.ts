@@ -9,11 +9,7 @@
  */
 import type binding from '@rspack/binding';
 
-import {
-  type Compilation,
-  type NormalizedStatsOptions,
-  originalCreateStatsFactory,
-} from './Compilation';
+import { type Compilation, originalCreateStatsFactory } from './Compilation';
 import type { StatsOptions, StatsValue } from './config';
 import {
   canCreateDefaultStatsJson,
@@ -30,27 +26,11 @@ export type {
   StatsModule,
 } from './stats/statsFactoryUtils';
 
-function getStatsFactoryConfig(
-  compilation: Compilation,
-  options: NormalizedStatsOptions,
-  forToString = false,
-) {
-  const createStatsFactory = compilation.createStatsFactory;
-  const useDefaultFactory =
-    (!forToString || (options.chunks && !options.chunkOrigins)) &&
-    createStatsFactory === originalCreateStatsFactory &&
-    canCreateDefaultStatsJson(compilation);
-
-  return {
-    createStatsFactory,
-    useDefaultStatsJson: !forToString && useDefaultFactory,
-    getBindingOptions() {
-      // Factory taps can disable output origins while still reading raw origins.
-      return !useDefaultFactory && options.chunks && !options.chunkOrigins
-        ? { ...options, chunkOrigins: true }
-        : options;
-    },
-  };
+// Extractors can change the output options and still read raw chunk origins.
+function getFactoryBindingOptions(options: binding.JsStatsOptions) {
+  return options.chunks && !options.chunkOrigins
+    ? { ...options, chunkOrigins: true }
+    : options;
 }
 
 export class Stats {
@@ -115,9 +95,11 @@ export class Stats {
   toJson(opts?: StatsValue, forToString?: boolean): StatsCompilation {
     const rootCompilation = this.compilation;
     const options = rootCompilation.createStatsOptions(opts, { forToString });
-    const { createStatsFactory, useDefaultStatsJson, getBindingOptions } =
-      getStatsFactoryConfig(rootCompilation, options, forToString);
-    let bindingOptions = options;
+    const createStatsFactory = rootCompilation.createStatsFactory;
+    const useDefaultStatsJson =
+      !forToString &&
+      createStatsFactory === originalCreateStatsFactory &&
+      canCreateDefaultStatsJson(rootCompilation);
     const statsCompilationMap = new Map<
       Compilation,
       binding.JsStatsCompilation
@@ -147,8 +129,10 @@ export class Stats {
           };
         }
         const innerStats = this.#getInnerByCompilation(compilation);
-        bindingOptions.warnings = false;
-        const innerStatsCompilation = innerStats.toJson(bindingOptions);
+        options.warnings = false;
+        const innerStatsCompilation = innerStats.toJson(
+          useDefaultStatsJson ? options : getFactoryBindingOptions(options),
+        );
         statsCompilationMap.set(compilation, innerStatsCompilation);
         return innerStatsCompilation;
       },
@@ -162,7 +146,6 @@ export class Stats {
     const statsFactory = Reflect.apply(createStatsFactory, rootCompilation, [
       options,
     ]);
-    bindingOptions = getBindingOptions();
     return statsFactory.create(
       'compilation',
       rootCompilation,
@@ -171,29 +154,20 @@ export class Stats {
   }
 
   toString(opts?: StatsValue) {
-    const rootCompilation = this.compilation;
-    const options = rootCompilation.createStatsOptions(opts, {
+    const options = this.compilation.createStatsOptions(opts, {
       forToString: true,
     });
-    const { createStatsFactory, getBindingOptions } = getStatsFactoryConfig(
-      rootCompilation,
-      options,
-      true,
-    );
-    const statsFactory = Reflect.apply(createStatsFactory, rootCompilation, [
-      options,
-    ]);
+    const statsFactory = this.compilation.createStatsFactory(options);
 
-    const statsPrinter = rootCompilation.createStatsPrinter(options);
-    const bindingOptions = getBindingOptions();
+    const statsPrinter = this.compilation.createStatsPrinter(options);
 
     const statsCompilationMap = new Map<
       Compilation,
       binding.JsStatsCompilation
     >();
 
-    const stats = statsFactory.create('compilation', rootCompilation, {
-      compilation: rootCompilation,
+    const stats = statsFactory.create('compilation', this.compilation, {
+      compilation: this.compilation,
       getStatsCompilation: (
         compilation: Compilation,
       ): binding.JsStatsCompilation => {
@@ -216,7 +190,9 @@ export class Stats {
           };
         }
         const innerStats = this.#getInnerByCompilation(compilation);
-        const innerStatsCompilation = innerStats.toJson(bindingOptions);
+        const innerStatsCompilation = innerStats.toJson(
+          getFactoryBindingOptions(options),
+        );
         statsCompilationMap.set(compilation, innerStatsCompilation);
         return innerStatsCompilation;
       },
