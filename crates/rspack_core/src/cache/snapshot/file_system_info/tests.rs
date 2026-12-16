@@ -1318,9 +1318,7 @@ mod serialization_and_iteration {
       .into_iter()
       .collect(),
     ));
-    base.context_timestamps = Some(Box::new(
-      [(InternedPath::from("/c"), None)].into_iter().collect(),
-    ));
+    base.context_timestamps = Some([(InternedPath::from("/c"), None)].into_iter().collect());
     base.context_hashes = Some(Box::new(
       [(InternedPath::from("/c"), Some(fs_info.digest(b"h")))]
         .into_iter()
@@ -1332,8 +1330,8 @@ mod serialization_and_iteration {
         .collect(),
     );
     base.managed_files = Some(paths(&["/mf"]));
-    base.managed_contexts = Some(Box::new(paths(&["/mc"])));
-    base.managed_missing = Some(Box::new(paths(&["/mm"])));
+    base.managed_contexts = Some(paths(&["/mc"]));
+    base.managed_missing = Some(paths(&["/mm"]));
     base.children = Some(vec![child_a, child_b]);
     let restored = round_trip(&base);
     assert_fields_equal(&base, &restored);
