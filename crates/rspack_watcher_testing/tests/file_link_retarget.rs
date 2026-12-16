@@ -45,6 +45,13 @@ async fn retarget(shared: bool) {
   symlink(&v1, &entry).expect("entry");
   let mut files = vec![entry.as_path()];
   if shared {
+    // A non-round mtime lets the initial scan learn 10 ms accuracy, so late
+    // FSEvents for alias creation are duplicates by the first 50 ms batch.
+    #[cfg(target_os = "macos")]
+    fs::File::open(&v1)
+      .expect("open v1")
+      .set_modified(UNIX_EPOCH + Duration::from_millis(1))
+      .expect("set v1 mtime");
     symlink(&v1, &alias).expect("alias");
     files.extend([alias.as_path(), v1.as_path()]);
   }
