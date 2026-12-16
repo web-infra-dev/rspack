@@ -6,13 +6,13 @@ use napi::{
 };
 use napi_derive::napi;
 use rspack_collections::{Identifier, IdentifierMap};
-use rspack_core::{
-  RuntimeSpec, StatsChunk, StatsModule, StatsModuleReference, StatsReasonList, StatsReasonRequest,
-  StatsReasonViewRequest,
-};
+use rspack_core::RuntimeSpec;
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{JsCowStr, ModuleSnapshotRegistry};
+use super::{
+  JsCowStr, ModuleSnapshotRegistry, StatsChunk, StatsModule,
+  reasons::{StatsReasonList, StatsReasonRequest, StatsReasonViewRequest},
+};
 
 pub(super) type ReasonIndices = Either3<Uint8Array, Uint16Array, Uint32Array>;
 
@@ -32,39 +32,25 @@ pub(super) fn reason_indices(values: Vec<u32>) -> ReasonIndices {
 }
 
 #[derive(Default)]
-pub(super) struct ReasonRequests {
+pub(super) struct ReasonRequests<'a> {
   by_module: HashMap<(Identifier, bool), usize>,
-  pub(super) lists: Vec<StatsReasonRequest>,
-  pub(super) runtimes: Vec<RuntimeSpec>,
+  pub(super) lists: Vec<StatsReasonRequest<'a>>,
   pub(super) view_count: usize,
   // The module table consumes these in depth-first conversion order and stores
   // them by module row, since the same snapshot can have several reason views.
   pub(super) module_views: Vec<u32>,
 }
 
-impl ReasonRequests {
-  pub(super) fn add_chunks(&mut self, chunks: &[StatsChunk<'_>]) {
-    let mut runtime_indices = HashMap::default();
+impl<'a> ReasonRequests<'a> {
+  pub(super) fn add_chunks(&mut self, chunks: &[StatsChunk<'a>]) {
     for chunk in chunks {
-      let Some(modules) = &chunk.modules else {
-        continue;
-      };
-      let mut runtime = chunk
-        .runtime
-        .iter()
-        .map(|name| name.as_str())
-        .collect::<Vec<_>>();
-      runtime.sort_unstable();
-      let index = *runtime_indices.entry(runtime).or_insert_with(|| {
-        let index = self.runtimes.len();
-        self.runtimes.push(chunk.runtime.clone());
-        index
-      });
-      self.add_list(modules, Some(index));
+      if let Some(modules) = &chunk.modules {
+        self.add_list(modules, Some(chunk.runtime));
+      }
     }
   }
 
-  pub(super) fn add_list(&mut self, modules: &[StatsModule<'_>], runtime: Option<usize>) {
+  pub(super) fn add_list(&mut self, modules: &[StatsModule<'_>], runtime: Option<&'a RuntimeSpec>) {
     for module in modules {
       let view = self.view(module, runtime);
       self.module_views.push(view);
@@ -74,7 +60,7 @@ impl ReasonRequests {
     }
   }
 
-  fn view(&mut self, module: &StatsModule<'_>, runtime: Option<usize>) -> u32 {
+  fn view(&mut self, module: &StatsModule<'_>, runtime: Option<&'a RuntimeSpec>) -> u32 {
     let Some(target) = module.reason_target else {
       return 0;
     };
@@ -94,7 +80,7 @@ impl ReasonRequests {
       None
     };
     let views = &mut self.lists[list].views;
-    if let Some(view) = views.iter().find(|view| view.runtime == runtime) {
+    if let Some(view) = views.iter().find(|view| view.matches(runtime)) {
       return view.id;
     }
     self.view_count += 1;
@@ -146,17 +132,35 @@ fn index(value: usize) -> u32 {
 #[derive(Default)]
 struct Tables<'a> {
   snapshot_ids: IdentifierMap<u32>,
-  snapshots: Vec<Identifier>,
+  snapshots: Vec<ReasonOrigin>,
   string_ids: HashMap<Cow<'a, str>, u32>,
 }
 
+/// The first reference wins across top-level, nested and chunk lists.
+/// Store its identity once, and resolve the name only if no earlier module or
+/// issuer has already registered a snapshot.
+pub(super) struct ReasonOrigin {
+  pub(super) identifier: Identifier,
+  pub(super) name_from: Option<Identifier>,
+  pub(super) executed: bool,
+}
+
 impl<'a> Tables<'a> {
-  fn snapshot(&mut self, identifier: Option<Identifier>) -> u32 {
+  fn snapshot(
+    &mut self,
+    identifier: Option<Identifier>,
+    name_from: Option<Identifier>,
+    executed: bool,
+  ) -> u32 {
     let Some(identifier) = identifier else {
       return 0;
     };
     *self.snapshot_ids.entry(identifier).or_insert_with(|| {
-      self.snapshots.push(identifier);
+      self.snapshots.push(ReasonOrigin {
+        identifier,
+        name_from,
+        executed,
+      });
       index(self.snapshots.len())
     })
   }
@@ -170,28 +174,27 @@ impl<'a> Tables<'a> {
 
 pub(super) struct PackedReasons<'a> {
   table: JsStatsReasonTable<'a>,
-  snapshot_identifiers: Vec<Identifier>,
-  seeds: Vec<Vec<StatsModuleReference<'a>>>,
+  origins: Vec<ReasonOrigin>,
+  seed_offsets: Vec<usize>,
+  seeded: usize,
   module_views: std::vec::IntoIter<u32>,
 }
 
 impl<'a> PackedReasons<'a> {
-  pub(super) fn next_module(&mut self) -> (u32, Vec<StatsModuleReference<'a>>) {
+  pub(super) fn next_module(&mut self) -> (u32, &[ReasonOrigin]) {
     let view = self
       .module_views
       .next()
       .expect("module row has a reason view");
-    let seeds = if view == 0 {
-      Vec::new()
-    } else {
+    // Lists are created in the same depth-first order that ModuleTable consumes.
+    let start = self.seeded;
+    if view != 0 {
       let list = self.table.view_list_ids[view as usize - 1] as usize;
-      std::mem::take(&mut self.seeds[list])
-    };
-    (view, seeds)
+      self.seeded = start.max(self.seed_offsets[list]);
+    }
+    (view, &self.origins[start..self.seeded])
   }
-}
 
-impl<'a> PackedReasons<'a> {
   pub(super) fn from_lists(
     lists: Vec<StatsReasonList<'a>>,
     view_count: usize,
@@ -212,19 +215,27 @@ impl<'a> PackedReasons<'a> {
     let mut view_order = None;
     let mut active_words = Vec::new();
     let mut order = Vec::new();
-    let mut seeds = Vec::with_capacity(lists.len());
+    let mut seed_offsets = Vec::with_capacity(lists.len());
     for (list_id, list) in lists.into_iter().enumerate() {
       let count = list.reasons.len();
       list_offsets.push(index(origins.len()));
-      seeds.push(list.module_references);
       for reason in list.reasons {
-        origins.push(tables.snapshot(reason.module_identifier));
-        resolved_origins.push(tables.snapshot(reason.resolved_module_identifier));
+        origins.push(tables.snapshot(
+          reason.module_identifier,
+          reason.module_identifier,
+          list.executed,
+        ));
+        resolved_origins.push(tables.snapshot(
+          reason.resolved_module_identifier,
+          reason.module_identifier,
+          list.executed,
+        ));
         types.push(tables.string(reason.r#type.map(Cow::Borrowed)));
         requests.push(tables.string(reason.user_request.map(Cow::Borrowed)));
         explanations.push(tables.string(reason.explanation.map(Cow::Borrowed)));
         locations.push(tables.string(reason.loc.map(Cow::Owned)));
       }
+      seed_offsets.push(tables.snapshots.len());
       for view in list.views {
         let active_count = view
           .activity
@@ -267,7 +278,7 @@ impl<'a> PackedReasons<'a> {
     let mut origin_chunk_counts = vec![0; snapshot_count];
     let mut origin_chunk_count_words = vec![0; snapshot_count.div_ceil(32)];
     for (offset, snapshot) in tables.snapshots.iter().enumerate() {
-      if let Some(count) = origin_chunk_count(*snapshot) {
+      if let Some(count) = origin_chunk_count(snapshot.identifier) {
         let id = offset + 1;
         origin_chunk_counts[id] = count;
         origin_chunk_count_words[id / 32] |= 1 << (id % 32);
@@ -292,8 +303,9 @@ impl<'a> PackedReasons<'a> {
         active_words: Uint32Array::new(active_words),
         order: (!order.is_empty()).then(|| reason_indices(order)),
       },
-      snapshot_identifiers: tables.snapshots,
-      seeds,
+      origins: tables.snapshots,
+      seed_offsets,
+      seeded: 0,
       module_views: module_views.into_iter(),
     }
   }
@@ -303,9 +315,9 @@ impl<'a> PackedReasons<'a> {
     snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
   ) -> Result<JsStatsReasonTable<'a>> {
     self.table.modules = self
-      .snapshot_identifiers
+      .origins
       .into_iter()
-      .map(|identifier| snapshots.get(identifier))
+      .map(|origin| snapshots.get(origin.identifier))
       .collect::<Result<_>>()?;
     Ok(self.table)
   }

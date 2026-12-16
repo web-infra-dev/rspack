@@ -83,7 +83,7 @@ use crate::{
   PathData, ProcessRuntimeRequirementsCacheArtifact, ReferencedExport, ResolverFactory,
   RuntimeGlobals, RuntimeKeyMap, RuntimeMode, RuntimeModule, RuntimeProxyMetadataArtifact,
   RuntimeSpec, RuntimeSpecMap, RuntimeTemplate, SharedPluginDriver, SideEffectsOptimizeArtifact,
-  SideEffectsStateArtifact, SourceType, Stats, StatsContext, StealCell, ValueCacheVersions,
+  SideEffectsStateArtifact, SourceType, StealCell, ValueCacheVersions,
   cache::{CacheFacade, CompilerCache, LoaderCache, namespace},
   compilation::build_module_graph::{
     BuildModuleGraphArtifact, ModuleExecutor, ModuleGraphUpdateResult, UpdateParam,
@@ -1028,10 +1028,6 @@ impl Compilation {
 
   pub fn get_logging(&self) -> &CompilationLogging {
     &self.logging
-  }
-
-  pub fn get_stats<'a>(&'a self) -> Stats<'a> {
-    Stats::new(StatsContext::new(self))
   }
 
   pub fn add_named_chunk(

@@ -255,6 +255,11 @@ impl BuildModuleGraphArtifact {
     self.affected_modules.active()
   }
 
+  pub fn is_module_built(&self, identifier: &ModuleIdentifier) -> bool {
+    self.affected_modules.added().contains(identifier)
+      || self.affected_modules.updated().contains(identifier)
+  }
+
   pub fn built_modules_len(&self) -> usize {
     self.affected_modules.added().len() + self.affected_modules.updated().len()
   }
