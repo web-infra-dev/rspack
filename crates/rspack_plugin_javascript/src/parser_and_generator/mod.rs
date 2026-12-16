@@ -388,6 +388,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       &semantic,
       program,
       &self.define_data,
+      compiler_options.optimization.inline_exports,
       !self.keep_dead_functions,
     );
     if let Some(dead_code) = &mut dead_code {

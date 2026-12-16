@@ -1,21 +1,33 @@
 import {
+	afterBreak,
+	afterContinue,
+	afterIfElse,
+	afterMixedBranches,
 	afterReturn,
 	afterThrow,
+	afterTry,
+	arrowBehindDeadCode,
 	constantConditional,
 	constantIf,
 	constantLogical,
 	constantNullish,
 	constantTypeof,
+	cycleBehindDeadCode,
 	inLoop,
 	inSwitch,
 	nestedLogical
 } from "./removed";
 import {
+	callsRecursive,
 	constantLive,
+	doWhileContinue,
+	exportedLater,
 	guarded,
 	hoisted,
 	nullishLive,
-	sharedAfterReturn
+	oneBranchReturns,
+	sharedAfterReturn,
+	table
 } from "./kept";
 
 it("should drop local functions only reachable from constant dead code", () => {
@@ -31,6 +43,20 @@ it("should drop local functions only reachable from constant dead code", () => {
 	expect(nestedLogical()).toBe("nested");
 	expect(inLoop(["first"])).toBe("first");
 	expect(inLoop([])).toBe("empty");
+	expect(cycleBehindDeadCode()).toBe("cycle");
+	expect(arrowBehindDeadCode()).toBe(0);
+});
+
+it("should drop code after every terminating branch", () => {
+	expect(afterBreak([2, 3])).toBe(2);
+	expect(afterContinue([2, 3])).toBe(5);
+	expect(afterIfElse(true)).toBe("yes");
+	expect(afterIfElse(false)).toBe("no");
+	expect(afterTry(() => "called")).toBe("called");
+	expect(afterTry(() => {
+		throw new Error("fail");
+	})).toBe("caught");
+	expect(afterMixedBranches([1, 0, 2, 1])).toBe("1,0");
 });
 
 it("should keep functions reachable from live code", () => {
@@ -40,4 +66,10 @@ it("should keep functions reachable from live code", () => {
 	expect(nullishLive()).toBe("fallback");
 	expect(hoisted()).toBe("hoisted");
 	expect(sharedAfterReturn()).toBe("shared");
+	expect(exportedLater()).toBe("exported-later");
+	expect(table.inTable()).toBe("table");
+	expect(callsRecursive()).toBe("recursive");
+	expect(doWhileContinue()).toBe(3);
+	expect(oneBranchReturns(false)).toBe("late");
+	expect(oneBranchReturns(true)).toBe("early");
 });

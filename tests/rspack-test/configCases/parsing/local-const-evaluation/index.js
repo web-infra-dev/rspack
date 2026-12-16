@@ -1,5 +1,7 @@
 import * as Values from "./dep?values";
 import { target as devOnly, targetUsed } from "./dep?top-branch";
+import { target as localOnly, targetUsed as localTargetUsed } from "./dep?local-branch";
+import { target as helperOnly, targetUsed as helperTargetUsed } from "./dep?local-helper";
 
 const __DEV__ = process.env.NODE_ENV !== "production";
 const moduleRequest = "./dep?req";
@@ -35,4 +37,23 @@ it("evaluates long top-level constants while only inlining short exports", () =>
   expect(readExports()).toEqual(["1234567", 1234567, "1234567", true]);
   expect(readExports.toString()).not.toContain("1234567");
   expect(readExports.toString().includes("inlined export .matches")).toBe(__STATS_I__ === 0);
+});
+
+function callsHelper() {
+  return helperOnly();
+}
+
+function localBranch() {
+  const enabled = false;
+  if (enabled) {
+    localOnly();
+    callsHelper();
+  }
+  return enabled;
+}
+
+it("folds function-local consts and drops helpers only their dead branches use", () => {
+  expect(localBranch()).toBe(false);
+  expect(localTargetUsed).toBe(!__INLINE_EXPORTS__);
+  expect(helperTargetUsed).toBe(!__INLINE_EXPORTS__);
 });

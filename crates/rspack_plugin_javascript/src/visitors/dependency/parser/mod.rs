@@ -346,6 +346,18 @@ impl PatRef {
 pub enum ScopeTerminated {
   Return,
   Throw,
+  Break,
+  Continue,
+}
+
+impl ScopeTerminated {
+  pub fn is_local(self) -> bool {
+    matches!(self, Self::Break | Self::Continue)
+  }
+
+  pub fn merge(self, other: Self) -> Self {
+    if self.is_local() { self } else { other }
+  }
 }
 
 #[derive(Clone, Copy, Debug)]

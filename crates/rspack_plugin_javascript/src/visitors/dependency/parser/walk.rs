@@ -253,6 +253,8 @@ impl JavascriptParser<'_> {
         NodeKindData::IfStatement(stmt) => parser.walk_if_statement(stmt),
         NodeKindData::LabeledStatement(stmt) => parser.walk_labeled_statement(stmt),
         NodeKindData::ReturnStatement(stmt) => parser.walk_return_statement(stmt),
+        NodeKindData::BreakStatement(_) => parser.terminate(ScopeTerminated::Break),
+        NodeKindData::ContinueStatement(_) => parser.terminate(ScopeTerminated::Continue),
         NodeKindData::SwitchStatement(stmt) => parser.walk_switch_statement(stmt),
         NodeKindData::ThrowStatement(stmt) => parser.walk_throw_stmt(stmt),
         NodeKindData::TryStatement(stmt) => parser.walk_try_statement(stmt),
@@ -313,7 +315,7 @@ impl JavascriptParser<'_> {
     } else if let Some(t) = try_terminated
       && (stmt.handler(ast).is_none() || handler_terminated.is_some())
     {
-      self.terminated = handler_terminated.or(Some(t));
+      self.terminated = Some(handler_terminated.map_or(t, |handler| t.merge(handler)));
     }
 
     self.in_try = was_in_try;
@@ -384,6 +386,12 @@ impl JavascriptParser<'_> {
     self.terminated = Some(ScopeTerminated::Throw);
   }
 
+  fn terminate(&mut self, terminated: ScopeTerminated) {
+    if !self.is_top_level_scope() {
+      self.terminated = Some(terminated);
+    }
+  }
+
   fn walk_labeled_statement(&mut self, stmt: LabeledStatement) {
     // TODO: self.hooks.label.get
     self.in_block_scope(false, |this| {
@@ -433,11 +441,9 @@ impl JavascriptParser<'_> {
         }
       }
       let alternate_terminated = self.terminated;
-      self.terminated = if consequent_terminated.is_some() && alternate_terminated.is_some() {
-        alternate_terminated
-      } else {
-        None
-      };
+      self.terminated = consequent_terminated
+        .zip(alternate_terminated)
+        .map(|(consequent, alternate)| consequent.merge(alternate));
     }
   }
 
@@ -2206,6 +2212,9 @@ impl JavascriptParser<'_> {
     let ast = self.ast.ast;
     self.in_block_scope(false, |this| {
       this.walk_nested_statement(stmt.body(ast));
+      if this.terminated.is_some_and(ScopeTerminated::is_local) {
+        this.terminated = None;
+      }
       this.walk_expression(stmt.test(ast));
     });
   }

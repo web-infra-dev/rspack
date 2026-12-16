@@ -3,10 +3,10 @@ use std::sync::Arc;
 use rspack_util::swc::AstSubRangeExt;
 use rustc_hash::{FxHashMap, FxHashSet};
 use swc_next_ecma_ast::{
-  ArrowFunctionExpression, Ast, BinaryOperator, BindingPatternData, ConditionalExpression, Expr,
-  ExprData, Function, FunctionType, GetSpan, IfStatement, LogicalExpression, LogicalOperator,
-  NodeId, NodeKind, NodeKindData, Program, PropertyKeyData, Span, Stmt, StmtData, SubRange,
-  SymbolId, UnaryOperator, Visit, VisitWith,
+  ArrowFunctionExpression, Ast, BinaryOperator, BindingPatternData, BlockStatement,
+  ConditionalExpression, Expr, ExprData, Function, FunctionType, GetSpan, IfStatement,
+  LogicalExpression, LogicalOperator, NodeId, NodeKind, NodeKindData, Program, PropertyKeyData,
+  Span, Stmt, StmtData, SubRange, SymbolId, TryStatement, UnaryOperator, Visit, VisitWith,
 };
 use swc_next_ecma_semantic::{Semantic, SymbolFlags, scope::ScopeKind};
 
@@ -25,21 +25,25 @@ impl DeadCode {
     semantic: &Semantic<'_>,
     program: Program,
     defines: &[Arc<WalkData>],
+    fold_constants: bool,
     remove_functions: bool,
   ) -> Option<Self> {
     let mut analyzer = Analyzer {
       ast,
       semantic,
       defines,
+      fold_constants,
       sites: Vec::new(),
+      has_with: false,
       conditions: FxHashMap::default(),
+      constants: FxHashMap::default(),
       dead: Vec::new(),
       value_dependencies: Vec::new(),
       function_depth: 0,
       recording: false,
     };
     analyzer.collect_sites();
-    if analyzer.sites.is_empty() {
+    if analyzer.has_with || analyzer.sites.is_empty() {
       return None;
     }
     analyzer.recording = true;
@@ -85,8 +89,23 @@ fn candidate_bit(kind: NodeKind) -> u16 {
     | u16::from(kind == NodeKind::LogicalExpression as u8)
     | u16::from(kind == NodeKind::ReturnStatement as u8)
     | u16::from(kind == NodeKind::ThrowStatement as u8)
+    | u16::from(kind == NodeKind::BreakStatement as u8)
+    | u16::from(kind == NodeKind::ContinueStatement as u8)
+    | u16::from(kind == NodeKind::TryStatement as u8)
     | u16::from(kind == NodeKind::WithStatement as u8)
 }
+
+fn is_terminator(kind: NodeKind) -> bool {
+  matches!(
+    kind,
+    NodeKind::ReturnStatement
+      | NodeKind::ThrowStatement
+      | NodeKind::BreakStatement
+      | NodeKind::ContinueStatement
+  )
+}
+
+const CONSTANT_SCAN: usize = 32;
 
 fn is_literal(kind: NodeKind) -> bool {
   matches!(
@@ -98,10 +117,27 @@ fn is_literal(kind: NodeKind) -> bool {
   )
 }
 
+#[inline]
+fn evaluable(kind: NodeKind) -> bool {
+  matches!(
+    kind,
+    NodeKind::StringLiteral
+      | NodeKind::NumericLiteral
+      | NodeKind::BooleanLiteral
+      | NodeKind::NullLiteral
+      | NodeKind::IdentifierReference
+      | NodeKind::MemberExpression
+      | NodeKind::MetaProperty
+      | NodeKind::UnaryExpression
+      | NodeKind::BinaryExpression
+      | NodeKind::LogicalExpression
+  )
+}
+
 fn target_bit(kind: NodeKind) -> u16 {
   let kind = kind as u8;
   u16::from(kind == NodeKind::Function as u8)
-    | u16::from(kind == NodeKind::VariableDeclarator as u8)
+    | u16::from(kind == NodeKind::ArrowFunctionExpression as u8)
 }
 
 fn nodes_matching(kinds: &[NodeKind], bit: impl Fn(NodeKind) -> u16) -> Vec<u32> {
@@ -127,9 +163,10 @@ fn nodes_matching(kinds: &[NodeKind], bit: impl Fn(NodeKind) -> u16) -> Vec<u32>
   nodes
 }
 
-fn followed_by_sibling(kinds: &[NodeKind], index: usize) -> bool {
-  kinds.get(index + 1).is_some_and(|next| {
-    !matches!(
+#[inline]
+fn followed_by_sibling(ast: &Ast<'_>, kinds: &[NodeKind], index: usize) -> bool {
+  let parent_follows = kinds.get(index + 1).is_none_or(|next| {
+    matches!(
       next,
       NodeKind::Program
         | NodeKind::FunctionBody
@@ -145,6 +182,40 @@ fn followed_by_sibling(kinds: &[NodeKind], index: usize) -> bool {
         | NodeKind::WithStatement
         | NodeKind::StaticBlock
     )
+  });
+  !parent_follows
+    && !followed_by_else(
+      ast.source(),
+      ast.span(NodeId::from_raw_unchecked(index as u32)).end,
+    )
+}
+
+#[inline(never)]
+fn followed_by_else(source: &str, end: u32) -> bool {
+  let mut rest = source.as_bytes().get(end as usize..).unwrap_or_default();
+  loop {
+    rest = rest.trim_ascii_start();
+    if let Some(comment) = rest.strip_prefix(b"//") {
+      let Some(line) = comment
+        .iter()
+        .position(|&byte| byte == b'\n' || byte == b'\r')
+      else {
+        return false;
+      };
+      rest = &comment[line..];
+    } else if let Some(comment) = rest.strip_prefix(b"/*") {
+      let Some(close) = comment.windows(2).position(|pair| pair == b"*/") else {
+        return false;
+      };
+      rest = &comment[close + 2..];
+    } else {
+      break;
+    }
+  }
+  rest.strip_prefix(b"else").is_some_and(|after| {
+    after
+      .first()
+      .is_none_or(|&byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | 0x80..)))
   })
 }
 
@@ -152,8 +223,11 @@ struct Analyzer<'s, 'a> {
   ast: &'s Ast<'a>,
   semantic: &'s Semantic<'a>,
   defines: &'s [Arc<WalkData>],
-  sites: Vec<u32>,
+  fold_constants: bool,
+  sites: Vec<Mark>,
+  has_with: bool,
   conditions: FxHashMap<NodeId, DefineLiteral>,
+  constants: FxHashMap<SymbolId, Option<Constant>>,
   dead: Vec<Dead>,
   value_dependencies: Vec<(String, String)>,
   function_depth: u32,
@@ -166,53 +240,45 @@ impl Analyzer<'_, '_> {
     let kinds = &ast.node_kinds().raw;
     for index in nodes_matching(kinds, candidate_bit) {
       let node = NodeId::from_raw_unchecked(index);
-      let is_site = match kinds[index as usize] {
-        NodeKind::ReturnStatement | NodeKind::ThrowStatement => {
-          followed_by_sibling(kinds, index as usize)
-        }
-        NodeKind::WithStatement => {
-          self.sites.clear();
-          return;
-        }
-        _ => match ast.kind_data(node) {
-          NodeKindData::IfStatement(statement) => self.is_constant(statement.test(ast)),
+      let kind = kinds[index as usize];
+      let is_site = if is_terminator(kind) {
+        followed_by_sibling(ast, kinds, index as usize)
+      } else {
+        match ast.kind_data(node) {
+          NodeKindData::IfStatement(statement) => {
+            self.is_constant(statement.test(ast))
+              || (statement.alternate(ast).is_some()
+                && followed_by_sibling(ast, kinds, index as usize)
+                && self.if_terminates(statement))
+          }
+          NodeKindData::TryStatement(statement) => {
+            followed_by_sibling(ast, kinds, index as usize) && self.try_terminates(statement)
+          }
           NodeKindData::ConditionalExpression(expression) => self.is_constant(expression.test(ast)),
           NodeKindData::LogicalExpression(expression) => self.is_constant(expression.left(ast)),
+          NodeKindData::WithStatement(_) => {
+            self.has_with = true;
+            return;
+          }
           _ => false,
-        },
+        }
       };
       if is_site {
-        self.sites.push(ast.span(node).start);
+        self.sites.push(Mark {
+          index,
+          start: ast.span(node).start,
+        });
       }
-    }
-    if !self.sites.is_sorted() {
-      self.sites.sort_unstable();
     }
   }
 
   fn is_constant(&mut self, expr: Expr) -> bool {
-    matches!(
-      self.ast.node_kind(expr.node_id()),
-      NodeKind::StringLiteral
-        | NodeKind::NumericLiteral
-        | NodeKind::BooleanLiteral
-        | NodeKind::NullLiteral
-        | NodeKind::IdentifierReference
-        | NodeKind::MemberExpression
-        | NodeKind::MetaProperty
-        | NodeKind::UnaryExpression
-        | NodeKind::BinaryExpression
-    ) && self.evaluate(expr).is_some()
+    let kind = self.ast.node_kind(expr.node_id());
+    kind != NodeKind::LogicalExpression && evaluable(kind) && self.evaluate(expr).is_some()
   }
 
-  fn touches(&self, span: Span) -> bool {
-    let index = self
-      .sites
-      .partition_point(|&position| position < span.start);
-    self
-      .sites
-      .get(index)
-      .is_some_and(|&position| position < span.end)
+  fn touches(&self, node: NodeId) -> bool {
+    contains_mark(&self.sites, node, self.ast.span(node).start)
   }
 
   fn lookup(&mut self, key: &str) -> Option<DefineLiteral> {
@@ -316,14 +382,19 @@ impl Analyzer<'_, '_> {
       ExprData::NullLiteral(_) => Some(DefineLiteral::Null),
       ExprData::IdentifierReference(identifier) => {
         let name = ast.get_utf8(identifier.name(ast));
-        if name != "undefined" && !self.has_root(name) {
+        let free = name == "undefined" || self.has_root(name);
+        if !free && !self.fold_constants {
           return None;
         }
         let reference = self.semantic.reference_of(identifier.node_id())?;
-        if self.semantic.reference(reference).symbol.is_some() {
-          return None;
+        let reference = self.semantic.reference(reference);
+        match reference.symbol {
+          None if free => self.lookup(name),
+          Some(symbol) if self.fold_constants && !reference.flags.is_uncertain() => {
+            self.constant(symbol, identifier.node_id())
+          }
+          _ => None,
         }
-        self.lookup(name)
       }
       ExprData::MemberExpression(_) | ExprData::MetaProperty(_) => {
         let key = self.free_name(expr)?;
@@ -397,26 +468,108 @@ impl Analyzer<'_, '_> {
     }
   }
 
+  fn constant(&mut self, symbol: SymbolId, node: NodeId) -> Option<DefineLiteral> {
+    if !self
+      .semantic
+      .symbol(symbol)
+      .flags
+      .contains(SymbolFlags::CONST_VAR)
+    {
+      return None;
+    }
+    if !self.constants.contains_key(&symbol) {
+      self.constants.insert(symbol, None);
+      let constant = self.evaluate_constant(symbol);
+      self.constants.insert(symbol, constant);
+    }
+    let constant = self.constants.get(&symbol)?.as_ref()?;
+    (self.ast.span(node).start >= constant.end).then(|| constant.value.clone())
+  }
+
+  fn evaluate_constant(&mut self, symbol: SymbolId) -> Option<Constant> {
+    let ast = self.ast;
+    let semantic = self.semantic;
+    if semantic.declarations(symbol).len() != 1 {
+      return None;
+    }
+    let binding = semantic
+      .declaration(semantic.symbol(symbol).declaration)
+      .node;
+    let kinds = &ast.node_kinds().raw;
+    let start = binding.index() + 1;
+    let declarator = (start..kinds.len().min(start + CONSTANT_SCAN)).find_map(|index| {
+      if kinds[index] != NodeKind::VariableDeclarator || !evaluable(kinds[index - 1]) {
+        return None;
+      }
+      let NodeKindData::VariableDeclarator(declarator) =
+        ast.kind_data(NodeId::from_raw_unchecked(index as u32))
+      else {
+        return None;
+      };
+      (declarator.id(ast).node_id() == binding).then_some(declarator)
+    })?;
+    let init = declarator.init(ast)?;
+    let recording = std::mem::replace(&mut self.recording, true);
+    let value = self.evaluate(init);
+    self.recording = recording;
+    Some(Constant {
+      value: value?,
+      end: ast.span(declarator.node_id()).end,
+    })
+  }
+
   fn terminates(&self, stmt: Stmt) -> bool {
     let ast = self.ast;
-    match ast.stmt_data(stmt) {
-      StmtData::ReturnStatement(_) | StmtData::ThrowStatement(_) => true,
-      StmtData::BlockStatement(block) if self.touches(stmt.span(ast)) => {
-        ast.nodes(block.body(ast)).any(|stmt| self.terminates(stmt))
-      }
-      StmtData::IfStatement(statement) if self.touches(stmt.span(ast)) => {
-        let consequent = statement.consequent(ast);
-        let alternate = statement.alternate(ast);
-        match self.conditions.get(&statement.test(ast).node_id()) {
-          Some(value) if value.truthy() => self.terminates(consequent),
-          Some(_) => alternate.is_some_and(|alternate| self.terminates(alternate)),
-          None => alternate
-            .is_some_and(|alternate| self.terminates(consequent) && self.terminates(alternate)),
+    match ast.node_kind(stmt.node_id()) {
+      kind if is_terminator(kind) => true,
+      NodeKind::BlockStatement | NodeKind::IfStatement | NodeKind::TryStatement => {
+        match ast.stmt_data(stmt) {
+          StmtData::BlockStatement(block) => self.block_terminates(block),
+          StmtData::IfStatement(statement) => self.if_terminates(statement),
+          StmtData::TryStatement(statement) => self.try_terminates(statement),
+          _ => false,
         }
       }
       _ => false,
     }
   }
+
+  fn block_terminates(&self, block: BlockStatement) -> bool {
+    let ast = self.ast;
+    ast
+      .nodes(block.body(ast))
+      .next_back()
+      .is_some_and(|stmt| self.terminates(stmt))
+  }
+
+  fn if_terminates(&self, statement: IfStatement) -> bool {
+    let ast = self.ast;
+    let consequent = statement.consequent(ast);
+    let alternate = statement.alternate(ast);
+    match self.conditions.get(&statement.test(ast).node_id()) {
+      Some(value) if value.truthy() => self.terminates(consequent),
+      Some(_) => alternate.is_some_and(|alternate| self.terminates(alternate)),
+      None => {
+        alternate.is_some_and(|alternate| self.terminates(consequent) && self.terminates(alternate))
+      }
+    }
+  }
+
+  fn try_terminates(&self, statement: TryStatement) -> bool {
+    let ast = self.ast;
+    statement
+      .finalizer(ast)
+      .is_some_and(|finalizer| self.block_terminates(finalizer))
+      || (self.block_terminates(statement.block(ast))
+        && statement
+          .handler(ast)
+          .is_none_or(|handler| self.block_terminates(handler.body(ast))))
+  }
+}
+
+struct Constant {
+  value: DefineLiteral,
+  end: u32,
 }
 
 impl<'a> Visit<'a> for Analyzer<'_, 'a> {
@@ -425,13 +578,13 @@ impl<'a> Visit<'a> for Analyzer<'_, 'a> {
   }
 
   fn visit_stmt(&mut self, node: Stmt) {
-    if self.touches(node.span(self.ast)) {
+    if self.touches(node.node_id()) {
       node.visit_children_with(self);
     }
   }
 
   fn visit_expr(&mut self, node: Expr) {
-    if self.touches(node.span(self.ast)) {
+    if self.touches(node.node_id()) {
       node.visit_children_with(self);
     }
   }
@@ -439,7 +592,8 @@ impl<'a> Visit<'a> for Analyzer<'_, 'a> {
   fn visit_stmts(&mut self, node: SubRange<Stmt>) {
     let ast = self.ast;
     let mut terminated = false;
-    for stmt in ast.nodes(node) {
+    let mut statements = ast.nodes(node).peekable();
+    while let Some(stmt) = statements.next() {
       if terminated {
         if matches!(ast.kind_data(stmt.node_id()), NodeKindData::Function(_)) {
           self.visit_stmt(stmt);
@@ -449,7 +603,7 @@ impl<'a> Visit<'a> for Analyzer<'_, 'a> {
         continue;
       }
       self.visit_stmt(stmt);
-      terminated = self.function_depth > 0 && self.terminates(stmt);
+      terminated = self.function_depth > 0 && statements.peek().is_some() && self.terminates(stmt);
     }
   }
 
@@ -648,19 +802,19 @@ impl<'s, 'a> DeadFunctions<'s, 'a> {
     if references.symbols.is_empty() || self.has_direct_eval() {
       return FxHashSet::default();
     }
+    let targets = targets.get_or_insert_with(|| self.collect_targets());
     let mut seen = FxHashSet::default();
     let mut candidates: Vec<(SymbolId, Target)> = Vec::new();
     while let Some(symbol) = references.symbols.pop() {
-      if !seen.insert(symbol) || !self.is_removable(symbol) {
+      if !seen.insert(symbol) {
         continue;
       }
-      let Some(target) = targets
-        .get_or_insert_with(|| self.collect_targets())
-        .get(&symbol)
-        .copied()
-      else {
+      let Some(&target) = targets.get(&symbol) else {
         continue;
       };
+      if !self.is_removable(symbol) {
+        continue;
+      }
       candidates.push((symbol, target));
       match self.ast.kind_data(target.node) {
         NodeKindData::Function(function) => function.visit_with(&mut references),
@@ -760,52 +914,37 @@ impl<'s, 'a> DeadFunctions<'s, 'a> {
 
   fn collect_targets(&self) -> FxHashMap<SymbolId, Target> {
     let ast = self.ast;
+    let kinds = &ast.node_kinds().raw;
     let mut targets = FxHashMap::default();
-    for index in nodes_matching(&ast.node_kinds().raw, target_bit) {
+    for index in nodes_matching(kinds, target_bit) {
       let node = NodeId::from_raw_unchecked(index);
-      if covers(&self.dead, ast.span(node).start) {
+      let identifier = if kinds[index as usize] == NodeKind::Function
+        && let NodeKindData::Function(function) = ast.kind_data(node)
+        && function.function_type(ast) == FunctionType::FunctionDeclaration
+      {
+        function.id(ast).map(|identifier| identifier.node_id())
+      } else if kinds.get(index as usize + 1) == Some(&NodeKind::VariableDeclarator)
+        && let NodeKindData::VariableDeclarator(declarator) =
+          ast.kind_data(NodeId::from_raw_unchecked(index + 1))
+        && declarator
+          .init(ast)
+          .is_some_and(|init| init.node_id() == node)
+        && let BindingPatternData::BindingIdentifier(identifier) =
+          ast.binding_pattern_data(declarator.id(ast))
+      {
+        Some(identifier.node_id())
+      } else {
+        None
+      };
+      let Some(identifier) = identifier else {
+        continue;
+      };
+      let span = ast.span(node);
+      if covers(&self.dead, span.start) {
         continue;
       }
-      match ast.kind_data(node) {
-        NodeKindData::Function(function)
-          if function.function_type(ast) == FunctionType::FunctionDeclaration =>
-        {
-          if let Some(identifier) = function.id(ast)
-            && let Some(symbol) = self.semantic.symbol_of(identifier.node_id())
-          {
-            targets.insert(
-              symbol,
-              Target {
-                node: function.node_id(),
-                span: ast.span(node),
-              },
-            );
-          }
-        }
-        NodeKindData::VariableDeclarator(declarator) => {
-          let Some(init) = declarator.init(ast) else {
-            continue;
-          };
-          if !matches!(
-            ast.expr_data(init),
-            ExprData::Function(_) | ExprData::ArrowFunctionExpression(_)
-          ) {
-            continue;
-          }
-          if let BindingPatternData::BindingIdentifier(identifier) =
-            ast.binding_pattern_data(declarator.id(ast))
-            && let Some(symbol) = self.semantic.symbol_of(identifier.node_id())
-          {
-            targets.insert(
-              symbol,
-              Target {
-                node: init.node_id(),
-                span: init.span(ast),
-              },
-            );
-          }
-        }
-        _ => {}
+      if let Some(symbol) = self.semantic.symbol_of(identifier) {
+        targets.insert(symbol, Target { node, span });
       }
     }
     targets
@@ -869,6 +1008,18 @@ fn merge_spans(mut spans: Vec<Span>) -> Vec<Span> {
     }
   }
   merged
+}
+
+#[derive(Clone, Copy)]
+struct Mark {
+  index: u32,
+  start: u32,
+}
+
+fn contains_mark(marks: &[Mark], node: NodeId, start: u32) -> bool {
+  let index = node.index() as u32;
+  let after = marks.partition_point(|mark| mark.index <= index);
+  after > 0 && marks[after - 1].start >= start
 }
 
 fn covers(spans: &[Span], position: u32) -> bool {
