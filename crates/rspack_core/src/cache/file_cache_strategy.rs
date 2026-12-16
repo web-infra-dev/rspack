@@ -133,13 +133,21 @@ impl FileCacheStrategy {
     }
 
     let start = self.logger.time("open cache database");
-    let mut database = match Database::open(base_path, path, self.readonly) {
-      Ok(database) => database,
-      Err(error) => {
+    let mut database = Database::new(base_path, path, self.readonly);
+    if let Err(open_error) = database.open() {
+      if self.readonly {
+        self.session_unavailable(Some(&open_error));
+        return;
+      }
+      if let Err(reset_error) = database.reset() {
+        let error = open_error.wrap_err(format!("Failed to reset cache database: {reset_error}"));
         self.session_unavailable(Some(&error));
         return;
       }
-    };
+      self.logger.warn(format!(
+        "Resetting persistent cache because the existing cache database could not be opened: {open_error:#}"
+      ));
+    }
     self.logger.time_end(start);
 
     if database.is_empty() {
@@ -227,7 +235,7 @@ impl FileCacheStrategy {
 
     if let Some(error) = error {
       self.logger.warn(format!(
-        "Filesystem cache unavailable for this session: {error}"
+        "Filesystem cache unavailable for this session: {error:#}"
       ));
     }
 
@@ -247,7 +255,7 @@ impl FileCacheStrategy {
     if let Err(error) = database.shutdown() {
       self
         .logger
-        .warn(format!("Failed to shutdown cache database: {error}"));
+        .warn(format!("Failed to shutdown cache database: {error:#}"));
     }
   }
 
@@ -322,7 +330,7 @@ impl FileCacheStrategy {
       Err(e) => {
         self
           .logger
-          .warn(format!("Failed to decode cache entry for key {key}: {e}"));
+          .warn(format!("Failed to decode cache entry for key {key}: {e:#}"));
         None
       }
     }
@@ -333,7 +341,7 @@ impl FileCacheStrategy {
       Ok(value) => Some((DatabaseFamily::Cache, key, value)),
       Err(error) => {
         self.logger.warn(format!(
-          "Failed to encode cache entry for key {key}: {error}"
+          "Failed to encode cache entry for key {key}: {error:#}"
         ));
         None
       }
@@ -415,23 +423,27 @@ impl FileCacheStrategy {
       if check_idle_ended() {
         return Ok(());
       }
-      if let Err(error) = state.database.compact() {
-        self
-          .logger
-          .warn(format!("Failed to compact cache database: {error}"));
-        if state.database.has_unrecoverable_write_error() {
-          return Err(error);
+      match state.database.compact() {
+        Ok(true) => {}
+        Ok(false) => break,
+        Err(error) => {
+          self
+            .logger
+            .warn(format!("Failed to compact cache database: {error:#}"));
+          if state.database.has_unrecoverable_write_error() {
+            return Err(error);
+          }
+          break;
         }
-        break;
       }
     }
     if check_idle_ended() {
       return Ok(());
     }
     if let Err(error) = state.database.cleanup_stale() {
-      self
-        .logger
-        .warn(format!("Failed to clean up stale cache databases: {error}"));
+      self.logger.warn(format!(
+        "Failed to clean up stale cache databases: {error:#}"
+      ));
     }
     Ok(())
   }

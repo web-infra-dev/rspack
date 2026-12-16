@@ -338,7 +338,18 @@ version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36eaf5d7b090263e8150820482d5d93cd964a81e4019913c972f4edcc6edb740"
 dependencies = [
+ "bincode_derive",
+ "serde",
  "unty",
+]
+
+[[package]]
+name = "bincode_derive"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf95709a440f45e986983918d0e8a1f30a9b1df04918fc828670606804ac3c09"
+dependencies = [
+ "virtue",
 ]
 
 [[package]]
@@ -1004,7 +1015,7 @@ dependencies = [
  "cranelift-entity",
  "cranelift-isle",
  "gimli",
- "hashbrown 0.15.2",
+ "hashbrown 0.15.5",
  "log",
  "pulley-interpreter",
  "regalloc2",
@@ -1229,6 +1240,20 @@ dependencies = [
  "once_cell",
  "parking_lot_core",
  "rayon",
+]
+
+[[package]]
+name = "dashmap"
+version = "7.0.0-rc2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4a1e35a65fe0538a60167f0ada6e195ad5d477f6ddae273943596d4a1a5730b"
+dependencies = [
+ "cfg-if",
+ "crossbeam-utils",
+ "equivalent",
+ "hashbrown 0.15.5",
+ "lock_api",
+ "parking_lot_core",
 ]
 
 [[package]]
@@ -1838,10 +1863,12 @@ checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
 
 [[package]]
 name = "hashbrown"
-version = "0.15.2"
+version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf151400ff0baff5465007dd2f3e717f3fe502074ca563069ce3a6629d07b289"
+checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
+ "allocator-api2",
+ "equivalent",
  "foldhash 0.1.5",
  "serde",
 ]
@@ -2582,13 +2609,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
 
 [[package]]
-name = "lzzzz"
-version = "2.0.0"
+name = "lz4_flex"
+version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb42ba2edf1f0491b2e2c85fd49cf2a7adad3cab92ea0e29bff82d6fdafcefda"
-dependencies = [
- "cc",
-]
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 
 [[package]]
 name = "mach2"
@@ -3008,7 +3032,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff76201f031d8863c38aa7f905eca4f53abbfa15f609db4277d44cd8938f33fe"
 dependencies = [
  "crc32fast",
- "hashbrown 0.15.2",
+ "hashbrown 0.15.5",
  "indexmap",
  "memchr",
 ]
@@ -3324,6 +3348,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "915a1e146535de9163f3987b8944ed8cf49a18bb0056bcebcdcece385cece4ff"
 
 [[package]]
+name = "pkg-config"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
 name = "pnp"
 version = "0.12.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3411,7 +3441,7 @@ checksum = "5bd013ebda0ea95152be9aa6c09e778599af97eabe036bf3e8af359043c2b372"
 dependencies = [
  "anyhow",
  "browserslist-rs",
- "dashmap",
+ "dashmap 6.2.1",
  "from_variant",
  "once_cell",
  "rustc-hash",
@@ -3697,7 +3727,7 @@ checksum = "5216b1837de2149f8bc8e6d5f88a9326b63b8c836ed58ce4a0a29ec736a59734"
 dependencies = [
  "allocator-api2",
  "bumpalo",
- "hashbrown 0.15.2",
+ "hashbrown 0.15.5",
  "log",
  "rustc-hash",
  "smallvec",
@@ -3887,7 +3917,7 @@ dependencies = [
  "atomic_refcell",
  "camino",
  "ctor 0.13.1",
- "dashmap",
+ "dashmap 6.2.1",
  "either",
  "fixedbitset",
  "halfbrown",
@@ -3925,19 +3955,24 @@ dependencies = [
 
 [[package]]
 name = "rspack-turbo-persistence"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be5bb8d1b648815f264b0503bbfdb6b763e8011f6636d45418c5446f7538635d"
+checksum = "d2c61b66be657eac26d635361f989656046b0561e5577c75745cd308ef1b7ed1"
 dependencies = [
  "anyhow",
+ "arrayvec",
+ "bincode",
  "bitfield",
  "byteorder",
  "crc32fast",
- "dashmap",
+ "dashmap 7.0.0-rc2",
  "either",
  "fs-err",
+ "hashbrown 0.15.5",
+ "indexmap",
  "jiff",
- "lzzzz",
+ "libc",
+ "lz4_flex",
  "memmap2",
  "nohash-hasher",
  "parking_lot",
@@ -3945,11 +3980,15 @@ dependencies = [
  "qfilter",
  "quick_cache",
  "rustc-hash",
+ "serde",
+ "serde_json",
+ "shrink-to-fit",
  "smallvec",
  "thread_local",
  "tracing",
  "xxhash-rust",
  "zerocopy",
+ "zstd",
 ]
 
 [[package]]
@@ -4180,7 +4219,7 @@ version = "0.104.0-beta.0"
 dependencies = [
  "arc-swap",
  "camino",
- "dashmap",
+ "dashmap 6.2.1",
  "hashlink",
  "indexmap",
  "inventory",
@@ -4216,7 +4255,7 @@ name = "rspack_cacheable_test"
 version = "0.104.0-beta.0"
 dependencies = [
  "camino",
- "dashmap",
+ "dashmap 6.2.1",
  "json",
  "lightningcss",
  "once_cell",
@@ -4237,7 +4276,7 @@ dependencies = [
 name = "rspack_collections"
 version = "0.104.0-beta.0"
 dependencies = [
- "dashmap",
+ "dashmap 6.2.1",
  "either",
  "hashlink",
  "indexmap",
@@ -4260,7 +4299,7 @@ dependencies = [
  "bitflags 2.13.2",
  "concat-string",
  "cow-utils",
- "dashmap",
+ "dashmap 6.2.1",
  "derive_more",
  "dyn-clone",
  "either",
@@ -4431,7 +4470,7 @@ dependencies = [
 name = "rspack_intern"
 version = "0.104.0-beta.0"
 dependencies = [
- "dashmap",
+ "dashmap 6.2.1",
  "hstr",
  "indexmap",
  "ref-cast",
@@ -4670,7 +4709,7 @@ name = "rspack_paths"
 version = "0.104.0-beta.0"
 dependencies = [
  "camino",
- "dashmap",
+ "dashmap 6.2.1",
  "indexmap",
  "rspack_cacheable",
  "rspack_intern",
@@ -5279,7 +5318,7 @@ dependencies = [
  "async-trait",
  "atomic_refcell",
  "cow-utils",
- "dashmap",
+ "dashmap 6.2.1",
  "derive_more",
  "form_urlencoded",
  "futures",
@@ -5575,7 +5614,7 @@ dependencies = [
  "camino",
  "cfg-if",
  "cow-utils",
- "dashmap",
+ "dashmap 6.2.1",
  "document-features",
  "dunce",
  "futures",
@@ -5682,7 +5721,7 @@ dependencies = [
  "bitflags 2.13.2",
  "concat-string",
  "cow-utils",
- "dashmap",
+ "dashmap 6.2.1",
  "hashlink",
  "indexmap",
  "itoa",
@@ -5715,7 +5754,7 @@ name = "rspack_watcher"
 version = "0.104.0-beta.0"
 dependencies = [
  "cow-utils",
- "dashmap",
+ "dashmap 6.2.1",
  "futures",
  "notify",
  "regex",
@@ -5989,6 +6028,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
+name = "shrink-to-fit"
+version = "0.2.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "939a4c696178684fc5fc1426625b882805418bbb56e056d21f9d4946a9d6ff51"
+dependencies = [
+ "hashbrown 0.15.5",
+ "shrink-to-fit-macro",
+]
+
+[[package]]
+name = "shrink-to-fit-macro"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16d9bafdb4ba0cafd45a5aea7e8bc35b0f6280a603795c2ba9a823ca6afaba73"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "signal-hook"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6110,9 +6170,7 @@ version = "1.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 dependencies = [
- "bincode",
  "serde",
- "unty",
 ]
 
 [[package]]
@@ -6284,7 +6342,7 @@ dependencies = [
  "anyhow",
  "base64",
  "bytes-str",
- "dashmap",
+ "dashmap 6.2.1",
  "either",
  "indexmap",
  "jsonc-parser",
@@ -6410,7 +6468,7 @@ checksum = "90d3236f524081811d7e6b97d2a515842e8a214b4f39680eecbc8d5a9f285d39"
 dependencies = [
  "anyhow",
  "bytes-str",
- "dashmap",
+ "dashmap 6.2.1",
  "globset",
  "indexmap",
  "once_cell",
@@ -6725,7 +6783,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b8b8a01ed0c87ee4b1f7c91e879cd60312928b60fef4296db12ecce90c0d275"
 dependencies = [
  "anyhow",
- "dashmap",
+ "dashmap 6.2.1",
  "lru",
  "normpath",
  "once_cell",
@@ -7069,7 +7127,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f7bd6fab96cd929f30f3d921d601272c15506fd648b21d86e975db789bd8976a"
 dependencies = [
  "bytes-str",
- "dashmap",
+ "dashmap 6.2.1",
  "indexmap",
  "once_cell",
  "par-core",
@@ -7606,7 +7664,7 @@ version = "29.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c513245586d29404675d8b18d5fc9d7383589367970435ff8ab4357cb75e2c17"
 dependencies = [
- "dashmap",
+ "dashmap 6.2.1",
  "rustc-hash",
  "swc_atoms",
  "swc_common",
@@ -8266,6 +8324,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "virtue"
+version = "0.0.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "051eb1abcf10076295e815102942cc58f9d5e3b4560e46e53c21e8ff6f3af7b1"
+
+[[package]]
 name = "vlq"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8411,7 +8475,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a9b1e81f3eb254cf7404a82cee6926a4a3ccc5aad80cc3d43608a070c67aa1d7"
 dependencies = [
  "bitflags 2.13.2",
- "hashbrown 0.15.2",
+ "hashbrown 0.15.5",
  "indexmap",
  "semver",
  "serde",
@@ -8441,7 +8505,7 @@ dependencies = [
  "cc",
  "cfg-if",
  "encoding_rs",
- "hashbrown 0.15.2",
+ "hashbrown 0.15.5",
  "indexmap",
  "libc",
  "log",
@@ -9273,3 +9337,31 @@ name = "zmij_ecma"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "458b3e7a977f14499066b6bdb63d69da30ce337d6c160f077e6c575c82a44db9"
+
+[[package]]
+name = "zstd"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "7.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.0+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+dependencies = [
+ "cc",
+ "pkg-config",
+]
