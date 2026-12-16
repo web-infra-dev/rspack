@@ -928,7 +928,7 @@ impl FileSystemInfo {
         }
       }
     }
-    if let Some(entries) = &snapshot.file_hashes {
+    if let Some(entries) = snapshot.file_hashes.as_deref() {
       for (path, expected) in entries {
         let current = self.file_hash(path).await?;
         if current != *expected {
@@ -971,7 +971,7 @@ impl FileSystemInfo {
         }
       }
     }
-    if let Some(entries) = &snapshot.context_hashes {
+    if let Some(entries) = snapshot.context_hashes.as_deref() {
       for (path, expected) in entries {
         let current = self.context_hash(path).await?;
         if current != *expected {
