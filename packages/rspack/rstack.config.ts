@@ -12,7 +12,7 @@ import {
   rsbuild,
   rspack,
 } from 'rstack/lib';
-import { createMinifyConfig } from '../../scripts/config/lib.ts';
+import { createNodeMinifyConfig } from '../../scripts/config/lib.ts';
 import packageJson from './package.json' with { type: 'json' };
 import prebundleConfig from './prebundle.config.js';
 
@@ -62,14 +62,35 @@ const commonLibConfig: LibConfig = {
       '@rspack/binding/package.json',
       externalAlias,
     ],
-    minify: createMinifyConfig([
+    minify: {
+      js: true,
+      jsOptions: {
+        minimizerOptions: {
+          // preserve variable name and disable minify for easier debugging
+          mangle: false,
+          minify: false,
+          compress: {
+            // enable to compress import.meta.url shims in top level scope
+            toplevel: true,
+            // keep debugger so we can debug in the debug terminal without need to search in minified dist
+            drop_debugger: false,
+          },
+        },
+      },
+    },
+  },
+};
+
+const nodeLibConfig = merge(commonLibConfig, {
+  output: {
+    minify: createNodeMinifyConfig([
       // replaceBinding matches this helper in the emitted bundles.
       '__rspack_createRequire_require',
       // V8 infers the hook wrapper's name from the assignment to last.function.
       'last',
     ]),
   },
-};
+});
 
 const mfRuntimePlugin: RsbuildPlugin = {
   name: 'mf-runtime',
@@ -195,7 +216,7 @@ define.lib({
   },
   plugins: [mfRuntimePlugin, codmodPlugin, removeDtsExportPlugin],
   lib: [
-    merge(commonLibConfig, {
+    merge(nodeLibConfig, {
       dts: {
         build: true,
         tsgo: true,
@@ -227,7 +248,7 @@ define.lib({
         externals: [externalAlias, './moduleFederationDefaultRuntime.js'],
       },
     }),
-    merge(commonLibConfig, {
+    merge(nodeLibConfig, {
       source: {
         entry: {
           cssExtractLoader: './src/builtin-plugin/css-extract/loader.ts',
@@ -242,14 +263,14 @@ define.lib({
         },
       },
     }),
-    merge(commonLibConfig, {
+    merge(nodeLibConfig, {
       source: {
         entry: {
           parallelV1Worker: './src/loader-runner/parallel-v1/worker.ts',
         },
       },
     }),
-    merge(commonLibConfig, {
+    merge(nodeLibConfig, {
       source: {
         entry: {
           parallelV2Worker: './src/loader-runner/parallel-v2/worker.ts',

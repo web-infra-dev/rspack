@@ -2,7 +2,9 @@ import type { Rsbuild } from 'rstack/lib';
 
 const keepNames = { keep_fnames: true, keep_classnames: true };
 
-export function createMinifyConfig(reserved: string[] = []): Rsbuild.Minify {
+export function createNodeMinifyConfig(
+  reserved: string[] = [],
+): Rsbuild.Minify {
   return {
     js: true,
     jsOptions: {

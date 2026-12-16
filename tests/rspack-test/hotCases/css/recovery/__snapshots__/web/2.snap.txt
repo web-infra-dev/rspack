@@ -6,7 +6,7 @@
 ## Asset Files
 - Bundle: bundle.js
 - Manifest: main.LAST_HASH.hot-update.json, size: 53
-- Update: main.hot-update.js, size: 5178
+- Update: main.hot-update.js, size: 6029
 
 ## Manifest
 
@@ -67,109 +67,103 @@ __webpack_require__.d(__webpack_exports__, {
   cssReload: () => (cssReload),
   normalizeUrl: () => (normalizeUrl)
 });
-function normalizeUrl(e) {
-    let t = e.trim();
-    if (/^data:/i.test(t)) return t;
-    let l = -1 !== t.indexOf('//') ? `${t.split('//')[0]}//` : '', r = t.replace(RegExp(l, 'i'), '').split('/'), n = r[0].toLowerCase().replace(/\.$/, '');
-    return r[0] = '', l + n + r.reduce((e, t)=>{
-        switch(t){
+function normalizeUrl(url) {
+    let urlString = url.trim();
+    if (/^data:/i.test(urlString)) return urlString;
+    let protocol = -1 !== urlString.indexOf('//') ? `${urlString.split('//')[0]}//` : '', components = urlString.replace(RegExp(protocol, 'i'), '').split('/'), host = components[0].toLowerCase().replace(/\.$/, '');
+    return components[0] = '', protocol + host + components.reduce((accumulator, item)=>{
+        switch(item){
             case '..':
-                e.pop();
+                accumulator.pop();
                 break;
             case '.':
                 break;
             default:
-                e.push(t);
+                accumulator.push(item);
         }
-        return e;
+        return accumulator;
     }, []).join('/');
 }
-let e = Object.create(null), t = "u" < typeof document, { forEach: l } = Array.prototype;
-function debounce(e, t) {
-    let l = 0;
-    return function(...r) {
-        let n = this;
-        clearTimeout(l), l = setTimeout(function functionCall() {
-            return e.apply(n, r);
-        }, t);
-    };
-}
+let srcByModuleId = Object.create(null), noDocument = "u" < typeof document, { forEach } = Array.prototype;
 function noop() {}
-function getCurrentScriptUrl(t) {
-    let l = e[t];
-    if (!l) {
-        if (document.currentScript) ({ src: l } = document.currentScript);
-        else {
-            let e = document.getElementsByTagName("script"), t = e[e.length - 1];
-            t && ({ src: l } = t);
-        }
-        e[t] = l;
-    }
-    return (e)=>{
-        if (!l) return null;
-        let t = l.match(/([^\\/]+)\.js$/), r = t && t[1];
-        return r && e ? e.split(',').map((e)=>{
-            let t = RegExp(`${r}\\.js$`, 'g');
-            return normalizeUrl(l.replace(t, `${e.replace(/{fileName}/g, r)}.css`));
-        }) : [
-            l.replace('.js', '.css')
-        ];
-    };
-}
-function updateCss(e, t) {
-    let l;
-    if (t) l = t;
+function updateCss(el, url) {
+    let normalizedUrl;
+    if (url) normalizedUrl = url;
     else {
-        let t = e.getAttribute('href');
-        if (!t) return;
-        l = t.split('?')[0];
+        let href = el.getAttribute('href');
+        if (!href) return;
+        normalizedUrl = href.split('?')[0];
     }
-    if (!isUrlRequest(e.href) || !1 === e.isLoaded || !l || !(l.indexOf('.css') > -1)) return;
-    e.visited = !0;
-    let r = e.cloneNode();
-    r.isLoaded = !1, r.addEventListener('load', ()=>{
-        !r.isLoaded && (r.isLoaded = !0, e.parentNode && e.parentNode.removeChild(e));
-    }), r.addEventListener('error', ()=>{
-        !r.isLoaded && (r.isLoaded = !0, e.parentNode && e.parentNode.removeChild(e));
-    }), r.href = `${l}?${Date.now()}`;
-    let n = e.parentNode;
-    n && (e.nextSibling ? n.insertBefore(r, e.nextSibling) : n.appendChild(r));
-}
-function getReloadUrl(e, t) {
-    let l = '', r = normalizeUrl(e);
-    return t.some((e)=>{
-        r.indexOf(t) > -1 && (l = e);
-    }), l;
-}
-function reloadStyle(e) {
-    if (!e) return !1;
-    let t = document.querySelectorAll('link'), r = !1;
-    return l.call(t, (t)=>{
-        if (!t.href) return;
-        let l = getReloadUrl(t.href, e);
-        !isUrlRequest(l) || !0 !== t.visited && l && (updateCss(t, l), r = !0);
-    }), r;
+    if (!isUrlRequest(el.href) || !1 === el.isLoaded || !normalizedUrl || !(normalizedUrl.indexOf('.css') > -1)) return;
+    el.visited = !0;
+    let newEl = el.cloneNode();
+    newEl.isLoaded = !1, newEl.addEventListener('load', ()=>{
+        !newEl.isLoaded && (newEl.isLoaded = !0, el.parentNode && el.parentNode.removeChild(el));
+    }), newEl.addEventListener('error', ()=>{
+        !newEl.isLoaded && (newEl.isLoaded = !0, el.parentNode && el.parentNode.removeChild(el));
+    }), newEl.href = `${normalizedUrl}?${Date.now()}`;
+    let parent = el.parentNode;
+    parent && (el.nextSibling ? parent.insertBefore(newEl, el.nextSibling) : parent.appendChild(newEl));
 }
 function reloadAll() {
-    let e = document.querySelectorAll('link');
-    l.call(e, (e)=>{
-        !0 !== e.visited && updateCss(e);
+    let elements = document.querySelectorAll('link');
+    forEach.call(elements, (el)=>{
+        !0 !== el.visited && updateCss(el);
     });
 }
-function isUrlRequest(e) {
-    return !!/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(e);
+function isUrlRequest(url) {
+    return !!/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(url);
 }
-function cssReload(e, l) {
-    if (t) return console.log('[HMR] No `window.document` found, CSS HMR disabled'), noop;
-    let r = getCurrentScriptUrl(e);
-    return debounce(function update() {
-        let e = r(l.filename), t = reloadStyle(e);
-        if (l.locals) {
+function cssReload(moduleId, options) {
+    var fn;
+    let timeout;
+    if (noDocument) return console.log('[HMR] No `window.document` found, CSS HMR disabled'), noop;
+    let getScriptSrc = function(moduleId) {
+        let src = srcByModuleId[moduleId];
+        if (!src) {
+            if (document.currentScript) ({ src } = document.currentScript);
+            else {
+                let scripts = document.getElementsByTagName("script"), lastScriptTag = scripts[scripts.length - 1];
+                lastScriptTag && ({ src } = lastScriptTag);
+            }
+            srcByModuleId[moduleId] = src;
+        }
+        return (fileMap)=>{
+            if (!src) return null;
+            let splitResult = src.match(/([^\\/]+)\.js$/), filename = splitResult && splitResult[1];
+            return filename && fileMap ? fileMap.split(',').map((mapRule)=>{
+                let reg = RegExp(`${filename}\\.js$`, 'g');
+                return normalizeUrl(src.replace(reg, `${mapRule.replace(/{fileName}/g, filename)}.css`));
+            }) : [
+                src.replace('.js', '.css')
+            ];
+        };
+    }(moduleId);
+    return fn = function() {
+        let src = getScriptSrc(options.filename), reloaded = function(src) {
+            if (!src) return !1;
+            let elements = document.querySelectorAll('link'), loaded = !1;
+            return forEach.call(elements, (el)=>{
+                var href;
+                let ret, normalizedHref;
+                if (!el.href) return;
+                let url = (href = el.href, ret = '', normalizedHref = normalizeUrl(href), src.some((url)=>{
+                    normalizedHref.indexOf(src) > -1 && (ret = url);
+                }), ret);
+                !isUrlRequest(url) || !0 !== el.visited && url && (updateCss(el, url), loaded = !0);
+            }), loaded;
+        }(src);
+        if (options.locals) {
             console.log('[HMR] Detected local CSS Modules. Reload all CSS'), reloadAll();
             return;
         }
-        t ? console.log('[HMR] CSS reload %s', e && e.join(' ')) : (console.log('[HMR] Reload all CSS'), reloadAll());
-    }, 50);
+        reloaded ? console.log('[HMR] CSS reload %s', src && src.join(' ')) : (console.log('[HMR] Reload all CSS'), reloadAll());
+    }, timeout = 0, function(...args) {
+        let self = this;
+        clearTimeout(timeout), timeout = setTimeout(function() {
+            return fn.apply(self, args);
+        }, 50);
+    };
 }
 
 
