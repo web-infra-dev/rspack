@@ -106,7 +106,7 @@ impl JsLoaderRunnerGetter {
 pub(crate) struct JsLoaderRspackPlugin {
   compiler_id: once_cell::sync::OnceCell<CompilerId>,
   pub(crate) compiler_thread_id: u32,
-  pub(crate) worker_options: Option<std::result::Result<Arc<[u8]>, String>>,
+  pub(crate) worker_options: Option<Arc<[u8]>>,
   pub(crate) runner_getter: JsLoaderRunnerGetter,
   /// This complex data structure is used to avoid deadlock when running loaders which contain `importModule`
   /// See: https://github.com/web-infra-dev/rspack/pull/10632
@@ -118,7 +118,7 @@ impl JsLoaderRspackPlugin {
   pub fn new(
     runner_getter: JsLoaderRunnerGetter,
     compiler_thread_id: u32,
-    worker_options: Option<std::result::Result<Arc<[u8]>, String>>,
+    worker_options: Option<Arc<[u8]>>,
   ) -> Self {
     Self::new_inner(
       Default::default(),

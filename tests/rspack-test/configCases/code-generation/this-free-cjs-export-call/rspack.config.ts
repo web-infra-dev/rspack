@@ -1,17 +1,14 @@
 import { defineConfig } from '@rspack/cli';
 
-export default [false, true].map((concatenateModules, index) =>
+export default [
+  { concatenateModules: false },
+  { concatenateModules: true },
+  { concatenateModules: false, usedExports: false },
+].map((optimization) =>
   defineConfig({
     mode: 'production',
-    node: {
-      __dirname: false,
-      __filename: false,
-    },
-    output: {
-      filename: `bundle${index}.js`,
-    },
     optimization: {
-      concatenateModules,
+      ...optimization,
       minimize: false,
       mangleExports: false,
       inlineExports: false,

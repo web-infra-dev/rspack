@@ -2,7 +2,9 @@ use rspack_intern::AtomRef;
 use swc_next_ecma_ast::{ChainExpression, Expr, IdentifierReference, MemberExpression};
 
 use super::{AllowedMemberTypes, ExportedVariableInfo, JavascriptParser, MemberExpressionInfo};
-use crate::visitors::{PatternIdentifier, scope_info::BindingState};
+use crate::visitors::{BindingState, PatternIdentifier, VariableInfoFlags};
+
+const NAME_FLAGS: VariableInfoFlags = VariableInfoFlags::FREE.union(VariableInfoFlags::TAGGED);
 
 /// callHooksForName/callHooksForInfo in webpack
 /// webpack use HookMap and filter at callHooksForName/callHooksForInfo
@@ -27,19 +29,7 @@ impl CallHooksName for IdentifierReference {
   where
     F: Fn(&mut JavascriptParser<'parser>, &str) -> Option<T>,
   {
-    let resolution = parser
-      .definitions_db
-      .semantic_context
-      .identifier_resolution(parser.ast, *self);
-    if let Some(state) = parser
-      .definitions_db
-      .resolve_identifier(parser.ast, *self, resolution)
-    {
-      call_hooks_info(state, parser, hook_call)
-    } else {
-      let ast = parser.ast.ast;
-      hook_call(parser, ast.get_utf8(self.name(ast)))
-    }
+    parser.call_hooks_for_identifier(*self, NAME_FLAGS, hook_call)
   }
 }
 
@@ -60,6 +50,30 @@ impl CallHooksName for PatternIdentifier {
 }
 
 impl<'parser> JavascriptParser<'parser> {
+  pub(crate) fn call_hooks_for_identifier<F, T>(
+    &mut self,
+    identifier: IdentifierReference,
+    name_flags: VariableInfoFlags,
+    hook_call: F,
+  ) -> Option<T>
+  where
+    F: Fn(&mut Self, &str) -> Option<T>,
+  {
+    let resolution = self
+      .definitions_db
+      .semantic_context
+      .identifier_resolution(self.ast, identifier);
+    if let Some(state) = self
+      .definitions_db
+      .resolve_identifier(self.ast, identifier, resolution)
+    {
+      call_hooks_info_with_flags(state, self, name_flags, hook_call)
+    } else {
+      let ast = self.ast.ast;
+      hook_call(self, ast.get_utf8(identifier.name(ast)))
+    }
+  }
+
   pub fn call_hooks_name<'key, F, T>(
     &mut self,
     name: impl Into<AtomRef<'key>>,
@@ -154,6 +168,18 @@ pub(super) fn call_hooks_info<'parser, F, T>(
 where
   F: Fn(&mut JavascriptParser<'parser>, &str) -> Option<T>,
 {
+  call_hooks_info_with_flags(id, parser, NAME_FLAGS, hook_call)
+}
+
+fn call_hooks_info_with_flags<'parser, F, T>(
+  id: BindingState,
+  parser: &mut JavascriptParser<'parser>,
+  name_flags: VariableInfoFlags,
+  hook_call: F,
+) -> Option<T>
+where
+  F: Fn(&mut JavascriptParser<'parser>, &str) -> Option<T>,
+{
   if matches!(id, BindingState::Normal(_)) {
     return None;
   }
@@ -174,7 +200,7 @@ where
 
   let info = parser.definitions_db.expect_get_variable(id);
   if let Some(name) = info.name
-    && (info.is_free() || info.is_tagged())
+    && info.flags.intersects(name_flags)
   {
     let result = hook_call(parser, &name.clone());
     if result.is_some() {

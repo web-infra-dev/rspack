@@ -488,6 +488,10 @@ async fn optimize_dependencies(
   do_optimizes.sort_unstable_by_key(|(dependency, _)| *dependency);
 
   let inner_start = logger.time("do optimize connections");
+  // The first pass contains distinct dependency IDs. Later passes only redirect them again.
+  build_module_graph_artifact
+    .get_module_graph_mut()
+    .reserve_dependency_extra_meta(do_optimizes.len());
   let mut do_optimized_count = 0;
   while !do_optimizes.is_empty() {
     do_optimized_count += do_optimizes.len();
