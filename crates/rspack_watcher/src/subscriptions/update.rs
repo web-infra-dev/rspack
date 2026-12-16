@@ -1,6 +1,8 @@
 use std::{io::ErrorKind, sync::Arc};
 
-use rspack_paths::{AssertUtf8, InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
+use rspack_paths::{
+  AssertUtf8, InternedPath, InternedPathSet, Utf8Component, Utf8PathBuf as PathBuf,
+};
 
 use super::{
   AttachEvent, LogicalEntryKind, Resolution, ResolvedTargets, SubscriptionDelta, SubscriptionState,
@@ -82,28 +84,33 @@ impl FileLinkTarget {
       Ok(meta) => return meta.is_file().then_some(Self::Present),
       Err(err) => err.kind(),
     };
-    // Check before filtering: an ignored hop can hide a multi-hop link.
     let (_, hops) = resolved.split_first()?;
-    if !matches!(hops, [hop] if hop == logical.as_interned()) {
-      // The output directory can be absent even though all directory links resolve.
-      return (error == ErrorKind::NotFound
-        && !hops.is_empty()
-        && hops.iter().all(|hop| hop.is_dir()))
-      .then_some(Self::Missing);
+    if hops.is_empty() {
+      return None;
     }
     match error {
       ErrorKind::NotADirectory => return Some(Self::Unreachable),
       ErrorKind::NotFound => {}
       _ => return None,
     }
-    // Normalization loses directory-only suffixes and can collapse an unreachable `missing/..`.
-    let raw = link.read_link_utf8().ok()?;
-    if cfg!(unix) && matches!(raw.as_str().rsplit('/').next(), Some("" | "." | "..")) {
+    if cfg!(unix)
+      && let Ok(raw) = link.read_link_utf8()
+      && matches!(raw.as_str().rsplit('/').next(), Some("" | "." | ".."))
+    {
       return Some(Self::Unreachable);
     }
-    let destination = link.parent()?.join(raw);
-    if !destination.parent()?.is_dir() {
-      return Some(Self::Unreachable);
+    // A missing suffix can be watched, but normalization can also erase an unreachable `missing/..`.
+    for hop in hops {
+      let raw = hop.read_link_utf8().ok()?;
+      let parent = hop.parent()?;
+      if raw.ancestors().any(|prefix| {
+        matches!(
+          prefix.components().next_back(),
+          Some(Utf8Component::ParentDir)
+        ) && !parent.join(prefix).is_dir()
+      }) {
+        return Some(Self::Unreachable);
+      }
     }
     Some(Self::Missing)
   }
@@ -170,15 +177,10 @@ impl<'a> UpdateBatch<'a> {
   ) -> Option<(Resolution, FileLinkTarget)> {
     let resolved = self.resolver.as_mut()?.resolve(logical.as_interned());
     let target_state = FileLinkTarget::classify(logical, &resolved)?;
-    let new = match target_state {
-      FileLinkTarget::Unreachable => Resolution::Resolved(Arc::new(ResolvedTargets {
-        target: None,
-        hops: old.hops().to_vec(),
-      })),
-      FileLinkTarget::Present | FileLinkTarget::Missing => {
-        self.filter_targets(logical, false, &resolved).await
-      }
-    };
+    let include_target = !matches!(target_state, FileLinkTarget::Unreachable);
+    let new = self
+      .filter_targets(logical, false, &resolved, include_target)
+      .await;
     if new.hops() == old.hops() && new.target(logical) == old.target(logical) {
       return None;
     }
@@ -341,7 +343,7 @@ impl<'a> UpdateBatch<'a> {
     };
     let resolved = resolver.resolve(logical_path.as_interned());
     self
-      .filter_targets(logical_path, is_directory, &resolved)
+      .filter_targets(logical_path, is_directory, &resolved, true)
       .await
   }
 
@@ -350,6 +352,7 @@ impl<'a> UpdateBatch<'a> {
     logical_path: &LogicalPath,
     is_directory: bool,
     resolved: &[InternedPath],
+    include_target: bool,
   ) -> Resolution {
     if resolved.len() == 1 && &resolved[0] == logical_path.as_interned() {
       return Resolution::Direct;
@@ -362,6 +365,9 @@ impl<'a> UpdateBatch<'a> {
     let mut target = None;
     let mut hops = Vec::with_capacity(resolved.len().saturating_sub(1));
     for (idx, inner) in resolved.iter().enumerate() {
+      if idx == 0 && !include_target {
+        continue;
+      }
       let accepted =
         inner == accepted_logical || !self.state.manager.is_ignored_path(inner.as_ref()).await;
       if accepted {
