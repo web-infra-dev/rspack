@@ -471,10 +471,9 @@ pub struct BuildInfo {
   pub rsc: Option<Box<RscMeta>>,
   pub import_phase: ImportPhase,
   pub isolated_dts: Option<Box<IsolatedDts>>,
-  /// Stores external fields from the JS side (Record<string, any>),
-  /// while other properties are stored in KnownBuildInfo.
-  #[cacheable(with=AsPreset)]
-  pub extras: serde_json::Map<String, serde_json::Value>,
+  /// Custom fields from JS loaders and plugins. Most modules have none.
+  #[cacheable(with=AsOption<AsInner<AsPreset>>)]
+  pub extras: Option<Box<serde_json::Map<String, serde_json::Value>>>,
   #[cacheable(with=AsVec)]
   pub deferred_pure_checks: HashSet<DeferredPureCheck>,
 }
@@ -511,7 +510,7 @@ impl Default for BuildInfo {
       rsc: None,
       import_phase: ImportPhase::Evaluation,
       isolated_dts: None,
-      extras: Default::default(),
+      extras: None,
       deferred_pure_checks: HashSet::default(),
     }
   }

@@ -334,7 +334,8 @@ impl ToNapiValue for BuildInfo<'_> {
               let this: &mut KnownBuildInfo =
                 FromNapiMutRef::from_napi_mut_ref(env.raw(), object.raw())?;
               this.with_mut(|module| {
-                module.build_result_mut().build_info_mut().extras = extras;
+                module.build_result_mut().build_info_mut().extras =
+                  (!extras.is_empty()).then(|| Box::new(extras));
                 Ok(())
               })
             })?;
@@ -352,7 +353,9 @@ impl ToNapiValue for BuildInfo<'_> {
         })?;
 
         val.module.with_local_ref(|module| {
-          let extras = &module.build_info().extras;
+          let Some(extras) = module.build_info().extras.as_deref() else {
+            return Ok(());
+          };
           properties.reserve(extras.len() + usize::from(val.module.is_worker()));
           for (key, value) in extras {
             let napi_val = ToNapiValue::to_napi_value(env, value)?;

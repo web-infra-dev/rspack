@@ -12,8 +12,8 @@ use rspack_util::time::current_time;
 use tokio::sync::OnceCell;
 
 use crate::{
-  CacheOptions, CacheRecord, CacheValue, Etag, FileSystemInfo, IsolatedDts, Module, RscMeta,
-  RunnerContext,
+  BuildInfo, CacheOptions, CacheRecord, CacheValue, Etag, FileSystemInfo, IsolatedDts, Module,
+  RscMeta, RunnerContext,
   cache::{CacheKey, Snapshot, SnapshotValidationResult},
 };
 
@@ -244,6 +244,14 @@ pub(crate) enum LoaderCacheAction {
   Miss(Box<LoaderCacheMissState>),
 }
 
+fn has_assets_or_extras(build_info: &BuildInfo) -> bool {
+  !build_info.assets.read().is_empty()
+    || build_info
+      .extras
+      .as_ref()
+      .is_some_and(|extras| !extras.is_empty())
+}
+
 pub(crate) async fn before_normal_chain(
   context: &mut LoaderContext<RunnerContext>,
 ) -> Result<LoaderCacheAction> {
@@ -263,8 +271,7 @@ pub(crate) async fn before_normal_chain(
   let existing_dependencies = context.existing_dependencies();
   if context.additional_data().is_some()
     || !context.parse_meta.is_empty()
-    || !context.context.module.build_info().assets.read().is_empty()
-    || !context.context.module.build_info().extras.is_empty()
+    || has_assets_or_extras(context.context.module.build_info())
     || context.context.module.build_info().isolated_dts.is_some()
     || context.context.module.build_info().rsc.is_some()
   {
@@ -353,8 +360,7 @@ pub(crate) async fn after_normal_chain(
   if matches!(&context.context.options.cache, CacheOptions::Persistent(options) if options.readonly)
     || !context.cacheable
     || context.diagnostics.len() != state.diagnostics_len
-    || !context.context.module.build_info().assets.read().is_empty()
-    || !context.context.module.build_info().extras.is_empty()
+    || has_assets_or_extras(context.context.module.build_info())
     || context.additional_data().is_some()
   {
     return;
