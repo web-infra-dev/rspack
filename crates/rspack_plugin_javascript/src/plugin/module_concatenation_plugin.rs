@@ -379,7 +379,7 @@ pub struct ConcatConfiguration {
   pub root_module: ModuleIdentifier,
   runtime: Option<RuntimeSpec>,
   modules: IdentifierIndexSet,
-  warnings: IdentifierMap<Warning>,
+  warnings: Vec<(ModuleIdentifier, Warning)>,
 }
 
 impl ConcatConfiguration {
@@ -391,7 +391,7 @@ impl ConcatConfiguration {
       root_module,
       runtime,
       modules,
-      warnings: IdentifierMap::default(),
+      warnings: Vec::new(),
     }
   }
 
@@ -408,13 +408,13 @@ impl ConcatConfiguration {
   }
 
   fn add_warning(&mut self, module: ModuleIdentifier, problem: Warning) {
-    self.warnings.insert(module, problem);
+    // Each candidate is visited at most once per root.
+    self.warnings.push((module, problem));
   }
 
-  fn into_warnings_sorted(self) -> Vec<(ModuleIdentifier, Warning)> {
-    let mut sorted_warnings: Vec<_> = self.warnings.into_iter().collect();
-    sorted_warnings.sort_by_key(|(id, _)| *id);
-    sorted_warnings
+  fn into_warnings_sorted(mut self) -> Vec<(ModuleIdentifier, Warning)> {
+    self.warnings.sort_unstable_by_key(|(id, _)| *id);
+    self.warnings
   }
 
   fn get_modules(&self) -> &IdentifierIndexSet {
