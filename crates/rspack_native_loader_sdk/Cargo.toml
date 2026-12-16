@@ -1,0 +1,12 @@
+[package]
+description       = "Rust SDK for Rspack's synchronous native loader ABI"
+edition.workspace = true
+license           = "MIT"
+name              = "rspack_native_loader_sdk"
+version.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true

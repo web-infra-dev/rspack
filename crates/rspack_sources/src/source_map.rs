@@ -433,14 +433,7 @@ fn remap_tokens(
   name_offset: u32,
   mut emit: impl FnMut(Mapping),
 ) {
-  let mut rows: Vec<&[Mapping]> = vec![&[]; inner.last().map_or(0, |m| m.generated_line as usize)];
-  for row in inner.chunk_by_mut(|a, b| a.generated_line == b.generated_line) {
-    if !row.is_sorted_by_key(|mapping| mapping.generated_column) {
-      // Preserve the order of equal columns for exact-match lookups.
-      row.sort_by_key(|mapping| mapping.generated_column);
-    }
-    rows[row[0].generated_line as usize - 1] = row;
-  }
+  let rows = index_mapping_rows(inner);
 
   let mut line = 0;
   let mut has_mapping = false;
@@ -479,6 +472,19 @@ fn remap_tokens(
       leading_unmapped = Some(token);
     }
   }
+}
+
+// Share the row index and stable-sort implementation across outer mapping iterators.
+fn index_mapping_rows(inner: &mut [Mapping]) -> Vec<&[Mapping]> {
+  let mut rows: Vec<&[Mapping]> = vec![&[]; inner.last().map_or(0, |m| m.generated_line as usize)];
+  for row in inner.chunk_by_mut(|a, b| a.generated_line == b.generated_line) {
+    if !row.is_sorted_by_key(|mapping| mapping.generated_column) {
+      // Preserve the order of equal columns for exact-match lookups.
+      row.sort_by_key(|mapping| mapping.generated_column);
+    }
+    rows[row[0].generated_line as usize - 1] = row;
+  }
+  rows
 }
 
 /// At an exact column Rolldown chooses the first duplicate. Otherwise it takes

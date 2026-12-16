@@ -60,7 +60,8 @@ pub(crate) fn append_source_map_data_url(
   // Collect small writes from the JSON serializer so the encoder gets full blocks.
   let encoder = EncoderStringWriter::from_consumer(output, &SimdBase64);
   let mut writer = BufWriter::with_capacity(json_size.min(8 * 1024), encoder);
-  source_map.write_json(&mut writer)?;
+  // Share the streaming JSON serializer with external source maps.
+  source_map.write_json(&mut writer as &mut dyn io::Write)?;
   let encoder = writer.into_inner().map_err(|error| error.into_error())?;
   encoder.into_inner();
   Ok(())

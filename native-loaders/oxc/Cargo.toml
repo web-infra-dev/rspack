@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+edition = "2024"
+license = "MIT"
+name    = "rspack_oxc_loader"
+publish = false
+version = "0.1.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+oxc                      = { version = "=0.160.0", features = ["semantic", "codegen", "transformer"] }
+rspack_native_loader_sdk = { path = "../../crates/rspack_native_loader_sdk" }
+serde                    = { version = "1", features = ["derive"] }
+serde_json               = "1"
+
+[profile.release]
+codegen-units = 1
+lto           = "fat"
+strip         = "symbols"

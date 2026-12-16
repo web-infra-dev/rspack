@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{hash::Hash, sync::Arc};
 
 use rspack_cacheable::{cacheable, with::AsMap};
 use rspack_error::Result;
@@ -127,6 +127,7 @@ fn loader_cache_key(
 
 async fn loader_cache_etag(
   content: &Content,
+  input_map: Option<&SourceMap>,
   existing: &LoaderDependencies,
   loaders: &[LoaderItem<RunnerContext>],
   context: &RunnerContext,
@@ -144,6 +145,12 @@ async fn loader_cache_etag(
     "rspack_version" => rspack_workspace::rspack_pkg_version!(),
     "source_map" => context.source_map_kind.source_map(),
   });
+  // Two upstream transforms may produce identical code with different original positions.
+  // A cached loader result includes its output map, so fingerprint the incoming map too.
+  if let Some(map) = input_map {
+    map.hash(&mut hasher);
+    map.get_debug_id().hash(&mut hasher);
+  }
   for loader in loaders {
     let loader_build_dependencies_hash = build_dependencies_cache
       .build_dependencies_hash(
@@ -279,6 +286,7 @@ pub(crate) async fn before_normal_chain(
   };
   let Some(etag) = loader_cache_etag(
     content,
+    context.source_map(),
     existing_dependencies,
     loaders,
     &context.context,

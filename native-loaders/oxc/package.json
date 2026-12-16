@@ -1,0 +1,27 @@
+{
+  "name": "@rspack/native-oxc-loader",
+  "version": "0.1.0",
+  "description": "Oxc transform for the Rspack native loader ABI",
+  "license": "MIT",
+  "main": "index.cjs",
+  "files": [
+    "index.cjs",
+    "platform.cjs",
+    "index.d.cts"
+  ],
+  "types": "index.d.cts",
+  "scripts": {
+    "build": "cargo build --locked --release",
+    "pack:platform": "node scripts/pack.mjs"
+  },
+  "optionalDependencies": {
+    "@rspack/native-oxc-loader-darwin-arm64": "0.1.0",
+    "@rspack/native-oxc-loader-darwin-x64": "0.1.0",
+    "@rspack/native-oxc-loader-linux-arm64-gnu": "0.1.0",
+    "@rspack/native-oxc-loader-linux-x64-gnu": "0.1.0",
+    "@rspack/native-oxc-loader-linux-arm64-musl": "0.1.0",
+    "@rspack/native-oxc-loader-linux-x64-musl": "0.1.0",
+    "@rspack/native-oxc-loader-win32-arm64-msvc": "0.1.0",
+    "@rspack/native-oxc-loader-win32-x64-msvc": "0.1.0"
+  }
+}
