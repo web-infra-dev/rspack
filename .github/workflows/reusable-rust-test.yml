@@ -138,7 +138,7 @@ jobs:
         array:
           - runner: ${{ vars.LINUX_SELF_HOSTED_RUNNER_LABELS || '"ubuntu-22.04"' }}
           - runner: ${{ '"windows-latest"' }}
-          - runner: ${{ vars.MAC_SELF_HOSTED_RUNNER_LABELS || '"macos-latest"' }}
+          - runner: ${{ '"macos-latest"' }}
     needs: [check-changed]
     if: ${{ needs.check-changed.outputs.code_changed == 'true' }}
     steps:
@@ -163,8 +163,7 @@ jobs:
           echo 'debug = false' >> Cargo.toml
 
       - name: Run watcher tests
-        # Concurrent FSEvents tests can observe a directory change before its nested files.
-        run: cargo test -p rspack_watcher -- --nocapture ${{ runner.os == 'macOS' && '--test-threads=1' || '' }}
+        run: cargo test -p rspack_watcher -- --nocapture
 
       - name: Run directory analyzer regression tests
         run: cargo test -p rspack_watcher_testing -- --nocapture
