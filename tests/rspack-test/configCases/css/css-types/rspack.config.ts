@@ -28,6 +28,13 @@ export default defineConfig({
         ],
       },
       {
+        test: /\.global\.css$/i,
+        resourceQuery: /^\?nested$/,
+        type: 'css/module',
+        parser: { exportType: 'text' },
+        rules: [{ type: 'css/global' }],
+      },
+      {
         test: /\.auto\.css$/i,
         type: 'css/auto',
       },
