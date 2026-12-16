@@ -104,23 +104,10 @@ pub(crate) struct ModuleGraphData {
   /// AsyncDependenciesBlocks indexed by `AsyncDependenciesBlockIdentifier`.
   blocks: AsyncDependenciesBlockIdentifierMap<AsyncDependenciesBlockRef>,
 
-  /// Dependency_id to parent module identifier and parent block
-  ///
-  /// # Example
-  ///
-  /// ```ignore
-  /// let parent_module_id = parent_module.identifier();
-  /// parent_module
-  ///   .get_dependency_ids()
-  ///   .map(|dependency_id| {
-  ///     let parents_info = module_graph_partial
-  ///       .dependency_id_to_parents
-  ///       .get(dependency_id)
-  ///       .unwrap();
-  ///     assert_eq!(parents_info.module, parent_module_id);
-  ///   })
-  /// ```
-  dependency_id_to_parents: rollback::DenseDependencyIdMap<DependencyParents>,
+  /// Parent module and index in the parent block, indexed by dependency ID.
+  dependency_id_to_parents: rollback::DenseDependencyIdMap<(ModuleIdentifier, usize)>,
+  /// Only dependencies in async blocks need a block ID. Keep it out of the dense slots.
+  parent_blocks: HashMap<DependencyId, AsyncDependenciesBlockIdentifier>,
   // TODO try move condition as connection field
   connection_to_condition: rollback::DenseDependencyIdMap<DependencyCondition>,
 
@@ -336,7 +323,6 @@ impl ModuleGraph {
   ) -> Option<BuildDependency> {
     let original_module_identifier = self.get_parent_module(dep_id).copied();
     let module_identifier = self.module_identifier_by_dependency_id(dep_id).copied();
-    let parent_block = self.get_parent_block(dep_id).copied();
 
     if force {
       assert!(
@@ -359,7 +345,7 @@ impl ModuleGraph {
       self.inner.dependencies.remove(dep_id);
       self.inner.dependency_id_to_parents.remove(dep_id);
       self.inner.connection_to_condition.remove(dep_id);
-      if let Some(b_id) = parent_block
+      if let Some(b_id) = self.inner.parent_blocks.remove(dep_id)
         && let Some(block) = self.inner.blocks.get_mut(&b_id)
       {
         // Shared blocks may also be retained by another module or a rollback entry.
@@ -575,10 +561,15 @@ impl ModuleGraph {
   }
 
   pub fn set_parents(&mut self, dependency_id: DependencyId, parents: DependencyParents) {
-    self
+    let previous = self
       .inner
       .dependency_id_to_parents
-      .insert(dependency_id, parents);
+      .insert(dependency_id, (parents.module, parents.index_in_block));
+    if let Some(block) = parents.block {
+      self.inner.parent_blocks.insert(dependency_id, block);
+    } else if previous.is_some() && !self.inner.parent_blocks.is_empty() {
+      self.inner.parent_blocks.remove(&dependency_id);
+    }
   }
 
   #[inline]
@@ -587,7 +578,7 @@ impl ModuleGraph {
       .inner
       .dependency_id_to_parents
       .get(dependency_id)
-      .map(|p| &p.module)
+      .map(|(module, _)| module)
   }
 
   #[inline]
@@ -595,11 +586,7 @@ impl ModuleGraph {
     &self,
     dependency_id: &DependencyId,
   ) -> Option<&AsyncDependenciesBlockIdentifier> {
-    self
-      .inner
-      .dependency_id_to_parents
-      .get(dependency_id)
-      .and_then(|p| p.block.as_ref())
+    self.inner.parent_blocks.get(dependency_id)
   }
 
   #[inline]
@@ -608,7 +595,7 @@ impl ModuleGraph {
       .inner
       .dependency_id_to_parents
       .get(dependency_id)
-      .map(|p| p.index_in_block)
+      .map(|(_, index)| *index)
   }
 
   pub fn block_by_id(
