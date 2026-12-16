@@ -136,6 +136,18 @@ pub(super) fn handle_remove_event(
   acc.into_resolved(target, options.initial_missing)
 }
 
+pub(super) fn remove_ignored_file_parent(
+  manager: &WatcherManager,
+  target: &EventTarget<'_>,
+) -> Option<ResolvedEvents> {
+  let mut files = Vec::new();
+  collect_removed_dir_file_subs(manager, &target.norm, &mut files);
+  manager.handle_directory_removed(&target.norm);
+  let mut acc = RemoveAccumulator::default();
+  acc.record_removed_files(files);
+  acc.into_resolved(target, false)
+}
+
 fn collect_removed_dir_file_subs(
   manager: &WatcherManager,
   dir: &InternedPath,
