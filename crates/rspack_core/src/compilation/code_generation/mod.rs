@@ -170,13 +170,18 @@ async fn code_generation_modules(
         scope: first_scope,
       },
     );
+    // Several chunks can share a runtime. Deduplicate by key before grouping
+    // by hash to avoid scanning a growing job when many runtimes share its hash.
+    let mut seen_runtimes = HashSet::default();
+    seen_runtimes.insert(get_runtime_key(first_runtime));
     for runtime in runtimes {
+      if !seen_runtimes.insert(get_runtime_key(runtime)) {
+        continue;
+      }
       let hash = ChunkGraph::get_module_hash(compilation, module, runtime)
         .expect("should have cgm.hash in code generation");
       if let Some(job) = map.get_mut(hash) {
-        if !job.runtimes.contains(runtime) {
-          job.runtimes.push(runtime.clone());
-        }
+        job.runtimes.push(runtime.clone());
       } else {
         let scope = if concatenation_scope_is_empty {
           None
