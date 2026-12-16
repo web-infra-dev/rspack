@@ -1,30 +1,51 @@
-use std::{borrow::Cow, cmp::Ordering};
+use std::cmp::Ordering;
 
 use rayon::prelude::*;
-use rspack_collections::{IdentifierDashMap, IdentifierSet};
+use rspack_core::{
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, RuntimeSpec,
+};
 use rustc_hash::FxHashMap;
 
-use super::{Stats, StatsModuleReason, StatsModuleReference, get_stats_module_name_and_id};
-use crate::{
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleId, ModuleIdentifier,
-  ModuleIdsArtifact, RuntimeSpec,
-};
+use super::Stats;
 
-type ReasonOrigins<'a> = IdentifierDashMap<Option<(Cow<'a, str>, Option<ModuleId>)>>;
+// Within a graph the two identifiers determine the display names and module IDs.
+// Sorting therefore needs no origin lookups, string copies or shared map locks.
+pub struct StatsModuleReason<'s> {
+  pub module_identifier: Option<ModuleIdentifier>,
+  pub resolved_module_identifier: Option<ModuleIdentifier>,
 
-pub struct StatsReasonRequest {
-  pub module: ModuleIdentifier,
-  pub executed: bool,
-  pub views: Vec<StatsReasonViewRequest>,
+  pub r#type: Option<&'static str>,
+  pub user_request: Option<&'s str>,
+  pub explanation: Option<&'static str>,
+  pub active: bool,
+  pub loc: Option<String>,
 }
 
-pub struct StatsReasonViewRequest {
+pub struct StatsReasonRequest<'a> {
+  pub module: ModuleIdentifier,
+  pub executed: bool,
+  pub views: Vec<StatsReasonViewRequest<'a>>,
+}
+
+pub struct StatsReasonViewRequest<'a> {
   pub id: u32,
-  pub runtime: Option<usize>,
+  pub runtime: Option<&'a RuntimeSpec>,
+}
+
+impl StatsReasonViewRequest<'_> {
+  // RuntimeSpec's joined key can collide (e.g. "a_b" and {"a", "b"}).
+  // Compare actual members without cloning or sorting a set per chunk.
+  pub(super) fn matches(&self, other: Option<&RuntimeSpec>) -> bool {
+    match (self.runtime, other) {
+      (None, None) => true,
+      (Some(a), Some(b)) => a.len() == b.len() && a.iter().all(|name| b.contains(name)),
+      _ => false,
+    }
+  }
 }
 
 pub struct StatsReasonList<'a> {
-  pub module_references: Vec<StatsModuleReference<'a>>,
+  pub executed: bool,
   pub reasons: Vec<StatsModuleReason<'a>>,
   pub views: Vec<StatsReasonView>,
 }
@@ -35,44 +56,20 @@ pub struct StatsReasonView {
   pub order: Vec<u32>,
 }
 
-impl Stats<'_> {
+impl<'a> Stats<'a> {
   pub fn reason_module_chunks(&self, origin: ModuleIdentifier) -> Option<u32> {
     self
-      .build_chunk_graph_artifact()
+      .chunks()
       .chunk_graph
-      .get_chunk_graph_module(origin)
-      .map(|module| module.chunks.len() as u32)
+      .try_get_module_chunks(&origin)
+      .map(|module| module.len() as u32)
   }
 
-  fn reason_metadata<'a>(
-    &'a self,
+  fn reason_metadata(
     graph: &'a ModuleGraph,
-    module_ids: &ModuleIdsArtifact,
-    origins: &ReasonOrigins<'a>,
     connection: &ModuleGraphConnection,
-    executed: bool,
     active: bool,
   ) -> StatsModuleReason<'a> {
-    let context = &self.options().context;
-    let name_and_id = |identifier: Option<ModuleIdentifier>| {
-      let id = identifier?;
-      if let Some(origin) = origins.get(&id) {
-        return origin.value().clone();
-      }
-      // Module methods may run nested Rayon work that looks up the same origin.
-      // Compute the candidate before taking the shard's write lock.
-      let candidate = graph.module_by_identifier(&id).map(|module| {
-        if executed {
-          (module.readable_identifier(context), None)
-        } else {
-          get_stats_module_name_and_id(module, module_ids, context)
-        }
-      });
-      origins.entry(id).or_insert(candidate).value().clone()
-    };
-    let (module_name, module_id) = name_and_id(connection.original_module_identifier).unzip();
-    let (resolved_module_name, resolved_module_id) =
-      name_and_id(connection.resolved_original_module_identifier).unzip();
     let dependency = graph.dependency_by_id(&connection.dependency_id);
     let (r#type, user_request) = if let Some(d) = dependency.as_module_dependency() {
       (Some(d.dependency_type().as_str()), Some(d.user_request()))
@@ -83,11 +80,7 @@ impl Stats<'_> {
     };
     StatsModuleReason {
       module_identifier: connection.original_module_identifier,
-      module_name,
-      module_id: module_id.flatten(),
       resolved_module_identifier: connection.resolved_original_module_identifier,
-      resolved_module_name,
-      resolved_module_id: resolved_module_id.flatten(),
       r#type,
       user_request,
       explanation: graph
@@ -98,16 +91,14 @@ impl Stats<'_> {
     }
   }
 
-  pub fn get_reason_lists<'a>(
-    &'a self,
-    requests: Vec<StatsReasonRequest>,
-    runtimes: &[RuntimeSpec],
+  pub fn get_reason_lists(
+    &self,
+    requests: Vec<StatsReasonRequest<'_>>,
   ) -> Vec<StatsReasonList<'a>> {
     if requests.is_empty() {
       return Vec::new();
     }
     let build_graph = self.try_build_module_graph_artifact();
-    let module_ids = self.try_module_ids_artifact();
     let graph_cache = self.try_module_graph_cache_artifact();
     let exports_info = self.try_exports_info_artifact();
     let executor = requests
@@ -119,83 +110,47 @@ impl Stats<'_> {
           .zip(self.module_executor_exports_info_artifact())
       })
       .flatten();
-    let executor_cache = ModuleGraphCacheArtifact::default();
-    // A module can be an origin in many lists, with different IDs in the
-    // compilation and execution graphs. Activity remains specific to each view.
-    let origins = [ReasonOrigins::default(), ReasonOrigins::default()];
-
+    let executor_cache = executor.map(|_| ModuleGraphCacheArtifact::default());
     requests
       .into_par_iter()
       .map(|request| {
         let graph_and_exports = if request.executed {
-          executor.map(|(graph, exports)| (graph, &executor_cache, exports))
+          executor
+            .zip(executor_cache.as_ref())
+            .map(|((graph, exports), cache)| (graph, cache, exports))
         } else {
           build_graph
             .zip(graph_cache)
             .zip(exports_info)
             .map(|((artifact, cache), exports)| (artifact.get_module_graph(), cache, exports))
         };
-        let Some(((graph, cache, exports), (artifact, module_ids))) =
-          graph_and_exports.zip(build_graph.zip(module_ids))
-        else {
+        let Some(((graph, cache, exports), artifact)) = graph_and_exports.zip(build_graph) else {
           return empty_list(request);
         };
         let Some(module) = graph.module_graph_module_by_identifier(&request.module) else {
           return empty_list(request);
         };
-        let is_active = |connection: &ModuleGraphConnection, runtime: Option<usize>| {
+        let is_active = |connection: &ModuleGraphConnection, runtime: Option<&RuntimeSpec>| {
           connection.is_active(
             graph,
-            runtime.map(|index| &runtimes[index]),
+            runtime,
             cache,
             &artifact.side_effects_state_artifact,
             exports,
           )
         };
         let first_runtime = request.views[0].runtime;
-        let origins = &origins[usize::from(request.executed)];
-        let mut entries = module
-          .incoming_connections()
-          .iter()
-          .filter_map(|id| {
-            let connection = graph.connection_by_id(id)?;
-            let reason = self.reason_metadata(
-              graph,
-              module_ids,
-              origins,
-              connection,
-              request.executed,
-              is_active(connection, first_runtime),
-            );
-            Some((reason, connection))
-          })
-          .collect::<Vec<_>>();
-        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-
-        // Module reference registration visits all legacy rows, including rows later
-        // omitted from JSON. Activity sorts after both identifiers, so their
-        // first occurrence is the same for every runtime view of this list.
-        let mut seen = IdentifierSet::default();
-        let mut module_references = Vec::new();
-        for (reason, _) in &entries {
-          for (identifier, id) in [
-            (reason.module_identifier, &reason.module_id),
-            (
-              reason.resolved_module_identifier,
-              &reason.resolved_module_id,
-            ),
-          ] {
-            if let Some(identifier) = identifier
-              && seen.insert(identifier)
-            {
-              module_references.push(StatsModuleReference {
-                identifier,
-                name: reason.module_name.clone().unwrap_or_default(),
-                id: id.clone(),
-              });
-            }
-          }
+        let mut entries = Vec::with_capacity(module.incoming_connections().len());
+        for id in module.incoming_connections() {
+          let Some(connection) = graph.connection_by_id(id) else {
+            continue;
+          };
+          let reason =
+            Self::reason_metadata(graph, connection, is_active(connection, first_runtime));
+          entries.push((reason, connection));
         }
+        entries.sort_unstable_by(|a, b| compare_with_activity(&a.0, &b.0, a.0.active, b.0.active));
+
         let multiple_views = request.views.len() > 1;
         let mut masks = FxHashMap::<Vec<u32>, usize>::default();
         let mut views: Vec<StatsReasonView> = Vec::with_capacity(request.views.len());
@@ -246,7 +201,7 @@ impl Stats<'_> {
         }
 
         StatsReasonList {
-          module_references,
+          executed: request.executed,
           reasons: entries.into_iter().map(|(reason, _)| reason).collect(),
           views,
         }
@@ -255,9 +210,9 @@ impl Stats<'_> {
   }
 }
 
-fn empty_list(request: StatsReasonRequest) -> StatsReasonList<'static> {
+fn empty_list(request: StatsReasonRequest<'_>) -> StatsReasonList<'static> {
   StatsReasonList {
-    module_references: Vec::new(),
+    executed: request.executed,
     reasons: Vec::new(),
     views: vec![StatsReasonView {
       ids: request.views.into_iter().map(|view| view.id).collect(),
@@ -273,17 +228,12 @@ fn compare_with_activity(
   a_active: bool,
   b_active: bool,
 ) -> Ordering {
-  // Mirror StatsModuleReason's derived ordering, replacing its activity field.
   a.module_identifier
     .cmp(&b.module_identifier)
-    .then_with(|| a.module_name.cmp(&b.module_name))
-    .then_with(|| a.module_id.cmp(&b.module_id))
     .then_with(|| {
       a.resolved_module_identifier
         .cmp(&b.resolved_module_identifier)
     })
-    .then_with(|| a.resolved_module_name.cmp(&b.resolved_module_name))
-    .then_with(|| a.resolved_module_id.cmp(&b.resolved_module_id))
     .then_with(|| a.r#type.cmp(&b.r#type))
     .then_with(|| a.user_request.cmp(&b.user_request))
     .then_with(|| a.explanation.cmp(&b.explanation))
