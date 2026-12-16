@@ -212,7 +212,9 @@ pub(crate) fn sync_build_info_extras(
       if info.extras_version == prev_version {
         return Ok(None);
       }
-      Ok(Some((info.extras.clone(), info.extras_version)))
+      // An empty snapshot still needs to clear stale properties on the JS object.
+      let extras = info.extras.as_deref().cloned().unwrap_or_default();
+      Ok(Some((extras, info.extras_version)))
     })?
     .flatten()
   else {
@@ -430,13 +432,20 @@ unsafe fn build_info_to_jsobject<'env>(
             this.with_mut(|module| {
               let build_info = module.build_result_mut().build_info_mut();
               let target = &mut build_info.extras;
-              if is_worker {
-                if *target != extras {
-                  *target = extras;
-                  build_info.extras_version = next_build_info_extras_version();
+              if extras.is_empty() {
+                if target.take().is_none_or(|current| current.is_empty()) {
+                  return Ok(());
                 }
-              } else if !target.is_empty() || !extras.is_empty() {
-                *target = extras;
+              } else if let Some(current) = target.as_deref_mut() {
+                if is_worker && *current == extras {
+                  return Ok(());
+                }
+                *current = extras;
+              } else {
+                *target = Some(Box::new(extras));
+              }
+              if is_worker {
+                build_info.extras_version = next_build_info_extras_version();
               }
               Ok(())
             })
@@ -456,7 +465,9 @@ unsafe fn build_info_to_jsobject<'env>(
 
       let extras_version = val.module.with_local_ref(|module| {
         let build_info = module.build_info();
-        let extras = &build_info.extras;
+        let Some(extras) = build_info.extras.as_deref() else {
+          return Ok(build_info.extras_version);
+        };
         properties.reserve(extras.len() + usize::from(val.module.is_worker()));
         for (key, value) in extras {
           if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
