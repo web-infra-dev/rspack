@@ -1474,10 +1474,9 @@ impl ModuleConcatenationPlugin {
         module_cache: &modules_without_runtime_cache,
       };
       while let Some(imp) = candidates.pop_front() {
-        if candidates_visited.contains(&imp) {
+        if !candidates_visited.insert(imp) {
           continue;
         }
-        candidates_visited.insert(imp);
         import_candidates.clear();
         let result = {
           let mut search_state = ConcatenationSearchState {
@@ -1497,7 +1496,6 @@ impl ModuleConcatenationPlugin {
         };
         match result {
           Some(problem) => {
-            failure_cache.insert(imp, problem.clone());
             current_configuration.add_warning(imp, problem);
           }
           _ => {
