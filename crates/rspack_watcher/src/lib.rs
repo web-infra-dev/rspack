@@ -179,7 +179,7 @@ fn merge_watch_patterns(
 }
 
 enum WatcherOp {
-  RefreshLink(InternedPath, bool, oneshot::Sender<bool>),
+  RefreshLink(InternedPath, oneshot::Sender<bool>),
   Watch {
     files: (Vec<InternedPath>, Vec<InternedPath>),
     directories: (Vec<InternedPath>, Vec<InternedPath>),
@@ -385,8 +385,8 @@ fn spawn_owner_thread(mut inner: FsWatcherInner, mut rx: mpsc::UnboundedReceiver
     let mut closed = false;
     while let Some(op) = rx.recv().await {
       match op {
-        WatcherOp::RefreshLink(path, is_directory, done) => {
-          let changed = !closed && inner.refresh_link(path, is_directory).await;
+        WatcherOp::RefreshLink(path, done) => {
+          let changed = !closed && inner.refresh_link(path).await;
           let _ = done.send(changed);
         }
         WatcherOp::Watch {
@@ -433,13 +433,8 @@ fn spawn_owner_thread(mut inner: FsWatcherInner, mut rx: mpsc::UnboundedReceiver
 }
 
 impl FsWatcherInner {
-  async fn refresh_link(&mut self, path: InternedPath, is_directory: bool) -> bool {
-    let refresh = if is_directory {
-      self.state.refresh_directory_link(path.clone()).await
-    } else {
-      self.state.refresh_file_link(path.clone()).await
-    };
-    let delta = match refresh {
+  async fn refresh_link(&mut self, path: InternedPath) -> bool {
+    let delta = match self.state.refresh_link(path.clone()).await {
       Some(delta) => delta,
       None => {
         let Some(pending) = self.pending_links.remove(&path) else {

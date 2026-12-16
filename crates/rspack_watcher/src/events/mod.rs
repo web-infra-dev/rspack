@@ -333,7 +333,7 @@ async fn process_accepted_event(
       .is_some_and(|dw| dw.entry_subscribers().has_file(path))
   {
     let (done, result) = tokio::sync::oneshot::channel();
-    let op = crate::WatcherOp::RefreshLink(path.clone(), entry.effective_dir, done);
+    let op = crate::WatcherOp::RefreshLink(path.clone(), done);
     owner.upgrade().is_some_and(|tx| tx.send(op).is_ok()) && result.await == Ok(true)
   } else {
     false

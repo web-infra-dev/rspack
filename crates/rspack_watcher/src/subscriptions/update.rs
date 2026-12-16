@@ -105,40 +105,52 @@ impl FileLinkTarget {
 }
 
 impl SubscriptionState {
-  pub(crate) async fn refresh_directory_link(
-    &self,
-    path: InternedPath,
-  ) -> Option<SubscriptionDelta> {
+  pub(crate) async fn refresh_link(&self, path: InternedPath) -> Option<SubscriptionDelta> {
     let logical = LogicalPath::new(path);
-    let old = self.lock_logical().directories.get(&logical)?.clone();
-    if !matches!(old.hops(), [hop] if hop.same_spelling_as(&logical)) {
+    let directory = self.lock_logical().directories.get(&logical).cloned();
+    let Some(old) = directory else {
+      return self.refresh_file_link(logical).await;
+    };
+    let includes_link = |resolution: &Resolution| {
+      resolution
+        .hops()
+        .iter()
+        .any(|hop| hop.same_spelling_as(&logical))
+    };
+    if !includes_link(&old) {
       return None;
     }
     let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
     let new = batch.resolve_targets(&logical, true).await;
-    if new.hops() != old.hops() || new.target(&logical) == old.target(&logical) {
+    // The link can disappear between the event's lstat and resolution.
+    if !includes_link(&new)
+      || (new.hops() == old.hops() && new.target(&logical) == old.target(&logical))
+    {
       return None;
     }
 
     self.reset();
-    if let Some(target) = new.target(&logical) {
-      let mut deduper = LogicalEventDeduper::default();
-      batch.attach_directory_target(&logical, target, batch.start_ms, &mut deduper);
-    }
-    if let Some(target) = old.target(&logical) {
-      batch.detach_directory_target(target.to_owned(), &logical);
-    }
+    batch.remove_directory(&logical);
+    batch.attach_directory_resolution(&logical, &new, batch.start_ms);
+    // The live event already reports the link change, even when its target is absent.
+    batch
+      .attach_events
+      .retain(|event| event.raw != *logical.as_interned());
+    let dangling_link = new
+      .target(&logical)
+      .filter(|target| self.manager.absent_dws.contains(target.as_interned()))
+      .map(|target| (target.to_owned(), logical.clone()));
     self.lock_logical().directories.insert(logical, new);
     batch.prune_removed(false).await;
     Some(SubscriptionDelta {
       dirs_to_scan: batch.dirs_to_scan,
       attach_events: batch.attach_events,
+      dangling_link,
       ..Default::default()
     })
   }
 
-  pub(crate) async fn refresh_file_link(&self, path: InternedPath) -> Option<SubscriptionDelta> {
-    let logical = LogicalPath::new(path);
+  async fn refresh_file_link(&self, logical: LogicalPath) -> Option<SubscriptionDelta> {
     let old = self.lock_logical().files.get(&logical)?.clone();
     if !matches!(old.hops(), [hop] if hop.same_spelling_as(&logical)) {
       return None;

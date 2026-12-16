@@ -37,6 +37,7 @@ impl RemoveAccumulator {
     target: &EventTarget<'_>,
     direct_logical_deps: Vec<LogicalPath>,
     initial_missing: bool,
+    retargeted_links: &[LogicalPath],
   ) -> Self {
     let mut acc = Self::default();
     let parent_missing_logicals = if initial_missing {
@@ -49,7 +50,9 @@ impl RemoveAccumulator {
       && dw.has_explicit_directory_sub()
     {
       for logical in dw.logical_directories() {
-        if initial_missing && parent_missing_logicals.contains(&logical.normalized_dir()) {
+        if retargeted_links.contains(&logical)
+          || (initial_missing && parent_missing_logicals.contains(&logical.normalized_dir()))
+        {
           continue;
         }
         let logical = logical.into_interned();
@@ -129,6 +132,7 @@ pub(super) fn handle_remove_event(
     target,
     direct_logical_deps,
     options.initial_missing,
+    retargeted_links,
   );
   if retargeted_links.is_empty() || !acc.associated.is_empty() {
     propagate_removed_ancestors(manager, analyzer, target, options.now, &mut acc);
