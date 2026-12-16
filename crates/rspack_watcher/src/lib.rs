@@ -33,7 +33,7 @@ use executor::{Aggregated, Executor};
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
 use rspack_error::Result;
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathMap};
 use rspack_util::fx_hash::FxHashSet as HashSet;
 use subscriptions::SubscriptionState;
 use tokio::sync::{mpsc, oneshot};
@@ -178,6 +178,7 @@ fn merge_watch_patterns(
 }
 
 enum WatcherOp {
+  RefreshFileLink(InternedPath, oneshot::Sender<bool>),
   Watch {
     files: (Vec<InternedPath>, Vec<InternedPath>),
     directories: (Vec<InternedPath>, Vec<InternedPath>),
@@ -206,6 +207,7 @@ pub struct FsWatcher {
 }
 
 struct FsWatcherInner {
+  pending_file_links: InternedPathMap<subscriptions::SubscriptionDelta>,
   state: Arc<SubscriptionState>,
   disk_watcher: Arc<Mutex<DiskWatcher>>,
   executor: Executor,
@@ -219,7 +221,10 @@ impl FsWatcher {
     let (tx, rx) = mpsc::unbounded_channel();
 
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
-    let manager = Arc::new(WatcherManager::new(matcher, options.follow_symlinks));
+    let (op_tx, op_rx) = mpsc::unbounded_channel();
+    let mut manager = WatcherManager::new(matcher, options.follow_symlinks);
+    manager.file_link_owner = options.follow_symlinks.then(|| op_tx.downgrade());
+    let manager = Arc::new(manager);
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let disk_watcher_cell =
       (USE_DIRECTORY_WATCHES || options.follow_symlinks).then(|| Arc::new(OnceLock::new()));
@@ -241,6 +246,7 @@ impl FsWatcher {
     let trigger = Arc::new(Mutex::new(Some(trigger)));
 
     let inner = FsWatcherInner {
+      pending_file_links: Default::default(),
       state: Arc::clone(&state),
       disk_watcher,
       executor,
@@ -248,10 +254,11 @@ impl FsWatcher {
       trigger: Arc::clone(&trigger),
     };
 
+    spawn_owner_thread(inner, op_rx);
     Self {
       paused,
       trigger,
-      op_tx: spawn_owner_thread(inner),
+      op_tx,
       state,
       aggregated,
       #[cfg(feature = "testing")]
@@ -372,13 +379,15 @@ impl FsWatcher {
   }
 }
 
-fn spawn_owner_thread(mut inner: FsWatcherInner) -> mpsc::UnboundedSender<WatcherOp> {
-  let (tx, mut rx) = mpsc::unbounded_channel::<WatcherOp>();
-
+fn spawn_owner_thread(mut inner: FsWatcherInner, mut rx: mpsc::UnboundedReceiver<WatcherOp>) {
   let owner_loop = async move {
     let mut closed = false;
     while let Some(op) = rx.recv().await {
       match op {
+        WatcherOp::RefreshFileLink(path, done) => {
+          let changed = !closed && inner.refresh_file_link(path).await;
+          let _ = done.send(changed);
+        }
         WatcherOp::Watch {
           event_aggregate_handler,
           done,
@@ -420,11 +429,29 @@ fn spawn_owner_thread(mut inner: FsWatcherInner) -> mpsc::UnboundedSender<Watche
   };
 
   spawn_current_thread_runtime("rspack-fs-watcher", Box::pin(owner_loop));
-
-  tx
 }
 
 impl FsWatcherInner {
+  async fn refresh_file_link(&mut self, path: InternedPath) -> bool {
+    let delta = match self.state.refresh_file_link(path.clone()).await {
+      Some(delta) => delta,
+      None => {
+        let Some(pending) = self.pending_file_links.remove(&path) else {
+          return false;
+        };
+        self.state.reset();
+        pending
+      }
+    };
+    if let Err(error) = self.sync_disk_watcher() {
+      self.pending_file_links.insert(path, delta);
+      self.executor.report_error(error);
+      return false;
+    }
+    self.dispatch_delta_followups(delta).await;
+    true
+  }
+
   async fn watch(
     &mut self,
     files: (Vec<InternedPath>, Vec<InternedPath>),
@@ -455,7 +482,19 @@ impl FsWatcherInner {
     self.dispatch_delta_followups(delta).await;
   }
 
-  async fn dispatch_delta_followups(&self, delta: subscriptions::SubscriptionDelta) {
+  async fn dispatch_delta_followups(&mut self, mut delta: subscriptions::SubscriptionDelta) {
+    // A successful disk sync covers all subscriptions, including earlier failed refreshes.
+    for (_, pending) in self.pending_file_links.drain() {
+      delta
+        .dirs_to_scan
+        .extend(pending.dirs_to_scan.into_iter().filter(|dir| {
+          self
+            .state
+            .manager
+            .get(dir)
+            .is_some_and(|dw| dw.scan().needs_initial_scan())
+        }));
+    }
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = &trigger {
       for event in delta.attach_events {

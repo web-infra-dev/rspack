@@ -605,7 +605,7 @@ pub struct JsStatsChunk<'a> {
   pub rendered: bool,
   #[napi(ts_type = "Record<string, number>")]
   pub sizes: JsStatsSizes,
-  pub origins: Vec<JsOriginRecord<'a>>,
+  pub origins: Option<Vec<JsOriginRecord<'a>>>,
   pub module_list_id: Option<u32>,
 }
 
@@ -657,21 +657,25 @@ impl<'a> JsStatsChunk<'a> {
       rendered: stats.rendered,
       origins: stats
         .origins
-        .into_iter()
-        .map(|origin| {
-          let module = origin
-            .module_identifier
-            .map(|identifier| {
-              snapshots.reference(identifier, || (origin.module_name, origin.module_id))
+        .map(|origins| {
+          origins
+            .into_iter()
+            .map(|origin| {
+              let module = origin
+                .module_identifier
+                .map(|identifier| {
+                  snapshots.reference(identifier, || (origin.module_name, origin.module_id))
+                })
+                .transpose()?;
+              Ok(JsOriginRecord {
+                module,
+                loc: origin.loc,
+                request: origin.request,
+              })
             })
-            .transpose()?;
-          Ok(JsOriginRecord {
-            module,
-            loc: origin.loc,
-            request: origin.request,
-          })
+            .collect::<Result<_>>()
         })
-        .collect::<Result<_>>()?,
+        .transpose()?,
       id_hints: stats.id_hints,
       hash: stats.hash,
     })
@@ -787,6 +791,7 @@ pub struct JsStatsOptions {
   pub chunk_group_children: bool,
   pub chunk_groups: bool,
   pub chunk_modules: bool,
+  pub chunk_origins: Option<bool>,
   pub chunk_relations: bool,
   pub depth: bool,
   pub entrypoints: Either<bool, String>,
@@ -820,6 +825,7 @@ impl From<JsStatsOptions> for ExtendedStatsOptions {
       chunk_group_children: value.chunk_group_children,
       chunk_groups: value.chunk_groups,
       chunk_modules: value.chunk_modules,
+      chunk_origins: value.chunk_origins.unwrap_or(false),
       chunk_relations: value.chunk_relations,
       depth: value.depth,
       entrypoints,
