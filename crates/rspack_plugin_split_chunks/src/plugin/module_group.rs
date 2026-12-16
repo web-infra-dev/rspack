@@ -13,7 +13,7 @@ use futures::{
   channel::{mpsc, oneshot},
   future::join_all,
 };
-use itertools::Either;
+use itertools::{Either, Itertools};
 use rayon::prelude::*;
 use rspack_collections::SsoHashSet;
 use rspack_core::{
@@ -519,12 +519,21 @@ impl Combinator {
     exports_info_artifact: &ExportsInfoArtifact,
     chunk_by_ukey: &ChunkByUkey,
     chunk_index_map: &FxHashMap<ChunkUkey, u32>,
+    single_runtime: bool,
   ) -> Vec<ChunkCombination> {
-    // A single chunk cannot produce runtime-dependent usage groups.
-    if module_chunks.len() == 1 {
+    if module_chunks.is_empty() {
+      return Vec::new();
+    }
+    // A module's usage key only depends on the runtime. Keep the same chunk
+    // insertion order as the grouping loop for function-valued cache groups.
+    if single_runtime || module_chunks.len() == 1 {
+      let mut chunks = FxHashSet::default();
+      for chunk in module_chunks.iter() {
+        chunks.insert(*chunk);
+      }
       return vec![ChunkCombination::new(
         get_key(module_chunks.iter().copied(), chunk_index_map),
-        module_chunks.iter().copied().collect(),
+        chunks,
         chunk_index_map,
       )];
     }
@@ -818,6 +827,11 @@ impl Combinator {
       .settings
       .as_ref()
       .map(|(min_chunks, _)| *min_chunks);
+    // Only original chunks participate, even after earlier priorities split out new chunks.
+    let single_runtime = chunk_index_map
+      .keys()
+      .map(|chunk| get_runtime_key(chunk_by_ukey.expect_get(chunk).runtime()))
+      .all_equal();
     let (grouped_by_exports, used_exports_chunks): (Vec<_>, Vec<_>) = all_modules
       .par_iter()
       .enumerate()
@@ -830,6 +844,7 @@ impl Combinator {
           exports_info_artifact,
           chunk_by_ukey,
           chunk_index_map,
+          single_runtime,
         );
         let mut grouped_chunks_key = Vec::with_capacity(grouped_chunks.len());
         let mut used_exports_chunks = Vec::with_capacity(grouped_chunks.len());
