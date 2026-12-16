@@ -16,6 +16,9 @@ export const JsLoaderRspackPlugin = create(
     threadId: getCompilerThreadId(),
     // Read lazily when creating the native JsCompiler so defaulted and
     // plugin-mutated `compiler.options` fields are included.
+    get parallelV2() {
+      return useParallelLoaderV2();
+    },
     get workerOptionsSerialized() {
       return useParallelLoaderV2()
         ? getWorkerCompilerOptions(compiler).serialized

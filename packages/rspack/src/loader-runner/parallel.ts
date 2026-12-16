@@ -7,8 +7,15 @@ import { isNil } from '../util';
 import { checkCloneableProps, extractLoaderName, isWasmBinding } from './utils';
 import type { WorkerCompilerOptions } from './workerShared';
 
+let cachedUseParallelLoaderV2: boolean | undefined;
+
 export function useParallelLoaderV2(): boolean {
-  return false;
+  if (cachedUseParallelLoaderV2 === undefined) {
+    cachedUseParallelLoaderV2 =
+      !isWasmBinding() &&
+      process.env.RSPACK_PARALLEL_LOADER?.trim().toLowerCase() !== 'v1';
+  }
+  return cachedUseParallelLoaderV2;
 }
 
 export function getCompilerThreadId(): number {
