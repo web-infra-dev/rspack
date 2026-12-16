@@ -78,14 +78,17 @@ impl SubscriptionState {
     }
     let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
     let resolved = batch.resolver.as_mut()?.resolve(logical.as_interned());
-    let dangling = match logical.as_path().metadata() {
+    let link = logical.as_path();
+    let dangling = match link.metadata() {
       Ok(meta) if meta.is_file() => false,
       Err(err) if err.kind() == ErrorKind::NotFound => {
         // Check before filtering: an ignored hop can hide a multi-hop link.
-        let [target, hop] = resolved.as_ref() else {
+        if !matches!(resolved.as_ref(), [_, hop] if hop == logical.as_interned()) {
           return None;
-        };
-        if hop != logical.as_interned() || !target.parent()?.is_dir() {
+        }
+        // The filesystem must traverse components like `missing/..` even if the resolver folded them.
+        let destination = link.parent()?.join(link.read_link_utf8().ok()?);
+        if !destination.parent()?.is_dir() {
           return None;
         }
         true
