@@ -97,7 +97,7 @@ fn visit_inputs<'a>(
       for map in std::iter::once(source.source_map()).chain(source.inner_source_map()) {
         contents.extend(map.sources_content().iter().flatten());
       }
-      contents.extend(source.shared_original_source());
+      contents.extend(source.original_source());
     }
   } else if let Some(contents) = contents
     && let Some(source) = any.downcast_ref::<OriginalSource>()
