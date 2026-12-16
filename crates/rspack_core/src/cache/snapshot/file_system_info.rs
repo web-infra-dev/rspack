@@ -223,10 +223,10 @@ impl FileSystemInfo {
       snapshot.managed_files = Some(managed_files);
     }
     if !managed_contexts.is_empty() {
-      snapshot.managed_contexts = Some(managed_contexts);
+      snapshot.managed_contexts = Some(Box::new(managed_contexts));
     }
     if !managed_missing.is_empty() {
-      snapshot.managed_missing = Some(managed_missing);
+      snapshot.managed_missing = Some(Box::new(managed_missing));
     }
     Ok(snapshot)
   }
@@ -928,7 +928,7 @@ impl FileSystemInfo {
         }
       }
     }
-    if let Some(entries) = &snapshot.file_hashes {
+    if let Some(entries) = snapshot.file_hashes.as_deref() {
       for (path, expected) in entries {
         let current = self.file_hash(path).await?;
         if current != *expected {
@@ -936,7 +936,7 @@ impl FileSystemInfo {
         }
       }
     }
-    if let Some(entries) = &snapshot.file_timestamp_hashes {
+    if let Some(entries) = snapshot.file_timestamp_hashes.as_deref() {
       for (path, expected) in entries {
         let timestamp_matches = !self.inner.fs.is_virtual(path) && {
           let current_timestamp = self.file_timestamp(path).await?;
@@ -963,7 +963,7 @@ impl FileSystemInfo {
       }
     }
 
-    if let Some(entries) = &snapshot.context_timestamps {
+    if let Some(entries) = snapshot.context_timestamps.as_deref() {
       for (path, expected) in entries {
         let current = self.context_timestamp(path).await?;
         if !context_timestamp_matches(current.as_ref(), expected.as_ref(), snapshot.start_time) {
@@ -971,7 +971,7 @@ impl FileSystemInfo {
         }
       }
     }
-    if let Some(entries) = &snapshot.context_hashes {
+    if let Some(entries) = snapshot.context_hashes.as_deref() {
       for (path, expected) in entries {
         let current = self.context_hash(path).await?;
         if current != *expected {
@@ -979,7 +979,7 @@ impl FileSystemInfo {
         }
       }
     }
-    if let Some(entries) = &snapshot.context_timestamp_hashes {
+    if let Some(entries) = snapshot.context_timestamp_hashes.as_deref() {
       for (path, expected) in entries {
         let current_timestamp = self.context_timestamp(path).await?;
         let timestamp_matches = match expected {
@@ -1004,7 +1004,7 @@ impl FileSystemInfo {
       }
     }
 
-    if let Some(entries) = &snapshot.missing_existence {
+    if let Some(entries) = snapshot.missing_existence.as_deref() {
       for (path, expected) in entries {
         let current = self.metadata(path).await?.is_some();
         if current != *expected {

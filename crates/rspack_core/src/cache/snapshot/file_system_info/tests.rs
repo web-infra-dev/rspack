@@ -1310,28 +1310,30 @@ mod serialization_and_iteration {
     .await;
     let mut base = snapshot(&fs_info, SnapshotStrategyOptions::hash_and_timestamp()).await;
     base.file_timestamps = Some([(InternedPath::from("/f"), None)].into_iter().collect());
-    base.file_hashes = Some(
+    base.file_hashes = Some(Box::new(
       [(
         InternedPath::from("/f"),
         Some(FileHash::Digest(fs_info.digest(b"h"))),
       )]
       .into_iter()
       .collect(),
-    );
-    base.context_timestamps = Some([(InternedPath::from("/c"), None)].into_iter().collect());
-    base.context_hashes = Some(
+    ));
+    base.context_timestamps = Some(Box::new(
+      [(InternedPath::from("/c"), None)].into_iter().collect(),
+    ));
+    base.context_hashes = Some(Box::new(
       [(InternedPath::from("/c"), Some(fs_info.digest(b"h")))]
         .into_iter()
         .collect(),
-    );
+    ));
     base.managed_item_info = Some(
       [(InternedPath::from("/m"), "m@1.0.0".to_string())]
         .into_iter()
         .collect(),
     );
     base.managed_files = Some(paths(&["/mf"]));
-    base.managed_contexts = Some(paths(&["/mc"]));
-    base.managed_missing = Some(paths(&["/mm"]));
+    base.managed_contexts = Some(Box::new(paths(&["/mc"])));
+    base.managed_missing = Some(Box::new(paths(&["/mm"])));
     base.children = Some(vec![child_a, child_b]);
     let restored = round_trip(&base);
     assert_fields_equal(&base, &restored);

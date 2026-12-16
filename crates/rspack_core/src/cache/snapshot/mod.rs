@@ -1,6 +1,9 @@
 mod file_system_info;
 
-use rspack_cacheable::cacheable;
+use rspack_cacheable::{
+  cacheable,
+  with::{AsInner, AsOption},
+};
 use rspack_hash::{HashFunction, RspackHash, RspackHashDigest, RspackHasher};
 use rspack_paths::{InternedPathMap, InternedPathSet};
 
@@ -72,17 +75,28 @@ pub struct ContextTimestampAndHash {
 pub struct Snapshot {
   #[rspack_hash(skip)]
   pub(super) start_time: Option<u64>,
+  // Keep file timestamps and managed file metadata inline for the common module snapshot.
+  // Box the less frequent collections without changing their archived representation.
   pub(super) file_timestamps: Option<InternedPathMap<Option<FileSystemInfoEntry>>>,
-  pub(super) file_hashes: Option<InternedPathMap<Option<FileHash>>>,
-  pub(super) file_timestamp_hashes: Option<InternedPathMap<Option<TimestampAndHash>>>,
-  pub(super) context_timestamps: Option<InternedPathMap<Option<ContextFileSystemInfoEntry>>>,
-  pub(super) context_hashes: Option<InternedPathMap<Option<RspackHashDigest>>>,
-  pub(super) context_timestamp_hashes: Option<InternedPathMap<Option<ContextTimestampAndHash>>>,
-  pub(super) missing_existence: Option<InternedPathMap<bool>>,
+  #[cacheable(with=AsOption<AsInner>)]
+  pub(super) file_hashes: Option<Box<InternedPathMap<Option<FileHash>>>>,
+  #[cacheable(with=AsOption<AsInner>)]
+  pub(super) file_timestamp_hashes: Option<Box<InternedPathMap<Option<TimestampAndHash>>>>,
+  #[cacheable(with=AsOption<AsInner>)]
+  pub(super) context_timestamps: Option<Box<InternedPathMap<Option<ContextFileSystemInfoEntry>>>>,
+  #[cacheable(with=AsOption<AsInner>)]
+  pub(super) context_hashes: Option<Box<InternedPathMap<Option<RspackHashDigest>>>>,
+  #[cacheable(with=AsOption<AsInner>)]
+  pub(super) context_timestamp_hashes:
+    Option<Box<InternedPathMap<Option<ContextTimestampAndHash>>>>,
+  #[cacheable(with=AsOption<AsInner>)]
+  pub(super) missing_existence: Option<Box<InternedPathMap<bool>>>,
   pub(super) managed_item_info: Option<InternedPathMap<String>>,
   pub(super) managed_files: Option<InternedPathSet>,
-  pub(super) managed_contexts: Option<InternedPathSet>,
-  pub(super) managed_missing: Option<InternedPathSet>,
+  #[cacheable(with=AsOption<AsInner>)]
+  pub(super) managed_contexts: Option<Box<InternedPathSet>>,
+  #[cacheable(with=AsOption<AsInner>)]
+  pub(super) managed_missing: Option<Box<InternedPathSet>>,
   #[cacheable(omit_bounds)]
   pub(super) children: Option<Vec<Snapshot>>,
 }
@@ -103,24 +117,54 @@ impl Snapshot {
       (first, second) => first.or(second),
     };
     merge_maps(&mut self.file_timestamps, other.file_timestamps);
-    merge_maps(&mut self.file_hashes, other.file_hashes);
-    merge_maps(&mut self.file_timestamp_hashes, other.file_timestamp_hashes);
-    merge_maps(&mut self.context_timestamps, other.context_timestamps);
-    merge_maps(&mut self.context_hashes, other.context_hashes);
-    merge_maps(
+    merge_boxed_maps(&mut self.file_hashes, other.file_hashes);
+    merge_boxed_maps(&mut self.file_timestamp_hashes, other.file_timestamp_hashes);
+    merge_boxed_maps(&mut self.context_timestamps, other.context_timestamps);
+    merge_boxed_maps(&mut self.context_hashes, other.context_hashes);
+    merge_boxed_maps(
       &mut self.context_timestamp_hashes,
       other.context_timestamp_hashes,
     );
-    merge_maps(&mut self.missing_existence, other.missing_existence);
+    merge_boxed_maps(&mut self.missing_existence, other.missing_existence);
     merge_maps(&mut self.managed_item_info, other.managed_item_info);
     merge_sets(&mut self.managed_files, other.managed_files);
-    merge_sets(&mut self.managed_contexts, other.managed_contexts);
-    merge_sets(&mut self.managed_missing, other.managed_missing);
+    merge_boxed_sets(&mut self.managed_contexts, other.managed_contexts);
+    merge_boxed_sets(&mut self.managed_missing, other.managed_missing);
 
     if let Some(children) = other.children
       && !children.is_empty()
     {
       self.children.get_or_insert_default().extend(children);
+    }
+  }
+}
+
+fn merge_boxed_maps<T>(
+  target: &mut Option<Box<InternedPathMap<T>>>,
+  source: Option<Box<InternedPathMap<T>>>,
+) {
+  if let Some(source) = source
+    && !source.is_empty()
+  {
+    if let Some(target) = target {
+      target.extend(*source);
+    } else {
+      *target = Some(source);
+    }
+  }
+}
+
+fn merge_boxed_sets(
+  target: &mut Option<Box<InternedPathSet>>,
+  source: Option<Box<InternedPathSet>>,
+) {
+  if let Some(source) = source
+    && !source.is_empty()
+  {
+    if let Some(target) = target {
+      target.extend(*source);
+    } else {
+      *target = Some(source);
     }
   }
 }
