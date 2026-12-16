@@ -664,7 +664,7 @@ function createRawModuleRuleUsesImpl(
     }
     let parallel = createRawLoaderParallel(use.parallel);
     let optionsSerialized: Buffer | undefined;
-    if (parallel !== undefined && useParallelLoaderV2()) {
+    if (useParallelLoaderV2() && parallel) {
       const workerOptions = getWorkerCompilerOptions(options.compiler);
       if (workerOptions.error !== undefined) {
         warnWorkerCompilerOptionsFallback(

@@ -46,15 +46,11 @@ fn use_parallel_v2() -> bool {
   false
 }
 
-fn is_parallel_js_loader(
-  item: &rspack_loader_runner::LoaderItem<RunnerContext>,
-  parallel_v2_enabled: bool,
-) -> bool {
-  parallel_v2_enabled
-    && matches!(
-      item.execution_kind(),
-      LoaderExecutionKind::JavaScript { parallel: true }
-    )
+fn is_parallel_js_loader(item: &rspack_loader_runner::LoaderItem<RunnerContext>) -> bool {
+  matches!(
+    item.execution_kind(),
+    LoaderExecutionKind::JavaScript { parallel: true }
+  )
 }
 
 #[plugin_hook(NormalModuleLoaderStartYielding for JsLoaderRspackPlugin,tracing=false)]
@@ -75,26 +71,28 @@ pub(crate) async fn loader_yield(
   let parallel_v2_enabled = use_parallel_v2();
   let is_pitching = loader_context.state() == LoaderState::Pitching;
   let current = loader_context.loader_index as usize;
-  let is_parallel =
-    is_parallel_js_loader(&loader_context.loader_items[current], parallel_v2_enabled);
-  let execution_span = if is_pitching {
-    let mut end = current + 1;
-    while end < chain_end
-      && is_parallel_js_loader(&loader_context.loader_items[end], parallel_v2_enabled)
-        == is_parallel
-    {
-      end += 1;
-    }
-    current..end
+  let (is_parallel, execution_span) = if parallel_v2_enabled {
+    let is_parallel = is_parallel_js_loader(&loader_context.loader_items[current]);
+    let span = if is_pitching {
+      let mut end = current + 1;
+      while end < chain_end
+        && is_parallel_js_loader(&loader_context.loader_items[end]) == is_parallel
+      {
+        end += 1;
+      }
+      current..end
+    } else {
+      let mut start = current;
+      while start > chain_start
+        && is_parallel_js_loader(&loader_context.loader_items[start - 1]) == is_parallel
+      {
+        start -= 1;
+      }
+      start..(current + 1)
+    };
+    (is_parallel, span)
   } else {
-    let mut start = current;
-    while start > chain_start
-      && is_parallel_js_loader(&loader_context.loader_items[start - 1], parallel_v2_enabled)
-        == is_parallel
-    {
-      start -= 1;
-    }
-    start..(current + 1)
+    (false, chain)
   };
   // Skip a JavaScript execution span when no remaining loader needs pitching.
   if is_pitching {
@@ -130,9 +128,10 @@ pub(crate) async fn loader_yield(
       .await
       .map_err(|_| error!("Parallel loader task was cancelled"))??
   } else {
-    let needs_serialization = loader_context.loader_items[..execution_span.start]
-      .iter()
-      .any(|item| is_parallel_js_loader(item, parallel_v2_enabled));
+    let needs_serialization = parallel_v2_enabled
+      && loader_context.loader_items[..execution_span.start]
+        .iter()
+        .any(is_parallel_js_loader);
     let request = JsLoaderRunRequest::try_from_loader_context(
       loader_context,
       execution_span,
