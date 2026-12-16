@@ -690,6 +690,90 @@ pub fn build_info_get_extra<'env>(
   })
 }
 
+#[napi(
+  ts_args_type = "buildInfo: KnownBuildInfo, keepKeys?: Array<string>, bufferKeys?: Array<string>, bufferValues?: Array<Buffer>, jsonKeys?: Array<string>, jsonValues?: Array<string>"
+)]
+pub fn build_info_commit_extras(
+  env: &Env,
+  build_info: Object<'_>,
+  keep_keys: Option<Vec<String>>,
+  buffer_keys: Option<Vec<String>>,
+  buffer_values: Option<Vec<BufferSlice<'_>>>,
+  json_keys: Option<Vec<String>>,
+  json_values: Option<Vec<String>>,
+) -> napi::Result<()> {
+  unsafe {
+    <&KnownBuildInfo>::validate(env.raw(), build_info.raw())?;
+  }
+  let buffer_len = match (&buffer_keys, &buffer_values) {
+    (Some(keys), Some(values)) if keys.len() == values.len() => keys.len(),
+    (None, None) => 0,
+    _ => {
+      return Err(napi::Error::from_reason(
+        "Invalid buildInfo extras Buffer payload: keys and values length mismatch".to_string(),
+      ));
+    }
+  };
+  let json_len = match (&json_keys, &json_values) {
+    (Some(keys), Some(values)) if keys.len() == values.len() => keys.len(),
+    (None, None) => 0,
+    _ => {
+      return Err(napi::Error::from_reason(
+        "Invalid buildInfo extras JSON payload: keys and values length mismatch".to_string(),
+      ));
+    }
+  };
+
+  let mut new_extras = IndexAtomMap::with_capacity(buffer_len + json_len);
+  if let (Some(keys), Some(values)) = (buffer_keys, buffer_values) {
+    for (key, value) in keys.into_iter().zip(values) {
+      new_extras.insert(
+        Atom::from(key),
+        SerializedJsValue::from_buffer(value.as_ref()),
+      );
+    }
+  }
+  if let (Some(keys), Some(values)) = (json_keys, json_values) {
+    for (key, json) in keys.into_iter().zip(values) {
+      new_extras.insert(Atom::from(key), SerializedJsValue::from_json(json));
+    }
+  }
+
+  let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
+  let this: &mut KnownBuildInfo =
+    unsafe { FromNapiMutRef::from_napi_mut_ref(env.raw(), build_info.raw())? };
+  this.with_mut(|module| {
+    let extras_store = &mut module.build_result_mut().build_info_mut().extras;
+    if let Some(keep_keys) = keep_keys {
+      if new_extras.is_empty()
+        && keep_keys.len() == extras_store.len()
+        && keep_keys
+          .iter()
+          .all(|k| extras_store.contains_key(k.as_str()))
+      {
+        return Ok(());
+      }
+      let mut merged = IndexAtomMap::with_capacity(keep_keys.len() + new_extras.len());
+      for key in keep_keys {
+        if let Some(existing) = extras_store.remove(key.as_str()) {
+          merged.insert(Atom::from(key), existing);
+        }
+      }
+      for (key, value) in new_extras {
+        merged.insert(key, value);
+      }
+      extras_store.replace(merged);
+    } else if new_extras.is_empty() {
+      if !extras_store.is_empty() {
+        extras_store.clear();
+      }
+    } else {
+      extras_store.replace(new_extras);
+    }
+    Ok(())
+  })
+}
+
 impl ToNapiValue for BuildInfo<'_> {
   unsafe fn to_napi_value(
     env: napi::sys::napi_env,
