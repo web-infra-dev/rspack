@@ -1,4 +1,7 @@
+#![feature(portable_simd)]
+
 mod drive;
+mod hex_prefix;
 
 use std::{
   borrow::Cow,
@@ -8,7 +11,7 @@ use std::{
   sync::{Arc, LazyLock},
 };
 
-use aho_corasick::{AhoCorasick, AhoCorasickKind, Match, MatchKind};
+use aho_corasick::{AhoCorasick, AhoCorasickKind, Input, Match, MatchKind};
 use atomic_refcell::AtomicRefCell;
 use derive_more::Debug;
 pub use drive::*;
@@ -117,6 +120,7 @@ async fn inner_impl(compilation: &mut Compilation) -> Result<()> {
     .kind((total_pattern_bytes <= DFA_PATTERN_BYTES_CAP).then_some(AhoCorasickKind::DFA))
     .build(&hash_patterns)
     .expect("Invalid patterns");
+  let skip_hex_free_prefix = hex_prefix::can_skip(&hash_patterns);
   logger.time_end(start);
 
   let start = logger.time("create ordered hashes");
@@ -127,7 +131,13 @@ async fn inner_impl(compilation: &mut Compilation) -> Result<()> {
       asset.get_source().map(|source| {
         (
           name.as_str(),
-          AssetData::new(source, asset.get_info(), &hash_ac, &hash_patterns),
+          AssetData::new(
+            source,
+            asset.get_info(),
+            &hash_ac,
+            &hash_patterns,
+            skip_hex_free_prefix,
+          ),
         )
       })
     })
@@ -357,6 +367,7 @@ impl<'a> AssetData<'a> {
     info: &AssetInfo,
     hash_ac: &AhoCorasick,
     hash_patterns: &[&'a str],
+    skip_hex_free_prefix: bool,
   ) -> Self {
     let mut own_hashes = HashSet::default();
     let mut referenced_hashes = HashSet::default();
@@ -410,7 +421,13 @@ impl<'a> AssetData<'a> {
     let content = if let SourceValue::String(content) = source.source() {
       // Keep just the outer bounds for replacement, even for dense matches.
       let mut span = None;
-      for found in hash_ac.find_iter(content.as_ref()) {
+      let start = if skip_hex_free_prefix {
+        hex_prefix::skip(content.as_bytes())
+      } else {
+        0
+      };
+      // Keep offsets relative to the complete source, even at a non-UTF-8 boundary.
+      for found in hash_ac.find_iter(Input::new(content.as_bytes()).span(start..content.len())) {
         span.get_or_insert_with(|| found.range()).end = found.end();
         let hash = hash_patterns[found.pattern().as_usize()];
         if info.content_hash.contains(hash) {
