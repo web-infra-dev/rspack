@@ -192,7 +192,7 @@ impl NormalModuleFactory {
             }
           };
 
-          match_resource_data = Some(ResourceData::parse(match_resource));
+          match_resource_data = Some(ResourceData::parse_match_resource(match_resource));
 
           // e.g. ./index.js!=!
           let whole_matched = full_matched;
@@ -352,7 +352,7 @@ module.exports = "data:,";
       && let Some((module, module_type)) = match_ext(match_resource_data.resource())
     {
       match_module_type = Some(module_type.into());
-      *match_resource_data = ResourceData::parse(module.to_owned());
+      *match_resource_data = ResourceData::parse_match_resource(module.to_owned());
 
       ModuleRuleEffectIndices::new()
     } else {
