@@ -508,10 +508,8 @@ impl Stats<'_> {
 
     let issuer_cache = StatsIssuerCache::default();
     let mut modules: Vec<StatsModule> = module_graph
-      .modules()
-      .map(|(_, module)| module)
-      .par_bridge()
-      .map(|module| {
+      .modules_par()
+      .map(|(_, module)| {
         self.get_module(
           module_graph,
           module_graph_cache,
@@ -544,10 +542,8 @@ impl Stats<'_> {
       };
       let issuer_cache = StatsIssuerCache::default();
       let executed_modules: Vec<StatsModule> = executor_module_graph
-        .modules()
-        .map(|(_, module)| module)
-        .par_bridge()
-        .map(|module| {
+        .modules_par()
+        .map(|(_, module)| {
           self.get_module(
             executor_module_graph,
             &executor_module_graph_cache,
