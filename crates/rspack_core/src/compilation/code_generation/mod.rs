@@ -111,20 +111,57 @@ async fn code_generation_modules(
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let module_graph = compilation.get_module_graph();
   let mut jobs = Vec::new();
+  let scope_hook = &compilation
+    .plugin_driver
+    .compilation_hooks
+    .concatenation_scope;
+  let has_scope_taps = !scope_hook.is_empty();
+  let mut seen_runtimes = HashSet::default();
   for module in modules {
-    let mut map: HashMap<RspackHashDigest, CodeGenerationJob> = HashMap::default();
-    for runtime in chunk_graph.get_module_runtimes_iter(
+    let mut runtimes = chunk_graph
+      .get_module_runtimes_iter(
+        module,
+        &compilation.build_chunk_graph_artifact.chunk_by_ukey,
+      )
+      .peekable();
+    let Some(first_runtime) = runtimes.next() else {
+      continue;
+    };
+    let first_hash = ChunkGraph::get_module_hash(compilation, module, first_runtime)
+      .expect("should have cgm.hash in code generation");
+    let first_job = CodeGenerationJob {
       module,
-      &compilation.build_chunk_graph_artifact.chunk_by_ukey,
-    ) {
+      hash: first_hash.clone(),
+      runtime: first_runtime.clone(),
+      runtimes: vec![first_runtime.clone()],
+      scope: if has_scope_taps {
+        scope_hook.call(compilation, module).await?
+      } else {
+        None
+      },
+    };
+    if runtimes.peek().is_none() {
+      jobs.push(first_job);
+      continue;
+    }
+
+    let mut map: HashMap<RspackHashDigest, CodeGenerationJob> = HashMap::default();
+    map.insert(first_hash.clone(), first_job);
+    // Deduplicate runtimes per module, reusing the set's allocation across modules.
+    seen_runtimes.clear();
+    seen_runtimes.insert(get_runtime_key(first_runtime));
+    for runtime in runtimes {
+      // Taps can have side effects or fail even when the job is shared.
+      let scope = if has_scope_taps {
+        scope_hook.call(compilation, module).await?
+      } else {
+        None
+      };
+      if !seen_runtimes.insert(get_runtime_key(runtime)) {
+        continue;
+      }
       let hash = ChunkGraph::get_module_hash(compilation, module, runtime)
         .expect("should have cgm.hash in code generation");
-      let scope = compilation
-        .plugin_driver
-        .compilation_hooks
-        .concatenation_scope
-        .call(compilation, module)
-        .await?;
       if let Some(job) = map.get_mut(hash) {
         job.runtimes.push(runtime.clone());
       } else {
@@ -142,6 +179,7 @@ async fn code_generation_modules(
     }
     jobs.extend(map.into_values());
   }
+  drop(seen_runtimes);
 
   let compilation_ref = &*compilation;
   let results = rspack_parallel::scope::<_, _>(|token| {
