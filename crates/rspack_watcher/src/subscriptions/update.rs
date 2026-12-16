@@ -83,8 +83,11 @@ impl FileLinkTarget {
       Err(err) => err.kind(),
     };
     // Check before filtering: an ignored hop can hide a multi-hop link.
-    if !matches!(resolved, [_, hop] if hop == logical.as_interned()) {
+    let [_, hop] = resolved else {
       return None;
+    };
+    if hop != logical.as_interned() {
+      return (error == ErrorKind::NotFound && link.parent()?.is_dir()).then_some(Self::Missing);
     }
     match error {
       ErrorKind::NotADirectory => return Some(Self::Unreachable),
@@ -114,7 +117,7 @@ impl SubscriptionState {
       .file_logical_paths(&path);
     let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
     let mut changed = false;
-    let mut dangling_link = None;
+    let mut dangling_links = Vec::new();
     for logical in files {
       let Some(old) = self.lock_logical().files.get(&logical).cloned() else {
         continue;
@@ -132,7 +135,7 @@ impl SubscriptionState {
       if let Some(target) = new.target(&logical) {
         batch.attach_entry_target(target, WatcherSubKind::File, &logical, batch.start_ms);
         if matches!(target_state, FileLinkTarget::Missing) {
-          dangling_link = Some((target.to_owned(), logical.clone()));
+          dangling_links.push((target.to_owned(), logical.clone()));
         }
       }
       if let Some(target) = old.target(&logical) {
@@ -146,7 +149,7 @@ impl SubscriptionState {
     batch.prune_removed(false).await;
     Some(SubscriptionDelta {
       dirs_to_scan: batch.dirs_to_scan,
-      dangling_link,
+      dangling_links,
       ..Default::default()
     })
   }
@@ -214,7 +217,7 @@ impl<'a> UpdateBatch<'a> {
       #[cfg(feature = "testing")]
       added_missing,
       dirs_to_scan: self.dirs_to_scan,
-      dangling_link: None,
+      dangling_links: Vec::new(),
       attach_events: self.attach_events,
       deferred_prune,
     }

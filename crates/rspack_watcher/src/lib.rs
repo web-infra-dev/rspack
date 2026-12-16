@@ -484,15 +484,9 @@ impl FsWatcherInner {
   }
 
   async fn dispatch_delta_followups(&mut self, mut delta: subscriptions::SubscriptionDelta) {
-    let mut dangling_links = TargetPathMap::<Vec<LogicalPath>>::default();
-    if let Some((target, link)) = delta.dangling_link {
-      dangling_links.entry(target).or_default().push(link);
-    }
     // A successful disk sync covers all subscriptions, including earlier failed refreshes.
     for (_, pending) in self.pending_file_links.drain() {
-      if let Some((target, link)) = pending.dangling_link {
-        dangling_links.entry(target).or_default().push(link);
-      }
+      delta.dangling_links.extend(pending.dangling_links);
       delta
         .dirs_to_scan
         .extend(pending.dirs_to_scan.into_iter().filter(|dir| {
@@ -516,6 +510,10 @@ impl FsWatcherInner {
         .then_some(self.disk_watcher.as_ref() as &dyn scan::DirWatchHook);
       let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
       if let Some(trigger) = &trigger {
+        let mut dangling_links = TargetPathMap::<Vec<LogicalPath>>::default();
+        for (target, link) in delta.dangling_links {
+          dangling_links.entry(target).or_default().push(link);
+        }
         for ev in scanned {
           if ev.kind == FsEventKind::Remove
             && let Some(links) = dangling_links.remove(&ev.path)
