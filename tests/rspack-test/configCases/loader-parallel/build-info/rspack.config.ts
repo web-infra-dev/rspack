@@ -10,6 +10,8 @@ class Plugin {
     let savedBuildInfo: Record<string, any> | undefined;
     let builtInterleaved = false;
     let savedInterleavedBuildInfo: Record<string, any> | undefined;
+    let builtWorkerOnly = false;
+    let savedWorkerOnlyBuildInfo: Record<string, any> | undefined;
     let sawWorkerTrailInMain = false;
 
     onMainCallback = () => {
@@ -30,6 +32,10 @@ class Plugin {
             builtInterleaved = true;
             module.buildInfo.fromBuildModule = 'hook';
             savedInterleavedBuildInfo = module.buildInfo;
+          } else if (module.resource?.endsWith('worker-only.js')) {
+            builtWorkerOnly = true;
+            module.buildInfo.fromBuildModule = 'hook';
+            savedWorkerOnlyBuildInfo = module.buildInfo;
           }
         }
       });
@@ -62,6 +68,17 @@ class Plugin {
       expect(interleavedBuildInfo.fromBuildModule).toBe('hook');
       expect(interleavedBuildInfo.viaSavedRef).toBe('main');
       expect(interleavedBuildInfo.trail).toEqual(['worker-1', 'worker-2']);
+
+      const workerOnly = [...compilation.modules].find(
+        (m) =>
+          m instanceof NormalModule && m.resource?.endsWith('worker-only.js'),
+      )!;
+      const workerOnlyBuildInfo = workerOnly.buildInfo;
+      if (builtWorkerOnly) {
+        expect(workerOnlyBuildInfo).toBe(savedWorkerOnlyBuildInfo);
+      }
+      expect(Object.hasOwn(workerOnlyBuildInfo, 'fromBuildModule')).toBe(false);
+      expect(workerOnlyBuildInfo.fromWorkerOnly).toBe('done');
     });
   }
 }
@@ -95,6 +112,16 @@ export default defineConfig({
           },
           {
             loader: './worker-first-loader.mjs',
+            parallel: true,
+            options: {},
+          },
+        ],
+      },
+      {
+        test: /worker-only\.js/,
+        use: [
+          {
+            loader: './worker-only-loader.mjs',
             parallel: true,
             options: {},
           },

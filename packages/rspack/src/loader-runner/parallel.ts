@@ -5,6 +5,11 @@ import { pickCustomBuildInfoFields } from '../BuildInfo';
 import type { Compiler } from '../Compiler';
 import { isNil } from '../util';
 import { checkCloneableProps, extractLoaderName, isWasmBinding } from './utils';
+import type { WorkerCompilerOptions } from './workerShared';
+
+export function useParallelLoaderV2(): boolean {
+  return false;
+}
 
 export function getCompilerThreadId(): number {
   if (isWasmBinding()) return 0;
@@ -23,6 +28,17 @@ export function markParallelCompiler(compiler: Compiler): boolean {
 
 export function hasParallelCompiler(compiler: Compiler): boolean {
   return parallelCompilers.has(compiler);
+}
+
+export function serializeLoaderOptionsForParallel(
+  value: unknown,
+): Buffer | undefined {
+  if (isWasmBinding()) return undefined;
+  try {
+    return serialize(value);
+  } catch {
+    return undefined;
+  }
 }
 
 export function assertCloneableLoaderOptions(
@@ -47,6 +63,78 @@ export function assertCloneableLoaderOptions(
     `${loaderName} cannot run with \`parallel: true\` because its options are not structured-cloneable${reason}`,
     cause !== undefined ? { cause } : undefined,
   );
+}
+
+const workerCompilerOptionsCache = new WeakMap<
+  Compiler,
+  { serialized?: Buffer; error?: string }
+>();
+const warnedWorkerCompilerOptionsCompilers = new WeakSet<Compiler>();
+
+function serializeWorkerCompilerOptions(compiler: Compiler): {
+  serialized?: Buffer;
+  error?: string;
+} {
+  if (isWasmBinding()) return {};
+  const { output } = compiler.options;
+  const value: WorkerCompilerOptions = {
+    mode: compiler.options.mode,
+    experimentsCss: compiler.options.experiments.css,
+    rootContext: compiler.context,
+    loaderOptions: compiler.options.loader,
+    outputOptions: {
+      environment: output.environment,
+      hashSalt: output.hashSalt,
+      hashFunction: output.hashFunction,
+      hashDigest: output.hashDigest,
+      hashDigestLength: output.hashDigestLength,
+    },
+  };
+  try {
+    return { serialized: serialize(value) };
+  } catch (error) {
+    try {
+      if (compiler.options.loader) {
+        checkCloneableProps({ 'options.loader': compiler.options.loader }, '');
+      }
+      checkCloneableProps({ options: value }, '');
+    } catch (cloneError) {
+      return {
+        error:
+          cloneError instanceof Error ? cloneError.message : String(cloneError),
+      };
+    }
+    return {
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export function getWorkerCompilerOptions(compiler: Compiler): {
+  serialized?: Buffer;
+  error?: string;
+} {
+  let cached = workerCompilerOptionsCache.get(compiler);
+  if (!cached) {
+    cached = serializeWorkerCompilerOptions(compiler);
+    workerCompilerOptionsCache.set(compiler, cached);
+  }
+  return cached;
+}
+
+export function warnWorkerCompilerOptionsFallback(
+  compiler: Compiler,
+  error: string,
+): void {
+  if (warnedWorkerCompilerOptionsCompilers.has(compiler)) {
+    return;
+  }
+  warnedWorkerCompilerOptionsCompilers.add(compiler);
+  compiler
+    .getInfrastructureLogger('rspack.ParallelLoader')
+    .warn(
+      `Falling back to main-thread loader execution because compiler options cannot be serialized for parallel loader workers:\n${error}`,
+    );
 }
 
 export function readAdditionalData(state: JsLoaderRunState): unknown {

@@ -26,6 +26,7 @@ import { MODULE_BUILD_INFO_SYMBOL } from '../util/symbols';
 import {
   assertCloneableBuildInfo,
   readAdditionalData,
+  useParallelLoaderV2,
   writeAdditionalData,
 } from './parallel';
 import { createParallelV1Executor } from './parallel-v1';
@@ -188,7 +189,9 @@ export async function runLoaders(
   getDependencies()?.mergeChanges();
 
   const parallelV1 =
-    !IS_BROWSER && loaders.some((loader) => loader.parallel)
+    !IS_BROWSER &&
+    !useParallelLoaderV2() &&
+    loaders.some((loader) => loader.parallel)
       ? createParallelV1Executor({
           compiler,
           loaderContext,

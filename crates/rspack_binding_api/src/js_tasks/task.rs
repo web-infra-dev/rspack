@@ -67,18 +67,13 @@ impl LoaderTask {
     loader_context: &mut LoaderContext<RunnerContext>,
     execution_span: std::ops::Range<usize>,
     compiler_thread_id: u32,
-    worker_options: Option<&std::result::Result<Arc<[u8]>, String>>,
+    worker_options: Option<&Arc<[u8]>>,
   ) -> Result<(Self, oneshot::Receiver<Result<JsLoaderRunResult>>)> {
-    let options_serialized = match worker_options {
-      Some(Ok(bytes)) => Some(Arc::clone(bytes)),
-      Some(Err(err)) => return Err(error!("{err}")),
-      None => None,
-    };
     let worker_context = WorkerLoaderContextData {
       compiler_id: loader_context.context.compiler_id,
       compilation_id: loader_context.context.compilation_id,
       compiler_thread_id,
-      options_serialized,
+      options_serialized: worker_options.cloned(),
     };
     let request = JsLoaderRunRequest::try_from_loader_context(
       loader_context,
