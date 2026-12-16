@@ -4,6 +4,7 @@ use std::{
   borrow::Cow,
   hash::BuildHasherDefault,
   io::Write,
+  ops::Range,
   sync::{Arc, LazyLock},
 };
 
@@ -204,8 +205,8 @@ async fn inner_impl(compilation: &mut Compilation) -> Result<()> {
           &hash_patterns,
         );
         // Lazy DevTool outputs stand in for raw text, even after hash replacement.
-        let by_content =
-          data.streaming_matches.is_some() || new_source.as_ref().as_any().is::<RawStringSource>();
+        let by_content = matches!(data.content, AssetContent::Streaming(_))
+          || new_source.as_ref().as_any().is::<RawStringSource>();
         ((hash, name), (new_source, by_content))
       })
       .collect::<HashMap<_, _>>();
@@ -327,6 +328,15 @@ async fn inner_impl(compilation: &mut Compilation) -> Result<()> {
   Ok(())
 }
 
+enum AssetContent<'a> {
+  Unmatched,
+  Text {
+    content: Cow<'a, str>,
+    span: Range<usize>,
+  },
+  Streaming(Vec<Match>),
+}
+
 #[derive(Debug)]
 struct AssetData<'a> {
   own_hashes: HashSet<&'a str>,
@@ -334,9 +344,7 @@ struct AssetData<'a> {
   #[debug(skip)]
   old_source: &'a BoxSource,
   #[debug(skip)]
-  content: Option<Cow<'a, str>>,
-  #[debug(skip)]
-  streaming_matches: Option<Vec<Match>>,
+  content: AssetContent<'a>,
   #[debug(skip)]
   new_source: OnceCell<BoxSource>,
   #[debug(skip)]
@@ -394,14 +402,16 @@ impl<'a> AssetData<'a> {
         own_hashes,
         referenced_hashes,
         old_source: source,
-        content: None,
-        streaming_matches: Some(matches),
+        content: AssetContent::Streaming(matches),
         new_source: OnceCell::new(),
         new_source_without_own: OnceCell::new(),
       };
     }
     let content = if let SourceValue::String(content) = source.source() {
+      // Keep just the outer bounds for replacement, even for dense matches.
+      let mut span = None;
       for found in hash_ac.find_iter(content.as_ref()) {
+        span.get_or_insert_with(|| found.range()).end = found.end();
         let hash = hash_patterns[found.pattern().as_usize()];
         if info.content_hash.contains(hash) {
           own_hashes.insert(hash);
@@ -412,9 +422,19 @@ impl<'a> AssetData<'a> {
       // Borrow contiguous sources instead of copying them for the entire pass.
       // Sources without hash matches will never need replacement, so discard
       // their materialized content as soon as the scan is complete.
-      (!own_hashes.is_empty() || !referenced_hashes.is_empty()).then_some(content)
+      match span {
+        Some(mut span) => {
+          // Empty patterns may match inside a UTF-8 code point. Keep the
+          // original input so replace_all_with can skip those matches.
+          if hash_ac.min_pattern_len() == 0 {
+            span = 0..content.len();
+          }
+          AssetContent::Text { content, span }
+        }
+        None => AssetContent::Unmatched,
+      }
     } else {
-      None
+      AssetContent::Unmatched
     };
 
     Self {
@@ -422,7 +442,6 @@ impl<'a> AssetData<'a> {
       referenced_hashes,
       old_source: source,
       content,
-      streaming_matches: None,
       new_source: OnceCell::new(),
       new_source_without_own: OnceCell::new(),
     }
@@ -441,7 +460,7 @@ impl<'a> AssetData<'a> {
       &self.new_source
     })
     .get_or_init(|| {
-      if let Some(matches) = &self.streaming_matches {
+      if let AssetContent::Streaming(matches) = &self.content {
         let replacements = matches.iter().filter_map(|found| {
           let hash = hash_patterns[found.pattern().as_usize()];
           let replacement = if without_own && self.own_hashes.contains(hash) {
@@ -480,7 +499,7 @@ impl<'a> AssetData<'a> {
         result.push_str(&content[start..]);
         return RawStringSource::from(result).boxed();
       }
-      if let Some(content) = &self.content
+      if let AssetContent::Text { content, span } = &self.content
         && (!self.own_hashes.is_empty()
           || self
             .referenced_hashes
@@ -488,7 +507,11 @@ impl<'a> AssetData<'a> {
             .any(|&hash| matches!(hash_to_new_hash.get(hash), Some(h) if h != hash)))
       {
         let mut new_content = String::with_capacity(content.len());
-        hash_ac.replace_all_with(content, &mut new_content, |_, hash, dst| {
+        // Referenced hashes often occur together in a small runtime table.
+        // Only rescan the span from the first match through the last one.
+        new_content.push_str(&content[..span.start]);
+        let hashes = &content[span.clone()];
+        hash_ac.replace_all_with(hashes, &mut new_content, |_, hash, dst| {
           let replace_to = if without_own && self.own_hashes.contains(hash) {
             ""
           } else {
@@ -499,6 +522,7 @@ impl<'a> AssetData<'a> {
           dst.push_str(replace_to);
           true
         });
+        new_content.push_str(&content[span.end..]);
         return RawStringSource::from(new_content).boxed();
       }
       self.old_source.clone()

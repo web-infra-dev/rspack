@@ -47,7 +47,7 @@ pub struct ESMImportSpecifierDependency {
   asi_safe: bool,
   range: DependencyRange,
   #[cacheable(with=AsVec<AsPreset>)]
-  ids: Vec<Atom>,
+  ids: Box<[Atom]>,
   // Usage only. Keep the namespace and the original `[key]` in generated code.
   #[cacheable(with=AsOption<AsPreset>)]
   pub(crate) computed_export: Option<Atom>,
@@ -96,7 +96,7 @@ impl ESMImportSpecifierDependency {
       shorthand,
       asi_safe,
       range,
-      ids,
+      ids: ids.into_boxed_slice(),
       computed_export: None,
       call,
       direct_import,
@@ -177,7 +177,7 @@ impl ESMImportSpecifierDependency {
 
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {
     mg.get_dep_meta_if_existing(&self.id)
-      .map_or(self.ids.as_slice(), |meta| meta.ids.as_slice())
+      .map_or(self.ids.as_ref(), |meta| meta.ids.as_slice())
   }
 
   pub fn imported_name(&self) -> &Atom {
@@ -416,7 +416,7 @@ impl Dependency for ESMImportSpecifierDependency {
   }
 
   fn forward_id(&self) -> ForwardId {
-    match self.ids.as_slice() {
+    match self.ids.as_ref() {
       [] => ForwardId::All,
       [_] if self.namespace_object_as_context => ForwardId::All,
       [first, ..] => ForwardId::Id(first.clone()),

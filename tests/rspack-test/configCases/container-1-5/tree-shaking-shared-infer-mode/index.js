@@ -2,6 +2,12 @@ const fs = require('fs');
 const path = require('path');
 
 __webpack_require__.p = 'PUBLIC_PATH';
+it('should resolve relative and package runtime plugins from the project', () => {
+  const { plugins } = __webpack_require__.federation.initOptions;
+  expect(plugins[0].name).toBe('proxy-shared-asset');
+  expect(plugins[1].name).toBe('package-plugin');
+});
+
 it('should load tree shaking shared via set "runtime-infer" mode', async () => {
   const app = await import('./App.js');
   expect(app.default()).toEqual(

@@ -22,7 +22,7 @@ function bar() {
 /* import */ var _foo__rspack_import_0 = __webpack_require__("./foo.js");
 
 
-var answer = (0,_foo__rspack_import_0["default"])();
+var answer = _foo__rspack_import_0["default"]();
 var somethingElse = _foo__rspack_import_0.bar();
 
 console.log(answer);

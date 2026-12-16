@@ -17,11 +17,11 @@ impl EventHandler for Events {}
 
 impl EventAggregateHandler for Events {
   fn on_event_handle(&self, changed: FxHashSet<String>, _: FxHashSet<String>) {
-    self.0.send(Ok(changed)).unwrap();
+    let _ = self.0.send(Ok(changed));
   }
 
   fn on_error(&self, error: rspack_error::Error) {
-    self.0.send(Err(error.to_string())).unwrap();
+    let _ = self.0.send(Err(error.to_string()));
   }
 }
 

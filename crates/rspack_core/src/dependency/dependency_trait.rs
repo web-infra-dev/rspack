@@ -175,6 +175,10 @@ pub trait Dependency:
   fn lazy_role(&self) -> Option<LazyRole> {
     None
   }
+
+  fn forwards_this_free(&self) -> bool {
+    true
+  }
 }
 
 impl dyn Dependency + '_ {
