@@ -63,6 +63,15 @@ thread_local! {
   static MODULE_INSTANCE_REFS: RefCell<Instances> = RefCell::default();
 }
 
+pub(crate) fn is_current_handle(handle: &ModuleHandle) -> bool {
+  MODULE_INSTANCE_REFS.with_borrow(|instances| {
+    instances
+      .get(&handle.compiler_id)
+      .and_then(|modules| modules.get(&handle.identifier))
+      .is_some_and(|instance| ptr::eq(instance.handle.as_ref(), handle))
+  })
+}
+
 /// The caller must root `value` in the current handle scope for the entire borrow.
 /// Only shared access escapes; handle mutation uses Cell/RefCell, and core module
 /// mutation retains the existing loader-phase contract.
@@ -106,31 +115,34 @@ unsafe extern "C" fn finalize(_env: sys::napi_env, data: *mut c_void, _hint: *mu
 }
 
 pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'_>> {
-  let cached = MODULE_INSTANCE_REFS.with_borrow(|instances| -> Result<Option<_>> {
-    let Some(instance) = instances
-      .get(&value.compiler_id)
-      .and_then(|modules| modules.get(&value.identifier))
-    else {
-      return Ok(None);
-    };
-    let object = unsafe { ToNapiValue::to_napi_value(env.raw(), &instance.reference)? };
-    if value.has_ptr() {
-      instance.handle.set_direct_access(&mut value);
+  let is_worker = value.is_worker();
+  if !is_worker {
+    let cached = MODULE_INSTANCE_REFS.with_borrow(|instances| -> Result<Option<_>> {
+      let Some(instance) = instances
+        .get(&value.compiler_id)
+        .and_then(|modules| modules.get(&value.identifier))
+      else {
+        return Ok(None);
+      };
+      let object = unsafe { ToNapiValue::to_napi_value(env.raw(), &instance.reference)? };
+      if value.has_ptr() {
+        instance.handle.set_direct_access(&mut value);
+      }
+      Ok(Some(Object::from_raw(env.raw(), object)))
+    })?;
+    if let Some(object) = cached {
+      return Ok(object);
     }
-    Ok(Some(Object::from_raw(env.raw(), object)))
-  })?;
-  if let Some(object) = cached {
-    return Ok(object);
   }
   let kind = ModuleKind::from(value.type_id);
   let compiler_id = value.compiler_id;
   let identifier = value.identifier;
   let handle = Rc::new(ModuleHandle::new(value));
-  // Root the JS Compiler while calling its helper, and release every cache/core
-  // borrow before entering JS. The helper captures no Compiler or Compilation.
-  let compiler = crate::upgrade_compiler(env, compiler_id)?;
-  let object = compiler.js_helpers.create_module(env, kind)?;
+  let object = crate::js_helpers::create_module(env, compiler_id, kind)?;
   wrap(env, object, &handle)?;
+  if is_worker {
+    return Ok(object);
+  }
   let reference = OneShotRef::new(env.raw(), object).inspect_err(|_| {
     // A helper may have retained this JS object. If cache insertion fails,
     // there will be no revocation entry to clear its loader-scoped pointer.

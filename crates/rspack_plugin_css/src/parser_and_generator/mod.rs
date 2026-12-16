@@ -151,7 +151,7 @@ impl CodeGenerationDataItem for CodeGenerationDataUnusedLocalIdent {}
 #[async_trait::async_trait]
 impl ParserAndGenerator for CssParserAndGenerator {
   fn source_types(&self, module: &dyn Module, module_graph: &ModuleGraph) -> &[SourceType] {
-    let export_type = self.effective_export_type(&module.build_info());
+    let export_type = self.effective_export_type(module.build_info());
     if matches!(
       export_type,
       Some(CssExportType::Style | CssExportType::CssStyleSheet | CssExportType::Text)
@@ -208,7 +208,11 @@ impl ParserAndGenerator for CssParserAndGenerator {
   fn size(&self, module: &dyn Module, source_type: Option<&SourceType>) -> f64 {
     match source_type.unwrap_or(&SourceType::Css) {
       SourceType::JavaScript => 42.0,
-      SourceType::Css => module.source().map_or(0, |source| source.size()) as f64,
+      SourceType::Css => module
+        .build_result()
+        .source
+        .as_ref()
+        .map_or(0, |source| source.size()) as f64,
       _ => unreachable!(),
     }
   }
@@ -296,7 +300,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
     }
 
     let build_info = module.build_info();
-    let export_type = self.effective_export_type(&build_info);
+    let export_type = self.effective_export_type(build_info);
     if !self.exports_only && export_type.is_none() {
       return Some("CSS module is not configured with exportsOnly or exportType".into());
     }
@@ -330,9 +334,14 @@ impl ParserAndGenerator for CssParserAndGenerator {
     self.es_module.hash(&mut hasher);
     self.exports_only.hash(&mut hasher);
     self.runtime_public_path.hash(&mut hasher);
-    self
-      .effective_export_type(&module.build_info())
-      .hash(&mut hasher);
+    let export_type = self.effective_export_type(module.build_info());
+    export_type.hash(&mut hasher);
+    if matches!(
+      export_type,
+      Some(CssExportType::Text | CssExportType::Style | CssExportType::CssStyleSheet)
+    ) {
+      compilation.options.css_devtool().hash(&mut hasher);
+    }
     hash::hash_css_modules(module, compilation, &mut hasher);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }

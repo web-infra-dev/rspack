@@ -8,7 +8,7 @@ use std::{
 use crate::{
   MapOptions, Source, SourceMap, SourceValue,
   helpers::{Chunks, RawRopeChunks, StreamChunks},
-  source::is_all_none,
+  source_map::is_all_none,
 };
 
 #[cfg_attr(feature = "allocative", derive(rspack_allocative::Allocative))]

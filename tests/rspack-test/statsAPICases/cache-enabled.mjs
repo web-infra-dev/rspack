@@ -2,8 +2,7 @@ import { Stats } from "@rspack/core";
 
 /** @type {import('@rspack/test-tools').TStatsAPICaseConfig} */
 export default {
-	description:
-		"should have any cache hits log of modules in incremental rebuild mode",
+	description: "should report code generation cache hits on rebuild",
 	options(context) {
 		return {
 			context: context.getSource(),
@@ -34,10 +33,16 @@ export default {
 		});
 	},
 	async check(_, compiler) {
-		const stats = new Stats(compiler._lastCompilation).toString({
+		const { cacheInfo } = new Stats(compiler._lastCompilation).toJson({
 			all: false,
-			logging: "verbose"
+			cacheInfo: true
 		});
-		expect(stats).toContain("module code generation cache: 100.0% (4/4)");
+		// The initial build and the direct rebuild share one set of counters.
+		expect(cacheInfo["|Compilation/codeGeneration"]).toEqual({
+			hits: 4,
+			misses: 4,
+			reused: 4,
+			stores: 4
+		});
 	}
 };

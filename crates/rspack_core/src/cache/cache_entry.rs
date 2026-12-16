@@ -92,25 +92,4 @@ impl CachedSourceMapDevToolPluginEntry {
 
     Some((source_asset, source_map, self.asset_append.clone()))
   }
-
-  pub(crate) fn asset_append(&self) -> &[BoxSource] {
-    &self.asset_append
-  }
-
-  pub(crate) fn source_map(&self) -> Option<(&str, &BoxSource)> {
-    self
-      .source_map
-      .as_ref()
-      .map(|(filename, source)| (filename.as_str(), source))
-  }
-
-  pub(crate) fn from_parts(
-    asset_append: Vec<BoxSource>,
-    source_map: Option<(String, BoxSource)>,
-  ) -> Self {
-    Self {
-      asset_append,
-      source_map,
-    }
-  }
 }

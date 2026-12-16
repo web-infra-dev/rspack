@@ -29,6 +29,8 @@ type TWatchContext = {
   watchState: Record<string, any>;
 };
 
+const MACOS_FIXTURE_SETTLE_MS = 1000;
+
 export function createWatchInitialProcessor(
   name: string,
   tempDir: string,
@@ -108,6 +110,11 @@ export function createWatchInitialProcessor(
           pkgJsonFile,
           Date.now() - longTimeAgo,
           Date.now() - longTimeAgo,
+        );
+      }
+      if (nativeWatcher && process.platform === 'darwin') {
+        await new Promise((resolve) =>
+          setTimeout(resolve, MACOS_FIXTURE_SETTLE_MS),
         );
       }
       const task = new Promise((resolve, reject) => {
@@ -339,6 +346,8 @@ const creator = new BasicCaseCreator({
     );
   },
   concurrent: true,
+  // Retrying a step only awaits the same promise without replaying the file changes.
+  retry: 0,
 });
 
 export function createWatchCase(

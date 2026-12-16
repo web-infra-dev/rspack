@@ -10,32 +10,61 @@ use napi::{
     Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
   },
 };
-use rspack_core::{CompilerId, ModuleIdentifier, WeakBindingCell};
+use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
 use rspack_napi::unknown_to_json_value;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use crate::{module::ModuleHandle, shared_properties::define_shared_properties, symbols};
+
+enum AssetsBackend {
+  Cell(WeakBindingCell<FreezeLock<CompilationAssets>>),
+  Worker {
+    module: Weak<ModuleHandle>,
+    identifier: ModuleIdentifier,
+  },
+}
 
 // Record<string, Source>
 #[napi]
 pub struct Assets {
-  i: WeakBindingCell<FxHashMap<String, rspack_core::CompilationAsset>>,
+  backend: AssetsBackend,
 }
 
 impl Assets {
-  pub fn new(i: WeakBindingCell<FxHashMap<String, rspack_core::CompilationAsset>>) -> Self {
-    Self { i }
+  pub fn new(i: WeakBindingCell<FreezeLock<CompilationAssets>>) -> Self {
+    Self {
+      backend: AssetsBackend::Cell(i),
+    }
   }
 
-  fn with_ref<T>(
-    &self,
-    f: impl FnOnce(&FxHashMap<String, rspack_core::CompilationAsset>) -> napi::Result<T>,
-  ) -> napi::Result<T> {
-    match self.i.upgrade() {
-      Some(reference) => f(reference.as_ref()),
-      None => Err(napi::Error::from_reason(
-        "Unable to access assets. The assets has been dropped by Rust.".to_string(),
-      )),
+  fn new_worker(module: Weak<ModuleHandle>, identifier: ModuleIdentifier) -> Self {
+    Self {
+      backend: AssetsBackend::Worker { module, identifier },
+    }
+  }
+
+  fn with_ref<T>(&self, f: impl FnOnce(&CompilationAssets) -> napi::Result<T>) -> napi::Result<T> {
+    match &self.backend {
+      AssetsBackend::Cell(cell) => match cell.upgrade() {
+        Some(reference) => {
+          let assets = reference.as_ref().read();
+          f(&assets)
+        }
+        None => Err(napi::Error::from_reason(
+          "Unable to access assets. The assets has been dropped by Rust.".to_string(),
+        )),
+      },
+      AssetsBackend::Worker { module, identifier } => {
+        let Some(module) = module.upgrade() else {
+          return Err(napi::Error::from_reason(format!(
+            "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
+          )));
+        };
+        module.with_local_ref(|module| {
+          let assets = module.build_info().assets.read();
+          f(&assets)
+        })
+      }
     }
   }
 }
@@ -68,6 +97,7 @@ pub struct KnownBuildInfo {
   module: Weak<ModuleHandle>,
   compiler_id: CompilerId,
   identifier: ModuleIdentifier,
+  worker: bool,
 }
 
 impl KnownBuildInfo {
@@ -76,6 +106,7 @@ impl KnownBuildInfo {
       module: Rc::downgrade(module),
       compiler_id: module.compiler_id,
       identifier: module.identifier,
+      worker: module.is_worker(),
     }
   }
 
@@ -91,6 +122,12 @@ impl KnownBuildInfo {
   ) -> napi::Result<T> {
     if let Some(module) = self.module.upgrade() {
       return module.with_local_ref(f);
+    }
+    if self.worker {
+      return Err(napi::Error::from_reason(format!(
+        "Unable to access module with id = {} now. The module have been removed on the Rust side.",
+        self.identifier
+      )));
     }
     ModuleHandle::with_module_by_id(self.compiler_id, &self.identifier, |_, module| f(module))
   }
@@ -131,10 +168,19 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
     Property::new()
       .with_name(env, env.symbol_for(symbols::BUILD_INFO_ASSETS_SYMBOL)?)?
       .with_getter_closure(|env, this| {
-        // Native references do not escape this synchronous getter.
-        let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
-        let wrapped_value = unsafe { KnownBuildInfo::from_napi_mut_ref(env.raw(), this.raw())? };
-        wrapped_value.with_ref(|module| Ok(module.build_info().assets.reflector()))
+        let reflector = {
+          // Native references do not escape this synchronous borrow scope.
+          let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
+          let wrapped_value = unsafe { KnownBuildInfo::from_napi_mut_ref(env.raw(), this.raw())? };
+          if wrapped_value.worker {
+            return Err(napi::Error::from_reason(format!(
+              "Unable to access module with id = {} now. The module have been removed on the Rust side.",
+              wrapped_value.identifier
+            )));
+          }
+          wrapped_value.with_ref(|module| Ok(module.build_info().assets.reflector()))?
+        };
+        unsafe { ToNapiValue::to_napi_value(env.raw(), reflector) }
       })
       .with_property_attributes(PropertyAttributes::Configurable),
   );
@@ -156,7 +202,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
             .dependencies
             .file
             .iter()
-            .map(|dependency| env_ref.create_string(dependency.to_string_lossy().as_ref()))
+            .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()
         });
         unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
@@ -181,7 +227,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
             .dependencies
             .context
             .iter()
-            .map(|dependency| env_ref.create_string(dependency.to_string_lossy().as_ref()))
+            .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()
         });
         unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
@@ -206,7 +252,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
             .dependencies
             .missing
             .iter()
-            .map(|dependency| env_ref.create_string(dependency.to_string_lossy().as_ref()))
+            .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()
         });
         unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
@@ -231,7 +277,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
             .dependencies
             .build
             .iter()
-            .map(|dependency| env_ref.create_string(dependency.to_string_lossy().as_ref()))
+            .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()
         });
         unsafe { ToNapiValue::to_napi_value(env.raw(), result) }
@@ -288,7 +334,7 @@ impl ToNapiValue for BuildInfo<'_> {
               let this: &mut KnownBuildInfo =
                 FromNapiMutRef::from_napi_mut_ref(env.raw(), object.raw())?;
               this.with_mut(|module| {
-                module.build_info_mut().extras = extras;
+                module.build_result_mut().build_info_mut().extras = extras;
                 Ok(())
               })
             })?;
@@ -307,7 +353,7 @@ impl ToNapiValue for BuildInfo<'_> {
 
         val.module.with_local_ref(|module| {
           let extras = &module.build_info().extras;
-          properties.reserve(extras.len());
+          properties.reserve(extras.len() + usize::from(val.module.is_worker()));
           for (key, value) in extras {
             let napi_val = ToNapiValue::to_napi_value(env, value)?;
             properties.push(
@@ -318,6 +364,22 @@ impl ToNapiValue for BuildInfo<'_> {
           }
           Ok(())
         })?;
+        if val.module.is_worker() {
+          // Install the worker-scoped Assets wrapper before exposing buildInfo so
+          // worker reads avoid the shared BindingCell reflector and still work
+          // if JS freezes or seals buildInfo.
+          let assets = Assets::new_worker(Rc::downgrade(val.module), val.module.identifier);
+          let raw_assets = ToNapiValue::to_napi_value(env, assets)?;
+          properties.push(
+            Property::new()
+              .with_name(
+                &env_wrapper,
+                env_wrapper.symbol_for(symbols::BUILD_INFO_ASSETS_SYMBOL)?,
+              )?
+              .with_value(&Object::from_raw(env, raw_assets))
+              .with_property_attributes(PropertyAttributes::Configurable),
+          );
+        }
         object.define_properties(&properties)
       })?;
 

@@ -1,10 +1,9 @@
 use std::{
-  path::Path,
   sync::atomic::{AtomicU64, Ordering},
   time::{SystemTime, UNIX_EPOCH},
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, Utf8Path as Path};
 use rspack_util::time::current_time;
 
 use crate::{TimeInfoEntry, watcher_manager::os_dir_path};
@@ -65,10 +64,20 @@ pub(crate) fn disk_mtime(path: &InternedPath) -> Option<SystemTime> {
     .and_then(|metadata| metadata_mtime(&metadata))
 }
 
-pub(crate) fn path_to_string(path: &Path) -> String {
-  path
-    .to_str()
-    .map_or_else(|| path.to_string_lossy().into_owned(), str::to_owned)
+pub(crate) fn probe_directory(path: &Path) -> (bool, bool, Option<SystemTime>) {
+  let Some(lstat) = std::fs::symlink_metadata(path).ok() else {
+    return (false, false, None);
+  };
+  let is_symlink = lstat.file_type().is_symlink();
+  let meta = if is_symlink {
+    std::fs::metadata(path).ok()
+  } else {
+    Some(lstat)
+  };
+  let Some(meta) = meta.filter(std::fs::Metadata::is_dir) else {
+    return (false, is_symlink, None);
+  };
+  (true, is_symlink, metadata_mtime(&meta))
 }
 
 /// One value of watchpack's `files` map, as written by `setFileTime`: the mtime
@@ -122,6 +131,14 @@ impl FileTime {
     }
   }
 
+  pub(crate) fn from_safe_time(safe_time: u64) -> Self {
+    Self {
+      mtime: UNIX_EPOCH,
+      safe_time,
+      accuracy: 0,
+    }
+  }
+
   pub(crate) fn to_time_info_entry(self) -> TimeInfoEntry {
     let time = self.narrowed();
     TimeInfoEntry::Entry {
@@ -139,11 +156,6 @@ pub(crate) enum ReportedBaseline {
   Present(SystemTime),
   Directory(Option<SystemTime>),
   Absent,
-}
-
-pub(crate) struct FileRecordSnapshot {
-  pub(crate) time: Option<FileTime>,
-  pub(crate) reported: ReportedBaseline,
 }
 
 #[derive(Default)]

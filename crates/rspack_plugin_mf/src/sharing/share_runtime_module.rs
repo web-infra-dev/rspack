@@ -1,9 +1,9 @@
-use std::sync::LazyLock;
+use std::{collections::BTreeSet, sync::LazyLock};
 
 use itertools::Itertools;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  CodeGenerationDataItem, Compilation, ModuleId, RuntimeGlobals, RuntimeModule,
+  ChunkGraph, CodeGenerationDataItem, Compilation, ModuleId, RuntimeGlobals, RuntimeModule,
   RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements, RuntimeTemplate, SourceType,
   impl_runtime_module, runtime_module_template,
 };
@@ -16,7 +16,10 @@ use rspack_util::{
 };
 use rustc_hash::FxHashMap;
 
-use super::provide_shared_plugin::ProvideVersion;
+use super::{
+  consume_shared_runtime_module::CodeGenerationDataConsumeShared,
+  provide_shared_plugin::ProvideVersion,
+};
 use crate::{
   ConsumeVersion, ShareScope,
   utils::{json_stringify, runtime_require_scope_name, runtime_require_scope_requirement},
@@ -84,6 +87,8 @@ impl RuntimeModule for ShareRuntimeModule {
       String,
       FxLinkedHashMap<DataInitStage, FxLinkedHashSet<DataInitInfo>>,
     > = FxHashMap::default();
+    let mut provider_scopes = BTreeSet::new();
+    let mut layered = false;
     for c in
       chunk.get_all_referenced_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
     {
@@ -104,6 +109,10 @@ impl RuntimeModule for ShareRuntimeModule {
           continue;
         };
         for item in &data.items {
+          if let DataInitInfo::ProvideSharedInfo(info) = &item.init {
+            layered |= info.layer.is_some();
+            provider_scopes.extend(item.share_scope.scopes().iter().cloned());
+          }
           for scope in item.share_scope.scopes() {
             let stages = init_per_scope.entry(scope.clone()).or_default();
             let list = stages
@@ -113,7 +122,34 @@ impl RuntimeModule for ShareRuntimeModule {
           }
         }
       }
+      if self.enhanced && !layered {
+        for mid in compilation
+          .build_chunk_graph_artifact
+          .chunk_graph
+          .get_chunk_modules_identifier_by_source_type(&c, SourceType::ConsumeShared, module_graph)
+        {
+          if ChunkGraph::get_module_id(&compilation.module_ids_artifact, mid).is_none() {
+            continue;
+          }
+          let code_gen = compilation
+            .code_generation_results
+            .get(&mid, Some(chunk.runtime()));
+          if let Some(data) = code_gen.data().get::<CodeGenerationDataConsumeShared>() {
+            layered |= data.layer.is_some();
+          }
+        }
+      }
     }
+    // Only emitted layers require declared dispatch. An empty provider list
+    // still opts in for a consumer-only build; no property keeps legacy behavior.
+    let declared_share_scopes = if self.enhanced && layered {
+      format!(
+        ", declaredShareScopes: {}",
+        json_stringify(&provider_scopes)
+      )
+    } else {
+      String::new()
+    };
     let scope_to_data_init = init_per_scope
       .into_iter()
       .sorted_unstable_by_key(|(scope, _)| scope.clone())
@@ -134,6 +170,10 @@ impl RuntimeModule for ShareRuntimeModule {
                 json_stringify(&info.tree_shaking_mode),
               );
               if self.enhanced {
+                if let Some(layer) = info.layer {
+                  stage += ", layer: ";
+                  stage += &json_stringify_str(&layer);
+                }
                 if let Some(singleton) = info.singleton {
                   stage += ", singleton: ";
                   stage += if singleton { "1" } else { "0" };
@@ -171,7 +211,7 @@ impl RuntimeModule for ShareRuntimeModule {
     Ok(format!(
       r#"
 {share_scope_map} = {{}};
-{require_name}.initializeSharingData = {{ scopeToSharingDataMapping: {{ {scope_to_data_init} }}, uniqueName: {unique_name} }};
+{require_name}.initializeSharingData = {{ scopeToSharingDataMapping: {{ {scope_to_data_init} }}, uniqueName: {unique_name}{declared_share_scopes} }};
 {initialize_sharing_impl}
 "#,
       require_name = runtime_require_scope_name(runtime_template),
@@ -216,6 +256,7 @@ pub struct ProvideSharedInfo {
   pub singleton: Option<bool>,
   pub required_version: Option<ConsumeVersion>,
   pub strict_version: Option<bool>,
+  pub layer: Option<String>,
   pub tree_shaking_mode: Option<String>,
 }
 

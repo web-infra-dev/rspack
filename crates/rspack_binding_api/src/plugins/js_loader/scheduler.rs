@@ -5,7 +5,10 @@ use rspack_hook::plugin_hook;
 use rspack_loader_runner::State as LoaderState;
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner, JsLoaderRunResult, JsLoaderRunState};
+use super::{
+  JsLoaderRspackPlugin, JsLoaderRspackPluginInner, JsLoaderRunRequest, JsLoaderRunResult,
+  JsLoaderRunState,
+};
 
 impl JsLoaderRspackPlugin {
   async fn update_loaders_without_pitch(&self, list: Vec<String>) {
@@ -13,6 +16,33 @@ impl JsLoaderRspackPlugin {
     for path in list {
       loaders_without_pitch.insert(path);
     }
+  }
+
+  async fn run_loader(
+    &self,
+    loader_context: &mut LoaderContext<RunnerContext>,
+  ) -> Result<JsLoaderRunResult> {
+    let runner = self.runner.lock().expect("should get lock").clone();
+    let runner = runner
+      .get_or_try_init(|| async {
+        #[allow(clippy::unwrap_used)]
+        let compiler_id = self.compiler_id.get().unwrap();
+        self.runner_getter.call(compiler_id).await
+      })
+      .await
+      .to_rspack_result()?;
+
+    let chain = loader_context
+      .current_chain()
+      .expect("yield requires a current execution chain");
+    let request = JsLoaderRunRequest::try_from_loader_context(loader_context, chain, None, false)?;
+
+    runner
+      .call_async(request)
+      .await
+      .to_rspack_result()?
+      .await
+      .to_rspack_result()
   }
 }
 
@@ -28,14 +58,12 @@ pub(crate) async fn loader_yield(
     let end = loader_context
       .current_chain()
       .expect("pitching requires a current execution chain")
-      .end();
+      .end;
     let start = loader_context.loader_index as usize;
     let needs_pitch = loader_context.loader_items[start..end]
       .iter()
-      .enumerate()
-      .any(|(offset, loader)| {
-        !loader_context.loader_items[start + offset].pitch_executed()
-          && !loaders_without_pitch.contains(loader.path().as_str())
+      .any(|loader| {
+        !loader.pitch_executed() && !loaders_without_pitch.contains(loader.path().as_str())
       });
     if !needs_pitch {
       for loader in &mut loader_context.loader_items[start..end] {
@@ -46,22 +74,7 @@ pub(crate) async fn loader_yield(
     }
   }
 
-  let runner = self.runner.lock().expect("should get lock").clone();
-  let runner = runner
-    .get_or_try_init(|| async {
-      #[allow(clippy::unwrap_used)]
-      let compiler_id = self.compiler_id.get().unwrap();
-      self.runner_getter.call(compiler_id).await
-    })
-    .await
-    .to_rspack_result()?;
-
-  let JsLoaderRunResult { mut state, effects } = runner
-    .call_async(loader_context.try_into()?)
-    .await
-    .to_rspack_result()?
-    .await
-    .to_rspack_result()?;
+  let JsLoaderRunResult { mut state, effects } = self.run_loader(loader_context).await?;
 
   loader_context.cacheable = state.cacheable;
   loader_context.replace_dependencies(

@@ -1,5 +1,4 @@
 export { createBuiltinCase } from './builtin';
-export type { TCacheCaseOptions } from './cache';
 export { createCacheCase } from './cache';
 export type { TCompilerCaseConfig } from './compiler';
 export { createCompilerCase } from './compiler';

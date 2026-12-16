@@ -1,15 +1,17 @@
 #[cfg(windows)]
 use std::borrow::Cow;
+pub use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR, is_separator};
 use std::{
   collections::{HashMap, HashSet},
-  ffi::OsStr,
-  fmt::Debug,
+  ffi::{OsStr, OsString},
+  fmt::{self, Debug, Display},
   hash::{BuildHasherDefault, Hash, Hasher},
   ops::Deref,
-  path::{Path, PathBuf},
 };
 
-pub use camino::{Utf8Component, Utf8Components, Utf8Path, Utf8PathBuf, Utf8Prefix};
+pub use camino::{
+  Utf8Component, Utf8Components, Utf8Path, Utf8PathBuf, Utf8Prefix, Utf8PrefixComponent,
+};
 use dashmap::{DashMap, DashSet};
 use indexmap::{IndexMap, IndexSet};
 #[cfg(feature = "cacheable")]
@@ -20,7 +22,9 @@ pub use ustr::IdentityHasher;
 
 #[cfg(feature = "cacheable")]
 mod cacheable;
+mod ext;
 mod path_list;
+pub use ext::Utf8PathExt;
 pub use path_list::InternedPathList;
 
 /// Returns the byte index immediately after a DOS device path prefix
@@ -81,10 +85,11 @@ pub trait AssertUtf8 {
   fn assert_utf8(self) -> Self::Output;
 }
 
-impl AssertUtf8 for PathBuf {
+#[allow(clippy::disallowed_types)]
+impl AssertUtf8 for std::path::PathBuf {
   type Output = Utf8PathBuf;
 
-  /// Assert `self` is a valid UTF-8 [`PathBuf`] and convert to [`Utf8PathBuf`]
+  /// Assert `self` is a valid UTF-8 `PathBuf` and convert to [`Utf8PathBuf`].
   ///
   /// # Panics
   ///
@@ -96,10 +101,11 @@ impl AssertUtf8 for PathBuf {
   }
 }
 
-impl<'a> AssertUtf8 for &'a Path {
+#[allow(clippy::disallowed_types)]
+impl<'a> AssertUtf8 for &'a std::path::Path {
   type Output = &'a Utf8Path;
 
-  /// Assert `self` is a valid UTF-8 [`Path`] and convert to [`Utf8Path`]
+  /// Assert `self` is a valid UTF-8 `Path` and convert to [`Utf8Path`].
   ///
   /// # Panics
   ///
@@ -111,12 +117,45 @@ impl<'a> AssertUtf8 for &'a Path {
   }
 }
 
+impl AssertUtf8 for OsString {
+  type Output = String;
+
+  /// Assert `self` is a valid UTF-8 [`OsString`] and convert to [`String`].
+  ///
+  /// # Panics
+  ///
+  /// Panics if `self` is not valid UTF-8.
+  fn assert_utf8(self) -> Self::Output {
+    self.into_string().unwrap_or_else(|s| {
+      panic!("expected UTF-8 path, got: {}", s.to_string_lossy());
+    })
+  }
+}
+
+impl<'a> AssertUtf8 for &'a OsStr {
+  type Output = &'a str;
+
+  /// Assert `self` is a valid UTF-8 [`OsStr`] and convert to `&str`.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `self` is not valid UTF-8.
+  fn assert_utf8(self) -> Self::Output {
+    self.to_str().unwrap_or_else(|| {
+      panic!("expected UTF-8 path, got: {}", self.to_string_lossy());
+    })
+  }
+}
+
 /// The interning kind for paths: a header holding the precomputed [`hash_path`] of the path,
-/// plus the path's `OsStr` bytes, stored together in one allocation.
+/// plus the path's UTF-8 bytes, stored together in one allocation.
+///
+/// Kept private so that every entry in [`PreHashedPath::storage`] is guaranteed to be valid UTF-8
+/// inserted exclusively through [`InternedPath`].
 ///
 /// This is what makes an [`InternedPath`] a thin pointer with a content hash attached and no second
 /// indirection to reach the bytes.
-pub struct PreHashedPath;
+struct PreHashedPath;
 
 impl SliceInternable for PreHashedPath {
   type Header = u64;
@@ -129,8 +168,8 @@ impl SliceInternable for PreHashedPath {
   }
 
   /// Mirrors [`hash_path`]'s per-platform scheme, so that two paths which hash the same are
-  /// deduplicated exactly when they compare equal: raw `OsStr` bytes on Unix (matching the
-  /// bulk-byte hash), component-normalized `Path::eq` elsewhere (matching `Path::hash`).
+  /// deduplicated exactly when they compare equal: raw UTF-8 bytes on Unix (matching the
+  /// bulk-byte hash), component-normalized [`Utf8Path::eq`] elsewhere (matching `Utf8Path::hash`).
   fn eq(a: &[u8], b: &[u8]) -> bool {
     #[cfg(unix)]
     {
@@ -139,7 +178,7 @@ impl SliceInternable for PreHashedPath {
     #[cfg(not(unix))]
     {
       // Identical bytes are identical paths, and that is what nearly every probe sees. Only
-      // spellings that differ but normalize to the same components pay for `Path::components`.
+      // spellings that differ but normalize to the same components pay for `Utf8Path::components`.
       a == b || path_from_bytes(a) == path_from_bytes(b)
     }
   }
@@ -150,56 +189,55 @@ impl SliceInternable for PreHashedPath {
   }
 }
 
-/// Reads back bytes produced by `OsStr::as_encoded_bytes`.
-///
-/// # Panics-free safety
-/// Callers pass complete `as_encoded_bytes` slices from the same Rust version and target platform,
-/// including native cache round trips.
+/// Reads back UTF-8 bytes stored inside [`PreHashedPath`].
 #[inline]
-fn path_from_bytes(bytes: &[u8]) -> &Path {
-  // SAFETY: See above.
-  Path::new(unsafe { OsStr::from_encoded_bytes_unchecked(bytes) })
+fn path_from_bytes(bytes: &[u8]) -> &Utf8Path {
+  // SAFETY: `PreHashedPath` is private and only constructed from valid UTF-8 bytes.
+  Utf8Path::new(unsafe { std::str::from_utf8_unchecked(bytes) })
 }
 
-/// An interned path: equal paths share one allocation process-wide, so equality is a pointer
-/// comparison and each path is stored once. Hashing still uses the precomputed content hash
-/// (see [`Hash`] below).
+/// An interned UTF-8 path: equal paths share one allocation process-wide, so equality is a pointer
+/// comparison and each path is stored once as a compact UTF-8 byte slice. Hashing still uses the
+/// precomputed content hash (see [`Hash`] below).
 #[cfg_attr(feature = "cacheable", cacheable(with=cacheable::AsInternedPath))]
 #[derive(Clone, PartialEq, Eq)]
 pub struct InternedPath(InternedSlice<PreHashedPath>);
 
 impl Debug for InternedPath {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    self.as_path().fmt(f)
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    Debug::fmt(self.as_path(), f)
+  }
+}
+
+impl Display for InternedPath {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(self.as_path().as_str())
   }
 }
 
 impl InternedPath {
   #[inline]
-  pub fn new(path: &Path) -> Self {
-    Self::from_bytes(path.as_os_str().as_encoded_bytes())
+  pub fn new(path: &Utf8Path) -> Self {
+    Self::from_bytes(path.as_str().as_bytes())
   }
 
-  /// Intern complete `OsStr::as_encoded_bytes` from the same Rust version and target platform.
+  /// Intern valid UTF-8 path bytes.
   #[inline]
   pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+    debug_assert!(std::str::from_utf8(bytes).is_ok());
     Self(InternedSlice::new(hash_path_bytes(bytes), bytes))
   }
 
   /// Build an `InternedPath` from a precomputed hash without rehashing. The caller MUST guarantee
   /// that `hash` equals [`hash_path`] of `path`. Used at boundaries (e.g. consuming
-  /// `rspack_resolver::ResolverPath`) where the same `FxHash` has already been computed
-  /// upstream.
+  /// `rspack_resolver`) where the same `FxHash` has already been computed upstream.
   #[inline]
-  pub fn from_parts(hash: u64, path: &Path) -> Self {
-    Self(InternedSlice::new(
-      hash,
-      path.as_os_str().as_encoded_bytes(),
-    ))
+  pub fn from_parts(hash: u64, path: &Utf8Path) -> Self {
+    Self(InternedSlice::new(hash, path.as_str().as_bytes()))
   }
 
   #[inline]
-  pub fn as_path(&self) -> &Path {
+  pub fn as_path(&self) -> &Utf8Path {
     path_from_bytes(self.0.items())
   }
 
@@ -210,14 +248,14 @@ impl InternedPath {
   }
 }
 
-/// Hash a path with `FxHasher`, hashing the raw `OsStr` bytes on Unix rather than walking
-/// components as `Path::hash` does — materially cheaper on the resolver's hot path.
+/// Hash a UTF-8 path with `FxHasher`, hashing the raw UTF-8 bytes on Unix rather than walking
+/// components as `Utf8Path::hash` does — materially cheaper on the resolver's hot path.
 ///
 /// `rspack_resolver` computes this once per cached path, which lets [`InternedPath::from_parts`]
 /// intern a resolved dependency without rehashing it.
 #[inline]
-pub fn hash_path(path: &Path) -> u64 {
-  hash_path_bytes(path.as_os_str().as_encoded_bytes())
+pub fn hash_path(path: &Utf8Path) -> u64 {
+  hash_path_bytes(path.as_str().as_bytes())
 }
 
 #[inline]
@@ -231,58 +269,82 @@ fn hash_path_bytes(bytes: &[u8]) -> u64 {
 }
 
 impl Deref for InternedPath {
-  type Target = Path;
+  type Target = Utf8Path;
 
+  #[inline]
   fn deref(&self) -> &Self::Target {
     self.as_path()
   }
 }
 
-impl AsRef<Path> for InternedPath {
-  fn as_ref(&self) -> &Path {
+impl AsRef<Utf8Path> for InternedPath {
+  #[inline]
+  fn as_ref(&self) -> &Utf8Path {
     self.as_path()
   }
 }
 
-impl From<PathBuf> for InternedPath {
-  fn from(value: PathBuf) -> Self {
-    InternedPath::new(&value)
+#[allow(clippy::disallowed_types)]
+impl AsRef<std::path::Path> for InternedPath {
+  #[inline]
+  fn as_ref(&self) -> &std::path::Path {
+    self.as_path().as_std_path()
   }
 }
 
-impl From<&PathBuf> for InternedPath {
-  fn from(value: &PathBuf) -> Self {
-    InternedPath::new(value)
-  }
-}
-
-impl From<&Path> for InternedPath {
-  fn from(value: &Path) -> Self {
-    InternedPath::new(value)
+impl AsRef<str> for InternedPath {
+  #[inline]
+  fn as_ref(&self) -> &str {
+    self.as_path().as_str()
   }
 }
 
 impl From<Utf8PathBuf> for InternedPath {
+  #[inline]
   fn from(value: Utf8PathBuf) -> Self {
-    InternedPath::new(value.as_std_path())
+    Self::new(&value)
+  }
+}
+
+impl From<&Utf8PathBuf> for InternedPath {
+  #[inline]
+  fn from(value: &Utf8PathBuf) -> Self {
+    Self::new(value)
   }
 }
 
 impl From<&Utf8Path> for InternedPath {
+  #[inline]
   fn from(value: &Utf8Path) -> Self {
-    InternedPath::new(value.as_std_path())
+    Self::new(value)
   }
 }
 
 impl From<&InternedPath> for InternedPath {
+  #[inline]
   fn from(value: &InternedPath) -> Self {
     value.clone()
   }
 }
 
 impl From<&str> for InternedPath {
+  #[inline]
   fn from(value: &str) -> Self {
-    InternedPath::new(<str as std::convert::AsRef<Path>>::as_ref(value))
+    Self::new(Utf8Path::new(value))
+  }
+}
+
+impl From<String> for InternedPath {
+  #[inline]
+  fn from(value: String) -> Self {
+    Self::new(Utf8Path::new(&value))
+  }
+}
+
+impl From<&String> for InternedPath {
+  #[inline]
+  fn from(value: &String) -> Self {
+    Self::new(Utf8Path::new(value.as_str()))
   }
 }
 

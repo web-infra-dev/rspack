@@ -23,10 +23,6 @@ atomic_refcell = { workspace = true }
 rustc-hash     = { workspace = true }
 serde_json     = { workspace = true }
 smol_str       = { workspace = true }
-tracing        = { workspace = true }
-
-[package.metadata.cargo-shear]
-ignored = ["tracing", "rspack_cacheable"]
 
 [lints]
 workspace = true

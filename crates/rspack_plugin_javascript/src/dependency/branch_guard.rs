@@ -1,4 +1,4 @@
-use rspack_cacheable::{cacheable, with::AsCacheable};
+use rspack_cacheable::{cacheable, with::AsInner};
 use rspack_core::{
   ConnectionState, Dependency, DependencyCondition, DependencyConditionFn, DependencyId,
   EvaluatedInlinableValue, ExportProvided, ExportsInfoArtifact, ExportsType, ModuleGraph,
@@ -10,15 +10,15 @@ use crate::utils::eval::DependencyData;
 
 #[cacheable]
 #[derive(Debug, Clone)]
-pub struct DependencyBranchGuard(#[cacheable(with=AsCacheable)] DependencyData);
+pub struct DependencyBranchGuard(#[cacheable(with=AsInner)] Box<DependencyData>);
 
 impl DependencyBranchGuard {
   pub fn new(data: DependencyData) -> Self {
-    Self(data)
+    Self(Box::new(data))
   }
 
   pub fn and(self, other: DependencyBranchGuard) -> Self {
-    Self(self.0.and(other.0))
+    Self::new(DependencyData::And(self.0, other.0))
   }
 
   pub fn bind_dependency(&self, dep: &mut dyn Dependency) {
@@ -301,6 +301,9 @@ fn resolve_esm_imported_boolean_guard(
   let UsedName::Inlined(inlined) = used_name else {
     return None;
   };
+  if !inlined.suffix_ids().is_empty() {
+    return None;
+  }
 
   match inlined.inlined_value() {
     EvaluatedInlinableValue::Boolean(value) => Some(*value),

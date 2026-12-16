@@ -1,6 +1,4 @@
-use std::path::PathBuf;
-
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use rspack_cacheable::{
   CacheableContext, enable_cacheable as cacheable, from_bytes, to_bytes, with::AsPreset,
 };
@@ -13,11 +11,11 @@ struct Module {
 }
 
 struct Context {
-  project_root: PathBuf,
+  project_root: Utf8PathBuf,
 }
 
 impl CacheableContext for Context {
-  fn project_root(&self) -> Option<&std::path::Path> {
+  fn project_root(&self) -> Option<&Utf8Path> {
     Some(&self.project_root)
   }
 }
@@ -34,7 +32,7 @@ fn test_preset_camino() {
 
   // test with context
   let context = Context {
-    project_root: PathBuf::from("/home"),
+    project_root: Utf8PathBuf::from("/home"),
   };
   let bytes = to_bytes(&module, &context).unwrap();
   let new_module: Module = from_bytes(&bytes, &context).unwrap();
@@ -42,7 +40,7 @@ fn test_preset_camino() {
 
   // test portable context
   let other_context = Context {
-    project_root: PathBuf::from("/root"),
+    project_root: Utf8PathBuf::from("/root"),
   };
   let bytes = to_bytes(&module, &context).unwrap();
   let new_module: Module = from_bytes(&bytes, &other_context).unwrap();

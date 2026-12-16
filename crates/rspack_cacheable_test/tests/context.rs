@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use camino::Utf8Path as Path;
 use rspack_cacheable::{
   CacheableContext, ContextGuard, Error, Result, enable_cacheable as cacheable, from_bytes,
   to_bytes,
@@ -17,7 +18,7 @@ struct Context {
 }
 
 impl CacheableContext for Context {
-  fn project_root(&self) -> Option<&std::path::Path> {
+  fn project_root(&self) -> Option<&Path> {
     None
   }
 }

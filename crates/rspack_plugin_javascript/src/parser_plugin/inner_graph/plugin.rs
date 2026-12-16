@@ -443,7 +443,7 @@ impl InnerGraphParserPlugin {
   }
 }
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
   fn program(&self, parser: &mut crate::visitors::JavascriptParser, _ast: Program) -> Option<bool> {
     parser.inner_graph.enable();
@@ -766,7 +766,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
 
       let expr_span = super_class.span(parser.ast.ast);
 
-      let dep = PureExpressionDependency::new(
+      let dep = PureExpressionDependency::new_super_class(
         DependencyRange::new(expr_span.real_lo(), expr_span.real_hi()),
         *parser.module_identifier,
       );

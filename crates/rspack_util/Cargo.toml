@@ -9,6 +9,7 @@ version.workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+aho-corasick      = { workspace = true }
 base64-simd       = { workspace = true }
 bitflags          = { workspace = true }
 concat-string     = { workspace = true }
@@ -30,7 +31,6 @@ serde             = { workspace = true }
 serde_json        = { workspace = true }
 simd-json         = { workspace = true }
 smallvec          = { workspace = true }
-sugar_path        = { workspace = true }
 unicase           = { workspace = true }
 
 swc_core          = { workspace = true, features = ["__common", "base", "ecma_ast"] }

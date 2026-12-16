@@ -8,7 +8,7 @@ export default ["direct", "wrapped", "copied-properties"].map(mode => {
     options() {
       return ["a", "b"].map(name => ({
         name,
-        context: path.resolve(import.meta.dirname, "../fixtures"),
+        context: path.resolve(import.meta.dirname, "watch-time-info"),
         entry: `./${name}.js`,
         mode: "development",
         experiments: { nativeWatcher: false },

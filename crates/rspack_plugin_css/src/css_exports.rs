@@ -1,4 +1,4 @@
-use rspack_core::{Compilation, DependencyId, Module, ModuleGraph};
+use rspack_core::{Compilation, DependenciesBlock, Dependency, DependencyId, Module, ModuleGraph};
 use rustc_hash::FxHashSet;
 use smol_str::SmolStr;
 
@@ -57,12 +57,46 @@ pub(crate) fn find_css_export_target<'a>(
     .map(|module| module.as_ref())
 }
 
-/// Follow an imported ICSS binding across re-exports to the target `LocalIdent`
-/// definition and its owning module. Returns `None` for plain `@value` strings,
-/// custom properties (`LocalDashedIdent`), missing exports, or cycles.
-pub(crate) fn resolve_imported_local_ident<'a>(
+fn find_dashed_export(
+  module: &dyn Module,
+  graph: &ModuleGraph,
+  name: &str,
+) -> Option<DependencyId> {
+  if let Some(id) = find_export(module, name) {
+    let dep = graph.dependency_by_id(&id);
+    if dep.is::<CssIcssImportDependency>() {
+      return Some(id);
+    }
+    if let Some(export) = dep.downcast_ref::<CssIcssExportDependency>()
+      && (export.kind == CssExportKind::LocalDashedIdent
+        || (export.kind == CssExportKind::Value
+          && export.references.len() == 1
+          && export.composes.is_empty()))
+    {
+      return Some(id);
+    }
+  }
+  let unescaped = unescape_identifier(name);
+  module.get_dependencies().iter().find_map(|dep| {
+    let export = dep.downcast_ref::<CssIcssExportDependency>()?;
+    (export.kind == CssExportKind::LocalDashedIdent && export.name == unescaped.as_ref())
+      .then_some(*export.id())
+  })
+}
+
+fn find_local_ident_export(
+  module: &dyn Module,
+  _graph: &ModuleGraph,
+  name: &str,
+) -> Option<DependencyId> {
+  find_export(module, name)
+}
+
+fn resolve_imported_ident<'a>(
   compilation: &'a Compilation,
   mut id: DependencyId,
+  find_module_export: fn(&dyn Module, &ModuleGraph, &str) -> Option<DependencyId>,
+  target_kind: CssExportKind,
 ) -> Option<(&'a dyn Module, &'a CssIcssExportDependency)> {
   let graph = compilation.get_module_graph();
   let mut current_module: Option<&'a dyn Module> = None;
@@ -72,22 +106,25 @@ pub(crate) fn resolve_imported_local_ident<'a>(
     if let Some(import) = dependency.downcast_ref::<CssIcssImportDependency>() {
       let module = find_css_export_target(compilation, &id)?;
       current_module = Some(module);
-      id = find_export(module, import.import_name())?;
+      id = find_module_export(module, graph, import.import_name())?;
       continue;
     }
     let export = dependency.downcast_ref::<CssIcssExportDependency>()?;
     match export.kind {
-      CssExportKind::LocalIdent => {
+      kind if kind == target_kind => {
         let module = current_module.or_else(|| {
           let parent = graph.get_parent_module(&id)?;
           graph.module_by_identifier(parent).map(AsRef::as_ref)
         })?;
         return Some((module, export));
       }
-      CssExportKind::LocalDashedIdent => return None,
+      CssExportKind::LocalIdent | CssExportKind::LocalDashedIdent => return None,
       CssExportKind::ImportedSelector { import }
       | CssExportKind::ImportedSelectorExport { import }
       | CssExportKind::ImportedSelectorCompose { import } => {
+        if target_kind == CssExportKind::LocalDashedIdent {
+          return None;
+        }
         id = import;
       }
       CssExportKind::Value => {
@@ -103,4 +140,34 @@ pub(crate) fn resolve_imported_local_ident<'a>(
     }
   }
   None
+}
+
+/// Follow an imported ICSS binding across re-exports to the target `LocalIdent`
+/// definition and its owning module. Returns `None` for plain `@value` strings,
+/// custom properties (`LocalDashedIdent`), missing exports, or cycles.
+pub(crate) fn resolve_imported_local_ident(
+  compilation: &Compilation,
+  id: DependencyId,
+) -> Option<(&dyn Module, &CssIcssExportDependency)> {
+  resolve_imported_ident(
+    compilation,
+    id,
+    find_local_ident_export,
+    CssExportKind::LocalIdent,
+  )
+}
+
+/// Follow an imported dashed identifier binding across re-exports to the target
+/// `LocalDashedIdent` definition and its owning module. Returns `None` for plain
+/// `@value` strings, non-dashed `LocalIdent` exports, missing exports, or cycles.
+pub(crate) fn resolve_imported_local_dashed_ident(
+  compilation: &Compilation,
+  id: DependencyId,
+) -> Option<(&dyn Module, &CssIcssExportDependency)> {
+  resolve_imported_ident(
+    compilation,
+    id,
+    find_dashed_export,
+    CssExportKind::LocalDashedIdent,
+  )
 }

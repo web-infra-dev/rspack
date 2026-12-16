@@ -314,11 +314,11 @@ export const createCompilationHooksRegisters: CreatePartialRegisters<
             const executeResult = moduleRequireFn(entry);
             getCompiler()
               .__internal__get_module_execution_results_map()
-              .set(id, executeResult);
+              .set(id, { ok: true, exports: executeResult });
           } catch (e) {
             getCompiler()
               .__internal__get_module_execution_results_map()
-              .set(id, e);
+              .set(id, { ok: false, error: e });
             throw e;
           }
         };

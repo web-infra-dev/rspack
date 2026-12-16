@@ -29,11 +29,11 @@ pub use reasons::{StatsReasonList, StatsReasonRequest, StatsReasonViewRequest};
 use crate::{
   BoxRuntimeModule, BuildChunkGraphArtifact, BuildModuleGraphArtifact, Chunk, ChunkGraph,
   ChunkGroupOrderKey, ChunkGroupUkey, ChunkHashesArtifact, ChunkUkey, Compilation,
-  CompilationAssets, CompilationLogging, CompilerOptions, ExportsInfoArtifact, LogType,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact, ModuleRef,
+  CompilationAssets, CompilationLogging, CompilerOptions, ConcatenatedModule, ExportsInfoArtifact,
+  LogType, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact, ModuleRef,
   OptimizationBailoutItem, ProvidedExports, SourceType, StealCell, UsedExports,
+  cache::{CacheInfo, CompilerCache},
   compilation::build_module_graph::{ExecutedRuntimeModule, ModuleExecutor},
-  new_cache::{CacheInfo, CompilerCache},
   rspack_sources::BoxSource,
 };
 
@@ -500,7 +500,7 @@ impl Stats<'_> {
     let module_graph = build_module_graph_artifact.get_module_graph();
     let mut concatenated_modules = IdentifierSet::default();
     for (_, m) in module_graph.modules() {
-      let Some(m) = m.as_concatenated_module() else {
+      let Some(m) = m.downcast_ref::<ConcatenatedModule>() else {
         continue;
       };
       concatenated_modules.extend(m.get_modules().iter().map(|inner_module| inner_module.id));
@@ -569,7 +569,7 @@ impl Stats<'_> {
 
     if let Some(executed_runtime_modules) = self
       .module_executor()
-      .map(|me| &me.executed_runtime_modules)
+      .map(ModuleExecutor::executed_runtime_modules)
     {
       let runtime_modules: Vec<StatsModule> = executed_runtime_modules
         .iter()
@@ -630,17 +630,6 @@ impl Stats<'_> {
           vec
         };
 
-        let root_modules = chunk_graph
-          .get_chunk_root_modules(
-            &c.ukey(),
-            module_graph,
-            module_graph_cache,
-            &build_module_graph_artifact_for_module_graph.side_effects_state_artifact,
-            exports_info_artifact,
-          )
-          .into_iter()
-          .collect::<IdentifierSet>();
-
         let mut auxiliary_files = c
           .auxiliary_files()
           .iter()
@@ -649,6 +638,16 @@ impl Stats<'_> {
         auxiliary_files.sort_unstable();
 
         let chunk_modules = if options.chunk_modules {
+          let root_modules = chunk_graph
+            .get_chunk_root_modules(
+              &c.ukey(),
+              module_graph,
+              module_graph_cache,
+              &build_module_graph_artifact_for_module_graph.side_effects_state_artifact,
+              exports_info_artifact,
+            )
+            .into_iter()
+            .collect::<IdentifierSet>();
           let chunk_modules = build_chunk_graph_artifact
             .chunk_graph
             .get_chunk_modules(&c.ukey(), module_graph);
@@ -1355,7 +1354,13 @@ impl Stats<'_> {
         let module = module_graph
           .module_by_identifier(&identifier)
           .expect("should have module");
-        let mut assets = module.build_info().assets.keys().cloned().collect_vec();
+        let mut assets = module
+          .build_info()
+          .assets
+          .read()
+          .keys()
+          .cloned()
+          .collect_vec();
         assets.sort_unstable();
         Some(assets)
       };
@@ -1414,7 +1419,7 @@ impl Stats<'_> {
     stats.depth = module_graph.get_depth(&identifier);
 
     if options.nested_modules
-      && let Some(module) = module.as_concatenated_module()
+      && let Some(module) = module.downcast_ref::<ConcatenatedModule>()
     {
       let mut modules: Vec<StatsModule> = module
         .get_modules()
@@ -1441,7 +1446,7 @@ impl Stats<'_> {
     };
 
     if options.source {
-      stats.source = module.source();
+      stats.source = module.build_result().source.as_ref();
     }
 
     Ok(stats)

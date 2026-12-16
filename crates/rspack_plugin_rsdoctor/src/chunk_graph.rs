@@ -4,7 +4,7 @@ use rayon::iter::{IntoParallelRefIterator, ParallelBridge, ParallelIterator};
 use rspack_collections::IdentifierMap;
 use rspack_core::{
   Chunk, ChunkByUkey, ChunkGraph, ChunkGroupByUkey, ChunkGroupUkey, ChunkUkey, CompilationAsset,
-  ModuleGraph,
+  ConcatenatedModule, ModuleGraph,
 };
 use rspack_util::fx_hash::{FxHashMap, FxIndexMap};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -190,7 +190,7 @@ pub fn collect_chunk_modules(
           }
           if let Some(concatenated_module) = module_graph
             .module_by_identifier(mid)
-            .and_then(|m| m.as_concatenated_module())
+            .and_then(|m| m.downcast_ref::<ConcatenatedModule>())
           {
             res.extend(
               concatenated_module

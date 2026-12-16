@@ -1,5 +1,6 @@
 mod ast_object;
 mod hook;
+mod instrument;
 mod javascript_parser_plugin_hooks;
 mod merge;
 mod plugin;
@@ -31,6 +32,15 @@ pub fn plugin(
 ) -> proc_macro::TokenStream {
   let item = syn::parse_macro_input!(tokens as syn::ItemStruct);
   plugin::expand_struct(item)
+}
+
+/// Instruments a function with a lightweight `rspack_tracing` span.
+#[proc_macro_attribute]
+pub fn instrument(
+  args: proc_macro::TokenStream,
+  tokens: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+  instrument::expand(args.into(), tokens.into()).into()
 }
 
 #[proc_macro_attribute]

@@ -26,6 +26,7 @@ swc_typescript      = { workspace = true }
 url                 = { workspace = true }
 
 rspack_error     = { workspace = true }
+rspack_paths     = { workspace = true }
 rspack_sources   = { workspace = true }
 rspack_util      = { workspace = true }
 rspack_workspace = { workspace = true }

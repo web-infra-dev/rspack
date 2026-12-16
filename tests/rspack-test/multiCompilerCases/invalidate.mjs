@@ -1,6 +1,8 @@
 import { createFsFromVolume, Volume } from "memfs";
 import path from "node:path";
 
+const sourceDir = path.join(import.meta.dirname, "invalidate");
+
 /** @type {import('@rspack/test-tools').TMultiCompilerCaseConfig[]} */
 export default [
   (() => {
@@ -14,14 +16,14 @@ export default [
             name: "a",
             mode: "development",
             entry: { a: "./a.js" },
-            context: path.join(import.meta.dirname, "fixtures"),
+            context: sourceDir,
             dependencies: ["b"]
           },
           1: {
             name: "b",
             mode: "development",
             entry: { b: "./b.js" },
-            context: path.join(import.meta.dirname, "fixtures")
+            context: sourceDir
           }
         };
       },
@@ -101,14 +103,14 @@ export default [
             name: "a",
             mode: "development",
             entry: () => entriesA,
-            context: path.join(import.meta.dirname, "fixtures")
+            context: sourceDir
           },
           1: {
             name: "b",
             mode: "development",
             entry: () => entriesB,
             entry: entriesB,
-            context: path.join(import.meta.dirname, "fixtures")
+            context: sourceDir
           }
         });
       },
@@ -147,13 +149,13 @@ export default [
           0: {
             name: "a",
             mode: "development",
-            context: path.join(import.meta.dirname, "fixtures"),
+            context: sourceDir,
             entry: "./a.js"
           },
           1: {
             name: "b",
             mode: "development",
-            context: path.join(import.meta.dirname, "fixtures"),
+            context: sourceDir,
             entry: "./b.js",
             dependencies: ["a"]
           }
@@ -173,7 +175,7 @@ export default [
           ) {
             watchCallbacks.push(callback);
             watchCallbacksUndelayed.push(callbackUndelayed);
-            if (firstRun && files.has(path.join(import.meta.dirname, "fixtures", "a.js"))) {
+            if (firstRun && files.has(path.join(sourceDir, "a.js"))) {
               process.nextTick(() => {
                 callback(null, new Map(), new Map(), new Set(), new Set());
               });

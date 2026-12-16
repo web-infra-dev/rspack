@@ -23,12 +23,12 @@ pub async fn create_module_assets(compilation: &mut Compilation) {
   let mut module_assets = vec![];
   let mg = compilation.get_module_graph();
   for (identifier, module) in mg.modules() {
-    let assets = &module.build_info().assets;
+    let assets = module.build_info().assets.read();
     if assets.is_empty() {
       continue;
     }
 
-    for (name, asset) in assets.as_ref() {
+    for (name, asset) in assets.iter() {
       module_assets.push((name.clone(), asset.clone()));
     }
     // assets of executed modules are not in this compilation

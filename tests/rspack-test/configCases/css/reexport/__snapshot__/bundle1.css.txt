@@ -137,6 +137,15 @@
 	color: red;
 }
 
+:root {
+	--r8QhIU: black;
+}
+
+:root {
+	--ka_6Pj: blue;
+	--Ukr1Q6: var(--r8QhIU)
+}
+
 
 
 
@@ -216,14 +225,14 @@
 
 .lN8cZb {
 	color: var(--zCGg-b);
-	background-color: var(--O2JzVP from "./shared-custom-properties.module.css");
-	border-color: var(--O1laQq from "./shared-custom-properties.module.css");
+	background-color: var(--ka_6Pj);
+	border-color: var(--Ukr1Q6);
 	outline-color: var(--r2UEoW);
 	text-decoration-color: var(--_pd6p1);
 }
 
 .Qd9RVw {
-	color: var(--u5xyqD from "./vars.module.css");
+	color: var(--jfhoh6);
 }
 
 

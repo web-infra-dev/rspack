@@ -33,7 +33,7 @@ use swc_next_ecma_semantic::{AnalyzeOptions, SemanticReturn, SyntaxChecks, analy
 
 use crate::{
   BoxJavascriptParserPlugin,
-  dependency::ESMCompatibilityDependency,
+  dependency::{ESMAcceptDependency, ESMCompatibilityDependency},
   visitors::{ParsedJavaScriptAst, ScanDependenciesResult, scan_dependencies},
 };
 
@@ -142,26 +142,18 @@ impl JavaScriptParserAndGenerator {
     module: &dyn rspack_core::Module,
     allow_empty_commonjs: bool,
   ) -> Option<Cow<'static, str>> {
+    // https://github.com/webpack/webpack/blob/b9fb99c63ca433b24233e0bbc9ce336b47872c08/lib/javascript/JavascriptGenerator.js#L65-L74
     // Only ESM eligibility may be skipped for a validated empty CommonJS candidate.
     // All other bailouts stay on the ordinary concatenation path.
-    if !allow_empty_commonjs {
-      if module.build_meta().exports_type() != BuildMetaExportsType::Namespace {
-        return Some("Module is not an ECMAScript module".into());
-      }
-
-      if let Some(deps) = module.get_presentational_dependencies() {
-        if !deps.iter().any(|dep| {
-          // https://github.com/webpack/webpack/blob/b9fb99c63ca433b24233e0bbc9ce336b47872c08/lib/javascript/JavascriptGenerator.js#L65-L74
-          dep
-            .as_any()
-            .downcast_ref::<ESMCompatibilityDependency>()
-            .is_some()
-        }) {
-          return Some("Module is not an ECMAScript module".into());
-        }
-      } else {
-        return Some("Module is not an ECMAScript module".into());
-      }
+    if !allow_empty_commonjs
+      && (module.build_meta().exports_type() != BuildMetaExportsType::Namespace
+        || !module
+          .build_result()
+          .presentational_dependencies
+          .iter()
+          .any(|dep| dep.as_any().is::<ESMCompatibilityDependency>()))
+    {
+      return Some("Module is not an ECMAScript module".into());
     }
 
     if let Some(bailout) = module.build_info().module_concatenation_bailout.as_deref() {
@@ -228,7 +220,11 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
   }
 
   fn size(&self, module: &dyn Module, _source_type: Option<&SourceType>) -> f64 {
-    module.source().map_or(0, |source| source.size()) as f64
+    module
+      .build_result()
+      .source
+      .as_ref()
+      .map_or(0, |source| source.size()) as f64
   }
 
   #[tracing::instrument("JavaScriptParser:parse", skip_all,fields(
@@ -266,7 +262,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         .and_then(|options| options.get_javascript())
         .and_then(|options| options.type_reexports_presence)
         .unwrap_or_default();
-      build_info.collected_typescript_info = Some(*collected_ts_info);
+      build_info.collected_typescript_info = Some(collected_ts_info);
     }
 
     let default_with_diagnostics = |source: Arc<dyn Source>, diagnostics: Vec<Diagnostic>| {
@@ -312,6 +308,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         lang: if jsx { Lang::Jsx } else { Lang::Js },
         preserve_parens: false,
         comments: CommentMode::Flat,
+        decode_jsx_html_entities: false,
       },
       TokenParserConfig,
     )
@@ -445,10 +442,16 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       let mut source = ReplaceSource::new(source.clone());
       let compilation = generate_context.compilation;
       let mut init_fragments = vec![];
+      let presentational_dependencies = &module.build_result().presentational_dependencies;
+      let has_esm_accept = compilation.hot
+        && presentational_dependencies
+          .iter()
+          .any(|dep| dep.as_any().is::<ESMAcceptDependency>());
       let mut context = TemplateContext {
         compilation,
         module,
         init_fragments: &mut init_fragments,
+        emitted_imports: has_esm_accept.then(Default::default),
         runtime: generate_context.runtime,
         concatenation_scope: generate_context.concatenation_scope.take(),
         data: generate_context.data,
@@ -459,21 +462,19 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         self.source_dependency(compilation, dependency.as_ref(), &mut source, &mut context)
       });
 
-      if let Some(dependencies) = module.get_presentational_dependencies() {
-        dependencies.iter().for_each(|dependency| {
-          if let Some(template) = dependency
-            .dependency_template()
-            .and_then(|template_type| compilation.get_dependency_template(template_type))
-          {
-            template.render(dependency.as_ref(), &mut source, &mut context)
-          } else {
-            panic!(
-              "Can not find dependency template of {:?}",
-              dependency.dependency_template()
-            );
-          }
-        });
-      };
+      for dependency in presentational_dependencies {
+        if let Some(template) = dependency
+          .dependency_template()
+          .and_then(|template_type| compilation.get_dependency_template(template_type))
+        {
+          template.render(dependency.as_ref(), &mut source, &mut context)
+        } else {
+          panic!(
+            "Can not find dependency template of {:?}",
+            dependency.dependency_template()
+          );
+        }
+      }
 
       module
         .get_blocks()

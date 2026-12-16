@@ -16,7 +16,7 @@ import { ApiMeta } from '@components/ApiMeta.tsx';
 
 - 拷贝一个文件。如果文件不存在，则插件会抛出错误。
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -32,7 +32,7 @@ export default {
 
 - `patterns` 是一个数组，数组元素可以是字符串或对象。
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -48,7 +48,7 @@ export default {
 
 - 拷贝一个目录。如果目录中没有文件，则插件会抛出错误。
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -65,7 +65,7 @@ export default {
 
 - 使用 glob pattern 来匹配并拷贝文件。
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 import path from 'node:path';
 
@@ -88,7 +88,7 @@ export default {
 
 - 使用 `to` 指定目标路径。
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -114,7 +114,7 @@ export default {
 
 若传入相对路径，则是相对于 [context](#context) 选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 import path from 'node:path';
 
@@ -158,7 +158,7 @@ type To =
 
 拷贝的输出路径，可以是绝对路径、相对路径或者是 Rspack 的模版字符串，例如 `'[name].[hash][ext]'`。当不指定 `to` 时，则相当于是 Rspack 的 [output.path](/config/output#outputpath)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -188,7 +188,7 @@ export default {
 
 `context` 是一个路径，它会被添加到 `from` 路径的前面，并从结果路径中移除。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 import path from 'node:path';
 
@@ -228,7 +228,7 @@ export default {
 
 - `dir`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -246,7 +246,7 @@ export default {
 
 - `file`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -264,7 +264,7 @@ export default {
 
 - `template`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -287,7 +287,7 @@ export default {
 
 当没有找到对应的文件或目录时，是否忽略错误。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 import path from 'node:path';
 
@@ -312,7 +312,7 @@ export default {
 
 当产物中已经有同名的文件时，是否覆写该文件。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -331,7 +331,7 @@ export default {
 
 当设置 [force](#force) 为 `true` 时，如果匹配到同样的文件，优先级高的会覆写优先级低的。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -377,7 +377,7 @@ type GlobOptions = {
 
 设置拷贝时 glob 匹配的选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -418,7 +418,7 @@ type transform =
 
 允许修改文件内容。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -445,7 +445,7 @@ export default {
 
 是否将源文件的权限复制到目标文件。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({
@@ -489,7 +489,7 @@ type Info = {
 
 例如，默认情况下，被拷贝的 JS、CSS 文件会经过 Rspack 的 [minimizer](/config/optimization#optimizationminimizer) 进行压缩，如果你希望被拷贝的文件跳过压缩，可以设置 `info.minimized` 为 `true`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.CopyRspackPlugin({

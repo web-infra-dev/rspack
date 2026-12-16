@@ -1,4 +1,4 @@
-use std::hash::BuildHasherDefault;
+use std::{cell::OnceCell, hash::BuildHasherDefault, sync::Arc};
 
 use indexmap::IndexMap;
 use rspack_cacheable::{
@@ -11,13 +11,13 @@ use rspack_core::{
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
   DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, DetermineExportAssignmentsKey,
-  ESMExportBinding, ESMExportInitFragment, ExportInfoData, ExportMode, ExportModeDynamicReexport,
-  ExportModeEmptyStar, ExportModeFakeNamespaceObject, ExportModeNormalReexport,
-  ExportModeReexportDynamicDefault, ExportModeReexportNamedDefault,
+  DetermineExportAssignmentsValue, ESMExportBinding, ESMExportInitFragment, ExportInfoData,
+  ExportMode, ExportModeDynamicReexport, ExportModeEmptyStar, ExportModeFakeNamespaceObject,
+  ExportModeNormalReexport, ExportModeReexportDynamicDefault, ExportModeReexportNamedDefault,
   ExportModeReexportNamespaceObject, ExportModeReexportUndefined, ExportModeUnused,
   ExportNameOrSpec, ExportPresenceMode, ExportProvided, ExportSpec, ExportsInfoArtifact,
   ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, ImportAttributes, ImportPhase,
-  InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions, LazyUntil,
+  InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions, LazyRole,
   ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
   NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier, RuntimeCondition,
   RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo, TemplateContext,
@@ -38,6 +38,9 @@ use super::{
 use crate::{Atom, connection_active_inline_value_for_esm_export_imported_specifier};
 
 const DYNAMIC_REEXPORT_RUNTIME_THRESHOLD: usize = 16;
+const DYNAMIC_REEXPORT_INLINE_COMPARISON_THRESHOLD: usize = 3;
+
+pub(crate) type StarExportAssignments = DetermineExportAssignmentsValue;
 
 // Create __rspack_context.d(__rspack_exports, {}).
 // case1: `import { a } from 'a'; export { a }`
@@ -95,39 +98,24 @@ impl ESMExportImportedSpecifierDependency {
   }
 
   // Because it is shared by multiply ESMExportImportedSpecifierDependency, so put it to `BuildInfo`
-  pub fn active_exports<'a>(
-    &self,
-    module_graph: &'a ModuleGraph,
-  ) -> rspack_core::FreezeReadGuard<'a, HashSet<Atom>> {
-    let build_info = module_graph
+  pub fn active_exports<'a>(&self, module_graph: &'a ModuleGraph) -> &'a HashSet<Atom> {
+    &module_graph
       .get_parent_module(&self.id)
       .and_then(|ident| module_graph.module_by_identifier(ident))
       .expect("should have mgm")
-      .build_info();
-    build_info.map(|info| &info.esm_named_exports)
+      .build_info()
+      .esm_named_exports
   }
 
   // Because it is shared by multiply ESMExportImportedSpecifierDependency, so put it to `BuildInfo`
   pub fn all_star_exports<'a>(
     &self,
     module_graph: &'a ModuleGraph,
-  ) -> Option<(
-    ModuleIdentifier,
-    rspack_core::FreezeReadGuard<'a, Vec<DependencyId>>,
-  )> {
+  ) -> Option<(ModuleIdentifier, &'a [DependencyId])> {
     let module = module_graph
       .get_parent_module(&self.id)
-      .and_then(|ident| module_graph.module_by_identifier(ident));
-
-    if let Some(module) = module {
-      let build_info = module.build_info();
-      Some((
-        module.identifier(),
-        build_info.map(|info| &info.all_star_exports),
-      ))
-    } else {
-      None
-    }
+      .and_then(|ident| module_graph.module_by_identifier(ident))?;
+    Some((module.identifier(), &module.build_info().all_star_exports))
   }
 
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {
@@ -149,6 +137,7 @@ impl ESMExportImportedSpecifierDependency {
         module_graph_cache,
         exports_info_artifact,
         runtime,
+        None,
       )
     })
   }
@@ -159,6 +148,7 @@ impl ESMExportImportedSpecifierDependency {
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
     runtime: Option<&RuntimeSpec>,
+    shared_star_assignments: Option<&OnceCell<StarExportAssignments>>,
   ) -> ExportMode {
     let id = &self.id;
     let name = self.name.clone();
@@ -266,13 +256,18 @@ impl ESMExportImportedSpecifierDependency {
       checked,
       ignored_exports,
       hidden,
-    } = self.get_star_reexports(
+    } = self.get_star_reexports_with_assignments(
       module_graph,
-      module_graph_cache,
       exports_info_artifact,
       runtime,
       parent_module,
       imported_module_identifier,
+      self.get_other_star_export_assignments(
+        module_graph,
+        module_graph_cache,
+        exports_info_artifact,
+        shared_star_assignments,
+      ),
     );
 
     let Some(exports) = exports else {
@@ -324,6 +319,30 @@ impl ESMExportImportedSpecifierDependency {
     parent_module: &ModuleIdentifier,
     imported_module_identifier: &ModuleIdentifier,
   ) -> StarReexportsInfo {
+    self.get_star_reexports_with_assignments(
+      module_graph,
+      exports_info_artifact,
+      runtime,
+      parent_module,
+      imported_module_identifier,
+      self.get_other_star_export_assignments(
+        module_graph,
+        module_graph_cache,
+        exports_info_artifact,
+        None,
+      ),
+    )
+  }
+
+  fn get_star_reexports_with_assignments(
+    &self,
+    module_graph: &ModuleGraph,
+    exports_info_artifact: &ExportsInfoArtifact,
+    runtime: Option<&RuntimeSpec>,
+    parent_module: &ModuleIdentifier,
+    imported_module_identifier: &ModuleIdentifier,
+    star_assignments: Option<(StarExportAssignments, usize)>,
+  ) -> StarReexportsInfo {
     let exports_info = exports_info_artifact.get_exports_info_data(parent_module);
     let imported_exports_info =
       exports_info_artifact.get_exports_info_data(imported_module_identifier);
@@ -343,22 +362,33 @@ impl ESMExportImportedSpecifierDependency {
       e
     };
 
-    let hidden_exports = self
-      .discover_active_exports_from_other_star_exports(
-        module_graph,
-        module_graph_cache,
-        exports_info_artifact,
-      )
-      .map(|other_star_exports| {
-        other_star_exports
-          .names
-          .into_iter()
-          .take(other_star_exports.names_slice)
-          .filter(|name| !ignored_exports.contains(name))
-          .collect::<HashSet<_>>()
-      });
+    let preceding_star_names = star_assignments.map(|(assignments, index)| {
+      let names_slice = assignments.1[index - 1];
+      (assignments, names_slice)
+    });
+    let is_hidden = |name: &Atom| {
+      preceding_star_names
+        .as_ref()
+        .is_some_and(|(assignments, names_slice)| {
+          assignments
+            .0
+            .get_index_of(name)
+            .is_some_and(|position| position < *names_slice)
+        })
+    };
 
     if !no_extra_exports && !no_extra_imports {
+      let hidden_exports = preceding_star_names
+        .as_ref()
+        .map(|(assignments, names_slice)| {
+          assignments
+            .0
+            .iter()
+            .take(*names_slice)
+            .filter(|name| !ignored_exports.contains(*name))
+            .cloned()
+            .collect::<HashSet<_>>()
+        });
       return StarReexportsInfo {
         ignored_exports,
         hidden: hidden_exports,
@@ -368,7 +398,7 @@ impl ESMExportImportedSpecifierDependency {
 
     let mut exports = HashSet::default();
     let mut checked = HashSet::default();
-    let mut hidden = if hidden_exports.is_some() {
+    let mut hidden = if preceding_star_names.is_some() {
       Some(HashSet::default())
     } else {
       None
@@ -389,11 +419,8 @@ impl ESMExportImportedSpecifierDependency {
           continue;
         }
 
-        if hidden_exports
-          .as_ref()
-          .is_some_and(|hidden_exports| hidden_exports.contains(export_name))
-        {
-          hidden.as_mut().expect("According previous condition if hidden_exports is `Some`, hidden must be `Some(HashSet)").insert(export_name.clone());
+        if is_hidden(export_name) {
+          hidden.as_mut().expect("According previous condition if preceding_star_names is `Some`, hidden must be `Some(HashSet)").insert(export_name.clone());
           continue;
         }
 
@@ -435,9 +462,7 @@ impl ESMExportImportedSpecifierDependency {
           continue;
         }
         if let Some(hidden) = hidden.as_mut()
-          && hidden_exports
-            .as_ref()
-            .is_some_and(|hidden_exports| hidden_exports.contains(imported_export_info_name))
+          && is_hidden(imported_export_info_name)
         {
           hidden.insert(imported_export_info_name.clone());
           continue;
@@ -477,62 +502,69 @@ impl ESMExportImportedSpecifierDependency {
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<DiscoverActiveExportsFromOtherStarExportsRet> {
-    if let Some(other_star_exports) = &self.other_star_exports {
-      if other_star_exports.is_empty() {
-        return None;
-      }
-    } else {
+    let (assignments, dependency_index) = self.get_other_star_export_assignments(
+      module_graph,
+      module_graph_cache,
+      exports_info_artifact,
+      None,
+    )?;
+    Some(DiscoverActiveExportsFromOtherStarExportsRet {
+      names_slice: assignments.1[dependency_index - 1],
+      assignments,
+      dependency_index,
+    })
+  }
+
+  fn get_other_star_export_assignments(
+    &self,
+    module_graph: &ModuleGraph,
+    module_graph_cache: &ModuleGraphCacheArtifact,
+    exports_info_artifact: &ExportsInfoArtifact,
+    shared_star_assignments: Option<&OnceCell<StarExportAssignments>>,
+  ) -> Option<(StarExportAssignments, usize)> {
+    let other_star_exports = self.other_star_exports.as_ref()?;
+    let dependency_index = other_star_exports.len();
+    if dependency_index == 0 {
       return None;
     }
-    let i = self.other_star_exports.as_ref()?.len();
 
     if let Some((module_identifier, all_star_exports)) = self.all_star_exports(module_graph)
       && !all_star_exports.is_empty()
     {
-      let (names, dependency_indices) = module_graph_cache.cached_determine_export_assignments(
-        DetermineExportAssignmentsKey::All(module_identifier),
-        || {
-          determine_export_assignments(
-            module_graph,
-            exports_info_artifact,
-            &module_identifier,
-            &all_star_exports,
-            None,
-          )
-        },
-      );
-
-      return Some(DiscoverActiveExportsFromOtherStarExportsRet {
-        names,
-        names_slice: dependency_indices[i - 1],
-        dependency_indices,
-        dependency_index: i,
-      });
+      let compute = || {
+        determine_export_assignments(
+          module_graph,
+          exports_info_artifact,
+          &module_identifier,
+          all_star_exports,
+          None,
+        )
+      };
+      let assignments = match shared_star_assignments {
+        Some(assignments) => assignments.get_or_init(compute).clone(),
+        None => module_graph_cache.cached_determine_export_assignments(
+          DetermineExportAssignmentsKey::All(module_identifier),
+          compute,
+        ),
+      };
+      return Some((assignments, dependency_index));
     }
 
-    if let Some(other_star_exports) = &self.other_star_exports {
-      let (names, dependency_indices) = module_graph_cache.cached_determine_export_assignments(
-        DetermineExportAssignmentsKey::Other(self.id),
-        || {
-          determine_export_assignments(
-            module_graph,
-            exports_info_artifact,
-            module_graph
-              .get_parent_module(&self.id)
-              .expect("should have parent module"),
-            other_star_exports,
-            Some(self.id),
-          )
-        },
-      );
-      return Some(DiscoverActiveExportsFromOtherStarExportsRet {
-        names,
-        names_slice: dependency_indices[i - 1],
-        dependency_indices,
-        dependency_index: i,
-      });
-    }
-    None
+    let assignments = module_graph_cache.cached_determine_export_assignments(
+      DetermineExportAssignmentsKey::Other(self.id),
+      || {
+        determine_export_assignments(
+          module_graph,
+          exports_info_artifact,
+          module_graph
+            .get_parent_module(&self.id)
+            .expect("should have parent module"),
+          other_star_exports,
+          Some(self.id),
+        )
+      },
+    );
+    Some((assignments, dependency_index))
   }
 
   pub fn add_export_fragments(&self, ctxt: &mut TemplateContext, mode: ExportMode) {
@@ -817,17 +849,7 @@ impl ESMExportImportedSpecifierDependency {
             if supports_const { "const" } else { "var" }
           );
 
-          if ignored.len() > 1 {
-            content += &format!(
-              "if({}.indexOf(__rspack_import_key) < 0) ",
-              json_stringify(&ignored)
-            );
-          } else if let Some(item) = ignored.first() {
-            content += &format!(
-              "if(__rspack_import_key !== {}) ",
-              rspack_util::json_stringify_str(item)
-            );
-          }
+          write_inline_dynamic_reexport_excluded_check(&mut content, &ignored);
           content += "__rspack_reexport[__rspack_import_key] =";
           if supports_arrow_function && supports_const {
             content += &format!("() => {import_var}[__rspack_import_key]");
@@ -1115,9 +1137,11 @@ impl ESMExportImportedSpecifierDependency {
       )
       && potential_conflicts.names_slice > 0
     {
+      let (names, dependency_indices) = &*potential_conflicts.assignments;
       let own_names = HashSet::from_iter(
-        &potential_conflicts.names[potential_conflicts.names_slice
-          ..potential_conflicts.dependency_indices[potential_conflicts.dependency_index]],
+        names.as_slice()[potential_conflicts.names_slice
+          ..dependency_indices[potential_conflicts.dependency_index]]
+          .iter(),
       );
       let imported_module = module_graph.get_module_by_dependency_id(&self.id)?;
       let exports_info = exports_info_artifact.get_exports_info_data(&imported_module.identifier());
@@ -1151,8 +1175,8 @@ impl ESMExportImportedSpecifierDependency {
           Vec::new()
         };
         let Some(conflicting_dependency) = find_dependency_for_name(
-          potential_conflicts.names.iter().enumerate(),
-          potential_conflicts.dependency_indices.iter(),
+          names.iter().enumerate(),
+          dependency_indices.iter(),
           name,
           dependencies.iter().copied(),
         ) else {
@@ -1207,9 +1231,8 @@ impl ESMExportImportedSpecifierDependency {
 
 #[derive(Debug)]
 pub struct DiscoverActiveExportsFromOtherStarExportsRet {
-  names: Vec<Atom>,
+  assignments: StarExportAssignments,
   names_slice: usize,
-  pub dependency_indices: Vec<usize>,
   pub dependency_index: usize,
 }
 
@@ -1263,43 +1286,25 @@ impl DependencyCodeGeneration for ESMExportImportedSpecifierDependency {
   }
 }
 
-#[cacheable_dyn]
-impl Dependency for ESMExportImportedSpecifierDependency {
-  fn id(&self) -> &DependencyId {
-    &self.id
-  }
-
-  fn loc(&self) -> Option<DependencyLocation> {
-    self.loc.clone()
-  }
-
-  fn range(&self) -> Option<DependencyRange> {
-    Some(self.range)
-  }
-
-  fn category(&self) -> &DependencyCategory {
-    &DependencyCategory::Esm
-  }
-
-  fn dependency_type(&self) -> &DependencyType {
-    &DependencyType::EsmExportImportedSpecifier
-  }
-
-  fn get_phase(&self) -> ImportPhase {
-    self.phase
-  }
-
-  fn get_attributes(&self) -> Option<&ImportAttributes> {
-    self.attributes.as_ref()
-  }
-
-  fn get_exports(
+impl ESMExportImportedSpecifierDependency {
+  pub(crate) fn get_exports_with_star_assignments(
     &self,
     mg: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
+    star_assignments: &OnceCell<StarExportAssignments>,
   ) -> Option<ExportsSpec> {
-    let mode = self.get_mode(mg, None, module_graph_cache, exports_info_artifact);
+    let mode = self.get_mode_inner(
+      mg,
+      module_graph_cache,
+      exports_info_artifact,
+      None,
+      Some(star_assignments),
+    );
+    self.get_exports_from_mode(mg, mode)
+  }
+
+  fn get_exports_from_mode(&self, mg: &ModuleGraph, mode: ExportMode) -> Option<ExportsSpec> {
     match mode {
       ExportMode::Missing | ExportMode::LazyMake => None,
       ExportMode::Unused(_) => {
@@ -1424,6 +1429,47 @@ impl Dependency for ESMExportImportedSpecifierDependency {
         })
       }
     }
+  }
+}
+
+#[cacheable_dyn]
+impl Dependency for ESMExportImportedSpecifierDependency {
+  fn id(&self) -> &DependencyId {
+    &self.id
+  }
+
+  fn loc(&self) -> Option<DependencyLocation> {
+    self.loc.clone()
+  }
+
+  fn range(&self) -> Option<DependencyRange> {
+    Some(self.range)
+  }
+
+  fn category(&self) -> &DependencyCategory {
+    &DependencyCategory::Esm
+  }
+
+  fn dependency_type(&self) -> &DependencyType {
+    &DependencyType::EsmExportImportedSpecifier
+  }
+
+  fn get_phase(&self) -> ImportPhase {
+    self.phase
+  }
+
+  fn get_attributes(&self) -> Option<&ImportAttributes> {
+    self.attributes.as_ref()
+  }
+
+  fn get_exports(
+    &self,
+    mg: &ModuleGraph,
+    module_graph_cache: &ModuleGraphCacheArtifact,
+    exports_info_artifact: &ExportsInfoArtifact,
+  ) -> Option<ExportsSpec> {
+    let mode = self.get_mode(mg, None, module_graph_cache, exports_info_artifact);
+    self.get_exports_from_mode(mg, mode)
   }
 
   fn get_module_evaluation_side_effects_state(
@@ -1578,11 +1624,10 @@ impl Dependency for ESMExportImportedSpecifierDependency {
     }
   }
 
-  fn lazy_until(&self) -> Option<LazyUntil> {
-    Some(if let Some(name) = &self.name {
-      LazyUntil::Id(name.clone())
-    } else {
-      LazyUntil::Fallback
+  fn lazy_role(&self) -> Option<LazyRole> {
+    Some(match &self.name {
+      Some(name) => LazyRole::NamedReexport(name.clone()),
+      None => LazyRole::StarReexport,
     })
   }
 }
@@ -1668,7 +1713,7 @@ fn determine_export_assignments(
   parent_module: &ModuleIdentifier,
   dependencies: &[DependencyId],
   additional_dependency: Option<DependencyId>,
-) -> (Vec<Atom>, Vec<usize>) {
+) -> StarExportAssignments {
   // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/dependencies/HarmonyExportImportedSpecifierDependency.js#L109
   // JS `Set` keeps insertion order, so use `IndexAtomSet` to match its behavior.
   let total_deps = dependencies.len() + usize::from(additional_dependency.is_some());
@@ -1713,7 +1758,7 @@ fn determine_export_assignments(
     dependency_indices.push(names.len());
   }
 
-  (names.into_iter().collect(), dependency_indices)
+  Arc::new((names, dependency_indices))
 }
 
 fn find_dependency_for_name<'a>(
@@ -1800,6 +1845,28 @@ fn render_used_name(used: Option<&UsedName>) -> String {
     None => "/* unused export */ undefined".to_string(),
     Some(UsedName::Normal(value_key)) if value_key.len() == 1 => value_key[0].to_string(),
     _ => unreachable!("export should only have one name"),
+  }
+}
+
+fn write_inline_dynamic_reexport_excluded_check(content: &mut String, values: &[Atom]) {
+  match values.len() {
+    0 => {}
+    1..=DYNAMIC_REEXPORT_INLINE_COMPARISON_THRESHOLD => {
+      content.push_str("if(");
+      for (index, item) in values.iter().enumerate() {
+        if index > 0 {
+          content.push_str(" && ");
+        }
+        content.push_str("__rspack_import_key !== ");
+        content.push_str(&rspack_util::json_stringify_str(item));
+      }
+      content.push_str(") ");
+    }
+    _ => {
+      content.push_str("if(");
+      content.push_str(&json_stringify(values));
+      content.push_str(".indexOf(__rspack_import_key) < 0) ");
+    }
   }
 }
 

@@ -9,14 +9,14 @@ import { getSwcLoaderOptions } from '../builtin-loader/swc';
 import type { Compilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
 import type { LoaderObject } from '../loader-runner';
+import { setMaxWorkers } from '../loader-runner/service';
 import type { Logger } from '../logging/Logger';
 import type { Module } from '../Module';
 import type { ResolveRequest } from '../Resolver';
-import { isNil } from '../util';
+import { deprecate, isNil } from '../util';
 import type { InputFileSystem } from '../util/fs';
 import type Hash from '../util/hash';
 import { parseResource } from '../util/identifier';
-import type { RspackOptionsNormalized } from './normalization';
 import type {
   Environment,
   Falsy,
@@ -571,6 +571,20 @@ export function serializeLoaderOptionsForCache(
   }
 }
 
+function serializeLoaderCacheVersion(
+  options: unknown,
+  version: string | undefined,
+): string | undefined {
+  const serializedOptions = serializeLoaderOptionsForCache(options);
+  if (serializedOptions === undefined) {
+    return undefined;
+  }
+  return JSON.stringify({
+    options: serializedOptions,
+    version,
+  });
+}
+
 function serializeBuiltinLoaderOptions(
   options: unknown,
   loader: string,
@@ -624,26 +638,22 @@ function createRawModuleRuleUsesImpl(
       isBuiltin = true;
     }
 
-    const optionsCacheKey =
-      options.loaderCache && use.cache
-        ? serializeLoaderOptionsForCache(fingerprintOptions)
+    const cacheConfig = normalizeLoaderCacheOptions(
+      use.cache,
+      `${path}[${index}].cache`,
+    );
+    const cacheVersion =
+      options.loaderCache && cacheConfig
+        ? serializeLoaderCacheVersion(fingerprintOptions, cacheConfig.version)
         : undefined;
     const codeFilter = createRawLoaderCodeFilter(
       use.codeFilter,
       `${path}[${index}].codeFilter`,
     );
-    const parallel = createRawLoaderParallel(use.parallel);
     const hasLoaderMetadata =
-      optionsCacheKey !== undefined ||
+      cacheVersion !== undefined ||
       codeFilter !== undefined ||
-      parallel !== undefined;
-    const metadata: RawLoaderMetadata | undefined = hasLoaderMetadata
-      ? {
-          optionsCacheKey,
-          codeFilter,
-          parallel,
-        }
-      : undefined;
+      Boolean(use.parallel);
     const { loader, ident } = resolveStringifyLoaders(
       use,
       `${path}[${index}]`,
@@ -652,6 +662,14 @@ function createRawModuleRuleUsesImpl(
       isFuncUse,
       isBuiltin,
     );
+    const parallel = createRawLoaderParallel(use.parallel);
+    const metadata: RawLoaderMetadata | undefined = hasLoaderMetadata
+      ? {
+          cacheVersion,
+          codeFilter,
+          parallel,
+        }
+      : undefined;
     return {
       loader,
       options: o,
@@ -659,6 +677,23 @@ function createRawModuleRuleUsesImpl(
       metadata,
     };
   });
+}
+
+function normalizeLoaderCacheOptions(
+  cache: RuleSetLoaderWithOptions['cache'],
+  configPath: string,
+): { version?: string } | undefined {
+  if (cache === undefined || cache === false) return undefined;
+  if (cache === true) return {};
+  if (typeof cache !== 'object' || cache === null || Array.isArray(cache)) {
+    throw new Error(`Expected a boolean or object at \`${configPath}\`.`);
+  }
+  if (cache.version !== undefined && typeof cache.version !== 'string') {
+    throw new Error(`Expected a string at \`${configPath}.version\`.`);
+  }
+  return {
+    version: cache.version,
+  };
 }
 
 function createRawLoaderCodeFilter(
@@ -677,15 +712,23 @@ function createRawLoaderParallel(
 ): RawLoaderMetadata['parallel'] {
   if (!parallel) return undefined;
   if (parallel === true) return true;
-  const { maxWorkers } = parallel;
-  if (
-    typeof maxWorkers === 'number' &&
-    maxWorkers !== 0 &&
-    !Number.isNaN(maxWorkers)
-  ) {
-    return { maxWorkers: Math.max(Math.trunc(maxWorkers), 1) };
+  if (typeof parallel === 'object') {
+    const { maxWorkers } = parallel;
+    if (maxWorkers !== undefined) {
+      deprecate(
+        '`Rule.use.parallel.maxWorkers` is deprecated. Use `parallel: true` and configure `rspack.setGlobalOptions({ workerPool: { maxWorkers } })` instead.',
+      );
+      if (
+        typeof maxWorkers === 'number' &&
+        maxWorkers !== 0 &&
+        Number.isFinite(maxWorkers)
+      ) {
+        setMaxWorkers(maxWorkers, true);
+      }
+    }
+    return true;
   }
-  return true;
+  return undefined;
 }
 
 function resolveStringifyLoaders(
@@ -748,25 +791,4 @@ function resolveStringifyLoaders(
     loader: obj.path + obj.query + obj.fragment,
     ident: definedIdent,
   };
-}
-
-export function isUseSourceMap(
-  devtool: RspackOptionsNormalized['devtool'],
-): boolean {
-  if (!devtool) {
-    return false;
-  }
-  return (
-    devtool.includes('source-map') &&
-    (devtool.includes('module') || !devtool.includes('cheap'))
-  );
-}
-
-export function isUseSimpleSourceMap(
-  devtool: RspackOptionsNormalized['devtool'],
-): boolean {
-  if (!devtool) {
-    return false;
-  }
-  return devtool.includes('source-map') && !isUseSourceMap(devtool);
 }

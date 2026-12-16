@@ -26,7 +26,7 @@ This option applies to:
 
 For example, emit resource files into the `assets` directory and keep their original filenames: `logo.png` becomes `assets/logo.png`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     assetModuleFilename: 'assets/[name][ext]',
@@ -38,7 +38,7 @@ For assets imported from data URIs, `[name]` and `[base]` are replaced with the 
 
 Use [rules[].generator.filename](/config/module-rules#rulesgenerator) to override the filename for a specific rule. Here, PNG files use `images/[name][ext]` instead of the global setting, so `logo.png` becomes `images/logo.png`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     assetModuleFilename: 'assets/[name][ext]',
@@ -67,7 +67,7 @@ Controls whether dynamically imported modules are emitted as separate async chun
 - `true`: Modules loaded via `import()` are split into independent async chunks. These chunks are emitted as separate files and are loaded on demand at runtime. This enables code splitting and keeps the initial bundle smaller.
 - `false`: Dynamically imported modules are bundled into existing chunks instead of being emitted as separate files. No additional async chunk files are generated.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     asyncChunks: false,
@@ -102,7 +102,7 @@ By default, injection occurs when either `import.meta.rspackVersion` or `import.
 - [`import.meta.rspackVersion`](/api/runtime-api/module-variables#importmetarspackversion): Inject version information.
 - [`import.meta.rspackUniqueId`](/api/runtime-api/module-variables#importmetarspackuniqueid): Inject the unique ID of the bundler.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     bundlerInfo: { force: true },
@@ -134,7 +134,7 @@ When this option is omitted, Rspack derives it from [`output.filename`](#outputf
 
 To choose a different template explicitly:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     chunkFilename: '[id].js',
@@ -148,7 +148,7 @@ See [Filename placeholders](/config/filename-placeholders) for more information.
 
 Usage as a function:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     chunkFilename: (pathData) => {
@@ -171,7 +171,7 @@ The default value of this option depends on the [`target`](/config/target) and [
 
 :::
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     chunkFormat: 'commonjs',
@@ -191,7 +191,7 @@ The default value of this option depends on the [`target`](/config/target) and [
 
 :::
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     chunkLoading: 'async-node',
@@ -206,7 +206,7 @@ export default {
 
 The global variable is used by Rspack for loading chunks.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     chunkLoadingGlobal: 'myCustomFunc',
@@ -221,7 +221,7 @@ export default {
 
 The Number of milliseconds before chunk request timed out.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     chunkLoadTimeout: 30000, // 30 seconds before chunk request timed out.
@@ -236,7 +236,7 @@ export default {
 
 Remove files from the output directory before emitting assets. Set `clean` to `true` to enable cleaning:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     clean: true, // Clean the output directory before emit.
@@ -246,7 +246,7 @@ export default {
 
 To preserve a path, use `clean.keep`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     clean: {
@@ -258,7 +258,7 @@ export default {
 
 Alternatively, match paths with a regular expression:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     clean: {
@@ -270,7 +270,7 @@ export default {
 
 For custom matching, return `true` from a function to keep a file:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     clean: {
@@ -291,7 +291,7 @@ Tells Rspack to check if to be emitted file already exists and has the same cont
 Rspack will not write output file when file already exists on disk with the same content.
 :::
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     compareBeforeEmit: false,
@@ -320,7 +320,7 @@ If `target` is `'web'`, Rspack will dynamically create `<script>` and `<link>` t
 
 For example, set [output.publicPath](#outputpublicpath) to `https://example.com/` and `output.crossOriginLoading` to `'anonymous'`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -365,7 +365,7 @@ For a string `output.filename`, Rspack replaces its `.js`, `.mjs`, or `.cjs` ext
 
 When using a function for JavaScript filenames, configure CSS filenames separately if you need named CSS assets:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: () => 'scripts/[name].js',
@@ -406,7 +406,7 @@ This option is only used when [`devtool`](/config/devtool) uses an option that r
 
 Customize the names used in each source map's `sources` array. This can be done by passing a template string or function. For example, when using `devtool: 'eval'`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     devtoolModuleFilenameTemplate:
@@ -433,7 +433,7 @@ The following substitutions are available in template strings
 
 Function templates receive the same fields in camel case on `info`, including the normalized `info.absoluteResourcePath` and `info.relativeResourcePath`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     devtoolModuleFilenameTemplate: (info) => {
@@ -461,7 +461,7 @@ For example, if you have 2 libraries, with namespaces `library1` and `library2`,
 
 List of chunk loading types enabled for use by entry points. Will be automatically filled by Rspack. Only needed when using a function as entry option and returning chunkLoading option from there.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     enabledChunkLoadingTypes: ['jsonp', 'require'],
@@ -476,7 +476,7 @@ export default {
 
 List of library types enabled for use by entry points.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     enabledLibraryTypes: ['module'],
@@ -491,7 +491,7 @@ export default {
 
 List of Wasm loading types enabled for use by entry points.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     enabledWasmLoadingTypes: ['fetch'],
@@ -572,7 +572,7 @@ In general, you do not need to configure this option manually. You would overrid
 
 Suppose `target` is set to `['web', 'es2018']`. In this case, Rspack will infer that `const` is supported and enable it by default. You can disable it by setting `output.environment.const: false`. The generated Rspack runtime will then use `var` declarations instead.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: ['web', 'es2018'],
   output: {
@@ -592,7 +592,7 @@ This option determines the name of each output bundle. The bundle is written to 
 
 For a single [`entry`](/config/entry) point, this can be a static name.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: 'bundle.js',
@@ -614,7 +614,7 @@ Rspack performs code splitting optimizations on user input code, which may inclu
 
 Use [Entry](/config/entry) name:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: '[name].bundle.js',
@@ -624,7 +624,7 @@ export default {
 
 Using internal chunk id:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: '[id].bundle.js',
@@ -634,7 +634,7 @@ export default {
 
 Using hashes generated from the generated content:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: '[contenthash].bundle.js',
@@ -644,7 +644,7 @@ export default {
 
 Combining multiple substitutions:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: '[name].[contenthash].bundle.js',
@@ -658,7 +658,7 @@ See [Filename placeholders](/config/filename-placeholders) for more information.
 
 Using the function to return the filename:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: (pathData) => {
@@ -691,7 +691,7 @@ The return value of your entry point will be assigned to the global object using
 
 For example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -718,7 +718,7 @@ The encoding to use when generating the hash. Using `'base64'` for filenames mig
 
 The prefix length of the hash digest to use, see [Hash length](/config/filename-placeholders#hash-length) for more details.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     hashDigestLength: 8,
@@ -733,7 +733,7 @@ export default {
 
 The hashing algorithm to use.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     hashFunction: 'xxhash64',
@@ -757,7 +757,7 @@ Customize the filenames of hot update chunks. See [`output.filename`](#outputfil
 
 The only placeholders allowed here are `[id]` and `[fullhash]`. For example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     hotUpdateChunkFilename: '[id].[fullhash].hot-update.js',
@@ -798,7 +798,7 @@ Typically you don't need to change `output.hotUpdateMainFilename`.
 
 Tells Rspack to add [IIFE](https://developer.mozilla.org/en-US/docs/Glossary/IIFE) wrapper around emitted code.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     iife: true,
@@ -813,7 +813,7 @@ export default {
 
 The name of the native `import()` function. Can be used for polyfilling, e.g. with [`dynamic-import-polyfill`](https://github.com/GoogleChromeLabs/dynamic-import-polyfill).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     importFunctionName: '__import__',
@@ -828,7 +828,7 @@ export default {
 
 The name of the native `import.meta` object (can be exchanged for a polyfill).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     importMetaName: 'pseudoImport.meta',
@@ -844,7 +844,7 @@ Output a library exposing the exports of your entry point.
 
 Let's take a look at an example.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: './src/index.js',
   output: {
@@ -874,7 +874,7 @@ In the above example, we're passing a single entry file to `entry`, however, Rsp
 
 1. If you provide an `array` as the `entry` point, only the last one in the array will be exposed.
 
-   ```js title="rspack.config.mjs"
+   ```js filename="rspack.config.mjs"
    export default {
      entry: ['./src/a.js', './src/b.js'], // only exports in b.js will be exposed
      output: {
@@ -885,7 +885,7 @@ In the above example, we're passing a single entry file to `entry`, however, Rsp
 
 2. If an `object` is provided as the `entry` point, all entries can be exposed using the `array` syntax of `library`:
 
-   ```js title="rspack.config.mjs"
+   ```js filename="rspack.config.mjs"
    export default {
      entry: {
        a: './src/a.js',
@@ -919,7 +919,7 @@ Use a container(defined in global space) for calling `define`/`require` function
 Note that the value of `amdContainer` **must be** set as a global variable.
 :::
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -942,7 +942,7 @@ Specify a name for the library.
 
 - **Type:** `string | string[] | {amd?: string, commonjs?: string, root?: string | string[]}`
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -968,7 +968,7 @@ These options assign the return value of the entry point (e.g. whatever the entr
 
 ##### type: 'var'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -990,7 +990,7 @@ MyLibrary.doSomething();
 
 ##### type: 'assign'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1011,7 +1011,7 @@ Be aware that if `MyLibrary` isn't defined earlier your library will be set in g
 
 ##### type: 'assign-properties'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1046,7 +1046,7 @@ These options assign the return value of the entry point (e.g. whatever the entr
 
 ##### type: 'this'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1069,7 +1069,7 @@ MyLibrary.doSomething(); // if `this` is window
 
 ##### type: 'window'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1090,7 +1090,7 @@ window.MyLibrary.doSomething();
 
 ##### type: 'global'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1111,7 +1111,7 @@ global.MyLibrary.doSomething();
 
 ##### type: 'commonjs'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1142,7 +1142,7 @@ Choose the output format based on how consumers load your library. For example, 
 
 We recommend `'modern-module'` for ESM libraries.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: { type: 'modern-module' },
@@ -1167,7 +1167,7 @@ To let consumers import the library by its package name, configure the package e
 
 The `'module'` type also builds ESM libraries, but we no longer recommend it for general use. It is mainly for compatibility with existing webpack projects that use `library.type: 'module'`. Leave [`output.library.name`](#outputlibraryname) unset when using this type.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: { type: 'module' },
@@ -1179,7 +1179,7 @@ The `'module'` library type does not preserve ESM live bindings for exports from
 
 ##### type: 'commonjs2'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1206,7 +1206,7 @@ Wondering the difference between CommonJS and CommonJS2 is? While they are simil
 
 ##### type: 'commonjs-static'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1270,7 +1270,7 @@ AMD modules require that the entry chunk (e.g. the first script loaded by the `<
 
 With the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1309,7 +1309,7 @@ This bundle will not work as expected, or not work at all (in the case of the al
 
 ##### type: 'amd-require'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1332,7 +1332,7 @@ This exposes your library under all the module definitions, allowing it to work 
 
 In this case, you need the `library.name` property to name your module:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1359,7 +1359,7 @@ And finally the output is:
 
 Note that omitting `library.name` will result in the assignment of all properties returned by the entry point be assigned directly to the root object, as documented under the [object assignment section](#expose-via-object-assignment). Example:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1387,7 +1387,7 @@ The output will be:
 
 You may specify an object for `library.name` for differing names per targets:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1408,7 +1408,7 @@ This will expose your library as a [`System.register`](https://github.com/system
 
 System modules require that a global variable `System` is present in the browser when the Rspack bundle is executed. Compiling to `System.register` format allows you to `System.import('/bundle.js')` without additional configuration and has your Rspack bundle loaded into the System module registry.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1450,7 +1450,7 @@ System.register(
 
 **type: 'jsonp'**
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1478,7 +1478,7 @@ Specify which export should be exposed as a library.
 
 It is `undefined` by default, which will export the whole (namespace) object. The examples below demonstrate the effect of this configuration when using [`output.library.type: 'var'`](#type-var).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1499,7 +1499,7 @@ var MyLibrary = _entry_return_.default;
 
 You can pass an array to `output.library.export` as well, it will be interpreted as a path to a module to be assigned to the library name:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1526,7 +1526,7 @@ Add a comment in the UMD wrapper.
 
 To insert the same comment for each `umd` type, set `auxiliaryComment` to a string:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   mode: 'development',
   output: {
@@ -1559,7 +1559,7 @@ which will yield the following:
 
 For fine-grained control, pass an object:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   mode: 'development',
   output: {
@@ -1584,7 +1584,7 @@ export default {
 
 When using `output.library.type: "umd"`, setting `output.library.umdNamedDefine` to `true` will name the AMD module of the UMD build. Otherwise, an anonymous `define` is used.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1620,7 +1620,7 @@ import { formatDate } from 'my-lib/utils';
 
 List the source file for each import path in `entry` so Rspack preserves the exports of both files. Set `preserveModules` to the absolute path of `src` to emit modules at their paths relative to that directory.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1647,7 +1647,7 @@ src/utils/formatDate.js  → dist/utils/formatDate.mjs
 
 In `package.json`, use `exports` to specify which output file each import path loads.
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "my-lib",
   "exports": {
@@ -1672,7 +1672,7 @@ In `package.json`, use `exports` to specify which output file each import path l
 
 Set to `true` to emit JavaScript as ES modules (ESM). When building a library, setting [`output.library.type`](#outputlibrarytype) to `'module'` or `'modern-module'` enables this option automatically.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     module: true,
@@ -1702,7 +1702,7 @@ The output directory as an **absolute** path.
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1715,7 +1715,7 @@ export default {
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 const path = require('node:path');
 
 module.exports = {
@@ -1750,7 +1750,7 @@ Controls whether Rspack adds module-related comments to the generated bundle. Th
 
 For example, enabling `pathinfo`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     pathinfo: true,
@@ -1779,7 +1779,7 @@ Set the base URL path prefix for bundled static assets (such as JS, CSS, images,
 
 For example, `'web'` and `'webworker'` targets default to `'auto'`, while `'node'` defaults to an empty string. With an empty string, asset URLs have no additional prefix.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     publicPath: '/assets/',
@@ -1796,7 +1796,7 @@ See [Asset base path](/guide/features/asset-base-path) for more details.
 
 Sets the `type` attribute on `<script>` tags that the Rspack runtime creates to load async chunks. When set to `false`, the runtime omits the attribute. To configure the entry scripts in generated HTML, use [`HtmlRspackPlugin.scriptLoading`](/plugins/html-rspack-plugin#scriptloading).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     scriptType: 'module',
@@ -1820,7 +1820,7 @@ The `[name]`, `[id]`, `[fullhash]` and `[chunkhash]` substitutions from [`output
 
 Handle error in module loading as per ECMAScript Modules spec at a performance cost.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     strictModuleErrorHandling: true,
@@ -1843,7 +1843,7 @@ Controls [Trusted Types](https://web.dev/trusted-types) compatibility. When enab
 
 It is disabled by default (no compatibility, script URLs are strings). Set it to `true` to enable Trusted Types with a policy name derived from [`output.uniqueName`](#outputuniquename).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     trustedTypes: true,
@@ -1860,7 +1860,7 @@ The name of the Trusted Types policy created by Rspack to serve bundle chunks. U
 
 If `policyName` is omitted, Rspack derives it from [`output.uniqueName`](#outputuniquename), replacing unsupported characters with `_`. If the derived name is empty, it falls back to `'rspack'`. The string shorthand `trustedTypes: 'my-policy'` is equivalent to setting `trustedTypes.policyName`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     trustedTypes: {
@@ -1877,7 +1877,7 @@ export default {
 
 Determine whether to proceed with loading in anticipation that [`require-trusted-types-for 'script'`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Security-Policy/require-trusted-types-for) has not been enforced or to immediately fail when the call to `trustedTypes.createPolicy(...)` fails due to the policy name being absent from the CSP `trusted-types` list or being a duplicate.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     trustedTypes: {
@@ -1907,7 +1907,7 @@ This option is used to identify a unique name for the current build. It mainly h
 
 To override the default value:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     uniqueName: 'my-package-xyz',
@@ -1936,7 +1936,7 @@ Examples with otherwise default output settings:
 
 To override the inferred method:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     wasmLoading: 'fetch',
@@ -1953,7 +1953,7 @@ Controls whether the WebAssembly loading code in the Rspack runtime falls back t
 
 Set this option to `false` to omit the fallback code from the Rspack runtime when your server always serves WebAssembly files with the correct MIME type.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     wasmStreamingFallback: false,
@@ -1968,7 +1968,7 @@ export default {
 
 Specifies the filename of WebAssembly modules. It should be provided as a relative path within the `output.path` directory
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     webassemblyModuleFilename: '[contenthash:8].wasm',
@@ -2000,7 +2000,7 @@ For module-format chunks, Rspack uses `'import'` when `output.environment.dynami
 
 To disable worker chunk loading explicitly:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     workerChunkLoading: false,
@@ -2017,7 +2017,7 @@ Set a public path for Worker, defaults to value of [output.publicPath](#outputpu
 
 With the default Worker URL handling, relative Worker URLs resolve against the [Base URI](/guide/features/asset-base-path#base-uri) used by the Rspack runtime.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     workerPublicPath: '/workerPublicPath2/',
@@ -2034,7 +2034,7 @@ Sets how workers load WebAssembly modules. Defaults to `output.wasmLoading`.
 
 Set to `false` to disable WebAssembly loading inside workers:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     workerWasmLoading: false,

@@ -8,6 +8,7 @@ fn main() {
     swc_core::common::FileName::Custom("test.js".to_string()),
     source,
     Default::default(),
+    None,
     None::<&dyn Fn(&swc_core::common::comments::SingleThreadedComments)>,
   );
 

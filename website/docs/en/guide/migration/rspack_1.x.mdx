@@ -78,7 +78,7 @@ The default value of [module.parser.javascript.exportsPresence](/config/module-p
 
 If you want to restore the old behavior, you can explicitly set it to `auto`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -98,7 +98,7 @@ export default {
 
 The default value of [module.parser.javascript.requireAlias](/config/module-parser#javascriptrequirealias) changed from `true` to `false`. If your code relies on renamed `require` calls being parsed and bundled, explicitly enable it:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -114,7 +114,7 @@ export default {
 
 In Rspack 2.0, `builtin:swc-loader` no longer supports reading `.swcrc` files. Move your SWC configuration into the loader options in `rspack.config.js`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -141,7 +141,7 @@ export default {
 
 The `rspackExperiments.collectTypeScriptInfo` option of `builtin:swc-loader` has been removed. Use [collectTypeScriptInfo](/guide/builtin-loaders/swc-loader#collecttypescriptinfo) to control TypeScript information collection:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -163,7 +163,7 @@ export default {
 
 The `rspackExperiments.import` option of `builtin:swc-loader` has been moved to the top-level [transformImport](/guide/builtin-loaders/swc-loader#transformimport) option. `rspackExperiments.import` is still supported as a deprecated alias in Rspack 2.0, but you should migrate to `transformImport` to avoid future breakage:
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -196,7 +196,7 @@ export default {
 
 In Rspack 2.0, the `targets` configuration for `builtin:swc-loader`, `builtin:lightningcss-loader`, and `rspack.LightningCssMinimizerRspackPlugin` now defaults to the [target](/config/target) configuration. If you need different targets, configure them in the loader or plugin options:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   module: {
@@ -224,7 +224,7 @@ After enabling it, you can choose one of these entry points depending on your co
 - Use [module.parser.javascript.pureFunctions](/config/module-parser#javascriptpurefunctions) to manually mark top-level exported functions in matched third-party modules such as packages in `node_modules`.
 - Use `/*#__NO_SIDE_EFFECTS__*/` on function definitions when you can modify the source code directly.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     pureFunctions: true,
@@ -257,7 +257,7 @@ For more details, see the [pureFunctions section](/guide/optimization/tree-shaki
 
 The default value of [output.chunkLoadingGlobal](/config/output#outputchunkloadingglobal) changed from `webpackChunk${output.uniqueName}` to `rspackChunk${output.uniqueName}`. If your application depends on the old name, configure it explicitly:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     chunkLoadingGlobal: 'webpackChunkMyApp',
@@ -269,7 +269,7 @@ export default {
 
 The default value of [output.hotUpdateGlobal](/config/output#outputhotupdateglobal) changed from `webpackHotUpdate${output.uniqueName}` to `rspackHotUpdate${output.uniqueName}`. If your application depends on the old name, configure it explicitly:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     hotUpdateGlobal: 'webpackHotUpdateMyApp',
@@ -281,7 +281,7 @@ export default {
 
 The default value of [output.bundlerInfo.force](/config/output#outputbundlerinfo) changed from `true` to `false`. In Rspack 2.0, `__rspack_version__` and `__rspack_unique_id__` are injected on demand by default instead of always being added as [Rspack runtime modules](/misc/glossary#rspack-runtime-module). If your application depends on the previous always-injected behavior, configure it explicitly:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     bundlerInfo: {
@@ -295,7 +295,7 @@ export default {
 
 The fallback value of [output.trustedTypes.policyName](/config/output#outputtrustedtypes) changed from `'webpack'` to `'rspack'`. `policyName` still defaults to `output.uniqueName`, and the fallback is only used when `uniqueName` is not set. If your project relies on the old fallback, update your CSP configuration or set it explicitly:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     trustedTypes: {
@@ -343,7 +343,7 @@ const statsData = stats.toJson({
 
 The top-level `profile` configuration and `stats.profile` configuration have been removed. Use [Rsdoctor](/guide/diagnostics/use-rsdoctor) for performance analysis:
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
 -  profile: true,
   stats: {
@@ -358,7 +358,7 @@ export default {
 
 The `rspack.EsmLibraryPlugin` plugin has been removed. Configure [output.library](/config/output#outputlibrary) to generate ESM output:
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 -import { EsmLibraryPlugin } from '@rspack/core';
 
 export default {
@@ -383,7 +383,7 @@ The `getHooks` method on `HtmlRspackPlugin`, `RsdoctorPlugin`, and `RuntimePlugi
 
 The `sri` configuration of [HtmlRspackPlugin](/plugins/html-rspack-plugin) has been removed. If you need SRI functionality, use the [SubresourceIntegrityPlugin](/plugins/subresource-integrity-plugin) plugin.
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.HtmlRspackPlugin({
@@ -409,7 +409,7 @@ The following [LightningCssMinimizerRspackPlugin](/plugins/lightning-css-minimiz
 
 Rspack 2.0 no longer includes `.wasm` in the default [resolve.extensions](/config/resolve#resolveextensions) used for JavaScript requests. That means extension-less requests such as `import './module'` or `require('./module')` no longer try `./module.wasm` by default, while explicit imports like `import './module.wasm'` are not affected. If you need the previous behavior, add `.wasm` back to the corresponding `resolve.byDependency` entries:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     byDependency: {
@@ -428,7 +428,7 @@ export default {
 
 Rspack 2.0 no longer includes `webpack` in the default CSS `@import` resolve conditions. If you need the previous behavior, add `webpack` back explicitly:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     byDependency: {
@@ -451,7 +451,7 @@ The default value of the [devtool](/config/devtool) option has changed:
 
 If you need source maps in production, set `devtool` to `source-map` or `hidden-source-map`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isProd = process.env.NODE_ENV === 'production';
 
 export default {
@@ -468,7 +468,7 @@ The following deprecated properties have been removed from Rspack runtime module
 
 If you used these properties in custom plugins, update your code as follows:
 
-```diff title="my-plugin.js"
+```diff filename="my-plugin.js"
 class MyPlugin {
   apply(compiler) {
     compiler.hooks.compilation.tap('MyPlugin', (compilation) => {
@@ -504,7 +504,7 @@ The [resolve.roots](/config/resolve#resolveroots) configuration default value ch
 
 In Rspack 1.x, `resolve.roots` implicitly included the project `context`, so the following CSS import could be resolved as `<context>/node_modules/lib/style.css`:
 
-```css title="styles.css"
+```css filename="styles.css"
 @import '/node_modules/lib/style.css';
 ```
 
@@ -512,14 +512,14 @@ In Rspack 2.0, this implicit behavior has been removed to align with standard mo
 
 Use a package request or a relative path instead:
 
-```css title="styles.css"
+```css filename="styles.css"
 @import 'lib/style.css';
 @import '../node_modules/lib/style.css';
 ```
 
 If you do rely on the previous behavior, add the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     roots: [import.meta.dirname],
@@ -545,7 +545,7 @@ The `@module-federation/runtime-tools` package has changed from `dependencies` t
 
 `experiments.css` has been removed. CSS processing capability is now available by default, but you still need to configure the corresponding `type` in `module.rules` to enable it:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -570,7 +570,7 @@ Available `type` options:
 
 The default value of [experiments.asyncWebAssembly](/config/experiments#experimentsasyncwebassembly) changed from `false` to `true`. Files with the `.wasm` extension will now be handled using the built-in `webassembly/async` rule. If you don't need this feature, you can explicitly disable it:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     asyncWebAssembly: false,

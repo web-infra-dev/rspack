@@ -18,7 +18,7 @@ Use a debug or profiling package at this version or later (standard release pack
 
 If your project depends on `@rspack/core` directly, replace it with the debug package at the same version. For example, change `2.3.0` to `npm:@rspack-debug/core@2.3.0`:
 
-```diff title="package.json"
+```diff filename="package.json"
  {
    "devDependencies": {
 -    "@rspack/core": "2.3.0"
@@ -33,7 +33,7 @@ Keep the dependency in its original section (`dependencies` or `devDependencies`
 
 If your project uses Rspack indirectly through a higher-level tool such as Rsbuild, add a package manager override for `@rspack/core`. For pnpm, add this configuration to `package.json`:
 
-```json title="package.json"
+```json filename="package.json"
 {
   "pnpm": {
     "overrides": {

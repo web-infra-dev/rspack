@@ -2,6 +2,7 @@
 
 mod browserslist_target;
 mod builder_context;
+mod cache_lifecycle_plugin;
 mod devtool;
 mod externals;
 mod target;
@@ -32,10 +33,12 @@ macro_rules! expect {
 
 use std::{
   borrow::Cow,
+  num::NonZeroU32,
   sync::{Arc, LazyLock},
 };
 
 use builder_context::BuiltinPluginOptions;
+use cache_lifecycle_plugin::CacheLifecyclePlugin;
 use derive_more::Debug;
 use devtool::DevtoolFlags;
 use externals::ExternalsPresets;
@@ -50,13 +53,14 @@ use rspack_core::{
   JavascriptParserCommonjsExportsOption, JavascriptParserCommonjsOptions, JavascriptParserOptions,
   JavascriptParserOrder, JavascriptParserUrl, JavascriptParserWorkerOptions, JsonGeneratorOptions,
   JsonParserOptions, LibraryName, LibraryNonUmdObject, LibraryOptions, LibraryType,
-  MangleExportsOption, Mode, ModuleNoParseRules, ModuleOptions, ModuleRule, ModuleRuleEffect,
-  ModuleRuleMatcher, ModuleType, NewCacheOptions, NodeDirnameOption, NodeFilenameOption,
-  NodeGlobalOption, NodeOption, Optimization, OutputOptions, ParseOption, ParserOptions,
-  ParserOptionsMap, PathInfo, PathMatcher, PrintlnInfrastructureLogSink, PublicPath, Resolve,
-  ResolverFactory, RuleSetCondition, RuleSetLogicalConditions, SideEffectOption, SnapshotOptions,
-  SnapshotStrategyOptions, StatsOptions, TrustedTypes, UsedExportsOption, WasmLoading,
-  WasmLoadingType, create_cache, incremental::IncrementalOptions, runtime_mode::RuntimeMode,
+  MangleExportsOption, MemoryCacheGenerations, Mode, ModuleIdsOption, ModuleNoParseRules,
+  ModuleOptions, ModuleRule, ModuleRuleEffect, ModuleRuleMatcher, ModuleType, NodeDirnameOption,
+  NodeFilenameOption, NodeGlobalOption, NodeOption, Optimization, OutputOptions, ParseOption,
+  ParserOptions, ParserOptionsMap, PathInfo, PathMatcher, PrintlnInfrastructureLogSink, PublicPath,
+  Resolve, ResolverFactory, RuleSetCondition, RuleSetLogicalConditions, SideEffectOption,
+  SnapshotOptions, SnapshotStrategyOptions, StatsOptions, TrustedTypes, UsedExportsOption,
+  WasmLoading, WasmLoadingType, create_cache, incremental::IncrementalOptions,
+  runtime_mode::RuntimeMode,
 };
 use rspack_error::{Error, Result};
 use rspack_fs::{IntermediateFileSystem, NativeFileSystem, ReadableFileSystem, WritableFileSystem};
@@ -480,13 +484,15 @@ impl CompilerBuilder {
     ));
 
     let compiler_context = CURRENT_COMPILER_CONTEXT.try_with(|v| v.clone()).ok();
-
-    let infrastructure_log_sink = Arc::new(PrintlnInfrastructureLogSink);
     let cache = Arc::new(create_cache(
       &compiler_options,
       input_filesystem.clone(),
-      infrastructure_log_sink.clone(),
+      Arc::new(PrintlnInfrastructureLogSink),
     ));
+    if cache.is_enabled() {
+      // Run after other done and failed taps that also use i32::MAX.
+      plugins.push(Box::new(CacheLifecyclePlugin::default()));
+    }
 
     Ok(Compiler::new(
       Arc::default(),
@@ -501,7 +507,6 @@ impl CompilerBuilder {
       compiler_context,
       Arc::new(platform),
       cache,
-      infrastructure_log_sink,
     ))
   }
 }
@@ -983,7 +988,10 @@ impl CompilerOptionsBuilder {
     let bail = d!(self.bail.take(), false);
     let cache = d!(self.cache.take(), {
       if development {
-        CacheOptions::Memory { max_generations: 1 }
+        const DEFAULT_MAX_GENERATIONS: NonZeroU32 = NonZeroU32::new(5).expect("5 is non-zero");
+        CacheOptions::Memory {
+          max_generations: MemoryCacheGenerations::Finite(DEFAULT_MAX_GENERATIONS),
+        }
       } else {
         CacheOptions::Disabled
       }
@@ -1047,6 +1055,8 @@ impl CompilerOptionsBuilder {
     )?;
 
     // apply devtool plugin
+    let devtool_value =
+      (devtool != Devtool::False).then(|| rspack_core::DevtoolOptions::String(devtool.to_string()));
     let devtool_flags = DevtoolFlags::from(devtool);
     if devtool_flags.source_map() {
       let hidden = devtool_flags.hidden();
@@ -1335,6 +1345,7 @@ impl CompilerOptionsBuilder {
 
     Ok(CompilerOptions {
       name,
+      devtool: devtool_value,
       context,
       output,
       mode,
@@ -3384,7 +3395,17 @@ impl From<Optimization> for OptimizationOptionsBuilder {
       avoid_entry_iife: Some(value.avoid_entry_iife),
       remove_empty_chunks: None,
       merge_duplicate_chunks: None,
-      module_ids: None,
+      module_ids: Some(
+        match value.module_ids {
+          ModuleIdsOption::False => "false",
+          ModuleIdsOption::Named => "named",
+          ModuleIdsOption::Natural => "natural",
+          ModuleIdsOption::Deterministic => "deterministic",
+          ModuleIdsOption::CompactHashed => "compact-hashed",
+          ModuleIdsOption::Hashed => "hashed",
+        }
+        .to_string(),
+      ),
       chunk_ids: None,
       minimize: None,
       minimizer: None,
@@ -3595,7 +3616,7 @@ impl OptimizationOptionsBuilder {
     }
     let module_ids = w!(self.module_ids, {
       if production {
-        "deterministic".to_string()
+        "compact-hashed".to_string()
       } else if development {
         "named".to_string()
       } else {
@@ -3643,7 +3664,7 @@ impl OptimizationOptionsBuilder {
 
     let chunk_ids = w!(self.chunk_ids, {
       if production {
-        "deterministic".to_string()
+        "compact-hashed".to_string()
       } else if development {
         "named".to_string()
       } else {
@@ -3820,6 +3841,7 @@ impl OptimizationOptionsBuilder {
       used_exports,
       inner_graph,
       mangle_exports,
+      module_ids: ModuleIdsOption::from(module_ids.as_str()),
       inline_exports,
       concatenate_modules,
       avoid_entry_iife,
@@ -3837,8 +3859,6 @@ pub struct ExperimentsBuilder {
   future_defaults: Option<bool>,
   /// Whether to enable css.
   css: Option<bool>,
-  /// Whether to enable the new cache implementation.
-  new_cache: Option<NewCacheOptions>,
   /// Whether to enable async web assembly.
   async_web_assembly: Option<bool>,
   /// Whether to enable defer import.
@@ -3855,7 +3875,6 @@ impl From<Experiments> for ExperimentsBuilder {
     ExperimentsBuilder {
       future_defaults: None,
       css: Some(value.css),
-      new_cache: Some(value.new_cache),
       async_web_assembly: None,
       defer_import: Some(value.defer_import),
       source_import: Some(value.source_import),
@@ -3870,7 +3889,6 @@ impl From<&mut ExperimentsBuilder> for ExperimentsBuilder {
     ExperimentsBuilder {
       future_defaults: value.future_defaults.take(),
       css: value.css.take(),
-      new_cache: value.new_cache.take(),
       async_web_assembly: value.async_web_assembly.take(),
       defer_import: value.defer_import.take(),
       source_import: value.source_import.take(),
@@ -3890,16 +3908,6 @@ impl ExperimentsBuilder {
   /// Set whether to enable css.
   pub fn css(&mut self, css: bool) -> &mut Self {
     self.css = Some(css);
-    self
-  }
-
-  /// Set whether to enable the new cache implementation.
-  pub fn new_cache(&mut self, new_cache: bool) -> &mut Self {
-    self.new_cache = Some(if new_cache {
-      NewCacheOptions::all()
-    } else {
-      NewCacheOptions::default()
-    });
     self
   }
 
@@ -3937,7 +3945,6 @@ impl ExperimentsBuilder {
 
     Ok(Experiments {
       css: d!(self.css, false),
-      new_cache: d!(self.new_cache, NewCacheOptions::default()),
       defer_import: d!(self.defer_import, false),
       source_import: d!(self.source_import, false),
       pure_functions: d!(self.pure_functions, _production),

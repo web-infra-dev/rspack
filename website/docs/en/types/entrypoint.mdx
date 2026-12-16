@@ -12,6 +12,7 @@ type Entrypoint = {
     loc?: string | RealDependencyLocation;
   }>;
   readonly childrenIterable: ChunkGroup[];
+  readonly parentsIterable: ChunkGroup[];
   isInitial(): boolean; // whether this chunk group will be loaded on initial page load
   getFiles(): string[]; // the files contained this chunk group
   getParents(): ChunkGroup[]; // returns the parent chunk groups

@@ -13,23 +13,22 @@ import { memo } from 'react';
 import { useI18n } from '../../../i18n';
 import styles from './index.module.scss';
 
-// Benchmark data for different cases
-// Unit: second
-// From: https://github.com/rstackjs/build-tools-performance
+// Cold startup, cold build, and HMR times in seconds. The Rspack row uses Rspack CLI.
+// https://github.com/rstackjs/build-tools-performance/blob/950164f9274da08ce24c86d20bf9382252f70342/README.md#react-dashboard
 const BENCHMARK_DATA: BenchmarkData = {
   rspack: {
     label: 'Rspack',
     metrics: [
       {
-        time: 1.36,
+        time: 2.748,
         desc: 'dev',
       },
       {
-        time: 3.35,
+        time: 7.921,
         desc: 'build',
       },
       {
-        time: 0.16,
+        time: 0.115,
         desc: 'hmr',
       },
     ],
@@ -38,15 +37,15 @@ const BENCHMARK_DATA: BenchmarkData = {
     label: 'Vite',
     metrics: [
       {
-        time: 6.5,
+        time: 10.802,
         desc: 'dev',
       },
       {
-        time: 1.98,
+        time: 5.635,
         desc: 'build',
       },
       {
-        time: 0.13,
+        time: 0.127,
         desc: 'hmr',
       },
     ],
@@ -55,15 +54,15 @@ const BENCHMARK_DATA: BenchmarkData = {
     label: 'webpack',
     metrics: [
       {
-        time: 21.4,
+        time: 11.257,
         desc: 'dev',
       },
       {
-        time: 28.1,
+        time: 70.185,
         desc: 'build',
       },
       {
-        time: 2.78,
+        time: 0.573,
         desc: 'hmr',
       },
     ],
@@ -82,7 +81,7 @@ export const Benchmark = memo(() => {
         <BaseBenchmark data={BENCHMARK_DATA} />
         <div className="flex flex-col items-center self-stretch">
           <a
-            href="https://github.com/rstackjs/build-tools-performance"
+            href="https://github.com/rstackjs/build-tools-performance#react-dashboard"
             target="_blank"
             className={styles.button}
             rel="noreferrer"

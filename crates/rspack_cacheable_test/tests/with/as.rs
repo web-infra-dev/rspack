@@ -1,5 +1,4 @@
-use std::path::PathBuf;
-
+use camino::Utf8PathBuf as PathBuf;
 use rspack_cacheable::{
   ContextGuard, Result, enable_cacheable as cacheable,
   with::{As, AsConverter},
@@ -13,7 +12,7 @@ struct CacheableData(String);
 
 impl AsConverter<UnCacheableData> for CacheableData {
   fn serialize(data: &UnCacheableData, _guard: &ContextGuard) -> Result<Self> {
-    Ok(Self(data.0.to_string_lossy().to_string()))
+    Ok(Self(data.0.as_str().to_string()))
   }
   fn deserialize(self, _guard: &ContextGuard) -> Result<UnCacheableData> {
     Ok(UnCacheableData(PathBuf::from(&self.0)))

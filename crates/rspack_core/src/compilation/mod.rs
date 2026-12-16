@@ -32,7 +32,7 @@ use std::{
   hash::{BuildHasherDefault, Hash},
   mem,
   sync::{
-    Arc, Weak,
+    Arc, OnceLock, Weak,
     atomic::{AtomicBool, AtomicU32, Ordering},
   },
 };
@@ -46,7 +46,7 @@ use rspack_cacheable::{
   with::{AsOption, AsPreset, AsVec},
 };
 use rspack_collections::{Identifier, IdentifierDashMap, IdentifierMap, IdentifierSet};
-use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
+use rspack_error::{Diagnostic, Result, Severity, ToStringResultToRspackResultExt};
 use rspack_fs::{IntermediateFileSystem, ReadableFileSystem, WritableFileSystem};
 use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
@@ -68,23 +68,23 @@ pub use self::{
   runtime_requirements::RuntimeRequirementsPass,
 };
 use crate::{
-  AsyncModulesArtifact, BindingCell, BoxModule, BuildChunkGraphArtifact, CacheCount, CacheOptions,
+  AsyncModulesArtifact, BindingCell, BoxModule, BuildChunkGraphArtifact, CacheOptions,
   CgcRuntimeRequirementsArtifact, CgmHashArtifact, CgmRuntimeRequirementsArtifact, Chunk,
   ChunkByUkey, ChunkContentHash, ChunkGraph, ChunkGroupByUkey, ChunkGroupUkey, ChunkHashesArtifact,
   ChunkKind, ChunkNamedIdArtifact, ChunkRenderArtifact, ChunkRenderCacheArtifact,
-  ChunkRenderResult, ChunkUkey, CircularModulesInfo, CodeGenerateCacheArtifact, CodeGenerationJob,
-  CodeGenerationResult, CodeGenerationResultBuilder, CodeGenerationResults, CompilationLogger,
-  CompilationLogging, CompilerOptions, CompilerPlatform, ConcatenationScope,
-  DependenciesDiagnosticsArtifact, Dependency, DependencyId, DependencyRef, DependencyTemplate,
-  DependencyTemplateType, DependencyType, Entry, EntryData, EntryOptions, EntryRuntime, Entrypoint,
-  ExecuteModuleId, ExportsInfoArtifact, ExternalModuleChunkConditionHook, FileSystemInfo, Filename,
-  ImportPhase, ImportVarMap, ImportedByDeferModulesArtifact, LoaderBuildDependenciesCache,
-  ModuleFactory, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact,
-  ModuleStaticCache, PathData, ProcessRuntimeRequirementsCacheArtifact, ReferencedExport,
-  ResolverFactory, RuntimeGlobals, RuntimeKeyMap, RuntimeMode, RuntimeModule,
-  RuntimeProxyMetadataArtifact, RuntimeSpec, RuntimeSpecMap, RuntimeTemplate, SharedPluginDriver,
-  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, SourceType, Stats, StatsContext,
-  StealCell, ValueCacheVersions,
+  ChunkRenderResult, ChunkUkey, CircularModulesInfo, CodeGenerationJob, CodeGenerationResult,
+  CodeGenerationResultBuilder, CodeGenerationResults, CompilationLogger, CompilationLogging,
+  CompilerOptions, CompilerPlatform, ConcatenationScope, DependenciesDiagnosticsArtifact,
+  Dependency, DependencyId, DependencyRef, DependencyTemplate, DependencyTemplateType,
+  DependencyType, Entry, EntryData, EntryOptions, EntryRuntime, Entrypoint, ExecuteModuleId,
+  ExportsInfoArtifact, ExternalModuleChunkConditionHook, FileSystemInfo, Filename, ImportPhase,
+  ImportVarMap, ImportedByDeferModulesArtifact, LoaderBuildDependenciesCache, ModuleFactory,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact, ModuleStaticCache,
+  PathData, ProcessRuntimeRequirementsCacheArtifact, ReferencedExport, ResolverFactory,
+  RuntimeGlobals, RuntimeKeyMap, RuntimeMode, RuntimeModule, RuntimeProxyMetadataArtifact,
+  RuntimeSpec, RuntimeSpecMap, RuntimeTemplate, SharedPluginDriver, SideEffectsOptimizeArtifact,
+  SideEffectsStateArtifact, SourceType, Stats, StatsContext, StealCell, ValueCacheVersions,
+  cache::{CacheFacade, CompilerCache, LoaderCache, namespace},
   compilation::build_module_graph::{
     BuildModuleGraphArtifact, ModuleExecutor, ModuleGraphUpdateResult, UpdateParam,
     expand_module_executor_results, update_module_graph,
@@ -92,12 +92,7 @@ use crate::{
   compiler::{CompilationRecords, CompilerId},
   get_runtime_key,
   incremental::{self, Incremental, IncrementalPasses, Mutation},
-  is_source_equal,
-  legacy_cache::persistent::occasion::{
-    devtool::SourceMapDevToolPluginCache, minimize::MinimizePersistentCache,
-  },
-  new_cache::{CacheFacade, CompilerCache, LoaderCache},
-  to_identifier,
+  is_source_equal, to_identifier,
 };
 
 define_hook!(CompilationAddEntry: Series(entry_name: Option<&str>, options: &mut EntryOptions));
@@ -236,6 +231,8 @@ pub struct Compilation {
   assets_related_in: HashMap<String, HashSet<String>>,
   pub emitted_assets: DashSet<String, BuildHasherDefault<FxHasher>>,
   diagnostics: Vec<Diagnostic>,
+  error_positions: OnceLock<Vec<usize>>,
+  warning_positions: OnceLock<Vec<usize>>,
   logging: CompilationLogging,
   pub cache: CompilerCache,
   // Compilations and retained incremental artifacts must not keep loader storage open.
@@ -281,16 +278,10 @@ pub struct Compilation {
   pub module_static_cache: ModuleStaticCache,
   // artifact for chunk render cache
   pub chunk_render_cache_artifact: StealCell<ChunkRenderCacheArtifact>,
-  // artifact for code generate cache
-  pub code_generate_cache_artifact: StealCell<CodeGenerateCacheArtifact>,
   // artifact for process runtime requirements cache
   pub process_runtime_requirements_cache_artifact:
     StealCell<ProcessRuntimeRequirementsCacheArtifact>,
   pub imported_by_defer_modules_artifact: StealCell<ImportedByDeferModulesArtifact>,
-
-  pub minimize_persistent_cache: Option<MinimizePersistentCache>,
-  pub use_source_map_dev_tool_plugin_cache: bool,
-  pub source_map_dev_tool_plugin_cache: Option<SourceMapDevToolPluginCache>,
 
   pub circular_modules: StealCell<CircularModulesInfo>,
   pub code_generated_modules: IdentifierSet,
@@ -324,7 +315,7 @@ pub struct Compilation {
 
   /// A flag indicating whether the current compilation is being rebuilt.
   ///
-  /// Rebuild will include previous compilation data, so persistent cache will not recovery anything
+  /// Rebuilds use incremental invalidation instead of restoring module build results.
   pub is_rebuild: bool,
   pub compiler_context: Arc<CompilerContext>,
 }
@@ -373,9 +364,9 @@ impl Compilation {
     );
     let loader_build_dependencies_cache =
       (loader_cache.strong_count() > 0).then(|| Arc::new(LoaderBuildDependenciesCache::default()));
-    let resolver_cache = (options.experiments.new_cache.resolver
-      && !matches!(options.cache, crate::CacheOptions::Disabled))
-    .then(|| crate::ResolverCache::new(cache.facade("ResolverCache"), file_system_info.clone()));
+    let resolver_cache = cache
+      .facade(namespace::RESOLVER)
+      .map(|cache| crate::ResolverCache::new(cache, file_system_info.clone()));
     Self {
       id: CompilationId::new(),
       compiler_id,
@@ -396,6 +387,8 @@ impl Compilation {
       assets_related_in: Default::default(),
       emitted_assets: Default::default(),
       diagnostics: Default::default(),
+      error_positions: Default::default(),
+      warning_positions: Default::default(),
       logging,
       cache,
       loader_cache,
@@ -431,13 +424,9 @@ impl Compilation {
           _ => 1,
         },
       )),
-      code_generate_cache_artifact: StealCell::new(CodeGenerateCacheArtifact::new(&options)),
       process_runtime_requirements_cache_artifact: StealCell::new(
         ProcessRuntimeRequirementsCacheArtifact::new(&options),
       ),
-      minimize_persistent_cache: None,
-      use_source_map_dev_tool_plugin_cache: false,
-      source_map_dev_tool_plugin_cache: None,
       build_time_executed_modules: Default::default(),
       incremental,
       build_chunk_graph_artifact: Default::default(),
@@ -469,12 +458,12 @@ impl Compilation {
     }
   }
 
-  pub fn get_cache(&self, name: &str) -> CacheFacade {
+  pub fn get_cache(&self, name: &str) -> Option<CacheFacade> {
     self.cache.facade(name)
   }
 
   pub fn loader_cache_counters(&self) -> Arc<crate::CacheCounters> {
-    self.cache.counters("loader")
+    self.cache.counters(namespace::LOADER_RUNNER)
   }
 
   pub fn loader_cache(&self) -> Weak<LoaderCache> {
@@ -890,11 +879,7 @@ impl Compilation {
       self
         .build_chunk_graph_artifact
         .chunk_by_ukey
-        .iter_mut()
-        .for_each(|(_, chunk)| {
-          chunk.remove_file(filename);
-          chunk.remove_auxiliary_file(filename);
-        });
+        .update_asset_file(filename, None);
     }
   }
 
@@ -916,40 +901,16 @@ impl Compilation {
       self
         .build_chunk_graph_artifact
         .chunk_by_ukey
-        .iter_mut()
-        .for_each(|(_, chunk)| {
-          if chunk.remove_file(filename) {
-            chunk.add_file(new_name.clone());
-          }
-
-          if chunk.remove_auxiliary_file(filename) {
-            chunk.add_auxiliary_file(new_name.clone());
-          }
-        });
+        .update_asset_file(filename, Some(&new_name));
     }
   }
 
-  // Batch version of rename_asset with parallel optimization.
-  // Multiple calls to rename_asset would cause performance degradation due to
-  // repeated full traversals of chunk_by_ukey. This method uses parallel iteration
-  // over chunk_by_ukey to reduce traversal frequency and improve performance.
+  /// Apply a batch of asset renames while visiting the chunk file sets once.
   pub fn par_rename_assets(&mut self, renames: Vec<(String, String)>) {
     self
       .build_chunk_graph_artifact
       .chunk_by_ukey
-      .values_mut()
-      .par_bridge()
-      .for_each(|chunk| {
-        for (old_name, new_name) in renames.iter() {
-          if chunk.remove_file(old_name) {
-            chunk.add_file(new_name.clone());
-          }
-
-          if chunk.remove_auxiliary_file(old_name) {
-            chunk.add_auxiliary_file(new_name.clone());
-          }
-        }
-      });
+      .rename_asset_files(&renames);
 
     for (old_name, new_name) in renames {
       if let Some(asset) = self.assets.remove(&old_name) {
@@ -982,11 +943,11 @@ impl Compilation {
   }
 
   pub fn push_diagnostic(&mut self, diagnostic: Diagnostic) {
-    self.diagnostics.push(diagnostic);
+    self.diagnostics_mut().push(diagnostic);
   }
 
   pub fn extend_diagnostics(&mut self, diagnostics: impl IntoIterator<Item = Diagnostic>) {
-    self.diagnostics.extend(diagnostics);
+    self.diagnostics_mut().extend(diagnostics);
   }
 
   pub fn diagnostics(&self) -> &[Diagnostic] {
@@ -994,7 +955,25 @@ impl Compilation {
   }
 
   pub fn diagnostics_mut(&mut self) -> &mut Vec<Diagnostic> {
+    self.error_positions.take();
+    self.warning_positions.take();
     &mut self.diagnostics
+  }
+
+  /// Positions in insertion order for indexed access to errors or warnings.
+  pub fn diagnostic_positions(&self, severity: Severity) -> &[usize] {
+    let positions = match severity {
+      Severity::Error => &self.error_positions,
+      Severity::Warning => &self.warning_positions,
+    };
+    positions.get_or_init(|| {
+      self
+        .diagnostics
+        .iter()
+        .enumerate()
+        .filter_map(|(i, diagnostic)| (diagnostic.severity == severity).then_some(i))
+        .collect()
+    })
   }
 
   pub fn get_errors(&self) -> impl Iterator<Item = &Diagnostic> {

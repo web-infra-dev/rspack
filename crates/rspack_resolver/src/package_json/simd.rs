@@ -5,10 +5,10 @@
 use std::{
   fmt::{Debug, Formatter},
   marker::PhantomData,
-  path::{Path, PathBuf},
+  sync::OnceLock,
 };
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use cow_utils::CowUtils;
 use rspack_paths::InternedPath;
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
@@ -30,7 +30,7 @@ use simd_json::serde::from_refborrowed_value;
 
 #[cfg(feature = "package_json_raw_json_api")]
 use super::PackageJsonData;
-use crate::package_json::{ModuleType, SideEffects};
+use super::{ExportsKeys, ImportsExportsEntry, ImportsExportsMap, ModuleType, SideEffects};
 
 /// Top-level `package.json` fields the resolver never reads. They are skipped
 /// while deserializing so their (often large) sub-trees are never built into the
@@ -147,7 +147,7 @@ pub struct PackageJson {
   pub path: InternedPath,
 
   /// Realpath to `package.json`. Contains the `package.json` filename.
-  pub realpath: PathBuf,
+  pub realpath: Utf8PathBuf,
 
   /// The "name" field defines your package's name.
   /// The "name" field can be used in addition to the "exports" field to self-reference a package using its name.
@@ -166,6 +166,7 @@ pub struct PackageJson {
   pub side_effects: Option<SideEffects>,
 
   raw_json: std::sync::Arc<JSONCell>,
+  default_exports_keys: OnceLock<ExportsKeys>,
 
   #[cfg(feature = "package_json_raw_json_api")]
   data: std::sync::OnceLock<std::sync::Arc<PackageJsonData>>,
@@ -201,7 +202,11 @@ impl From<SimdParseError> for ParseError {
 impl PackageJson {
   /// # Panics
   /// # Errors
-  pub(crate) fn parse(path: PathBuf, realpath: PathBuf, json: Vec<u8>) -> Result<Self, ParseError> {
+  pub(crate) fn parse(
+    path: Utf8PathBuf,
+    realpath: Utf8PathBuf,
+    json: Vec<u8>,
+  ) -> Result<Self, ParseError> {
     if json.starts_with(&BOM) {
       return Err(ParseError {
         message: "BOM character found".to_string(),
@@ -230,6 +235,7 @@ impl PackageJson {
       r#type,
       side_effects,
       raw_json: std::sync::Arc::new(json_cell),
+      default_exports_keys: OnceLock::new(),
       #[cfg(feature = "package_json_raw_json_api")]
       data: std::sync::OnceLock::new(),
     })
@@ -312,7 +318,7 @@ impl PackageJson {
   /// # Panics
   ///
   /// * When the package.json path is misconfigured.
-  pub fn directory(&self) -> &Path {
+  pub fn directory(&self) -> &Utf8Path {
     debug_assert!(
       self
         .realpath
@@ -350,13 +356,17 @@ impl PackageJson {
   pub(crate) fn exports_fields<'a>(
     &'a self,
     exports_fields: &'a [Vec<String>],
-  ) -> impl Iterator<Item = &'a JSONValue<'a>> + 'a {
+  ) -> impl Iterator<Item = ImportsExportsEntry<'a>> + 'a {
     exports_fields.iter().filter_map(|object_path| {
-      self
-        .raw_json
-        .borrow_dependent()
-        .as_object()
-        .and_then(|json_object| Self::get_value_by_paths(json_object, object_path))
+      let json_object = self.raw_json.borrow_dependent().as_object()?;
+      let exports = ImportsExportsEntry::new(Self::get_value_by_paths(json_object, object_path)?);
+      // Cache the standard projection on the exact package.json snapshot.
+      Some(match object_path.as_slice() {
+        [field] if field == "exports" => {
+          exports.with_cached_keys(*self.default_exports_keys.get_or_init(|| exports.keys()))
+        }
+        _ => exports,
+      })
     })
   }
 
@@ -366,14 +376,15 @@ impl PackageJson {
   pub(crate) fn imports_fields<'a>(
     &'a self,
     imports_fields: &'a [Vec<String>],
-  ) -> impl Iterator<Item = &'a JSONMap<'a>> + 'a {
+  ) -> impl Iterator<Item = ImportsExportsMap<'a>> + 'a {
     imports_fields.iter().filter_map(|object_path| {
       self
         .raw_json
         .borrow_dependent()
         .as_object()
         .and_then(|json_object| Self::get_value_by_paths(json_object, object_path))
-        .and_then(|value| value.as_object())
+        .map(ImportsExportsEntry::new)
+        .and_then(ImportsExportsEntry::as_map)
     })
   }
 
@@ -414,13 +425,10 @@ impl PackageJson {
           return Self::alias_value(path, value);
         }
       } else {
-        let dir = Utf8Path::from_path(
-          self
-            .path
-            .parent()
-            .expect("package.json path must have a parent"),
-        )
-        .expect("path should be UTF-8");
+        let dir = self
+          .path
+          .parent()
+          .expect("package.json path must have a parent");
         for (key, value) in object {
           let joined = dir.normalize_with(key.to_string());
           if joined == path {
@@ -440,7 +448,7 @@ impl PackageJson {
       JSONValue::String(value) => Ok(Some(value)),
       JSONValue::Static(sn) => {
         if matches!(sn.as_bool(), Some(false)) {
-          Err(ResolveError::Ignored(key.as_std_path().to_path_buf()))
+          Err(ResolveError::Ignored(key.to_path_buf()))
         } else {
           Ok(None)
         }

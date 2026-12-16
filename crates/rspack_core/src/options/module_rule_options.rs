@@ -157,11 +157,10 @@ fn resolve_global_parser_options(
               Into::<CssAutoOrModuleParserOptions>::into(&a).merge_from(b),
             )
           }
-          (ParserOptions::Css(a), ParserOptions::CssModule(b)) => ParserOptions::CssAutoOrModule(
-            Into::<CssModuleParserOptions>::into(&a)
-              .merge_from(b)
-              .into(),
-          ),
+          // Keep css/global as CssModule until the rule options have been merged.
+          (ParserOptions::Css(a), ParserOptions::CssModule(b)) => {
+            ParserOptions::CssModule(Into::<CssModuleParserOptions>::into(&a).merge_from(b))
+          }
           _ => unreachable!(),
         },
       )
@@ -226,12 +225,12 @@ fn normalize_css_parser_options(
     return parser;
   }
 
-  match parser.as_ref() {
+  match parser {
     Some(ParserOptions::Css(options)) => Some(ParserOptions::CssAutoOrModule(
-      CssAutoOrModuleParserOptions::from(options),
+      CssAutoOrModuleParserOptions::from(&options),
     )),
     Some(ParserOptions::CssModule(options)) => Some(ParserOptions::CssAutoOrModule(
-      CssAutoOrModuleParserOptions::from(options.clone()),
+      CssAutoOrModuleParserOptions::from(options),
     )),
     _ => parser,
   }
