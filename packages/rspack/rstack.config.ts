@@ -12,6 +12,7 @@ import {
   rsbuild,
   rspack,
 } from 'rstack/lib';
+import { createMinifyConfig } from '../../scripts/config/lib.ts';
 import packageJson from './package.json' with { type: 'json' };
 import prebundleConfig from './prebundle.config.js';
 
@@ -43,8 +44,6 @@ const externalAlias: Rspack.Externals = ({ request }, callback) => {
   return callback();
 };
 
-const keepNames = { keep_fnames: true, keep_classnames: true };
-
 const commonLibConfig: LibConfig = {
   format: 'esm',
   syntax: ['es2023'],
@@ -63,26 +62,12 @@ const commonLibConfig: LibConfig = {
       '@rspack/binding/package.json',
       externalAlias,
     ],
-    minify: {
-      js: true,
-      jsOptions: {
-        minimizerOptions: {
-          mangle: {
-            ...keepNames,
-            // replaceBinding matches this helper in the emitted bundles.
-            reserved: ['__rspack_createRequire_require'],
-          },
-          minify: false,
-          compress: {
-            ...keepNames,
-            // enable to compress import.meta.url shims in top level scope
-            toplevel: true,
-            // keep debugger so we can debug in the debug terminal without need to search in minified dist
-            drop_debugger: false,
-          },
-        },
-      },
-    },
+    minify: createMinifyConfig([
+      // replaceBinding matches this helper in the emitted bundles.
+      '__rspack_createRequire_require',
+      // V8 infers the hook wrapper's name from the assignment to last.function.
+      'last',
+    ]),
   },
 };
 

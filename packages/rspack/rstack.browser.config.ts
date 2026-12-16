@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { pluginNodePolyfill } from '@rsbuild/plugin-node-polyfill';
 import { define } from 'rstack';
 import { type RsbuildPlugin, rspack } from 'rstack/lib';
+import { createMinifyConfig } from '../../scripts/config/lib.ts';
 import packageJson from './package.json' with { type: 'json' };
 
 const bindingDir = path.resolve('../../crates/node_binding');
@@ -77,6 +78,7 @@ define.lib({
   ],
   output: {
     cleanDistPath: true,
+    minify: createMinifyConfig(),
     target: 'web',
     distPath: {
       root: distDir,
