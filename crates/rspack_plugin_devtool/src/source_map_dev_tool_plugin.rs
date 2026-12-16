@@ -10,8 +10,9 @@ use itertools::Itertools;
 use regex::Regex;
 use rspack_core::{
   AssetInfo, CacheFacade, CacheValue, Chunk, ChunkUkey, Compilation, CompilationAsset,
-  CompilationProcessAssets, Etag, Filename, Logger, PathData, Plugin,
+  CompilationProcessAssets, Etag, Filename, Logger, PathData, PlaceholderKind, Plugin,
   cache::CachedSourceMapDevToolPluginEntry,
+  parse_resource,
   rspack_sources::{
     BoxSource, DevToolCodeSource, DevToolMapSource, MapOptions, RawStringSource, Source, SourceExt,
     SourceMap, update_content_hash,
@@ -47,6 +48,37 @@ fn is_schema_source(s: &str) -> bool {
 /// Check if a string ends with `.css` or contains `.css?`
 fn has_css_extension(s: &str) -> bool {
   s.ends_with(".css") || s.contains(".css?")
+}
+
+// RealContentHash rewrites the asset hash in both `file` and the map URL.
+// Break that self-reference only when the URL retains the hashed filename
+// stem. A standalone [contenthash].map still needs `file` to distinguish maps.
+fn normalized_map_for_hash(
+  map: &SourceMap,
+  info: &AssetInfo,
+  filename: &str,
+  map_filename: &Filename,
+) -> Option<DevToolMapSource> {
+  let hash = info.content_hash.iter().exactly_one().ok()?;
+  let template = map_filename.compiled_template()?;
+  let includes_stem = template.has_placeholder(PlaceholderKind::Name)
+    || template.has_placeholder(PlaceholderKind::Base)
+    || template.has_placeholder(PlaceholderKind::File);
+  if !includes_stem || hash.is_empty() || !parse_resource(filename).path.file_stem()?.contains(hash)
+  {
+    return None;
+  }
+  let file = map.file()?;
+  // match_indices skips overlapping occurrences, so compare both ends instead.
+  let start = file.find(hash)?;
+  if file.rfind(hash)? != start {
+    return None;
+  }
+  let mut normalized = file.to_owned();
+  normalized.replace_range(start..start + hash.len(), "[contenthash]");
+  let mut map = map.as_borrowed();
+  map.set_file(Some(normalized.into()));
+  Some(DevToolMapSource::new(map))
 }
 
 pub(super) fn starts_with_url_scheme(s: &str) -> bool {
@@ -963,7 +995,6 @@ impl SourceMapDevToolPlugin {
     };
 
     if let Some(source_map_filename_config) = &plugin.source_map_filename {
-      let dev_tool_map_source = DevToolMapSource::new(source_map);
       let chunk = file_to_chunk.get(asset_filename.as_ref());
       let filename = match &plugin.file_context {
         Some(file_context) => Cow::Owned(
@@ -974,15 +1005,29 @@ impl SourceMapDevToolPlugin {
         None => Cow::Borrowed(asset_filename.as_ref()),
       };
 
-      let content_hash_digest =
-        if chunk.is_some() && source_map_filename_config.has_content_hash_placeholder() {
-          let mut hasher = RspackHasher::from(&compilation.options.output);
-          update_content_hash(&dev_tool_map_source, &mut hasher);
-          let digest = hasher.digest(&compilation.options.output.hash_digest);
-          Some(digest)
-        } else {
-          None
-        };
+      let needs_hash = chunk.is_some() && source_map_filename_config.has_content_hash_placeholder();
+      let normalized = if needs_hash && compilation.options.optimization.real_content_hash {
+        normalized_map_for_hash(
+          &source_map,
+          &asset.info,
+          &filename,
+          source_map_filename_config,
+        )
+      } else {
+        None
+      };
+      let dev_tool_map_source = DevToolMapSource::new(source_map);
+      let content_hash_digest = if needs_hash {
+        let mut hasher = RspackHasher::from(&compilation.options.output);
+        update_content_hash(
+          normalized.as_ref().unwrap_or(&dev_tool_map_source),
+          &mut hasher,
+        );
+        let digest = hasher.digest(&compilation.options.output.hash_digest);
+        Some(digest)
+      } else {
+        None
+      };
 
       let data = PathData::default().filename(&filename);
       let data = match chunk {
