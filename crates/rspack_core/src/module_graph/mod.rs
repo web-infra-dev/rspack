@@ -123,6 +123,56 @@ impl<'a> IncomingConnectionsByOriginModule<'a> {
   }
 }
 
+// Store one-based IDs so the common Option slot is four bytes. Connection IDs
+// are unique within a graph, so at most one dependency can own u32::MAX.
+#[derive(Debug, Default)]
+struct PrimaryConnections {
+  ids: rollback::DenseIdOverlayMap<DependencyId, NonZeroU32>,
+  max_id_owner: Option<DependencyId>,
+  saved_max_id_owner: Option<Option<DependencyId>>,
+}
+
+impl PrimaryConnections {
+  #[inline]
+  fn get(&self, dependency: &DependencyId) -> Option<ModuleGraphConnectionId> {
+    let id = match self.ids.get(dependency) {
+      Some(id) => id.get() - 1,
+      None if self.max_id_owner.as_ref() == Some(dependency) => u32::MAX,
+      None => return None,
+    };
+    Some(id.into())
+  }
+
+  fn insert(&mut self, dependency: DependencyId, connection: ModuleGraphConnectionId) {
+    // set_resolved_module only inserts dependencies without a primary connection.
+    if let Some(id) = NonZeroU32::new(connection.wrapping_add(1)) {
+      self.ids.insert(dependency, id);
+    } else {
+      self.max_id_owner = Some(dependency);
+    }
+  }
+
+  fn remove(&mut self, dependency: &DependencyId) {
+    if self.max_id_owner.as_ref() == Some(dependency) {
+      self.max_id_owner = None;
+    } else {
+      self.ids.remove(dependency);
+    }
+  }
+
+  fn checkpoint(&mut self) {
+    self.ids.checkpoint();
+    self.saved_max_id_owner.get_or_insert(self.max_id_owner);
+  }
+
+  fn reset(&mut self) {
+    self.ids.reset();
+    if let Some(owner) = self.saved_max_id_owner.take() {
+      self.max_id_owner = owner;
+    }
+  }
+}
+
 /// Internal data structure for ModuleGraph
 /// There're 3 kinds of data in module_graph here
 /// 1. Data only setting during Make Phase which no need for clone or overlay to recover
@@ -171,8 +221,7 @@ pub(crate) struct ModuleGraphData {
     rollback::OverlayMap<ModuleIdentifier, ModuleGraphModule, BuildHasherDefault<IdentifierHasher>>,
 
   /// The primary connection for each source dependency.
-  dependency_id_to_connection_id:
-    rollback::DenseIdOverlayMap<DependencyId, ModuleGraphConnectionId>,
+  dependency_id_to_connection_id: PrimaryConnections,
   /// ModuleGraphConnection indexed by its own ID, including connections created during seal.
   /// modified here https://github.com/web-infra-dev/rspack/blob/9ae2f0f3be22370197cd9ed3308982f84f2bb738/crates/rspack_plugin_javascript/src/plugin/module_concatenation_plugin.rs#L820
   connections: rollback::DenseIdOverlayMap<ModuleGraphConnectionId, ModuleGraphConnection>,
@@ -219,7 +268,7 @@ impl ModuleGraph {
   pub fn dense_storage_stats(&self) -> [(&'static str, rollback::DenseStorageStats); 8] {
     let inner = &self.inner;
     let (dependency_id_to_connection_id, dependency_id_to_connection_id_overlay) =
-      inner.dependency_id_to_connection_id.stats();
+      inner.dependency_id_to_connection_id.ids.stats();
     let (connections, connections_overlay) = inner.connections.stats();
     [
       ("dependencies", inner.dependencies.stats()),
@@ -385,11 +434,7 @@ impl ModuleGraph {
       );
     }
 
-    let connection_id = self
-      .inner
-      .dependency_id_to_connection_id
-      .get(dep_id)
-      .copied();
+    let connection_id = self.inner.dependency_id_to_connection_id.get(dep_id);
     if let Some(connection_id) = connection_id {
       self.inner.connections.remove(&connection_id);
       self.inner.dependency_id_to_connection_id.remove(dep_id);
@@ -879,7 +924,7 @@ impl ModuleGraph {
       .inner
       .dependency_id_to_connection_id
       .get(dependency_id)?;
-    self.connection_by_id(connection_id)
+    self.connection_by_id(&connection_id)
   }
 
   #[inline]
@@ -939,7 +984,7 @@ impl ModuleGraph {
     &mut self,
     dependency_id: &DependencyId,
   ) -> Option<&mut ModuleGraphConnection> {
-    let connection_id = *self
+    let connection_id = self
       .inner
       .dependency_id_to_connection_id
       .get(dependency_id)?;
