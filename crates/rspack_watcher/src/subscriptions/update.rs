@@ -105,6 +105,38 @@ impl FileLinkTarget {
 }
 
 impl SubscriptionState {
+  pub(crate) async fn refresh_directory_link(
+    &self,
+    path: InternedPath,
+  ) -> Option<SubscriptionDelta> {
+    let logical = LogicalPath::new(path);
+    let old = self.lock_logical().directories.get(&logical)?.clone();
+    if !matches!(old.hops(), [hop] if hop.same_spelling_as(&logical)) {
+      return None;
+    }
+    let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
+    let new = batch.resolve_targets(&logical, true).await;
+    if new.hops() != old.hops() || new.target(&logical) == old.target(&logical) {
+      return None;
+    }
+
+    self.reset();
+    if let Some(target) = new.target(&logical) {
+      let mut deduper = LogicalEventDeduper::default();
+      batch.attach_directory_target(&logical, target, batch.start_ms, &mut deduper);
+    }
+    if let Some(target) = old.target(&logical) {
+      batch.detach_directory_target(target.to_owned(), &logical);
+    }
+    self.lock_logical().directories.insert(logical, new);
+    batch.prune_removed(false).await;
+    Some(SubscriptionDelta {
+      dirs_to_scan: batch.dirs_to_scan,
+      attach_events: batch.attach_events,
+      ..Default::default()
+    })
+  }
+
   pub(crate) async fn refresh_file_link(&self, path: InternedPath) -> Option<SubscriptionDelta> {
     let logical = LogicalPath::new(path);
     let old = self.lock_logical().files.get(&logical)?.clone();

@@ -90,7 +90,7 @@ pub(crate) struct DirAttachOutcome {
 /// Lock-order invariant: never hold two `DashMap` shard guards on `directories`
 /// simultaneously, and never hold a shard guard across an `.await` point.
 pub struct WatcherManager {
-  pub(crate) file_link_owner: Option<tokio::sync::mpsc::WeakUnboundedSender<crate::WatcherOp>>,
+  pub(crate) link_owner: Option<tokio::sync::mpsc::WeakUnboundedSender<crate::WatcherOp>>,
   pub(crate) links: Arc<crate::context_links::ContextLinks>,
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
@@ -110,7 +110,7 @@ impl Default for WatcherManager {
 impl WatcherManager {
   pub(crate) fn new(ignored: Arc<IgnoredMatcher>, follow_symlinks: bool) -> Self {
     Self {
-      file_link_owner: None,
+      link_owner: None,
       links: Default::default(),
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
