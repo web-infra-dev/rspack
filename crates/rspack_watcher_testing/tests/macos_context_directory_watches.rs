@@ -1,7 +1,7 @@
 #![cfg(target_os = "macos")]
 
-#[path = "../../rspack_watcher/tests/helpers/scan.rs"]
-mod scan;
+#[path = "../../rspack_watcher/tests/helpers/snapshot.rs"]
+mod snapshot;
 
 use std::{
   fs,
@@ -11,8 +11,10 @@ use std::{
 
 use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_util::fx_hash::FxHashSet;
-use rspack_watcher::{EventAggregateHandler, EventHandler, FsWatcherOptions, TimeInfoEntry};
-use scan::ScanBarrier;
+use rspack_watcher::{
+  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherOptions, TimeInfoEntry,
+};
+use snapshot::{entry, has_file, wait_for_snapshot};
 use tokio::{sync::mpsc, time::timeout};
 
 struct Changes(mpsc::UnboundedSender<FxHashSet<String>>);
@@ -45,10 +47,13 @@ async fn context_reports_edits_in_an_existing_subdirectory() {
       .expect("age fixture");
   }
 
-  let (watcher, scan) = ScanBarrier::watcher(FsWatcherOptions {
-    aggregate_timeout: Some(50),
-    ..Default::default()
-  });
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    Default::default(),
+  );
   let (tx, mut rx) = mpsc::unbounded_channel();
   watcher
     .watch(
@@ -60,18 +65,10 @@ async fn context_reports_edits_in_an_existing_subdirectory() {
       Box::new(Changes(tx)),
     )
     .await;
-  scan.wait(&watcher).await;
-  let file_entry = || {
-    watcher
-      .collect_time_info_entries()
-      .0
-      .into_iter()
-      .find(|(path, _)| path == file.as_str())
-      .map(|(_, entry)| entry)
-  };
+  let (initial, _) = wait_for_snapshot(&watcher, |files, _| has_file(files, &file)).await;
   let Some(TimeInfoEntry::Entry {
     timestamp: before, ..
-  }) = file_entry()
+  }) = entry(&initial, &file)
   else {
     panic!("initial scan missed sub/a.js");
   };
@@ -82,8 +79,8 @@ async fn context_reports_edits_in_an_existing_subdirectory() {
     loop {
       let changed = rx.recv().await.expect("watcher stopped");
       if changed.contains(context.as_str())
-        && matches!(file_entry(), Some(TimeInfoEntry::Entry { safe_time, accuracy: 0, timestamp })
-              if safe_time >= edited_at && timestamp != before)
+        && matches!(entry(&watcher.collect_time_info_entries().0, &file), Some(TimeInfoEntry::Entry { safe_time, accuracy: 0, timestamp })
+              if *safe_time >= edited_at && timestamp != before)
       {
         return;
       }

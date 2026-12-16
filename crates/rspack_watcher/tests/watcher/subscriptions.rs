@@ -238,7 +238,7 @@ fn a_new_context_reports_a_directory_created_since_the_start_time() {
 #[cfg(unix)]
 #[test]
 fn a_link_created_after_the_watch_is_recorded_as_itself_with_follow_symlinks() {
-  let (mut helper, scan) = helpers::TestHelper::with_scan_barrier(FsWatcherOptions {
+  let mut helper = h!(FsWatcherOptions {
     aggregate_timeout: Some(100),
     follow_symlinks: true,
     ..Default::default()
@@ -248,7 +248,7 @@ fn a_link_created_after_the_watch_is_recorded_as_itself_with_follow_symlinks() {
   helper.file("sibling");
 
   let rx = helper.watch(f!("sibling"), f!("ctx"), e!());
-  helper.wait_for_scan(scan);
+  helper.wait_for_files(&["ctx/inside"]);
 
   std::os::unix::fs::symlink(helper.join("ctx"), helper.join("ctx/loop")).unwrap();
   helper.trigger_event("ctx/loop", rspack_watcher::FsEventKind::Create);

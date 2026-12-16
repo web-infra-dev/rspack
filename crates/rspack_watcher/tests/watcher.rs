@@ -2,6 +2,7 @@
 
 use std::sync::atomic::AtomicU8;
 
+use helpers::snapshot::{entry, has_file};
 use rspack_paths::{InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_watcher::{FsWatcher, FsWatcherOptions, TimeInfoEntry};
 
@@ -279,16 +280,17 @@ fn safe_time_of(entry: &TimeInfoEntry) -> u64 {
 /// that of the files inside it.
 #[test]
 fn collect_time_info_entries_reports_files_directories_and_absent_paths() {
-  let (mut helper, scan) = helpers::TestHelper::with_scan_barrier(FsWatcherOptions {
+  let mut helper = h!(FsWatcherOptions {
     aggregate_timeout: Some(100),
     ..Default::default()
   });
   std::fs::create_dir_all(helper.join("ctx")).unwrap();
   helper.file("ctx/present");
+  helper.file("ctx/sibling");
 
   let _rx = helper.watch(f!("ctx/present", "gone"), f!("ctx"), f!("absent"));
-  helper.wait_for_scan(scan);
-  let (file_timestamps, directory_timestamps) = helper.collect_time_info_entries();
+  let (file_timestamps, directory_timestamps) =
+    helper.wait_for_files(&["ctx/present", "ctx/sibling"]);
 
   let present = helper.time_info_entry(&file_timestamps, "ctx/present");
   assert!(
@@ -326,21 +328,15 @@ fn collect_time_info_entries_reports_files_directories_and_absent_paths() {
 /// its pre-removal time.
 #[test]
 fn collect_time_info_entries_nulls_a_removed_file() {
-  let (mut helper, scan) = helpers::TestHelper::with_scan_barrier(FsWatcherOptions {
+  let mut helper = h!(FsWatcherOptions {
     aggregate_timeout: Some(100),
     ..Default::default()
   });
   helper.file("a");
+  helper.file("sibling");
 
   let rx = watch!(helper, "a");
-  helper.wait_for_scan(scan);
-  assert!(
-    matches!(
-      helper.time_info_entry(&helper.collect_time_info_entries().0, "a"),
-      TimeInfoEntry::Entry { .. }
-    ),
-    "present before removal"
-  );
+  helper.wait_for_files(&["a", "sibling"]);
 
   helper.tick(|| std::fs::remove_file(helper.join("a")).unwrap());
   let removed = helper.join("a");
@@ -360,15 +356,16 @@ fn collect_time_info_entries_nulls_a_removed_file() {
 /// next compilation re-registers it.
 #[test]
 fn collect_time_info_entries_reports_a_created_missing_dependency() {
-  let (mut helper, scan) = helpers::TestHelper::with_scan_barrier(FsWatcherOptions {
+  let mut helper = h!(FsWatcherOptions {
     aggregate_timeout: Some(100),
     ..Default::default()
   });
 
+  helper.file("sibling");
   let rx = helper.watch(e!(), e!(), f!("later"));
-  helper.wait_for_scan(scan);
+  let (files, _) = helper.wait_for_files(&["sibling"]);
   assert_eq!(
-    *helper.time_info_entry(&helper.collect_time_info_entries().0, "later"),
+    *helper.time_info_entry(&files, "later"),
     TimeInfoEntry::Null,
     "null while absent"
   );
@@ -393,7 +390,7 @@ fn collect_time_info_entries_reports_a_created_missing_dependency() {
 /// advance to the observed event (watchpack's `lastWatchEvent`).
 #[test]
 fn collect_time_info_entries_advances_a_context_for_an_edit_inside_it() {
-  let (mut helper, scan) = helpers::TestHelper::with_scan_barrier(FsWatcherOptions {
+  let mut helper = h!(FsWatcherOptions {
     aggregate_timeout: Some(100),
     ..Default::default()
   });
@@ -405,9 +402,7 @@ fn collect_time_info_entries_advances_a_context_for_an_edit_inside_it() {
   set_modified(helper.join("ctx"), past).unwrap();
 
   let rx = helper.watch(e!(), f!("ctx"), e!());
-  helper.wait_for_scan(scan);
-
-  let (files, _) = helper.collect_time_info_entries();
+  let (files, _) = helper.wait_for_files(&["ctx/inner"]);
   let TimeInfoEntry::Entry {
     timestamp: before, ..
   } = helper.time_info_entry(&files, "ctx/inner")
@@ -434,30 +429,21 @@ fn collect_time_info_entries_advances_a_context_for_an_edit_inside_it() {
 /// older mtime must not read as unchanged since the last build.
 #[test]
 fn collect_time_info_entries_stamps_a_live_event_with_the_observed_time() {
-  let (mut helper, scan) = helpers::TestHelper::with_scan_barrier(FsWatcherOptions {
+  let mut helper = h!(FsWatcherOptions {
     aggregate_timeout: Some(100),
     ..Default::default()
   });
   helper.file("a");
 
-  let rx = watch!(helper, "a");
-  helper.wait_for_scan(scan);
   let an_hour = std::time::Duration::from_secs(3600);
-  let parked = std::time::SystemTime::now() - an_hour;
+  let staged = helper.join("a.staged");
+  std::fs::write(&staged, b"restored").unwrap();
+  set_modified(&staged, std::time::SystemTime::now() - an_hour).unwrap();
+  let rx = watch!(helper, "a");
+  helper.wait_for_files(&["a", "a.staged"]);
+
   let edited_at = now_millis();
-  helper.tick(|| {
-    // Swap in new content whose mtime is an hour old, through one rename so
-    // the watcher sees a single event that already carries the old mtime.
-    let staged = helper.join("a.staged");
-    std::fs::write(&staged, b"restored").unwrap();
-    // Windows only lets a handle opened for writing retime the file.
-    std::fs::File::options()
-      .write(true)
-      .open(&staged)
-      .and_then(|file| file.set_modified(parked))
-      .unwrap();
-    std::fs::rename(&staged, helper.join("a")).unwrap();
-  });
+  std::fs::rename(&staged, helper.join("a")).unwrap();
   helper.wait_for_change(&rx, "a", "a", |entry| {
     matches!(entry, Some(TimeInfoEntry::Entry { timestamp, .. }) if *timestamp + an_hour.as_millis() as u64 / 2 < edited_at)
   });
@@ -525,7 +511,7 @@ fn collect_time_info_entries_nulls_an_absent_context_in_both_tables() {
 /// their stale records must not make the directory read as present.
 #[test]
 fn collect_time_info_entries_nulls_a_moved_away_context_and_its_files() {
-  let (mut helper, scan) = helpers::TestHelper::with_scan_barrier(FsWatcherOptions {
+  let mut helper = h!(FsWatcherOptions {
     aggregate_timeout: Some(100),
     ..Default::default()
   });
@@ -534,9 +520,10 @@ fn collect_time_info_entries_nulls_a_moved_away_context_and_its_files() {
   // A sibling keeps the watch rooted above `ctx`: on Windows the watched
   // directory's own rename is not reported, only its children's.
   helper.file("sibling");
+  helper.file("ctx/existing");
 
   let rx = helper.watch(f!("ctx/inner", "sibling"), f!("ctx"), e!());
-  helper.wait_for_scan(scan);
+  helper.wait_for_files(&["ctx/inner", "ctx/existing"]);
 
   helper.tick(|| std::fs::rename(helper.join("ctx"), helper.join("ctx.moved")).unwrap());
   let context = helper.join("ctx");
@@ -563,7 +550,6 @@ fn collect_time_info_entries_nulls_a_moved_away_context_and_its_files() {
 
 fn edit_while_paused(
   helper: &mut helpers::TestHelper,
-  scan: helpers::ScanBarrier,
 ) -> std::sync::mpsc::Receiver<helpers::Event> {
   let now = std::time::SystemTime::now();
   for (name, age) in [("a", 3600), ("staged", 1800)] {
@@ -572,22 +558,32 @@ fn edit_while_paused(
       .expect("age fixture");
   }
   let rx = watch!(helper, "a");
-  helper.wait_for_scan(scan);
+  let (initial, _) = helper.wait_for_files(&["a", "staged"]);
+  let TimeInfoEntry::Entry {
+    timestamp: replacement,
+    ..
+  } = helper.time_info_entry(&initial, "staged")
+  else {
+    panic!("expected the staged file");
+  };
   helper.pause();
   let edited = helper.join("a");
   std::fs::rename(helper.join("staged"), &edited).expect("replace paused file");
+  helper.wait_for_snapshot(|files, _| {
+    matches!(entry(files, &edited), Some(TimeInfoEntry::Entry { timestamp, .. }) if timestamp == replacement)
+  });
   let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-  loop {
-    let pending = helper.peek_aggregated();
-    if pending.0.contains(edited.as_str()) {
-      return rx;
-    }
+  while !helper.peek_aggregated().0.contains(edited.as_str()) {
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    let event = rx
+      .recv_timeout(remaining)
+      .expect("pending change while paused");
     assert!(
-      std::time::Instant::now() < deadline,
-      "missing paused edit for {edited}: {pending:?}"
+      !matches!(event, helpers::Event::Aggregated(_)),
+      "unexpected aggregate while paused"
     );
-    std::thread::sleep(std::time::Duration::from_millis(10));
   }
+  rx
 }
 
 /// Events that arrive while the watcher is paused are pending, like
@@ -595,11 +591,11 @@ fn edit_while_paused(
 /// consuming them, so resuming still delivers them as a batch.
 #[test]
 fn aggregated_reports_the_paused_events_without_consuming_them() {
-  let (mut helper, scan) = helpers::TestHelper::with_scan_barrier(FsWatcherOptions {
+  let mut helper = h!(FsWatcherOptions {
     aggregate_timeout: Some(100),
     ..Default::default()
   });
-  let rx = edit_while_paused(&mut helper, scan);
+  let rx = edit_while_paused(&mut helper);
   // Individual `change` events still flow while paused; only aggregation stops.
   while let Ok(event) = rx.try_recv() {
     assert!(
@@ -629,29 +625,23 @@ fn has_time_info_entry(
   entries: &rspack_watcher::TimeInfoEntries,
   name: &str,
 ) -> bool {
-  let path = helper.join(name);
-  entries
-    .iter()
-    .any(|(entry_path, _)| entry_path == path.as_str())
+  entry(entries, &helper.join(name)).is_some()
 }
 
 /// A file created below a context after the scan is reported from then on,
 /// with the live observation's safe time, and drops out again once removed.
 #[test]
 fn collect_time_info_entries_follows_a_file_created_and_removed_under_a_context() {
-  let (mut helper, scan) = helpers::TestHelper::with_scan_barrier(FsWatcherOptions {
+  let mut helper = h!(FsWatcherOptions {
     aggregate_timeout: Some(100),
     ..Default::default()
   });
   std::fs::create_dir_all(helper.join("ctx")).unwrap();
+  helper.file("ctx/existing");
 
   let rx = helper.watch(e!(), f!("ctx"), e!());
-  helper.wait_for_scan(scan);
-  assert!(!has_time_info_entry(
-    &helper,
-    &helper.collect_time_info_entries().0,
-    "ctx/later"
-  ));
+  let (files, _) = helper.wait_for_files(&["ctx/existing"]);
+  assert!(!has_time_info_entry(&helper, &files, "ctx/later"));
 
   let created_at = now_millis();
   helper.file("ctx/later");
@@ -689,15 +679,16 @@ fn collect_time_info_entries_follows_a_file_created_and_removed_under_a_context(
 /// `DirectoryWatcher.files` does not forget it either).
 #[test]
 fn collect_time_info_entries_keeps_an_unregistered_file_a_context_still_covers() {
-  let (mut helper, scan) = helpers::TestHelper::with_scan_barrier(FsWatcherOptions {
+  let mut helper = h!(FsWatcherOptions {
     aggregate_timeout: Some(100),
     ..Default::default()
   });
   std::fs::create_dir_all(helper.join("ctx")).unwrap();
   helper.file("ctx/inner");
+  helper.file("ctx/sibling");
 
   let _rx = helper.watch(f!("ctx/inner"), f!("ctx"), e!());
-  helper.wait_for_scan(scan);
+  helper.wait_for_files(&["ctx/inner", "ctx/sibling"]);
   let _rx = helper.watch(
     (
       std::iter::empty(),
@@ -720,7 +711,7 @@ fn collect_time_info_entries_keeps_an_unregistered_file_a_context_still_covers()
 /// would.
 #[test]
 fn collect_time_info_entries_scans_a_directory_moved_into_a_context() {
-  let (mut helper, scan) = helpers::TestHelper::with_scan_barrier(FsWatcherOptions {
+  let mut helper = h!(FsWatcherOptions {
     aggregate_timeout: Some(100),
     ..Default::default()
   });
@@ -728,20 +719,22 @@ fn collect_time_info_entries_scans_a_directory_moved_into_a_context() {
   std::fs::create_dir_all(helper.join("outside/nested")).unwrap();
   helper.file("outside/nested/deep");
   helper.file("sibling");
+  helper.file("ctx/existing");
 
   let rx = helper.watch(f!("sibling"), f!("ctx"), e!());
-  helper.wait_for_scan(scan);
+  helper.wait_for_files(&["ctx/existing"]);
 
   std::fs::rename(helper.join("outside"), helper.join("ctx/moved")).unwrap();
-  helper.wait_for_change(&rx, "ctx/moved", "ctx", |_| {
-    has_time_info_entry(
-      &helper,
-      &helper.collect_time_info_entries().0,
-      "ctx/moved/nested/deep",
-    )
+  helper.wait_for_change(&rx, "ctx/moved", "ctx", |item| {
+    matches!(item, Some(TimeInfoEntry::ExistenceOnlyTimeEntry))
   });
-
-  let (file_timestamps, directory_timestamps) = helper.collect_time_info_entries();
+  let (file_timestamps, directory_timestamps) = helper.wait_for_snapshot(|files, dirs| {
+    has_file(files, &helper.join("ctx/moved/nested/deep"))
+      && matches!(
+        entry(dirs, &helper.join("ctx/moved/nested")),
+        Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
+      )
+  });
   let deep = helper.time_info_entry(&file_timestamps, "ctx/moved/nested/deep");
   assert!(
     matches!(deep, TimeInfoEntry::Entry { .. }),

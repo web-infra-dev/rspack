@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-mod scan;
+pub mod snapshot;
 
 use std::{
   mem::ManuallyDrop,
@@ -16,7 +16,6 @@ use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, TimeInfoEntries, TimeInfoEntry,
 };
-pub use scan::ScanBarrier;
 use tempfile::TempDir;
 use tokio::sync::RwLock;
 
@@ -148,18 +147,6 @@ impl TestHelper {
     }
   }
 
-  pub fn with_scan_barrier(options: rspack_watcher::FsWatcherOptions) -> (Self, ScanBarrier) {
-    let (watcher, scan) = ScanBarrier::watcher(options);
-    (Self::new(|| watcher), scan)
-  }
-
-  pub fn wait_for_scan(&self, scan: ScanBarrier) {
-    TOKIO_RUNTIME.block_on(async {
-      let watcher = self.watcher.read().await;
-      scan.wait(&watcher).await;
-    });
-  }
-
   pub fn join(&self, name: &str) -> Utf8PathBuf {
     self.canonicalized_temp_dir.join(name)
   }
@@ -260,8 +247,7 @@ impl TestHelper {
         Ok(Event::Aggregated(batch)) => {
           if saw_source && batch.changed_files.contains(dependency.as_str()) {
             let (files, _) = self.collect_time_info_entries();
-            let entry = files.iter().find(|(path, _)| path == source.as_str());
-            if ready(entry.map(|(_, entry)| entry)) {
+            if ready(snapshot::entry(&files, &source)) {
               return;
             }
           }
@@ -281,31 +267,22 @@ impl TestHelper {
     &self,
     ready: impl Fn(&TimeInfoEntries, &TimeInfoEntries) -> bool,
   ) -> (TimeInfoEntries, TimeInfoEntries) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-      let (files, dirs) = self.collect_time_info_entries();
-      if ready(&files, &dirs) {
-        return (files, dirs);
-      }
-      assert!(
-        Instant::now() < deadline,
-        "last snapshot: {files:?}, {dirs:?}"
-      );
-      std::thread::sleep(Duration::from_millis(10));
-    }
+    let watcher = self.watcher.blocking_read();
+    TOKIO_RUNTIME.block_on(snapshot::wait_for_snapshot(&watcher, ready))
+  }
+
+  // Explicit file subscriptions can be stat'ed on demand. Include an unregistered
+  // sibling when the next operation depends on the directory scan.
+  pub fn wait_for_files(&self, names: &[&str]) -> (TimeInfoEntries, TimeInfoEntries) {
+    let paths = names.iter().map(|name| self.join(name)).collect::<Vec<_>>();
+    self.wait_for_snapshot(|files, _| paths.iter().all(|path| snapshot::has_file(files, path)))
   }
 
   /// The entry recorded for `name` (relative to the temporary directory) in
   /// `entries`, panicking when the path was never reported.
   pub fn time_info_entry<'a>(&self, entries: &'a TimeInfoEntries, name: &str) -> &'a TimeInfoEntry {
     let path = self.join(name);
-    entries
-      .iter()
-      .find(|(entry_path, _)| entry_path == path.as_str())
-      .map_or_else(
-        || panic!("no time-info entry for {path}"),
-        |(_, entry)| entry,
-      )
+    snapshot::entry(entries, &path).unwrap_or_else(|| panic!("no time-info entry for {path}"))
   }
 
   /// Watches the specified files, directories, and missing paths.
