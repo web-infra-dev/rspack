@@ -150,6 +150,7 @@ pub(crate) struct AttachEvent {
   pub(crate) kind: FsEventKind,
 }
 
+#[derive(Default)]
 pub(crate) struct SubscriptionDelta {
   #[cfg(feature = "testing")]
   pub(crate) added_files: Vec<LogicalPath>,

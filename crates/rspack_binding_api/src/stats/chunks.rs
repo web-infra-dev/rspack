@@ -150,7 +150,8 @@ impl<'a> ModuleCollector<'_, 'a> {
     let mut chunks: Vec<StatsChunk> = graph
       .chunk_by_ukey
       .values()
-      .par_bridge()
+      .collect::<Vec<_>>()
+      .into_par_iter()
       .map(|c| {
         let mut files: Vec<_> = c.files().iter().map(String::as_str).collect();
         files.sort_unstable();
