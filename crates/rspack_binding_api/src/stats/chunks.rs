@@ -8,36 +8,33 @@ use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   BoxRuntimeModule, Chunk, ChunkByUkey, ChunkGraph, ChunkGroupByUkey, ChunkGroupOrderKey,
-  ModuleGraph, OriginRecord, RuntimeSpec, SourceType, rspack_sources::BoxSource,
+  ModuleGraph, OriginRecord, SourceType, rspack_sources::BoxSource,
 };
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{
   JsStatsChunkId, JsStatsSizes, ModuleSnapshotRegistry, ModuleTable, PackedReasons, StatsModule,
-  StatsSourceTypeSize,
-  chunk_groups::get_chunk_child_ids_by_order,
   modules::{ModuleCollector, sort_modules},
   to_js_optional_stats_chunk_ids, to_js_stats_chunk_id, to_js_stats_chunk_ids,
 };
 
-pub struct StatsChunk<'a> {
-  chunk: &'a Chunk,
-  pub files: Vec<&'a str>,
-  pub auxiliary_files: Vec<&'a str>,
-  pub id: Option<&'a str>,
-  pub entry: bool,
-  pub initial: bool,
-  pub size: f64,
-  pub modules: Option<Vec<StatsModule<'a>>>,
-  pub parents: Option<Vec<&'a str>>,
-  pub children: Option<Vec<&'a str>>,
-  pub siblings: Option<Vec<&'a str>>,
-  pub children_by_order: HashMap<ChunkGroupOrderKey, Vec<&'a str>>,
-  pub runtime: &'a RuntimeSpec,
-  pub sizes: HashMap<SourceType, f64>,
-  pub origins: Option<Vec<&'a OriginRecord>>,
-  pub id_hints: Vec<&'a str>,
-  pub hash: Option<&'a str>,
+pub(super) struct StatsChunk<'a> {
+  pub(super) chunk: &'a Chunk,
+  files: Vec<&'a str>,
+  auxiliary_files: Vec<&'a str>,
+  id: Option<&'a str>,
+  entry: bool,
+  initial: bool,
+  size: f64,
+  pub(super) modules: Option<Vec<StatsModule<'a>>>,
+  parents: Option<Vec<&'a str>>,
+  children: Option<Vec<&'a str>>,
+  siblings: Option<Vec<&'a str>>,
+  children_by_order: HashMap<String, Vec<JsStatsChunkId<'a>>>,
+  sizes: HashMap<SourceType, f64>,
+  origins: Option<Vec<&'a OriginRecord>>,
+  id_hints: Vec<&'a str>,
+  hash: Option<&'a str>,
 }
 
 #[napi(object, object_from_js = false)]
@@ -84,15 +81,16 @@ impl<'a> JsStatsChunk<'a> {
     module_list_id: Option<u32>,
     snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
   ) -> Result<Self> {
-    let mut runtime = stats.runtime.iter().map(|r| r.as_ref()).collect::<Vec<_>>();
+    let mut runtime = stats
+      .chunk
+      .runtime()
+      .iter()
+      .map(|r| r.as_ref())
+      .collect::<Vec<_>>();
     runtime.sort_unstable();
 
-    let mut sizes = stats
-      .sizes
-      .into_iter()
-      .map(|(source_type, size)| StatsSourceTypeSize { source_type, size })
-      .collect::<Vec<_>>();
-    sizes.sort_by(|a, b| a.source_type.as_str().cmp(b.source_type.as_str()));
+    let mut sizes: Vec<_> = stats.sizes.into_iter().collect();
+    sizes.sort_unstable_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
 
     Ok(Self {
       r#type: "chunk",
@@ -107,16 +105,7 @@ impl<'a> JsStatsChunk<'a> {
       parents: to_js_optional_stats_chunk_ids(stats.parents),
       children: to_js_optional_stats_chunk_ids(stats.children),
       siblings: to_js_optional_stats_chunk_ids(stats.siblings),
-      children_by_order: stats
-        .children_by_order
-        .into_iter()
-        .map(|(order, children)| {
-          (
-            order.to_string(),
-            children.into_iter().map(to_js_stats_chunk_id).collect(),
-          )
-        })
-        .collect(),
+      children_by_order: stats.children_by_order,
       runtime,
       sizes: JsStatsSizes(sizes),
       reason: stats.chunk.chunk_reason(),
@@ -151,33 +140,21 @@ impl<'a> ModuleCollector<'_, 'a> {
     let Some(chunk_hashes_artifact) = self.stats.try_chunk_hashes_artifact() else {
       return Vec::new();
     };
-    let module_graph = self.graph;
+    let module_graph = self.build.get_module_graph();
     let options = self.options;
-    let build_chunk_graph_artifact = self.stats.chunks();
-    let chunk_graph = &build_chunk_graph_artifact.chunk_graph;
+    let graph = self.stats.chunks();
+    let chunk_graph = &graph.chunk_graph;
+    let chunk_group_by_ukey = &graph.chunk_group_by_ukey;
+    let compilation = self.stats.compilation;
 
-    let chunk_group_by_ukey = &build_chunk_graph_artifact.chunk_group_by_ukey;
-
-    let orders = [ChunkGroupOrderKey::Prefetch, ChunkGroupOrderKey::Preload];
-
-    let mut chunks: Vec<StatsChunk> = self
-      .stats
-      .chunks()
+    let mut chunks: Vec<StatsChunk> = graph
       .chunk_by_ukey
       .values()
       .par_bridge()
       .map(|c| {
-        let files: Vec<_> = {
-          let mut vec = c.files().iter().map(|s| s.as_str()).collect::<Vec<_>>();
-          vec.sort_unstable();
-          vec
-        };
-
-        let mut auxiliary_files = c
-          .auxiliary_files()
-          .iter()
-          .map(|s| s.as_str())
-          .collect::<Vec<_>>();
+        let mut files: Vec<_> = c.files().iter().map(String::as_str).collect();
+        files.sort_unstable();
+        let mut auxiliary_files: Vec<_> = c.auxiliary_files().iter().map(String::as_str).collect();
         auxiliary_files.sort_unstable();
 
         let chunk_modules = if options.chunk_modules {
@@ -186,7 +163,7 @@ impl<'a> ModuleCollector<'_, 'a> {
               &c.ukey(),
               module_graph,
               self.cache,
-              &self.build.side_effects_state_artifact,
+              self.side_effects,
               self.exports,
             )
             .into_iter()
@@ -205,28 +182,28 @@ impl<'a> ModuleCollector<'_, 'a> {
 
         let (parents, children, siblings) = options
           .chunk_relations
-          .then(|| {
-            get_chunk_relations(
-              c,
-              &build_chunk_graph_artifact.chunk_group_by_ukey,
-              &build_chunk_graph_artifact.chunk_by_ukey,
-            )
-          })
+          .then(|| get_chunk_relations(c, &graph.chunk_group_by_ukey, &graph.chunk_by_ukey))
           .map_or((None, None, None), |(parents, children, siblings)| {
             (Some(parents), Some(children), Some(siblings))
           });
 
         let mut children_by_order = HashMap::default();
-        for order in &orders {
-          if let Some(order_children) = get_chunk_child_ids_by_order(
-            c,
-            order,
-            &build_chunk_graph_artifact.chunk_group_by_ukey,
-            &build_chunk_graph_artifact.chunk_by_ukey,
-            &build_chunk_graph_artifact.chunk_graph,
-            module_graph,
-          ) {
-            children_by_order.insert(order.clone(), order_children);
+        let groups = c
+          .get_sorted_groups_iter(chunk_group_by_ukey)
+          .map(|key| chunk_group_by_ukey.expect_get(key))
+          .filter(|group| group.chunks.last() == Some(&c.ukey()))
+          .collect::<Vec<_>>();
+        for order in [ChunkGroupOrderKey::Prefetch, ChunkGroupOrderKey::Preload] {
+          let children = groups.iter().flat_map(|group| group.children_iterable());
+          let ids: Vec<_> = self
+            .stats
+            .ordered_children(children, &order)
+            .flat_map(|child| &child.chunks)
+            .filter_map(|key| graph.chunk_by_ukey.expect_get(key).id())
+            .map(|id| to_js_stats_chunk_id(id.as_str()))
+            .collect();
+          if !ids.is_empty() {
+            children_by_order.insert(order.to_string(), ids);
           }
         }
 
@@ -250,11 +227,8 @@ impl<'a> ModuleCollector<'_, 'a> {
           &c.ukey(),
           chunk_graph,
           module_graph,
-          &self.stats.compilation.runtime_modules,
-          &self
-            .stats
-            .compilation
-            .runtime_modules_code_generation_source,
+          &compilation.runtime_modules,
+          &compilation.runtime_modules_code_generation_source,
         );
         StatsChunk {
           chunk: c,
@@ -263,19 +237,18 @@ impl<'a> ModuleCollector<'_, 'a> {
           id: c.id().map(|id| id.as_str()),
           id_hints,
           entry: c.has_entry_module(chunk_graph),
-          initial: c.can_be_initial(&build_chunk_graph_artifact.chunk_group_by_ukey),
+          initial: c.can_be_initial(&graph.chunk_group_by_ukey),
           size,
           modules: chunk_modules,
           parents,
           children,
           siblings,
           children_by_order,
-          runtime: c.runtime(),
           sizes,
           origins,
           hash: c.rendered_hash(
             chunk_hashes_artifact,
-            self.stats.compilation.options.output.hash_digest_length,
+            compilation.options.output.hash_digest_length,
           ),
         }
       })

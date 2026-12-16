@@ -45,7 +45,7 @@ impl<'a> ReasonRequests<'a> {
   pub(super) fn add_chunks(&mut self, chunks: &[StatsChunk<'a>]) {
     for chunk in chunks {
       if let Some(modules) = &chunk.modules {
-        self.add_list(modules, Some(chunk.runtime));
+        self.add_list(modules, Some(chunk.chunk.runtime()));
       }
     }
   }
@@ -289,7 +289,7 @@ impl<'a> PackedReasons<'a> {
         modules: Vec::new(),
         origin_chunk_counts: Uint32Array::new(origin_chunk_counts),
         origin_chunk_count_words: Uint32Array::new(origin_chunk_count_words),
-        strings: strings.into_iter().map(JsCowStr::new).collect(),
+        strings: strings.into_iter().map(JsCowStr).collect(),
         list_offsets: Uint32Array::new(list_offsets),
         origin_ids: reason_indices(origins),
         resolved_origin_ids: reason_indices(resolved_origins),

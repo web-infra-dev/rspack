@@ -4,15 +4,15 @@ use rayon::prelude::*;
 use rspack_collections::{IdentifierDashMap, IdentifierMap, IdentifierSet};
 use rspack_core::{
   BoxRuntimeModule, BuildModuleGraphArtifact, ChunkGraph, ConcatenatedModule, ExportsInfoArtifact,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, ModuleIdsArtifact, ModuleRef,
-  ModuleType, OptimizationBailoutItem, ProvidedExports, SourceType, UsedExports,
+  ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, ModuleIdsArtifact, ModuleRef, ModuleType,
+  OptimizationBailoutItem, ProvidedExports, SideEffectsStateArtifact, SourceType, UsedExports,
   build_module_graph::ExecutedRuntimeModule, rspack_sources::BoxSource,
 };
 use rspack_intern::Atom;
 
 use super::{JsStatsOptions, Stats, diagnostics::DiagnosticCounts};
 
-pub struct StatsModule<'a> {
+pub(super) struct StatsModule<'a> {
   pub module_type: ModuleType,
   pub layer: Option<Cow<'a, str>>,
   pub identifier: Option<ModuleIdentifier>,
@@ -21,7 +21,7 @@ pub struct StatsModule<'a> {
   pub id: Option<ModuleId>,
   pub chunks: Option<Vec<&'a str>>, // has id after the call of chunkIds hook
   pub size: f64,
-  pub sizes: Vec<StatsSourceTypeSize>,
+  pub sizes: Vec<(SourceType, f64)>,
   pub dependent: Option<bool>,
   /// Issuers from the entry to the immediate issuer, which is the last item.
   pub issuer_path: Option<IssuerPath>,
@@ -40,29 +40,23 @@ pub struct StatsModule<'a> {
   pub built: bool,
   pub code_generated: bool,
   pub build_time_executed: bool,
-  pub cached: bool,
   pub cacheable: Option<bool>,
   pub optional: Option<bool>,
-  pub failed: Option<bool>,
   pub errors: Option<u32>,
   pub warnings: Option<u32>,
 }
 
-pub struct StatsSourceTypeSize {
-  pub source_type: SourceType,
-  pub size: f64,
-}
 type IssuerPath = Arc<[ModuleIdentifier]>;
 
 pub(super) struct ModuleCollector<'ctx, 'a> {
   pub(super) stats: &'ctx Stats<'a>,
-  pub(super) graph: &'a ModuleGraph,
+  // The executor has a separate module graph but shares compilation side effects.
+  pub(super) side_effects: &'a SideEffectsStateArtifact,
   pub(super) cache: &'ctx ModuleGraphCacheArtifact,
   pub(super) exports: &'a ExportsInfoArtifact,
   pub(super) build: &'a BuildModuleGraphArtifact,
-  pub(super) ids: &'a ModuleIdsArtifact,
+  ids: &'a ModuleIdsArtifact,
   pub(super) options: &'ctx JsStatsOptions,
-  built: &'a BuildModuleGraphArtifact,
   counts: &'ctx IdentifierMap<DiagnosticCounts>,
   issuers: IdentifierDashMap<IssuerPath>,
   executed: bool,
@@ -77,13 +71,12 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
     let build = stats.try_build_module_graph_artifact()?;
     Some(Self {
       stats,
-      graph: build.get_module_graph(),
+      side_effects: &build.side_effects_state_artifact,
       cache: stats.try_module_graph_cache_artifact()?,
       exports: stats.try_exports_info_artifact()?,
       build,
       ids: stats.try_module_ids_artifact()?,
       options,
-      built: build,
       counts,
       issuers: IdentifierDashMap::default(),
       executed: false,
@@ -91,7 +84,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
   }
 
   pub(super) fn get_modules(&self) -> Vec<StatsModule<'a>> {
-    let module_graph = self.graph;
+    let module_graph = self.build.get_module_graph();
     let mut concatenated_modules = IdentifierSet::default();
     for (_, m) in module_graph.modules() {
       let Some(m) = m.downcast_ref::<ConcatenatedModule>() else {
@@ -119,22 +112,21 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
         .map(|(id, module)| self.get_runtime_module(id, module)),
     );
 
-    if let Some(built) = self.stats.module_executor_make_artifact() {
+    if let Some(build) = self.stats.module_executor_make_artifact() {
       let Some(exports) = self.stats.module_executor_exports_info_artifact() else {
         return Vec::new();
       };
       let executor = ModuleCollector {
-        graph: built.get_module_graph(),
+        build,
         cache: &ModuleGraphCacheArtifact::default(),
         exports,
-        built,
         issuers: IdentifierDashMap::default(),
         executed: true,
         ..*self
       };
       modules.par_extend(
-        executor
-          .graph
+        build
+          .get_module_graph()
           .modules_par()
           .map(|(_, module)| executor.get_module(module, false, None)),
       );
@@ -158,7 +150,8 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
   // Each graph has its own issuer cache. Store only identifiers here: names
   // and IDs are resolved once by the JS snapshot registry at first use.
   fn issuer_path(&self, identifier: ModuleIdentifier) -> IssuerPath {
-    let Some(issuer) = self.graph.get_issuer(&identifier) else {
+    let graph = self.build.get_module_graph();
+    let Some(issuer) = graph.get_issuer(&identifier) else {
       return Arc::default();
     };
     let key = issuer.identifier();
@@ -167,7 +160,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
     }
     let mut suffix = vec![key];
     let mut current = key;
-    while let Some(parent) = self.graph.get_issuer(&current) {
+    while let Some(parent) = graph.get_issuer(&current) {
       current = parent.identifier();
       if let Some(prefix) = self.issuers.get(&current) {
         suffix.extend(prefix.iter().rev().copied());
@@ -212,22 +205,20 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
   ) -> StatsModule<'a> {
     let options = self.options;
     let compilation = self.stats.compilation;
-    let module_graph = self.graph;
+    let module_graph = self.build.get_module_graph();
     let executed = self.executed;
     let identifier = module.identifier();
     let mgm = module_graph
       .module_graph_module_by_identifier(&identifier)
       .unwrap_or_else(|| panic!("Could not find ModuleGraphModule by identifier: {identifier:?}"));
 
-    let built = self.built.is_module_built(&identifier);
+    let affected = &self.build.affected_modules;
+    let built = affected.added().contains(&identifier) || affected.updated().contains(&identifier);
     let code_generated = compilation.code_generated_modules.contains(&identifier);
     let sizes = module
       .source_types(module_graph)
       .iter()
-      .map(|t| StatsSourceTypeSize {
-        source_type: *t,
-        size: module.size(Some(t)),
-      })
+      .map(|ty| (*ty, module.size(Some(ty))))
       .collect();
 
     let mut stats = StatsModule::new(
@@ -240,48 +231,30 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
     );
     stats.layer = module.get_layer().map(|layer| layer.into());
     stats.depth = mgm.depth;
-    // module$visible
     if stats.built || stats.code_generated || options.cached_modules {
-      let orphan = if executed || concatenated {
-        true
-      } else {
-        self
-          .stats
-          .chunks()
-          .chunk_graph
-          .get_number_of_module_chunks(identifier)
-          == 0
-      };
-
-      let dependent = if let Some(root_modules) = root_modules
-        && !executed
-      {
-        Some(!root_modules.contains(&identifier))
-      } else {
-        None
-      };
-
+      stats.orphan = Some(
+        executed
+          || concatenated
+          || self
+            .stats
+            .chunks()
+            .chunk_graph
+            .get_number_of_module_chunks(identifier)
+            == 0,
+      );
+      stats.dependent = root_modules.map(|roots| !roots.contains(&identifier));
       let counts = self.counts.get(&identifier);
-      let errors = counts.map_or(0, |count| count.errors);
-      let warnings = counts.map_or(0, |count| count.warnings);
       stats.identifier = Some(identifier);
       stats.name = Some(module.readable_identifier(&compilation.options.context));
       stats.name_for_condition = module.name_for_condition().map(|n| n.to_string());
       stats.pre_order_index = module_graph.get_pre_order_index(&identifier);
       stats.post_order_index = mgm.post_order_index;
       stats.cacheable = Some(module.build_info().cacheable);
-      stats.optional = Some(module_graph.is_optional(
-        &identifier,
-        self.cache,
-        &self.build.side_effects_state_artifact,
-        self.exports,
-      ));
-      stats.orphan = Some(orphan);
-      stats.dependent = dependent;
+      stats.optional =
+        Some(module_graph.is_optional(&identifier, self.cache, self.side_effects, self.exports));
       stats.issuer_path = Some(self.issuer_path(identifier));
-      stats.failed = Some(errors > 0);
-      stats.errors = Some(errors);
-      stats.warnings = Some(warnings);
+      stats.errors = Some(counts.map_or(0, |count| count.errors));
+      stats.warnings = Some(counts.map_or(0, |count| count.warnings));
     }
 
     if options.ids {
@@ -368,17 +341,13 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
     let mut stats = StatsModule::new(
       module_type,
       size,
-      vec![StatsSourceTypeSize {
-        source_type: SourceType::Runtime,
-        size,
-      }],
+      vec![(SourceType::Runtime, size)],
       false,
       code_generated,
       executed,
     );
     if code_generated || self.options.cached_modules {
       stats.optional = Some(false);
-      stats.failed = Some(false);
       stats.errors = Some(0);
       stats.warnings = Some(0);
     }
@@ -450,7 +419,7 @@ impl StatsModule<'_> {
   fn new(
     module_type: ModuleType,
     size: f64,
-    sizes: Vec<StatsSourceTypeSize>,
+    sizes: Vec<(SourceType, f64)>,
     built: bool,
     code_generated: bool,
     build_time_executed: bool,
@@ -463,7 +432,6 @@ impl StatsModule<'_> {
       code_generated,
       build_time_executed,
       layer: None,
-      cached: !built && !code_generated,
       identifier: None,
       name: None,
       name_for_condition: None,
@@ -485,7 +453,6 @@ impl StatsModule<'_> {
       post_order_index: None,
       cacheable: None,
       optional: None,
-      failed: None,
       errors: None,
       warnings: None,
     }

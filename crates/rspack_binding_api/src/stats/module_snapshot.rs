@@ -85,7 +85,7 @@ pub struct ModuleSnapshot<'a> {
 impl<'a> ModuleSnapshot<'a> {
   pub(super) fn from_stats(stats: StatsModule<'a>) -> Self {
     let source = stats.source.map(|source| match source.source() {
-      SourceValue::String(string) => Either::A(JsCowStr::new(string)),
+      SourceValue::String(string) => Either::A(JsCowStr(string)),
       SourceValue::Buffer(bytes) => Either::B(Buffer::from(bytes.to_vec())),
     });
 
@@ -94,7 +94,7 @@ impl<'a> ModuleSnapshot<'a> {
     Self {
       r#type: Some("module"),
       module_type: Some(stats.module_type.as_str()),
-      layer: stats.layer.map(JsCowStr::new),
+      layer: stats.layer.map(JsCowStr),
       size: Some(stats.size),
       sizes: Some(JsStatsSizes(sizes)),
       built: Some(stats.built),
@@ -106,16 +106,16 @@ impl<'a> ModuleSnapshot<'a> {
       assets: stats.assets,
       source,
       orphan: stats.orphan,
-      provided_exports: stats.provided_exports.map(JsAtomVec::new),
+      provided_exports: stats.provided_exports.map(JsAtomVec),
       optimization_bailout: stats
         .optimization_bailout
-        .map(|v| v.into_iter().map(JsCowStr::new).collect()),
+        .map(|v| v.into_iter().map(JsCowStr).collect()),
       pre_order_index: stats.pre_order_index,
       post_order_index: stats.post_order_index,
-      cached: Some(stats.cached),
+      cached: Some(!stats.built && !stats.code_generated),
       cacheable: stats.cacheable,
       optional: stats.optional,
-      failed: stats.failed,
+      failed: stats.errors.map(|count| count > 0),
       errors: stats.errors,
       warnings: stats.warnings,
       ..Default::default()
@@ -129,7 +129,7 @@ impl<'a> ModuleSnapshot<'a> {
   ) -> Self {
     Self {
       identifier: Some(identifier.into()),
-      name: Some(JsCowStr::new(Cow::Borrowed(name))),
+      name: Some(JsCowStr(Cow::Borrowed(name))),
       id: id.map(to_js_module_id),
       ..Default::default()
     }

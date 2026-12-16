@@ -47,10 +47,10 @@ impl BuiltModules {
         return Ok(false);
       }
 
+      let affected = &compilation.build_module_graph_artifact.affected_modules;
       Ok(
-        compilation
-          .build_module_graph_artifact
-          .is_module_built(&module.identifier)
+        (affected.added().contains(&module.identifier)
+          || affected.updated().contains(&module.identifier))
           && module_bridge::is_current_handle(module),
       )
     })

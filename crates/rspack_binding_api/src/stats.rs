@@ -34,18 +34,12 @@ use context::Stats;
 pub(crate) use diagnostics::create_stats_warnings;
 use module_data::{JsStatsModuleData, ModuleTable};
 use module_snapshot::ModuleSnapshot;
-use modules::{ModuleCollector, StatsModule, StatsSourceTypeSize};
+use modules::{ModuleCollector, StatsModule};
 use reason_data::{JsStatsReasonTable, PackedReasons, ReasonRequests};
 use sizes::JsStatsSizes;
 use snapshots::ModuleSnapshotRegistry;
 
 pub struct JsCowStr<'a>(Cow<'a, str>);
-
-impl<'a> JsCowStr<'a> {
-  pub fn new(s: Cow<'a, str>) -> Self {
-    Self(s)
-  }
-}
 
 impl<'a> ToNapiValue for JsCowStr<'a> {
   unsafe fn to_napi_value(env: napi::sys::napi_env, val: Self) -> Result<napi::sys::napi_value> {
@@ -54,12 +48,6 @@ impl<'a> ToNapiValue for JsCowStr<'a> {
 }
 
 pub struct JsAtomVec(Vec<Atom>);
-
-impl JsAtomVec {
-  pub fn new(atom_vec: Vec<Atom>) -> Self {
-    Self(atom_vec)
-  }
-}
 
 impl ToNapiValue for JsAtomVec {
   unsafe fn to_napi_value(env: napi::sys::napi_env, val: Self) -> Result<napi::sys::napi_value> {
@@ -296,15 +284,13 @@ impl<'a> Stats<'a> {
     };
 
     let entrypoints = match options.entrypoints {
-      Either::A(true) | Either::B(_) => {
-        Some(self.get_entrypoints(options.chunk_group_auxiliary, options.chunk_group_children))
-      }
+      Either::A(true) | Either::B(_) => Some(self.get_entrypoints(options)),
       _ => None,
     };
 
-    let named_chunk_groups = options.chunk_groups.then(|| {
-      self.get_named_chunk_groups(options.chunk_group_auxiliary, options.chunk_group_children)
-    });
+    let named_chunk_groups = options
+      .chunk_groups
+      .then(|| self.get_named_chunk_groups(options));
 
     let (errors, warnings) = self.diagnostics(env, &mut snapshots)?;
     let reason_table = reasons

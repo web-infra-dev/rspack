@@ -71,14 +71,10 @@ impl<'a> AssetChunks<'a> {
       .extend(chunk.id_name_hints().iter().map(String::as_str));
   }
 
-  fn sorted_ids(&mut self) -> Vec<Option<JsStatsChunkId<'a>>> {
+  fn sort(&mut self) {
     self.names.sort_unstable();
     self.hints.sort_unstable();
     self.ids.sort_unstable();
-    std::mem::take(&mut self.ids)
-      .into_iter()
-      .map(|id| id.map(to_js_stats_chunk_id))
-      .collect()
   }
 }
 
@@ -116,15 +112,25 @@ impl<'a> Stats<'a> {
         let source = asset.get_source()?;
         let mut primary = primary_files.remove(name.as_str()).unwrap_or_default();
         let mut auxiliary = auxiliary_files.remove(name.as_str()).unwrap_or_default();
+        primary.sort();
+        auxiliary.sort();
         let info = &asset.info;
         Some(JsStatsAsset {
           r#type: "asset",
           name,
           size: source.size() as f64,
-          chunks: primary.sorted_ids(),
+          chunks: primary
+            .ids
+            .into_iter()
+            .map(|id| id.map(to_js_stats_chunk_id))
+            .collect(),
           chunk_names: primary.names,
           chunk_id_hints: primary.hints,
-          auxiliary_chunks: auxiliary.sorted_ids(),
+          auxiliary_chunks: auxiliary
+            .ids
+            .into_iter()
+            .map(|id| id.map(to_js_stats_chunk_id))
+            .collect(),
           auxiliary_chunk_names: auxiliary.names,
           auxiliary_chunk_id_hints: auxiliary.hints,
           info: JsStatsAssetInfo {

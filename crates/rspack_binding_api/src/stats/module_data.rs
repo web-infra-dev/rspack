@@ -259,7 +259,7 @@ impl<'env> ModuleTable<'env> {
         Some(UsedExports::UsedNamespace(true)) => 3,
         Some(UsedExports::UsedNames(names)) => {
           let code = add_index(index(self.export_lists.len())?, 4)?;
-          self.export_lists.push(JsAtomVec::new(names));
+          self.export_lists.push(JsAtomVec(names));
           code
         }
       };

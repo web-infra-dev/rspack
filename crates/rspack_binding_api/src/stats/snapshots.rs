@@ -73,7 +73,8 @@ impl<'env, 'a> ModuleSnapshotRegistry<'env, 'a> {
     include_id: bool,
   ) -> Result<napi_value> {
     let compilation = self.compilation;
-    self.reference(identifier, || {
+    let env = self.env;
+    let snapshot = self.register(identifier, || {
       describe(
         compilation,
         identifier,
@@ -81,16 +82,8 @@ impl<'env, 'a> ModuleSnapshotRegistry<'env, 'a> {
         executed,
         include_id,
       )
-    })
-  }
-
-  pub(super) fn reference(
-    &mut self,
-    identifier: Identifier,
-    describe: impl FnOnce() -> (Cow<'a, str>, Option<ModuleId>),
-  ) -> Result<napi_value> {
-    let env = self.env;
-    Self::materialize(env, identifier, self.register(identifier, describe))
+    });
+    Self::materialize(env, identifier, snapshot)
   }
 
   pub(super) fn get(&mut self, identifier: Identifier) -> Result<napi_value> {
@@ -154,17 +147,24 @@ fn describe(
   let Some(graph) = graph else {
     return Default::default();
   };
-  let name = name_from
-    .and_then(|id| graph.module_by_identifier(&id))
-    .map_or_default(|module| module.readable_identifier(&compilation.options.context));
-  let id = if !executed && include_id && graph.module_by_identifier(&identifier).is_some() {
-    compilation
-      .module_ids_artifact
-      .try_read()
-      .and_then(|ids| ChunkGraph::get_module_id(ids, identifier))
-      .cloned()
-  } else {
+  let module = name_from.and_then(|id| graph.module_by_identifier(&id));
+  let name = module.map_or_default(|m| m.readable_identifier(&compilation.options.context));
+  let id = if executed || !include_id {
     None
+  } else {
+    // A resolved reason can take its name from a different module.
+    let target = if name_from == Some(identifier) {
+      module
+    } else {
+      graph.module_by_identifier(&identifier)
+    };
+    target.and_then(|_| {
+      compilation
+        .module_ids_artifact
+        .try_read()
+        .and_then(|ids| ChunkGraph::get_module_id(ids, identifier))
+        .cloned()
+    })
   };
   (name, id)
 }

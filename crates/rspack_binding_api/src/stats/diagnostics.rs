@@ -5,7 +5,7 @@ use napi::{
 };
 use napi_derive::napi;
 use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
-use rspack_core::{ChunkGraph, ChunkUkey, Compilation, ModuleGraph, ModuleIdsArtifact};
+use rspack_core::{ChunkUkey, Compilation, ModuleGraph};
 use rspack_error::{Diagnostic, Display, Severity, StringDisplayer};
 
 use super::{ModuleSnapshotRegistry, Stats};
@@ -67,16 +67,21 @@ impl<'a> Stats<'a> {
     env: &Env,
     snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
   ) -> Result<(napi_value, napi_value)> {
-    let context = self.diagnostic_context(self.compilation.options.stats.colors);
+    let graph = self.diagnostic_graph();
     let mut convert = |items: &mut dyn Iterator<Item = &'a Diagnostic>| {
-      let mut array = env.create_array(if context.is_some() {
+      let mut array = env.create_array(if graph.is_some() {
         items.size_hint().0 as u32
       } else {
         0
       })?;
-      if let Some(context) = &context {
+      if let Some(graph) = graph {
         for (index, diagnostic) in items.enumerate() {
-          let error = context.render(diagnostic, snapshots)?;
+          let error = self.render_diagnostic(
+            graph,
+            diagnostic,
+            self.compilation.options.stats.colors,
+            snapshots,
+          )?;
           env.run_in_scope(|| array.set(index as u32, error))?;
         }
       }
@@ -89,69 +94,38 @@ impl<'a> Stats<'a> {
     ))
   }
 
-  fn diagnostic_context(&self, colored: bool) -> Option<DiagnosticContext<'a>> {
-    Some(DiagnosticContext {
-      compilation: self.compilation,
-      graph: self.module_graph()?,
-      ids: self.try_module_ids_artifact()?,
-      colored,
-    })
-  }
-}
-
-struct DiagnosticContext<'a> {
-  compilation: &'a Compilation,
-  graph: &'a ModuleGraph,
-  ids: &'a ModuleIdsArtifact,
-  colored: bool,
-}
-
-impl<'a> DiagnosticContext<'a> {
-  fn reference(
-    &self,
-    id: Identifier,
-    snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
-  ) -> Result<napi_value> {
-    snapshots.reference(id, || {
-      self
-        .graph
-        .module_by_identifier(&id)
-        .map_or_default(|module| {
-          (
-            module.readable_identifier(&self.compilation.options.context),
-            ChunkGraph::get_module_id(self.ids, id).cloned(),
-          )
-        })
-    })
+  fn diagnostic_graph(&self) -> Option<&'a ModuleGraph> {
+    let graph = self.module_graph()?;
+    self.try_module_ids_artifact()?;
+    Some(graph)
   }
 
   fn trace(
-    &self,
+    graph: &ModuleGraph,
     mut current: Option<Identifier>,
     snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
   ) -> Result<Vec<JsStatsModuleTrace>> {
     let mut trace = Vec::new();
     let mut visited = IdentifierSet::default();
     while let Some(id) = current {
-      if !visited.insert(id) || self.graph.module_by_identifier(&id).is_none() {
+      if !visited.insert(id) || graph.module_by_identifier(&id).is_none() {
         break;
       }
-      let Some(origin) = self.graph.get_issuer(&id) else {
+      let Some(origin) = graph.get_issuer(&id) else {
         break;
       };
-      let dependencies = self
-        .graph
+      let dependencies = graph
         .get_incoming_connections(&id)
         .filter_map(|connection| {
-          let dependency = self.graph.dependency_by_id(&connection.dependency_id);
+          let dependency = graph.dependency_by_id(&connection.dependency_id);
           Some(JsStatsModuleTraceDependency {
             loc: dependency.loc()?.to_string(),
           })
         })
         .collect();
       trace.push(JsStatsModuleTrace {
-        origin: self.reference(origin.identifier(), snapshots)?,
-        module: self.reference(id, snapshots)?,
+        origin: snapshots.module_reference(origin.identifier(), false, true)?,
+        module: snapshots.module_reference(id, false, true)?,
         dependencies,
       });
       current = Some(origin.identifier());
@@ -159,9 +133,11 @@ impl<'a> DiagnosticContext<'a> {
     Ok(trace)
   }
 
-  fn render<'d>(
+  fn render_diagnostic<'d>(
     &self,
+    module_graph: &ModuleGraph,
     d: &'d Diagnostic,
+    colored: bool,
     snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
   ) -> Result<JsStatsError<'d>>
   where
@@ -172,15 +148,15 @@ impl<'a> DiagnosticContext<'a> {
       .chunk
       .map(ChunkUkey::from)
       .map(|key| graph.chunk_by_ukey.expect_get(&key));
-    let module_trace = self.trace(d.module_identifier, snapshots)?;
+    let module_trace = Self::trace(module_graph, d.module_identifier, snapshots)?;
     let module = d
       .module_identifier
-      .map(|id| self.reference(id, snapshots))
+      .map(|id| snapshots.module_reference(id, false, true))
       .transpose()?;
     let code = d.code.clone();
     Ok(JsStatsError {
       name: code.clone(),
-      message: StringDisplayer::new(self.colored, false)
+      message: StringDisplayer::new(colored, false)
         .emit_diagnostic(d)
         .expect("should print diagnostics"),
       code,
@@ -204,14 +180,16 @@ pub(crate) fn create_stats_warnings<'a>(
   warnings: Vec<RspackError>,
   colored: Option<bool>,
 ) -> Result<Array<'a>> {
-  let Some(context) = Stats::new(compilation).diagnostic_context(colored.unwrap_or(false)) else {
+  let stats = Stats::new(compilation);
+  let Some(graph) = stats.diagnostic_graph() else {
     return env.create_array(0);
   };
   let mut snapshots = ModuleSnapshotRegistry::new(env, compilation);
   let mut array = env.create_array(warnings.len() as u32)?;
   for (index, warning) in warnings.into_iter().enumerate() {
     let diagnostic = warning.into_diagnostic(Severity::Warning);
-    let error = context.render(&diagnostic, &mut snapshots)?;
+    let error =
+      stats.render_diagnostic(graph, &diagnostic, colored.unwrap_or(false), &mut snapshots)?;
     env.run_in_scope(|| array.set(index as u32, error))?;
   }
   Ok(array)

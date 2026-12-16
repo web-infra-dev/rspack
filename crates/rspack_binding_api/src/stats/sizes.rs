@@ -4,15 +4,19 @@ use napi::{
   bindgen_prelude::{Result, ToNapiValue, check_status},
   sys::{self, napi_env, napi_value},
 };
+use rspack_core::SourceType;
 use rspack_util::ryu_js;
 
-use super::StatsSourceTypeSize;
+use super::snapshots::define_properties;
 
-pub struct JsStatsSizes(pub(super) Vec<StatsSourceTypeSize>);
+pub struct JsStatsSizes(pub(super) Vec<(SourceType, f64)>);
 
-pub(super) fn compare_module_sizes(a: &StatsSourceTypeSize, b: &StatsSourceTypeSize) -> Ordering {
-  let a_type = a.source_type.as_str();
-  let b_type = b.source_type.as_str();
+pub(super) fn compare_module_sizes(
+  &(a, a_size): &(SourceType, f64),
+  &(b, b_size): &(SourceType, f64),
+) -> Ordering {
+  let a_type = a.as_str();
+  let b_type = b.as_str();
   let separator = *b",";
   // Keep the comma from StatsFactory's original [sourceType, size] sort key.
   // For distinct types without commas, their names and separators determine the order.
@@ -28,12 +32,12 @@ pub(super) fn compare_module_sizes(a: &StatsSourceTypeSize, b: &StatsSourceTypeS
   b_type
     .bytes()
     .chain(separator)
-    .chain(b_number.format(b.size).bytes())
+    .chain(b_number.format(b_size).bytes())
     .cmp(
       a_type
         .bytes()
         .chain(separator)
-        .chain(a_number.format(a.size).bytes()),
+        .chain(a_number.format(a_size).bytes()),
     )
     // Preserve ascending source type order when the combined keys match.
     .then_with(|| a_type.cmp(b_type))
@@ -41,11 +45,11 @@ pub(super) fn compare_module_sizes(a: &StatsSourceTypeSize, b: &StatsSourceTypeS
 
 fn size_property(
   env: napi_env,
-  entry: &StatsSourceTypeSize,
+  (source_type, size): &(SourceType, f64),
 ) -> Result<sys::napi_property_descriptor> {
   // The property name and value are valid in the scope converting this stats record.
-  let name = unsafe { ToNapiValue::to_napi_value(env, entry.source_type.as_str()) }?;
-  let value = unsafe { ToNapiValue::to_napi_value(env, entry.size) }?;
+  let name = unsafe { ToNapiValue::to_napi_value(env, source_type.as_str()) }?;
+  let value = unsafe { ToNapiValue::to_napi_value(env, *size) }?;
   Ok(sys::napi_property_descriptor {
     utf8name: ptr::null(),
     name,
@@ -68,16 +72,14 @@ impl ToNapiValue for JsStatsSizes {
       [] => {}
       [entry] => {
         let property = size_property(env, entry)?;
-        check_status!(unsafe { sys::napi_define_properties(env, object, 1, &property) })?;
+        define_properties(env, object, &[property])?;
       }
       entries => {
         let properties = entries
           .iter()
           .map(|entry| size_property(env, entry))
           .collect::<Result<Vec<_>>>()?;
-        check_status!(unsafe {
-          sys::napi_define_properties(env, object, properties.len(), properties.as_ptr())
-        })?;
+        define_properties(env, object, &properties)?;
       }
     }
     Ok(object)
