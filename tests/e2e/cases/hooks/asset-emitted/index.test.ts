@@ -6,8 +6,6 @@ test('asset emitted hook should only emit modified assets', async ({
   rspack,
 }) => {
   const assets = (rspack.compiler as any).assets;
-  // reset assets
-  assets.length = 0;
   await expect(page.locator('#root')).toHaveText('__ROOT_TEXT____FOO_VALUE__');
 
   // update js file
@@ -17,10 +15,7 @@ test('asset emitted hook should only emit modified assets', async ({
   await expect(page.locator('#root')).toHaveText('__OTHER_TEXT____FOO_VALUE__');
   expect(assets.sort()).toEqual(['main.js', 'main.js.map']);
 
-  // reset assets
-  assets.length = 0;
-
-  // update css file
+  // update the async module
   fileAction.updateFile('src/foo.js', (content) => {
     return content.replace('__FOO_VALUE__', '__VALUE__');
   });
@@ -50,9 +45,7 @@ test('asset emitted should not emit removed assets', async ({
   fileAction,
 }) => {
   const assets = (rspack.compiler as any).assets;
-  // reset assets
-  assets.length = 0;
-  expect(await page.textContent('#root')).toBe('__ROOT_TEXT____FOO_VALUE__');
+  await expect(page.locator('#root')).toHaveText('__ROOT_TEXT____FOO_VALUE__');
   // update js file
   fileAction.updateFile('src/index.js', () => {
     return 'document.getElementById("root").innerText = "__ROOT_TEXT__"';
