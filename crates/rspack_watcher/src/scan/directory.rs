@@ -267,7 +267,7 @@ fn attach_discovered_children(
     }
     let (prev_exists, was_initial, rescan_self, attach_events, nested_subdirs) = {
       let mut child = manager.watcher_mut(&child_dir);
-      if crate::SEPARATE_LINK_WATCHES {
+      if !crate::USE_DIRECTORY_WATCHES {
         child.set_directory_link(
           &manager.directory_links,
           link_target.filter(|target| !next_ancestry.as_slice().contains(target)),

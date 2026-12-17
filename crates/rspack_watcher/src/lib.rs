@@ -144,7 +144,6 @@ const WATCHER_UNAVAILABLE: &str =
 
 pub(crate) const USE_DIRECTORY_WATCHES: bool =
   cfg!(not(any(target_os = "macos", target_os = "windows")));
-pub(crate) const SEPARATE_LINK_WATCHES: bool = !USE_DIRECTORY_WATCHES;
 
 #[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
@@ -574,10 +573,7 @@ impl FsWatcherInner {
       };
       let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
       if self.state.manager.follow_symlinks {
-        let result =
-          disk_watcher.watch_with_external(watch_patterns, self.state.manager.links.watch_dirs());
-        disk_watcher.sync_directory_links(&self.state.manager.directory_links);
-        result
+        disk_watcher.watch_with_external(watch_patterns, self.state.manager.links.watch_dirs())
       } else {
         disk_watcher.watch(watch_patterns)
       }

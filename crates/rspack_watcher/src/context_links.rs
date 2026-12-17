@@ -29,6 +29,15 @@ pub(crate) struct ContextLinks {
 }
 
 impl ContextLinks {
+  pub(crate) fn watched_target(&self, path: &rspack_paths::Utf8Path) -> Option<InternedPath> {
+    let aliases = self.aliases.read().expect("read context links");
+    if aliases.is_empty() {
+      return None;
+    }
+    let target = InternedPath::from(path);
+    aliases.contains_key(&target).then_some(target)
+  }
+
   pub(crate) fn aliases(&self, target: &InternedPath) -> Vec<InternedPath> {
     let index = self.aliases.read().expect("read context links");
     index

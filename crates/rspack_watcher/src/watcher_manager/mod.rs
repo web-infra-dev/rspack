@@ -382,7 +382,7 @@ impl WatcherManager {
   }
 
   pub(crate) fn covered_by_directory_link(&self, dir: &InternedPath) -> bool {
-    crate::SEPARATE_LINK_WATCHES
+    !crate::USE_DIRECTORY_WATCHES
       && self.follow_symlinks
       && dir.ancestors().skip(1).any(|parent| {
         self

@@ -71,6 +71,9 @@ impl DirectoryLinkIndex {
   pub(crate) fn logical_paths(&self, path: &Utf8Path) -> Vec<InternedPath> {
     let aliases = self.aliases.read().expect("read directory links");
     let mut paths = Vec::new();
+    if aliases.is_empty() {
+      return paths;
+    }
     for target in path.ancestors() {
       if let Some(links) = aliases.get(target) {
         let suffix = path.strip_prefix(target).expect("ancestor of event path");
@@ -87,18 +90,14 @@ impl DirectoryLinkIndex {
   }
 }
 
-// Group by the first directory below each volume root to avoid watching
-// an entire filesystem when targets share only the volume.
-fn common_roots<'a>(targets: impl Iterator<Item = &'a Utf8Path>) -> InternedPathSet {
+// A single recursive root covers all targets on the same drive.
+pub(crate) fn common_roots<'a>(targets: impl Iterator<Item = &'a Utf8Path>) -> InternedPathSet {
   let mut groups = FxHashMap::default();
   for target in targets {
-    let top = target
-      .ancestors()
-      .find(|p| p.parent().is_none_or(|parent| parent.parent().is_none()))
-      .expect("absolute directory target");
-    let root = groups.entry(top).or_insert(target);
+    let volume = target.ancestors().last().expect("absolute watch path");
+    let root = groups.entry(volume).or_insert(target);
     while !target.starts_with(*root) {
-      *root = root.parent().expect("shared top-level directory");
+      *root = root.parent().expect("shared volume root");
     }
   }
   groups.into_values().map(InternedPath::from).collect()

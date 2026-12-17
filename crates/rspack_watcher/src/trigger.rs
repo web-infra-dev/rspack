@@ -6,7 +6,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use super::{FsEvent, FsEventKind, ResolvedEvents};
 use crate::{
   analyzer::{Analyzer, RecommendedAnalyzer},
-  disk_watcher::DiskWatcher,
+  disk_watcher::{DiskWatcher, RecursiveWatch},
   events::{EventOrigin, process_watch_event},
   paths::LogicalPath,
   watcher_manager::WatcherManager,
@@ -35,7 +35,7 @@ pub(crate) type Trigger = EventTrigger<RecommendedAnalyzer>;
 /// JS `ignored` predicates or disk `lstat`s never stall the kernel reader thread
 /// (`IN_Q_OVERFLOW` on Linux).
 pub(crate) struct EventTrigger<A> {
-  pub(crate) directory_links: Arc<crate::directory_links::DirectoryLinkIndex>,
+  pub(crate) recursive: Option<Arc<RecursiveWatch>>,
   pending: UnboundedSender<TriggerMessage>,
   pub(crate) analyzer: Arc<A>,
 }
@@ -49,7 +49,9 @@ impl<A: Analyzer> EventTrigger<A> {
     let (pending, mut incoming) = unbounded_channel::<TriggerMessage>();
     let analyzer = Arc::new(A::default());
     let processor_analyzer = Arc::clone(&analyzer);
-    let directory_links = Arc::clone(&manager.directory_links);
+    let recursive =
+      (!crate::USE_DIRECTORY_WATCHES && manager.follow_symlinks && disk_watcher.is_some())
+        .then(|| Arc::new(RecursiveWatch::new(&manager)));
 
     crate::spawn_current_thread_runtime(
       "rspack-fs-event-filter",
@@ -103,7 +105,7 @@ impl<A: Analyzer> EventTrigger<A> {
     Self {
       pending,
       analyzer,
-      directory_links,
+      recursive,
     }
   }
 

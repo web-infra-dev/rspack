@@ -1,21 +1,95 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+  sync::{Arc, RwLock},
+  time::Duration,
+};
 
 use notify::{
-  Event, EventKind, RecommendedWatcher, RecursiveMode, WatchPathConfig, Watcher,
+  Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
   event::{ModifyKind, RenameMode},
 };
-use rspack_paths::{
-  AssertUtf8, InternedPath, InternedPathIndexSet, InternedPathMap, InternedPathSet, Utf8Path,
-};
+use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap, InternedPathSet, Utf8Path};
 #[cfg(test)]
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
 use crate::{
-  FsEventKind, WatchPattern, analyzer::Analyzer, directory_links::DirectoryLinkIndex, trigger,
+  FsEventKind, WatchPattern,
+  analyzer::Analyzer,
+  context_links::ContextLinks,
+  directory_links::{DirectoryLinkIndex, common_roots},
+  trigger,
   watcher_manager::*,
 };
 
-const DIRECTORY_LINK_WATCH: u64 = 1;
+// Windows can spell the same root with or without a verbatim prefix.
+// Match the spelling used by canonical link targets, then restore the
+// original prefix for subscribers of the primary root.
+struct PrimaryRoot {
+  original: InternedPath,
+  physical: InternedPath,
+}
+
+impl PrimaryRoot {
+  fn new(path: &InternedPath) -> Self {
+    let original = normalize_dir_path(path);
+    #[cfg(windows)]
+    let physical = InternedPath::from(crate::link_resolver::strip_windows_verbatim(
+      original.to_path_buf(),
+    ));
+    #[cfg(not(windows))]
+    let physical = original.clone();
+    Self { original, physical }
+  }
+
+  fn reported_path(&self, path: &Utf8Path) -> Option<InternedPath> {
+    let suffix = path.strip_prefix(self.physical.as_path()).ok()?;
+    Some(if self.original == self.physical {
+      InternedPath::from(path)
+    } else if suffix.as_str().is_empty() {
+      self.original.clone()
+    } else {
+      InternedPath::from(self.original.join(suffix))
+    })
+  }
+}
+
+// The recursive root can also cover unrelated siblings. Route only paths
+// that were requested by the analyzer or one of the link indexes.
+pub(crate) struct RecursiveWatch {
+  primary: RwLock<Option<PrimaryRoot>>,
+  files: Arc<ContextLinks>,
+  directories: Arc<DirectoryLinkIndex>,
+}
+
+impl RecursiveWatch {
+  pub(crate) fn new(manager: &WatcherManager) -> Self {
+    Self {
+      primary: Default::default(),
+      files: Arc::clone(&manager.links),
+      directories: Arc::clone(&manager.directory_links),
+    }
+  }
+
+  fn dispatch(&self, path: &Utf8Path, emit: impl Fn(&InternedPath, bool)) {
+    for logical in self.directories.logical_paths(path) {
+      emit(&logical, true);
+    }
+    let primary = self
+      .primary
+      .read()
+      .expect("read watch root")
+      .as_ref()
+      .and_then(|root| root.reported_path(path));
+    if let Some(primary) = primary {
+      emit(&primary, false);
+      if primary.as_path() == path {
+        return;
+      }
+    }
+    if let Some(target) = self.files.watched_target(path) {
+      emit(&target, false);
+    }
+  }
+}
 
 #[derive(PartialEq, Eq)]
 enum WatchState {
@@ -33,7 +107,7 @@ enum WatchState {
 pub struct DiskWatcher {
   /// The actual file system watcher from the `notify` crate.
   inner: Option<RecommendedWatcher>,
-  directory_links: Option<Box<DirectoryLinkWatches>>,
+  recursive: Option<Arc<RecursiveWatch>>,
   watch_patterns: InternedPathMap<WatchState>,
 }
 
@@ -51,37 +125,26 @@ impl DiskWatcher {
       None => notify::Config::default().with_follow_symlinks(false),
     };
 
-    let create_watcher = move || {
-      let trigger = Arc::clone(&trigger);
-      RecommendedWatcher::new(
-        move |result: notify::Result<Event>| match result {
-          Ok(event) => handle_event(event, trigger.as_ref()),
-          Err(e) => {
-            tracing::error!(target: "rspack_watcher::fs_event", "file watcher error: {e:?}");
-            eprintln!("Error in file watcher: {e:?}",);
-          }
-        },
-        config.clone(),
-      )
+    let recursive = if follow_symlinks {
+      trigger.recursive.clone()
+    } else {
+      None
     };
-    let inner = create_watcher().expect("Failed to create disk watcher");
-    let directory_links = (follow_symlinks && crate::SEPARATE_LINK_WATCHES).then(|| {
-      Box::new(DirectoryLinkWatches {
-        create_watcher: Box::new(create_watcher),
-        watcher: None,
-        roots: Default::default(),
-      })
-    });
+    let inner = RecommendedWatcher::new(
+      move |result: notify::Result<Event>| match result {
+        Ok(event) => handle_event(event, trigger.as_ref()),
+        Err(e) => {
+          tracing::error!(target: "rspack_watcher::fs_event", "file watcher error: {e:?}");
+          eprintln!("Error in file watcher: {e:?}",);
+        }
+      },
+      config,
+    )
+    .expect("Failed to create disk watcher");
     DiskWatcher {
       inner: Some(inner),
-      directory_links,
+      recursive,
       watch_patterns: InternedPathMap::default(),
-    }
-  }
-
-  pub(crate) fn sync_directory_links(&mut self, links: &DirectoryLinkIndex) {
-    if let Some(watches) = &mut self.directory_links {
-      watches.sync(links.roots());
     }
   }
 
@@ -93,6 +156,43 @@ impl DiskWatcher {
   }
 
   pub fn watch_with_external(
+    &mut self,
+    patterns: impl Iterator<Item = WatchPattern>,
+    external: InternedPathSet,
+  ) -> rspack_error::Result<()> {
+    if let Some(recursive) = self.recursive.clone() {
+      let mut patterns = patterns;
+      let primary = patterns
+        .next()
+        .map(|pattern| PrimaryRoot::new(&pattern.path));
+      debug_assert!(patterns.next().is_none(), "expected one analyzer root");
+      let directories = recursive.directories.roots();
+      let roots = common_roots(
+        primary
+          .iter()
+          .map(|root| &root.physical)
+          .chain(&external)
+          .chain(&directories)
+          .map(InternedPath::as_path),
+      );
+      self.watch_recursive(roots)?;
+      *recursive.primary.write().expect("write watch root") = primary;
+      return Ok(());
+    }
+    self.install_patterns(patterns, external)
+  }
+
+  fn watch_recursive(&mut self, roots: InternedPathSet) -> rspack_error::Result<()> {
+    self.install_patterns(
+      roots.into_iter().map(|path| WatchPattern {
+        path,
+        mode: RecursiveMode::Recursive,
+      }),
+      Default::default(),
+    )
+  }
+
+  fn install_patterns(
     &mut self,
     patterns: impl Iterator<Item = WatchPattern>,
     external: InternedPathSet,
@@ -116,7 +216,7 @@ impl DiskWatcher {
       if self.watch_patterns.get(path) == Some(&WatchState::Active(mode)) {
         return Ok(());
       }
-      let result = watch_primary(watcher, self.directory_links.as_deref_mut(), path, mode);
+      let result = watcher.watch(os_dir_path(path).as_std_path(), mode);
       let state = match result {
         Ok(()) => WatchState::Active(mode),
         Err(_) => WatchState::Failed,
@@ -190,6 +290,23 @@ impl DiskWatcher {
 
   /// Add newly discovered directories without downgrading recursive watches.
   pub fn watch_additional(&mut self, dirs: impl IntoIterator<Item = InternedPath>) {
+    if self.recursive.is_some() {
+      let added: Vec<_> = dirs.into_iter().collect();
+      if added.is_empty() {
+        return;
+      }
+      let roots = common_roots(
+        self
+          .watch_patterns
+          .keys()
+          .chain(&added)
+          .map(InternedPath::as_path),
+      );
+      if let Err(error) = self.watch_recursive(roots) {
+        tracing::warn!(%error, "failed to extend recursive watch");
+      }
+      return;
+    }
     let Some(watcher) = &mut self.inner else {
       return;
     };
@@ -202,7 +319,10 @@ impl DiskWatcher {
       };
       // A directory can disappear again before registration. Leave stale
       // watches retryable with their original mode on the next discovery.
-      if watch_primary(watcher, self.directory_links.as_deref_mut(), &path, mode).is_ok() {
+      if watcher
+        .watch(os_dir_path(&path).as_std_path(), mode)
+        .is_ok()
+      {
         self.watch_patterns.insert(path, WatchState::Active(mode));
       }
     }
@@ -210,94 +330,8 @@ impl DiskWatcher {
 
   pub fn close(&mut self) {
     // the trigger.tx is dropped in the FsWatcher
-    self.directory_links = None;
+    self.recursive = None;
     std::mem::drop(self.inner.take());
-  }
-}
-
-// notify shares the FSEvents limit across streams. A supplementary directory
-// link must not prevent a primary watch or a file link from being installed.
-fn watch_primary(
-  watcher: &mut RecommendedWatcher,
-  links: Option<&mut DirectoryLinkWatches>,
-  path: &InternedPath,
-  mode: RecursiveMode,
-) -> notify::Result<()> {
-  let path = os_dir_path(path);
-  let mut result = watcher.watch(path.as_std_path(), mode);
-  if let Some(links) = links {
-    while let Err(error) = &result
-      && matches!(error.kind, notify::ErrorKind::MaxFilesWatch)
-      && links.defer_last()?
-    {
-      result = watcher.watch(path.as_std_path(), mode);
-    }
-  }
-  result
-}
-
-// Keep the physical roots separate from primary watches. FSEvents merges
-// registrations by canonical path, even when they have different modes.
-struct DirectoryLinkWatches {
-  create_watcher: Box<dyn Fn() -> notify::Result<RecommendedWatcher> + Send>,
-  watcher: Option<RecommendedWatcher>,
-  roots: InternedPathIndexSet,
-}
-
-impl DirectoryLinkWatches {
-  fn defer_last(&mut self) -> notify::Result<bool> {
-    let (Some(watcher), Some(root)) = (&mut self.watcher, self.roots.last()) else {
-      return Ok(false);
-    };
-    watcher.unwatch(os_dir_path(root).as_std_path())?;
-    tracing::warn!(
-      ?root,
-      "deferring directory link root at the system watch limit"
-    );
-    self.roots.pop();
-    Ok(true)
-  }
-
-  fn sync(&mut self, desired: InternedPathSet) {
-    if desired.is_empty() {
-      self.watcher = None;
-      self.roots.clear();
-      return;
-    }
-    let watcher = match &mut self.watcher {
-      Some(watcher) => watcher,
-      slot @ None => match (self.create_watcher)() {
-        Ok(watcher) => slot.insert(watcher),
-        Err(error) => {
-          tracing::warn!(%error, "failed to create directory link watcher");
-          return;
-        }
-      },
-    };
-    for root in &desired {
-      if self.roots.contains(root) {
-        continue;
-      }
-      let config =
-        WatchPathConfig::new(RecursiveMode::Recursive).with_user_data(DIRECTORY_LINK_WATCH);
-      if let Err(error) = watcher.watch_with(os_dir_path(root).as_std_path(), config) {
-        tracing::warn!(?root, %error, "failed to watch directory link root");
-        return;
-      }
-      self.roots.insert(root.clone());
-    }
-    self.roots.retain(|root| {
-      if desired.contains(root) {
-        return true;
-      }
-      if let Err(error) = watcher.unwatch(os_dir_path(root).as_std_path())
-        && !matches!(error.kind, notify::ErrorKind::WatchNotFound)
-      {
-        tracing::warn!(?root, %error, "failed to unwatch directory link root");
-        return true;
-      }
-      false
-    });
   }
 }
 
@@ -312,7 +346,7 @@ impl crate::scan::DirWatchHook for std::sync::Mutex<DiskWatcher> {
     self
       .lock()
       .expect("lock disk watcher")
-      .sync_directory_links(links);
+      .watch_additional(links.roots());
   }
   fn watch_dirs(&self, dirs: &[InternedPath]) {
     if crate::USE_DIRECTORY_WATCHES {
@@ -339,7 +373,6 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::EventTrigger<impl An
     return;
   }
 
-  let from_directory_link = event.user_data() == Some(DIRECTORY_LINK_WATCH);
   for (index, path) in event.paths.into_iter().enumerate() {
     let kind = match event.kind {
       EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
@@ -365,21 +398,20 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::EventTrigger<impl An
         event.kind,
         EventKind::Modify(ModifyKind::Name(RenameMode::Any))
       );
-    let dispatch = |path: &InternedPath| {
+    let dispatch = |path: &InternedPath, from_directory_link| {
       // Invalidate before filtering so suppressed events still refresh watch coverage.
       if !matches!(event.kind, EventKind::Modify(ModifyKind::Data(_))) {
         trigger.analyzer.invalidate_path(path);
       }
       trigger.on_disk_event(path, kind, appeared, from_directory_link);
     };
-    if from_directory_link {
-      if let Some(physical) = Utf8Path::from_path(&path) {
-        for logical in trigger.directory_links.logical_paths(physical) {
-          dispatch(&logical);
-        }
-      }
+    if let Some(recursive) = &trigger.recursive {
+      let Some(physical) = Utf8Path::from_path(&path) else {
+        continue;
+      };
+      recursive.dispatch(physical, dispatch);
     } else {
-      dispatch(&InternedPath::from(path.assert_utf8()));
+      dispatch(&InternedPath::from(path.assert_utf8()), false);
     }
   }
 }
