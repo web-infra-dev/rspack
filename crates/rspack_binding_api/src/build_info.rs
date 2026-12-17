@@ -1,5 +1,6 @@
 use std::{
   cell::RefCell,
+  ptr,
   rc::{Rc, Weak},
   sync::{
     LazyLock,
@@ -22,6 +23,7 @@ use rspack_intern::{Atom, IndexAtomMap};
 use rustc_hash::FxHashSet;
 use serde::{
   Serialize, Serializer,
+  de::{DeserializeSeed, Error as _, SeqAccess, Visitor},
   ser::{Error as _, SerializeMap},
 };
 use serde_json::value::RawValue;
@@ -115,6 +117,9 @@ static KNOWN_BUILD_INFO_FIELD_NAMES: LazyLock<FxHashSet<&'static str>> = LazyLoc
 });
 
 const MAX_REUSED_JSON_BUFFER_CAPACITY: usize = 64 * 1024;
+const DIRECT_NAPI_MAX_FIELDS: usize = 3;
+const DIRECT_NAPI_MAX_ENTRY_BYTES: usize = 256;
+const DIRECT_NAPI_MAX_ARRAY_LEN: usize = 8;
 const INLINE_JSON_MAX_ENTRY_BYTES: usize = 512;
 const INLINE_JSON_MAX_TOTAL_BYTES: usize = 1024;
 
@@ -396,6 +401,237 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
   Ok(())
 }
 
+struct DirectNapiValueSeed<'a> {
+  env: &'a Env,
+  allow_seq: bool,
+  napi_err: &'a mut Option<napi::Error>,
+}
+
+impl DirectNapiValueSeed<'_> {
+  fn fail_napi<E: serde::de::Error>(&mut self, err: napi::Error) -> E {
+    *self.napi_err = Some(err);
+    E::custom("napi error")
+  }
+}
+
+impl<'de> DeserializeSeed<'de> for DirectNapiValueSeed<'_> {
+  type Value = napi::sys::napi_value;
+
+  fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+  where
+    D: serde::Deserializer<'de>,
+  {
+    deserializer.deserialize_any(self)
+  }
+}
+
+impl<'de> Visitor<'de> for DirectNapiValueSeed<'_> {
+  type Value = napi::sys::napi_value;
+
+  fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+    formatter.write_str("a flat JSON primitive or short primitive array")
+  }
+
+  fn visit_unit<E: serde::de::Error>(mut self) -> Result<Self::Value, E> {
+    let mut val = ptr::null_mut();
+    let status = unsafe { napi::sys::napi_get_null(self.env.raw(), &mut val) };
+    if status != napi::sys::Status::napi_ok {
+      return Err(self.fail_napi(napi::Error::from_status(napi::Status::from(status))));
+    }
+    Ok(val)
+  }
+
+  fn visit_bool<E: serde::de::Error>(mut self, v: bool) -> Result<Self::Value, E> {
+    let mut val = ptr::null_mut();
+    let status = unsafe { napi::sys::napi_get_boolean(self.env.raw(), v, &mut val) };
+    if status != napi::sys::Status::napi_ok {
+      return Err(self.fail_napi(napi::Error::from_status(napi::Status::from(status))));
+    }
+    Ok(val)
+  }
+
+  fn visit_i64<E: serde::de::Error>(mut self, v: i64) -> Result<Self::Value, E> {
+    let mut val = ptr::null_mut();
+    let status = if let Ok(i) = i32::try_from(v) {
+      unsafe { napi::sys::napi_create_int32(self.env.raw(), i, &mut val) }
+    } else {
+      unsafe { napi::sys::napi_create_double(self.env.raw(), v as f64, &mut val) }
+    };
+    if status != napi::sys::Status::napi_ok {
+      return Err(self.fail_napi(napi::Error::from_status(napi::Status::from(status))));
+    }
+    Ok(val)
+  }
+
+  fn visit_u64<E: serde::de::Error>(mut self, v: u64) -> Result<Self::Value, E> {
+    let mut val = ptr::null_mut();
+    let status = if let Ok(i) = u32::try_from(v) {
+      unsafe { napi::sys::napi_create_uint32(self.env.raw(), i, &mut val) }
+    } else {
+      unsafe { napi::sys::napi_create_double(self.env.raw(), v as f64, &mut val) }
+    };
+    if status != napi::sys::Status::napi_ok {
+      return Err(self.fail_napi(napi::Error::from_status(napi::Status::from(status))));
+    }
+    Ok(val)
+  }
+
+  fn visit_f64<E: serde::de::Error>(mut self, v: f64) -> Result<Self::Value, E> {
+    let mut val = ptr::null_mut();
+    let status = unsafe { napi::sys::napi_create_double(self.env.raw(), v, &mut val) };
+    if status != napi::sys::Status::napi_ok {
+      return Err(self.fail_napi(napi::Error::from_status(napi::Status::from(status))));
+    }
+    Ok(val)
+  }
+
+  fn visit_str<E: serde::de::Error>(mut self, v: &str) -> Result<Self::Value, E> {
+    match self.env.create_string(v) {
+      Ok(js_str) => Ok(js_str.raw()),
+      Err(err) => Err(self.fail_napi(err)),
+    }
+  }
+
+  fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<Self::Value, A::Error> {
+    if !self.allow_seq {
+      return Err(A::Error::custom("nested array"));
+    }
+    let mut elements = [ptr::null_mut(); DIRECT_NAPI_MAX_ARRAY_LEN];
+    let mut len = 0usize;
+    while let Some(elem) = seq.next_element_seed(DirectNapiValueSeed {
+      env: self.env,
+      allow_seq: false,
+      napi_err: self.napi_err,
+    })? {
+      if len >= DIRECT_NAPI_MAX_ARRAY_LEN {
+        return Err(A::Error::custom("array too large"));
+      }
+      elements[len] = elem;
+      len += 1;
+    }
+    let raw_env = self.env.raw();
+    let mut arr = ptr::null_mut();
+    let status = unsafe { napi::sys::napi_create_array_with_length(raw_env, len, &mut arr) };
+    if status != napi::sys::Status::napi_ok {
+      return Err(self.fail_napi(napi::Error::from_status(napi::Status::from(status))));
+    }
+    for (idx, elem) in elements[..len].iter().enumerate() {
+      let status = unsafe { napi::sys::napi_set_element(raw_env, arr, idx as u32, *elem) };
+      if status != napi::sys::Status::napi_ok {
+        return Err(self.fail_napi(napi::Error::from_status(napi::Status::from(status))));
+      }
+    }
+    Ok(arr)
+  }
+}
+
+fn try_json_to_direct_napi_value(
+  env: &Env,
+  json: &str,
+) -> napi::Result<Option<napi::sys::napi_value>> {
+  let bytes = json.as_bytes();
+  if bytes.is_empty() || bytes.len() > DIRECT_NAPI_MAX_ENTRY_BYTES || bytes[0] == b'{' {
+    return Ok(None);
+  }
+  if bytes[0] == b'"' && bytes.len() >= 2 && bytes[bytes.len() - 1] == b'"' {
+    let inner = &json[1..json.len() - 1];
+    if !inner
+      .as_bytes()
+      .iter()
+      .any(|&b| b == b'\\' || b == b'"' || b < 0x20)
+    {
+      return Ok(Some(env.create_string(inner)?.raw()));
+    }
+  } else if json == "true" || json == "false" {
+    let mut val = ptr::null_mut();
+    let status = unsafe { napi::sys::napi_get_boolean(env.raw(), bytes[0] == b't', &mut val) };
+    if status != napi::sys::Status::napi_ok {
+      return Err(napi::Error::from_status(napi::Status::from(status)));
+    }
+    return Ok(Some(val));
+  } else if json == "null" {
+    let mut val = ptr::null_mut();
+    let status = unsafe { napi::sys::napi_get_null(env.raw(), &mut val) };
+    if status != napi::sys::Status::napi_ok {
+      return Err(napi::Error::from_status(napi::Status::from(status)));
+    }
+    return Ok(Some(val));
+  }
+
+  let mut napi_err = None;
+  let mut de = serde_json::Deserializer::from_str(json);
+  let seed = DirectNapiValueSeed {
+    env,
+    allow_seq: true,
+    napi_err: &mut napi_err,
+  };
+  match seed.deserialize(&mut de) {
+    Ok(val) if de.end().is_ok() => Ok(Some(val)),
+    Ok(_) => Ok(None),
+    Err(_) => {
+      if let Some(err) = napi_err {
+        Err(err)
+      } else {
+        Ok(None)
+      }
+    }
+  }
+}
+
+fn try_define_direct_napi_extras(
+  env: &Env,
+  extras: &Extras,
+  target: Object<'_>,
+) -> napi::Result<bool> {
+  let len = extras.len();
+  if len == 0 || len > DIRECT_NAPI_MAX_FIELDS {
+    return Ok(false);
+  }
+
+  let attrs = napi::sys::PropertyAttributes::writable
+    | napi::sys::PropertyAttributes::enumerable
+    | napi::sys::PropertyAttributes::configurable;
+  let mut descriptors = [napi::sys::napi_property_descriptor {
+    utf8name: ptr::null(),
+    name: ptr::null_mut(),
+    method: None,
+    getter: None,
+    setter: None,
+    value: ptr::null_mut(),
+    attributes: attrs,
+    data: ptr::null_mut(),
+  }; DIRECT_NAPI_MAX_FIELDS];
+
+  let mut count = 0usize;
+  for (key, value) in extras.iter() {
+    if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
+      continue;
+    }
+    let Some(json) = value.as_json() else {
+      return Ok(false);
+    };
+    let Some(napi_val) = try_json_to_direct_napi_value(env, json)? else {
+      return Ok(false);
+    };
+    let key_js = env.create_string(key.as_str())?;
+    descriptors[count].name = key_js.raw();
+    descriptors[count].value = napi_val;
+    count += 1;
+  }
+
+  if count == 0 {
+    return Ok(true);
+  }
+
+  let status = unsafe {
+    napi::sys::napi_define_properties(env.raw(), target.raw(), count, descriptors.as_ptr())
+  };
+  if status != napi::sys::Status::napi_ok {
+    return Err(napi::Error::from_status(napi::Status::from(status)));
+  }
+  Ok(true)
+}
+
 struct InlineJsonSlice<'a>(&'a [(&'a str, &'a str)]);
 
 impl Serialize for InlineJsonSlice<'_> {
@@ -506,14 +742,20 @@ fn encode_extras_slice_for_js<'env>(
   Ok((inline_json, extra_keys))
 }
 
-pub(crate) fn encode_extras_for_js<'env>(
+pub(crate) fn hydrate_or_encode_extras_for_js<'env>(
   env: &'env Env,
   module: &ModuleHandle,
+  target: Object<'_>,
 ) -> napi::Result<(EncodedExtrasForJs<'env>, u64)> {
   module.with_local_ref(|module| {
     let build_info = module.build_info();
-    let encoded = encode_extras_slice_for_js(env, &build_info.extras)?;
-    Ok((encoded, build_info.extras_version))
+    let extras = &build_info.extras;
+    let extras_version = build_info.extras_version;
+    if extras.is_empty() || try_define_direct_napi_extras(env, extras, target)? {
+      return Ok(((None, None), extras_version));
+    }
+    let encoded = encode_extras_slice_for_js(env, extras)?;
+    Ok((encoded, extras_version))
   })
 }
 

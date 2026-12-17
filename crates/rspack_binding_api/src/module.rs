@@ -21,7 +21,7 @@ use crate::{
   COMPILER_REFERENCES,
   asset::AssetInfo,
   async_dependency_block::AsyncDependenciesBlockWrapper,
-  build_info::{BuildInfo, encode_extras_for_js, write_extras_out},
+  build_info::{BuildInfo, hydrate_or_encode_extras_for_js, write_extras_out},
   chunk::ChunkWrapper,
   codegen_result::JsCodegenerationResults,
   compiler_scoped_tsfn::CompilerScopedTsFnHandle,
@@ -148,7 +148,8 @@ pub fn module_get_build_info<'env>(
     return Ok(build_info);
   }
   let mut build_info = BuildInfo::new(&reference).get_jsobject(env)?;
-  let (encoded_extras, extras_version) = encode_extras_for_js(env, &reference)?;
+  let (encoded_extras, extras_version) =
+    hydrate_or_encode_extras_for_js(env, &reference, build_info)?;
   this.set_property(
     env.symbol_for(symbols::MODULE_BUILD_INFO_SYMBOL)?,
     build_info,
@@ -174,7 +175,8 @@ pub fn module_reset_build_info<'env>(
   let raw_env = env.raw();
   let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
   let mut new_instance = BuildInfo::new(&reference).get_jsobject(env)?;
-  let (encoded_extras, extras_version) = encode_extras_for_js(env, &reference)?;
+  let (encoded_extras, extras_version) =
+    hydrate_or_encode_extras_for_js(env, &reference, new_instance)?;
   this.set_property(
     env.symbol_for(symbols::MODULE_BUILD_INFO_SYMBOL)?,
     new_instance,
