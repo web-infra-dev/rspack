@@ -7,7 +7,7 @@ use rspack_cacheable::{
 };
 use rspack_collections::IdentifierIndexMap;
 use rspack_intern::Atom;
-use rspack_util::{fx_hash::FxIndexMap, itoa};
+use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify_str_array};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
@@ -189,7 +189,7 @@ impl ConcatenationScope {
       .expect("should have module info");
 
     let export_data = if !options.ids.is_empty() {
-      hex::encode(serde_json::to_vec(&options.ids).expect("should serialize export ids"))
+      hex::encode(json_stringify_str_array(&options.ids))
     } else {
       "ns".to_string()
     };

@@ -79,6 +79,21 @@ pub fn json_stringify_str(s: &str) -> String {
   json_escape_simd::escape(s)
 }
 
+/// Serialize a slice of strings as a JSON array, escaping directly into one buffer.
+pub fn json_stringify_str_array(values: &[impl AsRef<str>]) -> String {
+  let mut buf = Vec::with_capacity(128);
+  buf.push(b'[');
+  if let Some((first, rest)) = values.split_first() {
+    json_escape_simd::escape_into(first, &mut buf);
+    for value in rest {
+      buf.push(b',');
+      json_escape_simd::escape_into(value, &mut buf);
+    }
+  }
+  buf.push(b']');
+  String::from_utf8(buf).expect("escaped JSON strings should be valid UTF-8")
+}
+
 /// Parse a string as a valid non-negative chunk/module ID suitable for rendering
 /// as a JS number literal (no leading zeros except "0" itself, and within
 /// `u32::MAX`).
