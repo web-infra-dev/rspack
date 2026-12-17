@@ -1,2 +1,2 @@
-import { suffix } from "./inner";
-export const value = "match-" + suffix;
+import { shared } from "./shared";
+export const value = "match-" + shared;

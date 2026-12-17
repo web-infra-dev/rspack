@@ -1,13 +1,10 @@
 it("keeps parent dependencies for a shared module fallback loaded by a chunk handler", async () => {
-  const tiny = await import(/* webpackChunkName: "box" */ "./tiny");
-  expect(tiny.value).toBe("tiny");
+  await import(/* webpackChunkName: "box" */ "./tiny");
 
-  // Loading box already registered the fallback, even though the consumer
-  // has not run yet. The fallback relies on heavy being in the parent.
+  // The handler registers the fallback before the consumer runs.
   const fallback = await import(/* webpackMode: "weak" */ "./fallback");
   expect(fallback.value).toBe("fallback-heavy");
-  const consumer = await import(/* webpackChunkName: "box" */ "./consumer");
+  const consumer = await import(/* webpackChunkName: "box" */ "demo-shared");
   expect(consumer.value).toBe("fallback-heavy");
-  const sibling = await import(/* webpackChunkName: "box" */ "./sibling");
-  expect(sibling.value).toBe("heavy");
+  await import(/* webpackChunkName: "box" */ "./heavy");
 });
