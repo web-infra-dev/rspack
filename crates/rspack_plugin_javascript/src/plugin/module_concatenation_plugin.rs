@@ -827,6 +827,8 @@ impl ModuleConcatenationPlugin {
       }
     }
 
+    // try_to_add reports the first importer that fails, so traversal order is observable.
+    modules.sort_unstable_by_key(|module| module.module_identifier);
     let modules: Arc<[CachedIncomingModule]> = Arc::from(modules);
     Ok(CachedIncomingModules { modules })
   }
