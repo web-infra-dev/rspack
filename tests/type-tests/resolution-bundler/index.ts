@@ -12,6 +12,13 @@ const plugin = definePlugin({
 
 const config: RspackOptions = {
   entry: './src/index.js',
+  devtool: [
+    { type: 'all', use: 'eval' },
+    { type: 'javascript', use: 'eval-source-map' },
+    { type: 'css', use: 'inline-nosources-source-map' },
+    // @ts-expect-error CSS does not support eval-based source maps.
+    { type: 'css', use: 'eval-source-map' },
+  ],
   externals: [
     {
       dep: { commonjs: 'dep', interop: 'esModule' },

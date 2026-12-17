@@ -2103,12 +2103,13 @@ export type DevToolValue =
   | 'eval'
   | `${DevToolPosition}${DevToolNoSources}${DevToolCheap}source-map${DevToolDebugIds}`;
 
-export interface DevToolEntry {
-  /** The output asset type that uses this devtool value. */
-  type: 'all' | 'javascript' | 'css';
-  /** The devtool value for the selected asset type. */
-  use: DevToolValue;
-}
+/** CSS source maps do not support eval-based devtools. */
+export type CssDevToolValue = Exclude<DevToolValue, `eval${string}`>;
+
+/** The devtool value to use for the selected output asset type. */
+export type DevToolEntry =
+  | { type: 'all' | 'javascript'; use: DevToolValue }
+  | { type: 'css'; use: CssDevToolValue };
 
 /** Controls how source maps are generated. */
 export type DevTool = DevToolValue | DevToolEntry[];
