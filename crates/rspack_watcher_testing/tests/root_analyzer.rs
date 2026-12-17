@@ -35,9 +35,8 @@ async fn nested_file_subscription_keeps_the_entire_context_watched() {
   let sibling = root.join("sibling.js");
   fs::create_dir(&sub).expect("create package");
   fs::write(&nested, "nested").expect("write entry");
-  fs::write(&sibling, "before").expect("write sibling");
-  fs::File::open(&sibling)
-    .expect("open sibling")
+  fs::File::create(&sibling)
+    .expect("create sibling")
     .set_modified(SystemTime::now() - Duration::from_secs(60))
     .expect("age sibling");
 
