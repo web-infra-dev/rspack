@@ -447,7 +447,6 @@ async fn optimize_dependencies(
       .filter_map(|(&module, &state)| (state == ConnectionState::Active(false)).then_some(module))
       .collect()
   };
-  modules.sort_unstable();
   logger.time_end(inner_start);
 
   let inner_start = logger.time("find optimizable connections");
