@@ -91,7 +91,9 @@ pub fn json_stringify_str_array(values: &[impl AsRef<str>]) -> String {
     }
   }
   buf.push(b']');
-  String::from_utf8(buf).expect("escaped JSON strings should be valid UTF-8")
+  // SAFETY: `escape_into` appends valid UTF-8 JSON strings. The only other
+  // bytes we write are ASCII brackets and commas.
+  unsafe { String::from_utf8_unchecked(buf) }
 }
 
 /// Parse a string as a valid non-negative chunk/module ID suitable for rendering
