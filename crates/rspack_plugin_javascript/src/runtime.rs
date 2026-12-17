@@ -95,58 +95,127 @@ pub async fn render_chunk_modules(
     .runtime_template
     .create_module_code_template()
     .render_runtime_scope();
-  let module_sources = rspack_parallel::scope::<_, _>(|token| {
-    ordered_modules.iter().for_each(|module| {
-      let s = unsafe {
-        token.used((
-          compilation,
-          chunk_ukey,
-          module,
-          all_strict,
-          output_path,
-          hooks,
-          runtime_template,
-          module_runtime_scope.as_ref(),
-        ))
-      };
-      s.spawn(
-        |(
-          compilation,
-          chunk_ukey,
-          module,
-          all_strict,
-          output_path,
-          hooks,
-          runtime_template,
-          module_runtime_scope,
-        )| async move {
-          render_module(
+  let tasks = rayon::current_num_threads().saturating_mul(4).max(1);
+  let mut module_code_array = Vec::with_capacity(ordered_modules.len());
+  if ordered_modules.len() <= tasks {
+    let module_sources = rspack_parallel::scope::<_, _>(|token| {
+      ordered_modules.iter().for_each(|module| {
+        let s = unsafe {
+          token.used((
             compilation,
             chunk_ukey,
-            *module,
+            module,
             all_strict,
-            true,
-            true,
             output_path,
             hooks,
             runtime_template,
-            Some(module_runtime_scope),
-          )
-          .await
-          .map(|result| result.map(|(source, fragments)| (module.identifier(), source, fragments)))
-        },
-      );
-    });
-  })
-  .await
-  .into_iter()
-  .map(|r| r.to_rspack_result())
-  .collect::<Result<Vec<_>>>()?;
+            module_runtime_scope.as_ref(),
+          ))
+        };
+        s.spawn(
+          |(
+            compilation,
+            chunk_ukey,
+            module,
+            all_strict,
+            output_path,
+            hooks,
+            runtime_template,
+            module_runtime_scope,
+          )| async move {
+            render_module(
+              compilation,
+              chunk_ukey,
+              *module,
+              all_strict,
+              true,
+              true,
+              output_path,
+              hooks,
+              runtime_template,
+              Some(module_runtime_scope),
+            )
+            .await
+            .map(|result| {
+              result.map(|(source, fragments)| (module.identifier(), source, fragments))
+            })
+          },
+        );
+      });
+    })
+    .await
+    .into_iter()
+    .map(|r| r.to_rspack_result())
+    .collect::<Result<Vec<_>>>()?;
 
-  let mut module_code_array = Vec::with_capacity(module_sources.len());
-  for item in module_sources {
-    if let Some(i) = item? {
-      module_code_array.push(i);
+    for item in module_sources {
+      if let Some(i) = item? {
+        module_code_array.push(i);
+      }
+    }
+  } else {
+    let batch_size = ordered_modules.len().div_ceil(tasks);
+    let module_sources = rspack_parallel::scope::<_, Result<Vec<_>>>(|token| {
+      for batch in ordered_modules.chunks(batch_size) {
+        let s = unsafe {
+          token.used((
+            compilation,
+            chunk_ukey,
+            batch,
+            all_strict,
+            output_path,
+            hooks,
+            runtime_template,
+            module_runtime_scope.as_ref(),
+          ))
+        };
+        s.spawn(
+          |(
+            compilation,
+            chunk_ukey,
+            batch,
+            all_strict,
+            output_path,
+            hooks,
+            runtime_template,
+            module_runtime_scope,
+          )| async move {
+            let mut batch_results = Vec::with_capacity(batch.len());
+            for module in batch {
+              let item = render_module(
+                compilation,
+                chunk_ukey,
+                *module,
+                all_strict,
+                true,
+                true,
+                output_path,
+                hooks,
+                runtime_template,
+                Some(module_runtime_scope),
+              )
+              .await
+              .map(|result| {
+                result.map(|(source, fragments)| (module.identifier(), source, fragments))
+              });
+              batch_results.push(item);
+            }
+            Ok::<Vec<_>, rspack_error::Error>(batch_results)
+          },
+        );
+      }
+    })
+    .await
+    .into_iter()
+    .map(|r| r.to_rspack_result())
+    .collect::<Result<Vec<_>>>()?;
+
+    for batch in module_sources {
+      for item in batch? {
+        if let Some(i) = item? {
+          module_code_array.push(i);
+        }
+      }
     }
   }
 
