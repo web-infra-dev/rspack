@@ -43,6 +43,7 @@ impl DirNode {
         initial: false,
         kind: ChangeKind::Change,
         is_dir: false,
+        is_symlink: false,
       });
       events.push(DirEvent::DirChanged {
         dir: self.id,
@@ -58,6 +59,8 @@ impl DirNode {
         link_path,
         time,
         false,
+        false,
+        true,
         false,
         current_time(),
         events,

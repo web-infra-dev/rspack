@@ -6,7 +6,8 @@ use slotmap::SlotMap;
 use smallvec::SmallVec;
 
 use super::types::{
-  DirEffect, DirId, OsWatchId, RealChain, ScopeId, SubConsumer, SubId, SubTarget, Subscription,
+  DirEffect, DirId, LiveStatFlags, OsWatchId, RealChain, ScopeId, SubConsumer, SubId, SubTarget,
+  Subscription,
 };
 use crate::{
   context_links::FileLink,
@@ -92,7 +93,7 @@ pub(crate) struct DirNode {
   pub(crate) symlink_resolve_seq: InternedPathMap<u64>,
 
   pub(crate) scan: ScanState,
-  pub(crate) active_stats: InternedPathMap<bool>,
+  pub(crate) active_stats: InternedPathMap<(bool, LiveStatFlags)>,
 }
 
 impl DirNode {
@@ -187,6 +188,20 @@ impl DirNode {
               }
             )
         })
+      })
+    })
+  }
+
+  pub(crate) fn has_external_file_or_missing_sub(
+    &self,
+    entry: &InternedPath,
+    subs: &SlotMap<SubId, Subscription>,
+  ) -> bool {
+    self.entry_subs.get(entry).is_some_and(|list| {
+      list.iter().any(|&id| {
+        subs
+          .get(id)
+          .is_some_and(|s| !s.closed && matches!(s.consumer, SubConsumer::ExternalEntry { .. }))
       })
     })
   }

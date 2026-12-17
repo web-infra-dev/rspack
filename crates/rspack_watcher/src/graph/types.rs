@@ -109,6 +109,7 @@ pub(crate) enum DirEvent {
     initial: bool,
     kind: ChangeKind,
     is_dir: bool,
+    is_symlink: bool,
   },
   EntryRemoved {
     dir: DirId,
@@ -177,6 +178,9 @@ pub(crate) enum DirEffect {
     dir: DirId,
     mtime: u64,
   },
+  SweepMissingAncestors {
+    start: InternedPath,
+  },
   CheckParentDirectory {
     child: DirId,
   },
@@ -224,9 +228,19 @@ pub(crate) enum ScanOutcome {
   },
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LiveStatFlags {
+  pub(crate) appeared: bool,
+  pub(crate) explicit_remove: bool,
+  pub(crate) injected: bool,
+  pub(crate) suppress_dir_events: bool,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum EntryStatOutcome {
-  Missing,
+  Missing {
+    dir_missing: bool,
+  },
   Present {
     is_dir: bool,
     is_symlink: bool,

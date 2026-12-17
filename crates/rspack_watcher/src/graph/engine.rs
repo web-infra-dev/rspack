@@ -9,8 +9,8 @@ use super::{
   messages::EngineMsg,
   symlink_scope::collect_unreachable_dirs,
   types::{
-    ChangeKind, DirEvent, DirId, ExternalEntryKind, LogicalKind, LogicalSub, ScopeId, SubConsumer,
-    SubId, SubTarget, Subscription,
+    ChangeKind, DirEvent, DirId, ExternalEntryKind, LiveStatFlags, LogicalKind, LogicalSub,
+    RealChain, ScopeId, SubConsumer, SubId, SubTarget, Subscription,
   },
 };
 use crate::{
@@ -71,6 +71,7 @@ pub(crate) struct WatcherEngine {
   pub(crate) next_batch_id: u64,
   pub(crate) active_watch_batch: Option<ActiveWatchBatch>,
   pub(crate) pending_control_ops: VecDeque<EngineMsg>,
+  pub(crate) waiting_watch_dones: Vec<tokio::sync::oneshot::Sender<()>>,
 }
 
 impl WatcherEngine {
@@ -112,6 +113,21 @@ impl WatcherEngine {
       next_batch_id: 1,
       active_watch_batch: None,
       pending_control_ops: VecDeque::new(),
+      waiting_watch_dones: Vec::new(),
+    }
+  }
+
+  pub(crate) fn flush_waiting_watch_dones(&mut self) {
+    if self.active_watch_batch.is_some()
+      || self
+        .dirs
+        .values()
+        .any(|dw| dw.scan.is_initial() && dw.scan.is_scanning())
+    {
+      return;
+    }
+    for done in self.waiting_watch_dones.drain(..) {
+      let _ = done.send(());
     }
   }
 
@@ -135,10 +151,10 @@ impl WatcherEngine {
     &mut self,
     path: &InternedPath,
     hint: Option<(bool, bool)>,
-  ) -> DirId {
+  ) -> (DirId, bool) {
     let norm = normalize_dir_path(path);
     if let Some(&id) = self.dir_by_path.get(&norm) {
-      return id;
+      return (id, false);
     }
 
     let (exists, is_symlink_dir) = hint.unwrap_or_else(|| {
@@ -161,8 +177,7 @@ impl WatcherEngine {
       self.attach_parent_guard(id, true);
     }
 
-    self.schedule_scan(id, ScanMode::Initial);
-    id
+    (id, true)
   }
 
   pub(crate) fn watch_entry(
@@ -172,7 +187,7 @@ impl WatcherEngine {
     start_time: u64,
     consumer: SubConsumer,
   ) -> SubId {
-    let dir_id = self.get_or_create_dir(dir_path, None);
+    let (dir_id, created) = self.get_or_create_dir(dir_path, None);
     let suppress_initial_missing = matches!(
       consumer,
       SubConsumer::ExternalEntry {
@@ -195,19 +210,31 @@ impl WatcherEngine {
       closed: false,
     });
 
-    let dw = &mut self.dirs[dir_id];
-    dw.refs += 1;
-    dw.entry_subs
-      .entry(entry_path.clone())
-      .or_default()
-      .push(sub_id);
+    let (is_scanning, initial_mode, attach_notice) = {
+      let dw = &mut self.dirs[dir_id];
+      dw.refs += 1;
+      dw.entry_subs
+        .entry(entry_path.clone())
+        .or_default()
+        .push(sub_id);
+      if created {
+        (false, ScanMode::Initial, None)
+      } else if dw.scan.is_scanning() {
+        (true, ScanMode::from_initial(dw.scan.is_initial()), None)
+      } else {
+        (
+          false,
+          ScanMode::Initial,
+          dw.check_entry_on_attach(&entry_path, start_time, is_missing_sub, suppress_initial_missing),
+        )
+      }
+    };
 
-    if dw.scan.is_scanning() {
-      let mode = ScanMode::from_initial(dw.scan.is_initial());
-      dw.scan.request_again(mode);
-    } else if let Some((kind, safe_time)) =
-      dw.check_entry_on_attach(&entry_path, start_time, is_missing_sub, suppress_initial_missing)
-    {
+    if created {
+      self.schedule_scan(dir_id, ScanMode::Initial);
+    } else if is_scanning {
+      self.dirs[dir_id].scan.request_again(initial_mode);
+    } else if let Some((kind, safe_time)) = attach_notice {
       self.attach_notices.push(AttachNotice {
         sub_id,
         item: entry_path,
@@ -228,9 +255,27 @@ impl WatcherEngine {
     consumer: SubConsumer,
     parent_has_missing_for_self: bool,
   ) -> SubId {
+    self.watch_dir_with_chain(
+      dir_path,
+      start_time,
+      depth,
+      consumer,
+      parent_has_missing_for_self,
+      None,
+    )
+  }
+
+  pub(crate) fn watch_dir_with_chain(
+    &mut self,
+    dir_path: &InternedPath,
+    start_time: u64,
+    depth: u32,
+    consumer: SubConsumer,
+    parent_has_missing_for_self: bool,
+    initial_chain: Option<RealChain>,
+  ) -> SubId {
     let norm = normalize_dir_path(dir_path);
-    let dir_id = self.get_or_create_dir(&norm, None);
-    let is_nested_child = matches!(consumer, SubConsumer::NestedChild { .. });
+    let (dir_id, created) = self.get_or_create_dir(&norm, None);
 
     let sub_id = self.subs.insert(Subscription {
       dir: dir_id,
@@ -240,50 +285,53 @@ impl WatcherEngine {
       closed: false,
     });
 
-    let (is_symlink_dir, exists, has_guard, os_watch) = {
+    let (is_symlink_dir, exists, has_guard) = {
       let dw = &mut self.dirs[dir_id];
+      if created && dw.real_chain.is_none() {
+        dw.real_chain = initial_chain;
+      }
       dw.refs += 1;
       dw.self_subs.push(sub_id);
-      (
-        dw.is_symlink_dir,
-        dw.exists,
-        dw.parent_guard.is_some(),
-        dw.os_watch,
-      )
+      (dw.is_symlink_dir, dw.exists, dw.parent_guard.is_some())
     };
 
     if is_symlink_dir && !self.follow_symlinks && !has_guard {
       self.attach_parent_guard(dir_id, !exists);
-    } else if cfg!(target_os = "macos")
-      && self.poll_interval.is_none()
-      && exists
-      && !has_guard
-      && !os_watch.is_some_and(|os_id| self.event_source.is_covered_by_recursive(os_id))
-      && (!is_nested_child || self.dirs[dir_id].has_external_sub(&self.subs))
-    {
-      self.attach_parent_guard(dir_id, false);
     }
 
-    let dw = &mut self.dirs[dir_id];
-    let effects = dw.recompute_nesting(&self.subs, self.follow_symlinks);
-    if dw.scan.is_scanning() {
-      let mode = ScanMode::from_initial(dw.scan.is_initial());
-      dw.scan.request_again(mode);
-    } else if !dw.scan.is_initial() {
-      let dir_mtime = (start_time > 1 && dw.exists)
-        .then(|| crate::time::disk_mtime(&norm))
-        .flatten();
-      let notices =
-        dw.collect_dir_attach_events(start_time, parent_has_missing_for_self, dir_mtime);
-      for (item, kind, safe_time) in notices {
-        self.attach_notices.push(AttachNotice {
-          sub_id,
-          item,
-          kind,
-          is_dir: kind == ChangeKind::UnlinkDir,
-          safe_time,
-        });
-      }
+    let (effects, scan_action) = {
+      let dw = &mut self.dirs[dir_id];
+      let effects = dw.recompute_nesting(&self.subs, self.follow_symlinks);
+      let scan_action = if created {
+        None
+      } else if dw.scan.is_scanning() {
+        Some(ScanMode::from_initial(dw.scan.is_initial()))
+      } else if !dw.scan.is_initial() {
+        let dir_mtime = (start_time > 1 && dw.exists)
+          .then(|| crate::time::disk_mtime(&norm))
+          .flatten();
+        let notices =
+          dw.collect_dir_attach_events(start_time, parent_has_missing_for_self, dir_mtime);
+        for (item, kind, safe_time) in notices {
+          self.attach_notices.push(AttachNotice {
+            sub_id,
+            item,
+            kind,
+            is_dir: kind == ChangeKind::UnlinkDir,
+            safe_time,
+          });
+        }
+        None
+      } else {
+        None
+      };
+      (effects, scan_action)
+    };
+
+    if created {
+      self.schedule_scan(dir_id, ScanMode::Initial);
+    } else if let Some(mode) = scan_action {
+      self.dirs[dir_id].scan.request_again(mode);
     }
 
     self.apply_effects(effects);
@@ -432,14 +480,35 @@ impl WatcherEngine {
     entry_path: InternedPath,
     appeared: bool,
   ) {
+    self.request_live_entry_stat_with_flags(
+      dir_id,
+      entry_path,
+      LiveStatFlags {
+        appeared,
+        ..LiveStatFlags::default()
+      },
+    );
+  }
+
+  pub(crate) fn request_live_entry_stat_with_flags(
+    &mut self,
+    dir_id: DirId,
+    entry_path: InternedPath,
+    flags: LiveStatFlags,
+  ) {
     let Some(dw) = self.dirs.get_mut(dir_id) else {
       return;
     };
-    if let Some(pending_again) = dw.active_stats.get_mut(&entry_path) {
+    if let Some((pending_again, pending_flags)) = dw.active_stats.get_mut(&entry_path) {
       *pending_again = true;
+      pending_flags.appeared |= flags.appeared;
+      pending_flags.explicit_remove |= flags.explicit_remove;
+      pending_flags.injected |= flags.injected;
+      pending_flags.suppress_dir_events &= flags.suppress_dir_events;
       return;
     }
-    dw.active_stats.insert(entry_path.clone(), false);
+    dw.active_stats
+      .insert(entry_path.clone(), (false, LiveStatFlags::default()));
     let dir_path = dw.path.clone();
     let is_watched = dw.has_entry_sub(&entry_path);
     let nested_watching = dw.nested_watching;
@@ -450,7 +519,7 @@ impl WatcherEngine {
       dir_id,
       dir_path,
       entry_path,
-      appeared,
+      flags,
       is_watched,
       follow_symlinks,
       nested_watching,

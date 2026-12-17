@@ -69,14 +69,6 @@ impl WatcherEngine {
     if dw.is_symlink_dir && !self.follow_symlinks {
       return;
     }
-    let covered_on_macos = cfg!(target_os = "macos")
-      && self.poll_interval.is_none()
-      && !dw
-        .os_watch
-        .is_some_and(|os_id| self.event_source.is_covered_by_recursive(os_id));
-    if covered_on_macos {
-      return;
-    }
     if let Some(dw) = self.dirs.get_mut(child_id) {
       dw.parent_guard = None;
     }
@@ -132,9 +124,16 @@ impl WatcherEngine {
   }
 
   pub(crate) fn recover_directory(&mut self, dir_id: DirId, mtime: u64) {
-    let Some(path) = self.dirs.get(dir_id).map(|dw| dw.path.clone()) else {
+    let Some((exists, path)) = self
+      .dirs
+      .get(dir_id)
+      .map(|dw| (dw.exists, dw.path.clone()))
+    else {
       return;
     };
+    if exists {
+      return;
+    }
     let (is_dir, is_symlink, _) = probe_directory(os_dir_path(&path).as_ref());
     if !is_dir {
       return;
@@ -243,8 +242,33 @@ impl WatcherEngine {
         }
         DirEffect::EnterAbsentState { dir, gone } => self.enter_absent_state(dir, gone),
         DirEffect::RecoverDirectory { dir, mtime } => self.recover_directory(dir, mtime),
+        DirEffect::SweepMissingAncestors { start } => self.sweep_missing_ancestors(&start),
         DirEffect::CheckParentDirectory { child } => self.spawn_check_parent_directory(child),
       }
+    }
+  }
+
+  pub(crate) fn sweep_missing_ancestors(&mut self, start: &InternedPath) {
+    let mut close_stack = Vec::new();
+    for ancestor_path in start.as_path().ancestors().skip(1) {
+      let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
+      if os_dir_path(&ancestor).is_dir() {
+        break;
+      }
+      if let Some(&anc_id) = self.dir_by_path.get(&ancestor) {
+        let mut events = Vec::new();
+        let mut effects = Vec::new();
+        if let Some(anc_dw) = self.dirs.get_mut(anc_id)
+          && anc_dw.exists
+        {
+          anc_dw.on_directory_removed(true, &mut events, &mut effects);
+        }
+        self.dispatch_queue.extend(events);
+        self.collect_effects_into_stack(effects, &mut close_stack);
+      }
+    }
+    while let Some(sub_id) = close_stack.pop() {
+      self.close_sub(sub_id);
     }
   }
 
@@ -264,29 +288,36 @@ impl WatcherEngine {
     }
     let parent_depth = u32::try_from(parent_dw.watch_depth.saturating_sub(1)).unwrap_or(0);
     let mut scope_id = parent_dw.scope;
-    let mut parent_chain = parent_dw.real_chain.clone();
+    let parent_chain = parent_dw.real_chain.clone();
 
     let is_symlink_dir = real_path.is_some();
+    let mut chain_with_parent: Option<RealChain> = None;
+    let compute_chain_with_parent = |parent_path: &InternedPath, base: Option<&RealChain>| {
+      let canonical = std::fs::canonicalize(os_dir_path(parent_path).as_ref())
+        .map(|p| {
+          normalize_dir_path(&InternedPath::from(strip_windows_verbatim(p.assert_utf8())))
+        })
+        .unwrap_or_else(|_| parent_path.clone());
+      let base_slice = base.map(|b| &**b).unwrap_or(&[]);
+      let mut items = Vec::with_capacity(base_slice.len() + 1);
+      items.extend(base_slice.iter().cloned());
+      items.push(canonical);
+      RealChain::from(items)
+    };
+
     if let Some(real) = &real_path {
-      let chain = parent_chain.get_or_insert_with(|| {
-        let canonical = std::fs::canonicalize(os_dir_path(&self.dirs[parent].path).as_ref())
-          .map(|p| {
-            normalize_dir_path(&InternedPath::from(strip_windows_verbatim(p.assert_utf8())))
-          })
-          .unwrap_or_else(|_| self.dirs[parent].path.clone());
-        Arc::from([canonical])
-      });
-      if chain
+      let with_parent = compute_chain_with_parent(&self.dirs[parent].path, parent_chain.as_ref());
+      if with_parent
         .iter()
         .any(|ancestor| is_same_or_ancestor(real, ancestor))
       {
         return;
       }
+      chain_with_parent = Some(with_parent);
       let sid = scope_id.unwrap_or_else(|| self.scopes.insert(SymlinkScope::default()));
       scope_id = Some(sid);
       if let Some(p_dw) = self.dirs.get_mut(parent) {
         p_dw.scope = Some(sid);
-        p_dw.real_chain = Some(Arc::clone(chain));
       }
       if matches!(
         self.scopes[sid].claim_target(parent, &entry_path, real),
@@ -296,7 +327,15 @@ impl WatcherEngine {
       }
     }
 
-    let child_sub = self.watch_dir(
+    let next_chain = if is_symlink_dir || parent_chain.is_some() {
+      Some(chain_with_parent.unwrap_or_else(|| {
+        compute_chain_with_parent(&self.dirs[parent].path, parent_chain.as_ref())
+      }))
+    } else {
+      None
+    };
+
+    let child_sub = self.watch_dir_with_chain(
       &target_dir,
       1,
       parent_depth,
@@ -306,6 +345,7 @@ impl WatcherEngine {
         appeared,
       },
       false,
+      next_chain.clone(),
     );
 
     if is_symlink_dir {
@@ -319,14 +359,8 @@ impl WatcherEngine {
       if child_dw.scope.is_none() {
         child_dw.scope = scope_id;
       }
-      if let Some(real) = &real_path {
-        let base = parent_chain.as_deref().unwrap_or(&[]);
-        let mut next_chain = Vec::with_capacity(base.len() + 1);
-        next_chain.extend(base.iter().cloned());
-        next_chain.push(real.clone());
-        child_dw.real_chain = Some(RealChain::from(next_chain));
-      } else if child_dw.real_chain.is_none() {
-        child_dw.real_chain = parent_chain;
+      if child_dw.real_chain.is_none() {
+        child_dw.real_chain = next_chain;
       }
     }
 

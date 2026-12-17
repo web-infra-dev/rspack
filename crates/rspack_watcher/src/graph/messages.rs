@@ -3,7 +3,10 @@ use std::{sync::mpsc::SyncSender, time::SystemTime};
 use rspack_paths::InternedPath;
 use tokio::sync::oneshot;
 
-use super::types::{DirId, EntryStatOutcome, LogicalKind, ResolvedTargets, ScanOutcome, SymlinkResolution};
+use super::types::{
+  DirId, EntryStatOutcome, LiveStatFlags, LogicalKind, ResolvedTargets, ScanOutcome,
+  SymlinkResolution,
+};
 use crate::{
   EventAggregateHandler, EventHandler, FsEventKind, TimeInfoEntries,
   directory_watcher::ScanMode,
@@ -102,12 +105,12 @@ pub(crate) enum EngineMsg {
   Inspect(Box<dyn FnOnce(&super::engine::WatcherEngine) + Send>),
 }
 
-impl From<(DirId, InternedPath, EntryStatOutcome, bool)> for EntryStatCompleted {
-  fn from(value: (DirId, InternedPath, EntryStatOutcome, bool)) -> Self {
+impl From<(DirId, InternedPath, EntryStatOutcome, LiveStatFlags)> for EntryStatCompleted {
+  fn from(value: (DirId, InternedPath, EntryStatOutcome, LiveStatFlags)) -> Self {
     Self {
       dir_id: value.0,
       entry_path: value.1,
-      appeared: value.3,
+      flags: value.3,
       outcome: value.2,
     }
   }

@@ -22,16 +22,19 @@ impl DirNode {
     mtime: SystemTime,
     initial: bool,
     ignore_when_equal: bool,
+    check_aged_same_mtime: bool,
+    is_symlink: bool,
     now: u64,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
   ) -> bool {
     let norm = normalize_dir_path(entry);
     if self.directories.contains_key(&norm) {
-      self.remove_subdir_entry(&norm, initial, events, effects);
+      self.remove_subdir_entry(&norm, initial, true, events, effects);
     }
 
     if !initial
+      && check_aged_same_mtime
       && let Some(old) = self.files.get(entry)
       && old.time.is_some_and(|t| t.mtime == mtime)
       && mtime_to_millis(mtime).saturating_add(mtime_accuracy(mtime)) < now
@@ -63,6 +66,7 @@ impl DirNode {
         initial,
         kind,
         is_dir: false,
+        is_symlink,
       });
     }
     if !initial || !had_old {
@@ -92,11 +96,19 @@ impl DirNode {
       return false;
     }
     if self.files.get(&norm).is_some_and(|r| r.time.is_some()) {
-      self.remove_file_entry(&norm, initial, events, effects);
+      self.remove_file_entry(&norm, initial, true, events, effects);
     }
 
     if let Some(existing) = self.directories.get(&norm).cloned() {
-      return self.update_existing_subdir(existing, &norm, mtime, real_path, events, effects);
+      return self.update_existing_subdir(
+        existing,
+        &norm,
+        mtime,
+        real_path,
+        initial,
+        events,
+        effects,
+      );
     }
 
     self.removed_times.remove(&norm);
@@ -130,9 +142,13 @@ impl DirNode {
     };
     if self.entry_subs.contains_key(&norm) {
       let record = self.files.entry(norm.clone()).or_default();
-      let dir_mtime = match record.reported {
-        ReportedBaseline::Directory(existing) => existing.or(mtime),
-        _ => mtime,
+      let dir_mtime = if initial {
+        match record.reported {
+          ReportedBaseline::Directory(existing) => existing,
+          _ => None,
+        }
+      } else {
+        mtime
       };
       record.time = None;
       record.reported = ReportedBaseline::Directory(dir_mtime);
@@ -148,6 +164,7 @@ impl DirNode {
       initial,
       kind: ChangeKind::Add,
       is_dir: true,
+      is_symlink: false,
     });
     events.push(DirEvent::DirChanged {
       dir: self.id,
@@ -165,6 +182,7 @@ impl DirNode {
     norm: &InternedPath,
     mtime: Option<SystemTime>,
     real_path: Option<InternedPath>,
+    initial: bool,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
   ) -> bool {
@@ -207,6 +225,7 @@ impl DirNode {
           initial: false,
           kind: ChangeKind::Change,
           is_dir: true,
+          is_symlink: false,
         });
         events.push(DirEvent::DirChanged {
           dir: self.id,
@@ -217,18 +236,57 @@ impl DirNode {
         });
         true
       }
-      ChildDirState::KnownOnly if self.descends() => {
-        let target_dir = real_path.clone().unwrap_or_else(|| norm.clone());
-        effects.push(DirEffect::AttachNestedChild {
-          parent: self.id,
-          entry_path: norm.clone(),
-          target_dir,
-          real_path,
-          appeared: false,
-        });
+      _ => {
+        let mut attached = false;
+        if matches!(existing, ChildDirState::KnownOnly) && self.descends() {
+          let target_dir = real_path.clone().unwrap_or_else(|| norm.clone());
+          effects.push(DirEffect::AttachNestedChild {
+            parent: self.id,
+            entry_path: norm.clone(),
+            target_dir,
+            real_path,
+            appeared: false,
+          });
+          attached = true;
+        }
+        if !initial
+          && self.entry_subs.contains_key(norm)
+          && let Some(record) = self.files.get_mut(norm)
+        {
+          let now = current_time();
+          let should_report = match record.reported {
+            ReportedBaseline::Directory(Some(prev)) => {
+              mtime != Some(prev)
+                || mtime_to_millis(prev).saturating_add(mtime_accuracy(prev)) >= now
+            }
+            _ => true,
+          };
+          if should_report {
+            record.reported = ReportedBaseline::Directory(mtime);
+            self.directory_safe_times.insert(norm.clone(), now);
+            events.push(DirEvent::EntryChanged {
+              dir: self.id,
+              entry: norm.clone(),
+              mtime: now,
+              raw_mtime: mtime,
+              initial: false,
+              kind: ChangeKind::Change,
+              is_dir: true,
+              is_symlink: false,
+            });
+            events.push(DirEvent::DirChanged {
+              dir: self.id,
+              item: norm.clone(),
+              safe_time: now,
+              initial: false,
+              kind: ChangeKind::Change,
+            });
+            return true;
+          }
+        }
+        let _ = attached;
         false
       }
-      _ => false,
     }
   }
 
@@ -238,7 +296,7 @@ impl DirNode {
     initial: bool,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
-  ) {
+  ) -> bool {
     let norm = normalize_dir_path(item);
     if self.scan.is_initial() {
       self.scan.record_initial_removed(&norm);
@@ -258,17 +316,19 @@ impl DirNode {
       });
     }
 
-    self.remove_subdir_entry(&norm, initial, events, effects);
-    self.remove_file_entry(item, initial, events, effects);
+    let removed_dir = self.remove_subdir_entry(&norm, initial, true, events, effects);
+    let mut removed_file = self.remove_file_entry(item, initial, true, events, effects);
     if item != &norm {
-      self.remove_file_entry(&norm, initial, events, effects);
+      removed_file |= self.remove_file_entry(&norm, initial, true, events, effects);
     }
+    removed_dir || removed_file
   }
 
   fn remove_subdir_entry(
     &mut self,
     norm: &InternedPath,
     initial: bool,
+    emit_dir_changed: bool,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
   ) -> bool {
@@ -299,7 +359,7 @@ impl DirNode {
       entry: norm.clone(),
       is_file: false,
     });
-    if !initial {
+    if !initial && emit_dir_changed {
       events.push(DirEvent::DirChanged {
         dir: self.id,
         item: norm.clone(),
@@ -315,6 +375,7 @@ impl DirNode {
     &mut self,
     path: &InternedPath,
     initial: bool,
+    emit_dir_changed: bool,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
   ) -> bool {
@@ -345,7 +406,7 @@ impl DirNode {
       entry: path.clone(),
       is_file: true,
     });
-    if !initial {
+    if !initial && emit_dir_changed {
       events.push(DirEvent::DirChanged {
         dir: self.id,
         item: path.clone(),
@@ -411,11 +472,11 @@ impl DirNode {
   ) {
     let dirs: Vec<_> = self.directories.keys().cloned().collect();
     for dir in dirs {
-      self.remove_subdir_entry(&dir, initial, events, effects);
+      self.remove_subdir_entry(&dir, initial, false, events, effects);
     }
     let files: Vec<_> = self.files.keys().cloned().collect();
     for file in files {
-      self.remove_file_entry(&file, initial, events, effects);
+      self.remove_file_entry(&file, initial, false, events, effects);
     }
     for (_, binding) in self.symlink_file_targets.drain() {
       if let FileLinkTarget::Watched { sub, .. } = binding.target {

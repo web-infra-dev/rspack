@@ -13,7 +13,7 @@ use crate::{
   context_links::FileLink,
   directory_watcher::ScanMode,
   graph::{
-    DirId, EntryStatOutcome, RealChain, ScanOutcome, ScannedItem, SymlinkResolution,
+    DirId, EntryStatOutcome, LiveStatFlags, RealChain, ScanOutcome, ScannedItem, SymlinkResolution,
   },
   ignored::IgnoredMatcher,
   link_resolver::strip_windows_verbatim,
@@ -42,7 +42,7 @@ pub(crate) struct ScanCompleted {
 pub(crate) struct EntryStatCompleted {
   pub(crate) dir_id: DirId,
   pub(crate) entry_path: InternedPath,
-  pub(crate) appeared: bool,
+  pub(crate) flags: LiveStatFlags,
   pub(crate) outcome: EntryStatOutcome,
 }
 
@@ -188,11 +188,12 @@ pub(crate) async fn run_directory_scan(
   }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_entry_stat_job(
   dir_id: DirId,
   dir_path: InternedPath,
   entry_path: InternedPath,
-  appeared: bool,
+  flags: LiveStatFlags,
   is_watched_entry: bool,
   follow_symlinks: bool,
   nested_watching: bool,
@@ -204,29 +205,31 @@ pub(crate) fn spawn_entry_stat_job(
       !is_watched_entry && !ignored.is_none() && ignored.is_ignored(entry_path.as_str()).await;
     if entry_ignored {
       let path_for_stat = entry_path.clone();
+      let dir_for_stat = dir_path.clone();
       let outcome = tokio::task::spawn_blocking(move || {
         let os_path = os_dir_path(&path_for_stat);
         match std::fs::symlink_metadata(&*os_path) {
           Ok(meta) => EntryStatOutcome::Present {
             is_dir: meta.is_dir(),
             is_symlink: meta.file_type().is_symlink(),
-            effective_dir: meta.is_dir()
-              || (follow_symlinks && meta.file_type().is_symlink() && os_path.is_dir()),
+            effective_dir: meta.is_dir(),
             mtime: metadata_mtime(&meta),
             birthtime: UNIX_EPOCH,
             file_link: None,
             dir_link_real_path: None,
             ignored: true,
           },
-          Err(_) => EntryStatOutcome::Missing,
+          Err(_) => EntryStatOutcome::Missing {
+            dir_missing: !os_dir_path(&dir_for_stat).is_dir(),
+          },
         }
       })
       .await
-      .unwrap_or(EntryStatOutcome::Missing);
+      .unwrap_or(EntryStatOutcome::Missing { dir_missing: false });
       reply(EntryStatCompleted {
         dir_id,
         entry_path,
-        appeared,
+        flags,
         outcome,
       });
       return;
@@ -244,7 +247,7 @@ pub(crate) fn spawn_entry_stat_job(
       )
     })
     .await
-    .unwrap_or(EntryStatOutcome::Missing);
+    .unwrap_or(EntryStatOutcome::Missing { dir_missing: false });
 
     if let EntryStatOutcome::Present {
       file_link,
@@ -268,7 +271,7 @@ pub(crate) fn spawn_entry_stat_job(
     reply(EntryStatCompleted {
       dir_id,
       entry_path,
-      appeared,
+      flags,
       outcome,
     });
   });
@@ -290,13 +293,17 @@ fn stat_single_entry(
         attempt += 1;
         std::thread::sleep(Duration::from_millis(50 * u64::from(attempt)));
       }
-      Err(_) => return EntryStatOutcome::Missing,
+      Err(_) => {
+        return EntryStatOutcome::Missing {
+          dir_missing: !os_dir_path(dir_path).is_dir(),
+        };
+      }
     }
   };
 
   let is_symlink = meta.file_type().is_symlink();
   let is_dir = meta.is_dir();
-  let effective_dir = is_dir || (follow_symlinks && is_symlink && os_path.is_dir());
+  let effective_dir = is_dir;
   let birthtime = if effective_dir {
     meta
       .created()

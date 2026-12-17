@@ -21,6 +21,7 @@ struct NativeWatchEntry {
   dir_id: DirId,
   logical_path: InternedPath,
   canonical_path: InternedPath,
+  parent_watches: SmallVec<[InternedPath; 1]>,
   active: bool,
 }
 
@@ -28,6 +29,7 @@ struct PendingRelease {
   dir_id: DirId,
   logical_path: InternedPath,
   canonical_path: InternedPath,
+  parent_watches: SmallVec<[InternedPath; 1]>,
   active: bool,
 }
 
@@ -122,6 +124,7 @@ impl NativeEventSource {
     let dir_id = entry.dir_id;
     let canonical = entry.canonical_path.clone();
     let watch_target = entry.logical_path.clone();
+    let parent_watches = entry.parent_watches.clone();
 
     {
       let mut router = self.router.lock().expect("router lock poisoned");
@@ -154,6 +157,16 @@ impl NativeEventSource {
       return Err(rspack_error::error!(err.to_string()));
     }
     *count += 1;
+    for parent in &parent_watches {
+      let p_count = self.watched_refcounts.entry(parent.clone()).or_insert(0);
+      if *p_count == 0 {
+        let _ = watcher.watch(
+          os_dir_path(parent).as_std_path(),
+          RecursiveMode::NonRecursive,
+        );
+      }
+      *p_count += 1;
+    }
     entry.active = true;
     Ok(())
   }
@@ -170,19 +183,21 @@ impl NativeEventSource {
       }
     }
 
-    if let Some(count) = self.watched_refcounts.get_mut(&rel.logical_path) {
-      *count = count.saturating_sub(1);
-      if *count == 0 {
-        self.watched_refcounts.remove(&rel.logical_path);
-        if let Some(watcher) = &mut self.watcher
-          && let Err(err) = watcher.unwatch(os_dir_path(&rel.logical_path).as_std_path())
-          && !matches!(err.kind, notify::ErrorKind::WatchNotFound)
-        {
-          tracing::warn!(
-            target: "rspack_watcher::event_source",
-            path = ?rel.logical_path,
-            "failed to unwatch path: {err:?}"
-          );
+    for path in std::iter::once(&rel.logical_path).chain(rel.parent_watches.iter()) {
+      if let Some(count) = self.watched_refcounts.get_mut(path) {
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+          self.watched_refcounts.remove(path);
+          if let Some(watcher) = &mut self.watcher
+            && let Err(err) = watcher.unwatch(os_dir_path(path).as_std_path())
+            && !matches!(err.kind, notify::ErrorKind::WatchNotFound)
+          {
+            tracing::warn!(
+              target: "rspack_watcher::event_source",
+              path = ?path,
+              "failed to unwatch path: {err:?}"
+            );
+          }
         }
       }
     }
@@ -193,10 +208,28 @@ impl WatchEventSource for NativeEventSource {
   fn acquire(&mut self, dir_id: DirId, dir_path: InternedPath) -> OsWatchId {
     let logical_path = normalize_dir_path(&dir_path);
     let canonical_path = Self::canonical_dir_key(&logical_path);
+    let mut parent_watches = SmallVec::new();
+    #[cfg(target_os = "macos")]
+    {
+      if let Some(p_canon) = DirectoryWatcher::owner(&canonical_path)
+        && p_canon != canonical_path
+      {
+        parent_watches.push(p_canon);
+      }
+      if let Some(p_log) = DirectoryWatcher::owner(&logical_path)
+        && p_log != logical_path
+      {
+        let p_log_key = Self::canonical_dir_key(&p_log);
+        if !parent_watches.contains(&p_log) && !parent_watches.contains(&p_log_key) {
+          parent_watches.push(p_log);
+        }
+      }
+    }
     let id = self.watches.insert(NativeWatchEntry {
       dir_id,
       logical_path,
       canonical_path,
+      parent_watches,
       active: false,
     });
     self.pending_acquire.push(id);
@@ -209,6 +242,7 @@ impl WatchEventSource for NativeEventSource {
         dir_id: entry.dir_id,
         logical_path: entry.logical_path,
         canonical_path: entry.canonical_path,
+        parent_watches: entry.parent_watches,
         active: entry.active,
       });
     }
@@ -325,12 +359,15 @@ fn route_notify_event(
         appeared,
       });
     }
-    if kind == FsEventKind::Remove {
+    if kind == FsEventKind::Remove
+      || (cfg!(target_os = "macos")
+        && matches!(event.kind, EventKind::Modify(ModifyKind::Name(_))))
+    {
       for dir_id in self_dirs {
         sink(OsEvent::Entry {
           dir_id,
           filename: None,
-          kind,
+          kind: FsEventKind::Remove,
           appeared: false,
         });
       }
