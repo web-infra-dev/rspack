@@ -1,5 +1,8 @@
 use rspack_cacheable::{enable_cacheable as cacheable, from_bytes, to_bytes, with::AsPreset};
-use rspack_sources::{BoxSource, RawBufferSource, RawStringSource, SourceExt};
+use rspack_sources::{
+  BoxSource, RawBufferSource, RawStringSource, ReplaceSource, SourceExt, SourceMap,
+  SourceMapSource, WithoutOriginalOptions, cacheable::SourceMapInput,
+};
 
 #[cacheable]
 #[derive(Debug)]
@@ -19,4 +22,45 @@ fn test_rspack_source() {
 
   test_data(Data(RawBufferSource::from("123".as_bytes()).boxed()));
   test_data(Data(RawStringSource::from_static("123").boxed()));
+  test_data(Data(
+    SourceMapSource::new(WithoutOriginalOptions {
+      value: "generated",
+      name: "out.js",
+      source_map: SourceMap::from_json(
+        r#"{"version":3,"sources":["a"],"sourcesContent":[null],"names":[],"mappings":"AAAA"}"#
+          .into(),
+      )
+      .unwrap(),
+    })
+    .boxed(),
+  ));
+}
+
+#[test]
+fn source_content_indices_round_trip() {
+  let map = SourceMap::from_json(
+    r#"{"version":3,"sources":["a","b","c"],"sourcesContent":[null,"","original"],"names":[],"mappings":"AAAA"}"#.into(),
+  )
+  .unwrap();
+  let original = SourceMapSource::new(WithoutOriginalOptions {
+    value: "generated",
+    name: "out.js",
+    source_map: map.clone(),
+  });
+  let original = ReplaceSource::new(original.boxed());
+  let input = SourceMapInput::new(&original, true).unwrap();
+  let indices = input.content_indices(&map).unwrap();
+  let bytes = to_bytes(&Data(original.boxed()), &()).unwrap();
+  let restored: Data = from_bytes(&bytes, &()).unwrap();
+  let input = SourceMapInput::new(restored.0.as_ref(), true).unwrap();
+  let mut restored_map = map.clone();
+  restored_map.set_sources_content(Vec::new());
+  input.restore_contents(&mut restored_map, &indices).unwrap();
+  assert_eq!(restored_map, map);
+  let input_map = restored.0.map(&Default::default()).unwrap();
+  assert_eq!(
+    restored_map.get_source_content(2).unwrap().as_ptr(),
+    input_map.get_source_content(2).unwrap().as_ptr(),
+  );
+  assert!(input.restore_contents(&mut restored_map, &[100]).is_none());
 }
