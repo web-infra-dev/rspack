@@ -115,24 +115,16 @@ pub(super) fn handle_remove_event(
   manager: &Arc<WatcherManager>,
   analyzer: &Arc<RecommendedAnalyzer>,
   target: &EventTarget<'_>,
-  retargeted_links: &[LogicalPath],
   options: RemoveOptions,
 ) -> Option<ResolvedEvents> {
-  let mut direct_logical_deps = clear_removed_target(manager, target, options);
-  // A retargeted link already reported a change. Its absent target should
-  // only notify ancestors if another subscription needs the initial removal.
-  if !retargeted_links.is_empty() {
-    direct_logical_deps.retain(|dep| !retargeted_links.contains(dep));
-  }
+  let direct_logical_deps = clear_removed_target(manager, target, options);
   let mut acc = RemoveAccumulator::collect_direct(
     manager,
     target,
     direct_logical_deps,
     options.initial_missing,
   );
-  if retargeted_links.is_empty() || !acc.associated.is_empty() {
-    propagate_removed_ancestors(manager, analyzer, target, options.now, &mut acc);
-  }
+  propagate_removed_ancestors(manager, analyzer, target, options, &mut acc);
 
   if options.is_scan {
     analyzer.invalidate_path(target.path);
@@ -283,9 +275,13 @@ fn propagate_removed_ancestors(
   manager: &WatcherManager,
   analyzer: &RecommendedAnalyzer,
   target: &EventTarget<'_>,
-  now: u64,
+  options: RemoveOptions,
   acc: &mut RemoveAccumulator,
 ) {
+  // Discovering an absent link target does not modify its existing physical parent.
+  let initial_alias = options.initial_missing
+    && !acc.direct_file_deps.is_empty()
+    && !acc.direct_file_deps.contains(target.path);
   let mut checking_disk = true;
   for ancestor_path in target.path.ancestors().skip(1) {
     let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
@@ -321,6 +317,9 @@ fn propagate_removed_ancestors(
       }
     }
 
-    record_ancestor_change(manager, &ancestor, Some(now), &mut acc.associated);
+    if initial_alias {
+      break;
+    }
+    record_ancestor_change(manager, &ancestor, Some(options.now), &mut acc.associated);
   }
 }

@@ -193,7 +193,9 @@ fn dedup_watched_entry(
   let matches_baseline = existing_reported == present
     || (entry.is_dir && existing_reported == ReportedBaseline::Present(current_mtime))
     || scanned_file_baseline;
-  if aged && matches_baseline {
+  // Replacing a watched link can preserve its mtime while changing its destination.
+  let possible_retarget = follow_symlinks && (entry.is_symlink || appeared);
+  if aged && matches_baseline && !possible_retarget {
     dw.scan_mut().record_live_update(target.path);
     return false;
   }

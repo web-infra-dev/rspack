@@ -38,12 +38,13 @@ impl LogicalEntryKind {
   }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum Resolution {
   Direct,
   Resolved(Arc<ResolvedTargets>),
 }
 
+#[derive(PartialEq, Eq)]
 struct ResolvedTargets {
   // The resolver's first element can be ignored while its hops remain subscribed.
   target: Option<TargetPath>,
@@ -163,7 +164,6 @@ pub(crate) struct SubscriptionDelta {
   #[cfg(feature = "testing")]
   pub(crate) added_missing: Vec<LogicalPath>,
   pub(crate) dirs_to_scan: Vec<InternedPath>,
-  pub(crate) dangling_links: Vec<(TargetPath, LogicalPath)>,
   pub(crate) attach_events: Vec<AttachEvent>,
   pub(crate) deferred_prune: Vec<InternedPath>,
 }

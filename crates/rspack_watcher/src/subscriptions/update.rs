@@ -118,93 +118,7 @@ impl FileLinkTarget {
   }
 }
 
-impl SubscriptionState {
-  pub(crate) async fn refresh_file_link(
-    &self,
-    path: &InternedPath,
-    is_symlink: bool,
-  ) -> Option<SubscriptionDelta> {
-    let files = self.manager.file_link_subscribers(path);
-    let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
-    let mut changed = false;
-    let mut dangling_links = Vec::new();
-    for logical in files {
-      let Some(old) = self.lock_logical().files.get(&logical).cloned() else {
-        continue;
-      };
-      // A delayed create for the final file cannot change its own resolution.
-      if !is_symlink
-        && old
-          .target(&logical)
-          .is_some_and(|target| target.as_interned() == path)
-      {
-        continue;
-      }
-      let Some((new, target_state)) = batch.resolve_file_link(&logical, &old).await else {
-        continue;
-      };
-      if !changed {
-        self.reset();
-        changed = true;
-      }
-      new.for_each_target(&logical, |target| {
-        if old.contains_target(&logical, target) {
-          return;
-        }
-        batch.attach_entry_target(target, WatcherSubKind::File, &logical, batch.start_ms);
-        if matches!(target_state, FileLinkTarget::Missing) && new.target(&logical) == Some(target) {
-          dangling_links.push((target.to_owned(), logical.clone()));
-        }
-      });
-      old.for_each_target(&logical, |target| {
-        if !new.contains_target(&logical, target) {
-          // A restored directory drops out of the reverse index before event delivery.
-          if target.as_interned() == path
-            && matches!(target_state, FileLinkTarget::Present)
-            && new.target(&logical).is_some()
-          {
-            batch.attach_events.push(AttachEvent {
-              dep: logical.clone(),
-              raw: logical.as_interned().clone(),
-              kind: FsEventKind::Change,
-            });
-          }
-          batch.detach_entry_target(LogicalEntryKind::File, target.to_owned(), &logical);
-        }
-      });
-      self.lock_logical().files.insert(logical, new);
-    }
-    if !changed {
-      return None;
-    }
-    batch.prune_removed(false).await;
-    Some(SubscriptionDelta {
-      dirs_to_scan: batch.dirs_to_scan,
-      dangling_links,
-      attach_events: batch.attach_events,
-      ..Default::default()
-    })
-  }
-}
-
 impl<'a> UpdateBatch<'a> {
-  async fn resolve_file_link(
-    &mut self,
-    logical: &LogicalPath,
-    old: &Resolution,
-  ) -> Option<(Resolution, FileLinkTarget)> {
-    let resolved = self.resolver.as_mut()?.resolve(logical.as_interned());
-    let target_state = FileLinkTarget::classify(logical, &resolved)?;
-    let include_target = !matches!(target_state, FileLinkTarget::Unreachable);
-    let new = self
-      .filter_targets(logical, false, &resolved, include_target)
-      .await;
-    if new.hops() == old.hops() && new.target(logical) == old.target(logical) {
-      return None;
-    }
-    Some((new, target_state))
-  }
-
   pub(super) fn new(state: &'a SubscriptionState, start_ms: u64) -> Self {
     Self {
       state,
@@ -225,9 +139,12 @@ impl<'a> UpdateBatch<'a> {
     missing: (Vec<InternedPath>, Vec<InternedPath>),
   ) -> SubscriptionDelta {
     let added_dir_candidates = self.absolutize_all(directories.0);
-    let defer_dir_prune = !added_dir_candidates.is_empty();
+    let mut defer_dir_prune = !added_dir_candidates.is_empty();
 
     self.apply_removals(files.1, directories.1, missing.1);
+    if self.resolver.is_some() {
+      defer_dir_prune |= self.refresh_changed().await;
+    }
 
     let _added_files = self.add_entries(files.0, LogicalEntryKind::File).await;
     let _added_directories = self.add_directories(added_dir_candidates).await;
@@ -244,7 +161,6 @@ impl<'a> UpdateBatch<'a> {
       #[cfg(feature = "testing")]
       added_missing,
       dirs_to_scan: self.dirs_to_scan,
-      dangling_links: Vec::new(),
       attach_events: self.attach_events,
       deferred_prune,
     }
@@ -413,17 +329,127 @@ impl<'a> UpdateBatch<'a> {
     target: TargetRef<'_>,
     sub_kind: WatcherSubKind,
     logical_path: &LogicalPath,
-    start_ms: u64,
   ) -> Option<FsEventKind> {
     self.state.watcher_tracker(sub_kind).add_target(target);
     let outcome = self
       .state
       .manager
-      .attach_file(target, sub_kind, logical_path, start_ms)?;
+      .attach_file(target, sub_kind, logical_path, self.start_ms)?;
     if outcome.needs_initial_scan {
       self.queue_scan_dir(outcome.dir);
     }
     outcome.event.map(|(_, ev_kind)| ev_kind)
+  }
+
+  async fn refresh_changed(&mut self) -> bool {
+    let changed = self.state.manager.take_pending_rechecks();
+    let mut attached_directory = false;
+    for key in changed {
+      let path = LogicalPath::new(key);
+      // Release the logical lock before awaiting ignored callbacks.
+      let (file, missing, directory) = {
+        let state = self.state.lock_logical();
+        (
+          state.files.get(&path).cloned(),
+          state.missing.get(&path).cloned(),
+          state.directories.get(&path).cloned(),
+        )
+      };
+      if let Some(old) = file {
+        self.refresh_entry(LogicalEntryKind::File, &path, old).await;
+      }
+      if let Some(old) = missing {
+        self
+          .refresh_entry(LogicalEntryKind::Missing, &path, old)
+          .await;
+      }
+      if let Some(old) = directory {
+        attached_directory |= self.refresh_directory(path, old).await;
+      }
+    }
+    attached_directory
+  }
+
+  async fn refresh_entry(&mut self, kind: LogicalEntryKind, path: &LogicalPath, old: Resolution) {
+    let new = match kind {
+      LogicalEntryKind::File => {
+        let resolved = self
+          .resolver
+          .as_mut()
+          .expect("following symlinks")
+          .resolve(path.as_interned());
+        if matches!(old, Resolution::Direct)
+          && resolved.as_ref() == std::slice::from_ref(path.as_interned())
+        {
+          return;
+        }
+        let Some(state) = FileLinkTarget::classify(path, &resolved) else {
+          return;
+        };
+        self
+          .filter_targets(
+            path,
+            false,
+            &resolved,
+            !matches!(state, FileLinkTarget::Unreachable),
+          )
+          .await
+      }
+      LogicalEntryKind::Missing => self.resolve_targets(path, false).await,
+    };
+    if new == old {
+      return;
+    }
+    self.attach_entry_resolution(kind, path, &new, Some(&old));
+    old.for_each_target(path, |target| {
+      if !new.contains_target(path, target) {
+        self.detach_entry_target(kind, target.to_owned(), path);
+      }
+    });
+    self
+      .state
+      .lock_logical()
+      .entry_map_mut(kind)
+      .insert(path.clone(), new);
+  }
+
+  async fn refresh_directory(&mut self, path: LogicalPath, old: Resolution) -> bool {
+    let new = self.resolve_targets(&path, true).await;
+    if new == old {
+      return false;
+    }
+    let attached_target = new.target(&path).is_some() && new.target(&path) != old.target(&path);
+    self.attach_directory_resolution(&path, &new, Some(&old));
+    if let Some(target) = old.target(&path)
+      && Some(target) != new.target(&path)
+    {
+      self.detach_directory_target(target.to_owned(), &path);
+    }
+    for hop in old.hops() {
+      if !new.hops().contains(hop) {
+        self.detach_dir_hop(hop.clone(), &path);
+      }
+    }
+    self.state.lock_logical().directories.insert(path, new);
+    attached_target
+  }
+
+  fn attach_entry_resolution(
+    &mut self,
+    kind: LogicalEntryKind,
+    path: &LogicalPath,
+    resolution: &Resolution,
+    old: Option<&Resolution>,
+  ) {
+    let mut deduper = LogicalEventDeduper::default();
+    resolution.for_each_target(path, |target| {
+      if old.is_some_and(|old| old.contains_target(path, target)) {
+        return;
+      }
+      if let Some(ev_kind) = self.attach_entry_target(target, kind.as_watcher_kind(), path) {
+        deduper.push_self(&mut self.attach_events, path, ev_kind);
+      }
+    });
   }
 
   async fn add_entries(
@@ -431,7 +457,6 @@ impl<'a> UpdateBatch<'a> {
     paths: Vec<InternedPath>,
     kind: LogicalEntryKind,
   ) -> Vec<LogicalPath> {
-    let watcher_kind = kind.as_watcher_kind();
     let mut added = Vec::new();
     for path in paths {
       let logical_path = self.absolutize(path);
@@ -456,14 +481,7 @@ impl<'a> UpdateBatch<'a> {
       {
         continue;
       }
-      let mut deduper = LogicalEventDeduper::default();
-      resolution.for_each_target(&logical_path, |target| {
-        if let Some(ev_kind) =
-          self.attach_entry_target(target, watcher_kind, &logical_path, self.start_ms)
-        {
-          deduper.push_self(&mut self.attach_events, &logical_path, ev_kind);
-        }
-      });
+      self.attach_entry_resolution(kind, &logical_path, &resolution, None);
       if cfg!(feature = "testing") || matches!(kind, LogicalEntryKind::Missing) {
         added.push(logical_path);
       }
@@ -492,7 +510,7 @@ impl<'a> UpdateBatch<'a> {
       {
         continue;
       }
-      self.attach_directory_resolution(&logical_path, &resolution, self.start_ms);
+      self.attach_directory_resolution(&logical_path, &resolution, None);
       if cfg!(feature = "testing") {
         added.push(logical_path);
       }
@@ -504,14 +522,13 @@ impl<'a> UpdateBatch<'a> {
     &mut self,
     logical_path: &LogicalPath,
     target: TargetRef<'_>,
-    start_ms: u64,
     deduper: &mut LogicalEventDeduper,
   ) {
     self.state.directories.add_target(target);
     let outcome = self
       .state
       .manager
-      .attach_directory(target, logical_path, start_ms);
+      .attach_directory(target, logical_path, self.start_ms);
     for (ev_path, ev_kind) in outcome.events {
       if ev_kind == FsEventKind::Remove && normalize_dir_path(&ev_path) == outcome.norm {
         deduper.push_self(&mut self.attach_events, logical_path, FsEventKind::Remove);
@@ -532,7 +549,7 @@ impl<'a> UpdateBatch<'a> {
       let (sub_dirs_to_scan, sub_events) = self.state.manager.attach_existing_nested_subdirs(
         &outcome.norm,
         outcome.nested_subdirs,
-        start_ms,
+        self.start_ms,
       );
       for (ev_path, ev_kind) in sub_events {
         self.attach_events.push(AttachEvent {
@@ -551,19 +568,21 @@ impl<'a> UpdateBatch<'a> {
     &mut self,
     logical_path: &LogicalPath,
     res: &Resolution,
-    start_ms: u64,
+    old: Option<&Resolution>,
   ) {
     let mut deduper = LogicalEventDeduper::default();
-    if let Some(target) = res.target(logical_path) {
-      self.attach_directory_target(logical_path, target, start_ms, &mut deduper);
+    if let Some(target) = res.target(logical_path)
+      && Some(target) != old.and_then(|res| res.target(logical_path))
+    {
+      self.attach_directory_target(logical_path, target, &mut deduper);
     }
     for hop in res.hops() {
-      if let Some(ev_kind) = self.attach_entry_target(
-        hop.as_ref(),
-        WatcherSubKind::DirectoryHop,
-        logical_path,
-        start_ms,
-      ) {
+      if old.is_some_and(|old| old.hops().contains(hop)) {
+        continue;
+      }
+      if let Some(ev_kind) =
+        self.attach_entry_target(hop.as_ref(), WatcherSubKind::DirectoryHop, logical_path)
+      {
         deduper.push_self(&mut self.attach_events, logical_path, ev_kind);
       }
     }

@@ -129,6 +129,7 @@ pub(super) fn collect_present_associations(
 ) -> PresentAssociations {
   let mut dependencies = UniqueEvents::default();
   let mut raw = UniqueEvents::default();
+  let live_follow = manager.follow_symlinks && watch_event_time.is_some();
   let effective_dir = path_kind.is_dir || (path_kind.is_symlink && os_dir_path(path).is_dir());
 
   if effective_dir && let Some(mut dw) = manager.directories.get_mut(norm) {
@@ -146,7 +147,8 @@ pub(super) fn collect_present_associations(
   if let Some(owner_dir) = DirectoryWatcher::owner(path)
     && let Some(dw) = manager.directories.get(&owner_dir)
   {
-    let include_file = !(effective_dir && !path_kind.is_symlink);
+    // A former hop can be replaced with a real directory.
+    let include_file = !path_kind.is_dir || (live_follow && kind == FsEventKind::Create);
     for logical in dw
       .entry_subscribers()
       .file_or_missing_logical_paths(path, include_file, true)
@@ -154,6 +156,24 @@ pub(super) fn collect_present_associations(
       let logical = logical.into_interned();
       dependencies.push(logical.clone(), kind);
       raw.push(logical, kind);
+    }
+  }
+
+  // A newly linked ancestor was not a hop in the previous resolution.
+  if live_follow && path_kind.is_symlink {
+    let descendants = manager.collect_descendant_dws(norm);
+    for dir in std::iter::once(norm).chain(&descendants) {
+      if let Some(dw) = manager.directories.get(dir) {
+        for logical in dw
+          .logical_directories()
+          .into_iter()
+          .chain(dw.entry_subscribers().logical_paths())
+        {
+          let logical = logical.into_interned();
+          dependencies.push(logical.clone(), kind);
+          raw.push(logical, kind);
+        }
+      }
     }
   }
 

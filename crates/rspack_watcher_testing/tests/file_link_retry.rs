@@ -49,19 +49,22 @@ async fn same_target_link_event_retries_failed_watch_and_initial_scan() {
     Default::default(),
   );
   let (tx, mut rx) = mpsc::unbounded_channel();
-  watcher
-    .watch(
+  let watch = |initial: bool| {
+    watcher.watch(
       (
-        std::iter::once(InternedPath::from(entry.as_path())),
+        initial
+          .then(|| InternedPath::from(entry.as_path()))
+          .into_iter(),
         std::iter::empty(),
       ),
       (std::iter::empty(), std::iter::empty()),
       (std::iter::empty(), std::iter::empty()),
       UNIX_EPOCH,
       Box::new(Events(tx.clone())),
-      Box::new(Events(tx)),
+      Box::new(Events(tx.clone())),
     )
-    .await;
+  };
+  watch(true).await;
   let mut next = async || {
     timeout(Duration::from_secs(5), rx.recv())
       .await
@@ -78,16 +81,22 @@ async fn same_target_link_event_retries_failed_watch_and_initial_scan() {
   fs::set_permissions(&pkg, fs::Permissions::from_mode(0o111)).unwrap();
   let can_read = fs::read_dir(&pkg).is_ok();
   replace();
-  let mut first = next().await;
-  let failed = first.is_err();
-  while first.is_err() {
-    first = next().await;
-  }
+  let first = next().await;
+  watch(false).await;
+  let result = next().await;
+  let failed = result.is_err();
   fs::set_permissions(&pkg, fs::Permissions::from_mode(0o700)).unwrap();
   assert_eq!(failed, !can_read);
+  if can_read {
+    assert!(result.unwrap().contains(entry.as_str()));
+  }
   assert!(first.unwrap().contains(entry.as_str()));
   replace();
   assert!(next().await.unwrap().contains(entry.as_str()));
+  watch(false).await;
+  if failed {
+    assert!(next().await.unwrap().contains(entry.as_str()));
+  }
   assert!(
     !rspack_watcher::testing::directory_watcher_has_no_files(&watcher, &pkg.into()),
     "new target was not scanned"
