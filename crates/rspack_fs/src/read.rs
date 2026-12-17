@@ -10,6 +10,12 @@ pub trait ReadableFileSystem: Debug + Send + Sync {
   async fn read(&self, path: &Utf8Path) -> Result<Vec<u8>>;
   fn read_sync(&self, path: &Utf8Path) -> Result<Vec<u8>>;
 
+  /// Whether a module graph worker can perform a blocking read without
+  /// waiting on callbacks into the compiler or the JavaScript event loop.
+  fn can_read_in_place(&self) -> bool {
+    false
+  }
+
   // See [std::fs::read_to_string]
   async fn read_to_string(&self, path: &Utf8Path) -> Result<String> {
     let data = self.read(path).await?;

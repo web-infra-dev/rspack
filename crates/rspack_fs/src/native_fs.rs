@@ -206,6 +206,10 @@ impl From<FileType> for FileMetadata {
 #[cfg(not(target_family = "wasm"))]
 #[async_trait::async_trait]
 impl ReadableFileSystem for NativeFileSystem {
+  fn can_read_in_place(&self) -> bool {
+    !self.options.pnp
+  }
+
   #[instrument(skip(self), level = "debug")]
   async fn read(&self, path: &Utf8Path) -> Result<Vec<u8>> {
     if self.options.pnp {
