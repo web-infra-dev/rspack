@@ -16,7 +16,7 @@ use rspack_util::time::current_time;
 
 use crate::{
   FsEventKind, ResolvedEvents,
-  analyzer::{Analyzer, RecommendedAnalyzer},
+  analyzer::Analyzer,
   context_links::FileLink,
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
@@ -68,7 +68,7 @@ enum ClassifiedEvent {
 #[inline(never)]
 pub(crate) async fn process_watch_event(
   manager: &Arc<WatcherManager>,
-  analyzer: &Arc<RecommendedAnalyzer>,
+  analyzer: &impl Analyzer,
   path: &InternedPath,
   kind: FsEventKind,
   origin: EventOrigin,
@@ -212,7 +212,7 @@ fn invalidate_removed_directory(target: &EventTarget<'_>, disk: Option<&Arc<Mute
 
 async fn process_accepted_event(
   manager: &Arc<WatcherManager>,
-  analyzer: &Arc<RecommendedAnalyzer>,
+  analyzer: &impl Analyzer,
   path: &InternedPath,
   kind: FsEventKind,
   origin: EventOrigin,
@@ -324,17 +324,22 @@ async fn process_accepted_event(
     clear_replaced_entry(manager, &target, matches!(origin, EventOrigin::Scan));
   }
 
-  let retargeted = if entry.is_symlink
-    && !entry.effective_dir
+  let retargeted = if (entry.is_symlink || appeared || replaced_on_disk)
     && matches!(origin, EventOrigin::Disk { .. } | EventOrigin::Injected)
     && let Some(owner) = &manager.file_link_owner
     && let Some(dir) = &target.owner
-    && manager
+    && (manager
       .get(dir)
-      .is_some_and(|dw| dw.entry_subscribers().has_file(path))
+      .is_some_and(|dw| dw.entry_subscribers().has_explicit_file(path))
+      || manager.directories.contains_key(&target.norm)
+      || manager.has_descendant_dw(&target.norm))
   {
     let (done, result) = tokio::sync::oneshot::channel();
-    let op = crate::WatcherOp::RefreshFileLink(path.clone(), done);
+    let op = crate::WatcherOp::RefreshFileLink {
+      path: path.clone(),
+      is_symlink: entry.is_symlink,
+      done,
+    };
     owner.upgrade().is_some_and(|tx| tx.send(op).is_ok()) && result.await == Ok(true)
   } else {
     false

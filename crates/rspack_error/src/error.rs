@@ -201,7 +201,21 @@ impl Error {
 
 impl Display for Error {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(f, "{}", self.message)
+    write!(f, "{}", self.message)?;
+    if !f.alternate() {
+      return Ok(());
+    }
+    let Some(first) = std::error::Error::source(self) else {
+      return Ok(());
+    };
+    write!(f, "\n  Caused by:")?;
+    for cause in std::iter::successors(Some(first), |cause| cause.source()) {
+      for (index, line) in cause.to_string().lines().enumerate() {
+        let prefix = if index == 0 { "    - " } else { "      " };
+        write!(f, "\n{prefix}{line}")?;
+      }
+    }
+    Ok(())
   }
 }
 

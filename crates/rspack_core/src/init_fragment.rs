@@ -516,7 +516,7 @@ impl InitFragment for ESMExportInitFragment {
       content.push_str(": ");
       let (ESMExportBinding::Getter(value) | ESMExportBinding::Value(value)) = binding;
       if i < getter_count {
-        content.push_str(&runtime_template.returning_function(value, ""));
+        content.extend(runtime_template.returning_function_parts(value, ""));
       } else {
         content.push_str(value);
       }

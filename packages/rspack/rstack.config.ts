@@ -12,6 +12,7 @@ import {
   rsbuild,
   rspack,
 } from 'rstack/lib';
+import { createNodeMinifyConfig } from '../../scripts/config/lib.ts';
 import packageJson from './package.json' with { type: 'json' };
 import prebundleConfig from './prebundle.config.js';
 
@@ -79,6 +80,13 @@ const commonLibConfig: LibConfig = {
     },
   },
 };
+
+const nodeLibConfig = merge(commonLibConfig, {
+  output: {
+    // replaceBinding matches this helper in the emitted bundles.
+    minify: createNodeMinifyConfig(['__rspack_createRequire_require']),
+  },
+});
 
 const mfRuntimePlugin: RsbuildPlugin = {
   name: 'mf-runtime',
@@ -204,7 +212,7 @@ define.lib({
   },
   plugins: [mfRuntimePlugin, codmodPlugin, removeDtsExportPlugin],
   lib: [
-    merge(commonLibConfig, {
+    merge(nodeLibConfig, {
       dts: {
         build: true,
         tsgo: true,
@@ -236,7 +244,7 @@ define.lib({
         externals: [externalAlias, './moduleFederationDefaultRuntime.js'],
       },
     }),
-    merge(commonLibConfig, {
+    merge(nodeLibConfig, {
       source: {
         entry: {
           cssExtractLoader: './src/builtin-plugin/css-extract/loader.ts',
@@ -251,14 +259,14 @@ define.lib({
         },
       },
     }),
-    merge(commonLibConfig, {
+    merge(nodeLibConfig, {
       source: {
         entry: {
           parallelV1Worker: './src/loader-runner/parallel-v1/worker.ts',
         },
       },
     }),
-    merge(commonLibConfig, {
+    merge(nodeLibConfig, {
       source: {
         entry: {
           parallelV2Worker: './src/loader-runner/parallel-v2/worker.ts',

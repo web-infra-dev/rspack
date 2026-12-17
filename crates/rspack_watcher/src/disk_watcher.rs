@@ -34,7 +34,7 @@ impl DiskWatcher {
   pub fn new(
     _follow_symlinks: bool,
     poll_interval: Option<u32>,
-    trigger: Arc<trigger::Trigger>,
+    trigger: Arc<trigger::EventTrigger<impl Analyzer>>,
   ) -> Self {
     let config = match poll_interval {
       Some(poll) => notify::Config::default()
@@ -45,7 +45,7 @@ impl DiskWatcher {
 
     let inner = RecommendedWatcher::new(
       move |result: notify::Result<Event>| match result {
-        Ok(event) => handle_event(event, &trigger),
+        Ok(event) => handle_event(event, trigger.as_ref()),
 
         Err(e) => {
           tracing::error!(target: "rspack_watcher::fs_event", "file watcher error: {e:?}");
@@ -115,9 +115,20 @@ impl DiskWatcher {
     }
 
     // Keep the previous root until the replacement can deliver events.
-    self.watch_patterns.retain(|path, _| {
+    self.watch_patterns.retain(|path, state| {
       if desired.contains_key(path) || external.contains(path) {
         return true;
+      }
+      // FSEvents canonicalizes unwatch paths again. If a removed directory
+      // now links to a live root, defer cleanup until the paths diverge.
+      if cfg!(target_os = "macos")
+        && matches!(state, WatchState::Stale(_))
+        && let Ok(real) = path.canonicalize_utf8()
+      {
+        let real = InternedPath::from(real);
+        if desired.contains_key(&real) || external.contains(&real) {
+          return true;
+        }
       }
       if let Err(e) = watcher.unwatch(os_dir_path(path).as_std_path())
         && !matches!(e.kind, notify::ErrorKind::WatchNotFound)
@@ -198,7 +209,7 @@ impl crate::scan::DirWatchHook for std::sync::Mutex<DiskWatcher> {
   }
 }
 
-pub(crate) fn handle_event(event: Event, trigger: &trigger::Trigger) {
+pub(crate) fn handle_event(event: Event, trigger: &trigger::EventTrigger<impl Analyzer>) {
   tracing::debug!(
     target: "rspack_watcher::fs_event",
     kind = ?event.kind,
