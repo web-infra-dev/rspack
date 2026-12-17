@@ -1049,7 +1049,6 @@ impl CompilerOptionsBuilder {
       output_builder.module.unwrap_or_default(),
       Some(&target_properties),
       is_affected_by_browserslist,
-      development,
       &self.entry,
       future_defaults,
     )?;
@@ -2479,7 +2478,7 @@ impl OutputOptionsBuilder {
 
   /// Tells Rspack to include comments in bundles with information about the contained modules.
   ///
-  /// Default set to `PathInfo::Bool(true)`.
+  /// Defaults to `PathInfo::Bool(false)`.
   pub fn pathinfo(&mut self, pathinfo: PathInfo) -> &mut Self {
     self.pathinfo = Some(pathinfo);
     self
@@ -2788,7 +2787,6 @@ impl OutputOptionsBuilder {
     output_module: bool,
     target_properties: Option<&TargetProperties>,
     is_affected_by_browserslist: bool,
-    development: bool,
     entry: &FxIndexMap<String, EntryDescription>,
     _future_defaults: bool,
   ) -> Result<OutputOptions> {
@@ -2796,13 +2794,7 @@ impl OutputOptionsBuilder {
 
     let path = f!(self.path.take(), || { context.as_path().join("dist") });
 
-    let pathinfo = f!(self.pathinfo.take(), || {
-      if development {
-        PathInfo::Bool(true)
-      } else {
-        PathInfo::Bool(false)
-      }
-    });
+    let pathinfo = d!(self.pathinfo.take(), PathInfo::Bool(false));
 
     let clean = d!(self.clean.take(), CleanOptions::CleanAll(false));
 
