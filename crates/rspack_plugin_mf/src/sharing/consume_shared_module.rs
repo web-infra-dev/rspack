@@ -120,7 +120,14 @@ impl ConsumeSharedModule {
     // Same layout convention as webpack's shared modules: `(scope)`, then
     // ` (layer)` when layered, then `shareKey@requiredVersion` and flags.
     // External manifest readers parse it by token position.
-    let identifier = format!("{readable_identifier} [identity:{identity_key}]");
+    // A self-reference, requiredVersion: false and an explicit "*" all display
+    // as @*, but carry different version metadata and runtime hashes.
+    let version_marker = match &options.required_version {
+      Some(ConsumeVersion::False) => " [requiredVersion:false]",
+      Some(ConsumeVersion::Version(v)) if v == "*" => " [requiredVersion:*]",
+      _ => "",
+    };
+    let identifier = format!("{readable_identifier} [identity:{identity_key}]{version_marker}");
     Self {
       build_result: ModuleBuildResultState::default(),
       identifier: ModuleIdentifier::from(identifier.as_ref()),
