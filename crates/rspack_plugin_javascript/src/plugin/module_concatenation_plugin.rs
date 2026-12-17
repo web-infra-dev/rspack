@@ -692,7 +692,7 @@ impl ModuleConcatenationPlugin {
     let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
     let module_graph = compilation.get_module_graph();
     let module_graph_artifacts = context.module_graph_artifacts();
-    let mut modules = SmallVec::with_capacity(cached.incomings.from_modules.len());
+    let mut modules = SmallVec::new();
 
     let needs_runtime_condition = runtime.len() > 1;
     // Keep the common single-runtime path free of the per-origin connection vectors that the
