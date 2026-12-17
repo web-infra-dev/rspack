@@ -18,7 +18,7 @@ use crate::{
   directory_watcher::ScanMode,
   event_source::WatchEventSource,
   ignored::IgnoredMatcher,
-  paths::LogicalPathMap,
+  paths::{LogicalPath, LogicalPathMap},
   scan::{
     pipeline::{ScanRequest, spawn_entry_stat_job},
     scheduler::ScanScheduler,
@@ -38,11 +38,8 @@ pub(crate) struct AttachNotice {
 pub(crate) struct ActiveWatchBatch {
   pub(crate) batch_id: u64,
   pub(crate) start_ms: u64,
-  pub(crate) prev_files: LogicalPathMap<LogicalSub>,
-  pub(crate) prev_dirs: LogicalPathMap<LogicalSub>,
-  pub(crate) prev_missing: LogicalPathMap<LogicalSub>,
-  pub(crate) aggregate_handler: Box<dyn crate::EventAggregateHandler + Send>,
-  pub(crate) event_handler: Box<dyn crate::EventHandler + Send>,
+  pub(crate) deferred_close: Vec<LogicalSub>,
+  pub(crate) added_missing: Vec<LogicalPath>,
 }
 
 /// Single-threaded Actor state owning all `DirNode`s, `Subscription` edges,

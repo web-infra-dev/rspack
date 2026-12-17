@@ -8,6 +8,7 @@ pub(crate) mod engine_effects;
 pub(crate) mod messages;
 pub(crate) mod symlink_scope;
 pub(crate) mod types;
+pub(crate) mod watch_batch;
 
 #[allow(unused_imports)]
 pub(crate) use dir_node::*;

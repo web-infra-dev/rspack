@@ -414,14 +414,26 @@ impl WatcherEngine {
     let path = logical.as_interned().clone();
     let ignored = Arc::clone(&self.ignored);
     let tx = self.engine_tx.clone();
+    let is_dir = kind == LogicalKind::Directory;
+    let logical_for_classify = logical.clone();
 
     tokio::spawn(async move {
-      let resolved_paths = tokio::task::spawn_blocking(move || {
-        LinkResolver::default().resolve(&path)
+      let (resolved_paths, link_state) = tokio::task::spawn_blocking(move || {
+        let resolved = LinkResolver::default().resolve(&path);
+        let state = if is_dir {
+          None
+        } else {
+          super::watch_batch::FileLinkState::classify(&logical_for_classify, &resolved)
+        };
+        (resolved, state)
       })
       .await
-      .unwrap_or_else(|_| Arc::from([logical.as_interned().clone()]));
-      let resolved = filter_resolved_targets(&logical, kind == LogicalKind::Directory, &resolved_paths, &ignored).await;
+      .unwrap_or_else(|_| (Arc::from([logical.as_interned().clone()]), None));
+      let mut resolved = filter_resolved_targets(&logical, is_dir, &resolved_paths, &ignored).await;
+      if matches!(link_state, Some(super::watch_batch::FileLinkState::Unreachable)) {
+        resolved.target = None;
+        resolved.unreachable = true;
+      }
       let _ = tx.send(EngineMsg::LogicalRebindDone {
         kind,
         logical,
