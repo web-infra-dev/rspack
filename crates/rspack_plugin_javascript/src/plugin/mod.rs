@@ -15,6 +15,7 @@ pub mod infer_async_modules_plugin;
 mod inline_exports_plugin;
 mod mangle_exports_plugin;
 pub mod module_concatenation_plugin;
+mod narrow_chunk_loading_plugin;
 mod runtime_context;
 mod side_effects_flag_plugin;
 pub mod url_plugin;

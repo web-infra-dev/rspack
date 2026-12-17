@@ -1,78 +1,105 @@
 use std::collections::VecDeque;
 
 use rspack_collections::IdentifierMap;
+use rspack_core::{
+  AsyncDependenciesBlockIdentifier, AsyncDependenciesBlockIdentifierMap, ChunkGraph, ChunkGroup,
+  ChunkUkey, Compilation, CompilationAfterOptimizeChunkModules, ConnectionState, DependenciesBlock,
+  DependencyType, Mode, ModuleGraph, ModuleIdentifier, Plugin, SourceType,
+};
+use rspack_error::Result;
+use rspack_hook::{plugin, plugin_hook};
 use rspack_util::fx_hash::FxIndexMap;
 use rustc_hash::FxHashMap;
 
-use crate::{
-  AsyncDependenciesBlockIdentifier, AsyncDependenciesBlockIdentifierMap, ChunkGraph, ChunkGroup,
-  ChunkUkey, Compilation, ConnectionState, DependenciesBlock, DependencyType, Mode, ModuleGraph,
-  ModuleIdentifier, SourceType,
-};
+#[plugin]
+#[derive(Debug, Default)]
+pub(super) struct NarrowChunkLoadingPlugin;
 
-impl ChunkGraph {
-  pub(crate) fn collect_block_loading_chunks(
-    compilation: &Compilation,
-  ) -> AsyncDependenciesBlockIdentifierMap<Vec<ChunkUkey>> {
-    let mut plans = AsyncDependenciesBlockIdentifierMap::default();
-    let output = &compilation.options.output;
-    // HMR and incremental rebuilds rely on group-wide loading plans. With native
-    // module output, loading a chunk can also evaluate its static imports.
-    if compilation.options.mode != Mode::Production
-      || compilation.hot
-      || compilation.incremental.enabled()
-      || output.module
-      || !matches!(output.chunk_format.as_str(), "array-push" | "commonjs")
-    {
-      return plans;
-    }
-
-    let graph = &compilation.build_chunk_graph_artifact;
-    let mg = compilation.get_module_graph();
-
-    let mut groups = FxHashMap::<_, Vec<_>>::default();
-    for (block_id, group_id) in &graph.chunk_graph.block_to_chunk_group_ukey {
-      let Some(group) = graph.chunk_group_by_ukey.get(group_id) else {
-        continue;
-      };
-      if group.kind.is_entrypoint()
-        || group.name().is_none()
-        || group.chunks.len() < 2
-        || group.origins().len() < 2
-      {
-        continue;
-      }
-      let Some(block) = mg.block_by_id(block_id) else {
-        continue;
-      };
-      let [dep] = block.get_dependencies() else {
-        continue;
-      };
-      if !matches!(dep.dependency_type(), DependencyType::DynamicImport) {
-        continue;
-      }
-      let Some(&target) = mg.module_identifier_by_dependency_id(dep.id()) else {
-        continue;
-      };
-
-      groups
-        .entry(*group_id)
-        .or_default()
-        .push((*block_id, target));
-    }
-
-    let mut chunks = FxHashMap::default();
-    let mut edges = IdentifierMap::default();
-    for (key, imports) in groups {
-      let group = graph.chunk_group_by_ukey.expect_get(&key);
-      if let Some(group) = LoadingGroup::new(compilation, group, &mut chunks) {
-        for batch in imports.chunks(u64::BITS as usize) {
-          group.collect(compilation, batch, &mut edges, &mut plans);
-        }
-      }
-    }
-    plans
+impl Plugin for NarrowChunkLoadingPlugin {
+  fn name(&self) -> &'static str {
+    "NarrowChunkLoadingPlugin"
   }
+
+  fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
+    ctx
+      .compilation_hooks
+      .after_optimize_chunk_modules
+      .tap(after_optimize_chunk_modules::new(self));
+    Ok(())
+  }
+}
+
+#[plugin_hook(CompilationAfterOptimizeChunkModules for NarrowChunkLoadingPlugin)]
+async fn after_optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<()> {
+  let plans = collect_block_loading_chunks(compilation);
+  compilation
+    .build_chunk_graph_artifact
+    .chunk_graph
+    .set_block_loading_chunks(plans);
+  Ok(())
+}
+
+fn collect_block_loading_chunks(
+  compilation: &Compilation,
+) -> AsyncDependenciesBlockIdentifierMap<Vec<ChunkUkey>> {
+  let mut plans = AsyncDependenciesBlockIdentifierMap::default();
+  let output = &compilation.options.output;
+  // HMR and incremental rebuilds rely on group-wide loading plans. With native
+  // module output, loading a chunk can also evaluate its static imports.
+  if compilation.options.mode != Mode::Production
+    || compilation.hot
+    || compilation.incremental.enabled()
+    || output.module
+    || !matches!(output.chunk_format.as_str(), "array-push" | "commonjs")
+  {
+    return plans;
+  }
+
+  let graph = &compilation.build_chunk_graph_artifact;
+  let mg = compilation.get_module_graph();
+
+  let mut groups = FxHashMap::<_, Vec<_>>::default();
+  for (block_id, group_id) in graph.chunk_graph.block_chunk_groups() {
+    let Some(group) = graph.chunk_group_by_ukey.get(group_id) else {
+      continue;
+    };
+    if group.kind.is_entrypoint()
+      || group.name().is_none()
+      || group.chunks.len() < 2
+      || group.origins().len() < 2
+    {
+      continue;
+    }
+    let Some(block) = mg.block_by_id(block_id) else {
+      continue;
+    };
+    let [dep] = block.get_dependencies() else {
+      continue;
+    };
+    if !matches!(dep.dependency_type(), DependencyType::DynamicImport) {
+      continue;
+    }
+    let Some(&target) = mg.module_identifier_by_dependency_id(dep.id()) else {
+      continue;
+    };
+
+    groups
+      .entry(*group_id)
+      .or_default()
+      .push((*block_id, target));
+  }
+
+  let mut chunks = FxHashMap::default();
+  let mut edges = IdentifierMap::default();
+  for (key, imports) in groups {
+    let group = graph.chunk_group_by_ukey.expect_get(&key);
+    if let Some(group) = LoadingGroup::new(compilation, group, &mut chunks) {
+      for batch in imports.chunks(u64::BITS as usize) {
+        group.collect(compilation, batch, &mut edges, &mut plans);
+      }
+    }
+  }
+  plans
 }
 
 struct ChunkInfo {
@@ -84,10 +111,10 @@ impl ChunkInfo {
   fn new(cg: &ChunkGraph, mg: &ModuleGraph, key: ChunkUkey) -> Self {
     let chunk = cg.expect_chunk_graph_chunk(&key);
     let mut info = Self {
-      keep: chunk.modules.is_empty(),
+      keep: chunk.modules().is_empty(),
       shared_roots: Vec::new(),
     };
-    for module in &chunk.modules {
+    for module in chunk.modules() {
       // CSS (including extracted CSS), federation and other non-JS handlers
       // can have effects as soon as the chunk is requested.
       let has_effects = |ty: &SourceType| {
@@ -96,11 +123,7 @@ impl ChunkInfo {
           SourceType::JavaScript | SourceType::Asset | SourceType::AssetUrl
         )
       };
-      let observable = match chunk
-        .source_types_by_module
-        .as_ref()
-        .and_then(|types| types.get(module))
-      {
+      let observable = match chunk.module_source_types_override(module) {
         Some(types) => types.iter().any(has_effects),
         None => mg
           .module_by_identifier(module)
@@ -134,20 +157,26 @@ impl LoadingGroup {
   fn new(
     compilation: &Compilation,
     group: &ChunkGroup,
-    cache: &mut FxHashMap<ChunkUkey, ChunkInfo>,
+    cache: &mut FxHashMap<ChunkUkey, Option<ChunkInfo>>,
   ) -> Option<Self> {
-    let cg = &compilation.build_chunk_graph_artifact.chunk_graph;
+    let graph = &compilation.build_chunk_graph_artifact;
+    let cg = &graph.chunk_graph;
     let mg = compilation.get_module_graph();
     let mut chunks = FxIndexMap::default();
     let mut shared_roots = Vec::new();
-    for chunk in group.get_loading_chunks(compilation) {
-      let key = chunk.ukey();
+    // Before ID assignment, checking for a runtime walks the chunk's groups.
+    // Cache that result too, so a shared chunk only pays for the walk once.
+    for &key in &group.chunks {
+      let chunk = graph.chunk_by_ukey.expect_get(&key);
+      let Some(info) = cache
+        .entry(key)
+        .or_insert_with(|| (!graph.is_runtime_chunk(chunk)).then(|| ChunkInfo::new(cg, mg, key)))
+      else {
+        continue;
+      };
       if cg.get_number_of_entry_modules(&key) != 0 || cg.has_chunk_runtime_modules(&key) {
         return None;
       }
-      let info = cache
-        .entry(key)
-        .or_insert_with(|| ChunkInfo::new(cg, mg, key));
       let keep = info.keep || chunk.name() == group.name();
       chunks.insert(key, if keep { u64::MAX } else { 0 });
       shared_roots.extend_from_slice(&info.shared_roots);

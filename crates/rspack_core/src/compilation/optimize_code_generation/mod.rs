@@ -33,12 +33,6 @@ impl PassExt for OptimizeCodeGenerationPass {
     compilation.exports_info_artifact = exports_info_artifact.into();
     compilation.extend_diagnostics(diagnostics);
 
-    // The final connections and chunk membership must agree for hashing and code generation.
-    compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .block_loading_chunks = ChunkGraph::collect_block_loading_chunks(compilation);
-
     Ok(())
   }
 }
