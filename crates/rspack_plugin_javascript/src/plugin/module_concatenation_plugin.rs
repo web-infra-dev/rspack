@@ -802,18 +802,18 @@ impl ModuleConcatenationPlugin {
       let mut runtime_dependent_modules = Vec::new();
       'outer: for (origin_module, connections) in &incoming_connections_from_modules {
         let mut current_runtime_condition = RuntimeCondition::Boolean(false);
-        for connection in connections {
+        for cached_connection in connections {
+          let connection = module_graph
+            .connection_by_id(&cached_connection.connection_id)
+            .expect("should have connection");
           let runtime_condition = filter_runtime(Some(runtime), |runtime| {
-            module_graph
-              .connection_by_id(&connection.connection_id)
-              .expect("should have connection")
-              .is_target_active(
-                module_graph,
-                runtime,
-                module_graph_artifacts.mg_cache,
-                module_graph_artifacts.side_effects_state_artifact,
-                module_graph_artifacts.exports_info_artifact,
-              )
+            connection.is_target_active(
+              module_graph,
+              runtime,
+              module_graph_artifacts.mg_cache,
+              module_graph_artifacts.side_effects_state_artifact,
+              module_graph_artifacts.exports_info_artifact,
+            )
           });
 
           if runtime_condition == RuntimeCondition::Boolean(false) {
