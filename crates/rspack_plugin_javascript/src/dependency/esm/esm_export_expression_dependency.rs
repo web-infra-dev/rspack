@@ -1,4 +1,3 @@
-use itertools::Itertools;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
@@ -230,15 +229,7 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
         };
         init_fragments.push(Box::new(ESMExportInitFragment::new(
           module.get_exports_argument(),
-          vec![(
-            used
-              .iter()
-              .map(|i| i.to_string())
-              .collect_vec()
-              .join("")
-              .into(),
-            binding,
-          )],
+          vec![(used[0].clone(), binding)],
           is_circular_module,
         )));
       } else {
@@ -284,15 +275,7 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
               };
             init_fragments.push(Box::new(ESMExportInitFragment::new(
               module.get_exports_argument(),
-              vec![(
-                used
-                  .iter()
-                  .map(|i| i.to_string())
-                  .collect_vec()
-                  .join("")
-                  .into(),
-                binding,
-              )],
+              vec![(used[0].clone(), binding)],
               is_circular_module,
             )));
             format!("/* export default */ const {DEFAULT_EXPORT} = ")
