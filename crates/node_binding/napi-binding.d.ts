@@ -490,6 +490,8 @@ export interface AssetInfoRelated {
 
 export declare function async(path: string, request: string): Promise<ResolveResult>
 
+export declare function buildInfoCommitExtras(buildInfo: BuildInfo, jsonKeys?: Array<string> | null, jsonValues?: Array<string> | null): void
+
 export interface BuiltinPlugin {
   name: BuiltinPluginName | CustomPluginName
   options: unknown

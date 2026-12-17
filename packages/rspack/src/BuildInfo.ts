@@ -180,11 +180,72 @@ export const copyBuildInfoFields = (
   }
 };
 
+export interface EncodedBuildInfoExtras {
+  jsonKeys?: string[];
+  jsonValues?: string[];
+}
+
+export const encodeBuildInfoExtras = (
+  source: Record<string, unknown>,
+): EncodedBuildInfoExtras | undefined => {
+  const keys = Object.keys(source);
+  let jsonKeys: string[] | undefined;
+  let jsonValues: string[] | undefined;
+
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (knownBuildInfoFields.has(key)) {
+      continue;
+    }
+    const value = source[key];
+    if (
+      value === undefined ||
+      typeof value === 'function' ||
+      typeof value === 'symbol'
+    ) {
+      continue;
+    }
+    try {
+      const json = JSON.stringify(value);
+      if (json !== undefined) {
+        if (jsonKeys === undefined) {
+          jsonKeys = [];
+          jsonValues = [];
+        }
+        jsonKeys.push(key);
+        jsonValues!.push(json);
+      }
+    } catch {
+      // Skip values that cannot be serialized to JSON.
+    }
+  }
+
+  if (jsonKeys === undefined) {
+    return undefined;
+  }
+  return { jsonKeys, jsonValues };
+};
+
+Object.defineProperty(
+  binding.KnownBuildInfo.prototype,
+  COMMIT_CUSTOM_FIELDS_SYMBOL,
+  {
+    enumerable: false,
+    configurable: true,
+    value(this: binding.BuildInfo) {
+      const encoded = encodeBuildInfoExtras(this);
+      binding.buildInfoCommitExtras(
+        this,
+        encoded?.jsonKeys,
+        encoded?.jsonValues,
+      );
+    },
+  },
+);
+
 export const commitCustomFieldsToRust = (buildInfo: binding.BuildInfo) => {
   // Sync custom buildInfo fields to the Rust side for later persistent caching by Rust.
-  if (Object.keys(buildInfo).some((key) => !knownBuildInfoFields.has(key))) {
-    buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
-  }
+  buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
 };
 
 export const pickCustomBuildInfoFields = (

@@ -16,7 +16,6 @@ use napi::{
 use rspack_core::{
   CompilationAssets, CompilerId, Extras, FreezeLock, ModuleIdentifier, WeakBindingCell,
 };
-use rspack_napi::unknown_to_json_value;
 use rustc_hash::FxHashSet;
 use serde::Serialize;
 
@@ -447,6 +446,58 @@ pub(crate) fn write_extras_out<'env>(
   Ok(())
 }
 
+#[napi(
+  ts_args_type = "buildInfo: BuildInfo, jsonKeys?: Array<string> | null, jsonValues?: Array<string> | null"
+)]
+pub fn build_info_commit_extras(
+  env: &Env,
+  build_info: Object<'_>,
+  json_keys: Option<Vec<String>>,
+  json_values: Option<Vec<String>>,
+) -> napi::Result<()> {
+  unsafe { <&KnownBuildInfo>::validate(env.raw(), build_info.raw())? };
+
+  let mut new_extras = Extras::default();
+  match (json_keys, json_values) {
+    (Some(keys), Some(values)) => {
+      if keys.len() != values.len() {
+        return Err(napi::Error::from_reason(
+          "buildInfoCommitExtras: jsonKeys and jsonValues length mismatch".to_string(),
+        ));
+      }
+      for (key, json) in keys.into_iter().zip(values) {
+        if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
+          new_extras.insert_json(key, json);
+        }
+      }
+    }
+    (None, None) => {}
+    _ => {
+      return Err(napi::Error::from_reason(
+        "buildInfoCommitExtras: jsonKeys and jsonValues must both be provided".to_string(),
+      ));
+    }
+  }
+
+  let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
+  let this: &mut KnownBuildInfo =
+    unsafe { FromNapiMutRef::from_napi_mut_ref(env.raw(), build_info.raw())? };
+  let is_worker = this.worker;
+  this.with_mut(|module| {
+    let build_info = module.build_result_mut().build_info_mut();
+    if is_worker {
+      if build_info.extras == new_extras {
+        return Ok(());
+      }
+      build_info.extras = new_extras;
+      build_info.extras_version = next_build_info_extras_version();
+    } else if !build_info.extras.is_empty() || !new_extras.is_empty() {
+      build_info.extras = new_extras;
+    }
+    Ok(())
+  })
+}
+
 impl ToNapiValue for BuildInfo<'_> {
   unsafe fn to_napi_value(
     env: napi::sys::napi_env,
@@ -459,59 +510,8 @@ impl ToNapiValue for BuildInfo<'_> {
       let mut object = Object::from_raw(env, napi_val);
 
       define_shared_properties::<KnownBuildInfo>(&env_wrapper, object, || {
-        let mut properties = Vec::with_capacity(6);
+        let mut properties = Vec::with_capacity(5);
         create_known_private_properties(&env_wrapper, &mut properties)?;
-
-        let commit_custom_fields_fn: napi::bindgen_prelude::Function<'_, (), ()> = env_wrapper
-          .create_function_from_closure("commitCustomFieldsToRust", |ctx| {
-            let object = ctx.this::<Object>()?;
-            let env = ctx.env;
-            <&KnownBuildInfo>::validate(env.raw(), object.raw())?;
-            // Reading custom properties can invoke user getters that re-enter
-            // BuildInfo or the module cache. Finish that work before borrowing either.
-            let mut extras = Extras::default();
-            for name in own_enumerable_string_keys(&object)? {
-              if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(name.as_str()) {
-                let js_key = env.create_string(&name)?;
-                let value = object.get_property::<JsString, Unknown>(js_key)?;
-                if let Some(json_value) = unknown_to_json_value(value)? {
-                  extras.insert_serialize(name, &json_value).map_err(|err| {
-                    napi::Error::from_reason(format!(
-                      "Failed to serialize buildInfo extra value: {err}"
-                    ))
-                  })?;
-                }
-              }
-            }
-
-            let _borrow_scope = napi::bindgen_prelude::NativeBorrowScope::new();
-            let this: &mut KnownBuildInfo =
-              FromNapiMutRef::from_napi_mut_ref(env.raw(), object.raw())?;
-            let is_worker = this.worker;
-            this.with_mut(|module| {
-              let build_info = module.build_result_mut().build_info_mut();
-              if is_worker {
-                if build_info.extras == extras {
-                  return Ok(());
-                }
-                build_info.extras = extras;
-                build_info.extras_version = next_build_info_extras_version();
-              } else if !build_info.extras.is_empty() || !extras.is_empty() {
-                build_info.extras = extras;
-              }
-              Ok(())
-            })
-          })?;
-
-        properties.push(
-          Property::new()
-            .with_name(
-              &env_wrapper,
-              env_wrapper.symbol_for(symbols::COMMIT_CUSTOM_FIELDS_SYMBOL)?,
-            )?
-            .with_value(&commit_custom_fields_fn)
-            .with_property_attributes(PropertyAttributes::Configurable),
-        );
         Ok(properties)
       })?;
 
