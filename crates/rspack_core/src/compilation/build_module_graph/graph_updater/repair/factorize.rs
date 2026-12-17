@@ -6,13 +6,13 @@ use super::{
   TaskContext,
   add::{AddTask, set_resolved_module},
   build::BuildTask,
-  context::{ModuleClaim, SharedTaskContext},
+  context::SharedTaskContext,
 };
 use crate::{
   BoxModule, DependencyRef, FactorizeInfo, ImportPhase, Module, ModuleFactoryCreateData,
   ModuleIdentifier, ModuleLayer, ModuleRef, NormalModule, Resolve,
   dependency::DependencyType,
-  normal_module_factory::Factorized,
+  normal_module_factory::{Factorized, ModuleClaim},
   utils::task_loop::{BackgroundResult, Children, Task, TaskResult, TaskType},
 };
 
@@ -65,7 +65,7 @@ impl Task<TaskContext> for FactorizeTask {
       && let Some(normal) = factory.as_normal_module_factory()
     {
       normal
-        .create_with_reuse(&mut create_data, Some(&registry.reuse))
+        .create_with_reuse(&mut create_data, Some(registry))
         .await
     } else {
       factory
@@ -99,6 +99,7 @@ impl Task<TaskContext> for FactorizeTask {
 
     let outcome = match module {
       Factorized::Resolved(id) => Outcome::Resolved(id),
+      Factorized::Claimed(id, issuer) => Outcome::Dispatched { id, issuer },
       Factorized::Created(None) => Outcome::Unresolved,
       Factorized::Created(Some(module))
         if skip_side_effect_free_esm_import_side_effect_dependencies(

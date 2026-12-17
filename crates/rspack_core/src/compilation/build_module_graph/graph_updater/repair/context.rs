@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use dashmap::mapref::entry::Entry;
-use rspack_collections::{IdentifierDashMap, IdentifierMap};
+use rspack_collections::IdentifierMap;
 use rspack_fs::{IntermediateFileSystem, WritableFileSystem};
 use rspack_tasks::CURRENT_COMPILER_CONTEXT;
 use rustc_hash::FxHashMap as HashMap;
@@ -10,45 +9,10 @@ use super::BuildModuleGraphArtifact;
 use crate::{
   BuildContext, BuildMeta, Compilation, CompilerPlatform, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportsInfoArtifact, ModuleExecutorHandle, ModuleFactory,
-  ModuleIdentifier, ResolverFactory, RuntimeTemplate, SharedPluginDriver, cache::CompilerCache,
+  ResolverFactory, RuntimeTemplate, SharedPluginDriver, cache::CompilerCache,
   compilation::build_module_graph::module_build_cache::ModuleBuildCache, incremental::Incremental,
-  module_graph::ModuleGraph,
+  module_graph::ModuleGraph, normal_module_factory::ModuleRegistry,
 };
-
-/// Build ownership is immutable for a fresh graph. Once the writer has
-/// seen a repeated import of a fully resolved module, subsequent edges
-/// can bypass both the claim lock and lazy dependency checks.
-#[derive(Debug, Default)]
-pub(crate) struct ModuleRegistry {
-  issuers: IdentifierDashMap<Option<ModuleIdentifier>>,
-  pub(super) reuse: crate::normal_module_factory::FactoryReuse,
-}
-
-pub(super) enum ModuleClaim {
-  New,
-  Claimed(Option<ModuleIdentifier>),
-  Resolved,
-}
-
-impl ModuleRegistry {
-  pub(super) fn claim(
-    &self,
-    id: ModuleIdentifier,
-    issuer: Option<ModuleIdentifier>,
-  ) -> ModuleClaim {
-    if self.reuse.is_resolved(id) {
-      return ModuleClaim::Resolved;
-    }
-    match self.issuers.entry(id) {
-      // Another edge can reach the writer before the one that won the build.
-      Entry::Occupied(entry) => ModuleClaim::Claimed(*entry.get()),
-      Entry::Vacant(entry) => {
-        entry.insert(issuer);
-        ModuleClaim::New
-      }
-    }
-  }
-}
 
 /// Immutable inputs shared by factorization and build tasks. Only a fresh
 /// graph can deduplicate builds without consulting existing graph nodes.

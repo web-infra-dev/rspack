@@ -3,7 +3,9 @@ use std::{
   sync::{Arc, LazyLock, OnceLock, UniqueArc},
 };
 
+use dashmap::mapref::entry::Entry;
 use memchr::{memchr, memmem, memrchr};
+use rspack_collections::IdentifierDashMap;
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
 use rspack_loader_runner::{
@@ -118,12 +120,37 @@ impl ResolvedRequest {
 /// Scoped to one fresh graph. Only share the pure part of resolution.
 /// Each issuer still runs the factory hooks and tracks its own dependencies.
 #[derive(Debug, Default)]
-pub(crate) struct FactoryReuse {
+pub(crate) struct ModuleRegistry {
+  issuers: IdentifierDashMap<Option<ModuleIdentifier>>,
   requests: FxDashMap<RequestKey, Arc<ResolvedRequest>>,
   resolved: [OnceLock<ModuleIdentifier>; 32],
 }
 
-impl FactoryReuse {
+pub(crate) enum ModuleClaim {
+  New,
+  Claimed(Option<ModuleIdentifier>),
+  Resolved,
+}
+
+impl ModuleRegistry {
+  pub(crate) fn claim(
+    &self,
+    id: ModuleIdentifier,
+    issuer: Option<ModuleIdentifier>,
+  ) -> ModuleClaim {
+    if self.is_resolved(id) {
+      return ModuleClaim::Resolved;
+    }
+    match self.issuers.entry(id) {
+      // Another edge can reach the writer before the one that won the build.
+      Entry::Occupied(entry) => ModuleClaim::Claimed(*entry.get()),
+      Entry::Vacant(entry) => {
+        entry.insert(issuer);
+        ModuleClaim::New
+      }
+    }
+  }
+
   fn slot(&self, id: ModuleIdentifier) -> &OnceLock<ModuleIdentifier> {
     &self.resolved[id.precomputed_hash() as usize % self.resolved.len()]
   }
@@ -132,7 +159,7 @@ impl FactoryReuse {
     self.slot(id).get_or_init(|| id);
   }
 
-  pub(crate) fn is_resolved(&self, id: ModuleIdentifier) -> bool {
+  fn is_resolved(&self, id: ModuleIdentifier) -> bool {
     self.slot(id).get() == Some(&id)
   }
 }
@@ -147,6 +174,7 @@ pub struct NormalModuleFactory {
 pub(crate) enum Factorized {
   Created(Option<BoxModule>),
   Resolved(ModuleIdentifier),
+  Claimed(ModuleIdentifier, Option<ModuleIdentifier>),
 }
 
 #[async_trait::async_trait]
@@ -167,7 +195,7 @@ impl NormalModuleFactory {
   pub(crate) async fn create_with_reuse(
     &self,
     data: &mut ModuleFactoryCreateData,
-    reuse: Option<&FactoryReuse>,
+    reuse: Option<&ModuleRegistry>,
   ) -> Result<Factorized> {
     if let Some(before_resolve_data) = self.before_resolve(data).await? {
       return Ok(Factorized::Created(before_resolve_data.module));
@@ -238,7 +266,7 @@ impl NormalModuleFactory {
   async fn resolve_normal_module(
     &self,
     data: &mut ModuleFactoryCreateData,
-    reuse: Option<&FactoryReuse>,
+    reuse: Option<&ModuleRegistry>,
   ) -> Result<Factorized> {
     let dependency = data.dependencies[0]
       .as_module_dependency()
@@ -784,6 +812,11 @@ module.exports = "data:,";
         if reuse.is_resolved(id) {
           return Ok(Factorized::Resolved(id));
         }
+        // A worker already owns the build, but the writer may still need
+        // this edge for lazy re-exports. Preserve the first issuer.
+        if let Some(issuer) = reuse.issuers.get(&id) {
+          return Ok(Factorized::Claimed(id, *issuer));
+        }
       }
       NormalModule::new(
         create_data.request.clone(),
@@ -838,7 +871,7 @@ module.exports = "data:,";
   async fn factorize(
     &self,
     data: &mut ModuleFactoryCreateData,
-    reuse: Option<&FactoryReuse>,
+    reuse: Option<&ModuleRegistry>,
   ) -> Result<Factorized> {
     if let Some(result) = self
       .plugin_driver
