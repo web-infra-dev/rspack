@@ -1547,18 +1547,18 @@ pub fn assign_depths<'a>(
   let (module_count_lower_bound, module_count_upper_bound) = modules.size_hint();
   let module_count = module_count_upper_bound.unwrap_or(module_count_lower_bound);
   let mut q = VecDeque::with_capacity(initial_queue_capacity.max(module_count));
+  // Breadth-first traversal discovers the minimum depth first. Mark modules
+  // when queued so shared dependencies only occupy one queue slot.
+  let mut enqueue = |q: &mut VecDeque<_>, id, depth| {
+    if let hash_map::Entry::Vacant(entry) = assign_map.entry(id) {
+      entry.insert(depth);
+      q.push_back((id, depth));
+    }
+  };
   for item in modules {
-    q.push_back((*item, 0));
+    enqueue(&mut q, *item, 0);
   }
   while let Some((id, depth)) = q.pop_front() {
-    match assign_map.entry(id) {
-      hash_map::Entry::Occupied(_) => {
-        continue;
-      }
-      hash_map::Entry::Vacant(vac) => {
-        vac.insert(depth);
-      }
-    };
     // Resolve outgoing connections while walking instead of materializing a
     // graph-wide map: the walk only ever reads the modules it visits.
     let Some(module_graph_module) = module_graph.module_graph_module_by_identifier(&id) else {
@@ -1566,7 +1566,7 @@ pub fn assign_depths<'a>(
     };
     for connection_id in module_graph_module.outgoing_connections() {
       if let Some(connection) = module_graph.connection_by_id(connection_id) {
-        q.push_back((*connection.module_identifier(), depth + 1));
+        enqueue(&mut q, *connection.module_identifier(), depth + 1);
       }
     }
   }
