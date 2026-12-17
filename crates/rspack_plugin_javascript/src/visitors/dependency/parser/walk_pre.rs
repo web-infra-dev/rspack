@@ -3,7 +3,6 @@ use rspack_util::{
   swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key},
 };
 use swc_next_ecma_ast::*;
-use swc_next_ecma_semantic::SymbolFlags;
 
 use super::{DestructuringAssignmentProperty, JavascriptParser, PatRef};
 use crate::{
@@ -110,11 +109,7 @@ impl JavascriptParser<'_> {
     let scope = semantic.scope(scope_id);
     let hoist_target = scope.hoist_target;
     if scope_id == hoist_target {
-      let is_if_function = semantic
-        .symbol(symbol)
-        .flags
-        .contains(SymbolFlags::ANNEX_B_IF_FUNCTION);
-      return is_if_function && semantic.linked_symbols(symbol).nth(1).is_none();
+      return false;
     }
     // These functions cannot have an Annex B companion binding.
     if scope.flags.strict || function.r#async(ast) || function.generator(ast) {

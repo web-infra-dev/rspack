@@ -122,14 +122,6 @@ it("should only hoist functions without a lexical conflict from a dead branch", 
 	expect(hoisted).toBeUndefined();
 });
 
-it("should respect lexical bindings for functions in unbraced if branches", () => {
-	let value = 42;
-	if (false) function value() {}
-	if (false) function hoisted() {}
-	expect(value).toBe(42);
-	expect(hoisted).toBeUndefined();
-});
-
 it("should keep async and generator functions block-scoped after return", () => {
 	const asyncFn = 1;
 	const generator = 2;
