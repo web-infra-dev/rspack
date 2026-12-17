@@ -1,6 +1,6 @@
 use super::{
   super::graph_updater::repair::{
-    context::TaskContext, factorize::FactorizeResultTask,
+    build::BuildTask, context::TaskContext, factorize::FactorizeResultTask,
     process_dependencies::ProcessDependenciesTask,
   },
   context::ExecutorTaskContext,
@@ -44,13 +44,22 @@ impl Task<ExecutorTaskContext> for OverwriteTask {
       let dep_id = *result.dependencies[0].id();
       let parent = result.original_module_identifier;
       let target = result.resolved_module_identifier();
-      let mut tasks = overwrite_tasks(origin_task.main_run(origin_context).await?);
+      let tasks = origin_task.main_run(origin_context).await?;
+      let mut built = false;
+      for task in &tasks {
+        if task.downcast_ref::<BuildTask>().is_some() {
+          built = true;
+        } else if let Some(task) = task.downcast_ref::<ProcessDependenciesTask>() {
+          tracker.on_unlazy(task.original_module_identifier);
+        }
+      }
+      let mut tasks = overwrite_tasks(tasks);
       match target {
         None => tasks.extend(tracker.on_factorize_failed(origin_context, parent, dep_id)),
-        Some(id) if tasks.is_empty() => {
+        Some(id) if built => tracker.on_add(id),
+        Some(id) => {
           tasks.extend(tracker.on_add_resolved_module(origin_context, parent, dep_id, id))
         }
-        Some(id) => tracker.on_add(id),
       }
       return Ok(tasks);
     }
