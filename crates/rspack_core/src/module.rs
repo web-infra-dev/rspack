@@ -496,6 +496,9 @@ pub struct BuildInfo {
   /// `Some(false)` means an eligible `javascript/auto` module was parsed without observing an
   /// access. `None` means this signal is unavailable and must not relax concatenation bailouts.
   pub module_exports_accessed: Option<bool>,
+  /// The CommonJS factory assigns module.exports or lets the module object
+  /// escape, so its exported value may differ from the initial exports object.
+  pub may_replace_commonjs_exports: bool,
   #[cacheable(with=AsOption<AsPreset>)]
   pub json_data: Option<JsonValue>,
   pub asset: Option<Box<AssetBuildInfo>>,
@@ -544,6 +547,7 @@ impl Default for BuildInfo {
       all_star_exports: Vec::default(),
       need_create_require: false,
       module_exports_accessed: None,
+      may_replace_commonjs_exports: false,
       json_data: None,
       asset: None,
       css: None,

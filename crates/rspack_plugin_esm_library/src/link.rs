@@ -2078,6 +2078,15 @@ var {} = {{}};
       module.build_meta().strict_esm_module(),
     );
 
+    // Route the runtime default through the regular binding resolver so it
+    // can coexist with statically known names and respect __esModule.
+    if !filter_unused
+      && matches!(exports_type, ExportsType::Dynamic)
+      && module.build_info().may_replace_commonjs_exports
+    {
+      entry_exports.insert("default".into());
+    }
+
     if matches!(exports_type, ExportsType::DefaultOnly) {
       Self::export_namespace_as_default(
         &mut *binding_resolver.module_to_info_map,
