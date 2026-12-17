@@ -247,6 +247,7 @@ impl WatchEventSource for NativeEventSource {
     }
   }
 
+  #[cfg(feature = "testing")]
   fn is_covered_by_recursive(&self, _id: OsWatchId) -> bool {
     false
   }

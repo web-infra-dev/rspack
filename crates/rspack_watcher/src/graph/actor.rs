@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
   FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
-  event_source::{OsEvent, WatchEventSource, native::NativeEventSource},
+  event_source::{OsEvent, WatchEventSource, native::NativeEventSource, poll::PollEventSource},
   executor::Executor,
   ignored::IgnoredMatcher,
   scan::{
@@ -30,11 +30,19 @@ pub(crate) fn spawn_engine_thread(
   mut engine_rx: mpsc::UnboundedReceiver<EngineMsg>,
   resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
 ) {
-  let sink_tx = engine_tx.clone();
-  let sink = Arc::new(move |ev: OsEvent| {
-    let _ = sink_tx.send(EngineMsg::Os(ev));
-  });
-  let event_source: Box<dyn WatchEventSource> = Box::new(NativeEventSource::new(sink));
+  let event_source: Box<dyn WatchEventSource> = match options.poll_interval {
+    Some(interval_ms) => Box::new(PollEventSource::new(
+      Duration::from_millis(u64::from(interval_ms.max(1))),
+      engine_tx.clone(),
+    )),
+    None => {
+      let sink_tx = engine_tx.clone();
+      let sink = Arc::new(move |ev: OsEvent| {
+        let _ = sink_tx.send(EngineMsg::Os(ev));
+      });
+      Box::new(NativeEventSource::new(sink))
+    }
+  };
   let mut engine = WatcherEngine::new(
     ignored,
     options.follow_symlinks,
@@ -179,7 +187,12 @@ pub(crate) fn handle_runtime_msg(
       }
     }
     EngineMsg::PollTick { dir_id } => {
-      if !engine.closed {
+      if !engine.closed
+        && engine
+          .dirs
+          .get(dir_id)
+          .is_some_and(|dw| dw.exists && dw.os_watch.is_some())
+      {
         engine.schedule_scan(dir_id, ScanMode::Incremental);
       }
     }

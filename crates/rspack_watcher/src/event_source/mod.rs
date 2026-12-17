@@ -1,4 +1,5 @@
 pub(crate) mod native;
+pub(crate) mod poll;
 
 use std::sync::Arc;
 #[cfg(feature = "testing")]
@@ -37,6 +38,7 @@ pub(crate) enum OsEvent {
 pub(crate) trait WatchEventSource: Send {
   fn acquire(&mut self, dir_id: DirId, dir_path: InternedPath) -> OsWatchId;
   fn release(&mut self, id: OsWatchId);
+  #[cfg(feature = "testing")]
   fn is_covered_by_recursive(&self, id: OsWatchId) -> bool;
   fn flush_plan(&mut self) -> rspack_error::Result<()>;
   fn on_scan_finished(&mut self, _dir_id: DirId) {}
