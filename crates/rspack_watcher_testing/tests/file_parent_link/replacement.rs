@@ -15,6 +15,7 @@ async fn directory_link_returns_as_a_regular_directory() {
   watch.removed(logical).await;
   f.switch("A/pkg", "../src");
   watch.changed(&[logical], "install linked package").await;
+  watch.rewatch().await;
   f.write("src/entry.js", "active");
   watch.changed(&[logical], "edit linked file").await;
 
@@ -22,6 +23,7 @@ async fn directory_link_returns_as_a_regular_directory() {
   watch.removed(logical).await;
   fs::rename(backup, pkg).expect("restore regular package");
   watch.changed(&[logical], "restore regular package").await;
+  watch.rewatch().await;
   f.write("A/pkg/entry.js", "edited");
   watch.changed(&[logical], "edit restored file").await;
   f.write("src/entry.js", "obsolete");
@@ -44,9 +46,11 @@ async fn restored_tree_contains_a_file_link() {
   for target in ["B", "A"] {
     f.switch("current", target);
     watch.changed(&[logical], target).await;
+    watch.rewatch().await;
   }
   fs::rename(backup, pkg).expect("restore package");
   watch.changed(&[logical], "restore package").await;
+  watch.rewatch().await;
   watch.quiet().await;
   for edit in ["first edit", "second edit"] {
     f.write("src/entry.js", edit);
@@ -64,6 +68,7 @@ async fn file_link_returns_as_a_regular_file() {
   watch.removed(logical).await;
   f.write("A/entry.js", "regular");
   watch.changed(&[logical], "restore regular file").await;
+  watch.rewatch().await;
   f.write("A/generated.js", "obsolete");
   watch.quiet().await;
   watch.close().await;

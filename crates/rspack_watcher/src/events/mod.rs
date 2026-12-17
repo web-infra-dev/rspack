@@ -20,7 +20,6 @@ use crate::{
   context_links::FileLink,
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
-  paths::LogicalPath,
   scan::{ContextLink, resolve_context_link},
   time::{FileRecord, ReportedBaseline},
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
@@ -72,7 +71,6 @@ pub(crate) async fn process_watch_event(
   event: &FsEvent,
   origin: EventOrigin,
   disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
-  retargeted_links: &[LogicalPath],
 ) -> Option<ResolvedEvents> {
   let path = &event.path;
   let kind = event.kind;
@@ -114,16 +112,7 @@ pub(crate) async fn process_watch_event(
     });
   }
 
-  let primary = process_accepted_event(
-    manager,
-    analyzer,
-    path,
-    kind,
-    origin,
-    disk_watcher,
-    retargeted_links,
-  )
-  .await;
+  let primary = process_accepted_event(manager, analyzer, path, kind, origin, disk_watcher).await;
   if !manager.follow_symlinks {
     return primary;
   }
@@ -154,7 +143,6 @@ pub(crate) async fn process_watch_event(
             FsEventKind::Change,
             EventOrigin::Linked(mtime),
             disk_watcher,
-            &[],
           )
           .await
         {
@@ -172,7 +160,7 @@ pub(crate) async fn process_watch_event(
       }
       analyzer.invalidate_path(physical);
       let physical_events =
-        process_accepted_event(manager, analyzer, physical, kind, origin, disk_watcher, &[]).await;
+        process_accepted_event(manager, analyzer, physical, kind, origin, disk_watcher).await;
       merge_resolved(primary.into_iter().chain(physical_events))
     }
     EventOrigin::Scan | EventOrigin::Linked(_) => primary,
@@ -219,7 +207,6 @@ async fn process_accepted_event(
   kind: FsEventKind,
   origin: EventOrigin,
   disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
-  retargeted_links: &[LogicalPath],
 ) -> Option<ResolvedEvents> {
   let appeared = matches!(origin, EventOrigin::Disk { appeared: true })
     || (matches!(origin, EventOrigin::Injected) && kind == FsEventKind::Create);
@@ -260,7 +247,6 @@ async fn process_accepted_event(
         manager,
         analyzer,
         &target,
-        retargeted_links,
         RemoveOptions {
           initial_missing,
           is_scan: matches!(origin, EventOrigin::Scan),
@@ -322,30 +308,9 @@ async fn process_accepted_event(
     clear_replaced_entry(manager, &target, matches!(origin, EventOrigin::Scan));
   }
 
-  let retargeted = if (entry.is_symlink || appeared || replaced_on_disk)
-    && matches!(origin, EventOrigin::Disk { .. } | EventOrigin::Injected)
-    && let Some(owner) = &manager.file_link_owner
-    && let Some(dir) = &target.owner
-    && (manager
-      .get(dir)
-      .is_some_and(|dw| dw.entry_subscribers().has_explicit_file(path))
-      || manager.directories.contains_key(&target.norm)
-      || manager.has_descendant_dw(&target.norm))
-  {
-    let (done, result) = tokio::sync::oneshot::channel();
-    let op = crate::WatcherOp::RefreshFileLink {
-      path: path.clone(),
-      is_symlink: entry.is_symlink,
-      done,
-    };
-    owner.upgrade().is_some_and(|tx| tx.send(op).is_ok()) && result.await == Ok(true)
-  } else {
-    false
-  };
   let needs_new_subdir_scan = match update_present_entry(manager, &target, &entry, origin, appeared)
   {
     PresentUpdate::Proceed { scan_new_subdir } => scan_new_subdir,
-    PresentUpdate::Skip if retargeted => false,
     PresentUpdate::Skip => return None,
   };
 
@@ -372,7 +337,7 @@ async fn process_accepted_event(
     manager,
     target.path,
     &target.norm,
-    PresentPathKind::new(entry.is_dir, entry.is_symlink),
+    PresentPathKind::new(entry.is_dir, entry.is_symlink, appeared || replaced_on_disk),
     effective_kind,
     (!matches!(origin, EventOrigin::Scan)).then_some(now),
   );

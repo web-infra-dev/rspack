@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{ffi::OsStr, sync::Arc};
 
 use rspack_paths::{
   AssertUtf8, InternedPath, InternedPathMap, InternedPathSet, Utf8Component as Component,
@@ -12,11 +12,16 @@ use crate::watcher_manager::{normalize_dir_path, os_dir_path};
 #[derive(Default)]
 pub struct LinkResolver {
   cache: InternedPathMap<Arc<[InternedPath]>>,
+  link_contents: InternedPathMap<Arc<OsStr>>,
   visiting: InternedPathSet,
   loop_cuts: usize,
 }
 
 impl LinkResolver {
+  pub(crate) fn link_content(&self, path: &InternedPath) -> Option<&Arc<OsStr>> {
+    self.link_contents.get(path)
+  }
+
   pub fn resolve(&mut self, path: &InternedPath) -> Arc<[InternedPath]> {
     let norm = normalize_dir_path(path);
     if let Some(cached) = self.cache.get(&norm) {
@@ -60,6 +65,9 @@ impl LinkResolver {
 
     match std::fs::read_link(os_dir_path(&real_file).as_ref()) {
       Ok(link_content) => {
+        self
+          .link_contents
+          .insert(real_file.clone(), Arc::from(link_content.as_os_str()));
         let link_content = strip_windows_verbatim(link_content.assert_utf8());
         let (target, link_hops) = self.resolve_link_target(&parent_resolved[0], &link_content);
 

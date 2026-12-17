@@ -71,7 +71,11 @@ async fn retarget(shared: bool) {
       ),
       (std::iter::empty(), std::iter::empty()),
       (std::iter::empty(), std::iter::empty()),
-      UNIX_EPOCH,
+      if added.is_empty() {
+        std::time::SystemTime::now()
+      } else {
+        UNIX_EPOCH
+      },
       Box::new(Recorder(tx.clone())),
       Box::new(Recorder(tx.clone())),
     )
@@ -82,6 +86,7 @@ async fn retarget(shared: bool) {
   fs::rename(&staged, &entry).expect("replace link");
   expect_batch(&mut rx, &[&entry], "retarget").await;
 
+  watch(&[], &[]).await;
   if shared {
     fs::write(&v1, "old").expect("edit v1");
     expect_batch(&mut rx, &[&alias, &v1], "remaining v1 subscriptions").await;

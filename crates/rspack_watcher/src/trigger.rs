@@ -7,17 +7,12 @@ use crate::{
   analyzer::{Analyzer, RecommendedAnalyzer},
   disk_watcher::DiskWatcher,
   events::{EventOrigin, process_watch_event},
-  paths::LogicalPath,
   subscriptions::AttachEvent,
   watcher_manager::WatcherManager,
 };
 
 enum TriggerMessage {
-  Event {
-    event: FsEvent,
-    origin: EventOrigin,
-    retargeted_links: Box<[LogicalPath]>,
-  },
+  Event { event: FsEvent, origin: EventOrigin },
   Attached(AttachEvent),
 }
 
@@ -52,11 +47,7 @@ impl<A: Analyzer> EventTrigger<A> {
             break;
           }
           match msg {
-            TriggerMessage::Event {
-              event,
-              origin,
-              retargeted_links,
-            } => {
+            TriggerMessage::Event { event, origin } => {
               let disk_watcher_arc = disk_watcher
                 .as_deref()
                 .and_then(OnceLock::get)
@@ -67,14 +58,31 @@ impl<A: Analyzer> EventTrigger<A> {
                 &event,
                 origin,
                 disk_watcher_arc.as_ref(),
-                &retargeted_links,
               )
               .await
               {
+                // A queued scan removal may already be a replacement by the time we stat it.
+                let recheck = manager.follow_symlinks
+                  && match origin {
+                    EventOrigin::Disk { .. } | EventOrigin::Injected => true,
+                    EventOrigin::Scan => resolved
+                      .dependencies
+                      .iter()
+                      .any(|dep| dep.kind != event.kind),
+                    EventOrigin::Linked(_) => false,
+                  };
+                if recheck {
+                  // Publish the keys before a callback can start the next watch cycle.
+                  manager
+                    .pending_rechecks
+                    .lock()
+                    .expect("pending rechecks poisoned")
+                    .extend(resolved.dependencies.iter().map(|event| event.path.clone()));
+                }
                 let _ = tx.send(resolved);
               }
             }
-            TriggerMessage::Attached(AttachEvent { dep, raw }) => {
+            TriggerMessage::Attached(AttachEvent { dep, raw, .. }) => {
               let dep = dep.into_interned();
               processor_analyzer.invalidate_path(&dep);
               if raw.path != dep {
@@ -101,7 +109,6 @@ impl<A: Analyzer> EventTrigger<A> {
     let _ = self.pending.send(TriggerMessage::Event {
       event,
       origin: EventOrigin::Injected,
-      retargeted_links: Box::default(),
     });
   }
 
@@ -111,15 +118,13 @@ impl<A: Analyzer> EventTrigger<A> {
     let _ = self.pending.send(TriggerMessage::Event {
       event,
       origin: EventOrigin::Disk { appeared },
-      retargeted_links: Box::default(),
     });
   }
 
-  pub(crate) fn on_scanned_event(&self, event: FsEvent, retargeted_links: Vec<LogicalPath>) {
+  pub(crate) fn on_scanned_event(&self, event: FsEvent) {
     let _ = self.pending.send(TriggerMessage::Event {
       event,
       origin: EventOrigin::Scan,
-      retargeted_links: retargeted_links.into_boxed_slice(),
     });
   }
 

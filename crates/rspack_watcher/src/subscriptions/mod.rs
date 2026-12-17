@@ -23,7 +23,7 @@ use crate::{
 
 /// Logical entry subscription kind (`files` vs `missing`), excluding internal
 /// `DirectoryHop` targets which are owned by directory resolutions.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LogicalEntryKind {
   File,
   Missing,
@@ -38,12 +38,13 @@ impl LogicalEntryKind {
   }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum Resolution {
   Direct,
   Resolved(Arc<ResolvedTargets>),
 }
 
+#[derive(PartialEq, Eq)]
 struct ResolvedTargets {
   // The resolver's first element can be ignored while its hops remain subscribed.
   target: Option<TargetPath>,
@@ -148,9 +149,36 @@ impl LogicalSubscriptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+enum AttachSource {
+  Entry(LogicalEntryKind, TargetPath),
+  Directory(TargetPath),
+  DirectoryHop(TargetPath),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AttachEvent {
+  source: AttachSource,
   pub(crate) dep: LogicalPath,
   pub(crate) raw: FsEvent,
+}
+
+impl AttachEvent {
+  fn still_attached(&self, logical: &LogicalSubscriptions) -> bool {
+    match &self.source {
+      AttachSource::Entry(kind, path) => logical
+        .entry_map(*kind)
+        .get(&self.dep)
+        .is_some_and(|res| res.contains_target(&self.dep, path.as_ref())),
+      AttachSource::Directory(dir) => logical
+        .directories
+        .get(&self.dep)
+        .is_some_and(|res| res.target(&self.dep) == Some(dir.as_ref())),
+      AttachSource::DirectoryHop(hop) => logical
+        .directories
+        .get(&self.dep)
+        .is_some_and(|res| res.hops().contains(hop)),
+    }
+  }
 }
 
 #[derive(Default)]
@@ -162,7 +190,6 @@ pub(crate) struct SubscriptionDelta {
   #[cfg(feature = "testing")]
   pub(crate) added_missing: Vec<LogicalPath>,
   pub(crate) dirs_to_scan: Vec<InternedPath>,
-  pub(crate) dangling_links: Vec<(TargetPath, LogicalPath)>,
   pub(crate) attach_events: Vec<AttachEvent>,
   pub(crate) deferred_prune: Vec<InternedPath>,
 }
@@ -250,13 +277,7 @@ impl SubscriptionState {
       .sum()
   }
 
-  /// Apply incremental subscription diff to `WatcherManager`.
-  ///
-  /// - Removals run with zero JS `ignored` calls and zero filesystem syscalls.
-  /// - Additions register each accepted path into its `DirectoryWatcher`
-  ///   immediately after its `ignored` check completes, so mid-batch snapshots
-  ///   and live events see already-registered files immediately.
-  #[inline(never)]
+  #[cfg(any(test, feature = "testing"))]
   pub(crate) async fn update_with_start_time(
     &self,
     files: (Vec<InternedPath>, Vec<InternedPath>),
@@ -264,7 +285,27 @@ impl SubscriptionState {
     missing: (Vec<InternedPath>, Vec<InternedPath>),
     start_time: SystemTime,
   ) -> Result<SubscriptionDelta> {
+    self
+      .update(files, directories, missing, start_time, None)
+      .await
+  }
+
+  /// Apply incremental subscription diff to `WatcherManager`.
+  ///
+  /// - Removals run with zero JS `ignored` calls and zero filesystem syscalls.
+  /// - Additions register each accepted path into its `DirectoryWatcher`
+  ///   immediately after its `ignored` check completes, so mid-batch snapshots
+  ///   and live events see already-registered files immediately.
+  #[inline(never)]
+  pub(crate) async fn update(
+    &self,
+    files: (Vec<InternedPath>, Vec<InternedPath>),
+    directories: (Vec<InternedPath>, Vec<InternedPath>),
+    missing: (Vec<InternedPath>, Vec<InternedPath>),
+    start_time: SystemTime,
+    pending: Option<SubscriptionDelta>,
+  ) -> Result<SubscriptionDelta> {
     let batch = UpdateBatch::new(self, system_time_to_millis(start_time));
-    Ok(batch.apply(files, directories, missing).await)
+    Ok(batch.apply(files, directories, missing, pending).await)
   }
 }

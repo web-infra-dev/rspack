@@ -5,7 +5,7 @@ mod time_info;
 use std::{
   borrow::Cow,
   sync::{
-    Arc, RwLock,
+    Arc, Mutex, RwLock,
     atomic::{AtomicBool, Ordering},
   },
 };
@@ -16,7 +16,7 @@ use rspack_paths::Utf8PathBuf as PathBuf;
 use rspack_paths::{
   InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet, Utf8Path as Path,
 };
-use rspack_util::fx_hash::{FxHashMap, FxHashSet};
+use rspack_util::fx_hash::FxHashMap;
 
 #[cfg(feature = "testing")]
 use crate::directory_watcher::WatcherSubKind;
@@ -90,7 +90,6 @@ pub(crate) struct DirAttachOutcome {
 /// Lock-order invariant: never hold two `DashMap` shard guards on `directories`
 /// simultaneously, and never hold a shard guard across an `.await` point.
 pub struct WatcherManager {
-  pub(crate) file_link_owner: Option<tokio::sync::mpsc::WeakUnboundedSender<crate::WatcherOp>>,
   pub(crate) links: Arc<crate::context_links::ContextLinks>,
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
@@ -98,6 +97,7 @@ pub struct WatcherManager {
   swept_absent_subtrees: InternedPathDashSet,
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
+  pub(crate) pending_rechecks: Mutex<InternedPathSet>,
   pub(crate) closed: Arc<AtomicBool>,
 }
 
@@ -110,7 +110,6 @@ impl Default for WatcherManager {
 impl WatcherManager {
   pub(crate) fn new(ignored: Arc<IgnoredMatcher>, follow_symlinks: bool) -> Self {
     Self {
-      file_link_owner: None,
       links: Default::default(),
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
@@ -118,6 +117,7 @@ impl WatcherManager {
       swept_absent_subtrees: InternedPathDashSet::default(),
       ignored,
       follow_symlinks,
+      pending_rechecks: Default::default(),
       closed: Arc::new(AtomicBool::new(false)),
     }
   }
@@ -290,23 +290,12 @@ impl WatcherManager {
       .collect()
   }
 
-  // A newly created symlink may have been a missing target or an unresolved
-  // ancestor on the previous resolution, so it need not be a known hop.
-  pub(crate) fn file_link_subscribers(&self, path: &InternedPath) -> FxHashSet<LogicalPath> {
-    let mut files = FxHashSet::default();
-    if let Some(parent) = DirectoryWatcher::owner(path)
-      && let Some(dw) = self.get(&parent)
-    {
-      files.extend(dw.entry_subscribers().file_logical_paths(path));
-    }
-    let norm = normalize_dir_path(path);
-    let descendants = self.collect_descendant_dws(&norm);
-    for dir in std::iter::once(&norm).chain(&descendants) {
-      if let Some(dw) = self.directories.get(dir) {
-        files.extend(dw.entry_subscribers().all_file_logical_paths());
-      }
-    }
-    files
+  pub(crate) fn take_pending_rechecks(&self) -> InternedPathSet {
+    let mut pending = self
+      .pending_rechecks
+      .lock()
+      .expect("pending rechecks poisoned");
+    std::mem::take(&mut *pending)
   }
 
   pub(crate) fn is_subtree_swept(&self, norm: &InternedPath) -> bool {
@@ -400,7 +389,7 @@ impl WatcherManager {
     let target = TargetRef::from_interned(path);
     let logical = LogicalPath::new(path.clone());
     self
-      .attach_file(target, kind, &logical, start_time)
+      .attach_file(target, kind, &logical, start_time, None)
       .map(|o| o.dir)
   }
 }

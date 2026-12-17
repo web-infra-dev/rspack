@@ -12,22 +12,28 @@ const SMALL_UNIQUE_LIMIT: usize = 16;
 pub(super) struct PresentPathKind {
   is_dir: bool,
   is_symlink: bool,
+  appeared: bool,
 }
 
 impl PresentPathKind {
   pub(super) const FILE: Self = Self {
     is_dir: false,
     is_symlink: false,
+    appeared: false,
   };
 
-  pub(super) fn new(is_dir: bool, is_symlink: bool) -> Self {
-    Self { is_dir, is_symlink }
+  pub(super) fn new(is_dir: bool, is_symlink: bool, appeared: bool) -> Self {
+    Self {
+      is_dir,
+      is_symlink,
+      appeared,
+    }
   }
 
   pub(super) fn from_is_dir(is_dir: bool) -> Self {
     Self {
       is_dir,
-      is_symlink: false,
+      ..Self::FILE
     }
   }
 }
@@ -136,6 +142,7 @@ pub(super) fn collect_present_associations(
 ) -> PresentAssociations {
   let mut dependencies = UniqueEvents::default();
   let mut raw = UniqueEvents::default();
+  let live_follow = manager.follow_symlinks && watch_event_time.is_some();
   let effective_dir = path_kind.is_dir || (path_kind.is_symlink && os_dir_path(path).is_dir());
 
   if effective_dir && let Some(mut dw) = manager.directories.get_mut(norm) {
@@ -153,7 +160,8 @@ pub(super) fn collect_present_associations(
   if let Some(owner_dir) = DirectoryWatcher::owner(path)
     && let Some(dw) = manager.directories.get(&owner_dir)
   {
-    let include_file = !(effective_dir && !path_kind.is_symlink);
+    // A former hop can be replaced with a real directory.
+    let include_file = !path_kind.is_dir || (live_follow && path_kind.appeared);
     for logical in dw
       .entry_subscribers()
       .file_or_missing_logical_paths(path, include_file, true)
@@ -161,6 +169,24 @@ pub(super) fn collect_present_associations(
       let event = FsEvent::new(logical.into_interned(), kind);
       dependencies.push(event.clone());
       raw.push(event);
+    }
+  }
+
+  // A newly linked ancestor was not a hop in the previous resolution.
+  if live_follow && path_kind.is_symlink {
+    let descendants = manager.collect_descendant_dws(norm);
+    for dir in std::iter::once(norm).chain(&descendants) {
+      if let Some(dw) = manager.directories.get(dir) {
+        for logical in dw
+          .logical_directories()
+          .into_iter()
+          .chain(dw.entry_subscribers().logical_paths())
+        {
+          let event = FsEvent::new(logical.into_interned(), kind);
+          dependencies.push(event.clone());
+          raw.push(event);
+        }
+      }
     }
   }
 

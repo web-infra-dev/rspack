@@ -175,7 +175,7 @@ impl DirectoryAnalyzer {
   pub fn on_scanned_change(&self, path: &InternedPath) {
     self
       .trigger
-      .on_scanned_event(FsEvent::new(path.clone(), FsEventKind::Change), Vec::new());
+      .on_scanned_event(FsEvent::new(path.clone(), FsEventKind::Change));
   }
 
   pub fn scan(&self, start_time: SystemTime) {
@@ -257,13 +257,13 @@ impl DirectoryAnalyzer {
       }
 
       for event in events {
-        trigger.on_scanned_event(event, Vec::new());
+        trigger.on_scanned_event(event);
       }
 
       if !initial_scan_dirs.is_empty() {
         let scanned = scan::scan_directory_tree(&manager, initial_scan_dirs, true, None).await;
         for ev in scanned {
-          trigger.on_scanned_event(ev, Vec::new());
+          trigger.on_scanned_event(ev);
         }
       }
     });

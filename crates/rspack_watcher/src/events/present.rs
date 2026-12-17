@@ -90,6 +90,20 @@ pub(super) fn update_present_entry(
   let mut need_record_new_dir = false;
   let mut should_proceed = true;
 
+  let live_follow =
+    manager.follow_symlinks && matches!(origin, EventOrigin::Disk { .. } | EventOrigin::Injected);
+  let link_content = if live_follow
+    && entry.is_symlink
+    && manager
+      .directories
+      .get(owner_dir)
+      .is_some_and(|dw| dw.entry_subscribers().contains(target.path))
+  {
+    std::fs::read_link(os_dir_path(target.path).as_ref()).ok()
+  } else {
+    None
+  };
+
   if let Some(mut dw) = manager.directories.get_mut(owner_dir) {
     if let EventOrigin::Linked(mtime) = origin {
       return if entry.is_symlink && dw.record_target_event(target.path, mtime) {
@@ -110,8 +124,20 @@ pub(super) fn update_present_entry(
     }
 
     if is_watched_path && !matches!(origin, EventOrigin::Scan) {
-      should_proceed =
-        dedup_watched_entry(&mut dw, target, entry, manager.follow_symlinks, appeared);
+      let link_changed = live_follow
+        && (entry.is_symlink && link_content.is_none()
+          || dw.entry_subscribers_mut().update_link_content(
+            target.path,
+            link_content.as_ref().map(|path| path.as_os_str()),
+          ));
+      should_proceed = dedup_watched_entry(
+        &mut dw,
+        target,
+        entry,
+        manager.follow_symlinks,
+        appeared,
+        link_changed,
+      );
     }
 
     if should_proceed {
@@ -166,6 +192,7 @@ fn dedup_watched_entry(
   entry: &PresentEntry,
   follow_symlinks: bool,
   appeared: bool,
+  link_changed: bool,
 ) -> bool {
   let watched_mtime = if !follow_symlinks && !entry.is_dir && entry.is_symlink {
     disk_mtime(target.path).or(entry.mtime)
@@ -195,7 +222,8 @@ fn dedup_watched_entry(
   let matches_baseline = existing_reported == present
     || (entry.is_dir && existing_reported == ReportedBaseline::Present(current_mtime))
     || scanned_file_baseline;
-  if aged && matches_baseline {
+  // Replacing a watched link can preserve its mtime while changing its destination.
+  if aged && matches_baseline && !link_changed {
     dw.scan_mut().record_live_update(target.path);
     return false;
   }

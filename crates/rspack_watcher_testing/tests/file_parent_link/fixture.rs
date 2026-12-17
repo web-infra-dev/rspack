@@ -141,6 +141,10 @@ impl Watch<'_> {
       .await;
   }
 
+  pub async fn rewatch(&self) {
+    self.subscribe(&[], SystemTime::now(), None).await;
+  }
+
   async fn next(&mut self, step: &str) -> Batch {
     timeout(Duration::from_secs(5), self.rx.recv())
       .await
@@ -160,7 +164,11 @@ impl Watch<'_> {
   }
 
   pub async fn removed(&mut self, file: &str) {
-    let expected = (FxHashSet::default(), self.fixture.paths(&[file]));
+    self.removed_all(&[file]).await;
+  }
+
+  pub async fn removed_all(&mut self, files: &[&str]) {
+    let expected = (FxHashSet::default(), self.fixture.paths(files));
     assert_eq!(self.next("removal").await, expected);
   }
 
