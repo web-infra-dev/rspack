@@ -12,11 +12,11 @@ use regex::Regex;
 use rspack_core::{
   AssetInfo, CacheFacade, CacheValue, Chunk, ChunkUkey, Compilation, CompilationAsset,
   CompilationProcessAssets, Etag, Filename, Logger, PathData, Plugin,
-  cache::CachedSourceMap,
+  cache::CachedSourceMapDevToolPluginEntry,
   incremental::IncrementalPasses,
   rspack_sources::{
     BoxSource, DevToolCodeSource, DevToolMapSource, MapOptions, RawStringSource, Source, SourceExt,
-    SourceMap, SourceMapSource, cacheable::SourceMapInput, update_content_hash,
+    SourceMap, cacheable::SourceMapInput, update_content_hash,
   },
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt, error};
@@ -427,20 +427,16 @@ impl SourceMapDevToolPlugin {
     let Some(cache) = cache.filter(|_| !version.is_empty()) else {
       return source.map(&options);
     };
-    // Pass-through maps are already available by shallow clone.
-    if let Some(mapped) = source.as_any().downcast_ref::<SourceMapSource>()
-      && mapped.inner_source_map().is_none()
-    {
-      return source.map(&options);
-    }
     // Plugins may replace an asset without changing its chunk version.
-    let input = SourceMapInput::new(source, persistent && !self.no_sources);
+    let Some(input) = SourceMapInput::new(source, persistent && !self.no_sources) else {
+      return source.map(&options);
+    };
     let etag = Etag::from(format!(
       "{version}|{:x}|{}|{}",
       input.hash, self.columns, self.no_sources
     ));
     let item = cache.get_item_cache(filename, Some(etag));
-    if let Some(entry) = item.get::<CachedSourceMap>()
+    if let Some(entry) = item.get::<CachedSourceMapDevToolPluginEntry>()
       && let Some(map) = entry.restore(&input)
     {
       cache.record_reuse();
@@ -448,7 +444,9 @@ impl SourceMapDevToolPlugin {
     }
 
     let map = source.map(&options)?;
-    if let Some(entry) = CachedSourceMap::new(&input, &map, persistent, self.no_sources) {
+    if let Some(entry) =
+      CachedSourceMapDevToolPluginEntry::new(&input, &map, persistent, self.no_sources)
+    {
       item.store(CacheValue::new(entry));
     }
     Some(map)

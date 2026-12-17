@@ -18,7 +18,18 @@ pub struct SourceMapInput<'a> {
 }
 
 impl<'a> SourceMapInput<'a> {
-  pub fn new(source: &'a dyn Source, collect_contents: bool) -> Self {
+  pub fn new(source: &'a dyn Source, collect_contents: bool) -> Option<Self> {
+    // Pass-through maps are already available by shallow clone.
+    if let Some(source) = source.as_any().downcast_ref::<SourceMapSource>()
+      && source.inner_source_map().is_none()
+    {
+      return None;
+    }
+    Some(Self::from_source(source, collect_contents))
+  }
+
+  /// Index input text even for pass-through maps when a consumer produces a new map.
+  pub fn from_source(source: &'a dyn Source, collect_contents: bool) -> Self {
     let mut hash = FxHasher::default();
     source.update_hash(&mut hash);
     let mut contents = Vec::new();

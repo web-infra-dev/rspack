@@ -2,15 +2,15 @@
   {
     "|Compilation/codeGeneration": {
       "hits": 0,
-      "misses": 3,
+      "misses": 4,
       "reused": 0,
-      "stores": 3
+      "stores": 4
     },
     "|Compilation/modules": {
       "hits": 0,
-      "misses": 3,
+      "misses": 4,
       "reused": 0,
-      "stores": 3
+      "stores": 4
     },
     "|Compiler/metadata": {
       "hits": 0,

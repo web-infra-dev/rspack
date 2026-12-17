@@ -1,11 +1,19 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { defineConfig, definePlugin } from '@rspack/cli';
 import { Compilation, sources, SwcJsMinimizerRspackPlugin } from '@rspack/core';
 
-let build = 0;
+const location = path.join(import.meta.dirname, 'cache');
+// Keep the input deterministic and hard to compress in the filesystem cache.
+const original =
+  'console.log(42);\n//' +
+  createHash('shake256', { outputLength: 256 * 1024 }).digest('hex');
 
 export default defineConfig({
   mode: 'production',
   devtool: 'source-map',
+  cache: { type: 'persistent', storage: { type: 'filesystem', location } },
   optimization: {
     minimizer: [new SwcJsMinimizerRspackPlugin({ extractComments: true })],
   },
@@ -15,8 +23,6 @@ export default defineConfig({
         compilation.hooks.processAssets.tap(
           { name: 'Test', stage: Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL },
           () => {
-            // Only the input map changes on the second restart.
-            const changed = build++ === 2;
             const code =
               '#!/usr/bin/env node\n/*! @license test */\nconsole.log(42);';
             compilation.emitAsset(
@@ -25,15 +31,26 @@ export default defineConfig({
                 version: 3,
                 file: 'extra.js',
                 sources: ['input.ts'],
-                sourcesContent: [
-                  changed ? '\nconsole.log(42);' : 'console.log(42);',
-                ],
+                sourcesContent: [original],
                 names: [],
-                mappings: changed ? ';;AACA' : ';;AAAA',
+                mappings: ';;AAAA',
               }),
             );
           },
         );
+      });
+      compiler.cache.hooks.shutdown.tap('Test', () => {
+        // Even a compressed copy of this input would exceed the rest of the cache.
+        let size = 0;
+        const files = fs.readdirSync(location, {
+          recursive: true,
+          encoding: 'utf8',
+        });
+        for (const file of files) {
+          const stat = fs.statSync(path.join(location, file));
+          if (stat.isFile()) size += stat.size;
+        }
+        expect(size).toBeLessThan(original.length / 2);
       });
     }),
   ],

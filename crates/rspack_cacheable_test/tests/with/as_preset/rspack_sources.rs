@@ -48,11 +48,11 @@ fn source_content_indices_round_trip() {
     source_map: map.clone(),
   });
   let original = ReplaceSource::new(original.boxed());
-  let input = SourceMapInput::new(&original, true);
+  let input = SourceMapInput::new(&original, true).unwrap();
   let indices = input.content_indices(&map).unwrap();
   let bytes = to_bytes(&Data(original.boxed()), &()).unwrap();
   let restored: Data = from_bytes(&bytes, &()).unwrap();
-  let input = SourceMapInput::new(restored.0.as_ref(), true);
+  let input = SourceMapInput::new(restored.0.as_ref(), true).unwrap();
   let mut restored_map = map.clone();
   restored_map.set_sources_content(Vec::new());
   input.restore_contents(&mut restored_map, &indices).unwrap();
