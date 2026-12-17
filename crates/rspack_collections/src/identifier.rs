@@ -93,7 +93,7 @@ impl fmt::Display for Identifier {
   /// Consistency:
   /// The result of `to_string` should be the same as the result of [fmt::Display::fmt].
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "{}", self.to_string())
+    f.write_str(self.as_str())
   }
 }
 
