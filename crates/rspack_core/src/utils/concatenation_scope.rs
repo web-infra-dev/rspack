@@ -77,7 +77,6 @@ pub struct ConcatenationScope {
   pub data: anymap::Map<dyn CloneAny + Send + Sync>,
   pub refs: IdentifierIndexMap<FxIndexMap<String, ModuleReferenceOptions>>,
   collect_codegen_data: bool,
-  collect_references: bool,
 }
 
 #[allow(unused)]
@@ -94,12 +93,7 @@ impl ConcatenationScope {
       data: Default::default(),
       refs: IdentifierIndexMap::default(),
       collect_codegen_data: false,
-      collect_references: true,
     }
-  }
-
-  pub(crate) fn skip_reference_tracking(&mut self) {
-    self.collect_references = false;
   }
 
   /// Persist the codegen mutations that are consumed after module code
@@ -223,7 +217,9 @@ impl ConcatenationScope {
       module_ref.push_str(if asi_safe { "_asiSafe1" } else { "_asiSafe0" });
     }
     module_ref.push_str("__._");
-    if self.collect_references || self.collect_codegen_data {
+    // Regular concatenation decodes references from the generated identifiers.
+    // Only the ESM library linker needs the reference map.
+    if self.collect_codegen_data {
       let entry = self.refs.entry(*module).or_default();
       entry.insert(module_ref.clone(), options);
     }
@@ -359,9 +355,13 @@ mod tests {
     };
 
     let module_ref = scope.create_module_reference(&referenced_module_id, options.clone());
+    assert!(scope.refs.is_empty());
 
-    let stored = scope
-      .refs
+    scope.enable_codegen_data_collection();
+    scope.create_module_reference(&referenced_module_id, options.clone());
+    let output = scope.take_codegen_data_output();
+    let stored = output
+      .refs()
       .get(&referenced_module_id)
       .and_then(|refs| refs.get(&module_ref))
       .expect("should store created module reference");

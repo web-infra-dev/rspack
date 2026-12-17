@@ -2178,11 +2178,8 @@ impl ConcatenatedModule {
     if let ModuleInfo::Concatenated(boxed_info) = info {
       let info = boxed_info.as_ref();
       let module_id = info.module;
-      let mut concatenation_scope =
+      let concatenation_scope =
         concatenation_scope.expect("should have concatenation scope for concatenated module");
-      // Regular concatenation decodes references from the generated identifiers.
-      // Only the ESM library linker consumes the separate reference map.
-      concatenation_scope.skip_reference_tracking();
 
       let module_graph = compilation.get_module_graph();
       let module = module_graph
