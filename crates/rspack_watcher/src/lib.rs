@@ -179,7 +179,7 @@ fn merge_watch_patterns(
 }
 
 enum WatcherOp {
-  RefreshFileLink {
+  RefreshLink {
     path: InternedPath,
     is_symlink: bool,
     done: oneshot::Sender<bool>,
@@ -212,7 +212,7 @@ pub struct FsWatcher {
 }
 
 struct FsWatcherInner {
-  pending_file_links: InternedPathMap<subscriptions::SubscriptionDelta>,
+  pending_links: InternedPathMap<subscriptions::SubscriptionDelta>,
   state: Arc<SubscriptionState>,
   disk_watcher: Arc<Mutex<DiskWatcher>>,
   executor: Executor,
@@ -228,7 +228,7 @@ impl FsWatcher {
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
     let (op_tx, op_rx) = mpsc::unbounded_channel();
     let mut manager = WatcherManager::new(matcher, options.follow_symlinks);
-    manager.file_link_owner = options.follow_symlinks.then(|| op_tx.downgrade());
+    manager.link_owner = options.follow_symlinks.then(|| op_tx.downgrade());
     let manager = Arc::new(manager);
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let disk_watcher_cell =
@@ -251,7 +251,7 @@ impl FsWatcher {
     let trigger = Arc::new(Mutex::new(Some(trigger)));
 
     let inner = FsWatcherInner {
-      pending_file_links: Default::default(),
+      pending_links: Default::default(),
       state: Arc::clone(&state),
       disk_watcher,
       executor,
@@ -389,12 +389,12 @@ fn spawn_owner_thread(mut inner: FsWatcherInner, mut rx: mpsc::UnboundedReceiver
     let mut closed = false;
     while let Some(op) = rx.recv().await {
       match op {
-        WatcherOp::RefreshFileLink {
+        WatcherOp::RefreshLink {
           path,
           is_symlink,
           done,
         } => {
-          let changed = !closed && inner.refresh_file_link(path, is_symlink).await;
+          let changed = !closed && inner.refresh_link(path, is_symlink).await;
           let _ = done.send(changed);
         }
         WatcherOp::Watch {
@@ -441,11 +441,11 @@ fn spawn_owner_thread(mut inner: FsWatcherInner, mut rx: mpsc::UnboundedReceiver
 }
 
 impl FsWatcherInner {
-  async fn refresh_file_link(&mut self, path: InternedPath, is_symlink: bool) -> bool {
-    let delta = match self.state.refresh_file_link(&path, is_symlink).await {
+  async fn refresh_link(&mut self, path: InternedPath, is_symlink: bool) -> bool {
+    let delta = match self.state.refresh_link(&path, is_symlink).await {
       Some(delta) => delta,
       None => {
-        let Some(pending) = self.pending_file_links.remove(&path) else {
+        let Some(pending) = self.pending_links.remove(&path) else {
           return false;
         };
         self.state.reset();
@@ -453,7 +453,7 @@ impl FsWatcherInner {
       }
     };
     if let Err(error) = self.sync_disk_watcher() {
-      self.pending_file_links.insert(path, delta);
+      self.pending_links.insert(path, delta);
       self.executor.report_error(error);
       return false;
     }
@@ -493,7 +493,7 @@ impl FsWatcherInner {
 
   async fn dispatch_delta_followups(&mut self, mut delta: subscriptions::SubscriptionDelta) {
     // A successful disk sync covers all subscriptions, including earlier failed refreshes.
-    for (_, pending) in self.pending_file_links.drain() {
+    for (_, pending) in self.pending_links.drain() {
       delta.dangling_links.extend(pending.dangling_links);
       delta
         .dirs_to_scan

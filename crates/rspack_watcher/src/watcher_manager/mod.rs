@@ -90,7 +90,7 @@ pub(crate) struct DirAttachOutcome {
 /// Lock-order invariant: never hold two `DashMap` shard guards on `directories`
 /// simultaneously, and never hold a shard guard across an `.await` point.
 pub struct WatcherManager {
-  pub(crate) file_link_owner: Option<tokio::sync::mpsc::WeakUnboundedSender<crate::WatcherOp>>,
+  pub(crate) link_owner: Option<tokio::sync::mpsc::WeakUnboundedSender<crate::WatcherOp>>,
   pub(crate) links: Arc<crate::context_links::ContextLinks>,
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
@@ -110,7 +110,7 @@ impl Default for WatcherManager {
 impl WatcherManager {
   pub(crate) fn new(ignored: Arc<IgnoredMatcher>, follow_symlinks: bool) -> Self {
     Self {
-      file_link_owner: None,
+      link_owner: None,
       links: Default::default(),
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
@@ -292,21 +292,30 @@ impl WatcherManager {
 
   // A newly created symlink may have been a missing target or an unresolved
   // ancestor on the previous resolution, so it need not be a known hop.
-  pub(crate) fn file_link_subscribers(&self, path: &InternedPath) -> FxHashSet<LogicalPath> {
+  pub(crate) fn link_subscribers(
+    &self,
+    path: &InternedPath,
+    is_symlink: bool,
+  ) -> (FxHashSet<LogicalPath>, FxHashSet<LogicalPath>) {
+    let mut directories = FxHashSet::default();
     let mut files = FxHashSet::default();
     if let Some(parent) = DirectoryWatcher::owner(path)
       && let Some(dw) = self.get(&parent)
     {
       files.extend(dw.entry_subscribers().file_logical_paths(path));
+      directories.extend(dw.entry_subscribers().directory_hop_logical_paths(path));
     }
     let norm = normalize_dir_path(path);
     let descendants = self.collect_descendant_dws(&norm);
     for dir in std::iter::once(&norm).chain(&descendants) {
       if let Some(dw) = self.directories.get(dir) {
         files.extend(dw.entry_subscribers().all_file_logical_paths());
+        if is_symlink {
+          directories.extend(dw.logical_directories());
+        }
       }
     }
-    files
+    (files, directories)
   }
 
   pub(crate) fn is_subtree_swept(&self, norm: &InternedPath) -> bool {

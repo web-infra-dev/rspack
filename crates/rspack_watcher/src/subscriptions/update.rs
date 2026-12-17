@@ -101,33 +101,52 @@ impl FileLinkTarget {
     {
       return Some(Self::Unreachable);
     }
-    // A missing suffix can be watched, but normalization can also erase an unreachable `missing/..`.
-    for hop in hops {
-      let raw = hop.read_link_utf8().ok()?;
-      let parent = hop.parent()?;
-      if raw.ancestors().any(|prefix| {
-        matches!(
-          prefix.components().next_back(),
-          Some(Utf8Component::ParentDir)
-        ) && !parent.join(prefix).is_dir()
-      }) {
-        return Some(Self::Unreachable);
-      }
-    }
-    Some(Self::Missing)
+    Some(if unreachable_parent(hops).ok()?.is_some() {
+      Self::Unreachable
+    } else {
+      Self::Missing
+    })
   }
 }
 
+// A missing suffix can be watched, but normalization can also erase an unreachable `missing/..`.
+fn unreachable_parent(hops: &[InternedPath]) -> std::io::Result<Option<InternedPath>> {
+  for hop in hops {
+    let raw = hop.read_link_utf8()?;
+    let parent = hop.parent().expect("symlink has a parent");
+    let Some(prefix) = raw.ancestors().find(|prefix| {
+      matches!(
+        prefix.components().next_back(),
+        Some(Utf8Component::ParentDir)
+      )
+    }) else {
+      continue;
+    };
+    // For build/tmp/../../A, the creation event will name build/tmp.
+    let traversal = parent.join(prefix);
+    if let Some(blocked) = traversal.ancestors().take_while(|p| !p.is_dir()).last() {
+      let existing = blocked.parent().ok_or(ErrorKind::InvalidInput)?;
+      let name = blocked.file_name().ok_or(ErrorKind::InvalidInput)?;
+      return Ok(Some(InternedPath::from(
+        existing.canonicalize_utf8()?.join(name),
+      )));
+    }
+  }
+  Ok(None)
+}
+
 impl SubscriptionState {
-  pub(crate) async fn refresh_file_link(
+  pub(crate) async fn refresh_link(
     &self,
     path: &InternedPath,
     is_symlink: bool,
   ) -> Option<SubscriptionDelta> {
-    let files = self.manager.file_link_subscribers(path);
+    let (files, directories) = self.manager.link_subscribers(path, is_symlink);
     let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
-    let mut changed = false;
     let mut dangling_links = Vec::new();
+    let mut changed = batch
+      .refresh_directory_links(directories, &mut dangling_links)
+      .await;
     for logical in files {
       let Some(old) = self.lock_logical().files.get(&logical).cloned() else {
         continue;
@@ -188,6 +207,83 @@ impl SubscriptionState {
 }
 
 impl<'a> UpdateBatch<'a> {
+  async fn refresh_directory_links(
+    &mut self,
+    directories: impl IntoIterator<Item = LogicalPath>,
+    dangling_links: &mut Vec<(TargetPath, LogicalPath)>,
+  ) -> bool {
+    let mut updates = Vec::new();
+    for logical in directories {
+      let Some(old) = self.state.lock_logical().directories.get(&logical).cloned() else {
+        continue;
+      };
+      if !old.hops().iter().any(|hop| hop.same_spelling_as(&logical)) {
+        continue;
+      }
+      let Some((new, blocked)) = self.resolve_directory_link(&logical).await else {
+        continue;
+      };
+      if new.hops() != old.hops() || new.target(&logical) != old.target(&logical) {
+        updates.push((logical, new, blocked));
+      }
+    }
+    if updates.is_empty() {
+      return false;
+    }
+
+    self.state.reset();
+    for (logical, new, blocked) in updates {
+      self.remove_directory(&logical);
+      self.attach_directory_resolution(&logical, &new, self.start_ms);
+      // The initial scan can report a missing hop as well as a missing target.
+      if let Some(blocked) = blocked {
+        dangling_links.push((blocked, logical.clone()));
+      } else if let Some(target) = new.target(&logical)
+        && self.state.manager.absent_dws.contains(target.as_interned())
+      {
+        dangling_links.push((target.to_owned(), logical.clone()));
+      }
+      self.state.lock_logical().directories.insert(logical, new);
+    }
+    // The live event already reports the link change, even when its target is absent.
+    self
+      .attach_events
+      .retain(|event| event.raw != *event.dep.as_interned());
+    true
+  }
+
+  async fn resolve_directory_link(
+    &mut self,
+    logical: &LogicalPath,
+  ) -> Option<(Resolution, Option<TargetPath>)> {
+    let resolved = self.resolver.as_mut()?.resolve(logical.as_interned());
+    let (_, hops) = resolved.split_first()?;
+    // An intermediate hop can become a real directory. The subscribed link must still exist.
+    if !hops.contains(logical.as_interned()) {
+      return None;
+    }
+    if !logical.as_path().is_dir()
+      && let Some(blocked) = unreachable_parent(hops).ok()?
+    {
+      // Watch the missing component of `build/../A` until traversal is possible.
+      let mut pending = resolved.to_vec();
+      if !hops.contains(&blocked) {
+        pending.push(blocked.clone());
+      }
+      let new = self.filter_targets(logical, true, &pending, false).await;
+      let blocked = new
+        .hops()
+        .iter()
+        .find(|hop| hop.as_interned() == &blocked)
+        .cloned();
+      return Some((new, blocked));
+    }
+    Some((
+      self.filter_targets(logical, true, &resolved, true).await,
+      None,
+    ))
+  }
+
   async fn resolve_file_link(
     &mut self,
     logical: &LogicalPath,
