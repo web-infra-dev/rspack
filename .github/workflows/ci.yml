@@ -87,7 +87,7 @@ jobs:
     uses: ./.github/workflows/reusable-build-test.yml
     with:
       target: x86_64-unknown-linux-gnu
-      runner: ${{ vars.LINUX_SELF_HOSTED_RUNNER_LABELS || '"ubuntu-22.04"' }}
+      runner: '"ubuntu-22.04"'
 
   bench-rust:
     name: Rust Bench

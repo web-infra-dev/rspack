@@ -997,6 +997,15 @@ impl<'parser> JavascriptParser<'parser> {
     }
   }
 
+  pub fn needs_space_before(&self, pos: u32) -> bool {
+    pos
+      .checked_sub(1)
+      .and_then(|index| self.source.as_bytes().get(index as usize))
+      .is_some_and(|&byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || !byte.is_ascii()
+      })
+  }
+
   pub fn set_asi_position(&mut self, pos: u32) -> bool {
     self.semicolons.insert(pos)
   }
