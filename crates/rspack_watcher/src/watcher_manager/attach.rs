@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::{ffi::OsStr, sync::Arc, time::SystemTime};
 
 use rspack_paths::InternedPath;
 
@@ -61,6 +61,7 @@ impl WatcherManager {
     kind: WatcherSubKind,
     logical_path: &LogicalPath,
     start_time: u64,
+    link_content: Option<&Arc<OsStr>>,
   ) -> Option<FileAttachOutcome> {
     let target_path = target.as_interned();
     let dir = DirectoryWatcher::owner(target_path)?;
@@ -68,6 +69,10 @@ impl WatcherManager {
     let mut dw = self.watcher_mut(&dir);
     dw.entry_subscribers_mut()
       .add(target, kind, logical_path, start_time);
+    if let Some(content) = link_content {
+      dw.entry_subscribers_mut()
+        .remember_link(target_path, content);
+    }
     if dw.scan().is_scanning() {
       let mode = ScanMode::from_initial(dw.scan().is_initial());
       dw.scan_mut().request_again(mode);

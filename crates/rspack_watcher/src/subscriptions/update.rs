@@ -331,10 +331,17 @@ impl<'a> UpdateBatch<'a> {
     logical_path: &LogicalPath,
   ) -> Option<FsEventKind> {
     self.state.watcher_tracker(sub_kind).add_target(target);
-    let outcome = self
-      .state
-      .manager
-      .attach_file(target, sub_kind, logical_path, self.start_ms)?;
+    let link_content = self
+      .resolver
+      .as_ref()
+      .and_then(|resolver| resolver.link_content(target.as_interned()));
+    let outcome = self.state.manager.attach_file(
+      target,
+      sub_kind,
+      logical_path,
+      self.start_ms,
+      link_content,
+    )?;
     if outcome.needs_initial_scan {
       self.queue_scan_dir(outcome.dir);
     }

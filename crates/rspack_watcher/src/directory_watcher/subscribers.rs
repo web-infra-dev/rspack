@@ -1,6 +1,6 @@
-use std::{borrow::Borrow, collections::hash_map::Entry};
+use std::{borrow::Borrow, collections::hash_map::Entry, ffi::OsStr, sync::Arc};
 
-use rspack_paths::{InternedPath, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 
 use crate::paths::{LogicalPath, LogicalPathMap, TargetPath, TargetPathMap, TargetRef};
 
@@ -472,9 +472,36 @@ impl EntrySubscribers {
 #[derive(Default)]
 pub(crate) struct EntrySubscriberTable {
   entries: TargetPathMap<EntrySubscribers>,
+  link_contents: InternedPathMap<Arc<OsStr>>,
 }
 
 impl EntrySubscriberTable {
+  pub(crate) fn remember_link(&mut self, path: &InternedPath, content: &Arc<OsStr>) {
+    self
+      .link_contents
+      .entry(path.clone())
+      .or_insert_with(|| Arc::clone(content));
+  }
+
+  pub(crate) fn update_link_content(
+    &mut self,
+    path: &InternedPath,
+    content: Option<&OsStr>,
+  ) -> bool {
+    let Some(content) = content else {
+      return self.link_contents.remove(path).is_some();
+    };
+    if self
+      .link_contents
+      .get(path)
+      .is_some_and(|old| old.as_ref() == content)
+    {
+      return false;
+    }
+    self.link_contents.insert(path.clone(), Arc::from(content));
+    true
+  }
+
   pub(crate) fn aliased_files(&self) -> impl Iterator<Item = &InternedPath> {
     self
       .entries
@@ -546,6 +573,7 @@ impl EntrySubscriberTable {
       && slot.get_mut().remove(kind, logical_path)
     {
       slot.remove();
+      self.link_contents.remove(target.as_interned());
     }
   }
 

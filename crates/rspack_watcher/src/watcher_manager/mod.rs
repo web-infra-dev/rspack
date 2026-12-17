@@ -389,7 +389,7 @@ impl WatcherManager {
     let target = TargetRef::from_interned(path);
     let logical = LogicalPath::new(path.clone());
     self
-      .attach_file(target, kind, &logical, start_time)
+      .attach_file(target, kind, &logical, start_time, None)
       .map(|o| o.dir)
   }
 }

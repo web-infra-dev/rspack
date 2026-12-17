@@ -339,7 +339,7 @@ async fn process_accepted_event(
     manager,
     target.path,
     &target.norm,
-    PresentPathKind::new(entry.is_dir, entry.is_symlink),
+    PresentPathKind::new(entry.is_dir, entry.is_symlink, appeared || replaced_on_disk),
     effective_kind,
     (!matches!(origin, EventOrigin::Scan)).then_some(now),
   );

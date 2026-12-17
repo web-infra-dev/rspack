@@ -13,22 +13,28 @@ const SMALL_UNIQUE_LIMIT: usize = 16;
 pub(super) struct PresentPathKind {
   is_dir: bool,
   is_symlink: bool,
+  appeared: bool,
 }
 
 impl PresentPathKind {
   pub(super) const FILE: Self = Self {
     is_dir: false,
     is_symlink: false,
+    appeared: false,
   };
 
-  pub(super) fn new(is_dir: bool, is_symlink: bool) -> Self {
-    Self { is_dir, is_symlink }
+  pub(super) fn new(is_dir: bool, is_symlink: bool, appeared: bool) -> Self {
+    Self {
+      is_dir,
+      is_symlink,
+      appeared,
+    }
   }
 
   pub(super) fn from_is_dir(is_dir: bool) -> Self {
     Self {
       is_dir,
-      is_symlink: false,
+      ..Self::FILE
     }
   }
 }
@@ -148,7 +154,7 @@ pub(super) fn collect_present_associations(
     && let Some(dw) = manager.directories.get(&owner_dir)
   {
     // A former hop can be replaced with a real directory.
-    let include_file = !path_kind.is_dir || (live_follow && kind == FsEventKind::Create);
+    let include_file = !path_kind.is_dir || (live_follow && path_kind.appeared);
     for logical in dw
       .entry_subscribers()
       .file_or_missing_logical_paths(path, include_file, true)
