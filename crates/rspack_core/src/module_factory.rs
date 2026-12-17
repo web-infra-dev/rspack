@@ -109,5 +109,11 @@ impl ModuleFactoryResult {
 
 #[async_trait::async_trait]
 pub trait ModuleFactory: Debug + Sync + Send {
+  /// Only the graph's own normal factory can return an existing module.
+  /// Wrapping factories still receive the full result from `create`.
+  fn as_normal_module_factory(&self) -> Option<&crate::NormalModuleFactory> {
+    None
+  }
+
   async fn create(&self, data: &mut ModuleFactoryCreateData) -> Result<ModuleFactoryResult>;
 }

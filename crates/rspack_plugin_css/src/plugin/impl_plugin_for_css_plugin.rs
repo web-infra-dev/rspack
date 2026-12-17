@@ -637,8 +637,8 @@ impl Plugin for CssPlugin {
       .tap(normal_module_factory_after_resolve::new(self));
     ctx
       .normal_module_factory_hooks
-      .module
-      .tap(normal_module_factory_module::new(self));
+      // This tap only initializes build info on newly constructed modules.
+      .tap_reusable_module(normal_module_factory_module::new(self), |_| true);
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx
       .compilation_hooks

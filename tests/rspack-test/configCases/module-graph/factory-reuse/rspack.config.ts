@@ -1,0 +1,51 @@
+import path from 'node:path';
+import { defineConfig, definePlugin } from '@rspack/cli';
+
+const name = 'FactoryReuse';
+
+export default defineConfig({
+  resolve: {
+    alias: {
+      shared: path.join(import.meta.dirname, 'value.js'),
+      rewrite: path.join(import.meta.dirname, 'value.js') + '?rewrite',
+    },
+  },
+  module: {
+    rules: [
+      {
+        test: /value\.js$/,
+        resourceQuery: /^$/,
+        issuer: /child\.js$/,
+        type: 'asset/source',
+      },
+    ],
+  },
+  plugins: [
+    definePlugin({
+      apply(compiler) {
+        compiler.hooks.compilation.tap(
+          name,
+          (compilation, { normalModuleFactory }) => {
+            const issuers: string[] = [];
+            normalModuleFactory.hooks.afterResolve.tap(name, (data) => {
+              if (data.request !== 'rewrite') return;
+              const issuer = path.basename(data.contextInfo.issuer);
+              issuers.push(issuer);
+              if (issuer === 'child.js') {
+                const create = data.createData!;
+                create.resource = create.resource.replace(
+                  'value.js',
+                  'other.js',
+                );
+                create.request = create.request.replace('value.js', 'other.js');
+              }
+            });
+            compilation.hooks.finishModules.tap(name, () => {
+              expect(issuers.sort()).toEqual(['child.js', 'index.js']);
+            });
+          },
+        );
+      },
+    }),
+  ],
+});

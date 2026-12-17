@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use dashmap::mapref::entry::Entry;
 use rspack_collections::{IdentifierDashMap, IdentifierMap};
@@ -21,7 +21,7 @@ use crate::{
 #[derive(Debug, Default)]
 pub(crate) struct ModuleRegistry {
   issuers: IdentifierDashMap<Option<ModuleIdentifier>>,
-  resolved: [OnceLock<ModuleIdentifier>; 32],
+  pub(super) reuse: crate::normal_module_factory::FactoryReuse,
 }
 
 pub(super) enum ModuleClaim {
@@ -31,21 +31,12 @@ pub(super) enum ModuleClaim {
 }
 
 impl ModuleRegistry {
-  fn slot(&self, id: ModuleIdentifier) -> &OnceLock<ModuleIdentifier> {
-    &self.resolved[id.precomputed_hash() as usize % self.resolved.len()]
-  }
-
-  pub(super) fn remember_resolved(&self, id: ModuleIdentifier) {
-    // A collision just leaves the other module on the regular path.
-    self.slot(id).get_or_init(|| id);
-  }
-
   pub(super) fn claim(
     &self,
     id: ModuleIdentifier,
     issuer: Option<ModuleIdentifier>,
   ) -> ModuleClaim {
-    if self.slot(id).get() == Some(&id) {
+    if self.reuse.is_resolved(id) {
       return ModuleClaim::Resolved;
     }
     match self.issuers.entry(id) {

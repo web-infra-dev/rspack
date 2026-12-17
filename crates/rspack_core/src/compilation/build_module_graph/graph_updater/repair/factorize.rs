@@ -12,6 +12,7 @@ use crate::{
   BoxModule, DependencyRef, FactorizeInfo, ImportPhase, Module, ModuleFactoryCreateData,
   ModuleIdentifier, ModuleLayer, ModuleRef, NormalModule, Resolve,
   dependency::DependencyType,
+  normal_module_factory::Factorized,
   utils::task_loop::{BackgroundResult, Children, Task, TaskResult, TaskType},
 };
 
@@ -60,8 +61,20 @@ impl Task<TaskContext> for FactorizeTask {
           dependency.resource_identifier()
         )
       })?;
-    let module = match factory.create(&mut create_data).await {
-      Ok(result) => result.module,
+    let result = if let Some(registry) = &self.shared.registry
+      && let Some(normal) = factory.as_normal_module_factory()
+    {
+      normal
+        .create_with_reuse(&mut create_data, Some(&registry.reuse))
+        .await
+    } else {
+      factory
+        .create(&mut create_data)
+        .await
+        .map(|result| Factorized::Created(result.module))
+    };
+    let module = match result {
+      Ok(result) => result,
       Err(mut e) => {
         if e.src.is_none()
           && let Some(source) = normal_parent.and_then(|m| m.build_result().source.as_ref())
@@ -80,13 +93,14 @@ impl Task<TaskContext> for FactorizeTask {
           .filter_map(|dependency| dependency.loc())
           .min();
         create_data.diagnostics.insert(0, diagnostic);
-        None
+        Factorized::Created(None)
       }
     };
 
     let outcome = match module {
-      None => Outcome::Unresolved,
-      Some(module)
+      Factorized::Resolved(id) => Outcome::Resolved(id),
+      Factorized::Created(None) => Outcome::Unresolved,
+      Factorized::Created(Some(module))
         if skip_side_effect_free_esm_import_side_effect_dependencies(
           &module,
           &create_data.dependencies,
@@ -94,7 +108,7 @@ impl Task<TaskContext> for FactorizeTask {
       {
         Outcome::Skipped
       }
-      Some(module) => {
+      Factorized::Created(Some(module)) => {
         if let Some(registry) = &self.shared.registry
           && module.is::<NormalModule>()
         {

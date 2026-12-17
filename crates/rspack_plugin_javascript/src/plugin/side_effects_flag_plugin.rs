@@ -714,8 +714,18 @@ impl Plugin for SideEffectsFlagPlugin {
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     ctx
       .normal_module_factory_hooks
-      .module
-      .tap(nmf_module::new(self));
+      .tap_reusable_module(nmf_module::new(self), |data| {
+        // Side-effect-free imports must still be deferred. An unnamed
+        // package can also add dependencies while looking up its owner.
+        data.side_effects.unwrap_or_else(|| {
+          data
+            .resource_resolve_data()
+            .description()
+            .is_none_or(|description| {
+              description.get(["name"]).is_some() && description.get(["sideEffects"]).is_none()
+            })
+        })
+      });
 
     ctx
       .compilation_hooks

@@ -85,6 +85,19 @@ pub async fn module_rules_matcher<'ctx>(
   ctx: &MatchContext<'ctx>,
   matched_rules: &mut ModuleRuleEffectIndices,
 ) -> Result<()> {
+  match_module_rules(rules, ctx, matched_rules)
+    .await
+    .map(|_| ())
+}
+
+// A synchronous match can be replayed for another issuer when it never
+// consulted an issuer condition. Track only rules actually visited.
+pub(crate) async fn match_module_rules<'ctx>(
+  rules: &[ModuleRule],
+  ctx: &MatchContext<'ctx>,
+  matched_rules: &mut ModuleRuleEffectIndices,
+) -> Result<bool> {
+  let mut reusable = true;
   enum RuleList<'a> {
     All(&'a [ModuleRule]),
     OneOf(&'a [ModuleRule]),
@@ -102,9 +115,13 @@ pub async fn module_rules_matcher<'ctx>(
       continue;
     };
     *rest = tail;
+    reusable &= rule.matcher.issuer.is_none() && rule.matcher.issuer_layer.is_none();
     let matched = match match_conditions_sync(rule, ctx, &resource_data) {
       Some(result) => result?,
-      None => match_conditions_async(rule, ctx, &resource_data).await?,
+      None => {
+        reusable = false;
+        match_conditions_async(rule, ctx, &resource_data).await?
+      }
     };
     if !matched {
       continue;
@@ -131,7 +148,7 @@ pub async fn module_rules_matcher<'ctx>(
       pending.push(RuleList::All(children));
     }
   }
-  Ok(())
+  Ok(reusable)
 }
 
 macro_rules! ensure_sync_matched {

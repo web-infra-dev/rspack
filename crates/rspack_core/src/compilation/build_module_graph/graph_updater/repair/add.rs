@@ -79,7 +79,7 @@ impl AddTask {
         && module.is_none()
         && let Some(registry) = &context.shared.registry
       {
-        registry.remember_resolved(module_identifier);
+        registry.reuse.remember_resolved(module_identifier);
       }
       ids
     } else {

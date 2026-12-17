@@ -1,6 +1,6 @@
 use std::{
   borrow::Cow,
-  sync::{Arc, LazyLock, UniqueArc},
+  sync::{Arc, LazyLock, OnceLock, UniqueArc},
 };
 
 use memchr::{memchr, memmem, memrchr};
@@ -10,18 +10,21 @@ use rspack_loader_runner::{
   Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme, parse_resource,
 };
 use rspack_paths::Utf8PathExt;
-use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
+use rspack_util::{
+  fx_hash::FxDashMap,
+  identifier::{split_resource, strip_zero_width_space_for_fragment},
+};
 use smallvec::SmallVec;
 
 use crate::{
   BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyCategory, DependencyType,
-  FactoryMeta, FuncUseCtx, GeneratorOptions, MatchContext, ModuleExt, ModuleFactory,
+  FactoryMeta, FuncUseCtx, GeneratorOptions, ImportPhase, MatchContext, ModuleExt, ModuleFactory,
   ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleOptions,
   ModuleRuleEffectIndices, ModuleRuleEnforce, ModuleRuleUse, ModuleRuleUseLoader, ModuleType,
-  NormalModule, ParserAndGenerator, ParserOptions, RawModule, ResolveArgs,
+  NormalModule, ParserAndGenerator, ParserOptions, RawModule, ResolveArgs, ResolveDependencies,
   ResolveOptionsWithDependencyType, ResolveResult, Resolver, ResolverFactory, ResourceData,
-  RunnerContext, RuntimeGlobals, SharedPluginDriver, diagnostics::EmptyDependency,
-  module_rules_matcher, resolve,
+  RunnerContext, RuntimeGlobals, SharedPluginDriver, diagnostics::EmptyDependency, resolve,
+  utils::match_module_rules,
 };
 
 define_hook!(NormalModuleFactoryBeforeResolve: SeriesBail(data: &mut ModuleFactoryCreateData) -> bool,tracing=false, intercept = true);
@@ -57,6 +60,81 @@ pub struct NormalModuleFactoryHooks {
   // should move to ResolverFactory?
   pub resolve_loader: NormalModuleFactoryResolveLoaderHook,
   pub after_factorize: NormalModuleFactoryAfterFactorizeHook,
+  reusable_module_taps: Vec<fn(&NormalModuleCreateData) -> bool>,
+}
+
+impl NormalModuleFactoryHooks {
+  /// Opt in only for taps that leave the module identifier and dependency
+  /// tracking unchanged when the graph already owns the target. A tap
+  /// that could mark the module side-effect-free must decline reuse.
+  pub fn tap_reusable_module(
+    &mut self,
+    tap: impl NormalModuleFactoryModule + Send + Sync + 'static,
+    can_skip: fn(&NormalModuleCreateData) -> bool,
+  ) {
+    self.module.tap(tap);
+    self.reusable_module_taps.push(can_skip);
+  }
+
+  fn can_reuse(&self, data: &NormalModuleCreateData) -> bool {
+    self.after_factorize.is_empty()
+      && self.module.tap_stages().len() == self.reusable_module_taps.len()
+      && self.reusable_module_taps.iter().all(|check| check(data))
+  }
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct RequestKey(Context, String, DependencyCategory, ImportPhase);
+
+#[derive(Debug)]
+struct ResolvedRequest {
+  resource: Arc<ResourceData>,
+  dependencies: ResolveDependencies,
+  effects: ModuleRuleEffectIndices,
+}
+
+impl ResolvedRequest {
+  fn record_dependencies(&self, data: &mut ModuleFactoryCreateData) {
+    // Keep any extra dependencies already supplied by factory hooks.
+    for (target, files) in [
+      (
+        &mut data.file_dependencies,
+        &self.dependencies.file_dependencies,
+      ),
+      (
+        &mut data.missing_dependencies,
+        &self.dependencies.missing_dependencies,
+      ),
+    ] {
+      if target.is_empty() {
+        target.clone_from(files);
+      } else {
+        target.extend(files.iter().cloned());
+      }
+    }
+  }
+}
+
+/// Scoped to one fresh graph. Only share the pure part of resolution.
+/// Each issuer still runs the factory hooks and tracks its own dependencies.
+#[derive(Debug, Default)]
+pub(crate) struct FactoryReuse {
+  requests: FxDashMap<RequestKey, Arc<ResolvedRequest>>,
+  resolved: [OnceLock<ModuleIdentifier>; 32],
+}
+
+impl FactoryReuse {
+  fn slot(&self, id: ModuleIdentifier) -> &OnceLock<ModuleIdentifier> {
+    &self.resolved[id.precomputed_hash() as usize % self.resolved.len()]
+  }
+
+  pub(crate) fn remember_resolved(&self, id: ModuleIdentifier) {
+    self.slot(id).get_or_init(|| id);
+  }
+
+  pub(crate) fn is_resolved(&self, id: ModuleIdentifier) -> bool {
+    self.slot(id).get() == Some(&id)
+  }
 }
 
 #[derive(Debug)]
@@ -66,15 +144,37 @@ pub struct NormalModuleFactory {
   plugin_driver: SharedPluginDriver,
 }
 
+pub(crate) enum Factorized {
+  Created(Option<BoxModule>),
+  Resolved(ModuleIdentifier),
+}
+
 #[async_trait::async_trait]
 impl ModuleFactory for NormalModuleFactory {
-  async fn create(&self, data: &mut ModuleFactoryCreateData) -> Result<ModuleFactoryResult> {
-    if let Some(before_resolve_data) = self.before_resolve(data).await? {
-      return Ok(before_resolve_data);
-    }
-    let mut factory_result = self.factorize(data).await?;
+  fn as_normal_module_factory(&self) -> Option<&Self> {
+    Some(self)
+  }
 
-    if let Some(module) = &mut factory_result.module {
+  async fn create(&self, data: &mut ModuleFactoryCreateData) -> Result<ModuleFactoryResult> {
+    let Factorized::Created(module) = self.create_with_reuse(data, None).await? else {
+      unreachable!("only graph factorization can reuse a module");
+    };
+    Ok(ModuleFactoryResult { module })
+  }
+}
+
+impl NormalModuleFactory {
+  pub(crate) async fn create_with_reuse(
+    &self,
+    data: &mut ModuleFactoryCreateData,
+    reuse: Option<&FactoryReuse>,
+  ) -> Result<Factorized> {
+    if let Some(before_resolve_data) = self.before_resolve(data).await? {
+      return Ok(Factorized::Created(before_resolve_data.module));
+    }
+    let mut factory_result = self.factorize(data, reuse).await?;
+
+    if let Factorized::Created(Some(module)) = &mut factory_result {
       self
         .plugin_driver
         .normal_module_factory_hooks
@@ -138,7 +238,8 @@ impl NormalModuleFactory {
   async fn resolve_normal_module(
     &self,
     data: &mut ModuleFactoryCreateData,
-  ) -> Result<Option<ModuleFactoryResult>> {
+    reuse: Option<&FactoryReuse>,
+  ) -> Result<Factorized> {
     let dependency = data.dependencies[0]
       .as_module_dependency()
       .expect("should be module dependency");
@@ -154,7 +255,7 @@ impl NormalModuleFactory {
     let context = data.context.clone();
 
     let plugin_driver = &self.plugin_driver;
-    let loader_resolver = self.get_loader_resolver();
+    let loader_resolver = std::cell::LazyCell::new(|| self.get_loader_resolver());
 
     let mut match_resource_data = None;
     let mut match_module_type = None;
@@ -252,7 +353,32 @@ impl NormalModuleFactory {
       }
     }
 
-    let resource_data = if !scheme.is_none() {
+    // Use the request after beforeResolve/factorize/resolve hooks. A package
+    // may resolve differently in each directory. Avoid indexing one-off
+    // relative paths, custom resolvers, schemes and inline loader requests.
+    let reuse_key = (reuse.is_some()
+      && data.resolve_options.is_none()
+      && scheme.is_none()
+      && context_scheme.is_none()
+      && !raw_request.starts_with(['.', '?'])
+      && !raw_request.contains('!')
+      && dependency.get_attributes().is_none())
+    .then(|| {
+      RequestKey(
+        context.clone(),
+        raw_request.clone(),
+        dependency_category,
+        dependency_phase,
+      )
+    });
+    let cached = reuse_key
+      .as_ref()
+      .and_then(|key| reuse?.requests.get(key).map(|entry| entry.value().clone()));
+    let mut pending_request = None;
+    let resource_data = if let Some(cached) = &cached {
+      cached.record_dependencies(data);
+      cached.resource.clone()
+    } else if !scheme.is_none() {
       // resource with scheme
       let mut resource_data =
         UniqueArc::new(ResourceData::parse_raw(unresolved_resource.to_owned()));
@@ -261,7 +387,7 @@ impl NormalModuleFactory {
         .resolve_for_scheme
         .call(data, &mut resource_data, &scheme)
         .await?;
-      resource_data
+      UniqueArc::into_arc(resource_data)
     } else if !context_scheme.is_none()
       // resource within scheme
       && let Some(resource_data) = {
@@ -273,14 +399,14 @@ impl NormalModuleFactory {
           .call(data, &mut resource_data, &context_scheme)
           .await?
           .unwrap_or_default();
-        handled.then_some(resource_data)
+        handled.then(|| UniqueArc::into_arc(resource_data))
       }
     {
       resource_data
     } else {
       // resource without scheme and without path
       if unresolved_resource.is_empty() || unresolved_resource.starts_with(QUESTION_MARK) {
-        UniqueArc::new(ResourceData::parse_raw(unresolved_resource.to_owned()))
+        Arc::new(ResourceData::parse_raw(unresolved_resource.to_owned()))
       } else {
         // resource without scheme and with path
         let resolve_args = ResolveArgs {
@@ -301,6 +427,7 @@ impl NormalModuleFactory {
         };
 
         let (resource_data, resolve_dependencies) = resolve(resolve_args, plugin_driver).await;
+        pending_request = reuse_key.map(|key| (key, resolve_dependencies.clone()));
         data
           .file_dependencies
           .extend(resolve_dependencies.file_dependencies);
@@ -309,7 +436,7 @@ impl NormalModuleFactory {
           .extend(resolve_dependencies.missing_dependencies);
 
         match resource_data {
-          Ok(ResolveResult::Resource(resource)) => UniqueArc::new(resource.into()),
+          Ok(ResolveResult::Resource(resource)) => Arc::new(resource.into()),
           Ok(ResolveResult::Ignored) => {
             let ident = format!("{}/{unresolved_resource}", data.context);
 
@@ -343,14 +470,16 @@ module.exports = "data:,";
               side_effect_free: Some(true),
             });
 
-            return Ok(Some(ModuleFactoryResult::new_with_module(raw_module)));
+            return Ok(Factorized::Created(Some(raw_module)));
           }
           Err(err) => return Err(err),
         }
       }
     };
 
-    let effect_indices = if let Some(match_resource_data) = &mut match_resource_data
+    let effect_indices = if let Some(cached) = cached {
+      cached.effects.clone()
+    } else if let Some(match_resource_data) = &mut match_resource_data
       && let Some((module, module_type)) = match_ext(match_resource_data.resource())
     {
       match_module_type = Some(module_type.into());
@@ -358,8 +487,7 @@ module.exports = "data:,";
 
       ModuleRuleEffectIndices::new()
     } else {
-      //TODO: with contextScheme
-      self
+      let (effects, reusable) = self
         .match_rule_effects(
           if let Some(match_resource_data) = match_resource_data.as_ref() {
             match_resource_data
@@ -370,7 +498,21 @@ module.exports = "data:,";
           data.issuer.as_deref(),
           data.issuer_layer.as_deref(),
         )
-        .await?
+        .await?;
+      if reusable
+        && let Some((key, dependencies)) = pending_request
+        && let Some(reuse) = reuse
+      {
+        reuse.requests.insert(
+          key,
+          Arc::new(ResolvedRequest {
+            resource: resource_data.clone(),
+            dependencies,
+            effects: effects.clone(),
+          }),
+        );
+      }
+      effects
     };
     let module_options = &self.options.module;
     let mut resolved_inline_loaders = Vec::with_capacity(inline_loaders.len());
@@ -595,7 +737,7 @@ module.exports = "data:,";
         context: resource_data.context().map(str::to_owned),
         parser_options: rule_options.parser.clone(),
         generator_options: rule_options.generator.clone(),
-        resource_resolve_data: UniqueArc::into_arc(resource_data),
+        resource_resolve_data: resource_data,
       };
       if let Some(plugin_result) = self
         .plugin_driver
@@ -607,7 +749,7 @@ module.exports = "data:,";
       {
         // ignored
         // See https://github.com/webpack/webpack/blob/6be4065ade1e252c1d8dcba4af0f43e32af1bdc1/lib/NormalModuleFactory.js#L301
-        return Ok(Some(ModuleFactoryResult::default()));
+        return Ok(Factorized::Created(None));
       }
 
       create_data
@@ -622,6 +764,27 @@ module.exports = "data:,";
     {
       module
     } else {
+      // Both request and resource can be rewritten by the preceding hooks.
+      // Use exactly the id NormalModule would construct from their result.
+      if let Some(reuse) = reuse
+        && !create_data.raw_request.starts_with('.')
+        && plugin_driver
+          .normal_module_factory_hooks
+          .can_reuse(&create_data)
+      {
+        let id = ModuleIdentifier::from(
+          NormalModule::create_id(
+            &resolved_module_type,
+            resolved_module_layer.as_ref(),
+            &create_data.request,
+            dependency_phase,
+          )
+          .as_ref(),
+        );
+        if reuse.is_resolved(id) {
+          return Ok(Factorized::Resolved(id));
+        }
+      }
       NormalModule::new(
         create_data.request.clone(),
         create_data.user_request.clone(),
@@ -648,7 +811,7 @@ module.exports = "data:,";
       .call(data, &create_data, &mut module)
       .await?;
 
-    Ok(Some(ModuleFactoryResult::new_with_module(module)))
+    Ok(Factorized::Created(Some(module)))
   }
 
   async fn match_rule_effects(
@@ -657,7 +820,7 @@ module.exports = "data:,";
     dependency: &dyn Dependency,
     issuer: Option<&str>,
     issuer_layer: Option<&str>,
-  ) -> Result<ModuleRuleEffectIndices> {
+  ) -> Result<(ModuleRuleEffectIndices, bool)> {
     let mut effect_indices = ModuleRuleEffectIndices::new();
     let match_ctx = MatchContext {
       resource_data,
@@ -667,11 +830,16 @@ module.exports = "data:,";
       phase: dependency.get_phase(),
       attributes: dependency.get_attributes(),
     };
-    module_rules_matcher(&self.options.module.rules, &match_ctx, &mut effect_indices).await?;
-    Ok(effect_indices)
+    let reusable =
+      match_module_rules(&self.options.module.rules, &match_ctx, &mut effect_indices).await?;
+    Ok((effect_indices, reusable))
   }
 
-  async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<ModuleFactoryResult> {
+  async fn factorize(
+    &self,
+    data: &mut ModuleFactoryCreateData,
+    reuse: Option<&FactoryReuse>,
+  ) -> Result<Factorized> {
     if let Some(result) = self
       .plugin_driver
       .normal_module_factory_hooks
@@ -679,7 +847,7 @@ module.exports = "data:,";
       .call(data)
       .await?
     {
-      return Ok(ModuleFactoryResult::new_with_module(result));
+      return Ok(Factorized::Created(Some(result)));
     }
 
     if let Some(result) = self
@@ -690,16 +858,10 @@ module.exports = "data:,";
       .await?
     {
       let NormalModuleFactoryResolveResult::Module(result) = result;
-      return Ok(ModuleFactoryResult::new_with_module(result));
+      return Ok(Factorized::Created(Some(result)));
     }
 
-    if let Some(result) = self.resolve_normal_module(data).await? {
-      return Ok(result);
-    }
-
-    Err(error!(
-      "Failed to factorize module, neither hook nor factorize method returns"
-    ))
+    self.resolve_normal_module(data, reuse).await
   }
 }
 
@@ -855,9 +1017,9 @@ impl NormalModuleCreateData {
   }
 
   pub fn update_resource_data(&mut self, new_resource: String) {
-    let resource_data = Arc::get_mut(&mut self.resource_resolve_data)
-      .expect("shared resource resolve data cannot be mutated after module creation");
-    if resource_data.resource() != new_resource {
+    if self.resource_resolve_data.resource() != new_resource {
+      // A cached resource is shared with other issuers until a hook rewrites it.
+      let resource_data = Arc::make_mut(&mut self.resource_resolve_data);
       let parsed = parse_resource(&new_resource);
       resource_data.update(
         new_resource,
