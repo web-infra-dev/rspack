@@ -9,11 +9,11 @@ use super::{
 };
 use crate::{
   AsyncDependenciesBlockRef, BoxModule, DependenciesBlock, DependencyParents, DependencyRef,
-  LazyRole, ModuleRef, NormalModule, module_declared_side_effect_free,
-  utils::task_loop::{BackgroundResult, Children, Task, TaskResult, TaskType},
+  ModuleRef, module_declared_side_effect_free,
+  utils::task_loop::{BackgroundResult, Continuation, Task, TaskResult, TaskType},
 };
 
-// Group and register dependencies in the same breadth-first order.
+// Register nested dependencies in breadth-first order.
 fn nested_blocks(module: &ModuleRef) -> impl Iterator<Item = &AsyncDependenciesBlockRef> {
   let mut queue = VecDeque::from_iter(module.get_block_refs());
   std::iter::from_fn(move || {
@@ -37,7 +37,7 @@ impl Task<TaskContext> for BuildTask {
   }
   async fn background_run(
     self: Box<Self>,
-    children: &mut Children<TaskContext>,
+    _next: &mut Continuation<TaskContext>,
   ) -> BackgroundResult<TaskContext> {
     let Self {
       shared,
@@ -68,50 +68,10 @@ impl Task<TaskContext> for BuildTask {
       )
       .await?;
 
-    let mut result = module.build(build_context.clone(), None).await?;
+    let result = module.build(build_context.clone(), None).await?;
 
     if let Some((module_build_cache, build_start_time)) = pending_cache {
       module_build_cache.mark_pending(result.identifier(), build_start_time);
-    }
-
-    if shared.registry.is_some()
-      && result.is::<NormalModule>()
-      && result.build_result().error().is_none()
-    {
-      // Hooks may still change the dependency list. Freeze the module only
-      // after the hook returns and plan the exact same dependencies as repair.
-      plugin_driver
-        .compilation_hooks
-        .succeed_module
-        .call(
-          build_context.compiler_id,
-          build_context.compilation_id,
-          &mut result,
-        )
-        .await?;
-      let module = result.finish();
-      // Only re-exports of side-effect-free modules need incoming edges
-      // to decide which dependencies to resolve.
-      let needs_graph = module_declared_side_effect_free(module.as_ref()) == Some(true)
-        && module
-          .get_dependencies()
-          .iter()
-          .any(|d| !matches!(d.lazy_role(), None | Some(LazyRole::LocalExport(_))));
-      if !needs_graph {
-        *children = factorize_tasks(
-          &shared,
-          &module,
-          module
-            .get_dependencies()
-            .iter()
-            .chain(nested_blocks(&module).flat_map(|b| b.get_dependencies())),
-          false,
-        );
-      }
-      return Ok(Some(Box::new(BuildResultTask::Finished {
-        module,
-        dispatched: !needs_graph,
-      })));
     }
 
     Ok(Some(Box::new(BuildResultTask::Built(result))))
@@ -122,7 +82,6 @@ impl Task<TaskContext> for BuildTask {
 enum BuildResultTask {
   Built(BoxModule),
   Cached(ModuleRef),
-  Finished { module: ModuleRef, dispatched: bool },
 }
 
 #[async_trait::async_trait]
@@ -133,8 +92,9 @@ impl Task<TaskContext> for BuildResultTask {
   async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
     let build_context = &context.shared.build_context;
     let plugin_driver = &build_context.plugin_driver;
-    let (module, dispatched) = match *self {
-      Self::Finished { module, dispatched } => (module, dispatched),
+    // Run success hooks on the writer. After a fatal error we drain workers
+    // without running hooks for their late results.
+    let module = match *self {
       Self::Built(mut module) => {
         plugin_driver
           .compilation_hooks
@@ -150,7 +110,7 @@ impl Task<TaskContext> for BuildResultTask {
         {
           module.build_result_mut().build_meta = build_meta;
         }
-        (module.finish(), false)
+        module.finish()
       }
       Self::Cached(module) => {
         plugin_driver
@@ -162,7 +122,7 @@ impl Task<TaskContext> for BuildResultTask {
             module.as_ref(),
           )
           .await?;
-        (module, false)
+        module
       }
     };
 
@@ -200,9 +160,6 @@ impl Task<TaskContext> for BuildResultTask {
         for (index_in_block, dependency) in dependencies.iter().enumerate() {
           let dependency_id = *dependency.id();
           all_dependencies.push(dependency_id);
-          if dispatched {
-            artifact.affected_dependencies.mark_as_add(&dependency_id);
-          }
           module_graph.set_parents(
             dependency_id,
             DependencyParents {
@@ -222,15 +179,6 @@ impl Task<TaskContext> for BuildResultTask {
       handle_block(block.get_dependencies(), Some(block));
     }
 
-    let mgm = module_graph.module_graph_module_by_identifier_mut(&module_identifier);
-    let pending = if dispatched {
-      *mgm.all_dependencies_mut() = all_dependencies;
-      None
-    } else {
-      mgm.all_dependencies_mut().clone_from(&all_dependencies);
-      Some(all_dependencies)
-    };
-
     let has_lazy_dependencies = artifact.module_to_lazy_make.classify(
       module_graph,
       module_identifier,
@@ -238,21 +186,37 @@ impl Task<TaskContext> for BuildResultTask {
       side_effect_free,
     );
 
-    module_graph.add_module(module);
     artifact.affected_modules.mark_as_add(&module_identifier);
-
-    let Some(mut dependencies) = pending else {
-      debug_assert!(!has_lazy_dependencies);
-      return Ok(Vec::new());
+    // The executor observes ProcessDependenciesTask. On a fresh graph we
+    // already have the dependency handles and can group them directly.
+    let tasks = if context.shared.registry.is_some() {
+      let dependencies = module
+        .get_dependencies()
+        .iter()
+        .chain(nested_blocks(&module).flat_map(|block| block.get_dependencies()))
+        .filter(|dep| !has_lazy_dependencies || !module_graph.is_lazy_dependency(dep.id()));
+      factorize_tasks(
+        &context.shared,
+        &module,
+        dependencies,
+        &mut artifact.affected_dependencies,
+        false,
+      )
+    } else {
+      let dependencies = all_dependencies
+        .iter()
+        .copied()
+        .filter(|id| !has_lazy_dependencies || !module_graph.is_lazy_dependency(id))
+        .collect();
+      vec![Box::new(ProcessDependenciesTask {
+        dependencies,
+        original_module_identifier: module_identifier,
+        from_unlazy: false,
+      }) as Box<dyn Task<TaskContext>>]
     };
-    if has_lazy_dependencies {
-      dependencies.retain(|dep| !module_graph.is_lazy_dependency(dep));
-    }
-
-    Ok(vec![Box::new(ProcessDependenciesTask {
-      dependencies,
-      original_module_identifier: module_identifier,
-      from_unlazy: false,
-    })])
+    let mgm = module_graph.module_graph_module_by_identifier_mut(&module_identifier);
+    *mgm.all_dependencies_mut() = all_dependencies;
+    module_graph.add_module(module);
+    Ok(tasks)
   }
 }

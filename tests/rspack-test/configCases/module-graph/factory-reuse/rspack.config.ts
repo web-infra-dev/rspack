@@ -14,6 +14,8 @@ export default defineConfig({
     rules: [
       {
         test: /value\.js$/,
+        // Only 'shared' reaches the issuer condition. 'rewrite' can reuse
+        // resolution while afterResolve still runs for all three issuers.
         resourceQuery: /^$/,
         issuer: /child\.js$/,
         type: 'asset/source',
@@ -27,6 +29,7 @@ export default defineConfig({
           name,
           (compilation, { normalModuleFactory }) => {
             const issuers: string[] = [];
+            let created = 0;
             normalModuleFactory.hooks.afterResolve.tap(name, (data) => {
               if (data.request !== 'rewrite') return;
               const issuer = path.basename(data.contextInfo.issuer);
@@ -40,8 +43,16 @@ export default defineConfig({
                 create.request = create.request.replace('value.js', 'other.js');
               }
             });
+            normalModuleFactory.hooks.createModule.tap(name, (data) => {
+              if (data.rawRequest === 'rewrite') created++;
+            });
             compilation.hooks.finishModules.tap(name, () => {
-              expect(issuers.sort()).toEqual(['child.js', 'index.js']);
+              expect(created).toBe(3);
+              expect(issuers.sort()).toEqual([
+                'child.js',
+                'index.js',
+                'leaf.js',
+              ]);
             });
           },
         );

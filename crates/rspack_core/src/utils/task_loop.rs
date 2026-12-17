@@ -7,6 +7,7 @@ use std::{
   },
 };
 
+use futures::future::join_all;
 use rspack_error::Result;
 use smallvec::SmallVec;
 use tokio::{
@@ -17,10 +18,14 @@ use tracing::Instrument;
 
 pub type TaskResult<Ctx> = Result<Vec<Box<dyn Task<Ctx>>>>;
 
-/// A worker publishes at most one task for the graph writer.
+// Amortize spawning over a few sibling requests without serializing all the
+// CPU work of a large import list on a single Tokio worker.
+type Batch<Ctx> = SmallVec<[Box<dyn Task<Ctx>>; 4]>;
+
+/// A background task publishes at most one result for the graph writer.
 pub type BackgroundResult<Ctx> = Result<Option<Box<dyn Task<Ctx>>>>;
-/// Keep the single build following a successful factorization inline.
-pub type Children<Ctx> = SmallVec<[Box<dyn Task<Ctx>>; 1]>;
+/// The worker can continue with one background task after publishing its result.
+pub type Continuation<Ctx> = Option<Box<dyn Task<Ctx>>>;
 
 /// Task type
 pub enum TaskType {
@@ -46,9 +51,8 @@ pub trait Task<Ctx>: Debug + Send + Any {
     unreachable!();
   }
 
-  /// The worker publishes the result to the graph writer before spawning
-  /// `children`. Each child must be a background task independent of Ctx.
-  async fn background_run(self: Box<Self>, _children: &mut Children<Ctx>) -> BackgroundResult<Ctx> {
+  /// The writer receives this result before any result from `next`.
+  async fn background_run(self: Box<Self>, _next: &mut Continuation<Ctx>) -> BackgroundResult<Ctx> {
     unreachable!();
   }
 }
@@ -61,7 +65,7 @@ impl<Ctx: 'static> dyn Task<Ctx> {
 
 struct Completion<Ctx> {
   result: BackgroundResult<Ctx>,
-  spawned: usize,
+  finished: bool,
 }
 
 struct Workers<Ctx> {
@@ -95,7 +99,9 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
       Ok(completion) => completion,
       Err(_) => self.receiver.recv().await.expect("task loop owns a sender"),
     };
-    self.pending = self.pending - 1 + completion.spawned;
+    if completion.finished {
+      self.pending -= 1;
+    }
     completion.result
   }
 
@@ -103,10 +109,7 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
     // The channel already orders worker results. Only locally generated
     // main tasks need a stack, to finish each chain before the next result.
     let mut stack = Vec::new();
-    for task in tasks {
-      self.schedule(task, &mut stack);
-    }
-    stack.reverse();
+    self.schedule(tasks, &mut stack);
     while !stack.is_empty() || self.pending > 0 {
       let next = if stack.is_empty() {
         self.receive().await?
@@ -115,65 +118,71 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
       };
       let Some(task) = next else { continue };
       debug_assert!(matches!(task.get_task_type(), TaskType::Main));
-      for next in task.main_run(ctx).await?.into_iter().rev() {
-        self.schedule(next, &mut stack);
-      }
+      self.schedule(task.main_run(ctx).await?, &mut stack);
     }
     Ok(())
   }
 
-  fn schedule(&mut self, task: Box<dyn Task<Ctx>>, stack: &mut Vec<Box<dyn Task<Ctx>>>) {
-    match task.get_task_type() {
-      TaskType::Main => stack.push(task),
-      TaskType::Background => {
-        self.pending += 1;
-        spawn_worker(task, self.workers.clone());
+  fn schedule(&mut self, tasks: Vec<Box<dyn Task<Ctx>>>, stack: &mut Vec<Box<dyn Task<Ctx>>>) {
+    let mut batch = Batch::new();
+    for task in tasks.into_iter().rev() {
+      match task.get_task_type() {
+        TaskType::Main => stack.push(task),
+        TaskType::Background => {
+          batch.push(task);
+          if batch.len() == batch.inline_size() {
+            self.spawn(std::mem::take(&mut batch));
+          }
+        }
       }
     }
+    if !batch.is_empty() {
+      self.spawn(batch);
+    }
+  }
+
+  fn spawn(&mut self, mut batch: Batch<Ctx>) {
+    self.pending += batch.len();
+    let workers = self.workers.clone();
+    rspack_tasks::spawn_in_compiler_context(task::unconstrained(
+      async move {
+        // Each chain publishes its own results immediately. A sibling can
+        // wait for a loader without holding back the rest of the batch.
+        if batch.len() == 1 {
+          run_worker(batch.pop().expect("one task"), &workers).await;
+        } else {
+          join_all(batch.into_iter().map(|task| run_worker(task, &workers))).await;
+        }
+      }
+      .in_current_span(),
+    ));
   }
 }
 
-fn spawn_worker<Ctx: 'static>(mut task: Box<dyn Task<Ctx>>, workers: Arc<Workers<Ctx>>) {
-  rspack_tasks::spawn_in_compiler_context(task::unconstrained(
-    async move {
-      loop {
-        let mut children = Children::new();
-        let result = if workers.cancelled.load(Ordering::Acquire) {
-          Ok(None)
-        } else {
-          task.background_run(&mut children).await
-        };
-        if result.is_err() || workers.cancelled.load(Ordering::Acquire) {
-          children.clear();
-        }
-        // Publish the parent and account for the entire batch before any child
-        // can send a result. The FIFO receiver commits the parent first, even
-        // if factorization completes before the graph writer runs.
-        if workers
-          .sender
-          .send(Completion {
-            result,
-            spawned: children.len(),
-          })
-          .is_err()
-        {
-          return;
-        }
-        // Keep one continuation on this worker. A successful factorization
-        // can start its build without another trip through the Tokio queue.
-        let Some(next) = children.pop() else {
-          return;
-        };
-        for child in children {
-          debug_assert!(matches!(child.get_task_type(), TaskType::Background));
-          spawn_worker(child, workers.clone());
-        }
-        debug_assert!(matches!(next.get_task_type(), TaskType::Background));
-        task = next;
-      }
+async fn run_worker<Ctx: 'static>(mut task: Box<dyn Task<Ctx>>, workers: &Workers<Ctx>) {
+  loop {
+    let mut next = None;
+    let result = if workers.cancelled.load(Ordering::Acquire) {
+      Ok(None)
+    } else {
+      task.background_run(&mut next).await
+    };
+    if result.is_err() {
+      next = None;
     }
-    .in_current_span(),
-  ));
+    // Count the whole chain once. Queue the edge before its build can
+    // publish a result, so the writer always sees the edge first.
+    let completion = Completion {
+      result,
+      finished: next.is_none(),
+    };
+    if workers.sender.send(completion).is_err() {
+      return;
+    }
+    let Some(next) = next else { return };
+    debug_assert!(matches!(next.get_task_type(), TaskType::Background));
+    task = next;
+  }
 }
 
 pub async fn run_task_loop<Ctx: 'static>(
@@ -245,7 +254,7 @@ mod test {
     }
     async fn background_run(
       self: Box<Self>,
-      _children: &mut Children<Context>,
+      _next: &mut Continuation<Context>,
     ) -> BackgroundResult<Context> {
       tokio::time::sleep(std::time::Duration::from_millis(10)).await;
       if self.async_return_error {

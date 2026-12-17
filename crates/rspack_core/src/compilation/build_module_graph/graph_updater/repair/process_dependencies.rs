@@ -5,7 +5,10 @@ use rustc_hash::FxHashMap as HashMap;
 use super::{TaskContext, context::SharedTaskContext, factorize::FactorizeTask};
 use crate::{
   ContextDependency, DependencyId, DependencyRef, ModuleIdentifier, ModuleRef,
-  utils::task_loop::{Children, Task, TaskResult, TaskType},
+  utils::{
+    incremental_info::IncrementalInfo,
+    task_loop::{Task, TaskResult, TaskType},
+  },
 };
 
 #[derive(Debug)]
@@ -28,14 +31,6 @@ impl Task<TaskContext> for ProcessDependenciesTask {
       from_unlazy,
     } = *self;
 
-    // First mark all dependencies as added
-    for dependency_id in &dependencies {
-      context
-        .artifact
-        .affected_dependencies
-        .mark_as_add(dependency_id);
-    }
-
     let module_graph = &context.artifact.module_graph;
 
     if dependencies.is_empty() {
@@ -44,30 +39,28 @@ impl Task<TaskContext> for ProcessDependenciesTask {
     let module = module_graph
       .module_by_identifier(&original_module_identifier)
       .expect("Module expected");
-    Ok(
-      factorize_tasks(
-        &context.shared,
-        module,
-        dependencies
-          .iter()
-          .map(|id| module_graph.dependency_ref_by_id(id)),
-        from_unlazy,
-      )
-      .into_vec(),
-    )
+    Ok(factorize_tasks(
+      &context.shared,
+      module,
+      dependencies
+        .iter()
+        .map(|id| module_graph.dependency_ref_by_id(id)),
+      &mut context.artifact.affected_dependencies,
+      from_unlazy,
+    ))
   }
 }
 
-// Group from immutable dependency handles, whether the parent is already in
-// the graph or has just finished building on a worker.
 pub(super) fn factorize_tasks<'a>(
   shared: &Arc<SharedTaskContext>,
   module: &ModuleRef,
   dependencies: impl Iterator<Item = &'a DependencyRef>,
+  affected: &mut IncrementalInfo<DependencyId>,
   from_unlazy: bool,
-) -> Children<TaskContext> {
+) -> Vec<Box<dyn Task<TaskContext>>> {
   let mut groups = HashMap::default();
   for dependency in dependencies {
+    affected.mark_as_add(dependency.id());
     // FIXME: now only module/context dependency can put into resolve queue.
     // FIXME: should align webpack
     let resource_identifier = if let Some(module_dependency) = dependency.as_module_dependency() {
@@ -92,17 +85,17 @@ pub(super) fn factorize_tasks<'a>(
     if let Some(resource_identifier) = resource_identifier {
       groups
         .entry(resource_identifier)
-        .or_insert_with(Vec::new)
+        .or_insert_with(|| Vec::with_capacity(2))
         .push(dependency.clone());
     }
   }
 
   if groups.is_empty() {
-    return Children::new();
+    return Vec::new();
   }
 
   let resolve_options = module.get_resolve_options(&shared.build_context.compiler_options.module);
-  let mut res = Children::with_capacity(groups.len());
+  let mut res: Vec<Box<dyn Task<TaskContext>>> = Vec::with_capacity(groups.len());
   for dependencies in groups.into_values() {
     res.push(Box::new(FactorizeTask {
       shared: shared.clone(),

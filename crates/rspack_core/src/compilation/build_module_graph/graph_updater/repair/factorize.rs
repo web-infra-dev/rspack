@@ -13,7 +13,7 @@ use crate::{
   ModuleIdentifier, ModuleLayer, ModuleRef, NormalModule, Resolve,
   dependency::DependencyType,
   normal_module_factory::{Factorized, ModuleClaim},
-  utils::task_loop::{BackgroundResult, Children, Task, TaskResult, TaskType},
+  utils::task_loop::{BackgroundResult, Continuation, Task, TaskResult, TaskType},
 };
 
 #[derive(Debug)]
@@ -33,7 +33,7 @@ impl Task<TaskContext> for FactorizeTask {
   }
   async fn background_run(
     self: Box<Self>,
-    children: &mut Children<TaskContext>,
+    next: &mut Continuation<TaskContext>,
   ) -> BackgroundResult<TaskContext> {
     let parent = self.parent.as_ref();
     let original_module_identifier = parent.map(|m| m.identifier());
@@ -116,7 +116,7 @@ impl Task<TaskContext> for FactorizeTask {
           let id = module.identifier();
           match registry.claim(id, original_module_identifier) {
             ModuleClaim::New => {
-              children.push(Box::new(BuildTask {
+              *next = Some(Box::new(BuildTask {
                 shared: self.shared,
                 module,
                 force_build: false,
@@ -193,15 +193,18 @@ impl Task<TaskContext> for FactorizeResultTask {
     let artifact = &mut context.artifact;
     artifact.record_factorization(factorize_info);
 
-    for dep in &dependencies {
-      // Some dependencies do not come from the process_dependencies task,
-      // so add all dependencies here.
-      artifact.affected_dependencies.mark_as_add(dep.id());
-      // Clear any previous deferral before the failure path returns; otherwise
-      // code generation would suppress the runtime error for a now-missing target.
-      artifact
-        .get_module_graph_mut()
-        .remove_lazy_dependency(dep.id());
+    // Dependencies of a parent were marked when they were grouped. Only
+    // entry dependencies go straight to the factory.
+    if original_module_identifier.is_none() {
+      for dep in &dependencies {
+        artifact.affected_dependencies.mark_as_add(dep.id());
+      }
+    }
+    // Reprocessing a deferred edge must clear it even when resolution fails.
+    if from_unlazy || context.shared.registry.is_none() {
+      for dep in &dependencies {
+        artifact.module_graph.remove_lazy_dependency(dep.id());
+      }
     }
 
     let module_graph = artifact.get_module_graph_mut();

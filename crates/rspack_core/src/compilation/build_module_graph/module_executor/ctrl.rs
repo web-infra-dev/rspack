@@ -1,7 +1,7 @@
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::{context::ExecutorTaskContext, entry::EntryTask};
-use crate::utils::task_loop::{BackgroundResult, Children, Task, TaskType};
+use crate::utils::task_loop::{BackgroundResult, Continuation, Task, TaskType};
 
 /// Event for CtrlTask
 #[derive(Debug)]
@@ -26,12 +26,12 @@ impl Task<ExecutorTaskContext> for CtrlTask {
 
   async fn background_run(
     mut self: Box<Self>,
-    children: &mut Children<ExecutorTaskContext>,
+    next: &mut Continuation<ExecutorTaskContext>,
   ) -> BackgroundResult<ExecutorTaskContext> {
     let Some(Event::ImportModule(entry)) = self.event_receiver.recv().await else {
       return Ok(None);
     };
-    children.push(self);
+    *next = Some(self);
     Ok(Some(Box::new(entry)))
   }
 }

@@ -115,8 +115,7 @@ pub(crate) async fn match_module_rules<'ctx>(
       continue;
     };
     *rest = tail;
-    reusable &= rule.matcher.issuer.is_none() && rule.matcher.issuer_layer.is_none();
-    let matched = match match_conditions_sync(rule, ctx, &resource_data) {
+    let matched = match match_conditions_sync(rule, ctx, &resource_data, &mut reusable) {
       Some(result) => result?,
       None => {
         reusable = false;
@@ -197,6 +196,7 @@ fn match_conditions_sync<'ctx>(
   module_rule: &ModuleRule,
   ctx: &MatchContext<'ctx>,
   resource_data: &MatchResource<'ctx>,
+  reusable: &mut bool,
 ) -> Option<Result<bool>> {
   let matcher = &module_rule.matcher;
   if let Some(test_rule) = &matcher.rspack_resource {
@@ -259,10 +259,12 @@ fn match_conditions_sync<'ctx>(
   }
 
   if let Some(issuer_rule) = &matcher.issuer {
+    *reusable = false;
     ensure_sync_matched!(check_optional_sync(issuer_rule, ctx.issuer.map(Into::into),));
   }
 
   if let Some(issuer_layer_rule) = &matcher.issuer_layer {
+    *reusable = false;
     ensure_sync_matched!(check_optional_sync(
       issuer_layer_rule,
       ctx.issuer_layer.map(Into::into),

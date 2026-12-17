@@ -5,7 +5,7 @@ use super::{
   },
   context::ExecutorTaskContext,
 };
-use crate::utils::task_loop::{BackgroundResult, Children, Task, TaskResult, TaskType};
+use crate::utils::task_loop::{BackgroundResult, Continuation, Task, TaskResult, TaskType};
 
 /// Transform tasks with TaskContext to tasks with ExecutorTaskContext.
 pub fn overwrite_tasks(
@@ -88,12 +88,12 @@ impl Task<ExecutorTaskContext> for OverwriteTask {
 
   async fn background_run(
     self: Box<Self>,
-    _children: &mut Children<ExecutorTaskContext>,
+    _next: &mut Continuation<ExecutorTaskContext>,
   ) -> BackgroundResult<ExecutorTaskContext> {
     let origin_task = self.0;
-    let mut children = Children::new();
-    let task = origin_task.background_run(&mut children).await?;
-    debug_assert!(children.is_empty());
+    let mut next = None;
+    let task = origin_task.background_run(&mut next).await?;
+    debug_assert!(next.is_none());
     Ok(task.map(|task| Box::new(OverwriteTask(task)) as Box<dyn Task<ExecutorTaskContext>>))
   }
 }

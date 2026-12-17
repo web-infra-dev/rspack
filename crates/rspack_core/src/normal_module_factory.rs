@@ -17,6 +17,7 @@ use rspack_util::{
   identifier::{split_resource, strip_zero_width_space_for_fragment},
 };
 use smallvec::SmallVec;
+use smol_str::SmolStr;
 
 use crate::{
   BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyCategory, DependencyType,
@@ -86,7 +87,7 @@ impl NormalModuleFactoryHooks {
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
-struct RequestKey(Context, String, DependencyCategory, ImportPhase);
+struct RequestKey(Context, SmolStr, DependencyCategory, ImportPhase);
 
 #[derive(Debug)]
 struct ResolvedRequest {
@@ -95,24 +96,22 @@ struct ResolvedRequest {
   effects: ModuleRuleEffectIndices,
 }
 
-impl ResolvedRequest {
-  fn record_dependencies(&self, data: &mut ModuleFactoryCreateData) {
-    // Keep any extra dependencies already supplied by factory hooks.
-    for (target, files) in [
-      (
-        &mut data.file_dependencies,
-        &self.dependencies.file_dependencies,
-      ),
-      (
-        &mut data.missing_dependencies,
-        &self.dependencies.missing_dependencies,
-      ),
-    ] {
-      if target.is_empty() {
-        target.clone_from(files);
-      } else {
-        target.extend(files.iter().cloned());
-      }
+fn record_resolve_dependencies(
+  data: &mut ModuleFactoryCreateData,
+  dependencies: ResolveDependencies,
+) {
+  // Move whole sets unless a factory hook already registered extra paths.
+  for (target, files) in [
+    (&mut data.file_dependencies, dependencies.file_dependencies),
+    (
+      &mut data.missing_dependencies,
+      dependencies.missing_dependencies,
+    ),
+  ] {
+    if target.is_empty() {
+      *target = files;
+    } else {
+      target.extend(files);
     }
   }
 }
@@ -122,7 +121,7 @@ impl ResolvedRequest {
 #[derive(Debug, Default)]
 pub(crate) struct ModuleRegistry {
   issuers: IdentifierDashMap<Option<ModuleIdentifier>>,
-  requests: FxDashMap<RequestKey, Arc<ResolvedRequest>>,
+  requests: FxDashMap<RequestKey, ResolvedRequest>,
   resolved: [OnceLock<ModuleIdentifier>; 32],
 }
 
@@ -394,18 +393,22 @@ impl NormalModuleFactory {
     .then(|| {
       RequestKey(
         context.clone(),
-        raw_request.clone(),
+        SmolStr::new(&raw_request),
         dependency_category,
         dependency_phase,
       )
     });
-    let cached = reuse_key
+    let (cached_resource, cached_effects) = reuse_key
       .as_ref()
-      .and_then(|key| reuse?.requests.get(key).map(|entry| entry.value().clone()));
+      .and_then(|key| {
+        let entry = reuse?.requests.get(key)?;
+        record_resolve_dependencies(data, entry.dependencies.clone());
+        Some((entry.resource.clone(), entry.effects.clone()))
+      })
+      .unzip();
     let mut pending_request = None;
-    let resource_data = if let Some(cached) = &cached {
-      cached.record_dependencies(data);
-      cached.resource.clone()
+    let resource_data = if let Some(resource) = cached_resource {
+      resource
     } else if !scheme.is_none() {
       // resource with scheme
       let mut resource_data =
@@ -456,12 +459,7 @@ impl NormalModuleFactory {
 
         let (resource_data, resolve_dependencies) = resolve(resolve_args, plugin_driver).await;
         pending_request = reuse_key.map(|key| (key, resolve_dependencies.clone()));
-        data
-          .file_dependencies
-          .extend(resolve_dependencies.file_dependencies);
-        data
-          .missing_dependencies
-          .extend(resolve_dependencies.missing_dependencies);
+        record_resolve_dependencies(data, resolve_dependencies);
 
         match resource_data {
           Ok(ResolveResult::Resource(resource)) => Arc::new(resource.into()),
@@ -505,8 +503,8 @@ module.exports = "data:,";
       }
     };
 
-    let effect_indices = if let Some(cached) = cached {
-      cached.effects.clone()
+    let effect_indices = if let Some(effects) = cached_effects {
+      effects
     } else if let Some(match_resource_data) = &mut match_resource_data
       && let Some((module, module_type)) = match_ext(match_resource_data.resource())
     {
@@ -533,11 +531,11 @@ module.exports = "data:,";
       {
         reuse.requests.insert(
           key,
-          Arc::new(ResolvedRequest {
+          ResolvedRequest {
             resource: resource_data.clone(),
             dependencies,
             effects: effects.clone(),
-          }),
+          },
         );
       }
       effects
