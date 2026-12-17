@@ -196,21 +196,6 @@ fn collect_removed_subtree_file_subs(
   }
 }
 
-fn collect_descendant_dws(manager: &WatcherManager, root: &InternedPath) -> Vec<InternedPath> {
-  if !manager.has_descendant_dw(root) {
-    return Vec::new();
-  }
-  manager
-    .directories
-    .iter()
-    .filter(|entry| {
-      let key = entry.key();
-      *key != *root && key.starts_with(root)
-    })
-    .map(|entry| entry.key().clone())
-    .collect()
-}
-
 fn clear_removed_target(
   manager: &WatcherManager,
   target: &EventTarget<'_>,
@@ -266,7 +251,7 @@ fn clear_removed_target(
     // descendant invalidates this marker rather than being overwritten by it.
     manager.mark_subtree_swept(&target.norm);
     let affected_dws = if !was_file {
-      collect_descendant_dws(manager, &target.norm)
+      manager.collect_descendant_dws(&target.norm)
     } else {
       Vec::new()
     };
@@ -315,7 +300,7 @@ fn propagate_removed_ancestors(
         analyzer.invalidate_path(&ancestor);
         if !manager.is_subtree_swept(&ancestor) {
           manager.mark_subtree_swept(&ancestor);
-          let descendants = collect_descendant_dws(manager, &ancestor);
+          let descendants = manager.collect_descendant_dws(&ancestor);
           let mut removed_files = Vec::new();
           collect_removed_subtree_file_subs(
             manager,

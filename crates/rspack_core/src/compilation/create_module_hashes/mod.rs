@@ -125,20 +125,30 @@ pub async fn create_module_hashes(
   let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
   let compilation_ref = &*compilation;
 
-  let results = rspack_parallel::scope::<_, Result<_>>(|token| {
-    for module_identifier in modules {
-      let s = unsafe { token.used((compilation_ref, &mg, chunk_graph, chunk_by_ukey)) };
+  let module_identifiers: Vec<_> = modules.into_iter().collect();
+  let tasks = rayon::current_num_threads().saturating_mul(4).max(1);
+  let batch_size = (module_identifiers.len() / tasks).max(1);
+  let results = rspack_parallel::scope::<_, Vec<Result<_>>>(|token| {
+    for batch in module_identifiers.chunks(batch_size) {
+      let s = unsafe { token.used((compilation_ref, &mg, chunk_graph, chunk_by_ukey, batch)) };
       s.spawn(
-        move |(compilation, mg, chunk_graph, chunk_by_ukey)| async move {
-          let mut hashes = RuntimeSpecMap::new();
-          let module = mg
-            .module_by_identifier(&module_identifier)
-            .expect("should have module");
-          for runtime in chunk_graph.get_module_runtimes_iter(module_identifier, chunk_by_ukey) {
-            let hash = module.get_runtime_hash(compilation, Some(runtime)).await?;
-            hashes.set(runtime.clone(), hash);
+        move |(compilation, mg, chunk_graph, chunk_by_ukey, batch)| async move {
+          let hash_module = async |module_identifier| {
+            let mut hashes = RuntimeSpecMap::new();
+            let module = mg
+              .module_by_identifier(&module_identifier)
+              .expect("should have module");
+            for runtime in chunk_graph.get_module_runtimes_iter(module_identifier, chunk_by_ukey) {
+              let hash = module.get_runtime_hash(compilation, Some(runtime)).await?;
+              hashes.set(runtime.clone(), hash);
+            }
+            Ok((module_identifier, hashes))
+          };
+          let mut batch_results = Vec::with_capacity(batch.len());
+          for &module_identifier in batch {
+            batch_results.push(hash_module(module_identifier).await);
           }
-          Ok((module_identifier, hashes))
+          batch_results
         },
       );
     }
@@ -148,7 +158,7 @@ pub async fn create_module_hashes(
   .map(|r| r.to_rspack_result())
   .collect::<Result<Vec<_>>>()?;
 
-  for result in results {
+  for result in results.into_iter().flatten() {
     let (module, hashes) = result?;
     if ChunkGraph::set_module_hashes(compilation, module, hashes)
       && let Some(mut mutations) = compilation.incremental.mutations_write()

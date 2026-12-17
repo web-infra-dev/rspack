@@ -1,6 +1,8 @@
 use std::{io::ErrorKind, sync::Arc};
 
-use rspack_paths::{AssertUtf8, InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
+use rspack_paths::{
+  AssertUtf8, InternedPath, InternedPathSet, Utf8Component, Utf8PathBuf as PathBuf,
+};
 
 use super::{
   AttachEvent, LogicalEntryKind, Resolution, ResolvedTargets, SubscriptionDelta, SubscriptionState,
@@ -82,47 +84,141 @@ impl FileLinkTarget {
       Ok(meta) => return meta.is_file().then_some(Self::Present),
       Err(err) => err.kind(),
     };
-    // Check before filtering: an ignored hop can hide a multi-hop link.
-    if !matches!(resolved, [_, hop] if hop == logical.as_interned()) {
-      return None;
+    let (target, hops) = resolved.split_first()?;
+    if hops.is_empty() {
+      // The last symlink can become a real directory before its files are generated.
+      return (error == ErrorKind::NotFound && target == logical.as_interned())
+        .then_some(Self::Missing);
     }
     match error {
       ErrorKind::NotADirectory => return Some(Self::Unreachable),
       ErrorKind::NotFound => {}
       _ => return None,
     }
-    // Normalization loses directory-only suffixes and can collapse an unreachable `missing/..`.
-    let raw = link.read_link_utf8().ok()?;
-    if cfg!(unix) && matches!(raw.as_str().rsplit('/').next(), Some("" | "." | "..")) {
+    if cfg!(unix)
+      && let Ok(raw) = link.read_link_utf8()
+      && matches!(raw.as_str().rsplit('/').next(), Some("" | "." | ".."))
+    {
       return Some(Self::Unreachable);
     }
-    let destination = link.parent()?.join(raw);
-    if !destination.parent()?.is_dir() {
-      return Some(Self::Unreachable);
-    }
-    Some(Self::Missing)
+    Some(if crosses_unreachable_parent(hops)? {
+      Self::Unreachable
+    } else {
+      Self::Missing
+    })
   }
 }
 
-impl SubscriptionState {
-  pub(crate) async fn refresh_link(&self, path: InternedPath) -> Option<SubscriptionDelta> {
-    let directories = DirectoryWatcher::owner(&path)
-      .and_then(|parent| self.manager.get(&parent))
-      .map(|dw| dw.entry_subscribers().directory_hop_logical_paths(&path))?;
-    if directories.is_empty() {
-      return self.refresh_file_link(LogicalPath::new(path)).await;
+// A missing suffix can be watched, but normalization can also erase an unreachable `missing/..`.
+fn crosses_unreachable_parent(hops: &[InternedPath]) -> Option<bool> {
+  for hop in hops {
+    let raw = hop.read_link_utf8().ok()?;
+    let parent = hop.parent()?;
+    if raw.ancestors().any(|prefix| {
+      matches!(
+        prefix.components().next_back(),
+        Some(Utf8Component::ParentDir)
+      ) && !parent.join(prefix).is_dir()
+    }) {
+      return Some(true);
     }
+  }
+  Some(false)
+}
 
+impl SubscriptionState {
+  pub(crate) async fn refresh_link(
+    &self,
+    path: &InternedPath,
+    is_symlink: bool,
+  ) -> Option<SubscriptionDelta> {
+    let files = self.manager.file_link_subscribers(path);
     let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
+    let mut dangling_links = Vec::new();
+    let mut changed = is_symlink
+      && batch
+        .refresh_directory_links(path, &mut dangling_links)
+        .await;
+    for logical in files {
+      let Some(old) = self.lock_logical().files.get(&logical).cloned() else {
+        continue;
+      };
+      // A delayed create for the final file cannot change its own resolution.
+      if !is_symlink
+        && old
+          .target(&logical)
+          .is_some_and(|target| target.as_interned() == path)
+      {
+        continue;
+      }
+      let Some((new, target_state)) = batch.resolve_file_link(&logical, &old).await else {
+        continue;
+      };
+      if !changed {
+        self.reset();
+        changed = true;
+      }
+      new.for_each_target(&logical, |target| {
+        if old.contains_target(&logical, target) {
+          return;
+        }
+        batch.attach_entry_target(target, WatcherSubKind::File, &logical, batch.start_ms);
+        if matches!(target_state, FileLinkTarget::Missing) && new.target(&logical) == Some(target) {
+          dangling_links.push((target.to_owned(), logical.clone()));
+        }
+      });
+      old.for_each_target(&logical, |target| {
+        if !new.contains_target(&logical, target) {
+          // A restored directory drops out of the reverse index before event delivery.
+          if target.as_interned() == path
+            && matches!(target_state, FileLinkTarget::Present)
+            && new.target(&logical).is_some()
+          {
+            batch.attach_events.push(AttachEvent {
+              dep: logical.clone(),
+              raw: logical.as_interned().clone(),
+              kind: FsEventKind::Change,
+            });
+          }
+          batch.detach_entry_target(LogicalEntryKind::File, target.to_owned(), &logical);
+        }
+      });
+      self.lock_logical().files.insert(logical, new);
+    }
+    if !changed {
+      return None;
+    }
+    batch.prune_removed(false).await;
+    Some(SubscriptionDelta {
+      dirs_to_scan: batch.dirs_to_scan,
+      dangling_links,
+      attach_events: batch.attach_events,
+      ..Default::default()
+    })
+  }
+}
+
+impl<'a> UpdateBatch<'a> {
+  async fn refresh_directory_links(
+    &mut self,
+    path: &InternedPath,
+    dangling_links: &mut Vec<(TargetPath, LogicalPath)>,
+  ) -> bool {
+    let Some(directories) = DirectoryWatcher::owner(path)
+      .and_then(|parent| self.state.manager.get(&parent))
+      .map(|dw| dw.entry_subscribers().directory_hop_logical_paths(path))
+    else {
+      return false;
+    };
     let mut updates = Vec::new();
     for logical in directories {
-      let Some(old) = self.lock_logical().directories.get(&logical).cloned() else {
+      let Some(old) = self.state.lock_logical().directories.get(&logical).cloned() else {
         continue;
       };
       if !old.hops().iter().any(|hop| hop.same_spelling_as(&logical)) {
         continue;
       }
-      let Some(new) = batch.resolve_directory_link(&logical, &path).await else {
+      let Some(new) = self.resolve_directory_link(&logical, path).await else {
         continue;
       };
       if new.hops() != old.hops() || new.target(&logical) != old.target(&logical) {
@@ -130,77 +226,63 @@ impl SubscriptionState {
       }
     }
     if updates.is_empty() {
-      return None;
+      return false;
     }
 
-    self.reset();
-    let mut dangling_links = Vec::new();
+    self.state.reset();
     for (logical, new) in updates {
-      batch.remove_directory(&logical);
-      batch.attach_directory_resolution(&logical, &new, batch.start_ms);
+      self.remove_directory(&logical);
+      self.attach_directory_resolution(&logical, &new, self.start_ms);
       if let Some(target) = new.target(&logical)
-        && self.manager.absent_dws.contains(target.as_interned())
+        && self.state.manager.absent_dws.contains(target.as_interned())
       {
         dangling_links.push((target.to_owned(), logical.clone()));
       }
-      self.lock_logical().directories.insert(logical, new);
+      self.state.lock_logical().directories.insert(logical, new);
     }
     // The live event already reports the link change, even when its target is absent.
-    batch
+    self
       .attach_events
       .retain(|event| event.raw != *event.dep.as_interned());
-    batch.prune_removed(false).await;
-    Some(SubscriptionDelta {
-      dirs_to_scan: batch.dirs_to_scan,
-      attach_events: batch.attach_events,
-      dangling_links,
-      ..Default::default()
-    })
+    true
   }
 
-  async fn refresh_file_link(&self, logical: LogicalPath) -> Option<SubscriptionDelta> {
-    let old = self.lock_logical().files.get(&logical)?.clone();
-    if !matches!(old.hops(), [hop] if hop.same_spelling_as(&logical)) {
+  async fn resolve_directory_link(
+    &mut self,
+    logical: &LogicalPath,
+    changed_hop: &InternedPath,
+  ) -> Option<Resolution> {
+    let resolved = self.resolver.as_mut()?.resolve(logical.as_interned());
+    let (_, hops) = resolved.split_first()?;
+    // The link can disappear between the event's lstat and resolution.
+    if !hops.contains(changed_hop) {
       return None;
     }
-    let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
-    let resolved = batch.resolver.as_mut()?.resolve(logical.as_interned());
-    let target_state = FileLinkTarget::classify(&logical, &resolved)?;
-    let new = match target_state {
-      FileLinkTarget::Unreachable => Resolution::Resolved(Arc::new(ResolvedTargets {
-        target: None,
-        hops: old.hops().to_vec(),
-      })),
-      FileLinkTarget::Present | FileLinkTarget::Missing => {
-        batch.filter_targets(&logical, false, &resolved).await
-      }
-    };
-    if new.hops() != old.hops() || new.target(&logical) == old.target(&logical) {
-      return None;
-    }
-
-    self.reset();
-    let mut dangling_links = Vec::new();
-    if let Some(target) = new.target(&logical) {
-      batch.attach_entry_target(target, WatcherSubKind::File, &logical, batch.start_ms);
-      if matches!(target_state, FileLinkTarget::Missing) {
-        dangling_links.push((target.to_owned(), logical.clone()));
-      }
-    }
-    if let Some(target) = old.target(&logical) {
-      batch.detach_entry_target(LogicalEntryKind::File, target.to_owned(), &logical);
-    }
-    self.lock_logical().files.insert(logical, new);
-    batch.prune_removed(false).await;
-    Some(SubscriptionDelta {
-      dirs_to_scan: batch.dirs_to_scan,
-      dangling_links,
-      ..Default::default()
-    })
+    let include_target = logical.as_path().is_dir() || !crosses_unreachable_parent(hops)?;
+    Some(
+      self
+        .filter_targets(logical, true, &resolved, include_target)
+        .await,
+    )
   }
-}
 
-impl<'a> UpdateBatch<'a> {
+  async fn resolve_file_link(
+    &mut self,
+    logical: &LogicalPath,
+    old: &Resolution,
+  ) -> Option<(Resolution, FileLinkTarget)> {
+    let resolved = self.resolver.as_mut()?.resolve(logical.as_interned());
+    let target_state = FileLinkTarget::classify(logical, &resolved)?;
+    let include_target = !matches!(target_state, FileLinkTarget::Unreachable);
+    let new = self
+      .filter_targets(logical, false, &resolved, include_target)
+      .await;
+    if new.hops() == old.hops() && new.target(logical) == old.target(logical) {
+      return None;
+    }
+    Some((new, target_state))
+  }
+
   pub(super) fn new(state: &'a SubscriptionState, start_ms: u64) -> Self {
     Self {
       state,
@@ -347,40 +429,6 @@ impl<'a> UpdateBatch<'a> {
     }
   }
 
-  async fn resolve_directory_link(
-    &mut self,
-    logical: &LogicalPath,
-    changed_hop: &InternedPath,
-  ) -> Option<Resolution> {
-    let resolved = self.resolver.as_mut()?.resolve(logical.as_interned());
-    let new = self.filter_targets(logical, true, &resolved).await;
-    // The link can disappear between the event's lstat and resolution.
-    if !new
-      .hops()
-      .iter()
-      .any(|hop| hop.as_interned() == changed_hop)
-    {
-      return None;
-    }
-    if !logical.as_path().is_dir() {
-      // Check the raw paths before accepting a normalized target like `missing/../B`.
-      // A missing leaf still needs a watch on its nearest existing ancestor.
-      for hop in &resolved[1..] {
-        let destination = hop.parent()?.join(hop.read_link_utf8().ok()?);
-        if destination
-          .ancestors()
-          .any(|path| path.ends_with("..") && !path.is_dir())
-        {
-          return Some(Resolution::Resolved(Arc::new(ResolvedTargets {
-            target: None,
-            hops: new.hops().to_vec(),
-          })));
-        }
-      }
-    }
-    Some(new)
-  }
-
   async fn resolve_targets(
     &mut self,
     logical_path: &LogicalPath,
@@ -391,7 +439,7 @@ impl<'a> UpdateBatch<'a> {
     };
     let resolved = resolver.resolve(logical_path.as_interned());
     self
-      .filter_targets(logical_path, is_directory, &resolved)
+      .filter_targets(logical_path, is_directory, &resolved, true)
       .await
   }
 
@@ -400,6 +448,7 @@ impl<'a> UpdateBatch<'a> {
     logical_path: &LogicalPath,
     is_directory: bool,
     resolved: &[InternedPath],
+    include_target: bool,
   ) -> Resolution {
     if resolved.len() == 1 && &resolved[0] == logical_path.as_interned() {
       return Resolution::Direct;
@@ -412,6 +461,9 @@ impl<'a> UpdateBatch<'a> {
     let mut target = None;
     let mut hops = Vec::with_capacity(resolved.len().saturating_sub(1));
     for (idx, inner) in resolved.iter().enumerate() {
+      if idx == 0 && !include_target {
+        continue;
+      }
       let accepted =
         inner == accepted_logical || !self.state.manager.is_ignored_path(inner.as_ref()).await;
       if accepted {

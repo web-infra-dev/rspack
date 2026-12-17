@@ -324,16 +324,26 @@ async fn process_accepted_event(
     clear_replaced_entry(manager, &target, matches!(origin, EventOrigin::Scan));
   }
 
-  let retargeted = if entry.is_symlink
+  let retargeted = if (entry.is_symlink || appeared || replaced_on_disk)
     && matches!(origin, EventOrigin::Disk { .. } | EventOrigin::Injected)
     && let Some(owner) = &manager.link_owner
     && let Some(dir) = &target.owner
-    && manager
-      .get(dir)
-      .is_some_and(|dw| dw.entry_subscribers().has_file(path))
+    && (manager.get(dir).is_some_and(|dw| {
+      let subs = dw.entry_subscribers();
+      if entry.is_symlink {
+        subs.has_file(path)
+      } else {
+        subs.has_explicit_file(path)
+      }
+    }) || manager.directories.contains_key(&target.norm)
+      || manager.has_descendant_dw(&target.norm))
   {
     let (done, result) = tokio::sync::oneshot::channel();
-    let op = crate::WatcherOp::RefreshLink(path.clone(), done);
+    let op = crate::WatcherOp::RefreshLink {
+      path: path.clone(),
+      is_symlink: entry.is_symlink,
+      done,
+    };
     owner.upgrade().is_some_and(|tx| tx.send(op).is_ok()) && result.await == Ok(true)
   } else {
     false
