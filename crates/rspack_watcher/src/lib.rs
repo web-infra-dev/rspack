@@ -20,16 +20,13 @@ pub mod testing;
 use std::{
   future::Future,
   pin::Pin,
-  sync::{
-    Arc, Mutex, OnceLock,
-    atomic::{AtomicBool, Ordering},
-  },
+  sync::{Arc, Mutex, OnceLock},
   time::SystemTime,
 };
 
 use analyzer::{Analyzer, RecommendedAnalyzer};
 use disk_watcher::DiskWatcher;
-use executor::{Aggregated, Executor};
+use executor::{Aggregated, Ctrl, Executor, Handlers};
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
 use paths::{LogicalPath, TargetPathMap};
@@ -192,8 +189,7 @@ enum WatcherOp {
     directories: (Vec<InternedPath>, Vec<InternedPath>),
     missing: (Vec<InternedPath>, Vec<InternedPath>),
     start_time: SystemTime,
-    event_aggregate_handler: Box<dyn EventAggregateHandler + Send>,
-    event_handler: Box<dyn EventHandler + Send>,
+    handlers: Handlers,
     done: oneshot::Sender<()>,
   },
   Close {
@@ -202,7 +198,7 @@ enum WatcherOp {
 }
 
 pub struct FsWatcher {
-  paused: Arc<AtomicBool>,
+  ctrl: mpsc::UnboundedSender<Result<Ctrl>>,
   trigger: Arc<Mutex<Option<Arc<Trigger>>>>,
   op_tx: mpsc::UnboundedSender<WatcherOp>,
   /// Shared with the owner thread's [`FsWatcherInner`], so the synchronous
@@ -218,7 +214,7 @@ struct FsWatcherInner {
   pending_file_links: InternedPathMap<subscriptions::SubscriptionDelta>,
   state: Arc<SubscriptionState>,
   disk_watcher: Arc<Mutex<DiskWatcher>>,
-  executor: Executor,
+  ctrl: mpsc::UnboundedSender<Result<Ctrl>>,
   analyzer: Arc<RecommendedAnalyzer>,
   trigger: Arc<Mutex<Option<Arc<Trigger>>>>,
 }
@@ -246,25 +242,25 @@ impl FsWatcher {
     if let Some(cell) = disk_watcher_cell {
       let _ = cell.set(Arc::downgrade(&disk_watcher));
     }
-    let paused = Arc::new(AtomicBool::new(false));
-    let executor = Executor::new(rx, options.aggregate_timeout, Arc::clone(&paused));
-    let aggregated = executor.aggregated();
+    let (ctrl, ctrl_rx) = mpsc::unbounded_channel();
+    let executor = Executor::new(rx, ctrl_rx, options.aggregate_timeout);
+    let aggregated = Arc::clone(&executor.files_data);
     #[cfg(feature = "testing")]
-    let executor_trace = executor.trace();
+    let executor_trace = Arc::clone(&executor.trace);
     let trigger = Arc::new(Mutex::new(Some(trigger)));
 
     let inner = FsWatcherInner {
       pending_file_links: Default::default(),
       state: Arc::clone(&state),
       disk_watcher,
-      executor,
+      ctrl: ctrl.clone(),
       analyzer,
       trigger: Arc::clone(&trigger),
     };
 
-    spawn_owner_thread(inner, op_rx);
+    spawn_owner_thread(inner, executor, op_rx);
     Self {
-      paused,
+      ctrl,
       trigger,
       op_tx,
       state,
@@ -336,17 +332,18 @@ impl FsWatcher {
       directories: (directories.0.collect(), directories.1.collect()),
       missing: (missing.0.collect(), missing.1.collect()),
       start_time,
-      event_aggregate_handler,
-      event_handler,
+      handlers: Handlers {
+        aggregate: event_aggregate_handler,
+        event: event_handler,
+      },
       done: done_tx,
     });
     if let Err(send_error) = send_result
-      && let WatcherOp::Watch {
-        event_aggregate_handler,
-        ..
-      } = send_error.0
+      && let WatcherOp::Watch { handlers, .. } = send_error.0
     {
-      event_aggregate_handler.on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
+      handlers
+        .aggregate
+        .on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
     }
 
     Box::pin(async move {
@@ -379,17 +376,20 @@ impl FsWatcher {
     }
   }
 
-  /// Pauses the file system watcher, stopping the execution of the event loop.
+  /// Suspend aggregation while continuing to collect and deliver individual events.
   pub fn pause(&self) -> Result<()> {
-    self.paused.store(true, Ordering::Relaxed);
-
+    let _ = self.ctrl.send(Ok(Ctrl::Pause));
     Ok(())
   }
 }
 
-fn spawn_owner_thread(mut inner: FsWatcherInner, mut rx: mpsc::UnboundedReceiver<WatcherOp>) {
+fn spawn_owner_thread(
+  mut inner: FsWatcherInner,
+  executor: Executor,
+  mut rx: mpsc::UnboundedReceiver<WatcherOp>,
+) {
   let owner_loop = async move {
-    let mut closed = false;
+    let mut executor_task = Some(tokio::spawn(executor.run()));
     while let Some(op) = rx.recv().await {
       match op {
         WatcherOp::RefreshFileLink {
@@ -397,15 +397,13 @@ fn spawn_owner_thread(mut inner: FsWatcherInner, mut rx: mpsc::UnboundedReceiver
           is_symlink,
           done,
         } => {
-          let changed = !closed && inner.refresh_file_link(path, is_symlink).await;
+          let changed = executor_task.is_some() && inner.refresh_file_link(path, is_symlink).await;
           let _ = done.send(changed);
         }
-        WatcherOp::Watch {
-          event_aggregate_handler,
-          done,
-          ..
-        } if closed => {
-          event_aggregate_handler.on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
+        WatcherOp::Watch { handlers, done, .. } if executor_task.is_none() => {
+          handlers
+            .aggregate
+            .on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
           drop(done);
         }
         WatcherOp::Watch {
@@ -413,28 +411,20 @@ fn spawn_owner_thread(mut inner: FsWatcherInner, mut rx: mpsc::UnboundedReceiver
           directories,
           missing,
           start_time,
-          event_aggregate_handler,
-          event_handler,
+          handlers,
           done,
         } => {
           inner
-            .watch(
-              files,
-              directories,
-              missing,
-              start_time,
-              event_aggregate_handler,
-              event_handler,
-            )
+            .watch(files, directories, missing, start_time, handlers)
             .await;
           let _ = done.send(());
         }
-        WatcherOp::Close { done } if closed => {
-          let _ = done.send(Ok(()));
-        }
         WatcherOp::Close { done } => {
-          let _ = done.send(inner.close().await);
-          closed = true;
+          let result = match executor_task.take() {
+            Some(task) => inner.close(task).await,
+            None => Ok(()),
+          };
+          let _ = done.send(result);
         }
       }
     }
@@ -457,7 +447,7 @@ impl FsWatcherInner {
     };
     if let Err(error) = self.sync_disk_watcher() {
       self.pending_file_links.insert(path, delta);
-      self.executor.report_error(error);
+      let _ = self.ctrl.send(Err(error));
       return false;
     }
     self.dispatch_delta_followups(delta).await;
@@ -470,8 +460,7 @@ impl FsWatcherInner {
     directories: (Vec<InternedPath>, Vec<InternedPath>),
     missing: (Vec<InternedPath>, Vec<InternedPath>),
     start_time: SystemTime,
-    event_aggregate_handler: Box<dyn EventAggregateHandler + Send>,
-    event_handler: Box<dyn EventHandler + Send>,
+    handlers: Handlers,
   ) {
     self.state.reset();
 
@@ -481,15 +470,19 @@ impl FsWatcherInner {
     {
       Ok(delta) => delta,
       Err(e) => {
-        event_aggregate_handler.on_error(e);
+        handlers.aggregate.on_error(e);
         return;
       }
     };
 
-    self
-      .executor
-      .wait_for_execute(event_aggregate_handler, event_handler)
-      .await;
+    if let Err(error) = self.ctrl.send(Ok(Ctrl::Resume(handlers)))
+      && let Ok(Ctrl::Resume(handlers)) = error.0
+    {
+      handlers
+        .aggregate
+        .on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
+      return;
+    }
 
     self.dispatch_delta_followups(delta).await;
   }
@@ -541,13 +534,14 @@ impl FsWatcherInner {
     }
   }
 
-  async fn close(&mut self) -> Result<()> {
+  async fn close(&mut self, task: tokio::task::JoinHandle<()>) -> Result<()> {
     self.state.manager.close();
     self.disk_watcher.lock().expect("lock disk watcher").close();
-    self.executor.close().await;
+    let _ = self.ctrl.send(Ok(Ctrl::Close));
     self.trigger.lock().expect("should lock trigger").take();
-
-    Ok(())
+    task
+      .await
+      .map_err(|err| rspack_error::error!("Watcher executor failed: {err}"))
   }
 
   async fn prepare_watch(
