@@ -108,6 +108,7 @@ pub struct Chunk {
   filename_template: Option<Filename>,
   css_filename_template: Option<Filename>,
   prevent_integration: bool,
+  prevent_splitting: bool,
   groups: HashSet<ChunkGroupUkey>,
   runtime: RuntimeSpec,
   files: HashSet<String>,
@@ -175,6 +176,15 @@ impl Chunk {
 
   pub fn set_prevent_integration(&mut self, prevent_integration: bool) {
     self.prevent_integration = prevent_integration;
+  }
+
+  /// Whether SplitChunks must preserve this chunk's module grouping.
+  pub fn prevent_splitting(&self) -> bool {
+    self.prevent_splitting
+  }
+
+  pub fn set_prevent_splitting(&mut self, prevent_splitting: bool) {
+    self.prevent_splitting = prevent_splitting;
   }
 
   pub fn id_name_hints(&self) -> &HashSet<String> {
@@ -323,6 +333,7 @@ impl Chunk {
       id: None,
       id_name_hints: Default::default(),
       prevent_integration: false,
+      prevent_splitting: false,
       files: Default::default(),
       auxiliary_files: Default::default(),
       groups: Default::default(),

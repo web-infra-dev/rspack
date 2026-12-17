@@ -110,6 +110,19 @@ impl SplitChunksPlugin {
       .enumerate()
       .map(|(index, module)| (*module, index))
       .collect::<IdentifierMap<_>>();
+    // Only exclude protected placements. The same module may still be split
+    // out of other chunks (e.g. a pages/ chunk excluded from CSS chunking).
+    let artifact = &compilation.build_chunk_graph_artifact;
+    for chunk in artifact
+      .chunk_by_ukey
+      .values()
+      .filter(|c| c.prevent_splitting())
+    {
+      let key = chunk.ukey();
+      for module in artifact.chunk_graph.get_chunk_modules_identifier(&key) {
+        module_chunks[module_indices[module]].remove(&key);
+      }
+    }
     logger.time_end(start);
 
     let chunk_index_map: FxHashMap<ChunkUkey, u32> = {

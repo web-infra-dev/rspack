@@ -501,6 +501,7 @@ impl SplitChunksPlugin {
         .build_chunk_graph_artifact
         .chunk_by_ukey
         .values()
+        .filter(|chunk| !chunk.prevent_splitting())
         .for_each(|chunk| {
         let s = unsafe {
           token.used((
