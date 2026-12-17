@@ -7,6 +7,7 @@ pub(crate) mod engine;
 pub(crate) mod engine_effects;
 pub(crate) mod messages;
 pub(crate) mod symlink_scope;
+pub(crate) mod time_info;
 pub(crate) mod types;
 pub(crate) mod watch_batch;
 
