@@ -142,27 +142,23 @@ impl InitFragmentKey {
         res
       }
       InitFragmentKey::ESMExports => {
-        let mut export_map: Vec<(Atom, ESMExportBinding)> = vec![];
         let mut iter = fragments.into_iter();
         let first = iter
           .next()
           .expect("keyed_fragments should at least have one value");
-        let first = first
+        let mut first = first
           .into_any()
           .downcast::<ESMExportInitFragment>()
           .expect("fragment of InitFragmentKey::ESMExports should be a ESMExportInitFragment");
-        let export_argument = first.exports_argument;
-        let is_circular_module = first.is_circular_module;
-        export_map.extend(first.export_map);
         for fragment in iter {
           let fragment = fragment
             .into_any()
             .downcast::<ESMExportInitFragment>()
             .expect("fragment of InitFragmentKey::ESMExports should be a ESMExportInitFragment");
-          debug_assert_eq!(is_circular_module, fragment.is_circular_module);
-          export_map.extend(fragment.export_map);
+          debug_assert_eq!(first.is_circular_module, fragment.is_circular_module);
+          first.export_map.extend(fragment.export_map);
         }
-        ESMExportInitFragment::new(export_argument, export_map, is_circular_module).boxed()
+        first
       }
       InitFragmentKey::ESMDefaultInterop(_) => fragments
         .into_iter()
