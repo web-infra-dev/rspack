@@ -26,25 +26,27 @@ enum TriggerMessage {
   },
 }
 
+pub(crate) type Trigger = EventTrigger<RecommendedAnalyzer>;
+
 /// Non-blocking bridge from OS watcher callbacks and scanned discoveries into
 /// a dedicated event-processing thread.
 ///
 /// The OS watcher callback hands events over immediately and returns, so slow
 /// JS `ignored` predicates or disk `lstat`s never stall the kernel reader thread
 /// (`IN_Q_OVERFLOW` on Linux).
-pub struct Trigger {
+pub(crate) struct EventTrigger<A> {
   pending: UnboundedSender<TriggerMessage>,
-  pub(crate) analyzer: Arc<RecommendedAnalyzer>,
+  pub(crate) analyzer: Arc<A>,
 }
 
-impl Trigger {
+impl<A: Analyzer> EventTrigger<A> {
   pub fn new(
     manager: Arc<WatcherManager>,
     tx: UnboundedSender<ResolvedEvents>,
     disk_watcher: Option<Arc<OnceLock<Weak<Mutex<DiskWatcher>>>>>,
   ) -> Self {
     let (pending, mut incoming) = unbounded_channel::<TriggerMessage>();
-    let analyzer = Arc::new(RecommendedAnalyzer::default());
+    let analyzer = Arc::new(A::default());
     let processor_analyzer = Arc::clone(&analyzer);
 
     crate::spawn_current_thread_runtime(
@@ -67,7 +69,7 @@ impl Trigger {
                 .and_then(Weak::upgrade);
               if let Some(resolved) = process_watch_event(
                 &manager,
-                &processor_analyzer,
+                processor_analyzer.as_ref(),
                 &path,
                 kind,
                 origin,
