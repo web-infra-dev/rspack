@@ -112,7 +112,7 @@ jobs:
             pnpm run build:js
             if [[ "${{ runner.environment }}" == "self-hosted" ]]; then
               # Watchpack can miss file removals on the bind-mounted workspace.
-              WATCHPACK_POLLING=100 bash scripts/ci/run-linux-test.sh 8 pnpm run test:e2e
+              WATCHPACK_POLLING=100 bash .github/scripts/limit-cpus.sh 8 pnpm run test:e2e
             else
               pnpm run test:e2e
             fi
@@ -188,7 +188,7 @@ jobs:
         if: ${{ inputs.target == 'x86_64-unknown-linux-gnu' }}
         run: |
           if [[ "${{ runner.environment }}" == "self-hosted" ]]; then
-            bash scripts/ci/run-linux-test.sh 4 pnpm run test:ci
+            bash .github/scripts/limit-cpus.sh 4 pnpm run test:ci
           else
             pnpm run test:ci
           fi
