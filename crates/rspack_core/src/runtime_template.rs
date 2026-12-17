@@ -22,7 +22,7 @@ use crate::{
   FakeNamespaceObjectMode, ImportPhase, InitFragment, InitFragmentExt, InitFragmentKey,
   InitFragmentStage, Module, ModuleArgument, ModuleGraph, ModuleGraphCacheArtifact, ModuleId,
   ModuleIdentifier, NormalInitFragment, PathInfo, RuntimeCondition, RuntimeGlobals, RuntimeSpec,
-  UsedName, compile_boolean_matcher_from_lists, contextify, property_access,
+  UsedName, compile_boolean_matcher_from_lists, contextify, property_access, render_comment,
   runtime_globals::{
     RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
     runtime_globals_to_string, runtime_variable_name,
@@ -1234,13 +1234,8 @@ impl ModuleCodeTemplate {
     .collect::<Vec<_>>()
     .join(" | ");
 
-    if content.is_empty() {
-      return String::new();
-    }
-
     let prefix = if used_pathinfo { "/*! " } else { "/* " };
-    let escaped = content.cow_replace("*/", "* /");
-    [prefix, &escaped, " */ "].concat()
+    render_comment(&content, prefix, " */ ")
   }
 
   pub fn module_side_effects_annotation(
