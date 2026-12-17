@@ -91,22 +91,47 @@ fn is_windows_absolute_path(path: &str) -> bool {
 #[inline]
 fn relative_to_context_fast<'a>(context: &str, path: &'a str) -> Option<&'a str> {
   // On Windows a leading slash can be root-relative and '\' is a separator.
-  if !cfg!(unix) || !context.starts_with('/') {
+  if !cfg!(unix) {
     return None;
   }
-  let context = context.trim_end_matches('/');
-  let rest = path.strip_prefix(context)?;
+  let context = context.as_bytes();
+  let path_bytes = path.as_bytes();
+  if context.first() != Some(&b'/') || path_bytes.first() != Some(&b'/') {
+    return None;
+  }
+  let context_len = context
+    .iter()
+    .rposition(|&byte| byte != b'/')
+    .map_or(0, |index| index + 1);
+  let context = &context[..context_len];
+  let rest = path_bytes.strip_prefix(context)?;
   if rest.is_empty() {
-    return Some(rest);
+    return Some(&path[path_bytes.len()..]);
   }
-  let relative = rest.strip_prefix('/')?;
-  if relative
-    .split('/')
-    .any(|component| matches!(component, "" | "." | ".."))
-  {
+  if rest.first() != Some(&b'/') {
     return None;
   }
-  Some(relative)
+  let relative_start = path_bytes.len() - rest.len() + 1;
+  if relative_start >= path_bytes.len() {
+    return None;
+  }
+  let relative_bytes = &path_bytes[relative_start..];
+  let mut segment_start = 0;
+  let mut index = 0;
+  while index <= relative_bytes.len() {
+    if index == relative_bytes.len() || relative_bytes[index] == b'/' {
+      let segment = &relative_bytes[segment_start..index];
+      if segment.is_empty()
+        || (segment.len() == 1 && segment[0] == b'.')
+        || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
+      {
+        return None;
+      }
+      segment_start = index + 1;
+    }
+    index += 1;
+  }
+  Some(&path[relative_start..])
 }
 
 #[inline]
