@@ -123,8 +123,8 @@ impl<'a> IncomingConnectionsByOriginModule<'a> {
   }
 }
 
-// Store one-based IDs so the common Option slot is four bytes. Connection IDs
-// are unique within a graph, so at most one dependency can own u32::MAX.
+// Store nonzero IDs directly. Zero and u32::MAX share a slot value, so only
+// those two IDs need to check the owner. A missing slot always means no connection.
 #[derive(Debug, Default)]
 struct PrimaryConnections {
   ids: rollback::DenseIdOverlayMap<DependencyId, NonZeroU32>,
@@ -135,28 +135,36 @@ struct PrimaryConnections {
 impl PrimaryConnections {
   #[inline]
   fn get(&self, dependency: &DependencyId) -> Option<ModuleGraphConnectionId> {
-    let id = match self.ids.get(dependency) {
-      Some(id) => id.get() - 1,
-      None if self.max_id_owner.as_ref() == Some(dependency) => u32::MAX,
-      None => return None,
-    };
+    let id = self.ids.get(dependency)?.get();
+    if id == u32::MAX {
+      return Some(self.decode_extreme(dependency));
+    }
     Some(id.into())
   }
 
-  fn insert(&mut self, dependency: DependencyId, connection: ModuleGraphConnectionId) {
-    // set_resolved_module only inserts dependencies without a primary connection.
-    if let Some(id) = NonZeroU32::new(connection.wrapping_add(1)) {
-      self.ids.insert(dependency, id);
+  #[cold]
+  fn decode_extreme(&self, dependency: &DependencyId) -> ModuleGraphConnectionId {
+    if self.max_id_owner.as_ref() == Some(dependency) {
+      u32::MAX.into()
     } else {
-      self.max_id_owner = Some(dependency);
+      0.into()
     }
   }
 
+  fn insert(&mut self, dependency: DependencyId, connection: ModuleGraphConnectionId) {
+    if *connection == u32::MAX {
+      self.max_id_owner = Some(dependency);
+    }
+    self.ids.insert(
+      dependency,
+      NonZeroU32::new(*connection).unwrap_or(NonZeroU32::MAX),
+    );
+  }
+
   fn remove(&mut self, dependency: &DependencyId) {
+    self.ids.remove(dependency);
     if self.max_id_owner.as_ref() == Some(dependency) {
       self.max_id_owner = None;
-    } else {
-      self.ids.remove(dependency);
     }
   }
 
@@ -915,7 +923,7 @@ impl ModuleGraph {
       .flatten()
   }
 
-  #[inline]
+  #[inline(always)]
   pub fn connection_by_dependency_id(
     &self,
     dependency_id: &DependencyId,
