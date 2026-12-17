@@ -166,7 +166,9 @@ impl NormalModuleFactory {
     let mut scheme = get_scheme(&raw_request);
     let context_scheme = get_scheme(context.as_str());
     let mut unresolved_resource = raw_request.as_str();
-    if scheme.is_none() {
+    // Only match resources and inline loaders can change the request here.
+    // Empty requests still need the validation below.
+    if scheme.is_none() && (raw_request.is_empty() || raw_request.contains(EXCLAMATION)) {
       let mut request_without_match_resource = raw_request.as_str();
       request_without_match_resource = {
         if let Some((resource, full_matched)) = match_resource(request_without_match_resource) {
