@@ -2,6 +2,7 @@ import util from 'node:util';
 import binding from '@rspack/binding';
 import type { Source } from 'webpack-sources';
 import {
+  type EncodedExtras,
   type EncodeExtrasOptions,
   decodeExtra,
   encodeExtras,
@@ -121,25 +122,134 @@ const knownBuildInfoFields: Set<string> = new Set([
   'buildDependencies',
 ]);
 
-const buildInfoEncodeOptions: EncodeExtrasOptions = {
-  skipKeys: knownBuildInfoFields,
-};
+const lazyExtraDescriptors = new Map<string, PropertyDescriptor>();
+const lazyExtraGetters = new Map<string, () => unknown>();
+const lazyShapeCache = new Map<string, PropertyDescriptorMap>();
+const MAX_LAZY_SHAPE_CACHE = 256;
 
-export const hydrateBuildInfo = (
-  target: binding.BuildInfo,
-  bufferKeys: string[],
-  bufferValues: Buffer[],
-): binding.BuildInfo => {
-  for (let i = 0; i < bufferKeys.length; i++) {
-    Object.defineProperty(target, bufferKeys[i], {
-      value: decodeExtra(bufferValues[i]),
+const getLazyExtraDescriptor = (key: string): PropertyDescriptor => {
+  let desc = lazyExtraDescriptors.get(key);
+  if (desc !== undefined) {
+    return desc;
+  }
+  const getter = function (this: binding.KnownBuildInfo): unknown {
+    const value = decodeExtra(binding.buildInfoGetExtra(this, key));
+    if (Object.isExtensible(this)) {
+      Object.defineProperty(this, key, {
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    return value;
+  };
+  const setter = function (this: binding.KnownBuildInfo, value: unknown) {
+    Object.defineProperty(this, key, {
+      value,
       writable: true,
       enumerable: true,
       configurable: true,
     });
+  };
+  desc = {
+    enumerable: true,
+    configurable: true,
+    get: getter,
+    set: setter,
+  };
+  lazyExtraDescriptors.set(key, desc);
+  lazyExtraGetters.set(key, getter);
+  return desc;
+};
+
+const getLazyShape = (keys: string[]): PropertyDescriptorMap | undefined => {
+  let cacheKey = keys[0];
+  if (cacheKey.includes('\0')) {
+    return undefined;
+  }
+  for (let i = 1; i < keys.length; i++) {
+    const k = keys[i];
+    if (k.includes('\0')) {
+      return undefined;
+    }
+    cacheKey += `\0${k}`;
+  }
+  let shape = lazyShapeCache.get(cacheKey);
+  if (shape !== undefined) {
+    return shape;
+  }
+  shape = Object.create(null) as PropertyDescriptorMap;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    shape[key] = getLazyExtraDescriptor(key);
+  }
+  if (lazyShapeCache.size < MAX_LAZY_SHAPE_CACHE) {
+    lazyShapeCache.set(cacheKey, shape);
+  }
+  return shape;
+};
+
+const installLazyExtraKeys = (target: object, extraKeys: string[]) => {
+  const len = extraKeys.length;
+  if (len === 0) {
+    return;
+  }
+  if (len === 1) {
+    const key = extraKeys[0];
+    Object.defineProperty(target, key, getLazyExtraDescriptor(key));
+    return;
+  }
+  const shape = getLazyShape(extraKeys);
+  if (shape !== undefined) {
+    Object.defineProperties(target, shape);
+    return;
+  }
+  for (let i = 0; i < len; i++) {
+    const key = extraKeys[i];
+    Object.defineProperty(target, key, getLazyExtraDescriptor(key));
+  }
+};
+
+export const hydrateBuildInfo = (
+  target: binding.BuildInfo,
+  extraKeys?: string[],
+): binding.BuildInfo => {
+  if (extraKeys !== undefined) {
+    installLazyExtraKeys(target, extraKeys);
   }
   return target;
 };
+
+const isUntouchedLazyExtra = (
+  source: Record<string, unknown>,
+  key: string,
+): boolean => {
+  const lazyGetter = lazyExtraGetters.get(key);
+  if (lazyGetter === undefined) {
+    return false;
+  }
+  return Object.getOwnPropertyDescriptor(source, key)?.get === lazyGetter;
+};
+
+const buildInfoEncodeOptions: EncodeExtrasOptions = {
+  skipKeys: knownBuildInfoFields,
+};
+
+const buildInfoLazyEncodeOptions: EncodeExtrasOptions = {
+  skipKeys: knownBuildInfoFields,
+  isUntouchedKey: isUntouchedLazyExtra,
+};
+
+export const encodeBuildInfoExtras = (
+  source: Record<string, unknown>,
+): EncodedExtras | undefined =>
+  encodeExtras(
+    source,
+    lazyExtraGetters.size > 0
+      ? buildInfoLazyEncodeOptions
+      : buildInfoEncodeOptions,
+  );
 
 Object.defineProperty(
   binding.KnownBuildInfo.prototype,
@@ -148,9 +258,10 @@ Object.defineProperty(
     enumerable: false,
     configurable: true,
     value(this: binding.BuildInfo) {
-      const encoded = encodeExtras(this, buildInfoEncodeOptions);
+      const encoded = encodeBuildInfoExtras(this);
       binding.buildInfoCommitExtras(
         this,
+        encoded?.keepKeys,
         encoded?.bufferKeys,
         encoded?.bufferValues,
         encoded?.jsonKeys,

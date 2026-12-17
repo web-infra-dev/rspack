@@ -1,12 +1,11 @@
 import binding from '@rspack/binding';
 import * as liteTapable from '@rspack/lite-tapable';
 import { describe, expect, it } from 'rstack/test';
-import { hydrateBuildInfo } from '../src/BuildInfo';
+import { encodeBuildInfoExtras, hydrateBuildInfo } from '../src/BuildInfo';
 import type { Compiler } from '../src/Compiler';
 import { markParallelCompiler } from '../src/loader-runner/parallel';
 import type { Module } from '../src/Module';
 import { createCompilationHooksRegisters } from '../src/taps/compilation';
-import { encodeExtras } from '../src/util/extrasSerializer';
 import {
   COMMIT_CUSTOM_FIELDS_SYMBOL,
   MODULE_BUILD_INFO_SYMBOL,
@@ -109,27 +108,36 @@ describe('registerCompilationBuildModuleTaps buildInfo sync', () => {
 });
 
 describe('hydrateBuildInfo', () => {
-  it('hydrates v8-serialized buffer extras onto target without prototype pollution', () => {
-    const circular: Record<string, unknown> = { name: 'loop' };
-    circular.self = circular;
-    const encoded = encodeExtras({
-      set: new Set(['a', 'b']),
-      big: 9007199254740993n,
-      circular,
+  it('tracks untouched lazy extras via keepKeys and handles overwrite and full deletion', () => {
+    const rawTarget = {} as Record<string, unknown>;
+    const hydrated = hydrateBuildInfo(rawTarget as binding.BuildInfo, [
+      'untouched',
+      'overwritten',
+      'deleted',
+    ]) as Record<string, unknown>;
+
+    expect(Object.keys(hydrated)).toEqual([
+      'untouched',
+      'overwritten',
+      'deleted',
+    ]);
+    // Overwriting triggers lazy setter without calling Rust getter.
+    hydrated.overwritten = 'updated';
+    delete hydrated.deleted;
+
+    const encoded = encodeBuildInfoExtras(hydrated);
+    expect(encoded).toEqual({
+      keepKeys: ['untouched'],
+      bufferKeys: undefined,
+      bufferValues: undefined,
+      jsonKeys: ['overwritten'],
+      jsonValues: ['"updated"'],
     });
-    expect(encoded?.bufferKeys).toEqual(['set', 'big', 'circular']);
 
-    const target = {} as Record<string, unknown>;
-    hydrateBuildInfo(
-      target as binding.BuildInfo,
-      encoded!.bufferKeys!,
-      encoded!.bufferValues!,
-    );
-
-    expect(target.set).toEqual(new Set(['a', 'b']));
-    expect(target.big).toBe(9007199254740993n);
-    expect((target.circular as Record<string, unknown>).self).toBe(
-      target.circular,
-    );
+    // Deleting every custom key returns undefined; commitCustomFieldsToRust still invokes
+    // buildInfoCommitExtras with empty args so Rust clears any previously stored extras.
+    delete hydrated.untouched;
+    delete hydrated.overwritten;
+    expect(encodeBuildInfoExtras(hydrated)).toBeUndefined();
   });
 });

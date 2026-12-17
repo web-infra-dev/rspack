@@ -8,7 +8,7 @@ use std::{
 };
 
 use napi::{
-  Env, JsString, JsValue, Property, PropertyAttributes, Unknown,
+  Either, Env, JsString, JsValue, Property, PropertyAttributes, Unknown,
   bindgen_prelude::{
     Array, BufferSlice, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue,
     ValidateNapiValue,
@@ -108,6 +108,9 @@ static KNOWN_BUILD_INFO_FIELD_NAMES: LazyLock<FxHashSet<&'static str>> = LazyLoc
     "buildDependencies",
   ])
 });
+
+const INLINE_JSON_MAX_ENTRY_BYTES: usize = 512;
+const INLINE_JSON_MAX_TOTAL_BYTES: usize = 1024;
 
 #[napi]
 pub struct KnownBuildInfo {
@@ -252,13 +255,18 @@ fn apply_build_info_extras<'env>(
     }
   }
 
-  let mut buffer_entries: Option<(Vec<JsString<'env>>, Vec<BufferSlice<'env>>)> = None;
+  let mut inline_bytes = 0usize;
+  let mut extra_keys: Option<Vec<JsString<'env>>> = None;
   for (key, value) in extras.iter() {
     if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
       continue;
     }
     match value {
-      SerializedJsValue::Json(json) => {
+      SerializedJsValue::Json(json)
+        if json.len() <= INLINE_JSON_MAX_ENTRY_BYTES
+          && inline_bytes + json.len() <= INLINE_JSON_MAX_TOTAL_BYTES =>
+      {
+        inline_bytes += json.len();
         let parsed: serde_json::Value = serde_json::from_str(json).map_err(|err| {
           napi::Error::from_reason(format!(
             "Failed to deserialize buildInfo extra value for '{key}': {err}"
@@ -269,22 +277,16 @@ fn apply_build_info_extras<'env>(
         let js_val = unsafe { Unknown::from_raw_unchecked(env.raw(), napi_val) };
         build_info.set_property(js_key, js_val)?;
       }
-      SerializedJsValue::Buffer(bytes) => {
-        let (keys, values) = buffer_entries.get_or_insert_with(|| (Vec::new(), Vec::new()));
-        keys.push(env.create_string(key.as_str())?);
-        values.push(BufferSlice::copy_from(env, bytes)?);
+      SerializedJsValue::Json(_) | SerializedJsValue::Buffer(_) => {
+        extra_keys
+          .get_or_insert_with(Vec::new)
+          .push(env.create_string(key.as_str())?);
       }
     }
   }
 
-  if let Some((buffer_keys, buffer_values)) = buffer_entries {
-    crate::js_helpers::hydrate_build_info(
-      env,
-      compiler_id,
-      *build_info,
-      buffer_keys,
-      buffer_values,
-    )?;
+  if let Some(extra_keys) = extra_keys {
+    crate::js_helpers::hydrate_build_info(env, compiler_id, *build_info, Some(extra_keys))?;
   }
 
   Ok(())
@@ -415,12 +417,36 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
   Ok(())
 }
 
+#[napi(ts_args_type = "buildInfo: KnownBuildInfo, key: string")]
+pub fn build_info_get_extra<'env>(
+  env: &'env Env,
+  build_info: Object<'_>,
+  key: String,
+) -> napi::Result<Option<Either<JsString<'env>, BufferSlice<'env>>>> {
+  unsafe {
+    <&KnownBuildInfo>::validate(env.raw(), build_info.raw())?;
+  }
+  let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
+  let this: &mut KnownBuildInfo =
+    unsafe { FromNapiMutRef::from_napi_mut_ref(env.raw(), build_info.raw())? };
+  this.with_ref(|module| {
+    let Some(value) = module.build_info().extras.get(key.as_str()) else {
+      return Ok(None);
+    };
+    match value {
+      SerializedJsValue::Json(json) => Ok(Some(Either::A(env.create_string(json)?))),
+      SerializedJsValue::Buffer(bytes) => Ok(Some(Either::B(BufferSlice::copy_from(env, bytes)?))),
+    }
+  })
+}
+
 #[napi(
-  ts_args_type = "buildInfo: KnownBuildInfo, bufferKeys?: Array<string>, bufferValues?: Array<Buffer>, jsonKeys?: Array<string>, jsonValues?: Array<string>"
+  ts_args_type = "buildInfo: KnownBuildInfo, keepKeys?: Array<string>, bufferKeys?: Array<string>, bufferValues?: Array<Buffer>, jsonKeys?: Array<string>, jsonValues?: Array<string>"
 )]
 pub fn build_info_commit_extras(
   env: &Env,
   build_info: Object<'_>,
+  keep_keys: Option<Vec<String>>,
   buffer_keys: Option<Vec<String>>,
   buffer_values: Option<Vec<BufferSlice<'_>>>,
   json_keys: Option<Vec<String>>,
@@ -479,7 +505,44 @@ pub fn build_info_commit_extras(
   let is_worker = this.worker;
   this.with_mut(|module| {
     let build_info = module.build_result_mut().build_info_mut();
-    if is_worker {
+    if let Some(keep_keys) = keep_keys {
+      if new_extras.is_empty()
+        && keep_keys.len() == build_info.extras.len()
+        && keep_keys
+          .iter()
+          .all(|k| build_info.extras.contains_key(k.as_str()))
+      {
+        return Ok(());
+      }
+      let mut merged = IndexAtomMap::with_capacity(keep_keys.len() + new_extras.len());
+      if is_worker {
+        for key in keep_keys {
+          if let Some(existing) = build_info.extras.get(key.as_str()) {
+            merged.insert(Atom::from(key), existing.clone());
+          }
+        }
+        for (key, value) in new_extras {
+          merged.insert(key, value);
+        }
+        let mut next_extras = Extras::default();
+        next_extras.replace(merged);
+        if build_info.extras == next_extras {
+          return Ok(());
+        }
+        build_info.extras = next_extras;
+        build_info.extras_version = next_build_info_extras_version();
+      } else {
+        for key in keep_keys {
+          if let Some(existing) = build_info.extras.remove(key.as_str()) {
+            merged.insert(Atom::from(key), existing);
+          }
+        }
+        for (key, value) in new_extras {
+          merged.insert(key, value);
+        }
+        build_info.extras.replace(merged);
+      }
+    } else if is_worker {
       let mut next_extras = Extras::default();
       next_extras.replace(new_extras);
       if build_info.extras == next_extras {
@@ -512,9 +575,8 @@ unsafe fn build_info_to_jsobject<'env>(
     let napi_val = ToNapiValue::to_napi_value(env, known)?;
     let mut object = Object::from_raw(env, napi_val);
 
-    type BufferEntries<'e> = Option<(Vec<JsString<'e>>, Vec<BufferSlice<'e>>)>;
-    let (extras_version, buffer_entries) = BUILD_INFO_PROPERTIES_BUFFER.with(
-      |ref_cell| -> napi::Result<(u64, BufferEntries<'env>)> {
+    let (extras_version, extra_keys) = BUILD_INFO_PROPERTIES_BUFFER.with(
+      |ref_cell| -> napi::Result<(u64, Option<Vec<JsString<'env>>>)> {
         let mut properties = ref_cell.borrow_mut();
         properties.clear();
         define_shared_properties::<KnownBuildInfo>(env_wrapper, object, || {
@@ -523,20 +585,25 @@ unsafe fn build_info_to_jsobject<'env>(
           Ok(properties)
         })?;
 
-        let (extras_version, buffer_entries) = val.module.with_local_ref(|module| {
+        let (extras_version, extra_keys) = val.module.with_local_ref(|module| {
           let build_info = module.build_info();
           let extras = &build_info.extras;
           if extras.is_empty() {
             return Ok((build_info.extras_version, None));
           }
           properties.reserve(extras.len() + usize::from(val.module.is_worker()));
-          let mut buffer_entries: BufferEntries<'env> = None;
+          let mut inline_bytes = 0usize;
+          let mut extra_keys: Option<Vec<JsString<'env>>> = None;
           for (key, value) in extras.iter() {
             if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
               continue;
             }
             match value {
-              SerializedJsValue::Json(json) => {
+              SerializedJsValue::Json(json)
+                if json.len() <= INLINE_JSON_MAX_ENTRY_BYTES
+                  && inline_bytes + json.len() <= INLINE_JSON_MAX_TOTAL_BYTES =>
+              {
+                inline_bytes += json.len();
                 let parsed: serde_json::Value = serde_json::from_str(json).map_err(|err| {
                   napi::Error::from_reason(format!(
                     "Failed to deserialize buildInfo extra value for '{key}': {err}"
@@ -550,14 +617,14 @@ unsafe fn build_info_to_jsobject<'env>(
                     .with_value(&js_val),
                 );
               }
-              SerializedJsValue::Buffer(bytes) => {
-                let (keys, values) = buffer_entries.get_or_insert_with(|| (Vec::new(), Vec::new()));
-                keys.push(env_wrapper.create_string(key.as_str())?);
-                values.push(BufferSlice::copy_from(env_wrapper, bytes)?);
+              SerializedJsValue::Json(_) | SerializedJsValue::Buffer(_) => {
+                extra_keys
+                  .get_or_insert_with(Vec::new)
+                  .push(env_wrapper.create_string(key.as_str())?);
               }
             }
           }
-          Ok((build_info.extras_version, buffer_entries))
+          Ok((build_info.extras_version, extra_keys))
         })?;
         if val.module.is_worker() {
           // Install the worker-scoped Assets wrapper before exposing buildInfo so
@@ -576,17 +643,16 @@ unsafe fn build_info_to_jsobject<'env>(
           );
         }
         object.define_properties(&properties)?;
-        Ok((extras_version, buffer_entries))
+        Ok((extras_version, extra_keys))
       },
     )?;
 
-    if let Some((buffer_keys, buffer_values)) = buffer_entries {
+    if let Some(extra_keys) = extra_keys {
       crate::js_helpers::hydrate_build_info(
         env_wrapper,
         val.module.compiler_id,
         object,
-        buffer_keys,
-        buffer_values,
+        Some(extra_keys),
       )?;
     }
 
