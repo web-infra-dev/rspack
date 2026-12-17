@@ -22,11 +22,30 @@ export default defineConfig({
             const shared = Array.from(compilation.modules).find(
               (module) => filename(module) === 'shared.js',
             )!;
-            const incoming =
-              compilation.moduleGraph.getIncomingConnections(shared);
-            expect(
-              incoming.map((edge) => filename(edge.originModule)).sort(),
-            ).toEqual(['cycle.js', 'index.js', 'other.js']);
+            const graph = compilation.moduleGraph;
+            const parents = (module: Module) =>
+              graph
+                .getIncomingConnections(module)
+                .map((edge) => filename(edge.originModule));
+            expect(parents(shared).sort()).toEqual([
+              'cycle.js',
+              'index.js',
+              'other.js',
+            ]);
+
+            // Any parent may win, but the issuer chain must reach the entry.
+            const visited = new Set<string>();
+            let current = shared;
+            for (;;) {
+              const issuer = graph.getIssuer(current);
+              if (!issuer) break;
+              const id = current.identifier();
+              expect(visited.has(id)).toBe(false);
+              visited.add(id);
+              expect(parents(current)).toContain(filename(issuer));
+              current = issuer;
+            }
+            expect(filename(current)).toBe('index.js');
           });
         });
       },

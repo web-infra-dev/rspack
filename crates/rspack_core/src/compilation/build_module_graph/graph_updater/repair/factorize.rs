@@ -12,7 +12,7 @@ use crate::{
   BoxModule, DependencyRef, FactorizeInfo, ImportPhase, Module, ModuleFactoryCreateData,
   ModuleIdentifier, ModuleLayer, ModuleRef, NormalModule, Resolve,
   dependency::DependencyType,
-  normal_module_factory::{Factorized, ModuleClaim},
+  normal_module_factory::Factorized,
   utils::task_loop::{BackgroundResult, Continuation, Task, TaskResult, TaskType},
 };
 
@@ -99,7 +99,7 @@ impl Task<TaskContext> for FactorizeTask {
 
     let outcome = match module {
       Factorized::Resolved(id) => Outcome::Resolved(id),
-      Factorized::Claimed(id, issuer) => Outcome::Dispatched { id, issuer },
+      Factorized::Claimed(id) => Outcome::Claimed(id),
       Factorized::Created(None) => Outcome::Unresolved,
       Factorized::Created(Some(module))
         if skip_side_effect_free_esm_import_side_effect_dependencies(
@@ -114,20 +114,17 @@ impl Task<TaskContext> for FactorizeTask {
           && module.is::<NormalModule>()
         {
           let id = module.identifier();
-          match registry.claim(id, original_module_identifier) {
-            ModuleClaim::New => {
+          if registry.is_resolved(id) {
+            Outcome::Resolved(id)
+          } else {
+            if registry.try_claim(id) {
               *next = Some(Box::new(BuildTask {
                 shared: self.shared,
                 module,
                 force_build: false,
               }));
-              Outcome::Dispatched {
-                id,
-                issuer: original_module_identifier,
-              }
             }
-            ModuleClaim::Claimed(issuer) => Outcome::Dispatched { id, issuer },
-            ModuleClaim::Resolved => Outcome::Resolved(id),
+            Outcome::Claimed(id)
           }
         } else {
           Outcome::Module(module)
@@ -161,10 +158,7 @@ enum Outcome {
   Skipped,
   Module(BoxModule),
   Resolved(ModuleIdentifier),
-  Dispatched {
-    id: ModuleIdentifier,
-    issuer: Option<ModuleIdentifier>,
-  },
+  Claimed(ModuleIdentifier),
 }
 
 #[derive(Debug)]
@@ -208,7 +202,7 @@ impl Task<TaskContext> for FactorizeResultTask {
     }
 
     let module_graph = artifact.get_module_graph_mut();
-    let (module_identifier, module, issuer) = match outcome {
+    let (module_identifier, module) = match outcome {
       Outcome::Resolved(id) => {
         set_resolved_module(module_graph, original_module_identifier, dependencies, id)?;
         if from_unlazy {
@@ -216,12 +210,8 @@ impl Task<TaskContext> for FactorizeResultTask {
         }
         return Ok(Vec::new());
       }
-      Outcome::Module(module) => (
-        module.identifier(),
-        Some(module),
-        original_module_identifier,
-      ),
-      Outcome::Dispatched { id, issuer } => (id, None, issuer),
+      Outcome::Module(module) => (module.identifier(), Some(module)),
+      Outcome::Claimed(id) => (id, None),
       Outcome::Unresolved | Outcome::Skipped => {
         tracing::trace!("Module factorization {outcome:?}: {:?}", dependencies[0]);
         for dep in dependencies {
@@ -245,7 +235,7 @@ impl Task<TaskContext> for FactorizeResultTask {
     };
     if add.module.is_none() {
       // Only the edge needs to be merged. No separate scheduling step.
-      add.run(context, issuer)
+      add.run(context)
     } else {
       Ok(vec![Box::new(add)])
     }

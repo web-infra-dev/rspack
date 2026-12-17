@@ -23,17 +23,12 @@ impl Task<TaskContext> for AddTask {
     TaskType::Main
   }
   async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
-    let issuer = self.original_module_identifier;
-    self.run(context, issuer)
+    self.run(context)
   }
 }
 
 impl AddTask {
-  pub(super) fn run(
-    self,
-    context: &mut TaskContext,
-    issuer: Option<ModuleIdentifier>,
-  ) -> TaskResult<TaskContext> {
+  pub(super) fn run(self, context: &mut TaskContext) -> TaskResult<TaskContext> {
     let Self {
       original_module_identifier,
       module,
@@ -64,7 +59,9 @@ impl AddTask {
       .is_none();
     if added {
       let mut mgm = ModuleGraphModule::new(module_identifier);
-      mgm.set_issuer_if_unset(issuer);
+      // The first incoming edge processed by the writer determines the
+      // issuer, even if a different worker claimed the build.
+      mgm.set_issuer_if_unset(original_module_identifier);
       graph.add_module_graph_module(mgm);
       context
         .exports_info_artifact

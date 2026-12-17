@@ -3,9 +3,8 @@ use std::{
   sync::{Arc, LazyLock, OnceLock, UniqueArc},
 };
 
-use dashmap::mapref::entry::Entry;
 use memchr::{memchr, memmem, memrchr};
-use rspack_collections::IdentifierDashMap;
+use rspack_collections::IdentifierDashSet;
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
 use rspack_loader_runner::{
@@ -120,34 +119,14 @@ fn record_resolve_dependencies(
 /// Each issuer still runs the factory hooks and tracks its own dependencies.
 #[derive(Debug, Default)]
 pub(crate) struct ModuleRegistry {
-  issuers: IdentifierDashMap<Option<ModuleIdentifier>>,
+  claimed: IdentifierDashSet,
   requests: FxDashMap<RequestKey, ResolvedRequest>,
   resolved: [OnceLock<ModuleIdentifier>; 32],
 }
 
-pub(crate) enum ModuleClaim {
-  New,
-  Claimed(Option<ModuleIdentifier>),
-  Resolved,
-}
-
 impl ModuleRegistry {
-  pub(crate) fn claim(
-    &self,
-    id: ModuleIdentifier,
-    issuer: Option<ModuleIdentifier>,
-  ) -> ModuleClaim {
-    if self.is_resolved(id) {
-      return ModuleClaim::Resolved;
-    }
-    match self.issuers.entry(id) {
-      // Another edge can reach the writer before the one that won the build.
-      Entry::Occupied(entry) => ModuleClaim::Claimed(*entry.get()),
-      Entry::Vacant(entry) => {
-        entry.insert(issuer);
-        ModuleClaim::New
-      }
-    }
+  pub(crate) fn try_claim(&self, id: ModuleIdentifier) -> bool {
+    self.claimed.insert(id)
   }
 
   fn slot(&self, id: ModuleIdentifier) -> &OnceLock<ModuleIdentifier> {
@@ -158,7 +137,7 @@ impl ModuleRegistry {
     self.slot(id).get_or_init(|| id);
   }
 
-  fn is_resolved(&self, id: ModuleIdentifier) -> bool {
+  pub(crate) fn is_resolved(&self, id: ModuleIdentifier) -> bool {
     self.slot(id).get() == Some(&id)
   }
 }
@@ -173,7 +152,7 @@ pub struct NormalModuleFactory {
 pub(crate) enum Factorized {
   Created(Option<BoxModule>),
   Resolved(ModuleIdentifier),
-  Claimed(ModuleIdentifier, Option<ModuleIdentifier>),
+  Claimed(ModuleIdentifier),
 }
 
 #[async_trait::async_trait]
@@ -811,9 +790,9 @@ module.exports = "data:,";
           return Ok(Factorized::Resolved(id));
         }
         // A worker already owns the build, but the writer may still need
-        // this edge for lazy re-exports. Preserve the first issuer.
-        if let Some(issuer) = reuse.issuers.get(&id) {
-          return Ok(Factorized::Claimed(id, *issuer));
+        // this edge for lazy re-exports.
+        if reuse.claimed.contains(&id) {
+          return Ok(Factorized::Claimed(id));
         }
       }
       NormalModule::new(
