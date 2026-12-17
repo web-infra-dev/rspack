@@ -161,6 +161,7 @@ pub fn stringify_dynamic_chunk_map<F>(
   f: F,
   chunks: &FxIndexSet<ChunkUkey>,
   chunk_map: &FxIndexMap<ChunkUkey, &Chunk>,
+  maps: &mut Vec<String>,
 ) -> ConcatenationPart<'static>
 where
   F: Fn(&Chunk) -> Option<String>,
@@ -198,7 +199,9 @@ where
       for (_, value) in entries.iter_mut() {
         *value = rspack_util::json_stringify_str(value);
       }
-      let map = stringify_map(entries);
+      // The map is passed in by the caller so it is built once, not on every call.
+      let map = format!("m{}", maps.len());
+      maps.push(stringify_map(entries));
       if use_id {
         format!("({map}[chunkId] || chunkId)")
       } else {

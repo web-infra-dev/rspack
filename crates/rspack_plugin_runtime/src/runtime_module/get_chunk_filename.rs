@@ -351,6 +351,7 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
       hash.map(|hash| render_hash(placeholder, hash))
     };
 
+    let mut maps = Vec::new();
     let dynamic_url = if let Some(dynamic_filename) = &dynamic_filename {
       let chunks = chunk_filenames
         .iter()
@@ -377,14 +378,21 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
               |c| c.name_for_filename_template().map(str::to_owned),
               &chunks,
               &chunk_map,
+              &mut maps,
             ),
             PlaceholderKind::Runtime => stringify_dynamic_chunk_map(
               |c| Some(c.runtime().as_str().to_string()),
               &chunks,
               &chunk_map,
+              &mut maps,
             ),
             PlaceholderKind::ChunkHash | PlaceholderKind::ContentHash => {
-              stringify_dynamic_chunk_map(|c| chunk_hash(c, placeholder), &chunks, &chunk_map)
+              stringify_dynamic_chunk_map(
+                |c| chunk_hash(c, placeholder),
+                &chunks,
+                &chunk_map,
+                &mut maps,
+              )
             }
             _ => return None,
           })
@@ -474,7 +482,10 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
                         .map(|(filename, chunk_ids)| stringify_static_chunk_map(filename, chunk_ids))
                         .join("\n"),
       "_has_static_urls": !static_urls.is_empty(),
-      "_dynamic_url": dynamic_url
+      "_dynamic_url": dynamic_url,
+      "_map_params": (0..maps.len()).map(|i| format!("m{i}")).join(", "),
+      "_maps": maps.join(", "),
+      "_has_maps": !maps.is_empty()
     })))?;
 
     Ok(source)
