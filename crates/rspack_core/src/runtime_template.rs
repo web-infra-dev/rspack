@@ -953,12 +953,19 @@ impl ModuleCodeTemplate {
   }
 
   pub fn render_exports_argument(&mut self, exports_argument: ExportsArgument) -> String {
+    self
+      .render_exports_argument_str(exports_argument)
+      .to_owned()
+  }
+
+  pub(crate) fn render_exports_argument_str(
+    &mut self,
+    exports_argument: ExportsArgument,
+  ) -> &'static str {
     self.runtime_requirements.insert(RuntimeGlobals::EXPORTS);
     match exports_argument {
-      ExportsArgument::Exports => "exports".to_string(),
-      ExportsArgument::RspackExports => self
-        .render_runtime_variable(&RuntimeVariable::Exports)
-        .to_string(),
+      ExportsArgument::Exports => "exports",
+      ExportsArgument::RspackExports => self.render_runtime_variable(&RuntimeVariable::Exports),
     }
   }
 
