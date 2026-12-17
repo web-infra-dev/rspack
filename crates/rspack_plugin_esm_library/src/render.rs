@@ -687,9 +687,9 @@ var {} = {{}};
           }
         }
       }
-      stmt.push_str(" } from \"");
-      stmt.push_str(&from_str);
-      stmt.push_str("\";\n");
+      stmt.push_str(" } from ");
+      stmt.push_str(&rspack_util::json_stringify_str(&from_str));
+      stmt.push_str(";\n");
       slot.re_exports.add(RawStringSource::from(stmt));
     }
 

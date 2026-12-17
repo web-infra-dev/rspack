@@ -1,0 +1,28 @@
+```mjs title=data.mjs
+// ./data.js
+const value = 42;
+
+
+export { value as "a-b" };
+
+```
+
+```mjs title=main.mjs
+import { "a-b" as external_data_mjs_a_b } from "./data.mjs";
+
+// data
+
+// ./index.js
+
+
+const result = external_data_mjs_a_b + 1;
+
+it("should bind a string-named external import to a valid local", async () => {
+  const mod = await import(/* webpackIgnore: true */ "./main.mjs");
+
+  expect(mod.result).toBe(43);
+});
+
+export { result };
+
+```

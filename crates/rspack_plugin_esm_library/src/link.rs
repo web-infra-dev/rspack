@@ -2143,9 +2143,21 @@ var {} = {{}};
                   );
                 }
               }
-              ModuleInfo::Concatenated(_) => {
-                let local_name = if symbol_binding.ids.is_empty() {
-                  symbol_binding.render().into()
+              ModuleInfo::Concatenated(info) => {
+                // A namespace backed by a property-selected external and a
+                // default interop accessor both denote expressions, not locals.
+                let symbol = &symbol_binding.symbol;
+                let is_external_property = info.namespace_object_name.as_ref() == Some(symbol)
+                  && module_graph
+                    .module_by_identifier(&symbol_binding.module)
+                    .and_then(|m| m.downcast_ref::<ExternalModule>())
+                    .and_then(ExternalModule::try_get_request)
+                    .is_some_and(|request| request.has_rest());
+                let local_name = if symbol_binding.ids.is_empty()
+                  && info.interop_default_access_name.as_ref() != Some(symbol)
+                  && !is_external_property
+                {
+                  symbol_binding.symbol
                 } else {
                   let ref_chunk_link = link.get_mut_unwrap(&ref_chunk);
                   let new_name = ref_chunk_link.name_allocator.find_new_name(&name, &[]);
