@@ -1219,20 +1219,23 @@ impl ModuleCodeTemplate {
       self.compiler_options.output.pathinfo,
       PathInfo::Bool(true) | PathInfo::String(_)
     );
-    let content = if used_pathinfo {
-      vec![
-        comment_options.message,
-        comment_options.request,
-        comment_options.chunk_name,
-      ]
+    let request = if used_pathinfo {
+      comment_options.request
     } else {
-      vec![comment_options.message, comment_options.chunk_name]
-    }
-    .iter()
-    .filter_map(|&item| item)
-    .map(|item| contextify(self.compiler_options.context.as_path(), item))
-    .collect::<Vec<_>>()
-    .join(" | ");
+      None
+    };
+    let content = [comment_options.message, request, comment_options.chunk_name]
+      .into_iter()
+      .flatten()
+      .map(|item| contextify(self.compiler_options.context.as_path(), item))
+      .reduce(|mut content, item| {
+        const SEPARATOR: &str = " | ";
+        content.reserve(SEPARATOR.len() + item.len());
+        content.push_str(SEPARATOR);
+        content.push_str(&item);
+        content
+      })
+      .unwrap_or_default();
 
     if content.is_empty() {
       return String::new();
