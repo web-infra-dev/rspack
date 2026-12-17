@@ -1,5 +1,6 @@
 pub(crate) mod native;
 pub(crate) mod poll;
+pub(crate) mod reduce_plan;
 
 use std::sync::Arc;
 #[cfg(feature = "testing")]

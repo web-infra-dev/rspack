@@ -5,10 +5,14 @@ use notify::{
   event::{ModifyKind, RenameMode},
 };
 use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap};
+use rspack_util::fx_hash::FxHashSet;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
 
-use super::{EventSink, OsEvent, WatchEventSource};
+use super::{
+  EventSink, OsEvent, WatchEventSource,
+  reduce_plan::{PlannedWatch, reduce_plan},
+};
 use crate::{
   FsEventKind,
   graph::{DirId, OsWatchId},
@@ -58,22 +62,39 @@ impl RouterState {
 
 /// Native OS watch adapter backed by `notify::RecommendedWatcher`.
 ///
-/// Phase 1 registers each acquired directory directly (`NonRecursive`).
-/// Milestone 3 extends `flush_plan()` with `reduce_plan` merging on macOS/Windows.
+/// When `watch_limit` is configured (macOS/Windows default: `Some(100)`),
+/// `flush_plan()` folds excess directory watches via [`reduce_plan`] into
+/// recursive OS watches; otherwise each acquired directory is registered
+/// individually (`NonRecursive`).
 pub(crate) struct NativeEventSource {
   watcher: Option<RecommendedWatcher>,
   sink: EventSink,
   router: Arc<Mutex<RouterState>>,
   watches: SlotMap<OsWatchId, NativeWatchEntry>,
   /// Refcount per watched physical directory path so multiple `DirId`s sharing a
-  /// watched path share a single underlying OS watch.
+  /// watched path share a single underlying OS watch in direct mode.
   watched_refcounts: InternedPathMap<usize>,
   pending_acquire: Vec<OsWatchId>,
   pending_release: Vec<PendingRelease>,
+  watch_limit: Option<usize>,
+  plan_dirty: bool,
+  active_os_watches: InternedPathMap<RecursiveMode>,
+  covered_by_recursive: FxHashSet<OsWatchId>,
 }
+
+const DEFAULT_REDUCE_PLAN_LIMIT: Option<usize> = if cfg!(any(target_os = "macos", target_os = "windows"))
+{
+  Some(100)
+} else {
+  None
+};
 
 impl NativeEventSource {
   pub(crate) fn new(sink: EventSink) -> Self {
+    Self::with_watch_limit(sink, DEFAULT_REDUCE_PLAN_LIMIT)
+  }
+
+  pub(crate) fn with_watch_limit(sink: EventSink, watch_limit: Option<usize>) -> Self {
     let router = Arc::new(Mutex::new(RouterState::default()));
     let router_for_cb = Arc::clone(&router);
     let sink_for_cb = Arc::clone(&sink);
@@ -83,6 +104,7 @@ impl NativeEventSource {
         Ok(event) => route_notify_event(event, &router_for_cb, sink_for_cb.as_ref()),
         Err(err) => {
           tracing::error!(target: "rspack_watcher::fs_event", "file watcher error: {err:?}");
+          (sink_for_cb)(OsEvent::RescanAll);
         }
       },
       config,
@@ -97,6 +119,10 @@ impl NativeEventSource {
       watched_refcounts: InternedPathMap::default(),
       pending_acquire: Vec::new(),
       pending_release: Vec::new(),
+      watch_limit,
+      plan_dirty: false,
+      active_os_watches: InternedPathMap::default(),
+      covered_by_recursive: FxHashSet::default(),
     }
   }
 
@@ -201,6 +227,204 @@ impl NativeEventSource {
       }
     }
   }
+
+  fn sync_router_from_watches(&self) {
+    let mut router = self.router.lock().expect("router lock poisoned");
+    router.canonical_to_dirs.clear();
+    for entry in self.watches.values() {
+      router.insert(entry.canonical_path.clone(), entry.dir_id);
+      if entry.logical_path != entry.canonical_path {
+        router.insert(entry.logical_path.clone(), entry.dir_id);
+      }
+    }
+  }
+
+  fn flush_reduced_plan(&mut self, limit: usize) -> rspack_error::Result<()> {
+    if !self.plan_dirty {
+      return Ok(());
+    }
+    self.plan_dirty = false;
+    self.sync_router_from_watches();
+
+    let mut by_logical: InternedPathMap<Vec<OsWatchId>> = InternedPathMap::default();
+    for (id, entry) in &self.watches {
+      by_logical
+        .entry(entry.logical_path.clone())
+        .or_default()
+        .push(id);
+    }
+
+    let mut desired: InternedPathMap<(RecursiveMode, Vec<OsWatchId>)> = InternedPathMap::default();
+    let mut new_covered = FxHashSet::default();
+    if !by_logical.is_empty() {
+      let planned = reduce_plan(by_logical.into_iter().collect(), limit, |p| {
+        std::fs::symlink_metadata(os_dir_path(p).as_ref())
+          .is_ok_and(|meta| meta.file_type().is_symlink())
+      });
+      for PlannedWatch {
+        root,
+        recursive,
+        items,
+      } in &planned
+      {
+        let mode = if *recursive {
+          RecursiveMode::Recursive
+        } else {
+          RecursiveMode::NonRecursive
+        };
+        let entry = desired.entry(root.clone()).or_insert((mode, Vec::new()));
+        if *recursive {
+          entry.0 = RecursiveMode::Recursive;
+        }
+        for (id, _) in items {
+          if *recursive {
+            new_covered.insert(*id);
+          }
+          entry.1.push(*id);
+        }
+      }
+
+      #[cfg(target_os = "macos")]
+      {
+        let rec_roots: Vec<InternedPath> = desired
+          .iter()
+          .filter_map(|(path, (mode, _))| {
+            (*mode == RecursiveMode::Recursive).then_some(path.clone())
+          })
+          .collect();
+        let has_rec_ancestor = |path: &InternedPath| {
+          path.as_path().ancestors().skip(1).any(|anc| {
+            let norm = normalize_dir_path(&InternedPath::from(anc));
+            rec_roots.contains(&norm)
+          })
+        };
+        for PlannedWatch {
+          root,
+          recursive,
+          items,
+        } in &planned
+        {
+          if *recursive {
+            if let Some(p_root) = owner_path(root)
+              && &p_root != root
+              && !has_rec_ancestor(&p_root)
+            {
+              desired
+                .entry(p_root)
+                .or_insert((RecursiveMode::NonRecursive, Vec::new()));
+            }
+          } else {
+            for (id, _) in items {
+              if let Some(entry) = self.watches.get(*id) {
+                for parent in &entry.parent_watches {
+                  if !has_rec_ancestor(parent) {
+                    desired
+                      .entry(parent.clone())
+                      .or_insert((RecursiveMode::NonRecursive, Vec::new()));
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    let Some(mut watcher) = self.watcher.take() else {
+      self.covered_by_recursive = new_covered;
+      return Ok(());
+    };
+
+    let mut installed_fallbacks: InternedPathMap<()> = InternedPathMap::default();
+    let mut first_err: Option<rspack_error::Error> = None;
+
+    for (path, (mode, member_ids)) in &desired {
+      if self.active_os_watches.get(path) == Some(mode) {
+        continue;
+      }
+      if self.active_os_watches.contains_key(path) {
+        let _ = watcher.unwatch(os_dir_path(path).as_std_path());
+      }
+      match watcher.watch(os_dir_path(path).as_std_path(), *mode) {
+        Ok(()) => {
+          self.active_os_watches.insert(path.clone(), *mode);
+        }
+        Err(err) => {
+          if *mode == RecursiveMode::Recursive {
+            for id in member_ids {
+              new_covered.remove(id);
+              let Some(entry) = self.watches.get(*id) else {
+                continue;
+              };
+              let target = &entry.logical_path;
+              if let Err(fallback_err) =
+                watcher.watch(os_dir_path(target).as_std_path(), RecursiveMode::NonRecursive)
+              {
+                let gone = matches!(
+                  fallback_err.kind,
+                  notify::ErrorKind::PathNotFound | notify::ErrorKind::Io(_)
+                );
+                (self.sink)(OsEvent::DirError {
+                  dir_id: entry.dir_id,
+                  gone,
+                });
+                if first_err.is_none() {
+                  first_err = Some(rspack_error::error!(fallback_err.to_string()));
+                }
+              } else {
+                installed_fallbacks.insert(target.clone(), ());
+                self
+                  .active_os_watches
+                  .insert(target.clone(), RecursiveMode::NonRecursive);
+              }
+            }
+          } else if !member_ids.is_empty() {
+            let gone = matches!(
+              err.kind,
+              notify::ErrorKind::PathNotFound | notify::ErrorKind::Io(_)
+            );
+            for id in member_ids {
+              if let Some(entry) = self.watches.get(*id) {
+                (self.sink)(OsEvent::DirError {
+                  dir_id: entry.dir_id,
+                  gone,
+                });
+              }
+            }
+            if first_err.is_none() {
+              first_err = Some(rspack_error::error!(err.to_string()));
+            }
+          }
+        }
+      }
+    }
+
+    let stale_paths: Vec<InternedPath> = self
+      .active_os_watches
+      .keys()
+      .filter(|path| !desired.contains_key(*path) && !installed_fallbacks.contains_key(*path))
+      .cloned()
+      .collect();
+    for path in stale_paths {
+      self.active_os_watches.remove(&path);
+      if let Err(err) = watcher.unwatch(os_dir_path(&path).as_std_path())
+        && !matches!(err.kind, notify::ErrorKind::WatchNotFound)
+      {
+        tracing::warn!(
+          target: "rspack_watcher::event_source",
+          path = ?path,
+          "failed to unwatch stale path: {err:?}"
+        );
+      }
+    }
+
+    self.watcher = Some(watcher);
+    self.covered_by_recursive = new_covered;
+    match first_err {
+      Some(err) => Err(err),
+      None => Ok(()),
+    }
+  }
 }
 
 impl WatchEventSource for NativeEventSource {
@@ -231,28 +455,39 @@ impl WatchEventSource for NativeEventSource {
       parent_watches,
       active: false,
     });
-    self.pending_acquire.push(id);
+    if self.watch_limit.is_some() {
+      self.plan_dirty = true;
+    } else {
+      self.pending_acquire.push(id);
+    }
     id
   }
 
   fn release(&mut self, id: OsWatchId) {
     if let Some(entry) = self.watches.remove(id) {
-      self.pending_release.push(PendingRelease {
-        dir_id: entry.dir_id,
-        logical_path: entry.logical_path,
-        canonical_path: entry.canonical_path,
-        parent_watches: entry.parent_watches,
-        active: entry.active,
-      });
+      if self.watch_limit.is_some() {
+        self.plan_dirty = true;
+      } else {
+        self.pending_release.push(PendingRelease {
+          dir_id: entry.dir_id,
+          logical_path: entry.logical_path,
+          canonical_path: entry.canonical_path,
+          parent_watches: entry.parent_watches,
+          active: entry.active,
+        });
+      }
     }
   }
 
   #[cfg(feature = "testing")]
-  fn is_covered_by_recursive(&self, _id: OsWatchId) -> bool {
-    false
+  fn is_covered_by_recursive(&self, id: OsWatchId) -> bool {
+    self.covered_by_recursive.contains(&id)
   }
 
   fn flush_plan(&mut self) -> rspack_error::Result<()> {
+    if let Some(limit) = self.watch_limit {
+      return self.flush_reduced_plan(limit);
+    }
     let acquires = std::mem::take(&mut self.pending_acquire);
     let mut first_err = None;
     for id in acquires {
@@ -275,6 +510,9 @@ impl WatchEventSource for NativeEventSource {
   fn close(&mut self) {
     self.pending_acquire.clear();
     self.pending_release.clear();
+    self.plan_dirty = false;
+    self.active_os_watches.clear();
+    self.covered_by_recursive.clear();
     self.watches.clear();
     self.watched_refcounts.clear();
     self
@@ -288,7 +526,11 @@ impl WatchEventSource for NativeEventSource {
 
   #[cfg(feature = "testing")]
   fn watched_paths(&self) -> Vec<InternedPath> {
-    self.watched_refcounts.keys().cloned().collect()
+    if self.watch_limit.is_some() {
+      self.active_os_watches.keys().cloned().collect()
+    } else {
+      self.watched_refcounts.keys().cloned().collect()
+    }
   }
 }
 
