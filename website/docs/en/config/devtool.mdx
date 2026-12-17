@@ -19,29 +19,6 @@ type Devtool =
 
 - **Default:** `cheap-module-source-map` in development mode and `false` in production mode
 
-## Source maps by asset type
-
-Set `devtool` to an array of `{ type, use }` entries to choose a source map mode for each asset type. This example writes separate `.map` files for JavaScript and embeds source maps in CSS.
-
-```js filename="rspack.config.mjs"
-export default {
-  devtool: [
-    { type: 'javascript', use: 'source-map' },
-    { type: 'css', use: 'inline-source-map' },
-  ],
-};
-```
-
-Each entry sets `use` to a devtool mode or `false` to disable source maps. The `type` field selects the output files it applies to.
-
-- `javascript` matches `.js`, `.mjs`, and `.cjs` files.
-- `css` matches `.css` files.
-- `all` matches both JavaScript and CSS files.
-
-For each type, Rspack uses the last matching entry. For example, place an `all` entry first and a `css` entry second to override the mode for CSS. A type with no matching entry gets no source maps. In an array, `eval` modes apply only to JavaScript.
-
-When Rspack embeds CSS in JavaScript (for example, with `exportType: 'style'`), the CSS text includes a source map only if the CSS mode uses the `inline` modifier.
-
 ## Recommended configurations
 
 The following examples use `process.env.NODE_ENV` to distinguish development from production.
@@ -107,6 +84,29 @@ export default {
 `hidden-source-map` only removes the reference from the bundle; it does not encrypt or protect the `.map` file. Unless you explicitly intend to publish your source code, do not deploy production `.map` files to a publicly accessible web server or CDN. Upload them to an access-controlled error monitoring service instead.
 :::
 
+## By asset type \{#source-maps-by-asset-type}
+
+Set `devtool` to an array to choose different source map modes for JavaScript and CSS. For example, the following configuration uses `eval-source-map` for JavaScript and generates separate `.map` files for CSS.
+
+```js filename="rspack.config.mjs"
+export default {
+  devtool: [
+    { type: 'javascript', use: 'eval-source-map' },
+    { type: 'css', use: 'source-map' },
+  ],
+};
+```
+
+In each entry, `type` selects the files and `use` sets the source map mode. Set `use` to `false` to disable source maps for the selected files.
+
+- `javascript` matches `.js`, `.mjs`, and `.cjs` files.
+- `css` matches `.css` files.
+- `all` matches both JavaScript and CSS files, but [`eval`](#eval) modes apply only to JavaScript.
+
+If several entries apply to the same file type, Rspack uses the last one. For example, set a default mode with `all`, then add a `css` entry to override it for CSS. If no entry applies, Rspack skips source maps for that file type.
+
+If you embed CSS in JavaScript, for example with `exportType: 'style'`, the CSS text includes a source map only when you choose a CSS mode with the `inline` modifier, such as `inline-source-map`.
+
 ## Common values
 
 The following table compares the mapping precision, output format, and typical use of common values.
@@ -129,9 +129,11 @@ Without modifiers, `source-map` emits a separate `.map` file with line and colum
 
 ### `eval`
 
-Wraps each module in `eval()`. When combined with `source-map` as `eval-source-map`, each module's source map is written to its `eval()` as a Data URL. This avoids combining source maps at the chunk level and improves rebuild performance. This modifier is normally used only in development.
+The `eval` modifier wraps each JavaScript module in `eval()`. With `eval-source-map`, Rspack embeds each module's source map in its `eval()` call as a Data URL. This avoids combining source maps at the chunk level and improves rebuild performance. This modifier is normally used only in development.
 
 Using `devtool: 'eval'` by itself does not generate a source map. Instead, a `//# sourceURL` comment gives each module a readable name. This identifies the module but cannot map generated code back to the original source.
+
+CSS does not support `eval` or modes that start with `eval-`. If you use `eval-source-map` for JavaScript, you can [configure `devtool` by asset type](#source-maps-by-asset-type) to use `source-map` for CSS.
 
 ### `inline`
 
