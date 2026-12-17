@@ -28,7 +28,7 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(crate) enum EventOrigin {
   Disk { appeared: bool },
-  Linked(std::time::SystemTime),
+  Linked(Option<std::time::SystemTime>),
   Injected,
   Scan,
 }
@@ -122,8 +122,15 @@ pub(crate) async fn process_watch_event(
       if aliases.is_empty() {
         return primary;
       }
-      let Some(mtime) = crate::time::disk_mtime(path) else {
-        return primary;
+      let mtime = match os_dir_path(path).metadata() {
+        Ok(meta) => {
+          let Some(time) = crate::time::metadata_mtime(&meta) else {
+            return primary;
+          };
+          Some(time)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return primary,
       };
       let mut linked = Vec::new();
       for alias in aliases {
@@ -230,7 +237,7 @@ async fn process_accepted_event(
 
   let explicit_remove = kind == FsEventKind::Remove && !matches!(origin, EventOrigin::Disk { .. });
   let initial_missing = explicit_remove && matches!(origin, EventOrigin::Scan);
-  let classified = classify_event(manager, &target, kind, origin, initial_missing);
+  let classified = classify_event(manager, &target, kind, initial_missing);
   let now = current_time();
 
   let (effective_kind, replaced_on_disk, entry) = match classified {
@@ -292,11 +299,7 @@ async fn process_accepted_event(
         .as_ref()
         .and_then(FileLink::watched_target)
         .and_then(DirectoryWatcher::owner);
-      let link_changed = dw.update_link(&manager.links, path, link_target);
-      if link_changed {
-        // A replacement can carry the same mtime as the link it displaced.
-        dw.clear_file(path, FileRecord::clear_present);
-      }
+      dw.update_link(&manager.links, path, entry.is_symlink, link_target);
       parent
     });
     if let (Some(disk), Some(dir)) = (disk_watcher, parent) {
@@ -364,7 +367,6 @@ fn classify_event(
   manager: &WatcherManager,
   target: &EventTarget<'_>,
   kind: FsEventKind,
-  origin: EventOrigin,
   initial_missing: bool,
 ) -> ClassifiedEvent {
   let Some(meta) = std::fs::symlink_metadata(os_dir_path(target.path).as_ref()).ok() else {
@@ -389,7 +391,7 @@ fn classify_event(
   ClassifiedEvent::Present {
     kind: effective_kind,
     replaced_on_disk,
-    entry: PresentEntry::from_metadata(target.path, meta, origin),
+    entry: PresentEntry::from_metadata(target.path, meta),
   }
 }
 

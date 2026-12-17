@@ -14,7 +14,8 @@ use napi::{
   },
 };
 use rspack_core::{
-  CompilationAssets, CompilerId, Extras, FreezeLock, ModuleIdentifier, WeakBindingCell,
+  CompilationAssets, CompilerId, Extras, FreezeLock, ModuleIdentifier, SerializedJsValue,
+  WeakBindingCell,
 };
 use rspack_napi::unknown_to_json_value;
 use rustc_hash::FxHashSet;
@@ -250,11 +251,19 @@ fn apply_build_info_extras(
   }
 
   for (key, value) in extras.iter() {
-    if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key) {
+    if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
       continue;
     }
-    let js_key = env.create_string(key)?;
-    let napi_val = unsafe { ToNapiValue::to_napi_value(env.raw(), value)? };
+    let SerializedJsValue::Json(json) = value else {
+      continue;
+    };
+    let parsed: serde_json::Value = serde_json::from_str(json).map_err(|err| {
+      napi::Error::from_reason(format!(
+        "Failed to deserialize buildInfo extra value for '{key}': {err}"
+      ))
+    })?;
+    let js_key = env.create_string(key.as_str())?;
+    let napi_val = unsafe { ToNapiValue::to_napi_value(env.raw(), &parsed)? };
     let js_val = unsafe { Unknown::from_raw_unchecked(env.raw(), napi_val) };
     build_info.set_property(js_key, js_val)?;
   }
@@ -421,7 +430,11 @@ unsafe fn build_info_to_jsobject<'env>(
                 let js_key = env.create_string(&name)?;
                 let value = object.get_property::<JsString, Unknown>(js_key)?;
                 if let Some(json_value) = unknown_to_json_value(value)? {
-                  extras.insert(name, json_value);
+                  extras.insert_serialize(name, &json_value).map_err(|err| {
+                    napi::Error::from_reason(format!(
+                      "Failed to serialize buildInfo extra value: {err}"
+                    ))
+                  })?;
                 }
               }
             }
@@ -465,14 +478,22 @@ unsafe fn build_info_to_jsobject<'env>(
         }
         properties.reserve(extras.len() + usize::from(val.module.is_worker()));
         for (key, value) in extras.iter() {
-          if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key) {
+          if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
             continue;
           }
-          let napi_val = ToNapiValue::to_napi_value(env, value)?;
+          let SerializedJsValue::Json(json) = value else {
+            continue;
+          };
+          let parsed: serde_json::Value = serde_json::from_str(json).map_err(|err| {
+            napi::Error::from_reason(format!(
+              "Failed to deserialize buildInfo extra value for '{key}': {err}"
+            ))
+          })?;
+          let napi_val = ToNapiValue::to_napi_value(env, &parsed)?;
           let js_val = Unknown::from_raw_unchecked(env, napi_val);
           properties.push(
             Property::new()
-              .with_name(env_wrapper, env_wrapper.create_string(key)?)?
+              .with_name(env_wrapper, env_wrapper.create_string(key.as_str())?)?
               .with_value(&js_val),
           );
         }
