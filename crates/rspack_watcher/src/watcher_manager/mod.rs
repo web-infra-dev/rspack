@@ -292,21 +292,30 @@ impl WatcherManager {
 
   // A newly created symlink may have been a missing target or an unresolved
   // ancestor on the previous resolution, so it need not be a known hop.
-  pub(crate) fn file_link_subscribers(&self, path: &InternedPath) -> FxHashSet<LogicalPath> {
+  pub(crate) fn link_subscribers(
+    &self,
+    path: &InternedPath,
+    is_symlink: bool,
+  ) -> (FxHashSet<LogicalPath>, FxHashSet<LogicalPath>) {
+    let mut directories = FxHashSet::default();
     let mut files = FxHashSet::default();
     if let Some(parent) = DirectoryWatcher::owner(path)
       && let Some(dw) = self.get(&parent)
     {
       files.extend(dw.entry_subscribers().file_logical_paths(path));
+      directories.extend(dw.entry_subscribers().directory_hop_logical_paths(path));
     }
     let norm = normalize_dir_path(path);
     let descendants = self.collect_descendant_dws(&norm);
     for dir in std::iter::once(&norm).chain(&descendants) {
       if let Some(dw) = self.directories.get(dir) {
         files.extend(dw.entry_subscribers().all_file_logical_paths());
+        if is_symlink {
+          directories.extend(dw.logical_directories());
+        }
       }
     }
-    files
+    (files, directories)
   }
 
   pub(crate) fn is_subtree_swept(&self, norm: &InternedPath) -> bool {
