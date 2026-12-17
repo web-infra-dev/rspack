@@ -14,8 +14,6 @@ export default defineConfig({
     rules: [
       {
         test: /value\.js$/,
-        // Only 'shared' reaches the issuer condition. 'rewrite' can reuse
-        // resolution while afterResolve still runs for all three issuers.
         resourceQuery: /^$/,
         issuer: /child\.js$/,
         type: 'asset/source',

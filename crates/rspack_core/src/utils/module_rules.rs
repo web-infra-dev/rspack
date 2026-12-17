@@ -85,19 +85,6 @@ pub async fn module_rules_matcher<'ctx>(
   ctx: &MatchContext<'ctx>,
   matched_rules: &mut ModuleRuleEffectIndices,
 ) -> Result<()> {
-  match_module_rules(rules, ctx, matched_rules)
-    .await
-    .map(|_| ())
-}
-
-// A synchronous match can be replayed for another issuer when it never
-// consulted an issuer condition. Track only rules actually visited.
-pub(crate) async fn match_module_rules<'ctx>(
-  rules: &[ModuleRule],
-  ctx: &MatchContext<'ctx>,
-  matched_rules: &mut ModuleRuleEffectIndices,
-) -> Result<bool> {
-  let mut reusable = true;
   enum RuleList<'a> {
     All(&'a [ModuleRule]),
     OneOf(&'a [ModuleRule]),
@@ -115,12 +102,9 @@ pub(crate) async fn match_module_rules<'ctx>(
       continue;
     };
     *rest = tail;
-    let matched = match match_conditions_sync(rule, ctx, &resource_data, &mut reusable) {
+    let matched = match match_conditions_sync(rule, ctx, &resource_data) {
       Some(result) => result?,
-      None => {
-        reusable = false;
-        match_conditions_async(rule, ctx, &resource_data).await?
-      }
+      None => match_conditions_async(rule, ctx, &resource_data).await?,
     };
     if !matched {
       continue;
@@ -147,7 +131,7 @@ pub(crate) async fn match_module_rules<'ctx>(
       pending.push(RuleList::All(children));
     }
   }
-  Ok(reusable)
+  Ok(())
 }
 
 macro_rules! ensure_sync_matched {
@@ -196,7 +180,6 @@ fn match_conditions_sync<'ctx>(
   module_rule: &ModuleRule,
   ctx: &MatchContext<'ctx>,
   resource_data: &MatchResource<'ctx>,
-  reusable: &mut bool,
 ) -> Option<Result<bool>> {
   let matcher = &module_rule.matcher;
   if let Some(test_rule) = &matcher.rspack_resource {
@@ -259,12 +242,10 @@ fn match_conditions_sync<'ctx>(
   }
 
   if let Some(issuer_rule) = &matcher.issuer {
-    *reusable = false;
     ensure_sync_matched!(check_optional_sync(issuer_rule, ctx.issuer.map(Into::into),));
   }
 
   if let Some(issuer_layer_rule) = &matcher.issuer_layer {
-    *reusable = false;
     ensure_sync_matched!(check_optional_sync(
       issuer_layer_rule,
       ctx.issuer_layer.map(Into::into),
