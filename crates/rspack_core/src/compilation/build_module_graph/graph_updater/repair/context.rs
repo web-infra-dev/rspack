@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use rspack_collections::{IdentifierDashSet, IdentifierMap};
+use rspack_collections::IdentifierMap;
 use rspack_fs::{IntermediateFileSystem, WritableFileSystem};
 use rspack_tasks::CURRENT_COMPILER_CONTEXT;
 use rustc_hash::FxHashMap as HashMap;
 
-use super::BuildModuleGraphArtifact;
+use super::{BuildModuleGraphArtifact, factorize::FreshGraphScheduler};
 use crate::{
   BuildContext, BuildMeta, Compilation, CompilerPlatform, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportsInfoArtifact, ModuleExecutorHandle, ModuleFactory,
@@ -14,16 +14,9 @@ use crate::{
   module_graph::ModuleGraph,
 };
 
-/// Only a fresh graph can schedule a build without consulting existing nodes.
-#[derive(Debug)]
-pub(crate) struct WorkerBuilds {
-  pub claimed: IdentifierDashSet,
-  pub cache: Option<ModuleBuildCache>,
-}
-
 #[derive(Debug)]
 pub struct TaskContext {
-  pub(crate) worker_builds: Option<Arc<WorkerBuilds>>,
+  pub(crate) fresh_graph_scheduler: Option<Arc<FreshGraphScheduler>>,
   pub build_context: Arc<BuildContext>,
   pub buildtime_plugin_driver: SharedPluginDriver,
   pub intermediate_fs: Arc<dyn IntermediateFileSystem>,
@@ -65,7 +58,7 @@ impl TaskContext {
     module_executor: Option<ModuleExecutorHandle>,
   ) -> Self {
     Self {
-      worker_builds: None,
+      fresh_graph_scheduler: None,
       build_context: Arc::new(BuildContext {
         compiler_id: compilation.compiler_id(),
         compilation_id: compilation.id(),

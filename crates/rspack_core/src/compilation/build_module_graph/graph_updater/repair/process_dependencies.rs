@@ -22,11 +22,17 @@ impl Task<TaskContext> for ProcessDependenciesTask {
   }
 
   async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
+    self.run(context)
+  }
+}
+
+impl ProcessDependenciesTask {
+  pub(super) fn run(self, context: &mut TaskContext) -> TaskResult<TaskContext> {
     let Self {
       original_module_identifier,
       dependencies,
       from_unlazy,
-    } = *self;
+    } = self;
     let mut sorted_dependencies = HashMap::default();
 
     // First mark all dependencies as added
@@ -101,7 +107,7 @@ impl Task<TaskContext> for ProcessDependenciesTask {
         })
         .clone();
       res.push(Box::new(FactorizeTask {
-        worker_builds: context.worker_builds.clone(),
+        fresh_graph_scheduler: context.fresh_graph_scheduler.clone(),
         build_context: context.build_context.clone(),
         module_factory,
         original_module_identifier: Some(module.identifier()),

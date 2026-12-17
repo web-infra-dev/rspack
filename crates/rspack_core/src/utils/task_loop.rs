@@ -58,65 +58,68 @@ impl<Ctx: 'static> dyn Task<Ctx> {
   }
 }
 
-struct Completion<Ctx> {
-  result: TaskResult<Ctx>,
-  // Count the whole chain once, even if it publishes multiple results.
-  finished: bool,
+enum WorkerMessage<Ctx> {
+  /// The worker has more work to do after publishing these tasks.
+  TasksReady(Vec<Box<dyn Task<Ctx>>>),
+  /// Each chain reports one final result, including on cancellation.
+  ChainFinished(TaskResult<Ctx>),
 }
 
-struct Workers<Ctx> {
-  sender: UnboundedSender<Completion<Ctx>>,
+struct WorkerState<Ctx> {
+  sender: UnboundedSender<WorkerMessage<Ctx>>,
   cancelled: AtomicBool,
 }
 
 const MAX_BATCH_SIZE: usize = 4;
-type Batch<Ctx> = SmallVec<[Box<dyn Task<Ctx>>; MAX_BATCH_SIZE]>;
+type TaskBatch<Ctx> = SmallVec<[Box<dyn Task<Ctx>>; MAX_BATCH_SIZE]>;
 
 struct TaskLoop<Ctx> {
-  batch_threshold: usize,
-  workers: Arc<Workers<Ctx>>,
-  receiver: UnboundedReceiver<Completion<Ctx>>,
-  pending: usize,
+  batching_threshold: usize,
+  worker_state: Arc<WorkerState<Ctx>>,
+  receiver: UnboundedReceiver<WorkerMessage<Ctx>>,
+  pending_chains: usize,
 }
 
 impl<Ctx: 'static> TaskLoop<Ctx> {
   fn new() -> Self {
     let (sender, receiver) = mpsc::unbounded_channel();
     Self {
-      batch_threshold: tokio::runtime::Handle::try_current()
+      batching_threshold: tokio::runtime::Handle::try_current()
         .map_or(1, |handle| handle.metrics().num_workers())
         * MAX_BATCH_SIZE,
-      workers: Arc::new(Workers {
+      worker_state: Arc::new(WorkerState {
         sender,
         cancelled: AtomicBool::new(false),
       }),
       receiver,
-      pending: 0,
+      pending_chains: 0,
     }
   }
 
   async fn receive(&mut self) -> TaskResult<Ctx> {
     // A ready result should not consume Tokio's cooperative budget. Yielding
     // here can leave the only graph writer queued behind its own producers.
-    let completion = match self.receiver.try_recv() {
-      Ok(completion) => completion,
+    let message = match self.receiver.try_recv() {
+      Ok(message) => message,
       Err(_) => self.receiver.recv().await.expect("task loop owns a sender"),
     };
-    if completion.finished {
-      self.pending -= 1;
+    match message {
+      WorkerMessage::TasksReady(tasks) => Ok(tasks),
+      WorkerMessage::ChainFinished(result) => {
+        self.pending_chains -= 1;
+        result
+      }
     }
-    completion.result
   }
 
   async fn run(&mut self, ctx: &mut Ctx, mut ready: Vec<Box<dyn Task<Ctx>>>) -> Result<()> {
     // The channel already orders worker results. Only locally generated
     // main tasks need a stack, to finish each chain before the next result.
-    let mut stack = Vec::new();
+    let mut main_tasks = Vec::new();
     loop {
-      self.schedule(ready, &mut stack);
-      ready = if let Some(task) = stack.pop() {
+      ready = if let Some(task) = self.schedule(ready, &mut main_tasks) {
         task.main_run(ctx).await?
-      } else if self.pending > 0 {
+      } else if self.pending_chains > 0 {
         self.receive().await?
       } else {
         return Ok(());
@@ -124,16 +127,28 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
     }
   }
 
-  fn schedule(&mut self, tasks: Vec<Box<dyn Task<Ctx>>>, stack: &mut Vec<Box<dyn Task<Ctx>>>) {
+  /// Dispatch background work and return the next task for the graph writer.
+  fn schedule(
+    &mut self,
+    mut tasks: Vec<Box<dyn Task<Ctx>>>,
+    main_tasks: &mut Vec<Box<dyn Task<Ctx>>>,
+  ) -> Option<Box<dyn Task<Ctx>>> {
+    // Most worker messages contain a single graph update.
+    if tasks.len() == 1
+      && let Some(task) = tasks.pop_if(|t| matches!(t.get_task_type(), TaskType::Main))
+    {
+      return Some(task);
+    }
+
     // A batch polls synchronous work serially. Keep siblings independent
     // until there is at least a full batch of outstanding work per worker.
-    let mut batch = Batch::new();
+    let mut batch = TaskBatch::new();
     for task in tasks.into_iter().rev() {
       match task.get_task_type() {
-        TaskType::Main => stack.push(task),
+        TaskType::Main => main_tasks.push(task),
         TaskType::Background => {
           batch.push(task);
-          if self.pending < self.batch_threshold || batch.len() == MAX_BATCH_SIZE {
+          if self.pending_chains < self.batching_threshold || batch.len() == MAX_BATCH_SIZE {
             self.spawn(std::mem::take(&mut batch));
           }
         }
@@ -142,17 +157,18 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
     if !batch.is_empty() {
       self.spawn(batch);
     }
+    main_tasks.pop()
   }
 
-  fn spawn(&mut self, mut batch: Batch<Ctx>) {
-    self.pending += batch.len();
-    let workers = self.workers.clone();
+  fn spawn(&mut self, mut batch: TaskBatch<Ctx>) {
+    self.pending_chains += batch.len();
+    let worker_state = self.worker_state.clone();
     rspack_tasks::spawn_in_compiler_context(task::unconstrained(
       async move {
         if batch.len() == 1 {
-          run_worker(batch.pop().expect("one task"), &workers).await;
+          worker_state.run_chain(batch.pop().expect("one task")).await;
         } else {
-          join_all(batch.into_iter().map(|task| run_worker(task, &workers))).await;
+          join_all(batch.into_iter().map(|task| worker_state.run_chain(task))).await;
         }
       }
       .in_current_span(),
@@ -160,28 +176,27 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
   }
 }
 
-// Continue a trailing background task on the same worker. Publish preceding
-// tasks first so a factorization always reaches the writer before its build.
-async fn run_worker<Ctx: 'static>(mut task: Box<dyn Task<Ctx>>, workers: &Workers<Ctx>) {
-  loop {
-    let mut result = if workers.cancelled.load(Ordering::Acquire) {
-      Ok(Vec::new())
-    } else {
-      task.background_run().await
+impl<Ctx: 'static> WorkerState<Ctx> {
+  // Publish preceding tasks before continuing with the trailing background
+  // task so the writer always sees a factorization before its build result.
+  async fn run_chain(&self, mut task: Box<dyn Task<Ctx>>) {
+    let result = loop {
+      if self.cancelled.load(Ordering::Acquire) {
+        break Ok(Vec::new());
+      }
+      let mut tasks = match task.background_run().await {
+        Ok(tasks) => tasks,
+        Err(error) => break Err(error),
+      };
+      let Some(next) = tasks.pop_if(|t| matches!(t.get_task_type(), TaskType::Background)) else {
+        break Ok(tasks);
+      };
+      if !tasks.is_empty() && self.sender.send(WorkerMessage::TasksReady(tasks)).is_err() {
+        return;
+      }
+      task = next;
     };
-    let next = result
-      .as_mut()
-      .ok()
-      .and_then(|tasks| tasks.pop_if(|task| matches!(task.get_task_type(), TaskType::Background)));
-    let completion = Completion {
-      result,
-      finished: next.is_none(),
-    };
-    if workers.sender.send(completion).is_err() {
-      return;
-    }
-    let Some(next) = next else { return };
-    task = next;
+    let _ = self.sender.send(WorkerMessage::ChainFinished(result));
   }
 }
 
@@ -195,9 +210,12 @@ pub async fn run_task_loop<Ctx: 'static>(
   if result.is_err() {
     // Release tasks waiting on the failed graph before waiting for loaders.
     // Do not schedule any further graph work from their completion results.
-    task_loop.workers.cancelled.store(true, Ordering::Release);
+    task_loop
+      .worker_state
+      .cancelled
+      .store(true, Ordering::Release);
     on_error(ctx);
-    while task_loop.pending > 0 {
+    while task_loop.pending_chains > 0 {
       let _ = task_loop.receive().await;
     }
   }
