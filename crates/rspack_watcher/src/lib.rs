@@ -1,5 +1,6 @@
 mod analyzer;
 mod context_links;
+mod directory_links;
 mod directory_watcher;
 mod disk_watcher;
 mod events;
@@ -574,7 +575,7 @@ impl FsWatcherInner {
       if self.state.manager.follow_symlinks {
         let result =
           disk_watcher.watch_with_external(watch_patterns, self.state.manager.links.watch_dirs());
-        disk_watcher.sync_directory_links(&self.state.manager);
+        disk_watcher.sync_directory_links(&self.state.manager.directory_links);
         result
       } else {
         disk_watcher.watch(watch_patterns)

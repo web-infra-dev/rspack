@@ -257,8 +257,12 @@ fn attach_discovered_children(
     }
     let (prev_exists, was_initial, rescan_self, attach_events, nested_subdirs) = {
       let mut child = manager.watcher_mut(&child_dir);
-      child.separate_link_watch = crate::SEPARATE_LINK_WATCHES
-        && link_target.is_some_and(|target| !next_ancestry.as_slice().contains(&target));
+      if crate::SEPARATE_LINK_WATCHES {
+        child.set_directory_link(
+          &manager.directory_links,
+          link_target.filter(|target| !next_ancestry.as_slice().contains(target)),
+        );
+      }
       let prev_exists = child.exists_on_disk;
       let was_initial = child.scan().is_initial();
       let turned_nested = child.attach_parent_context(dir.clone());

@@ -45,3 +45,7 @@ path = "../rspack_watcher_testing/tests/context_directory_symlinks.rs"
 [[test]]
 name = "macos_directory_link_watches"
 path = "../rspack_watcher_testing/tests/macos/directory_link_watches.rs"
+
+[[test]]
+name = "macos_directory_link_roots"
+path = "../rspack_watcher_testing/tests/macos/directory_link_roots.rs"

@@ -5,12 +5,15 @@ use notify::{
   event::{ModifyKind, RenameMode},
 };
 use rspack_paths::{
-  AssertUtf8, InternedPath, InternedPathIndexSet, InternedPathMap, InternedPathSet,
+  AssertUtf8, InternedPath, InternedPathIndexSet, InternedPathMap, InternedPathSet, Utf8Path,
 };
 #[cfg(test)]
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
-use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
+use crate::{
+  FsEventKind, WatchPattern, analyzer::Analyzer, directory_links::DirectoryLinkIndex, trigger,
+  watcher_manager::*,
+};
 
 const DIRECTORY_LINK_WATCH: u64 = 1;
 
@@ -53,8 +56,7 @@ impl DiskWatcher {
         trigger: Arc::clone(&trigger),
         config: config.clone(),
         watcher: None,
-        paths: Default::default(),
-        deferred: Default::default(),
+        roots: Default::default(),
       })
     });
     DiskWatcher {
@@ -81,31 +83,9 @@ impl DiskWatcher {
     )
   }
 
-  pub(crate) fn sync_directory_links(&mut self, manager: &WatcherManager) {
-    if let Some(links) = &mut self.directory_links
-      && let Some(watcher) = &mut links.watcher
-    {
-      let active = |dir: &InternedPath| {
-        manager
-          .get(dir)
-          .is_some_and(|dw| dw.separate_link_watch && dw.nested_watching && dw.exists_on_disk)
-      };
-      links.paths.retain(|dir| {
-        if active(dir) {
-          return true;
-        }
-        if let Err(error) = watcher.unwatch(os_dir_path(dir).as_std_path()) {
-          tracing::warn!(?dir, %error, "failed to unwatch directory symlink");
-        }
-        false
-      });
-      for dir in std::mem::take(&mut links.deferred) {
-        if active(&dir)
-          && let Err(error) = links.watch(&dir)
-        {
-          tracing::warn!(?dir, %error, "failed to retry directory symlink watch");
-        }
-      }
+  pub(crate) fn sync_directory_links(&mut self, links: &DirectoryLinkIndex) {
+    if let Some(watches) = &mut self.directory_links {
+      watches.sync(links.roots());
     }
   }
 
@@ -249,54 +229,71 @@ fn watch_primary(
   result
 }
 
-// FSEvents keys registrations by canonical path. Keep logical link roots
-// separate so they cannot replace a file link's physical parent watch.
+// Keep the physical roots separate from primary watches. FSEvents merges
+// registrations by canonical path, even when they have different modes.
 struct DirectoryLinkWatches {
   trigger: Arc<trigger::Trigger>,
   config: notify::Config,
   watcher: Option<RecommendedWatcher>,
-  paths: InternedPathIndexSet,
-  deferred: InternedPathSet,
+  roots: InternedPathIndexSet,
 }
 
 impl DirectoryLinkWatches {
   fn defer_last(&mut self) -> notify::Result<bool> {
-    let (Some(watcher), Some(dir)) = (&mut self.watcher, self.paths.last()) else {
+    let (Some(watcher), Some(root)) = (&mut self.watcher, self.roots.last()) else {
       return Ok(false);
     };
-    watcher.unwatch(os_dir_path(dir).as_std_path())?;
+    watcher.unwatch(os_dir_path(root).as_std_path())?;
     tracing::warn!(
-      ?dir,
-      "deferring directory symlink watch at the system watch limit"
+      ?root,
+      "deferring directory link root at the system watch limit"
     );
-    self
-      .deferred
-      .insert(self.paths.pop().expect("watched directory"));
+    self.roots.pop();
     Ok(true)
   }
 
-  fn watch(&mut self, dir: &InternedPath) -> notify::Result<()> {
-    if self.paths.contains(dir) {
-      return Ok(());
+  fn sync(&mut self, desired: InternedPathSet) {
+    if desired.is_empty() {
+      self.watcher = None;
+      self.roots.clear();
+      return;
     }
     let watcher = match &mut self.watcher {
       Some(watcher) => watcher,
-      slot @ None => slot.insert(DiskWatcher::create_watcher(
-        self.config.clone(),
-        Arc::clone(&self.trigger),
-      )?),
-    };
-    let config =
-      WatchPathConfig::new(RecursiveMode::Recursive).with_user_data(DIRECTORY_LINK_WATCH);
-    if let Err(error) = watcher.watch_with(os_dir_path(dir).as_std_path(), config) {
-      if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
-        self.deferred.insert(dir.clone());
+      slot @ None => {
+        match DiskWatcher::create_watcher(self.config.clone(), Arc::clone(&self.trigger)) {
+          Ok(watcher) => slot.insert(watcher),
+          Err(error) => {
+            tracing::warn!(%error, "failed to create directory link watcher");
+            return;
+          }
+        }
       }
-      return Err(error);
+    };
+    for root in &desired {
+      if self.roots.contains(root) {
+        continue;
+      }
+      let config =
+        WatchPathConfig::new(RecursiveMode::Recursive).with_user_data(DIRECTORY_LINK_WATCH);
+      if let Err(error) = watcher.watch_with(os_dir_path(root).as_std_path(), config) {
+        tracing::warn!(?root, %error, "failed to watch directory link root");
+        return;
+      }
+      self.roots.insert(root.clone());
     }
-    self.deferred.remove(dir);
-    self.paths.insert(dir.clone());
-    Ok(())
+    self.roots.retain(|root| {
+      if desired.contains(root) {
+        return true;
+      }
+      if let Err(error) = watcher.unwatch(os_dir_path(root).as_std_path())
+        && !matches!(error.kind, notify::ErrorKind::WatchNotFound)
+      {
+        tracing::warn!(?root, %error, "failed to unwatch directory link root");
+        return true;
+      }
+      false
+    });
   }
 }
 
@@ -307,12 +304,11 @@ impl crate::scan::DirWatchHook for std::sync::Mutex<DiskWatcher> {
       .expect("lock disk watcher")
       .watch_additional(dirs.iter().cloned());
   }
-  fn watch_directory_link(&self, dir: &InternedPath) {
-    if let Some(links) = &mut self.lock().expect("lock disk watcher").directory_links
-      && let Err(error) = links.watch(dir)
-    {
-      tracing::warn!(?dir, %error, "failed to watch directory symlink");
-    }
+  fn watch_directory_links(&self, links: &DirectoryLinkIndex) {
+    self
+      .lock()
+      .expect("lock disk watcher")
+      .sync_directory_links(links);
   }
   fn watch_dirs(&self, dirs: &[InternedPath]) {
     if crate::USE_DIRECTORY_WATCHES {
@@ -340,12 +336,7 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::Trigger) {
   }
 
   let from_directory_link = event.user_data() == Some(DIRECTORY_LINK_WATCH);
-  for (index, path) in event
-    .paths
-    .into_iter()
-    .map(|p| InternedPath::from(p.assert_utf8()))
-    .enumerate()
-  {
+  for (index, path) in event.paths.into_iter().enumerate() {
     let kind = match event.kind {
       EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
         FsEventKind::Create
@@ -370,12 +361,22 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::Trigger) {
         event.kind,
         EventKind::Modify(ModifyKind::Name(RenameMode::Any))
       );
-    // Content writes cannot change which ancestor directory exists.
-    // Invalidate before filtering so suppressed events still refresh watch coverage.
-    if !matches!(event.kind, EventKind::Modify(ModifyKind::Data(_))) {
-      trigger.analyzer.invalidate_path(&path);
+    let dispatch = |path: &InternedPath| {
+      // Invalidate before filtering so suppressed events still refresh watch coverage.
+      if !matches!(event.kind, EventKind::Modify(ModifyKind::Data(_))) {
+        trigger.analyzer.invalidate_path(path);
+      }
+      trigger.on_disk_event(path, kind, appeared, from_directory_link);
+    };
+    if from_directory_link {
+      if let Some(physical) = Utf8Path::from_path(&path) {
+        for logical in trigger.directory_links.logical_paths(physical) {
+          dispatch(&logical);
+        }
+      }
+    } else {
+      dispatch(&InternedPath::from(path.assert_utf8()));
     }
-    trigger.on_disk_event(&path, kind, appeared, from_directory_link);
   }
 }
 

@@ -27,7 +27,7 @@ pub struct DirectoryWatcher {
   dir_subscribers: DirectorySubscribers,
   entry_subscribers: EntrySubscriberTable,
   pub nested_watching: bool,
-  pub(crate) separate_link_watch: bool,
+  pub(crate) directory_link: Option<Box<crate::directory_links::DirectoryLink>>,
   pub exists_on_disk: bool,
   pub last_watch_event: u64,
   observed_dir_time: Option<FileTime>,
@@ -56,7 +56,7 @@ impl DirectoryWatcher {
       dir_subscribers: DirectorySubscribers::default(),
       entry_subscribers: EntrySubscriberTable::default(),
       nested_watching: false,
-      separate_link_watch: false,
+      directory_link: None,
       last_watch_event: 0,
       observed_dir_time: None,
       links: None,
@@ -134,6 +134,7 @@ impl DirectoryWatcher {
 
   pub fn set_nested_watching(&mut self, flag: bool) -> bool {
     if !flag {
+      self.directory_link = None;
       self.links = None;
     }
     std::mem::replace(&mut self.nested_watching, flag) != flag
@@ -153,7 +154,7 @@ impl DirectoryWatcher {
 
   pub(crate) fn clear_parent_context(&mut self) {
     self.parent_context = None;
-    self.separate_link_watch = false;
+    self.directory_link = None;
   }
 
   pub(crate) fn mark_exists_on_disk(&mut self, exists: bool) {

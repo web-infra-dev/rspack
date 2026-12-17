@@ -33,6 +33,7 @@ enum TriggerMessage {
 /// JS `ignored` predicates or disk `lstat`s never stall the kernel reader thread
 /// (`IN_Q_OVERFLOW` on Linux).
 pub struct Trigger {
+  pub(crate) directory_links: Arc<crate::directory_links::DirectoryLinkIndex>,
   pending: UnboundedSender<TriggerMessage>,
   pub(crate) analyzer: Arc<RecommendedAnalyzer>,
 }
@@ -46,6 +47,7 @@ impl Trigger {
     let (pending, mut incoming) = unbounded_channel::<TriggerMessage>();
     let analyzer = Arc::new(RecommendedAnalyzer::default());
     let processor_analyzer = Arc::clone(&analyzer);
+    let directory_links = Arc::clone(&manager.directory_links);
 
     crate::spawn_current_thread_runtime(
       "rspack-fs-event-filter",
@@ -96,7 +98,11 @@ impl Trigger {
       }),
     );
 
-    Self { pending, analyzer }
+    Self {
+      pending,
+      analyzer,
+      directory_links,
+    }
   }
 
   /// Queues an explicit event from `FsWatcher::trigger_event` without blocking.

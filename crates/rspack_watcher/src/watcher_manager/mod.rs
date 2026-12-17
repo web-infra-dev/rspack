@@ -92,6 +92,7 @@ pub(crate) struct DirAttachOutcome {
 pub struct WatcherManager {
   pub(crate) file_link_owner: Option<tokio::sync::mpsc::WeakUnboundedSender<crate::WatcherOp>>,
   pub(crate) links: Arc<crate::context_links::ContextLinks>,
+  pub(crate) directory_links: Arc<crate::directory_links::DirectoryLinkIndex>,
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) absent_dws: InternedPathDashSet,
@@ -112,6 +113,7 @@ impl WatcherManager {
     Self {
       file_link_owner: None,
       links: Default::default(),
+      directory_links: Default::default(),
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
       absent_dws: InternedPathDashSet::default(),
@@ -348,18 +350,32 @@ impl WatcherManager {
     min_start
   }
 
+  pub(crate) fn covered_by_directory_link(&self, dir: &InternedPath) -> bool {
+    crate::USE_DIRECTORY_WATCHES
+      && crate::SEPARATE_LINK_WATCHES
+      && self.follow_symlinks
+      && dir.ancestors().skip(1).any(|parent| {
+        self
+          .get(&InternedPath::from(parent))
+          .is_some_and(|dw| dw.directory_link.is_some())
+      })
+  }
+
   pub(crate) fn active_nested_directories(&self) -> Vec<InternedPath> {
-    self
+    let mut dirs: Vec<_> = self
       .directories
       .iter()
       .filter(|entry| {
         entry.nested_watching
           && entry.exists_on_disk
-          && !entry.separate_link_watch
+          && entry.directory_link.is_none()
           && !entry.has_explicit_directory_sub()
       })
       .map(|entry| entry.key().clone())
-      .collect()
+      .collect();
+    // Release the iterator's shard guards before looking up ancestors.
+    dirs.retain(|dir| !self.covered_by_directory_link(dir));
+    dirs
   }
 
   #[cfg(feature = "testing")]

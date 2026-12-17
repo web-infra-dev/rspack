@@ -209,6 +209,7 @@ impl DirectoryWatcher {
   }
 
   fn clear_common_snapshot_state(&mut self) {
+    self.directory_link = None;
     self.links = None;
     self.last_watch_event = 0;
     self.observed_dir_time = None;
