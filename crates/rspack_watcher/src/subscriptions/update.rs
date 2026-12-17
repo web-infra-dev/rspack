@@ -5,7 +5,8 @@ use rspack_paths::{
 };
 
 use super::{
-  AttachEvent, LogicalEntryKind, Resolution, ResolvedTargets, SubscriptionDelta, SubscriptionState,
+  AttachEvent, AttachSource, LogicalEntryKind, Resolution, ResolvedTargets, SubscriptionDelta,
+  SubscriptionState,
 };
 use crate::{
   FsEventKind,
@@ -40,7 +41,13 @@ struct LogicalEventDeduper {
 }
 
 impl LogicalEventDeduper {
-  fn push_self(&mut self, events: &mut Vec<AttachEvent>, dep: &LogicalPath, kind: FsEventKind) {
+  fn push_self(
+    &mut self,
+    events: &mut Vec<AttachEvent>,
+    dep: &LogicalPath,
+    source: AttachSource,
+    kind: FsEventKind,
+  ) {
     let slot = match kind {
       FsEventKind::Remove => &mut self.emitted_remove,
       FsEventKind::Change | FsEventKind::Create => &mut self.emitted_change,
@@ -48,6 +55,7 @@ impl LogicalEventDeduper {
     if !*slot {
       *slot = true;
       events.push(AttachEvent {
+        source,
         dep: dep.clone(),
         raw: dep.as_interned().clone(),
         kind,
@@ -137,6 +145,7 @@ impl<'a> UpdateBatch<'a> {
     files: (Vec<InternedPath>, Vec<InternedPath>),
     directories: (Vec<InternedPath>, Vec<InternedPath>),
     missing: (Vec<InternedPath>, Vec<InternedPath>),
+    mut pending: Option<SubscriptionDelta>,
   ) -> SubscriptionDelta {
     let added_dir_candidates = self.absolutize_all(directories.0);
     let mut defer_dir_prune = !added_dir_candidates.is_empty();
@@ -146,12 +155,37 @@ impl<'a> UpdateBatch<'a> {
       defer_dir_prune |= self.refresh_changed().await;
     }
 
+    // Validate before additions so removing and re-adding the same path starts a fresh watch.
+    if let Some(previous) = &mut pending
+      && !previous.attach_events.is_empty()
+    {
+      let logical = self.state.lock_logical();
+      previous
+        .attach_events
+        .retain(|event| event.still_attached(&logical));
+      previous.attach_events.append(&mut self.attach_events);
+      self.attach_events = std::mem::take(&mut previous.attach_events);
+    }
+
     let _added_files = self.add_entries(files.0, LogicalEntryKind::File).await;
     let _added_directories = self.add_directories(added_dir_candidates).await;
     let added_missing = self.add_entries(missing.0, LogicalEntryKind::Missing).await;
 
+    let mut deferred_prune = self.prune_removed(defer_dir_prune).await;
+    if let Some(pending) = pending {
+      deferred_prune.extend(pending.deferred_prune);
+      for dir in pending.dirs_to_scan {
+        if self
+          .state
+          .manager
+          .get(&dir)
+          .is_some_and(|dw| dw.scan().needs_initial_scan())
+        {
+          self.queue_scan_dir(dir);
+        }
+      }
+    }
     self.suppress_masked_removals(&added_missing);
-    let deferred_prune = self.prune_removed(defer_dir_prune).await;
 
     SubscriptionDelta {
       #[cfg(feature = "testing")]
@@ -454,7 +488,12 @@ impl<'a> UpdateBatch<'a> {
         return;
       }
       if let Some(ev_kind) = self.attach_entry_target(target, kind.as_watcher_kind(), path) {
-        deduper.push_self(&mut self.attach_events, path, ev_kind);
+        deduper.push_self(
+          &mut self.attach_events,
+          path,
+          AttachSource::Entry(kind, target.to_owned()),
+          ev_kind,
+        );
       }
     });
   }
@@ -538,12 +577,18 @@ impl<'a> UpdateBatch<'a> {
       .attach_directory(target, logical_path, self.start_ms);
     for (ev_path, ev_kind) in outcome.events {
       if ev_kind == FsEventKind::Remove && normalize_dir_path(&ev_path) == outcome.norm {
-        deduper.push_self(&mut self.attach_events, logical_path, FsEventKind::Remove);
+        deduper.push_self(
+          &mut self.attach_events,
+          logical_path,
+          AttachSource::Directory(target.to_owned()),
+          FsEventKind::Remove,
+        );
       } else {
         if ev_path == *logical_path.as_interned() && ev_kind != FsEventKind::Remove {
           deduper.mark_change();
         }
         self.attach_events.push(AttachEvent {
+          source: AttachSource::Directory(target.to_owned()),
           dep: logical_path.clone(),
           raw: ev_path,
           kind: ev_kind,
@@ -560,6 +605,7 @@ impl<'a> UpdateBatch<'a> {
       );
       for (ev_path, ev_kind) in sub_events {
         self.attach_events.push(AttachEvent {
+          source: AttachSource::Directory(target.to_owned()),
           dep: logical_path.clone(),
           raw: ev_path,
           kind: ev_kind,
@@ -590,7 +636,12 @@ impl<'a> UpdateBatch<'a> {
       if let Some(ev_kind) =
         self.attach_entry_target(hop.as_ref(), WatcherSubKind::DirectoryHop, logical_path)
       {
-        deduper.push_self(&mut self.attach_events, logical_path, ev_kind);
+        deduper.push_self(
+          &mut self.attach_events,
+          logical_path,
+          AttachSource::DirectoryHop(hop.clone()),
+          ev_kind,
+        );
       }
     }
   }

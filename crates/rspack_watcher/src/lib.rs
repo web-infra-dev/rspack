@@ -203,7 +203,7 @@ pub struct FsWatcher {
 }
 
 struct FsWatcherInner {
-  pending_scan: Option<subscriptions::SubscriptionDelta>,
+  pending_watch: Option<subscriptions::SubscriptionDelta>,
   state: Arc<SubscriptionState>,
   disk_watcher: Arc<Mutex<DiskWatcher>>,
   executor: Executor,
@@ -240,7 +240,7 @@ impl FsWatcher {
     let trigger = Arc::new(Mutex::new(Some(trigger)));
 
     let inner = FsWatcherInner {
-      pending_scan: None,
+      pending_watch: None,
       state: Arc::clone(&state),
       disk_watcher,
       executor,
@@ -489,27 +489,19 @@ impl FsWatcherInner {
     missing: (Vec<InternedPath>, Vec<InternedPath>),
     start_time: SystemTime,
   ) -> Result<subscriptions::SubscriptionDelta> {
-    let mut delta = self
+    let delta = self
       .state
-      .update_with_start_time(files, directories, missing, start_time)
+      .update(
+        files,
+        directories,
+        missing,
+        start_time,
+        self.pending_watch.take(),
+      )
       .await?;
 
-    // A failed registration leaves the logical subscriptions in place. Their
-    // initial scans will not be scheduled again by an empty update.
-    if let Some(pending) = self.pending_scan.take() {
-      delta.deferred_prune.extend(pending.deferred_prune);
-      delta
-        .dirs_to_scan
-        .extend(pending.dirs_to_scan.into_iter().filter(|dir| {
-          self
-            .state
-            .manager
-            .get(dir)
-            .is_some_and(|dw| dw.scan().needs_initial_scan())
-        }));
-    }
     if let Err(error) = self.sync_disk_watcher() {
-      self.pending_scan = Some(delta);
+      self.pending_watch = Some(delta);
       return Err(error);
     }
     Ok(delta)
