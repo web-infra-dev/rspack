@@ -7,7 +7,7 @@ use rspack_core::{
 use rspack_util::json_stringify;
 
 #[cacheable]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameType {
   DirName,
   FileName,
@@ -58,49 +58,35 @@ impl DependencyTemplate for ModulePathNameDependencyTemplate {
       ..
     } = code_generatable_context;
 
-    let m = module.downcast_ref::<NormalModule>();
-    if let Some(m) = m {
-      let resource_path = m.resource_resolved_data().path();
+    let Some(m) = module.downcast_ref::<NormalModule>() else {
+      return;
+    };
+    let Some(resource_path) = m.resource_resolved_data().path() else {
+      return;
+    };
 
-      let dep = dep
-        .as_any()
-        .downcast_ref::<ModulePathNameDependency>()
-        .expect("ModulePathNameDependencyTemplate can only be applied to ModulePathNameDependency");
+    let dep = dep
+      .as_any()
+      .downcast_ref::<ModulePathNameDependency>()
+      .expect("ModulePathNameDependencyTemplate can only be applied to ModulePathNameDependency");
 
-      if dep.r#type == NameType::FileName {
-        if let Some(resource_path) = resource_path {
-          let init = NormalInitFragment::new(
-            format!(
-              "const __filename = {};\n",
-              json_stringify(resource_path.as_str())
-            ),
-            InitFragmentStage::StageConstants,
-            0,
-            InitFragmentKey::Const(format!("rstest __filename {}", m.id())),
-            None,
-          );
-
-          init_fragments.push(init.boxed());
-        }
-      } else if dep.r#type == NameType::DirName
-        && let Some(resource_path) = resource_path
-        && let Some(parent_path) = resource_path.parent()
-      {
-        // If the parent path is None, we use an empty string
-        // to avoid issues with the path being undefined.
-        let init = NormalInitFragment::new(
-          format!(
-            "const __dirname = {};\n",
-            json_stringify(parent_path.as_str())
-          ),
-          InitFragmentStage::StageConstants,
-          0,
-          InitFragmentKey::Const(format!("rstest __dirname {}", m.id())),
-          None,
-        );
-
-        init_fragments.push(init.boxed());
+    let (var_name, path) = match dep.r#type {
+      NameType::FileName => ("__filename", resource_path.as_str()),
+      NameType::DirName => {
+        let Some(parent_path) = resource_path.parent() else {
+          return;
+        };
+        ("__dirname", parent_path.as_str())
       }
-    }
+    };
+
+    let init = NormalInitFragment::new(
+      format!("const {var_name} = {};\n", json_stringify(path)),
+      InitFragmentStage::StageConstants,
+      0,
+      InitFragmentKey::Const(format!("rstest {var_name} {}", m.id())),
+      None,
+    );
+    init_fragments.push(init.boxed());
   }
 }

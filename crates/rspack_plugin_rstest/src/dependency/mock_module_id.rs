@@ -6,37 +6,30 @@ use rspack_core::{
   TemplateContext, TemplateReplaceSource, create_exports_object_referenced,
 };
 
-use crate::import_dependency::module_id_rstest;
+use super::import::module_id_rstest;
 
 #[cacheable]
 #[derive(Debug)]
 pub struct MockModuleIdDependency {
   pub id: DependencyId,
   pub request: String,
-  pub weak: bool,
   range: DependencyRange,
-  optional: bool,
   category: DependencyCategory,
   pub suffix: Option<String>,
   missing_module_fallback: Option<String>,
   all_exports_referenced: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
 impl MockModuleIdDependency {
   pub fn new(
     request: String,
     range: DependencyRange,
-    weak: bool,
-    optional: bool,
     category: DependencyCategory,
     suffix: Option<String>,
   ) -> Self {
     Self {
       range,
       request,
-      weak,
-      optional,
       id: DependencyId::new(),
       category,
       suffix,
@@ -49,9 +42,7 @@ impl MockModuleIdDependency {
     Self {
       id: self.id,
       request,
-      weak: self.weak,
       range: self.range,
-      optional: self.optional,
       category: self.category,
       suffix: self.suffix.clone(),
       missing_module_fallback: self.missing_module_fallback.clone(),
@@ -122,11 +113,11 @@ impl ModuleDependency for MockModuleIdDependency {
   }
 
   fn weak(&self) -> bool {
-    self.weak
+    false
   }
 
   fn get_optional(&self) -> bool {
-    self.optional
+    true
   }
 }
 
@@ -175,7 +166,6 @@ impl DependencyTemplate for MockModuleIdDependencyTemplate {
         code_generatable_context.runtime_template,
         &dep.id,
         &dep.request,
-        dep.weak,
       )
     };
 
