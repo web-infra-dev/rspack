@@ -4,6 +4,8 @@ mod directory_watcher;
 mod disk_watcher;
 mod events;
 mod executor;
+#[allow(dead_code)]
+mod graph;
 mod ignored;
 mod link_resolver;
 mod paths;

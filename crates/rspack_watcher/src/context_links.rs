@@ -7,7 +7,7 @@ use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 
 use crate::{directory_watcher::DirectoryWatcher, time::FileRecord};
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FileLink {
   Resolved(InternedPath),
   // Keep the target identity for retargets without subscribing to it.
