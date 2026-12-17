@@ -173,6 +173,8 @@ jobs:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          # Updating the existing comment is safe to repeat after a GitHub 5xx.
+          retries: 2
           script: |
             const diffResult = `${{ needs.bench.outputs.diff-result }}`
 
