@@ -614,23 +614,27 @@ impl ModuleConcatenationPlugin {
           false
         } else {
           // can't determine, need to check
-          cached_connection.connection.is_target_active(
+          mg.connection_by_id(&cached_connection.connection_id)
+            .expect("should have connection")
+            .is_target_active(
+              mg,
+              Some(runtime),
+              artifacts.mg_cache,
+              artifacts.side_effects_state_artifact,
+              artifacts.exports_info_artifact,
+            )
+        }
+      } else {
+        // no runtime, need to check
+        mg.connection_by_id(&cached_connection.connection_id)
+          .expect("should have connection")
+          .is_target_active(
             mg,
-            Some(runtime),
+            None,
             artifacts.mg_cache,
             artifacts.side_effects_state_artifact,
             artifacts.exports_info_artifact,
           )
-        }
-      } else {
-        // no runtime, need to check
-        cached_connection.connection.is_target_active(
-          mg,
-          None,
-          artifacts.mg_cache,
-          artifacts.side_effects_state_artifact,
-          artifacts.exports_info_artifact,
-        )
       };
 
       if !is_target_active {
@@ -800,13 +804,16 @@ impl ModuleConcatenationPlugin {
         let mut current_runtime_condition = RuntimeCondition::Boolean(false);
         for connection in connections {
           let runtime_condition = filter_runtime(Some(runtime), |runtime| {
-            connection.connection.is_target_active(
-              module_graph,
-              runtime,
-              module_graph_artifacts.mg_cache,
-              module_graph_artifacts.side_effects_state_artifact,
-              module_graph_artifacts.exports_info_artifact,
-            )
+            module_graph
+              .connection_by_id(&connection.connection_id)
+              .expect("should have connection")
+              .is_target_active(
+                module_graph,
+                runtime,
+                module_graph_artifacts.mg_cache,
+                module_graph_artifacts.side_effects_state_artifact,
+                module_graph_artifacts.exports_info_artifact,
+              )
           });
 
           if runtime_condition == RuntimeCondition::Boolean(false) {
@@ -991,7 +998,7 @@ impl ModuleConcatenationPlugin {
                   )
               })
               .map(|item| {
-                let dep = module_graph.dependency_by_id(&item.connection.dependency_id);
+                let dep = module_graph.dependency_by_id(&item.dependency_id);
                 dep.dependency_type().to_string()
               })
               .collect::<Vec<_>>();
@@ -1345,7 +1352,7 @@ impl ModuleConcatenationPlugin {
                 .all(|item| !item.name.is_empty());
 
             Some(CachedOutgoingConnection {
-              connection: con.clone(),
+              connection_id: con.id,
               module_identifier: *con.module_identifier(),
               can_concatenate,
               active: con.is_target_active(
@@ -1865,7 +1872,7 @@ impl DifferentChunkModules {
 
 #[derive(Debug)]
 struct CachedOutgoingConnection {
-  connection: ModuleGraphConnection,
+  connection_id: ModuleGraphConnectionId,
   module_identifier: ModuleIdentifier,
   can_concatenate: bool,
   active: bool,
@@ -1873,7 +1880,8 @@ struct CachedOutgoingConnection {
 
 #[derive(Debug)]
 struct CachedIncomingConnection {
-  connection: ModuleGraphConnection,
+  connection_id: ModuleGraphConnectionId,
+  dependency_id: DependencyId,
   active: bool,
   is_esm: bool,
 }
@@ -1889,7 +1897,8 @@ impl CachedIncomingConnection {
   ) -> Self {
     let dep = module_graph.dependency_by_id(&connection.dependency_id);
     Self {
-      connection: connection.clone(),
+      connection_id: connection.id,
+      dependency_id: connection.dependency_id,
       active: connection.is_active(
         module_graph,
         Some(runtime),
@@ -2198,11 +2207,13 @@ fn is_connection_active_in_runtime(
     }
   }
 
-  connection.connection.is_active(
-    mg,
-    runtime,
-    artifacts.mg_cache,
-    artifacts.side_effects_state_artifact,
-    artifacts.exports_info_artifact,
-  )
+  mg.connection_by_id(&connection.connection_id)
+    .expect("should have connection")
+    .is_active(
+      mg,
+      runtime,
+      artifacts.mg_cache,
+      artifacts.side_effects_state_artifact,
+      artifacts.exports_info_artifact,
+    )
 }
