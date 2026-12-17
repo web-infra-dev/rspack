@@ -21,7 +21,7 @@ use rspack_util::fx_hash::FxHashMap;
 #[cfg(feature = "testing")]
 use crate::directory_watcher::WatcherSubKind;
 use crate::{
-  FsEventKind, TimeInfoEntries,
+  EventBatch, FsEventKind, TimeInfoEntries,
   directory_watcher::DirectoryWatcher,
   ignored::IgnoredMatcher,
   paths::{LogicalPath, TargetRef},
@@ -74,13 +74,13 @@ pub(crate) fn os_dir_path(path: &Path) -> Cow<'_, Path> {
 pub(crate) struct FileAttachOutcome {
   pub dir: InternedPath,
   pub needs_initial_scan: bool,
-  pub event: Option<(InternedPath, FsEventKind)>,
+  pub event_kind: Option<FsEventKind>,
 }
 
 pub(crate) struct DirAttachOutcome {
   pub norm: InternedPath,
   pub needs_initial_scan: bool,
-  pub events: Vec<(InternedPath, FsEventKind)>,
+  pub events: EventBatch,
   pub nested_subdirs: Vec<InternedPath>,
 }
 

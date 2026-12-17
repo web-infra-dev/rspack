@@ -7,7 +7,7 @@ use super::{
   associations::{UniqueEvents, record_ancestor_change, record_ancestor_removal},
 };
 use crate::{
-  FsEventKind, ResolvedEvents,
+  FsEvent, FsEventKind, ResolvedEvents,
   analyzer::Analyzer,
   paths::LogicalPath,
   time::ReportedBaseline,
@@ -54,8 +54,9 @@ impl RemoveAccumulator {
         }
         let logical = logical.into_interned();
         acc.explicit_dir_deps.insert(logical.clone());
-        acc.associated.push(logical.clone(), FsEventKind::Remove);
-        acc.raw.push(logical, FsEventKind::Remove);
+        let event = FsEvent::new(logical, FsEventKind::Remove);
+        acc.associated.push(event.clone());
+        acc.raw.push(event);
       }
     }
 
@@ -68,8 +69,9 @@ impl RemoveAccumulator {
       let logical = logical.into_interned();
       self.direct_file_deps.insert(logical.clone());
       self.file_or_missing_deps.insert(logical.clone());
-      self.associated.push(logical.clone(), FsEventKind::Remove);
-      self.raw.push(logical, FsEventKind::Remove);
+      let event = FsEvent::new(logical, FsEventKind::Remove);
+      self.associated.push(event.clone());
+      self.raw.push(event);
     }
   }
 

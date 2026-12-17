@@ -59,6 +59,14 @@ pub(crate) struct FsEvent {
   pub kind: FsEventKind,
 }
 
+impl FsEvent {
+  pub(crate) fn new(path: InternedPath, kind: FsEventKind) -> Self {
+    Self { path, kind }
+  }
+}
+
+pub(crate) type EventBatch = Vec<FsEvent>;
+
 /// One value of watchpack's `TimeInfoEntries` map (`types/index.d.ts`):
 /// `Entry | OnlySafeTimeEntry | ExistenceOnlyTimeEntry | null`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,8 +87,6 @@ pub enum TimeInfoEntry {
 
 /// watchpack's `TimeInfoEntries`, as `(path, entry)` rows.
 pub type TimeInfoEntries = Vec<(String, TimeInfoEntry)>;
-
-pub(crate) type EventBatch = Vec<FsEvent>;
 
 pub(crate) struct ResolvedEvents {
   pub dependencies: EventBatch,
@@ -361,7 +367,7 @@ impl FsWatcher {
   pub fn trigger_event(&self, path: &InternedPath, kind: FsEventKind) {
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = trigger {
-      trigger.on_event(path, kind);
+      trigger.on_event(FsEvent::new(path.clone(), kind));
     }
   }
 
@@ -452,7 +458,7 @@ impl FsWatcherInner {
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = &trigger {
       for event in delta.attach_events {
-        trigger.on_attached_event(event.dep.into_interned(), event.raw, event.kind);
+        trigger.on_attached_event(event);
       }
     }
 
@@ -463,7 +469,7 @@ impl FsWatcherInner {
       let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
       if let Some(trigger) = &trigger {
         for ev in scanned {
-          trigger.on_scanned_event(&ev.path, ev.kind);
+          trigger.on_scanned_event(ev);
         }
       }
     }

@@ -15,7 +15,7 @@ pub(crate) use tracker::SubscriptionView;
 use update::UpdateBatch;
 
 use crate::{
-  FsEventKind,
+  FsEvent,
   directory_watcher::WatcherSubKind,
   paths::{LogicalPath, LogicalPathMap, TargetPath, TargetRef},
   watcher_manager::WatcherManager,
@@ -159,8 +159,7 @@ enum AttachSource {
 pub(crate) struct AttachEvent {
   source: AttachSource,
   pub(crate) dep: LogicalPath,
-  pub(crate) raw: InternedPath,
-  pub(crate) kind: FsEventKind,
+  pub(crate) raw: FsEvent,
 }
 
 impl AttachEvent {

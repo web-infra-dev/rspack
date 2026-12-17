@@ -9,7 +9,7 @@ use super::{
   SubscriptionState,
 };
 use crate::{
-  FsEventKind,
+  FsEvent, FsEventKind,
   directory_watcher::WatcherSubKind,
   link_resolver::LinkResolver,
   paths::{LogicalPath, TargetPath, TargetPathSet, TargetRef},
@@ -57,8 +57,7 @@ impl LogicalEventDeduper {
       events.push(AttachEvent {
         source,
         dep: dep.clone(),
-        raw: dep.as_interned().clone(),
-        kind,
+        raw: FsEvent::new(dep.as_interned().clone(), kind),
       });
     }
   }
@@ -379,7 +378,7 @@ impl<'a> UpdateBatch<'a> {
     if outcome.needs_initial_scan {
       self.queue_scan_dir(outcome.dir);
     }
-    outcome.event.map(|(_, ev_kind)| ev_kind)
+    outcome.event_kind
   }
 
   async fn refresh_changed(&mut self) -> bool {
@@ -575,8 +574,8 @@ impl<'a> UpdateBatch<'a> {
       .state
       .manager
       .attach_directory(target, logical_path, self.start_ms);
-    for (ev_path, ev_kind) in outcome.events {
-      if ev_kind == FsEventKind::Remove && normalize_dir_path(&ev_path) == outcome.norm {
+    for raw in outcome.events {
+      if raw.kind == FsEventKind::Remove && normalize_dir_path(&raw.path) == outcome.norm {
         deduper.push_self(
           &mut self.attach_events,
           logical_path,
@@ -584,14 +583,13 @@ impl<'a> UpdateBatch<'a> {
           FsEventKind::Remove,
         );
       } else {
-        if ev_path == *logical_path.as_interned() && ev_kind != FsEventKind::Remove {
+        if raw.path == *logical_path.as_interned() && raw.kind != FsEventKind::Remove {
           deduper.mark_change();
         }
         self.attach_events.push(AttachEvent {
           source: AttachSource::Directory(target.to_owned()),
           dep: logical_path.clone(),
-          raw: ev_path,
-          kind: ev_kind,
+          raw,
         });
       }
     }
@@ -603,12 +601,11 @@ impl<'a> UpdateBatch<'a> {
         outcome.nested_subdirs,
         self.start_ms,
       );
-      for (ev_path, ev_kind) in sub_events {
+      for raw in sub_events {
         self.attach_events.push(AttachEvent {
           source: AttachSource::Directory(target.to_owned()),
           dep: logical_path.clone(),
-          raw: ev_path,
-          kind: ev_kind,
+          raw,
         });
       }
       for sub in sub_dirs_to_scan {
@@ -651,7 +648,7 @@ impl<'a> UpdateBatch<'a> {
       || !self
         .attach_events
         .iter()
-        .any(|ev| ev.kind == FsEventKind::Remove)
+        .any(|ev| ev.raw.kind == FsEventKind::Remove)
     {
       return;
     }
@@ -661,7 +658,7 @@ impl<'a> UpdateBatch<'a> {
       .collect();
     let logical = self.state.lock_logical();
     self.attach_events.retain(|ev| {
-      ev.kind != FsEventKind::Remove
+      ev.raw.kind != FsEventKind::Remove
         || (!logical.contains_entry(LogicalEntryKind::Missing, &ev.dep)
           && !missing_norm.contains(&ev.dep.normalized_dir()))
     });
