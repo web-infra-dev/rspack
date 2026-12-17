@@ -11,11 +11,12 @@ use regex::Regex;
 use rspack_core::{
   AssetInfo, CacheValue, ChunkUkey, Compilation, CompilationAsset, CompilationParams,
   CompilationProcessAssets, CompilerCompilation, Etag, Plugin,
-  cache::{CachedExtractedComments, CachedMinimizeEntry, CachedMinimizeSource, CachedSourceMap},
+  cache::{CachedMinimizeEntry, CachedMinimizeSource, CachedSourceMap},
   diagnostics::MinifyError,
   rspack_sources::{
-    BoxSource, ConcatSource, MapOptions, RawStringSource, ReplaceSource, SourceExt, SourceMap,
-    SourceMapSource, WithoutOriginalOptions, cacheable::SourceMapInput,
+    BoxSource, ConcatSource, MapOptions, RawStringSource, ReplaceSource, SourceExt,
+    SourceMapSource,
+    cacheable::{BytesStr, SourceMapInput},
   },
 };
 use rspack_error::{Diagnostic, Result};
@@ -23,7 +24,7 @@ use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_javascript_compiler::JavaScriptCompiler;
 use rspack_paths::Utf8Path as Path;
-use rspack_plugin_javascript::{ExtractedCommentsInfo, JavascriptModulesChunkHash, JsPlugin};
+use rspack_plugin_javascript::{JavascriptModulesChunkHash, JsPlugin};
 use rspack_regex::RspackRegex;
 use rspack_util::{
   asset_condition::AssetConditions,
@@ -169,24 +170,35 @@ impl std::hash::Hash for ExtractComments {
   }
 }
 
-#[derive(Debug)]
-struct NormalizedExtractComments {
-  filename: String,
-  condition: Option<RspackRegex>,
-  banner: Option<String>,
-}
-
-impl NormalizedExtractComments {
-  fn matches(&self, text: &str) -> bool {
-    if let Some(condition) = &self.condition {
-      return condition.test(text);
+fn extract_comments(
+  comments: &SingleThreadedComments,
+  condition: Option<&RspackRegex>,
+) -> Option<BoxSource> {
+  let (leading, trailing) = comments.borrow_all();
+  let mut extracted = FxHashSet::default();
+  for comment in leading.values().chain(trailing.values()).flatten() {
+    let text = comment.text.as_ref();
+    let matches = if let Some(condition) = condition {
+      condition.test(text)
+    } else {
+      text.trim_start_matches('*').starts_with('!')
+        || text.contains("@lic")
+        || text.contains("@preserve")
+        || text.contains("@cc_on")
+    };
+    if matches {
+      extracted.insert(match comment.kind {
+        CommentKind::Line => format!("//{text}"),
+        CommentKind::Block => format!("/*{text}*/"),
+      });
     }
-
-    text.trim_start_matches('*').starts_with('!')
-      || text.contains("@lic")
-      || text.contains("@preserve")
-      || text.contains("@cc_on")
   }
+  if extracted.is_empty() {
+    return None;
+  }
+  let mut extracted = extracted.into_iter().collect::<Vec<_>>();
+  extracted.sort_unstable();
+  Some(RawStringSource::from(extracted.join("\n\n")).boxed())
 }
 
 #[plugin]
@@ -285,7 +297,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     .into_iter()
     .map(|(_, asset_filename, original)| (asset_filename, original))
     .par_bridge()
-    .try_for_each_with(tx,|tx, (asset_filename, original)| -> Result<()>  {
+    .try_for_each_with(tx, |tx, (asset_filename, original)| -> Result<()> {
       let _guard = enter_span.enter();
       let filename = asset_filename.split('?').next().expect("Should have filename");
       if let Some(original_source) = original.get_source() {
@@ -298,204 +310,116 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             "{:016x}",
             minimize_cache_hash(input.hash, self.options_hash, filename, is_module)
           ));
-          (cache, cache.get_item_cache(asset_filename, Some(etag)), input)
+          // Older entries already included the license banner. Keep their layout
+          // separate because the file cache decodes the value before checking the etag.
+          let item = cache.get_item_cache(&format!("output|{asset_filename}"), Some(etag));
+          (cache, item, input)
         });
-        if let Some((cache, item, input)) = &cache_item
+        let (source, extracted_comments) = if let Some((cache, item, input)) = &cache_item
           && let Some(cached) = item.get::<CachedMinimizeEntry>()
           && let Some(source) = restore_source(&cached.source, input, filename)
         {
           cache.record_reuse();
-          original.set_source(Some(source));
-          original.get_info_mut().minimized.replace(true);
-          if let Some(ec) = &cached.extracted_comments {
-            all_extracted_comments
-              .lock()
-              .expect("all_extract_comments lock failed")
-              .insert(
-                filename.to_string(),
-                ExtractedCommentsInfo {
-                  source: ec.source.clone(),
-                  comments_file_name: ec.comments_file_name.clone(),
-                },
-              );
-          }
-          return Ok(());
-        }
-        let input = original_source.source().into_string_lossy().into_owned();
-        let input_source_map = original_source.map(&MapOptions::default());
+          (source, cached.extracted_comments.clone())
+        } else {
+          let input = original_source.source().into_string_lossy().into_owned();
+          let input_source_map = original_source.map(&MapOptions::default());
 
-        let js_minify_options = rspack_javascript_compiler::minify::JsMinifyOptions {
-          minify: minimizer_options.minify.unwrap_or(true),
-          compress: minimizer_options.compress.clone(),
-          mangle: minimizer_options.mangle.clone(),
-          format: minimizer_options.format.clone(),
-          ecma: minimizer_options.ecma.clone(),
-          source_map: BoolOrDataConfig::from_bool(input_source_map.is_some()),
-          inline_sources_content: true, /* Using true so original_source can be None in SourceMapSource */
-          module: is_module,
-          ..Default::default()
-        };
-        let extract_comments_option = options.extract_comments.as_ref().map(|extract_comments| {
-          let comments_filename = format!("{filename}.LICENSE.txt");
-          let banner = match &extract_comments.banner {
-            OptionWrapper::Default => {
-              let dir = Path::new(filename).parent().expect("should has parent");
-              let raw = Path::new(&comments_filename).strip_prefix(dir).expect("should has common prefix").as_str();
-              let relative = raw.cow_replace('\\', "/");
-              Some(format!("/*! LICENSE: {relative} */"))
-            },
-            OptionWrapper::Disabled => None,
-            OptionWrapper::Custom(value) => Some(format!("/*! {value} */"))
+          let js_minify_options = rspack_javascript_compiler::minify::JsMinifyOptions {
+            minify: minimizer_options.minify.unwrap_or(true),
+            compress: minimizer_options.compress.clone(),
+            mangle: minimizer_options.mangle.clone(),
+            format: minimizer_options.format.clone(),
+            ecma: minimizer_options.ecma.clone(),
+            source_map: BoolOrDataConfig::from_bool(input_source_map.is_some()),
+            inline_sources_content: true, /* Using true so original_source can be None in SourceMapSource */
+            module: is_module,
+            ..Default::default()
           };
-          NormalizedExtractComments {
-            filename: comments_filename,
-            condition: condition.clone(),
-            banner
-          }
-        });
+          let mut extracted_comments = None;
+          let comments_op = |comments: &SingleThreadedComments| {
+            extracted_comments = extract_comments(comments, condition.as_ref());
+          };
 
-        let comments_op = |comments: &SingleThreadedComments| {
-          if let Some(ref extract_comments) = extract_comments_option {
-            let mut extracted_comments = FxHashSet::default();
-            // add all matched comments to source
-
-            let (leading_trivial, trailing_trivial) = comments.borrow_all();
-
-            leading_trivial.iter().for_each(|(_, comments)| {
-              comments.iter().for_each(|c| {
-                if extract_comments.matches(&c.text) {
-                  let comment = match c.kind {
-                    CommentKind::Line => {
-                      format!("//{}", c.text)
-                    }
-                    CommentKind::Block => {
-                      format!("/*{}*/", c.text)
-                    }
-                  };
-                  extracted_comments.insert(comment);
-                }
-              });
-            });
-            trailing_trivial.iter().for_each(|(_, comments)| {
-              comments.iter().for_each(|c| {
-                if extract_comments.matches(&c.text) {
-                  let comment = match c.kind {
-                    CommentKind::Line => {
-                      format!("//{}", c.text)
-                    }
-                    CommentKind::Block => {
-                      format!("/*{}*/", c.text)
-                    }
-                  };
-                  extracted_comments.insert(comment);
-                }
-              });
-            });
-
-            // if not matched comments, we don't need to emit .License.txt file
-            if !extracted_comments.is_empty() {
-              let mut extracted_comments = extracted_comments.into_iter().collect::<Vec<_>>();
-              extracted_comments.sort();
-              all_extracted_comments
-                .lock()
-                .expect("all_extract_comments lock failed")
-                .insert(
-                  filename.to_string(),
-                  ExtractedCommentsInfo {
-                    source: RawStringSource::from(extracted_comments.join("\n\n")).boxed(),
-                    comments_file_name: extract_comments.filename.clone(),
-                  },
-                );
-            }
-          }
-        };
-
-        let output = match JavaScriptCompiler::new().minify(
-          swc_core::common::FileName::Custom(filename.to_string()),
-          input,
-          js_minify_options,
-          input_source_map,
-          Some(comments_op),
-        ) {
-            Ok(r) => r,
+          let mut output = match JavaScriptCompiler::new().minify(
+            swc_core::common::FileName::Custom(filename.to_string()),
+            input,
+            js_minify_options,
+            input_source_map,
+            options.extract_comments.as_ref().map(|_| comments_op),
+          ) {
+            Ok(output) => output,
             Err(e) => {
               let errors = e.into_inner().into_iter().map(|err| {
                 let mut d = Diagnostic::from(MinifyError(err));
                 d.file = Some(filename.into());
                 d
-              }).collect::<Vec<_>>();
+              }).collect();
               tx.send(errors)?;
-              return Ok(())
-            },
-        };
+              return Ok(());
+            }
+          };
 
-        let banner = if all_extracted_comments
-          .lock()
-          .expect("all_extract_comments lock failed")
-          .contains_key(filename) {
-            extract_comments_option.and_then(|option| option.banner)
+          let mut cached_source = None;
+          let source = if let Some(map) = output.map {
+            output.code.shrink_to_fit();
+            let code = BytesStr::from_string(output.code);
+            if persistent
+              && let Some((_, _, input)) = &cache_item
+              && let Some(map) = CachedSourceMap::new(input, &map, true, false)
+            {
+              cached_source = Some(CachedMinimizeSource::Mapped {
+                code: code.clone(),
+                map: Box::new(map),
+              });
+            }
+            SourceMapSource::from_shared(code, filename, map).boxed()
           } else {
-            None
+            RawStringSource::from(output.code).boxed()
           };
 
-        let compact = if persistent
-          && let Some((_, _, input)) = &cache_item
-          && let Some(map) = &output.map
-          && let Some(map) = CachedSourceMap::new(input, map, true, false)
-        {
-          Some(CachedMinimizeSource::Mapped {
-            code: output.code.clone(),
-            map: Box::new(map),
-            banner: banner.clone(),
-          })
-        } else {
-          None
+          if let Some((_, item, _)) = cache_item {
+            item.store(CacheValue::new(CachedMinimizeEntry {
+              source: cached_source.unwrap_or_else(|| CachedMinimizeSource::Source(source.clone())),
+              extracted_comments: extracted_comments.clone(),
+            }));
+          }
+          (source, extracted_comments)
         };
-        let source = render_source(output.code, output.map, filename, banner.as_deref());
 
-        if let Some((_, item, _)) = cache_item {
-          let extracted_comments_for_cache = all_extracted_comments
-            .lock()
-            .expect("all_extract_comments lock failed")
-            .get(filename)
-            .map(|ec| CachedExtractedComments {
-              source: ec.source.clone(),
-              comments_file_name: ec.comments_file_name.clone(),
-            });
-          let entry = CachedMinimizeEntry {
-            source: compact.unwrap_or_else(|| CachedMinimizeSource::Source(source.clone())),
-            extracted_comments: extracted_comments_for_cache,
-          };
-          item.store(CacheValue::new(entry));
-        }
-
+        let source = if let (Some(comments), Some(options)) = (extracted_comments, &options.extract_comments) {
+          let comments_filename = format!("{filename}.LICENSE.txt");
+          let source = with_banner(source, &comments_filename, &options.banner);
+          all_extracted_comments.lock().expect("all_extracted_comments lock failed")
+            .insert(comments_filename, comments);
+          source
+        } else {
+          source
+        };
         original.set_source(Some(source));
         original.get_info_mut().minimized.replace(true);
       }
 
       Ok(())
-  })?;
+    })?;
 
   compilation.extend_diagnostics(rx.into_iter().flatten().collect::<Vec<_>>());
 
-  // write all extracted comments to assets
-  all_extracted_comments
-    .lock()
+  for (filename, comments) in all_extracted_comments
+    .into_inner()
     .expect("all_extracted_comments lock failed")
-    .clone()
-    .into_iter()
-    .for_each(|(_, comments)| {
-      compilation.emit_asset(
-        comments.comments_file_name,
-        CompilationAsset::new(
-          Some(comments.source),
-          AssetInfo {
-            minimized: Some(true),
-            ..Default::default()
-          },
-        ),
-      )
-    });
+  {
+    compilation.emit_asset(
+      filename,
+      CompilationAsset::new(
+        Some(comments),
+        AssetInfo {
+          minimized: Some(true),
+          ..Default::default()
+        },
+      ),
+    );
+  }
 
   Ok(())
 }
@@ -507,58 +431,55 @@ fn restore_source(
 ) -> Option<BoxSource> {
   match cached {
     CachedMinimizeSource::Source(source) => Some(source.clone()),
-    CachedMinimizeSource::Mapped { code, map, banner } => {
-      let map = map.restore(input)?;
-      Some(render_source(
-        code.clone(),
-        Some(map),
-        filename,
-        banner.as_deref(),
-      ))
+    CachedMinimizeSource::Mapped { code, map } => {
+      Some(SourceMapSource::from_shared(code.clone(), filename, map.restore(input)?).boxed())
     }
   }
 }
 
-fn render_source(
-  code: String,
-  map: Option<SourceMap>,
-  filename: &str,
-  banner: Option<&str>,
+// The cache holds the unwrapped output. Apply the same license banner on hits and misses.
+fn with_banner(
+  source: BoxSource,
+  comments_filename: &str,
+  banner: &OptionWrapper<String>,
 ) -> BoxSource {
-  let shebang = if banner.is_some() && code.starts_with("#!") {
-    code.split_inclusive('\n').next().map(str::to_owned)
-  } else {
-    None
+  let banner = match banner {
+    OptionWrapper::Disabled => return source,
+    OptionWrapper::Default => {
+      let relative = Path::new(comments_filename)
+        .file_name()
+        .expect("license filename");
+      format!("/*! LICENSE: {} */", relative.cow_replace('\\', "/"))
+    }
+    OptionWrapper::Custom(value) => format!("/*! {value} */"),
   };
-  let source = if let Some(source_map) = map {
-    SourceMapSource::new(WithoutOriginalOptions {
-      value: code,
-      name: filename,
-      source_map,
-    })
-    .boxed()
-  } else {
-    RawStringSource::from(code).boxed()
-  };
-  if let Some(banner) = banner {
-    let mut prefix = shebang.unwrap_or_default();
-    let body = if prefix.is_empty() {
-      source
+  let mut prefix = {
+    let code = source.source();
+    let code = code.into_string_lossy();
+    if code.starts_with("#!") {
+      code
+        .split_inclusive('\n')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
     } else {
-      // Remove the shebang from the mapped source before putting it above the banner.
-      let mut body = ReplaceSource::new(source);
-      body.replace_static(0, prefix.len() as u32, "", None);
-      if !prefix.ends_with('\n') {
-        prefix.push('\n');
-      }
-      body.boxed()
-    };
-    prefix.push_str(banner);
-    prefix.push('\n');
-    ConcatSource::new([RawStringSource::from(prefix).boxed(), body]).boxed()
-  } else {
+      String::new()
+    }
+  };
+  let body = if prefix.is_empty() {
     source
-  }
+  } else {
+    // Remove the shebang from the mapped source before putting it above the banner.
+    let mut body = ReplaceSource::new(source);
+    body.replace_static(0, prefix.len() as u32, "", None);
+    if !prefix.ends_with('\n') {
+      prefix.push('\n');
+    }
+    body.boxed()
+  };
+  prefix.push_str(&banner);
+  prefix.push('\n');
+  ConcatSource::new([RawStringSource::from(prefix).boxed(), body]).boxed()
 }
 
 fn minimize_cache_hash(

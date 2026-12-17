@@ -1,17 +1,18 @@
 use rspack_cacheable::{
   cacheable,
-  with::{As, AsPreset},
+  with::{As, AsOption, AsPreset},
 };
 use rspack_sources::{
   BoxSource, SourceMap,
-  cacheable::{CacheableSourceMap, SourceMapInput},
+  cacheable::{AsStr, BytesStr, CacheableSourceMap, SourceMapInput},
 };
 
 #[cacheable]
 #[derive(Debug)]
 pub struct CachedMinimizeEntry {
   pub source: CachedMinimizeSource,
-  pub extracted_comments: Option<CachedExtractedComments>,
+  #[cacheable(with=AsOption<AsPreset>)]
+  pub extracted_comments: Option<BoxSource>,
 }
 
 #[cacheable]
@@ -20,18 +21,10 @@ pub enum CachedMinimizeSource {
   Source(#[cacheable(with=AsPreset)] BoxSource),
   // Store the composed map before wrapping the code with the license banner.
   Mapped {
-    code: String,
+    #[cacheable(with=AsStr)]
+    code: BytesStr,
     map: Box<CachedSourceMap>,
-    banner: Option<String>,
   },
-}
-
-#[cacheable]
-#[derive(Debug, Clone)]
-pub struct CachedExtractedComments {
-  #[cacheable(with=AsPreset)]
-  pub source: BoxSource,
-  pub comments_file_name: String,
 }
 
 #[cacheable]
