@@ -3,7 +3,7 @@ use rspack_cacheable::{
   with::{As, AsPreset},
 };
 use rspack_sources::{
-  BoxSource, SourceMap,
+  BoxSource, Source, SourceExt, SourceMap, SourceMapSource,
   cacheable::{AsStr, BytesStr, CacheableSourceMap, SourceMapInput},
 };
 
@@ -18,14 +18,59 @@ pub struct CachedMinimizeEntry {
 #[derive(Debug)]
 pub enum CachedMinimizeSource {
   Source(#[cacheable(with=AsPreset)] BoxSource),
-  // Only the indexed form depends on the current input to restore sourcesContent.
-  Indexed {
-    #[cacheable(with=AsStr)]
-    code: BytesStr,
-    map: Box<CachedSourceMapDevToolPluginEntry>,
-    input_hash: u64,
-    banner: Option<String>,
-  },
+  // Keep the full-source path small, including all memory-only entries.
+  Indexed(Box<IndexedMinimizeSource>),
+}
+
+#[cacheable]
+#[derive(Debug)]
+pub struct IndexedMinimizeSource {
+  #[cacheable(with=AsStr)]
+  code: BytesStr,
+  map: CachedSourceMapDevToolPluginEntry,
+  input_hash: u64,
+  banner: Option<String>,
+}
+
+impl CachedMinimizeSource {
+  pub fn indexed(
+    original: &dyn Source,
+    source: &SourceMapSource,
+    banner: Option<&str>,
+  ) -> Option<Self> {
+    let map = source.source_map();
+    if map.sources_content().is_empty() {
+      return None;
+    }
+    let input = SourceMapInput::from_source(original, true);
+    let map = CachedSourceMapDevToolPluginEntry::new(&input, map, true, false)?;
+    Some(Self::Indexed(Box::new(IndexedMinimizeSource {
+      code: source.shared_value().clone(),
+      map,
+      input_hash: input.hash,
+      banner: banner.map(str::to_owned),
+    })))
+  }
+
+  pub fn restore(
+    &self,
+    original: &dyn Source,
+    filename: &str,
+  ) -> Option<(BoxSource, Option<&str>)> {
+    match self {
+      Self::Source(source) => Some((source.clone(), None)),
+      Self::Indexed(entry) => {
+        // The minimizer key covers JS bytes. Indices require the same input graph.
+        let input = SourceMapInput::from_source(original, true);
+        if input.hash != entry.input_hash {
+          return None;
+        }
+        let map = entry.map.restore(&input)?;
+        let source = SourceMapSource::from_shared(entry.code.clone(), filename, map);
+        Some((source.boxed(), entry.banner.as_deref()))
+      }
+    }
+  }
 }
 
 #[cacheable]

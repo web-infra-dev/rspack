@@ -106,6 +106,11 @@ impl SourceMapSource {
     }
   }
 
+  /// Borrow the generated text. Cloning the handle shares its storage.
+  pub fn shared_value(&self) -> &BytesStr {
+    &self.value
+  }
+
   /// Get the value as a shared string reference.
   pub fn value(&self) -> &str {
     &self.value

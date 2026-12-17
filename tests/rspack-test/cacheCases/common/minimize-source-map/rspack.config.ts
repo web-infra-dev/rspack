@@ -10,6 +10,8 @@ const original =
   'console.log(42);\n//' +
   createHash('shake256', { outputLength: 256 * 1024 }).digest('hex');
 
+let buildIndex = 0;
+
 export default defineConfig({
   mode: 'production',
   devtool: 'source-map',
@@ -19,6 +21,8 @@ export default defineConfig({
   },
   plugins: [
     definePlugin((compiler) => {
+      // On the second restart only the input mapping changes.
+      const mappings = buildIndex++ < 2 ? ';;AAAA' : ';;AACA';
       compiler.hooks.thisCompilation.tap('Test', (compilation) => {
         compilation.hooks.processAssets.tap(
           { name: 'Test', stage: Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL },
@@ -33,7 +37,7 @@ export default defineConfig({
                 sources: ['input.ts'],
                 sourcesContent: [original],
                 names: [],
-                mappings: ';;AAAA',
+                mappings,
               }),
             );
           },

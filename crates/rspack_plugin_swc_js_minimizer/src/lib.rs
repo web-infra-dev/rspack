@@ -11,15 +11,11 @@ use regex::Regex;
 use rspack_core::{
   AssetInfo, CacheValue, ChunkUkey, Compilation, CompilationAsset, CompilationParams,
   CompilationProcessAssets, CompilerCompilation, Etag, Plugin,
-  cache::{
-    CachedExtractedComments, CachedMinimizeEntry, CachedMinimizeSource,
-    CachedSourceMapDevToolPluginEntry,
-  },
+  cache::{CachedExtractedComments, CachedMinimizeEntry, CachedMinimizeSource},
   diagnostics::MinifyError,
   rspack_sources::{
     BoxSource, ConcatSource, MapOptions, RawStringSource, ReplaceSource, SourceExt,
-    SourceMapSource,
-    cacheable::{BytesStr, SourceMapInput},
+    SourceMapSource, WithoutOriginalOptions,
   },
 };
 use rspack_error::{Diagnostic, Result};
@@ -241,7 +237,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   let minimizer_options = &self.options.minimizer_options;
 
   let cache = compilation.get_cache(PLUGIN_NAME);
-  let persistent = compilation.cache.has_file_cache();
+  let persistent = cache.is_some() && compilation.cache.has_file_cache();
 
   let (tx, rx) = mpsc::channel::<Vec<Diagnostic>>();
   // collect all extracted comments info
@@ -304,10 +300,10 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         });
         if let Some((cache, item)) = &cache_item
           && let Some(cached) = item.get::<CachedMinimizeEntry>()
-          && let Some(source) = restore_source(&cached.source, original_source, filename)
+          && let Some((source, banner)) = cached.source.restore(original_source.as_ref(), filename)
         {
           cache.record_reuse();
-          original.set_source(Some(source));
+          original.set_source(Some(with_banner(source, banner)));
           original.get_info_mut().minimized.replace(true);
           if let Some(ec) = &cached.extracted_comments {
             all_extracted_comments
@@ -441,22 +437,20 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           };
 
         let mut indexed = None;
-        let source = if let Some(map) = output.map {
-          let mut code = output.code;
-          code.shrink_to_fit();
-          let code = BytesStr::from_string(code);
-          if persistent && cache_item.is_some() && !map.sources_content().is_empty() {
-            let input = SourceMapInput::from_source(original_source.as_ref(), true);
-            if let Some(map) = CachedSourceMapDevToolPluginEntry::new(&input, &map, true, false) {
-              indexed = Some(CachedMinimizeSource::Indexed {
-                code: code.clone(),
-                map: Box::new(map),
-                input_hash: input.hash,
-                banner: banner.clone(),
-              });
-            }
+        let source = if let Some(source_map) = output.map {
+          let source = SourceMapSource::new(WithoutOriginalOptions {
+            value: output.code,
+            name: filename,
+            source_map,
+          });
+          if persistent {
+            indexed = CachedMinimizeSource::indexed(
+              original_source.as_ref(),
+              &source,
+              banner.as_deref(),
+            );
           }
-          SourceMapSource::from_shared(code, filename, map).boxed()
+          source.boxed()
         } else {
           RawStringSource::from(output.code).boxed()
         };
@@ -509,57 +503,23 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   Ok(())
 }
 
-fn restore_source(
-  cached: &CachedMinimizeSource,
-  original: &BoxSource,
-  filename: &str,
-) -> Option<BoxSource> {
-  match cached {
-    CachedMinimizeSource::Source(source) => Some(source.clone()),
-    CachedMinimizeSource::Indexed {
-      code,
-      map,
-      input_hash,
-      banner,
-    } => {
-      let input = SourceMapInput::from_source(original.as_ref(), true);
-      // The minimizer key covers JS bytes. Indices are only valid for the same input graph.
-      if input.hash != *input_hash {
-        return None;
-      }
-      let source = SourceMapSource::from_shared(code.clone(), filename, map.restore(&input)?);
-      Some(with_banner(source.boxed(), banner.as_deref()))
-    }
-  }
-}
-
 fn with_banner(source: BoxSource, banner: Option<&str>) -> BoxSource {
   let Some(banner) = banner else {
     return source;
   };
-  let mut prefix = {
-    let code = source.source();
-    let code = code.into_string_lossy();
-    if code.starts_with("#!") {
-      code
-        .split_inclusive('\n')
-        .next()
-        .unwrap_or_default()
-        .to_owned()
-    } else {
-      String::new()
-    }
-  };
-  let body = if prefix.is_empty() {
-    source
-  } else {
-    // Remove the shebang from the mapped source before putting it above the banner.
+  let code = source.source().into_string_lossy();
+  let (mut prefix, body) = if code.starts_with("#!") {
+    // Move the shebang above the banner without changing the mapped body.
+    let end = code.find('\n').unwrap_or(code.len());
+    let mut prefix = String::with_capacity(end + banner.len() + 2);
+    prefix.push_str(&code[..end]);
+    prefix.push('\n');
+    let offset = (end + 1).min(code.len());
     let mut body = ReplaceSource::new(source);
-    body.replace_static(0, prefix.len() as u32, "", None);
-    if !prefix.ends_with('\n') {
-      prefix.push('\n');
-    }
-    body.boxed()
+    body.replace_static(0, offset as u32, "", None);
+    (prefix, body.boxed())
+  } else {
+    (String::with_capacity(banner.len() + 1), source)
   };
   prefix.push_str(banner);
   prefix.push('\n');
