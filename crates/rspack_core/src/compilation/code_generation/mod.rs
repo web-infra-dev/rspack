@@ -3,7 +3,8 @@ use async_trait::async_trait;
 use super::*;
 use crate::{
   CacheValue, ConcatenatedModule, Etag, ModuleCodeGenerationContext, MultiItemCache,
-  cache::namespace, compilation::pass::PassExt, get_runtime_key, logger::Logger,
+  PendingCodeGenerationJob, cache::namespace, compilation::pass::PassExt, get_runtime_key,
+  logger::Logger,
 };
 
 pub struct CodeGenerationPass;
@@ -129,13 +130,13 @@ async fn code_generation_modules(
     };
     let first_hash = ChunkGraph::get_module_hash(compilation, module, first_runtime)
       .expect("should have cgm.hash in code generation");
-    let first_job = CodeGenerationJob {
+    let first_job = PendingCodeGenerationJob {
       module,
       hash: first_hash.clone(),
-      runtime: first_runtime.clone(),
+      runtime: first_runtime,
       runtimes: vec![first_runtime.clone()],
       scope: if has_scope_taps {
-        scope_hook.call(compilation, module).await?
+        scope_hook.call(compilation, module).await?.map(Box::new)
       } else {
         None
       },
@@ -145,7 +146,7 @@ async fn code_generation_modules(
       continue;
     }
 
-    let mut map: HashMap<RspackHashDigest, CodeGenerationJob> = HashMap::default();
+    let mut map: HashMap<RspackHashDigest, PendingCodeGenerationJob> = HashMap::default();
     map.insert(first_hash.clone(), first_job);
     // Deduplicate runtimes per module, reusing the set's allocation across modules.
     seen_runtimes.clear();
@@ -167,12 +168,12 @@ async fn code_generation_modules(
       } else {
         map.insert(
           hash.clone(),
-          CodeGenerationJob {
+          PendingCodeGenerationJob {
             module,
             hash: hash.clone(),
-            runtime: runtime.clone(),
+            runtime,
             runtimes: vec![runtime.clone()],
-            scope,
+            scope: scope.map(Box::new),
           },
         );
       }
@@ -197,8 +198,8 @@ async fn code_generation_modules(
           let mut runtime_template = this.runtime_template.create_module_code_template();
           let mut code_generation_context = ModuleCodeGenerationContext {
             compilation: this,
-            runtime: Some(&job.runtime),
-            concatenation_scope: job.scope.clone(),
+            runtime: Some(job.runtime),
+            concatenation_scope: job.scope.map(|scope| *scope),
             runtime_template: &mut runtime_template,
           };
           let mut codegen_result_builder =
