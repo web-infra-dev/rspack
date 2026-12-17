@@ -1,27 +1,11 @@
-#[allow(dead_code)]
-mod analyzer;
-#[allow(dead_code)]
-mod context_links;
-#[allow(dead_code)]
-mod directory_watcher;
-#[allow(dead_code)]
-mod disk_watcher;
 mod event_source;
-#[allow(dead_code)]
-mod events;
 mod executor;
 mod graph;
 mod ignored;
 mod link_resolver;
 mod paths;
 mod scan;
-#[allow(dead_code)]
-mod subscriptions;
 mod time;
-#[allow(dead_code)]
-mod trigger;
-#[allow(dead_code)]
-mod watcher_manager;
 
 #[cfg(feature = "testing")]
 #[doc(hidden)]
@@ -45,12 +29,6 @@ use rspack_error::Result;
 use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet as HashSet;
 use tokio::sync::{mpsc, oneshot};
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct WatchPattern {
-  path: InternedPath,
-  mode: notify::RecursiveMode,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FsEventKind {
@@ -146,9 +124,6 @@ pub struct FsWatcherOptions {
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
 
-pub(crate) const USE_DIRECTORY_WATCHES: bool =
-  cfg!(not(any(target_os = "macos", target_os = "windows")));
-
 #[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
   name: &str,
@@ -166,40 +141,6 @@ pub(crate) fn spawn_current_thread_runtime(
       runtime.block_on(fut);
     })
     .expect("spawn watcher thread");
-}
-
-#[allow(dead_code)]
-fn merge_watch_patterns(
-  explicit: Vec<WatchPattern>,
-  nested_dirs: Vec<InternedPath>,
-) -> impl Iterator<Item = WatchPattern> {
-  explicit
-    .into_iter()
-    .chain(nested_dirs.into_iter().map(|path| WatchPattern {
-      path,
-      mode: notify::RecursiveMode::NonRecursive,
-    }))
-}
-
-#[allow(dead_code)]
-enum WatcherOp {
-  RefreshFileLink {
-    path: InternedPath,
-    is_symlink: bool,
-    done: oneshot::Sender<bool>,
-  },
-  Watch {
-    files: (Vec<InternedPath>, Vec<InternedPath>),
-    directories: (Vec<InternedPath>, Vec<InternedPath>),
-    missing: (Vec<InternedPath>, Vec<InternedPath>),
-    start_time: SystemTime,
-    event_aggregate_handler: Box<dyn EventAggregateHandler + Send>,
-    event_handler: Box<dyn EventHandler + Send>,
-    done: oneshot::Sender<()>,
-  },
-  Close {
-    done: oneshot::Sender<Result<()>>,
-  },
 }
 
 pub struct FsWatcher {

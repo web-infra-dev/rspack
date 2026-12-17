@@ -131,7 +131,6 @@ impl WatcherEngine {
           raw_mtime,
           initial,
           kind,
-          is_dir: _,
           is_symlink,
         } => {
           let Some(sub_ids) = self
@@ -194,11 +193,7 @@ impl WatcherEngine {
           }
         }
 
-        DirEvent::EntryRemoved {
-          dir,
-          entry,
-          is_file: _,
-        } => {
+        DirEvent::EntryRemoved { dir, entry } => {
           let Some(sub_ids) = self
             .dirs
             .get(dir)

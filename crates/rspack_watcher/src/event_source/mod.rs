@@ -1,14 +1,20 @@
 pub(crate) mod native;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(feature = "testing")]
+use std::sync::Mutex;
 
-use rspack_paths::{InternedPath, InternedPathMap};
+#[cfg(feature = "testing")]
+use rspack_paths::InternedPathMap;
+use rspack_paths::InternedPath;
+#[cfg(feature = "testing")]
 use slotmap::SlotMap;
 
+#[cfg(feature = "testing")]
+use crate::paths::normalize_dir_path;
 use crate::{
   FsEventKind,
   graph::{DirId, OsWatchId},
-  paths::normalize_dir_path,
 };
 
 /// Raw OS-level or poll-level notification routed to a specific [`DirId`].
@@ -43,16 +49,17 @@ pub(crate) trait WatchEventSource: Send {
   fn route_test_notify(&self, _event: notify::Event, _sink: &(dyn Fn(OsEvent) + Send + Sync)) {}
 }
 
+#[cfg(feature = "testing")]
 /// Deterministic in-memory event source for tests that inject `notify::Event` directly.
 #[derive(Default)]
 pub(crate) struct FakeEventSource {
   entries: SlotMap<OsWatchId, (DirId, InternedPath, InternedPath)>,
   by_path: InternedPathMap<Vec<DirId>>,
   router: Mutex<native::RouterState>,
-  #[cfg(feature = "testing")]
   acquire_log: Option<Arc<Mutex<Vec<InternedPath>>>>,
 }
 
+#[cfg(feature = "testing")]
 impl WatchEventSource for FakeEventSource {
   fn acquire(&mut self, dir_id: DirId, dir_path: InternedPath) -> OsWatchId {
     let logical = normalize_dir_path(&dir_path);
@@ -72,7 +79,6 @@ impl WatchEventSource for FakeEventSource {
         router.insert(logical.clone(), dir_id);
       }
     }
-    #[cfg(feature = "testing")]
     if let Some(log) = &self.acquire_log {
       log.lock().expect("acquire log poisoned").push(logical);
     }

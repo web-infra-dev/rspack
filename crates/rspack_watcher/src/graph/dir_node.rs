@@ -89,7 +89,6 @@ pub(crate) struct DirNode {
 
   pub(crate) scope: Option<ScopeId>,
   pub(crate) real_chain: Option<RealChain>,
-  pub(crate) symlink_resolve_seq: InternedPathMap<u64>,
 
   pub(crate) scan: ScanState,
   pub(crate) active_stats: InternedPathMap<(bool, LiveStatFlags)>,
@@ -123,7 +122,6 @@ impl DirNode {
       symlink_file_targets: InternedPathMap::default(),
       scope: None,
       real_chain: None,
-      symlink_resolve_seq: InternedPathMap::default(),
       scan: ScanState::new(),
       active_stats: InternedPathMap::default(),
     }
@@ -250,21 +248,6 @@ impl DirNode {
       .min()
   }
 
-  pub(crate) fn min_entry_start_time(
-    &self,
-    entry: &InternedPath,
-    subs: &SlotMap<SubId, Subscription>,
-  ) -> Option<u64> {
-    self
-      .entry_subs
-      .get(entry)?
-      .iter()
-      .filter_map(|&id| subs.get(id))
-      .filter(|s| !s.closed)
-      .map(|s| s.start_time)
-      .min()
-  }
-
   pub(crate) fn record_observed_dir_time(&mut self, dir_time: FileTime) {
     if self
       .observed_dir_time
@@ -307,12 +290,6 @@ impl DirNode {
         .removed_times
         .get(norm)
         .is_some_and(|&recorded_at| start_time <= recorded_at)
-  }
-
-  pub(crate) fn next_symlink_resolve_seq(&mut self, entry: &InternedPath) -> u64 {
-    let slot = self.symlink_resolve_seq.entry(entry.clone()).or_insert(0);
-    *slot += 1;
-    *slot
   }
 
   pub(crate) fn clear_file(&mut self, path: &InternedPath, clear: impl FnOnce(&mut FileRecord)) {
@@ -411,7 +388,6 @@ impl DirNode {
           effects.push(DirEffect::CloseSub(sub));
         }
       }
-      self.symlink_resolve_seq.clear();
     } else if !self.nested_watching {
       self.nested_watching = true;
       if self.descends() {

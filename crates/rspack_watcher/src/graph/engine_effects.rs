@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_util::time::current_time;
 
@@ -13,7 +11,7 @@ use super::{
 use crate::{
   link_resolver::strip_windows_verbatim,
   paths::{normalize_dir_path, os_dir_path},
-  scan::{pipeline::spawn_symlink_resolve_job, state::ScanMode},
+  scan::state::ScanMode,
   time::{FileRecord, probe_directory},
 };
 
@@ -189,25 +187,6 @@ impl WatcherEngine {
         } => {
           self.update_symlink_file_target(link_dir, link_path, next);
         }
-        DirEffect::ResolveSymlink {
-          dir,
-          entry_path,
-          seq,
-        } => {
-          if let Some(dw) = self.dirs.get(dir) {
-            let tx = self.engine_tx.clone();
-            spawn_symlink_resolve_job(
-              dir,
-              dw.path.clone(),
-              entry_path,
-              seq,
-              Arc::clone(&self.ignored),
-              move |resolved| {
-                let _ = tx.send(EngineMsg::SymlinkResolved(resolved));
-              },
-            );
-          }
-        }
         DirEffect::CloseSub(sub) => close_stack.push(sub),
         DirEffect::ReleaseSymlinkScopeTarget {
           scope,
@@ -241,7 +220,6 @@ impl WatcherEngine {
         DirEffect::EnterAbsentState { dir, gone } => self.enter_absent_state(dir, gone),
         DirEffect::RecoverDirectory { dir, mtime } => self.recover_directory(dir, mtime),
         DirEffect::SweepMissingAncestors { start } => self.sweep_missing_ancestors(&start),
-        DirEffect::CheckParentDirectory { child } => self.spawn_check_parent_directory(child),
       }
     }
   }

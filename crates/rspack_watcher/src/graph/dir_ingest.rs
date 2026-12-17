@@ -55,7 +55,6 @@ impl DirNode {
             events.push(DirEvent::EntryRemoved {
               dir: self.id,
               entry: entry_path.clone(),
-              is_file: true,
             });
           }
           if injected && !explicit_remove && self.nested_watching && self.exists {

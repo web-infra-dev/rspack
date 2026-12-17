@@ -72,7 +72,6 @@ impl DirectoryAnalyzer {
       let mut engine = WatcherEngine::new(
         matcher,
         follow_symlinks,
-        None,
         Box::new(FakeEventSource::default()),
         loop_tx,
         resolved_tx,

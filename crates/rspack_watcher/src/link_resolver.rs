@@ -5,7 +5,7 @@ use rspack_paths::{
   Utf8Path as Path, Utf8PathBuf as PathBuf,
 };
 
-use crate::watcher_manager::{normalize_dir_path, os_dir_path};
+use crate::paths::{normalize_dir_path, os_dir_path};
 
 /// Resolves logical paths through symlinks into `[real_target, ...hops]`,
 /// matching Watchpack's `LinkResolver` with cycle protection and per-`watch()` caching.

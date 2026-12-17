@@ -16,7 +16,7 @@ use crate::{
   executor::Executor,
   ignored::IgnoredMatcher,
   scan::{
-    pipeline::{EntryStatCompleted, ScanCompleted, ScanRequest, SymlinkResolved},
+    pipeline::{EntryStatCompleted, ScanCompleted, ScanRequest},
     state::ScanMode,
   },
   spawn_current_thread_runtime,
@@ -38,7 +38,6 @@ pub(crate) fn spawn_engine_thread(
   let mut engine = WatcherEngine::new(
     ignored,
     options.follow_symlinks,
-    options.poll_interval,
     event_source,
     engine_tx,
     resolved_tx,
@@ -144,9 +143,6 @@ pub(crate) fn handle_runtime_msg(
     }
     EngineMsg::ScanCompleted(completed) => {
       handle_scan_completed(completed, engine, on_error);
-    }
-    EngineMsg::SymlinkResolved(resolved) => {
-      handle_symlink_resolved(resolved, engine, on_error);
     }
     EngineMsg::ParentChecked {
       child_id,
@@ -424,7 +420,6 @@ pub(crate) fn handle_scan_completed(
       }
       ScanOutcome::Entries {
         dir_mtime,
-        real_dir: _,
         entries,
       } => {
         dw.apply_scan_entries(
@@ -471,31 +466,6 @@ pub(crate) fn handle_scan_completed(
     engine.event_source.on_scan_finished(dir_id);
     engine.flush_waiting_watch_dones();
   }
-}
-
-fn handle_symlink_resolved(
-  resolved: SymlinkResolved,
-  engine: &mut WatcherEngine,
-  on_error: &mut dyn FnMut(rspack_error::Error),
-) {
-  if engine.closed {
-    return;
-  }
-  let dir_id = resolved.dir_id;
-  let mut events = Vec::new();
-  let mut effects = Vec::new();
-  if let Some(dw) = engine.dirs.get_mut(dir_id) {
-    dw.apply_symlink_resolved(
-      &resolved.entry_path,
-      resolved.seq,
-      resolved.resolution,
-      &mut events,
-      &mut effects,
-    );
-  }
-  engine.dispatch_queue.extend(events);
-  engine.apply_effects(effects);
-  flush_and_dispatch(engine, on_error);
 }
 
 fn flush_and_dispatch(engine: &mut WatcherEngine, on_error: &mut dyn FnMut(rspack_error::Error)) {

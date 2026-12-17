@@ -5,14 +5,13 @@ use tokio::sync::oneshot;
 
 use super::types::{
   DirId, EntryStatOutcome, LiveStatFlags, LogicalKind, ResolvedTargets, ScanOutcome,
-  SymlinkResolution,
 };
 use crate::{
   EventAggregateHandler, EventHandler, FsEventKind, TimeInfoEntries,
   event_source::OsEvent,
   paths::LogicalPath,
   scan::{
-    pipeline::{EntryStatCompleted, ScanCompleted, SymlinkResolved},
+    pipeline::{EntryStatCompleted, ScanCompleted},
     state::ScanMode,
   },
 };
@@ -94,7 +93,6 @@ pub(crate) enum EngineMsg {
   },
   EntryStatCompleted(EntryStatCompleted),
   ScanCompleted(ScanCompleted),
-  SymlinkResolved(SymlinkResolved),
   ParentChecked {
     child_id: DirId,
     is_dir: bool,
@@ -116,17 +114,6 @@ impl From<(DirId, InternedPath, EntryStatOutcome, LiveStatFlags)> for EntryStatC
       entry_path: value.1,
       flags: value.3,
       outcome: value.2,
-    }
-  }
-}
-
-impl From<(DirId, InternedPath, u64, SymlinkResolution)> for SymlinkResolved {
-  fn from(value: (DirId, InternedPath, u64, SymlinkResolution)) -> Self {
-    Self {
-      dir_id: value.0,
-      entry_path: value.1,
-      seq: value.2,
-      resolution: value.3,
     }
   }
 }

@@ -68,7 +68,6 @@ impl DirNode {
         raw_mtime: Some(mtime),
         initial,
         kind,
-        is_dir: false,
         is_symlink,
       });
     }
@@ -166,7 +165,6 @@ impl DirNode {
       raw_mtime: mtime,
       initial,
       kind: ChangeKind::Add,
-      is_dir: true,
       is_symlink: false,
     });
     events.push(DirEvent::DirChanged {
@@ -227,7 +225,6 @@ impl DirNode {
           raw_mtime: mtime,
           initial: false,
           kind: ChangeKind::Change,
-          is_dir: true,
           is_symlink: false,
         });
         events.push(DirEvent::DirChanged {
@@ -274,7 +271,6 @@ impl DirNode {
               raw_mtime: mtime,
               initial: false,
               kind: ChangeKind::Change,
-              is_dir: true,
               is_symlink: false,
             });
             events.push(DirEvent::DirChanged {
@@ -304,8 +300,6 @@ impl DirNode {
     if self.scan.is_initial() {
       self.scan.record_initial_removed(&norm);
     }
-    self.symlink_resolve_seq.remove(item);
-    self.symlink_resolve_seq.remove(&norm);
     if let Some(binding) = self.symlink_file_targets.remove(&norm)
       && let FileLinkTarget::Watched { sub, .. } = binding.target
     {
@@ -360,7 +354,6 @@ impl DirNode {
     events.push(DirEvent::EntryRemoved {
       dir: self.id,
       entry: norm.clone(),
-      is_file: false,
     });
     if !initial && emit_dir_changed {
       events.push(DirEvent::DirChanged {
@@ -407,7 +400,6 @@ impl DirNode {
     events.push(DirEvent::EntryRemoved {
       dir: self.id,
       entry: path.clone(),
-      is_file: true,
     });
     if !initial && emit_dir_changed {
       events.push(DirEvent::DirChanged {

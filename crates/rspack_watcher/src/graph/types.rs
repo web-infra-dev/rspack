@@ -12,15 +12,6 @@ pub(crate) enum FileLink {
   Ignored(InternedPath),
 }
 
-impl FileLink {
-  pub(crate) fn watched_target(&self) -> Option<&InternedPath> {
-    match self {
-      Self::Resolved(path) => Some(path),
-      Self::Ignored(_) => None,
-    }
-  }
-}
-
 slotmap::new_key_type! {
   pub(crate) struct DirId;
   pub(crate) struct SubId;
@@ -120,13 +111,11 @@ pub(crate) enum DirEvent {
     raw_mtime: Option<SystemTime>,
     initial: bool,
     kind: ChangeKind,
-    is_dir: bool,
     is_symlink: bool,
   },
   EntryRemoved {
     dir: DirId,
     entry: InternedPath,
-    is_file: bool,
   },
   EntryInitialMissing {
     dir: DirId,
@@ -166,11 +155,6 @@ pub(crate) enum DirEffect {
     link_path: InternedPath,
     next: Option<FileLink>,
   },
-  ResolveSymlink {
-    dir: DirId,
-    entry_path: InternedPath,
-    seq: u64,
-  },
   CloseSub(SubId),
   ReleaseSymlinkScopeTarget {
     scope: ScopeId,
@@ -193,9 +177,6 @@ pub(crate) enum DirEffect {
   SweepMissingAncestors {
     start: InternedPath,
   },
-  CheckParentDirectory {
-    child: DirId,
-  },
 }
 
 #[derive(Debug, Clone)]
@@ -203,20 +184,6 @@ pub(crate) struct ResolvedTargets {
   pub(crate) target: Option<InternedPath>,
   pub(crate) hops: Vec<InternedPath>,
   pub(crate) unreachable: bool,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum SymlinkResolution {
-  /// Points to a file outside the current directory.
-  File(FileLink),
-  /// Points to a directory with resolved canonical path and target metadata.
-  Directory {
-    real_path: InternedPath,
-    birthtime: SystemTime,
-    mtime: Option<SystemTime>,
-  },
-  /// Dangling, cycle, ignored-or-same-dir, or unreadable link.
-  Other,
 }
 
 #[derive(Debug, Clone)]
@@ -234,7 +201,6 @@ pub(crate) struct ScannedItem {
 pub(crate) enum ScanOutcome {
   Unreadable,
   Entries {
-    real_dir: Option<InternedPath>,
     dir_mtime: Option<SystemTime>,
     entries: Vec<ScannedItem>,
   },

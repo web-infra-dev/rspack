@@ -14,7 +14,7 @@ use super::{
   },
 };
 use crate::{
-  EventBatch, FsEvent, FsEventKind, ResolvedEvents,
+  ResolvedEvents,
   event_source::WatchEventSource,
   ignored::IgnoredMatcher,
   paths::{LogicalPath, LogicalPathMap, normalize_dir_path, os_dir_path},
@@ -30,7 +30,6 @@ pub(crate) struct AttachNotice {
   pub(crate) sub_id: SubId,
   pub(crate) item: InternedPath,
   pub(crate) kind: ChangeKind,
-  pub(crate) is_dir: bool,
   pub(crate) safe_time: u64,
 }
 
@@ -62,7 +61,6 @@ pub(crate) struct WatcherEngine {
 
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
-  pub(crate) poll_interval: Option<u32>,
   pub(crate) closed: bool,
 
   pub(crate) engine_tx: mpsc::UnboundedSender<EngineMsg>,
@@ -77,7 +75,6 @@ impl WatcherEngine {
   pub(crate) fn new(
     ignored: Arc<IgnoredMatcher>,
     follow_symlinks: bool,
-    poll_interval: Option<u32>,
     event_source: Box<dyn WatchEventSource>,
     engine_tx: mpsc::UnboundedSender<EngineMsg>,
     resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
@@ -105,7 +102,6 @@ impl WatcherEngine {
       attach_notices: Vec::new(),
       ignored,
       follow_symlinks,
-      poll_interval,
       closed: false,
       engine_tx,
       resolved_tx,
@@ -243,7 +239,6 @@ impl WatcherEngine {
         sub_id,
         item: entry_path,
         kind,
-        is_dir: false,
         safe_time,
       });
     }
@@ -333,7 +328,6 @@ impl WatcherEngine {
               sub_id,
               item,
               kind,
-              is_dir: kind == ChangeKind::UnlinkDir,
               safe_time,
             });
           }
@@ -555,22 +549,5 @@ impl WatcherEngine {
     if let Some(batch) = events {
       let _ = self.resolved_tx.send(batch);
     }
-  }
-
-  pub(crate) fn wrap_single_event(
-    dep: InternedPath,
-    raw: InternedPath,
-    kind: FsEventKind,
-  ) -> ResolvedEvents {
-    ResolvedEvents {
-      dependencies: vec![FsEvent { path: dep, kind }],
-      raw: vec![FsEvent { path: raw, kind }],
-      recovered: Vec::new(),
-      context_removal: None,
-    }
-  }
-
-  pub(crate) fn empty_batch() -> EventBatch {
-    Vec::new()
   }
 }

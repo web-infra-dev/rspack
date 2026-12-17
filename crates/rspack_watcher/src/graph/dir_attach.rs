@@ -5,7 +5,7 @@ use rspack_util::time::current_time;
 
 use super::{
   dir_node::{DirNode, FileLinkTarget, SymlinkFileBinding},
-  types::{ChangeKind, DirEffect, DirEvent, SymlinkResolution},
+  types::{ChangeKind, DirEffect, DirEvent},
 };
 use crate::{
   paths::normalize_dir_path,
@@ -42,7 +42,6 @@ impl DirNode {
         raw_mtime: Some(time),
         initial: false,
         kind: ChangeKind::Change,
-        is_dir: false,
         is_symlink: false,
       });
       events.push(DirEvent::DirChanged {
@@ -114,52 +113,6 @@ impl DirNode {
       }
       if !old.target_missing {
         self.clear_file(link_path, FileRecord::clear_present);
-      }
-    }
-  }
-
-  /// Evaluates async symlink resolution result when `follow_known_symlinks` runs.
-  pub(crate) fn apply_symlink_resolved(
-    &mut self,
-    entry_path: &InternedPath,
-    seq: u64,
-    resolution: SymlinkResolution,
-    events: &mut Vec<DirEvent>,
-    effects: &mut Vec<DirEffect>,
-  ) {
-    if self.symlink_resolve_seq.get(entry_path).copied() != Some(seq) {
-      return;
-    }
-    self.symlink_resolve_seq.remove(entry_path);
-    match resolution {
-      SymlinkResolution::File(link) => {
-        effects.push(DirEffect::UpdateSymlinkFileTarget {
-          link_dir: self.id,
-          link_path: entry_path.clone(),
-          next: Some(link),
-        });
-      }
-      SymlinkResolution::Directory {
-        real_path,
-        birthtime,
-        mtime,
-      } => {
-        self.set_directory(
-          entry_path,
-          birthtime,
-          mtime,
-          Some(real_path),
-          false,
-          events,
-          effects,
-        );
-      }
-      SymlinkResolution::Other => {
-        effects.push(DirEffect::UpdateSymlinkFileTarget {
-          link_dir: self.id,
-          link_path: entry_path.clone(),
-          next: None,
-        });
       }
     }
   }

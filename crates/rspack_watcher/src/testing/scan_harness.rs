@@ -72,7 +72,6 @@ impl ScanHarness {
     let mut engine = WatcherEngine::new(
       matcher,
       follow_symlinks,
-      None,
       Box::new(FakeEventSource::default()),
       engine_tx,
       resolved_tx,

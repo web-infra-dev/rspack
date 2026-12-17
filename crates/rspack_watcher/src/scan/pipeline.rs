@@ -10,10 +10,7 @@ use super::fs::{
   read_single_directory_paths, resolve_context_link, stat_accepted_entries,
 };
 use crate::{
-  graph::{
-    DirId, EntryStatOutcome, FileLink, LiveStatFlags, RealChain, ScanOutcome, ScannedItem,
-    SymlinkResolution,
-  },
+  graph::{DirId, EntryStatOutcome, FileLink, LiveStatFlags, RealChain, ScanOutcome, ScannedItem},
   ignored::IgnoredMatcher,
   link_resolver::strip_windows_verbatim,
   paths::os_dir_path,
@@ -43,13 +40,6 @@ pub(crate) struct EntryStatCompleted {
   pub(crate) entry_path: InternedPath,
   pub(crate) flags: LiveStatFlags,
   pub(crate) outcome: EntryStatOutcome,
-}
-
-pub(crate) struct SymlinkResolved {
-  pub(crate) dir_id: DirId,
-  pub(crate) entry_path: InternedPath,
-  pub(crate) seq: u64,
-  pub(crate) resolution: SymlinkResolution,
 }
 
 fn chain_to_bufs(chain: Option<&RealChain>) -> Vec<PathBuf> {
@@ -180,7 +170,6 @@ pub(crate) async fn run_directory_scan(
     scan_id: req.scan_id,
     mode: req.mode,
     outcome: ScanOutcome::Entries {
-      real_dir: real_dir.map(InternedPath::from),
       dir_mtime,
       entries: items,
     },
@@ -343,69 +332,5 @@ fn stat_single_entry(
     file_link,
     dir_link_real_path,
     ignored: false,
-  }
-}
-
-pub(crate) fn spawn_symlink_resolve_job(
-  dir_id: DirId,
-  dir_path: InternedPath,
-  entry_path: InternedPath,
-  seq: u64,
-  ignored: Arc<IgnoredMatcher>,
-  reply: impl FnOnce(SymlinkResolved) + Send + 'static,
-) {
-  tokio::spawn(async move {
-    let entry_arg = entry_path.clone();
-    let mut resolution = tokio::task::spawn_blocking(move || {
-      let os_path = os_dir_path(&entry_arg);
-      let Ok(real_dir) = std::fs::canonicalize(os_dir_path(&dir_path).as_ref()) else {
-        return SymlinkResolution::Other;
-      };
-      let real_dir = strip_windows_verbatim(real_dir.assert_utf8());
-      match resolve_context_link(&os_path, &entry_arg, real_dir.as_path()) {
-        Some(ContextLink::File(link)) => SymlinkResolution::File(link),
-        Some(ContextLink::Directory(real_path, meta)) => SymlinkResolution::Directory {
-          real_path,
-          birthtime: meta
-            .created()
-            .or_else(|_| meta.modified())
-            .unwrap_or(UNIX_EPOCH),
-          mtime: metadata_mtime(&meta),
-        },
-        None => SymlinkResolution::Other,
-      }
-    })
-    .await
-    .unwrap_or(SymlinkResolution::Other);
-
-    if !ignored.is_none() {
-      match &mut resolution {
-        SymlinkResolution::File(FileLink::Resolved(target))
-          if ignored.is_ignored(target.as_str()).await =>
-        {
-          *resolution_file_slot(&mut resolution) = FileLink::Ignored(target.clone());
-        }
-        SymlinkResolution::Directory { real_path, .. }
-          if ignored.is_ignored(real_path.as_str()).await =>
-        {
-          resolution = SymlinkResolution::Other;
-        }
-        _ => {}
-      }
-    }
-
-    reply(SymlinkResolved {
-      dir_id,
-      entry_path,
-      seq,
-      resolution,
-    });
-  });
-}
-
-fn resolution_file_slot(res: &mut SymlinkResolution) -> &mut FileLink {
-  match res {
-    SymlinkResolution::File(link) => link,
-    _ => unreachable!(),
   }
 }

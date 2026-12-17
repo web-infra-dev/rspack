@@ -282,7 +282,6 @@ pub(super) fn collect_fresh_attach_notices(
             sub_id,
             item: target.clone(),
             kind,
-            is_dir: false,
             safe_time,
           };
           if matches!(kind, ChangeKind::Unlink | ChangeKind::UnlinkDir) {
@@ -302,7 +301,6 @@ pub(super) fn collect_fresh_attach_notices(
             sub_id,
             item,
             kind,
-            is_dir: kind == ChangeKind::UnlinkDir,
             safe_time,
           };
           if matches!(kind, ChangeKind::Unlink | ChangeKind::UnlinkDir) {
