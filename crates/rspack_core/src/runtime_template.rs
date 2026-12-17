@@ -1623,11 +1623,15 @@ impl ModuleCodeTemplate {
       } else {
         String::new()
       };
-      let property = property_access(used_name, 0);
-      let access = format!(
-        "{import_var}{}{comment}{property}",
-        if is_deferred { ".a" } else { "" }
-      );
+      let suffix = if is_deferred { ".a" } else { "" };
+      // Size for dot access. Quoted properties can grow the buffer as needed.
+      let property_len = used_name.iter().map(|name| name.len() + 1).sum::<usize>();
+      let mut access =
+        String::with_capacity(import_var.len() + suffix.len() + comment.len() + property_len);
+      access.push_str(import_var);
+      access.push_str(suffix);
+      access.push_str(&comment);
+      crate::append_property_access(&mut access, used_name);
       if is_call && !call_context {
         if let Some(asi_safe) = asi_safe {
           match asi_safe {
