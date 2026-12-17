@@ -10,6 +10,7 @@
 
 import type {
   Compiler,
+  CssDevToolValue,
   DevToolEntry,
   DevToolValue,
   OptimizationRuntimeChunkNormalized,
@@ -90,6 +91,10 @@ const sourceMapAssetTests: Record<DevToolEntry['type'], RegExp> = {
   javascript: /^[^?]*\.[cm]?js(?:$|\?)/i,
   css: /^[^?]*\.css(?:$|\?)/i,
 };
+
+function isCssDevTool(value: DevToolValue): value is CssDevToolValue {
+  return !value || !value.includes('eval');
+}
 
 export class RspackOptionsApply {
   process(options: RspackOptionsNormalized, compiler: Compiler) {
@@ -218,10 +223,10 @@ export class RspackOptionsApply {
     const devtool: DevToolEntry[] = [];
     if (Array.isArray(options.devtool)) {
       let javascript: DevToolValue = false;
-      let css: DevToolValue = false;
+      let css: CssDevToolValue = false;
       for (const { type, use } of options.devtool) {
         if (type !== 'css') javascript = use;
-        if (type !== 'javascript' && (!use || !use.includes('eval'))) css = use;
+        if (type !== 'javascript' && isCssDevTool(use)) css = use;
       }
       if (javascript === css) {
         devtool.push({ type: 'all', use: javascript });

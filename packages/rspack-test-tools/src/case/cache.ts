@@ -230,7 +230,17 @@ export function createCacheCase(
 function configureCache(context: ITestContext, temp: string) {
   const options = context.getCompiler().getOptions();
   const configs = Array.isArray(options) ? options : [options];
+  const isCI = Boolean(process.env.CI) && process.env.CI !== 'false';
   for (const [index, config] of configs.entries()) {
+    if (isCI) {
+      // Avoid cache misses when a fixture write and build share a timestamp.
+      config.snapshot = {
+        module: { timestamp: true, hash: true },
+        contextModule: { timestamp: true, hash: true },
+        ...config.snapshot,
+      };
+    }
+
     const cache = config.cache ?? { type: 'persistent' };
     if (typeof cache === 'boolean' || cache.type !== 'persistent') continue;
     if (
