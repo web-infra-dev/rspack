@@ -1702,9 +1702,8 @@ impl Module for ConcatenatedModule {
       &compilation.exports_info_artifact,
     );
 
-    let tasks = rayon::current_num_threads().saturating_mul(4).max(1);
-    let hashes = if concatenation_entries.len() <= 1024 {
-      rspack_parallel::scope::<_, Result<_>>(|token| {
+    if concatenation_entries.len() <= 1024 {
+      let hashes = rspack_parallel::scope::<_, Result<_>>(|token| {
         concatenation_entries.into_iter().for_each(|job| {
           let s = unsafe { token.used((job, compilation, generation_runtime)) };
 
@@ -1733,12 +1732,15 @@ impl Module for ConcatenatedModule {
       .await
       .into_iter()
       .map(|res| res.to_rspack_result())
-      .collect::<Result<Vec<_>>>()?
-      .into_iter()
-      .collect::<Result<Vec<_>>>()?
+      .collect::<Result<Vec<_>>>()?;
+
+      for hash in hashes {
+        (hash?).hash(&mut hasher);
+      }
     } else {
+      let tasks = rayon::current_num_threads().saturating_mul(4).max(1);
       let batch_size = concatenation_entries.len().div_ceil(tasks);
-      rspack_parallel::scope::<_, Result<Vec<_>>>(|token| {
+      let hashes = rspack_parallel::scope::<_, Result<Vec<_>>>(|token| {
         for batch in concatenation_entries.chunks(batch_size) {
           let s = unsafe { token.used((batch, compilation, generation_runtime)) };
 
@@ -1770,17 +1772,13 @@ impl Module for ConcatenatedModule {
       .await
       .into_iter()
       .map(|res| res.to_rspack_result())
-      .collect::<Result<Vec<_>>>()?
-      .into_iter()
-      .map(|batch| batch.map(|hashes| hashes.into_iter().collect::<Vec<_>>()))
-      .collect::<Result<Vec<_>>>()?
-      .into_iter()
-      .flatten()
-      .collect::<Vec<_>>()
-    };
+      .collect::<Result<Vec<_>>>()?;
 
-    for hash in hashes {
-      hash.hash(&mut hasher);
+      for batch in hashes {
+        for hash in batch? {
+          hash.hash(&mut hasher);
+        }
+      }
     }
     module_update_hash(self, &mut hasher, compilation, generation_runtime);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
