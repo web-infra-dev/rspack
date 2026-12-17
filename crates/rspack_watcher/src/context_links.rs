@@ -57,7 +57,7 @@ impl ContextLinks {
   }
 }
 
-struct LinkSubscription {
+pub(crate) struct LinkSubscription {
   target: FileLink,
   missing: bool,
 }
@@ -70,15 +70,12 @@ pub(crate) struct DirectoryLinks {
 }
 
 impl DirectoryLinks {
-  /// Whether detaching the link still needs to invalidate its entry.
-  pub(crate) fn remove(&mut self, link: &InternedPath) -> bool {
-    let Some(old) = self.targets.remove(link) else {
-      return false;
-    };
+  pub(crate) fn remove(&mut self, link: &InternedPath) -> Option<LinkSubscription> {
+    let old = self.targets.remove(link)?;
     if let Some(target) = old.target.watched_target() {
       self.index.remove(link, target);
     }
-    !old.missing
+    Some(old)
   }
 
   pub(crate) fn watch_dirs(&self) -> Vec<InternedPath> {
@@ -137,10 +134,11 @@ impl DirectoryWatcher {
     &mut self,
     index: &Arc<ContextLinks>,
     link: &InternedPath,
+    is_symlink: bool,
     target: Option<FileLink>,
   ) {
     let target = target.filter(|_| self.nested_watching);
-    if self.replace_link(index, link, target) {
+    if self.replace_link(index, link, is_symlink, target) {
       // A rescan can see target loss before the target watcher does,
       // even though the link's own mtime has not changed.
       self.clear_file(link, FileRecord::clear_present);
@@ -151,6 +149,7 @@ impl DirectoryWatcher {
     &mut self,
     index: &Arc<ContextLinks>,
     link: &InternedPath,
+    is_symlink: bool,
     target: Option<FileLink>,
   ) -> bool {
     let removed = if let Some(links) = &mut self.links {
@@ -162,10 +161,12 @@ impl DirectoryWatcher {
       }
       links.remove(link)
     } else {
-      false
+      None
     };
     let Some(target) = target else {
-      return removed;
+      // A missing target was already reported, but replacing the link itself
+      // must invalidate the entry even if the replacement has the same mtime.
+      return removed.is_some_and(|old| !is_symlink || !old.missing);
     };
     let links = self.links.get_or_insert_with(|| {
       Box::new(DirectoryLinks {

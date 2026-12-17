@@ -313,7 +313,7 @@ async fn process_accepted_event(
         .as_ref()
         .and_then(FileLink::watched_target)
         .and_then(DirectoryWatcher::owner);
-      dw.update_link(&manager.links, path, link_target);
+      dw.update_link(&manager.links, path, entry.is_symlink, link_target);
       parent
     });
     if let (Some(disk), Some(dir)) = (disk_watcher, parent) {

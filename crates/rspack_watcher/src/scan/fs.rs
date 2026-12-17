@@ -17,6 +17,7 @@ pub(super) enum ScannedEntryKind {
 }
 
 pub(super) struct ScannedEntry {
+  pub(super) is_symlink: bool,
   pub(super) link_target: Option<FileLink>,
   pub(super) path: InternedPath,
   pub(super) kind: ScannedEntryKind,
@@ -95,6 +96,7 @@ fn stat_scanned_entry(
     match resolve_context_link(&os_path, &path, real_dir.as_path()) {
       Some(ContextLink::Directory(meta)) => {
         return Some(ScannedEntry {
+          is_symlink,
           path,
           link_target: None,
           kind: ScannedEntryKind::Directory {
@@ -111,6 +113,7 @@ fn stat_scanned_entry(
   };
   if !is_symlink && own.is_dir() {
     return Some(ScannedEntry {
+      is_symlink,
       path,
       link_target,
       kind: ScannedEntryKind::Directory {
@@ -127,6 +130,7 @@ fn stat_scanned_entry(
   };
   let mtime = metadata_mtime(&mtime_meta)?;
   Some(ScannedEntry {
+    is_symlink,
     path,
     link_target,
     kind: ScannedEntryKind::File { mtime },
