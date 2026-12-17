@@ -2,13 +2,14 @@ use std::{
   fs,
   iter::empty,
   os::unix::fs::symlink,
+  sync::atomic::{AtomicUsize, Ordering},
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
-  EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
+  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
 };
 use tokio::{sync::mpsc, time::timeout};
 
@@ -86,18 +87,20 @@ impl Fixture {
       tx,
       rx,
     };
-    // The target and its symlink hops can report one logical file in separate
-    // batches. A missing dependency emits nothing on startup, so its injected
-    // removal marks the end of the queued scan events.
-    let marker = InternedPath::from(self.root.join("scan-done"));
+    // A fresh watcher can share the fixture with a live one.
+    static NEXT_MARKER: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT_MARKER.fetch_add(1, Ordering::Relaxed);
+    let marker = InternedPath::from(self.root.join(format!("scan-done-{id}")));
     watch
       .subscribe(files, UNIX_EPOCH, Some(marker.clone()))
       .await;
-    watch.watcher.trigger_event(&marker, FsEventKind::Remove);
+    // An injected event can overtake setup writes still pending in FSEvents.
+    // Create the marker on disk after the scan has queued every symlink hop.
+    fs::File::create_new(marker.as_path()).expect("create scan marker");
     let mut seen = FxHashSet::default();
     loop {
-      let (changed, mut removed) = watch.next("initial scan").await;
-      let done = removed.remove(marker.as_str());
+      let (mut changed, removed) = watch.next("initial scan").await;
+      let done = changed.remove(marker.as_str());
       // A fresh scan can report the link change or the absent target for a missing file.
       for path in &removed {
         assert!(!Path::new(path).try_exists().expect("check removed path"));
