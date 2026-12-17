@@ -8,11 +8,22 @@ use rspack_sources::{
 };
 
 #[cacheable]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct CachedMinimizeEntry {
-  #[cacheable(with=AsPreset)]
-  pub source: BoxSource,
+  pub source: CachedMinimizeSource,
   pub extracted_comments: Option<CachedExtractedComments>,
+}
+
+#[cacheable]
+#[derive(Debug)]
+pub enum CachedMinimizeSource {
+  Source(#[cacheable(with=AsPreset)] BoxSource),
+  // Store the composed map before wrapping the code with the license banner.
+  Mapped {
+    code: String,
+    map: Box<CachedSourceMap>,
+    banner: Option<String>,
+  },
 }
 
 #[cacheable]
@@ -25,13 +36,13 @@ pub struct CachedExtractedComments {
 
 #[cacheable]
 #[derive(Debug)]
-pub struct CachedSourceMapDevToolPluginEntry {
+pub struct CachedSourceMap {
   #[cacheable(with=As<CacheableSourceMap>)]
   map: SourceMap,
   content_indices: Vec<u32>,
 }
 
-impl CachedSourceMapDevToolPluginEntry {
+impl CachedSourceMap {
   pub fn new(
     input: &SourceMapInput,
     map: &SourceMap,

@@ -22,7 +22,7 @@ use std::sync::Arc;
 pub(crate) use build_dependencies::Helper as BuildDependencyHelper;
 pub use build_dependencies::is_node_package_path;
 pub use cache_entry::{
-  CachedExtractedComments, CachedMinimizeEntry, CachedSourceMapDevToolPluginEntry,
+  CachedExtractedComments, CachedMinimizeEntry, CachedMinimizeSource, CachedSourceMap,
 };
 pub use cache_facade::{CacheFacade, ItemCacheFacade, MultiItemCache};
 pub use cache_key::CacheKey;

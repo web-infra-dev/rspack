@@ -18,21 +18,15 @@ pub struct SourceMapInput<'a> {
 }
 
 impl<'a> SourceMapInput<'a> {
-  pub fn new(source: &'a dyn Source, collect_contents: bool) -> Option<Self> {
-    // Pass-through maps are already available by shallow clone.
-    if let Some(source) = source.as_any().downcast_ref::<SourceMapSource>()
-      && source.inner_source_map().is_none()
-    {
-      return None;
-    }
+  pub fn new(source: &'a dyn Source, collect_contents: bool) -> Self {
     let mut hash = FxHasher::default();
     source.update_hash(&mut hash);
     let mut contents = Vec::new();
     visit_inputs(source, &mut hash, collect_contents.then_some(&mut contents));
-    Some(Self {
+    Self {
       hash: hash.finish(),
       contents,
-    })
+    }
   }
 
   /// Store positions in the input graph, never pointers or copies of the source text.
