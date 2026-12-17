@@ -8,18 +8,19 @@ use crate::{WatchPattern, subscriptions::SubscriptionView};
   not(any(target_os = "macos", target_os = "windows"))
 ))]
 mod directories;
+#[cfg(feature = "testing")]
+pub(crate) use directories::WatcherDirectoriesAnalyzer;
+
 #[cfg(any(
   test,
-  all(
-    not(feature = "testing"),
-    any(target_os = "macos", target_os = "windows")
-  )
+  target_os = "macos",
+  all(target_os = "windows", not(feature = "testing"))
 ))]
 mod root;
 
 /// The `Analyzer` trait defines an interface for analyzing a [`SubscriptionView`]
 /// and producing a set of [`WatchPattern`]s to be watched by the file system watcher.
-pub(crate) trait Analyzer: Default {
+pub(crate) trait Analyzer: Default + Send + Sync + 'static {
   /// Analyze the given [`SubscriptionView`] and return a list of [`WatchPattern`]s.
   ///
   /// # Arguments
@@ -34,14 +35,14 @@ pub(crate) trait Analyzer: Default {
   fn invalidate_all(&self) {}
 }
 
-#[cfg(all(
-  not(feature = "testing"),
-  any(target_os = "macos", target_os = "windows")
+#[cfg(any(
+  target_os = "macos",
+  all(target_os = "windows", not(feature = "testing"))
 ))]
 pub type RecommendedAnalyzer = root::WatcherRootAnalyzer;
 
-#[cfg(any(
-  feature = "testing",
-  not(any(target_os = "macos", target_os = "windows"))
+#[cfg(all(
+  not(target_os = "macos"),
+  any(feature = "testing", not(target_os = "windows"))
 ))]
 pub type RecommendedAnalyzer = directories::WatcherDirectoriesAnalyzer;
