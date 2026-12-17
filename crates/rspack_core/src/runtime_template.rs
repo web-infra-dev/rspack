@@ -991,15 +991,23 @@ impl ModuleCodeTemplate {
   }
 
   pub fn returning_function(&self, return_value: &str, args: &str) -> String {
+    self.returning_function_parts(return_value, args).concat()
+  }
+
+  pub(crate) fn returning_function_parts<'a>(
+    &self,
+    return_value: &'a str,
+    args: &'a str,
+  ) -> [&'a str; 5] {
     if self
       .compiler_options
       .output
       .environment
       .supports_arrow_function()
     {
-      format!("({args}) => ({return_value})")
+      ["(", args, ") => (", return_value, ")"]
     } else {
-      format!("function({args}) {{ return {return_value}; }}")
+      ["function(", args, ") { return ", return_value, "; }"]
     }
   }
 
