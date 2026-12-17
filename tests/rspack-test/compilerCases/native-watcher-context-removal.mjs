@@ -34,14 +34,16 @@ export default scenarios.map((scenario) => ({
 		const source = path.join(root, "src");
 		const child = path.join(source, scenario.directory ? "child" : "child.js");
 		const ready = path.join(source, "ready.js");
+		const scanned = path.join(source, "scanned.js");
 		const ignored = path.join(source, "ignored.js");
 		fs.mkdirSync(source);
 		if (scenario.directory) fs.mkdirSync(child);
 		else fs.writeFileSync(child, "0");
 		fs.writeFileSync(ready, "0");
+		fs.writeFileSync(scanned, "0");
 		fs.writeFileSync(ignored, "0");
 		const past = new Date(Date.now() - 10_000);
-		for (const file of [ready, child, ignored, source])
+		for (const file of [ready, scanned, child, ignored, source])
 			fs.utimesSync(file, past, past);
 		const files = [
 			ready,
@@ -89,8 +91,9 @@ export default scenarios.map((scenario) => ({
 		);
 		listen(native.watcher, shimEvents);
 		try {
-			await waitFor(() => native.getTimeInfoEntries().has(child));
-			await sleep(100);
+			// File and missing dependencies can appear before the initial scan.
+			// Only the context scan can discover this unregistered file.
+			await waitFor(() => native.getTimeInfoEntries().has(scanned));
 			nativeEvents.length = shimEvents.length = 0;
 			batches.length = 0;
 			if (scenario.directory) fs.rmdirSync(child);

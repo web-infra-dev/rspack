@@ -8,7 +8,7 @@ use std::{
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
-  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
+  EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
 };
 use tokio::{sync::mpsc, time::timeout};
 
@@ -86,14 +86,29 @@ impl Fixture {
       tx,
       rx,
     };
-    watch.subscribe(files, UNIX_EPOCH).await;
-    let (mut changed, removed) = watch.next("initial scan").await;
-    // A fresh scan can report the link change or the absent target for a missing file.
-    for path in &removed {
-      assert!(!Path::new(path).try_exists().expect("check removed path"));
+    // The target and its symlink hops can report one logical file in separate
+    // batches. A missing dependency emits nothing on startup, so its injected
+    // removal marks the end of the queued scan events.
+    let marker = InternedPath::from(self.root.join("scan-done"));
+    watch
+      .subscribe(files, UNIX_EPOCH, Some(marker.clone()))
+      .await;
+    watch.watcher.trigger_event(&marker, FsEventKind::Remove);
+    let mut seen = FxHashSet::default();
+    loop {
+      let (changed, mut removed) = watch.next("initial scan").await;
+      let done = removed.remove(marker.as_str());
+      // A fresh scan can report the link change or the absent target for a missing file.
+      for path in &removed {
+        assert!(!Path::new(path).try_exists().expect("check removed path"));
+      }
+      seen.extend(changed);
+      seen.extend(removed);
+      if done {
+        break;
+      }
     }
-    changed.extend(removed);
-    assert_eq!(changed, self.paths(files));
+    assert_eq!(seen, self.paths(files));
     watch
   }
 }
@@ -106,7 +121,7 @@ pub(super) struct Watch<'a> {
 }
 
 impl Watch<'_> {
-  pub async fn subscribe(&self, added: &[&str], start: SystemTime) {
+  pub async fn subscribe(&self, added: &[&str], start: SystemTime, missing: Option<InternedPath>) {
     let files = added
       .iter()
       .map(|p| InternedPath::from(self.fixture.root.join(p)));
@@ -115,7 +130,7 @@ impl Watch<'_> {
       .watch(
         (files, empty()),
         (empty(), empty()),
-        (empty(), empty()),
+        (missing.into_iter(), empty()),
         start,
         Box::new(Events(self.tx.clone())),
         Box::new(Events(self.tx.clone())),
