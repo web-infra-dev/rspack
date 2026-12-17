@@ -1,8 +1,7 @@
 use rspack_cacheable::{enable_cacheable as cacheable, from_bytes, to_bytes, with::AsPreset};
 use rspack_sources::{
-  BoxSource, CachedSource, RawBufferSource, RawStringSource, ReplaceSource, SourceExt, SourceMap,
-  SourceMapSource, WithoutOriginalOptions,
-  cacheable::{CacheableSource, SourceMapInput, to_cacheable},
+  BoxSource, RawBufferSource, RawStringSource, ReplaceSource, SourceExt, SourceMap,
+  SourceMapSource, WithoutOriginalOptions, cacheable::SourceMapInput,
 };
 
 #[cacheable]
@@ -48,19 +47,12 @@ fn source_content_indices_round_trip() {
     name: "out.js",
     source_map: map.clone(),
   });
-  let original = CachedSource::new(ReplaceSource::new(original.boxed()));
+  let original = ReplaceSource::new(original.boxed());
   let input = SourceMapInput::new(&original, true).unwrap();
-  let hash = input.hash;
   let indices = input.content_indices(&map).unwrap();
   let bytes = to_bytes(&Data(original.boxed()), &()).unwrap();
   let restored: Data = from_bytes(&bytes, &()).unwrap();
-  // Check before the first lookup, which would populate a missing hash lazily.
-  assert!(matches!(
-    to_cacheable(restored.0.as_ref()),
-    CacheableSource::Cached { hash: Some(_), .. }
-  ));
   let input = SourceMapInput::new(restored.0.as_ref(), true).unwrap();
-  assert_eq!(input.hash, hash);
   let mut restored_map = map.clone();
   restored_map.set_sources_content(Vec::new());
   input.restore_contents(&mut restored_map, &indices).unwrap();

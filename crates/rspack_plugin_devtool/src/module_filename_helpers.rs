@@ -1,5 +1,6 @@
-use std::{borrow::Cow, cell::OnceCell};
+use std::{borrow::Cow, cell::OnceCell, sync::LazyLock};
 
+use regex::Regex;
 use rspack_core::{
   ChunkGraph, Compilation, NormalModule, OutputOptions, contextify, runtime_mode::RuntimeMode,
 };
@@ -42,6 +43,17 @@ fn get_hash(text: &str, output_options: &OutputOptions) -> String {
 }
 
 pub struct ModuleFilenameHelpers;
+
+static DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^(webpack://|rspack://)\[namespace\]/\[resourcePath\]$")
+    .expect("failed to compile DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP regex")
+});
+
+fn default_resource_path_template_scheme(module_filename_template: &str) -> Option<&str> {
+  DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP
+    .captures(module_filename_template)
+    .and_then(|captures| captures.get(1).map(|scheme| scheme.as_str()))
+}
 
 fn format_resource_path<'a>(path: &'a str, relative_to: Option<&Utf8Path>) -> Cow<'a, str> {
   let windows_drive = starts_with_windows_drive_letter(path);
@@ -268,9 +280,7 @@ impl ModuleFilenameHelpers {
     namespace: &str,
     unresolved_source_map_path: Option<&Utf8Path>,
   ) -> String {
-    if let Some(scheme @ ("webpack://" | "rspack://")) =
-      module_filename_template.strip_suffix("[namespace]/[resourcePath]")
-    {
+    if let Some(scheme) = default_resource_path_template_scheme(module_filename_template) {
       return create_default_module_filename(source_reference, compilation, namespace, scheme);
     }
 

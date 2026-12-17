@@ -181,8 +181,6 @@ pub enum CacheableSource {
     /// The inner source.
     #[rkyv(omit_bounds)]
     inner: Box<CacheableSource>,
-    /// Reuse the structural hash computed during code generation, if available.
-    hash: Option<u64>,
   },
   /// [`DevToolMapSource`], preserving every field, including omitted empty arrays.
   DevToolMap {
@@ -232,7 +230,6 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
   if let Some(s) = source.as_any().downcast_ref::<CachedSource>() {
     return CacheableSource::Cached {
       inner: Box::new(to_cacheable(s.inner().as_ref())),
-      hash: s.hash_cache().get().copied(),
     };
   }
 
@@ -358,12 +355,6 @@ pub fn from_cacheable(cacheable: CacheableSource) -> BoxSource {
       }
       source.boxed()
     }
-    CacheableSource::Cached { inner, hash } => {
-      let source = CachedSource::new(from_cacheable(*inner));
-      if let Some(hash) = hash {
-        let _ = source.hash_cache().set(hash);
-      }
-      source.boxed()
-    }
+    CacheableSource::Cached { inner } => CachedSource::new(from_cacheable(*inner)).boxed(),
   }
 }
