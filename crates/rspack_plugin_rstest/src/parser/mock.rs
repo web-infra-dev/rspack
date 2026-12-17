@@ -43,7 +43,6 @@ struct MockCallSpec {
   has_manual_mock_target: bool,
 }
 
-#[derive(Clone, Copy)]
 enum HoistTarget {
   /// Hoist the call expression itself (standalone statement).
   Call,
