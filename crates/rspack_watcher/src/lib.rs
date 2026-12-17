@@ -572,8 +572,10 @@ impl FsWatcherInner {
       };
       let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
       if self.state.manager.follow_symlinks {
-        disk_watcher.retain_directory_links(&self.state.manager);
-        disk_watcher.watch_with_external(watch_patterns, self.state.manager.links.watch_dirs())
+        let result =
+          disk_watcher.watch_with_external(watch_patterns, self.state.manager.links.watch_dirs());
+        disk_watcher.sync_directory_links(&self.state.manager);
+        result
       } else {
         disk_watcher.watch(watch_patterns)
       }

@@ -112,11 +112,20 @@ impl Trigger {
 
   /// Queues a raw OS watcher event, preserving whether the OS reported a
   /// creation or rename into place.
-  pub(crate) fn on_disk_event(&self, path: &InternedPath, kind: FsEventKind, appeared: bool) {
+  pub(crate) fn on_disk_event(
+    &self,
+    path: &InternedPath,
+    kind: FsEventKind,
+    appeared: bool,
+    from_directory_link: bool,
+  ) {
     let _ = self.pending.send(TriggerMessage::Event {
       path: path.clone(),
       kind,
-      origin: EventOrigin::Disk { appeared },
+      origin: EventOrigin::Disk {
+        appeared,
+        from_directory_link,
+      },
       retargeted_links: Box::default(),
     });
   }

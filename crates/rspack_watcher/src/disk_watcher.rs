@@ -1,14 +1,18 @@
 use std::{sync::Arc, time::Duration};
 
 use notify::{
-  Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+  Event, EventKind, RecommendedWatcher, RecursiveMode, WatchPathConfig, Watcher,
   event::{ModifyKind, RenameMode},
 };
-use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap, InternedPathSet};
+use rspack_paths::{
+  AssertUtf8, InternedPath, InternedPathIndexSet, InternedPathMap, InternedPathSet,
+};
 #[cfg(test)]
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
 use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
+
+const DIRECTORY_LINK_WATCH: u64 = 1;
 
 #[derive(PartialEq, Eq)]
 enum WatchState {
@@ -50,6 +54,7 @@ impl DiskWatcher {
         config: config.clone(),
         watcher: None,
         paths: Default::default(),
+        deferred: Default::default(),
       })
     });
     DiskWatcher {
@@ -76,15 +81,17 @@ impl DiskWatcher {
     )
   }
 
-  pub(crate) fn retain_directory_links(&mut self, manager: &WatcherManager) {
+  pub(crate) fn sync_directory_links(&mut self, manager: &WatcherManager) {
     if let Some(links) = &mut self.directory_links
       && let Some(watcher) = &mut links.watcher
     {
-      links.paths.retain(|dir| {
-        if manager
+      let active = |dir: &InternedPath| {
+        manager
           .get(dir)
           .is_some_and(|dw| dw.separate_link_watch && dw.nested_watching && dw.exists_on_disk)
-        {
+      };
+      links.paths.retain(|dir| {
+        if active(dir) {
           return true;
         }
         if let Err(error) = watcher.unwatch(os_dir_path(dir).as_std_path()) {
@@ -92,6 +99,13 @@ impl DiskWatcher {
         }
         false
       });
+      for dir in std::mem::take(&mut links.deferred) {
+        if active(&dir)
+          && let Err(error) = links.watch(&dir)
+        {
+          tracing::warn!(?dir, %error, "failed to retry directory symlink watch");
+        }
+      }
     }
   }
 
@@ -126,7 +140,7 @@ impl DiskWatcher {
       if self.watch_patterns.get(path) == Some(&WatchState::Active(mode)) {
         return Ok(());
       }
-      let result = watcher.watch(os_dir_path(path).as_std_path(), mode);
+      let result = watch_primary(watcher, self.directory_links.as_deref_mut(), path, mode);
       let state = match result {
         Ok(()) => WatchState::Active(mode),
         Err(_) => WatchState::Failed,
@@ -201,8 +215,7 @@ impl DiskWatcher {
       };
       // A directory can disappear again before registration. Leave stale
       // watches retryable with their original mode on the next discovery.
-      let dir = os_dir_path(&path);
-      if watcher.watch(dir.as_std_path(), mode).is_ok() {
+      if watch_primary(watcher, self.directory_links.as_deref_mut(), &path, mode).is_ok() {
         self.watch_patterns.insert(path, WatchState::Active(mode));
       }
     }
@@ -215,16 +228,53 @@ impl DiskWatcher {
   }
 }
 
+// notify shares the FSEvents limit across streams. A supplementary directory
+// link must not prevent a primary watch or a file link from being installed.
+fn watch_primary(
+  watcher: &mut RecommendedWatcher,
+  links: Option<&mut DirectoryLinkWatches>,
+  path: &InternedPath,
+  mode: RecursiveMode,
+) -> notify::Result<()> {
+  let path = os_dir_path(path);
+  let mut result = watcher.watch(path.as_std_path(), mode);
+  if let Some(links) = links {
+    while let Err(error) = &result
+      && matches!(error.kind, notify::ErrorKind::MaxFilesWatch)
+      && links.defer_last()?
+    {
+      result = watcher.watch(path.as_std_path(), mode);
+    }
+  }
+  result
+}
+
 // FSEvents keys registrations by canonical path. Keep logical link roots
 // separate so they cannot replace a file link's physical parent watch.
 struct DirectoryLinkWatches {
   trigger: Arc<trigger::Trigger>,
   config: notify::Config,
   watcher: Option<RecommendedWatcher>,
-  paths: InternedPathSet,
+  paths: InternedPathIndexSet,
+  deferred: InternedPathSet,
 }
 
 impl DirectoryLinkWatches {
+  fn defer_last(&mut self) -> notify::Result<bool> {
+    let (Some(watcher), Some(dir)) = (&mut self.watcher, self.paths.last()) else {
+      return Ok(false);
+    };
+    watcher.unwatch(os_dir_path(dir).as_std_path())?;
+    tracing::warn!(
+      ?dir,
+      "deferring directory symlink watch at the system watch limit"
+    );
+    self
+      .deferred
+      .insert(self.paths.pop().expect("watched directory"));
+    Ok(true)
+  }
+
   fn watch(&mut self, dir: &InternedPath) -> notify::Result<()> {
     if self.paths.contains(dir) {
       return Ok(());
@@ -236,7 +286,15 @@ impl DirectoryLinkWatches {
         Arc::clone(&self.trigger),
       )?),
     };
-    watcher.watch(os_dir_path(dir).as_std_path(), RecursiveMode::Recursive)?;
+    let config =
+      WatchPathConfig::new(RecursiveMode::Recursive).with_user_data(DIRECTORY_LINK_WATCH);
+    if let Err(error) = watcher.watch_with(os_dir_path(dir).as_std_path(), config) {
+      if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
+        self.deferred.insert(dir.clone());
+      }
+      return Err(error);
+    }
+    self.deferred.remove(dir);
     self.paths.insert(dir.clone());
     Ok(())
   }
@@ -281,6 +339,7 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::Trigger) {
     return;
   }
 
+  let from_directory_link = event.user_data() == Some(DIRECTORY_LINK_WATCH);
   for (index, path) in event
     .paths
     .into_iter()
@@ -316,7 +375,7 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::Trigger) {
     if !matches!(event.kind, EventKind::Modify(ModifyKind::Data(_))) {
       trigger.analyzer.invalidate_path(&path);
     }
-    trigger.on_disk_event(&path, kind, appeared);
+    trigger.on_disk_event(&path, kind, appeared, from_directory_link);
   }
 }
 

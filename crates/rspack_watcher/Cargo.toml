@@ -41,3 +41,7 @@ doctest = false
 [[test]]
 name = "context_directory_symlinks"
 path = "../rspack_watcher_testing/tests/context_directory_symlinks.rs"
+
+[[test]]
+name = "macos_directory_link_watches"
+path = "../rspack_watcher_testing/tests/macos/directory_link_watches.rs"
