@@ -841,11 +841,10 @@ impl ModuleConcatenationPlugin {
     }
 
     let modules: Arc<[CachedIncomingModule]> = Arc::from(modules);
-    let mut module_identifiers = modules
+    let module_identifiers = modules
       .iter()
       .map(|incoming_module| incoming_module.module_identifier)
       .collect::<Vec<_>>();
-    module_identifiers.sort_unstable();
     Ok(CachedIncomingModules {
       modules,
       module_identifiers: Arc::from(module_identifiers),
