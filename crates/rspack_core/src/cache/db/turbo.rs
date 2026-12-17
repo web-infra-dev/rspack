@@ -43,13 +43,7 @@ impl ParallelScheduler for RayonParallelScheduler {
     rayon::current_num_threads()
   }
 
-  fn spawn_blocking(&self, f: impl FnOnce() + Send + 'static) {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-      drop(handle.spawn_blocking(f));
-    } else {
-      rayon::spawn(f);
-    }
-  }
+  fn spawn_blocking(&self, _f: impl FnOnce() + Send + 'static) {}
 
   fn parallel_for_each<T>(&self, items: &[T], f: impl Fn(&T) + Send + Sync)
   where

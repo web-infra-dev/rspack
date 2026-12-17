@@ -167,8 +167,10 @@ impl FileCacheStrategy {
   }
 
   async fn db_validate(&self, database: &mut Database) -> Result<()> {
-    let data = database.get(DatabaseFamily::Validator, &CacheKey::new(VALIDATOR_KEY))?;
-    let validation = self.validator.validate(data.as_deref()).await?;
+    let validation = {
+      let data = database.get(DatabaseFamily::Validator, &CacheKey::new(VALIDATOR_KEY))?;
+      self.validator.validate(data.as_deref()).await?
+    };
     match validation {
       CacheValidatorResult::Valid => {}
       CacheValidatorResult::InvalidVersion => {
