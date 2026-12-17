@@ -1,0 +1,27 @@
+.foo {
+	color: blue;
+}
+
+:root {
+	--foo: red;
+}
+
+.foo {
+	background: green;
+}
+
+.bar {
+	color: purple;
+}
+
+:root {
+	--bar: orange;
+}
+
+.unused-both {
+	color: gray;
+}
+
+:root {
+	--unused-both: pink;
+}

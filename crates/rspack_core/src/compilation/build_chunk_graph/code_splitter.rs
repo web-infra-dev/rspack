@@ -287,6 +287,34 @@ impl ChunkGroupInfo {
   fn invalidate_resulting_available_modules(&mut self) {
     self.resulting_available_modules = None;
   }
+
+  fn merge_available_modules(&mut self) -> bool {
+    let mut parents = std::mem::take(&mut self.available_modules_to_be_merged).into_iter();
+    let mut changed = false;
+
+    if !self.min_available_modules_init
+      && let Some(first) = parents.next()
+    {
+      self.min_available_modules_init = true;
+      self.min_available_modules = first;
+      changed = true;
+    }
+
+    // Until a parent removes a module, keep sharing the current bitmap.
+    if let Some(parent) = parents.find(|parent| {
+      !Arc::ptr_eq(&self.min_available_modules, parent)
+        && !self.min_available_modules.is_subset(parent)
+    }) {
+      let available = Arc::make_mut(&mut self.min_available_modules);
+      available.intersect_with(&parent);
+      for parent in parents {
+        available.intersect_with(&parent);
+      }
+      changed = true;
+    }
+
+    changed
+  }
 }
 
 static NEXT_CGI_UKEY: AtomicU32 = AtomicU32::new(0);
@@ -1366,11 +1394,9 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         continue;
       };
 
-      let mut visited = IdentifierSet::default();
-
       let mut ctx = (0, 0, Default::default());
       for root in roots {
-        self.calculate_order_index(root, runtime.clone(), &mut visited, &mut ctx, compilation);
+        self.calculate_order_index(root, &runtime, &mut ctx, compilation);
 
         let chunk_group = compilation
           .build_chunk_graph_artifact
@@ -1460,33 +1486,30 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
   fn calculate_order_index(
     &mut self,
     module_identifier: ModuleIdentifier,
-    runtime: Arc<RuntimeSpec>,
-    visited: &mut IdentifierSet,
+    runtime: &Arc<RuntimeSpec>,
     ctx: &mut (u32, u32, IdentifierIndexMap<(u32, u32)>),
     compilation: &Compilation,
   ) {
-    if !visited.insert(module_identifier) {
+    // Insert before descending to break cycles. Descendants only append, so the
+    // index remains valid even when the map grows during recursion.
+    let indexmap::map::Entry::Vacant(entry) = ctx.2.entry(module_identifier) else {
       return;
-    }
-    let block_modules =
-      self.get_block_modules(module_identifier.into(), Some(runtime.clone()), compilation);
-
-    let indices = ctx.2.entry(module_identifier).or_default();
-
-    indices.0 = ctx.0;
+    };
+    let index = entry.index();
+    entry.insert((ctx.0, 0));
     ctx.0 += 1;
 
+    let block_modules =
+      self.get_block_modules(module_identifier.into(), Some(runtime.clone()), compilation);
     for (module, state, _) in block_modules.iter() {
       if state.is_false() {
         continue;
       }
 
-      self.calculate_order_index(*module, runtime.clone(), visited, ctx, compilation);
+      self.calculate_order_index(*module, runtime, ctx, compilation);
     }
 
-    let indices = ctx.2.entry(module_identifier).or_default();
-
-    indices.1 = ctx.1;
+    ctx.2[index].1 = ctx.1;
     ctx.1 += 1;
   }
 
@@ -2789,30 +2812,8 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
 
       let merge_chunk_group =
         |(info_ukey, process_block, mut cgi, new_block): (_, _, ChunkGroupInfo, _)| {
-          let mut changed = false;
           let available_modules_length = cgi.available_modules_to_be_merged.len() as u32;
-
-          if !cgi.available_modules_to_be_merged.is_empty() {
-            let available_modules_to_be_merged =
-              std::mem::take(&mut cgi.available_modules_to_be_merged);
-
-            for modules_to_be_merged in available_modules_to_be_merged {
-              if !cgi.min_available_modules_init {
-                cgi.min_available_modules_init = true;
-                cgi.min_available_modules = modules_to_be_merged;
-                changed = true;
-                continue;
-              }
-
-              let mut merged = cgi.min_available_modules.as_ref().clone();
-              merged.intersect_with(modules_to_be_merged.as_ref());
-              if &merged != cgi.min_available_modules.as_ref() {
-                cgi.min_available_modules = Arc::new(merged);
-                changed = true;
-              }
-            }
-          }
-
+          let changed = cgi.merge_available_modules();
           if changed {
             cgi.invalidate_resulting_available_modules();
           }
@@ -2886,16 +2887,22 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       })
       .filter_map(|entry| entry)
       .collect::<IdentifierMap<_>>();
-    self.conditional_modules = self
-      .prepared_connection_map
-      .iter()
-      .filter_map(|(module, connections)| {
-        connections
-          .iter()
-          .any(|connection| connection.has_conditional_imports(mg))
-          .then_some(*module)
-      })
-      .collect();
+    // Only incremental chunk graph reuse revalidates conditional imports.
+    if compilation
+      .incremental
+      .passes_enabled(IncrementalPasses::BUILD_CHUNK_GRAPH)
+    {
+      self.conditional_modules = self
+        .prepared_connection_map
+        .iter()
+        .filter_map(|(module, connections)| {
+          connections
+            .iter()
+            .any(|connection| connection.has_conditional_imports(mg))
+            .then_some(*module)
+        })
+        .collect();
+    }
 
     let mut prepared_blocks_map = DependenciesBlockIdentifierMap::<
       Vec<AsyncDependenciesBlockIdentifier>,

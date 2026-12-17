@@ -36,6 +36,12 @@ impl HookCommon {
     self.tap_stages.partition_point(|&current| current <= stage)
   }
 
+  pub fn register_tap(&mut self, stage: i32) -> usize {
+    let index = self.tap_insert_position(stage);
+    self.insert_tap_stage(index, stage);
+    index
+  }
+
   pub fn increment_interceptor_count(&mut self) {
     self.interceptor_count += 1;
   }

@@ -1,7 +1,7 @@
 pub mod internal;
 pub mod rollback;
 
-use std::{hash::BuildHasherDefault, sync::Arc};
+use std::{hash::BuildHasherDefault, num::NonZeroU32, sync::Arc};
 
 use internal::try_get_module_graph_module_mut_by_identifier;
 use rayon::prelude::*;
@@ -39,6 +39,46 @@ pub type BuildDependency = (
 pub struct DependencyExtraMeta {
   pub ids: Vec<Atom>,
   pub explanation: Option<&'static str>,
+}
+
+// Only redirected dependencies need metadata. Store one-based indices so empty
+// slots cost four bytes and redirects of the same dependency reuse its entry.
+#[derive(Debug, Default)]
+struct DependencyMetaMap {
+  indices: rollback::DenseDependencyIdMap<NonZeroU32>,
+  values: Vec<DependencyExtraMeta>,
+}
+
+impl DependencyMetaMap {
+  #[inline]
+  fn index(&self, id: &DependencyId) -> Option<usize> {
+    self.indices.get(id).map(|index| index.get() as usize - 1)
+  }
+
+  #[inline]
+  fn get(&self, id: &DependencyId) -> Option<&DependencyExtraMeta> {
+    self.values.get(self.index(id)?)
+  }
+
+  fn insert(&mut self, id: DependencyId, meta: DependencyExtraMeta) {
+    if let Some(index) = self.index(&id) {
+      self.values[index] = meta;
+      return;
+    }
+
+    let index = u32::try_from(self.values.len() + 1)
+      .ok()
+      .and_then(NonZeroU32::new)
+      .expect("too many dependency metadata entries");
+    self.values.push(meta);
+    self.indices.insert(id, index);
+  }
+
+  fn stats(&self) -> rollback::DenseStorageStats {
+    let mut stats = self.indices.stats();
+    stats.bytes += self.values.capacity() * size_of::<DependencyExtraMeta>();
+    stats
+  }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -139,7 +179,7 @@ pub(crate) struct ModuleGraphData {
 
   /***************** only Modified during Seal Phase ********************/
   // setting here https://github.com/web-infra-dev/rspack/blob/9ae2f0f3be22370197cd9ed3308982f84f2bb738/crates/rspack_plugin_javascript/src/plugin/side_effects_flag_plugin.rs#L318
-  dep_meta_map: rollback::DenseDependencyIdMap<DependencyExtraMeta>,
+  dep_meta_map: DependencyMetaMap,
 }
 impl ModuleGraphData {
   fn checkpoint(&mut self) {
@@ -156,7 +196,7 @@ impl ModuleGraphData {
     self.connections.reset();
     self.dependency_id_to_connection_id.reset();
     // reset data to save memory
-    self.dep_meta_map.clear();
+    self.dep_meta_map = DependencyMetaMap::default();
   }
 }
 
@@ -566,8 +606,7 @@ impl ModuleGraph {
     }
   }
 
-  pub fn add_module(&mut self, module: impl Into<ModuleRef>) {
-    let module = module.into();
+  pub fn add_module(&mut self, module: ModuleRef) {
     self.inner.modules.insert(module.identifier(), module);
   }
 
@@ -610,13 +649,6 @@ impl ModuleGraph {
       .dependency_id_to_parents
       .get(dependency_id)
       .map(|p| p.index_in_block)
-  }
-
-  pub(crate) fn block_ref_by_id(
-    &self,
-    block_id: &AsyncDependenciesBlockIdentifier,
-  ) -> Option<&AsyncDependenciesBlockRef> {
-    self.inner.blocks.get(block_id)
   }
 
   pub fn block_by_id(
@@ -866,7 +898,7 @@ impl ModuleGraph {
     self.inner.connections.get_mut(connection_id)
   }
 
-  // The next slot follows both restored cache entries and the current overlay.
+  // The next slot follows both the checkpoint and the current overlay.
   // Discarding the overlay also discards its allocated ID range.
   pub(crate) fn next_connection_id(&self) -> ModuleGraphConnectionId {
     let id: u32 = self
@@ -1038,6 +1070,11 @@ impl ModuleGraph {
     self.inner.dep_meta_map.get(id)
   }
 
+  pub fn reserve_dependency_extra_meta(&mut self, total: usize) {
+    let values = &mut self.inner.dep_meta_map.values;
+    values.reserve_exact(total.saturating_sub(values.len()));
+  }
+
   pub fn set_dependency_extra_meta(&mut self, dep_id: DependencyId, extra: DependencyExtraMeta) {
     self.inner.dep_meta_map.insert(dep_id, extra);
   }
@@ -1125,28 +1162,6 @@ impl ModuleGraph {
       side_effects_state_artifact,
       exports_info_artifact,
     )
-  }
-
-  // todo remove it after module_graph_partial remove all of dependency_id_to_*
-  pub fn cache_recovery_connection(&mut self, connection: ModuleGraphConnection) {
-    let condition = self
-      .dependency_by_id(&connection.dependency_id)
-      .as_module_dependency()
-      .and_then(|dep| dep.get_condition());
-
-    // recovery condition
-    if let Some(condition) = condition {
-      self
-        .inner
-        .connection_to_condition
-        .insert(connection.dependency_id, condition);
-    }
-
-    self
-      .inner
-      .dependency_id_to_connection_id
-      .insert(connection.dependency_id, connection.id);
-    self.inner.connections.insert(connection.id, connection);
   }
 
   pub fn batch_set_connections_original_module(

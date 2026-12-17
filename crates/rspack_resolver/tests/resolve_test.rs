@@ -1,14 +1,15 @@
-use std::{
-  env,
-  path::{Path, PathBuf},
-};
+use std::env;
 
+use rspack_paths::AssertUtf8;
 use rspack_resolver::{
-  ResolveError, ResolveOptions, Resolver, TsconfigOptions, TsconfigReferences,
+  ResolveError, ResolveOptions, Resolver, TsconfigOptions, TsconfigReferences, Utf8Path as Path,
+  Utf8PathBuf as PathBuf,
 };
 
 fn dir() -> PathBuf {
-  env::current_dir().expect("current dir should be accessible")
+  env::current_dir()
+    .expect("current dir should be accessible")
+    .assert_utf8()
 }
 
 #[tokio::test]

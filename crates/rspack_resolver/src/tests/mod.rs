@@ -28,12 +28,14 @@ mod tsconfig_project_references;
 #[cfg(windows)]
 mod windows;
 
-use std::{env, path::PathBuf, sync::Arc, thread};
+use std::{env, sync::Arc, thread};
+
+use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
 
 use crate::Resolver;
 
 pub fn fixture_root() -> PathBuf {
-  env::current_dir().unwrap().join("fixtures")
+  env::current_dir().unwrap().assert_utf8().join("fixtures")
 }
 
 pub fn fixture() -> PathBuf {
@@ -45,7 +47,7 @@ pub fn fixture() -> PathBuf {
 
 #[tokio::test]
 async fn threaded_environment() {
-  let cwd = env::current_dir().unwrap();
+  let cwd = env::current_dir().unwrap().assert_utf8();
   let resolver = Arc::new(Resolver::default());
   for _ in 0..2 {
     _ = thread::spawn({

@@ -3,6 +3,7 @@ source: crates/rspack/tests/defaults.rs
 expression: options
 ---
 CompilerOptions {
+    devtool: None,
     name: None,
     context: Context {
         inner: "<cwd>",
@@ -1659,6 +1660,7 @@ CompilerOptions {
                 extract_source_map: None,
             },
         ],
+        loader_references: {},
         parser: Some(
             ParserOptionsMap(
                 {
@@ -1827,14 +1829,6 @@ CompilerOptions {
     },
     experiments: Experiments {
         css: false,
-        new_cache: NewCacheOptions {
-            code_generation: false,
-            module: false,
-            devtool: false,
-            loader: false,
-            minimize: false,
-            resolver: false,
-        },
         defer_import: false,
         source_import: false,
         pure_functions: false,
@@ -1860,11 +1854,11 @@ CompilerOptions {
         inner_graph: false,
         inline_exports: false,
         mangle_exports: False,
+        module_ids: Natural,
         concatenate_modules: false,
         avoid_entry_iife: false,
         real_content_hash: false,
     },
     amd: None,
     bail: false,
-    __references: {},
 }

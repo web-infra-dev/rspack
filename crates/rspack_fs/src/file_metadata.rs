@@ -9,7 +9,10 @@ pub struct FileMetadata {
   pub is_file: bool,
   pub is_directory: bool,
   pub is_symlink: bool,
-  pub atime_ms: u64,
+  /// Unix permission bits, including special mode bits, when available.
+  pub mode: Option<u16>,
+  /// Access time in milliseconds since the Unix epoch, when available.
+  pub atime_ms: Option<u64>,
   pub mtime_ms: u64,
   pub ctime_ms: u64,
   pub size: u64,
@@ -23,7 +26,7 @@ impl FileMetadata {
       let ctime = std::os::unix::fs::MetadataExt::ctime(metadata);
       let ctime_nsec = std::os::unix::fs::MetadataExt::ctime_nsec(metadata);
       let ctime_ms = ctime * 1000 + ctime_nsec / 1_000_000;
-      return ctime_ms as u64;
+      return ctime_ms.max(0) as u64;
     }
     // windows not support ctime
     #[allow(unreachable_code)]
@@ -39,24 +42,29 @@ impl TryFrom<Metadata> for FileMetadata {
       .modified()
       .to_fs_result()?
       .duration_since(std::time::UNIX_EPOCH)
-      .expect("mtime is before unix epoch")
+      .unwrap_or_default()
       .as_millis() as u64;
     let atime_ms = metadata
       .accessed()
       .to_fs_result()?
       .duration_since(std::time::UNIX_EPOCH)
-      .expect("atime is before unix epoch")
+      .unwrap_or_default()
       .as_millis() as u64;
     let ctime_ms = Self::get_ctime_ms(&metadata);
+    #[cfg(unix)]
+    let mode = Some((std::os::unix::fs::MetadataExt::mode(&metadata) & 0o7777) as u16);
+    #[cfg(not(unix))]
+    let mode = None;
 
     Ok(Self {
       is_directory: metadata.is_dir(),
       is_file: metadata.is_file(),
       is_symlink: metadata.is_symlink(),
+      mode,
       size: metadata.len(),
       mtime_ms,
       ctime_ms,
-      atime_ms,
+      atime_ms: Some(atime_ms),
     })
   }
 }

@@ -28,17 +28,18 @@ type LoaderModule = ModuleObject | Function;
 let url: undefined | typeof Url;
 const moduleCache = new Map<string, LoaderModule>();
 const modulePromiseCache = new Map<string, Promise<LoaderModule>>();
-const loaderUrlCache = new Map<string, string>();
 
 export default function loadLoader(
   loader: LoaderObject,
-  compiler: Compiler,
+  compiler: Compiler | undefined,
   callback: (err: unknown) => void,
 ): void {
   if (IS_BROWSER) {
     let module: LoaderModule;
     try {
-      module = compiler.__internal_browser_require(loader.path) as LoaderModule;
+      module = compiler!.__internal_browser_require(
+        loader.path,
+      ) as LoaderModule;
     } catch (e) {
       return callback(e);
     }
@@ -56,11 +57,7 @@ export default function loadLoader(
       let modulePromise = modulePromiseCache.get(cacheKey);
       if (modulePromise === undefined) {
         if (url === undefined) url = require('node:url');
-        let loaderUrl = loaderUrlCache.get(loader.path);
-        if (loaderUrl === undefined) {
-          loaderUrl = url!.pathToFileURL(loader.path).toString();
-          loaderUrlCache.set(loader.path, loaderUrl);
-        }
+        const loaderUrl = url!.pathToFileURL(cacheKey).toString();
         modulePromise = import(loaderUrl).then(
           (module: LoaderModule) => {
             moduleCache.set(cacheKey, module);
@@ -116,9 +113,6 @@ function handleResult(
   loader.normal = typeof module === 'function' ? module : module.default;
   loader.pitch = (module as ModuleObject).pitch;
   loader.raw = (module as ModuleObject).raw;
-  if (!loader.pitch) {
-    loader.noPitch = true;
-  }
   if (
     typeof loader.normal !== 'function' &&
     typeof loader.pitch !== 'function'

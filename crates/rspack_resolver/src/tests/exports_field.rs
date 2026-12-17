@@ -2594,6 +2594,7 @@ async fn test_cases() {
   ];
 
   for case in test_cases {
+    let exports = package_json::ImportsExportsEntry::new(&case.exports_field);
     let resolved = Resolver::new(ResolveOptions {
       condition_names: case
         .condition_names
@@ -2602,12 +2603,8 @@ async fn test_cases() {
         .collect::<Vec<_>>(),
       ..ResolveOptions::default()
     })
-    .package_exports_resolve(
-      "".into(),
-      case.request,
-      &case.exports_field,
-      &mut Ctx::default(),
-    )
+    .inner
+    .package_exports_resolve("".into(), case.request, exports, &mut Ctx::default())
     .await
     .map(|p| p.map(|p| p.to_path_buf()));
     if let Some(expect) = case.expect {

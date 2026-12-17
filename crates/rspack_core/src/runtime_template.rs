@@ -558,6 +558,7 @@ fn dojang_supports(feature: Operand, environment: &Environment) -> Operand {
     "const" => environment.supports_const(),
     "globalThis" => environment.global_this,
     "logicalAssignment" => environment.supports_logical_assignment(),
+    "optionalChaining" => environment.optional_chaining,
     "symbol" => environment.supports_symbol(),
     _ => panic!("unknown output environment feature: {feature}"),
   };
@@ -1218,20 +1219,23 @@ impl ModuleCodeTemplate {
       self.compiler_options.output.pathinfo,
       PathInfo::Bool(true) | PathInfo::String(_)
     );
-    let content = if used_pathinfo {
-      vec![
-        comment_options.message,
-        comment_options.request,
-        comment_options.chunk_name,
-      ]
+    let request = if used_pathinfo {
+      comment_options.request
     } else {
-      vec![comment_options.message, comment_options.chunk_name]
-    }
-    .iter()
-    .filter_map(|&item| item)
-    .map(|item| contextify(self.compiler_options.context.as_path(), item))
-    .collect::<Vec<_>>()
-    .join(" | ");
+      None
+    };
+    let content = [comment_options.message, request, comment_options.chunk_name]
+      .into_iter()
+      .flatten()
+      .map(|item| contextify(self.compiler_options.context.as_path(), item))
+      .reduce(|mut content, item| {
+        const SEPARATOR: &str = " | ";
+        content.reserve(SEPARATOR.len() + item.len());
+        content.push_str(SEPARATOR);
+        content.push_str(&item);
+        content
+      })
+      .unwrap_or_default();
 
     if content.is_empty() {
       return String::new();
@@ -1299,14 +1303,14 @@ impl ModuleCodeTemplate {
   }
 
   pub fn module_id_expr(&self, request: &str, module_id: &ModuleId) -> String {
-    format!(
-      "{}{}",
-      self.comment(CommentOptions {
-        request: Some(request),
-        ..Default::default()
-      }),
-      json_stringify(module_id)
-    )
+    let comment = self.comment(CommentOptions {
+      request: Some(request),
+      ..Default::default()
+    });
+    let mut expr = Vec::with_capacity(comment.len() + module_id.as_str().len() + 2);
+    expr.extend_from_slice(comment.as_bytes());
+    simd_json::to_writer(&mut expr, module_id).expect("should serialize module id");
+    String::from_utf8(expr).expect("module id expression should be valid UTF-8")
   }
 
   pub fn weak_error(&self, request: &str) -> String {

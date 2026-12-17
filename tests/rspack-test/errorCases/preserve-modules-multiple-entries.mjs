@@ -3,10 +3,10 @@ import path from "node:path";
 /** @type {import('@rspack/test-tools').TErrorCaseConfig} */
 export default {
 	description: 'should error when preserveModules entry module is used in multiple entries',
-	options() {
+	options(testContext) {
 		const context = path.resolve(
 			import.meta.dirname,
-			'../fixtures/errors/preserve-modules-multiple-entries',
+			'preserve-modules-multiple-entries',
 		)
 
 		return {
@@ -18,7 +18,7 @@ export default {
 				b: './src/shared.js',
 			},
 			output: {
-				path: path.resolve(context, 'dist'),
+				path: testContext.getDist(),
 				filename: '[name].mjs',
 				module: true,
 				library: {

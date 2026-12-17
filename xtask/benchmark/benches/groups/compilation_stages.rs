@@ -16,14 +16,13 @@ use rspack_collections::IdentifierSet;
 use rspack_core::{
   AssignRuntimeIdsPass, AsyncModulesArtifact, CacheOptions, ChunkByUkey, ChunkContentHash,
   ChunkGraph, ChunkNamedIdArtifact, ChunkUkey, CodeGenerationJob, CodeGenerationPass, Compilation,
-  CompilationAsset, CompilationAssets, Compiler, CreateChunkAssetsPass, CreateHashPass,
-  CreateModuleAssetsPass, CreateModuleHashesPass, DEFAULT_DELIMITER, LogType, MangleExportsOption,
-  Mode, ModuleCodeGenerationContext, ModuleIdsArtifact, Optimization, OptimizeCodeGenerationPass,
-  OutputOptions, ProcessAssetsPass, RuntimeRequirementsPass, SideEffectsOptimizeArtifact,
-  SourceType, UsedExportsOption, build_chunk_graph,
+  CompilationAsset, CompilationAssets, Compiler, ConcatenatedModule, CreateChunkAssetsPass,
+  CreateHashPass, CreateModuleAssetsPass, CreateModuleHashesPass, DEFAULT_DELIMITER, LogType,
+  MangleExportsOption, Mode, ModuleCodeGenerationContext, ModuleIdsArtifact, Optimization,
+  OptimizeCodeGenerationPass, OutputOptions, ProcessAssetsPass, RuntimeRequirementsPass,
+  SideEffectsOptimizeArtifact, SourceType, UsedExportsOption, build_chunk_graph,
   build_module_graph::pass::BuildModuleGraphPhasePass,
   incremental::IncrementalOptions,
-  legacy_cache::Cache,
   pass::PassExt,
   rspack_sources::{RawStringSource, SourceExt},
 };
@@ -1072,7 +1071,9 @@ pub(crate) fn concatenate_module_code_generation_benchmark(c: &mut Criterion, rt
     .get_module_graph()
     .modules()
     .filter_map(|(module_identifier, module)| {
-      module.as_concatenated_module().map(|_| *module_identifier)
+      module
+        .is::<ConcatenatedModule>()
+        .then_some(*module_identifier)
     })
     .collect::<Vec<_>>();
   assert!(
@@ -1256,9 +1257,6 @@ async fn build_modules(compiler: &mut Compiler) -> Result<()> {
     .call(&mut compiler.compilation, &mut compilation_params)
     .await?;
   BuildModuleGraphPhasePass
-    .before_pass(&mut compiler.compilation, &mut *compiler.cache)
-    .await;
-  BuildModuleGraphPhasePass
     .run_pass(&mut compiler.compilation)
     .await
 }
@@ -1267,7 +1265,7 @@ async fn finish_build_module_graph_phase(compiler: &mut Compiler) -> Result<()> 
   // Match production: publish build metadata before finish_modules and seal.
   // Keep this outside the measured finish_modules hook, including on repeat runs.
   BuildModuleGraphPhasePass
-    .after_pass(&mut compiler.compilation, &mut *compiler.cache)
+    .after_pass(&mut compiler.compilation)
     .await
 }
 
@@ -1348,7 +1346,7 @@ async fn prepare_for_module_assets(compiler: &mut Compiler) -> Result<()> {
   run_runtime_requirements_pass(compiler).await?;
   run_create_hash_pass(compiler).await?;
   for (_, module) in compiler.compilation.get_module_graph().modules() {
-    if !module.build_info().assets.is_empty() {
+    if !module.build_info().assets.read().is_empty() {
       assert!(
         compiler
           .compilation
@@ -1687,7 +1685,7 @@ fn count_module_assets(compilation: &Compilation) -> usize {
   compilation
     .get_module_graph()
     .modules()
-    .map(|(_, module)| module.build_info().assets.len())
+    .map(|(_, module)| module.build_info().assets.read().len())
     .sum()
 }
 
@@ -1713,9 +1711,7 @@ fn count_assets_with_content_hash(compilation: &Compilation) -> usize {
 }
 
 async fn run_compiler_pass<P: PassExt>(pass: &P, compiler: &mut Compiler) -> Result<()> {
-  let compilation = &mut compiler.compilation;
-  let cache = &mut compiler.cache;
-  pass.run(compilation, &mut **cache).await
+  pass.run(&mut compiler.compilation).await
 }
 
 async fn run_create_hash_pass(compiler: &mut Compiler) -> Result<()> {
@@ -1723,10 +1719,7 @@ async fn run_create_hash_pass(compiler: &mut Compiler) -> Result<()> {
 }
 
 async fn run_create_module_assets_pass(compilation: &mut Compilation) -> Result<()> {
-  let mut noop_cache = NoopCache;
-  CreateModuleAssetsPass
-    .run(compilation, &mut noop_cache)
-    .await
+  CreateModuleAssetsPass.run(compilation).await
 }
 
 fn seed_module_assets(compilation: &mut Compilation) -> usize {
@@ -1743,7 +1736,7 @@ fn seed_module_assets(compilation: &mut Compilation) -> usize {
       .get_module_graph()
       .module_by_identifier(&module_identifier)
       .expect("seeded module should exist");
-    module.extend_build_assets(
+    module.build_result().extend_build_assets(
       [(
         format!("module-assets/module-{asset_index}.txt"),
         CompilationAsset::new(
@@ -1764,15 +1757,8 @@ async fn run_create_chunk_assets_pass(compiler: &mut Compiler) -> Result<()> {
 }
 
 async fn run_process_assets_pass(compilation: &mut Compilation) -> Result<()> {
-  let mut noop_cache = NoopCache;
-  ProcessAssetsPass.run(compilation, &mut noop_cache).await
+  ProcessAssetsPass.run(compilation).await
 }
-
-#[derive(Debug, Default)]
-struct NoopCache;
-
-#[async_trait::async_trait]
-impl Cache for NoopCache {}
 
 async fn compute_module_hashes(compilation: &Compilation) -> Result<usize> {
   let module_graph = compilation.get_module_graph();

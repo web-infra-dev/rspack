@@ -1,5 +1,4 @@
-use std::path::PathBuf;
-
+use camino::Utf8PathBuf as PathBuf;
 use dashmap::DashMap;
 use rspack_cacheable::{
   enable_cacheable as cacheable,

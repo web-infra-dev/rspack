@@ -3,9 +3,12 @@
 //! The huge imports field test cases are at the bottom of this file.
 
 use camino::Utf8Path;
-use simd_json::{json, prelude::*};
+use simd_json::json;
 
-use crate::{Ctx, PathUtil, ResolveError, ResolveOptions, Resolver, package_json::JSONValue};
+use crate::{
+  Ctx, PathUtil, ResolveError, ResolveOptions, Resolver,
+  package_json::{ImportsExportsEntry, JSONValue},
+};
 
 #[tokio::test]
 async fn test_simple() {
@@ -1303,10 +1306,14 @@ async fn test_cases() {
   ];
 
   for case in test_cases {
+    let imports = ImportsExportsEntry::new(&case.imports_field)
+      .as_map()
+      .unwrap();
     let resolved = Resolver::default()
+      .inner
       .package_imports_exports_resolve(
         case.request,
-        case.imports_field.as_object().unwrap(),
+        imports,
         "".into(),
         true,
         &case

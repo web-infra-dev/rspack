@@ -5,20 +5,25 @@ export default defineConfig({
   externals: [
     async ({ context, getResolve }) => {
       const resolve = getResolve!();
-      expect(await resolve(context!, './index.js?foo=1#bar=1')).toBe(
-        path.join(import.meta.dirname, './index.js') + '?foo=1#bar=1',
-      );
+      const request = './index.js?foo=1#bar=1';
       expect(
         await new Promise((promiseResolve, promiseReject) => {
-          resolve(context!, './index.js?foo=1#bar=1', (err, result) => {
+          resolve(context!, request, (err, result, resolveRequest) => {
             if (err) {
               promiseReject(err);
               return;
+            }
+            if (resolveRequest) {
+              resolveRequest.query = '?changed';
             }
             promiseResolve(result);
           });
         }),
       ).toBe(path.join(import.meta.dirname, './index.js') + '?foo=1#bar=1');
+
+      expect(await resolve(context!, request)).toBe(
+        path.join(import.meta.dirname, './index.js') + '?foo=1#bar=1',
+      );
 
       const resolveIgnored = getResolve!({ alias: { ignored: false } });
       expect(await resolveIgnored(context!, 'ignored')).toBeUndefined();

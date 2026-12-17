@@ -142,9 +142,7 @@ async fn pnp_resolve_description_file() {
     .join(
       ".yarn/cache/preact-npm-10.25.4-2dd2c0aa44-33a009d614.zip/node_modules/preact/dist/preact.js",
     )
-    .to_str()
-    .expect("path should be UTF-8")
-    .to_string();
+    .into_string();
 
   let r = resolver.resolve(&fixture, &full_path).await.unwrap();
 
@@ -211,10 +209,7 @@ async fn resolve_pnp_with_global_cache_enabled_windows() {
     .unwrap();
 
   let module_root = resolved.parent().unwrap();
-  let module_root_str = module_root
-    .to_str()
-    .expect("path should be UTF-8")
-    .replace('\\', "/");
+  let module_root_str = module_root.as_str().replace('\\', "/");
   assert!(
     module_root_str.contains("/Yarn/Berry/cache/path-to-regexp"),
     "Expected global cache path, got: {module_root_str}"
@@ -223,13 +218,7 @@ async fn resolve_pnp_with_global_cache_enabled_windows() {
   let resolved_from_cache = resolver
     .resolve(module_root, "./index.js")
     .await
-    .map(|r| {
-      r.full_path()
-        .to_str()
-        .expect("path should be UTF-8")
-        .replace('\\', "/")
-        .to_string()
-    })
+    .map(|r| r.full_path().as_str().replace('\\', "/").to_string())
     .unwrap();
   assert!(
     resolved_from_cache.contains("/Yarn/Berry/cache/path-to-regexp"),
@@ -255,7 +244,7 @@ async fn resolve_pnp_with_global_cache_enabled_unix() {
     .unwrap();
 
   let module_root = resolved.parent().unwrap();
-  let module_root_str = module_root.to_str().expect("path should be UTF-8");
+  let module_root_str = module_root.as_str();
   assert!(
     module_root_str.contains("/.yarn/berry/cache/path-to-regexp"),
     "Expected global cache path, got: {module_root_str}"
@@ -266,7 +255,7 @@ async fn resolve_pnp_with_global_cache_enabled_unix() {
     .await
     .map(|r| r.full_path())
     .unwrap();
-  let resolved_str = resolved_from_cache.to_str().expect("path should be UTF-8");
+  let resolved_str = resolved_from_cache.as_str();
   assert!(
     resolved_str.contains("/.yarn/berry/cache/path-to-regexp"),
     "Expected global cache path, got: {resolved_str}"
@@ -296,8 +285,7 @@ async fn resolve_pnp_transitive_dep_from_global_cache() {
     .await
     .map(|r| {
       r.full_path()
-        .to_str()
-        .expect("path should be UTF-8")
+        .as_str()
         .cow_replace('\\', "/")
         .cow_to_lowercase()
         .into_owned()

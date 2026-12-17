@@ -1,62 +1,44 @@
-use std::path::PathBuf;
+use std::num::NonZeroU32;
 
-use rspack_cacheable::{cacheable, utils::PortablePath, with::As};
 use rspack_paths::Utf8PathBuf;
 
 #[derive(Debug, Clone)]
 pub enum CacheOptions {
   Disabled,
   Memory {
-    /// The maximum number of generations to keep in memory.
-    ///
-    /// For example, if `max_generations` is set to 1,
-    /// the cache will be removed if it's not accessed for 1 compilation generation.
-    max_generations: u32,
+    /// Number of compilations to retain unused memory cache entries.
+    max_generations: MemoryCacheGenerations,
   },
   Persistent(PersistentCacheOptions),
 }
 
-pub type BuildDepsOptions = Vec<PathBuf>;
+pub type BuildDepsOptions = Vec<Utf8PathBuf>;
 
-/// Storage options shared by the cache backends.
-#[cacheable]
 #[derive(Debug, Clone, Hash)]
 pub enum StorageOptions {
   FileSystem {
-    #[cacheable(with=As<PortablePath>)]
     directory: Utf8PathBuf,
-    #[cacheable(with=As<PortablePath>)]
     location: Utf8PathBuf,
   },
 }
 
-/// Options shared by the cache backends.
 #[derive(Debug, Clone)]
 pub struct PersistentCacheOptions {
   pub build_dependencies: BuildDepsOptions,
   pub version: String,
   pub storage: StorageOptions,
+  /// Reserved for portable path serialization.
   pub portable: bool,
   pub readonly: bool,
-  /// Filesystem cache max age in seconds.
+  /// Reserved for age-based eviction, in seconds. Zero represents infinity.
   pub max_age: u64,
-  /// Number of generations to retain entries in the memory front cache.
-  pub max_memory_generations: MaxMemoryGenerations,
+  /// Retention for the memory front cache. `None` disables the memory layer.
+  pub max_memory_generations: Option<MemoryCacheGenerations>,
 }
 
+/// How long unused cache entries are retained in memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MaxMemoryGenerations {
-  Disabled,
-  Infinity,
-  Finite(u32),
-}
-
-impl From<Option<u32>> for MaxMemoryGenerations {
-  fn from(value: Option<u32>) -> Self {
-    match value {
-      Some(0) => Self::Disabled,
-      Some(value) => Self::Finite(value),
-      None => Self::Infinity,
-    }
-  }
+pub enum MemoryCacheGenerations {
+  Finite(NonZeroU32),
+  Unlimited,
 }

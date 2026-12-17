@@ -230,33 +230,30 @@ const applyCacheDefaults = (
   },
 ) => {
   if (cache === false) return;
-  if (cache.type === 'persistent') {
-    F(cache, 'name', () => {
-      const cacheName = name ? `${name}-${mode}` : mode;
-      return compilerIndex !== undefined && compilerIndex > 0
-        ? `${cacheName}-${compilerIndex}`
-        : cacheName;
-    });
-    D(cache, 'version', '');
-    D(cache, 'maxMemoryGenerations', mode === 'development' ? 5 : Infinity);
-    D(cache, 'readonly', false);
+  if (cache.type === 'memory') {
+    D(cache, 'maxGenerations', 5);
+    return;
   }
-  switch (cache.type) {
-    case 'memory':
-      break;
-    case 'persistent':
-      D(cache.storage, 'type', 'filesystem');
-      F(cache.storage, 'directory', () =>
-        path.resolve(context, 'node_modules/.cache/rspack'),
-      );
-      F(cache.storage, 'location', () =>
-        path.resolve(cache.storage.directory!, cache.name!),
-      );
-      D(cache, 'maxAge', DEFAULT_FILESYSTEM_CACHE_MAX_AGE_SECONDS);
-      F(cache, 'buildDependencies', () => []);
-      D(cache, 'portable', false);
-      break;
-  }
+
+  F(cache, 'name', () => {
+    const cacheName = name ? `${name}-${mode}` : mode;
+    return compilerIndex !== undefined && compilerIndex > 0
+      ? `${cacheName}-${compilerIndex}`
+      : cacheName;
+  });
+  D(cache, 'version', '');
+  D(cache, 'readonly', false);
+  D(cache.storage, 'type', 'filesystem');
+  F(cache.storage, 'directory', () =>
+    path.resolve(context, 'node_modules/.cache/rspack'),
+  );
+  F(cache.storage, 'location', () =>
+    path.resolve(cache.storage.directory!, cache.name!),
+  );
+  D(cache, 'maxAge', DEFAULT_FILESYSTEM_CACHE_MAX_AGE_SECONDS);
+  D(cache, 'maxMemoryGenerations', mode === 'development' ? 5 : Infinity);
+  F(cache, 'buildDependencies', () => []);
+  D(cache, 'portable', false);
 };
 
 const applySnapshotDefaults = (
@@ -304,15 +301,6 @@ const applyExperimentsDefaults = (
   { production }: { production: boolean },
 ) => {
   D(experiments, 'futureDefaults', false);
-  D(experiments, 'newCache', false);
-  if (typeof experiments.newCache === 'object') {
-    D(experiments.newCache, 'codeGeneration', true);
-    D(experiments.newCache, 'module', true);
-    D(experiments.newCache, 'devtool', true);
-    D(experiments.newCache, 'loader', true);
-    D(experiments.newCache, 'minimize', true);
-    D(experiments.newCache, 'resolver', false);
-  }
   D(experiments, 'asyncWebAssembly', true);
   D(experiments, 'deferImport', false);
   D(experiments, 'sourceImport', false);
@@ -1214,13 +1202,13 @@ const applyOptimizationDefaults = (
 ) => {
   D(optimization, 'removeEmptyChunks', true);
   D(optimization, 'mergeDuplicateChunks', true);
-  F(optimization, 'moduleIds', (): 'natural' | 'named' | 'deterministic' => {
-    if (production) return 'deterministic';
+  F(optimization, 'moduleIds', (): 'natural' | 'named' | 'compact-hashed' => {
+    if (production) return 'compact-hashed';
     if (development) return 'named';
     return 'natural';
   });
-  F(optimization, 'chunkIds', (): 'natural' | 'named' | 'deterministic' => {
-    if (production) return 'deterministic';
+  F(optimization, 'chunkIds', (): 'natural' | 'named' | 'compact-hashed' => {
+    if (production) return 'compact-hashed';
     if (development) return 'named';
     return 'natural';
   });

@@ -1,4 +1,5 @@
 #![feature(rustc_private)]
+#![allow(clippy::disallowed_types)]
 
 extern crate rustc_driver;
 extern crate rustc_interface;

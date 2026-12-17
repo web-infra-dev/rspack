@@ -5,11 +5,11 @@ use napi::{
 };
 use napi_derive::napi;
 use rspack_collections::{Identifier, IdentifierMap};
-use rspack_core::{ExtendedStatsOptions, StatsModule, StatsModuleReference, StatsUsedExports};
+use rspack_core::UsedExports;
 
 use super::{
-  JsAtomVec, ModuleSnapshot, ModuleSnapshotRegistry,
-  reason_data::{PackedReasons, ReasonIndices, reason_indices},
+  JsAtomVec, JsStatsOptions, ModuleSnapshot, ModuleSnapshotRegistry, StatsModule,
+  reason_data::{PackedReasons, ReasonIndices, ReasonOrigin, reason_indices},
 };
 
 /// Module lists for one stats compilation, stored in contiguous module rows.
@@ -101,7 +101,7 @@ impl<'env> ModuleTable<'env> {
   pub(super) fn new<'a>(
     env: &'env Env,
     top_modules: Vec<StatsModule<'a>>,
-    options: &ExtendedStatsOptions,
+    options: &JsStatsOptions,
     reasons: Option<&mut PackedReasons<'a>>,
     snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
   ) -> Result<Self> {
@@ -197,7 +197,7 @@ impl<'env> ModuleTable<'env> {
         .expect("reason view column is enabled")[module_row as usize] = view;
       modules
     } else {
-      Vec::new()
+      &[][..]
     };
     let children = module.modules.take();
     let top_level_module_count = self.top_level_module_count();
@@ -247,19 +247,19 @@ impl<'env> ModuleTable<'env> {
     &mut self,
     snapshot_index: u32,
     mut module: StatsModule<'a>,
-    reason_modules: Vec<StatsModuleReference<'a>>,
+    reason_modules: &[ReasonOrigin],
     snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
   ) -> Result<()> {
     let top_level_module_count = self.top_level_module_count();
     if let Some(used_exports) = &mut self.used_exports {
       let code = match module.used_exports.take() {
         None => 0,
-        Some(StatsUsedExports::Null) => 1,
-        Some(StatsUsedExports::Bool(false)) => 2,
-        Some(StatsUsedExports::Bool(true)) => 3,
-        Some(StatsUsedExports::Vec(names)) => {
+        Some(UsedExports::Unknown) => 1,
+        Some(UsedExports::UsedNamespace(false)) => 2,
+        Some(UsedExports::UsedNamespace(true)) => 3,
+        Some(UsedExports::UsedNames(names)) => {
           let code = add_index(index(self.export_lists.len())?, 4)?;
-          self.export_lists.push(JsAtomVec::new(names));
+          self.export_lists.push(JsAtomVec(names));
           code
         }
       };
@@ -270,6 +270,7 @@ impl<'env> ModuleTable<'env> {
       }
     }
     let issuer_path = module.issuer_path.take();
+    let executed = module.build_time_executed;
     let object = snapshots.for_module(module.identifier, module.name.take(), module.id.take())?;
     let mut snapshot = ModuleSnapshot::from_stats(module);
 
@@ -279,18 +280,9 @@ impl<'env> ModuleTable<'env> {
       let mut path = Vec::with_capacity(issuer_path.len());
       if let Some((issuer, ancestors)) = issuer_path.split_last() {
         // Register the immediate issuer first. Its ID is gated by stats.ids.
-        let issuer = snapshots.reference(issuer.identifier, || {
-          let id = if self.include_issuer_id {
-            issuer.id.clone()
-          } else {
-            None
-          };
-          (issuer.name.clone(), id)
-        })?;
+        let issuer = snapshots.module_reference(*issuer, executed, self.include_issuer_id)?;
         for ancestor in ancestors {
-          path.push(snapshots.reference(ancestor.identifier, || {
-            (ancestor.name.clone(), ancestor.id.clone())
-          })?);
+          path.push(snapshots.module_reference(*ancestor, executed, true)?);
         }
         path.push(issuer);
         snapshot.issuer = Some(issuer);

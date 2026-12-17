@@ -55,7 +55,7 @@ Rspack 1.3 新增了一个内置插件 [CircularDependencyRspackPlugin](/plugins
 
 该插件采用 Rust 实现，并与 Rspack 的模块图深度集成，避免了昂贵的数据复制和序列化开销。它通过对每个入口点的模块图执行单次遍历，来检测所有循环依赖，而非独立检查每个模块，因此性能开销更小。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -75,7 +75,7 @@ import pMap from 'https://esm.sh/p-map';
 
 而全新的 [experiments.buildHttp](/config/experiments#experimentsbuildhttp) 选项提供了一种导入 HTTP/HTTPS 资源的新方式，不是在运行时获取资源，而是在构建时将它们下载到本地缓存中，然后将其打包到输出文件中。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     buildHttp: {
@@ -127,7 +127,7 @@ Rspack 现在允许你通过 [amd](/config/other-options#amd) 选项来开启对
 
 添加 `amd` 选项来开启支持：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   amd: {
     // ...

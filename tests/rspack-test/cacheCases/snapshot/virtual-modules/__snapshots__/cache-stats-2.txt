@@ -1,0 +1,22 @@
+[
+  {
+    "|Compilation/codeGeneration": {
+      "hits": 8,
+      "misses": 3,
+      "reused": 8,
+      "stores": 3
+    },
+    "|Compilation/modules": {
+      "hits": 11,
+      "misses": 0,
+      "reused": 6,
+      "stores": 5
+    },
+    "|Compiler/metadata": {
+      "hits": 1,
+      "misses": 0,
+      "reused": 1,
+      "stores": 1
+    }
+  }
+]

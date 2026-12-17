@@ -15,6 +15,7 @@ allocative = ["dep:rspack-allocative"]
 [dependencies]
 html-escape       = { workspace = true }
 rspack-allocative = { workspace = true, optional = true }
+rspack_paths      = { workspace = true }
 rustc-hash        = { workspace = true, features = ["std"] }
 serde_json        = { workspace = true }
 

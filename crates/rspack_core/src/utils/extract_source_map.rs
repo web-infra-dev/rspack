@@ -3,14 +3,14 @@
   Author Natsu @xiaoxiaojx
 */
 
-use std::{borrow::Cow, ops::Range, path::PathBuf, sync::Arc};
+use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use futures::stream::{FuturesOrdered, StreamExt};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use rspack_fs::ReadableFileSystem;
 use rspack_loader_runner::get_scheme;
-use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathBuf};
+use rspack_paths::{Utf8Path, Utf8PathBuf};
 use rspack_sources::SourceMap;
 use rspack_util::{
   base64,
@@ -24,7 +24,14 @@ use rustc_hash::FxHashSet;
 pub struct ExtractSourceMapResult {
   pub source: String,
   pub source_map: Option<SourceMap>,
-  pub file_dependencies: Option<FxHashSet<PathBuf>>,
+  pub file_dependencies: Option<FxHashSet<Utf8PathBuf>>,
+}
+
+pub(crate) struct SourceMapExtraction<'a> {
+  /// A borrowed result is the entire input, unchanged.
+  pub source: Cow<'a, str>,
+  pub source_map: Option<SourceMap>,
+  pub file_dependencies: Option<FxHashSet<Utf8PathBuf>>,
 }
 
 /// Source mapping URL information
@@ -209,8 +216,8 @@ async fn fetch_from_filesystem(
     return Ok((source_url.to_string(), None));
   }
 
-  let path = PathBuf::from(source_url);
-  fs.read_to_string(&path.assert_utf8())
+  let path = Utf8Path::new(source_url);
+  fs.read_to_string(path)
     .await
     .map(|content| (source_url.to_string(), Some(content)))
     .map_err(|err| format!("Failed to read '{source_url}' while loading the source map: {err}"))
@@ -266,8 +273,7 @@ async fn fetch_from_url(
     if url.starts_with("file:") {
       // Handle file:// URLs
       let path_from_url = url.strip_prefix("file://").unwrap_or(url);
-      let source_url = PathBuf::from(path_from_url).to_string_lossy().into_owned();
-      return fetch_from_filesystem(fs, &source_url).await;
+      return fetch_from_filesystem(fs, path_from_url).await;
     }
 
     return Err(format!(
@@ -318,11 +324,24 @@ pub async fn extract_source_map(
   input: &str,
   resource_path: &str,
 ) -> Result<ExtractSourceMapResult, String> {
+  let result = extract_source_map_cow(fs, Cow::Borrowed(input), resource_path).await?;
+  Ok(ExtractSourceMapResult {
+    source: result.source.into_owned(),
+    source_map: result.source_map,
+    file_dependencies: result.file_dependencies,
+  })
+}
+
+pub(crate) async fn extract_source_map_cow<'a>(
+  fs: Arc<dyn ReadableFileSystem>,
+  mut input: Cow<'a, str>,
+  resource_path: &str,
+) -> Result<SourceMapExtraction<'a>, String> {
   let Some((source_mapping_url, replacement_range)) =
-    get_source_mapping_url_with_range(input).filter(|(url, _)| !url.is_empty())
+    get_source_mapping_url_with_range(&input).filter(|(url, _)| !url.is_empty())
   else {
-    return Ok(ExtractSourceMapResult {
-      source: input.to_string(),
+    return Ok(SourceMapExtraction {
+      source: input,
       source_map: None,
       file_dependencies: None,
     });
@@ -347,14 +366,14 @@ pub async fn extract_source_map(
   let content = match source_content.as_deref() {
     Some(c) => c.trim_start_matches(")]}'"),
     None => {
-      return Ok(ExtractSourceMapResult {
-        source: input.to_string(),
+      return Ok(SourceMapExtraction {
+        source: input,
         source_map: None,
         file_dependencies: if source_url.is_empty() {
           None
         } else {
           let mut set = FxHashSet::default();
-          set.insert(PathBuf::from(source_url));
+          set.insert(Utf8PathBuf::from(source_url));
           Some(set)
         },
       });
@@ -384,7 +403,7 @@ pub async fn extract_source_map(
     None
   } else {
     let mut set = FxHashSet::default();
-    set.insert(PathBuf::from(&source_url));
+    set.insert(Utf8PathBuf::from(&source_url));
     Some(set)
   };
 
@@ -437,10 +456,10 @@ pub async fn extract_source_map(
 
     if !skip_reading && !source_url_result.is_empty() && !is_url(&source_url_result) {
       if let Some(ref mut deps) = file_dependencies {
-        deps.insert(PathBuf::from(&source_url_result));
+        deps.insert(Utf8PathBuf::from(&source_url_result));
       } else {
         let mut set = FxHashSet::default();
-        set.insert(PathBuf::from(&source_url_result));
+        set.insert(Utf8PathBuf::from(&source_url_result));
         file_dependencies = Some(set);
       }
     }
@@ -458,12 +477,10 @@ pub async fn extract_source_map(
   // Remove source_root as per original logic
   source_map.set_source_root(None);
 
-  // Optimize string replacement to avoid unnecessary cloning
-  let mut new_source = input.to_string();
-  new_source.replace_range(replacement_range, "");
+  input.to_mut().replace_range(replacement_range, "");
 
-  Ok(ExtractSourceMapResult {
-    source: new_source,
+  Ok(SourceMapExtraction {
+    source: input,
     source_map: Some(source_map),
     file_dependencies,
   })

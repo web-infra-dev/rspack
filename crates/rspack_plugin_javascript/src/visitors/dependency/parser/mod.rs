@@ -7,6 +7,7 @@ mod walk;
 mod walk_block_pre;
 mod walk_module_pre;
 mod walk_pre;
+mod walk_this;
 
 use std::{
   fmt::Display,
@@ -36,8 +37,10 @@ use swc_next_ecma_ast::{
   ArrayPattern, AssignmentPattern, Ast, BindingIdentifier, BindingPattern, BindingPatternData,
   BindingRestElement, CallExpression, Decl, DeclData, Expr, ExprData, GetSpan, IdentifierReference,
   MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
-  SourceType, Span, ThisExpression,
+  SourceType, Span, SymbolId, ThisExpression,
 };
+use walk_this::ThisFreeState;
+pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
 use crate::{
   Atom, BoxJavascriptParserPlugin,
@@ -515,6 +518,9 @@ pub struct JavascriptParser<'parser> {
   pub(crate) in_short_hand: bool,
   pub(crate) in_assignment_pattern: bool,
   pub(crate) in_tagged_template_tag: bool,
+  /// The key and whether the object is the call receiver while walking `obj[key]`.
+  pub(crate) computed_member: Option<(IdentifierReference, bool)>,
+  pub(crate) namespace_keys: Option<FxHashMap<SymbolId, &'parser str>>,
   pub(crate) member_expr_in_optional_chain: bool,
   pub(crate) semicolons: &'parser mut FxHashSet<u32>,
   pub(crate) statement_path: Vec<StatementPath>,
@@ -538,6 +544,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) collecting_dependencies_for_block: Option<usize>,
   pub(crate) dependencies_in_branch_guard: Option<FxHashMap<DependencyRange, DependencyId>>,
   pub(crate) current_branch_guard: Option<DependencyBranchGuard>,
+  this_free: ThisFreeState,
 }
 
 impl<'parser> JavascriptParser<'parser> {
@@ -558,60 +565,47 @@ impl<'parser> JavascriptParser<'parser> {
     build_info: &mut BuildInfo,
     parser_plugins: &mut Vec<BoxJavascriptParserPlugin>,
   ) -> JavaScriptParserPluginDrive {
-    let mut plugins: Vec<BoxJavascriptParserPlugin> = Vec::with_capacity(32 + parser_plugins.len());
-
-    plugins.append(parser_plugins);
-
-    plugins.push(Box::new(parser_plugin::InitializeEvaluating));
-    plugins.push(Box::new(parser_plugin::JavascriptMetaInfoPlugin));
-    plugins.push(Box::new(parser_plugin::ConstPlugin));
-    plugins.push(Box::new(parser_plugin::UseStrictPlugin));
+    let mut builtins = parser_plugin::BuiltinPlugins::default();
 
     if matches!(module_type, ModuleType::JsAuto | ModuleType::JsDynamic) {
-      plugins.push(Box::new(
-        parser_plugin::RequireContextDependencyParserPlugin,
-      ));
-      plugins.push(Box::new(
-        parser_plugin::RequireEnsureDependenciesBlockParserPlugin,
-      ));
+      builtins.require_context_dependency =
+        Some(parser_plugin::RequireContextDependencyParserPlugin);
+      builtins.require_ensure_dependencies_block =
+        Some(parser_plugin::RequireEnsureDependenciesBlockParserPlugin);
     }
-    plugins.push(Box::new(parser_plugin::CompatibilityPlugin));
 
     if module_type.is_js_auto() || module_type.is_js_esm() {
       let import_meta = javascript_options.import_meta();
-      plugins.push(Box::new(parser_plugin::ESMTopLevelThisParserPlugin));
-      plugins.push(Box::<parser_plugin::ESMDetectionParserPlugin>::default());
-      plugins.push(Box::new(
-        parser_plugin::ImportMetaContextDependencyParserPlugin {
+      builtins.esm_detection = Some(parser_plugin::ESMDetectionParserPlugin::default());
+      builtins.import_meta_context_dependency =
+        Some(parser_plugin::ImportMetaContextDependencyParserPlugin {
           webpack_context: import_meta
             .is_known_property_enabled(ImportMetaKnownProperties::WEBPACK_CONTEXT),
           glob: import_meta.is_known_property_enabled(ImportMetaKnownProperties::GLOB),
-        },
-      ));
+        });
       if import_meta.is_enabled() {
-        plugins.push(Box::new(parser_plugin::ImportMetaPlugin));
+        builtins.import_meta = Some(parser_plugin::ImportMetaPlugin);
       } else {
-        plugins.push(Box::new(parser_plugin::ImportMetaDisabledPlugin));
+        builtins.import_meta_disabled = Some(parser_plugin::ImportMetaDisabledPlugin);
       }
 
-      plugins.push(Box::new(parser_plugin::ESMImportDependencyParserPlugin));
-      plugins.push(Box::new(parser_plugin::ESMExportDependencyParserPlugin));
+      builtins.esm_import_dependency = Some(parser_plugin::ESMImportDependencyParserPlugin);
+      builtins.esm_export_dependency = Some(parser_plugin::ESMExportDependencyParserPlugin);
     }
 
     if compiler_options.amd.is_some() && (module_type.is_js_auto() || module_type.is_js_dynamic()) {
-      plugins.push(Box::new(
-        parser_plugin::AMDRequireDependenciesBlockParserPlugin,
-      ));
-      plugins.push(Box::new(parser_plugin::AMDDefineDependencyParserPlugin));
-      plugins.push(Box::new(parser_plugin::AMDParserPlugin));
+      builtins.amd_require_dependencies_block =
+        Some(parser_plugin::AMDRequireDependenciesBlockParserPlugin);
+      builtins.amd_define_dependency = Some(parser_plugin::AMDDefineDependencyParserPlugin);
+      builtins.amd = Some(parser_plugin::AMDParserPlugin);
     }
 
     if module_type.is_js_auto() || module_type.is_js_dynamic() || module_type.is_js_esm() {
-      plugins.push(Box::new(parser_plugin::CommonJsImportsParserPlugin));
+      builtins.common_js_imports = Some(parser_plugin::CommonJsImportsParserPlugin);
     }
 
     if module_type.is_js_auto() || module_type.is_js_dynamic() {
-      plugins.push(Box::new(parser_plugin::CommonJsPlugin));
+      builtins.common_js = Some(parser_plugin::CommonJsPlugin);
       let commonjs_exports = javascript_options
         .commonjs
         .as_ref()
@@ -619,9 +613,9 @@ impl<'parser> JavascriptParser<'parser> {
           commonjs.exports
         });
       if commonjs_exports != JavascriptParserCommonjsExportsOption::Disable {
-        plugins.push(Box::new(parser_plugin::CommonJsExportsParserPlugin::new(
+        builtins.common_js_exports = Some(parser_plugin::CommonJsExportsParserPlugin::new(
           commonjs_exports == JavascriptParserCommonjsExportsOption::SkipInEsm,
-        )));
+        ));
       }
     }
 
@@ -629,43 +623,41 @@ impl<'parser> JavascriptParser<'parser> {
     let handle_cjs =
       (module_type.is_js_auto() || module_type.is_js_dynamic()) && compiler_options.node.is_some();
     if handle_cjs {
-      plugins.push(Box::new(parser_plugin::NodeStuffPlugin::new(handle_cjs)));
+      builtins.node_stuff = Some(parser_plugin::NodeStuffPlugin::new(handle_cjs));
     }
 
     if module_type.is_js_auto() || module_type.is_js_dynamic() || module_type.is_js_esm() {
-      plugins.push(Box::new(parser_plugin::APIPlugin::new(
+      builtins.api = Some(parser_plugin::APIPlugin::new(
         compiler_options.output.module,
-      )));
-      plugins.push(Box::new(parser_plugin::ImportParserPlugin));
-      plugins.push(Box::new(parser_plugin::WorkerPlugin::new(
+      ));
+      builtins.import = Some(parser_plugin::ImportParserPlugin);
+      builtins.worker = Some(parser_plugin::WorkerPlugin::new(
         javascript_options
           .worker
           .as_ref()
           .expect("should have worker"),
-      )));
-      plugins.push(Box::new(parser_plugin::OverrideStrictPlugin));
+      ));
+      builtins.override_strict = Some(parser_plugin::OverrideStrictPlugin);
     }
 
     let inline_exports = compiler_options.optimization.inline_exports;
     if inline_exports {
       build_info.inline_exports = true;
     }
-    plugins.push(Box::new(parser_plugin::ConstValuePlugin::new(
-      inline_exports,
-    )));
+    builtins.const_value = Some(parser_plugin::ConstValuePlugin::new(inline_exports));
     if compiler_options.optimization.inner_graph {
-      plugins.push(Box::new(parser_plugin::InnerGraphParserPlugin::new(
+      builtins.inner_graph = Some(parser_plugin::InnerGraphParserPlugin::new(
         compiler_options.experiments.pure_functions,
-      )));
+      ));
     }
 
     if compiler_options.optimization.side_effects.is_true() {
-      plugins.push(Box::new(parser_plugin::SideEffectsParserPlugin::new(
+      builtins.side_effects = Some(parser_plugin::SideEffectsParserPlugin::new(
         compiler_options.experiments.pure_functions,
-      )));
+      ));
     }
 
-    JavaScriptParserPluginDrive::new(plugins)
+    JavaScriptParserPluginDrive::new(std::mem::take(parser_plugins), builtins)
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -721,6 +713,8 @@ impl<'parser> JavascriptParser<'parser> {
       top_level_scope: TopLevelScope::Top,
       is_esm: matches!(module_type, ModuleType::JsEsm),
       in_tagged_template_tag: false,
+      computed_member: None,
+      namespace_keys: None,
       definitions_db,
       top_level_definitions,
       plugin_drive,
@@ -755,6 +749,7 @@ impl<'parser> JavascriptParser<'parser> {
       block_parents: Vec::new(),
       dependencies_in_branch_guard: None,
       current_branch_guard: None,
+      this_free: Default::default(),
     }
   }
 
@@ -1707,7 +1702,7 @@ impl<'parser> JavascriptParser<'parser> {
     drive.finish(self);
   }
 
-  fn set_strict(&mut self, value: bool) {
+  pub(crate) fn set_strict(&mut self, value: bool) {
     let current_scope = self
       .definitions_db
       .expect_get_mut_scope(self.definitions_db.current_scope());

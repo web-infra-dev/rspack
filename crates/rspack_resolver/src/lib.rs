@@ -79,17 +79,18 @@ use std::{
   borrow::Cow,
   cmp::Ordering,
   fmt,
-  path::{Path, PathBuf},
+  marker::PhantomData,
   sync::{Arc, OnceLock},
 };
 
-use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
+use camino::Utf8Component;
 use cow_utils::CowUtils;
 use dashmap::DashSet;
 use futures::future::{BoxFuture, try_join_all};
 // Resolved dependencies are reported as interned paths, so consumers do not have to convert or
 // rehash them; re-exported for anyone reading a `ResolveContext`.
-pub use rspack_paths::{InternedPath, InternedPathSet};
+use rspack_paths::AssertUtf8;
+pub use rspack_paths::{InternedPath, InternedPathSet, Utf8Path, Utf8PathBuf};
 use rustc_hash::{FxBuildHasher, FxHashSet};
 
 #[cfg(feature = "package_json_raw_json_api")]
@@ -98,7 +99,7 @@ use crate::{
   alias_trie::AliasTrie,
   cache::{Cache, CachedPath},
   context::ResolveContext as Ctx,
-  package_json::JSONMap,
+  package_json::{ExportsKeys, ImportsExportsEntry, ImportsExportsKind, ImportsExportsMap},
   path::{PathUtil, SLASH_START},
   specifier::Specifier,
   tsconfig::{ExtendsField, ProjectReference, TsConfig, is_relative_specifier},
@@ -131,61 +132,125 @@ pub struct ResolveContext {
 /// Resolver with the current operating system as the file system
 pub type Resolver = ResolverGeneric<FileSystemOs>;
 
-/// Generic implementation of the resolver, can be configured by the [FileSystem] trait
+/// Generic implementation of the resolver, can be configured by the [FileSystem] trait.
+///
+/// The file system is type-erased internally via [`ResolverInner`] so that all resolution
+/// logic is monomorphized once regardless of how many `Fs` types are instantiated.
 pub struct ResolverGeneric<Fs> {
+  inner: ResolverInner,
+  _marker: PhantomData<fn() -> Fs>,
+}
+
+struct ResolverInner {
   options: ResolveOptions,
-  cache: Arc<Cache<Fs>>,
+  cache: Arc<Cache>,
   /// Pre-built byte-trie over `options.alias` keys.
   alias_trie: AliasTrie,
   /// Pre-built byte-trie over `options.fallback` keys.
   fallback_trie: AliasTrie,
   /// Keep the discovered path across cache clears so global cache packages can reload the manifest.
   #[cfg(feature = "yarn_pnp")]
-  pnp_manifest_path: Arc<OnceLock<PathBuf>>,
+  pnp_manifest_path: Arc<OnceLock<Utf8PathBuf>>,
   #[cfg(feature = "yarn_pnp")]
-  pnp_manifest: Arc<arc_swap::ArcSwapOption<(PathBuf, pnp::Manifest)>>,
+  pnp_manifest: Arc<arc_swap::ArcSwapOption<(Utf8PathBuf, pnp::Manifest)>>,
   /// Paths that have been searched and confirmed to have no `.pnp.cjs` reachable by filesystem walk.
   #[cfg(feature = "yarn_pnp")]
   pnp_no_manifest_cache: Arc<FxDashSet<CachedPath>>,
   /// Lazily parsed directories from `NODE_PATH` env var.
-  node_path_dirs: OnceLock<Vec<PathBuf>>,
+  node_path_dirs: OnceLock<Vec<Utf8PathBuf>>,
 }
 
 impl<Fs> fmt::Debug for ResolverGeneric<Fs> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    self.options.fmt(f)
+    self.inner.options.fmt(f)
   }
 }
 
-impl<Fs: Send + Sync + FileSystem + Default> Default for ResolverGeneric<Fs> {
+impl<Fs: Send + Sync + FileSystem + Default + 'static> Default for ResolverGeneric<Fs> {
   fn default() -> Self {
     Self::new(ResolveOptions::default())
   }
 }
 
-impl<Fs: Send + Sync + FileSystem + Default> ResolverGeneric<Fs> {
+impl<Fs: Send + Sync + FileSystem + Default + 'static> ResolverGeneric<Fs> {
   pub fn new(options: ResolveOptions) -> Self {
-    let options = options.sanitize();
-    let alias_trie = AliasTrie::build(&options.alias);
-    let fallback_trie = AliasTrie::build(&options.fallback);
+    Self::new_with_file_system(Fs::default(), options)
+  }
+}
+
+impl<Fs: FileSystem + Send + Sync + 'static> ResolverGeneric<Fs> {
+  pub fn new_with_file_system(file_system: Fs, options: ResolveOptions) -> Self {
     Self {
-      options,
-      cache: Arc::new(Cache::new(Fs::default())),
-      alias_trie,
-      fallback_trie,
-      #[cfg(feature = "yarn_pnp")]
-      pnp_manifest_path: Arc::new(OnceLock::new()),
-      #[cfg(feature = "yarn_pnp")]
-      pnp_manifest: Arc::new(arc_swap::ArcSwapOption::empty()),
-      #[cfg(feature = "yarn_pnp")]
-      pnp_no_manifest_cache: Arc::new(FxDashSet::default()),
-      node_path_dirs: OnceLock::new(),
+      inner: ResolverInner::new(Box::new(file_system), options),
+      _marker: PhantomData,
     }
   }
 }
 
-impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
-  pub fn new_with_file_system(file_system: Fs, options: ResolveOptions) -> Self {
+impl<Fs> ResolverGeneric<Fs> {
+  /// Clone the resolver using the same underlying cache.
+  #[must_use]
+  pub fn clone_with_options(&self, options: ResolveOptions) -> Self {
+    Self {
+      inner: self.inner.clone_with_options(options),
+      _marker: PhantomData,
+    }
+  }
+
+  /// Returns the options.
+  pub fn options(&self) -> &ResolveOptions {
+    &self.inner.options
+  }
+
+  /// Clear the underlying cache.
+  pub fn clear_cache(&self) {
+    self.inner.clear_cache();
+  }
+
+  /// Resolve `specifier` at an absolute path to a `directory`.
+  ///
+  /// A specifier is the string passed to require or import, i.e. `require("specifier")` or `import "specifier"`.
+  ///
+  /// `directory` must be an **absolute** path to a directory where the specifier is resolved against.
+  /// For CommonJS modules, it is the `__dirname` variable that contains the absolute path to the folder containing current module.
+  /// For ECMAScript modules, it is the value of `import.meta.url`.
+  ///
+  /// # Errors
+  ///
+  /// * See [ResolveError]
+  pub async fn resolve<P: Send + AsRef<Utf8Path>>(
+    &self,
+    directory: P,
+    specifier: &str,
+  ) -> Result<Resolution, ResolveError> {
+    self.inner.resolve(directory.as_ref(), specifier).await
+  }
+
+  /// Resolve `specifier` at absolute `path` with [ResolveContext]
+  ///
+  /// # Errors
+  ///
+  /// * See [ResolveError]
+  pub async fn resolve_with_context<P: Send + AsRef<Utf8Path>>(
+    &self,
+    directory: P,
+    specifier: &str,
+    resolve_context: &mut ResolveContext,
+  ) -> Result<Resolution, ResolveError> {
+    self
+      .inner
+      .resolve_with_context(directory.as_ref(), specifier, resolve_context)
+      .await
+  }
+  #[cfg(all(test, not(target_os = "windows")))]
+  fn with_node_path_dirs(self, dirs: Vec<Utf8PathBuf>) -> Self {
+    let _ = self.inner.node_path_dirs.set(dirs);
+    self
+  }
+}
+
+impl ResolverInner {
+  fn new(file_system: Box<dyn FileSystem + Send + Sync>, options: ResolveOptions) -> Self {
     let options = options.sanitize();
     let alias_trie = AliasTrie::build(&options.alias);
     let fallback_trie = AliasTrie::build(&options.fallback);
@@ -204,9 +269,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     }
   }
 
-  /// Clone the resolver using the same underlying cache.
-  #[must_use]
-  pub fn clone_with_options(&self, options: ResolveOptions) -> Self {
+  fn clone_with_options(&self, options: ResolveOptions) -> Self {
     let options = options.sanitize();
     let alias_trie = AliasTrie::build(&options.alias);
     let fallback_trie = AliasTrie::build(&options.fallback);
@@ -225,13 +288,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     }
   }
 
-  /// Returns the options.
-  pub fn options(&self) -> &ResolveOptions {
-    &self.options
-  }
-
-  /// Clear the underlying cache.
-  pub fn clear_cache(&self) {
+  fn clear_cache(&self) {
     self.cache.clear();
     #[cfg(feature = "yarn_pnp")]
     {
@@ -240,44 +297,24 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     }
   }
 
-  /// Resolve `specifier` at an absolute path to a `directory`.
-  ///
-  /// A specifier is the string passed to require or import, i.e. `require("specifier")` or `import "specifier"`.
-  ///
-  /// `directory` must be an **absolute** path to a directory where the specifier is resolved against.
-  /// For CommonJS modules, it is the `__dirname` variable that contains the absolute path to the folder containing current module.
-  /// For ECMAScript modules, it is the value of `import.meta.url`.
-  ///
-  /// # Errors
-  ///
-  /// * See [ResolveError]
-  pub async fn resolve<P: Send + AsRef<Path>>(
+  async fn resolve(
     &self,
-    directory: P,
+    directory: &Utf8Path,
     specifier: &str,
   ) -> Result<Resolution, ResolveError> {
     let mut ctx = Ctx::default();
-    self
-      .resolve_tracing(directory.as_ref(), specifier, &mut ctx)
-      .await
+    self.resolve_tracing(directory, specifier, &mut ctx).await
   }
 
-  /// Resolve `specifier` at absolute `path` with [ResolveContext]
-  ///
-  /// # Errors
-  ///
-  /// * See [ResolveError]
-  pub async fn resolve_with_context<P: Send + AsRef<Path>>(
+  async fn resolve_with_context(
     &self,
-    directory: P,
+    directory: &Utf8Path,
     specifier: &str,
     resolve_context: &mut ResolveContext,
   ) -> Result<Resolution, ResolveError> {
     let mut ctx = Ctx::default();
     ctx.init_file_dependencies();
-    let result = self
-      .resolve_tracing(directory.as_ref(), specifier, &mut ctx)
-      .await;
+    let result = self.resolve_tracing(directory, specifier, &mut ctx).await;
     if let Some(deps) = &mut ctx.file_dependencies {
       resolve_context.file_dependencies.extend(deps.drain(..));
     }
@@ -288,10 +325,10 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
   }
 
   /// Wrap `resolve_impl` with `tracing` information
-  #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = directory.to_str().expect("path should be UTF-8"), specifier = specifier)))]
+  #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = directory.as_str(), specifier = specifier)))]
   async fn resolve_tracing(
     &self,
-    directory: &Path,
+    directory: &Utf8Path,
     specifier: &str,
     ctx: &mut Ctx,
   ) -> Result<Resolution, ResolveError> {
@@ -311,14 +348,12 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
 
   async fn resolve_impl(
     &self,
-    path: &Path,
+    path: &Utf8Path,
     specifier: &str,
     ctx: &mut Ctx,
   ) -> Result<Resolution, ResolveError> {
     ctx.with_fully_specified(self.options.fully_specified);
-    let cached_path = self
-      .cache
-      .value(Utf8Path::from_path(path).expect("path should be UTF-8"));
+    let cached_path = self.cache.value(path);
     let cached_path = self.require(&cached_path, specifier, ctx).await?;
     let path = self.load_realpath(&cached_path, ctx).await?;
     if !self.options.restrictions.is_empty() && !self.check_restrictions(&path.normalize()) {
@@ -326,7 +361,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     }
 
     let package_json = cached_path
-      .find_package_json(&self.cache.fs, &self.options, ctx)
+      .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
       .await?;
     if let Some(package_json) = &package_json {
       // path must be inside the package.
@@ -649,7 +684,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     // 1. Find the closest package scope SCOPE to DIR.
     // 2. If no scope was found, return.
     let Some(package_json) = cached_path
-      .find_package_json(&self.cache.fs, &self.options, ctx)
+      .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
       .await?
     else {
       return Ok(None);
@@ -697,7 +732,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     if !self.options.description_files.is_empty() {
       // a. Parse X/package.json, and look for "main" field.
       if let Some(package_json) = cached_path
-        .package_json(&self.cache.fs, &self.options, ctx)
+        .package_json(self.cache.fs.as_ref(), &self.options, ctx)
         .await?
       {
         // b. If "main" is a falsy value, GOTO 2.
@@ -739,7 +774,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     if self.options.resolve_to_context {
       return Ok(
         cached_path
-          .is_dir(&self.cache.fs, ctx)
+          .is_dir(self.cache.fs.as_ref(), ctx)
           .await
           .then(|| cached_path.clone()),
       );
@@ -749,7 +784,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
         return Ok(Some(path));
       }
     }
-    if cached_path.is_dir(&self.cache.fs, ctx).await {
+    if cached_path.is_dir(self.cache.fs.as_ref(), ctx).await {
       if let Some(path) = self.load_as_directory(cached_path, ctx).await? {
         return Ok(Some(path));
       }
@@ -792,7 +827,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
   ) -> Result<Utf8PathBuf, ResolveError> {
     if self.options.symlinks {
       cached_path
-        .realpath(&self.cache.fs)
+        .realpath(self.cache.fs.as_ref())
         .await
         .inspect(|path| {
           ctx.add_file_dependency(path.as_path());
@@ -804,7 +839,6 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
   }
 
   fn check_restrictions(&self, path: &Utf8Path) -> bool {
-    let path = path.as_std_path();
     for restriction in &self.options.restrictions {
       match restriction {
         Restriction::Path(restricted_path) => {
@@ -850,7 +884,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
   async fn load_alias_or_file(&self, cached_path: &CachedPath, ctx: &mut Ctx) -> ResolveResult {
     if !self.options.alias_fields.is_empty() {
       if let Some(package_json) = cached_path
-        .find_package_json(&self.cache.fs, &self.options, ctx)
+        .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
         .await?
       {
         if let Some(path) = self
@@ -875,7 +909,8 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     {
       return Ok(Some(path));
     }
-    if cached_path.is_file(&self.cache.fs, ctx).await && self.check_restrictions(cached_path.path())
+    if cached_path.is_file(self.cache.fs.as_ref(), ctx).await
+      && self.check_restrictions(cached_path.path())
     {
       return Ok(Some(cached_path.clone()));
     }
@@ -904,7 +939,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     for module_name in &self.options.modules {
       for cached_path in std::iter::successors(Some(cached_path), |p| p.parent()) {
         // Skip if /path/to/node_modules does not exist
-        if !cached_path.is_dir(&self.cache.fs, ctx).await {
+        if !cached_path.is_dir(self.cache.fs.as_ref(), ctx).await {
           continue;
         }
 
@@ -941,7 +976,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     if !package_name.is_empty() {
       let package_path = cached_path.path().normalize_with(package_name);
       let pkg_cached = self.cache.value(&package_path);
-      if pkg_cached.is_dir(&self.cache.fs, ctx).await {
+      if pkg_cached.is_dir(self.cache.fs.as_ref(), ctx).await {
         // a. LOAD_PACKAGE_EXPORTS(X, DIR)
         if let Some(path) = self
           .load_package_exports(specifier, subpath, &pkg_cached, ctx)
@@ -958,7 +993,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
         // i.e. `@scope` is not a directory for `@scope/package`
         if package_name.starts_with('@') {
           if let Some(path) = pkg_cached.parent() {
-            if !path.is_dir(&self.cache.fs, ctx).await {
+            if !path.is_dir(self.cache.fs.as_ref(), ctx).await {
               return Ok(None);
             }
           }
@@ -976,7 +1011,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
       && specifier == package_name
       && !self.options.resolve_to_context
       && !self.matches_extension_alias(file_cached.path())
-      && file_cached.is_dir(&self.cache.fs, ctx).await
+      && file_cached.is_dir(self.cache.fs.as_ref(), ctx).await
     {
       if self.options.enforce_extension.is_disabled() {
         if let Some(path) = self.load_alias_or_file(&file_cached, ctx).await? {
@@ -998,26 +1033,21 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
   }
 
   /// Parse `NODE_PATH` env var into directory list. Uses `;` on Windows, `:` on POSIX.
-  fn parse_node_path_env() -> Vec<PathBuf> {
+  fn parse_node_path_env() -> Vec<Utf8PathBuf> {
     std::env::var_os("NODE_PATH").map_or_else(Vec::new, |path| {
       std::env::split_paths(&path)
         .filter(|paths| paths.is_absolute())
-        .collect::<Vec<PathBuf>>()
+        .map(AssertUtf8::assert_utf8)
+        .collect::<Vec<Utf8PathBuf>>()
     })
   }
 
   /// Lazily get NODE_PATH directories. Parsed once on first access.
-  fn node_path_dirs(&self) -> &[PathBuf] {
+  fn node_path_dirs(&self) -> &[Utf8PathBuf] {
     if !self.options.node_path {
       return &[];
     }
     self.node_path_dirs.get_or_init(Self::parse_node_path_env)
-  }
-
-  #[cfg(all(test, not(target_os = "windows")))]
-  fn with_node_path_dirs(self, dirs: Vec<PathBuf>) -> Self {
-    let _ = self.node_path_dirs.set(dirs);
-    self
   }
 
   /// Search NODE_PATH directories for a bare specifier.
@@ -1030,10 +1060,8 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     }
     let (package_name, subpath) = Self::parse_package_specifier(specifier);
     for dir in dirs {
-      let cached_path = self
-        .cache
-        .value(Utf8Path::from_path(dir).expect("path should be UTF-8"));
-      if !cached_path.is_dir(&self.cache.fs, ctx).await {
+      let cached_path = self.cache.value(dir);
+      if !cached_path.is_dir(self.cache.fs.as_ref(), ctx).await {
         continue;
       }
       if let Some(path) = self
@@ -1048,7 +1076,10 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
 
   #[cfg(feature = "yarn_pnp")]
   #[cfg_attr(feature = "enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = cached_path.path().as_str())))]
-  fn find_pnp_manifest(&self, cached_path: &CachedPath) -> Option<Arc<(PathBuf, pnp::Manifest)>> {
+  fn find_pnp_manifest(
+    &self,
+    cached_path: &CachedPath,
+  ) -> Option<Arc<(Utf8PathBuf, pnp::Manifest)>> {
     // 1. Already have a manifest → return it (covers global cache paths too)
     if let Some(manifest) = self.pnp_manifest.load_full() {
       return Some(manifest);
@@ -1076,12 +1107,14 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
         }
         return None;
       };
-      self.pnp_manifest_path.get_or_init(|| manifest_path)
+      self
+        .pnp_manifest_path
+        .get_or_init(|| manifest_path.assert_utf8())
     };
 
     tracing::debug!("use manifest path: {:?}", manifest_path);
 
-    let manifest = pnp::load_pnp_manifest(manifest_path).ok()?;
+    let manifest = pnp::load_pnp_manifest(manifest_path.as_std_path()).ok()?;
     let manifest = Arc::new((manifest_path.clone(), manifest));
 
     let previous = self
@@ -1118,9 +1151,8 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
 
     match resolution {
       Ok(pnp::Resolution::Resolved(path, subpath)) => {
-        let cached_path = self
-          .cache
-          .value(Utf8Path::from_path(&path).expect("path should be UTF-8"));
+        let path = path.assert_utf8();
+        let cached_path = self.cache.value(&path);
 
         let export_resolution = self.load_package_self(&cached_path, specifier, ctx).await?;
         // can be found in pnp cached folder
@@ -1137,7 +1169,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
           },
         );
 
-        let mut inner_options = self.options().clone();
+        let mut inner_options = self.options.clone();
         if is_bare {
           inner_options.fully_specified = false;
         }
@@ -1148,9 +1180,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
           return Err(ResolveError::NotFound(specifier.to_string()));
         };
 
-        Ok(Some(self.cache.value(
-          Utf8Path::from_path(inner_resolution.path()).expect("path should be UTF-8"),
-        )))
+        Ok(Some(self.cache.value(inner_resolution.path())))
       }
 
       Ok(pnp::Resolution::Skipped) => Ok(None),
@@ -1187,7 +1217,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     // 2. If X does not match this pattern or DIR/NAME/package.json is not a file,
     //    return.
     let Some(package_json) = cached_path
-      .package_json(&self.cache.fs, &self.options, ctx)
+      .package_json(self.cache.fs.as_ref(), &self.options, ctx)
       .await?
     else {
       return Ok(None);
@@ -1219,7 +1249,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     // 1. Find the closest package scope SCOPE to DIR.
     // 2. If no scope was found, return.
     let Some(package_json) = cached_path
-      .find_package_json(&self.cache.fs, &self.options, ctx)
+      .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
       .await?
     else {
       return Ok(None);
@@ -1234,8 +1264,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
       // 5. let MATCH = PACKAGE_EXPORTS_RESOLVE(pathToFileURL(SCOPE),
       // "." + X.slice("name".length), `package.json` "exports", ["node", "require"])
       // defined in the ESM resolver.
-      let package_url =
-        Utf8Path::from_path(package_json.directory()).expect("path should be UTF-8");
+      let package_url = package_json.directory();
       // Note: The subpath is not prepended with a dot on purpose
       // because `package_exports_resolve` matches subpath without the leading dot.
       for exports in package_json.exports_fields(&self.options.exports_fields) {
@@ -1322,7 +1351,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
         .strip_prefix("./")
         .is_some_and(|s| path.ends_with(s))
       {
-        return if cached_path.is_file(&self.cache.fs, ctx).await {
+        return if cached_path.is_file(self.cache.fs.as_ref(), ctx).await {
           if self.check_restrictions(cached_path.path()) {
             Ok(Some(cached_path.clone()))
           } else {
@@ -1336,9 +1365,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     }
     ctx.with_resolving_alias(new_specifier.to_string());
     ctx.with_fully_specified(false);
-    let cached_path = self
-      .cache
-      .value(Utf8Path::from_path(package_json.directory()).expect("path should be UTF-8"));
+    let cached_path = self.cache.value(package_json.directory());
     self
       .require(&cached_path, new_specifier, ctx)
       .await
@@ -1386,7 +1413,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
           }
           AliasValue::Ignore => {
             let path = cached_path.path().normalize_with(alias_key);
-            return Err(ResolveError::Ignored(path.into()));
+            return Err(ResolveError::Ignored(path));
           }
         }
       }
@@ -1422,7 +1449,10 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
         let alias_path = Utf8Path::new(alias_value).normalize();
         // Must not append anything to alias_value if it is a file.
         let alias_value_cached_path = self.cache.value(&alias_path);
-        if alias_value_cached_path.is_file(&self.cache.fs, ctx).await {
+        if alias_value_cached_path
+          .is_file(self.cache.fs.as_ref(), ctx)
+          .await
+        {
           return Ok(None);
         }
 
@@ -1498,7 +1528,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
       }
     }
     // Bail if path is module directory such as `ipaddr.js`
-    if !cached_path.is_file(&self.cache.fs, ctx).await
+    if !cached_path.is_file(self.cache.fs.as_ref(), ctx).await
       || !self.check_restrictions(cached_path.path())
     {
       ctx.with_fully_specified(false);
@@ -1508,7 +1538,6 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     let dir = path
       .parent()
       .expect("file path must have a parent")
-      .as_std_path()
       .to_path_buf();
     let filename_without_extension = Utf8Path::new(filename).with_extension("");
     let filename_without_extension = filename_without_extension.as_str();
@@ -1536,9 +1565,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     }
     if let Some(specifier) = specifier.strip_prefix(SLASH_START) {
       for root in &self.options.roots {
-        let cached_path = self
-          .cache
-          .value(Utf8Path::from_path(root).expect("path should be UTF-8"));
+        let cached_path = self.cache.value(root);
         if let Ok(path) = self.require_relative(&cached_path, specifier, ctx).await {
           return Some(path);
         }
@@ -1559,7 +1586,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     let tsconfig = self
       .load_tsconfig(
         /* root */ true,
-        Utf8Path::from_path(&tsconfig_options.config_file).expect("path should be UTF-8"),
+        &tsconfig_options.config_file,
         &tsconfig_options.references,
         &mut Vec::new(),
         ctx,
@@ -1606,7 +1633,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
               tsconfig.references = paths
                 .iter()
                 .map(|path| ProjectReference {
-                  path: Utf8PathBuf::from_path_buf(path.clone()).expect("path should be UTF-8"),
+                  path: path.clone(),
                   tsconfig: None,
                 })
                 .collect();
@@ -1664,7 +1691,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
               async move {
                 if reference_tsconfig.path == current_path {
                   return Err(ResolveError::TsconfigSelfReference(
-                    reference_tsconfig.path.clone().into(),
+                    reference_tsconfig.path.clone(),
                   ));
                 }
                 // Cut the cycle: if this reference is already part of the
@@ -1782,7 +1809,9 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
           .load_package_self_or_node_modules(directory, specifier, &mut Ctx::default())
           .await
           .map_err(|err| match err {
-            ResolveError::NotFound(_) => ResolveError::TsconfigNotFound(PathBuf::from(specifier)),
+            ResolveError::NotFound(_) => {
+              ResolveError::TsconfigNotFound(Utf8PathBuf::from(specifier))
+            }
             _ => err,
           })?;
         // `tsc` resolves a package `extends` through the file's real path, so
@@ -1830,10 +1859,8 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
 
     // Fallback: search NODE_PATH directories
     for dir in self.node_path_dirs() {
-      let cached_path = self
-        .cache
-        .value(Utf8Path::from_path(dir).expect("path should be UTF-8"));
-      if !cached_path.is_dir(&self.cache.fs, ctx).await {
+      let cached_path = self.cache.value(dir);
+      if !cached_path.is_dir(self.cache.fs.as_ref(), ctx).await {
         continue;
       }
       if let Some(path) = self
@@ -1857,11 +1884,11 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
   ) -> ResolveResult {
     let package_path = cached_path.path().normalize_with(package_name);
     let cached_path = self.cache.value(&package_path);
-    if !cached_path.is_dir(&self.cache.fs, ctx).await {
+    if !cached_path.is_dir(self.cache.fs.as_ref(), ctx).await {
       return Ok(None);
     }
     if let Some(package_json) = cached_path
-      .package_json(&self.cache.fs, &self.options, ctx)
+      .package_json(self.cache.fs.as_ref(), &self.options, ctx)
       .await?
     {
       for exports in package_json.exports_fields(&self.options.exports_fields) {
@@ -1876,7 +1903,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
         for main_field in package_json.main_fields(&self.options.main_fields) {
           let path = cached_path.path().normalize_with(main_field);
           let main_cached = self.cache.value(&path);
-          if main_cached.is_file(&self.cache.fs, ctx).await
+          if main_cached.is_file(self.cache.fs.as_ref(), ctx).await
             && self.check_restrictions(main_cached.path())
           {
             return Ok(Some(main_cached.clone()));
@@ -1894,25 +1921,17 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     &'a self,
     package_url: &'a Utf8Path,
     subpath: &'a str,
-    exports: &'a JSONValue,
+    exports: ImportsExportsEntry<'a>,
     ctx: &'a mut Ctx,
   ) -> BoxFuture<'a, ResolveResult> {
     let fut = async move {
       let conditions = &self.options.condition_names;
+      let keys = exports.keys();
       // 1. If exports is an Object with both a key starting with "." and a key not starting with ".", throw an Invalid Package Configuration error.
-      if let JSONValue::Object(map) = exports {
-        let mut has_dot = false;
-        let mut without_dot = false;
-        for key in map.keys() {
-          let starts_with_dot_or_hash = key.starts_with(['.', '#']);
-          has_dot = has_dot || starts_with_dot_or_hash;
-          without_dot = without_dot || !starts_with_dot_or_hash;
-          if has_dot && without_dot {
-            return Err(ResolveError::InvalidPackageConfig(
-              package_url.join("package.json").into(),
-            ));
-          }
-        }
+      if keys == ExportsKeys::Mixed {
+        return Err(ResolveError::InvalidPackageConfig(
+          package_url.join("package.json"),
+        ));
       }
       // 2. If subpath is equal to ".", then
       // Note: subpath is not prepended with a dot when passed in.
@@ -1925,34 +1944,20 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
           let fragment = ctx.fragment.clone().unwrap_or_default();
           return Err(ResolveError::PackagePathNotExported(
             format!("./{}{query}{fragment}", subpath.trim_start_matches('.')),
-            package_url.join("package.json").into(),
+            package_url.join("package.json"),
           ));
         }
         // 1. Let mainExport be undefined.
-        let main_export = match exports {
+        let main_export = match exports.kind() {
           // 2. If exports is a String or Array, or an Object containing no keys starting with ".", then
-          JSONValue::String(_) | JSONValue::Array(_) => {
+          ImportsExportsKind::String(_) | ImportsExportsKind::Array(_) => {
             // 1. Set mainExport to exports.
             Some(exports)
           }
-          // 3. Otherwise if exports is an Object containing a "." property, then
-          JSONValue::Object(map) => {
-            // 1. Set mainExport to exports["."].
-            map.get(".").map_or_else(
-              || {
-                if map
-                  .keys()
-                  .any(|key| key.starts_with("./") || key.starts_with('#'))
-                {
-                  None
-                } else {
-                  Some(exports)
-                }
-              },
-              Some,
-            )
-          }
-          JSONValue::Static(_) => None,
+          ImportsExportsKind::Map(_) if keys == ExportsKeys::Conditions => Some(exports),
+          // A subpath map can only supply the root via its "." entry.
+          ImportsExportsKind::Map(map) => map.get("."),
+          ImportsExportsKind::Invalid => None,
         };
         // 4. If mainExport is not undefined, then
         if let Some(main_export) = main_export {
@@ -1973,16 +1978,11 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
             return Ok(Some(path));
           }
         }
-      }
-      // 3. Otherwise, if exports is an Object and all keys of exports start with ".", then
-      if let JSONValue::Object(exports) = exports {
-        // 1. Let matchKey be the string "./" concatenated with subpath.
-        // Note: `package_imports_exports_resolve` does not require the leading dot.
-        let match_key = &subpath;
-        // 2. Let resolved be the result of PACKAGE_IMPORTS_EXPORTS_RESOLVE( matchKey, exports, packageURL, false, conditions).
+      } else if let (ExportsKeys::Subpaths, Some(exports)) = (keys, exports.as_map()) {
+        // A non-root request can only match an explicit subpath or a pattern.
         if let Some(path) = self
           .package_imports_exports_resolve(
-            match_key,
+            subpath,
             exports,
             package_url,
             /* is_imports */ false,
@@ -1998,7 +1998,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
       // 4. Throw a Package Path Not Exported error.
       Err(ResolveError::PackagePathNotExported(
         subpath.to_string(),
-        package_url.join("package.json").into(),
+        package_url.join("package.json"),
       ))
     };
     Box::pin(fut)
@@ -2038,7 +2038,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
         .package_imports_exports_resolve(
           specifier,
           imports,
-          Utf8Path::from_path(package_json.directory()).expect("path should be UTF-8"),
+          package_json.directory(),
           /* is_imports */ true,
           &self.options.condition_names,
           ctx,
@@ -2065,7 +2065,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
   async fn package_imports_exports_resolve(
     &self,
     match_key: &str,
-    match_obj: &JSONMap<'_>,
+    match_obj: ImportsExportsMap<'_>,
     package_url: &Utf8Path,
     is_imports: bool,
     conditions: &[String],
@@ -2097,10 +2097,10 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
 
     let mut best_target = None;
     let mut best_match = "";
-    let mut best_key = String::new();
+    let mut best_key = "";
     // 2. Let expansionKeys be the list of keys of matchObj containing only a single "*", sorted by the sorting function PATTERN_KEY_COMPARE which orders in descending order of specificity.
     // 3. For each key expansionKey in expansionKeys, do
-    for (expansion_key, target) in match_obj {
+    for (expansion_key, target) in match_obj.iter() {
       if expansion_key.starts_with("./") || expansion_key.starts_with('#') {
         // 1. Let patternBase be the substring of expansionKey up to but excluding the first "*" character.
         if let Some((pattern_base, pattern_trailer)) = expansion_key.split_once('*') {
@@ -2112,22 +2112,22 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
                         && (pattern_trailer.is_empty()
                         || (match_key.len() >= expansion_key.len()
                         && match_key.ends_with(pattern_trailer)))
-                        && Self::pattern_key_compare(&best_key, expansion_key).is_gt()
+                        && Self::pattern_key_compare(best_key, expansion_key).is_gt()
           {
             // 1. Let target be the value of matchObj[expansionKey].
             best_target = Some(target);
             // 2. Let patternMatch be the substring of matchKey starting at the index of the length of patternBase up to the length of matchKey minus the length of patternTrailer.
             best_match = &match_key[pattern_base.len()..match_key.len() - pattern_trailer.len()];
-            best_key = expansion_key.to_string();
+            best_key = expansion_key;
           }
         } else if expansion_key.ends_with('/')
-          && match_key.starts_with(&**expansion_key)
-          && Self::pattern_key_compare(&best_key, expansion_key).is_gt()
+          && match_key.starts_with(expansion_key)
+          && Self::pattern_key_compare(best_key, expansion_key).is_gt()
         {
           // TODO: [DEP0148] DeprecationWarning: Use of deprecated folder mapping "./dist/" in the "exports" field module resolution of the package at xxx/package.json.
           best_target = Some(target);
           best_match = &match_key[expansion_key.len()..];
-          best_key = expansion_key.to_string();
+          best_key = expansion_key;
         }
       }
     }
@@ -2136,7 +2136,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
       return self
         .package_target_resolve(
           package_url,
-          &best_key,
+          best_key,
           best_target,
           Some(best_match),
           is_imports,
@@ -2155,7 +2155,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
     &'a self,
     package_url: &'a Utf8Path,
     target_key: &'a str,
-    target: &'a JSONValue,
+    target: ImportsExportsEntry<'a>,
     pattern_match: Option<&'a str>,
     is_imports: bool,
     conditions: &'a [String],
@@ -2176,7 +2176,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
               Cow::Owned(format!("{target}{pattern_match}"))
             } else {
               return Err(ResolveError::InvalidPackageConfigDirectory(
-                package_url.join("package.json").into(),
+                package_url.join("package.json"),
               ));
             }
           } else {
@@ -2188,9 +2188,9 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
         Ok(target)
       }
 
-      match target {
+      match target.kind() {
         // 1. If target is a String, then
-        JSONValue::String(target) => {
+        ImportsExportsKind::String(target) => {
           // 1. If target does not start with "./", then
           if !target.starts_with("./") {
             // 1. If isImports is false, or if target starts with "../" or "/", or if target is a valid URL, then
@@ -2199,7 +2199,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
               return Err(ResolveError::InvalidPackageTarget(
                 target.to_string(),
                 target_key.to_string(),
-                package_url.join("package.json").into(),
+                package_url.join("package.json"),
               ));
             }
             // 2. If patternMatch is a String, then
@@ -2219,7 +2219,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
             return Err(ResolveError::InvalidPackageTarget(
               target.to_string(),
               target_key.to_string(),
-              package_url.join("package.json").into(),
+              package_url.join("package.json"),
             ));
           }
           let resolved_target = package_url.normalize_with(target.as_ref());
@@ -2229,13 +2229,12 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
           return Ok(Some(value));
         }
         // 2. Otherwise, if target is a non-null Object, then
-        JSONValue::Object(target) => {
+        ImportsExportsKind::Map(target) => {
           // 1. If exports contains any index property keys, as defined in ECMA-262 6.1.7 Array Index, throw an Invalid Package Configuration error.
           // 2. For each property p of target, in object insertion order as,
           for (key, target_value) in target.iter() {
-            let key = key.to_string();
             // 1. If p equals "default" or conditions contains an entry for p, then
-            if key == "default" || conditions.contains(&key) {
+            if key == "default" || conditions.iter().any(|condition| condition == key) {
               // 1. Let targetValue be the value of the p property in target.
               // 2. Let resolved be the result of PACKAGE_TARGET_RESOLVE( packageURL, targetValue, patternMatch, isImports, conditions).
               let resolved = self
@@ -2260,13 +2259,13 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
           return Ok(None);
         }
         // 3. Otherwise, if target is an Array, then
-        JSONValue::Array(targets) => {
+        ImportsExportsKind::Array(targets) => {
           // 1. If _target.length is zero, return null.
           if targets.is_empty() {
             // Note: return PackagePathNotExported has the same effect as return because there are no matches.
             return Err(ResolveError::PackagePathNotExported(
               pattern_match.unwrap_or(".").to_string(),
-              package_url.join("package.json").into(),
+              package_url.join("package.json"),
             ));
           }
           // 2. For each item targetValue in target, do
@@ -2297,7 +2296,7 @@ impl<Fs: FileSystem + Send + Sync> ResolverGeneric<Fs> {
           // 3. Return or throw the last fallback resolution null return or error.
           // Note: see `resolved.is_err() && i == targets.len()`
         }
-        JSONValue::Static(_) => {}
+        ImportsExportsKind::Invalid => {}
       }
       // 4. Otherwise, if target is null, return null.
       Ok(None)

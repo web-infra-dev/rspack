@@ -290,7 +290,7 @@ export const SwcJsMinimizerRspackPlugin = create(
       // Cap inherited targets at ES2024, the latest explicit SWC target.
       (this.target?.esVersion && this.target.esVersion > 2024
         ? 2024
-        : this.target.esVersion) ??
+        : this.target?.esVersion) ??
       5;
     const format = {
       comments: false, // terser and swc use different default value: 'some'
@@ -303,10 +303,12 @@ export const SwcJsMinimizerRspackPlugin = create(
       compress = {
         passes: 2,
         ...compress,
+        ecma: compress.ecma ?? ecma,
       };
     } else if (compress) {
       compress = {
         passes: 2,
+        ecma,
       };
     }
 

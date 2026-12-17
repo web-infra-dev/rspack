@@ -1,9 +1,10 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  AsModuleDependency, ContextDependency, ContextOptions, Dependency, DependencyCategory,
+  AsModuleDependency, Context, ContextDependency, ContextOptions, Dependency, DependencyCategory,
   DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportsInfoArtifact, ModuleGraph,
   ModuleGraphCacheArtifact, ResourceIdentifier, TemplateContext, TemplateReplaceSource,
+  context_identifier,
 };
 use rspack_error::Diagnostic;
 
@@ -55,9 +56,13 @@ impl ImportMetaContextDependency {
   ) -> Self {
     let context = match kind {
       ImportMetaContextDependencyKind::WebpackContext => None,
-      ImportMetaContextDependencyKind::Glob => Some(options.context.as_str()),
+      ImportMetaContextDependencyKind::Glob => options
+        .glob
+        .as_deref()
+        .and_then(|glob| context_identifier(&glob.compiler_context, &glob.context)),
     };
-    let resource_identifier = create_resource_identifier_for_context_dependency(context, &options);
+    let resource_identifier =
+      create_resource_identifier_for_context_dependency(context.as_deref(), &options);
     Self {
       options,
       range,
@@ -94,6 +99,15 @@ impl Dependency for ImportMetaContextDependency {
     }
   }
 
+  fn get_context(&self) -> Option<&Context> {
+    match self.kind {
+      ImportMetaContextDependencyKind::WebpackContext => None,
+      ImportMetaContextDependencyKind::Glob => {
+        self.options.glob.as_deref().map(|glob| &glob.context)
+      }
+    }
+  }
+
   fn range(&self) -> Option<DependencyRange> {
     Some(self.range)
   }
@@ -120,13 +134,6 @@ impl ContextDependency for ImportMetaContextDependency {
 
   fn options(&self) -> &ContextOptions {
     &self.options
-  }
-
-  fn get_context(&self) -> Option<&str> {
-    match self.kind {
-      ImportMetaContextDependencyKind::WebpackContext => None,
-      ImportMetaContextDependencyKind::Glob => Some(self.options.context.as_str()),
-    }
   }
 
   fn resource_identifier(&self) -> &str {

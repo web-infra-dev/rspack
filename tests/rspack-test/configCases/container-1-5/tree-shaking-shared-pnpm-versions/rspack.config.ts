@@ -1,7 +1,7 @@
 import { defineConfig } from '@rspack/cli';
-import { container } from '@rspack/core';
-import { fileURLToPath } from 'node:url';
-// eslint-disable-next-line node/no-unpublished-require
+import { container, NormalModuleReplacementPlugin } from '@rspack/core';
+import { resolve } from 'node:path';
+
 const { ModuleFederationPlugin } = container;
 
 export default defineConfig({
@@ -12,6 +12,14 @@ export default defineConfig({
   },
   target: 'async-node',
   plugins: [
+    new NormalModuleReplacementPlugin(
+      /[\\/]\.rspack-mf-runtime-/,
+      ({ createData }) => {
+        if (createData) {
+          createData.context = resolve(import.meta.dirname, 'plugins');
+        }
+      },
+    ),
     new ModuleFederationPlugin({
       name: 'tree_shaking_shared_pnpm_versions',
       filename: 'remoteEntry.js',
@@ -19,9 +27,7 @@ export default defineConfig({
         type: 'commonjs-module',
         name: 'tree_shaking_shared_pnpm_versions',
       },
-      runtimePlugins: [
-        fileURLToPath(import.meta.resolve('./runtime-plugin.js')),
-      ],
+      runtimePlugins: ['./runtime-plugin.js'],
       shared: {
         'ui-lib': {
           requiredVersion: '*',

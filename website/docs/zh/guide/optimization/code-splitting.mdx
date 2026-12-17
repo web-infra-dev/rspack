@@ -53,7 +53,7 @@ console.log('bar.js');
 
 这是最简单直观分离代码的方式。但这种方式需要我们手动对 Rspack 进行配置。我们来看看如何从通过多个入口起点分割出多个 Chunk 。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   mode: 'development',
   entry: {
@@ -97,7 +97,7 @@ Rspack 默认会对 `node_modules` 目录下的文件以及重复模块进行拆
 
 我们可以通过 [splitChunks.minSize](/plugins/split-chunks-plugin#splitchunksminsize) 配置最小拆分体积为 0，来让 `shared.js` 被单独抽离。
 
-```diff title="rspack.config.mjs"
+```diff filename="rspack.config.mjs"
 export default {
   entry: {
     index: './src/index.js',
@@ -118,7 +118,7 @@ export default {
 
 对于大多数生产环境应用，推荐先使用：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
@@ -140,7 +140,7 @@ export default {
 
 我们可以通过 [`optimization.splitChunks.cacheGroups.{cacheGroup}.name`](/plugins/split-chunks-plugin#splitchunksname) 强制将指定模块分到一个 Chunk 中去，例如如下配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {

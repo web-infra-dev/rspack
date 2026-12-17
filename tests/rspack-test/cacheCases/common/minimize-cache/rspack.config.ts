@@ -3,6 +3,16 @@ import { rspack } from '@rspack/core';
 
 const PLUGIN_NAME = 'rspack.SwcJsMinimizerRspackPlugin';
 
+const expected = [
+  { hits: 0, misses: 2 },
+  { hits: 2, misses: 0 },
+  { hits: 2, misses: 0 },
+  // Only the async chunk is unchanged after each entry update.
+  { hits: 1, misses: 1 },
+  { hits: 1, misses: 1 },
+  // HMR also emits a hot-update asset.
+  { hits: 1, misses: 2 },
+];
 let updateIndex = 0;
 
 export default defineConfig({
@@ -22,70 +32,19 @@ export default defineConfig({
     definePlugin({
       apply(compiler) {
         compiler.hooks.done.tap('MinimizePersistentCacheTest', (stats) => {
-          const s = stats.toJson({
+          const { assets, cacheInfo } = stats.toJson({
             all: false,
             assets: true,
-            logging: 'verbose',
+            cacheInfo: true,
           });
 
-          const jsAssets = s.assets!.filter((a) => a.name?.endsWith('.js'));
+          const jsAssets = assets!.filter((a) => a.name?.endsWith('.js'));
           for (const asset of jsAssets) {
             expect(asset.info.minimized).toBe(true);
           }
 
-          const logEntries = s.logging?.[PLUGIN_NAME]?.entries ?? [];
-          const cacheLogEntry = logEntries.find(
-            (e) =>
-              e.type === 'cache' &&
-              e.message &&
-              e.message.startsWith('minimize persistent cache:'),
-          );
-
-          if (updateIndex === 5) {
-            // HMR update with changed file content
-            // Minimize persistent cache is not shared across in-memory rebuilds, so both assets are processed as new → all misses.
-            expect(cacheLogEntry).toBeUndefined();
-            return;
-          }
-
-          expect(cacheLogEntry).toBeTruthy();
-
-          const match = cacheLogEntry?.message.match(
-            /minimize persistent cache: [\d.]+% \((\d+)\/(\d+)\)/,
-          );
-          expect(match).toBeTruthy();
-
-          const hits = parseInt(match![1], 10);
-          const total = parseInt(match![2], 10);
-          const misses = total - hits;
-
-          if (updateIndex === 0) {
-            // Cold build, cache is empty → all misses
-            expect(hits).toBe(0);
-            expect(misses).toBe(2);
-          }
-          if (updateIndex === 1) {
-            // First hot build with same source content, all recovered from cache.
-            expect(hits).toBe(2);
-            expect(misses).toBe(0);
-          }
-          if (updateIndex === 2) {
-            // Hot build with same source content.
-            expect(hits).toBe(2);
-            expect(misses).toBe(0);
-          }
-          if (updateIndex === 3) {
-            // Third cold build with changed file content.
-            // Async chunk unchanged → hit; entry chunk changed → miss.
-            expect(hits).toBe(1);
-            expect(misses).toBe(1);
-          }
-          if (updateIndex === 4) {
-            // Cold restart. Async chunk still unchanged → hit.
-            expect(hits).toBe(1);
-            expect(misses).toBe(1);
-          }
-
+          const counts = cacheInfo?.[`${compiler.compilerPath}|${PLUGIN_NAME}`];
+          expect(counts).toMatchObject(expected[updateIndex]);
           updateIndex++;
         });
       },

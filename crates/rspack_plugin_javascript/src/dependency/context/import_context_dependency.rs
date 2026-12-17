@@ -112,10 +112,6 @@ impl ContextDependency for ImportContextDependency {
     &self.options.request
   }
 
-  fn get_context(&self) -> Option<&str> {
-    None
-  }
-
   fn resource_identifier(&self) -> &str {
     &self.resource_identifier
   }

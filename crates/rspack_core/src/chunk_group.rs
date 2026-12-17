@@ -438,6 +438,10 @@ impl ChunkGroup {
     &self.origins
   }
 
+  pub fn is_over_size_limit(&self) -> Option<bool> {
+    self.is_over_size_limit
+  }
+
   pub fn set_is_over_size_limit(&mut self, v: bool) {
     self.is_over_size_limit = Some(v);
   }

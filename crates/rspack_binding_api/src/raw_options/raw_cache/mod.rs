@@ -1,12 +1,22 @@
 mod raw_storage;
 
+use std::num::NonZeroU32;
+
 use napi::{
   Either,
   bindgen_prelude::{FromNapiValue, JsObjectValue, Object, TypeName, ValidateNapiValue},
 };
 use napi_derive::napi;
 use raw_storage::RawStorageOptions;
-use rspack_core::{CacheOptions, PersistentCacheOptions};
+use rspack_core::{CacheOptions, MemoryCacheGenerations, PersistentCacheOptions};
+
+// The JS adapter encodes Infinity as an omitted field. Only persistent caches allow zero.
+fn normalize_memory_cache_generations(value: Option<u32>) -> Option<MemoryCacheGenerations> {
+  match value {
+    Some(value) => NonZeroU32::new(value).map(MemoryCacheGenerations::Finite),
+    None => Some(MemoryCacheGenerations::Unlimited),
+  }
+}
 
 #[derive(Debug)]
 #[napi(object)]
@@ -37,7 +47,7 @@ impl TryFrom<RawCacheOptionsPersistent> for PersistentCacheOptions {
       portable: value.portable.unwrap_or_default(),
       readonly: value.readonly.unwrap_or_default(),
       max_age: value.max_age.into(),
-      max_memory_generations: value.max_memory_generations.into(),
+      max_memory_generations: normalize_memory_cache_generations(value.max_memory_generations),
     })
   }
 }
@@ -99,19 +109,20 @@ impl FromNapiValue for InnerCacheOptions {
 pub type RawCacheOptions = Either<bool, InnerCacheOptions>;
 
 pub fn normalize_raw_cache(options: RawCacheOptions) -> rspack_error::Result<CacheOptions> {
-  Ok(match options {
-    Either::A(options) => {
-      if options {
-        CacheOptions::Memory { max_generations: 1 }
-      } else {
-        CacheOptions::Disabled
-      }
+  match options {
+    Either::A(false) => Ok(CacheOptions::Disabled),
+    Either::A(true) => Err(rspack_error::error!(
+      "Expected normalized memory cache options for `cache: true`"
+    )),
+    Either::B(InnerCacheOptions::Persistent(options)) => {
+      options.try_into().map(CacheOptions::Persistent)
     }
-    Either::B(options) => match options {
-      InnerCacheOptions::Persistent(options) => CacheOptions::Persistent(options.try_into()?),
-      InnerCacheOptions::Memory(options) => CacheOptions::Memory {
-        max_generations: options.max_generations.unwrap_or(1),
-      },
-    },
-  })
+    Either::B(InnerCacheOptions::Memory(options)) => {
+      let max_generations = normalize_memory_cache_generations(options.max_generations)
+        .ok_or_else(|| {
+          rspack_error::error!("`cache.maxGenerations` must be a positive integer or Infinity")
+        })?;
+      Ok(CacheOptions::Memory { max_generations })
+    }
+  }
 }

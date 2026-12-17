@@ -32,7 +32,7 @@ use std::{
   hash::{BuildHasherDefault, Hash},
   mem,
   sync::{
-    Arc, Weak,
+    Arc, OnceLock, Weak,
     atomic::{AtomicBool, AtomicU32, Ordering},
   },
 };
@@ -46,7 +46,7 @@ use rspack_cacheable::{
   with::{AsOption, AsPreset, AsVec},
 };
 use rspack_collections::{Identifier, IdentifierDashMap, IdentifierMap, IdentifierSet};
-use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
+use rspack_error::{Diagnostic, Result, Severity, ToStringResultToRspackResultExt};
 use rspack_fs::{IntermediateFileSystem, ReadableFileSystem, WritableFileSystem};
 use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
@@ -68,23 +68,23 @@ pub use self::{
   runtime_requirements::RuntimeRequirementsPass,
 };
 use crate::{
-  AsyncModulesArtifact, BindingCell, BoxModule, BuildChunkGraphArtifact, CacheCount, CacheOptions,
+  AsyncModulesArtifact, BindingCell, BoxModule, BuildChunkGraphArtifact, CacheOptions,
   CgcRuntimeRequirementsArtifact, CgmHashArtifact, CgmRuntimeRequirementsArtifact, Chunk,
   ChunkByUkey, ChunkContentHash, ChunkGraph, ChunkGroupByUkey, ChunkGroupUkey, ChunkHashesArtifact,
   ChunkKind, ChunkNamedIdArtifact, ChunkRenderArtifact, ChunkRenderCacheArtifact,
-  ChunkRenderResult, ChunkUkey, CircularModulesInfo, CodeGenerateCacheArtifact, CodeGenerationJob,
-  CodeGenerationResult, CodeGenerationResultBuilder, CodeGenerationResults, CompilationLogger,
-  CompilationLogging, CompilerOptions, CompilerPlatform, ConcatenationScope,
-  DependenciesDiagnosticsArtifact, Dependency, DependencyId, DependencyRef, DependencyTemplate,
-  DependencyTemplateType, DependencyType, Entry, EntryData, EntryOptions, EntryRuntime, Entrypoint,
-  ExecuteModuleId, ExportsInfoArtifact, ExternalModuleChunkConditionHook, FileSystemInfo, Filename,
-  ImportPhase, ImportVarMap, ImportedByDeferModulesArtifact, LoaderBuildDependenciesCache,
-  ModuleFactory, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact,
-  ModuleStaticCache, PathData, ProcessRuntimeRequirementsCacheArtifact, ReferencedExport,
-  ResolverFactory, RuntimeGlobals, RuntimeKeyMap, RuntimeMode, RuntimeModule,
-  RuntimeProxyMetadataArtifact, RuntimeSpec, RuntimeSpecMap, RuntimeTemplate, SharedPluginDriver,
-  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, SourceType, Stats, StatsContext,
-  StealCell, ValueCacheVersions,
+  ChunkRenderResult, ChunkUkey, CircularModulesInfo, CodeGenerationJob, CodeGenerationResult,
+  CodeGenerationResultBuilder, CodeGenerationResults, CompilationLogger, CompilationLogging,
+  CompilerOptions, CompilerPlatform, ConcatenationScope, DependenciesDiagnosticsArtifact,
+  Dependency, DependencyId, DependencyRef, DependencyTemplate, DependencyTemplateType,
+  DependencyType, Entry, EntryData, EntryOptions, EntryRuntime, Entrypoint, ExecuteModuleId,
+  ExportsInfoArtifact, ExternalModuleChunkConditionHook, FileSystemInfo, Filename, ImportPhase,
+  ImportVarMap, ImportedByDeferModulesArtifact, LoaderBuildDependenciesCache, ModuleFactory,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact, ModuleStaticCache,
+  PathData, ProcessRuntimeRequirementsCacheArtifact, ReferencedExport, ResolverFactory,
+  RuntimeGlobals, RuntimeKeyMap, RuntimeMode, RuntimeModule, RuntimeProxyMetadataArtifact,
+  RuntimeSpec, RuntimeSpecMap, RuntimeTemplate, SharedPluginDriver, SideEffectsOptimizeArtifact,
+  SideEffectsStateArtifact, SourceType, StealCell, ValueCacheVersions,
+  cache::{CacheFacade, CompilerCache, LoaderCache, namespace},
   compilation::build_module_graph::{
     BuildModuleGraphArtifact, ModuleExecutor, ModuleGraphUpdateResult, UpdateParam,
     expand_module_executor_results, update_module_graph,
@@ -92,23 +92,18 @@ use crate::{
   compiler::{CompilationRecords, CompilerId},
   get_runtime_key,
   incremental::{self, Incremental, IncrementalPasses, Mutation},
-  is_source_equal,
-  legacy_cache::persistent::occasion::{
-    devtool::SourceMapDevToolPluginCache, minimize::MinimizePersistentCache,
-  },
-  new_cache::{CacheFacade, CompilerCache, LoaderCache},
-  to_identifier,
+  is_source_equal, to_identifier,
 };
 
 define_hook!(CompilationAddEntry: Series(entry_name: Option<&str>, options: &mut EntryOptions));
-define_hook!(CompilationBuildModule: Series(compiler_id: CompilerId, compilation_id: CompilationId, module: &mut BoxModule),tracing=false);
+define_hook!(CompilationBuildModule: Series(compiler_id: CompilerId, compilation_id: CompilationId, module: &mut BoxModule),tracing=false, intercept = true);
 define_hook!(CompilationRevokedModules: Series(compilation: &Compilation, revoked_modules: &IdentifierSet));
-define_hook!(CompilationStillValidModule: Series(compiler_id: CompilerId, compilation_id: CompilationId, module: &dyn crate::Module));
-define_hook!(CompilationSucceedModule: Series(compiler_id: CompilerId, compilation_id: CompilationId, module: &mut BoxModule),tracing=false);
+define_hook!(CompilationStillValidModule: Series(compiler_id: CompilerId, compilation_id: CompilationId, module: &dyn crate::Module), intercept = true);
+define_hook!(CompilationSucceedModule: Series(compiler_id: CompilerId, compilation_id: CompilationId, module: &mut BoxModule),tracing=false, intercept = true);
 define_hook!(CompilationExecuteModule:
-  Series(module: &ModuleIdentifier, runtime_modules: &[Identifier], code_generation_results: &BindingCell<CodeGenerationResults>, execute_module_id: &ExecuteModuleId));
-define_hook!(CompilationFinishModules: Series(compilation: &Compilation, async_modules_artifact: &mut AsyncModulesArtifact, exports_info_artifact: &mut ExportsInfoArtifact, side_effects_state_artifact: &mut SideEffectsStateArtifact));
-define_hook!(CompilationSeal: Series(compilation: &Compilation, diagnostics: &mut Vec<Diagnostic>));
+  Series(module: &ModuleIdentifier, runtime_modules: &[Identifier], code_generation_results: &BindingCell<CodeGenerationResults>, execute_module_id: &ExecuteModuleId), intercept = true);
+define_hook!(CompilationFinishModules: Series(compilation: &Compilation, async_modules_artifact: &mut AsyncModulesArtifact, exports_info_artifact: &mut ExportsInfoArtifact, side_effects_state_artifact: &mut SideEffectsStateArtifact), intercept = true);
+define_hook!(CompilationSeal: Series(compilation: &Compilation, diagnostics: &mut Vec<Diagnostic>), intercept = true);
 define_hook!(CompilationDependencyReferencedExports: Sync(
   compilation: &Compilation,
   dependency: &DependencyId,
@@ -119,33 +114,33 @@ define_hook!(CompilationDependencyReferencedExports: Sync(
 define_hook!(CompilationConcatenationScope: SeriesBail(compilation: &Compilation, curr_module: ModuleIdentifier) -> ConcatenationScope);
 define_hook!(CompilationOptimizeDependencies: SeriesBail(compilation: &Compilation, side_effects_optimize_artifact: &mut SideEffectsOptimizeArtifact,  build_module_graph_artifact: &mut BuildModuleGraphArtifact, exports_info_artifact: &mut ExportsInfoArtifact,
  diagnostics: &mut Vec<Diagnostic>) -> bool);
-define_hook!(CompilationOptimizeModules: SeriesBail(compilation: &Compilation, circular_modules: &mut CircularModulesInfo, diagnostics: &mut Vec<Diagnostic>) -> bool);
-define_hook!(CompilationAfterOptimizeModules: Series(compilation: &Compilation));
+define_hook!(CompilationOptimizeModules: SeriesBail(compilation: &Compilation, circular_modules: &mut CircularModulesInfo, diagnostics: &mut Vec<Diagnostic>) -> bool, intercept = true);
+define_hook!(CompilationAfterOptimizeModules: Series(compilation: &Compilation), intercept = true);
 define_hook!(CompilationOptimizeChunks: SeriesBail(compilation: &mut Compilation) -> bool);
-define_hook!(CompilationOptimizeTree: Series(compilation: &Compilation));
-define_hook!(CompilationOptimizeChunkModules: SeriesBail(compilation: &mut Compilation) -> bool);
+define_hook!(CompilationOptimizeTree: Series(compilation: &Compilation), intercept = true);
+define_hook!(CompilationOptimizeChunkModules: SeriesBail(compilation: &mut Compilation) -> bool, intercept = true);
 define_hook!(CompilationReviveModules: Series(compilation: &Compilation, modules: &IdentifierSet, preserved_module_ids: &mut ModuleIdsArtifact));
-define_hook!(CompilationBeforeModuleIds: Series(compilation: &Compilation, modules: &IdentifierSet, preserved_module_ids: &mut ModuleIdsArtifact));
+define_hook!(CompilationBeforeModuleIds: Series(compilation: &Compilation, modules: &IdentifierSet, preserved_module_ids: &mut ModuleIdsArtifact), intercept = true);
 define_hook!(CompilationModuleIds: Series(compilation: &Compilation, module_ids: &mut ModuleIdsArtifact, preserved_module_ids: &ModuleIdsArtifact, diagnostics: &mut Vec<Diagnostic>));
 define_hook!(CompilationRecordModules: Series(compilation: &Compilation, module_ids: &ModuleIdsArtifact));
 define_hook!(CompilationChunkIds: Series(compilation: &Compilation, chunk_by_ukey: &mut ChunkByUkey, named_chunk_ids_artifact: &mut ChunkNamedIdArtifact, diagnostics: &mut Vec<Diagnostic>));
-define_hook!(CompilationRuntimeModule: Series(compilation: &Compilation, module: &ModuleIdentifier, chunk: &ChunkUkey, runtime_modules: &mut IdentifierMap<Box<dyn RuntimeModule>>));
+define_hook!(CompilationRuntimeModule: Series(compilation: &Compilation, module: &ModuleIdentifier, chunk: &ChunkUkey, runtime_modules: &mut IdentifierMap<Box<dyn RuntimeModule>>), intercept = true);
 define_hook!(CompilationAdditionalModuleRuntimeRequirements: Series(compilation: &Compilation, module_identifier: &ModuleIdentifier, runtime_requirements: &mut RuntimeGlobals),tracing=false);
 define_hook!(CompilationRuntimeRequirementInModule: SeriesBail(compilation: &Compilation, module_identifier: &ModuleIdentifier, all_runtime_requirements: &RuntimeGlobals, runtime_requirements: &RuntimeGlobals, runtime_requirements_mut: &mut RuntimeGlobals),tracing=false);
 define_hook!(CompilationAdditionalChunkRuntimeRequirements: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, runtime_requirements: &mut RuntimeGlobals, runtime_modules: &mut Vec<Box<dyn RuntimeModule>>));
 define_hook!(CompilationRuntimeRequirementInChunk: SeriesBail(compilation: &Compilation, chunk_ukey: &ChunkUkey, all_runtime_requirements: &RuntimeGlobals, runtime_requirements: &RuntimeGlobals, runtime_requirements_mut: &mut RuntimeGlobals, runtime_modules_to_add: &mut Vec<Box<dyn RuntimeModule>>));
-define_hook!(CompilationAdditionalTreeRuntimeRequirements: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, runtime_requirements: &mut RuntimeGlobals, runtime_modules: &mut Vec<Box<dyn RuntimeModule>>));
-define_hook!(CompilationRuntimeRequirementInTree: SeriesBail(compilation: &Compilation, chunk_ukey: &ChunkUkey, all_runtime_requirements: &RuntimeGlobals, runtime_requirements: &RuntimeGlobals, runtime_requirements_mut: &mut RuntimeGlobals, runtime_modules_to_add: &mut Vec<(ChunkUkey, Box<dyn RuntimeModule>)>));
+define_hook!(CompilationAdditionalTreeRuntimeRequirements: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, runtime_requirements: &mut RuntimeGlobals, runtime_modules: &mut Vec<Box<dyn RuntimeModule>>), intercept = true);
+define_hook!(CompilationRuntimeRequirementInTree: SeriesBail(compilation: &Compilation, chunk_ukey: &ChunkUkey, all_runtime_requirements: &RuntimeGlobals, runtime_requirements: &RuntimeGlobals, runtime_requirements_mut: &mut RuntimeGlobals, runtime_modules_to_add: &mut Vec<(ChunkUkey, Box<dyn RuntimeModule>)>), intercept = true);
 define_hook!(CompilationOptimizeCodeGeneration: Series(compilation: &Compilation, build_module_graph_artifact: &mut BuildModuleGraphArtifact, exports_info_artifact: &mut ExportsInfoArtifact, diagnostics: &mut Vec<Diagnostic>));
 define_hook!(CompilationAfterCodeGeneration: Series(compilation: &Compilation, diagnostics: &mut Vec<Diagnostic>));
-define_hook!(CompilationChunkHash: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, hasher: &mut RspackHasher),tracing=false);
+define_hook!(CompilationChunkHash: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, hasher: &mut RspackHasher),tracing=false, intercept = true);
 define_hook!(CompilationContentHash: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, hashes: &mut HashMap<SourceType, RspackHasher>));
 define_hook!(CompilationDependentFullHash: Sync(compilation: &Compilation, chunk_ukey: &ChunkUkey, dependent_full_hash: &mut bool));
 define_hook!(CompilationRenderManifest: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, manifest: &mut Vec<RenderManifestEntry>, diagnostics: &mut Vec<Diagnostic>),tracing=false);
-define_hook!(CompilationChunkAsset: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, filename: &str));
-define_hook!(CompilationProcessAssets: Series(compilation: &mut Compilation));
-define_hook!(CompilationAfterProcessAssets: Series(compilation: &Compilation, diagnostics: &mut Vec<Diagnostic>));
-define_hook!(CompilationAfterSeal: Series(compilation: &Compilation),tracing=true);
+define_hook!(CompilationChunkAsset: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, filename: &str), intercept = true);
+define_hook!(CompilationProcessAssets: Series(compilation: &mut Compilation), intercept = true);
+define_hook!(CompilationAfterProcessAssets: Series(compilation: &Compilation, diagnostics: &mut Vec<Diagnostic>), intercept = true);
+define_hook!(CompilationAfterSeal: Series(compilation: &Compilation),tracing=true, intercept = true);
 
 #[derive(Debug, Default)]
 pub struct CompilationHooks {
@@ -236,6 +231,8 @@ pub struct Compilation {
   assets_related_in: HashMap<String, HashSet<String>>,
   pub emitted_assets: DashSet<String, BuildHasherDefault<FxHasher>>,
   diagnostics: Vec<Diagnostic>,
+  error_positions: OnceLock<Vec<usize>>,
+  warning_positions: OnceLock<Vec<usize>>,
   logging: CompilationLogging,
   pub cache: CompilerCache,
   // Compilations and retained incremental artifacts must not keep loader storage open.
@@ -281,16 +278,10 @@ pub struct Compilation {
   pub module_static_cache: ModuleStaticCache,
   // artifact for chunk render cache
   pub chunk_render_cache_artifact: StealCell<ChunkRenderCacheArtifact>,
-  // artifact for code generate cache
-  pub code_generate_cache_artifact: StealCell<CodeGenerateCacheArtifact>,
   // artifact for process runtime requirements cache
   pub process_runtime_requirements_cache_artifact:
     StealCell<ProcessRuntimeRequirementsCacheArtifact>,
   pub imported_by_defer_modules_artifact: StealCell<ImportedByDeferModulesArtifact>,
-
-  pub minimize_persistent_cache: Option<MinimizePersistentCache>,
-  pub use_source_map_dev_tool_plugin_cache: bool,
-  pub source_map_dev_tool_plugin_cache: Option<SourceMapDevToolPluginCache>,
 
   pub circular_modules: StealCell<CircularModulesInfo>,
   pub code_generated_modules: IdentifierSet,
@@ -324,7 +315,7 @@ pub struct Compilation {
 
   /// A flag indicating whether the current compilation is being rebuilt.
   ///
-  /// Rebuild will include previous compilation data, so persistent cache will not recovery anything
+  /// Rebuilds use incremental invalidation instead of restoring module build results.
   pub is_rebuild: bool,
   pub compiler_context: Arc<CompilerContext>,
 }
@@ -373,9 +364,9 @@ impl Compilation {
     );
     let loader_build_dependencies_cache =
       (loader_cache.strong_count() > 0).then(|| Arc::new(LoaderBuildDependenciesCache::default()));
-    let resolver_cache = (options.experiments.new_cache.resolver
-      && !matches!(options.cache, crate::CacheOptions::Disabled))
-    .then(|| crate::ResolverCache::new(cache.facade("ResolverCache"), file_system_info.clone()));
+    let resolver_cache = cache
+      .facade(namespace::RESOLVER)
+      .map(|cache| crate::ResolverCache::new(cache, file_system_info.clone()));
     Self {
       id: CompilationId::new(),
       compiler_id,
@@ -396,6 +387,8 @@ impl Compilation {
       assets_related_in: Default::default(),
       emitted_assets: Default::default(),
       diagnostics: Default::default(),
+      error_positions: Default::default(),
+      warning_positions: Default::default(),
       logging,
       cache,
       loader_cache,
@@ -431,13 +424,9 @@ impl Compilation {
           _ => 1,
         },
       )),
-      code_generate_cache_artifact: StealCell::new(CodeGenerateCacheArtifact::new(&options)),
       process_runtime_requirements_cache_artifact: StealCell::new(
         ProcessRuntimeRequirementsCacheArtifact::new(&options),
       ),
-      minimize_persistent_cache: None,
-      use_source_map_dev_tool_plugin_cache: false,
-      source_map_dev_tool_plugin_cache: None,
       build_time_executed_modules: Default::default(),
       incremental,
       build_chunk_graph_artifact: Default::default(),
@@ -469,12 +458,12 @@ impl Compilation {
     }
   }
 
-  pub fn get_cache(&self, name: &str) -> CacheFacade {
+  pub fn get_cache(&self, name: &str) -> Option<CacheFacade> {
     self.cache.facade(name)
   }
 
   pub fn loader_cache_counters(&self) -> Arc<crate::CacheCounters> {
-    self.cache.counters("loader")
+    self.cache.counters(namespace::LOADER_RUNNER)
   }
 
   pub fn loader_cache(&self) -> Weak<LoaderCache> {
@@ -890,11 +879,7 @@ impl Compilation {
       self
         .build_chunk_graph_artifact
         .chunk_by_ukey
-        .iter_mut()
-        .for_each(|(_, chunk)| {
-          chunk.remove_file(filename);
-          chunk.remove_auxiliary_file(filename);
-        });
+        .update_asset_file(filename, None);
     }
   }
 
@@ -916,40 +901,16 @@ impl Compilation {
       self
         .build_chunk_graph_artifact
         .chunk_by_ukey
-        .iter_mut()
-        .for_each(|(_, chunk)| {
-          if chunk.remove_file(filename) {
-            chunk.add_file(new_name.clone());
-          }
-
-          if chunk.remove_auxiliary_file(filename) {
-            chunk.add_auxiliary_file(new_name.clone());
-          }
-        });
+        .update_asset_file(filename, Some(&new_name));
     }
   }
 
-  // Batch version of rename_asset with parallel optimization.
-  // Multiple calls to rename_asset would cause performance degradation due to
-  // repeated full traversals of chunk_by_ukey. This method uses parallel iteration
-  // over chunk_by_ukey to reduce traversal frequency and improve performance.
+  /// Apply a batch of asset renames while visiting the chunk file sets once.
   pub fn par_rename_assets(&mut self, renames: Vec<(String, String)>) {
     self
       .build_chunk_graph_artifact
       .chunk_by_ukey
-      .values_mut()
-      .par_bridge()
-      .for_each(|chunk| {
-        for (old_name, new_name) in renames.iter() {
-          if chunk.remove_file(old_name) {
-            chunk.add_file(new_name.clone());
-          }
-
-          if chunk.remove_auxiliary_file(old_name) {
-            chunk.add_auxiliary_file(new_name.clone());
-          }
-        }
-      });
+      .rename_asset_files(&renames);
 
     for (old_name, new_name) in renames {
       if let Some(asset) = self.assets.remove(&old_name) {
@@ -982,11 +943,11 @@ impl Compilation {
   }
 
   pub fn push_diagnostic(&mut self, diagnostic: Diagnostic) {
-    self.diagnostics.push(diagnostic);
+    self.diagnostics_mut().push(diagnostic);
   }
 
   pub fn extend_diagnostics(&mut self, diagnostics: impl IntoIterator<Item = Diagnostic>) {
-    self.diagnostics.extend(diagnostics);
+    self.diagnostics_mut().extend(diagnostics);
   }
 
   pub fn diagnostics(&self) -> &[Diagnostic] {
@@ -994,7 +955,25 @@ impl Compilation {
   }
 
   pub fn diagnostics_mut(&mut self) -> &mut Vec<Diagnostic> {
+    self.error_positions.take();
+    self.warning_positions.take();
     &mut self.diagnostics
+  }
+
+  /// Positions in insertion order for indexed access to errors or warnings.
+  pub fn diagnostic_positions(&self, severity: Severity) -> &[usize] {
+    let positions = match severity {
+      Severity::Error => &self.error_positions,
+      Severity::Warning => &self.warning_positions,
+    };
+    positions.get_or_init(|| {
+      self
+        .diagnostics
+        .iter()
+        .enumerate()
+        .filter_map(|(i, diagnostic)| (diagnostic.severity == severity).then_some(i))
+        .collect()
+    })
   }
 
   pub fn get_errors(&self) -> impl Iterator<Item = &Diagnostic> {
@@ -1049,10 +1028,6 @@ impl Compilation {
 
   pub fn get_logging(&self) -> &CompilationLogging {
     &self.logging
-  }
-
-  pub fn get_stats<'a>(&'a self) -> Stats<'a> {
-    Stats::new(StatsContext::new(self))
   }
 
   pub fn add_named_chunk(
@@ -1376,6 +1351,17 @@ pub struct CompilationAsset {
   pub info: BindingCell<AssetInfo>,
 }
 
+/// Source file attributes applied when emitting a copied asset.
+#[cacheable]
+#[derive(Debug, Clone)]
+pub struct AssetFileAttributes {
+  pub mode: Option<u16>,
+  /// Whether a permission error fails the build.
+  pub permissions_required: bool,
+  /// Access and modification times in milliseconds since the Unix epoch.
+  pub timestamps: Option<(u64, u64)>,
+}
+
 impl From<BoxSource> for CompilationAsset {
   fn from(value: BoxSource) -> Self {
     Self::new(Some(value), Default::default())
@@ -1446,6 +1432,7 @@ pub struct AssetInfo {
   pub is_over_size_limit: Option<bool>,
   /// the plugin that created the asset
   pub asset_type: ManifestAssetType,
+  pub file_attributes: Option<Box<AssetFileAttributes>>,
 
   /// Webpack: AssetInfo = KnownAssetInfo & Record<string, any>
   /// This is a hack to store the additional fields in the rust struct.
@@ -1572,18 +1559,18 @@ pub fn assign_depths<'a>(
   let (module_count_lower_bound, module_count_upper_bound) = modules.size_hint();
   let module_count = module_count_upper_bound.unwrap_or(module_count_lower_bound);
   let mut q = VecDeque::with_capacity(initial_queue_capacity.max(module_count));
+  // Breadth-first traversal discovers the minimum depth first. Mark modules
+  // when queued so shared dependencies only occupy one queue slot.
+  let mut enqueue = |q: &mut VecDeque<_>, id, depth| {
+    if let hash_map::Entry::Vacant(entry) = assign_map.entry(id) {
+      entry.insert(depth);
+      q.push_back((id, depth));
+    }
+  };
   for item in modules {
-    q.push_back((*item, 0));
+    enqueue(&mut q, *item, 0);
   }
   while let Some((id, depth)) = q.pop_front() {
-    match assign_map.entry(id) {
-      hash_map::Entry::Occupied(_) => {
-        continue;
-      }
-      hash_map::Entry::Vacant(vac) => {
-        vac.insert(depth);
-      }
-    };
     // Resolve outgoing connections while walking instead of materializing a
     // graph-wide map: the walk only ever reads the modules it visits.
     let Some(module_graph_module) = module_graph.module_graph_module_by_identifier(&id) else {
@@ -1591,7 +1578,7 @@ pub fn assign_depths<'a>(
     };
     for connection_id in module_graph_module.outgoing_connections() {
       if let Some(connection) = module_graph.connection_by_id(connection_id) {
-        q.push_back((*connection.module_identifier(), depth + 1));
+        enqueue(&mut q, *connection.module_identifier(), depth + 1);
       }
     }
   }

@@ -1,4 +1,5 @@
 use std::{
+  borrow::Cow,
   fmt,
   ops::{Deref, DerefMut},
   sync::Arc,
@@ -13,12 +14,13 @@ use rspack_error::Result;
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHash, RspackHasher};
 use rspack_macros::MergeFrom;
 use rspack_regex::RspackRegex;
-use rspack_util::{MergeFrom, try_all, try_any};
+use rspack_util::{MergeFrom, fx_hash::FxDashMap, try_all, try_any};
 use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
+use smol_str::SmolStr;
 use tokio::sync::OnceCell;
 
-use crate::{Compilation, Filename, Module, ModuleType, PublicPath, Resolve, ResourceData};
+use crate::{Compilation, Filename, Module, ModuleType, PublicPath, Resolve};
 
 #[derive(Debug, Default)]
 pub struct ParserOptionsMap(HashMap<String, ParserOptions>);
@@ -1293,7 +1295,12 @@ impl fmt::Debug for RuleSetCondition {
 pub enum DataRef<'a> {
   Str(&'a str),
   Value(&'a serde_json::Value),
-  Resource(&'a ResourceData),
+  Resource {
+    resource: &'a str,
+    path: &'a str,
+    query: &'a str,
+    fragment: &'a str,
+  },
 }
 
 impl<'s> From<&'s str> for DataRef<'s> {
@@ -1313,7 +1320,7 @@ impl DataRef<'_> {
     match self {
       Self::Str(s) => Some(s),
       Self::Value(v) => v.as_str(),
-      Self::Resource(resource) => Some(resource.resource()),
+      Self::Resource { resource, .. } => Some(resource),
     }
   }
 
@@ -1321,10 +1328,15 @@ impl DataRef<'_> {
     match self {
       Self::Str(s) => serde_json::Value::String((*s).to_owned()),
       Self::Value(v) => (*v).to_owned(),
-      Self::Resource(resource) => serde_json::json!({
-        "path": resource.path().map_or_default(|path| path.as_str()),
-        "query": resource.query().unwrap_or_default(),
-        "fragment": resource.fragment().unwrap_or_default(),
+      Self::Resource {
+        path,
+        query,
+        fragment,
+        ..
+      } => serde_json::json!({
+        "path": path,
+        "query": query,
+        "fragment": fragment,
       }),
     }
   }
@@ -1388,16 +1400,13 @@ impl RuleSetCondition {
   }
 
   fn try_match_async<'a>(&'a self, data: DataRef<'a>) -> BoxFuture<'a, Result<bool>> {
-    Box::pin(async move {
-      match self {
-        Self::String(_) | Self::Regexp(_) => self
-          .try_match_sync(data)
-          .expect("non-function condition should match synchronously"),
-        Self::Logical(g) => g.try_match_async(data).await,
-        Self::Array { items, .. } => try_any(items, |i| i.try_match(data)).await,
-        Self::Func(f) => f(data).await,
-      }
-    })
+    match self {
+      Self::String(_) | Self::Regexp(_) => unreachable!("matched synchronously"),
+      Self::Logical(g) => g.try_match_async(data),
+      Self::Array { items, .. } => Box::pin(try_any(items, move |i| i.try_match(data))),
+      // The JS callback already returns a boxed future.
+      Self::Func(f) => f(data),
+    }
   }
 
   fn match_when_empty_sync(&self) -> Option<Result<bool>> {
@@ -1690,21 +1699,90 @@ pub struct FuncUseCtx {
   pub issuer_layer: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ModuleRuleUseLoader {
-  /// Loader identifier with query and fragments
+#[derive(Debug)]
+pub struct ModuleRuleUseLoaderInner {
+  /// Loader request with query and fragments
   /// Loader ident or query will be appended if it exists.
   pub loader: String,
   /// Loader options
   /// This only exists if the loader is a built-in loader.
   pub options: Option<String>,
-  /// Cache this loader.
-  pub cache: bool,
-  /// Stable serialization of the public loader options.
-  pub options_cache_key: String,
-  /// Preconditions for running the normal loader handler.
-  pub filter: Option<Arc<rspack_loader_runner::LoaderFilter>>,
+  /// Reference ident declared by a rule use definition. Used to populate
+  /// `ModuleOptions.loader_references` for static rules, to distinguish definitions from bare
+  /// `??{ident}` reference consumers during loader resolution, and as a fallback `??{ident}`
+  /// suffix in JS loader resolution when neither `loader` nor a resolved alias supplies a query.
+  pub ident: Option<SmolStr>,
+  /// Shared per-rule metadata for caching and normal-stage filtering.
+  pub metadata: Option<Arc<rspack_loader_runner::LoaderMetadata>>,
 }
+
+#[derive(Debug, Clone)]
+pub struct ModuleRuleUseLoader {
+  inner: Arc<ModuleRuleUseLoaderInner>,
+}
+
+impl Deref for ModuleRuleUseLoader {
+  type Target = ModuleRuleUseLoaderInner;
+
+  fn deref(&self) -> &Self::Target {
+    &self.inner
+  }
+}
+
+impl From<ModuleRuleUseLoaderInner> for ModuleRuleUseLoader {
+  fn from(inner: ModuleRuleUseLoaderInner) -> Self {
+    Self {
+      inner: Arc::new(inner),
+    }
+  }
+}
+
+impl ModuleRuleUseLoader {
+  pub fn new(
+    loader: String,
+    options: Option<String>,
+    metadata: Option<Arc<rspack_loader_runner::LoaderMetadata>>,
+  ) -> Self {
+    Self::from(ModuleRuleUseLoaderInner {
+      loader,
+      options,
+      ident: None,
+      metadata,
+    })
+  }
+
+  #[inline]
+  pub fn cache(&self) -> bool {
+    self
+      .metadata
+      .as_deref()
+      .is_some_and(|meta| meta.cache.is_some())
+  }
+
+  #[inline]
+  pub fn cache_version(&self) -> &str {
+    self
+      .metadata
+      .as_deref()
+      .and_then(|meta| meta.cache.as_ref())
+      .map_or("", |cache| cache.cache_version.as_str())
+  }
+
+  #[inline]
+  pub fn filter(&self) -> Option<&rspack_loader_runner::LoaderFilter> {
+    self
+      .metadata
+      .as_deref()
+      .and_then(|meta| meta.filter.as_ref())
+  }
+
+  #[inline]
+  pub fn parallel(&self) -> bool {
+    self.metadata.as_deref().is_some_and(|meta| meta.parallel)
+  }
+}
+
+pub type LoaderReferenceMap = HashMap<SmolStr, ModuleRuleUseLoader>;
 
 pub type FnUse =
   Box<dyn Fn(FuncUseCtx) -> BoxFuture<'static, Result<Vec<ModuleRuleUseLoader>>> + Sync + Send>;
@@ -1856,7 +1934,34 @@ pub struct ModuleOptions {
   pub options_store: super::ModuleRuleOptionsStore,
   pub rules: Vec<ModuleRule>,
   pub effects: Vec<ModuleRuleEffect>,
+  pub loader_references: LoaderReferenceMap,
+  #[debug(skip)]
+  pub dynamic_loader_references: FxDashMap<SmolStr, Option<ModuleRuleUseLoader>>,
   pub parser: Option<ParserOptionsMap>,
   pub generator: Option<GeneratorOptionsMap>,
   pub no_parse: Option<ModuleNoParseRules>,
+}
+
+impl ModuleOptions {
+  pub fn get_loader_reference(&self, ident: &str) -> Option<Cow<'_, ModuleRuleUseLoader>> {
+    if let Some(entry) = self.dynamic_loader_references.get(ident) {
+      return entry.value().clone().map(Cow::Owned);
+    }
+    self.loader_references.get(ident).map(Cow::Borrowed)
+  }
+
+  pub fn record_dynamic_loader_reference(&self, loader: &ModuleRuleUseLoader) {
+    let Some(ident) = loader.ident.as_ref() else {
+      return;
+    };
+    if loader.options.is_some() || loader.metadata.is_some() {
+      self
+        .dynamic_loader_references
+        .insert(ident.clone(), Some(loader.clone()));
+    } else if self.loader_references.contains_key(ident.as_str()) {
+      self.dynamic_loader_references.insert(ident.clone(), None);
+    } else {
+      self.dynamic_loader_references.remove(ident.as_str());
+    }
+  }
 }

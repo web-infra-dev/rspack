@@ -49,21 +49,21 @@ Rspack 分析的是 loader 处理后的代码。例如，loader 将 ES modules �
 
 让我们通过一个例子来更好地理解这一机制，假设 `src/main.js` 是项目的入口文件：
 
-```js title='src/main.js'
+```js filename='src/main.js'
 import { foo } from './util.js';
 
 console.log(foo);
 // `bar` is not used
 ```
 
-```js title='src/util.js'
+```js filename='src/util.js'
 export const foo = 1;
 export const bar = 2;
 ```
 
 在上述示例中，`util.js` 中的 `bar` 没有被使用。在 `production` 模式下，Rspack 会默认启用 [usedExports](/config/optimization#optimizationusedexports) 优化，这能检测出哪些导出实际被使用了。未使用的导出如 `bar`，将被安全删除。最终的产物将类似：
 
-```js title='dist/main.js'
+```js filename='dist/main.js'
 const foo = 1;
 
 console.log(foo);
@@ -73,7 +73,7 @@ console.log(foo);
 
 在 `production` 模式中，Rspack 也会默认分析模块是否含有副作用。如果一个模块的所有导出都未被使用且没有副作用，那么整个模块都可以被删除。我们对上面的例子做一些修改：
 
-```diff title='src/main.js'
+```diff filename='src/main.js'
 import { foo } from './util.js';
 
 - console.log(foo);
@@ -86,7 +86,7 @@ import { foo } from './util.js';
 
 在 `package.json` 中，可以用 `true` 或 `false` 标记当前 package 下全部 module 是否包含副作用。
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "package",
   "version": "1.0.0",
@@ -98,7 +98,7 @@ import { foo } from './util.js';
 
 也可以用写 glob 或字符串匹配部分 module，没有被匹配到的 module 会直接视为没有副作用，因此如果手动标记 side effects，一定要确保没有标记到的 module 都没有副作用。
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "package",
   "version": "1.0.0",
@@ -112,17 +112,17 @@ import { foo } from './util.js';
 
 重导出在开发中非常常见，但如果一个模块中包含重导出过多，这个模块会引入太多的其他模块，但一般我们只需要其中的一小部分，Rspack 能够优化这种场景，确保引用方可以直接访问到实际的导出模块。看以下包含重导出的例子：
 
-```js title='src/main.js'
+```js filename='src/main.js'
 import { value } from './re-exports.js';
 console.log(value);
 ```
 
-```js title='src/re-exports.js'
+```js filename='src/re-exports.js'
 export * from './value.js';
 export * from './other.js'; // this can be removed if `other.js` does not have any side effects
 ```
 
-```js title='src/value.js'
+```js filename='src/value.js'
 export const value = 42;
 export const foo = 42; // not used
 ```
@@ -131,7 +131,7 @@ Rspack 默认开启 [providedExports](/config/optimization#optimizationprovidede
 
 如果 `src/re-exports.js` 不包含副作用，Rspack 可以将 `src/main.js` 中对 `src/re-exports.js` 的引入，直接转换成对 `src/value.js` 的引入，效果类似于：
 
-```diff title='src/main.js'
+```diff filename='src/main.js'
 - import { value } from './re-exports.js';
 + import { value } from './value.js';
 console.log(value);
@@ -145,7 +145,7 @@ console.log(value);
 
 有时候，即使导出被访问到，它们也可能并不会被实际使用到。例如：
 
-```js title='src/main.js'
+```js filename='src/main.js'
 import { foo } from './value.js';
 
 function log() {
@@ -159,18 +159,18 @@ const bar = foo; // `foo` is not used
 
 在开启 [innerGraph](/config/optimization#optimizationinnergraph) 优化后（在 `production` 模式下默认开启），针对跨模块的复杂情形，Rspack 依然能够追踪变量的使用情况，从而实现精确的代码优化。
 
-```js title='src/main.js'
+```js filename='src/main.js'
 import { value } from './bar.js';
 console.log(value);
 ```
 
-```js title='src/bar.js'
+```js filename='src/bar.js'
 import { foo } from './foo.js';
 const bar = foo;
 export const value = bar;
 ```
 
-```js title='src/foo.js'
+```js filename='src/foo.js'
 export const foo = 42;
 ```
 
@@ -195,12 +195,12 @@ export const foo = 42;
 
 ## NO_SIDE_EFFECTS 注解
 
-`/*#__NO_SIDE_EFFECTS__*/` 是一项遵循社区[规范](https://github.com/javascript-compiler-hints/compiler-notations-spec/blob/main/no-side-effects-notation-spec.md) 的特性。与 `/*#__PURE__*/` 标记在调用方不同，`/*#__NO_SIDE_EFFECTS__*/` 用于标记**函数的定义**，声明该函数在被调用时不会产生副作用。
+`/*#__NO_SIDE_EFFECTS__*/` 是一项遵循社区[规范](https://github.com/javascript-compiler-hints/compiler-notations-spec/blob/main/no-side-effects-notation/no-side-effects-notation-spec.md) 的特性。与 `/*#__PURE__*/` 标记在调用方不同，`/*#__NO_SIDE_EFFECTS__*/` 用于标记**函数的定义**，声明该函数在被调用时不会产生副作用。
 相比 `/*#__PURE__*/`，它的优势在于只需在定义处标记一次，所有调用都会受益。
 
 该功能目前处于实验阶段，由 `experiments.pureFunctions` 控制；该选项在生产模式下默认开启。它还依赖 [optimization.sideEffects](/config/optimization#optimizationsideeffects) 为 `true`（sideEffects 在生产模式下默认值为 `true`）：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     pureFunctions: true,
@@ -208,7 +208,7 @@ export default {
 };
 ```
 
-你可以将该注解放在函数声明、函数表达式、箭头函数或导出语句之前，更多请参考社区[规范](https://github.com/javascript-compiler-hints/compiler-notations-spec/blob/main/no-side-effects-notation-spec.md)：
+你可以将该注解放在函数声明、函数表达式、箭头函数或导出语句之前，更多请参考社区[规范](https://github.com/javascript-compiler-hints/compiler-notations-spec/blob/main/no-side-effects-notation/no-side-effects-notation-spec.md)：
 
 ```js
 /*#__NO_SIDE_EFFECTS__*/
@@ -250,7 +250,7 @@ export function baz() {}
 
 该选项配置在 `module.rules` 的 `parser` 中：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     pureFunctions: true,

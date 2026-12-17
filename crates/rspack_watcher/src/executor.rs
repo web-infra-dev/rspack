@@ -14,7 +14,7 @@ use tokio::{
 };
 
 use super::{EventAggregateHandler, EventHandler, FsEventKind};
-use crate::{EventBatch, FsEvent, ResolvedEvents};
+use crate::{EventBatch, ResolvedEvents};
 
 type ThreadSafetyReceiver<T> = ThreadSafety<UnboundedReceiver<T>>;
 type ThreadSafety<T> = Arc<Mutex<T>>;
@@ -77,7 +77,8 @@ enum ExecAggregateEvent {
 }
 
 enum ExecEvent {
-  Execute(Option<FsEvent>, EventBatch, Option<InternedPath>),
+  Error(rspack_error::Error),
+  Execute(EventBatch, EventBatch, Option<InternedPath>),
   Aggregate(FilesData),
   Close,
 }
@@ -119,6 +120,10 @@ impl Executor {
   /// The pending aggregated sets, shared with [`crate::FsWatcher`].
   pub fn aggregated(&self) -> Aggregated {
     Arc::clone(&self.files_data)
+  }
+
+  pub(crate) fn report_error(&self, error: rspack_error::Error) {
+    let _ = self.exec_tx.send(ExecEvent::Error(error));
   }
 
   #[cfg(feature = "testing")]
@@ -174,7 +179,7 @@ impl Executor {
           {
             let mut files = files_data.lock().expect("aggregated sets poisoned");
             for event in &events.dependencies {
-              let path = event.path.to_string_lossy().to_string();
+              let path = event.path.as_str().to_owned();
               match event.kind {
                 FsEventKind::Change | FsEventKind::Create => {
                   files.deleted.remove(&path);
@@ -205,7 +210,7 @@ impl Executor {
                   events: events
                     .dependencies
                     .iter()
-                    .map(|event| (event.path.to_string_lossy().into_owned(), event.kind))
+                    .map(|event| (event.path.as_str().to_owned(), event.kind))
                     .collect(),
                 });
             }
@@ -280,10 +285,11 @@ fn create_execute_task(
   let future = async move {
     'deliveries: while let Some(exec_event) = exec_rx.lock().await.recv().await {
       match exec_event {
+        ExecEvent::Error(error) => event_aggregate_handler.on_error(error),
         ExecEvent::Execute(raw, recovered, context_removal) => {
           for event in raw.into_iter().chain(recovered) {
             // Handle each event based on its kind
-            let path = event.path.to_string_lossy().to_string();
+            let path = event.path.as_str().to_owned();
             let result = match event.kind {
               super::FsEventKind::Change | super::FsEventKind::Create => {
                 event_handler.on_change(path)
@@ -295,7 +301,7 @@ fn create_execute_task(
             }
           }
           if let Some(path) = context_removal {
-            let _ = event_handler.on_context_remove(path.to_string_lossy().to_string());
+            let _ = event_handler.on_context_remove(path.as_str().to_owned());
           }
         }
         ExecEvent::Aggregate(files) => {

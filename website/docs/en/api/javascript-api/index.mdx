@@ -34,14 +34,14 @@ Then introduce the `@rspack/core` module in your JavaScript file:
 <Tabs>
   <Tab label="ESM">
 
-```js title="build.mjs"
+```js filename="build.mjs"
 import { rspack } from '@rspack/core';
 ```
 
   </Tab>
   <Tab label="CJS">
 
-```js title="build.cjs"
+```js filename="build.cjs"
 const { rspack } = require('@rspack/core');
 ```
 
@@ -77,6 +77,46 @@ The `err` object will not include compilation errors. Those must be handled sepa
 :::tip
 You can provide the `rspack` function with an array of configurations. See the [MultiCompiler](/api/javascript-api/#multicompiler) section below for more information.
 :::
+
+## rspack.setGlobalOptions()
+
+Configures global options shared across Rspack compilers.
+
+```ts
+function setGlobalOptions(options: GlobalOptions): void;
+
+interface GlobalOptions {
+  /**
+   * Configuration for the shared JavaScript worker pool.
+   */
+  workerPool?: WorkerPoolOptions;
+}
+
+interface WorkerPoolOptions {
+  /**
+   * Maximum number of worker threads used by the shared JavaScript worker pool.
+   * Must be a positive integer.
+   * Default: Math.max(os.cpus().length - 1, 1)
+   */
+  maxWorkers?: number;
+}
+```
+
+- `workerPool.maxWorkers`: Sets the maximum number of worker threads used by the shared JavaScript worker pool. Must be a positive integer. Defaults to `Math.max(os.cpus().length - 1, 1)`. Takes precedence over the `RSPACK_LOADER_WORKER_THREADS` environment variable.
+
+:::tip
+Call `rspack.setGlobalOptions()` before running a compilation that uses [`rules[].use.parallel`](/config/module-rules#rulesuseparallel), because the shared JavaScript worker pool is lazily initialized on first use. Changing `workerPool.maxWorkers` after the worker pool has been initialized does not affect the existing pool.
+:::
+
+```js
+import { rspack } from '@rspack/core';
+
+rspack.setGlobalOptions({
+  workerPool: {
+    maxWorkers: 4,
+  },
+});
+```
 
 ## Compiler instance
 

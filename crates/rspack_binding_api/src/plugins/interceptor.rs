@@ -2,7 +2,6 @@ use std::{
   ffi::c_void,
   hash::Hash,
   marker::PhantomData,
-  ptr::NonNull,
   sync::{Arc, RwLock},
 };
 
@@ -10,7 +9,7 @@ use async_trait::async_trait;
 use cow_utils::CowUtils;
 use napi::{
   Either, Env, JsValue,
-  bindgen_prelude::{Buffer, FromNapiValue, Function, JsValuesTupleIntoVec, Promise},
+  bindgen_prelude::{Buffer, FnArgs, FromNapiValue, Function, JsValuesTupleIntoVec, Promise},
 };
 use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
 use rspack_core::{
@@ -38,7 +37,7 @@ use rspack_core::{
   ContextModuleFactoryAfterResolve, ContextModuleFactoryAfterResolveHook,
   ContextModuleFactoryBeforeResolve, ContextModuleFactoryBeforeResolveHook, ExecuteModuleId,
   ExternalModuleChunkCondition, ExternalModuleChunkConditionHook, Module, ModuleFactoryCreateData,
-  ModuleId, ModuleIdentifier, ModuleIdsArtifact, NormalModuleCreateData,
+  ModuleId, ModuleIdentifier, ModuleIdsArtifact, NormalModule, NormalModuleCreateData,
   NormalModuleFactoryAfterResolve, NormalModuleFactoryAfterResolveHook,
   NormalModuleFactoryBeforeResolve, NormalModuleFactoryBeforeResolveHook,
   NormalModuleFactoryCreateModule, NormalModuleFactoryCreateModuleHook,
@@ -100,6 +99,7 @@ use crate::{
     JsCreateData, JsNormalModuleFactoryCreateModuleArgs, JsResolveData, JsResolveForSchemeArgs,
     JsResolveForSchemeOutput,
   },
+  resource_data::JsResourceData,
   rsdoctor::{
     JsRsdoctorAssetPatch, JsRsdoctorChunkGraph, JsRsdoctorModuleGraph, JsRsdoctorModuleIdsPatch,
     JsRsdoctorModuleSourcesPatch,
@@ -211,8 +211,9 @@ where
   T: 'static + JsValuesTupleIntoVec,
   R: 'static + FromNapiValue,
 {
-  async fn call_with_sync(&self, value: T) -> rspack_error::Result<R> {
-    self.inner.call_with_sync::<T, R>(value).await
+  #[inline]
+  fn call_with_sync(&self, value: T) -> impl Future<Output = rspack_error::Result<R>> {
+    self.inner.call_with_sync::<T, R>(value)
   }
 }
 
@@ -221,8 +222,9 @@ where
   T: 'static + JsValuesTupleIntoVec,
   R: 'static + FromNapiValue,
 {
-  async fn call_with_promise(&self, value: T) -> rspack_error::Result<R> {
-    self.inner.call_with_promise::<T, R>(value).await
+  #[inline]
+  fn call_with_promise(&self, value: T) -> impl Future<Output = rspack_error::Result<R>> {
+    self.inner.call_with_promise::<T, R>(value)
   }
 }
 
@@ -284,6 +286,20 @@ impl RegisterJsTapsInner {
       cache: RegisterJsTapsCache::new(cache),
       non_skippable_registers,
     }
+  }
+
+  #[inline(never)]
+  async fn call_register_if_needed(
+    &self,
+    kind: RegisterJsTapKind,
+    tap_stages: &[i32],
+  ) -> rspack_error::Result<RegisterFunctionOutput> {
+    if let Some(non_skippable_registers) = &self.non_skippable_registers
+      && !non_skippable_registers.is_non_skippable(&kind)
+    {
+      return Ok(Vec::new());
+    }
+    self.call_register(tap_stages).await
   }
 
   pub async fn call_register(
@@ -423,15 +439,15 @@ macro_rules! define_register {
         &self,
         hook: &$tap_hook,
       ) -> rspack_error::Result<Vec<<$tap_hook as Hook>::Tap>> {
-        if let Some(non_skippable_registers) = &self.inner.non_skippable_registers && !non_skippable_registers.is_non_skippable(&$kind) {
-          return Ok(Vec::new());
+        let js_taps = self
+          .inner
+          .call_register_if_needed($kind, hook.tap_stages())
+          .await?;
+        let mut taps = Vec::with_capacity(js_taps.len());
+        for tap in js_taps {
+          taps.push(Box::new($tap_name::new(tap)) as <$tap_hook as Hook>::Tap);
         }
-        let js_taps = self.inner.call_register(hook.tap_stages()).await?;
-        let js_taps = js_taps
-          .iter()
-          .map(|t| Box::new($tap_name::new(t.clone())) as <$tap_hook as Hook>::Tap)
-          .collect();
-        Ok(js_taps)
+        Ok(taps)
       }
     }
   };
@@ -550,7 +566,7 @@ pub struct RegisterJsTaps {
   )]
   pub register_compiler_asset_emitted_taps: RegisterFunction,
   #[napi(
-    ts_type = "(stages: Array<number>) => Array<{ function: ((arg: Module) => void); stage: number; }>"
+    ts_type = "(stages: Array<number>) => Array<{ function: ((module: Module, hasParallelLoaders: boolean) => void); stage: number; }>"
   )]
   pub register_compilation_build_module_taps: RegisterFunction,
   #[napi(
@@ -635,7 +651,7 @@ pub struct RegisterJsTaps {
   )]
   pub register_normal_module_factory_resolve_taps: RegisterFunction,
   #[napi(
-    ts_type = "(stages: Array<number>) => Array<{ function: ((arg: JsResolveForSchemeArgs) => Promise<[boolean | undefined, JsResolveForSchemeArgs]>); stage: number; }>"
+    ts_type = "(stages: Array<number>) => Array<{ function: ((arg: JsResolveForSchemeArgs) => Promise<[boolean | undefined, JsResourceDataUpdate]>); stage: number; }>"
   )]
   pub register_normal_module_factory_resolve_for_scheme_taps: RegisterFunction,
   #[napi(
@@ -802,7 +818,7 @@ define_register!(
 /* Compilation Hooks */
 define_register!(
   RegisterCompilationBuildModuleTaps,
-  tap = CompilationBuildModuleTap<ModuleObject, ()> @ CompilationBuildModuleHook,
+  tap = CompilationBuildModuleTap<FnArgs<(ModuleObject, bool)>, ()> @ CompilationBuildModuleHook,
   cache = true,
   kind = RegisterJsTapKind::CompilationBuildModule,
   skip = true,
@@ -1271,15 +1287,16 @@ impl CompilationBuildModule for CompilationBuildModuleTap {
     _compilation_id: CompilationId,
     module: &mut BoxModule,
   ) -> rspack_error::Result<()> {
-    #[allow(clippy::unwrap_used)]
-    let _ = self
+    let has_parallel_loaders = module
+      .downcast_ref::<NormalModule>()
+      .is_some_and(NormalModule::has_parallel_js_loaders);
+    self
       .function
-      .call_with_sync(ModuleObject::with_ptr(
-        NonNull::new(module.as_mut() as *const dyn Module as *mut dyn Module).unwrap(),
-        compiler_id,
-      ))
-      .await?;
-    Ok(())
+      .call_with_sync(FnArgs::from((
+        ModuleObject::with_mut(module.as_mut(), compiler_id),
+        has_parallel_loaders,
+      )))
+      .await
   }
 
   fn stage(&self) -> i32 {
@@ -1295,11 +1312,10 @@ impl CompilationStillValidModule for CompilationStillValidModuleTap {
     _compilation_id: CompilationId,
     module: &dyn Module,
   ) -> rspack_error::Result<()> {
-    let _ = self
+    self
       .function
-      .call_with_sync(ModuleObject::with_ptr(NonNull::from(module), compiler_id))
-      .await?;
-    Ok(())
+      .call_with_sync(ModuleObject::with_ptr(module, compiler_id))
+      .await
   }
 
   fn stage(&self) -> i32 {
@@ -1315,15 +1331,10 @@ impl CompilationSucceedModule for CompilationSucceedModuleTap {
     _compilation_id: CompilationId,
     module: &mut BoxModule,
   ) -> rspack_error::Result<()> {
-    #[allow(clippy::unwrap_used)]
-    let _ = self
+    self
       .function
-      .call_with_sync(ModuleObject::with_ptr(
-        NonNull::new(module.as_mut() as *const dyn Module as *mut dyn Module).unwrap(),
-        compiler_id,
-      ))
-      .await?;
-    Ok(())
+      .call_with_sync(ModuleObject::with_mut(module.as_mut(), compiler_id))
+      .await
   }
 
   fn stage(&self) -> i32 {
@@ -1772,21 +1783,23 @@ impl NormalModuleFactoryResolve for NormalModuleFactoryResolveTap {
 impl NormalModuleFactoryResolveForScheme for NormalModuleFactoryResolveForSchemeTap {
   async fn run(
     &self,
-    _data: &mut ModuleFactoryCreateData,
+    data: &mut ModuleFactoryCreateData,
     resource_data: &mut ResourceData,
     scheme: &Scheme,
   ) -> rspack_error::Result<Option<bool>> {
     let (bail, new_resource_data) = self
       .function
       .call_with_promise(JsResolveForSchemeArgs {
-        resource_data: (&*resource_data).into(),
+        resource_data: JsResourceData::new(resource_data, data.build_context.compiler_id),
         scheme: scheme.to_string(),
       })
       .await?;
-    resource_data.set_resource(new_resource_data.resource);
-    resource_data.set_path_optional(new_resource_data.path.map(Utf8PathBuf::from));
-    resource_data.set_query_optional(new_resource_data.query);
-    resource_data.set_fragment_optional(new_resource_data.fragment);
+    resource_data.update(
+      new_resource_data.resource,
+      new_resource_data.path,
+      new_resource_data.query,
+      new_resource_data.fragment,
+    );
     Ok(bail)
   }
 
@@ -1832,7 +1845,10 @@ impl NormalModuleFactoryCreateModule for NormalModuleFactoryCreateModuleTap {
       .call_with_promise(JsNormalModuleFactoryCreateModuleArgs {
         dependency_type: data.dependencies[0].dependency_type().to_string(),
         raw_request: create_data.raw_request.clone(),
-        resource_resolve_data: create_data.resource_resolve_data().into(),
+        resource_resolve_data: JsResourceData::new(
+          create_data.resource_resolve_data(),
+          data.build_context.compiler_id,
+        ),
         context: data.context.to_string(),
         match_resource: create_data.match_resource.clone(),
       })

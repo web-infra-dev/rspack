@@ -1,7 +1,6 @@
 use std::{any::Any, collections::VecDeque, fmt::Debug};
 
 use rspack_error::Result;
-use rspack_util::ext::AsAny;
 use tokio::{
   sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
   task,
@@ -25,7 +24,7 @@ pub enum TaskType {
 ///
 /// See test for more example
 #[async_trait::async_trait]
-pub trait Task<Ctx>: Debug + Send + Any + AsAny {
+pub trait Task<Ctx>: Debug + Send + Any {
   /// Return the task type
   ///
   /// Return `TaskType::Main` will run `self::main_run`
@@ -40,6 +39,12 @@ pub trait Task<Ctx>: Debug + Send + Any + AsAny {
   /// can be running in background thread
   async fn background_run(self: Box<Self>) -> TaskResult<Ctx> {
     unreachable!();
+  }
+}
+
+impl<Ctx: 'static> dyn Task<Ctx> {
+  pub fn downcast_ref<T: Task<Ctx>>(&self) -> Option<&T> {
+    (self as &dyn Any).downcast_ref()
   }
 }
 

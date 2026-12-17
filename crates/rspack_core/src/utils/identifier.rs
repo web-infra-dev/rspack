@@ -195,6 +195,8 @@ fn escape_identifier_impl(v: &str, out: &mut String) -> bool {
     return true;
   };
 
+  out.reserve(v.len());
+
   // # Safety
   //
   // `first_invalid` is either an ASCII byte offset or the first byte of a
@@ -243,11 +245,11 @@ pub fn stringify_loaders_and_resource<'a>(
   if !loaders.is_empty() {
     let mut s = String::new();
     for loader in loaders {
-      let identifier = loader.identifier();
-      if let Some((_type, ident)) = identifier.split_once('|') {
+      let request = loader.request();
+      if let Some((_type, ident)) = request.split_once('|') {
         s.push_str(ident);
       } else {
-        s.push_str(identifier.as_str());
+        s.push_str(&request);
       }
       s.push('!');
     }

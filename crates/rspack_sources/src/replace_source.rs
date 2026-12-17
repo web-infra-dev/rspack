@@ -8,8 +8,8 @@ use bytes_str::BytesStr;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  BoxSource, MapOptions, Mapping, OriginalLocation, OriginalSource, Source, SourceExt, SourceMap,
-  SourceValue,
+  BoxSource, CachedSource, DevToolMapSource, MapOptions, Mapping, OriginalLocation, OriginalSource,
+  Source, SourceExt, SourceMap, SourceValue,
   helpers::{Chunks, GeneratedInfo, StreamChunks, TextSpan, get_map},
   linear_map::LinearMap,
   source_content_lines::SourceContentLines,
@@ -131,6 +131,34 @@ impl ReplaceSource {
   /// Get the sorted list of replacements.
   pub fn replacements(&self) -> &[Replacement] {
     &self.replacements
+  }
+
+  // RealContentHash records byte offsets in the original serialized JSON.
+  // Equal-width, disjoint edits can reuse the map's parallel buffer directly.
+  fn patched_map_buffer(&self) -> Option<Vec<u8>> {
+    let mut inner = self.inner.as_ref();
+    if let Some(cached) = inner.as_any().downcast_ref::<CachedSource>() {
+      inner = cached.inner().as_ref();
+    }
+    let map = inner.as_any().downcast_ref::<DevToolMapSource>()?;
+
+    let mut previous_end = 0;
+    for edit in &self.replacements {
+      if edit.start < previous_end
+        || edit.end.checked_sub(edit.start)? as usize != edit.content.len()
+      {
+        return None;
+      }
+      previous_end = edit.end;
+    }
+
+    let mut bytes = map.buffer().into_owned();
+    for edit in &self.replacements {
+      bytes
+        .get_mut(edit.start as usize..edit.end as usize)?
+        .copy_from_slice(edit.content.as_bytes());
+    }
+    Some(bytes)
   }
 
   pub(crate) fn shrink_to_fit(&mut self) {
@@ -431,6 +459,9 @@ impl Source for ReplaceSource {
   }
 
   fn buffer(&self) -> Cow<'_, [u8]> {
+    if let Some(bytes) = self.patched_map_buffer() {
+      return Cow::Owned(bytes);
+    }
     self.source().into_bytes()
   }
 

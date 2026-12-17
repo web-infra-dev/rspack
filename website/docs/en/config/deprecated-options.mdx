@@ -1,5 +1,5 @@
 ---
-description: 'lists configuration options that have been deprecated in Rspack'
+description: 'Find deprecated Rspack options and learn how to migrate to their replacements.'
 ---
 
 import { ApiMeta, Stability } from '../../../components/ApiMeta';
@@ -25,7 +25,7 @@ This option is deprecated since Rspack 2.0. Users now need to manually add CSS r
 
 To use CSS in Rspack 2.0, you need to manually add CSS rules to your configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -40,7 +40,7 @@ export default {
 
 ### Legacy usage (deprecated)
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     css: true,
@@ -53,6 +53,17 @@ export default {
 <ApiMeta stability={Stability.Deprecated} />
 
 This option has been moved to top-level [`incremental`](/config/incremental).
+
+## experiments.newCache
+
+<ApiMeta stability={Stability.Deprecated} />
+
+- **Type:** `boolean | object`
+
+Rspack ignores `experiments.newCache` and emits a deprecation warning. Use [`cache`](/config/cache) to enable caching.
+
+- If you set it to `true` or passed an object, remove the option and keep your existing `cache` configuration.
+- If you set it to `false` to disable caching, use `cache: false`.
 
 ## rules[].loaders
 

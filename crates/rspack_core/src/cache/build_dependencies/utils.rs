@@ -1,11 +1,10 @@
-use std::path::{Component, Path};
+use rspack_paths::{Utf8Component as Component, Utf8Path as Path};
 
 /// Check if a path is a node package path.
 pub fn is_node_package_path(path: &Path) -> bool {
   let mut result = false;
   for comp in path.components() {
-    if let Component::Normal(os_str) = comp {
-      let comp_str = os_str.to_string_lossy();
+    if let Component::Normal(comp_str) = comp {
       if comp_str == "node_modules" {
         result = true;
       }
@@ -19,9 +18,7 @@ pub fn is_node_package_path(path: &Path) -> bool {
 
 #[cfg(test)]
 mod test {
-  use std::path::PathBuf;
-
-  use rspack_paths::InternedPath;
+  use rspack_paths::{InternedPath, Utf8PathBuf as PathBuf};
 
   use super::is_node_package_path;
 

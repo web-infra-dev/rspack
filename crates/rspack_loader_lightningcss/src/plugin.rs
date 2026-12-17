@@ -7,7 +7,7 @@ use rspack_core::{
 use rspack_error::{Result, SerdeResultToRspackResultExt};
 use rspack_hook::{plugin, plugin_hook};
 
-use crate::{LIGHTNINGCSS_LOADER_IDENTIFIER, config::Config};
+use crate::{LIGHTNINGCSS_LOADER_REQUEST, config::Config};
 
 #[plugin]
 #[derive(Debug)]
@@ -50,7 +50,7 @@ pub(crate) async fn resolve_loader(
   let loader_request = &l.loader;
   let options = l.options.as_deref().unwrap_or("{}");
 
-  if loader_request.starts_with(LIGHTNINGCSS_LOADER_IDENTIFIER) {
+  if loader_request.starts_with(LIGHTNINGCSS_LOADER_REQUEST) {
     let config: crate::config::RawConfig = serde_json::from_str(options)
       .to_rspack_result_with_detail(
         options,

@@ -44,7 +44,7 @@ pub struct RawRstestPluginOptions {
   // Example: [".wasm"] to preserve wasm URL expressions.
   pub preserve_new_url: Option<Vec<String>>,
   // Whether to handle global `rs` and `rstest` variables.
-  // When false, only ESM imported variables are processed. Default is true.
+  // Explicit test API bindings also work with globals disabled. Default is true.
   pub globals: Option<bool>,
   /// Replaces each `import.meta.rstest` with
   /// `globalThis['@rstest/core/import-meta']?.(<absolute source path>)`.

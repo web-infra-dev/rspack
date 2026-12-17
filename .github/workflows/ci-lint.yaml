@@ -23,6 +23,10 @@ jobs:
       - name: Pnpm Setup
         uses: ./.github/actions/pnpm/setup
 
+      # Catch peer dependency conflicts before merge.
+      - name: Check peer dependencies
+        run: pnpm peers check --lockfile-only
+
       - name: Pnpm Install
         run: pnpm i
 

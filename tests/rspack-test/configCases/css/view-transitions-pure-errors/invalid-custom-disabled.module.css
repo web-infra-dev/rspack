@@ -1,0 +1,9 @@
+@value customVal: raw-val;
+
+::view-transition-old(hero),
+::view-transition-old(*.card),
+::view-transition-old(customVal),
+::view-transition-old(--hero),
+::view-transition-old(*.--fade) {
+  opacity: 0;
+}

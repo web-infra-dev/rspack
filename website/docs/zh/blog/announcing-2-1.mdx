@@ -91,7 +91,7 @@ _2026 年 6 月 26 日_
 
 通过 `builtin:swc-loader` 的 `jsc.transform.reactCompiler` 开启 React Compiler：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -141,7 +141,7 @@ TypeScript 类型检查常常是构建链路中最耗时的环节之一。[`ts-c
 
 <PackageManagerTabs command="add typescript@rc -D" />
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { TsCheckerRspackPlugin } from 'ts-checker-rspack-plugin';
 
 export default {
@@ -153,7 +153,7 @@ export default {
 
 Rspack 2.1 新增了 [`CircularCheckRspackPlugin`](/plugins/circular-check-rspack-plugin)，用于替代废弃的 [`CircularDependencyRspackPlugin`](/plugins/circular-dependency-rspack-plugin)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -200,7 +200,7 @@ ESM 模块中没有内置的 `require`，因此 Node.js 提供了 [`module.creat
 
 Rspack 2.1 新增了 [`module.parser.javascript.createRequire`](/config/module-parser#javascriptcreaterequire) 选项。开启后，Rspack 会识别从 Node.js `module` 引入的 `createRequire`，并将创建出的 `require` 转换为可静态分析的依赖上下文。这样一来，由它加载的模块会像普通的 `require` 或 `import` 一样被打包进产物。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     parser: {
@@ -212,7 +212,7 @@ export default {
 };
 ```
 
-```js title="index.js"
+```js filename="index.js"
 import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
@@ -245,7 +245,7 @@ Rspack 2.1 支持 TC39 [Source Phase Imports](https://github.com/tc39/proposal-s
 
 与普通 WebAssembly 导入不同，source phase import 不会在导入时直接实例化 Wasm 模块，而是返回编译后的 [`WebAssembly.Module`](https://developer.mozilla.org/zh-CN/docs/Web/JavaScript/Reference/Global_Objects/WebAssembly/Module)。这使你可以自行控制实例化过程，例如使用不同的 imports 多次实例化同一个 Wasm 模块，或在多个 Web Worker 中复用同一个编译结果，避免重复编译成本。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     sourceImport: true,
@@ -253,7 +253,7 @@ export default {
 };
 ```
 
-```js title="index.js"
+```js filename="index.js"
 import source wasmModule from './module.wasm';
 
 const instance = await WebAssembly.instantiate(wasmModule, {
@@ -279,7 +279,7 @@ Rspack 2.1 为持久化缓存新增了自动清理机制，通过 `cache.maxAge`
 - [`cache.maxAge`](/config/cache#maxage)：缓存版本允许处于未访问状态的最长时间，默认值为 `7 * 24 * 60 * 60`（7 天）；
 - [`cache.maxVersions`](/config/cache#maxversions)：当前缓存目录最多保留的缓存版本数量，默认值为 `3`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   cache: {
     type: 'persistent',
@@ -301,14 +301,14 @@ Rspack 2.0 引入了实验性的 [`pureFunctions`](/config/experiments#experimen
 
 例如，下面的 `join` 函数已声明为无副作用函数。如果调用返回值没有被使用，该调用会被自动移除：
 
-```js title="utils.js"
+```js filename="utils.js"
 /*#__NO_SIDE_EFFECTS__*/
 export function join(a, b) {
   return `${a}-${b}`;
 }
 ```
 
-```js title="index.js"
+```js filename="index.js"
 import { join } from './utils';
 
 // 返回值未被使用，该调用会被自动移除
@@ -317,7 +317,7 @@ join('btn', 'primary');
 
 如果你希望关闭这项分析，可以禁用 `experiments.pureFunctions`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     pureFunctions: false,
@@ -331,11 +331,11 @@ export default {
 
 Rspack 2.1 改进了内联常量场景下的依赖分析。当 `if` 语句或三元表达式的条件依赖于已内联的布尔导出时，Rspack 现在会把分支条件关联到分支内部的依赖；如果后续能够判断某个分支不会被执行，该分支中的依赖就会被标记为非活跃，从而参与 tree shaking 和 chunk 裁剪。
 
-```js title="env.js"
+```js filename="env.js"
 export const IS_DEV = false;
 ```
 
-```js title="index.js"
+```js filename="index.js"
 import { IS_DEV } from './env';
 
 if (IS_DEV) {
@@ -355,7 +355,7 @@ Rspack 会在编译阶段检测 ESM 导入是否访问了不存在的导出，�
 
 Rspack 2.1 增强了对 ESM namespace 上 `in` 表达式的分析能力。当导出访问被同一个 `in` 检查保护时，Rspack 会识别这个分支条件，不再为该访问报告缺失导出告警。
 
-```js title="index.js"
+```js filename="index.js"
 import * as feature from './feature';
 
 if ('debug' in feature) {
@@ -396,7 +396,7 @@ __webpack_require__.d(
 );
 ```
 
-```js title="constants.js"
+```js filename="constants.js"
 export const answer = 42;
 
 const message = 'hello';
@@ -428,7 +428,7 @@ Rsbuild 2.1 已经与 Rspack 2.1 同步发布，查看 [Rsbuild 2.1 博客](http
 
 Rslib 新增了基于 `isolatedDeclarations` 的快速类型生成方式。开启 [dts.isolated](https://rslib.rs/zh/config/lib/dts#dtsisolated) 后，Rslib 会在 Rspack 构建过程中使用 SWC 的类型生成能力，直接为依赖图中的 TypeScript 模块输出类型声明文件。
 
-```ts title="rslib.config.ts"
+```ts filename="rslib.config.ts"
 import { defineConfig } from '@rslib/core';
 
 export default defineConfig({
@@ -505,7 +505,7 @@ rstest list --related src/button.ts --filesOnly
 
 **兼容 ESLint 插件**：在内置规则之外，Rslint 现在还可以直接运行社区 ESLint 插件的规则，与内置原生规则一同工作。只需在配置中以自定义前缀挂载插件，插件产生的诊断会合并进同一份报告，autofix 也能通过 `--fix` 和编辑器的 `source.fixAll` 一并应用，并且在 CLI 与 VS Code 扩展中表现一致。
 
-```js title="rslint.config.mjs"
+```js filename="rslint.config.mjs"
 import examplePlugin from 'eslint-plugin-example';
 
 export default [
@@ -550,7 +550,7 @@ Rsdoctor 在 Github Action 中新增了 [AI 分析能力](https://rsdoctor.rs/zh
 
 我们发布了 [rspack-merge](https://github.com/rstackjs/rspack-merge)，这是一个用于 Rspack 配置合并的 npm 包，可以覆盖从基础配置拼接到 loader、plugin 规则级合并的需求。
 
-```ts title="rspack.config.ts"
+```ts filename="rspack.config.ts"
 import { defineConfig } from '@rspack/cli';
 import { merge } from 'rspack-merge';
 

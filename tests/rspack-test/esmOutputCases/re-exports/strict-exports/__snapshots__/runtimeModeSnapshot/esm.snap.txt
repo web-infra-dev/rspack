@@ -32,7 +32,7 @@ const cjs = rspackRequire("./cjs.js");
 
 it('should only contains needed exports', async () => {
 	await import("./chunk.mjs")
-	expect((0,cjs.p)()).toBe(42)
+	expect(cjs.p()).toBe(42)
 
 	const exports = await import(/*webpackIgnore: true*/'./main.mjs')
 

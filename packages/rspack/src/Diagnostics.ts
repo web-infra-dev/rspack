@@ -191,6 +191,15 @@ export function createDiagnosticArray(adm: Diagnostics): RspackError[] {
       }
       return target[name];
     },
+    has(target, name) {
+      if (typeof name === 'string') {
+        const index = Number.parseInt(name, 10);
+        if (String(index) === name && index >= 0 && index < adm.length) {
+          return true;
+        }
+      }
+      return Reflect.has(target, name);
+    },
     set(target, name, value): boolean {
       if (name === 'length') {
         throw new Error(

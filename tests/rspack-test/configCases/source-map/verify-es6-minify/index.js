@@ -33,21 +33,11 @@ it("verify es6 (esmodule) minify bundle source map", async () => {
 	const out = fs.readFileSync(__filename, "utf-8");
 	expect(
 		await checkMap(out, source, {
-			// *${id}* as the search key to avoid conflict with `Object.defineProperty(exports, ${id}, ...)`
-			// "*a0*", "*a1*" is eliminate by minify
-			['"*a2*"']: checkColumn(sourceUrl("a.js")),
-			// "*b0*", "*b1*" is eliminate by minify
-			['"*b2*"']: checkColumn(sourceUrl("b-dir/b.js")),
-			// "*c0*" is eliminate by minify
-			// "*c1*" is eliminate by minify
-			['"*c2*"']: sourceUrl("b-dir/c-dir/c.js")
+			// The literal maps to the start of its input segment. Check both
+			// directions using the literal in the output and that anchor in the source.
+			['("*a2*"']: { inSource: sourceUrl("a.js"), outId: '"*a2*"' },
+			['("*b2*"']: { inSource: sourceUrl("b-dir/b.js"), outId: '"*b2*"' },
+			['\tthrow new Error("*c2*"']: { inSource: sourceUrl("b-dir/c-dir/c.js"), outId: '"*c2*"' }
 		})
 	).toBe(true);
 });
-
-const checkColumn = (s) => {
-	return {
-		inSource: s,
-		checkColumn: true,
-	}
-}

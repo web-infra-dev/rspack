@@ -20,6 +20,30 @@ export default defineConfig({
   plugins: [
     (compiler: Compiler) => {
       compiler.hooks.compilation.tap('SharedAccessors', (compilation) => {
+        const modulesFromBuild = new Map<string, NormalModule>();
+        compilation.hooks.buildModule.tap('SharedAccessors', (module) => {
+          if (!(module instanceof compiler.rspack.NormalModule)) return;
+          modulesFromBuild.set(module.identifier(), module);
+          expect(module.context).toBe(import.meta.dirname);
+        });
+        compiler.rspack.NormalModule.getCompilationHooks(
+          compilation,
+        ).loader.tap('SharedAccessors', (_context, module) => {
+          expect(module).toBe(modulesFromBuild.get(module.identifier()));
+          expect(module.context).toBe(import.meta.dirname);
+        });
+        compilation.hooks.succeedModule.tap('SharedAccessors', (module) => {
+          expect(module).toBe(modulesFromBuild.get(module.identifier()));
+          expect(module.originalSource()).not.toBeNull();
+        });
+        compilation.hooks.finishModules.tap('SharedAccessors', () => {
+          for (const module of modulesFromBuild.values()) {
+            expect(module.originalSource()).not.toBeNull();
+            expect(() => {
+              module.matchResource = 'ignored';
+            }).toThrow(/only modify the module in the loader/);
+          }
+        });
         compilation.hooks.finishModules.tap('SharedAccessors', (modules) => {
           const normalModules = [...modules].filter(
             (m): m is NormalModule => m instanceof NormalModule,

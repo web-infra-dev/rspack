@@ -81,7 +81,7 @@ fn collect_changed_server_components(
     let Some(module) = compilation.module_by_identifier(&module_identifier) else {
       return;
     };
-    let Some(source) = module.source() else {
+    let Some(source) = module.build_result().source.as_ref() else {
       return;
     };
     let mut hasher = FxHasher::default();

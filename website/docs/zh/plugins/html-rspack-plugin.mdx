@@ -23,7 +23,7 @@ import { ApiMeta } from '@components/ApiMeta.tsx';
 
 默认情况下，插件会生成 `index.html`，并注入所有入口所需的产物。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -57,7 +57,7 @@ export default {
 
 以下配置会生成 `foo.html` 和 `bar.html`。每个文件只包含对应入口所需的产物，包括 Rspack 运行时代码和共享产物。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: {
     foo: './foo.js',
@@ -80,7 +80,7 @@ export default {
 
 启用 [`output.module`](/config/output#outputmodule) 后，[`scriptLoading`](#scriptloading) 默认为 `'module'`。插件会为 HTML 中的入口脚本添加 `type="module"`，并将 `src` 指向构建生成的入口文件。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -99,7 +99,7 @@ export default {
 
 在生产模式（`mode: 'production'`）下，未设置 `minify` 时，插件会自动压缩生成的 HTML。其他模式下，只有显式启用 `minify` 才会压缩 HTML。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   mode: 'production',
   plugins: [new rspack.HtmlRspackPlugin()],
@@ -112,7 +112,7 @@ export default {
 
 需要自定义 HTML 结构时，也可以使用 `template` 指定一个 HTML 文件。插件会将所需的 JavaScript、CSS 和 favicon 标签注入其中。
 
-```html title="index.html"
+```html filename="index.html"
 <!doctype html>
 <html>
   <head>
@@ -123,7 +123,7 @@ export default {
 </html>
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.HtmlRspackPlugin({
@@ -138,7 +138,7 @@ export default {
 
 也可以通过 `templateContent` 直接提供 HTML 模板：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.HtmlRspackPlugin({
@@ -163,7 +163,7 @@ export default {
 
 - 直接将函数传给 `templateContent`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.HtmlRspackPlugin({
@@ -184,7 +184,7 @@ export default {
 
 - 在 `template` 中指定一个以 `.js` 或 `.cjs` 结尾的文件：
 
-```js title="template.js"
+```js filename="template.js"
 module.exports = ({ htmlRspackPlugin }) => `
   <!DOCTYPE html>
   <html>
@@ -196,7 +196,7 @@ module.exports = ({ htmlRspackPlugin }) => `
 `;
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.HtmlRspackPlugin({
@@ -230,7 +230,7 @@ export default {
 
 在内置模板中，可以通过 EJS 风格的插值读取这些参数：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   mode: 'development',
   plugins: [
@@ -253,7 +253,7 @@ export default {
 
 在 JavaScript 模板函数中，参数会作为普通 JavaScript 对象传入：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.HtmlRspackPlugin({
@@ -360,7 +360,7 @@ new rspack.HtmlRspackPlugin({
 
 - **HTML 文件：** 插件会读取文件内容，使用内置[模板语法](#模板语法)渲染，再注入生成的标签。
 
-  ```html title="index.html"
+  ```html filename="index.html"
   <!doctype html>
   <html>
     <head>
@@ -379,7 +379,7 @@ new rspack.HtmlRspackPlugin({
 
 - **JavaScript 模块：** 以 `.js` 或 `.cjs` 结尾的文件会作为 CommonJS 模块加载。该模块需要导出一个函数，接收模板参数，并直接返回 HTML 字符串或 Promise；Promise 的解析值也必须是 HTML 字符串。
 
-  ```js title="template.cjs"
+  ```js filename="template.cjs"
   module.exports = ({ htmlRspackPlugin }) => `
     <!doctype html>
     <html>
@@ -897,7 +897,7 @@ HtmlRspackPlugin 提供了多个 hooks，可用于修改生成的标签和 HTML�
 
 传给插件构造函数的原始选项可通过 `data.plugin.options` 访问。额外的自定义字段也会保留在这里，供 hook 使用，但这些字段本身不会影响 HTML 的生成。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const HtmlModifyPlugin = {
   apply(compiler) {
     compiler.hooks.compilation.tap('HtmlModifyPlugin', (compilation) => {
@@ -948,7 +948,7 @@ export default {
 
 以下示例添加了 URL `extra-script.js`，最终 HTML 中会生成对应的 `<script defer src="extra-script.js"></script>` 标签。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const AddScriptPlugin = {
   apply(compiler) {
     compiler.hooks.compilation.tap('AddScriptPlugin', (compilation) => {
@@ -1010,7 +1010,7 @@ export default {
 
 以下示例会为所有 `<script>` 标签添加 `specialAttribute` 属性：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const AddAttributePlugin = {
   apply(compiler) {
     compiler.hooks.compilation.tap('AddAttributePlugin', (compilation) => {
@@ -1056,7 +1056,7 @@ export default {
 
 以下示例会将所有 `<script>` 标签从 `<body>` 移到 `<head>`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const MoveTagsPlugin = {
   apply(compiler) {
     compiler.hooks.compilation.tap('MoveTagsPlugin', (compilation) => {
@@ -1106,7 +1106,7 @@ export default {
 
 以下示例会在 `<body>` 结尾添加 `Injected by plugin`。随后注入的标签会出现在这段文本之后，最终得到 `Injected by plugin<script defer src="main.js"></script></body>`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const InjectContentPlugin = {
   apply(compiler) {
     compiler.hooks.compilation.tap('InjectContentPlugin', (compilation) => {
@@ -1153,7 +1153,7 @@ export default {
 
 以下示例会在 `<body>` 结尾添加 `Injected by plugin`，最终顺序为 `<script defer src="main.js"></script>Injected by plugin</body>`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const InjectContentPlugin = {
   apply(compiler) {
     compiler.hooks.compilation.tap('InjectContentPlugin', (compilation) => {

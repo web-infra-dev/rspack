@@ -1376,11 +1376,31 @@ impl JavascriptParser<'_> {
     }
 
     self.member_expr_in_optional_chain = false;
-    self.walk_expression(object);
-    if expr.computed(ast)
-      && let PropertyKeyData::Expr(property) = ast.property_key_data(expr.property(ast))
+    self.walk_member_parts(expr, None);
+  }
+
+  #[inline]
+  fn walk_member_parts(&mut self, member: MemberExpression, call: Option<CallExpression>) {
+    let ast = self.ast.ast;
+    let object = member.object(ast);
+    if member.computed(ast)
+      && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
     {
-      self.walk_expression(property)
+      if self.namespace_keys.is_some()
+        && let Some(id) = object.as_identifier_reference(ast)
+        && let Some(key) = property.as_identifier_reference(ast)
+        && !member.optional(ast)
+        && call.is_none_or(|call| !call.optional(ast))
+      {
+        let previous = self.computed_member.replace((key, call.is_some()));
+        self.walk_identifier(id);
+        self.computed_member = previous;
+      } else {
+        self.walk_expression(object);
+      }
+      self.walk_expression(property);
+    } else {
+      self.walk_expression(object);
     }
   }
 
@@ -1769,12 +1789,7 @@ impl JavascriptParser<'_> {
     }
 
     if let Some(member) = callee_member {
-      self.walk_expression(member.object(ast));
-      if member.computed(ast)
-        && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
-      {
-        self.walk_expression(property);
-      }
+      self.walk_member_parts(member, Some(expr));
     } else {
       self.walk_expression(callee);
     }

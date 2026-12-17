@@ -1,5 +1,6 @@
-use std::{any::Any, ops::Deref, path::Path};
+use std::{any::Any, ops::Deref};
 
+use camino::Utf8Path as Path;
 use rkyv::{
   de::{ErasedPtr, Pooling, PoolingState},
   ser::{Sharing, sharing::SharingState},

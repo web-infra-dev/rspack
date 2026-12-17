@@ -28,6 +28,7 @@ pub struct ModuleReferenceOptions {
   pub ids: Vec<Atom>,
   pub call: bool,
   pub direct_import: bool,
+  pub this_free: bool,
   pub deferred_import: bool,
   pub asi_safe: Option<bool>,
   pub index: usize,
@@ -206,6 +207,9 @@ impl ConcatenationScope {
     if options.direct_import {
       module_ref.push_str("_directImport");
     }
+    if options.this_free {
+      module_ref.push_str("_thisFree");
+    }
     if options.deferred_import {
       module_ref.push_str("_deferredImport");
     }
@@ -213,8 +217,12 @@ impl ConcatenationScope {
       module_ref.push_str(if asi_safe { "_asiSafe1" } else { "_asiSafe0" });
     }
     module_ref.push_str("__._");
-    let entry = self.refs.entry(*module).or_default();
-    entry.insert(module_ref.clone(), options);
+    // Regular concatenation decodes references from the generated identifiers.
+    // Only the ESM library linker needs the reference map.
+    if self.collect_codegen_data {
+      let entry = self.refs.entry(*module).or_default();
+      entry.insert(module_ref.clone(), options);
+    }
 
     module_ref
   }
@@ -249,6 +257,12 @@ impl ConcatenationScope {
     } else {
       false
     };
+    let this_free = if let Some(stripped) = flags.strip_prefix("_thisFree") {
+      flags = stripped;
+      true
+    } else {
+      false
+    };
     let deferred_import = if let Some(stripped) = flags.strip_prefix("_deferredImport") {
       flags = stripped;
       true
@@ -275,6 +289,7 @@ impl ConcatenationScope {
       ids,
       call,
       direct_import,
+      this_free,
       deferred_import,
       asi_safe,
       index,
@@ -340,9 +355,13 @@ mod tests {
     };
 
     let module_ref = scope.create_module_reference(&referenced_module_id, options.clone());
+    assert!(scope.refs.is_empty());
 
-    let stored = scope
-      .refs
+    scope.enable_codegen_data_collection();
+    scope.create_module_reference(&referenced_module_id, options.clone());
+    let output = scope.take_codegen_data_output();
+    let stored = output
+      .refs()
       .get(&referenced_module_id)
       .and_then(|refs| refs.get(&module_ref))
       .expect("should store created module reference");

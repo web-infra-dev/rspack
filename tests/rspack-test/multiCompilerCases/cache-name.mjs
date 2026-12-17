@@ -1,6 +1,6 @@
 import path from "node:path";
 
-const cacheContext = path.join(import.meta.dirname, "../fixtures");
+const cacheContext = path.join(import.meta.dirname, "cache-name");
 
 /** @type {import('@rspack/test-tools').TMultiCompilerCaseConfig} */
 export default {

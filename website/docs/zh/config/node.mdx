@@ -33,7 +33,7 @@ import Attribution from '@components/Attribution';
 
 例如，禁用 `global` polyfill：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   node: {
     global: false,
@@ -63,7 +63,7 @@ export default {
 
 例如，不对 `__filename` 和 `import.meta.filename` 进行任何处理，在产物中保留原内容：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   node: {
     __filename: false,
@@ -73,7 +73,7 @@ export default {
 
 将 ESM 产物中的 `__filename` 和 `import.meta.filename` 替换为 `fileURLToPath(import.meta.url)`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   output: {
@@ -107,7 +107,7 @@ export default {
 
 例如，不对 `__dirname` 和 `import.meta.dirname` 进行任何处理，在产物中保留原内容：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   node: {
     __dirname: false,
@@ -117,7 +117,7 @@ export default {
 
 将 ESM 产物中的 `__dirname` 和 `import.meta.dirname` 替换为 `fileURLToPath(import.meta.url + "/..")`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   output: {
