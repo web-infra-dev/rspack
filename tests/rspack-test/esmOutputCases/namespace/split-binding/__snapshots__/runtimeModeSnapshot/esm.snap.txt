@@ -1,0 +1,40 @@
+```mjs title=main.mjs
+import { rspackRequire, definePropertyGetters, makeNamespaceObject } from "./runtime.mjs";
+import { value as dep_value, increment } from "./shared.mjs";
+import * as __rspack_external_fs from "fs";
+
+// NAMESPACE OBJECT: ./lib.js
+var lib_namespaceObject = {};
+makeNamespaceObject(lib_namespaceObject);
+definePropertyGetters(lib_namespaceObject, { 
+  increment: () => (increment),
+  marker: () => (marker),
+  promises: () => (__rspack_external_fs.promises),
+  value: () => (dep_value) });
+
+
+// fs-promises
+
+// ./lib.js
+
+const marker = 1;
+
+
+// ./index.js
+let value = 100;
+
+
+it("should resolve live namespace getters across chunks", async () => {
+  const mod = await import(/* webpackIgnore: true */ "./main.mjs");
+
+  const fs = await import(/* webpackIgnore: true */ "node:fs");
+  expect(mod.ns.promises).toBe(fs.promises);
+  expect(mod.ns.value).toBe(42);
+  mod.ns.increment();
+  expect(mod.ns.value).toBe(43);
+  expect(mod.value).toBe(100);
+});
+
+export { lib_namespaceObject as ns, value };
+
+```
