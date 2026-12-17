@@ -28,7 +28,10 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub(crate) enum EventOrigin {
-  Disk { appeared: bool },
+  Disk {
+    appeared: bool,
+    from_directory_link: bool,
+  },
   Linked(Option<std::time::SystemTime>),
   Injected,
   Scan,
@@ -59,6 +62,28 @@ enum ClassifiedEvent {
   },
 }
 
+// A recursive link watch can report children of directories the scan skipped.
+// An active parent already passed the scan filter. Only check the missing
+// part of the path, without holding a directory lock across the predicate.
+async fn ignored_link_ancestor(manager: &WatcherManager, path: &InternedPath) -> bool {
+  let mut unscanned = Vec::new();
+  for parent in path.ancestors().skip(1) {
+    if manager
+      .get(&InternedPath::from(parent))
+      .is_some_and(|dw| dw.nested_watching)
+    {
+      break;
+    }
+    unscanned.push(parent);
+  }
+  for parent in unscanned.into_iter().rev() {
+    if manager.is_ignored_path(parent).await {
+      return true;
+    }
+  }
+  false
+}
+
 /// Processes a single file system event directly against `WatcherManager`'s
 /// `DirectoryWatcher` graph.
 ///
@@ -76,9 +101,18 @@ pub(crate) async fn process_watch_event(
 ) -> Option<ResolvedEvents> {
   let path = &event.path;
   let kind = event.kind;
+  if let EventOrigin::Disk {
+    from_directory_link: true,
+    ..
+  } = origin
+    && !manager.has_no_ignored()
+    && ignored_link_ancestor(manager, path).await
+  {
+    return None;
+  }
   if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(path.as_ref()).await {
     // An exact directory ignore can still allow explicit files inside it.
-    let EventOrigin::Disk { appeared } = origin else {
+    let EventOrigin::Disk { appeared, .. } = origin else {
       return None;
     };
     if !manager.follow_symlinks
@@ -221,7 +255,7 @@ async fn process_accepted_event(
   disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
   retargeted_links: &[LogicalPath],
 ) -> Option<ResolvedEvents> {
-  let appeared = matches!(origin, EventOrigin::Disk { appeared: true })
+  let appeared = matches!(origin, EventOrigin::Disk { appeared: true, .. })
     || (matches!(origin, EventOrigin::Injected) && kind == FsEventKind::Create);
   let target = EventTarget::new(path);
   if matches!(origin, EventOrigin::Disk { .. }) && !is_relevant_disk_event(manager, &target) {

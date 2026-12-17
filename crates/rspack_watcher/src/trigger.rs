@@ -5,7 +5,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use crate::{
   FsEvent, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
-  disk_watcher::DiskWatcher,
+  disk_watcher::{DiskWatcher, RecursiveWatch},
   events::{EventOrigin, process_watch_event},
   paths::LogicalPath,
   subscriptions::AttachEvent,
@@ -30,6 +30,7 @@ pub(crate) type Trigger = EventTrigger<RecommendedAnalyzer>;
 /// JS `ignored` predicates or disk `lstat`s never stall the kernel reader thread
 /// (`IN_Q_OVERFLOW` on Linux).
 pub(crate) struct EventTrigger<A> {
+  pub(crate) recursive: Option<Arc<RecursiveWatch>>,
   pending: UnboundedSender<TriggerMessage>,
   pub(crate) analyzer: Arc<A>,
 }
@@ -43,6 +44,9 @@ impl<A: Analyzer> EventTrigger<A> {
     let (pending, mut incoming) = unbounded_channel::<TriggerMessage>();
     let analyzer = Arc::new(A::default());
     let processor_analyzer = Arc::clone(&analyzer);
+    let recursive =
+      (!crate::USE_DIRECTORY_WATCHES && manager.follow_symlinks && disk_watcher.is_some())
+        .then(|| Arc::new(RecursiveWatch::new(&manager)));
 
     crate::spawn_current_thread_runtime(
       "rspack-fs-event-filter",
@@ -92,7 +96,11 @@ impl<A: Analyzer> EventTrigger<A> {
       }),
     );
 
-    Self { pending, analyzer }
+    Self {
+      pending,
+      analyzer,
+      recursive,
+    }
   }
 
   /// Queues an explicit event from `FsWatcher::trigger_event` without blocking.
@@ -107,10 +115,13 @@ impl<A: Analyzer> EventTrigger<A> {
 
   /// Queues a raw OS watcher event, preserving whether the OS reported a
   /// creation or rename into place.
-  pub(crate) fn on_disk_event(&self, event: FsEvent, appeared: bool) {
+  pub(crate) fn on_disk_event(&self, event: FsEvent, appeared: bool, from_directory_link: bool) {
     let _ = self.pending.send(TriggerMessage::Event {
       event,
-      origin: EventOrigin::Disk { appeared },
+      origin: EventOrigin::Disk {
+        appeared,
+        from_directory_link,
+      },
       retargeted_links: Box::default(),
     });
   }

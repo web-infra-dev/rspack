@@ -36,3 +36,16 @@ workspace = true
 
 [lib]
 doctest = false
+
+# Run the context link regression with and without the testing feature.
+[[test]]
+name = "context_directory_symlinks"
+path = "../rspack_watcher_testing/tests/context_directory_symlinks.rs"
+
+[[test]]
+name = "macos_directory_link_watches"
+path = "../rspack_watcher_testing/tests/macos/directory_link_watches.rs"
+
+[[test]]
+name = "macos_directory_link_roots"
+path = "../rspack_watcher_testing/tests/macos/directory_link_roots.rs"

@@ -1,5 +1,6 @@
 mod analyzer;
 mod context_links;
+mod directory_links;
 mod directory_watcher;
 mod disk_watcher;
 mod events;
