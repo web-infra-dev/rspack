@@ -5,7 +5,6 @@ use crate::{AsyncDependenciesBlockIdentifierMap, ChunkGroupUkey, ChunkUkey, Modu
 
 pub mod chunk_graph_chunk;
 pub mod chunk_graph_module;
-mod narrow_chunk_loading;
 pub use chunk_graph_chunk::{ChunkGraphChunk, ChunkIdMap, ChunkSizeOptions, IndexChunkIdMap};
 pub use chunk_graph_module::{ChunkGraphModule, ModuleId, ModuleIdMap};
 
@@ -23,6 +22,17 @@ pub struct ChunkGraph {
 }
 
 impl ChunkGraph {
+  pub fn block_chunk_groups(&self) -> &AsyncDependenciesBlockIdentifierMap<ChunkGroupUkey> {
+    &self.block_to_chunk_group_ukey
+  }
+
+  pub fn set_block_loading_chunks(
+    &mut self,
+    plans: AsyncDependenciesBlockIdentifierMap<Vec<ChunkUkey>>,
+  ) {
+    self.block_loading_chunks = plans;
+  }
+
   pub fn is_entry_module(&self, module_id: &ModuleIdentifier) -> bool {
     let cgm = self.expect_chunk_graph_module(*module_id);
     !cgm.entry_in_chunks.is_empty()

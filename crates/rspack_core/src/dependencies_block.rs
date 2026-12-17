@@ -295,7 +295,13 @@ impl AsyncDependenciesBlock {
       .chunk_graph
       .block_loading_chunks
       .get(&self.id)
-      .map(|keys| keys.iter().map(|key| graph.chunk_by_ukey.expect_get(key)))
+      .map(|keys| {
+        // The plan is computed before chunk IDs are assigned.
+        keys
+          .iter()
+          .map(|key| graph.chunk_by_ukey.expect_get(key))
+          .filter(|chunk| chunk.id().is_some())
+      })
   }
 
   pub fn update_hash(
