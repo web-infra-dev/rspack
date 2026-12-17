@@ -8,7 +8,7 @@ use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap, InternedPathSet};
 #[cfg(test)]
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
-use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
+use crate::{FsEvent, FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
 
 #[derive(PartialEq, Eq)]
 enum WatchState {
@@ -259,7 +259,7 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::EventTrigger<impl An
     if !matches!(event.kind, EventKind::Modify(ModifyKind::Data(_))) {
       trigger.analyzer.invalidate_path(&path);
     }
-    trigger.on_disk_event(&path, kind, appeared);
+    trigger.on_disk_event(FsEvent::new(path, kind), appeared);
   }
 }
 

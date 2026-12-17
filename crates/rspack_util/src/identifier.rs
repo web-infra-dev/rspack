@@ -89,6 +89,52 @@ fn is_windows_absolute_path(path: &str) -> bool {
 }
 
 #[inline]
+fn relative_to_context_fast<'a>(context: &str, path: &'a str) -> Option<&'a str> {
+  // On Windows a leading slash can be root-relative and '\' is a separator.
+  if !cfg!(unix) {
+    return None;
+  }
+  let context = context.as_bytes();
+  let path_bytes = path.as_bytes();
+  if context.first() != Some(&b'/') || path_bytes.first() != Some(&b'/') {
+    return None;
+  }
+  let context_len = context
+    .iter()
+    .rposition(|&byte| byte != b'/')
+    .map_or(0, |index| index + 1);
+  let context = &context[..context_len];
+  let rest = path_bytes.strip_prefix(context)?;
+  if rest.is_empty() {
+    return Some(&path[path_bytes.len()..]);
+  }
+  if rest.first() != Some(&b'/') {
+    return None;
+  }
+  let relative_start = path_bytes.len() - rest.len() + 1;
+  if relative_start >= path_bytes.len() {
+    return None;
+  }
+  let relative_bytes = &path_bytes[relative_start..];
+  let mut segment_start = 0;
+  let mut index = 0;
+  while index <= relative_bytes.len() {
+    if index == relative_bytes.len() || relative_bytes[index] == b'/' {
+      let segment = &relative_bytes[segment_start..index];
+      if segment.is_empty()
+        || (segment.len() == 1 && segment[0] == b'.')
+        || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
+      {
+        return None;
+      }
+      segment_start = index + 1;
+    }
+    index += 1;
+  }
+  Some(&path[relative_start..])
+}
+
+#[inline]
 fn push_relative_path_to_request(rel: &str, out: &mut String) {
   if rel.is_empty() {
     out.push_str("./.");
@@ -123,8 +169,14 @@ pub fn push_absolute_to_request(context: &str, maybe_absolute_path: &str, out: &
 
   if maybe_absolute_path.starts_with('/') {
     let (maybe_absolute_resource, query_part) = split_at_query_mark(maybe_absolute_path);
-    let tmp = Utf8Path::new(maybe_absolute_resource).relative(context);
-    push_relative_path_to_request(tmp.as_str(), out);
+    let relative_resource = relative_to_context_fast(context, maybe_absolute_resource);
+    match relative_resource {
+      Some(relative_resource) => push_relative_path_to_request(relative_resource, out),
+      None => {
+        let tmp = Utf8Path::new(maybe_absolute_resource).relative(context);
+        push_relative_path_to_request(tmp.as_str(), out);
+      }
+    }
     if let Some(query_part) = query_part {
       out.push_str(query_part);
     }

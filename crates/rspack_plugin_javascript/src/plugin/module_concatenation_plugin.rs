@@ -445,6 +445,7 @@ pub struct ModuleConcatenationPlugin {
 pub struct RuntimeIdentifierCache<T> {
   no_runtime_map: IdentifierMap<T>,
   runtime_map: RuntimeSpecMap<IdentifierMap<T>>,
+  first_runtime_capacity: usize,
 }
 
 struct ModuleGraphArtifacts<'a> {
@@ -500,12 +501,22 @@ impl RootSearchScratch {
 }
 
 impl<T> RuntimeIdentifierCache<T> {
+  fn with_capacity(first_runtime_capacity: usize) -> Self {
+    Self {
+      no_runtime_map: IdentifierMap::default(),
+      runtime_map: RuntimeSpecMap::new(),
+      first_runtime_capacity,
+    }
+  }
+
   fn insert(&mut self, module: ModuleIdentifier, runtime: Option<&RuntimeSpec>, value: T) {
     if let Some(runtime) = runtime {
       if let Some(map) = self.runtime_map.get_mut(runtime) {
         map.insert(module, value);
       } else {
-        let mut map = IdentifierMap::with_capacity_and_hasher(1, Default::default());
+        // Reserve for the common single-runtime case only once across all entries.
+        let capacity = std::mem::take(&mut self.first_runtime_capacity);
+        let mut map = IdentifierMap::with_capacity_and_hasher(capacity, Default::default());
         map.insert(module, value);
         self.runtime_map.set(runtime.clone(), map);
       }
@@ -817,16 +828,10 @@ impl ModuleConcatenationPlugin {
       }
     }
 
+    // try_to_add reports the first importer that fails, so traversal order is observable.
+    modules.sort_unstable_by_key(|module| module.module_identifier);
     let modules: Arc<[CachedIncomingModule]> = Arc::from(modules);
-    let mut module_identifiers = modules
-      .iter()
-      .map(|incoming_module| incoming_module.module_identifier)
-      .collect::<Vec<_>>();
-    module_identifiers.sort_unstable();
-    Ok(CachedIncomingModules {
-      modules,
-      module_identifiers: Arc::from(module_identifiers),
-    })
+    Ok(CachedIncomingModules { modules })
   }
 
   fn try_to_add(
@@ -985,7 +990,11 @@ impl ModuleConcatenationPlugin {
 
     config.add(*module_id);
 
-    for origin_module in incoming_modules.module_identifiers.iter() {
+    for origin_module in incoming_modules
+      .modules
+      .iter()
+      .map(|incoming_module| &incoming_module.module_identifier)
+    {
       if let Some(problem) = Self::try_to_add(context, state, config, origin_module, false) {
         if let Some(backup) = &backup {
           config.rollback(*backup);
@@ -1245,12 +1254,6 @@ impl ModuleConcatenationPlugin {
     let start = logger.time("find modules to concatenate");
     let mut concat_configurations: Vec<ConcatConfiguration> = Vec::new();
     let mut used_as_inner: IdentifierSet = IdentifierSet::default();
-    let mut imports_cache = RuntimeIdentifierCache::<Arc<[ModuleIdentifier]>>::default();
-    // Incoming activity depends on runtime, while chunk compatibility remains root-specific.
-    let mut incoming_modules_cache = RuntimeIdentifierCache {
-      no_runtime_map: IdentifierMap::default(),
-      runtime_map: Default::default(),
-    };
     let mut root_search_scratch = RootSearchScratch::default();
 
     let module_graph = compilation.get_module_graph();
@@ -1332,7 +1335,15 @@ impl ModuleConcatenationPlugin {
           .module_graph_module_by_identifier(&module_id)
           .expect("should have mgm")
           .incoming_connections();
-        let mut incomings = IncomingConnections::default();
+        // Most imports contribute two connections, but many specifiers can share one origin.
+        let estimated_origins = incoming_connection_ids.len().div_ceil(2).min(8);
+        let mut incomings = IncomingConnections {
+          from_non_modules: Vec::new(),
+          from_modules: IdentifierMap::with_capacity_and_hasher(
+            estimated_origins,
+            Default::default(),
+          ),
+        };
         for connection_id in incoming_connection_ids {
           let connection = module_graph
             .connection_by_id(connection_id)
@@ -1376,6 +1387,11 @@ impl ModuleConcatenationPlugin {
       Default::default(),
     );
     modules_without_runtime_cache.extend(modules_without_runtime_cache_entries);
+    let cache_capacity = modules_without_runtime_cache.len();
+    let mut imports_cache =
+      RuntimeIdentifierCache::<Arc<[ModuleIdentifier]>>::with_capacity(cache_capacity);
+    // Incoming activity depends on runtime, while chunk compatibility remains root-specific.
+    let mut incoming_modules_cache = RuntimeIdentifierCache::with_capacity(cache_capacity);
     for current_root in relevant_modules.iter() {
       if used_as_inner.contains(current_root) {
         continue;
@@ -1796,7 +1812,6 @@ impl RuntimeDependentBailout {
 #[derive(Debug, Clone)]
 struct CachedIncomingModules {
   modules: Arc<[CachedIncomingModule]>,
-  module_identifiers: Arc<[ModuleIdentifier]>,
 }
 
 #[derive(Debug)]
