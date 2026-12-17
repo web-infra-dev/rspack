@@ -26,8 +26,8 @@ export function applyLimits(options: RspackOptionsNormalized, logger?: Logger) {
   // chunk rendering is handled by EsmLibraryPlugin
   options.output.chunkFormat = false;
 
-  // mark output is module
-  options.output.module = true;
+  // IIFE output runs as a classic script.
+  options.output.module = !options.output.iife;
 
   if (options.output.chunkLoading && options.output.chunkLoading !== 'import') {
     options.output.chunkLoading = 'import';

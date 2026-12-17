@@ -1152,7 +1152,7 @@ export default {
 
 If a module is loaded only on demand with `import()`, Rspack splits it into a separate ESM chunk by default. The generated code loads that chunk with native `import()`.
 
-When [`output.iife`](#outputiife) is explicitly enabled, Rspack wraps the bundle in an IIFE and omits public entry exports. Set `output.asyncChunks: false` to include dynamic dependencies in the same bundle while preserving deferred execution. Top-level `await` and output requiring static ESM imports or re-exports are not supported in this mode.
+When [`output.iife`](#outputiife) is enabled, Rspack wraps the bundle in an IIFE and omits the entry's public exports.
 
 To keep the source directory structure in the output, configure [`output.library.preserveModules`](#outputlibrarypreservemodules).
 

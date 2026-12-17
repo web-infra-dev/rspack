@@ -226,8 +226,11 @@ impl DynamicImportDependencyTemplate {
       );
     };
 
+    // Like Rslib, keep import() native in IIFEs even when a static import of
+    // the same external reads a global or uses require().
     if let Some(external_module) = ref_module.downcast_ref::<ExternalModule>()
-      && matches!(external_module.resolve_external_type(), "import" | "module")
+      && (code_generatable_context.compilation.options.output.iife
+        || matches!(external_module.resolve_external_type(), "import" | "module"))
     {
       // `render_dyn_import_external_module` is phase-aware (it emits
       // `import.source(...)` / `import.defer(...)` for the matching phase), so

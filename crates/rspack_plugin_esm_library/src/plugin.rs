@@ -55,7 +55,7 @@ use crate::{
     },
     dyn_import::DynamicImportDependencyTemplate,
   },
-  esm_lib_parser_plugin::EsmLibParserPlugin,
+  esm_lib_parser_plugin::{EsmLibParserPlugin, IifeParserPlugin},
   optimize_chunks::{
     analyze_dyn_import_targets, assign_dyn_import_chunk_short_names, ensure_entry_exports,
     extract_tla_shared_modules, mark_facade_chunks, optimize_runtime_chunks,
@@ -145,6 +145,13 @@ impl EsmLibraryPlugin {
         .get_incoming_connections(module_identifier)
         .map(|conn| module_graph.dependency_by_id(&conn.dependency_id))
         .any(|dep| {
+          // Only inlined modules need a factory. External import() stays native.
+          if compilation.options.output.iife
+            && matches!(dep.dependency_type(), DependencyType::DynamicImport)
+            && !module.is::<ExternalModule>()
+          {
+            return true;
+          }
           !is_esm_dep_like(dep)
             && !matches!(
               (dep.dependency_type(), dep.url_mode()),
@@ -156,9 +163,6 @@ impl EsmLibraryPlugin {
                 Some(JavascriptParserUrl::NewUrlRelative)
               )
             )
-            // Inlining a dynamic dependency into an IIFE must not execute it eagerly.
-            || (compilation.options.output.iife
-              && matches!(dep.dependency_type(), DependencyType::DynamicImport))
         })
       {
         logger.debug(format!(
@@ -404,6 +408,7 @@ async fn finish_modules(
   Ok(())
 }
 
+// Only registered for IIFEs. The wrapper also depends on arrow function support.
 #[plugin_hook(CompilationChunkHash for EsmLibraryPlugin)]
 async fn chunk_hash(
   &self,
@@ -411,9 +416,8 @@ async fn chunk_hash(
   _chunk_ukey: &ChunkUkey,
   hasher: &mut RspackHasher,
 ) -> Result<()> {
-  if compilation.options.output.iife {
-    compilation.options.output.iife.hash(hasher);
-  }
+  let output = &compilation.options.output;
+  (output.iife, output.environment.supports_arrow_function()).hash(hasher);
   Ok(())
 }
 
@@ -752,6 +756,21 @@ async fn parse(
   Ok(())
 }
 
+#[plugin_hook(NormalModuleFactoryParser for EsmLibraryPlugin)]
+async fn parse_iife(
+  &self,
+  module_type: &ModuleType,
+  parser: &mut Box<dyn ParserAndGenerator>,
+  _parser_options: Option<&ParserOptions>,
+) -> Result<()> {
+  if module_type.is_js_like()
+    && let Some(parser) = parser.downcast_mut::<JavaScriptParserAndGenerator>()
+  {
+    parser.add_parser_plugin(Box::<IifeParserPlugin>::default());
+  }
+  Ok(())
+}
+
 #[plugin_hook(NormalModuleFactoryAfterFactorize for EsmLibraryPlugin)]
 async fn after_factorize(
   &self,
@@ -759,8 +778,25 @@ async fn after_factorize(
   module: &mut BoxModule,
 ) -> Result<()> {
   // Check if this is an external module using the existing downcast helper
-  if let Some(external_module) = module.downcast_mut::<ExternalModule>()
-    && external_module.resolve_external_type() == "module"
+  let Some(external_module) = module.downcast_mut::<ExternalModule>() else {
+    return Ok(());
+  };
+  if data.build_context.compiler_options.output.iife {
+    if external_module.try_get_request().is_none() {
+      return Err(rspack_error::error!(
+        "External '{}' has no request for type '{}' in modern-module IIFE output",
+        external_module.user_request(),
+        external_module.get_external_type()
+      ));
+    }
+    // Avoid static imports (including createRequire) while keeping import() native.
+    if matches!(
+      external_module.resolve_external_type(),
+      "module" | "node-commonjs"
+    ) {
+      external_module.set_external_type("commonjs-import".into());
+    }
+  } else if external_module.resolve_external_type() == "module"
     && (external_module.get_external_type() != "modern-module"
       || data
         .dependencies
@@ -909,7 +945,6 @@ async fn optimize_dependencies(
 impl Plugin for EsmLibraryPlugin {
   fn apply(&self, ctx: &mut ApplyContext) -> Result<()> {
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
-    ctx.compilation_hooks.chunk_hash.tap(chunk_hash::new(self));
 
     ctx
       .compilation_hooks
@@ -970,6 +1005,14 @@ impl Plugin for EsmLibraryPlugin {
       .compilation_hooks
       .optimize_chunk_modules
       .tap(optimize_chunk_modules::new(self));
+
+    if ctx.compiler_options.output.iife {
+      ctx.compilation_hooks.chunk_hash.tap(chunk_hash::new(self));
+      ctx
+        .normal_module_factory_hooks
+        .parser
+        .tap(parse_iife::new(self));
+    }
 
     ctx.normal_module_factory_hooks.parser.tap(parse::new(self));
     ctx

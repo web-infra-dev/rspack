@@ -1,25 +1,57 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { format } from 'node:util';
+import { createContext, runInContext } from 'node:vm';
 
 for (const variant of ['unminified', 'minified']) {
+  const run = (entry, globals = {}) => {
+    const source = readFileSync(join(__TEST_DIST_PATH__, variant, `${entry}.mjs`), 'utf8');
+    const context = createContext(globals);
+    runInContext(source, context, {
+      importModuleDynamically: (request) => import(/* webpackIgnore: true */ request),
+    });
+    return context;
+  };
+
   it(`runs each ${variant} IIFE entry once without exposing mount`, () => {
     for (const entry of ['main', 'commonjs']) {
-      const source = readFileSync(join(__TEST_DIST_PATH__, variant, `${entry}.mjs`), 'utf8');
-      const context = { mountCount: 0 };
-      runInNewContext(source, context);
-      expect(context.mountCount).toBe(1);
-      expect(context.mount).toBeUndefined();
+      const context = run(entry, { mountCount: 0 });
+      expect(context).toEqual({ mountCount: 1 });
+      expect(runInContext('typeof mount', context)).toBe('undefined');
     }
   });
+
   it(`keeps ${variant} dynamic dependencies lazy in the same IIFE`, async () => {
-    const source = readFileSync(join(__TEST_DIST_PATH__, variant, 'dynamic.mjs'), 'utf8');
-    const context = { order: [] };
-    runInNewContext(source, context);
+    const context = run('dynamic', { order: [] });
     expect(context.order).toEqual(['before', 'after']);
-    await context.done;
-    expect(context.order).toEqual(['before', 'after', 'dep', 'then']);
-    expect(context.result).toEqual([42, 42]);
+    const [first, second] = await context.done;
+    expect(context.order).toEqual(['before', 'after', 'dep']);
+    expect(first.value).toBe(42);
+    expect(second).toBe(first);
+  });
+
+  it(`keeps import() native for ${variant} externals`, async () => {
+    const context = run('external', {
+      'node:fs': { readFileSync: 'global' },
+      require: (name) => ({ value: name }),
+    });
+    expect(context.result).toEqual(['node:path', 'global']);
+    const [external, shared, lazy] = await context.done;
+    expect(external.join).toBe(join);
+    expect(shared.readFileSync).toBe(readFileSync);
+    expect(lazy.format).toBe(format);
+  });
+
+  it(`provides one import.meta object per module in the ${variant} script`, () => {
+    const context = run('meta', { key: 'custom' });
+    expect(context.result).toStrictEqual({
+      value: 42,
+      same: true,
+      other: undefined,
+      url: undefined,
+      mode: 'test',
+      local: 7,
+    });
   });
 }
 

@@ -4,11 +4,11 @@ use std::{borrow::Cow, sync::Arc};
 
 use rspack_collections::IdentifierIndexSet;
 use rspack_core::{
-  AssetInfo, Chunk, ChunkGraph, ChunkGroup, ChunkRenderContext, ChunkUkey,
-  CodeGenerationDataPreservedAssetImport, Compilation, ConcatenatedModuleInfo, InitFragment,
-  InitFragmentKey, ModuleGraph, ModuleIdentifier, PathData, PathInfo, RuntimeCodeTemplate,
-  RuntimeGlobals, RuntimeVariable, SourceType, export_name, get_js_chunk_filename_template,
-  get_undo_path, render_init_fragments,
+  AssetInfo, Chunk, ChunkGraph, ChunkGroup, ChunkLoading, ChunkLoadingType, ChunkRenderContext,
+  ChunkUkey, CodeGenerationDataPreservedAssetImport, Compilation, ConcatenatedModuleInfo,
+  ExternalModule, InitFragment, InitFragmentKey, ModuleIdentifier, PathData, PathInfo,
+  RuntimeCodeTemplate, RuntimeGlobals, RuntimeVariable, SourceType, export_name,
+  get_js_chunk_filename_template, get_undo_path, render_init_fragments,
   rspack_sources::{BoxSource, ConcatSource, RawStringSource, ReplaceSource, Source, SourceExt},
 };
 use rspack_error::Result;
@@ -153,19 +153,6 @@ impl EsmLibraryPlugin {
     let chunk_link = &chunk_link_guard[chunk_ukey];
     let iife = compilation.options.output.iife;
 
-    if iife
-      && compilation
-        .build_chunk_graph_artifact
-        .chunk_graph
-        .get_chunk_modules_identifier(chunk_ukey)
-        .iter()
-        .any(|module| ModuleGraph::is_async(&compilation.async_modules_artifact, module))
-    {
-      return Err(rspack_error::error!(
-        "Top-level await is not supported with modern-module IIFE output"
-      ));
-    }
-
     let mut chunk_init_fragments: Vec<Box<dyn InitFragment + 'static>> =
       chunk_link.init_fragments.clone();
 
@@ -188,7 +175,7 @@ impl EsmLibraryPlugin {
       &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
     );
 
-    asset_info.set_javascript_module(true);
+    asset_info.set_javascript_module(!iife);
 
     let output_path = compilation
       .get_path_with_info(
@@ -723,41 +710,74 @@ var {} = {{}};
       import_source.add(RawStringSource::from_static("\n"));
     }
 
-    if iife
-      && (import_source.size() > 0
-        || !chunk_link.re_exports().is_empty()
-        || !chunk_link.raw_star_exports.is_empty()
-        || !export_specifiers.is_empty()
-        || chunk_init_fragments
-          .iter()
-          .any(|fragment| matches!(fragment.key(), InitFragmentKey::ModuleExternal(_))))
-    {
-      return Err(rspack_error::error!(
-        "Static ESM imports and exports are not supported with modern-module IIFE output"
-      ));
-    }
-
     // render init fragments
     let mut final_source = ConcatSource::default();
     if let Some(hashbang) = &chunk_link.hashbang {
       final_source.add(RawStringSource::from(hashbang.clone()));
     }
+
     if iife {
-      final_source.add(RawStringSource::from_static(
-        if compilation
-          .options
-          .output
-          .environment
-          .supports_arrow_function()
-        {
-          "(() => {\n"
-        } else {
-          "(function() {\n"
-        },
-      ));
+      let output = &compilation.options.output;
+      let graph = &compilation.build_chunk_graph_artifact;
+      // The module chunk loader otherwise derives its base URI from import.meta.url.
+      if runtime_requirements.contains(RuntimeGlobals::BASE_URI)
+        && output.import_meta_name == "import.meta"
+        && rspack_plugin_runtime::is_enabled_for_chunk(
+          chunk_ukey,
+          &ChunkLoading::Enable(ChunkLoadingType::Import),
+          compilation,
+        )
+        && chunk
+          .get_entry_options(&graph.chunk_group_by_ukey)
+          .is_none_or(|entry| entry.base_uri.is_none())
+      {
+        return Err(rspack_error::error!(
+          "Cannot use import.meta.url as the runtime base URI in modern-module IIFE output. Set the entry's baseUri explicitly."
+        ));
+      }
+      // An import() external is async but doesn't require a top-level await.
+      if graph
+        .chunk_graph
+        .get_chunk_modules_identifier(chunk_ukey)
+        .intersection(&compilation.async_modules_artifact)
+        .any(|id| {
+          module_graph
+            .module_by_identifier(id)
+            .is_some_and(|m| !m.is::<ExternalModule>())
+        })
+      {
+        return Err(rspack_error::error!(
+          "Top-level await is not supported with modern-module IIFE output"
+        ));
+      }
+      // Entry exports are emitted later and can be skipped.
+      // Static imports, re-exports and runtime exports already collected here
+      // connect chunks or externals and cannot go inside a function.
+      if import_source.size() > 0
+        || re_export_source.size() > 0
+        || !export_specifiers.is_empty()
+        || chunk_init_fragments
+          .iter()
+          .any(|fragment| matches!(fragment.key(), InitFragmentKey::ModuleExternal(_)))
+      {
+        return Err(rspack_error::error!(
+          "Static ESM imports and exports are not supported with modern-module IIFE output"
+        ));
+      }
+
+      // Keep the hashbang first in the file and directives first in the function.
+      let start = if output.environment.supports_arrow_function() {
+        "(() => {\n"
+      } else {
+        "(function() {\n"
+      };
+      final_source.add(RawStringSource::from_static(start));
     }
+
     for directive in &chunk_link.directives {
-      final_source.add(RawStringSource::from(format!("{directive}\n")));
+      // A script body starting with '(' or '[' would continue the directive.
+      let end = if iife { ";\n" } else { "\n" };
+      final_source.add(RawStringSource::from(format!("{directive}{end}")));
     }
     final_source.add(import_source.boxed());
     final_source.add(render_init_fragments(
@@ -771,81 +791,80 @@ var {} = {{}};
       &mut ChunkRenderContext {},
     )?);
 
-    let mut exports = chunk_link.exports().iter().collect::<Vec<_>>();
-    exports.sort_by(|a, b| a.0.cmp(b.0));
-    for decl_before_export in chunk_link.decl_before_exports.iter() {
-      final_source.add(RawStringSource::from(decl_before_export.clone()));
-    }
+    if !iife {
+      let mut exports = chunk_link.exports().iter().collect::<Vec<_>>();
+      exports.sort_by(|a, b| a.0.cmp(b.0));
+      for decl_before_export in chunk_link.decl_before_exports.iter() {
+        final_source.add(RawStringSource::from(decl_before_export.clone()));
+      }
 
-    for (raw_symbol, exports) in exports {
-      let mut exports = exports.iter().collect::<Vec<_>>();
-      exports.sort_unstable();
-      for exported_name in exports {
-        let is_default = exported_name == "default";
+      for (raw_symbol, exports) in exports {
+        let mut exports = exports.iter().collect::<Vec<_>>();
+        exports.sort_unstable();
+        for exported_name in exports {
+          let is_default = exported_name == "default";
 
-        if is_default {
-          if export_default.is_none() {
-            export_default = Some(raw_symbol);
-          } else {
-            // multiple export default
+          if is_default {
+            if export_default.is_none() {
+              export_default = Some(raw_symbol);
+            } else {
+              // multiple export default
+              export_specifiers.insert(Cow::Owned(
+                export_name(raw_symbol)
+                  .expect("should have export_name")
+                  .into_owned(),
+              ));
+            }
+          } else if raw_symbol == exported_name {
             export_specifiers.insert(Cow::Owned(
               export_name(raw_symbol)
                 .expect("should have export_name")
                 .into_owned(),
             ));
+          } else {
+            let raw_symbol_name = export_name(raw_symbol).expect("should have export_name");
+            let exported_name_str = export_name(exported_name).expect("should have export_name");
+            export_specifiers.insert(Cow::Owned(format!(
+              "{raw_symbol_name} as {exported_name_str}"
+            )));
           }
-        } else if raw_symbol == exported_name {
-          export_specifiers.insert(Cow::Owned(
-            export_name(raw_symbol)
-              .expect("should have export_name")
-              .into_owned(),
-          ));
-        } else {
-          let raw_symbol_name = export_name(raw_symbol).expect("should have export_name");
-          let exported_name_str = export_name(exported_name).expect("should have export_name");
-          export_specifiers.insert(Cow::Owned(format!(
-            "{raw_symbol_name} as {exported_name_str}"
-          )));
         }
       }
-    }
 
-    // Keep side-effect-only Node chunks explicitly in ESM form.
-    // We only emit `export {};` when the chunk would otherwise render no export syntax at all.
-    let should_render_empty_export = !iife
-      && compilation.platform.is_node()
-      && !runtime_mode_renderer.renders_inline_runtime_exports(compilation, chunk_ukey)
-      && export_specifiers.is_empty()
-      && chunk_link.raw_star_exports.is_empty()
-      && chunk_link.re_exports().is_empty()
-      && export_default.is_none();
+      // Keep side-effect-only Node chunks explicitly in ESM form.
+      // We only emit `export {};` when the chunk would otherwise render no export syntax at all.
+      let should_render_empty_export = compilation.platform.is_node()
+        && !runtime_mode_renderer.renders_inline_runtime_exports(compilation, chunk_ukey)
+        && export_specifiers.is_empty()
+        && chunk_link.raw_star_exports.is_empty()
+        && chunk_link.re_exports().is_empty()
+        && export_default.is_none();
 
-    if !iife && !export_specifiers.is_empty() {
-      let mut export_str = String::with_capacity(export_specifiers.len() * 20);
-      export_str.push_str("export { ");
-      for (i, s) in export_specifiers.iter().enumerate() {
-        if i > 0 {
-          export_str.push_str(", ");
+      if !export_specifiers.is_empty() {
+        let mut export_str = String::with_capacity(export_specifiers.len() * 20);
+        export_str.push_str("export { ");
+        for (i, s) in export_specifiers.iter().enumerate() {
+          if i > 0 {
+            export_str.push_str(", ");
+          }
+          export_str.push_str(s);
         }
-        export_str.push_str(s);
+        export_str.push_str(" };\n");
+        final_source.add(RawStringSource::from(export_str));
       }
-      export_str.push_str(" };\n");
-      final_source.add(RawStringSource::from(export_str));
-    }
 
-    final_source.add(re_export_source);
+      final_source.add(re_export_source);
 
-    if !iife && let Some(default_export) = export_default {
-      final_source.add(RawStringSource::from(format!(
-        "export default {default_export};\n",
-      )));
-    }
+      if let Some(default_export) = export_default {
+        final_source.add(RawStringSource::from(format!(
+          "export default {default_export};\n",
+        )));
+      }
 
-    if should_render_empty_export {
-      final_source.add(RawStringSource::from_static("export {};\n"));
-    }
-
-    if iife {
+      if should_render_empty_export {
+        final_source.add(RawStringSource::from_static("export {};\n"));
+      }
+    } else {
       final_source.add(RawStringSource::from_static("})();\n"));
     }
 

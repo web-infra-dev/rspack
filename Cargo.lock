@@ -4909,6 +4909,7 @@ dependencies = [
  "rspack_tracing",
  "rspack_util",
  "serde_json",
+ "swc_next_ecma_ast",
  "tokio",
 ]
 

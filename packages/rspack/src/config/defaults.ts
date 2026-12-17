@@ -748,11 +748,25 @@ const applyOutputDefaults = (
         enabledLibraryTypes.push(desc.library.type);
       }
     });
-    if (enabledLibraryTypes.includes('modern-module')) {
+    if (!output.iife && enabledLibraryTypes.includes('modern-module')) {
       applyLimits(options);
     }
     return enabledLibraryTypes;
   });
+  if (output.enabledLibraryTypes!.includes('modern-module')) {
+    D(output, 'iife', false);
+    if (output.iife) {
+      // Handle IIFE after resolving the list since explicit types skip the factory.
+      applyLimits(options);
+      D(output, 'asyncChunks', false);
+      D(options, 'externalsType', 'module-import');
+      // URL and Worker parsing would reintroduce import.meta.url in the runtime.
+      const javascript = (options.module.parser.javascript ??= {});
+      D(javascript, 'importMeta', false);
+      D(javascript, 'url', false);
+      D(javascript, 'worker', false);
+    }
+  }
   D(
     output,
     'module',

@@ -1,3 +1,1 @@
-export const mount = () => ++globalThis.mountCount;
-await 0;
-mount();
+export const value = await Promise.resolve(42);
