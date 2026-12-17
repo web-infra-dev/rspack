@@ -2837,7 +2837,7 @@ pub fn get_cached_readable_identifier(
 ) -> String {
   module_static_cache.cached_readable_identifier((*mid, None), || {
     let module = mg.module_by_identifier(mid).expect("should have module");
-    module.readable_identifier(compilation_context).to_string()
+    module.readable_identifier(compilation_context).into_owned()
   })
 }
 
