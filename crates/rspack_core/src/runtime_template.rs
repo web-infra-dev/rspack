@@ -985,6 +985,44 @@ impl ModuleCodeTemplate {
     self.runtime_globals_render_mode
   }
 
+  // A literal __proto__ key sets the prototype even when quoted. An ES5
+  // accessor also creates an enumerable own property on the definition table.
+  pub fn push_export_property<'a>(
+    &self,
+    out: &mut String,
+    key: &str,
+    value: impl IntoIterator<Item = &'a str>,
+  ) -> Result<()> {
+    if key == "__proto__" {
+      if self
+        .compiler_options
+        .output
+        .environment
+        .supports_computed_property()
+      {
+        out.push_str(r#"["__proto__"]: "#);
+      } else {
+        out.push_str("get __proto__() { return ");
+        out.extend(value);
+        out.push_str("; }");
+        return Ok(());
+      }
+    } else {
+      out.push_str(&crate::property_name(key)?);
+      out.push_str(": ");
+    }
+    out.extend(value);
+    Ok(())
+  }
+
+  pub fn export_getter(&self, key: &str, value: &str) -> String {
+    let mut out = String::from("\n  ");
+    self
+      .push_export_property(&mut out, key, self.returning_function_parts(value, ""))
+      .expect("should render export property");
+    out
+  }
+
   pub fn returning_function(&self, return_value: &str, args: &str) -> String {
     self.returning_function_parts(return_value, args).concat()
   }

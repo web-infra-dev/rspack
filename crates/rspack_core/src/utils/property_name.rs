@@ -74,11 +74,6 @@ pub(super) fn is_safe_identifier(name: &str) -> bool {
 }
 
 pub fn property_name(prop: &str) -> Result<Cow<'_, str>> {
-  // A literal __proto__ key sets the prototype, even when quoted. A
-  // computed key defines an own property like any other export name.
-  if prop == "__proto__" {
-    return Ok(Cow::Borrowed(r#"["__proto__"]"#));
-  }
   if is_safe_identifier(prop) && !RESERVED_IDENTIFIER.contains(prop) {
     Ok(Cow::from(prop))
   } else {

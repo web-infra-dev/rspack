@@ -20,7 +20,7 @@ use rustc_hash::FxHasher;
 
 use crate::{
   ExportsArgument, GenerateContext, ModuleCodeTemplate, RuntimeCondition, RuntimeGlobals,
-  merge_runtime, property_name,
+  merge_runtime,
 };
 
 pub struct InitFragmentContents {
@@ -550,13 +550,15 @@ impl InitFragment for ESMExportInitFragment {
         content.push(',');
       }
       content.push_str("\n  ");
-      content.push_str(&property_name(key)?);
-      content.push_str(": ");
       let (ESMExportBinding::Getter(value) | ESMExportBinding::Value(value)) = binding;
       if i < getter_count {
-        content.extend(runtime_template.returning_function_parts(value, ""));
+        runtime_template.push_export_property(
+          &mut content,
+          key,
+          runtime_template.returning_function_parts(value, ""),
+        )?;
       } else {
-        content.push_str(value);
+        runtime_template.push_export_property(&mut content, key, [value.as_str()])?;
       }
     }
     content.push_str("\n});\n");
