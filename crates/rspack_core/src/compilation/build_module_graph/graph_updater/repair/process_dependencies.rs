@@ -4,9 +4,8 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::{TaskContext, context::SharedTaskContext, factorize::FactorizeTask};
 use crate::{
-  ContextDependency, DependencyId, DependencyRef, Module, ModuleIdentifier, ModuleRef,
-  NormalModule,
-  utils::task_loop::{Task, TaskResult, TaskType},
+  ContextDependency, DependencyId, DependencyRef, ModuleIdentifier, ModuleRef,
+  utils::task_loop::{Children, Task, TaskResult, TaskType},
 };
 
 #[derive(Debug)]
@@ -45,14 +44,17 @@ impl Task<TaskContext> for ProcessDependenciesTask {
     let module = module_graph
       .module_by_identifier(&original_module_identifier)
       .expect("Module expected");
-    Ok(factorize_tasks(
-      &context.shared,
-      module,
-      dependencies
-        .iter()
-        .map(|id| module_graph.dependency_ref_by_id(id)),
-      from_unlazy,
-    ))
+    Ok(
+      factorize_tasks(
+        &context.shared,
+        module,
+        dependencies
+          .iter()
+          .map(|id| module_graph.dependency_ref_by_id(id)),
+        from_unlazy,
+      )
+      .into_vec(),
+    )
   }
 }
 
@@ -63,8 +65,8 @@ pub(super) fn factorize_tasks<'a>(
   module: &ModuleRef,
   dependencies: impl Iterator<Item = &'a DependencyRef>,
   from_unlazy: bool,
-) -> Vec<Box<dyn Task<TaskContext>>> {
-  let mut sorted_dependencies = HashMap::default();
+) -> Children<TaskContext> {
+  let mut groups = HashMap::default();
   for dependency in dependencies {
     // FIXME: now only module/context dependency can put into resolve queue.
     // FIXME: should align webpack
@@ -88,44 +90,23 @@ pub(super) fn factorize_tasks<'a>(
     };
 
     if let Some(resource_identifier) = resource_identifier {
-      sorted_dependencies
+      groups
         .entry(resource_identifier)
         .or_insert_with(Vec::new)
         .push(dependency.clone());
     }
   }
 
-  if sorted_dependencies.is_empty() {
-    return Vec::new();
+  if groups.is_empty() {
+    return Children::new();
   }
 
   let resolve_options = module.get_resolve_options(&shared.build_context.compiler_options.module);
-  let mut res: Vec<Box<dyn Task<TaskContext>>> = Vec::with_capacity(sorted_dependencies.len());
-  let normal_module = module.downcast_ref::<NormalModule>();
-  let issuer = normal_module.and_then(|m| m.name_for_condition());
-  let original_module_source = normal_module.and_then(|m| m.build_result().source.as_ref());
-  for dependencies in sorted_dependencies.into_values() {
-    let dependency = &dependencies[0];
-    let dependency_type = dependency.dependency_type();
-    // TODO move module_factory calculate to dependency factories
-    let module_factory = shared
-      .dependency_factories
-      .get(dependency_type)
-      .unwrap_or_else(|| {
-        panic!(
-          "No module factory available for dependency type: {}, resourceIdentifier: {:?}",
-          dependency_type,
-          dependency.resource_identifier()
-        )
-      })
-      .clone();
+  let mut res = Children::with_capacity(groups.len());
+  for dependencies in groups.into_values() {
     res.push(Box::new(FactorizeTask {
       shared: shared.clone(),
-      module_factory,
-      original_module_identifier: Some(module.identifier()),
-      original_module_context: module.get_context().cloned(),
-      original_module_source: original_module_source.cloned(),
-      issuer: issuer.clone(),
+      parent: Some(module.clone()),
       issuer_layer: module.get_layer().cloned(),
       dependencies,
       resolve_options: resolve_options.clone(),

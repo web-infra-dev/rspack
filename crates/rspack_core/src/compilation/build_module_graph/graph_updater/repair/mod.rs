@@ -51,17 +51,11 @@ pub async fn repair(
       dependencies
         .into_iter()
         .map(|dep_id| {
-          let dependency = module_graph.dependency_ref_by_id(&dep_id);
-          let module_factory = compilation.get_dependency_factory(dependency.as_ref());
-          let dependency = dependency.clone();
+          let dependency = module_graph.dependency_ref_by_id(&dep_id).clone();
           Box::new(factorize::FactorizeTask {
             shared: ctx.shared.clone(),
-            module_factory,
-            original_module_identifier: None,
-            original_module_source: None,
-            issuer: None,
+            parent: None,
             issuer_layer: None,
-            original_module_context: None,
             dependencies: vec![dependency],
             resolve_options: None,
             from_unlazy: false,

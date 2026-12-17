@@ -10,7 +10,7 @@ use super::{
 use crate::{
   AsyncDependenciesBlockRef, BoxModule, DependenciesBlock, DependencyParents, DependencyRef,
   LazyRole, ModuleRef, NormalModule, module_declared_side_effect_free,
-  utils::task_loop::{Task, TaskResult, TaskType},
+  utils::task_loop::{BackgroundResult, Children, Task, TaskResult, TaskType},
 };
 
 // Group and register dependencies in the same breadth-first order.
@@ -37,8 +37,8 @@ impl Task<TaskContext> for BuildTask {
   }
   async fn background_run(
     self: Box<Self>,
-    children: &mut Vec<Box<dyn Task<TaskContext>>>,
-  ) -> TaskResult<TaskContext> {
+    children: &mut Children<TaskContext>,
+  ) -> BackgroundResult<TaskContext> {
     let Self {
       shared,
       mut module,
@@ -53,9 +53,7 @@ impl Task<TaskContext> for BuildTask {
         .restore(&mut module, build_context, force_build)
         .await?
     {
-      return Ok(vec![Box::new(BuildResultTask {
-        build_result: BuildTaskResult::Cached(module.finish()),
-      })]);
+      return Ok(Some(Box::new(BuildResultTask::Cached(module.finish()))));
     }
 
     let pending_cache = module_build_cache.map(|cache| (cache, current_time()));
@@ -110,30 +108,21 @@ impl Task<TaskContext> for BuildTask {
           false,
         );
       }
-      return Ok(vec![Box::new(BuildResultTask {
-        build_result: BuildTaskResult::Finished {
-          module,
-          dispatched: !needs_graph,
-        },
-      })]);
+      return Ok(Some(Box::new(BuildResultTask::Finished {
+        module,
+        dispatched: !needs_graph,
+      })));
     }
 
-    Ok(vec![Box::new(BuildResultTask {
-      build_result: BuildTaskResult::Built(result),
-    })])
+    Ok(Some(Box::new(BuildResultTask::Built(result))))
   }
 }
 
 #[derive(Debug)]
-pub(super) enum BuildTaskResult {
+enum BuildResultTask {
   Built(BoxModule),
   Cached(ModuleRef),
   Finished { module: ModuleRef, dispatched: bool },
-}
-
-#[derive(Debug)]
-pub(super) struct BuildResultTask {
-  pub build_result: BuildTaskResult,
 }
 
 #[async_trait::async_trait]
@@ -144,9 +133,9 @@ impl Task<TaskContext> for BuildResultTask {
   async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
     let build_context = &context.shared.build_context;
     let plugin_driver = &build_context.plugin_driver;
-    let (module, dispatched) = match self.build_result {
-      BuildTaskResult::Finished { module, dispatched } => (module, dispatched),
-      BuildTaskResult::Built(mut module) => {
+    let (module, dispatched) = match *self {
+      Self::Finished { module, dispatched } => (module, dispatched),
+      Self::Built(mut module) => {
         plugin_driver
           .compilation_hooks
           .succeed_module
@@ -163,7 +152,7 @@ impl Task<TaskContext> for BuildResultTask {
         }
         (module.finish(), false)
       }
-      BuildTaskResult::Cached(module) => {
+      Self::Cached(module) => {
         plugin_driver
           .compilation_hooks
           .still_valid_module
@@ -177,39 +166,33 @@ impl Task<TaskContext> for BuildResultTask {
       }
     };
 
+    let module_identifier = module.identifier();
     let build_info = module.build_info();
+    let artifact = &mut context.artifact;
 
     if !module.diagnostics().is_empty() {
-      context
-        .artifact
-        .make_failed_module
-        .insert(module.identifier());
+      artifact.make_failed_module.insert(module_identifier);
     }
 
-    tracing::trace!("Module built: {}", module.identifier());
-    context
-      .artifact
+    tracing::trace!("Module built: {}", module_identifier);
+    artifact
       .module_graph
-      .get_optimization_bailout_mut(&module.identifier())
+      .get_optimization_bailout_mut(&module_identifier)
       .extend_from_slice(&build_info.optimization_bailouts);
-    context
-      .artifact
+    artifact
       .file_dependencies
-      .add_module_files(module.identifier(), &build_info.dependencies.file);
-    context
-      .artifact
+      .add_module_files(module_identifier, &build_info.dependencies.file);
+    artifact
       .context_dependencies
-      .add_module_files(module.identifier(), &build_info.dependencies.context);
-    context
-      .artifact
+      .add_module_files(module_identifier, &build_info.dependencies.context);
+    artifact
       .missing_dependencies
-      .add_module_files(module.identifier(), &build_info.dependencies.missing);
-    context
-      .artifact
+      .add_module_files(module_identifier, &build_info.dependencies.missing);
+    artifact
       .build_dependencies
-      .add_module_files(module.identifier(), &build_info.dependencies.build);
+      .add_module_files(module_identifier, &build_info.dependencies.build);
 
-    let module_graph = &mut context.artifact.module_graph;
+    let module_graph = &mut artifact.module_graph;
     let side_effect_free = module_declared_side_effect_free(module.as_ref()) == Some(true);
     let mut all_dependencies = Vec::with_capacity(module.get_dependencies().len());
     let mut handle_block =
@@ -217,11 +200,14 @@ impl Task<TaskContext> for BuildResultTask {
         for (index_in_block, dependency) in dependencies.iter().enumerate() {
           let dependency_id = *dependency.id();
           all_dependencies.push(dependency_id);
+          if dispatched {
+            artifact.affected_dependencies.mark_as_add(&dependency_id);
+          }
           module_graph.set_parents(
             dependency_id,
             DependencyParents {
               block: current_block.map(|block| block.identifier()),
-              module: module.identifier(),
+              module: module_identifier,
               index_in_block,
             },
           );
@@ -236,20 +222,16 @@ impl Task<TaskContext> for BuildResultTask {
       handle_block(block.get_dependencies(), Some(block));
     }
 
-    {
-      let mgm = module_graph.module_graph_module_by_identifier_mut(&module.identifier());
-      if dispatched {
-        for id in &all_dependencies {
-          context.artifact.affected_dependencies.mark_as_add(id);
-        }
-        *mgm.all_dependencies_mut() = std::mem::take(&mut all_dependencies);
-      } else {
-        mgm.all_dependencies_mut().clone_from(&all_dependencies);
-      }
-    }
+    let mgm = module_graph.module_graph_module_by_identifier_mut(&module_identifier);
+    let pending = if dispatched {
+      *mgm.all_dependencies_mut() = all_dependencies;
+      None
+    } else {
+      mgm.all_dependencies_mut().clone_from(&all_dependencies);
+      Some(all_dependencies)
+    };
 
-    let module_identifier = module.identifier();
-    let has_lazy_dependencies = context.artifact.module_to_lazy_make.classify(
+    let has_lazy_dependencies = artifact.module_to_lazy_make.classify(
       module_graph,
       module_identifier,
       module.get_dependencies(),
@@ -257,21 +239,18 @@ impl Task<TaskContext> for BuildResultTask {
     );
 
     module_graph.add_module(module);
-    context
-      .artifact
-      .affected_modules
-      .mark_as_add(&module_identifier);
+    artifact.affected_modules.mark_as_add(&module_identifier);
 
-    if dispatched {
+    let Some(mut dependencies) = pending else {
       debug_assert!(!has_lazy_dependencies);
       return Ok(Vec::new());
-    }
+    };
     if has_lazy_dependencies {
-      all_dependencies.retain(|dep| !module_graph.is_lazy_dependency(dep));
+      dependencies.retain(|dep| !module_graph.is_lazy_dependency(dep));
     }
 
     Ok(vec![Box::new(ProcessDependenciesTask {
-      dependencies: all_dependencies,
+      dependencies,
       original_module_identifier: module_identifier,
       from_unlazy: false,
     })])

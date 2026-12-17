@@ -1,25 +1,20 @@
 use std::sync::Arc;
 
 use dashmap::mapref::entry::Entry;
-use rspack_error::Diagnostic;
-use rspack_sources::BoxSource;
+use rspack_error::{Diagnostic, error};
 
 use super::{TaskContext, add::AddTask, build::BuildTask, context::SharedTaskContext};
 use crate::{
-  BoxModule, Context, DependencyRef, FactorizeInfo, ImportPhase, ModuleFactory,
-  ModuleFactoryCreateData, ModuleIdentifier, ModuleLayer, NormalModule, Resolve,
+  BoxModule, DependencyRef, FactorizeInfo, ImportPhase, Module, ModuleFactoryCreateData,
+  ModuleIdentifier, ModuleLayer, ModuleRef, NormalModule, Resolve,
   dependency::DependencyType,
-  utils::task_loop::{Task, TaskResult, TaskType},
+  utils::task_loop::{BackgroundResult, Children, Task, TaskResult, TaskType},
 };
 
 #[derive(Debug)]
 pub struct FactorizeTask {
   pub(crate) shared: Arc<SharedTaskContext>,
-  pub module_factory: Arc<dyn ModuleFactory>,
-  pub original_module_identifier: Option<ModuleIdentifier>,
-  pub original_module_source: Option<BoxSource>,
-  pub original_module_context: Option<Context>,
-  pub issuer: Option<Box<str>>,
+  pub parent: Option<ModuleRef>,
   pub issuer_layer: Option<ModuleLayer>,
   pub dependencies: Vec<DependencyRef>,
   pub resolve_options: Option<Arc<Resolve>>,
@@ -32,29 +27,42 @@ impl Task<TaskContext> for FactorizeTask {
     TaskType::Background
   }
   async fn background_run(
-    mut self: Box<Self>,
-    children: &mut Vec<Box<dyn Task<TaskContext>>>,
-  ) -> TaskResult<TaskContext> {
+    self: Box<Self>,
+    children: &mut Children<TaskContext>,
+  ) -> BackgroundResult<TaskContext> {
+    let parent = self.parent.as_ref();
+    let original_module_identifier = parent.map(|m| m.identifier());
+    let normal_parent = parent.and_then(|m| m.downcast_ref::<NormalModule>());
     // Error and result are not mutually exclusive in webpack module factorization.
     // Rspack puts results that need to be shared in both error and ok in [ModuleFactoryCreateData].
     let mut create_data = ModuleFactoryCreateData::new(
       self.shared.build_context.clone(),
       self.resolve_options,
-      self.original_module_context.as_ref(),
+      parent.and_then(|m| m.get_context()),
       self.dependencies,
-      self.issuer,
-      self.original_module_identifier,
+      normal_parent.and_then(|m| m.name_for_condition()),
+      original_module_identifier,
       self.issuer_layer,
     );
-    let module = match self.module_factory.create(&mut create_data).await {
+    let dependency = &create_data.dependencies[0];
+    let factory = self
+      .shared
+      .dependency_factories
+      .get(dependency.dependency_type())
+      .ok_or_else(|| {
+        error!(
+          "No module factory available for dependency type: {}, resourceIdentifier: {:?}",
+          dependency.dependency_type(),
+          dependency.resource_identifier()
+        )
+      })?;
+    let module = match factory.create(&mut create_data).await {
       Ok(result) => result.module,
       Err(mut e) => {
-        // Wrap source code if available
-        if let Some(s) = self.original_module_source {
-          let has_source_code = e.src.is_some();
-          if !has_source_code {
-            e.src = Some(s.source().into_string_lossy().into_owned().into());
-          }
+        if e.src.is_none()
+          && let Some(source) = normal_parent.and_then(|m| m.build_result().source.as_ref())
+        {
+          e.src = Some(source.source().into_string_lossy().into_owned().into());
         }
         // Bail out if `options.bail` set to `true`,
         // which means 'Fail out on the first error instead of tolerating it.'
@@ -89,18 +97,20 @@ impl Task<TaskContext> for FactorizeTask {
           let id = module.identifier();
           // A competing edge may reach the graph writer first. All edges
           // carry the issuer that actually started this module's build.
-          let issuer = match issuers.entry(id) {
-            Entry::Occupied(entry) => *entry.get(),
+          let (issuer, start_build) = match issuers.entry(id) {
+            Entry::Occupied(entry) => (*entry.get(), false),
             Entry::Vacant(entry) => {
-              entry.insert(self.original_module_identifier);
-              children.push(Box::new(BuildTask {
-                shared: self.shared.clone(),
-                module,
-                force_build: false,
-              }));
-              self.original_module_identifier
+              entry.insert(original_module_identifier);
+              (original_module_identifier, true)
             }
           };
+          if start_build {
+            children.push(Box::new(BuildTask {
+              shared: self.shared,
+              module,
+              force_build: false,
+            }));
+          }
           Outcome::Dispatched { id, issuer }
         } else {
           Outcome::Module(module)
@@ -118,13 +128,13 @@ impl Task<TaskContext> for FactorizeTask {
       create_data.context_dependencies,
       create_data.missing_dependencies,
     );
-    Ok(vec![Box::new(FactorizeResultTask {
-      original_module_identifier: self.original_module_identifier,
+    Ok(Some(Box::new(FactorizeResultTask {
+      original_module_identifier,
       outcome,
       dependencies: create_data.dependencies,
       factorize_info,
       from_unlazy: self.from_unlazy,
-    })])
+    })))
   }
 }
 

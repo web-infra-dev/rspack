@@ -58,22 +58,8 @@ impl Task<ExecutorTaskContext> for EntryTask {
 
         res.extend(overwrite_tasks(vec![Box::new(FactorizeTask {
           shared: origin_context.shared.clone(),
-          module_factory: origin_context
-            .shared
-            .dependency_factories
-            .get(dep.dependency_type())
-            .unwrap_or_else(|| {
-              panic!(
-                "should have dependency_factories for dependency_type: {}",
-                dep.dependency_type()
-              )
-            })
-            .clone(),
-          original_module_identifier: None,
-          original_module_source: None,
-          issuer: None,
+          parent: None,
           issuer_layer: meta.layer.clone(),
-          original_module_context: None,
           dependencies: vec![dep],
           resolve_options: None,
           from_unlazy: false,

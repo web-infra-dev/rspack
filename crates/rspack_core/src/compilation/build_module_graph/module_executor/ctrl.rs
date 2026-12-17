@@ -1,7 +1,7 @@
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::{context::ExecutorTaskContext, entry::EntryTask};
-use crate::utils::task_loop::{Task, TaskResult, TaskType};
+use crate::utils::task_loop::{BackgroundResult, Children, Task, TaskType};
 
 /// Event for CtrlTask
 #[derive(Debug)]
@@ -26,19 +26,12 @@ impl Task<ExecutorTaskContext> for CtrlTask {
 
   async fn background_run(
     mut self: Box<Self>,
-    _children: &mut Vec<Box<dyn Task<ExecutorTaskContext>>>,
-  ) -> TaskResult<ExecutorTaskContext> {
-    let Some(event) = self.event_receiver.recv().await else {
-      // if channel has been closed, finish this task
-      return Ok(vec![]);
+    children: &mut Children<ExecutorTaskContext>,
+  ) -> BackgroundResult<ExecutorTaskContext> {
+    let Some(Event::ImportModule(entry)) = self.event_receiver.recv().await else {
+      return Ok(None);
     };
-    tracing::debug!("CtrlTask async receive {:?}", event);
-    match event {
-      // return self to keep CtrlTask still run.
-      Event::ImportModule(entry_task) => return Ok(vec![Box::new(entry_task), self]),
-      Event::Stop => {
-        return Ok(vec![]);
-      }
-    }
+    children.push(self);
+    Ok(Some(Box::new(entry)))
   }
 }
