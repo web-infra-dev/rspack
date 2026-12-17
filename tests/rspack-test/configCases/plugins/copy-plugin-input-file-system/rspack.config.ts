@@ -147,5 +147,7 @@ export default defineConfig({
   ],
   output: {
     clean: true,
+    // Reading an existing output to compare its contents updates its atime.
+    compareBeforeEmit: false,
   },
 });
