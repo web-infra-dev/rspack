@@ -4752,6 +4752,7 @@ dependencies = [
  "regex",
  "rspack_core",
  "rspack_error",
+ "rspack_fs",
  "rspack_hash",
  "rspack_hook",
  "rspack_parallel",

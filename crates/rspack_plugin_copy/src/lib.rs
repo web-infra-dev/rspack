@@ -2,6 +2,7 @@ use std::{
   borrow::Cow,
   fmt::Display,
   hash::Hash,
+  io::ErrorKind,
   ops::DerefMut,
   sync::{Arc, LazyLock, Mutex},
 };
@@ -19,6 +20,7 @@ use rspack_core::{
   unescape_glob_path,
 };
 use rspack_error::{Diagnostic, Error, Result, ToStringResultToRspackResultExt};
+use rspack_fs::FsResultToIoResultExt;
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_paths::{MAIN_SEPARATOR, Utf8Path, Utf8PathBuf, Utf8PathExt};
@@ -330,11 +332,26 @@ impl CopyRspackPlugin {
 
     let input_filesystem = &compilation.input_filesystem;
     let metadata = if pattern.preserve_permissions || pattern.preserve_timestamps {
-      input_filesystem
+      match input_filesystem
         .metadata(&absolute_filename)
         .await
-        .ok()
-        .filter(|metadata| metadata.is_file)
+        .to_io_result()
+      {
+        Ok(metadata) => metadata.is_file.then_some(metadata),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+          None
+        }
+        Err(error) => {
+          diagnostics
+            .lock()
+            .expect("failed to obtain lock of `diagnostics`")
+            .push(Diagnostic::error(
+              "CopyRspackPlugin Error".into(),
+              format!("Failed to read metadata for '{absolute_filename}': {error}"),
+            ));
+          return Ok(None);
+        }
+      }
     } else {
       None
     };
