@@ -157,17 +157,18 @@ pub fn to_identifier(v: &str) -> Cow<'_, str> {
   }
 }
 
-pub fn to_identifier_with_escaped(v: String) -> String {
-  if v.is_empty() {
-    return v;
-  }
+// The escape implementation treats `_` as a replacement sentinel, but
+// it is valid anywhere in an identifier.
+pub(super) fn is_ascii_identifier(name: &str) -> bool {
+  let Some((&first, rest)) = name.as_bytes().split_first() else {
+    return false;
+  };
+  is_ident_first_safe(first) && rest.iter().all(|&b| is_ident_safe(b) || b == b'_')
+}
 
-  let bytes = v.as_bytes();
-  // Fast path: the input is already a valid JS identifier — skip the full
-  // escape (see #10760). `_` is a valid continuation char even though
-  // `is_ident_safe` excludes it (it's the replacement sentinel for the escape
-  // impl), so handle it inline here.
-  if is_ident_first_safe(bytes[0]) && bytes.iter().all(|&b| is_ident_safe(b) || b == b'_') {
+pub fn to_identifier_with_escaped(v: String) -> String {
+  // Skip the full escape for already valid JS identifiers (see #10760).
+  if v.is_empty() || is_ascii_identifier(&v) {
     return v;
   }
 
