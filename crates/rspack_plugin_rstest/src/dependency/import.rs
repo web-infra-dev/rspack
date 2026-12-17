@@ -241,13 +241,10 @@ fn module_namespace_promise_rstest(
   );
 
   let module_id_expr = module_id_rstest(compilation, runtime_template, dep_id, request);
-  let require = runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE);
-
-  let final_require = match mode {
-    RstestImportMode::ImportActual => format!("{require}.rstest_import_actual"),
-    RstestImportMode::ImportMock => format!("{require}.rstest_import_mock"),
-    RstestImportMode::Standard => require.clone(),
-  };
+  let mut require = runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE);
+  if mode == RstestImportMode::ImportActual {
+    require.push_str(".rstest_import_actual");
+  }
 
   // Externalized specifiers exhibit a two-id split: rspack mints a distinct id
   // for the dynamic import (`external import "X"`) vs the one `rs.mock` patches
@@ -277,11 +274,11 @@ fn module_namespace_promise_rstest(
         // falls back to plain require for an older @rstest/core lacking the helper;
         // drop it once the minimum @rstest/core always ships it.
         appending = format!(
-          ".then({final_require}.rstest_dynamic_require ? {final_require}.rstest_dynamic_require.bind({final_require}.rstest_dynamic_require, {module_id_expr}, {}) : {final_require}.bind({final_require}, {module_id_expr}))",
+          ".then({require}.rstest_dynamic_require ? {require}.rstest_dynamic_require.bind({require}.rstest_dynamic_require, {module_id_expr}, {}) : {require}.bind({require}, {module_id_expr}))",
           json_stringify_str(request)
         );
       } else {
-        appending = format!(".then({final_require}.bind({final_require}, {module_id_expr}))");
+        appending = format!(".then({require}.bind({require}, {module_id_expr}))");
       }
     }
     _ => {
@@ -298,7 +295,7 @@ fn module_namespace_promise_rstest(
         if is_import_mock {
           appending = render_import_mock_then(&require, &module_id_expr, mock_request);
         } else {
-          appending = format!(".then({final_require}.bind({final_require}, {module_id_expr}))");
+          appending = format!(".then({require}.bind({require}, {module_id_expr}))");
         }
         appending.push_str(
           format!(
@@ -318,7 +315,7 @@ fn module_namespace_promise_rstest(
         appending = format!(
           ".then({}.bind({}, {module_id_expr}, {fake_type}))",
           runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-          final_require
+          require
         );
       }
     }
