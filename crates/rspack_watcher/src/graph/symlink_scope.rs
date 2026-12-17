@@ -23,6 +23,14 @@ pub(crate) struct SymlinkScope {
 }
 
 impl SymlinkScope {
+  pub(crate) fn owners(&self) -> impl Iterator<Item = (&InternedPath, &(DirId, InternedPath))> {
+    self.owners.iter()
+  }
+
+  pub(crate) fn waiting(&self) -> impl Iterator<Item = (&InternedPath, &Vec<(DirId, InternedPath)>)> {
+    self.waiting.iter()
+  }
+
   pub(crate) fn claim_target(
     &mut self,
     parent_dir: DirId,

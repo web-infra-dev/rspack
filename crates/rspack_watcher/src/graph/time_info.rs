@@ -222,6 +222,155 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
     }
   }
 
+  if engine.follow_symlinks {
+    let mut waiting_by_parent: SecondaryMap<DirId, Vec<(InternedPath, InternedPath)>> =
+      SecondaryMap::new();
+    for (_, scope) in &engine.scopes {
+      for (real_path, waitlist) in scope.waiting() {
+        for (parent_id, entry_path) in waitlist {
+          waiting_by_parent
+            .entry(*parent_id)
+            .expect("valid parent dir id")
+            .or_default()
+            .push((entry_path.clone(), real_path.clone()));
+        }
+      }
+      for (real_path, (owner_id, entry_path)) in scope.owners() {
+        let already_nested = engine
+          .dirs
+          .get(*owner_id)
+          .and_then(|dw| dw.directories.get(entry_path))
+          .is_some_and(|state| matches!(state, ChildDirState::Nested { .. }));
+        if !already_nested {
+          waiting_by_parent
+            .entry(*owner_id)
+            .expect("valid owner dir id")
+            .or_default()
+            .push((entry_path.clone(), real_path.clone()));
+        }
+      }
+    }
+
+    let mut visited_stack = FxHashSet::default();
+    let mut alias_edges = Vec::new();
+    for (dir_id, dw) in &engine.dirs {
+      if !dw.nested_watching {
+        continue;
+      }
+      for (entry_path, state) in &dw.directories {
+        if let ChildDirState::Nested {
+          sub,
+          followed_real_path: Some(_),
+        } = state
+          && let Some(sub_rec) = engine.subs.get(*sub)
+          && !sub_rec.closed
+          && engine.dirs.contains_key(sub_rec.dir)
+        {
+          alias_edges.push((dir_id, entry_path.clone(), sub_rec.dir));
+        }
+      }
+      if let Some(waiting) = waiting_by_parent.get(dir_id) {
+        for (entry_path, real_path) in waiting {
+          if let Some(&target_id) = engine.dir_by_path.get(real_path) {
+            alias_edges.push((dir_id, entry_path.clone(), target_id));
+          }
+        }
+      }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_symlink_tree(
+      target_id: DirId,
+      prefix: &InternedPath,
+      engine: &WatcherEngine,
+      waiting_by_parent: &SecondaryMap<DirId, Vec<(InternedPath, InternedPath)>>,
+      summary_idx_by_dir: &SecondaryMap<DirId, usize>,
+      dir_summaries: &mut [DirTimeSummary],
+      file_timestamps: &mut TimeInfoEntries,
+      visited: &mut FxHashSet<DirId>,
+    ) {
+      if !visited.insert(target_id) {
+        return;
+      }
+      let Some(dw) = engine.dirs.get(target_id) else {
+        visited.remove(&target_id);
+        return;
+      };
+      if let Some(&sum_idx) = summary_idx_by_dir.get(target_id) {
+        let lp = LogicalPath::new(prefix.clone());
+        if !dir_summaries[sum_idx].logical_dirs.contains(&lp) {
+          dir_summaries[sum_idx].logical_dirs.push(lp);
+        }
+      }
+      for (file_path, rec) in &dw.files {
+        if let Some(ft) = rec.time
+          && let Ok(rel) = file_path.as_path().strip_prefix(dw.path.as_path())
+          && !rel.as_str().is_empty()
+        {
+          let projected = prefix.join(rel);
+          file_timestamps.push((
+            projected.as_str().to_owned(),
+            ft.narrowed().to_time_info_entry(),
+          ));
+        }
+      }
+      for (entry_path, state) in &dw.directories {
+        if let ChildDirState::Nested { sub, .. } = state
+          && let Some(sub_rec) = engine.subs.get(*sub)
+          && !sub_rec.closed
+          && let Some(name) = entry_path.file_name()
+        {
+          let next_prefix = InternedPath::from(prefix.join(name));
+          project_symlink_tree(
+            sub_rec.dir,
+            &next_prefix,
+            engine,
+            waiting_by_parent,
+            summary_idx_by_dir,
+            dir_summaries,
+            file_timestamps,
+            visited,
+          );
+        }
+      }
+      if let Some(waiting) = waiting_by_parent.get(target_id) {
+        for (entry_path, real_path) in waiting {
+          if let Some(&child_id) = engine.dir_by_path.get(real_path)
+            && let Some(name) = entry_path.file_name()
+          {
+            let next_prefix = InternedPath::from(prefix.join(name));
+            project_symlink_tree(
+              child_id,
+              &next_prefix,
+              engine,
+              waiting_by_parent,
+              summary_idx_by_dir,
+              dir_summaries,
+              file_timestamps,
+              visited,
+            );
+          }
+        }
+      }
+      visited.remove(&target_id);
+    }
+
+    for (parent_id, entry_path, target_id) in alias_edges {
+      visited_stack.clear();
+      visited_stack.insert(parent_id);
+      project_symlink_tree(
+        target_id,
+        &entry_path,
+        engine,
+        &waiting_by_parent,
+        &summary_idx_by_dir,
+        &mut dir_summaries,
+        &mut file_timestamps,
+        &mut visited_stack,
+      );
+    }
+  }
+
   TimeInfoDraft {
     file_timestamps,
     dir_summaries,
