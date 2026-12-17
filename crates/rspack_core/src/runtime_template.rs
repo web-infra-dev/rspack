@@ -22,13 +22,13 @@ use crate::{
   FakeNamespaceObjectMode, ImportPhase, InitFragment, InitFragmentExt, InitFragmentKey,
   InitFragmentStage, Module, ModuleArgument, ModuleGraph, ModuleGraphCacheArtifact, ModuleId,
   ModuleIdentifier, NormalInitFragment, PathInfo, RuntimeCondition, RuntimeGlobals, RuntimeSpec,
-  UsedName, compile_boolean_matcher_from_lists, contextify, property_access,
+  UsedName, compile_boolean_matcher_from_lists, contextify, property_access, render_comment,
   runtime_globals::{
     RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
     runtime_globals_to_string, runtime_variable_name,
   },
   runtime_mode::RuntimeMode,
-  to_comment, to_normal_comment,
+  to_normal_comment,
 };
 
 pub struct RuntimeTemplate {
@@ -1237,15 +1237,8 @@ impl ModuleCodeTemplate {
       })
       .unwrap_or_default();
 
-    if content.is_empty() {
-      return String::new();
-    }
-
-    if used_pathinfo {
-      format!("{} ", to_comment(&content))
-    } else {
-      format!("{} ", to_normal_comment(&content))
-    }
+    let prefix = if used_pathinfo { "/*! " } else { "/* " };
+    render_comment(&content, prefix, " */ ")
   }
 
   pub fn module_side_effects_annotation(
