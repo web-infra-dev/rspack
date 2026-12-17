@@ -166,6 +166,10 @@ impl DependencyTemplate for MockMethodDependencyTemplate {
 
       // Step 2: Hoist the import that provides the test API before all hoisted code
       Self::hoist_test_api_import(init_fragments, dep.test_api_import_source_order);
+    } else if dep.method == MockMethod::Hoisted {
+      // Secondary `rs.hoisted(...)` inside an already-hoisted multi-declarator
+      // statement still needs its test API import hoisted before the statement.
+      Self::hoist_test_api_import(init_fragments, dep.test_api_import_source_order);
     }
 
     // Step 3: Transform the source code

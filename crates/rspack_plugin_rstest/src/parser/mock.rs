@@ -44,10 +44,29 @@ struct MockCallSpec {
 }
 
 #[derive(Clone, Copy)]
+enum HoistTarget {
+  /// Hoist the call expression itself (standalone statement).
+  Call,
+  /// Hoist the enclosing variable declaration statement.
+  Statement(Span),
+  /// Do not emit hoist markers (secondary `rs.hoisted` in an already-hoisted multi-declarator statement).
+  None,
+}
+
+#[derive(Clone, Copy)]
 enum RstestApiBinding {
   Esm(i32),
   CommonJs,
   Global,
+}
+
+impl RstestApiBinding {
+  fn esm_source_order(self) -> Option<i32> {
+    match self {
+      Self::Esm(order) => Some(order),
+      Self::CommonJs | Self::Global => None,
+    }
+  }
 }
 
 fn is_api_name(name: &str) -> bool {
@@ -363,7 +382,7 @@ impl RstestParserPlugin {
     &self,
     parser: &mut JavascriptParser,
     call_expr: CallExpression,
-    statement_span: Option<Span>,
+    hoist_target: HoistTarget,
     test_api_import_source_order: Option<i32>,
   ) -> Option<bool> {
     let ast = parser.ast.ast;
@@ -378,23 +397,23 @@ impl RstestParserPlugin {
 
     let call_span = call_expr.span(ast);
     let callee_span = call_expr.callee(ast).span(ast);
-    let dep = if let Some(stmt_span) = statement_span {
-      MockMethodDependency::new_with_statement_range(
+    let request = call_span.real_lo().to_string();
+    let dep = match hoist_target {
+      HoistTarget::Statement(stmt_span) => MockMethodDependency::new_with_statement_range(
         call_span.into(),
         callee_span.into(),
         stmt_span.into(),
-        call_span.real_lo().to_string(),
+        request,
         true,
         MockMethod::Hoisted,
-      )
-    } else {
-      MockMethodDependency::new(
+      ),
+      HoistTarget::Call | HoistTarget::None => MockMethodDependency::new(
         call_span.into(),
         callee_span.into(),
-        call_span.real_lo().to_string(),
-        true,
+        request,
+        matches!(hoist_target, HoistTarget::Call),
         MockMethod::Hoisted,
-      )
+      ),
     };
     parser.add_presentational_dependency(Arc::new(
       dep.with_test_api_import_source_order(test_api_import_source_order),
@@ -554,15 +573,11 @@ impl RstestParserPlugin {
     call_expr: CallExpression,
     ident: IdentifierReference,
     prop: IdentifierName,
-    statement_span: Option<Span>,
   ) -> Option<bool> {
     let ast = parser.ast.ast;
     let ident_name_str = ast.get_utf8(ident.name(ast));
     let property_name = ast.get_utf8(prop.name(ast));
-    let test_api_import_source_order = match self.api_binding(parser, ident_name_str)? {
-      RstestApiBinding::Esm(order) => Some(order),
-      RstestApiBinding::CommonJs | RstestApiBinding::Global => None,
-    };
+    let test_api_import_source_order = self.api_binding(parser, ident_name_str)?.esm_source_order();
 
     let mock_call = match property_name {
       "mock" => Some((
@@ -653,7 +668,7 @@ impl RstestParserPlugin {
       "hoisted" => self.hoisted(
         parser,
         call_expr,
-        statement_span,
+        HoistTarget::Call,
         test_api_import_source_order,
       ),
       _ => None,
@@ -732,40 +747,69 @@ impl RstestParserPlugin {
     }
   }
 
+  fn declarator_hoisted_call(
+    &self,
+    parser: &mut JavascriptParser<'_>,
+    decl: VariableDeclarator,
+  ) -> Option<(CallExpression, Option<i32>)> {
+    let ast = parser.ast.ast;
+    let init = decl.init(ast)?;
+    let call_expr = match ast.expr_data(init) {
+      ExprData::CallExpression(call) => call,
+      ExprData::AwaitExpression(await_expr) => await_expr.argument(ast).as_call_expression(ast)?,
+      _ => return None,
+    };
+    let (obj_ident, prop_ident) = call_member_identifiers(ast, call_expr)?;
+    // Only `rs.hoisted(...)` needs statement-level hoisting in `declarator`.
+    // Other APIs (such as `importMock`/`requireMock` and non-hoisted mock calls)
+    // are handled by `call_member_chain` so `walk_pattern` and `walk_await_expression`
+    // run normally.
+    if ast.get_utf8(prop_ident.name(ast)) != "hoisted" {
+      return None;
+    }
+    let source_order = self
+      .api_binding(parser, ast.get_utf8(obj_ident.name(ast)))?
+      .esm_source_order();
+    Some((call_expr, source_order))
+  }
+
   pub(super) fn handle_declarator(
     &self,
     parser: &mut JavascriptParser<'_>,
+    expr: VariableDeclarator,
     stmt: VariableDeclaration,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
-    for decl in ast.nodes(stmt.declarators(ast)) {
-      if let Some(init) = decl.init(ast) {
-        let call_expr = match ast.expr_data(init) {
-          ExprData::CallExpression(call) => Some(call),
-          ExprData::AwaitExpression(await_expr) => match ast.expr_data(await_expr.argument(ast)) {
-            ExprData::CallExpression(call) => Some(call),
-            _ => None,
-          },
-          _ => None,
-        };
-
-        if let Some(call_expr) = call_expr
-          && let Some((obj_ident, prop_ident)) = call_member_identifiers(ast, call_expr)
-          // Non-hoisted mock APIs are handled by `call_member_chain`.
-          && !is_non_hoisted_mock_api(ast.get_utf8(prop_ident.name(ast)))
-        {
-          return self.handle_rstest_method_call(
-            parser,
-            call_expr,
-            obj_ident,
-            prop_ident,
-            Some(stmt.span(ast)),
-          );
-        }
-      }
+    if !self.config.hoist_mock_module {
+      return None;
     }
 
-    None
+    let (call_expr, test_api_import_source_order) = self.declarator_hoisted_call(parser, expr)?;
+    let ast = parser.ast.ast;
+    let expr_start = expr.span(ast).start;
+    // In multi-declarator statements like `const a = rs.hoisted(...), b = rs.hoisted(...)`,
+    // wrap the enclosing statement only once on the first `rs.hoisted` declarator so we do not
+    // emit duplicate hoist markers or duplicate the declaration.
+    let has_prior_hoisted = stmt.declarators(ast).len() > 1
+      && ast
+        .nodes(stmt.declarators(ast))
+        .take_while(|decl| decl.span(ast).start < expr_start)
+        .any(|decl| {
+          self
+            .declarator_hoisted_call(parser, decl)
+            .is_some_and(|(call, _)| call.arguments(ast).len() == 1)
+        });
+    let hoist_target = if has_prior_hoisted {
+      HoistTarget::None
+    } else {
+      HoistTarget::Statement(stmt.span(ast))
+    };
+
+    self.hoisted(
+      parser,
+      call_expr,
+      hoist_target,
+      test_api_import_source_order,
+    )
   }
 
   pub(super) fn handle_call_member_chain(
@@ -804,7 +848,7 @@ impl RstestParserPlugin {
           && is_non_hoisted_mock_api(prop)
           && !parser.is_statement_level_expression(call_expr.span(parser.ast.ast)) =>
       {
-        self.handle_rstest_method_call(parser, call_expr, ident, prop_ident, None)
+        self.handle_rstest_method_call(parser, call_expr, ident, prop_ident)
       }
       _ => None,
     }
