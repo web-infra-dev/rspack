@@ -105,6 +105,7 @@ pub(crate) enum DirEvent {
     dir: DirId,
     entry: InternedPath,
     mtime: u64,
+    raw_mtime: Option<SystemTime>,
     initial: bool,
     kind: ChangeKind,
     is_dir: bool,

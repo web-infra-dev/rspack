@@ -39,6 +39,7 @@ impl DirNode {
         dir: self.id,
         entry: link_path.clone(),
         mtime: safe_time,
+        raw_mtime: Some(time),
         initial: false,
         kind: ChangeKind::Change,
         is_dir: false,

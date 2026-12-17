@@ -210,7 +210,8 @@ pub(crate) fn spawn_entry_stat_job(
           Ok(meta) => EntryStatOutcome::Present {
             is_dir: meta.is_dir(),
             is_symlink: meta.file_type().is_symlink(),
-            effective_dir: meta.is_dir() || (meta.file_type().is_symlink() && os_path.is_dir()),
+            effective_dir: meta.is_dir()
+              || (follow_symlinks && meta.file_type().is_symlink() && os_path.is_dir()),
             mtime: metadata_mtime(&meta),
             birthtime: UNIX_EPOCH,
             file_link: None,
@@ -295,7 +296,7 @@ fn stat_single_entry(
 
   let is_symlink = meta.file_type().is_symlink();
   let is_dir = meta.is_dir();
-  let effective_dir = is_dir || (is_symlink && os_path.is_dir());
+  let effective_dir = is_dir || (follow_symlinks && is_symlink && os_path.is_dir());
   let birthtime = if effective_dir {
     meta
       .created()
