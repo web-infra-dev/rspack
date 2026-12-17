@@ -2,6 +2,8 @@ mod analyzer;
 mod context_links;
 mod directory_watcher;
 mod disk_watcher;
+#[allow(dead_code)]
+mod event_source;
 mod events;
 mod executor;
 #[allow(dead_code)]
