@@ -2,6 +2,12 @@ import util from 'node:util';
 import binding from '@rspack/binding';
 import type { Source } from 'webpack-sources';
 import {
+  type EncodedExtras,
+  type EncodeExtrasOptions,
+  decodeExtra,
+  encodeExtras,
+} from './util/extrasSerializer';
+import {
   BUILD_INFO_ASSETS_SYMBOL,
   BUILD_INFO_BUILD_DEPENDENCIES_SYMBOL,
   BUILD_INFO_CONTEXT_DEPENDENCIES_SYMBOL,
@@ -108,19 +114,224 @@ Object.defineProperty(binding.KnownBuildInfo.prototype, 'buildDependencies', {
 
 export type { BuildInfo } from '@rspack/binding';
 
-const knownBuildInfoFields: Set<string> = new Set([
+const knownBuildInfoFieldList = [
   'assets',
   'fileDependencies',
   'contextDependencies',
   'missingDependencies',
   'buildDependencies',
+] as const;
+
+const knownBuildInfoFields: Set<string> = new Set(knownBuildInfoFieldList);
+
+const knownBuildInfoSymbols: Set<symbol> = new Set([
+  BUILD_INFO_ASSETS_SYMBOL,
+  BUILD_INFO_FILE_DEPENDENCIES_SYMBOL,
+  BUILD_INFO_CONTEXT_DEPENDENCIES_SYMBOL,
+  BUILD_INFO_MISSING_DEPENDENCIES_SYMBOL,
+  BUILD_INFO_BUILD_DEPENDENCIES_SYMBOL,
+  COMMIT_CUSTOM_FIELDS_SYMBOL,
 ]);
+
+const lazyExtraDescriptors = new Map<string, PropertyDescriptor>();
+const lazyExtraGetters = new Map<string, () => unknown>();
+const lazyShapeCache = new Map<string, PropertyDescriptorMap>();
+const MAX_LAZY_SHAPE_CACHE = 256;
+
+const getLazyExtraDescriptor = (key: string): PropertyDescriptor => {
+  let desc = lazyExtraDescriptors.get(key);
+  if (desc !== undefined) {
+    return desc;
+  }
+  const getter = function (this: binding.KnownBuildInfo): unknown {
+    const value = decodeExtra(binding.buildInfoGetExtra(this, key));
+    if (Object.isExtensible(this)) {
+      Object.defineProperty(this, key, {
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    return value;
+  };
+  const setter = function (this: binding.KnownBuildInfo, value: unknown) {
+    Object.defineProperty(this, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  };
+  desc = {
+    enumerable: true,
+    configurable: true,
+    get: getter,
+    set: setter,
+  };
+  lazyExtraDescriptors.set(key, desc);
+  lazyExtraGetters.set(key, getter);
+  return desc;
+};
+
+const getLazyShape = (keys: string[]): PropertyDescriptorMap | undefined => {
+  let cacheKey = keys[0];
+  if (cacheKey.includes('\0')) {
+    return undefined;
+  }
+  for (let i = 1; i < keys.length; i++) {
+    const k = keys[i];
+    if (k.includes('\0')) {
+      return undefined;
+    }
+    cacheKey += `\0${k}`;
+  }
+  let shape = lazyShapeCache.get(cacheKey);
+  if (shape !== undefined) {
+    return shape;
+  }
+  shape = Object.create(null) as PropertyDescriptorMap;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    shape[key] = getLazyExtraDescriptor(key);
+  }
+  if (lazyShapeCache.size < MAX_LAZY_SHAPE_CACHE) {
+    lazyShapeCache.set(cacheKey, shape);
+  }
+  return shape;
+};
+
+const installLazyExtraKeys = (target: object, extraKeys: string[]) => {
+  const len = extraKeys.length;
+  if (len === 0) {
+    return;
+  }
+  if (len === 1) {
+    const key = extraKeys[0];
+    Object.defineProperty(target, key, getLazyExtraDescriptor(key));
+    return;
+  }
+  const shape = getLazyShape(extraKeys);
+  if (shape !== undefined) {
+    Object.defineProperties(target, shape);
+    return;
+  }
+  for (let i = 0; i < len; i++) {
+    const key = extraKeys[i];
+    Object.defineProperty(target, key, getLazyExtraDescriptor(key));
+  }
+};
+
+const assignParsedExtras = (
+  target: Record<string, unknown>,
+  parsed: Record<string, unknown>,
+): void => {
+  for (let i = 0; i < knownBuildInfoFieldList.length; i++) {
+    const key = knownBuildInfoFieldList[i];
+    if (Object.hasOwn(parsed, key)) {
+      delete parsed[key];
+    }
+  }
+  if (Object.hasOwn(parsed, '__proto__')) {
+    const protoValue = parsed.__proto__;
+    delete parsed.__proto__;
+    Object.assign(target, parsed);
+    Object.defineProperty(target, '__proto__', {
+      value: protoValue,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  } else {
+    Object.assign(target, parsed);
+  }
+};
+
+export const hydrateBuildInfo = (
+  target: binding.BuildInfo,
+  inlineJson?: string,
+  extraKeys?: string[],
+): binding.BuildInfo => {
+  if (inlineJson !== undefined) {
+    assignParsedExtras(target, JSON.parse(inlineJson));
+  }
+  if (extraKeys !== undefined) {
+    installLazyExtraKeys(target, extraKeys);
+  }
+  return target;
+};
+
+export const copyBuildInfoFields = (
+  target: binding.BuildInfo,
+  source: Record<string, unknown>,
+): void => {
+  for (const key of Object.getOwnPropertyNames(source)) {
+    if (key !== 'assets') {
+      target[key] = source[key];
+    }
+  }
+  const sourceRecord = source as Record<PropertyKey, unknown>;
+  const targetRecord = target as Record<PropertyKey, unknown>;
+  for (const sym of Object.getOwnPropertySymbols(source)) {
+    if (!knownBuildInfoSymbols.has(sym)) {
+      targetRecord[sym] = sourceRecord[sym];
+    }
+  }
+};
+
+const isUntouchedLazyExtra = (
+  source: Record<string, unknown>,
+  key: string,
+): boolean => {
+  const lazyGetter = lazyExtraGetters.get(key);
+  if (lazyGetter === undefined) {
+    return false;
+  }
+  return Object.getOwnPropertyDescriptor(source, key)?.get === lazyGetter;
+};
+
+const buildInfoEncodeOptions: EncodeExtrasOptions = {
+  skipKeys: knownBuildInfoFields,
+};
+
+const buildInfoLazyEncodeOptions: EncodeExtrasOptions = {
+  skipKeys: knownBuildInfoFields,
+  isUntouchedKey: isUntouchedLazyExtra,
+};
+
+export const encodeBuildInfoExtras = (
+  source: Record<string, unknown>,
+): EncodedExtras | undefined =>
+  encodeExtras(
+    source,
+    lazyExtraGetters.size > 0
+      ? buildInfoLazyEncodeOptions
+      : buildInfoEncodeOptions,
+  );
+
+Object.defineProperty(
+  binding.KnownBuildInfo.prototype,
+  COMMIT_CUSTOM_FIELDS_SYMBOL,
+  {
+    enumerable: false,
+    configurable: true,
+    value(this: binding.BuildInfo) {
+      const encoded = encodeBuildInfoExtras(this);
+      binding.buildInfoCommitExtras(
+        this,
+        encoded?.keepKeys,
+        encoded?.bufferKeys,
+        encoded?.bufferValues,
+        encoded?.jsonKeys,
+        encoded?.jsonValues,
+      );
+    },
+  },
+);
 
 export const commitCustomFieldsToRust = (buildInfo: binding.BuildInfo) => {
   // Sync custom buildInfo fields to the Rust side for later persistent caching by Rust.
-  if (Object.keys(buildInfo).some((key) => !knownBuildInfoFields.has(key))) {
-    buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
-  }
+  buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
 };
 
 export const pickCustomBuildInfoFields = (

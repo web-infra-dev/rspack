@@ -1,6 +1,7 @@
 import binding from '@rspack/binding';
 import * as liteTapable from '@rspack/lite-tapable';
 import { describe, expect, it } from 'rstack/test';
+import { encodeBuildInfoExtras, hydrateBuildInfo } from '../src/BuildInfo';
 import type { Compiler } from '../src/Compiler';
 import { markParallelCompiler } from '../src/loader-runner/parallel';
 import type { Module } from '../src/Module';
@@ -103,5 +104,59 @@ describe('registerCompilationBuildModuleTaps buildInfo sync', () => {
 
     tapFn(module, true);
     expect(commits).toBe(0);
+  });
+});
+
+describe('hydrateBuildInfo', () => {
+  it('tracks untouched lazy extras via keepKeys and handles overwrite and full deletion', () => {
+    const rawTarget = {} as Record<string, unknown>;
+    const hydrated = hydrateBuildInfo(
+      rawTarget as binding.BuildInfo,
+      undefined,
+      ['untouched', 'overwritten', 'deleted'],
+    ) as Record<string, unknown>;
+
+    expect(Object.keys(hydrated)).toEqual([
+      'untouched',
+      'overwritten',
+      'deleted',
+    ]);
+    // Overwriting triggers lazy setter without calling Rust getter.
+    hydrated.overwritten = 'updated';
+    delete hydrated.deleted;
+
+    const encoded = encodeBuildInfoExtras(hydrated);
+    expect(encoded).toEqual({
+      keepKeys: ['untouched'],
+      bufferKeys: undefined,
+      bufferValues: undefined,
+      jsonKeys: ['overwritten'],
+      jsonValues: ['"updated"'],
+    });
+
+    // Deleting every custom key returns undefined; commitCustomFieldsToRust still invokes
+    // buildInfoCommitExtras with empty args so Rust clears any previously stored extras.
+    delete hydrated.untouched;
+    delete hydrated.overwritten;
+    expect(encodeBuildInfoExtras(hydrated)).toBeUndefined();
+  });
+
+  it('hydrates inlineJson eagerly alongside lazy extraKeys and handles __proto__ safely', () => {
+    const rawTarget = {} as Record<string, unknown>;
+    const hydrated = hydrateBuildInfo(
+      rawTarget as binding.BuildInfo,
+      '{"small":"ok","__proto__":{"polluted":true}}',
+      ['lazyBig'],
+    ) as Record<string, unknown>;
+
+    expect(hydrated.small).toBe('ok');
+    expect(Object.hasOwn(hydrated, '__proto__')).toBe(true);
+    expect(hydrated.__proto__).toEqual({ polluted: true });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.keys(hydrated)).toEqual(['small', '__proto__', 'lazyBig']);
+
+    const encoded = encodeBuildInfoExtras(hydrated);
+    expect(encoded?.keepKeys).toEqual(['lazyBig']);
+    expect(encoded?.jsonKeys).toEqual(['small', '__proto__']);
   });
 });
