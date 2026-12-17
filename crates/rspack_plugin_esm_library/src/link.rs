@@ -1875,36 +1875,14 @@ var {} = {{}};
       .get_mut(&entry_module)
       .expect("should have info");
 
-    match module_info {
-      ModuleInfo::Concatenated(info) => {
-        let exported = Self::add_chunk_export(
-          current_chunk,
-          info
-            .namespace_object_name
-            .clone()
-            .expect("should have namespace name"),
-          "default".to_string().into(),
-          exports,
-          !allow_rename && (entry_chunk == current_chunk || strict_current_chunk),
-        );
-
-        if entry_chunk != current_chunk
-          && let Some(exported) = exported
-        {
-          Self::add_chunk_re_export(
-            entry_chunk,
-            current_chunk,
-            exported,
-            "default".to_string().into(),
-            exports,
-            !allow_rename,
-          );
-        }
-      }
+    let local = match module_info {
+      ModuleInfo::Concatenated(info) => info
+        .namespace_object_name
+        .clone()
+        .expect("should have namespace name"),
       ModuleInfo::External(info) => {
         info.interop_default_access_used = true;
-
-        let chunk_link = link.get_mut_unwrap(&entry_chunk);
+        let chunk_link = link.get_mut_unwrap(&current_chunk);
         let required_info = Self::add_require(
           info.module,
           None,
@@ -1912,17 +1890,27 @@ var {} = {{}};
           &mut chunk_link.name_allocator,
           required,
         );
-
-        required_info.default_access(&mut chunk_link.name_allocator);
-        let symbol = required_info.default_exported(&mut chunk_link.name_allocator);
-        Self::add_chunk_export(
-          entry_chunk,
-          symbol,
-          "default".to_string().into(),
-          exports,
-          !allow_rename,
-        );
+        required_info.default_exported(&mut chunk_link.name_allocator)
       }
+    };
+    let exported = Self::add_chunk_export(
+      current_chunk,
+      local,
+      "default".into(),
+      exports,
+      !allow_rename && (entry_chunk == current_chunk || strict_current_chunk),
+    );
+    if entry_chunk != current_chunk
+      && let Some(exported) = exported
+    {
+      Self::add_chunk_re_export(
+        entry_chunk,
+        current_chunk,
+        exported,
+        "default".into(),
+        exports,
+        !allow_rename,
+      );
     }
   }
 
@@ -2109,7 +2097,7 @@ var {} = {{}};
             };
             let ref_info = &mut binding_resolver.module_to_info_map[&symbol_binding.module];
 
-            match ref_info {
+            let (ref_chunk, local_name) = match ref_info {
               ModuleInfo::External(_) => {
                 // import the ref chunk
                 entry_imports.entry(symbol_binding.module).or_default();
@@ -2126,22 +2114,8 @@ var {} = {{}};
                   symbol_binding.symbol
                 };
 
-                let exported = Self::add_chunk_export(
-                  entry_chunk,
-                  export_name,
-                  name.clone(),
-                  exports,
-                  !allow_rename,
-                );
-
-                if exported.is_none() && !allow_rename {
-                  errors.push(
-                    rspack_error::error!(
-                      "Entry {entry_module} has conflict exports: {name} has already been exported"
-                    )
-                    .into(),
-                  );
-                }
+                // The require and its accessors are declared alongside the entry module.
+                (current_chunk, export_name)
               }
               ModuleInfo::Concatenated(_) => {
                 let local_name = if symbol_binding.ids.is_empty() {
@@ -2156,40 +2130,40 @@ var {} = {{}};
                   new_name
                 };
 
-                let exported = Self::add_chunk_export(
-                  ref_chunk,
-                  local_name,
-                  name.clone(),
-                  exports,
-                  !allow_rename
-                    && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk)),
-                );
-
-                if exported.is_none()
-                  && !allow_rename
-                  && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk))
-                {
-                  errors.push(
-                    rspack_error::error!(
-                      "Entry {entry_module} has conflict exports: {name} has already been exported"
-                    )
-                    .into(),
-                  );
-                }
-
-                if ref_chunk != entry_chunk
-                  && let Some(exported) = exported
-                {
-                  Self::add_chunk_re_export(
-                    entry_chunk,
-                    ref_chunk,
-                    exported,
-                    name,
-                    exports,
-                    !allow_rename,
-                  );
-                }
+                (ref_chunk, local_name)
               }
+            };
+            let exported = Self::add_chunk_export(
+              ref_chunk,
+              local_name,
+              name.clone(),
+              exports,
+              !allow_rename && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk)),
+            );
+
+            if exported.is_none()
+              && !allow_rename
+              && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk))
+            {
+              errors.push(
+                rspack_error::error!(
+                  "Entry {entry_module} has conflict exports: {name} has already been exported"
+                )
+                .into(),
+              );
+            }
+
+            if ref_chunk != entry_chunk
+              && let Some(exported) = exported
+            {
+              Self::add_chunk_re_export(
+                entry_chunk,
+                ref_chunk,
+                exported,
+                name,
+                exports,
+                !allow_rename,
+              );
             }
           }
           Ref::Inline(inlined_value) => {
