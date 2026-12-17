@@ -5346,7 +5346,6 @@ dependencies = [
  "rspack_plugin_javascript",
  "rspack_util",
  "rustc-hash",
- "serde_json",
  "simd-json",
  "swc_core",
  "swc_next_ecma_ast",
