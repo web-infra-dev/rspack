@@ -376,7 +376,7 @@ async fn optimize_dependencies(
   }
 
   let inner_start = logger.time("prepare connections");
-  let mut modules: Vec<_> = if !self.analyze_side_effects_free
+  let modules: Vec<_> = if !self.analyze_side_effects_free
     && let Some(mutations) = compilation
       .incremental
       .mutations_read(IncrementalPasses::OPTIMIZE_DEPENDENCIES)
