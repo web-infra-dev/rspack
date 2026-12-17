@@ -84,9 +84,11 @@ impl FileLinkTarget {
       Ok(meta) => return meta.is_file().then_some(Self::Present),
       Err(err) => err.kind(),
     };
-    let (_, hops) = resolved.split_first()?;
+    let (target, hops) = resolved.split_first()?;
     if hops.is_empty() {
-      return None;
+      // The last symlink can become a real directory before its files are generated.
+      return (error == ErrorKind::NotFound && target == logical.as_interned())
+        .then_some(Self::Missing);
     }
     match error {
       ErrorKind::NotADirectory => return Some(Self::Unreachable),

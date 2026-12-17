@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+mod direct;
 mod fixture;
 mod replacement;
 mod restore;
