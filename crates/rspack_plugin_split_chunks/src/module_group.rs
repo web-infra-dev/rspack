@@ -276,10 +276,24 @@ impl ModuleGroup {
       .collect()
   }
 
+  pub fn remove_source_types(&mut self, types: &[SourceType], module_sizes: &ModuleSizes) {
+    let modules = self.get_source_types_modules(types, module_sizes);
+    self.remove_modules(modules);
+    if !self.modules.is_empty() {
+      // Only a full source-type removal proves that no zero-size modules
+      // of that type remain. Flush pending subtractions before dropping its
+      // zero entry so later minSize checks need not scan the group again.
+      self.get_sizes(module_sizes);
+      self
+        .sizes
+        .retain(|ty, size| *size != 0.0 || !types.contains(ty));
+    }
+  }
+
   pub fn has_only_source_types(&self, source_types: &[SourceType]) -> bool {
     debug_assert!(!self.pending_initial_sizes);
-    // Size keys are never removed. They conservatively cover every remaining
-    // module, including after partial removals, without rescanning the modules.
+    // Size keys conservatively cover every remaining module, including
+    // after partial removals, without rescanning the modules.
     !self.has_modules_without_source_types && self.sizes.keys().all(|ty| source_types.contains(ty))
   }
 

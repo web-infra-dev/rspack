@@ -258,7 +258,7 @@ Snapshot 结构如下：
 
 此测试固定使用 `tests/rspack-test/fixtures` 作为构建的源码，因此用例以单文件编写，其输出结构如下：
 
-```js title="{case}.js"
+```js filename="{case}.js"
 type TStatsAPICaseConfig = {
   description: string, // 用例描述
   options?: (context: ITestContext) => TCompilerOptions<T>, // 用例构建配置
@@ -357,7 +357,7 @@ GC 和 compiler 辅助函数从 `@rspack/test-tools/helper/lifecycle` 导入。G
 
 此测试固定使用 `tests/rspack-test/fixtures` 作为构建的源码，因此用例以单文件编写，其输出结构如下：
 
-```js title="{case}.js"
+```js filename="{case}.js"
 interface TDefaultsCaseConfig {
   description: string; // 用例描述
   cwd?: string; // 用例的生成构建配置时的 process.cwd，默认为 `tests/rspack-test` 目录
@@ -386,7 +386,7 @@ module.exports = {
 
 此测试的用例固定使用 `tests/rspack-test/fixtures` 作为构建的源码，因此测试用例以特定的配置结构编写：
 
-```js title="{case}.js"
+```js filename="{case}.js"
 interface TErrorCaseConfig {
   description: string; // 用例描述
   options?: (
@@ -417,7 +417,7 @@ module.exports = {
 
 此测试的用例固定使用 `tests/rspack-test/fixtures` 作为构建的源码，因此测试用例以特定的配置结构编写：
 
-```js title="{case}/test.js"
+```js filename="{case}/test.js"
 interface THookCaseConfig {
   description: string; // 用例描述
   options?: (
