@@ -8,8 +8,8 @@ use super::{
   types::{ChangeKind, DirEffect, DirEvent, SymlinkResolution},
 };
 use crate::{
+  paths::normalize_dir_path,
   time::{FileRecord, FileTime},
-  watcher_manager::normalize_dir_path,
 };
 
 impl DirNode {

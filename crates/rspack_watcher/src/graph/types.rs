@@ -3,11 +3,23 @@ use std::{sync::Arc, time::SystemTime};
 use rspack_paths::InternedPath;
 use smallvec::SmallVec;
 
-use crate::{
-  context_links::FileLink,
-  directory_watcher::ScanMode,
-  paths::LogicalPath,
-};
+use crate::{paths::LogicalPath, scan::state::ScanMode};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FileLink {
+  Resolved(InternedPath),
+  // Keep the target identity for retargets without subscribing to it.
+  Ignored(InternedPath),
+}
+
+impl FileLink {
+  pub(crate) fn watched_target(&self) -> Option<&InternedPath> {
+    match self {
+      Self::Resolved(path) => Some(path),
+      Self::Ignored(_) => None,
+    }
+  }
+}
 
 slotmap::new_key_type! {
   pub(crate) struct DirId;

@@ -11,10 +11,9 @@ use smallvec::SmallVec;
 use super::{EventSink, OsEvent, WatchEventSource};
 use crate::{
   FsEventKind,
-  directory_watcher::DirectoryWatcher,
   graph::{DirId, OsWatchId},
   link_resolver::strip_windows_verbatim,
-  watcher_manager::{normalize_dir_path, os_dir_path},
+  paths::{normalize_dir_path, os_dir_path, owner_path},
 };
 
 struct NativeWatchEntry {
@@ -211,12 +210,12 @@ impl WatchEventSource for NativeEventSource {
     let mut parent_watches = SmallVec::new();
     #[cfg(target_os = "macos")]
     {
-      if let Some(p_canon) = DirectoryWatcher::owner(&canonical_path)
+      if let Some(p_canon) = owner_path(&canonical_path)
         && p_canon != canonical_path
       {
         parent_watches.push(p_canon);
       }
-      if let Some(p_log) = DirectoryWatcher::owner(&logical_path)
+      if let Some(p_log) = owner_path(&logical_path)
         && p_log != logical_path
       {
         let p_log_key = Self::canonical_dir_key(&p_log);
@@ -333,7 +332,7 @@ fn route_notify_event(
     let path = normalize_dir_path(&InternedPath::from(strip_windows_verbatim(
       raw_path.assert_utf8(),
     )));
-    let parent = DirectoryWatcher::owner(&path);
+    let parent = owner_path(&path);
     let file_name = path.file_name().map(str::to_owned);
 
     let (parent_dirs, self_dirs): (SmallVec<[DirId; 2]>, SmallVec<[DirId; 1]>) = {

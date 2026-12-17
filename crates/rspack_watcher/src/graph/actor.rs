@@ -12,11 +12,13 @@ use super::{
 };
 use crate::{
   FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
-  directory_watcher::ScanMode,
   event_source::{OsEvent, WatchEventSource, native::NativeEventSource},
   executor::Executor,
   ignored::IgnoredMatcher,
-  scan::pipeline::{EntryStatCompleted, ScanCompleted, ScanRequest, SymlinkResolved},
+  scan::{
+    pipeline::{EntryStatCompleted, ScanCompleted, ScanRequest, SymlinkResolved},
+    state::ScanMode,
+  },
   spawn_current_thread_runtime,
 };
 

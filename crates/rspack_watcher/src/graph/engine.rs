@@ -15,16 +15,15 @@ use super::{
 };
 use crate::{
   EventBatch, FsEvent, FsEventKind, ResolvedEvents,
-  directory_watcher::ScanMode,
   event_source::WatchEventSource,
   ignored::IgnoredMatcher,
-  paths::{LogicalPath, LogicalPathMap},
+  paths::{LogicalPath, LogicalPathMap, normalize_dir_path, os_dir_path},
   scan::{
     pipeline::{ScanRequest, spawn_entry_stat_job},
     scheduler::ScanScheduler,
+    state::ScanMode,
   },
   time::probe_directory,
-  watcher_manager::{normalize_dir_path, os_dir_path},
 };
 
 pub(crate) struct AttachNotice {

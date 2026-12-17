@@ -11,9 +11,9 @@ use super::{
   },
 };
 use crate::{
-  directory_watcher::ScanMode,
+  paths::normalize_dir_path,
+  scan::state::ScanMode,
   time::{FileTime, ReportedBaseline},
-  watcher_manager::normalize_dir_path,
 };
 
 impl DirNode {

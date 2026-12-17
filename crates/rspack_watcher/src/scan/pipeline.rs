@@ -10,16 +10,15 @@ use super::fs::{
   read_single_directory_paths, resolve_context_link, stat_accepted_entries,
 };
 use crate::{
-  context_links::FileLink,
-  directory_watcher::ScanMode,
   graph::{
-    DirId, EntryStatOutcome, LiveStatFlags, RealChain, ScanOutcome, ScannedItem, SymlinkResolution,
+    DirId, EntryStatOutcome, FileLink, LiveStatFlags, RealChain, ScanOutcome, ScannedItem,
+    SymlinkResolution,
   },
   ignored::IgnoredMatcher,
   link_resolver::strip_windows_verbatim,
-  scan::fs::ContextLink,
+  paths::os_dir_path,
+  scan::{fs::ContextLink, state::ScanMode},
   time::metadata_mtime,
-  watcher_manager::os_dir_path,
 };
 
 pub(crate) struct ScanRequest {

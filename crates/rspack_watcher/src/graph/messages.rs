@@ -9,10 +9,12 @@ use super::types::{
 };
 use crate::{
   EventAggregateHandler, EventHandler, FsEventKind, TimeInfoEntries,
-  directory_watcher::ScanMode,
   event_source::OsEvent,
   paths::LogicalPath,
-  scan::pipeline::{EntryStatCompleted, ScanCompleted, SymlinkResolved},
+  scan::{
+    pipeline::{EntryStatCompleted, ScanCompleted, SymlinkResolved},
+    state::ScanMode,
+  },
 };
 
 #[derive(Debug, Clone)]

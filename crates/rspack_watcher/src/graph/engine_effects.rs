@@ -8,15 +8,13 @@ use super::{
   engine::WatcherEngine,
   messages::EngineMsg,
   symlink_scope::{ClaimOutcome, SymlinkScope, is_same_or_ancestor},
-  types::{ChangeKind, DirEffect, DirEvent, DirId, RealChain, ScopeId, SubConsumer, SubId},
+  types::{ChangeKind, DirEffect, DirEvent, DirId, FileLink, RealChain, ScopeId, SubConsumer, SubId},
 };
 use crate::{
-  context_links::FileLink,
-  directory_watcher::ScanMode,
   link_resolver::strip_windows_verbatim,
-  scan::pipeline::spawn_symlink_resolve_job,
+  paths::{normalize_dir_path, os_dir_path},
+  scan::{pipeline::spawn_symlink_resolve_job, state::ScanMode},
   time::{FileRecord, probe_directory},
-  watcher_manager::{normalize_dir_path, os_dir_path},
 };
 
 impl WatcherEngine {

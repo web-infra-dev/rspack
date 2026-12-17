@@ -11,9 +11,8 @@ use super::{
 };
 use crate::{
   TimeInfoEntries, TimeInfoEntry,
-  paths::LogicalPath,
+  paths::{LogicalPath, normalize_dir_path, os_dir_path},
   time::{FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_safe_time},
-  watcher_manager::{normalize_dir_path, os_dir_path},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]

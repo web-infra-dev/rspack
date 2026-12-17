@@ -6,14 +6,13 @@ use slotmap::SlotMap;
 use smallvec::SmallVec;
 
 use super::types::{
-  DirEffect, DirId, LiveStatFlags, OsWatchId, RealChain, ScopeId, SubConsumer, SubId, SubTarget,
-  Subscription,
+  DirEffect, DirId, FileLink, LiveStatFlags, OsWatchId, RealChain, ScopeId, SubConsumer, SubId,
+  SubTarget, Subscription,
 };
 use crate::{
-  context_links::FileLink,
-  directory_watcher::{ScanMode, ScanState},
+  paths::normalize_dir_path,
+  scan::state::{ScanMode, ScanState},
   time::{FileRecord, FileTime, ReportedBaseline, mtime_to_millis},
-  watcher_manager::normalize_dir_path,
 };
 
 pub(crate) const MAX_REMOVED_ENTRIES: usize = 1024;

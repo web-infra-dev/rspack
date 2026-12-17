@@ -11,9 +11,9 @@ use super::{
   },
 };
 use crate::{
-  EventBatch, FsEvent, FsEventKind, IgnoredMatcher, ResolvedEvents, link_resolver::LinkResolver,
-  paths::LogicalPath,
-  watcher_manager::{normalize_dir_path, os_dir_path},
+  EventBatch, FsEvent, FsEventKind, IgnoredMatcher, ResolvedEvents,
+  link_resolver::LinkResolver,
+  paths::{LogicalPath, normalize_dir_path, os_dir_path},
 };
 
 #[derive(Default)]

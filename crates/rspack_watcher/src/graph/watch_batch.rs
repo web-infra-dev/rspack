@@ -25,9 +25,9 @@ use super::{
 use crate::{
   FsEventKind, IgnoredMatcher,
   link_resolver::LinkResolver,
-  paths::{LogicalPath, LogicalPathMap},
+  paths::{LogicalPath, LogicalPathMap, normalize_dir_path, os_dir_path},
+  scan::state::ScanMode,
   time::probe_directory,
-  watcher_manager::{normalize_dir_path, os_dir_path},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -734,7 +734,7 @@ impl WatcherEngine {
     if kind == FsEventKind::Remove
       && let Some(&dir_id) = self.dir_by_path.get(&norm)
     {
-      self.schedule_scan(dir_id, crate::directory_watcher::ScanMode::Incremental);
+      self.schedule_scan(dir_id, ScanMode::Incremental);
     }
   }
 }

@@ -8,11 +8,11 @@ use super::{
   types::{ChangeKind, DirEffect, DirEvent},
 };
 use crate::{
-  directory_watcher::ScanMode,
+  paths::normalize_dir_path,
+  scan::state::ScanMode,
   time::{
     FileRecord, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_safe_time, mtime_to_millis,
   },
-  watcher_manager::normalize_dir_path,
 };
 
 impl DirNode {

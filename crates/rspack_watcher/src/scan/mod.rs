@@ -5,6 +5,8 @@ pub(crate) use fs::{ContextLink, resolve_context_link};
 pub(crate) mod pipeline;
 #[allow(dead_code)]
 pub(crate) mod scheduler;
+#[allow(dead_code)]
+pub(crate) mod state;
 mod task;
 
 use std::{collections::VecDeque, sync::Arc};
