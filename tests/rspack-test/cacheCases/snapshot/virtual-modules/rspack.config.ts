@@ -11,7 +11,6 @@ const timestamp = 946684800000;
 let compilerIndex = 0;
 
 export default defineConfig({
-  // Exercise the default timestamp-only module, resolve and context snapshots.
   mode: 'development',
   snapshot: {
     immutablePaths: [/[\\/]immutable(?:[\\/]|$)/],
