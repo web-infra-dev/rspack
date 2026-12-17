@@ -42,6 +42,15 @@ jobs:
           save-if: true
           key: check
 
+      - name: Check sccache before running Cargo
+        if: runner.environment == 'self-hosted' && runner.os == 'Linux'
+        run: |
+          # Exercise the same version probe Cargo sends to the cache server.
+          if ! timeout 30s sccache rustc -vV; then
+            echo "::warning::sccache is unavailable. Running Rust checks without it."
+            echo "RUSTC_WRAPPER=" >> "$GITHUB_ENV"
+          fi
+
       - name: Run Cargo codegen
         run: cargo codegen
 
