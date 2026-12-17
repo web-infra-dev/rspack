@@ -485,12 +485,12 @@ impl FsWatcherInner {
 
   async fn dispatch_delta_followups(&mut self, mut delta: subscriptions::SubscriptionDelta) {
     let mut dangling_links = TargetPathMap::<Vec<LogicalPath>>::default();
-    if let Some((target, link)) = delta.dangling_link {
+    for (target, link) in delta.dangling_links {
       dangling_links.entry(target).or_default().push(link);
     }
     // A successful disk sync covers all subscriptions, including earlier failed refreshes.
     for (_, pending) in self.pending_links.drain() {
-      if let Some((target, link)) = pending.dangling_link {
+      for (target, link) in pending.dangling_links {
         dangling_links.entry(target).or_default().push(link);
       }
       delta

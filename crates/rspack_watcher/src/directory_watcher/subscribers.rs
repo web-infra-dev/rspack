@@ -581,6 +581,13 @@ impl EntrySubscriberTable {
       .is_some_and(|subs| subs.has_missing_for_logical(logical_path))
   }
 
+  pub(crate) fn directory_hop_logical_paths(&self, target: &InternedPath) -> Vec<LogicalPath> {
+    self
+      .entries
+      .get(target)
+      .map_or_else(Vec::new, |subs| subs.logical_paths_matching(MASK_DIR_HOP))
+  }
+
   pub(crate) fn missing_logical_paths(
     &self,
     target: &(impl Borrow<InternedPath> + ?Sized),

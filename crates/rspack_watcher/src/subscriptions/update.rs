@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
   FsEventKind,
-  directory_watcher::WatcherSubKind,
+  directory_watcher::{DirectoryWatcher, WatcherSubKind},
   link_resolver::LinkResolver,
   paths::{LogicalPath, TargetPath, TargetPathSet, TargetRef},
   watcher_manager::normalize_dir_path,
@@ -106,46 +106,54 @@ impl FileLinkTarget {
 
 impl SubscriptionState {
   pub(crate) async fn refresh_link(&self, path: InternedPath) -> Option<SubscriptionDelta> {
-    let logical = LogicalPath::new(path);
-    let directory = self.lock_logical().directories.get(&logical).cloned();
-    let Some(old) = directory else {
-      return self.refresh_file_link(logical).await;
-    };
-    let includes_link = |resolution: &Resolution| {
-      resolution
-        .hops()
-        .iter()
-        .any(|hop| hop.same_spelling_as(&logical))
-    };
-    if !includes_link(&old) {
-      return None;
+    let directories = DirectoryWatcher::owner(&path)
+      .and_then(|parent| self.manager.get(&parent))
+      .map(|dw| dw.entry_subscribers().directory_hop_logical_paths(&path))?;
+    if directories.is_empty() {
+      return self.refresh_file_link(LogicalPath::new(path)).await;
     }
+
     let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
-    let new = batch.resolve_targets(&logical, true).await;
-    // The link can disappear between the event's lstat and resolution.
-    if !includes_link(&new)
-      || (new.hops() == old.hops() && new.target(&logical) == old.target(&logical))
-    {
+    let mut updates = Vec::new();
+    for logical in directories {
+      let Some(old) = self.lock_logical().directories.get(&logical).cloned() else {
+        continue;
+      };
+      if !old.hops().iter().any(|hop| hop.same_spelling_as(&logical)) {
+        continue;
+      }
+      let Some(new) = batch.resolve_directory_link(&logical, &path).await else {
+        continue;
+      };
+      if new.hops() != old.hops() || new.target(&logical) != old.target(&logical) {
+        updates.push((logical, new));
+      }
+    }
+    if updates.is_empty() {
       return None;
     }
 
     self.reset();
-    batch.remove_directory(&logical);
-    batch.attach_directory_resolution(&logical, &new, batch.start_ms);
+    let mut dangling_links = Vec::new();
+    for (logical, new) in updates {
+      batch.remove_directory(&logical);
+      batch.attach_directory_resolution(&logical, &new, batch.start_ms);
+      if let Some(target) = new.target(&logical)
+        && self.manager.absent_dws.contains(target.as_interned())
+      {
+        dangling_links.push((target.to_owned(), logical.clone()));
+      }
+      self.lock_logical().directories.insert(logical, new);
+    }
     // The live event already reports the link change, even when its target is absent.
     batch
       .attach_events
-      .retain(|event| event.raw != *logical.as_interned());
-    let dangling_link = new
-      .target(&logical)
-      .filter(|target| self.manager.absent_dws.contains(target.as_interned()))
-      .map(|target| (target.to_owned(), logical.clone()));
-    self.lock_logical().directories.insert(logical, new);
+      .retain(|event| event.raw != *event.dep.as_interned());
     batch.prune_removed(false).await;
     Some(SubscriptionDelta {
       dirs_to_scan: batch.dirs_to_scan,
       attach_events: batch.attach_events,
-      dangling_link,
+      dangling_links,
       ..Default::default()
     })
   }
@@ -172,11 +180,11 @@ impl SubscriptionState {
     }
 
     self.reset();
-    let mut dangling_link = None;
+    let mut dangling_links = Vec::new();
     if let Some(target) = new.target(&logical) {
       batch.attach_entry_target(target, WatcherSubKind::File, &logical, batch.start_ms);
       if matches!(target_state, FileLinkTarget::Missing) {
-        dangling_link = Some((target.to_owned(), logical.clone()));
+        dangling_links.push((target.to_owned(), logical.clone()));
       }
     }
     if let Some(target) = old.target(&logical) {
@@ -186,7 +194,7 @@ impl SubscriptionState {
     batch.prune_removed(false).await;
     Some(SubscriptionDelta {
       dirs_to_scan: batch.dirs_to_scan,
-      dangling_link,
+      dangling_links,
       ..Default::default()
     })
   }
@@ -232,7 +240,7 @@ impl<'a> UpdateBatch<'a> {
       #[cfg(feature = "testing")]
       added_missing,
       dirs_to_scan: self.dirs_to_scan,
-      dangling_link: None,
+      dangling_links: Vec::new(),
       attach_events: self.attach_events,
       deferred_prune,
     }
@@ -337,6 +345,40 @@ impl<'a> UpdateBatch<'a> {
     for hop in res.hops() {
       self.detach_dir_hop(hop.clone(), logical_path);
     }
+  }
+
+  async fn resolve_directory_link(
+    &mut self,
+    logical: &LogicalPath,
+    changed_hop: &InternedPath,
+  ) -> Option<Resolution> {
+    let resolved = self.resolver.as_mut()?.resolve(logical.as_interned());
+    let new = self.filter_targets(logical, true, &resolved).await;
+    // The link can disappear between the event's lstat and resolution.
+    if !new
+      .hops()
+      .iter()
+      .any(|hop| hop.as_interned() == changed_hop)
+    {
+      return None;
+    }
+    if !logical.as_path().is_dir() {
+      // Check the raw paths before accepting a normalized target like `missing/../B`.
+      // A missing leaf still needs a watch on its nearest existing ancestor.
+      for hop in &resolved[1..] {
+        let destination = hop.parent()?.join(hop.read_link_utf8().ok()?);
+        if destination
+          .ancestors()
+          .any(|path| path.ends_with("..") && !path.is_dir())
+        {
+          return Some(Resolution::Resolved(Arc::new(ResolvedTargets {
+            target: None,
+            hops: new.hops().to_vec(),
+          })));
+        }
+      }
+    }
+    Some(new)
   }
 
   async fn resolve_targets(
