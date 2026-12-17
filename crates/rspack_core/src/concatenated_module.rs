@@ -1522,7 +1522,12 @@ impl Module for ConcatenatedModule {
       match info {
         ModuleInfo::Concatenated(info) => {
           result.add(RawStringSource::from(
-            format!("\n;// CONCATENATED MODULE: {module_readable_identifier}\n").as_str(),
+            [
+              "\n;// CONCATENATED MODULE: ",
+              &module_readable_identifier,
+              "\n",
+            ]
+            .concat(),
           ));
 
           // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/ConcatenatedModule.js#L1582
@@ -1702,41 +1707,47 @@ impl Module for ConcatenatedModule {
       &compilation.exports_info_artifact,
     );
 
-    let hashes = rspack_parallel::scope::<_, Result<_>>(|token| {
-      concatenation_entries.into_iter().for_each(|job| {
-        let s = unsafe { token.used((job, compilation, generation_runtime)) };
+    let tasks = rayon::current_num_threads().saturating_mul(4).max(1);
+    let batch_size = concatenation_entries.len().div_ceil(tasks).max(1);
+    let hashes = rspack_parallel::scope::<_, Result<Vec<_>>>(|token| {
+      for batch in concatenation_entries.chunks(batch_size) {
+        let s = unsafe { token.used((batch, compilation, generation_runtime)) };
 
-        s.spawn(|(job, compilation, generation_runtime)| async move {
-          match job {
-            ConcatenationEntry::Concatenated(e) => {
-              let digest = compilation
-                .get_module_graph()
-                .module_by_identifier(&e.module)
-                .expect("should have module")
-                .get_runtime_hash(compilation, generation_runtime)
-                .await?;
-              Ok(Some(digest))
-            }
-            ConcatenationEntry::External(e) => Ok(
-              ChunkGraph::get_module_id(
+        s.spawn(|(batch, compilation, generation_runtime)| async move {
+          let mut batch_hashes = Vec::with_capacity(batch.len());
+          for job in batch {
+            let hash = match job {
+              ConcatenationEntry::Concatenated(e) => {
+                let digest = compilation
+                  .get_module_graph()
+                  .module_by_identifier(&e.module)
+                  .expect("should have module")
+                  .get_runtime_hash(compilation, generation_runtime)
+                  .await?;
+                Some(digest)
+              }
+              ConcatenationEntry::External(e) => ChunkGraph::get_module_id(
                 &compilation.module_ids_artifact,
                 e.module(compilation.get_module_graph()),
               )
               .map(|id| RspackHashDigest::from(id.as_str())),
-            ),
+            };
+            batch_hashes.push(hash);
           }
-        })
-      })
+          Ok::<Vec<_>, rspack_error::Error>(batch_hashes)
+        });
+      }
     })
     .await
     .into_iter()
     .map(|res| res.to_rspack_result())
     .collect::<Result<Vec<_>>>()?;
 
-    for hash in hashes {
-      (hash?).hash(&mut hasher);
+    for batch in hashes {
+      for hash in batch? {
+        hash.hash(&mut hasher);
+      }
     }
-
     module_update_hash(self, &mut hasher, compilation, generation_runtime);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
@@ -2837,7 +2848,7 @@ pub fn get_cached_readable_identifier(
 ) -> String {
   module_static_cache.cached_readable_identifier((*mid, None), || {
     let module = mg.module_by_identifier(mid).expect("should have module");
-    module.readable_identifier(compilation_context).to_string()
+    module.readable_identifier(compilation_context).into_owned()
   })
 }
 

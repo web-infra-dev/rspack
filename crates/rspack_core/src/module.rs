@@ -472,8 +472,7 @@ pub struct BuildInfo {
   pub import_phase: ImportPhase,
   pub isolated_dts: Option<Box<IsolatedDts>>,
   /// Custom fields from JS loaders and plugins. Most modules have none.
-  #[cacheable(with=AsOption<AsInner<AsPreset>>)]
-  pub extras: Option<Box<serde_json::Map<String, serde_json::Value>>>,
+  pub extras: crate::Extras,
   /// Monotonic version bumped whenever a worker mutates `extras`, used by the
   /// binding layer to detect stale cached JS `buildInfo` objects.
   #[cacheable(with=Skip)]
@@ -514,7 +513,7 @@ impl Default for BuildInfo {
       rsc: None,
       import_phase: ImportPhase::Evaluation,
       isolated_dts: None,
-      extras: None,
+      extras: crate::Extras::default(),
       extras_version: 0,
       deferred_pure_checks: HashSet::default(),
     }

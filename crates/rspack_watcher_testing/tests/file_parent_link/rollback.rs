@@ -20,7 +20,7 @@ async fn multiple_missing_children_survive_empty_watch_updates() {
     let a = format!("A/{name}");
     f.write(&a, "generated");
     watch.changed(&[file], "regenerate A").await;
-    watch.subscribe(&[], SystemTime::now()).await;
+    watch.subscribe(&[], SystemTime::now(), None).await;
     f.write(&a, "edited");
     watch.changed(&[file], "edit A").await;
     f.write(&format!("B/{name}"), "obsolete");
