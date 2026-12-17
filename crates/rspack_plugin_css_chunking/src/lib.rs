@@ -393,8 +393,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
       .chunk_by_ukey
       .get_mut(&new_chunk_ukey)
       .unwrap();
-    new_chunk.set_prevent_integration(true);
-    new_chunk.set_prevent_splitting(true);
+    new_chunk.prevent_integration();
     new_chunk.add_id_name_hints("css".to_string());
     let chunk_graph = &mut compilation.build_chunk_graph_artifact.chunk_graph;
     for module_identifier in &new_chunk_modules {

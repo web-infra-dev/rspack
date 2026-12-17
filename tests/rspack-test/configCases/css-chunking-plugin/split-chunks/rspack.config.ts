@@ -1,18 +1,16 @@
 import { defineConfig, definePlugin } from '@rspack/cli';
 import { rspack } from '@rspack/core';
 
-export default ['native', 'extract', 'max-size'].map((name) => {
+export default ['native', 'extract'].map((name) => {
   const extract = name === 'extract';
-  const maxSize = name === 'max-size';
   const cssFilename = name + '-[id].css';
-  const styles = ['./local.css', './vendor.css'];
 
   return defineConfig({
     name,
     mode: 'production',
     target: 'web',
     experiments: { css: !extract },
-    entry: { app: styles, 'pages/legacy': styles },
+    entry: { app: ['./local.css', 'dep/vendor.css'] },
     output: { filename: name + '-[name].js', cssFilename },
     module: {
       rules: extract
@@ -25,38 +23,21 @@ export default ['native', 'extract', 'max-size'].map((name) => {
           ]
         : [{ test: /\.css$/, type: 'css' }],
     },
-    optimization: {
-      minimize: false,
-      splitChunks: {
-        chunks: 'all',
-        minSize: 0,
-        maxSize: maxSize ? 32 : undefined,
-        cacheGroups: {
-          default: false,
-          defaultVendors: false,
-          vendor: maxSize
-            ? false
-            : { test: /vendor\.css$/, type: /^css/, enforce: true },
-        },
-      },
-    },
+    optimization: { minimize: false, splitChunks: { chunks: 'all' } },
     plugins: [
       ...(extract
         ? [new rspack.CssExtractRspackPlugin({ filename: cssFilename })]
         : []),
-      new rspack.experiments.CssChunkingPlugin({ nextjs: true }),
+      new rspack.experiments.CssChunkingPlugin(),
       definePlugin(function () {
         this.hooks.thisCompilation.tap('CheckCssChunks', (compilation) => {
           compilation.hooks.processAssets.tap('CheckCssChunks', () => {
-            const files = (entry: string) =>
-              compilation.entrypoints
-                .get(entry)!
-                .getFiles()
-                .filter((file) => file.endsWith('.css'));
-            // Both entries use the same modules. Only the app chunk is protected.
-            expect(files('app')).toHaveLength(1);
-            expect(files('pages/legacy')).toHaveLength(2);
-            const css = compilation.getAsset(files('app')[0])!.source.source();
+            const files = compilation.entrypoints
+              .get('app')!
+              .getFiles()
+              .filter((file) => file.endsWith('.css'));
+            expect(files).toHaveLength(1);
+            const css = compilation.getAsset(files[0])!.source.source();
             expect(css.toString()).toMatch(/green[\s\S]*blue/);
           });
         });
