@@ -130,7 +130,7 @@ pub fn module_set_factory_meta(
 }
 
 #[napi(
-  ts_args_type = "module: Module, extrasOut: [string | undefined]",
+  ts_args_type = "module: Module, extrasOut: [string | undefined, Array<string> | undefined]",
   ts_return_type = "BuildInfo"
 )]
 pub fn module_get_build_info<'env>(
@@ -148,21 +148,21 @@ pub fn module_get_build_info<'env>(
     return Ok(build_info);
   }
   let mut build_info = BuildInfo::new(&reference).get_jsobject(env)?;
-  let (inline_json, extras_version) = encode_extras_for_js(env, &reference)?;
+  let (encoded_extras, extras_version) = encode_extras_for_js(env, &reference)?;
   this.set_property(
     env.symbol_for(symbols::MODULE_BUILD_INFO_SYMBOL)?,
     build_info,
   )?;
   let r = WeakRef::new(raw_env, &mut build_info)?;
   let result = r.as_object(env)?;
-  write_extras_out(&mut extras_out, inline_json)?;
+  write_extras_out(&mut extras_out, encoded_extras)?;
   *reference.build_info_ref.borrow_mut() = Some(r);
   reference.set_build_info_extras_version(extras_version);
   Ok(result)
 }
 
 #[napi(
-  ts_args_type = "module: Module, extrasOut: [string | undefined]",
+  ts_args_type = "module: Module, extrasOut: [string | undefined, Array<string> | undefined]",
   ts_return_type = "BuildInfo"
 )]
 pub fn module_reset_build_info<'env>(
@@ -174,14 +174,14 @@ pub fn module_reset_build_info<'env>(
   let raw_env = env.raw();
   let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
   let mut new_instance = BuildInfo::new(&reference).get_jsobject(env)?;
-  let (inline_json, extras_version) = encode_extras_for_js(env, &reference)?;
+  let (encoded_extras, extras_version) = encode_extras_for_js(env, &reference)?;
   this.set_property(
     env.symbol_for(symbols::MODULE_BUILD_INFO_SYMBOL)?,
     new_instance,
   )?;
   let r = WeakRef::new(raw_env, &mut new_instance)?;
   let result = r.as_object(env)?;
-  write_extras_out(&mut extras_out, inline_json)?;
+  write_extras_out(&mut extras_out, encoded_extras)?;
   *reference.build_info_ref.borrow_mut() = Some(r);
   reference.set_build_info_extras_version(extras_version);
   Ok(result)

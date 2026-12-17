@@ -8,16 +8,23 @@ use std::{
 };
 
 use napi::{
-  Env, JsString, JsValue, Property, PropertyAttributes, Unknown,
+  Either, Env, JsString, JsValue, Property, PropertyAttributes, Unknown,
   bindgen_prelude::{
-    Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
+    Array, BufferSlice, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue,
+    ValidateNapiValue,
   },
 };
 use rspack_core::{
-  CompilationAssets, CompilerId, Extras, FreezeLock, ModuleIdentifier, WeakBindingCell,
+  CompilationAssets, CompilerId, Extras, FreezeLock, ModuleIdentifier, SerializedJsValue,
+  WeakBindingCell,
 };
+use rspack_intern::{Atom, IndexAtomMap};
 use rustc_hash::FxHashSet;
-use serde::Serialize;
+use serde::{
+  Serialize, Serializer,
+  ser::{Error as _, SerializeMap},
+};
+use serde_json::value::RawValue;
 
 use crate::{module::ModuleHandle, shared_properties::define_shared_properties, symbols};
 
@@ -108,6 +115,10 @@ static KNOWN_BUILD_INFO_FIELD_NAMES: LazyLock<FxHashSet<&'static str>> = LazyLoc
 });
 
 const MAX_REUSED_JSON_BUFFER_CAPACITY: usize = 64 * 1024;
+const INLINE_JSON_MAX_ENTRY_BYTES: usize = 512;
+const INLINE_JSON_MAX_TOTAL_BYTES: usize = 1024;
+
+pub(crate) type EncodedExtrasForJs<'env> = (Option<JsString<'env>>, Option<Vec<JsString<'env>>>);
 
 thread_local! {
   static BUILD_INFO_JSON_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -202,10 +213,10 @@ fn own_enumerable_string_keys(object: &Object<'_>) -> napi::Result<Vec<String>> 
   Ok(keys)
 }
 
-pub(crate) fn sync_build_info_extras(
-  env: &Env,
+pub(crate) fn sync_build_info_extras<'env>(
+  env: &'env Env,
   module: &ModuleHandle,
-  build_info: &mut Object<'_>,
+  build_info: &mut Object<'env>,
 ) -> napi::Result<()> {
   let prev_version = module.build_info_extras_version();
   // Snapshot Rust extras before mutating JS properties so user setters cannot
@@ -228,16 +239,17 @@ pub(crate) fn sync_build_info_extras(
   // `buildInfo` do not recursively re-enter refresh; roll back on error so a
   // failed refresh is retried on the next access.
   module.set_build_info_extras_version(version);
-  let result = apply_build_info_extras(env, build_info, &extras);
+  let result = apply_build_info_extras(env, module.compiler_id, build_info, &extras);
   if result.is_err() {
     module.set_build_info_extras_version(prev_version);
   }
   result
 }
 
-fn apply_build_info_extras(
-  env: &Env,
-  build_info: &mut Object<'_>,
+fn apply_build_info_extras<'env>(
+  env: &'env Env,
+  compiler_id: CompilerId,
+  build_info: &mut Object<'env>,
   extras: &Extras,
 ) -> napi::Result<()> {
   for key in own_enumerable_string_keys(build_info)? {
@@ -251,19 +263,9 @@ fn apply_build_info_extras(
     }
   }
 
-  for (key, json) in extras.iter() {
-    if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
-      continue;
-    }
-    let parsed: serde_json::Value = serde_json::from_str(json).map_err(|err| {
-      napi::Error::from_reason(format!(
-        "Failed to deserialize buildInfo extra value for '{key}': {err}"
-      ))
-    })?;
-    let js_key = env.create_string(key.as_str())?;
-    let napi_val = unsafe { ToNapiValue::to_napi_value(env.raw(), &parsed)? };
-    let js_val = unsafe { Unknown::from_raw_unchecked(env.raw(), napi_val) };
-    build_info.set_property(js_key, js_val)?;
+  let (inline_json, extra_keys) = encode_extras_slice_for_js(env, extras)?;
+  if inline_json.is_some() || extra_keys.is_some() {
+    crate::js_helpers::hydrate_build_info(env, compiler_id, *build_info, inline_json, extra_keys)?;
   }
 
   Ok(())
@@ -394,6 +396,22 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
   Ok(())
 }
 
+struct InlineJsonSlice<'a>(&'a [(&'a str, &'a str)]);
+
+impl Serialize for InlineJsonSlice<'_> {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    let mut map = serializer.serialize_map(Some(self.0.len()))?;
+    for &(key, json) in self.0 {
+      let raw = serde_json::from_str::<&RawValue>(json).map_err(S::Error::custom)?;
+      map.serialize_entry(key, raw)?;
+    }
+    map.end()
+  }
+}
+
 fn serialize_to_js_string<'env, T: Serialize + ?Sized>(
   env: &'env Env,
   value: &T,
@@ -421,43 +439,161 @@ fn serialize_to_js_string<'env, T: Serialize + ?Sized>(
   })
 }
 
+fn encode_extras_slice_for_js<'env>(
+  env: &'env Env,
+  extras: &Extras,
+) -> napi::Result<EncodedExtrasForJs<'env>> {
+  if extras.is_empty() {
+    return Ok((None, None));
+  }
+
+  let mut all_json_inline = true;
+  let mut has_inline_json = false;
+  let mut inline_total_bytes = 0usize;
+  let mut extra_keys: Option<Vec<JsString<'env>>> = None;
+
+  for (key, value) in extras.iter() {
+    if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
+      all_json_inline = false;
+      continue;
+    }
+    match value {
+      SerializedJsValue::Json(json) => {
+        let next_total = inline_total_bytes.saturating_add(json.len());
+        if json.len() <= INLINE_JSON_MAX_ENTRY_BYTES && next_total <= INLINE_JSON_MAX_TOTAL_BYTES {
+          inline_total_bytes = next_total;
+          has_inline_json = true;
+        } else {
+          all_json_inline = false;
+          extra_keys
+            .get_or_insert_with(Vec::new)
+            .push(env.create_string(key.as_str())?);
+        }
+      }
+      SerializedJsValue::Buffer(_) => {
+        extra_keys
+          .get_or_insert_with(Vec::new)
+          .push(env.create_string(key.as_str())?);
+      }
+    }
+  }
+
+  let inline_json = if !has_inline_json {
+    None
+  } else if all_json_inline {
+    Some(serialize_to_js_string(env, extras)?)
+  } else {
+    let mut inline_entries = Vec::new();
+    let mut total_bytes = 0usize;
+    for (key, value) in extras.iter() {
+      if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
+        continue;
+      }
+      if let SerializedJsValue::Json(json) = value {
+        let next_total = total_bytes.saturating_add(json.len());
+        if json.len() <= INLINE_JSON_MAX_ENTRY_BYTES && next_total <= INLINE_JSON_MAX_TOTAL_BYTES {
+          total_bytes = next_total;
+          inline_entries.push((key.as_str(), json.as_ref()));
+        }
+      }
+    }
+    Some(serialize_to_js_string(
+      env,
+      &InlineJsonSlice(&inline_entries),
+    )?)
+  };
+
+  Ok((inline_json, extra_keys))
+}
+
 pub(crate) fn encode_extras_for_js<'env>(
   env: &'env Env,
   module: &ModuleHandle,
-) -> napi::Result<(Option<JsString<'env>>, u64)> {
+) -> napi::Result<(EncodedExtrasForJs<'env>, u64)> {
   module.with_local_ref(|module| {
     let build_info = module.build_info();
-    let extras = &build_info.extras;
-    let extras_version = build_info.extras_version;
-    if extras.is_empty() {
-      return Ok((None, extras_version));
-    }
-    Ok((Some(serialize_to_js_string(env, extras)?), extras_version))
+    let encoded = encode_extras_slice_for_js(env, &build_info.extras)?;
+    Ok((encoded, build_info.extras_version))
   })
 }
 
 pub(crate) fn write_extras_out<'env>(
   extras_out: &mut Array<'env>,
-  inline_json: Option<JsString<'env>>,
+  encoded: EncodedExtrasForJs<'env>,
 ) -> napi::Result<()> {
+  let (inline_json, extra_keys) = encoded;
   if let Some(json) = inline_json {
     extras_out.set(0, json)?;
+  }
+  if let Some(keys) = extra_keys
+    && let Err(err) = extras_out.set(1, keys)
+  {
+    let _ = extras_out.set(0, ());
+    return Err(err);
   }
   Ok(())
 }
 
+#[napi(ts_args_type = "buildInfo: KnownBuildInfo, key: string")]
+pub fn build_info_get_extra<'env>(
+  env: &'env Env,
+  build_info: Object<'_>,
+  key: String,
+) -> napi::Result<Option<Either<JsString<'env>, BufferSlice<'env>>>> {
+  unsafe {
+    <&KnownBuildInfo>::validate(env.raw(), build_info.raw())?;
+  }
+  let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
+  let this: &mut KnownBuildInfo =
+    unsafe { FromNapiMutRef::from_napi_mut_ref(env.raw(), build_info.raw())? };
+  this.with_ref(|module| {
+    let Some(value) = module.build_info().extras.get(key.as_str()) else {
+      return Ok(None);
+    };
+    match value {
+      SerializedJsValue::Json(json) => Ok(Some(Either::A(env.create_string(json)?))),
+      SerializedJsValue::Buffer(bytes) => Ok(Some(Either::B(BufferSlice::copy_from(env, bytes)?))),
+    }
+  })
+}
+
 #[napi(
-  ts_args_type = "buildInfo: BuildInfo, jsonKeys?: Array<string> | null, jsonValues?: Array<string> | null"
+  ts_args_type = "buildInfo: KnownBuildInfo, keepKeys?: Array<string>, bufferKeys?: Array<string>, bufferValues?: Array<Buffer>, jsonKeys?: Array<string>, jsonValues?: Array<string>"
 )]
 pub fn build_info_commit_extras(
   env: &Env,
   build_info: Object<'_>,
+  keep_keys: Option<Vec<String>>,
+  buffer_keys: Option<Vec<String>>,
+  buffer_values: Option<Vec<BufferSlice<'_>>>,
   json_keys: Option<Vec<String>>,
   json_values: Option<Vec<String>>,
 ) -> napi::Result<()> {
   unsafe { <&KnownBuildInfo>::validate(env.raw(), build_info.raw())? };
 
-  let mut new_extras = Extras::default();
+  let mut new_extras = IndexAtomMap::default();
+  match (buffer_keys, buffer_values) {
+    (Some(keys), Some(values)) => {
+      if keys.len() != values.len() {
+        return Err(napi::Error::from_reason(
+          "buildInfoCommitExtras: bufferKeys and bufferValues length mismatch".to_string(),
+        ));
+      }
+      new_extras.reserve(keys.len());
+      for (key, value) in keys.into_iter().zip(values) {
+        if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
+          new_extras.insert(Atom::from(key), SerializedJsValue::from_buffer(&*value));
+        }
+      }
+    }
+    (None, None) => {}
+    _ => {
+      return Err(napi::Error::from_reason(
+        "buildInfoCommitExtras: bufferKeys and bufferValues must both be provided".to_string(),
+      ));
+    }
+  }
+
   match (json_keys, json_values) {
     (Some(keys), Some(values)) => {
       if keys.len() != values.len() {
@@ -465,9 +601,10 @@ pub fn build_info_commit_extras(
           "buildInfoCommitExtras: jsonKeys and jsonValues length mismatch".to_string(),
         ));
       }
+      new_extras.reserve(keys.len());
       for (key, json) in keys.into_iter().zip(values) {
         if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
-          new_extras.insert_json(key, json);
+          new_extras.insert(Atom::from(key), SerializedJsValue::from_json(json));
         }
       }
     }
@@ -485,14 +622,57 @@ pub fn build_info_commit_extras(
   let is_worker = this.worker;
   this.with_mut(|module| {
     let build_info = module.build_result_mut().build_info_mut();
-    if is_worker {
-      if build_info.extras == new_extras {
+    if let Some(keep_keys) = keep_keys {
+      if new_extras.is_empty()
+        && keep_keys.len() == build_info.extras.len()
+        && keep_keys
+          .iter()
+          .all(|k| build_info.extras.contains_key(k.as_str()))
+      {
         return Ok(());
       }
-      build_info.extras = new_extras;
+      let mut merged = IndexAtomMap::with_capacity(keep_keys.len() + new_extras.len());
+      if is_worker {
+        for key in keep_keys {
+          if let Some(existing) = build_info.extras.get(key.as_str()) {
+            merged.insert(Atom::from(key), existing.clone());
+          }
+        }
+        for (key, value) in new_extras {
+          merged.insert(key, value);
+        }
+        let mut next_extras = Extras::default();
+        next_extras.replace(merged);
+        if build_info.extras == next_extras {
+          return Ok(());
+        }
+        build_info.extras = next_extras;
+        build_info.extras_version = next_build_info_extras_version();
+      } else {
+        for key in keep_keys {
+          if let Some(existing) = build_info.extras.remove(key.as_str()) {
+            merged.insert(Atom::from(key), existing);
+          }
+        }
+        for (key, value) in new_extras {
+          merged.insert(key, value);
+        }
+        build_info.extras.replace(merged);
+      }
+    } else if is_worker {
+      let mut next_extras = Extras::default();
+      next_extras.replace(new_extras);
+      if build_info.extras == next_extras {
+        return Ok(());
+      }
+      build_info.extras = next_extras;
       build_info.extras_version = next_build_info_extras_version();
-    } else if !build_info.extras.is_empty() || !new_extras.is_empty() {
-      build_info.extras = new_extras;
+    } else if new_extras.is_empty() {
+      if !build_info.extras.is_empty() {
+        build_info.extras.clear();
+      }
+    } else {
+      build_info.extras.replace(new_extras);
     }
     Ok(())
   })

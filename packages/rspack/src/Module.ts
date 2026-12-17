@@ -5,15 +5,20 @@ import { SourceAdapter } from './util/source';
 // patch buildInfo
 import { copyBuildInfoFields, hydrateBuildInfo } from './BuildInfo';
 
-const buildInfoHydrateOut: [string | undefined] = [undefined];
+const buildInfoHydrateOut: [string | undefined, string[] | undefined] = [
+  undefined,
+  undefined,
+];
 
 const consumeBuildInfoHydrateOut = (
   target: binding.BuildInfo,
 ): binding.BuildInfo => {
   const inlineJson = buildInfoHydrateOut[0];
-  if (inlineJson !== undefined) {
+  const extraKeys = buildInfoHydrateOut[1];
+  if (inlineJson !== undefined || extraKeys !== undefined) {
     buildInfoHydrateOut[0] = undefined;
-    hydrateBuildInfo(target, inlineJson);
+    buildInfoHydrateOut[1] = undefined;
+    hydrateBuildInfo(target, inlineJson, extraKeys);
   }
   return target;
 };

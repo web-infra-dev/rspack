@@ -23,11 +23,79 @@ fn parse_json_str(json: &str) -> Option<Cow<'_, str>> {
   None
 }
 
+/// Serialized JavaScript value stored in [`Extras`]:
+/// - `Json`: compact JSON text used by Rust-side plugins and JS JSON fallback.
+/// - `Buffer`: opaque binary payload produced by JS-side serialization (e.g. `v8.serialize`).
+///
+/// `Clone` duplicates the owned serialized bytes so binding refresh paths can snapshot
+/// [`BuildInfo::extras`](crate::BuildInfo::extras) before releasing the compiler borrow.
+#[cacheable]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SerializedJsValue {
+  Json(Box<str>),
+  Buffer(Box<[u8]>),
+}
+
+impl Default for SerializedJsValue {
+  fn default() -> Self {
+    Self::Json("null".into())
+  }
+}
+
+impl SerializedJsValue {
+  pub fn from_json(json: impl Into<Box<str>>) -> Self {
+    Self::Json(json.into())
+  }
+
+  pub fn from_buffer(buffer: impl Into<Box<[u8]>>) -> Self {
+    Self::Buffer(buffer.into())
+  }
+
+  /// Serializes any [`Serialize`] value into compact JSON text.
+  pub fn from_serialize<T: Serialize + ?Sized>(value: &T) -> serde_json::Result<Self> {
+    serde_json::to_string(value).map(|json| Self::Json(json.into_boxed_str()))
+  }
+
+  #[inline]
+  pub fn as_json(&self) -> Option<&str> {
+    match self {
+      Self::Json(json) => Some(json),
+      Self::Buffer(_) => None,
+    }
+  }
+
+  #[inline]
+  pub fn as_buffer(&self) -> Option<&[u8]> {
+    match self {
+      Self::Buffer(bytes) => Some(bytes),
+      Self::Json(_) => None,
+    }
+  }
+
+  pub fn deserialize<T: DeserializeOwned>(&self) -> Option<T> {
+    self
+      .as_json()
+      .and_then(|json| serde_json::from_str(json).ok())
+  }
+
+  pub fn as_str(&self) -> Option<Cow<'_, str>> {
+    self.as_json().and_then(parse_json_str)
+  }
+
+  pub fn as_bool(&self) -> Option<bool> {
+    match self.as_json()? {
+      "true" => Some(true),
+      "false" => Some(false),
+      _ => None,
+    }
+  }
+}
+
 /// Reusable store for extensible JS/Rust properties (`Record<string, any>`)
 /// on native-backed objects such as [`BuildInfo`](crate::BuildInfo).
 ///
 /// Keys are interned [`Atom`]s stored in insertion order ([`IndexAtomMap`]),
-/// and values are stored as compact JSON text.
+/// and values are stored as [`SerializedJsValue::Json`] text or [`SerializedJsValue::Buffer`] bytes.
 /// Backing storage is allocated on demand so empty instances occupy only one pointer (`None`).
 /// `Clone` duplicates the map entries so cross-thread binding refresh can snapshot `extras`
 /// outside the compiler borrow.
@@ -35,7 +103,7 @@ fn parse_json_str(json: &str) -> Option<Cow<'_, str>> {
 #[derive(Clone, Debug, Default)]
 pub struct Extras {
   #[cacheable(with = AsOption<AsInner<AsMap<AsPreset>>>)]
-  entries: Option<Box<IndexAtomMap<Box<str>>>>,
+  entries: Option<Box<IndexAtomMap<SerializedJsValue>>>,
 }
 
 impl PartialEq for Extras {
@@ -68,8 +136,12 @@ impl Extras {
       .is_some_and(|entries| entries.contains_key(key))
   }
 
+  pub fn get<'key>(&self, key: impl Into<AtomRef<'key>>) -> Option<&SerializedJsValue> {
+    self.entries.as_deref()?.get(key)
+  }
+
   pub fn get_json<'key>(&self, key: impl Into<AtomRef<'key>>) -> Option<&str> {
-    self.entries.as_deref()?.get(key).map(Box::as_ref)
+    self.get(key).and_then(SerializedJsValue::as_json)
   }
 
   pub fn get_str<'a, 'key>(&'a self, key: impl Into<AtomRef<'key>>) -> Option<Cow<'a, str>> {
@@ -89,30 +161,49 @@ impl Extras {
     serde_json::from_str(json).ok()
   }
 
-  pub fn iter(&self) -> impl Iterator<Item = (&Atom, &str)> {
+  pub fn iter(&self) -> impl Iterator<Item = (&Atom, &SerializedJsValue)> {
+    self.entries.iter().flat_map(|entries| entries.iter())
+  }
+
+  pub fn insert(
+    &mut self,
+    key: impl Into<Atom>,
+    value: impl Into<SerializedJsValue>,
+  ) -> Option<SerializedJsValue> {
     self
       .entries
-      .iter()
-      .flat_map(|entries| entries.iter().map(|(k, v)| (k, v.as_ref())))
+      .get_or_insert_with(Default::default)
+      .insert(key.into(), value.into())
   }
 
   pub fn insert_json(
     &mut self,
     key: impl Into<Atom>,
     json: impl Into<Box<str>>,
-  ) -> Option<Box<str>> {
+  ) -> Option<SerializedJsValue> {
     self
       .entries
       .get_or_insert_with(Default::default)
-      .insert(key.into(), json.into())
+      .insert(key.into(), SerializedJsValue::from_json(json))
+  }
+
+  pub fn insert_buffer(
+    &mut self,
+    key: impl Into<Atom>,
+    buffer: impl Into<Box<[u8]>>,
+  ) -> Option<SerializedJsValue> {
+    self
+      .entries
+      .get_or_insert_with(Default::default)
+      .insert(key.into(), SerializedJsValue::from_buffer(buffer))
   }
 
   pub fn insert_serialize<T: Serialize + ?Sized>(
     &mut self,
     key: impl Into<Atom>,
     value: &T,
-  ) -> serde_json::Result<Option<Box<str>>> {
-    let serialized = serde_json::to_string(value)?.into_boxed_str();
+  ) -> serde_json::Result<Option<SerializedJsValue>> {
+    let serialized = SerializedJsValue::from_serialize(value)?;
     Ok(
       self
         .entries
@@ -121,7 +212,7 @@ impl Extras {
     )
   }
 
-  pub fn remove<'key>(&mut self, key: impl Into<AtomRef<'key>>) -> Option<Box<str>> {
+  pub fn remove<'key>(&mut self, key: impl Into<AtomRef<'key>>) -> Option<SerializedJsValue> {
     let entries = self.entries.as_deref_mut()?;
     let removed = entries.shift_remove(key);
     if entries.is_empty() {
@@ -149,7 +240,7 @@ impl Extras {
   }
 
   /// Replaces the full map with `map`, dropping the heap allocation when empty.
-  pub fn replace(&mut self, map: IndexAtomMap<Box<str>>) {
+  pub fn replace(&mut self, map: IndexAtomMap<SerializedJsValue>) {
     if map.is_empty() {
       self.entries = None;
     } else {
@@ -158,16 +249,19 @@ impl Extras {
   }
 }
 
-/// Serializes all entries into a single JSON object using borrowed [`RawValue`] segments.
+/// Serializes all [`SerializedJsValue::Json`] entries into a single JSON object
+/// using borrowed [`RawValue`] segments, skipping [`SerializedJsValue::Buffer`] entries.
 impl Serialize for Extras {
   fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
   where
     S: Serializer,
   {
-    let mut map = serializer.serialize_map(Some(self.len()))?;
-    for (key, json) in self.iter() {
-      let raw = serde_json::from_str::<&RawValue>(json).map_err(S::Error::custom)?;
-      map.serialize_entry(key.as_str(), raw)?;
+    let mut map = serializer.serialize_map(None)?;
+    for (key, value) in self.iter() {
+      if let SerializedJsValue::Json(json) = value {
+        let raw = serde_json::from_str::<&RawValue>(json).map_err(S::Error::custom)?;
+        map.serialize_entry(key.as_str(), raw)?;
+      }
     }
     map.end()
   }

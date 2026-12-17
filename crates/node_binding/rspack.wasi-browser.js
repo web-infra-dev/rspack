@@ -1506,6 +1506,7 @@ export const VirtualFileStore = __napiModule.exports.VirtualFileStore
 export const JsVirtualFileStore = __napiModule.exports.JsVirtualFileStore
 export const async = __napiModule.exports.async
 export const buildInfoCommitExtras = __napiModule.exports.buildInfoCommitExtras
+export const buildInfoGetExtra = __napiModule.exports.buildInfoGetExtra
 export const BuiltinPluginName = __napiModule.exports.BuiltinPluginName
 export const cleanupGlobalTrace = __napiModule.exports.cleanupGlobalTrace
 export const closeJsTaskPool = __napiModule.exports.closeJsTaskPool

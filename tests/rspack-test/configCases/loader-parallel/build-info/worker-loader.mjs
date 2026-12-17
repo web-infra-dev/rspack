@@ -6,6 +6,8 @@ export default function () {
 	buildInfo.trail = [...buildInfo.trail, "worker"];
 	buildInfo.nested.items.push("worker");
 	buildInfo.parallel = this.parallel;
+	buildInfo.workerSet = new Set(["w1", "w2"]);
+	buildInfo.workerLarge = { payload: "w".repeat(1024) };
 	this.addBuildDependency("./build.txt");
 	return `module.exports = ${this.parallel}`;
 };
