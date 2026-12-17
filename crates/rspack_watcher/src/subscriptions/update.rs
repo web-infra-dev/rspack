@@ -195,6 +195,19 @@ impl<'a> UpdateBatch<'a> {
   ) -> Option<(Resolution, FileLinkTarget)> {
     let resolved = self.resolver.as_mut()?.resolve(logical.as_interned());
     let target_state = FileLinkTarget::classify(logical, &resolved)?;
+    // A delayed ancestor event can race with an unlink. If resolution now
+    // stops at a missing hop, detaching it would lose the removal event.
+    if matches!(target_state, FileLinkTarget::Missing)
+      && old.hops().iter().any(|hop| {
+        let path = hop.as_interned();
+        resolved[0].starts_with(path)
+          && path
+            .symlink_metadata()
+            .is_err_and(|err| err.kind() == ErrorKind::NotFound)
+      })
+    {
+      return None;
+    }
     let include_target = !matches!(target_state, FileLinkTarget::Unreachable);
     let new = self
       .filter_targets(logical, false, &resolved, include_target)
