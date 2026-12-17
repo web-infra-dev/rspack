@@ -490,6 +490,8 @@ export interface AssetInfoRelated {
 
 export declare function async(path: string, request: string): Promise<ResolveResult>
 
+export declare function buildInfoCommitExtras(buildInfo: KnownBuildInfo, bufferKeys?: Array<string>, bufferValues?: Array<Buffer>, jsonKeys?: Array<string>, jsonValues?: Array<string>): void
+
 export interface BuiltinPlugin {
   name: BuiltinPluginName | CustomPluginName
   options: unknown
@@ -883,6 +885,7 @@ export interface JsHelpers {
   createDescriptionFileData: (read: { (): string[]; (key: string): unknown }) => object
   applyIndexedArrayUpdates: <T>(source: ReadonlyArray<T>, target: T[], commands: Uint32Array) => void
   swapRemoveArrayElements: <T>(array: T[], removedIndices: Uint32Array) => void
+  hydrateBuildInfo: (target: BuildInfo, bufferKeys: Array<string>, bufferValues: Array<Buffer>) => void
 }
 
 export interface JsHtmlPluginAssets {

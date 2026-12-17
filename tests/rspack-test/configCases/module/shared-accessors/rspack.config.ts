@@ -57,7 +57,6 @@ export default defineConfig({
             expect(Reflect.ownKeys(info)).toEqual([
               'resource',
               ...buildInfoKeys,
-              commitKey,
             ]);
             expect(info.resource).toBe(module.resource);
             expect(info.fileDependencies.has(module.resource)).toBe(true);
@@ -86,13 +85,18 @@ export default defineConfig({
               );
               expect(() => descriptor.get!.call({})).toThrow();
             }
-            const commit = Object.getOwnPropertyDescriptor(info, commitKey)!;
+            const commit = Object.getOwnPropertyDescriptor(
+              Object.getPrototypeOf(info),
+              commitKey,
+            )!;
             expect(commit.enumerable).toBe(false);
             expect(commit.configurable).toBe(true);
             expect(commit.writable).toBe(false);
             expect(commit.value).toBe(
-              Object.getOwnPropertyDescriptor(first.buildInfo, commitKey)!
-                .value,
+              Object.getOwnPropertyDescriptor(
+                Object.getPrototypeOf(first.buildInfo),
+                commitKey,
+              )!.value,
             );
           }
           const moduleKeys = [

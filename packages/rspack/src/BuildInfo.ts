@@ -2,6 +2,11 @@ import util from 'node:util';
 import binding from '@rspack/binding';
 import type { Source } from 'webpack-sources';
 import {
+  type EncodeExtrasOptions,
+  decodeExtra,
+  encodeExtras,
+} from './util/extrasSerializer';
+import {
   BUILD_INFO_ASSETS_SYMBOL,
   BUILD_INFO_BUILD_DEPENDENCIES_SYMBOL,
   BUILD_INFO_CONTEXT_DEPENDENCIES_SYMBOL,
@@ -116,11 +121,48 @@ const knownBuildInfoFields: Set<string> = new Set([
   'buildDependencies',
 ]);
 
+const buildInfoEncodeOptions: EncodeExtrasOptions = {
+  skipKeys: knownBuildInfoFields,
+};
+
+export const hydrateBuildInfo = (
+  target: binding.BuildInfo,
+  bufferKeys: string[],
+  bufferValues: Buffer[],
+): binding.BuildInfo => {
+  for (let i = 0; i < bufferKeys.length; i++) {
+    Object.defineProperty(target, bufferKeys[i], {
+      value: decodeExtra(bufferValues[i]),
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return target;
+};
+
+Object.defineProperty(
+  binding.KnownBuildInfo.prototype,
+  COMMIT_CUSTOM_FIELDS_SYMBOL,
+  {
+    enumerable: false,
+    configurable: true,
+    value(this: binding.BuildInfo) {
+      const encoded = encodeExtras(this, buildInfoEncodeOptions);
+      binding.buildInfoCommitExtras(
+        this,
+        encoded?.bufferKeys,
+        encoded?.bufferValues,
+        encoded?.jsonKeys,
+        encoded?.jsonValues,
+      );
+    },
+  },
+);
+
 export const commitCustomFieldsToRust = (buildInfo: binding.BuildInfo) => {
   // Sync custom buildInfo fields to the Rust side for later persistent caching by Rust.
-  if (Object.keys(buildInfo).some((key) => !knownBuildInfoFields.has(key))) {
-    buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
-  }
+  buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
 };
 
 export const pickCustomBuildInfoFields = (
