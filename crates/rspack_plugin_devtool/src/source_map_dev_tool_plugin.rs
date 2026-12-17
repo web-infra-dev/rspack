@@ -926,16 +926,17 @@ impl SourceMapDevToolPlugin {
       None => None,
     };
 
-    // The emit pass skips files whose version is unchanged. A chunk version alone
-    // cannot account for compilation-wide source names or a dynamic append callback.
-    let track_emitted_version = !asset.info.version.is_empty()
+    // DevTool output can change independently of the chunk. Keep the original
+    // version too, since later processAssets hooks can depend on the original chunk.
+    let original_version = (!asset.info.version.is_empty()
       && compilation
         .incremental
-        .passes_enabled(IncrementalPasses::EMIT_ASSETS);
+        .passes_enabled(IncrementalPasses::EMIT_ASSETS))
+    .then_some(asset.info.version.as_str());
     let (suffix, map) = if let Some(source_map_filename_config) = &plugin.source_map_filename {
       let mut map_info = AssetInfo::default().with_development(Some(true));
-      if track_emitted_version {
-        let hash = FxBuildHasher.hash_one((&source_map, source_map.get_debug_id()));
+      if let Some(version) = original_version {
+        let hash = FxBuildHasher.hash_one((version, &source_map, source_map.get_debug_id()));
         map_info.version = format!("devtool-{hash:x}");
       }
       let dev_tool_map_source = DevToolMapSource::new(source_map);
@@ -1035,8 +1036,10 @@ impl SourceMapDevToolPlugin {
       (RawStringSource::from(append), None)
     };
     let source = DevToolCodeSource::new(source, suffix.boxed());
-    let version =
-      track_emitted_version.then(|| format!("devtool-{:x}", FxBuildHasher.hash_one(&source)));
+    let version = original_version.map(|version| {
+      let hash = FxBuildHasher.hash_one((version, &source));
+      format!("devtool-{hash:x}")
+    });
     Ok(MappedAsset {
       asset: (asset_filename, source.boxed()),
       version,
