@@ -33,7 +33,7 @@ export default defineConfig({
           },
         );
 
-        compiler.cache.hooks.shutdown.tap('ReadonlyOpenFailureTest', () => {
+        compiler.hooks.done.tap('ReadonlyOpenFailureTest', () => {
           expect(warnings).toHaveLength(1);
           expect(warnings[0]).toMatchInlineSnapshot(`
             Filesystem cache unavailable for this session: Open cache database from <TEST_ROOT>/js/temp/cache/cacheCases/storage/readonly-open-failure/src/cache/development failed

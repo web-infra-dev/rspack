@@ -36,29 +36,26 @@ export default defineConfig({
           },
         );
 
-        compiler.cache.hooks.shutdown.tap(
-          'LocationOutsideDirectoryTest',
-          () => {
-            expect(warnings).toHaveLength(1);
-            expect(warnings[0]).toMatchInlineSnapshot(`
-              Filesystem cache unavailable for this session: Failed to reset cache database: cache path <TEST_ROOT>/js/temp/cache/cacheCases/storage/location-outside-directory/src/user-dir is outside storage directory <TEST_ROOT>/js/temp/cache/cacheCases/storage/location-outside-directory/src/cache
-                Caused by:
-                  - Open cache database from <TEST_ROOT>/js/temp/cache/cacheCases/storage/location-outside-directory/src/user-dir failed
-                  - Loading persistence directory failed
-                  - CURRENT file at <TEST_ROOT>/js/temp/cache/cacheCases/storage/location-outside-directory/src/user-dir/CURRENT is corrupt (7 bytes)
-                  - expected value at line 1 column 1
-            `);
-            expect(
-              fs.readFileSync(
-                path.join(externalLocation, 'package.json'),
-                'utf8',
-              ),
-            ).toBe('{"name":"keep"}');
-            expect(
-              fs.readFileSync(path.join(externalLocation, 'CURRENT'), 'utf8'),
-            ).toBe('corrupt');
-          },
-        );
+        compiler.hooks.done.tap('LocationOutsideDirectoryTest', () => {
+          expect(warnings).toHaveLength(1);
+          expect(warnings[0]).toMatchInlineSnapshot(`
+            Filesystem cache unavailable for this session: Failed to reset cache database: cache path <TEST_ROOT>/js/temp/cache/cacheCases/storage/location-outside-directory/src/user-dir is outside storage directory <TEST_ROOT>/js/temp/cache/cacheCases/storage/location-outside-directory/src/cache
+              Caused by:
+                - Open cache database from <TEST_ROOT>/js/temp/cache/cacheCases/storage/location-outside-directory/src/user-dir failed
+                - Loading persistence directory failed
+                - CURRENT file at <TEST_ROOT>/js/temp/cache/cacheCases/storage/location-outside-directory/src/user-dir/CURRENT is corrupt (7 bytes)
+                - expected value at line 1 column 1
+          `);
+          expect(
+            fs.readFileSync(
+              path.join(externalLocation, 'package.json'),
+              'utf8',
+            ),
+          ).toBe('{"name":"keep"}');
+          expect(
+            fs.readFileSync(path.join(externalLocation, 'CURRENT'), 'utf8'),
+          ).toBe('corrupt');
+        });
       },
     }),
   ],

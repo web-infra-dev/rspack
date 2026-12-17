@@ -307,20 +307,19 @@ impl TurboDatabase {
       if self.readonly {
         return Ok(());
       }
-    } else {
-      if self.readonly {
-        error_bail!("cannot reset cache database in readonly mode");
-      }
-      if !self.path.is_dir() {
-        error_bail!("cache path {} is not a directory", self.path);
-      }
-      if !is_strict_subpath(&self.base_path, &self.path) {
-        error_bail!(
-          "cache path {} is outside storage directory {}",
-          self.path,
-          self.base_path
-        );
-      }
+    } else if self.readonly {
+      error_bail!("cannot reset cache database in readonly mode");
+    }
+
+    if !self.path.is_dir() {
+      error_bail!("cache path {} is not a directory", self.path);
+    }
+    if !is_strict_subpath(&self.base_path, &self.path) {
+      error_bail!(
+        "cache path {} is outside storage directory {}",
+        self.path,
+        self.base_path
+      );
     }
 
     move_to_stale(&self.base_path, &self.path)?;
@@ -347,19 +346,17 @@ impl TurboDatabase {
 }
 
 fn is_strict_subpath(base_path: &Utf8Path, path: &Utf8Path) -> bool {
-  let Ok(relative) = path.strip_prefix(base_path) else {
+  let (Ok(base_path), Ok(path)) = (base_path.canonicalize_utf8(), path.canonicalize_utf8()) else {
     return false;
   };
-  let mut components = relative.components();
-  matches!(components.next(), Some(Utf8Component::Normal(first)) if first != STALE_DIRECTORY)
-    && components.all(|component| matches!(component, Utf8Component::Normal(_)))
+  path
+    .strip_prefix(&base_path)
+    .ok()
+    .and_then(|relative| relative.components().next())
+    .is_some_and(|first| matches!(first, Utf8Component::Normal(name) if name != STALE_DIRECTORY))
 }
 
 fn move_to_stale(base_path: &Utf8Path, path: &Utf8Path) -> Result<()> {
-  if !path.is_dir() {
-    return Ok(());
-  }
-
   let Some(file_name) = path.file_name() else {
     error_bail!("Persistent cache path has no directory name: {path}");
   };

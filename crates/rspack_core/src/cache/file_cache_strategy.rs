@@ -221,18 +221,13 @@ impl FileCacheStrategy {
   }
 
   fn session_unavailable(&self, error: Option<&rspack_error::Error>) {
-    let state = if self.state.get().is_none() {
-      self
-        .state
-        .set(RwLock::new(None))
-        .expect("cache state should be initialized only once");
-      None
-    } else {
-      let state = self.write_state().take();
-      if state.is_none() {
+    let state = if self.state.get().is_some() {
+      let Some(state) = self.write_state().take() else {
         return;
-      }
-      state
+      };
+      Some(state)
+    } else {
+      None
     };
 
     if let Some(error) = error {
@@ -248,6 +243,11 @@ impl FileCacheStrategy {
     {
       drop(pending_writes);
       database.shutdown();
+    } else {
+      self
+        .state
+        .set(RwLock::new(None))
+        .expect("cache state should be initialized only once");
     }
     // Notify to exit background job
     self.unavailable.notify_one();
