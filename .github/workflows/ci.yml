@@ -95,7 +95,9 @@ jobs:
     uses: ./.github/workflows/bench-rust.yml
     with:
       target: x86_64-unknown-linux-gnu
-      runner: '"rspack-ubuntu-24.04-vm-medium-verify"'
+      # Simulation report uploads on the verification VMs can outlive
+      # CodSpeed's five-minute signed URL.
+      runner: '"ubuntu-24.04"'
 
   bench-rust-walltime:
     name: Rust Bench Walltime
