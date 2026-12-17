@@ -32,7 +32,7 @@ where
 {
   #[inline]
   fn serialize_with(field: &JsonValue, serializer: &mut S) -> Result<Self::Resolver> {
-    let value = json::stringify(field.clone());
+    let value = field.dump();
     let inner = ArchivedString::serialize_from_str(&value, serializer)?;
     Ok(JsonResolver { value, inner })
   }

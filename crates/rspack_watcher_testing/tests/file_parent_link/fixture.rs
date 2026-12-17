@@ -2,6 +2,7 @@ use std::{
   fs,
   iter::empty,
   os::unix::fs::symlink,
+  sync::atomic::{AtomicUsize, Ordering},
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -86,14 +87,31 @@ impl Fixture {
       tx,
       rx,
     };
-    watch.subscribe(files, UNIX_EPOCH).await;
-    let (mut changed, removed) = watch.next("initial scan").await;
-    // A fresh scan can report the link change or the absent target for a missing file.
-    for path in &removed {
-      assert!(!Path::new(path).try_exists().expect("check removed path"));
+    // A fresh watcher can share the fixture with a live one.
+    static NEXT_MARKER: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT_MARKER.fetch_add(1, Ordering::Relaxed);
+    let marker = InternedPath::from(self.root.join(format!("scan-done-{id}")));
+    watch
+      .subscribe(files, UNIX_EPOCH, Some(marker.clone()))
+      .await;
+    // An injected event can overtake setup writes still pending in FSEvents.
+    // Create the marker on disk after the scan has queued every symlink hop.
+    fs::File::create_new(marker.as_path()).expect("create scan marker");
+    let mut seen = FxHashSet::default();
+    loop {
+      let (mut changed, removed) = watch.next("initial scan").await;
+      let done = changed.remove(marker.as_str());
+      // A fresh scan can report the link change or the absent target for a missing file.
+      for path in &removed {
+        assert!(!Path::new(path).try_exists().expect("check removed path"));
+      }
+      seen.extend(changed);
+      seen.extend(removed);
+      if done {
+        break;
+      }
     }
-    changed.extend(removed);
-    assert_eq!(changed, self.paths(files));
+    assert_eq!(seen, self.paths(files));
     watch
   }
 }
@@ -106,7 +124,7 @@ pub(super) struct Watch<'a> {
 }
 
 impl Watch<'_> {
-  pub async fn subscribe(&self, added: &[&str], start: SystemTime) {
+  pub async fn subscribe(&self, added: &[&str], start: SystemTime, missing: Option<InternedPath>) {
     let files = added
       .iter()
       .map(|p| InternedPath::from(self.fixture.root.join(p)));
@@ -115,7 +133,7 @@ impl Watch<'_> {
       .watch(
         (files, empty()),
         (empty(), empty()),
-        (empty(), empty()),
+        (missing.into_iter(), empty()),
         start,
         Box::new(Events(self.tx.clone())),
         Box::new(Events(self.tx.clone())),
