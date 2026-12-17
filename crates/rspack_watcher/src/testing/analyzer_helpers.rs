@@ -63,8 +63,7 @@ pub(super) fn trigger_folder_create_scan(
         let had_symlinks: FxHashSet<InternedPath> = engine
           .dirs
           .get(dir_id)
-          .map(|d| d.symlink_file_targets.keys().cloned().collect())
-          .unwrap_or_default();
+          .map_or_default(|d| d.symlink_file_targets.keys().cloned().collect());
         let resolved_tx = engine.resolved_tx.clone();
         let (cap_tx, mut cap_rx) = unbounded_channel();
         engine.resolved_tx = cap_tx;

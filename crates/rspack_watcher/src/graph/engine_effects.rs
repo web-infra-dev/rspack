@@ -245,7 +245,7 @@ impl WatcherEngine {
       })
       .map(|(id, dw)| (dw.path.as_str().len(), id))
       .collect();
-    targets.sort_by(|a, b| b.0.cmp(&a.0));
+    targets.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     let mut close_stack = Vec::new();
     for (_, dir_id) in targets {
@@ -286,12 +286,11 @@ impl WatcherEngine {
     let is_symlink_dir = real_path.is_some();
     let mut chain_with_parent: Option<RealChain> = None;
     let compute_chain_with_parent = |parent_path: &InternedPath, base: Option<&RealChain>| {
-      let canonical = std::fs::canonicalize(os_dir_path(parent_path).as_ref())
-        .map(|p| {
-          normalize_dir_path(&InternedPath::from(strip_windows_verbatim(p.assert_utf8())))
-        })
-        .unwrap_or_else(|_| parent_path.clone());
-      let base_slice = base.map(|b| &**b).unwrap_or(&[]);
+      let canonical = std::fs::canonicalize(os_dir_path(parent_path).as_ref()).map_or_else(
+        |_| parent_path.clone(),
+        |p| normalize_dir_path(&InternedPath::from(strip_windows_verbatim(p.assert_utf8()))),
+      );
+      let base_slice = base.map_or(&[][..], |b| &**b);
       let mut items = Vec::with_capacity(base_slice.len() + 1);
       items.extend(base_slice.iter().cloned());
       items.push(canonical);

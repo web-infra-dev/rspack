@@ -329,7 +329,6 @@ impl DirNode {
     mtime: SystemTime,
     is_dir: bool,
     appeared: bool,
-    injected: bool,
     has_file_sub: bool,
   ) -> bool {
     let mtime_ms = mtime_to_millis(mtime);
@@ -346,10 +345,8 @@ impl DirNode {
     } else {
       ReportedBaseline::Present(mtime)
     };
-    let scanned_match = !is_dir
-      && !(appeared && !has_file_sub)
-      && (injected || !has_file_sub)
-      && rec.time.is_some_and(|t| t.mtime == mtime);
+    let scanned_match =
+      !is_dir && !(appeared && !has_file_sub) && rec.time.is_some_and(|t| t.mtime == mtime);
     rec.reported == present
       || (is_dir && rec.reported == ReportedBaseline::Present(mtime))
       || scanned_match
@@ -424,7 +421,8 @@ impl DirNode {
     let known: Vec<InternedPath> = self
       .directories
       .iter()
-      .filter_map(|(path, state)| matches!(state, ChildDirState::KnownOnly).then(|| path.clone()))
+      .filter(|&(_, state)| matches!(state, ChildDirState::KnownOnly))
+      .map(|(path, _)| path.clone())
       .collect();
     for entry_path in known {
       effects.push(DirEffect::AttachNestedChild {

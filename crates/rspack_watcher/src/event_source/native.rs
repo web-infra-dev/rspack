@@ -4,7 +4,7 @@ use notify::{
   Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
   event::{ModifyKind, RenameMode},
 };
-use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap};
+use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::fx_hash::FxHashSet;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
@@ -127,13 +127,14 @@ impl NativeEventSource {
   }
 
   pub(crate) fn canonical_dir_key(path: &InternedPath) -> InternedPath {
-    std::fs::canonicalize(os_dir_path(path).as_ref())
-      .map(|real| {
+    std::fs::canonicalize(os_dir_path(path).as_ref()).map_or_else(
+      |_| normalize_dir_path(path),
+      |real| {
         normalize_dir_path(&InternedPath::from(strip_windows_verbatim(
           real.assert_utf8(),
         )))
-      })
-      .unwrap_or_else(|_| normalize_dir_path(path))
+      },
+    )
   }
 
   fn install_direct(&mut self, id: OsWatchId) -> rspack_error::Result<()> {
@@ -335,7 +336,7 @@ impl NativeEventSource {
       return Ok(());
     };
 
-    let mut installed_fallbacks: InternedPathMap<()> = InternedPathMap::default();
+    let mut installed_fallbacks = InternedPathSet::default();
     let mut first_err: Option<rspack_error::Error> = None;
 
     for (path, (mode, member_ids)) in &desired {
@@ -372,7 +373,7 @@ impl NativeEventSource {
                   first_err = Some(rspack_error::error!(fallback_err.to_string()));
                 }
               } else {
-                installed_fallbacks.insert(target.clone(), ());
+                installed_fallbacks.insert(target.clone());
                 self
                   .active_os_watches
                   .insert(target.clone(), RecursiveMode::NonRecursive);
@@ -402,7 +403,7 @@ impl NativeEventSource {
     let stale_paths: Vec<InternedPath> = self
       .active_os_watches
       .keys()
-      .filter(|path| !desired.contains_key(*path) && !installed_fallbacks.contains_key(*path))
+      .filter(|path| !desired.contains_key(*path) && !installed_fallbacks.contains(*path))
       .cloned()
       .collect();
     for path in stale_paths {
@@ -579,13 +580,11 @@ pub(crate) fn route_notify_event(
       let parent_dirs = parent
         .as_ref()
         .and_then(|p| guard.canonical_to_dirs.get(p))
-        .map(|d| d.iter().copied().collect())
-        .unwrap_or_default();
+        .map_or_default(|d| d.iter().copied().collect());
       let self_dirs = guard
         .canonical_to_dirs
         .get(&path)
-        .map(|d| d.iter().copied().collect())
-        .unwrap_or_default();
+        .map_or_default(|d| d.iter().copied().collect());
       (parent_dirs, self_dirs)
     };
 

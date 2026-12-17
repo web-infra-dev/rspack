@@ -6,8 +6,10 @@ use slotmap::SlotMap;
 
 use super::{
   dir_node::{DirNode, FileLinkTarget},
+  dir_snapshot::FileTimeUpdate,
   types::{
-    ChangeKind, DirEffect, DirEvent, EntryStatOutcome, ScannedItem, SubId, Subscription,
+    ChangeKind, DirEffect, DirEvent, EntryStatOutcome, LiveStatFlags, ScannedItem, SubId,
+    Subscription,
   },
 };
 use crate::{
@@ -17,18 +19,23 @@ use crate::{
 };
 
 impl DirNode {
+  #[allow(clippy::too_many_arguments)]
   pub(crate) fn apply_live_stat(
     &mut self,
     entry_path: &InternedPath,
     outcome: EntryStatOutcome,
-    appeared: bool,
-    explicit_remove: bool,
-    injected: bool,
+    flags: LiveStatFlags,
     follow_symlinks: bool,
     subs: &SlotMap<SubId, Subscription>,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
   ) {
+    let LiveStatFlags {
+      appeared,
+      explicit_remove,
+      injected,
+      ..
+    } = flags;
     let norm = normalize_dir_path(entry_path);
     self.scan.record_live_update(entry_path);
     self.scan.record_live_update(&norm);
@@ -135,7 +142,6 @@ impl DirNode {
             m,
             is_dir,
             appeared,
-            injected,
             self.has_file_level_sub(entry_path, subs),
           )
         {
@@ -188,16 +194,19 @@ impl DirNode {
             && !injected
             && aged
             && self.scan.is_initial()
+            && self.scan.is_scanning()
             && !self.files.contains_key(entry_path);
           let updated = self.set_file_time(
             entry_path,
             m,
-            preserve_initial,
-            false,
-            !is_watched_entry && !explicit_remove && !symlink_target_changed,
-            appeared,
-            is_symlink,
-            now,
+            FileTimeUpdate {
+              initial: preserve_initial,
+              ignore_when_equal: false,
+              check_aged_same_mtime: !is_watched_entry && !explicit_remove && !symlink_target_changed,
+              appeared,
+              is_symlink,
+              now,
+            },
             events,
             effects,
           );
@@ -286,15 +295,18 @@ impl DirNode {
             }
           } else {
             let force_report = (was_dangling && !item.is_symlink) || newly_dangling;
+            let is_new_entry = !self.files.get(&item.path).is_some_and(|rec| rec.time.is_some());
             self.set_file_time(
               &item.path,
               m,
-              initial,
-              !force_report,
-              !force_report,
-              false,
-              item.is_symlink,
-              now,
+              FileTimeUpdate {
+                initial,
+                ignore_when_equal: !force_report,
+                check_aged_same_mtime: !force_report,
+                appeared: is_new_entry,
+                is_symlink: item.is_symlink,
+                now,
+              },
               events,
               effects,
             );

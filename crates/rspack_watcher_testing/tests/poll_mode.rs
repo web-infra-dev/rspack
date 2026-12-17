@@ -126,7 +126,6 @@ fn new_poll_watcher(follow_symlinks: bool) -> (FsWatcher, PollRecorder, mpsc::Un
       follow_symlinks,
       poll_interval: Some(50),
       aggregate_timeout: Some(30),
-      ..Default::default()
     },
     FsWatcherIgnored::None,
   );

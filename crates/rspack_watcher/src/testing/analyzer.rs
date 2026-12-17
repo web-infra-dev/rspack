@@ -243,13 +243,7 @@ impl DirectoryAnalyzer {
       let queued = engine.scan_scheduler.take_queued();
       engine.scan_scheduler.set_auto_pump(true);
       for req in queued {
-        if engine
-          .dirs
-          .get(req.dir_id)
-          .is_some_and(|dw| dw.exists && !dw.entry_subs.is_empty())
-        {
-          engine.scan_scheduler.enqueue(req);
-        } else if let Some(dw) = engine.dirs.get_mut(req.dir_id) {
+        if let Some(dw) = engine.dirs.get_mut(req.dir_id) {
           dw.scan.cancel();
         }
       }

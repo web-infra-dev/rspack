@@ -385,9 +385,7 @@ fn handle_entry_stat_completed(
     dw.apply_live_stat(
       &completed.entry_path,
       completed.outcome,
-      completed.flags.appeared,
-      completed.flags.explicit_remove,
-      completed.flags.injected,
+      completed.flags,
       engine.follow_symlinks,
       &engine.subs,
       &mut events,

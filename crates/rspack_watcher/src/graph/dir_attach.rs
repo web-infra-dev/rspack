@@ -5,6 +5,7 @@ use rspack_util::time::current_time;
 
 use super::{
   dir_node::{DirNode, FileLinkTarget, SymlinkFileBinding},
+  dir_snapshot::FileTimeUpdate,
   types::{ChangeKind, DirEffect, DirEvent},
 };
 use crate::{
@@ -57,12 +58,14 @@ impl DirNode {
       self.set_file_time(
         link_path,
         time,
-        false,
-        false,
-        true,
-        false,
-        false,
-        current_time(),
+        FileTimeUpdate {
+          initial: false,
+          ignore_when_equal: false,
+          check_aged_same_mtime: true,
+          appeared: false,
+          is_symlink: false,
+          now: current_time(),
+        },
         events,
         &mut dummy_effects,
       );

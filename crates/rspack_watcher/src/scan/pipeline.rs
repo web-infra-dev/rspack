@@ -43,9 +43,7 @@ pub(crate) struct EntryStatCompleted {
 }
 
 fn chain_to_bufs(chain: Option<&RealChain>) -> Vec<PathBuf> {
-  chain
-    .map(|items| items.iter().map(|p| p.as_path().to_path_buf()).collect())
-    .unwrap_or_default()
+  chain.map_or_default(|items| items.iter().map(|p| p.as_path().to_path_buf()).collect())
 }
 
 async fn read_dir_with_retry(
@@ -303,14 +301,16 @@ fn stat_single_entry(
 
   let mut file_link = None;
   let mut dir_link_real_path = None;
-  if follow_symlinks && nested_watching && is_symlink {
-    if let Ok(real_dir) = std::fs::canonicalize(os_dir_path(dir_path).as_ref()) {
-      let real_dir = strip_windows_verbatim(real_dir.assert_utf8());
-      match resolve_context_link(&os_path, entry_path, real_dir.as_path()) {
-        Some(ContextLink::File(link)) => file_link = Some(link),
-        Some(ContextLink::Directory(real_target, _)) => dir_link_real_path = Some(real_target),
-        None => {}
-      }
+  if follow_symlinks
+    && nested_watching
+    && is_symlink
+    && let Ok(real_dir) = std::fs::canonicalize(os_dir_path(dir_path).as_ref())
+  {
+    let real_dir = strip_windows_verbatim(real_dir.assert_utf8());
+    match resolve_context_link(&os_path, entry_path, real_dir.as_path()) {
+      Some(ContextLink::File(link)) => file_link = Some(link),
+      Some(ContextLink::Directory(real_target, _)) => dir_link_real_path = Some(real_target),
+      None => {}
     }
   }
 

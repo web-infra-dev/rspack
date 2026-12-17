@@ -345,7 +345,7 @@ fn a_scanned_removal_of_a_file_back_on_disk_is_reported_as_a_change() {
 
   let start_time = std::time::SystemTime::now();
   let w_clone = Arc::clone(&watcher);
-  let sibling_w = sibling.clone();
+  let sibling_w = sibling;
   let restored_w = restored.clone();
   let watch_task = rt.spawn(async move {
     w_clone

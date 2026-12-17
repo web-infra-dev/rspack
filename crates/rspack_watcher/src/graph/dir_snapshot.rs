@@ -15,20 +15,32 @@ use crate::{
   },
 };
 
+pub(crate) struct FileTimeUpdate {
+  pub(crate) initial: bool,
+  pub(crate) ignore_when_equal: bool,
+  pub(crate) check_aged_same_mtime: bool,
+  pub(crate) appeared: bool,
+  pub(crate) is_symlink: bool,
+  pub(crate) now: u64,
+}
+
 impl DirNode {
   pub(crate) fn set_file_time(
     &mut self,
     entry: &InternedPath,
     mtime: SystemTime,
-    initial: bool,
-    ignore_when_equal: bool,
-    check_aged_same_mtime: bool,
-    appeared: bool,
-    is_symlink: bool,
-    now: u64,
+    opts: FileTimeUpdate,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
   ) -> bool {
+    let FileTimeUpdate {
+      initial,
+      ignore_when_equal,
+      check_aged_same_mtime,
+      appeared,
+      is_symlink,
+      now,
+    } = opts;
     let norm = normalize_dir_path(entry);
     if self.directories.contains_key(&norm) {
       self.remove_subdir_entry(&norm, initial, true, events, effects);
@@ -55,10 +67,8 @@ impl DirNode {
 
     let kind = if !initial && appeared {
       ChangeKind::Add
-    } else if had_old {
-      ChangeKind::Change
     } else {
-      ChangeKind::Add
+      ChangeKind::Change
     };
     if !had_old || !initial {
       events.push(DirEvent::EntryChanged {
@@ -83,6 +93,7 @@ impl DirNode {
     true
   }
 
+  #[allow(clippy::too_many_arguments)]
   pub(crate) fn set_directory(
     &mut self,
     entry_path: &InternedPath,
@@ -177,6 +188,7 @@ impl DirNode {
     true
   }
 
+  #[allow(clippy::too_many_arguments)]
   fn update_existing_subdir(
     &mut self,
     existing: ChildDirState,
