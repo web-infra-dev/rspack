@@ -57,8 +57,9 @@ impl Task<ExecutorTaskContext> for EntryTask {
         mg.add_dependency_ref(dep.clone());
 
         res.extend(overwrite_tasks(vec![Box::new(FactorizeTask {
-          build_context: origin_context.build_context.clone(),
+          shared: origin_context.shared.clone(),
           module_factory: origin_context
+            .shared
             .dependency_factories
             .get(dep.dependency_type())
             .unwrap_or_else(|| {

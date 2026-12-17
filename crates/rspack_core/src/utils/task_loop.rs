@@ -1,4 +1,12 @@
-use std::{any::Any, collections::VecDeque, fmt::Debug};
+use std::{
+  any::Any,
+  collections::VecDeque,
+  fmt::Debug,
+  sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  },
+};
 
 use rspack_error::Result;
 use tokio::{
@@ -36,8 +44,12 @@ pub trait Task<Ctx>: Debug + Send + Any {
     unreachable!();
   }
 
-  /// can be running in background thread
-  async fn background_run(self: Box<Self>) -> TaskResult<Ctx> {
+  /// The worker publishes the result to the graph writer before spawning
+  /// `children`. Each child must be a background task independent of Ctx.
+  async fn background_run(
+    self: Box<Self>,
+    _children: &mut Vec<Box<dyn Task<Ctx>>>,
+  ) -> TaskResult<Ctx> {
     unreachable!();
   }
 }
@@ -48,24 +60,37 @@ impl<Ctx: 'static> dyn Task<Ctx> {
   }
 }
 
+struct Completion<Ctx> {
+  result: TaskResult<Ctx>,
+  spawned: usize,
+}
+
+struct Workers<Ctx> {
+  sender: UnboundedSender<Completion<Ctx>>,
+  cancelled: AtomicBool,
+}
+
 struct TaskLoop<Ctx> {
   /// Main tasks run sequentially in the queue
   main_task_queue: VecDeque<Box<dyn Task<Ctx>>>,
   /// The count of the running background tasks which run immediately in tokio thread workers when they are returned
-  background_task_count: u32,
+  background_task_count: usize,
   /// Used for sending async task results in background tasks
-  task_result_sender: UnboundedSender<TaskResult<Ctx>>,
+  workers: Arc<Workers<Ctx>>,
   /// Used for receiving async task results
-  task_result_receiver: UnboundedReceiver<TaskResult<Ctx>>,
+  task_result_receiver: UnboundedReceiver<Completion<Ctx>>,
 }
 
 impl<Ctx: 'static> TaskLoop<Ctx> {
   fn new(init_main_tasks: Vec<Box<dyn Task<Ctx>>>) -> Self {
-    let (tx, rx) = mpsc::unbounded_channel::<TaskResult<Ctx>>();
+    let (tx, rx) = mpsc::unbounded_channel();
     Self {
       main_task_queue: VecDeque::from(init_main_tasks),
       background_task_count: 0,
-      task_result_sender: tx,
+      workers: Arc::new(Workers {
+        sender: tx,
+        cancelled: AtomicBool::new(false),
+      }),
       task_result_receiver: rx,
     }
   }
@@ -83,8 +108,8 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
       // Drain all currently available background results to populate the queue.
       // Batch processing reduces loop overhead and ensures the main thread has a more complete view of pending work.
       while let Ok(res) = self.task_result_receiver.try_recv() {
-        self.background_task_count -= 1;
-        self.handle_task_result(res, false)?;
+        let result = self.complete(res);
+        self.handle_task_result(result, false)?;
       }
 
       let task = self.main_task_queue.pop_front();
@@ -101,8 +126,8 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
           .recv()
           .await
           .expect("should recv success");
-        self.background_task_count -= 1;
-        self.handle_task_result(res, false)?;
+        let result = self.complete(res);
+        self.handle_task_result(result, false)?;
         continue;
       }
 
@@ -114,6 +139,11 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
         self.handle_task_result(task.main_run(ctx).await, true)?;
       }
     }
+  }
+
+  fn complete(&mut self, completion: Completion<Ctx>) -> TaskResult<Ctx> {
+    self.background_task_count = self.background_task_count - 1 + completion.spawned;
+    completion.result
   }
 
   /// Merge task result
@@ -145,18 +175,52 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
   }
 
   fn spawn_background(&mut self, task: Box<dyn Task<Ctx>>) {
-    let tx = self.task_result_sender.clone();
     self.background_task_count += 1;
-    rspack_tasks::spawn_in_compiler_context(task::unconstrained(
-      async move {
-        let r = task.background_run().await;
-        // Error cleanup still receives every running task's completion. The
-        // receiver can be gone only if the task loop itself was cancelled.
-        let _ = tx.send(r);
-      }
-      .in_current_span(),
-    ));
+    spawn_worker(task, self.workers.clone());
   }
+}
+
+fn spawn_worker<Ctx: 'static>(mut task: Box<dyn Task<Ctx>>, workers: Arc<Workers<Ctx>>) {
+  rspack_tasks::spawn_in_compiler_context(task::unconstrained(
+    async move {
+      loop {
+        let mut children = Vec::new();
+        let result = if workers.cancelled.load(Ordering::Acquire) {
+          Ok(Vec::new())
+        } else {
+          task.background_run(&mut children).await
+        };
+        if result.is_err() || workers.cancelled.load(Ordering::Acquire) {
+          children.clear();
+        }
+        // Publish the parent and account for the entire batch before any child
+        // can send a result. The FIFO receiver commits the parent first, even
+        // if factorization completes before the graph writer runs.
+        if workers
+          .sender
+          .send(Completion {
+            result,
+            spawned: children.len(),
+          })
+          .is_err()
+        {
+          return;
+        }
+        // Keep one continuation on this worker. A successful factorization
+        // can start its build without another trip through the Tokio queue.
+        let Some(next) = children.pop() else {
+          return;
+        };
+        for child in children {
+          debug_assert!(matches!(child.get_task_type(), TaskType::Background));
+          spawn_worker(child, workers.clone());
+        }
+        debug_assert!(matches!(next.get_task_type(), TaskType::Background));
+        task = next;
+      }
+    }
+    .in_current_span(),
+  ));
 }
 
 pub async fn run_task_loop<Ctx: 'static>(
@@ -172,15 +236,16 @@ pub async fn run_task_loop<Ctx: 'static>(
   if result.is_err() {
     // Release tasks waiting on the failed graph before waiting for loaders.
     // Do not schedule any further graph work from their completion results.
+    task_loop.workers.cancelled.store(true, Ordering::Release);
     task_loop.main_task_queue.clear();
     on_error(ctx);
     while task_loop.background_task_count > 0 {
-      let _ = task_loop
+      let completion = task_loop
         .task_result_receiver
         .recv()
         .await
         .expect("should receive running task result during cleanup");
-      task_loop.background_task_count -= 1;
+      let _ = task_loop.complete(completion);
     }
   }
   result
@@ -234,7 +299,10 @@ mod test {
     fn get_task_type(&self) -> TaskType {
       TaskType::Background
     }
-    async fn background_run(self: Box<Self>) -> TaskResult<Context> {
+    async fn background_run(
+      self: Box<Self>,
+      _children: &mut Vec<Box<dyn Task<Context>>>,
+    ) -> TaskResult<Context> {
       tokio::time::sleep(std::time::Duration::from_millis(10)).await;
       if self.async_return_error {
         Err(error!("throw async error"))

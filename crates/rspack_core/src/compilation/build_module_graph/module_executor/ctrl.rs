@@ -24,7 +24,10 @@ impl Task<ExecutorTaskContext> for CtrlTask {
     TaskType::Background
   }
 
-  async fn background_run(mut self: Box<Self>) -> TaskResult<ExecutorTaskContext> {
+  async fn background_run(
+    mut self: Box<Self>,
+    _children: &mut Vec<Box<dyn Task<ExecutorTaskContext>>>,
+  ) -> TaskResult<ExecutorTaskContext> {
     let Some(event) = self.event_receiver.recv().await else {
       // if channel has been closed, finish this task
       return Ok(vec![]);

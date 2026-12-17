@@ -54,7 +54,7 @@ impl Task<ExecutorTaskContext> for OverwriteTask {
     if let Some(add_task) = origin_task.downcast_ref::<AddTask>() {
       let dep_id = *add_task.dependencies[0].id();
       let original_module_identifier = add_task.original_module_identifier;
-      let target_module_identifier = add_task.module.identifier();
+      let target_module_identifier = add_task.module_identifier;
 
       let mut res = overwrite_tasks(origin_task.main_run(origin_context).await?);
       if res.is_empty() {
@@ -86,8 +86,14 @@ impl Task<ExecutorTaskContext> for OverwriteTask {
     Ok(overwrite_tasks(origin_task.main_run(origin_context).await?))
   }
 
-  async fn background_run(self: Box<Self>) -> TaskResult<ExecutorTaskContext> {
+  async fn background_run(
+    self: Box<Self>,
+    _children: &mut Vec<Box<dyn Task<ExecutorTaskContext>>>,
+  ) -> TaskResult<ExecutorTaskContext> {
     let origin_task = self.0;
-    Ok(overwrite_tasks(origin_task.background_run().await?))
+    let mut children = Vec::new();
+    let tasks = origin_task.background_run(&mut children).await?;
+    debug_assert!(children.is_empty());
+    Ok(overwrite_tasks(tasks))
   }
 }

@@ -1,20 +1,18 @@
-use std::sync::Arc;
-
 use rspack_error::Result;
 
 use super::{TaskContext, build::BuildTask, lazy::process_unlazy_dependencies};
 use crate::{
-  BoxModule, BuildContext, DependencyRef, ModuleIdentifier, SelfModule,
+  BoxModule, DependencyRef, ModuleIdentifier, SelfModule,
   module_graph::{ModuleGraph, ModuleGraphModule},
   utils::task_loop::{Task, TaskResult, TaskType},
 };
 
 #[derive(Debug)]
 pub struct AddTask {
-  pub build_context: Arc<BuildContext>,
   pub original_module_identifier: Option<ModuleIdentifier>,
-  pub module: BoxModule,
-  pub module_graph_module: Box<ModuleGraphModule>,
+  // A worker may already own the module and its build.
+  pub module: Option<BoxModule>,
+  pub module_identifier: ModuleIdentifier,
   pub dependencies: Vec<DependencyRef>,
   pub from_unlazy: bool,
 }
@@ -25,28 +23,34 @@ impl Task<TaskContext> for AddTask {
     TaskType::Main
   }
   async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
+    let issuer = self.original_module_identifier;
+    self.run(context, issuer)
+  }
+}
+
+impl AddTask {
+  pub(super) fn run(
+    self,
+    context: &mut TaskContext,
+    issuer: Option<ModuleIdentifier>,
+  ) -> TaskResult<TaskContext> {
     let Self {
-      build_context,
       original_module_identifier,
       module,
-      module_graph_module,
+      module_identifier,
       dependencies,
       from_unlazy,
-    } = *self;
-    let module_identifier = module.identifier();
+    } = self;
 
     // reuse module for self referenced module
-    if module.is::<SelfModule>() {
-      let issuer = module_graph_module
-        .issuer()
-        .identifier()
-        .expect("self module should have issuer");
+    if module.as_ref().is_some_and(|m| m.is::<SelfModule>()) {
+      let issuer = original_module_identifier.expect("self module should have issuer");
 
       set_resolved_module(
         &mut context.artifact.module_graph,
         original_module_identifier,
         dependencies,
-        *issuer,
+        issuer,
       )?;
 
       return Ok(vec![]);
@@ -111,10 +115,9 @@ impl Task<TaskContext> for AddTask {
       return Ok(tasks);
     }
 
-    context
-      .artifact
-      .module_graph
-      .add_module_graph_module(*module_graph_module);
+    let mut mgm = ModuleGraphModule::new(module_identifier);
+    mgm.set_issuer_if_unset(issuer);
+    context.artifact.module_graph.add_module_graph_module(mgm);
 
     context
       .exports_info_artifact
@@ -138,10 +141,12 @@ impl Task<TaskContext> for AddTask {
 
     tracing::trace!("Module added: {module_identifier}");
 
+    let Some(module) = module else {
+      return Ok(Vec::new());
+    };
     Ok(vec![Box::new(BuildTask {
-      build_context,
       module,
-      module_build_cache: context.module_build_cache.clone(),
+      shared: context.shared.clone(),
       force_build: context.force_build_modules.contains_key(&module_identifier),
     })])
   }
