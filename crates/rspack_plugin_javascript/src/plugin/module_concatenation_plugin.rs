@@ -380,7 +380,7 @@ pub struct ConcatConfiguration {
   pub root_module: ModuleIdentifier,
   runtime: Option<RuntimeSpec>,
   modules: IdentifierIndexSet,
-  warnings: IdentifierMap<Warning>,
+  warnings: Vec<(ModuleIdentifier, Warning)>,
 }
 
 impl ConcatConfiguration {
@@ -392,7 +392,7 @@ impl ConcatConfiguration {
       root_module,
       runtime,
       modules,
-      warnings: IdentifierMap::default(),
+      warnings: Vec::new(),
     }
   }
 
@@ -409,13 +409,13 @@ impl ConcatConfiguration {
   }
 
   fn add_warning(&mut self, module: ModuleIdentifier, problem: Warning) {
-    self.warnings.insert(module, problem);
+    // Each candidate is visited at most once per root.
+    self.warnings.push((module, problem));
   }
 
-  fn into_warnings_sorted(self) -> Vec<(ModuleIdentifier, Warning)> {
-    let mut sorted_warnings: Vec<_> = self.warnings.into_iter().collect();
-    sorted_warnings.sort_by_key(|(id, _)| *id);
-    sorted_warnings
+  fn into_warnings_sorted(mut self) -> Vec<(ModuleIdentifier, Warning)> {
+    self.warnings.sort_unstable_by_key(|(id, _)| *id);
+    self.warnings
   }
 
   fn get_modules(&self) -> &IdentifierIndexSet {
@@ -1216,7 +1216,11 @@ impl ModuleConcatenationPlugin {
 
     let module_graph = compilation.get_module_graph_mut();
 
+    let mut cache_modules = Vec::with_capacity(res.len());
     for (can_be_root, can_be_inner, module_id, bailout_reason) in res {
+      if can_be_root || can_be_inner {
+        cache_modules.push(module_id);
+      }
       if can_be_root {
         relevant_modules.push(module_id);
       }
@@ -1255,11 +1259,6 @@ impl ModuleConcatenationPlugin {
 
     let module_graph = compilation.get_module_graph();
     let module_graph_cache = &compilation.module_graph_cache_artifact;
-    let cache_modules = relevant_modules
-      .iter()
-      .chain(possible_inners.iter())
-      .copied()
-      .collect::<IdentifierSet>();
     let modules_without_runtime_cache_entries = cache_modules
       .into_par_iter()
       .map(|module_id| {
@@ -1454,10 +1453,9 @@ impl ModuleConcatenationPlugin {
         module_cache: &modules_without_runtime_cache,
       };
       while let Some(imp) = candidates.pop_front() {
-        if candidates_visited.contains(&imp) {
+        if !candidates_visited.insert(imp) {
           continue;
         }
-        candidates_visited.insert(imp);
         import_candidates.clear();
         let result = {
           let mut search_state = ConcatenationSearchState {
@@ -1477,7 +1475,6 @@ impl ModuleConcatenationPlugin {
         };
         match result {
           Some(problem) => {
-            failure_cache.insert(imp, problem.clone());
             current_configuration.add_warning(imp, problem);
           }
           _ => {
