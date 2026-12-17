@@ -105,7 +105,7 @@ export default {
 
 Rspack 对每种文件类型使用最后一条适用的配置。例如，你可以先用 `all` 设置默认模式，再用 `css` 单独指定 CSS 的模式。没有匹配配置的文件不会生成 source map。
 
-如果 CSS 嵌入在 JavaScript 中（例如使用 `exportType: 'style'`），请为 CSS 选择带有 `inline` 修饰符的模式，例如 `inline-source-map`。这样才能将 source map 一并嵌入 CSS 文本。
+将 CSS 嵌入 JavaScript 时（例如使用 `exportType: 'style'`），如果希望在 CSS 文本中包含 source map，可以为 CSS 选择带有 `inline` 修饰符的模式，如 `inline-source-map`。
 
 ## 常用值
 

@@ -105,7 +105,7 @@ In each entry, `type` selects the files and `use` sets the source map mode. Set 
 
 If several entries apply to the same file type, Rspack uses the last one. For example, set a default mode with `all`, then add a `css` entry to override it for CSS. If no entry applies, Rspack skips source maps for that file type.
 
-If you embed CSS in JavaScript, for example with `exportType: 'style'`, the CSS text includes a source map only when you choose a CSS mode with the `inline` modifier, such as `inline-source-map`.
+When you embed CSS in JavaScript (for example, with `exportType: 'style'`), you can optionally include a source map in the CSS text by choosing a CSS mode with the `inline` modifier, such as `inline-source-map`.
 
 ## Common values
 
