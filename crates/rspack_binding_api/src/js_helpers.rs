@@ -1,10 +1,20 @@
 use std::cell::RefCell;
 
-use napi::{Env, JsValue, bindgen_prelude::*};
+use napi::{Env, JsString, JsValue, bindgen_prelude::*};
 use rspack_core::CompilerId;
 use rspack_napi::{OneShotRef, WeakRef};
 
 use crate::{module_bridge::ModuleKind, symbols};
+
+type HydrateBuildInfoFn<'env> = Function<
+  'env,
+  FnArgs<(
+    Object<'env>,
+    Vec<JsString<'env>>,
+    Vec<Either<JsString<'env>, BufferSlice<'env>>>,
+  )>,
+  (),
+>;
 
 struct WorkerJsHelpers {
   _owner: OneShotRef,
@@ -80,6 +90,30 @@ pub(crate) fn create_description_file_data<'env>(
     .call(read)
 }
 
+pub(crate) fn hydrate_build_info<'env>(
+  env: &'env Env,
+  compiler_id: CompilerId,
+  target: Object<'env>,
+  keys: Vec<JsString<'env>>,
+  values: Vec<Either<JsString<'env>, BufferSlice<'env>>>,
+) -> napi::Result<()> {
+  let worker_fn = WORKER_JS_HELPERS.with(|slot| {
+    slot
+      .borrow()
+      .as_ref()
+      .map(|helpers| helpers.refs.hydrate_build_info_fn(env))
+      .transpose()
+  })?;
+  if let Some(function) = worker_fn {
+    return function.call((target, keys, values).into());
+  }
+  let compiler = crate::upgrade_compiler(env, compiler_id)?;
+  compiler
+    .js_helpers
+    .hydrate_build_info_fn(env)?
+    .call((target, keys, values).into())
+}
+
 #[napi(object)]
 pub struct JsHelpers<'env> {
   #[napi(ts_type = "(kind: ModuleKind) => Module")]
@@ -90,6 +124,10 @@ pub struct JsHelpers<'env> {
   pub apply_indexed_array_updates: Function<'env>,
   #[napi(ts_type = "<T>(array: T[], removedIndices: Uint32Array) => void")]
   pub swap_remove_array_elements: Function<'env>,
+  #[napi(
+    ts_type = "(target: BuildInfo, keys: Array<string>, values: Array<string | Buffer>) => void"
+  )]
+  pub hydrate_build_info: Function<'env>,
 }
 
 /// Weak handles to JS-owned helper functions. Callers must pin the JS owner
@@ -99,6 +137,7 @@ pub(crate) struct JsHelperRefs {
   create_description_file_data: WeakRef,
   apply_indexed_array_updates: WeakRef,
   swap_remove_array_elements: WeakRef,
+  hydrate_build_info: WeakRef,
 }
 
 impl JsHelperRefs {
@@ -120,6 +159,10 @@ impl JsHelperRefs {
       swap_remove_array_elements: WeakRef::new(
         env.raw(),
         &mut helpers.swap_remove_array_elements.coerce_to_object()?,
+      )?,
+      hydrate_build_info: WeakRef::new(
+        env.raw(),
+        &mut helpers.hydrate_build_info.coerce_to_object()?,
       )?,
     };
     owner.define_properties(&[Property::new()
@@ -152,6 +195,15 @@ impl JsHelperRefs {
       Function::from_napi_value(
         env.raw(),
         ToNapiValue::to_napi_value(env.raw(), &self.create_description_file_data)?,
+      )
+    }
+  }
+
+  fn hydrate_build_info_fn<'env>(&self, env: &'env Env) -> napi::Result<HydrateBuildInfoFn<'env>> {
+    unsafe {
+      Function::from_napi_value(
+        env.raw(),
+        ToNapiValue::to_napi_value(env.raw(), &self.hydrate_build_info)?,
       )
     }
   }
