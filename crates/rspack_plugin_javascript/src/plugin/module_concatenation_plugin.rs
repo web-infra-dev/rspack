@@ -26,6 +26,7 @@ use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_util::itoa;
 use rustc_hash::FxHashSet as HashSet;
+use smallvec::SmallVec;
 
 use crate::{
   dependency::ESMExportImportedSpecifierDependency,
@@ -229,6 +230,7 @@ impl ConcatenationProblem {
         modules.extend(
           chunk_modules
             .incoming_modules
+            .modules
             .iter()
             .map(|incoming_module| incoming_module.module_identifier),
         );
@@ -652,13 +654,13 @@ impl ModuleConcatenationPlugin {
     state: &mut ConcatenationSearchState<'_>,
     module_id: ModuleIdentifier,
     cached: &NoRuntimeModuleCache,
-  ) -> std::result::Result<CachedIncomingModules, RuntimeDependentBailout> {
+  ) -> std::result::Result<Arc<CachedIncomingModules>, RuntimeDependentBailout> {
     if let Some(incomings) = state
       .incoming_modules_cache
       .get(&module_id, Some(context.runtime))
     {
       return match incomings {
-        IncomingModulesCacheEntry::Modules(incomings) => Ok(incomings.clone()),
+        IncomingModulesCacheEntry::Modules(incomings) => Ok(Arc::clone(incomings)),
         IncomingModulesCacheEntry::RuntimeDependent(bailout) => Err(bailout.clone()),
       };
     }
@@ -668,7 +670,7 @@ impl ModuleConcatenationPlugin {
       Ok(incomings) => state.incoming_modules_cache.insert(
         module_id,
         Some(context.runtime),
-        IncomingModulesCacheEntry::Modules(incomings.clone()),
+        IncomingModulesCacheEntry::Modules(Arc::clone(incomings)),
       ),
       Err(bailout) => state.incoming_modules_cache.insert(
         module_id,
@@ -682,7 +684,7 @@ impl ModuleConcatenationPlugin {
   fn compute_incoming_modules(
     context: &ConcatenationSearchContext<'_>,
     cached: &NoRuntimeModuleCache,
-  ) -> std::result::Result<CachedIncomingModules, RuntimeDependentBailout> {
+  ) -> std::result::Result<Arc<CachedIncomingModules>, RuntimeDependentBailout> {
     let compilation = context.compilation;
     let runtime = context.runtime;
     let module_cache = context.module_cache;
@@ -690,7 +692,7 @@ impl ModuleConcatenationPlugin {
     let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
     let module_graph = compilation.get_module_graph();
     let module_graph_artifacts = context.module_graph_artifacts();
-    let mut modules = Vec::with_capacity(cached.incomings.from_modules.len());
+    let mut modules = SmallVec::with_capacity(cached.incomings.from_modules.len());
 
     let needs_runtime_condition = runtime.len() > 1;
     // Keep the common single-runtime path free of the per-origin connection vectors that the
@@ -840,15 +842,10 @@ impl ModuleConcatenationPlugin {
       }
     }
 
-    let modules: Arc<[CachedIncomingModule]> = Arc::from(modules);
-    let module_identifiers = modules
-      .iter()
-      .map(|incoming_module| incoming_module.module_identifier)
-      .collect::<Vec<_>>();
-    Ok(CachedIncomingModules {
+    Ok(Arc::new(CachedIncomingModules {
       modules,
-      module_identifiers: Arc::from(module_identifiers),
-    })
+      sorted_identifiers: OnceLock::new(),
+    }))
   }
 
   fn try_to_add(
@@ -951,7 +948,7 @@ impl ModuleConcatenationPlugin {
         module: *module_id,
         chunk_modules: Arc::new(DifferentChunkModules {
           root_chunks: Arc::clone(root_chunks),
-          incoming_modules: Arc::clone(&incoming_modules.modules),
+          incoming_modules,
           modules: OnceLock::new(),
         }),
       });
@@ -1017,7 +1014,7 @@ impl ModuleConcatenationPlugin {
 
     config.add(*module_id);
 
-    for origin_module in incoming_modules.module_identifiers.iter() {
+    for origin_module in incoming_modules.sorted_identifiers() {
       if let Some(problem) = Self::try_to_add(context, state, config, origin_module, false) {
         if let Some(backup) = &backup {
           config.rollback(*backup);
@@ -1804,7 +1801,7 @@ struct IncomingConnections {
 }
 
 enum IncomingModulesCacheEntry {
-  Modules(CachedIncomingModules),
+  Modules(Arc<CachedIncomingModules>),
   RuntimeDependent(RuntimeDependentBailout),
 }
 
@@ -1824,10 +1821,29 @@ impl RuntimeDependentBailout {
   }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct CachedIncomingModules {
-  modules: Arc<[CachedIncomingModule]>,
-  module_identifiers: Arc<[ModuleIdentifier]>,
+  modules: SmallVec<[CachedIncomingModule; 2]>,
+  sorted_identifiers: OnceLock<Box<[ModuleIdentifier]>>,
+}
+
+impl CachedIncomingModules {
+  // The first failing importer determines the bailout reason. Only recursive
+  // searches need this order, after the chunk and syntax checks have passed.
+  fn sorted_identifiers(&self) -> &[ModuleIdentifier] {
+    match self.modules.as_slice() {
+      [] => &[],
+      [module] => std::slice::from_ref(&module.module_identifier),
+      modules => self.sorted_identifiers.get_or_init(|| {
+        let mut identifiers = modules
+          .iter()
+          .map(|module| module.module_identifier)
+          .collect::<Box<[_]>>();
+        identifiers.sort_unstable();
+        identifiers
+      }),
+    }
+  }
 }
 
 #[derive(Debug)]
@@ -1839,7 +1855,7 @@ struct CachedIncomingModule {
 #[derive(Debug)]
 struct DifferentChunkModules {
   root_chunks: Arc<SsoHashSet<ChunkUkey>>,
-  incoming_modules: Arc<[CachedIncomingModule]>,
+  incoming_modules: Arc<CachedIncomingModules>,
   modules: OnceLock<Arc<[ModuleIdentifier]>>,
 }
 
@@ -1849,6 +1865,7 @@ impl DifferentChunkModules {
       let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
       self
         .incoming_modules
+        .modules
         .iter()
         .filter_map(|incoming_module| {
           (!self

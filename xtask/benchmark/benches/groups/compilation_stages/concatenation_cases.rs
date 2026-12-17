@@ -14,6 +14,7 @@ const CONCAT_LAZY_PANELS_PER_ROOT: usize = 3;
 enum ConcatenationBenchmarkTopology {
   DisjointGroups,
   SharedRoots(SharedRootsTopology),
+  HighFanIn,
 }
 
 #[derive(Clone, Copy)]
@@ -62,10 +63,11 @@ pub(super) struct ConcatenationBenchmarkCase {
 // - Use `SharedRoots(UnsupportedSyntax)` for changes to ESM eligibility and non-ESM incoming
 //   dependency handling. It keeps the standard shared-root pressure but adds a targeted CommonJS
 //   edge, without the extra lazy-panel graph used by `Bailouts`.
+// - Use `HighFanIn` for a shared dependency imported by thousands of modules across lazy routes.
 //
 // Run all cases when changing shared candidate-search or `try_to_add` logic, since those changes
 // can affect both successful concatenation and several independent bailout paths.
-pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 4] = [
+pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 5] = [
   // Legacy / disjoint-groups benchmark (160 groups x 12 modules):
   //
   //   index.js
@@ -144,6 +146,12 @@ pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 4] 
     expected_statistics: &[ConcatenationStatistic::IncorrectModuleDependency],
     topology: ConcatenationBenchmarkTopology::SharedRoots(SharedRootsTopology::UnsupportedSyntax),
   },
+  ConcatenationBenchmarkCase {
+    name: "rust@create_concatenate_module_high_fan_in",
+    setup_label: "create_concatenate_module_high_fan_in setup",
+    expected_statistics: &[ConcatenationStatistic::IncorrectChunksOfImporter],
+    topology: ConcatenationBenchmarkTopology::HighFanIn,
+  },
 ];
 
 pub(super) async fn prepare_concatenation_benchmark_case(
@@ -157,6 +165,7 @@ pub(super) async fn prepare_concatenation_benchmark_case(
     ConcatenationBenchmarkTopology::SharedRoots(topology) => {
       prepare_shared_concatenation_case(topology, fs).await;
     }
+    ConcatenationBenchmarkTopology::HighFanIn => prepare_high_fan_in_case(fs).await,
   }
 }
 
@@ -226,6 +235,50 @@ async fn prepare_large_concatenation_case(
     root_imports.join("\n"),
     root_values.join(" + ")
   );
+  fs.write("/src/index.js".into(), entry.as_bytes())
+    .await
+    .unwrap();
+}
+
+async fn prepare_high_fan_in_case(fs: &MemoryFileSystem) {
+  const ROUTES: usize = 8;
+  const COMPONENTS_PER_ROUTE: usize = 512;
+
+  fs.create_dir_all("/src".into()).await.unwrap();
+  fs.write(
+    "/src/shared.js".into(),
+    b"export default value => value + 1;",
+  )
+  .await
+  .unwrap();
+
+  let mut routes = Vec::with_capacity(ROUTES);
+  for route in 0..ROUTES {
+    let mut imports = Vec::with_capacity(COMPONENTS_PER_ROUTE);
+    let mut values = Vec::with_capacity(COMPONENTS_PER_ROUTE);
+    for component in 0..COMPONENTS_PER_ROUTE {
+      let file = format!("component-{route}-{component}.js");
+      let source = format!("import render from './shared.js'; export default render({component});");
+      fs.write(format!("/src/{file}").as_str().into(), source.as_bytes())
+        .await
+        .unwrap();
+      imports.push(format!("import c{component} from './{file}';"));
+      values.push(format!("c{component}"));
+    }
+    let entry = format!(
+      "{}\nexport default [{}];",
+      imports.join("\n"),
+      values.join(", ")
+    );
+    fs.write(
+      format!("/src/route-{route}.js").as_str().into(),
+      entry.as_bytes(),
+    )
+    .await
+    .unwrap();
+    routes.push(format!("import('./route-{route}.js')"));
+  }
+  let entry = format!("Promise.all([{}]).then(console.log);", routes.join(", "));
   fs.write("/src/index.js".into(), entry.as_bytes())
     .await
     .unwrap();
