@@ -15,6 +15,11 @@ use super::{
 use crate::js_tasks::{JsTask, LoaderTask, dispatcher_for_owner};
 
 impl JsLoaderRspackPlugin {
+  #[inline]
+  fn parallel_v2_enabled(&self) -> bool {
+    self.parallel_mode == 2
+  }
+
   async fn update_loaders_without_pitch(&self, list: Vec<String>) {
     let mut loaders_without_pitch = self.loaders_without_pitch.write().await;
     for path in list {
@@ -64,7 +69,7 @@ pub(crate) async fn loader_yield(
       .execution_kind()
       .is_javascript()
   );
-  let parallel_v2_enabled = self.parallel_v2;
+  let parallel_v2_enabled = self.parallel_v2_enabled();
   let is_pitching = loader_context.state() == LoaderState::Pitching;
   let current = loader_context.loader_index as usize;
   let (is_parallel, execution_span) = if parallel_v2_enabled {

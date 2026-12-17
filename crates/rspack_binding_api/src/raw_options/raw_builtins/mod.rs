@@ -858,10 +858,13 @@ impl<'a> BuiltinPlugin<'a> {
         let compiler_thread_id = options
           .get_named_property::<Option<u32>>("threadId")?
           .unwrap_or(0);
-        let parallel_v2 = !cfg!(target_family = "wasm")
-          && options
-            .get_named_property::<Option<bool>>("parallelV2")?
-            .unwrap_or(false);
+        let parallel_mode = if !cfg!(target_family = "wasm")
+          && options.get_named_property::<Option<u8>>("parallelMode")? == Some(2)
+        {
+          2
+        } else {
+          1
+        };
         let worker_options = options
           .get_named_property::<Option<Buffer>>("workerOptionsSerialized")?
           .map(|bytes| Arc::<[u8]>::from(bytes.as_ref()));
@@ -870,7 +873,7 @@ impl<'a> BuiltinPlugin<'a> {
           JsLoaderRspackPlugin::new(
             loader_runner_getter,
             compiler_thread_id,
-            parallel_v2,
+            parallel_mode,
             worker_options,
           )
           .boxed(),

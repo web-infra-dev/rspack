@@ -106,7 +106,7 @@ impl JsLoaderRunnerGetter {
 pub(crate) struct JsLoaderRspackPlugin {
   compiler_id: once_cell::sync::OnceCell<CompilerId>,
   pub(crate) compiler_thread_id: u32,
-  pub(crate) parallel_v2: bool,
+  pub(crate) parallel_mode: u8,
   pub(crate) worker_options: Option<Arc<[u8]>>,
   pub(crate) runner_getter: JsLoaderRunnerGetter,
   /// This complex data structure is used to avoid deadlock when running loaders which contain `importModule`
@@ -119,13 +119,13 @@ impl JsLoaderRspackPlugin {
   pub fn new(
     runner_getter: JsLoaderRunnerGetter,
     compiler_thread_id: u32,
-    parallel_v2: bool,
+    parallel_mode: u8,
     worker_options: Option<Arc<[u8]>>,
   ) -> Self {
     Self::new_inner(
       Default::default(),
       compiler_thread_id,
-      parallel_v2,
+      parallel_mode,
       worker_options,
       runner_getter,
       Mutex::default(),
