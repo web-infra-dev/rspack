@@ -304,7 +304,7 @@ impl ConcatenationProblem {
       } => {
         let mut names: Vec<_> = incoming_modules
           .iter()
-          .filter(|origin| !root_chunks.is_subset(&origin.chunks))
+          .filter(|origin| origin.misses_root_chunks(root_chunks))
           .map(|origin| {
             get_cached_readable_identifier(
               &origin.module_identifier,
@@ -696,12 +696,12 @@ impl ModuleConcatenationPlugin {
       connection.is_active(&reuse, module_graph, runtime, &module_graph_artifacts)
     };
 
-    // Preserve the original membership before concatenation moves modules between chunks.
-    let origin_chunks = |origin, cached: Option<&NoRuntimeModuleCache>| {
-      cached.map_or_else(
-        || Arc::new(chunk_graph.get_module_chunks(origin).clone()),
-        |cached| Arc::clone(&cached.chunks),
-      )
+    // The root's chunks are a subset of this module's chunks. An importer
+    // covering this module therefore covers every root that reaches here.
+    let origin_chunks = |origin, cache: Option<&NoRuntimeModuleCache>| match cache {
+      Some(importer) if cached.chunks.is_subset(&importer.chunks) => None,
+      Some(importer) => Some(Arc::clone(&importer.chunks)),
+      None => Some(Arc::new(chunk_graph.get_module_chunks(origin).clone())),
     };
     let needs_runtime_condition = runtime.len() > 1;
     // Keep the common single-runtime path free of the per-origin connection vectors that the
@@ -934,7 +934,7 @@ impl ModuleConcatenationPlugin {
     let has_other_chunk_module = incoming_modules
       .modules
       .iter()
-      .any(|origin| !root_chunks.is_subset(&origin.chunks));
+      .any(|origin| origin.misses_root_chunks(root_chunks));
 
     if has_other_chunk_module {
       state.statistics.incorrect_chunks_of_importer += 1;
@@ -1802,7 +1802,13 @@ struct CachedIncomingModules {
 struct CachedIncomingModule {
   module_identifier: ModuleIdentifier,
   has_non_esm_connection: bool,
-  chunks: Arc<SsoHashSet<ChunkUkey>>,
+  chunks: Option<Arc<SsoHashSet<ChunkUkey>>>,
+}
+
+impl CachedIncomingModule {
+  fn misses_root_chunks(&self, root: &SsoHashSet<ChunkUkey>) -> bool {
+    self.chunks.as_ref().is_some_and(|set| !root.is_subset(set))
+  }
 }
 
 // All connections of a module share the same runtime comparison. An active connection
