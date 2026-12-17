@@ -376,21 +376,26 @@ impl ChunkGraph {
           module_identifier.hash(&mut hasher);
         }
         visited_modules.insert(*module_identifier);
-        for_each_runtime(
-          runtime,
-          |runtime| {
-            let runtime = runtime.map(|r| RuntimeSpec::from_iter([*r]));
-            let active_state = connection.active_state(
-              mg,
-              runtime.as_ref(),
-              mg_cache,
-              side_effects_state_artifact,
-              &compilation.exports_info_artifact,
-            );
-            active_state.hash(&mut hasher);
-          },
-          true,
-        );
+        // The state above already covers the only runtime we would hash.
+        if runtime.is_none_or(|runtime| runtime.len() == 1) {
+          active_state.hash(&mut hasher);
+        } else {
+          for_each_runtime(
+            runtime,
+            |runtime| {
+              let runtime = runtime.map(|r| RuntimeSpec::from_iter([*r]));
+              let active_state = connection.active_state(
+                mg,
+                runtime.as_ref(),
+                mg_cache,
+                side_effects_state_artifact,
+                &compilation.exports_info_artifact,
+              );
+              active_state.hash(&mut hasher);
+            },
+            true,
+          );
+        }
         Some(module_identifier)
       })
       .collect::<Vec<_>>();
