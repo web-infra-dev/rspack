@@ -110,11 +110,11 @@ describe('registerCompilationBuildModuleTaps buildInfo sync', () => {
 describe('hydrateBuildInfo', () => {
   it('tracks untouched lazy extras via keepKeys and handles overwrite and full deletion', () => {
     const rawTarget = {} as Record<string, unknown>;
-    const hydrated = hydrateBuildInfo(rawTarget as binding.BuildInfo, [
-      'untouched',
-      'overwritten',
-      'deleted',
-    ]) as Record<string, unknown>;
+    const hydrated = hydrateBuildInfo(
+      rawTarget as binding.BuildInfo,
+      undefined,
+      ['untouched', 'overwritten', 'deleted'],
+    ) as Record<string, unknown>;
 
     expect(Object.keys(hydrated)).toEqual([
       'untouched',
@@ -139,5 +139,24 @@ describe('hydrateBuildInfo', () => {
     delete hydrated.untouched;
     delete hydrated.overwritten;
     expect(encodeBuildInfoExtras(hydrated)).toBeUndefined();
+  });
+
+  it('hydrates inlineJson eagerly alongside lazy extraKeys and handles __proto__ safely', () => {
+    const rawTarget = {} as Record<string, unknown>;
+    const hydrated = hydrateBuildInfo(
+      rawTarget as binding.BuildInfo,
+      '{"small":"ok","__proto__":{"polluted":true}}',
+      ['lazyBig'],
+    ) as Record<string, unknown>;
+
+    expect(hydrated.small).toBe('ok');
+    expect(Object.hasOwn(hydrated, '__proto__')).toBe(true);
+    expect(hydrated.__proto__).toEqual({ polluted: true });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.keys(hydrated)).toEqual(['small', '__proto__', 'lazyBig']);
+
+    const encoded = encodeBuildInfoExtras(hydrated);
+    expect(encoded?.keepKeys).toEqual(['lazyBig']);
+    expect(encoded?.jsonKeys).toEqual(['small', '__proto__']);
   });
 });

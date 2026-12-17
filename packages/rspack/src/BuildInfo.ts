@@ -114,12 +114,23 @@ Object.defineProperty(binding.KnownBuildInfo.prototype, 'buildDependencies', {
 
 export type { BuildInfo } from '@rspack/binding';
 
-const knownBuildInfoFields: Set<string> = new Set([
+const knownBuildInfoFieldList = [
   'assets',
   'fileDependencies',
   'contextDependencies',
   'missingDependencies',
   'buildDependencies',
+] as const;
+
+const knownBuildInfoFields: Set<string> = new Set(knownBuildInfoFieldList);
+
+const knownBuildInfoSymbols: Set<symbol> = new Set([
+  BUILD_INFO_ASSETS_SYMBOL,
+  BUILD_INFO_FILE_DEPENDENCIES_SYMBOL,
+  BUILD_INFO_CONTEXT_DEPENDENCIES_SYMBOL,
+  BUILD_INFO_MISSING_DEPENDENCIES_SYMBOL,
+  BUILD_INFO_BUILD_DEPENDENCIES_SYMBOL,
+  COMMIT_CUSTOM_FIELDS_SYMBOL,
 ]);
 
 const lazyExtraDescriptors = new Map<string, PropertyDescriptor>();
@@ -211,14 +222,61 @@ const installLazyExtraKeys = (target: object, extraKeys: string[]) => {
   }
 };
 
+const assignParsedExtras = (
+  target: Record<string, unknown>,
+  parsed: Record<string, unknown>,
+): void => {
+  for (let i = 0; i < knownBuildInfoFieldList.length; i++) {
+    const key = knownBuildInfoFieldList[i];
+    if (Object.hasOwn(parsed, key)) {
+      delete parsed[key];
+    }
+  }
+  if (Object.hasOwn(parsed, '__proto__')) {
+    const protoValue = parsed.__proto__;
+    delete parsed.__proto__;
+    Object.assign(target, parsed);
+    Object.defineProperty(target, '__proto__', {
+      value: protoValue,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  } else {
+    Object.assign(target, parsed);
+  }
+};
+
 export const hydrateBuildInfo = (
   target: binding.BuildInfo,
+  inlineJson?: string,
   extraKeys?: string[],
 ): binding.BuildInfo => {
+  if (inlineJson !== undefined) {
+    assignParsedExtras(target, JSON.parse(inlineJson));
+  }
   if (extraKeys !== undefined) {
     installLazyExtraKeys(target, extraKeys);
   }
   return target;
+};
+
+export const copyBuildInfoFields = (
+  target: binding.BuildInfo,
+  source: Record<string, unknown>,
+): void => {
+  for (const key of Object.getOwnPropertyNames(source)) {
+    if (key !== 'assets') {
+      target[key] = source[key];
+    }
+  }
+  const sourceRecord = source as Record<PropertyKey, unknown>;
+  const targetRecord = target as Record<PropertyKey, unknown>;
+  for (const sym of Object.getOwnPropertySymbols(source)) {
+    if (!knownBuildInfoSymbols.has(sym)) {
+      targetRecord[sym] = sourceRecord[sym];
+    }
+  }
 };
 
 const isUntouchedLazyExtra = (

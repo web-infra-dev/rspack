@@ -6,8 +6,15 @@ use rspack_napi::{OneShotRef, WeakRef};
 
 use crate::{module_bridge::ModuleKind, symbols};
 
-type HydrateBuildInfoFn<'env> =
-  Function<'env, FnArgs<(Object<'env>, Option<Vec<JsString<'env>>>)>, ()>;
+type HydrateBuildInfoFn<'env> = Function<
+  'env,
+  FnArgs<(
+    Object<'env>,
+    Option<JsString<'env>>,
+    Option<Vec<JsString<'env>>>,
+  )>,
+  (),
+>;
 
 struct WorkerJsHelpers {
   _owner: OneShotRef,
@@ -87,6 +94,7 @@ pub(crate) fn hydrate_build_info<'env>(
   env: &'env Env,
   compiler_id: CompilerId,
   target: Object<'env>,
+  inline_json: Option<JsString<'env>>,
   extra_keys: Option<Vec<JsString<'env>>>,
 ) -> napi::Result<()> {
   let worker_fn = WORKER_JS_HELPERS.with(|slot| {
@@ -97,13 +105,13 @@ pub(crate) fn hydrate_build_info<'env>(
       .transpose()
   })?;
   if let Some(function) = worker_fn {
-    return function.call((target, extra_keys).into());
+    return function.call((target, inline_json, extra_keys).into());
   }
   let compiler = crate::upgrade_compiler(env, compiler_id)?;
   compiler
     .js_helpers
     .hydrate_build_info_fn(env)?
-    .call((target, extra_keys).into())
+    .call((target, inline_json, extra_keys).into())
 }
 
 #[napi(object)]
@@ -116,7 +124,7 @@ pub struct JsHelpers<'env> {
   pub apply_indexed_array_updates: Function<'env>,
   #[napi(ts_type = "<T>(array: T[], removedIndices: Uint32Array) => void")]
   pub swap_remove_array_elements: Function<'env>,
-  #[napi(ts_type = "(target: BuildInfo, extraKeys?: Array<string>) => void")]
+  #[napi(ts_type = "(target: BuildInfo, inlineJson?: string, extraKeys?: Array<string>) => void")]
   pub hydrate_build_info: Function<'env>,
 }
 

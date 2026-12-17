@@ -5,7 +5,12 @@ use rspack_cacheable::{
   with::{AsInner, AsMap, AsOption, AsPreset},
 };
 use rspack_intern::{Atom, AtomRef, IndexAtomMap};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{
+  Serialize, Serializer,
+  de::DeserializeOwned,
+  ser::{Error as _, SerializeMap},
+};
+use serde_json::value::RawValue;
 
 /// Serialized JavaScript value stored in [`Extras`]:
 /// - `Json`: compact JSON text used by Rust-side plugins and JS JSON fallback.
@@ -230,5 +235,23 @@ impl Extras {
     } else {
       self.entries = Some(Box::new(map));
     }
+  }
+}
+
+/// Serializes all [`SerializedJsValue::Json`] entries into a single JSON object
+/// using borrowed [`RawValue`] segments, skipping [`SerializedJsValue::Buffer`] entries.
+impl Serialize for Extras {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    let mut map = serializer.serialize_map(None)?;
+    for (key, value) in self.iter() {
+      if let SerializedJsValue::Json(json) = value {
+        let raw = serde_json::from_str::<&RawValue>(json).map_err(S::Error::custom)?;
+        map.serialize_entry(key.as_str(), raw)?;
+      }
+    }
+    map.end()
   }
 }
