@@ -63,11 +63,6 @@ pub static RESERVED_IDENTIFIER: LazyLock<HashSet<&str>> = LazyLock::new(|| {
 });
 
 pub fn property_name(prop: &str) -> Result<Cow<'_, str>> {
-  // A literal __proto__ key sets the prototype, even when quoted. A
-  // computed key defines an own property like any other export name.
-  if prop == "__proto__" {
-    return Ok(Cow::Borrowed(r#"["__proto__"]"#));
-  }
   if SAFE_IDENTIFIER.is_match(prop) && !RESERVED_IDENTIFIER.contains(prop) {
     Ok(Cow::from(prop))
   } else {
