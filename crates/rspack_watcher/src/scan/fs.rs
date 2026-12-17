@@ -51,29 +51,15 @@ pub(crate) enum ContextLink {
   Directory(std::fs::Metadata),
 }
 
-/// Like Watchpack's DirectoryWatcher, only subscribe to a real external file.
-/// When a target disappears, use the link text solely to check whether a
-/// previous subscription still matches, including across a context rescan.
+/// A failed realpath leaves only the link itself in the context snapshot.
 pub(crate) fn resolve_context_link(
   os_path: &Path,
   path: &InternedPath,
   real_dir: &Path,
 ) -> Option<ContextLink> {
-  let resolved = std::fs::canonicalize(os_path).and_then(|target| {
-    let meta = std::fs::metadata(&target)?;
-    Ok((target, meta))
-  });
-  let (target, meta) = match resolved {
-    Ok((target, meta)) => (
-      crate::link_resolver::strip_windows_verbatim(target.assert_utf8()),
-      meta,
-    ),
-    Err(err) if err.kind() == ErrorKind::NotFound => {
-      let candidate = crate::link_resolver::LinkResolver::default().resolve(path);
-      return Some(ContextLink::File(FileLink::Dangling(candidate[0].clone())));
-    }
-    Err(_) => return None,
-  };
+  let target = std::fs::canonicalize(os_path).ok()?;
+  let meta = std::fs::metadata(&target).ok()?;
+  let target = crate::link_resolver::strip_windows_verbatim(target.assert_utf8());
   let into_own_directory = target.parent() == Some(real_dir);
   let above_itself = path
     .file_name()
