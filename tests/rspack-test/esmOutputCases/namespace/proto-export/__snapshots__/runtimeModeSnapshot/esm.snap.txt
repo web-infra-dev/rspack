@@ -1,0 +1,55 @@
+```mjs title=main.mjs
+import { rspackRequire, definePropertyGetters, makeNamespaceObject } from "./runtime.mjs";
+// NAMESPACE OBJECT: ./lib.js
+var lib_namespaceObject = {};
+makeNamespaceObject(lib_namespaceObject);
+definePropertyGetters(lib_namespaceObject, { 
+  ["__proto__"]: () => (__proto__) });
+
+
+// ./lib.js
+const __proto__ = 42;
+
+// ./index.js
+
+
+it("should expose __proto__ as an own namespace property", async () => {
+  const mod = await import(/* webpackIgnore: true */ "./main.mjs");
+
+  expect(Object.hasOwn(mod.ns, "__proto__")).toBe(true);
+  expect(mod.ns.__proto__).toBe(42);
+});
+
+export { lib_namespaceObject as ns };
+
+```
+
+```mjs title=runtime.mjs
+// The require scope
+var rspackRequire = {};
+export { rspackRequire };
+
+// rspack/runtime/define_property_getters
+var definePropertyGetters = (exports, getters, values) => {
+	var define = (defs, kind) => {
+		for(var key in defs) {
+			if(hasOwnProperty(defs, key) && !hasOwnProperty(exports, key)) {
+				Object.defineProperty(exports, key, { enumerable: true, [kind]: defs[key] });
+			}
+		}
+	};
+	define(getters, "get");
+	define(values, "value");
+};;
+export { definePropertyGetters };
+// rspack/runtime/has_own_property
+var hasOwnProperty = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj, prop));
+// rspack/runtime/make_namespace_object
+// define __esModule on exports
+var makeNamespaceObject = (exports) => {
+	Object.defineProperties(exports, { [Symbol.toStringTag]: { value: 'Module' }, __esModule: { value: true } });
+};;
+export { makeNamespaceObject };
+
+
+```
