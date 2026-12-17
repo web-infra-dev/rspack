@@ -9,12 +9,16 @@ use crate::cache::{
 pub struct NoopDatabase;
 
 impl NoopDatabase {
-  pub fn open(
+  pub fn new(
     _base_path: rspack_paths::Utf8PathBuf,
     _path: rspack_paths::Utf8PathBuf,
     _readonly: bool,
-  ) -> Result<Self> {
-    Ok(Self)
+  ) -> Self {
+    Self
+  }
+
+  pub fn open(&mut self) -> Result<()> {
+    Ok(())
   }
 
   pub fn get(&self, _family: DatabaseFamily, _key: &CacheKey) -> Result<Option<DatabaseValue>> {
@@ -29,8 +33,8 @@ impl NoopDatabase {
     Ok(entries.into_iter().count())
   }
 
-  pub fn compact(&self) -> Result<()> {
-    Ok(())
+  pub fn compact(&self) -> Result<bool> {
+    Ok(false)
   }
 
   pub fn has_unrecoverable_write_error(&self) -> bool {
@@ -45,7 +49,5 @@ impl NoopDatabase {
     Ok(())
   }
 
-  pub fn shutdown(self) -> Result<()> {
-    Ok(())
-  }
+  pub fn shutdown(&mut self) {}
 }

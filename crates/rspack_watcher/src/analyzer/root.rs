@@ -1,6 +1,4 @@
-use std::ops::Deref;
-
-use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathSet};
 
 use super::{Analyzer, WatchPattern};
 use crate::subscriptions::SubscriptionView;
@@ -15,26 +13,8 @@ pub struct WatcherRootAnalyzer {
 
 impl Analyzer for WatcherRootAnalyzer {
   fn analyze<'a>(&self, path_accessor: SubscriptionView<'a>) -> Vec<WatchPattern> {
-    let (_, added_files, removed_files) = path_accessor.files();
-    let (_, added_directories, removed_directories) = path_accessor.directories();
-    let (_, added_missing, removed_missing) = path_accessor.missing();
-
-    // files / directories / missing share one `path_tree`. On recovery a path
-    // can migrate between sets within a single cycle (e.g. the unresolved
-    // dependency `node_modules/some-module` becomes a real directory): it then
-    // shows up in one set's `added` and another set's `removed`. Applying each
-    // set's delta independently lets the stray `removed` delete a node the other
-    // set still references — orphaning its children and disconnecting the tree.
-    // Merge the three sets first, then cancel migrating paths out of both nets.
-    let adds = union3(added_files, added_directories, added_missing);
-    let removes = union3(removed_files, removed_directories, removed_missing);
-    let added = difference(&adds, &removes);
-    let removed = difference(&removes, &adds);
-    self.path_tree.update_paths(&added, &removed);
-
-    let common_root = self.path_tree.find_common_root();
-
-    match common_root {
+    self.path_tree.update_paths(&path_accessor);
+    match self.path_tree.find_common_root(&path_accessor) {
       Some(root) => vec![WatchPattern {
         path: root,
         mode: notify::RecursiveMode::Recursive,
@@ -44,90 +24,77 @@ impl Analyzer for WatcherRootAnalyzer {
   }
 }
 
-/// Union of three path sets into a fresh set.
-fn union3(
-  a: &InternedPathDashSet,
-  b: &InternedPathDashSet,
-  c: &InternedPathDashSet,
-) -> InternedPathDashSet {
-  let out = InternedPathDashSet::default();
-  for set in [a, b, c] {
-    for path in set.iter() {
-      out.insert(path.deref().clone());
-    }
-  }
-  out
-}
-
-/// Set difference `a - b` into a fresh set.
-fn difference(a: &InternedPathDashSet, b: &InternedPathDashSet) -> InternedPathDashSet {
-  let out = InternedPathDashSet::default();
-  for path in a.iter() {
-    if !b.contains(path.deref()) {
-      out.insert(path.deref().clone());
-    }
-  }
-  out
-}
-
 #[derive(Debug, Default)]
 struct PathTree {
   inner: InternedPathDashMap<TreeNode>,
 }
 
 impl PathTree {
-  pub fn find_common_root(&self) -> Option<InternedPath> {
-    let root = self.find_root()?;
-    Some(self.find_common_root_recursive(root))
+  fn find_common_root(&self, view: &SubscriptionView<'_>) -> Option<InternedPath> {
+    let (files, _, _) = view.files();
+    let (contexts, _, _) = view.directories();
+    let (missing, _, _) = view.missing();
+    let mut root = self.find_root()?;
+    // A context covers its entire subtree, even if all other targets share a child.
+    while !contexts.contains(&root) {
+      let child = self
+        .inner
+        .get(&root)
+        .expect("connected path tree")
+        .only_child();
+      let Some(child) = child else {
+        break;
+      };
+      // A file target can be a symlink to a directory. Its parent observes unlink.
+      if files.contains(&child) || missing.contains(&child) || !child.is_dir() {
+        break;
+      }
+      root = child;
+    }
+    Some(root)
   }
 
-  fn find_common_root_recursive(&self, path: InternedPath) -> InternedPath {
-    let node = self
-      .inner
-      .get(&path)
-      .expect("Path should exist in the tree");
-    // We need make sure the path is exists
-    assert!(path.exists(), "Path should exist");
-
-    if let Some(child) = node
-      .only_child()
-      // Check if the child exists in the tree
-      .filter(|child| child.is_dir())
-    {
-      self.find_common_root_recursive(child)
-    } else {
-      path // Return the current path if it has no single child
+  fn update_paths(&self, view: &SubscriptionView<'_>) {
+    let sets = [view.files(), view.directories(), view.missing()];
+    for (_, added, _) in sets {
+      for path in added.iter() {
+        self.add_path(&path);
+      }
+    }
+    // A removed target can still be a subscription in another set or the
+    // parent of a new target when a symlink becomes a real directory.
+    for (_, _, removed) in sets {
+      for path in removed.iter() {
+        for ancestor in path.ancestors() {
+          let ancestor = InternedPath::from(ancestor);
+          if sets.iter().any(|(all, _, _)| all.contains(&ancestor)) || !self.remove_path(&ancestor)
+          {
+            break;
+          }
+        }
+      }
     }
   }
 
-  pub fn update_paths(
-    &self,
-    added_paths: &InternedPathDashSet,
-    removed_paths: &InternedPathDashSet,
-  ) {
-    for added in added_paths.iter() {
-      self.add_path(added.deref());
-    }
-    for removed in removed_paths.iter() {
-      self.remove_path(removed.deref());
-    }
-  }
-
-  pub fn add_path(&self, path: &InternedPath) {
+  fn add_path(&self, path: &InternedPath) {
     self.inner.entry(path.clone()).or_default();
     self.add_path_recursive(path);
   }
 
-  pub fn remove_path(&self, path: &InternedPath) {
-    self.inner.remove(path);
-    // Detach from the PARENT's child set. The previous code removed `path` from
-    // its own set (a no-op), leaving a stale child reference on the parent that
-    // could later surface as a tree node that no longer exists.
+  fn remove_path(&self, path: &InternedPath) -> bool {
+    if self
+      .inner
+      .remove_if(path, |_, node| node.children.is_empty())
+      .is_none()
+    {
+      return false;
+    }
     if let Some(parent) = path.parent().map(InternedPath::from)
       && let Some(mut parent_node) = self.inner.get_mut(&parent)
     {
       parent_node.children.remove(path);
     }
+    true
   }
 
   fn find_root(&self) -> Option<InternedPath> {

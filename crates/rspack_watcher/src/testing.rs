@@ -12,12 +12,12 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::{
   FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries,
-  analyzer::Analyzer,
+  analyzer::{Analyzer, WatcherDirectoriesAnalyzer},
   disk_watcher::handle_event,
   paths::{LogicalPath, TargetRef},
   scan,
   subscriptions::SubscriptionState,
-  trigger::Trigger,
+  trigger::EventTrigger,
 };
 
 /// Recorded under the aggregate-set lock to preserve acceptance and snapshot order.
@@ -61,7 +61,7 @@ pub struct AnalyzedEvents {
 
 pub struct DirectoryAnalyzer {
   state: Arc<SubscriptionState>,
-  trigger: Arc<Trigger>,
+  trigger: Arc<EventTrigger<WatcherDirectoriesAnalyzer>>,
   events: UnboundedReceiver<ResolvedEvents>,
 }
 
@@ -81,7 +81,7 @@ impl DirectoryAnalyzer {
     let manager = Arc::new(WatcherManager::new(matcher, follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let (tx, events) = unbounded_channel();
-    let trigger = Arc::new(Trigger::new(manager, tx, None));
+    let trigger = Arc::new(EventTrigger::new(manager, tx, None));
     Self {
       state,
       trigger,
@@ -93,7 +93,7 @@ impl DirectoryAnalyzer {
     self.state.manager.links.aliases(target)
   }
 
-  /// Exercise single-root replacement even when the testing feature selects directory watches.
+  /// Exercise recursive root replacement independently of directory analysis.
   pub fn recursive_root_watcher(
     &self,
   ) -> impl FnMut(InternedPath) -> rspack_error::Result<()> + use<> {
@@ -165,7 +165,7 @@ impl DirectoryAnalyzer {
   }
 
   pub fn on_native_event(&self, event: Event) {
-    handle_event(event, &self.trigger);
+    handle_event(event, self.trigger.as_ref());
   }
 
   pub fn on_scanned_change(&self, path: &InternedPath) {

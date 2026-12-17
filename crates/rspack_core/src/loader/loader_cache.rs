@@ -245,11 +245,7 @@ pub(crate) enum LoaderCacheAction {
 }
 
 fn has_assets_or_extras(build_info: &BuildInfo) -> bool {
-  !build_info.assets.read().is_empty()
-    || build_info
-      .extras
-      .as_ref()
-      .is_some_and(|extras| !extras.is_empty())
+  !build_info.assets.read().is_empty() || !build_info.extras.is_empty()
 }
 
 pub(crate) async fn before_normal_chain(

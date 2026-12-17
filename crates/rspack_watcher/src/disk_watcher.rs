@@ -42,7 +42,7 @@ impl DiskWatcher {
   pub fn new(
     follow_symlinks: bool,
     poll_interval: Option<u32>,
-    trigger: Arc<trigger::Trigger>,
+    trigger: Arc<trigger::EventTrigger<impl Analyzer>>,
   ) -> Self {
     let config = match poll_interval {
       Some(poll) => notify::Config::default()
@@ -51,36 +51,32 @@ impl DiskWatcher {
       None => notify::Config::default().with_follow_symlinks(false),
     };
 
+    let create_watcher = move || {
+      let trigger = Arc::clone(&trigger);
+      RecommendedWatcher::new(
+        move |result: notify::Result<Event>| match result {
+          Ok(event) => handle_event(event, trigger.as_ref()),
+          Err(e) => {
+            tracing::error!(target: "rspack_watcher::fs_event", "file watcher error: {e:?}");
+            eprintln!("Error in file watcher: {e:?}",);
+          }
+        },
+        config.clone(),
+      )
+    };
+    let inner = create_watcher().expect("Failed to create disk watcher");
     let directory_links = (follow_symlinks && crate::SEPARATE_LINK_WATCHES).then(|| {
       Box::new(DirectoryLinkWatches {
-        trigger: Arc::clone(&trigger),
-        config: config.clone(),
+        create_watcher: Box::new(create_watcher),
         watcher: None,
         roots: Default::default(),
       })
     });
     DiskWatcher {
-      inner: Some(Self::create_watcher(config, trigger).expect("Failed to create disk watcher")),
+      inner: Some(inner),
       directory_links,
       watch_patterns: InternedPathMap::default(),
     }
-  }
-
-  fn create_watcher(
-    config: notify::Config,
-    trigger: Arc<trigger::Trigger>,
-  ) -> notify::Result<RecommendedWatcher> {
-    RecommendedWatcher::new(
-      move |result: notify::Result<Event>| match result {
-        Ok(event) => handle_event(event, &trigger),
-
-        Err(e) => {
-          tracing::error!(target: "rspack_watcher::fs_event", "file watcher error: {e:?}");
-          eprintln!("Error in file watcher: {e:?}",);
-        }
-      },
-      config,
-    )
   }
 
   pub(crate) fn sync_directory_links(&mut self, links: &DirectoryLinkIndex) {
@@ -243,8 +239,7 @@ fn watch_primary(
 // Keep the physical roots separate from primary watches. FSEvents merges
 // registrations by canonical path, even when they have different modes.
 struct DirectoryLinkWatches {
-  trigger: Arc<trigger::Trigger>,
-  config: notify::Config,
+  create_watcher: Box<dyn Fn() -> notify::Result<RecommendedWatcher> + Send>,
   watcher: Option<RecommendedWatcher>,
   roots: InternedPathIndexSet,
 }
@@ -271,15 +266,13 @@ impl DirectoryLinkWatches {
     }
     let watcher = match &mut self.watcher {
       Some(watcher) => watcher,
-      slot @ None => {
-        match DiskWatcher::create_watcher(self.config.clone(), Arc::clone(&self.trigger)) {
-          Ok(watcher) => slot.insert(watcher),
-          Err(error) => {
-            tracing::warn!(%error, "failed to create directory link watcher");
-            return;
-          }
+      slot @ None => match (self.create_watcher)() {
+        Ok(watcher) => slot.insert(watcher),
+        Err(error) => {
+          tracing::warn!(%error, "failed to create directory link watcher");
+          return;
         }
-      }
+      },
     };
     for root in &desired {
       if self.roots.contains(root) {
@@ -331,7 +324,7 @@ impl crate::scan::DirWatchHook for std::sync::Mutex<DiskWatcher> {
   }
 }
 
-pub(crate) fn handle_event(event: Event, trigger: &trigger::Trigger) {
+pub(crate) fn handle_event(event: Event, trigger: &trigger::EventTrigger<impl Analyzer>) {
   tracing::debug!(
     target: "rspack_watcher::fs_event",
     kind = ?event.kind,

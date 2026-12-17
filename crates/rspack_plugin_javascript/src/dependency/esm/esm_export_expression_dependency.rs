@@ -1,4 +1,3 @@
-use itertools::Itertools;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
@@ -230,15 +229,7 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
         };
         init_fragments.push(Box::new(ESMExportInitFragment::new(
           module.get_exports_argument(),
-          vec![(
-            used
-              .iter()
-              .map(|i| i.to_string())
-              .collect_vec()
-              .join("")
-              .into(),
-            binding,
-          )],
+          vec![(used[0].clone(), binding)],
           is_circular_module,
         )));
       } else {
@@ -254,7 +245,7 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
     } else {
       // 'var' is a little bit incorrect as TDZ is not correct, but we can't use 'const'
       let supports_const = compilation.options.output.environment.supports_const();
-      let content = if let Some(scope) = concatenation_scope {
+      let mut content = if let Some(scope) = concatenation_scope {
         scope.register_export(JS_DEFAULT_KEYWORD.clone(), DEFAULT_EXPORT.to_string());
         format!(
           "/* export default */ {} {DEFAULT_EXPORT} = ",
@@ -284,15 +275,7 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
               };
             init_fragments.push(Box::new(ESMExportInitFragment::new(
               module.get_exports_argument(),
-              vec![(
-                used
-                  .iter()
-                  .map(|i| i.to_string())
-                  .collect_vec()
-                  .join("")
-                  .into(),
-                binding,
-              )],
+              vec![(used[0].clone(), binding)],
               is_circular_module,
             )));
             format!("/* export default */ const {DEFAULT_EXPORT} = ")
@@ -310,12 +293,10 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
         format!("/* unused export default */ var {DEFAULT_EXPORT} = ")
       };
 
-      source.replace(
-        dep.range_stmt.start,
-        dep.range.start,
-        format!("{}({}", content, dep.prefix),
-        None,
-      );
+      content.reserve_exact(1 + dep.prefix.len());
+      content.push('(');
+      content.push_str(&dep.prefix);
+      source.replace(dep.range_stmt.start, dep.range.start, content, None);
       source.replace_static_with_enforce(
         dep.range.end,
         dep.range_stmt.end,

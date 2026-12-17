@@ -382,8 +382,7 @@ impl WatcherManager {
   }
 
   pub(crate) fn covered_by_directory_link(&self, dir: &InternedPath) -> bool {
-    crate::USE_DIRECTORY_WATCHES
-      && crate::SEPARATE_LINK_WATCHES
+    crate::SEPARATE_LINK_WATCHES
       && self.follow_symlinks
       && dir.ancestors().skip(1).any(|parent| {
         self
@@ -393,20 +392,14 @@ impl WatcherManager {
   }
 
   pub(crate) fn active_nested_directories(&self) -> Vec<InternedPath> {
-    let mut dirs: Vec<_> = self
+    self
       .directories
       .iter()
       .filter(|entry| {
-        entry.nested_watching
-          && entry.exists_on_disk
-          && entry.directory_link.is_none()
-          && !entry.has_explicit_directory_sub()
+        entry.nested_watching && entry.exists_on_disk && !entry.has_explicit_directory_sub()
       })
       .map(|entry| entry.key().clone())
-      .collect();
-    // Release the iterator's shard guards before looking up ancestors.
-    dirs.retain(|dir| !self.covered_by_directory_link(dir));
-    dirs
+      .collect()
   }
 
   #[cfg(feature = "testing")]
