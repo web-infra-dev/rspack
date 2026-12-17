@@ -4,6 +4,7 @@ use std::{
   sync::{Arc, LazyLock, Mutex},
 };
 
+use concat_string::concat_string;
 use cow_utils::CowUtils;
 use heck::ToSnakeCase;
 use itertools::Itertools;
@@ -1442,9 +1443,17 @@ impl ModuleCodeTemplate {
     }
 
     let annotation = self.module_side_effects_annotation(compilation, target_module.as_ref());
-    let import_content = format!(
-      "/* import */ {opt_declaration}{import_var} = {annotation}{}({module_id_expr});\n",
-      self.render_runtime_globals(&RuntimeGlobals::REQUIRE)
+    let require = self.render_runtime_globals(&RuntimeGlobals::REQUIRE);
+    let import_content = concat_string!(
+      "/* import */ ",
+      opt_declaration,
+      import_var,
+      " = ",
+      annotation,
+      require,
+      "(",
+      module_id_expr,
+      ");\n"
     );
     (import_content, matches!(exports_type, ExportsType::Dynamic))
   }
