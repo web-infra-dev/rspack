@@ -88,7 +88,7 @@ const cases: {
   {
     devtool: [
       { type: 'css', use: 'source-map' },
-      { type: 'css', use: 'eval' },
+      { type: 'all', use: 'eval' },
       { type: 'all', use: 'eval-source-map' },
     ],
     js: 'eval',
