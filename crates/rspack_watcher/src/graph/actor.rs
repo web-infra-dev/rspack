@@ -93,11 +93,11 @@ async fn dispatch_message(
       kind,
     } => {
       if !engine.closed {
-        engine.inject_path_event(&path, kind);
+        engine.inject_path_event(&path, kind, true, false);
         if let Some(real_path) = physical
           && real_path != path
         {
-          engine.inject_path_event(&real_path, kind);
+          engine.inject_path_event(&real_path, kind, true, true);
         }
         flush_and_dispatch(engine, executor);
       }
@@ -219,6 +219,9 @@ async fn close_engine(
   }
   engine.event_source.close();
   executor.close().await;
+  for wait_done in engine.waiting_watch_dones.drain(..) {
+    let _ = wait_done.send(());
+  }
   let _ = done.send(Ok(()));
 }
 
@@ -260,6 +263,7 @@ fn handle_os_event(
       engine.dispatch_queue.extend(events);
       engine.apply_effects(effects);
       flush_and_dispatch(engine, executor);
+      engine.flush_waiting_watch_dones();
     }
     OsEvent::RescanAll => {
       let dir_ids: Vec<DirId> = engine.dirs.keys().collect();
@@ -279,12 +283,13 @@ fn handle_entry_stat_completed(
     return;
   }
   let dir_id = completed.dir_id;
-  let recheck = {
+  let (recheck, next_flags) = {
     let Some(dw) = engine.dirs.get_mut(dir_id) else {
       return;
     };
-    let flag = dw.active_stats.remove(&completed.entry_path);
-    flag == Some(true)
+    dw.active_stats
+      .remove(&completed.entry_path)
+      .unwrap_or_default()
   };
   let mut events = Vec::new();
   let mut effects = Vec::new();
@@ -292,17 +297,22 @@ fn handle_entry_stat_completed(
     dw.apply_live_stat(
       &completed.entry_path,
       completed.outcome,
-      completed.appeared,
+      completed.flags.appeared,
+      completed.flags.explicit_remove,
+      completed.flags.injected,
       engine.follow_symlinks,
       &engine.subs,
       &mut events,
       &mut effects,
     );
   }
+  if completed.flags.suppress_dir_events {
+    events.retain(|ev| !matches!(ev, super::types::DirEvent::DirChanged { .. }));
+  }
   engine.dispatch_queue.extend(events);
   engine.apply_effects(effects);
   if recheck {
-    engine.request_live_entry_stat(dir_id, completed.entry_path, false);
+    engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path, next_flags);
   }
   flush_and_dispatch(engine, executor);
 }
@@ -333,14 +343,9 @@ fn handle_scan_completed(
       }
       ScanOutcome::Entries {
         dir_mtime,
-        real_dir,
+        real_dir: _,
         entries,
       } => {
-        if let Some(head) = real_dir
-          && dw.real_chain.is_none()
-        {
-          dw.real_chain = Some(Arc::from([head]));
-        }
         dw.apply_scan_entries(
           completed.mode,
           dir_mtime,
@@ -375,6 +380,7 @@ fn handle_scan_completed(
     }
   } else {
     engine.event_source.on_scan_finished(dir_id);
+    engine.flush_waiting_watch_dones();
   }
 }
 

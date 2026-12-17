@@ -1,7 +1,7 @@
-use std::{sync::Arc, time::SystemTime};
+use std::{collections::VecDeque, sync::Arc, time::SystemTime};
 
 use rspack_paths::{InternedPath, InternedPathSet};
-use rspack_util::fx_hash::FxHashSet;
+use rspack_util::{fx_hash::FxHashSet, time::current_time};
 
 use super::{
   engine::WatcherEngine,
@@ -12,7 +12,8 @@ use super::{
 };
 use crate::{
   EventBatch, FsEvent, FsEventKind, IgnoredMatcher, ResolvedEvents, link_resolver::LinkResolver,
-  paths::LogicalPath, watcher_manager::normalize_dir_path,
+  paths::LogicalPath,
+  watcher_manager::{normalize_dir_path, os_dir_path},
 };
 
 #[derive(Default)]
@@ -25,6 +26,10 @@ impl UniqueBatch {
   fn push(&mut self, path: InternedPath, kind: FsEventKind) {
     if self.seen.insert(path.clone()) {
       self.items.push(FsEvent { path, kind });
+    } else if kind == FsEventKind::Remove
+      && let Some(existing) = self.items.iter_mut().find(|ev| ev.path == path)
+    {
+      existing.kind = FsEventKind::Remove;
     }
   }
 
@@ -52,7 +57,9 @@ impl WatcherEngine {
     let mut raw = UniqueBatch::default();
     let mut recovered = UniqueBatch::default();
     let mut context_removal: Option<InternedPath> = None;
-    let mut visited_dirs = FxHashSet::<DirId>::default();
+    let mut prop_queue = VecDeque::<(DirId, bool)>::new();
+    let mut prop_visited = FxHashSet::<(DirId, bool)>::default();
+    let mut back_on_disk = Vec::<(DirId, InternedPath)>::new();
     let mut pending_rebinds = Vec::<(LogicalKind, LogicalPath)>::new();
 
     for notice in std::mem::take(&mut self.attach_notices) {
@@ -125,6 +132,7 @@ impl WatcherEngine {
           initial,
           kind,
           is_dir: _,
+          is_symlink,
         } => {
           let Some(sub_ids) = self
             .dirs
@@ -145,6 +153,12 @@ impl WatcherEngine {
               SubConsumer::ExternalEntry {
                 kind: ek, logical, ..
               } => {
+                if self.follow_symlinks
+                  && is_symlink
+                  && matches!(ek, ExternalEntryKind::File | ExternalEntryKind::Missing)
+                {
+                  self.collect_file_or_missing_rebind(&logical, &mut pending_rebinds);
+                }
                 let fs_kind = if matches!(ek, ExternalEntryKind::FileHop | ExternalEntryKind::DirHop)
                 {
                   if ek == ExternalEntryKind::DirHop {
@@ -240,6 +254,7 @@ impl WatcherEngine {
           else {
             continue;
           };
+          let mut notify_dir_remove = false;
           for sub_id in sub_ids {
             let Some(sub) = self.subs.get(sub_id).cloned() else {
               continue;
@@ -259,10 +274,27 @@ impl WatcherEngine {
               {
                 continue;
               }
-              let p = logical.into_interned();
-              dependencies.push(p.clone(), FsEventKind::Remove);
-              raw.push(p, FsEventKind::Remove);
+              if std::fs::symlink_metadata(os_dir_path(&entry).as_ref()).is_ok() {
+                back_on_disk.push((dir, entry.clone()));
+                let p = logical.into_interned();
+                dependencies.push(p.clone(), FsEventKind::Change);
+                raw.push(p, FsEventKind::Change);
+              } else {
+                notify_dir_remove = true;
+                let p = logical.into_interned();
+                dependencies.push(p.clone(), FsEventKind::Remove);
+                raw.push(p, FsEventKind::Remove);
+              }
             }
+          }
+          if notify_dir_remove && self.dirs.get(dir).is_some_and(|dw| dw.exists) {
+            self.dispatch_queue.push_back(DirEvent::DirChanged {
+              dir,
+              item: entry,
+              safe_time: current_time(),
+              initial: true,
+              kind: ChangeKind::Unlink,
+            });
           }
         }
 
@@ -273,67 +305,134 @@ impl WatcherEngine {
           initial,
           kind,
         } => {
-          if !visited_dirs.insert(dir) {
-            continue;
-          }
-          let Some(self_subs) = self.dirs.get_mut(dir).map(|dw| {
-            if !initial {
-              dw.mark_watch_event(safe_time);
-            }
-            dw.self_subs.clone()
-          }) else {
-            continue;
-          };
-          for sub_id in self_subs {
-            let Some(sub) = self.subs.get(sub_id).cloned() else {
+          prop_queue.clear();
+          prop_visited.clear();
+          prop_queue.push_back((dir, initial));
+          prop_visited.insert((dir, initial));
+          while let Some((cur_dir, cur_initial)) = prop_queue.pop_front() {
+            let Some((dir_path, dir_exists, self_subs)) = self.dirs.get_mut(cur_dir).map(|dw| {
+              if !cur_initial {
+                dw.mark_watch_event(safe_time);
+              }
+              (dw.path.clone(), dw.exists, dw.self_subs.clone())
+            }) else {
               continue;
             };
-            if sub.closed || (initial && safe_time < sub.start_time) {
-              continue;
+            if !cur_initial
+              && dir_exists
+              && !matches!(kind, ChangeKind::Unlink | ChangeKind::UnlinkDir)
+              && !self.logical_missing.is_empty()
+            {
+              for anc in dir_path.ancestors() {
+                let anc_p = InternedPath::from(anc);
+                let norm_p = normalize_dir_path(&anc_p);
+                for cand_p in
+                  std::iter::once(anc_p.clone()).chain((norm_p != anc_p).then_some(norm_p))
+                {
+                  let cand = LogicalPath::new(cand_p);
+                  if let Some(slot) = self.logical_missing.get(&cand)
+                    && slot
+                      .target_sub
+                      .is_some_and(|sid| self.subs.get(sid).is_some_and(|s| !s.closed))
+                  {
+                    let p = cand.into_interned();
+                    dependencies.push(p.clone(), FsEventKind::Change);
+                    raw.push(p, FsEventKind::Change);
+                  }
+                }
+              }
             }
-            match sub.consumer {
-              SubConsumer::ExternalDir { logical } => {
-                let dep = logical.into_interned();
-                dependencies.push(dep, FsEventKind::Change);
-                if matches!(kind, ChangeKind::Unlink | ChangeKind::UnlinkDir) {
-                  if context_removal.is_none() {
-                    context_removal = Some(item.clone());
-                  }
-                } else {
-                  let raw_kind = change_to_fs_kind(kind, initial);
-                  if initial {
-                    recovered.push(item.clone(), raw_kind);
+            for sub_id in self_subs {
+              let Some(sub) = self.subs.get(sub_id).cloned() else {
+                continue;
+              };
+              if sub.closed || (cur_initial && safe_time < sub.start_time) {
+                continue;
+              }
+              match sub.consumer {
+                SubConsumer::ExternalDir { logical } => {
+                  let dep = logical.into_interned();
+                  dependencies.push(dep, FsEventKind::Change);
+                  if matches!(kind, ChangeKind::Unlink | ChangeKind::UnlinkDir) {
+                    if context_removal.is_none() {
+                      context_removal = Some(item.clone());
+                    }
                   } else {
-                    raw.push(item.clone(), raw_kind);
+                    let raw_kind = change_to_fs_kind(kind, cur_initial);
+                    if cur_initial {
+                      recovered.push(item.clone(), raw_kind);
+                    } else {
+                      raw.push(item.clone(), raw_kind);
+                    }
                   }
                 }
-              }
-              SubConsumer::NestedChild {
-                parent_dir,
-                appeared,
-                ..
-              } => {
-                if !visited_dirs.contains(&parent_dir) {
-                  self.dispatch_queue.push_back(DirEvent::DirChanged {
-                    dir: parent_dir,
-                    item: item.clone(),
-                    safe_time,
-                    initial: initial && !appeared,
-                    kind,
-                  });
+                SubConsumer::NestedChild {
+                  parent_dir,
+                  appeared,
+                  ..
+                } => {
+                  let next_initial = cur_initial && !appeared;
+                  if prop_visited.insert((parent_dir, next_initial)) {
+                    prop_queue.push_back((parent_dir, next_initial));
+                  }
                 }
+                _ => {}
               }
-              _ => {}
             }
           }
         }
 
         DirEvent::DirRemoved { dir } | DirEvent::DirInitialMissing { dir } => {
           let is_initial = matches!(ev, DirEvent::DirInitialMissing { .. });
-          let Some(self_subs) = self.dirs.get(dir).map(|dw| dw.self_subs.clone()) else {
+          let Some((finished_at, self_subs)) = self
+            .dirs
+            .get(dir)
+            .map(|dw| (dw.scan.initial_finished_at(), dw.self_subs.clone()))
+          else {
             continue;
           };
-          let finished_at = self.dirs[dir].scan.initial_finished_at();
+          let mut has_existing_ancestor_context = false;
+          if !is_initial {
+            for &sub_id in &self_subs {
+              let Some(sub) = self.subs.get(sub_id) else {
+                continue;
+              };
+              if sub.closed {
+                continue;
+              }
+              if let SubConsumer::NestedChild {
+                parent_dir,
+                entry_path,
+                ..
+              } = &sub.consumer
+                && self.dirs.get(*parent_dir).is_some_and(|p| p.exists)
+              {
+                has_existing_ancestor_context = true;
+                self.dispatch_queue.push_back(DirEvent::DirChanged {
+                  dir: *parent_dir,
+                  item: entry_path.clone(),
+                  safe_time: current_time(),
+                  initial: false,
+                  kind: ChangeKind::UnlinkDir,
+                });
+              }
+            }
+            if !has_existing_ancestor_context {
+              let dir_path = self.dirs[dir].path.clone();
+              for anc in dir_path.ancestors().skip(1) {
+                let anc_norm = normalize_dir_path(&InternedPath::from(anc));
+                if let Some(&anc_id) = self.dir_by_path.get(&anc_norm)
+                  && let Some(anc_dw) = self.dirs.get(anc_id)
+                  && anc_dw.exists
+                  && anc_dw.nested_watching
+                  && anc_dw.has_external_sub(&self.subs)
+                {
+                  has_existing_ancestor_context = true;
+                  break;
+                }
+              }
+            }
+          }
           for sub_id in self_subs {
             let Some(sub) = self.subs.get(sub_id).cloned() else {
               continue;
@@ -348,6 +447,9 @@ impl WatcherEngine {
               if is_initial && self.logical_missing.contains_key(&logical) {
                 continue;
               }
+              if has_existing_ancestor_context {
+                continue;
+              }
               let p = logical.into_interned();
               dependencies.push(p.clone(), FsEventKind::Remove);
               raw.push(p, FsEventKind::Remove);
@@ -355,6 +457,10 @@ impl WatcherEngine {
           }
         }
       }
+    }
+
+    for (dir, entry) in back_on_disk {
+      self.request_live_entry_stat(dir, entry, true);
     }
 
     for (kind, logical) in pending_rebinds {

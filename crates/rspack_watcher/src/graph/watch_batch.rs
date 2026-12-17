@@ -5,7 +5,10 @@ use std::{
 };
 
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Component, Utf8PathBuf as PathBuf};
-use rspack_util::{fx_hash::FxHashSet, time::system_time_to_millis};
+use rspack_util::{
+  fx_hash::FxHashSet,
+  time::{current_time, system_time_to_millis},
+};
 use smallvec::SmallVec;
 use tokio::sync::oneshot;
 
@@ -15,8 +18,8 @@ use super::{
   engine::{ActiveWatchBatch, WatcherEngine},
   messages::{EngineMsg, ResolvedWatchItem},
   types::{
-    ChangeKind, DirId, ExternalEntryKind, LogicalKind, LogicalSub, ResolvedTargets, SubConsumer,
-    SubId,
+    ChangeKind, DirId, ExternalEntryKind, LiveStatFlags, LogicalKind, LogicalSub, ResolvedTargets,
+    SubConsumer, SubId,
   },
 };
 use crate::{
@@ -175,7 +178,8 @@ impl WatcherEngine {
       self.finish_watch_removals(deferred_close);
       let events = self.drain_dispatch();
       self.emit_resolved_if_any(events);
-      let _ = done.send(());
+      self.waiting_watch_dones.push(done);
+      self.flush_waiting_watch_dones();
       return;
     }
 
@@ -255,7 +259,8 @@ impl WatcherEngine {
     self.finish_watch_removals(batch.deferred_close);
     let events = self.drain_dispatch();
     self.emit_resolved_if_any(events);
-    let _ = done.send(());
+    self.waiting_watch_dones.push(done);
+    self.flush_waiting_watch_dones();
   }
 
   fn take_removed_logical(
@@ -444,7 +449,7 @@ impl WatcherEngine {
       return;
     };
     let mut chain = Vec::new();
-    let mut current = start_path;
+    let mut current = start_path.clone();
     loop {
       let Some(parent_path) = DirNode::owner_path(&current) else {
         return;
@@ -454,6 +459,19 @@ impl WatcherEngine {
       }
       let (is_dir, is_sym, _) = probe_directory(os_dir_path(&current).as_ref());
       if !is_dir || (is_sym && !self.follow_symlinks) {
+        if !is_dir
+          && current == start_path
+          && self.dirs.get(dir_id).is_some_and(|dw| dw.exists)
+        {
+          let mut events = Vec::new();
+          let mut effects = Vec::new();
+          if let Some(dw) = self.dirs.get_mut(dir_id) {
+            dw.on_directory_removed(true, &mut events, &mut effects);
+          }
+          self.dispatch_queue.extend(events);
+          self.apply_effects(effects);
+        }
+        self.sweep_missing_ancestors(&current);
         return;
       }
       chain.push((parent_path.clone(), current));
@@ -628,19 +646,34 @@ impl WatcherEngine {
   }
 
   pub(crate) fn handle_trigger_injected(&mut self, path: InternedPath, kind: FsEventKind) {
-    if !self.follow_symlinks {
-      self.inject_path_event(&path, kind);
+    if !self.follow_symlinks && self.ignored.is_none() {
+      self.inject_path_event(&path, kind, true, false);
       return;
     }
     let path_arg = path.clone();
     let tx = self.engine_tx.clone();
+    let ignored = Arc::clone(&self.ignored);
+    let follow_symlinks = self.follow_symlinks;
     tokio::spawn(async move {
-      let physical = tokio::task::spawn_blocking(move || {
-        let resolved = LinkResolver::default().resolve(&path_arg);
-        (resolved[0] != path_arg).then(|| resolved[0].clone())
-      })
-      .await
-      .unwrap_or(None);
+      if !ignored.is_none() && ignored.is_ignored(path_arg.as_str()).await {
+        return;
+      }
+      let physical = if follow_symlinks {
+        let resolved = tokio::task::spawn_blocking(move || {
+          let resolved = LinkResolver::default().resolve(&path_arg);
+          (resolved[0] != path_arg).then(|| resolved[0].clone())
+        })
+        .await
+        .unwrap_or(None);
+        match resolved {
+          Some(real_path) if !(!ignored.is_none() && ignored.is_ignored(real_path.as_str()).await) => {
+            Some(real_path)
+          }
+          _ => None,
+        }
+      } else {
+        None
+      };
       let _ = tx.send(EngineMsg::InjectedResolved {
         path,
         physical,
@@ -649,12 +682,53 @@ impl WatcherEngine {
     });
   }
 
-  pub(crate) fn inject_path_event(&mut self, path: &InternedPath, kind: FsEventKind) {
+  pub(crate) fn inject_path_event(
+    &mut self,
+    path: &InternedPath,
+    kind: FsEventKind,
+    injected: bool,
+    suppress_dir_events: bool,
+  ) {
     let appeared = kind == FsEventKind::Create;
-    if let Some(owner_path) = DirNode::owner_path(path)
-      && let Some(&dir_id) = self.dir_by_path.get(&owner_path)
-    {
-      self.request_live_entry_stat(dir_id, path.clone(), appeared);
+    let explicit_remove = kind == FsEventKind::Remove;
+    if let Some(owner_path) = DirNode::owner_path(path) {
+      if let Some(&dir_id) = self.dir_by_path.get(&owner_path) {
+        self.request_live_entry_stat_with_flags(
+          dir_id,
+          path.clone(),
+          LiveStatFlags {
+            appeared,
+            explicit_remove,
+            injected,
+            suppress_dir_events,
+          },
+        );
+      } else if injected && !suppress_dir_events {
+        let mut cursor = owner_path.ancestors().skip(1);
+        for anc in &mut cursor {
+          let anc_norm = normalize_dir_path(&InternedPath::from(anc));
+          if let Some(&anc_id) = self.dir_by_path.get(&anc_norm)
+            && self
+              .dirs
+              .get(anc_id)
+              .is_some_and(|dw| dw.exists && dw.nested_watching)
+          {
+            let change_kind = if explicit_remove || !os_dir_path(path).exists() {
+              super::types::ChangeKind::Unlink
+            } else {
+              super::types::ChangeKind::Change
+            };
+            self.dispatch_queue.push_back(super::types::DirEvent::DirChanged {
+              dir: anc_id,
+              item: path.clone(),
+              safe_time: current_time(),
+              initial: false,
+              kind: change_kind,
+            });
+            break;
+          }
+        }
+      }
     }
     let norm = normalize_dir_path(path);
     if kind == FsEventKind::Remove
