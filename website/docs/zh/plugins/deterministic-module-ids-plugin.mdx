@@ -12,7 +12,7 @@ import Attribution from '@components/Attribution';
 
 ## 示例
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import rspack from '@rspack/core';
 
 export default {
@@ -43,7 +43,7 @@ export default {
 
 用于筛选哪些模块由该插件分配 deterministic id。未设置时，会包含所有需要 id 的模块。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import rspack from '@rspack/core';
 
 export default {
@@ -90,7 +90,7 @@ export default {
 
 对于常见的长期缓存场景，建议优先使用内置的优化选项：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   optimization: {
     moduleIds: 'deterministic',

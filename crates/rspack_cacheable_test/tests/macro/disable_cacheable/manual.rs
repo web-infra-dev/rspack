@@ -1,5 +1,4 @@
-use std::path::PathBuf;
-
+use camino::Utf8PathBuf as PathBuf;
 use rspack_cacheable::with::AsString;
 
 struct FileInfo {

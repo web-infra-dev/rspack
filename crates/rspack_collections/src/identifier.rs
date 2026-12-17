@@ -17,10 +17,6 @@ use rspack_cacheable::{
 use serde::Serialize;
 use ustr::Ustr;
 
-pub trait Identifiable {
-  fn identifier(&self) -> Identifier;
-}
-
 pub type IdentifierHasher = ustr::IdentityHasher;
 
 /// A standard `HashMap` using `Ustr` as the key type with a custom `Hasher` that
@@ -97,7 +93,7 @@ impl fmt::Display for Identifier {
   /// Consistency:
   /// The result of `to_string` should be the same as the result of [fmt::Display::fmt].
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "{}", self.to_string())
+    f.write_str(self.as_str())
   }
 }
 

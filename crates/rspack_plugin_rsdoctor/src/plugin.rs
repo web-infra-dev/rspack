@@ -718,8 +718,10 @@ impl Plugin for RsdoctorPlugin {
     ctx.compilation_hooks.after_seal.tap(after_seal::new(self));
 
     SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
-      source_map_kind: SourceMapKind::from_module(self.options.source_map_features.module)
-        .with_cheap(self.options.source_map_features.cheap),
+      source_map_kind: ctx.merge_module_source_map_kind(
+        SourceMapKind::from_module(self.options.source_map_features.module)
+          .with_cheap(self.options.source_map_features.cheap),
+      ),
     })
     .apply(ctx)?;
 

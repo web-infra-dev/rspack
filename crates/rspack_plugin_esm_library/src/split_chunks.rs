@@ -2,7 +2,9 @@ use std::hash::BuildHasherDefault;
 
 use rayon::{iter::Either, prelude::*};
 use rspack_collections::{IdentifierIndexSet, IdentifierSet};
-use rspack_core::{Compilation, Filename, Module, ModuleGraph, ModuleIdentifier, SourceType};
+use rspack_core::{
+  Compilation, DependenciesBlock, Filename, Module, ModuleGraph, ModuleIdentifier, SourceType,
+};
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_plugin_split_chunks::{
   CacheGroup, CacheGroupTest, CacheGroupTestFnCtx, ChunkNameGetter, ChunkNameGetterFnCtx,

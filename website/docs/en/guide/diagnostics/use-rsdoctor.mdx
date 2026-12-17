@@ -22,7 +22,7 @@ To upgrade from Rsdoctor 1.x, see the [Rsdoctor 2.0 migration guide](https://rsd
 
 2. Register `RsdoctorRspackPlugin` in the Rspack [plugins](/config/plugins) option. Rsdoctor 2.0 packages are ESM-only, so use an ESM config and import:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { RsdoctorRspackPlugin } from '@rsdoctor/core';
 
 export default {

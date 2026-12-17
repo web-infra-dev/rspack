@@ -3,7 +3,6 @@ use std::{
   fmt::Display,
   hash::Hash,
   ops::DerefMut,
-  path::{MAIN_SEPARATOR, Path, PathBuf},
   sync::{Arc, LazyLock, Mutex},
 };
 
@@ -22,9 +21,8 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Error, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_paths::{Utf8Path, Utf8PathBuf};
+use rspack_paths::{MAIN_SEPARATOR, Utf8Path, Utf8PathBuf, Utf8PathExt};
 use rspack_util::fx_hash::FxDashSet;
-use sugar_path::SugarPath;
 
 mod pattern_cache;
 
@@ -139,9 +137,9 @@ struct PendingPattern<'a> {
   index: usize,
   pattern: &'a CopyPattern,
   cacheable: bool,
-  file_dependencies: FxDashSet<PathBuf>,
-  context_dependencies: FxDashSet<PathBuf>,
-  missing_dependencies: FxDashSet<PathBuf>,
+  file_dependencies: FxDashSet<Utf8PathBuf>,
+  context_dependencies: FxDashSet<Utf8PathBuf>,
+  missing_dependencies: FxDashSet<Utf8PathBuf>,
   diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
 }
 
@@ -205,7 +203,7 @@ impl CopyRspackPlugin {
     context: &Utf8Path,
     output_path: &Utf8Path,
     from_type: FromType,
-    file_dependencies: &FxDashSet<PathBuf>,
+    file_dependencies: &FxDashSet<Utf8PathBuf>,
     diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
     compilation: &Compilation,
     logger: &CompilationLogger,
@@ -251,7 +249,7 @@ impl CopyRspackPlugin {
         }
       };
 
-      to.as_path().normalize().to_string_lossy().to_string()
+      Utf8Path::new(&to).normalize().into_owned().into_string()
     } else {
       String::new()
     };
@@ -260,7 +258,7 @@ impl CopyRspackPlugin {
       to_type.clone()
     } else if TEMPLATE_RE.is_match(&to) {
       ToType::Template
-    } else if Path::new(&to).extension().is_none() || to.ends_with(MAIN_SEPARATOR) {
+    } else if Utf8Path::new(&to).extension().is_none() || to.ends_with(MAIN_SEPARATOR) {
       ToType::Dir
     } else {
       ToType::File
@@ -301,13 +299,7 @@ impl CopyRspackPlugin {
     if matches!(from_type, FromType::Dir | FromType::Glob) {
       logger.debug(format!("added '{absolute_filename}' as a file dependency",));
 
-      file_dependencies.insert(
-        absolute_filename
-          .to_path_buf()
-          .into_std_path_buf()
-          .normalize()
-          .into_owned(),
-      );
+      file_dependencies.insert(absolute_filename.normalize().into_owned());
     }
 
     // TODO cache
@@ -375,7 +367,7 @@ impl CopyRspackPlugin {
 
       template_str
     } else {
-      filename.as_str().normalize().to_string_lossy().to_string()
+      filename.normalize().into_owned().into_string()
     };
     let filename = normalize_glob_path_separators(&filename).into_owned();
 
@@ -456,13 +448,7 @@ impl CopyRspackPlugin {
     let glob_query = match from_type {
       FromType::Dir => {
         logger.debug(format!("added '{abs_from}' as a context dependency"));
-        context_dependencies.insert(
-          abs_from
-            .clone()
-            .into_std_path_buf()
-            .normalize()
-            .into_owned(),
-        );
+        context_dependencies.insert(abs_from.normalize().into_owned());
         context = abs_from.as_path().into();
 
         if dot_enable.is_none() {
@@ -474,13 +460,7 @@ impl CopyRspackPlugin {
       }
       FromType::File => {
         logger.debug(format!("added '{abs_from}' as a file dependency"));
-        file_dependencies.insert(
-          abs_from
-            .clone()
-            .into_std_path_buf()
-            .normalize()
-            .into_owned(),
-        );
+        file_dependencies.insert(abs_from.normalize().into_owned());
         context = abs_from.parent().unwrap_or(Utf8Path::new("")).into();
 
         if dot_enable.is_none() {
@@ -491,7 +471,7 @@ impl CopyRspackPlugin {
         escape_glob_pattern(&from)
       }
       FromType::Glob => {
-        let mut glob_query = if Path::new(orig_from).is_absolute() {
+        let mut glob_query = if Utf8Path::new(orig_from).is_absolute() {
           orig_from.into()
         } else {
           context.join(orig_from).as_str().to_string()
@@ -516,23 +496,17 @@ impl CopyRspackPlugin {
         .metadata(Utf8Path::new(&glob_base_dir))
         .await
         .is_ok();
-      let glob_base_dir = PathBuf::from(glob_base_dir).normalize().into_owned();
+      let glob_base_dir = Utf8PathBuf::from(glob_base_dir).normalize().into_owned();
       // Align with copy-webpack-plugin: a glob base dir that does not exist yet is
       // a missing dependency, not a context dependency. The watcher reports a
       // registered context dependency absent from disk as removed, which forced a
       // second compilation right after the first one.
       // https://github.com/webpack/copy-webpack-plugin/issues/806
       if glob_base_dir_exists {
-        logger.debug(format!(
-          "added '{}' as a context dependency",
-          glob_base_dir.display()
-        ));
+        logger.debug(format!("added '{glob_base_dir}' as a context dependency"));
         context_dependencies.insert(glob_base_dir);
       } else {
-        logger.debug(format!(
-          "added '{}' as a missing dependency",
-          glob_base_dir.display()
-        ));
+        logger.debug(format!("added '{glob_base_dir}' as a missing dependency"));
         missing_dependencies.insert(glob_base_dir);
       }
     }
@@ -765,7 +739,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             .modified_files
             .iter()
             .chain(compilation.removed_files.iter())
-            .map(|changed| changed.as_ref()),
+            .map(|changed| changed.as_path()),
         )
       {
         cache_counter.hit();

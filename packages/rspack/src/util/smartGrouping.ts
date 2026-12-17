@@ -23,42 +23,61 @@ export type GroupConfig<T, R = T> = {
 type Group<T, R> = {
   config: GroupConfig<T, R>;
   name: string;
+  index: number;
   alreadyGrouped: boolean;
+  lastItemIndex: number;
   items: Set<ItemWithGroups<T, R>> | undefined;
 };
 
 type ItemWithGroups<T, R> = {
   item: T;
-  groups: Set<Group<T, R>>;
+  groups: Group<T, R>[];
 };
+
+function getGroupItems<T, R>(items: Set<ItemWithGroups<T, R>>): T[] {
+  const result = new Array<T>(items.size);
+  let index = 0;
+  for (const entry of items) {
+    result[index++] = entry.item;
+  }
+  return result;
+}
 
 export const smartGrouping = <T, R>(
   items: T[],
   groupConfigs: GroupConfig<T, R>[],
 ): (T | R)[] => {
   const itemsWithGroups: Set<ItemWithGroups<T, R>> = new Set();
-  const allGroups: Map<string, Group<T, R>> = new Map();
+  let groupCount = 0;
+  const groupsByConfig = groupConfigs.map(() => new Map<string, Group<T, R>>());
   for (const item of items) {
-    const groups: Set<Group<T, R>> = new Set();
+    const itemIndex = itemsWithGroups.size;
+    const groups: Group<T, R>[] = [];
     for (let i = 0; i < groupConfigs.length; i++) {
       const groupConfig = groupConfigs[i];
       const keys = groupConfig.getKeys(item);
       if (keys) {
+        const groupsByName = groupsByConfig[i];
         for (const name of keys) {
-          const key = `${i}:${name}`;
-          let group = allGroups.get(key);
+          // A missing layer and "undefined" share a key, but keep the first raw name.
+          const key = String(name);
+          let group = groupsByName.get(key);
           if (group === undefined) {
-            allGroups.set(
-              key,
-              (group = {
-                config: groupConfig,
-                name,
-                alreadyGrouped: false,
-                items: undefined,
-              }),
-            );
+            group = {
+              config: groupConfig,
+              name,
+              index: groupCount++,
+              alreadyGrouped: false,
+              lastItemIndex: -1,
+              items: undefined,
+            };
+            groupsByName.set(key, group);
           }
-          groups.add(group);
+          // A rule can repeat keys, and the same item can appear at different positions.
+          if (group.lastItemIndex !== itemIndex) {
+            group.lastItemIndex = itemIndex;
+            groups.push(group);
+          }
         }
       }
     }
@@ -72,12 +91,14 @@ export const smartGrouping = <T, R>(
     itemsWithGroups: Set<ItemWithGroups<T, R>>,
   ): (T | R)[] => {
     const totalSize = itemsWithGroups.size;
+    const activeGroups: Group<T, R>[] = [];
     for (const entry of itemsWithGroups) {
       for (const group of entry.groups) {
         if (group.alreadyGrouped) continue;
         const items = group.items;
         if (items === undefined) {
           group.items = new Set([entry]);
+          activeGroups.push(group);
         } else {
           items.add(entry);
         }
@@ -87,16 +108,22 @@ export const smartGrouping = <T, R>(
     const groupMap: Map<
       Group<T, R>,
       {
+        group: Group<T, R>;
         items: Set<ItemWithGroups<T, R>>;
         options: GroupOptions | false | undefined;
         used: boolean;
       }
     > = new Map();
-    for (const group of allGroups.values()) {
+    // Nested groups can encounter tied candidates in a different order.
+    if (activeGroups.length < groupCount) {
+      activeGroups.sort((a, b) => a.index - b.index);
+    }
+    for (const group of activeGroups) {
       if (group.items) {
         const items = group.items;
         group.items = undefined;
         groupMap.set(group, {
+          group,
           items,
           options: undefined,
           used: false,
@@ -110,16 +137,13 @@ export const smartGrouping = <T, R>(
       let bestGroupSize = -1;
       let bestGroupItems: Set<ItemWithGroups<T, R>> | undefined;
       let bestGroupOptions: GroupOptions | false | undefined;
-      for (const [group, state] of groupMap) {
-        const { items, used } = state;
+      for (const state of groupMap.values()) {
+        const { group, items, used } = state;
         let options = state.options;
         if (options === undefined) {
           const groupConfig = group.config;
           state.options = options =
-            groupConfig.getOptions?.(
-              group.name,
-              Array.from(items, ({ item }) => item),
-            ) || false;
+            groupConfig.getOptions?.(group.name, getGroupItems(items)) || false;
         }
 
         const force = options !== false && options.force;
@@ -150,10 +174,12 @@ export const smartGrouping = <T, R>(
           bestGroupOptions = options;
         }
       }
-      if (bestGroup === undefined) {
+      if (bestGroup === undefined || bestGroupItems === undefined) {
         break;
       }
-      const items = new Set(bestGroupItems);
+      // Detach the selected set before removing its items from overlapping groups.
+      groupMap.delete(bestGroup);
+      const items = bestGroupItems;
       const options = bestGroupOptions;
 
       const groupChildren = !options || options.groupChildren !== false;
@@ -176,12 +202,11 @@ export const smartGrouping = <T, R>(
           }
         }
       }
-      groupMap.delete(bestGroup);
 
       const key = bestGroup.name;
       const groupConfig = bestGroup.config;
 
-      const allItems = Array.from(items, ({ item }) => item);
+      const allItems = getGroupItems(items);
 
       bestGroup.alreadyGrouped = true;
       const children = groupChildren ? runGrouping(items) : allItems;

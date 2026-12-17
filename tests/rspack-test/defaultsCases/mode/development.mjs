@@ -10,6 +10,7 @@ export default {
 			@@ ... @@
 			-   "cache": false,
 			+   "cache": Object {
+			+     "maxGenerations": 5,
 			+     "type": "memory",
 			+   },
 			@@ ... @@

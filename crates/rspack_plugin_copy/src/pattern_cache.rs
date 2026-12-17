@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use rspack_paths::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 
 use crate::RunPatternResult;
 

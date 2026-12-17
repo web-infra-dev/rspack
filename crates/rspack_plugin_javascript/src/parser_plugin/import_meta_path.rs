@@ -4,7 +4,7 @@ use rspack_core::{
   NodeDirnameOption, NodeFilenameOption, NodeOption, parse_resource,
 };
 use rspack_error::{Diagnostic, cyan, yellow};
-use sugar_path::SugarPath;
+use rspack_paths::{AssertUtf8, Utf8PathExt};
 use url::Url;
 
 use crate::{dependency::ExternalModuleDependency, visitors::JavascriptParser};
@@ -166,20 +166,16 @@ fn get_relative_path(
       parser
         .resource_data
         .path()?
-        .as_std_path()
         .relative(&parser.compiler_options.context)
-        .to_string_lossy()
-        .to_string(),
+        .into_string(),
     ),
     ImportMetaKnownProperties::DIRNAME => Some(
       parser
         .resource_data
         .path()?
         .parent()?
-        .as_std_path()
         .relative(&parser.compiler_options.context)
-        .to_string_lossy()
-        .to_string(),
+        .into_string(),
     ),
     _ => unreachable!("only import.meta.dirname and import.meta.filename are supported"),
   }
@@ -192,16 +188,17 @@ fn get_absolute_path(
   let path = Url::from_file_path(parser.resource_data.resource())
     .expect("should be a path")
     .to_file_path()
-    .expect("should be a path");
+    .expect("should be a path")
+    .assert_utf8();
 
   match property {
-    ImportMetaKnownProperties::FILENAME => Some(path.to_string_lossy().into_owned()),
+    ImportMetaKnownProperties::FILENAME => Some(path.into_string()),
     ImportMetaKnownProperties::DIRNAME => Some(
       path
         .parent()
         .expect("should have a parent")
-        .to_string_lossy()
-        .into_owned(),
+        .as_str()
+        .to_owned(),
     ),
     _ => unreachable!("only import.meta.dirname and import.meta.filename are supported"),
   }

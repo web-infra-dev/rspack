@@ -5,7 +5,7 @@ use rspack_core::{
   AsContextDependency, CodeGenerationDataFilename, CodeGenerationDataUrl, Compilation,
   CssExportType, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ModuleDependency,
-  ModuleIdentifier, RuntimeSpec, TemplateContext, TemplateReplaceSource,
+  ModuleIdentifier, NormalModule, RuntimeSpec, TemplateContext, TemplateReplaceSource,
 };
 use rspack_hash::{RspackHasher, rspack_hash_object};
 use rspack_util::placeholder::PlaceholderFinder;
@@ -57,7 +57,7 @@ impl CssUrlDependency {
         .get_module_graph()
         .module_by_identifier(identifier)
       && module
-        .as_normal_module()
+        .downcast_ref::<NormalModule>()
         .and_then(|module| module.get_generator_options(&compilation.options.module))
         .is_none_or(|options| options.asset_public_path().is_none())
     {
@@ -178,7 +178,7 @@ impl DependencyTemplate for CssUrlDependencyTemplate {
     let module = code_generatable_context.module;
     let runtime_public_path = css_module_export_type(module) == Some(CssExportType::Style)
       && module
-        .as_normal_module()
+        .downcast_ref::<NormalModule>()
         .and_then(|module| {
           module
             .parser_and_generator()

@@ -31,16 +31,18 @@ it("should map the module loader to its bootstrap source", async () => {
 			const offset = bootstrap.indexOf(statement);
 			expect(offset).toBeGreaterThanOrEqual(0);
 			const lines = bootstrap.slice(0, offset).split("\n");
-			const generated = consumer.generatedPositionFor({
+			// A coarse input segment can have several generated positions, including
+			// a statement boundary shared with the following line.
+			const positions = consumer.allGeneratedPositionsFor({
 				source: bootstrapSource,
 				line: lines.length,
 				column: lines[lines.length - 1].length,
-				bias: SourceMapConsumer.LEAST_UPPER_BOUND,
 			});
-			expect(generated.line).not.toBeNull();
-			const original = consumer.originalPositionFor(generated);
-			expect(original.source).toBe(bootstrapSource);
-			expect(original.line).toBe(lines.length);
+			const generated = positions.find(position => {
+				const original = consumer.originalPositionFor(position);
+				return original.source === bootstrapSource && original.line === lines.length;
+			});
+			expect(generated).toBeDefined();
 			expect(code.split("\n")[generated.line - 1].length).toBeGreaterThan(generated.column);
 		}
 		if (EXPECT_STARTUP) {

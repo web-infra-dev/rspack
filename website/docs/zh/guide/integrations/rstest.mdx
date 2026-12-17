@@ -8,7 +8,7 @@ import { PackageManagerTabs } from '@theme';
 
 [Rstest](https://rstest.rs/) 是一个基于 Rspack 的 JavaScript 测试框架。它通过 Rspack 的打包流程运行测试，并可借助官方适配器复用现有 Rspack 配置中的模块解析、代码转换和插件。
 
-本指南介绍如何使用 Rstest 编写单元测试，以及如何通过 [`@rstest/playwright`](https://rstest.rs/zh/guide/advanced/playwright) 编写端到端测试。
+本指南介绍如何使用 Rstest 编写单元测试，以及如何通过 [`@rstest/playwright`](https://rstest.rs/zh/guide/basic/e2e-testing) 编写端到端测试。
 
 ## 配置 Rstest
 
@@ -24,7 +24,7 @@ import { PackageManagerTabs } from '@theme';
 
 然后在 `package.json` 中添加运行测试和监听文件变化的脚本：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "test": "rstest",
@@ -37,7 +37,7 @@ import { PackageManagerTabs } from '@theme';
 
 在项目根目录创建 `rstest.config.ts`，通过 `withRspackConfig` 复用现有的 Rspack 配置：
 
-```ts title="rstest.config.ts"
+```ts filename="rstest.config.ts"
 import { withRspackConfig } from '@rstest/adapter-rspack';
 import { defineConfig } from '@rstest/core';
 
@@ -50,7 +50,7 @@ export default defineConfig({
 
 :::note
 
-适配器默认从 `process.cwd()` 查找 Rspack 配置。它还会关闭 Rstest 内置的 CSS 插件，让 Rspack 的 CSS 配置生效。关于 monorepo、自定义配置路径、具名配置和完整的配置映射，请参阅 [Rstest：Rspack 集成](https://rstest.rs/zh/guide/integration/rspack)。
+适配器默认从 `process.cwd()` 查找 Rspack 配置。它还会关闭 Rstest 内置的 CSS 插件，让 Rspack 的 CSS 配置生效。关于 monorepo、自定义配置路径、具名配置和完整的配置映射，请参阅 [Rstest：Rspack 集成](https://rstest.rs/zh/integration/rspack/)。
 
 :::
 
@@ -62,13 +62,13 @@ export default defineConfig({
 
 创建源文件和对应的测试文件：
 
-```ts title="src/utils.ts"
+```ts filename="src/utils.ts"
 export function add(a: number, b: number) {
   return a + b;
 }
 ```
 
-```ts title="src/utils.test.ts"
+```ts filename="src/utils.test.ts"
 import { expect, test } from '@rstest/core';
 import { add } from './utils';
 
@@ -91,11 +91,11 @@ pnpm run test:watch
 pnpm run test -- -t 'adds two numbers'
 ```
 
-更多测试 API、Mock、Snapshot 和覆盖率等功能，请参阅 [Rstest 文档](https://rstest.rs/zh/guide/)。
+更多测试 API、Mock、Snapshot 和覆盖率等功能，请参阅 [Rstest 文档](https://rstest.rs/zh/guide/start/)。
 
 ## 端到端测试
 
-[`@rstest/playwright`](https://rstest.rs/zh/guide/advanced/playwright) 是 Rstest 提供的 Playwright 集成包。它提供 Playwright 风格的断言和 fixtures，可测试本地、预览或已部署的应用，并与单元测试共用 Rstest 的运行器、配置和报告流程。
+[`@rstest/playwright`](https://rstest.rs/zh/guide/basic/e2e-testing) 是 Rstest 提供的 Playwright 集成包。它提供 Playwright 风格的断言和 fixtures，可测试本地、预览或已部署的应用，并与单元测试共用 Rstest 的运行器、配置和报告流程。
 
 :::tip
 
@@ -119,7 +119,7 @@ pnpm exec playwright install chromium
 
 从 `@rstest/playwright` 导入 `test` 和 `expect`，访问由 Rspack 提供服务的应用：
 
-```ts title="tests/home.e2e.test.ts"
+```ts filename="tests/home.e2e.test.ts"
 import { expect, test } from '@rstest/playwright';
 
 test('home page', async ({ page }) => {
@@ -132,7 +132,7 @@ test('home page', async ({ page }) => {
 
 使用 Rstest 提供的 `serve` fixture，可以从本地文件启动静态应用。测试结束后，服务器会自动清理：
 
-```ts title="tests/home.e2e.test.ts"
+```ts filename="tests/home.e2e.test.ts"
 import { expect, test } from '@rstest/playwright';
 
 test('home page', async ({ page, serve }) => {
@@ -149,4 +149,4 @@ test('home page', async ({ page, serve }) => {
 pnpm run test
 ```
 
-更多 fixtures、浏览器配置、Trace 和调试方式，请参阅 [Rstest：Playwright](https://rstest.rs/zh/guide/advanced/playwright)。
+更多 fixtures、浏览器配置、Trace 和调试方式，请参阅 [Rstest：Playwright](https://rstest.rs/zh/guide/basic/e2e-testing)。

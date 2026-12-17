@@ -3,8 +3,8 @@ use rspack_collections::Identifier;
 use rspack_error::Result;
 
 use crate::{
-  ArtifactExt, CacheOptions, ChunkGraph, Compilation, CompilerOptions, MemoryGCStorage,
-  ModuleIdentifier, RuntimeGlobals, RuntimeSpec, get_runtime_key,
+  ArtifactExt, CacheOptions, ChunkGraph, Compilation, CompilerOptions, MemoryCacheGenerations,
+  MemoryGCStorage, ModuleIdentifier, RuntimeGlobals, RuntimeSpec, get_runtime_key,
   incremental::{Incremental, IncrementalPasses},
 };
 
@@ -24,14 +24,16 @@ impl ArtifactExt for ProcessRuntimeRequirementsCacheArtifact {
 
 impl ProcessRuntimeRequirementsCacheArtifact {
   pub fn new(options: &CompilerOptions) -> Self {
-    Self {
-      storage: match &options.cache {
-        CacheOptions::Memory {
-          max_generations, ..
-        } => Some(MemoryGCStorage::new(*max_generations)),
-        CacheOptions::Persistent(_) => Some(MemoryGCStorage::new(1)),
-        CacheOptions::Disabled => None,
+    let max_generations = match &options.cache {
+      CacheOptions::Disabled => return Self::default(),
+      CacheOptions::Persistent(_) => 1,
+      CacheOptions::Memory { max_generations } => match max_generations {
+        MemoryCacheGenerations::Finite(limit) => limit.get(),
+        MemoryCacheGenerations::Unlimited => u32::MAX,
       },
+    };
+    Self {
+      storage: Some(MemoryGCStorage::new(max_generations)),
     }
   }
 

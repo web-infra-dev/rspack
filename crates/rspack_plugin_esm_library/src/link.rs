@@ -14,14 +14,15 @@ use rspack_core::{
   CodeGenerationDataPreservedAssetImport, CodeGenerationPublicPathAutoReplace, Compilation,
   ConcatenationBindingPlan, ConcatenationBindingResolver, ConcatenationBindingTarget,
   ConcatenationContext, ConcatenationInterop, ConcatenationNameAllocator, ConditionalInitFragment,
-  DependencyId, DependencyType, ExportInfo, ExportMode, ExportProvided, ExportsInfoArtifact,
-  ExportsType, FindTargetResult, ImportSpec, InitFragmentKey, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleIdentifier, ModuleInfo, NAMESPACE_OBJECT_EXPORT, RuntimeGlobals,
-  RuntimeGlobalsRenderMode, RuntimeTemplateRenderMode, RuntimeVariable, SideEffectsStateArtifact,
-  SourceType, URLStaticMode, UsageState, UsedName, UsedNameItem, all_runtime_module_variables,
-  analyze_module_scope, find_target, get_cached_readable_identifier, get_module_directives,
-  get_module_hashbang, property_access, property_name, reserved_names::RESERVED_NAMES_ATOM_SET,
-  rspack_sources::ReplaceSource, runtime_variable_name, to_normal_comment,
+  DependenciesBlock, DependencyId, DependencyType, ExportInfo, ExportMode, ExportProvided,
+  ExportsInfoArtifact, ExportsType, ExternalModule, FindTargetResult, ImportSpec, InitFragmentKey,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleInfo, NAMESPACE_OBJECT_EXPORT,
+  NormalModule, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeTemplateRenderMode,
+  RuntimeVariable, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState, UsedName,
+  UsedNameItem, all_runtime_module_variables, analyze_module_scope, find_target,
+  get_cached_readable_identifier, get_module_directives, get_module_hashbang, property_access,
+  property_name, reserved_names::RESERVED_NAMES_ATOM_SET, rspack_sources::ReplaceSource,
+  runtime_variable_name, to_normal_comment,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_intern::{Atom, AtomMap, IndexAtomSet};
@@ -586,7 +587,7 @@ impl EsmLibraryPlugin {
       .filter(|module_id| {
         module_graph
           .module_by_identifier(module_id)
-          .is_some_and(|module| module.as_external_module().is_none())
+          .is_some_and(|module| !module.is::<ExternalModule>())
       })
       .collect();
     chunk_modules.sort_by(|a, b| {
@@ -615,7 +616,7 @@ impl EsmLibraryPlugin {
         let target_module = module_graph
           .module_by_identifier(target)
           .expect("should have module");
-        if let Some(external) = target_module.as_external_module() {
+        if let Some(external) = target_module.downcast_ref::<ExternalModule>() {
           let source =
             RawImportSource::Source((external.get_request().primary().to_string(), None));
           if preserved_requests.contains(&source) {
@@ -662,7 +663,7 @@ impl EsmLibraryPlugin {
           continue;
         }
         if target_module
-          .as_external_module()
+          .downcast_ref::<ExternalModule>()
           .is_some_and(|external| external.resolve_external_type() == "module")
         {
           let fragments = match module_infos.get(target) {
@@ -811,7 +812,7 @@ impl EsmLibraryPlugin {
       normalize_export_name: Some(|module_graph, module, export_name| {
         let is_source_phase_external = module_graph
           .module_by_identifier(module)
-          .and_then(|module| module.as_external_module())
+          .and_then(|module| module.downcast_ref::<ExternalModule>())
           .is_some_and(|external_module| external_module.get_import_phase().is_source());
         if is_source_phase_external
           && export_name
@@ -925,7 +926,7 @@ impl EsmLibraryPlugin {
                   // source to make the binding available.
                   if let Some(ext) = module_graph
                     .module_by_identifier(&symbol_binding.module)
-                    .and_then(|m| m.as_external_module())
+                    .and_then(|m| m.downcast_ref::<ExternalModule>())
                     && ext.resolve_external_type() == "module"
                   {
                     let Some((raw_import_source, import_binding)) = binding_resolver
@@ -1402,8 +1403,7 @@ var {} = {{}};
           && namespace_export_symbol.starts_with(NAMESPACE_OBJECT_EXPORT)
           && namespace_export_symbol.len() > NAMESPACE_OBJECT_EXPORT.len()
         {
-          let name: Atom =
-            Atom::from(namespace_export_symbol[NAMESPACE_OBJECT_EXPORT.len()..].to_string());
+          let name: Atom = Atom::from(&namespace_export_symbol[NAMESPACE_OBJECT_EXPORT.len()..]);
           name_allocator.insert(name.clone());
           concate_info
             .internal_names
@@ -1641,7 +1641,7 @@ var {} = {{}};
 
                 let jsx = module
                   .as_ref()
-                  .as_normal_module()
+                  .downcast_ref::<NormalModule>()
                   .and_then(|normal_module| {
                     normal_module.get_parser_options(&compilation.options.module)
                   })
@@ -1760,7 +1760,7 @@ var {} = {{}};
       .module_by_identifier(&module_id)
       .expect("should have module");
 
-    if module.as_external_module().is_some() {
+    if module.is::<ExternalModule>() {
       let result: FxIndexSet<_> = std::iter::once(Either::Right(module_id)).collect();
       if collect_own_exports {
         cache.insert(module_id, result.clone());
@@ -2285,7 +2285,7 @@ var {} = {{}};
       let external_module = module_graph
         .module_by_identifier(&id)
         .expect("should have module")
-        .as_external_module()
+        .downcast_ref::<ExternalModule>()
         .expect("should be external module");
       if external_module.resolve_external_type() != "module" {
         continue;
@@ -2528,16 +2528,12 @@ var {} = {{}};
         let Some(normal_module) = module_graph
           .module_by_identifier(&module_id)
           .expect("should have module")
-          .as_normal_module()
+          .downcast_ref::<NormalModule>()
         else {
           continue;
         };
 
-        let Some(abs_path) = normal_module
-          .resource_resolved_data()
-          .path()
-          .map(|p| p.as_std_path())
-        else {
+        let Some(abs_path) = normal_module.resource_resolved_data().path() else {
           continue;
         };
 

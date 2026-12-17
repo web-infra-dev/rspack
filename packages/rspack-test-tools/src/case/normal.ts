@@ -1,5 +1,5 @@
 import path from 'node:path';
-import TerserPlugin from 'terser-webpack-plugin';
+import MinimizerPlugin from 'minimizer-webpack-plugin';
 import {
   type Compiler,
   HotModuleReplacementPlugin,
@@ -130,7 +130,7 @@ function defaultOptions(
   if (testConfigPath) {
     testConfig = readTestFile<RspackOptions>(testConfigPath);
   }
-  const terserForTesting = new TerserPlugin({
+  const terserForTesting = new MinimizerPlugin({
     parallel: false,
   });
   return {

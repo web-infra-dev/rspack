@@ -40,8 +40,7 @@ impl Task<ExecutorTaskContext> for OverwriteTask {
       ..
     } = context;
     // factorize result task
-    if let Some(factorize_result_task) = origin_task.as_any().downcast_ref::<FactorizeResultTask>()
-    {
+    if let Some(factorize_result_task) = origin_task.downcast_ref::<FactorizeResultTask>() {
       let dep_id = *factorize_result_task.dependencies[0].id();
       let original_module_identifier = factorize_result_task.original_module_identifier;
       let mut res = overwrite_tasks(origin_task.main_run(origin_context).await?);
@@ -52,7 +51,7 @@ impl Task<ExecutorTaskContext> for OverwriteTask {
     }
 
     // add task
-    if let Some(add_task) = origin_task.as_any().downcast_ref::<AddTask>() {
+    if let Some(add_task) = origin_task.downcast_ref::<AddTask>() {
       let dep_id = *add_task.dependencies[0].id();
       let original_module_identifier = add_task.original_module_identifier;
       let target_module_identifier = add_task.module.identifier();
@@ -72,10 +71,7 @@ impl Task<ExecutorTaskContext> for OverwriteTask {
     }
 
     // process dependencies
-    if let Some(process_dependencies_task) = origin_task
-      .as_any()
-      .downcast_ref::<ProcessDependenciesTask>()
-    {
+    if let Some(process_dependencies_task) = origin_task.downcast_ref::<ProcessDependenciesTask>() {
       let original_module_identifier = process_dependencies_task.original_module_identifier;
       let mut res = overwrite_tasks(origin_task.main_run(origin_context).await?);
       res.extend(tracker.on_process_dependencies(

@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
-  BuildModuleGraphArtifact, Compilation, DependenciesBlock, Dependency, DependencyId,
-  DependencyTemplate, ExportsInfoArtifact, ExternalModule, ImportPhase, InitFragmentExt,
-  InitFragmentKey, InitFragmentStage, NormalInitFragment,
+  BuildModuleGraphArtifact, CommonJsExternalRequireKind, Compilation, DependenciesBlock,
+  Dependency, DependencyId, DependencyTemplate, ExportsInfoArtifact, ExternalModule, ImportPhase,
+  InitFragmentExt, InitFragmentKey, InitFragmentStage, NormalInitFragment,
 };
 use rspack_plugin_javascript::dependency::{
   ESMExportImportedSpecifierDependency, ESMImportSideEffectDependency, ImportDependency,
@@ -39,7 +39,7 @@ pub fn cutout_star_re_export_externals(
         continue;
       };
 
-      let Some(external_module) = module.as_external_module() else {
+      let Some(external_module) = module.downcast_ref::<ExternalModule>() else {
         continue;
       };
       if external_module.resolve_external_type() != "module" {
@@ -144,39 +144,24 @@ pub fn cutout_dyn_import_externals(
       blocks.extend_from_slice(block.get_blocks());
       for block_dep in block.get_dependencies() {
         let block_dep_id = block_dep.id();
-        if block_dep.as_any().is::<ImportDependency>() {
-          let import_dep_connection = mg.connection_by_dependency_id(block_dep_id);
-          if let Some(import_dep_connection) = import_dep_connection {
-            // Try find the connection with a import dependency pointing to an external module.
-            // If found, record the dependency so its connection can be disabled (forced inactive) and handled by external dyn-import rendering.
-            let import_module_id = import_dep_connection.module_identifier();
-            let Some(import_module) = mg.module_by_identifier(import_module_id) else {
-              continue;
-            };
-
-            if import_module.as_external_module().is_some_and(|external| {
-              if cutout_all_externals {
-                return true;
-              }
-              if !output_module {
-                return true;
-              }
-              matches!(
-                external.resolve_external_type(),
-                "import"
-                  | "module"
-                  | "commonjs"
-                  | "commonjs2"
-                  | "commonjs-module"
-                  | "commonjs-static"
-                  | "node-commonjs"
-              )
-            }) {
-              // remove connection of dyn-import external module
-              connections_to_disable.push(*block_dep_id);
-            }
+        if !block_dep.as_any().is::<ImportDependency>() {
+          continue;
+        }
+        let Some(external) = mg
+          .get_module_by_dependency_id(block_dep_id)
+          .and_then(|module| module.downcast_ref::<ExternalModule>())
+        else {
+          continue;
+        };
+        if output_module && !cutout_all_externals {
+          let ty = external.resolve_external_type();
+          if !matches!(ty, "import" | "module")
+            && CommonJsExternalRequireKind::from_external_type(ty).is_none()
+          {
+            continue;
           }
         }
+        connections_to_disable.push(*block_dep_id);
       }
     }
   }
@@ -255,7 +240,7 @@ impl DependencyTemplate for ImportDependencyTemplate {
       .expect("should be import dependency");
     let mg = code_generatable_context.compilation.get_module_graph();
     let ref_module = mg.get_module_by_dependency_id(&dep.id);
-    if let Some(external) = ref_module.and_then(|m| m.as_external_module()) {
+    if let Some(external) = ref_module.and_then(|m| m.downcast_ref::<ExternalModule>()) {
       render_dyn_import_external_module(dep, external, source);
       return;
     }
@@ -290,7 +275,7 @@ impl DependencyTemplate for ExportImportedDependencyTemplate {
       && let Some(module) = module
         .and_then(|mid| mg.module_by_identifier(mid))
         .and_then(|m| {
-          m.as_external_module()
+          m.downcast_ref::<ExternalModule>()
             .filter(|&m| m.resolve_external_type() == "module")
         })
       // TODO: should cache calculate results for this

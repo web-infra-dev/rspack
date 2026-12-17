@@ -1,5 +1,4 @@
-use std::path::Path;
-
+use camino::Utf8Path as Path;
 use sugar_path::SugarPath;
 
 use crate::{ContextGuard, Result, cacheable, with::AsConverter};
@@ -36,8 +35,10 @@ impl PortablePath {
     {
       return Self {
         path: path
-          .relative(portable_project_root)
-          .to_slash_lossy()
+          .as_std_path()
+          .relative(portable_project_root.as_std_path())
+          .to_slash()
+          .expect("expected UTF-8 path")
           .into_owned(),
         transformed: true,
       };
@@ -45,9 +46,13 @@ impl PortablePath {
 
     Self {
       path: if portable_project_root.is_some() {
-        path.to_slash_lossy().into_owned()
+        path
+          .as_std_path()
+          .to_slash()
+          .expect("expected UTF-8 path")
+          .into_owned()
       } else {
-        path.to_string_lossy().into_owned()
+        path.as_str().to_owned()
       },
       transformed: false,
     }
@@ -60,9 +65,10 @@ impl PortablePath {
     {
       return self
         .path
-        .absolutize_with(portable_project_root)
-        .to_string_lossy()
-        .into_owned();
+        .absolutize_with(portable_project_root.as_std_path())
+        .to_str()
+        .expect("expected UTF-8 path")
+        .to_owned();
     }
     self.path
   }

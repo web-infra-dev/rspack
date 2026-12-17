@@ -295,7 +295,6 @@ impl ContextModuleFactory {
 
     let context = before_resolve_data.context;
     let recursive = before_resolve_data.recursive;
-    let is_glob = matches!(&before_resolve_data.pattern, ContextModulePattern::Glob(_));
     let specifier = match &before_resolve_data.pattern {
       ContextModulePattern::Glob(patterns) => {
         let resolver = plugin_driver
@@ -337,9 +336,8 @@ impl ContextModuleFactory {
         dependency_options.request = hook_request.clone();
         dependency_options.recursive = recursive;
         dependency_options.pattern = before_resolve_data.pattern.clone();
-        if !is_glob {
-          dependency_options.context = context.clone();
-        } else if !specifier.starts_with('.')
+        if let Some(glob) = dependency_options.glob.as_deref()
+          && !specifier.starts_with('.')
           && !specifier.starts_with('/')
           && let ContextModulePattern::Glob(patterns) = &dependency_options.pattern
         {
@@ -349,8 +347,8 @@ impl ContextModuleFactory {
               patterns,
               request.path.as_str(),
               resource.path.as_str(),
-              dependency_options.context.as_str(),
-              dependency_options.compiler_context.as_str(),
+              glob.context.as_str(),
+              glob.compiler_context.as_str(),
             ));
         }
 
@@ -378,9 +376,6 @@ impl ContextModuleFactory {
         dependency_options.request = hook_request;
         dependency_options.recursive = recursive;
         dependency_options.pattern = before_resolve_data.pattern.clone();
-        if !is_glob {
-          dependency_options.context = context.clone();
-        }
 
         let options = ContextModuleOptions {
           addon: loader_request.clone(),
@@ -467,9 +462,6 @@ impl ContextModuleFactory {
           }
           context_module_options.resource = parsed_resource.path;
         }
-        if !matches!(&after_resolve_data.pattern, ContextModulePattern::Glob(_)) {
-          context_module_options.context_options.context = after_resolve_data.context;
-        }
         context_module_options.context_options.pattern = after_resolve_data.pattern.clone();
         context_module_options.context_options.recursive = after_resolve_data.recursive;
 
@@ -515,7 +507,11 @@ async fn visit_dirs(
   }
   let is_import_meta_glob = matcher.is_glob();
   let skip_dotfiles = !is_import_meta_glob;
-  let glob_exhaustive = options.context_options.glob_exhaustive;
+  let glob_exhaustive = options
+    .context_options
+    .glob
+    .as_deref()
+    .is_some_and(|glob| glob.exhaustive);
 
   walk_dir(
     dir,

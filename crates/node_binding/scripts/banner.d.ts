@@ -59,7 +59,8 @@ export type JsSourceFromJs =
 	| { kind: "concat"; children: JsSourceFromJs[] }
 	| { kind: "replace"; original: JsSourceFromJs; replacements: JsReplaceSourceEdit[]; fallback: () => JsSourceFromJs }
 
-export type CompilerId = void;
+export type CompilerId = number;
+export type CompilationId = number;
 /* -- banner.d.ts end -- */
 
 /* -- napi-rs generated below -- */

@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
   AsContextDependency, ConnectionState, Context, ExportsInfoArtifact, ForwardId, ImportAttributes,
-  ImportPhase, JavascriptParserUrl, LazyUntil, Module, ModuleGraph, ModuleGraphCacheArtifact,
+  ImportPhase, JavascriptParserUrl, LazyRole, Module, ModuleGraph, ModuleGraphCacheArtifact,
   ModuleLayer, ReferencedExport, RuntimeSpec, SideEffectsStateArtifact,
   create_exports_object_referenced,
 };
@@ -51,7 +51,9 @@ impl DependencyDiagnosticsContext {
   pub fn module_source(&self, module: &dyn Module) -> Option<Arc<str>> {
     self.get_or_init_module_source(|| {
       module
-        .source()
+        .build_result()
+        .source
+        .as_ref()
         .map(|source| source.source().into_string_lossy().into())
     })
   }
@@ -170,8 +172,12 @@ pub trait Dependency:
 
   /// Static classification used when collecting a side-effect-free module's reexports.
   /// Whether the dependency is currently deferred belongs to the module graph.
-  fn lazy_until(&self) -> Option<LazyUntil> {
+  fn lazy_role(&self) -> Option<LazyRole> {
     None
+  }
+
+  fn forwards_this_free(&self) -> bool {
+    true
   }
 }
 

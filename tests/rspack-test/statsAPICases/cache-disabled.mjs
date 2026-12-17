@@ -2,7 +2,7 @@ import { Stats } from "@rspack/core";
 
 /** @type {import('@rspack/test-tools').TStatsAPICaseConfig} */
 export default {
-	description: "should not have any cache hits log when cache is disabled",
+	description: "should report no cache activity when cache is disabled",
 	options(context) {
 		return {
 			context: context.getSource(),
@@ -33,12 +33,10 @@ export default {
 		});
 	},
 	async check(_, compiler) {
-		const stats = new Stats(compiler._lastCompilation).toString({
+		const { cacheInfo } = new Stats(compiler._lastCompilation).toJson({
 			all: false,
-			logging: "verbose"
+			cacheInfo: true
 		});
-		expect(stats).not.toContain("module build cache");
-		expect(stats).not.toContain("module factorize cache");
-		expect(stats).not.toContain("module code generation cache");
+		expect(cacheInfo).toBeUndefined();
 	}
 };

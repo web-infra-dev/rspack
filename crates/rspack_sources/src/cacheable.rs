@@ -14,7 +14,7 @@ use triomphe::ThinArc;
 use crate::{
   BoxSource, CachedSource, ConcatSource, DevToolCodeSource, DevToolMapSource, OriginalSource,
   RawBufferSource, RawStringSource, ReplaceSource, ReplacementEnforce, Source, SourceExt,
-  SourceMap, SourceMapSource, SourceMapSourceOptions, source::shared_slice,
+  SourceMap, SourceMapSource, SourceMapSourceOptions, source_map::shared_slice,
 };
 
 /// Source map fields stored without an intermediate JSON representation.

@@ -1,6 +1,7 @@
 use std::{
   cell::{Cell, RefCell},
   fmt,
+  marker::PhantomData,
   rc::{Rc, Weak},
   sync::Arc,
 };
@@ -14,7 +15,7 @@ use napi::{
   sys,
 };
 use rspack_error::error;
-use rspack_napi::threadsafe_function::ThreadsafeFunction;
+use rspack_napi::threadsafe_function::DynThreadsafeFunction;
 use slotmap::{DefaultKey, SlotMap};
 
 const COMPILER_CLOSED_MESSAGE: &str = "Rspack compiler has already been closed by `compiler.close()`. Do not call Rspack compiler APIs after close; create a new compiler instead.";
@@ -121,7 +122,7 @@ impl CompilerScopedTsFnManager {
   }
 }
 
-type SharedThreadsafeFunction<T, R> = Arc<AtomicRefCell<Option<ThreadsafeFunction<T, R>>>>;
+type SharedThreadsafeFunction = Arc<AtomicRefCell<Option<DynThreadsafeFunction>>>;
 
 #[cfg(debug_assertions)]
 const CALLBACK_SOURCE_PREVIEW_LIMIT: usize = 160;
@@ -168,16 +169,67 @@ fn format_js_function(env: sys::napi_env, napi_val: sys::napi_value) -> String {
     )
 }
 
+fn expect_active_tsfn(
+  active_tsfn: &SharedThreadsafeFunction,
+) -> rspack_error::Result<DynThreadsafeFunction> {
+  active_tsfn
+    .borrow()
+    .clone()
+    .ok_or_else(|| error!("{COMPILER_CLOSED_MESSAGE}"))
+}
+
+unsafe fn from_napi_value_erased(
+  env: sys::napi_env,
+  napi_val: sys::napi_value,
+) -> napi::Result<SharedThreadsafeFunction> {
+  let active_tsfn = Arc::new(AtomicRefCell::new(None));
+
+  if let Some(manager) = CompilerScopedTsFnManager::current_context() {
+    let active_tsfn_for_releaser = Arc::downgrade(&active_tsfn);
+    let finalize = manager.register_releaser(Box::new(move || {
+      if let Some(active_tsfn) = active_tsfn_for_releaser.upgrade() {
+        let tsfn = active_tsfn.borrow_mut().take();
+        drop(tsfn);
+      }
+    }))?;
+    let tsfn =
+      unsafe { DynThreadsafeFunction::from_napi_value_with_finalize(env, napi_val, finalize) }?;
+    *active_tsfn.borrow_mut() = Some(tsfn);
+  } else {
+    // Callbacks parsed outside a compiler construction scope fall back to eager TSFN behavior.
+    // This should not happen in normal usage - report an error in debug builds to catch issues early.
+    #[cfg(debug_assertions)]
+    {
+      let function_desc = format_js_function(env, napi_val);
+      return Err(napi::Error::new(
+        Status::GenericFailure,
+        format!(
+          "Compiler-scoped callback {function_desc} was parsed outside a compiler construction scope",
+        ),
+      ));
+    }
+    #[cfg(not(debug_assertions))]
+    {
+      let tsfn = unsafe { DynThreadsafeFunction::from_napi_value(env, napi_val) }?;
+      *active_tsfn.borrow_mut() = Some(tsfn);
+    }
+  }
+
+  Ok(active_tsfn)
+}
+
 // Consumers own the TSFN slot; the compiler only weakly registers it for close/drop
 // cleanup. The last consumer can release its callback before the compiler closes.
 pub struct CompilerScopedTsFnHandle<T: 'static + JsValuesTupleIntoVec, R> {
-  active_tsfn: SharedThreadsafeFunction<T, R>,
+  active_tsfn: SharedThreadsafeFunction,
+  _data: PhantomData<fn(T) -> R>,
 }
 
 impl<T: 'static + JsValuesTupleIntoVec, R> Clone for CompilerScopedTsFnHandle<T, R> {
   fn clone(&self) -> Self {
     Self {
       active_tsfn: self.active_tsfn.clone(),
+      _data: PhantomData,
     }
   }
 }
@@ -189,19 +241,11 @@ impl<T: 'static + JsValuesTupleIntoVec, R> fmt::Debug for CompilerScopedTsFnHand
   }
 }
 
-impl<T: 'static + JsValuesTupleIntoVec, R> CompilerScopedTsFnHandle<T, R> {
-  fn expect_active_tsfn(&self) -> rspack_error::Result<ThreadsafeFunction<T, R>> {
-    self
-      .active_tsfn
-      .borrow()
-      .clone()
-      .ok_or_else(|| error!("{COMPILER_CLOSED_MESSAGE}"))
-  }
-}
-
 impl<T: 'static + JsValuesTupleIntoVec, R: 'static + FromNapiValue> CompilerScopedTsFnHandle<T, R> {
   pub async fn call_with_sync(&self, value: T) -> rspack_error::Result<R> {
-    self.expect_active_tsfn()?.call_with_sync(value).await
+    expect_active_tsfn(&self.active_tsfn)?
+      .call_with_sync(value)
+      .await
   }
 }
 
@@ -209,7 +253,9 @@ impl<T: 'static + JsValuesTupleIntoVec, R: 'static + FromNapiValue>
   CompilerScopedTsFnHandle<T, Promise<R>>
 {
   pub async fn call_with_promise(&self, value: T) -> rspack_error::Result<R> {
-    self.expect_active_tsfn()?.call_with_promise(value).await
+    expect_active_tsfn(&self.active_tsfn)?
+      .call_with_promise(value)
+      .await
   }
 }
 
@@ -217,40 +263,10 @@ impl<T: 'static + JsValuesTupleIntoVec, R: 'static> FromNapiValue
   for CompilerScopedTsFnHandle<T, R>
 {
   unsafe fn from_napi_value(env: sys::napi_env, napi_val: sys::napi_value) -> napi::Result<Self> {
-    let active_tsfn = Arc::new(AtomicRefCell::new(None));
-
-    if let Some(manager) = CompilerScopedTsFnManager::current_context() {
-      let active_tsfn_for_releaser = Arc::downgrade(&active_tsfn);
-      let finalize = manager.register_releaser(Box::new(move || {
-        if let Some(active_tsfn) = active_tsfn_for_releaser.upgrade() {
-          let tsfn = active_tsfn.borrow_mut().take();
-          drop(tsfn);
-        }
-      }))?;
-      let tsfn =
-        unsafe { ThreadsafeFunction::from_napi_value_with_finalize(env, napi_val, finalize) }?;
-      *active_tsfn.borrow_mut() = Some(tsfn);
-    } else {
-      // Callbacks parsed outside a compiler construction scope fall back to eager TSFN behavior.
-      // This should not happen in normal usage - report an error in debug builds to catch issues early.
-      #[cfg(debug_assertions)]
-      {
-        let function_desc = format_js_function(env, napi_val);
-        return Err(napi::Error::new(
-          Status::GenericFailure,
-          format!(
-            "Compiler-scoped callback {function_desc} was parsed outside a compiler construction scope",
-          ),
-        ));
-      }
-      #[cfg(not(debug_assertions))]
-      {
-        let tsfn = unsafe { ThreadsafeFunction::from_napi_value(env, napi_val) }?;
-        *active_tsfn.borrow_mut() = Some(tsfn);
-      }
-    }
-
-    Ok(Self { active_tsfn })
+    Ok(Self {
+      active_tsfn: unsafe { from_napi_value_erased(env, napi_val)? },
+      _data: PhantomData,
+    })
   }
 }
 

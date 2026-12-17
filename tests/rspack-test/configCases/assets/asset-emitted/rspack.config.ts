@@ -20,11 +20,11 @@ export default defineConfig({
       );
       compiler.hooks.afterEmit.tap('Test', () => {
         expect(files).toMatchInlineSnapshot(`
-			Object {
-			  694.bundle0.js: true,
-			  bundle0.js: true,
-			}
-		`);
+          Object {
+            bundle0.js: true,
+            n.bundle0.js: true,
+          }
+        `);
       });
     }),
   ],

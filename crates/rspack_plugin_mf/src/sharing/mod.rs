@@ -1,11 +1,8 @@
-use std::{
-  path::{Path, PathBuf},
-  sync::Arc,
-};
+use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use rspack_fs::ReadableFileSystem;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub mod collect_shared_entry_plugin;
 pub mod consume_shared_fallback_dependency;
@@ -24,13 +21,61 @@ pub mod shared_container_runtime_module;
 pub mod shared_used_exports_optimizer_plugin;
 pub mod shared_used_exports_optimizer_runtime_module;
 
+/// Cloned when one request and issuer layer participates in multiple resolution maps.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct RequestMatchKey {
+  request: String,
+  layer: Option<String>,
+}
+
+impl RequestMatchKey {
+  pub(crate) fn new(request: &str, layer: Option<&str>) -> Self {
+    Self {
+      request: request.to_string(),
+      layer: layer.map(str::to_string),
+    }
+  }
+
+  pub(crate) fn request(&self) -> &str {
+    &self.request
+  }
+
+  fn matches_layer(&self, layer: Option<&str>) -> bool {
+    self.layer.is_none() || self.layer.as_deref() == layer
+  }
+}
+
+pub(crate) fn find_exact_match<'a, T>(
+  matches: &'a FxHashMap<RequestMatchKey, T>,
+  request: &str,
+  layer: Option<&str>,
+) -> Option<&'a T> {
+  matches
+    .get(&RequestMatchKey::new(request, layer))
+    .or_else(|| layer.and_then(|_| matches.get(&RequestMatchKey::new(request, None))))
+}
+
+pub(crate) fn find_prefix_match<'rules, 'request, T>(
+  matches: &'rules [(RequestMatchKey, T)],
+  request: &'request str,
+  layer: Option<&str>,
+) -> Option<(&'rules T, &'request str)> {
+  let (key, value) = matches
+    .iter()
+    .enumerate()
+    .filter(|(_, (key, _))| key.matches_layer(layer) && request.starts_with(key.request()))
+    .max_by_key(|(index, (key, _))| (key.request().len(), key.layer.is_some(), *index))?
+    .1;
+  Some((value, request.strip_prefix(key.request())?))
+}
+
 const DESCRIPTION_FILE_NAME: &str = "package.json";
 
-fn is_node_modules_dir(dir: &Path) -> bool {
+fn is_node_modules_dir(dir: &Utf8Path) -> bool {
   dir.file_name().is_some_and(|name| name == "node_modules")
 }
 
-fn collect_description_file_paths(mut dir: &Path) -> Vec<PathBuf> {
+fn collect_description_file_paths(mut dir: &Utf8Path) -> Vec<Utf8PathBuf> {
   let mut description_file_paths = Vec::new();
 
   loop {
@@ -51,8 +96,8 @@ fn collect_description_file_paths(mut dir: &Path) -> Vec<PathBuf> {
 }
 
 fn find_ancestor_description_data<T>(
-  start_dir: &Path,
-  mut matcher: impl FnMut(&Path, &serde_json::Value) -> Option<T>,
+  start_dir: &Utf8Path,
+  mut matcher: impl FnMut(&Utf8Path, &serde_json::Value) -> Option<T>,
 ) -> Option<T> {
   for description_file in collect_description_file_paths(start_dir) {
     if let Ok(data) = std::fs::read(&description_file)
@@ -74,9 +119,7 @@ async fn get_description_file(
 ) -> (Option<serde_json::Value>, Option<Vec<String>>) {
   let mut checked_file_paths = FxHashSet::default();
 
-  for description_file in collect_description_file_paths(dir.as_std_path()) {
-    let description_file = Utf8PathBuf::from_path_buf(description_file)
-      .expect("description file path should remain utf8");
+  for description_file in collect_description_file_paths(dir) {
     let data = fs.read(&description_file).await;
 
     if let Ok(data) = data

@@ -33,7 +33,7 @@ Explicitly setting `target: 'browserslist'` requires a Browserslist configuratio
 
 For browser applications, define the supported browsers in a shared [Browserslist](https://github.com/browserslist/browserslist#config-file) configuration (see [Browserslist](#browserslist) for details):
 
-```json title="package.json"
+```json filename="package.json"
 {
   "browserslist": ["fully supports es6"]
 }
@@ -41,7 +41,7 @@ For browser applications, define the supported browsers in a shared [Browserslis
 
 Use the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'browserslist',
 };
@@ -53,7 +53,7 @@ When the project includes a standard Browserslist configuration, `target` defaul
 
 If you do not use Browserslist and want browser output whose Rspack runtime uses at most ES2020 syntax, combine the platform and syntax targets (see [Target arrays](#target-arrays) for details):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: ['web', 'es2020'],
 };
@@ -65,7 +65,7 @@ export default {
 
 For a Node.js application, specify the oldest Node.js version used in deployment:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node22',
 };
@@ -77,7 +77,7 @@ Replace `22` with the version your application supports. A versioned target lets
 
 For code that runs in a Web Worker, Shared Worker, or Service Worker, use:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'webworker',
 };
@@ -138,7 +138,7 @@ Only code processed by these tools receives their transformations. Code processe
 
 A target array applies the common subset of features supported by every item to a single compilation. A typical combination adds an ECMAScript constraint to a platform target:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: ['web', 'es2018'],
 };
@@ -148,7 +148,7 @@ A target array does not create a separate compilation for each environment. Comb
 
 When you need separate browser and Node.js artifacts, export multiple configurations instead:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default [
   {
     name: 'client',
@@ -191,7 +191,7 @@ The nearest configuration can come from a `browserslist` or `.browserslistrc` fi
 
 Rspack 2.1.9 and later support [Baseline](https://web.dev/baseline) queries. For example, the following target includes browsers that support every feature in Baseline Widely Available:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'browserslist:baseline widely available',
 };
@@ -212,7 +212,7 @@ Set `target` to `false` only when you need to replace target inference with cust
 
 The following is a minimal configuration that uses the CommonJS chunk format:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: false,
   output: {

@@ -1,5 +1,5 @@
 ---
-description: '此选项在 Rspack 2.0 中已弃用。现在手动添加 CSS type 将模块标记为 CSS 模块。'
+description: '了解 Rspack 已弃用的配置选项以及如何迁移到对应的新配置。'
 ---
 
 import { ApiMeta, Stability } from '../../../components/ApiMeta';
@@ -25,7 +25,7 @@ import { ApiMeta, Stability } from '../../../components/ApiMeta';
 
 要在 Rspack 2.0 中使用 CSS，需要手动添加 CSS 规则到配置中：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -40,7 +40,7 @@ export default {
 
 ### 旧用法（已弃用）
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   experiments: {
     css: true,
@@ -53,6 +53,17 @@ export default {
 <ApiMeta stability={Stability.Deprecated} />
 
 此选项已移动至顶层 [`incremental`](/config/incremental)。
+
+## experiments.newCache
+
+<ApiMeta stability={Stability.Deprecated} />
+
+- **类型：** `boolean | object`
+
+Rspack 会忽略 `experiments.newCache` 并输出弃用提示。请使用 [`cache`](/config/cache) 开启缓存。
+
+- 如果设置为 `true` 或传入了对象，删除该选项，保留已有的 `cache` 配置。
+- 如果之前通过 `false` 关闭缓存，请改用 `cache: false`。
 
 ## rules[].loaders
 

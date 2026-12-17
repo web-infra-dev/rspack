@@ -1,13 +1,13 @@
 use std::sync::{Arc, atomic::AtomicI32};
 
 use rayon::iter::{IntoParallelRefIterator, ParallelBridge, ParallelIterator};
-use rspack_collections::{Identifiable, IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
-  ChunkGraph, Compilation, Context, Dependency, DependencyId, DependencyType, ExportInfoData,
-  ExportMode, ExportProvided, ExportsInfoArtifact, Module, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdsArtifact, ModuleRef, ModuleType, OptimizationBailoutItem, SideEffectsStateArtifact,
-  UsageState, UsedByExports, UsedByExportsCondition, collect_referenced_export_items,
-  rspack_sources::MapOptions,
+  ChunkGraph, Compilation, ConcatenatedModule, Context, Dependency, DependencyId, DependencyType,
+  ExportInfoData, ExportMode, ExportProvided, ExportsInfoArtifact, Module, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleIdsArtifact, ModuleRef, ModuleType, NormalModule,
+  OptimizationBailoutItem, SideEffectsStateArtifact, UsageState, UsedByExports,
+  UsedByExportsCondition, collect_referenced_export_items, rspack_sources::MapOptions,
 };
 use rspack_intern::Atom;
 use rspack_paths::Utf8PathBuf;
@@ -91,13 +91,13 @@ pub fn collect_modules(
     .map(|(module_id, module)| {
       let ukey = module_ukey_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
       let depth = module_graph.get_depth(module_id);
-      let path = if let Some(module) = module.as_normal_module() {
+      let path = if let Some(module) = module.downcast_ref::<NormalModule>() {
         module.resource_resolved_data().resource().to_owned()
-      } else if let Some(module) = module.as_concatenated_module() {
+      } else if let Some(module) = module.downcast_ref::<ConcatenatedModule>() {
         let root = module.get_root();
         if let Some(module) = module_graph
           .module_by_identifier(&root)
-          .and_then(|m| m.as_normal_module())
+          .and_then(|m| m.downcast_ref::<NormalModule>())
         {
           module.resource_resolved_data().resource().to_owned()
         } else {
@@ -106,7 +106,7 @@ pub fn collect_modules(
       } else {
         module.readable_identifier(context).to_string()
       };
-      let is_concatenated = module.as_concatenated_module().is_some();
+      let is_concatenated = module.is::<ConcatenatedModule>();
       let chunks = chunk_graph
         .try_get_module_chunks(module_id)
         .map_or_default(|chunks| {
@@ -151,7 +151,7 @@ pub fn collect_concatenated_modules(
   let children_map = modules
     .par_iter()
     .filter_map(|(module_id, module)| {
-      let concatenated_module = module.as_concatenated_module()?;
+      let concatenated_module = module.downcast_ref::<ConcatenatedModule>()?;
       Some((
         module_id.to_owned(),
         concatenated_module
@@ -193,17 +193,19 @@ pub fn collect_module_original_sources(
   modules
     .par_iter()
     .filter_map(|(module_id, module)| {
-      let module = if let Some(module) = module.as_concatenated_module() {
+      let module = if let Some(module) = module.downcast_ref::<ConcatenatedModule>() {
         module_graph
           .module_by_identifier(&module.get_root())?
-          .as_normal_module()?
+          .downcast_ref::<NormalModule>()?
       } else {
-        module.as_normal_module()?
+        module.downcast_ref::<NormalModule>()?
       };
       let resource = module.resource_resolved_data().resource().to_owned();
       let module_ukey = module_ukeys.get(module_id)?;
       let source = module
-        .source()
+        .build_result()
+        .source
+        .as_ref()
         .and_then(|s| s.map(&MapOptions::default()))
         .and_then(|s| {
           let idx = s.sources().iter().position(|s| s.eq(&resource))?;
@@ -777,7 +779,7 @@ pub fn collect_module_side_effects_locations(
     .filter_map(|(module_id, module)| {
       let bailout_reasons = module_graph.get_optimization_bailout(module_id);
       let module_ukey = module_ukeys.get(module_id)?;
-      let request = if let Some(normal_module) = module.as_normal_module() {
+      let request = if let Some(normal_module) = module.downcast_ref::<NormalModule>() {
         normal_module.request().to_string()
       } else {
         module.identifier().to_string()

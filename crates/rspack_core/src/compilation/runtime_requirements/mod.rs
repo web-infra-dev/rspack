@@ -198,19 +198,23 @@ pub async fn process_modules_runtime_requirements(
   let start = logger.time("runtime requirements.modules");
 
   let compilation_ref = &*compilation;
-  let module_results = rspack_parallel::scope::<_, Result<_>>(|token| {
-    modules
-      .into_iter()
-      .filter(|module| {
-        compilation
-          .build_chunk_graph_artifact
-          .chunk_graph
-          .get_number_of_module_chunks(*module)
-          > 0
-      })
-      .for_each(|module| {
-        let s = unsafe { token.used((compilation_ref, &plugin_driver)) };
-        s.spawn(move |(compilation, plugin_driver)| async move {
+  let module_identifiers: Vec<_> = modules
+    .into_iter()
+    .filter(|module| {
+      compilation
+        .build_chunk_graph_artifact
+        .chunk_graph
+        .get_number_of_module_chunks(*module)
+        > 0
+    })
+    .collect();
+  let tasks = rayon::current_num_threads().saturating_mul(4).max(1);
+  let batch_size = (module_identifiers.len() / tasks).max(1);
+  let module_results = rspack_parallel::scope::<_, Vec<Result<_>>>(|token| {
+    for batch in module_identifiers.chunks(batch_size) {
+      let s = unsafe { token.used((compilation_ref, &plugin_driver, batch)) };
+      s.spawn(move |(compilation, plugin_driver, batch)| async move {
+        let process_module = async |module| {
           let mut map = RuntimeSpecMap::new();
           let runtimes = compilation
             .build_chunk_graph_artifact
@@ -281,15 +285,21 @@ pub async fn process_modules_runtime_requirements(
             map.set(runtime.clone(), runtime_requirements);
           }
           Ok((module, map))
-        });
+        };
+        let mut batch_results = Vec::with_capacity(batch.len());
+        for &module in batch {
+          batch_results.push(process_module(module).await);
+        }
+        batch_results
       });
+    }
   })
   .await
   .into_iter()
   .map(|r| r.to_rspack_result())
   .collect::<Result<Vec<_>>>()?;
 
-  for entry in module_results {
+  for entry in module_results.into_iter().flatten() {
     let (module, map) = entry?;
     ChunkGraph::set_module_runtime_requirements(compilation, module, map);
   }

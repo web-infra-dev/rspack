@@ -23,7 +23,7 @@ For help choosing between the built-in plugin and the JavaScript `html-rspack-pl
 
 By default, the plugin emits `index.html` with the assets required by every entry point.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -57,7 +57,7 @@ To generate a separate HTML file for each entry point, register multiple `rspack
 
 The following configuration emits `foo.html` and `bar.html`. Each file contains the assets required by its matching entry point, including Rspack runtime and shared assets.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: {
     foo: './foo.js',
@@ -80,7 +80,7 @@ export default {
 
 When [`output.module`](/config/output#outputmodule) is enabled, [`scriptLoading`](#scriptloading) defaults to `'module'`. The plugin adds `type="module"` to the entry script tag and uses the emitted filename as its `src`.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -99,7 +99,7 @@ export default {
 
 In production mode (`mode: 'production'`), the plugin minifies the generated HTML when `minify` is not set. In other modes, HTML is minified only when `minify` is enabled explicitly.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   mode: 'production',
   plugins: [new rspack.HtmlRspackPlugin()],
@@ -112,7 +112,7 @@ If `src/index.ejs` exists in the Rspack [`context`](/config/context), the plugin
 
 To customize the HTML structure, you can also use `template` to specify an HTML file. The plugin injects the required JavaScript, CSS, and favicon tags into it.
 
-```html title="index.html"
+```html filename="index.html"
 <!doctype html>
 <html>
   <head>
@@ -123,7 +123,7 @@ To customize the HTML structure, you can also use `template` to specify an HTML 
 </html>
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.HtmlRspackPlugin({
@@ -138,7 +138,7 @@ export default {
 
 You can also provide the HTML template directly through `templateContent`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.HtmlRspackPlugin({
@@ -163,7 +163,7 @@ For dynamically generated template content, use a function in either of these fo
 
 - Pass the function directly to `templateContent`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.HtmlRspackPlugin({
@@ -184,7 +184,7 @@ export default {
 
 - Specify a `.js` or `.cjs` file in `template`:
 
-```js title="template.js"
+```js filename="template.js"
 module.exports = ({ htmlRspackPlugin }) => `
   <!DOCTYPE html>
   <html>
@@ -196,7 +196,7 @@ module.exports = ({ htmlRspackPlugin }) => `
 `;
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.HtmlRspackPlugin({
@@ -230,7 +230,7 @@ When a JavaScript function renders the template, it can also access the Rspack `
 
 In a built-in template, use EJS-style interpolation to read these parameters:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   mode: 'development',
   plugins: [
@@ -253,7 +253,7 @@ export default {
 
 In a JavaScript template function, the parameters are passed as an ordinary JavaScript object:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   plugins: [
     new rspack.HtmlRspackPlugin({
@@ -360,7 +360,7 @@ When omitted, the plugin looks for `src/index.ejs` in `context` and falls back t
 
 - **HTML file:** Reads the file as text, renders it with the built-in [template syntax](#template-syntax), and injects the generated tags.
 
-  ```html title="index.html"
+  ```html filename="index.html"
   <!doctype html>
   <html>
     <head>
@@ -379,7 +379,7 @@ When omitted, the plugin looks for `src/index.ejs` in `context` and falls back t
 
 - **JavaScript module:** A path ending in `.js` or `.cjs` is loaded as a CommonJS module. Its exported function receives the template parameters and returns the HTML string, either directly or through a promise.
 
-  ```js title="template.cjs"
+  ```js filename="template.cjs"
   module.exports = ({ htmlRspackPlugin }) => `
     <!doctype html>
     <html>
@@ -897,7 +897,7 @@ HtmlRspackPlugin exposes hooks for modifying generated tags and HTML. Call `rspa
 
 Hook data exposes the original constructor options as `data.plugin.options`. Additional custom fields are preserved there for hook consumers but do not affect HTML generation by themselves.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const HtmlModifyPlugin = {
   apply(compiler) {
     compiler.hooks.compilation.tap('HtmlModifyPlugin', (compilation) => {
@@ -948,7 +948,7 @@ Only changes to `assets.js`, `assets.css`, and `assets.favicon` affect the tags 
 
 The following code adds the URL `extra-script.js`, which produces a `<script defer src="extra-script.js"></script>` tag in the final HTML.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const AddScriptPlugin = {
   apply(compiler) {
     compiler.hooks.compilation.tap('AddScriptPlugin', (compilation) => {
@@ -1012,7 +1012,7 @@ Attribute names are normalized to lowercase. Attribute values are handled as fol
 
 The following code adds the `specialAttribute` attribute to every `<script>` tag:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const AddAttributePlugin = {
   apply(compiler) {
     compiler.hooks.compilation.tap('AddAttributePlugin', (compilation) => {
@@ -1060,7 +1060,7 @@ Only changes to `headTags` and `bodyTags` affect the generated HTML. Changes to 
 
 The following code moves all `<script>` tags from `<body>` to `<head>`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const MoveTagsPlugin = {
   apply(compiler) {
     compiler.hooks.compilation.tap('MoveTagsPlugin', (compilation) => {
@@ -1112,7 +1112,7 @@ Only changes to `html`, `headTags`, and `bodyTags` affect the generated HTML. Ch
 
 The following code adds `Injected by plugin` at the end of `<body>`. The tags are then injected after that text, producing `Injected by plugin<script defer src="main.js"></script></body>`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const InjectContentPlugin = {
   apply(compiler) {
     compiler.hooks.compilation.tap('InjectContentPlugin', (compilation) => {
@@ -1159,7 +1159,7 @@ Only changes to `html` affect the emitted asset. Changes to other fields are ign
 
 The following code adds `Injected by plugin` at the end of `<body>`. The final sequence is `<script defer src="main.js"></script>Injected by plugin</body>`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const InjectContentPlugin = {
   apply(compiler) {
     compiler.hooks.compilation.tap('InjectContentPlugin', (compilation) => {

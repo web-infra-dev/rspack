@@ -1,0 +1,4 @@
+/* alias */
+.b {
+  color: blue;
+}

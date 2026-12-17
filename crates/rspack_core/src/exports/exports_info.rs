@@ -81,20 +81,30 @@ impl ExportsInfoData {
     &mut self.side_effects_only_info
   }
 
+  #[inline]
   pub fn named_exports(&self, name: &Atom) -> Option<&ExportInfoData> {
     self.exports.get(name)
   }
 
+  #[inline]
   pub fn named_exports_mut(&mut self, name: &Atom) -> Option<&mut ExportInfoData> {
     self.exports.get_mut(name)
   }
 
+  #[inline]
   pub fn exports(&self) -> &NamedExports {
     &self.exports
   }
 
+  #[inline]
   pub fn exports_mut(&mut self) -> &mut NamedExports {
     &mut self.exports
+  }
+
+  pub(super) fn exports_and_other_mut(
+    &mut self,
+  ) -> (ExportsInfo, &mut NamedExports, &ExportInfoData) {
+    (self.id, &mut self.exports, &self.other_exports_info)
   }
 
   pub fn update_hash(

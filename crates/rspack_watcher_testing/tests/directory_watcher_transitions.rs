@@ -1,11 +1,10 @@
 use std::{
   fs,
-  path::Path,
   sync::{Arc, Mutex},
   time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, TimeInfoEntry, testing::*,
@@ -108,7 +107,11 @@ async fn wait_until(mut predicate: impl FnMut() -> bool) {
 async fn context_entry_replaced_by_directory_and_back_to_file_keeps_notifying() {
   let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let templates = root.join("templates");
   let item = templates.join("item");
   let staging = root.join("staging");
@@ -183,7 +186,11 @@ async fn context_entry_replaced_by_directory_and_back_to_file_keeps_notifying() 
 async fn unwatching_directory_symlink_before_parent_preserves_registered_file_timestamp() {
   let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let parent = root.join("assets");
   let target = root.join("shared");
   let link = parent.join("link");
@@ -255,7 +262,11 @@ async fn stale_file_mtime_does_not_override_scanned_directory_baseline() {
   let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let dir_mtime = old + Duration::from_secs(30);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let out_dir = root.join("out");
   let item = out_dir.join("item");
   let stage = root.join("stage");
@@ -336,7 +347,11 @@ async fn stale_file_mtime_does_not_override_scanned_directory_baseline() {
 async fn missing_directory_backfilled_with_old_mtime_keeps_live_create_event() {
   let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let optional = root.join("optional");
   let generated = optional.join("generated");
   let sentinel = root.join("sentinel");
@@ -401,7 +416,11 @@ async fn missing_directory_backfilled_with_old_mtime_keeps_live_create_event() {
 async fn retargeting_symlink_while_unwatching_its_directory_keeps_parent_notified() {
   let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let parent = root.join("templates");
   let target_a = root.join("target-a");
   let target_b = root.join("target-b");
@@ -466,7 +485,11 @@ async fn retargeting_symlink_while_unwatching_its_directory_keeps_parent_notifie
 async fn moving_directory_over_registered_file_tree_discovers_nested_missing_leaf() {
   let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let context = root.join("assets");
   let tree = context.join("tree");
   let feature_file = tree.join("feature");
@@ -535,7 +558,11 @@ async fn replacing_directory_symlink_with_directory_while_unwatching_keeps_paren
   let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let aged_dir_mtime = old + Duration::from_secs(900);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let parent = root.join("templates");
   let shared = root.join("shared");
   let link = parent.join("current");
@@ -603,7 +630,11 @@ async fn replacing_directory_symlink_with_directory_while_unwatching_keeps_paren
 async fn moving_away_nested_context_while_unwatching_it_sweeps_deleted_descendants() {
   let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let parent = root.join("templates");
   let inner = parent.join("parts");
   let nested = inner.join("nested");
@@ -695,7 +726,11 @@ async fn moving_away_nested_context_while_unwatching_it_sweeps_deleted_descendan
 async fn unwatching_directory_symlink_sweeps_its_descendants_while_keeping_parent_entry() {
   let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let tmp = tempfile::tempdir().expect("tempdir");
-  let root = tmp.path().canonicalize().expect("canonicalize");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
   let parent = root.join("templates");
   let target = root.join("shared");
   let target_leaf = target.join("theme.txt");

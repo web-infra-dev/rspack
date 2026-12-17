@@ -34,7 +34,7 @@ NestJS applications run in Node.js, so most configurations can follow the common
 
 The following configuration is adapted from the NestJS example. It combines the common Node.js setup with the decorator metadata options required by NestJS:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 // @ts-check
 import { defineConfig } from '@rspack/cli';
 import { rspack } from '@rspack/core';
@@ -118,7 +118,7 @@ export default defineConfig({
 
 Use `rspack dev` during development and `rspack build` for production:
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "build": "rspack build",
@@ -136,7 +136,7 @@ Use `rspack dev` during development and `rspack build` for production:
 
 NestJS uses decorators such as `@Module()`, `@Controller()`, `@Injectable()`, and `@Get()`. Configure `builtin:swc-loader` so SWC can parse these decorators and emit the metadata NestJS needs:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -165,7 +165,7 @@ export default {
 
 If your project also runs `tsc`, keep `experimentalDecorators` and `emitDecoratorMetadata` enabled in `tsconfig.json` so TypeScript and Rspack use the same decorator assumptions:
 
-```json title="tsconfig.json"
+```json filename="tsconfig.json"
 {
   "compilerOptions": {
     "experimentalDecorators": true,
@@ -178,7 +178,7 @@ If your project also runs `tsc`, keep `experimentalDecorators` and `emitDecorato
 
 Add `@rspack/core/hot/poll` only in development. If it is included in the production bundle, the Node.js application will fail at runtime because HMR is not available in build mode:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: {
     main:
@@ -191,7 +191,7 @@ export default {
 
 Add HMR handling to the NestJS bootstrap file. This closes the old application instance before accepting the updated module:
 
-```ts title="src/main.ts"
+```ts filename="src/main.ts"
 declare const module: any;
 
 import { NestFactory } from '@nestjs/core';
@@ -215,7 +215,7 @@ See [Node.js - Configure development HMR](/guide/integrations/node#configure-dev
 
 When minifying a NestJS server bundle, keep class names and function names. NestJS can rely on stable class and handler references through metadata reflection and execution context APIs.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {

@@ -1,7 +1,6 @@
 use std::{
   fs::{self, File},
-  io::{BufRead, BufReader, BufWriter, Read, Write},
-  path::{Path, PathBuf},
+  io::{self, BufRead, BufReader, BufWriter, ErrorKind, Read, Write},
 };
 
 use pnp::fs::{FileType, LruZipCache, VPath, VPathInfo, ZipCache};
@@ -33,6 +32,29 @@ impl NativeFileSystem {
   }
 }
 
+// Cleaning an output path also accepts a missing path or one occupied by a file.
+fn remove_path(path: &Utf8Path) -> io::Result<()> {
+  let remove = || {
+    let file_type = fs::symlink_metadata(path)?.file_type();
+    if file_type.is_dir() {
+      return fs::remove_dir_all(path);
+    }
+    #[cfg(windows)]
+    {
+      use std::os::windows::fs::FileTypeExt;
+      if file_type.is_symlink_dir() {
+        return fs::remove_dir(path);
+      }
+    }
+    fs::remove_file(path)
+  };
+
+  match remove() {
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+    result => result,
+  }
+}
+
 #[cfg(not(target_family = "wasm"))]
 #[async_trait::async_trait]
 impl WritableFileSystem for NativeFileSystem {
@@ -50,12 +72,27 @@ impl WritableFileSystem for NativeFileSystem {
   }
   #[instrument(skip(self), level = "debug")]
   async fn remove_file(&self, file: &Utf8Path) -> Result<()> {
-    tokio_fs::remove_file(file).await.to_fs_result()
+    let result = tokio_fs::remove_file(file).await;
+    #[cfg(windows)]
+    {
+      use std::os::windows::fs::FileTypeExt;
+      if result.is_err()
+        && tokio_fs::symlink_metadata(file)
+          .await
+          .is_ok_and(|metadata| metadata.file_type().is_symlink_dir())
+      {
+        return tokio_fs::remove_dir(file).await.to_fs_result();
+      }
+    }
+    result.to_fs_result()
   }
   #[instrument(skip(self), level = "debug")]
   async fn remove_dir_all(&self, dir: &Utf8Path) -> Result<()> {
     let dir = dir.to_path_buf();
-    tokio_fs::remove_dir_all(dir).await.to_fs_result()
+    tokio::task::spawn_blocking(move || remove_path(&dir))
+      .await
+      .map_err(io::Error::other)?
+      .to_fs_result()
   }
   #[instrument(skip(self), level = "debug")]
   async fn read_dir(&self, dir: &Utf8Path) -> Result<Vec<String>> {
@@ -63,7 +100,7 @@ impl WritableFileSystem for NativeFileSystem {
     let mut reader = tokio_fs::read_dir(dir).await.to_fs_result()?;
     let mut res = vec![];
     while let Some(entry) = reader.next_entry().await.to_fs_result()? {
-      res.push(entry.file_name().to_string_lossy().to_string());
+      res.push(entry.file_name().to_string_lossy().into_owned());
     }
     Ok(res)
   }
@@ -75,6 +112,10 @@ impl WritableFileSystem for NativeFileSystem {
   async fn stat(&self, file: &Utf8Path) -> Result<FileMetadata> {
     let metadata = tokio_fs::metadata(file).await.to_fs_result()?;
     FileMetadata::try_from(metadata)
+  }
+  #[instrument(skip(self), level = "debug")]
+  async fn lstat(&self, file: &Utf8Path) -> Result<FileMetadata> {
+    ReadableFileSystem::symlink_metadata(self, file).await
   }
   #[instrument(skip(self), level = "debug")]
   async fn set_permissions(&self, path: &Utf8Path, perm: FilePermissions) -> Result<()> {
@@ -106,8 +147,7 @@ impl WritableFileSystem for NativeFileSystem {
   }
   #[instrument(skip(self), level = "debug")]
   async fn remove_dir_all(&self, dir: &Utf8Path) -> Result<()> {
-    let dir = dir.to_path_buf();
-    fs::remove_dir_all(dir).to_fs_result()
+    remove_path(dir).to_fs_result()
   }
   #[instrument(skip(self), level = "debug")]
   async fn read_dir(&self, dir: &Utf8Path) -> Result<Vec<String>> {
@@ -116,7 +156,7 @@ impl WritableFileSystem for NativeFileSystem {
     let reader = fs::read_dir(dir).to_fs_result()?;
     for entry in reader {
       let entry = entry.to_fs_result()?;
-      res.push(entry.file_name().to_string_lossy().to_string());
+      res.push(entry.file_name().to_string_lossy().into_owned());
     }
     Ok(res)
   }
@@ -128,6 +168,10 @@ impl WritableFileSystem for NativeFileSystem {
   async fn stat(&self, file: &Utf8Path) -> Result<FileMetadata> {
     let metadata = fs::metadata(file).to_fs_result()?;
     FileMetadata::try_from(metadata)
+  }
+  #[instrument(skip(self), level = "debug")]
+  async fn lstat(&self, file: &Utf8Path) -> Result<FileMetadata> {
+    ReadableFileSystem::symlink_metadata(self, file).await
   }
   #[instrument(skip(self), level = "debug")]
   async fn set_permissions(&self, _path: &Utf8Path, perm: FilePermissions) -> Result<()> {
@@ -210,6 +254,24 @@ impl ReadableFileSystem for NativeFileSystem {
   }
   #[instrument(skip(self), level = "debug")]
   async fn symlink_metadata(&self, path: &Utf8Path) -> Result<FileMetadata> {
+    if self.options.pnp {
+      let path = path.as_std_path();
+      return match VPath::from(path)? {
+        VPath::Zip(info) => self
+          .pnp_lru
+          .file_type(info.physical_base_path(), info.zip_path)
+          .map(FileMetadata::from)
+          .to_fs_result(),
+        VPath::Virtual(info) => {
+          let meta = fs::symlink_metadata(info.physical_base_path())?;
+          FileMetadata::try_from(meta)
+        }
+        VPath::Native(path) => {
+          let meta = fs::symlink_metadata(path)?;
+          FileMetadata::try_from(meta)
+        }
+      };
+    }
     let meta = fs::symlink_metadata(path)?;
     meta.try_into()
   }
@@ -244,11 +306,11 @@ impl ReadableFileSystem for NativeFileSystem {
         VPath::Zip(info) => {
           self.pnp_lru.act(info.physical_base_path(), |zip| {
             for path in zip.dirs.iter().chain(zip.files.keys()) {
-              let pathbuf = PathBuf::from(path);
-              if let Some(file_name) = pathbuf.file_name() {
-                let parent_path = pathbuf.parent().unwrap_or_else(|| Path::new("."));
-                if Path::new(&info.zip_path) == parent_path {
-                  res.push(file_name.to_string_lossy().to_string());
+              let path = Utf8Path::new(path);
+              if let Some(file_name) = path.file_name() {
+                let parent_path = path.parent().unwrap_or_else(|| Utf8Path::new("."));
+                if Utf8Path::new(&info.zip_path) == parent_path {
+                  res.push(file_name.to_owned());
                 }
               }
             }
@@ -256,16 +318,16 @@ impl ReadableFileSystem for NativeFileSystem {
 
           return Ok(res);
         }
-        VPath::Virtual(info) => info.physical_base_path(),
-        VPath::Native(path) => path,
+        VPath::Virtual(info) => info.physical_base_path().assert_utf8(),
+        VPath::Native(path) => path.assert_utf8(),
       }
     } else {
-      dir.into()
+      dir.to_path_buf()
     };
 
     for entry in fs::read_dir(dir)? {
       let entry = entry?;
-      res.push(entry.file_name().to_string_lossy().to_string());
+      res.push(entry.file_name().assert_utf8());
     }
 
     Ok(res)
@@ -310,23 +372,23 @@ impl ReadableFileSystem for NativeFileSystem {
   #[instrument(skip(self), level = "debug")]
   async fn canonicalize(&self, path: &Utf8Path) -> Result<Utf8PathBuf> {
     // Comes from rspack_resolver
-    use std::path::Component;
+    use rspack_paths::Utf8Component;
     let mut path_buf = path.to_path_buf();
     loop {
-      let link = fs::read_link(&path_buf)?;
+      let link = fs::read_link(&path_buf)?.assert_utf8();
       path_buf.pop();
       for component in link.components() {
         match component {
-          Component::ParentDir => {
+          Utf8Component::ParentDir => {
             path_buf.pop();
           }
-          Component::Normal(seg) => {
-            path_buf.push(seg.to_string_lossy().trim_end_matches('\0'));
+          Utf8Component::Normal(seg) => {
+            path_buf.push(seg.trim_end_matches('\0'));
           }
-          Component::RootDir => {
+          Utf8Component::RootDir => {
             path_buf = Utf8PathBuf::from("/");
           }
-          Component::CurDir | Component::Prefix(_) => {}
+          Utf8Component::CurDir | Utf8Component::Prefix(_) => {}
         }
       }
       if !fs::symlink_metadata(&path_buf)?.is_symlink() {
@@ -344,7 +406,7 @@ impl ReadableFileSystem for NativeFileSystem {
     let mut res = vec![];
     for entry in fs::read_dir(dir)? {
       let entry = entry?;
-      res.push(entry.file_name().to_string_lossy().to_string());
+      res.push(entry.file_name().assert_utf8());
     }
     Ok(res)
   }

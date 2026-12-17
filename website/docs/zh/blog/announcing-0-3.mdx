@@ -27,7 +27,7 @@ Rspack 在 0.3 版本将 `experiments.css = true` 的情况下的 CSS 默认处�
 
 - before:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   builtins: {
     postcss: {
@@ -41,7 +41,7 @@ export default {
 
 - after:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -74,7 +74,7 @@ export default {
 
 为了更好的对齐 webpack 的 CSS 处理， Rspack 从 0.3 移除了内置的 autoprefixer 功能，你可以使用 postcss-loader 来实现 autoprefixer。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -134,7 +134,7 @@ new Worker(new URL('./worker.js', import.meta.url), {
 
 Rspack 虽然提供了很多 SWC 的编译配置选项，但是这些配置都是全局性的编译配置，业务侧如果需要不同的模块走不同的 SWC 转换逻辑则难以满足，因此 Rspack 支持 `builtin:swc-loader` 以提供更精细的 SWC 转换配置，`builtin:swc-loader` 相比于 JS 版本的 [swc-loader](https://github.com/swc-project/swc-loader) 性能更优。你可以通过如下方式使用 `builtin:swc-loader`
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({

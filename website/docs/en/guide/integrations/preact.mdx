@@ -20,7 +20,7 @@ Rspack leverages SWC transformer for JSX/TSX.
 
 Add `builtin:swc-loader` loader to support `jsx` and `tsx`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -64,7 +64,7 @@ The enabling of the [Preact Refresh](https://github.com/preactjs/prefresh) is di
     - Add [`@swc/plugin-prefresh`](https://github.com/swc-project/plugins/tree/main/packages/prefresh) into `jsc.experimental.plugins` to support the specific transformation of preact
   - Use `babel-loader` and add official [babel plugin](https://github.com/preactjs/prefresh/tree/main/packages/babel) of prefresh.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 import PreactRefreshPlugin from '@rspack/plugin-preact-refresh';
 

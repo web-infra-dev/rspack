@@ -11,7 +11,10 @@ use rspack_collections::Identifier;
 use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_sources::{BoxSource, OriginalSource, RawStringSource, Source, SourceExt};
-use rspack_util::{ext::AsAny, source_map::SourceMapKind};
+use rspack_util::{
+  ext::AsAny,
+  source_map::{ModuleSourceMapConfig, SourceMapKind},
+};
 use tokio::sync::OnceCell;
 
 use crate::{
@@ -266,7 +269,11 @@ macro_rules! runtime_module_template {
 
 #[async_trait]
 pub trait RuntimeModule:
-  Module + CustomSourceRuntimeModule + AttachableRuntimeModule + NamedRuntimeModule
+  Module
+  + ModuleSourceMapConfig
+  + CustomSourceRuntimeModule
+  + AttachableRuntimeModule
+  + NamedRuntimeModule
 {
   /// Only a JavaScript runtime generator supplies opaque source without a hook override.
   fn generated_source_for_bridge<'a>(

@@ -9,7 +9,7 @@ const ToolStack: React.FC = memo(() => {
 
   return (
     <section className={containerStyle}>
-      <BaseToolStack lang={lang} />
+      <BaseToolStack lang={lang} current="rspack" />
     </section>
   );
 });

@@ -14,8 +14,8 @@ use rspack_collections::Identifier;
 use rspack_core::{
   Chunk, ChunkByUkey, ChunkGraph, ChunkGroupByUkey, ChunkGroupUkey, ChunkKind,
   ChunkNamedIdArtifact, ChunkUkey, Compilation, CompilerId, DependencyLocation,
-  ExportsInfoArtifact, Module, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  ModuleIdsArtifact, ModuleRef, SideEffectsStateArtifact, compare_runtime,
+  ExportsInfoArtifact, ExternalModule, Module, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleIdentifier, ModuleIdsArtifact, ModuleRef, SideEffectsStateArtifact, compare_runtime,
 };
 use rspack_error::{Result, error};
 use rspack_util::{
@@ -121,7 +121,7 @@ pub(crate) fn get_short_module_name_with_graph(
   context: &str,
   module_graph: &ModuleGraph,
 ) -> String {
-  if module.as_external_module().is_some() {
+  if module.is::<ExternalModule>() {
     let module_identifier = module.identifier();
     let mut requests = module_graph
       .get_incoming_connections(&module_identifier)

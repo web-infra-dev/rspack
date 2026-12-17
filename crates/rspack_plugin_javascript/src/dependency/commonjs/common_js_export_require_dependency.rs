@@ -37,6 +37,7 @@ pub struct CommonJsExportRequireDependency {
   #[cacheable(with=AsVec<AsPreset>)]
   ids: Vec<Atom>,
   result_used: bool,
+  this_free: bool,
 }
 
 impl CommonJsExportRequireDependency {
@@ -58,6 +59,7 @@ impl CommonJsExportRequireDependency {
       names,
       ids,
       result_used,
+      this_free: false,
     }
   }
 }
@@ -191,6 +193,10 @@ impl CommonJsExportRequireDependency {
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {
     mg.get_dep_meta_if_existing(&self.id)
       .map_or(self.ids.as_slice(), |meta| meta.ids.as_slice())
+  }
+
+  pub(crate) fn set_this_free(&mut self) {
+    self.this_free = true;
   }
 
   fn is_all_exported_by_module_exports(&self) -> bool {
@@ -387,6 +393,10 @@ impl Dependency for CommonJsExportRequireDependency {
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
     rspack_core::AffectType::Transitive
+  }
+
+  fn forwards_this_free(&self) -> bool {
+    self.this_free
   }
 }
 

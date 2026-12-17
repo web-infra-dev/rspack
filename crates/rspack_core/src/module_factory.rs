@@ -40,12 +40,6 @@ impl ModuleFactoryCreateData {
       && !context.is_empty()
     {
       context
-    } else if let Some(context) = dependency
-      .as_context_dependency()
-      .and_then(|dependency| crate::ContextDependency::get_context(dependency))
-      && !context.is_empty()
-    {
-      context
     } else if let Some(context) = original_module_context
       && !context.is_empty()
     {
@@ -53,7 +47,7 @@ impl ModuleFactoryCreateData {
     } else {
       &build_context.compiler_options.context
     }
-    .into();
+    .clone();
     let issuer_layer = dependency.get_layer().or(issuer_layer.as_ref()).cloned();
     let request = dependency
       .as_module_dependency()

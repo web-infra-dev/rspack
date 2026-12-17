@@ -6,8 +6,7 @@ use itertools::Itertools;
 use rspack_core::{
   BoxDependency, ConstDependency, ContextDependency, ContextMode, ContextOptions,
   DependencyCategory, DependencyRange, ImportMeta, ImportMetaKnownProperties, RscMeta,
-  RscModuleType, RuntimeGlobals, RuntimeRequirementsDependency, get_context, property_access,
-  to_normal_comment,
+  RscModuleType, RuntimeGlobals, RuntimeRequirementsDependency, property_access, to_normal_comment,
 };
 use rspack_error::{Error, Severity};
 use rspack_util::{
@@ -68,8 +67,6 @@ fn create_import_meta_resolve_context_dependency(
     pattern: context_reg_exp(&result.reg, "", None, parser).into(),
     category: DependencyCategory::Esm,
     request,
-    context: get_context(parser.resource_data).to_string(),
-    compiler_context: parser.compiler_options.context.clone(),
     replaces: result.replaces,
     start,
     end,
@@ -482,7 +479,7 @@ fn mark_import_meta_rsc_used(parser: &mut JavascriptParser) {
   }
 }
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
   fn evaluate_typeof(
     &self,
@@ -919,7 +916,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
 // use when parser.import_meta is false
 pub struct ImportMetaDisabledPlugin;
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaDisabledPlugin {
   fn meta_property(
     &self,

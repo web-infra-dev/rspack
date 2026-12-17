@@ -11,6 +11,7 @@ globalThis['@rstest/core/import-meta'] = (filename) => {
 const direct = import.meta.rstest;
 const optional = import.meta.rstest?.source;
 const property = import.meta.rstest.source;
+const { rstest: destructured } = import.meta;
 const type = typeof import.meta.rstest;
 let branch = false;
 if (import.meta.rstest) {
@@ -20,6 +21,7 @@ if (import.meta.rstest) {
 module.exports = {
   branch,
   calls,
+  destructured,
   direct,
   imported: require('./imported'),
   optional,

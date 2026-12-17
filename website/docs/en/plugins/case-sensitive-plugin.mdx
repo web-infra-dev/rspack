@@ -10,7 +10,7 @@ Different operating systems may handle case sensitivity in file systems differen
 
 ## Examples
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -31,11 +31,11 @@ src/
 
 When importing `utils.js` in `a.js` and `b.js`, if the case sensitivity in the import path is inconsistent, the plugin will emit a warning.
 
-```js title="src/a.js"
+```js filename="src/a.js"
 import { helper } from './utils';
 ```
 
-```js title="src/b.js"
+```js filename="src/b.js"
 import { helper } from './Utils';
 ```
 

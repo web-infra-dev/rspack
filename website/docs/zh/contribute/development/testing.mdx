@@ -129,7 +129,7 @@ Rspack 的测试用例包括如下：
 
 此测试用例与常规的 rspack 项目相同，可通过添加 `rspack.config.js` 来指定构建配置，并可通过添加 `test.config.js` 来控制测试运行时的各种行为，其结构如下：
 
-```ts {16-20} title="test.config.js"
+```ts {16-20} filename="test.config.js"
 type TConfigCaseConfig = {
   noTests?: boolean; // 不运行测试产物并结束测试
   beforeExecute?: () => void; // 运行产物前回调
@@ -165,7 +165,7 @@ module.exports = {
 
 对应的在变更的文件内通过 `---` 分割变更前后的代码：
 
-```js file.js title="file.js"
+```js file.js filename="file.js"
 module.exports = 1; // 初始构建
 ---
 module.exports = 2; // 首次热更新
@@ -175,7 +175,7 @@ module.exports = 3; // 第二次热更新
 
 在用例的代码中，通过 `NEXT_HMR` 方法控制文件变更时机，并在其中添加测试代码：
 
-```js title="index.js"
+```js filename="index.js"
 import value from './file';
 
 it('should hot update', done => {
@@ -295,7 +295,7 @@ module.exports = {
 
 此测试用例与常规的 rspack 项目相同，但额外会在用例目录下添加 `test.config.js` 文件，并指定 `validate()` 方法用于在构建结束后检测 stats 对象中的 hash 信息：
 
-```js title="test.config.js"
+```js filename="test.config.js"
 type THashCaseConfig = {
   validate?: (stats: TCompilerStats<T>) => void,
 };
@@ -320,7 +320,7 @@ Compiler 用例支持现有单文件形式和自包含目录形式。单文件�
 
 配置导出一个 `TCompilerCaseConfig` 或其数组。普通用例通过 `options`、`compiler`、`build` 和 `check` 定制框架管理的 compiler。GC 测试或自行管理 compiler 的场景则使用 `run`：
 
-```js title="object-lifecycle/test.config.mjs"
+```js filename="object-lifecycle/test.config.mjs"
 /** @type {import('@rspack/test-tools').TCompilerCaseConfig[]} */
 export default [
   {

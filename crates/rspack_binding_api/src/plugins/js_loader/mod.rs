@@ -7,9 +7,10 @@ use std::{
   sync::{Arc, Mutex},
 };
 
+pub(crate) use context::WorkerLoaderContextData;
 pub use context::{
   JsLoaderDependencies, JsLoaderDescriptor, JsLoaderRunEffects, JsLoaderRunRequest,
-  JsLoaderRunResult, JsLoaderRunState,
+  JsLoaderRunResult, JsLoaderRunState, JsWorkerLoaderContext,
 };
 use napi::{
   bindgen_prelude::*,
@@ -56,19 +57,10 @@ impl JsLoaderRunnerGetter {
     let getter: Function<External<CompilerId>, Unknown<'static>> = env
       .create_function_from_closure("get_loader_runner", |ctx| {
         let compiler_id = ctx.get::<&External<CompilerId>>(0)?;
-        COMPILER_REFERENCES.with(|ref_cell| {
-          let references = ref_cell.borrow();
-          let weak_reference = references.get(&**compiler_id).ok_or_else(|| {
-            napi::Error::from_reason(
-              "Failed to get loader runner: the Compiler has been garbage collected by JavaScript.",
-            )
-          })?;
-          let compiler_object = unsafe {
-            let value = ToNapiValue::to_napi_value(ctx.env.raw(), weak_reference.clone())?;
-            Object::from_napi_value(ctx.env.raw(), value)?
-          };
-          compiler_object.get_named_property("_runLoader")
-        })
+        let compiler_object = COMPILER_REFERENCES.with(|references| {
+          references.get_object_or_err(ctx.env, &**compiler_id, || "Failed to get loader runner")
+        })?;
+        compiler_object.get_named_property("_runLoader")
       })?;
     let ts_fn = getter
       .build_threadsafe_function::<External<CompilerId>>()
@@ -113,6 +105,8 @@ impl JsLoaderRunnerGetter {
 #[plugin]
 pub(crate) struct JsLoaderRspackPlugin {
   compiler_id: once_cell::sync::OnceCell<CompilerId>,
+  pub(crate) compiler_thread_id: u32,
+  pub(crate) worker_options: Option<Arc<[u8]>>,
   pub(crate) runner_getter: JsLoaderRunnerGetter,
   /// This complex data structure is used to avoid deadlock when running loaders which contain `importModule`
   /// See: https://github.com/web-infra-dev/rspack/pull/10632
@@ -121,9 +115,15 @@ pub(crate) struct JsLoaderRspackPlugin {
 }
 
 impl JsLoaderRspackPlugin {
-  pub fn new(runner_getter: JsLoaderRunnerGetter) -> Self {
+  pub fn new(
+    runner_getter: JsLoaderRunnerGetter,
+    compiler_thread_id: u32,
+    worker_options: Option<Arc<[u8]>>,
+  ) -> Self {
     Self::new_inner(
       Default::default(),
+      compiler_thread_id,
+      worker_options,
       runner_getter,
       Mutex::default(),
       RwLock::new(FxHashSet::default()),

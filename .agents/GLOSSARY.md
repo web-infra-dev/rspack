@@ -229,8 +229,8 @@ front cache in addition to filesystem storage.
 
 ### Cache backend
 
-Internal implementation of the Cache contract. `legacy_cache` and `new_cache` are two Cache
-backends; selecting one must not change Incremental behavior.
+Internal implementation of the Cache contract that stores and validates cache entries in memory
+or on disk.
 
 ### Incremental compilation
 

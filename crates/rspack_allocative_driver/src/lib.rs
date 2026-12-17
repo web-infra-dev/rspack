@@ -1,5 +1,7 @@
 //! Source instrumentation shared by the allocative compiler driver and its regression tests.
 
+#![allow(clippy::disallowed_types)]
+
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -45,7 +47,6 @@ fn ownership_traits(crate_name: &str) -> &'static [&'static str] {
       "CacheValueObject",
     ],
     "rspack_sources" => &["Source"],
-    "rspack_storage" => &["Storage"],
     "rspack_fs" => &["ReadableFileSystem", "WritableFileSystem"],
     "rspack_loader_runner" => &["Loader", "ParseMetaValue"],
     "rspack_binding_api" => &["VirtualFileStore"],

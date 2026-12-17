@@ -79,10 +79,6 @@ impl ContextDependency for RequireContextDependency {
     &self.options
   }
 
-  fn get_context(&self) -> Option<&str> {
-    None
-  }
-
   fn resource_identifier(&self) -> &str {
     &self.resource_identifier
   }

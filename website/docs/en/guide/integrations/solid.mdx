@@ -27,7 +27,7 @@ Install `solid-loader` as a development dependency.
 
 Add a rule for JavaScript and TypeScript files. In this rule, `solid-loader` handles JSX and TSX, and [builtin:swc-loader](/guide/builtin-loaders/swc-loader) removes TypeScript types.
 
-```ts title="rspack.config.ts"
+```ts filename="rspack.config.ts"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
@@ -58,7 +58,7 @@ export default defineConfig({
 
 For Solid JSX type checking and editor completions, add these options to your `tsconfig.json`. Rspack compiles JSX and TSX using the loader rule above.
 
-```json title="tsconfig.json"
+```json filename="tsconfig.json"
 {
   "compilerOptions": {
     "jsx": "preserve",
@@ -71,7 +71,7 @@ For Solid JSX type checking and editor completions, add these options to your `t
 
 Some Solid component libraries publish their JSX source under the `solid` condition in their package exports. Add `'solid'` to [resolve.conditionNames](/config/resolve#resolveconditionnames) so Rspack can select that source and compile it with the rule above. The `'...'` entry keeps Rspack's default conditions.
 
-```ts title="rspack.config.ts"
+```ts filename="rspack.config.ts"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
@@ -87,7 +87,7 @@ When Solid makes a server-rendered page interactive, its web runtime (`@solidjs/
 
 Add the following rule to `module.rules`. It sets [parser.importDynamic](/config/module-parser#javascriptimportdynamic) to `false` for `@solidjs/web` so Rspack preserves the runtime's native `import()` calls.
 
-```ts title="rspack.config.ts"
+```ts filename="rspack.config.ts"
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({

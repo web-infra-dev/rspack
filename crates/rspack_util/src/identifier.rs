@@ -1,14 +1,13 @@
-use std::{borrow::Cow, ops::Range, path::Path, sync::LazyLock};
+use std::{borrow::Cow, ops::Range, sync::LazyLock};
 
 use concat_string::concat_string;
 use cow_utils::CowUtils;
 use memchr::{memchr, memchr2, memchr2_iter, memchr3};
 use regex::Regex;
-use rspack_paths::Utf8Path;
 #[cfg(windows)]
 use rspack_paths::dos_device_path_prefix_len;
+use rspack_paths::{Utf8Path, Utf8PathExt};
 use smallvec::SmallVec;
-use sugar_path::SugarPath;
 
 use crate::node_path::NodePath;
 
@@ -124,9 +123,8 @@ pub fn push_absolute_to_request(context: &str, maybe_absolute_path: &str, out: &
 
   if maybe_absolute_path.starts_with('/') {
     let (maybe_absolute_resource, query_part) = split_at_query_mark(maybe_absolute_path);
-    let tmp = Path::new(maybe_absolute_resource).relative(context);
-    let tmp_path = tmp.to_string_lossy();
-    push_relative_path_to_request(&tmp_path, out);
+    let tmp = Utf8Path::new(maybe_absolute_resource).relative(context);
+    push_relative_path_to_request(tmp.as_str(), out);
     if let Some(query_part) = query_part {
       out.push_str(query_part);
     }
@@ -135,13 +133,13 @@ pub fn push_absolute_to_request(context: &str, maybe_absolute_path: &str, out: &
 
   if is_windows_absolute_path(maybe_absolute_path) {
     let (maybe_absolute_resource, query_part) = split_at_query_mark(maybe_absolute_path);
-    let relative_resource = maybe_absolute_resource.as_path().relative(context);
-    let resource = relative_resource.to_string_lossy();
+    let relative_resource = Utf8Path::new(maybe_absolute_resource).relative(context);
+    let resource = relative_resource.as_str();
 
     // In windows, A path that relative to a another path could still be absolute.
     // ("d:/aaaa/cccc").relative("c:/aaaaa/") would get "d:/aaaa/cccc".
-    if is_windows_absolute_path(resource.as_ref()) {
-      out.push_str(resource.as_ref());
+    if is_windows_absolute_path(resource) {
+      out.push_str(resource);
     } else {
       let resource = resource.cow_replace(WINDOWS_PATH_SEPARATOR, "/");
       push_relative_path_to_request(resource.as_ref(), out);
@@ -159,9 +157,26 @@ pub fn push_absolute_to_request(context: &str, maybe_absolute_path: &str, out: &
 /// Splits a resource into borrowed path, query, and fragment slices, preserving escapes.
 /// The query and fragment include their leading delimiters when present.
 pub fn split_resource(input: &str) -> (&str, Option<&str>, Option<&str>) {
-  let (path, suffix) = split_resource_path(input);
+  split_resource_impl(input, false)
+}
+
+/// Parses the virtual resource to the left of `!=!`, accepting the hash escape used by loaders.
+pub fn parse_match_resource(input: &str) -> (Cow<'_, str>, Option<Cow<'_, str>>, Option<&str>) {
+  static HASH_ESCAPE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\x00\u{200b}]#").expect("Invalid hash escape regex"));
+
+  let (path, query, fragment) = split_resource_impl(input, true);
+  (
+    HASH_ESCAPE.replace_all(path, "#"),
+    query.map(|query| HASH_ESCAPE.replace_all(query, "#")),
+    fragment,
+  )
+}
+
+fn split_resource_impl(input: &str, nul_hash: bool) -> (&str, Option<&str>, Option<&str>) {
+  let (path, suffix) = split_resource_path(input, nul_hash);
   let (query, suffix) = if let Some(query_body) = suffix.strip_prefix('?') {
-    let (query, suffix) = suffix.split_at(1 + find_resource_delimiter(query_body, false));
+    let (query, suffix) = suffix.split_at(1 + find_resource_delimiter(query_body, false, nul_hash));
     (Some(query), suffix)
   } else {
     (None, suffix)
@@ -169,16 +184,16 @@ pub fn split_resource(input: &str) -> (&str, Option<&str>, Option<&str>) {
   (path, query, suffix.starts_with('#').then_some(suffix))
 }
 
-fn split_resource_path(input: &str) -> (&str, &str) {
+fn split_resource_path(input: &str, nul_hash: bool) -> (&str, &str) {
   #[cfg(windows)]
   let prefix_len = dos_device_path_prefix_len(input);
   #[cfg(not(windows))]
   let prefix_len = 0;
 
-  input.split_at(prefix_len + find_resource_delimiter(&input[prefix_len..], true))
+  input.split_at(prefix_len + find_resource_delimiter(&input[prefix_len..], true, nul_hash))
 }
 
-fn find_resource_delimiter(input: &str, allow_query: bool) -> usize {
+fn find_resource_delimiter(input: &str, allow_query: bool, nul_hash: bool) -> usize {
   const ESCAPE_START: u8 = 0xe2; // The first UTF-8 byte of U+200B.
 
   let mut offset = 0;
@@ -193,8 +208,13 @@ fn find_resource_delimiter(input: &str, allow_query: bool) -> usize {
     let Some(next) = next else {
       return input.len();
     };
+    let index = offset + next;
+    if nul_hash && bytes[next] == b'#' && index != 0 && input.as_bytes()[index - 1] == b'\0' {
+      offset = index + 1;
+      continue;
+    }
     if bytes[next] != ESCAPE_START {
-      return offset + next;
+      return index;
     }
 
     // The UTF-8 leading byte can also match other characters.
@@ -209,7 +229,7 @@ fn find_resource_delimiter(input: &str, allow_query: bool) -> usize {
 
 fn push_request_to_absolute(context: &str, request: &str, out: &mut String) {
   if request.starts_with("./") || request.starts_with("../") {
-    let (path, suffix) = split_resource_path(request);
+    let (path, suffix) = split_resource_path(request, false);
     let absolute_path = Utf8Path::new(context).node_join(path).node_normalize();
     out.push_str(absolute_path.as_str());
     out.push_str(suffix);
@@ -302,6 +322,17 @@ pub fn format_resolved_resource(path: &str, query: &str, fragment: &str) -> Stri
   resource.push_str(&insert_zero_width_space_for_fragment(query));
   resource.push_str(fragment);
   resource
+}
+
+pub fn matches_resolved_resource(path: &str, query: &str, fragment: &str, resource: &str) -> bool {
+  if !path.contains('#') && !query.contains('#') {
+    resource
+      .strip_prefix(path)
+      .and_then(|rest| rest.strip_prefix(query))
+      == Some(fragment)
+  } else {
+    format_resolved_resource(path, query, fragment) == resource
+  }
 }
 
 static REQUEST_TO_ID_REGEX1: LazyLock<Regex> =

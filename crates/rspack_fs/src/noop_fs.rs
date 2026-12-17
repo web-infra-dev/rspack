@@ -7,6 +7,10 @@ pub struct NoopFileSystem;
 
 #[async_trait::async_trait]
 impl WritableFileSystem for NoopFileSystem {
+  fn is_noop(&self) -> bool {
+    true
+  }
+
   async fn create_dir(&self, _dir: &Utf8Path) -> Result<()> {
     Ok(())
   }

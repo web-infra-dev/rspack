@@ -26,7 +26,7 @@ import { Tabs, Tab } from '@theme';
 
 该选项允许你设置允许访问开发服务器的白名单。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     allowedHosts: [
@@ -41,7 +41,7 @@ export default {
 
 模仿 Django 的 `ALLOWED_HOSTS` 配置，以点（.）开头的值可用作子域名的通配符。`.host.com` 将会匹配 `host.com`、`www.host.com` 以及 `host.com` 的任何其他子域名。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     // 这能达到和第一个示例相同的效果
@@ -54,7 +54,7 @@ export default {
 
 当设置为 `'all'` 时，此选项会绕过主机检查。**不建议这么做**，因为不进行主机检查的应用容易受到 DNS 重绑定攻击的威胁。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     allowedHosts: 'all',
@@ -64,7 +64,7 @@ export default {
 
 当设置为 `'auto'` 时，此选项总是允许 `localhost`、[`host`](#devserverhost) 和 [`client.webSocketURL.hostname`](#websocketurl)：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     allowedHosts: 'auto',
@@ -86,7 +86,7 @@ type DevServerApp = () => Promise<ConnectApplication>;
 
 默认情况下，`@rspack/dev-server` 会创建 `connect-next` 应用。如果你需要使用 Express 专有 API，例如 `app.get()`、`app.post()` 或 `res.send()`，请显式提供你自己的 Express 应用：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import express from 'express';
 
 export default {
@@ -107,7 +107,7 @@ export default {
 
 设置在浏览器中日志级别，例如，在重新加载之前、出现错误之前或启用热模块替换时。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -124,7 +124,7 @@ export default {
 
 当编译器出现错误或警告时，在浏览器中显示一个全屏遮罩。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -146,7 +146,7 @@ export default {
 
 例如，要禁用编译警告，可以提供以下配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -164,7 +164,7 @@ export default {
 
 例如，要忽略由 [`AbortController.abort()`](https://developer.mozilla.org/en-US/docs/Web/API/AbortController/abort) 抛出的错误：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -192,7 +192,7 @@ export default {
 
 在浏览器中以百分比的形式打印编译进度。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -209,7 +209,7 @@ export default {
 
 客户端应尝试重新连接的次数。当设置为 `true` 时，将尝试无限次重连。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -221,7 +221,7 @@ export default {
 
 当设置为 `false` 时，将不进行尝试重新连接。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -233,7 +233,7 @@ export default {
 
 你也可以指定客户端应尝试重新连接的确切次数。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -254,7 +254,7 @@ export default {
 
 使用路径引用 `CustomClient.js`，一个自定义的 WebSocket 客户端实现，以及与之兼容的 `'ws'` 服务器：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -271,7 +271,7 @@ export default {
 
 使用自定义、兼容的 WebSocket 客户端和服务器实现：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -306,7 +306,7 @@ export default {
 - `protocol`：告诉连接到开发服务器的客户端要使用的协议。
 - `username`：告诉连接到开发服务器的客户端要使用的用户名进行认证。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     client: {
@@ -334,7 +334,7 @@ export default {
 
 启用 [gzip 压缩](https://betterexplained.com/articles/how-to-optimize-your-site-with-gzip-compression/)服务上的所有内容：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     compress: true,
@@ -349,7 +349,7 @@ export default {
 
 提供给 [`@rspack/dev-middleware`](https://github.com/rstackjs/rspack-dev-middleware) 的选项，用于在开发服务器中提供 Rspack 构建产物。
 
-```ts title="rspack.config.mjs"
+```ts filename="rspack.config.mjs"
 export default {
   devServer: {
     devMiddleware: {
@@ -370,7 +370,7 @@ export default {
 
 为所有响应添加自定义 HTTP 头：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     headers: {
@@ -382,7 +382,7 @@ export default {
 
 你也可以传递数组：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     headers: [
@@ -401,7 +401,7 @@ export default {
 
 你也可以传递方法：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     headers: () => {
@@ -418,7 +418,7 @@ export default {
 
 当使用 [HTML5 History API](https://developer.mozilla.org/en-US/docs/Web/API/History) 时，`index.html` 页面需要代替任何 `404` 响应被返回。通过将 `devServer.historyApiFallback` 设置为 `true` 来启用此功能：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     historyApiFallback: true,
@@ -428,7 +428,7 @@ export default {
 
 通过传入对象，可以使用如 `rewrites` 等选项进一步控制此行为：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     historyApiFallback: {
@@ -444,7 +444,7 @@ export default {
 
 当在路径中使用点（Angular 中常见）时，可能需要使用 `disableDotRule`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     historyApiFallback: {
@@ -463,7 +463,7 @@ export default {
 
 指定要使用的主机名。如果你希望服务器可以从外部访问，请像这样设置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     host: '0.0.0.0',
@@ -492,7 +492,7 @@ export default {
 
 设置为 `true` 时，`@rspack/dev-server` 会使用默认 socket 路径：在操作系统临时目录下创建名为 `rspack-dev-server.sock` 的 socket，Windows 上则使用命名管道路径。设置为字符串时，该字符串会作为自定义 socket 路径。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     ipc: true,
@@ -502,7 +502,7 @@ export default {
 
 使用自定义 socket 路径：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     ipc: '/tmp/rspack-dev-server.sock',
@@ -517,7 +517,7 @@ export default {
 
 开启热更新：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     hot: true,
@@ -527,7 +527,7 @@ export default {
 
 为了在构建失败的情况下启用热模块替换，同时不刷新页面作为备选方案，请使用 `hot: 'only'`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     hot: 'only',
@@ -542,7 +542,7 @@ export default {
 
 默认情况下，当检测到文件变化时，开发服务器会重新加载/刷新页面。必须禁用 [`devServer.hot`](#devserverhot) 选项或启用 [`devServer.watchFiles`](#devserverwatchfiles) 选项，`liveReload` 才会生效。通过将 `devServer.liveReload` 设置为 `false` 来禁用它：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     liveReload: false,
@@ -560,7 +560,7 @@ export default {
 
 提供在开发服务器开始在端口上监听连接时，执行自定义函数的能力：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     onListening: function (devServer) {
@@ -582,7 +582,7 @@ export default {
 
 告诉开发服务器启动之后打开浏览器。设置为 `true` 以打开默认浏览器。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     open: true,
@@ -596,7 +596,7 @@ export default {
 
 在浏览器中打开指定页面：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     open: ['/my-page'],
@@ -606,7 +606,7 @@ export default {
 
 在浏览器中打开多个指定页面：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     open: ['/my-page', '/another-page'],
@@ -616,7 +616,7 @@ export default {
 
 提供一个浏览器名称来替代默认的浏览器：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     open: {
@@ -630,7 +630,7 @@ export default {
 
 所有可用的 [open](https://www.npmjs.com/package/open) 选项：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     open: {
@@ -655,7 +655,7 @@ export default {
 
 指定要监听请求的端口号：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     port: 8080,
@@ -665,7 +665,7 @@ export default {
 
 `port` 选项不能为 `null` 或为空字符串，要自动使用空闲端口，请使用 `port: 'auto'`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     port: 'auto',
@@ -685,7 +685,7 @@ export default {
 
 将 `/api/*` 请求转发到 `https://example.com`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     proxy: [
@@ -702,7 +702,7 @@ export default {
 
 你也可以代理到本地服务：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     proxy: [
@@ -721,7 +721,7 @@ export default {
 
 通过 `pathRewrite` 可以重写请求路径，例如把 `/foo` 的请求改写为目标服务的 `/bar`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     proxy: [
@@ -741,7 +741,7 @@ export default {
 
 `pathFilter` 用于匹配要代理的请求路径，支持字符串、数组和函数，`context` 是它的别名。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     proxy: [
@@ -766,7 +766,7 @@ export default {
 
 用于设置服务器（默认为 `"http"`）：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     server: 'http',
@@ -776,7 +776,7 @@ export default {
 
 使用自签名证书通过 `HTTPS` 提供服务：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     server: 'https',
@@ -786,7 +786,7 @@ export default {
 
 通过自签名证书提供 `HTTP/2` 服务：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     server: 'http2',
@@ -800,7 +800,7 @@ export default {
 
 传递对象提供你自己的证书：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     server: {
@@ -823,7 +823,7 @@ export default {
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -848,7 +848,7 @@ export default {
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -882,7 +882,7 @@ module.exports = {
 
 当其他进程管理器或测试运行器负责处理退出信号时，可以将它设置为 `false`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     setupExitSignals: false,
@@ -896,7 +896,7 @@ export default {
 
 提供执行自定义函数和应用自定义中间件的能力。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     setupMiddlewares: (middlewares, devServer) => {
@@ -961,7 +961,7 @@ type DevServerStatic =
 
 将其设置为 `false` 可以禁用静态文件服务：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     static: false,
@@ -971,7 +971,7 @@ export default {
 
 将其设置为字符串时，等同于配置 `static.directory`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     static: 'assets',
@@ -981,7 +981,7 @@ export default {
 
 如果需要提供多个静态目录，可以传入数组：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     static: ['assets', 'css'],
@@ -998,7 +998,7 @@ export default {
 
 `directory` 只决定从哪个磁盘目录读取静态文件，不决定 Rspack 编译产物的访问路径。静态文件挂载到哪个 URL 前缀由 [`static.publicPath`](#publicpath) 决定。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1012,7 +1012,7 @@ export default {
 
 如果你有多个静态目录，可以传入对象数组分别配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1035,7 +1035,7 @@ export default {
 
 用于配置底层的静态文件服务选项。可用字段请参考 [express.static](https://expressjs.com/en/api.html#express.static) 文档。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     static: {
@@ -1056,7 +1056,7 @@ export default {
 
 例如，如果你希望磁盘上的 `assets/manifest.json` 通过 `/serve-public-path-url/manifest.json` 访问，可以这样配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1071,7 +1071,7 @@ export default {
 
 如果需要为多个静态目录分别配置不同的 URL 前缀，可以传入对象数组：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1092,7 +1092,7 @@ export default {
 
 同一个静态目录也可以挂载到多个 URL 前缀：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1111,7 +1111,7 @@ export default {
 
 用于控制是否监听 [`static.directory`](#directory) 中的文件变化。默认情况下，静态文件变化会触发整页刷新；如果不希望监听，可以将其设置为 `false`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1126,7 +1126,7 @@ export default {
 
 你也可以传入对象来自定义监听选项。可用字段请参考 [`chokidar`](https://github.com/paulmillr/chokidar) 文档。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1152,7 +1152,7 @@ export default {
 
 例如，可以监听多个目录，并忽略除 `.php` 以外的文件：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     watchFiles: {
@@ -1173,7 +1173,7 @@ export default {
 
 当你需要同时传入多个监听项时，也可以使用数组：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     watchFiles: [
@@ -1206,7 +1206,7 @@ export default {
 
 例如，使用自定义的 WebSocket 客户端和服务器实现：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);

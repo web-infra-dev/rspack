@@ -1,5 +1,5 @@
 asset entry.js xx KiB [emitted] (name: entry)
-asset 966.js xx bytes [emitted]
+asset 2.js xx bytes [emitted]
 runtime modules xx KiB 10 modules
 orphan modules xx bytes [orphan] 1 module
 cacheable modules xx bytes
