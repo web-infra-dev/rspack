@@ -231,6 +231,15 @@ function configureCache(context: ITestContext, temp: string) {
   const options = context.getCompiler().getOptions();
   const configs = Array.isArray(options) ? options : [options];
   for (const [index, config] of configs.entries()) {
+    if (process.env.CI && process.env.CI !== 'false') {
+      // CI can rebuild within the same timestamp tick as a fixture write.
+      config.snapshot = {
+        module: { timestamp: true, hash: true },
+        contextModule: { timestamp: true, hash: true },
+        ...config.snapshot,
+      };
+    }
+
     const cache = config.cache ?? { type: 'persistent' };
     if (typeof cache === 'boolean' || cache.type !== 'persistent') continue;
     if (

@@ -5,12 +5,10 @@ let compilerIndex = 0;
 let contextIdentifier: string | undefined;
 
 export default defineConfig({
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      module: { timestamp: false, hash: true },
-      contextModule: { timestamp: true, hash: false },
-    },
+  cache: { type: 'persistent' },
+  snapshot: {
+    module: { timestamp: false, hash: true },
+    contextModule: { timestamp: true, hash: false },
   },
   plugins: [
     definePlugin({
