@@ -1,10 +1,12 @@
 import binding from '@rspack/binding';
 import * as liteTapable from '@rspack/lite-tapable';
 import { describe, expect, it } from 'rstack/test';
+import { hydrateBuildInfo } from '../src/BuildInfo';
 import type { Compiler } from '../src/Compiler';
 import { markParallelCompiler } from '../src/loader-runner/parallel';
 import type { Module } from '../src/Module';
 import { createCompilationHooksRegisters } from '../src/taps/compilation';
+import { encodeExtras } from '../src/util/extrasSerializer';
 import {
   COMMIT_CUSTOM_FIELDS_SYMBOL,
   MODULE_BUILD_INFO_SYMBOL,
@@ -103,5 +105,31 @@ describe('registerCompilationBuildModuleTaps buildInfo sync', () => {
 
     tapFn(module, true);
     expect(commits).toBe(0);
+  });
+});
+
+describe('hydrateBuildInfo', () => {
+  it('hydrates v8-serialized buffer extras onto target without prototype pollution', () => {
+    const circular: Record<string, unknown> = { name: 'loop' };
+    circular.self = circular;
+    const encoded = encodeExtras({
+      set: new Set(['a', 'b']),
+      big: 9007199254740993n,
+      circular,
+    });
+    expect(encoded?.bufferKeys).toEqual(['set', 'big', 'circular']);
+
+    const target = {} as Record<string, unknown>;
+    hydrateBuildInfo(
+      target as binding.BuildInfo,
+      encoded!.bufferKeys!,
+      encoded!.bufferValues!,
+    );
+
+    expect(target.set).toEqual(new Set(['a', 'b']));
+    expect(target.big).toBe(9007199254740993n);
+    expect((target.circular as Record<string, unknown>).self).toBe(
+      target.circular,
+    );
   });
 });

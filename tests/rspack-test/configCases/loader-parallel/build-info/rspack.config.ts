@@ -54,6 +54,8 @@ class Plugin {
       expect(buildInfo.parallel).toBe(true);
       expect(buildInfo.trail).toEqual(['main', 'worker']);
       expect(buildInfo.nested).toEqual({ items: ['main', 'worker'] });
+      expect(buildInfo.workerSet).toEqual(new Set(['w1', 'w2']));
+      expect(buildInfo.workerLarge).toEqual({ payload: 'w'.repeat(1024) });
       expect(buildInfo.buildDependencies.has('./build.txt')).toBe(true);
 
       const interleaved = [...compilation.modules].find(
