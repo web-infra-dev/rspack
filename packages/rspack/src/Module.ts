@@ -3,7 +3,20 @@ import type { Source } from 'webpack-sources';
 import type { ResourceData } from './Resolver';
 import { SourceAdapter } from './util/source';
 // patch buildInfo
-import './BuildInfo';
+import { copyBuildInfoFields, hydrateBuildInfo } from './BuildInfo';
+
+const buildInfoHydrateOut: [string | undefined] = [undefined];
+
+const consumeBuildInfoHydrateOut = (
+  target: binding.BuildInfo,
+): binding.BuildInfo => {
+  const inlineJson = buildInfoHydrateOut[0];
+  if (inlineJson !== undefined) {
+    buildInfoHydrateOut[0] = undefined;
+    hydrateBuildInfo(target, inlineJson);
+  }
+  return target;
+};
 
 export type ResourceDataWithData = ResourceData & {
   data?: Record<string, any>;
@@ -243,10 +256,21 @@ export const Module: {
       enumerable: true,
       configurable: true,
       get(this: Module): binding.BuildInfo {
-        return binding.moduleGetBuildInfo(this);
+        return consumeBuildInfoHydrateOut(
+          binding.moduleGetBuildInfo(this, buildInfoHydrateOut),
+        );
       },
       set(this: Module, value: binding.BuildInfo) {
-        binding.moduleSetBuildInfo(this, value);
+        if (
+          value === null ||
+          (typeof value !== 'object' && typeof value !== 'function')
+        ) {
+          throw new TypeError('buildInfo must be an object');
+        }
+        const target = consumeBuildInfoHydrateOut(
+          binding.moduleResetBuildInfo(this, buildInfoHydrateOut),
+        );
+        copyBuildInfoFields(target, value);
       },
     },
   };

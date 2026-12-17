@@ -185,14 +185,7 @@ pub fn get_module_directives(
 
   build_info
     .extras
-    .get("react_directives")
-    .and_then(|v| v.as_array())
-    .map(|arr| {
-      arr
-        .iter()
-        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-        .collect()
-    })
+    .deserialize::<Vec<String>>("react_directives")
 }
 
 pub fn compare_module_iterables(modules_a: &[Identifier], modules_b: &[Identifier]) -> Ordering {

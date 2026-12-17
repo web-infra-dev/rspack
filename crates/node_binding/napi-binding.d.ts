@@ -1693,7 +1693,7 @@ export declare function moduleEmitFile(module: Module, filename: string, source:
 
 export declare function moduleGetBlocks(module: Module): AsyncDependenciesBlock[]
 
-export declare function moduleGetBuildInfo(module: Module): BuildInfo
+export declare function moduleGetBuildInfo(module: Module, extrasOut: [string | undefined]): BuildInfo
 
 export declare function moduleGetContext(module: Module): string | undefined
 
@@ -1728,7 +1728,7 @@ export declare enum ModuleKind {
 
 export declare function moduleLibIdent(module: Module, options: JsLibIdentOptions): string | null
 
-export declare function moduleSetBuildInfo(module: Module, value: BuildInfo): void
+export declare function moduleResetBuildInfo(module: Module, extrasOut: [string | undefined]): BuildInfo
 
 export declare function moduleSetFactoryMeta(module: Module, factoryMeta: JsFactoryMeta): void
 
