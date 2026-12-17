@@ -117,8 +117,12 @@ impl FileLinkTarget {
 }
 
 impl SubscriptionState {
-  pub(crate) async fn refresh_file_link(&self, path: InternedPath) -> Option<SubscriptionDelta> {
-    let files = self.manager.file_link_subscribers(&path);
+  pub(crate) async fn refresh_file_link(
+    &self,
+    path: &InternedPath,
+    is_symlink: bool,
+  ) -> Option<SubscriptionDelta> {
+    let files = self.manager.file_link_subscribers(path);
     let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
     let mut changed = false;
     let mut dangling_links = Vec::new();
@@ -126,6 +130,14 @@ impl SubscriptionState {
       let Some(old) = self.lock_logical().files.get(&logical).cloned() else {
         continue;
       };
+      // A delayed create for the final file cannot change its own resolution.
+      if !is_symlink
+        && old
+          .target(&logical)
+          .is_some_and(|target| target.as_interned() == path)
+      {
+        continue;
+      }
       let Some((new, target_state)) = batch.resolve_file_link(&logical, &old).await else {
         continue;
       };
@@ -144,6 +156,17 @@ impl SubscriptionState {
       });
       old.for_each_target(&logical, |target| {
         if !new.contains_target(&logical, target) {
+          // A restored directory drops out of the reverse index before event delivery.
+          if target.as_interned() == path
+            && matches!(target_state, FileLinkTarget::Present)
+            && new.target(&logical).is_some()
+          {
+            batch.attach_events.push(AttachEvent {
+              dep: logical.clone(),
+              raw: logical.as_interned().clone(),
+              kind: FsEventKind::Change,
+            });
+          }
           batch.detach_entry_target(LogicalEntryKind::File, target.to_owned(), &logical);
         }
       });
@@ -156,6 +179,7 @@ impl SubscriptionState {
     Some(SubscriptionDelta {
       dirs_to_scan: batch.dirs_to_scan,
       dangling_links,
+      attach_events: batch.attach_events,
       ..Default::default()
     })
   }
