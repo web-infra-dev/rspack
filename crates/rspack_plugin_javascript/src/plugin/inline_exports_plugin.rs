@@ -3,8 +3,9 @@ use rayon::prelude::*;
 use rspack_core::{
   Compilation, CompilationOptimizeDependencies, Dependency, DependencyId, ExportMode,
   ExportProvided, ExportsInfo, ExportsInfoArtifact, ModuleGraph, ModuleGraphConnection,
-  ModuleIdentifier, Plugin, RuntimeSpec, SideEffectsOptimizeArtifact, UsageState, UsedName,
-  UsedNameItem, build_module_graph::BuildModuleGraphArtifact, incremental::IncrementalPasses,
+  ModuleIdentifier, NamedReexportKind, Plugin, RuntimeSpec, SideEffectsOptimizeArtifact,
+  UsageState, UsedName, UsedNameItem, build_module_graph::BuildModuleGraphArtifact,
+  incremental::IncrementalPasses,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -74,26 +75,29 @@ pub fn connection_active_inline_value_for_esm_export_imported_specifier(
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> bool {
-  if !inline_enabled(dependency.id(), mg) {
-    return true;
-  }
-  let ExportMode::NormalReexport(mode) = mode else {
-    return true;
-  };
   let module = connection.module_identifier();
-  let exports_info = exports_info_artifact.get_exports_info_data(module);
-  if exports_info.other_exports_info().get_used(runtime) != UsageState::Unused {
-    return true;
-  }
-  for item in &mode.items {
-    if item.hidden || item.checked {
-      return true;
+  let can_inline = || {
+    inline_enabled(dependency.id(), mg)
+      && exports_info_artifact
+        .get_exports_info_data(module)
+        .other_exports_info()
+        .get_used(runtime)
+        == UsageState::Unused
+  };
+  let inlined = |ids: &[Atom]| is_export_inlined(exports_info_artifact, module, ids, runtime);
+  match mode {
+    ExportMode::Named {
+      kind: NamedReexportKind::Direct,
+      ..
+    } => !can_inline() || !inlined(dependency.get_ids(mg)),
+    ExportMode::StarReexport(items) => {
+      !can_inline()
+        || items
+          .iter()
+          .any(|item| item.hidden || item.checked || !inlined(std::slice::from_ref(&item.name)))
     }
-    if !is_export_inlined(exports_info_artifact, module, &item.ids, runtime) {
-      return true;
-    }
+    _ => true,
   }
-  false
 }
 
 #[plugin]

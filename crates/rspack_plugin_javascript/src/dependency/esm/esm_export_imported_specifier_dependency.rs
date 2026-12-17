@@ -1,5 +1,6 @@
 use std::{cell::OnceCell, hash::BuildHasherDefault, sync::Arc};
 
+use either::Either;
 use indexmap::IndexMap;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
@@ -12,19 +13,16 @@ use rspack_core::{
   DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, DetermineExportAssignmentsKey,
   DetermineExportAssignmentsValue, ESMExportBinding, ESMExportInitFragment, ExportInfoData,
-  ExportMode, ExportModeDynamicReexport, ExportModeEmptyStar, ExportModeFakeNamespaceObject,
-  ExportModeNormalReexport, ExportModeReexportDynamicDefault, ExportModeReexportNamedDefault,
-  ExportModeReexportNamespaceObject, ExportModeReexportUndefined, ExportModeUnused,
-  ExportNameOrSpec, ExportPresenceMode, ExportProvided, ExportSpec, ExportsInfoArtifact,
-  ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, ImportAttributes, ImportPhase,
-  InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions, LazyRole,
-  ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier, RuntimeCondition,
-  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo, TemplateContext,
-  TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
-  create_exports_object_referenced, create_no_exports_referenced, filter_runtime, get_exports_type,
-  get_runtime_key, get_terminal_binding, property_access, property_name,
-  render_make_deferred_namespace_mode_from_exports_type, to_normal_comment,
+  ExportMode, ExportModeDynamicReexport, ExportModeEmptyStar, ExportNameOrSpec, ExportPresenceMode,
+  ExportProvided, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ExportsType,
+  ForwardId, ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage,
+  JavascriptParserOptions, LazyRole, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleIdentifier, NamedReexportKind, NormalInitFragment, Nullable, ReferencedExport,
+  ResourceIdentifier, RuntimeCondition, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact,
+  StarReexportItem, StarReexportsInfo, TemplateContext, TemplateReplaceSource, UsageState,
+  UsedName, UsedNameItem, collect_referenced_export_items, create_exports_object_referenced,
+  create_no_exports_referenced, filter_runtime, get_terminal_binding, property_access,
+  property_name, render_make_deferred_namespace_mode_from_exports_type, to_normal_comment,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -41,6 +39,26 @@ const DYNAMIC_REEXPORT_RUNTIME_THRESHOLD: usize = 16;
 const DYNAMIC_REEXPORT_INLINE_COMPARISON_THRESHOLD: usize = 3;
 
 pub(crate) type StarExportAssignments = DetermineExportAssignmentsValue;
+
+fn named_reexport_kind(ids: &[Atom], exports_type: ExportsType) -> NamedReexportKind {
+  match (ids.first().map(Atom::as_str), exports_type) {
+    (None, ty) => NamedReexportKind::Namespace(ty),
+    (Some("default"), ExportsType::Dynamic) => NamedReexportKind::DynamicDefault,
+    (Some("default"), ExportsType::DefaultOnly | ExportsType::DefaultWithNamed) => {
+      NamedReexportKind::NamedDefault
+    }
+    (_, ExportsType::DefaultOnly) => NamedReexportKind::Undefined,
+    _ => NamedReexportKind::Direct,
+  }
+}
+
+fn fake_namespace_mode(exports_type: ExportsType) -> Option<u8> {
+  match exports_type {
+    ExportsType::DefaultOnly => Some(0),
+    ExportsType::DefaultWithNamed => Some(2),
+    ExportsType::Namespace | ExportsType::Dynamic => None,
+  }
+}
 
 // Create __rspack_context.d(__rspack_exports, {}).
 // case1: `import { a } from 'a'; export { a }`
@@ -130,8 +148,7 @@ impl ESMExportImportedSpecifierDependency {
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> ExportMode {
-    let key = (self.id, runtime.map(|r| get_runtime_key(r).clone()));
-    module_graph_cache.cached_get_mode(key, || {
+    module_graph_cache.cached_get_mode(self.id, runtime, || {
       self.get_mode_inner(
         module_graph,
         module_graph_cache,
@@ -150,11 +167,9 @@ impl ESMExportImportedSpecifierDependency {
     runtime: Option<&RuntimeSpec>,
     shared_star_assignments: Option<&OnceCell<StarExportAssignments>>,
   ) -> ExportMode {
-    let id = &self.id;
-    let name = self.name.clone();
-    let Some(imported_module_identifier) = module_graph.module_identifier_by_dependency_id(id)
+    let Some(imported_module_identifier) =
+      module_graph.module_identifier_by_dependency_id(&self.id)
     else {
-      // if it's not exists in module graph and has the lazy mark, then it's never picked up to make the module
       return if module_graph.is_lazy_dependency(&self.id) {
         ExportMode::LazyMake
       } else {
@@ -163,91 +178,38 @@ impl ESMExportImportedSpecifierDependency {
     };
 
     let parent_module = module_graph
-      .get_parent_module(id)
+      .get_parent_module(&self.id)
       .expect("should have parent module");
+    let exports_info = exports_info_artifact.get_exports_info_data(parent_module);
 
-    if let Some(name) = name {
-      let exports_info = exports_info_artifact.get_exports_info_data(parent_module);
-      if !exports_info
-        .get_read_only_export_info(&name)
-        .is_used(runtime)
-      {
-        return ExportMode::Unused(ExportModeUnused { name: "*".into() });
+    if let Some(name) = &self.name {
+      let export_info = exports_info.get_read_only_export_info(name);
+      if !export_info.is_used(runtime) {
+        return ExportMode::Unused;
       }
+      let strict = module_graph
+        .module_by_identifier(parent_module)
+        .expect("should have parent module")
+        .get_strict_esm_module();
+      let exports_type = module_graph
+        .module_by_identifier(imported_module_identifier)
+        .expect("should have imported module")
+        .get_exports_type(
+          module_graph,
+          module_graph_cache,
+          exports_info_artifact,
+          strict,
+        );
 
-      let imported_exports_type = get_exports_type(
-        module_graph,
-        module_graph_cache,
-        exports_info_artifact,
-        id,
-        parent_module,
-      );
-      let ids = self.get_ids(module_graph);
-
-      // Special handling for reexporting the default export
-      // from non-namespace modules
-      if ids.first().map(|item| item.as_ref()) == Some("default") {
-        match imported_exports_type {
-          ExportsType::Dynamic => {
-            return ExportMode::ReexportDynamicDefault(ExportModeReexportDynamicDefault { name });
-          }
-          ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
-            return ExportMode::ReexportNamedDefault(ExportModeReexportNamedDefault {
-              partial_namespace_export_info: exports_info.get_read_only_export_info(&name).id(),
-              name,
-            });
-          }
-          _ => {}
-        }
-      }
-
-      // reexporting with a fixed name
-      let export_info = exports_info.get_read_only_export_info(&name).id();
-      let res = if ids.is_empty() {
-        // export * as name
-        match imported_exports_type {
-          ExportsType::DefaultOnly => {
-            ExportMode::ReexportFakeNamespaceObject(ExportModeFakeNamespaceObject {
-              name,
-              partial_namespace_export_info: export_info,
-              fake_type: 0,
-            })
-          }
-          ExportsType::DefaultWithNamed => {
-            ExportMode::ReexportFakeNamespaceObject(ExportModeFakeNamespaceObject {
-              name,
-              partial_namespace_export_info: export_info,
-              fake_type: 2,
-            })
-          }
-          _ => ExportMode::ReexportNamespaceObject(ExportModeReexportNamespaceObject {
-            name,
-            partial_namespace_export_info: export_info,
-          }),
-        }
-      } else {
-        // export { name as name }
-        match imported_exports_type {
-          ExportsType::DefaultOnly => {
-            ExportMode::ReexportUndefined(ExportModeReexportUndefined { name })
-          }
-          _ => ExportMode::NormalReexport(ExportModeNormalReexport {
-            items: vec![NormalReexportItem {
-              name,
-              ids: ids.to_vec(),
-              hidden: false,
-              checked: false,
-              export_info,
-            }],
-          }),
-        }
+      return ExportMode::Named {
+        name: name.clone(),
+        export_info: export_info.id(),
+        kind: named_reexport_kind(self.get_ids(module_graph), exports_type),
       };
-      return res;
     }
 
-    let exports_info = exports_info_artifact.get_exports_info_data(parent_module);
     if !exports_info.is_used(runtime) {
-      return ExportMode::Unused(ExportModeUnused { name: "*".into() });
+      return ExportMode::Unused;
     }
 
     // export * from
@@ -271,43 +233,34 @@ impl ESMExportImportedSpecifierDependency {
     );
 
     let Some(exports) = exports else {
-      return ExportMode::DynamicReexport(Box::new(ExportModeDynamicReexport {
+      return ExportMode::DynamicReexport(Arc::new(ExportModeDynamicReexport {
         ignored: ignored_exports,
         hidden,
       }));
     };
 
     if exports.is_empty() {
-      return ExportMode::EmptyStar(ExportModeEmptyStar { hidden });
+      return ExportMode::EmptyStar(ExportModeEmptyStar {
+        hidden: hidden.filter(|names| !names.is_empty()).map(Arc::new),
+      });
     }
 
-    let mut items = exports
-      .iter()
-      .map(|export_name| NormalReexportItem {
-        name: export_name.clone(),
-        ids: vec![export_name.clone()],
+    let items = exports
+      .into_iter()
+      .map(|name| StarReexportItem {
+        export_info: exports_info.get_read_only_export_info(&name).id(),
+        checked: checked.as_ref().is_some_and(|names| names.contains(&name)),
         hidden: false,
-        checked: checked
-          .as_ref()
-          .map(|c| c.contains(export_name))
-          .unwrap_or_default(),
-        export_info: exports_info.get_read_only_export_info(export_name).id(),
+        name,
       })
-      .collect::<Vec<_>>();
-
-    if let Some(hidden) = &hidden {
-      for export_name in hidden.iter() {
-        items.push(NormalReexportItem {
-          name: export_name.clone(),
-          ids: vec![export_name.clone()],
-          hidden: true,
-          checked: false,
-          export_info: exports_info.get_read_only_export_info(export_name).id(),
-        });
-      }
-    }
-
-    ExportMode::NormalReexport(ExportModeNormalReexport { items })
+      .chain(hidden.into_iter().flatten().map(|name| StarReexportItem {
+        export_info: exports_info.get_read_only_export_info(&name).id(),
+        checked: false,
+        hidden: true,
+        name,
+      }))
+      .collect();
+    ExportMode::StarReexport(items)
   }
 
   pub fn get_star_reexports(
@@ -583,6 +536,30 @@ impl ESMExportImportedSpecifierDependency {
       self.phase,
       runtime,
     );
+    let export_key = |name: &Atom| {
+      let info = exports_info_artifact.get_exports_info_data(&module_identifier);
+      match info
+        .get_read_only_export_info(name)
+        .get_used_name(Some(name), runtime)
+      {
+        Some(UsedNameItem::Str(key)) => key,
+        None => "/* unused export */ undefined".into(),
+        Some(UsedNameItem::Inlined(_)) => unreachable!("reexport key must be a name"),
+      }
+    };
+    let direct_value = |ids: &[Atom]| {
+      let imported_module = target_module
+        .expect("should have imported module")
+        .identifier();
+      let info = exports_info_artifact.get_exports_info_data(&imported_module);
+      match info.get_used_name(exports_info_artifact, runtime, ids) {
+        None => "/* unused export */ undefined".to_string(),
+        Some(UsedName::Normal(used)) => format!("{import_var}{}", property_access(used, 0)),
+        Some(UsedName::Inlined(value)) => {
+          value.render(&to_normal_comment(&format!("inlined export {import_var}")))
+        }
+      }
+    };
     match mode {
       ExportMode::Missing | ExportMode::LazyMake | ExportMode::EmptyStar(_) => {
         ctxt.init_fragments.push(
@@ -596,9 +573,9 @@ impl ESMExportImportedSpecifierDependency {
           .boxed(),
         );
       }
-      ExportMode::Unused(ExportModeUnused { name }) => ctxt.init_fragments.push(
+      ExportMode::Unused => ctxt.init_fragments.push(
         NormalInitFragment::new(
-          to_normal_comment(&format!("unused reexport {name}")),
+          to_normal_comment("unused reexport *"),
           InitFragmentStage::StageESMExports,
           1,
           InitFragmentKey::ESMUnusedReexport(import_var),
@@ -606,166 +583,58 @@ impl ESMExportImportedSpecifierDependency {
         )
         .boxed(),
       ),
-      ExportMode::ReexportDynamicDefault(ExportModeReexportDynamicDefault { name }) => {
-        let exports_info = exports_info_artifact.get_exports_info_data(&module_identifier);
-        let used_name =
-          exports_info.get_used_name(exports_info_artifact, runtime, std::slice::from_ref(&name));
-        let key = render_used_name(used_name.as_ref());
-
-        let init_fragment = self
-          .get_reexport_fragment(
-            ctxt,
+      ExportMode::Named { name, kind, .. } => {
+        let key = export_key(&name);
+        let (comment, value) = match kind {
+          NamedReexportKind::Direct => ("reexport safe", direct_value(self.get_ids(mg))),
+          NamedReexportKind::DynamicDefault => (
             "reexport default from dynamic",
-            key,
-            &import_var,
-            ValueKey::Null,
-          )
-          .boxed();
-        ctxt.init_fragments.push(init_fragment);
-      }
-      ExportMode::ReexportNamedDefault(mode) => {
-        let exports_info = exports_info_artifact.get_exports_info_data(&module_identifier);
-        let used_name = exports_info.get_used_name(
-          exports_info_artifact,
-          runtime,
-          std::slice::from_ref(&mode.name),
-        );
-        let key = render_used_name(used_name.as_ref());
-        let init_fragment = self
-          .get_reexport_fragment(
-            ctxt,
-            "reexport default export from named module",
-            key,
-            &import_var,
-            ValueKey::Name,
-          )
-          .boxed();
-        ctxt.init_fragments.push(init_fragment);
-      }
-      ExportMode::ReexportNamespaceObject(mode) => {
-        let exports_info = exports_info_artifact.get_exports_info_data(&module_identifier);
-        let used_name = exports_info.get_used_name(
-          exports_info_artifact,
-          runtime,
-          std::slice::from_ref(&mode.name),
-        );
-        let key = render_used_name(used_name.as_ref());
-
-        if self.phase.is_defer()
-          && let Some(target_module) = target_module
-          && !target_module.build_meta().has_top_level_await()
-        {
-          let exports_type = target_module.get_exports_type(
-            mg,
-            mg_cache,
-            exports_info_artifact,
-            module.get_strict_esm_module(),
-          );
-          let (namespace_cache, namespace_expr) = self
-            .get_reexport_deferred_namespace_object_fragments(
-              ctxt,
-              key,
-              &import_var,
-              target_module.identifier(),
-              exports_type,
-            );
-          ctxt.init_fragments.push(namespace_cache.boxed());
-          ctxt.init_fragments.push(namespace_expr.boxed());
-          return;
-        }
-
-        let init_fragment = self
-          .get_reexport_fragment(
-            ctxt,
-            "reexport module object",
-            key,
-            &import_var,
-            ValueKey::Name,
-          )
-          .boxed();
-        ctxt.init_fragments.push(init_fragment);
-      }
-      ExportMode::ReexportFakeNamespaceObject(mode) => {
-        // TODO: reexport fake namespace object
-        let exports_info = exports_info_artifact.get_exports_info_data(&module_identifier);
-        let used_name = exports_info.get_used_name(
-          exports_info_artifact,
-          runtime,
-          std::slice::from_ref(&mode.name),
-        );
-        let key = render_used_name(used_name.as_ref());
-
-        if self.phase.is_defer()
-          && let Some(target_module) = target_module
-          && !target_module.build_meta().has_top_level_await()
-        {
-          let exports_type = target_module.get_exports_type(
-            mg,
-            mg_cache,
-            exports_info_artifact,
-            module.get_strict_esm_module(),
-          );
-          let (namespace_cache, namespace_expr) = self
-            .get_reexport_deferred_namespace_object_fragments(
-              ctxt,
-              key,
-              &import_var,
-              target_module.identifier(),
-              exports_type,
-            );
-          ctxt.init_fragments.push(namespace_cache.boxed());
-          ctxt.init_fragments.push(namespace_expr.boxed());
-          return;
-        }
-
-        let (namespace_cache, namespace_expr) =
-          self.get_reexport_fake_namespace_object_fragments(ctxt, key, &import_var, mode.fake_type);
-        ctxt.init_fragments.push(namespace_cache.boxed());
-        ctxt.init_fragments.push(namespace_expr.boxed());
-      }
-      ExportMode::ReexportUndefined(mode) => {
-        let exports_info = exports_info_artifact.get_exports_info_data(&module_identifier);
-        let used_name = exports_info.get_used_name(
-          exports_info_artifact,
-          runtime,
-          std::slice::from_ref(&mode.name),
-        );
-        let key = render_used_name(used_name.as_ref());
-
-        let init_fragment = self
-          .get_reexport_fragment(
-            ctxt,
+            format!(
+              "{}.a",
+              ctxt.runtime_template.default_interop_var(&import_var)
+            ),
+          ),
+          NamedReexportKind::NamedDefault => {
+            ("reexport default export from named module", import_var)
+          }
+          NamedReexportKind::Undefined => (
             "reexport non-default export from non-ESM",
-            key,
-            "undefined",
-            ValueKey::Name,
-          )
-          .boxed();
-        ctxt.init_fragments.push(init_fragment);
+            "undefined".to_string(),
+          ),
+          NamedReexportKind::Namespace(exports_type) => {
+            let target = target_module.expect("should have imported module");
+            let (cache, expr) =
+              if self.phase.is_defer() && !target.build_meta().has_top_level_await() {
+                self.get_reexport_deferred_namespace_object_fragments(
+                  ctxt,
+                  key,
+                  &import_var,
+                  target.identifier(),
+                  exports_type,
+                )
+              } else if let Some(fake_type) = fake_namespace_mode(exports_type) {
+                self.get_reexport_fake_namespace_object_fragments(ctxt, key, &import_var, fake_type)
+              } else {
+                let fragment =
+                  self.get_reexport_fragment(ctxt, "reexport module object", key, &import_var);
+                ctxt.init_fragments.push(fragment.boxed());
+                return;
+              };
+            ctxt.init_fragments.push(cache.boxed());
+            ctxt.init_fragments.push(expr.boxed());
+            return;
+          }
+        };
+        let fragment = self.get_reexport_fragment(ctxt, comment, key, &value);
+        ctxt.init_fragments.push(fragment.boxed());
       }
-      ExportMode::NormalReexport(mode) => {
-        let imported_module = mg
-          .module_identifier_by_dependency_id(&self.id)
-          .expect("should have imported module identifier");
-        let exports_info = exports_info_artifact.get_exports_info_data(&module_identifier);
-        for item in mode.items {
-          let NormalReexportItem {
-            name,
-            ids,
-            hidden,
-            checked,
-            export_info: _,
-          } = item;
-
-          if hidden {
+      ExportMode::StarReexport(items) => {
+        for item in items.iter() {
+          if item.hidden {
             continue;
           }
-
-          let used_name =
-            exports_info.get_used_name(exports_info_artifact, runtime, std::slice::from_ref(&name));
-          let key = render_used_name(used_name.as_ref());
-
-          if checked {
+          let name = &item.name;
+          if item.checked {
             let key = InitFragmentKey::ESMImport(format!("reexport (checked) {import_var} {name}"));
             let runtime_condition = if mg.is_lazy_dependency(&self.id) {
               RuntimeCondition::Boolean(false)
@@ -785,13 +654,7 @@ impl ESMExportImportedSpecifierDependency {
             } else {
               RuntimeCondition::Boolean(true)
             };
-            let stmt = self.get_conditional_reexport_statement(
-              ctxt,
-              name,
-              &import_var,
-              ids[0].clone(),
-              ValueKey::UsedName(UsedName::Normal(ids)),
-            );
+            let stmt = self.get_conditional_reexport_statement(ctxt, name, &import_var);
             let is_async =
               ModuleGraph::is_async(&compilation.async_modules_artifact, &module_identifier);
             ctxt
@@ -809,21 +672,19 @@ impl ESMExportImportedSpecifierDependency {
                 runtime_condition,
               )));
           } else {
-            let exports_info = exports_info_artifact.get_exports_info_data(imported_module);
-            let used_name = exports_info.get_used_name(exports_info_artifact, runtime, &ids);
-            let init_fragment = self
-              .get_reexport_fragment(ctxt, "reexport safe", key, &import_var, used_name.into())
-              .boxed();
-            ctxt.init_fragments.push(init_fragment);
+            let value = direct_value(std::slice::from_ref(name));
+            let fragment =
+              self.get_reexport_fragment(ctxt, "reexport safe", export_key(name), &value);
+            ctxt.init_fragments.push(fragment.boxed());
           }
         }
       }
       ExportMode::DynamicReexport(mode) => {
-        let mut ignored = mode.ignored;
-        if let Some(hidden) = mode.hidden {
-          ignored.extend(hidden);
-        }
-        let mut ignored = ignored.into_iter().collect::<Vec<_>>();
+        // Star resolution already excludes ignored names from the hidden set.
+        let mut ignored =
+          Vec::with_capacity(mode.ignored.len() + mode.hidden.as_ref().map_or(0, HashSet::len));
+        ignored.extend(&mode.ignored);
+        ignored.extend(mode.hidden.iter().flatten());
         ignored.sort_unstable();
 
         let use_runtime =
@@ -923,7 +784,7 @@ impl ESMExportImportedSpecifierDependency {
   fn get_reexport_deferred_namespace_object_fragments(
     &self,
     ctxt: &mut TemplateContext,
-    key: String,
+    key: Atom,
     name: &str,
     target_module: ModuleIdentifier,
     exports_type: ExportsType,
@@ -945,7 +806,7 @@ impl ESMExportImportedSpecifierDependency {
       json_stringify(&module_id),
       mode
     );
-    let export_map = vec![(key.into(), ESMExportBinding::Getter(value.into()))];
+    let export_map = vec![(key, ESMExportBinding::Getter(value.into()))];
     let cache_var = format!("var {name}_deferred_namespace_cache;\n");
 
     (
@@ -968,17 +829,15 @@ impl ESMExportImportedSpecifierDependency {
     &self,
     ctxt: &mut TemplateContext,
     comment: &str,
-    key: String,
-    name: &str,
-    value_key: ValueKey,
+    key: Atom,
+    return_value: &str,
   ) -> ESMExportInitFragment {
-    let return_value = Self::get_return_value(ctxt.runtime_template, name.to_owned(), value_key);
     let is_circular_module = ctxt
       .compilation
       .circular_modules
       .is_circular_module(&ctxt.module.identifier());
     let export_map = vec![(
-      key.into(),
+      key,
       ESMExportBinding::Getter(format!("/* {comment} */ {return_value}").into()),
     )];
     ESMExportInitFragment::new(
@@ -991,7 +850,7 @@ impl ESMExportImportedSpecifierDependency {
   fn get_reexport_fake_namespace_object_fragments(
     &self,
     ctxt: &mut TemplateContext,
-    key: String,
+    key: Atom,
     name: &str,
     fake_type: u8,
   ) -> (NormalInitFragment, ESMExportInitFragment) {
@@ -1013,7 +872,7 @@ impl ESMExportImportedSpecifierDependency {
         format!(", {fake_type}")
       }
     );
-    let export_map = vec![(key.into(), ESMExportBinding::Getter(value.into()))];
+    let export_map = vec![(key, ESMExportBinding::Getter(value.into()))];
     let cache_var = format!("var {name}_namespace_cache;\n");
 
     (
@@ -1032,50 +891,27 @@ impl ESMExportImportedSpecifierDependency {
     )
   }
 
-  fn get_return_value(
-    runtime_template: &mut ModuleCodeTemplate,
-    name: String,
-    value_key: ValueKey,
-  ) -> String {
-    match value_key {
-      ValueKey::False => "/* unused export */ undefined".to_string(),
-      ValueKey::Null => format!("{}.a", runtime_template.default_interop_var(&name)),
-      ValueKey::Name => name,
-      ValueKey::UsedName(used) => match used {
-        UsedName::Normal(used) => format!("{}{}", name, property_access(used, 0)),
-        UsedName::Inlined(inlined) => {
-          inlined.render(&to_normal_comment(&format!("inlined export {name}",)))
-        }
-      },
-    }
-  }
-
   fn get_conditional_reexport_statement(
     &self,
     ctxt: &mut TemplateContext<'_, '_>,
-    key: Atom,
-    name: &String,
-    first_value_key: Atom,
-    value_key: ValueKey,
+    key: &Atom,
+    name: &str,
   ) -> String {
-    if matches!(value_key, ValueKey::False) {
-      return "/* unused export */\n".to_string();
-    }
     let TemplateContext {
       module,
       runtime_template,
       ..
     } = ctxt;
-    let return_value = Self::get_return_value(runtime_template, name.clone(), value_key);
+    let return_value = format!("{name}{}", property_access([key], 0));
     let exports_name = module.get_exports_argument();
     format!(
       "if({}({}, {})) {}({}, {{ {}: function() {{ return {}; }} }});\n",
       runtime_template.render_runtime_globals(&RuntimeGlobals::HAS_OWN_PROPERTY),
       name,
-      rspack_util::json_stringify_str(&first_value_key),
+      rspack_util::json_stringify_str(key),
       runtime_template.render_runtime_globals(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS),
       runtime_template.render_exports_argument(exports_name),
-      property_name(&key).expect("should have property_name"),
+      property_name(key).expect("should have property_name"),
       return_value
     )
   }
@@ -1252,13 +1088,25 @@ impl DependencyCodeGeneration for ESMExportImportedSpecifierDependency {
     // generated reexport code when the target const changes.
     let module_graph = compilation.get_module_graph();
     module_graph.is_lazy_dependency(&self.id).hash(hasher);
-    let ExportMode::NormalReexport(mode) = self.get_mode(
+    let mode = self.get_mode(
       module_graph,
       runtime,
       &compilation.module_graph_cache_artifact,
       &compilation.exports_info_artifact,
-    ) else {
-      return;
+    );
+    let items = match &mode {
+      ExportMode::Named {
+        name,
+        kind: NamedReexportKind::Direct,
+        ..
+      } => Either::Left(std::iter::once((name, self.get_ids(module_graph)))),
+      ExportMode::StarReexport(items) => Either::Right(
+        items
+          .iter()
+          .filter(|item| !item.hidden && !item.checked)
+          .map(|item| (&item.name, std::slice::from_ref(&item.name))),
+      ),
+      _ => return,
     };
     let Some(imported_module) = module_graph.module_identifier_by_dependency_id(&self.id) else {
       return;
@@ -1266,16 +1114,12 @@ impl DependencyCodeGeneration for ESMExportImportedSpecifierDependency {
     let exports_info = compilation
       .exports_info_artifact
       .get_exports_info_data(imported_module);
-
-    for item in mode.items {
-      if item.hidden || item.checked {
-        continue;
-      }
+    for (name, ids) in items {
       if let Some(UsedName::Inlined(inlined)) =
-        exports_info.get_used_name(&compilation.exports_info_artifact, runtime, &item.ids)
+        exports_info.get_used_name(&compilation.exports_info_artifact, runtime, ids)
       {
-        item.name.hash(hasher);
-        item.ids.hash(hasher);
+        name.hash(hasher);
+        ids.hash(hasher);
         inlined.hash(hasher);
       }
     }
@@ -1305,130 +1149,86 @@ impl ESMExportImportedSpecifierDependency {
   }
 
   fn get_exports_from_mode(&self, mg: &ModuleGraph, mode: ExportMode) -> Option<ExportsSpec> {
-    match mode {
-      ExportMode::Missing | ExportMode::LazyMake => None,
-      ExportMode::Unused(_) => {
-        // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/dependencies/HarmonyExportImportedSpecifierDependency.js#L630-L742
-        unreachable!()
-      }
-      ExportMode::EmptyStar(mode) => Some(ExportsSpec {
+    let from = mg.connection_by_dependency_id(self.id())?;
+    let dependencies = Some(vec![*from.module_identifier()]);
+    Some(match mode {
+      ExportMode::Missing | ExportMode::LazyMake => return None,
+      ExportMode::Unused => unreachable!("usage is not known when collecting provided exports"),
+      ExportMode::EmptyStar(mode) => ExportsSpec {
         exports: ExportsOfExportsSpec::Names(vec![]),
-        hide_export: mode.hidden,
-        dependencies: Some(vec![
-          *mg
-            .module_identifier_by_dependency_id(self.id())
-            .expect("should have module"),
-        ]),
+        hide_export: mode.hidden.map(Arc::unwrap_or_clone),
+        dependencies,
         ..Default::default()
-      }),
-      ExportMode::ReexportDynamicDefault(mode) => {
-        let from = mg.connection_by_dependency_id(self.id());
-        Some(ExportsSpec {
-          exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
-            name: mode.name,
-            export: Some(rspack_core::Nullable::Value(vec![Atom::from("default")])),
-            from: from.cloned(),
-            ..Default::default()
-          })]),
-          priority: Some(1),
-          dependencies: Some(vec![*from.expect("should have module").module_identifier()]),
+      },
+      ExportMode::Named { name, kind, .. } => {
+        let mut spec = ExportSpec {
+          name,
           ..Default::default()
-        })
-      }
-      ExportMode::ReexportNamedDefault(mode) => {
-        let from = mg.connection_by_dependency_id(self.id());
-        Some(ExportsSpec {
-          exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
-            name: mode.name,
-            export: Some(rspack_core::Nullable::Value(vec![Atom::from("default")])),
-            from: from.cloned(),
-            ..Default::default()
-          })]),
+        };
+        match kind {
+          NamedReexportKind::Direct => {
+            spec.export = Some(Nullable::Value(self.get_ids(mg).to_vec()));
+            spec.hidden = Some(false);
+          }
+          NamedReexportKind::DynamicDefault | NamedReexportKind::NamedDefault => {
+            spec.export = Some(Nullable::Value(vec!["default".into()]));
+          }
+          NamedReexportKind::Namespace(exports_type) => {
+            spec.export = Some(Nullable::Null);
+            spec.default_points_to_self = fake_namespace_mode(exports_type).map(|_| true);
+          }
+          NamedReexportKind::Undefined => {
+            return Some(ExportsSpec {
+              exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::String(spec.name)]),
+              dependencies,
+              ..Default::default()
+            });
+          }
+        }
+        spec.from = Some(from.clone());
+        ExportsSpec {
+          exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(spec)]),
           priority: Some(1),
-          dependencies: Some(vec![*from.expect("should have module").module_identifier()]),
+          dependencies,
           ..Default::default()
-        })
+        }
       }
-      ExportMode::ReexportNamespaceObject(mode) => {
-        let from = mg.connection_by_dependency_id(self.id());
-        Some(ExportsSpec {
-          exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
-            name: mode.name,
-            export: Some(rspack_core::Nullable::Null),
-            from: from.cloned(),
-            ..Default::default()
-          })]),
-          priority: Some(1),
-          dependencies: Some(vec![*from.expect("should have module").module_identifier()]),
-          ..Default::default()
-        })
-      }
-      ExportMode::ReexportFakeNamespaceObject(mode) => {
-        let from = mg.connection_by_dependency_id(self.id());
-        Some(ExportsSpec {
-          exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
-            name: mode.name,
-            export: Some(rspack_core::Nullable::Null),
-            default_points_to_self: Some(true),
-            from: from.cloned(),
-            ..Default::default()
-          })]),
-          priority: Some(1),
-          dependencies: Some(vec![*from.expect("should have module").module_identifier()]),
-          ..Default::default()
-        })
-      }
-      ExportMode::ReexportUndefined(mode) => Some(ExportsSpec {
-        exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::String(mode.name)]),
-        dependencies: Some(vec![
-          *mg
-            .module_identifier_by_dependency_id(self.id())
-            .expect("should have module id"),
-        ]),
-        ..Default::default()
-      }),
-      ExportMode::NormalReexport(mode) => {
-        let from = mg.connection_by_dependency_id(self.id());
-        Some(ExportsSpec {
-          priority: Some(1),
-          exports: ExportsOfExportsSpec::Names(
-            mode
-              .items
-              .into_iter()
-              .map(|item| {
-                ExportNameOrSpec::ExportSpec(ExportSpec {
-                  name: item.name,
-                  from: from.cloned(),
-                  export: Some(rspack_core::Nullable::Value(item.ids)),
-                  hidden: Some(item.hidden),
-                  ..Default::default()
-                })
+      ExportMode::StarReexport(items) => ExportsSpec {
+        priority: Some(1),
+        exports: ExportsOfExportsSpec::Names(
+          items
+            .iter()
+            .map(|item| {
+              ExportNameOrSpec::ExportSpec(ExportSpec {
+                name: item.name.clone(),
+                from: Some(from.clone()),
+                export: Some(Nullable::Value(vec![item.name.clone()])),
+                hidden: Some(item.hidden),
+                ..Default::default()
               })
-              .collect::<Vec<_>>(),
-          ),
-          dependencies: Some(vec![*from.expect("should have module").module_identifier()]),
-          ..Default::default()
-        })
-      }
+            })
+            .collect(),
+        ),
+        dependencies,
+        ..Default::default()
+      },
       ExportMode::DynamicReexport(mode) => {
-        let from = mg.connection_by_dependency_id(self.id());
-        Some(ExportsSpec {
+        let mode = Arc::unwrap_or_clone(mode);
+        let mut excluded = mode.ignored;
+        if let Some(hidden) = &mode.hidden {
+          excluded.extend(hidden.iter().cloned());
+        }
+        ExportsSpec {
           exports: ExportsOfExportsSpec::UnknownExports,
-          from: from.cloned(),
+          from: Some(from.clone()),
           can_mangle: Some(false),
-          hide_export: mode.hidden.clone(),
-          exclude_exports: {
-            let mut exclude_exports = mode.ignored;
-            if let Some(hidden) = mode.hidden {
-              exclude_exports.extend(hidden);
-            }
-            Some(exclude_exports)
-          },
-          dependencies: Some(vec![*from.expect("should have module").module_identifier()]),
+          hide_export: mode.hidden,
+          exclude_exports: Some(excluded),
+          dependencies,
           ..Default::default()
-        })
+        }
       }
-    }
+    })
   }
 }
 
@@ -1551,62 +1351,50 @@ impl Dependency for ESMExportImportedSpecifierDependency {
       module_graph_cache,
       exports_info_artifact,
     );
-    match mode {
+    let mut referenced_exports = vec![];
+    match &mode {
       ExportMode::Missing
       | ExportMode::LazyMake
-      | ExportMode::Unused(_)
-      | ExportMode::EmptyStar(_)
-      | ExportMode::ReexportUndefined(_) => create_no_exports_referenced(),
-      ExportMode::ReexportDynamicDefault(_) | ExportMode::DynamicReexport(_) => {
-        create_exports_object_referenced()
+      | ExportMode::Unused
+      | ExportMode::EmptyStar(_) => {
+        return create_no_exports_referenced();
       }
-      ExportMode::ReexportNamedDefault(ExportModeReexportNamedDefault {
-        ref partial_namespace_export_info,
-        ..
-      })
-      | ExportMode::ReexportNamespaceObject(ExportModeReexportNamespaceObject {
-        ref partial_namespace_export_info,
-        ..
-      })
-      | ExportMode::ReexportFakeNamespaceObject(ExportModeFakeNamespaceObject {
-        ref partial_namespace_export_info,
-        ..
-      }) => {
-        let mut referenced_exports = vec![];
+      ExportMode::DynamicReexport(_) => return create_exports_object_referenced(),
+      ExportMode::Named {
+        kind, export_info, ..
+      } => {
+        let prefix = match kind {
+          NamedReexportKind::Undefined => return create_no_exports_referenced(),
+          NamedReexportKind::DynamicDefault => return create_exports_object_referenced(),
+          NamedReexportKind::Direct => self.get_ids(module_graph).iter().collect(),
+          NamedReexportKind::NamedDefault | NamedReexportKind::Namespace(_) => vec![],
+        };
         collect_referenced_export_items(
           exports_info_artifact,
           runtime,
           &mut referenced_exports,
-          vec![],
-          Some(partial_namespace_export_info.as_data(exports_info_artifact)),
+          prefix,
+          Some(export_info.as_data(exports_info_artifact)),
           &mut Default::default(),
         );
-        referenced_exports
-          .into_iter()
-          .map(ReferencedExport::from)
-          .collect::<Vec<_>>()
       }
-      ExportMode::NormalReexport(mode) => {
-        let mut referenced_exports = vec![];
-        for item in &mode.items {
-          if item.hidden {
-            continue;
-          }
+      ExportMode::StarReexport(items) => {
+        for item in items.iter().filter(|item| !item.hidden) {
           collect_referenced_export_items(
             exports_info_artifact,
             runtime,
             &mut referenced_exports,
-            item.ids.iter().collect(),
+            vec![&item.name],
             Some(item.export_info.as_data(exports_info_artifact)),
             &mut Default::default(),
           );
         }
-        referenced_exports
-          .into_iter()
-          .map(ReferencedExport::from)
-          .collect::<Vec<_>>()
       }
     }
+    referenced_exports
+      .into_iter()
+      .map(ReferencedExport::from)
+      .collect()
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
@@ -1646,22 +1434,6 @@ impl ModuleDependency for ESMExportImportedSpecifierDependency {
     Some(DependencyCondition::new(
       ESMExportImportedSpecifierDependencyCondition,
     ))
-  }
-}
-
-enum ValueKey {
-  False,
-  Null,
-  Name,
-  UsedName(UsedName),
-}
-
-impl From<Option<UsedName>> for ValueKey {
-  fn from(value: Option<UsedName>) -> Self {
-    match value {
-      None => Self::False,
-      Some(used) => Self::UsedName(used),
-    }
   }
 }
 
@@ -1820,9 +1592,14 @@ impl DependencyTemplate for ESMExportImportedSpecifierDependencyTemplate {
     );
 
     if let Some(scope) = concatenation_scope {
-      if let ExportMode::ReexportUndefined(mode) = mode {
+      if let ExportMode::Named {
+        name,
+        kind: NamedReexportKind::Undefined,
+        ..
+      } = mode
+      {
         scope.register_raw_export(
-          mode.name,
+          name,
           String::from("/* reexport non-default export from non-ESM */ undefined"),
         );
       };
@@ -1832,7 +1609,7 @@ impl DependencyTemplate for ESMExportImportedSpecifierDependencyTemplate {
 
     if !matches!(
       mode,
-      ExportMode::LazyMake | ExportMode::Unused(_) | ExportMode::EmptyStar(_)
+      ExportMode::LazyMake | ExportMode::Unused | ExportMode::EmptyStar(_)
     ) {
       esm_import_dependency_apply(dep, dep.source_order, dep.phase, code_generatable_context);
       dep.add_export_fragments(code_generatable_context, mode);
@@ -1840,15 +1617,7 @@ impl DependencyTemplate for ESMExportImportedSpecifierDependencyTemplate {
   }
 }
 
-fn render_used_name(used: Option<&UsedName>) -> String {
-  match used {
-    None => "/* unused export */ undefined".to_string(),
-    Some(UsedName::Normal(value_key)) if value_key.len() == 1 => value_key[0].to_string(),
-    _ => unreachable!("export should only have one name"),
-  }
-}
-
-fn write_inline_dynamic_reexport_excluded_check(content: &mut String, values: &[Atom]) {
+fn write_inline_dynamic_reexport_excluded_check(content: &mut String, values: &[&Atom]) {
   match values.len() {
     0 => {}
     1..=DYNAMIC_REEXPORT_INLINE_COMPARISON_THRESHOLD => {
@@ -1870,7 +1639,7 @@ fn write_inline_dynamic_reexport_excluded_check(content: &mut String, values: &[
   }
 }
 
-fn render_dynamic_reexport_excluded(values: &[Atom]) -> String {
+fn render_dynamic_reexport_excluded(values: &[&Atom]) -> String {
   match values.len() {
     0 => "0".to_string(),
     1 => rspack_util::json_stringify_str(
@@ -1905,7 +1674,7 @@ impl DependencyConditionFn for ESMExportImportedSpecifierDependencyCondition {
       module_graph_cache,
       exports_info_artifact,
     );
-    let used = !matches!(mode, ExportMode::Unused(_) | ExportMode::EmptyStar(_));
+    let used = !matches!(mode, ExportMode::Unused | ExportMode::EmptyStar(_));
     ConnectionState::Active(
       used
         && connection_active_inline_value_for_esm_export_imported_specifier(

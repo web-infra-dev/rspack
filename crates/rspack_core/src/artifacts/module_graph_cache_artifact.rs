@@ -9,7 +9,6 @@ pub use determine_export_assignments::{
   DetermineExportAssignmentsKey, DetermineExportAssignmentsValue,
 };
 use get_exports_type::*;
-use get_mode::*;
 use get_side_effects_connection_state::*;
 use module_graph_hash::*;
 use rspack_intern::{Atom, IndexAtomSet};
@@ -18,9 +17,11 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::{
   ConcatenationEntry, ConnectionState, DependencyId, ExportInfo, ExportsType, ModuleIdentifier,
-  RuntimeKey,
+  RuntimeKey, RuntimeSpec, get_runtime_key,
 };
 pub type ModuleGraphCacheArtifact = Arc<ModuleGraphCacheArtifactInner>;
+
+type GetModeCacheKey = (DependencyId, Option<RuntimeKey>);
 
 /// This is a rust port of `ModuleGraph.cached` and `ModuleGraph.dependencyCacheProvide` in webpack.
 /// We use this to cache the result of functions with high computational overhead.
@@ -29,7 +30,7 @@ pub struct ModuleGraphCacheArtifactInner {
   /// Webpack enables module graph caches by creating new cache maps and disable them by setting them to undefined.
   /// But in rust I think it's better to use a bool flag to avoid memory reallocation.
   freezed: AtomicBool,
-  get_mode_cache: GetModeCache,
+  get_mode_cache: OnceLock<FxDashMap<GetModeCacheKey, ExportMode>>,
   determine_export_assignments_cache: DetermineExportAssignmentsCache,
   get_exports_type_cache: GetExportsTypeCache,
   esm_export_this_free: OnceLock<FxDashMap<ExportInfo, Option<bool>>>,
@@ -40,7 +41,9 @@ pub struct ModuleGraphCacheArtifactInner {
 
 impl ModuleGraphCacheArtifactInner {
   pub fn freeze(&self) {
-    self.get_mode_cache.freeze();
+    if let Some(modes) = self.get_mode_cache.get() {
+      modes.clear();
+    }
     self.determine_export_assignments_cache.freeze();
     self.get_exports_type_cache.freeze();
     if let Some(bindings) = self.esm_export_this_free.get() {
@@ -93,21 +96,24 @@ impl ModuleGraphCacheArtifactInner {
 
   pub fn cached_get_mode<F: FnOnce() -> ExportMode>(
     &self,
-    key: GetModeCacheKey,
+    dependency: DependencyId,
+    runtime: Option<&RuntimeSpec>,
     f: F,
   ) -> ExportMode {
     if !self.freezed.load(Ordering::Acquire) {
       return f();
     }
 
-    match self.get_mode_cache.get(&key) {
-      Some(value) => value,
-      None => {
-        let value = f();
-        self.get_mode_cache.set(key, value.clone());
-        value
-      }
+    let cache = self.get_mode_cache.get_or_init(Default::default);
+    let key = (dependency, runtime.map(|r| get_runtime_key(r).clone()));
+    if let Some(mode) = cache.get(&key) {
+      return mode.clone();
     }
+    // Resolving interop and star exports can consult the graph again. Keep
+    // that work outside the cache lock.
+    let mode = f();
+    cache.insert(key, mode.clone());
+    mode
   }
 
   pub fn cached_determine_export_assignments<F: FnOnce() -> DetermineExportAssignmentsValue>(
@@ -307,36 +313,6 @@ pub(super) mod get_exports_type {
   }
 }
 
-pub(super) mod get_mode {
-  use super::*;
-
-  pub type GetModeCacheKey = (DependencyId, Option<RuntimeKey>);
-
-  #[derive(Debug, Default)]
-  pub struct GetModeCache {
-    cache: RwLock<HashMap<GetModeCacheKey, ExportMode>>,
-  }
-
-  impl GetModeCache {
-    pub fn freeze(&self) {
-      self.cache.write().expect("should get lock").clear();
-    }
-
-    pub fn get(&self, key: &GetModeCacheKey) -> Option<ExportMode> {
-      let inner = self.cache.read().expect("should get lock");
-      inner.get(key).cloned()
-    }
-
-    pub fn set(&self, key: GetModeCacheKey, value: ExportMode) {
-      self
-        .cache
-        .write()
-        .expect("should get lock")
-        .insert(key, value);
-    }
-  }
-}
-
 pub(super) mod determine_export_assignments {
   use super::*;
   use crate::ModuleIdentifier;
@@ -380,10 +356,20 @@ pub(super) mod determine_export_assignments {
   }
 }
 
-#[derive(Debug, Clone)]
-pub struct NormalReexportItem {
+/// How a fixed-name reexport reads the imported module. The dependency owns
+/// the property path, so caching a direct reexport never copies its ids.
+#[derive(Debug, Clone, Copy)]
+pub enum NamedReexportKind {
+  Direct,
+  DynamicDefault,
+  NamedDefault,
+  Namespace(ExportsType),
+  Undefined,
+}
+
+#[derive(Debug)]
+pub struct StarReexportItem {
   pub name: Atom,
-  pub ids: Vec<Atom>,
   pub hidden: bool,
   pub checked: bool,
   pub export_info: ExportInfo,
@@ -393,59 +379,20 @@ pub struct NormalReexportItem {
 pub enum ExportMode {
   Missing,
   LazyMake,
-  Unused(ExportModeUnused),
+  Unused,
+  Named {
+    name: Atom,
+    export_info: ExportInfo,
+    kind: NamedReexportKind,
+  },
   EmptyStar(ExportModeEmptyStar),
-  ReexportDynamicDefault(ExportModeReexportDynamicDefault),
-  ReexportNamedDefault(ExportModeReexportNamedDefault),
-  ReexportNamespaceObject(ExportModeReexportNamespaceObject),
-  ReexportFakeNamespaceObject(ExportModeFakeNamespaceObject),
-  ReexportUndefined(ExportModeReexportUndefined),
-  NormalReexport(ExportModeNormalReexport),
-  DynamicReexport(Box<ExportModeDynamicReexport>),
-}
-
-#[derive(Debug, Clone)]
-pub struct ExportModeUnused {
-  pub name: Atom,
+  StarReexport(Arc<[StarReexportItem]>),
+  DynamicReexport(Arc<ExportModeDynamicReexport>),
 }
 
 #[derive(Debug, Clone)]
 pub struct ExportModeEmptyStar {
-  pub hidden: Option<HashSet<Atom>>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExportModeReexportDynamicDefault {
-  pub name: Atom,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExportModeReexportNamedDefault {
-  pub name: Atom,
-  pub partial_namespace_export_info: ExportInfo,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExportModeReexportNamespaceObject {
-  pub name: Atom,
-  pub partial_namespace_export_info: ExportInfo,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExportModeFakeNamespaceObject {
-  pub name: Atom,
-  pub fake_type: u8,
-  pub partial_namespace_export_info: ExportInfo,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExportModeReexportUndefined {
-  pub name: Atom,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExportModeNormalReexport {
-  pub items: Vec<NormalReexportItem>,
+  pub hidden: Option<Arc<HashSet<Atom>>>,
 }
 
 #[derive(Debug, Clone)]
