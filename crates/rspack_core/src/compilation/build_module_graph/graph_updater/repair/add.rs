@@ -56,103 +56,61 @@ impl AddTask {
       return Ok(vec![]);
     }
 
-    // reuse module if module is already added by other dependency
-    if context
-      .artifact
-      .module_graph
+    let artifact = &mut context.artifact;
+    let graph = &mut artifact.module_graph;
+    let lazy = &mut artifact.module_to_lazy_make;
+    let added = graph
       .module_graph_module_by_identifier(&module_identifier)
-      .is_some()
-    {
-      let built = context
-        .artifact
-        .module_graph
-        .module_by_identifier(&module_identifier)
-        .is_some();
-      let requested_ids = if built {
-        context
-          .artifact
-          .module_to_lazy_make
-          .requested_forwarded_ids(
-            module_identifier,
-            &dependencies,
-            &context.artifact.module_graph,
-          )
-      } else {
-        context
-          .artifact
-          .module_to_lazy_make
-          .record_pending_forwarded_ids(
-            module_identifier,
-            &dependencies,
-            &context.artifact.module_graph,
-          );
-        None
-      };
-
-      set_resolved_module(
-        &mut context.artifact.module_graph,
-        original_module_identifier,
-        dependencies,
-        module_identifier,
-      )?;
-
-      let tasks = requested_ids.map_or_else(Vec::new, |forwarded_ids| {
-        process_unlazy_dependencies(
-          &mut context.artifact.module_to_lazy_make,
-          &mut context.artifact.module_graph,
-          module_identifier,
-          forwarded_ids,
-        )
-      });
-
-      if from_unlazy && built {
-        context
-          .artifact
-          .affected_modules
-          .mark_as_add(&module_identifier);
-      }
-
-      return Ok(tasks);
+      .is_none();
+    if added {
+      let mut mgm = ModuleGraphModule::new(module_identifier);
+      mgm.set_issuer_if_unset(issuer);
+      graph.add_module_graph_module(mgm);
+      context
+        .exports_info_artifact
+        .new_exports_info(module_identifier);
+      tracing::trace!("Module added: {module_identifier}");
     }
 
-    let mut mgm = ModuleGraphModule::new(module_identifier);
-    mgm.set_issuer_if_unset(issuer);
-    context.artifact.module_graph.add_module_graph_module(mgm);
-
-    context
-      .exports_info_artifact
-      .new_exports_info(module_identifier);
-
-    context
-      .artifact
-      .module_to_lazy_make
-      .record_pending_forwarded_ids(
-        module_identifier,
-        &dependencies,
-        &context.artifact.module_graph,
-      );
+    let built = !added && graph.module_by_identifier(&module_identifier).is_some();
+    let requested = if built {
+      let ids = lazy.requested_forwarded_ids(module_identifier, &dependencies, graph);
+      if ids.is_none()
+        && module.is_none()
+        && let Some(registry) = &context.shared.registry
+      {
+        registry.remember_resolved(module_identifier);
+      }
+      ids
+    } else {
+      lazy.record_pending_forwarded_ids(module_identifier, &dependencies, graph);
+      None
+    };
 
     set_resolved_module(
-      &mut context.artifact.module_graph,
+      graph,
       original_module_identifier,
       dependencies,
       module_identifier,
     )?;
 
-    tracing::trace!("Module added: {module_identifier}");
-
-    let Some(module) = module else {
-      return Ok(Vec::new());
-    };
-    Ok(vec![Box::new(BuildTask {
-      module,
-      shared: context.shared.clone(),
-      force_build: context.force_build_modules.contains_key(&module_identifier),
-    })])
+    if added && let Some(module) = module {
+      return Ok(vec![Box::new(BuildTask {
+        module,
+        shared: context.shared.clone(),
+        force_build: context.force_build_modules.contains_key(&module_identifier),
+      })]);
+    }
+    if from_unlazy && built {
+      artifact.affected_modules.mark_as_add(&module_identifier);
+    }
+    Ok(requested.map_or_else(Vec::new, |ids| {
+      process_unlazy_dependencies(lazy, graph, module_identifier, ids)
+    }))
   }
 }
 
-fn set_resolved_module(
+pub(super) fn set_resolved_module(
   module_graph: &mut ModuleGraph,
   original_module_identifier: Option<ModuleIdentifier>,
   dependencies: Vec<DependencyRef>,

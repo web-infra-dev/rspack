@@ -74,7 +74,7 @@ impl Task<TaskContext> for BuildTask {
       module_build_cache.mark_pending(result.identifier(), build_start_time);
     }
 
-    if shared.build_issuers.is_some()
+    if shared.registry.is_some()
       && result.is::<NormalModule>()
       && result.build_result().error().is_none()
     {

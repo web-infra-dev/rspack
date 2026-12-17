@@ -89,7 +89,12 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
   }
 
   async fn receive(&mut self) -> BackgroundResult<Ctx> {
-    let completion = self.receiver.recv().await.expect("task loop owns a sender");
+    // A ready result should not consume Tokio's cooperative budget. Yielding
+    // here can leave the only graph writer queued behind its own producers.
+    let completion = match self.receiver.try_recv() {
+      Ok(completion) => completion,
+      Err(_) => self.receiver.recv().await.expect("task loop owns a sender"),
+    };
     self.pending = self.pending - 1 + completion.spawned;
     completion.result
   }

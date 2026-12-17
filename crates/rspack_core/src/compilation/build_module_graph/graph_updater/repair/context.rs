@@ -1,5 +1,6 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use dashmap::mapref::entry::Entry;
 use rspack_collections::{IdentifierDashMap, IdentifierMap};
 use rspack_fs::{IntermediateFileSystem, WritableFileSystem};
 use rspack_tasks::CURRENT_COMPILER_CONTEXT;
@@ -14,6 +15,50 @@ use crate::{
   module_graph::ModuleGraph,
 };
 
+/// Build ownership is immutable for a fresh graph. Once the writer has
+/// seen a repeated import of a fully resolved module, subsequent edges
+/// can bypass both the claim lock and lazy dependency checks.
+#[derive(Debug, Default)]
+pub(crate) struct ModuleRegistry {
+  issuers: IdentifierDashMap<Option<ModuleIdentifier>>,
+  resolved: [OnceLock<ModuleIdentifier>; 32],
+}
+
+pub(super) enum ModuleClaim {
+  New,
+  Claimed(Option<ModuleIdentifier>),
+  Resolved,
+}
+
+impl ModuleRegistry {
+  fn slot(&self, id: ModuleIdentifier) -> &OnceLock<ModuleIdentifier> {
+    &self.resolved[id.precomputed_hash() as usize % self.resolved.len()]
+  }
+
+  pub(super) fn remember_resolved(&self, id: ModuleIdentifier) {
+    // A collision just leaves the other module on the regular path.
+    self.slot(id).get_or_init(|| id);
+  }
+
+  pub(super) fn claim(
+    &self,
+    id: ModuleIdentifier,
+    issuer: Option<ModuleIdentifier>,
+  ) -> ModuleClaim {
+    if self.slot(id).get() == Some(&id) {
+      return ModuleClaim::Resolved;
+    }
+    match self.issuers.entry(id) {
+      // Another edge can reach the writer before the one that won the build.
+      Entry::Occupied(entry) => ModuleClaim::Claimed(*entry.get()),
+      Entry::Vacant(entry) => {
+        entry.insert(issuer);
+        ModuleClaim::New
+      }
+    }
+  }
+}
+
 /// Immutable inputs shared by factorization and build tasks. Only a fresh
 /// graph can deduplicate builds without consulting existing graph nodes.
 #[derive(Debug)]
@@ -21,7 +66,7 @@ pub(crate) struct SharedTaskContext {
   pub build_context: Arc<BuildContext>,
   pub dependency_factories: HashMap<DependencyType, Arc<dyn ModuleFactory>>,
   pub module_build_cache: Option<ModuleBuildCache>,
-  pub build_issuers: Option<IdentifierDashMap<Option<ModuleIdentifier>>>,
+  pub registry: Option<ModuleRegistry>,
 }
 
 #[derive(Debug)]
@@ -62,7 +107,7 @@ impl TaskContext {
       artifact,
       exports_info_artifact,
       module_executor,
-      fresh.then(IdentifierDashMap::default),
+      fresh.then(ModuleRegistry::default),
     );
     ctx.force_build_modules = force_build_modules;
     ctx
@@ -73,13 +118,13 @@ impl TaskContext {
     artifact: BuildModuleGraphArtifact,
     exports_info_artifact: ExportsInfoArtifact,
     module_executor: Option<ModuleExecutorHandle>,
-    build_issuers: Option<IdentifierDashMap<Option<ModuleIdentifier>>>,
+    registry: Option<ModuleRegistry>,
   ) -> Self {
     Self {
       shared: Arc::new(SharedTaskContext {
         dependency_factories: compilation.dependency_factories.clone(),
         module_build_cache: artifact.module_build_cache.clone(),
-        build_issuers,
+        registry,
         build_context: Arc::new(BuildContext {
           compiler_id: compilation.compiler_id(),
           compilation_id: compilation.id(),

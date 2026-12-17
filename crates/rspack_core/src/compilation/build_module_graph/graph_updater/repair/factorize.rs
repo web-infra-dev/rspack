@@ -1,9 +1,13 @@
 use std::sync::Arc;
 
-use dashmap::mapref::entry::Entry;
 use rspack_error::{Diagnostic, error};
 
-use super::{TaskContext, add::AddTask, build::BuildTask, context::SharedTaskContext};
+use super::{
+  TaskContext,
+  add::{AddTask, set_resolved_module},
+  build::BuildTask,
+  context::{ModuleClaim, SharedTaskContext},
+};
 use crate::{
   BoxModule, DependencyRef, FactorizeInfo, ImportPhase, Module, ModuleFactoryCreateData,
   ModuleIdentifier, ModuleLayer, ModuleRef, NormalModule, Resolve,
@@ -91,27 +95,25 @@ impl Task<TaskContext> for FactorizeTask {
         Outcome::Skipped
       }
       Some(module) => {
-        if let Some(issuers) = &self.shared.build_issuers
+        if let Some(registry) = &self.shared.registry
           && module.is::<NormalModule>()
         {
           let id = module.identifier();
-          // A competing edge may reach the graph writer first. All edges
-          // carry the issuer that actually started this module's build.
-          let (issuer, start_build) = match issuers.entry(id) {
-            Entry::Occupied(entry) => (*entry.get(), false),
-            Entry::Vacant(entry) => {
-              entry.insert(original_module_identifier);
-              (original_module_identifier, true)
+          match registry.claim(id, original_module_identifier) {
+            ModuleClaim::New => {
+              children.push(Box::new(BuildTask {
+                shared: self.shared,
+                module,
+                force_build: false,
+              }));
+              Outcome::Dispatched {
+                id,
+                issuer: original_module_identifier,
+              }
             }
-          };
-          if start_build {
-            children.push(Box::new(BuildTask {
-              shared: self.shared,
-              module,
-              force_build: false,
-            }));
+            ModuleClaim::Claimed(issuer) => Outcome::Dispatched { id, issuer },
+            ModuleClaim::Resolved => Outcome::Resolved(id),
           }
-          Outcome::Dispatched { id, issuer }
         } else {
           Outcome::Module(module)
         }
@@ -143,6 +145,7 @@ enum Outcome {
   Unresolved,
   Skipped,
   Module(BoxModule),
+  Resolved(ModuleIdentifier),
   Dispatched {
     id: ModuleIdentifier,
     issuer: Option<ModuleIdentifier>,
@@ -188,6 +191,13 @@ impl Task<TaskContext> for FactorizeResultTask {
 
     let module_graph = artifact.get_module_graph_mut();
     let (module_identifier, module, issuer) = match outcome {
+      Outcome::Resolved(id) => {
+        set_resolved_module(module_graph, original_module_identifier, dependencies, id)?;
+        if from_unlazy {
+          artifact.affected_modules.mark_as_add(&id);
+        }
+        return Ok(Vec::new());
+      }
       Outcome::Module(module) => (
         module.identifier(),
         Some(module),
