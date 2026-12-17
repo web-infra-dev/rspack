@@ -1,0 +1,67 @@
+```mjs title=main.mjs
+import { __webpack_require__ } from "./runtime.mjs";
+
+__webpack_require__.add({
+"./lib.cjs"
+/*!*****************!*\
+  !*** ./lib.cjs ***!
+  \*****************/
+(__unused_rspack_module, exports) {
+exports["a-b"] = 42;
+exports["a.b"] = 43;
+
+
+},
+});
+// ./index.js
+
+
+it("should read CommonJS properties by their exact names", async () => {
+  const mod = await import(/* webpackIgnore: true */ "./main.mjs");
+
+  expect(mod.value).toBe(42);
+  expect(mod.other).toBe(43);
+});
+
+const lib = __webpack_require__("./lib.cjs");
+var a_b = lib["a.b"];
+var a_b_0 = lib["a-b"];
+
+export { a_b as other, a_b_0 as value };
+
+```
+
+```mjs title=runtime.mjs
+
+var __webpack_modules__ = {};
+// The module cache
+var __webpack_module_cache__ = {};
+// The require function
+function __webpack_require__(moduleId) {
+// Check if module is in cache
+var cachedModule = __webpack_module_cache__[moduleId];
+if (cachedModule !== undefined) {
+return cachedModule.exports;
+}
+// Create a new module (and put it into the cache)
+var module = (__webpack_module_cache__[moduleId] = {
+exports: {}
+});
+// Execute the module function
+__webpack_modules__[moduleId](module, module.exports, __webpack_require__);
+
+// Return the exports of the module
+return module.exports;
+}
+// expose the modules object (__webpack_modules__)
+__webpack_require__.m = __webpack_modules__;
+
+// webpack/runtime/esm_register_module
+(() => {
+__webpack_require__.add = function registerModules(modules) { Object.assign(__webpack_require__.m, modules) }
+
+})();
+
+export { __webpack_require__ };
+
+```
