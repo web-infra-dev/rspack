@@ -330,7 +330,7 @@ async fn process_accepted_event(
     && let Some(dir) = &target.owner
     && (manager.get(dir).is_some_and(|dw| {
       let subs = dw.entry_subscribers();
-      if entry.is_symlink {
+      if entry.is_symlink || entry.is_dir {
         subs.has_file(path)
       } else {
         subs.has_explicit_file(path)

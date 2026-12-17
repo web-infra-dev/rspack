@@ -101,7 +101,7 @@ impl FileLinkTarget {
     {
       return Some(Self::Unreachable);
     }
-    Some(if crosses_unreachable_parent(hops)? {
+    Some(if unreachable_parent(hops).ok()?.is_some() {
       Self::Unreachable
     } else {
       Self::Missing
@@ -110,20 +110,22 @@ impl FileLinkTarget {
 }
 
 // A missing suffix can be watched, but normalization can also erase an unreachable `missing/..`.
-fn crosses_unreachable_parent(hops: &[InternedPath]) -> Option<bool> {
+fn unreachable_parent(hops: &[InternedPath]) -> std::io::Result<Option<InternedPath>> {
   for hop in hops {
-    let raw = hop.read_link_utf8().ok()?;
-    let parent = hop.parent()?;
-    if raw.ancestors().any(|prefix| {
-      matches!(
+    let raw = hop.read_link_utf8()?;
+    let parent = hop.parent().expect("symlink has a parent");
+    for prefix in raw.ancestors() {
+      if matches!(
         prefix.components().next_back(),
         Some(Utf8Component::ParentDir)
       ) && !parent.join(prefix).is_dir()
-    }) {
-      return Some(true);
+      {
+        let blocked = prefix.parent().expect("prefix ends in ..");
+        return Ok(Some(InternedPath::from(parent.join(blocked))));
+      }
     }
   }
-  Some(false)
+  Ok(None)
 }
 
 impl SubscriptionState {
@@ -135,10 +137,9 @@ impl SubscriptionState {
     let files = self.manager.file_link_subscribers(path);
     let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
     let mut dangling_links = Vec::new();
-    let mut changed = is_symlink
-      && batch
-        .refresh_directory_links(path, &mut dangling_links)
-        .await;
+    let mut changed = batch
+      .refresh_directory_links(path, is_symlink, &mut dangling_links)
+      .await;
     for logical in files {
       let Some(old) = self.lock_logical().files.get(&logical).cloned() else {
         continue;
@@ -202,14 +203,19 @@ impl<'a> UpdateBatch<'a> {
   async fn refresh_directory_links(
     &mut self,
     path: &InternedPath,
+    is_symlink: bool,
     dangling_links: &mut Vec<(TargetPath, LogicalPath)>,
   ) -> bool {
-    let Some(directories) = DirectoryWatcher::owner(path)
-      .and_then(|parent| self.state.manager.get(&parent))
-      .map(|dw| dw.entry_subscribers().directory_hop_logical_paths(path))
-    else {
-      return false;
-    };
+    let mut directories = Vec::new();
+    if let Some(parent) = DirectoryWatcher::owner(path)
+      && let Some(dw) = self.state.manager.get(&parent)
+    {
+      directories = dw.entry_subscribers().directory_hop_logical_paths(path);
+    }
+    // An absent directory can reappear as a symlink before it is a known hop.
+    if is_symlink && let Some(dw) = self.state.manager.get(path) {
+      directories.extend(dw.logical_directories());
+    }
     let mut updates = Vec::new();
     for logical in directories {
       let Some(old) = self.state.lock_logical().directories.get(&logical).cloned() else {
@@ -218,7 +224,7 @@ impl<'a> UpdateBatch<'a> {
       if !old.hops().iter().any(|hop| hop.same_spelling_as(&logical)) {
         continue;
       }
-      let Some(new) = self.resolve_directory_link(&logical, path).await else {
+      let Some(new) = self.resolve_directory_link(&logical).await else {
         continue;
       };
       if new.hops() != old.hops() || new.target(&logical) != old.target(&logical) {
@@ -247,23 +253,24 @@ impl<'a> UpdateBatch<'a> {
     true
   }
 
-  async fn resolve_directory_link(
-    &mut self,
-    logical: &LogicalPath,
-    changed_hop: &InternedPath,
-  ) -> Option<Resolution> {
+  async fn resolve_directory_link(&mut self, logical: &LogicalPath) -> Option<Resolution> {
     let resolved = self.resolver.as_mut()?.resolve(logical.as_interned());
     let (_, hops) = resolved.split_first()?;
-    // The link can disappear between the event's lstat and resolution.
-    if !hops.contains(changed_hop) {
+    // An intermediate hop can become a real directory. The subscribed link must still exist.
+    if !hops.contains(logical.as_interned()) {
       return None;
     }
-    let include_target = logical.as_path().is_dir() || !crosses_unreachable_parent(hops)?;
-    Some(
-      self
-        .filter_targets(logical, true, &resolved, include_target)
-        .await,
-    )
+    if !logical.as_path().is_dir()
+      && let Some(blocked) = unreachable_parent(hops).ok()?
+    {
+      // Watch the missing component of `build/../A` until traversal is possible.
+      let mut pending = resolved.to_vec();
+      if !hops.contains(&blocked) {
+        pending.push(blocked);
+      }
+      return Some(self.filter_targets(logical, true, &pending, false).await);
+    }
+    Some(self.filter_targets(logical, true, &resolved, true).await)
   }
 
   async fn resolve_file_link(
