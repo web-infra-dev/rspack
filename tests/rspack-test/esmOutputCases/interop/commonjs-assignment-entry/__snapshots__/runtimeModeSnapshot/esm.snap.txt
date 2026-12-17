@@ -1,0 +1,123 @@
+```mjs title=forwarded.mjs
+import { rspackRequire, moduleFactories, compatGetDefaultExport } from "./runtime.mjs";
+moduleFactories.add({
+"./forwarded.cjs"
+/*!***********************!*\
+  !*** ./forwarded.cjs ***!
+  \***********************/
+(module) {
+module.exports = rspackRequire(/*! ./value.cjs */ "./value.cjs");
+
+
+},
+"./value.cjs"
+/*!*******************!*\
+  !*** ./value.cjs ***!
+  \*******************/
+(module) {
+module.exports = 44;
+
+
+},
+});
+const forwarded = rspackRequire("./forwarded.cjs");
+var forwarded_default = /*#__PURE__*/compatGetDefaultExport(forwarded);
+var forwarded_default_0 = forwarded_default();
+
+export default forwarded_default_0;
+
+```
+
+```mjs title=main.mjs
+import { rspackRequire, moduleFactories, compatGetDefaultExport, nodeModuleDecorator } from "./runtime.mjs";
+moduleFactories.add({
+"./index.js"
+/*!******************!*\
+  !*** ./index.js ***!
+  \******************/
+(module) {
+/* module decorator */ module = nodeModuleDecorator(module);
+function assign(target) {
+  target.exports = 42;
+}
+assign(module);
+
+it("should expose a whole CommonJS assignment as the entry default", async () => {
+  const mod = await import(/* webpackIgnore: true */ "./main.mjs");
+
+  expect(mod.default).toBe(42);
+});
+
+it("should keep named exports alongside a replaced CommonJS object", async () => {
+  const mixed = await import(/* webpackIgnore: true */ "./mixed.mjs");
+  const forwarded = await import(/* webpackIgnore: true */ "./forwarded.mjs");
+
+  expect(mixed.default.value).toBe(42);
+  expect(mixed.other).toBe(43);
+  expect(mixed.default.other).toBe(mixed.other);
+  expect(forwarded.default).toBe(44);
+});
+
+it("should leave a read-only script without library exports", async () => {
+  const reads = await import(/* webpackIgnore: true */ "./reads.mjs");
+
+  expect(Object.keys(reads)).toEqual([]);
+});
+
+
+},
+});
+const index = rspackRequire("./index.js");
+var index_default = /*#__PURE__*/compatGetDefaultExport(index);
+var index_default_0 = index_default();
+
+export default index_default_0;
+
+```
+
+```mjs title=mixed.mjs
+import { rspackRequire, moduleFactories, compatGetDefaultExport } from "./runtime.mjs";
+moduleFactories.add({
+"./mixed.cjs"
+/*!*******************!*\
+  !*** ./mixed.cjs ***!
+  \*******************/
+(module) {
+module.exports = { value: 42 };
+module.exports.other = 43;
+
+
+},
+});
+const mixed = rspackRequire("./mixed.cjs");
+var mixed_default = /*#__PURE__*/compatGetDefaultExport(mixed);
+var mixed_default_0 = mixed_default();
+var other = mixed.other;
+
+export { other };
+export default mixed_default_0;
+
+```
+
+```mjs title=reads.mjs
+import { rspackRequire, moduleFactories, nodeModuleDecorator } from "./runtime.mjs";
+moduleFactories.add({
+"./reads.js"
+/*!******************!*\
+  !*** ./reads.js ***!
+  \******************/
+(module, exports) {
+/* module decorator */ module = nodeModuleDecorator(module);
+void this;
+void exports;
+void module;
+void module.exports;
+
+
+},
+});
+rspackRequire("./reads.js");
+
+export {};
+
+```

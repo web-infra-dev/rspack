@@ -11,9 +11,11 @@ module.exports = 42;
 
 },
 });
-rspackRequire("./foo.cjs");
+const foo = rspackRequire("./foo.cjs");
+var foo_default = /*#__PURE__*/compatGetDefaultExport(foo);
+var foo_default_0 = foo_default();
 
-export {};
+export default foo_default_0;
 
 ```
 
@@ -28,14 +30,16 @@ it('should re-export a CommonJS default from another entry', async () => {
   const { value } = await import(
     /* webpackIgnore: true */ './main.mjs'
   );
+  const foo = await import(/* webpackIgnore: true */ './foo.mjs');
   expect(value).toBe(42);
+  expect(foo.default).toBe(value);
 });
 
-const foo = rspackRequire("./foo.cjs");
-var foo_default = /*#__PURE__*/compatGetDefaultExport(foo);
-var foo_default_0 = foo_default();
+const foo_0 = rspackRequire("./foo.cjs");
+var foo_0_default = /*#__PURE__*/compatGetDefaultExport(foo_0);
+var foo_0_default_0 = foo_0_default();
 
-export { foo_default_0 as value };
+export { foo_0_default_0 as value };
 
 ```
 

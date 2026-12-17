@@ -177,6 +177,9 @@ fn handle_assign_export(
   if remaining.first().is_some_and(|name| name == "__proto__") || parser.is_detached_code() {
     parser.disable_common_js_exports_this_free();
   }
+  if remaining.is_empty() && base.is_module_exports() {
+    parser.build_info.may_replace_commonjs_exports = true;
+  }
   let assign_span = assign_expr.span(parser.ast.ast);
   if (remaining.is_empty() || remaining.first().is_some_and(|i| i != "__esModule"))
     && let Some((arg, ids)) = parse_require_call(parser, assign_expr.right(parser.ast.ast))
@@ -467,6 +470,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
       let decorator = if parser.is_esm {
         RuntimeGlobals::ESM_MODULE_DECORATOR
       } else {
+        // A helper receiving the module object can replace its exports.
+        if parser.active_synthetic_ast.is_none()
+          && parser
+            .current_argument
+            .is_some_and(|arg| arg.span(parser.ast.ast) == span)
+        {
+          parser.build_info.may_replace_commonjs_exports = true;
+        }
         RuntimeGlobals::NODE_MODULE_DECORATOR
       };
       parser.bailout();
