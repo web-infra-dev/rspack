@@ -1,25 +1,23 @@
 ```mjs title=main.mjs
-import { rspackRequire, compatGetDefaultExport } from "./runtime.mjs";
-import * as __rspack_external_fs from "fs";
+import { ns as external_fs_promises_namespaceObject } from "./shared.mjs";
 
-// fs-promises
-
-
-var external_fs_promises_default = /*#__PURE__*/compatGetDefaultExport(__rspack_external_fs.promises);// ./index.js
+// ./index.js
 
 
 
-it("should re-export external property expressions through local bindings", async () => {
+const result = external_fs_promises_namespaceObject;
+
+it("should reuse an external property binding across chunks", async () => {
   const mod = await import(/* webpackIgnore: true */ "./main.mjs");
-
   const fs = await import(/* webpackIgnore: true */ "node:fs");
+
   expect(mod.promises).toBe(fs.promises);
   expect(mod.ns).toBe(fs.promises);
+  expect(mod.result).toBe(fs.promises);
 });
 
-var ns = __rspack_external_fs.promises;
-var promises = external_fs_promises_default.a;
-export { ns, promises };
+export { result };
+export { ns, promises } from "./shared.mjs";
 
 ```
 
@@ -54,5 +52,21 @@ var definePropertyGetters = (exports, getters, values) => {
 // rspack/runtime/has_own_property
 var hasOwnProperty = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj, prop));
 
+
+```
+
+```mjs title=shared.mjs
+import { rspackRequire, compatGetDefaultExport } from "./runtime.mjs";
+import * as __rspack_external_fs from "fs";
+
+// fs-promises
+var external_fs_promises_namespaceObject = __rspack_external_fs.promises;
+
+var external_fs_promises_default = /*#__PURE__*/compatGetDefaultExport(external_fs_promises_namespaceObject);// ./lib.js
+
+
+
+var promises = external_fs_promises_default.a;
+export { external_fs_promises_namespaceObject as ns, promises };
 
 ```

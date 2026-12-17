@@ -1404,7 +1404,30 @@ var {} = {{}};
           && namespace_export_symbol.len() > NAMESPACE_OBJECT_EXPORT.len()
         {
           let name: Atom = Atom::from(&namespace_export_symbol[NAMESPACE_OBJECT_EXPORT.len()..]);
-          name_allocator.insert(name.clone());
+          // A property-selected external may register an expression as its namespace.
+          // Give it one local in the provider, shared by entry exports and chunk imports.
+          let name = if let Some(local) = concate_info.internal_names.get(&name) {
+            local.clone()
+          } else if module_graph
+            .module_by_identifier(id)
+            .and_then(|m| m.downcast_ref::<ExternalModule>())
+            .and_then(ExternalModule::try_get_request)
+            .is_some_and(|request| request.has_rest())
+          {
+            let local = name_allocator.find_new_name(
+              "namespaceObject",
+              concatenation_context.module_identifier(id),
+            );
+            concate_info
+              .source
+              .as_mut()
+              .expect("should have external source")
+              .insert(0, format!("var {local} = {name};"), None);
+            local
+          } else {
+            name_allocator.insert(name.clone());
+            name
+          };
           concate_info
             .internal_names
             .insert(namespace_export_symbol.clone(), name);
@@ -2144,18 +2167,8 @@ var {} = {{}};
                 }
               }
               ModuleInfo::Concatenated(info) => {
-                // A namespace backed by a property-selected external and a
-                // default interop accessor both denote expressions, not locals.
-                let symbol = &symbol_binding.symbol;
-                let is_external_property = info.namespace_object_name.as_ref() == Some(symbol)
-                  && module_graph
-                    .module_by_identifier(&symbol_binding.module)
-                    .and_then(|m| m.downcast_ref::<ExternalModule>())
-                    .and_then(ExternalModule::try_get_request)
-                    .is_some_and(|request| request.has_rest());
                 let local_name = if symbol_binding.ids.is_empty()
-                  && info.interop_default_access_name.as_ref() != Some(symbol)
-                  && !is_external_property
+                  && info.interop_default_access_name.as_ref() != Some(&symbol_binding.symbol)
                 {
                   symbol_binding.symbol
                 } else {
@@ -3285,16 +3298,13 @@ var {} = {{}};
         )))),
         None => Some(Ref::Inline("/* unused export */ undefined".into())),
       },
-      ConcatenationBindingTarget::Raw(symbol) => {
-        let info = module_to_info_map[&info_id].as_concatenated();
-        let name = info.get_internal_name(&symbol).unwrap_or(&symbol);
-        Some(Ref::Symbol(SymbolRef::new(
-          info_id,
-          name.clone(),
-          export_name[1..].to_vec(),
-          Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
-        )))
-      }
+      // Import deconfliction already writes the final local into the raw export map.
+      ConcatenationBindingTarget::Raw(symbol) => Some(Ref::Symbol(SymbolRef::new(
+        info_id,
+        symbol,
+        export_name[1..].to_vec(),
+        Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
+      ))),
       ConcatenationBindingTarget::Inlined(used_name) => {
         let UsedName::Inlined(inlined) = used_name else {
           unreachable!("inlined binding plan should contain an inlined used name")

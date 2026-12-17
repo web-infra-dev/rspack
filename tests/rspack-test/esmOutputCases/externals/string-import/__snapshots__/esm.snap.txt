@@ -2,25 +2,26 @@
 // ./data.js
 const value = 42;
 
+const external_data_mjs_a_b = 100;
 
-export { value as "a-b" };
+export { external_data_mjs_a_b, value as "a-b" };
 
 ```
 
 ```mjs title=main.mjs
-import { "a-b" as external_data_mjs_a_b } from "./data.mjs";
+import { "a-b" as external_data_mjs_a_b, external_data_mjs_a_b as external_data_mjs_external_data_mjs_a_b } from "./data.mjs";
 
 // data
 
 // ./index.js
 
 
-const result = external_data_mjs_a_b + 1;
+const result = [external_data_mjs_a_b, external_data_mjs_external_data_mjs_a_b];
 
-it("should bind a string-named external import to a valid local", async () => {
+it("should keep a string import distinct from an export named like its alias", async () => {
   const mod = await import(/* webpackIgnore: true */ "./main.mjs");
 
-  expect(mod.result).toBe(43);
+  expect(mod.result).toEqual([42, 100]);
 });
 
 export { result };
