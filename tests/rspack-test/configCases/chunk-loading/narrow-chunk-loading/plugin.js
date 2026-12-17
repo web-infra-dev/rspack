@@ -1,2 +1,3 @@
+import "./style.css";
 import "./mixed.css";
-export const value = ["plugin", require("./heavy"), require("./mixed"), require("./direct")].join("-");
+export const value = ["plugin", require("./heavy"), require("./direct")].join("-");

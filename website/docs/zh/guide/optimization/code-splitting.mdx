@@ -49,14 +49,6 @@ console.log('bar.js');
 
 例如，父 chunk 包含 `shared.js`，并动态导入同样依赖 `shared.js` 的子 chunk，子 chunk 可以复用父级模块。带相同 `webpackChunkName` 的 import 可能在遍历后期才向父 chunk 加入模块，Rspack 也会更新后代的可用模块信息。如果另有一条路径能在未加载 `shared.js` 时到达子 chunk，子 chunk 就必须保留副本。独立入口与 worker 保持各自的加载边界。
 
-### 共享 chunk 名称的动态导入
-
-在生产构建中，两个 `import()` 即使指定了相同的 [`rspackChunkName`](/api/runtime-api/module-methods#rspackchunkname) 或 `webpackChunkName`，也可以请求不同的文件。例如，两个调用都会加载 `editor.js`，但只有一个需要 `splitChunks` 拆出的图表库 `charts.js`，另一个就可以跳过 `charts.js`。模块的分包结果保持不变。此时如果在导入完成后查看 `__webpack_modules__`，被跳过的 chunk 中的模块工厂可能还未注册。
-
-Rspack 会保留包含 CSS 的 chunk。[弱引用导入](/api/runtime-api/module-methods#rspackmode)不会发起网络请求，因此 Rspack 也会保留弱引用的目标模块及其同步依赖。如果导入的模块或其同步依赖中还有动态导入，Rspack 会加载完整的 chunk 组，确保嵌套导入仍能复用父级模块。
-
-这项优化适用于 `array-push` 和 `commonjs` 两种 [chunk 格式](/config/output#outputchunkformat)。原生 ES 模块输出和启用模块热替换的构建沿用原有的加载方式。
-
 ## 分割入口起点（entry point）
 
 这是最简单直观分离代码的方式。但这种方式需要我们手动对 Rspack 进行配置。我们来看看如何从通过多个入口起点分割出多个 Chunk 。
