@@ -88,7 +88,6 @@ const cases: {
   {
     devtool: [
       { type: 'css', use: 'source-map' },
-      // @ts-expect-error CSS rejects eval in TypeScript and ignores it at runtime.
       { type: 'css', use: 'eval' },
       { type: 'all', use: 'eval-source-map' },
     ],
