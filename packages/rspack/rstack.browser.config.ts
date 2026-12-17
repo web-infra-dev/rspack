@@ -163,6 +163,10 @@ define.lib({
             /src[/\\]builtin-plugin[/\\]lazy-compilation[/\\]middleware\.ts/,
             path.resolve('./src/browser/middleware.ts'),
           ),
+          new rspack.NormalModuleReplacementPlugin(
+            /src[/\\]util[/\\]v8Serializer\.ts/,
+            path.resolve('./src/browser/v8Serializer.ts'),
+          ),
         );
       },
     ],
