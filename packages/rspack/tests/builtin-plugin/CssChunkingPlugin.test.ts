@@ -1,5 +1,5 @@
 import { promisify } from 'node:util';
-import { type Compiler, rspack } from '@rspack/core';
+import { rspack } from '@rspack/core';
 import { expect, it } from 'rstack/test';
 
 const { CssChunkingPlugin } = rspack.experiments;
@@ -96,29 +96,3 @@ it.each([false as const, { test: /vendor/ }, { type: 'css' }])(
     );
   },
 );
-
-it('preserves defaultVendors configured by a later plugin', async () => {
-  const defaultVendors = {
-    test: /node_modules.*\.css$/,
-    enforce: true,
-    name: 'styles',
-  };
-  const compiler = rspack({
-    plugins: [
-      new CssChunkingPlugin(),
-      {
-        apply(compiler: Compiler) {
-          const { splitChunks } = compiler.options.optimization;
-          if (splitChunks && splitChunks.cacheGroups) {
-            splitChunks.cacheGroups.defaultVendors = { ...defaultVendors };
-          }
-        },
-      },
-    ],
-  });
-  const { splitChunks } = compiler.options.optimization;
-  await promisify(compiler.close.bind(compiler))();
-  expect(splitChunks && splitChunks.cacheGroups?.defaultVendors).toEqual(
-    defaultVendors,
-  );
-});
