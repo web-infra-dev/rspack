@@ -242,8 +242,8 @@ async fn run_loaders_impl<Context: Send>(
   if let Some(plugin) = cx.plugin.clone() {
     plugin.before_all(cx).await?;
   }
-  let resource = cx.resource().to_owned();
-  let resource = resource.as_str();
+  let resource_data = Arc::clone(&cx.resource_data);
+  let resource = resource_data.resource();
   loop {
     match cx.state {
       State::Init => {
