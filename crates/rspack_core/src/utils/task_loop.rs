@@ -16,16 +16,10 @@ use tokio::{
 };
 use tracing::Instrument;
 
+/// Result returned by task
+///
+/// The success value will contain the tasks that should run next
 pub type TaskResult<Ctx> = Result<Vec<Box<dyn Task<Ctx>>>>;
-
-// Amortize spawning over a few sibling requests without serializing all the
-// CPU work of a large import list on a single Tokio worker.
-type Batch<Ctx> = SmallVec<[Box<dyn Task<Ctx>>; 4]>;
-
-/// A background task publishes at most one result for the graph writer.
-pub type BackgroundResult<Ctx> = Result<Option<Box<dyn Task<Ctx>>>>;
-/// The worker can continue with one background task after publishing its result.
-pub type Continuation<Ctx> = Option<Box<dyn Task<Ctx>>>;
 
 /// Task type
 pub enum TaskType {
@@ -51,8 +45,9 @@ pub trait Task<Ctx>: Debug + Send + Any {
     unreachable!();
   }
 
-  /// The writer receives this result before any result from `next`.
-  async fn background_run(self: Box<Self>, _next: &mut Continuation<Ctx>) -> BackgroundResult<Ctx> {
+  /// A trailing background task may continue on the same worker once the
+  /// preceding tasks have been queued for the main loop.
+  async fn background_run(self: Box<Self>) -> TaskResult<Ctx> {
     unreachable!();
   }
 }
@@ -64,7 +59,8 @@ impl<Ctx: 'static> dyn Task<Ctx> {
 }
 
 struct Completion<Ctx> {
-  result: BackgroundResult<Ctx>,
+  result: TaskResult<Ctx>,
+  // Count the whole chain once, even if it publishes multiple results.
   finished: bool,
 }
 
@@ -73,7 +69,11 @@ struct Workers<Ctx> {
   cancelled: AtomicBool,
 }
 
+const MAX_BATCH_SIZE: usize = 4;
+type Batch<Ctx> = SmallVec<[Box<dyn Task<Ctx>>; MAX_BATCH_SIZE]>;
+
 struct TaskLoop<Ctx> {
+  batch_threshold: usize,
   workers: Arc<Workers<Ctx>>,
   receiver: UnboundedReceiver<Completion<Ctx>>,
   pending: usize,
@@ -83,6 +83,9 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
   fn new() -> Self {
     let (sender, receiver) = mpsc::unbounded_channel();
     Self {
+      batch_threshold: tokio::runtime::Handle::try_current()
+        .map_or(1, |handle| handle.metrics().num_workers())
+        * MAX_BATCH_SIZE,
       workers: Arc::new(Workers {
         sender,
         cancelled: AtomicBool::new(false),
@@ -92,7 +95,7 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
     }
   }
 
-  async fn receive(&mut self) -> BackgroundResult<Ctx> {
+  async fn receive(&mut self) -> TaskResult<Ctx> {
     // A ready result should not consume Tokio's cooperative budget. Yielding
     // here can leave the only graph writer queued behind its own producers.
     let completion = match self.receiver.try_recv() {
@@ -105,32 +108,32 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
     completion.result
   }
 
-  async fn run(&mut self, ctx: &mut Ctx, tasks: Vec<Box<dyn Task<Ctx>>>) -> Result<()> {
+  async fn run(&mut self, ctx: &mut Ctx, mut ready: Vec<Box<dyn Task<Ctx>>>) -> Result<()> {
     // The channel already orders worker results. Only locally generated
     // main tasks need a stack, to finish each chain before the next result.
     let mut stack = Vec::new();
-    self.schedule(tasks, &mut stack);
-    while !stack.is_empty() || self.pending > 0 {
-      let next = if stack.is_empty() {
+    loop {
+      self.schedule(ready, &mut stack);
+      ready = if let Some(task) = stack.pop() {
+        task.main_run(ctx).await?
+      } else if self.pending > 0 {
         self.receive().await?
       } else {
-        stack.pop()
+        return Ok(());
       };
-      let Some(task) = next else { continue };
-      debug_assert!(matches!(task.get_task_type(), TaskType::Main));
-      self.schedule(task.main_run(ctx).await?, &mut stack);
     }
-    Ok(())
   }
 
   fn schedule(&mut self, tasks: Vec<Box<dyn Task<Ctx>>>, stack: &mut Vec<Box<dyn Task<Ctx>>>) {
+    // A batch polls synchronous work serially. Keep siblings independent
+    // until there is at least a full batch of outstanding work per worker.
     let mut batch = Batch::new();
     for task in tasks.into_iter().rev() {
       match task.get_task_type() {
         TaskType::Main => stack.push(task),
         TaskType::Background => {
           batch.push(task);
-          if batch.len() == batch.inline_size() {
+          if self.pending < self.batch_threshold || batch.len() == MAX_BATCH_SIZE {
             self.spawn(std::mem::take(&mut batch));
           }
         }
@@ -146,8 +149,6 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
     let workers = self.workers.clone();
     rspack_tasks::spawn_in_compiler_context(task::unconstrained(
       async move {
-        // Each chain publishes its own results immediately. A sibling can
-        // wait for a loader without holding back the rest of the batch.
         if batch.len() == 1 {
           run_worker(batch.pop().expect("one task"), &workers).await;
         } else {
@@ -159,19 +160,19 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
   }
 }
 
+// Continue a trailing background task on the same worker. Publish preceding
+// tasks first so a factorization always reaches the writer before its build.
 async fn run_worker<Ctx: 'static>(mut task: Box<dyn Task<Ctx>>, workers: &Workers<Ctx>) {
   loop {
-    let mut next = None;
-    let result = if workers.cancelled.load(Ordering::Acquire) {
-      Ok(None)
+    let mut result = if workers.cancelled.load(Ordering::Acquire) {
+      Ok(Vec::new())
     } else {
-      task.background_run(&mut next).await
+      task.background_run().await
     };
-    if result.is_err() {
-      next = None;
-    }
-    // Count the whole chain once. Queue the edge before its build can
-    // publish a result, so the writer always sees the edge first.
+    let next = result
+      .as_mut()
+      .ok()
+      .and_then(|tasks| tasks.pop_if(|task| matches!(task.get_task_type(), TaskType::Background)));
     let completion = Completion {
       result,
       finished: next.is_none(),
@@ -180,7 +181,6 @@ async fn run_worker<Ctx: 'static>(mut task: Box<dyn Task<Ctx>>, workers: &Worker
       return;
     }
     let Some(next) = next else { return };
-    debug_assert!(matches!(next.get_task_type(), TaskType::Background));
     task = next;
   }
 }
@@ -252,15 +252,12 @@ mod test {
     fn get_task_type(&self) -> TaskType {
       TaskType::Background
     }
-    async fn background_run(
-      self: Box<Self>,
-      _next: &mut Continuation<Context>,
-    ) -> BackgroundResult<Context> {
+    async fn background_run(self: Box<Self>) -> TaskResult<Context> {
       tokio::time::sleep(std::time::Duration::from_millis(10)).await;
       if self.async_return_error {
         Err(error!("throw async error"))
       } else {
-        Ok(Some(Box::new(SyncTask)))
+        Ok(vec![Box::new(SyncTask)])
       }
     }
   }

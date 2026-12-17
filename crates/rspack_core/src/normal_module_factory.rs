@@ -1,10 +1,9 @@
 use std::{
   borrow::Cow,
-  sync::{Arc, LazyLock, OnceLock, UniqueArc},
+  sync::{Arc, LazyLock, UniqueArc},
 };
 
 use memchr::{memchr, memmem, memrchr};
-use rspack_collections::IdentifierDashSet;
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
 use rspack_loader_runner::{
@@ -58,52 +57,6 @@ pub struct NormalModuleFactoryHooks {
   // should move to ResolverFactory?
   pub resolve_loader: NormalModuleFactoryResolveLoaderHook,
   pub after_factorize: NormalModuleFactoryAfterFactorizeHook,
-  reusable_module_taps: Vec<fn(&NormalModuleCreateData) -> bool>,
-}
-
-impl NormalModuleFactoryHooks {
-  /// Opt in only for taps that leave the module identifier and dependency
-  /// tracking unchanged when the graph already owns the target. A tap
-  /// that could mark the module side-effect-free must decline reuse.
-  pub fn tap_reusable_module(
-    &mut self,
-    tap: impl NormalModuleFactoryModule + Send + Sync + 'static,
-    can_skip: fn(&NormalModuleCreateData) -> bool,
-  ) {
-    self.module.tap(tap);
-    self.reusable_module_taps.push(can_skip);
-  }
-
-  fn can_reuse(&self, data: &NormalModuleCreateData) -> bool {
-    self.after_factorize.is_empty()
-      && self.module.tap_stages().len() == self.reusable_module_taps.len()
-      && self.reusable_module_taps.iter().all(|check| check(data))
-  }
-}
-
-/// Tracks normal module builds within a fresh graph.
-#[derive(Debug, Default)]
-pub(crate) struct ModuleRegistry {
-  claimed: IdentifierDashSet,
-  resolved: [OnceLock<ModuleIdentifier>; 32],
-}
-
-impl ModuleRegistry {
-  pub(crate) fn try_claim(&self, id: ModuleIdentifier) -> bool {
-    self.claimed.insert(id)
-  }
-
-  fn slot(&self, id: ModuleIdentifier) -> &OnceLock<ModuleIdentifier> {
-    &self.resolved[id.precomputed_hash() as usize % self.resolved.len()]
-  }
-
-  pub(crate) fn remember_resolved(&self, id: ModuleIdentifier) {
-    self.slot(id).get_or_init(|| id);
-  }
-
-  pub(crate) fn is_resolved(&self, id: ModuleIdentifier) -> bool {
-    self.slot(id).get() == Some(&id)
-  }
 }
 
 #[derive(Debug)]
@@ -113,38 +66,15 @@ pub struct NormalModuleFactory {
   plugin_driver: SharedPluginDriver,
 }
 
-pub(crate) enum Factorized {
-  Created(Option<BoxModule>),
-  Resolved(ModuleIdentifier),
-  Claimed(ModuleIdentifier),
-}
-
 #[async_trait::async_trait]
 impl ModuleFactory for NormalModuleFactory {
-  fn as_normal_module_factory(&self) -> Option<&Self> {
-    Some(self)
-  }
-
   async fn create(&self, data: &mut ModuleFactoryCreateData) -> Result<ModuleFactoryResult> {
-    let Factorized::Created(module) = self.create_with_reuse(data, None).await? else {
-      unreachable!("only graph factorization can reuse a module");
-    };
-    Ok(ModuleFactoryResult { module })
-  }
-}
-
-impl NormalModuleFactory {
-  pub(crate) async fn create_with_reuse(
-    &self,
-    data: &mut ModuleFactoryCreateData,
-    reuse: Option<&ModuleRegistry>,
-  ) -> Result<Factorized> {
     if let Some(before_resolve_data) = self.before_resolve(data).await? {
-      return Ok(Factorized::Created(before_resolve_data.module));
+      return Ok(before_resolve_data);
     }
-    let mut factory_result = self.factorize(data, reuse).await?;
+    let mut factory_result = self.factorize(data).await?;
 
-    if let Factorized::Created(Some(module)) = &mut factory_result {
+    if let Some(module) = &mut factory_result.module {
       self
         .plugin_driver
         .normal_module_factory_hooks
@@ -208,8 +138,7 @@ impl NormalModuleFactory {
   async fn resolve_normal_module(
     &self,
     data: &mut ModuleFactoryCreateData,
-    reuse: Option<&ModuleRegistry>,
-  ) -> Result<Factorized> {
+  ) -> Result<Option<ModuleFactoryResult>> {
     let dependency = data.dependencies[0]
       .as_module_dependency()
       .expect("should be module dependency");
@@ -225,7 +154,7 @@ impl NormalModuleFactory {
     let context = data.context.clone();
 
     let plugin_driver = &self.plugin_driver;
-    let loader_resolver = std::cell::LazyCell::new(|| self.get_loader_resolver());
+    let loader_resolver = self.get_loader_resolver();
 
     let mut match_resource_data = None;
     let mut match_module_type = None;
@@ -414,7 +343,7 @@ module.exports = "data:,";
               side_effect_free: Some(true),
             });
 
-            return Ok(Factorized::Created(Some(raw_module)));
+            return Ok(Some(ModuleFactoryResult::new_with_module(raw_module)));
           }
           Err(err) => return Err(err),
         }
@@ -678,7 +607,7 @@ module.exports = "data:,";
       {
         // ignored
         // See https://github.com/webpack/webpack/blob/6be4065ade1e252c1d8dcba4af0f43e32af1bdc1/lib/NormalModuleFactory.js#L301
-        return Ok(Factorized::Created(None));
+        return Ok(Some(ModuleFactoryResult::default()));
       }
 
       create_data
@@ -693,32 +622,6 @@ module.exports = "data:,";
     {
       module
     } else {
-      // Both request and resource can be rewritten by the preceding hooks.
-      // Use exactly the id NormalModule would construct from their result.
-      if let Some(reuse) = reuse
-        && !create_data.raw_request.starts_with('.')
-        && plugin_driver
-          .normal_module_factory_hooks
-          .can_reuse(&create_data)
-      {
-        let id = ModuleIdentifier::from(
-          NormalModule::create_id(
-            &resolved_module_type,
-            resolved_module_layer.as_ref(),
-            &create_data.request,
-            dependency_phase,
-          )
-          .as_ref(),
-        );
-        if reuse.is_resolved(id) {
-          return Ok(Factorized::Resolved(id));
-        }
-        // A worker already owns the build, but the writer may still need
-        // this edge for lazy re-exports.
-        if reuse.claimed.contains(&id) {
-          return Ok(Factorized::Claimed(id));
-        }
-      }
       NormalModule::new(
         create_data.request.clone(),
         create_data.user_request.clone(),
@@ -745,7 +648,7 @@ module.exports = "data:,";
       .call(data, &create_data, &mut module)
       .await?;
 
-    Ok(Factorized::Created(Some(module)))
+    Ok(Some(ModuleFactoryResult::new_with_module(module)))
   }
 
   async fn match_rule_effects(
@@ -768,11 +671,7 @@ module.exports = "data:,";
     Ok(effect_indices)
   }
 
-  async fn factorize(
-    &self,
-    data: &mut ModuleFactoryCreateData,
-    reuse: Option<&ModuleRegistry>,
-  ) -> Result<Factorized> {
+  async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<ModuleFactoryResult> {
     if let Some(result) = self
       .plugin_driver
       .normal_module_factory_hooks
@@ -780,7 +679,7 @@ module.exports = "data:,";
       .call(data)
       .await?
     {
-      return Ok(Factorized::Created(Some(result)));
+      return Ok(ModuleFactoryResult::new_with_module(result));
     }
 
     if let Some(result) = self
@@ -791,10 +690,16 @@ module.exports = "data:,";
       .await?
     {
       let NormalModuleFactoryResolveResult::Module(result) = result;
-      return Ok(Factorized::Created(Some(result)));
+      return Ok(ModuleFactoryResult::new_with_module(result));
     }
 
-    self.resolve_normal_module(data, reuse).await
+    if let Some(result) = self.resolve_normal_module(data).await? {
+      return Ok(result);
+    }
+
+    Err(error!(
+      "Failed to factorize module, neither hook nor factorize method returns"
+    ))
   }
 }
 

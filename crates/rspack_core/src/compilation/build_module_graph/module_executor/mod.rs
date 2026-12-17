@@ -140,8 +140,6 @@ impl ModuleExecutor {
         self.make_artifact.steal(),
         self.exports_info_artifact.steal(),
         Some(handle),
-        // The executor tracks each AddTask and ProcessDependenciesTask.
-        None,
       ),
       tracker: Default::default(),
       entries: std::mem::take(&mut self.entries),

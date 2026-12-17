@@ -1,25 +1,26 @@
 use std::sync::Arc;
 
-use rspack_error::{Diagnostic, error};
+use rspack_error::Diagnostic;
+use rspack_sources::BoxSource;
 
-use super::{
-  TaskContext,
-  add::{AddTask, set_resolved_module},
-  build::BuildTask,
-  context::SharedTaskContext,
-};
+use super::{TaskContext, add::AddTask, build::BuildTask, context::WorkerBuilds};
 use crate::{
-  BoxModule, DependencyRef, FactorizeInfo, ImportPhase, Module, ModuleFactoryCreateData,
-  ModuleIdentifier, ModuleLayer, ModuleRef, NormalModule, Resolve,
+  BoxModule, BuildContext, Context, DependencyRef, FactorizeInfo, ImportPhase, ModuleFactory,
+  ModuleFactoryCreateData, ModuleIdentifier, ModuleLayer, NormalModule, Resolve,
   dependency::DependencyType,
-  normal_module_factory::Factorized,
-  utils::task_loop::{BackgroundResult, Continuation, Task, TaskResult, TaskType},
+  module_graph::ModuleGraphModule,
+  utils::task_loop::{Task, TaskResult, TaskType},
 };
 
 #[derive(Debug)]
 pub struct FactorizeTask {
-  pub(crate) shared: Arc<SharedTaskContext>,
-  pub parent: Option<ModuleRef>,
+  pub(crate) worker_builds: Option<Arc<WorkerBuilds>>,
+  pub build_context: Arc<BuildContext>,
+  pub module_factory: Arc<dyn ModuleFactory>,
+  pub original_module_identifier: Option<ModuleIdentifier>,
+  pub original_module_source: Option<BoxSource>,
+  pub original_module_context: Option<Context>,
+  pub issuer: Option<Box<str>>,
   pub issuer_layer: Option<ModuleLayer>,
   pub dependencies: Vec<DependencyRef>,
   pub resolve_options: Option<Arc<Resolve>>,
@@ -31,55 +32,27 @@ impl Task<TaskContext> for FactorizeTask {
   fn get_task_type(&self) -> TaskType {
     TaskType::Background
   }
-  async fn background_run(
-    self: Box<Self>,
-    next: &mut Continuation<TaskContext>,
-  ) -> BackgroundResult<TaskContext> {
-    let parent = self.parent.as_ref();
-    let original_module_identifier = parent.map(|m| m.identifier());
-    let normal_parent = parent.and_then(|m| m.downcast_ref::<NormalModule>());
+  async fn background_run(self: Box<Self>) -> TaskResult<TaskContext> {
     // Error and result are not mutually exclusive in webpack module factorization.
     // Rspack puts results that need to be shared in both error and ok in [ModuleFactoryCreateData].
     let mut create_data = ModuleFactoryCreateData::new(
-      self.shared.build_context.clone(),
+      self.build_context,
       self.resolve_options,
-      parent.and_then(|m| m.get_context()),
+      self.original_module_context.as_ref(),
       self.dependencies,
-      normal_parent.and_then(|m| m.name_for_condition()),
-      original_module_identifier,
+      self.issuer,
+      self.original_module_identifier,
       self.issuer_layer,
     );
-    let dependency = &create_data.dependencies[0];
-    let factory = self
-      .shared
-      .dependency_factories
-      .get(dependency.dependency_type())
-      .ok_or_else(|| {
-        error!(
-          "No module factory available for dependency type: {}, resourceIdentifier: {:?}",
-          dependency.dependency_type(),
-          dependency.resource_identifier()
-        )
-      })?;
-    let result = if let Some(registry) = &self.shared.registry
-      && let Some(normal) = factory.as_normal_module_factory()
-    {
-      normal
-        .create_with_reuse(&mut create_data, Some(registry))
-        .await
-    } else {
-      factory
-        .create(&mut create_data)
-        .await
-        .map(|result| Factorized::Created(result.module))
-    };
-    let module = match result {
-      Ok(result) => result,
+    let module = match self.module_factory.create(&mut create_data).await {
+      Ok(result) => result.module,
       Err(mut e) => {
-        if e.src.is_none()
-          && let Some(source) = normal_parent.and_then(|m| m.build_result().source.as_ref())
-        {
-          e.src = Some(source.source().into_string_lossy().into_owned().into());
+        // Wrap source code if available
+        if let Some(s) = self.original_module_source {
+          let has_source_code = e.src.is_some();
+          if !has_source_code {
+            e.src = Some(s.source().into_string_lossy().into_owned().into());
+          }
         }
         // Bail out if `options.bail` set to `true`,
         // which means 'Fail out on the first error instead of tolerating it.'
@@ -93,44 +66,11 @@ impl Task<TaskContext> for FactorizeTask {
           .filter_map(|dependency| dependency.loc())
           .min();
         create_data.diagnostics.insert(0, diagnostic);
-        Factorized::Created(None)
+        None
       }
     };
 
-    let outcome = match module {
-      Factorized::Resolved(id) => Outcome::Resolved(id),
-      Factorized::Claimed(id) => Outcome::Claimed(id),
-      Factorized::Created(None) => Outcome::Unresolved,
-      Factorized::Created(Some(module))
-        if skip_side_effect_free_esm_import_side_effect_dependencies(
-          &module,
-          &create_data.dependencies,
-        ) =>
-      {
-        Outcome::Skipped
-      }
-      Factorized::Created(Some(module)) => {
-        if let Some(registry) = &self.shared.registry
-          && module.is::<NormalModule>()
-        {
-          let id = module.identifier();
-          if registry.is_resolved(id) {
-            Outcome::Resolved(id)
-          } else {
-            if registry.try_claim(id) {
-              *next = Some(Box::new(BuildTask {
-                shared: self.shared,
-                module,
-                force_build: false,
-              }));
-            }
-            Outcome::Claimed(id)
-          }
-        } else {
-          Outcome::Module(module)
-        }
-      }
-    };
+    let (outcome, build) = Outcome::schedule(module, &create_data, self.worker_builds.as_deref());
     let factorize_info = FactorizeInfo::new(
       create_data.diagnostics,
       create_data
@@ -142,13 +82,19 @@ impl Task<TaskContext> for FactorizeTask {
       create_data.context_dependencies,
       create_data.missing_dependencies,
     );
-    Ok(Some(Box::new(FactorizeResultTask {
-      original_module_identifier,
+    let result = Box::new(FactorizeResultTask {
+      build_context: create_data.build_context,
+      original_module_identifier: self.original_module_identifier,
       outcome,
       dependencies: create_data.dependencies,
       factorize_info,
       from_unlazy: self.from_unlazy,
-    })))
+    });
+    // Publish every edge, including those whose build another worker claimed.
+    Ok(match build {
+      Some(build) => vec![result, Box::new(build)],
+      None => vec![result],
+    })
   }
 }
 
@@ -156,13 +102,41 @@ impl Task<TaskContext> for FactorizeTask {
 enum Outcome {
   Unresolved,
   Skipped,
+  Scheduled(ModuleIdentifier),
   Module(BoxModule),
-  Resolved(ModuleIdentifier),
-  Claimed(ModuleIdentifier),
+}
+
+impl Outcome {
+  fn schedule(
+    module: Option<BoxModule>,
+    data: &ModuleFactoryCreateData,
+    workers: Option<&WorkerBuilds>,
+  ) -> (Self, Option<BuildTask>) {
+    let Some(module) = module else {
+      return (Self::Unresolved, None);
+    };
+    if skip_side_effect_free_esm_import_side_effect_dependencies(&module, &data.dependencies) {
+      return (Self::Skipped, None);
+    }
+    let Some(workers) = workers.filter(|_| module.is::<NormalModule>()) else {
+      return (Self::Module(module), None);
+    };
+
+    // All factory hooks have run. Only the build is scheduled once per ID.
+    let id = module.identifier();
+    let build = workers.claimed.insert(id).then(|| BuildTask {
+      build_context: data.build_context.clone(),
+      module,
+      module_build_cache: workers.cache.clone(),
+      force_build: false,
+    });
+    (Self::Scheduled(id), build)
+  }
 }
 
 #[derive(Debug)]
 pub struct FactorizeResultTask {
+  pub build_context: Arc<BuildContext>,
   pub original_module_identifier: Option<ModuleIdentifier>,
   outcome: Outcome,
   pub dependencies: Vec<DependencyRef>,
@@ -177,6 +151,7 @@ impl Task<TaskContext> for FactorizeResultTask {
   }
   async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
     let FactorizeResultTask {
+      build_context,
       original_module_identifier,
       outcome,
       dependencies,
@@ -187,32 +162,22 @@ impl Task<TaskContext> for FactorizeResultTask {
     let artifact = &mut context.artifact;
     artifact.record_factorization(factorize_info);
 
-    // Dependencies of a parent were marked when they were grouped. Only
-    // entry dependencies go straight to the factory.
-    if original_module_identifier.is_none() {
-      for dep in &dependencies {
-        artifact.affected_dependencies.mark_as_add(dep.id());
-      }
-    }
-    // Reprocessing a deferred edge must clear it even when resolution fails.
-    if from_unlazy || context.shared.registry.is_none() {
-      for dep in &dependencies {
-        artifact.module_graph.remove_lazy_dependency(dep.id());
-      }
+    for dep in &dependencies {
+      // Some dependencies do not come from the process_dependencies task,
+      // so add all dependencies here.
+      artifact.affected_dependencies.mark_as_add(dep.id());
+      // Clear any previous deferral before the failure path returns; otherwise
+      // code generation would suppress the runtime error for a now-missing target.
+      artifact
+        .get_module_graph_mut()
+        .remove_lazy_dependency(dep.id());
     }
 
     let module_graph = artifact.get_module_graph_mut();
     let (module_identifier, module) = match outcome {
-      Outcome::Resolved(id) => {
-        set_resolved_module(module_graph, original_module_identifier, dependencies, id)?;
-        if from_unlazy {
-          artifact.affected_modules.mark_as_add(&id);
-        }
-        return Ok(Vec::new());
-      }
+      Outcome::Scheduled(id) => (id, None),
       Outcome::Module(module) => (module.identifier(), Some(module)),
-      Outcome::Claimed(id) => (id, None),
-      Outcome::Unresolved | Outcome::Skipped => {
+      Outcome::Skipped | Outcome::Unresolved => {
         tracing::trace!("Module factorization {outcome:?}: {:?}", dependencies[0]);
         for dep in dependencies {
           if matches!(outcome, Outcome::Skipped) {
@@ -220,30 +185,28 @@ impl Task<TaskContext> for FactorizeResultTask {
           }
           module_graph.add_dependency_ref(dep);
         }
-        return Ok(Vec::new());
+        return Ok(vec![]);
       }
     };
+    let mut mgm = ModuleGraphModule::new(module_identifier);
+    // The first incoming edge processed by the writer determines the issuer.
+    mgm.set_issuer_if_unset(original_module_identifier);
 
     tracing::trace!("Module created: {}", &module_identifier);
 
-    let add = AddTask {
+    Ok(vec![Box::new(AddTask {
+      build_context,
       original_module_identifier,
       module,
-      module_identifier,
+      module_graph_module: Box::new(mgm),
       dependencies,
       from_unlazy,
-    };
-    if add.module.is_none() {
-      // Only the edge needs to be merged. No separate scheduling step.
-      add.run(context)
-    } else {
-      Ok(vec![Box::new(add)])
-    }
+    })])
   }
 }
 
 fn skip_side_effect_free_esm_import_side_effect_dependencies(
-  module: &crate::BoxModule,
+  module: &BoxModule,
   dependencies: &[DependencyRef],
 ) -> bool {
   module.is::<NormalModule>()

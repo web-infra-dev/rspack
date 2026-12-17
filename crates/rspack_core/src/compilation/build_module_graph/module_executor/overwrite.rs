@@ -5,7 +5,7 @@ use super::{
   },
   context::ExecutorTaskContext,
 };
-use crate::utils::task_loop::{BackgroundResult, Continuation, Task, TaskResult, TaskType};
+use crate::utils::task_loop::{Task, TaskResult, TaskType};
 
 /// Transform tasks with TaskContext to tasks with ExecutorTaskContext.
 pub fn overwrite_tasks(
@@ -54,7 +54,7 @@ impl Task<ExecutorTaskContext> for OverwriteTask {
     if let Some(add_task) = origin_task.downcast_ref::<AddTask>() {
       let dep_id = *add_task.dependencies[0].id();
       let original_module_identifier = add_task.original_module_identifier;
-      let target_module_identifier = add_task.module_identifier;
+      let target_module_identifier = add_task.module_graph_module.module_identifier;
 
       let mut res = overwrite_tasks(origin_task.main_run(origin_context).await?);
       if res.is_empty() {
@@ -86,14 +86,8 @@ impl Task<ExecutorTaskContext> for OverwriteTask {
     Ok(overwrite_tasks(origin_task.main_run(origin_context).await?))
   }
 
-  async fn background_run(
-    self: Box<Self>,
-    _next: &mut Continuation<ExecutorTaskContext>,
-  ) -> BackgroundResult<ExecutorTaskContext> {
+  async fn background_run(self: Box<Self>) -> TaskResult<ExecutorTaskContext> {
     let origin_task = self.0;
-    let mut next = None;
-    let task = origin_task.background_run(&mut next).await?;
-    debug_assert!(next.is_none());
-    Ok(task.map(|task| Box::new(OverwriteTask(task)) as Box<dyn Task<ExecutorTaskContext>>))
+    Ok(overwrite_tasks(origin_task.background_run().await?))
   }
 }

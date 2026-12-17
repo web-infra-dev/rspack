@@ -5,6 +5,8 @@ pub mod factorize;
 pub mod lazy;
 pub mod process_dependencies;
 
+use std::sync::Arc;
+
 use rspack_collections::IdentifierMap;
 use rspack_error::Result;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -23,13 +25,15 @@ pub async fn repair(
   build_dependencies: HashSet<BuildDependency>,
   force_build_modules: IdentifierMap<BuildMeta>,
 ) -> (BuildModuleGraphArtifact, ExportsInfoArtifact, Result<()>) {
-  let mut ctx = TaskContext::new(
-    compilation,
-    artifact,
-    exports_info_artifact,
-    force_build_modules,
-  );
+  let mut ctx = TaskContext::new(compilation, artifact, exports_info_artifact);
+  ctx.force_build_modules = force_build_modules;
   let module_graph = &ctx.artifact.module_graph;
+  if ctx.force_build_modules.is_empty() && module_graph.module_graph_modules().next().is_none() {
+    ctx.worker_builds = Some(Arc::new(context::WorkerBuilds {
+      claimed: Default::default(),
+      cache: ctx.module_build_cache.clone(),
+    }));
+  }
   let mut grouped_deps = HashMap::default();
   for (dep_id, parent_module_identifier) in build_dependencies {
     grouped_deps
@@ -51,11 +55,18 @@ pub async fn repair(
       dependencies
         .into_iter()
         .map(|dep_id| {
-          let dependency = module_graph.dependency_ref_by_id(&dep_id).clone();
+          let dependency = module_graph.dependency_ref_by_id(&dep_id);
+          let module_factory = compilation.get_dependency_factory(dependency.as_ref());
+          let dependency = dependency.clone();
           Box::new(factorize::FactorizeTask {
-            shared: ctx.shared.clone(),
-            parent: None,
+            worker_builds: ctx.worker_builds.clone(),
+            build_context: ctx.build_context.clone(),
+            module_factory,
+            original_module_identifier: None,
+            original_module_source: None,
+            issuer: None,
             issuer_layer: None,
+            original_module_context: None,
             dependencies: vec![dependency],
             resolve_options: None,
             from_unlazy: false,

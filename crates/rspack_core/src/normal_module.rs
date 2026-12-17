@@ -137,7 +137,7 @@ pub struct NormalModule {
 static DEBUG_ID: AtomicUsize = AtomicUsize::new(1);
 
 impl NormalModule {
-  pub(crate) fn create_id<'request>(
+  fn create_id<'request>(
     module_type: &ModuleType,
     layer: Option<&ModuleLayer>,
     request: &'request str,
@@ -760,15 +760,6 @@ impl Module for NormalModule {
   }
 
   fn get_resolve_options(&self, module_options: &ModuleOptions) -> Option<Arc<Resolve>> {
-    // Avoid looking up merged parser/generator options for every parent
-    // when none of its matching rules changes resolution.
-    if self
-      .effect_indices
-      .iter()
-      .all(|&i| module_options.effects[i].resolve.is_none())
-    {
-      return None;
-    }
     module_options
       .get_rule_options(&self.effect_indices, self.module_type)
       .resolve

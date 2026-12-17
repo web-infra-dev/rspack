@@ -1,26 +1,16 @@
-use std::sync::LazyLock;
-
 use rspack_error::Diagnostic;
 use rspack_paths::{InternedPathList, InternedPathSet};
 use rustc_hash::FxHashMap;
 
 use crate::DependencyId;
 
-// Empty dependency sets are common (especially context and missing paths).
-// Keep them out of the shared path-list interner on the worker hot path.
-static EMPTY_PATHS: LazyLock<InternedPathList> = LazyLock::new(|| InternedPathList::new(&[]));
-
-fn intern_paths(paths: InternedPathSet) -> Option<InternedPathList> {
-  (!paths.is_empty()).then(|| paths.into_iter().collect())
-}
-
 #[derive(Debug, Clone)]
 pub struct FactorizeInfo {
-  related_dep_ids: Box<[DependencyId]>,
-  file_dependencies: Option<InternedPathList>,
-  context_dependencies: Option<InternedPathList>,
-  missing_dependencies: Option<InternedPathList>,
-  diagnostics: Box<[Diagnostic]>,
+  related_dep_ids: Vec<DependencyId>,
+  file_dependencies: InternedPathList,
+  context_dependencies: InternedPathList,
+  missing_dependencies: InternedPathList,
+  diagnostics: Vec<Diagnostic>,
 }
 
 impl FactorizeInfo {
@@ -36,11 +26,11 @@ impl FactorizeInfo {
       "factorization should contain at least one dependency"
     );
     Self {
-      related_dep_ids: related_dep_ids.into_boxed_slice(),
-      file_dependencies: intern_paths(file_dependencies),
-      context_dependencies: intern_paths(context_dependencies),
-      missing_dependencies: intern_paths(missing_dependencies),
-      diagnostics: diagnostics.into_boxed_slice(),
+      related_dep_ids,
+      file_dependencies: InternedPathList::from_vec(file_dependencies.into_iter().collect()),
+      context_dependencies: InternedPathList::from_vec(context_dependencies.into_iter().collect()),
+      missing_dependencies: InternedPathList::from_vec(missing_dependencies.into_iter().collect()),
+      diagnostics,
     }
   }
 
@@ -57,15 +47,15 @@ impl FactorizeInfo {
   }
 
   pub fn file_dependencies(&self) -> &InternedPathList {
-    self.file_dependencies.as_ref().unwrap_or(&EMPTY_PATHS)
+    &self.file_dependencies
   }
 
   pub fn context_dependencies(&self) -> &InternedPathList {
-    self.context_dependencies.as_ref().unwrap_or(&EMPTY_PATHS)
+    &self.context_dependencies
   }
 
   pub fn missing_dependencies(&self) -> &InternedPathList {
-    self.missing_dependencies.as_ref().unwrap_or(&EMPTY_PATHS)
+    &self.missing_dependencies
   }
 
   pub fn diagnostics(&self) -> &[Diagnostic] {
@@ -76,36 +66,42 @@ impl FactorizeInfo {
 #[derive(Debug, Default)]
 pub(crate) struct FactorizationArtifact {
   infos: FxHashMap<DependencyId, FactorizeInfo>,
-  // Only additional dependencies in a group need a reverse lookup.
-  aliases: FxHashMap<DependencyId, DependencyId>,
+  dependency_owners: FxHashMap<DependencyId, DependencyId>,
 }
 
 impl FactorizationArtifact {
   pub(crate) fn insert(&mut self, info: FactorizeInfo) {
     let owner_dep_id = info.owner_dep_id();
 
-    // The caller revokes any previous group before inserting its replacement.
-    for &dep_id in &info.related_dep_ids()[1..] {
-      let previous = self.aliases.insert(dep_id, owner_dep_id);
-      debug_assert!(previous.is_none(), "dependency already assigned to a group");
+    if let Some(previous) = self.infos.remove(&owner_dep_id) {
+      for dep_id in previous.related_dep_ids() {
+        self.dependency_owners.remove(dep_id);
+      }
     }
-    let previous = self.infos.insert(owner_dep_id, info);
-    debug_assert!(previous.is_none(), "factorization already recorded");
-  }
 
-  fn owner(&self, dep_id: &DependencyId) -> DependencyId {
-    self.aliases.get(dep_id).copied().unwrap_or(*dep_id)
+    for dep_id in info.related_dep_ids() {
+      let previous_owner = self.dependency_owners.insert(*dep_id, owner_dep_id);
+      debug_assert!(
+        previous_owner.is_none() || previous_owner == Some(owner_dep_id),
+        "dependency should only belong to one factorization"
+      );
+    }
+    self.infos.insert(owner_dep_id, info);
   }
 
   pub(crate) fn get(&self, dep_id: &DependencyId) -> Option<&FactorizeInfo> {
-    self.infos.get(&self.owner(dep_id))
+    let owner_dep_id = self.dependency_owners.get(dep_id)?;
+    self.infos.get(owner_dep_id)
   }
 
   pub(crate) fn revoke(&mut self, dep_id: &DependencyId) -> Option<(DependencyId, FactorizeInfo)> {
-    let owner_dep_id = self.owner(dep_id);
-    let info = self.infos.remove(&owner_dep_id)?;
-    for dep_id in &info.related_dep_ids()[1..] {
-      self.aliases.remove(dep_id);
+    let owner_dep_id = *self.dependency_owners.get(dep_id)?;
+    let info = self
+      .infos
+      .remove(&owner_dep_id)
+      .expect("factorization owner should have info");
+    for related_dep_id in info.related_dep_ids() {
+      self.dependency_owners.remove(related_dep_id);
     }
     Some((owner_dep_id, info))
   }
