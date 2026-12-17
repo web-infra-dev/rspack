@@ -13,7 +13,9 @@ use napi::{
     Array, FromNapiMutRef, FromNapiValue, JsObjectValue, Object, ToNapiValue, ValidateNapiValue,
   },
 };
-use rspack_core::{CompilationAssets, CompilerId, FreezeLock, ModuleIdentifier, WeakBindingCell};
+use rspack_core::{
+  CompilationAssets, CompilerId, Extras, FreezeLock, ModuleIdentifier, WeakBindingCell,
+};
 use rspack_napi::unknown_to_json_value;
 use rustc_hash::FxHashSet;
 
@@ -213,8 +215,7 @@ pub(crate) fn sync_build_info_extras(
         return Ok(None);
       }
       // An empty snapshot still needs to clear stale properties on the JS object.
-      let extras = info.extras.as_deref().cloned().unwrap_or_default();
-      Ok(Some((extras, info.extras_version)))
+      Ok(Some((info.extras.clone(), info.extras_version)))
     })?
     .flatten()
   else {
@@ -235,10 +236,10 @@ pub(crate) fn sync_build_info_extras(
 fn apply_build_info_extras(
   env: &Env,
   build_info: &mut Object<'_>,
-  extras: &serde_json::Map<String, serde_json::Value>,
+  extras: &Extras,
 ) -> napi::Result<()> {
   for key in own_enumerable_string_keys(build_info)? {
-    if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) && !extras.contains_key(&key) {
+    if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) && !extras.contains_key(key.as_str()) {
       let js_key = env.create_string(&key)?;
       if !build_info.delete_property(js_key)? {
         return Err(napi::Error::from_reason(format!(
@@ -248,8 +249,8 @@ fn apply_build_info_extras(
     }
   }
 
-  for (key, value) in extras {
-    if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
+  for (key, value) in extras.iter() {
+    if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key) {
       continue;
     }
     let js_key = env.create_string(key)?;
@@ -414,7 +415,7 @@ unsafe fn build_info_to_jsobject<'env>(
             <&KnownBuildInfo>::validate(env.raw(), object.raw())?;
             // Reading custom properties can invoke user getters that re-enter
             // BuildInfo or the module cache. Finish that work before borrowing either.
-            let mut extras = serde_json::Map::new();
+            let mut extras = Extras::default();
             for name in own_enumerable_string_keys(&object)? {
               if !KNOWN_BUILD_INFO_FIELD_NAMES.contains(name.as_str()) {
                 let js_key = env.create_string(&name)?;
@@ -431,21 +432,14 @@ unsafe fn build_info_to_jsobject<'env>(
             let is_worker = this.worker;
             this.with_mut(|module| {
               let build_info = module.build_result_mut().build_info_mut();
-              let target = &mut build_info.extras;
-              if extras.is_empty() {
-                if target.take().is_none_or(|current| current.is_empty()) {
-                  return Ok(());
-                }
-              } else if let Some(current) = target.as_deref_mut() {
-                if is_worker && *current == extras {
-                  return Ok(());
-                }
-                *current = extras;
-              } else {
-                *target = Some(Box::new(extras));
-              }
               if is_worker {
+                if build_info.extras == extras {
+                  return Ok(());
+                }
+                build_info.extras = extras;
                 build_info.extras_version = next_build_info_extras_version();
+              } else if !build_info.extras.is_empty() || !extras.is_empty() {
+                build_info.extras = extras;
               }
               Ok(())
             })
@@ -465,12 +459,13 @@ unsafe fn build_info_to_jsobject<'env>(
 
       let extras_version = val.module.with_local_ref(|module| {
         let build_info = module.build_info();
-        let Some(extras) = build_info.extras.as_deref() else {
+        let extras = &build_info.extras;
+        if extras.is_empty() {
           return Ok(build_info.extras_version);
-        };
+        }
         properties.reserve(extras.len() + usize::from(val.module.is_worker()));
-        for (key, value) in extras {
-          if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key.as_str()) {
+        for (key, value) in extras.iter() {
+          if KNOWN_BUILD_INFO_FIELD_NAMES.contains(key) {
             continue;
           }
           let napi_val = ToNapiValue::to_napi_value(env, value)?;
