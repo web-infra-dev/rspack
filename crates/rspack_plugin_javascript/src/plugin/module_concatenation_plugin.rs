@@ -26,6 +26,7 @@ use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_util::itoa;
 use rustc_hash::FxHashSet as HashSet;
+use smallvec::SmallVec;
 
 use crate::{
   dependency::ESMExportImportedSpecifierDependency,
@@ -606,49 +607,31 @@ impl ModuleConcatenationPlugin {
     let cached = module_cache.get(&mi).expect("should have module");
 
     let mut imports = Vec::with_capacity(cached.connections.len());
-    let mut seen = IdentifierSet::default();
-    for cached_connection in &cached.connections {
-      if seen.contains(&cached_connection.module_identifier) {
+    let mut seen = SsoHashSet::new();
+    let reuse = ConnectionActivityReuse::new(&cached.runtime, runtime);
+    for connection in &cached.connections {
+      if !connection.can_concatenate {
         continue;
       }
 
-      let is_target_active = if let Some(runtime) = runtime {
-        if cached.runtime == *runtime {
-          // runtime is same, use cached value
-          cached_connection.active
-        } else if cached_connection.active && cached.runtime.is_subset(runtime) {
-          // cached runtime is subset and active, means it is also active in current runtime
-          true
-        } else if !cached_connection.active && cached.runtime.is_superset(runtime) {
-          // cached runtime is superset and inactive, means it is also inactive in current runtime
-          false
-        } else {
-          // can't determine, need to check
-          cached_connection.connection.is_target_active(
+      let active = if reuse.can_reuse(connection.active) {
+        connection.active
+      } else {
+        if seen.contains(&connection.module_identifier) {
+          continue;
+        }
+        mg.connection_by_id(&connection.connection_id)
+          .expect("should have connection")
+          .is_target_active(
             mg,
-            Some(runtime),
+            runtime,
             artifacts.mg_cache,
             artifacts.side_effects_state_artifact,
             artifacts.exports_info_artifact,
           )
-        }
-      } else {
-        // no runtime, need to check
-        cached_connection.connection.is_target_active(
-          mg,
-          None,
-          artifacts.mg_cache,
-          artifacts.side_effects_state_artifact,
-          artifacts.exports_info_artifact,
-        )
       };
-
-      if !is_target_active {
-        continue;
-      }
-      if cached_connection.can_concatenate {
-        imports.push(cached_connection.module_identifier);
-        seen.insert(cached_connection.module_identifier);
+      if active && seen.insert(connection.module_identifier) {
+        imports.push(connection.module_identifier);
       }
     }
 
@@ -702,6 +685,11 @@ impl ModuleConcatenationPlugin {
     let module_graph_artifacts = context.module_graph_artifacts();
     let mut modules = Vec::with_capacity(cached.incomings.from_modules.len());
 
+    let reuse = ConnectionActivityReuse::new(&cached.runtime, Some(runtime));
+    let is_active = |connection: &CachedIncomingConnection| {
+      connection.is_active(&reuse, module_graph, runtime, &module_graph_artifacts)
+    };
+
     let needs_runtime_condition = runtime.len() > 1;
     // Keep the common single-runtime path free of the per-origin connection vectors that the
     // multi-runtime condition analysis needs.
@@ -734,13 +722,7 @@ impl ModuleConcatenationPlugin {
         let mut has_active_connection = false;
         let mut has_non_esm_connection = false;
         for connection in connections {
-          if is_connection_active_in_runtime(
-            connection,
-            Some(runtime),
-            &cached.runtime,
-            module_graph,
-            &module_graph_artifacts,
-          ) {
+          if is_active(connection) {
             has_active_connection = true;
             has_non_esm_connection |= !connection.is_esm;
           }
@@ -783,15 +765,7 @@ impl ModuleConcatenationPlugin {
 
         let active_connections = connections
           .iter()
-          .filter(|connection| {
-            is_connection_active_in_runtime(
-              connection,
-              Some(runtime),
-              &cached.runtime,
-              module_graph,
-              &module_graph_artifacts,
-            )
-          })
+          .filter(|connection| is_active(connection))
           .collect::<Vec<_>>();
 
         if !active_connections.is_empty() {
@@ -808,9 +782,12 @@ impl ModuleConcatenationPlugin {
       let mut runtime_dependent_modules = Vec::new();
       'outer: for (origin_module, connections) in &incoming_connections_from_modules {
         let mut current_runtime_condition = RuntimeCondition::Boolean(false);
-        for connection in connections {
+        for cached_connection in connections {
+          let connection = module_graph
+            .connection_by_id(&cached_connection.connection_id)
+            .expect("should have connection");
           let runtime_condition = filter_runtime(Some(runtime), |runtime| {
-            connection.connection.is_target_active(
+            connection.is_target_active(
               module_graph,
               runtime,
               module_graph_artifacts.mg_cache,
@@ -907,15 +884,10 @@ impl ModuleConcatenationPlugin {
     } = cached;
 
     if !incomings.from_non_modules.is_empty() {
+      let reuse = ConnectionActivityReuse::new(cached_module_runtime, Some(runtime));
       let has_active_non_modules_connections =
         incomings.from_non_modules.iter().any(|connection| {
-          is_connection_active_in_runtime(
-            connection,
-            Some(runtime),
-            cached_module_runtime,
-            module_graph,
-            &module_graph_artifacts,
-          )
+          connection.is_active(&reuse, module_graph, runtime, &module_graph_artifacts)
         });
 
       // TODO: ADD module connection explanations
@@ -973,6 +945,7 @@ impl ModuleConcatenationPlugin {
       .collect::<Vec<_>>();
 
     if !non_esm_modules.is_empty() {
+      let reuse = ConnectionActivityReuse::new(cached_module_runtime, Some(runtime));
       let problem = {
         let modules = non_esm_modules
           .iter()
@@ -984,16 +957,10 @@ impl ModuleConcatenationPlugin {
               .iter()
               .filter(|connection| {
                 !connection.is_esm
-                  && is_connection_active_in_runtime(
-                    connection,
-                    Some(runtime),
-                    cached_module_runtime,
-                    module_graph,
-                    &module_graph_artifacts,
-                  )
+                  && connection.is_active(&reuse, module_graph, runtime, &module_graph_artifacts)
               })
               .map(|item| {
-                let dep = module_graph.dependency_by_id(&item.connection.dependency_id);
+                let dep = module_graph.dependency_by_id(&item.dependency_id);
                 dep.dependency_type().to_string()
               })
               .collect::<Vec<_>>();
@@ -1345,7 +1312,7 @@ impl ModuleConcatenationPlugin {
                 .all(|item| !item.name.is_empty());
 
             Some(CachedOutgoingConnection {
-              connection: con.clone(),
+              connection_id: con.id,
               module_identifier: *con.module_identifier(),
               can_concatenate,
               active: con.is_target_active(
@@ -1812,7 +1779,8 @@ struct Statistics {
 #[derive(Debug, Default)]
 struct IncomingConnections {
   from_non_modules: Vec<CachedIncomingConnection>,
-  from_modules: IdentifierMap<Vec<CachedIncomingConnection>>,
+  // An ESM import commonly has a side-effect connection and a specifier connection.
+  from_modules: IdentifierMap<SmallVec<[CachedIncomingConnection; 2]>>,
 }
 
 enum IncomingModulesCacheEntry {
@@ -1873,9 +1841,39 @@ impl DifferentChunkModules {
   }
 }
 
+// All connections of a module share the same runtime comparison. An active connection
+// stays active in a superset, and an inactive one stays inactive in a subset.
+struct ConnectionActivityReuse {
+  active: bool,
+  inactive: bool,
+}
+
+impl ConnectionActivityReuse {
+  fn new(cached: &RuntimeSpec, runtime: Option<&RuntimeSpec>) -> Self {
+    match runtime {
+      None => Self {
+        active: false,
+        inactive: false,
+      },
+      Some(runtime) if runtime == cached => Self {
+        active: true,
+        inactive: true,
+      },
+      Some(runtime) => Self {
+        active: cached.is_subset(runtime),
+        inactive: cached.is_superset(runtime),
+      },
+    }
+  }
+
+  fn can_reuse(&self, active: bool) -> bool {
+    if active { self.active } else { self.inactive }
+  }
+}
+
 #[derive(Debug)]
 struct CachedOutgoingConnection {
-  connection: ModuleGraphConnection,
+  connection_id: ModuleGraphConnectionId,
   module_identifier: ModuleIdentifier,
   can_concatenate: bool,
   active: bool,
@@ -1883,7 +1881,8 @@ struct CachedOutgoingConnection {
 
 #[derive(Debug)]
 struct CachedIncomingConnection {
-  connection: ModuleGraphConnection,
+  connection_id: ModuleGraphConnectionId,
+  dependency_id: DependencyId,
   active: bool,
   is_esm: bool,
 }
@@ -1899,7 +1898,8 @@ impl CachedIncomingConnection {
   ) -> Self {
     let dep = module_graph.dependency_by_id(&connection.dependency_id);
     Self {
-      connection: connection.clone(),
+      connection_id: connection.id,
+      dependency_id: connection.dependency_id,
       active: connection.is_active(
         module_graph,
         Some(runtime),
@@ -1909,6 +1909,28 @@ impl CachedIncomingConnection {
       ),
       is_esm: is_esm_dep_like(dep),
     }
+  }
+
+  #[inline]
+  fn is_active(
+    &self,
+    reuse: &ConnectionActivityReuse,
+    mg: &ModuleGraph,
+    runtime: &RuntimeSpec,
+    artifacts: &ModuleGraphArtifacts,
+  ) -> bool {
+    if reuse.can_reuse(self.active) {
+      return self.active;
+    }
+    mg.connection_by_id(&self.connection_id)
+      .expect("should have connection")
+      .is_active(
+        mg,
+        Some(runtime),
+        artifacts.mg_cache,
+        artifacts.side_effects_state_artifact,
+        artifacts.exports_info_artifact,
+      )
   }
 }
 
@@ -2185,34 +2207,4 @@ fn add_concatenated_module(
 
   module_graph.add_module(new_module.finish());
   compilation.build_chunk_graph_artifact.chunk_graph = chunk_graph;
-}
-
-fn is_connection_active_in_runtime(
-  connection: &CachedIncomingConnection,
-  runtime: Option<&RuntimeSpec>,
-  cached_runtime: &RuntimeSpec,
-  mg: &ModuleGraph,
-  artifacts: &ModuleGraphArtifacts,
-) -> bool {
-  if let Some(runtime) = runtime {
-    if runtime == cached_runtime {
-      return connection.active;
-    }
-
-    if connection.active && cached_runtime.is_subset(runtime) {
-      return true;
-    }
-
-    if !connection.active && cached_runtime.is_superset(runtime) {
-      return false;
-    }
-  }
-
-  connection.connection.is_active(
-    mg,
-    runtime,
-    artifacts.mg_cache,
-    artifacts.side_effects_state_artifact,
-    artifacts.exports_info_artifact,
-  )
 }
