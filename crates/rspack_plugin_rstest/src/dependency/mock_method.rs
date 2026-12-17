@@ -2,7 +2,8 @@ use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, DependencyCodeGeneration, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, InitFragmentExt, InitFragmentKey,
-  InitFragmentStage, NormalInitFragment, RuntimeGlobals, TemplateContext, TemplateReplaceSource,
+  InitFragmentStage, ModuleIdentifier, NormalInitFragment, RuntimeGlobals, TemplateContext,
+  TemplateReplaceSource,
 };
 use rspack_util::json_stringify_str;
 
@@ -95,10 +96,12 @@ impl MockMethodDependency {
     self
   }
 
-  fn hoist_id(&self) -> String {
+  fn hoist_id(&self, module_identifier: ModuleIdentifier) -> String {
     format!(
-      "{}-{}",
-      self.call_expr_range.start, self.call_expr_range.end
+      "{:016x}-{}-{}",
+      module_identifier.precomputed_hash(),
+      self.call_expr_range.start,
+      self.call_expr_range.end
     )
   }
 }
@@ -133,6 +136,7 @@ impl DependencyTemplate for MockMethodDependencyTemplate {
     let TemplateContext {
       init_fragments,
       runtime_template,
+      module,
       ..
     } = code_generatable_context;
     let dep = dep
@@ -142,7 +146,7 @@ impl DependencyTemplate for MockMethodDependencyTemplate {
 
     let request = &dep.request;
     let require_name = runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE);
-    let hoist_id = dep.hoist_id();
+    let hoist_id = dep.hoist_id(module.identifier());
 
     let hoist_flag = Self::get_hoist_flag(&dep.method);
     let mock_method = Self::get_mock_method(&dep.method);
