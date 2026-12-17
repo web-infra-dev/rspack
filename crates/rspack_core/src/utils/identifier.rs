@@ -195,6 +195,12 @@ fn escape_identifier_impl(v: &str, out: &mut String) -> bool {
     return true;
   };
 
+  // Most escaped identifiers stay close to their original size. Avoid
+  // reserving large inputs that may collapse to a single underscore.
+  if v.len() <= 128 {
+    out.reserve(v.len());
+  }
+
   // # Safety
   //
   // `first_invalid` is either an ASCII byte offset or the first byte of a
