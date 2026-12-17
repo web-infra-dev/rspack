@@ -89,7 +89,12 @@ export default scenarios.map((scenario) => ({
 		);
 		listen(native.watcher, shimEvents);
 		try {
-			await waitFor(() => native.getTimeInfoEntries().has(child));
+			await waitFor(() => {
+				const entries = native.getTimeInfoEntries();
+				return scenario.dependency === "missing"
+					? entries.get(child)?.timestamp != null
+					: entries.has(child);
+			});
 			await sleep(100);
 			nativeEvents.length = shimEvents.length = 0;
 			batches.length = 0;
