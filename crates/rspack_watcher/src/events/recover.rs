@@ -90,21 +90,31 @@ pub(super) async fn recover_absent_explicit_dirs(
   let recovered_dirs: Vec<InternedPath> = manager
     .absent_dws
     .iter()
-    .filter(|entry| {
-      let candidate = entry.key();
-      (*candidate == *norm || candidate.starts_with(norm)) && os_dir_path(candidate).is_dir()
-    })
+    .filter(|entry| entry.key().starts_with(norm))
     .map(|entry| entry.key().clone())
     .collect();
   for dir in recovered_dirs {
     if manager.is_closed() {
       break;
     }
-    if !reattach_absent_explicit_dir(manager, &dir) {
+    let recovered = disk_watcher.is_some_and(|disk| {
+      disk
+        .lock()
+        .expect("lock disk watcher")
+        .recover_directory(&dir)
+    });
+    if !os_dir_path(&dir).is_dir() || !reattach_absent_explicit_dir(manager, &dir) {
       continue;
     }
     let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
-    let scanned = scan_directory_tree(manager, vec![dir], false, watch_hook).await;
+    let mut scanned = scan_directory_tree(manager, vec![dir.clone()], false, watch_hook).await;
+    // A move or mkdir -p can report only the ancestor, even for an empty target.
+    if dir != *norm && recovered {
+      scanned.push(ScannedEvent {
+        path: dir,
+        kind: FsEventKind::Create,
+      });
+    }
     acc.record_scanned(manager, scanned);
   }
 }
@@ -195,11 +205,13 @@ pub(super) async fn recover_reappeared_subtrees(
     .map(|entry| entry.key().clone())
     .collect();
   if !candidate_dirs.is_empty() {
-    if aliased_parent
-      && candidate_dirs.contains(norm)
+    if manager.follow_symlinks
       && let Some(disk) = disk_watcher
     {
-      disk.watch_dirs(std::slice::from_ref(norm));
+      let mut disk = disk.lock().expect("lock disk watcher");
+      for dir in &candidate_dirs {
+        disk.recover_directory(dir);
+      }
     }
     let mut scanned = scan_directory_tree(manager, candidate_dirs, false, None).await;
     recover_replaced_files(&mut scanned, false);
