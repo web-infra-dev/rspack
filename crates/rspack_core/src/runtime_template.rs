@@ -1229,7 +1229,9 @@ impl ModuleCodeTemplate {
       .flatten()
       .map(|item| contextify(self.compiler_options.context.as_path(), item))
       .reduce(|mut content, item| {
-        content.push_str(" | ");
+        const SEPARATOR: &str = " | ";
+        content.reserve(SEPARATOR.len() + item.len());
+        content.push_str(SEPARATOR);
         content.push_str(&item);
         content
       })
