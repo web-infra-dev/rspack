@@ -1,0 +1,412 @@
+use std::sync::Arc;
+
+use rspack_paths::InternedPath;
+use rspack_util::time::current_time;
+use tokio::sync::{mpsc, oneshot};
+
+use super::{
+  engine::WatcherEngine,
+  messages::EngineMsg,
+  time_info::collect_time_info_draft,
+  types::{DirId, ScanOutcome},
+};
+use crate::{
+  FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
+  directory_watcher::ScanMode,
+  event_source::{OsEvent, WatchEventSource, native::NativeEventSource},
+  executor::Executor,
+  ignored::IgnoredMatcher,
+  scan::pipeline::{EntryStatCompleted, ScanCompleted, ScanRequest, SymlinkResolved},
+  spawn_current_thread_runtime,
+};
+
+pub(crate) fn spawn_engine_thread(
+  options: &FsWatcherOptions,
+  ignored: Arc<IgnoredMatcher>,
+  mut executor: Executor,
+  engine_tx: mpsc::UnboundedSender<EngineMsg>,
+  mut engine_rx: mpsc::UnboundedReceiver<EngineMsg>,
+  resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
+) {
+  let sink_tx = engine_tx.clone();
+  let sink = Arc::new(move |ev: OsEvent| {
+    let _ = sink_tx.send(EngineMsg::Os(ev));
+  });
+  let event_source: Box<dyn WatchEventSource> = Box::new(NativeEventSource::new(sink));
+  let mut engine = WatcherEngine::new(
+    ignored,
+    options.follow_symlinks,
+    options.poll_interval,
+    event_source,
+    engine_tx,
+    resolved_tx,
+  );
+
+  let actor_loop = async move {
+    while let Some(msg) = engine_rx.recv().await {
+      dispatch_message(msg, &mut engine, &mut executor).await;
+    }
+  };
+
+  spawn_current_thread_runtime("rspack-fs-watcher", Box::pin(actor_loop));
+}
+
+async fn dispatch_message(
+  msg: EngineMsg,
+  engine: &mut WatcherEngine,
+  executor: &mut Executor,
+) {
+  match msg {
+    msg @ (EngineMsg::Watch { .. } | EngineMsg::Close { .. }) => {
+      if engine.active_watch_batch.is_some() {
+        engine.pending_control_ops.push_back(msg);
+      } else {
+        handle_control_op(msg, engine, executor).await;
+      }
+    }
+    EngineMsg::WatchItemReady { batch_id, item } => {
+      engine.on_watch_item_ready(batch_id, item);
+      if let Err(err) = engine.event_source.flush_plan() {
+        executor.report_error(err);
+      }
+    }
+    EngineMsg::WatchBatchDone { batch_id, done } => {
+      engine.on_watch_batch_done(batch_id, done);
+      if let Err(err) = engine.event_source.flush_plan() {
+        executor.report_error(err);
+      }
+      while engine.active_watch_batch.is_none()
+        && let Some(queued) = engine.pending_control_ops.pop_front()
+      {
+        handle_control_op(queued, engine, executor).await;
+      }
+    }
+    EngineMsg::TriggerInjected { path, kind } => {
+      if !engine.closed {
+        engine.handle_trigger_injected(path, kind);
+        flush_and_dispatch(engine, executor);
+      }
+    }
+    EngineMsg::InjectedResolved {
+      path,
+      physical,
+      kind,
+    } => {
+      if !engine.closed {
+        engine.inject_path_event(&path, kind);
+        if let Some(real_path) = physical
+          && real_path != path
+        {
+          engine.inject_path_event(&real_path, kind);
+        }
+        flush_and_dispatch(engine, executor);
+      }
+    }
+    EngineMsg::CollectTimeInfo { reply } => {
+      let _ = reply.send(collect_time_info_draft(engine));
+    }
+    EngineMsg::IndexSizes { reply } => {
+      let files_sum = engine.dirs.values().map(|dw| dw.files.len()).sum();
+      let logical_len =
+        engine.logical_files.len() + engine.logical_dirs.len() + engine.logical_missing.len();
+      let _ = reply.send((files_sum, logical_len));
+    }
+    EngineMsg::Os(os_event) => handle_os_event(os_event, engine, executor),
+    EngineMsg::EntryStatCompleted(completed) => {
+      handle_entry_stat_completed(completed, engine, executor);
+    }
+    EngineMsg::ScanCompleted(completed) => {
+      handle_scan_completed(completed, engine, executor);
+    }
+    EngineMsg::SymlinkResolved(resolved) => {
+      handle_symlink_resolved(resolved, engine, executor);
+    }
+    EngineMsg::ParentChecked {
+      child_id,
+      is_dir,
+      is_missing,
+    } => {
+      if !engine.closed {
+        if is_dir {
+          engine.recover_directory(child_id, current_time());
+          flush_and_dispatch(engine, executor);
+        } else if is_missing
+          && let Some(parent_id) = engine
+            .dirs
+            .get(child_id)
+            .and_then(|d| d.parent_guard)
+            .and_then(|sub_id| engine.subs.get(sub_id))
+            .map(|sub| sub.dir)
+        {
+          engine.schedule_scan(parent_id, ScanMode::Incremental);
+        }
+      }
+    }
+    EngineMsg::LogicalRebindDone {
+      kind,
+      logical,
+      seq,
+      resolved,
+    } => {
+      if !engine.closed {
+        engine.rebind_logical(kind, logical, seq, resolved);
+        if let Err(err) = engine.event_source.flush_plan() {
+          executor.report_error(err);
+        }
+      }
+    }
+    EngineMsg::PollTick { dir_id } => {
+      if !engine.closed {
+        engine.schedule_scan(dir_id, ScanMode::Incremental);
+      }
+    }
+    #[cfg(feature = "testing")]
+    EngineMsg::Inspect(inspector) => inspector(engine),
+  }
+}
+
+async fn handle_control_op(
+  msg: EngineMsg,
+  engine: &mut WatcherEngine,
+  executor: &mut Executor,
+) {
+  match msg {
+    EngineMsg::Watch {
+      aggregate_handler,
+      done,
+      ..
+    } if engine.closed => {
+      aggregate_handler.on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
+      drop(done);
+    }
+    EngineMsg::Watch {
+      files,
+      directories,
+      missing,
+      start_time,
+      aggregate_handler,
+      event_handler,
+      done,
+    } => {
+      executor
+        .wait_for_execute(aggregate_handler, event_handler)
+        .await;
+      engine.start_watch_batch(files, directories, missing, start_time, done);
+      if engine.active_watch_batch.is_none()
+        && let Err(err) = engine.event_source.flush_plan()
+      {
+        executor.report_error(err);
+      }
+    }
+    EngineMsg::Close { done } => close_engine(engine, executor, done).await,
+    _ => {}
+  }
+}
+
+async fn close_engine(
+  engine: &mut WatcherEngine,
+  executor: &mut Executor,
+  done: oneshot::Sender<rspack_error::Result<()>>,
+) {
+  if engine.closed {
+    let _ = done.send(Ok(()));
+    return;
+  }
+  engine.closed = true;
+  engine.scan_scheduler.clear();
+  for (_, dw) in &mut engine.dirs {
+    dw.scan.cancel();
+  }
+  engine.event_source.close();
+  executor.close().await;
+  let _ = done.send(Ok(()));
+}
+
+fn handle_os_event(
+  os_event: OsEvent,
+  engine: &mut WatcherEngine,
+  executor: &Executor,
+) {
+  if engine.closed {
+    return;
+  }
+  match os_event {
+    OsEvent::Entry {
+      dir_id,
+      filename,
+      kind: _,
+      appeared,
+    } => match filename {
+      Some(name) => {
+        let Some(entry_path) = engine
+          .dirs
+          .get(dir_id)
+          .map(|dw| InternedPath::from(dw.path.join(&name)))
+        else {
+          return;
+        };
+        engine.request_live_entry_stat(dir_id, entry_path, appeared);
+      }
+      None => {
+        engine.schedule_scan(dir_id, ScanMode::Incremental);
+      }
+    },
+    OsEvent::DirError { dir_id, gone } => {
+      let mut events = Vec::new();
+      let mut effects = Vec::new();
+      if let Some(dw) = engine.dirs.get_mut(dir_id) {
+        dw.on_directory_removed(gone, &mut events, &mut effects);
+      }
+      engine.dispatch_queue.extend(events);
+      engine.apply_effects(effects);
+      flush_and_dispatch(engine, executor);
+    }
+    OsEvent::RescanAll => {
+      let dir_ids: Vec<DirId> = engine.dirs.keys().collect();
+      for dir_id in dir_ids {
+        engine.schedule_scan(dir_id, ScanMode::Incremental);
+      }
+    }
+  }
+}
+
+fn handle_entry_stat_completed(
+  completed: EntryStatCompleted,
+  engine: &mut WatcherEngine,
+  executor: &Executor,
+) {
+  if engine.closed {
+    return;
+  }
+  let dir_id = completed.dir_id;
+  let recheck = {
+    let Some(dw) = engine.dirs.get_mut(dir_id) else {
+      return;
+    };
+    let flag = dw.active_stats.remove(&completed.entry_path);
+    flag == Some(true)
+  };
+  let mut events = Vec::new();
+  let mut effects = Vec::new();
+  if let Some(dw) = engine.dirs.get_mut(dir_id) {
+    dw.apply_live_stat(
+      &completed.entry_path,
+      completed.outcome,
+      completed.appeared,
+      engine.follow_symlinks,
+      &engine.subs,
+      &mut events,
+      &mut effects,
+    );
+  }
+  engine.dispatch_queue.extend(events);
+  engine.apply_effects(effects);
+  if recheck {
+    engine.request_live_entry_stat(dir_id, completed.entry_path, false);
+  }
+  flush_and_dispatch(engine, executor);
+}
+
+fn handle_scan_completed(
+  completed: ScanCompleted,
+  engine: &mut WatcherEngine,
+  executor: &Executor,
+) {
+  engine.scan_scheduler.on_finished();
+  if engine.closed {
+    return;
+  }
+  let dir_id = completed.dir_id;
+  if !engine
+    .dirs
+    .get(dir_id)
+    .is_some_and(|dw| dw.scan.matches_id(completed.scan_id))
+  {
+    return;
+  }
+  let mut events = Vec::new();
+  let mut effects = Vec::new();
+  if let Some(dw) = engine.dirs.get_mut(dir_id) {
+    match completed.outcome {
+      ScanOutcome::Unreadable => {
+        dw.on_scan_unreadable(completed.mode, &mut events, &mut effects);
+      }
+      ScanOutcome::Entries {
+        dir_mtime,
+        real_dir,
+        entries,
+      } => {
+        if let Some(head) = real_dir
+          && dw.real_chain.is_none()
+        {
+          dw.real_chain = Some(Arc::from([head]));
+        }
+        dw.apply_scan_entries(
+          completed.mode,
+          dir_mtime,
+          entries,
+          engine.follow_symlinks,
+          &mut events,
+          &mut effects,
+        );
+      }
+    }
+  }
+  engine.dispatch_queue.extend(events);
+  engine.apply_effects(effects);
+  flush_and_dispatch(engine, executor);
+
+  let restart = engine
+    .dirs
+    .get_mut(dir_id)
+    .and_then(|dw| dw.scan.finish(completed.scan_id, !engine.closed));
+  if let Some(restart) = restart {
+    if let Some(dw) = engine.dirs.get(dir_id) {
+      let req = ScanRequest {
+        dir_id,
+        dir_path: dw.path.clone(),
+        scan_id: restart.scan_id,
+        mode: restart.mode,
+        nested_watching: dw.nested_watching,
+        watched_entries: dw.watched_entry_paths(),
+        real_chain: dw.real_chain.clone(),
+      };
+      engine.scan_scheduler.enqueue(req);
+    }
+  } else {
+    engine.event_source.on_scan_finished(dir_id);
+  }
+}
+
+fn handle_symlink_resolved(
+  resolved: SymlinkResolved,
+  engine: &mut WatcherEngine,
+  executor: &Executor,
+) {
+  if engine.closed {
+    return;
+  }
+  let dir_id = resolved.dir_id;
+  let mut events = Vec::new();
+  let mut effects = Vec::new();
+  if let Some(dw) = engine.dirs.get_mut(dir_id) {
+    dw.apply_symlink_resolved(
+      &resolved.entry_path,
+      resolved.seq,
+      resolved.resolution,
+      &mut events,
+      &mut effects,
+    );
+  }
+  engine.dispatch_queue.extend(events);
+  engine.apply_effects(effects);
+  flush_and_dispatch(engine, executor);
+}
+
+fn flush_and_dispatch(engine: &mut WatcherEngine, executor: &Executor) {
+  let events = engine.drain_dispatch();
+  engine.emit_resolved_if_any(events);
+  if let Err(err) = engine.event_source.flush_plan() {
+    executor.report_error(err);
+  }
+}

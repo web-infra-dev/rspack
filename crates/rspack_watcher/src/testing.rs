@@ -50,7 +50,20 @@ pub fn take_executor_events(watcher: &FsWatcher) -> Vec<ExecutorEvent> {
 pub fn begin_time_info_snapshot(
   watcher: &FsWatcher,
 ) -> impl FnOnce() -> (TimeInfoEntries, TimeInfoEntries) + '_ {
-  move || watcher.state.manager.collect_time_info_entries()
+  let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+  let draft = if watcher
+    .engine_tx
+    .send(crate::graph::messages::EngineMsg::CollectTimeInfo { reply: reply_tx })
+    .is_ok()
+  {
+    reply_rx.recv().ok()
+  } else {
+    None
+  };
+  move || match draft {
+    Some(draft) => draft.finalize(),
+    None => (Vec::new(), Vec::new()),
+  }
 }
 
 pub struct AnalyzedEvents {
@@ -292,21 +305,54 @@ pub use crate::{
   link_resolver::LinkResolver,
   watcher_manager::{ContextLookup, WatcherManager, normalize_dir_path},
 };
+fn inspect_engine<R: Send + 'static>(
+  watcher: &FsWatcher,
+  f: impl FnOnce(&crate::graph::WatcherEngine) -> R + Send + 'static,
+) -> Option<R> {
+  let (tx, rx) = std::sync::mpsc::sync_channel(1);
+  watcher
+    .engine_tx
+    .send(crate::graph::messages::EngineMsg::Inspect(Box::new(
+      move |engine| {
+        let _ = tx.send(f(engine));
+      },
+    )))
+    .ok()?;
+  rx.recv().ok()
+}
+
 pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {
-  let directory_watchers = watcher.state.manager.directories.len();
-  (directory_watchers, watcher.state.index_sizes())
+  inspect_engine(watcher, |engine| {
+    let dir_count = engine.dirs.len();
+    let files_sum = engine.dirs.values().map(|dw| dw.files.len()).sum();
+    let logical_len =
+      engine.logical_files.len() + engine.logical_dirs.len() + engine.logical_missing.len();
+    (dir_count, (files_sum, logical_len))
+  })
+  .unwrap_or((0, (0, 0)))
 }
 
 pub fn context_index_len(watcher: &FsWatcher) -> usize {
-  watcher.state.context_index_len()
+  inspect_engine(watcher, |engine| {
+    engine
+      .dirs
+      .values()
+      .map(|dw| dw.files.len() + dw.directories.len())
+      .sum()
+  })
+  .unwrap_or(0)
 }
 
 pub fn directory_watcher_has_no_files(watcher: &FsWatcher, dir: &InternedPath) -> bool {
-  watcher
-    .state
-    .manager
-    .get(dir)
-    .is_some_and(|directory_watcher| directory_watcher.files.is_empty())
+  let norm = normalize_dir_path(dir);
+  inspect_engine(watcher, move |engine| {
+    engine
+      .dir_by_path
+      .get(&norm)
+      .and_then(|id| engine.dirs.get(*id))
+      .is_some_and(|dw| dw.files.is_empty())
+  })
+  .unwrap_or(false)
 }
 
 pub struct ScanDelta {
