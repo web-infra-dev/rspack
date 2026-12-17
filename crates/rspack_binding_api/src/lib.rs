@@ -469,14 +469,17 @@ impl JsCompiler {
     reference: Reference<JsCompiler>,
     f: Function<'static>,
   ) -> Result<(), ErrorCode> {
+    let infrastructure_log_dispatcher = self.infrastructure_log_dispatcher.clone();
     unsafe {
       self.run(&env, reference, |compiler, guard| {
         callbackify(
           f,
           async move {
-            compiler.build().await.map_err(|error| {
+            let result = compiler.build().await.map_err(|error| {
               CallbackError::from_diagnostic(error, compiler.options.stats.colors)
-            })?;
+            });
+            infrastructure_log_dispatcher.flush().await;
+            result?;
             tracing::debug!("build ok");
             Ok(())
           },
@@ -498,12 +501,13 @@ impl JsCompiler {
     removed_files: Vec<String>,
     f: Function<'static>,
   ) -> Result<(), ErrorCode> {
+    let infrastructure_log_dispatcher = self.infrastructure_log_dispatcher.clone();
     unsafe {
       self.run(&env, reference, |compiler, guard| {
         callbackify(
           f,
           async move {
-            compiler
+            let result = compiler
               .rebuild(
                 changed_files.into_iter().collect::<FxHashSet<_>>(),
                 removed_files.into_iter().collect::<FxHashSet<_>>(),
@@ -511,7 +515,9 @@ impl JsCompiler {
               .await
               .map_err(|error| {
                 CallbackError::from_diagnostic(error, compiler.options.stats.colors)
-              })?;
+              });
+            infrastructure_log_dispatcher.flush().await;
+            result?;
             tracing::debug!("rebuild ok");
             Ok(())
           },
