@@ -236,8 +236,16 @@ impl TurboDatabase {
   }
 
   pub fn open(&mut self) -> Result<()> {
-    let inner = open_database(&self.path, self.readonly)
-      .map_err(|error| error.wrap_err(format!("Open cache database from {} failed", self.path)))?;
+    let config = database_config();
+    let path = self.path.as_std_path().to_path_buf();
+    let inner = if self.readonly {
+      Inner::open_read_only_with_config(path, config)
+    } else {
+      Inner::open_with_config(path, config)
+    }
+    .map_err(|error| {
+      Error::from(error).wrap_err(format!("Open cache database from {} failed", self.path))
+    })?;
     self.inner = Some(inner);
     Ok(())
   }
@@ -294,20 +302,15 @@ impl TurboDatabase {
   }
 
   pub fn reset(&mut self) -> Result<()> {
-    let had_open_database = self.inner.is_some();
-    if let Some(old_database) = self.inner.take() {
-      old_database.clear_cache();
-      old_database.shutdown();
-    }
-
-    if self.readonly {
-      if !had_open_database {
+    if self.inner.is_some() {
+      self.shutdown();
+      if self.readonly {
+        return Ok(());
+      }
+    } else {
+      if self.readonly {
         error_bail!("cannot reset cache database in readonly mode");
       }
-      return Ok(());
-    }
-
-    if !had_open_database {
       if !self.path.is_dir() {
         error_bail!("cache path {} is not a directory", self.path);
       }
@@ -335,12 +338,11 @@ impl TurboDatabase {
     }
   }
 
-  pub fn shutdown(self) -> Result<()> {
-    if let Some(inner) = self.inner {
+  pub fn shutdown(&mut self) {
+    if let Some(inner) = self.inner.take() {
       inner.clear_cache();
       inner.shutdown();
     }
-    Ok(())
   }
 }
 
@@ -382,16 +384,6 @@ fn move_to_stale(base_path: &Utf8Path, path: &Utf8Path) -> Result<()> {
 
 fn stale_directory(base_path: &Utf8Path) -> Utf8PathBuf {
   base_path.join(STALE_DIRECTORY)
-}
-
-fn open_database(path: &Utf8Path, readonly: bool) -> Result<Inner> {
-  let config = database_config();
-  let db = if readonly {
-    Inner::open_read_only_with_config(path.as_std_path().to_path_buf(), config)
-  } else {
-    Inner::open_with_config(path.as_std_path().to_path_buf(), config)
-  }?;
-  Ok(db)
 }
 
 fn database_config() -> DbConfig<{ DatabaseFamily::COUNT }> {

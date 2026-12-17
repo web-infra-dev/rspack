@@ -157,7 +157,7 @@ impl FileCacheStrategy {
 
     let start = self.logger.time("validate cache database");
     if let Err(e) = self.db_validate(&mut database).await {
-      self.shutdown_database(database);
+      database.shutdown();
       self.session_unavailable(Some(&e));
       return;
     }
@@ -242,23 +242,15 @@ impl FileCacheStrategy {
     }
 
     if let Some(State {
-      database,
+      mut database,
       pending_writes,
     }) = state
     {
       drop(pending_writes);
-      self.shutdown_database(database);
+      database.shutdown();
     }
     // Notify to exit background job
     self.unavailable.notify_one();
-  }
-
-  fn shutdown_database(&self, database: Database) {
-    if let Err(error) = database.shutdown() {
-      self
-        .logger
-        .warn(format!("Failed to shutdown cache database: {error:#}"));
-    }
   }
 
   pub(super) fn store(

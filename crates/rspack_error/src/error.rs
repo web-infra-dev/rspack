@@ -202,20 +202,17 @@ impl Error {
 impl Display for Error {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     write!(f, "{}", self.message)?;
-    if f.alternate()
-      && let Some(first) = std::error::Error::source(self)
-    {
-      write!(f, "\n  Caused by:")?;
-      let mut current = Some(first);
-      while let Some(cause) = current {
-        for (index, line) in cause.to_string().lines().enumerate() {
-          if index == 0 {
-            write!(f, "\n    - {line}")?;
-          } else {
-            write!(f, "\n      {line}")?;
-          }
-        }
-        current = cause.source();
+    if !f.alternate() {
+      return Ok(());
+    }
+    let Some(first) = std::error::Error::source(self) else {
+      return Ok(());
+    };
+    write!(f, "\n  Caused by:")?;
+    for cause in std::iter::successors(Some(first), |cause| cause.source()) {
+      for (index, line) in cause.to_string().lines().enumerate() {
+        let prefix = if index == 0 { "    - " } else { "      " };
+        write!(f, "\n{prefix}{line}")?;
       }
     }
     Ok(())

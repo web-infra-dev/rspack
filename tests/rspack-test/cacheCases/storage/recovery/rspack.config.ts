@@ -10,7 +10,6 @@ fs.mkdirSync(legacyEntry, { recursive: true });
 fs.writeFileSync(path.join(legacyEntry, '0.pack'), 'legacy');
 
 let compilerIndex = 0;
-const warningsByGeneration: string[][] = [];
 
 export default defineConfig({
   mode: 'development',
@@ -29,7 +28,6 @@ export default defineConfig({
       apply(compiler) {
         const generation = compilerIndex++;
         const warnings: string[] = [];
-        warningsByGeneration[generation] = warnings;
 
         compiler.hooks.infrastructureLog.tap(
           'CacheRecoveryTest',
@@ -40,13 +38,13 @@ export default defineConfig({
           },
         );
 
-        compiler.hooks.beforeRun.tap('CacheRecoveryTest', () => {
-          if (generation === 1) {
-            expect(warningsByGeneration[0]).toEqual([]);
+        compiler.cache.hooks.shutdown.tap('CacheRecoveryTest', () => {
+          if (generation === 0) {
+            expect(warnings).toEqual([]);
             expect(fs.existsSync(legacyEntry)).toBe(true);
-          } else if (generation === 2) {
-            expect(warningsByGeneration[1]).toHaveLength(1);
-            expect(warningsByGeneration[1][0]).toMatchInlineSnapshot(`
+          } else if (generation === 1) {
+            expect(warnings).toHaveLength(1);
+            expect(warnings[0]).toMatchInlineSnapshot(`
               Resetting persistent cache because the existing cache database could not be opened: Open cache database from <TEST_ROOT>/js/temp/cache/cacheCases/storage/recovery/src/cache/development failed
                 Caused by:
                   - Loading persistence directory failed
@@ -59,15 +57,15 @@ export default defineConfig({
               path.join(cacheLocation, '._00000001.sst'),
               'apple',
             );
-          } else if (generation === 3) {
-            expect(warningsByGeneration[2]).toEqual([]);
+          } else if (generation === 2) {
+            expect(warnings).toEqual([]);
             fs.writeFileSync(
               path.join(cacheLocation, 'CURRENT'),
               Buffer.from([0, 0, 0, 1]),
             );
-          } else if (generation === 4) {
-            expect(warningsByGeneration[3]).toHaveLength(1);
-            expect(warningsByGeneration[3][0]).toMatchInlineSnapshot(`
+          } else if (generation === 3) {
+            expect(warnings).toHaveLength(1);
+            expect(warnings[0]).toMatchInlineSnapshot(`
               Resetting persistent cache because the existing cache database could not be opened: Open cache database from <TEST_ROOT>/js/temp/cache/cacheCases/storage/recovery/src/cache/development failed
                 Caused by:
                   - Loading persistence directory failed
@@ -80,14 +78,10 @@ export default defineConfig({
               .find((name) => name.endsWith('.sst'));
             expect(sstFile).toBeDefined();
             fs.rmSync(path.join(cacheLocation, sstFile!));
-          } else if (generation === 5) {
-            expect(warningsByGeneration[4]).toHaveLength(1);
-            expect(
-              warningsByGeneration[4][0].replace(
-                /\d{8}\.(sst|meta)/g,
-                '<SEQ>.$1',
-              ),
-            ).toMatchInlineSnapshot(`
+          } else if (generation === 4) {
+            expect(warnings).toHaveLength(1);
+            expect(warnings[0].replace(/\d{8}\.(sst|meta)/g, '<SEQ>.$1'))
+              .toMatchInlineSnapshot(`
               Resetting persistent cache because the existing cache database could not be opened: Open cache database from <TEST_ROOT>/js/temp/cache/cacheCases/storage/recovery/src/cache/development failed
                 Caused by:
                   - Loading persistence directory failed
@@ -98,9 +92,8 @@ export default defineConfig({
         });
 
         compiler.hooks.done.tap('CacheRecoveryTest', () => {
-          if (generation === 5) {
-            expect(warnings).toEqual([]);
-          }
+          if (generation !== 5) return;
+          expect(warnings).toEqual([]);
         });
       },
     }),

@@ -49,7 +49,5 @@ impl NoopDatabase {
     Ok(())
   }
 
-  pub fn shutdown(self) -> Result<()> {
-    Ok(())
-  }
+  pub fn shutdown(&mut self) {}
 }

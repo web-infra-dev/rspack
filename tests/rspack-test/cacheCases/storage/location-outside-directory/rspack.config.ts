@@ -12,9 +12,6 @@ fs.writeFileSync(
 );
 fs.writeFileSync(path.join(externalLocation, 'CURRENT'), 'corrupt');
 
-let compilerIndex = 0;
-const warningsByGeneration: string[][] = [];
-
 export default defineConfig({
   cache: {
     type: 'persistent',
@@ -28,9 +25,7 @@ export default defineConfig({
   plugins: [
     definePlugin({
       apply(compiler) {
-        const generation = compilerIndex++;
         const warnings: string[] = [];
-        warningsByGeneration[generation] = warnings;
 
         compiler.hooks.infrastructureLog.tap(
           'LocationOutsideDirectoryTest',
@@ -41,10 +36,11 @@ export default defineConfig({
           },
         );
 
-        compiler.hooks.beforeRun.tap('LocationOutsideDirectoryTest', () => {
-          if (generation === 1) {
-            expect(warningsByGeneration[0]).toHaveLength(1);
-            expect(warningsByGeneration[0][0]).toMatchInlineSnapshot(`
+        compiler.cache.hooks.shutdown.tap(
+          'LocationOutsideDirectoryTest',
+          () => {
+            expect(warnings).toHaveLength(1);
+            expect(warnings[0]).toMatchInlineSnapshot(`
               Filesystem cache unavailable for this session: Failed to reset cache database: cache path <TEST_ROOT>/js/temp/cache/cacheCases/storage/location-outside-directory/src/user-dir is outside storage directory <TEST_ROOT>/js/temp/cache/cacheCases/storage/location-outside-directory/src/cache
                 Caused by:
                   - Open cache database from <TEST_ROOT>/js/temp/cache/cacheCases/storage/location-outside-directory/src/user-dir failed
@@ -61,8 +57,8 @@ export default defineConfig({
             expect(
               fs.readFileSync(path.join(externalLocation, 'CURRENT'), 'utf8'),
             ).toBe('corrupt');
-          }
-        });
+          },
+        );
       },
     }),
   ],
