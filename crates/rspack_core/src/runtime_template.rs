@@ -28,7 +28,7 @@ use crate::{
     runtime_globals_to_string, runtime_variable_name,
   },
   runtime_mode::RuntimeMode,
-  to_comment, to_normal_comment,
+  to_normal_comment,
 };
 
 pub struct RuntimeTemplate {
@@ -1238,11 +1238,9 @@ impl ModuleCodeTemplate {
       return String::new();
     }
 
-    if used_pathinfo {
-      format!("{} ", to_comment(&content))
-    } else {
-      format!("{} ", to_normal_comment(&content))
-    }
+    let prefix = if used_pathinfo { "/*! " } else { "/* " };
+    let escaped = content.cow_replace("*/", "* /");
+    [prefix, &escaped, " */ "].concat()
   }
 
   pub fn module_side_effects_annotation(
