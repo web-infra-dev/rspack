@@ -99,13 +99,12 @@ fn is_absolute_source(source: &str) -> bool {
 pub fn contextify_source_map(context: &str, source_map: &mut SourceMap) {
   let source_root = source_map
     .source_root()
-    .filter(|source_root| !source_root.is_empty())
-    .map(str::to_string);
+    .filter(|source_root| !source_root.is_empty());
   let sources: Vec<String> = source_map
     .sources()
     .iter()
     .map(|source| {
-      let source = match &source_root {
+      let source = match source_root {
         Some(source_root) if !is_absolute_source(source) => {
           if source_root.ends_with('/') {
             format!("{source_root}{source}")
@@ -113,7 +112,7 @@ pub fn contextify_source_map(context: &str, source_map: &mut SourceMap) {
             format!("{source_root}/{source}")
           }
         }
-        _ => source.to_string(),
+        _ => return contextify_source_url(context, source),
       };
       contextify_source_url(context, &source)
     })
