@@ -30,13 +30,23 @@ export const asRegExp = (test: string | RegExp): RegExp => {
   return test;
 };
 
+const testRegExp = (regExp: RegExp, str: string): boolean => {
+  if (!regExp.global && !regExp.sticky) {
+    return regExp.test(str);
+  }
+  regExp.lastIndex = 0;
+  const matched = regExp.test(str);
+  regExp.lastIndex = 0;
+  return matched;
+};
+
 export const matchPart = (str: string, test: Matcher) => {
   if (!test) return true;
 
   if (Array.isArray(test)) {
-    return test.map(asRegExp).some((regExp) => regExp.test(str));
+    return test.some((item) => testRegExp(asRegExp(item), str));
   }
-  return asRegExp(test).test(str);
+  return testRegExp(asRegExp(test), str);
 };
 
 export interface MatchObject {
