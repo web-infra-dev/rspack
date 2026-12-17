@@ -20,7 +20,91 @@ on:
     tags-ignore:
       - '**'
 jobs:
+  watchpack-windows-links:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Compare context and explicit file watches with followSymlinks disabled
+        shell: bash
+        run: |
+          set -eu
+          mkdir probe
+          cd probe
+          npm install --ignore-scripts --no-audit --no-fund --no-save watchpack@2.6.4
+          cat > probe.cjs <<'JS'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const os = require('node:os');
+          const {setTimeout: delay} = require('node:timers/promises');
+          const Watchpack = require('watchpack');
+          const version = require('watchpack/package.json').version;
+          console.log({version, node: process.version, platform: process.platform, release: os.release()});
+          if (version !== '2.6.4' || process.env.WATCHPACK_POLLING || process.env.WATCHPACK_WATCHER_LIMIT) throw Error('Unexpected configuration');
+
+          async function scenario(type, explicit, round) {
+            const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wp-fsl-')));
+            const app = path.join(base,'app');
+            const ext = path.join(base,'external');
+            const link = path.join(app,'link');
+            const real = path.join(ext,'entry.js');
+            const logical = path.join(link,'entry.js');
+            const sibling = path.join(app,'sibling.js');
+            const rel = p => path.relative(base,p).split(path.sep).join('/');
+            fs.mkdirSync(app);
+            fs.mkdirSync(ext);
+            fs.symlinkSync(ext,link,type);
+            const aged = new Date(Date.now()-60000);
+            for (const file of [real, sibling]) {
+              fs.writeFileSync(file,'before');
+              fs.utimesSync(file,aged,aged);
+            }
+            const wp = new Watchpack({followSymlinks:false, poll:false, aggregateTimeout:60});
+            const raw = [], batches = [];
+            wp.on('change', (file,mtime,kind) => raw.push([rel(file),kind]));
+            wp.on('aggregated', (changed,removed) => batches.push({changed:[...changed].map(rel),removed:[...removed].map(rel)}));
+            const drain = () => ({raw:raw.splice(0),batches:batches.splice(0)});
+            try {
+              wp.watch({files:explicit?[logical]:[],directories:[app],missing:[],startTime:Date.now()});
+              const deadline = Date.now()+5000;
+              for (;;) {
+                const files = new Map();
+                wp.collectTimeInfoEntries(files,new Map());
+                if (files.has(sibling) && (!explicit || files.has(logical))) break;
+                if (Date.now()>deadline) throw Error('Initial scan timeout '+JSON.stringify([...files.keys()]));
+                await delay(15);
+              }
+              await delay(350);
+              drain();
+              const watching = [...wp.watcherManager.directoryWatchers.keys()].map(rel);
+              fs.writeFileSync(real, 'external '+round);
+              if (fs.readFileSync(logical,'utf8') !== 'external '+round) throw Error('Link does not resolve');
+              await delay(1800);
+              const externalEdit = drain();
+              fs.writeFileSync(sibling,'sibling '+round);
+              await delay(1000);
+              const siblingEdit = drain();
+              console.log(JSON.stringify({type,explicit,round,watching,externalEdit,siblingEdit}));
+              if (!siblingEdit.batches.some(b=>b.changed.includes('app'))) throw Error('Sibling control failed');
+            } finally {
+              wp.close();
+              fs.unlinkSync(link);
+              for (const file of [real,sibling]) fs.unlinkSync(file);
+              for (const dir of [app,ext,base]) fs.rmdirSync(dir);
+            }
+          }
+          (async () => {
+            for (const type of process.platform==='win32'?['dir','junction']:['dir']) {
+              for (let round=1;round<=3;round++) for (const explicit of [false,true]) await scenario(type,explicit,round);
+            }
+          })().catch(err=>{console.error(err);process.exitCode=1;});
+          JS
+          node probe.cjs
+
   rust_tests:
+    if: github.event_name != 'workflow_dispatch'
     name: Run Rust Tests
     uses: ./.github/workflows/reusable-rust-test.yml
 
@@ -30,7 +114,7 @@ jobs:
     # When *only* doc changed, it will run as success directly
     name: Rust Test Required Check
     needs: [rust_tests]
-    if: ${{ always() && !cancelled() }}
+    if: ${{ github.event_name != 'workflow_dispatch' && always() && !cancelled() }}
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Log
