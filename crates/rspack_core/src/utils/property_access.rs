@@ -1,9 +1,9 @@
 use rspack_util::json_stringify_str;
 
-use crate::utils::property_name::{RESERVED_IDENTIFIER, SAFE_IDENTIFIER};
+use super::property_name::{RESERVED_IDENTIFIER, is_safe_identifier};
 
 fn render_property_access(result: &mut String, property: &str, optional: bool) {
-  if SAFE_IDENTIFIER.is_match(property) && !RESERVED_IDENTIFIER.contains(property) {
+  if is_safe_identifier(property) && !RESERVED_IDENTIFIER.contains(property) {
     if optional {
       result.push_str("?.");
     } else {
