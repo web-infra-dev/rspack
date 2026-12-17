@@ -95,7 +95,7 @@ compiler.hooks.compilation.tap('MyPlugin', (compilation) => {
 
 <Columns>
 
-```js title=MyPlugin.js
+```js filename="MyPlugin.js"
 const createAssetsData = async () => {
   console.log('only called once');
   return compilation.getAssets().map((i) => i.name);
@@ -126,7 +126,7 @@ only called once
 - `mergeEtags`: `(a: Etag, b: Etag): Etag`，合并两个 Etag 作为数据标识。
 
 <Columns>
-```js title=MyPlugin.js
+```js filename="MyPlugin.js"
 const cache = compilation.getCache('MyPlugin');
 const dataEtag = cache.getLazyHashedEtag({
   content: 'a'.repeat(10000),
@@ -171,7 +171,7 @@ type ItemCacheFacade = {
 
 <Columns>
 
-```js title=MyPlugin.js
+```js filename="MyPlugin.js"
 const cache = compilation.getCache('MyPlugin');
 const itemCache = cache.getItemCache('item');
 await itemCache.storePromise('cached value');

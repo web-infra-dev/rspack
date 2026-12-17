@@ -530,23 +530,24 @@ impl ParserAndGenerator for AssetParserAndGenerator {
 
     match generate_context.requested_source_type {
       SourceType::JavaScript | SourceType::AssetUrl => {
+        let is_asset_url = generate_context.requested_source_type == SourceType::AssetUrl;
         let mut preserved_import_request = None;
         let exported_content = if parsed_asset_config.is_bytes() {
-          let mut encoded_source = base64::encode_to_string(source.buffer());
-          if generate_context.requested_source_type == SourceType::AssetUrl {
-            encoded_source = format!("data:application/octet-stream;base64,{encoded_source}");
+          let encoded_source = base64::encode_to_string(source.buffer());
+          if is_asset_url {
+            let url = format!("data:application/octet-stream;base64,{encoded_source}");
             generate_context
               .data
-              .insert(CodeGenerationDataUrl::new(encoded_source.clone()));
-            json_stringify_str(&encoded_source)
+              .insert(CodeGenerationDataUrl::new(url));
+            None
           } else {
-            format!(
+            Some(format!(
               "{}({})",
               generate_context
                 .runtime_template
                 .render_runtime_globals(&RuntimeGlobals::TO_BINARY),
               json_stringify_str(&encoded_source)
-            )
+            ))
           }
         } else if parsed_asset_config.is_inline() {
           let resource_data: &ResourceData = normal_module.resource_resolved_data();
@@ -572,11 +573,12 @@ impl ParserAndGenerator for AssetParserAndGenerator {
             );
           }
 
+          let exported_content = (!is_asset_url).then(|| json_stringify_str(&encoded_source));
           generate_context
             .data
-            .insert(CodeGenerationDataUrl::new(encoded_source.clone()));
+            .insert(CodeGenerationDataUrl::new(encoded_source));
 
-          json_stringify_str(&encoded_source)
+          exported_content
         } else if parsed_asset_config.is_resource() {
           let contenthash = self.hash_for_source(source, &compilation.options);
           let contenthash = contenthash.rendered(compilation.options.output.hash_digest_length);
@@ -593,7 +595,6 @@ impl ParserAndGenerator for AssetParserAndGenerator {
             )
             .await?;
 
-          let is_asset_url = generate_context.requested_source_type == SourceType::AssetUrl;
           let asset_public_path = module_generator_options.and_then(|x| x.asset_public_path());
           let template_public_path = if (is_asset_url || !self.import_mode.is_preserve())
             && let Some(PublicPath::Filename(template)) = asset_public_path
@@ -614,27 +615,33 @@ impl ParserAndGenerator for AssetParserAndGenerator {
           };
 
           let asset_path = if is_asset_url {
-            String::new()
+            None
           } else if self.import_mode.is_preserve() {
             generate_context
               .data
               .insert(CodeGenerationPublicPathAutoReplace(true));
             let request = concat_string!(AUTO_PUBLIC_PATH_PLACEHOLDER, original_filename);
             preserved_import_request = Some(request.clone());
-            json_stringify_str(&request)
+            Some(json_stringify_str(&request))
           } else if let Some(public_path) = template_public_path {
-            json_stringify_str(&concat_string!(public_path, original_filename))
+            Some(json_stringify_str(&concat_string!(
+              public_path,
+              original_filename
+            )))
           } else if let Some(public_path @ PublicPath::Auto) = asset_public_path {
             let public_path = public_path.render(compilation, &filename).await;
-            json_stringify_str(&concat_string!(public_path, original_filename))
+            Some(json_stringify_str(&concat_string!(
+              public_path,
+              original_filename
+            )))
           } else {
-            format!(
+            Some(format!(
               r#"{} + "{}""#,
               generate_context
                 .runtime_template
                 .render_runtime_globals(&RuntimeGlobals::PUBLIC_PATH),
               original_filename
-            )
+            ))
           };
 
           asset_info.set_source_filename(source_file_name);
@@ -665,14 +672,14 @@ impl ParserAndGenerator for AssetParserAndGenerator {
 
           asset_path
         } else if parsed_asset_config.is_source() {
-          format!(r"{:?}", source.source().into_string_lossy())
+          (!is_asset_url).then(|| format!(r"{:?}", source.source().into_string_lossy()))
         } else {
           unreachable!()
         };
 
-        if generate_context.requested_source_type == SourceType::AssetUrl {
+        let Some(exported_content) = exported_content else {
           return Ok(RawStringSource::from_static("").boxed());
-        }
+        };
 
         if self.import_mode.is_preserve() && parsed_asset_config.is_resource() {
           let is_module = compilation.options.output.module;
