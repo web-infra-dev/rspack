@@ -83,12 +83,8 @@ const commonLibConfig: LibConfig = {
 
 const nodeLibConfig = merge(commonLibConfig, {
   output: {
-    minify: createNodeMinifyConfig([
-      // replaceBinding matches this helper in the emitted bundles.
-      '__rspack_createRequire_require',
-      // V8 infers the hook wrapper's name from the assignment to last.function.
-      'last',
-    ]),
+    // replaceBinding matches this helper in the emitted bundles.
+    minify: createNodeMinifyConfig(['__rspack_createRequire_require']),
   },
 });
 

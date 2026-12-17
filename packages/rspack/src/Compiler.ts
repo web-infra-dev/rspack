@@ -1085,15 +1085,16 @@ class Compiler {
     if (jsTaps.length > 0) {
       const last = jsTaps[jsTaps.length - 1];
       const old = last.function;
-      last.function = (...args: any[]) => {
+      const compiler = this;
+      last.function = function runLastTap(...args: any[]) {
         const result = old(...args);
         if (result && typeof result.then === 'function') {
           return result.then((r: any) => {
-            this.#updateNonSkippableRegisters();
+            compiler.#updateNonSkippableRegisters();
             return r;
           });
         }
-        this.#updateNonSkippableRegisters();
+        compiler.#updateNonSkippableRegisters();
         return result;
       };
     }
