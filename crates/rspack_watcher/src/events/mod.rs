@@ -16,7 +16,7 @@ use rspack_util::time::current_time;
 
 use crate::{
   FsEventKind, ResolvedEvents,
-  analyzer::{Analyzer, RecommendedAnalyzer},
+  analyzer::Analyzer,
   context_links::FileLink,
   directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
@@ -67,7 +67,7 @@ enum ClassifiedEvent {
 #[inline(never)]
 pub(crate) async fn process_watch_event(
   manager: &Arc<WatcherManager>,
-  analyzer: &Arc<RecommendedAnalyzer>,
+  analyzer: &impl Analyzer,
   path: &InternedPath,
   kind: FsEventKind,
   origin: EventOrigin,
@@ -200,7 +200,7 @@ fn invalidate_removed_directory(target: &EventTarget<'_>, disk: Option<&Arc<Mute
 
 async fn process_accepted_event(
   manager: &Arc<WatcherManager>,
-  analyzer: &Arc<RecommendedAnalyzer>,
+  analyzer: &impl Analyzer,
   path: &InternedPath,
   kind: FsEventKind,
   origin: EventOrigin,

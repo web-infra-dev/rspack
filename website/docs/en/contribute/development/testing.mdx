@@ -258,7 +258,7 @@ As some StatsOutput test cases contain hashes, when you modify the output code, 
 
 This test uses `tests/rspack-test/fixtures` as the source code for the build, so the test case is written as a single file. Its structure is as follows:
 
-```js title="{case}.js"
+```js filename="{case}.js"
 type TStatsAPICaseConfig = {
   description: string, // Case description
   options?: (context: ITestContext) => TCompilerOptions<T>, // Case build configuration
@@ -357,7 +357,7 @@ This test does not execute real builds; it only generates build configurations a
 
 This test uses `tests/rspack-test/fixtures` as the source code for the build, so the test case is written as a single file. Its structure is as follows:
 
-```js title="{case}.js"
+```js filename="{case}.js"
 interface TDefaultsCaseConfig {
   description: string; // Description of the test case
   cwd?: string; // process.cwd for generating the build configuration of the test case, default is the `tests/rspack-test` directory
@@ -388,7 +388,7 @@ The details for the Error test are as follows:
 
 This test uses `tests/rspack-test/fixtures` as the source code for the build, so the test case is written as a single file. Its structure is as follows:
 
-```js title="{case}.js"
+```js filename="{case}.js"
 interface TErrorCaseConfig {
   description: string; // Description of the test case
   options?: (
@@ -419,7 +419,7 @@ This test records the input and output of the hook and stores it in the snapshot
 
 This test uses `tests/rspack-test/fixtures` as the source code for the build, so the test case is written as a single file. Its structure is as follows:
 
-```js title="{case}/test.js"
+```js filename="{case}/test.js"
 interface THookCaseConfig {
   description: string; // Description of the test case
   options?: (

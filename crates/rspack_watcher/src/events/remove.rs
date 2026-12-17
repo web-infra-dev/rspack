@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
   FsEventKind, ResolvedEvents,
-  analyzer::{Analyzer, RecommendedAnalyzer},
+  analyzer::Analyzer,
   paths::LogicalPath,
   time::ReportedBaseline,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
@@ -113,7 +113,7 @@ impl RemoveAccumulator {
 
 pub(super) fn handle_remove_event(
   manager: &Arc<WatcherManager>,
-  analyzer: &Arc<RecommendedAnalyzer>,
+  analyzer: &impl Analyzer,
   target: &EventTarget<'_>,
   options: RemoveOptions,
 ) -> Option<ResolvedEvents> {
@@ -273,7 +273,7 @@ fn clear_removed_target(
 /// the first existing ancestor (then switch to pure in-memory propagation).
 fn propagate_removed_ancestors(
   manager: &WatcherManager,
-  analyzer: &RecommendedAnalyzer,
+  analyzer: &impl Analyzer,
   target: &EventTarget<'_>,
   options: RemoveOptions,
   acc: &mut RemoveAccumulator,

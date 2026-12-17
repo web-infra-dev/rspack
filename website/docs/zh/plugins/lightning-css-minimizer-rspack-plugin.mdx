@@ -69,7 +69,7 @@ new rspack.LightningCssMinimizerRspackPlugin({
 
 比如以下 CSS Modules，导出了类名 a 和类名 b，但只在 js 文件中使用了类名 a：
 
-```css title=index.module.css
+```css filename="index.module.css"
 .a {
   color: red;
 }
@@ -79,7 +79,7 @@ new rspack.LightningCssMinimizerRspackPlugin({
 }
 ```
 
-```js title=index.js
+```js filename="index.js"
 import * as styles from './index.module.css';
 document.body.className = styles.a;
 ```
