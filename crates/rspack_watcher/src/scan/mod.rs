@@ -1,6 +1,10 @@
 mod directory;
 mod fs;
 pub(crate) use fs::{ContextLink, resolve_context_link};
+#[allow(dead_code)]
+pub(crate) mod pipeline;
+#[allow(dead_code)]
+pub(crate) mod scheduler;
 mod task;
 
 use std::{collections::VecDeque, sync::Arc};
