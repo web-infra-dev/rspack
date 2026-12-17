@@ -142,9 +142,20 @@ impl DiskWatcher {
     }
 
     // Keep the previous root until the replacement can deliver events.
-    self.watch_patterns.retain(|path, _| {
+    self.watch_patterns.retain(|path, state| {
       if desired.contains_key(path) || external.contains(path) {
         return true;
+      }
+      // FSEvents canonicalizes unwatch paths again. If a removed directory
+      // now links to a live root, defer cleanup until the paths diverge.
+      if cfg!(target_os = "macos")
+        && matches!(state, WatchState::Stale(_))
+        && let Ok(real) = path.canonicalize_utf8()
+      {
+        let real = InternedPath::from(real);
+        if desired.contains_key(&real) || external.contains(&real) {
+          return true;
+        }
       }
       if let Err(e) = watcher.unwatch(os_dir_path(path).as_std_path())
         && !matches!(e.kind, notify::ErrorKind::WatchNotFound)
