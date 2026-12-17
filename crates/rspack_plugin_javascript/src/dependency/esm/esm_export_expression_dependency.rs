@@ -254,7 +254,7 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
     } else {
       // 'var' is a little bit incorrect as TDZ is not correct, but we can't use 'const'
       let supports_const = compilation.options.output.environment.supports_const();
-      let content = if let Some(scope) = concatenation_scope {
+      let mut content = if let Some(scope) = concatenation_scope {
         scope.register_export(JS_DEFAULT_KEYWORD.clone(), DEFAULT_EXPORT.to_string());
         format!(
           "/* export default */ {} {DEFAULT_EXPORT} = ",
@@ -310,12 +310,10 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
         format!("/* unused export default */ var {DEFAULT_EXPORT} = ")
       };
 
-      source.replace(
-        dep.range_stmt.start,
-        dep.range.start,
-        format!("{}({}", content, dep.prefix),
-        None,
-      );
+      content.reserve_exact(1 + dep.prefix.len());
+      content.push('(');
+      content.push_str(&dep.prefix);
+      source.replace(dep.range_stmt.start, dep.range.start, content, None);
       source.replace_static_with_enforce(
         dep.range.end,
         dep.range_stmt.end,
