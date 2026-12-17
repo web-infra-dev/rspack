@@ -32,10 +32,6 @@ After enabling CssChunkingPlugin, SplitChunksPlugin will no longer process CSS m
 This means that options like `optimization.splitChunks` will no longer handle CSS modules, and all CSS module code splitting logic will be handled entirely by CssChunkingPlugin.
 :::
 
-For native CSS, the plugin uses the CSS Modules mode resolved by the parser. For example, a rule with `type: 'css/module'` treats `theme.css` as a CSS Module, while `type: 'css'` treats `page.module.css` as global CSS.
-
-For CSS extracted by `CssExtractRspackPlugin`, the plugin infers the mode from the filename using the case-insensitive `css-loader` convention (`*.module.<ext>` or `*.modules.<ext>`, including `*.module.less`). Custom loader settings may differ. Merging chunks can load CSS Modules in additional chunk groups, so check these files for global rules such as `:global`.
-
 ## Options
 
 ### strict

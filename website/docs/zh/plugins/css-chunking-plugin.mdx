@@ -31,10 +31,6 @@ export default {
 这意味着 `optimization.splitChunks` 等配置对 CSS 模块将不再生效，所有 CSS 模块的代码分割逻辑完全由 CssChunkingPlugin 处理。
 :::
 
-对于原生 CSS，插件使用解析器确定的 CSS Modules 模式。例如，配置 `type: 'css/module'` 后，`theme.css` 会按 CSS Modules 处理。配置 `type: 'css'` 后，`page.module.css` 会按全局样式处理。
-
-对于 `CssExtractRspackPlugin` 提取的样式，插件按 `css-loader` 的文件名约定推断模式，匹配 `*.module.<扩展名>` 和 `*.modules.<扩展名>`（如 `*.module.less`），忽略大小写。自定义 loader 配置可能与此约定不同。合并后，其他 chunk group 也可能加载这些 CSS Modules，请检查文件中是否包含 `:global` 等全局规则。
-
 ## 选项
 
 ### strict
