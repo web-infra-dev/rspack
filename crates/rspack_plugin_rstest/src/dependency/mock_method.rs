@@ -1,11 +1,12 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  AsContextDependency, AsModuleDependency, ConditionalInitFragment, DefaultInteropInitFragment,
-  DependencyCodeGeneration, DependencyRange, DependencyTemplate, DependencyTemplateType,
-  DependencyType, InitFragmentExt, InitFragmentKey, InitFragmentStage, NormalInitFragment,
-  RuntimeCondition, RuntimeGlobals, TemplateContext, TemplateReplaceSource,
+  AsContextDependency, AsModuleDependency, DependencyCodeGeneration, DependencyRange,
+  DependencyTemplate, DependencyTemplateType, DependencyType, InitFragmentExt, InitFragmentKey,
+  InitFragmentStage, NormalInitFragment, RuntimeGlobals, TemplateContext, TemplateReplaceSource,
 };
 use rspack_util::json_stringify_str;
+
+use crate::init_fragment_ext::{clone_default_interop_fragment_at, clone_esm_import_fragment_at};
 
 #[cacheable]
 #[derive(Debug)]
@@ -34,14 +35,12 @@ pub struct MockMethodDependency {
 
 #[cacheable]
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum MockMethod {
   Mock,
   DoMock,
   MockRequire,
   DoMockRequire,
   Unmock,
-  DoUnmock,
   Hoisted,
 }
 
@@ -94,6 +93,13 @@ impl MockMethodDependency {
   pub fn with_test_api_import_source_order(mut self, source_order: Option<i32>) -> Self {
     self.test_api_import_source_order = source_order;
     self
+  }
+
+  fn hoist_id(&self) -> String {
+    format!(
+      "{}-{}",
+      self.call_expr_range.start, self.call_expr_range.end
+    )
   }
 }
 
@@ -171,15 +177,6 @@ impl DependencyTemplate for MockMethodDependencyTemplate {
   }
 }
 
-impl MockMethodDependency {
-  fn hoist_id(&self) -> String {
-    format!(
-      "{}-{}",
-      self.call_expr_range.start, self.call_expr_range.end
-    )
-  }
-}
-
 impl MockMethodDependencyTemplate {
   /// Get the hoist flag string for methods that need hoisting
   fn get_hoist_flag(method: &MockMethod) -> Option<&'static str> {
@@ -188,7 +185,7 @@ impl MockMethodDependencyTemplate {
       MockMethod::MockRequire => Some("MOCKREQUIRE"),
       MockMethod::Unmock => Some("UNMOCK"),
       MockMethod::Hoisted => Some("HOISTED"),
-      MockMethod::DoMock | MockMethod::DoMockRequire | MockMethod::DoUnmock => None,
+      MockMethod::DoMock | MockMethod::DoMockRequire => None,
     }
   }
 
@@ -201,17 +198,16 @@ impl MockMethodDependencyTemplate {
       MockMethod::DoMockRequire => "rstest_do_mock_require",
       MockMethod::Unmock => "rstest_unmock",
       MockMethod::Hoisted => "rstest_hoisted",
-      MockMethod::DoUnmock => "rstest_do_unmock",
     }
   }
 
   /// Add a placeholder init fragment that marks where hoisted code should be inserted.
   ///
-  /// `StageESMImports` ordering contract (position → fragment):
+  /// `StageESMImports` ordering contract (position -> fragment):
   /// - `-3`: the hoisted test API import (see [`Self::hoist_test_api_import`])
   /// - `-2`: this placeholder — mock registrations run before any user module is
   ///   evaluated, so an `importActual` subgraph still sees mocked transitive deps
-  /// - `-1`: `importActual` imports (see `esm_import_dependency.rs`) — evaluated
+  /// - `-1`: `importActual` imports (see `dependency/esm_import.rs`) — evaluated
   ///   after mocks are registered (registration does not run mock factories) but
   ///   before normal imports, so factories that spread an `importActual` binding
   ///   observe an initialized value once they lazily run
@@ -255,25 +251,12 @@ impl MockMethodDependencyTemplate {
     }) else {
       return;
     };
-    let target_key = fragment.key().clone();
-
-    // Clone and downcast to get the content
-    let cloned: Box<dyn rspack_core::InitFragment> = fragment.clone();
-    let Ok(conditional_fragment) = cloned.into_any().downcast::<ConditionalInitFragment>() else {
-      return;
-    };
 
     // Create a new fragment with higher priority (position=-3, before the mock
-    // placeholder at -2 and importActual imports at -1) and insert at the beginning
-    let content = conditional_fragment.content().to_string();
-    let test_api_import = ConditionalInitFragment::new(
-      content,
-      InitFragmentStage::StageESMImports,
-      -3,
-      target_key,
-      None,
-      RuntimeCondition::Boolean(true),
-    );
+    // placeholder at -2 and importActual imports at -1) and insert at the beginning.
+    let Some(test_api_import) = clone_esm_import_fragment_at(fragment, -3, str::to_string) else {
+      return;
+    };
     let default_interop = init_fragments
       .iter()
       .find(|fragment| {
@@ -281,24 +264,10 @@ impl MockMethodDependencyTemplate {
           && fragment.position() == source_order
           && matches!(fragment.key(), InitFragmentKey::ESMDefaultInterop(_))
       })
-      .and_then(|fragment| {
-        let cloned: Box<dyn rspack_core::InitFragment> = fragment.clone();
-        cloned
-          .into_any()
-          .downcast::<DefaultInteropInitFragment>()
-          .ok()
-      })
-      .map(|fragment| {
-        DefaultInteropInitFragment::new(
-          fragment.import_var().to_string(),
-          InitFragmentStage::StageESMImports,
-          -3,
-          RuntimeCondition::Boolean(true),
-        )
-      });
-    init_fragments.insert(0, test_api_import.boxed());
+      .and_then(|fragment| clone_default_interop_fragment_at(fragment, -3));
+    init_fragments.insert(0, test_api_import);
     if let Some(default_interop) = default_interop {
-      init_fragments.insert(1, default_interop.boxed());
+      init_fragments.insert(1, default_interop);
     }
   }
 
@@ -314,35 +283,33 @@ impl MockMethodDependencyTemplate {
     hoist_id: &str,
     request: &str,
   ) {
-    let should_hoist = hoist_flag.is_some() && dep.hoist;
-    let hoist_marker = hoist_flag.map(|flag| format!("{flag}:{hoist_id}:{request}"));
-
-    if should_hoist && dep.statement_range.is_some() {
-      // Case 1: Variable declaration with hoisting (e.g., `const mocks = rs.hoisted(...)`)
-      // Wrap the entire statement with hoist markers
-      Self::transform_with_statement_hoist(
-        source,
-        dep,
-        require_name,
-        mock_method,
-        hoist_marker
-          .as_deref()
-          .expect("hoist marker should exist when should_hoist is true"),
-        &dep.callee_range,
-      );
-    } else if should_hoist {
-      // Case 2: Standalone call with hoisting (e.g., `rs.hoisted(...)` or `rs.mock(...)`)
-      // Wrap just the call expression with hoist markers
-      Self::transform_with_call_hoist(
-        source,
-        dep,
-        require_name,
-        mock_method,
-        hoist_marker
-          .as_deref()
-          .expect("hoist marker should exist when should_hoist is true"),
-        &dep.callee_range,
-      );
+    if dep.hoist
+      && let Some(flag) = hoist_flag
+    {
+      let hoist_marker = format!("{flag}:{hoist_id}:{request}");
+      if let Some(stmt_range) = dep.statement_range {
+        // Case 1: Variable declaration with hoisting (e.g., `const mocks = rs.hoisted(...)`)
+        // Wrap the entire statement with hoist markers
+        Self::transform_with_statement_hoist(
+          source,
+          stmt_range,
+          require_name,
+          mock_method,
+          &hoist_marker,
+          &dep.callee_range,
+        );
+      } else {
+        // Case 2: Standalone call with hoisting (e.g., `rs.hoisted(...)` or `rs.mock(...)`)
+        // Wrap just the call expression with hoist markers
+        Self::transform_with_call_hoist(
+          source,
+          dep,
+          require_name,
+          mock_method,
+          &hoist_marker,
+          &dep.callee_range,
+        );
+      }
     } else {
       // Case 3: No hoisting needed (e.g., `rs.doMock(...)`)
       // Just replace the callee
@@ -355,16 +322,12 @@ impl MockMethodDependencyTemplate {
   /// Result: `/* HOIST_START */const mocks = __rspack_require.rstest_hoisted(() => {...})/* HOIST_END */`
   fn transform_with_statement_hoist(
     source: &mut TemplateReplaceSource,
-    dep: &MockMethodDependency,
+    stmt_range: DependencyRange,
     require_name: &str,
     mock_method: &str,
     hoist_marker: &str,
     callee_range: &DependencyRange,
   ) {
-    let stmt_range = dep
-      .statement_range
-      .expect("statement_range should be Some when transform_with_statement_hoist is called");
-
     // Insert HOIST_START before the statement
     source.replace(
       stmt_range.start,

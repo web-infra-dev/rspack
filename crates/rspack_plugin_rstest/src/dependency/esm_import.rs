@@ -1,13 +1,15 @@
 use rspack_cacheable::cacheable;
 use rspack_core::{
-  DefaultInteropInitFragment, Dependency, DependencyCodeGeneration, DependencyTemplate,
-  DependencyTemplateType, DependencyType, ImportAttributes, InitFragment, InitFragmentExt,
-  InitFragmentKey, InitFragmentStage, ModuleDependency, RuntimeCondition, TemplateContext,
-  TemplateReplaceSource,
+  Dependency, DependencyCodeGeneration, DependencyTemplate, DependencyTemplateType, DependencyType,
+  InitFragmentStage, ModuleDependency, TemplateContext, TemplateReplaceSource,
 };
 use rspack_plugin_javascript::dependency::{
   ESMImportSideEffectDependency, ESMImportSideEffectDependencyTemplate,
   ESMImportSpecifierDependency, ESMImportSpecifierDependencyTemplate,
+};
+
+use crate::init_fragment_ext::{
+  clone_default_interop_fragment_at, clone_esm_import_fragment_at, is_import_actual_attr,
 };
 
 #[cacheable]
@@ -33,13 +35,8 @@ impl DependencyTemplate for RstestESMImportSideEffectDependencyTemplate {
       .expect("RstestESMImportSideEffectDependencyTemplate should only be used for ESMImportSideEffectDependency");
     let before_len = code_generatable_context.init_fragments.len();
     ESMImportSideEffectDependencyTemplate::default().render(dep, source, code_generatable_context);
-    if has_import_actual_attr(dep.get_attributes()) {
-      hoist_new_esm_import_fragments(
-        code_generatable_context,
-        before_len,
-        Some(dep.request()),
-        false,
-      );
+    if is_import_actual_attr(dep.get_attributes()) {
+      hoist_new_esm_import_fragments(code_generatable_context, before_len, dep.request(), false);
     }
   }
 }
@@ -70,23 +67,18 @@ impl DependencyTemplate for RstestESMImportSpecifierDependencyTemplate {
 
     ESMImportSpecifierDependencyTemplate::default().render(dep, source, code_generatable_context);
 
-    if !has_import_actual_attr(dep.get_attributes()) {
+    if !is_import_actual_attr(dep.get_attributes()) {
       return;
     }
 
-    hoist_new_esm_import_fragments(
-      code_generatable_context,
-      before_len,
-      Some(dep.request()),
-      true,
-    );
+    hoist_new_esm_import_fragments(code_generatable_context, before_len, dep.request(), true);
   }
 }
 
 fn hoist_new_esm_import_fragments(
   code_generatable_context: &mut TemplateContext,
   before_len: usize,
-  request: Option<&str>,
+  request: &str,
   with_comment: bool,
 ) {
   let mut overrides = Vec::new();
@@ -94,64 +86,25 @@ fn hoist_new_esm_import_fragments(
     if fragment.stage() != InitFragmentStage::StageESMImports {
       continue;
     }
-    let key = fragment.key().clone();
-    if let InitFragmentKey::ESMDefaultInterop(_) = &key {
-      let cloned: Box<dyn InitFragment> = fragment.clone();
-      if let Ok(default_interop) = cloned.into_any().downcast::<DefaultInteropInitFragment>() {
-        overrides.push(
-          DefaultInteropInitFragment::new(
-            default_interop.import_var().to_string(),
-            InitFragmentStage::StageESMImports,
-            -1,
-            RuntimeCondition::Boolean(true),
-          )
-          .boxed(),
-        );
-      }
+    if let Some(default_interop) = clone_default_interop_fragment_at(fragment, -1) {
+      overrides.push(default_interop);
       continue;
     }
-    let InitFragmentKey::ESMImport(_) = &key else {
-      continue;
-    };
-
-    let cloned: Box<dyn InitFragment> = fragment.clone();
-    let Ok(conditional_fragment) = cloned
-      .into_any()
-      .downcast::<rspack_core::ConditionalInitFragment>()
-    else {
-      continue;
-    };
-
-    let content = if with_comment {
-      format!(
-        "// [Rstest importActual hoist] \"{}\"\n{}",
-        request.unwrap_or_default(),
-        conditional_fragment.content()
-      )
-    } else {
-      conditional_fragment.content().to_string()
-    };
 
     // Position -1: after the hoisted mock placeholders (-2) so the importActual
     // subgraph is evaluated with mocks already registered, but before normal
     // imports (source_order >= 1) so mock factories that spread an importActual
     // binding observe an initialized value. See the ordering contract in
-    // `mock_method_dependency.rs`.
-    let override_fragment = rspack_core::ConditionalInitFragment::new(
-      content,
-      InitFragmentStage::StageESMImports,
-      -1,
-      key,
-      None,
-      RuntimeCondition::Boolean(true),
-    );
-    overrides.push(override_fragment.boxed());
+    // `dependency/mock_method.rs`.
+    if let Some(override_fragment) = clone_esm_import_fragment_at(fragment, -1, |content| {
+      if with_comment {
+        format!("// [Rstest importActual hoist] \"{request}\"\n{content}")
+      } else {
+        content.to_string()
+      }
+    }) {
+      overrides.push(override_fragment);
+    }
   }
   code_generatable_context.init_fragments.extend(overrides);
-}
-
-fn has_import_actual_attr(attributes: Option<&ImportAttributes>) -> bool {
-  attributes
-    .and_then(|attrs| attrs.get("rstest"))
-    .is_some_and(|value| value == "importActual")
 }

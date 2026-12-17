@@ -10,6 +10,10 @@ use rspack_core::{
 use rspack_plugin_javascript::dependency::ImportDependency;
 use rspack_util::json_stringify_str;
 
+use crate::init_fragment_ext::{
+  RSTEST_ATTR_IMPORT_ACTUAL, RSTEST_ATTR_IMPORT_MOCK, rstest_import_attr,
+};
+
 #[cacheable]
 #[derive(Debug)]
 pub struct RstestImportDependency {
@@ -51,7 +55,7 @@ impl Dependency for RstestImportDependency {
   }
   fn get_referenced_exports(
     &self,
-    module_graph: &rspack_core::ModuleGraph,
+    module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
     runtime: Option<&rspack_core::RuntimeSpec>,
@@ -121,20 +125,11 @@ impl DependencyTemplate for ImportDependencyTemplate {
     let range = inner.range().expect("ImportDependency should have range");
     let module_graph = code_generatable_context.compilation.get_module_graph();
     let block = module_graph.get_parent_block(inner.id());
-    let attributes = &inner.get_attributes();
-    let is_import_actual = if let Some(attrs) = attributes {
-      // loop attrs and check is there a key `rstest` is `importActual`
-      if let Some(actual) = attrs.get("rstest") {
-        actual == "importActual"
-      } else {
-        false
-      }
-    } else {
-      false
+    let mode = match rstest_import_attr(inner.get_attributes()) {
+      Some(RSTEST_ATTR_IMPORT_ACTUAL) => RstestImportMode::ImportActual,
+      Some(RSTEST_ATTR_IMPORT_MOCK) => RstestImportMode::ImportMock,
+      _ => RstestImportMode::Standard,
     };
-    let is_import_mock = attributes
-      .and_then(|attrs| attrs.get("rstest"))
-      .is_some_and(|value| value == "importMock");
     let mock_request = rstest_request.unwrap_or(inner.request());
 
     source.replace(
@@ -146,9 +141,7 @@ impl DependencyTemplate for ImportDependencyTemplate {
         block,
         inner.request(),
         inner.dependency_type().as_str(),
-        false,
-        is_import_actual,
-        is_import_mock,
+        mode,
         mock_request,
       ),
       None,
@@ -156,12 +149,11 @@ impl DependencyTemplate for ImportDependencyTemplate {
   }
 }
 
-pub fn module_id_rstest(
+pub(crate) fn module_id_rstest(
   compilation: &Compilation,
   runtime_template: &mut ModuleCodeTemplate,
   id: &DependencyId,
   request: &str,
-  weak: bool,
 ) -> String {
   if let Some(module_identifier) = compilation
     .get_module_graph()
@@ -170,8 +162,6 @@ pub fn module_id_rstest(
       ChunkGraph::get_module_id(&compilation.module_ids_artifact, *module_identifier)
   {
     runtime_template.module_id_expr(request, module_id)
-  } else if weak {
-    "null /* weak dependency, without id */".to_string()
   } else {
     // missing_module(request)
     // NOTE: Rstest allow missing module, so we return the request as a string
@@ -179,17 +169,28 @@ pub fn module_id_rstest(
   }
 }
 
+fn render_import_mock_then(require: &str, module_id_expr: &str, mock_request: &str) -> String {
+  format!(
+    ".then({require}.rstest_import_mock ? {require}.rstest_import_mock.bind({require}.rstest_import_mock, {module_id_expr}, {}, null) : {require}.bind({require}, {module_id_expr}))",
+    json_stringify_str(mock_request)
+  )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RstestImportMode {
+  Standard,
+  ImportActual,
+  ImportMock,
+}
+
 // To support use `__rspack_require.import_actual` for `importActual`.
-#[allow(clippy::too_many_arguments)]
 fn module_namespace_promise_rstest(
   code_generatable_context: &mut TemplateContext,
   dep_id: &DependencyId,
   block: Option<&AsyncDependenciesBlockIdentifier>,
   request: &str,
   message: &str,
-  weak: bool,
-  is_import_actual: bool,
-  is_import_mock: bool,
+  mode: RstestImportMode,
   mock_request: &str,
 ) -> String {
   let TemplateContext {
@@ -198,11 +199,9 @@ fn module_namespace_promise_rstest(
     module,
     ..
   } = code_generatable_context;
-  if compilation
-    .get_module_graph()
-    .module_identifier_by_dependency_id(dep_id)
-    .is_none()
-  {
+  let is_import_mock = mode == RstestImportMode::ImportMock;
+  let module_graph = compilation.get_module_graph();
+  let Some(target_module_id) = module_graph.module_identifier_by_dependency_id(dep_id) else {
     let require = runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE);
     return if is_import_mock {
       let fallback_error = format!(
@@ -234,28 +233,18 @@ fn module_namespace_promise_rstest(
 
   let promise = runtime_template.block_promise(block, compilation, message);
   let exports_type = get_exports_type_with_strict(
-    compilation.get_module_graph(),
+    module_graph,
     &compilation.module_graph_cache_artifact,
     &compilation.exports_info_artifact,
     dep_id,
     module.get_strict_esm_module(),
   );
 
-  let module_id_expr = module_id_rstest(compilation, runtime_template, dep_id, request, weak);
-
-  let final_require = if is_import_actual {
-    format!(
-      "{}.rstest_import_actual",
-      runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE),
-    )
-  } else if is_import_mock {
-    format!(
-      "{}.rstest_import_mock",
-      runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE),
-    )
-  } else {
-    runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE)
-  };
+  let module_id_expr = module_id_rstest(compilation, runtime_template, dep_id, request);
+  let mut require = runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE);
+  if mode == RstestImportMode::ImportActual {
+    require.push_str(".rstest_import_actual");
+  }
 
   // Externalized specifiers exhibit a two-id split: rspack mints a distinct id
   // for the dynamic import (`external import "X"`) vs the one `rs.mock` patches
@@ -265,37 +254,17 @@ fn module_namespace_promise_rstest(
   // `import`/`module` (= Namespace) for rstest's plain-string externals (a
   // `has_rest()` property-access external would resolve to Dynamic and miss it,
   // but rstest never emits those).
-  let use_dynamic_shim = !is_import_actual && !is_import_mock && {
-    compilation
-      .get_module_graph()
-      .get_module_by_dependency_id(dep_id)
-      .is_some_and(|m| m.is::<ExternalModule>())
-  };
+  let use_dynamic_shim = mode == RstestImportMode::Standard
+    && module_graph
+      .module_by_identifier(target_module_id)
+      .is_some_and(|m| m.is::<ExternalModule>());
 
-  let header = if weak {
-    Some(format!(
-      "if(!{}[{module_id_expr}]) {{\n {} \n}}",
-      runtime_template.render_runtime_globals(&RuntimeGlobals::MODULE_FACTORIES),
-      runtime_template.weak_error(request)
-    ))
-  } else {
-    None
-  };
   let mut fake_type = FakeNamespaceObjectMode::PROMISE_LIKE;
   let mut appending;
   match exports_type {
     ExportsType::Namespace => {
       if is_import_mock {
-        let require = runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE);
-        appending = format!(
-          ".then({require}.rstest_import_mock ? {require}.rstest_import_mock.bind({require}.rstest_import_mock, {module_id_expr}, {}, null) : {require}.bind({require}, {module_id_expr}))",
-          json_stringify_str(mock_request)
-        );
-      } else if let Some(header) = header {
-        appending = format!(
-          ".then(function() {{ {header}\nreturn {}}})",
-          runtime_template.module_raw(compilation, dep_id, request, weak)
-        )
+        appending = render_import_mock_then(&require, &module_id_expr, mock_request);
       } else if use_dynamic_shim {
         // Route the external dynamic import through the request-keyed
         // `rstest_dynamic_require` (in the @rstest/core runtime, a separate repo:
@@ -305,11 +274,11 @@ fn module_namespace_promise_rstest(
         // falls back to plain require for an older @rstest/core lacking the helper;
         // drop it once the minimum @rstest/core always ships it.
         appending = format!(
-          ".then({final_require}.rstest_dynamic_require ? {final_require}.rstest_dynamic_require.bind({final_require}.rstest_dynamic_require, {module_id_expr}, {}) : {final_require}.bind({final_require}, {module_id_expr}))",
+          ".then({require}.rstest_dynamic_require ? {require}.rstest_dynamic_require.bind({require}.rstest_dynamic_require, {module_id_expr}, {}) : {require}.bind({require}, {module_id_expr}))",
           json_stringify_str(request)
         );
       } else {
-        appending = format!(".then({final_require}.bind({final_require}, {module_id_expr}))");
+        appending = format!(".then({require}.bind({require}, {module_id_expr}))");
       }
     }
     _ => {
@@ -322,26 +291,11 @@ fn module_namespace_promise_rstest(
       ) {
         fake_type |= FakeNamespaceObjectMode::MERGE_PROPERTIES;
       }
-      if ModuleGraph::is_async(
-        &compilation.async_modules_artifact,
-        compilation
-          .get_module_graph()
-          .module_identifier_by_dependency_id(dep_id)
-          .expect("should have module"),
-      ) {
+      if ModuleGraph::is_async(&compilation.async_modules_artifact, target_module_id) {
         if is_import_mock {
-          let require = runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE);
-          appending = format!(
-            ".then({require}.rstest_import_mock ? {require}.rstest_import_mock.bind({require}.rstest_import_mock, {module_id_expr}, {}, null) : {require}.bind({require}, {module_id_expr}))",
-            json_stringify_str(mock_request)
-          );
-        } else if let Some(header) = header {
-          appending = format!(
-            ".then(function() {{\n {header}\nreturn {}\n}})",
-            runtime_template.module_raw(compilation, dep_id, request, weak)
-          )
+          appending = render_import_mock_then(&require, &module_id_expr, mock_request);
         } else {
-          appending = format!(".then({final_require}.bind({final_require}, {module_id_expr}))");
+          appending = format!(".then({require}.bind({require}, {module_id_expr}))");
         }
         appending.push_str(
           format!(
@@ -350,29 +304,19 @@ fn module_namespace_promise_rstest(
           )
           .as_str(),
         );
+      } else if is_import_mock {
+        let import_mock_then = render_import_mock_then(&require, &module_id_expr, mock_request);
+        appending = format!(
+          "{import_mock_then}.then(function(m){{ return {}(m, {fake_type}) }})",
+          runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
+        );
       } else {
-        if is_import_mock {
-          let require = runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE);
-          appending = format!(
-            ".then({require}.rstest_import_mock ? {require}.rstest_import_mock.bind({require}.rstest_import_mock, {module_id_expr}, {}, null) : {require}.bind({require}, {module_id_expr})).then(function(m){{ return {}(m, {fake_type}) }})",
-            json_stringify_str(mock_request),
-            runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-          );
-        } else if let Some(header) = header {
-          fake_type |= FakeNamespaceObjectMode::MODULE_ID;
-          let expr = format!(
-            "{}({module_id_expr}, {fake_type}))",
-            runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT)
-          );
-          appending = format!(".then(function() {{\n {header} return {expr};\n}})");
-        } else {
-          fake_type |= FakeNamespaceObjectMode::MODULE_ID;
-          appending = format!(
-            ".then({}.bind({}, {module_id_expr}, {fake_type}))",
-            runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-            final_require
-          );
-        }
+        fake_type |= FakeNamespaceObjectMode::MODULE_ID;
+        appending = format!(
+          ".then({}.bind({}, {module_id_expr}, {fake_type}))",
+          runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
+          require
+        );
       }
     }
   }
