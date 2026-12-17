@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import type {
   AssetInfo,
   RawLoaderMetadata,
@@ -9,6 +10,13 @@ import { getSwcLoaderOptions } from '../builtin-loader/swc';
 import type { Compilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
 import type { LoaderObject } from '../loader-runner';
+import {
+  getWorkerCompilerOptions,
+  serializeLoaderOptionsForParallel,
+  useParallelLoaderV2,
+  warnWorkerCompilerOptionsFallback,
+} from '../loader-runner/parallel';
+import { registerParallelLoader } from '../loader-runner/parallel-v2/service';
 import { setMaxWorkers } from '../loader-runner/service';
 import type { Logger } from '../logging/Logger';
 import type { Module } from '../Module';
@@ -16,7 +24,10 @@ import type { ResolveRequest } from '../Resolver';
 import { deprecate, isNil } from '../util';
 import type { InputFileSystem } from '../util/fs';
 import type Hash from '../util/hash';
-import { parseResource } from '../util/identifier';
+import {
+  parseResource,
+  parseResourceWithoutFragment,
+} from '../util/identifier';
 import type {
   Environment,
   Falsy,
@@ -650,10 +661,32 @@ function createRawModuleRuleUsesImpl(
       use.codeFilter,
       `${path}[${index}].codeFilter`,
     );
+    if (use.parallel && (!use.options || typeof use.options !== 'object')) {
+      throw new Error(
+        `\`Rule.use.parallel\` requires \`Rule.use.options\` to be an object.\nHowever the received value is \`${use.options}\` under option path \`${path}[${index}]\`\nInternally, parallelism is provided by passing \`Rule.use.ident\` to the loader as an identifier to ident the parallelism option\nYou can either replace the \`Rule.use.loader\` with \`Rule.use.options = {}\` or remove \`Rule.use.parallel\`.`,
+      );
+    }
+    let parallel = createRawLoaderParallel(use.parallel);
+    let optionsSerialized: Buffer | undefined;
+    if (useParallelLoaderV2() && parallel) {
+      const workerOptions = getWorkerCompilerOptions(options.compiler);
+      if (workerOptions.error !== undefined) {
+        warnWorkerCompilerOptionsFallback(
+          options.compiler,
+          workerOptions.error,
+        );
+        parallel = undefined;
+      } else {
+        if (!isBuiltin) {
+          optionsSerialized = serializeLoaderOptionsForParallel(use.options);
+        }
+        registerParallelLoader(options.compiler);
+      }
+    }
     const hasLoaderMetadata =
       cacheVersion !== undefined ||
       codeFilter !== undefined ||
-      Boolean(use.parallel);
+      parallel !== undefined;
     const { loader, ident } = resolveStringifyLoaders(
       use,
       `${path}[${index}]`,
@@ -662,12 +695,12 @@ function createRawModuleRuleUsesImpl(
       isFuncUse,
       isBuiltin,
     );
-    const parallel = createRawLoaderParallel(use.parallel);
     const metadata: RawLoaderMetadata | undefined = hasLoaderMetadata
       ? {
           cacheVersion,
           codeFilter,
           parallel,
+          optionsSerialized,
         }
       : undefined;
     return {
@@ -740,6 +773,17 @@ function resolveStringifyLoaders(
   isBuiltin: boolean,
 ): { loader: string; ident?: string } {
   const obj = parseResource(use.loader);
+  if (
+    !isBuiltin &&
+    !isNil(use.options) &&
+    !obj.query &&
+    /^#[^?]*[/\\]/.test(obj.fragment) &&
+    isAbsolute(use.loader)
+  ) {
+    // The hash in an absolute loader directory belongs to the path.
+    obj.path = parseResourceWithoutFragment(use.loader).path;
+    obj.fragment = '';
+  }
   let ident = use.ident;
   let declaredOptionlessIdent: string | undefined;
   let definedIdent: string | undefined;
@@ -762,14 +806,6 @@ function resolveStringifyLoaders(
     obj.query = `??${(ident = use.options.ident)}`;
   else if (typeof use.options === 'object') obj.query = `??${(ident = path)}`;
   else obj.query = `?${JSON.stringify(use.options)}`;
-
-  const parallelism = use.parallel;
-
-  if (!!parallelism && (!use.options || typeof use.options !== 'object')) {
-    throw new Error(
-      `\`Rule.use.parallel\` requires \`Rule.use.options\` to be an object.\nHowever the received value is \`${use.options}\` under option path \`${path}\`\nInternally, parallelism is provided by passing \`Rule.use.ident\` to the loader as an identifier to ident the parallelism option\nYou can either replace the \`Rule.use.loader\` with \`Rule.use.options = {}\` or remove \`Rule.use.parallel\`.`,
-    );
-  }
 
   if (use.options && typeof use.options === 'object') {
     if (!ident) ident = '[[missing ident]]';

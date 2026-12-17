@@ -1,8 +1,6 @@
 "use strict";
 
-exports.writtenInternally = function () {
-	return "first";
-};
+exports.writtenInternally = () => "first";
 exports.init = function () {
 	this.writtenInternally = function () {
 		return this;

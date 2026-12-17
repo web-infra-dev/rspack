@@ -115,16 +115,24 @@ pub(super) fn handle_remove_event(
   manager: &Arc<WatcherManager>,
   analyzer: &Arc<RecommendedAnalyzer>,
   target: &EventTarget<'_>,
+  retargeted_links: &[LogicalPath],
   options: RemoveOptions,
 ) -> Option<ResolvedEvents> {
-  let direct_logical_deps = clear_removed_target(manager, target, options);
+  let mut direct_logical_deps = clear_removed_target(manager, target, options);
+  // A retargeted link already reported a change. Its absent target should
+  // only notify ancestors if another subscription needs the initial removal.
+  if !retargeted_links.is_empty() {
+    direct_logical_deps.retain(|dep| !retargeted_links.contains(dep));
+  }
   let mut acc = RemoveAccumulator::collect_direct(
     manager,
     target,
     direct_logical_deps,
     options.initial_missing,
   );
-  propagate_removed_ancestors(manager, analyzer, target, options.now, &mut acc);
+  if retargeted_links.is_empty() || !acc.associated.is_empty() {
+    propagate_removed_ancestors(manager, analyzer, target, options.now, &mut acc);
+  }
 
   if options.is_scan {
     analyzer.invalidate_path(target.path);
@@ -134,6 +142,18 @@ pub(super) fn handle_remove_event(
   }
 
   acc.into_resolved(target, options.initial_missing)
+}
+
+pub(super) fn remove_ignored_file_parent(
+  manager: &WatcherManager,
+  target: &EventTarget<'_>,
+) -> Option<ResolvedEvents> {
+  let mut files = Vec::new();
+  collect_removed_dir_file_subs(manager, &target.norm, &mut files);
+  manager.handle_directory_removed(&target.norm);
+  let mut acc = RemoveAccumulator::default();
+  acc.record_removed_files(files);
+  acc.into_resolved(target, false)
 }
 
 fn collect_removed_dir_file_subs(
@@ -170,21 +190,6 @@ fn collect_removed_subtree_file_subs(
   for dw_key in descendants {
     collect_removed_dir_file_subs(manager, dw_key, out);
   }
-}
-
-fn collect_descendant_dws(manager: &WatcherManager, root: &InternedPath) -> Vec<InternedPath> {
-  if !manager.has_descendant_dw(root) {
-    return Vec::new();
-  }
-  manager
-    .directories
-    .iter()
-    .filter(|entry| {
-      let key = entry.key();
-      *key != *root && key.starts_with(root)
-    })
-    .map(|entry| entry.key().clone())
-    .collect()
 }
 
 fn clear_removed_target(
@@ -242,7 +247,7 @@ fn clear_removed_target(
     // descendant invalidates this marker rather than being overwritten by it.
     manager.mark_subtree_swept(&target.norm);
     let affected_dws = if !was_file {
-      collect_descendant_dws(manager, &target.norm)
+      manager.collect_descendant_dws(&target.norm)
     } else {
       Vec::new()
     };
@@ -291,7 +296,7 @@ fn propagate_removed_ancestors(
         analyzer.invalidate_path(&ancestor);
         if !manager.is_subtree_swept(&ancestor) {
           manager.mark_subtree_swept(&ancestor);
-          let descendants = collect_descendant_dws(manager, &ancestor);
+          let descendants = manager.collect_descendant_dws(&ancestor);
           let mut removed_files = Vec::new();
           collect_removed_subtree_file_subs(
             manager,

@@ -34,6 +34,22 @@ impl LoaderExecutionKind {
   pub fn is_javascript(self) -> bool {
     matches!(self, Self::JavaScript { .. })
   }
+
+  #[inline]
+  pub fn is_parallel_javascript(self) -> bool {
+    matches!(self, Self::JavaScript { parallel: true })
+  }
+
+  #[inline]
+  pub fn resolve(self, metadata: Option<&LoaderMetadata>) -> Self {
+    match self {
+      Self::Native => Self::Native,
+      Self::JavaScript { parallel } => Self::JavaScript {
+        parallel: !cfg!(target_family = "wasm")
+          && (parallel || metadata.is_some_and(|metadata| metadata.parallel)),
+      },
+    }
+  }
 }
 
 #[derive(Debug)]
@@ -339,16 +355,7 @@ impl<C: Send> From<Arc<dyn Loader<C>>> for LoaderItem<C> {
 impl<C: Send> LoaderItem<C> {
   pub(crate) fn new(loader: Arc<dyn Loader<C>>, metadata: Option<Arc<LoaderMetadata>>) -> Self {
     let request = loader.request().into_owned();
-    let execution_kind = match loader.execution_kind() {
-      LoaderExecutionKind::Native => LoaderExecutionKind::Native,
-      LoaderExecutionKind::JavaScript { parallel } => LoaderExecutionKind::JavaScript {
-        parallel: !cfg!(target_family = "wasm")
-          && (parallel
-            || metadata
-              .as_deref()
-              .is_some_and(|metadata| metadata.parallel)),
-      },
-    };
+    let execution_kind = loader.execution_kind().resolve(metadata.as_deref());
     let ResourceParsedData {
       path,
       query,

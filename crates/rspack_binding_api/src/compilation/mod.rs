@@ -602,13 +602,8 @@ impl JsCompilation {
   }
 
   #[napi]
-  pub fn get_stats(&self, reference: Reference<JsCompilation>, env: Env) -> Result<JsStats> {
-    Ok(JsStats::new(reference.share_with(env, |compilation| {
-      let compilation = compilation.as_ref()?;
-      let stats = compilation.get_stats();
-
-      Ok(stats)
-    })?))
+  pub fn get_stats(&self, reference: Reference<JsCompilation>) -> JsStats {
+    JsStats::new(reference)
   }
 
   #[napi]

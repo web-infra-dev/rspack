@@ -347,10 +347,8 @@ function getRuntimeVirtualPath(
   const name = String(
     options.name ?? compiler.options.output.uniqueName ?? 'default',
   ).replace(/[^\w.-]/g, '_');
-  return resolve(
-    compiler.context,
-    `node_modules/.rspack-mf-runtime/${name}.js`,
-  );
+  // Keep the entry in compiler.context so relative runtime plugin imports resolve from there.
+  return resolve(compiler.context, `.rspack-mf-runtime-${name}.js`);
 }
 
 function getDefaultEntryRuntimeRequest(resource: string) {

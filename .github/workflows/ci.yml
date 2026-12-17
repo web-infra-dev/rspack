@@ -87,7 +87,7 @@ jobs:
     uses: ./.github/workflows/reusable-build-test.yml
     with:
       target: x86_64-unknown-linux-gnu
-      runner: '"ubuntu-22.04"'
+      runner: ${{ vars.LINUX_SELF_HOSTED_RUNNER_LABELS || '"ubuntu-22.04"' }}
 
   bench-rust:
     name: Rust Bench
@@ -130,7 +130,7 @@ jobs:
       target: aarch64-apple-darwin
       profile: 'ci'
       runner: ${{ vars.MAC_SELF_HOSTED_RUNNER_LABELS || '"macos-latest"' }}
-      test-runner: ${{ '"macos-latest"' }}
+      test-runner: ${{ vars.MAC_SELF_HOSTED_RUNNER_LABELS || '"macos-latest"' }}
       test: true
 
   build-wasm:

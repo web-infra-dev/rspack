@@ -35,6 +35,12 @@ it("should evaluate require/createRequire", () => {
 	expect(evaluatedCreateRequireEffects).toEqual(["evaluated-extra", "body"]);
 });
 
+const moduleUrl = import.meta.url;
+
+it("should evaluate createRequire with a nested conversion of a constant URL", () => {
+	if (!_createRequire(String(moduleUrl))) require("./missing-create-require");
+});
+
 it("should not parse unbound createRequire identifiers", () => {
 	expect(
 		(function () { return typeof createRequire; }).toString()

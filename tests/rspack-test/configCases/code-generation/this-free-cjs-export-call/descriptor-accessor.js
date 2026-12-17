@@ -1,13 +1,10 @@
 "use strict";
 
-const evil = require("./descriptor-evil-getter");
-
-exports.viaDescriptorAccessor = function () {
-	return "first";
-};
+const { descriptorGetter } = require("./targets");
+exports.viaDescriptorAccessor = () => "first";
 Object.defineProperty(exports, "triggerAccessor", {
 	enumerable: true,
 	get get() {
-		return evil;
+		return descriptorGetter;
 	}
 });
