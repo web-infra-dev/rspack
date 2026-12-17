@@ -4,7 +4,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::{TaskContext, factorize::FactorizeTask};
 use crate::{
-  ContextDependency, DependencyId, Module, ModuleIdentifier, NormalModule,
+  ContextDependency, DependenciesBlock, DependencyId, Module, ModuleIdentifier, NormalModule,
   utils::task_loop::{Task, TaskResult, TaskType},
 };
 
@@ -33,7 +33,7 @@ impl ProcessDependenciesTask {
       dependencies,
       from_unlazy,
     } = self;
-    let mut sorted_dependencies = HashMap::default();
+    let mut dependencies_by_resource = HashMap::default();
 
     // First mark all dependencies as added
     for dependency_id in &dependencies {
@@ -70,14 +70,14 @@ impl ProcessDependenciesTask {
 
       if let Some(resource_identifier) = resource_identifier {
         let dependency = module_graph.dependency_ref_by_id(&dependency_id).clone();
-        sorted_dependencies
+        dependencies_by_resource
           .entry(resource_identifier)
           .or_insert(vec![])
           .push(dependency);
       }
     }
 
-    if sorted_dependencies.is_empty() {
+    if dependencies_by_resource.is_empty() {
       return Ok(Vec::new());
     }
 
@@ -87,8 +87,12 @@ impl ProcessDependenciesTask {
 
     let resolve_options =
       module.get_resolve_options(&context.build_context.compiler_options.module);
-    let mut res: Vec<Box<dyn Task<TaskContext>>> = vec![];
-    for dependencies in sorted_dependencies.into_values() {
+    let prioritize_blocks =
+      context.fresh_graph_scheduler.is_some() && !module.get_block_refs().is_empty();
+    let mut tasks: Vec<Box<dyn Task<TaskContext>>> =
+      Vec::with_capacity(dependencies_by_resource.len());
+    let mut block_tasks = Vec::new();
+    for dependencies in dependencies_by_resource.into_values() {
       let original_module_source = module
         .downcast_ref::<NormalModule>()
         .and_then(|m| m.build_result().source.clone());
@@ -106,7 +110,12 @@ impl ProcessDependenciesTask {
           )
         })
         .clone();
-      res.push(Box::new(FactorizeTask {
+      let queue = if prioritize_blocks && module_graph.get_parent_block(dependency.id()).is_some() {
+        &mut block_tasks
+      } else {
+        &mut tasks
+      };
+      queue.push(Box::new(FactorizeTask {
         fresh_graph_scheduler: context.fresh_graph_scheduler.clone(),
         build_context: context.build_context.clone(),
         module_factory,
@@ -122,6 +131,9 @@ impl ProcessDependenciesTask {
         from_unlazy,
       }));
     }
-    Ok(res)
+    // The task loop dispatches siblings in reverse order. Start async blocks
+    // first so their descendants can overlap with the parent's other imports.
+    tasks.append(&mut block_tasks);
+    Ok(tasks)
   }
 }
