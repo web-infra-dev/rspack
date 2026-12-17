@@ -445,7 +445,7 @@ pub struct ModuleConcatenationPlugin {
 pub struct RuntimeIdentifierCache<T> {
   no_runtime_map: IdentifierMap<T>,
   runtime_map: RuntimeSpecMap<IdentifierMap<T>>,
-  capacity: usize,
+  first_runtime_capacity: usize,
 }
 
 struct ModuleGraphArtifacts<'a> {
@@ -501,11 +501,11 @@ impl RootSearchScratch {
 }
 
 impl<T> RuntimeIdentifierCache<T> {
-  fn with_capacity(capacity: usize) -> Self {
+  fn with_capacity(first_runtime_capacity: usize) -> Self {
     Self {
-      no_runtime_map: IdentifierMap::with_capacity_and_hasher(capacity, Default::default()),
+      no_runtime_map: IdentifierMap::default(),
       runtime_map: RuntimeSpecMap::new(),
-      capacity,
+      first_runtime_capacity,
     }
   }
 
@@ -514,8 +514,9 @@ impl<T> RuntimeIdentifierCache<T> {
       if let Some(map) = self.runtime_map.get_mut(runtime) {
         map.insert(module, value);
       } else {
-        let mut map =
-          IdentifierMap::with_capacity_and_hasher(self.capacity.max(1), Default::default());
+        // Reserve for the common single-runtime case only once across all entries.
+        let capacity = std::mem::take(&mut self.first_runtime_capacity);
+        let mut map = IdentifierMap::with_capacity_and_hasher(capacity, Default::default());
         map.insert(module, value);
         self.runtime_map.set(runtime.clone(), map);
       }
@@ -1334,10 +1335,12 @@ impl ModuleConcatenationPlugin {
           .module_graph_module_by_identifier(&module_id)
           .expect("should have mgm")
           .incoming_connections();
+        // Most imports contribute two connections, but many specifiers can share one origin.
+        let estimated_origins = incoming_connection_ids.len().div_ceil(2).min(8);
         let mut incomings = IncomingConnections {
           from_non_modules: Vec::new(),
           from_modules: IdentifierMap::with_capacity_and_hasher(
-            incoming_connection_ids.len(),
+            estimated_origins,
             Default::default(),
           ),
         };
