@@ -23,13 +23,13 @@ use crate::{
   FakeNamespaceObjectMode, ImportPhase, InitFragment, InitFragmentExt, InitFragmentKey,
   InitFragmentStage, Module, ModuleArgument, ModuleGraph, ModuleGraphCacheArtifact, ModuleId,
   ModuleIdentifier, NormalInitFragment, PathInfo, RuntimeCondition, RuntimeGlobals, RuntimeSpec,
-  UsedName, compile_boolean_matcher_from_lists, contextify, property_access,
+  UsedName, compile_boolean_matcher_from_lists, contextify, property_access, render_comment,
   runtime_globals::{
     RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
     runtime_globals_to_string, runtime_variable_name,
   },
   runtime_mode::RuntimeMode,
-  to_comment, to_normal_comment,
+  to_normal_comment,
 };
 
 pub struct RuntimeTemplate {
@@ -992,15 +992,23 @@ impl ModuleCodeTemplate {
   }
 
   pub fn returning_function(&self, return_value: &str, args: &str) -> String {
+    self.returning_function_parts(return_value, args).concat()
+  }
+
+  pub(crate) fn returning_function_parts<'a>(
+    &self,
+    return_value: &'a str,
+    args: &'a str,
+  ) -> [&'a str; 5] {
     if self
       .compiler_options
       .output
       .environment
       .supports_arrow_function()
     {
-      format!("({args}) => ({return_value})")
+      ["(", args, ") => (", return_value, ")"]
     } else {
-      format!("function({args}) {{ return {return_value}; }}")
+      ["function(", args, ") { return ", return_value, "; }"]
     }
   }
 
@@ -1238,15 +1246,8 @@ impl ModuleCodeTemplate {
       })
       .unwrap_or_default();
 
-    if content.is_empty() {
-      return String::new();
-    }
-
-    if used_pathinfo {
-      format!("{} ", to_comment(&content))
-    } else {
-      format!("{} ", to_normal_comment(&content))
-    }
+    let prefix = if used_pathinfo { "/*! " } else { "/* " };
+    render_comment(&content, prefix, " */ ")
   }
 
   pub fn module_side_effects_annotation(
@@ -1304,14 +1305,14 @@ impl ModuleCodeTemplate {
   }
 
   pub fn module_id_expr(&self, request: &str, module_id: &ModuleId) -> String {
-    format!(
-      "{}{}",
-      self.comment(CommentOptions {
-        request: Some(request),
-        ..Default::default()
-      }),
-      json_stringify(module_id)
-    )
+    let comment = self.comment(CommentOptions {
+      request: Some(request),
+      ..Default::default()
+    });
+    let mut expr = Vec::with_capacity(comment.len() + module_id.as_str().len() + 2);
+    expr.extend_from_slice(comment.as_bytes());
+    simd_json::to_writer(&mut expr, module_id).expect("should serialize module id");
+    String::from_utf8(expr).expect("module id expression should be valid UTF-8")
   }
 
   pub fn weak_error(&self, request: &str) -> String {
@@ -1631,11 +1632,15 @@ impl ModuleCodeTemplate {
       } else {
         String::new()
       };
-      let property = property_access(used_name, 0);
-      let access = format!(
-        "{import_var}{}{comment}{property}",
-        if is_deferred { ".a" } else { "" }
-      );
+      let suffix = if is_deferred { ".a" } else { "" };
+      // Size for dot access. Quoted properties can grow the buffer as needed.
+      let property_len = used_name.iter().map(|name| name.len() + 1).sum::<usize>();
+      let mut access =
+        String::with_capacity(import_var.len() + suffix.len() + comment.len() + property_len);
+      access.push_str(import_var);
+      access.push_str(suffix);
+      access.push_str(&comment);
+      crate::append_property_access(&mut access, used_name);
       if is_call && !call_context {
         if let Some(asi_safe) = asi_safe {
           match asi_safe {

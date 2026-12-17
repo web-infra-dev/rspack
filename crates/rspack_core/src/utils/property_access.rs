@@ -23,12 +23,18 @@ fn render_property_access(result: &mut String, property: &str, optional: bool) {
 }
 
 pub fn property_access<S: AsRef<str>>(o: impl IntoIterator<Item = S>, start: usize) -> String {
-  o.into_iter()
-    .skip(start)
-    .fold(String::default(), |mut s, p| {
-      render_property_access(&mut s, p.as_ref(), false);
-      s
-    })
+  let mut result = String::new();
+  append_property_access(&mut result, o.into_iter().skip(start));
+  result
+}
+
+pub(crate) fn append_property_access<S: AsRef<str>>(
+  result: &mut String,
+  properties: impl IntoIterator<Item = S>,
+) {
+  for property in properties {
+    render_property_access(result, property.as_ref(), false);
+  }
 }
 
 pub fn property_access_with_optional<S: AsRef<str>>(
