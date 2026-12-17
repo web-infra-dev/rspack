@@ -60,6 +60,14 @@ pub(crate) struct FsEvent {
   pub kind: FsEventKind,
 }
 
+impl FsEvent {
+  pub(crate) fn new(path: InternedPath, kind: FsEventKind) -> Self {
+    Self { path, kind }
+  }
+}
+
+pub(crate) type EventBatch = Vec<FsEvent>;
+
 /// One value of watchpack's `TimeInfoEntries` map (`types/index.d.ts`):
 /// `Entry | OnlySafeTimeEntry | ExistenceOnlyTimeEntry | null`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,8 +88,6 @@ pub enum TimeInfoEntry {
 
 /// watchpack's `TimeInfoEntries`, as `(path, entry)` rows.
 pub type TimeInfoEntries = Vec<(String, TimeInfoEntry)>;
-
-pub(crate) type EventBatch = Vec<FsEvent>;
 
 pub(crate) struct ResolvedEvents {
   pub dependencies: EventBatch,
@@ -141,11 +147,8 @@ pub struct FsWatcherOptions {
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
 
-// On macOS, testing selects the non-recursive directory analyzer instead of the root analyzer.
-pub(crate) const USE_DIRECTORY_WATCHES: bool = cfg!(all(
-  not(target_os = "windows"),
-  any(feature = "testing", not(target_os = "macos"))
-));
+pub(crate) const USE_DIRECTORY_WATCHES: bool =
+  cfg!(not(any(target_os = "macos", target_os = "windows")));
 
 #[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
@@ -179,7 +182,11 @@ fn merge_watch_patterns(
 }
 
 enum WatcherOp {
-  RefreshFileLink(InternedPath, oneshot::Sender<bool>),
+  RefreshFileLink {
+    path: InternedPath,
+    is_symlink: bool,
+    done: oneshot::Sender<bool>,
+  },
   Watch {
     files: (Vec<InternedPath>, Vec<InternedPath>),
     directories: (Vec<InternedPath>, Vec<InternedPath>),
@@ -368,7 +375,7 @@ impl FsWatcher {
   pub fn trigger_event(&self, path: &InternedPath, kind: FsEventKind) {
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = trigger {
-      trigger.on_event(path, kind);
+      trigger.on_event(FsEvent::new(path.clone(), kind));
     }
   }
 
@@ -385,8 +392,12 @@ fn spawn_owner_thread(mut inner: FsWatcherInner, mut rx: mpsc::UnboundedReceiver
     let mut closed = false;
     while let Some(op) = rx.recv().await {
       match op {
-        WatcherOp::RefreshFileLink(path, done) => {
-          let changed = !closed && inner.refresh_file_link(path).await;
+        WatcherOp::RefreshFileLink {
+          path,
+          is_symlink,
+          done,
+        } => {
+          let changed = !closed && inner.refresh_file_link(path, is_symlink).await;
           let _ = done.send(changed);
         }
         WatcherOp::Watch {
@@ -433,8 +444,8 @@ fn spawn_owner_thread(mut inner: FsWatcherInner, mut rx: mpsc::UnboundedReceiver
 }
 
 impl FsWatcherInner {
-  async fn refresh_file_link(&mut self, path: InternedPath) -> bool {
-    let delta = match self.state.refresh_file_link(path.clone()).await {
+  async fn refresh_file_link(&mut self, path: InternedPath, is_symlink: bool) -> bool {
+    let delta = match self.state.refresh_file_link(&path, is_symlink).await {
       Some(delta) => delta,
       None => {
         let Some(pending) = self.pending_file_links.remove(&path) else {
@@ -484,15 +495,9 @@ impl FsWatcherInner {
   }
 
   async fn dispatch_delta_followups(&mut self, mut delta: subscriptions::SubscriptionDelta) {
-    let mut dangling_links = TargetPathMap::<Vec<LogicalPath>>::default();
-    if let Some((target, link)) = delta.dangling_link {
-      dangling_links.entry(target).or_default().push(link);
-    }
     // A successful disk sync covers all subscriptions, including earlier failed refreshes.
     for (_, pending) in self.pending_file_links.drain() {
-      if let Some((target, link)) = pending.dangling_link {
-        dangling_links.entry(target).or_default().push(link);
-      }
+      delta.dangling_links.extend(pending.dangling_links);
       delta
         .dirs_to_scan
         .extend(pending.dirs_to_scan.into_iter().filter(|dir| {
@@ -506,7 +511,7 @@ impl FsWatcherInner {
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = &trigger {
       for event in delta.attach_events {
-        trigger.on_attached_event(event.dep.into_interned(), event.raw, event.kind);
+        trigger.on_attached_event(event);
       }
     }
 
@@ -516,14 +521,17 @@ impl FsWatcherInner {
         .then_some(self.disk_watcher.as_ref() as &dyn scan::DirWatchHook);
       let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
       if let Some(trigger) = &trigger {
+        let mut dangling_links = TargetPathMap::<Vec<LogicalPath>>::default();
+        for (target, link) in delta.dangling_links {
+          dangling_links.entry(target).or_default().push(link);
+        }
         for ev in scanned {
-          if ev.kind == FsEventKind::Remove
-            && let Some(links) = dangling_links.remove(&ev.path)
-          {
-            trigger.on_scanned_removal_after_retarget(&ev.path, links);
+          let links = if ev.kind == FsEventKind::Remove {
+            dangling_links.remove(&ev.path).unwrap_or_default()
           } else {
-            trigger.on_scanned_event(&ev.path, ev.kind);
-          }
+            Vec::new()
+          };
+          trigger.on_scanned_event(ev, links);
         }
       }
     }

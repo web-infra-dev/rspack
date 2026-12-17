@@ -482,7 +482,8 @@ pub struct JavascriptParser<'parser> {
   // #3530: https://github.com/rust-lang/rust-clippy/issues/3530
   #[allow(clippy::vec_box)]
   blocks: Vec<Option<Box<AsyncDependenciesBlock>>>,
-  block_parents: Vec<Option<usize>>,
+  // (child, parent) pairs in reservation order. Top-level blocks have no entry.
+  block_parents: Vec<(usize, usize)>,
   // ===== inputs =======
   pub(crate) source: &'parser str,
   pub ast: &'parser ParsedJavaScriptAst<'parser>,
@@ -681,13 +682,11 @@ impl<'parser> JavascriptParser<'parser> {
   ) -> Self {
     let warning_diagnostics: Vec<Diagnostic> = Vec::new();
     let errors = Vec::new();
-    // These three vectors are moved into the scan result and stay alive for the
-    // whole build, so their capacity is a per-module constant cost. Most modules
-    // have a handful of dependencies and no async blocks, while presentational
-    // dependencies average around seven in a large app, so start small without
-    // going all the way down to one element and let the rare large module grow.
+    // The dependency vectors stay alive for the whole build. Most modules have
+    // a handful of dependencies and around seven presentational dependencies.
+    // Most have no async blocks, so allocate block storage on the first push.
     let dependencies = Vec::with_capacity(16);
-    let blocks = Vec::with_capacity(4);
+    let blocks = Vec::new();
     let presentational_dependencies = Vec::with_capacity(8);
     let parser_exports_state: Option<bool> = None;
     let definitions_db = ScopeInfoDB::with_semantic(ast);
@@ -764,20 +763,14 @@ impl<'parser> JavascriptParser<'parser> {
       // from children to parents while preserving each block's insertion order.
       let mut nested_blocks = vec![Vec::new(); self.blocks.len()];
       let mut blocks = Vec::new();
-      for (index, (block, parent)) in self
-        .blocks
-        .into_iter()
-        .zip(self.block_parents)
-        .enumerate()
-        .rev()
-      {
+      for (index, block) in self.blocks.into_iter().enumerate().rev() {
         let mut block = block.expect("reserved parser block should be initialized");
         // Drain the indexed adjacency list without moving it out of its parent.
         #[allow(clippy::iter_with_drain)]
         for child in nested_blocks[index].drain(..).rev() {
           block.add_block(child);
         }
-        if let Some(parent) = parent {
+        if let Some((_, parent)) = self.block_parents.pop_if(|(child, _)| *child == index) {
           nested_blocks[parent].push(block.into());
         } else {
           blocks.push(block);
@@ -906,9 +899,9 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn reserve_block(&mut self) -> usize {
     let index = self.blocks.len();
     self.blocks.push(None);
-    self
-      .block_parents
-      .push(self.collecting_dependencies_for_block);
+    if let Some(parent) = self.collecting_dependencies_for_block {
+      self.block_parents.push((index, parent));
+    }
     index
   }
 
@@ -1002,6 +995,15 @@ impl<'parser> JavascriptParser<'parser> {
     } else {
       false
     }
+  }
+
+  pub fn needs_space_before(&self, pos: u32) -> bool {
+    pos
+      .checked_sub(1)
+      .and_then(|index| self.source.as_bytes().get(index as usize))
+      .is_some_and(|&byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || !byte.is_ascii()
+      })
   }
 
   pub fn set_asi_position(&mut self, pos: u32) -> bool {

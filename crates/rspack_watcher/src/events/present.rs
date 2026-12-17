@@ -22,18 +22,11 @@ pub(super) struct PresentEntry {
 }
 
 impl PresentEntry {
-  pub(super) fn from_metadata(
-    path: &InternedPath,
-    meta: std::fs::Metadata,
-    origin: EventOrigin,
-  ) -> Self {
+  pub(super) fn from_metadata(path: &InternedPath, meta: std::fs::Metadata) -> Self {
     let is_symlink = meta.file_type().is_symlink();
     let is_dir = meta.is_dir();
     let effective_dir = is_dir || (is_symlink && os_dir_path(path).is_dir());
-    let mtime = match origin {
-      EventOrigin::Linked(mtime) if is_symlink => Some(mtime),
-      _ => metadata_mtime(&meta),
-    };
+    let mtime = metadata_mtime(&meta);
     let birthtime = if is_dir {
       meta
         .created()
@@ -98,6 +91,15 @@ pub(super) fn update_present_entry(
   let mut should_proceed = true;
 
   if let Some(mut dw) = manager.directories.get_mut(owner_dir) {
+    if let EventOrigin::Linked(mtime) = origin {
+      return if entry.is_symlink && dw.record_target_event(target.path, mtime) {
+        PresentUpdate::Proceed {
+          scan_new_subdir: false,
+        }
+      } else {
+        PresentUpdate::Skip
+      };
+    }
     let is_watched_path = dw.entry_subscribers().has_file_or_missing(target.path);
     let is_nested = dw.nested_watching;
     if entry.is_dir

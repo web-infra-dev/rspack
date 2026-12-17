@@ -36,7 +36,6 @@ mod runtime;
 mod source;
 mod source_size_cache;
 pub mod task_loop;
-mod template;
 mod to_path;
 mod topological_sort;
 pub use compile_boolean_matcher::*;
@@ -53,7 +52,7 @@ pub use self::{
   comment::*, extract_source_map::*, extract_url_and_global::*, fast_actions::*,
   file_counter::FileCounter, find_graph_roots::*, identifier::*, module_rules::*,
   property_access::*, property_name::*, remove_bom::*, runtime::*, source::*, source_size_cache::*,
-  template::*, to_path::to_path, topological_sort::*,
+  to_path::to_path, topological_sort::*,
 };
 
 /// join string component in a more human readable way
@@ -159,10 +158,8 @@ pub fn get_module_hashbang(
 
   build_info
     .extras
-    .as_ref()?
-    .get("hashbang")
-    .and_then(|v| v.as_str())
-    .map(|s| s.to_string())
+    .get_str("hashbang")
+    .map(|s| s.into_owned())
 }
 
 /// # Returns
@@ -187,15 +184,7 @@ pub fn get_module_directives(
 
   build_info
     .extras
-    .as_ref()?
-    .get("react_directives")
-    .and_then(|v| v.as_array())
-    .map(|arr| {
-      arr
-        .iter()
-        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-        .collect()
-    })
+    .deserialize::<Vec<String>>("react_directives")
 }
 
 pub fn compare_module_iterables(modules_a: &[Identifier], modules_b: &[Identifier]) -> Ordering {

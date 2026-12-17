@@ -10,6 +10,7 @@ mod compilation;
 mod transient_cache;
 
 mod exports;
+mod extras;
 mod value_cache_versions;
 pub use artifacts::*;
 pub use binding::*;
@@ -25,6 +26,7 @@ pub use compilation::{
   *,
 };
 pub use exports::*;
+pub use extras::*;
 pub use transient_cache::*;
 pub use value_cache_versions::ValueCacheVersions;
 mod concatenation_backend;

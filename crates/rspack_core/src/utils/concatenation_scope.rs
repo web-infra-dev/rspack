@@ -7,7 +7,7 @@ use rspack_cacheable::{
 };
 use rspack_collections::IdentifierIndexMap;
 use rspack_intern::Atom;
-use rspack_util::{fx_hash::FxIndexMap, itoa};
+use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify_str_array};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
@@ -189,7 +189,7 @@ impl ConcatenationScope {
       .expect("should have module info");
 
     let export_data = if !options.ids.is_empty() {
-      hex::encode(simd_json::to_string(&options.ids).expect("should serialize to json string"))
+      hex::encode(json_stringify_str_array(&options.ids))
     } else {
       "ns".to_string()
     };
@@ -217,8 +217,12 @@ impl ConcatenationScope {
       module_ref.push_str(if asi_safe { "_asiSafe1" } else { "_asiSafe0" });
     }
     module_ref.push_str("__._");
-    let entry = self.refs.entry(*module).or_default();
-    entry.insert(module_ref.clone(), options);
+    // Regular concatenation decodes references from the generated identifiers.
+    // Only the ESM library linker needs the reference map.
+    if self.collect_codegen_data {
+      let entry = self.refs.entry(*module).or_default();
+      entry.insert(module_ref.clone(), options);
+    }
 
     module_ref
   }
@@ -351,9 +355,13 @@ mod tests {
     };
 
     let module_ref = scope.create_module_reference(&referenced_module_id, options.clone());
+    assert!(scope.refs.is_empty());
 
-    let stored = scope
-      .refs
+    scope.enable_codegen_data_collection();
+    scope.create_module_reference(&referenced_module_id, options.clone());
+    let output = scope.take_codegen_data_output();
+    let stored = output
+      .refs()
       .get(&referenced_module_id)
       .and_then(|refs| refs.get(&module_ref))
       .expect("should store created module reference");

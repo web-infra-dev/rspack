@@ -15,7 +15,7 @@ pub(crate) use tracker::SubscriptionView;
 use update::UpdateBatch;
 
 use crate::{
-  FsEventKind,
+  FsEvent,
   directory_watcher::WatcherSubKind,
   paths::{LogicalPath, LogicalPathMap, TargetPath, TargetRef},
   watcher_manager::WatcherManager,
@@ -63,6 +63,10 @@ impl Resolution {
       Self::Direct => &[],
       Self::Resolved(paths) => &paths.hops,
     }
+  }
+
+  fn contains_target(&self, logical: &LogicalPath, target: TargetRef<'_>) -> bool {
+    self.target(logical) == Some(target) || self.hops().iter().any(|hop| hop.as_ref() == target)
   }
 
   fn for_each_target<'a>(&'a self, logical: &'a LogicalPath, mut f: impl FnMut(TargetRef<'a>)) {
@@ -146,8 +150,7 @@ impl LogicalSubscriptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AttachEvent {
   pub(crate) dep: LogicalPath,
-  pub(crate) raw: InternedPath,
-  pub(crate) kind: FsEventKind,
+  pub(crate) raw: FsEvent,
 }
 
 #[derive(Default)]
@@ -159,7 +162,7 @@ pub(crate) struct SubscriptionDelta {
   #[cfg(feature = "testing")]
   pub(crate) added_missing: Vec<LogicalPath>,
   pub(crate) dirs_to_scan: Vec<InternedPath>,
-  pub(crate) dangling_link: Option<(TargetPath, LogicalPath)>,
+  pub(crate) dangling_links: Vec<(TargetPath, LogicalPath)>,
   pub(crate) attach_events: Vec<AttachEvent>,
   pub(crate) deferred_prune: Vec<InternedPath>,
 }

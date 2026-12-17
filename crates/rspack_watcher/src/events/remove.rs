@@ -7,8 +7,8 @@ use super::{
   associations::{UniqueEvents, record_ancestor_change, record_ancestor_removal},
 };
 use crate::{
-  FsEventKind, ResolvedEvents,
-  analyzer::{Analyzer, RecommendedAnalyzer},
+  FsEvent, FsEventKind, ResolvedEvents,
+  analyzer::Analyzer,
   paths::LogicalPath,
   time::ReportedBaseline,
   watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
@@ -54,8 +54,9 @@ impl RemoveAccumulator {
         }
         let logical = logical.into_interned();
         acc.explicit_dir_deps.insert(logical.clone());
-        acc.associated.push(logical.clone(), FsEventKind::Remove);
-        acc.raw.push(logical, FsEventKind::Remove);
+        let event = FsEvent::new(logical, FsEventKind::Remove);
+        acc.associated.push(event.clone());
+        acc.raw.push(event);
       }
     }
 
@@ -68,8 +69,9 @@ impl RemoveAccumulator {
       let logical = logical.into_interned();
       self.direct_file_deps.insert(logical.clone());
       self.file_or_missing_deps.insert(logical.clone());
-      self.associated.push(logical.clone(), FsEventKind::Remove);
-      self.raw.push(logical, FsEventKind::Remove);
+      let event = FsEvent::new(logical, FsEventKind::Remove);
+      self.associated.push(event.clone());
+      self.raw.push(event);
     }
   }
 
@@ -113,7 +115,7 @@ impl RemoveAccumulator {
 
 pub(super) fn handle_remove_event(
   manager: &Arc<WatcherManager>,
-  analyzer: &Arc<RecommendedAnalyzer>,
+  analyzer: &impl Analyzer,
   target: &EventTarget<'_>,
   retargeted_links: &[LogicalPath],
   options: RemoveOptions,
@@ -192,21 +194,6 @@ fn collect_removed_subtree_file_subs(
   }
 }
 
-fn collect_descendant_dws(manager: &WatcherManager, root: &InternedPath) -> Vec<InternedPath> {
-  if !manager.has_descendant_dw(root) {
-    return Vec::new();
-  }
-  manager
-    .directories
-    .iter()
-    .filter(|entry| {
-      let key = entry.key();
-      *key != *root && key.starts_with(root)
-    })
-    .map(|entry| entry.key().clone())
-    .collect()
-}
-
 fn clear_removed_target(
   manager: &WatcherManager,
   target: &EventTarget<'_>,
@@ -262,7 +249,7 @@ fn clear_removed_target(
     // descendant invalidates this marker rather than being overwritten by it.
     manager.mark_subtree_swept(&target.norm);
     let affected_dws = if !was_file {
-      collect_descendant_dws(manager, &target.norm)
+      manager.collect_descendant_dws(&target.norm)
     } else {
       Vec::new()
     };
@@ -296,7 +283,7 @@ fn clear_removed_target(
 /// the first existing ancestor (then switch to pure in-memory propagation).
 fn propagate_removed_ancestors(
   manager: &WatcherManager,
-  analyzer: &RecommendedAnalyzer,
+  analyzer: &impl Analyzer,
   target: &EventTarget<'_>,
   now: u64,
   acc: &mut RemoveAccumulator,
@@ -311,7 +298,7 @@ fn propagate_removed_ancestors(
         analyzer.invalidate_path(&ancestor);
         if !manager.is_subtree_swept(&ancestor) {
           manager.mark_subtree_swept(&ancestor);
-          let descendants = collect_descendant_dws(manager, &ancestor);
+          let descendants = manager.collect_descendant_dws(&ancestor);
           let mut removed_files = Vec::new();
           collect_removed_subtree_file_subs(
             manager,
