@@ -11,7 +11,6 @@ const timestamp = 946684800000;
 let compilerIndex = 0;
 
 export default defineConfig({
-  // Local runs exercise timestamp-only snapshots. CI also checks content hashes.
   mode: 'development',
   snapshot: {
     immutablePaths: [/[\\/]immutable(?:[\\/]|$)/],

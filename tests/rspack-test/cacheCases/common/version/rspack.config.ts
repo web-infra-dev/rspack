@@ -7,7 +7,6 @@ let buildIndex = 0;
 
 export default defineConfig({
   context: import.meta.dirname,
-  cache: { type: 'persistent' },
   snapshot: {
     immutablePaths: [path.join(import.meta.dirname, 'immutable')],
   },

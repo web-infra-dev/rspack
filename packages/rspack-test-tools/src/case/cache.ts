@@ -230,9 +230,10 @@ export function createCacheCase(
 function configureCache(context: ITestContext, temp: string) {
   const options = context.getCompiler().getOptions();
   const configs = Array.isArray(options) ? options : [options];
+  const isCI = Boolean(process.env.CI) && process.env.CI !== 'false';
   for (const [index, config] of configs.entries()) {
-    if (process.env.CI && process.env.CI !== 'false') {
-      // CI can rebuild within the same timestamp tick as a fixture write.
+    if (isCI) {
+      // Avoid cache misses when a fixture write and build share a timestamp.
       config.snapshot = {
         module: { timestamp: true, hash: true },
         contextModule: { timestamp: true, hash: true },

@@ -5,7 +5,6 @@ let compilerIndex = 0;
 let contextIdentifiers: string[];
 
 export default defineConfig({
-  cache: { type: 'persistent' },
   snapshot: {
     module: { timestamp: false, hash: true },
     contextModule: { timestamp: false, hash: true },
