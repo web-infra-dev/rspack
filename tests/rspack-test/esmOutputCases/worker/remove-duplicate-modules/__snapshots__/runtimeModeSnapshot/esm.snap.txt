@@ -10,7 +10,7 @@ if (external_node_worker_threads_namespaceObject.parentPort) external_node_worke
 
 /* export default */ const lib = ("lib");
 
-export default lib;
+export { lib as default };
 
 ```
 

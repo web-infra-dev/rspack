@@ -39,8 +39,7 @@ var bar_0 = cjs_unknown.bar;
 const cjs = rspackRequire("./cjs.cjs");
 var p = cjs.p;
 
-export { bar_0 as bar, p as foo };
-export default cjs_unknown;
+export { bar_0 as bar, cjs_unknown as default, p as foo };
 
 ```
 

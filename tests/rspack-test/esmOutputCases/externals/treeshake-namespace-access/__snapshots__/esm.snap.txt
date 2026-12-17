@@ -16,6 +16,6 @@ it("should not count external namespace property access as a side effect", async
   expect(mod.default).toBe("main");
 });
 
-export default index;
+export { index as default };
 
 ```

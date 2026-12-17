@@ -288,7 +288,6 @@ impl EsmLibraryPlugin {
       .collect();
     let mut render_source = ConcatSource::default();
     let mut export_specifiers: FxIndexSet<Cow<str>> = Default::default();
-    let mut export_default = None;
     let mut imported_chunks = FxIndexMap::<ChunkUkey, FxHashMap<Atom, Atom>>::default();
     let mut runtime_requirements =
       *ChunkGraph::get_chunk_runtime_requirements(compilation, chunk_ukey);
@@ -745,20 +744,9 @@ var {} = {{}};
       let mut exports = exports.iter().collect::<Vec<_>>();
       exports.sort_unstable();
       for exported_name in exports {
-        let is_default = exported_name == "default";
-
-        if is_default {
-          if export_default.is_none() {
-            export_default = Some(raw_symbol);
-          } else {
-            // multiple export default
-            export_specifiers.insert(Cow::Owned(
-              export_name(raw_symbol)
-                .expect("should have export_name")
-                .into_owned(),
-            ));
-          }
-        } else if raw_symbol == exported_name {
+        // A default specifier preserves live bindings. Default expressions already
+        // have a synthesized local that captures their value during evaluation.
+        if raw_symbol == exported_name {
           export_specifiers.insert(Cow::Owned(
             export_name(raw_symbol)
               .expect("should have export_name")
@@ -780,8 +768,7 @@ var {} = {{}};
       && !runtime_mode_renderer.renders_inline_runtime_exports(compilation, chunk_ukey)
       && export_specifiers.is_empty()
       && chunk_link.raw_star_exports.is_empty()
-      && chunk_link.re_exports().is_empty()
-      && export_default.is_none();
+      && chunk_link.re_exports().is_empty();
 
     if !export_specifiers.is_empty() {
       let mut export_str = String::with_capacity(export_specifiers.len() * 20);
@@ -797,12 +784,6 @@ var {} = {{}};
     }
 
     final_source.add(re_export_source);
-
-    if let Some(default_export) = export_default {
-      final_source.add(RawStringSource::from(format!(
-        "export default {default_export};\n",
-      )));
-    }
 
     if should_render_empty_export {
       final_source.add(RawStringSource::from_static("export {};\n"));

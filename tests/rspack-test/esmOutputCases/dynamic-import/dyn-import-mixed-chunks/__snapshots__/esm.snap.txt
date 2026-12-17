@@ -89,7 +89,6 @@ export { m1_namespaceObject, m2_namespaceObject };
 /* export default */ const solo = ('solo');
 const value = 100;
 
-export { value };
-export default solo;
+export { solo as default, value };
 
 ```

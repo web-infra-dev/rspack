@@ -28,7 +28,7 @@ it("should retrace namespace reexports through split chunks", async () => {
   expect(mod.default).toEqual(["broken", "other", "broken"]);
 });
 
-export default index;
+export { index as default };
 
 ```
 

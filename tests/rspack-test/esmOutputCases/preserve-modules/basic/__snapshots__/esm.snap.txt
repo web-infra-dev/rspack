@@ -6,7 +6,7 @@ const demo = () => 'demo'
 ;
 /* export default */ const src_demo = (demo);
 
-export default src_demo;
+export { src_demo as default };
 
 ```
 
