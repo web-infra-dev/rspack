@@ -90,7 +90,8 @@ fn is_windows_absolute_path(path: &str) -> bool {
 
 #[inline]
 fn relative_to_context_fast<'a>(context: &str, path: &'a str) -> Option<&'a str> {
-  if !context.starts_with('/') || !path.starts_with('/') {
+  // On Windows a leading slash can be root-relative and '\' is a separator.
+  if !cfg!(unix) || !context.starts_with('/') {
     return None;
   }
   let context = context.trim_end_matches('/');
@@ -99,12 +100,9 @@ fn relative_to_context_fast<'a>(context: &str, path: &'a str) -> Option<&'a str>
     return Some(rest);
   }
   let relative = rest.strip_prefix('/')?;
-  if relative.is_empty()
-    || relative.contains("//")
-    || relative.ends_with('/')
-    || relative
-      .split('/')
-      .any(|component| component == "." || component == "..")
+  if relative
+    .split('/')
+    .any(|component| matches!(component, "" | "." | ".."))
   {
     return None;
   }
