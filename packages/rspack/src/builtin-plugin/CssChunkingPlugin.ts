@@ -1,6 +1,9 @@
 import binding from '@rspack/binding';
 
+import type { RspackOptionsNormalized } from '../config';
 import { create } from './base';
+
+export const cssChunkingEnabled = new WeakSet<RspackOptionsNormalized>();
 
 export interface CssChunkingPluginOptions {
   strict?: boolean;
@@ -41,22 +44,13 @@ export const CssChunkingPlugin = create(
       }
     };
 
+    // Later plugins can still replace cacheGroups before defaults are applied.
+    cssChunkingEnabled.add(this.options);
+
     // SplitChunks may already hold this array when applied after rspack() returns.
     removeCssSizeTypes();
-
-    const { splitChunks } = this.options.optimization;
-    const cacheGroups = splitChunks && splitChunks.cacheGroups;
-    // Check before defaults are applied so explicit cache groups stay untouched.
-    const useDefaultVendors =
-      cacheGroups && cacheGroups.defaultVendors === undefined;
-    this.hooks.afterEnvironment.tap('CssChunkingPlugin', () => {
-      // Filter again after '...' expands and CssExtractRspackPlugin adds its type.
-      removeCssSizeTypes();
-      // Extracting vendor CSS from an ordered chunk can reverse the cascade.
-      if (useDefaultVendors && cacheGroups.defaultVendors) {
-        cacheGroups.defaultVendors.type ??= /^(?!css(?:$|\/))/;
-      }
-    });
+    // Filter again after '...' expands and CssExtractRspackPlugin adds its type.
+    this.hooks.afterEnvironment.tap('CssChunkingPlugin', removeCssSizeTypes);
     return options;
   },
 );

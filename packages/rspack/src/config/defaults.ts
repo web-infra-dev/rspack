@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   applyLimits,
+  cssChunkingEnabled,
   LightningCssMinimizerRspackPlugin,
   SwcJsMinimizerRspackPlugin,
 } from '../builtin-plugin';
@@ -121,6 +122,7 @@ export const applyRspackOptionsDefaults = (
   applyOptimizationDefaults(options.optimization, {
     production,
     development,
+    cssChunking: cssChunkingEnabled.has(options),
   });
 
   applyOutputDefaults(options, {
@@ -1195,9 +1197,11 @@ const applyOptimizationDefaults = (
   {
     production,
     development,
+    cssChunking,
   }: {
     production: boolean;
     development: boolean;
+    cssChunking: boolean;
   },
 ) => {
   D(optimization, 'removeEmptyChunks', true);
@@ -1263,6 +1267,8 @@ const applyOptimizationDefaults = (
         idHint: 'vendors',
         reuseExistingChunk: true,
         test: /[\\/]node_modules[\\/]/,
+        // Extracting vendor CSS from an ordered chunk can reverse the cascade.
+        ...(cssChunking && { type: /^(?!css(?:$|\/))/ }),
         priority: -10,
       }));
     }
