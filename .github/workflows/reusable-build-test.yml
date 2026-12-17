@@ -111,8 +111,7 @@ jobs:
             export PATH="${{ steps.calculate-bin-paths.outputs.node }}:${{ steps.calculate-bin-paths.outputs.pnpm }}:$PATH"
             pnpm run build:js
             if [[ "${{ runner.environment }}" == "self-hosted" ]]; then
-              # Watchpack can miss file removals on the bind-mounted workspace.
-              WATCHPACK_POLLING=100 bash .github/scripts/limit-cpus.sh 8 pnpm run test:e2e
+              bash .github/scripts/limit-cpus.sh 8 pnpm run test:e2e
             else
               pnpm run test:e2e
             fi
