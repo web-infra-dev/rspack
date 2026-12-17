@@ -5,6 +5,9 @@ let buildIndex = 0;
 
 export default defineConfig({
   devtool: false,
+  // SWC emits a SourceMapSource with a complete map, so DevTool skips its cache.
+  // Keep assets unminified to verify that only main.js queries the DevTool cache.
+  optimization: { minimize: false },
   entry: {
     main: './index.js',
     vendors: './vendor.js',
