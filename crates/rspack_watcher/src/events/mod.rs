@@ -15,7 +15,7 @@ use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 
 use crate::{
-  FsEventKind, ResolvedEvents,
+  FsEvent, FsEventKind, ResolvedEvents,
   analyzer::Analyzer,
   context_links::FileLink,
   directory_watcher::DirectoryWatcher,
@@ -69,12 +69,13 @@ enum ClassifiedEvent {
 pub(crate) async fn process_watch_event(
   manager: &Arc<WatcherManager>,
   analyzer: &impl Analyzer,
-  path: &InternedPath,
-  kind: FsEventKind,
+  event: &FsEvent,
   origin: EventOrigin,
   disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
   retargeted_links: &[LogicalPath],
 ) -> Option<ResolvedEvents> {
+  let path = &event.path;
+  let kind = event.kind;
   if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(path.as_ref()).await {
     // An exact directory ignore can still allow explicit files inside it.
     let EventOrigin::Disk { appeared } = origin else {
@@ -189,15 +190,9 @@ fn merge_resolved(mut batches: impl Iterator<Item = ResolvedEvents>) -> Option<R
   let mut recovered = UniqueEvents::default();
   let mut context_removal = None;
   for batch in [first, second].into_iter().chain(batches) {
-    for event in batch.dependencies {
-      dependencies.push(event.path, event.kind);
-    }
-    for event in batch.raw {
-      raw.push(event.path, event.kind);
-    }
-    for event in batch.recovered {
-      recovered.push(event.path, event.kind);
-    }
+    dependencies.extend(batch.dependencies);
+    raw.extend(batch.raw);
+    recovered.extend(batch.recovered);
     context_removal = context_removal.or(batch.context_removal);
   }
   Some(ResolvedEvents {
