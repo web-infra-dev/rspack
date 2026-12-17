@@ -11,7 +11,7 @@ use rspack_util::{fx_hash::FxHashSet, time::system_time_to_millis};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::{
-  FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries,
+  FsEvent, FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries,
   analyzer::{Analyzer, WatcherDirectoriesAnalyzer},
   disk_watcher::handle_event,
   paths::{LogicalPath, TargetRef},
@@ -51,6 +51,10 @@ pub fn begin_time_info_snapshot(
   watcher: &FsWatcher,
 ) -> impl FnOnce() -> (TimeInfoEntries, TimeInfoEntries) + '_ {
   move || watcher.state.manager.collect_time_info_entries()
+}
+
+fn into_pair(event: FsEvent) -> (InternedPath, FsEventKind) {
+  (event.path, event.kind)
 }
 
 pub struct AnalyzedEvents {
@@ -138,7 +142,7 @@ impl DirectoryAnalyzer {
     let mut changed: Vec<InternedPath> = delta
       .attach_events
       .into_iter()
-      .map(|event| event.raw)
+      .map(|event| event.raw.path)
       .collect();
     let scanned =
       scan::scan_directory_tree(&self.state.manager, delta.dirs_to_scan, true, None).await;
@@ -169,7 +173,9 @@ impl DirectoryAnalyzer {
   }
 
   pub fn on_scanned_change(&self, path: &InternedPath) {
-    self.trigger.on_scanned_event(path, FsEventKind::Change);
+    self
+      .trigger
+      .on_scanned_event(FsEvent::new(path.clone(), FsEventKind::Change), Vec::new());
   }
 
   pub fn scan(&self, start_time: SystemTime) {
@@ -209,7 +215,7 @@ impl DirectoryAnalyzer {
           } else if let Some(ev_kind) =
             dw.check_target_on_attach(target, kind, &logical, start_ms.max(1))
           {
-            events.push((logical.into_interned(), ev_kind));
+            events.push(FsEvent::new(logical.into_interned(), ev_kind));
           }
         }
       }
@@ -250,14 +256,14 @@ impl DirectoryAnalyzer {
         }
       }
 
-      for (path, kind) in events {
-        trigger.on_scanned_event(&path, kind);
+      for event in events {
+        trigger.on_scanned_event(event, Vec::new());
       }
 
       if !initial_scan_dirs.is_empty() {
         let scanned = scan::scan_directory_tree(&manager, initial_scan_dirs, true, None).await;
         for ev in scanned {
-          trigger.on_scanned_event(&ev.path, ev.kind);
+          trigger.on_scanned_event(ev, Vec::new());
         }
       }
     });
@@ -273,7 +279,6 @@ impl DirectoryAnalyzer {
       .recv()
       .await
       .expect("event processor should remain active");
-    let into_pair = |event: crate::FsEvent| (event.path, event.kind);
     AnalyzedEvents {
       dependencies: events.dependencies.into_iter().map(into_pair).collect(),
       raw: events
@@ -404,7 +409,7 @@ impl ScanHarness {
       attach_events: delta
         .attach_events
         .into_iter()
-        .map(|event| (event.raw, event.kind))
+        .map(|event| into_pair(event.raw))
         .collect(),
     })
   }
@@ -415,11 +420,7 @@ impl ScanHarness {
     initial: bool,
   ) -> (Vec<(InternedPath, FsEventKind)>, Vec<InternedPath>) {
     let out = crate::scan::scan_directory(&self.state.manager, dir, initial, &[]).await;
-    let events = out
-      .events
-      .into_iter()
-      .map(|event| (event.path, event.kind))
-      .collect();
+    let events = out.events.into_iter().map(into_pair).collect();
     let child_dirs = out.child_dirs.into_iter().map(|child| child.dir).collect();
     (events, child_dirs)
   }
@@ -434,7 +435,7 @@ impl ScanHarness {
     crate::scan::scan_directory_tree(&self.state.manager, roots, initial, hook)
       .await
       .into_iter()
-      .map(|event| (event.path, event.kind))
+      .map(into_pair)
       .collect()
   }
 

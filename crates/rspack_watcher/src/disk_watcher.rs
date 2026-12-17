@@ -12,7 +12,7 @@ use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap, InternedPathSet, U
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
 use crate::{
-  FsEventKind, WatchPattern,
+  FsEvent, FsEventKind, WatchPattern,
   analyzer::Analyzer,
   context_links::ContextLinks,
   directory_links::{DirectoryLinkIndex, common_roots},
@@ -69,9 +69,9 @@ impl RecursiveWatch {
     }
   }
 
-  fn dispatch(&self, path: &Utf8Path, emit: impl Fn(&InternedPath, bool)) {
+  fn dispatch(&self, path: &Utf8Path, emit: impl Fn(InternedPath, bool)) {
     for logical in self.directories.logical_paths(path) {
-      emit(&logical, true);
+      emit(logical, true);
     }
     let primary = self
       .primary
@@ -80,13 +80,14 @@ impl RecursiveWatch {
       .as_ref()
       .and_then(|root| root.reported_path(path));
     if let Some(primary) = primary {
-      emit(&primary, false);
-      if primary.as_path() == path {
+      let is_physical = primary.as_path() == path;
+      emit(primary, false);
+      if is_physical {
         return;
       }
     }
     if let Some(target) = self.files.watched_target(path) {
-      emit(&target, false);
+      emit(target, false);
     }
   }
 }
@@ -398,12 +399,12 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::EventTrigger<impl An
         event.kind,
         EventKind::Modify(ModifyKind::Name(RenameMode::Any))
       );
-    let dispatch = |path: &InternedPath, from_directory_link| {
+    let dispatch = |path: InternedPath, from_directory_link| {
       // Invalidate before filtering so suppressed events still refresh watch coverage.
       if !matches!(event.kind, EventKind::Modify(ModifyKind::Data(_))) {
-        trigger.analyzer.invalidate_path(path);
+        trigger.analyzer.invalidate_path(&path);
       }
-      trigger.on_disk_event(path, kind, appeared, from_directory_link);
+      trigger.on_disk_event(FsEvent::new(path, kind), appeared, from_directory_link);
     };
     if let Some(recursive) = &trigger.recursive {
       let Some(physical) = Utf8Path::from_path(&path) else {
@@ -411,7 +412,7 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::EventTrigger<impl An
       };
       recursive.dispatch(physical, dispatch);
     } else {
-      dispatch(&InternedPath::from(path.assert_utf8()), false);
+      dispatch(InternedPath::from(path.assert_utf8()), false);
     }
   }
 }
