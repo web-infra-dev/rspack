@@ -1,0 +1,419 @@
+use std::sync::Arc;
+
+use rspack_paths::{AssertUtf8, InternedPath};
+use rspack_util::time::current_time;
+
+use super::{
+  dir_node::{ChildDirState, DirNode, FileLinkTarget},
+  engine::WatcherEngine,
+  messages::EngineMsg,
+  symlink_scope::{ClaimOutcome, SymlinkScope, is_same_or_ancestor},
+  types::{ChangeKind, DirEffect, DirEvent, DirId, RealChain, ScopeId, SubConsumer, SubId},
+};
+use crate::{
+  context_links::FileLink,
+  directory_watcher::ScanMode,
+  link_resolver::strip_windows_verbatim,
+  scan::pipeline::spawn_symlink_resolve_job,
+  time::{FileRecord, probe_directory},
+  watcher_manager::{normalize_dir_path, os_dir_path},
+};
+
+impl WatcherEngine {
+  pub(crate) fn attach_parent_guard(&mut self, child_id: DirId, gone: bool) {
+    let Some(child_dw) = self.dirs.get(child_id) else {
+      return;
+    };
+    if child_dw.parent_guard.is_some() {
+      if gone {
+        self.spawn_check_parent_directory(child_id);
+      }
+      return;
+    }
+    let child_path = child_dw.path.clone();
+    let Some(parent_path) = DirNode::owner_path(&child_path) else {
+      return;
+    };
+    if parent_path == child_path {
+      return;
+    }
+    let guard_sub = self.watch_entry(
+      &parent_path,
+      child_path,
+      1,
+      SubConsumer::ParentGuard {
+        child_dir: child_id,
+      },
+    );
+    if let Some(child_dw) = self.dirs.get_mut(child_id) {
+      child_dw.parent_guard = Some(guard_sub);
+    } else {
+      self.close_sub(guard_sub);
+      return;
+    }
+    if gone {
+      self.spawn_check_parent_directory(child_id);
+    }
+  }
+
+  pub(crate) fn maybe_release_parent_guard(&mut self, child_id: DirId) {
+    let Some(dw) = self.dirs.get(child_id) else {
+      return;
+    };
+    let Some(guard_sub) = dw.parent_guard else {
+      return;
+    };
+    if !dw.exists || dw.os_watch.is_none() {
+      return;
+    }
+    if dw.is_symlink_dir && !self.follow_symlinks {
+      return;
+    }
+    let covered_on_macos = cfg!(target_os = "macos")
+      && self.poll_interval.is_none()
+      && !dw
+        .os_watch
+        .is_some_and(|os_id| self.event_source.is_covered_by_recursive(os_id));
+    if covered_on_macos {
+      return;
+    }
+    if let Some(dw) = self.dirs.get_mut(child_id) {
+      dw.parent_guard = None;
+    }
+    self.close_sub(guard_sub);
+  }
+
+  pub(crate) fn spawn_check_parent_directory(&self, child_id: DirId) {
+    let Some(child) = self.dirs.get(child_id) else {
+      return;
+    };
+    let Some(guard_sub) = child.parent_guard else {
+      return;
+    };
+    let Some(parent_id) = self.subs.get(guard_sub).map(|s| s.dir) else {
+      return;
+    };
+    let Some(parent) = self.dirs.get(parent_id) else {
+      return;
+    };
+    if parent.scan.is_initial()
+      || (!parent.directories.contains_key(&child.path) && !parent.files.contains_key(&child.path))
+    {
+      return;
+    }
+    let child_path = child.path.clone();
+    let tx = self.engine_tx.clone();
+    tokio::spawn(async move {
+      let (is_dir, is_missing) = tokio::task::spawn_blocking(move || {
+        let os_path = os_dir_path(&child_path);
+        match std::fs::metadata(&*os_path) {
+          Ok(meta) => (meta.is_dir(), false),
+          Err(_) => (false, std::fs::symlink_metadata(&*os_path).is_err()),
+        }
+      })
+      .await
+      .unwrap_or((false, false));
+      let _ = tx.send(EngineMsg::ParentChecked {
+        child_id,
+        is_dir,
+        is_missing,
+      });
+    });
+  }
+
+  pub(crate) fn enter_absent_state(&mut self, dir_id: DirId, gone: bool) {
+    if let Some(dw) = self.dirs.get_mut(dir_id) {
+      dw.exists = false;
+      if let Some(os_id) = dw.os_watch.take() {
+        self.event_source.release(os_id);
+      }
+    }
+    self.attach_parent_guard(dir_id, gone);
+  }
+
+  pub(crate) fn recover_directory(&mut self, dir_id: DirId, mtime: u64) {
+    let Some(path) = self.dirs.get(dir_id).map(|dw| dw.path.clone()) else {
+      return;
+    };
+    let (is_dir, is_symlink, _) = probe_directory(os_dir_path(&path).as_ref());
+    if !is_dir {
+      return;
+    }
+    let Some(dw) = self.dirs.get_mut(dir_id) else {
+      return;
+    };
+    dw.exists = true;
+    dw.is_symlink_dir = is_symlink;
+    dw.removal_reported = false;
+    if dw.os_watch.is_none() {
+      let os_id = self.event_source.acquire(dir_id, path.clone());
+      dw.os_watch = Some(os_id);
+    }
+    self.maybe_release_parent_guard(dir_id);
+    self.schedule_scan(dir_id, ScanMode::Incremental);
+    self.dispatch_queue.push_back(DirEvent::DirChanged {
+      dir: dir_id,
+      item: path,
+      safe_time: mtime.max(current_time()),
+      initial: false,
+      kind: ChangeKind::AddDir,
+    });
+  }
+
+  pub(crate) fn apply_effects(&mut self, effects: Vec<DirEffect>) {
+    let mut close_stack = Vec::new();
+    self.collect_effects_into_stack(effects, &mut close_stack);
+    while let Some(sub_id) = close_stack.pop() {
+      self.close_sub(sub_id);
+    }
+  }
+
+  pub(crate) fn collect_effects_into_stack(
+    &mut self,
+    effects: Vec<DirEffect>,
+    close_stack: &mut Vec<SubId>,
+  ) {
+    for effect in effects {
+      match effect {
+        DirEffect::ScheduleScan { dir, mode } => self.schedule_scan(dir, mode),
+        DirEffect::AttachNestedChild {
+          parent,
+          entry_path,
+          target_dir,
+          real_path,
+          appeared,
+        } => {
+          self.attach_nested_child(parent, entry_path, target_dir, real_path, appeared);
+        }
+        DirEffect::UpdateSymlinkFileTarget {
+          link_dir,
+          link_path,
+          next,
+        } => {
+          self.update_symlink_file_target(link_dir, link_path, next);
+        }
+        DirEffect::ResolveSymlink {
+          dir,
+          entry_path,
+          seq,
+        } => {
+          if let Some(dw) = self.dirs.get(dir) {
+            let tx = self.engine_tx.clone();
+            spawn_symlink_resolve_job(
+              dir,
+              dw.path.clone(),
+              entry_path,
+              seq,
+              Arc::clone(&self.ignored),
+              move |resolved| {
+                let _ = tx.send(EngineMsg::SymlinkResolved(resolved));
+              },
+            );
+          }
+        }
+        DirEffect::CloseSub(sub) => close_stack.push(sub),
+        DirEffect::ReleaseSymlinkScopeTarget {
+          scope,
+          real_path,
+          entry_path,
+        } => {
+          let owner = DirNode::owner_path(&entry_path).and_then(|parent_path| {
+            self
+              .dirs
+              .iter()
+              .find(|(_, d)| d.scope == Some(scope) && d.path == parent_path)
+              .map(|(id, _)| id)
+          });
+          if let Some(owner_id) = owner {
+            self.release_scope_target(scope, &real_path, owner_id, &entry_path);
+          }
+        }
+        DirEffect::ForgetWaitingSymlink {
+          scope,
+          dir,
+          entry_path,
+        } => {
+          if let Some(scope_obj) = self.scopes.get_mut(scope) {
+            if let Some(entry) = entry_path {
+              scope_obj.forget_waiting_entry(dir, &entry);
+            } else {
+              scope_obj.forget_waiting_for_dir(dir);
+            }
+          }
+        }
+        DirEffect::EnterAbsentState { dir, gone } => self.enter_absent_state(dir, gone),
+        DirEffect::RecoverDirectory { dir, mtime } => self.recover_directory(dir, mtime),
+        DirEffect::CheckParentDirectory { child } => self.spawn_check_parent_directory(child),
+      }
+    }
+  }
+
+  fn attach_nested_child(
+    &mut self,
+    parent: DirId,
+    entry_path: InternedPath,
+    target_dir: InternedPath,
+    real_path: Option<InternedPath>,
+    appeared: bool,
+  ) {
+    let Some(parent_dw) = self.dirs.get(parent) else {
+      return;
+    };
+    if !parent_dw.descends() || !parent_dw.directories.contains_key(&entry_path) {
+      return;
+    }
+    let parent_depth = u32::try_from(parent_dw.watch_depth.saturating_sub(1)).unwrap_or(0);
+    let mut scope_id = parent_dw.scope;
+    let mut parent_chain = parent_dw.real_chain.clone();
+
+    let is_symlink_dir = real_path.is_some();
+    if let Some(real) = &real_path {
+      let chain = parent_chain.get_or_insert_with(|| {
+        let canonical = std::fs::canonicalize(os_dir_path(&self.dirs[parent].path).as_ref())
+          .map(|p| {
+            normalize_dir_path(&InternedPath::from(strip_windows_verbatim(p.assert_utf8())))
+          })
+          .unwrap_or_else(|_| self.dirs[parent].path.clone());
+        Arc::from([canonical])
+      });
+      if chain
+        .iter()
+        .any(|ancestor| is_same_or_ancestor(real, ancestor))
+      {
+        return;
+      }
+      let sid = scope_id.unwrap_or_else(|| self.scopes.insert(SymlinkScope::default()));
+      scope_id = Some(sid);
+      if let Some(p_dw) = self.dirs.get_mut(parent) {
+        p_dw.scope = Some(sid);
+        p_dw.real_chain = Some(Arc::clone(chain));
+      }
+      if matches!(
+        self.scopes[sid].claim_target(parent, &entry_path, real),
+        ClaimOutcome::Waiting
+      ) {
+        return;
+      }
+    }
+
+    let child_sub = self.watch_dir(
+      &target_dir,
+      1,
+      parent_depth,
+      SubConsumer::NestedChild {
+        parent_dir: parent,
+        entry_path: entry_path.clone(),
+        appeared,
+      },
+      false,
+    );
+
+    if is_symlink_dir {
+      self.dir_symlink_edge_count += 1;
+    }
+
+    let child_dir = self.subs[child_sub].dir;
+    if self.follow_symlinks
+      && let Some(child_dw) = self.dirs.get_mut(child_dir)
+    {
+      if child_dw.scope.is_none() {
+        child_dw.scope = scope_id;
+      }
+      if let Some(real) = &real_path {
+        let base = parent_chain.as_deref().unwrap_or(&[]);
+        let mut next_chain = Vec::with_capacity(base.len() + 1);
+        next_chain.extend(base.iter().cloned());
+        next_chain.push(real.clone());
+        child_dw.real_chain = Some(RealChain::from(next_chain));
+      } else if child_dw.real_chain.is_none() {
+        child_dw.real_chain = parent_chain;
+      }
+    }
+
+    if let Some(parent_dw) = self.dirs.get_mut(parent) {
+      parent_dw.directories.insert(
+        entry_path,
+        ChildDirState::Nested {
+          sub: child_sub,
+          followed_real_path: real_path,
+        },
+      );
+    }
+  }
+
+  pub(crate) fn release_scope_target(
+    &mut self,
+    scope_id: ScopeId,
+    real_path: &InternedPath,
+    owner_dir: DirId,
+    entry_path: &InternedPath,
+  ) {
+    let next = self
+      .scopes
+      .get_mut(scope_id)
+      .and_then(|s| s.release_target(real_path, owner_dir, entry_path));
+    if let Some((next_dir, next_entry)) = next
+      && self
+        .dirs
+        .get(next_dir)
+        .is_some_and(|d| d.descends() && d.directories.contains_key(&next_entry))
+    {
+      self.attach_nested_child(
+        next_dir,
+        next_entry,
+        real_path.clone(),
+        Some(real_path.clone()),
+        false,
+      );
+    }
+  }
+
+  fn update_symlink_file_target(
+    &mut self,
+    link_dir: DirId,
+    link_path: InternedPath,
+    next: Option<FileLink>,
+  ) {
+    let next_target = match next {
+      None => None,
+      Some(FileLink::Ignored(p)) => Some(FileLinkTarget::Ignored(p)),
+      Some(FileLink::Resolved(real_path)) => {
+        let already_same = self
+          .dirs
+          .get(link_dir)
+          .and_then(|d| d.symlink_file_targets.get(&link_path))
+          .is_some_and(|b| b.target.watched_path() == Some(&real_path));
+        if already_same {
+          if let Some(d) = self.dirs.get_mut(link_dir)
+            && let Some(binding) = d.symlink_file_targets.get_mut(&link_path)
+            && std::mem::take(&mut binding.target_missing)
+          {
+            d.clear_file(&link_path, FileRecord::clear_present);
+          }
+          return;
+        }
+        let Some(target_owner) = DirNode::owner_path(&real_path) else {
+          return;
+        };
+        let sub = self.watch_entry(
+          &target_owner,
+          real_path.clone(),
+          current_time(),
+          SubConsumer::SymlinkFileTarget {
+            link_dir,
+            link_path: link_path.clone(),
+          },
+        );
+        Some(FileLinkTarget::Watched { real_path, sub })
+      }
+    };
+
+    let mut effects = Vec::new();
+    if let Some(dw) = self.dirs.get_mut(link_dir) {
+      dw.update_symlink_file_binding(&link_path, next_target, &mut effects);
+    } else if let Some(FileLinkTarget::Watched { sub, .. }) = next_target {
+      effects.push(DirEffect::CloseSub(sub));
+    }
+    self.apply_effects(effects);
+  }
+}
