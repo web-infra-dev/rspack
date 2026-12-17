@@ -62,6 +62,7 @@ impl DirNode {
         false,
         true,
         false,
+        false,
         current_time(),
         events,
         &mut dummy_effects,

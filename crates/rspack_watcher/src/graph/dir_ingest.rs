@@ -13,7 +13,7 @@ use super::{
 use crate::{
   paths::normalize_dir_path,
   scan::state::ScanMode,
-  time::{FileTime, ReportedBaseline},
+  time::{FileTime, ReportedBaseline, mtime_accuracy, mtime_to_millis},
 };
 
 impl DirNode {
@@ -36,8 +36,21 @@ impl DirNode {
 
     match outcome {
       EntryStatOutcome::Missing { dir_missing } => {
+        let already_absent = self
+          .files
+          .get(entry_path)
+          .is_some_and(|r| r.reported == ReportedBaseline::Absent);
         let removed = self.set_missing(entry_path, false, events, effects);
-        if !removed && (explicit_remove || injected) {
+        if !removed
+          && ((explicit_remove
+            && !already_absent
+            && self.exists
+            && self.has_external_file_or_missing_sub(entry_path, subs))
+            || injected)
+        {
+          if explicit_remove && !injected {
+            self.mark_reported_absent(entry_path);
+          }
           if self.has_external_file_or_missing_sub(entry_path, subs) {
             events.push(DirEvent::EntryRemoved {
               dir: self.id,
@@ -54,6 +67,21 @@ impl DirNode {
               kind: ChangeKind::Unlink,
             });
           }
+        }
+        if !removed
+          && explicit_remove
+          && !dir_missing
+          && self.exists
+          && self.nested_watching
+          && self.scan.is_initial()
+        {
+          events.push(DirEvent::DirChanged {
+            dir: self.id,
+            item: entry_path.clone(),
+            safe_time: current_time(),
+            initial: false,
+            kind: ChangeKind::Unlink,
+          });
         }
         if dir_missing && self.exists {
           self.on_directory_removed(true, events, effects);
@@ -75,25 +103,44 @@ impl DirNode {
         if ignored {
           return;
         }
+        if !self.exists {
+          effects.push(DirEffect::RecoverDirectory {
+            dir: self.id,
+            mtime: current_time(),
+          });
+        }
         let is_watched_entry = self.has_entry_sub(entry_path);
+        let symlink_target_changed = follow_symlinks
+          && self.nested_watching
+          && !effective_dir
+          && (is_symlink || self.symlink_file_targets.contains_key(entry_path))
+          && match (
+            self.symlink_file_targets.get(entry_path),
+            is_symlink.then_some(file_link.as_ref()).flatten(),
+          ) {
+            (Some(old), Some(next)) => !old.target.matches_file_link(next),
+            (None, None) => false,
+            _ => true,
+          };
         if is_watched_entry
-          && !explicit_remove
+          && !symlink_target_changed
           && let Some(m) = mtime
+          && (!explicit_remove
+            || (!injected
+              && self
+                .files
+                .get(entry_path)
+                .is_some_and(|r| r.reported == ReportedBaseline::Present(m))))
           && self.is_aged_duplicate(
             entry_path,
             m,
             is_dir,
             appeared,
+            injected,
             self.has_file_level_sub(entry_path, subs),
           )
         {
           return;
-        }
-        if explicit_remove {
-          self.clear_file(entry_path, |rec| {
-            rec.time = None;
-            rec.reported = ReportedBaseline::Unknown;
-          });
         }
         let treat_as_dir = effective_dir
           || (follow_symlinks
@@ -114,7 +161,7 @@ impl DirNode {
           });
         }
         if treat_as_dir {
-          self.set_directory(
+          let changed = self.set_directory(
             entry_path,
             birthtime,
             mtime,
@@ -123,22 +170,39 @@ impl DirNode {
             events,
             effects,
           );
+          if !changed && self.nested_watching && !is_watched_entry {
+            events.push(DirEvent::DirChanged {
+              dir: self.id,
+              item: norm,
+              safe_time: current_time(),
+              initial: false,
+              kind: ChangeKind::Change,
+            });
+          }
           if is_watched_entry && let Some(m) = mtime {
             self.record_reported_present(entry_path, m, true);
           }
         } else if let Some(m) = mtime {
+          let now = current_time();
+          let aged = mtime_to_millis(m).saturating_add(mtime_accuracy(m)) < now;
+          let preserve_initial = is_watched_entry
+            && !injected
+            && aged
+            && self.scan.is_initial()
+            && !self.files.contains_key(entry_path);
           let updated = self.set_file_time(
             entry_path,
             m,
+            preserve_initial,
             false,
-            false,
-            !is_watched_entry && !explicit_remove,
+            !is_watched_entry && !explicit_remove && !symlink_target_changed,
+            appeared,
             is_symlink,
-            current_time(),
+            now,
             events,
             effects,
           );
-          if is_watched_entry && updated {
+          if is_watched_entry && updated && !preserve_initial {
             self.record_reported_present(entry_path, m, false);
           }
         }
@@ -200,6 +264,12 @@ impl DirNode {
           effects,
         );
       } else {
+        let had_binding = self.symlink_file_targets.get(&item.path);
+        let was_dangling = had_binding.is_some_and(|b| b.target_missing);
+        let is_still_dangling = was_dangling && item.is_symlink && item.file_link.is_none();
+        let newly_dangling = had_binding.is_some_and(|b| !b.target_missing)
+          && item.is_symlink
+          && item.file_link.is_none();
         if follow_symlinks
           && self.nested_watching
           && (item.is_symlink || self.symlink_file_targets.contains_key(&item.path))
@@ -211,7 +281,25 @@ impl DirNode {
           });
         }
         if let Some(m) = item.mtime {
-          self.set_file_time(&item.path, m, initial, true, true, item.is_symlink, now, events, effects);
+          if is_still_dangling {
+            if let Some(rec) = self.files.get_mut(&item.path) {
+              rec.time = Some(FileTime::initial(m));
+            }
+          } else {
+            let force_report = (was_dangling && !item.is_symlink) || newly_dangling;
+            self.set_file_time(
+              &item.path,
+              m,
+              initial,
+              !force_report,
+              !force_report,
+              false,
+              item.is_symlink,
+              now,
+              events,
+              effects,
+            );
+          }
         }
       }
     }

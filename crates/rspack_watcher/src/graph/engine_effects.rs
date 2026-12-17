@@ -247,30 +247,46 @@ impl WatcherEngine {
   }
 
   pub(crate) fn sweep_missing_ancestors(&mut self, start: &InternedPath) {
-    let mut close_stack = Vec::new();
+    let mut top_missing = start.clone();
     for ancestor_path in start.as_path().ancestors().skip(1) {
+      if ancestor_path.parent().is_none() {
+        break;
+      }
       let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
       if os_dir_path(&ancestor).is_dir() {
         break;
       }
-      if let Some(&anc_id) = self.dir_by_path.get(&ancestor) {
-        let mut events = Vec::new();
-        let mut effects = Vec::new();
-        if let Some(anc_dw) = self.dirs.get_mut(anc_id)
-          && anc_dw.exists
-        {
-          anc_dw.on_directory_removed(true, &mut events, &mut effects);
-        }
-        self.dispatch_queue.extend(events);
-        self.collect_effects_into_stack(effects, &mut close_stack);
+      top_missing = ancestor;
+    }
+
+    let mut targets: Vec<(usize, DirId)> = self
+      .dirs
+      .iter()
+      .filter(|(_, dw)| {
+        dw.exists && (dw.path == top_missing || dw.path.as_path().starts_with(top_missing.as_path()))
+      })
+      .map(|(id, dw)| (dw.path.as_str().len(), id))
+      .collect();
+    targets.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let mut close_stack = Vec::new();
+    for (_, dir_id) in targets {
+      let mut events = Vec::new();
+      let mut effects = Vec::new();
+      if let Some(dw) = self.dirs.get_mut(dir_id)
+        && dw.exists
+      {
+        dw.on_directory_removed(true, &mut events, &mut effects);
       }
+      self.dispatch_queue.extend(events);
+      self.collect_effects_into_stack(effects, &mut close_stack);
     }
     while let Some(sub_id) = close_stack.pop() {
       self.close_sub(sub_id);
     }
   }
 
-  fn attach_nested_child(
+  pub(crate) fn attach_nested_child(
     &mut self,
     parent: DirId,
     entry_path: InternedPath,
@@ -285,6 +301,7 @@ impl WatcherEngine {
       return;
     }
     let parent_depth = u32::try_from(parent_dw.watch_depth.saturating_sub(1)).unwrap_or(0);
+    let child_attach_start = parent_dw.min_dir_start_time(&self.subs).unwrap_or(1).max(1);
     let mut scope_id = parent_dw.scope;
     let parent_chain = parent_dw.real_chain.clone();
 
@@ -335,7 +352,7 @@ impl WatcherEngine {
 
     let child_sub = self.watch_dir_with_chain(
       &target_dir,
-      1,
+      child_attach_start,
       parent_depth,
       SubConsumer::NestedChild {
         parent_dir: parent,
@@ -370,6 +387,11 @@ impl WatcherEngine {
           followed_real_path: real_path,
         },
       );
+    }
+    if self.dirs.get(child_dir).is_some_and(|d| !d.exists)
+      && probe_directory(os_dir_path(&target_dir).as_ref()).0
+    {
+      self.recover_directory(child_dir, current_time());
     }
   }
 

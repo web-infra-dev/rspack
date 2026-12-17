@@ -33,20 +33,20 @@ struct PendingRelease {
 }
 
 #[derive(Default)]
-struct RouterState {
+pub(crate) struct RouterState {
   /// Canonical directory path -> active `DirId`s bound to that directory.
-  canonical_to_dirs: InternedPathMap<SmallVec<[DirId; 1]>>,
+  pub(crate) canonical_to_dirs: InternedPathMap<SmallVec<[DirId; 1]>>,
 }
 
 impl RouterState {
-  fn insert(&mut self, canonical: InternedPath, dir_id: DirId) {
+  pub(crate) fn insert(&mut self, canonical: InternedPath, dir_id: DirId) {
     let list = self.canonical_to_dirs.entry(canonical).or_default();
     if !list.contains(&dir_id) {
       list.push(dir_id);
     }
   }
 
-  fn remove(&mut self, canonical: &InternedPath, dir_id: DirId) {
+  pub(crate) fn remove(&mut self, canonical: &InternedPath, dir_id: DirId) {
     if let Some(list) = self.canonical_to_dirs.get_mut(canonical) {
       list.retain(|id| *id != dir_id);
       if list.is_empty() {
@@ -100,7 +100,7 @@ impl NativeEventSource {
     }
   }
 
-  fn canonical_dir_key(path: &InternedPath) -> InternedPath {
+  pub(crate) fn canonical_dir_key(path: &InternedPath) -> InternedPath {
     std::fs::canonicalize(os_dir_path(path).as_ref())
       .map(|real| {
         normalize_dir_path(&InternedPath::from(strip_windows_verbatim(
@@ -291,7 +291,7 @@ impl WatchEventSource for NativeEventSource {
   }
 }
 
-fn route_notify_event(
+pub(crate) fn route_notify_event(
   event: Event,
   router: &Mutex<RouterState>,
   sink: &(dyn Fn(OsEvent) + Send + Sync),
@@ -323,11 +323,7 @@ fn route_notify_event(
       ) => FsEventKind::Change,
       _ => return,
     };
-    let appeared = kind == FsEventKind::Create
-      || matches!(
-        event.kind,
-        EventKind::Modify(ModifyKind::Name(RenameMode::Any))
-      );
+    let appeared = kind == FsEventKind::Create;
 
     let path = normalize_dir_path(&InternedPath::from(strip_windows_verbatim(
       raw_path.assert_utf8(),
@@ -362,11 +358,23 @@ fn route_notify_event(
       || (cfg!(target_os = "macos")
         && matches!(event.kind, EventKind::Modify(ModifyKind::Name(_))))
     {
-      for dir_id in self_dirs {
+      for dir_id in &self_dirs {
         sink(OsEvent::Entry {
-          dir_id,
+          dir_id: *dir_id,
           filename: None,
           kind: FsEventKind::Remove,
+          appeared: false,
+        });
+      }
+    } else if matches!(
+      event.kind,
+      EventKind::Modify(ModifyKind::Metadata(_) | ModifyKind::Any)
+    ) {
+      for dir_id in &self_dirs {
+        sink(OsEvent::Entry {
+          dir_id: *dir_id,
+          filename: None,
+          kind: FsEventKind::Change,
           appeared: false,
         });
       }

@@ -76,7 +76,7 @@ impl FileLinkState {
   }
 }
 
-fn absolutize(base_dir: &mut Option<PathBuf>, path: InternedPath) -> LogicalPath {
+pub(crate) fn absolutize(base_dir: &mut Option<PathBuf>, path: InternedPath) -> LogicalPath {
   if path.is_absolute() {
     return LogicalPath::new(path);
   }
@@ -263,7 +263,7 @@ impl WatcherEngine {
     self.flush_waiting_watch_dones();
   }
 
-  fn take_removed_logical(
+  pub(crate) fn take_removed_logical(
     map: &mut LogicalPathMap<LogicalSub>,
     removed: &[InternedPath],
     base_dir: &mut Option<PathBuf>,
@@ -340,7 +340,7 @@ impl WatcherEngine {
     })
   }
 
-  fn attach_resolved_item(
+  pub(crate) fn attach_resolved_item(
     &mut self,
     kind: LogicalKind,
     logical: LogicalPath,
@@ -422,7 +422,7 @@ impl WatcherEngine {
     self.logical_map_mut(kind).insert(logical, lsub);
   }
 
-  fn finish_watch_removals(&mut self, deferred: Vec<LogicalSub>) {
+  pub(crate) fn finish_watch_removals(&mut self, deferred: Vec<LogicalSub>) {
     for lsub in deferred {
       if let Some(target_sub) = lsub.target_sub
         && let Some(sub) = self.subs.get(target_sub)
@@ -504,7 +504,7 @@ impl WatcherEngine {
     }
   }
 
-  fn suppress_masked_attach_removals(&mut self, missing_norms: &FxHashSet<InternedPath>) {
+  pub(crate) fn suppress_masked_attach_removals(&mut self, missing_norms: &FxHashSet<InternedPath>) {
     if missing_norms.is_empty() {
       return;
     }

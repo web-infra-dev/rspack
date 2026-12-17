@@ -1,6 +1,6 @@
 pub(crate) mod native;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rspack_paths::{InternedPath, InternedPathMap};
 use slotmap::SlotMap;
@@ -8,6 +8,7 @@ use slotmap::SlotMap;
 use crate::{
   FsEventKind,
   graph::{DirId, OsWatchId},
+  paths::normalize_dir_path,
 };
 
 /// Raw OS-level or poll-level notification routed to a specific [`DirId`].
@@ -36,41 +37,60 @@ pub(crate) trait WatchEventSource: Send {
   fn close(&mut self);
   #[cfg(feature = "testing")]
   fn watched_paths(&self) -> Vec<InternedPath>;
+  #[cfg(feature = "testing")]
+  fn set_acquire_log(&mut self, _log: Option<Arc<Mutex<Vec<InternedPath>>>>) {}
+  #[cfg(feature = "testing")]
+  fn route_test_notify(&self, _event: notify::Event, _sink: &(dyn Fn(OsEvent) + Send + Sync)) {}
 }
 
-/// Deterministic in-memory event source for tests that inject `OsEvent` directly.
+/// Deterministic in-memory event source for tests that inject `notify::Event` directly.
 #[derive(Default)]
 pub(crate) struct FakeEventSource {
-  entries: SlotMap<OsWatchId, (DirId, InternedPath)>,
+  entries: SlotMap<OsWatchId, (DirId, InternedPath, InternedPath)>,
   by_path: InternedPathMap<Vec<DirId>>,
-}
-
-impl FakeEventSource {
+  router: Mutex<native::RouterState>,
   #[cfg(feature = "testing")]
-  pub(crate) fn dirs_for_path(&self, path: &InternedPath) -> &[DirId] {
-    self.by_path.get(path).map_or(&[], Vec::as_slice)
-  }
-
-  #[cfg(feature = "testing")]
-  pub(crate) fn all_dirs(&self) -> Vec<DirId> {
-    self.entries.values().map(|(dir_id, _)| *dir_id).collect()
-  }
+  acquire_log: Option<Arc<Mutex<Vec<InternedPath>>>>,
 }
 
 impl WatchEventSource for FakeEventSource {
   fn acquire(&mut self, dir_id: DirId, dir_path: InternedPath) -> OsWatchId {
-    let id = self.entries.insert((dir_id, dir_path.clone()));
-    self.by_path.entry(dir_path).or_default().push(dir_id);
+    let logical = normalize_dir_path(&dir_path);
+    let canonical = native::NativeEventSource::canonical_dir_key(&logical);
+    let id = self
+      .entries
+      .insert((dir_id, logical.clone(), canonical.clone()));
+    self
+      .by_path
+      .entry(logical.clone())
+      .or_default()
+      .push(dir_id);
+    {
+      let mut router = self.router.lock().expect("fake router lock poisoned");
+      router.insert(canonical.clone(), dir_id);
+      if logical != canonical {
+        router.insert(logical.clone(), dir_id);
+      }
+    }
+    #[cfg(feature = "testing")]
+    if let Some(log) = &self.acquire_log {
+      log.lock().expect("acquire log poisoned").push(logical);
+    }
     id
   }
 
   fn release(&mut self, id: OsWatchId) {
-    if let Some((dir_id, path)) = self.entries.remove(id)
-      && let Some(dirs) = self.by_path.get_mut(&path)
-    {
-      dirs.retain(|d| *d != dir_id);
-      if dirs.is_empty() {
-        self.by_path.remove(&path);
+    if let Some((dir_id, logical, canonical)) = self.entries.remove(id) {
+      if let Some(dirs) = self.by_path.get_mut(&logical) {
+        dirs.retain(|d| *d != dir_id);
+        if dirs.is_empty() {
+          self.by_path.remove(&logical);
+        }
+      }
+      let mut router = self.router.lock().expect("fake router lock poisoned");
+      router.remove(&canonical, dir_id);
+      if logical != canonical {
+        router.remove(&logical, dir_id);
       }
     }
   }
@@ -86,11 +106,27 @@ impl WatchEventSource for FakeEventSource {
   fn close(&mut self) {
     self.entries.clear();
     self.by_path.clear();
+    self
+      .router
+      .lock()
+      .expect("fake router lock poisoned")
+      .canonical_to_dirs
+      .clear();
   }
 
   #[cfg(feature = "testing")]
   fn watched_paths(&self) -> Vec<InternedPath> {
     self.by_path.keys().cloned().collect()
+  }
+
+  #[cfg(feature = "testing")]
+  fn set_acquire_log(&mut self, log: Option<Arc<Mutex<Vec<InternedPath>>>>) {
+    self.acquire_log = log;
+  }
+
+  #[cfg(feature = "testing")]
+  fn route_test_notify(&self, event: notify::Event, sink: &(dyn Fn(OsEvent) + Send + Sync)) {
+    native::route_notify_event(event, &self.router, sink);
   }
 }
 

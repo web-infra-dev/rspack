@@ -117,11 +117,16 @@ impl WatcherEngine {
   }
 
   pub(crate) fn flush_waiting_watch_dones(&mut self) {
+    #[cfg(feature = "testing")]
+    let wait_for_initial_scans = self.scan_scheduler.is_auto_pump();
+    #[cfg(not(feature = "testing"))]
+    let wait_for_initial_scans = true;
     if self.active_watch_batch.is_some()
-      || self
-        .dirs
-        .values()
-        .any(|dw| dw.scan.is_initial() && dw.scan.is_scanning())
+      || (wait_for_initial_scans
+        && self
+          .dirs
+          .values()
+          .any(|dw| dw.scan.is_initial() && dw.scan.is_scanning()))
     {
       return;
     }
@@ -306,19 +311,32 @@ impl WatcherEngine {
       } else if dw.scan.is_scanning() {
         Some(ScanMode::from_initial(dw.scan.is_initial()))
       } else if !dw.scan.is_initial() {
-        let dir_mtime = (start_time > 1 && dw.exists)
-          .then(|| crate::time::disk_mtime(&norm))
-          .flatten();
-        let notices =
-          dw.collect_dir_attach_events(start_time, parent_has_missing_for_self, dir_mtime);
-        for (item, kind, safe_time) in notices {
-          self.attach_notices.push(AttachNotice {
-            sub_id,
-            item,
-            kind,
-            is_dir: kind == ChangeKind::UnlinkDir,
-            safe_time,
-          });
+        let covered_by_existing_external = matches!(
+          self.subs[sub_id].consumer,
+          SubConsumer::NestedChild { .. }
+        ) && dw.self_subs.iter().any(|&id| {
+          id != sub_id
+            && self.subs.get(id).is_some_and(|s| {
+              !s.closed
+                && s.start_time <= start_time
+                && matches!(s.consumer, SubConsumer::ExternalDir { .. })
+            })
+        });
+        if !covered_by_existing_external {
+          let dir_mtime = (start_time > 1 && dw.exists)
+            .then(|| crate::time::disk_mtime(&norm))
+            .flatten();
+          let notices =
+            dw.collect_dir_attach_events(start_time, parent_has_missing_for_self, dir_mtime);
+          for (item, kind, safe_time) in notices {
+            self.attach_notices.push(AttachNotice {
+              sub_id,
+              item,
+              kind,
+              is_dir: kind == ChangeKind::UnlinkDir,
+              safe_time,
+            });
+          }
         }
         None
       } else {
@@ -370,11 +388,15 @@ impl WatcherEngine {
           dw.self_subs.retain(|s| *s != id);
         }
         SubTarget::Entry(entry) => {
-          if let Some(list) = dw.entry_subs.get_mut(&entry) {
+          let emptied = if let Some(list) = dw.entry_subs.get_mut(&entry) {
             list.retain(|s| *s != id);
-            if list.is_empty() {
-              dw.entry_subs.remove(&entry);
-            }
+            list.is_empty()
+          } else {
+            false
+          };
+          if emptied {
+            dw.entry_subs.remove(&entry);
+            dw.clear_file(&entry, crate::time::FileRecord::clear_absent);
           }
         }
       }

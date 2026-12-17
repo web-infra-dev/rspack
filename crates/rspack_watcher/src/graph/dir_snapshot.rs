@@ -23,6 +23,7 @@ impl DirNode {
     initial: bool,
     ignore_when_equal: bool,
     check_aged_same_mtime: bool,
+    appeared: bool,
     is_symlink: bool,
     now: u64,
     events: &mut Vec<DirEvent>,
@@ -52,7 +53,9 @@ impl DirNode {
       .map_or_else(|| mtime_safe_time(mtime), |ft| ft.narrowed().safe_time);
     self.removed_times.remove(entry);
 
-    let kind = if had_old {
+    let kind = if !initial && appeared {
+      ChangeKind::Add
+    } else if had_old {
       ChangeKind::Change
     } else {
       ChangeKind::Add
@@ -429,7 +432,7 @@ impl DirNode {
     self.scan.cancel();
     self.scan.clear_initial_removed();
     self.clear_entries_on_removal(false, events, effects);
-    if !self.scan.is_initial() && !self.removal_reported {
+    if (!self.scan.is_initial() || !self.scan.is_scanning()) && !self.removal_reported {
       self.removal_reported = true;
       events.push(DirEvent::DirRemoved { dir: self.id });
     }
@@ -461,6 +464,9 @@ impl DirNode {
     effects.push(DirEffect::EnterAbsentState {
       dir: self.id,
       gone: true,
+    });
+    effects.push(DirEffect::SweepMissingAncestors {
+      start: self.path.clone(),
     });
   }
 

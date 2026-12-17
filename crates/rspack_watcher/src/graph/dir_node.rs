@@ -205,6 +205,16 @@ impl DirNode {
     })
   }
 
+  pub(crate) fn has_parent_guard_sub(&self, subs: &SlotMap<SubId, Subscription>) -> bool {
+    self.entry_subs.values().any(|list| {
+      list.iter().any(|&id| {
+        subs
+          .get(id)
+          .is_some_and(|s| !s.closed && matches!(s.consumer, SubConsumer::ParentGuard { .. }))
+      })
+    })
+  }
+
   pub(crate) fn has_missing_sub(&self, entry: &InternedPath, subs: &SlotMap<SubId, Subscription>) -> bool {
     self.entry_subs.get(entry).is_some_and(|list| {
       list.iter().any(|&id| {
@@ -342,6 +352,7 @@ impl DirNode {
     mtime: SystemTime,
     is_dir: bool,
     appeared: bool,
+    injected: bool,
     has_file_sub: bool,
   ) -> bool {
     let mtime_ms = mtime_to_millis(mtime);
@@ -358,8 +369,10 @@ impl DirNode {
     } else {
       ReportedBaseline::Present(mtime)
     };
-    let scanned_match =
-      !is_dir && !(appeared && !has_file_sub) && rec.time.is_some_and(|t| t.mtime == mtime);
+    let scanned_match = !is_dir
+      && !(appeared && !has_file_sub)
+      && (injected || !has_file_sub)
+      && rec.time.is_some_and(|t| t.mtime == mtime);
     rec.reported == present
       || (is_dir && rec.reported == ReportedBaseline::Present(mtime))
       || scanned_match
@@ -403,7 +416,10 @@ impl DirNode {
       self.nested_watching = true;
       if self.descends() {
         self.start_descending(&mut effects);
-        if follow_symlinks && !self.scan.is_initial() && !self.scan.is_scanning() {
+        if (follow_symlinks || self.has_parent_guard_sub(subs))
+          && !self.scan.is_initial()
+          && !self.scan.is_scanning()
+        {
           effects.push(DirEffect::ScheduleScan {
             dir: self.id,
             mode: ScanMode::Incremental,
@@ -414,7 +430,10 @@ impl DirNode {
       self.stop_descending(&mut effects);
     } else if !was_descending && self.descends() {
       self.start_descending(&mut effects);
-      if follow_symlinks && !self.scan.is_initial() && !self.scan.is_scanning() {
+      if (follow_symlinks || self.has_parent_guard_sub(subs))
+        && !self.scan.is_initial()
+        && !self.scan.is_scanning()
+      {
         effects.push(DirEffect::ScheduleScan {
           dir: self.id,
           mode: ScanMode::Incremental,

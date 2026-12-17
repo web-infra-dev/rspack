@@ -185,7 +185,9 @@ impl WatcherEngine {
                 link_dir,
                 link_path,
               } => {
-                self.forward_symlink_target_event(link_dir, &link_path, raw_mtime);
+                if !initial {
+                  self.forward_symlink_target_event(link_dir, &link_path, raw_mtime);
+                }
               }
               SubConsumer::ExternalDir { .. } | SubConsumer::NestedChild { .. } => {}
             }

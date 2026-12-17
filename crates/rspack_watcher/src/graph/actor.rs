@@ -83,10 +83,35 @@ async fn dispatch_message(
         handle_control_op(queued, engine, executor).await;
       }
     }
+    other => {
+      let on_error = &mut |err| executor.report_error(err);
+      handle_runtime_msg(other, engine, on_error);
+    }
+  }
+}
+
+pub(crate) fn handle_runtime_msg(
+  msg: EngineMsg,
+  engine: &mut WatcherEngine,
+  on_error: &mut dyn FnMut(rspack_error::Error),
+) {
+  match msg {
+    EngineMsg::WatchItemReady { batch_id, item } => {
+      engine.on_watch_item_ready(batch_id, item);
+      if let Err(err) = engine.event_source.flush_plan() {
+        on_error(err);
+      }
+    }
+    EngineMsg::WatchBatchDone { batch_id, done } => {
+      engine.on_watch_batch_done(batch_id, done);
+      if let Err(err) = engine.event_source.flush_plan() {
+        on_error(err);
+      }
+    }
     EngineMsg::TriggerInjected { path, kind } => {
       if !engine.closed {
         engine.handle_trigger_injected(path, kind);
-        flush_and_dispatch(engine, executor);
+        flush_and_dispatch(engine, on_error);
       }
     }
     EngineMsg::InjectedResolved {
@@ -101,7 +126,7 @@ async fn dispatch_message(
         {
           engine.inject_path_event(&real_path, kind, true, true);
         }
-        flush_and_dispatch(engine, executor);
+        flush_and_dispatch(engine, on_error);
       }
     }
     EngineMsg::CollectTimeInfo { reply } => {
@@ -113,15 +138,15 @@ async fn dispatch_message(
         engine.logical_files.len() + engine.logical_dirs.len() + engine.logical_missing.len();
       let _ = reply.send((files_sum, logical_len));
     }
-    EngineMsg::Os(os_event) => handle_os_event(os_event, engine, executor),
+    EngineMsg::Os(os_event) => handle_os_event(os_event, engine, on_error),
     EngineMsg::EntryStatCompleted(completed) => {
-      handle_entry_stat_completed(completed, engine, executor);
+      handle_entry_stat_completed(completed, engine, on_error);
     }
     EngineMsg::ScanCompleted(completed) => {
-      handle_scan_completed(completed, engine, executor);
+      handle_scan_completed(completed, engine, on_error);
     }
     EngineMsg::SymlinkResolved(resolved) => {
-      handle_symlink_resolved(resolved, engine, executor);
+      handle_symlink_resolved(resolved, engine, on_error);
     }
     EngineMsg::ParentChecked {
       child_id,
@@ -131,7 +156,7 @@ async fn dispatch_message(
       if !engine.closed {
         if is_dir {
           engine.recover_directory(child_id, current_time());
-          flush_and_dispatch(engine, executor);
+          flush_and_dispatch(engine, on_error);
         } else if is_missing
           && let Some(parent_id) = engine
             .dirs
@@ -153,7 +178,7 @@ async fn dispatch_message(
       if !engine.closed {
         engine.rebind_logical(kind, logical, seq, resolved);
         if let Err(err) = engine.event_source.flush_plan() {
-          executor.report_error(err);
+          on_error(err);
         }
       }
     }
@@ -164,6 +189,9 @@ async fn dispatch_message(
     }
     #[cfg(feature = "testing")]
     EngineMsg::Inspect(inspector) => inspector(engine),
+    #[cfg(feature = "testing")]
+    EngineMsg::InspectMut(inspector) => inspector(engine),
+    EngineMsg::Watch { .. } | EngineMsg::Close { .. } => {}
   }
 }
 
@@ -230,7 +258,7 @@ async fn close_engine(
 fn handle_os_event(
   os_event: OsEvent,
   engine: &mut WatcherEngine,
-  executor: &Executor,
+  on_error: &mut dyn FnMut(rspack_error::Error),
 ) {
   if engine.closed {
     return;
@@ -239,7 +267,7 @@ fn handle_os_event(
     OsEvent::Entry {
       dir_id,
       filename,
-      kind: _,
+      kind,
       appeared,
     } => match filename {
       Some(name) => {
@@ -250,10 +278,59 @@ fn handle_os_event(
         else {
           return;
         };
-        engine.request_live_entry_stat(dir_id, entry_path, appeared);
+        let explicit_remove = kind == crate::FsEventKind::Remove;
+        engine.request_live_entry_stat_with_flags(
+          dir_id,
+          entry_path,
+          super::types::LiveStatFlags {
+            appeared,
+            explicit_remove,
+            injected: false,
+            suppress_dir_events: false,
+          },
+        );
       }
       None => {
-        engine.schedule_scan(dir_id, ScanMode::Incremental);
+        let Some(dw) = engine.dirs.get_mut(dir_id) else {
+          return;
+        };
+        let dir_path = dw.path.clone();
+        if kind == crate::FsEventKind::Remove
+          && !crate::paths::os_dir_path(&dir_path).is_dir()
+        {
+          let mut events = Vec::new();
+          let mut effects = Vec::new();
+          if dw.exists {
+            dw.on_directory_removed(true, &mut events, &mut effects);
+          }
+          if let Some(parent_path) = crate::paths::owner_path(&dir_path)
+            && let Some(&parent_id) = engine.dir_by_path.get(&parent_path)
+            && let Some(parent_dw) = engine.dirs.get_mut(parent_id)
+          {
+            parent_dw.set_missing(&dir_path, false, &mut events, &mut effects);
+          }
+          effects.push(super::types::DirEffect::SweepMissingAncestors { start: dir_path });
+          engine.dispatch_queue.extend(events);
+          engine.apply_effects(effects);
+          flush_and_dispatch(engine, on_error);
+        } else if kind == crate::FsEventKind::Change {
+          if dw.exists && dw.nested_watching {
+            if let Some(m) = crate::time::disk_mtime(&dir_path) {
+              crate::time::mtime_accuracy(m);
+            }
+            dw.scan.record_live_update(&dir_path);
+            engine.dispatch_queue.push_back(super::types::DirEvent::DirChanged {
+              dir: dir_id,
+              item: dir_path,
+              safe_time: current_time(),
+              initial: false,
+              kind: super::types::ChangeKind::Change,
+            });
+            flush_and_dispatch(engine, on_error);
+          }
+        } else {
+          engine.schedule_scan(dir_id, ScanMode::Incremental);
+        }
       }
     },
     OsEvent::DirError { dir_id, gone } => {
@@ -264,7 +341,7 @@ fn handle_os_event(
       }
       engine.dispatch_queue.extend(events);
       engine.apply_effects(effects);
-      flush_and_dispatch(engine, executor);
+      flush_and_dispatch(engine, on_error);
       engine.flush_waiting_watch_dones();
     }
     OsEvent::RescanAll => {
@@ -279,7 +356,7 @@ fn handle_os_event(
 fn handle_entry_stat_completed(
   completed: EntryStatCompleted,
   engine: &mut WatcherEngine,
-  executor: &Executor,
+  on_error: &mut dyn FnMut(rspack_error::Error),
 ) {
   if engine.closed {
     return;
@@ -316,13 +393,13 @@ fn handle_entry_stat_completed(
   if recheck {
     engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path, next_flags);
   }
-  flush_and_dispatch(engine, executor);
+  flush_and_dispatch(engine, on_error);
 }
 
-fn handle_scan_completed(
+pub(crate) fn handle_scan_completed(
   completed: ScanCompleted,
   engine: &mut WatcherEngine,
-  executor: &Executor,
+  on_error: &mut dyn FnMut(rspack_error::Error),
 ) {
   engine.scan_scheduler.on_finished();
   if engine.closed {
@@ -338,7 +415,9 @@ fn handle_scan_completed(
   }
   let mut events = Vec::new();
   let mut effects = Vec::new();
+  let mut acquired_on_scan = false;
   if let Some(dw) = engine.dirs.get_mut(dir_id) {
+    let was_exists = dw.exists;
     match completed.outcome {
       ScanOutcome::Unreadable => {
         dw.on_scan_unreadable(completed.mode, &mut events, &mut effects);
@@ -356,12 +435,20 @@ fn handle_scan_completed(
           &mut events,
           &mut effects,
         );
+        if !was_exists && dw.exists && dw.os_watch.is_none() {
+          let os_id = engine.event_source.acquire(dir_id, dw.path.clone());
+          dw.os_watch = Some(os_id);
+          acquired_on_scan = true;
+        }
       }
     }
   }
+  if acquired_on_scan {
+    engine.maybe_release_parent_guard(dir_id);
+  }
   engine.dispatch_queue.extend(events);
   engine.apply_effects(effects);
-  flush_and_dispatch(engine, executor);
+  flush_and_dispatch(engine, on_error);
 
   let restart = engine
     .dirs
@@ -389,7 +476,7 @@ fn handle_scan_completed(
 fn handle_symlink_resolved(
   resolved: SymlinkResolved,
   engine: &mut WatcherEngine,
-  executor: &Executor,
+  on_error: &mut dyn FnMut(rspack_error::Error),
 ) {
   if engine.closed {
     return;
@@ -408,13 +495,13 @@ fn handle_symlink_resolved(
   }
   engine.dispatch_queue.extend(events);
   engine.apply_effects(effects);
-  flush_and_dispatch(engine, executor);
+  flush_and_dispatch(engine, on_error);
 }
 
-fn flush_and_dispatch(engine: &mut WatcherEngine, executor: &Executor) {
+fn flush_and_dispatch(engine: &mut WatcherEngine, on_error: &mut dyn FnMut(rspack_error::Error)) {
   let events = engine.drain_dispatch();
   engine.emit_resolved_if_any(events);
   if let Err(err) = engine.event_source.flush_plan() {
-    executor.report_error(err);
+    on_error(err);
   }
 }
