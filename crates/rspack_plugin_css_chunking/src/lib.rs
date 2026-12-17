@@ -1,11 +1,14 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+  LazyLock,
+  atomic::{AtomicBool, Ordering},
+};
 
 use rspack_collections::{
   Identifier, IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet,
 };
 use rspack_core::{
   ChunkUkey, Compilation, CompilationOptimizeChunks, CompilationParams, CompilerCompilation,
-  Logger, Module, ModuleIdentifier, Plugin, SourceType,
+  Logger, Module, ModuleIdentifier, ModuleType, Plugin, SourceType,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
@@ -13,13 +16,31 @@ use rspack_plugin_css::CssPlugin;
 use rspack_regex::RspackRegex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+const CSS_EXTRACT_TYPE: &str = "css/mini-extract";
 const MIN_CSS_CHUNK_SIZE: f64 = 30_f64 * 1024_f64;
 const MAX_CSS_CHUNK_SIZE: f64 = 100_f64 * 1024_f64;
 
-fn is_global_css(name_for_condition: &Option<Box<str>>) -> bool {
-  name_for_condition.as_ref().is_some_and(|s| {
-    !s.ends_with(".module.css") && !s.ends_with(".module.scss") && !s.ends_with(".module.sass")
-  })
+// css-loader's modules.auto: true filename convention.
+static CSS_MODULE_FILENAME: LazyLock<RspackRegex> = LazyLock::new(|| {
+  RspackRegex::with_flags(r"\.modules?\.\w+$", "i").expect("valid CSS Modules filename pattern")
+});
+
+struct CssModuleInfo {
+  size: f64,
+  is_global: bool,
+}
+
+fn is_css_module(module: &dyn Module) -> bool {
+  if let Some(is_module) = module.build_meta().is_css_module {
+    return is_module;
+  }
+
+  // Extracted CSS has no parser metadata. Check each dependency's resource
+  // because a single loader export can include global styles via @import.
+  matches!(module.module_type(), ModuleType::Custom(name) if name == CSS_EXTRACT_TYPE)
+    && module
+      .name_for_condition()
+      .is_some_and(|name| CSS_MODULE_FILENAME.test(&name))
 }
 
 #[derive(Debug)]
@@ -81,6 +102,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
   let logger = compilation.get_logger("rspack.CssChunkingPlugin");
 
   let start = logger.time("collect all css modules and the execpted order of them");
+  let mut module_infos = IdentifierMap::default();
   let mut chunk_states: FxHashMap<ChunkUkey, ChunkState> = Default::default();
   let mut chunk_states_by_module: IdentifierIndexMap<FxHashMap<ChunkUkey, usize>> =
     Default::default();
@@ -105,7 +127,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
         module.source_types(module_graph).iter().any(|t| match t {
           SourceType::Css => true,
           SourceType::CssImport => true,
-          SourceType::Custom(str) => str == "css/mini-extract",
+          SourceType::Custom(str) => str == CSS_EXTRACT_TYPE,
           _ => false,
         })
       })
@@ -120,7 +142,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
       .expect_get(chunk_ukey);
     let (ordered_modules, _) = CssPlugin::get_modules_in_order(chunk, modules, compilation);
     let mut module_identifiers: Vec<ModuleIdentifier> = Vec::with_capacity(ordered_modules.len());
-    for (i, module) in ordered_modules.iter().enumerate() {
+    for (i, module) in ordered_modules.into_iter().enumerate() {
       let module_identifier = module.identifier();
       module_identifiers.push(module_identifier);
 
@@ -130,6 +152,13 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
           module_chunk_states.insert(*chunk_ukey, i);
         }
         indexmap::map::Entry::Vacant(vacant_entry) => {
+          module_infos.insert(
+            module_identifier,
+            CssModuleInfo {
+              size: module.size(None),
+              is_global: !is_css_module(module),
+            },
+          );
           let mut module_chunk_states = FxHashMap::default();
           module_chunk_states.insert(*chunk_ukey, i);
           vacant_entry.insert(module_chunk_states);
@@ -145,19 +174,6 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
     chunk_states.insert(*chunk_ukey, chunk_state);
   }
 
-  let module_infos: IdentifierMap<(f64, Option<Box<str>>)> = {
-    let module_graph = compilation.get_module_graph();
-    let mut result = IdentifierMap::default();
-    for module_identifier in chunk_states_by_module.keys() {
-      #[allow(clippy::unwrap_used)]
-      let module = module_graph
-        .module_by_identifier(module_identifier)
-        .unwrap();
-      let size = module.size(None);
-      result.insert(*module_identifier, (size, module.name_for_condition()));
-    }
-    result
-  };
   logger.time_end(start);
 
   // Sort modules by their index sum
@@ -218,7 +234,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
     remaining_modules.shift_remove(&start_module_identifier);
 
     #[allow(clippy::unwrap_used)]
-    let mut global_css_mode = is_global_css(&module_infos[&start_module_identifier].1);
+    let mut global_css_mode = module_infos[&start_module_identifier].is_global;
 
     // The current position of processing in all selected chunks
     #[allow(clippy::unwrap_used)]
@@ -232,7 +248,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
 
     // The current size of the new chunk
     #[allow(clippy::unwrap_used)]
-    let mut current_size = module_infos[&start_module_identifier].0;
+    let mut current_size = module_infos[&start_module_identifier].size;
 
     // A pool of potential modules where the next module is selected from.
     // It's filled from the next module of the selected modules in every chunk.
@@ -245,7 +261,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
         && remaining_modules.contains(next_module_identifier)
       {
         #[allow(clippy::unwrap_used)]
-        let next_module_size = module_infos[next_module_identifier].0;
+        let next_module_size = module_infos[next_module_identifier].size;
         potential_next_modules.insert(*next_module_identifier, next_module_size);
       }
     }
@@ -319,7 +335,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
 
         // Global CSS must not leak into unrelated chunks
         #[allow(clippy::unwrap_used)]
-        let is_global = is_global_css(&module_infos[&next_module_identifier].1);
+        let is_global = module_infos[&next_module_identifier].is_global;
         if is_global && global_css_mode && all_chunk_states.len() != next_chunk_states.len() {
           // Fast check: chunk groups need to be identical
           continue;
@@ -360,7 +376,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
             && !new_chunk_modules.contains(next_module_identifier)
           {
             #[allow(clippy::unwrap_used)]
-            let next_module_size = module_infos[next_module_identifier].0;
+            let next_module_size = module_infos[next_module_identifier].size;
             potential_next_modules.insert(*next_module_identifier, next_module_size);
           }
         }
