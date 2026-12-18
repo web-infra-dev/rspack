@@ -30,14 +30,6 @@ runs:
       shell: bash
       run: |
         npm install --global --prefix "$RUNNER_TEMP/pnpm" "$(node -p "require('./package.json').packageManager")"
-        # Git Bash can return 126 while the freshly installed pnpm.exe is
-        # becoming executable. Probe the same shim used by subsequent steps.
-        for attempt in 1 2 3 4 5; do
-          "$RUNNER_TEMP/pnpm/pnpm" --version && break
-          status=$?
-          if [[ $status != 126 || $attempt == 5 ]]; then exit "$status"; fi
-          sleep 1
-        done
         cygpath -w "$RUNNER_TEMP/pnpm" >> "$GITHUB_PATH"
 
     - name: Install pnpm
