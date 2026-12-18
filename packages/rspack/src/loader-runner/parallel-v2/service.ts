@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import type { MessagePort } from 'node:worker_threads';
 import {
   type CompilationId,
@@ -26,21 +26,22 @@ import {
   type WorkerRpcSyncRequest,
 } from './protocol';
 
-const owner = getCompilerThreadId();
-const poolId = randomUUID();
 const workerServers = new Map<
   number,
   WorkerRpcServer<WorkerRpcRequest, WorkerRpcSyncRequest, never>
 >();
-let compilerBridgeHostInitialized = false;
 
 let pool: Promise<Tinypool> | undefined;
 const ensureLoaderWorkerPool = () => {
   if (pool) {
     return pool;
   }
+  const require = createRequire(import.meta.url);
+  const { randomUUID } = require('node:crypto');
+  const poolId = randomUUID();
+  const owner = getCompilerThreadId();
   ensureJsTaskPool(owner);
-  ensureCompilerBridgeHost();
+  setupCompilerBridgeHost(poolId);
   let createdPool: Tinypool | undefined;
   return (pool = createLoaderTinypool('parallelV2Worker.js', {
     ownerThreadId: owner,
@@ -205,9 +206,7 @@ function attachWorkerRequestPort(
   workerServers.set(workerThreadId, server);
 }
 
-function ensureCompilerBridgeHost(): void {
-  if (compilerBridgeHostInitialized) return;
-  compilerBridgeHostInitialized = true;
+function setupCompilerBridgeHost(poolId: string): void {
   process.on('workerMessage', (value: unknown) => {
     if (!value || typeof value !== 'object' || !(BRIDGE_CONNECT_KEY in value)) {
       return;

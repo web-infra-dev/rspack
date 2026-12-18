@@ -164,15 +164,22 @@ pub(super) fn is_ascii_identifier(name: &str) -> bool {
 }
 
 pub fn to_identifier_with_escaped(v: String) -> String {
+  match to_identifier_with_escaped_ref(&v) {
+    Cow::Borrowed(_) => v,
+    Cow::Owned(escaped) => escaped,
+  }
+}
+
+pub(crate) fn to_identifier_with_escaped_ref(v: &str) -> Cow<'_, str> {
   // Skip the full escape for already valid JS identifiers (see #10760).
-  if v.is_empty() || is_ascii_identifier(&v) {
-    return v;
+  if v.is_empty() || is_ascii_identifier(v) {
+    return Cow::Borrowed(v);
   }
 
   // Defensive path: invalid characters anywhere in the input (e.g. JSON keys
   // like "!top" or "with space") need the full escape so we never emit bare
   // invalid characters into a JS identifier position.
-  to_identifier(&v).into_owned()
+  to_identifier(v)
 }
 
 pub fn escape_identifier(v: &str) -> Cow<'_, str> {

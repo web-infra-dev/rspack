@@ -16,7 +16,7 @@ impl ModuleFactory for FallbackModuleFactory {
     Ok(ModuleFactoryResult::new_with_module(
       FallbackModule::new(
         dep.requests.clone(),
-        data.build_context.compiler_options.experiments.runtime_mode,
+        data.compiler_options().experiments.runtime_mode,
       )
       .boxed(),
     ))

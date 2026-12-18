@@ -9,7 +9,7 @@ use rspack_hook::define_hook;
 use rspack_loader_runner::{
   Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme, parse_resource,
 };
-use rspack_paths::Utf8PathExt;
+use rspack_paths::{InternedPathSet, Utf8PathExt};
 use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
 use smallvec::SmallVec;
 
@@ -301,12 +301,14 @@ impl NormalModuleFactory {
         };
 
         let (resource_data, resolve_dependencies) = resolve(resolve_args, plugin_driver).await;
-        data
-          .file_dependencies
-          .extend(resolve_dependencies.file_dependencies);
-        data
-          .missing_dependencies
-          .extend(resolve_dependencies.missing_dependencies);
+        merge_resolve_dependencies(
+          &mut data.file_dependencies,
+          resolve_dependencies.file_dependencies,
+        );
+        merge_resolve_dependencies(
+          &mut data.missing_dependencies,
+          resolve_dependencies.missing_dependencies,
+        );
 
         match resource_data {
           Ok(ResolveResult::Resource(resource)) => UniqueArc::new(resource.into()),
@@ -623,8 +625,8 @@ module.exports = "data:,";
       module
     } else {
       NormalModule::new(
-        create_data.request.clone(),
-        create_data.user_request.clone(),
+        create_data.request.as_str(),
+        create_data.user_request.as_str(),
         create_data.raw_request.clone(),
         resolved_module_type,
         resolved_module_layer,
@@ -700,6 +702,15 @@ module.exports = "data:,";
     Err(error!(
       "Failed to factorize module, neither hook nor factorize method returns"
     ))
+  }
+}
+
+fn merge_resolve_dependencies(target: &mut InternedPathSet, resolved: InternedPathSet) {
+  // Hooks may have added dependencies before resolution.
+  if target.is_empty() {
+    *target = resolved;
+  } else {
+    target.extend(resolved);
   }
 }
 

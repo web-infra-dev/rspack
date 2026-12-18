@@ -160,9 +160,9 @@ impl NormalModule {
   }
 
   #[allow(clippy::too_many_arguments)]
-  pub fn new(
-    request: String,
-    user_request: String,
+  pub fn new<'a>(
+    request: impl Into<Cow<'a, str>>,
+    user_request: impl Into<Cow<'a, str>>,
     raw_request: String,
     module_type: impl Into<ModuleType>,
     layer: Option<ModuleLayer>,
@@ -176,13 +176,15 @@ impl NormalModule {
     extract_source_map: Option<bool>,
     import_phase: ImportPhase,
   ) -> Self {
+    let request = request.into();
+    let user_request = user_request.into();
     let module_type = module_type.into();
     let id = ModuleIdentifier::from(
       Self::create_id(&module_type, layer.as_ref(), &request, import_phase).as_ref(),
     );
-    let request = (request != id.as_str()).then(|| request.into_boxed_str());
-    let user_request =
-      (user_request != resource_data.resource()).then(|| user_request.into_boxed_str());
+    let request = (request != id.as_str()).then(|| request.into_owned().into_boxed_str());
+    let user_request = (user_request != resource_data.resource())
+      .then(|| user_request.into_owned().into_boxed_str());
     let mut build_result = ModuleBuildResultState::default();
     build_result.get_mut().build_info_mut().import_phase = import_phase;
     Self {
@@ -460,33 +462,18 @@ impl Module for NormalModule {
       .await?;
 
     let plugin = Arc::new(RspackLoaderRunnerPlugin {
-      plugin_driver: build_context.plugin_driver.clone(),
+      build_context: build_context.clone(),
       extract_source_map: self.extract_source_map,
     });
 
-    let compiler_id = build_context.compiler_id;
-    let compilation_id = build_context.compilation_id;
-    let compiler_options = build_context.compiler_options.clone();
-    let resolver_factory = build_context.resolver_factory.clone();
-    let module_executor = build_context.module_executor.clone();
     let fs = build_context.fs.clone();
-    let loader_cache = build_context.loader_cache.upgrade();
     let (loader_result, err) = run_loaders(
       self.loaders.clone(),
       self.loader_metadata.clone(),
       self.resource_data.clone(),
-      Some(plugin.clone()),
+      Some(plugin),
       RunnerContext {
-        compiler_id,
-        compilation_id,
-        options: compiler_options,
-        fs: fs.clone(),
-        loader_cache,
-        loader_build_dependencies_cache: build_context.loader_build_dependencies_cache.clone(),
-        loader_cache_counters: build_context.loader_cache_counters.clone(),
-        file_system_info: build_context.file_system_info.clone(),
-        resolver_factory,
-        module_executor,
+        build_context,
         source_map_kind: self.build_result.get().source_map_kind,
         module: self,
       },
@@ -494,7 +481,12 @@ impl Module for NormalModule {
     )
     .instrument(info_span!("NormalModule:run_loaders",))
     .await;
-    self = loader_result.context.module;
+    let RunnerContext {
+      build_context,
+      module,
+      ..
+    } = loader_result.context;
+    self = module;
 
     let build_result = self.build_result.get_mut();
     build_result.diagnostics.extend(loader_result.diagnostics);

@@ -125,7 +125,7 @@ tracing             = { package = "rspack_tracing", version = "=0.104.0-beta.0",
 tracing-subscriber  = { version = "0.3.23", default-features = false, features = ["fmt", "registry"] }
 triomphe            = { version = "0.1.17", default-features = false, features = ["std"] }
 trybuild            = { version = "1.0.127", default-features = false, features = ["diff"] }
-turbo-persistence   = { package = "rspack-turbo-persistence", version = "0.2.1", default-features = false, features = ["mmap"] }
+turbo-persistence   = { package = "rspack-turbo-persistence", version = "0.2.1", default-features = false }
 twox-hash           = { version = "2.1.5", default-features = false }
 unicase             = { version = "2.9.0", default-features = false }
 unicode-width       = { version = "0.2.3", default-features = false }
@@ -573,7 +573,7 @@ unused_lifetimes                       = "warn"
 unused_macro_rules                     = "warn"
 
 [workspace.lints.rust.unexpected_cfgs]
-check-cfg = ['cfg(allocative)', 'cfg(codspeed)', 'cfg(dylint_lib, values("rspack_collection_hasher"))']
+check-cfg = ['cfg(allocative)', 'cfg(codspeed)', 'cfg(dylint_lib, values("rspack_collection_hasher", "rspack_concat_string_args"))']
 level     = "warn"
 
 [workspace.lints.clippy]

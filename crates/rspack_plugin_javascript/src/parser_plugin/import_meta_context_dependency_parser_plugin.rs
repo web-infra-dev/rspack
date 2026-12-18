@@ -1,4 +1,3 @@
-use concat_string::concat_string;
 use rspack_core::{
   BoxDependency, Context, ContextGlobOptions, ContextMode, ContextModulePattern,
   ContextNameSpaceObject, ContextOptions, DependencyCategory, ReferencedSpecifier,
@@ -10,7 +9,8 @@ use rspack_macros::AstObject;
 use rspack_paths::{Utf8Path, Utf8PathExt};
 use rspack_regex::RspackRegex;
 use rspack_util::{
-  SpanExt, identifier::relative_path_to_request, node_path::NodePath, swc::AstSubRangeExt,
+  SpanExt, concat_string, identifier::relative_path_to_request, node_path::NodePath,
+  swc::AstSubRangeExt,
 };
 use swc_next_ecma_ast::{Ast, CallExpression, Expr, GetSpan, ObjectExpression};
 

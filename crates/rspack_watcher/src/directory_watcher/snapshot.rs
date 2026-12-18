@@ -5,8 +5,8 @@ use rspack_util::time::current_time;
 
 use super::DirectoryWatcher;
 use crate::{
+  paths::normalize_dir_path,
   time::{FileRecord, FileTime, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_to_millis},
-  watcher_manager::normalize_dir_path,
 };
 
 const MAX_REMOVED_ENTRIES: usize = 1024;

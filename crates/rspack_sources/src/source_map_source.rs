@@ -65,7 +65,8 @@ pub struct SourceMapSource {
   name: BytesStr,
   source_map: SourceMap,
   original_source: Option<BytesStr>,
-  inner_source_map: Option<SourceMap>,
+  // Most modules only have the outer map. Keep the optional second map out of line.
+  inner_source_map: Option<Box<SourceMap>>,
   remove_original_source: bool,
 }
 
@@ -84,7 +85,7 @@ impl SourceMapSource {
       original_source: options
         .original_source
         .map(|text| BytesStr::from_string(text.into())),
-      inner_source_map: options.inner_source_map,
+      inner_source_map: options.inner_source_map.map(Box::new),
       remove_original_source: options.remove_original_source,
       ..Self::from_shared(
         BytesStr::from_string(value),
@@ -133,7 +134,7 @@ impl SourceMapSource {
 
   /// Get the inner source map.
   pub fn inner_source_map(&self) -> Option<&SourceMap> {
-    self.inner_source_map.as_ref()
+    self.inner_source_map.as_deref()
   }
 
   /// Whether to remove the original source.
@@ -250,7 +251,7 @@ impl<'source, 'value> SourceMapSourceChunks<'source, 'value> {
       name: &source.name,
       source_map: &source.source_map,
       original_source: source.original_source(),
-      inner_source_map: source.inner_source_map.as_ref(),
+      inner_source_map: source.inner_source_map(),
       remove_original_source: source.remove_original_source,
     }
   }

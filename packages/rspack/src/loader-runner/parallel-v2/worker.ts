@@ -326,7 +326,7 @@ async function executeWorkerLoaders({
 
     if (Object.hasOwn(_module, MODULE_BUILD_INFO_SYMBOL)) {
       try {
-        _module.buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
+        _module.buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL](true);
       } catch (error) {
         if (!effects.error) {
           effects.error = normalizeExecutionError(error);

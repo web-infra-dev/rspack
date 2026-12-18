@@ -44,7 +44,7 @@ impl Loader<RunnerContext> for ReactRefreshLoader {
     };
     let supports_arrow_function = loader_context
       .context
-      .options
+      .options()
       .output
       .environment
       .supports_arrow_function();

@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 
-use concat_string::concat_string;
 use once_cell::sync::OnceCell;
 use rspack_collections::IdentifierMap;
 use rspack_core::{
@@ -14,7 +13,7 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_intern::Atom;
-use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str};
+use rspack_util::{concat_string, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smol_str::SmolStr;
 
@@ -114,7 +113,7 @@ pub(crate) struct CssModuleGenerator<'a, 'g> {
   export_type: Option<CssExportType>,
   exports_only: bool,
   es_module: bool,
-  module_argument: Option<String>,
+  module_argument: Option<&'static str>,
   css_inject_style: Option<String>,
   css_style_sheet: Option<String>,
   prepared_module_id: OnceCell<String>,
@@ -167,7 +166,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     })
   }
 
-  fn module_argument(&mut self) -> &str {
+  fn module_argument(&mut self) -> &'static str {
     self.module_argument.get_or_insert_with(|| {
       self
         .generate_context
@@ -845,7 +844,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
   }
 
   fn generate_css_default_exports(&mut self, prelude: &str, default_expr: &str) -> String {
-    let module_argument = self.module_argument().to_string();
+    let module_argument = self.module_argument();
     let (ns_obj, left, right) = self.render_namespace_object_parts();
 
     let used_exports = self.collect_used_css_exports();

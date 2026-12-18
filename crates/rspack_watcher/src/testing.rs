@@ -13,8 +13,11 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use crate::{
   FsEvent, FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries,
   analyzer::{Analyzer, WatcherDirectoriesAnalyzer},
-  disk_watcher::handle_event,
-  paths::{LogicalPath, TargetRef},
+  event_source::{
+    WatchEventSource,
+    native::{NativeEventSource, translate_notify_event},
+  },
+  paths::{LogicalPath, TargetRef, owner_path},
   scan,
   subscriptions::SubscriptionState,
   trigger::EventTrigger,
@@ -101,12 +104,15 @@ impl DirectoryAnalyzer {
   pub fn recursive_root_watcher(
     &self,
   ) -> impl FnMut(InternedPath) -> rspack_error::Result<()> + use<> {
-    let mut disk = crate::disk_watcher::DiskWatcher::new(true, None, Arc::clone(&self.trigger));
+    let mut source = NativeEventSource::new(None, self.trigger.event_sink());
     move |path| {
-      disk.watch(std::iter::once(crate::WatchPattern {
-        path,
-        mode: RecursiveMode::Recursive,
-      }))
+      source.sync_patterns(
+        &mut std::iter::once(crate::WatchPattern {
+          path,
+          mode: RecursiveMode::Recursive,
+        }),
+        &Default::default(),
+      )
     }
   }
 
@@ -169,7 +175,7 @@ impl DirectoryAnalyzer {
   }
 
   pub fn on_native_event(&self, event: Event) {
-    handle_event(event, self.trigger.as_ref());
+    translate_notify_event(event, &|ev| self.trigger.on_os_event(ev));
   }
 
   pub fn on_scanned_change(&self, path: &InternedPath) {
@@ -201,7 +207,7 @@ impl DirectoryAnalyzer {
             .map(|p| (p, WatcherSubKind::Missing)),
         )
       {
-        if let Some(dir) = DirectoryWatcher::owner(&path)
+        if let Some(dir) = owner_path(&path)
           && let Some(mut dw) = manager.directories.get_mut(&dir)
         {
           let logical = LogicalPath::new(path);
@@ -295,7 +301,8 @@ impl DirectoryAnalyzer {
 pub use crate::{
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
   link_resolver::LinkResolver,
-  watcher_manager::{ContextLookup, WatcherManager, normalize_dir_path},
+  paths::normalize_dir_path,
+  watcher_manager::{ContextLookup, WatcherManager},
 };
 pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {
   let directory_watchers = watcher.state.manager.directories.len();

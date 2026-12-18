@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use itertools::Itertools;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_collections::{IdentifierMap, IdentifierSet};
@@ -123,7 +125,9 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
 
   let runtime_condition = if weak {
     RuntimeCondition::Boolean(false)
-  } else if let Some(connection) = connection {
+  } else if let Some(connection) = connection
+    && runtime.is_some_and(|runtime| runtime.len() != 1)
+  {
     filter_runtime(*runtime, |r| {
       connection.is_target_active(
         module_graph,
@@ -136,6 +140,7 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
       )
     })
   } else {
+    // For a single or unspecified runtime, the target already passed the same check.
     RuntimeCondition::Boolean(true)
   };
 
@@ -593,15 +598,16 @@ impl ModuleDependency for ESMImportSideEffectDependency {
   }
 
   fn get_condition(&self) -> Option<DependencyCondition> {
-    Some(DependencyCondition::new(
-      ESMImportSideEffectDependencyCondition,
-    ))
+    Some(ESM_IMPORT_SIDE_EFFECT_DEPENDENCY_CONDITION.clone())
   }
 }
 
 impl AsContextDependency for ESMImportSideEffectDependency {}
 
 struct ESMImportSideEffectDependencyCondition;
+
+static ESM_IMPORT_SIDE_EFFECT_DEPENDENCY_CONDITION: LazyLock<DependencyCondition> =
+  LazyLock::new(|| DependencyCondition::new(ESMImportSideEffectDependencyCondition));
 
 impl DependencyConditionFn for ESMImportSideEffectDependencyCondition {
   fn get_connection_state(

@@ -99,6 +99,10 @@ impl MockMethodDependency {
     self
   }
 
+  pub(crate) fn should_hoist(&self) -> bool {
+    self.hoist && MockMethodDependencyTemplate::get_hoist_flag(&self.method).is_some()
+  }
+
   fn hoist_id(&self, context: &str, module_identifier: ModuleIdentifier) -> String {
     let normalized = make_paths_relative(context, module_identifier.as_str());
     let mut hasher = FxHasher::default();
@@ -163,8 +167,11 @@ impl DependencyTemplate for MockMethodDependencyTemplate {
     {
       // Step 1: Add placeholder init fragment for hoistable methods
       Self::add_placeholder_fragment(init_fragments, flag, &hoist_id, request);
+    }
 
-      // Step 2: Hoist the import that provides the test API before all hoisted code
+    if (dep.hoist && hoist_flag.is_some()) || dep.method == MockMethod::Hoisted {
+      // Step 2: Hoist the import that provides the test API before all hoisted code,
+      // including secondary `rs.hoisted(...)` calls inside an already-hoisted statement.
       Self::hoist_test_api_import(init_fragments, dep.test_api_import_source_order);
     }
 

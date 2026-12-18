@@ -1,7 +1,7 @@
 mod analyzer;
 mod context_links;
 mod directory_watcher;
-mod disk_watcher;
+mod event_source;
 mod events;
 mod executor;
 mod ignored;
@@ -28,7 +28,7 @@ use std::{
 };
 
 use analyzer::{Analyzer, RecommendedAnalyzer};
-use disk_watcher::DiskWatcher;
+use event_source::{SharedEventSource, native::NativeEventSource};
 use executor::{Aggregated, Executor};
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
@@ -217,7 +217,7 @@ pub struct FsWatcher {
 struct FsWatcherInner {
   pending_file_links: InternedPathMap<subscriptions::SubscriptionDelta>,
   state: Arc<SubscriptionState>,
-  disk_watcher: Arc<Mutex<DiskWatcher>>,
+  event_source: SharedEventSource,
   executor: Executor,
   analyzer: Arc<RecommendedAnalyzer>,
   trigger: Arc<Mutex<Option<Arc<Trigger>>>>,
@@ -234,17 +234,16 @@ impl FsWatcher {
     manager.file_link_owner = options.follow_symlinks.then(|| op_tx.downgrade());
     let manager = Arc::new(manager);
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
-    let disk_watcher_cell =
+    let event_source_cell =
       (USE_DIRECTORY_WATCHES || options.follow_symlinks).then(|| Arc::new(OnceLock::new()));
-    let trigger = Arc::new(Trigger::new(manager, tx, disk_watcher_cell.clone()));
+    let trigger = Arc::new(Trigger::new(manager, tx, event_source_cell.clone()));
     let analyzer = Arc::clone(&trigger.analyzer);
-    let disk_watcher = Arc::new(Mutex::new(DiskWatcher::new(
-      options.follow_symlinks,
+    let event_source: SharedEventSource = Arc::new(Mutex::new(Box::new(NativeEventSource::new(
       options.poll_interval,
-      trigger.clone(),
-    )));
-    if let Some(cell) = disk_watcher_cell {
-      let _ = cell.set(Arc::downgrade(&disk_watcher));
+      trigger.event_sink(),
+    ))));
+    if let Some(cell) = event_source_cell {
+      let _ = cell.set(Arc::downgrade(&event_source));
     }
     let paused = Arc::new(AtomicBool::new(false));
     let executor = Executor::new(rx, options.aggregate_timeout, Arc::clone(&paused));
@@ -256,7 +255,7 @@ impl FsWatcher {
     let inner = FsWatcherInner {
       pending_file_links: Default::default(),
       state: Arc::clone(&state),
-      disk_watcher,
+      event_source,
       executor,
       analyzer,
       trigger: Arc::clone(&trigger),
@@ -455,7 +454,7 @@ impl FsWatcherInner {
         pending
       }
     };
-    if let Err(error) = self.sync_disk_watcher() {
+    if let Err(error) = self.sync_event_source() {
       self.pending_file_links.insert(path, delta);
       self.executor.report_error(error);
       return false;
@@ -518,7 +517,7 @@ impl FsWatcherInner {
     if !delta.dirs_to_scan.is_empty() {
       let manager = &self.state.manager;
       let watch_hook = (USE_DIRECTORY_WATCHES || manager.follow_symlinks)
-        .then_some(self.disk_watcher.as_ref() as &dyn scan::DirWatchHook);
+        .then_some(self.event_source.as_ref() as &dyn scan::DirWatchHook);
       let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
       if let Some(trigger) = &trigger {
         let mut dangling_links = TargetPathMap::<Vec<LogicalPath>>::default();
@@ -543,7 +542,7 @@ impl FsWatcherInner {
 
   async fn close(&mut self) -> Result<()> {
     self.state.manager.close();
-    self.disk_watcher.lock().expect("lock disk watcher").close();
+    self.event_source.lock().expect("lock event source").close();
     self.executor.close().await;
     self.trigger.lock().expect("should lock trigger").take();
 
@@ -562,25 +561,26 @@ impl FsWatcherInner {
       .update_with_start_time(files, directories, missing, start_time)
       .await?;
 
-    self.sync_disk_watcher()?;
+    self.sync_event_source()?;
     Ok(delta)
   }
 
-  fn sync_disk_watcher(&self) -> Result<()> {
+  fn sync_event_source(&self) -> Result<()> {
     let explicit_patterns = self.analyzer.analyze(self.state.view());
     let watch_result = {
-      let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
+      let mut event_source = self.event_source.lock().expect("lock event source");
       let nested_dirs = if USE_DIRECTORY_WATCHES {
         self.state.manager.active_nested_directories()
       } else {
         Vec::new()
       };
-      let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
-      if self.state.manager.follow_symlinks {
-        disk_watcher.watch_with_external(watch_patterns, self.state.manager.links.watch_dirs())
+      let mut watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
+      let external = if self.state.manager.follow_symlinks {
+        self.state.manager.links.watch_dirs()
       } else {
-        disk_watcher.watch(watch_patterns)
-      }
+        Default::default()
+      };
+      event_source.sync_patterns(&mut watch_patterns, &external)
     };
     if let Err(error) = watch_result {
       self.analyzer.invalidate_all();

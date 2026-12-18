@@ -1332,7 +1332,7 @@ impl Module for ConcatenatedModule {
       result.add(RawStringSource::from(format!(
         "{}({}, {{{}\n}});\n",
         runtime_template.render_runtime_globals(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS),
-        runtime_template.render_exports_argument_str(exports_argument),
+        runtime_template.render_exports_argument(exports_argument),
         definitions.join(",")
       )));
     }
@@ -2845,6 +2845,18 @@ pub fn get_cached_readable_identifier(
     let module = mg.module_by_identifier(mid).expect("should have module");
     module.readable_identifier(compilation_context).into_owned()
   })
+}
+
+pub fn ensure_cached_readable_identifier(
+  mid: &ModuleIdentifier,
+  mg: &ModuleGraph,
+  module_static_cache: &ModuleStaticCache,
+  compilation_context: &Context,
+) {
+  module_static_cache.ensure_cached_readable_identifier((*mid, None), || {
+    let module = mg.module_by_identifier(mid).expect("should have module");
+    module.readable_identifier(compilation_context).into_owned()
+  });
 }
 
 pub fn split_readable_identifier(extra_info: &str) -> Vec<Atom> {

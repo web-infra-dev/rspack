@@ -57,7 +57,7 @@ impl Task<TaskContext> for FactorizeTask {
         }
         // Bail out if `options.bail` set to `true`,
         // which means 'Fail out on the first error instead of tolerating it.'
-        if create_data.build_context.compiler_options.bail {
+        if create_data.compiler_options().bail {
           return Err(e);
         }
         let mut diagnostic = Diagnostic::from(e);
