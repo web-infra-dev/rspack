@@ -170,7 +170,9 @@ pub(crate) struct ModuleGraphData {
   module_graph_modules:
     rollback::OverlayMap<ModuleIdentifier, ModuleGraphModule, BuildHasherDefault<IdentifierHasher>>,
 
-  /// Store primary connection IDs one-based so each optional slot takes four bytes.
+  /// Connection IDs are zero-based. Store `id + 1` as `NonZeroU32`
+  /// so `Option<NonZeroU32>` can use zero for `None`, reducing each
+  /// slot from 8 to 4 bytes.
   dependency_id_to_connection_id: rollback::DenseIdOverlayMap<DependencyId, NonZeroU32>,
   /// ModuleGraphConnection indexed by its own ID, including connections created during seal.
   /// modified here https://github.com/web-infra-dev/rspack/blob/9ae2f0f3be22370197cd9ed3308982f84f2bb738/crates/rspack_plugin_javascript/src/plugin/module_concatenation_plugin.rs#L820
@@ -790,7 +792,7 @@ impl ModuleGraph {
       module_identifier,
       conditional,
     );
-    let index = new_connection
+    let encoded_id = new_connection
       .id
       .checked_add(1)
       .and_then(NonZeroU32::new)
@@ -804,7 +806,7 @@ impl ModuleGraph {
     self
       .inner
       .dependency_id_to_connection_id
-      .insert(dependency_id, index);
+      .insert(dependency_id, encoded_id);
     self.insert_connection(new_connection);
 
     Ok(())
@@ -872,11 +874,11 @@ impl ModuleGraph {
 
   #[inline(always)]
   fn primary_connection_id(&self, dependency_id: &DependencyId) -> Option<ModuleGraphConnectionId> {
-    let index = self
+    let encoded_id = self
       .inner
       .dependency_id_to_connection_id
       .get(dependency_id)?;
-    Some((index.get() - 1).into())
+    Some((encoded_id.get() - 1).into())
   }
 
   #[inline(always)]
