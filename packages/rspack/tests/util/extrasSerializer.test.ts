@@ -105,15 +105,37 @@ describe('extrasSerializer', () => {
 
       expect(encoded).toBeDefined();
       expect(encoded!.keepKeys).toBeUndefined();
-      expect(encoded!.jsonKeys).toEqual([
+      expect(encoded!.keys).toEqual([
         'str',
         'num',
         'bool',
         'nil',
         'obj',
         'nullProto',
+        'set',
+        'map',
+        'date',
+        'regex',
+        'bytes',
+        'big',
+        'nestedBig',
+        'nestedUndef',
+        'negZero',
+        'sparse',
+        'nan',
+        'inf',
+        'circular',
       ]);
-      expect(encoded!.bufferKeys).toEqual([
+      expect(
+        encoded!.keys!.filter(
+          (_, i) => encoded!.bufferValues![i] === undefined,
+        ),
+      ).toEqual(['str', 'num', 'bool', 'nil', 'obj', 'nullProto']);
+      expect(
+        encoded!.keys!.filter(
+          (_, i) => encoded!.bufferValues![i] !== undefined,
+        ),
+      ).toEqual([
         'set',
         'map',
         'date',
@@ -130,16 +152,10 @@ describe('extrasSerializer', () => {
       ]);
 
       const decoded = new Map<string, unknown>();
-      for (let i = 0; i < encoded!.jsonKeys!.length; i++) {
+      for (let i = 0; i < encoded!.keys!.length; i++) {
         decoded.set(
-          encoded!.jsonKeys![i],
-          decodeExtra(encoded!.jsonValues![i]),
-        );
-      }
-      for (let i = 0; i < encoded!.bufferKeys!.length; i++) {
-        decoded.set(
-          encoded!.bufferKeys![i],
-          decodeExtra(encoded!.bufferValues![i]),
+          encoded!.keys![i],
+          decodeExtra(encoded!.bufferValues?.[i] ?? encoded!.jsonValues![i]),
         );
       }
 
@@ -194,12 +210,77 @@ describe('extrasSerializer', () => {
       });
 
       expect(encoded).toBeDefined();
-      expect(encoded!.bufferKeys).toBeUndefined();
       expect(encoded!.bufferValues).toBeUndefined();
-      expect(encoded!.jsonKeys).toEqual(['withMethod', 'withToJson']);
+      expect(encoded!.keys).toEqual(['withMethod', 'withToJson']);
       expect(encoded!.jsonValues!.map((v) => decodeExtra(v))).toEqual([
         { keep: 'yes' },
         { serialized: 'via-toJSON' },
+      ]);
+    });
+
+    it('encodes JSON only without V8 buffers when includeBuffers is false', () => {
+      const circular: Record<string, unknown> = { name: 'loop' };
+      circular.self = circular;
+      const encoded = encodeExtras(
+        {
+          plain: { a: 1 },
+          partialUndef: { a: 1, b: undefined },
+          partialBigAndFn: { a: 1, id: 42n, fn: () => 1 },
+          topBig: 42n,
+          set: new Set(['a']),
+          circular,
+        },
+        { includeBuffers: false },
+      );
+
+      expect(encoded).toBeDefined();
+      expect(encoded!.bufferValues).toBeUndefined();
+      expect(encoded!.keys).toEqual([
+        'plain',
+        'partialUndef',
+        'partialBigAndFn',
+        'set',
+      ]);
+      expect(encoded!.jsonValues!.map((v) => decodeExtra(v))).toEqual([
+        { a: 1 },
+        { a: 1 },
+        { a: 1 },
+        {},
+      ]);
+    });
+
+    it('preserves key order and pairs JSON subsets with V8 buffers', () => {
+      const circular: Record<string, unknown> = { name: 'loop' };
+      circular.self = circular;
+      const encoded = encodeExtras({
+        first: 1,
+        partialUndef: { keep: 'yes', missing: undefined },
+        big: 42n,
+        circular,
+        last: 'tail',
+      });
+
+      expect(encoded).toBeDefined();
+      expect(encoded!.keys).toEqual([
+        'first',
+        'partialUndef',
+        'big',
+        'circular',
+        'last',
+      ]);
+      expect(encoded!.jsonValues).toEqual([
+        '1',
+        '{"keep":"yes"}',
+        '',
+        '',
+        '"tail"',
+      ]);
+      expect(encoded!.bufferValues?.map((v) => v !== undefined)).toEqual([
+        false,
+        true,
+        true,
+        true,
+        false,
       ]);
     });
 
@@ -224,10 +305,9 @@ describe('extrasSerializer', () => {
       expect(getterCalls).toBe(0);
       expect(encoded).toEqual({
         keepKeys: ['untouched'],
-        bufferKeys: undefined,
-        bufferValues: undefined,
-        jsonKeys: ['plain'],
+        keys: ['plain'],
         jsonValues: ['"value"'],
+        bufferValues: undefined,
       });
     });
 

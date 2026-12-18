@@ -1,6 +1,5 @@
 mod create_script_url_dependency;
 
-use concat_string::concat_string;
 pub use create_script_url_dependency::{
   CreateScriptUrlDependency, CreateScriptUrlDependencyTemplate,
 };
@@ -13,6 +12,7 @@ use rspack_core::{
   TemplateReplaceSource, URLStaticMode,
 };
 use rspack_hash::{RspackHash, RspackHasher};
+use rspack_util::concat_string;
 
 #[cacheable]
 #[derive(Debug)]
