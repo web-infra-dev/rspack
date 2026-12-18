@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
@@ -439,9 +439,7 @@ impl ModuleDependency for ESMImportSpecifierDependency {
 
   fn get_condition(&self) -> Option<DependencyCondition> {
     compose_dependency_condition(
-      Some(DependencyCondition::new(
-        ESMImportSpecifierDependencyCondition,
-      )),
+      Some(ESM_IMPORT_SPECIFIER_DEPENDENCY_CONDITION.clone()),
       self.branch_guard.as_ref(),
     )
   }
@@ -830,6 +828,9 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
 }
 
 struct ESMImportSpecifierDependencyCondition;
+
+static ESM_IMPORT_SPECIFIER_DEPENDENCY_CONDITION: LazyLock<DependencyCondition> =
+  LazyLock::new(|| DependencyCondition::new(ESMImportSpecifierDependencyCondition));
 
 fn connection_active_for_esm_import_specifier(
   dependency: &ESMImportSpecifierDependency,
