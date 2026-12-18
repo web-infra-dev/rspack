@@ -561,5 +561,6 @@ fn run_watch_msg(msg: EngineMsg, engine: &mut WatcherEngine) {
   engine.start_watch_batch(files, directories, missing, start_time, done);
   if engine.active_watch_batch.is_none() {
     let _ = engine.event_source.flush_plan();
+    engine.flush_waiting_watch_dones();
   }
 }

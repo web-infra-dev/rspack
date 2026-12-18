@@ -147,7 +147,6 @@ impl WatcherEngine {
       let events = self.drain_dispatch();
       self.emit_resolved_if_any(events);
       self.waiting_watch_dones.push(done);
-      self.flush_waiting_watch_dones();
       return;
     }
 
@@ -222,7 +221,6 @@ impl WatcherEngine {
       batch.added_missing.push(item.logical.clone());
     }
     self.attach_resolved_item(item.kind, item.logical, item.resolved, start_ms, false);
-    let _ = self.event_source.flush_plan();
     let events = self.drain_dispatch();
     self.emit_resolved_if_any(events);
   }
@@ -248,7 +246,6 @@ impl WatcherEngine {
     let events = self.drain_dispatch();
     self.emit_resolved_if_any(events);
     self.waiting_watch_dones.push(done);
-    self.flush_waiting_watch_dones();
   }
 
   pub(crate) fn take_removed_logical(
@@ -415,7 +412,6 @@ impl WatcherEngine {
       }
     }
     self.run_cycle_gc_if_needed();
-    let _ = self.event_source.flush_plan();
   }
 
   /// Preserves child `DirNode` state (including `last_removal`) when an explicit

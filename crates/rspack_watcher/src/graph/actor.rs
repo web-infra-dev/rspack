@@ -134,6 +134,7 @@ async fn dispatch_message(
       if let Err(errs) = engine.event_source.flush_plan() {
         report_external_watch_errors(engine, errs, &mut |err| executor.report_error(err));
       }
+      engine.flush_waiting_watch_dones();
       while !engine.closed
         && engine.active_watch_batch.is_none()
         && let Some(queued) = engine.pending_control_ops.pop_front()
@@ -165,6 +166,7 @@ pub(crate) fn handle_runtime_msg(
       if let Err(errs) = engine.event_source.flush_plan() {
         report_external_watch_errors(engine, errs, on_error);
       }
+      engine.flush_waiting_watch_dones();
     }
     EngineMsg::TriggerInjected { path, kind } => {
       if !engine.closed {
@@ -284,10 +286,11 @@ async fn handle_control_op(
         .wait_for_execute(aggregate_handler, event_handler)
         .await;
       engine.start_watch_batch(files, directories, missing, start_time, done);
-      if engine.active_watch_batch.is_none()
-        && let Err(errs) = engine.event_source.flush_plan()
-      {
-        report_external_watch_errors(engine, errs, &mut |err| executor.report_error(err));
+      if engine.active_watch_batch.is_none() {
+        if let Err(errs) = engine.event_source.flush_plan() {
+          report_external_watch_errors(engine, errs, &mut |err| executor.report_error(err));
+        }
+        engine.flush_waiting_watch_dones();
       }
     }
     EngineMsg::Close { done } => {

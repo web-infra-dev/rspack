@@ -373,7 +373,6 @@ impl WatcherEngine {
           .is_some_and(|dw| !dw.exists && probe_directory(os_dir_path(&dw.path).as_ref()).0)
         {
           self.recover_directory(dir_id, current_time());
-          let _ = self.event_source.flush_plan();
           let events = self.drain_dispatch();
           self.emit_resolved_if_any(events);
         }
@@ -508,7 +507,6 @@ impl WatcherEngine {
       self.close_sub(sub_id);
     }
     self.run_cycle_gc_if_needed();
-    let _ = self.event_source.flush_plan();
     let mut events = self.drain_dispatch();
     if notify_on_change && has_resolved_target && kind != LogicalKind::Missing {
       let p = logical.into_interned();
