@@ -584,9 +584,18 @@ fn run_watch_msg(msg: EngineMsg, engine: &mut WatcherEngine) {
 
 fn drain_pending_os_events(pending: &mut VecDeque<OsEvent>, engine: &mut WatcherEngine) {
   let mut on_err = |_err| {};
-  while !engine.dirs.values().any(|dw| !dw.active_stats.is_empty())
-    && let Some(ev) = pending.pop_front()
-  {
+  while let Some(front) = pending.front() {
+    let blocked_by_active_stat = matches!(
+      front,
+      OsEvent::Entry {
+        filename: Some(_),
+        ..
+      }
+    ) && engine.dirs.values().any(|dw| !dw.active_stats.is_empty());
+    if blocked_by_active_stat {
+      break;
+    }
+    let ev = pending.pop_front().expect("checked front");
     if matches!(ev, OsEvent::RescanAll) {
       refresh_missing_and_recover(engine, false);
     }
