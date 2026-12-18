@@ -9,8 +9,9 @@ use rspack_util::time::current_time;
 use super::{EventOrigin, EventTarget};
 use crate::{
   directory_watcher::DirectoryWatcher,
+  paths::os_dir_path,
   time::{ReportedBaseline, disk_mtime, metadata_mtime, mtime_accuracy, mtime_to_millis},
-  watcher_manager::{WatcherManager, os_dir_path},
+  watcher_manager::WatcherManager,
 };
 
 pub(super) struct PresentEntry {

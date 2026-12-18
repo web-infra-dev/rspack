@@ -5,9 +5,8 @@ use rspack_paths::{InternedPath, InternedPathSet};
 use super::{DirectoryWatcher, WatcherSubKind};
 use crate::{
   EventBatch, FsEvent, FsEventKind,
-  paths::{LogicalPath, TargetRef},
+  paths::{LogicalPath, TargetRef, normalize_dir_path},
   time::{FileTime, ReportedBaseline, mtime_accuracy, mtime_safe_time},
-  watcher_manager::normalize_dir_path,
 };
 
 impl DirectoryWatcher {

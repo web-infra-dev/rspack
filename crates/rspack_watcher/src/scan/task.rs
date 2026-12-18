@@ -1,29 +1,14 @@
 use std::sync::Arc;
 
-use rspack_paths::{InternedPath, InternedPathSet};
+use rspack_paths::InternedPath;
 
 use super::{
-  ScanAncestry, SingleScanOutput,
+  ScanAncestry, ScanMode, SingleScanOutput,
   directory::{DirectoryScanOutcome, scan_watched_directory},
   on_scan_finished,
+  pipeline::{ScanInterrupt, ScanRequest},
 };
-use crate::{
-  directory_watcher::{DirectoryWatcher, ScanMode},
-  watcher_manager::WatcherManager,
-};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ScanControl {
-  Continue,
-  Restart,
-  Stop,
-}
-
-pub(super) struct ScanRoundConfig {
-  pub(super) initial: bool,
-  pub(super) nested_watching: bool,
-  pub(super) watched_paths: InternedPathSet,
-}
+use crate::{directory_watcher::DirectoryWatcher, watcher_manager::WatcherManager};
 
 /// Exclusive single-directory scan task that owns lease acquisition, coalesced
 /// re-scan scheduling, generation validation, and abort cleanup.
@@ -69,7 +54,7 @@ impl<'a> ScanTask<'a> {
     &self.norm
   }
 
-  pub(super) fn snapshot(&self) -> Option<ScanRoundConfig> {
+  fn scan_request(&self) -> Option<ScanRequest> {
     if self.manager.is_closed() {
       return None;
     }
@@ -78,26 +63,27 @@ impl<'a> ScanTask<'a> {
       return None;
     }
     let watched_paths = dw.entry_subscribers().watched_target_paths();
-    Some(ScanRoundConfig {
+    Some(ScanRequest {
       initial: self.initial,
       nested_watching: dw.nested_watching,
+      follow_symlinks: self.manager.follow_symlinks,
       watched_paths,
     })
   }
 
-  pub(super) fn control(&self) -> ScanControl {
+  pub(super) fn check_current(&self) -> Result<(), ScanInterrupt> {
     if self.manager.is_closed() {
-      return ScanControl::Stop;
+      return Err(ScanInterrupt::Stop);
     }
     match self.manager.directories.get(&self.norm) {
       Some(dw) if dw.scan().matches_id(self.scan_id) => {
         if dw.scan().has_scan_again() {
-          ScanControl::Restart
+          Err(ScanInterrupt::Restart)
         } else {
-          ScanControl::Continue
+          Ok(())
         }
       }
-      _ => ScanControl::Stop,
+      _ => Err(ScanInterrupt::Stop),
     }
   }
 
@@ -161,10 +147,10 @@ impl<'a> ScanTask<'a> {
     let mut out = SingleScanOutput::empty(self.norm.clone());
 
     loop {
-      let Some(config) = self.snapshot() else {
+      let Some(request) = self.scan_request() else {
         break;
       };
-      match scan_watched_directory(&self, config, ancestry).await {
+      match scan_watched_directory(&self, request, ancestry).await {
         DirectoryScanOutcome::Done {
           events,
           child_dirs,

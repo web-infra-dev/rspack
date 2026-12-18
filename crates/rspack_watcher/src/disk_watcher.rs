@@ -8,7 +8,12 @@ use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap, InternedPathSet};
 #[cfg(test)]
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
-use crate::{FsEvent, FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
+use crate::{
+  FsEvent, FsEventKind, WatchPattern,
+  analyzer::Analyzer,
+  paths::{normalize_dir_path, os_dir_path},
+  trigger,
+};
 
 #[derive(PartialEq, Eq)]
 enum WatchState {

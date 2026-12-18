@@ -9,9 +9,9 @@ use super::{
 use crate::{
   FsEvent, FsEventKind, ResolvedEvents,
   analyzer::Analyzer,
-  paths::LogicalPath,
+  paths::{LogicalPath, normalize_dir_path, os_dir_path},
   time::ReportedBaseline,
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  watcher_manager::WatcherManager,
 };
 
 #[derive(Clone, Copy)]

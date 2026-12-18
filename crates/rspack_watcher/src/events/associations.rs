@@ -2,8 +2,8 @@ use rspack_paths::{InternedPath, InternedPathSet};
 
 use crate::{
   EventBatch, FsEvent, FsEventKind,
-  directory_watcher::DirectoryWatcher,
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  paths::{normalize_dir_path, os_dir_path, owner_path},
+  watcher_manager::WatcherManager,
 };
 
 const SMALL_UNIQUE_LIMIT: usize = 16;
@@ -150,7 +150,7 @@ pub(super) fn collect_present_associations(
     }
   }
 
-  if let Some(owner_dir) = DirectoryWatcher::owner(path)
+  if let Some(owner_dir) = owner_path(path)
     && let Some(dw) = manager.directories.get(&owner_dir)
   {
     let include_file = !(effective_dir && !path_kind.is_symlink);
@@ -263,7 +263,7 @@ fn record_ancestor_missing_subs(
   mut raw: Option<&mut UniqueEvents>,
   mut missing_deps: Option<&mut InternedPathSet>,
 ) {
-  let Some(ancestor_owner) = DirectoryWatcher::owner(ancestor) else {
+  let Some(ancestor_owner) = owner_path(ancestor) else {
     return;
   };
   let Some(parent_dw) = manager.directories.get(&ancestor_owner) else {

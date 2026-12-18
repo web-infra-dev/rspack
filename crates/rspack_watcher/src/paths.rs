@@ -1,12 +1,47 @@
 use std::{
-  borrow::Borrow,
+  borrow::{Borrow, Cow},
   collections::{HashMap, HashSet},
   hash::BuildHasherDefault,
 };
 
+#[cfg(not(unix))]
+use rspack_paths::Utf8PathBuf as PathBuf;
 use rspack_paths::{IdentityHasher, InternedPath, Utf8Path as Path};
 
-use crate::watcher_manager::normalize_dir_path;
+pub fn normalize_dir_path(path: &InternedPath) -> InternedPath {
+  let s = path.as_str();
+  #[cfg(not(unix))]
+  return if s.ends_with(['/', '\\']) {
+    InternedPath::from(path.components().collect::<PathBuf>())
+  } else {
+    path.clone()
+  };
+  #[cfg(unix)]
+  {
+    if !s.ends_with('/') {
+      return path.clone();
+    }
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() {
+      InternedPath::from("/")
+    } else {
+      InternedPath::from(trimmed)
+    }
+  }
+}
+
+pub(crate) fn os_dir_path(path: &Path) -> Cow<'_, Path> {
+  #[cfg(windows)]
+  return Cow::Owned(path.components().collect());
+  #[cfg(not(windows))]
+  Cow::Borrowed(path)
+}
+
+pub(crate) fn owner_path(path: &InternedPath) -> Option<InternedPath> {
+  path
+    .parent()
+    .map(|parent| normalize_dir_path(&InternedPath::from(parent)))
+}
 
 /// Caller-supplied logical path (absolutized, preserving symlink spellings and
 /// trailing slashes).

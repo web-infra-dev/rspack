@@ -1,6 +1,7 @@
 mod directory;
 mod fs;
-pub(crate) use fs::{ContextLink, resolve_context_link};
+mod pipeline;
+mod state;
 mod task;
 
 use std::{collections::VecDeque, sync::Arc};
@@ -8,10 +9,11 @@ use std::{collections::VecDeque, sync::Arc};
 use rspack_paths::{InternedPath, InternedPathMap, Utf8PathBuf as PathBuf};
 
 use self::{directory::AlreadyScannedChild, task::ScanTask};
-use crate::{
-  EventBatch,
-  watcher_manager::{WatcherManager, normalize_dir_path},
+pub(crate) use self::{
+  fs::{ContextLink, resolve_context_link},
+  state::{ScanMode, ScanState},
 };
+use crate::{EventBatch, paths::normalize_dir_path, watcher_manager::WatcherManager};
 
 const MAX_TREE_SCAN_CONCURRENCY: usize = 8;
 

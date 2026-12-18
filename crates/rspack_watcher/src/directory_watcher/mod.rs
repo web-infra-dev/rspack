@@ -1,18 +1,16 @@
 mod attach_scan;
-mod scan_state;
 mod snapshot;
 mod subscribers;
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
-pub(crate) use scan_state::{ScanMode, ScanState};
 pub(crate) use snapshot::NestedAttachPlan;
 pub use subscribers::WatcherSubKind;
 pub(crate) use subscribers::{DirectorySubscribers, EntrySubscriberTable};
 
 use crate::{
-  paths::LogicalPath,
+  paths::{LogicalPath, normalize_dir_path, os_dir_path},
+  scan::ScanState,
   time::{FileRecord, FileTime},
-  watcher_manager::{normalize_dir_path, os_dir_path},
 };
 
 /// Single-directory autonomous watcher state owning direct child file records,
@@ -64,12 +62,6 @@ impl DirectoryWatcher {
       watching_parent: false,
       scan: ScanState::new(),
     }
-  }
-
-  pub(crate) fn owner(path: &InternedPath) -> Option<InternedPath> {
-    path
-      .parent()
-      .map(|parent| normalize_dir_path(&InternedPath::from(parent)))
   }
 
   pub(crate) fn dir_subscribers(&self) -> &DirectorySubscribers {
