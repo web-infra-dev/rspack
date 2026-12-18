@@ -487,14 +487,14 @@ export default {
 ## output.enabledWasmLoadingTypes
 
 - **Type:** `('...' | 'fetch' | 'async-node' | 'universal')[]`
-- **Default:** Determined by [`output.wasmLoading`](#outputwasmloading), [`output.workerWasmLoading`](#outputworkerwasmloading), and the `wasmLoading` values of static entries
+- **Default:** Determined by [`output.wasmLoading`](#outputwasmloading) and [`output.workerWasmLoading`](#outputworkerwasmloading)
 
-Lists the Wasm loading types that Rspack enables for entry points. If `entry` is a function, include any additional types it may select. Use `'...'` to keep the default types.
+List of Wasm loading types enabled for use by entry points.
 
 ```js filename="rspack.config.mjs"
 export default {
   output: {
-    enabledWasmLoadingTypes: ['...', 'fetch'],
+    enabledWasmLoadingTypes: ['fetch'],
   },
 };
 ```
@@ -1920,7 +1920,7 @@ export default {
 - **Type:** `false | 'fetch' | 'async-node' | 'universal'`
 - **Default:** Derived from [`target`](/config/target), [`output.module`](#outputmodule), and [`output.environment`](#outputenvironment).
 
-Sets the default method for loading WebAssembly modules. Set it to `false` to disable loading for entries that do not specify their own `wasmLoading` option.
+Selects the method used to load WebAssembly modules. Set it to `false` to disable WebAssembly loading.
 
 Rspack chooses `'fetch'` when the target supports fetching WebAssembly, or `'async-node'` when it provides Node.js built-ins. For mixed targets where these capabilities differ, ESM output with dynamic import support can use `'universal'`. If no method can be selected, the default is `false`.
 
