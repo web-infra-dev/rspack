@@ -170,10 +170,23 @@ impl DirectoryAnalyzer {
       move |res: notify::Result<Event>| {
         if let Ok(event) = res {
           engine_tx.send(EngineMsg::InspectMut(Box::new(move |engine| {
-            let sink_tx = engine.engine_tx.clone();
-            engine.event_source.route_test_notify(event, &move |ev| {
-              sink_tx.send(EngineMsg::Os(ev));
+            let os_events = Mutex::new(Vec::new());
+            engine.event_source.route_test_notify(event.clone(), &|ev| {
+              os_events.lock().expect("os events poisoned").push(ev);
             });
+            let mut routed = os_events.into_inner().expect("os events poisoned");
+            if routed.is_empty() {
+              recover_appeared_dirs(engine);
+              let retry = Mutex::new(Vec::new());
+              engine.event_source.route_test_notify(event, &|ev| {
+                retry.lock().expect("os events poisoned").push(ev);
+              });
+              routed = retry.into_inner().expect("os events poisoned");
+            }
+            let sink_tx = engine.engine_tx.clone();
+            for ev in routed {
+              sink_tx.send(EngineMsg::Os(ev));
+            }
           })));
         }
       },

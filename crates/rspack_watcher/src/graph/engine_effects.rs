@@ -68,7 +68,7 @@ impl WatcherEngine {
       return;
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    if !dw.has_external_sub(&self.subs) {
+    if !dw.has_any_external_sub(&self.subs) {
       return;
     }
     if let Some(dw) = self.dirs.get_mut(child_id) {
