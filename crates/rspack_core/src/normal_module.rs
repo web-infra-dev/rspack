@@ -749,13 +749,11 @@ impl Module for NormalModule {
   }
 
   fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {
-    let mut ident = String::new();
-    if let Some(layer) = &self.layer {
-      ident += "(";
-      ident += layer;
-      ident += ")/";
-    }
-    ident += &contextify(options.context, self.user_request());
+    let request = contextify(options.context, self.user_request());
+    let ident = match &self.layer {
+      Some(layer) => ["(", layer, ")/", &request].concat(),
+      None => request,
+    };
     Some(Cow::Owned(ident))
   }
 

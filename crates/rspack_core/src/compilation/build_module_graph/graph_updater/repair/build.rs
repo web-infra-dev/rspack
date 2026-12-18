@@ -158,7 +158,15 @@ impl Task<TaskContext> for BuildResultTask {
     let module_graph = &mut context.artifact.module_graph;
     let side_effect_free = module_declared_side_effect_free(module.as_ref()) == Some(true);
     let mut queue = VecDeque::new();
-    let mut all_dependencies = vec![];
+    let dependencies = module.get_dependencies();
+    let blocks = module.get_block_refs();
+    let mut all_dependencies = Vec::with_capacity(
+      dependencies.len()
+        + blocks
+          .iter()
+          .map(|block| block.get_dependencies().len())
+          .sum::<usize>(),
+    );
     let mut handle_block =
       |dependencies: &[DependencyRef], current_block: Option<&AsyncDependenciesBlockRef>| {
         for (index_in_block, dependency) in dependencies.iter().enumerate() {
@@ -178,8 +186,8 @@ impl Task<TaskContext> for BuildResultTask {
           module_graph.add_block(current_block.clone());
         }
       };
-    handle_block(module.get_dependencies(), None);
-    queue.extend(module.get_block_refs().iter().cloned());
+    handle_block(dependencies, None);
+    queue.extend(blocks.iter().cloned());
 
     while let Some(block) = queue.pop_front() {
       handle_block(block.get_dependencies(), Some(&block));

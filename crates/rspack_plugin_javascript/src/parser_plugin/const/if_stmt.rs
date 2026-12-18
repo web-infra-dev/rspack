@@ -58,10 +58,10 @@ fn collect_variable_declaration<'a>(
 
 /// Collects hoisted `var` and (in non-strict mode) function declaration identifiers.
 pub fn get_hoisted_declarations<'a>(
-  ast: &'a Ast<'_>,
+  parser: &JavascriptParser<'a>,
   stmt: Stmt,
-  include_function_declarations: bool,
 ) -> FxHashSet<&'a str> {
+  let ast = parser.ast.ast;
   let mut declarations = FxHashSet::default();
   let mut stmt_stack = vec![stmt];
 
@@ -120,7 +120,7 @@ pub fn get_hoisted_declarations<'a>(
           stmt_stack.extend(ast.nodes(finalizer.body(ast)));
         }
       }
-      NodeKindData::Function(function) if include_function_declarations => {
+      NodeKindData::Function(function) if !parser.is_block_scoped_function(function) => {
         if let Some(identifier) = function.id(ast) {
           declarations.insert(ast.get_utf8(identifier.name(ast)));
         }
@@ -162,7 +162,7 @@ pub fn statement_if<'p>(
   };
 
   if let Some(branch_to_remove) = branch_to_remove {
-    let declarations = get_hoisted_declarations(ast, branch_to_remove, !scanner.is_strict());
+    let declarations = get_hoisted_declarations(scanner, branch_to_remove);
     let replacement = if declarations.is_empty() {
       "{}".to_string()
     } else {

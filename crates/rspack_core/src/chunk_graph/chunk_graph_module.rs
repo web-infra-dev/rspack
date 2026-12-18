@@ -66,6 +66,17 @@ impl Serialize for ModuleId {
 }
 
 impl ModuleId {
+  /// Render a module ID as a JavaScript number or a quoted JSON string.
+  pub fn to_json(&self) -> String {
+    if self.as_number().is_some() {
+      return self.as_str().to_owned();
+    }
+    let mut json = Vec::with_capacity(self.as_str().len() + 2);
+    simd_json::to_writer(&mut json, self.as_str()).expect("should serialize module id");
+    // SAFETY: `json` was empty and `simd_json` only wrote a valid UTF-8 JSON string.
+    unsafe { String::from_utf8_unchecked(json) }
+  }
+
   pub fn as_number(&self) -> Option<u32> {
     rspack_util::numeric_id_value(self.0.as_str())
   }
