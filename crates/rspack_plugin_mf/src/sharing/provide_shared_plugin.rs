@@ -8,7 +8,7 @@ use regex::Regex;
 use rspack_core::{
   BoxDependency, BoxModule, Compilation, CompilationParams, CompilerCompilation,
   CompilerFinishMake, Dependency, DependencyType, EntryOptions, ModuleFactoryCreateData,
-  NormalModuleCreateData, NormalModuleFactoryModule, Plugin,
+  NormalModule, NormalModuleCreateData, NormalModuleFactoryModule, Plugin,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -186,9 +186,11 @@ fn insert_unique_prefix_config<T: PartialEq>(
 
 fn provide_dependencies(
   configs: &FxHashMap<RequestMatchKey, Vec<VersionedProvideOptions>>,
+  keep: impl Fn(&RequestMatchKey) -> bool,
 ) -> Vec<ProvideSharedDependency> {
   configs
     .iter()
+    .filter(|(lookup_key, _)| keep(lookup_key))
     .flat_map(|(lookup_key, configs)| {
       configs.iter().map(move |config| {
         ProvideSharedDependency::new(
@@ -449,13 +451,37 @@ async fn compilation(
 
 #[plugin_hook(CompilerFinishMake for ProvideSharedPlugin)]
 async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
+  let static_keys: FxHashSet<RequestMatchKey> = self
+    .provides
+    .iter()
+    .filter_map(|(request, config)| {
+      let actual_request = config.request.as_deref().unwrap_or(request);
+      (RELATIVE_REQUEST.is_match(actual_request) || ABSOLUTE_REQUEST.is_match(actual_request))
+        .then(|| RequestMatchKey::new(actual_request, config.layer.as_deref()))
+    })
+    .collect();
   let mut included = FxHashSet::default();
   loop {
+    // A provider discovered in an earlier watch build can outlive its module.
+    // Re-add only providers whose resource is still in the module graph.
+    let live_resources: FxHashSet<String> = compilation
+      .get_module_graph()
+      .modules()
+      .filter_map(|(_, module)| {
+        module
+          .as_ref()
+          .as_any()
+          .downcast_ref::<NormalModule>()
+          .map(|m| m.resource_resolved_data().resource().to_string())
+      })
+      .collect();
     // Release the lock before building: included modules can discover more
     // providers through `normal_module_factory_module` on the same map.
     let dependencies = {
       let resolved_provide_map = self.resolved_provide_map.read().await;
-      provide_dependencies(&resolved_provide_map)
+      provide_dependencies(&resolved_provide_map, |key| {
+        static_keys.contains(key) || live_resources.contains(key.request())
+      })
     };
     let entries = dependencies
       .into_iter()
