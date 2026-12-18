@@ -201,11 +201,17 @@ fn clear_removed_target(
 ) -> Vec<LogicalPath> {
   let mut was_file = false;
   let mut was_dir = false;
+  let mut was_dir_symlink = false;
+  let mut followed_real: Option<InternedPath> = None;
+  let mut owner_scope = None;
   let mut direct_logical_deps = Vec::new();
 
   if let Some(owner_dir) = target.owner.as_ref() {
     manager.update_watcher(owner_dir, |dw| {
       was_dir = dw.directories.contains(&target.norm);
+      was_dir_symlink = dw.is_dir_symlink_entry(&target.norm);
+      followed_real = dw.followed_dir_symlinks.get(&target.norm).cloned();
+      owner_scope = dw.scope;
       was_file = dw.context_files.contains(target.path)
         || dw
           .files
@@ -239,9 +245,16 @@ fn clear_removed_target(
         dw.mark_watch_event(options.now);
       }
     });
+    if let Some(real_path) = followed_real {
+      manager.release_followed_dir_symlink(owner_scope, owner_dir, &target.norm, &real_path);
+      manager.run_cycle_gc_if_needed();
+    } else if was_dir_symlink {
+      manager.forget_waiting_entry(owner_scope, owner_dir, &target.norm);
+    }
   }
 
-  let target_is_dir = was_dir || manager.directories.contains_key(&target.norm);
+  let target_is_dir =
+    (!was_dir_symlink && was_dir) || manager.directories.contains_key(&target.norm);
   let sweep_target = (target_is_dir || (!was_file && manager.has_descendant_dw(&target.norm)))
     && !manager.is_subtree_swept(&target.norm);
   if sweep_target {

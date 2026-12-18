@@ -19,6 +19,7 @@ pub(crate) enum ScannedEntryKind {
 pub(crate) struct ScannedEntry {
   pub(super) is_symlink: bool,
   pub(super) link_target: Option<FileLink>,
+  pub(super) dir_link_real_path: Option<InternedPath>,
   pub(super) path: InternedPath,
   pub(super) kind: ScannedEntryKind,
 }
@@ -51,7 +52,7 @@ pub(super) fn is_retryable_ebusy(err: &std::io::Error) -> bool {
 
 pub(super) enum ContextLink {
   File(FileLink),
-  Directory(std::fs::Metadata),
+  Directory(InternedPath, std::fs::Metadata),
 }
 
 /// A failed realpath leaves only the link itself in the context snapshot.
@@ -70,12 +71,13 @@ pub(super) fn resolve_context_link(
   if into_own_directory || above_itself {
     return None;
   }
+  let target = InternedPath::from(target);
   if meta.is_dir() {
-    return Some(ContextLink::Directory(meta));
+    return Some(ContextLink::Directory(target, meta));
   }
   meta
     .is_file()
-    .then(|| ContextLink::File(FileLink::Resolved(InternedPath::from(target))))
+    .then(|| ContextLink::File(FileLink::Resolved(target)))
 }
 
 fn metadata_birthtime(meta: &std::fs::Metadata) -> SystemTime {
@@ -96,11 +98,12 @@ fn stat_scanned_entry(
 
   let link_target = if is_symlink && let Some(real_dir) = real_dir {
     match resolve_context_link(&os_path, &path, real_dir.as_path()) {
-      Some(ContextLink::Directory(meta)) => {
+      Some(ContextLink::Directory(dir_real_path, meta)) => {
         return Some(ScannedEntry {
           is_symlink,
           path,
           link_target: None,
+          dir_link_real_path: Some(dir_real_path),
           kind: ScannedEntryKind::Directory {
             birthtime: metadata_birthtime(&meta),
             mtime: meta.modified().ok(),
@@ -118,6 +121,7 @@ fn stat_scanned_entry(
       is_symlink,
       path,
       link_target,
+      dir_link_real_path: None,
       kind: ScannedEntryKind::Directory {
         birthtime: metadata_birthtime(&own),
         mtime: own.modified().ok(),
@@ -135,6 +139,7 @@ fn stat_scanned_entry(
     is_symlink,
     path,
     link_target,
+    dir_link_real_path: None,
     kind: ScannedEntryKind::File { mtime },
   })
 }

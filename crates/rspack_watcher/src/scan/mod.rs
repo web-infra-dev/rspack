@@ -252,7 +252,7 @@ impl<'a> TreeScanner<'a> {
     true
   }
 
-  fn watch_dirs_if_present(&self, dirs: &[InternedPath]) {
+  fn watch_dirs_if_present(&self, dirs: &[InternedPath], external: bool) {
     let Some(hook) = self.watch_hook else {
       return;
     };
@@ -265,7 +265,11 @@ impl<'a> TreeScanner<'a> {
       .cloned()
       .collect();
     if !present_dirs.is_empty() && !self.manager.is_closed() {
-      hook.watch_dirs(&present_dirs);
+      if external {
+        hook.watch_external(&present_dirs);
+      } else {
+        hook.watch_dirs(&present_dirs);
+      }
     }
   }
 
@@ -285,7 +289,7 @@ impl<'a> TreeScanner<'a> {
       }
     }
 
-    self.watch_dirs_if_present(&deduped_roots);
+    self.watch_dirs_if_present(&deduped_roots, false);
     if self.manager.is_closed() {
       return false;
     }
@@ -335,6 +339,7 @@ impl<'a> TreeScanner<'a> {
             dir: sub_dir,
             ancestry: already.ancestry.clone(),
             initial: true,
+            is_external_watch: already.is_external_watch,
           });
         }
       }
@@ -351,8 +356,17 @@ impl<'a> TreeScanner<'a> {
     }
 
     if self.watch_hook.is_some() {
-      let child_paths: Vec<InternedPath> = active_children.iter().map(|c| c.dir.clone()).collect();
-      self.watch_dirs_if_present(&child_paths);
+      let mut normal_paths = Vec::new();
+      let mut external_paths = Vec::new();
+      for child in &active_children {
+        if child.is_external_watch {
+          external_paths.push(child.dir.clone());
+        } else {
+          normal_paths.push(child.dir.clone());
+        }
+      }
+      self.watch_dirs_if_present(&normal_paths, false);
+      self.watch_dirs_if_present(&external_paths, true);
       if self.manager.is_closed() {
         return;
       }

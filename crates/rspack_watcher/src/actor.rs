@@ -574,6 +574,7 @@ impl ControlRunner {
     if !delta.deferred_prune.is_empty() {
       self.state.manager.prune_deferred(delta.deferred_prune);
     }
+    self.state.manager.run_cycle_gc_if_needed();
   }
 
   async fn prepare_watch(
@@ -604,7 +605,7 @@ impl ControlRunner {
       };
       let mut watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
       let external = if self.state.manager.follow_symlinks {
-        self.state.manager.links.watch_dirs()
+        self.state.manager.external_watch_dirs()
       } else {
         Default::default()
       };

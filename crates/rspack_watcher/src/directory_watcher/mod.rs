@@ -3,13 +3,14 @@ mod snapshot;
 mod subscribers;
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
-pub(crate) use snapshot::NestedAttachPlan;
+pub(crate) use snapshot::{NestedAttachPlan, RemovedSubdir};
 pub use subscribers::WatcherSubKind;
 pub(crate) use subscribers::{DirectorySubscribers, EntrySubscriberTable};
 
 use crate::{
   paths::{LogicalPath, normalize_dir_path, os_dir_path},
   scan::ScanState,
+  symlink_scope::{RealChain, ScopeId},
   time::{FileRecord, FileTime},
 };
 
@@ -19,6 +20,8 @@ pub struct DirectoryWatcher {
   pub path: InternedPath,
   pub(crate) files: InternedPathMap<FileRecord>,
   pub directories: InternedPathSet,
+  pub(crate) dir_symlink_entries: InternedPathSet,
+  pub(crate) followed_dir_symlinks: InternedPathMap<InternedPath>,
   pub directory_safe_times: InternedPathMap<u64>,
   pub removed_times: InternedPathMap<u64>,
   removed_evicted_until: u64,
@@ -31,6 +34,9 @@ pub struct DirectoryWatcher {
   pub(crate) links: Option<Box<crate::context_links::DirectoryLinks>>,
   pub context_files: InternedPathSet,
   pub parent_context: Option<InternedPath>,
+  pub(crate) symlink_parents: InternedPathSet,
+  pub(crate) scope: Option<ScopeId>,
+  pub(crate) real_chain: Option<RealChain>,
   /// Direct child directories that asked this watcher to observe them
   /// (either absent child contexts waiting to appear or explicit directory symlinks).
   parent_watch_targets: InternedPathSet,
@@ -47,6 +53,8 @@ impl DirectoryWatcher {
       path,
       files: Default::default(),
       directories: Default::default(),
+      dir_symlink_entries: Default::default(),
+      followed_dir_symlinks: Default::default(),
       directory_safe_times: Default::default(),
       removed_times: Default::default(),
       removed_evicted_until: 0,
@@ -58,6 +66,9 @@ impl DirectoryWatcher {
       links: None,
       context_files: Default::default(),
       parent_context: None,
+      symlink_parents: Default::default(),
+      scope: None,
+      real_chain: None,
       parent_watch_targets: Default::default(),
       watching_parent: false,
       scan: ScanState::new(),
@@ -101,7 +112,9 @@ impl DirectoryWatcher {
   }
 
   pub(crate) fn is_active_directory(&self) -> bool {
-    self.has_explicit_directory_sub() || self.parent_context.is_some()
+    self.has_explicit_directory_sub()
+      || self.parent_context.is_some()
+      || !self.symlink_parents.is_empty()
   }
 
   pub(crate) fn has_any_subscriber(&self) -> bool {
@@ -111,6 +124,7 @@ impl DirectoryWatcher {
   pub(crate) fn has_any_owner(&self) -> bool {
     self.has_any_subscriber()
       || self.parent_context.is_some()
+      || !self.symlink_parents.is_empty()
       || !self.parent_watch_targets.is_empty()
   }
 
@@ -145,6 +159,41 @@ impl DirectoryWatcher {
     self.parent_context = None;
   }
 
+  pub(crate) fn attach_symlink_parent(&mut self, parent: InternedPath) -> bool {
+    self.symlink_parents.insert(parent);
+    self.exists_on_disk = true;
+    self.set_nested_watching(true)
+  }
+
+  pub(crate) fn remove_symlink_parent(&mut self, parent: &InternedPath) {
+    self.symlink_parents.remove(parent);
+  }
+
+  pub(crate) fn has_symlink_parent(&self) -> bool {
+    !self.symlink_parents.is_empty()
+  }
+
+  pub(crate) fn record_dir_symlink_entry(&mut self, entry: InternedPath) {
+    self.dir_symlink_entries.insert(entry);
+  }
+
+  pub(crate) fn is_dir_symlink_entry(&self, entry: &InternedPath) -> bool {
+    self.dir_symlink_entries.contains(entry)
+  }
+
+  pub(crate) fn set_followed_dir_symlink(
+    &mut self,
+    entry: InternedPath,
+    real: InternedPath,
+  ) -> Option<InternedPath> {
+    self.dir_symlink_entries.insert(entry.clone());
+    self.followed_dir_symlinks.insert(entry, real)
+  }
+
+  pub(crate) fn take_followed_dir_symlinks(&mut self) -> Vec<(InternedPath, InternedPath)> {
+    self.followed_dir_symlinks.drain().collect()
+  }
+
   pub(crate) fn mark_exists_on_disk(&mut self, exists: bool) {
     self.exists_on_disk = exists;
   }
@@ -162,6 +211,10 @@ impl DirectoryWatcher {
     if !self.nested_watching && !self.entry_subscribers.has_file_or_missing(child) {
       self.files.remove(child);
     }
+  }
+
+  pub(crate) fn is_watching_parent(&self) -> bool {
+    self.watching_parent
   }
 
   pub(crate) fn mark_watching_parent(&mut self) {

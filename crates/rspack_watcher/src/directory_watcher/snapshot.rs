@@ -6,6 +6,7 @@ use rspack_util::time::current_time;
 use super::DirectoryWatcher;
 use crate::{
   paths::normalize_dir_path,
+  symlink_scope::ScopeId,
   time::{FileRecord, FileTime, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_to_millis},
 };
 
@@ -14,6 +15,19 @@ const REMOVED_RETENTION_MS: u64 = 600_000;
 
 pub(crate) struct UnownedReset {
   pub(crate) detach_parent: bool,
+}
+
+pub(crate) struct RemovedDirChildren {
+  pub(crate) real_subdirs: Vec<InternedPath>,
+  pub(crate) followed_symlinks: Vec<(InternedPath, InternedPath)>,
+  pub(crate) scope: Option<ScopeId>,
+}
+
+pub(crate) enum RemovedSubdir {
+  None,
+  RealDir,
+  FollowedSymlink(InternedPath),
+  WaitingSymlink,
 }
 
 pub(crate) enum NestedAttachPlan {
@@ -100,11 +114,23 @@ impl DirectoryWatcher {
   }
 
   pub(crate) fn remove_subdir(&mut self, norm: &InternedPath) -> bool {
-    if self.directories.remove(norm) {
-      self.directory_safe_times.remove(norm);
-      true
+    !matches!(self.remove_subdir_classified(norm), RemovedSubdir::None)
+  }
+
+  pub(crate) fn remove_subdir_classified(&mut self, norm: &InternedPath) -> RemovedSubdir {
+    let was_dir = self.directories.remove(norm);
+    self.directory_safe_times.remove(norm);
+    let was_symlink_entry = self.dir_symlink_entries.remove(norm);
+    let followed = self.followed_dir_symlinks.remove(norm);
+    if !was_dir && !was_symlink_entry && followed.is_none() {
+      return RemovedSubdir::None;
+    }
+    if let Some(real) = followed {
+      RemovedSubdir::FollowedSymlink(real)
+    } else if was_symlink_entry {
+      RemovedSubdir::WaitingSymlink
     } else {
-      false
+      RemovedSubdir::RealDir
     }
   }
 
@@ -213,38 +239,60 @@ impl DirectoryWatcher {
     self.last_watch_event = 0;
     self.observed_dir_time = None;
     self.directory_safe_times.clear();
+    self.dir_symlink_entries.clear();
+    self.followed_dir_symlinks.clear();
     self.context_files.clear();
     self.clear_removal_history();
   }
 
-  fn clear_snapshot_for_removal(&mut self) -> Vec<InternedPath> {
-    let removed_dirs: Vec<_> = self.directories.drain().collect();
+  fn clear_snapshot_for_removal(&mut self) -> RemovedDirChildren {
+    let symlinks = std::mem::take(&mut self.dir_symlink_entries);
+    let followed_symlinks = self.take_followed_dir_symlinks();
+    let real_subdirs: Vec<_> = self
+      .directories
+      .drain()
+      .filter(|dir| !symlinks.contains(dir))
+      .collect();
     self.files.retain(|_, record| {
       record.clear_present();
       !record.is_empty()
     });
     self.clear_common_snapshot_state();
-    removed_dirs
+    RemovedDirChildren {
+      real_subdirs,
+      followed_symlinks,
+      scope: self.scope,
+    }
   }
 
-  pub fn on_directory_removed(&mut self) -> Vec<InternedPath> {
+  pub(crate) fn on_directory_removed_classified(&mut self) -> RemovedDirChildren {
     self.exists_on_disk = false;
     self.scan.cancel();
     self.scan.clear_initial_removed();
     self.clear_snapshot_for_removal()
   }
 
+  #[cfg(feature = "testing")]
+  pub fn on_directory_removed(&mut self) -> Vec<InternedPath> {
+    self.on_directory_removed_classified().real_subdirs
+  }
+
   /// Clear snapshot state when `read_dir` fails during a scan, without canceling
   /// the active scan loop (`scanning` / `scan_again` / `scan_id`).
-  pub(crate) fn clear_for_unreadable_scan(&mut self) -> Vec<InternedPath> {
+  pub(crate) fn clear_for_unreadable_scan(&mut self) -> RemovedDirChildren {
     self.exists_on_disk = false;
-    let removed_dirs = self.clear_snapshot_for_removal();
+    let removed = self.clear_snapshot_for_removal();
     self.scan.mark_initial_finished();
-    removed_dirs
+    removed
   }
 
   pub(crate) fn nested_child_dirs(&self) -> Vec<InternedPath> {
-    self.directories.iter().cloned().collect()
+    self
+      .directories
+      .iter()
+      .filter(|dir| !self.dir_symlink_entries.contains(*dir))
+      .cloned()
+      .collect()
   }
 
   pub(crate) fn nested_attach_plan(
@@ -269,6 +317,8 @@ impl DirectoryWatcher {
     self.files.clear();
     self.directories.clear();
     self.clear_common_snapshot_state();
+    self.scope = None;
+    self.real_chain = None;
     self.scan.cancel();
     self.scan.clear_initial_removed();
     Some(UnownedReset {

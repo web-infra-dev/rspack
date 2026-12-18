@@ -1,10 +1,11 @@
 use std::{sync::Arc, time::SystemTime};
 
+use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 
 use super::{EventOrigin, EventTarget};
 use crate::{
-  directory_watcher::DirectoryWatcher,
+  directory_watcher::{DirectoryWatcher, RemovedSubdir},
   time::{ReportedBaseline, mtime_accuracy, mtime_to_millis},
   watcher_manager::WatcherManager,
 };
@@ -15,6 +16,7 @@ pub(super) struct PresentEntry {
   pub(super) effective_dir: bool,
   mtime: Option<SystemTime>,
   birthtime: SystemTime,
+  pub(super) dir_link_real_path: Option<InternedPath>,
 }
 
 impl PresentEntry {
@@ -24,6 +26,7 @@ impl PresentEntry {
     effective_dir: bool,
     mtime: Option<SystemTime>,
     birthtime: SystemTime,
+    dir_link_real_path: Option<InternedPath>,
   ) -> Self {
     Self {
       is_dir,
@@ -31,18 +34,21 @@ impl PresentEntry {
       effective_dir,
       mtime,
       birthtime,
+      dir_link_real_path,
     }
   }
 }
 
 pub(super) enum PresentUpdate {
   Skip,
-  Proceed { scan_new_subdir: bool },
+  Proceed {
+    scan_new_subdir: Option<(InternedPath, bool)>,
+  },
 }
 
 struct NonDirUpdate {
   proceed: bool,
-  was_dir_now_file: bool,
+  removed_subdir: RemovedSubdir,
 }
 
 pub(super) fn update_present_entry(
@@ -63,7 +69,7 @@ pub(super) fn update_present_entry(
       mtime_accuracy(current_mtime);
     }
     return PresentUpdate::Proceed {
-      scan_new_subdir: false,
+      scan_new_subdir: None,
     };
   };
 
@@ -76,20 +82,27 @@ pub(super) fn update_present_entry(
     mtime_accuracy(current_mtime);
   }
 
-  let mut was_dir_now_file = false;
+  let mut removed_subdir = RemovedSubdir::None;
+  let mut owner_scope = None;
   let mut need_record_new_dir = false;
+  let mut owner_is_external = false;
+  let mut followed_dir_target: Option<InternedPath> = None;
+  let mut release_old_followed: Option<InternedPath> = None;
+  let mut forget_waiting_symlink = false;
   let mut should_proceed = true;
 
   if let Some(mut dw) = manager.directories.get_mut(owner_dir) {
     if let EventOrigin::Linked(mtime) = origin {
       return if entry.is_symlink && dw.record_target_event(target.path, mtime) {
         PresentUpdate::Proceed {
-          scan_new_subdir: false,
+          scan_new_subdir: None,
         }
       } else {
         PresentUpdate::Skip
       };
     }
+    owner_scope = dw.scope;
+    owner_is_external = dw.real_chain.is_some() || dw.has_symlink_parent();
     let is_watched_path = dw.entry_subscribers().has_file_or_missing(target.path);
     let is_nested = dw.nested_watching;
     if entry.is_dir
@@ -105,22 +118,64 @@ pub(super) fn update_present_entry(
 
     if should_proceed {
       if !entry.is_dir {
-        let non_dir = update_non_dir_entry(
-          &mut dw,
-          target,
-          entry,
-          manager.follow_symlinks,
-          is_watched_path,
-          origin,
-        );
-        should_proceed = non_dir.proceed;
-        was_dir_now_file = non_dir.was_dir_now_file;
-      } else if !dw.directories.contains(&target.norm) && !already_explicit_dir {
-        if is_nested {
-          need_record_new_dir = true;
-        } else {
-          dw.set_directory(&target.norm, entry.birthtime, entry.mtime, false);
+        if entry.is_symlink
+          && manager.follow_symlinks
+          && is_nested
+          && let Some(real_path) = &entry.dir_link_real_path
+        {
+          if !dw.is_dir_symlink_entry(&target.norm) && dw.directories.contains(&target.norm) {
+            removed_subdir = dw.remove_subdir_classified(&target.norm);
+          }
+          if !dw.directories.contains(&target.norm) {
+            dw.set_directory(&target.norm, entry.birthtime, entry.mtime, false);
+          }
+          dw.record_dir_symlink_entry(target.norm.clone());
           dw.scan_mut().record_live_update(&target.norm);
+          if let Some(old_real) = dw.followed_dir_symlinks.get(&target.norm).cloned()
+            && &old_real != real_path
+          {
+            dw.followed_dir_symlinks.remove(&target.norm);
+            release_old_followed = Some(old_real);
+          }
+          if !dw.followed_dir_symlinks.contains_key(&target.norm) {
+            followed_dir_target = Some(real_path.clone());
+          }
+        } else {
+          let non_dir = update_non_dir_entry(
+            &mut dw,
+            target,
+            entry,
+            manager.follow_symlinks,
+            is_watched_path,
+            origin,
+          );
+          should_proceed = non_dir.proceed;
+          removed_subdir = non_dir.removed_subdir;
+          if entry.is_symlink
+            && manager.follow_symlinks
+            && is_nested
+            && !matches!(origin, EventOrigin::Scan | EventOrigin::Linked(_))
+            && entry.dir_link_real_path.is_none()
+            && dw.is_dir_symlink_entry(&target.norm)
+          {
+            if let Some(old_real) = dw.followed_dir_symlinks.remove(&target.norm) {
+              release_old_followed = Some(old_real);
+            } else {
+              forget_waiting_symlink = true;
+            }
+          }
+        }
+      } else {
+        if dw.is_dir_symlink_entry(&target.norm) {
+          removed_subdir = dw.remove_subdir_classified(&target.norm);
+        }
+        if !dw.directories.contains(&target.norm) && !already_explicit_dir {
+          if is_nested {
+            need_record_new_dir = true;
+          } else {
+            dw.set_directory(&target.norm, entry.birthtime, entry.mtime, false);
+            dw.scan_mut().record_live_update(&target.norm);
+          }
         }
       }
     }
@@ -130,20 +185,47 @@ pub(super) fn update_present_entry(
     return PresentUpdate::Skip;
   }
 
-  if was_dir_now_file {
-    manager.handle_directory_not_dir(&target.norm);
+  let mut had_symlink_release = false;
+  match removed_subdir {
+    RemovedSubdir::None => {}
+    RemovedSubdir::RealDir => manager.handle_directory_not_dir(&target.norm),
+    RemovedSubdir::FollowedSymlink(old_real) => {
+      had_symlink_release = true;
+      manager.release_followed_dir_symlink(owner_scope, owner_dir, &target.norm, &old_real);
+    }
+    RemovedSubdir::WaitingSymlink => {
+      manager.forget_waiting_entry(owner_scope, owner_dir, &target.norm);
+    }
+  }
+  if let Some(old_real) = release_old_followed {
+    had_symlink_release = true;
+    manager.release_followed_dir_symlink(owner_scope, owner_dir, &target.norm, &old_real);
+  }
+  if forget_waiting_symlink {
+    manager.forget_waiting_entry(owner_scope, owner_dir, &target.norm);
+  }
+  if had_symlink_release {
+    manager.run_cycle_gc_if_needed();
+  }
+
+  if let Some(real_path) = followed_dir_target {
+    let scan_new_subdir = manager
+      .attach_followed_dir_symlink(owner_dir, &target.norm, &real_path, entry.mtime, None, None)
+      .filter(|attach| attach.needs_scan)
+      .map(|attach| (attach.target_dir, true));
+    return PresentUpdate::Proceed { scan_new_subdir };
   }
 
   if need_record_new_dir {
     let added =
       manager.record_discovered_directory(&target.norm, entry.birthtime, entry.mtime, false);
     return PresentUpdate::Proceed {
-      scan_new_subdir: added,
+      scan_new_subdir: added.then(|| (target.norm.clone(), owner_is_external)),
     };
   }
 
   PresentUpdate::Proceed {
-    scan_new_subdir: false,
+    scan_new_subdir: None,
   }
 }
 
@@ -196,14 +278,15 @@ fn update_non_dir_entry(
   origin: EventOrigin,
 ) -> NonDirUpdate {
   let mut proceed = true;
-  let mut was_dir_now_file = false;
   let followed_dir_symlink = entry.is_symlink
     && follow_symlinks
     && dw.directories.contains(&target.norm)
     && entry.effective_dir;
-  if !followed_dir_symlink && dw.remove_subdir(&target.norm) {
-    was_dir_now_file = true;
-  }
+  let removed_subdir = if !followed_dir_symlink {
+    dw.remove_subdir_classified(&target.norm)
+  } else {
+    RemovedSubdir::None
+  };
   if !followed_dir_symlink {
     if !is_watched_path && !matches!(origin, EventOrigin::Scan) {
       let initial = dw.scan().is_initial();
@@ -232,6 +315,6 @@ fn update_non_dir_entry(
   }
   NonDirUpdate {
     proceed,
-    was_dir_now_file,
+    removed_subdir,
   }
 }
