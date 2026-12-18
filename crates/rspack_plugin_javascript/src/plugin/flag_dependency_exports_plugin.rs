@@ -7,7 +7,7 @@ use rspack_core::{
   EvaluatedInlinableValue, ExportInfo, ExportInfoData, ExportNameOrSpec, ExportProvided,
   ExportsInfo, ExportsInfoArtifact, ExportsInfoData, ExportsOfExportsSpec, ExportsSpec,
   GetTargetResult, Logger, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection,
-  ModuleIdentifier, Nullable, Plugin, SideEffectsStateArtifact, get_target,
+  ModuleIdentifier, Nullable, Plugin, SideEffectsStateArtifact, get_target_fresh,
   incremental::{self, IncrementalPasses},
 };
 use rspack_error::Result;
@@ -757,13 +757,7 @@ fn find_target_exports_info(
   export_info: &ExportInfoData,
 ) -> (Option<ExportsInfo>, Option<ModuleIdentifier>) {
   // Recalculate target exportsInfo
-  let target = get_target(
-    export_info,
-    mg,
-    exports_info_artifact,
-    &|_| true,
-    &mut Default::default(),
-  );
+  let target = get_target_fresh(export_info, mg, exports_info_artifact, &|_| true);
 
   let mut target_exports_info = None;
   let mut target_module = None;

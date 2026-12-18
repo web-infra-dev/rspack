@@ -32,7 +32,7 @@ use crate::{
   ModuleCodeTemplate, ModuleExecutorHandle, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer,
   ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory, RuntimeSpec,
   SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType, TypeReexportPresenceMode,
-  cache::Etag, dependencies_block::dependencies_block_update_hash, get_target,
+  cache::Etag, dependencies_block::dependencies_block_update_hash, get_target_fresh,
   value_cache_versions::ValueCacheVersions,
 };
 
@@ -1160,13 +1160,9 @@ fn get_exports_type_impl(
           if matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
             handle_default(default_object)
           } else {
-            let Some(GetTargetResult::Target(target)) = get_target(
-              export_info,
-              mg,
-              exports_info_artifact,
-              &|_| true,
-              &mut Default::default(),
-            ) else {
+            let Some(GetTargetResult::Target(target)) =
+              get_target_fresh(export_info, mg, exports_info_artifact, &|_| true)
+            else {
               return ExportsType::Dynamic;
             };
             if target

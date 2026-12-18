@@ -2,7 +2,7 @@ use rspack_intern::Atom;
 
 use crate::{
   ExportInfoData, ExportsInfoArtifact, ExportsInfoData, GetTargetResult, ModuleGraph,
-  ResolvedExportInfoTarget, get_target,
+  ResolvedExportInfoTarget, get_target_fresh,
 };
 
 pub fn is_this_free_export(
@@ -22,13 +22,9 @@ pub fn is_this_free_export(
   let resolve_filter = |target: &ResolvedExportInfoTarget| {
     mg.dependency_by_id(&target.dependency).forwards_this_free()
   };
-  let Some(GetTargetResult::Target(target)) = get_target(
-    export_info,
-    mg,
-    exports_info_artifact,
-    &resolve_filter,
-    &mut Default::default(),
-  ) else {
+  let Some(GetTargetResult::Target(target)) =
+    get_target_fresh(export_info, mg, exports_info_artifact, &resolve_filter)
+  else {
     return false;
   };
   if !resolve_filter(&target) {
