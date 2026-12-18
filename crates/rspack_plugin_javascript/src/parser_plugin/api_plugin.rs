@@ -478,14 +478,8 @@ pub(crate) fn import_meta_runtime_api_assign(
         parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::add_only(
           api.runtime_global,
         )));
-        concat_string!(
-          "({ ",
-          property,
-          ": ",
-          render_import_meta_runtime_api(parser, api)?,
-          " }).",
-          property
-        )
+        let value = render_import_meta_runtime_api(parser, api)?;
+        concat_string!("({ ", property, ": ", value, " }).", property)
       }
     } else {
       "({})".to_string()
