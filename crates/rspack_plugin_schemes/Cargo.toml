@@ -31,9 +31,6 @@ tokio        = { workspace = true }
 url          = { workspace = true }
 urlencoding  = { workspace = true }
 
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
-
 [lints]
 workspace = true
 
