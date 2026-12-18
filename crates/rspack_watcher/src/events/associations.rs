@@ -235,14 +235,14 @@ fn bubble_symlink_parents(
   mut raw: Option<&mut UniqueEvents>,
 ) {
   while let Some(sp) = queue.pop_front() {
-    for anc_path in sp.ancestors() {
-      let anc = normalize_dir_path(&InternedPath::from(anc_path));
-      if !visited.insert(anc.clone()) {
+    for ancestor_path in sp.ancestors() {
+      let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
+      if !visited.insert(ancestor.clone()) {
         continue;
       }
       if record_ancestor_dir_subs(
         manager,
-        &anc,
+        &ancestor,
         FsEventKind::Change,
         watch_event_time,
         dependencies,
@@ -252,13 +252,13 @@ fn bubble_symlink_parents(
       }
       record_ancestor_missing_subs(
         manager,
-        &anc,
+        &ancestor,
         FsEventKind::Change,
         dependencies,
         raw.as_deref_mut(),
         None,
       );
-      if let Some(dw) = manager.directories.get(&anc)
+      if let Some(dw) = manager.directories.get(&ancestor)
         && !dw.symlink_parents.is_empty()
       {
         for next_sp in &dw.symlink_parents {
