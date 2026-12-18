@@ -79,6 +79,9 @@ swc_next_ecma_parser   = { workspace = true }
 swc_next_ecma_semantic = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+turbo-persistence = { workspace = true, features = ["mmap"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
 turbo-persistence = { workspace = true }
 
 [dev-dependencies]

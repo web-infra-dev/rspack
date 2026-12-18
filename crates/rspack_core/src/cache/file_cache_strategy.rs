@@ -3,7 +3,6 @@ use std::{
   sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
-#[cfg(not(target_family = "wasm"))]
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use rspack_error::Result;
 use rspack_paths::{InternedPathSet, Utf8PathBuf};
@@ -58,7 +57,6 @@ impl WriteBatch<'_> {
       .chain(self.validator)
   }
 
-  #[cfg(not(target_family = "wasm"))]
   pub fn into_par_iter(self) -> impl ParallelIterator<Item = DatabaseWrite> {
     self
       .entries
