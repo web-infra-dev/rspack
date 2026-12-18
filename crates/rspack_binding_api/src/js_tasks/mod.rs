@@ -15,7 +15,7 @@ pub(crate) use dispatcher::{
 };
 use napi::bindgen_prelude::*;
 use rspack_napi::threadsafe_function::DynThreadsafeFunction;
-pub(crate) use task::{JsTask, LoaderTask};
+pub use task::JsTask;
 use tokio::sync::{oneshot, watch};
 
 use crate::js_helpers::{JsHelpers, register_worker_js_helpers};
@@ -100,14 +100,16 @@ pub(crate) fn spawn_import_loop() -> napi::Result<ImportLoopGuard> {
 pub fn subscribe_js_tasks(
   env: Env,
   owner_thread_id: u32,
-  #[napi(ts_arg_type = "(request: JsLoaderRunRequest) => Promise<JsLoaderRunResult>")]
-  runner: Function<Unknown<'static>, Unknown<'static>>,
+  #[napi(ts_arg_type = "(task: JsTask) => Promise<unknown>")] runner: Function<
+    Unknown<'static>,
+    Unknown<'static>,
+  >,
   helpers: JsHelpers<'_>,
 ) -> napi::Result<()> {
   // Separate WASI instances do not share the native task queue.
   if cfg!(target_family = "wasm") {
     return Err(napi::Error::from_reason(
-      "Rule.use.parallel requires the native Rspack binding; separate WASI instances do not share the JS task queue",
+      "JS task workers require the native Rspack binding; separate WASI instances do not share the JS task queue",
     ));
   }
   rspack_napi::runtime::ensure_runtime(&env)?;
@@ -117,7 +119,7 @@ pub fn subscribe_js_tasks(
       return Ok(());
     }
     let dispatcher = dispatcher_for_owner(owner_thread_id)
-      .ok_or_else(|| napi::Error::from_reason("Loader worker owner is unavailable"))?;
+      .ok_or_else(|| napi::Error::from_reason("JS task worker owner is unavailable"))?;
     let worker = unsafe { DynThreadsafeFunction::from_napi_value(env.raw(), runner.raw())? };
     if !dispatcher.register_worker() {
       return Err(napi::Error::from_reason("JS task queue is closed"));
