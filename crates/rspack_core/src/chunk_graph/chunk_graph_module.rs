@@ -73,7 +73,8 @@ impl ModuleId {
     }
     let mut json = Vec::with_capacity(self.as_str().len() + 2);
     simd_json::to_writer(&mut json, self.as_str()).expect("should serialize module id");
-    String::from_utf8(json).expect("module id should be valid UTF-8")
+    // SAFETY: `json` was empty and `simd_json` only wrote a valid UTF-8 JSON string.
+    unsafe { String::from_utf8_unchecked(json) }
   }
 
   pub fn as_number(&self) -> Option<u32> {
