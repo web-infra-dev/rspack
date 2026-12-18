@@ -231,6 +231,10 @@ pub trait InitFragmentRenderContext {
 
 #[cacheable_dyn]
 pub trait InitFragment: IntoAny + RspackHash + DynClone + Debug + Sync + Send {
+  fn is_unconditional_esm_import(&self) -> bool {
+    false
+  }
+
   /// getContent + getEndContent
   fn contents(
     self: Box<Self>,
@@ -310,6 +314,10 @@ pub fn render_init_fragments(
   for fragment in fragments {
     let key = fragment.key();
     if let Some(value) = keyed_fragments.get_mut(key) {
+      // An unconditional first import already determines the merged fragment.
+      if matches!(key, InitFragmentKey::ESMImport(_)) && value[0].is_unconditional_esm_import() {
+        continue;
+      }
       value.push(fragment);
     } else {
       keyed_fragments.insert(key.clone(), vec![fragment]);
@@ -686,6 +694,10 @@ impl ConditionalInitFragment {
 
 #[cacheable_dyn]
 impl InitFragment for ConditionalInitFragment {
+  fn is_unconditional_esm_import(&self) -> bool {
+    matches!(self.runtime_condition, RuntimeCondition::Boolean(true))
+  }
+
   fn contents(
     self: Box<Self>,
     context: &mut dyn InitFragmentRenderContext,

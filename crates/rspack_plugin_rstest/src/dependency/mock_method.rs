@@ -99,6 +99,10 @@ impl MockMethodDependency {
     self
   }
 
+  pub(crate) fn should_hoist(&self) -> bool {
+    self.hoist && MockMethodDependencyTemplate::get_hoist_flag(&self.method).is_some()
+  }
+
   fn hoist_id(&self, context: &str, module_identifier: ModuleIdentifier) -> String {
     let normalized = make_paths_relative(context, module_identifier.as_str());
     let mut hasher = FxHasher::default();

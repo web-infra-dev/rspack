@@ -1790,7 +1790,7 @@ impl NormalModuleFactoryResolveForScheme for NormalModuleFactoryResolveForScheme
     let (bail, new_resource_data) = self
       .function
       .call_with_promise(JsResolveForSchemeArgs {
-        resource_data: JsResourceData::new(resource_data, data.build_context.compiler_id),
+        resource_data: JsResourceData::new(resource_data, data.compiler_id()),
         scheme: scheme.to_string(),
       })
       .await?;
@@ -1847,7 +1847,7 @@ impl NormalModuleFactoryCreateModule for NormalModuleFactoryCreateModuleTap {
         raw_request: create_data.raw_request.clone(),
         resource_resolve_data: JsResourceData::new(
           create_data.resource_resolve_data(),
-          data.build_context.compiler_id,
+          data.compiler_id(),
         ),
         context: data.context.to_string(),
         match_resource: create_data.match_resource.clone(),

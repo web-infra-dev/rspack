@@ -147,7 +147,7 @@ async fn loader_cache_etag(
   for loader in loaders {
     let loader_build_dependencies_hash = build_dependencies_cache
       .build_dependencies_hash(
-        &context.file_system_info,
+        context.file_system_info(),
         &mut loader.loader().build_dependencies().iter(),
       )
       .await
@@ -252,8 +252,8 @@ pub(crate) async fn before_normal_chain(
   context: &mut LoaderContext<RunnerContext>,
 ) -> Result<LoaderCacheAction> {
   let (Some(loader_cache), Some(build_dependencies_cache)) = (
-    &context.context.loader_cache,
-    &context.context.loader_build_dependencies_cache,
+    context.context.loader_cache(),
+    context.context.loader_build_dependencies_cache(),
   ) else {
     return Ok(LoaderCacheAction::Disabled);
   };
@@ -295,7 +295,7 @@ pub(crate) async fn before_normal_chain(
   let entry = loader_cache.get::<LoaderCacheEntry>(cache_key.clone(), Some(etag.clone()));
   context
     .context
-    .loader_cache_counters
+    .loader_cache_counters()
     .record(if entry.is_some() {
       CacheRecord::Hit
     } else {
@@ -303,7 +303,7 @@ pub(crate) async fn before_normal_chain(
     });
   if let Some(entry) = entry
     && loader_cache_dependency_snapshot_is_valid(
-      &context.context.file_system_info,
+      context.context.file_system_info(),
       build_dependencies_cache,
       &entry.dependency_snapshot,
     )
@@ -324,7 +324,7 @@ pub(crate) async fn before_normal_chain(
       .and_then(|source_map| SourceMap::from_json(source_map).ok());
     context
       .context
-      .loader_cache_counters
+      .loader_cache_counters()
       .record(CacheRecord::Reuse);
     context.add_dependencies(&entry.dependency_snapshot.dependencies);
     context.parse_meta = entry.parse_meta.clone();
@@ -348,13 +348,15 @@ pub(crate) async fn after_normal_chain(
   state: &LoaderCacheMissState,
 ) {
   let (Some(loader_cache), Some(build_dependencies_cache)) = (
-    &context.context.loader_cache,
-    &context.context.loader_build_dependencies_cache,
+    context.context.loader_cache(),
+    context.context.loader_build_dependencies_cache(),
   ) else {
     return;
   };
-  if matches!(&context.context.options.cache, CacheOptions::Persistent(options) if options.readonly)
-    || !context.cacheable
+  if matches!(
+    &context.context.options().cache,
+    CacheOptions::Persistent(options) if options.readonly
+  ) || !context.cacheable
     || context.diagnostics.len() != state.diagnostics_len
     || has_assets_or_extras(context.context.module.build_info())
     || context.additional_data().is_some()
@@ -366,7 +368,7 @@ pub(crate) async fn after_normal_chain(
     return;
   }
   let Some(dependency_snapshot) = loader_cache_dependency_snapshot(
-    &context.context.file_system_info,
+    context.context.file_system_info(),
     build_dependencies_cache,
     context.added_dependencies(),
     state.start_time,
@@ -392,7 +394,7 @@ pub(crate) async fn after_normal_chain(
   };
   context
     .context
-    .loader_cache_counters
+    .loader_cache_counters()
     .record(CacheRecord::Store);
   loader_cache.store(
     state.cache_key.clone(),
