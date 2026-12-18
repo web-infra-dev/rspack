@@ -3,24 +3,23 @@ mod prune;
 mod time_info;
 
 use std::sync::{
-  Arc, RwLock,
+  Arc, Mutex, MutexGuard,
   atomic::{AtomicBool, Ordering},
 };
 
-use dashmap::mapref::one::{Ref, RefMut};
-use rspack_paths::{
-  InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet, Utf8Path as Path,
-};
-use rspack_util::fx_hash::{FxHashMap, FxHashSet};
+use rspack_paths::{InternedPath, InternedPathSet, Utf8Path as Path};
+use rspack_util::fx_hash::FxHashSet;
 
+#[cfg(feature = "testing")]
+use crate::graph::WatcherSubKind;
+#[cfg(feature = "testing")]
+use crate::paths::{TargetRef, normalize_dir_path};
 use crate::{
   EventBatch, FsEventKind, TimeInfoEntries,
-  directory_watcher::DirectoryWatcher,
+  graph::{DirGraph, SubId},
   ignored::IgnoredMatcher,
-  paths::{LogicalPath, TargetRef, normalize_dir_path, owner_path},
+  paths::LogicalPath,
 };
-#[cfg(feature = "testing")]
-use crate::{directory_watcher::WatcherSubKind, paths::os_dir_path};
 
 #[cfg(feature = "testing")]
 #[derive(Clone, Default)]
@@ -39,29 +38,25 @@ pub trait ContextLookup {
 
 pub(crate) struct FileAttachOutcome {
   pub dir: InternedPath,
+  pub sub_id: SubId,
   pub needs_initial_scan: bool,
   pub event_kind: Option<FsEventKind>,
 }
 
 pub(crate) struct DirAttachOutcome {
   pub norm: InternedPath,
+  pub sub_id: SubId,
   pub needs_initial_scan: bool,
   pub events: EventBatch,
   pub nested_subdirs: Vec<InternedPath>,
 }
 
-/// Owns the graph of per-directory `DirectoryWatcher` instances keyed by
-/// normalized directory path.
+/// Owns the single-threaded [`DirGraph`] of `DirNode`s and `Subscription` edges.
 ///
-/// Lock-order invariant: never hold two `DashMap` shard guards on `directories`
-/// simultaneously, and never hold a shard guard across an `.await` point.
+/// Lock-order invariant: never hold the `graph` mutex across an `.await` point.
 pub struct WatcherManager {
   pub(crate) file_link_owner: Option<crate::actor::WeakActorTx>,
-  pub(crate) links: Arc<crate::context_links::ContextLinks>,
-  pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
-  ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
-  pub(crate) absent_dws: InternedPathDashSet,
-  swept_absent_subtrees: InternedPathDashSet,
+  graph: Mutex<DirGraph>,
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
   pub(crate) closed: Arc<AtomicBool>,
@@ -77,129 +72,15 @@ impl WatcherManager {
   pub(crate) fn new(ignored: Arc<IgnoredMatcher>, follow_symlinks: bool) -> Self {
     Self {
       file_link_owner: None,
-      links: Default::default(),
-      directories: Arc::new(InternedPathDashMap::default()),
-      ancestor_dw_counts: RwLock::new(FxHashMap::default()),
-      absent_dws: InternedPathDashSet::default(),
-      swept_absent_subtrees: InternedPathDashSet::default(),
+      graph: Mutex::new(DirGraph::new(follow_symlinks)),
       ignored,
       follow_symlinks,
       closed: Arc::new(AtomicBool::new(false)),
     }
   }
 
-  fn record_ancestor_dw_insert(&self, norm: &InternedPath) {
-    let mut counts = self
-      .ancestor_dw_counts
-      .write()
-      .expect("ancestor_dw_counts poisoned");
-    for ancestor in norm.ancestors().skip(1) {
-      let key = normalize_dir_path(&InternedPath::from(ancestor));
-      *counts.entry(key).or_insert(0) += 1;
-    }
-  }
-
-  fn record_ancestor_dw_remove(&self, norm: &InternedPath) {
-    let mut counts = self
-      .ancestor_dw_counts
-      .write()
-      .expect("ancestor_dw_counts poisoned");
-    for ancestor in norm.ancestors().skip(1) {
-      let key = normalize_dir_path(&InternedPath::from(ancestor));
-      if let Some(count) = counts.get_mut(&key) {
-        *count = count.saturating_sub(1);
-        if *count == 0 {
-          counts.remove(&key);
-          self.swept_absent_subtrees.remove(&key);
-        }
-      }
-    }
-  }
-
-  pub(crate) fn watcher_mut(
-    &self,
-    norm: &InternedPath,
-  ) -> RefMut<'_, InternedPath, DirectoryWatcher> {
-    let mut inserted = false;
-    let guard = self.directories.entry(norm.clone()).or_insert_with(|| {
-      inserted = true;
-      DirectoryWatcher::new(norm.clone())
-    });
-    if inserted {
-      self.record_ancestor_dw_insert(norm);
-    }
-    guard
-  }
-
-  pub fn get(&self, path: &InternedPath) -> Option<Ref<'_, InternedPath, DirectoryWatcher>> {
-    self.directories.get(&normalize_dir_path(path))
-  }
-
-  #[inline(never)]
-  pub(super) fn mutate_and_prune(
-    &self,
-    key: &InternedPath,
-    update: &mut dyn FnMut(&mut DirectoryWatcher) -> bool,
-  ) {
-    if self
-      .directories
-      .remove_if_mut(key, |_, dw| update(dw))
-      .is_some()
-    {
-      self.record_ancestor_dw_remove(key);
-      if !self.has_descendant_dw(key) {
-        self.swept_absent_subtrees.remove(key);
-      }
-    }
-  }
-
-  pub(crate) fn update_watcher(
-    &self,
-    path: &InternedPath,
-    mut update: impl FnMut(&mut DirectoryWatcher),
-  ) {
-    let norm = normalize_dir_path(path);
-    self.mutate_and_prune(&norm, &mut |watcher| {
-      update(watcher);
-      watcher.is_unused()
-    });
-  }
-}
-
-impl WatcherManager {
-  #[cfg(feature = "testing")]
-  pub fn unwatch_file(&self, path: &InternedPath, kind: WatcherSubKind) {
-    let target = TargetRef::from_interned(path);
-    let logical = LogicalPath::new(path.clone());
-    if let Some(dir) = owner_path(path) {
-      self.update_watcher(&dir, |watcher| {
-        watcher
-          .entry_subscribers_mut()
-          .remove(target, kind, &logical)
-      });
-    }
-  }
-
-  #[cfg(feature = "testing")]
-  pub fn watch_directory(&self, dir: &InternedPath, start_time: u64) -> InternedPath {
-    let norm = normalize_dir_path(dir);
-    let logical = LogicalPath::new(dir.clone());
-    let mut watcher = self.watcher_mut(&norm);
-    watcher.dir_subscribers_mut().add(&logical, start_time);
-    watcher.set_nested_watching(true);
-    watcher.mark_exists_on_disk(os_dir_path(&norm).is_dir());
-    norm
-  }
-
-  #[cfg(feature = "testing")]
-  pub fn unwatch_directory(&self, dir: &InternedPath) {
-    let logical = LogicalPath::new(dir.clone());
-    self.update_watcher(dir, |watcher| {
-      watcher.dir_subscribers_mut().remove(&logical);
-      if !watcher.is_active_directory() {
-        watcher.set_nested_watching(false);
-      }
-    });
+  pub(crate) fn lock_graph(&self) -> MutexGuard<'_, DirGraph> {
+    self.graph.lock().expect("dir graph lock poisoned")
   }
 
   pub(crate) fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
@@ -212,15 +93,9 @@ impl WatcherManager {
 
   pub(crate) fn close(&self) {
     self.closed.store(true, Ordering::Release);
-    let keys: Vec<_> = self
-      .directories
-      .iter()
-      .map(|entry| entry.key().clone())
-      .collect();
-    for key in keys {
-      if let Some(mut dw) = self.directories.get_mut(&key) {
-        dw.scan_mut().cancel();
-      }
+    let mut graph = self.lock_graph();
+    for dw in graph.dirs.values_mut() {
+      dw.scan_mut().cancel();
     }
   }
 
@@ -228,124 +103,143 @@ impl WatcherManager {
     self.ignored.is_ignored(path.as_str()).await
   }
 
-  pub(crate) fn has_descendant_dw(&self, norm: &InternedPath) -> bool {
+  pub(crate) fn needs_initial_scan(&self, dir: &InternedPath) -> bool {
     self
-      .ancestor_dw_counts
-      .read()
-      .expect("ancestor_dw_counts poisoned")
-      .contains_key(norm)
-  }
-
-  pub(crate) fn collect_descendant_dws(&self, root: &InternedPath) -> Vec<InternedPath> {
-    if !self.has_descendant_dw(root) {
-      return Vec::new();
-    }
-    self
-      .directories
-      .iter()
-      .filter(|entry| entry.key() != root && entry.key().starts_with(root))
-      .map(|entry| entry.key().clone())
-      .collect()
-  }
-
-  // A newly created symlink may have been a missing target or an unresolved
-  // ancestor on the previous resolution, so it need not be a known hop.
-  pub(crate) fn file_link_subscribers(&self, path: &InternedPath) -> FxHashSet<LogicalPath> {
-    let mut files = FxHashSet::default();
-    if let Some(parent) = owner_path(path)
-      && let Some(dw) = self.get(&parent)
-    {
-      files.extend(dw.entry_subscribers().file_logical_paths(path));
-    }
-    let norm = normalize_dir_path(path);
-    let descendants = self.collect_descendant_dws(&norm);
-    for dir in std::iter::once(&norm).chain(&descendants) {
-      if let Some(dw) = self.directories.get(dir) {
-        files.extend(dw.entry_subscribers().all_file_logical_paths());
-      }
-    }
-    files
-  }
-
-  pub(crate) fn is_subtree_swept(&self, norm: &InternedPath) -> bool {
-    if self.swept_absent_subtrees.is_empty() {
-      return false;
-    }
-    norm.ancestors().any(|ancestor| {
-      self
-        .swept_absent_subtrees
-        .contains(&normalize_dir_path(&InternedPath::from(ancestor)))
-    })
-  }
-
-  pub(crate) fn mark_subtree_swept(&self, norm: &InternedPath) {
-    if self.directories.contains_key(norm) || self.has_descendant_dw(norm) {
-      self.swept_absent_subtrees.insert(norm.clone());
-    }
-  }
-
-  pub(crate) fn clear_swept_absent_ancestors(&self, path: &InternedPath) {
-    if self.swept_absent_subtrees.is_empty() {
-      return;
-    }
-    for ancestor in path.ancestors() {
-      self
-        .swept_absent_subtrees
-        .remove(&normalize_dir_path(&InternedPath::from(ancestor)));
-    }
-  }
-
-  pub(crate) fn parent_missing_logical_paths(&self, norm: &InternedPath) -> InternedPathSet {
-    owner_path(norm)
-      .and_then(|parent| self.directories.get(&parent))
-      .map_or_else(InternedPathSet::default, |dw| {
-        dw.entry_subscribers().missing_logical_paths(norm)
-      })
-  }
-
-  pub(crate) fn parent_has_missing_sub_for_logical(
-    &self,
-    norm: TargetRef<'_>,
-    logical_dir: &LogicalPath,
-  ) -> bool {
-    owner_path(norm.as_interned())
-      .and_then(|parent| self.directories.get(&parent))
-      .is_some_and(|dw| {
-        dw.entry_subscribers()
-          .has_missing_for_normalized_logical(norm, logical_dir)
-      })
-  }
-
-  // Walk `parent_context` without path-length heuristics (Windows `InternedPath`
-  // can keep `.\` spellings); track visited nodes on deep chains to break cycles.
-  pub(crate) fn min_ancestor_dir_start_time(&self, norm: &InternedPath) -> Option<u64> {
-    let (mut min_start, mut current, mut steps) = (None::<u64>, Some(norm.clone()), 0usize);
-    let mut visited: Option<InternedPathSet> = None;
-    while let Some(dir) = current {
-      let Some(dw) = self.directories.get(&dir) else {
-        break;
-      };
-      if steps >= 64 && !visited.get_or_insert_default().insert(dir) {
-        break;
-      }
-      if let Some(st) = dw.min_directory_start_time() {
-        min_start = Some(min_start.map_or(st, |prev| prev.min(st)));
-      }
-      current = dw.parent_context.clone();
-      steps += 1;
-    }
-    min_start
+      .lock_graph()
+      .get_dir(dir)
+      .is_some_and(|dw| dw.scan().needs_initial_scan())
   }
 
   pub(crate) fn active_nested_directories(&self) -> Vec<InternedPath> {
+    self.lock_graph().active_nested_directories()
+  }
+
+  pub(crate) fn symlink_file_aliases(&self, target: &InternedPath) -> Vec<InternedPath> {
+    self.lock_graph().symlink_file_aliases(target)
+  }
+
+  pub(crate) fn symlink_file_watch_dirs(&self) -> InternedPathSet {
+    self.lock_graph().symlink_file_watch_dirs()
+  }
+
+  pub(crate) fn file_link_subscribers(&self, path: &InternedPath) -> FxHashSet<LogicalPath> {
+    self.lock_graph().file_link_subscribers(path)
+  }
+
+  pub(crate) fn total_file_records(&self) -> usize {
     self
-      .directories
-      .iter()
-      .filter(|entry| {
-        entry.nested_watching && entry.exists_on_disk && !entry.has_explicit_directory_sub()
+      .lock_graph()
+      .dirs
+      .values()
+      .map(|dw| dw.files.len())
+      .sum()
+  }
+
+  #[cfg(feature = "testing")]
+  pub(crate) fn dir_count(&self) -> usize {
+    self.lock_graph().dirs.len()
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn dir_count_for_testing(&self) -> usize {
+    self.dir_count()
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn sub_count(&self) -> usize {
+    self.lock_graph().subs.len()
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn contains_dir(&self, path: &InternedPath) -> bool {
+    self.lock_graph().contains_dir(path)
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn is_nested_watching(&self, path: &InternedPath) -> bool {
+    self
+      .lock_graph()
+      .get_dir(path)
+      .is_some_and(|dw| dw.nested_watching)
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn has_parent_guard(&self, path: &InternedPath) -> bool {
+    self
+      .lock_graph()
+      .get_dir(path)
+      .is_some_and(|dw| dw.parent_guard.is_some())
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn is_absent_dir(&self, path: &InternedPath) -> bool {
+    let graph = self.lock_graph();
+    graph
+      .get_dir_id(path)
+      .is_some_and(|id| graph.absent_dirs.contains(&id))
+  }
+
+  #[cfg(feature = "testing")]
+  pub(crate) fn context_index_len(&self) -> usize {
+    self
+      .lock_graph()
+      .dirs
+      .values()
+      .map(|dw| dw.context_files.len() + dw.directories.len())
+      .sum()
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn unwatch_file(&self, path: &InternedPath, kind: WatcherSubKind) {
+    let kind = crate::graph::ExternalEntryKind::from(kind);
+    let logical = LogicalPath::new(path.clone());
+    if let Some(dir) = crate::paths::owner_path(path) {
+      let mut graph = self.lock_graph();
+      let sub_id = graph.get_dir(&dir).and_then(|dw| {
+        dw.entry_subs.get(path)?.iter().copied().find(|&id| {
+          graph.subs.get(id).is_some_and(|s| {
+            !s.closed
+              && matches!(
+                &s.consumer,
+                crate::graph::SubConsumer::ExternalEntry { kind: k, logical: l }
+                if *k == kind && l == &logical
+              )
+          })
+        })
+      });
+      if let Some(id) = sub_id {
+        graph.close_sub(id);
+      }
+    }
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn watch_directory(&self, dir: &InternedPath, start_time: u64) -> InternedPath {
+    let norm = normalize_dir_path(dir);
+    let logical = LogicalPath::new(dir.clone());
+    let target = TargetRef::from_interned(&norm);
+    self.attach_directory(target, &logical, start_time);
+    norm
+  }
+
+  #[cfg(feature = "testing")]
+  pub fn unwatch_directory(&self, dir: &InternedPath) {
+    let logical = LogicalPath::new(dir.clone());
+    let mut graph = self.lock_graph();
+    let sub_id = graph.get_dir(dir).and_then(|dw| {
+      dw.self_subs.iter().copied().find(|&id| {
+        graph.subs.get(id).is_some_and(|s| {
+          !s.closed
+            && matches!(
+              &s.consumer,
+              crate::graph::SubConsumer::ExternalDir { logical: l } if l == &logical
+            )
+        })
       })
-      .map(|entry| entry.key().clone())
-      .collect()
+    });
+    if let Some(id) = sub_id {
+      graph.close_sub(id);
+    }
   }
 
   #[cfg(feature = "testing")]
@@ -358,7 +252,7 @@ impl WatcherManager {
     let target = TargetRef::from_interned(path);
     let logical = LogicalPath::new(path.clone());
     self
-      .attach_file(target, kind, &logical, start_time)
+      .attach_file(target, kind.into(), &logical, start_time)
       .map(|o| o.dir)
   }
 }
@@ -366,18 +260,22 @@ impl WatcherManager {
 #[cfg(feature = "testing")]
 impl ContextLookup for WatcherManager {
   fn subscriptions(&self, path: &InternedPath) -> DirectorySubscriptions {
-    self
-      .get(path)
-      .map_or_else(Default::default, |watcher| DirectorySubscriptions {
-        explicit: watcher.has_explicit_directory_sub(),
-        parent: watcher.parent_context.clone(),
+    let graph = self.lock_graph();
+    graph
+      .get_dir(path)
+      .map_or_else(Default::default, |dw| DirectorySubscriptions {
+        explicit: dw.has_explicit_directory_sub(&graph.subs),
+        parent: dw
+          .parent_context_dir(&graph.subs)
+          .and_then(|pid| graph.dirs.get(pid))
+          .map(|p| p.path.clone()),
       })
   }
 
   fn logical_directories(&self, path: &InternedPath) -> Vec<InternedPath> {
-    self.get(path).map_or_else(Vec::new, |watcher| {
-      watcher
-        .logical_directories()
+    let graph = self.lock_graph();
+    graph.get_dir(path).map_or_else(Vec::new, |dw| {
+      dw.logical_directories(&graph.subs)
         .into_iter()
         .map(LogicalPath::into_interned)
         .collect()

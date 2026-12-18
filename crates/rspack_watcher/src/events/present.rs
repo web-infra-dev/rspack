@@ -1,10 +1,11 @@
 use std::{sync::Arc, time::SystemTime};
 
 use rspack_util::time::current_time;
+use slotmap::SlotMap;
 
 use super::{EventOrigin, EventTarget};
 use crate::{
-  directory_watcher::DirectoryWatcher,
+  graph::{DirGraph, DirNode, SubId, Subscription},
   time::{ReportedBaseline, mtime_accuracy, mtime_to_millis},
   watcher_manager::WatcherManager,
 };
@@ -52,12 +53,12 @@ pub(super) fn update_present_entry(
   origin: EventOrigin,
   appeared: bool,
 ) -> PresentUpdate {
+  let mut graph = manager.lock_graph();
   let Some(owner_dir) = target.owner.as_ref() else {
     if entry.is_dir
-      && manager
-        .directories
-        .get(&target.norm)
-        .is_some_and(|dw| dw.has_explicit_directory_sub())
+      && graph
+        .get_dir(&target.norm)
+        .is_some_and(|dw| dw.has_explicit_directory_sub(&graph.subs))
       && let Some(current_mtime) = entry.mtime
     {
       mtime_accuracy(current_mtime);
@@ -68,10 +69,9 @@ pub(super) fn update_present_entry(
   };
 
   let already_explicit_dir = entry.is_dir
-    && manager
-      .directories
-      .get(&target.norm)
-      .is_some_and(|dw| dw.has_explicit_directory_sub());
+    && graph
+      .get_dir(&target.norm)
+      .is_some_and(|dw| dw.has_explicit_directory_sub(&graph.subs));
   if already_explicit_dir && let Some(current_mtime) = entry.mtime {
     mtime_accuracy(current_mtime);
   }
@@ -79,10 +79,14 @@ pub(super) fn update_present_entry(
   let mut was_dir_now_file = false;
   let mut need_record_new_dir = false;
   let mut should_proceed = true;
+  let mut closed_subs = Vec::new();
+  let follow_symlinks = graph.follow_symlinks;
 
-  if let Some(mut dw) = manager.directories.get_mut(owner_dir) {
+  if let Some(owner_id) = graph.get_dir_id(owner_dir) {
+    let DirGraph { dirs, subs, .. } = &mut *graph;
+    let dw = &mut dirs[owner_id];
     if let EventOrigin::Linked(mtime) = origin {
-      return if entry.is_symlink && dw.record_target_event(target.path, mtime) {
+      return if entry.is_symlink && dw.record_symlink_target_event(target.path, mtime) {
         PresentUpdate::Proceed {
           scan_new_subdir: false,
         }
@@ -90,7 +94,7 @@ pub(super) fn update_present_entry(
         PresentUpdate::Skip
       };
     }
-    let is_watched_path = dw.entry_subscribers().has_file_or_missing(target.path);
+    let is_watched_path = dw.has_entry_sub(subs, target.path);
     let is_nested = dw.nested_watching;
     if entry.is_dir
       && (is_watched_path || is_nested)
@@ -100,43 +104,65 @@ pub(super) fn update_present_entry(
     }
 
     if is_watched_path && !matches!(origin, EventOrigin::Scan) {
-      should_proceed = dedup_watched_entry(&mut dw, target, entry, appeared);
+      should_proceed = dedup_watched_entry(dw, subs, target, entry, appeared);
     }
 
     if should_proceed {
       if !entry.is_dir {
         let non_dir = update_non_dir_entry(
-          &mut dw,
+          dw,
+          subs,
           target,
           entry,
-          manager.follow_symlinks,
+          follow_symlinks,
           is_watched_path,
           origin,
+          &mut closed_subs,
         );
         should_proceed = non_dir.proceed;
         was_dir_now_file = non_dir.was_dir_now_file;
-      } else if !dw.directories.contains(&target.norm) && !already_explicit_dir {
+      } else if !dw.directories.contains_key(&target.norm) && !already_explicit_dir {
         if is_nested {
           need_record_new_dir = true;
         } else {
-          dw.set_directory(&target.norm, entry.birthtime, entry.mtime, false);
+          dw.set_directory(
+            &target.norm,
+            entry.birthtime,
+            entry.mtime,
+            false,
+            is_watched_path,
+          );
           dw.scan_mut().record_live_update(&target.norm);
         }
       }
     }
   }
+  graph.close_subs(closed_subs);
 
   if !should_proceed {
     return PresentUpdate::Skip;
   }
 
   if was_dir_now_file {
-    manager.handle_directory_not_dir(&target.norm);
+    graph.clear_directory_tree(&target.norm, false);
   }
 
-  if need_record_new_dir {
-    let added =
-      manager.record_discovered_directory(&target.norm, entry.birthtime, entry.mtime, false);
+  if need_record_new_dir && let Some(owner_id) = graph.get_dir_id(owner_dir) {
+    let has_entry_sub = {
+      let DirGraph { dirs, subs, .. } = &*graph;
+      dirs[owner_id].has_entry_sub(subs, &target.norm)
+    };
+    let added = graph.dirs[owner_id].set_directory(
+      &target.norm,
+      entry.birthtime,
+      entry.mtime,
+      false,
+      has_entry_sub,
+    );
+    graph.dirs[owner_id]
+      .scan_mut()
+      .record_live_update(&target.norm);
+    graph.attach_nested_child(owner_id, &target.norm, 0);
     return PresentUpdate::Proceed {
       scan_new_subdir: added,
     };
@@ -150,7 +176,8 @@ pub(super) fn update_present_entry(
 /// Watched file/missing deduplication and baseline advance.
 /// Returns `false` when the event is an aged duplicate of the already-reported baseline.
 fn dedup_watched_entry(
-  dw: &mut DirectoryWatcher,
+  dw: &mut DirNode,
+  subs: &SlotMap<SubId, Subscription>,
   target: &EventTarget<'_>,
   entry: &PresentEntry,
   appeared: bool,
@@ -170,7 +197,7 @@ fn dedup_watched_entry(
     .get(target.path)
     .map_or(ReportedBaseline::Unknown, |rec| rec.reported);
   let scanned_file_baseline = !entry.is_dir
-    && !(appeared && !dw.entry_subscribers().has_file(target.path))
+    && !(appeared && !dw.has_file(subs, target.path))
     && dw
       .files
       .get(target.path)
@@ -187,21 +214,24 @@ fn dedup_watched_entry(
   true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update_non_dir_entry(
-  dw: &mut DirectoryWatcher,
+  dw: &mut DirNode,
+  subs: &SlotMap<SubId, Subscription>,
   target: &EventTarget<'_>,
   entry: &PresentEntry,
   follow_symlinks: bool,
   is_watched_path: bool,
   origin: EventOrigin,
+  closed_subs: &mut Vec<SubId>,
 ) -> NonDirUpdate {
   let mut proceed = true;
   let mut was_dir_now_file = false;
   let followed_dir_symlink = entry.is_symlink
     && follow_symlinks
-    && dw.directories.contains(&target.norm)
+    && dw.directories.contains_key(&target.norm)
     && entry.effective_dir;
-  if !followed_dir_symlink && dw.remove_subdir(&target.norm) {
+  if !followed_dir_symlink && dw.remove_subdir(&target.norm, closed_subs) {
     was_dir_now_file = true;
   }
   if !followed_dir_symlink {
@@ -225,7 +255,7 @@ fn update_non_dir_entry(
   // Keep symlink target mtime up to date if this is an explicit directory symlink.
   if proceed
     && !is_watched_path
-    && dw.has_parent_watch_target(&target.norm)
+    && dw.has_parent_guard_for(subs, &target.norm)
     && let Some(current_mtime) = entry.mtime
   {
     dw.set_file_time(&target.norm, current_mtime, false, false);

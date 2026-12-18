@@ -88,8 +88,12 @@ impl<'a> ActiveScanGuard<'a> {
 
 impl Drop for ActiveScanGuard<'_> {
   fn drop(&mut self) {
+    if self.active.is_empty() {
+      return;
+    }
+    let mut graph = self.manager.lock_graph();
     for (dir, scan_id) in self.active.drain() {
-      if let Some(mut dw) = self.manager.directories.get_mut(&dir) {
+      if let Some(dw) = graph.get_dir_mut(&dir) {
         dw.scan_mut().finish(scan_id, false);
       }
     }
@@ -152,7 +156,7 @@ impl<'a> ScanRunner<'a> {
   }
 }
 
-/// Scans a single `DirectoryWatcher` autonomously via single-level `read_dir` +
+/// Scans a single `DirNode` autonomously via single-level `read_dir` +
 /// `lstat`, matching Watchpack's `doScan(initial)` state machine.
 #[cfg(feature = "testing")]
 #[inline(never)]
@@ -235,8 +239,8 @@ impl<'a> TreeScanner<'a> {
   fn is_nested_active(&self, dir: &InternedPath) -> bool {
     self
       .manager
-      .directories
-      .get(dir)
+      .lock_graph()
+      .get_dir(dir)
       .is_some_and(|dw| dw.nested_watching)
   }
 
@@ -255,11 +259,14 @@ impl<'a> TreeScanner<'a> {
     if dirs.is_empty() || self.manager.is_closed() {
       return;
     }
-    let present_dirs: Vec<InternedPath> = dirs
-      .iter()
-      .filter(|dir| self.manager.directories.contains_key(*dir))
-      .cloned()
-      .collect();
+    let present_dirs: Vec<InternedPath> = {
+      let graph = self.manager.lock_graph();
+      dirs
+        .iter()
+        .filter(|dir| graph.contains_dir(dir))
+        .cloned()
+        .collect()
+    };
     if !present_dirs.is_empty() && !self.manager.is_closed() {
       hook.watch_dirs(&present_dirs);
     }

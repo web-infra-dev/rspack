@@ -9,6 +9,7 @@ use super::{
 use crate::{
   FsEvent, FsEventKind, ResolvedEvents,
   analyzer::Analyzer,
+  graph::DirGraph,
   paths::{LogicalPath, normalize_dir_path, os_dir_path},
   time::ReportedBaseline,
   watcher_manager::WatcherManager,
@@ -33,22 +34,22 @@ struct RemoveAccumulator {
 
 impl RemoveAccumulator {
   fn collect_direct(
-    manager: &WatcherManager,
+    graph: &DirGraph,
     target: &EventTarget<'_>,
     direct_logical_deps: Vec<LogicalPath>,
     initial_missing: bool,
   ) -> Self {
     let mut acc = Self::default();
     let parent_missing_logicals = if initial_missing {
-      manager.parent_missing_logical_paths(&target.norm)
+      graph.parent_missing_logical_paths(&target.norm)
     } else {
       InternedPathSet::default()
     };
 
-    if let Some(dw) = manager.directories.get(&target.norm)
-      && dw.has_explicit_directory_sub()
+    if let Some(dw) = graph.get_dir(&target.norm)
+      && dw.has_explicit_directory_sub(&graph.subs)
     {
-      for logical in dw.logical_directories() {
+      for logical in dw.logical_directories(&graph.subs) {
         if initial_missing && parent_missing_logicals.contains(&logical.normalized_dir()) {
           continue;
         }
@@ -120,21 +121,25 @@ pub(super) fn handle_remove_event(
   retargeted_links: &[LogicalPath],
   options: RemoveOptions,
 ) -> Option<ResolvedEvents> {
-  let mut direct_logical_deps = clear_removed_target(manager, target, options);
-  // A retargeted link already reported a change. Its absent target should
-  // only notify ancestors if another subscription needs the initial removal.
-  if !retargeted_links.is_empty() {
-    direct_logical_deps.retain(|dep| !retargeted_links.contains(dep));
-  }
-  let mut acc = RemoveAccumulator::collect_direct(
-    manager,
-    target,
-    direct_logical_deps,
-    options.initial_missing,
-  );
-  if retargeted_links.is_empty() || !acc.associated.is_empty() {
-    propagate_removed_ancestors(manager, analyzer, target, options.now, &mut acc);
-  }
+  let mut acc = {
+    let mut graph = manager.lock_graph();
+    let mut direct_logical_deps = clear_removed_target(&mut graph, target, options);
+    // A retargeted link already reported a change. Its absent target should
+    // only notify ancestors if another subscription needs the initial removal.
+    if !retargeted_links.is_empty() {
+      direct_logical_deps.retain(|dep| !retargeted_links.contains(dep));
+    }
+    let mut acc = RemoveAccumulator::collect_direct(
+      &graph,
+      target,
+      direct_logical_deps,
+      options.initial_missing,
+    );
+    if retargeted_links.is_empty() || !acc.associated.is_empty() {
+      propagate_removed_ancestors(&mut graph, analyzer, target, options.now, &mut acc);
+    }
+    acc
+  };
 
   if options.is_scan {
     analyzer.invalidate_path(target.path);
@@ -143,6 +148,7 @@ pub(super) fn handle_remove_event(
     }
   }
 
+  let _ = &mut acc;
   acc.into_resolved(target, options.initial_missing)
 }
 
@@ -151,22 +157,27 @@ pub(super) fn remove_ignored_file_parent(
   target: &EventTarget<'_>,
 ) -> Option<ResolvedEvents> {
   let mut files = Vec::new();
-  collect_removed_dir_file_subs(manager, &target.norm, &mut files);
-  manager.handle_directory_removed(&target.norm);
+  {
+    let mut graph = manager.lock_graph();
+    collect_removed_dir_file_subs(&mut graph, &target.norm, &mut files);
+    graph.clear_directory_tree(&target.norm, true);
+  }
   let mut acc = RemoveAccumulator::default();
   acc.record_removed_files(files);
   acc.into_resolved(target, false)
 }
 
 fn collect_removed_dir_file_subs(
-  manager: &WatcherManager,
+  graph: &mut DirGraph,
   dir: &InternedPath,
   out: &mut Vec<LogicalPath>,
 ) {
-  let Some(mut dw) = manager.directories.get_mut(dir) else {
+  let Some(dir_id) = graph.get_dir_id(dir) else {
     return;
   };
-  let file_subs = dw.entry_subscribers().collect_file_subscribers();
+  let DirGraph { dirs, subs, .. } = graph;
+  let dw = &mut dirs[dir_id];
+  let file_subs = dw.collect_file_subscribers(subs);
   for (file_path, logicals) in file_subs {
     let was_present = dw
       .files
@@ -180,22 +191,22 @@ fn collect_removed_dir_file_subs(
 }
 
 fn collect_removed_subtree_file_subs(
-  manager: &WatcherManager,
+  graph: &mut DirGraph,
   root: &InternedPath,
   include_root: bool,
   descendants: &[InternedPath],
   out: &mut Vec<LogicalPath>,
 ) {
   if include_root {
-    collect_removed_dir_file_subs(manager, root, out);
+    collect_removed_dir_file_subs(graph, root, out);
   }
   for dw_key in descendants {
-    collect_removed_dir_file_subs(manager, dw_key, out);
+    collect_removed_dir_file_subs(graph, dw_key, out);
   }
 }
 
 fn clear_removed_target(
-  manager: &WatcherManager,
+  graph: &mut DirGraph,
   target: &EventTarget<'_>,
   options: RemoveOptions,
 ) -> Vec<LogicalPath> {
@@ -203,9 +214,14 @@ fn clear_removed_target(
   let mut was_dir = false;
   let mut direct_logical_deps = Vec::new();
 
-  if let Some(owner_dir) = target.owner.as_ref() {
-    manager.update_watcher(owner_dir, |dw| {
-      was_dir = dw.directories.contains(&target.norm);
+  if let Some(owner_dir) = target.owner.as_ref()
+    && let Some(owner_id) = graph.get_dir_id(owner_dir)
+  {
+    let mut closed = Vec::new();
+    {
+      let DirGraph { dirs, subs, .. } = graph;
+      let dw = &mut dirs[owner_id];
+      was_dir = dw.directories.contains_key(&target.norm);
       was_file = dw.context_files.contains(target.path)
         || dw
           .files
@@ -217,17 +233,15 @@ fn clear_removed_target(
           .files
           .get(target.path)
           .is_some_and(|rec| rec.time.is_none() && rec.reported == ReportedBaseline::Absent);
-      let is_file_or_missing = dw.entry_subscribers().has_file_or_missing(target.path);
+      let is_file_or_missing = dw.has_entry_sub(subs, target.path);
       direct_logical_deps = if options.initial_missing {
-        dw.entry_subscribers()
-          .initial_missing_logical_paths(target.path)
+        dw.initial_missing_logical_paths(subs, target.path)
       } else if already_reported_absent {
         Vec::new()
       } else {
-        dw.entry_subscribers()
-          .file_or_missing_logical_paths(target.path, true, true)
+        dw.file_or_missing_logical_paths(subs, target.path, true, true)
       };
-      dw.set_missing(target.path, options.initial_missing);
+      dw.set_missing(target.path, options.initial_missing, &mut closed);
       if !options.is_scan {
         dw.scan_mut().record_live_update(target.path);
         dw.scan_mut().record_live_update(&target.norm);
@@ -238,27 +252,24 @@ fn clear_removed_target(
       if !options.is_scan {
         dw.mark_watch_event(options.now);
       }
-    });
+    }
+    graph.close_subs(closed);
+    graph.teardown_if_unreferenced(owner_id);
   }
 
-  let target_is_dir = was_dir || manager.directories.contains_key(&target.norm);
-  let sweep_target = (target_is_dir || (!was_file && manager.has_descendant_dw(&target.norm)))
-    && !manager.is_subtree_swept(&target.norm);
+  let target_is_dir = was_dir || graph.contains_dir(&target.norm);
+  let sweep_target = (target_is_dir || (!was_file && graph.has_descendant_dir(&target.norm)))
+    && !graph.is_subtree_swept(&target.norm);
   if sweep_target {
-    // Publish before sweeping so any concurrent scan commit on a recreated
-    // descendant invalidates this marker rather than being overwritten by it.
-    manager.mark_subtree_swept(&target.norm);
+    graph.mark_subtree_swept(&target.norm);
     let affected_dws = if !was_file {
-      manager.collect_descendant_dws(&target.norm)
+      graph.collect_descendant_dirs(&target.norm)
     } else {
       Vec::new()
     };
 
-    // Collect previously observed explicit file subscribers before clearing
-    // directory snapshots so nested sweeps (including `initial_missing` scans)
-    // do not erase `files` records without reporting removals.
     collect_removed_subtree_file_subs(
-      manager,
+      graph,
       &target.norm,
       target_is_dir,
       &affected_dws,
@@ -266,13 +277,11 @@ fn clear_removed_target(
     );
 
     if target_is_dir {
-      manager.handle_directory_removed(&target.norm);
+      graph.clear_directory_tree(&target.norm, true);
     }
 
-    // If an unwatched ancestor directory moved away (e.g. `parent` moved while
-    // only `parent/ctx` is watched), sweep descendant DWs cleanly.
     for dw_key in affected_dws {
-      manager.handle_directory_removed(&dw_key);
+      graph.clear_directory_tree(&dw_key, true);
     }
   }
 
@@ -282,7 +291,7 @@ fn clear_removed_target(
 /// Because `lstat(path)` failed, check ancestors on disk ONLY until we reach
 /// the first existing ancestor (then switch to pure in-memory propagation).
 fn propagate_removed_ancestors(
-  manager: &WatcherManager,
+  graph: &mut DirGraph,
   analyzer: &impl Analyzer,
   target: &EventTarget<'_>,
   now: u64,
@@ -296,25 +305,25 @@ fn propagate_removed_ancestors(
         checking_disk = false;
       } else {
         analyzer.invalidate_path(&ancestor);
-        if !manager.is_subtree_swept(&ancestor) {
-          manager.mark_subtree_swept(&ancestor);
-          let descendants = manager.collect_descendant_dws(&ancestor);
+        if !graph.is_subtree_swept(&ancestor) {
+          graph.mark_subtree_swept(&ancestor);
+          let descendants = graph.collect_descendant_dirs(&ancestor);
           let mut removed_files = Vec::new();
           collect_removed_subtree_file_subs(
-            manager,
+            graph,
             &ancestor,
             true,
             &descendants,
             &mut removed_files,
           );
           acc.record_removed_files(removed_files);
-          manager.handle_directory_removed(&ancestor);
+          graph.clear_directory_tree(&ancestor, true);
           for dw_key in descendants {
-            manager.handle_directory_removed(&dw_key);
+            graph.clear_directory_tree(&dw_key, true);
           }
         }
         record_ancestor_removal(
-          manager,
+          graph,
           &ancestor,
           &mut acc.associated,
           &mut acc.file_or_missing_deps,
@@ -323,6 +332,6 @@ fn propagate_removed_ancestors(
       }
     }
 
-    record_ancestor_change(manager, &ancestor, Some(now), &mut acc.associated);
+    record_ancestor_change(graph, &ancestor, Some(now), &mut acc.associated);
   }
 }

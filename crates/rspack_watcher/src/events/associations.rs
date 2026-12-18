@@ -2,6 +2,7 @@ use rspack_paths::{InternedPath, InternedPathSet};
 
 use crate::{
   EventBatch, FsEvent, FsEventKind,
+  graph::DirGraph,
   paths::{normalize_dir_path, owner_path},
   watcher_manager::WatcherManager,
 };
@@ -109,11 +110,12 @@ pub(super) fn collect_scanned_discoveries(
   recovered: &mut UniqueEvents,
   extra_associated: &mut EventBatch,
 ) {
+  let mut graph = manager.lock_graph();
   for ev in scanned {
     let norm = normalize_dir_path(&ev.path);
-    let is_dir = manager.directories.contains_key(&norm);
-    let assoc = collect_present_associations(
-      manager,
+    let is_dir = graph.contains_dir(&norm);
+    let assoc = collect_present_associations_in_graph(
+      &mut graph,
       &ev.path,
       &norm,
       PresentPathKind::from_is_dir(is_dir),
@@ -127,10 +129,22 @@ pub(super) fn collect_scanned_discoveries(
   }
 }
 
-/// Pure in-memory dependency lookup and `last_watch_event` bubbling for a
-/// path confirmed to exist on disk (`lstat` succeeded). ZERO syscalls!
 pub(super) fn collect_present_associations(
   manager: &WatcherManager,
+  path: &InternedPath,
+  norm: &InternedPath,
+  path_kind: PresentPathKind,
+  kind: FsEventKind,
+  watch_event_time: Option<u64>,
+) -> PresentAssociations {
+  let mut graph = manager.lock_graph();
+  collect_present_associations_in_graph(&mut graph, path, norm, path_kind, kind, watch_event_time)
+}
+
+/// Pure in-memory dependency lookup and `last_watch_event` bubbling for a
+/// path confirmed to exist on disk (`lstat` succeeded). ZERO syscalls!
+pub(super) fn collect_present_associations_in_graph(
+  graph: &mut DirGraph,
   path: &InternedPath,
   norm: &InternedPath,
   path_kind: PresentPathKind,
@@ -141,12 +155,14 @@ pub(super) fn collect_present_associations(
   let mut raw = UniqueEvents::default();
   let effective_dir = path_kind.effective_dir;
 
-  if effective_dir && let Some(mut dw) = manager.directories.get_mut(norm) {
+  if effective_dir && let Some(dir_id) = graph.get_dir_id(norm) {
+    let DirGraph { dirs, subs, .. } = graph;
+    let dw = &mut dirs[dir_id];
     if let Some(ts) = watch_event_time {
       dw.mark_watch_event(ts);
     }
-    if dw.has_explicit_directory_sub() {
-      for logical in dw.logical_directories() {
+    if dw.has_explicit_directory_sub(subs) {
+      for logical in dw.logical_directories(subs) {
         dependencies.push(FsEvent::new(logical.into_interned(), kind));
       }
       raw.push(FsEvent::new(path.clone(), kind));
@@ -154,13 +170,10 @@ pub(super) fn collect_present_associations(
   }
 
   if let Some(owner_dir) = owner_path(path)
-    && let Some(dw) = manager.directories.get(&owner_dir)
+    && let Some(dw) = graph.get_dir(&owner_dir)
   {
     let include_file = !(effective_dir && !path_kind.is_symlink);
-    for logical in dw
-      .entry_subscribers()
-      .file_or_missing_logical_paths(path, include_file, true)
-    {
+    for logical in dw.file_or_missing_logical_paths(&graph.subs, path, include_file, true) {
       let event = FsEvent::new(logical.into_interned(), kind);
       dependencies.push(event.clone());
       raw.push(event);
@@ -170,7 +183,7 @@ pub(super) fn collect_present_associations(
   for ancestor_path in path.ancestors().skip(1) {
     let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
     if record_ancestor_dir_subs(
-      manager,
+      graph,
       &ancestor,
       FsEventKind::Change,
       watch_event_time,
@@ -179,7 +192,7 @@ pub(super) fn collect_present_associations(
       raw.push(FsEvent::new(path.clone(), kind));
     }
     record_ancestor_missing_subs(
-      manager,
+      graph,
       &ancestor,
       FsEventKind::Change,
       &mut dependencies,
@@ -195,20 +208,20 @@ pub(super) fn collect_present_associations(
 }
 
 pub(super) fn record_ancestor_change(
-  manager: &WatcherManager,
+  graph: &mut DirGraph,
   ancestor: &InternedPath,
   watch_event_time: Option<u64>,
   dependencies: &mut UniqueEvents,
 ) {
   record_ancestor_dir_subs(
-    manager,
+    graph,
     ancestor,
     FsEventKind::Change,
     watch_event_time,
     dependencies,
   );
   record_ancestor_missing_subs(
-    manager,
+    graph,
     ancestor,
     FsEventKind::Change,
     dependencies,
@@ -218,14 +231,14 @@ pub(super) fn record_ancestor_change(
 }
 
 pub(super) fn record_ancestor_removal(
-  manager: &WatcherManager,
+  graph: &mut DirGraph,
   ancestor: &InternedPath,
   dependencies: &mut UniqueEvents,
   missing_deps: &mut InternedPathSet,
 ) {
-  record_ancestor_dir_subs(manager, ancestor, FsEventKind::Remove, None, dependencies);
+  record_ancestor_dir_subs(graph, ancestor, FsEventKind::Remove, None, dependencies);
   record_ancestor_missing_subs(
-    manager,
+    graph,
     ancestor,
     FsEventKind::Remove,
     dependencies,
@@ -235,31 +248,38 @@ pub(super) fn record_ancestor_removal(
 }
 
 fn record_ancestor_dir_subs(
-  manager: &WatcherManager,
+  graph: &mut DirGraph,
   ancestor: &InternedPath,
   kind: FsEventKind,
   watch_event_time: Option<u64>,
   dependencies: &mut UniqueEvents,
 ) -> bool {
-  let Some(mut dw) = manager.directories.get_mut(ancestor) else {
+  let Some(dir_id) = graph.get_dir_id(ancestor) else {
     return false;
   };
+  let DirGraph { dirs, subs, .. } = graph;
+  let dw = &mut dirs[dir_id];
   if let Some(now) = watch_event_time
-    && dw.is_active_directory()
+    && dw.is_active_directory(subs)
   {
     dw.mark_watch_event(now);
   }
-  if !dw.has_explicit_directory_sub() {
+  let has_explicit = dw.has_explicit_directory_sub(subs);
+  let has_missing_dir = dw.has_missing_dir_sub(subs);
+  if !has_explicit && !has_missing_dir {
     return false;
   }
-  for logical in dw.logical_directories() {
+  for logical in dw.logical_directories(subs) {
+    dependencies.push(FsEvent::new(logical.into_interned(), kind));
+  }
+  for logical in dw.missing_dir_logicals(subs) {
     dependencies.push(FsEvent::new(logical.into_interned(), kind));
   }
   true
 }
 
 fn record_ancestor_missing_subs(
-  manager: &WatcherManager,
+  graph: &DirGraph,
   ancestor: &InternedPath,
   kind: FsEventKind,
   dependencies: &mut UniqueEvents,
@@ -269,13 +289,10 @@ fn record_ancestor_missing_subs(
   let Some(ancestor_owner) = owner_path(ancestor) else {
     return;
   };
-  let Some(parent_dw) = manager.directories.get(&ancestor_owner) else {
+  let Some(parent_dw) = graph.get_dir(&ancestor_owner) else {
     return;
   };
-  for logical in parent_dw
-    .entry_subscribers()
-    .file_or_missing_logical_paths(ancestor, false, true)
-  {
+  for logical in parent_dw.file_or_missing_logical_paths(&graph.subs, ancestor, false, true) {
     let logical = logical.into_interned();
     if let Some(deps) = missing_deps.as_deref_mut() {
       deps.insert(logical.clone());
