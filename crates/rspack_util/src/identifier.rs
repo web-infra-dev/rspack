@@ -89,7 +89,10 @@ fn is_windows_absolute_path(path: &str) -> bool {
 }
 
 #[inline]
-fn relative_to_context_fast<'a>(context: &str, path: &'a str) -> Option<&'a str> {
+fn relative_to_context_fast_with_query<'a>(
+  context: &str,
+  path: &'a str,
+) -> Option<(&'a str, Option<&'a str>)> {
   // On Windows a leading slash can be root-relative and '\' is a separator.
   if !cfg!(unix) {
     return None;
@@ -99,48 +102,67 @@ fn relative_to_context_fast<'a>(context: &str, path: &'a str) -> Option<&'a str>
   if context.first() != Some(&b'/') || path_bytes.first() != Some(&b'/') {
     return None;
   }
-  let context_len = context
-    .iter()
-    .rposition(|&byte| byte != b'/')
-    .map_or(0, |index| index + 1);
+  let context_len = if context.last() == Some(&b'/') {
+    context
+      .iter()
+      .rposition(|&byte| byte != b'/')
+      .map_or(0, |index| index + 1)
+  } else {
+    context.len()
+  };
   let context = &context[..context_len];
   let rest = path_bytes.strip_prefix(context)?;
-  if rest.is_empty() {
-    return Some(&path[path_bytes.len()..]);
-  }
-  if rest.first() != Some(&b'/') {
+  // The first '?' starts the query even when it falls inside the matched prefix.
+  if memchr(b'?', context).is_some() {
     return None;
   }
-  let relative_start = path_bytes.len() - rest.len() + 1;
+  match rest {
+    [] => return Some(("", None)),
+    [b'?', ..] => return Some(("", Some(&path[context_len..]))),
+    [b'/', ..] => {}
+    _ => return None,
+  }
+  let relative_start = context_len + 1;
   if relative_start >= path_bytes.len() {
     return None;
   }
-  let relative_bytes = &path_bytes[relative_start..];
-  let mut segment_start = 0;
-  let mut index = 0;
-  while index <= relative_bytes.len() {
-    if index == relative_bytes.len() || relative_bytes[index] == b'/' {
-      let segment = &relative_bytes[segment_start..index];
+  let mut segment_start = relative_start;
+  let mut index = relative_start;
+  while index < path_bytes.len() {
+    let byte = path_bytes[index];
+    if byte == b'/' || byte == b'?' {
+      let segment = &path_bytes[segment_start..index];
       if segment.is_empty()
         || (segment.len() == 1 && segment[0] == b'.')
         || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
       {
         return None;
       }
+      if byte == b'?' {
+        return Some((&path[relative_start..index], Some(&path[index..])));
+      }
       segment_start = index + 1;
     }
     index += 1;
   }
-  Some(&path[relative_start..])
+  let segment = &path_bytes[segment_start..];
+  if segment.is_empty()
+    || (segment.len() == 1 && segment[0] == b'.')
+    || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
+  {
+    return None;
+  }
+  Some((&path[relative_start..], None))
 }
 
 #[inline]
 fn push_relative_path_to_request(rel: &str, out: &mut String) {
-  if rel.is_empty() {
+  let bytes = rel.as_bytes();
+  if bytes.is_empty() {
     out.push_str("./.");
-  } else if rel == ".." {
+  } else if bytes == b".." {
     out.push_str("../.");
-  } else if rel.starts_with("../") {
+  } else if bytes.len() >= 3 && bytes[0] == b'.' && bytes[1] == b'.' && bytes[2] == b'/' {
     out.push_str(rel);
   } else {
     out.push_str("./");
@@ -159,24 +181,26 @@ fn push_relative_path_to_request(rel: &str, out: &mut String) {
 /// - Query parts (for example `?foo`) are preserved and appended.
 /// - Non-absolute inputs are accepted and appended unchanged.
 pub fn push_absolute_to_request(context: &str, maybe_absolute_path: &str, out: &mut String) {
-  if maybe_absolute_path.starts_with('/')
-    && maybe_absolute_path.len() > 1
-    && maybe_absolute_path.ends_with('/')
-  {
-    out.push_str(maybe_absolute_path);
-    return;
-  }
-
-  if maybe_absolute_path.starts_with('/') {
-    let (maybe_absolute_resource, query_part) = split_at_query_mark(maybe_absolute_path);
-    let relative_resource = relative_to_context_fast(context, maybe_absolute_resource);
-    match relative_resource {
-      Some(relative_resource) => push_relative_path_to_request(relative_resource, out),
-      None => {
-        let tmp = Utf8Path::new(maybe_absolute_resource).relative(context);
-        push_relative_path_to_request(tmp.as_str(), out);
-      }
+  let path_bytes = maybe_absolute_path.as_bytes();
+  if path_bytes.first() == Some(&b'/') {
+    if path_bytes.len() > 1 && path_bytes.last() == Some(&b'/') {
+      out.push_str(maybe_absolute_path);
+      return;
     }
+
+    if let Some((relative_resource, query_part)) =
+      relative_to_context_fast_with_query(context, maybe_absolute_path)
+    {
+      push_relative_path_to_request(relative_resource, out);
+      if let Some(query_part) = query_part {
+        out.push_str(query_part);
+      }
+      return;
+    }
+
+    let (maybe_absolute_resource, query_part) = split_at_query_mark(maybe_absolute_path);
+    let tmp = Utf8Path::new(maybe_absolute_resource).relative(context);
+    push_relative_path_to_request(tmp.as_str(), out);
     if let Some(query_part) = query_part {
       out.push_str(query_part);
     }
