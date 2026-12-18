@@ -37,11 +37,34 @@ function defaultTargetFromRspackTargets(targets: Record<string, string>) {
   return result;
 }
 
+// Deep-copies plain objects and arrays and keeps every other value as is.
+// `structuredClone` is not used because it throws on values such as functions,
+// which must reach option validation to get its "JSON-serializable" error.
+function clonePlainData<T>(value: T, seen = new WeakMap<object, unknown>()): T {
+  if (typeof value !== 'object' || value === null) return value;
+  if (seen.has(value)) return seen.get(value) as T;
+  if (Array.isArray(value)) {
+    const copy: unknown[] = [];
+    seen.set(value, copy);
+    for (const item of value) copy.push(clonePlainData(item, seen));
+    return copy as T;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  const copy: Record<string, unknown> = Object.create(proto);
+  seen.set(value, copy);
+  for (const key of Object.keys(value)) {
+    copy[key] = clonePlainData((value as Record<string, unknown>)[key], seen);
+  }
+  return copy as T;
+}
+
 export const getSwcLoaderOptions: GetLoaderOptions = (o, composeOptions) => {
-  // Work on a shallow copy: the same options object can be shared by several
-  // rules, and resolving `collectTypeScriptInfo` a second time turns
-  // `exportedEnum: true` ('all') into 'const-only'.
-  const options = typeof o === 'object' && o !== null ? { ...o } : (o ?? {});
+  // Work on a deep copy: the same options object can be shared by several
+  // rules or compilers, and normalizing it in place leaks results between
+  // them (e.g. `exportedEnum: true` becomes 'const-only' on a second pass, or
+  // one compiler's default `jsc.target` is reused by another).
+  const options = clonePlainData(o ?? {});
   if (typeof options === 'object') {
     // enable `disableAllLints` by default to reduce performance overhead
     options.jsc ??= {};
