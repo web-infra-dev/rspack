@@ -255,11 +255,15 @@ pub(crate) fn spawn_entry_stat_job(
           },
           Err(_) => EntryStatOutcome::Missing {
             dir_missing: !os_dir_path(&dir_for_stat).is_dir(),
+            ignored: true,
           },
         }
       })
       .await
-      .unwrap_or(EntryStatOutcome::Missing { dir_missing: false });
+      .unwrap_or(EntryStatOutcome::Missing {
+        dir_missing: false,
+        ignored: true,
+      });
       reply(EntryStatCompleted {
         dir_id,
         entry_path,
@@ -281,7 +285,10 @@ pub(crate) fn spawn_entry_stat_job(
       )
     })
     .await
-    .unwrap_or(EntryStatOutcome::Missing { dir_missing: false });
+    .unwrap_or(EntryStatOutcome::Missing {
+      dir_missing: false,
+      ignored: false,
+    });
 
     if let EntryStatOutcome::Present {
       file_link,
@@ -330,6 +337,7 @@ fn stat_single_entry(
       Err(_) => {
         return EntryStatOutcome::Missing {
           dir_missing: !os_dir_path(dir_path).is_dir(),
+          ignored: false,
         };
       }
     }

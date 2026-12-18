@@ -10,7 +10,6 @@ pub(crate) struct ScanScheduler {
   max_concurrency: usize,
   in_flight: usize,
   queue: VecDeque<ScanRequest>,
-  #[cfg(feature = "testing")]
   auto_pump: bool,
   ignored: Arc<IgnoredMatcher>,
   follow_symlinks: bool,
@@ -27,7 +26,6 @@ impl ScanScheduler {
       max_concurrency: MAX_CONCURRENT_SCANS,
       in_flight: 0,
       queue: VecDeque::new(),
-      #[cfg(feature = "testing")]
       auto_pump: true,
       ignored,
       follow_symlinks,
@@ -35,7 +33,6 @@ impl ScanScheduler {
     }
   }
 
-  #[cfg(feature = "testing")]
   pub(crate) fn set_auto_pump(&mut self, auto_pump: bool) {
     self.auto_pump = auto_pump;
   }
@@ -45,12 +42,10 @@ impl ScanScheduler {
     self.max_concurrency = max.max(1);
   }
 
-  #[cfg(feature = "testing")]
   pub(crate) fn take_queued(&mut self) -> Vec<ScanRequest> {
     self.queue.drain(..).collect()
   }
 
-  #[cfg(feature = "testing")]
   pub(crate) fn is_auto_pump(&self) -> bool {
     self.auto_pump
   }
@@ -62,7 +57,6 @@ impl ScanScheduler {
 
   pub(crate) fn enqueue(&mut self, request: ScanRequest) {
     self.queue.push_back(request);
-    #[cfg(feature = "testing")]
     if !self.auto_pump {
       return;
     }

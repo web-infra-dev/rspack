@@ -113,6 +113,8 @@ impl WatcherEngine {
       && retained_rebinds.is_empty();
 
     if !self.ignored.is_async() || pure_removal {
+      let prev_auto_pump = self.scan_scheduler.is_auto_pump();
+      self.scan_scheduler.set_auto_pump(false);
       let mut resolver = self.follow_symlinks.then(LinkResolver::default);
       let mut added_missing_norms = FxHashSet::default();
       for logical in add_files {
@@ -144,6 +146,21 @@ impl WatcherEngine {
       self.suppress_masked_attach_removals(&added_missing_norms);
       self.finish_watch_removals(deferred_close);
       self.recover_absent_readable_dirs();
+      let queued = self.scan_scheduler.take_queued();
+      self.scan_scheduler.set_auto_pump(prev_auto_pump);
+      for mut req in queued {
+        if let Some(dw) = self.dirs.get_mut(req.dir_id) {
+          dw.scan.cancel();
+          if dw.scan.is_initial() {
+            req.mode = ScanMode::Initial;
+          }
+          req.scan_id = dw.scan.begin();
+          req.nested_watching = dw.nested_watching;
+          req.watched_entries = dw.watched_entry_paths();
+          req.real_chain = dw.real_chain.clone();
+          self.scan_scheduler.enqueue(req);
+        }
+      }
       let events = self.drain_dispatch();
       self.emit_resolved_if_any(events);
       self.waiting_watch_dones.push(done);

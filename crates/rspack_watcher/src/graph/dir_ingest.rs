@@ -42,7 +42,19 @@ impl DirNode {
     self.mark_watch_event(current_time());
 
     match outcome {
-      EntryStatOutcome::Missing { dir_missing } => {
+      EntryStatOutcome::Missing {
+        dir_missing,
+        ignored,
+      } => {
+        if ignored {
+          if dir_missing && self.exists {
+            self.on_directory_removed(true, events, effects);
+            effects.push(DirEffect::SweepMissingAncestors {
+              start: self.path.clone(),
+            });
+          }
+          return;
+        }
         let already_absent = self
           .files
           .get(entry_path)

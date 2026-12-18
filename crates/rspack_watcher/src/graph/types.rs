@@ -222,6 +222,7 @@ pub(crate) struct LiveStatFlags {
 pub(crate) enum EntryStatOutcome {
   Missing {
     dir_missing: bool,
+    ignored: bool,
   },
   Present {
     is_dir: bool,
