@@ -7,7 +7,7 @@ use rspack_sources::BoxSource;
 use super::{TaskContext, add::ModuleBuild, build::BuildTask};
 use crate::{
   BoxModule, BuildContext, Context, DependencyRef, FactorizeInfo, ImportPhase, ModuleFactory,
-  ModuleFactoryCreateData, ModuleIdentifier, ModuleLayer, NormalModule, Resolve,
+  ModuleFactoryCreateData, ModuleIdentifier, ModuleLayer, NormalModule, Resolve, SelfModule,
   compilation::build_module_graph::module_build_cache::ModuleBuildCache,
   dependency::DependencyType,
   utils::task_loop::{Task, TaskResult, TaskType},
@@ -151,7 +151,9 @@ impl FactorizationOutcome {
     if skip_side_effect_free_esm_import_side_effect_dependencies(&module, &data.dependencies) {
       return (Self::Deferred, None);
     }
-    let Some(scheduler) = scheduler.filter(|_| module.is::<NormalModule>()) else {
+    // SelfModule only links back to its issuer. All buildable module types
+    // must share the same claim, since factories can return the same ID.
+    let Some(scheduler) = scheduler.filter(|_| !module.is::<SelfModule>()) else {
       return (Self::Resolved(ModuleBuild::Unclaimed(module)), None);
     };
 
