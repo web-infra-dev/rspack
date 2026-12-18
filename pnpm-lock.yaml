@@ -596,8 +596,8 @@ catalogs:
       specifier: ^1.14.1
       version: 1.14.1
     watchpack:
-      specifier: 2.6.4
-      version: 2.6.4
+      specifier: 2.8.1
+      version: 2.8.1
     webpack-sources:
       specifier: 3.7.1
       version: 3.7.1
@@ -947,7 +947,7 @@ importers:
         version: 6.0.3
       watchpack:
         specifier: 'catalog:'
-        version: 2.6.4
+        version: 2.8.1
       webpack-sources:
         specifier: 'catalog:'
         version: 3.7.1(patch_hash=088e8c87509d422c2b5264a7a18661b16e56d5bb41a0e0c5dba854c5fab57323)
@@ -8071,8 +8071,8 @@ packages:
   wast-loader@1.14.1:
     resolution: {integrity: sha512-s35gffU7MzyA8nHZapVlYG6KlfSey4ZlZ1Xk//6wmXzogPAykqBMKWUWWBuzVSrrm8dWqNfzcPD0I3z167N72g==}
 
-  watchpack@2.6.4:
-    resolution: {integrity: sha512-5H3Tce2GfzWbcr9VnSqyak2whFaONw4BdmI5BDnMXold4qSlCFd64XaMQESRh2vkDKmdUkv6rUo17UvZ9f9nXw==}
+  watchpack@2.8.1:
+    resolution: {integrity: sha512-mZ6sbis7A4vftGDR/uoFvAveEMnang//rKk2WB0B34GtXt+p6yMS7lx23s7BozLpFRPlvHoLhjgI6CXns7w5Pg==}
     engines: {node: '>=10.13.0'}
 
   web-namespaces@2.0.1:
@@ -14968,7 +14968,7 @@ snapshots:
     dependencies:
       wabt: 1.0.0-nightly.20180421
 
-  watchpack@2.6.4:
+  watchpack@2.8.1:
     dependencies:
       graceful-fs: 4.2.11
 
