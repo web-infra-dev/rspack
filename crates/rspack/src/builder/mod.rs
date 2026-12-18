@@ -1451,6 +1451,13 @@ fn get_resolve_defaults(mode: Mode, target_properties: &TargetProperties, css: b
       },
     ),
     (
+      "bundle-url".into(),
+      Resolve {
+        prefer_relative: Some(true),
+        ..Default::default()
+      },
+    ),
+    (
       "worker".into(),
       Resolve {
         prefer_relative: Some(true),
@@ -1808,6 +1815,7 @@ impl ModuleOptionsBuilder {
           dynamic_import_prefetch: Some(JavascriptParserOrder::Disable),
           dynamic_import_fetch_priority: None,
           url: Some(JavascriptParserUrl::Enable),
+          url_bundle: Some(false),
           dynamic_url: Some(true),
           expr_context_critical: Some(true),
           unknown_context_critical: Some(true),
@@ -2206,6 +2214,11 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRuleBuilder> 
   }
 
   // Add URL dependency rules
+  let bundle_url_asset_exclude = if css {
+    r"\.(?:[cm]?js|css)$"
+  } else {
+    r"\.[cm]?js$"
+  };
   rules.extend(vec![
     ModuleRuleBuilder {
       matcher: ModuleRuleMatcher {
@@ -2225,6 +2238,46 @@ fn default_rules(async_web_assembly: bool, css: bool) -> Vec<ModuleRuleBuilder> 
           ..Default::default()
         },
         ModuleRuleBuilder {
+          effect: ModuleRuleEffect {
+            r#type: Some(ModuleType::AssetResource),
+            ..Default::default()
+          },
+          ..Default::default()
+        },
+      ]),
+      ..Default::default()
+    },
+    ModuleRuleBuilder {
+      matcher: ModuleRuleMatcher {
+        dependency: Some(RuleSetCondition::String("bundle-url".into())),
+        ..Default::default()
+      },
+      one_of: Some(vec![
+        ModuleRuleBuilder {
+          matcher: ModuleRuleMatcher {
+            scheme: Some(RuleSetCondition::String("data".into()).into()),
+            ..Default::default()
+          },
+          effect: ModuleRuleEffect {
+            r#type: Some(ModuleType::AssetInline),
+            ..Default::default()
+          },
+          ..Default::default()
+        },
+        ModuleRuleBuilder {
+          matcher: ModuleRuleMatcher {
+            test: Some(RuleSetCondition::Logical(Box::new(
+              RuleSetLogicalConditions::new(
+                None,
+                None,
+                Some(RuleSetCondition::Regexp(
+                  RspackRegex::new(bundle_url_asset_exclude)
+                    .expect("should initialize default bundle-url regex"),
+                )),
+              ),
+            ))),
+            ..Default::default()
+          },
           effect: ModuleRuleEffect {
             r#type: Some(ModuleType::AssetResource),
             ..Default::default()

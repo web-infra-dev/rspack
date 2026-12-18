@@ -2,6 +2,7 @@ use rspack_core::{
   ChunkUkey, Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
   RuntimeTemplate, impl_runtime_module, runtime_module_template,
 };
+use rspack_plugin_javascript::dependency::is_url_entry_chunk;
 
 use crate::{
   CreateScriptData, RuntimeModuleChunkWrapper, RuntimePlugin, define_runtime_module_templates,
@@ -59,7 +60,7 @@ impl RuntimeModule for LoadScriptRuntimeModule {
         }
         requirements
       },
-      weak: create_script_requirements.weak,
+      weak: entry_requirements.weak | create_script_requirements.weak,
       define: entry_requirements.define,
       ..Default::default()
     }
@@ -116,6 +117,8 @@ impl RuntimeModule for LoadScriptRuntimeModule {
         "_create_script": res.code,
         "_chunk_load_timeout": compilation.options.output.chunk_load_timeout.to_string(),
         "_fetch_priority": if with_fetch_priority { ", fetchPriority" } else { "" },
+        "_with_import_scripts": is_url_entry_chunk(compilation, &self.chunk_ukey),
+        "_with_create_script_url": self.with_create_script_url,
       })),
     )
   }

@@ -1402,6 +1402,12 @@ export type JavascriptParserOptions = {
   url?: 'relative' | 'new-url-relative' | boolean;
 
   /**
+   * Bundle targets referenced by `new URL()` using the `bundle-url` dependency category instead of forcing asset modules.
+   * @default false
+   */
+  urlBundle?: boolean;
+
+  /**
    * Enable parsing of dynamic requests in new URL().
    * @default true
    */

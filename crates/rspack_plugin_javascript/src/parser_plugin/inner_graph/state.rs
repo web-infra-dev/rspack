@@ -201,6 +201,6 @@ impl InnerGraphState {
 pub(crate) enum InnerGraphUsageOperation {
   PureExpression(usize),
   ESMImportSpecifier(usize),
-  URLDependency(usize),
+  URLDependency(DependencyId),
   ImportDependency(DependencyId),
 }
