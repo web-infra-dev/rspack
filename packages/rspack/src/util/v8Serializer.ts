@@ -1,10 +1,6 @@
-import { createRequire } from 'node:module';
 import { memoize } from './memoize';
 
-export const getV8 = memoize((): typeof import('node:v8') => {
-  const require = createRequire(import.meta.url);
-  return require('node:v8');
-});
+export const getV8 = memoize(() => process.getBuiltinModule('node:v8'));
 
 export const serializeV8Buffer = (value: unknown): Buffer | undefined => {
   try {
