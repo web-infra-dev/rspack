@@ -168,6 +168,7 @@ impl DirNode {
     start_time: u64,
     parent_has_missing_for_self: bool,
     dir_mtime: Option<SystemTime>,
+    summarize_dir_only: bool,
   ) -> Vec<(InternedPath, ChangeKind, u64)> {
     if !self.exists {
       if !self.scan.is_scanning()
@@ -182,26 +183,28 @@ impl DirNode {
       return Vec::new();
     }
     let mut events = Vec::new();
-    let mut emitted = InternedPathSet::default();
-    for (path, rec) in &self.files {
-      if let Some(ft) = rec.time {
-        let safe = ft.narrowed().safe_time;
-        if safe >= start_time && emitted.insert(path.clone()) {
-          events.push((path.clone(), ChangeKind::Change, safe));
+    if !summarize_dir_only {
+      let mut emitted = InternedPathSet::default();
+      for (path, rec) in &self.files {
+        if let Some(ft) = rec.time {
+          let safe = ft.narrowed().safe_time;
+          if safe >= start_time && emitted.insert(path.clone()) {
+            events.push((path.clone(), ChangeKind::Change, safe));
+          }
         }
       }
-    }
-    let mut max_subdir_safe = 0u64;
-    if start_time > 1 {
-      for (dir, &safe) in &self.directory_safe_times {
-        if safe >= start_time && emitted.insert(dir.clone()) {
-          max_subdir_safe = max_subdir_safe.max(safe);
-          events.push((dir.clone(), ChangeKind::Change, safe));
+      let mut max_subdir_safe = 0u64;
+      if start_time > 1 {
+        for (dir, &safe) in &self.directory_safe_times {
+          if safe >= start_time && emitted.insert(dir.clone()) {
+            max_subdir_safe = max_subdir_safe.max(safe);
+            events.push((dir.clone(), ChangeKind::Change, safe));
+          }
         }
       }
-    }
-    if max_subdir_safe > 0 {
-      self.record_observed_dir_time(FileTime::from_safe_time(max_subdir_safe));
+      if max_subdir_safe > 0 {
+        self.record_observed_dir_time(FileTime::from_safe_time(max_subdir_safe));
+      }
     }
     if events.is_empty() {
       let mut own_changed = false;

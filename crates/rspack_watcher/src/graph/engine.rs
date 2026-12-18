@@ -328,17 +328,24 @@ impl WatcherEngine {
 
     let (effects, scan_action) = {
       let dw = &mut self.dirs[dir_id];
+      let was_nested_watching = dw.nested_watching;
       let effects = dw.recompute_nesting(&self.subs, self.follow_symlinks);
       let scan_action = if created {
         None
       } else if dw.scan.is_scanning() {
-        Some(ScanMode::from_initial(dw.scan.is_initial()))
+        (is_external || (!was_nested_watching && dw.nested_watching))
+          .then(|| ScanMode::from_initial(dw.scan.is_initial()))
       } else if !dw.scan.is_initial() {
         let dir_mtime = (start_time > 1 && dw.exists)
           .then(|| crate::time::disk_mtime(&norm))
           .flatten();
-        let notices =
-          dw.collect_dir_attach_events(start_time, parent_has_missing_for_self, dir_mtime);
+        let summarize_dir_only = !is_external && dw.has_external_sub(&self.subs);
+        let notices = dw.collect_dir_attach_events(
+          start_time,
+          parent_has_missing_for_self,
+          dir_mtime,
+          summarize_dir_only,
+        );
         for (item, kind, safe_time) in notices {
           self.attach_notices.push(AttachNotice {
             sub_id,
