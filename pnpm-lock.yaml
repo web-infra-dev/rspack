@@ -461,8 +461,8 @@ catalogs:
       specifier: ^4.18.1
       version: 4.18.1
     markdown-to-jsx:
-      specifier: ^9.11.0
-      version: 9.11.0
+      specifier: ^9.12.0
+      version: 9.12.0
     memfs:
       specifier: 4.80.1
       version: 4.80.1
@@ -1467,7 +1467,7 @@ importers:
         version: 1.15.1(@rspress/core@2.2.0)
       markdown-to-jsx:
         specifier: 'catalog:'
-        version: 9.11.0(react@19.3.1)(vue@3.5.47)
+        version: 9.12.0(react@19.3.1)(vue@3.5.47)
       mermaid:
         specifier: 'catalog:'
         version: 12.4.1
@@ -6304,8 +6304,8 @@ packages:
   markdown-table@3.0.4:
     resolution: {integrity: sha512-wiYz4+JrLyb/DqW2hkFJxP7Vd7JuTDm77fvbM8VfEQdmSMqcImWeeRbHwZjBjIFki/VaMK2BhFi7oUUZeM5bqw==}
 
-  markdown-to-jsx@9.11.0:
-    resolution: {integrity: sha512-g9DFUSPOD0HkdY8F2d30w3XxL4OUhJXGO/MzqB8zPnh18AhANsDhr/da+R0idzIcBRpL7MZWi+aiD3x0sOb5LQ==}
+  markdown-to-jsx@9.12.0:
+    resolution: {integrity: sha512-upUECuzdP44guR5v3Nbz8/i8Tbi5yWISIE+5QPJ2g5MM/Fa2xVUr3dAHLIOEhm/wQOlrUmRoelJbS10K0nLnyQ==}
     engines: {node: '>= 18'}
     peerDependencies:
       react: '>= 16.0.0'
@@ -12833,7 +12833,7 @@ snapshots:
 
   markdown-table@3.0.4: {}
 
-  markdown-to-jsx@9.11.0(react@19.3.1)(vue@3.5.47):
+  markdown-to-jsx@9.12.0(react@19.3.1)(vue@3.5.47):
     optionalDependencies:
       react: 19.3.1
       vue: 3.5.47(typescript@6.0.3)
