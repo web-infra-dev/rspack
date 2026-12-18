@@ -58,7 +58,6 @@ const commonLibConfig: LibConfig = {
     externals: [
       {
         '@rspack/binding': 'node-commonjs @rspack/binding',
-        process: 'var process',
       },
       '@rspack/binding/package.json',
       externalAlias,
