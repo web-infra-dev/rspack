@@ -64,6 +64,11 @@ pub fn create_cache(
     crate::CacheOptions::Persistent(options) => options,
   };
 
+  let memory_cache = options.max_memory_generations.map(MemoryCache::new);
+  if !IdleFileCache::SUPPORTED {
+    return Cache::new(memory_cache, None, logger);
+  }
+
   let codec = Arc::new(CacheCodec::new(None));
   let file_system_info = FileSystemInfo::new(
     input_filesystem,
@@ -99,9 +104,5 @@ pub fn create_cache(
     None,
     None,
   );
-  Cache::new(
-    options.max_memory_generations.map(MemoryCache::new),
-    Some(idle_file_cache),
-    logger,
-  )
+  Cache::new(memory_cache, Some(idle_file_cache), logger)
 }
