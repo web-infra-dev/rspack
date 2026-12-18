@@ -342,6 +342,9 @@ impl CgiUkey {
   }
 }
 
+// `RuntimeSpec`'s `OnceCell` only caches the derived key string; `Hash`/`Eq`
+// depend on its immutable bitmap, so using it as a map key is sound.
+#[allow(clippy::mutable_key_type)]
 pub(crate) type BlockModulesRuntimeMap = HashMap<Option<Arc<RuntimeSpec>>, BlockConnectionMap>;
 
 // Queue is used to debug code-splitting,
@@ -754,7 +757,12 @@ impl CodeSplitter {
     if created && let Some(mut mutations) = compilation.incremental.mutations_write() {
       mutations.add(Mutation::ChunkAdd { chunk: chunk_ukey });
     }
-    let runtime = get_entry_runtime(name, options, &compilation.entries);
+    let runtime = get_entry_runtime(
+      &compilation.runtime_names,
+      name,
+      options,
+      &compilation.entries,
+    );
     let chunk = compilation
       .build_chunk_graph_artifact
       .chunk_by_ukey
@@ -2092,7 +2100,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
           let cgi = ChunkGroupInfo::new(
             entrypoint.ukey,
             Arc::new(
-              RuntimeSpec::from_entry_options(&entry_options)
+              RuntimeSpec::from_entry_options(&compilation.runtime_names, &entry_options)
                 .expect("should have runtime for AsyncEntrypoint"),
             ),
             entry_options

@@ -9,7 +9,7 @@ fn entry_options_matches_runtime(options: &EntryOptions, runtime: &RuntimeSpec) 
     Some(EntryRuntime::String(s)) if !s.is_empty() => Some(s.as_str()),
     _ => options.name.as_deref(),
   };
-  entry_runtime.is_some_and(|name| runtime.contains(&name.into()))
+  entry_runtime.is_some_and(|name| runtime.contains(name))
 }
 
 /// Checks whether `module` is targeted by a classic browser worker entrypoint

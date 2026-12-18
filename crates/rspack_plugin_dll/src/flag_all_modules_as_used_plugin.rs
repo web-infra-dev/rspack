@@ -53,7 +53,14 @@ async fn optimize_dependencies(
   let runtime = compilation
     .entries
     .iter()
-    .map(|(name, entry_data)| get_entry_runtime(name, &entry_data.options, entries))
+    .map(|(name, entry_data)| {
+      get_entry_runtime(
+        &compilation.runtime_names,
+        name,
+        &entry_data.options,
+        entries,
+      )
+    })
     .fold(RuntimeSpec::default(), |mut a, b| {
       a.extend(&b);
       a

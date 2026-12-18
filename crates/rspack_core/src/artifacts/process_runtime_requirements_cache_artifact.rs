@@ -4,7 +4,7 @@ use rspack_error::Result;
 
 use crate::{
   ArtifactExt, CacheOptions, ChunkGraph, Compilation, CompilerOptions, MemoryCacheGenerations,
-  MemoryGCStorage, ModuleIdentifier, RuntimeGlobals, RuntimeSpec, get_runtime_key,
+  MemoryGCStorage, ModuleIdentifier, RuntimeGlobals, RuntimeSpec,
   incremental::{Incremental, IncrementalPasses},
 };
 
@@ -64,7 +64,7 @@ impl ProcessRuntimeRequirementsCacheArtifact {
       "{}|{}|{}",
       module,
       hash.encoded(),
-      get_runtime_key(runtime)
+      runtime.identity_key()
     ));
 
     if let Some(value) = storage.get(&cache_key) {

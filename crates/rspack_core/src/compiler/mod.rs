@@ -154,6 +154,9 @@ impl Compiler {
     let plugin_driver = PluginDriver::new(options.clone(), plugins, resolver_factory.clone());
     let buildtime_plugin_driver =
       PluginDriver::new(options.clone(), buildtime_plugins, resolver_factory.clone());
+    // Every compiler using this cache shares its runtime names, so cached
+    // runtime specs stay in the same id space as the compiler that reads them.
+    let runtime_names = cache.runtime_names().clone();
     let cache = CompilerCache::new(cache, compiler_path.clone(), &options.cache);
     let loader_cache = create_loader_cache(&options, &cache);
     let incremental = Incremental::new_cold(options.incremental);
@@ -185,6 +188,7 @@ impl Compiler {
         output_filesystem.clone(),
         false,
         compiler_context.clone(),
+        runtime_names,
       ),
       compiler_path,
       output_filesystem,
@@ -303,6 +307,9 @@ impl Compiler {
     let compilation_logging = self.compilation.get_logging().clone();
     compilation_logging.clear();
     self.incremental_artifacts.reset();
+    // The new compilation keeps resolving the ids of the artifacts recovered
+    // from the previous one, so it inherits their runtime names.
+    let runtime_names = self.compilation.runtime_names.clone();
 
     fast_set(
       &mut self.compilation,
@@ -331,6 +338,7 @@ impl Compiler {
         self.output_filesystem.clone(),
         false,
         self.compiler_context.clone(),
+        runtime_names,
       ),
     );
     self.compile().await?;
@@ -348,6 +356,10 @@ impl Compiler {
   }
   #[instrument("Compiler:compile", target=TRACING_BENCH_TARGET,skip_all)]
   async fn compile(&mut self) -> Result<()> {
+    // A new build collects runtime names again; the consumption-phase snapshot
+    // of the previous build is dropped until the last collector of this build
+    // finishes.
+    self.compilation.begin_runtime_names_collection();
     let resolver_cache = self.compilation.resolver_cache.as_ref();
     self
       .resolver_factory

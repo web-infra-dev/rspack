@@ -10,7 +10,7 @@ use super::{
   namespace,
   statistics::{CacheCounters, CacheStatistics},
 };
-use crate::{CacheOptions, InfrastructureLogger};
+use crate::{CacheOptions, InfrastructureLogger, RuntimeNames};
 
 /// Storage shared by all compiler-scoped cache views.
 #[derive(Debug)]
@@ -29,6 +29,9 @@ pub struct Cache {
   storage: CacheStorage,
   logger: Arc<InfrastructureLogger>,
   statistics: Arc<CacheStatistics>,
+  /// The runtime names shared by every compiler that uses this cache, so a
+  /// cached value's runtime specs stay in the requesting compiler's id space.
+  runtime_names: Arc<RuntimeNames>,
 }
 
 impl Cache {
@@ -37,6 +40,7 @@ impl Cache {
     memory_cache: Option<MemoryCache>,
     idle_file_cache: Option<IdleFileCache>,
     logger: Arc<InfrastructureLogger>,
+    runtime_names: Arc<RuntimeNames>,
   ) -> Self {
     Self {
       storage: CacheStorage {
@@ -45,15 +49,20 @@ impl Cache {
       },
       logger,
       statistics: Default::default(),
+      runtime_names,
     }
   }
 
   pub fn new_disabled(logger: Arc<InfrastructureLogger>) -> Self {
-    Self::new(None, None, logger)
+    Self::new(None, None, logger, Arc::new(RuntimeNames::default()))
   }
 
   pub fn logger(&self) -> &InfrastructureLogger {
     &self.logger
+  }
+
+  pub fn runtime_names(&self) -> &Arc<RuntimeNames> {
+    &self.runtime_names
   }
 
   pub fn get<T: CacheValueData>(&self, key: CacheKey, etag: Option<Etag>) -> Option<CacheValue<T>> {

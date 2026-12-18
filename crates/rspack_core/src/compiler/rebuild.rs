@@ -75,6 +75,7 @@ impl Compiler {
 
       let compilation_logging = self.compilation.get_logging().clone();
       compilation_logging.clear();
+      let runtime_names = self.compilation.runtime_names.clone();
 
       let mut next_compilation = Compilation::new(
         self.id,
@@ -114,6 +115,7 @@ impl Compiler {
         self.output_filesystem.clone(),
         true,
         self.compiler_context.clone(),
+        runtime_names,
       );
       next_compilation.hot_index = self.compilation.hot_index;
 
@@ -237,16 +239,17 @@ impl CompilationRecords {
   }
 
   fn record_runtimes(compilation: &Compilation) -> RuntimeSpec {
-    compilation
-      .get_chunk_graph_entries()
-      .filter_map(|entry_ukey| {
-        compilation
-          .build_chunk_graph_artifact
-          .chunk_by_ukey
-          .get(&entry_ukey)
-      })
-      .flat_map(|entry_chunk| entry_chunk.runtime().iter().copied())
-      .collect()
+    let mut runtimes = RuntimeSpec::default();
+    for entry_ukey in compilation.get_chunk_graph_entries() {
+      if let Some(entry_chunk) = compilation
+        .build_chunk_graph_artifact
+        .chunk_by_ukey
+        .get(&entry_ukey)
+      {
+        runtimes.extend(entry_chunk.runtime());
+      }
+    }
+    runtimes
   }
 
   fn record_chunks(compilation: &Compilation) -> ChunkIdMap<(RuntimeSpec, ModuleIdSet)> {
