@@ -112,13 +112,17 @@ fn relative_to_context_fast_with_query<'a>(
   };
   let context = &context[..context_len];
   let rest = path_bytes.strip_prefix(context)?;
-  if rest.is_empty() {
-    return Some((&path[path_bytes.len()..], None));
-  }
-  if rest.first() != Some(&b'/') {
+  // The first '?' starts the query even when it falls inside the matched prefix.
+  if memchr(b'?', context).is_some() {
     return None;
   }
-  let relative_start = path_bytes.len() - rest.len() + 1;
+  match rest {
+    [] => return Some(("", None)),
+    [b'?', ..] => return Some(("", Some(&path[context_len..]))),
+    [b'/', ..] => {}
+    _ => return None,
+  }
+  let relative_start = context_len + 1;
   if relative_start >= path_bytes.len() {
     return None;
   }
