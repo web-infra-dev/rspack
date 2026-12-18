@@ -953,11 +953,10 @@ impl ModuleCodeTemplate {
   }
 
   pub fn define_es_module_flag_statement(&mut self, exports_argument: ExportsArgument) -> String {
-    format!(
-      "{}({});\n",
-      self.render_runtime_globals(&RuntimeGlobals::MAKE_NAMESPACE_OBJECT),
-      self.render_exports_argument(exports_argument)
-    )
+    let exports = self.render_exports_argument_str(exports_argument);
+    let make_namespace_object =
+      self.render_runtime_globals_str(&RuntimeGlobals::MAKE_NAMESPACE_OBJECT);
+    concat_string!(make_namespace_object, "(", exports, ");\n")
   }
 
   pub fn render_exports_argument(&mut self, exports_argument: ExportsArgument) -> String {
