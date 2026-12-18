@@ -1,6 +1,5 @@
 use std::{borrow::Cow, ops::Range, sync::LazyLock};
 
-use concat_string::concat_string;
 use cow_utils::CowUtils;
 use memchr::{memchr, memchr2, memchr2_iter, memchr3};
 use regex::Regex;
@@ -9,7 +8,7 @@ use rspack_paths::dos_device_path_prefix_len;
 use rspack_paths::{Utf8Path, Utf8PathExt};
 use smallvec::SmallVec;
 
-use crate::node_path::NodePath;
+use crate::{concat_string, node_path::NodePath};
 
 static WINDOWS_PATH_SEPARATOR: &[char] = &['/', '\\'];
 

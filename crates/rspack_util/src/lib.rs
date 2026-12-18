@@ -1,3 +1,4 @@
+mod concat_string;
 mod merge;
 
 pub mod asset_condition;
