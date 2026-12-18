@@ -174,7 +174,7 @@ where
 
 // Most parsed member chains are one or two segments long, so keep them inline.
 pub type AtomMembers = SmallVec<[Atom; 2]>;
-pub type OptionalMembers = SmallVec<[bool; 2]>;
+pub type OptionalMembers = SmallVec<[bool; 4]>;
 pub type MemberRanges = SmallVec<[Span; 2]>;
 type RawMembers = SmallVec<[RawMember; 2]>;
 
