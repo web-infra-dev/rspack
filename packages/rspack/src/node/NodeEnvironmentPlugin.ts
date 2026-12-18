@@ -8,7 +8,7 @@
  * https://github.com/webpack/webpack/blob/main/LICENSE
  */
 import fs from 'node:fs';
-import nodeProcess from 'node:process';
+import { createRequire } from 'node:module';
 import binding from '@rspack/binding';
 // @ts-expect-error we directly import from enhanced-resolve inner js file to improve performance
 import CachedInputFileSystem from 'enhanced-resolve/lib/CachedInputFileSystem';
@@ -21,6 +21,15 @@ import NativeWatchFileSystem from '../NativeWatchFileSystem';
 import type { InputFileSystem, OutputFileSystem } from '../util/fs';
 import NodeWatchFileSystem from './NodeWatchFileSystem';
 import nodeConsole from './nodeConsole';
+
+function hasPermissionModel() {
+  // Process shims can omit permission. Read it from the original process
+  // without eagerly initializing the node:process ESM exports.
+  const nodeProcess =
+    globalThis.process?.getBuiltinModule?.('node:process') ??
+    createRequire(import.meta.url)('node:process');
+  return Boolean(nodeProcess.permission);
+}
 
 export function getOutputFileSystemForBinding(
   outputFileSystem: OutputFileSystem | null | undefined,
@@ -35,7 +44,7 @@ export function getOutputFileSystemForBinding(
   const isWasi =
     '__napiBindingTarget' in binding &&
     binding.__napiBindingTarget === 'wasm32-wasi';
-  if (isWasi || nodeProcess.permission) {
+  if (isWasi || hasPermissionModel()) {
     return ThreadsafeOutputNodeFS.__to_binding(fs);
   }
   return binding.OutputFileSystemKind.Native;
