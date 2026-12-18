@@ -35,7 +35,6 @@ camino          = { version = "1.2.6", default-features = false }
 cargo_toml      = { version = "1.0.1", default-features = false }
 cfg-if          = { version = "1.0.5", default-features = false }
 clap            = { version = "4.6.10", default-features = false }
-concat-string   = { version = "1.0.1", default-features = false }
 cow-utils       = { version = "0.1.3", default-features = false }
 
 criterion = { package = "codspeed-criterion-compat", default-features = false, version = "4.7.0", features = ["async_tokio"] }

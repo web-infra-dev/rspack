@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 
 use asset_exports_dependency::AssetExportsDependency;
-use concat_string::concat_string;
 use rayon::prelude::*;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
@@ -21,7 +20,7 @@ use rspack_hash::{HashDigest, HashFunction, RspackHash, RspackHashDigest, Rspack
 use rspack_hook::{plugin, plugin_hook};
 use rspack_paths::Utf8PathBuf as PathBuf;
 use rspack_util::{
-  base64, fx_hash::FxHashSet, identifier::make_paths_relative, json_stringify_str,
+  base64, concat_string, fx_hash::FxHashSet, identifier::make_paths_relative, json_stringify_str,
 };
 
 mod asset_exports_dependency;
