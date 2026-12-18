@@ -4,7 +4,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::{TaskContext, factorize::FactorizeTask};
 use crate::{
-  ContextDependency, DependenciesBlock, DependencyId, Module, ModuleIdentifier, NormalModule,
+  ContextDependency, DependencyId, Module, ModuleIdentifier, NormalModule,
   utils::task_loop::{Task, TaskResult, TaskType},
 };
 
@@ -87,11 +87,8 @@ impl ProcessDependenciesTask {
 
     let resolve_options =
       module.get_resolve_options(&context.build_context.compiler_options.module);
-    let prioritize_blocks =
-      context.fresh_graph_scheduler.is_some() && !module.get_block_refs().is_empty();
     let mut tasks: Vec<Box<dyn Task<TaskContext>>> =
       Vec::with_capacity(dependencies_by_resource.len());
-    let mut block_tasks = Vec::new();
     for dependencies in dependencies_by_resource.into_values() {
       let original_module_source = module
         .downcast_ref::<NormalModule>()
@@ -110,12 +107,7 @@ impl ProcessDependenciesTask {
           )
         })
         .clone();
-      let queue = if prioritize_blocks && module_graph.get_parent_block(dependency.id()).is_some() {
-        &mut block_tasks
-      } else {
-        &mut tasks
-      };
-      queue.push(Box::new(FactorizeTask {
+      tasks.push(Box::new(FactorizeTask {
         fresh_graph_scheduler: context.fresh_graph_scheduler.clone(),
         build_context: context.build_context.clone(),
         module_factory,
@@ -131,9 +123,6 @@ impl ProcessDependenciesTask {
         from_unlazy,
       }));
     }
-    // The task loop dispatches siblings in reverse order. Start async blocks
-    // first so their descendants can overlap with the parent's other imports.
-    tasks.append(&mut block_tasks);
     Ok(tasks)
   }
 }
