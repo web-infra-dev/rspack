@@ -948,8 +948,7 @@ impl ModuleGraph {
       .get_mut(&original_module_identifier)
       .expect("should have mgm")
       .reserve_outgoing_connections(count);
-    let mut next_id = start_id;
-    for connection_id in connection_ids {
+    for (next_id, connection_id) in (start_id..end_id).zip(connection_ids) {
       let mut connection = inner
         .connections
         .get(&connection_id)
@@ -965,7 +964,6 @@ impl ModuleGraph {
         .get_mut(&module_identifier)
         .expect("should have mgm")
         .add_incoming_connection(connection_id);
-      next_id += 1;
     }
     let origin_mgm = inner
       .module_graph_modules
