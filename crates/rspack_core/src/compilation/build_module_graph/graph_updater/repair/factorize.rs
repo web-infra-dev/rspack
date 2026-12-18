@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use rspack_error::Diagnostic;
 use rspack_sources::BoxSource;
+use smallvec::SmallVec;
 
 use super::{TaskContext, add::AddTask};
 use crate::{
@@ -69,13 +70,11 @@ impl Task<TaskContext> for FactorizeTask {
       }
     };
 
-    let factorize_info = FactorizeInfo::new(
+    let mut related_dep_ids = SmallVec::with_capacity(create_data.dependencies.len());
+    related_dep_ids.extend(create_data.dependencies.iter().map(|dep| *dep.id()));
+    let factorize_info = FactorizeInfo::from_ids(
       create_data.diagnostics,
-      create_data
-        .dependencies
-        .iter()
-        .map(|dep| *dep.id())
-        .collect(),
+      related_dep_ids,
       create_data.file_dependencies,
       create_data.context_dependencies,
       create_data.missing_dependencies,
