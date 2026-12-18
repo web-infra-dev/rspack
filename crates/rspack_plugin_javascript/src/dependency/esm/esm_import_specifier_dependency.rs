@@ -530,21 +530,21 @@ impl ESMImportSpecifierDependencyTemplate {
         && target_active
         && let Some((last, receiver_ids)) = ids.split_last()
       {
-        scope.create_module_reference(
+        scope.create_module_reference_with_ids(
           con.module_identifier(),
+          Some(receiver_ids),
           ModuleReferenceOptions {
-            ids: receiver_ids.to_vec(),
             asi_safe: Some(asi_safe),
             deferred_import: dep.phase.is_defer(),
             ..Default::default()
           },
         ) + property_access(std::slice::from_ref(last), 0).as_str()
       } else {
-        scope.create_module_reference(
+        scope.create_module_reference_with_ids(
           con.module_identifier(),
+          Some(ids),
           ModuleReferenceOptions {
             asi_safe: Some(asi_safe),
-            ids: ids.to_vec(),
             call: dep.call,
             direct_import: dep.direct_import,
             this_free: dep.is_this_free_call(ids, compilation),

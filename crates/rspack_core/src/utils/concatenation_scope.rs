@@ -183,13 +183,24 @@ impl ConcatenationScope {
     module: &ModuleIdentifier,
     options: ModuleReferenceOptions,
   ) -> String {
+    self.create_module_reference_with_ids(module, None, options)
+  }
+
+  /// A borrowed path overrides `options.ids` and is copied only if the linker needs it.
+  pub fn create_module_reference_with_ids(
+    &mut self,
+    module: &ModuleIdentifier,
+    ids: Option<&[Atom]>,
+    mut options: ModuleReferenceOptions,
+  ) -> String {
     let info = self
       .modules_map
       .get(module)
       .expect("should have module info");
 
-    let export_data = if !options.ids.is_empty() {
-      hex::encode(json_stringify_str_array(&options.ids))
+    let export_ids = ids.unwrap_or(&options.ids);
+    let export_data = if !export_ids.is_empty() {
+      hex::encode(json_stringify_str_array(export_ids))
     } else {
       "ns".to_string()
     };
@@ -221,6 +232,9 @@ impl ConcatenationScope {
     // Only the ESM library linker needs the reference map.
     if self.collect_codegen_data {
       let entry = self.refs.entry(*module).or_default();
+      if let Some(ids) = ids {
+        options.ids = ids.to_vec();
+      }
       entry.insert(module_ref.clone(), options);
     }
 
