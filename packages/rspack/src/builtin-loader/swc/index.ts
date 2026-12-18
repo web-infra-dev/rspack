@@ -38,7 +38,10 @@ function defaultTargetFromRspackTargets(targets: Record<string, string>) {
 }
 
 export const getSwcLoaderOptions: GetLoaderOptions = (o, composeOptions) => {
-  const options = o ?? {};
+  // Work on a shallow copy: the same options object can be shared by several
+  // rules, and resolving `collectTypeScriptInfo` a second time turns
+  // `exportedEnum: true` ('all') into 'const-only'.
+  const options = typeof o === 'object' && o !== null ? { ...o } : (o ?? {});
   if (typeof options === 'object') {
     // enable `disableAllLints` by default to reduce performance overhead
     options.jsc ??= {};
