@@ -1,6 +1,6 @@
 import { defineConfig, definePlugin } from '@rspack/cli';
 
-const name = 'FactorizeBatch';
+const name = 'IndependentFactorization';
 
 export default defineConfig({
   entry: Array.from({ length: 128 }, (_, i) => `./index.js?${i}`),
@@ -9,8 +9,7 @@ export default defineConfig({
       compiler.hooks.compilation.tap(
         name,
         (compilation, { normalModuleFactory }) => {
-          // Each factory waits for the previous module to finish building.
-          // Waiting for the entire batch before starting builds would deadlock.
+          // A build must be able to finish while sibling factories are waiting.
           const pending: Array<() => void> = [];
           let previousBuild = Promise.resolve();
           normalModuleFactory.hooks.afterResolve.tapPromise(name, () => {
