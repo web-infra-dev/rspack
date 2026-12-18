@@ -12,7 +12,6 @@ version.workspace = true
 aho-corasick      = { workspace = true }
 base64-simd       = { workspace = true }
 bitflags          = { workspace = true }
-concat-string     = { workspace = true }
 cow-utils         = { workspace = true }
 dashmap           = { workspace = true }
 hashlink          = { workspace = true }
