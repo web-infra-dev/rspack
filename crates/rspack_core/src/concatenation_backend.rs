@@ -646,7 +646,7 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
   let mut collected = FixedBitSet::with_capacity(semantic.iter_symbols().count());
   // Reuse storage across top-level rename groups, including declarations shared by linked symbols.
   let mut nodes = Vec::new();
-  let mut non_top_level_seen: FxHashSet<&str> = FxHashSet::default();
+  let mut non_top_level_seen = SsoHashSet::default();
   let top_level_scope = ScopeId::program(ast.source_type());
   for entry in semantic.iter_symbols() {
     if collected.contains(entry.id.index()) {
