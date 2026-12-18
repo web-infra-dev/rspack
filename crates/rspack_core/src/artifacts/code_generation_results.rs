@@ -515,11 +515,10 @@ impl CodeGenerationResults {
 }
 
 #[derive(Debug)]
-pub(crate) struct CodeGenerationJob<'a> {
+pub struct CodeGenerationJob {
   pub module: ModuleIdentifier,
   pub hash: RspackHashDigest,
-  pub runtime: &'a RuntimeSpec,
+  pub runtime: RuntimeSpec,
   pub runtimes: Vec<RuntimeSpec>,
-  // Most jobs have no scope. Keep it out of the queue's inline storage.
-  pub scope: Option<Box<ConcatenationScope>>,
+  pub scope: Option<ConcatenationScope>,
 }
