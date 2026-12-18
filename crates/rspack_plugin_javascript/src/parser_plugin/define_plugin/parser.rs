@@ -6,6 +6,7 @@ use std::{
   },
 };
 
+use rspack_intern::Atom;
 use rspack_util::SpanExt;
 use swc_next_ecma_ast::{Expr, GetSpan, Program, Span, UnaryExpression};
 
@@ -54,9 +55,16 @@ impl DefineParserPlugin {
 #[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, _ast: Program) -> Option<bool> {
-    // Track the key set even when this module did not use any existing definition.
-    parser.build_info.value_dependencies.define_keys_hash =
-      parser.value_cache_versions.define_keys_hash.clone();
+    // Track the combined key set once, even for modules that use no definitions.
+    let deps = &mut parser.build_info.value_dependencies;
+    if deps.define_keys_hash.is_none() {
+      // Re-intern on this thread to avoid contention on a shared Atom's reference count.
+      deps.define_keys_hash = parser
+        .value_cache_versions
+        .define_keys_hash
+        .as_deref()
+        .map(Atom::from);
+    }
     None
   }
 
