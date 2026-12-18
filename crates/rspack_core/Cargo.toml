@@ -70,6 +70,7 @@ smol_str                   = { workspace = true }
 swc_core                   = { workspace = true, features = ["__ecma", "__visit", "__utils", "__ecma_transforms", "ecma_ast", "ecma_parser", "ecma_codegen", "ecma_quote", "common_concurrent", "swc_ecma_ast", "ecma_transforms_react", "ecma_transforms_module", "swc_ecma_codegen", "swc_ecma_visit"] }
 tokio                      = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 tracing                    = { workspace = true }
+turbo-persistence          = { workspace = true }
 urlencoding                = { workspace = true }
 ustr                       = { workspace = true }
 
@@ -80,9 +81,6 @@ swc_next_ecma_semantic = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 turbo-persistence = { workspace = true, features = ["mmap"] }
-
-[target.'cfg(target_family = "wasm")'.dependencies]
-turbo-persistence = { workspace = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

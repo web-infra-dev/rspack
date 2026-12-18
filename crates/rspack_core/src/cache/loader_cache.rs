@@ -114,7 +114,7 @@ pub(crate) fn create_loader_cache(
     },
     CacheOptions::Persistent(options) => options,
   };
-  // A compiler without either cache layer must not reuse another compiler's loader cache.
+
   if !IdleFileCache::SUPPORTED && options.max_memory_generations.is_none() {
     return None;
   }
@@ -140,7 +140,7 @@ pub(crate) fn create_loader_cache(
   };
 
   let logger = logger();
-  let file_cache = if IdleFileCache::SUPPORTED {
+  let file_cache = IdleFileCache::SUPPORTED.then(|| {
     // Read-only policy is enforced by each compiler before storing loader results.
     let strategy = FileCacheStrategy::new(
       false,
@@ -153,7 +153,7 @@ pub(crate) fn create_loader_cache(
       None,
       Arc::clone(&logger),
     );
-    Some(IdleFileCache::new(
+    IdleFileCache::new(
       (directory.clone(), location),
       strategy,
       Arc::clone(&logger),
@@ -161,10 +161,8 @@ pub(crate) fn create_loader_cache(
       // Keep the loader cache timeout fixed for initial stores and large changes.
       Some(DEFAULT_IDLE_TIMEOUT),
       Some(DEFAULT_IDLE_TIMEOUT),
-    ))
-  } else {
-    None
-  };
+    )
+  });
   let cache = LoaderCache::new(
     Cache::new(
       options.max_memory_generations.map(MemoryCache::new),
