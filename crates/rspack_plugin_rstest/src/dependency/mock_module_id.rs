@@ -169,11 +169,11 @@ impl DependencyTemplate for MockModuleIdDependencyTemplate {
       )
     };
 
-    source.replace(
-      dep.range.start,
-      dep.range.end,
-      format!("{}{}", module_id, dep.suffix.as_deref().unwrap_or("")),
-      None,
-    );
+    let replacement = match dep.suffix.as_deref() {
+      Some(suffix) => format!("{module_id}{suffix}"),
+      None => module_id,
+    };
+
+    source.replace(dep.range.start, dep.range.end, replacement, None);
   }
 }

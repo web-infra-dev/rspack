@@ -9,7 +9,6 @@ use crate::{
   ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleLayer, NormalModule,
   Resolve,
   dependency::DependencyType,
-  module_graph::ModuleGraphModule,
   utils::task_loop::{Task, TaskResult, TaskType},
 };
 
@@ -56,7 +55,7 @@ impl Task<TaskContext> for FactorizeTask {
         }
         // Bail out if `options.bail` set to `true`,
         // which means 'Fail out on the first error instead of tolerating it.'
-        if create_data.build_context.compiler_options.bail {
+        if create_data.compiler_options().bail {
           return Err(e);
         }
         let mut diagnostic = Diagnostic::from(e);
@@ -166,17 +165,12 @@ impl Task<TaskContext> for FactorizeResultTask {
       return Ok(vec![]);
     };
 
-    let module_identifier = module.identifier();
-    let mut mgm = ModuleGraphModule::new(module.identifier());
-    mgm.set_issuer_if_unset(original_module_identifier);
-
-    tracing::trace!("Module created: {}", &module_identifier);
+    tracing::trace!("Module created: {}", module.identifier());
 
     Ok(vec![Box::new(AddTask {
       build_context,
       original_module_identifier,
       module,
-      module_graph_module: Box::new(mgm),
       dependencies,
       from_unlazy,
     })])

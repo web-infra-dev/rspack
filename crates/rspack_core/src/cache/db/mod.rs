@@ -1,9 +1,12 @@
-#[cfg(target_family = "wasm")]
-mod noop;
-#[cfg(not(target_family = "wasm"))]
 mod turbo;
 
 pub type DatabaseWrite = (DatabaseFamily, super::CacheKey, Vec<u8>);
+
+#[derive(Debug, Clone, Copy)]
+pub enum CompactionMode {
+  Idle,
+  Shutdown,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum DatabaseFamily {
@@ -28,13 +31,15 @@ impl DatabaseFamily {
       Self::Validator => "validator",
     }
   }
+
+  pub const fn initial_shard_bits(self) -> u8 {
+    match self {
+      // Match turbo-persistence's MAX_COLLECTOR_SHARD_BITS.
+      Self::Cache => 2,
+      Self::Validator => 0,
+    }
+  }
 }
 
-#[cfg(target_family = "wasm")]
-pub type DatabaseValue = std::sync::Arc<[u8]>;
-#[cfg(target_family = "wasm")]
-pub use noop::NoopDatabase as Database;
-#[cfg(not(target_family = "wasm"))]
 pub type DatabaseValue = turbo_persistence::ArcBytes;
-#[cfg(not(target_family = "wasm"))]
 pub use turbo::TurboDatabase as Database;

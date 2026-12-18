@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use concat_string::concat_string;
 use rspack_core::{
   BoxDependency, ConstDependency, DependencyCodeGenerationRef, ImportMetaKnownProperties,
   ModuleArgument, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeRequirementsDependency,
@@ -8,7 +7,7 @@ use rspack_core::{
   runtime_mode::RuntimeMode as ExperimentRuntimeMode,
 };
 use rspack_error::{Error, Severity};
-use rspack_util::{SpanExt, json_stringify_str, swc::AstSubRangeExt};
+use rspack_util::{SpanExt, concat_string, json_stringify_str, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
   ArgumentData, AssignmentExpression, AssignmentOperator, BindingPatternData, CallExpression,
   GetSpan, NodeKindData, Span, Stmt, UnaryExpression, VariableDeclaration, VariableDeclarator,

@@ -135,7 +135,7 @@ impl SideEffectsFlagPlugin {
       return cached;
     }
 
-    let fs = &data.build_context.fs;
+    let fs = data.fs();
     let mut dir = description_root.parent();
     let mut result = OwningSideEffectsResult::default();
 

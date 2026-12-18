@@ -41,32 +41,17 @@ pub struct RuntimeTemplate {
 static RUNTIME_GLOBALS_PLACEHOLDER: LazyLock<PlaceholderFinder> =
   LazyLock::new(|| PlaceholderFinder::new("$$RUNTIME_GLOBAL_"));
 
-static WEBPACK_RUNTIME_GLOBALS: LazyLock<Arc<RuntimeGlobalsRenderMap>> = LazyLock::new(|| {
-  Arc::new(runtime_globals_to_render_map(
-    RuntimeGlobalsRenderMode::Webpack,
-  ))
-});
+static WEBPACK_RUNTIME_GLOBALS: LazyLock<RuntimeGlobalsRenderMap> =
+  LazyLock::new(|| runtime_globals_to_render_map(RuntimeGlobalsRenderMode::Webpack));
 
-static RSPACK_CONTEXT_RUNTIME_GLOBALS: LazyLock<Arc<RuntimeGlobalsRenderMap>> =
-  LazyLock::new(|| {
-    Arc::new(runtime_globals_to_render_map(
-      RuntimeGlobalsRenderMode::RspackContext,
-    ))
-  });
+static RSPACK_CONTEXT_RUNTIME_GLOBALS: LazyLock<RuntimeGlobalsRenderMap> =
+  LazyLock::new(|| runtime_globals_to_render_map(RuntimeGlobalsRenderMode::RspackContext));
 
-static RSPACK_LEXICAL_RUNTIME_GLOBALS: LazyLock<Arc<RuntimeGlobalsRenderMap>> =
-  LazyLock::new(|| {
-    Arc::new(runtime_globals_to_render_map(
-      RuntimeGlobalsRenderMode::RspackLexical,
-    ))
-  });
+static RSPACK_LEXICAL_RUNTIME_GLOBALS: LazyLock<RuntimeGlobalsRenderMap> =
+  LazyLock::new(|| runtime_globals_to_render_map(RuntimeGlobalsRenderMode::RspackLexical));
 
-static RSPACK_EXPORT_RUNTIME_GLOBALS: LazyLock<Arc<RuntimeGlobalsRenderMap>> =
-  LazyLock::new(|| {
-    Arc::new(runtime_globals_to_render_map(
-      RuntimeGlobalsRenderMode::RspackExport,
-    ))
-  });
+static RSPACK_EXPORT_RUNTIME_GLOBALS: LazyLock<RuntimeGlobalsRenderMap> =
+  LazyLock::new(|| runtime_globals_to_render_map(RuntimeGlobalsRenderMode::RspackExport));
 
 /// Controls how a single runtime global is rendered into its final JavaScript identifier.
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
@@ -287,16 +272,14 @@ impl RuntimeTemplate {
       })),
     );
 
-    let runtime_globals_cloned = runtime_globals.clone();
     let compiler_options_cloned = compiler_options.clone();
     dojang.functions.insert(
       "basicFunction".into(),
       FunctionContainer::F1(Box::new(move |args: Operand| {
-        dojang_basic_function(args, &runtime_globals_cloned, &compiler_options_cloned)
+        dojang_basic_function(args, runtime_globals, &compiler_options_cloned)
       })),
     );
 
-    let runtime_globals_cloned = runtime_globals.clone();
     let compiler_options_cloned = compiler_options.clone();
     dojang.functions.insert(
       "returningFunction".into(),
@@ -304,23 +287,17 @@ impl RuntimeTemplate {
         dojang_returning_function(
           args,
           return_value,
-          &runtime_globals_cloned,
+          runtime_globals,
           &compiler_options_cloned,
         )
       })),
     );
 
-    let runtime_globals_cloned = runtime_globals.clone();
     let compiler_options_cloned = compiler_options.clone();
     dojang.functions.insert(
       "expressionFunction".into(),
       FunctionContainer::F2(Box::new(move |args: Operand, expression: Operand| {
-        dojang_expression_function(
-          args,
-          expression,
-          &runtime_globals_cloned,
-          &compiler_options_cloned,
-        )
+        dojang_expression_function(args, expression, runtime_globals, &compiler_options_cloned)
       })),
     );
 
@@ -332,37 +309,25 @@ impl RuntimeTemplate {
       })),
     );
 
-    let runtime_globals_cloned = runtime_globals.clone();
     let compiler_options_cloned = compiler_options.clone();
     dojang.functions.insert(
       "destructureArray".into(),
       FunctionContainer::F2(Box::new(move |items: Operand, value: Operand| {
-        dojang_array_destructure(
-          items,
-          value,
-          &runtime_globals_cloned,
-          &compiler_options_cloned,
-        )
+        dojang_array_destructure(items, value, runtime_globals, &compiler_options_cloned)
       })),
     );
 
-    let runtime_globals_cloned = runtime_globals.clone();
     dojang.functions.insert(
       "define".into(),
       FunctionContainer::F1(Box::new(move |runtime_global: Operand| {
-        dojang_define(
-          runtime_global,
-          &runtime_globals_cloned,
-          runtime_globals_render_mode,
-        )
+        dojang_define(runtime_global, runtime_globals, runtime_globals_render_mode)
       })),
     );
 
-    let runtime_globals_cloned = runtime_globals;
     dojang.functions.insert(
       "weak".into(),
       FunctionContainer::F1(Box::new(move |runtime_global: Operand| {
-        dojang_weak(runtime_global, &runtime_globals_cloned)
+        dojang_weak(runtime_global, runtime_globals)
       })),
     );
 
@@ -437,12 +402,12 @@ impl RuntimeTemplate {
 
 fn get_runtime_globals_render_map(
   render_mode: RuntimeGlobalsRenderMode,
-) -> Arc<RuntimeGlobalsRenderMap> {
+) -> &'static RuntimeGlobalsRenderMap {
   match render_mode {
-    RuntimeGlobalsRenderMode::Webpack => WEBPACK_RUNTIME_GLOBALS.clone(),
-    RuntimeGlobalsRenderMode::RspackContext => RSPACK_CONTEXT_RUNTIME_GLOBALS.clone(),
-    RuntimeGlobalsRenderMode::RspackLexical => RSPACK_LEXICAL_RUNTIME_GLOBALS.clone(),
-    RuntimeGlobalsRenderMode::RspackExport => RSPACK_EXPORT_RUNTIME_GLOBALS.clone(),
+    RuntimeGlobalsRenderMode::Webpack => &WEBPACK_RUNTIME_GLOBALS,
+    RuntimeGlobalsRenderMode::RspackContext => &RSPACK_CONTEXT_RUNTIME_GLOBALS,
+    RuntimeGlobalsRenderMode::RspackLexical => &RSPACK_LEXICAL_RUNTIME_GLOBALS,
+    RuntimeGlobalsRenderMode::RspackExport => &RSPACK_EXPORT_RUNTIME_GLOBALS,
   }
 }
 
@@ -909,7 +874,7 @@ pub fn get_outgoing_async_modules(
 pub struct ModuleCodeTemplate {
   compiler_options: Arc<CompilerOptions>,
   runtime_globals_render_mode: RuntimeGlobalsRenderMode,
-  runtime_globals: Arc<RuntimeGlobalsRenderMap>,
+  runtime_globals: &'static RuntimeGlobalsRenderMap,
   runtime_requirements: RuntimeGlobals,
   default_interop_vars: HashSet<String>,
 }
@@ -967,22 +932,13 @@ impl ModuleCodeTemplate {
   }
 
   pub fn define_es_module_flag_statement(&mut self, exports_argument: ExportsArgument) -> String {
-    let exports = self.render_exports_argument_str(exports_argument);
+    let exports = self.render_exports_argument(exports_argument);
     let make_namespace_object =
       self.render_runtime_globals_str(&RuntimeGlobals::MAKE_NAMESPACE_OBJECT);
     concat_string!(make_namespace_object, "(", exports, ");\n")
   }
 
-  pub fn render_exports_argument(&mut self, exports_argument: ExportsArgument) -> String {
-    self
-      .render_exports_argument_str(exports_argument)
-      .to_owned()
-  }
-
-  pub(crate) fn render_exports_argument_str(
-    &mut self,
-    exports_argument: ExportsArgument,
-  ) -> &'static str {
+  pub fn render_exports_argument(&mut self, exports_argument: ExportsArgument) -> &'static str {
     self.runtime_requirements.insert(RuntimeGlobals::EXPORTS);
     self
       .runtime_globals_render_mode
@@ -1976,7 +1932,7 @@ return {}
 pub struct RuntimeCodeTemplate {
   compiler_options: Arc<CompilerOptions>,
   render_mode: RuntimeGlobalsRenderMode,
-  runtime_globals: Arc<RuntimeGlobalsRenderMap>,
+  runtime_globals: &'static RuntimeGlobalsRenderMap,
   dojang: Option<Arc<Dojang>>,
 }
 
@@ -2043,7 +1999,7 @@ impl RuntimeCodeTemplate {
   }
 
   pub fn render_hmr_runtime_state_expression(&self, key: &str) -> String {
-    let state_prefix = hmr_runtime_state_prefix(self.render_mode, &self.runtime_globals);
+    let state_prefix = hmr_runtime_state_prefix(self.render_mode, self.runtime_globals);
     format!("{state_prefix}_{key}")
   }
 
@@ -2065,13 +2021,7 @@ impl RuntimeCodeTemplate {
     }
   }
 
-  pub fn render_exports_argument(&self, exports_argument: ExportsArgument) -> String {
-    self
-      .render_exports_argument_str(exports_argument)
-      .to_owned()
-  }
-
-  pub fn render_exports_argument_str(&self, exports_argument: ExportsArgument) -> &'static str {
+  pub fn render_exports_argument(&self, exports_argument: ExportsArgument) -> &'static str {
     self.render_mode.render_exports_argument(exports_argument)
   }
 

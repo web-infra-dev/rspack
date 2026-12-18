@@ -79,8 +79,7 @@ impl Task<TaskContext> for ProcessDependenciesTask {
       .module_by_identifier(&original_module_identifier)
       .expect("Module expected");
 
-    let resolve_options =
-      module.get_resolve_options(&context.build_context.compiler_options.module);
+    let resolve_options = module.get_resolve_options(&context.compiler_options().module);
     let mut res: Vec<Box<dyn Task<TaskContext>>> = Vec::with_capacity(sorted_dependencies.len());
     for dependencies in sorted_dependencies.into_values() {
       let original_module_source = module

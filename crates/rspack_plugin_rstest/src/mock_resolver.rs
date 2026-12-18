@@ -112,7 +112,7 @@ pub(crate) async fn resolve_mock_request(
     resolve_to_context: false,
     dependency_category,
   };
-  let resolver = data.build_context.resolver_factory.get(resolve_dep);
+  let resolver = data.resolver_factory().get(resolve_dep);
 
   // These dependencies already carry their manual mock target as the
   // dependency request. Resolve it directly so a missing manual mock can
