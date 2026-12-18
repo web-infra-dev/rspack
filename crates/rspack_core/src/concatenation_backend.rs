@@ -2,7 +2,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use fixedbitset::FixedBitSet;
 use rayon::prelude::*;
-use rspack_collections::{IdentifierIndexMap, IdentifierMap};
+use rspack_collections::{IdentifierIndexMap, IdentifierMap, SsoHashSet};
 use rspack_error::{Error, Result};
 use rspack_intern::{Atom, AtomSet};
 use rspack_util::{
@@ -204,7 +204,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
     info_id: &ModuleIdentifier,
     mut export_name: Vec<Atom>,
     strict_esm_module: bool,
-    visited_exports: &mut FxHashSet<ExportInfo>,
+    visited_exports: &mut SsoHashSet<ExportInfo>,
   ) -> ConcatenationBindingPlan {
     let module_graph = self.context.module_graph;
     let module_graph_cache = self.context.module_graph_cache;
