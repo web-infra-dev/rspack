@@ -1,5 +1,8 @@
 use std::{fs, os::unix::fs::symlink};
 
+use rspack_paths::InternedPath;
+use rspack_watcher::FsEventKind;
+
 use super::fixture::Fixture;
 
 #[tokio::test]
@@ -34,6 +37,12 @@ async fn check_restore(f: &Fixture, file: &str, link: &str, target: &str) {
   let source = fs::canonicalize(f.root.join(&logical)).expect("resolve source");
   let mut watch = f.watch(&[&logical]).await;
   fs::remove_file(f.root.join(&entry)).expect("unlink");
+  // Replay a delayed notification for the unchanged outer link while the
+  // native unlink event may still be pending.
+  watch.watcher.trigger_event(
+    &InternedPath::from(f.root.join("current")),
+    FsEventKind::Change,
+  );
   watch.removed(&logical).await;
   for dir in ["B", "A"] {
     f.switch("current", dir);
