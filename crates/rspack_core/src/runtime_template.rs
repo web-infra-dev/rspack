@@ -4,6 +4,7 @@ use std::{
   sync::{Arc, LazyLock, Mutex},
 };
 
+use concat_string::concat_string;
 use cow_utils::CowUtils;
 use heck::ToSnakeCase;
 use itertools::Itertools;
@@ -99,6 +100,20 @@ impl RuntimeGlobalsRenderMode {
       Self::RspackExport => rspack_export_runtime_variable_name(runtime_variable),
     }
   }
+
+  fn render_exports_argument(self, exports_argument: ExportsArgument) -> &'static str {
+    match exports_argument {
+      ExportsArgument::Exports => "exports",
+      ExportsArgument::RspackExports => self.render_runtime_variable(&RuntimeVariable::Exports),
+    }
+  }
+
+  fn render_module_argument(self, module_argument: ModuleArgument) -> &'static str {
+    match module_argument {
+      ModuleArgument::Module => "module",
+      ModuleArgument::RspackModule => self.render_runtime_variable(&RuntimeVariable::Module),
+    }
+  }
 }
 
 /// Selects the runtime-global representation used by each code-template scenario.
@@ -177,12 +192,15 @@ struct RuntimeGlobalsRenderMap {
 }
 
 impl RuntimeGlobalsRenderMap {
-  fn render(&self, runtime_globals: &RuntimeGlobals) -> Arc<str> {
+  fn get(&self, runtime_globals: &RuntimeGlobals) -> &Arc<str> {
     self
       .runtime_values
       .get(runtime_globals)
       .expect("runtime global should be a single known flag")
-      .clone()
+  }
+
+  fn render(&self, runtime_globals: &RuntimeGlobals) -> Arc<str> {
+    self.get(runtime_globals).clone()
   }
 
   fn render_template_placeholder(&self, name: &str) -> Arc<str> {
@@ -919,8 +937,12 @@ impl ModuleCodeTemplate {
   }
 
   pub fn render_runtime_globals(&mut self, runtime_globals: &RuntimeGlobals) -> String {
+    self.render_runtime_globals_str(runtime_globals).to_string()
+  }
+
+  fn render_runtime_globals_str(&mut self, runtime_globals: &RuntimeGlobals) -> &str {
     self.runtime_requirements.insert(*runtime_globals);
-    self.runtime_globals.render(runtime_globals).to_string()
+    self.runtime_globals.get(runtime_globals)
   }
 
   pub fn render_runtime_globals_without_adding(
@@ -945,31 +967,33 @@ impl ModuleCodeTemplate {
   }
 
   pub fn define_es_module_flag_statement(&mut self, exports_argument: ExportsArgument) -> String {
-    format!(
-      "{}({});\n",
-      self.render_runtime_globals(&RuntimeGlobals::MAKE_NAMESPACE_OBJECT),
-      self.render_exports_argument(exports_argument)
-    )
+    let exports = self.render_exports_argument_str(exports_argument);
+    let make_namespace_object =
+      self.render_runtime_globals_str(&RuntimeGlobals::MAKE_NAMESPACE_OBJECT);
+    concat_string!(make_namespace_object, "(", exports, ");\n")
   }
 
   pub fn render_exports_argument(&mut self, exports_argument: ExportsArgument) -> String {
-    self.runtime_requirements.insert(RuntimeGlobals::EXPORTS);
-    match exports_argument {
-      ExportsArgument::Exports => "exports".to_string(),
-      ExportsArgument::RspackExports => self
-        .render_runtime_variable(&RuntimeVariable::Exports)
-        .to_string(),
-    }
+    self
+      .render_exports_argument_str(exports_argument)
+      .to_owned()
   }
 
-  pub fn render_module_argument(&mut self, module_argument: ModuleArgument) -> String {
+  pub(crate) fn render_exports_argument_str(
+    &mut self,
+    exports_argument: ExportsArgument,
+  ) -> &'static str {
+    self.runtime_requirements.insert(RuntimeGlobals::EXPORTS);
+    self
+      .runtime_globals_render_mode
+      .render_exports_argument(exports_argument)
+  }
+
+  pub fn render_module_argument(&mut self, module_argument: ModuleArgument) -> &'static str {
     self.runtime_requirements.insert(RuntimeGlobals::MODULE);
-    match module_argument {
-      ModuleArgument::Module => "module".to_string(),
-      ModuleArgument::RspackModule => self
-        .render_runtime_variable(&RuntimeVariable::Module)
-        .to_string(),
-    }
+    self
+      .runtime_globals_render_mode
+      .render_module_argument(module_argument)
   }
 
   pub fn render_this_exports(&mut self) -> String {
@@ -1443,9 +1467,17 @@ impl ModuleCodeTemplate {
     }
 
     let annotation = self.module_side_effects_annotation(compilation, target_module.as_ref());
-    let import_content = format!(
-      "/* import */ {opt_declaration}{import_var} = {annotation}{}({module_id_expr});\n",
-      self.render_runtime_globals(&RuntimeGlobals::REQUIRE)
+    let require = self.render_runtime_globals_str(&RuntimeGlobals::REQUIRE);
+    let import_content = concat_string!(
+      "/* import */ ",
+      opt_declaration,
+      import_var,
+      " = ",
+      annotation,
+      require,
+      "(",
+      module_id_expr,
+      ");\n"
     );
     (import_content, matches!(exports_type, ExportsType::Dynamic))
   }
@@ -2034,17 +2066,17 @@ impl RuntimeCodeTemplate {
   }
 
   pub fn render_exports_argument(&self, exports_argument: ExportsArgument) -> String {
-    match exports_argument {
-      ExportsArgument::Exports => "exports".to_string(),
-      ExportsArgument::RspackExports => self.render_runtime_variable(&RuntimeVariable::Exports),
-    }
+    self
+      .render_exports_argument_str(exports_argument)
+      .to_owned()
   }
 
-  pub fn render_module_argument(&self, module_argument: ModuleArgument) -> String {
-    match module_argument {
-      ModuleArgument::Module => "module".to_string(),
-      ModuleArgument::RspackModule => self.render_runtime_variable(&RuntimeVariable::Module),
-    }
+  pub fn render_exports_argument_str(&self, exports_argument: ExportsArgument) -> &'static str {
+    self.render_mode.render_exports_argument(exports_argument)
+  }
+
+  pub fn render_module_argument(&self, module_argument: ModuleArgument) -> &'static str {
+    self.render_mode.render_module_argument(module_argument)
   }
 
   pub fn concatenation(&self, concatenation: &Concatenation<'_>) -> String {

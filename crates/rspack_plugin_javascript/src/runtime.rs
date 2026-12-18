@@ -1,5 +1,6 @@
 use std::sync::LazyLock;
 
+use concat_string::concat_string;
 use rayon::prelude::*;
 use rspack_core::{
   Chunk, ChunkGraph, ChunkInitFragments, ChunkKind, ChunkUkey,
@@ -301,9 +302,7 @@ pub async fn render_module(
     let mut sources = ConcatSource::default();
     let module_id = ChunkGraph::get_module_id(&compilation.module_ids_artifact, module_identifier)
       .expect("should have module_id in render_module");
-    sources.add(RawStringSource::from(rspack_util::json_stringify(
-      module_id,
-    )));
+    sources.add(RawStringSource::from(module_id.to_json()));
 
     let mut post_module_container = {
       let runtime_requirements = ChunkGraph::get_module_runtime_requirements(
@@ -343,13 +342,13 @@ pub async fn render_module(
       };
       if need_module || need_exports || need_require {
         let module_argument = runtime_template.render_module_argument(module.get_module_argument());
-        push_argument(&module_argument, need_module);
+        push_argument(module_argument, need_module);
       }
 
       if need_exports || need_require {
         let exports_argument =
-          runtime_template.render_exports_argument(module.get_exports_argument());
-        push_argument(&exports_argument, need_exports);
+          runtime_template.render_exports_argument_str(module.get_exports_argument());
+        push_argument(exports_argument, need_exports);
       }
       if need_require {
         push_argument(
@@ -361,16 +360,11 @@ pub async fn render_module(
 
       let mut container_sources = ConcatSource::default();
 
-      let mut container_prefix = String::with_capacity(args.len() + 16);
-      if use_method_shorthand {
-        container_prefix.push('(');
-        container_prefix.push_str(&args);
-        container_prefix.push_str(") {\n");
+      let container_prefix = if use_method_shorthand {
+        concat_string!("(", args, ") {\n")
       } else {
-        container_prefix.push_str(": (function (");
-        container_prefix.push_str(&args);
-        container_prefix.push_str(") {\n");
-      }
+        concat_string!(": (function (", args, ") {\n")
+      };
       container_sources.add(RawStringSource::from(container_prefix));
       if module.build_info().strict && !all_strict {
         container_sources.add(RawStringSource::from_static("\"use strict\";\n"));

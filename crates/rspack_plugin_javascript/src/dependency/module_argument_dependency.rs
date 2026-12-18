@@ -92,7 +92,7 @@ impl DependencyTemplate for ModuleArgumentDependencyTemplate {
 
     let module_argument = runtime_template.render_module_argument(module.get_module_argument());
 
-    let content = if let Some(id) = &dep.id {
+    if let Some(id) = &dep.id {
       match id.as_str() {
         "id" => runtime_template
           .runtime_requirements_mut()
@@ -103,11 +103,10 @@ impl DependencyTemplate for ModuleArgumentDependencyTemplate {
         _ => {}
       };
 
-      format!("{module_argument}.{id}")
+      let content = format!("{module_argument}.{id}");
+      source.replace(dep.range.start, dep.range.end, content, None);
     } else {
-      module_argument
-    };
-
-    source.replace(dep.range.start, dep.range.end, content, None);
+      source.replace_static(dep.range.start, dep.range.end, module_argument, None);
+    }
   }
 }

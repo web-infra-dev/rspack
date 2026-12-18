@@ -221,11 +221,7 @@ pub struct ContextModuleScanResult {
 
 impl ContextModuleScanResult {
   pub fn request(&self) -> String {
-    concat_string!(
-      self.context.as_str(),
-      self.query.as_str(),
-      self.fragment.as_str()
-    )
+    concat_string!(self.context, self.query, self.fragment)
   }
 }
 

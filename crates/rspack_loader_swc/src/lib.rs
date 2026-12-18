@@ -288,7 +288,11 @@ impl SwcLoader {
     if let (Some(map), Some(resource_dir)) = (
       map.as_mut(),
       loader_context.resource_path().and_then(Path::parent),
-    ) {
+    ) && map
+      .sources()
+      .iter()
+      .any(|source| Path::new(source.as_str()).is_relative())
+    {
       map.set_sources(
         map
           .sources()
@@ -300,8 +304,9 @@ impl SwcLoader {
                 .absolutize_with(resource_dir)
                 .into_owned()
                 .into_string()
+                .into()
             } else {
-              source.to_string()
+              source.clone()
             }
           })
           .collect::<Vec<_>>(),

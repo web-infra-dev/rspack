@@ -3,7 +3,7 @@
 
 mod source_map_input;
 
-use bytes_str::BytesStr;
+pub use bytes_str::BytesStr;
 use rkyv::{
   Place,
   rancor::{Fallible, Source as RkyvSource},
@@ -42,7 +42,7 @@ pub struct CacheableSourceMap {
 }
 
 // Archive text as strings so cache validation checks UTF-8 before restoring BytesStr.
-struct AsStr;
+pub struct AsStr;
 
 impl ArchiveWith<BytesStr> for AsStr {
   type Archived = ArchivedString;

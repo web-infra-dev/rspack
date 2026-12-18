@@ -1,0 +1,59 @@
+warning: `concat_string!` evaluates this expression twice
+  --> $DIR/ui.rs:10:31
+   |
+LL |   Some(concat_string!(PREFIX, Some(value())?))
+   |                               ^^^^^^^^^^^^^^
+   |
+   = help: bind the result to a local variable before passing it to `concat_string!`
+   = note: `#[warn(rspack_concat_string_args)]` on by default
+
+warning: `concat_string!` evaluates this expression twice
+  --> $DIR/ui.rs:19:36
+   |
+LL |   let _ = concat_string!("prefix", value());
+   |                                    ^^^^^^^
+   |
+   = help: bind the result to a local variable before passing it to `concat_string!`
+
+warning: `concat_string!` evaluates this expression twice
+  --> $DIR/ui.rs:20:26
+   |
+LL |   let _ = concat_string!(name.as_str(), &value());
+   |                          ^^^^^^^^^^^^^
+   |
+   = help: bind the result to a local variable before passing it to `concat_string!`
+
+warning: `concat_string!` evaluates this expression twice
+  --> $DIR/ui.rs:20:41
+   |
+LL |   let _ = concat_string!(name.as_str(), &value());
+   |                                         ^^^^^^^^
+   |
+   = help: bind the result to a local variable before passing it to `concat_string!`
+
+warning: `concat_string!` evaluates this expression twice
+  --> $DIR/ui.rs:21:26
+   |
+LL |   let _ = concat_string!(format!("{name:?}"));
+   |                          ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: bind the result to a local variable before passing it to `concat_string!`
+
+warning: `concat_string!` evaluates this expression twice
+  --> $DIR/ui.rs:22:26
+   |
+LL |   let _ = concat_string!(value().as_str());
+   |                          ^^^^^^^^^^^^^^^^
+   |
+   = help: bind the result to a local variable before passing it to `concat_string!`
+
+warning: `concat_string!` evaluates this expression twice
+  --> $DIR/ui.rs:25:17
+   |
+LL |   let _ = join!(value());
+   |                 ^^^^^^^
+   |
+   = help: bind the result to a local variable before passing it to `concat_string!`
+
+warning: 7 warnings emitted
+

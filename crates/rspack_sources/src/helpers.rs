@@ -983,7 +983,7 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
   };
   let source_index_mapping: RefCell<LinearMap<i64>> = RefCell::new(LinearMap::default());
   let name_index_mapping: RefCell<LinearMap<i64>> = RefCell::new(LinearMap::default());
-  let inner_source_index: RefCell<i64> = RefCell::new(-2);
+  let outer_source_index: RefCell<i64> = RefCell::new(-2);
   let inner_source_index_mapping: RefCell<LinearMap<i64>> = RefCell::new(LinearMap::default());
   let inner_source_index_value_mapping: RefCell<LinearMap<BytesStr>> =
     RefCell::new(LinearMap::default());
@@ -1053,7 +1053,7 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
         .unwrap_or(-1);
 
       // Check if this is a mapping to the inner source
-      if source_index == *inner_source_index.borrow() {
+      if source_index == *outer_source_index.borrow() {
         let source_index = source_index as u32;
 
         // Check if there is a mapping in the inner source
@@ -1262,7 +1262,7 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
     },
     &mut |i, source, source_content| {
       if source == inner_source_name {
-        *inner_source_index.borrow_mut() = i as i64;
+        *outer_source_index.borrow_mut() = i as i64;
         let mut inner_source = inner_source.borrow_mut();
         if inner_source.is_none() {
           *inner_source = source_map.get_source_content(i as usize);
