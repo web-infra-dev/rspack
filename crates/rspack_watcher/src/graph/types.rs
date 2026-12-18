@@ -219,21 +219,55 @@ pub(crate) struct LiveStatFlags {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum EntryStatOutcome {
-  Missing {
-    dir_missing: bool,
-    ignored: bool,
+pub(crate) enum IgnoredEntryState {
+  Missing { dir_missing: bool },
+  Present { is_dir: bool },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum SymlinkTarget {
+  Unresolved,
+  File(FileLink),
+  Directory(InternedPath),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PresentEntry {
+  File {
+    mtime: Option<SystemTime>,
   },
-  Present {
-    is_dir: bool,
-    is_symlink: bool,
-    effective_dir: bool,
+  Directory {
     mtime: Option<SystemTime>,
     birthtime: SystemTime,
-    file_link: Option<FileLink>,
-    dir_link_real_path: Option<InternedPath>,
-    ignored: bool,
   },
+  Symlink {
+    mtime: Option<SystemTime>,
+    target: SymlinkTarget,
+  },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum EntryStatOutcome {
+  Missing { dir_missing: bool },
+  Ignored(IgnoredEntryState),
+  Present(PresentEntry),
+}
+
+impl EntryStatOutcome {
+  pub(crate) fn is_missing(&self) -> bool {
+    matches!(
+      self,
+      Self::Missing { .. } | Self::Ignored(IgnoredEntryState::Missing { .. })
+    )
+  }
+
+  pub(crate) fn is_present_dir(&self) -> bool {
+    matches!(
+      self,
+      Self::Present(PresentEntry::Directory { .. })
+        | Self::Ignored(IgnoredEntryState::Present { is_dir: true })
+    )
+  }
 }
 
 pub(crate) type RealChain = Arc<[InternedPath]>;

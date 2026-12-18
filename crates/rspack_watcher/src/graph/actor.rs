@@ -484,17 +484,8 @@ fn handle_entry_stat_completed(
   let mut events = Vec::new();
   let mut effects = Vec::new();
   let norm = crate::paths::normalize_dir_path(&completed.entry_path);
-  let is_missing = matches!(
-    completed.outcome,
-    crate::graph::EntryStatOutcome::Missing { .. }
-  );
-  let is_present_dir = matches!(
-    completed.outcome,
-    crate::graph::EntryStatOutcome::Present {
-      effective_dir: true,
-      ..
-    }
-  );
+  let is_missing = completed.outcome.is_missing();
+  let is_present_dir = completed.outcome.is_present_dir();
   if completed.flags.explicit_remove
     && !is_missing
     && engine

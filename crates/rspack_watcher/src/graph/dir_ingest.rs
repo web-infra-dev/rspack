@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::time::current_time;
@@ -8,8 +8,8 @@ use super::{
   dir_node::{DirNode, FileLinkTarget},
   dir_snapshot::FileTimeUpdate,
   types::{
-    ChangeKind, DirEffect, DirEvent, EntryStatOutcome, LiveStatFlags, ScannedItem, SubConsumer,
-    SubId, Subscription,
+    ChangeKind, DirEffect, DirEvent, EntryStatOutcome, IgnoredEntryState, LiveStatFlags,
+    PresentEntry, ScannedItem, SubConsumer, SubId, Subscription, SymlinkTarget,
   },
 };
 use crate::{
@@ -42,19 +42,30 @@ impl DirNode {
     self.mark_watch_event(current_time());
 
     match outcome {
-      EntryStatOutcome::Missing {
-        dir_missing,
-        ignored,
-      } => {
-        if ignored {
-          if dir_missing && self.exists {
-            self.on_directory_removed(true, events, effects);
-            effects.push(DirEffect::SweepMissingAncestors {
-              start: self.path.clone(),
-            });
-          }
-          return;
+      EntryStatOutcome::Ignored(IgnoredEntryState::Missing { dir_missing }) => {
+        if dir_missing && self.exists {
+          self.on_directory_removed(true, events, effects);
+          effects.push(DirEffect::SweepMissingAncestors {
+            start: self.path.clone(),
+          });
         }
+      }
+      EntryStatOutcome::Ignored(IgnoredEntryState::Present { .. }) => {
+        if let Some(sub_ids) = self.entry_subs.get(&norm) {
+          for &sub_id in sub_ids {
+            if let Some(sub) = subs.get(sub_id)
+              && !sub.closed
+              && let SubConsumer::ParentGuard { child_dir } = sub.consumer
+            {
+              effects.push(DirEffect::RecoverDirectory {
+                dir: child_dir,
+                mtime: current_time(),
+              });
+            }
+          }
+        }
+      }
+      EntryStatOutcome::Missing { dir_missing } => {
         let already_absent = self
           .files
           .get(entry_path)
@@ -108,50 +119,40 @@ impl DirNode {
           });
         }
       }
-      EntryStatOutcome::Present {
-        is_dir,
-        is_symlink,
-        effective_dir,
-        mtime,
-        birthtime,
-        file_link,
-        dir_link_real_path,
-        ignored,
-      } => {
-        if ignored {
-          if let Some(sub_ids) = self.entry_subs.get(&norm) {
-            for &sub_id in sub_ids {
-              if let Some(sub) = subs.get(sub_id)
-                && !sub.closed
-                && let SubConsumer::ParentGuard { child_dir } = sub.consumer
-              {
-                effects.push(DirEffect::RecoverDirectory {
-                  dir: child_dir,
-                  mtime: current_time(),
-                });
-              }
-            }
-          }
-          return;
-        }
+      EntryStatOutcome::Present(entry) => {
         if !self.exists {
           effects.push(DirEffect::RecoverDirectory {
             dir: self.id,
             mtime: current_time(),
           });
         }
+        let (is_dir, is_symlink, mtime) = match &entry {
+          PresentEntry::File { mtime } => (false, false, *mtime),
+          PresentEntry::Directory { mtime, .. } => (true, false, *mtime),
+          PresentEntry::Symlink { mtime, .. } => (false, true, *mtime),
+        };
         let is_watched_entry = self.has_entry_sub(entry_path);
         let symlink_target_changed = follow_symlinks
           && self.nested_watching
-          && !effective_dir
+          && !is_dir
           && (is_symlink || self.symlink_file_targets.contains_key(entry_path))
-          && match (
-            self.symlink_file_targets.get(entry_path),
-            is_symlink.then_some(file_link.as_ref()).flatten(),
-          ) {
-            (Some(old), Some(next)) => !old.target.matches_file_link(next),
-            (None, None) => false,
-            _ => true,
+          && match (self.symlink_file_targets.get(entry_path), &entry) {
+            (
+              Some(old),
+              PresentEntry::Symlink {
+                target: SymlinkTarget::File(next),
+                ..
+              },
+            ) => !old.target.matches_file_link(next),
+            (
+              None,
+              PresentEntry::Symlink {
+                target: SymlinkTarget::File(_),
+                ..
+              },
+            ) => true,
+            (Some(_), _) => true,
+            (None, _) => false,
           };
         if is_watched_entry
           && !symlink_target_changed
@@ -168,25 +169,32 @@ impl DirNode {
         {
           return;
         }
-        let treat_as_dir = effective_dir
-          || (follow_symlinks
-            && is_symlink
-            && !is_dir
-            && self.directories.contains_key(&norm)
-            && dir_link_real_path.is_some());
+        let (dir_info, file_link_next) = match entry {
+          PresentEntry::Directory { birthtime, .. } => (Some((birthtime, None)), None),
+          PresentEntry::Symlink {
+            target: SymlinkTarget::Directory(real_path),
+            ..
+          } if follow_symlinks && self.directories.contains_key(&norm) => {
+            (Some((UNIX_EPOCH, Some(real_path))), None)
+          }
+          PresentEntry::Symlink {
+            target: SymlinkTarget::File(link),
+            ..
+          } => (None, Some(link)),
+          PresentEntry::File { .. } | PresentEntry::Symlink { .. } => (None, None),
+        };
         if follow_symlinks
           && self.nested_watching
-          && !treat_as_dir
+          && dir_info.is_none()
           && (is_symlink || self.symlink_file_targets.contains_key(entry_path))
         {
-          let next = is_symlink.then_some(file_link).flatten();
           effects.push(DirEffect::UpdateSymlinkFileTarget {
             link_dir: self.id,
             link_path: entry_path.clone(),
-            next,
+            next: file_link_next,
           });
         }
-        if treat_as_dir {
+        if let Some((birthtime, dir_link_real_path)) = dir_info {
           let changed = self.set_directory(
             entry_path,
             birthtime,

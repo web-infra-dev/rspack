@@ -10,7 +10,10 @@ use super::fs::{
   read_single_directory_paths, resolve_context_link, stat_accepted_entries,
 };
 use crate::{
-  graph::{DirId, EntryStatOutcome, FileLink, LiveStatFlags, RealChain, ScanOutcome, ScannedItem},
+  graph::{
+    DirId, EntryStatOutcome, FileLink, IgnoredEntryState, LiveStatFlags, PresentEntry, RealChain,
+    ScanOutcome, ScannedItem, SymlinkTarget,
+  },
   ignored::IgnoredMatcher,
   link_resolver::strip_windows_verbatim,
   paths::os_dir_path,
@@ -242,28 +245,20 @@ pub(crate) fn spawn_entry_stat_job(
       let dir_for_stat = dir_path.clone();
       let outcome = tokio::task::spawn_blocking(move || {
         let os_path = os_dir_path(&path_for_stat);
-        match std::fs::symlink_metadata(&*os_path) {
-          Ok(meta) => EntryStatOutcome::Present {
+        let state = match std::fs::symlink_metadata(&*os_path) {
+          Ok(meta) => IgnoredEntryState::Present {
             is_dir: meta.is_dir(),
-            is_symlink: meta.file_type().is_symlink(),
-            effective_dir: meta.is_dir(),
-            mtime: metadata_mtime(&meta),
-            birthtime: UNIX_EPOCH,
-            file_link: None,
-            dir_link_real_path: None,
-            ignored: true,
           },
-          Err(_) => EntryStatOutcome::Missing {
+          Err(_) => IgnoredEntryState::Missing {
             dir_missing: !os_dir_path(&dir_for_stat).is_dir(),
-            ignored: true,
           },
-        }
+        };
+        EntryStatOutcome::Ignored(state)
       })
       .await
-      .unwrap_or(EntryStatOutcome::Missing {
+      .unwrap_or(EntryStatOutcome::Ignored(IgnoredEntryState::Missing {
         dir_missing: false,
-        ignored: true,
-      });
+      }));
       reply(EntryStatCompleted {
         dir_id,
         entry_path,
@@ -285,27 +280,19 @@ pub(crate) fn spawn_entry_stat_job(
       )
     })
     .await
-    .unwrap_or(EntryStatOutcome::Missing {
-      dir_missing: false,
-      ignored: false,
-    });
+    .unwrap_or(EntryStatOutcome::Missing { dir_missing: false });
 
-    if let EntryStatOutcome::Present {
-      file_link,
-      dir_link_real_path,
-      ..
-    } = &mut outcome
+    if let EntryStatOutcome::Present(PresentEntry::Symlink { target, .. }) = &mut outcome
       && !ignored.is_none()
     {
-      if let Some(FileLink::Resolved(target)) = file_link
-        && ignored.is_ignored(target.as_str()).await
-      {
-        *file_link = Some(FileLink::Ignored(target.clone()));
-      }
-      if let Some(real_dir) = dir_link_real_path
-        && ignored.is_ignored(real_dir.as_str()).await
-      {
-        *dir_link_real_path = None;
+      match target {
+        SymlinkTarget::File(FileLink::Resolved(p)) if ignored.is_ignored(p.as_str()).await => {
+          *target = SymlinkTarget::File(FileLink::Ignored(p.clone()));
+        }
+        SymlinkTarget::Directory(real_dir) if ignored.is_ignored(real_dir.as_str()).await => {
+          *target = SymlinkTarget::Unresolved;
+        }
+        _ => {}
       }
     }
 
@@ -337,56 +324,48 @@ fn stat_single_entry(
       Err(_) => {
         return EntryStatOutcome::Missing {
           dir_missing: !os_dir_path(dir_path).is_dir(),
-          ignored: false,
         };
       }
     }
   };
 
-  let is_symlink = meta.file_type().is_symlink();
-  let is_dir = meta.is_dir();
-  let effective_dir = is_dir;
-  let birthtime = if effective_dir {
-    meta
+  if meta.is_dir() {
+    let birthtime = meta
       .created()
       .or_else(|_| meta.modified())
-      .unwrap_or(UNIX_EPOCH)
-  } else {
-    UNIX_EPOCH
-  };
-
-  let mut file_link = None;
-  let mut dir_link_real_path = None;
-  if follow_symlinks
-    && nested_watching
-    && is_symlink
-    && let Ok(real_dir) = std::fs::canonicalize(os_dir_path(dir_path).as_ref())
-  {
-    let real_dir = strip_windows_verbatim(real_dir.assert_utf8());
-    match resolve_context_link(&os_path, entry_path, real_dir.as_path()) {
-      Some(ContextLink::File(link)) => file_link = Some(link),
-      Some(ContextLink::Directory(real_target, _)) => dir_link_real_path = Some(real_target),
-      None => {}
-    }
+      .unwrap_or(UNIX_EPOCH);
+    return EntryStatOutcome::Present(PresentEntry::Directory {
+      mtime: metadata_mtime(&meta),
+      birthtime,
+    });
   }
 
-  let mtime = if !follow_symlinks && !is_dir && is_symlink && is_watched_entry {
-    std::fs::metadata(&*os_path)
-      .ok()
-      .and_then(|m| metadata_mtime(&m))
-      .or_else(|| metadata_mtime(&meta))
-  } else {
-    metadata_mtime(&meta)
-  };
-
-  EntryStatOutcome::Present {
-    is_dir,
-    is_symlink,
-    effective_dir,
-    mtime,
-    birthtime,
-    file_link,
-    dir_link_real_path,
-    ignored: false,
+  if meta.file_type().is_symlink() {
+    let target = if follow_symlinks
+      && nested_watching
+      && let Ok(real_dir) = std::fs::canonicalize(os_dir_path(dir_path).as_ref())
+    {
+      let real_dir = strip_windows_verbatim(real_dir.assert_utf8());
+      match resolve_context_link(&os_path, entry_path, real_dir.as_path()) {
+        Some(ContextLink::File(link)) => SymlinkTarget::File(link),
+        Some(ContextLink::Directory(real_target, _)) => SymlinkTarget::Directory(real_target),
+        None => SymlinkTarget::Unresolved,
+      }
+    } else {
+      SymlinkTarget::Unresolved
+    };
+    let mtime = if !follow_symlinks && is_watched_entry {
+      std::fs::metadata(&*os_path)
+        .ok()
+        .and_then(|m| metadata_mtime(&m))
+        .or_else(|| metadata_mtime(&meta))
+    } else {
+      metadata_mtime(&meta)
+    };
+    return EntryStatOutcome::Present(PresentEntry::Symlink { mtime, target });
   }
+
+  EntryStatOutcome::Present(PresentEntry::File {
+    mtime: metadata_mtime(&meta),
+  })
 }
