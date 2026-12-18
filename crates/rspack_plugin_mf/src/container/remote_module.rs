@@ -137,7 +137,7 @@ impl Module for RemoteModule {
 
       // Call federation hooks here using the BuildContext - this runs before optimize_chunks!
       let hooks =
-        FederationModulesPlugin::get_compilation_hooks_by_id(build_context.compilation_id);
+        FederationModulesPlugin::get_compilation_hooks_by_id(build_context.compilation_id());
       hooks
         .add_remote_dependency
         .lock()
@@ -151,7 +151,7 @@ impl Module for RemoteModule {
 
       // Call federation hooks here using the BuildContext - this runs before optimize_chunks!
       let hooks =
-        FederationModulesPlugin::get_compilation_hooks_by_id(build_context.compilation_id);
+        FederationModulesPlugin::get_compilation_hooks_by_id(build_context.compilation_id());
       hooks
         .add_remote_dependency
         .lock()
