@@ -13,7 +13,10 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use crate::{
   FsEvent, FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries,
   analyzer::{Analyzer, WatcherDirectoriesAnalyzer},
-  disk_watcher::handle_event,
+  event_source::{
+    WatchEventSource,
+    native::{NativeEventSource, translate_notify_event},
+  },
   paths::{LogicalPath, TargetRef, owner_path},
   scan,
   subscriptions::SubscriptionState,
@@ -101,12 +104,15 @@ impl DirectoryAnalyzer {
   pub fn recursive_root_watcher(
     &self,
   ) -> impl FnMut(InternedPath) -> rspack_error::Result<()> + use<> {
-    let mut disk = crate::disk_watcher::DiskWatcher::new(true, None, Arc::clone(&self.trigger));
+    let mut source = NativeEventSource::new(None, self.trigger.event_sink());
     move |path| {
-      disk.watch(std::iter::once(crate::WatchPattern {
-        path,
-        mode: RecursiveMode::Recursive,
-      }))
+      source.sync_patterns(
+        &mut std::iter::once(crate::WatchPattern {
+          path,
+          mode: RecursiveMode::Recursive,
+        }),
+        &Default::default(),
+      )
     }
   }
 
@@ -169,7 +175,7 @@ impl DirectoryAnalyzer {
   }
 
   pub fn on_native_event(&self, event: Event) {
-    handle_event(event, self.trigger.as_ref());
+    translate_notify_event(event, &|ev| self.trigger.on_os_event(ev));
   }
 
   pub fn on_scanned_change(&self, path: &InternedPath) {
