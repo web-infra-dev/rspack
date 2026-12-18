@@ -24,6 +24,7 @@ struct NativeWatchEntry {
   dir_id: DirId,
   logical_path: InternedPath,
   canonical_path: InternedPath,
+  watch_path: InternedPath,
   parent_watches: SmallVec<[InternedPath; 1]>,
   active: bool,
 }
@@ -32,6 +33,7 @@ struct PendingRelease {
   dir_id: DirId,
   logical_path: InternedPath,
   canonical_path: InternedPath,
+  watch_path: InternedPath,
   parent_watches: SmallVec<[InternedPath; 1]>,
   active: bool,
 }
@@ -141,6 +143,17 @@ impl NativeEventSource {
     )
   }
 
+  fn os_watch_path(logical_path: &InternedPath, canonical_path: &InternedPath) -> InternedPath {
+    let stripped_logical = normalize_dir_path(&InternedPath::from(strip_windows_verbatim(
+      logical_path.as_str().into(),
+    )));
+    if stripped_logical == *canonical_path {
+      logical_path.clone()
+    } else {
+      canonical_path.clone()
+    }
+  }
+
   fn install_direct(&mut self, id: OsWatchId) -> Result<(), (DirId, rspack_error::Error)> {
     let Some(watcher) = &mut self.watcher else {
       return Ok(());
@@ -154,6 +167,7 @@ impl NativeEventSource {
     let dir_id = entry.dir_id;
     let canonical = entry.canonical_path.clone();
     let logical_path = entry.logical_path.clone();
+    let watch_path = entry.watch_path.clone();
     let parent_watches = entry.parent_watches.clone();
 
     {
@@ -164,14 +178,17 @@ impl NativeEventSource {
       }
     }
 
-    let count = self.watched_refcounts.entry(canonical.clone()).or_insert(0);
+    let count = self
+      .watched_refcounts
+      .entry(watch_path.clone())
+      .or_insert(0);
     if *count == 0
       && let Err(err) = watcher.watch(
-        os_dir_path(&canonical).as_std_path(),
+        os_dir_path(&watch_path).as_std_path(),
         RecursiveMode::NonRecursive,
       )
     {
-      self.watched_refcounts.remove(&canonical);
+      self.watched_refcounts.remove(&watch_path);
       {
         let mut router = self.router.lock().expect("router lock poisoned");
         router.remove(&canonical, dir_id);
@@ -210,7 +227,7 @@ impl NativeEventSource {
       }
     }
 
-    for path in std::iter::once(&rel.canonical_path).chain(rel.parent_watches.iter()) {
+    for path in std::iter::once(&rel.watch_path).chain(rel.parent_watches.iter()) {
       if let Some(count) = self.watched_refcounts.get_mut(path) {
         *count = count.saturating_sub(1);
         if *count == 0 {
@@ -248,18 +265,18 @@ impl NativeEventSource {
     self.plan_dirty = false;
     self.sync_router_from_watches();
 
-    let mut by_canonical: InternedPathMap<Vec<OsWatchId>> = InternedPathMap::default();
+    let mut by_watch_path: InternedPathMap<Vec<OsWatchId>> = InternedPathMap::default();
     for (id, entry) in &self.watches {
-      by_canonical
-        .entry(entry.canonical_path.clone())
+      by_watch_path
+        .entry(entry.watch_path.clone())
         .or_default()
         .push(id);
     }
 
     let mut desired: InternedPathMap<(RecursiveMode, Vec<OsWatchId>)> = InternedPathMap::default();
     let mut new_covered = FxHashSet::default();
-    if !by_canonical.is_empty() {
-      let planned = reduce_plan(by_canonical.into_iter().collect(), limit, |p| {
+    if !by_watch_path.is_empty() {
+      let planned = reduce_plan(by_watch_path.into_iter().collect(), limit, |p| {
         std::fs::symlink_metadata(os_dir_path(p).as_ref())
           .is_ok_and(|meta| meta.file_type().is_symlink())
       });
@@ -401,7 +418,7 @@ impl NativeEventSource {
               let Some(entry) = self.watches.get(*id) else {
                 continue;
               };
-              let target = &entry.canonical_path;
+              let target = &entry.watch_path;
               if self.active_os_watches.get(target) == Some(&RecursiveMode::NonRecursive) {
                 continue;
               }
@@ -451,6 +468,7 @@ impl WatchEventSource for NativeEventSource {
   fn acquire(&mut self, dir_id: DirId, dir_path: InternedPath) -> OsWatchId {
     let logical_path = normalize_dir_path(&dir_path);
     let canonical_path = Self::canonical_dir_key(&logical_path);
+    let watch_path = Self::os_watch_path(&logical_path, &canonical_path);
     let parent_watches = {
       #[cfg(target_os = "macos")]
       {
@@ -479,6 +497,7 @@ impl WatchEventSource for NativeEventSource {
       dir_id,
       logical_path,
       canonical_path,
+      watch_path,
       parent_watches,
       active: false,
     });
@@ -499,6 +518,7 @@ impl WatchEventSource for NativeEventSource {
           dir_id: entry.dir_id,
           logical_path: entry.logical_path,
           canonical_path: entry.canonical_path,
+          watch_path: entry.watch_path,
           parent_watches: entry.parent_watches,
           active: entry.active,
         });

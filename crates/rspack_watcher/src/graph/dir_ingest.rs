@@ -8,8 +8,8 @@ use super::{
   dir_node::{DirNode, FileLinkTarget},
   dir_snapshot::FileTimeUpdate,
   types::{
-    ChangeKind, DirEffect, DirEvent, EntryStatOutcome, LiveStatFlags, ScannedItem, SubId,
-    Subscription,
+    ChangeKind, DirEffect, DirEvent, EntryStatOutcome, LiveStatFlags, ScannedItem, SubConsumer,
+    SubId, Subscription,
   },
 };
 use crate::{
@@ -107,6 +107,19 @@ impl DirNode {
         ignored,
       } => {
         if ignored {
+          if let Some(sub_ids) = self.entry_subs.get(&norm) {
+            for &sub_id in sub_ids {
+              if let Some(sub) = subs.get(sub_id)
+                && !sub.closed
+                && let SubConsumer::ParentGuard { child_dir } = sub.consumer
+              {
+                effects.push(DirEffect::RecoverDirectory {
+                  dir: child_dir,
+                  mtime: current_time(),
+                });
+              }
+            }
+          }
           return;
         }
         if !self.exists {
