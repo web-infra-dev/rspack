@@ -228,7 +228,7 @@ new rspack.wasm.EnableWasmLoadingPlugin(type);
 
 The supported types are `'fetch'`, `'async-node'`, and `'universal'`.
 
-The following example sets `output.wasmLoading` to `false` to disable automatic setup, then directly applies `EnableWasmLoadingPlugin` to install the Rspack runtime code for `'fetch'` loading:
+Rspack cannot infer loading types from a function entry when computing the defaults. In this example, `output.wasmLoading: false` disables WebAssembly loading by default. The `main` entry selects `'fetch'`, and `EnableWasmLoadingPlugin` registers that type with the compiler.
 
 ```js filename="src/index.js"
 import { add } from './add.wasm';
@@ -241,7 +241,12 @@ import { rspack } from '@rspack/core';
 
 export default {
   target: 'web',
-  entry: './src/index.js',
+  entry: () => ({
+    main: {
+      import: './src/index.js',
+      wasmLoading: 'fetch',
+    },
+  }),
   experiments: {
     asyncWebAssembly: true,
   },
@@ -288,7 +293,7 @@ new rspack.web.FetchCompileAsyncWasmPlugin();
 
 `FetchCompileAsyncWasmPlugin` adds Rspack runtime code that fetches and compiles asynchronous WebAssembly modules in the browser. `EnableWasmLoadingPlugin('fetch')` applies this implementation internally.
 
-This example disables automatic WebAssembly loading setup and installs the fetch implementation directly:
+The plugin adds runtime code only when `wasmLoading` resolves to `'fetch'`. This example sets `output.wasmLoading` to `'fetch'` and applies the plugin directly. Setting `enabledWasmLoadingTypes` to `[]` and `workerWasmLoading` to `false` prevents Rspack from registering the plugin a second time.
 
 ```js filename="src/index.js"
 import { add } from './add.wasm';
@@ -306,7 +311,9 @@ export default {
     asyncWebAssembly: true,
   },
   output: {
-    wasmLoading: false,
+    wasmLoading: 'fetch',
+    enabledWasmLoadingTypes: [],
+    workerWasmLoading: false,
   },
   plugins: [new rspack.web.FetchCompileAsyncWasmPlugin()],
 };

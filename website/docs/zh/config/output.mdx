@@ -483,14 +483,14 @@ export default {
 ## output.enabledWasmLoadingTypes
 
 - **类型：** `('...' | 'fetch' | 'async-node' | 'universal')[]`
-- **默认值：** 根据 [`output.wasmLoading`](#outputwasmloading) 及 [`output.workerWasmLoading`](#outputworkerwasmloading) 的配置推断
+- **默认值：** 根据 [`output.wasmLoading`](#outputwasmloading)、[`output.workerWasmLoading`](#outputworkerwasmloading) 和静态入口的 `wasmLoading` 配置推断
 
-为启用的 Wasm 加载类型包含相应的 Rspack 运行时模块。
+指定 Rspack 为入口启用的 Wasm 加载类型。如果 `entry` 为函数，请在列表中添加它可能选择的其他加载类型。使用 `'...'` 可以保留默认类型。
 
 ```js filename="rspack.config.mjs"
 export default {
   output: {
-    enabledWasmLoadingTypes: ['fetch'],
+    enabledWasmLoadingTypes: ['...', 'fetch'],
   },
 };
 ```
@@ -1911,7 +1911,7 @@ export default {
 - **类型：** `false | 'fetch' | 'async-node' | 'universal'`
 - **默认值：** 根据 [`target`](/config/target)、[`output.module`](#outputmodule) 和 [`output.environment`](#outputenvironment) 推断。
 
-用于设置加载 WebAssembly 模块的方式。设为 `false` 可以禁用 WebAssembly 加载。
+设置加载 WebAssembly 模块的默认方式。设为 `false` 时，未单独配置 `wasmLoading` 的入口会禁用 WebAssembly 加载。
 
 目标环境支持通过 fetch 加载 WebAssembly 时，Rspack 选择 `'fetch'`；否则，提供 Node.js 内置模块时选择 `'async-node'`。当混合目标对这些能力的支持不一致时，支持动态导入的 ESM 输出可以使用 `'universal'`。如果无法选择加载方式，则默认为 `false`。
 

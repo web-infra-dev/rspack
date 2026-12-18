@@ -228,7 +228,7 @@ new rspack.wasm.EnableWasmLoadingPlugin(type);
 
 支持的类型包括 `'fetch'`、`'async-node'` 和 `'universal'`。
 
-下面的示例将 `output.wasmLoading` 设为 `false` 以关闭自动配置，然后直接应用 `EnableWasmLoadingPlugin` 安装 Rspack 运行时中的 `'fetch'` 加载代码：
+当 `entry` 为函数时，Rspack 无法在计算默认值时推断入口的加载类型。下面的示例通过 `output.wasmLoading: false` 默认禁用 WebAssembly 加载。入口 `main` 单独选择 `'fetch'`，配置中的 `EnableWasmLoadingPlugin` 负责向编译器注册该类型。
 
 ```js filename="src/index.js"
 import { add } from './add.wasm';
@@ -241,7 +241,12 @@ import { rspack } from '@rspack/core';
 
 export default {
   target: 'web',
-  entry: './src/index.js',
+  entry: () => ({
+    main: {
+      import: './src/index.js',
+      wasmLoading: 'fetch',
+    },
+  }),
   experiments: {
     asyncWebAssembly: true,
   },
@@ -288,7 +293,7 @@ new rspack.web.FetchCompileAsyncWasmPlugin();
 
 `FetchCompileAsyncWasmPlugin` 会添加在浏览器中获取并编译异步 WebAssembly 模块的 Rspack 运行时代码。`EnableWasmLoadingPlugin('fetch')` 会在内部应用这个实现。
 
-下面的示例关闭 WebAssembly loading 的自动配置，并直接安装 fetch 实现：
+只有当实际生效的 `wasmLoading` 值为 `'fetch'` 时，该插件才会添加运行时代码。下面的示例将 `output.wasmLoading` 设为 `'fetch'`，并直接应用该插件。将 `enabledWasmLoadingTypes` 设为 `[]`、`workerWasmLoading` 设为 `false`，可以避免 Rspack 重复注册该插件。
 
 ```js filename="src/index.js"
 import { add } from './add.wasm';
@@ -306,7 +311,9 @@ export default {
     asyncWebAssembly: true,
   },
   output: {
-    wasmLoading: false,
+    wasmLoading: 'fetch',
+    enabledWasmLoadingTypes: [],
+    workerWasmLoading: false,
   },
   plugins: [new rspack.web.FetchCompileAsyncWasmPlugin()],
 };
