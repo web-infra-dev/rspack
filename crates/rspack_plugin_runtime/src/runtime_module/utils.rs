@@ -157,6 +157,12 @@ pub fn is_enabled_for_chunk(
   chunk_loading == expected
 }
 
+pub fn hoisted_map_param(index: usize) -> String {
+  format!("m{index}")
+}
+
+/// Maps with several entries are pushed to `maps` and referenced as `hoisted_map_param(i)`,
+/// so the caller can bind them once outside the filename function instead of on every call.
 pub fn stringify_dynamic_chunk_map<F>(
   f: F,
   chunks: &FxIndexSet<ChunkUkey>,
@@ -199,8 +205,7 @@ where
       for (_, value) in entries.iter_mut() {
         *value = rspack_util::json_stringify_str(value);
       }
-      // The map is passed in by the caller so it is built once, not on every call.
-      let map = format!("m{}", maps.len());
+      let map = hoisted_map_param(maps.len());
       maps.push(stringify_map(entries));
       if use_id {
         format!("({map}[chunkId] || chunkId)")

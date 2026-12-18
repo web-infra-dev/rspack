@@ -1,11 +1,11 @@
-it("should build the chunk filename map once, outside the filename function", async () => {
-	const [a, b] = await Promise.all([
+it("should look up chunk filenames in maps hoisted out of the filename function", async () => {
+	const [a, b, c] = await Promise.all([
 		import(/* webpackChunkName: "chunk-a" */ "./a"),
-		import(/* webpackChunkName: "chunk-b" */ "./b")
+		import(/* webpackChunkName: "chunk-b" */ "./b"),
+		import(/* webpackChunkName: "chunk-c" */ "./c")
 	]);
-	expect(a.value).toBe("a");
-	expect(b.value).toBe("b");
+	expect([a.value, b.value, c.value]).toEqual(["a", "b", "c"]);
 	const source = __webpack_get_script_filename__.toString();
-	expect(source).not.toMatch(/[a-f0-9]{8,}/);
-	expect(source).not.toContain("chunk-a");
+	expect(source).toMatch(/\bm0\[chunkId\]/);
+	expect(source.includes("static-")).toBe(STATIC_URL);
 });

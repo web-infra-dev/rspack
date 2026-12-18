@@ -12,7 +12,7 @@ use rspack_core::{
 use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
 use rustc_hash::FxHashMap;
 
-use super::{stringify_dynamic_chunk_map, stringify_static_chunk_map};
+use super::{hoisted_map_param, stringify_dynamic_chunk_map, stringify_static_chunk_map};
 use crate::get_chunk_runtime_requirements;
 
 type GetChunkFilenameAllChunks = Box<dyn Fn(&RuntimeGlobals) -> bool + Sync + Send>;
@@ -483,7 +483,7 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
                         .join("\n"),
       "_has_static_urls": !static_urls.is_empty(),
       "_dynamic_url": dynamic_url,
-      "_map_params": (0..maps.len()).map(|i| format!("m{i}")).join(", "),
+      "_map_params": (0..maps.len()).map(hoisted_map_param).join(", "),
       "_maps": maps.join(", "),
       "_has_maps": !maps.is_empty()
     })))?;
