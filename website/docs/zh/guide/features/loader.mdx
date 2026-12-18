@@ -182,7 +182,21 @@ export default {
 };
 ```
 
-设置 `parallel: true` 会启用并行执行，并由 Rspack 自动选择合适的线程数量。
+设置 `parallel: true` 会启用并行执行，默认使用 `Math.max(os.availableParallelism() - 1, 1)` 个 worker 线程，并在多个 compiler 之间共享同一个 JavaScript worker pool。如果需要自定义最大 worker 线程数，可以在编译开始前调用 [`rspack.setGlobalOptions()`](/api/javascript-api/#rspacksetglobaloptions) 配置 `workerPool.maxWorkers`：
+
+```js filename="rspack.config.mjs"
+import { rspack } from '@rspack/core';
+
+rspack.setGlobalOptions({
+  workerPool: {
+    maxWorkers: 4,
+  },
+});
+
+export default {
+  // ...
+};
+```
 
 当同一条 Rule 下多个 loader 都开启了 `parallel` 选项，Rspack 会在同一个 worker 中按顺序依次运行这些 loader，直到遇到未启用 parallel 的 loader 或 Rust 实现的 builtin loader。这样可以在保证 loader 顺序的前提下最大化并行效率。
 
