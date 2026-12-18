@@ -462,33 +462,18 @@ impl Module for NormalModule {
       .await?;
 
     let plugin = Arc::new(RspackLoaderRunnerPlugin {
-      plugin_driver: build_context.plugin_driver.clone(),
+      build_context: build_context.clone(),
       extract_source_map: self.extract_source_map,
     });
 
-    let compiler_id = build_context.compiler_id;
-    let compilation_id = build_context.compilation_id;
-    let compiler_options = build_context.compiler_options.clone();
-    let resolver_factory = build_context.resolver_factory.clone();
-    let module_executor = build_context.module_executor.clone();
     let fs = build_context.fs.clone();
-    let loader_cache = build_context.loader_cache.upgrade();
     let (loader_result, err) = run_loaders(
       self.loaders.clone(),
       self.loader_metadata.clone(),
       self.resource_data.clone(),
-      Some(plugin.clone()),
+      Some(plugin),
       RunnerContext {
-        compiler_id,
-        compilation_id,
-        options: compiler_options,
-        fs: fs.clone(),
-        loader_cache,
-        loader_build_dependencies_cache: build_context.loader_build_dependencies_cache.clone(),
-        loader_cache_counters: build_context.loader_cache_counters.clone(),
-        file_system_info: build_context.file_system_info.clone(),
-        resolver_factory,
-        module_executor,
+        build_context,
         source_map_kind: self.build_result.get().source_map_kind,
         module: self,
       },
@@ -496,7 +481,12 @@ impl Module for NormalModule {
     )
     .instrument(info_span!("NormalModule:run_loaders",))
     .await;
-    self = loader_result.context.module;
+    let RunnerContext {
+      build_context,
+      module,
+      ..
+    } = loader_result.context;
+    self = module;
 
     let build_result = self.build_result.get_mut();
     build_result.diagnostics.extend(loader_result.diagnostics);
