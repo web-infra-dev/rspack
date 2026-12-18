@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use notify::{
   Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
@@ -8,11 +8,10 @@ use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap, InternedPathSet};
 #[cfg(test)]
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
+use super::{EventSink, OsEvent, WatchEventSource};
 use crate::{
   FsEvent, FsEventKind, WatchPattern,
-  analyzer::Analyzer,
   paths::{normalize_dir_path, os_dir_path},
-  trigger,
 };
 
 #[derive(PartialEq, Eq)]
@@ -26,21 +25,14 @@ enum WatchState {
   Failed,
 }
 
-/// `DiskWatcher` is responsible for managing the underlying file system watcher
-/// and keeping track of the currently watched paths.
-pub struct DiskWatcher {
-  /// The actual file system watcher from the `notify` crate.
+/// Native OS watch adapter backed by `notify::RecommendedWatcher`.
+pub(crate) struct NativeEventSource {
   inner: Option<RecommendedWatcher>,
   watch_patterns: InternedPathMap<WatchState>,
 }
 
-impl DiskWatcher {
-  /// Creates a new `DiskWatcher` with the given configuration and trigger.
-  pub fn new(
-    _follow_symlinks: bool,
-    poll_interval: Option<u32>,
-    trigger: Arc<trigger::EventTrigger<impl Analyzer>>,
-  ) -> Self {
+impl NativeEventSource {
+  pub(crate) fn new(poll_interval: Option<u32>, sink: EventSink) -> Self {
     let config = match poll_interval {
       Some(poll) => notify::Config::default()
         .with_follow_symlinks(false)
@@ -50,46 +42,39 @@ impl DiskWatcher {
 
     let inner = RecommendedWatcher::new(
       move |result: notify::Result<Event>| match result {
-        Ok(event) => handle_event(event, trigger.as_ref()),
-
-        Err(e) => {
-          tracing::error!(target: "rspack_watcher::fs_event", "file watcher error: {e:?}");
-          eprintln!("Error in file watcher: {e:?}",);
+        Ok(event) => translate_notify_event(event, sink.as_ref()),
+        Err(err) => {
+          tracing::error!(target: "rspack_watcher::fs_event", "file watcher error: {err:?}");
+          eprintln!("Error in file watcher: {err:?}");
         }
       },
       config,
     )
     .expect("Failed to create disk watcher");
 
-    DiskWatcher {
+    Self {
       inner: Some(inner),
       watch_patterns: InternedPathMap::default(),
     }
   }
+}
 
-  pub fn watch(
+impl WatchEventSource for NativeEventSource {
+  fn sync_patterns(
     &mut self,
-    patterns: impl Iterator<Item = WatchPattern>,
-  ) -> rspack_error::Result<()> {
-    self.watch_with_external(patterns, InternedPathSet::default())
-  }
-
-  pub fn watch_with_external(
-    &mut self,
-    patterns: impl Iterator<Item = WatchPattern>,
-    external: InternedPathSet,
+    patterns: &[WatchPattern],
+    external: &InternedPathSet,
   ) -> rspack_error::Result<()> {
     let Some(watcher) = &mut self.inner else {
       return Ok(());
     };
-    let mut desired =
-      InternedPathMap::with_capacity_and_hasher(patterns.size_hint().0, Default::default());
+    let mut desired = InternedPathMap::with_capacity_and_hasher(patterns.len(), Default::default());
     for WatchPattern { path, mode } in patterns {
-      let path = normalize_dir_path(&path);
-      if mode == RecursiveMode::Recursive {
-        desired.insert(path, mode);
+      let path = normalize_dir_path(path);
+      if *mode == RecursiveMode::Recursive {
+        desired.insert(path, *mode);
       } else {
-        desired.entry(path).or_insert(mode);
+        desired.entry(path).or_insert(*mode);
       }
     }
 
@@ -111,11 +96,11 @@ impl DiskWatcher {
     }
 
     // Retry supplemental watches without blocking unrelated subscriptions.
-    for path in &external {
+    for path in external {
       if !desired.contains_key(path)
         && let Err(error) = install(path, RecursiveMode::NonRecursive)
       {
-        tracing::warn!(target: "rspack_watcher::disk_watcher", ?path, %error, "failed to watch context link target directory");
+        tracing::warn!(target: "rspack_watcher::event_source", ?path, %error, "failed to watch context link target directory");
       }
     }
 
@@ -139,7 +124,7 @@ impl DiskWatcher {
         && !matches!(e.kind, notify::ErrorKind::WatchNotFound)
       {
         tracing::warn!(
-          target: "rspack_watcher::disk_watcher",
+          target: "rspack_watcher::event_source",
           path = ?path,
           "failed to unwatch stale path: {e:?}",
         );
@@ -150,13 +135,13 @@ impl DiskWatcher {
     Ok(())
   }
 
-  pub(crate) fn invalidate_removed_directory(&mut self, dir: &InternedPath, parent: &InternedPath) {
+  fn invalidate_removed_directory(&mut self, dir: &InternedPath, parent: &InternedPath) {
     if !self.watch_patterns.contains_key(dir) {
       return;
     }
     let previous = self.watch_patterns.get(parent);
     let temporary = matches!(previous, None | Some(WatchState::TemporaryParent));
-    self.watch_additional([parent.clone()]);
+    self.watch_additional(std::slice::from_ref(parent));
     if temporary && let Some(state) = self.watch_patterns.get_mut(parent) {
       *state = WatchState::TemporaryParent;
     }
@@ -171,12 +156,12 @@ impl DiskWatcher {
   }
 
   /// Add newly discovered directories without downgrading recursive watches.
-  pub fn watch_additional(&mut self, dirs: impl IntoIterator<Item = InternedPath>) {
+  fn watch_additional(&mut self, dirs: &[InternedPath]) {
     let Some(watcher) = &mut self.inner else {
       return;
     };
     for dir in dirs {
-      let path = normalize_dir_path(&dir);
+      let path = normalize_dir_path(dir);
       let mode = match self.watch_patterns.get(&path) {
         Some(WatchState::Stale(mode)) => *mode,
         None | Some(WatchState::TemporaryParent) => RecursiveMode::NonRecursive,
@@ -191,30 +176,12 @@ impl DiskWatcher {
     }
   }
 
-  pub fn close(&mut self) {
-    // the trigger.tx is dropped in the FsWatcher
+  fn close(&mut self) {
     std::mem::drop(self.inner.take());
   }
 }
 
-impl crate::scan::DirWatchHook for std::sync::Mutex<DiskWatcher> {
-  fn watch_external(&self, dirs: &[InternedPath]) {
-    self
-      .lock()
-      .expect("lock disk watcher")
-      .watch_additional(dirs.iter().cloned());
-  }
-  fn watch_dirs(&self, dirs: &[InternedPath]) {
-    if crate::USE_DIRECTORY_WATCHES {
-      self
-        .lock()
-        .expect("lock disk watcher")
-        .watch_additional(dirs.iter().cloned());
-    }
-  }
-}
-
-pub(crate) fn handle_event(event: Event, trigger: &trigger::EventTrigger<impl Analyzer>) {
+pub(crate) fn translate_notify_event(event: Event, sink: &(dyn Fn(OsEvent) + Send + Sync)) {
   tracing::debug!(
     target: "rspack_watcher::fs_event",
     kind = ?event.kind,
@@ -223,7 +190,7 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::EventTrigger<impl An
   );
 
   if event.need_rescan() {
-    trigger.analyzer.invalidate_all();
+    sink(OsEvent::RescanAll);
   }
   if event.paths.is_empty() {
     return;
@@ -261,10 +228,12 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::EventTrigger<impl An
       );
     // Content writes cannot change which ancestor directory exists.
     // Invalidate before filtering so suppressed events still refresh watch coverage.
-    if !matches!(event.kind, EventKind::Modify(ModifyKind::Data(_))) {
-      trigger.analyzer.invalidate_path(&path);
-    }
-    trigger.on_disk_event(FsEvent::new(path, kind), appeared);
+    let invalidate_analyzer = !matches!(event.kind, EventKind::Modify(ModifyKind::Data(_)));
+    sink(OsEvent::Path {
+      event: FsEvent::new(path, kind),
+      appeared,
+      invalidate_analyzer,
+    });
   }
 }
 
@@ -273,16 +242,11 @@ mod tests {
   use std::sync::Arc;
 
   use rspack_paths::{AssertUtf8, InternedPath};
-  use tokio::sync::mpsc;
 
   use super::*;
-  use crate::watcher_manager::WatcherManager;
 
-  fn create_disk_watcher() -> DiskWatcher {
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let manager = Arc::new(WatcherManager::default());
-    let trigger = Arc::new(trigger::Trigger::new(manager, tx, None));
-    DiskWatcher::new(false, None, trigger)
+  fn create_native_source() -> NativeEventSource {
+    NativeEventSource::new(None, Arc::new(|_| {}))
   }
 
   #[test]
@@ -297,12 +261,12 @@ mod tests {
     std::fs::create_dir_all(&dir_b).unwrap();
     std::fs::create_dir_all(&dir_c).unwrap();
 
-    let mut watcher = create_disk_watcher();
+    let mut watcher = create_native_source();
 
     // First watch: {A, B}
     watcher
-      .watch(
-        vec![
+      .sync_patterns(
+        &[
           WatchPattern {
             path: InternedPath::from(dir_a.clone()),
             mode: notify::RecursiveMode::NonRecursive,
@@ -311,16 +275,16 @@ mod tests {
             path: InternedPath::from(dir_b.clone()),
             mode: notify::RecursiveMode::NonRecursive,
           },
-        ]
-        .into_iter(),
+        ],
+        &InternedPathSet::default(),
       )
       .unwrap();
     assert_eq!(watcher.watch_patterns.len(), 2);
 
     // Second watch: {B, C} — A should be removed
     watcher
-      .watch(
-        vec![
+      .sync_patterns(
+        &[
           WatchPattern {
             path: InternedPath::from(dir_b.clone()),
             mode: notify::RecursiveMode::NonRecursive,
@@ -329,8 +293,8 @@ mod tests {
             path: InternedPath::from(dir_c.clone()),
             mode: notify::RecursiveMode::NonRecursive,
           },
-        ]
-        .into_iter(),
+        ],
+        &InternedPathSet::default(),
       )
       .unwrap();
 
@@ -352,14 +316,14 @@ mod tests {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::create_dir_all(&other).unwrap();
 
-    let mut watcher = create_disk_watcher();
+    let mut watcher = create_native_source();
     watcher
-      .watch(
-        vec![WatchPattern {
+      .sync_patterns(
+        &[WatchPattern {
           path: InternedPath::from(dir.clone()),
           mode: notify::RecursiveMode::Recursive,
-        }]
-        .into_iter(),
+        }],
+        &InternedPathSet::default(),
       )
       .unwrap();
 
@@ -372,12 +336,12 @@ mod tests {
 
     // Unwatching `dir` can fail for the deleted subdirectory; `other` must still be watched.
     watcher
-      .watch(
-        vec![WatchPattern {
+      .sync_patterns(
+        &[WatchPattern {
           path: InternedPath::from(other.clone()),
           mode: notify::RecursiveMode::NonRecursive,
-        }]
-        .into_iter(),
+        }],
+        &InternedPathSet::default(),
       )
       .unwrap();
 

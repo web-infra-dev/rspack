@@ -3,7 +3,7 @@ mod present;
 mod recover;
 mod remove;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use associations::{PresentPathKind, UniqueEvents, collect_present_associations};
 use present::{PresentEntry, PresentUpdate, update_present_entry};
@@ -17,7 +17,7 @@ use rspack_util::time::current_time;
 use crate::{
   FsEvent, FsEventKind, ResolvedEvents,
   analyzer::Analyzer,
-  disk_watcher::DiskWatcher,
+  event_source::SharedEventSource,
   link_resolver::FileLink,
   paths::{LogicalPath, normalize_dir_path, os_dir_path, owner_path},
   scan::{ContextLink, resolve_context_link},
@@ -70,7 +70,7 @@ pub(crate) async fn process_watch_event(
   analyzer: &impl Analyzer,
   event: &FsEvent,
   origin: EventOrigin,
-  disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
+  event_source: Option<&SharedEventSource>,
   retargeted_links: &[LogicalPath],
 ) -> Option<ResolvedEvents> {
   let path = &event.path;
@@ -90,7 +90,7 @@ pub(crate) async fn process_watch_event(
     }
     let target = EventTarget::new(path);
     if kind == FsEventKind::Remove {
-      invalidate_removed_directory(&target, disk_watcher);
+      invalidate_removed_directory(&target, event_source);
     }
     if !os_dir_path(path).is_dir() {
       return remove::remove_ignored_file_parent(manager, &target);
@@ -101,7 +101,7 @@ pub(crate) async fn process_watch_event(
       &target.norm,
       false,
       kind == FsEventKind::Remove,
-      disk_watcher,
+      event_source,
       &mut recovery,
     )
     .await;
@@ -119,7 +119,7 @@ pub(crate) async fn process_watch_event(
     path,
     kind,
     origin,
-    disk_watcher,
+    event_source,
     retargeted_links,
   )
   .await;
@@ -152,7 +152,7 @@ pub(crate) async fn process_watch_event(
             &alias,
             FsEventKind::Change,
             EventOrigin::Linked(mtime),
-            disk_watcher,
+            event_source,
             &[],
           )
           .await
@@ -171,7 +171,7 @@ pub(crate) async fn process_watch_event(
       }
       analyzer.invalidate_path(physical);
       let physical_events =
-        process_accepted_event(manager, analyzer, physical, kind, origin, disk_watcher, &[]).await;
+        process_accepted_event(manager, analyzer, physical, kind, origin, event_source, &[]).await;
       merge_resolved(primary.into_iter().chain(physical_events))
     }
     EventOrigin::Scan | EventOrigin::Linked(_) => primary,
@@ -202,11 +202,14 @@ fn merge_resolved(mut batches: impl Iterator<Item = ResolvedEvents>) -> Option<R
   })
 }
 
-fn invalidate_removed_directory(target: &EventTarget<'_>, disk: Option<&Arc<Mutex<DiskWatcher>>>) {
-  if let (Some(disk), Some(parent)) = (disk, &target.owner) {
-    disk
+fn invalidate_removed_directory(
+  target: &EventTarget<'_>,
+  event_source: Option<&SharedEventSource>,
+) {
+  if let (Some(event_source), Some(parent)) = (event_source, &target.owner) {
+    event_source
       .lock()
-      .expect("lock disk watcher")
+      .expect("lock event source")
       .invalidate_removed_directory(&target.norm, parent);
   }
 }
@@ -217,7 +220,7 @@ async fn process_accepted_event(
   path: &InternedPath,
   kind: FsEventKind,
   origin: EventOrigin,
-  disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
+  event_source: Option<&SharedEventSource>,
   retargeted_links: &[LogicalPath],
 ) -> Option<ResolvedEvents> {
   let appeared = matches!(origin, EventOrigin::Disk { appeared: true })
@@ -239,7 +242,7 @@ async fn process_accepted_event(
         || dw.entry_subscribers().aliased_files().next().is_some()
     })
   {
-    invalidate_removed_directory(&target, disk_watcher);
+    invalidate_removed_directory(&target, event_source);
   }
 
   let explicit_remove = kind == FsEventKind::Remove && !matches!(origin, EventOrigin::Disk { .. });
@@ -308,11 +311,11 @@ async fn process_accepted_event(
       dw.update_link(&manager.links, path, entry.is_symlink, link_target);
       parent
     });
-    if let (Some(disk), Some(dir)) = (disk_watcher, parent) {
-      disk
+    if let (Some(event_source), Some(dir)) = (event_source, parent) {
+      event_source
         .lock()
-        .expect("lock disk watcher")
-        .watch_additional([dir]);
+        .expect("lock event source")
+        .watch_additional(std::slice::from_ref(&dir));
     }
   }
   if explicit_remove {
@@ -348,17 +351,17 @@ async fn process_accepted_event(
 
   let mut recovery = RecoveryAccumulator::default();
   if needs_new_subdir_scan {
-    scan_new_subdir(manager, &target.norm, disk_watcher, &mut recovery).await;
+    scan_new_subdir(manager, &target.norm, event_source, &mut recovery).await;
   }
   if entry.effective_dir {
-    recover_absent_explicit_dirs(manager, &target.norm, disk_watcher, &mut recovery).await;
+    recover_absent_explicit_dirs(manager, &target.norm, event_source, &mut recovery).await;
     if (appeared || replaced_on_disk) && !entry.is_symlink {
       recover_reappeared_subtrees(
         manager,
         &target.norm,
         needs_new_subdir_scan,
         replaced_on_disk && matches!(origin, EventOrigin::Disk { .. }),
-        disk_watcher,
+        event_source,
         &mut recovery,
       )
       .await;
