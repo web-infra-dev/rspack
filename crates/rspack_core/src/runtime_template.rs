@@ -21,9 +21,10 @@ use crate::{
   AsyncDependenciesBlockIdentifier, ChunkGraph, Compilation, CompilerOptions, DependenciesBlock,
   DependencyId, DependencyType, Environment, ExportsArgument, ExportsInfoArtifact, ExportsType,
   FakeNamespaceObjectMode, ImportPhase, InitFragment, InitFragmentExt, InitFragmentKey,
-  InitFragmentStage, Module, ModuleArgument, ModuleGraph, ModuleGraphCacheArtifact, ModuleId,
-  ModuleIdentifier, NormalInitFragment, PathInfo, RuntimeCondition, RuntimeGlobals, RuntimeSpec,
-  UsedName, compile_boolean_matcher_from_lists, contextify, property_access, render_comment,
+  InitFragmentStage, InlinedUsedName, Module, ModuleArgument, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, NormalInitFragment, PathInfo,
+  RuntimeCondition, RuntimeGlobals, RuntimeSpec, UsedName, UsedNameItem,
+  compile_boolean_matcher_from_lists, contextify, property_access, render_comment,
   runtime_globals::{
     RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
     runtime_globals_to_string, runtime_variable_name,
@@ -1625,13 +1626,32 @@ impl ModuleCodeTemplate {
       let exports_info = compilation
         .exports_info_artifact
         .get_exports_info_data(&target_module_identifier);
-      let used_name = match exports_info.get_used_name(
-        &compilation.exports_info_artifact,
-        runtime,
-        export_name,
-      ) {
-        Some(UsedName::Normal(used_name)) => used_name,
-        Some(UsedName::Inlined(inlined)) => {
+      enum ImportName {
+        Single(Atom),
+        Nested(Vec<Atom>),
+        Inlined(InlinedUsedName),
+      }
+
+      let resolved = if let [name] = export_name {
+        exports_info
+          .get_read_only_export_info(name)
+          .get_used_name(Some(name), runtime)
+          .map(|name| match name {
+            UsedNameItem::Str(name) => ImportName::Single(name),
+            UsedNameItem::Inlined(value) => ImportName::Inlined(InlinedUsedName::new(value)),
+          })
+      } else {
+        exports_info
+          .get_used_name(&compilation.exports_info_artifact, runtime, export_name)
+          .map(|name| match name {
+            UsedName::Normal(names) => ImportName::Nested(names),
+            UsedName::Inlined(value) => ImportName::Inlined(value),
+          })
+      };
+      let used_name = match &resolved {
+        Some(ImportName::Single(name)) => std::slice::from_ref(name),
+        Some(ImportName::Nested(names)) => names.as_slice(),
+        Some(ImportName::Inlined(inlined)) => {
           assert!(
             !is_deferred,
             "can't inline the exports of defer imported module"
