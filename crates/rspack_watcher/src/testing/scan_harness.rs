@@ -125,7 +125,8 @@ impl ScanHarness {
       )
     };
 
-    let mut resolved_items = Vec::with_capacity(add_files.len() + add_dirs.len() + add_missing.len());
+    let mut resolved_items =
+      Vec::with_capacity(add_files.len() + add_dirs.len() + add_missing.len());
     for (kind, list) in [
       (LogicalKind::File, add_files),
       (LogicalKind::Directory, add_dirs),
@@ -185,9 +186,7 @@ impl ScanHarness {
         .engine
         .attach_resolved_item(kind, logical, resolved, start_ms, false);
     }
-    guard
-      .engine
-      .suppress_masked_attach_removals(&missing_norms);
+    guard.engine.suppress_masked_attach_removals(&missing_norms);
     guard.engine.finish_watch_removals(deferred_close);
     let _ = guard.engine.event_source.flush_plan();
 
@@ -434,7 +433,15 @@ impl ScanHarness {
       if !initial {
         parent_dw.scan.record_live_update(&norm);
       }
-      parent_dw.set_directory(&norm, birthtime, mtime, None, initial, &mut events, &mut effects)
+      parent_dw.set_directory(
+        &norm,
+        birthtime,
+        mtime,
+        None,
+        initial,
+        &mut events,
+        &mut effects,
+      )
     } else {
       false
     };

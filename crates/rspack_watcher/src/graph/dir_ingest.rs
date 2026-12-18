@@ -197,7 +197,9 @@ impl DirNode {
             FileTimeUpdate {
               initial: preserve_initial,
               ignore_when_equal: false,
-              check_aged_same_mtime: !is_watched_entry && !explicit_remove && !symlink_target_changed,
+              check_aged_same_mtime: !is_watched_entry
+                && !explicit_remove
+                && !symlink_target_changed,
               appeared,
               is_symlink,
               now,
@@ -290,7 +292,10 @@ impl DirNode {
             }
           } else {
             let force_report = (was_dangling && !item.is_symlink) || newly_dangling;
-            let is_new_entry = !self.files.get(&item.path).is_some_and(|rec| rec.time.is_some());
+            let is_new_entry = !self
+              .files
+              .get(&item.path)
+              .is_some_and(|rec| rec.time.is_some());
             self.set_file_time(
               &item.path,
               m,

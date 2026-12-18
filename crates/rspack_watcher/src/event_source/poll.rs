@@ -75,7 +75,7 @@ impl WatchEventSource for PollEventSource {
     false
   }
 
-  fn flush_plan(&mut self) -> rspack_error::Result<()> {
+  fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>> {
     Ok(())
   }
 

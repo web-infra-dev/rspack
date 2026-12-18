@@ -119,7 +119,9 @@ fn write_with_past_mtime(path: &Path, content: &str, age_secs: u64) {
     .expect("set mtime");
 }
 
-fn new_poll_watcher(follow_symlinks: bool) -> (FsWatcher, PollRecorder, mpsc::UnboundedReceiver<()>) {
+fn new_poll_watcher(
+  follow_symlinks: bool,
+) -> (FsWatcher, PollRecorder, mpsc::UnboundedReceiver<()>) {
   let (events, rx) = PollRecorder::with_notifier();
   let watcher = FsWatcher::new(
     FsWatcherOptions {

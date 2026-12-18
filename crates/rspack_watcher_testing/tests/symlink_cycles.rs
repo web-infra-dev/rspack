@@ -129,7 +129,9 @@ async fn wait_until_changed(
 ) {
   let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
   loop {
-    if expected_aggregated.iter().all(|path| events.has_changed(path))
+    if expected_aggregated
+      .iter()
+      .all(|path| events.has_changed(path))
       && expected_raw.iter().all(|path| events.has_raw_changed(path))
     {
       return;

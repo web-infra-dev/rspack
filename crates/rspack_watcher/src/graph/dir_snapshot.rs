@@ -113,19 +113,14 @@ impl DirNode {
     }
 
     if let Some(existing) = self.directories.get(&norm).cloned() {
-      return self.update_existing_subdir(
-        existing,
-        &norm,
-        mtime,
-        real_path,
-        initial,
-        events,
-        effects,
-      );
+      return self
+        .update_existing_subdir(existing, &norm, mtime, real_path, initial, events, effects);
     }
 
     self.removed_times.remove(&norm);
-    self.directories.insert(norm.clone(), ChildDirState::KnownOnly);
+    self
+      .directories
+      .insert(norm.clone(), ChildDirState::KnownOnly);
     if self.descends() {
       let target_dir = real_path.clone().unwrap_or_else(|| norm.clone());
       effects.push(DirEffect::AttachNestedChild {
@@ -157,8 +152,8 @@ impl DirNode {
       let record = self.files.entry(norm.clone()).or_default();
       let dir_mtime = if initial {
         match record.reported {
-          ReportedBaseline::Directory(existing) => existing.or(mtime),
-          _ => mtime,
+          ReportedBaseline::Directory(existing) => existing,
+          _ => None,
         }
       } else {
         mtime
@@ -212,7 +207,9 @@ impl DirNode {
             entry_path: norm.clone(),
           });
         }
-        self.directories.insert(norm.clone(), ChildDirState::KnownOnly);
+        self
+          .directories
+          .insert(norm.clone(), ChildDirState::KnownOnly);
         if self.descends() {
           let target_dir = real_path.clone().unwrap_or_else(|| norm.clone());
           effects.push(DirEffect::AttachNestedChild {
@@ -392,10 +389,7 @@ impl DirNode {
     {
       effects.push(DirEffect::CloseSub(sub));
     }
-    let had_record = self
-      .files
-      .get(path)
-      .is_some_and(|rec| rec.time.is_some());
+    let had_record = self.files.get(path).is_some_and(|rec| rec.time.is_some());
     let has_subs = self.entry_subs.contains_key(path);
     if !had_record {
       self.clear_file(path, FileRecord::clear_present);
@@ -466,10 +460,7 @@ impl DirNode {
       self.removal_reported = true;
       events.push(DirEvent::DirRemoved { dir: self.id });
     }
-    effects.push(DirEffect::EnterAbsentState {
-      dir: self.id,
-      gone,
-    });
+    effects.push(DirEffect::EnterAbsentState { dir: self.id, gone });
     if gone {
       effects.push(DirEffect::SweepMissingAncestors {
         start: self.path.clone(),

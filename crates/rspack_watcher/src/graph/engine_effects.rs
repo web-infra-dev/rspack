@@ -6,7 +6,9 @@ use super::{
   engine::WatcherEngine,
   messages::EngineMsg,
   symlink_scope::{ClaimOutcome, SymlinkScope, is_same_or_ancestor},
-  types::{ChangeKind, DirEffect, DirEvent, DirId, FileLink, RealChain, ScopeId, SubConsumer, SubId},
+  types::{
+    ChangeKind, DirEffect, DirEvent, DirId, FileLink, RealChain, ScopeId, SubConsumer, SubId,
+  },
 };
 use crate::{
   link_resolver::strip_windows_verbatim,
@@ -120,15 +122,13 @@ impl WatcherEngine {
         self.event_source.release(os_id);
       }
     }
-    self.attach_parent_guard(dir_id, gone);
+    if gone {
+      self.attach_parent_guard(dir_id, true);
+    }
   }
 
   pub(crate) fn recover_directory(&mut self, dir_id: DirId, mtime: u64) {
-    let Some((exists, path)) = self
-      .dirs
-      .get(dir_id)
-      .map(|dw| (dw.exists, dw.path.clone()))
-    else {
+    let Some((exists, path)) = self.dirs.get(dir_id).map(|dw| (dw.exists, dw.path.clone())) else {
       return;
     };
     if exists {

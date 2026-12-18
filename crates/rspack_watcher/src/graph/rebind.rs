@@ -33,7 +33,11 @@ impl LinkTargetState {
     let link = logical.as_path();
     let error = match link.metadata() {
       Ok(meta) => {
-        let matches_kind = if is_dir { meta.is_dir() } else { meta.is_file() };
+        let matches_kind = if is_dir {
+          meta.is_dir()
+        } else {
+          meta.is_file()
+        };
         return matches_kind.then_some(Self::Present);
       }
       Err(err) => err.kind(),
@@ -45,8 +49,7 @@ impl LinkTargetState {
       } else {
         logical.as_interned().clone()
       };
-      return (error == ErrorKind::NotFound && *target == expected_target)
-        .then_some(Self::Missing);
+      return (error == ErrorKind::NotFound && *target == expected_target).then_some(Self::Missing);
     }
     match error {
       ErrorKind::NotADirectory => return Some(Self::Unreachable),
@@ -208,7 +211,11 @@ impl WatcherEngine {
     out
   }
 
-  pub(crate) fn bump_rebind_seq(&mut self, kind: LogicalKind, logical: &LogicalPath) -> Option<u64> {
+  pub(crate) fn bump_rebind_seq(
+    &mut self,
+    kind: LogicalKind,
+    logical: &LogicalPath,
+  ) -> Option<u64> {
     let entry = self.logical_map_mut(kind).get_mut(logical)?;
     entry.rebind_seq += 1;
     Some(entry.rebind_seq)
@@ -315,17 +322,19 @@ impl WatcherEngine {
     resolved: ResolvedTargets,
     notify_on_change: bool,
   ) {
-    let target_for_sub = resolved.target.as_ref().filter(|p| {
-      kind == LogicalKind::Directory || DirNode::owner_path(p).is_some()
-    });
+    let target_for_sub = resolved
+      .target
+      .as_ref()
+      .filter(|p| kind == LogicalKind::Directory || DirNode::owner_path(p).is_some());
     let target_matches = match (target_for_sub, existing.target_sub) {
       (None, None) => true,
       (Some(new_target), Some(sub_id)) => self.subs.get(sub_id).is_some_and(|sub| {
         match (&sub.target, kind == LogicalKind::Directory) {
           (super::types::SubTarget::Entry(e), false) => e == new_target,
-          (super::types::SubTarget::SelfDir { .. }, true) => {
-            self.dirs.get(sub.dir).is_some_and(|d| d.path == *new_target)
-          }
+          (super::types::SubTarget::SelfDir { .. }, true) => self
+            .dirs
+            .get(sub.dir)
+            .is_some_and(|d| d.path == *new_target),
           _ => false,
         }
       }),

@@ -27,7 +27,9 @@ impl SymlinkScope {
     self.owners.iter()
   }
 
-  pub(crate) fn waiting(&self) -> impl Iterator<Item = (&InternedPath, &Vec<(DirId, InternedPath)>)> {
+  pub(crate) fn waiting(
+    &self,
+  ) -> impl Iterator<Item = (&InternedPath, &Vec<(DirId, InternedPath)>)> {
     self.waiting.iter()
   }
 
@@ -108,7 +110,9 @@ pub(crate) fn is_same_or_ancestor(
   candidate_ancestor: &InternedPath,
   descendant: &InternedPath,
 ) -> bool {
-  descendant.as_path().starts_with(candidate_ancestor.as_path())
+  descendant
+    .as_path()
+    .starts_with(candidate_ancestor.as_path())
 }
 
 /// Scheme A root-reachability Mark-Sweep GC: collects any `DirId` unreachable from

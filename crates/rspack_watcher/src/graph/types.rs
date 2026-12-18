@@ -62,9 +62,7 @@ pub(crate) enum SubConsumer {
     suppress_initial_missing: bool,
   },
   /// Watches inside a recovered `missing` directory so edits to children notify it.
-  MissingDir {
-    logical: LogicalPath,
-  },
+  MissingDir { logical: LogicalPath },
   /// Parent directory watching a child directory (plain subdir or context dir symlink).
   NestedChild {
     parent_dir: DirId,
@@ -72,9 +70,7 @@ pub(crate) enum SubConsumer {
     appeared: bool,
   },
   /// Absent/symlink/standalone child directory guarding its entry inside its parent directory.
-  ParentGuard {
-    child_dir: DirId,
-  },
+  ParentGuard { child_dir: DirId },
   /// Context file symlink forwarding target file events back to `link_dir` at `link_path`.
   SymlinkFileTarget {
     link_dir: DirId,

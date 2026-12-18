@@ -80,27 +80,70 @@ pub(crate) async fn run_directory_scan(
   let read_dir_mtime = req.mode.is_initial() && req.nested_watching;
   let ancestry = chain_to_bufs(req.real_chain.as_ref());
 
-  let (real_dir, dir_mtime, raw_paths) =
-    match read_dir_with_retry(req.dir_path.clone(), follow_links_here, read_dir_mtime, ancestry)
-      .await
-    {
-      DirPathsResult::Unreadable { gone } => {
-        return ScanCompleted {
-          dir_id: req.dir_id,
-          scan_id: req.scan_id,
-          mode: req.mode,
-          outcome: ScanOutcome::Unreadable { gone },
-        };
-      }
-      DirPathsResult::Paths {
-        real_dir,
-        dir_mtime,
-        paths,
-      } => (real_dir, dir_mtime, paths),
-    };
+  let (real_dir, dir_mtime, raw_paths) = match read_dir_with_retry(
+    req.dir_path.clone(),
+    follow_links_here,
+    read_dir_mtime,
+    ancestry,
+  )
+  .await
+  {
+    DirPathsResult::Unreadable { gone } => {
+      return ScanCompleted {
+        dir_id: req.dir_id,
+        scan_id: req.scan_id,
+        mode: req.mode,
+        outcome: ScanOutcome::Unreadable { gone },
+      };
+    }
+    DirPathsResult::Paths {
+      real_dir,
+      dir_mtime,
+      paths,
+    } => (real_dir, dir_mtime, paths),
+  };
 
   let accepted_paths = if ignored.is_none() {
     raw_paths
+  } else if ignored.is_async() {
+    let mut accepted_slots = vec![None; raw_paths.len()];
+    let mut join_set = tokio::task::JoinSet::new();
+    let mut iter = raw_paths.into_iter().enumerate();
+    let spawn_check = |join_set: &mut tokio::task::JoinSet<(usize, Option<InternedPath>)>,
+                       idx: usize,
+                       path: InternedPath| {
+      let ignored = Arc::clone(&ignored);
+      join_set.spawn(async move {
+        let keep = !ignored.is_ignored(path.as_str()).await;
+        (idx, keep.then_some(path))
+      });
+    };
+    for (idx, path) in iter.by_ref() {
+      if req.watched_entries.contains(&path) {
+        accepted_slots[idx] = Some(path);
+        continue;
+      }
+      spawn_check(&mut join_set, idx, path);
+      if join_set.len() >= 64 {
+        break;
+      }
+    }
+    while let Some(res) = join_set.join_next().await {
+      if let Ok((idx, maybe_path)) = res {
+        accepted_slots[idx] = maybe_path;
+      }
+      while join_set.len() < 64 {
+        let Some((idx, path)) = iter.next() else {
+          break;
+        };
+        if req.watched_entries.contains(&path) {
+          accepted_slots[idx] = Some(path);
+          continue;
+        }
+        spawn_check(&mut join_set, idx, path);
+      }
+    }
+    accepted_slots.into_iter().flatten().collect()
   } else {
     let mut accepted = Vec::with_capacity(raw_paths.len());
     for path in raw_paths {
@@ -118,7 +161,12 @@ pub(crate) async fn run_directory_scan(
     let real_dir_arg = real_dir.clone();
     let watched = req.watched_entries;
     tokio::task::spawn_blocking(move || {
-      stat_accepted_entries(real_dir_arg.as_ref(), accepted_paths, &watched, follow_symlinks)
+      stat_accepted_entries(
+        real_dir_arg.as_ref(),
+        accepted_paths,
+        &watched,
+        follow_symlinks,
+      )
     })
     .await
     .unwrap_or_default()

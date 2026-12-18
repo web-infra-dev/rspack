@@ -535,7 +535,10 @@ mod symlinks {
     assert_patterns(
       &analyzer,
       vec![
-        (InternedPath::from(project.clone()), RecursiveMode::NonRecursive),
+        (
+          InternedPath::from(project.clone()),
+          RecursiveMode::NonRecursive,
+        ),
         (
           InternedPath::from(project.join("link")),
           RecursiveMode::NonRecursive,
@@ -571,7 +574,10 @@ mod symlinks {
     assert_patterns(
       &analyzer,
       vec![
-        (InternedPath::from(project.clone()), RecursiveMode::NonRecursive),
+        (
+          InternedPath::from(project.clone()),
+          RecursiveMode::NonRecursive,
+        ),
         (
           InternedPath::from(project.join("link")),
           RecursiveMode::NonRecursive,

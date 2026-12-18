@@ -72,13 +72,40 @@ impl WatcherEngine {
     let mut base_dir = None;
     let mut deferred_close = Vec::new();
 
-    Self::take_removed_logical(&mut self.logical_files, &files.1, &mut base_dir, &mut deferred_close);
-    Self::take_removed_logical(&mut self.logical_missing, &missing.1, &mut base_dir, &mut deferred_close);
-    Self::take_removed_logical(&mut self.logical_dirs, &directories.1, &mut base_dir, &mut deferred_close);
+    Self::take_removed_logical(
+      &mut self.logical_files,
+      &files.1,
+      &mut base_dir,
+      &mut deferred_close,
+    );
+    Self::take_removed_logical(
+      &mut self.logical_missing,
+      &missing.1,
+      &mut base_dir,
+      &mut deferred_close,
+    );
+    Self::take_removed_logical(
+      &mut self.logical_dirs,
+      &directories.1,
+      &mut base_dir,
+      &mut deferred_close,
+    );
 
-    let add_files: Vec<_> = files.0.into_iter().map(|p| absolutize(&mut base_dir, p)).collect();
-    let add_dirs: Vec<_> = directories.0.into_iter().map(|p| absolutize(&mut base_dir, p)).collect();
-    let add_missing: Vec<_> = missing.0.into_iter().map(|p| absolutize(&mut base_dir, p)).collect();
+    let add_files: Vec<_> = files
+      .0
+      .into_iter()
+      .map(|p| absolutize(&mut base_dir, p))
+      .collect();
+    let add_dirs: Vec<_> = directories
+      .0
+      .into_iter()
+      .map(|p| absolutize(&mut base_dir, p))
+      .collect();
+    let add_missing: Vec<_> = missing
+      .0
+      .into_iter()
+      .map(|p| absolutize(&mut base_dir, p))
+      .collect();
     let retained_rebinds = self.collect_retained_symlink_rebinds();
     let pure_removal = add_files.is_empty()
       && add_dirs.is_empty()
@@ -101,8 +128,7 @@ impl WatcherEngine {
         }
       }
       for logical in add_missing {
-        if let Some(resolved) =
-          self.resolve_sync(LogicalKind::Missing, &logical, resolver.as_mut())
+        if let Some(resolved) = self.resolve_sync(LogicalKind::Missing, &logical, resolver.as_mut())
         {
           added_missing_norms.insert(logical.normalized_dir());
           self.attach_resolved_item(LogicalKind::Missing, logical, resolved, start_ms, false);
@@ -117,6 +143,7 @@ impl WatcherEngine {
       }
       self.suppress_masked_attach_removals(&added_missing_norms);
       self.finish_watch_removals(deferred_close);
+      self.recover_absent_readable_dirs();
       let events = self.drain_dispatch();
       self.emit_resolved_if_any(events);
       self.waiting_watch_dones.push(done);
@@ -217,6 +244,7 @@ impl WatcherEngine {
       .collect();
     self.suppress_masked_attach_removals(&missing_norms);
     self.finish_watch_removals(batch.deferred_close);
+    self.recover_absent_readable_dirs();
     let events = self.drain_dispatch();
     self.emit_resolved_if_any(events);
     self.waiting_watch_dones.push(done);
@@ -407,10 +435,7 @@ impl WatcherEngine {
       }
       let (is_dir, is_sym, _) = probe_directory(os_dir_path(&current).as_ref());
       if !is_dir || (is_sym && !self.follow_symlinks) {
-        if !is_dir
-          && current == start_path
-          && self.dirs.get(dir_id).is_some_and(|dw| dw.exists)
-        {
+        if !is_dir && current == start_path && self.dirs.get(dir_id).is_some_and(|dw| dw.exists) {
           let mut events = Vec::new();
           let mut effects = Vec::new();
           if let Some(dw) = self.dirs.get_mut(dir_id) {
@@ -452,7 +477,10 @@ impl WatcherEngine {
     }
   }
 
-  pub(crate) fn suppress_masked_attach_removals(&mut self, missing_norms: &FxHashSet<InternedPath>) {
+  pub(crate) fn suppress_masked_attach_removals(
+    &mut self,
+    missing_norms: &FxHashSet<InternedPath>,
+  ) {
     if missing_norms.is_empty() {
       return;
     }
@@ -466,8 +494,7 @@ impl WatcherEngine {
         return true;
       };
       match &sub.consumer {
-        SubConsumer::ExternalEntry { logical, .. }
-        | SubConsumer::ExternalDir { logical, .. } => {
+        SubConsumer::ExternalEntry { logical, .. } | SubConsumer::ExternalDir { logical, .. } => {
           !logical_missing.contains_key(logical)
             && !missing_norms.contains(&logical.normalized_dir())
         }
@@ -497,7 +524,9 @@ impl WatcherEngine {
         .await
         .unwrap_or(None);
         match resolved {
-          Some(real_path) if !(!ignored.is_none() && ignored.is_ignored(real_path.as_str()).await) => {
+          Some(real_path)
+            if !(!ignored.is_none() && ignored.is_ignored(real_path.as_str()).await) =>
+          {
             Some(real_path)
           }
           _ => None,
@@ -513,6 +542,23 @@ impl WatcherEngine {
     });
   }
 
+  pub(crate) fn recover_absent_readable_dirs(&mut self) {
+    let candidates: Vec<DirId> = self
+      .dirs
+      .iter()
+      .filter(|(_, dw)| {
+        !dw.exists
+          && dw.os_watch.is_none()
+          && probe_directory(os_dir_path(&dw.path).as_ref()).0
+          && std::fs::read_dir(os_dir_path(&dw.path).as_ref()).is_ok()
+      })
+      .map(|(id, _)| id)
+      .collect();
+    for dir_id in candidates {
+      self.recover_directory(dir_id, current_time());
+    }
+  }
+
   pub(crate) fn inject_path_event(
     &mut self,
     path: &InternedPath,
@@ -522,6 +568,7 @@ impl WatcherEngine {
   ) {
     let appeared = kind == FsEventKind::Create;
     let explicit_remove = kind == FsEventKind::Remove;
+    let norm = normalize_dir_path(path);
     if let Some(owner_path) = DirNode::owner_path(path) {
       if let Some(&dir_id) = self.dir_by_path.get(&owner_path) {
         self.request_live_entry_stat_with_flags(
@@ -535,33 +582,57 @@ impl WatcherEngine {
           },
         );
       } else if injected && !suppress_dir_events {
-        let mut cursor = owner_path.ancestors().skip(1);
-        for ancestor in &mut cursor {
-          let ancestor_norm = normalize_dir_path(&InternedPath::from(ancestor));
-          if let Some(&ancestor_id) = self.dir_by_path.get(&ancestor_norm)
-            && self
-              .dirs
-              .get(ancestor_id)
-              .is_some_and(|dw| dw.exists && dw.nested_watching)
+        if let Some(&dir_id) = self.dir_by_path.get(&norm) {
+          if self
+            .dirs
+            .get(dir_id)
+            .is_some_and(|dw| dw.exists && dw.nested_watching)
           {
-            let change_kind = if explicit_remove || !os_dir_path(path).exists() {
-              super::types::ChangeKind::Unlink
+            let change_kind = if appeared {
+              ChangeKind::AddDir
             } else {
-              super::types::ChangeKind::Change
+              ChangeKind::Change
             };
-            self.dispatch_queue.push_back(super::types::DirEvent::DirChanged {
-              dir: ancestor_id,
-              item: path.clone(),
-              safe_time: current_time(),
-              initial: false,
-              kind: change_kind,
-            });
-            break;
+            self
+              .dispatch_queue
+              .push_back(super::types::DirEvent::DirChanged {
+                dir: dir_id,
+                item: norm.clone(),
+                safe_time: current_time(),
+                initial: false,
+                kind: change_kind,
+              });
+          }
+        } else {
+          let mut cursor = owner_path.ancestors().skip(1);
+          for ancestor in &mut cursor {
+            let ancestor_norm = normalize_dir_path(&InternedPath::from(ancestor));
+            if let Some(&ancestor_id) = self.dir_by_path.get(&ancestor_norm)
+              && self
+                .dirs
+                .get(ancestor_id)
+                .is_some_and(|dw| dw.exists && dw.nested_watching)
+            {
+              let change_kind = if explicit_remove || !os_dir_path(path).exists() {
+                super::types::ChangeKind::Unlink
+              } else {
+                super::types::ChangeKind::Change
+              };
+              self
+                .dispatch_queue
+                .push_back(super::types::DirEvent::DirChanged {
+                  dir: ancestor_id,
+                  item: path.clone(),
+                  safe_time: current_time(),
+                  initial: false,
+                  kind: change_kind,
+                });
+              break;
+            }
           }
         }
       }
     }
-    let norm = normalize_dir_path(path);
     if kind == FsEventKind::Remove
       && let Some(&dir_id) = self.dir_by_path.get(&norm)
     {

@@ -77,6 +77,7 @@ impl DirectoryAnalyzer {
         resolved_tx,
       );
       engine.scan_scheduler.set_auto_pump(false);
+      engine.scan_scheduler.set_max_concurrent(1);
       while let Some(msg) = engine_rx.recv().await {
         match msg {
           EngineMsg::Close { done } => {
@@ -123,9 +124,11 @@ impl DirectoryAnalyzer {
 
   fn inspect<R: Send + 'static>(&self, f: impl FnOnce(&WatcherEngine) -> R + Send + 'static) -> R {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let _ = self.engine_tx.send(EngineMsg::Inspect(Box::new(move |engine| {
-      let _ = tx.send(f(engine));
-    })));
+    let _ = self
+      .engine_tx
+      .send(EngineMsg::Inspect(Box::new(move |engine| {
+        let _ = tx.send(f(engine));
+      })));
     rx.recv().expect("test analyzer engine active")
   }
 
@@ -207,18 +210,21 @@ impl DirectoryAnalyzer {
       && missing.1.is_empty();
     self.inspect_mut(|engine| {
       engine.scan_scheduler.set_auto_pump(false);
+      engine.scan_scheduler.set_max_concurrent(1);
     });
     if all_empty {
       let (done_tx, done_rx) = oneshot::channel();
-      let _ = self.engine_tx.send(EngineMsg::InspectMut(Box::new(move |engine| {
-        refresh_testing_dirs(engine);
-        engine.scan_scheduler.set_auto_pump(true);
-        for req in engine.scan_scheduler.take_queued() {
-          engine.scan_scheduler.enqueue(req);
-        }
-        engine.waiting_watch_dones.push(done_tx);
-        engine.flush_waiting_watch_dones();
-      })));
+      let _ = self
+        .engine_tx
+        .send(EngineMsg::InspectMut(Box::new(move |engine| {
+          refresh_testing_dirs(engine);
+          engine.scan_scheduler.set_auto_pump(true);
+          for req in engine.scan_scheduler.take_queued() {
+            engine.scan_scheduler.enqueue(req);
+          }
+          engine.waiting_watch_dones.push(done_tx);
+          engine.flush_waiting_watch_dones();
+        })));
       let _ = done_rx.await;
       wait_existing_scans(self).await;
       drain_channel(&self.events).await;
@@ -285,6 +291,7 @@ impl DirectoryAnalyzer {
     }
     let active_subs = self.inspect_mut(|engine| {
       engine.scan_scheduler.set_auto_pump(false);
+      engine.scan_scheduler.set_max_concurrent(1);
       snapshot_reported_states(engine)
     });
     {
@@ -294,7 +301,13 @@ impl DirectoryAnalyzer {
     let mut changed = Vec::new();
     let mut events = self.events.lock().await;
     while let Ok(batch) = events.try_recv() {
-      changed.extend(batch.raw.into_iter().chain(batch.recovered).map(|ev| ev.path));
+      changed.extend(
+        batch
+          .raw
+          .into_iter()
+          .chain(batch.recovered)
+          .map(|ev| ev.path),
+      );
     }
     Ok(changed)
   }
@@ -338,7 +351,10 @@ impl DirectoryAnalyzer {
         .collect();
       let os_events = Mutex::new(Vec::new());
       if need_rescan {
-        os_events.lock().expect("os events poisoned").push(OsEvent::RescanAll);
+        os_events
+          .lock()
+          .expect("os events poisoned")
+          .push(OsEvent::RescanAll);
       }
       engine.event_source.route_test_notify(event, &|ev| {
         os_events.lock().expect("os events poisoned").push(ev);
@@ -441,12 +457,16 @@ impl DirectoryAnalyzer {
       for req in engine.scan_scheduler.take_queued() {
         engine.scan_scheduler.enqueue(req);
       }
-      let initial_dirs: Vec<DirId> = engine
+      let mut initial_dirs: Vec<DirId> = engine
         .dirs
         .iter()
         .filter(|(_, dw)| dw.scan.needs_initial_scan())
         .map(|(id, _)| id)
         .collect();
+      initial_dirs.sort_by_key(|&id| {
+        let dw = &engine.dirs[id];
+        (dw.exists, std::cmp::Reverse(dw.path.as_str().len()))
+      });
       for dir_id in initial_dirs {
         engine.schedule_scan(dir_id, ScanMode::Initial);
       }

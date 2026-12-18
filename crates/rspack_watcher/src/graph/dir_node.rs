@@ -172,7 +172,11 @@ impl DirNode {
       .is_some_and(|list| !list.is_empty())
   }
 
-  pub(crate) fn has_file_level_sub(&self, entry: &InternedPath, subs: &SlotMap<SubId, Subscription>) -> bool {
+  pub(crate) fn has_file_level_sub(
+    &self,
+    entry: &InternedPath,
+    subs: &SlotMap<SubId, Subscription>,
+  ) -> bool {
     self.entry_subs.get(entry).is_some_and(|list| {
       list.iter().any(|&id| {
         subs.get(id).is_some_and(|s| {
@@ -213,7 +217,11 @@ impl DirNode {
     })
   }
 
-  pub(crate) fn has_missing_sub(&self, entry: &InternedPath, subs: &SlotMap<SubId, Subscription>) -> bool {
+  pub(crate) fn has_missing_sub(
+    &self,
+    entry: &InternedPath,
+    subs: &SlotMap<SubId, Subscription>,
+  ) -> bool {
     self.entry_subs.get(entry).is_some_and(|list| {
       list.iter().any(|&id| {
         subs.get(id).is_some_and(|s| {
@@ -235,6 +243,24 @@ impl DirNode {
       subs
         .get(id)
         .is_some_and(|s| !s.closed && matches!(s.consumer, SubConsumer::ExternalDir { .. }))
+    })
+  }
+
+  pub(crate) fn has_any_external_sub(&self, subs: &SlotMap<SubId, Subscription>) -> bool {
+    self.self_subs.iter().any(|&id| {
+      subs.get(id).is_some_and(|s| {
+        !s.closed
+          && matches!(
+            s.consumer,
+            SubConsumer::ExternalDir { .. } | SubConsumer::MissingDir { .. }
+          )
+      })
+    }) || self.entry_subs.values().any(|list| {
+      list.iter().any(|&id| {
+        subs
+          .get(id)
+          .is_some_and(|s| !s.closed && matches!(s.consumer, SubConsumer::ExternalEntry { .. }))
+      })
     })
   }
 

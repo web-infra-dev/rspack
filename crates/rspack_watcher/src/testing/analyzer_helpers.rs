@@ -349,9 +349,7 @@ pub(super) fn link_nested_external_dirs(engine: &mut WatcherEngine) {
       let parent_path = crate::paths::owner_path(&dw.path)?;
       let &parent_id = engine.dir_by_path.get(&parent_path)?;
       let parent_dw = engine.dirs.get(parent_id)?;
-      if !parent_dw.exists
-        || !parent_dw.descends()
-        || parent_dw.directories.contains_key(&dw.path)
+      if !parent_dw.exists || !parent_dw.descends() || parent_dw.directories.contains_key(&dw.path)
       {
         return None;
       }

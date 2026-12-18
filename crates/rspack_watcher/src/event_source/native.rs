@@ -82,12 +82,12 @@ pub(crate) struct NativeEventSource {
   covered_by_recursive: FxHashSet<OsWatchId>,
 }
 
-const DEFAULT_REDUCE_PLAN_LIMIT: Option<usize> = if cfg!(any(target_os = "macos", target_os = "windows"))
-{
-  Some(100)
-} else {
-  None
-};
+const DEFAULT_REDUCE_PLAN_LIMIT: Option<usize> =
+  if cfg!(any(target_os = "macos", target_os = "windows")) {
+    Some(100)
+  } else {
+    None
+  };
 
 impl NativeEventSource {
   pub(crate) fn new(sink: EventSink) -> Self {
@@ -137,7 +137,7 @@ impl NativeEventSource {
     )
   }
 
-  fn install_direct(&mut self, id: OsWatchId) -> rspack_error::Result<()> {
+  fn install_direct(&mut self, id: OsWatchId) -> Result<(), (DirId, rspack_error::Error)> {
     let Some(watcher) = &mut self.watcher else {
       return Ok(());
     };
@@ -177,7 +177,7 @@ impl NativeEventSource {
       }
       let gone = !os_dir_path(&logical_path).is_dir();
       (self.sink)(OsEvent::DirError { dir_id, gone });
-      return Err(rspack_error::error!(err.to_string()));
+      return Err((dir_id, rspack_error::error!(err.to_string())));
     }
     *count += 1;
     for parent in &parent_watches {
@@ -237,7 +237,7 @@ impl NativeEventSource {
     }
   }
 
-  fn flush_reduced_plan(&mut self, limit: usize) -> rspack_error::Result<()> {
+  fn flush_reduced_plan(&mut self, limit: usize) -> Result<(), Vec<(DirId, rspack_error::Error)>> {
     if !self.plan_dirty {
       return Ok(());
     }
@@ -358,7 +358,7 @@ impl NativeEventSource {
       return Ok(());
     };
 
-    let mut first_err: Option<rspack_error::Error> = None;
+    let mut errors: Vec<(DirId, rspack_error::Error)> = Vec::new();
 
     let stale_paths: Vec<InternedPath> = self
       .active_os_watches
@@ -401,17 +401,16 @@ impl NativeEventSource {
               if self.active_os_watches.get(target) == Some(&RecursiveMode::NonRecursive) {
                 continue;
               }
-              if let Err(fallback_err) =
-                watcher.watch(os_dir_path(target).as_std_path(), RecursiveMode::NonRecursive)
-              {
+              if let Err(fallback_err) = watcher.watch(
+                os_dir_path(target).as_std_path(),
+                RecursiveMode::NonRecursive,
+              ) {
                 let gone = !os_dir_path(&entry.logical_path).is_dir();
                 (self.sink)(OsEvent::DirError {
                   dir_id: entry.dir_id,
                   gone,
                 });
-                if first_err.is_none() {
-                  first_err = Some(rspack_error::error!(fallback_err.to_string()));
-                }
+                errors.push((entry.dir_id, rspack_error::error!(fallback_err.to_string())));
               } else {
                 self
                   .active_os_watches
@@ -426,10 +425,8 @@ impl NativeEventSource {
                   dir_id: entry.dir_id,
                   gone,
                 });
+                errors.push((entry.dir_id, rspack_error::error!(err.to_string())));
               }
-            }
-            if first_err.is_none() {
-              first_err = Some(rspack_error::error!(err.to_string()));
             }
           }
         }
@@ -438,9 +435,10 @@ impl NativeEventSource {
 
     self.watcher = Some(watcher);
     self.covered_by_recursive = new_covered;
-    match first_err {
-      Some(err) => Err(err),
-      None => Ok(()),
+    if errors.is_empty() {
+      Ok(())
+    } else {
+      Err(errors)
     }
   }
 }
@@ -509,7 +507,7 @@ impl WatchEventSource for NativeEventSource {
     self.covered_by_recursive.contains(&id)
   }
 
-  fn flush_plan(&mut self) -> rspack_error::Result<()> {
+  fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>> {
     if let Some(limit) = self.watch_limit {
       return self.flush_reduced_plan(limit);
     }
@@ -518,17 +516,16 @@ impl WatchEventSource for NativeEventSource {
       self.uninstall_entry(rel);
     }
     let acquires = std::mem::take(&mut self.pending_acquire);
-    let mut first_err = None;
+    let mut errors = Vec::new();
     for id in acquires {
-      if let Err(err) = self.install_direct(id)
-        && first_err.is_none()
-      {
-        first_err = Some(err);
+      if let Err(err) = self.install_direct(id) {
+        errors.push(err);
       }
     }
-    match first_err {
-      Some(err) => Err(err),
-      None => Ok(()),
+    if errors.is_empty() {
+      Ok(())
+    } else {
+      Err(errors)
     }
   }
 
@@ -621,8 +618,7 @@ pub(crate) fn route_notify_event(
       });
     }
     if kind == FsEventKind::Remove
-      || (cfg!(target_os = "macos")
-        && matches!(event.kind, EventKind::Modify(ModifyKind::Name(_))))
+      || (cfg!(target_os = "macos") && matches!(event.kind, EventKind::Modify(ModifyKind::Name(_))))
     {
       for dir_id in &self_dirs {
         sink(OsEvent::Entry {

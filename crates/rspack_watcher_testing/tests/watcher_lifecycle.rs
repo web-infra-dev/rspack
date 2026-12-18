@@ -68,8 +68,14 @@ async fn closing_native_and_poll_watchers_releases_ignored_callback() {
       assert!(Arc::strong_count(&token) >= 2);
       watcher
         .watch(
-          (vec![InternedPath::from(&file)].into_iter(), std::iter::empty()),
-          (vec![InternedPath::from(&dir)].into_iter(), std::iter::empty()),
+          (
+            vec![InternedPath::from(&file)].into_iter(),
+            std::iter::empty(),
+          ),
+          (
+            vec![InternedPath::from(&dir)].into_iter(),
+            std::iter::empty(),
+          ),
           (std::iter::empty(), std::iter::empty()),
           SystemTime::now(),
           Box::new(ErrorCapture::default()),
@@ -112,8 +118,14 @@ async fn dropping_watchers_without_close_exits_actor_and_releases_ignored_callba
     );
     watcher
       .watch(
-        (vec![InternedPath::from(&file)].into_iter(), std::iter::empty()),
-        (vec![InternedPath::from(&dir)].into_iter(), std::iter::empty()),
+        (
+          vec![InternedPath::from(&file)].into_iter(),
+          std::iter::empty(),
+        ),
+        (
+          vec![InternedPath::from(&dir)].into_iter(),
+          std::iter::empty(),
+        ),
         (std::iter::empty(), std::iter::empty()),
         SystemTime::now(),
         Box::new(ErrorCapture::default()),
@@ -156,7 +168,11 @@ async fn double_close_and_watch_after_close_remain_safe() {
     .await;
 
   let captured = errors.errors.lock().expect("lock errors");
-  assert_eq!(captured.len(), 1, "expected WATCHER_UNAVAILABLE error: {captured:?}");
+  assert_eq!(
+    captured.len(),
+    1,
+    "expected WATCHER_UNAVAILABLE error: {captured:?}"
+  );
   assert!(
     captured[0].contains("stopped"),
     "unexpected post-close watch error: {:?}",

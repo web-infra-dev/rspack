@@ -140,7 +140,8 @@ impl DirNode {
       })
       .unwrap_or(0);
     if safe_time > 0 {
-      return (start_time > 0 && safe_time >= start_time).then_some((ChangeKind::Change, safe_time));
+      return (start_time > 0 && safe_time >= start_time)
+        .then_some((ChangeKind::Change, safe_time));
     }
     if self.scan.is_initial() {
       return self
@@ -153,8 +154,8 @@ impl DirNode {
       && !is_missing_sub
       && !suppress_initial_missing
     {
-      let missing = start_time <= self.scan.initial_finished_at()
-        || self.was_removed_since(&norm, start_time);
+      let missing =
+        start_time <= self.scan.initial_finished_at() || self.was_removed_since(&norm, start_time);
       if missing {
         return Some((ChangeKind::Unlink, 0));
       }
@@ -215,7 +216,11 @@ impl DirNode {
       }
       let latest = self.local_safe_time();
       if latest >= start_time || own_changed {
-        events.push((self.path.clone(), ChangeKind::Change, latest.max(start_time)));
+        events.push((
+          self.path.clone(),
+          ChangeKind::Change,
+          latest.max(start_time),
+        ));
       }
     }
     events

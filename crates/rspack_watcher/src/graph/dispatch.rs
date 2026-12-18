@@ -5,9 +5,7 @@ use rspack_util::{fx_hash::FxHashSet, time::current_time};
 
 use super::{
   engine::WatcherEngine,
-  types::{
-    ChangeKind, DirEvent, DirId, ExternalEntryKind, LogicalKind, SubConsumer,
-  },
+  types::{ChangeKind, DirEvent, DirId, ExternalEntryKind, LogicalKind, SubConsumer},
 };
 use crate::{
   EventBatch, FsEvent, FsEventKind, ResolvedEvents,
@@ -173,18 +171,24 @@ impl WatcherEngine {
                 {
                   self.collect_file_or_missing_rebind(&logical, &mut pending_rebinds);
                 }
-                let fs_kind = if matches!(ek, ExternalEntryKind::FileHop | ExternalEntryKind::DirHop)
-                {
-                  if ek == ExternalEntryKind::DirHop {
-                    pending_rebinds.push((LogicalKind::Directory, logical.clone()));
+                let fs_kind =
+                  if matches!(ek, ExternalEntryKind::FileHop | ExternalEntryKind::DirHop) {
+                    if ek == ExternalEntryKind::DirHop {
+                      pending_rebinds.push((LogicalKind::Directory, logical.clone()));
+                    } else {
+                      self.collect_file_or_missing_rebind(&logical, &mut pending_rebinds);
+                    }
+                    FsEventKind::Change
                   } else {
-                    self.collect_file_or_missing_rebind(&logical, &mut pending_rebinds);
-                  }
-                  FsEventKind::Change
-                } else {
-                  change_to_fs_kind(kind, initial)
-                };
+                    change_to_fs_kind(kind, initial)
+                  };
                 let p = logical.into_interned();
+                if let Some(m) = raw_mtime
+                  && let Some(dw) = self.dirs.get_mut(dir)
+                  && dw.directories.contains_key(&normalize_dir_path(&entry))
+                {
+                  dw.record_reported_present(&entry, m, true);
+                }
                 if initial {
                   recovered.push(p.clone(), fs_kind);
                 } else {
@@ -501,7 +505,10 @@ impl WatcherEngine {
               raw.push(p, FsEventKind::Remove);
             }
           }
-          if is_initial && emitted_initial_missing && let Some(dw) = self.dirs.get(dir) {
+          if is_initial
+            && emitted_initial_missing
+            && let Some(dw) = self.dirs.get(dir)
+          {
             let dir_path = dw.path.clone();
             let mut ancestor_notify: Option<DirId> = None;
             for ancestor in dir_path.ancestors().skip(1) {
@@ -571,7 +578,11 @@ impl WatcherEngine {
     let deps = dependencies.into_vec();
     let raw_events = raw.into_vec();
     let recovered_events = recovered.into_vec();
-    if deps.is_empty() && raw_events.is_empty() && recovered_events.is_empty() && context_removal.is_none() {
+    if deps.is_empty()
+      && raw_events.is_empty()
+      && recovered_events.is_empty()
+      && context_removal.is_none()
+    {
       None
     } else {
       Some(ResolvedEvents {

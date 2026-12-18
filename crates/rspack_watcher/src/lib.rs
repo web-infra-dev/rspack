@@ -334,5 +334,3 @@ impl FsWatcher {
     Ok(())
   }
 }
-
-

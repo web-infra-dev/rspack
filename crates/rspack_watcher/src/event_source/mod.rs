@@ -6,9 +6,9 @@ use std::sync::Arc;
 #[cfg(feature = "testing")]
 use std::sync::Mutex;
 
+use rspack_paths::InternedPath;
 #[cfg(feature = "testing")]
 use rspack_paths::InternedPathMap;
-use rspack_paths::InternedPath;
 #[cfg(feature = "testing")]
 use slotmap::SlotMap;
 
@@ -41,7 +41,7 @@ pub(crate) trait WatchEventSource: Send {
   fn release(&mut self, id: OsWatchId);
   #[cfg(feature = "testing")]
   fn is_covered_by_recursive(&self, id: OsWatchId) -> bool;
-  fn flush_plan(&mut self) -> rspack_error::Result<()>;
+  fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>>;
   fn on_scan_finished(&mut self, _dir_id: DirId) {}
   fn close(&mut self);
   #[cfg(feature = "testing")]
@@ -108,7 +108,7 @@ impl WatchEventSource for FakeEventSource {
     false
   }
 
-  fn flush_plan(&mut self) -> rspack_error::Result<()> {
+  fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>> {
     Ok(())
   }
 

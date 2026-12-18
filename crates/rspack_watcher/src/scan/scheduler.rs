@@ -41,6 +41,11 @@ impl ScanScheduler {
   }
 
   #[cfg(feature = "testing")]
+  pub(crate) fn set_max_concurrent(&mut self, max: usize) {
+    self.max_concurrency = max.max(1);
+  }
+
+  #[cfg(feature = "testing")]
   pub(crate) fn take_queued(&mut self) -> Vec<ScanRequest> {
     self.queue.drain(..).collect()
   }

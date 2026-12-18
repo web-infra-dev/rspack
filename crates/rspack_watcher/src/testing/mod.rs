@@ -14,8 +14,8 @@ use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet;
 pub use scan_harness::ScanHarness;
 
-pub use crate::{link_resolver::LinkResolver, paths::normalize_dir_path};
 use crate::{FsEventKind, FsWatcher};
+pub use crate::{link_resolver::LinkResolver, paths::normalize_dir_path};
 
 /// Recorded under the aggregate-set lock to preserve acceptance and snapshot order.
 #[derive(Debug)]
@@ -182,13 +182,47 @@ pub fn verify_dir_node_removed_times_cap() {
     is_symlink: false,
     now: now_ms,
   };
-  assert!(dw.set_file_time(&child_file, earlier, update(true, false), &mut events, &mut effects));
-  assert!(!dw.set_file_time(&child_file, earlier, update(false, true), &mut events, &mut effects));
-  assert!(dw.set_directory(&subdir_slash, earlier, Some(earlier), None, true, &mut events, &mut effects));
-  assert!(!dw.set_directory(&InternedPath::from("/r"), earlier, None, None, true, &mut events, &mut effects));
+  assert!(dw.set_file_time(
+    &child_file,
+    earlier,
+    update(true, false),
+    &mut events,
+    &mut effects
+  ));
+  assert!(!dw.set_file_time(
+    &child_file,
+    earlier,
+    update(false, true),
+    &mut events,
+    &mut effects
+  ));
+  assert!(dw.set_directory(
+    &subdir_slash,
+    earlier,
+    Some(earlier),
+    None,
+    true,
+    &mut events,
+    &mut effects
+  ));
+  assert!(!dw.set_directory(
+    &InternedPath::from("/r"),
+    earlier,
+    None,
+    None,
+    true,
+    &mut events,
+    &mut effects
+  ));
   assert!(dw.set_missing(&child_file, false, &mut events, &mut effects));
   assert!(dw.removed_times.contains_key(&child_file));
-  assert!(dw.set_file_time(&child_file, now, update(false, false), &mut events, &mut effects));
+  assert!(dw.set_file_time(
+    &child_file,
+    now,
+    update(false, false),
+    &mut events,
+    &mut effects
+  ));
   assert!(!dw.removed_times.contains_key(&child_file));
   assert!(dw.directory_safe_times.contains_key(&subdir_norm));
   dw.on_directory_removed(true, &mut events, &mut effects);
@@ -269,7 +303,10 @@ impl NativeReducePlanProbe {
 
   pub fn flush_plan(&mut self) -> rspack_error::Result<()> {
     use crate::event_source::WatchEventSource;
-    self.source.flush_plan()
+    self
+      .source
+      .flush_plan()
+      .map_err(|mut errs| errs.remove(0).1)
   }
 
   pub fn watched_paths(&self) -> Vec<InternedPath> {
@@ -293,7 +330,9 @@ impl NativeReducePlanProbe {
       if remaining.is_zero() {
         return None;
       }
-      let ev = tokio::time::timeout(remaining, self.rx.recv()).await.ok()??;
+      let ev = tokio::time::timeout(remaining, self.rx.recv())
+        .await
+        .ok()??;
       if let crate::event_source::OsEvent::Entry {
         dir_id,
         filename,

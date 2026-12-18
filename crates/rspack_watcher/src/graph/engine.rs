@@ -202,6 +202,7 @@ impl WatcherEngine {
         ..
       }
     );
+    let is_external = matches!(consumer, SubConsumer::ExternalEntry { .. });
     let sub_id = self.subs.insert(Subscription {
       dir: dir_id,
       target: SubTarget::Entry(entry_path.clone()),
@@ -217,6 +218,15 @@ impl WatcherEngine {
         .entry(entry_path.clone())
         .or_default()
         .push(sub_id);
+      if !created
+        && is_external
+        && dw.os_watch.is_none()
+        && !dw.exists
+        && probe_directory(os_dir_path(&dw.path).as_ref()).0
+      {
+        let os_id = self.event_source.acquire(dir_id, dw.path.clone());
+        dw.os_watch = Some(os_id);
+      }
       if created {
         (false, ScanMode::Initial, None)
       } else if dw.scan.is_scanning() {
@@ -225,7 +235,12 @@ impl WatcherEngine {
         (
           false,
           ScanMode::Initial,
-          dw.check_entry_on_attach(&entry_path, start_time, is_missing_sub, suppress_initial_missing),
+          dw.check_entry_on_attach(
+            &entry_path,
+            start_time,
+            is_missing_sub,
+            suppress_initial_missing,
+          ),
         )
       }
     };
@@ -276,6 +291,10 @@ impl WatcherEngine {
     let norm = normalize_dir_path(dir_path);
     let (dir_id, created) = self.get_or_create_dir(&norm, None);
 
+    let is_external = matches!(
+      consumer,
+      SubConsumer::ExternalDir { .. } | SubConsumer::MissingDir { .. }
+    );
     let sub_id = self.subs.insert(Subscription {
       dir: dir_id,
       target: SubTarget::SelfDir { depth },
@@ -291,6 +310,15 @@ impl WatcherEngine {
       }
       dw.refs += 1;
       dw.self_subs.push(sub_id);
+      if !created
+        && is_external
+        && dw.os_watch.is_none()
+        && !dw.exists
+        && probe_directory(os_dir_path(&norm).as_ref()).0
+      {
+        let os_id = self.event_source.acquire(dir_id, norm.clone());
+        dw.os_watch = Some(os_id);
+      }
       (dw.is_symlink_dir, dw.exists, dw.parent_guard.is_some())
     };
 
@@ -444,7 +472,11 @@ impl WatcherEngine {
     {
       scope.forget_waiting_for_dir(dir_id);
     }
-    for sub_id in dw.self_subs.into_iter().chain(dw.entry_subs.into_values().flatten()) {
+    for sub_id in dw
+      .self_subs
+      .into_iter()
+      .chain(dw.entry_subs.into_values().flatten())
+    {
       if let Some(sub) = self.subs.get_mut(sub_id) {
         sub.closed = true;
       }

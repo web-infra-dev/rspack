@@ -125,14 +125,14 @@ async fn dispatch_message(
     }
     EngineMsg::WatchItemReady { batch_id, item } => {
       engine.on_watch_item_ready(batch_id, item);
-      if let Err(err) = engine.event_source.flush_plan() {
-        executor.report_error(err);
+      if let Err(errs) = engine.event_source.flush_plan() {
+        report_external_watch_errors(engine, errs, &mut |err| executor.report_error(err));
       }
     }
     EngineMsg::WatchBatchDone { batch_id, done } => {
       engine.on_watch_batch_done(batch_id, done);
-      if let Err(err) = engine.event_source.flush_plan() {
-        executor.report_error(err);
+      if let Err(errs) = engine.event_source.flush_plan() {
+        report_external_watch_errors(engine, errs, &mut |err| executor.report_error(err));
       }
       while !engine.closed
         && engine.active_watch_batch.is_none()
@@ -156,14 +156,14 @@ pub(crate) fn handle_runtime_msg(
   match msg {
     EngineMsg::WatchItemReady { batch_id, item } => {
       engine.on_watch_item_ready(batch_id, item);
-      if let Err(err) = engine.event_source.flush_plan() {
-        on_error(err);
+      if let Err(errs) = engine.event_source.flush_plan() {
+        report_external_watch_errors(engine, errs, on_error);
       }
     }
     EngineMsg::WatchBatchDone { batch_id, done } => {
       engine.on_watch_batch_done(batch_id, done);
-      if let Err(err) = engine.event_source.flush_plan() {
-        on_error(err);
+      if let Err(errs) = engine.event_source.flush_plan() {
+        report_external_watch_errors(engine, errs, on_error);
       }
     }
     EngineMsg::TriggerInjected { path, kind } => {
@@ -233,8 +233,8 @@ pub(crate) fn handle_runtime_msg(
     } => {
       if !engine.closed {
         engine.rebind_logical(kind, logical, seq, resolved, notify_on_change);
-        if let Err(err) = engine.event_source.flush_plan() {
-          on_error(err);
+        if let Err(errs) = engine.event_source.flush_plan() {
+          report_external_watch_errors(engine, errs, on_error);
         }
       }
     }
@@ -285,9 +285,9 @@ async fn handle_control_op(
         .await;
       engine.start_watch_batch(files, directories, missing, start_time, done);
       if engine.active_watch_batch.is_none()
-        && let Err(err) = engine.event_source.flush_plan()
+        && let Err(errs) = engine.event_source.flush_plan()
       {
-        executor.report_error(err);
+        report_external_watch_errors(engine, errs, &mut |err| executor.report_error(err));
       }
     }
     EngineMsg::Close { done } => {
@@ -330,13 +330,16 @@ fn handle_os_event(
       appeared,
     } => match filename {
       Some(name) => {
-        let Some(entry_path) = engine
-          .dirs
-          .get(dir_id)
-          .map(|dw| InternedPath::from(dw.path.join(&name)))
-        else {
+        let Some((entry_path, skip_initial_sibling)) = engine.dirs.get(dir_id).map(|dw| {
+          let entry_path = InternedPath::from(dw.path.join(&name));
+          let skip = dw.scan.is_initial() && !dw.nested_watching && !dw.has_entry_sub(&entry_path);
+          (entry_path, skip)
+        }) else {
           return;
         };
+        if skip_initial_sibling {
+          return;
+        }
         let explicit_remove = kind == crate::FsEventKind::Remove;
         engine.request_live_entry_stat_with_flags(
           dir_id,
@@ -354,9 +357,7 @@ fn handle_os_event(
           return;
         };
         let dir_path = dw.path.clone();
-        if kind == crate::FsEventKind::Remove
-          && !crate::paths::os_dir_path(&dir_path).is_dir()
-        {
+        if kind == crate::FsEventKind::Remove && !crate::paths::os_dir_path(&dir_path).is_dir() {
           let mut events = Vec::new();
           let mut effects = Vec::new();
           if dw.exists {
@@ -386,13 +387,15 @@ fn handle_os_event(
               crate::time::mtime_accuracy(m);
             }
             dw.scan.record_live_update(&dir_path);
-            engine.dispatch_queue.push_back(super::types::DirEvent::DirChanged {
-              dir: dir_id,
-              item: dir_path,
-              safe_time: current_time(),
-              initial: false,
-              kind: super::types::ChangeKind::Change,
-            });
+            engine
+              .dispatch_queue
+              .push_back(super::types::DirEvent::DirChanged {
+                dir: dir_id,
+                item: dir_path,
+                safe_time: current_time(),
+                initial: false,
+                kind: super::types::ChangeKind::Change,
+              });
             flush_and_dispatch(engine, on_error);
           }
         } else {
@@ -444,7 +447,10 @@ fn handle_entry_stat_completed(
   let mut events = Vec::new();
   let mut effects = Vec::new();
   let norm = crate::paths::normalize_dir_path(&completed.entry_path);
-  let is_missing = matches!(completed.outcome, crate::graph::EntryStatOutcome::Missing { .. });
+  let is_missing = matches!(
+    completed.outcome,
+    crate::graph::EntryStatOutcome::Missing { .. }
+  );
   let is_present_dir = matches!(
     completed.outcome,
     crate::graph::EntryStatOutcome::Present {
@@ -526,10 +532,7 @@ pub(crate) fn handle_scan_completed(
       ScanOutcome::Unreadable { gone } => {
         dw.on_scan_unreadable(completed.mode, gone, &mut events, &mut effects);
       }
-      ScanOutcome::Entries {
-        dir_mtime,
-        entries,
-      } => {
+      ScanOutcome::Entries { dir_mtime, entries } => {
         dw.apply_scan_entries(
           completed.mode,
           dir_mtime,
@@ -579,7 +582,24 @@ pub(crate) fn handle_scan_completed(
 fn flush_and_dispatch(engine: &mut WatcherEngine, on_error: &mut dyn FnMut(rspack_error::Error)) {
   let events = engine.drain_dispatch();
   engine.emit_resolved_if_any(events);
-  if let Err(err) = engine.event_source.flush_plan() {
-    on_error(err);
+  if let Err(errs) = engine.event_source.flush_plan() {
+    report_external_watch_errors(engine, errs, on_error);
+  }
+}
+
+fn report_external_watch_errors(
+  engine: &WatcherEngine,
+  errs: Vec<(DirId, rspack_error::Error)>,
+  on_error: &mut dyn FnMut(rspack_error::Error),
+) {
+  for (dir_id, err) in errs {
+    if engine
+      .dirs
+      .get(dir_id)
+      .is_some_and(|dw| dw.has_any_external_sub(&engine.subs))
+    {
+      on_error(err);
+      return;
+    }
   }
 }
