@@ -26,6 +26,7 @@ define.lib({
   output: {
     minify: createNodeMinifyConfig(),
     externals: [
+      { 'node:process': 'var process' },
       ({ request }, callback) => {
         if (request === 'jiti') {
           return callback(undefined, '../compiled/jiti/index.js');

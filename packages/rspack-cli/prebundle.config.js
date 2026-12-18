@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** @type {import('prebundle').Config} */
@@ -9,14 +9,14 @@ export default {
       afterBundle(task) {
         const distDir = join(task.distPath, 'dist');
         mkdirSync(distDir, { recursive: true });
-        copyFileSync(
-          join(task.depPath, 'dist/jiti.cjs'),
-          join(distDir, 'jiti.cjs'),
-        );
-        copyFileSync(
-          join(task.depPath, 'dist/babel.cjs'),
-          join(distDir, 'babel.cjs'),
-        );
+        // These files are copied separately, so the CLI's externals don't apply.
+        for (const file of ['jiti.cjs', 'babel.cjs']) {
+          const source = readFileSync(join(task.depPath, 'dist', file), 'utf8');
+          writeFileSync(
+            join(distDir, file),
+            source.replace(/\brequire\("(?:node:)?process"\)/g, 'process'),
+          );
+        }
 
         writeFileSync(
           join(task.distPath, 'index.js'),
