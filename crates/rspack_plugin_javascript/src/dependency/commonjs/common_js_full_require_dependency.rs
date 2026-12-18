@@ -6,8 +6,8 @@ use rspack_core::{
   AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
   DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
   ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport,
-  RuntimeGlobals, RuntimeSpec, TemplateContext, TemplateReplaceSource, UsedName, property_access,
-  should_reference_call_receiver, to_normal_comment,
+  RuntimeGlobals, RuntimeSpecRef, TemplateContext, TemplateReplaceSource, UsedName,
+  property_access, should_reference_call_receiver, to_normal_comment,
 };
 use rspack_util::concat_string;
 
@@ -94,7 +94,7 @@ impl Dependency for CommonJsFullRequireDependency {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     let mut names = self.names.as_slice();
     if self.is_call {

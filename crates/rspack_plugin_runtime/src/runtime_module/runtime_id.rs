@@ -43,7 +43,7 @@ impl RuntimeModule for RuntimeIdRuntimeModule {
     }
     let id = graph
       .chunk_graph
-      .get_runtime_id(runtime.iter().next().expect("At least one runtime"));
+      .get_runtime_id(runtime.as_str(&context.compilation.runtime_names));
     context
       .runtime_template
       .render(self.id(), Some(serde_json::json!({ "_runtime_id": id })))

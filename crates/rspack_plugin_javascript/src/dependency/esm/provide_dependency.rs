@@ -7,8 +7,9 @@ use rspack_core::{
   Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId, DependencyLocation,
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact,
   InitFragmentKey, InitFragmentStage, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
-  NormalInitFragment, ReferencedExport, RuntimeSpec, TemplateContext, TemplateReplaceSource,
-  UsedName, create_exports_object_referenced, property_access, to_normal_comment,
+  NormalInitFragment, ReferencedExport, RuntimeSpec, RuntimeSpecRef, TemplateContext,
+  TemplateReplaceSource, UsedName, create_exports_object_referenced, property_access,
+  to_normal_comment,
 };
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_util::concat_string;
@@ -71,7 +72,7 @@ impl Dependency for ProvideDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     if self.ids.is_empty() {
       create_exports_object_referenced()

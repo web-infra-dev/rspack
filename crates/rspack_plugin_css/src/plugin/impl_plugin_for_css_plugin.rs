@@ -568,7 +568,7 @@ async fn render_manifest(
           &SourceType::Css,
           compilation.options.output.hash_digest_length,
         ))
-        .runtime(chunk.runtime().as_str()),
+        .runtime(chunk.runtime().as_str(&compilation.runtime_names)),
       &mut asset_info,
     )
     .await?;

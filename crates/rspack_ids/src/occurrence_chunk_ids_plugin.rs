@@ -85,6 +85,7 @@ async fn chunk_ids(
       }
 
       compare_chunks_natural(
+        &compilation.runtime_names,
         chunk_graph,
         &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
         &compilation.module_ids_artifact,

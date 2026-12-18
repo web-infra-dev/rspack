@@ -1881,7 +1881,7 @@ async fn compute_concatenated_module_codegen(
         .await?;
 
       if let Some(job) = grouped_jobs.get_mut(&hash) {
-        job.runtimes.push(runtime.clone());
+        job.additional_runtimes.push(runtime);
       } else {
         grouped_jobs.insert(
           hash.clone(),
@@ -1889,7 +1889,7 @@ async fn compute_concatenated_module_codegen(
             module: module_identifier,
             hash,
             runtime,
-            runtimes: vec![runtime.clone()],
+            additional_runtimes: Vec::new(),
             scope: scope.map(Box::new),
           },
         );

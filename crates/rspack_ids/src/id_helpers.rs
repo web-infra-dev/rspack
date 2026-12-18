@@ -724,6 +724,7 @@ fn compare_chunks_by_groups(
 }
 
 pub fn compare_chunks_natural<'a>(
+  runtime_names: &rspack_core::RuntimeNames,
   chunk_graph: &ChunkGraph,
   chunk_group_by_ukey: &ChunkGroupByUkey,
   module_ids: &'a ModuleIdsArtifact,
@@ -736,7 +737,7 @@ pub fn compare_chunks_natural<'a>(
     return name_ordering;
   }
 
-  let runtime_ordering = compare_runtime(a.runtime(), b.runtime());
+  let runtime_ordering = compare_runtime(a.runtime(), b.runtime(), runtime_names);
   if runtime_ordering != Ordering::Equal {
     return runtime_ordering;
   }

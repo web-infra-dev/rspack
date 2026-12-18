@@ -91,18 +91,18 @@ impl JsModuleGraph {
     js_runtime: Either<String, Vec<String>>,
   ) -> napi::Result<Option<Either<bool, Vec<JsString<'a>>>>> {
     self.with_ref(|compilation, _| {
-      let mut runtime = ustr::UstrSet::default();
-      match js_runtime {
-        Either::A(s) => {
-          runtime.insert(s.into());
+      let runtime = match js_runtime {
+        Either::A(name) => {
+          rspack_core::RuntimeSpec::from_known_name(&compilation.runtime_names, &name)
         }
-        Either::B(vec) => {
-          runtime.extend(vec.iter().map(String::as_str).map(ustr::Ustr::from));
-        }
+        Either::B(names) => rspack_core::RuntimeSpec::from_known_names(
+          &compilation.runtime_names,
+          names.iter().map(String::as_str),
+        ),
       };
       let exports_info =
         get_exports_info_artifact(compilation)?.get_exports_info_data(&js_module.identifier);
-      let used_exports = exports_info.get_used_exports(Some(&RuntimeSpec::new(runtime)));
+      let used_exports = exports_info.get_used_exports(Some(&runtime));
       Ok(match used_exports {
         rspack_core::UsedExports::Unknown => None,
         rspack_core::UsedExports::UsedNamespace(b) => Some(Either::A(b)),

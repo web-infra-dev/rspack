@@ -187,7 +187,7 @@ mod utils {
         chunk_runtime.get_or_insert_with(|| artifact.chunk_by_ukey.expect_get(chunk).runtime());
       for module_chunk in artifact.chunk_graph.get_module_chunks(*module) {
         let runtime = artifact.chunk_by_ukey.expect_get(module_chunk).runtime();
-        if target_runtime.iter().any(|r| runtime.contains(r)) {
+        if !target_runtime.is_disjoint(runtime) {
           return true;
         }
       }

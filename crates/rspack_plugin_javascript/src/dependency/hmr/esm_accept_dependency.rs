@@ -81,7 +81,7 @@ impl DependencyTemplate for ESMAcceptDependencyTemplate {
         .expect("should be module dependency");
       for binding in bindings {
         let condition = runtime_template.runtime_condition_expression(
-          &compilation.build_chunk_graph_artifact.chunk_graph,
+          compilation,
           Some(&binding.runtime_condition),
           *runtime,
         );
