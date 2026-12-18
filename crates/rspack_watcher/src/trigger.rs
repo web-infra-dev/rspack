@@ -65,6 +65,7 @@ impl<A: Analyzer> EventTrigger<A> {
           }
         }
       }),
+      None,
     );
 
     Self { pending, analyzer }

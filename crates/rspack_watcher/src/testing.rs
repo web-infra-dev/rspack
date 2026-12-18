@@ -308,14 +308,14 @@ fn inspect_state<R: Send + 'static>(
   watcher: &FsWatcher,
   f: impl FnOnce(&SubscriptionState) -> R + Send + 'static,
 ) -> Option<R> {
-  let (tx, rx) = std::sync::mpsc::sync_channel(1);
+  let (tx, rx) = crate::actor::sync_oneshot();
   watcher
     .actor_tx
     .send(crate::actor::ActorMsg::Inspect(Box::new(move |state| {
-      let _ = tx.send(f(state));
+      tx.send(f(state));
     })))
     .ok()?;
-  rx.recv().ok()
+  rx.recv()
 }
 
 pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {

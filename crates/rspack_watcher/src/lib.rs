@@ -148,12 +148,19 @@ const WATCHER_UNAVAILABLE: &str =
 pub(crate) const USE_DIRECTORY_WATCHES: bool =
   cfg!(not(any(target_os = "macos", target_os = "windows")));
 
-#[cfg(feature = "testing")]
+#[inline(never)]
+pub(crate) fn spawn_boxed(
+  fut: Pin<Box<dyn Future<Output = ()> + Send>>,
+) -> tokio::task::JoinHandle<()> {
+  tokio::spawn(fut)
+}
+
 #[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
   name: &str,
   fut: Pin<Box<dyn Future<Output = ()> + Send>>,
-) {
+  after_runtime_drop: Option<Box<dyn FnOnce() + Send>>,
+) -> std::thread::JoinHandle<()> {
   std::thread::Builder::new()
     .name(name.to_string())
     .spawn(move || {
@@ -164,8 +171,12 @@ pub(crate) fn spawn_current_thread_runtime(
         .expect("create watcher runtime");
 
       runtime.block_on(fut);
+      drop(runtime);
+      if let Some(after) = after_runtime_drop {
+        after();
+      }
     })
-    .expect("spawn watcher thread");
+    .expect("spawn watcher thread")
 }
 
 pub struct FsWatcher {
@@ -234,7 +245,7 @@ impl FsWatcher {
 
   /// watchpack's `collectTimeInfoEntries`, as `(fileTimestamps, directoryTimestamps)`.
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    let (reply_tx, reply_rx) = actor::sync_oneshot();
     if self
       .actor_tx
       .send(actor::ActorMsg::CollectTimeInfo { reply: reply_tx })
@@ -249,7 +260,7 @@ impl FsWatcher {
   /// many index registered ones, so tests can check they are reclaimed.
   #[doc(hidden)]
   pub fn index_sizes(&self) -> (usize, usize) {
-    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    let (reply_tx, reply_rx) = actor::sync_oneshot();
     if self
       .actor_tx
       .send(actor::ActorMsg::IndexSizes { reply: reply_tx })
