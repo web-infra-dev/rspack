@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use concat_string::concat_string;
 use cow_utils::CowUtils;
 use itertools::Itertools;
 use rspack_core::{
@@ -10,7 +9,7 @@ use rspack_core::{
 };
 use rspack_error::{Error, Severity};
 use rspack_util::{
-  SpanExt, json_stringify_str,
+  SpanExt, concat_string, json_stringify_str,
   swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key},
 };
 use swc_next_ecma_ast::{

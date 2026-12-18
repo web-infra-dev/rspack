@@ -1,6 +1,5 @@
 use std::sync::LazyLock;
 
-use concat_string::concat_string;
 use rayon::prelude::*;
 use rspack_core::{
   Chunk, ChunkGraph, ChunkInitFragments, ChunkKind, ChunkUkey,
@@ -16,7 +15,7 @@ use rspack_core::{
   runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
-use rspack_util::{identifier::make_paths_relative, placeholder::PlaceholderFinder};
+use rspack_util::{concat_string, identifier::make_paths_relative, placeholder::PlaceholderFinder};
 
 pub use crate::runtime_context::{
   render_hot_update_chunk_runtime_modules as render_rspack_hot_update_chunk_runtime_modules,

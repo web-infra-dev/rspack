@@ -4763,7 +4763,6 @@ version = "0.104.0-beta.0"
 dependencies = [
  "async-trait",
  "atomic_refcell",
- "concat-string",
  "css-module-lexer",
  "cssparser",
  "heck",
@@ -5016,7 +5015,6 @@ dependencies = [
  "anymap3",
  "async-trait",
  "bitflags 2.13.2",
- "concat-string",
  "cow-utils",
  "either",
  "fast-glob",

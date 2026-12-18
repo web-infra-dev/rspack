@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 
-use concat_string::concat_string;
 use once_cell::sync::OnceCell;
 use rspack_collections::IdentifierMap;
 use rspack_core::{
@@ -14,7 +13,7 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_intern::Atom;
-use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str};
+use rspack_util::{concat_string, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smol_str::SmolStr;
 
