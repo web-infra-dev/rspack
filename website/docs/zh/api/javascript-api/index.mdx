@@ -142,7 +142,7 @@ rspack.setGlobalOptions({
 
 ## compiler.run
 
-使用 `run` 方法启动所有编译工作。完成之后，执行传入的的 `callback` 函数。最终记录下来的概括信息（stats）和错误（errors），都应在这个 callback 函数中获取。
+使用 `run` 方法启动所有编译工作。完成之后，执行传入的 `callback` 函数。最终记录下来的概括信息（stats）和错误（errors），都应在这个 callback 函数中获取。
 
 ```js
 import { rspack } from '@rspack/core';
@@ -230,7 +230,7 @@ const watching = compiler.watch(
 
 ## MultiCompiler
 
-`MultiCompiler` 模块可以让 Rspack 同时执行多个配置。如果传给 Rspack 的 JavaScript API 的 `options` 参数，该参数由是由多个配置对象构成的数组，Rspack 会相应地创建多个 compiler 实例，并且在所有 compiler 执行完毕后调用 `callback` 方法。
+`MultiCompiler` 模块可以让 Rspack 同时执行多个配置。如果传给 Rspack 的 JavaScript API 的 `options` 参数，该参数是由多个配置对象构成的数组，Rspack 会相应地创建多个 compiler 实例，并且在所有 compiler 执行完毕后调用 `callback` 方法。
 
 ```js
 import { rspack } from '@rspack/core';
