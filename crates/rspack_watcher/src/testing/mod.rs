@@ -47,13 +47,13 @@ pub fn take_executor_events(watcher: &FsWatcher) -> Vec<ExecutorEvent> {
 pub fn begin_time_info_snapshot(
   watcher: &FsWatcher,
 ) -> impl FnOnce() -> (crate::TimeInfoEntries, crate::TimeInfoEntries) + '_ {
-  let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+  let (reply_tx, reply_rx) = crate::graph::messages::sync_reply();
   let draft = if watcher
     .engine_tx
     .send(crate::graph::messages::EngineMsg::CollectTimeInfo { reply: reply_tx })
     .is_ok()
   {
-    reply_rx.recv().ok()
+    reply_rx.recv()
   } else {
     None
   };
@@ -112,16 +112,16 @@ fn inspect_engine<R: Send + 'static>(
   watcher: &FsWatcher,
   f: impl FnOnce(&crate::graph::WatcherEngine) -> R + Send + 'static,
 ) -> Option<R> {
-  let (tx, rx) = std::sync::mpsc::sync_channel(1);
+  let (tx, rx) = crate::graph::messages::sync_reply();
   watcher
     .engine_tx
     .send(crate::graph::messages::EngineMsg::Inspect(Box::new(
       move |engine| {
-        let _ = tx.send(f(engine));
+        tx.send(f(engine));
       },
     )))
     .ok()?;
-  rx.recv().ok()
+  rx.recv()
 }
 
 pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {

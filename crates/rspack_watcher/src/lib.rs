@@ -205,7 +205,7 @@ impl FsWatcher {
 
   /// watchpack's `collectTimeInfoEntries`, as `(fileTimestamps, directoryTimestamps)`.
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    let (reply_tx, reply_rx) = graph::messages::sync_reply();
     if self
       .engine_tx
       .send(EngineMsg::CollectTimeInfo { reply: reply_tx })
@@ -213,17 +213,17 @@ impl FsWatcher {
     {
       return (Vec::new(), Vec::new());
     }
-    match reply_rx.recv() {
-      Ok(draft) => draft.finalize(),
-      Err(_) => (Vec::new(), Vec::new()),
-    }
+    reply_rx.recv().map_or_else(
+      || (Vec::new(), Vec::new()),
+      graph::messages::TimeInfoDraft::finalize,
+    )
   }
 
   /// How many directories index recorded paths (with their entries), and how
   /// many index registered ones, so tests can check they are reclaimed.
   #[doc(hidden)]
   pub fn index_sizes(&self) -> (usize, usize) {
-    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    let (reply_tx, reply_rx) = graph::messages::sync_reply();
     if self
       .engine_tx
       .send(EngineMsg::IndexSizes { reply: reply_tx })

@@ -130,11 +130,11 @@ impl DirectoryAnalyzer {
   }
 
   fn inspect<R: Send + 'static>(&self, f: impl FnOnce(&WatcherEngine) -> R + Send + 'static) -> R {
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, rx) = crate::graph::messages::sync_reply();
     let _ = self
       .engine_tx
       .send(EngineMsg::Inspect(Box::new(move |engine| {
-        let _ = tx.send(f(engine));
+        tx.send(f(engine));
       })));
     rx.recv().expect("test analyzer engine active")
   }
@@ -143,11 +143,11 @@ impl DirectoryAnalyzer {
     &self,
     f: impl FnOnce(&mut WatcherEngine) -> R + Send + 'static,
   ) -> R {
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, rx) = crate::graph::messages::sync_reply();
     let _ = self
       .engine_tx
       .send(EngineMsg::InspectMut(Box::new(move |engine| {
-        let _ = tx.send(f(engine));
+        tx.send(f(engine));
       })));
     rx.recv().expect("test analyzer engine active")
   }
@@ -333,13 +333,13 @@ impl DirectoryAnalyzer {
   }
 
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    let (reply_tx, reply_rx) = crate::graph::messages::sync_reply();
     let _ = self
       .engine_tx
       .send(EngineMsg::CollectTimeInfo { reply: reply_tx });
     reply_rx
       .recv()
-      .map_or_else(|_| (Vec::new(), Vec::new()), |draft| draft.finalize())
+      .map_or_else(|| (Vec::new(), Vec::new()), |draft| draft.finalize())
   }
 
   pub fn analyze(&self) -> Vec<(InternedPath, RecursiveMode)> {

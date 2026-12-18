@@ -1,4 +1,7 @@
-use std::{sync::mpsc::SyncSender, time::SystemTime};
+use std::{
+  sync::{Arc, Condvar, Mutex},
+  time::SystemTime,
+};
 
 use rspack_paths::InternedPath;
 use tokio::sync::{mpsc, oneshot};
@@ -27,6 +30,69 @@ impl WeakEngineTx {
   pub(crate) fn send(&self, msg: EngineMsg) {
     if let Some(tx) = self.0.upgrade() {
       let _ = tx.send(msg);
+    }
+  }
+}
+
+enum ReplyState<T> {
+  Pending,
+  Ready(T),
+  Closed,
+}
+
+pub(crate) struct SyncReplyTx<T> {
+  state: Arc<(Mutex<ReplyState<T>>, Condvar)>,
+}
+
+pub(crate) struct SyncReplyRx<T> {
+  state: Arc<(Mutex<ReplyState<T>>, Condvar)>,
+}
+
+pub(crate) fn sync_reply<T>() -> (SyncReplyTx<T>, SyncReplyRx<T>) {
+  let state = Arc::new((Mutex::new(ReplyState::Pending), Condvar::new()));
+  (
+    SyncReplyTx {
+      state: Arc::clone(&state),
+    },
+    SyncReplyRx { state },
+  )
+}
+
+impl<T> SyncReplyTx<T> {
+  pub(crate) fn send(self, value: T) {
+    let (lock, cvar) = &*self.state;
+    let mut guard = lock.lock().expect("sync reply lock poisoned");
+    *guard = ReplyState::Ready(value);
+    drop(guard);
+    cvar.notify_one();
+  }
+}
+
+impl<T> Drop for SyncReplyTx<T> {
+  fn drop(&mut self) {
+    let (lock, cvar) = &*self.state;
+    if let Ok(mut guard) = lock.lock()
+      && matches!(*guard, ReplyState::Pending)
+    {
+      *guard = ReplyState::Closed;
+      drop(guard);
+      cvar.notify_one();
+    }
+  }
+}
+
+impl<T> SyncReplyRx<T> {
+  pub(crate) fn recv(self) -> Option<T> {
+    let (lock, cvar) = &*self.state;
+    let mut guard = lock.lock().expect("sync reply lock poisoned");
+    loop {
+      match std::mem::replace(&mut *guard, ReplyState::Pending) {
+        ReplyState::Pending => {
+          guard = cvar.wait(guard).expect("sync reply condvar poisoned");
+        }
+        ReplyState::Ready(value) => return Some(value),
+        ReplyState::Closed => return None,
+      }
     }
   }
 }
@@ -74,10 +140,10 @@ pub(crate) enum EngineMsg {
     kind: FsEventKind,
   },
   CollectTimeInfo {
-    reply: SyncSender<TimeInfoDraft>,
+    reply: SyncReplyTx<TimeInfoDraft>,
   },
   IndexSizes {
-    reply: SyncSender<(usize, usize)>,
+    reply: SyncReplyTx<(usize, usize)>,
   },
   Close {
     done: oneshot::Sender<rspack_error::Result<()>>,
