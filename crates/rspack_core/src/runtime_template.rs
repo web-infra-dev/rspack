@@ -178,12 +178,15 @@ struct RuntimeGlobalsRenderMap {
 }
 
 impl RuntimeGlobalsRenderMap {
-  fn render(&self, runtime_globals: &RuntimeGlobals) -> Arc<str> {
+  fn get(&self, runtime_globals: &RuntimeGlobals) -> &Arc<str> {
     self
       .runtime_values
       .get(runtime_globals)
       .expect("runtime global should be a single known flag")
-      .clone()
+  }
+
+  fn render(&self, runtime_globals: &RuntimeGlobals) -> Arc<str> {
+    self.get(runtime_globals).clone()
   }
 
   fn render_template_placeholder(&self, name: &str) -> Arc<str> {
@@ -920,8 +923,12 @@ impl ModuleCodeTemplate {
   }
 
   pub fn render_runtime_globals(&mut self, runtime_globals: &RuntimeGlobals) -> String {
+    self.render_runtime_globals_str(runtime_globals).to_string()
+  }
+
+  fn render_runtime_globals_str(&mut self, runtime_globals: &RuntimeGlobals) -> &str {
     self.runtime_requirements.insert(*runtime_globals);
-    self.runtime_globals.render(runtime_globals).to_string()
+    self.runtime_globals.get(runtime_globals)
   }
 
   pub fn render_runtime_globals_without_adding(
@@ -954,12 +961,19 @@ impl ModuleCodeTemplate {
   }
 
   pub fn render_exports_argument(&mut self, exports_argument: ExportsArgument) -> String {
+    self
+      .render_exports_argument_str(exports_argument)
+      .to_owned()
+  }
+
+  pub(crate) fn render_exports_argument_str(
+    &mut self,
+    exports_argument: ExportsArgument,
+  ) -> &'static str {
     self.runtime_requirements.insert(RuntimeGlobals::EXPORTS);
     match exports_argument {
-      ExportsArgument::Exports => "exports".to_string(),
-      ExportsArgument::RspackExports => self
-        .render_runtime_variable(&RuntimeVariable::Exports)
-        .to_string(),
+      ExportsArgument::Exports => "exports",
+      ExportsArgument::RspackExports => self.render_runtime_variable(&RuntimeVariable::Exports),
     }
   }
 
@@ -1444,7 +1458,7 @@ impl ModuleCodeTemplate {
     }
 
     let annotation = self.module_side_effects_annotation(compilation, target_module.as_ref());
-    let require = self.render_runtime_globals(&RuntimeGlobals::REQUIRE);
+    let require = self.render_runtime_globals_str(&RuntimeGlobals::REQUIRE);
     let import_content = concat_string!(
       "/* import */ ",
       opt_declaration,
