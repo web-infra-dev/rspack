@@ -14,7 +14,7 @@ use super::{
   },
 };
 use crate::{
-  ResolvedEvents,
+  FsEventKind, ResolvedEvents,
   event_source::WatchEventSource,
   ignored::IgnoredMatcher,
   paths::{LogicalPath, LogicalPathMap, normalize_dir_path, os_dir_path},
@@ -69,6 +69,9 @@ pub(crate) struct WatcherEngine {
   pub(crate) active_watch_batch: Option<ActiveWatchBatch>,
   pub(crate) pending_control_ops: VecDeque<EngineMsg>,
   pub(crate) waiting_watch_dones: Vec<tokio::sync::oneshot::Sender<()>>,
+  pub(crate) pending_injected: VecDeque<(InternedPath, FsEventKind)>,
+  pub(crate) injected_in_flight: bool,
+  pub(crate) injected_in_flight_stats: usize,
 }
 
 impl WatcherEngine {
@@ -109,6 +112,9 @@ impl WatcherEngine {
       active_watch_batch: None,
       pending_control_ops: VecDeque::new(),
       waiting_watch_dones: Vec::new(),
+      pending_injected: VecDeque::new(),
+      injected_in_flight: false,
+      injected_in_flight_stats: 0,
     }
   }
 
@@ -553,6 +559,9 @@ impl WatcherEngine {
     let dir_path = dw.path.clone();
     let is_watched = dw.has_entry_sub(&entry_path);
     let nested_watching = dw.nested_watching;
+    if flags.injected {
+      self.injected_in_flight_stats += 1;
+    }
     let follow_symlinks = self.follow_symlinks;
     let ignored = Arc::clone(&self.ignored);
     let tx = self.engine_tx.clone();

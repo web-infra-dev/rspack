@@ -499,43 +499,72 @@ impl WatcherEngine {
     });
   }
 
+  pub(crate) fn has_pending_injected_work(&self) -> bool {
+    self.injected_in_flight
+      || self.injected_in_flight_stats > 0
+      || self.dirs.values().any(|dw| {
+        dw.active_stats
+          .values()
+          .any(|(again, flags)| *again && flags.injected)
+      })
+  }
+
   pub(crate) fn handle_trigger_injected(&mut self, path: InternedPath, kind: FsEventKind) {
-    if !self.follow_symlinks && self.ignored.is_none() {
-      self.inject_path_event(&path, kind, true, false);
-      return;
-    }
-    let path_arg = path.clone();
-    let tx = self.engine_tx.clone();
-    let ignored = Arc::clone(&self.ignored);
-    let follow_symlinks = self.follow_symlinks;
-    tokio::spawn(async move {
-      if !ignored.is_none() && ignored.is_ignored(path_arg.as_str()).await {
-        return;
-      }
-      let physical = if follow_symlinks {
-        let resolved = tokio::task::spawn_blocking(move || {
-          let resolved = LinkResolver::default().resolve(&path_arg);
-          (resolved[0] != path_arg).then(|| resolved[0].clone())
-        })
-        .await
-        .unwrap_or(None);
-        match resolved {
-          Some(real_path)
-            if !(!ignored.is_none() && ignored.is_ignored(real_path.as_str()).await) =>
-          {
-            Some(real_path)
-          }
-          _ => None,
-        }
-      } else {
-        None
+    self.pending_injected.push_back((path, kind));
+    self.pump_next_injected();
+  }
+
+  pub(crate) fn pump_next_injected(&mut self) {
+    while !self.closed && !self.has_pending_injected_work() {
+      let Some((path, kind)) = self.pending_injected.pop_front() else {
+        break;
       };
-      tx.send(EngineMsg::InjectedResolved {
-        path,
-        physical,
-        kind,
+      if !self.follow_symlinks && self.ignored.is_none() {
+        self.inject_path_event(&path, kind, true, false);
+        continue;
+      }
+      self.injected_in_flight = true;
+      let path_arg = path.clone();
+      let tx = self.engine_tx.clone();
+      let ignored = Arc::clone(&self.ignored);
+      let follow_symlinks = self.follow_symlinks;
+      tokio::spawn(async move {
+        if !ignored.is_none() && ignored.is_ignored(path_arg.as_str()).await {
+          tx.send(EngineMsg::InjectedResolved {
+            path,
+            physical: None,
+            kind,
+            ignored: true,
+          });
+          return;
+        }
+        let physical = if follow_symlinks {
+          let resolved = tokio::task::spawn_blocking(move || {
+            let resolved = LinkResolver::default().resolve(&path_arg);
+            (resolved[0] != path_arg).then(|| resolved[0].clone())
+          })
+          .await
+          .unwrap_or(None);
+          match resolved {
+            Some(real_path)
+              if !(!ignored.is_none() && ignored.is_ignored(real_path.as_str()).await) =>
+            {
+              Some(real_path)
+            }
+            _ => None,
+          }
+        } else {
+          None
+        };
+        tx.send(EngineMsg::InjectedResolved {
+          path,
+          physical,
+          kind,
+          ignored: false,
+        });
       });
-    });
+      break;
+    }
   }
 
   pub(crate) fn recover_absent_readable_dirs(&mut self) {

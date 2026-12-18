@@ -178,14 +178,19 @@ pub(crate) fn handle_runtime_msg(
       path,
       physical,
       kind,
+      ignored,
     } => {
       if !engine.closed {
-        engine.inject_path_event(&path, kind, true, false);
-        if let Some(real_path) = physical
-          && real_path != path
-        {
-          engine.inject_path_event(&real_path, kind, true, true);
+        engine.injected_in_flight = false;
+        if !ignored {
+          engine.inject_path_event(&path, kind, true, false);
+          if let Some(real_path) = physical
+            && real_path != path
+          {
+            engine.inject_path_event(&real_path, kind, true, true);
+          }
         }
+        engine.pump_next_injected();
         flush_and_dispatch(engine, on_error);
       }
     }
@@ -311,6 +316,9 @@ async fn close_engine(engine: &mut WatcherEngine, executor: &mut Executor) {
     return;
   }
   engine.closed = true;
+  engine.pending_injected.clear();
+  engine.injected_in_flight = false;
+  engine.injected_in_flight_stats = 0;
   engine.scan_scheduler.clear();
   for (_, dw) in &mut engine.dirs {
     dw.scan.cancel();
@@ -467,12 +475,17 @@ fn handle_entry_stat_completed(
   engine: &mut WatcherEngine,
   on_error: &mut dyn FnMut(rspack_error::Error),
 ) {
+  if completed.flags.injected {
+    engine.injected_in_flight_stats = engine.injected_in_flight_stats.saturating_sub(1);
+  }
   if engine.closed {
     return;
   }
   let dir_id = completed.dir_id;
   let (recheck, next_flags) = {
     let Some(dw) = engine.dirs.get_mut(dir_id) else {
+      engine.pump_next_injected();
+      flush_and_dispatch(engine, on_error);
       return;
     };
     dw.active_stats
@@ -538,6 +551,7 @@ fn handle_entry_stat_completed(
   if recheck {
     engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path, next_flags);
   }
+  engine.pump_next_injected();
   flush_and_dispatch(engine, on_error);
 }
 

@@ -106,6 +106,7 @@ pub(crate) enum EngineMsg {
     path: InternedPath,
     physical: Option<InternedPath>,
     kind: FsEventKind,
+    ignored: bool,
   },
   EntryStatCompleted(EntryStatCompleted),
   DirSelfRemoved {
