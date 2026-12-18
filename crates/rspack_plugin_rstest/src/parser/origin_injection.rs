@@ -97,24 +97,24 @@ impl RstestParserPlugin {
       return None;
     }
 
-    // String-evaluable imports always fall through to `ImportParserPlugin`
-    // regardless of `webpackIgnore`, so bail out before extracting magic
-    // comments to avoid double comment parsing on static `import('./foo')`.
+    // Static string-literal `import('./foo')` always falls through to
+    // `ImportParserPlugin` regardless of `webpackIgnore`, so bail out before
+    // extracting magic comments to avoid double comment parsing.
     let source = import_expr.source(ast);
     if matches!(ast.expr_data(source), ExprData::StringLiteral(_)) {
       return None;
     }
 
-    let param = parser.evaluate_expression(source);
-    if param.is_string() {
-      return None;
-    }
-
     // Mirror `ImportParserPlugin.import_call`'s `/* webpackIgnore: true */`
-    // bailout so authors can opt out of rewriting on a per-call basis.
+    // bailout before evaluating arbitrary expressions.
     let source_span = source.span(ast);
     let magic = try_extract_magic_comment(parser, import_span, source_span);
     if magic.get_ignore().unwrap_or_default() {
+      return None;
+    }
+
+    let param = parser.evaluate_expression(source);
+    if param.is_string() {
       return None;
     }
 
