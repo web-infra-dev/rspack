@@ -114,7 +114,7 @@ pub(crate) struct CssModuleGenerator<'a, 'g> {
   export_type: Option<CssExportType>,
   exports_only: bool,
   es_module: bool,
-  module_argument: Option<String>,
+  module_argument: Option<&'static str>,
   css_inject_style: Option<String>,
   css_style_sheet: Option<String>,
   prepared_module_id: OnceCell<String>,
@@ -167,7 +167,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     })
   }
 
-  fn module_argument(&mut self) -> &str {
+  fn module_argument(&mut self) -> &'static str {
     self.module_argument.get_or_insert_with(|| {
       self
         .generate_context
@@ -845,7 +845,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
   }
 
   fn generate_css_default_exports(&mut self, prelude: &str, default_expr: &str) -> String {
-    let module_argument = self.module_argument().to_string();
+    let module_argument = self.module_argument();
     let (ns_obj, left, right) = self.render_namespace_object_parts();
 
     let used_exports = self.collect_used_css_exports();
