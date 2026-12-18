@@ -1,12 +1,13 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, DEFAULT_EXPORT, Dependency, DependencyCodeGeneration,
   DependencyId, DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType,
   DependencyType, ESMExportBinding, ESMExportInitFragment, EvaluatedInlinableValue,
   ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId,
-  LazyRole, ModuleGraph, ModuleGraphCacheArtifact, SideEffectsStateArtifact, TemplateContext,
-  TemplateReplaceSource, UsedName, property_access, rspack_sources::ReplacementEnforce,
+  LazyRole, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, SideEffectsStateArtifact,
+  TemplateContext, TemplateReplaceSource, UsedName, property_access,
+  rspack_sources::ReplacementEnforce,
 };
 
 use crate::{Atom, parser_plugin::JS_DEFAULT_KEYWORD};
@@ -118,7 +119,7 @@ impl Dependency for ESMExportExpressionDependency {
     _module_graph: &rspack_core::ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<rspack_core::ConnectionState>,
   ) -> rspack_core::ConnectionState {
     rspack_core::ConnectionState::Active(false)
