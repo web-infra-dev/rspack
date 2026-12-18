@@ -1,6 +1,7 @@
 mod directory;
 mod fs;
-pub(crate) use fs::{ContextLink, resolve_context_link};
+mod pipeline;
+mod state;
 mod task;
 
 use std::{collections::VecDeque, sync::Arc};
@@ -8,10 +9,11 @@ use std::{collections::VecDeque, sync::Arc};
 use rspack_paths::{InternedPath, InternedPathMap, Utf8PathBuf as PathBuf};
 
 use self::{directory::AlreadyScannedChild, task::ScanTask};
-use crate::{
-  FsEventKind,
-  watcher_manager::{WatcherManager, normalize_dir_path},
+pub(crate) use self::{
+  fs::{ContextLink, resolve_context_link},
+  state::{ScanMode, ScanState},
 };
+use crate::{EventBatch, paths::normalize_dir_path, watcher_manager::WatcherManager};
 
 const MAX_TREE_SCAN_CONCURRENCY: usize = 8;
 
@@ -20,12 +22,6 @@ const MAX_TREE_SCAN_CONCURRENCY: usize = 8;
 pub(crate) trait DirWatchHook: Send + Sync {
   fn watch_dirs(&self, dirs: &[InternedPath]);
   fn watch_external(&self, dirs: &[InternedPath]);
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct ScannedEvent {
-  pub(crate) path: InternedPath,
-  pub(crate) kind: FsEventKind,
 }
 
 /// Shared, immutable chain of canonical ancestor directories visited along the
@@ -72,7 +68,7 @@ pub(crate) struct PendingScan {
 pub(crate) struct SingleScanOutput {
   pub(crate) dir: InternedPath,
   pub(crate) dir_read: bool,
-  pub(crate) events: Vec<ScannedEvent>,
+  pub(crate) events: EventBatch,
   pub(crate) child_dirs: Vec<PendingScan>,
   pub(crate) already_scanned_children: Vec<AlreadyScannedChild>,
 }
@@ -91,7 +87,7 @@ impl SingleScanOutput {
   pub(super) fn record_round(
     &mut self,
     dir_read: bool,
-    events: Vec<ScannedEvent>,
+    events: EventBatch,
     child_dirs: Vec<PendingScan>,
     already_scanned_children: Vec<AlreadyScannedChild>,
   ) {
@@ -143,7 +139,7 @@ pub(crate) async fn scan_directory_tree(
   roots: Vec<InternedPath>,
   initial: bool,
   watch_hook: Option<&dyn DirWatchHook>,
-) -> Vec<ScannedEvent> {
+) -> EventBatch {
   let mut scanner = TreeScanner::new(manager, watch_hook);
   if !scanner.seed_roots(roots, initial) {
     return scanner.events;
@@ -170,7 +166,7 @@ struct TreeScanner<'a> {
   watch_hook: Option<&'a dyn DirWatchHook>,
   visited: InternedPathMap<VisitState>,
   queue: VecDeque<PendingScan>,
-  events: Vec<ScannedEvent>,
+  events: EventBatch,
 }
 
 impl<'a> TreeScanner<'a> {
@@ -243,7 +239,7 @@ impl<'a> TreeScanner<'a> {
     true
   }
 
-  async fn run(mut self) -> Vec<ScannedEvent> {
+  async fn run(mut self) -> EventBatch {
     while !self.queue.is_empty() {
       if self.manager.is_closed() {
         break;
@@ -336,9 +332,7 @@ impl<'a> TreeScanner<'a> {
           already.nested_subdirs,
           already.min_dir_start_time,
         );
-        for (path, kind) in sub_events {
-          self.events.push(ScannedEvent { path, kind });
-        }
+        self.events.extend(sub_events);
         for sub_dir in sub_dirs_to_scan {
           pending_children.push(PendingScan {
             dir: sub_dir,

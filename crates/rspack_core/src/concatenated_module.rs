@@ -1522,7 +1522,12 @@ impl Module for ConcatenatedModule {
       match info {
         ModuleInfo::Concatenated(info) => {
           result.add(RawStringSource::from(
-            format!("\n;// CONCATENATED MODULE: {module_readable_identifier}\n").as_str(),
+            [
+              "\n;// CONCATENATED MODULE: ",
+              &module_readable_identifier,
+              "\n",
+            ]
+            .concat(),
           ));
 
           // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/ConcatenatedModule.js#L1582
@@ -1702,41 +1707,47 @@ impl Module for ConcatenatedModule {
       &compilation.exports_info_artifact,
     );
 
-    let hashes = rspack_parallel::scope::<_, Result<_>>(|token| {
-      concatenation_entries.into_iter().for_each(|job| {
-        let s = unsafe { token.used((job, compilation, generation_runtime)) };
+    let tasks = rayon::current_num_threads().saturating_mul(4).max(1);
+    let batch_size = concatenation_entries.len().div_ceil(tasks).max(1);
+    let hashes = rspack_parallel::scope::<_, Result<Vec<_>>>(|token| {
+      for batch in concatenation_entries.chunks(batch_size) {
+        let s = unsafe { token.used((batch, compilation, generation_runtime)) };
 
-        s.spawn(|(job, compilation, generation_runtime)| async move {
-          match job {
-            ConcatenationEntry::Concatenated(e) => {
-              let digest = compilation
-                .get_module_graph()
-                .module_by_identifier(&e.module)
-                .expect("should have module")
-                .get_runtime_hash(compilation, generation_runtime)
-                .await?;
-              Ok(Some(digest))
-            }
-            ConcatenationEntry::External(e) => Ok(
-              ChunkGraph::get_module_id(
+        s.spawn(|(batch, compilation, generation_runtime)| async move {
+          let mut batch_hashes = Vec::with_capacity(batch.len());
+          for job in batch {
+            let hash = match job {
+              ConcatenationEntry::Concatenated(e) => {
+                let digest = compilation
+                  .get_module_graph()
+                  .module_by_identifier(&e.module)
+                  .expect("should have module")
+                  .get_runtime_hash(compilation, generation_runtime)
+                  .await?;
+                Some(digest)
+              }
+              ConcatenationEntry::External(e) => ChunkGraph::get_module_id(
                 &compilation.module_ids_artifact,
                 e.module(compilation.get_module_graph()),
               )
               .map(|id| RspackHashDigest::from(id.as_str())),
-            ),
+            };
+            batch_hashes.push(hash);
           }
-        })
-      })
+          Ok::<Vec<_>, rspack_error::Error>(batch_hashes)
+        });
+      }
     })
     .await
     .into_iter()
     .map(|res| res.to_rspack_result())
     .collect::<Result<Vec<_>>>()?;
 
-    for hash in hashes {
-      (hash?).hash(&mut hasher);
+    for batch in hashes {
+      for hash in batch? {
+        hash.hash(&mut hasher);
+      }
     }
-
     module_update_hash(self, &mut hasher, compilation, generation_runtime);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
@@ -2369,18 +2380,9 @@ impl ConcatenatedModule {
       needed_namespace_object,
     } = final_binding_result;
 
-    let ids = match binding {
-      Binding::Raw(ref b) => &b.ids,
-      Binding::Symbol(ref b) => &b.ids,
-    };
-
-    let (reference, is_property_access) = match binding {
-      Binding::Raw(ref b) => {
-        let reference = format!("{}{}", b.raw_name, property_access(ids, 0));
-        let is_property_access = !ids.is_empty();
-        (reference, is_property_access)
-      }
-      Binding::Symbol(ref binding) => {
+    let (name, ids, is_property_access) = match &binding {
+      Binding::Raw(b) => (&b.raw_name, &b.ids, !b.ids.is_empty()),
+      Binding::Symbol(binding) => {
         let export_id = &binding.name;
         let info = binding_resolver
           .module_to_info_map
@@ -2400,11 +2402,15 @@ impl ConcatenatedModule {
               .join(", ")
           )
         });
-        let reference = format!("{}{}", name, property_access(ids, 0));
-        let is_property_access = ids.len() > 1;
-        (reference, is_property_access)
+        (name, &binding.ids, binding.ids.len() > 1)
       }
     };
+    // Size for dot access. Quoted properties can grow the buffer as needed.
+    let property_len = ids.iter().map(|id| id.len() + 1).sum::<usize>();
+    let mut reference = String::with_capacity(name.len() + property_len);
+    reference.push_str(name);
+    crate::append_property_access(&mut reference, ids);
+
     if is_property_access && as_call && !call_context {
       let res = if asi_safe.unwrap_or_default() {
         format!("(0,{reference})")

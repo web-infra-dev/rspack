@@ -60,6 +60,14 @@ pub(crate) struct FsEvent {
   pub kind: FsEventKind,
 }
 
+impl FsEvent {
+  pub(crate) fn new(path: InternedPath, kind: FsEventKind) -> Self {
+    Self { path, kind }
+  }
+}
+
+pub(crate) type EventBatch = Vec<FsEvent>;
+
 /// One value of watchpack's `TimeInfoEntries` map (`types/index.d.ts`):
 /// `Entry | OnlySafeTimeEntry | ExistenceOnlyTimeEntry | null`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,8 +88,6 @@ pub enum TimeInfoEntry {
 
 /// watchpack's `TimeInfoEntries`, as `(path, entry)` rows.
 pub type TimeInfoEntries = Vec<(String, TimeInfoEntry)>;
-
-pub(crate) type EventBatch = Vec<FsEvent>;
 
 pub(crate) struct ResolvedEvents {
   pub dependencies: EventBatch,
@@ -141,11 +147,8 @@ pub struct FsWatcherOptions {
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
 
-// On macOS, testing selects the non-recursive directory analyzer instead of the root analyzer.
-pub(crate) const USE_DIRECTORY_WATCHES: bool = cfg!(all(
-  not(target_os = "windows"),
-  any(feature = "testing", not(target_os = "macos"))
-));
+pub(crate) const USE_DIRECTORY_WATCHES: bool =
+  cfg!(not(any(target_os = "macos", target_os = "windows")));
 
 #[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
@@ -372,7 +375,7 @@ impl FsWatcher {
   pub fn trigger_event(&self, path: &InternedPath, kind: FsEventKind) {
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = trigger {
-      trigger.on_event(path, kind);
+      trigger.on_event(FsEvent::new(path.clone(), kind));
     }
   }
 
@@ -508,7 +511,7 @@ impl FsWatcherInner {
     let trigger = self.trigger.lock().expect("should lock trigger").clone();
     if let Some(trigger) = &trigger {
       for event in delta.attach_events {
-        trigger.on_attached_event(event.dep.into_interned(), event.raw, event.kind);
+        trigger.on_attached_event(event);
       }
     }
 
@@ -523,13 +526,12 @@ impl FsWatcherInner {
           dangling_links.entry(target).or_default().push(link);
         }
         for ev in scanned {
-          if ev.kind == FsEventKind::Remove
-            && let Some(links) = dangling_links.remove(&ev.path)
-          {
-            trigger.on_scanned_removal_after_retarget(&ev.path, links);
+          let links = if ev.kind == FsEventKind::Remove {
+            dangling_links.remove(&ev.path).unwrap_or_default()
           } else {
-            trigger.on_scanned_event(&ev.path, ev.kind);
-          }
+            Vec::new()
+          };
+          trigger.on_scanned_event(ev, links);
         }
       }
     }

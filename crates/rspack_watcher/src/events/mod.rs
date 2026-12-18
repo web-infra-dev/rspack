@@ -15,21 +15,20 @@ use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 
 use crate::{
-  FsEventKind, ResolvedEvents,
-  analyzer::{Analyzer, RecommendedAnalyzer},
-  context_links::FileLink,
-  directory_watcher::DirectoryWatcher,
+  FsEvent, FsEventKind, ResolvedEvents,
+  analyzer::Analyzer,
   disk_watcher::DiskWatcher,
-  paths::LogicalPath,
+  link_resolver::FileLink,
+  paths::{LogicalPath, normalize_dir_path, os_dir_path, owner_path},
   scan::{ContextLink, resolve_context_link},
   time::{FileRecord, ReportedBaseline},
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  watcher_manager::WatcherManager,
 };
 
 #[derive(Clone, Copy)]
 pub(crate) enum EventOrigin {
   Disk { appeared: bool },
-  Linked(std::time::SystemTime),
+  Linked(Option<std::time::SystemTime>),
   Injected,
   Scan,
 }
@@ -45,7 +44,7 @@ impl<'a> EventTarget<'a> {
     Self {
       path,
       norm: normalize_dir_path(path),
-      owner: DirectoryWatcher::owner(path),
+      owner: owner_path(path),
     }
   }
 }
@@ -68,13 +67,14 @@ enum ClassifiedEvent {
 #[inline(never)]
 pub(crate) async fn process_watch_event(
   manager: &Arc<WatcherManager>,
-  analyzer: &Arc<RecommendedAnalyzer>,
-  path: &InternedPath,
-  kind: FsEventKind,
+  analyzer: &impl Analyzer,
+  event: &FsEvent,
   origin: EventOrigin,
   disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
   retargeted_links: &[LogicalPath],
 ) -> Option<ResolvedEvents> {
+  let path = &event.path;
+  let kind = event.kind;
   if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(path.as_ref()).await {
     // An exact directory ignore can still allow explicit files inside it.
     let EventOrigin::Disk { appeared } = origin else {
@@ -133,8 +133,15 @@ pub(crate) async fn process_watch_event(
       if aliases.is_empty() {
         return primary;
       }
-      let Some(mtime) = crate::time::disk_mtime(path) else {
-        return primary;
+      let mtime = match os_dir_path(path).metadata() {
+        Ok(meta) => {
+          let Some(time) = crate::time::metadata_mtime(&meta) else {
+            return primary;
+          };
+          Some(time)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return primary,
       };
       let mut linked = Vec::new();
       for alias in aliases {
@@ -182,15 +189,9 @@ fn merge_resolved(mut batches: impl Iterator<Item = ResolvedEvents>) -> Option<R
   let mut recovered = UniqueEvents::default();
   let mut context_removal = None;
   for batch in [first, second].into_iter().chain(batches) {
-    for event in batch.dependencies {
-      dependencies.push(event.path, event.kind);
-    }
-    for event in batch.raw {
-      raw.push(event.path, event.kind);
-    }
-    for event in batch.recovered {
-      recovered.push(event.path, event.kind);
-    }
+    dependencies.extend(batch.dependencies);
+    raw.extend(batch.raw);
+    recovered.extend(batch.recovered);
     context_removal = context_removal.or(batch.context_removal);
   }
   Some(ResolvedEvents {
@@ -212,7 +213,7 @@ fn invalidate_removed_directory(target: &EventTarget<'_>, disk: Option<&Arc<Mute
 
 async fn process_accepted_event(
   manager: &Arc<WatcherManager>,
-  analyzer: &Arc<RecommendedAnalyzer>,
+  analyzer: &impl Analyzer,
   path: &InternedPath,
   kind: FsEventKind,
   origin: EventOrigin,
@@ -243,7 +244,7 @@ async fn process_accepted_event(
 
   let explicit_remove = kind == FsEventKind::Remove && !matches!(origin, EventOrigin::Disk { .. });
   let initial_missing = explicit_remove && matches!(origin, EventOrigin::Scan);
-  let classified = classify_event(manager, &target, kind, origin, initial_missing);
+  let classified = classify_event(manager, &target, kind, initial_missing);
   let now = current_time();
 
   let (effective_kind, replaced_on_disk, entry) = match classified {
@@ -293,10 +294,8 @@ async fn process_accepted_event(
     } else {
       None
     };
-    if let Some(FileLink::Resolved(target)) = &link_target
-      && manager.is_ignored_path(target.as_path()).await
-    {
-      link_target = Some(FileLink::Ignored(target.clone()));
+    if let Some(link) = &mut link_target {
+      link.apply_ignored(&manager.ignored).await;
     }
     let parent = manager.directories.get_mut(owner).and_then(|mut dw| {
       if !dw.nested_watching {
@@ -305,12 +304,8 @@ async fn process_accepted_event(
       let parent = link_target
         .as_ref()
         .and_then(FileLink::watched_target)
-        .and_then(DirectoryWatcher::owner);
-      let link_changed = dw.update_link(&manager.links, path, link_target);
-      if link_changed {
-        // A replacement can carry the same mtime as the link it displaced.
-        dw.clear_file(path, FileRecord::clear_present);
-      }
+        .and_then(owner_path);
+      dw.update_link(&manager.links, path, entry.is_symlink, link_target);
       parent
     });
     if let (Some(disk), Some(dir)) = (disk_watcher, parent) {
@@ -399,7 +394,6 @@ fn classify_event(
   manager: &WatcherManager,
   target: &EventTarget<'_>,
   kind: FsEventKind,
-  origin: EventOrigin,
   initial_missing: bool,
 ) -> ClassifiedEvent {
   let Some(meta) = std::fs::symlink_metadata(os_dir_path(target.path).as_ref()).ok() else {
@@ -424,7 +418,7 @@ fn classify_event(
   ClassifiedEvent::Present {
     kind: effective_kind,
     replaced_on_disk,
-    entry: PresentEntry::from_metadata(target.path, meta, origin),
+    entry: PresentEntry::from_metadata(target.path, meta),
   }
 }
 
@@ -468,7 +462,7 @@ fn is_relevant_disk_event(manager: &WatcherManager, target: &EventTarget<'_>) ->
     {
       return true;
     }
-    if let Some(ancestor_owner) = DirectoryWatcher::owner(&ancestor)
+    if let Some(ancestor_owner) = owner_path(&ancestor)
       && manager
         .directories
         .get(&ancestor_owner)

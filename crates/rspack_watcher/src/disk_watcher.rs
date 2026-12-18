@@ -8,7 +8,12 @@ use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap, InternedPathSet};
 #[cfg(test)]
 use rspack_util::fx_hash::FxHashSet as HashSet;
 
-use crate::{FsEventKind, WatchPattern, analyzer::Analyzer, trigger, watcher_manager::*};
+use crate::{
+  FsEvent, FsEventKind, WatchPattern,
+  analyzer::Analyzer,
+  paths::{normalize_dir_path, os_dir_path},
+  trigger,
+};
 
 #[derive(PartialEq, Eq)]
 enum WatchState {
@@ -34,7 +39,7 @@ impl DiskWatcher {
   pub fn new(
     _follow_symlinks: bool,
     poll_interval: Option<u32>,
-    trigger: Arc<trigger::Trigger>,
+    trigger: Arc<trigger::EventTrigger<impl Analyzer>>,
   ) -> Self {
     let config = match poll_interval {
       Some(poll) => notify::Config::default()
@@ -45,7 +50,7 @@ impl DiskWatcher {
 
     let inner = RecommendedWatcher::new(
       move |result: notify::Result<Event>| match result {
-        Ok(event) => handle_event(event, &trigger),
+        Ok(event) => handle_event(event, trigger.as_ref()),
 
         Err(e) => {
           tracing::error!(target: "rspack_watcher::fs_event", "file watcher error: {e:?}");
@@ -209,7 +214,7 @@ impl crate::scan::DirWatchHook for std::sync::Mutex<DiskWatcher> {
   }
 }
 
-pub(crate) fn handle_event(event: Event, trigger: &trigger::Trigger) {
+pub(crate) fn handle_event(event: Event, trigger: &trigger::EventTrigger<impl Analyzer>) {
   tracing::debug!(
     target: "rspack_watcher::fs_event",
     kind = ?event.kind,
@@ -259,7 +264,7 @@ pub(crate) fn handle_event(event: Event, trigger: &trigger::Trigger) {
     if !matches!(event.kind, EventKind::Modify(ModifyKind::Data(_))) {
       trigger.analyzer.invalidate_path(&path);
     }
-    trigger.on_disk_event(&path, kind, appeared);
+    trigger.on_disk_event(FsEvent::new(path, kind), appeared);
   }
 }
 

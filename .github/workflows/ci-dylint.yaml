@@ -17,7 +17,6 @@ on:
   push:
     branches:
       - main
-      - release/2.3.0
       - v1.x
     paths:
       - '.github/workflows/ci-dylint.yaml'
@@ -29,6 +28,10 @@ on:
       - 'rust-toolchain.toml'
     tags-ignore:
       - '**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   dylint:

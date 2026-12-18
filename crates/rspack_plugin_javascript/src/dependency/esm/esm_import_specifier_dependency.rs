@@ -45,6 +45,7 @@ pub struct ESMImportSpecifierDependency {
   source_order: i32,
   shorthand: bool,
   asi_safe: bool,
+  space_safe: bool,
   range: DependencyRange,
   #[cacheable(with=AsVec<AsPreset>)]
   ids: Box<[Atom]>,
@@ -76,6 +77,7 @@ impl ESMImportSpecifierDependency {
     source_order: i32,
     shorthand: bool,
     asi_safe: bool,
+    space_safe: bool,
     range: DependencyRange,
     ids: Vec<Atom>,
     call: bool,
@@ -95,6 +97,7 @@ impl ESMImportSpecifierDependency {
       source_order,
       shorthand,
       asi_safe,
+      space_safe,
       range,
       ids: ids.into_boxed_slice(),
       computed_export: None,
@@ -767,6 +770,11 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
     if dep.shorthand {
       source.insert(dep.range.end, format!(": {export_expr}"), None);
     } else {
+      let export_expr = if dep.space_safe {
+        export_expr
+      } else {
+        format!(" {export_expr}")
+      };
       source.replace(dep.range.start, dep.range.end, export_expr, None);
     }
 

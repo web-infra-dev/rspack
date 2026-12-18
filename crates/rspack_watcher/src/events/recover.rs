@@ -9,12 +9,12 @@ use super::associations::{
   PresentPathKind, UniqueEvents, collect_present_associations, collect_scanned_discoveries,
 };
 use crate::{
-  EventBatch, FsEventKind,
-  directory_watcher::DirectoryWatcher,
+  EventBatch, FsEvent, FsEventKind,
   disk_watcher::DiskWatcher,
-  scan::{DirWatchHook, ScannedEvent, scan_directory_tree},
+  paths::{normalize_dir_path, os_dir_path, owner_path},
+  scan::{DirWatchHook, scan_directory_tree},
   time::metadata_mtime,
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  watcher_manager::WatcherManager,
 };
 
 #[derive(Default)]
@@ -24,7 +24,7 @@ pub(super) struct RecoveryAccumulator {
 }
 
 impl RecoveryAccumulator {
-  fn record_scanned(&mut self, manager: &WatcherManager, scanned: Vec<ScannedEvent>) {
+  fn record_scanned(&mut self, manager: &WatcherManager, scanned: EventBatch) {
     collect_scanned_discoveries(
       manager,
       scanned,
@@ -33,10 +33,10 @@ impl RecoveryAccumulator {
     );
   }
 
-  fn record_reappeared_entries(&mut self, manager: &WatcherManager, scanned: Vec<ScannedEvent>) {
+  fn record_reappeared_entries(&mut self, manager: &WatcherManager, scanned: EventBatch) {
     for ev in scanned {
       let ev_kind = if ev.kind == FsEventKind::Change
-        && DirectoryWatcher::owner(&ev.path)
+        && owner_path(&ev.path)
           .and_then(|owner_dir| manager.directories.get(&owner_dir))
           .is_some_and(|dw| {
             dw.entry_subscribers().has_missing(&ev.path)
@@ -55,9 +55,7 @@ impl RecoveryAccumulator {
         None,
       );
       if !assoc.dependencies.is_empty() {
-        for raw_ev in assoc.raw {
-          self.recovered.push(raw_ev.path, raw_ev.kind);
-        }
+        self.recovered.extend(assoc.raw);
         self.dependencies.extend(assoc.dependencies);
       }
     }
@@ -124,7 +122,7 @@ fn reattach_absent_explicit_dir(manager: &WatcherManager, dir: &InternedPath) ->
     .is_some_and(|meta| meta.file_type().is_symlink());
   let mut linked_parent = None;
   if !dir_is_symlink
-    && let Some(parent) = DirectoryWatcher::owner(dir)
+    && let Some(parent) = owner_path(dir)
     && let Some(mut parent_dw) = manager.directories.get_mut(&parent)
     && parent_dw.nested_watching
   {
@@ -166,7 +164,7 @@ pub(super) async fn recover_reappeared_subtrees(
       .is_some_and(|dw| dw.entry_subscribers().aliased_files().next().is_some());
   // Keep the old snapshot for removals. A replacement can preserve a file's
   // mtime, in which case the scan records neither a removal nor a change.
-  let recover_replaced_files = |scanned: &mut Vec<ScannedEvent>, nested: bool| {
+  let recover_replaced_files = |scanned: &mut EventBatch, nested: bool| {
     if aliased_parent
       && replaced_on_disk
       && let Some(dw) = manager.directories.get(norm)
@@ -175,10 +173,7 @@ pub(super) async fn recover_reappeared_subtrees(
       let reported: InternedPathSet = scanned.iter().map(|ev| ev.path.clone()).collect();
       for path in dw.entry_subscribers().aliased_files() {
         if !reported.contains(path) && dw.files.get(path).is_some_and(|rec| rec.time.is_some()) {
-          scanned.push(ScannedEvent {
-            path: path.clone(),
-            kind: FsEventKind::Change,
-          });
+          scanned.push(FsEvent::new(path.clone(), FsEventKind::Change));
         }
       }
     }

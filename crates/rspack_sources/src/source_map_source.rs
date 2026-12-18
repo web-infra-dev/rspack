@@ -61,7 +61,7 @@ impl<V, N> From<WithoutOriginalOptions<V, N>> for SourceMapSourceOptions<V, N> {
 /// - [webpack-sources docs](https://github.com/webpack/webpack-sources/#sourcemapsource).
 #[derive(Eq)]
 pub struct SourceMapSource {
-  value: Box<str>,
+  value: BytesStr,
   name: BytesStr,
   source_map: SourceMap,
   original_source: Option<BytesStr>,
@@ -78,16 +78,37 @@ impl SourceMapSource {
     O: Into<SourceMapSourceOptions<V, N>>,
   {
     let options = options.into();
+    let mut value = options.value.into();
+    value.shrink_to_fit();
     Self {
-      value: Box::from(options.value.into()),
-      name: BytesStr::from_string(options.name.into()),
-      source_map: options.source_map,
       original_source: options
         .original_source
         .map(|text| BytesStr::from_string(text.into())),
       inner_source_map: options.inner_source_map,
       remove_original_source: options.remove_original_source,
+      ..Self::from_shared(
+        BytesStr::from_string(value),
+        options.name,
+        options.source_map,
+      )
     }
+  }
+
+  /// Share generated text with a cache entry without copying the code.
+  pub fn from_shared(value: BytesStr, name: impl Into<String>, source_map: SourceMap) -> Self {
+    Self {
+      value,
+      name: BytesStr::from_string(name.into()),
+      source_map,
+      original_source: None,
+      inner_source_map: None,
+      remove_original_source: false,
+    }
+  }
+
+  /// Borrow the generated text. Cloning the handle shares its storage.
+  pub fn shared_value(&self) -> &BytesStr {
+    &self.value
   }
 
   /// Get the value as a shared string reference.
@@ -105,9 +126,9 @@ impl SourceMapSource {
     &self.source_map
   }
 
-  /// Get the original source code.
-  pub fn original_source(&self) -> Option<&str> {
-    self.original_source.as_deref()
+  /// Borrow the original source text. Cloning the returned `BytesStr` shares its storage.
+  pub fn original_source(&self) -> Option<&BytesStr> {
+    self.original_source.as_ref()
   }
 
   /// Get the inner source map.
@@ -228,7 +249,7 @@ impl<'source, 'value> SourceMapSourceChunks<'source, 'value> {
       value,
       name: &source.name,
       source_map: &source.source_map,
-      original_source: source.original_source.as_ref(),
+      original_source: source.original_source(),
       inner_source_map: source.inner_source_map.as_ref(),
       remove_original_source: source.remove_original_source,
     }

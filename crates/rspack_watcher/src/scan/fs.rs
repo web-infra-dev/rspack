@@ -2,7 +2,7 @@ use std::{io::ErrorKind, time::SystemTime};
 
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
 
-use crate::{context_links::FileLink, time::metadata_mtime, watcher_manager::os_dir_path};
+use crate::{link_resolver::FileLink, paths::os_dir_path, time::metadata_mtime};
 
 pub(super) const EBUSY_MAX_RETRIES: u32 = 5;
 
@@ -17,6 +17,7 @@ pub(super) enum ScannedEntryKind {
 }
 
 pub(super) struct ScannedEntry {
+  pub(super) is_symlink: bool,
   pub(super) link_target: Option<FileLink>,
   pub(super) path: InternedPath,
   pub(super) kind: ScannedEntryKind,
@@ -51,29 +52,15 @@ pub(crate) enum ContextLink {
   Directory(std::fs::Metadata),
 }
 
-/// Like Watchpack's DirectoryWatcher, only subscribe to a real external file.
-/// When a target disappears, use the link text solely to check whether a
-/// previous subscription still matches, including across a context rescan.
+/// A failed realpath leaves only the link itself in the context snapshot.
 pub(crate) fn resolve_context_link(
   os_path: &Path,
   path: &InternedPath,
   real_dir: &Path,
 ) -> Option<ContextLink> {
-  let resolved = std::fs::canonicalize(os_path).and_then(|target| {
-    let meta = std::fs::metadata(&target)?;
-    Ok((target, meta))
-  });
-  let (target, meta) = match resolved {
-    Ok((target, meta)) => (
-      crate::link_resolver::strip_windows_verbatim(target.assert_utf8()),
-      meta,
-    ),
-    Err(err) if err.kind() == ErrorKind::NotFound => {
-      let candidate = crate::link_resolver::LinkResolver::default().resolve(path);
-      return Some(ContextLink::File(FileLink::Dangling(candidate[0].clone())));
-    }
-    Err(_) => return None,
-  };
+  let target = std::fs::canonicalize(os_path).ok()?;
+  let meta = std::fs::metadata(&target).ok()?;
+  let target = crate::link_resolver::strip_windows_verbatim(target.assert_utf8());
   let into_own_directory = target.parent() == Some(real_dir);
   let above_itself = path
     .file_name()
@@ -109,6 +96,7 @@ fn stat_scanned_entry(
     match resolve_context_link(&os_path, &path, real_dir.as_path()) {
       Some(ContextLink::Directory(meta)) => {
         return Some(ScannedEntry {
+          is_symlink,
           path,
           link_target: None,
           kind: ScannedEntryKind::Directory {
@@ -125,6 +113,7 @@ fn stat_scanned_entry(
   };
   if !is_symlink && own.is_dir() {
     return Some(ScannedEntry {
+      is_symlink,
       path,
       link_target,
       kind: ScannedEntryKind::Directory {
@@ -141,6 +130,7 @@ fn stat_scanned_entry(
   };
   let mtime = metadata_mtime(&mtime_meta)?;
   Some(ScannedEntry {
+    is_symlink,
     path,
     link_target,
     kind: ScannedEntryKind::File { mtime },

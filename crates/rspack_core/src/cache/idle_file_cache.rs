@@ -156,6 +156,9 @@ pub struct IdleFileCache {
 }
 
 impl IdleFileCache {
+  // WASI workers cannot share the database's file descriptors.
+  pub const SUPPORTED: bool = !cfg!(target_family = "wasm");
+
   pub fn new(
     database_paths: (Utf8PathBuf, Utf8PathBuf),
     strategy: FileCacheStrategy,

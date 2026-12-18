@@ -55,6 +55,10 @@ impl OriginalSource {
     &self.name
   }
 
+  pub(crate) fn shared_value(&self) -> &BytesStr {
+    &self.value
+  }
+
   /// Get the value as a shared string reference.
   pub fn value(&self) -> &str {
     &self.value

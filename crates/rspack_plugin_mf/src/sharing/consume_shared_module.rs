@@ -82,9 +82,16 @@ impl ConsumeSharedModule {
 
   pub fn new_enhanced(
     context: Context,
-    options: EnhancedConsumeOptions,
+    mut options: EnhancedConsumeOptions,
     runtime_mode: RuntimeMode,
   ) -> Self {
+    // A package self-reference and a wildcard dependency share one consumer
+    // and both emit "*". Keep its runtime hash independent of resolution order.
+    if let Some(ConsumeVersion::Version(version)) = &options.required_version
+      && version == "*"
+    {
+      options.required_version = None;
+    }
     let scopes_key = options.share_scope.key();
     let namespace = module_identifier_namespace(runtime_mode);
     let identity_key = SharedIdentity::new(

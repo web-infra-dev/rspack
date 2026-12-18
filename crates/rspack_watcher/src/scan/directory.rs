@@ -1,29 +1,24 @@
-use std::{
-  sync::Arc,
-  time::{Duration, SystemTime},
-};
+use std::time::SystemTime;
 
 use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::{
-  PendingScan, ScanAncestry, ScannedEvent,
-  fs::{
-    DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntry, ScannedEntryKind, is_retryable_ebusy,
-    read_single_directory_paths, stat_accepted_entries,
-  },
-  task::{ScanControl, ScanRoundConfig, ScanTask},
+  PendingScan, ScanAncestry,
+  fs::{ScannedEntry, ScannedEntryKind},
+  pipeline::{DirectorySnapshot, ScanInterrupt, ScanRequest},
+  task::ScanTask,
 };
 use crate::{
-  FsEventKind,
-  context_links::FileLink,
+  EventBatch, FsEvent, FsEventKind,
   directory_watcher::{DirectoryWatcher, NestedAttachPlan},
+  paths::normalize_dir_path,
   time::FileTime,
-  watcher_manager::{WatcherManager, normalize_dir_path},
+  watcher_manager::WatcherManager,
 };
 
 pub(crate) struct AlreadyScannedChild {
   pub(super) dir: InternedPath,
-  pub(super) attach_events: Vec<ScannedEvent>,
+  pub(super) attach_events: EventBatch,
   pub(super) nested_subdirs: Vec<InternedPath>,
   pub(super) ancestry: ScanAncestry,
   pub(super) min_dir_start_time: u64,
@@ -31,7 +26,7 @@ pub(crate) struct AlreadyScannedChild {
 
 pub(super) enum DirectoryScanOutcome {
   Done {
-    events: Vec<ScannedEvent>,
+    events: EventBatch,
     child_dirs: Vec<PendingScan>,
     already_scanned_children: Vec<AlreadyScannedChild>,
     dir_read: bool,
@@ -47,44 +42,6 @@ struct ScanApplyDiff {
   replaced_subdirs: Vec<InternedPath>,
 }
 
-async fn read_dir_paths_with_retry(
-  manager: &Arc<WatcherManager>,
-  norm: &InternedPath,
-  follow_symlinks: bool,
-  read_dir_mtime: bool,
-  ancestry: &ScanAncestry,
-) -> Option<DirPathsResult> {
-  let dir_clone = norm.clone();
-  let mut attempt = 0u32;
-
-  loop {
-    if manager.is_closed() {
-      return None;
-    }
-
-    let dir_arg = dir_clone.clone();
-    let ancestry_arg = ancestry.clone();
-    let blocking_res = tokio::task::spawn_blocking(move || {
-      read_single_directory_paths(
-        &dir_arg,
-        follow_symlinks,
-        read_dir_mtime,
-        ancestry_arg.as_slice(),
-      )
-    })
-    .await;
-
-    match blocking_res {
-      Ok(Ok(result)) => return Some(result),
-      Ok(Err(err)) if is_retryable_ebusy(&err) && attempt < EBUSY_MAX_RETRIES => {
-        attempt += 1;
-        tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt))).await;
-      }
-      Ok(Err(_)) | Err(_) => return Some(DirPathsResult::Unreadable),
-    }
-  }
-}
-
 fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryScanOutcome {
   let manager = task.manager();
   let dir = task.dir();
@@ -97,10 +54,7 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
     let events = if initial {
       dw.collect_unreadable_initial_missing(&parent_missing_logicals)
         .into_iter()
-        .map(|path| ScannedEvent {
-          path,
-          kind: FsEventKind::Remove,
-        })
+        .map(|path| FsEvent::new(path, FsEventKind::Remove))
         .collect()
     } else {
       Vec::new()
@@ -125,7 +79,7 @@ fn apply_scanned_entries(
   accepted: Vec<ScannedEntry>,
   initial: bool,
   min_dir_start_time: Option<u64>,
-  events: &mut Vec<ScannedEvent>,
+  events: &mut EventBatch,
 ) -> ScanApplyDiff {
   let mut diff = ScanApplyDiff::default();
   let mut seen_paths = InternedPathSet::default();
@@ -139,14 +93,16 @@ fn apply_scanned_entries(
         if dw.scan().is_live_updated(&entry.path) || dw.scan().is_live_updated(&subdir_norm) {
           continue;
         }
-        dw.update_link(&manager.links, &entry.path, entry.link_target);
+        dw.update_link(
+          &manager.links,
+          &entry.path,
+          entry.is_symlink,
+          entry.link_target,
+        );
         let (added, event) =
           dw.apply_scan_directory(&entry.path, birthtime, mtime, initial, min_dir_start_time);
         if let Some(kind) = event {
-          events.push(ScannedEvent {
-            path: entry.path,
-            kind,
-          });
+          events.push(FsEvent::new(entry.path, kind));
         }
         if dw.nested_watching && (added || initial) {
           diff.discovered_child_dirs.push((subdir_norm, mtime));
@@ -156,16 +112,18 @@ fn apply_scanned_entries(
         if dw.scan().is_live_updated(&entry.path) {
           continue;
         }
-        dw.update_link(&manager.links, &entry.path, entry.link_target);
+        dw.update_link(
+          &manager.links,
+          &entry.path,
+          entry.is_symlink,
+          entry.link_target,
+        );
         let file_norm = normalize_dir_path(&entry.path);
         if dw.remove_subdir(&file_norm) {
           diff.replaced_subdirs.push(file_norm);
         }
         if let Some(kind) = dw.apply_scan_file(&entry.path, mtime, initial, min_dir_start_time) {
-          events.push(ScannedEvent {
-            path: entry.path,
-            kind,
-          });
+          events.push(FsEvent::new(entry.path, kind));
         }
       }
     }
@@ -183,15 +141,9 @@ fn apply_scanned_entries(
     let had_sub = dw.entry_subscribers().has_file_or_missing(&stale);
     dw.set_missing(&stale, initial);
     if had_sub {
-      events.push(ScannedEvent {
-        path: stale,
-        kind: FsEventKind::Remove,
-      });
+      events.push(FsEvent::new(stale, FsEventKind::Remove));
     } else if !initial && min_dir_start_time.is_some() {
-      events.push(ScannedEvent {
-        path: stale,
-        kind: FsEventKind::Change,
-      });
+      events.push(FsEvent::new(stale, FsEventKind::Change));
     }
   }
 
@@ -206,24 +158,15 @@ fn apply_scanned_entries(
     dw.set_missing(&stale_dir, initial);
     diff.removed_subdirs.push(stale_dir.clone());
     if had_sub {
-      events.push(ScannedEvent {
-        path: stale_dir,
-        kind: FsEventKind::Remove,
-      });
+      events.push(FsEvent::new(stale_dir, FsEventKind::Remove));
     } else if !initial && min_dir_start_time.is_some() {
-      events.push(ScannedEvent {
-        path: stale_dir,
-        kind: FsEventKind::Change,
-      });
+      events.push(FsEvent::new(stale_dir, FsEventKind::Change));
     }
   }
 
   if initial && dw.scan().is_initial() && !dw.scan().has_initial_scan_again() {
     for missing_path in dw.finish_initial_scan_and_collect_missing(&seen_paths) {
-      events.push(ScannedEvent {
-        path: missing_path,
-        kind: FsEventKind::Remove,
-      });
+      events.push(FsEvent::new(missing_path, FsEventKind::Remove));
     }
   }
 
@@ -235,7 +178,7 @@ fn attach_discovered_children(
   child_dirs: Vec<(InternedPath, Option<SystemTime>)>,
   next_ancestry: &ScanAncestry,
   min_dir_start_time: Option<u64>,
-  events: &mut Vec<ScannedEvent>,
+  events: &mut EventBatch,
 ) -> (Vec<PendingScan>, Vec<AlreadyScannedChild>) {
   let manager = task.manager();
   let dir = task.dir();
@@ -254,11 +197,7 @@ fn attach_discovered_children(
       let turned_nested = child.attach_parent_context(dir.clone());
       if !was_initial && prev_exists {
         let attach_events = if let Some(min_st) = min_dir_start_time {
-          child
-            .collect_directory_attach_events(min_st, false, child_mtime)
-            .into_iter()
-            .map(|(path, kind)| ScannedEvent { path, kind })
-            .collect()
+          child.collect_directory_attach_events(min_st, false, child_mtime)
         } else {
           Vec::new()
         };
@@ -332,100 +271,31 @@ fn attach_discovered_children(
 #[inline(never)]
 pub(super) async fn scan_watched_directory(
   task: &ScanTask<'_>,
-  config: ScanRoundConfig,
+  request: ScanRequest,
   ancestry: &ScanAncestry,
 ) -> DirectoryScanOutcome {
   let manager = task.manager();
   let dir = task.dir();
-  let follow_symlinks = manager.follow_symlinks && config.nested_watching;
-  let read_dir_mtime = config.initial && config.nested_watching;
-  let Some(paths_result) =
-    read_dir_paths_with_retry(manager, dir, follow_symlinks, read_dir_mtime, ancestry).await
-  else {
-    return DirectoryScanOutcome::Stop;
-  };
-
-  let (real_dir, dir_mtime, raw_paths) = match paths_result {
-    DirPathsResult::Unreadable => return handle_unreadable_directory(task, config.initial),
-    DirPathsResult::Paths {
-      real_dir,
-      dir_mtime,
-      paths,
-    } => (real_dir, dir_mtime, paths),
-  };
-
-  // Filter ignored entries without holding any DashMap lock before reading per-entry mtime.
-  let accepted_paths = if manager.has_no_ignored() {
-    raw_paths
-  } else if manager.has_async_ignored() {
-    let mut accepted = Vec::with_capacity(raw_paths.len());
-    for path in raw_paths {
-      if !config.watched_paths.contains(&path) {
-        match task.control() {
-          ScanControl::Continue => {}
-          ScanControl::Restart => return DirectoryScanOutcome::Restart,
-          ScanControl::Stop => return DirectoryScanOutcome::Stop,
-        }
-        if manager.is_ignored_path(path.as_ref()).await {
-          continue;
-        }
-      }
-      accepted.push(path);
-    }
-    accepted
-  } else {
-    let mut accepted = Vec::with_capacity(raw_paths.len());
-    for path in raw_paths {
-      if !config.watched_paths.contains(&path) && manager.is_ignored_path(path.as_ref()).await {
-        continue;
-      }
-      accepted.push(path);
-    }
-    accepted
-  };
-
-  match task.control() {
-    ScanControl::Continue => {}
-    ScanControl::Restart => return DirectoryScanOutcome::Restart,
-    ScanControl::Stop => return DirectoryScanOutcome::Stop,
-  }
-
-  let mut accepted = if accepted_paths.is_empty() {
-    Vec::new()
-  } else {
-    let real_dir_arg = real_dir.clone();
-    let watched_paths = config.watched_paths;
-    let follow_symlinks = manager.follow_symlinks;
-    tokio::task::spawn_blocking(move || {
-      stat_accepted_entries(
-        real_dir_arg.as_ref(),
-        accepted_paths,
-        &watched_paths,
-        follow_symlinks,
-      )
-    })
+  let initial = request.initial;
+  let DirectorySnapshot {
+    real_dir,
+    dir_mtime,
+    entries,
+  } = match request
+    .read(
+      dir,
+      ancestry,
+      &manager.ignored,
+      || manager.is_closed(),
+      || task.check_current(),
+    )
     .await
-    .unwrap_or_default()
+  {
+    Ok(snapshot) => snapshot,
+    Err(ScanInterrupt::Unreadable) => return handle_unreadable_directory(task, initial),
+    Err(ScanInterrupt::Restart) => return DirectoryScanOutcome::Restart,
+    Err(ScanInterrupt::Stop) => return DirectoryScanOutcome::Stop,
   };
-
-  // Keep the logical entry in the snapshot even when its target is ignored.
-  if follow_symlinks && !manager.has_no_ignored() {
-    for entry in &mut accepted {
-      let Some(FileLink::Resolved(target)) = &entry.link_target else {
-        continue;
-      };
-      if manager.is_ignored_path(target.as_path()).await {
-        entry.link_target = Some(FileLink::Ignored(target.clone()));
-      }
-      if manager.has_async_ignored() {
-        match task.control() {
-          ScanControl::Continue => {}
-          ScanControl::Restart => return DirectoryScanOutcome::Restart,
-          ScanControl::Stop => return DirectoryScanOutcome::Stop,
-        }
-      }
-    }
-  }
 
   let min_dir_start_time = manager.min_ancestor_dir_start_time(dir);
   let mut events = Vec::new();
@@ -433,9 +303,7 @@ pub(super) async fn scan_watched_directory(
     dw.mark_exists_on_disk(true);
     manager.absent_dws.remove(dir);
     manager.clear_swept_absent_ancestors(dir);
-    if config.initial
-      && let Some(mtime) = dir_mtime
-    {
+    if initial && let Some(mtime) = dir_mtime {
       let dir_time = FileTime::initial(mtime);
       let effective_start = match (dw.min_directory_start_time(), min_dir_start_time) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -443,17 +311,14 @@ pub(super) async fn scan_watched_directory(
       };
       if effective_start.is_some_and(|st| st > 0 && dir_time.safe_time >= st) {
         dw.record_observed_dir_time(dir_time);
-        events.push(ScannedEvent {
-          path: dir.clone(),
-          kind: FsEventKind::Change,
-        });
+        events.push(FsEvent::new(dir.clone(), FsEventKind::Change));
       }
     }
     apply_scanned_entries(
       manager,
       dw,
-      accepted,
-      config.initial,
+      entries,
+      initial,
       min_dir_start_time,
       &mut events,
     )

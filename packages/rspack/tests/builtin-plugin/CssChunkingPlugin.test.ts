@@ -54,3 +54,45 @@ it('removes CSS in place when applied after compiler creation', async () => {
 
   expect(sizeTypes).toEqual(['javascript']);
 });
+
+it('excludes only CSS types from the built-in defaultVendors group', async () => {
+  const compiler = rspack({ plugins: [new CssChunkingPlugin()] });
+  const { splitChunks } = compiler.options.optimization;
+  const vendors = splitChunks && splitChunks.cacheGroups?.defaultVendors;
+  await promisify(compiler.close.bind(compiler))();
+
+  const type = (vendors && vendors.type) as RegExp;
+  expect(type).toBeInstanceOf(RegExp);
+  for (const css of [
+    'css',
+    'css/auto',
+    'css/global',
+    'css/module',
+    'css/mini-extract',
+  ]) {
+    expect(css).not.toMatch(type);
+  }
+  expect('javascript/auto').toMatch(type);
+  expect('asset/resource').toMatch(type);
+});
+
+it.each([false as const, { test: /vendor/ }, { type: 'css' }])(
+  'preserves an explicit defaultVendors group (%j)',
+  async (defaultVendors) => {
+    const compiler = rspack({
+      plugins: [new CssChunkingPlugin()],
+      optimization: {
+        splitChunks: {
+          cacheGroups: {
+            defaultVendors: defaultVendors && { ...defaultVendors },
+          },
+        },
+      },
+    });
+    const { splitChunks } = compiler.options.optimization;
+    await promisify(compiler.close.bind(compiler))();
+    expect(splitChunks && splitChunks.cacheGroups?.defaultVendors).toEqual(
+      defaultVendors,
+    );
+  },
+);
