@@ -218,6 +218,72 @@ describe('extrasSerializer', () => {
       ]);
     });
 
+    it('encodes JSON only without V8 buffers when includeBuffers is false', () => {
+      const circular: Record<string, unknown> = { name: 'loop' };
+      circular.self = circular;
+      const encoded = encodeExtras(
+        {
+          plain: { a: 1 },
+          partialUndef: { a: 1, b: undefined },
+          partialBigAndFn: { a: 1, id: 42n, fn: () => 1 },
+          topBig: 42n,
+          set: new Set(['a']),
+          circular,
+        },
+        { includeBuffers: false },
+      );
+
+      expect(encoded).toBeDefined();
+      expect(encoded!.bufferValues).toBeUndefined();
+      expect(encoded!.keys).toEqual([
+        'plain',
+        'partialUndef',
+        'partialBigAndFn',
+        'set',
+      ]);
+      expect(encoded!.jsonValues!.map((v) => decodeExtra(v))).toEqual([
+        { a: 1 },
+        { a: 1 },
+        { a: 1 },
+        {},
+      ]);
+    });
+
+    it('preserves key order and pairs JSON subsets with V8 buffers', () => {
+      const circular: Record<string, unknown> = { name: 'loop' };
+      circular.self = circular;
+      const encoded = encodeExtras({
+        first: 1,
+        partialUndef: { keep: 'yes', missing: undefined },
+        big: 42n,
+        circular,
+        last: 'tail',
+      });
+
+      expect(encoded).toBeDefined();
+      expect(encoded!.keys).toEqual([
+        'first',
+        'partialUndef',
+        'big',
+        'circular',
+        'last',
+      ]);
+      expect(encoded!.jsonValues).toEqual([
+        '1',
+        '{"keep":"yes"}',
+        '',
+        '',
+        '"tail"',
+      ]);
+      expect(encoded!.bufferValues?.map((v) => v !== undefined)).toEqual([
+        false,
+        true,
+        true,
+        true,
+        false,
+      ]);
+    });
+
     it('records untouched keys in keepKeys without invoking getters', () => {
       let getterCalls = 0;
       const source: Record<string, unknown> = {
