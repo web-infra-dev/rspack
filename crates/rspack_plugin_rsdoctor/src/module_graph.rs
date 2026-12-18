@@ -4,8 +4,8 @@ use rayon::iter::{IntoParallelRefIterator, ParallelBridge, ParallelIterator};
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   ChunkGraph, Compilation, ConcatenatedModule, Context, Dependency, DependencyId, DependencyType,
-  ExportInfoData, ExportMode, ExportProvided, ExportsInfoArtifact, Module, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleIdsArtifact, ModuleRef, ModuleType, NormalModule,
+  ExportMode, ExportProvided, ExportsInfoArtifact, Module, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleIdsArtifact, ModuleRef, ModuleType, NamedReexportKind, NormalModule,
   OptimizationBailoutItem, SideEffectsStateArtifact, UsageState, UsedByExports,
   UsedByExportsCondition, collect_referenced_export_items, rspack_sources::MapOptions,
 };
@@ -401,97 +401,43 @@ fn get_esm_export_imported_specifier_target_exports(
   module_graph_cache: &ModuleGraphCacheArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> Vec<Option<Vec<String>>> {
-  let ids = dependency.get_ids(module_graph);
-  if dependency.name.is_some() {
-    let mode = dependency.get_mode(
-      module_graph,
-      None,
-      module_graph_cache,
-      exports_info_artifact,
-    );
-    match mode {
-      ExportMode::Missing
-      | ExportMode::LazyMake
-      | ExportMode::Unused(_)
-      | ExportMode::EmptyStar(_)
-      | ExportMode::ReexportUndefined(_) => {
+  let ExportMode::Named {
+    kind, export_info, ..
+  } = dependency.get_mode(
+    module_graph,
+    None,
+    module_graph_cache,
+    exports_info_artifact,
+  )
+  else {
+    return vec![];
+  };
+  let prefix = match kind {
+    NamedReexportKind::Undefined => return vec![],
+    NamedReexportKind::DynamicDefault => return vec![None],
+    NamedReexportKind::NamedDefault | NamedReexportKind::Namespace(_) => vec![],
+    NamedReexportKind::Direct => {
+      let ids = dependency.get_ids(module_graph);
+      if let Some(identifier) = module_graph.module_identifier_by_dependency_id(&dependency.id)
+        && matches!(
+          exports_info_artifact
+            .get_exports_info_data(identifier)
+            .is_export_provided(exports_info_artifact, ids),
+          Some(ExportProvided::NotProvided)
+        )
+      {
         return vec![];
       }
-      ExportMode::ReexportDynamicDefault(_) | ExportMode::DynamicReexport(_) => {
-        return vec![None];
-      }
-      ExportMode::ReexportNamedDefault(mode) => {
-        return collect_referenced_target_exports(
-          exports_info_artifact,
-          mode
-            .partial_namespace_export_info
-            .as_data(exports_info_artifact),
-        );
-      }
-      ExportMode::ReexportNamespaceObject(mode) => {
-        return collect_referenced_target_exports(
-          exports_info_artifact,
-          mode
-            .partial_namespace_export_info
-            .as_data(exports_info_artifact),
-        );
-      }
-      ExportMode::ReexportFakeNamespaceObject(mode) => {
-        return collect_referenced_target_exports(
-          exports_info_artifact,
-          mode
-            .partial_namespace_export_info
-            .as_data(exports_info_artifact),
-        );
-      }
-      ExportMode::NormalReexport(mode) => {
-        let mut referenced_exports = Vec::new();
-        let target_exports_info = module_graph
-          .module_identifier_by_dependency_id(&dependency.id)
-          .map(|identifier| exports_info_artifact.get_exports_info_data(identifier));
-        for item in &mode.items {
-          if item.hidden {
-            continue;
-          }
-          if target_exports_info.is_some_and(|target_exports_info| {
-            matches!(
-              target_exports_info.is_export_provided(exports_info_artifact, &item.ids),
-              Some(ExportProvided::NotProvided)
-            )
-          }) {
-            continue;
-          }
-          collect_referenced_export_items(
-            exports_info_artifact,
-            None,
-            &mut referenced_exports,
-            item.ids.iter().collect(),
-            Some(item.export_info.as_data(exports_info_artifact)),
-            &mut Default::default(),
-          );
-        }
-        return map_referenced_target_exports(referenced_exports);
-      }
+      ids.iter().collect()
     }
-  }
-  if ids.is_empty() {
-    vec![None]
-  } else {
-    vec![Some(ids.iter().map(|id| id.to_string()).collect())]
-  }
-}
-
-fn collect_referenced_target_exports(
-  exports_info_artifact: &ExportsInfoArtifact,
-  export_info: &ExportInfoData,
-) -> Vec<Option<Vec<String>>> {
+  };
   let mut referenced_exports = Vec::new();
   collect_referenced_export_items(
     exports_info_artifact,
     None,
     &mut referenced_exports,
-    vec![],
-    Some(export_info),
+    prefix,
+    Some(export_info.as_data(exports_info_artifact)),
     &mut Default::default(),
   );
   map_referenced_target_exports(referenced_exports)
@@ -522,16 +468,16 @@ fn get_esm_star_reexport_hidden_exports(
     module_graph_cache,
     exports_info_artifact,
   ) {
-    ExportMode::NormalReexport(mode) => {
-      let hidden = mode
-        .items
-        .into_iter()
-        .filter_map(|item| item.hidden.then_some(item.name))
+    ExportMode::StarReexport(items) => {
+      let hidden = items
+        .iter()
+        .filter(|item| item.hidden)
+        .map(|item| item.name.clone())
         .collect::<HashSet<_>>();
       (!hidden.is_empty()).then_some(hidden)
     }
-    ExportMode::DynamicReexport(mode) => mode.hidden,
-    ExportMode::EmptyStar(mode) => mode.hidden,
+    ExportMode::DynamicReexport(mode) => mode.hidden.clone(),
+    ExportMode::EmptyStar(mode) => mode.hidden.map(Arc::unwrap_or_clone),
     _ => None,
   }
 }
