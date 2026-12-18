@@ -330,41 +330,54 @@ pub async fn render_module(
             .renderable_require_scope()
             .is_empty()
       };
-      let mut args = String::with_capacity(64);
-      let mut push_argument = |argument: &str, used: bool| {
-        if !args.is_empty() {
-          args.push_str(", ");
-        }
-        if !used {
-          args.push_str("__unused_rspack_");
-        }
-        args.push_str(argument);
+      let (module_prefix, module_argument) = if need_module || need_exports || need_require {
+        let prefix = if need_module { "" } else { "__unused_rspack_" };
+        (
+          prefix,
+          runtime_template.render_module_argument(module.get_module_argument()),
+        )
+      } else {
+        ("", "")
       };
-      if need_module || need_exports || need_require {
-        let module_argument = runtime_template.render_module_argument(module.get_module_argument());
-        push_argument(module_argument, need_module);
-      }
-
-      if need_exports || need_require {
-        let exports_argument =
-          runtime_template.render_exports_argument(module.get_exports_argument());
-        push_argument(exports_argument, need_exports);
-      }
-      if need_require {
-        push_argument(
+      let (exports_prefix, exports_argument) = if need_exports || need_require {
+        let prefix = if need_exports {
+          ", "
+        } else {
+          ", __unused_rspack_"
+        };
+        (
+          prefix,
+          runtime_template.render_exports_argument(module.get_exports_argument()),
+        )
+      } else {
+        ("", "")
+      };
+      let (require_prefix, require_argument) = if need_require {
+        (
+          ", ",
           module_runtime_scope
             .expect("module runtime scope should be provided for factory modules"),
-          true,
-        );
-      }
+        )
+      } else {
+        ("", "")
+      };
 
       let mut container_sources = ConcatSource::default();
-
-      let container_prefix = if use_method_shorthand {
-        concat_string!("(", args, ") {\n")
+      let opening = if use_method_shorthand {
+        "("
       } else {
-        concat_string!(": (function (", args, ") {\n")
+        ": (function ("
       };
+      let container_prefix = concat_string!(
+        opening,
+        module_prefix,
+        module_argument,
+        exports_prefix,
+        exports_argument,
+        require_prefix,
+        require_argument,
+        ") {\n"
+      );
       container_sources.add(RawStringSource::from(container_prefix));
       if module.build_info().strict && !all_strict {
         container_sources.add(RawStringSource::from_static("\"use strict\";\n"));
