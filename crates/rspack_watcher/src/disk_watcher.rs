@@ -17,8 +17,8 @@ enum WatchState {
   TemporaryParent,
   Stale(RecursiveMode),
   // A failed replacement may leave the old watch active or remove it. Keep the
-  // path for cleanup, but retry any requested mode on the next watch cycle.
-  Failed,
+  // requested mode for retries and the path for cleanup.
+  Failed(RecursiveMode),
 }
 
 /// `DiskWatcher` is responsible for managing the underlying file system watcher
@@ -96,7 +96,7 @@ impl DiskWatcher {
       let result = watcher.watch(os_dir_path(path).as_std_path(), mode);
       let state = match result {
         Ok(()) => WatchState::Active(mode),
-        Err(_) => WatchState::Failed,
+        Err(_) => WatchState::Failed(mode),
       };
       self.watch_patterns.insert(path.clone(), state);
       result
@@ -149,12 +149,7 @@ impl DiskWatcher {
     if !self.watch_patterns.contains_key(dir) {
       return;
     }
-    let previous = self.watch_patterns.get(parent);
-    let temporary = matches!(previous, None | Some(WatchState::TemporaryParent));
-    self.watch_additional([parent.clone()]);
-    if temporary && let Some(state) = self.watch_patterns.get_mut(parent) {
-      *state = WatchState::TemporaryParent;
-    }
+    self.watch_existing_ancestor(parent);
     // A recreated subtree can reuse every pathname but none of its old watches.
     for (path, state) in &mut self.watch_patterns {
       if let WatchState::Active(mode) = *state
@@ -163,6 +158,61 @@ impl DiskWatcher {
         *state = WatchState::Stale(mode);
       }
     }
+  }
+
+  fn watch_recovery_path(&mut self, path: &InternedPath) -> notify::Result<()> {
+    let Some(watcher) = &mut self.inner else {
+      return Ok(());
+    };
+    let (mode, state) = match self.watch_patterns.get(path) {
+      Some(WatchState::Active(_)) => return Ok(()),
+      Some(WatchState::Stale(mode) | WatchState::Failed(mode)) => {
+        (*mode, WatchState::Active(*mode))
+      }
+      None | Some(WatchState::TemporaryParent) => {
+        (RecursiveMode::NonRecursive, WatchState::TemporaryParent)
+      }
+    };
+    watcher.watch(os_dir_path(path).as_std_path(), mode)?;
+    self.watch_patterns.insert(path.clone(), state);
+    Ok(())
+  }
+
+  // A whole chain can disappear before the first removal is processed.
+  // Recheck each missing child after watching its parent to close the race with mkdir.
+  fn watch_existing_ancestor(&mut self, dir: &InternedPath) {
+    let mut missing = Vec::new();
+    for ancestor in dir.ancestors() {
+      let path = InternedPath::from(ancestor);
+      if let Err(err) = self.watch_recovery_path(&path) {
+        if !matches!(err.kind, notify::ErrorKind::PathNotFound) {
+          return;
+        }
+        missing.push(path);
+        continue;
+      }
+      for child in missing.into_iter().rev() {
+        if self.watch_recovery_path(&child).is_err() {
+          break;
+        }
+      }
+      break;
+    }
+  }
+
+  pub(crate) fn recover_directory(&mut self, dir: &InternedPath) -> bool {
+    if !matches!(self.watch_patterns.get(dir), Some(WatchState::Stale(_))) {
+      return false;
+    }
+    self.watch_existing_ancestor(dir);
+    matches!(self.watch_patterns.get(dir), Some(WatchState::Active(_)))
+  }
+
+  pub(crate) fn is_temporary_parent(&self, dir: &InternedPath) -> bool {
+    matches!(
+      self.watch_patterns.get(dir),
+      Some(WatchState::TemporaryParent)
+    )
   }
 
   /// Add newly discovered directories without downgrading recursive watches.
@@ -175,7 +225,7 @@ impl DiskWatcher {
       let mode = match self.watch_patterns.get(&path) {
         Some(WatchState::Stale(mode)) => *mode,
         None | Some(WatchState::TemporaryParent) => RecursiveMode::NonRecursive,
-        Some(WatchState::Active(_) | WatchState::Failed) => continue,
+        Some(WatchState::Active(_) | WatchState::Failed(_)) => continue,
       };
       // A directory can disappear again before registration. Leave stale
       // watches retryable with their original mode on the next discovery.

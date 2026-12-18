@@ -233,12 +233,18 @@ async fn process_accepted_event(
   if kind == FsEventKind::Remove
     && matches!(origin, EventOrigin::Disk { .. })
     && manager.follow_symlinks
-    && manager.directories.get(&target.norm).is_some_and(|dw| {
+    && (manager.directories.get(&target.norm).is_some_and(|dw| {
       dw.logical_directories()
         .iter()
         .any(|logical| logical.normalized_dir() != target.norm)
         || dw.entry_subscribers().aliased_files().next().is_some()
-    })
+    }) || (manager.has_descendant_dw(&target.norm)
+      && disk_watcher.is_some_and(|disk| {
+        disk
+          .lock()
+          .expect("lock disk watcher")
+          .is_temporary_parent(&target.norm)
+      })))
   {
     invalidate_removed_directory(&target, disk_watcher);
   }
