@@ -989,12 +989,11 @@ impl ModuleCodeTemplate {
       .render_exports_argument(exports_argument)
   }
 
-  pub fn render_module_argument(&mut self, module_argument: ModuleArgument) -> String {
+  pub fn render_module_argument(&mut self, module_argument: ModuleArgument) -> &'static str {
     self.runtime_requirements.insert(RuntimeGlobals::MODULE);
     self
       .runtime_globals_render_mode
       .render_module_argument(module_argument)
-      .to_owned()
   }
 
   pub fn render_this_exports(&mut self) -> String {
@@ -2076,11 +2075,7 @@ impl RuntimeCodeTemplate {
     self.render_mode.render_exports_argument(exports_argument)
   }
 
-  pub fn render_module_argument(&self, module_argument: ModuleArgument) -> String {
-    self.render_module_argument_str(module_argument).to_owned()
-  }
-
-  pub fn render_module_argument_str(&self, module_argument: ModuleArgument) -> &'static str {
+  pub fn render_module_argument(&self, module_argument: ModuleArgument) -> &'static str {
     self.render_mode.render_module_argument(module_argument)
   }
 
