@@ -88,11 +88,18 @@ fn is_windows_absolute_path(path: &str) -> bool {
 }
 
 #[inline]
+fn byte_eq_mask(value: u64, pattern: u64) -> u64 {
+  let x = value ^ pattern;
+  !(((x & 0x7f7f_7f7f_7f7f_7f7f).wrapping_add(0x7f7f_7f7f_7f7f_7f7f)) | x | 0x7f7f_7f7f_7f7f_7f7f)
+    & 0x8080_8080_8080_8080
+}
+
+#[inline]
 fn relative_to_context_fast_with_query<'a>(
   context: &str,
   path: &'a str,
 ) -> Option<(&'a str, Option<&'a str>)> {
-  // On Windows a leading slash can be root-relative and '\' is a separator.
+  // On Windows a leading slash can be root-relative and '\\' is a separator.
   if !cfg!(unix) {
     return None;
   }
@@ -125,24 +132,48 @@ fn relative_to_context_fast_with_query<'a>(
   if relative_start >= path_bytes.len() {
     return None;
   }
+  let len = path_bytes.len();
   let mut segment_start = relative_start;
   let mut index = relative_start;
-  while index < path_bytes.len() {
-    let byte = path_bytes[index];
-    if byte == b'/' || byte == b'?' {
-      let segment = &path_bytes[segment_start..index];
-      if segment.is_empty()
-        || (segment.len() == 1 && segment[0] == b'.')
-        || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
-      {
-        return None;
+  while index < len {
+    if let Some(chunk) = path_bytes[index..].first_chunk::<8>() {
+      let word = u64::from_le_bytes(*chunk);
+      let mut mask =
+        byte_eq_mask(word, 0x2f2f_2f2f_2f2f_2f2f) | byte_eq_mask(word, 0x3f3f_3f3f_3f3f_3f3f);
+      while mask != 0 {
+        let offset = (mask.trailing_zeros() / 8) as usize;
+        let delimiter = index + offset;
+        let segment = &path_bytes[segment_start..delimiter];
+        if segment.is_empty()
+          || (segment.len() == 1 && segment[0] == b'.')
+          || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
+        {
+          return None;
+        }
+        if path_bytes[delimiter] == b'?' {
+          return Some((&path[relative_start..delimiter], Some(&path[delimiter..])));
+        }
+        segment_start = delimiter + 1;
+        mask &= mask - 1;
       }
-      if byte == b'?' {
-        return Some((&path[relative_start..index], Some(&path[index..])));
+      index += 8;
+    } else {
+      let byte = path_bytes[index];
+      if byte == b'/' || byte == b'?' {
+        let segment = &path_bytes[segment_start..index];
+        if segment.is_empty()
+          || (segment.len() == 1 && segment[0] == b'.')
+          || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
+        {
+          return None;
+        }
+        if byte == b'?' {
+          return Some((&path[relative_start..index], Some(&path[index..])));
+        }
+        segment_start = index + 1;
       }
-      segment_start = index + 1;
+      index += 1;
     }
-    index += 1;
   }
   let segment = &path_bytes[segment_start..];
   if segment.is_empty()
@@ -153,7 +184,6 @@ fn relative_to_context_fast_with_query<'a>(
   }
   Some((&path[relative_start..], None))
 }
-
 #[inline]
 fn push_relative_path_to_request(rel: &str, out: &mut String) {
   let bytes = rel.as_bytes();

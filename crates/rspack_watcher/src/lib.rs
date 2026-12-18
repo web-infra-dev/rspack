@@ -124,6 +124,12 @@ pub struct FsWatcherOptions {
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
 
+pub(crate) fn spawn_boxed(
+  fut: Pin<Box<dyn Future<Output = ()> + Send>>,
+) -> tokio::task::JoinHandle<()> {
+  tokio::spawn(fut)
+}
+
 #[cfg(feature = "testing")]
 #[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
