@@ -332,7 +332,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let tag_info = parser
       .definitions_db
       .expect_get_tag_info(parser.current_tag_info?);
-    let settings = ESMSpecifierData::downcast(tag_info.data.clone()?);
+    let settings = ESMSpecifierData::downcast_ref(tag_info.data.as_deref()?).clone();
     let referenced_properties_in_destructuring = parser
       .destructuring_assignment_properties
       .get(&span)
@@ -405,7 +405,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let tag_info = parser
       .definitions_db
       .expect_get_tag_info(parser.current_tag_info?);
-    let settings = ESMSpecifierData::downcast(tag_info.data.clone()?);
+    let settings = ESMSpecifierData::downcast_ref(tag_info.data.as_deref()?).clone();
 
     let non_optional_members = get_non_optional_part(members, members_optionals);
     let span = if members.len() > non_optional_members.len() {
@@ -483,7 +483,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let tag_info = parser
       .definitions_db
       .expect_get_tag_info(parser.current_tag_info?);
-    let settings = ESMSpecifierData::downcast(tag_info.data.clone()?);
+    let settings = ESMSpecifierData::downcast_ref(tag_info.data.as_deref()?).clone();
 
     let non_optional_members = get_non_optional_part(members, members_optionals);
     let span = if members.len() > non_optional_members.len() {
