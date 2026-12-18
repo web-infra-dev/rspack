@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use napi::{
   Env,
-  bindgen_prelude::{Either, Function, JsObjectValue, Object, Reference, Result, ToNapiValue},
+  bindgen_prelude::{Either, Function, JsObjectValue, Object, Result, ToNapiValue, WeakReference},
   sys::napi_value,
 };
 use napi_derive::napi;
@@ -163,12 +163,20 @@ pub struct JsStatsCompilation<'a> {
 
 #[napi]
 pub struct JsStats {
-  compilation: Reference<JsCompilation>,
+  compilation: WeakReference<JsCompilation>,
 }
 
 impl JsStats {
-  pub(crate) fn new(compilation: Reference<JsCompilation>) -> Self {
+  pub(crate) fn new(compilation: WeakReference<JsCompilation>) -> Self {
     Self { compilation }
+  }
+
+  fn compilation(&self) -> Result<&rspack_core::Compilation> {
+    self
+      .compilation
+      .get()
+      .ok_or_else(|| napi::Error::from_reason("The stats compilation has been garbage collected"))?
+      .as_ref()
   }
 }
 
@@ -176,12 +184,12 @@ impl JsStats {
 impl JsStats {
   #[napi(ts_return_type = "JsStatsCompilation")]
   pub fn to_json(&self, env: &Env, js_options: JsStatsOptions) -> Result<JsStatsCompilation<'_>> {
-    Stats::new(JsCompilation::as_ref(&self.compilation)?).collect_json(env, &js_options)
+    Stats::new(self.compilation()?).collect_json(env, &js_options)
   }
 
   #[napi]
   pub fn get_logging(&self, accepted_types: u32) -> Result<Vec<JsLog>> {
-    let compilation = JsCompilation::as_ref(&self.compilation)?;
+    let compilation = self.compilation()?;
     let mut logs = Vec::new();
     for entry in compilation.get_logging().iter() {
       let (name, items) = entry.pair();
