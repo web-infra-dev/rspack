@@ -33,6 +33,11 @@ impl Task<TaskContext> for FactorizeTask {
   fn get_task_type(&self) -> TaskType {
     TaskType::Background
   }
+
+  fn can_batch(&self) -> bool {
+    self.fresh_graph_scheduler.is_some()
+  }
+
   async fn background_run(self: Box<Self>) -> TaskResult<TaskContext> {
     // Error and result are not mutually exclusive in webpack module factorization.
     // Rspack puts results that need to be shared in both error and ok in [ModuleFactoryCreateData].

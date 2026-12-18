@@ -7,7 +7,9 @@ use std::{
   },
 };
 
+use futures::future::join_all;
 use rspack_error::Result;
+use smallvec::{SmallVec, smallvec};
 use tokio::{
   sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
   task,
@@ -37,6 +39,12 @@ pub trait Task<Ctx>: Debug + Send + Any {
   /// Return `TaskType::Main` will run `self::main_run`
   /// Return `TaskType::Background` will run `self::background_run`
   fn get_task_type(&self) -> TaskType;
+
+  /// Allow this background task to be polled alongside its siblings.
+  /// Only the first step is batched. Its continuation runs independently.
+  fn can_batch(&self) -> bool {
+    false
+  }
 
   /// can be running in main thread
   async fn main_run(self: Box<Self>, _context: &mut Ctx) -> TaskResult<Ctx> {
@@ -68,7 +76,11 @@ struct WorkerState<Ctx> {
   cancelled: AtomicBool,
 }
 
+const MAX_BATCH_SIZE: usize = 4;
+type TaskBatch<Ctx> = SmallVec<[Box<dyn Task<Ctx>>; MAX_BATCH_SIZE]>;
+
 struct TaskLoop<Ctx> {
+  batching_threshold: usize,
   worker_state: Arc<WorkerState<Ctx>>,
   receiver: UnboundedReceiver<WorkerMessage<Ctx>>,
   pending_chains: usize,
@@ -78,6 +90,9 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
   fn new() -> Self {
     let (sender, receiver) = mpsc::unbounded_channel();
     Self {
+      batching_threshold: tokio::runtime::Handle::try_current()
+        .map_or(1, |handle| handle.metrics().num_workers())
+        * MAX_BATCH_SIZE,
       worker_state: Arc::new(WorkerState {
         sender,
         cancelled: AtomicBool::new(false),
@@ -131,44 +146,84 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
       return Some(task);
     }
 
-    for task in tasks.into_iter().rev() {
-      match task.get_task_type() {
-        TaskType::Main => main_tasks.push(task),
-        TaskType::Background => self.spawn(task),
+    while let Some(task) = tasks.pop() {
+      if matches!(task.get_task_type(), TaskType::Main) {
+        main_tasks.push(task);
+        continue;
+      }
+
+      // Keep siblings independent until there is a full batch of work per worker.
+      let worker = self.worker_state.clone();
+      if self.pending_chains >= self.batching_threshold
+        && task.can_batch()
+        && let Some(second) = tasks.pop_if(|t| t.can_batch())
+      {
+        let mut batch: TaskBatch<Ctx> = smallvec![task, second];
+        while batch.len() < MAX_BATCH_SIZE
+          && let Some(next) = tasks.pop_if(|t| t.can_batch())
+        {
+          batch.push(next);
+        }
+        self.pending_chains += batch.len();
+        worker.spawn_batch(batch);
+      } else {
+        self.pending_chains += 1;
+        worker.spawn_chain(task);
       }
     }
     main_tasks.pop()
   }
-
-  fn spawn(&mut self, task: Box<dyn Task<Ctx>>) {
-    self.pending_chains += 1;
-    rspack_tasks::spawn_in_compiler_context(task::unconstrained(
-      self.worker_state.clone().run_chain(task).in_current_span(),
-    ));
-  }
 }
 
 impl<Ctx: 'static> WorkerState<Ctx> {
-  // Publish preceding tasks before continuing with the trailing background
-  // task so the writer always sees a factorization before its build result.
-  async fn run_chain(self: Arc<Self>, mut task: Box<dyn Task<Ctx>>) {
-    let result = loop {
-      if self.cancelled.load(Ordering::Acquire) {
-        break Ok(Vec::new());
+  fn spawn_chain(self: Arc<Self>, mut task: Box<dyn Task<Ctx>>) {
+    rspack_tasks::spawn_in_compiler_context(task::unconstrained(
+      async move {
+        while let Some(next) = self.run_step(task).await {
+          task = next;
+        }
       }
-      let mut tasks = match task.background_run().await {
-        Ok(tasks) => tasks,
-        Err(error) => break Err(error),
-      };
-      let Some(next) = tasks.pop_if(|t| matches!(t.get_task_type(), TaskType::Background)) else {
-        break Ok(tasks);
-      };
-      if !tasks.is_empty() && self.sender.send(WorkerMessage::TasksReady(tasks)).is_err() {
-        return;
+      .in_current_span(),
+    ));
+  }
+
+  fn spawn_batch(self: Arc<Self>, batch: TaskBatch<Ctx>) {
+    rspack_tasks::spawn_in_compiler_context(task::unconstrained(
+      async move {
+        join_all(batch.into_iter().map(|task| async {
+          if let Some(next) = self.run_step(task).await {
+            // Hand off the chain immediately. Running builds inside join_all
+            // would serialize their synchronous work on the same worker.
+            self.clone().spawn_chain(next);
+          }
+        }))
+        .await;
       }
-      task = next;
+      .in_current_span(),
+    ));
+  }
+
+  // Publish graph updates before returning a continuation. Only the last
+  // step sends ChainFinished, even when the chain moves to another worker.
+  async fn run_step(&self, task: Box<dyn Task<Ctx>>) -> Option<Box<dyn Task<Ctx>>> {
+    let mut result = if self.cancelled.load(Ordering::Acquire) {
+      Ok(Vec::new())
+    } else {
+      task.background_run().await
     };
+    if let Ok(tasks) = &mut result
+      && let Some(next) = tasks.pop_if(|t| matches!(t.get_task_type(), TaskType::Background))
+    {
+      if !tasks.is_empty() {
+        self
+          .sender
+          .send(WorkerMessage::TasksReady(std::mem::take(tasks)))
+          .ok()?;
+      }
+      return Some(next);
+    }
     let _ = self.sender.send(WorkerMessage::ChainFinished(result));
+    None
   }
 }
 
