@@ -61,10 +61,12 @@ pub struct WatcherManager {
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) absent_dws: InternedPathDashSet,
+  pub(crate) unreadable_dws: InternedPathDashSet,
   swept_absent_subtrees: InternedPathDashSet,
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
   pub(crate) closed: Arc<AtomicBool>,
+  close_notify: Arc<tokio::sync::Notify>,
 }
 
 impl Default for WatcherManager {
@@ -81,10 +83,12 @@ impl WatcherManager {
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
       absent_dws: InternedPathDashSet::default(),
+      unreadable_dws: InternedPathDashSet::default(),
       swept_absent_subtrees: InternedPathDashSet::default(),
       ignored,
       follow_symlinks,
       closed: Arc::new(AtomicBool::new(false)),
+      close_notify: Arc::new(tokio::sync::Notify::new()),
     }
   }
 
@@ -146,6 +150,7 @@ impl WatcherManager {
       .remove_if_mut(key, |_, dw| update(dw))
       .is_some()
     {
+      self.unreadable_dws.remove(key);
       self.record_ancestor_dw_remove(key);
       if !self.has_descendant_dw(key) {
         self.swept_absent_subtrees.remove(key);
@@ -210,8 +215,16 @@ impl WatcherManager {
     self.closed.load(Ordering::Acquire)
   }
 
+  pub(crate) fn cancel_signal(&self) -> crate::scan::pipeline::CancelSignal {
+    crate::scan::pipeline::CancelSignal::new(
+      Arc::clone(&self.closed),
+      Arc::clone(&self.close_notify),
+    )
+  }
+
   pub(crate) fn close(&self) {
     self.closed.store(true, Ordering::Release);
+    self.close_notify.notify_waiters();
     let keys: Vec<_> = self
       .directories
       .iter()
