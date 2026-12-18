@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use itertools::Itertools;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_collections::{IdentifierMap, IdentifierSet};
@@ -593,15 +595,16 @@ impl ModuleDependency for ESMImportSideEffectDependency {
   }
 
   fn get_condition(&self) -> Option<DependencyCondition> {
-    Some(DependencyCondition::new(
-      ESMImportSideEffectDependencyCondition,
-    ))
+    Some(ESM_IMPORT_SIDE_EFFECT_DEPENDENCY_CONDITION.clone())
   }
 }
 
 impl AsContextDependency for ESMImportSideEffectDependency {}
 
 struct ESMImportSideEffectDependencyCondition;
+
+static ESM_IMPORT_SIDE_EFFECT_DEPENDENCY_CONDITION: LazyLock<DependencyCondition> =
+  LazyLock::new(|| DependencyCondition::new(ESMImportSideEffectDependencyCondition));
 
 impl DependencyConditionFn for ESMImportSideEffectDependencyCondition {
   fn get_connection_state(
