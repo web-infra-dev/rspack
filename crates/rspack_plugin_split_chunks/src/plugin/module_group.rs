@@ -19,7 +19,6 @@ use rayon::prelude::*;
 use rspack_collections::SsoHashSet;
 use rspack_core::{
   ChunkByUkey, ChunkUkey, Compilation, ExportsInfoArtifact, Module, ModuleIdentifier, UsageKey,
-  get_runtime_key,
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_util::{fx_hash::FxDashMap, tracing_preset::TRACING_BENCH_TARGET};
@@ -570,12 +569,12 @@ impl Combinator {
     let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
     let mut grouped_by_used_exports: FxHashMap<Rc<UsageKey>, FxHashSet<ChunkUkey>> =
       Default::default();
-    let mut runtime_key_map = FxHashMap::default();
+    let mut runtime_usage_map = FxHashMap::default();
     for chunk_ukey in module_chunks.iter().copied() {
       let chunk = chunk_by_ukey.expect_get(&chunk_ukey);
       let runtime = chunk.runtime();
-      let usage_key = runtime_key_map
-        .entry(get_runtime_key(runtime))
+      let usage_key = runtime_usage_map
+        .entry(runtime.bits())
         .or_insert_with(|| Rc::new(exports_info.get_usage_key(Some(runtime))))
         .clone();
 
@@ -863,7 +862,7 @@ impl Combinator {
     // Only original chunks participate, even after earlier priorities split out new chunks.
     let single_runtime = chunk_index_map
       .keys()
-      .map(|chunk| get_runtime_key(chunk_by_ukey.expect_get(chunk).runtime()))
+      .map(|chunk| chunk_by_ukey.expect_get(chunk).runtime())
       .all_equal();
     let (grouped_by_exports, used_exports_chunks): (Vec<_>, Vec<_>) = all_modules
       .par_iter()

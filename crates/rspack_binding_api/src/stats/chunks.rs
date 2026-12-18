@@ -21,6 +21,7 @@ use super::{
 
 pub(super) struct StatsChunk<'a> {
   pub(super) chunk: &'a Chunk,
+  runtime: Vec<String>,
   files: Vec<&'a str>,
   auxiliary_files: Vec<&'a str>,
   id: Option<&'a str>,
@@ -67,7 +68,7 @@ pub struct JsStatsChunk<'a> {
   pub siblings: Option<Vec<JsStatsChunkId<'a>>>,
   #[napi(ts_type = "Record<string, Array<string | number>>")]
   pub children_by_order: HashMap<String, Vec<JsStatsChunkId<'a>>>,
-  pub runtime: Vec<&'a str>,
+  pub runtime: Vec<String>,
   pub reason: Option<&'a str>,
   pub rendered: bool,
   #[napi(ts_type = "Record<string, number>")]
@@ -82,14 +83,6 @@ impl<'a> JsStatsChunk<'a> {
     module_list_id: Option<u32>,
     snapshots: &mut ModuleSnapshotRegistry<'_, 'a>,
   ) -> Result<Self> {
-    let mut runtime = stats
-      .chunk
-      .runtime()
-      .iter()
-      .map(|r| r.as_ref())
-      .collect::<Vec<_>>();
-    runtime.sort_introsort();
-
     let mut sizes: Vec<_> = stats.sizes.into_iter().collect();
     sizes.sort_by_dyn(&|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
 
@@ -107,7 +100,7 @@ impl<'a> JsStatsChunk<'a> {
       children: to_js_optional_stats_chunk_ids(stats.children),
       siblings: to_js_optional_stats_chunk_ids(stats.siblings),
       children_by_order: stats.children_by_order,
-      runtime,
+      runtime: stats.runtime,
       sizes: JsStatsSizes(sizes),
       reason: stats.chunk.chunk_reason(),
       rendered: stats.chunk.rendered(),
@@ -234,6 +227,11 @@ impl<'a> ModuleCollector<'_, 'a> {
         );
         StatsChunk {
           chunk: c,
+          runtime: c
+            .runtime()
+            .iter(&compilation.runtime_names)
+            .map(|name| name.to_string())
+            .collect(),
           files,
           auxiliary_files,
           id: c.id().map(|id| id.as_str()),

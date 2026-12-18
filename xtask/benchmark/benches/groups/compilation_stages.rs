@@ -22,7 +22,6 @@ use rspack_core::{
   OptimizeCodeGenerationPass, OutputOptions, ProcessAssetsPass, RuntimeRequirementsPass,
   SideEffectsOptimizeArtifact, SourceType, UsedExportsOption, build_chunk_graph,
   build_module_graph::pass::BuildModuleGraphPhasePass,
-  get_runtime_key,
   incremental::IncrementalOptions,
   pass::PassExt,
   rspack_sources::{RawStringSource, SourceExt},
@@ -1880,8 +1879,8 @@ async fn compute_concatenated_module_codegen(
         .call(compilation, module_identifier)
         .await?;
 
-      if let Some(job) = grouped_jobs.get_mut(&hash) {
-        job.runtimes.push(get_runtime_key(runtime).clone());
+      if let Some(job) = grouped_jobs.get_mut(hash) {
+        job.additional_runtimes.push(runtime);
       } else {
         grouped_jobs.insert(
           hash,
@@ -1889,7 +1888,7 @@ async fn compute_concatenated_module_codegen(
             module: module_identifier,
             hash,
             runtime,
-            runtimes: vec![get_runtime_key(runtime).clone()],
+            additional_runtimes: Vec::new(),
             scope: scope.map(Box::new),
           },
         );

@@ -64,7 +64,7 @@ impl ConcatenationBailout {
             message.push_str(info.get_provided_info());
             message.push_str(" and ");
           }
-          message.push_str(&info.get_used_info());
+          message.push_str(&info.get_used_info(&compilation.runtime_names));
         }
         message.push(')');
         message.into()

@@ -379,6 +379,7 @@ fn reset_compilation_state(compiler: &mut Compiler) {
     compiler.compiler_path.clone(),
     &compiler.options.cache,
   );
+  let runtime_names = compiler.compilation.runtime_names.clone();
   fast_set(
     &mut compiler.compilation,
     Compilation::new(
@@ -402,6 +403,7 @@ fn reset_compilation_state(compiler: &mut Compiler) {
       compiler.output_filesystem.clone(),
       false,
       compiler_context,
+      runtime_names,
     ),
   );
 }
