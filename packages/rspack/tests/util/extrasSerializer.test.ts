@@ -105,15 +105,37 @@ describe('extrasSerializer', () => {
 
       expect(encoded).toBeDefined();
       expect(encoded!.keepKeys).toBeUndefined();
-      expect(encoded!.jsonKeys).toEqual([
+      expect(encoded!.keys).toEqual([
         'str',
         'num',
         'bool',
         'nil',
         'obj',
         'nullProto',
+        'set',
+        'map',
+        'date',
+        'regex',
+        'bytes',
+        'big',
+        'nestedBig',
+        'nestedUndef',
+        'negZero',
+        'sparse',
+        'nan',
+        'inf',
+        'circular',
       ]);
-      expect(encoded!.bufferKeys).toEqual([
+      expect(
+        encoded!.keys!.filter(
+          (_, i) => encoded!.bufferValues![i] === undefined,
+        ),
+      ).toEqual(['str', 'num', 'bool', 'nil', 'obj', 'nullProto']);
+      expect(
+        encoded!.keys!.filter(
+          (_, i) => encoded!.bufferValues![i] !== undefined,
+        ),
+      ).toEqual([
         'set',
         'map',
         'date',
@@ -130,16 +152,10 @@ describe('extrasSerializer', () => {
       ]);
 
       const decoded = new Map<string, unknown>();
-      for (let i = 0; i < encoded!.jsonKeys!.length; i++) {
+      for (let i = 0; i < encoded!.keys!.length; i++) {
         decoded.set(
-          encoded!.jsonKeys![i],
-          decodeExtra(encoded!.jsonValues![i]),
-        );
-      }
-      for (let i = 0; i < encoded!.bufferKeys!.length; i++) {
-        decoded.set(
-          encoded!.bufferKeys![i],
-          decodeExtra(encoded!.bufferValues![i]),
+          encoded!.keys![i],
+          decodeExtra(encoded!.bufferValues?.[i] ?? encoded!.jsonValues![i]),
         );
       }
 
@@ -194,9 +210,8 @@ describe('extrasSerializer', () => {
       });
 
       expect(encoded).toBeDefined();
-      expect(encoded!.bufferKeys).toBeUndefined();
       expect(encoded!.bufferValues).toBeUndefined();
-      expect(encoded!.jsonKeys).toEqual(['withMethod', 'withToJson']);
+      expect(encoded!.keys).toEqual(['withMethod', 'withToJson']);
       expect(encoded!.jsonValues!.map((v) => decodeExtra(v))).toEqual([
         { keep: 'yes' },
         { serialized: 'via-toJSON' },
@@ -224,10 +239,9 @@ describe('extrasSerializer', () => {
       expect(getterCalls).toBe(0);
       expect(encoded).toEqual({
         keepKeys: ['untouched'],
-        bufferKeys: undefined,
-        bufferValues: undefined,
-        jsonKeys: ['plain'],
+        keys: ['plain'],
         jsonValues: ['"value"'],
+        bufferValues: undefined,
       });
     });
 
