@@ -22,7 +22,7 @@ pub(crate) type EventSink = Arc<dyn Fn(OsEvent) + Send + Sync>;
 pub(crate) trait WatchEventSource: Send {
   fn sync_patterns(
     &mut self,
-    patterns: &[WatchPattern],
+    patterns: &mut dyn Iterator<Item = WatchPattern>,
     external: &InternedPathSet,
   ) -> rspack_error::Result<()>;
 

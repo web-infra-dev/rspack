@@ -574,14 +574,13 @@ impl FsWatcherInner {
       } else {
         Vec::new()
       };
-      let watch_patterns: Vec<WatchPattern> =
-        merge_watch_patterns(explicit_patterns, nested_dirs).collect();
+      let mut watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
       let external = if self.state.manager.follow_symlinks {
         self.state.manager.links.watch_dirs()
       } else {
         Default::default()
       };
-      event_source.sync_patterns(&watch_patterns, &external)
+      event_source.sync_patterns(&mut watch_patterns, &external)
     };
     if let Err(error) = watch_result {
       self.analyzer.invalidate_all();

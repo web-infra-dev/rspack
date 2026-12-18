@@ -107,10 +107,10 @@ impl DirectoryAnalyzer {
     let mut source = NativeEventSource::new(None, self.trigger.event_sink());
     move |path| {
       source.sync_patterns(
-        &[crate::WatchPattern {
+        &mut std::iter::once(crate::WatchPattern {
           path,
           mode: RecursiveMode::Recursive,
-        }],
+        }),
         &Default::default(),
       )
     }

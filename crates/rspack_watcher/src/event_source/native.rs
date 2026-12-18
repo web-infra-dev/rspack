@@ -62,19 +62,20 @@ impl NativeEventSource {
 impl WatchEventSource for NativeEventSource {
   fn sync_patterns(
     &mut self,
-    patterns: &[WatchPattern],
+    patterns: &mut dyn Iterator<Item = WatchPattern>,
     external: &InternedPathSet,
   ) -> rspack_error::Result<()> {
     let Some(watcher) = &mut self.inner else {
       return Ok(());
     };
-    let mut desired = InternedPathMap::with_capacity_and_hasher(patterns.len(), Default::default());
+    let mut desired =
+      InternedPathMap::with_capacity_and_hasher(patterns.size_hint().0, Default::default());
     for WatchPattern { path, mode } in patterns {
-      let path = normalize_dir_path(path);
-      if *mode == RecursiveMode::Recursive {
-        desired.insert(path, *mode);
+      let path = normalize_dir_path(&path);
+      if mode == RecursiveMode::Recursive {
+        desired.insert(path, mode);
       } else {
-        desired.entry(path).or_insert(*mode);
+        desired.entry(path).or_insert(mode);
       }
     }
 
@@ -100,7 +101,7 @@ impl WatchEventSource for NativeEventSource {
       if !desired.contains_key(path)
         && let Err(error) = install(path, RecursiveMode::NonRecursive)
       {
-        tracing::warn!(target: "rspack_watcher::event_source", ?path, %error, "failed to watch context link target directory");
+        tracing::warn!(target: "rspack_watcher::disk_watcher", ?path, %error, "failed to watch context link target directory");
       }
     }
 
@@ -124,7 +125,7 @@ impl WatchEventSource for NativeEventSource {
         && !matches!(e.kind, notify::ErrorKind::WatchNotFound)
       {
         tracing::warn!(
-          target: "rspack_watcher::event_source",
+          target: "rspack_watcher::disk_watcher",
           path = ?path,
           "failed to unwatch stale path: {e:?}",
         );
@@ -266,7 +267,7 @@ mod tests {
     // First watch: {A, B}
     watcher
       .sync_patterns(
-        &[
+        &mut [
           WatchPattern {
             path: InternedPath::from(dir_a.clone()),
             mode: notify::RecursiveMode::NonRecursive,
@@ -275,7 +276,8 @@ mod tests {
             path: InternedPath::from(dir_b.clone()),
             mode: notify::RecursiveMode::NonRecursive,
           },
-        ],
+        ]
+        .into_iter(),
         &InternedPathSet::default(),
       )
       .unwrap();
@@ -284,7 +286,7 @@ mod tests {
     // Second watch: {B, C} — A should be removed
     watcher
       .sync_patterns(
-        &[
+        &mut [
           WatchPattern {
             path: InternedPath::from(dir_b.clone()),
             mode: notify::RecursiveMode::NonRecursive,
@@ -293,7 +295,8 @@ mod tests {
             path: InternedPath::from(dir_c.clone()),
             mode: notify::RecursiveMode::NonRecursive,
           },
-        ],
+        ]
+        .into_iter(),
         &InternedPathSet::default(),
       )
       .unwrap();
@@ -319,10 +322,10 @@ mod tests {
     let mut watcher = create_native_source();
     watcher
       .sync_patterns(
-        &[WatchPattern {
+        &mut std::iter::once(WatchPattern {
           path: InternedPath::from(dir.clone()),
           mode: notify::RecursiveMode::Recursive,
-        }],
+        }),
         &InternedPathSet::default(),
       )
       .unwrap();
@@ -337,10 +340,10 @@ mod tests {
     // Unwatching `dir` can fail for the deleted subdirectory; `other` must still be watched.
     watcher
       .sync_patterns(
-        &[WatchPattern {
+        &mut std::iter::once(WatchPattern {
           path: InternedPath::from(other.clone()),
           mode: notify::RecursiveMode::NonRecursive,
-        }],
+        }),
         &InternedPathSet::default(),
       )
       .unwrap();
