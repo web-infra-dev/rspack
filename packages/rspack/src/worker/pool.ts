@@ -23,7 +23,7 @@ export function getMaxWorkers(): number | undefined {
   return maxWorkers ?? deprecatedMaxWorkers;
 }
 
-export async function createLoaderTinypool(
+export async function createWorkerTinypool(
   filename: string,
   workerData?: Record<string, unknown>,
 ): Promise<Tinypool> {
