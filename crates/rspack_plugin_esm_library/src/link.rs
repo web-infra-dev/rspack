@@ -3303,7 +3303,7 @@ var {} = {{}};
               .namespace_object_name
               .clone()
               .expect("should have namespace_object_name"),
-            used_name,
+            used_name.into_vec(),
             Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )),
           UsedName::Inlined(inlined) => Ref::Inline(inlined.render("")),
@@ -3334,7 +3334,7 @@ var {} = {{}};
             .required_symbol
             .clone()
             .expect("should have symbol"),
-            used_name,
+            used_name.into_vec(),
             Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )),
           Some(UsedName::Inlined(inlined)) => Ref::Inline(inlined.render(&to_normal_comment(

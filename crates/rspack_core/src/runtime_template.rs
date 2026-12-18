@@ -21,10 +21,9 @@ use crate::{
   AsyncDependenciesBlockIdentifier, ChunkGraph, Compilation, CompilerOptions, DependenciesBlock,
   DependencyId, DependencyType, Environment, ExportsArgument, ExportsInfoArtifact, ExportsType,
   FakeNamespaceObjectMode, ImportPhase, InitFragment, InitFragmentExt, InitFragmentKey,
-  InitFragmentStage, InlinedUsedName, Module, ModuleArgument, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, NormalInitFragment, PathInfo,
-  RuntimeCondition, RuntimeGlobals, RuntimeSpec, UsedName, UsedNameItem,
-  compile_boolean_matcher_from_lists, contextify, property_access, render_comment,
+  InitFragmentStage, Module, ModuleArgument, ModuleGraph, ModuleGraphCacheArtifact, ModuleId,
+  ModuleIdentifier, NormalInitFragment, PathInfo, RuntimeCondition, RuntimeGlobals, RuntimeSpec,
+  UsedName, compile_boolean_matcher_from_lists, contextify, property_access, render_comment,
   runtime_globals::{
     RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
     runtime_globals_to_string, runtime_variable_name,
@@ -1626,32 +1625,13 @@ impl ModuleCodeTemplate {
       let exports_info = compilation
         .exports_info_artifact
         .get_exports_info_data(&target_module_identifier);
-      enum ImportName {
-        Single(Atom),
-        Nested(Vec<Atom>),
-        Inlined(InlinedUsedName),
-      }
-
-      let resolved = if let [name] = export_name {
-        exports_info
-          .get_read_only_export_info(name)
-          .get_used_name(Some(name), runtime)
-          .map(|name| match name {
-            UsedNameItem::Str(name) => ImportName::Single(name),
-            UsedNameItem::Inlined(value) => ImportName::Inlined(InlinedUsedName::new(value)),
-          })
-      } else {
-        exports_info
-          .get_used_name(&compilation.exports_info_artifact, runtime, export_name)
-          .map(|name| match name {
-            UsedName::Normal(names) => ImportName::Nested(names),
-            UsedName::Inlined(value) => ImportName::Inlined(value),
-          })
-      };
-      let used_name = match &resolved {
-        Some(ImportName::Single(name)) => std::slice::from_ref(name),
-        Some(ImportName::Nested(names)) => names.as_slice(),
-        Some(ImportName::Inlined(inlined)) => {
+      let used_name = match exports_info.get_used_name(
+        &compilation.exports_info_artifact,
+        runtime,
+        export_name,
+      ) {
+        Some(UsedName::Normal(used_name)) => used_name,
+        Some(UsedName::Inlined(inlined)) => {
           assert!(
             !is_deferred,
             "can't inline the exports of defer imported module"
@@ -1670,7 +1650,7 @@ impl ModuleCodeTemplate {
           return result;
         }
       };
-      let comment = if used_name != export_name {
+      let comment = if used_name.as_slice() != export_name {
         to_normal_comment(&property_access(export_name, 0))
       } else {
         String::new()
@@ -1683,7 +1663,7 @@ impl ModuleCodeTemplate {
       access.push_str(import_var);
       access.push_str(suffix);
       access.push_str(&comment);
-      crate::append_property_access(&mut access, used_name);
+      crate::append_property_access(&mut access, &used_name);
       if is_call && !call_context {
         if let Some(asi_safe) = asi_safe {
           match asi_safe {

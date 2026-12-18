@@ -2666,7 +2666,7 @@ impl ConcatenatedModule {
               .namespace_object_name
               .clone()
               .expect("should have raw name"),
-            ids: used_name,
+            ids: used_name.into_vec(),
           }),
           UsedName::Inlined(inlined) => Binding::Raw(RawBinding {
             info_id,
@@ -2702,7 +2702,7 @@ impl ConcatenatedModule {
         let info = info.as_external();
         let binding = match used_name {
           Some(UsedName::Normal(used_name)) => {
-            let comment = if used_name == export_name {
+            let comment = if used_name.as_slice() == export_name {
               String::new()
             } else {
               to_normal_comment(&property_access(&export_name, 0))
@@ -2720,7 +2720,7 @@ impl ConcatenatedModule {
                 comment
               )
               .into(),
-              ids: used_name,
+              ids: used_name.into_vec(),
               info_id,
             })
           }
