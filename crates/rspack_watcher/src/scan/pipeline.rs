@@ -1,132 +1,87 @@
-use std::time::{Duration, SystemTime};
+use std::{
+  sync::Arc,
+  time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-use rspack_paths::{InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
+use rspack_paths::{AssertUtf8, InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
 
 use super::{
   ScanAncestry,
   fs::{
-    DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntry, is_retryable_ebusy,
-    read_single_directory_paths, stat_accepted_entries,
+    ContextLink, DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntry, is_retryable_ebusy,
+    read_single_directory_paths, resolve_context_link, stat_accepted_entries,
   },
+  state::ScanMode,
 };
-use crate::ignored::IgnoredMatcher;
+use crate::{
+  ignored::IgnoredMatcher,
+  link_resolver::{FileLink, strip_windows_verbatim},
+  paths::os_dir_path,
+  time::metadata_mtime,
+};
 
-pub(super) struct ScanRequest {
-  pub(super) initial: bool,
-  pub(super) nested_watching: bool,
-  pub(super) follow_symlinks: bool,
-  pub(super) watched_paths: InternedPathSet,
+const ASYNC_IGNORED_CONCURRENCY: usize = 64;
+
+pub(crate) struct ScanRequest {
+  pub(crate) dir: InternedPath,
+  pub(crate) scan_id: u64,
+  pub(crate) mode: ScanMode,
+  pub(crate) nested_watching: bool,
+  pub(crate) watched_paths: InternedPathSet,
+  pub(crate) ancestry: ScanAncestry,
 }
 
-pub(super) struct DirectorySnapshot {
-  pub(super) real_dir: Option<PathBuf>,
-  pub(super) dir_mtime: Option<SystemTime>,
-  pub(super) entries: Vec<ScannedEntry>,
+pub(crate) enum ScanOutcome {
+  Unreadable {
+    gone: bool,
+  },
+  Entries {
+    real_dir: Option<PathBuf>,
+    dir_mtime: Option<SystemTime>,
+    entries: Vec<ScannedEntry>,
+  },
 }
 
-pub(super) enum ScanInterrupt {
-  Unreadable,
-  Restart,
-  Stop,
+pub(crate) struct ScanCompleted {
+  pub(crate) dir: InternedPath,
+  pub(crate) scan_id: u64,
+  pub(crate) mode: ScanMode,
+  pub(crate) ancestry: ScanAncestry,
+  pub(crate) outcome: ScanOutcome,
 }
 
-impl ScanRequest {
-  /// Read a directory without holding a watcher lock across filesystem work or JS callbacks.
-  pub(super) async fn read(
-    self,
-    dir: &InternedPath,
-    ancestry: &ScanAncestry,
-    ignored: &IgnoredMatcher,
-    is_closed: impl Fn() -> bool,
-    check_current: impl Fn() -> Result<(), ScanInterrupt>,
-  ) -> Result<DirectorySnapshot, ScanInterrupt> {
-    let follow_links_here = self.follow_symlinks && self.nested_watching;
-    let read_dir_mtime = self.initial && self.nested_watching;
-    let paths =
-      read_dir_paths_with_retry(is_closed, dir, follow_links_here, read_dir_mtime, ancestry)
-        .await
-        .ok_or(ScanInterrupt::Stop)?;
-    let DirPathsResult::Paths {
-      real_dir,
-      dir_mtime,
-      paths,
-    } = paths
-    else {
-      return Err(ScanInterrupt::Unreadable);
-    };
-
-    let accepted = if ignored.is_none() {
-      paths
-    } else {
-      let mut accepted = Vec::with_capacity(paths.len());
-      for path in paths {
-        if !self.watched_paths.contains(&path) {
-          if ignored.is_async() {
-            check_current()?;
-          }
-          if ignored.is_ignored(path.as_str()).await {
-            continue;
-          }
-        }
-        accepted.push(path);
-      }
-      accepted
-    };
-    check_current()?;
-
-    let mut entries = if accepted.is_empty() {
-      Vec::new()
-    } else {
-      let real_dir = real_dir.clone();
-      tokio::task::spawn_blocking(move || {
-        stat_accepted_entries(
-          real_dir.as_ref(),
-          accepted,
-          &self.watched_paths,
-          self.follow_symlinks,
-        )
-      })
-      .await
-      .unwrap_or_default()
-    };
-
-    // Keep the logical entry in the snapshot even when its target is ignored.
-    if follow_links_here && !ignored.is_none() {
-      for entry in &mut entries {
-        if let Some(link) = &mut entry.link_target {
-          link.apply_ignored(ignored).await;
-          if ignored.is_async() {
-            check_current()?;
-          }
-        }
-      }
-    }
-
-    Ok(DirectorySnapshot {
-      real_dir,
-      dir_mtime,
-      entries,
-    })
-  }
+pub(crate) struct EntryStatRequest {
+  pub(crate) dir_path: Option<InternedPath>,
+  pub(crate) entry_path: InternedPath,
+  pub(crate) is_watched_entry: bool,
+  pub(crate) follow_symlinks: bool,
+  pub(crate) resolve_context_file_link: bool,
 }
 
-async fn read_dir_paths_with_retry(
-  is_closed: impl Fn() -> bool,
-  norm: &InternedPath,
+pub(crate) enum EntryStatOutcome {
+  Missing,
+  Present {
+    is_dir: bool,
+    is_symlink: bool,
+    effective_dir: bool,
+    mtime: Option<SystemTime>,
+    birthtime: SystemTime,
+    file_link: Option<FileLink>,
+  },
+}
+
+#[inline(never)]
+async fn read_dir_with_retry(
+  dir: InternedPath,
   follow_symlinks: bool,
   read_dir_mtime: bool,
-  ancestry: &ScanAncestry,
-) -> Option<DirPathsResult> {
+  ancestry: ScanAncestry,
+) -> DirPathsResult {
   let mut attempt = 0u32;
-
   loop {
-    if is_closed() {
-      return None;
-    }
-
-    let dir_arg = norm.clone();
+    let dir_arg = dir.clone();
     let ancestry_arg = ancestry.clone();
-    let blocking_res = tokio::task::spawn_blocking(move || {
+    let res = tokio::task::spawn_blocking(move || {
       read_single_directory_paths(
         &dir_arg,
         follow_symlinks,
@@ -135,14 +90,215 @@ async fn read_dir_paths_with_retry(
       )
     })
     .await;
-
-    match blocking_res {
-      Ok(Ok(result)) => return Some(result),
+    match res {
+      Ok(Ok(paths)) => return paths,
       Ok(Err(err)) if is_retryable_ebusy(&err) && attempt < EBUSY_MAX_RETRIES => {
         attempt += 1;
         tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt))).await;
       }
-      Ok(Err(_)) | Err(_) => return Some(DirPathsResult::Unreadable),
+      Ok(Err(_)) | Err(_) => return DirPathsResult::Unreadable { gone: false },
     }
+  }
+}
+
+#[inline(never)]
+async fn filter_ignored_paths(
+  raw_paths: Vec<InternedPath>,
+  watched_paths: &InternedPathSet,
+  ignored: &Arc<IgnoredMatcher>,
+) -> Vec<InternedPath> {
+  if ignored.is_none() {
+    return raw_paths;
+  }
+  if !ignored.is_async() {
+    let mut accepted = Vec::with_capacity(raw_paths.len());
+    for path in raw_paths {
+      if !watched_paths.contains(&path) && ignored.is_ignored(path.as_str()).await {
+        continue;
+      }
+      accepted.push(path);
+    }
+    return accepted;
+  }
+
+  let mut accepted_slots = vec![None; raw_paths.len()];
+  let mut join_set = tokio::task::JoinSet::new();
+  let mut iter = raw_paths.into_iter().enumerate();
+  loop {
+    while join_set.len() < ASYNC_IGNORED_CONCURRENCY
+      && let Some((idx, path)) = iter.next()
+    {
+      if watched_paths.contains(&path) {
+        accepted_slots[idx] = Some(path);
+        continue;
+      }
+      let ignored = Arc::clone(ignored);
+      join_set.spawn(async move {
+        let keep = !ignored.is_ignored(path.as_str()).await;
+        (idx, keep.then_some(path))
+      });
+    }
+    let Some(res) = join_set.join_next().await else {
+      break;
+    };
+    if let Ok((idx, maybe_path)) = res {
+      accepted_slots[idx] = maybe_path;
+    }
+  }
+  accepted_slots.into_iter().flatten().collect()
+}
+
+#[inline(never)]
+pub(crate) async fn run_directory_scan(
+  req: ScanRequest,
+  ignored: Arc<IgnoredMatcher>,
+  follow_symlinks: bool,
+) -> ScanCompleted {
+  let follow_links_here = follow_symlinks && req.nested_watching;
+  let read_dir_mtime = req.mode.is_initial() && req.nested_watching;
+
+  let (real_dir, dir_mtime, raw_paths) = match read_dir_with_retry(
+    req.dir.clone(),
+    follow_links_here,
+    read_dir_mtime,
+    req.ancestry.clone(),
+  )
+  .await
+  {
+    DirPathsResult::Unreadable { gone } => {
+      return ScanCompleted {
+        dir: req.dir,
+        scan_id: req.scan_id,
+        mode: req.mode,
+        ancestry: req.ancestry,
+        outcome: ScanOutcome::Unreadable { gone },
+      };
+    }
+    DirPathsResult::Paths {
+      real_dir,
+      dir_mtime,
+      paths,
+    } => (real_dir, dir_mtime, paths),
+  };
+
+  let accepted_paths = filter_ignored_paths(raw_paths, &req.watched_paths, &ignored).await;
+
+  let mut entries = if accepted_paths.is_empty() {
+    Vec::new()
+  } else {
+    let real_dir_arg = real_dir.clone();
+    let watched = req.watched_paths;
+    tokio::task::spawn_blocking(move || {
+      stat_accepted_entries(
+        real_dir_arg.as_ref(),
+        accepted_paths,
+        &watched,
+        follow_symlinks,
+      )
+    })
+    .await
+    .unwrap_or_default()
+  };
+
+  // Keep the logical entry in the snapshot even when its target is ignored.
+  if follow_links_here && !ignored.is_none() {
+    for entry in &mut entries {
+      if let Some(link) = &mut entry.link_target {
+        link.apply_ignored(&ignored).await;
+      }
+    }
+  }
+
+  ScanCompleted {
+    dir: req.dir,
+    scan_id: req.scan_id,
+    mode: req.mode,
+    ancestry: req.ancestry,
+    outcome: ScanOutcome::Entries {
+      real_dir,
+      dir_mtime,
+      entries,
+    },
+  }
+}
+
+#[inline(never)]
+pub(crate) async fn stat_entry(
+  req: EntryStatRequest,
+  ignored: &IgnoredMatcher,
+) -> EntryStatOutcome {
+  let mut outcome = tokio::task::spawn_blocking(move || stat_single_entry(req))
+    .await
+    .unwrap_or(EntryStatOutcome::Missing);
+
+  if let EntryStatOutcome::Present {
+    file_link: Some(link),
+    ..
+  } = &mut outcome
+    && !ignored.is_none()
+  {
+    link.apply_ignored(ignored).await;
+  }
+
+  outcome
+}
+
+fn stat_single_entry(req: EntryStatRequest) -> EntryStatOutcome {
+  let os_path = os_dir_path(&req.entry_path);
+  let mut attempt = 0u32;
+  let meta = loop {
+    match std::fs::symlink_metadata(&*os_path) {
+      Ok(meta) => break meta,
+      Err(err) if is_retryable_ebusy(&err) && attempt < EBUSY_MAX_RETRIES => {
+        attempt += 1;
+        std::thread::sleep(Duration::from_millis(50 * u64::from(attempt)));
+      }
+      Err(_) => return EntryStatOutcome::Missing,
+    }
+  };
+
+  let is_symlink = meta.file_type().is_symlink();
+  let is_dir = meta.is_dir();
+  let effective_dir = is_dir || (is_symlink && os_dir_path(&req.entry_path).is_dir());
+  let birthtime = if is_dir {
+    meta
+      .created()
+      .or_else(|_| meta.modified())
+      .unwrap_or(UNIX_EPOCH)
+  } else {
+    UNIX_EPOCH
+  };
+
+  let file_link = if req.resolve_context_file_link
+    && is_symlink
+    && let Some(dir_path) = req.dir_path.as_ref()
+    && let Some(real_dir) = std::fs::canonicalize(os_dir_path(dir_path).as_ref())
+      .ok()
+      .map(|r| strip_windows_verbatim(r.assert_utf8()))
+      .or_else(|| Some(dir_path.as_path().to_path_buf()))
+    && let Some(ContextLink::File(link)) =
+      resolve_context_link(&os_path, &req.entry_path, real_dir.as_path())
+  {
+    Some(link)
+  } else {
+    None
+  };
+
+  let mtime = if !req.follow_symlinks && !is_dir && is_symlink && req.is_watched_entry {
+    std::fs::metadata(&*os_path)
+      .ok()
+      .and_then(|m| metadata_mtime(&m))
+      .or_else(|| metadata_mtime(&meta))
+  } else {
+    metadata_mtime(&meta)
+  };
+
+  EntryStatOutcome::Present {
+    is_dir,
+    is_symlink,
+    effective_dir,
+    mtime,
+    birthtime,
+    file_link,
   }
 }

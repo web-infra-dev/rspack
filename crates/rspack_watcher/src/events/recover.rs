@@ -72,15 +72,15 @@ pub(super) async fn scan_new_subdir(
 
 /// Recover any absent explicit directories at or below `norm` (e.g. parent
 /// directory moved back into place, or explicit directory symlink appeared).
-/// O(1) when `absent_dws` is empty.
+/// O(1) when `absent_dws` is empty. Returns whether `norm` itself was attempted.
 pub(super) async fn recover_absent_explicit_dirs(
   manager: &Arc<WatcherManager>,
   norm: &InternedPath,
   event_source: Option<&SharedEventSource>,
   acc: &mut RecoveryAccumulator,
-) {
+) -> bool {
   if manager.absent_dws.is_empty() {
-    return;
+    return false;
   }
   let recovered_dirs: Vec<InternedPath> = manager
     .absent_dws
@@ -91,16 +91,45 @@ pub(super) async fn recover_absent_explicit_dirs(
     })
     .map(|entry| entry.key().clone())
     .collect();
+  let mut attempted_self = false;
   for dir in recovered_dirs {
     if manager.is_closed() {
       break;
     }
+    attempted_self |= dir == *norm;
     if !reattach_absent_explicit_dir(manager, &dir) {
       continue;
     }
     let watch_hook = event_source.map(|es| es.as_ref() as &dyn DirWatchHook);
     let scanned = scan_directory_tree(manager, vec![dir], false, watch_hook).await;
     acc.record_scanned(manager, scanned);
+  }
+  attempted_self
+}
+
+/// Retry watching and scanning a directory whose previous scan failed while it
+/// remained on disk (such as `EACCES` on a `0o111` directory) when a direct
+/// live event (e.g. `chmod` restoring permissions) arrives for that directory.
+pub(super) async fn recover_unreadable_directory(
+  manager: &Arc<WatcherManager>,
+  norm: &InternedPath,
+  event_source: Option<&SharedEventSource>,
+  acc: &mut RecoveryAccumulator,
+) {
+  let Some(is_nested) = manager
+    .directories
+    .get(norm)
+    .filter(|dw| !dw.exists_on_disk && (dw.nested_watching || dw.has_any_subscriber()))
+    .map(|dw| dw.nested_watching)
+  else {
+    return;
+  };
+  let watch_hook = event_source.map(|es| es.as_ref() as &dyn DirWatchHook);
+  let scanned = scan_directory_tree(manager, vec![norm.clone()], false, watch_hook).await;
+  if is_nested {
+    acc.record_scanned(manager, scanned);
+  } else {
+    acc.record_reappeared_entries(manager, scanned);
   }
 }
 

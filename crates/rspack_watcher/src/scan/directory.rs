@@ -3,10 +3,10 @@ use std::time::SystemTime;
 use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::{
-  PendingScan, ScanAncestry,
+  DirWatchHook, ScanAncestry, ScanMode,
   fs::{ScannedEntry, ScannedEntryKind},
-  pipeline::{DirectorySnapshot, ScanInterrupt, ScanRequest},
-  task::ScanTask,
+  on_scan_finished,
+  pipeline::{ScanCompleted, ScanOutcome, ScanRequest},
 };
 use crate::{
   EventBatch, FsEvent, FsEventKind,
@@ -16,7 +16,13 @@ use crate::{
   watcher_manager::WatcherManager,
 };
 
-pub(crate) struct AlreadyScannedChild {
+pub(super) struct PendingScan {
+  pub(super) dir: InternedPath,
+  pub(super) ancestry: ScanAncestry,
+  pub(super) initial: bool,
+}
+
+pub(super) struct AlreadyScannedChild {
   pub(super) dir: InternedPath,
   pub(super) attach_events: EventBatch,
   pub(super) nested_subdirs: Vec<InternedPath>,
@@ -24,15 +30,12 @@ pub(crate) struct AlreadyScannedChild {
   pub(super) min_dir_start_time: u64,
 }
 
-pub(super) enum DirectoryScanOutcome {
-  Done {
-    events: EventBatch,
-    child_dirs: Vec<PendingScan>,
-    already_scanned_children: Vec<AlreadyScannedChild>,
-    dir_read: bool,
-  },
-  Restart,
-  Stop,
+pub(super) struct AppliedScan {
+  pub(super) events: EventBatch,
+  pub(super) child_dirs: Vec<PendingScan>,
+  pub(super) already_scanned_children: Vec<AlreadyScannedChild>,
+  pub(super) unreadable_gone: bool,
+  pub(super) restart: Option<ScanRequest>,
 }
 
 #[derive(Default)]
@@ -42,14 +45,92 @@ struct ScanApplyDiff {
   replaced_subdirs: Vec<InternedPath>,
 }
 
-fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryScanOutcome {
-  let manager = task.manager();
-  let dir = task.dir();
-  let parent_missing_logicals = manager.parent_missing_logical_paths(dir);
-  let Some((removed_subdirs, events)) = task.commit(|dw| {
+pub(super) fn try_begin_scan(
+  manager: &WatcherManager,
+  dir: InternedPath,
+  mode: ScanMode,
+  ancestry: ScanAncestry,
+) -> Option<ScanRequest> {
+  if manager.is_closed() {
+    return None;
+  }
+  let mut dw = manager.directories.get_mut(&dir)?;
+  if dw.scan().is_scanning() {
+    dw.scan_mut().request_again(mode);
+    return None;
+  }
+  let scan_id = dw.scan_mut().begin();
+  let nested_watching = dw.nested_watching;
+  let watched_paths = dw.entry_subscribers().watched_target_paths();
+  Some(ScanRequest {
+    dir,
+    scan_id,
+    mode,
+    nested_watching,
+    watched_paths,
+    ancestry,
+  })
+}
+
+fn finish_scan_round(
+  manager: &WatcherManager,
+  dir: &InternedPath,
+  scan_id: u64,
+  ancestry: ScanAncestry,
+) -> Option<ScanRequest> {
+  let mut dw = manager.directories.get_mut(dir)?;
+  let restart = dw.scan_mut().finish(scan_id, !manager.is_closed())?;
+  let nested_watching = dw.nested_watching;
+  let watched_paths = dw.entry_subscribers().watched_target_paths();
+  Some(ScanRequest {
+    dir: dir.clone(),
+    scan_id: restart.scan_id,
+    mode: restart.mode,
+    nested_watching,
+    watched_paths,
+    ancestry,
+  })
+}
+
+fn is_child_active(
+  manager: &WatcherManager,
+  parent_dir: &InternedPath,
+  scan_id: u64,
+  child_dir: &InternedPath,
+) -> bool {
+  !manager.is_closed()
+    && manager.directories.get(parent_dir).is_some_and(|dw| {
+      dw.scan().matches_id(scan_id)
+        && dw.nested_watching
+        && dw.exists_on_disk
+        && dw.directories.contains(child_dir)
+    })
+}
+
+fn handle_unreadable_directory(
+  manager: &WatcherManager,
+  dir: InternedPath,
+  scan_id: u64,
+  mode: ScanMode,
+  ancestry: ScanAncestry,
+  gone: bool,
+) -> Option<AppliedScan> {
+  let initial = mode.is_initial();
+  let parent_missing_logicals = if initial {
+    manager.parent_missing_logical_paths(&dir)
+  } else {
+    Default::default()
+  };
+  let (removed_subdirs, events) = {
+    let mut dw = manager.directories.get_mut(&dir)?;
+    if !dw.scan().matches_id(scan_id) {
+      return None;
+    }
     let removed_subdirs = dw.clear_for_unreadable_scan();
-    if dw.has_explicit_directory_sub() {
+    if gone && dw.has_explicit_directory_sub() {
       manager.absent_dws.insert(dir.clone());
+    } else if !gone {
+      manager.absent_dws.remove(&dir);
     }
     let events = if initial {
       dw.collect_unreadable_initial_missing(&parent_missing_logicals)
@@ -60,17 +141,21 @@ fn handle_unreadable_directory(task: &ScanTask<'_>, initial: bool) -> DirectoryS
       Vec::new()
     };
     (removed_subdirs, events)
-  }) else {
-    return DirectoryScanOutcome::Stop;
   };
   manager.clear_removed_subdirs(removed_subdirs);
 
-  DirectoryScanOutcome::Done {
+  let restart = finish_scan_round(manager, &dir, scan_id, ancestry);
+  if restart.is_none() {
+    on_scan_finished(&dir);
+  }
+
+  Some(AppliedScan {
     events,
     child_dirs: Vec::new(),
     already_scanned_children: Vec::new(),
-    dir_read: false,
-  }
+    unreadable_gone: gone,
+    restart,
+  })
 }
 
 fn apply_scanned_entries(
@@ -174,20 +259,20 @@ fn apply_scanned_entries(
 }
 
 fn attach_discovered_children(
-  task: &ScanTask<'_>,
+  manager: &WatcherManager,
+  dir: &InternedPath,
+  scan_id: u64,
   child_dirs: Vec<(InternedPath, Option<SystemTime>)>,
   next_ancestry: &ScanAncestry,
   min_dir_start_time: Option<u64>,
   events: &mut EventBatch,
 ) -> (Vec<PendingScan>, Vec<AlreadyScannedChild>) {
-  let manager = task.manager();
-  let dir = task.dir();
   let mut children_to_scan = Vec::new();
   let mut already_scanned = Vec::new();
   let start_time = min_dir_start_time.unwrap_or(0);
 
   for (child_dir, child_mtime) in child_dirs {
-    if !task.is_child_active(&child_dir) {
+    if !is_child_active(manager, dir, scan_id, &child_dir) {
       continue;
     }
     let (prev_exists, was_initial, rescan_self, attach_events, nested_subdirs) = {
@@ -218,7 +303,7 @@ fn attach_discovered_children(
         (prev_exists, was_initial, false, Vec::new(), Vec::new())
       }
     };
-    if !task.is_child_active(&child_dir) {
+    if !is_child_active(manager, dir, scan_id, &child_dir) {
       let kept_explicit = {
         if let Some(mut child) = manager.directories.get_mut(&child_dir)
           && child.has_explicit_directory_sub()
@@ -269,90 +354,115 @@ fn attach_discovered_children(
 }
 
 #[inline(never)]
-pub(super) async fn scan_watched_directory(
-  task: &ScanTask<'_>,
-  request: ScanRequest,
-  ancestry: &ScanAncestry,
-) -> DirectoryScanOutcome {
-  let manager = task.manager();
-  let dir = task.dir();
-  let initial = request.initial;
-  let DirectorySnapshot {
-    real_dir,
-    dir_mtime,
-    entries,
-  } = match request
-    .read(
-      dir,
-      ancestry,
-      &manager.ignored,
-      || manager.is_closed(),
-      || task.check_current(),
-    )
-    .await
-  {
-    Ok(snapshot) => snapshot,
-    Err(ScanInterrupt::Unreadable) => return handle_unreadable_directory(task, initial),
-    Err(ScanInterrupt::Restart) => return DirectoryScanOutcome::Restart,
-    Err(ScanInterrupt::Stop) => return DirectoryScanOutcome::Stop,
-  };
+pub(super) fn apply_scan_completed(
+  manager: &WatcherManager,
+  completed: ScanCompleted,
+  watch_hook: Option<&dyn DirWatchHook>,
+) -> Option<AppliedScan> {
+  if manager.is_closed() {
+    return None;
+  }
 
-  let min_dir_start_time = manager.min_ancestor_dir_start_time(dir);
-  let mut events = Vec::new();
-  let Some(diff) = task.commit(|dw| {
-    dw.mark_exists_on_disk(true);
-    manager.absent_dws.remove(dir);
-    manager.clear_swept_absent_ancestors(dir);
-    if initial && let Some(mtime) = dir_mtime {
-      let dir_time = FileTime::initial(mtime);
-      let effective_start = match (dw.min_directory_start_time(), min_dir_start_time) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-      };
-      if effective_start.is_some_and(|st| st > 0 && dir_time.safe_time >= st) {
-        dw.record_observed_dir_time(dir_time);
-        events.push(FsEvent::new(dir.clone(), FsEventKind::Change));
-      }
+  let ScanCompleted {
+    dir,
+    scan_id,
+    mode,
+    ancestry,
+    outcome,
+  } = completed;
+
+  match outcome {
+    ScanOutcome::Unreadable { gone } => {
+      handle_unreadable_directory(manager, dir, scan_id, mode, ancestry, gone)
     }
-    apply_scanned_entries(
-      manager,
-      dw,
+    ScanOutcome::Entries {
+      real_dir,
+      dir_mtime,
       entries,
-      initial,
-      min_dir_start_time,
-      &mut events,
-    )
-  }) else {
-    return DirectoryScanOutcome::Stop;
-  };
+    } => {
+      let initial = mode.is_initial();
+      let min_dir_start_time = manager.min_ancestor_dir_start_time(&dir);
+      let mut events = Vec::new();
+      let diff = {
+        let mut dw = manager.directories.get_mut(&dir)?;
+        if !dw.scan().matches_id(scan_id) {
+          return None;
+        }
+        dw.mark_exists_on_disk(true);
+        manager.absent_dws.remove(&dir);
+        manager.clear_swept_absent_ancestors(&dir);
+        if initial && let Some(mtime) = dir_mtime {
+          let dir_time = FileTime::initial(mtime);
+          let effective_start = match (dw.min_directory_start_time(), min_dir_start_time) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+          };
+          if effective_start.is_some_and(|st| st > 0 && dir_time.safe_time >= st) {
+            dw.record_observed_dir_time(dir_time);
+            events.push(FsEvent::new(dir.clone(), FsEventKind::Change));
+          }
+        }
+        apply_scanned_entries(
+          manager,
+          &mut dw,
+          entries,
+          initial,
+          min_dir_start_time,
+          &mut events,
+        )
+      };
 
-  for stale_dir in diff.removed_subdirs {
-    manager.handle_directory_removed(&stale_dir);
-  }
-  for replaced_dir in diff.replaced_subdirs {
-    manager.handle_directory_not_dir(&replaced_dir);
-  }
+      for stale_dir in diff.removed_subdirs {
+        manager.handle_directory_removed(&stale_dir);
+      }
+      for replaced_dir in diff.replaced_subdirs {
+        manager.handle_directory_not_dir(&replaced_dir);
+      }
 
-  let (child_dirs, already_scanned_children) = if diff.discovered_child_dirs.is_empty() {
-    (Vec::new(), Vec::new())
-  } else {
-    let next_ancestry = match real_dir {
-      Some(real) => ancestry.pushed(real),
-      None => ancestry.clone(),
-    };
-    attach_discovered_children(
-      task,
-      diff.discovered_child_dirs,
-      &next_ancestry,
-      min_dir_start_time,
-      &mut events,
-    )
-  };
+      if manager.follow_symlinks
+        && let Some(hook) = watch_hook
+        && let Some(dirs) = manager
+          .directories
+          .get(&dir)
+          .and_then(|dw| dw.links.as_ref().map(|links| links.watch_dirs()))
+      {
+        hook.watch_external(&dirs);
+      }
 
-  DirectoryScanOutcome::Done {
-    events,
-    child_dirs,
-    already_scanned_children,
-    dir_read: true,
+      let (child_dirs, already_scanned_children) = if diff.discovered_child_dirs.is_empty() {
+        (Vec::new(), Vec::new())
+      } else {
+        let pushed;
+        let next_ancestry = match real_dir {
+          Some(real) => {
+            pushed = ancestry.pushed(real);
+            &pushed
+          }
+          None => &ancestry,
+        };
+        attach_discovered_children(
+          manager,
+          &dir,
+          scan_id,
+          diff.discovered_child_dirs,
+          next_ancestry,
+          min_dir_start_time,
+          &mut events,
+        )
+      };
+
+      let restart = finish_scan_round(manager, &dir, scan_id, ancestry);
+      if restart.is_none() {
+        on_scan_finished(&dir);
+      }
+
+      Some(AppliedScan {
+        events,
+        child_dirs,
+        already_scanned_children,
+        unreadable_gone: false,
+        restart,
+      })
+    }
   }
 }
