@@ -12,13 +12,14 @@ use tokio::sync::Notify;
 use super::{
   CacheKey, Etag,
   cache_value::{CacheEntry, CacheValueDecoder, CacheValueEncoder, ErasedCacheValue},
-  db::{Database, DatabaseFamily, DatabaseWrite},
+  db::{CompactionMode, Database, DatabaseFamily, DatabaseWrite},
   snapshot::FileSystemInfo,
   validator::{CacheValidator, CacheValidatorResult},
 };
 use crate::{InfrastructureLogger, Logger, cache::CacheCodec};
 
 const VALIDATOR_KEY: &str = "validator";
+const MAX_IDLE_COMPACTION_PASSES: usize = 10;
 
 #[derive(Debug, Default)]
 struct PendingWrites {
@@ -342,20 +343,17 @@ impl FileCacheStrategy {
 
   pub(super) async fn after_all_stored(
     &self,
-    max_compaction_passes: usize,
+    mode: CompactionMode,
     check_idle_ended: impl FnMut() -> bool,
   ) {
-    if let Err(e) = self
-      .after_all_stored_impl(max_compaction_passes, check_idle_ended)
-      .await
-    {
+    if let Err(e) = self.after_all_stored_impl(mode, check_idle_ended).await {
       self.session_unavailable(Some(&e));
     }
   }
 
   async fn after_all_stored_impl(
     &self,
-    max_compaction_passes: usize,
+    mode: CompactionMode,
     mut check_idle_ended: impl FnMut() -> bool,
   ) -> Result<()> {
     if self.readonly {
@@ -411,11 +409,15 @@ impl FileCacheStrategy {
     let Some(state) = state.as_ref() else {
       return Ok(());
     };
+    let max_compaction_passes = match mode {
+      CompactionMode::Idle => MAX_IDLE_COMPACTION_PASSES,
+      CompactionMode::Shutdown => 1,
+    };
     for _ in 0..max_compaction_passes {
       if check_idle_ended() {
         return Ok(());
       }
-      match state.database.compact() {
+      match state.database.compact(mode) {
         Ok(true) => {}
         Ok(false) => break,
         Err(error) => {
@@ -441,7 +443,9 @@ impl FileCacheStrategy {
   }
 
   pub async fn shutdown(&self) {
-    self.after_all_stored(1, || false).await;
+    self
+      .after_all_stored(CompactionMode::Shutdown, || false)
+      .await;
     self.session_unavailable(None);
   }
 
