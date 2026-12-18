@@ -14,7 +14,7 @@ use rspack_util::{
   swc::{AstSubRangeExt, get_swc_next_comments},
 };
 use swc_next_ecma_ast::{
-  BindingIdentifier, CallExpression, ExprData, GetSpan, IdentifierName, IdentifierReference,
+  Ast, BindingIdentifier, CallExpression, ExprData, GetSpan, IdentifierName, IdentifierReference,
   ImportExpression, NodeKindData, Span, VariableDeclaration, VariableDeclarator, VariableKind,
 };
 
@@ -77,6 +77,10 @@ fn is_non_hoisted_mock_api(name: &str) -> bool {
     name,
     "doMock" | "doMockRequire" | "doUnmock" | "doUnmockRequire" | "resetModules"
   )
+}
+
+fn is_valid_hoisted_call(ast: &Ast<'_>, call_expr: CallExpression) -> bool {
+  call_expr.arguments(ast).len() == 1
 }
 
 fn tag_commonjs_api(
@@ -385,7 +389,7 @@ impl RstestParserPlugin {
     test_api_import_source_order: Option<i32>,
   ) -> Option<bool> {
     let ast = parser.ast.ast;
-    if call_expr.arguments(ast).len() != 1 {
+    if !is_valid_hoisted_call(ast, call_expr) {
       add_invalid_call_error(
         parser,
         "`rs.hoisted` function expects 1 argument",
@@ -795,7 +799,7 @@ impl RstestParserPlugin {
         .any(|decl| {
           self
             .declarator_hoisted_call(parser, decl)
-            .is_some_and(|(call, _)| call.arguments(ast).len() == 1)
+            .is_some_and(|(call, _)| is_valid_hoisted_call(ast, call))
         });
     let hoist_target = if has_prior_hoisted {
       HoistTarget::None
