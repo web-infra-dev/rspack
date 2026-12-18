@@ -128,7 +128,11 @@ impl NativeEventSource {
 
   pub(crate) fn canonical_dir_key(path: &InternedPath) -> InternedPath {
     std::fs::canonicalize(os_dir_path(path).as_ref()).map_or_else(
-      |_| normalize_dir_path(path),
+      |_| {
+        normalize_dir_path(&InternedPath::from(strip_windows_verbatim(
+          path.as_str().into(),
+        )))
+      },
       |real| {
         normalize_dir_path(&InternedPath::from(strip_windows_verbatim(
           real.assert_utf8(),

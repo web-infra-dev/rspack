@@ -184,7 +184,9 @@ impl DirNode {
             && matches!(
               s.consumer,
               SubConsumer::ExternalEntry {
-                kind: super::ExternalEntryKind::File | super::ExternalEntryKind::DirHop,
+                kind: super::ExternalEntryKind::File
+                  | super::ExternalEntryKind::FileHop
+                  | super::ExternalEntryKind::DirHop,
                 ..
               }
             )
