@@ -2847,6 +2847,18 @@ pub fn get_cached_readable_identifier(
   })
 }
 
+pub fn ensure_cached_readable_identifier(
+  mid: &ModuleIdentifier,
+  mg: &ModuleGraph,
+  module_static_cache: &ModuleStaticCache,
+  compilation_context: &Context,
+) {
+  module_static_cache.ensure_cached_readable_identifier((*mid, None), || {
+    let module = mg.module_by_identifier(mid).expect("should have module");
+    module.readable_identifier(compilation_context).into_owned()
+  });
+}
+
 pub fn split_readable_identifier(extra_info: &str) -> Vec<Atom> {
   let extra_info = REGEX.replace_all(extra_info, "");
   let mut splitted_info: Vec<Atom> = extra_info
