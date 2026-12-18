@@ -61,6 +61,8 @@ impl WatcherEngine {
     let mut prop_visited = FxHashSet::<(DirId, bool)>::default();
     let mut back_on_disk = Vec::<(DirId, InternedPath)>::new();
     let mut pending_rebinds = Vec::<(LogicalKind, LogicalPath)>::new();
+    let mut pending_missing_dirs = Vec::<(LogicalPath, InternedPath)>::new();
+    let mut pending_close_subs = Vec::new();
 
     for notice in std::mem::take(&mut self.attach_notices) {
       let Some(sub) = self.subs.get(notice.sub_id).cloned() else {
@@ -121,7 +123,9 @@ impl WatcherEngine {
             kind: notice.kind,
           });
         }
-        SubConsumer::ParentGuard { .. } | SubConsumer::SymlinkFileTarget { .. } => {}
+        SubConsumer::ParentGuard { .. }
+        | SubConsumer::SymlinkFileTarget { .. }
+        | SubConsumer::MissingDir { .. } => {}
       }
     }
 
@@ -155,6 +159,15 @@ impl WatcherEngine {
               SubConsumer::ExternalEntry {
                 kind: ek, logical, ..
               } => {
+                if ek == ExternalEntryKind::Missing
+                  && crate::time::probe_directory(os_dir_path(&entry).as_ref()).0
+                  && self
+                    .logical_missing
+                    .get(&logical)
+                    .is_some_and(|slot| slot.missing_dir_sub.is_none())
+                {
+                  pending_missing_dirs.push((logical.clone(), normalize_dir_path(&entry)));
+                }
                 if self.follow_symlinks
                   && is_symlink
                   && matches!(ek, ExternalEntryKind::File | ExternalEntryKind::Missing)
@@ -191,7 +204,9 @@ impl WatcherEngine {
                   self.forward_symlink_target_event(link_dir, &link_path, raw_mtime);
                 }
               }
-              SubConsumer::ExternalDir { .. } | SubConsumer::NestedChild { .. } => {}
+              SubConsumer::ExternalDir { .. }
+              | SubConsumer::MissingDir { .. }
+              | SubConsumer::NestedChild { .. } => {}
             }
           }
         }
@@ -216,6 +231,14 @@ impl WatcherEngine {
               SubConsumer::ExternalEntry {
                 kind: ek, logical, ..
               } => {
+                if ek == ExternalEntryKind::Missing
+                  && let Some(sub) = self
+                    .logical_missing
+                    .get_mut(&logical)
+                    .and_then(|slot| slot.missing_dir_sub.take())
+                {
+                  pending_close_subs.push(sub);
+                }
                 if ek == ExternalEntryKind::DirHop {
                   pending_rebinds.push((LogicalKind::Directory, logical.clone()));
                 } else if ek == ExternalEntryKind::FileHop {
@@ -240,7 +263,9 @@ impl WatcherEngine {
               } => {
                 self.forward_symlink_target_event(link_dir, &link_path, None);
               }
-              SubConsumer::ExternalDir { .. } | SubConsumer::NestedChild { .. } => {}
+              SubConsumer::ExternalDir { .. }
+              | SubConsumer::MissingDir { .. }
+              | SubConsumer::NestedChild { .. } => {}
             }
           }
         }
@@ -336,8 +361,8 @@ impl WatcherEngine {
                       .is_some_and(|sid| self.subs.get(sid).is_some_and(|s| !s.closed))
                   {
                     let p = cand.into_interned();
-                    dependencies.push(p.clone(), FsEventKind::Change);
-                    raw.push(p, FsEventKind::Change);
+                    dependencies.push(p, FsEventKind::Change);
+                    raw.push(item.clone(), FsEventKind::Change);
                   }
                 }
               }
@@ -364,6 +389,12 @@ impl WatcherEngine {
                     } else {
                       raw.push(item.clone(), raw_kind);
                     }
+                  }
+                }
+                SubConsumer::MissingDir { logical } => {
+                  if !cur_initial && !matches!(kind, ChangeKind::Unlink | ChangeKind::UnlinkDir) {
+                    dependencies.push(logical.into_interned(), FsEventKind::Change);
+                    raw.push(item.clone(), FsEventKind::Change);
                   }
                 }
                 SubConsumer::NestedChild {
@@ -495,6 +526,33 @@ impl WatcherEngine {
 
     for (dir, entry) in back_on_disk {
       self.request_live_entry_stat(dir, entry, true);
+    }
+
+    for sub in pending_close_subs {
+      self.close_sub(sub);
+    }
+
+    for (logical, target_dir) in pending_missing_dirs {
+      let already = self
+        .logical_missing
+        .get(&logical)
+        .is_some_and(|slot| slot.missing_dir_sub.is_some());
+      if !already && self.logical_missing.contains_key(&logical) {
+        let sub = self.watch_dir(
+          &target_dir,
+          current_time(),
+          u32::MAX,
+          SubConsumer::MissingDir {
+            logical: logical.clone(),
+          },
+          false,
+        );
+        if let Some(slot) = self.logical_missing.get_mut(&logical) {
+          slot.missing_dir_sub = Some(sub);
+        } else {
+          self.close_sub(sub);
+        }
+      }
     }
 
     for (kind, logical) in pending_rebinds {

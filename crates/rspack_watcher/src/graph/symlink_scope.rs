@@ -126,7 +126,9 @@ pub(crate) fn collect_unreachable_dirs(
     }
     if matches!(
       sub.consumer,
-      SubConsumer::ExternalEntry { .. } | SubConsumer::ExternalDir { .. }
+      SubConsumer::ExternalEntry { .. }
+        | SubConsumer::ExternalDir { .. }
+        | SubConsumer::MissingDir { .. }
     ) && dirs.contains_key(sub.dir)
       && visited.insert(sub.dir)
     {

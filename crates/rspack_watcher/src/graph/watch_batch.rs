@@ -359,19 +359,30 @@ impl WatcherEngine {
         } else {
           ExternalEntryKind::Missing
         };
-        if let Some(target) = resolved.target
-          && let Some(owner) = DirNode::owner_path(&target)
-        {
-          lsub.target_sub = Some(self.watch_entry(
-            &owner,
-            target,
-            start_ms,
-            SubConsumer::ExternalEntry {
-              kind: entry_kind,
-              logical: logical.clone(),
-              suppress_initial_missing,
-            },
-          ));
+        if let Some(target) = resolved.target {
+          if kind == LogicalKind::Missing && probe_directory(os_dir_path(&target).as_ref()).0 {
+            lsub.missing_dir_sub = Some(self.watch_dir(
+              &target,
+              start_ms,
+              u32::MAX,
+              SubConsumer::MissingDir {
+                logical: logical.clone(),
+              },
+              false,
+            ));
+          }
+          if let Some(owner) = DirNode::owner_path(&target) {
+            lsub.target_sub = Some(self.watch_entry(
+              &owner,
+              target,
+              start_ms,
+              SubConsumer::ExternalEntry {
+                kind: entry_kind,
+                logical: logical.clone(),
+                suppress_initial_missing,
+              },
+            ));
+          }
         }
         for hop in resolved.hops {
           if let Some(owner) = DirNode::owner_path(&hop) {
@@ -433,6 +444,9 @@ impl WatcherEngine {
         self.demote_dir_to_active_ancestor(dir_id);
       }
       if let Some(sub) = lsub.target_sub {
+        self.close_sub(sub);
+      }
+      if let Some(sub) = lsub.missing_dir_sub {
         self.close_sub(sub);
       }
       for hop in lsub.hop_subs {
@@ -550,8 +564,23 @@ impl WatcherEngine {
       LogicalKind::Directory => None,
     };
 
+    if let Some(old_missing_dir) = existing.missing_dir_sub {
+      old_subs_to_close.push(old_missing_dir);
+    }
     let mut next_target_sub = None;
+    let mut next_missing_dir_sub = None;
     if let Some(new_target) = resolved.target {
+      if kind == LogicalKind::Missing && probe_directory(os_dir_path(&new_target).as_ref()).0 {
+        next_missing_dir_sub = Some(self.watch_dir(
+          &new_target,
+          rspack_util::time::current_time(),
+          u32::MAX,
+          SubConsumer::MissingDir {
+            logical: logical.clone(),
+          },
+          false,
+        ));
+      }
       let reused = existing.target_sub.and_then(|sub_id| {
         let sub = self.subs.get(sub_id)?;
         let matches = match (&sub.target, entry_kind) {
@@ -637,6 +666,7 @@ impl WatcherEngine {
     if let Some(slot) = self.logical_map_mut(kind).get_mut(&logical) {
       slot.target_sub = next_target_sub;
       slot.hop_subs = next_hops;
+      slot.missing_dir_sub = next_missing_dir_sub;
     }
 
     for sub_id in old_subs_to_close {

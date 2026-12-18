@@ -61,6 +61,10 @@ pub(crate) enum SubConsumer {
     /// Suppresses initial-missing removals when retargeted to a missing directory.
     suppress_initial_missing: bool,
   },
+  /// Watches inside a recovered `missing` directory so edits to children notify it.
+  MissingDir {
+    logical: LogicalPath,
+  },
   /// Parent directory watching a child directory (plain subdir or context dir symlink).
   NestedChild {
     parent_dir: DirId,
@@ -91,6 +95,7 @@ pub(crate) struct Subscription {
 pub(crate) struct LogicalSub {
   pub(crate) target_sub: Option<SubId>,
   pub(crate) hop_subs: SmallVec<[SubId; 2]>,
+  pub(crate) missing_dir_sub: Option<SubId>,
   pub(crate) rebind_seq: u64,
 }
 

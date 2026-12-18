@@ -226,6 +226,31 @@ impl NativeEventSource {
           }
         }
       }
+
+      #[cfg(target_os = "windows")]
+      {
+        let mut sorted: Vec<InternedPath> = desired.keys().cloned().collect();
+        sorted.sort_by_key(|p| p.as_str().len());
+        let mut ancestors: Vec<InternedPath> = Vec::new();
+        for path in sorted {
+          if let Some(ancestor) = ancestors
+            .iter()
+            .find(|a| path != **a && path.as_path().starts_with(a.as_path()))
+          {
+            if let Some((_, child_ids)) = desired.remove(&path)
+              && let Some((mode, ancestor_ids)) = desired.get_mut(ancestor)
+            {
+              *mode = RecursiveMode::Recursive;
+              for id in ancestor_ids.iter().chain(child_ids.iter()) {
+                new_covered.insert(*id);
+              }
+              ancestor_ids.extend(child_ids);
+            }
+          } else {
+            ancestors.push(path);
+          }
+        }
+      }
     }
   }
 
@@ -329,6 +354,31 @@ impl NativeEventSource {
           }
         }
       }
+
+      #[cfg(target_os = "windows")]
+      {
+        let mut sorted: Vec<InternedPath> = desired.keys().cloned().collect();
+        sorted.sort_by_key(|p| p.as_str().len());
+        let mut ancestors: Vec<InternedPath> = Vec::new();
+        for path in sorted {
+          if let Some(ancestor) = ancestors
+            .iter()
+            .find(|a| path != **a && path.as_path().starts_with(a.as_path()))
+          {
+            if let Some((_, child_ids)) = desired.remove(&path)
+              && let Some((mode, ancestor_ids)) = desired.get_mut(ancestor)
+            {
+              *mode = RecursiveMode::Recursive;
+              for id in ancestor_ids.iter().chain(child_ids.iter()) {
+                new_covered.insert(*id);
+              }
+              ancestor_ids.extend(child_ids);
+            }
+          } else {
+            ancestors.push(path);
+          }
+        }
+      }
     }
 
     let Some(mut watcher) = self.watcher.take() else {
@@ -395,6 +445,31 @@ impl NativeEventSource {
             if first_err.is_none() {
               first_err = Some(rspack_error::error!(err.to_string()));
             }
+          }
+        }
+      }
+
+      #[cfg(target_os = "windows")]
+      {
+        let mut sorted: Vec<InternedPath> = desired.keys().cloned().collect();
+        sorted.sort_by_key(|p| p.as_str().len());
+        let mut ancestors: Vec<InternedPath> = Vec::new();
+        for path in sorted {
+          if let Some(ancestor) = ancestors
+            .iter()
+            .find(|a| path != **a && path.as_path().starts_with(a.as_path()))
+          {
+            if let Some((_, child_ids)) = desired.remove(&path)
+              && let Some((mode, ancestor_ids)) = desired.get_mut(ancestor)
+            {
+              *mode = RecursiveMode::Recursive;
+              for id in ancestor_ids.iter().chain(child_ids.iter()) {
+                new_covered.insert(*id);
+              }
+              ancestor_ids.extend(child_ids);
+            }
+          } else {
+            ancestors.push(path);
           }
         }
       }
@@ -496,6 +571,10 @@ impl WatchEventSource for NativeEventSource {
     if let Some(limit) = self.watch_limit {
       return self.flush_reduced_plan(limit);
     }
+    let releases = std::mem::take(&mut self.pending_release);
+    for rel in releases {
+      self.uninstall_entry(rel);
+    }
     let acquires = std::mem::take(&mut self.pending_acquire);
     let mut first_err = None;
     for id in acquires {
@@ -504,10 +583,6 @@ impl WatchEventSource for NativeEventSource {
       {
         first_err = Some(err);
       }
-    }
-    let releases = std::mem::take(&mut self.pending_release);
-    for rel in releases {
-      self.uninstall_entry(rel);
     }
     match first_err {
       Some(err) => Err(err),

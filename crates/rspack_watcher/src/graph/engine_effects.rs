@@ -65,6 +65,10 @@ impl WatcherEngine {
     if dw.is_symlink_dir && !self.follow_symlinks {
       return;
     }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    if !dw.has_external_sub(&self.subs) {
+      return;
+    }
     if let Some(dw) = self.dirs.get_mut(child_id) {
       dw.parent_guard = None;
     }
@@ -237,11 +241,15 @@ impl WatcherEngine {
       top_missing = ancestor;
     }
 
+    self.sweep_existing_subtree(&top_missing, true);
+  }
+
+  pub(crate) fn sweep_existing_subtree(&mut self, root: &InternedPath, gone: bool) {
     let mut targets: Vec<(usize, DirId)> = self
       .dirs
       .iter()
       .filter(|(_, dw)| {
-        dw.exists && (dw.path == top_missing || dw.path.as_path().starts_with(top_missing.as_path()))
+        dw.exists && (dw.path == *root || dw.path.as_path().starts_with(root.as_path()))
       })
       .map(|(id, dw)| (dw.path.as_str().len(), id))
       .collect();
@@ -254,7 +262,7 @@ impl WatcherEngine {
       if let Some(dw) = self.dirs.get_mut(dir_id)
         && dw.exists
       {
-        dw.on_directory_removed(true, &mut events, &mut effects);
+        dw.on_directory_removed(gone, &mut events, &mut effects);
       }
       self.dispatch_queue.extend(events);
       self.collect_effects_into_stack(effects, &mut close_stack);

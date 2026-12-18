@@ -371,6 +371,14 @@ fn handle_os_event(
           engine.dispatch_queue.extend(events);
           engine.apply_effects(effects);
           flush_and_dispatch(engine, on_error);
+        } else if kind == crate::FsEventKind::Remove {
+          if let Some(old_os_id) = dw.os_watch.take() {
+            engine.event_source.release(old_os_id);
+          }
+          let new_os_id = engine.event_source.acquire(dir_id, dir_path.clone());
+          dw.os_watch = Some(new_os_id);
+          engine.schedule_scan(dir_id, ScanMode::Incremental);
+          flush_and_dispatch(engine, on_error);
         } else if kind == crate::FsEventKind::Change {
           if dw.exists && dw.nested_watching {
             if let Some(m) = crate::time::disk_mtime(&dir_path) {
@@ -430,6 +438,27 @@ fn handle_entry_stat_completed(
   };
   let mut events = Vec::new();
   let mut effects = Vec::new();
+  let norm = crate::paths::normalize_dir_path(&completed.entry_path);
+  let is_missing = matches!(completed.outcome, crate::graph::EntryStatOutcome::Missing { .. });
+  let is_present_dir = matches!(
+    completed.outcome,
+    crate::graph::EntryStatOutcome::Present {
+      effective_dir: true,
+      ..
+    }
+  );
+  if completed.flags.explicit_remove
+    && !is_missing
+    && engine
+      .dirs
+      .values()
+      .any(|dw| dw.exists && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path())))
+  {
+    engine.sweep_existing_subtree(&norm, false);
+    if let Some(dw) = engine.dirs.get_mut(dir_id) {
+      dw.set_missing(&completed.entry_path, false, &mut events, &mut effects);
+    }
+  }
   if let Some(dw) = engine.dirs.get_mut(dir_id) {
     dw.apply_live_stat(
       &completed.entry_path,
@@ -446,6 +475,20 @@ fn handle_entry_stat_completed(
   }
   engine.dispatch_queue.extend(events);
   engine.apply_effects(effects);
+  if is_missing {
+    if engine
+      .dirs
+      .values()
+      .any(|dw| dw.exists && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path())))
+    {
+      engine.sweep_missing_ancestors(&norm);
+    }
+  } else if completed.flags.explicit_remove
+    && is_present_dir
+    && let Some(&replaced_dir_id) = engine.dir_by_path.get(&norm)
+  {
+    engine.recover_directory(replaced_dir_id, current_time());
+  }
   if recheck {
     engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path, next_flags);
   }
