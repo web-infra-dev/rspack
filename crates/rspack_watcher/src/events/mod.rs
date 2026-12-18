@@ -60,12 +60,7 @@ enum ClassifiedEvent {
   },
 }
 
-/// Processes a single file system event directly against `WatcherManager`'s
-/// `DirectoryWatcher` graph.
-///
-/// Hot-path guarantee: on live file edits (`lstat` succeeds), performs ZERO
-/// ancestor `lstat` calls and updates only the direct owning `DirectoryWatcher`
-/// plus in-memory parent context links.
+/// Processes a single file system event directly against `WatcherManager`'s `DirGraph`.
 #[inline(never)]
 pub(crate) async fn process_watch_event(
   manager: &Arc<WatcherManager>,
@@ -82,12 +77,13 @@ pub(crate) async fn process_watch_event(
     let EventOrigin::Disk { appeared } = origin else {
       return None;
     };
-    if !manager.follow_symlinks
-      || (!appeared && kind != FsEventKind::Remove)
-      || !manager
-        .get(path)
-        .is_some_and(|dw| dw.entry_subscribers().aliased_files().next().is_some())
-    {
+    let has_aliased = manager.follow_symlinks && (appeared || kind == FsEventKind::Remove) && {
+      let graph = manager.lock_graph();
+      graph
+        .get_dir(path)
+        .is_some_and(|dw| dw.aliased_files(&graph.subs).next().is_some())
+    };
+    if !has_aliased {
       return None;
     }
     let target = EventTarget::new(path);
@@ -131,7 +127,7 @@ pub(crate) async fn process_watch_event(
 
   match origin {
     EventOrigin::Disk { .. } => {
-      let aliases = manager.links.aliases(path);
+      let aliases = manager.symlink_file_aliases(path);
       if aliases.is_empty() {
         return primary;
       }
@@ -237,12 +233,15 @@ async fn process_accepted_event(
   if kind == FsEventKind::Remove
     && matches!(origin, EventOrigin::Disk { .. })
     && manager.follow_symlinks
-    && manager.directories.get(&target.norm).is_some_and(|dw| {
-      dw.logical_directories()
-        .iter()
-        .any(|logical| logical.normalized_dir() != target.norm)
-        || dw.entry_subscribers().aliased_files().next().is_some()
-    })
+    && {
+      let graph = manager.lock_graph();
+      graph.get_dir(&target.norm).is_some_and(|dw| {
+        dw.logical_directories(&graph.subs)
+          .iter()
+          .any(|logical| logical.normalized_dir() != target.norm)
+          || dw.aliased_files(&graph.subs).next().is_some()
+      })
+    }
   {
     invalidate_removed_directory(&target, event_source);
   }
@@ -279,7 +278,9 @@ async fn process_accepted_event(
       entry,
       file_link,
     } => {
-      manager.clear_swept_absent_ancestors(&target.norm);
+      manager
+        .lock_graph()
+        .clear_swept_absent_ancestors(&target.norm);
       (kind, replaced_on_disk, entry, file_link)
     }
   };
@@ -287,23 +288,19 @@ async fn process_accepted_event(
   if manager.follow_symlinks
     && !matches!(origin, EventOrigin::Scan | EventOrigin::Linked(_))
     && let Some(owner) = target.owner.as_ref()
-    && manager
-      .directories
-      .get(owner)
-      .is_some_and(|dw| dw.nested_watching && (entry.is_symlink || dw.links.is_some()))
   {
-    let parent = manager.directories.get_mut(owner).and_then(|mut dw| {
-      if !dw.nested_watching {
-        return None;
+    let parent_watch_dir = {
+      let mut graph = manager.lock_graph();
+      if let Some(owner_id) = graph.get_dir_id(owner)
+        && graph.dirs[owner_id].nested_watching
+        && (entry.is_symlink || !graph.dirs[owner_id].symlink_file_targets.is_empty())
+      {
+        graph.update_symlink_file_target(owner_id, path, entry.is_symlink, file_link)
+      } else {
+        None
       }
-      let parent = file_link
-        .as_ref()
-        .and_then(FileLink::watched_target)
-        .and_then(owner_path);
-      dw.update_link(&manager.links, path, entry.is_symlink, file_link);
-      parent
-    });
-    if let (Some(event_source), Some(dir)) = (event_source, parent) {
+    };
+    if let (Some(event_source), Some(dir)) = (event_source, parent_watch_dir) {
       event_source
         .lock()
         .expect("lock event source")
@@ -314,16 +311,18 @@ async fn process_accepted_event(
     clear_replaced_entry(manager, &target, matches!(origin, EventOrigin::Scan));
   }
 
-  let retargeted = if (entry.is_symlink || appeared || replaced_on_disk)
+  let needs_refresh = (entry.is_symlink || appeared || replaced_on_disk)
     && matches!(origin, EventOrigin::Disk { .. } | EventOrigin::Injected)
-    && let Some(owner) = &manager.file_link_owner
-    && let Some(dir) = &target.owner
-    && (manager
-      .get(dir)
-      .is_some_and(|dw| dw.entry_subscribers().has_explicit_file(path))
-      || manager.directories.contains_key(&target.norm)
-      || manager.has_descendant_dw(&target.norm))
-  {
+    && manager.file_link_owner.is_some()
+    && target.owner.as_ref().is_some_and(|dir| {
+      let graph = manager.lock_graph();
+      graph
+        .get_dir(dir)
+        .is_some_and(|dw| dw.has_explicit_file(&graph.subs, path))
+        || graph.contains_dir(&target.norm)
+        || graph.has_descendant_dir(&target.norm)
+    });
+  let retargeted = if needs_refresh && let Some(owner) = &manager.file_link_owner {
     let (done, result) = tokio::sync::oneshot::channel();
     let op = crate::actor::ActorMsg::RefreshFileLink {
       path: path.clone(),
@@ -399,17 +398,17 @@ async fn classify_event(
   origin: EventOrigin,
   initial_missing: bool,
 ) -> ClassifiedEvent {
-  let (is_watched_entry, resolve_context_file_link) = target
-    .owner
-    .as_ref()
-    .and_then(|owner| manager.directories.get(owner))
-    .map_or((false, false), |dw| {
-      (
-        dw.entry_subscribers().has_file_or_missing(target.path),
-        manager.follow_symlinks
-          && !matches!(origin, EventOrigin::Scan | EventOrigin::Linked(_))
-          && dw.nested_watching,
-      )
+  let (is_watched_entry, resolve_context_file_link) =
+    target.owner.as_ref().map_or((false, false), |owner| {
+      let graph = manager.lock_graph();
+      graph.get_dir(owner).map_or((false, false), |dw| {
+        (
+          dw.has_entry_sub(&graph.subs, target.path),
+          graph.follow_symlinks
+            && !matches!(origin, EventOrigin::Scan | EventOrigin::Linked(_))
+            && dw.nested_watching,
+        )
+      })
     });
   let outcome = stat_entry(
     EntryStatRequest {
@@ -432,13 +431,12 @@ async fn classify_event(
       birthtime,
       file_link,
     } => {
-      let dangling_explicit_dir = initial_missing
-        && is_symlink
-        && !effective_dir
-        && manager
-          .directories
-          .get(&target.norm)
-          .is_some_and(|dw| dw.has_explicit_directory_sub());
+      let dangling_explicit_dir = initial_missing && is_symlink && !effective_dir && {
+        let graph = manager.lock_graph();
+        graph
+          .get_dir(&target.norm)
+          .is_some_and(|dw| dw.has_explicit_directory_sub(&graph.subs))
+      };
       if dangling_explicit_dir {
         return ClassifiedEvent::Remove;
       }
@@ -462,7 +460,12 @@ fn clear_replaced_entry(manager: &WatcherManager, target: &EventTarget<'_>, is_s
   let Some(owner_dir) = &target.owner else {
     return;
   };
-  manager.update_watcher(owner_dir, |dw| {
+  let mut graph = manager.lock_graph();
+  let Some(owner_id) = graph.get_dir_id(owner_dir) else {
+    return;
+  };
+  {
+    let dw = &mut graph.dirs[owner_id];
     if is_scan {
       dw.clear_file(target.path, FileRecord::clear_absent);
     } else {
@@ -471,19 +474,28 @@ fn clear_replaced_entry(manager: &WatcherManager, target: &EventTarget<'_>, is_s
         rec.reported = ReportedBaseline::Unknown;
       });
     }
-  });
+  }
+  graph.teardown_if_unreferenced(owner_id);
 }
 
 fn is_relevant_disk_event(manager: &WatcherManager, target: &EventTarget<'_>) -> bool {
-  if !manager.absent_dws.is_empty() || manager.directories.contains_key(&target.norm) {
+  let graph = manager.lock_graph();
+  if !graph.absent_dirs.is_empty()
+    || graph.get_dir(&target.norm).is_some_and(|dw| {
+      dw.is_active_directory(&graph.subs)
+        || dw.has_missing_dir_sub(&graph.subs)
+        || dw.has_any_entry_subscriber(&graph.subs)
+        || dw.parent_guard.is_some()
+    })
+  {
     return true;
   }
   if let Some(owner_dir) = target.owner.as_ref()
-    && let Some(dw) = manager.directories.get(owner_dir)
+    && let Some(dw) = graph.get_dir(owner_dir)
     && (dw.nested_watching
-      || dw.entry_subscribers().has_file_or_missing(target.path)
-      || dw.has_parent_watch_target(&target.norm)
-      || dw.directories.contains(&target.norm)
+      || dw.has_entry_sub(&graph.subs, target.path)
+      || dw.has_parent_guard_for(&graph.subs, &target.norm)
+      || dw.directories.contains_key(&target.norm)
       || dw.files.contains_key(target.path)
       || !dw.scan().is_initial())
   {
@@ -491,22 +503,20 @@ fn is_relevant_disk_event(manager: &WatcherManager, target: &EventTarget<'_>) ->
   }
   for ancestor_path in target.path.ancestors().skip(1) {
     let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
-    if manager
-      .directories
-      .get(&ancestor)
-      .is_some_and(|dw| dw.is_active_directory())
+    if graph
+      .get_dir(&ancestor)
+      .is_some_and(|dw| dw.is_active_directory(&graph.subs) || dw.has_missing_dir_sub(&graph.subs))
     {
       return true;
     }
     if let Some(ancestor_owner) = owner_path(&ancestor)
-      && manager
-        .directories
-        .get(&ancestor_owner)
-        .is_some_and(|dw| dw.entry_subscribers().has_missing(&ancestor))
+      && graph
+        .get_dir(&ancestor_owner)
+        .is_some_and(|dw| dw.has_missing(&graph.subs, &ancestor))
     {
       return true;
     }
   }
-  // Allow moves/removals of an unwatched ancestor directory containing a DW in O(1).
-  manager.has_descendant_dw(&target.norm)
+  // Allow moves/removals of an unwatched ancestor directory containing a DirNode in O(1).
+  graph.has_descendant_dir(&target.norm)
 }

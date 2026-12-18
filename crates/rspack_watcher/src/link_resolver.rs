@@ -25,13 +25,6 @@ impl FileLink {
       *self = Self::Ignored(target.clone());
     }
   }
-
-  pub(crate) fn watched_target(&self) -> Option<&InternedPath> {
-    match self {
-      Self::Resolved(path) => Some(path),
-      Self::Ignored(_) => None,
-    }
-  }
 }
 
 /// Resolves logical paths through symlinks into `[real_target, ...hops]`,

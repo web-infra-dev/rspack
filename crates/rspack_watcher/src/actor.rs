@@ -534,15 +534,12 @@ impl ControlRunner {
     // A successful disk sync covers all subscriptions, including earlier failed refreshes.
     for (_, pending) in self.pending_file_links.drain() {
       delta.dangling_links.extend(pending.dangling_links);
-      delta
-        .dirs_to_scan
-        .extend(pending.dirs_to_scan.into_iter().filter(|dir| {
-          self
-            .state
-            .manager
-            .get(dir)
-            .is_some_and(|dw| dw.scan().needs_initial_scan())
-        }));
+      delta.dirs_to_scan.extend(
+        pending
+          .dirs_to_scan
+          .into_iter()
+          .filter(|dir| self.state.manager.needs_initial_scan(dir)),
+      );
     }
     for event in delta.attach_events {
       let _ = self.event_tx.send(EventWork::Attached(event));
@@ -604,7 +601,7 @@ impl ControlRunner {
       };
       let mut watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
       let external = if self.state.manager.follow_symlinks {
-        self.state.manager.links.watch_dirs()
+        self.state.manager.symlink_file_watch_dirs()
       } else {
         Default::default()
       };

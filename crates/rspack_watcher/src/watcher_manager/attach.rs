@@ -1,11 +1,11 @@
 use std::time::SystemTime;
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathMap};
 
 use super::{DirAttachOutcome, FileAttachOutcome, WatcherManager};
 use crate::{
   EventBatch,
-  directory_watcher::{DirectoryWatcher, NestedAttachPlan, WatcherSubKind},
+  graph::{DirGraph, DirNode, ExternalEntryKind, NestedAttachPlan, SubConsumer, SubId},
   paths::{LogicalPath, TargetRef, normalize_dir_path, os_dir_path, owner_path},
   scan::ScanMode,
   time::{disk_mtime, probe_directory},
@@ -28,7 +28,7 @@ impl WarmDirAttach {
 }
 
 fn plan_warm_dir_attach(
-  dw: &mut DirectoryWatcher,
+  dw: &mut DirNode,
   turned_nested: bool,
   follow_symlinks: bool,
   start_time: u64,
@@ -59,24 +59,34 @@ impl WatcherManager {
   pub(crate) fn attach_file(
     &self,
     target: TargetRef<'_>,
-    kind: WatcherSubKind,
+    kind: ExternalEntryKind,
     logical_path: &LogicalPath,
     start_time: u64,
   ) -> Option<FileAttachOutcome> {
     let target_path = target.as_interned();
     let dir = owner_path(target_path)?;
-    self.clear_swept_absent_ancestors(&dir);
-    let mut dw = self.watcher_mut(&dir);
-    dw.entry_subscribers_mut()
-      .add(target, kind, logical_path, start_time);
+    let mut graph = self.lock_graph();
+    graph.clear_swept_absent_ancestors(&dir);
+    let (dir_id, sub_id) = graph.add_entry_sub(
+      &dir,
+      target_path.clone(),
+      start_time,
+      SubConsumer::ExternalEntry {
+        kind,
+        logical: logical_path.clone(),
+      },
+    );
+    let DirGraph { dirs, subs, .. } = &mut *graph;
+    let dw = &mut dirs[dir_id];
     if dw.scan().is_scanning() {
       let mode = ScanMode::from_initial(dw.scan().is_initial());
       dw.scan_mut().request_again(mode);
     }
     let needs_initial_scan = dw.scan().needs_initial_scan();
-    let event_kind = dw.check_target_on_attach(target, kind, logical_path, start_time);
+    let event_kind = dw.check_target_on_attach(subs, target_path, kind, logical_path, start_time);
     Some(FileAttachOutcome {
       dir,
+      sub_id,
       needs_initial_scan,
       event_kind,
     })
@@ -91,22 +101,32 @@ impl WatcherManager {
     let norm_target = target_dir.normalized_dir();
     let os_path = os_dir_path(norm_target.as_interned());
     let (is_dir, is_symlink, dir_mtime) = probe_directory(&os_path);
+    let mut graph = self.lock_graph();
     let parent_has_missing =
-      self.parent_has_missing_sub_for_logical(norm_target.as_ref(), logical_dir);
+      graph.parent_has_missing_sub_for_logical(norm_target.as_ref(), logical_dir);
     let norm = norm_target.into_interned();
-
+    let (dir_id, sub_id, turned_nested) = graph.add_dir_sub(
+      &norm,
+      start_time,
+      u32::MAX,
+      SubConsumer::ExternalDir {
+        logical: logical_dir.clone(),
+      },
+      Some((is_dir, is_symlink)),
+    );
     let attach = {
-      let mut dw = self.watcher_mut(&norm);
-      dw.dir_subscribers_mut().add(logical_dir, start_time);
-      let turned_nested = dw.set_nested_watching(true);
+      let dw = &mut graph.dirs[dir_id];
       if dw.scan().is_initial() || is_dir {
         dw.mark_exists_on_disk(is_dir);
+      }
+      if is_dir {
+        dw.is_symlink_dir = is_symlink;
       }
       if dw.scan().is_initial() {
         WarmDirAttach::initial()
       } else {
         plan_warm_dir_attach(
-          &mut dw,
+          dw,
           turned_nested,
           self.follow_symlinks,
           start_time,
@@ -117,21 +137,47 @@ impl WatcherManager {
     };
 
     if is_dir {
-      self.absent_dws.remove(&norm);
-      self.clear_swept_absent_ancestors(&norm);
-      if is_symlink {
-        self.attach_symlink_parent_watch(&norm, false);
+      graph.absent_dirs.remove(&dir_id);
+      graph.clear_swept_absent_ancestors(&norm);
+      if is_symlink && !self.follow_symlinks {
+        graph.attach_parent_guard(dir_id, false);
+      } else {
+        let mut closed = Vec::new();
+        graph.maybe_release_parent_guard(dir_id, &mut closed);
+        graph.close_subs(closed);
       }
     } else {
-      self.absent_dws.insert(norm.clone());
+      graph.absent_dirs.insert(dir_id);
+      graph.attach_parent_guard(dir_id, true);
     }
 
     DirAttachOutcome {
       norm,
+      sub_id,
       needs_initial_scan: attach.needs_scan,
       events: attach.events,
       nested_subdirs: attach.nested_subdirs,
     }
+  }
+
+  pub(crate) fn attach_missing_dir(
+    &self,
+    target_dir: TargetRef<'_>,
+    logical_dir: &LogicalPath,
+    start_time: u64,
+  ) -> SubId {
+    let norm = normalize_dir_path(target_dir.as_interned());
+    let mut graph = self.lock_graph();
+    let (_, sub_id, _) = graph.add_dir_sub(
+      &norm,
+      start_time,
+      0,
+      SubConsumer::MissingDir {
+        logical: logical_dir.clone(),
+      },
+      Some((true, false)),
+    );
+    sub_id
   }
 
   pub(crate) fn attach_existing_nested_subdirs(
@@ -140,44 +186,62 @@ impl WatcherManager {
     subdirs: Vec<InternedPath>,
     start_time: u64,
   ) -> (Vec<InternedPath>, EventBatch) {
+    let mut mtime_cache: InternedPathMap<Option<SystemTime>> = InternedPathMap::default();
+    if start_time > 1 {
+      let mut probe_list = Vec::new();
+      {
+        let graph = self.lock_graph();
+        let mut stack = subdirs.clone();
+        while let Some(dir) = stack.pop() {
+          if let Some(dw) = graph.get_dir(&dir)
+            && !dw.scan().is_initial()
+            && dw.exists_on_disk
+          {
+            probe_list.push(dir);
+            if !self.follow_symlinks {
+              stack.extend(dw.nested_child_dirs());
+            }
+          }
+        }
+      }
+      for dir in probe_list {
+        mtime_cache.insert(dir.clone(), disk_mtime(&dir));
+      }
+    }
+
+    let mut graph = self.lock_graph();
+    let Some(root_parent_id) = graph.get_dir_id(parent) else {
+      return (Vec::new(), Vec::new());
+    };
     let mut dirs_to_scan = Vec::new();
     let mut events = Vec::new();
-    let mut worklist = vec![(parent.clone(), subdirs)];
+    let mut worklist = vec![(root_parent_id, subdirs)];
 
-    while let Some((p, children)) = worklist.pop() {
+    while let Some((parent_id, children)) = worklist.pop() {
       for child_dir in children {
-        let child_mtime = (start_time > 1
-          && self
-            .directories
-            .get(&child_dir)
-            .is_some_and(|dw| !dw.scan().is_initial() && dw.exists_on_disk))
-        .then(|| disk_mtime(&child_dir))
-        .flatten();
-        let attach = {
-          let mut child = self.watcher_mut(&child_dir);
-          let was_initial = child.scan().is_initial();
-          let prev_exists = child.exists_on_disk;
-          let turned_nested = child.attach_parent_context(p.clone());
-          if was_initial || !prev_exists {
-            WarmDirAttach::initial()
-          } else {
-            plan_warm_dir_attach(
-              &mut child,
-              turned_nested,
-              self.follow_symlinks,
-              start_time,
-              false,
-              child_mtime,
-            )
-          }
+        let Some((child_id, was_initial, prev_exists, turned_nested)) =
+          graph.attach_nested_child(parent_id, &child_dir, start_time)
+        else {
+          continue;
         };
-        self.absent_dws.remove(&child_dir);
-        self.clear_swept_absent_ancestors(&child_dir);
+        let child_mtime = mtime_cache.get(&child_dir).copied().flatten();
+        let attach = if was_initial || !prev_exists {
+          WarmDirAttach::initial()
+        } else {
+          plan_warm_dir_attach(
+            &mut graph.dirs[child_id],
+            turned_nested,
+            self.follow_symlinks,
+            start_time,
+            false,
+            child_mtime,
+          )
+        };
         events.extend(attach.events);
         if attach.needs_scan {
           dirs_to_scan.push(child_dir);
         } else if !attach.nested_subdirs.is_empty() {
-          worklist.push((child_dir, attach.nested_subdirs));
+          worklist.push((child_id, attach.nested_subdirs));
         }
       }
     }
@@ -185,31 +249,7 @@ impl WatcherManager {
     (dirs_to_scan, events)
   }
 
-  pub(crate) fn attach_symlink_parent_watch(
-    &self,
-    norm: &InternedPath,
-    require_explicit: bool,
-  ) -> bool {
-    let Some(parent) = owner_path(norm) else {
-      return true;
-    };
-    self
-      .watcher_mut(&parent)
-      .add_parent_watch_target(norm.clone());
-    let attached = !self.is_closed()
-      && self.directories.get_mut(norm).is_some_and(|mut dw| {
-        if require_explicit && !dw.has_explicit_directory_sub() {
-          return false;
-        }
-        dw.mark_watching_parent();
-        true
-      });
-    if !attached && require_explicit {
-      self.detach_parent_watch(norm);
-    }
-    attached
-  }
-
+  #[cfg(feature = "testing")]
   pub(crate) fn record_discovered_directory(
     &self,
     dir: &InternedPath,
@@ -224,36 +264,22 @@ impl WatcherManager {
     let Some(parent) = owner_path(&norm) else {
       return false;
     };
-    let added = {
-      let Some(mut parent_dw) = self.directories.get_mut(&parent) else {
-        return false;
-      };
+    let mut graph = self.lock_graph();
+    let Some(parent_id) = graph.get_dir_id(&parent) else {
+      return false;
+    };
+    let has_entry_sub = {
+      let DirGraph { dirs, subs, .. } = &mut *graph;
+      let parent_dw = &mut dirs[parent_id];
       if !parent_dw.nested_watching {
         return false;
       }
-      let added = parent_dw.set_directory(&norm, birthtime, mtime, initial);
-      parent_dw.scan_mut().record_live_update(&norm);
-      added
+      parent_dw.has_entry_sub(subs, &norm)
     };
-    if self.is_closed() {
-      return false;
-    }
-    {
-      self
-        .watcher_mut(&norm)
-        .attach_parent_context(parent.clone());
-    }
-    let parent_still_valid = !self.is_closed()
-      && self
-        .directories
-        .get(&parent)
-        .is_some_and(|dw| dw.nested_watching && dw.directories.contains(&norm));
-    if !parent_still_valid {
-      self.unsubscribe_parents(vec![norm]);
-      return false;
-    }
-    self.absent_dws.remove(&norm);
-    self.clear_swept_absent_ancestors(&norm);
+    let added =
+      graph.dirs[parent_id].set_directory(&norm, birthtime, mtime, initial, has_entry_sub);
+    graph.dirs[parent_id].scan_mut().record_live_update(&norm);
+    graph.attach_nested_child(parent_id, &norm, 0);
     added
   }
 }

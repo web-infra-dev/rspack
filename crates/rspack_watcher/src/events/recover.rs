@@ -8,6 +8,7 @@ use super::associations::{
 use crate::{
   EventBatch, FsEvent, FsEventKind,
   event_source::SharedEventSource,
+  graph::DirGraph,
   paths::{normalize_dir_path, os_dir_path, owner_path},
   scan::{DirWatchHook, scan_directory_tree},
   time::metadata_mtime,
@@ -33,12 +34,12 @@ impl RecoveryAccumulator {
   fn record_reappeared_entries(&mut self, manager: &WatcherManager, scanned: EventBatch) {
     for ev in scanned {
       let ev_kind = if ev.kind == FsEventKind::Change
-        && owner_path(&ev.path)
-          .and_then(|owner_dir| manager.directories.get(&owner_dir))
-          .is_some_and(|dw| {
-            dw.entry_subscribers().has_missing(&ev.path)
-              && !dw.entry_subscribers().has_file(&ev.path)
-          }) {
+        && owner_path(&ev.path).is_some_and(|owner_dir| {
+          let graph = manager.lock_graph();
+          graph.get_dir(&owner_dir).is_some_and(|dw| {
+            dw.has_missing(&graph.subs, &ev.path) && !dw.has_file(&graph.subs, &ev.path)
+          })
+        }) {
         FsEventKind::Create
       } else {
         ev.kind
@@ -72,24 +73,29 @@ pub(super) async fn scan_new_subdir(
 
 /// Recover any absent explicit directories at or below `norm` (e.g. parent
 /// directory moved back into place, or explicit directory symlink appeared).
-/// O(1) when `absent_dws` is empty. Returns whether `norm` itself was attempted.
+/// O(1) when `absent_dirs` is empty. Returns whether `norm` itself was attempted.
 pub(super) async fn recover_absent_explicit_dirs(
   manager: &Arc<WatcherManager>,
   norm: &InternedPath,
   event_source: Option<&SharedEventSource>,
   acc: &mut RecoveryAccumulator,
 ) -> bool {
-  if manager.absent_dws.is_empty() {
-    return false;
-  }
-  let recovered_dirs: Vec<InternedPath> = manager
-    .absent_dws
-    .iter()
-    .filter(|entry| {
-      let candidate = entry.key();
-      (*candidate == *norm || candidate.starts_with(norm)) && os_dir_path(candidate).is_dir()
-    })
-    .map(|entry| entry.key().clone())
+  let candidates: Vec<InternedPath> = {
+    let graph = manager.lock_graph();
+    if graph.absent_dirs.is_empty() {
+      return false;
+    }
+    graph
+      .absent_dirs
+      .iter()
+      .filter_map(|&id| graph.dirs.get(id))
+      .map(|dw| dw.path.clone())
+      .filter(|candidate| candidate == norm || candidate.starts_with(norm))
+      .collect()
+  };
+  let recovered_dirs: Vec<InternedPath> = candidates
+    .into_iter()
+    .filter(|candidate| os_dir_path(candidate).is_dir())
     .collect();
   let mut attempted_self = false;
   for dir in recovered_dirs {
@@ -116,12 +122,18 @@ pub(super) async fn recover_unreadable_directory(
   event_source: Option<&SharedEventSource>,
   acc: &mut RecoveryAccumulator,
 ) {
-  let Some(is_nested) = manager
-    .directories
-    .get(norm)
-    .filter(|dw| !dw.exists_on_disk && (dw.nested_watching || dw.has_any_subscriber()))
-    .map(|dw| dw.nested_watching)
-  else {
+  let Some(is_nested) = ({
+    let graph = manager.lock_graph();
+    graph
+      .get_dir(norm)
+      .filter(|dw| {
+        !dw.exists_on_disk
+          && (dw.nested_watching
+            || dw.has_explicit_directory_sub(&graph.subs)
+            || dw.has_any_entry_subscriber(&graph.subs))
+      })
+      .map(|dw| dw.nested_watching)
+  }) else {
     return;
   };
   let watch_hook = event_source.map(|es| es.as_ref() as &dyn DirWatchHook);
@@ -134,43 +146,55 @@ pub(super) async fn recover_unreadable_directory(
 }
 
 fn reattach_absent_explicit_dir(manager: &WatcherManager, dir: &InternedPath) -> bool {
-  let still_explicit = manager
-    .directories
-    .get(dir)
-    .is_some_and(|dw| dw.has_explicit_directory_sub());
-  if !still_explicit {
-    return false;
-  }
-  manager.absent_dws.remove(dir);
   let dir_lstat = std::fs::symlink_metadata(os_dir_path(dir).as_ref()).ok();
   let dir_is_symlink = dir_lstat
     .as_ref()
     .is_some_and(|meta| meta.file_type().is_symlink());
-  let mut linked_parent = None;
+
+  let mut graph = manager.lock_graph();
+  let Some(dir_id) = graph.get_dir_id(dir) else {
+    return false;
+  };
+  if !graph.dirs[dir_id].has_explicit_directory_sub(&graph.subs) {
+    return false;
+  }
+  graph.absent_dirs.remove(&dir_id);
+  let mut linked_parent = false;
   if !dir_is_symlink
     && let Some(parent) = owner_path(dir)
-    && let Some(mut parent_dw) = manager.directories.get_mut(&parent)
-    && parent_dw.nested_watching
+    && let Some(parent_id) = graph.get_dir_id(&parent)
+    && graph.dirs[parent_id].nested_watching
   {
     let birthtime = dir_lstat
       .as_ref()
       .and_then(|meta| meta.created().or_else(|_| meta.modified()).ok())
       .unwrap_or(UNIX_EPOCH);
     let mtime = dir_lstat.as_ref().and_then(metadata_mtime);
-    parent_dw.set_directory(dir, birthtime, mtime, false);
-    parent_dw.scan_mut().record_live_update(dir);
-    linked_parent = Some(parent);
+    let has_entry_sub = {
+      let DirGraph { dirs, subs, .. } = &*graph;
+      dirs[parent_id].has_entry_sub(subs, dir)
+    };
+    graph.dirs[parent_id].set_directory(dir, birthtime, mtime, false, has_entry_sub);
+    graph.dirs[parent_id].scan_mut().record_live_update(dir);
+    graph.attach_nested_child(parent_id, dir, 0);
+    linked_parent = true;
   }
-  if let Some(mut dw) = manager.directories.get_mut(dir) {
-    if let Some(parent) = linked_parent {
-      dw.attach_parent_context(parent);
-    } else {
+  if let Some(dw) = graph.dirs.get_mut(dir_id) {
+    if !linked_parent {
       dw.mark_exists_on_disk(true);
     }
+    dw.is_symlink_dir = dir_is_symlink;
   } else {
     return false;
   }
-  !(dir_is_symlink && !manager.attach_symlink_parent_watch(dir, true))
+  if dir_is_symlink && !graph.follow_symlinks {
+    graph.attach_parent_guard(dir_id, false);
+  } else {
+    let mut closed = Vec::new();
+    graph.maybe_release_parent_guard(dir_id, &mut closed);
+    graph.close_subs(closed);
+  }
+  true
 }
 
 /// If a directory moved or appeared into place, recover watched non-nested
@@ -183,38 +207,53 @@ pub(super) async fn recover_reappeared_subtrees(
   event_source: Option<&SharedEventSource>,
   acc: &mut RecoveryAccumulator,
 ) {
-  let aliased_parent = manager.follow_symlinks
-    && manager
-      .directories
-      .get(norm)
-      .is_some_and(|dw| dw.entry_subscribers().aliased_files().next().is_some());
-  // Keep the old snapshot for removals. A replacement can preserve a file's
-  // mtime, in which case the scan records neither a removal nor a change.
+  let (aliased_parent, candidate_dirs, nested_candidates) = {
+    let graph = manager.lock_graph();
+    let aliased_parent = graph.follow_symlinks
+      && graph
+        .get_dir(norm)
+        .is_some_and(|dw| dw.aliased_files(&graph.subs).next().is_some());
+    let candidate_dirs: Vec<InternedPath> = graph
+      .dirs
+      .values()
+      .filter(|dw| {
+        !dw.nested_watching
+          && (dw.has_explicit_directory_sub(&graph.subs)
+            || dw.has_any_entry_subscriber(&graph.subs))
+          && (dw.path == *norm || dw.path.starts_with(norm))
+      })
+      .map(|dw| dw.path.clone())
+      .collect();
+    let nested_candidates: Vec<InternedPath> = if already_scanned_new_subdir {
+      Vec::new()
+    } else {
+      graph
+        .dirs
+        .values()
+        .filter(|dw| dw.nested_watching && (dw.path == *norm || dw.path.starts_with(norm)))
+        .map(|dw| dw.path.clone())
+        .collect()
+    };
+    (aliased_parent, candidate_dirs, nested_candidates)
+  };
+
   let recover_replaced_files = |scanned: &mut EventBatch, nested: bool| {
-    if aliased_parent
-      && replaced_on_disk
-      && let Some(dw) = manager.directories.get(norm)
+    if !aliased_parent || !replaced_on_disk {
+      return;
+    }
+    let graph = manager.lock_graph();
+    if let Some(dw) = graph.get_dir(norm)
       && dw.nested_watching == nested
     {
       let reported: InternedPathSet = scanned.iter().map(|ev| ev.path.clone()).collect();
-      for path in dw.entry_subscribers().aliased_files() {
+      for path in dw.aliased_files(&graph.subs) {
         if !reported.contains(path) && dw.files.get(path).is_some_and(|rec| rec.time.is_some()) {
           scanned.push(FsEvent::new(path.clone(), FsEventKind::Change));
         }
       }
     }
   };
-  let candidate_dirs: Vec<InternedPath> = manager
-    .directories
-    .iter()
-    .filter(|entry| {
-      let dw = entry.value();
-      !dw.nested_watching
-        && dw.has_any_subscriber()
-        && (dw.path == *norm || dw.path.starts_with(norm))
-    })
-    .map(|entry| entry.key().clone())
-    .collect();
+
   if !candidate_dirs.is_empty() {
     if aliased_parent
       && candidate_dirs.contains(norm)
@@ -226,21 +265,10 @@ pub(super) async fn recover_reappeared_subtrees(
     recover_replaced_files(&mut scanned, false);
     acc.record_reappeared_entries(manager, scanned);
   }
-  if !already_scanned_new_subdir {
-    let nested_candidates: Vec<InternedPath> = manager
-      .directories
-      .iter()
-      .filter(|entry| {
-        let dw = entry.value();
-        dw.nested_watching && (dw.path == *norm || dw.path.starts_with(norm))
-      })
-      .map(|entry| entry.key().clone())
-      .collect();
-    if !nested_candidates.is_empty() {
-      let watch_hook = event_source.map(|es| es.as_ref() as &dyn DirWatchHook);
-      let mut scanned = scan_directory_tree(manager, nested_candidates, false, watch_hook).await;
-      recover_replaced_files(&mut scanned, true);
-      acc.record_scanned(manager, scanned);
-    }
+  if !nested_candidates.is_empty() {
+    let watch_hook = event_source.map(|es| es.as_ref() as &dyn DirWatchHook);
+    let mut scanned = scan_directory_tree(manager, nested_candidates, false, watch_hook).await;
+    recover_replaced_files(&mut scanned, true);
+    acc.record_scanned(manager, scanned);
   }
 }

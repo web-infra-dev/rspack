@@ -6,7 +6,7 @@ use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 use super::WatcherManager;
 use crate::{
   TimeInfoEntries, TimeInfoEntry,
-  directory_watcher::DirectoryWatcher,
+  graph::{DirGraph, DirNode, ExternalEntryKind, SubConsumer},
   paths::{LogicalPath, normalize_dir_path, os_dir_path},
   time::{FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_safe_time},
 };
@@ -31,13 +31,17 @@ struct DirSummary {
   safe_time: u64,
 }
 
-/// Single-pass time-info snapshot over `DirectoryWatcher` instances.
-/// Acquires each shard once without nesting locks or performing per-file parent lookups.
+/// Single-pass time-info snapshot over `DirGraph`.
+/// Acquires the graph lock once for the in-memory scan before performing any disk probes.
 pub(super) fn collect_time_info_entries(
   manager: &WatcherManager,
 ) -> (TimeInfoEntries, TimeInfoEntries) {
-  let mut collector = TimeInfoCollector::new(manager.directories.len());
-  collector.scan_watchers(manager);
+  let mut collector = {
+    let graph = manager.lock_graph();
+    let mut collector = TimeInfoCollector::new(graph.dirs.len());
+    collector.scan_watchers(&graph);
+    collector
+  };
   collector.stat_untracked_files();
   collector.probe_absent_dirs();
   collector.emit_existence_entries(manager.follow_symlinks);
@@ -70,25 +74,51 @@ impl TimeInfoCollector {
     }
   }
 
-  fn scan_watchers(&mut self, manager: &WatcherManager) {
-    for entry in manager.directories.iter() {
-      self.scan_directory_watcher(entry.value(), manager.follow_symlinks);
+  fn scan_watchers(&mut self, graph: &DirGraph) {
+    for dw in graph.dirs.values() {
+      self.scan_dir_node(dw, graph);
     }
   }
 
-  fn scan_directory_watcher(&mut self, dw: &DirectoryWatcher, follow_symlinks: bool) {
+  fn scan_dir_node(&mut self, dw: &DirNode, graph: &DirGraph) {
+    if dw.is_guard_only(&graph.subs) {
+      for (entry_path, sub_ids) in &dw.entry_subs {
+        let is_non_followed_symlink_child = sub_ids.iter().any(|&id| {
+          graph.subs.get(id).is_some_and(|s| {
+            !s.closed
+              && matches!(
+                s.consumer,
+                SubConsumer::ParentGuard { child_dir }
+                  if !graph.follow_symlinks
+                    && graph.dirs.get(child_dir).is_some_and(|c| c.is_symlink_dir)
+              )
+          })
+        });
+        if is_non_followed_symlink_child
+          && let Some(rec) = dw.files.get(entry_path)
+          && let Some(ft) = rec.time
+        {
+          self.file_timestamps.push((
+            entry_path.as_str().to_owned(),
+            ft.narrowed().to_time_info_entry(),
+          ));
+        }
+      }
+      return;
+    }
+
     let mut local_safe_time = dw.latest_directory_event_time();
     let exported_files = self.export_recorded_files(dw, &mut local_safe_time);
-    self.collect_unexported_subscribers(dw, &exported_files);
+    self.collect_unexported_subscribers(dw, graph, &exported_files);
 
     if !dw.nested_watching {
-      self.non_nested_dirs.extend(dw.directories.iter().cloned());
+      self.non_nested_dirs.extend(dw.directories.keys().cloned());
     }
     if local_safe_time > 0 {
       self.dw_safe_times.push((dw.path.clone(), local_safe_time));
     }
-    if dw.is_active_directory() {
-      let summary = build_dir_summary(dw, local_safe_time, follow_symlinks);
+    if dw.is_active_directory(&graph.subs) {
+      let summary = build_dir_summary(dw, graph, local_safe_time);
       if summary.disk_state == DirDiskState::Absent {
         self.has_absent_dir = true;
       }
@@ -96,11 +126,7 @@ impl TimeInfoCollector {
     }
   }
 
-  fn export_recorded_files(
-    &mut self,
-    dw: &DirectoryWatcher,
-    local_safe_time: &mut u64,
-  ) -> InternedPathSet {
+  fn export_recorded_files(&mut self, dw: &DirNode, local_safe_time: &mut u64) -> InternedPathSet {
     let mut exported = InternedPathSet::default();
     for (path, rec) in &dw.files {
       if let Some(ft) = rec.time {
@@ -117,16 +143,31 @@ impl TimeInfoCollector {
 
   fn collect_unexported_subscribers(
     &mut self,
-    dw: &DirectoryWatcher,
+    dw: &DirNode,
+    graph: &DirGraph,
     exported_files: &InternedPathSet,
   ) {
-    for (target, entry_subs) in dw.entry_subscribers().iter() {
-      let path = target.as_interned();
+    for (path, sub_ids) in &dw.entry_subs {
       if exported_files.contains(path) {
         continue;
       }
-      let has_file = entry_subs.has_file();
-      let has_missing = entry_subs.has_missing();
+      let mut has_file = false;
+      let mut has_missing = false;
+      for &id in sub_ids {
+        let Some(sub) = graph.subs.get(id) else {
+          continue;
+        };
+        if sub.closed {
+          continue;
+        }
+        if let SubConsumer::ExternalEntry { kind, .. } = sub.consumer {
+          if kind == ExternalEntryKind::Missing {
+            has_missing = true;
+          } else {
+            has_file = true;
+          }
+        }
+      }
       if !has_file && !has_missing {
         continue;
       }
@@ -277,25 +318,21 @@ impl TimeInfoCollector {
   }
 }
 
-fn is_known_subdir_entry(dw: &DirectoryWatcher, path: &InternedPath) -> bool {
+fn is_known_subdir_entry(dw: &DirNode, path: &InternedPath) -> bool {
   let norm = normalize_dir_path(path);
-  dw.directories.contains(&norm)
+  dw.directories.contains_key(&norm)
     || dw
       .files
       .get(path)
       .is_some_and(|rec| matches!(rec.reported, ReportedBaseline::Directory(_)))
 }
 
-fn build_dir_summary(
-  dw: &DirectoryWatcher,
-  local_safe_time: u64,
-  follow_symlinks: bool,
-) -> DirSummary {
-  let mut logical_dirs = dw.logical_directories();
-  if follow_symlinks {
+fn build_dir_summary(dw: &DirNode, graph: &DirGraph, local_safe_time: u64) -> DirSummary {
+  let mut logical_dirs = dw.logical_directories(&graph.subs);
+  if graph.follow_symlinks {
     logical_dirs.retain(|logical| logical.normalized_dir() == dw.path);
   }
-  if (dw.parent_context.is_some() || logical_dirs.is_empty())
+  if (dw.has_nested_parent(&graph.subs) || logical_dirs.is_empty())
     && !logical_dirs
       .iter()
       .any(|logical| logical.as_interned() == &dw.path)

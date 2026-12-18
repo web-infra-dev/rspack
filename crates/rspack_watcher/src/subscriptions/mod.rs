@@ -10,32 +10,24 @@ use std::{
 use rspack_error::Result;
 use rspack_paths::InternedPath;
 use rspack_util::time::system_time_to_millis;
+use smallvec::SmallVec;
 use tracker::SubscriptionTracker;
 pub(crate) use tracker::SubscriptionView;
 use update::UpdateBatch;
 
 use crate::{
   FsEvent,
-  directory_watcher::WatcherSubKind,
+  graph::{ExternalEntryKind, SubId},
   paths::{LogicalPath, LogicalPathMap, TargetPath, TargetRef},
   watcher_manager::WatcherManager,
 };
 
 /// Logical entry subscription kind (`files` vs `missing`), excluding internal
-/// `DirectoryHop` targets which are owned by directory resolutions.
+/// `DirHop` targets which are owned by directory resolutions.
 #[derive(Clone, Copy)]
 enum LogicalEntryKind {
   File,
   Missing,
-}
-
-impl LogicalEntryKind {
-  fn as_watcher_kind(self) -> WatcherSubKind {
-    match self {
-      Self::File => WatcherSubKind::File,
-      Self::Missing => WatcherSubKind::Missing,
-    }
-  }
 }
 
 #[derive(Clone)]
@@ -64,37 +56,37 @@ impl Resolution {
       Self::Resolved(paths) => &paths.hops,
     }
   }
+}
 
-  fn contains_target(&self, logical: &LogicalPath, target: TargetRef<'_>) -> bool {
-    self.target(logical) == Some(target) || self.hops().iter().any(|hop| hop.as_ref() == target)
-  }
+#[derive(Clone, Default)]
+struct LogicalSub {
+  target_sub: Option<(TargetPath, SubId)>,
+  hop_subs: SmallVec<[(TargetPath, SubId); 2]>,
+  missing_dir_sub: Option<(TargetPath, SubId)>,
+}
 
-  fn for_each_target<'a>(&'a self, logical: &'a LogicalPath, mut f: impl FnMut(TargetRef<'a>)) {
-    if let Some(target) = self.target(logical) {
-      f(target);
-    }
-    for hop in self.hops() {
-      f(hop.as_ref());
-    }
-  }
+#[derive(Clone)]
+struct StoredLogical {
+  resolution: Resolution,
+  subs: LogicalSub,
 }
 
 #[derive(Default)]
 struct LogicalSubscriptions {
-  files: LogicalPathMap<Resolution>,
-  directories: LogicalPathMap<Resolution>,
-  missing: LogicalPathMap<Resolution>,
+  files: LogicalPathMap<StoredLogical>,
+  directories: LogicalPathMap<StoredLogical>,
+  missing: LogicalPathMap<StoredLogical>,
 }
 
 impl LogicalSubscriptions {
-  fn entry_map(&self, kind: LogicalEntryKind) -> &LogicalPathMap<Resolution> {
+  fn entry_map(&self, kind: LogicalEntryKind) -> &LogicalPathMap<StoredLogical> {
     match kind {
       LogicalEntryKind::File => &self.files,
       LogicalEntryKind::Missing => &self.missing,
     }
   }
 
-  fn entry_map_mut(&mut self, kind: LogicalEntryKind) -> &mut LogicalPathMap<Resolution> {
+  fn entry_map_mut(&mut self, kind: LogicalEntryKind) -> &mut LogicalPathMap<StoredLogical> {
     match kind {
       LogicalEntryKind::File => &mut self.files,
       LogicalEntryKind::Missing => &mut self.missing,
@@ -113,18 +105,18 @@ impl LogicalSubscriptions {
     &mut self,
     kind: LogicalEntryKind,
     path: LogicalPath,
-    resolution: Resolution,
+    stored: StoredLogical,
   ) -> bool {
     match self.entry_map_mut(kind).entry(path) {
       Entry::Vacant(slot) => {
-        slot.insert(resolution);
+        slot.insert(stored);
         true
       }
       Entry::Occupied(_) => false,
     }
   }
 
-  fn remove_entry(&mut self, kind: LogicalEntryKind, path: &LogicalPath) -> Option<Resolution> {
+  fn remove_entry(&mut self, kind: LogicalEntryKind, path: &LogicalPath) -> Option<StoredLogical> {
     self.entry_map_mut(kind).remove(path)
   }
 
@@ -132,17 +124,17 @@ impl LogicalSubscriptions {
     self.directories.contains_key(path)
   }
 
-  fn insert_directory(&mut self, path: LogicalPath, resolution: Resolution) -> bool {
+  fn insert_directory(&mut self, path: LogicalPath, stored: StoredLogical) -> bool {
     match self.directories.entry(path) {
       Entry::Vacant(slot) => {
-        slot.insert(resolution);
+        slot.insert(stored);
         true
       }
       Entry::Occupied(_) => false,
     }
   }
 
-  fn remove_directory(&mut self, path: &LogicalPath) -> Option<Resolution> {
+  fn remove_directory(&mut self, path: &LogicalPath) -> Option<StoredLogical> {
     self.directories.remove(path)
   }
 }
@@ -194,17 +186,12 @@ impl SubscriptionState {
     }
   }
 
-  fn entry_tracker(&self, kind: LogicalEntryKind) -> &SubscriptionTracker {
+  fn watcher_tracker(&self, kind: ExternalEntryKind) -> &SubscriptionTracker {
     match kind {
-      LogicalEntryKind::File => &self.files,
-      LogicalEntryKind::Missing => &self.missing,
-    }
-  }
-
-  fn watcher_tracker(&self, kind: WatcherSubKind) -> &SubscriptionTracker {
-    match kind {
-      WatcherSubKind::File | WatcherSubKind::DirectoryHop => &self.files,
-      WatcherSubKind::Missing => &self.missing,
+      ExternalEntryKind::File | ExternalEntryKind::FileHop | ExternalEntryKind::DirHop => {
+        &self.files
+      }
+      ExternalEntryKind::Missing => &self.missing,
     }
   }
 
@@ -229,33 +216,15 @@ impl SubscriptionState {
 
   pub(crate) fn index_sizes(&self) -> (usize, usize) {
     let logical_count = self.lock_logical().len();
-    (
-      self
-        .manager
-        .directories
-        .iter()
-        .map(|entry| entry.files.len())
-        .sum(),
-      logical_count,
-    )
+    (self.manager.total_file_records(), logical_count)
   }
 
   #[cfg(feature = "testing")]
   pub(crate) fn context_index_len(&self) -> usize {
-    self
-      .manager
-      .directories
-      .iter()
-      .map(|entry| entry.context_files.len() + entry.directories.len())
-      .sum()
+    self.manager.context_index_len()
   }
 
   /// Apply incremental subscription diff to `WatcherManager`.
-  ///
-  /// - Removals run with zero JS `ignored` calls and zero filesystem syscalls.
-  /// - Additions register each accepted path into its `DirectoryWatcher`
-  ///   immediately after its `ignored` check completes, so mid-batch snapshots
-  ///   and live events see already-registered files immediately.
   #[inline(never)]
   pub(crate) async fn update_with_start_time(
     &self,
