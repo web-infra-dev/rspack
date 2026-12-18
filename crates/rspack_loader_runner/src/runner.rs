@@ -26,17 +26,14 @@ impl<Context: Send> LoaderContext<Context> {
   }
 }
 
-async fn run_pitch_chain<Context: Send>(
-  cx: &mut LoaderContext<Context>,
-  resource: &str,
-) -> Result<()> {
+async fn run_pitch_chain<Context: Send>(cx: &mut LoaderContext<Context>) -> Result<()> {
   let chain = cx
     .current_chain()
     .expect("pitching requires a current loader chain");
   let chain_end = chain.end as i32;
   let span = info_span!(
     "run_loader_chain:pitch",
-    resource,
+    resource = cx.resource(),
     chain_len = chain.len(),
     chain_start = chain.start,
     chain_end = chain.end,
@@ -45,7 +42,7 @@ async fn run_pitch_chain<Context: Send>(
 
   async {
     while cx.loader_index < chain_end {
-      let yield_span = info_span!("run_loader:pitch:yield_to_js", resource);
+      let yield_span = info_span!("run_loader:pitch:yield_to_js", resource = cx.resource());
       if cx.start_yielding().instrument(yield_span).await? {
         if cx.content.is_some() {
           break;
@@ -60,7 +57,7 @@ async fn run_pitch_chain<Context: Send>(
 
       cx.current_loader().set_pitch_executed();
       let loader = cx.current_loader().loader().clone();
-      let loader_span = info_span!("run_loader:pitch", resource);
+      let loader_span = info_span!("run_loader:pitch", resource = cx.resource());
       cx.reset_dependency_changes();
       let result = loader.pitch(cx).instrument(loader_span).await;
       cx.merge_dependency_changes();
@@ -242,8 +239,6 @@ async fn run_loaders_impl<Context: Send>(
   if let Some(plugin) = cx.plugin.clone() {
     plugin.before_all(cx).await?;
   }
-  let resource = cx.resource().to_owned();
-  let resource = resource.as_str();
   loop {
     match cx.state {
       State::Init => {
@@ -254,14 +249,14 @@ async fn run_loaders_impl<Context: Send>(
           cx.state.transition(State::ProcessResource);
           continue;
         }
-        run_pitch_chain(cx, resource).await?;
+        run_pitch_chain(cx).await?;
         if cx.content.is_some() {
           cx.state.transition(State::Normal);
           cx.loader_index -= 1;
         }
       }
       State::ProcessResource => {
-        let span = info_span!("run_loader:process_resource", resource);
+        let span = info_span!("run_loader:process_resource", resource = cx.resource());
         process_resource(cx, fs.clone()).instrument(span).await?;
         cx.loader_index = cx.loader_items.len() as i32 - 1;
         cx.state.transition(State::Normal);

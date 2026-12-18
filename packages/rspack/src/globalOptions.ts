@@ -4,7 +4,7 @@ export interface WorkerPoolOptions {
   /**
    * Maximum number of worker threads used by the shared JavaScript worker pool.
    * Must be a positive integer.
-   * @default Math.max(os.cpus().length - 1, 1)
+   * @default Math.max(os.availableParallelism() - 1, 1)
    */
   maxWorkers?: number;
 }

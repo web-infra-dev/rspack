@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import path from 'node:path';
 import { defineConfig, definePlugin } from '@rspack/cli';
 import { CopyRspackPlugin, type InputFileSystem } from '@rspack/core';
@@ -125,6 +126,19 @@ export default defineConfig({
         compiler.hooks.beforeCompile.tap('CopyPluginInputFileSystem', () => {
           compiler.inputFileSystem = inputFileSystem;
         });
+        // Later reads can update atime even when the copied bytes stay unchanged.
+        let accessTime: number | undefined;
+        compiler.hooks.assetEmitted.tap(
+          'CopyPluginInputFileSystem',
+          (name, { targetPath }) => {
+            if (name === 'copied/direct.txt') {
+              accessTime = statSync(targetPath).atimeMs;
+            }
+          },
+        );
+        compiler.hooks.afterEmit.tap('CopyPluginInputFileSystem', () => {
+          expect(accessTime).toBe(1_600_000_000_000);
+        });
       },
     }),
     new CopyRspackPlugin({
@@ -147,5 +161,7 @@ export default defineConfig({
   ],
   output: {
     clean: true,
+    // Reading an existing output to compare its contents updates its atime.
+    compareBeforeEmit: false,
   },
 });

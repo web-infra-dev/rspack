@@ -39,7 +39,8 @@ use crate::{
 };
 
 fn css_javascript_source_map_module_name(module: &dyn Module, context: &Context) -> String {
-  concat_string!("css ", module.readable_identifier(context))
+  let identifier = module.readable_identifier(context);
+  concat_string!("css ", identifier)
 }
 
 fn get_prepared_module_id<'id>(
@@ -1375,13 +1376,11 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
           scope.is_module_in_scope(&identifier) && scope.is_module_concatenated(&identifier)
         });
       if !concatenated {
-        self.code.push_str(&concat_string!(
-          self.require.0,
-          self.require.1,
-          json_stringify(module_id),
-          self.require.2,
-          ";\n"
-        ));
+        self.code.push_str(&self.require.0);
+        self.code.push_str(self.require.1);
+        self.code.push_str(&json_stringify(module_id));
+        self.code.push_str(self.require.2);
+        self.code.push_str(";\n");
       }
       return Ok(None);
     }
@@ -1405,14 +1404,16 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
     }
     let conditions: Vec<_> = dependency.render_conditions().cloned().collect();
     let conditions_key = css_module_render_conditions_identifier(&conditions).unwrap_or_default();
-    let key = concat_string!(identifier.as_str(), "|", conditions_key);
+    let identifier = identifier.as_str();
+    let key = concat_string!(identifier, "|", conditions_key);
     if !self.visited.insert(key) {
       return Ok(None);
     }
+    let module_id = module_id.as_str();
     let style_module_id = if conditions_key.is_empty() {
       module_id.to_string()
     } else {
-      concat_string!(module_id.to_string(), "|", conditions_key)
+      concat_string!(module_id, "|", conditions_key)
     };
     Ok(Some((style_module_id, conditions)))
   }

@@ -1,29 +1,24 @@
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use rspack_paths::InternedPath;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use super::{FsEvent, FsEventKind, ResolvedEvents};
 use crate::{
+  FsEvent, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
   disk_watcher::DiskWatcher,
   events::{EventOrigin, process_watch_event},
   paths::LogicalPath,
+  subscriptions::AttachEvent,
   watcher_manager::WatcherManager,
 };
 
 enum TriggerMessage {
   Event {
-    path: InternedPath,
-    kind: FsEventKind,
+    event: FsEvent,
     origin: EventOrigin,
     retargeted_links: Box<[LogicalPath]>,
   },
-  Attached {
-    dep: InternedPath,
-    raw: InternedPath,
-    kind: FsEventKind,
-  },
+  Attached(AttachEvent),
 }
 
 pub(crate) type Trigger = EventTrigger<RecommendedAnalyzer>;
@@ -58,8 +53,7 @@ impl<A: Analyzer> EventTrigger<A> {
           }
           match msg {
             TriggerMessage::Event {
-              path,
-              kind,
+              event,
               origin,
               retargeted_links,
             } => {
@@ -70,8 +64,7 @@ impl<A: Analyzer> EventTrigger<A> {
               if let Some(resolved) = process_watch_event(
                 &manager,
                 processor_analyzer.as_ref(),
-                &path,
-                kind,
+                &event,
                 origin,
                 disk_watcher_arc.as_ref(),
                 &retargeted_links,
@@ -81,14 +74,15 @@ impl<A: Analyzer> EventTrigger<A> {
                 let _ = tx.send(resolved);
               }
             }
-            TriggerMessage::Attached { dep, raw, kind } => {
+            TriggerMessage::Attached(AttachEvent { dep, raw }) => {
+              let dep = dep.into_interned();
               processor_analyzer.invalidate_path(&dep);
-              if raw != dep {
-                processor_analyzer.invalidate_path(&raw);
+              if raw.path != dep {
+                processor_analyzer.invalidate_path(&raw.path);
               }
               let _ = tx.send(ResolvedEvents {
-                dependencies: vec![FsEvent { path: dep, kind }],
-                raw: vec![FsEvent { path: raw, kind }],
+                dependencies: vec![FsEvent::new(dep, raw.kind)],
+                raw: vec![raw],
                 recovered: Vec::new(),
                 context_removal: None,
               });
@@ -102,11 +96,10 @@ impl<A: Analyzer> EventTrigger<A> {
   }
 
   /// Queues an explicit event from `FsWatcher::trigger_event` without blocking.
-  pub fn on_event(&self, path: &InternedPath, kind: FsEventKind) {
-    self.analyzer.invalidate_path(path);
+  pub fn on_event(&self, event: FsEvent) {
+    self.analyzer.invalidate_path(&event.path);
     let _ = self.pending.send(TriggerMessage::Event {
-      path: path.clone(),
-      kind,
+      event,
       origin: EventOrigin::Injected,
       retargeted_links: Box::default(),
     });
@@ -114,43 +107,25 @@ impl<A: Analyzer> EventTrigger<A> {
 
   /// Queues a raw OS watcher event, preserving whether the OS reported a
   /// creation or rename into place.
-  pub(crate) fn on_disk_event(&self, path: &InternedPath, kind: FsEventKind, appeared: bool) {
+  pub(crate) fn on_disk_event(&self, event: FsEvent, appeared: bool) {
     let _ = self.pending.send(TriggerMessage::Event {
-      path: path.clone(),
-      kind,
+      event,
       origin: EventOrigin::Disk { appeared },
       retargeted_links: Box::default(),
     });
   }
 
-  /// Queues a change, creation, or removal discovered by `scan.rs`.
-  pub(crate) fn on_scanned_event(&self, path: &InternedPath, kind: FsEventKind) {
+  pub(crate) fn on_scanned_event(&self, event: FsEvent, retargeted_links: Vec<LogicalPath>) {
     let _ = self.pending.send(TriggerMessage::Event {
-      path: path.clone(),
-      kind,
+      event,
       origin: EventOrigin::Scan,
-      retargeted_links: Box::default(),
-    });
-  }
-
-  pub(crate) fn on_scanned_removal_after_retarget(
-    &self,
-    path: &InternedPath,
-    links: Vec<LogicalPath>,
-  ) {
-    let _ = self.pending.send(TriggerMessage::Event {
-      path: path.clone(),
-      kind: FsEventKind::Remove,
-      origin: EventOrigin::Scan,
-      retargeted_links: links.into_boxed_slice(),
+      retargeted_links: retargeted_links.into_boxed_slice(),
     });
   }
 
   /// Queues a catch-up attach event targeted at a newly attached logical
   /// subscription without re-broadcasting to existing siblings.
-  pub(crate) fn on_attached_event(&self, dep: InternedPath, raw: InternedPath, kind: FsEventKind) {
-    let _ = self
-      .pending
-      .send(TriggerMessage::Attached { dep, raw, kind });
+  pub(crate) fn on_attached_event(&self, event: AttachEvent) {
+    let _ = self.pending.send(TriggerMessage::Attached(event));
   }
 }

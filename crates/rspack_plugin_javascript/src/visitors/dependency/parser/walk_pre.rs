@@ -96,7 +96,7 @@ impl JavascriptParser<'_> {
     );
   }
 
-  pub(super) fn is_block_scoped_function(&self, function: Function) -> bool {
+  pub(crate) fn is_block_scoped_function(&self, function: Function) -> bool {
     let ast = self.ast.ast;
     let Some(identifier) = function.id(ast) else {
       return false;

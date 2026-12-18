@@ -71,7 +71,7 @@ fn resolve_package_loader_name(
   if relative_path.is_empty() {
     Some(package_name.into())
   } else {
-    Some(concat_string!(package_name, "/", relative_path.as_ref()).into_boxed_str())
+    Some(concat_string!(package_name, "/", relative_path).into_boxed_str())
   }
 }
 
@@ -172,7 +172,7 @@ pub(crate) async fn resolve_loader(
       } else {
         l.ident
           .as_ref()
-          .map(|ident| concat_string!("??", ident.as_str()).into_boxed_str())
+          .map(|ident| concat_string!("??", ident).into_boxed_str())
       };
       Ok(Some(Arc::new(JsLoader {
         path,

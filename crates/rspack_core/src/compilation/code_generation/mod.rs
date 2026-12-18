@@ -255,7 +255,7 @@ async fn code_generation_modules(
           generator.await
         };
 
-        (job.module, job.runtimes, codegen_res.map(Box::new))
+        (job.module, job.runtimes, codegen_res)
       })
     })
   })
@@ -267,7 +267,7 @@ async fn code_generation_modules(
 
   for (module, runtimes, codegen_res) in results {
     let codegen_res = match codegen_res {
-      Ok(codegen_res) => *codegen_res,
+      Ok(codegen_res) => codegen_res,
       Err(err) => {
         let mut diagnostic = Diagnostic::from(err);
         diagnostic.module_identifier = Some(module);

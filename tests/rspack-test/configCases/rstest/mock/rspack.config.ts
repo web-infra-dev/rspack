@@ -335,4 +335,5 @@ export default defineConfig([
       '@rstest/core': 'global @rstest/core',
     },
   },
+  rstestEntry('./sameSpanHoistCollision.js'),
 ]);
