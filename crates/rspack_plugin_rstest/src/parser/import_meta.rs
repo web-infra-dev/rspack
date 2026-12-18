@@ -13,11 +13,18 @@ use swc_next_ecma_ast::{
 use super::RstestParserPlugin;
 use crate::dependency::NameType;
 
-const IMPORT_META_DIRNAME: &str = "import.meta.dirname";
-const IMPORT_META_FILENAME: &str = "import.meta.filename";
-const IMPORT_META_RSTEST: &str = "import.meta.rstest";
+const IMPORT_META_PREFIX: &str = "import.meta.";
 
 impl RstestParserPlugin {
+  #[inline]
+  fn has_import_meta_rstest(&self, parser: &JavascriptParser) -> bool {
+    self.config.inject_import_meta_rstest_origin && parser.resource_data.path().is_some()
+  }
+
+  #[inline]
+  fn has_import_meta_resolve(&self, parser: &JavascriptParser) -> bool {
+    self.import_meta_resolve_factory().is_some() && parser.resource_data.path().is_some()
+  }
   fn import_meta_rstest_expression(&self, parser: &JavascriptParser) -> Option<String> {
     if !self.config.inject_import_meta_rstest_origin {
       return None;
@@ -51,8 +58,8 @@ impl RstestParserPlugin {
         .resource_data
         .path()
         .and_then(|p| p.parent())
-        .map_or_default(|p| p.to_string());
-      json_stringify_str(&resource_path)
+        .map_or("", |p| p.as_str());
+      json_stringify_str(resource_path)
     }
   }
 
@@ -82,33 +89,20 @@ impl RstestParserPlugin {
     expr: UnaryExpression,
     for_name: &str,
   ) -> Option<eval::BasicEvaluatedExpression<'p>> {
+    let prop = for_name.strip_prefix(IMPORT_META_PREFIX)?;
     let span = expr.span(parser.ast.ast);
-    if for_name == expr_name::IMPORT_META_RESOLVE
-      && self.import_meta_resolve_expression(parser).is_some()
-    {
-      return Some(eval::BasicEvaluatedExpression::with_range(
-        span.real_lo(),
-        span.real_hi(),
-      ));
+    match prop {
+      "resolve" if self.has_import_meta_resolve(parser) => Some(
+        eval::BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi()),
+      ),
+      "rstest" if self.has_import_meta_rstest(parser) => Some(
+        eval::BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi()),
+      ),
+      "dirname" | "filename" if self.config.import_meta_path_name => Some(
+        eval::evaluate_to_string("string".to_string(), span.real_lo(), span.real_hi()),
+      ),
+      _ => None,
     }
-    if for_name == IMPORT_META_RSTEST && self.import_meta_rstest_expression(parser).is_some() {
-      return Some(eval::BasicEvaluatedExpression::with_range(
-        span.real_lo(),
-        span.real_hi(),
-      ));
-    }
-
-    if self.config.import_meta_path_name
-      && matches!(for_name, IMPORT_META_DIRNAME | IMPORT_META_FILENAME)
-    {
-      return Some(eval::evaluate_to_string(
-        "string".to_string(),
-        span.real_lo(),
-        span.real_hi(),
-      ));
-    }
-
-    None
   }
 
   pub(super) fn handle_import_meta_evaluate_identifier<'p>(
@@ -118,44 +112,30 @@ impl RstestParserPlugin {
     start: u32,
     end: u32,
   ) -> Option<eval::BasicEvaluatedExpression<'p>> {
-    if for_name == expr_name::IMPORT_META_RESOLVE
-      && self.import_meta_resolve_expression(parser).is_some()
-    {
-      return Some(eval::evaluate_to_identifier(
+    let prop = for_name.strip_prefix(IMPORT_META_PREFIX)?;
+    match prop {
+      "resolve" if self.has_import_meta_resolve(parser) => Some(eval::evaluate_to_identifier(
         expr_name::IMPORT_META_RESOLVE.into(),
         expr_name::IMPORT_META_RESOLVE.into(),
         Some(true),
         start,
         end,
-      ));
+      )),
+      "rstest" if self.has_import_meta_rstest(parser) => {
+        Some(eval::BasicEvaluatedExpression::with_range(start, end))
+      }
+      "dirname" if self.config.import_meta_path_name => Some(eval::evaluate_to_string(
+        self.process_import_meta(parser, NameType::DirName),
+        start,
+        end,
+      )),
+      "filename" if self.config.import_meta_path_name => Some(eval::evaluate_to_string(
+        self.process_import_meta(parser, NameType::FileName),
+        start,
+        end,
+      )),
+      _ => None,
     }
-    if for_name == IMPORT_META_RSTEST && self.import_meta_rstest_expression(parser).is_some() {
-      return Some(eval::BasicEvaluatedExpression::with_range(start, end));
-    }
-    None
-  }
-
-  pub(super) fn handle_import_meta_path_evaluate_identifier<'p>(
-    &self,
-    parser: &mut JavascriptParser<'p>,
-    for_name: &str,
-    start: u32,
-    end: u32,
-  ) -> Option<eval::BasicEvaluatedExpression<'p>> {
-    if !self.config.import_meta_path_name {
-      return None;
-    }
-
-    let name_type = match for_name {
-      IMPORT_META_DIRNAME => NameType::DirName,
-      IMPORT_META_FILENAME => NameType::FileName,
-      _ => return None,
-    };
-    Some(eval::evaluate_to_string(
-      self.process_import_meta(parser, name_type),
-      start,
-      end,
-    ))
   }
 
   pub(super) fn handle_import_meta_typeof(
@@ -164,36 +144,18 @@ impl RstestParserPlugin {
     unary_expr: UnaryExpression,
     for_name: &str,
   ) -> Option<bool> {
-    if for_name == expr_name::IMPORT_META_RESOLVE
-      && let Some(expression) = self.import_meta_resolve_expression(parser)
-    {
-      parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-        unary_expr.span(parser.ast.ast).into(),
-        format!("typeof {expression}").into(),
-      )));
-      return Some(true);
-    }
-    if for_name == IMPORT_META_RSTEST
-      && let Some(expression) = self.import_meta_rstest_expression(parser)
-    {
-      parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-        unary_expr.span(parser.ast.ast).into(),
-        format!("typeof ({expression})").into(),
-      )));
-      return Some(true);
-    }
-
-    if self.config.import_meta_path_name
-      && (for_name == IMPORT_META_DIRNAME || for_name == IMPORT_META_FILENAME)
-    {
-      parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-        unary_expr.span(parser.ast.ast).into(),
-        "'string'".into(),
-      )));
-      return Some(true);
-    }
-
-    None
+    let prop = for_name.strip_prefix(IMPORT_META_PREFIX)?;
+    let replacement = match prop {
+      "resolve" => format!("typeof {}", self.import_meta_resolve_expression(parser)?),
+      "rstest" => format!("typeof ({})", self.import_meta_rstest_expression(parser)?),
+      "dirname" | "filename" if self.config.import_meta_path_name => "'string'".to_string(),
+      _ => return None,
+    };
+    parser.add_presentational_dependency(Arc::new(ConstDependency::new(
+      unary_expr.span(parser.ast.ast).into(),
+      replacement.into(),
+    )));
+    Some(true)
   }
 
   pub(super) fn handle_import_meta_member(
@@ -202,40 +164,23 @@ impl RstestParserPlugin {
     member_expr: HookMemberExpression,
     for_name: &str,
   ) -> Option<bool> {
-    if for_name == expr_name::IMPORT_META_RESOLVE
-      && let Some(expression) = self.import_meta_resolve_expression(parser)
-    {
-      parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-        member_expr.span(parser.ast.ast).into(),
-        expression.into(),
-      )));
-      return Some(true);
-    }
-    if for_name == IMPORT_META_RSTEST
-      && let Some(expression) = self.import_meta_rstest_expression(parser)
-    {
+    let prop = for_name.strip_prefix(IMPORT_META_PREFIX)?;
+    let replacement = match prop {
+      "resolve" => self.import_meta_resolve_expression(parser)?,
       // TODO: Replace this Rstest-specific parser rewrite with
       // DefinePlugin.runtimeValue once Rspack supports the webpack API.
-      parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-        member_expr.span(parser.ast.ast).into(),
-        expression.into(),
-      )));
-      return Some(true);
-    }
-
-    if !self.config.import_meta_path_name {
-      return None;
-    }
-
-    let name_type = match for_name {
-      IMPORT_META_DIRNAME => NameType::DirName,
-      IMPORT_META_FILENAME => NameType::FileName,
+      "rstest" => self.import_meta_rstest_expression(parser)?,
+      "dirname" if self.config.import_meta_path_name => {
+        self.process_import_meta(parser, NameType::DirName)
+      }
+      "filename" if self.config.import_meta_path_name => {
+        self.process_import_meta(parser, NameType::FileName)
+      }
       _ => return None,
     };
-    let result = self.process_import_meta(parser, name_type);
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(
       member_expr.span(parser.ast.ast).into(),
-      result.into(),
+      replacement.into(),
     )));
     Some(true)
   }

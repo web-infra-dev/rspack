@@ -99,6 +99,10 @@ impl MockMethodDependency {
     self
   }
 
+  pub(crate) fn should_hoist(&self) -> bool {
+    self.hoist && MockMethodDependencyTemplate::get_hoist_flag(&self.method).is_some()
+  }
+
   fn hoist_id(&self, context: &str, module_identifier: ModuleIdentifier) -> String {
     let normalized = make_paths_relative(context, module_identifier.as_str());
     let mut hasher = FxHasher::default();
@@ -265,6 +269,15 @@ impl MockMethodDependencyTemplate {
     }) else {
       return;
     };
+
+    let target_key = fragment.key();
+    if init_fragments.iter().any(|existing| {
+      existing.stage() == InitFragmentStage::StageESMImports
+        && existing.position() == -3
+        && existing.key() == target_key
+    }) {
+      return;
+    }
 
     // Create a new fragment with higher priority (position=-3, before the mock
     // placeholder at -2 and importActual imports at -1) and insert at the beginning.

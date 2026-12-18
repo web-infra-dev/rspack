@@ -252,7 +252,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
         end,
       ));
     }
-    self.handle_import_meta_path_evaluate_identifier(parser, for_name, start, end)
+    None
   }
 
   fn r#typeof(

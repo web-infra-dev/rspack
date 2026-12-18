@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
-use rspack_intern::Atom;
 use rspack_plugin_javascript::{try_extract_magic_comment, visitors::JavascriptParser};
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
-use swc_next_ecma_ast::{CallExpression, GetSpan, ImportExpression, Span};
+use swc_next_ecma_ast::{CallExpression, ExprData, GetSpan, ImportExpression, Span};
 
 use super::{RstestParserPlugin, call_member_identifiers};
 use crate::dependency::{
@@ -35,7 +34,7 @@ impl RstestParserPlugin {
     let (require_ident, _) = call_member_identifiers(ast, call_expr)?;
 
     if parser
-      .get_variable_info(&Atom::from(ast.get_utf8(require_ident.name(ast))))
+      .get_variable_info(ast.get_utf8(require_ident.name(ast)))
       .is_some()
     {
       return None;
@@ -98,17 +97,24 @@ impl RstestParserPlugin {
       return None;
     }
 
-    // Mirror `ImportParserPlugin.import_call`'s `/* webpackIgnore: true */`
-    // bailout so authors can opt out of rewriting on a per-call basis.
+    // String-evaluable imports always fall through to `ImportParserPlugin`
+    // regardless of `webpackIgnore`, so bail out before extracting magic
+    // comments to avoid double comment parsing on static `import('./foo')`.
     let source = import_expr.source(ast);
-    let source_span = source.span(ast);
-    let magic = try_extract_magic_comment(parser, import_span, source_span);
-    if magic.get_ignore().unwrap_or_default() {
+    if matches!(ast.expr_data(source), ExprData::StringLiteral(_)) {
       return None;
     }
 
     let param = parser.evaluate_expression(source);
     if param.is_string() {
+      return None;
+    }
+
+    // Mirror `ImportParserPlugin.import_call`'s `/* webpackIgnore: true */`
+    // bailout so authors can opt out of rewriting on a per-call basis.
+    let source_span = source.span(ast);
+    let magic = try_extract_magic_comment(parser, import_span, source_span);
+    if magic.get_ignore().unwrap_or_default() {
       return None;
     }
 
