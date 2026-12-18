@@ -270,15 +270,6 @@ impl MockMethodDependencyTemplate {
       return;
     };
 
-    let target_key = fragment.key();
-    if init_fragments.iter().any(|existing| {
-      existing.stage() == InitFragmentStage::StageESMImports
-        && existing.position() == -3
-        && existing.key() == target_key
-    }) {
-      return;
-    }
-
     // Create a new fragment with higher priority (position=-3, before the mock
     // placeholder at -2 and importActual imports at -1) and insert at the beginning.
     let Some(test_api_import) = clone_esm_import_fragment_at(fragment, -3, str::to_string) else {

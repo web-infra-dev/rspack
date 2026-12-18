@@ -4,8 +4,8 @@ use rspack_core::{
   Compilation, CompilationOptimizeDependencies, CompilationParams, CompilationProcessAssets,
   CompilerCompilation, DependencyType, ExportsInfoArtifact, FactoryMeta, ModuleFactoryCreateData,
   ModuleType, NormalModuleFactoryBeforeResolve, NormalModuleFactoryParser, ParserAndGenerator,
-  ParserOptions, Plugin, SideEffectOption, SideEffectsOptimizeArtifact,
-  build_module_graph::BuildModuleGraphArtifact, module_declared_side_effect_free,
+  ParserOptions, Plugin, SideEffectsOptimizeArtifact, build_module_graph::BuildModuleGraphArtifact,
+  module_declared_side_effect_free,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -164,26 +164,18 @@ async fn compilation_stage_9999(
 
 #[plugin_hook(CompilationProcessAssets for RstestPlugin, stage = Compilation::PROCESS_ASSETS_STAGE_ADDITIONAL)]
 async fn mock_hoist_process_assets(&self, compilation: &mut Compilation) -> Result<()> {
-  hoist_chunk_assets(compilation);
-  Ok(())
+  hoist_chunk_assets(compilation)
 }
 
 #[plugin_hook(CompilationOptimizeDependencies for RstestPlugin, stage = -1000)]
 async fn optimize_dependencies(
   &self,
-  compilation: &Compilation,
+  _compilation: &Compilation,
   _side_effects_optimize_artifact: &mut SideEffectsOptimizeArtifact,
   build_module_graph_artifact: &mut BuildModuleGraphArtifact,
   _exports_info_artifact: &mut ExportsInfoArtifact,
   _diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Option<bool>> {
-  if matches!(
-    compilation.options.optimization.side_effects,
-    SideEffectOption::False
-  ) {
-    return Ok(None);
-  }
-
   let module_graph = build_module_graph_artifact.get_module_graph();
   for (dep_id, dep) in module_graph.dependencies() {
     if dep.dependency_type() == &DependencyType::RstestMockModuleId

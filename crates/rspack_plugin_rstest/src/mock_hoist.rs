@@ -5,6 +5,7 @@ use rspack_core::{
   Compilation, ConcatenatedModule, Module,
   rspack_sources::{BoxSource, ReplaceSource, SourceExt},
 };
+use rspack_error::Result;
 use rspack_util::placeholder::PlaceholderFinder;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -164,10 +165,10 @@ fn collect_hoisted_module_ids(compilation: &Compilation) -> IdentifierSet {
   hoisted
 }
 
-pub(crate) fn hoist_chunk_assets(compilation: &mut Compilation) {
+pub(crate) fn hoist_chunk_assets(compilation: &mut Compilation) -> Result<()> {
   let hoisted_modules = collect_hoisted_module_ids(compilation);
   if hoisted_modules.is_empty() {
-    return;
+    return Ok(());
   }
 
   let mut eligible_files: Vec<String> = Vec::new();
@@ -211,6 +212,8 @@ pub(crate) fn hoist_chunk_assets(compilation: &mut Compilation) {
     else {
       continue;
     };
-    let _res = compilation.update_asset(file.as_str(), |_, info| Ok((new_source, info)));
+    compilation.update_asset(file.as_str(), |_, info| Ok((new_source, info)))?;
   }
+
+  Ok(())
 }
