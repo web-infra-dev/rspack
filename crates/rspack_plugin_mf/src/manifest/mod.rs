@@ -85,6 +85,19 @@ impl ModuleFederationManifestPlugin {
     Self::new_inner(options)
   }
 }
+fn remote_entry_type(compilation: &Compilation, container_name: &str) -> String {
+  let library = compilation
+    .entries
+    .get(container_name)
+    .and_then(|entry| entry.options.library.as_ref())
+    .or(compilation.options.output.library.as_ref());
+  match library.map(|library| library.library_type.as_str()) {
+    Some("modern-module") => "module".to_string(),
+    Some("var") | None => "global".to_string(),
+    Some(library_type) => library_type.to_string(),
+  }
+}
+
 fn get_remote_entry_name(compilation: &Compilation, container_name: &str) -> Option<String> {
   let chunk_group_ukey = compilation
     .build_chunk_graph_artifact
@@ -240,12 +253,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     remoteEntry: RemoteEntryMeta {
       name: entry_name.clone(),
       path: String::new(),
-      r#type: compilation
-        .options
-        .output
-        .library
-        .as_ref()
-        .map_or_else(|| "global".to_string(), |l| l.library_type.clone()),
+      r#type: remote_entry_type(compilation, &container_name),
     },
     r#type: None,
   };
