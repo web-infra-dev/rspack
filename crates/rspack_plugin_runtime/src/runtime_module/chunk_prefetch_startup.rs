@@ -3,8 +3,8 @@ use std::sync::LazyLock;
 use itertools::Itertools;
 use rspack_core::{
   ChunkUkey, Compilation, RuntimeModule, RuntimeModuleGenerateContext,
-  RuntimeModuleRuntimeRequirements, RuntimeModuleStage, RuntimeTemplate, impl_runtime_module,
-  runtime_module_template,
+  RuntimeModuleRuntimeRequirements, RuntimeModuleStage, RuntimeTemplate,
+  chunk_graph_chunk::ChunkId, impl_runtime_module, runtime_module_template,
 };
 
 use crate::extract_runtime_globals_from_ejs;
@@ -22,9 +22,18 @@ pub struct ChunkPrefetchStartupRuntimeModule {
 impl ChunkPrefetchStartupRuntimeModule {
   pub fn new(
     runtime_template: &RuntimeTemplate,
+    chunk_id: Option<&ChunkId>,
     startup_chunks: Vec<(Vec<ChunkUkey>, Vec<ChunkUkey>)>,
   ) -> Self {
-    Self::with_default(runtime_template, startup_chunks)
+    // runtime modules are keyed by runtime and name, so shared runtimes need the chunk in the name
+    match chunk_id {
+      Some(chunk_id) => Self::with_name(
+        runtime_template,
+        &format!("chunk_prefetch_startup_{chunk_id}"),
+        startup_chunks,
+      ),
+      None => Self::with_default(runtime_template, startup_chunks),
+    }
   }
 }
 
