@@ -15,7 +15,7 @@ import {
   getCompilerThreadId,
   markParallelCompiler,
 } from '../parallel';
-import { createLoaderTinypool } from '../service';
+import { createWorkerTinypool } from '../../worker/pool';
 import { pushFormattedDiagnostic, wrapInitialPathInfo } from '../shared';
 import { isWasmBinding } from '../utils';
 import { flushWorkerLogs } from '../workerShared';
@@ -43,7 +43,7 @@ const ensureLoaderWorkerPool = () => {
   ensureJsTaskPool(owner);
   setupCompilerBridgeHost(poolId);
   let createdPool: Tinypool | undefined;
-  return (pool = createLoaderTinypool('worker.js', {
+  return (pool = createWorkerTinypool('worker.js', {
     ownerThreadId: owner,
     poolId,
   })
