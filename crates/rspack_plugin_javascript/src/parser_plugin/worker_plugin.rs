@@ -8,7 +8,7 @@ use rspack_core::{
 use rspack_error::Severity;
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_macros::AstObject;
-use rspack_util::{SpanExt, swc::AstSubRangeExt};
+use rspack_util::{SpanExt, identifier::make_paths_relative, swc::AstSubRangeExt};
 use rustc_hash::{FxHashMap, FxHashSet};
 use swc_next_ecma_ast::{
   Argument, ArgumentData, CallExpression, GetSpan, NewExpression, Span, SubRange,
@@ -140,7 +140,15 @@ fn add_dependencies(
   let ast = parser.ast.ast;
   let output_options = &parser.compiler_options.output;
   let mut hasher = RspackHasher::from(output_options);
-  parser.module_identifier.hash(&mut hasher);
+  // Relative to the context, so the runtime does not follow the project folder.
+  // The layer is a name, not a path, so it is hashed as written.
+  let layer = parser.module_layer;
+  let identifier = parser.module_identifier.as_str();
+  let identifier = layer
+    .and_then(|layer| identifier.strip_suffix(layer.as_str())?.strip_suffix('|'))
+    .unwrap_or(identifier);
+  make_paths_relative(parser.compiler_options.context.as_str(), identifier).hash(&mut hasher);
+  layer.hash(&mut hasher);
   parser.worker_index.hash(&mut hasher);
   parser.worker_index += 1;
   let digest = hasher.digest(&output_options.hash_digest);
