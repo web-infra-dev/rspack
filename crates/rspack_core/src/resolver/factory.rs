@@ -5,7 +5,7 @@ use rspack_fs::ReadableFileSystem;
 use rustc_hash::FxHasher;
 
 use super::resolver_impl::Resolver;
-use crate::{DependencyCategory, Resolve, ResolveCache, ResolverCache};
+use crate::{DependencyCategory, Resolve, ResolverCache, TransientResolveCache};
 
 #[derive(Debug, Hash, Eq, PartialEq, Clone)]
 // Actually this should be ResolveOptionsWithDependencyCategory, it's a mistake from webpack, but keep the alignment for easily find the code in webpack
@@ -19,7 +19,7 @@ pub struct ResolveOptionsWithDependencyType {
 pub struct ResolverFactory {
   base_options: Resolve,
   resolver: Resolver,
-  pub(crate) build_cache: ResolveCache,
+  pub(crate) transient_cache: TransientResolveCache,
   /// Different resolvers are used for different resolution strategies such as ESM and CJS.
   /// All resolvers share the same underlying cache.
   resolvers: DashMap<ResolveOptionsWithDependencyType, Arc<Resolver>, BuildHasherDefault<FxHasher>>,
@@ -27,7 +27,7 @@ pub struct ResolverFactory {
 
 impl ResolverFactory {
   pub fn clear_cache(&self) {
-    self.build_cache.clear();
+    self.transient_cache.clear();
     self.resolver.clear_cache();
   }
 
@@ -38,7 +38,7 @@ impl ResolverFactory {
   pub fn new(options: Resolve, fs: Arc<dyn ReadableFileSystem>) -> Self {
     Self {
       base_options: options.clone(),
-      build_cache: Default::default(),
+      transient_cache: Default::default(),
       resolver: Resolver::new(options, fs),
       resolvers: Default::default(),
     }

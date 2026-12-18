@@ -312,7 +312,7 @@ pub async fn resolve(
   let resolver = plugin_driver.resolver_factory.get(dep);
   let (result, dependencies) = plugin_driver
     .resolver_factory
-    .build_cache
+    .transient_cache
     .resolve(&resolver, &args)
     .await;
   let mut result = result.map_err(|error| error.into_resolve_error(&args));

@@ -25,9 +25,9 @@ struct Directory {
 /// Shares package lookups in one module graph build. For the factory's default
 /// options, the dependency category selects the resolver (e.g. ESM vs CJS).
 #[derive(Debug, Default)]
-pub(crate) struct ResolveCache(Arc<ArcSwapOption<Directories>>);
+pub(crate) struct TransientResolveCache(Arc<ArcSwapOption<Directories>>);
 
-impl ResolveCache {
+impl TransientResolveCache {
   pub(crate) fn begin_build(&self) -> impl Drop + use<> {
     self.0.store(Some(Arc::default()));
     // Release the entries before sealing, including on a failed make.
