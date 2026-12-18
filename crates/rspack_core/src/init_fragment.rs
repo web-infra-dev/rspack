@@ -503,7 +503,7 @@ impl InitFragment for ESMExportInitFragment {
     let mut content =
       runtime_template.render_runtime_globals(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS);
     content.push('(');
-    content.push_str(runtime_template.render_exports_argument_str(self.exports_argument));
+    content.push_str(runtime_template.render_exports_argument(self.exports_argument));
     content.push_str(", {");
     for (i, (key, binding)) in self.export_map.iter().enumerate() {
       if i == getter_count {

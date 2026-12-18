@@ -347,7 +347,7 @@ pub async fn render_module(
 
       if need_exports || need_require {
         let exports_argument =
-          runtime_template.render_exports_argument_str(module.get_exports_argument());
+          runtime_template.render_exports_argument(module.get_exports_argument());
         push_argument(exports_argument, need_exports);
       }
       if need_require {
