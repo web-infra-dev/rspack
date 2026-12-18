@@ -242,7 +242,13 @@ impl ConcatenationScope {
     let ids = if export_data == "ns" {
       vec![]
     } else {
-      serde_json::from_slice(&hex::decode(export_data).ok()?).ok()?
+      let mut buffer = [0; 64];
+      if let Some(bytes) = buffer.get_mut(..export_data.len() / 2) {
+        hex::decode_to_slice(export_data, bytes).ok()?;
+        serde_json::from_slice(bytes).ok()?
+      } else {
+        serde_json::from_slice(&hex::decode(export_data).ok()?).ok()?
+      }
     };
 
     let call = if let Some(stripped) = flags.strip_prefix("_call") {
