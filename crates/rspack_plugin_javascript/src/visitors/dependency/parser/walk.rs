@@ -8,7 +8,7 @@ use swc_next_ecma_ast::*;
 
 use super::{
   AllowedMemberTypes, CallHooksName, ExpressionExpressionInfo, JavascriptParser,
-  MemberExpressionInfo, PatRef, RootName, ScopeTerminated, TopLevelScope,
+  MemberExpressionInfo, PatRef, RootName, TopLevelScope,
   estree::{
     ExportDefaultDeclaration, formal_parameter_patterns, formal_parameter_patterns_with_defaults,
     formal_parameters_are_simple_identifiers, simple_assignment_target_identifier,
@@ -70,8 +70,8 @@ impl<'parser> JavascriptParser<'parser> {
     self.in_try = old_in_try;
     self.terminated = old_terminated;
 
-    if in_executed_path && let Some(t) = terminated {
-      self.terminated = Some(t);
+    if in_executed_path && terminated {
+      self.terminated = true;
     }
   }
 
@@ -87,7 +87,7 @@ impl<'parser> JavascriptParser<'parser> {
 
     self.in_try = false;
     self.in_tagged_template_tag = false;
-    self.terminated = None;
+    self.terminated = false;
     let definitions = self
       .definitions_db
       .create_child(self.definitions_db.current_scope());
@@ -122,7 +122,7 @@ impl<'parser> JavascriptParser<'parser> {
       .create_child(self.definitions_db.current_scope());
     self.definitions_db.initialize_scope_bindings();
     self.in_tagged_template_tag = false;
-    self.terminated = None;
+    self.terminated = false;
     if has_this {
       self.undefined_variable(&"this".into());
     }
@@ -208,7 +208,7 @@ impl<'parser> JavascriptParser<'parser> {
         continue;
       }
       self.walk_statement(statement);
-      if self.terminated.is_some() {
+      if self.terminated {
         only_function_declaration = true;
       }
     }
@@ -265,8 +265,9 @@ impl<'parser> JavascriptParser<'parser> {
         NodeKindData::IfStatement(stmt) => parser.walk_if_statement(stmt),
         NodeKindData::LabeledStatement(stmt) => parser.walk_labeled_statement(stmt),
         NodeKindData::ReturnStatement(stmt) => parser.walk_return_statement(stmt),
-        NodeKindData::BreakStatement(_) => parser.terminated = Some(ScopeTerminated::Break),
-        NodeKindData::ContinueStatement(_) => parser.terminated = Some(ScopeTerminated::Continue),
+        NodeKindData::BreakStatement(_) | NodeKindData::ContinueStatement(_) => {
+          parser.terminated = true
+        }
         NodeKindData::SwitchStatement(stmt) => parser.walk_switch_statement(stmt),
         NodeKindData::ThrowStatement(stmt) => parser.walk_throw_stmt(stmt),
         NodeKindData::TryStatement(stmt) => parser.walk_try_statement(stmt),
@@ -306,29 +307,24 @@ impl<'parser> JavascriptParser<'parser> {
     }
 
     let try_terminated = self.terminated;
-    self.terminated = None;
+    self.terminated = false;
 
-    let mut handler_terminated = None;
+    let mut handler_terminated = false;
     if let Some(handler) = stmt.handler(ast) {
       self.in_semantic_scope(handler.node_id(), |this| this.walk_catch_clause(handler));
       handler_terminated = self.terminated;
-      self.terminated = None;
+      self.terminated = false;
     }
 
-    let mut finalizer_terminated = None;
+    let mut finalizer_terminated = false;
     if let Some(finalizer) = stmt.finalizer(ast) {
       self.walk_statement(Stmt::BlockStatement(finalizer));
       finalizer_terminated = self.terminated;
-      self.terminated = None;
+      self.terminated = false;
     }
 
-    if let Some(t) = finalizer_terminated {
-      self.terminated = Some(t);
-    } else if let Some(t) = try_terminated
-      && (stmt.handler(ast).is_none() || handler_terminated.is_some())
-    {
-      self.terminated = handler_terminated.or(Some(t));
-    }
+    self.terminated = finalizer_terminated
+      || (try_terminated && (stmt.handler(ast).is_none() || handler_terminated));
 
     self.in_try = was_in_try;
   }
@@ -378,8 +374,8 @@ impl<'parser> JavascriptParser<'parser> {
         .statement_switch(this, stmt, discriminant);
       let mut reachable = false;
       for (index, case) in ast.nodes(cases).enumerate() {
-        let falls_through = reachable && this.terminated.is_none();
-        this.terminated = None;
+        let falls_through = reachable && !this.terminated;
+        this.terminated = false;
         if let Some(test) = case.test(ast) {
           this.walk_expression(test);
         }
@@ -408,7 +404,7 @@ impl<'parser> JavascriptParser<'parser> {
     // Mark current scope as terminated by return. This mirrors webpack's
     // `scope.terminated` behavior driven by `hooks.terminate`, which is
     // always tapped to `true` by its ConstPlugin for return statements.
-    self.terminated = Some(ScopeTerminated::Return);
+    self.terminated = true;
   }
 
   fn walk_throw_stmt(&mut self, stmt: ThrowStatement) {
@@ -417,7 +413,7 @@ impl<'parser> JavascriptParser<'parser> {
       return;
     }
     // Same as above but for throw statements.
-    self.terminated = Some(ScopeTerminated::Throw);
+    self.terminated = true;
   }
 
   fn walk_labeled_statement(&mut self, stmt: LabeledStatement) {
@@ -458,7 +454,7 @@ impl<'parser> JavascriptParser<'parser> {
         self.walk_nested_statement(stmt.consequent(self.ast.ast));
       }
       let consequent_terminated = self.terminated;
-      self.terminated = None;
+      self.terminated = false;
       if let Some(alt) = stmt.alternate(self.ast.ast) {
         if let Some(guard) = guard {
           self.with_branch_guard(DependencyBranchGuard::new(guard.not()), |this| {
@@ -469,11 +465,7 @@ impl<'parser> JavascriptParser<'parser> {
         }
       }
       let alternate_terminated = self.terminated;
-      self.terminated = if consequent_terminated.is_some() && alternate_terminated.is_some() {
-        alternate_terminated
-      } else {
-        None
-      };
+      self.terminated = consequent_terminated && alternate_terminated;
     }
   }
 
@@ -2239,7 +2231,7 @@ impl<'parser> JavascriptParser<'parser> {
     let ast = self.ast.ast;
     self.in_block_scope(false, |this| {
       this.walk_nested_statement(stmt.body(ast));
-      this.terminated = None;
+      this.terminated = false;
       this.walk_expression(stmt.test(ast));
     });
   }

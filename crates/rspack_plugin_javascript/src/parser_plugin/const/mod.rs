@@ -13,7 +13,7 @@ use swc_next_ecma_ast::{
 use super::{JavascriptParserPlugin, SwitchMatch};
 use crate::{
   utils::eval::{BasicEvaluatedExpression, evaluate_to_string},
-  visitors::{JavascriptParser, ScopeTerminated},
+  visitors::JavascriptParser,
 };
 
 pub struct ConstPlugin;
@@ -136,16 +136,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
   }
 
   fn unused_statement(&self, parser: &mut JavascriptParser<'p>, stmt: Stmt) -> Option<bool> {
-    // Skip top-level return/throw termination to align with webpack's ConstPlugin behavior.
-    if parser.is_top_level_scope()
-      && matches!(
-        parser.terminated,
-        Some(ScopeTerminated::Return | ScopeTerminated::Throw)
-      )
-    {
-      return None;
-    }
-
     // Compute hoisted declarations from the dead statement without cloning the AST.
     let declarations = self::if_stmt::get_hoisted_declarations(parser, stmt);
 

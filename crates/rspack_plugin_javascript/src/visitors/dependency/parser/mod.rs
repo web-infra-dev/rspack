@@ -342,14 +342,6 @@ impl PatRef {
   }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScopeTerminated {
-  Return,
-  Throw,
-  Break,
-  Continue,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub enum TopLevelScope {
   Top,
@@ -517,7 +509,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) top_level_scope: TopLevelScope,
   pub(crate) current_tag_info: Option<TagInfoId>,
   pub in_try: bool,
-  pub(crate) terminated: Option<ScopeTerminated>,
+  pub(crate) terminated: bool,
   pub(crate) in_short_hand: bool,
   pub(crate) in_assignment_pattern: bool,
   pub(crate) in_tagged_template_tag: bool,
@@ -708,7 +700,7 @@ impl<'parser> JavascriptParser<'parser> {
       presentational_dependencies,
       blocks,
       in_try: false,
-      terminated: None,
+      terminated: false,
       in_short_hand: false,
       in_assignment_pattern: false,
       top_level_scope: TopLevelScope::Top,
