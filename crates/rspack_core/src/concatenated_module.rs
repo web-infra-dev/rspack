@@ -1332,7 +1332,7 @@ impl Module for ConcatenatedModule {
       result.add(RawStringSource::from(format!(
         "{}({}, {{{}\n}});\n",
         runtime_template.render_runtime_globals(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS),
-        runtime_template.render_exports_argument(exports_argument),
+        runtime_template.render_exports_argument_str(exports_argument),
         definitions.join(",")
       )));
     }
