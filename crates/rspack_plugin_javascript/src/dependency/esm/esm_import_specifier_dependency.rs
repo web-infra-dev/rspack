@@ -11,7 +11,7 @@ use rspack_core::{
   DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
   ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsType, ForwardId,
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleReferenceOptions, ReferencedExport,
+  ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleReferenceFlags, ReferencedExport,
   ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
   TemplateReplaceSource, UsedByExports, UsedName, create_exports_object_referenced,
   is_this_free_export, property_access, should_reference_call_receiver, to_normal_comment,
@@ -516,40 +516,29 @@ impl ESMImportSpecifierDependencyTemplate {
       && let Some(con) = connection
       && scope.is_module_in_scope(con.module_identifier())
     {
+      let flags = ModuleReferenceFlags {
+        asi_safe: Some(asi_safe),
+        deferred_import: dep.phase.is_defer(),
+        ..Default::default()
+      };
       if ids.is_empty() {
-        scope.create_module_reference(
-          con.module_identifier(),
-          ModuleReferenceOptions {
-            asi_safe: Some(asi_safe),
-            deferred_import: dep.phase.is_defer(),
-            ..Default::default()
-          },
-        )
+        scope.create_module_reference(con.module_identifier(), ids, flags)
       } else if dep.namespace_object_as_context
         // Inactive connections only reach here for inlined exports
         && target_active
         && let Some((last, receiver_ids)) = ids.split_last()
       {
-        scope.create_module_reference_with_ids(
-          con.module_identifier(),
-          Some(receiver_ids),
-          ModuleReferenceOptions {
-            asi_safe: Some(asi_safe),
-            deferred_import: dep.phase.is_defer(),
-            ..Default::default()
-          },
-        ) + property_access(std::slice::from_ref(last), 0).as_str()
+        scope.create_module_reference(con.module_identifier(), receiver_ids, flags)
+          + property_access(std::slice::from_ref(last), 0).as_str()
       } else {
-        scope.create_module_reference_with_ids(
+        scope.create_module_reference(
           con.module_identifier(),
-          Some(ids),
-          ModuleReferenceOptions {
-            asi_safe: Some(asi_safe),
+          ids,
+          ModuleReferenceFlags {
             call: dep.call,
             direct_import: dep.direct_import,
             this_free: dep.is_this_free_call(ids, compilation),
-            deferred_import: dep.phase.is_defer(),
-            ..Default::default()
+            ..flags
           },
         )
       }
