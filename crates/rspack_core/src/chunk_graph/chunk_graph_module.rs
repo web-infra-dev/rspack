@@ -352,15 +352,15 @@ impl ChunkGraph {
       .get_module_graph_hash_without_connections(module, compilation, runtime)
       .hash(&mut hasher);
 
-    let mut visited_modules = IdentifierSet::default();
-    visited_modules.insert(module.identifier());
+    // Keep all four inline slots available for distinct dependencies.
+    let root = module.identifier();
+    let mut visited_modules = SsoHashSet::default();
 
     let hash_modules = mg
-      .get_outgoing_deps_in_order(&module.identifier())
-      .filter_map(|c| {
-        let connection = mg.connection_by_dependency_id(c)?;
+      .get_ordered_outgoing_connections(&root)
+      .filter_map(|connection| {
         let module_identifier = connection.module_identifier();
-        if visited_modules.contains(module_identifier) {
+        if *module_identifier == root || visited_modules.contains(module_identifier) {
           return None;
         }
         let active_state = connection.active_state(
