@@ -514,17 +514,12 @@ impl CodeGenerationResults {
   }
 }
 
-pub type CodeGenerationJob = CodeGenerationJobData<RuntimeSpec, ConcatenationScope>;
-
-// Pending jobs can borrow the chunk runtime and rarely carry a scope.
-pub(crate) type PendingCodeGenerationJob<'a> =
-  CodeGenerationJobData<&'a RuntimeSpec, Box<ConcatenationScope>>;
-
 #[derive(Debug)]
-pub struct CodeGenerationJobData<R, S> {
+pub(crate) struct CodeGenerationJob<'a> {
   pub module: ModuleIdentifier,
   pub hash: RspackHashDigest,
-  pub runtime: R,
+  pub runtime: &'a RuntimeSpec,
   pub runtimes: Vec<RuntimeSpec>,
-  pub scope: Option<S>,
+  // Most jobs have no scope. Keep it out of the queue's inline storage.
+  pub scope: Option<Box<ConcatenationScope>>,
 }

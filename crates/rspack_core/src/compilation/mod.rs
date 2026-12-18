@@ -72,7 +72,7 @@ use crate::{
   CgcRuntimeRequirementsArtifact, CgmHashArtifact, CgmRuntimeRequirementsArtifact, Chunk,
   ChunkByUkey, ChunkContentHash, ChunkGraph, ChunkGroupByUkey, ChunkGroupUkey, ChunkHashesArtifact,
   ChunkKind, ChunkNamedIdArtifact, ChunkRenderArtifact, ChunkRenderCacheArtifact,
-  ChunkRenderResult, ChunkUkey, CircularModulesInfo, CodeGenerationResult,
+  ChunkRenderResult, ChunkUkey, CircularModulesInfo, CodeGenerationJob, CodeGenerationResult,
   CodeGenerationResultBuilder, CodeGenerationResults, CompilationLogger, CompilationLogging,
   CompilerOptions, CompilerPlatform, ConcatenationScope, DependenciesDiagnosticsArtifact,
   Dependency, DependencyId, DependencyRef, DependencyTemplate, DependencyTemplateType,

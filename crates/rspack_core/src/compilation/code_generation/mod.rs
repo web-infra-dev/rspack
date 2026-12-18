@@ -3,8 +3,7 @@ use async_trait::async_trait;
 use super::*;
 use crate::{
   CacheValue, ConcatenatedModule, Etag, ModuleCodeGenerationContext, MultiItemCache,
-  PendingCodeGenerationJob, cache::namespace, compilation::pass::PassExt, get_runtime_key,
-  logger::Logger,
+  cache::namespace, compilation::pass::PassExt, get_runtime_key, logger::Logger,
 };
 
 pub struct CodeGenerationPass;
@@ -130,7 +129,7 @@ async fn code_generation_modules(
     };
     let first_hash = ChunkGraph::get_module_hash(compilation, module, first_runtime)
       .expect("should have cgm.hash in code generation");
-    let first_job = PendingCodeGenerationJob {
+    let first_job = CodeGenerationJob {
       module,
       hash: first_hash.clone(),
       runtime: first_runtime,
@@ -146,7 +145,7 @@ async fn code_generation_modules(
       continue;
     }
 
-    let mut map: HashMap<RspackHashDigest, PendingCodeGenerationJob> = HashMap::default();
+    let mut map: HashMap<RspackHashDigest, CodeGenerationJob<'_>> = HashMap::default();
     map.insert(first_hash.clone(), first_job);
     // Deduplicate runtimes per module, reusing the set's allocation across modules.
     seen_runtimes.clear();
@@ -168,7 +167,7 @@ async fn code_generation_modules(
       } else {
         map.insert(
           hash.clone(),
-          PendingCodeGenerationJob {
+          CodeGenerationJob {
             module,
             hash: hash.clone(),
             runtime,
