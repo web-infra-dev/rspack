@@ -1,3 +1,4 @@
+mod actor;
 mod analyzer;
 mod context_links;
 mod directory_watcher;
@@ -10,6 +11,7 @@ mod paths;
 mod scan;
 mod subscriptions;
 mod time;
+#[cfg(feature = "testing")]
 mod trigger;
 mod watcher_manager;
 
@@ -21,24 +23,20 @@ use std::{
   future::Future,
   pin::Pin,
   sync::{
-    Arc, Mutex, OnceLock,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
   },
   time::SystemTime,
 };
 
-use analyzer::{Analyzer, RecommendedAnalyzer};
-use event_source::{SharedEventSource, native::NativeEventSource};
 use executor::{Aggregated, Executor};
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
-use paths::{LogicalPath, TargetPathMap};
 use rspack_error::Result;
-use rspack_paths::{InternedPath, InternedPathMap};
+use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet as HashSet;
 use subscriptions::SubscriptionState;
 use tokio::sync::{mpsc, oneshot};
-use trigger::Trigger;
 use watcher_manager::WatcherManager;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -150,6 +148,7 @@ const WATCHER_UNAVAILABLE: &str =
 pub(crate) const USE_DIRECTORY_WATCHES: bool =
   cfg!(not(any(target_os = "macos", target_os = "windows")));
 
+#[cfg(feature = "testing")]
 #[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
   name: &str,
@@ -169,104 +168,47 @@ pub(crate) fn spawn_current_thread_runtime(
     .expect("spawn watcher thread");
 }
 
-fn merge_watch_patterns(
-  explicit: Vec<WatchPattern>,
-  nested_dirs: Vec<InternedPath>,
-) -> impl Iterator<Item = WatchPattern> {
-  explicit
-    .into_iter()
-    .chain(nested_dirs.into_iter().map(|path| WatchPattern {
-      path,
-      mode: notify::RecursiveMode::NonRecursive,
-    }))
-}
-
-enum WatcherOp {
-  RefreshFileLink {
-    path: InternedPath,
-    is_symlink: bool,
-    done: oneshot::Sender<bool>,
-  },
-  Watch {
-    files: (Vec<InternedPath>, Vec<InternedPath>),
-    directories: (Vec<InternedPath>, Vec<InternedPath>),
-    missing: (Vec<InternedPath>, Vec<InternedPath>),
-    start_time: SystemTime,
-    event_aggregate_handler: Box<dyn EventAggregateHandler + Send>,
-    event_handler: Box<dyn EventHandler + Send>,
-    done: oneshot::Sender<()>,
-  },
-  Close {
-    done: oneshot::Sender<Result<()>>,
-  },
-}
-
 pub struct FsWatcher {
   paused: Arc<AtomicBool>,
-  trigger: Arc<Mutex<Option<Arc<Trigger>>>>,
-  op_tx: mpsc::UnboundedSender<WatcherOp>,
-  /// Shared with the owner thread's [`FsWatcherInner`], so the synchronous
-  /// napi getter can read time info without awaiting the op channel.
-  state: Arc<SubscriptionState>,
-  /// Shared with the executor for the same reason: `getInfo()` drains it.
+  actor_tx: mpsc::UnboundedSender<actor::ActorMsg>,
+  actor_thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+  /// Shared with the executor so `getInfo()` / `peek_aggregated()` / `take_aggregated()` run synchronously.
   aggregated: Aggregated,
   #[cfg(feature = "testing")]
   executor_trace: testing::ExecutorTrace,
 }
 
-struct FsWatcherInner {
-  pending_file_links: InternedPathMap<subscriptions::SubscriptionDelta>,
-  state: Arc<SubscriptionState>,
-  event_source: SharedEventSource,
-  executor: Executor,
-  analyzer: Arc<RecommendedAnalyzer>,
-  trigger: Arc<Mutex<Option<Arc<Trigger>>>>,
-}
-
 impl FsWatcher {
   /// Creates a new [`FsWatcher`] instance with the specified options and ignored paths.
   pub fn new(options: FsWatcherOptions, ignored: FsWatcherIgnored) -> Self {
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (resolved_tx, resolved_rx) = mpsc::unbounded_channel();
+    let (actor_tx, actor_rx) = mpsc::unbounded_channel();
+    let weak_actor_tx = actor::WeakActorTx::new(&actor_tx);
 
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
-    let (op_tx, op_rx) = mpsc::unbounded_channel();
     let mut manager = WatcherManager::new(matcher, options.follow_symlinks);
-    manager.file_link_owner = options.follow_symlinks.then(|| op_tx.downgrade());
-    let manager = Arc::new(manager);
-    let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
-    let event_source_cell =
-      (USE_DIRECTORY_WATCHES || options.follow_symlinks).then(|| Arc::new(OnceLock::new()));
-    let trigger = Arc::new(Trigger::new(manager, tx, event_source_cell.clone()));
-    let analyzer = Arc::clone(&trigger.analyzer);
-    let event_source: SharedEventSource = Arc::new(Mutex::new(Box::new(NativeEventSource::new(
-      options.poll_interval,
-      trigger.event_sink(),
-    ))));
-    if let Some(cell) = event_source_cell {
-      let _ = cell.set(Arc::downgrade(&event_source));
-    }
+    manager.file_link_owner = options.follow_symlinks.then_some(weak_actor_tx.clone());
+    let state = Arc::new(SubscriptionState::new(Arc::new(manager)));
+
     let paused = Arc::new(AtomicBool::new(false));
-    let executor = Executor::new(rx, options.aggregate_timeout, Arc::clone(&paused));
+    let executor = Executor::new(resolved_rx, options.aggregate_timeout, Arc::clone(&paused));
     let aggregated = executor.aggregated();
     #[cfg(feature = "testing")]
     let executor_trace = executor.trace();
-    let trigger = Arc::new(Mutex::new(Some(trigger)));
 
-    let inner = FsWatcherInner {
-      pending_file_links: Default::default(),
-      state: Arc::clone(&state),
-      event_source,
+    let handle = actor::spawn_actor_thread(
+      &options,
+      state,
       executor,
-      analyzer,
-      trigger: Arc::clone(&trigger),
-    };
+      weak_actor_tx,
+      actor_rx,
+      resolved_tx,
+    );
 
-    spawn_owner_thread(inner, op_rx);
     Self {
       paused,
-      trigger,
-      op_tx,
-      state,
+      actor_tx,
+      actor_thread: Arc::new(Mutex::new(Some(handle))),
       aggregated,
       #[cfg(feature = "testing")]
       executor_trace,
@@ -292,14 +234,30 @@ impl FsWatcher {
 
   /// watchpack's `collectTimeInfoEntries`, as `(fileTimestamps, directoryTimestamps)`.
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    self.state.manager.collect_time_info_entries()
+    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    if self
+      .actor_tx
+      .send(actor::ActorMsg::CollectTimeInfo { reply: reply_tx })
+      .is_err()
+    {
+      return (Vec::new(), Vec::new());
+    }
+    reply_rx.recv().unwrap_or_default()
   }
 
   /// How many directories index recorded paths (with their entries), and how
   /// many index registered ones, so tests can check they are reclaimed.
   #[doc(hidden)]
   pub fn index_sizes(&self) -> (usize, usize) {
-    self.state.index_sizes()
+    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    if self
+      .actor_tx
+      .send(actor::ActorMsg::IndexSizes { reply: reply_tx })
+      .is_err()
+    {
+      return (0, 0);
+    }
+    reply_rx.recv().unwrap_or((0, 0))
   }
 
   /// Starts the file system watcher.
@@ -330,22 +288,23 @@ impl FsWatcher {
   ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
     let (done_tx, done_rx) = oneshot::channel();
 
-    let send_result = self.op_tx.send(WatcherOp::Watch {
-      files: (files.0.collect(), files.1.collect()),
-      directories: (directories.0.collect(), directories.1.collect()),
-      missing: (missing.0.collect(), missing.1.collect()),
-      start_time,
-      event_aggregate_handler,
-      event_handler,
-      done: done_tx,
-    });
-    if let Err(send_error) = send_result
-      && let WatcherOp::Watch {
+    let send_result = self
+      .actor_tx
+      .send(actor::ActorMsg::Watch(Box::new(actor::WatchRequest {
+        files: (files.0.collect(), files.1.collect()),
+        directories: (directories.0.collect(), directories.1.collect()),
+        missing: (missing.0.collect(), missing.1.collect()),
+        start_time,
         event_aggregate_handler,
-        ..
-      } = send_error.0
+        event_handler,
+        done: done_tx,
+      })));
+    if let Err(send_error) = send_result
+      && let actor::ActorMsg::Watch(req) = send_error.0
     {
-      event_aggregate_handler.on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
+      req
+        .event_aggregate_handler
+        .on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
     }
 
     Box::pin(async move {
@@ -356,236 +315,54 @@ impl FsWatcher {
   /// Closes the file system watcher, stopping all background tasks and releasing resources.
   pub fn close(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
     let (done_tx, done_rx) = oneshot::channel();
-    let submitted = self.op_tx.send(WatcherOp::Close { done: done_tx }).is_ok();
+    let submitted = self
+      .actor_tx
+      .send(actor::ActorMsg::Close { done: done_tx })
+      .is_ok();
+    let actor_thread = Arc::clone(&self.actor_thread);
 
     Box::pin(async move {
-      if !submitted {
-        return Ok(());
+      let result = if !submitted {
+        Ok(())
+      } else {
+        match done_rx.await {
+          Ok(result) => result,
+          Err(_) => Err(rspack_error::error!(
+            "The watcher stopped before close completed"
+          )),
+        }
+      };
+      let handle = actor_thread
+        .lock()
+        .expect("actor thread lock poisoned")
+        .take();
+      if let Some(handle) = handle
+        && handle.thread().id() != std::thread::current().id()
+      {
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+          let _ = rt
+            .spawn_blocking(move || {
+              let _ = handle.join();
+            })
+            .await;
+        } else {
+          let _ = handle.join();
+        }
       }
-      match done_rx.await {
-        Ok(result) => result,
-        Err(_) => Err(rspack_error::error!(
-          "The watcher stopped before close completed"
-        )),
-      }
+      result
     })
   }
 
   pub fn trigger_event(&self, path: &InternedPath, kind: FsEventKind) {
-    let trigger = self.trigger.lock().expect("should lock trigger").clone();
-    if let Some(trigger) = trigger {
-      trigger.on_event(FsEvent::new(path.clone(), kind));
-    }
+    let _ = self.actor_tx.send(actor::ActorMsg::TriggerInjected {
+      path: path.clone(),
+      kind,
+    });
   }
 
   /// Pauses the file system watcher, stopping the execution of the event loop.
   pub fn pause(&self) -> Result<()> {
     self.paused.store(true, Ordering::Relaxed);
-
-    Ok(())
-  }
-}
-
-fn spawn_owner_thread(mut inner: FsWatcherInner, mut rx: mpsc::UnboundedReceiver<WatcherOp>) {
-  let owner_loop = async move {
-    let mut closed = false;
-    while let Some(op) = rx.recv().await {
-      match op {
-        WatcherOp::RefreshFileLink {
-          path,
-          is_symlink,
-          done,
-        } => {
-          let changed = !closed && inner.refresh_file_link(path, is_symlink).await;
-          let _ = done.send(changed);
-        }
-        WatcherOp::Watch {
-          event_aggregate_handler,
-          done,
-          ..
-        } if closed => {
-          event_aggregate_handler.on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
-          drop(done);
-        }
-        WatcherOp::Watch {
-          files,
-          directories,
-          missing,
-          start_time,
-          event_aggregate_handler,
-          event_handler,
-          done,
-        } => {
-          inner
-            .watch(
-              files,
-              directories,
-              missing,
-              start_time,
-              event_aggregate_handler,
-              event_handler,
-            )
-            .await;
-          let _ = done.send(());
-        }
-        WatcherOp::Close { done } if closed => {
-          let _ = done.send(Ok(()));
-        }
-        WatcherOp::Close { done } => {
-          let _ = done.send(inner.close().await);
-          closed = true;
-        }
-      }
-    }
-  };
-
-  spawn_current_thread_runtime("rspack-fs-watcher", Box::pin(owner_loop));
-}
-
-impl FsWatcherInner {
-  async fn refresh_file_link(&mut self, path: InternedPath, is_symlink: bool) -> bool {
-    let delta = match self.state.refresh_file_link(&path, is_symlink).await {
-      Some(delta) => delta,
-      None => {
-        let Some(pending) = self.pending_file_links.remove(&path) else {
-          return false;
-        };
-        self.state.reset();
-        pending
-      }
-    };
-    if let Err(error) = self.sync_event_source() {
-      self.pending_file_links.insert(path, delta);
-      self.executor.report_error(error);
-      return false;
-    }
-    self.dispatch_delta_followups(delta).await;
-    true
-  }
-
-  async fn watch(
-    &mut self,
-    files: (Vec<InternedPath>, Vec<InternedPath>),
-    directories: (Vec<InternedPath>, Vec<InternedPath>),
-    missing: (Vec<InternedPath>, Vec<InternedPath>),
-    start_time: SystemTime,
-    event_aggregate_handler: Box<dyn EventAggregateHandler + Send>,
-    event_handler: Box<dyn EventHandler + Send>,
-  ) {
-    self.state.reset();
-
-    let delta = match self
-      .prepare_watch(files, directories, missing, start_time)
-      .await
-    {
-      Ok(delta) => delta,
-      Err(e) => {
-        event_aggregate_handler.on_error(e);
-        return;
-      }
-    };
-
-    self
-      .executor
-      .wait_for_execute(event_aggregate_handler, event_handler)
-      .await;
-
-    self.dispatch_delta_followups(delta).await;
-  }
-
-  async fn dispatch_delta_followups(&mut self, mut delta: subscriptions::SubscriptionDelta) {
-    // A successful disk sync covers all subscriptions, including earlier failed refreshes.
-    for (_, pending) in self.pending_file_links.drain() {
-      delta.dangling_links.extend(pending.dangling_links);
-      delta
-        .dirs_to_scan
-        .extend(pending.dirs_to_scan.into_iter().filter(|dir| {
-          self
-            .state
-            .manager
-            .get(dir)
-            .is_some_and(|dw| dw.scan().needs_initial_scan())
-        }));
-    }
-    let trigger = self.trigger.lock().expect("should lock trigger").clone();
-    if let Some(trigger) = &trigger {
-      for event in delta.attach_events {
-        trigger.on_attached_event(event);
-      }
-    }
-
-    if !delta.dirs_to_scan.is_empty() {
-      let manager = &self.state.manager;
-      let watch_hook = (USE_DIRECTORY_WATCHES || manager.follow_symlinks)
-        .then_some(self.event_source.as_ref() as &dyn scan::DirWatchHook);
-      let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
-      if let Some(trigger) = &trigger {
-        let mut dangling_links = TargetPathMap::<Vec<LogicalPath>>::default();
-        for (target, link) in delta.dangling_links {
-          dangling_links.entry(target).or_default().push(link);
-        }
-        for ev in scanned {
-          let links = if ev.kind == FsEventKind::Remove {
-            dangling_links.remove(&ev.path).unwrap_or_default()
-          } else {
-            Vec::new()
-          };
-          trigger.on_scanned_event(ev, links);
-        }
-      }
-    }
-
-    if !delta.deferred_prune.is_empty() {
-      self.state.manager.prune_deferred(delta.deferred_prune);
-    }
-  }
-
-  async fn close(&mut self) -> Result<()> {
-    self.state.manager.close();
-    self.event_source.lock().expect("lock event source").close();
-    self.executor.close().await;
-    self.trigger.lock().expect("should lock trigger").take();
-
-    Ok(())
-  }
-
-  async fn prepare_watch(
-    &mut self,
-    files: (Vec<InternedPath>, Vec<InternedPath>),
-    directories: (Vec<InternedPath>, Vec<InternedPath>),
-    missing: (Vec<InternedPath>, Vec<InternedPath>),
-    start_time: SystemTime,
-  ) -> Result<subscriptions::SubscriptionDelta> {
-    let delta = self
-      .state
-      .update_with_start_time(files, directories, missing, start_time)
-      .await?;
-
-    self.sync_event_source()?;
-    Ok(delta)
-  }
-
-  fn sync_event_source(&self) -> Result<()> {
-    let explicit_patterns = self.analyzer.analyze(self.state.view());
-    let watch_result = {
-      let mut event_source = self.event_source.lock().expect("lock event source");
-      let nested_dirs = if USE_DIRECTORY_WATCHES {
-        self.state.manager.active_nested_directories()
-      } else {
-        Vec::new()
-      };
-      let mut watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
-      let external = if self.state.manager.follow_symlinks {
-        self.state.manager.links.watch_dirs()
-      } else {
-        Default::default()
-      };
-      event_source.sync_patterns(&mut watch_patterns, &external)
-    };
-    if let Err(error) = watch_result {
-      self.analyzer.invalidate_all();
-      return Err(error);
-    }
 
     Ok(())
   }

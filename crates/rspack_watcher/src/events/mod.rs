@@ -333,12 +333,12 @@ async fn process_accepted_event(
       || manager.has_descendant_dw(&target.norm))
   {
     let (done, result) = tokio::sync::oneshot::channel();
-    let op = crate::WatcherOp::RefreshFileLink {
+    let op = crate::actor::ActorMsg::RefreshFileLink {
       path: path.clone(),
       is_symlink: entry.is_symlink,
       done,
     };
-    owner.upgrade().is_some_and(|tx| tx.send(op).is_ok()) && result.await == Ok(true)
+    owner.send(op) && result.await == Ok(true)
   } else {
     false
   };
