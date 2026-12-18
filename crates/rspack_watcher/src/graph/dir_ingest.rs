@@ -238,6 +238,7 @@ impl DirNode {
     effects: &mut Vec<DirEffect>,
   ) {
     let initial = mode.is_initial();
+    let replaced_on_disk = std::mem::take(&mut self.replaced_on_disk);
     self.exists = true;
     self.removal_reported = false;
     self.listed = true;
@@ -304,7 +305,8 @@ impl DirNode {
               rec.time = Some(FileTime::initial(m));
             }
           } else {
-            let force_report = (was_dangling && !item.is_symlink) || newly_dangling;
+            let force_report =
+              (was_dangling && !item.is_symlink) || newly_dangling || replaced_on_disk;
             let is_new_entry = !self
               .files
               .get(&item.path)
@@ -323,6 +325,9 @@ impl DirNode {
               events,
               effects,
             );
+            if replaced_on_disk && self.has_entry_sub(&item.path) {
+              self.record_reported_present(&item.path, m, false);
+            }
           }
         }
       }

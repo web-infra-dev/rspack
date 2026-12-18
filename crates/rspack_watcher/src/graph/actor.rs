@@ -202,6 +202,11 @@ pub(crate) fn handle_runtime_msg(
     EngineMsg::EntryStatCompleted(completed) => {
       handle_entry_stat_completed(completed, engine, on_error);
     }
+    EngineMsg::DirSelfRemoved { dir_id } => {
+      if !engine.closed {
+        handle_dir_self_removed(dir_id, engine, on_error);
+      }
+    }
     EngineMsg::ScanCompleted(completed) => {
       handle_scan_completed(completed, engine, on_error);
     }
@@ -360,30 +365,17 @@ fn handle_os_event(
           return;
         };
         let dir_path = dw.path.clone();
-        if kind == crate::FsEventKind::Remove && !crate::paths::os_dir_path(&dir_path).is_dir() {
-          let mut events = Vec::new();
-          let mut effects = Vec::new();
-          if dw.exists {
-            dw.on_directory_removed(true, &mut events, &mut effects);
+        if kind == crate::FsEventKind::Remove {
+          if engine.ignored.is_async() {
+            let ignored = Arc::clone(&engine.ignored);
+            let tx = engine.engine_tx.clone();
+            tokio::spawn(async move {
+              let _ = ignored.is_ignored(dir_path.as_str()).await;
+              tx.send(EngineMsg::DirSelfRemoved { dir_id });
+            });
+          } else {
+            handle_dir_self_removed(dir_id, engine, on_error);
           }
-          if let Some(parent_path) = crate::paths::owner_path(&dir_path)
-            && let Some(&parent_id) = engine.dir_by_path.get(&parent_path)
-            && let Some(parent_dw) = engine.dirs.get_mut(parent_id)
-          {
-            parent_dw.set_missing(&dir_path, false, &mut events, &mut effects);
-          }
-          effects.push(super::types::DirEffect::SweepMissingAncestors { start: dir_path });
-          engine.dispatch_queue.extend(events);
-          engine.apply_effects(effects);
-          flush_and_dispatch(engine, on_error);
-        } else if kind == crate::FsEventKind::Remove {
-          if let Some(old_os_id) = dw.os_watch.take() {
-            engine.event_source.release(old_os_id);
-          }
-          let new_os_id = engine.event_source.acquire(dir_id, dir_path.clone());
-          dw.os_watch = Some(new_os_id);
-          engine.schedule_scan(dir_id, ScanMode::Incremental);
-          flush_and_dispatch(engine, on_error);
         } else if kind == crate::FsEventKind::Change {
           if dw.exists && dw.nested_watching {
             if let Some(m) = crate::time::disk_mtime(&dir_path) {
@@ -427,6 +419,46 @@ fn handle_os_event(
         engine.schedule_scan(dir_id, ScanMode::Incremental);
       }
     }
+  }
+}
+
+fn handle_dir_self_removed(
+  dir_id: DirId,
+  engine: &mut WatcherEngine,
+  on_error: &mut dyn FnMut(rspack_error::Error),
+) {
+  let Some(dw) = engine.dirs.get_mut(dir_id) else {
+    return;
+  };
+  let dir_path = dw.path.clone();
+  if !crate::paths::os_dir_path(&dir_path).is_dir() {
+    let mut events = Vec::new();
+    let mut effects = Vec::new();
+    if dw.exists {
+      dw.on_directory_removed(true, &mut events, &mut effects);
+    }
+    if let Some(parent_path) = crate::paths::owner_path(&dir_path)
+      && let Some(&parent_id) = engine.dir_by_path.get(&parent_path)
+      && let Some(parent_dw) = engine.dirs.get_mut(parent_id)
+    {
+      parent_dw.set_missing(&dir_path, false, &mut events, &mut effects);
+    }
+    effects.push(super::types::DirEffect::SweepMissingAncestors { start: dir_path });
+    engine.dispatch_queue.extend(events);
+    engine.apply_effects(effects);
+    flush_and_dispatch(engine, on_error);
+  } else {
+    if let Some(old_os_id) = dw.os_watch.take() {
+      engine.event_source.release(old_os_id);
+    }
+    let new_os_id = engine.event_source.acquire(dir_id, dir_path);
+    dw.os_watch = Some(new_os_id);
+    for rec in dw.files.values_mut() {
+      rec.reported = crate::time::ReportedBaseline::Unknown;
+    }
+    dw.replaced_on_disk = true;
+    engine.schedule_scan(dir_id, ScanMode::Incremental);
+    flush_and_dispatch(engine, on_error);
   }
 }
 

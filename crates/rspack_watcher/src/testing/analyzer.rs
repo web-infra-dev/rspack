@@ -1,4 +1,5 @@
 use std::{
+  collections::VecDeque,
   sync::{Arc, Mutex},
   time::{Duration, SystemTime},
 };
@@ -78,6 +79,7 @@ impl DirectoryAnalyzer {
       );
       engine.scan_scheduler.set_auto_pump(false);
       engine.scan_scheduler.set_max_concurrent(1);
+      let mut pending_os_events: VecDeque<OsEvent> = VecDeque::new();
       while let Some(msg) = engine_rx.recv().await {
         match msg {
           EngineMsg::Close { done } => {
@@ -92,9 +94,14 @@ impl DirectoryAnalyzer {
               run_watch_msg(msg, &mut engine);
             }
           }
+          EngineMsg::Os(ev) => {
+            pending_os_events.push_back(ev);
+            drain_pending_os_events(&mut pending_os_events, &mut engine);
+          }
           other => {
             let mut on_err = |_err| {};
             handle_runtime_msg(other, &mut engine, &mut on_err);
+            drain_pending_os_events(&mut pending_os_events, &mut engine);
             while engine.active_watch_batch.is_none()
               && let Some(queued) = engine.pending_control_ops.pop_front()
             {
@@ -425,13 +432,10 @@ impl DirectoryAnalyzer {
       let dispatched = engine.drain_dispatch();
       engine.emit_resolved_if_any(dispatched);
 
-      let mut on_err = |_err| {};
       engine.scan_scheduler.set_auto_pump(true);
+      let tx = engine.engine_tx.clone();
       for ev in os_events {
-        if matches!(ev, OsEvent::RescanAll) {
-          refresh_missing_and_recover(engine, false);
-        }
-        handle_runtime_msg(EngineMsg::Os(ev), engine, &mut on_err);
+        tx.send(EngineMsg::Os(ev));
       }
     });
   }
@@ -575,5 +579,17 @@ fn run_watch_msg(msg: EngineMsg, engine: &mut WatcherEngine) {
   if engine.active_watch_batch.is_none() {
     let _ = engine.event_source.flush_plan();
     engine.flush_waiting_watch_dones();
+  }
+}
+
+fn drain_pending_os_events(pending: &mut VecDeque<OsEvent>, engine: &mut WatcherEngine) {
+  let mut on_err = |_err| {};
+  while !engine.dirs.values().any(|dw| !dw.active_stats.is_empty())
+    && let Some(ev) = pending.pop_front()
+  {
+    if matches!(ev, OsEvent::RescanAll) {
+      refresh_missing_and_recover(engine, false);
+    }
+    handle_runtime_msg(EngineMsg::Os(ev), engine, &mut on_err);
   }
 }

@@ -108,6 +108,9 @@ pub(crate) enum EngineMsg {
     kind: FsEventKind,
   },
   EntryStatCompleted(EntryStatCompleted),
+  DirSelfRemoved {
+    dir_id: DirId,
+  },
   ScanCompleted(ScanCompleted),
   ParentChecked {
     child_id: DirId,
