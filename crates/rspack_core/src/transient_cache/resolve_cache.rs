@@ -14,7 +14,11 @@ type Directories = FxDashMap<(Context, DependencyCategory), Directory>;
 
 #[derive(Debug)]
 struct Directory {
-  first_importer: ModuleIdentifier,
+  /// Heuristic: always bypass the cache for the first importer seen in this
+  /// directory and dependency category. This avoids allocating per-package
+  /// entries if it's the only importer. Other importers start caching on
+  /// their first request, even for packages this importer never requested.
+  uncached_importer: ModuleIdentifier,
   requests: FxHashMap<Box<str>, Entry>,
 }
 
@@ -50,10 +54,8 @@ impl ResolveCache {
     // Context is interned. Borrow the specifier on hits and never hold a
     // shard lock while resolving or waiting for the first caller.
     let key = (args.context.clone(), *args.dependency_category);
-    // Multiple packages imported by one module cannot benefit from sharing
-    // with siblings. Wait for a second importer before retaining any results.
     if let Some(dir) = cache.get(&key) {
-      if dir.first_importer == importer {
+      if dir.uncached_importer == importer {
         return None;
       }
       if let Some(entry) = dir.requests.get(args.specifier) {
@@ -61,10 +63,10 @@ impl ResolveCache {
       }
     }
     let mut dir = cache.entry(key).or_insert_with(|| Directory {
-      first_importer: importer,
+      uncached_importer: importer,
       requests: Default::default(),
     });
-    if dir.first_importer == importer {
+    if dir.uncached_importer == importer {
       return None;
     }
     Some(Arc::clone(
