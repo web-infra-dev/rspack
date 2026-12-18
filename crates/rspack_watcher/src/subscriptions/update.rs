@@ -11,8 +11,7 @@ use crate::{
   FsEvent, FsEventKind,
   directory_watcher::WatcherSubKind,
   link_resolver::LinkResolver,
-  paths::{LogicalPath, TargetPath, TargetPathSet, TargetRef},
-  watcher_manager::normalize_dir_path,
+  paths::{LogicalPath, TargetPath, TargetPathSet, TargetRef, normalize_dir_path},
 };
 
 /// Physical targets whose subscriptions were removed during the current batch,

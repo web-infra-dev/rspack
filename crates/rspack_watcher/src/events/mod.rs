@@ -17,13 +17,12 @@ use rspack_util::time::current_time;
 use crate::{
   FsEvent, FsEventKind, ResolvedEvents,
   analyzer::Analyzer,
-  context_links::FileLink,
-  directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
-  paths::LogicalPath,
+  link_resolver::FileLink,
+  paths::{LogicalPath, normalize_dir_path, os_dir_path, owner_path},
   scan::{ContextLink, resolve_context_link},
   time::{FileRecord, ReportedBaseline},
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  watcher_manager::WatcherManager,
 };
 
 #[derive(Clone, Copy)]
@@ -45,7 +44,7 @@ impl<'a> EventTarget<'a> {
     Self {
       path,
       norm: normalize_dir_path(path),
-      owner: DirectoryWatcher::owner(path),
+      owner: owner_path(path),
     }
   }
 }
@@ -295,10 +294,8 @@ async fn process_accepted_event(
     } else {
       None
     };
-    if let Some(FileLink::Resolved(target)) = &link_target
-      && manager.is_ignored_path(target.as_path()).await
-    {
-      link_target = Some(FileLink::Ignored(target.clone()));
+    if let Some(link) = &mut link_target {
+      link.apply_ignored(&manager.ignored).await;
     }
     let parent = manager.directories.get_mut(owner).and_then(|mut dw| {
       if !dw.nested_watching {
@@ -307,7 +304,7 @@ async fn process_accepted_event(
       let parent = link_target
         .as_ref()
         .and_then(FileLink::watched_target)
-        .and_then(DirectoryWatcher::owner);
+        .and_then(owner_path);
       dw.update_link(&manager.links, path, entry.is_symlink, link_target);
       parent
     });
@@ -465,7 +462,7 @@ fn is_relevant_disk_event(manager: &WatcherManager, target: &EventTarget<'_>) ->
     {
       return true;
     }
-    if let Some(ancestor_owner) = DirectoryWatcher::owner(&ancestor)
+    if let Some(ancestor_owner) = owner_path(&ancestor)
       && manager
         .directories
         .get(&ancestor_owner)

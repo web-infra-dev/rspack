@@ -10,11 +10,11 @@ use super::associations::{
 };
 use crate::{
   EventBatch, FsEvent, FsEventKind,
-  directory_watcher::DirectoryWatcher,
   disk_watcher::DiskWatcher,
+  paths::{normalize_dir_path, os_dir_path, owner_path},
   scan::{DirWatchHook, scan_directory_tree},
   time::metadata_mtime,
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  watcher_manager::WatcherManager,
 };
 
 #[derive(Default)]
@@ -36,7 +36,7 @@ impl RecoveryAccumulator {
   fn record_reappeared_entries(&mut self, manager: &WatcherManager, scanned: EventBatch) {
     for ev in scanned {
       let ev_kind = if ev.kind == FsEventKind::Change
-        && DirectoryWatcher::owner(&ev.path)
+        && owner_path(&ev.path)
           .and_then(|owner_dir| manager.directories.get(&owner_dir))
           .is_some_and(|dw| {
             dw.entry_subscribers().has_missing(&ev.path)
@@ -122,7 +122,7 @@ fn reattach_absent_explicit_dir(manager: &WatcherManager, dir: &InternedPath) ->
     .is_some_and(|meta| meta.file_type().is_symlink());
   let mut linked_parent = None;
   if !dir_is_symlink
-    && let Some(parent) = DirectoryWatcher::owner(dir)
+    && let Some(parent) = owner_path(dir)
     && let Some(mut parent_dw) = manager.directories.get_mut(&parent)
     && parent_dw.nested_watching
   {

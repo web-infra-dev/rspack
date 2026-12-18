@@ -2,30 +2,25 @@ mod attach;
 mod prune;
 mod time_info;
 
-use std::{
-  borrow::Cow,
-  sync::{
-    Arc, RwLock,
-    atomic::{AtomicBool, Ordering},
-  },
+use std::sync::{
+  Arc, RwLock,
+  atomic::{AtomicBool, Ordering},
 };
 
 use dashmap::mapref::one::{Ref, RefMut};
-#[cfg(not(unix))]
-use rspack_paths::Utf8PathBuf as PathBuf;
 use rspack_paths::{
   InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet, Utf8Path as Path,
 };
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 
-#[cfg(feature = "testing")]
-use crate::directory_watcher::WatcherSubKind;
 use crate::{
   EventBatch, FsEventKind, TimeInfoEntries,
   directory_watcher::DirectoryWatcher,
   ignored::IgnoredMatcher,
-  paths::{LogicalPath, TargetRef},
+  paths::{LogicalPath, TargetRef, normalize_dir_path, owner_path},
 };
+#[cfg(feature = "testing")]
+use crate::{directory_watcher::WatcherSubKind, paths::os_dir_path};
 
 #[cfg(feature = "testing")]
 #[derive(Clone, Default)]
@@ -40,35 +35,6 @@ pub trait ContextLookup {
   fn logical_directories(&self, path: &InternedPath) -> Vec<InternedPath> {
     vec![path.clone()]
   }
-}
-
-pub fn normalize_dir_path(path: &InternedPath) -> InternedPath {
-  let s = path.as_str();
-  #[cfg(not(unix))]
-  return if s.ends_with(['/', '\\']) {
-    InternedPath::from(path.components().collect::<PathBuf>())
-  } else {
-    path.clone()
-  };
-  #[cfg(unix)]
-  {
-    if !s.ends_with('/') {
-      return path.clone();
-    }
-    let trimmed = s.trim_end_matches('/');
-    if trimmed.is_empty() {
-      InternedPath::from("/")
-    } else {
-      InternedPath::from(trimmed)
-    }
-  }
-}
-
-pub(crate) fn os_dir_path(path: &Path) -> Cow<'_, Path> {
-  #[cfg(windows)]
-  return Cow::Owned(path.components().collect());
-  #[cfg(not(windows))]
-  Cow::Borrowed(path)
 }
 
 pub(crate) struct FileAttachOutcome {
@@ -205,7 +171,7 @@ impl WatcherManager {
   pub fn unwatch_file(&self, path: &InternedPath, kind: WatcherSubKind) {
     let target = TargetRef::from_interned(path);
     let logical = LogicalPath::new(path.clone());
-    if let Some(dir) = DirectoryWatcher::owner(path) {
+    if let Some(dir) = owner_path(path) {
       self.update_watcher(&dir, |watcher| {
         watcher
           .entry_subscribers_mut()
@@ -262,14 +228,6 @@ impl WatcherManager {
     self.ignored.is_ignored(path.as_str()).await
   }
 
-  pub(crate) fn has_no_ignored(&self) -> bool {
-    self.ignored.is_none()
-  }
-
-  pub(crate) fn has_async_ignored(&self) -> bool {
-    self.ignored.is_async()
-  }
-
   pub(crate) fn has_descendant_dw(&self, norm: &InternedPath) -> bool {
     self
       .ancestor_dw_counts
@@ -294,7 +252,7 @@ impl WatcherManager {
   // ancestor on the previous resolution, so it need not be a known hop.
   pub(crate) fn file_link_subscribers(&self, path: &InternedPath) -> FxHashSet<LogicalPath> {
     let mut files = FxHashSet::default();
-    if let Some(parent) = DirectoryWatcher::owner(path)
+    if let Some(parent) = owner_path(path)
       && let Some(dw) = self.get(&parent)
     {
       files.extend(dw.entry_subscribers().file_logical_paths(path));
@@ -338,7 +296,7 @@ impl WatcherManager {
   }
 
   pub(crate) fn parent_missing_logical_paths(&self, norm: &InternedPath) -> InternedPathSet {
-    DirectoryWatcher::owner(norm)
+    owner_path(norm)
       .and_then(|parent| self.directories.get(&parent))
       .map_or_else(InternedPathSet::default, |dw| {
         dw.entry_subscribers().missing_logical_paths(norm)
@@ -350,7 +308,7 @@ impl WatcherManager {
     norm: TargetRef<'_>,
     logical_dir: &LogicalPath,
   ) -> bool {
-    DirectoryWatcher::owner(norm.as_interned())
+    owner_path(norm.as_interned())
       .and_then(|parent| self.directories.get(&parent))
       .is_some_and(|dw| {
         dw.entry_subscribers()

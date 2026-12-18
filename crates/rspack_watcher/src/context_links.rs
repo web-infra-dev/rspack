@@ -5,23 +5,9 @@ use std::{
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 
-use crate::{directory_watcher::DirectoryWatcher, time::FileRecord};
-
-#[derive(PartialEq, Eq)]
-pub(crate) enum FileLink {
-  Resolved(InternedPath),
-  // Keep the target identity for retargets without subscribing to it.
-  Ignored(InternedPath),
-}
-
-impl FileLink {
-  pub(crate) fn watched_target(&self) -> Option<&InternedPath> {
-    match self {
-      Self::Resolved(path) => Some(path),
-      Self::Ignored(_) => None,
-    }
-  }
-}
+use crate::{
+  directory_watcher::DirectoryWatcher, link_resolver::FileLink, paths::owner_path, time::FileRecord,
+};
 
 #[derive(Default)]
 pub(crate) struct ContextLinks {
@@ -42,7 +28,7 @@ impl ContextLinks {
       .read()
       .expect("read context links")
       .keys()
-      .filter_map(DirectoryWatcher::owner)
+      .filter_map(owner_path)
       .collect()
   }
 
@@ -83,7 +69,7 @@ impl DirectoryLinks {
       .targets
       .values()
       .filter_map(|sub| sub.target.watched_target())
-      .filter_map(DirectoryWatcher::owner)
+      .filter_map(owner_path)
       .collect()
   }
 }

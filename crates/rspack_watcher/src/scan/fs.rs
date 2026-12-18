@@ -2,7 +2,7 @@ use std::{io::ErrorKind, time::SystemTime};
 
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
 
-use crate::{context_links::FileLink, time::metadata_mtime, watcher_manager::os_dir_path};
+use crate::{link_resolver::FileLink, paths::os_dir_path, time::metadata_mtime};
 
 pub(super) const EBUSY_MAX_RETRIES: u32 = 5;
 
