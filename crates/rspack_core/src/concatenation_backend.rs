@@ -491,9 +491,10 @@ impl ConcatenationNameAllocator {
     module_info: &mut ConcatenatedModuleInfo,
     context: &ConcatenationContext,
   ) -> Atom {
-    let should_update_raw_export = existing_name.is_some() || self.contains(imported_name);
+    let can_use_name =
+      !self.contains(imported_name) && crate::SAFE_IDENTIFIER.is_match(imported_name);
     let internal_name = existing_name.cloned().unwrap_or_else(|| {
-      if !self.contains(imported_name) {
+      if can_use_name {
         self.insert(imported_name.clone());
         return imported_name.clone();
       }
@@ -512,7 +513,7 @@ impl ConcatenationNameAllocator {
       }
     });
 
-    if should_update_raw_export
+    if (existing_name.is_some() || !can_use_name)
       && let Some(raw_export_map) = module_info.raw_export_map.as_mut()
       && raw_export_map.contains_key(imported_name)
     {
