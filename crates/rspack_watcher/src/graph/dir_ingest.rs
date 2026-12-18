@@ -143,6 +143,7 @@ impl DirNode {
           };
         if is_watched_entry
           && !symlink_target_changed
+          && !self.replaced_on_disk
           && let Some(m) = mtime
           && (!injected || !explicit_remove)
           && self.is_aged_duplicate(
@@ -212,7 +213,8 @@ impl DirNode {
               ignore_when_equal: false,
               check_aged_same_mtime: !is_watched_entry
                 && !explicit_remove
-                && !symlink_target_changed,
+                && !symlink_target_changed
+                && !self.replaced_on_disk,
               appeared,
               is_symlink,
               now,
