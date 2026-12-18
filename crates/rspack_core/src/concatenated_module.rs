@@ -2380,18 +2380,9 @@ impl ConcatenatedModule {
       needed_namespace_object,
     } = final_binding_result;
 
-    let ids = match binding {
-      Binding::Raw(ref b) => &b.ids,
-      Binding::Symbol(ref b) => &b.ids,
-    };
-
-    let (reference, is_property_access) = match binding {
-      Binding::Raw(ref b) => {
-        let reference = format!("{}{}", b.raw_name, property_access(ids, 0));
-        let is_property_access = !ids.is_empty();
-        (reference, is_property_access)
-      }
-      Binding::Symbol(ref binding) => {
+    let (name, ids, is_property_access) = match &binding {
+      Binding::Raw(b) => (&b.raw_name, &b.ids, !b.ids.is_empty()),
+      Binding::Symbol(binding) => {
         let export_id = &binding.name;
         let info = binding_resolver
           .module_to_info_map
@@ -2411,11 +2402,15 @@ impl ConcatenatedModule {
               .join(", ")
           )
         });
-        let reference = format!("{}{}", name, property_access(ids, 0));
-        let is_property_access = ids.len() > 1;
-        (reference, is_property_access)
+        (name, &binding.ids, binding.ids.len() > 1)
       }
     };
+    // Size for dot access. Quoted properties can grow the buffer as needed.
+    let property_len = ids.iter().map(|id| id.len() + 1).sum::<usize>();
+    let mut reference = String::with_capacity(name.len() + property_len);
+    reference.push_str(name);
+    crate::append_property_access(&mut reference, ids);
+
     if is_property_access && as_call && !call_context {
       let res = if asi_safe.unwrap_or_default() {
         format!("(0,{reference})")
