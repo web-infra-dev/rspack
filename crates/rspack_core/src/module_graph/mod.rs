@@ -686,6 +686,7 @@ impl ModuleGraph {
     self.inner.dependencies.insert(*dependency.id(), dependency);
   }
 
+  #[inline]
   pub(crate) fn dependency_ref_by_id(&self, dependency_id: &DependencyId) -> &DependencyRef {
     self
       .inner
@@ -712,11 +713,13 @@ impl ModuleGraph {
   ///
   /// **Only the binding layer (`rspack_binding_api`) should use `internal::try_dependency_by_id()`**
   /// for graceful handling of missing dependencies in external APIs.
+  #[inline]
   pub fn dependency_by_id(&self, dependency_id: &DependencyId) -> &(dyn Dependency + 'static) {
     self.dependency_ref_by_id(dependency_id).as_ref()
   }
 
   /// Uniquely identify a module by its dependency
+  #[inline]
   pub fn module_graph_module_by_dependency_id(
     &self,
     id: &DependencyId,
@@ -736,6 +739,7 @@ impl ModuleGraph {
       .map(|con| con.module_identifier())
   }
 
+  #[inline]
   pub fn get_module_by_dependency_id(&self, dep_id: &DependencyId) -> Option<&ModuleRef> {
     self
       .module_identifier_by_dependency_id(dep_id)
@@ -918,23 +922,59 @@ impl ModuleGraph {
     ModuleGraphConnectionId::from(id)
   }
 
-  /// Attach independent copies of outgoing connections to concatenated modules,
+  /// Attach independent copies of outgoing connections to a concatenated module,
   /// without changing the original connections or their dependency lookup.
   pub fn batch_copy_connections(
     &mut self,
-    tasks: Vec<(ModuleGraphConnectionId, ModuleIdentifier)>,
+    original_module_identifier: ModuleIdentifier,
+    connection_ids: Vec<ModuleGraphConnectionId>,
   ) {
-    for (connection_id, original_module_identifier) in tasks {
-      let mut connection = self
-        .connection_by_id(&connection_id)
+    if connection_ids.is_empty() {
+      return;
+    }
+    let start_id: u32 = self
+      .inner
+      .connections
+      .next_index()
+      .try_into()
+      .expect("too many module graph connections");
+    let count = connection_ids.len();
+    let end_id = start_id
+      .checked_add(u32::try_from(count).expect("too many connections to copy"))
+      .expect("too many module graph connections");
+    let inner = &mut self.inner;
+    inner
+      .module_graph_modules
+      .get_mut(&original_module_identifier)
+      .expect("should have mgm")
+      .reserve_outgoing_connections(count);
+    let mut next_id = start_id;
+    for connection_id in connection_ids {
+      let mut connection = inner
+        .connections
+        .get(&connection_id)
         .expect("should have connection")
         .clone();
-      connection.id = self.next_connection_id();
+      let connection_id = ModuleGraphConnectionId::from(next_id);
+      connection.id = connection_id;
       connection.original_module_identifier = Some(original_module_identifier);
-      self.insert_connection(connection);
+      let module_identifier = *connection.module_identifier();
+      inner.connections.insert(connection_id, connection);
+      inner
+        .module_graph_modules
+        .get_mut(&module_identifier)
+        .expect("should have mgm")
+        .add_incoming_connection(connection_id);
+      next_id += 1;
+    }
+    let origin_mgm = inner
+      .module_graph_modules
+      .get_mut(&original_module_identifier)
+      .expect("should have mgm");
+    for id in start_id..end_id {
+      origin_mgm.add_outgoing_connection(ModuleGraphConnectionId::from(id));
     }
   }
-
   #[inline(always)]
   pub fn get_resolved_module(&self, dependency_id: &DependencyId) -> Option<&ModuleIdentifier> {
     match self.connection_by_dependency_id(dependency_id) {
@@ -1173,22 +1213,11 @@ impl ModuleGraph {
     &mut self,
     tasks: Vec<(ModuleGraphConnectionId, ModuleIdentifier)>,
   ) {
-    let changed = tasks
-      .into_par_iter()
-      .map(|(connection_id, original_module_identifier)| {
-        let mut con = self
-          .connection_by_id(&connection_id)
-          .expect("should have connection")
-          .clone();
-        con.original_module_identifier = Some(original_module_identifier);
-        (connection_id, con)
-      })
-      .collect::<Vec<_>>();
-
-    for (connection_id, con) in changed {
-      *self
+    for (connection_id, original_module_identifier) in tasks {
+      self
         .connection_by_id_mut(&connection_id)
-        .expect("should have connection") = con;
+        .expect("should have connection")
+        .original_module_identifier = Some(original_module_identifier);
     }
   }
 
@@ -1196,22 +1225,11 @@ impl ModuleGraph {
     &mut self,
     tasks: Vec<(ModuleGraphConnectionId, ModuleIdentifier)>,
   ) {
-    let changed = tasks
-      .into_par_iter()
-      .map(|(connection_id, module_identifier)| {
-        let mut con = self
-          .connection_by_id(&connection_id)
-          .expect("should have connection")
-          .clone();
-        con.set_module_identifier(module_identifier);
-        (connection_id, con)
-      })
-      .collect::<Vec<_>>();
-
-    for (connection_id, con) in changed {
-      *self
+    for (connection_id, module_identifier) in tasks {
+      self
         .connection_by_id_mut(&connection_id)
-        .expect("should have connection") = con;
+        .expect("should have connection")
+        .set_module_identifier(module_identifier);
     }
   }
 
@@ -1223,25 +1241,19 @@ impl ModuleGraph {
       Vec<ModuleGraphConnectionId>,
     )>,
   ) {
-    let changed = tasks
-      .into_par_iter()
-      .map(|(mid, outgoings, incomings)| {
-        let mut mgm = self
-          .module_graph_module_by_identifier(&mid)
-          .expect("should have mgm")
-          .clone();
-        for outgoing in outgoings {
-          mgm.add_outgoing_connection(outgoing);
-        }
-        for incoming in incomings {
-          mgm.add_incoming_connection(incoming);
-        }
-        (mid, mgm)
-      })
-      .collect::<Vec<_>>();
-
-    for (mid, mgm) in changed {
-      self.inner.module_graph_modules.insert(mid, mgm);
+    for (mid, outgoings, incomings) in tasks {
+      let mgm = self
+        .inner
+        .module_graph_modules
+        .get_mut(&mid)
+        .expect("should have mgm");
+      mgm.reserve_outgoing_connections(outgoings.len());
+      for outgoing in outgoings {
+        mgm.add_outgoing_connection(outgoing);
+      }
+      for incoming in incomings {
+        mgm.add_incoming_connection(incoming);
+      }
     }
   }
 
@@ -1253,25 +1265,18 @@ impl ModuleGraph {
       Vec<ModuleGraphConnectionId>,
     )>,
   ) {
-    let changed = tasks
-      .into_par_iter()
-      .map(|(mid, outgoings, incomings)| {
-        let mut mgm = self
-          .module_graph_module_by_identifier(&mid)
-          .expect("should have mgm")
-          .clone();
-        for outgoing in outgoings.iter() {
-          mgm.remove_outgoing_connection(outgoing);
-        }
-        for incoming in incomings.iter() {
-          mgm.remove_incoming_connection(incoming);
-        }
-        (mid, mgm)
-      })
-      .collect::<Vec<_>>();
-
-    for (mid, mgm) in changed {
-      self.inner.module_graph_modules.insert(mid, mgm);
+    for (mid, outgoings, incomings) in tasks {
+      let mgm = self
+        .inner
+        .module_graph_modules
+        .get_mut(&mid)
+        .expect("should have mgm");
+      for outgoing in outgoings.iter() {
+        mgm.remove_outgoing_connection(outgoing);
+      }
+      for incoming in incomings.iter() {
+        mgm.remove_incoming_connection(incoming);
+      }
     }
   }
 

@@ -1707,8 +1707,8 @@ impl ModuleConcatenationPlugin {
       let root_module_id = config.root_module;
       add_concatenated_module(compilation, new_module, config);
 
-      for connection in outgoings {
-        copy_connection_tasks.push((connection, new_module_id));
+      if !outgoings.is_empty() {
+        copy_connection_tasks.push((new_module_id, outgoings));
       }
       for connection in &root_outgoings {
         set_original_mid_tasks.push((*connection, new_module_id));
@@ -1732,7 +1732,9 @@ impl ModuleConcatenationPlugin {
     // Copy after moving root connections so references to another concatenated
     // root already point to its replacement. Inner modules may occur in multiple
     // groups, so their original connections must remain available to every copy.
-    module_graph.batch_copy_connections(copy_connection_tasks);
+    for (new_module_id, connection_ids) in copy_connection_tasks {
+      module_graph.batch_copy_connections(new_module_id, connection_ids);
+    }
 
     Ok(())
   }
