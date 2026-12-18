@@ -203,6 +203,13 @@ impl ESMImportSpecifierDependency {
           refs.push(ids_in_destructuring.collect::<Vec<_>>());
         }
       });
+      // An empty pattern (`const {} = imported`) still reads and coerces the
+      // imported value, so the import itself is referenced.
+      if refs.is_empty()
+        && let Some(ids) = ids
+      {
+        refs.push(ids.to_vec());
+      }
       refs
         .into_iter()
         // Do not inline if there are any places where used as destructuring
