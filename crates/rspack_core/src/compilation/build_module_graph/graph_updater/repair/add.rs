@@ -6,35 +6,38 @@ use super::{TaskContext, build::BuildTask, lazy::process_unlazy_dependencies};
 use crate::{
   BoxModule, BuildContext, DependencyRef, ModuleIdentifier, SelfModule,
   module_graph::{ModuleGraph, ModuleGraphModule},
-  utils::task_loop::{Task, TaskResult, TaskType},
+  utils::task_loop::TaskResult,
 };
 
+/// A claimed build is owned by a worker. For an unclaimed module the graph
+/// writer must first check whether the module already exists.
 #[derive(Debug)]
-pub struct AddTask {
-  pub build_context: Arc<BuildContext>,
-  pub original_module_identifier: Option<ModuleIdentifier>,
-  pub module: BoxModule,
-  pub dependencies: Vec<DependencyRef>,
-  pub from_unlazy: bool,
+pub(super) enum ModuleBuild {
+  Claimed(ModuleIdentifier),
+  Unclaimed(BoxModule),
 }
 
-#[async_trait::async_trait]
-impl Task<TaskContext> for AddTask {
-  fn get_task_type(&self) -> TaskType {
-    TaskType::Main
+impl ModuleBuild {
+  pub(super) fn identifier(&self) -> ModuleIdentifier {
+    match self {
+      Self::Claimed(id) => *id,
+      Self::Unclaimed(module) => module.identifier(),
+    }
   }
-  async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
-    let Self {
-      build_context,
-      original_module_identifier,
-      module,
-      dependencies,
-      from_unlazy,
-    } = *self;
-    let module_identifier = module.identifier();
 
-    // reuse module for self referenced module
-    if module.is::<SelfModule>() {
+  pub(super) fn add_to_graph(
+    self,
+    context: &mut TaskContext,
+    build_context: Arc<BuildContext>,
+    original_module_identifier: Option<ModuleIdentifier>,
+    dependencies: Vec<DependencyRef>,
+    from_unlazy: bool,
+  ) -> TaskResult<TaskContext> {
+    let module_identifier = self.identifier();
+    tracing::trace!("Module created: {module_identifier}");
+
+    // Reuse the issuer for a self reference.
+    if matches!(&self, Self::Unclaimed(module) if module.is::<SelfModule>()) {
       let issuer = original_module_identifier.expect("self module should have issuer");
 
       set_resolved_module(
@@ -47,7 +50,7 @@ impl Task<TaskContext> for AddTask {
       return Ok(vec![]);
     }
 
-    // reuse module if module is already added by other dependency
+    // Another dependency may already have added this module.
     if context
       .artifact
       .module_graph
@@ -106,6 +109,7 @@ impl Task<TaskContext> for AddTask {
       return Ok(tasks);
     }
 
+    // The first incoming edge processed by the writer determines the issuer.
     let mut module_graph_module = ModuleGraphModule::new(module_identifier);
     module_graph_module.set_issuer_if_unset(original_module_identifier);
     context
@@ -135,6 +139,9 @@ impl Task<TaskContext> for AddTask {
 
     tracing::trace!("Module added: {module_identifier}");
 
+    let Self::Unclaimed(module) = self else {
+      return Ok(vec![]);
+    };
     Ok(vec![Box::new(BuildTask {
       build_context,
       module,

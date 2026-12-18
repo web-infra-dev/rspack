@@ -5,7 +5,7 @@ use rspack_fs::{IntermediateFileSystem, ReadableFileSystem, WritableFileSystem};
 use rspack_tasks::CURRENT_COMPILER_CONTEXT;
 use rustc_hash::FxHashMap as HashMap;
 
-use super::BuildModuleGraphArtifact;
+use super::{BuildModuleGraphArtifact, factorize::FreshGraphScheduler};
 use crate::{
   BuildContext, BuildMeta, Compilation, CompilationId, CompilerId, CompilerOptions,
   CompilerPlatform, DependencyTemplate, DependencyTemplateType, DependencyType,
@@ -17,6 +17,7 @@ use crate::{
 
 #[derive(Debug)]
 pub struct TaskContext {
+  pub(crate) fresh_graph_scheduler: Option<Arc<FreshGraphScheduler>>,
   pub build_context: Arc<BuildContext>,
   pub buildtime_plugin_driver: SharedPluginDriver,
   pub intermediate_fs: Arc<dyn IntermediateFileSystem>,
@@ -58,6 +59,7 @@ impl TaskContext {
     module_executor: Option<ModuleExecutorHandle>,
   ) -> Self {
     Self {
+      fresh_graph_scheduler: None,
       build_context: Arc::new(BuildContext {
         compiler_id: compilation.compiler_id(),
         compilation_id: compilation.id(),

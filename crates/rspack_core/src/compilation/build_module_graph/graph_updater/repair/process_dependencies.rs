@@ -22,12 +22,18 @@ impl Task<TaskContext> for ProcessDependenciesTask {
   }
 
   async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
+    self.run(context)
+  }
+}
+
+impl ProcessDependenciesTask {
+  pub(super) fn run(self, context: &mut TaskContext) -> TaskResult<TaskContext> {
     let Self {
       original_module_identifier,
       dependencies,
       from_unlazy,
-    } = *self;
-    let mut sorted_dependencies = HashMap::default();
+    } = self;
+    let mut dependencies_by_resource = HashMap::default();
 
     // First mark all dependencies as added
     for dependency_id in &dependencies {
@@ -64,14 +70,14 @@ impl Task<TaskContext> for ProcessDependenciesTask {
 
       if let Some(resource_identifier) = resource_identifier {
         let dependency = module_graph.dependency_ref_by_id(&dependency_id).clone();
-        sorted_dependencies
+        dependencies_by_resource
           .entry(resource_identifier)
           .or_insert(vec![])
           .push(dependency);
       }
     }
 
-    if sorted_dependencies.is_empty() {
+    if dependencies_by_resource.is_empty() {
       return Ok(Vec::new());
     }
 
@@ -80,8 +86,9 @@ impl Task<TaskContext> for ProcessDependenciesTask {
       .expect("Module expected");
 
     let resolve_options = module.get_resolve_options(&context.compiler_options().module);
-    let mut res: Vec<Box<dyn Task<TaskContext>>> = Vec::with_capacity(sorted_dependencies.len());
-    for dependencies in sorted_dependencies.into_values() {
+    let mut tasks: Vec<Box<dyn Task<TaskContext>>> =
+      Vec::with_capacity(dependencies_by_resource.len());
+    for dependencies in dependencies_by_resource.into_values() {
       let original_module_source = module
         .downcast_ref::<NormalModule>()
         .and_then(|m| m.build_result().source.clone());
@@ -99,7 +106,8 @@ impl Task<TaskContext> for ProcessDependenciesTask {
           )
         })
         .clone();
-      res.push(Box::new(FactorizeTask {
+      tasks.push(Box::new(FactorizeTask {
+        fresh_graph_scheduler: context.fresh_graph_scheduler.clone(),
         build_context: context.build_context.clone(),
         module_factory,
         original_module_identifier: Some(module.identifier()),
@@ -114,6 +122,6 @@ impl Task<TaskContext> for ProcessDependenciesTask {
         from_unlazy,
       }));
     }
-    Ok(res)
+    Ok(tasks)
   }
 }
