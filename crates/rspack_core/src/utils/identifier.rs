@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use concat_string::concat_string;
 use memchr::memchr_iter;
 use rspack_paths::Utf8Path;
 use rspack_sources::SourceMap;
@@ -106,11 +107,8 @@ pub fn contextify_source_map(context: &str, source_map: &mut SourceMap) {
     .map(|source| {
       let source = match source_root {
         Some(source_root) if !is_absolute_source(source) => {
-          if source_root.ends_with('/') {
-            format!("{source_root}{source}")
-          } else {
-            format!("{source_root}/{source}")
-          }
+          let separator = if source_root.ends_with('/') { "" } else { "/" };
+          concat_string!(source_root, separator, source)
         }
         _ => return contextify_source_url(context, source),
       };
