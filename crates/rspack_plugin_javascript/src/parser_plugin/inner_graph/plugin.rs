@@ -322,7 +322,7 @@ impl InnerGraphParserPlugin {
       }
     }
 
-    let mut import_dependency_usage = HashMap::default();
+    let mut block_or_dep_usage = HashMap::default();
     for (operation, used_by_exports) in
       Self::infer_dependency_usage(state, &deferred_pure_checks_by_symbol)
     {
@@ -343,48 +343,49 @@ impl InnerGraphParserPlugin {
             dep.set_used_by_exports(Some(used_by_exports));
           }
         }
-        InnerGraphUsageOperation::URLDependency(dep_idx) => {
-          let Some(dep) = dependencies.get_mut(dep_idx) else {
-            continue;
-          };
-          if let Some(dep) = dep.downcast_mut::<URLDependency>() {
-            dep.set_used_by_exports(Some(used_by_exports));
-          }
-        }
-        InnerGraphUsageOperation::ImportDependency(dep_id) => {
-          import_dependency_usage.insert(dep_id, used_by_exports);
+        InnerGraphUsageOperation::URLDependency(dep_id)
+        | InnerGraphUsageOperation::ImportDependency(dep_id) => {
+          block_or_dep_usage.insert(dep_id, used_by_exports);
         }
       }
     }
 
-    if !import_dependency_usage.is_empty() {
+    if !block_or_dep_usage.is_empty() {
       // Parser blocks are still flat here; nested blocks are assembled afterwards.
       for block in blocks.iter_mut().flatten() {
         for dependency in block.dependencies_mut() {
-          if let Some(used_by_exports) = import_dependency_usage.remove(dependency.id()) {
+          if let Some(used_by_exports) = block_or_dep_usage.remove(dependency.id()) {
             if let Some(dependency) = dependency.downcast_mut::<ImportDependency>() {
               dependency.set_used_by_exports(Some(used_by_exports));
             } else if let Some(dependency) = dependency.downcast_mut::<ImportEagerDependency>() {
               dependency.set_used_by_exports(Some(used_by_exports));
+            } else if let Some(dependency) = dependency.downcast_mut::<URLDependency>() {
+              dependency.set_used_by_exports(Some(used_by_exports));
             } else {
-              unreachable!("inner graph import dependency should be a dynamic import dependency");
+              unreachable!(
+                "inner graph block dependency should be a dynamic import or URL dependency"
+              );
             }
           }
         }
       }
 
       for dependency in dependencies {
-        if let Some(used_by_exports) = import_dependency_usage.remove(dependency.id()) {
+        if let Some(used_by_exports) = block_or_dep_usage.remove(dependency.id()) {
           if let Some(dependency) = dependency.downcast_mut::<ImportEagerDependency>() {
             dependency.set_used_by_exports(Some(used_by_exports));
+          } else if let Some(dependency) = dependency.downcast_mut::<URLDependency>() {
+            dependency.set_used_by_exports(Some(used_by_exports));
           } else {
-            unreachable!("top-level import dependency should be ImportEagerDependency");
+            unreachable!(
+              "top-level inner graph dependency should be ImportEagerDependency or URLDependency"
+            );
           }
         }
       }
       assert!(
-        import_dependency_usage.is_empty(),
-        "inner graph import dependencies should exist in the module dependencies or an async dependencies block"
+        block_or_dep_usage.is_empty(),
+        "inner graph dependencies should exist in the module dependencies or an async dependencies block"
       );
     }
   }

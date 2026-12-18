@@ -48,7 +48,7 @@ fn css_http_external_item() -> ExternalItem {
 fn http_external_item_web() -> ExternalItem {
   ExternalItem::Fn(Box::new(move |ctx: ExternalItemFnCtx| {
     Box::pin(async move {
-      if ctx.dependency_type == "url" {
+      if matches!(ctx.dependency_type.as_str(), "url" | "bundle-url") {
         if is_external_http_request(&ctx.request) {
           return Ok(ExternalItemFnResult {
             external_type: Some("asset".to_owned()),
@@ -86,7 +86,7 @@ fn http_external_item_web() -> ExternalItem {
 fn http_external_item_web_async() -> ExternalItem {
   ExternalItem::Fn(Box::new(move |ctx: ExternalItemFnCtx| {
     Box::pin(async move {
-      if ctx.dependency_type == "url" {
+      if matches!(ctx.dependency_type.as_str(), "url" | "bundle-url") {
         if is_external_http_request(&ctx.request) {
           return Ok(ExternalItemFnResult {
             external_type: Some("asset".to_owned()),

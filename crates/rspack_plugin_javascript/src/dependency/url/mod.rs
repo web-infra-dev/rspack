@@ -3,12 +3,14 @@ use std::sync::Arc;
 use concat_string::concat_string;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_core::{
-  AsContextDependency, CodeGenerationPublicPathAutoReplace, ConnectionState, Dependency,
-  DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
-  DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
-  ExportsInfoArtifact, JavascriptParserUrl, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleGraphConnection, RuntimeGlobals, RuntimeSpec,
-  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, URLStaticMode, UsedByExports,
+  AsContextDependency, ChunkGroup, ChunkGroupKind, ChunkUkey, CodeGenerationPublicPathAutoReplace,
+  Compilation, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
+  DependencyCondition, DependencyConditionFn, DependencyId, DependencyRange, DependencyTemplate,
+  DependencyTemplateType, DependencyType, EntryRuntime, ExportsInfoArtifact, ExternalModule,
+  GroupOptions, JavascriptParserUrl, Module, ModuleCodeTemplate, ModuleDependency, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleType, RuntimeGlobals, RuntimeSpec,
+  SideEffectsStateArtifact, SourceType, TemplateContext, TemplateReplaceSource, URLStaticMode,
+  UsedByExports,
 };
 
 use crate::{Atom, connection_active_used_by_exports, runtime::AUTO_PUBLIC_PATH_PLACEHOLDER};
@@ -23,6 +25,7 @@ pub struct URLDependency {
   range_url: DependencyRange,
   used_by_exports: Option<Arc<UsedByExports>>,
   mode: Option<JavascriptParserUrl>,
+  bundle: bool,
 }
 
 impl URLDependency {
@@ -31,6 +34,7 @@ impl URLDependency {
     range: DependencyRange,
     range_url: DependencyRange,
     mode: Option<JavascriptParserUrl>,
+    bundle: bool,
   ) -> Self {
     Self {
       id: DependencyId::new(),
@@ -39,6 +43,7 @@ impl URLDependency {
       range_url,
       used_by_exports: None,
       mode,
+      bundle,
     }
   }
 
@@ -69,7 +74,11 @@ impl Dependency for URLDependency {
   }
 
   fn category(&self) -> &DependencyCategory {
-    &DependencyCategory::Url
+    if self.bundle {
+      &DependencyCategory::BundleUrl
+    } else {
+      &DependencyCategory::Url
+    }
   }
 
   fn dependency_type(&self) -> &DependencyType {
@@ -119,6 +128,105 @@ pub struct URLDependencyTemplate;
 
 pub static URL_STATIC_PLACEHOLDER: &str = "RSPACK_AUTO_URL_STATIC_PLACEHOLDER_";
 
+pub(crate) fn url_entry_has_js(module: &dyn Module, module_graph: &ModuleGraph) -> bool {
+  module
+    .source_types(module_graph)
+    .contains(&SourceType::JavaScript)
+}
+
+pub(crate) fn is_url_value_module(module: &dyn Module) -> bool {
+  module.module_type().is_asset_like()
+    || matches!(
+      module.module_type(),
+      ModuleType::AssetSource | ModuleType::AssetBytes
+    )
+    || module.is::<ExternalModule>()
+    || module.identifier().as_str().starts_with("ignored|")
+    || module.identifier().as_str().starts_with("ignored-asset|")
+}
+
+fn get_dependency_entrypoint<'a>(
+  compilation: &'a Compilation,
+  dependency_id: &DependencyId,
+) -> Option<&'a ChunkGroup> {
+  let module_graph = compilation.get_module_graph();
+  let graph = &compilation.build_chunk_graph_artifact;
+  module_graph
+    .get_parent_block(dependency_id)
+    .and_then(|block| {
+      graph
+        .chunk_graph
+        .get_block_chunk_group(block, &graph.chunk_group_by_ukey)
+    })
+    .filter(|group| matches!(group.kind, ChunkGroupKind::Entrypoint { .. }))
+}
+
+pub(crate) fn get_dependency_entry_chunk(
+  compilation: &Compilation,
+  dependency_id: &DependencyId,
+) -> Option<ChunkUkey> {
+  get_dependency_entrypoint(compilation, dependency_id).map(ChunkGroup::get_entrypoint_chunk)
+}
+
+/// URL entries are loaded through a single URL, including when their modules are split out.
+pub fn is_url_entry_chunk(compilation: &Compilation, chunk_ukey: &ChunkUkey) -> bool {
+  let module_graph = compilation.get_module_graph();
+  compilation
+    .build_chunk_graph_artifact
+    .chunk_graph
+    .get_chunk_entry_modules_with_chunk_group_iterable(chunk_ukey)
+    .keys()
+    .any(|module| {
+      module_graph
+        .get_incoming_connections(module)
+        .any(|connection| {
+          module_graph
+            .dependency_by_id(&connection.dependency_id)
+            .downcast_ref::<URLDependency>()
+            .is_some()
+            && get_dependency_entry_chunk(compilation, &connection.dependency_id)
+              == Some(*chunk_ukey)
+        })
+    })
+}
+
+fn get_url_expression(
+  dep: &URLDependency,
+  compilation: &Compilation,
+  runtime_template: &mut ModuleCodeTemplate,
+) -> (String, &'static str) {
+  let module_graph = compilation.get_module_graph();
+  if let Some(chunk_ukey) = get_dependency_entry_chunk(compilation, &dep.id)
+    && let Some(target_module) = module_graph.get_module_by_dependency_id(&dep.id)
+  {
+    let chunk_id = compilation
+      .build_chunk_graph_artifact
+      .chunk_by_ukey
+      .expect_get(&chunk_ukey)
+      .id()
+      .map(rspack_util::json_stringify)
+      .expect("URL entry should have a chunk id");
+    let chunk_filename_global = if url_entry_has_js(target_module.as_ref(), module_graph) {
+      RuntimeGlobals::GET_CHUNK_SCRIPT_FILENAME
+    } else {
+      RuntimeGlobals::GET_CHUNK_CSS_FILENAME
+    };
+    let public_path = runtime_template.render_runtime_globals(&RuntimeGlobals::PUBLIC_PATH);
+    let chunk_filename = runtime_template.render_runtime_globals(&chunk_filename_global);
+    (
+      concat_string!(public_path, " + ", chunk_filename, "(", chunk_id, ")"),
+      "/* entry url */",
+    )
+  } else {
+    let require = runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE);
+    let module_id = runtime_template.module_id(compilation, &dep.id, &dep.request, false);
+    (
+      concat_string!(require, "(", module_id, ")"),
+      "/* asset import */",
+    )
+  }
+}
+
 impl URLDependencyTemplate {
   pub fn template_type() -> DependencyTemplateType {
     DependencyTemplateType::Dependency(DependencyType::NewUrl)
@@ -144,14 +252,13 @@ impl DependencyTemplate for URLDependencyTemplate {
 
     match dep.mode {
       Some(JavascriptParserUrl::Relative) => {
+        let (expression, comment) = get_url_expression(dep, compilation, runtime_template);
         source.replace(
           dep.range.start,
           dep.range.end,
           format!(
-            "/* asset import */ new {}({}({}))",
+            "{comment} new {}({expression})",
             runtime_template.render_runtime_globals(&RuntimeGlobals::RELATIVE_URL),
-            runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE),
-            runtime_template.module_id(compilation, &dep.id, &dep.request, false),
           ),
           None,
         );
@@ -175,13 +282,12 @@ impl DependencyTemplate for URLDependencyTemplate {
         );
       }
       _ => {
+        let (expression, comment) = get_url_expression(dep, compilation, runtime_template);
         source.replace(
           dep.range_url.start,
           dep.range_url.end,
           format!(
-            "/* asset import */{}({}), {}",
-            runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE),
-            runtime_template.module_id(compilation, &dep.id, &dep.request, false),
+            "{comment}{expression}, {}",
             runtime_template.render_runtime_globals(&RuntimeGlobals::BASE_URI)
           ),
           None,
@@ -207,6 +313,21 @@ impl DependencyConditionFn for URLDependencyCondition {
     let dependency = dependency
       .downcast_ref::<URLDependency>()
       .expect("should be URLDependency");
+    // The generated entry has a separate runtime, while used_by_exports refers
+    // to the importing module. Keep runtime filtering when checking caller chunks.
+    let entry_runtime = module_graph
+      .get_parent_block(&connection.dependency_id)
+      .and_then(|id| module_graph.block_by_id(id))
+      .and_then(|block| match block.get_group_options() {
+        Some(GroupOptions::Entrypoint(options)) => options.runtime.as_ref(),
+        _ => None,
+      });
+    let is_entry_runtime = matches!(
+      entry_runtime,
+      Some(EntryRuntime::String(name))
+        if runtime.is_some_and(|runtime| runtime.iter().any(|value| value.as_str() == name))
+    );
+    let runtime = if is_entry_runtime { None } else { runtime };
     ConnectionState::Active(connection_active_used_by_exports(
       connection,
       runtime,

@@ -2729,6 +2729,7 @@ export interface RawJavascriptParserOptions {
   dynamicImportPrefetch?: string
   dynamicImportFetchPriority?: string
   url?: string
+  urlBundle?: boolean
   exprContextCritical?: boolean
   unknownContextCritical?: boolean
   wrappedContextCritical?: boolean

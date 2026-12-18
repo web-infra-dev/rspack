@@ -53,8 +53,16 @@ impl ModuleOptions {
     let mut resolve: Option<Resolve> = None;
     for &idx in indices {
       let effect = &self.effects[idx];
-      local_parser = local_parser.merge_from(&effect.parser);
-      local_generator = local_generator.merge_from(&effect.generator);
+      if let Some(parser) = &effect.parser
+        && parser_options_matches_module_type(parser, &module_type)
+      {
+        local_parser = local_parser.merge_from(&effect.parser);
+      }
+      if let Some(generator) = &effect.generator
+        && generator_options_matches_module_type(generator, &module_type)
+      {
+        local_generator = local_generator.merge_from(&effect.generator);
+      }
       if entries.is_empty()
         && let Some(next) = &effect.resolve
       {
@@ -85,6 +93,65 @@ impl ModuleOptions {
     });
     entries.push((module_type, Arc::clone(&options)));
     options
+  }
+}
+
+fn parser_options_matches_module_type(parser: &ParserOptions, module_type: &ModuleType) -> bool {
+  match parser {
+    ParserOptions::Asset(_) => matches!(
+      module_type,
+      ModuleType::Asset
+        | ModuleType::AssetInline
+        | ModuleType::AssetResource
+        | ModuleType::AssetSource
+        | ModuleType::AssetBytes
+    ),
+    ParserOptions::Css(_) => matches!(
+      module_type,
+      ModuleType::Css | ModuleType::CssAuto | ModuleType::CssGlobal | ModuleType::CssModule
+    ),
+    ParserOptions::CssModule(_) | ParserOptions::CssAutoOrModule(_) => matches!(
+      module_type,
+      ModuleType::CssAuto | ModuleType::CssGlobal | ModuleType::CssModule
+    ),
+    ParserOptions::Javascript(_)
+    | ParserOptions::JavascriptAuto(_)
+    | ParserOptions::JavascriptDynamic(_)
+    | ParserOptions::JavascriptEsm(_) => module_type.is_js_like(),
+    ParserOptions::Json(_) => matches!(module_type, ModuleType::Json),
+    ParserOptions::Unknown => true,
+  }
+}
+
+fn generator_options_matches_module_type(
+  generator: &GeneratorOptions,
+  module_type: &ModuleType,
+) -> bool {
+  match generator {
+    GeneratorOptions::Asset(_) => matches!(
+      module_type,
+      ModuleType::Asset
+        | ModuleType::AssetInline
+        | ModuleType::AssetResource
+        | ModuleType::AssetSource
+        | ModuleType::AssetBytes
+    ),
+    GeneratorOptions::AssetInline(_) => {
+      matches!(module_type, ModuleType::Asset | ModuleType::AssetInline)
+    }
+    GeneratorOptions::AssetResource(_) => {
+      matches!(module_type, ModuleType::Asset | ModuleType::AssetResource)
+    }
+    GeneratorOptions::Css(_) => matches!(
+      module_type,
+      ModuleType::Css | ModuleType::CssAuto | ModuleType::CssGlobal | ModuleType::CssModule
+    ),
+    GeneratorOptions::CssModule(_) => matches!(
+      module_type,
+      ModuleType::CssAuto | ModuleType::CssGlobal | ModuleType::CssModule
+    ),
+    GeneratorOptions::Json(_) => matches!(module_type, ModuleType::Json),
+    GeneratorOptions::Unknown => true,
   }
 }
 

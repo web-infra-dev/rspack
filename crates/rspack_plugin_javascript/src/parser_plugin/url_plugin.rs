@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
+use concat_string::concat_string;
 use rspack_core::{
-  BoxDependency, ContextDependency, ContextMode, ContextOptions, DependencyCategory,
-  JavascriptParserUrl, RuntimeGlobals, RuntimeRequirementsDependency,
+  AsyncDependenciesBlock, BoxDependency, ContextDependency, ContextMode, ContextOptions,
+  Dependency, DependencyCategory, EntryOptions, GroupOptions, JavascriptParserUrl, RuntimeGlobals,
+  RuntimeRequirementsDependency,
 };
+use rspack_hash::{HashDigest, RspackHash, RspackHasher};
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
   ArgumentData, Ast, Expr, ExprData, GetSpan, MemberExpression, NewExpression, Visit, VisitWith,
@@ -94,6 +97,7 @@ pub fn get_url_request(
 
 pub struct URLPlugin {
   pub mode: Option<JavascriptParserUrl>,
+  pub url_bundle: bool,
   pub import_meta_url_enabled: bool,
 }
 
@@ -160,14 +164,37 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
         return None;
       }
       let dep = URLDependency::new(
-        request.into(),
+        request.clone().into(),
         expr.span(ast).into(),
         (start, end).into(),
         self.mode,
+        self.url_bundle,
       );
-      let dep_idx = parser.next_dependency_idx();
-      parser.add_dependency(BoxDependency::new(dep));
-      InnerGraphParserPlugin::on_usage(parser, InnerGraphUsageOperation::URLDependency(dep_idx));
+      let dep_id = *dep.id();
+      if self.url_bundle {
+        let mut hasher = RspackHasher::from(&parser.compiler_options.output);
+        parser.module_identifier.hash(&mut hasher);
+        request.hash(&mut hasher);
+        (start, end).hash(&mut hasher);
+        let hash = hasher.digest(&HashDigest::Hex);
+        let runtime = concat_string!("url-", hash.rendered(16));
+        let loc = parser.to_dependency_location(expr.span(ast).into());
+        let mut block = Box::new(AsyncDependenciesBlock::new(
+          *parser.module_identifier,
+          loc,
+          None,
+          vec![BoxDependency::new(dep)],
+          Some(request),
+        ));
+        block.set_group_options(GroupOptions::Entrypoint(Box::new(EntryOptions {
+          runtime: Some(runtime.into()),
+          ..Default::default()
+        })));
+        parser.add_block(block);
+      } else {
+        parser.add_dependency(BoxDependency::new(dep));
+      }
+      InnerGraphParserPlugin::on_usage(parser, InnerGraphUsageOperation::URLDependency(dep_id));
       return Some(true);
     }
 

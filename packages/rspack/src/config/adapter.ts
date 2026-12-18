@@ -584,6 +584,7 @@ function getRawJavascriptParserOptions(
     dynamicImportFetchPriority: parser.dynamicImportFetchPriority,
     importMeta: getRawImportMeta(parser.importMeta),
     url: parser.url?.toString(),
+    urlBundle: parser.urlBundle,
     dynamicUrl: parser.dynamicUrl,
     exprContextCritical: parser.exprContextCritical,
     unknownContextCritical: parser.unknownContextCritical,

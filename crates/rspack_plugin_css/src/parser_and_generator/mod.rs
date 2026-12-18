@@ -13,10 +13,10 @@ use rspack_cacheable::{
 };
 use rspack_core::{
   BuildInfo, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, CodeGenerationDataItem,
-  Compilation, CssAutoOrModuleParserOptions, CssBuildInfo, CssExportType, DependencyType,
-  ExportsInfoArtifact, GenerateContext, GeneratorOptions, Module, ModuleGraph, ModuleIdentifier,
-  NO_SOURCE_TYPE_LIST, NormalModule, ParseContext, ParseResult, ParserAndGenerator, ParserOptions,
-  RuntimeSpec, SourceType, UsageState,
+  Compilation, CssAutoOrModuleParserOptions, CssBuildInfo, CssExportType, DependencyCategory,
+  DependencyType, ExportsInfoArtifact, GenerateContext, GeneratorOptions, Module, ModuleGraph,
+  ModuleIdentifier, NO_SOURCE_TYPE_LIST, NormalModule, ParseContext, ParseResult,
+  ParserAndGenerator, ParserOptions, RuntimeSpec, SourceType, UsageState,
   rspack_sources::{BoxSource, Source},
 };
 use rspack_error::{Result, TWithDiagnosticArray};
@@ -191,7 +191,8 @@ impl ParserAndGenerator for CssParserAndGenerator {
       matches!(
         dep.dependency_type(),
         DependencyType::CssImport | DependencyType::EsmImport
-      )
+      ) || (matches!(dep.dependency_type(), DependencyType::NewUrl)
+        && matches!(dep.category(), DependencyCategory::BundleUrl))
     };
     let no_need_js = incoming_connections
       .next()
