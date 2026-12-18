@@ -367,3 +367,54 @@ async fn multi_level_absent_parent_guard_chain_recovers_and_cleans_up() {
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn context_directory_symlink_reports_logical_prefix_raw_event() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let outside = root.join("outside");
+  let target_file = outside.join("deep.js");
+  fs::create_dir(&ctx).expect("create ctx");
+  fs::create_dir(&outside).expect("create outside");
+  write_with_past_mtime(&target_file, "v0", 5);
+  let linked_dir = ctx.join("linked");
+  symlink(&outside, &linked_dir).expect("symlink linked");
+
+  let (watcher, events, mut rx) = new_follow_watcher();
+  let ctx_interned = InternedPath::from(&ctx);
+  watcher
+    .watch(
+      (empty_paths(), empty_paths()),
+      (vec![ctx_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(80)).await;
+  events.clear();
+  fs::write(&target_file, "v1").expect("edit deep.js");
+  let logical_file = linked_dir.join("deep.js");
+  wait_until_changed(&events, &mut rx, &[&ctx], &[&logical_file]).await;
+
+  watcher
+    .watch(
+      (empty_paths(), empty_paths()),
+      (empty_paths(), vec![ctx_interned].into_iter()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}

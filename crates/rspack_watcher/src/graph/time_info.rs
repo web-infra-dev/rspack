@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 use slotmap::{SecondaryMap, SlotMap};
@@ -91,7 +93,53 @@ fn compute_dfs_safe_times(
   memo
 }
 
+fn collect_directly_reachable_dirs(engine: &WatcherEngine) -> FxHashSet<DirId> {
+  let mut visited = FxHashSet::default();
+  let mut queue = VecDeque::new();
+
+  for sub in engine.subs.values() {
+    if sub.closed {
+      continue;
+    }
+    if matches!(
+      sub.consumer,
+      SubConsumer::ExternalEntry { .. }
+        | SubConsumer::ExternalDir { .. }
+        | SubConsumer::MissingDir { .. }
+        | SubConsumer::SymlinkFileTarget { .. }
+    ) && engine.dirs.contains_key(sub.dir)
+      && visited.insert(sub.dir)
+    {
+      queue.push_back(sub.dir);
+    }
+  }
+
+  while let Some(dir_id) = queue.pop_front() {
+    let Some(dw) = engine.dirs.get(dir_id) else {
+      continue;
+    };
+    for child in dw.directories.values() {
+      if let ChildDirState::Nested {
+        sub,
+        followed_real_path: None,
+      } = child
+        && let Some(sub_rec) = engine.subs.get(*sub)
+        && !sub_rec.closed
+        && engine.dirs.contains_key(sub_rec.dir)
+        && visited.insert(sub_rec.dir)
+      {
+        queue.push_back(sub_rec.dir);
+      }
+    }
+  }
+
+  visited
+}
+
 pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
+  let directly_reachable = engine
+    .follow_symlinks
+    .then(|| collect_directly_reachable_dirs(engine));
   let safe_times = if engine.dir_symlink_edge_count > 0 {
     compute_scc_safe_times(&engine.dirs, &engine.subs)
   } else {
@@ -129,41 +177,51 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
       continue;
     }
 
+    let direct = directly_reachable
+      .as_ref()
+      .is_none_or(|set| set.contains(&dir_id));
     let mut exported = InternedPathSet::default();
-    for (path, rec) in &dw.files {
-      if let Some(ft) = rec.time {
-        file_timestamps.push((path.as_str().to_owned(), ft.narrowed().to_time_info_entry()));
-        exported.insert(path.clone());
+    if direct {
+      for (path, rec) in &dw.files {
+        if let Some(ft) = rec.time {
+          file_timestamps.push((path.as_str().to_owned(), ft.narrowed().to_time_info_entry()));
+          exported.insert(path.clone());
+        }
       }
     }
 
     let my_idx = if dw.nested_watching {
       let idx = dir_summaries.len();
       summary_idx_by_dir.insert(dir_id, idx);
-      let mut logical_dirs: Vec<LogicalPath> = dw
-        .self_subs
-        .iter()
-        .filter_map(|&id| engine.subs.get(id))
-        .filter(|s| !s.closed)
-        .filter_map(|s| match &s.consumer {
-          SubConsumer::ExternalDir { logical, .. } => Some(logical.clone()),
-          _ => None,
-        })
-        .collect();
-      if engine.follow_symlinks {
-        logical_dirs.retain(|l| l.normalized_dir() == dw.path);
-      }
-      let has_nested_parent = dw.self_subs.iter().any(|&id| {
-        engine
-          .subs
-          .get(id)
-          .is_some_and(|s| !s.closed && matches!(s.consumer, SubConsumer::NestedChild { .. }))
-      });
-      if (has_nested_parent || logical_dirs.is_empty())
-        && !logical_dirs.iter().any(|l| l.as_interned() == &dw.path)
-      {
-        logical_dirs.push(LogicalPath::new(dw.path.clone()));
-      }
+      let logical_dirs: Vec<LogicalPath> = if direct {
+        let mut logical_dirs: Vec<LogicalPath> = dw
+          .self_subs
+          .iter()
+          .filter_map(|&id| engine.subs.get(id))
+          .filter(|s| !s.closed)
+          .filter_map(|s| match &s.consumer {
+            SubConsumer::ExternalDir { logical, .. } => Some(logical.clone()),
+            _ => None,
+          })
+          .collect();
+        if engine.follow_symlinks {
+          logical_dirs.retain(|l| l.normalized_dir() == dw.path);
+        }
+        let has_nested_parent = dw.self_subs.iter().any(|&id| {
+          engine
+            .subs
+            .get(id)
+            .is_some_and(|s| !s.closed && matches!(s.consumer, SubConsumer::NestedChild { .. }))
+        });
+        if (has_nested_parent || logical_dirs.is_empty())
+          && !logical_dirs.iter().any(|l| l.as_interned() == &dw.path)
+        {
+          logical_dirs.push(LogicalPath::new(dw.path.clone()));
+        }
+        logical_dirs
+      } else {
+        Vec::new()
+      };
       let safe_time = safe_times
         .get(dir_id)
         .copied()
@@ -224,38 +282,13 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
   }
 
   if engine.follow_symlinks {
-    let mut waiting_by_parent: SecondaryMap<DirId, Vec<(InternedPath, InternedPath)>> =
-      SecondaryMap::new();
-    for (_, scope) in &engine.scopes {
-      for (real_path, waitlist) in scope.waiting() {
-        for (parent_id, entry_path) in waitlist {
-          waiting_by_parent
-            .entry(*parent_id)
-            .expect("valid parent dir id")
-            .or_default()
-            .push((entry_path.clone(), real_path.clone()));
-        }
-      }
-      for (real_path, (owner_id, entry_path)) in scope.owners() {
-        let already_nested = engine
-          .dirs
-          .get(*owner_id)
-          .and_then(|dw| dw.directories.get(entry_path))
-          .is_some_and(|state| matches!(state, ChildDirState::Nested { .. }));
-        if !already_nested {
-          waiting_by_parent
-            .entry(*owner_id)
-            .expect("valid owner dir id")
-            .or_default()
-            .push((entry_path.clone(), real_path.clone()));
-        }
-      }
-    }
-
     let mut visited_stack = FxHashSet::default();
     let mut alias_edges = Vec::new();
     for (dir_id, dw) in &engine.dirs {
-      if !dw.nested_watching {
+      let direct = directly_reachable
+        .as_ref()
+        .is_none_or(|set| set.contains(&dir_id));
+      if !dw.nested_watching || !direct {
         continue;
       }
       for (entry_path, state) in &dw.directories {
@@ -270,21 +303,12 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
           alias_edges.push((dir_id, entry_path.clone(), sub_rec.dir));
         }
       }
-      if let Some(waiting) = waiting_by_parent.get(dir_id) {
-        for (entry_path, real_path) in waiting {
-          if let Some(&target_id) = engine.dir_by_path.get(real_path) {
-            alias_edges.push((dir_id, entry_path.clone(), target_id));
-          }
-        }
-      }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn project_symlink_tree(
       target_id: DirId,
       prefix: &InternedPath,
       engine: &WatcherEngine,
-      waiting_by_parent: &SecondaryMap<DirId, Vec<(InternedPath, InternedPath)>>,
       summary_idx_by_dir: &SecondaryMap<DirId, usize>,
       dir_summaries: &mut [DirTimeSummary],
       file_timestamps: &mut TimeInfoEntries,
@@ -326,31 +350,11 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
             sub_rec.dir,
             &next_prefix,
             engine,
-            waiting_by_parent,
             summary_idx_by_dir,
             dir_summaries,
             file_timestamps,
             visited,
           );
-        }
-      }
-      if let Some(waiting) = waiting_by_parent.get(target_id) {
-        for (entry_path, real_path) in waiting {
-          if let Some(&child_id) = engine.dir_by_path.get(real_path)
-            && let Some(name) = entry_path.file_name()
-          {
-            let next_prefix = InternedPath::from(prefix.join(name));
-            project_symlink_tree(
-              child_id,
-              &next_prefix,
-              engine,
-              waiting_by_parent,
-              summary_idx_by_dir,
-              dir_summaries,
-              file_timestamps,
-              visited,
-            );
-          }
         }
       }
       visited.remove(&target_id);
@@ -363,7 +367,6 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
         target_id,
         &entry_path,
         engine,
-        &waiting_by_parent,
         &summary_idx_by_dir,
         &mut dir_summaries,
         &mut file_timestamps,

@@ -45,6 +45,25 @@ fn change_to_fs_kind(kind: ChangeKind, initial: bool) -> FsEventKind {
   }
 }
 
+fn remap_child_item(
+  item: &InternedPath,
+  child_dir_path: &InternedPath,
+  entry_path: &InternedPath,
+) -> InternedPath {
+  if child_dir_path == entry_path {
+    return item.clone();
+  }
+  if item == child_dir_path {
+    return entry_path.clone();
+  }
+  if let Ok(rel) = item.as_path().strip_prefix(child_dir_path.as_path())
+    && !rel.as_str().is_empty()
+  {
+    return InternedPath::from(entry_path.join(rel));
+  }
+  item.clone()
+}
+
 impl WatcherEngine {
   /// Iterative trampoline draining `attach_notices` and `dispatch_queue` along
   /// `Subscription` edges without recursive mutable borrows.
@@ -53,7 +72,7 @@ impl WatcherEngine {
     let mut raw = UniqueBatch::default();
     let mut recovered = UniqueBatch::default();
     let mut context_removal: Option<InternedPath> = None;
-    let mut prop_queue = VecDeque::<(DirId, bool)>::new();
+    let mut prop_queue = VecDeque::<(DirId, InternedPath, bool)>::new();
     let mut prop_visited = FxHashSet::<(DirId, bool)>::default();
     let mut back_on_disk = Vec::<(DirId, InternedPath)>::new();
     let mut pending_rebinds = Vec::<(LogicalKind, LogicalPath)>::new();
@@ -109,12 +128,16 @@ impl WatcherEngine {
         }
         SubConsumer::NestedChild {
           parent_dir,
+          entry_path,
           appeared,
-          ..
         } => {
+          let remapped = self.dirs.get(sub.dir).map_or_else(
+            || notice.item.clone(),
+            |dw| remap_child_item(&notice.item, &dw.path, &entry_path),
+          );
           self.dispatch_queue.push_back(DirEvent::DirChanged {
             dir: parent_dir,
-            item: notice.item,
+            item: remapped,
             safe_time: notice.safe_time,
             initial: !appeared,
             kind: notice.kind,
@@ -341,9 +364,9 @@ impl WatcherEngine {
         } => {
           prop_queue.clear();
           prop_visited.clear();
-          prop_queue.push_back((dir, initial));
+          prop_queue.push_back((dir, item, initial));
           prop_visited.insert((dir, initial));
-          while let Some((cur_dir, cur_initial)) = prop_queue.pop_front() {
+          while let Some((cur_dir, cur_item, cur_initial)) = prop_queue.pop_front() {
             let Some((dir_path, dir_exists, self_subs)) = self.dirs.get_mut(cur_dir).map(|dw| {
               if !cur_initial {
                 dw.mark_watch_event(safe_time);
@@ -371,7 +394,7 @@ impl WatcherEngine {
                   {
                     let p = cand.into_interned();
                     dependencies.push(p, FsEventKind::Change);
-                    raw.push(item.clone(), FsEventKind::Change);
+                    raw.push(cur_item.clone(), FsEventKind::Change);
                   }
                 }
               }
@@ -389,31 +412,32 @@ impl WatcherEngine {
                   dependencies.push(dep, FsEventKind::Change);
                   if matches!(kind, ChangeKind::Unlink | ChangeKind::UnlinkDir) {
                     if !cur_initial && context_removal.is_none() {
-                      context_removal = Some(item.clone());
+                      context_removal = Some(cur_item.clone());
                     }
                   } else {
                     let raw_kind = change_to_fs_kind(kind, cur_initial);
                     if cur_initial {
-                      recovered.push(item.clone(), raw_kind);
+                      recovered.push(cur_item.clone(), raw_kind);
                     } else {
-                      raw.push(item.clone(), raw_kind);
+                      raw.push(cur_item.clone(), raw_kind);
                     }
                   }
                 }
                 SubConsumer::MissingDir { logical } => {
                   if !cur_initial && !matches!(kind, ChangeKind::Unlink | ChangeKind::UnlinkDir) {
                     dependencies.push(logical.into_interned(), FsEventKind::Change);
-                    raw.push(item.clone(), FsEventKind::Change);
+                    raw.push(cur_item.clone(), FsEventKind::Change);
                   }
                 }
                 SubConsumer::NestedChild {
                   parent_dir,
+                  entry_path,
                   appeared,
-                  ..
                 } => {
                   let next_initial = cur_initial && !appeared;
                   if prop_visited.insert((parent_dir, next_initial)) {
-                    prop_queue.push_back((parent_dir, next_initial));
+                    let next_item = remap_child_item(&cur_item, &dir_path, &entry_path);
+                    prop_queue.push_back((parent_dir, next_item, next_initial));
                   }
                 }
                 _ => {}
