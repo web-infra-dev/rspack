@@ -12,7 +12,6 @@ arc-swap                   = { workspace = true, features = ["weak"] }
 async-recursion            = { workspace = true }
 async-trait                = { workspace = true }
 bitflags                   = { workspace = true }
-concat-string              = { workspace = true }
 cow-utils                  = { workspace = true }
 dashmap                    = { workspace = true, features = ["rayon"] }
 derive_more                = { workspace = true, features = ["debug"] }

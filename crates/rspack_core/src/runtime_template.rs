@@ -4,7 +4,6 @@ use std::{
   sync::{Arc, LazyLock, Mutex},
 };
 
-use concat_string::concat_string;
 use cow_utils::CowUtils;
 use heck::ToSnakeCase;
 use itertools::Itertools;
@@ -13,7 +12,9 @@ use rspack_collections::{Identifier, IdentifierSet};
 use rspack_dojang::{Context, Dojang, FunctionContainer, Operand};
 use rspack_error::{Error, Result, ToStringResultToRspackResultExt, error};
 use rspack_intern::Atom;
-use rspack_util::{fx_hash::FxIndexSet, json_stringify, placeholder::PlaceholderFinder};
+use rspack_util::{
+  concat_string, fx_hash::FxIndexSet, json_stringify, placeholder::PlaceholderFinder,
+};
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use serde_json::{Value, json};
 

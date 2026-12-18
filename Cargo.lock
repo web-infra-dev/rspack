@@ -864,12 +864,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "concat-string"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7439becb5fafc780b6f4de382b1a7a3e70234afe783854a4702ee8adbb838609"
-
-[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4023,7 +4017,6 @@ dependencies = [
  "async-channel",
  "async-trait",
  "atomic_refcell",
- "concat-string",
  "cow-utils",
  "derive_more",
  "futures",
@@ -4253,7 +4246,6 @@ dependencies = [
  "async-recursion",
  "async-trait",
  "bitflags 2.13.2",
- "concat-string",
  "cow-utils",
  "dashmap",
  "derive_more",
@@ -4403,7 +4395,6 @@ dependencies = [
 name = "rspack_ids"
 version = "0.104.0-beta.0"
 dependencies = [
- "concat-string",
  "derive_more",
  "futures",
  "itertools 0.14.0",
@@ -4680,7 +4671,6 @@ name = "rspack_plugin_asset"
 version = "0.104.0-beta.0"
 dependencies = [
  "async-trait",
- "concat-string",
  "mime_guess",
  "rayon",
  "rspack_cacheable",
