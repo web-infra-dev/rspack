@@ -53,7 +53,7 @@ pub fn take_executor_events(watcher: &FsWatcher) -> Vec<ExecutorEvent> {
 pub fn begin_time_info_snapshot(
   watcher: &FsWatcher,
 ) -> impl FnOnce() -> (TimeInfoEntries, TimeInfoEntries) + '_ {
-  move || watcher.state.manager.collect_time_info_entries()
+  move || watcher.collect_time_info_entries()
 }
 
 fn into_pair(event: FsEvent) -> (InternedPath, FsEventKind) {
@@ -88,7 +88,7 @@ impl DirectoryAnalyzer {
     let manager = Arc::new(WatcherManager::new(matcher, follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let (tx, events) = unbounded_channel();
-    let trigger = Arc::new(EventTrigger::new(manager, tx, None));
+    let trigger = Arc::new(EventTrigger::new(manager, tx));
     Self {
       state,
       trigger,
@@ -304,21 +304,41 @@ pub use crate::{
   paths::normalize_dir_path,
   watcher_manager::{ContextLookup, WatcherManager},
 };
+fn inspect_state<R: Send + 'static>(
+  watcher: &FsWatcher,
+  f: impl FnOnce(&SubscriptionState) -> R + Send + 'static,
+) -> Option<R> {
+  let (tx, rx) = crate::actor::sync_oneshot();
+  watcher
+    .actor_tx
+    .send(crate::actor::ActorMsg::Inspect(Box::new(move |state| {
+      tx.send(f(state));
+    })))
+    .ok()?;
+  rx.recv()
+}
+
 pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {
-  let directory_watchers = watcher.state.manager.directories.len();
-  (directory_watchers, watcher.state.index_sizes())
+  inspect_state(watcher, |state| {
+    let directory_watchers = state.manager.directories.len();
+    (directory_watchers, state.index_sizes())
+  })
+  .unwrap_or((0, (0, 0)))
 }
 
 pub fn context_index_len(watcher: &FsWatcher) -> usize {
-  watcher.state.context_index_len()
+  inspect_state(watcher, |state| state.context_index_len()).unwrap_or(0)
 }
 
 pub fn directory_watcher_has_no_files(watcher: &FsWatcher, dir: &InternedPath) -> bool {
-  watcher
-    .state
-    .manager
-    .get(dir)
-    .is_some_and(|directory_watcher| directory_watcher.files.is_empty())
+  let dir = dir.clone();
+  inspect_state(watcher, move |state| {
+    state
+      .manager
+      .get(&dir)
+      .is_some_and(|directory_watcher| directory_watcher.files.is_empty())
+  })
+  .unwrap_or(false)
 }
 
 pub struct ScanDelta {
