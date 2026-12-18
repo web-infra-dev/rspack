@@ -13,6 +13,12 @@ use crate::{
   time::{FileRecord, FileTime},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirAttachScope {
+  EntriesAndDir,
+  DirOnly,
+}
+
 impl DirNode {
   /// Applies a change or removal forwarded across a `SymlinkFileTarget` edge.
   pub(crate) fn apply_symlink_target_event(
@@ -168,7 +174,7 @@ impl DirNode {
     start_time: u64,
     parent_has_missing_for_self: bool,
     dir_mtime: Option<SystemTime>,
-    summarize_dir_only: bool,
+    scope: DirAttachScope,
   ) -> Vec<(InternedPath, ChangeKind, u64)> {
     if !self.exists {
       if !self.scan.is_scanning()
@@ -183,7 +189,7 @@ impl DirNode {
       return Vec::new();
     }
     let mut events = Vec::new();
-    if !summarize_dir_only {
+    if scope == DirAttachScope::EntriesAndDir {
       let mut emitted = InternedPathSet::default();
       for (path, rec) in &self.files {
         if let Some(ft) = rec.time {

@@ -297,9 +297,12 @@ pub(super) fn collect_fresh_attach_notices(
           continue;
         }
         let dir_mtime = dw.exists.then(|| disk_mtime(&dw.path)).flatten();
-        for (item, kind, safe_time) in
-          dw.collect_dir_attach_events(start_ms, false, dir_mtime, false)
-        {
+        for (item, kind, safe_time) in dw.collect_dir_attach_events(
+          start_ms,
+          false,
+          dir_mtime,
+          crate::graph::dir_attach::DirAttachScope::EntriesAndDir,
+        ) {
           let notice = AttachNotice {
             sub_id,
             item,

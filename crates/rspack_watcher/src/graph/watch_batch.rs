@@ -13,15 +13,13 @@ use super::{
   messages::{EngineMsg, ResolvedWatchItem},
   rebind::{LinkTargetState, build_resolved_targets_sync, resolve_with_link_state},
   types::{
-    ChangeKind, DirId, ExternalEntryKind, LiveStatFlags, LogicalKind, LogicalSub, ResolvedTargets,
-    SubConsumer,
+    ChangeKind, DirId, ExternalEntryKind, LogicalKind, LogicalSub, ResolvedTargets, SubConsumer,
   },
 };
 use crate::{
-  FsEventKind, IgnoredMatcher,
+  IgnoredMatcher,
   link_resolver::LinkResolver,
-  paths::{LogicalPath, LogicalPathMap, normalize_dir_path, os_dir_path},
-  scan::state::ScanMode,
+  paths::{LogicalPath, LogicalPathMap, os_dir_path},
   time::probe_directory,
 };
 
@@ -113,8 +111,7 @@ impl WatcherEngine {
       && retained_rebinds.is_empty();
 
     if !self.ignored.is_async() || pure_removal {
-      let prev_auto_pump = self.scan_scheduler.is_auto_pump();
-      self.scan_scheduler.set_auto_pump(false);
+      self.begin_batch_scan_coalescing();
       let mut resolver = self.follow_symlinks.then(LinkResolver::default);
       let mut added_missing_norms = FxHashSet::default();
       for logical in add_files {
@@ -146,21 +143,7 @@ impl WatcherEngine {
       self.suppress_masked_attach_removals(&added_missing_norms);
       self.finish_watch_removals(deferred_close);
       self.recover_absent_readable_dirs();
-      let queued = self.scan_scheduler.take_queued();
-      self.scan_scheduler.set_auto_pump(prev_auto_pump);
-      for mut req in queued {
-        if let Some(dw) = self.dirs.get_mut(req.dir_id) {
-          dw.scan.cancel();
-          if dw.scan.is_initial() {
-            req.mode = ScanMode::Initial;
-          }
-          req.scan_id = dw.scan.begin();
-          req.nested_watching = dw.nested_watching;
-          req.watched_entries = dw.watched_entry_paths();
-          req.real_chain = dw.real_chain.clone();
-          self.scan_scheduler.enqueue(req);
-        }
-      }
+      self.flush_deferred_batch_scans();
       let events = self.drain_dispatch();
       self.emit_resolved_if_any(events);
       self.waiting_watch_dones.push(done);
@@ -516,74 +499,6 @@ impl WatcherEngine {
     });
   }
 
-  pub(crate) fn has_pending_injected_work(&self) -> bool {
-    self.injected_in_flight
-      || self.injected_in_flight_stats > 0
-      || self.dirs.values().any(|dw| {
-        dw.active_stats
-          .values()
-          .any(|(again, flags)| *again && flags.injected)
-      })
-  }
-
-  pub(crate) fn handle_trigger_injected(&mut self, path: InternedPath, kind: FsEventKind) {
-    self.pending_injected.push_back((path, kind));
-    self.pump_next_injected();
-  }
-
-  pub(crate) fn pump_next_injected(&mut self) {
-    while !self.closed && !self.has_pending_injected_work() {
-      let Some((path, kind)) = self.pending_injected.pop_front() else {
-        break;
-      };
-      if !self.follow_symlinks && self.ignored.is_none() {
-        self.inject_path_event(&path, kind, true, false);
-        continue;
-      }
-      self.injected_in_flight = true;
-      let path_arg = path.clone();
-      let tx = self.engine_tx.clone();
-      let ignored = Arc::clone(&self.ignored);
-      let follow_symlinks = self.follow_symlinks;
-      tokio::spawn(async move {
-        if !ignored.is_none() && ignored.is_ignored(path_arg.as_str()).await {
-          tx.send(EngineMsg::InjectedResolved {
-            path,
-            physical: None,
-            kind,
-            ignored: true,
-          });
-          return;
-        }
-        let physical = if follow_symlinks {
-          let resolved = tokio::task::spawn_blocking(move || {
-            let resolved = LinkResolver::default().resolve(&path_arg);
-            (resolved[0] != path_arg).then(|| resolved[0].clone())
-          })
-          .await
-          .unwrap_or(None);
-          match resolved {
-            Some(real_path)
-              if !(!ignored.is_none() && ignored.is_ignored(real_path.as_str()).await) =>
-            {
-              Some(real_path)
-            }
-            _ => None,
-          }
-        } else {
-          None
-        };
-        tx.send(EngineMsg::InjectedResolved {
-          path,
-          physical,
-          kind,
-          ignored: false,
-        });
-      });
-      break;
-    }
-  }
-
   pub(crate) fn recover_absent_readable_dirs(&mut self) {
     let candidates: Vec<DirId> = self
       .dirs
@@ -598,87 +513,6 @@ impl WatcherEngine {
       .collect();
     for dir_id in candidates {
       self.recover_directory(dir_id, current_time());
-    }
-  }
-
-  pub(crate) fn inject_path_event(
-    &mut self,
-    path: &InternedPath,
-    kind: FsEventKind,
-    injected: bool,
-    suppress_dir_events: bool,
-  ) {
-    let appeared = kind == FsEventKind::Create;
-    let explicit_remove = kind == FsEventKind::Remove;
-    let norm = normalize_dir_path(path);
-    if let Some(owner_path) = DirNode::owner_path(path) {
-      if let Some(&dir_id) = self.dir_by_path.get(&owner_path) {
-        self.request_live_entry_stat_with_flags(
-          dir_id,
-          path.clone(),
-          LiveStatFlags {
-            appeared,
-            explicit_remove,
-            injected,
-            suppress_dir_events,
-          },
-        );
-      } else if injected && !suppress_dir_events {
-        if let Some(&dir_id) = self.dir_by_path.get(&norm) {
-          if self
-            .dirs
-            .get(dir_id)
-            .is_some_and(|dw| dw.exists && dw.nested_watching)
-          {
-            let change_kind = if appeared {
-              ChangeKind::AddDir
-            } else {
-              ChangeKind::Change
-            };
-            self
-              .dispatch_queue
-              .push_back(super::types::DirEvent::DirChanged {
-                dir: dir_id,
-                item: norm.clone(),
-                safe_time: current_time(),
-                initial: false,
-                kind: change_kind,
-              });
-          }
-        } else {
-          let mut cursor = owner_path.ancestors().skip(1);
-          for ancestor in &mut cursor {
-            let ancestor_norm = normalize_dir_path(&InternedPath::from(ancestor));
-            if let Some(&ancestor_id) = self.dir_by_path.get(&ancestor_norm)
-              && self
-                .dirs
-                .get(ancestor_id)
-                .is_some_and(|dw| dw.exists && dw.nested_watching)
-            {
-              let change_kind = if explicit_remove || !os_dir_path(path).exists() {
-                super::types::ChangeKind::Unlink
-              } else {
-                super::types::ChangeKind::Change
-              };
-              self
-                .dispatch_queue
-                .push_back(super::types::DirEvent::DirChanged {
-                  dir: ancestor_id,
-                  item: path.clone(),
-                  safe_time: current_time(),
-                  initial: false,
-                  kind: change_kind,
-                });
-              break;
-            }
-          }
-        }
-      }
-    }
-    if kind == FsEventKind::Remove
-      && let Some(&dir_id) = self.dir_by_path.get(&norm)
-    {
-      self.schedule_scan(dir_id, ScanMode::Incremental);
     }
   }
 }

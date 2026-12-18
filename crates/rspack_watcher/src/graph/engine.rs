@@ -5,7 +5,9 @@ use slotmap::SlotMap;
 use tokio::sync::mpsc;
 
 use super::{
+  dir_attach::DirAttachScope,
   dir_node::{ChildDirState, DirNode, FileLinkTarget},
+  injected::InjectedQueue,
   messages::{EngineMsg, WeakEngineTx},
   symlink_scope::collect_unreachable_dirs,
   types::{
@@ -14,7 +16,7 @@ use super::{
   },
 };
 use crate::{
-  FsEventKind, ResolvedEvents,
+  ResolvedEvents,
   event_source::WatchEventSource,
   ignored::IgnoredMatcher,
   paths::{LogicalPath, LogicalPathMap, normalize_dir_path, os_dir_path},
@@ -69,9 +71,8 @@ pub(crate) struct WatcherEngine {
   pub(crate) active_watch_batch: Option<ActiveWatchBatch>,
   pub(crate) pending_control_ops: VecDeque<EngineMsg>,
   pub(crate) waiting_watch_dones: Vec<tokio::sync::oneshot::Sender<()>>,
-  pub(crate) pending_injected: VecDeque<(InternedPath, FsEventKind)>,
-  pub(crate) injected_in_flight: bool,
-  pub(crate) injected_in_flight_stats: usize,
+  pub(crate) deferred_batch_scans: Option<Vec<(DirId, ScanMode)>>,
+  pub(crate) injected: InjectedQueue,
 }
 
 impl WatcherEngine {
@@ -112,9 +113,8 @@ impl WatcherEngine {
       active_watch_batch: None,
       pending_control_ops: VecDeque::new(),
       waiting_watch_dones: Vec::new(),
-      pending_injected: VecDeque::new(),
-      injected_in_flight: false,
-      injected_in_flight_stats: 0,
+      deferred_batch_scans: None,
+      injected: InjectedQueue::default(),
     }
   }
 
@@ -345,12 +345,16 @@ impl WatcherEngine {
         let dir_mtime = (start_time > 1 && dw.exists)
           .then(|| crate::time::disk_mtime(&norm))
           .flatten();
-        let summarize_dir_only = !is_external && dw.has_external_sub(&self.subs);
+        let attach_scope = if is_external || !was_nested_watching {
+          DirAttachScope::EntriesAndDir
+        } else {
+          DirAttachScope::DirOnly
+        };
         let notices = dw.collect_dir_attach_events(
           start_time,
           parent_has_missing_for_self,
           dir_mtime,
-          summarize_dir_only,
+          attach_scope,
         );
         for (item, kind, safe_time) in notices {
           self.attach_notices.push(AttachNotice {
@@ -497,8 +501,31 @@ impl WatcherEngine {
     }
   }
 
+  pub(crate) fn begin_batch_scan_coalescing(&mut self) {
+    self.deferred_batch_scans = Some(Vec::new());
+  }
+
+  pub(crate) fn flush_deferred_batch_scans(&mut self) {
+    let Some(batch) = self.deferred_batch_scans.take() else {
+      return;
+    };
+    for (dir_id, mode) in batch {
+      self.schedule_scan(dir_id, mode);
+    }
+  }
+
   pub(crate) fn schedule_scan(&mut self, dir_id: DirId, mode: ScanMode) {
     if self.closed {
+      return;
+    }
+    if let Some(batch) = &mut self.deferred_batch_scans {
+      if let Some((_, queued_mode)) = batch.iter_mut().find(|(id, _)| *id == dir_id) {
+        if mode.is_initial() {
+          *queued_mode = ScanMode::Initial;
+        }
+      } else {
+        batch.push((dir_id, mode));
+      }
       return;
     }
     let Some(dw) = self.dirs.get_mut(dir_id) else {
@@ -560,7 +587,7 @@ impl WatcherEngine {
     let is_watched = dw.has_entry_sub(&entry_path);
     let nested_watching = dw.nested_watching;
     if flags.injected {
-      self.injected_in_flight_stats += 1;
+      self.injected.on_stat_started();
     }
     let follow_symlinks = self.follow_symlinks;
     let ignored = Arc::clone(&self.ignored);

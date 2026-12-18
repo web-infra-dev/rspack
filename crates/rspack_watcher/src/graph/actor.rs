@@ -181,16 +181,7 @@ pub(crate) fn handle_runtime_msg(
       ignored,
     } => {
       if !engine.closed {
-        engine.injected_in_flight = false;
-        if !ignored {
-          engine.inject_path_event(&path, kind, true, false);
-          if let Some(real_path) = physical
-            && real_path != path
-          {
-            engine.inject_path_event(&real_path, kind, true, true);
-          }
-        }
-        engine.pump_next_injected();
+        engine.on_injected_resolved(path, physical, kind, ignored);
         flush_and_dispatch(engine, on_error);
       }
     }
@@ -316,9 +307,7 @@ async fn close_engine(engine: &mut WatcherEngine, executor: &mut Executor) {
     return;
   }
   engine.closed = true;
-  engine.pending_injected.clear();
-  engine.injected_in_flight = false;
-  engine.injected_in_flight_stats = 0;
+  engine.injected.clear();
   engine.scan_scheduler.clear();
   for (_, dw) in &mut engine.dirs {
     dw.scan.cancel();
@@ -476,7 +465,7 @@ fn handle_entry_stat_completed(
   on_error: &mut dyn FnMut(rspack_error::Error),
 ) {
   if completed.flags.injected {
-    engine.injected_in_flight_stats = engine.injected_in_flight_stats.saturating_sub(1);
+    engine.injected.on_stat_finished();
   }
   if engine.closed {
     return;
