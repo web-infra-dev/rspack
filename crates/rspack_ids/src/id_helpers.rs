@@ -5,6 +5,7 @@ use std::{
   sync::Arc,
 };
 
+use concat_string::concat_string;
 use futures::future::BoxFuture;
 use itertools::{
   EitherOrBoth::{Both, Left, Right},
@@ -152,7 +153,7 @@ pub(crate) fn get_short_module_name_with_graph(
 
 fn avoid_number(name: Cow<'_, str>) -> String {
   if name.len() <= 21 && name.bytes().all(|b| b.is_ascii_digit()) {
-    format!("_{name}")
+    concat_string!("_", name)
   } else {
     name.into_owned()
   }
