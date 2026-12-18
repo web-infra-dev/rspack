@@ -1,25 +1,20 @@
-use std::{
-  io::ErrorKind,
-  sync::Arc,
-  time::SystemTime,
-};
+use std::{sync::Arc, time::SystemTime};
 
-use rspack_paths::{AssertUtf8, InternedPath, Utf8Component, Utf8PathBuf as PathBuf};
+use rspack_paths::{AssertUtf8, InternedPath, Utf8PathBuf as PathBuf};
 use rspack_util::{
   fx_hash::FxHashSet,
   time::{current_time, system_time_to_millis},
 };
-use smallvec::SmallVec;
 use tokio::sync::oneshot;
 
 use super::{
   dir_node::DirNode,
-  dispatch::filter_resolved_targets,
   engine::{ActiveWatchBatch, WatcherEngine},
   messages::{EngineMsg, ResolvedWatchItem},
+  rebind::{LinkTargetState, build_resolved_targets_sync, resolve_with_link_state},
   types::{
     ChangeKind, DirId, ExternalEntryKind, LiveStatFlags, LogicalKind, LogicalSub, ResolvedTargets,
-    SubConsumer, SubId,
+    SubConsumer,
   },
 };
 use crate::{
@@ -29,52 +24,6 @@ use crate::{
   scan::state::ScanMode,
   time::probe_directory,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FileLinkState {
-  Present,
-  Missing,
-  Unreachable,
-}
-
-impl FileLinkState {
-  pub(crate) fn classify(logical: &LogicalPath, resolved: &[InternedPath]) -> Option<Self> {
-    let link = logical.as_path();
-    let error = match link.metadata() {
-      Ok(meta) => return meta.is_file().then_some(Self::Present),
-      Err(err) => err.kind(),
-    };
-    let (target, hops) = resolved.split_first()?;
-    if hops.is_empty() {
-      return (error == ErrorKind::NotFound && target == logical.as_interned())
-        .then_some(Self::Missing);
-    }
-    match error {
-      ErrorKind::NotADirectory => return Some(Self::Unreachable),
-      ErrorKind::NotFound => {}
-      _ => return None,
-    }
-    if cfg!(unix)
-      && let Ok(raw) = link.read_link_utf8()
-      && matches!(raw.as_str().rsplit('/').next(), Some("" | "." | ".."))
-    {
-      return Some(Self::Unreachable);
-    }
-    for hop in hops {
-      let raw = hop.read_link_utf8().ok()?;
-      let parent = hop.parent()?;
-      if raw.ancestors().any(|prefix| {
-        matches!(
-          prefix.components().next_back(),
-          Some(Utf8Component::ParentDir)
-        ) && !parent.join(prefix).is_dir()
-      }) {
-        return Some(Self::Unreachable);
-      }
-    }
-    Some(Self::Missing)
-  }
-}
 
 pub(crate) fn absolutize(base_dir: &mut Option<PathBuf>, path: InternedPath) -> LogicalPath {
   if path.is_absolute() {
@@ -104,30 +53,10 @@ pub(crate) async fn resolve_item_targets(
     return Some(ResolvedTargets {
       target: Some(target),
       hops: Vec::new(),
-      unreachable: false,
     });
   }
   let is_dir = kind == LogicalKind::Directory;
-  let path = logical.as_interned().clone();
-  let logical_clone = logical.clone();
-  let (resolved, link_state) = tokio::task::spawn_blocking(move || {
-    let resolved = LinkResolver::default().resolve(&path);
-    let state = if is_dir {
-      None
-    } else {
-      FileLinkState::classify(&logical_clone, &resolved)
-    };
-    (resolved, state)
-  })
-  .await
-  .ok()?;
-
-  let mut targets = filter_resolved_targets(logical, is_dir, &resolved, ignored).await;
-  if matches!(link_state, Some(FileLinkState::Unreachable)) {
-    targets.target = None;
-    targets.unreachable = true;
-  }
-  Some(targets)
+  Some(resolve_with_link_state(logical.clone(), is_dir, ignored).await)
 }
 
 impl WatcherEngine {
@@ -150,8 +79,13 @@ impl WatcherEngine {
     let add_files: Vec<_> = files.0.into_iter().map(|p| absolutize(&mut base_dir, p)).collect();
     let add_dirs: Vec<_> = directories.0.into_iter().map(|p| absolutize(&mut base_dir, p)).collect();
     let add_missing: Vec<_> = missing.0.into_iter().map(|p| absolutize(&mut base_dir, p)).collect();
+    let retained_rebinds = self.collect_retained_symlink_rebinds();
+    let pure_removal = add_files.is_empty()
+      && add_dirs.is_empty()
+      && add_missing.is_empty()
+      && retained_rebinds.is_empty();
 
-    if !self.ignored.is_async() {
+    if !self.ignored.is_async() || pure_removal {
       let mut resolver = self.follow_symlinks.then(LinkResolver::default);
       let mut added_missing_norms = FxHashSet::default();
       for logical in add_files {
@@ -174,6 +108,13 @@ impl WatcherEngine {
           self.attach_resolved_item(LogicalKind::Missing, logical, resolved, start_ms, false);
         }
       }
+      for (kind, logical) in retained_rebinds {
+        if let Some(resolved) = self.resolve_sync(kind, &logical, resolver.as_mut())
+          && let Some(existing) = self.logical_map(kind).get(&logical).cloned()
+        {
+          self.apply_rebind_resolved(kind, logical, existing, resolved, false);
+        }
+      }
       self.suppress_masked_attach_removals(&added_missing_norms);
       self.finish_watch_removals(deferred_close);
       let events = self.drain_dispatch();
@@ -182,6 +123,14 @@ impl WatcherEngine {
       self.flush_waiting_watch_dones();
       return;
     }
+
+    let async_rebinds: Vec<(LogicalKind, LogicalPath, u64)> = retained_rebinds
+      .into_iter()
+      .filter_map(|(kind, logical)| {
+        let seq = self.bump_rebind_seq(kind, &logical)?;
+        Some((kind, logical, seq))
+      })
+      .collect();
 
     let batch_id = self.next_batch_id;
     self.next_batch_id += 1;
@@ -219,6 +168,17 @@ impl WatcherEngine {
       stream_kind(LogicalKind::File, add_files).await;
       stream_kind(LogicalKind::Directory, add_dirs).await;
       stream_kind(LogicalKind::Missing, add_missing).await;
+      for (kind, logical, seq) in async_rebinds {
+        let resolved =
+          resolve_with_link_state(logical.clone(), kind == LogicalKind::Directory, &ignored).await;
+        tx.send(EngineMsg::LogicalRebindDone {
+          kind,
+          logical,
+          seq,
+          resolved,
+          notify_on_change: false,
+        });
+      }
       tx.send(EngineMsg::WatchBatchDone { batch_id, done });
     });
   }
@@ -295,49 +255,22 @@ impl WatcherEngine {
       return Some(ResolvedTargets {
         target: Some(target),
         hops: Vec::new(),
-        unreachable: false,
       });
     };
 
     let is_dir = kind == LogicalKind::Directory;
     let resolved = resolver.resolve(logical.as_interned());
-    let unreachable = !is_dir
-      && matches!(
-        FileLinkState::classify(logical, &resolved),
-        Some(FileLinkState::Unreachable)
-      );
-    let accepted_logical = if is_dir {
-      logical.normalized_dir()
-    } else {
-      logical.as_interned().clone()
-    };
-
-    let mut target = None;
-    let mut hops = Vec::with_capacity(resolved.len().saturating_sub(1));
-    for (idx, inner) in resolved.iter().enumerate() {
-      if idx == 0 && unreachable {
-        continue;
-      }
-      let inner_norm = if is_dir && idx == 0 {
-        normalize_dir_path(inner)
-      } else {
-        inner.clone()
-      };
-      let accepted = inner_norm == accepted_logical
-        || self.ignored.is_ignored_sync(inner_norm.as_str()) != Some(true);
-      if accepted {
-        if idx == 0 {
-          target = Some(inner_norm);
-        } else {
-          hops.push(inner_norm);
-        }
-      }
-    }
-    Some(ResolvedTargets {
-      target,
-      hops,
+    let unreachable = matches!(
+      LinkTargetState::classify(logical, &resolved, is_dir),
+      Some(LinkTargetState::Unreachable)
+    );
+    Some(build_resolved_targets_sync(
+      logical,
+      is_dir,
+      &resolved,
       unreachable,
-    })
+      |p| self.ignored.is_ignored_sync(p) == Some(true),
+    ))
   }
 
   pub(crate) fn attach_resolved_item(
@@ -541,141 +474,6 @@ impl WatcherEngine {
         _ => true,
       }
     });
-  }
-
-  pub(crate) fn rebind_logical(
-    &mut self,
-    kind: LogicalKind,
-    logical: LogicalPath,
-    seq: u64,
-    resolved: ResolvedTargets,
-  ) {
-    let Some(existing) = self.logical_map(kind).get(&logical).cloned() else {
-      return;
-    };
-    if existing.rebind_seq != seq {
-      return;
-    }
-
-    let mut old_subs_to_close: SmallVec<[SubId; 4]> = SmallVec::new();
-    let entry_kind = match kind {
-      LogicalKind::File => Some(ExternalEntryKind::File),
-      LogicalKind::Missing => Some(ExternalEntryKind::Missing),
-      LogicalKind::Directory => None,
-    };
-
-    if let Some(old_missing_dir) = existing.missing_dir_sub {
-      old_subs_to_close.push(old_missing_dir);
-    }
-    let mut next_target_sub = None;
-    let mut next_missing_dir_sub = None;
-    if let Some(new_target) = resolved.target {
-      if kind == LogicalKind::Missing && probe_directory(os_dir_path(&new_target).as_ref()).0 {
-        next_missing_dir_sub = Some(self.watch_dir(
-          &new_target,
-          rspack_util::time::current_time(),
-          u32::MAX,
-          SubConsumer::MissingDir {
-            logical: logical.clone(),
-          },
-          false,
-        ));
-      }
-      let reused = existing.target_sub.and_then(|sub_id| {
-        let sub = self.subs.get(sub_id)?;
-        let matches = match (&sub.target, entry_kind) {
-          (crate::graph::SubTarget::Entry(e), Some(_)) => e == &new_target,
-          (crate::graph::SubTarget::SelfDir { .. }, None) => {
-            self.dirs.get(sub.dir).is_some_and(|d| d.path == new_target)
-          }
-          _ => false,
-        };
-        matches.then_some(sub_id)
-      });
-      if let Some(sub_id) = reused {
-        next_target_sub = Some(sub_id);
-      } else {
-        if let Some(old_id) = existing.target_sub {
-          old_subs_to_close.push(old_id);
-        }
-        next_target_sub = match entry_kind {
-          Some(ek) => DirNode::owner_path(&new_target).map(|owner| {
-            self.watch_entry(
-              &owner,
-              new_target,
-              rspack_util::time::current_time(),
-              SubConsumer::ExternalEntry {
-                kind: ek,
-                logical: logical.clone(),
-                suppress_initial_missing: kind == LogicalKind::File,
-              },
-            )
-          }),
-          None => Some(self.watch_dir(
-            &new_target,
-            rspack_util::time::current_time(),
-            u32::MAX,
-            SubConsumer::ExternalDir {
-              logical: logical.clone(),
-              suppress_initial_missing: true,
-            },
-            false,
-          )),
-        };
-      }
-    } else if let Some(old_id) = existing.target_sub {
-      old_subs_to_close.push(old_id);
-    }
-
-    let hop_kind = if kind == LogicalKind::Directory {
-      ExternalEntryKind::DirHop
-    } else {
-      ExternalEntryKind::FileHop
-    };
-    let mut next_hops: SmallVec<[SubId; 2]> = SmallVec::new();
-    let mut kept_old_hops = FxHashSet::default();
-    for hop in resolved.hops {
-      let reused = existing.hop_subs.iter().copied().find(|&sub_id| {
-        self
-          .subs
-          .get(sub_id)
-          .is_some_and(|s| matches!(&s.target, crate::graph::SubTarget::Entry(e) if e == &hop))
-      });
-      if let Some(sub_id) = reused {
-        kept_old_hops.insert(sub_id);
-        next_hops.push(sub_id);
-      } else if let Some(owner) = DirNode::owner_path(&hop) {
-        next_hops.push(self.watch_entry(
-          &owner,
-          hop,
-          rspack_util::time::current_time(),
-          SubConsumer::ExternalEntry {
-            kind: hop_kind,
-            logical: logical.clone(),
-            suppress_initial_missing: false,
-          },
-        ));
-      }
-    }
-    for old_hop in existing.hop_subs {
-      if !kept_old_hops.contains(&old_hop) {
-        old_subs_to_close.push(old_hop);
-      }
-    }
-
-    if let Some(slot) = self.logical_map_mut(kind).get_mut(&logical) {
-      slot.target_sub = next_target_sub;
-      slot.hop_subs = next_hops;
-      slot.missing_dir_sub = next_missing_dir_sub;
-    }
-
-    for sub_id in old_subs_to_close {
-      self.close_sub(sub_id);
-    }
-    self.run_cycle_gc_if_needed();
-    let _ = self.event_source.flush_plan();
-    let events = self.drain_dispatch();
-    self.emit_resolved_if_any(events);
   }
 
   pub(crate) fn handle_trigger_injected(&mut self, path: InternedPath, kind: FsEventKind) {

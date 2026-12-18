@@ -229,9 +229,10 @@ pub(crate) fn handle_runtime_msg(
       logical,
       seq,
       resolved,
+      notify_on_change,
     } => {
       if !engine.closed {
-        engine.rebind_logical(kind, logical, seq, resolved);
+        engine.rebind_logical(kind, logical, seq, resolved, notify_on_change);
         if let Err(err) = engine.event_source.flush_plan() {
           on_error(err);
         }
@@ -400,13 +401,17 @@ fn handle_os_event(
       }
     },
     OsEvent::DirError { dir_id, gone } => {
-      let mut events = Vec::new();
-      let mut effects = Vec::new();
-      if let Some(dw) = engine.dirs.get_mut(dir_id) {
-        dw.on_directory_removed(gone, &mut events, &mut effects);
+      if gone {
+        let mut events = Vec::new();
+        let mut effects = Vec::new();
+        if let Some(dw) = engine.dirs.get_mut(dir_id) {
+          dw.on_directory_removed(true, &mut events, &mut effects);
+        }
+        engine.dispatch_queue.extend(events);
+        engine.apply_effects(effects);
+      } else {
+        engine.enter_absent_state(dir_id, false);
       }
-      engine.dispatch_queue.extend(events);
-      engine.apply_effects(effects);
       flush_and_dispatch(engine, on_error);
       engine.flush_waiting_watch_dones();
     }
@@ -518,8 +523,8 @@ pub(crate) fn handle_scan_completed(
   if let Some(dw) = engine.dirs.get_mut(dir_id) {
     let was_exists = dw.exists;
     match completed.outcome {
-      ScanOutcome::Unreadable => {
-        dw.on_scan_unreadable(completed.mode, &mut events, &mut effects);
+      ScanOutcome::Unreadable { gone } => {
+        dw.on_scan_unreadable(completed.mode, gone, &mut events, &mut effects);
       }
       ScanOutcome::Entries {
         dir_mtime,

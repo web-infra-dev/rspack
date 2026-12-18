@@ -152,11 +152,14 @@ impl WatcherEngine {
     self.schedule_scan(dir_id, ScanMode::Incremental);
     self.dispatch_queue.push_back(DirEvent::DirChanged {
       dir: dir_id,
-      item: path,
+      item: path.clone(),
       safe_time: mtime.max(current_time()),
       initial: false,
       kind: ChangeKind::AddDir,
     });
+    if self.follow_symlinks {
+      self.rebind_affected_logicals(&path);
+    }
   }
 
   pub(crate) fn apply_effects(&mut self, effects: Vec<DirEffect>) {

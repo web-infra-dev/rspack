@@ -306,31 +306,18 @@ impl WatcherEngine {
       } else if dw.scan.is_scanning() {
         Some(ScanMode::from_initial(dw.scan.is_initial()))
       } else if !dw.scan.is_initial() {
-        let covered_by_existing_external = matches!(
-          self.subs[sub_id].consumer,
-          SubConsumer::NestedChild { .. }
-        ) && dw.self_subs.iter().any(|&id| {
-          id != sub_id
-            && self.subs.get(id).is_some_and(|s| {
-              !s.closed
-                && s.start_time <= start_time
-                && matches!(s.consumer, SubConsumer::ExternalDir { .. })
-            })
-        });
-        if !covered_by_existing_external {
-          let dir_mtime = (start_time > 1 && dw.exists)
-            .then(|| crate::time::disk_mtime(&norm))
-            .flatten();
-          let notices =
-            dw.collect_dir_attach_events(start_time, parent_has_missing_for_self, dir_mtime);
-          for (item, kind, safe_time) in notices {
-            self.attach_notices.push(AttachNotice {
-              sub_id,
-              item,
-              kind,
-              safe_time,
-            });
-          }
+        let dir_mtime = (start_time > 1 && dw.exists)
+          .then(|| crate::time::disk_mtime(&norm))
+          .flatten();
+        let notices =
+          dw.collect_dir_attach_events(start_time, parent_has_missing_for_self, dir_mtime);
+        for (item, kind, safe_time) in notices {
+          self.attach_notices.push(AttachNotice {
+            sub_id,
+            item,
+            kind,
+            safe_time,
+          });
         }
         None
       } else {

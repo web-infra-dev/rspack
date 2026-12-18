@@ -213,10 +213,11 @@ pub(super) fn refresh_testing_dirs(engine: &mut WatcherEngine) {
       let tx = tx.clone();
       let ignored = Arc::clone(&ignored);
       tokio::spawn(async move {
-        let targets = crate::graph::dispatch::filter_resolved_targets(
+        let targets = crate::graph::rebind::filter_resolved_targets(
           &logical,
           kind == LogicalKind::Directory,
           &paths,
+          false,
           &ignored,
         )
         .await;
@@ -225,6 +226,7 @@ pub(super) fn refresh_testing_dirs(engine: &mut WatcherEngine) {
           logical,
           seq,
           resolved: targets,
+          notify_on_change: false,
         });
       });
     }

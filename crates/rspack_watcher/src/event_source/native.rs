@@ -4,7 +4,7 @@ use notify::{
   Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
   event::{ModifyKind, RenameMode},
 };
-use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap, InternedPathSet};
+use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap};
 use rspack_util::fx_hash::FxHashSet;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
@@ -149,36 +149,33 @@ impl NativeEventSource {
     }
     let dir_id = entry.dir_id;
     let canonical = entry.canonical_path.clone();
-    let watch_target = entry.logical_path.clone();
+    let logical_path = entry.logical_path.clone();
     let parent_watches = entry.parent_watches.clone();
 
     {
       let mut router = self.router.lock().expect("router lock poisoned");
       router.insert(canonical.clone(), dir_id);
-      if watch_target != canonical {
-        router.insert(watch_target.clone(), dir_id);
+      if logical_path != canonical {
+        router.insert(logical_path.clone(), dir_id);
       }
     }
 
-    let count = self.watched_refcounts.entry(watch_target.clone()).or_insert(0);
+    let count = self.watched_refcounts.entry(canonical.clone()).or_insert(0);
     if *count == 0
       && let Err(err) = watcher.watch(
-        os_dir_path(&watch_target).as_std_path(),
+        os_dir_path(&canonical).as_std_path(),
         RecursiveMode::NonRecursive,
       )
     {
-      self.watched_refcounts.remove(&watch_target);
+      self.watched_refcounts.remove(&canonical);
       {
         let mut router = self.router.lock().expect("router lock poisoned");
         router.remove(&canonical, dir_id);
-        if watch_target != canonical {
-          router.remove(&watch_target, dir_id);
+        if logical_path != canonical {
+          router.remove(&logical_path, dir_id);
         }
       }
-      let gone = matches!(
-        err.kind,
-        notify::ErrorKind::PathNotFound | notify::ErrorKind::Io(_)
-      );
+      let gone = !os_dir_path(&logical_path).is_dir();
       (self.sink)(OsEvent::DirError { dir_id, gone });
       return Err(rspack_error::error!(err.to_string()));
     }
@@ -209,7 +206,7 @@ impl NativeEventSource {
       }
     }
 
-    for path in std::iter::once(&rel.logical_path).chain(rel.parent_watches.iter()) {
+    for path in std::iter::once(&rel.canonical_path).chain(rel.parent_watches.iter()) {
       if let Some(count) = self.watched_refcounts.get_mut(path) {
         *count = count.saturating_sub(1);
         if *count == 0 {
@@ -223,31 +220,6 @@ impl NativeEventSource {
               path = ?path,
               "failed to unwatch path: {err:?}"
             );
-          }
-        }
-      }
-
-      #[cfg(target_os = "windows")]
-      {
-        let mut sorted: Vec<InternedPath> = desired.keys().cloned().collect();
-        sorted.sort_by_key(|p| p.as_str().len());
-        let mut ancestors: Vec<InternedPath> = Vec::new();
-        for path in sorted {
-          if let Some(ancestor) = ancestors
-            .iter()
-            .find(|a| path != **a && path.as_path().starts_with(a.as_path()))
-          {
-            if let Some((_, child_ids)) = desired.remove(&path)
-              && let Some((mode, ancestor_ids)) = desired.get_mut(ancestor)
-            {
-              *mode = RecursiveMode::Recursive;
-              for id in ancestor_ids.iter().chain(child_ids.iter()) {
-                new_covered.insert(*id);
-              }
-              ancestor_ids.extend(child_ids);
-            }
-          } else {
-            ancestors.push(path);
           }
         }
       }
@@ -272,18 +244,18 @@ impl NativeEventSource {
     self.plan_dirty = false;
     self.sync_router_from_watches();
 
-    let mut by_logical: InternedPathMap<Vec<OsWatchId>> = InternedPathMap::default();
+    let mut by_canonical: InternedPathMap<Vec<OsWatchId>> = InternedPathMap::default();
     for (id, entry) in &self.watches {
-      by_logical
-        .entry(entry.logical_path.clone())
+      by_canonical
+        .entry(entry.canonical_path.clone())
         .or_default()
         .push(id);
     }
 
     let mut desired: InternedPathMap<(RecursiveMode, Vec<OsWatchId>)> = InternedPathMap::default();
     let mut new_covered = FxHashSet::default();
-    if !by_logical.is_empty() {
-      let planned = reduce_plan(by_logical.into_iter().collect(), limit, |p| {
+    if !by_canonical.is_empty() {
+      let planned = reduce_plan(by_canonical.into_iter().collect(), limit, |p| {
         std::fs::symlink_metadata(os_dir_path(p).as_ref())
           .is_ok_and(|meta| meta.file_type().is_symlink())
       });
@@ -386,14 +358,32 @@ impl NativeEventSource {
       return Ok(());
     };
 
-    let mut installed_fallbacks = InternedPathSet::default();
     let mut first_err: Option<rspack_error::Error> = None;
+
+    let stale_paths: Vec<InternedPath> = self
+      .active_os_watches
+      .keys()
+      .filter(|path| !desired.contains_key(*path))
+      .cloned()
+      .collect();
+    for path in stale_paths {
+      self.active_os_watches.remove(&path);
+      if let Err(err) = watcher.unwatch(os_dir_path(&path).as_std_path())
+        && !matches!(err.kind, notify::ErrorKind::WatchNotFound)
+      {
+        tracing::warn!(
+          target: "rspack_watcher::event_source",
+          path = ?path,
+          "failed to unwatch stale path: {err:?}"
+        );
+      }
+    }
 
     for (path, (mode, member_ids)) in &desired {
       if self.active_os_watches.get(path) == Some(mode) {
         continue;
       }
-      if self.active_os_watches.contains_key(path) {
+      if self.active_os_watches.remove(path).is_some() {
         let _ = watcher.unwatch(os_dir_path(path).as_std_path());
       }
       match watcher.watch(os_dir_path(path).as_std_path(), *mode) {
@@ -407,14 +397,14 @@ impl NativeEventSource {
               let Some(entry) = self.watches.get(*id) else {
                 continue;
               };
-              let target = &entry.logical_path;
+              let target = &entry.canonical_path;
+              if self.active_os_watches.get(target) == Some(&RecursiveMode::NonRecursive) {
+                continue;
+              }
               if let Err(fallback_err) =
                 watcher.watch(os_dir_path(target).as_std_path(), RecursiveMode::NonRecursive)
               {
-                let gone = matches!(
-                  fallback_err.kind,
-                  notify::ErrorKind::PathNotFound | notify::ErrorKind::Io(_)
-                );
+                let gone = !os_dir_path(&entry.logical_path).is_dir();
                 (self.sink)(OsEvent::DirError {
                   dir_id: entry.dir_id,
                   gone,
@@ -423,17 +413,13 @@ impl NativeEventSource {
                   first_err = Some(rspack_error::error!(fallback_err.to_string()));
                 }
               } else {
-                installed_fallbacks.insert(target.clone());
                 self
                   .active_os_watches
                   .insert(target.clone(), RecursiveMode::NonRecursive);
               }
             }
           } else if !member_ids.is_empty() {
-            let gone = matches!(
-              err.kind,
-              notify::ErrorKind::PathNotFound | notify::ErrorKind::Io(_)
-            );
+            let gone = !os_dir_path(path).is_dir();
             for id in member_ids {
               if let Some(entry) = self.watches.get(*id) {
                 (self.sink)(OsEvent::DirError {
@@ -447,50 +433,6 @@ impl NativeEventSource {
             }
           }
         }
-      }
-
-      #[cfg(target_os = "windows")]
-      {
-        let mut sorted: Vec<InternedPath> = desired.keys().cloned().collect();
-        sorted.sort_by_key(|p| p.as_str().len());
-        let mut ancestors: Vec<InternedPath> = Vec::new();
-        for path in sorted {
-          if let Some(ancestor) = ancestors
-            .iter()
-            .find(|a| path != **a && path.as_path().starts_with(a.as_path()))
-          {
-            if let Some((_, child_ids)) = desired.remove(&path)
-              && let Some((mode, ancestor_ids)) = desired.get_mut(ancestor)
-            {
-              *mode = RecursiveMode::Recursive;
-              for id in ancestor_ids.iter().chain(child_ids.iter()) {
-                new_covered.insert(*id);
-              }
-              ancestor_ids.extend(child_ids);
-            }
-          } else {
-            ancestors.push(path);
-          }
-        }
-      }
-    }
-
-    let stale_paths: Vec<InternedPath> = self
-      .active_os_watches
-      .keys()
-      .filter(|path| !desired.contains_key(*path) && !installed_fallbacks.contains(*path))
-      .cloned()
-      .collect();
-    for path in stale_paths {
-      self.active_os_watches.remove(&path);
-      if let Err(err) = watcher.unwatch(os_dir_path(&path).as_std_path())
-        && !matches!(err.kind, notify::ErrorKind::WatchNotFound)
-      {
-        tracing::warn!(
-          target: "rspack_watcher::event_source",
-          path = ?path,
-          "failed to unwatch stale path: {err:?}"
-        );
       }
     }
 
@@ -520,8 +462,8 @@ impl WatchEventSource for NativeEventSource {
           && p_log != logical_path
         {
           let p_log_key = Self::canonical_dir_key(&p_log);
-          if !parent_watches.contains(&p_log) && !parent_watches.contains(&p_log_key) {
-            parent_watches.push(p_log);
+          if !parent_watches.contains(&p_log_key) {
+            parent_watches.push(p_log_key);
           }
         }
         parent_watches

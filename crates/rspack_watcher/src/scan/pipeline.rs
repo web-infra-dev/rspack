@@ -66,7 +66,7 @@ async fn read_dir_with_retry(
         attempt += 1;
         tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt))).await;
       }
-      Ok(Err(_)) | Err(_) => return DirPathsResult::Unreadable,
+      Ok(Err(_)) | Err(_) => return DirPathsResult::Unreadable { gone: false },
     }
   }
 }
@@ -84,12 +84,12 @@ pub(crate) async fn run_directory_scan(
     match read_dir_with_retry(req.dir_path.clone(), follow_links_here, read_dir_mtime, ancestry)
       .await
     {
-      DirPathsResult::Unreadable => {
+      DirPathsResult::Unreadable { gone } => {
         return ScanCompleted {
           dir_id: req.dir_id,
           scan_id: req.scan_id,
           mode: req.mode,
-          outcome: ScanOutcome::Unreadable,
+          outcome: ScanOutcome::Unreadable { gone },
         };
       }
       DirPathsResult::Paths {
@@ -188,7 +188,7 @@ pub(crate) fn spawn_entry_stat_job(
 ) {
   tokio::spawn(async move {
     let entry_ignored =
-      !is_watched_entry && !ignored.is_none() && ignored.is_ignored(entry_path.as_str()).await;
+      !flags.injected && !ignored.is_none() && ignored.is_ignored(entry_path.as_str()).await;
     if entry_ignored {
       let path_for_stat = entry_path.clone();
       let dir_for_stat = dir_path.clone();

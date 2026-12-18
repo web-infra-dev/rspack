@@ -157,8 +157,8 @@ impl DirNode {
       let record = self.files.entry(norm.clone()).or_default();
       let dir_mtime = if initial {
         match record.reported {
-          ReportedBaseline::Directory(existing) => existing,
-          _ => None,
+          ReportedBaseline::Directory(existing) => existing.or(mtime),
+          _ => mtime,
         }
       } else {
         mtime
@@ -446,6 +446,7 @@ impl DirNode {
   pub(crate) fn on_scan_unreadable(
     &mut self,
     mode: ScanMode,
+    gone: bool,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
   ) {
@@ -467,11 +468,13 @@ impl DirNode {
     }
     effects.push(DirEffect::EnterAbsentState {
       dir: self.id,
-      gone: true,
+      gone,
     });
-    effects.push(DirEffect::SweepMissingAncestors {
-      start: self.path.clone(),
-    });
+    if gone {
+      effects.push(DirEffect::SweepMissingAncestors {
+        start: self.path.clone(),
+      });
+    }
   }
 
   fn clear_entries_on_removal(

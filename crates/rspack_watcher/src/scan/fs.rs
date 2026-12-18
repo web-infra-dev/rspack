@@ -25,7 +25,9 @@ pub(super) struct ScannedEntry {
 }
 
 pub(super) enum DirPathsResult {
-  Unreadable,
+  Unreadable {
+    gone: bool,
+  },
   Paths {
     real_dir: Option<PathBuf>,
     dir_mtime: Option<SystemTime>,
@@ -171,7 +173,11 @@ pub(super) fn read_single_directory_paths(
         Some(real)
       }
       Err(err) if is_retryable_ebusy(&err) => return Err(err),
-      Err(_) => return Ok(DirPathsResult::Unreadable),
+      Err(_) => {
+        return Ok(DirPathsResult::Unreadable {
+          gone: !dir_os.is_dir(),
+        });
+      }
     }
   } else {
     None
@@ -180,7 +186,11 @@ pub(super) fn read_single_directory_paths(
   let read_dir = match std::fs::read_dir(&*dir_os) {
     Ok(rd) => rd,
     Err(err) if is_retryable_ebusy(&err) => return Err(err),
-    Err(_) => return Ok(DirPathsResult::Unreadable),
+    Err(_) => {
+      return Ok(DirPathsResult::Unreadable {
+        gone: !dir_os.is_dir(),
+      });
+    }
   };
 
   let paths = read_dir

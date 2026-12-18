@@ -190,7 +190,6 @@ pub(crate) enum DirEffect {
 pub(crate) struct ResolvedTargets {
   pub(crate) target: Option<InternedPath>,
   pub(crate) hops: Vec<InternedPath>,
-  pub(crate) unreachable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -206,7 +205,9 @@ pub(crate) struct ScannedItem {
 
 #[derive(Debug, Clone)]
 pub(crate) enum ScanOutcome {
-  Unreadable,
+  Unreadable {
+    gone: bool,
+  },
   Entries {
     dir_mtime: Option<SystemTime>,
     entries: Vec<ScannedItem>,
