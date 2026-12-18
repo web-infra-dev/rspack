@@ -66,7 +66,7 @@ impl DirectoryAnalyzer {
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
     let (engine_tx, mut engine_rx) = unbounded_channel();
     let (resolved_tx, events) = unbounded_channel();
-    let loop_tx = engine_tx.clone();
+    let loop_tx = crate::graph::messages::WeakEngineTx::new(&engine_tx);
 
     let actor_loop = async move {
       let mut engine = WatcherEngine::new(
@@ -161,15 +161,15 @@ impl DirectoryAnalyzer {
   pub fn recursive_root_watcher(
     &self,
   ) -> impl FnMut(InternedPath) -> rspack_error::Result<()> + use<> {
-    let engine_tx = self.engine_tx.clone();
+    let engine_tx = crate::graph::messages::WeakEngineTx::new(&self.engine_tx);
     let active_root: Arc<Mutex<Option<InternedPath>>> = Arc::new(Mutex::new(None));
     let mut watcher = notify::RecommendedWatcher::new(
       move |res: notify::Result<Event>| {
         if let Ok(event) = res {
-          let _ = engine_tx.send(EngineMsg::InspectMut(Box::new(move |engine| {
+          engine_tx.send(EngineMsg::InspectMut(Box::new(move |engine| {
             let sink_tx = engine.engine_tx.clone();
             engine.event_source.route_test_notify(event, &move |ev| {
-              let _ = sink_tx.send(EngineMsg::Os(ev));
+              sink_tx.send(EngineMsg::Os(ev));
             });
           })));
         }

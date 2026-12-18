@@ -1,7 +1,7 @@
 use std::{sync::mpsc::SyncSender, time::SystemTime};
 
 use rspack_paths::InternedPath;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use super::types::{
   DirId, EntryStatOutcome, LiveStatFlags, LogicalKind, ResolvedTargets, ScanOutcome,
@@ -15,6 +15,21 @@ use crate::{
     state::ScanMode,
   },
 };
+
+#[derive(Clone)]
+pub(crate) struct WeakEngineTx(mpsc::WeakUnboundedSender<EngineMsg>);
+
+impl WeakEngineTx {
+  pub(crate) fn new(tx: &mpsc::UnboundedSender<EngineMsg>) -> Self {
+    Self(tx.downgrade())
+  }
+
+  pub(crate) fn send(&self, msg: EngineMsg) {
+    if let Some(tx) = self.0.upgrade() {
+      let _ = tx.send(msg);
+    }
+  }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedWatchItem {

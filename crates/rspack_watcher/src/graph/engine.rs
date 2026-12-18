@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 
 use super::{
   dir_node::{ChildDirState, DirNode, FileLinkTarget},
-  messages::EngineMsg,
+  messages::{EngineMsg, WeakEngineTx},
   symlink_scope::collect_unreachable_dirs,
   types::{
     ChangeKind, DirEvent, DirId, ExternalEntryKind, LiveStatFlags, LogicalKind, LogicalSub,
@@ -63,7 +63,7 @@ pub(crate) struct WatcherEngine {
   pub(crate) follow_symlinks: bool,
   pub(crate) closed: bool,
 
-  pub(crate) engine_tx: mpsc::UnboundedSender<EngineMsg>,
+  pub(crate) engine_tx: WeakEngineTx,
   pub(crate) resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
   pub(crate) next_batch_id: u64,
   pub(crate) active_watch_batch: Option<ActiveWatchBatch>,
@@ -76,7 +76,7 @@ impl WatcherEngine {
     ignored: Arc<IgnoredMatcher>,
     follow_symlinks: bool,
     event_source: Box<dyn WatchEventSource>,
-    engine_tx: mpsc::UnboundedSender<EngineMsg>,
+    engine_tx: WeakEngineTx,
     resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
   ) -> Self {
     let scan_tx = engine_tx.clone();
@@ -84,7 +84,7 @@ impl WatcherEngine {
       Arc::clone(&ignored),
       follow_symlinks,
       Arc::new(move |completed| {
-        let _ = scan_tx.send(EngineMsg::ScanCompleted(completed));
+        scan_tx.send(EngineMsg::ScanCompleted(completed));
       }),
     );
     Self {
@@ -540,7 +540,7 @@ impl WatcherEngine {
       nested_watching,
       ignored,
       move |completed| {
-        let _ = tx.send(EngineMsg::EntryStatCompleted(completed));
+        tx.send(EngineMsg::EntryStatCompleted(completed));
       },
     );
   }

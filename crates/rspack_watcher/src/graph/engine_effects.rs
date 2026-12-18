@@ -101,7 +101,7 @@ impl WatcherEngine {
       })
       .await
       .unwrap_or((false, false));
-      let _ = tx.send(EngineMsg::ParentChecked {
+      tx.send(EngineMsg::ParentChecked {
         child_id,
         is_dir,
         is_missing,

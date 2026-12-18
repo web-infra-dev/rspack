@@ -7,15 +7,18 @@ use std::{
 use futures::stream::{FuturesUnordered, StreamExt};
 use rspack_paths::InternedPath;
 use rspack_util::{fx_hash::FxHashSet, time::system_time_to_millis};
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::{DirectoryScanState, ScanDelta, WatchOrderRecorder};
 use crate::{
   FsEventKind, ResolvedEvents, TimeInfoEntries,
   event_source::FakeEventSource,
   graph::{
-    DirEvent, LogicalKind, SubConsumer, WatcherEngine, actor::handle_scan_completed,
-    messages::EngineMsg, time_info::collect_time_info_draft, watch_batch,
+    DirEvent, LogicalKind, SubConsumer, WatcherEngine,
+    actor::handle_scan_completed,
+    messages::{EngineMsg, WeakEngineTx},
+    time_info::collect_time_info_draft,
+    watch_batch,
   },
   ignored::IgnoredMatcher,
   paths::{normalize_dir_path, owner_path},
@@ -27,6 +30,7 @@ use crate::{
 
 struct ScanHarnessInner {
   engine: WatcherEngine,
+  _engine_tx: UnboundedSender<EngineMsg>,
   engine_rx: UnboundedReceiver<EngineMsg>,
   resolved_rx: UnboundedReceiver<ResolvedEvents>,
   pending_scans: VecDeque<ScanRequest>,
@@ -73,13 +77,14 @@ impl ScanHarness {
       matcher,
       follow_symlinks,
       Box::new(FakeEventSource::default()),
-      engine_tx,
+      WeakEngineTx::new(&engine_tx),
       resolved_tx,
     );
     engine.scan_scheduler.set_auto_pump(false);
     Self {
       inner: Arc::new(Mutex::new(ScanHarnessInner {
         engine,
+        _engine_tx: engine_tx,
         engine_rx,
         resolved_rx,
         pending_scans: VecDeque::new(),

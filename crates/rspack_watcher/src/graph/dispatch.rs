@@ -537,7 +537,7 @@ impl WatcherEngine {
         resolved.target = None;
         resolved.unreachable = true;
       }
-      let _ = tx.send(EngineMsg::LogicalRebindDone {
+      tx.send(EngineMsg::LogicalRebindDone {
         kind,
         logical,
         seq,

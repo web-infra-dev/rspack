@@ -204,7 +204,7 @@ impl WatcherEngine {
             if let Some(resolved) =
               resolve_item_targets(kind, &logical, follow_symlinks, ignored).await
             {
-              let _ = tx.send(EngineMsg::WatchItemReady {
+              tx.send(EngineMsg::WatchItemReady {
                 batch_id,
                 item: ResolvedWatchItem {
                   kind,
@@ -219,7 +219,7 @@ impl WatcherEngine {
       stream_kind(LogicalKind::File, add_files).await;
       stream_kind(LogicalKind::Directory, add_dirs).await;
       stream_kind(LogicalKind::Missing, add_missing).await;
-      let _ = tx.send(EngineMsg::WatchBatchDone { batch_id, done });
+      tx.send(EngineMsg::WatchBatchDone { batch_id, done });
     });
   }
 
@@ -674,7 +674,7 @@ impl WatcherEngine {
       } else {
         None
       };
-      let _ = tx.send(EngineMsg::InjectedResolved {
+      tx.send(EngineMsg::InjectedResolved {
         path,
         physical,
         kind,

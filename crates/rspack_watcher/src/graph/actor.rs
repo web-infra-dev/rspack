@@ -6,7 +6,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{
   engine::WatcherEngine,
-  messages::EngineMsg,
+  messages::{EngineMsg, WeakEngineTx},
   time_info::collect_time_info_draft,
   types::{DirId, ScanOutcome},
 };
@@ -19,17 +19,17 @@ use crate::{
     pipeline::{EntryStatCompleted, ScanCompleted, ScanRequest},
     state::ScanMode,
   },
-  spawn_current_thread_runtime,
 };
 
 pub(crate) fn spawn_engine_thread(
   options: &FsWatcherOptions,
   ignored: Arc<IgnoredMatcher>,
   mut executor: Executor,
-  engine_tx: mpsc::UnboundedSender<EngineMsg>,
+  engine_tx: WeakEngineTx,
   mut engine_rx: mpsc::UnboundedReceiver<EngineMsg>,
   resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
-) {
+) -> std::thread::JoinHandle<()> {
+  let follow_symlinks = options.follow_symlinks;
   let event_source: Box<dyn WatchEventSource> = match options.poll_interval {
     Some(interval_ms) => Box::new(PollEventSource::new(
       Duration::from_millis(u64::from(interval_ms.max(1))),
@@ -38,39 +38,89 @@ pub(crate) fn spawn_engine_thread(
     None => {
       let sink_tx = engine_tx.clone();
       let sink = Arc::new(move |ev: OsEvent| {
-        let _ = sink_tx.send(EngineMsg::Os(ev));
+        sink_tx.send(EngineMsg::Os(ev));
       });
       Box::new(NativeEventSource::new(sink))
     }
   };
-  let mut engine = WatcherEngine::new(
-    ignored,
-    options.follow_symlinks,
-    event_source,
-    engine_tx,
-    resolved_tx,
-  );
 
-  let actor_loop = async move {
-    while let Some(msg) = engine_rx.recv().await {
-      dispatch_message(msg, &mut engine, &mut executor).await;
+  std::thread::Builder::new()
+    .name("rspack-fs-watcher".to_string())
+    .spawn(move || {
+      let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(8)
+        .enable_all()
+        .build()
+        .expect("create watcher runtime");
+
+      let close_dones = runtime.block_on(async move {
+        let mut engine = WatcherEngine::new(
+          ignored,
+          follow_symlinks,
+          event_source,
+          engine_tx,
+          resolved_tx,
+        );
+        let mut close_dones = Vec::new();
+        while let Some(msg) = engine_rx.recv().await {
+          dispatch_message(msg, &mut engine, &mut executor, &mut close_dones).await;
+          if engine.closed {
+            engine_rx.close();
+            for queued in engine.pending_control_ops.drain(..) {
+              reject_or_collect_close(queued, &mut close_dones);
+            }
+            while let Ok(rem) = engine_rx.try_recv() {
+              reject_or_collect_close(rem, &mut close_dones);
+            }
+            break;
+          }
+        }
+        if !engine.closed {
+          close_engine(&mut engine, &mut executor).await;
+        }
+        close_dones
+      });
+
+      // Drop runtime before notifying waiters so spawned tasks and callbacks
+      // (such as IgnoredMatcher) are released once close().await resolves.
+      drop(runtime);
+      for done in close_dones {
+        let _ = done.send(Ok(()));
+      }
+    })
+    .expect("spawn watcher thread")
+}
+
+fn reject_or_collect_close(
+  msg: EngineMsg,
+  close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
+) {
+  match msg {
+    EngineMsg::Watch {
+      aggregate_handler,
+      done,
+      ..
+    } => {
+      aggregate_handler.on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
+      drop(done);
     }
-  };
-
-  spawn_current_thread_runtime("rspack-fs-watcher", Box::pin(actor_loop));
+    EngineMsg::Close { done } => close_dones.push(done),
+    _ => {}
+  }
 }
 
 async fn dispatch_message(
   msg: EngineMsg,
   engine: &mut WatcherEngine,
   executor: &mut Executor,
+  close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
 ) {
   match msg {
     msg @ (EngineMsg::Watch { .. } | EngineMsg::Close { .. }) => {
       if engine.active_watch_batch.is_some() {
         engine.pending_control_ops.push_back(msg);
       } else {
-        handle_control_op(msg, engine, executor).await;
+        handle_control_op(msg, engine, executor, close_dones).await;
       }
     }
     EngineMsg::WatchItemReady { batch_id, item } => {
@@ -84,10 +134,11 @@ async fn dispatch_message(
       if let Err(err) = engine.event_source.flush_plan() {
         executor.report_error(err);
       }
-      while engine.active_watch_batch.is_none()
+      while !engine.closed
+        && engine.active_watch_batch.is_none()
         && let Some(queued) = engine.pending_control_ops.pop_front()
       {
-        handle_control_op(queued, engine, executor).await;
+        handle_control_op(queued, engine, executor, close_dones).await;
       }
     }
     other => {
@@ -208,6 +259,7 @@ async fn handle_control_op(
   msg: EngineMsg,
   engine: &mut WatcherEngine,
   executor: &mut Executor,
+  close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
 ) {
   match msg {
     EngineMsg::Watch {
@@ -237,18 +289,16 @@ async fn handle_control_op(
         executor.report_error(err);
       }
     }
-    EngineMsg::Close { done } => close_engine(engine, executor, done).await,
+    EngineMsg::Close { done } => {
+      close_engine(engine, executor).await;
+      close_dones.push(done);
+    }
     _ => {}
   }
 }
 
-async fn close_engine(
-  engine: &mut WatcherEngine,
-  executor: &mut Executor,
-  done: oneshot::Sender<rspack_error::Result<()>>,
-) {
+async fn close_engine(engine: &mut WatcherEngine, executor: &mut Executor) {
   if engine.closed {
-    let _ = done.send(Ok(()));
     return;
   }
   engine.closed = true;
@@ -261,7 +311,6 @@ async fn close_engine(
   for wait_done in engine.waiting_watch_dones.drain(..) {
     let _ = wait_done.send(());
   }
-  let _ = done.send(Ok(()));
 }
 
 fn handle_os_event(

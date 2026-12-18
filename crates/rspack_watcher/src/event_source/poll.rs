@@ -3,11 +3,11 @@ use std::time::Duration;
 use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashMap;
 use slotmap::SlotMap;
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::task::JoinHandle;
 
 use super::WatchEventSource;
 use crate::{
-  graph::{DirId, EngineMsg, OsWatchId},
+  graph::{DirId, EngineMsg, OsWatchId, WeakEngineTx},
   paths::normalize_dir_path,
 };
 
@@ -17,14 +17,14 @@ use crate::{
 /// stacks behind slow scans or leaks tasks for removed/released directories.
 pub(crate) struct PollEventSource {
   interval: Duration,
-  engine_tx: mpsc::UnboundedSender<EngineMsg>,
+  engine_tx: WeakEngineTx,
   entries: SlotMap<OsWatchId, (DirId, InternedPath)>,
   dir_to_watch: FxHashMap<DirId, OsWatchId>,
   timers: FxHashMap<DirId, JoinHandle<()>>,
 }
 
 impl PollEventSource {
-  pub(crate) fn new(interval: Duration, engine_tx: mpsc::UnboundedSender<EngineMsg>) -> Self {
+  pub(crate) fn new(interval: Duration, engine_tx: WeakEngineTx) -> Self {
     Self {
       interval,
       engine_tx,
@@ -45,7 +45,7 @@ impl PollEventSource {
     let tx = self.engine_tx.clone();
     let handle = tokio::spawn(async move {
       tokio::time::sleep(interval).await;
-      let _ = tx.send(EngineMsg::PollTick { dir_id });
+      tx.send(EngineMsg::PollTick { dir_id });
     });
     self.timers.insert(dir_id, handle);
   }

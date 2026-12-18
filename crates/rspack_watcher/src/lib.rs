@@ -124,11 +124,12 @@ pub struct FsWatcherOptions {
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
 
+#[cfg(feature = "testing")]
 #[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
   name: &str,
   fut: Pin<Box<dyn Future<Output = ()> + Send>>,
-) {
+) -> std::thread::JoinHandle<()> {
   std::thread::Builder::new()
     .name(name.to_string())
     .spawn(move || {
@@ -140,12 +141,13 @@ pub(crate) fn spawn_current_thread_runtime(
 
       runtime.block_on(fut);
     })
-    .expect("spawn watcher thread");
+    .expect("spawn watcher thread")
 }
 
 pub struct FsWatcher {
   paused: Arc<AtomicBool>,
   engine_tx: mpsc::UnboundedSender<EngineMsg>,
+  actor_thread: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
   /// Shared with the executor so `getInfo()` / `peek_aggregated()` can drain synchronously.
   aggregated: Aggregated,
   #[cfg(feature = "testing")]
@@ -165,11 +167,11 @@ impl FsWatcher {
     #[cfg(feature = "testing")]
     let executor_trace = executor.trace();
 
-    graph::actor::spawn_engine_thread(
+    let handle = graph::actor::spawn_engine_thread(
       &options,
       matcher,
       executor,
-      engine_tx.clone(),
+      graph::messages::WeakEngineTx::new(&engine_tx),
       engine_rx,
       resolved_tx,
     );
@@ -177,6 +179,7 @@ impl FsWatcher {
     Self {
       paused,
       engine_tx,
+      actor_thread: Arc::new(std::sync::Mutex::new(Some(handle))),
       aggregated,
       #[cfg(feature = "testing")]
       executor_trace,
@@ -288,17 +291,32 @@ impl FsWatcher {
       .engine_tx
       .send(EngineMsg::Close { done: done_tx })
       .is_ok();
+    let actor_thread = Arc::clone(&self.actor_thread);
 
     Box::pin(async move {
-      if !submitted {
-        return Ok(());
+      let result = if !submitted {
+        Ok(())
+      } else {
+        match done_rx.await {
+          Ok(result) => result,
+          Err(_) => Err(rspack_error::error!(
+            "The watcher stopped before close completed"
+          )),
+        }
+      };
+      let handle = actor_thread
+        .lock()
+        .expect("actor thread lock poisoned")
+        .take();
+      if let Some(handle) = handle
+        && handle.thread().id() != std::thread::current().id()
+      {
+        let _ = tokio::task::spawn_blocking(move || {
+          let _ = handle.join();
+        })
+        .await;
       }
-      match done_rx.await {
-        Ok(result) => result,
-        Err(_) => Err(rspack_error::error!(
-          "The watcher stopped before close completed"
-        )),
-      }
+      result
     })
   }
 
