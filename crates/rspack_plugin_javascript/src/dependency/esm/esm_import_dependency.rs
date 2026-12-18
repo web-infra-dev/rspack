@@ -123,7 +123,9 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
 
   let runtime_condition = if weak {
     RuntimeCondition::Boolean(false)
-  } else if let Some(connection) = connection {
+  } else if let Some(connection) = connection
+    && runtime.is_some_and(|runtime| runtime.len() != 1)
+  {
     filter_runtime(*runtime, |r| {
       connection.is_target_active(
         module_graph,
@@ -136,6 +138,7 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
       )
     })
   } else {
+    // For a single or unspecified runtime, the target already passed the same check.
     RuntimeCondition::Boolean(true)
   };
 
