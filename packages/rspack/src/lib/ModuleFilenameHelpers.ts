@@ -31,13 +31,10 @@ export const asRegExp = (test: string | RegExp): RegExp => {
 };
 
 const testRegExp = (regExp: RegExp, str: string): boolean => {
-  if (!regExp.global && !regExp.sticky) {
-    return regExp.test(str);
+  if (regExp.global || regExp.sticky) {
+    regExp.lastIndex = 0;
   }
-  regExp.lastIndex = 0;
-  const matched = regExp.test(str);
-  regExp.lastIndex = 0;
-  return matched;
+  return regExp.test(str);
 };
 
 export const matchPart = (str: string, test: Matcher) => {

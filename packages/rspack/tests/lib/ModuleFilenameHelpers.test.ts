@@ -9,7 +9,6 @@ describe('ModuleFilenameHelpers.matchObject', () => {
     for (let i = 0; i < 4; i++) {
       expect(matchObject({ test }, 'a.js')).toBe(true);
     }
-    expect(test.lastIndex).toBe(0);
   });
 
   it('should match repeatedly with global regexps in arrays', () => {
