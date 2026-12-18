@@ -32,7 +32,7 @@ pub(super) fn trigger_folder_create_scan(
     for &sub_id in &engine.dirs[dir_id].self_subs {
       if let Some(sub) = engine.subs.get(sub_id)
         && !sub.closed
-        && let SubConsumer::ExternalDir { logical } = &sub.consumer
+        && let SubConsumer::ExternalDir { logical, .. } = &sub.consumer
       {
         dep_paths.push(logical.clone().into_interned());
       }

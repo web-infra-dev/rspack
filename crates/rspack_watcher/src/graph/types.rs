@@ -58,6 +58,8 @@ pub(crate) enum SubConsumer {
   },
   ExternalDir {
     logical: LogicalPath,
+    /// Suppresses initial-missing removals when retargeted to a missing directory.
+    suppress_initial_missing: bool,
   },
   /// Parent directory watching a child directory (plain subdir or context dir symlink).
   NestedChild {

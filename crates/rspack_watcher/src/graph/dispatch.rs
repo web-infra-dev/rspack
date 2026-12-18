@@ -91,9 +91,12 @@ impl WatcherEngine {
             raw.push(p, FsEventKind::Change);
           }
         }
-        SubConsumer::ExternalDir { logical } => {
+        SubConsumer::ExternalDir {
+          logical,
+          suppress_initial_missing,
+        } => {
           if notice.kind == ChangeKind::UnlinkDir {
-            if self.logical_missing.contains_key(&logical) {
+            if suppress_initial_missing || self.logical_missing.contains_key(&logical) {
               continue;
             }
             let p = logical.into_interned();
@@ -347,11 +350,11 @@ impl WatcherEngine {
                 continue;
               }
               match sub.consumer {
-                SubConsumer::ExternalDir { logical } => {
+                SubConsumer::ExternalDir { logical, .. } => {
                   let dep = logical.into_interned();
                   dependencies.push(dep, FsEventKind::Change);
                   if matches!(kind, ChangeKind::Unlink | ChangeKind::UnlinkDir) {
-                    if context_removal.is_none() {
+                    if !cur_initial && context_removal.is_none() {
                       context_removal = Some(item.clone());
                     }
                   } else {
@@ -430,6 +433,7 @@ impl WatcherEngine {
               }
             }
           }
+          let mut emitted_initial_missing = false;
           for sub_id in self_subs {
             let Some(sub) = self.subs.get(sub_id).cloned() else {
               continue;
@@ -440,16 +444,49 @@ impl WatcherEngine {
             if is_initial && finished_at < sub.start_time {
               continue;
             }
-            if let SubConsumer::ExternalDir { logical } = sub.consumer {
-              if is_initial && self.logical_missing.contains_key(&logical) {
+            if let SubConsumer::ExternalDir {
+              logical,
+              suppress_initial_missing,
+            } = sub.consumer
+            {
+              if is_initial
+                && (suppress_initial_missing || self.logical_missing.contains_key(&logical))
+              {
                 continue;
               }
               if has_existing_ancestor_context {
                 continue;
               }
+              if is_initial {
+                emitted_initial_missing = true;
+              }
               let p = logical.into_interned();
               dependencies.push(p.clone(), FsEventKind::Remove);
               raw.push(p, FsEventKind::Remove);
+            }
+          }
+          if is_initial && emitted_initial_missing && let Some(dw) = self.dirs.get(dir) {
+            let dir_path = dw.path.clone();
+            let mut ancestor_notify: Option<DirId> = None;
+            for ancestor in dir_path.ancestors().skip(1) {
+              let ancestor_norm = normalize_dir_path(&InternedPath::from(ancestor));
+              if let Some(&ancestor_id) = self.dir_by_path.get(&ancestor_norm)
+                && let Some(ancestor_dw) = self.dirs.get(ancestor_id)
+                && ancestor_dw.exists
+                && ancestor_dw.nested_watching
+              {
+                ancestor_notify = Some(ancestor_id);
+                break;
+              }
+            }
+            if let Some(ancestor_id) = ancestor_notify {
+              self.dispatch_queue.push_back(DirEvent::DirChanged {
+                dir: ancestor_id,
+                item: dir_path,
+                safe_time: current_time().max(finished_at),
+                initial: true,
+                kind: ChangeKind::Unlink,
+              });
             }
           }
         }

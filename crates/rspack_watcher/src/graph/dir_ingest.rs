@@ -131,12 +131,7 @@ impl DirNode {
         if is_watched_entry
           && !symlink_target_changed
           && let Some(m) = mtime
-          && (!explicit_remove
-            || (!injected
-              && self
-                .files
-                .get(entry_path)
-                .is_some_and(|r| r.reported == ReportedBaseline::Present(m))))
+          && (!injected || !explicit_remove)
           && self.is_aged_duplicate(
             entry_path,
             m,

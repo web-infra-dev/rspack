@@ -399,6 +399,7 @@ impl WatcherEngine {
             u32::MAX,
             SubConsumer::ExternalDir {
               logical: logical.clone(),
+              suppress_initial_missing: false,
             },
             parent_missing,
           ));
@@ -518,7 +519,8 @@ impl WatcherEngine {
         return true;
       };
       match &sub.consumer {
-        SubConsumer::ExternalEntry { logical, .. } | SubConsumer::ExternalDir { logical } => {
+        SubConsumer::ExternalEntry { logical, .. }
+        | SubConsumer::ExternalDir { logical, .. } => {
           !logical_missing.contains_key(logical)
             && !missing_norms.contains(&logical.normalized_dir())
         }
@@ -586,6 +588,7 @@ impl WatcherEngine {
             u32::MAX,
             SubConsumer::ExternalDir {
               logical: logical.clone(),
+              suppress_initial_missing: true,
             },
             false,
           )),

@@ -146,7 +146,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
         .filter_map(|&id| engine.subs.get(id))
         .filter(|s| !s.closed)
         .filter_map(|s| match &s.consumer {
-          SubConsumer::ExternalDir { logical } => Some(logical.clone()),
+          SubConsumer::ExternalDir { logical, .. } => Some(logical.clone()),
           _ => None,
         })
         .collect();
