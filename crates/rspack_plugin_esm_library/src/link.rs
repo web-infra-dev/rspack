@@ -21,8 +21,8 @@ use rspack_core::{
   RuntimeVariable, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState, UsedName,
   UsedNameItem, all_runtime_module_variables, analyze_module_scope, find_target,
   get_cached_readable_identifier, get_module_directives, get_module_hashbang, property_access,
-  property_name, reserved_names::RESERVED_NAMES_ATOM_SET, rspack_sources::ReplaceSource,
-  runtime_variable_name, to_normal_comment,
+  reserved_names::RESERVED_NAMES_ATOM_SET, rspack_sources::ReplaceSource, runtime_variable_name,
+  to_normal_comment,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_intern::{Atom, AtomMap, IndexAtomSet};
@@ -998,11 +998,7 @@ impl EsmLibraryPlugin {
                 }
               }
 
-              ns_obj.push(format!(
-                "\n  {}: {}",
-                property_name(&used_name).expect("should have property_name"),
-                runtime_template.returning_function(&binding.render(), "")
-              ));
+              ns_obj.push(runtime_template.export_getter(&used_name, &binding.render()));
             }
           }
           let name = namespace_name.expect("should have name_space_name");

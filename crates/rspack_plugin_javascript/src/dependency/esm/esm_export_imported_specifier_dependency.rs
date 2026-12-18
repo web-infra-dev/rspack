@@ -27,7 +27,7 @@ use rspack_core::{
   RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo, TemplateContext,
   TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
   create_exports_object_referenced, create_no_exports_referenced, filter_runtime, get_exports_type,
-  get_runtime_key, get_terminal_binding, property_access, property_name,
+  get_runtime_key, get_terminal_binding, property_access,
   render_make_deferred_namespace_mode_from_exports_type, to_normal_comment,
 };
 use rspack_error::{Diagnostic, Error, Severity};
@@ -1072,15 +1072,21 @@ impl ESMExportImportedSpecifierDependency {
     } = ctxt;
     let return_value = Self::get_return_value(runtime_template, name.clone(), value_key);
     let exports_name = module.get_exports_argument();
+    let mut definition = String::new();
+    runtime_template
+      .push_export_property(
+        &mut definition,
+        &key,
+        ["function() { return ", &return_value, "; }"],
+      )
+      .expect("should render re-export property");
     format!(
-      "if({}({}, {})) {}({}, {{ {}: function() {{ return {}; }} }});\n",
+      "if({}({}, {})) {}({}, {{ {definition} }});\n",
       runtime_template.render_runtime_globals(&RuntimeGlobals::HAS_OWN_PROPERTY),
       name,
       rspack_util::json_stringify_str(&first_value_key),
       runtime_template.render_runtime_globals(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS),
       runtime_template.render_exports_argument(exports_name),
-      property_name(&key).expect("should have property_name"),
-      return_value
     )
   }
 

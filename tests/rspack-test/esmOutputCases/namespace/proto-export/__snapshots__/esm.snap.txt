@@ -1,0 +1,59 @@
+```mjs title=main.mjs
+import { __webpack_require__ } from "./runtime.mjs";
+// NAMESPACE OBJECT: ./lib.js
+var lib_namespaceObject = {};
+__webpack_require__.r(lib_namespaceObject);
+__webpack_require__.d(lib_namespaceObject, { 
+  ["__proto__"]: () => (__proto__) });
+
+
+// ./lib.js
+const __proto__ = 42;
+
+// ./index.js
+
+
+it("should expose __proto__ as an own namespace property", async () => {
+  const mod = await import(/* webpackIgnore: true */ "./main.mjs");
+
+  expect(Object.hasOwn(mod.ns, "__proto__")).toBe(true);
+  expect(mod.ns.__proto__).toBe(42);
+});
+
+export { lib_namespaceObject as ns };
+
+```
+
+```mjs title=runtime.mjs
+// The require scope
+var __webpack_require__ = {};
+
+// webpack/runtime/define_property_getters
+(() => {
+__webpack_require__.d = (exports, getters, values) => {
+	var define = (defs, kind) => {
+		for(var key in defs) {
+			if(__webpack_require__.o(defs, key) && !__webpack_require__.o(exports, key)) {
+				Object.defineProperty(exports, key, { enumerable: true, [kind]: defs[key] });
+			}
+		}
+	};
+	define(getters, "get");
+	define(values, "value");
+};
+})();
+// webpack/runtime/has_own_property
+(() => {
+__webpack_require__.o = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj, prop))
+})();
+// webpack/runtime/make_namespace_object
+(() => {
+// define __esModule on exports
+__webpack_require__.r = (exports) => {
+	Object.defineProperties(exports, { [Symbol.toStringTag]: { value: 'Module' }, __esModule: { value: true } });
+};
+})();
+
+export { __webpack_require__ };
+
+```
