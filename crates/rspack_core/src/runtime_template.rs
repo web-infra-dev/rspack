@@ -2057,16 +2057,30 @@ impl RuntimeCodeTemplate {
   }
 
   pub fn render_exports_argument(&self, exports_argument: ExportsArgument) -> String {
+    self
+      .render_exports_argument_str(exports_argument)
+      .to_owned()
+  }
+
+  pub fn render_exports_argument_str(&self, exports_argument: ExportsArgument) -> &'static str {
     match exports_argument {
-      ExportsArgument::Exports => "exports".to_string(),
-      ExportsArgument::RspackExports => self.render_runtime_variable(&RuntimeVariable::Exports),
+      ExportsArgument::Exports => "exports",
+      ExportsArgument::RspackExports => self
+        .render_mode
+        .render_runtime_variable(&RuntimeVariable::Exports),
     }
   }
 
   pub fn render_module_argument(&self, module_argument: ModuleArgument) -> String {
+    self.render_module_argument_str(module_argument).to_owned()
+  }
+
+  pub fn render_module_argument_str(&self, module_argument: ModuleArgument) -> &'static str {
     match module_argument {
-      ModuleArgument::Module => "module".to_string(),
-      ModuleArgument::RspackModule => self.render_runtime_variable(&RuntimeVariable::Module),
+      ModuleArgument::Module => "module",
+      ModuleArgument::RspackModule => self
+        .render_mode
+        .render_runtime_variable(&RuntimeVariable::Module),
     }
   }
 
