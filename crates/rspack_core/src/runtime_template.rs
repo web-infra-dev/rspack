@@ -967,22 +967,13 @@ impl ModuleCodeTemplate {
   }
 
   pub fn define_es_module_flag_statement(&mut self, exports_argument: ExportsArgument) -> String {
-    let exports = self.render_exports_argument_str(exports_argument);
+    let exports = self.render_exports_argument(exports_argument);
     let make_namespace_object =
       self.render_runtime_globals_str(&RuntimeGlobals::MAKE_NAMESPACE_OBJECT);
     concat_string!(make_namespace_object, "(", exports, ");\n")
   }
 
-  pub fn render_exports_argument(&mut self, exports_argument: ExportsArgument) -> String {
-    self
-      .render_exports_argument_str(exports_argument)
-      .to_owned()
-  }
-
-  pub(crate) fn render_exports_argument_str(
-    &mut self,
-    exports_argument: ExportsArgument,
-  ) -> &'static str {
+  pub fn render_exports_argument(&mut self, exports_argument: ExportsArgument) -> &'static str {
     self.runtime_requirements.insert(RuntimeGlobals::EXPORTS);
     self
       .runtime_globals_render_mode
@@ -2065,13 +2056,7 @@ impl RuntimeCodeTemplate {
     }
   }
 
-  pub fn render_exports_argument(&self, exports_argument: ExportsArgument) -> String {
-    self
-      .render_exports_argument_str(exports_argument)
-      .to_owned()
-  }
-
-  pub fn render_exports_argument_str(&self, exports_argument: ExportsArgument) -> &'static str {
+  pub fn render_exports_argument(&self, exports_argument: ExportsArgument) -> &'static str {
     self.render_mode.render_exports_argument(exports_argument)
   }
 

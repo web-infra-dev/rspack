@@ -7,8 +7,8 @@ use rspack_core::{
   AsContextDependency, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
   ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport,
-  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource,
-  UsedName, property_access_with_optional,
+  RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedName,
+  property_access_with_optional,
 };
 use rspack_hash::RspackHasher;
 
@@ -180,23 +180,7 @@ impl DependencyTemplate for CommonJsSelfReferenceDependencyTemplate {
         .unwrap_or_else(|| UsedName::Normal(dep.names.clone()))
     };
 
-    let exports_argument = module.get_exports_argument();
-    let module_argument = module.get_module_argument();
-
-    let base = if dep.base.is_exports() {
-      runtime_template.render_exports_argument(exports_argument)
-    } else if dep.base.is_module_exports() {
-      format!(
-        "{}.exports",
-        runtime_template.render_module_argument(module_argument)
-      )
-    } else if is_worker_entry {
-      runtime_template.render_runtime_globals(&RuntimeGlobals::GLOBAL)
-    } else if dep.base.is_this() {
-      runtime_template.render_this_exports()
-    } else {
-      unreachable!();
-    };
+    let base = dep.base.render(*module, runtime_template, is_worker_entry);
 
     source.replace(
       dep.range.start,

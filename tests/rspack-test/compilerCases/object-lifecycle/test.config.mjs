@@ -1,6 +1,14 @@
 /** @type {import('@rspack/test-tools').TCompilerCaseConfig[]} */
 export default [
   {
+    name: "stats",
+    description: "should collect a closed compiler that caches its own stats",
+    async run() {
+      const { default: run } = await import("./stats.mjs");
+      await run();
+    },
+  },
+  {
     name: "hooks",
     description:
       "should collect hook closures and captured compiler/compilations",

@@ -27,7 +27,7 @@ impl ModuleFactory for LazyCompilationDependencyFactory {
       .as_any()
       .is::<ReservedExternalDependency>()
     {
-      let plugin_driver = data.build_context.plugin_driver.clone();
+      let plugin_driver = data.plugin_driver().clone();
       if let Some(false) = plugin_driver
         .normal_module_factory_hooks
         .before_resolve

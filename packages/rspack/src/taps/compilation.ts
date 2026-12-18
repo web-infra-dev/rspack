@@ -185,7 +185,7 @@ export const createCompilationHooksRegisters: CreatePartialRegisters<
             hasParallelCompiler(getCompiler()) &&
             Object.hasOwn(module, MODULE_BUILD_INFO_SYMBOL)
           ) {
-            commitCustomFieldsToRust(module.buildInfo);
+            commitCustomFieldsToRust(module.buildInfo, true);
           }
           return result;
         };

@@ -42,6 +42,7 @@ use crate::{
   path_data::{JsPathData, PathWithInfo},
   source::{JsSourceFromJs, JsSourceToJs},
   stats::{JsStats, JsStatsOptimizationBailout, create_stats_warnings},
+  symbols,
   utils::callbackify,
   with_compilation,
 };
@@ -602,8 +603,19 @@ impl JsCompilation {
   }
 
   #[napi]
-  pub fn get_stats(&self, reference: Reference<JsCompilation>) -> JsStats {
-    JsStats::new(reference)
+  pub fn get_stats<'env>(
+    &self,
+    env: &'env Env,
+    reference: Reference<JsCompilation>,
+  ) -> Result<ClassInstance<'env, JsStats>> {
+    let stats = JsStats::new(reference.downgrade()).into_instance(env)?;
+    // A compiler hook can cache Stats. Let the JS object own its compilation
+    // so V8 can collect the cycle when the compiler becomes unreachable.
+    stats.as_object(env).define_properties(&[Property::new()
+      .with_name(env, env.symbol_for(symbols::STATS_COMPILATION_SYMBOL)?)?
+      .with_napi_value(env, reference)?
+      .with_property_attributes(PropertyAttributes::Default)])?;
+    Ok(stats)
   }
 
   #[napi]

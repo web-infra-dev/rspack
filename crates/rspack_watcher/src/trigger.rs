@@ -1,11 +1,11 @@
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::{
   FsEvent, ResolvedEvents,
   analyzer::{Analyzer, RecommendedAnalyzer},
-  disk_watcher::DiskWatcher,
+  event_source::{EventSink, OsEvent, WeakEventSource},
   events::{EventOrigin, process_watch_event},
   paths::LogicalPath,
   subscriptions::AttachEvent,
@@ -38,7 +38,7 @@ impl<A: Analyzer> EventTrigger<A> {
   pub fn new(
     manager: Arc<WatcherManager>,
     tx: UnboundedSender<ResolvedEvents>,
-    disk_watcher: Option<Arc<OnceLock<Weak<Mutex<DiskWatcher>>>>>,
+    event_source: Option<Arc<OnceLock<WeakEventSource>>>,
   ) -> Self {
     let (pending, mut incoming) = unbounded_channel::<TriggerMessage>();
     let analyzer = Arc::new(A::default());
@@ -57,7 +57,7 @@ impl<A: Analyzer> EventTrigger<A> {
               origin,
               retargeted_links,
             } => {
-              let disk_watcher_arc = disk_watcher
+              let event_source_arc = event_source
                 .as_deref()
                 .and_then(OnceLock::get)
                 .and_then(Weak::upgrade);
@@ -66,7 +66,7 @@ impl<A: Analyzer> EventTrigger<A> {
                 processor_analyzer.as_ref(),
                 &event,
                 origin,
-                disk_watcher_arc.as_ref(),
+                event_source_arc.as_ref(),
                 &retargeted_links,
               )
               .await
@@ -93,6 +93,29 @@ impl<A: Analyzer> EventTrigger<A> {
     );
 
     Self { pending, analyzer }
+  }
+
+  pub(crate) fn event_sink(self: &Arc<Self>) -> EventSink {
+    let trigger = Arc::clone(self);
+    Arc::new(move |event| trigger.on_os_event(event))
+  }
+
+  pub(crate) fn on_os_event(&self, event: OsEvent) {
+    match event {
+      OsEvent::Path {
+        event,
+        appeared,
+        invalidate_analyzer,
+      } => {
+        if invalidate_analyzer {
+          self.analyzer.invalidate_path(&event.path);
+        }
+        self.on_disk_event(event, appeared);
+      }
+      OsEvent::RescanAll => {
+        self.analyzer.invalidate_all();
+      }
+    }
   }
 
   /// Queues an explicit event from `FsWatcher::trigger_event` without blocking.
