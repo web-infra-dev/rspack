@@ -441,11 +441,11 @@ impl TimeInfoDraft {
       if let Some(path) = self.dir_paths.get(idx) {
         for ancestor in path.ancestors() {
           let norm = normalize_dir_path(&InternedPath::from(ancestor));
-          if let Some(&anc_idx) = summary_by_path.get(&norm)
-            && disk_states[anc_idx] == DirDiskState::Directory
+          if let Some(&ancestor_idx) = summary_by_path.get(&norm)
+            && disk_states[ancestor_idx] == DirDiskState::Directory
           {
-            self.dir_summaries[anc_idx].safe_time =
-              self.dir_summaries[anc_idx].safe_time.max(st);
+            self.dir_summaries[ancestor_idx].safe_time =
+              self.dir_summaries[ancestor_idx].safe_time.max(st);
           }
         }
       }

@@ -353,11 +353,11 @@ impl DirectoryAnalyzer {
         let mut recovered_ancestor = false;
         for p in &event_paths {
           let mut to_recover = Vec::new();
-          for anc in p.ancestors().skip(1) {
-            let anc_norm = normalize_dir_path(&InternedPath::from(anc));
-            if let Some(&dir_id) = engine.dir_by_path.get(&anc_norm)
+          for ancestor in p.ancestors().skip(1) {
+            let ancestor_norm = normalize_dir_path(&InternedPath::from(ancestor));
+            if let Some(&dir_id) = engine.dir_by_path.get(&ancestor_norm)
               && !engine.dirs[dir_id].exists
-              && probe_directory(os_dir_path(&anc_norm).as_ref()).0
+              && probe_directory(os_dir_path(&ancestor_norm).as_ref()).0
             {
               to_recover.push(dir_id);
             }
@@ -369,9 +369,9 @@ impl DirectoryAnalyzer {
           if recovered_ancestor {
             continue;
           }
-          for anc in p.ancestors().skip(1) {
-            let anc_norm = normalize_dir_path(&InternedPath::from(anc));
-            if let Some(&dir_id) = engine.dir_by_path.get(&anc_norm)
+          for ancestor in p.ancestors().skip(1) {
+            let ancestor_norm = normalize_dir_path(&InternedPath::from(ancestor));
+            if let Some(&dir_id) = engine.dir_by_path.get(&ancestor_norm)
               && engine.dirs[dir_id].exists
               && engine.dirs[dir_id].nested_watching
             {

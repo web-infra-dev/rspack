@@ -320,11 +320,11 @@ impl WatcherEngine {
               && !matches!(kind, ChangeKind::Unlink | ChangeKind::UnlinkDir)
               && !self.logical_missing.is_empty()
             {
-              for anc in dir_path.ancestors() {
-                let anc_p = InternedPath::from(anc);
-                let norm_p = normalize_dir_path(&anc_p);
-                for cand_p in
-                  std::iter::once(anc_p.clone()).chain((norm_p != anc_p).then_some(norm_p))
+              for ancestor in dir_path.ancestors() {
+                let ancestor_path = InternedPath::from(ancestor);
+                let norm_p = normalize_dir_path(&ancestor_path);
+                for cand_p in std::iter::once(ancestor_path.clone())
+                  .chain((norm_p != ancestor_path).then_some(norm_p))
                 {
                   let cand = LogicalPath::new(cand_p);
                   if let Some(slot) = self.logical_missing.get(&cand)
@@ -416,13 +416,13 @@ impl WatcherEngine {
             }
             if !has_existing_ancestor_context {
               let dir_path = self.dirs[dir].path.clone();
-              for anc in dir_path.ancestors().skip(1) {
-                let anc_norm = normalize_dir_path(&InternedPath::from(anc));
-                if let Some(&anc_id) = self.dir_by_path.get(&anc_norm)
-                  && let Some(anc_dw) = self.dirs.get(anc_id)
-                  && anc_dw.exists
-                  && anc_dw.nested_watching
-                  && anc_dw.has_external_sub(&self.subs)
+              for ancestor in dir_path.ancestors().skip(1) {
+                let ancestor_norm = normalize_dir_path(&InternedPath::from(ancestor));
+                if let Some(&ancestor_id) = self.dir_by_path.get(&ancestor_norm)
+                  && let Some(ancestor_dw) = self.dirs.get(ancestor_id)
+                  && ancestor_dw.exists
+                  && ancestor_dw.nested_watching
+                  && ancestor_dw.has_external_sub(&self.subs)
                 {
                   has_existing_ancestor_context = true;
                   break;

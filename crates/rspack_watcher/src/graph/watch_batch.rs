@@ -705,12 +705,12 @@ impl WatcherEngine {
         );
       } else if injected && !suppress_dir_events {
         let mut cursor = owner_path.ancestors().skip(1);
-        for anc in &mut cursor {
-          let anc_norm = normalize_dir_path(&InternedPath::from(anc));
-          if let Some(&anc_id) = self.dir_by_path.get(&anc_norm)
+        for ancestor in &mut cursor {
+          let ancestor_norm = normalize_dir_path(&InternedPath::from(ancestor));
+          if let Some(&ancestor_id) = self.dir_by_path.get(&ancestor_norm)
             && self
               .dirs
-              .get(anc_id)
+              .get(ancestor_id)
               .is_some_and(|dw| dw.exists && dw.nested_watching)
           {
             let change_kind = if explicit_remove || !os_dir_path(path).exists() {
@@ -719,7 +719,7 @@ impl WatcherEngine {
               super::types::ChangeKind::Change
             };
             self.dispatch_queue.push_back(super::types::DirEvent::DirChanged {
-              dir: anc_id,
+              dir: ancestor_id,
               item: path.clone(),
               safe_time: current_time(),
               initial: false,

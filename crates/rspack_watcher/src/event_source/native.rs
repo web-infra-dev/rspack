@@ -294,8 +294,8 @@ impl NativeEventSource {
           })
           .collect();
         let has_rec_ancestor = |path: &InternedPath| {
-          path.as_path().ancestors().skip(1).any(|anc| {
-            let norm = normalize_dir_path(&InternedPath::from(anc));
+          path.as_path().ancestors().skip(1).any(|ancestor| {
+            let norm = normalize_dir_path(&InternedPath::from(ancestor));
             rec_roots.contains(&norm)
           })
         };
@@ -432,23 +432,30 @@ impl WatchEventSource for NativeEventSource {
   fn acquire(&mut self, dir_id: DirId, dir_path: InternedPath) -> OsWatchId {
     let logical_path = normalize_dir_path(&dir_path);
     let canonical_path = Self::canonical_dir_key(&logical_path);
-    let mut parent_watches = SmallVec::new();
-    #[cfg(target_os = "macos")]
-    {
-      if let Some(p_canon) = owner_path(&canonical_path)
-        && p_canon != canonical_path
+    let parent_watches = {
+      #[cfg(target_os = "macos")]
       {
-        parent_watches.push(p_canon);
-      }
-      if let Some(p_log) = owner_path(&logical_path)
-        && p_log != logical_path
-      {
-        let p_log_key = Self::canonical_dir_key(&p_log);
-        if !parent_watches.contains(&p_log) && !parent_watches.contains(&p_log_key) {
-          parent_watches.push(p_log);
+        let mut parent_watches = SmallVec::new();
+        if let Some(p_canon) = owner_path(&canonical_path)
+          && p_canon != canonical_path
+        {
+          parent_watches.push(p_canon);
         }
+        if let Some(p_log) = owner_path(&logical_path)
+          && p_log != logical_path
+        {
+          let p_log_key = Self::canonical_dir_key(&p_log);
+          if !parent_watches.contains(&p_log) && !parent_watches.contains(&p_log_key) {
+            parent_watches.push(p_log);
+          }
+        }
+        parent_watches
       }
-    }
+      #[cfg(not(target_os = "macos"))]
+      {
+        SmallVec::new()
+      }
+    };
     let id = self.watches.insert(NativeWatchEntry {
       dir_id,
       logical_path,
