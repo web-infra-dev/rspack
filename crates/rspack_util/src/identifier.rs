@@ -136,9 +136,8 @@ fn relative_to_context_fast_with_query<'a>(
   let mut segment_start = relative_start;
   let mut index = relative_start;
   while index < len {
-    if index + 8 <= len {
-      let chunk: [u8; 8] = path_bytes[index..index + 8].try_into().unwrap();
-      let word = u64::from_le_bytes(chunk);
+    if let Some(chunk) = path_bytes[index..].first_chunk::<8>() {
+      let word = u64::from_le_bytes(*chunk);
       let mut mask =
         byte_eq_mask(word, 0x2f2f_2f2f_2f2f_2f2f) | byte_eq_mask(word, 0x3f3f_3f3f_3f3f_3f3f);
       while mask != 0 {
