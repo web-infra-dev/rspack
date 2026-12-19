@@ -41,8 +41,8 @@ impl JavascriptParser<'_> {
               .block_pre_module_declaration(parser, node)
               .unwrap_or_default()
           },
-          |parser, node| match ast.stmt_data(node) {
-            StmtData::ExportNamedDeclaration(declaration) if declaration.source(ast).is_none() => {
+          |parser, node| match parser.ast.ast.stmt_data(node) {
+            StmtData::ExportNamedDeclaration(declaration) => {
               parser.block_pre_walk_export_named_declaration(ExportNamedDeclaration(declaration))
             }
             StmtData::ExportDefaultDeclaration(declaration) => parser
@@ -107,6 +107,9 @@ impl JavascriptParser<'_> {
 
   fn block_pre_walk_export_named_declaration(&mut self, export: ExportNamedDeclaration) {
     let ast = self.ast.ast;
+    if export.0.source(ast).is_some() {
+      return;
+    }
     let drive = self.plugin_drive();
     drive.export(self, ExportLocal::Named(export));
     if let Some(declaration) = export.0.declaration(ast) {
