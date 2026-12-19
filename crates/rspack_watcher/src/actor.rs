@@ -548,11 +548,22 @@ impl ControlRunner {
       let _ = self.event_tx.send(EventWork::Attached(event));
     }
 
-    if !delta.dirs_to_scan.is_empty() {
+    if !delta.dirs_to_scan.is_empty() || !delta.dirs_to_rescan.is_empty() {
       let manager = &self.state.manager;
       let watch_hook = (USE_DIRECTORY_WATCHES || manager.follow_symlinks)
         .then_some(self.event_source.as_ref() as &dyn scan::DirWatchHook);
-      let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
+      let roots: Vec<_> = delta
+        .dirs_to_scan
+        .into_iter()
+        .map(|dir| (dir, scan::ScanMode::Initial))
+        .chain(
+          delta
+            .dirs_to_rescan
+            .into_iter()
+            .map(|dir| (dir, scan::ScanMode::Incremental)),
+        )
+        .collect();
+      let scanned = scan::scan_directory_tree_with_modes(manager, roots, watch_hook).await;
       let mut dangling_links = TargetPathMap::<Vec<LogicalPath>>::default();
       for (target, link) in delta.dangling_links {
         dangling_links.entry(target).or_default().push(link);

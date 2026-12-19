@@ -2,17 +2,18 @@ use std::time::SystemTime;
 
 use rspack_paths::InternedPath;
 
-use super::{DirAttachOutcome, FileAttachOutcome, WatcherManager};
+use super::{DirAttachOutcome, FileAttachOutcome, NestedSubdirAttach, WatcherManager};
 use crate::{
   EventBatch,
-  directory_watcher::{DirectoryWatcher, NestedAttachPlan, WatcherSubKind},
+  directory_watcher::{DirectoryWatcher, WatcherSubKind},
   paths::{LogicalPath, TargetRef, normalize_dir_path, os_dir_path, owner_path},
   scan::ScanMode,
   time::{disk_mtime, probe_directory},
 };
 
 struct WarmDirAttach {
-  needs_scan: bool,
+  needs_initial_scan: bool,
+  needs_incremental_rescan: bool,
   events: EventBatch,
   nested_subdirs: Vec<InternedPath>,
 }
@@ -20,7 +21,8 @@ struct WarmDirAttach {
 impl WarmDirAttach {
   fn initial() -> Self {
     Self {
-      needs_scan: true,
+      needs_initial_scan: true,
+      needs_incremental_rescan: false,
       events: Vec::new(),
       nested_subdirs: Vec::new(),
     }
@@ -36,22 +38,12 @@ fn plan_warm_dir_attach(
   dir_mtime: Option<SystemTime>,
 ) -> WarmDirAttach {
   let events = dw.collect_directory_attach_events(start_time, parent_has_missing, dir_mtime);
-  match dw.nested_attach_plan(turned_nested, follow_symlinks) {
-    NestedAttachPlan::None => WarmDirAttach {
-      needs_scan: false,
-      events,
-      nested_subdirs: Vec::new(),
-    },
-    NestedAttachPlan::RescanSelf => WarmDirAttach {
-      needs_scan: true,
-      events,
-      nested_subdirs: Vec::new(),
-    },
-    NestedAttachPlan::AttachSubdirs(nested_subdirs) => WarmDirAttach {
-      needs_scan: false,
-      events,
-      nested_subdirs,
-    },
+  let plan = dw.nested_attach_plan(turned_nested, follow_symlinks);
+  WarmDirAttach {
+    needs_initial_scan: false,
+    needs_incremental_rescan: plan.rescan_self_incremental,
+    events,
+    nested_subdirs: plan.subdirs,
   }
 }
 
@@ -128,7 +120,8 @@ impl WatcherManager {
 
     DirAttachOutcome {
       norm,
-      needs_initial_scan: attach.needs_scan,
+      needs_initial_scan: attach.needs_initial_scan,
+      needs_incremental_rescan: attach.needs_incremental_rescan,
       events: attach.events,
       nested_subdirs: attach.nested_subdirs,
     }
@@ -139,8 +132,9 @@ impl WatcherManager {
     parent: &InternedPath,
     subdirs: Vec<InternedPath>,
     start_time: u64,
-  ) -> (Vec<InternedPath>, EventBatch) {
-    let mut dirs_to_scan = Vec::new();
+  ) -> NestedSubdirAttach {
+    let mut initial_dirs_to_scan = Vec::new();
+    let mut incremental_dirs_to_rescan = Vec::new();
     let mut events = Vec::new();
     let mut worklist = vec![(parent.clone(), subdirs)];
 
@@ -174,15 +168,24 @@ impl WatcherManager {
         self.absent_dws.remove(&child_dir);
         self.clear_swept_absent_ancestors(&child_dir);
         events.extend(attach.events);
-        if attach.needs_scan {
-          dirs_to_scan.push(child_dir);
-        } else if !attach.nested_subdirs.is_empty() {
-          worklist.push((child_dir, attach.nested_subdirs));
+        if attach.needs_initial_scan {
+          initial_dirs_to_scan.push(child_dir);
+        } else {
+          if attach.needs_incremental_rescan {
+            incremental_dirs_to_rescan.push(child_dir.clone());
+          }
+          if !attach.nested_subdirs.is_empty() {
+            worklist.push((child_dir, attach.nested_subdirs));
+          }
         }
       }
     }
 
-    (dirs_to_scan, events)
+    NestedSubdirAttach {
+      initial_dirs_to_scan,
+      incremental_dirs_to_rescan,
+      events,
+    }
   }
 
   pub(crate) fn attach_symlink_parent_watch(

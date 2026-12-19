@@ -46,8 +46,15 @@ pub(crate) struct FileAttachOutcome {
 pub(crate) struct DirAttachOutcome {
   pub norm: InternedPath,
   pub needs_initial_scan: bool,
+  pub needs_incremental_rescan: bool,
   pub events: EventBatch,
   pub nested_subdirs: Vec<InternedPath>,
+}
+
+pub(crate) struct NestedSubdirAttach {
+  pub initial_dirs_to_scan: Vec<InternedPath>,
+  pub incremental_dirs_to_rescan: Vec<InternedPath>,
+  pub events: EventBatch,
 }
 
 /// Owns the graph of per-directory `DirectoryWatcher` instances keyed by

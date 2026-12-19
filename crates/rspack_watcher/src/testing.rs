@@ -150,8 +150,22 @@ impl DirectoryAnalyzer {
       .into_iter()
       .map(|event| event.raw.path)
       .collect();
-    let scanned =
-      scan::scan_directory_tree(&self.state.manager, delta.dirs_to_scan, true, None).await;
+    let roots: Vec<_> = delta
+      .dirs_to_scan
+      .into_iter()
+      .map(|dir| (dir, scan::ScanMode::Initial))
+      .chain(
+        delta
+          .dirs_to_rescan
+          .into_iter()
+          .map(|dir| (dir, scan::ScanMode::Incremental)),
+      )
+      .collect();
+    let scanned = if roots.is_empty() {
+      Vec::new()
+    } else {
+      scan::scan_directory_tree_with_modes(&self.state.manager, roots, None).await
+    };
     changed.extend(scanned.into_iter().map(|event| event.path));
     Ok(changed)
   }
@@ -195,7 +209,9 @@ impl DirectoryAnalyzer {
 
     tokio::spawn(async move {
       let mut initial_scan_dirs = Vec::new();
+      let mut incremental_rescan_dirs = Vec::new();
       let mut seen_initial_dirs = FxHashSet::default();
+      let mut seen_incremental_dirs = FxHashSet::default();
       let mut events = Vec::new();
 
       for (path, kind) in added_files
@@ -249,12 +265,16 @@ impl DirectoryAnalyzer {
             let nested = dw.nested_child_dirs();
             drop(dw);
             if !nested.is_empty() {
-              let (sub_dirs, sub_events) =
-                manager.attach_existing_nested_subdirs(&norm, nested, start_ms);
-              events.extend(sub_events);
-              for sub in sub_dirs {
+              let attached = manager.attach_existing_nested_subdirs(&norm, nested, start_ms);
+              events.extend(attached.events);
+              for sub in attached.initial_dirs_to_scan {
                 if seen_initial_dirs.insert(sub.clone()) {
                   initial_scan_dirs.push(sub);
+                }
+              }
+              for sub in attached.incremental_dirs_to_rescan {
+                if !seen_initial_dirs.contains(&sub) && seen_incremental_dirs.insert(sub.clone()) {
+                  incremental_rescan_dirs.push(sub);
                 }
               }
             }
@@ -266,8 +286,17 @@ impl DirectoryAnalyzer {
         trigger.on_scanned_event(event, Vec::new());
       }
 
-      if !initial_scan_dirs.is_empty() {
-        let scanned = scan::scan_directory_tree(&manager, initial_scan_dirs, true, None).await;
+      if !initial_scan_dirs.is_empty() || !incremental_rescan_dirs.is_empty() {
+        let roots: Vec<_> = initial_scan_dirs
+          .into_iter()
+          .map(|dir| (dir, scan::ScanMode::Initial))
+          .chain(
+            incremental_rescan_dirs
+              .into_iter()
+              .map(|dir| (dir, scan::ScanMode::Incremental)),
+          )
+          .collect();
+        let scanned = scan::scan_directory_tree_with_modes(&manager, roots, None).await;
         for ev in scanned {
           trigger.on_scanned_event(ev, Vec::new());
         }
@@ -346,6 +375,7 @@ pub struct ScanDelta {
   pub added_directories: Vec<InternedPath>,
   pub added_missing: Vec<InternedPath>,
   pub dirs_to_scan: Vec<InternedPath>,
+  pub dirs_to_rescan: Vec<InternedPath>,
   pub attach_events: Vec<(InternedPath, FsEventKind)>,
 }
 
@@ -430,6 +460,7 @@ impl ScanHarness {
         .map(LogicalPath::into_interned)
         .collect(),
       dirs_to_scan: delta.dirs_to_scan,
+      dirs_to_rescan: delta.dirs_to_rescan,
       attach_events: delta
         .attach_events
         .into_iter()

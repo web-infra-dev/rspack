@@ -65,6 +65,8 @@ pub(super) struct UpdateBatch<'a> {
   resolver: Option<LinkResolver>,
   seen_scan_dirs: InternedPathSet,
   dirs_to_scan: Vec<InternedPath>,
+  seen_rescan_dirs: InternedPathSet,
+  dirs_to_rescan: Vec<InternedPath>,
   attach_events: Vec<AttachEvent>,
   prune_candidates: PruneCandidates,
 }
@@ -210,6 +212,8 @@ impl<'a> UpdateBatch<'a> {
       resolver: state.manager.follow_symlinks.then(LinkResolver::default),
       seen_scan_dirs: InternedPathSet::default(),
       dirs_to_scan: Vec::new(),
+      seen_rescan_dirs: InternedPathSet::default(),
+      dirs_to_rescan: Vec::new(),
       attach_events: Vec::new(),
       prune_candidates: PruneCandidates::default(),
     }
@@ -241,6 +245,7 @@ impl<'a> UpdateBatch<'a> {
       #[cfg(feature = "testing")]
       added_missing,
       dirs_to_scan: self.dirs_to_scan,
+      dirs_to_rescan: self.dirs_to_rescan,
       dangling_links: Vec::new(),
       attach_events: self.attach_events,
       deferred_prune,
@@ -267,6 +272,12 @@ impl<'a> UpdateBatch<'a> {
   fn queue_scan_dir(&mut self, dir: InternedPath) {
     if self.seen_scan_dirs.insert(dir.clone()) {
       self.dirs_to_scan.push(dir);
+    }
+  }
+
+  fn queue_rescan_dir(&mut self, dir: InternedPath) {
+    if !self.seen_scan_dirs.contains(&dir) && self.seen_rescan_dirs.insert(dir.clone()) {
+      self.dirs_to_rescan.push(dir);
     }
   }
 
@@ -524,20 +535,28 @@ impl<'a> UpdateBatch<'a> {
     }
     if outcome.needs_initial_scan {
       self.queue_scan_dir(outcome.norm);
-    } else if !outcome.nested_subdirs.is_empty() {
-      let (sub_dirs_to_scan, sub_events) = self.state.manager.attach_existing_nested_subdirs(
-        &outcome.norm,
-        outcome.nested_subdirs,
-        start_ms,
-      );
-      for raw in sub_events {
-        self.attach_events.push(AttachEvent {
-          dep: logical_path.clone(),
-          raw,
-        });
+    } else {
+      if outcome.needs_incremental_rescan {
+        self.queue_rescan_dir(outcome.norm.clone());
       }
-      for sub in sub_dirs_to_scan {
-        self.queue_scan_dir(sub);
+      if !outcome.nested_subdirs.is_empty() {
+        let nested = self.state.manager.attach_existing_nested_subdirs(
+          &outcome.norm,
+          outcome.nested_subdirs,
+          start_ms,
+        );
+        for raw in nested.events {
+          self.attach_events.push(AttachEvent {
+            dep: logical_path.clone(),
+            raw,
+          });
+        }
+        for sub in nested.initial_dirs_to_scan {
+          self.queue_scan_dir(sub);
+        }
+        for sub in nested.incremental_dirs_to_rescan {
+          self.queue_rescan_dir(sub);
+        }
       }
     }
   }

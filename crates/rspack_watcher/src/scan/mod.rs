@@ -192,9 +192,26 @@ pub(crate) async fn scan_directory_tree(
   initial: bool,
   watch_hook: Option<&dyn DirWatchHook>,
 ) -> EventBatch {
+  let mode = ScanMode::from_initial(initial);
+  scan_directory_tree_with_modes(
+    manager,
+    roots.into_iter().map(|dir| (dir, mode)).collect(),
+    watch_hook,
+  )
+  .await
+}
+
+/// Drives single-directory scans across roots with per-root [`ScanMode`] and
+/// any discovered child directories (`nested_watching == true`).
+#[inline(never)]
+pub(crate) async fn scan_directory_tree_with_modes(
+  manager: &Arc<WatcherManager>,
+  roots: Vec<(InternedPath, ScanMode)>,
+  watch_hook: Option<&dyn DirWatchHook>,
+) -> EventBatch {
   let mut runner = ScanRunner::new(manager);
   let mut scanner = TreeScanner::new(manager, watch_hook);
-  if !scanner.seed_roots(&mut runner, roots, initial) {
+  if !scanner.seed_roots(&mut runner, roots) {
     return scanner.events;
   }
   runner
@@ -272,26 +289,26 @@ impl<'a> TreeScanner<'a> {
   fn seed_roots(
     &mut self,
     runner: &mut ScanRunner<'a>,
-    roots: Vec<InternedPath>,
-    initial: bool,
+    roots: Vec<(InternedPath, ScanMode)>,
   ) -> bool {
     let mut deduped_roots = Vec::with_capacity(roots.len());
-    for raw in roots {
+    let mut watch_dirs = Vec::with_capacity(roots.len());
+    for (raw, mode) in roots {
       let norm = normalize_dir_path(&raw);
       if !self.visited.contains_key(&norm) {
         let state = VisitState::from_nested(self.is_nested_active(&norm));
         self.visited.insert(norm.clone(), state);
-        deduped_roots.push(norm);
+        watch_dirs.push(norm.clone());
+        deduped_roots.push((norm, mode));
       }
     }
 
-    self.watch_dirs_if_present(&deduped_roots);
+    self.watch_dirs_if_present(&watch_dirs);
     if self.manager.is_closed() {
       return false;
     }
 
-    let mode = ScanMode::from_initial(initial);
-    for dir in deduped_roots {
+    for (dir, mode) in deduped_roots {
       runner.enqueue(dir, mode, ScanAncestry::empty());
     }
     true
@@ -308,44 +325,67 @@ impl<'a> TreeScanner<'a> {
     }
     self.events.extend(applied.events);
     let mut pending_children = Vec::new();
-    self.expand_already_scanned(applied.already_scanned_children, &mut pending_children);
+    let claimed_children =
+      self.expand_already_scanned(applied.already_scanned_children, &mut pending_children);
     pending_children.extend(applied.child_dirs);
-    self.watch_and_enqueue(runner, pending_children);
+    self.watch_and_enqueue(runner, claimed_children, pending_children);
   }
 
   fn expand_already_scanned(
     &mut self,
     children: Vec<AlreadyScannedChild>,
     pending_children: &mut Vec<PendingScan>,
-  ) {
+  ) -> Vec<PendingScan> {
+    let mut claimed_children = Vec::new();
     for already in children {
       if !self.is_nested_active(&already.dir) || !self.try_claim_nested(&already.dir) {
         continue;
       }
       self.events.extend(already.attach_events);
+      if already.rescan_self_incremental {
+        claimed_children.push(PendingScan {
+          dir: already.dir.clone(),
+          ancestry: already.ancestry.clone(),
+          initial: false,
+        });
+      }
       if !already.nested_subdirs.is_empty() {
-        let (sub_dirs_to_scan, sub_events) = self.manager.attach_existing_nested_subdirs(
+        let nested = self.manager.attach_existing_nested_subdirs(
           &already.dir,
           already.nested_subdirs,
           already.min_dir_start_time,
         );
-        self.events.extend(sub_events);
-        for sub_dir in sub_dirs_to_scan {
+        self.events.extend(nested.events);
+        for sub_dir in nested.initial_dirs_to_scan {
           pending_children.push(PendingScan {
             dir: sub_dir,
             ancestry: already.ancestry.clone(),
             initial: true,
           });
         }
+        for sub_dir in nested.incremental_dirs_to_rescan {
+          pending_children.push(PendingScan {
+            dir: sub_dir,
+            ancestry: already.ancestry.clone(),
+            initial: false,
+          });
+        }
       }
     }
+    claimed_children
   }
 
-  fn watch_and_enqueue(&mut self, runner: &mut ScanRunner<'a>, pending_children: Vec<PendingScan>) {
-    let active_children: Vec<PendingScan> = pending_children
-      .into_iter()
-      .filter(|child| self.is_nested_active(&child.dir) && self.try_claim_nested(&child.dir))
-      .collect();
+  fn watch_and_enqueue(
+    &mut self,
+    runner: &mut ScanRunner<'a>,
+    mut active_children: Vec<PendingScan>,
+    pending_children: Vec<PendingScan>,
+  ) {
+    active_children.extend(
+      pending_children
+        .into_iter()
+        .filter(|child| self.is_nested_active(&child.dir) && self.try_claim_nested(&child.dir)),
+    );
     if active_children.is_empty() {
       return;
     }

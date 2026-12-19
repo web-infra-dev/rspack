@@ -3,7 +3,6 @@ mod snapshot;
 mod subscribers;
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
-pub(crate) use snapshot::NestedAttachPlan;
 pub use subscribers::WatcherSubKind;
 pub(crate) use subscribers::{DirectorySubscribers, EntrySubscriberTable};
 
