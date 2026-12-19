@@ -1,5 +1,6 @@
 use rspack_core::DependencyRange;
 use rspack_util::{SpanExt, concat_string, ryu_js};
+use smallvec::{SmallVec, smallvec};
 use swc_next_ecma_ast::{
   BinaryExpression, BinaryOperator, GetSpan, LogicalExpression, LogicalOperator,
 };
@@ -593,7 +594,7 @@ pub fn eval_binary_expression<'parser>(
   expr: BinaryExpression,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
   let ast = scanner.ast.ast;
-  let mut stack = vec![expr];
+  let mut stack: SmallVec<[_; 4]> = smallvec![expr];
   let mut left_expression = expr.left(ast);
   while let Some(bin) = left_expression.as_binary_expression(ast) {
     stack.push(bin);
@@ -630,7 +631,7 @@ pub fn eval_logical_expression<'parser>(
   expr: LogicalExpression,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
   let ast = scanner.ast.ast;
-  let mut stack = vec![expr];
+  let mut stack: SmallVec<[_; 4]> = smallvec![expr];
   let mut left_expression = expr.left(ast);
   while let Some(logical) = left_expression.as_logical_expression(ast) {
     stack.push(logical);
