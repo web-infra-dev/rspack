@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import type { Compiler } from '../Compiler';
@@ -10,6 +11,7 @@ import type {
 import type { SharedConfig, ShareScope } from '../sharing/SharePlugin';
 import { TreeShakingSharedPlugin } from '../sharing/TreeShakingSharedPlugin';
 import { isRequiredVersion } from '../sharing/utils';
+import { contextify } from '../util/identifier';
 import {
   ModuleFederationManifestPlugin,
   type ModuleFederationManifestPluginOptions,
@@ -22,6 +24,7 @@ import {
 import { parseOptions } from './options';
 
 const require = createRequire(import.meta.url);
+const MF_RUNTIME_CONTEXT = '@rspack/mf-context';
 const MF_RUNTIME_LOADER = '@module-federation/runtime/rspack.js';
 
 declare const MF_RUNTIME_CODE: string;
@@ -64,12 +67,21 @@ export class ModuleFederationPlugin {
       treeShakingEntries.length > 0
         ? getRuntimeVirtualPath(this._options, compiler)
         : undefined;
+    if (runtimeVirtualPath) {
+      // Scope the alias to the runtime's matchResource. A replacement plugin can
+      // change the virtual file's context for user-supplied relative imports.
+      compiler.options.module.rules.push({
+        resource: MF_RUNTIME_LOADER,
+        resolve: { alias: { [MF_RUNTIME_CONTEXT]: compiler.context } },
+      });
+    }
     const runtimeVirtualPlugin = runtimeVirtualPath
       ? new rspack.experiments.VirtualModulesPlugin({
           [runtimeVirtualPath]: getDefaultEntryRuntimeSource(
             paths,
             this._options,
             compiler,
+            'virtual',
           ),
         })
       : undefined;
@@ -98,6 +110,7 @@ export class ModuleFederationPlugin {
           paths,
           this._options,
           compiler,
+          'virtual',
           runtimeBuildAssets,
           variants,
         ),
@@ -355,10 +368,55 @@ function getDefaultEntryRuntimeRequest(resource: string) {
   return `${MF_RUNTIME_LOADER}!=!${resource}`;
 }
 
+function getRealContextPath(context: string): string | undefined {
+  if (IS_BROWSER) {
+    return undefined;
+  }
+  try {
+    const realContext = realpathSync(context);
+    return realContext !== context ? realContext : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function contextifyRuntimeImport(
+  targetPath: string,
+  compiler: Compiler,
+  realCompilerContext?: string,
+): string {
+  const relative = contextify(compiler.context, targetPath, compiler.root);
+  if (
+    !IS_BROWSER &&
+    realCompilerContext &&
+    !targetPath.includes('!') &&
+    relative.startsWith('../')
+  ) {
+    const fromReal = contextify(realCompilerContext, targetPath, compiler.root);
+    if (fromReal !== relative) {
+      if (!fromReal.startsWith('../')) {
+        return fromReal;
+      }
+      try {
+        if (
+          realpathSync(resolve(compiler.context, fromReal)) ===
+          realpathSync(targetPath)
+        ) {
+          return fromReal;
+        }
+      } catch {
+        // Keep the original path if the candidate cannot be resolved.
+      }
+    }
+  }
+  return relative;
+}
+
 function getDefaultEntryRuntimeSource(
   paths: RuntimePaths,
   options: ModuleFederationPluginOptions,
   compiler: Compiler,
+  entryType: 'virtual' | 'data',
   treeShakingShareFallbacks?: ShareFallback,
   treeShakingShareFallbackVariants?: ShareFallbackVariants,
 ) {
@@ -370,6 +428,22 @@ function getDefaultEntryRuntimeSource(
   const shouldInitializePublicPath = getSharedOptions(options).some(
     ([, config]) => config.treeShaking,
   );
+  const realCompilerContext = getRealContextPath(compiler.context);
+  const runtimeImport = (request: string) => {
+    const relative = contextifyRuntimeImport(
+      request,
+      compiler,
+      realCompilerContext,
+    );
+    if (entryType === 'data' || request === relative) return relative;
+    // The alias applies to the resource, not to any inline loaders.
+    const resourceStart = relative.lastIndexOf('!') + 1;
+    const resource = relative.slice(resourceStart);
+    if (resource === request.slice(request.lastIndexOf('!') + 1))
+      return relative;
+    return `${relative.slice(0, resourceStart)}${MF_RUNTIME_CONTEXT}/${resource}`;
+  };
+
   for (let i = 0; i < runtimePlugins.length; i++) {
     const runtimePluginVar = `__module_federation_runtime_plugin_${i}__`;
     const pluginSpec = runtimePlugins[i];
@@ -377,7 +451,7 @@ function getDefaultEntryRuntimeSource(
     const pluginParams = Array.isArray(pluginSpec) ? pluginSpec[1] : undefined;
 
     runtimePluginImports.push(
-      `import ${runtimePluginVar} from ${JSON.stringify(pluginPath)}`,
+      `import ${runtimePluginVar} from ${JSON.stringify(runtimeImport(pluginPath))}`,
     );
     const paramsCode =
       pluginParams === undefined ? 'undefined' : JSON.stringify(pluginParams);
@@ -410,7 +484,7 @@ function getDefaultEntryRuntimeSource(
   );
   const content = [
     `import __module_federation_bundler_runtime__ from ${JSON.stringify(
-      paths.bundlerRuntime,
+      runtimeImport(paths.bundlerRuntime),
     )}`,
     ...runtimePluginImports,
     shouldInitializePublicPath
@@ -463,11 +537,14 @@ function getDefaultEntryRuntime(
   treeShakingShareFallbacks?: ShareFallback,
   treeShakingShareFallbackVariants?: ShareFallbackVariants,
 ) {
+  // Imports from data: modules resolve from compiler.context. Keep their requests
+  // relative so absolute paths do not become part of the encoded module identifier.
   return `${MF_RUNTIME_LOADER}!=!data:text/javascript,${encodeURIComponent(
     getDefaultEntryRuntimeSource(
       paths,
       options,
       compiler,
+      'data',
       treeShakingShareFallbacks,
       treeShakingShareFallbackVariants,
     ),
