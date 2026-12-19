@@ -161,12 +161,22 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
 
 pub async fn run_task_loop<Ctx: 'static>(
   ctx: &mut Ctx,
-  init_tasks: Vec<Box<dyn Task<Ctx>>>,
+  mut init_tasks: Vec<Box<dyn Task<Ctx>>>,
   on_error: impl FnOnce(&mut Ctx),
 ) -> Result<()> {
-  let (background_tasks, main_tasks) = init_tasks
-    .into_iter()
-    .partition(|task| matches!(task.get_task_type(), TaskType::Background));
+  // The module executor starts with a single background control task.
+  let main_tasks = init_tasks
+    .extract_if(.., |task| matches!(task.get_task_type(), TaskType::Main))
+    .collect();
+  run_task_loop_with_queues(ctx, main_tasks, init_tasks, on_error).await
+}
+
+pub(crate) async fn run_task_loop_with_queues<Ctx: 'static>(
+  ctx: &mut Ctx,
+  main_tasks: Vec<Box<dyn Task<Ctx>>>,
+  background_tasks: Vec<Box<dyn Task<Ctx>>>,
+  on_error: impl FnOnce(&mut Ctx),
+) -> Result<()> {
   let mut task_loop = TaskLoop::new(main_tasks);
   let result = task_loop.run_task_loop(ctx, background_tasks).await;
   if result.is_err() {
