@@ -1607,7 +1607,7 @@ impl ModuleCodeTemplate {
           return result;
         }
       };
-      let comment = if used_name != export_name {
+      let comment = if used_name.as_slice() != export_name {
         to_normal_comment(&property_access(export_name, 0))
       } else {
         String::new()
@@ -1620,7 +1620,7 @@ impl ModuleCodeTemplate {
       access.push_str(import_var);
       access.push_str(suffix);
       access.push_str(&comment);
-      crate::append_property_access(&mut access, used_name);
+      crate::append_property_access(&mut access, &used_name);
       if is_call && !call_context {
         if let Some(asi_safe) = asi_safe {
           match asi_safe {
