@@ -7,20 +7,21 @@ use std::{
 
 use notify::{Event, RecursiveMode};
 use rspack_paths::InternedPath;
-use rspack_util::{fx_hash::FxHashSet, time::system_time_to_millis};
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use rspack_util::fx_hash::FxHashSet;
+use tokio::sync::{
+  mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+  oneshot,
+};
 
 use crate::{
   FsEvent, FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries,
-  analyzer::{Analyzer, WatcherDirectoriesAnalyzer},
+  actor::{ActorMsg, WeakActorTx, spawn_testing_actor_thread, sync_oneshot},
   event_source::{
     WatchEventSource,
     native::{NativeEventSource, translate_notify_event},
   },
-  paths::{LogicalPath, TargetRef, owner_path},
-  scan,
+  paths::LogicalPath,
   subscriptions::SubscriptionState,
-  trigger::EventTrigger,
 };
 
 /// Recorded under the aggregate-set lock to preserve acceptance and snapshot order.
@@ -67,14 +68,20 @@ pub struct AnalyzedEvents {
 }
 
 pub struct DirectoryAnalyzer {
-  state: Arc<SubscriptionState>,
-  trigger: Arc<EventTrigger<WatcherDirectoriesAnalyzer>>,
+  actor_tx: UnboundedSender<ActorMsg>,
   events: UnboundedReceiver<ResolvedEvents>,
 }
 
 impl Default for DirectoryAnalyzer {
   fn default() -> Self {
     Self::with_follow_symlinks(false)
+  }
+}
+
+impl Drop for DirectoryAnalyzer {
+  fn drop(&mut self) {
+    let (done_tx, _done_rx) = oneshot::channel();
+    let _ = self.actor_tx.send(ActorMsg::Close { done: done_tx });
   }
 }
 
@@ -86,25 +93,56 @@ impl DirectoryAnalyzer {
   pub fn with_options(ignored: crate::FsWatcherIgnored, follow_symlinks: bool) -> Self {
     let matcher = Arc::new(crate::ignored::IgnoredMatcher::new(ignored));
     let manager = Arc::new(WatcherManager::new(matcher, follow_symlinks));
-    let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
-    let (tx, events) = unbounded_channel();
-    let trigger = Arc::new(EventTrigger::new(manager, tx));
-    Self {
-      state,
-      trigger,
-      events,
-    }
+    let state = Arc::new(SubscriptionState::new(manager));
+    let (actor_tx, actor_rx) = unbounded_channel();
+    let (resolved_tx, events) = unbounded_channel();
+    let weak_tx = WeakActorTx::new(&actor_tx);
+    spawn_testing_actor_thread(state, weak_tx, actor_rx, resolved_tx);
+    Self { actor_tx, events }
+  }
+
+  fn inspect<R: Send + 'static>(
+    &self,
+    f: impl FnOnce(&SubscriptionState) -> R + Send + 'static,
+  ) -> R {
+    let (tx, rx) = sync_oneshot();
+    let _ = self.actor_tx.send(ActorMsg::Inspect(Box::new(move |state| {
+      tx.send(f(state));
+    })));
+    rx.recv().expect("test analyzer actor active")
+  }
+
+  pub fn analyze(&self) -> Vec<(InternedPath, RecursiveMode)> {
+    let (reply_tx, reply_rx) = sync_oneshot();
+    let _ = self
+      .actor_tx
+      .send(ActorMsg::TestingAnalyze { reply: reply_tx });
+    reply_rx.recv().unwrap_or_default()
+  }
+
+  pub fn invalidate_path(&self, path: &InternedPath) {
+    let (reply_tx, reply_rx) = sync_oneshot();
+    let _ = self.actor_tx.send(ActorMsg::TestingInvalidatePath {
+      path: path.clone(),
+      reply: reply_tx,
+    });
+    let _ = reply_rx.recv();
   }
 
   pub fn context_link_aliases(&self, target: &InternedPath) -> Vec<InternedPath> {
-    self.state.manager.links.aliases(target)
+    let target = target.clone();
+    self.inspect(move |state| state.manager.links.aliases(&target))
   }
 
   /// Exercise recursive root replacement independently of directory analysis.
   pub fn recursive_root_watcher(
     &self,
   ) -> impl FnMut(InternedPath) -> rspack_error::Result<()> + use<> {
-    let mut source = NativeEventSource::new(None, self.trigger.event_sink());
+    let weak_tx = WeakActorTx::new(&self.actor_tx);
+    let sink = Arc::new(move |ev| {
+      weak_tx.send(ActorMsg::Os(ev));
+    });
+    let mut source = NativeEventSource::new(None, sink);
     move |path| {
       source.sync_patterns(
         &mut std::iter::once(crate::WatchPattern {
@@ -122,11 +160,16 @@ impl DirectoryAnalyzer {
     contexts: (Vec<InternedPath>, Vec<InternedPath>),
     missing: (Vec<InternedPath>, Vec<InternedPath>),
   ) -> rspack_error::Result<()> {
-    self.state.reset();
-    self
-      .state
-      .update_with_start_time(files, contexts, missing, SystemTime::now())
-      .await?;
+    let (done_tx, done_rx) = oneshot::channel();
+    let _ = self.actor_tx.send(ActorMsg::TestingUpdate {
+      files,
+      directories: contexts,
+      missing,
+      start_time: SystemTime::now(),
+      scan_initial: false,
+      done: done_tx,
+    });
+    let _ = done_rx.await;
     Ok(())
   }
 
@@ -135,144 +178,40 @@ impl DirectoryAnalyzer {
     context: InternedPath,
     start_time: SystemTime,
   ) -> rspack_error::Result<Vec<InternedPath>> {
-    self.state.reset();
-    let delta = self
-      .state
-      .update_with_start_time(
-        Default::default(),
-        (vec![context], vec![]),
-        Default::default(),
-        start_time,
-      )
-      .await?;
-    let mut changed: Vec<InternedPath> = delta
-      .attach_events
-      .into_iter()
-      .map(|event| event.raw.path)
-      .collect();
-    let scanned =
-      scan::scan_directory_tree(&self.state.manager, delta.dirs_to_scan, true, None).await;
-    changed.extend(scanned.into_iter().map(|event| event.path));
-    Ok(changed)
+    let (done_tx, done_rx) = oneshot::channel();
+    let _ = self.actor_tx.send(ActorMsg::TestingUpdate {
+      files: Default::default(),
+      directories: (vec![context], vec![]),
+      missing: Default::default(),
+      start_time,
+      scan_initial: true,
+      done: done_tx,
+    });
+    Ok(done_rx.await.unwrap_or_default())
   }
 
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    self.state.manager.collect_time_info_entries()
-  }
-
-  pub fn analyze(&self) -> Vec<(InternedPath, RecursiveMode)> {
-    self
-      .trigger
-      .analyzer
-      .analyze(self.state.view())
-      .into_iter()
-      .map(|pattern| (pattern.path, pattern.mode))
-      .collect()
-  }
-
-  pub fn invalidate_path(&self, path: &InternedPath) {
-    self.trigger.analyzer.invalidate_path(path);
+    let (reply_tx, reply_rx) = sync_oneshot();
+    let _ = self
+      .actor_tx
+      .send(ActorMsg::CollectTimeInfo { reply: reply_tx });
+    reply_rx.recv().unwrap_or_default()
   }
 
   pub fn on_native_event(&self, event: Event) {
-    translate_notify_event(event, &|ev| self.trigger.on_os_event(ev));
+    translate_notify_event(event, &|ev| {
+      let _ = self.actor_tx.send(ActorMsg::Os(ev));
+    });
   }
 
   pub fn on_scanned_change(&self, path: &InternedPath) {
-    self
-      .trigger
-      .on_scanned_event(FsEvent::new(path.clone(), FsEventKind::Change), Vec::new());
+    let _ = self
+      .actor_tx
+      .send(ActorMsg::TestingScannedChange { path: path.clone() });
   }
 
   pub fn scan(&self, start_time: SystemTime) {
-    let view = self.state.view();
-    let added_files: Vec<_> = view.files().1.iter().map(|p| p.clone()).collect();
-    let added_dirs: Vec<_> = view.directories().1.iter().map(|p| p.clone()).collect();
-    let added_missing: Vec<_> = view.missing().1.iter().map(|p| p.clone()).collect();
-    let manager = Arc::clone(&self.state.manager);
-    let trigger = Arc::clone(&self.trigger);
-    let start_ms = system_time_to_millis(start_time);
-
-    tokio::spawn(async move {
-      let mut initial_scan_dirs = Vec::new();
-      let mut seen_initial_dirs = FxHashSet::default();
-      let mut events = Vec::new();
-
-      for (path, kind) in added_files
-        .into_iter()
-        .map(|p| (p, WatcherSubKind::File))
-        .chain(
-          added_missing
-            .into_iter()
-            .map(|p| (p, WatcherSubKind::Missing)),
-        )
-      {
-        if let Some(dir) = owner_path(&path)
-          && let Some(mut dw) = manager.directories.get_mut(&dir)
-        {
-          let logical = LogicalPath::new(path);
-          let target = logical.as_direct_target();
-          dw.entry_subscribers_mut()
-            .add(target, kind, &logical, start_ms);
-          if dw.scan().needs_initial_scan() {
-            if seen_initial_dirs.insert(dir.clone()) {
-              initial_scan_dirs.push(dir);
-            }
-          } else if let Some(ev_kind) =
-            dw.check_target_on_attach(target, kind, &logical, start_ms.max(1))
-          {
-            events.push(FsEvent::new(logical.into_interned(), ev_kind));
-          }
-        }
-      }
-
-      for dir in added_dirs {
-        let norm = normalize_dir_path(&dir);
-        let norm_target = TargetRef::from_interned(&norm);
-        let logical_dir = LogicalPath::new(dir);
-        let parent_missing = manager.parent_has_missing_sub_for_logical(norm_target, &logical_dir);
-        if let Some(mut dw) = manager.directories.get_mut(&norm) {
-          dw.dir_subscribers_mut().add(&logical_dir, start_ms);
-          if dw.scan().needs_initial_scan() {
-            if seen_initial_dirs.insert(norm.clone()) {
-              initial_scan_dirs.push(norm);
-            }
-          } else {
-            let dir_mtime = (start_ms > 0)
-              .then(|| crate::time::disk_mtime(&norm))
-              .flatten();
-            events.extend(dw.collect_directory_attach_events(
-              start_ms.max(1),
-              parent_missing,
-              dir_mtime,
-            ));
-            let nested = dw.nested_child_dirs();
-            drop(dw);
-            if !nested.is_empty() {
-              let (sub_dirs, sub_events) =
-                manager.attach_existing_nested_subdirs(&norm, nested, start_ms);
-              events.extend(sub_events);
-              for sub in sub_dirs {
-                if seen_initial_dirs.insert(sub.clone()) {
-                  initial_scan_dirs.push(sub);
-                }
-              }
-            }
-          }
-        }
-      }
-
-      for event in events {
-        trigger.on_scanned_event(event, Vec::new());
-      }
-
-      if !initial_scan_dirs.is_empty() {
-        let scanned = scan::scan_directory_tree(&manager, initial_scan_dirs, true, None).await;
-        for ev in scanned {
-          trigger.on_scanned_event(ev, Vec::new());
-        }
-      }
-    });
+    let _ = self.actor_tx.send(ActorMsg::TestingScan { start_time });
   }
 
   pub async fn next_events(&mut self) -> Vec<(InternedPath, FsEventKind)> {

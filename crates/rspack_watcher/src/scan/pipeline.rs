@@ -7,6 +7,7 @@ use std::{
 };
 
 use rspack_paths::{AssertUtf8, InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
+#[cfg(feature = "testing")]
 use tokio::sync::Notify;
 
 use super::{
@@ -29,18 +30,27 @@ const ASYNC_IGNORED_CONCURRENCY: usize = 64;
 #[derive(Clone)]
 pub(crate) struct CancelSignal {
   closed: Arc<AtomicBool>,
+  #[cfg(feature = "testing")]
   notify: Arc<Notify>,
 }
 
 impl CancelSignal {
-  pub(crate) fn new(closed: Arc<AtomicBool>, notify: Arc<Notify>) -> Self {
-    Self { closed, notify }
+  pub(crate) fn new(
+    closed: Arc<AtomicBool>,
+    #[cfg(feature = "testing")] notify: Arc<Notify>,
+  ) -> Self {
+    Self {
+      closed,
+      #[cfg(feature = "testing")]
+      notify,
+    }
   }
 
   pub(crate) fn is_cancelled(&self) -> bool {
     self.closed.load(Ordering::Acquire)
   }
 
+  #[cfg(feature = "testing")]
   pub(crate) async fn cancelled(&self) {
     let notified = self.notify.notified();
     tokio::pin!(notified);
@@ -91,7 +101,9 @@ pub(crate) struct EntryStatRequest {
 
 pub(crate) enum EntryStatOutcome {
   Aborted,
-  Missing,
+  Missing {
+    missing_ancestors: Vec<InternedPath>,
+  },
   Present {
     is_dir: bool,
     is_symlink: bool,
@@ -100,6 +112,40 @@ pub(crate) enum EntryStatOutcome {
     birthtime: SystemTime,
     file_link: Option<FileLink>,
   },
+}
+
+pub(crate) struct EventStatRequest {
+  pub(crate) event_id: u64,
+  pub(crate) event_kind: crate::FsEventKind,
+  pub(crate) is_scan: bool,
+  pub(crate) check_primary_ignored: bool,
+  pub(crate) check_ignored_file_parent: bool,
+  pub(crate) stat_primary: bool,
+  pub(crate) primary_stat: EntryStatRequest,
+  pub(crate) context_aliases: Vec<EntryStatRequest>,
+  pub(crate) extra_stat: Option<EntryStatRequest>,
+}
+
+pub(crate) struct LinkedAliasStat {
+  pub(crate) alias: InternedPath,
+  pub(crate) outcome: EntryStatOutcome,
+}
+
+pub(crate) enum EventStatOutcome {
+  Ignored {
+    is_dir: bool,
+  },
+  Evaluated {
+    primary: Option<EntryStatOutcome>,
+    alias_mtime: Option<Option<SystemTime>>,
+    aliases: Vec<LinkedAliasStat>,
+    extra: Option<EntryStatOutcome>,
+  },
+}
+
+pub(crate) struct EventStatCompleted {
+  pub(crate) event_id: u64,
+  pub(crate) outcome: EventStatOutcome,
 }
 
 #[inline(never)]
@@ -310,10 +356,7 @@ pub(crate) async fn run_directory_scan(
 }
 
 #[inline(never)]
-pub(crate) async fn stat_entry(
-  req: EntryStatRequest,
-  ignored: &IgnoredMatcher,
-) -> EntryStatOutcome {
+async fn stat_entry(req: EntryStatRequest, ignored: &IgnoredMatcher) -> EntryStatOutcome {
   let Ok(mut outcome) = tokio::task::spawn_blocking(move || stat_single_entry(req)).await else {
     tracing::warn!(
       target: "rspack_watcher::scan",
@@ -334,6 +377,158 @@ pub(crate) async fn stat_entry(
   outcome
 }
 
+#[inline(never)]
+pub(crate) fn spawn_injected_resolve_job(
+  path: InternedPath,
+  follow_symlinks: bool,
+  ignored: Arc<IgnoredMatcher>,
+  cancel: CancelSignal,
+  on_complete: impl FnOnce(bool, Option<InternedPath>) + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+  tokio::spawn(async move {
+    if cancel.is_cancelled() {
+      return;
+    }
+    if !ignored.is_none() && ignored.is_ignored(path.as_str()).await {
+      if !cancel.is_cancelled() {
+        on_complete(true, None);
+      }
+      return;
+    }
+    if !follow_symlinks {
+      if !cancel.is_cancelled() {
+        on_complete(false, None);
+      }
+      return;
+    }
+    let resolve_path = path.clone();
+    let Ok(resolved) = tokio::task::spawn_blocking(move || {
+      crate::link_resolver::LinkResolver::default().resolve(&resolve_path)
+    })
+    .await
+    else {
+      return;
+    };
+    let physical = resolved.first().cloned();
+    let accepted = match physical {
+      Some(phys) if phys != path => {
+        if !ignored.is_none() && ignored.is_ignored(phys.as_str()).await {
+          None
+        } else {
+          Some(phys)
+        }
+      }
+      _ => None,
+    };
+    if !cancel.is_cancelled() {
+      on_complete(false, accepted);
+    }
+  })
+}
+
+#[inline(never)]
+pub(crate) fn spawn_entry_stat_job(
+  req: EventStatRequest,
+  ignored: Arc<IgnoredMatcher>,
+  cancel: CancelSignal,
+  on_complete: impl FnOnce(EventStatCompleted) + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+  tokio::spawn(async move {
+    if cancel.is_cancelled() {
+      return;
+    }
+    let entry_path = req.primary_stat.entry_path.clone();
+    if req.check_primary_ignored
+      && !ignored.is_none()
+      && ignored.is_ignored(entry_path.as_str()).await
+    {
+      let is_dir = if req.check_ignored_file_parent {
+        let dir_check = entry_path.clone();
+        tokio::task::spawn_blocking(move || os_dir_path(&dir_check).is_dir())
+          .await
+          .unwrap_or(false)
+      } else {
+        false
+      };
+      if !cancel.is_cancelled() {
+        on_complete(EventStatCompleted {
+          event_id: req.event_id,
+          outcome: EventStatOutcome::Ignored { is_dir },
+        });
+      }
+      return;
+    }
+
+    let mut primary = if req.stat_primary {
+      Some(stat_entry(req.primary_stat, &ignored).await)
+    } else {
+      None
+    };
+
+    if matches!(primary, Some(EntryStatOutcome::Missing { .. }))
+      && req.is_scan
+      && req.event_kind != crate::FsEventKind::Remove
+      && !ignored.is_none()
+      && ignored.is_ignored(entry_path.as_str()).await
+    {
+      primary = Some(EntryStatOutcome::Aborted);
+    }
+
+    let mut alias_mtime = None;
+    let mut aliases = Vec::new();
+    if !req.context_aliases.is_empty() && !cancel.is_cancelled() {
+      let path_for_meta = entry_path.clone();
+      let meta_result =
+        tokio::task::spawn_blocking(move || match os_dir_path(&path_for_meta).metadata() {
+          Ok(meta) => metadata_mtime(&meta).map(Some),
+          Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(None),
+          Err(_) => None,
+        })
+        .await
+        .ok()
+        .flatten();
+      if let Some(mtime) = meta_result {
+        alias_mtime = Some(mtime);
+        for alias_req in req.context_aliases {
+          if cancel.is_cancelled() {
+            return;
+          }
+          let alias_path = alias_req.entry_path.clone();
+          if !ignored.is_none() && ignored.is_ignored(alias_path.as_str()).await {
+            continue;
+          }
+          let outcome = stat_entry(alias_req, &ignored).await;
+          aliases.push(LinkedAliasStat {
+            alias: alias_path,
+            outcome,
+          });
+        }
+      }
+    }
+
+    let extra = if let Some(extra_req) = req.extra_stat {
+      if cancel.is_cancelled() {
+        return;
+      }
+      Some(stat_entry(extra_req, &ignored).await)
+    } else {
+      None
+    };
+
+    if !cancel.is_cancelled() {
+      on_complete(EventStatCompleted {
+        event_id: req.event_id,
+        outcome: EventStatOutcome::Evaluated {
+          primary,
+          alias_mtime,
+          aliases,
+          extra,
+        },
+      });
+    }
+  })
+}
+
 fn stat_single_entry(req: EntryStatRequest) -> EntryStatOutcome {
   let os_path = os_dir_path(&req.entry_path);
   let mut attempt = 0u32;
@@ -344,7 +539,17 @@ fn stat_single_entry(req: EntryStatRequest) -> EntryStatOutcome {
         attempt += 1;
         std::thread::sleep(Duration::from_millis(50 * u64::from(attempt)));
       }
-      Err(_) => return EntryStatOutcome::Missing,
+      Err(_) => {
+        let mut missing_ancestors = Vec::new();
+        for ancestor_path in req.entry_path.ancestors().skip(1) {
+          let ancestor = crate::paths::normalize_dir_path(&InternedPath::from(ancestor_path));
+          if os_dir_path(&ancestor).exists() {
+            break;
+          }
+          missing_ancestors.push(ancestor);
+        }
+        return EntryStatOutcome::Missing { missing_ancestors };
+      }
     }
   };
 

@@ -16,26 +16,26 @@ use crate::{
   watcher_manager::WatcherManager,
 };
 
-pub(super) struct PendingScan {
-  pub(super) dir: InternedPath,
-  pub(super) ancestry: ScanAncestry,
-  pub(super) initial: bool,
+pub(crate) struct PendingScan {
+  pub(crate) dir: InternedPath,
+  pub(crate) ancestry: ScanAncestry,
+  pub(crate) initial: bool,
 }
 
-pub(super) struct AlreadyScannedChild {
-  pub(super) dir: InternedPath,
-  pub(super) attach_events: EventBatch,
-  pub(super) nested_subdirs: Vec<InternedPath>,
-  pub(super) ancestry: ScanAncestry,
-  pub(super) min_dir_start_time: u64,
+pub(crate) struct AlreadyScannedChild {
+  pub(crate) dir: InternedPath,
+  pub(crate) attach_events: EventBatch,
+  pub(crate) nested_subdirs: Vec<InternedPath>,
+  pub(crate) ancestry: ScanAncestry,
+  pub(crate) min_dir_start_time: u64,
 }
 
-pub(super) struct AppliedScan {
-  pub(super) events: EventBatch,
-  pub(super) child_dirs: Vec<PendingScan>,
-  pub(super) already_scanned_children: Vec<AlreadyScannedChild>,
-  pub(super) unreadable_gone: bool,
-  pub(super) restart: Option<ScanRequest>,
+pub(crate) struct AppliedScan {
+  pub(crate) events: EventBatch,
+  pub(crate) child_dirs: Vec<PendingScan>,
+  pub(crate) already_scanned_children: Vec<AlreadyScannedChild>,
+  pub(crate) unreadable_gone: bool,
+  pub(crate) restart: Option<ScanRequest>,
 }
 
 #[derive(Default)]
@@ -62,7 +62,7 @@ fn build_scan_request(
   }
 }
 
-pub(super) fn try_begin_scan(
+pub(crate) fn try_begin_scan(
   manager: &WatcherManager,
   dir: InternedPath,
   mode: ScanMode,
@@ -398,7 +398,7 @@ fn attach_discovered_children(
 }
 
 #[inline(never)]
-pub(super) fn apply_scan_completed(
+pub(crate) fn apply_scan_completed(
   manager: &WatcherManager,
   completed: ScanCompleted,
   watch_hook: Option<&dyn DirWatchHook>,

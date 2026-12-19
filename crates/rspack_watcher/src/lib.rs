@@ -11,8 +11,6 @@ mod paths;
 mod scan;
 mod subscriptions;
 mod time;
-#[cfg(feature = "testing")]
-mod trigger;
 mod watcher_manager;
 
 #[cfg(feature = "testing")]
@@ -197,9 +195,8 @@ impl FsWatcher {
     let weak_actor_tx = actor::WeakActorTx::new(&actor_tx);
 
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
-    let mut manager = WatcherManager::new(matcher, options.follow_symlinks);
-    manager.file_link_owner = options.follow_symlinks.then_some(weak_actor_tx.clone());
-    let state = Arc::new(SubscriptionState::new(Arc::new(manager)));
+    let manager = Arc::new(WatcherManager::new(matcher, options.follow_symlinks));
+    let state = Arc::new(SubscriptionState::new(manager));
 
     let paused = Arc::new(AtomicBool::new(false));
     let executor = Executor::new(resolved_rx, options.aggregate_timeout, Arc::clone(&paused));

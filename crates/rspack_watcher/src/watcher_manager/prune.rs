@@ -8,10 +8,26 @@ use crate::{
   paths::{LogicalPath, TargetPath, TargetRef, normalize_dir_path, os_dir_path, owner_path},
 };
 
-struct DemoteLink {
+pub(crate) struct DemoteLink {
   parent: InternedPath,
   child: InternedPath,
   birthtime: SystemTime,
+}
+
+pub(crate) struct DemoteCandidate {
+  pub(crate) norm: InternedPath,
+  pub(crate) has_parent_context: bool,
+}
+
+pub(crate) enum PruneDirStep {
+  Done(Option<InternedPath>),
+  NeedsDemote(DemoteCandidate),
+}
+
+pub(crate) enum DemoteOutcome {
+  Demote { chain: Vec<DemoteLink> },
+  Remove { norm: InternedPath },
+  Unsubscribe { norm: InternedPath },
 }
 
 fn probe_demotable_dir(path: &InternedPath, follow_symlinks: bool) -> Option<SystemTime> {
@@ -124,7 +140,12 @@ impl WatcherManager {
       if !skip_ignore_check && self.is_ignored_path(current.as_ref()).await {
         return None;
       }
-      let birthtime = probe_demotable_dir(&current, self.follow_symlinks)?;
+      let probe_path = current.clone();
+      let follow_symlinks = self.follow_symlinks;
+      let birthtime =
+        tokio::task::spawn_blocking(move || probe_demotable_dir(&probe_path, follow_symlinks))
+          .await
+          .ok()??;
       chain.push(DemoteLink {
         parent: parent.clone(),
         child: current,
@@ -137,39 +158,25 @@ impl WatcherManager {
     }
   }
 
-  async fn demote_to_ancestor(&self, norm: &InternedPath, has_parent_context: bool) -> bool {
-    let Some(chain) = self.collect_demote_chain(norm, has_parent_context).await else {
-      return false;
-    };
-    for link in chain.into_iter().rev() {
-      self
-        .watcher_mut(&link.parent)
-        .set_directory(&link.child, link.birthtime, None, true);
-      self
-        .watcher_mut(&link.child)
-        .attach_parent_context(link.parent);
-    }
-    true
-  }
-
-  /// Prune an unwatched explicit directory after additions in the same batch
-  /// have registered. When `defer_prune` is true, a zero-owner DW with a
-  /// non-zero `last_watch_event` is kept alive until `prune_deferred` runs
-  /// after newly added parent contexts finish scanning.
-  pub(crate) async fn prune_directory(
+  /// Prune an unwatched explicit directory synchronously when possible, or return
+  /// a `DemoteCandidate` to probe off-actor when an active ancestor exists.
+  pub(crate) fn start_prune_directory(
     &self,
     target_dir: &TargetPath,
     defer_prune: bool,
-  ) -> Option<InternedPath> {
+  ) -> PruneDirStep {
     let norm = normalize_dir_path(target_dir.as_interned());
-    let (detach_parent, has_parent_context) = {
-      let mut dw = self.directories.get_mut(&norm)?;
-      if dw.has_explicit_directory_sub() {
-        return None;
-      }
-      self.absent_dws.remove(&norm);
-      self.unreadable_dws.remove(&norm);
-      (dw.take_watching_parent(), dw.parent_context.is_some())
+    let Some((detach_parent, has_parent_context)) =
+      self.directories.get_mut(&norm).and_then(|mut dw| {
+        if dw.has_explicit_directory_sub() {
+          return None;
+        }
+        self.absent_dws.remove(&norm);
+        self.unreadable_dws.remove(&norm);
+        Some((dw.take_watching_parent(), dw.parent_context.is_some()))
+      })
+    else {
+      return PruneDirStep::Done(None);
     };
     if detach_parent {
       self.detach_parent_watch(&norm);
@@ -182,10 +189,10 @@ impl WatcherManager {
           .is_some_and(|dw| dw.is_active_directory())
       });
     if has_active_ancestor {
-      self
-        .prune_directory_under_active_ancestor(norm, has_parent_context)
-        .await;
-      return None;
+      return PruneDirStep::NeedsDemote(DemoteCandidate {
+        norm,
+        has_parent_context,
+      });
     }
 
     let mut removed_subdirs = Vec::new();
@@ -209,27 +216,57 @@ impl WatcherManager {
     if !removed_subdirs.is_empty() {
       self.unsubscribe_parents(removed_subdirs);
     }
-    deferred
+    PruneDirStep::Done(deferred)
   }
 
-  async fn prune_directory_under_active_ancestor(
-    &self,
-    norm: InternedPath,
-    has_parent_context: bool,
-  ) {
-    if self.demote_to_ancestor(&norm, has_parent_context).await {
-      return;
+  pub(crate) async fn probe_demote_candidate(&self, candidate: DemoteCandidate) -> DemoteOutcome {
+    if let Some(chain) = self
+      .collect_demote_chain(&candidate.norm, candidate.has_parent_context)
+      .await
+    {
+      return DemoteOutcome::Demote { chain };
     }
-    if std::fs::symlink_metadata(os_dir_path(&norm).as_ref()).is_err() {
-      self.handle_directory_removed(&norm);
-      return;
+    let check_path = candidate.norm.clone();
+    let missing = tokio::task::spawn_blocking(move || {
+      std::fs::symlink_metadata(os_dir_path(&check_path).as_ref()).is_err()
+    })
+    .await
+    .unwrap_or(false);
+    if missing {
+      DemoteOutcome::Remove {
+        norm: candidate.norm,
+      }
+    } else {
+      DemoteOutcome::Unsubscribe {
+        norm: candidate.norm,
+      }
     }
-    if let Some(parent) = owner_path(&norm) {
-      self.update_watcher(&parent, |dw| {
-        dw.remove_subdir(&norm);
-      });
+  }
+
+  pub(crate) fn finish_prune_directory(&self, outcome: DemoteOutcome) {
+    match outcome {
+      DemoteOutcome::Demote { chain } => {
+        for link in chain.into_iter().rev() {
+          self
+            .watcher_mut(&link.parent)
+            .set_directory(&link.child, link.birthtime, None, true);
+          self
+            .watcher_mut(&link.child)
+            .attach_parent_context(link.parent);
+        }
+      }
+      DemoteOutcome::Remove { norm } => {
+        self.handle_directory_removed(&norm);
+      }
+      DemoteOutcome::Unsubscribe { norm } => {
+        if let Some(parent) = owner_path(&norm) {
+          self.update_watcher(&parent, |dw| {
+            dw.remove_subdir(&norm);
+          });
+        }
+        self.unsubscribe_parents(vec![norm]);
+      }
     }
-    self.unsubscribe_parents(vec![norm]);
   }
 
   pub(crate) fn prune_deferred(&self, candidates: Vec<InternedPath>) {
