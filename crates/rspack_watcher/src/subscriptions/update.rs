@@ -12,6 +12,7 @@ use crate::{
   directory_watcher::WatcherSubKind,
   link_resolver::LinkResolver,
   paths::{LogicalPath, TargetPath, TargetPathSet, TargetRef, normalize_dir_path},
+  scan::{ScanAncestry, ScanMode, ScanRoot},
 };
 
 /// Physical targets whose subscriptions were removed during the current batch,
@@ -64,9 +65,9 @@ pub(super) struct UpdateBatch<'a> {
   base_dir: Option<PathBuf>,
   resolver: Option<LinkResolver>,
   seen_scan_dirs: InternedPathSet,
-  dirs_to_scan: Vec<InternedPath>,
+  dirs_to_scan: Vec<ScanRoot>,
   seen_rescan_dirs: InternedPathSet,
-  dirs_to_rescan: Vec<InternedPath>,
+  dirs_to_rescan: Vec<ScanRoot>,
   attach_events: Vec<AttachEvent>,
   prune_candidates: PruneCandidates,
 }
@@ -269,15 +270,23 @@ impl<'a> UpdateBatch<'a> {
       .collect()
   }
 
-  fn queue_scan_dir(&mut self, dir: InternedPath) {
+  fn queue_scan_dir(&mut self, dir: InternedPath, ancestry: ScanAncestry) {
     if self.seen_scan_dirs.insert(dir.clone()) {
-      self.dirs_to_scan.push(dir);
+      self.dirs_to_scan.push(ScanRoot {
+        dir,
+        mode: ScanMode::Initial,
+        ancestry,
+      });
     }
   }
 
-  fn queue_rescan_dir(&mut self, dir: InternedPath) {
+  fn queue_rescan_dir(&mut self, dir: InternedPath, ancestry: ScanAncestry) {
     if !self.seen_scan_dirs.contains(&dir) && self.seen_rescan_dirs.insert(dir.clone()) {
-      self.dirs_to_rescan.push(dir);
+      self.dirs_to_rescan.push(ScanRoot {
+        dir,
+        mode: ScanMode::Incremental,
+        ancestry,
+      });
     }
   }
 
@@ -429,7 +438,7 @@ impl<'a> UpdateBatch<'a> {
       .manager
       .attach_file(target, sub_kind, logical_path, start_ms)?;
     if outcome.needs_initial_scan {
-      self.queue_scan_dir(outcome.dir);
+      self.queue_scan_dir(outcome.dir, ScanAncestry::empty());
     }
     outcome.event_kind
   }
@@ -534,16 +543,17 @@ impl<'a> UpdateBatch<'a> {
       }
     }
     if outcome.needs_initial_scan {
-      self.queue_scan_dir(outcome.norm);
+      self.queue_scan_dir(outcome.norm, ScanAncestry::empty());
     } else {
       if outcome.needs_incremental_rescan {
-        self.queue_rescan_dir(outcome.norm.clone());
+        self.queue_rescan_dir(outcome.norm.clone(), ScanAncestry::empty());
       }
       if !outcome.nested_subdirs.is_empty() {
         let nested = self.state.manager.attach_existing_nested_subdirs(
           &outcome.norm,
           outcome.nested_subdirs,
           start_ms,
+          ScanAncestry::empty(),
         );
         for raw in nested.events {
           self.attach_events.push(AttachEvent {
@@ -551,11 +561,11 @@ impl<'a> UpdateBatch<'a> {
             raw,
           });
         }
-        for sub in nested.initial_dirs_to_scan {
-          self.queue_scan_dir(sub);
+        for (sub, ancestry) in nested.initial_dirs_to_scan {
+          self.queue_scan_dir(sub, ancestry);
         }
-        for sub in nested.incremental_dirs_to_rescan {
-          self.queue_rescan_dir(sub);
+        for (sub, ancestry) in nested.incremental_dirs_to_rescan {
+          self.queue_rescan_dir(sub, ancestry);
         }
       }
     }

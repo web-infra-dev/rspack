@@ -77,6 +77,7 @@ pub(crate) struct ScanCompleted {
   pub(crate) dir: InternedPath,
   pub(crate) scan_id: u64,
   pub(crate) mode: ScanMode,
+  pub(crate) nested_watching: bool,
   pub(crate) ancestry: ScanAncestry,
   pub(crate) outcome: ScanOutcome,
 }
@@ -216,6 +217,7 @@ fn completed_scan(req: ScanRequest, outcome: ScanOutcome) -> ScanCompleted {
     dir: req.dir,
     scan_id: req.scan_id,
     mode: req.mode,
+    nested_watching: req.nested_watching,
     ancestry: req.ancestry,
     outcome,
   }

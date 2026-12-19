@@ -150,21 +150,12 @@ impl DirectoryAnalyzer {
       .into_iter()
       .map(|event| event.raw.path)
       .collect();
-    let roots: Vec<_> = delta
-      .dirs_to_scan
-      .into_iter()
-      .map(|dir| (dir, scan::ScanMode::Initial))
-      .chain(
-        delta
-          .dirs_to_rescan
-          .into_iter()
-          .map(|dir| (dir, scan::ScanMode::Incremental)),
-      )
-      .collect();
+    let mut roots = delta.dirs_to_scan;
+    roots.extend(delta.dirs_to_rescan);
     let scanned = if roots.is_empty() {
       Vec::new()
     } else {
-      scan::scan_directory_tree_with_modes(&self.state.manager, roots, None).await
+      scan::scan_directory_tree_roots(&self.state.manager, roots, None).await
     };
     changed.extend(scanned.into_iter().map(|event| event.path));
     Ok(changed)
@@ -232,7 +223,7 @@ impl DirectoryAnalyzer {
             .add(target, kind, &logical, start_ms);
           if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(dir.clone()) {
-              initial_scan_dirs.push(dir);
+              initial_scan_dirs.push((dir, scan::ScanAncestry::empty()));
             }
           } else if let Some(ev_kind) =
             dw.check_target_on_attach(target, kind, &logical, start_ms.max(1))
@@ -251,7 +242,7 @@ impl DirectoryAnalyzer {
           dw.dir_subscribers_mut().add(&logical_dir, start_ms);
           if dw.scan().needs_initial_scan() {
             if seen_initial_dirs.insert(norm.clone()) {
-              initial_scan_dirs.push(norm);
+              initial_scan_dirs.push((norm, scan::ScanAncestry::empty()));
             }
           } else {
             let dir_mtime = (start_ms > 0)
@@ -265,16 +256,21 @@ impl DirectoryAnalyzer {
             let nested = dw.nested_child_dirs();
             drop(dw);
             if !nested.is_empty() {
-              let attached = manager.attach_existing_nested_subdirs(&norm, nested, start_ms);
+              let attached = manager.attach_existing_nested_subdirs(
+                &norm,
+                nested,
+                start_ms,
+                scan::ScanAncestry::empty(),
+              );
               events.extend(attached.events);
-              for sub in attached.initial_dirs_to_scan {
+              for (sub, ancestry) in attached.initial_dirs_to_scan {
                 if seen_initial_dirs.insert(sub.clone()) {
-                  initial_scan_dirs.push(sub);
+                  initial_scan_dirs.push((sub, ancestry));
                 }
               }
-              for sub in attached.incremental_dirs_to_rescan {
+              for (sub, ancestry) in attached.incremental_dirs_to_rescan {
                 if !seen_initial_dirs.contains(&sub) && seen_incremental_dirs.insert(sub.clone()) {
-                  incremental_rescan_dirs.push(sub);
+                  incremental_rescan_dirs.push((sub, ancestry));
                 }
               }
             }
@@ -289,14 +285,22 @@ impl DirectoryAnalyzer {
       if !initial_scan_dirs.is_empty() || !incremental_rescan_dirs.is_empty() {
         let roots: Vec<_> = initial_scan_dirs
           .into_iter()
-          .map(|dir| (dir, scan::ScanMode::Initial))
+          .map(|(dir, ancestry)| scan::ScanRoot {
+            dir,
+            mode: scan::ScanMode::Initial,
+            ancestry,
+          })
           .chain(
             incremental_rescan_dirs
               .into_iter()
-              .map(|dir| (dir, scan::ScanMode::Incremental)),
+              .map(|(dir, ancestry)| scan::ScanRoot {
+                dir,
+                mode: scan::ScanMode::Incremental,
+                ancestry,
+              }),
           )
           .collect();
-        let scanned = scan::scan_directory_tree_with_modes(&manager, roots, None).await;
+        let scanned = scan::scan_directory_tree_roots(&manager, roots, None).await;
         for ev in scanned {
           trigger.on_scanned_event(ev, Vec::new());
         }
@@ -459,8 +463,16 @@ impl ScanHarness {
         .into_iter()
         .map(LogicalPath::into_interned)
         .collect(),
-      dirs_to_scan: delta.dirs_to_scan,
-      dirs_to_rescan: delta.dirs_to_rescan,
+      dirs_to_scan: delta
+        .dirs_to_scan
+        .into_iter()
+        .map(|root| root.dir)
+        .collect(),
+      dirs_to_rescan: delta
+        .dirs_to_rescan
+        .into_iter()
+        .map(|root| root.dir)
+        .collect(),
       attach_events: delta
         .attach_events
         .into_iter()

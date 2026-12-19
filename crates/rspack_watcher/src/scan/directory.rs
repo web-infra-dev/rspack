@@ -203,6 +203,7 @@ fn apply_scanned_entries(
   dw: &mut DirectoryWatcher,
   accepted: Vec<ScannedEntry>,
   initial: bool,
+  promote_symlinks: bool,
   min_dir_start_time: Option<u64>,
   events: &mut EventBatch,
 ) -> ScanApplyDiff {
@@ -224,8 +225,21 @@ fn apply_scanned_entries(
           entry.is_symlink,
           entry.link_target,
         );
-        let (added, event) =
-          dw.apply_scan_directory(&entry.path, birthtime, mtime, initial, min_dir_start_time);
+        let dir_initial = initial
+          || (promote_symlinks
+            && entry.is_symlink
+            && dw
+              .files
+              .get(&entry.path)
+              .or_else(|| dw.files.get(&subdir_norm))
+              .is_some_and(|rec| rec.time.is_some()));
+        let (added, event) = dw.apply_scan_directory(
+          &entry.path,
+          birthtime,
+          mtime,
+          dir_initial,
+          min_dir_start_time,
+        );
         if let Some(kind) = event {
           events.push(FsEvent::new(entry.path, kind));
         }
@@ -393,6 +407,7 @@ pub(super) fn apply_scan_completed(
     dir,
     scan_id,
     mode,
+    nested_watching,
     ancestry,
     outcome,
   } = completed;
@@ -449,11 +464,13 @@ pub(super) fn apply_scan_completed(
             events.push(FsEvent::new(dir.clone(), FsEventKind::Change));
           }
         }
+        let promote_symlinks = nested_watching && dw.take_pending_symlink_promotion();
         apply_scanned_entries(
           manager,
           &mut dw,
           entries,
           initial,
+          promote_symlinks,
           min_dir_start_time,
           &mut events,
         )

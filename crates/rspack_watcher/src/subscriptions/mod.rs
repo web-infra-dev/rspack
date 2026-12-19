@@ -18,6 +18,7 @@ use crate::{
   FsEvent,
   directory_watcher::WatcherSubKind,
   paths::{LogicalPath, LogicalPathMap, TargetPath, TargetRef},
+  scan::ScanRoot,
   watcher_manager::WatcherManager,
 };
 
@@ -161,8 +162,8 @@ pub(crate) struct SubscriptionDelta {
   pub(crate) added_directories: Vec<LogicalPath>,
   #[cfg(feature = "testing")]
   pub(crate) added_missing: Vec<LogicalPath>,
-  pub(crate) dirs_to_scan: Vec<InternedPath>,
-  pub(crate) dirs_to_rescan: Vec<InternedPath>,
+  pub(crate) dirs_to_scan: Vec<ScanRoot>,
+  pub(crate) dirs_to_rescan: Vec<ScanRoot>,
   pub(crate) dangling_links: Vec<(TargetPath, LogicalPath)>,
   pub(crate) attach_events: Vec<AttachEvent>,
   pub(crate) deferred_prune: Vec<InternedPath>,

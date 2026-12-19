@@ -1,15 +1,24 @@
 use std::time::SystemTime;
 
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath};
 
 use super::{DirAttachOutcome, FileAttachOutcome, NestedSubdirAttach, WatcherManager};
 use crate::{
   EventBatch,
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
+  link_resolver::strip_windows_verbatim,
   paths::{LogicalPath, TargetRef, normalize_dir_path, os_dir_path, owner_path},
-  scan::ScanMode,
-  time::{disk_mtime, probe_directory},
+  scan::{ScanAncestry, ScanMode},
+  time::{metadata_mtime, probe_directory},
 };
+
+fn push_canonical_dir(ancestry: &ScanAncestry, dir: &InternedPath) -> ScanAncestry {
+  let os_path = os_dir_path(dir);
+  match std::fs::canonicalize(&*os_path) {
+    Ok(real) => ancestry.pushed(strip_windows_verbatim(real.assert_utf8())),
+    Err(_) => ancestry.clone(),
+  }
+}
 
 struct WarmDirAttach {
   needs_initial_scan: bool,
@@ -132,20 +141,35 @@ impl WatcherManager {
     parent: &InternedPath,
     subdirs: Vec<InternedPath>,
     start_time: u64,
+    parent_ancestry: ScanAncestry,
   ) -> NestedSubdirAttach {
     let mut initial_dirs_to_scan = Vec::new();
     let mut incremental_dirs_to_rescan = Vec::new();
     let mut events = Vec::new();
-    let mut worklist = vec![(parent.clone(), subdirs)];
+    let initial_ancestry = if self.follow_symlinks {
+      push_canonical_dir(&parent_ancestry, parent)
+    } else {
+      ScanAncestry::empty()
+    };
+    let mut worklist = vec![(parent.clone(), subdirs, initial_ancestry)];
 
-    while let Some((p, children)) = worklist.pop() {
+    while let Some((p, children, child_ancestry)) = worklist.pop() {
       for child_dir in children {
+        let os_path = os_dir_path(&child_dir);
+        let child_meta = if self.follow_symlinks {
+          std::fs::metadata(&*os_path)
+        } else {
+          std::fs::symlink_metadata(&*os_path)
+        };
+        let Ok(child_meta) = child_meta.ok().filter(|meta| meta.is_dir()).ok_or(()) else {
+          continue;
+        };
         let child_mtime = (start_time > 1
           && self
             .directories
             .get(&child_dir)
             .is_some_and(|dw| !dw.scan().is_initial() && dw.exists_on_disk))
-        .then(|| disk_mtime(&child_dir))
+        .then(|| metadata_mtime(&child_meta))
         .flatten();
         let attach = {
           let mut child = self.watcher_mut(&child_dir);
@@ -169,13 +193,18 @@ impl WatcherManager {
         self.clear_swept_absent_ancestors(&child_dir);
         events.extend(attach.events);
         if attach.needs_initial_scan {
-          initial_dirs_to_scan.push(child_dir);
+          initial_dirs_to_scan.push((child_dir, child_ancestry.clone()));
         } else {
           if attach.needs_incremental_rescan {
-            incremental_dirs_to_rescan.push(child_dir.clone());
+            incremental_dirs_to_rescan.push((child_dir.clone(), child_ancestry.clone()));
           }
           if !attach.nested_subdirs.is_empty() {
-            worklist.push((child_dir, attach.nested_subdirs));
+            let next_ancestry = if self.follow_symlinks {
+              push_canonical_dir(&child_ancestry, &child_dir)
+            } else {
+              ScanAncestry::empty()
+            };
+            worklist.push((child_dir, attach.nested_subdirs, next_ancestry));
           }
         }
       }

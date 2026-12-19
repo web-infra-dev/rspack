@@ -52,8 +52,8 @@ pub(crate) struct DirAttachOutcome {
 }
 
 pub(crate) struct NestedSubdirAttach {
-  pub initial_dirs_to_scan: Vec<InternedPath>,
-  pub incremental_dirs_to_rescan: Vec<InternedPath>,
+  pub initial_dirs_to_scan: Vec<(InternedPath, crate::scan::ScanAncestry)>,
+  pub incremental_dirs_to_rescan: Vec<(InternedPath, crate::scan::ScanAncestry)>,
   pub events: EventBatch,
 }
 

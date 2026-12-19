@@ -210,6 +210,7 @@ impl DirectoryWatcher {
 
   fn clear_common_snapshot_state(&mut self) {
     self.links = None;
+    self.pending_symlink_promotion = false;
     self.last_watch_event = 0;
     self.observed_dir_time = None;
     self.directory_safe_times.clear();
@@ -248,12 +249,15 @@ impl DirectoryWatcher {
   }
 
   pub(crate) fn nested_attach_plan(
-    &self,
+    &mut self,
     turned_nested: bool,
     follow_symlinks: bool,
   ) -> NestedAttachPlan {
     if !turned_nested {
       return NestedAttachPlan::default();
+    }
+    if follow_symlinks {
+      self.pending_symlink_promotion = true;
     }
     NestedAttachPlan {
       rescan_self_incremental: follow_symlinks,

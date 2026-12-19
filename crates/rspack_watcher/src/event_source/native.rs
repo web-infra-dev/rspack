@@ -102,7 +102,7 @@ impl WatchEventSource for NativeEventSource {
       if !desired.contains_key(path)
         && let Err(error) = install(path, RecursiveMode::NonRecursive)
       {
-        tracing::warn!(target: "rspack_watcher::disk_watcher", ?path, %error, "failed to watch context link target directory");
+        tracing::warn!(target: "rspack_watcher::disk_watcher", ?path, %error, "failed to watch supplemental directory");
       }
     }
 

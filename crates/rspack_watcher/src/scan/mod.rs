@@ -31,7 +31,7 @@ pub(crate) trait DirWatchHook: Send + Sync {
 pub(crate) struct ScanAncestry(Option<Arc<[PathBuf]>>);
 
 impl ScanAncestry {
-  pub(super) fn empty() -> Self {
+  pub(crate) fn empty() -> Self {
     Self(None)
   }
 
@@ -48,7 +48,7 @@ impl ScanAncestry {
     self.0.as_deref().unwrap_or(&[])
   }
 
-  pub(super) fn pushed(&self, dir: PathBuf) -> Self {
+  pub(crate) fn pushed(&self, dir: PathBuf) -> Self {
     let prev = self.as_slice();
     let mut next = Vec::with_capacity(prev.len() + 1);
     next.extend(prev.iter().cloned());
@@ -183,6 +183,12 @@ pub(crate) async fn scan_directory(
   (events, child_dirs)
 }
 
+pub(crate) struct ScanRoot {
+  pub(crate) dir: InternedPath,
+  pub(crate) mode: ScanMode,
+  pub(crate) ancestry: ScanAncestry,
+}
+
 /// Drives single-directory scans across a root list and any discovered child
 /// directories (`nested_watching == true`) using bounded-concurrency scheduling.
 #[inline(never)]
@@ -193,20 +199,27 @@ pub(crate) async fn scan_directory_tree(
   watch_hook: Option<&dyn DirWatchHook>,
 ) -> EventBatch {
   let mode = ScanMode::from_initial(initial);
-  scan_directory_tree_with_modes(
+  scan_directory_tree_roots(
     manager,
-    roots.into_iter().map(|dir| (dir, mode)).collect(),
+    roots
+      .into_iter()
+      .map(|dir| ScanRoot {
+        dir,
+        mode,
+        ancestry: ScanAncestry::empty(),
+      })
+      .collect(),
     watch_hook,
   )
   .await
 }
 
-/// Drives single-directory scans across roots with per-root [`ScanMode`] and
-/// any discovered child directories (`nested_watching == true`).
+/// Drives single-directory scans across [`ScanRoot`]s with per-root [`ScanMode`]
+/// and [`ScanAncestry`], expanding discovered child directories (`nested_watching == true`).
 #[inline(never)]
-pub(crate) async fn scan_directory_tree_with_modes(
+pub(crate) async fn scan_directory_tree_roots(
   manager: &Arc<WatcherManager>,
-  roots: Vec<(InternedPath, ScanMode)>,
+  roots: Vec<ScanRoot>,
   watch_hook: Option<&dyn DirWatchHook>,
 ) -> EventBatch {
   let mut runner = ScanRunner::new(manager);
@@ -286,20 +299,20 @@ impl<'a> TreeScanner<'a> {
     }
   }
 
-  fn seed_roots(
-    &mut self,
-    runner: &mut ScanRunner<'a>,
-    roots: Vec<(InternedPath, ScanMode)>,
-  ) -> bool {
+  fn seed_roots(&mut self, runner: &mut ScanRunner<'a>, roots: Vec<ScanRoot>) -> bool {
     let mut deduped_roots = Vec::with_capacity(roots.len());
     let mut watch_dirs = Vec::with_capacity(roots.len());
-    for (raw, mode) in roots {
-      let norm = normalize_dir_path(&raw);
+    for root in roots {
+      let norm = normalize_dir_path(&root.dir);
       if !self.visited.contains_key(&norm) {
         let state = VisitState::from_nested(self.is_nested_active(&norm));
         self.visited.insert(norm.clone(), state);
         watch_dirs.push(norm.clone());
-        deduped_roots.push((norm, mode));
+        deduped_roots.push(ScanRoot {
+          dir: norm,
+          mode: root.mode,
+          ancestry: root.ancestry,
+        });
       }
     }
 
@@ -308,8 +321,8 @@ impl<'a> TreeScanner<'a> {
       return false;
     }
 
-    for (dir, mode) in deduped_roots {
-      runner.enqueue(dir, mode, ScanAncestry::empty());
+    for root in deduped_roots {
+      runner.enqueue(root.dir, root.mode, root.ancestry);
     }
     true
   }
@@ -354,19 +367,20 @@ impl<'a> TreeScanner<'a> {
           &already.dir,
           already.nested_subdirs,
           already.min_dir_start_time,
+          already.ancestry,
         );
         self.events.extend(nested.events);
-        for sub_dir in nested.initial_dirs_to_scan {
+        for (sub_dir, ancestry) in nested.initial_dirs_to_scan {
           pending_children.push(PendingScan {
             dir: sub_dir,
-            ancestry: already.ancestry.clone(),
+            ancestry,
             initial: true,
           });
         }
-        for sub_dir in nested.incremental_dirs_to_rescan {
+        for (sub_dir, ancestry) in nested.incremental_dirs_to_rescan {
           pending_children.push(PendingScan {
             dir: sub_dir,
-            ancestry: already.ancestry.clone(),
+            ancestry,
             initial: false,
           });
         }

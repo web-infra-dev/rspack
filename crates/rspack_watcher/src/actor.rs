@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
   EventAggregateHandler, EventHandler, FsEvent, FsEventKind, FsWatcherOptions, ResolvedEvents,
-  USE_DIRECTORY_WATCHES, WATCHER_UNAVAILABLE, WatchPattern,
+  USE_DIRECTORY_WATCHES, WATCHER_UNAVAILABLE,
   analyzer::{Analyzer, RecommendedAnalyzer},
   event_source::{OsEvent, SharedEventSource, native::NativeEventSource},
   events::{EventOrigin, process_watch_event},
@@ -455,18 +455,6 @@ async fn run_event_loop(
   }
 }
 
-fn merge_watch_patterns(
-  explicit: Vec<WatchPattern>,
-  nested_dirs: Vec<InternedPath>,
-) -> impl Iterator<Item = WatchPattern> {
-  explicit
-    .into_iter()
-    .chain(nested_dirs.into_iter().map(|path| WatchPattern {
-      path,
-      mode: notify::RecursiveMode::NonRecursive,
-    }))
-}
-
 impl ControlRunner {
   async fn run(&mut self, op: ControlOp) {
     match op {
@@ -536,11 +524,11 @@ impl ControlRunner {
       delta.dangling_links.extend(pending.dangling_links);
       delta
         .dirs_to_scan
-        .extend(pending.dirs_to_scan.into_iter().filter(|dir| {
+        .extend(pending.dirs_to_scan.into_iter().filter(|root| {
           self
             .state
             .manager
-            .get(dir)
+            .get(&root.dir)
             .is_some_and(|dw| dw.scan().needs_initial_scan())
         }));
     }
@@ -552,18 +540,9 @@ impl ControlRunner {
       let manager = &self.state.manager;
       let watch_hook = (USE_DIRECTORY_WATCHES || manager.follow_symlinks)
         .then_some(self.event_source.as_ref() as &dyn scan::DirWatchHook);
-      let roots: Vec<_> = delta
-        .dirs_to_scan
-        .into_iter()
-        .map(|dir| (dir, scan::ScanMode::Initial))
-        .chain(
-          delta
-            .dirs_to_rescan
-            .into_iter()
-            .map(|dir| (dir, scan::ScanMode::Incremental)),
-        )
-        .collect();
-      let scanned = scan::scan_directory_tree_with_modes(manager, roots, watch_hook).await;
+      let mut roots = delta.dirs_to_scan;
+      roots.extend(delta.dirs_to_rescan);
+      let scanned = scan::scan_directory_tree_roots(manager, roots, watch_hook).await;
       let mut dangling_links = TargetPathMap::<Vec<LogicalPath>>::default();
       for (target, link) in delta.dangling_links {
         dangling_links.entry(target).or_default().push(link);
@@ -608,17 +587,15 @@ impl ControlRunner {
     let explicit_patterns = self.analyzer.analyze(self.state.view());
     let watch_result = {
       let mut event_source = self.event_source.lock().expect("lock event source");
-      let nested_dirs = if USE_DIRECTORY_WATCHES {
-        self.state.manager.active_nested_directories()
-      } else {
-        Vec::new()
-      };
-      let mut watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
-      let external = if self.state.manager.follow_symlinks {
+      let mut watch_patterns = explicit_patterns.into_iter();
+      let mut external = if self.state.manager.follow_symlinks {
         self.state.manager.links.watch_dirs()
       } else {
         Default::default()
       };
+      if USE_DIRECTORY_WATCHES {
+        external.extend(self.state.manager.active_nested_directories());
+      }
       event_source.sync_patterns(&mut watch_patterns, &external)
     };
     if let Err(error) = watch_result {
