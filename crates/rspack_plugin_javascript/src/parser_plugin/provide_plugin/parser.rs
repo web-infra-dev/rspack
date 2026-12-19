@@ -4,7 +4,7 @@ use cow_utils::CowUtils;
 use itertools::Itertools;
 use rspack_core::{BoxDependency, DependencyRange};
 use rspack_intern::Atom;
-use rspack_util::swc::AstSubRangeExt;
+use rspack_util::{concat_string, swc::AstSubRangeExt};
 use rustc_hash::FxHashSet as HashSet;
 use swc_next_ecma_ast::{CallExpression, GetSpan, Span};
 
@@ -52,7 +52,7 @@ impl ProvideParserPlugin {
       parser.add_dependency(BoxDependency::new(dep));
 
       // add value dependency
-      let cache_key = format!("{VALUE_DEP_PREFIX}{name}");
+      let cache_key = concat_string!(VALUE_DEP_PREFIX, name);
       parser
         .build_info
         .value_dependencies
