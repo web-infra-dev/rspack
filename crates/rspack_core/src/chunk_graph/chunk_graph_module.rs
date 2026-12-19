@@ -204,6 +204,7 @@ impl ChunkGraph {
       .get_mut(&module_identifier)
   }
 
+  #[inline]
   pub fn get_module_chunks(&self, module_identifier: ModuleIdentifier) -> &SsoHashSet<ChunkUkey> {
     let chunk_graph_module = self
       .chunk_graph_module_by_module_identifier
@@ -213,6 +214,7 @@ impl ChunkGraph {
   }
 
   /// Returns the number of chunks that the specified module is part of.
+  #[inline]
   pub fn get_number_of_module_chunks(&self, module_identifier: ModuleIdentifier) -> usize {
     self
       .get_chunk_graph_module(module_identifier)

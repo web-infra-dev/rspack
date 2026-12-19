@@ -2754,6 +2754,7 @@ impl ConcatenatedModule {
   }
 }
 
+#[inline]
 pub fn is_esm_dep_like(dep: &dyn Dependency) -> bool {
   matches!(
     dep.dependency_type(),
@@ -2836,6 +2837,7 @@ impl FinalNameResult {
   }
 }
 
+#[inline]
 pub fn get_cached_readable_identifier(
   mid: &ModuleIdentifier,
   mg: &ModuleGraph,
