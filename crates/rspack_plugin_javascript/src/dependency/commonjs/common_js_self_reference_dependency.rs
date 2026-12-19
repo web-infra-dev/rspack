@@ -170,14 +170,14 @@ impl DependencyTemplate for CommonJsSelfReferenceDependencyTemplate {
       dep.base.is_this() && is_worker_entry_this(compilation, module.identifier(), *runtime);
 
     let used = if is_worker_entry || dep.names.is_empty() {
-      UsedName::Normal(dep.names.clone())
+      UsedName::Normal(dep.names.as_slice().into())
     } else {
       let exports_info = compilation
         .exports_info_artifact
         .get_exports_info_data(&module.identifier());
       exports_info
         .get_used_name(&compilation.exports_info_artifact, *runtime, &dep.names)
-        .unwrap_or_else(|| UsedName::Normal(dep.names.clone()))
+        .unwrap_or_else(|| UsedName::Normal(dep.names.as_slice().into()))
     };
 
     let base = dep.base.render(*module, runtime_template, is_worker_entry);

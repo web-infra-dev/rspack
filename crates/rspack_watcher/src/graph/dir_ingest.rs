@@ -262,6 +262,7 @@ impl DirNode {
     let initial = mode.is_initial();
     let replaced_on_disk = std::mem::take(&mut self.replaced_on_disk);
     self.exists = true;
+    self.unreadable = false;
     self.removal_reported = false;
     self.listed = true;
 

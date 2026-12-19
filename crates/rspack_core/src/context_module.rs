@@ -1,6 +1,5 @@
 use std::{borrow::Cow, fmt::Write, hash::Hash, sync::Arc};
 
-use concat_string::concat_string;
 use cow_utils::CowUtils;
 use derive_more::Debug;
 use futures::future::BoxFuture;
@@ -17,7 +16,8 @@ use rspack_paths::{InternedPathSet, Utf8PathBuf};
 use rspack_regex::RspackRegex;
 use rspack_sources::{BoxSource, OriginalSource, RawStringSource, SourceExt};
 use rspack_util::{
-  fx_hash::FxIndexMap, identifier::make_paths_relative, itoa, json_stringify, json_stringify_pretty,
+  concat_string, fx_hash::FxIndexMap, identifier::make_paths_relative, itoa, json_stringify,
+  json_stringify_pretty,
 };
 use rustc_hash::FxHashMap as HashMap;
 

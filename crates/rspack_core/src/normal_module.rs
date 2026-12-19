@@ -21,6 +21,7 @@ use rspack_sources::{
   BoxSource, CachedSource, OriginalSource, RawBufferSource, RawStringSource, SourceExt, SourceMap,
   SourceMapSource, WithoutOriginalOptions,
 };
+use rspack_util::concat_string;
 use serde_json::json;
 use tracing::{Instrument, info_span};
 
@@ -144,18 +145,23 @@ impl NormalModule {
     phase: ImportPhase,
   ) -> Cow<'request, str> {
     if matches!(module_type, ModuleType::WasmAsync) {
-      let mut id = format!("{module_type}|{request}|{}", phase.as_str());
-      if let Some(layer) = layer {
-        id.push('|');
-        id.push_str(layer);
-      }
-      id.into()
+      let separator = if layer.is_some() { "|" } else { "" };
+      concat_string!(
+        module_type.as_str(),
+        "|",
+        request,
+        "|",
+        phase.as_str(),
+        separator,
+        layer.map_or("", String::as_str)
+      )
+      .into()
     } else if let Some(layer) = layer {
-      format!("{module_type}|{request}|{layer}").into()
+      concat_string!(module_type.as_str(), "|", request, "|", layer).into()
     } else if *module_type == ModuleType::JsAuto {
       request.into()
     } else {
-      format!("{module_type}|{request}").into()
+      concat_string!(module_type.as_str(), "|", request).into()
     }
   }
 

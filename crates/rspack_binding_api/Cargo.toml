@@ -49,7 +49,6 @@ rspack_watcher            = { workspace = true }
 rspack_workspace          = { workspace = true }
 
 async-trait             = { workspace = true }
-concat-string           = { workspace = true }
 cow-utils               = { workspace = true }
 rspack_tracing_perfetto = { workspace = true, optional = true }
 tracing                 = { workspace = true }
@@ -124,7 +123,7 @@ tokio                                  = { workspace = true, features = ["rt", "
 ustr                                   = { workspace = true }
 
 [package.metadata.cargo-shear]
-ignored = ["parking_lot", "rspack_tracing_perfetto"]
+ignored = ["parking_lot"]
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 # Explicitly adding features `nightly` to turn on wasm atomic support

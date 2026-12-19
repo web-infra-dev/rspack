@@ -212,7 +212,7 @@ impl ScanHarness {
   ) -> (Vec<(InternedPath, FsEventKind)>, Vec<InternedPath>) {
     let norm = normalize_dir_path(dir);
     let mode = ScanMode::from_initial(initial);
-    let (mut req, ignored, follow_symlinks) = {
+    let (mut req, ignored, follow_symlinks, cancel) = {
       let mut guard = self.inner.lock().expect("scan harness poisoned");
       guard.drain_async_msgs();
       let Some(&dir_id) = guard.engine.dir_by_path.get(&norm) else {
@@ -256,6 +256,7 @@ impl ScanHarness {
         req,
         Arc::clone(&guard.engine.ignored),
         guard.engine.follow_symlinks,
+        guard.engine.scan_scheduler.cancel_signal(),
       )
     };
 
@@ -263,7 +264,8 @@ impl ScanHarness {
     let mut child_dirs = Vec::new();
     loop {
       let dir_id = req.dir_id;
-      let completed = run_directory_scan(req, Arc::clone(&ignored), follow_symlinks).await;
+      let completed =
+        run_directory_scan(req, Arc::clone(&ignored), follow_symlinks, cancel.clone()).await;
       let mut guard = self.inner.lock().expect("scan harness poisoned");
       guard.drain_async_msgs();
       let mut on_err = |_| {};
@@ -299,7 +301,7 @@ impl ScanHarness {
     watch_recorder: Option<&WatchOrderRecorder>,
   ) -> Vec<(InternedPath, FsEventKind)> {
     let mut work_queue: VecDeque<ScanRequest> = VecDeque::new();
-    let (ignored, follow_symlinks) = {
+    let (ignored, follow_symlinks, cancel) = {
       let mut guard = self.inner.lock().expect("scan harness poisoned");
       guard.drain_async_msgs();
       if let Some(recorder) = watch_recorder {
@@ -356,22 +358,43 @@ impl ScanHarness {
       (
         Arc::clone(&guard.engine.ignored),
         guard.engine.follow_symlinks,
+        guard.engine.scan_scheduler.cancel_signal(),
       )
     };
 
     let mut events = Vec::new();
     let mut in_flight = FuturesUnordered::new();
+    let mut handles: Vec<tokio::task::AbortHandle> = Vec::new();
 
     loop {
+      if cancel.is_cancelled() {
+        for handle in handles {
+          handle.abort();
+        }
+        break;
+      }
       while in_flight.len() < 8
         && let Some(req) = work_queue.pop_front()
       {
         let ignored = Arc::clone(&ignored);
-        in_flight.push(tokio::spawn(async move {
-          run_directory_scan(req, ignored, follow_symlinks).await
-        }));
+        let cancel = cancel.clone();
+        let handle =
+          tokio::spawn(
+            async move { run_directory_scan(req, ignored, follow_symlinks, cancel).await },
+          );
+        handles.push(handle.abort_handle());
+        in_flight.push(handle);
       }
-      let Some(joined) = in_flight.next().await else {
+      let next = tokio::select! {
+        _ = cancel.cancelled() => {
+          for handle in handles {
+            handle.abort();
+          }
+          break;
+        }
+        next = in_flight.next() => next,
+      };
+      let Some(joined) = next else {
         break;
       };
       if let Ok(completed) = joined {
@@ -408,6 +431,28 @@ impl ScanHarness {
     let logical_len =
       engine.logical_files.len() + engine.logical_dirs.len() + engine.logical_missing.len();
     (engine.dirs.len(), (files_sum, logical_len))
+  }
+
+  pub fn is_absent_dir(&self, dir: &InternedPath) -> bool {
+    let mut guard = self.inner.lock().expect("scan harness poisoned");
+    guard.drain_async_msgs();
+    let norm = normalize_dir_path(dir);
+    guard
+      .engine
+      .dir_by_path
+      .get(&norm)
+      .and_then(|&id| guard.engine.dirs.get(id))
+      .is_some_and(|dw| !dw.exists && !dw.unreadable)
+  }
+
+  pub fn close(&self) {
+    let mut guard = self.inner.lock().expect("scan harness poisoned");
+    guard.engine.closed = true;
+    guard.pending_scans.clear();
+    guard.engine.scan_scheduler.clear();
+    for (_, dw) in &mut guard.engine.dirs {
+      dw.scan.cancel();
+    }
   }
 
   pub fn reset(&self) {}

@@ -54,10 +54,11 @@ pub(super) fn trigger_folder_create_scan(
     };
     let ignored = Arc::clone(&engine.ignored);
     let follow_symlinks = engine.follow_symlinks;
+    let cancel = engine.scan_scheduler.cancel_signal();
     let tx = engine.engine_tx.clone();
     let dir_p = p.clone();
     tokio::spawn(async move {
-      let completed = run_directory_scan(req, ignored, follow_symlinks).await;
+      let completed = run_directory_scan(req, ignored, follow_symlinks, cancel).await;
       tx.send(EngineMsg::InspectMut(Box::new(move |engine| {
         let mut on_err = |_| {};
         let had_symlinks: FxHashSet<InternedPath> = engine

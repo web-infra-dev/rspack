@@ -118,12 +118,49 @@ impl WatcherEngine {
   pub(crate) fn enter_absent_state(&mut self, dir_id: DirId, gone: bool) {
     if let Some(dw) = self.dirs.get_mut(dir_id) {
       dw.exists = false;
-      if let Some(os_id) = dw.os_watch.take() {
+      dw.unreadable = !gone;
+      if gone && let Some(os_id) = dw.os_watch.take() {
         self.event_source.release(os_id);
       }
     }
     if gone {
       self.attach_parent_guard(dir_id, true);
+    }
+  }
+
+  pub(crate) fn recover_unreadable_under(&mut self, changed_dir: &InternedPath) {
+    if !self.dirs.values().any(|dw| dw.unreadable) {
+      return;
+    }
+    let norm = normalize_dir_path(changed_dir);
+    let candidates: Vec<DirId> = self
+      .dirs
+      .iter()
+      .filter(|(_, dw)| {
+        dw.unreadable && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path()))
+      })
+      .map(|(id, _)| id)
+      .collect();
+    for dir_id in candidates {
+      let Some((path, has_os_watch)) = self
+        .dirs
+        .get(dir_id)
+        .map(|dw| (dw.path.clone(), dw.os_watch.is_some()))
+      else {
+        continue;
+      };
+      let os_path = os_dir_path(&path);
+      let (is_dir, _, _) = probe_directory(os_path.as_ref());
+      if !is_dir || std::fs::read_dir(os_path.as_ref()).is_err() {
+        continue;
+      }
+      if !has_os_watch {
+        let os_id = self.event_source.acquire(dir_id, path);
+        if let Some(dw) = self.dirs.get_mut(dir_id) {
+          dw.os_watch = Some(os_id);
+        }
+      }
+      self.schedule_scan(dir_id, ScanMode::Incremental);
     }
   }
 
@@ -142,6 +179,7 @@ impl WatcherEngine {
       return;
     };
     dw.exists = true;
+    dw.unreadable = false;
     dw.is_symlink_dir = is_symlink;
     dw.removal_reported = false;
     if dw.os_watch.is_none() {

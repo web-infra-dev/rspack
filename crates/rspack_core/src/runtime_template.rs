@@ -4,7 +4,6 @@ use std::{
   sync::{Arc, LazyLock, Mutex},
 };
 
-use concat_string::concat_string;
 use cow_utils::CowUtils;
 use heck::ToSnakeCase;
 use itertools::Itertools;
@@ -13,7 +12,9 @@ use rspack_collections::{Identifier, IdentifierSet};
 use rspack_dojang::{Context, Dojang, FunctionContainer, Operand};
 use rspack_error::{Error, Result, ToStringResultToRspackResultExt, error};
 use rspack_intern::Atom;
-use rspack_util::{fx_hash::FxIndexSet, json_stringify, placeholder::PlaceholderFinder};
+use rspack_util::{
+  concat_string, fx_hash::FxIndexSet, json_stringify, placeholder::PlaceholderFinder,
+};
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use serde_json::{Value, json};
 
@@ -1271,11 +1272,9 @@ impl ModuleCodeTemplate {
       && let Some(module_id) =
         ChunkGraph::get_module_id(&compilation.module_ids_artifact, *module_identifier)
     {
-      format!(
-        "{}({})",
-        self.render_runtime_globals(&RuntimeGlobals::REQUIRE),
-        self.module_id_expr(request, module_id)
-      )
+      let module_id_expr = self.module_id_expr(request, module_id);
+      let require = self.render_runtime_globals_str(&RuntimeGlobals::REQUIRE);
+      concat_string!(require, "(", module_id_expr, ")")
     } else if weak {
       self.weak_error_expression(request)
     } else {
@@ -1371,7 +1370,7 @@ impl ModuleCodeTemplate {
     if !self.default_interop_vars.contains(import_var) {
       self.default_interop_vars.insert(import_var.to_string());
     }
-    format!("{import_var}_default")
+    concat_string!(import_var, "_default")
   }
 
   pub fn uses_default_interop(&self, import_var: &str) -> bool {
@@ -1380,9 +1379,16 @@ impl ModuleCodeTemplate {
 
   pub fn default_interop_statement(&mut self, import_var: &str, update: bool) -> String {
     let opt_declaration = if update { "" } else { "var " };
-    format!(
-      "/* import */ {opt_declaration}{import_var}_default = /*#__PURE__*/{}({import_var});\n",
-      self.render_runtime_globals(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT),
+    let compat = self.render_runtime_globals_str(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
+    concat_string!(
+      "/* import */ ",
+      opt_declaration,
+      import_var,
+      "_default = /*#__PURE__*/",
+      compat,
+      "(",
+      import_var,
+      ");\n"
     )
   }
 
@@ -1520,7 +1526,7 @@ impl ModuleCodeTemplate {
             };
           }
           ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
-            exclude_default_export_name = Some(export_name[1..].to_vec());
+            exclude_default_export_name = Some(&export_name[1..]);
           }
           _ => {}
         }
@@ -1574,9 +1580,7 @@ impl ModuleCodeTemplate {
       }
     }
 
-    let export_name = exclude_default_export_name
-      .as_deref()
-      .unwrap_or(export_name);
+    let export_name = exclude_default_export_name.unwrap_or(export_name);
     if !export_name.is_empty() {
       let exports_info = compilation
         .exports_info_artifact
@@ -1606,7 +1610,7 @@ impl ModuleCodeTemplate {
           return result;
         }
       };
-      let comment = if used_name != export_name {
+      let comment = if used_name.as_slice() != export_name {
         to_normal_comment(&property_access(export_name, 0))
       } else {
         String::new()
@@ -1619,7 +1623,7 @@ impl ModuleCodeTemplate {
       access.push_str(import_var);
       access.push_str(suffix);
       access.push_str(&comment);
-      crate::append_property_access(&mut access, used_name);
+      crate::append_property_access(&mut access, &used_name);
       if is_call && !call_context {
         if let Some(asi_safe) = asi_safe {
           match asi_safe {

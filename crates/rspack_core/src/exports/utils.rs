@@ -13,6 +13,7 @@ use rspack_hash::RspackHasher;
 use rspack_intern::Atom;
 use rspack_util::{json_stringify, ryu_js};
 use rustc_hash::FxHashSet as HashSet;
+use smallvec::SmallVec;
 
 use crate::{DependencyId, property_access};
 
@@ -162,9 +163,11 @@ impl InlinedUsedName {
   }
 }
 
+pub type UsedNamePath = SmallVec<[Atom; 2]>;
+
 #[derive(Debug, Clone)]
 pub enum UsedName {
-  Normal(Vec<Atom>),
+  Normal(UsedNamePath),
   Inlined(InlinedUsedName),
 }
 

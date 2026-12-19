@@ -223,7 +223,9 @@ impl WatcherEngine {
                 if self.follow_symlinks {
                   pending_affected_paths.push(entry.clone());
                 }
-                self.recover_directory(child_dir, mtime);
+                if !self.dirs.get(child_dir).is_some_and(|dw| dw.unreadable) {
+                  self.recover_directory(child_dir, mtime);
+                }
               }
               SubConsumer::SymlinkFileTarget {
                 link_dir,

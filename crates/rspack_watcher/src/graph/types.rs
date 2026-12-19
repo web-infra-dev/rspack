@@ -201,6 +201,7 @@ pub(crate) struct ScannedItem {
 
 #[derive(Debug, Clone)]
 pub(crate) enum ScanOutcome {
+  Aborted,
   Unreadable {
     gone: bool,
   },

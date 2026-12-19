@@ -144,6 +144,14 @@ fn stat_scanned_entry(
   })
 }
 
+fn is_gone_error(err: &std::io::Error, dir_os: &Path) -> bool {
+  match err.kind() {
+    ErrorKind::NotFound | ErrorKind::NotADirectory => true,
+    ErrorKind::PermissionDenied => false,
+    _ => !dir_os.is_dir(),
+  }
+}
+
 pub(super) fn read_single_directory_paths(
   dir: &InternedPath,
   follow_symlinks: bool,
@@ -173,9 +181,9 @@ pub(super) fn read_single_directory_paths(
         Some(real)
       }
       Err(err) if is_retryable_ebusy(&err) => return Err(err),
-      Err(_) => {
+      Err(err) => {
         return Ok(DirPathsResult::Unreadable {
-          gone: !dir_os.is_dir(),
+          gone: is_gone_error(&err, &dir_os),
         });
       }
     }
@@ -186,9 +194,9 @@ pub(super) fn read_single_directory_paths(
   let read_dir = match std::fs::read_dir(&*dir_os) {
     Ok(rd) => rd,
     Err(err) if is_retryable_ebusy(&err) => return Err(err),
-    Err(_) => {
+    Err(err) => {
       return Ok(DirPathsResult::Unreadable {
-        gone: !dir_os.is_dir(),
+        gone: is_gone_error(&err, &dir_os),
       });
     }
   };

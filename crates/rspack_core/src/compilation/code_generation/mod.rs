@@ -247,8 +247,9 @@ async fn code_generation_modules(
         let codegen_res: Result<CodeGenerationResult> = if let Some(cache) = cache {
           let etag = Etag::from(job.hash.encoded());
           let items = MultiItemCache::new(job.runtimes.iter().map(|runtime| {
-            cache.get_item_cache(
-              &format!("{}|{}", job.module, get_runtime_key(runtime)),
+            cache.get_item_cache_with_suffix(
+              job.module.as_str(),
+              get_runtime_key(runtime).as_str(),
               Some(etag.clone()),
             )
           }));

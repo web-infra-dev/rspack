@@ -180,6 +180,12 @@ impl WatcherEngine {
         self.attach_parent_guard(id, false);
       }
     } else {
+      if matches!(
+        std::fs::metadata(os_dir_path(&norm).as_ref()),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
+      ) {
+        self.dirs[id].unreadable = true;
+      }
       self.attach_parent_guard(id, true);
     }
 

@@ -1,9 +1,13 @@
 use std::{
-  sync::Arc,
+  sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  },
   time::{Duration, UNIX_EPOCH},
 };
 
 use rspack_paths::{AssertUtf8, InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
+use tokio::sync::Notify;
 
 use super::fs::{
   DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntryKind, is_retryable_ebusy,
@@ -20,6 +24,42 @@ use crate::{
   scan::{fs::ContextLink, state::ScanMode},
   time::metadata_mtime,
 };
+
+const ASYNC_IGNORED_CONCURRENCY: usize = 64;
+
+#[derive(Clone)]
+pub(crate) struct CancelSignal {
+  closed: Arc<AtomicBool>,
+  notify: Arc<Notify>,
+}
+
+impl CancelSignal {
+  pub(crate) fn new() -> Self {
+    Self {
+      closed: Arc::new(AtomicBool::new(false)),
+      notify: Arc::new(Notify::new()),
+    }
+  }
+
+  pub(crate) fn cancel(&self) {
+    self.closed.store(true, Ordering::Release);
+    self.notify.notify_waiters();
+  }
+
+  pub(crate) fn is_cancelled(&self) -> bool {
+    self.closed.load(Ordering::Acquire)
+  }
+
+  pub(crate) async fn cancelled(&self) {
+    let notified = self.notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if self.is_cancelled() {
+      return;
+    }
+    notified.await;
+  }
+}
 
 pub(crate) struct ScanRequest {
   pub(crate) dir_id: DirId,
@@ -49,48 +89,153 @@ fn chain_to_bufs(chain: Option<&RealChain>) -> Vec<PathBuf> {
   chain.map_or_default(|items| items.iter().map(|p| p.as_path().to_path_buf()).collect())
 }
 
+fn aborted_scan(dir_id: DirId, scan_id: u64, mode: ScanMode) -> ScanCompleted {
+  ScanCompleted {
+    dir_id,
+    scan_id,
+    mode,
+    outcome: ScanOutcome::Aborted,
+  }
+}
+
 async fn read_dir_with_retry(
   dir_path: InternedPath,
   follow_symlinks: bool,
   read_dir_mtime: bool,
   ancestry: Vec<PathBuf>,
-) -> DirPathsResult {
+  cancel: &CancelSignal,
+) -> Option<DirPathsResult> {
   let mut attempt = 0u32;
   loop {
+    if cancel.is_cancelled() {
+      return None;
+    }
     let dir_arg = dir_path.clone();
     let ancestry_arg = ancestry.clone();
     let res = tokio::task::spawn_blocking(move || {
       read_single_directory_paths(&dir_arg, follow_symlinks, read_dir_mtime, &ancestry_arg)
-    })
-    .await;
+    });
+    let res = tokio::select! {
+      _ = cancel.cancelled() => return None,
+      res = res => res,
+    };
     match res {
-      Ok(Ok(paths)) => return paths,
+      Ok(Ok(paths)) => return Some(paths),
       Ok(Err(err)) if is_retryable_ebusy(&err) && attempt < EBUSY_MAX_RETRIES => {
         attempt += 1;
-        tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt))).await;
+        tokio::select! {
+          _ = cancel.cancelled() => return None,
+          _ = tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt))) => {}
+        }
       }
-      Ok(Err(_)) | Err(_) => return DirPathsResult::Unreadable { gone: false },
+      Ok(Err(_)) => return Some(DirPathsResult::Unreadable { gone: false }),
+      Err(_) => return None,
     }
   }
+}
+
+async fn filter_ignored_paths(
+  raw_paths: Vec<InternedPath>,
+  watched_entries: &InternedPathSet,
+  ignored: &Arc<IgnoredMatcher>,
+  cancel: &CancelSignal,
+) -> Option<Vec<InternedPath>> {
+  if cancel.is_cancelled() {
+    return None;
+  }
+  if ignored.is_none() {
+    return Some(raw_paths);
+  }
+  if !ignored.is_async() {
+    let mut accepted = Vec::with_capacity(raw_paths.len());
+    for path in raw_paths {
+      if cancel.is_cancelled() {
+        return None;
+      }
+      if !watched_entries.contains(&path) && ignored.is_ignored(path.as_str()).await {
+        continue;
+      }
+      accepted.push(path);
+    }
+    return Some(accepted);
+  }
+
+  let mut accepted_slots = vec![None; raw_paths.len()];
+  let mut join_set = tokio::task::JoinSet::new();
+  let mut iter = raw_paths.into_iter().enumerate();
+  loop {
+    while join_set.len() < ASYNC_IGNORED_CONCURRENCY
+      && let Some((idx, path)) = iter.next()
+    {
+      if cancel.is_cancelled() {
+        join_set.abort_all();
+        return None;
+      }
+      if watched_entries.contains(&path) {
+        accepted_slots[idx] = Some(path);
+        continue;
+      }
+      let ignored = Arc::clone(ignored);
+      join_set.spawn(async move {
+        let keep = !ignored.is_ignored(path.as_str()).await;
+        (idx, keep.then_some(path))
+      });
+    }
+    let next = tokio::select! {
+      _ = cancel.cancelled() => {
+        join_set.abort_all();
+        return None;
+      }
+      next = join_set.join_next() => next,
+    };
+    let Some(res) = next else {
+      break;
+    };
+    if cancel.is_cancelled() {
+      join_set.abort_all();
+      return None;
+    }
+    match res {
+      Ok((idx, maybe_path)) => accepted_slots[idx] = maybe_path,
+      Err(err) => {
+        tracing::warn!(
+          target: "rspack_watcher::scan",
+          "aborting directory scan after async ignored task failed: {err}"
+        );
+        join_set.abort_all();
+        return None;
+      }
+    }
+  }
+  Some(accepted_slots.into_iter().flatten().collect())
 }
 
 pub(crate) async fn run_directory_scan(
   req: ScanRequest,
   ignored: Arc<IgnoredMatcher>,
   follow_symlinks: bool,
+  cancel: CancelSignal,
 ) -> ScanCompleted {
+  if cancel.is_cancelled() {
+    return aborted_scan(req.dir_id, req.scan_id, req.mode);
+  }
   let follow_links_here = follow_symlinks && req.nested_watching;
   let read_dir_mtime = req.mode.is_initial() && req.nested_watching;
   let ancestry = chain_to_bufs(req.real_chain.as_ref());
 
-  let (real_dir, dir_mtime, raw_paths) = match read_dir_with_retry(
+  let Some(dir_paths) = read_dir_with_retry(
     req.dir_path.clone(),
     follow_links_here,
     read_dir_mtime,
     ancestry,
+    &cancel,
   )
   .await
-  {
+  else {
+    return aborted_scan(req.dir_id, req.scan_id, req.mode);
+  };
+
+  let (real_dir, dir_mtime, raw_paths) = match dir_paths {
     DirPathsResult::Unreadable { gone } => {
       return ScanCompleted {
         dir_id: req.dir_id,
@@ -106,86 +251,61 @@ pub(crate) async fn run_directory_scan(
     } => (real_dir, dir_mtime, paths),
   };
 
-  let accepted_paths = if ignored.is_none() {
-    raw_paths
-  } else if ignored.is_async() {
-    let mut accepted_slots = vec![None; raw_paths.len()];
-    let mut join_set = tokio::task::JoinSet::new();
-    let mut iter = raw_paths.into_iter().enumerate();
-    let spawn_check = |join_set: &mut tokio::task::JoinSet<(usize, Option<InternedPath>)>,
-                       idx: usize,
-                       path: InternedPath| {
-      let ignored = Arc::clone(&ignored);
-      join_set.spawn(async move {
-        let keep = !ignored.is_ignored(path.as_str()).await;
-        (idx, keep.then_some(path))
-      });
-    };
-    for (idx, path) in iter.by_ref() {
-      if req.watched_entries.contains(&path) {
-        accepted_slots[idx] = Some(path);
-        continue;
-      }
-      spawn_check(&mut join_set, idx, path);
-      if join_set.len() >= 64 {
-        break;
-      }
-    }
-    while let Some(res) = join_set.join_next().await {
-      if let Ok((idx, maybe_path)) = res {
-        accepted_slots[idx] = maybe_path;
-      }
-      while join_set.len() < 64 {
-        let Some((idx, path)) = iter.next() else {
-          break;
-        };
-        if req.watched_entries.contains(&path) {
-          accepted_slots[idx] = Some(path);
-          continue;
-        }
-        spawn_check(&mut join_set, idx, path);
-      }
-    }
-    accepted_slots.into_iter().flatten().collect()
-  } else {
-    let mut accepted = Vec::with_capacity(raw_paths.len());
-    for path in raw_paths {
-      if !req.watched_entries.contains(&path) && ignored.is_ignored(path.as_str()).await {
-        continue;
-      }
-      accepted.push(path);
-    }
-    accepted
+  let Some(accepted_paths) =
+    filter_ignored_paths(raw_paths, &req.watched_entries, &ignored, &cancel).await
+  else {
+    return aborted_scan(req.dir_id, req.scan_id, req.mode);
   };
+
+  if cancel.is_cancelled() {
+    return aborted_scan(req.dir_id, req.scan_id, req.mode);
+  }
 
   let mut entries = if accepted_paths.is_empty() {
     Vec::new()
   } else {
     let real_dir_arg = real_dir.clone();
     let watched = req.watched_entries;
-    tokio::task::spawn_blocking(move || {
+    let stat_task = tokio::task::spawn_blocking(move || {
       stat_accepted_entries(
         real_dir_arg.as_ref(),
         accepted_paths,
         &watched,
         follow_symlinks,
       )
-    })
-    .await
-    .unwrap_or_default()
+    });
+    let res = tokio::select! {
+      _ = cancel.cancelled() => return aborted_scan(req.dir_id, req.scan_id, req.mode),
+      res = stat_task => res,
+    };
+    let Ok(entries) = res else {
+      return aborted_scan(req.dir_id, req.scan_id, req.mode);
+    };
+    entries
   };
 
   if follow_links_here && !ignored.is_none() {
     for entry in &mut entries {
-      if let Some(FileLink::Resolved(target)) = &entry.link_target
-        && ignored.is_ignored(target.as_str()).await
-      {
-        entry.link_target = Some(FileLink::Ignored(target.clone()));
+      if cancel.is_cancelled() {
+        return aborted_scan(req.dir_id, req.scan_id, req.mode);
       }
-      if let Some(dir_real) = &entry.dir_link_real_path
-        && ignored.is_ignored(dir_real.as_str()).await
-      {
-        entry.dir_link_real_path = None;
+      if let Some(FileLink::Resolved(target)) = &entry.link_target {
+        let is_ignored = tokio::select! {
+          _ = cancel.cancelled() => return aborted_scan(req.dir_id, req.scan_id, req.mode),
+          is_ignored = ignored.is_ignored(target.as_str()) => is_ignored,
+        };
+        if is_ignored {
+          entry.link_target = Some(FileLink::Ignored(target.clone()));
+        }
+      }
+      if let Some(dir_real) = &entry.dir_link_real_path {
+        let is_ignored = tokio::select! {
+          _ = cancel.cancelled() => return aborted_scan(req.dir_id, req.scan_id, req.mode),
+          is_ignored = ignored.is_ignored(dir_real.as_str()) => is_ignored,
+        };
+        if is_ignored {
+          entry.dir_link_real_path = None;
+        }
       }
     }
   }

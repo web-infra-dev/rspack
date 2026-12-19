@@ -1,6 +1,8 @@
 use std::{collections::VecDeque, sync::Arc};
 
-use super::pipeline::{ScanCompleted, ScanRequest, run_directory_scan};
+use tokio::task::JoinHandle;
+
+use super::pipeline::{CancelSignal, ScanCompleted, ScanRequest, run_directory_scan};
 use crate::ignored::IgnoredMatcher;
 
 const MAX_CONCURRENT_SCANS: usize = 8;
@@ -8,13 +10,14 @@ const MAX_CONCURRENT_SCANS: usize = 8;
 /// Bounded-concurrency single-directory scan scheduler owned by `WatcherEngine`.
 pub(crate) struct ScanScheduler {
   max_concurrency: usize,
-  in_flight: usize,
+  in_flight: Vec<JoinHandle<()>>,
   queue: VecDeque<ScanRequest>,
   #[cfg(feature = "testing")]
   auto_pump: bool,
   ignored: Arc<IgnoredMatcher>,
   follow_symlinks: bool,
   on_complete: Arc<dyn Fn(ScanCompleted) + Send + Sync>,
+  cancel: CancelSignal,
 }
 
 impl ScanScheduler {
@@ -25,14 +28,20 @@ impl ScanScheduler {
   ) -> Self {
     Self {
       max_concurrency: MAX_CONCURRENT_SCANS,
-      in_flight: 0,
+      in_flight: Vec::with_capacity(MAX_CONCURRENT_SCANS),
       queue: VecDeque::new(),
       #[cfg(feature = "testing")]
       auto_pump: true,
       ignored,
       follow_symlinks,
       on_complete,
+      cancel: CancelSignal::new(),
     }
+  }
+
+  #[cfg(feature = "testing")]
+  pub(crate) fn cancel_signal(&self) -> CancelSignal {
+    self.cancel.clone()
   }
 
   #[cfg(feature = "testing")]
@@ -57,10 +66,13 @@ impl ScanScheduler {
 
   #[cfg(feature = "testing")]
   pub(crate) fn is_idle(&self) -> bool {
-    self.in_flight == 0 && self.queue.is_empty()
+    self.in_flight.iter().all(JoinHandle::is_finished) && self.queue.is_empty()
   }
 
   pub(crate) fn enqueue(&mut self, request: ScanRequest) {
+    if self.cancel.is_cancelled() {
+      return;
+    }
     self.queue.push_back(request);
     #[cfg(feature = "testing")]
     if !self.auto_pump {
@@ -70,26 +82,41 @@ impl ScanScheduler {
   }
 
   pub(crate) fn on_finished(&mut self) {
-    self.in_flight = self.in_flight.saturating_sub(1);
+    self.in_flight.retain(|h| !h.is_finished());
     self.pump();
   }
 
   pub(crate) fn clear(&mut self) {
+    self.cancel.cancel();
     self.queue.clear();
+    for handle in self.in_flight.drain(..) {
+      handle.abort();
+    }
   }
 
   pub(crate) fn pump(&mut self) {
-    while self.in_flight < self.max_concurrency
+    if self.cancel.is_cancelled() {
+      self.clear();
+      return;
+    }
+    self.in_flight.retain(|h| !h.is_finished());
+    while self.in_flight.len() < self.max_concurrency
       && let Some(req) = self.queue.pop_front()
     {
-      self.in_flight += 1;
       let ignored = Arc::clone(&self.ignored);
       let follow_symlinks = self.follow_symlinks;
       let on_complete = Arc::clone(&self.on_complete);
-      tokio::spawn(async move {
-        let completed = run_directory_scan(req, ignored, follow_symlinks).await;
+      let cancel = self.cancel.clone();
+      self.in_flight.push(tokio::spawn(async move {
+        let completed = run_directory_scan(req, ignored, follow_symlinks, cancel).await;
         on_complete(completed);
-      });
+      }));
     }
+  }
+}
+
+impl Drop for ScanScheduler {
+  fn drop(&mut self) {
+    self.clear();
   }
 }

@@ -116,7 +116,11 @@ async fn dispatch_message(
   close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
 ) {
   match msg {
-    msg @ (EngineMsg::Watch { .. } | EngineMsg::Close { .. }) => {
+    msg @ EngineMsg::Close { .. } => {
+      engine.active_watch_batch = None;
+      handle_control_op(msg, engine, executor, close_dones).await;
+    }
+    msg @ EngineMsg::Watch { .. } => {
       if engine.active_watch_batch.is_some() {
         engine.pending_control_ops.push_back(msg);
       } else {
@@ -374,7 +378,8 @@ fn handle_os_event(
             handle_dir_self_removed(dir_id, engine, on_error);
           }
         } else if kind == crate::FsEventKind::Change {
-          if dw.exists && dw.nested_watching {
+          let notify_dir = dw.exists && dw.nested_watching;
+          if notify_dir {
             if let Some(m) = crate::time::disk_mtime(&dir_path) {
               crate::time::mtime_accuracy(m);
             }
@@ -383,12 +388,17 @@ fn handle_os_event(
               .dispatch_queue
               .push_back(super::types::DirEvent::DirChanged {
                 dir: dir_id,
-                item: dir_path,
+                item: dir_path.clone(),
                 safe_time: current_time(),
                 initial: false,
                 kind: super::types::ChangeKind::Change,
               });
+          }
+          engine.recover_unreadable_under(&dir_path);
+          if notify_dir {
             flush_and_dispatch(engine, on_error);
+          } else if let Err(errs) = engine.event_source.flush_plan() {
+            report_external_watch_errors(engine, errs, on_error);
           }
         } else {
           engine.schedule_scan(dir_id, ScanMode::Incremental);
@@ -522,11 +532,13 @@ fn handle_entry_stat_completed(
     {
       engine.sweep_missing_ancestors(&norm);
     }
-  } else if completed.flags.explicit_remove
-    && is_present_dir
-    && let Some(&replaced_dir_id) = engine.dir_by_path.get(&norm)
-  {
-    engine.recover_directory(replaced_dir_id, current_time());
+  } else if is_present_dir {
+    engine.recover_unreadable_under(&norm);
+    if completed.flags.explicit_remove
+      && let Some(&replaced_dir_id) = engine.dir_by_path.get(&norm)
+    {
+      engine.recover_directory(replaced_dir_id, current_time());
+    }
   }
   if recheck {
     engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path, next_flags);
@@ -552,12 +564,57 @@ pub(crate) fn handle_scan_completed(
   {
     return;
   }
+  if matches!(completed.outcome, ScanOutcome::Aborted) {
+    let restart = engine
+      .dirs
+      .get_mut(dir_id)
+      .and_then(|dw| dw.scan.finish(completed.scan_id, !engine.closed));
+    if let Some(restart) = restart {
+      if let Some(dw) = engine.dirs.get(dir_id) {
+        let req = ScanRequest {
+          dir_id,
+          dir_path: dw.path.clone(),
+          scan_id: restart.scan_id,
+          mode: restart.mode,
+          nested_watching: dw.nested_watching,
+          watched_entries: dw.watched_entry_paths(),
+          real_chain: dw.real_chain.clone(),
+        };
+        engine.scan_scheduler.enqueue(req);
+      }
+    } else {
+      engine.event_source.on_scan_finished(dir_id);
+      engine.flush_waiting_watch_dones();
+    }
+    return;
+  }
+  if let Some(restart_mode) = engine
+    .dirs
+    .get(dir_id)
+    .and_then(|dw| dw.scan.restart_mode(completed.mode))
+  {
+    if let Some(dw) = engine.dirs.get_mut(dir_id) {
+      let next_scan_id = dw.scan.begin();
+      let req = ScanRequest {
+        dir_id,
+        dir_path: dw.path.clone(),
+        scan_id: next_scan_id,
+        mode: restart_mode,
+        nested_watching: dw.nested_watching,
+        watched_entries: dw.watched_entry_paths(),
+        real_chain: dw.real_chain.clone(),
+      };
+      engine.scan_scheduler.enqueue(req);
+    }
+    return;
+  }
   let mut events = Vec::new();
   let mut effects = Vec::new();
-  let mut acquired_on_scan = false;
+  let mut recovered_on_scan = false;
   if let Some(dw) = engine.dirs.get_mut(dir_id) {
     let was_exists = dw.exists;
     match completed.outcome {
+      ScanOutcome::Aborted => unreachable!(),
       ScanOutcome::Unreadable { gone } => {
         dw.on_scan_unreadable(completed.mode, gone, &mut events, &mut effects);
       }
@@ -570,15 +627,17 @@ pub(crate) fn handle_scan_completed(
           &mut events,
           &mut effects,
         );
-        if !was_exists && dw.exists && dw.os_watch.is_none() {
-          let os_id = engine.event_source.acquire(dir_id, dw.path.clone());
-          dw.os_watch = Some(os_id);
-          acquired_on_scan = true;
+        if !was_exists && dw.exists {
+          if dw.os_watch.is_none() {
+            let os_id = engine.event_source.acquire(dir_id, dw.path.clone());
+            dw.os_watch = Some(os_id);
+          }
+          recovered_on_scan = true;
         }
       }
     }
   }
-  if acquired_on_scan {
+  if recovered_on_scan {
     engine.maybe_release_parent_guard(dir_id);
   }
   engine.dispatch_queue.extend(events);

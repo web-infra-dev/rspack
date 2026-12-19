@@ -10,7 +10,6 @@ use rspack_util::{
   fx_hash::{FxHashMap, FxHashSet},
   itoa,
 };
-use smallvec::SmallVec;
 use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
   Ast, BindingIdentifier, DeclData, ExportDefaultDeclarationKindData, GetSpan, IdentifierName,
@@ -338,10 +337,10 @@ impl<'a> ConcatenationBindingResolver<'a> {
           };
         }
 
-        let export_id = export_name.first().cloned();
+        let export_id = export_name.first();
         let used_name = exports_info.get_used_name(exports_info_artifact, runtime, &export_name);
 
-        if let Some(export_id) = &export_id
+        if let Some(export_id) = export_id
           && let Some(direct_export) = info.export_map.as_ref().and_then(|map| map.get(export_id))
         {
           return ConcatenationBindingPlan {
@@ -355,7 +354,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
           };
         }
 
-        if let Some(export_id) = &export_id
+        if let Some(export_id) = export_id
           && let Some(raw_export) = info
             .raw_export_map
             .as_ref()
@@ -646,7 +645,7 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
   let mut collected = FixedBitSet::with_capacity(semantic.iter_symbols().count());
   // Reuse storage across top-level rename groups, including declarations shared by linked symbols.
   let mut nodes = Vec::new();
-  let mut non_top_level_seen: FxHashSet<&str> = FxHashSet::default();
+  let mut non_top_level_seen = SsoHashSet::default();
   let top_level_scope = ScopeId::program(ast.source_type());
   for entry in semantic.iter_symbols() {
     if collected.contains(entry.id.index()) {
@@ -669,12 +668,9 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
       }
       continue;
     }
-    let symbols = semantic
-      .linked_symbols(entry.id)
-      .collect::<SmallVec<[_; 1]>>();
     let name = Atom::from(name_str);
     nodes.clear();
-    for &symbol in &symbols {
+    for symbol in semantic.linked_symbols(entry.id) {
       nodes.extend(
         semantic
           .declarations(symbol)
@@ -701,7 +697,6 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
       entry.id,
       ConcatenatedModuleSymbol {
         name,
-        symbols,
         top_level: true,
         references,
       },
