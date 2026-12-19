@@ -794,7 +794,7 @@ impl ESMExportImportedSpecifierDependency {
               name,
               &import_var,
               ids[0].clone(),
-              ValueKey::UsedName(UsedName::Normal(ids)),
+              ValueKey::UsedName(UsedName::Normal(ids.into())),
             );
             let is_async =
               ModuleGraph::is_async(&compilation.async_modules_artifact, &module_identifier);

@@ -242,7 +242,7 @@ impl DependencyTemplate for CommonJsExportsDependencyTemplate {
       .exports_info_artifact
       .get_exports_info_data(&module.identifier());
     let used = if is_worker_entry {
-      Some(UsedName::Normal(dep.names.clone()))
+      Some(UsedName::Normal(dep.names.as_slice().into()))
     } else {
       exports_info.get_used_name(&compilation.exports_info_artifact, *runtime, &dep.names)
     };

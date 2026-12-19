@@ -18,6 +18,7 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
+use rspack_util::concat_string;
 
 use crate::Atom;
 
@@ -162,14 +163,12 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
   );
   // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/dependencies/HarmonyImportDependency.js#L282-L285
   let module_key = target_module.map_or(module_dependency.request(), |m| m.identifier().as_str());
-  let key = format!(
-    "{}ESM import {module_key}",
-    match phase {
-      ImportPhase::Evaluation => "",
-      ImportPhase::Source => "",
-      ImportPhase::Defer => "deferred ",
-    }
-  );
+  let prefix = if phase.is_defer() {
+    "deferred ESM import "
+  } else {
+    "ESM import "
+  };
+  let key = concat_string!(prefix, module_key);
 
   if let Some(imports) = emitted_imports
     && let Some(target) = target_module

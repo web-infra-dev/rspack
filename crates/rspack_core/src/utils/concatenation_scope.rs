@@ -9,6 +9,7 @@ use rspack_collections::IdentifierIndexMap;
 use rspack_intern::Atom;
 use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify_str_array};
 use rustc_hash::FxHashMap as HashMap;
+use smallvec::SmallVec;
 
 use crate::{
   ModuleIdentifier,
@@ -32,14 +33,15 @@ fn hex_encode(input: &str) -> String {
 }
 
 #[inline]
-fn hex_decode(input: &str) -> Option<Vec<u8>> {
-  let input = input.as_bytes();
-  if input.len() & 1 != 0 {
+fn hex_decode(input: &str) -> Option<SmallVec<[u8; 64]>> {
+  let (pairs, remainder) = input.as_bytes().as_chunks::<2>();
+  if !remainder.is_empty() {
     return None;
   }
-  let mut output = Vec::with_capacity(input.len() / 2);
-  for pair in input.chunks_exact(2) {
-    output.push((hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?);
+  // Keep short export paths on the stack and allocate only for longer paths.
+  let mut output = SmallVec::from_elem(0, pairs.len());
+  for (byte, &[high, low]) in output.iter_mut().zip(pairs) {
+    *byte = (hex_nibble(high)? << 4) | hex_nibble(low)?;
   }
   Some(output)
 }

@@ -1,10 +1,12 @@
 use std::borrow::Cow;
 
-use concat_string::concat_string;
 use memchr::memchr_iter;
 use rspack_paths::Utf8Path;
 use rspack_sources::SourceMap;
-use rspack_util::identifier::{make_paths_relative, push_absolute_to_request};
+use rspack_util::{
+  concat_string,
+  identifier::{make_paths_relative, push_absolute_to_request},
+};
 use swc_core::ecma::utils::is_valid_prop_ident;
 
 use crate::BoxLoader;
@@ -127,7 +129,7 @@ const fn ident_safe_table<const FIRST: bool>() -> [bool; 256] {
     let b = i as u8;
     table[i] = matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'$')
       || (FIRST && b == b'_')
-      || (!FIRST && matches!(b, b'0'..=b'9'));
+      || (!FIRST && b.is_ascii_digit());
     i += 1;
   }
   table

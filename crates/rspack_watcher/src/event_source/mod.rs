@@ -1,6 +1,6 @@
 pub(crate) mod native;
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use rspack_paths::{InternedPath, InternedPathSet};
 
@@ -34,7 +34,6 @@ pub(crate) trait WatchEventSource: Send {
 }
 
 pub(crate) type SharedEventSource = Arc<Mutex<Box<dyn WatchEventSource>>>;
-pub(crate) type WeakEventSource = Weak<Mutex<Box<dyn WatchEventSource>>>;
 
 impl crate::scan::DirWatchHook for std::sync::Mutex<Box<dyn WatchEventSource>> {
   fn watch_external(&self, dirs: &[InternedPath]) {

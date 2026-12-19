@@ -1,4 +1,4 @@
-use std::collections::{VecDeque, hash_map::Entry};
+use std::collections::hash_map::Entry;
 
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rustc_hash::FxHashMap;
@@ -58,10 +58,10 @@ impl ModuleTracker {
   /// recursively checks the status of all unfinished parent modules of this module.
   /// Call this method when a module and its submodules are built.
   fn finish_module(&mut self, context: &mut TaskContext, mid: ModuleIdentifier) -> Vec<BoxTask> {
-    let mut queue = VecDeque::from(vec![mid]);
+    let mut current = Some(mid);
     let mut ready_tasks = vec![];
     let module_graph = context.artifact.get_module_graph();
-    while let Some(module_identifier) = queue.pop_front() {
+    while let Some(module_identifier) = current.take() {
       tracing::debug!("finish build module {:?}", module_identifier);
       let count = self.unfinished_module.remove(&module_identifier);
       debug_assert_eq!(count, Some(0));
@@ -91,7 +91,7 @@ impl ModuleTracker {
           if let Some(count) = self.unfinished_module.get_mut(mid) {
             *count -= 1;
             if count == &0 {
-              queue.push_back(*mid);
+              current = Some(*mid);
             }
           }
         }
