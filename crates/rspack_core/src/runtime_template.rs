@@ -1,7 +1,7 @@
 use std::{
   borrow::Cow,
   fmt::{Debug, Write},
-  sync::{Arc, LazyLock, Mutex},
+  sync::{Arc, LazyLock, Mutex, OnceLock},
 };
 
 use cow_utils::CowUtils;
@@ -176,9 +176,19 @@ impl RuntimeTemplateRenderMode {
 #[derive(Debug)]
 struct RuntimeGlobalsRenderMap {
   runtime_values: FxHashMap<RuntimeGlobals, Arc<str>>,
+  template_defaults: OnceLock<FxHashMap<&'static str, Value>>,
 }
 
 impl RuntimeGlobalsRenderMap {
+  fn template_defaults(&self) -> &FxHashMap<&'static str, Value> {
+    self.template_defaults.get_or_init(|| {
+      RuntimeGlobals::all()
+        .iter_names()
+        .map(|(name, global)| (name, Value::String(self.get(&global).to_string())))
+        .collect()
+    })
+  }
+
   fn get(&self, runtime_globals: &RuntimeGlobals) -> &Arc<str> {
     self
       .runtime_values
@@ -505,7 +515,10 @@ fn runtime_globals_to_render_map(render_mode: RuntimeGlobalsRenderMode) -> Runti
 
   runtime_values.shrink_to_fit();
 
-  RuntimeGlobalsRenderMap { runtime_values }
+  RuntimeGlobalsRenderMap {
+    runtime_values,
+    template_defaults: OnceLock::new(),
+  }
 }
 
 fn to_cow<'a>(val: &'a Operand, runtime_globals: &RuntimeGlobalsRenderMap) -> Cow<'a, str> {
@@ -2156,31 +2169,11 @@ impl RuntimeCodeTemplate {
     key: &str,
     params: Option<serde_json::Value>,
   ) -> Result<String, Error> {
-    let mut render_params = Value::Object(Default::default());
-
-    render_params
-      .as_object_mut()
-      .unwrap_or_else(|| unreachable!())
-      .extend(RuntimeGlobals::all().iter_names().map(|(name, value)| {
-        (
-          name.to_string(),
-          Value::String(self.runtime_globals.render(&value).to_string()),
-        )
-      }));
-
-    if let Some(params) = params {
-      match params {
-        Value::Object(params) => {
-          for (k, v) in params {
-            render_params
-              .as_object_mut()
-              .unwrap_or_else(|| unreachable!())
-              .insert(k, v);
-          }
-        }
-        _ => panic!("Should receive a map value"),
-      }
-    }
+    let render_params = match params {
+      Some(params @ Value::Object(_)) => params,
+      None => Value::Object(Default::default()),
+      _ => panic!("Should receive a map value"),
+    };
 
     let dojang = self
       .dojang
@@ -2189,7 +2182,7 @@ impl RuntimeCodeTemplate {
     if let Some((executer, file_content)) = dojang.templates.get(key) {
       executer
         .render(
-          &mut Context::new(render_params),
+          &mut Context::with_defaults(render_params, self.runtime_globals.template_defaults()),
           &dojang.templates,
           &dojang.functions,
           file_content,
