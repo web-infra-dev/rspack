@@ -104,20 +104,8 @@ impl DependencyTemplate for ModuleArgumentDependencyTemplate {
         _ => {}
       };
 
-      match (module_argument, id.as_str()) {
-        ("module", "id") => {
-          source.replace_static(dep.range.start, dep.range.end, "module.id", None)
-        }
-        ("module", "loaded") => {
-          source.replace_static(dep.range.start, dep.range.end, "module.loaded", None)
-        }
-        _ => source.replace(
-          dep.range.start,
-          dep.range.end,
-          concat_string!(module_argument, ".", id),
-          None,
-        ),
-      }
+      let content = concat_string!(module_argument, ".", id);
+      source.replace(dep.range.start, dep.range.end, content, None);
     } else {
       source.replace_static(dep.range.start, dep.range.end, module_argument, None);
     }
