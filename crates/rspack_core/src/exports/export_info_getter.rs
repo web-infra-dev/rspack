@@ -3,9 +3,10 @@ use std::borrow::Cow;
 use itertools::Itertools;
 use rspack_intern::Atom;
 use rustc_hash::FxHashMap as HashMap;
+use smol_str::SmolStr;
 
 use super::{ExportInfoData, ExportInfoTargetValue, ExportProvided, UsageState, UsedNameItem};
-use crate::{CanInlineUse, DependencyId, RuntimeSpec};
+use crate::{CanInlineUse, DependencyId, RuntimeNames, RuntimeSpec};
 
 impl ExportInfoData {
   pub fn get_used_name(
@@ -21,9 +22,7 @@ impl ExportInfoData {
       } else {
         let used_in_runtime = self.used_in_runtime()?;
         if let Some(runtime) = runtime
-          && runtime
-            .iter()
-            .all(|item| !used_in_runtime.contains_key(item))
+          && runtime.ids().all(|id| !used_in_runtime.contains_key(&id))
         {
           return None;
         }
@@ -53,7 +52,7 @@ impl ExportInfoData {
       return !used_in_runtime.is_empty();
     };
 
-    runtime.iter().any(|r| used_in_runtime.contains_key(r))
+    runtime.ids().any(|id| used_in_runtime.contains_key(&id))
   }
 
   pub fn get_used(&self, runtime: Option<&RuntimeSpec>) -> UsageState {
@@ -70,8 +69,8 @@ impl ExportInfoData {
         let runtime_len = runtime.len();
 
         if runtime_len <= used_len {
-          for item in runtime.iter() {
-            let Some(usage) = used_in_runtime.get(item) else {
+          for id in runtime.ids() {
+            let Some(usage) = used_in_runtime.get(&id) else {
               continue;
             };
             if *usage == UsageState::Used {
@@ -81,7 +80,7 @@ impl ExportInfoData {
           }
         } else {
           for (rt, usage) in used_in_runtime.iter() {
-            if !runtime.contains(rt) {
+            if !runtime.contains_id(*rt) {
               continue;
             }
             if *usage == UsageState::Used {
@@ -143,7 +142,7 @@ impl ExportInfoData {
     .into()
   }
 
-  pub fn get_used_info(&self) -> Cow<'_, str> {
+  pub fn get_used_info(&self, runtime_names: &RuntimeNames) -> Cow<'_, str> {
     if let Some(global_used) = self.global_used() {
       return match global_used {
         UsageState::Unused => "unused".into(),
@@ -153,16 +152,27 @@ impl ExportInfoData {
         UsageState::OnlyPropertiesUsed => "only properties used".into(),
       };
     } else if let Some(used_in_runtime) = self.used_in_runtime() {
-      let mut map = HashMap::default();
+      let mut buckets: [Vec<SmolStr>; 5] = std::array::from_fn(|_| Vec::new());
+      runtime_names.for_each_sorted_name(|runtime, name| {
+        if let Some(&used) = used_in_runtime.get(&runtime) {
+          buckets[used as usize].push(SmolStr::new(name));
+        }
+      });
+      debug_assert!(buckets.iter().all(|names| names.is_sorted()));
 
-      for (runtime, used) in used_in_runtime.iter() {
-        let list = map.entry(*used).or_insert(vec![]);
-        list.push(runtime);
-      }
-
-      let specific_info: Vec<String> = map
-        .iter()
-        .map(|(used, runtimes)| match used {
+      let mut specific_info = Vec::new();
+      for used in [
+        UsageState::Unused,
+        UsageState::OnlyPropertiesUsed,
+        UsageState::NoInfo,
+        UsageState::Unknown,
+        UsageState::Used,
+      ] {
+        let runtimes = &buckets[used as usize];
+        if runtimes.is_empty() {
+          continue;
+        }
+        specific_info.push(match used {
           UsageState::NoInfo => format!("no usage info in {}", runtimes.iter().join(", ")),
           UsageState::Unknown => format!(
             "maybe used in {} (runtime-defined)",
@@ -176,8 +186,8 @@ impl ExportInfoData {
             // https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/ExportsInfo.js#L1470-L1481
             unreachable!()
           }
-        })
-        .collect();
+        });
+      }
 
       if !specific_info.is_empty() {
         return specific_info.join("; ").into();

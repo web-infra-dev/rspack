@@ -18,7 +18,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::{
   ConcatenationEntry, ConnectionState, DependencyId, ExportInfo, ExportsType, ModuleIdentifier,
-  RuntimeKey,
+  TinyBitSet,
 };
 pub type ModuleGraphCacheArtifact = Arc<ModuleGraphCacheArtifactInner>;
 
@@ -192,9 +192,9 @@ impl ModuleGraphCacheArtifactInner {
 pub(super) mod module_graph_hash {
   use rspack_util::fx_hash::FxDashMap;
 
-  use crate::{ModuleIdentifier, RuntimeKey};
+  use crate::{ModuleIdentifier, TinyBitSet};
 
-  pub type ModuleGraphHashCacheKey = (ModuleIdentifier, Option<RuntimeKey>);
+  pub type ModuleGraphHashCacheKey = (ModuleIdentifier, Option<TinyBitSet>);
 
   #[derive(Debug, Default)]
   pub struct ModuleGraphHashCache {
@@ -221,7 +221,7 @@ pub(super) mod concatenated_module_entries {
   use super::*;
   use crate::ModuleIdentifier;
 
-  pub type ConcatenatedModuleEntriesCacheKey = (ModuleIdentifier, Option<RuntimeKey>);
+  pub type ConcatenatedModuleEntriesCacheKey = (ModuleIdentifier, Option<TinyBitSet>);
 
   #[derive(Debug, Default)]
   pub struct ConcatenatedModuleEntriesCache {
@@ -310,7 +310,7 @@ pub(super) mod get_exports_type {
 pub(super) mod get_mode {
   use super::*;
 
-  pub type GetModeCacheKey = (DependencyId, Option<RuntimeKey>);
+  pub type GetModeCacheKey = (DependencyId, Option<TinyBitSet>);
 
   #[derive(Debug, Default)]
   pub struct GetModeCache {

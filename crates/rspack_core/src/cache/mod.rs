@@ -28,7 +28,8 @@ pub use cache_entry::{
 pub use cache_facade::{CacheFacade, ItemCacheFacade, MultiItemCache};
 pub use cache_key::CacheKey;
 pub use cache_value::CacheValue;
-pub use codec::CacheCodec;
+pub(crate) use codec::runtime_names_of;
+pub use codec::{CacheCodec, CacheCodecContext};
 pub use etag::Etag;
 pub use file_cache_strategy::FileCacheStrategy;
 pub use idle_file_cache::IdleFileCache;
@@ -42,7 +43,7 @@ pub use snapshot::{FileSystemInfo, Snapshot, SnapshotValidationResult};
 pub use statistics::{CacheCounters, CacheInfo, CacheRecord};
 pub use storage::{Cache, CompilerCache};
 
-use crate::{CompilerOptions, InfrastructureLogSink, InfrastructureLogger};
+use crate::{CompilerOptions, InfrastructureLogSink, InfrastructureLogger, RuntimeNames};
 
 /// Creates cache storage independently of a compiler's namespace.
 pub fn create_cache(
@@ -54,22 +55,31 @@ pub fn create_cache(
     "rspack.cache",
     infrastructure_log_sink,
   ));
+  let runtime_names = Arc::new(RuntimeNames::default());
   let options = match &compiler_options.cache {
     crate::CacheOptions::Disabled => {
-      return Cache::new_disabled(logger);
+      return Cache::new(None, None, logger, runtime_names);
     }
     crate::CacheOptions::Memory { max_generations } => {
-      return Cache::new(Some(MemoryCache::new(*max_generations)), None, logger);
+      return Cache::new(
+        Some(MemoryCache::new(*max_generations)),
+        None,
+        logger,
+        runtime_names,
+      );
     }
     crate::CacheOptions::Persistent(options) => options,
   };
 
   let memory_cache = options.max_memory_generations.map(MemoryCache::new);
   if !IdleFileCache::SUPPORTED {
-    return Cache::new(memory_cache, None, logger);
+    return Cache::new(memory_cache, None, logger, runtime_names);
   }
 
-  let codec = Arc::new(CacheCodec::new(None));
+  let codec = Arc::new(CacheCodec::new(
+    None,
+    CacheCodecContext::new(runtime_names.clone()),
+  ));
   let file_system_info = FileSystemInfo::new(
     input_filesystem,
     logger.get_child("rspack.FileSystemInfo"),
@@ -104,5 +114,5 @@ pub fn create_cache(
     None,
     None,
   );
-  Cache::new(memory_cache, Some(idle_file_cache), logger)
+  Cache::new(memory_cache, Some(idle_file_cache), logger, runtime_names)
 }

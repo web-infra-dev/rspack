@@ -17,7 +17,6 @@ use crate::{
   AsyncDependenciesBlockIdentifier, ChunkByUkey, ChunkGraph, ChunkGroup, ChunkGroupByUkey,
   ChunkGroupUkey, ChunkUkey, Compilation, ExternalModule, Module, ModuleGraph, ModuleIdentifier,
   ModuleIdsArtifact, RuntimeGlobals, RuntimeSpec, RuntimeSpecMap, RuntimeSpecSet, for_each_runtime,
-  get_runtime_key,
 };
 
 pub type ModuleIdMap<V> =
@@ -391,18 +390,25 @@ impl ChunkGraph {
         if runtime.is_none_or(|runtime| runtime.len() == 1) {
           active_state.hash(&mut hasher);
         } else {
+          let mut hash_connection_state = |runtime: Option<&RuntimeSpec>| {
+            let active_state = connection.active_state(
+              mg,
+              runtime,
+              mg_cache,
+              side_effects_state_artifact,
+              &compilation.exports_info_artifact,
+            );
+            active_state.hash(&mut hasher);
+          };
+          let runtime_names = runtime.and_then(|runtime| runtime.runtime_names().cloned());
           for_each_runtime(
             runtime,
-            |runtime| {
-              let runtime = runtime.map(|r| RuntimeSpec::from_iter([*r]));
-              let active_state = connection.active_state(
-                mg,
-                runtime.as_ref(),
-                mg_cache,
-                side_effects_state_artifact,
-                &compilation.exports_info_artifact,
-              );
-              active_state.hash(&mut hasher);
+            |id| {
+              let runtime = match (id, runtime_names.as_ref()) {
+                (Some(id), Some(runtime_names)) => Some(RuntimeSpec::from_id(runtime_names, id)),
+                _ => None,
+              };
+              hash_connection_state(runtime.as_ref());
             },
             true,
           );
@@ -442,10 +448,7 @@ impl ChunkGraph {
     compilation
       .module_graph_cache_artifact
       .cached_module_graph_hash(
-        (
-          module.identifier(),
-          runtime.map(|r| get_runtime_key(r).clone()),
-        ),
+        (module.identifier(), runtime.map(|r| r.bits().clone())),
         || {
           let mut hasher = FxHasher::default();
           let module_identifier = module.identifier();

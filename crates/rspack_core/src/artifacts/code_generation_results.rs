@@ -10,11 +10,12 @@ use rspack_intern::{Atom, AtomSet};
 use rspack_sources::BoxSource;
 use rspack_util::ext::{AsAny, IntoAny};
 use rustc_hash::FxHashMap as HashMap;
+use smol_str::SmolStr;
 
 use crate::{
   ArchivedCodeGenerationDataConcatenationScopeOutput, ArtifactExt, AssetInfo, BindingCell,
   ChunkInitFragments, CodeGenerationDataConcatenationScopeOutput, ConcatenationScope,
-  ModuleIdentifier, RuntimeGlobals, RuntimeSpec, RuntimeSpecMap, SourceType,
+  ModuleIdentifier, RuntimeGlobals, RuntimeNames, RuntimeSpec, RuntimeSpecMap, SourceType,
   incremental::IncrementalPasses,
 };
 
@@ -383,6 +384,9 @@ impl CodeGenerationResultBuilder {
 #[derive(Debug, Default)]
 pub struct CodeGenerationResults {
   map: IdentifierMap<RuntimeSpecMap<BindingCell<CodeGenerationResult>>>,
+  /// The runtime names the stored runtimes belong to, kept so lookups that only
+  /// have the results can still resolve a runtime name.
+  runtime_names: Option<Arc<RuntimeNames>>,
 }
 
 impl ArtifactExt for CodeGenerationResults {
@@ -390,6 +394,13 @@ impl ArtifactExt for CodeGenerationResults {
 }
 
 impl CodeGenerationResults {
+  pub fn new(runtime_names: Arc<RuntimeNames>) -> Self {
+    Self {
+      map: Default::default(),
+      runtime_names: Some(runtime_names),
+    }
+  }
+
   pub fn is_empty(&self) -> bool {
     self.map.is_empty()
   }
@@ -512,6 +523,11 @@ impl CodeGenerationResults {
   pub fn inner(&self) -> &IdentifierMap<RuntimeSpecMap<BindingCell<CodeGenerationResult>>> {
     &self.map
   }
+
+  /// The runtime names the stored runtimes belong to.
+  pub fn runtime_names(&self) -> Option<&Arc<RuntimeNames>> {
+    self.runtime_names.as_ref()
+  }
 }
 
 #[derive(Debug)]
@@ -520,5 +536,7 @@ pub struct CodeGenerationJob {
   pub hash: RspackHashDigest,
   pub runtime: RuntimeSpec,
   pub runtimes: Vec<RuntimeSpec>,
+  /// The identity keys of `runtimes`, computed once when the job is created.
+  pub runtime_keys: Vec<SmolStr>,
   pub scope: Option<ConcatenationScope>,
 }

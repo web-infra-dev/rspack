@@ -109,9 +109,9 @@ fn is_module_unchanged(compilation: &Compilation, chunk: &Chunk, module: ModuleI
     .iter()
     .filter(|(id, _)| {
       records.chunks.get(*id).is_some_and(|(runtimes, _)| {
-        runtimes
-          .iter()
-          .any(|runtime| records.runtimes.contains(runtime) && chunk.runtime().contains(runtime))
+        runtimes.iter().any(|runtime| {
+          records.runtimes.contains(runtime.as_str()) && chunk.runtime().contains(runtime.as_str())
+        })
       })
     })
     .peekable();
@@ -302,7 +302,7 @@ async fn generate_hot_update(
 
   let mut hot_update_main_content_by_runtime = all_old_runtime
     .iter()
-    .map(|&runtime| (runtime, HotUpdateContent::default()))
+    .map(|runtime| (runtime, HotUpdateContent::default()))
     .collect::<HashMap<_, HotUpdateContent>>();
 
   if hot_update_main_content_by_runtime.is_empty() {
@@ -427,17 +427,17 @@ async fn generate_hot_update(
         changed_runtimes.extend(chunk.runtime());
       }
       if let Some(removed) = removed_chunk_modules.get(&module) {
-        changed_runtimes.extend(&chunk.runtime().intersection(removed).copied().collect());
+        changed_runtimes.extend(&chunk.runtime().intersect(removed));
       }
     }
     for runtime in changed_runtimes.iter() {
-      let Some(content) = hot_update_main_content_by_runtime.get_mut(runtime) else {
+      let Some(content) = hot_update_main_content_by_runtime.get_mut(&runtime) else {
         continue;
       };
       let chunks = owners
         .iter()
         .map(|key| graph.chunk_by_ukey.expect_get(key))
-        .filter(|chunk| chunk.runtime().contains(runtime))
+        .filter(|chunk| chunk.runtime().contains(runtime.as_str()))
         .collect::<Vec<_>>();
       // This runtime's surviving bootstrap chunk is necessarily installed.
       // Its ordinary update already covers the module, without extra metadata.
@@ -445,7 +445,7 @@ async fn generate_hot_update(
         chunk.has_runtime(&graph.chunk_group_by_ukey)
           && old_chunks
             .get(chunk.expect_id())
-            .is_some_and(|(runtimes, _)| runtimes.contains(runtime))
+            .is_some_and(|(runtimes, _)| runtimes.contains(runtime.as_str()))
       }) {
         continue;
       }
@@ -474,10 +474,10 @@ async fn generate_hot_update(
           .chunk_by_ukey
           .expect_get(&current_chunk_ukeys[sibling_id]);
         for runtime in chunk.runtime().iter() {
-          if !sibling.runtime().contains(runtime) {
+          if !sibling.runtime().contains(runtime.as_str()) {
             continue;
           }
-          if let Some(content) = hot_update_main_content_by_runtime.get_mut(runtime) {
+          if let Some(content) = hot_update_main_content_by_runtime.get_mut(&runtime) {
             content
               .load
               .entry(chunk_id.clone())
@@ -512,7 +512,9 @@ async fn generate_hot_update(
         continue;
       }
       for runtime in removed.iter() {
-        let spec = [*runtime].into_iter().collect::<RuntimeSpec>();
+        let Some(spec) = RuntimeSpec::lookup_name(&compilation.runtime_names, &runtime) else {
+          continue;
+        };
         if !connection.is_target_active(
           module_graph,
           Some(&spec),
@@ -524,21 +526,21 @@ async fn generate_hot_update(
         ) {
           continue;
         }
-        let Some(content) = hot_update_main_content_by_runtime.get_mut(runtime) else {
+        let Some(content) = hot_update_main_content_by_runtime.get_mut(&runtime) else {
           continue;
         };
         let owners = owners
           .iter()
           .map(|key| graph.chunk_by_ukey.expect_get(key))
-          .filter(|chunk| chunk.runtime().contains(runtime))
+          .filter(|chunk| chunk.runtime().contains(runtime.as_str()))
           .collect::<Vec<_>>();
         for key in graph.chunk_graph.get_module_chunks(parent) {
           let importer = graph.chunk_by_ukey.expect_get(key);
           let importer_id = importer.expect_id();
-          if !importer.runtime().contains(runtime)
+          if !importer.runtime().contains(runtime.as_str())
             || !old_chunks
               .get(importer_id)
-              .is_some_and(|(runtimes, _)| runtimes.contains(runtime))
+              .is_some_and(|(runtimes, _)| runtimes.contains(runtime.as_str()))
           {
             continue;
           }
@@ -617,11 +619,7 @@ async fn generate_hot_update(
     });
 
     if let Some(current_chunk) = current_chunk {
-      new_runtime = current_chunk
-        .runtime()
-        .intersection(all_old_runtime)
-        .copied()
-        .collect();
+      new_runtime = current_chunk.runtime().intersect(all_old_runtime);
 
       if new_runtime.is_empty() {
         continue;
@@ -672,7 +670,7 @@ async fn generate_hot_update(
     );
 
     for removed in removed_from_runtime.iter() {
-      if let Some(info) = hot_update_main_content_by_runtime.get_mut(removed) {
+      if let Some(info) = hot_update_main_content_by_runtime.get_mut(&removed) {
         info.removed_chunk_ids.insert(chunk_id.clone());
         if old_css_hashes.is_some_and(|hashes| hashes.css.is_some()) {
           info.css_removed_chunk_ids.insert(chunk_id.clone());
@@ -687,7 +685,7 @@ async fn generate_hot_update(
     // holding only extracted css has no js update when its stylesheet changes.
     if current_chunk.is_some() {
       for runtime in new_runtime.iter() {
-        if let Some(info) = hot_update_main_content_by_runtime.get_mut(runtime) {
+        if let Some(info) = hot_update_main_content_by_runtime.get_mut(&runtime) {
           if css_update == CssUpdate::Removed {
             info.css_removed_chunk_ids.insert(chunk_id.clone());
           }
@@ -739,8 +737,10 @@ async fn generate_hot_update(
         }
       }
       for removed in removed_from_runtime.iter() {
-        if !runtimes.values().any(|runtime| runtime.contains(removed))
-          && let Some(content) = hot_update_main_content_by_runtime.get_mut(removed)
+        if !runtimes
+          .values()
+          .any(|runtime| runtime.contains(removed.as_str()))
+          && let Some(content) = hot_update_main_content_by_runtime.get_mut(&removed)
         {
           content.removed_modules.insert(old_module_id.clone());
         }
@@ -924,7 +924,7 @@ async fn generate_hot_update(
 
       if !full {
         new_runtime.iter().for_each(|runtime| {
-          if let Some(info) = hot_update_main_content_by_runtime.get_mut(runtime) {
+          if let Some(info) = hot_update_main_content_by_runtime.get_mut(&runtime) {
             info.updated_chunk_ids.insert(chunk_id.clone());
           }
         });
@@ -948,7 +948,7 @@ async fn generate_hot_update(
     let filename = compilation
       .get_path(
         &compilation.options.output.hot_update_main_filename,
-        PathData::default().runtime(&runtime).hash_optional(
+        PathData::default().runtime(runtime.as_str()).hash_optional(
           old_hash
             .as_ref()
             .map(|hash| hash.rendered(compilation.options.output.hash_digest_length)),

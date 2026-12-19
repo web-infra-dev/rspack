@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, fmt::Write, iter::once, sync::atomic::AtomicU32};
+use std::{collections::VecDeque, fmt::Write, sync::atomic::AtomicU32};
 
 use itertools::Itertools;
 use rspack_collections::{Identifier, IdentifierSet};
@@ -308,7 +308,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
       let name = name.to_string();
       chunk.set_id(name);
     }
-    let runtime: RuntimeSpec = once("build time".into()).collect();
+    let runtime: RuntimeSpec = RuntimeSpec::from_name(&compilation.runtime_names, "build time");
 
     chunk.set_runtime(runtime.clone());
 

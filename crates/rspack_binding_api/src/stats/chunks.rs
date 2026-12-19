@@ -66,7 +66,7 @@ pub struct JsStatsChunk<'a> {
   pub siblings: Option<Vec<JsStatsChunkId<'a>>>,
   #[napi(ts_type = "Record<string, Array<string | number>>")]
   pub children_by_order: HashMap<String, Vec<JsStatsChunkId<'a>>>,
-  pub runtime: Vec<&'a str>,
+  pub runtime: Vec<String>,
   pub reason: Option<&'a str>,
   pub rendered: bool,
   #[napi(ts_type = "Record<string, number>")]
@@ -85,7 +85,7 @@ impl<'a> JsStatsChunk<'a> {
       .chunk
       .runtime()
       .iter()
-      .map(|r| r.as_ref())
+      .map(|r| r.to_string())
       .collect::<Vec<_>>();
     runtime.sort_unstable();
 

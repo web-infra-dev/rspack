@@ -43,8 +43,8 @@ use crate::{
   ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule, Resolve, RuntimeCondition,
   RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState,
   UsedName, UsedNameItem, analyze_module_scope, escape_identifier, fast_set, filter_runtime,
-  get_runtime_key, merge_runtime_condition, merge_runtime_condition_non_false, module_update_hash,
-  property_access, property_name, render_make_deferred_namespace_mode_from_exports_type,
+  merge_runtime_condition, merge_runtime_condition_non_false, module_update_hash, property_access,
+  property_name, render_make_deferred_namespace_mode_from_exports_type,
   reserved_names::RESERVED_NAMES_ATOM_SET,
   subtract_runtime_condition, to_normal_comment,
   utils::{SourceSizeCache, SourceSizeCacheSerde},
@@ -854,12 +854,7 @@ impl Module for ConcatenatedModule {
     let runtime = if let Some(self_runtime) = &self.runtime
       && let Some(runtime) = runtime
     {
-      Some(Cow::Owned(
-        runtime
-          .intersection(self_runtime)
-          .copied()
-          .collect::<RuntimeSpec>(),
-      ))
+      Some(Cow::Owned(runtime.intersect(self_runtime)))
     } else {
       runtime.map(Cow::Borrowed)
     };
@@ -1687,12 +1682,7 @@ impl Module for ConcatenatedModule {
     let runtime = if let Some(self_runtime) = &self.runtime
       && let Some(generation_runtime) = generation_runtime
     {
-      Some(Cow::Owned(
-        generation_runtime
-          .intersection(self_runtime)
-          .copied()
-          .collect::<RuntimeSpec>(),
-      ))
+      Some(Cow::Owned(generation_runtime.intersect(self_runtime)))
     } else {
       generation_runtime.map(Cow::Borrowed)
     };
@@ -1874,7 +1864,7 @@ impl ConcatenatedModule {
       exports_info_artifact,
     };
     mg_cache.cached_concatenated_module_entries(
-      (self.id, runtime.map(|r| get_runtime_key(r).clone())),
+      (self.id, runtime.map(|r| r.bits().clone())),
       || {
         let root_module = self.root_module_ctxt.id;
         let module_set: IdentifierIndexSet = self.modules.iter().map(|item| item.id).collect();

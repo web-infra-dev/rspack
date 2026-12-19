@@ -33,12 +33,12 @@ pub struct StatsReasonViewRequest<'a> {
 }
 
 impl StatsReasonViewRequest<'_> {
-  // RuntimeSpec's joined key can collide (e.g. "a_b" and {"a", "b"}).
-  // Compare actual members without cloning or sorting a set per chunk.
+  // Both sides come from the same compilation: comparing the canonical bitmap
+  // (and its runtime name table) is enough, without sorting or lookups.
   pub(super) fn matches(&self, other: Option<&RuntimeSpec>) -> bool {
     match (self.runtime, other) {
       (None, None) => true,
-      (Some(a), Some(b)) => a.len() == b.len() && a.iter().all(|name| b.contains(name)),
+      (Some(a), Some(b)) => a == b,
       _ => false,
     }
   }

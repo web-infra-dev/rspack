@@ -41,9 +41,7 @@ impl RuntimeModule for RuntimeIdRuntimeModule {
     if runtime.len() > 1 {
       panic!("RuntimeIdRuntimeModule must be in a single runtime");
     }
-    let id = graph
-      .chunk_graph
-      .get_runtime_id(runtime.iter().next().expect("At least one runtime"));
+    let id = graph.chunk_graph.get_runtime_id(runtime.as_str());
     context
       .runtime_template
       .render(self.id(), Some(serde_json::json!({ "_runtime_id": id })))

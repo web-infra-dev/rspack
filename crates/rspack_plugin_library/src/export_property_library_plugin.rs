@@ -126,7 +126,12 @@ async fn finish_modules(
       options,
       ..
     } = entry;
-    let runtime = get_entry_runtime(entry_name, options, &compilation.entries);
+    let runtime = get_entry_runtime(
+      &compilation.runtime_names,
+      entry_name,
+      options,
+      &compilation.entries,
+    );
     let library_options = options
       .library
       .as_ref()
