@@ -669,7 +669,7 @@ fn merge_referenced_exports(
 }
 
 fn collect_active_dependencies(
-  block_id: ModuleOrAsyncDependenciesBlock,
+  mut block_id: ModuleOrAsyncDependenciesBlock,
   runtime: &SharedRuntimeSpec,
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
@@ -680,9 +680,8 @@ fn collect_active_dependencies(
   let mut q = vec![];
   let mut queue = VecDeque::new();
   let mut dependencies = vec![];
-  queue.push_back(block_id);
   let runtime_spec = runtime.as_deref();
-  while let Some(block_id) = queue.pop_front() {
+  loop {
     let (blocks, block_dependencies) = match block_id {
       ModuleOrAsyncDependenciesBlock::Module(module) => {
         let block = module_graph
@@ -742,6 +741,10 @@ fn collect_active_dependencies(
         ));
       }
     }
+    let Some(next) = queue.pop_front() else {
+      break;
+    };
+    block_id = next;
   }
 
   (dependencies, q)
