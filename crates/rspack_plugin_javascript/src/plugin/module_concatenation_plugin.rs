@@ -1502,7 +1502,6 @@ impl ModuleConcatenationPlugin {
         };
         match result {
           Some(problem) => {
-            failure_cache.insert(imp, problem.clone());
             current_configuration.add_warning(imp, problem);
           }
           _ => {
