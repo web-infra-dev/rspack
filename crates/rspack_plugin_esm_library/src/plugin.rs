@@ -27,6 +27,7 @@ use rspack_plugin_javascript::{
   dependency::{
     CommonJsExportRequireDependencyTemplate, CommonJsFullRequireDependencyTemplate,
     CommonJsRequireDependencyTemplate, ImportDependencyTemplate, RequireHeaderDependencyTemplate,
+    is_static_url_target,
   },
   parser_and_generator::JavaScriptParserAndGenerator,
 };
@@ -142,16 +143,18 @@ impl EsmLibraryPlugin {
         .map(|conn| module_graph.dependency_by_id(&conn.dependency_id))
         .any(|dep| {
           !is_esm_dep_like(dep)
-            && !matches!(
-              (dep.dependency_type(), dep.url_mode()),
-              (
-                DependencyType::Entry | DependencyType::DynamicImport | DependencyType::NewWorker,
-                _
-              ) | (
-                DependencyType::NewUrl,
-                Some(JavascriptParserUrl::NewUrlRelative)
-              )
-            )
+            && !match dep.dependency_type() {
+              DependencyType::Entry | DependencyType::DynamicImport | DependencyType::NewWorker => {
+                true
+              }
+              // A static `new URL()` reads only the emitted file name. Any other
+              // `new-url-relative` target is read from the module registry.
+              DependencyType::NewUrl => {
+                matches!(dep.url_mode(), Some(JavascriptParserUrl::NewUrlRelative))
+                  && is_static_url_target(module.as_ref())
+              }
+              _ => false,
+            }
         })
       {
         logger.debug(format!(
