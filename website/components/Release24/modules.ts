@@ -10,23 +10,25 @@ import {
   plane,
   point,
   random,
+  type Context,
   type Frame,
   type Point,
 } from './graphics';
 
+// Each module follows its file from the graph to the emitted method.
 const files = [
-  'main.tsx',
-  'app.tsx',
-  'fonts.ts',
-  'theme.ts',
-  'icons.ts',
-  'header.tsx',
-  'colors.ts',
-  'view.tsx',
-  'paths.ts',
-  'bolt.tsx',
-  'menu.tsx',
-  'jsx.js',
+  { name: 'main.tsx', ids: ['353', 'i'] },
+  { name: 'app.tsx', ids: ['711', 'E'] },
+  { name: 'fonts.ts', ids: ['784', 'x'] },
+  { name: 'theme.ts', ids: ['495', 'R'] },
+  { name: 'icons.ts', ids: ['193', 'w'] },
+  { name: 'header.tsx', ids: ['602', 'Y'] },
+  { name: 'colors.ts', ids: ['870', 'f'] },
+  { name: 'view.tsx', ids: ['247', 'S'] },
+  { name: 'paths.ts', ids: ['139', 'u'] },
+  { name: 'bolt.tsx', ids: ['432', 'T'] },
+  { name: 'menu.tsx', ids: ['297', 'k'] },
+  { name: 'jsx.js', ids: ['710', 'H'] },
 ];
 const route = [0, 4, 8, 9];
 const branches = [
@@ -39,33 +41,10 @@ const branches = [
   [5, 10],
   [9, 11],
 ];
-const ids = [
-  '353',
-  '711',
-  '784',
-  '495',
-  '193',
-  '602',
-  '870',
-  '247',
-  '139',
-  '432',
-  '297',
-  '710',
-];
-const hashes = [
-  'iBr',
-  'EwM',
-  'xLp',
-  'RHj',
-  'wxv',
-  'Ynf',
-  'fTu',
-  'SQa',
-  'uNk',
-  'ToG',
-  'kKt',
-  'Hvg',
+const chunkIds = [
+  ['342', 'v'],
+  ['635', 'z'],
+  ['827', 'c'],
 ];
 
 function moduleLayout(portrait: boolean): Point[] {
@@ -86,38 +65,27 @@ function moduleLayout(portrait: boolean): Point[] {
   return portrait ? positions.map(([x, y]) => [y * 1.21, x]) : positions;
 }
 
-function groupCenter(portrait: boolean, group: number): Point {
-  return portrait ? [0, (group - 1) * 272] : [(group - 1) * 396, 0];
-}
-
-function chunkLayout(portrait: boolean, i: number): Point {
-  const [x, y] = groupCenter(portrait, Math.floor(i / 4));
-  return [
-    x + ((i % 2) - 0.5) * (portrait ? 218 : 166),
-    y + ((Math.floor(i / 2) % 2) - 0.5) * (portrait ? 82 : 104),
-  ];
+// Positions of the three emitted files, with one row per module.
+function outputLayout(portrait: boolean, group: number) {
+  const size = portrait ? 32 : 25;
+  const leading = portrait ? 41 : 49;
+  const x = portrait ? 0 : (group - 1) * 438;
+  const y = portrait ? (group - 1) * 336 - 31 : 0;
+  const advance = size * 0.6;
+  const left = x - 12.5 * advance;
+  return { size, leading, x, y, left, advance };
 }
 
 function fileNode(
-  frame: Frame,
+  { c, portrait, p }: Frame,
   i: number,
-  pos: Point,
-  progress: number,
+  [x, y]: Point,
   live: number,
 ) {
-  const { c, portrait, p } = frame;
   const active = route.includes(i);
-  // Keep a small moving tile between the two layouts so filenames never cross.
-  const compact = ease(p, 17.46, 18.03) * (1 - ease(p, 18.45, 18.99));
-  const width = mix(
-    mix(portrait ? 204 : 228, portrait ? 206 : 156, progress),
-    40,
-    compact,
-  );
-  const height = mix(mix(132, portrait ? 74 : 94, progress), 36, compact);
-  const [x, y] = pos;
-  const folded = ease(p, 19.61 + i * 0.033, 20.3 + i * 0.033);
-  const numbered = ease(p, 19.16, 19.5);
+  const compact = ease(p, 2.96, 3.53);
+  const width = mix(portrait ? 204 : 228, 40, compact);
+  const height = mix(132, 36, compact);
   c.save();
   c.translate(x, y);
   if (active) glow(c, 0, 0, width * 0.95, '#fc550024');
@@ -140,18 +108,9 @@ function fileNode(
     }
     c.restore();
   }
-  c.globalAlpha *= (1 - numbered) * (1 - ease(compact, 0, 0.25));
-  const titleY = mix(-42, 0, progress);
-  label(
-    c,
-    files[i],
-    0,
-    titleY,
-    mix(21, 19, progress),
-    active ? '#ff9d64' : '#ceccd0',
-  );
-  c.save();
-  c.globalAlpha *= (1 - progress) * (i === 9 ? 1 - live : 1);
+  c.globalAlpha *= 1 - ease(compact, 0, 0.25);
+  label(c, files[i].name, 0, -42, 21, active ? '#ff9d64' : '#ceccd0');
+  if (i === 9) c.globalAlpha *= 1 - live;
   for (let row = 0; row < 5; row++) {
     const left = -width * 0.39 + (row % 3) * 9;
     const length = width * (0.32 + 0.38 * random(i * 13 + row));
@@ -161,68 +120,152 @@ function fileNode(
     c.fillRect(left + length * 0.25 + 6, -17 + row * 14, length * 0.58, 4);
   }
   c.restore();
-  c.restore();
+}
 
-  if (!numbered) return;
-  const id =
-    folded === 0 ? ids[i] : hashes[i].slice(0, 3 - Math.round(folded * 2));
+// Keep the left edge of the key fixed. The method body follows the last
+// digit in as the numeric ID contracts into the compact one.
+function identifier(
+  c: Context,
+  [numeric, compact]: string[],
+  x: number,
+  y: number,
+  size: number,
+  t: number,
+  suffix: string,
+) {
+  const step = size * 0.6;
+  const width = mix(numeric.length, compact.length, t) * step;
+  const pulse = t < 1 ? Math.sin(t * Math.PI) : 0;
+  const swap = ease(t, 0.14, 0.8);
   c.save();
-  c.globalAlpha *= numbered;
-  flare(c, pos, 16 * Math.sin(Math.PI * folded));
-  label(c, id, x, y, mix(32, 42, folded), active ? '#ffb07c' : '#e1dfdc');
+  flare(c, [x + width / 2, y], size * 0.52 * pulse);
+  if (swap < 1) {
+    c.save();
+    c.globalAlpha *= 1 - swap;
+    for (let i = 0; i < numeric.length; i++) {
+      label(
+        c,
+        numeric[i],
+        x + step * (0.5 + i * (1 - t)),
+        y - size * swap * 0.42,
+        size,
+        '#ffba79',
+      );
+    }
+    c.restore();
+  }
+  if (swap > 0) {
+    c.save();
+    c.globalAlpha *= swap;
+    label(
+      c,
+      compact,
+      x + step / 2,
+      y + (1 - swap) * size * 0.42,
+      size * (1 + pulse * 0.18),
+      '#ff8638',
+    );
+    c.restore();
+  }
+  label(c, suffix, x + width + (step * suffix.length) / 2, y, size, '#e8e4df');
   c.restore();
 }
 
-function chunks(frame: Frame, progress: number) {
-  const { p, c, portrait } = frame;
-  c.save();
-  c.globalAlpha *= ease(progress, 0.48, 0.96);
-  for (let i = 0; i < 3; i++) {
-    const [x, y] = groupCenter(portrait, i);
-    const fold = ease(p, 20.56 + i * 0.1, 21.19 + i * 0.1);
-    const id =
-      fold > 0
-        ? ['vRP', 'Zbw', 'cMw'][i].slice(0, 3 - Math.round(2 * fold))
-        : [342, 635, 827][i];
-    box(
-      c,
-      x,
-      y,
-      portrait ? 452 : 364,
-      portrait ? 186 : 230,
-      '#b865358c',
-      '#1f130d99',
+function chunks({ c, portrait, p }: Frame) {
+  for (const [group, ids] of chunkIds.entries()) {
+    const { size, leading, x, y, left, advance } = outputLayout(
+      portrait,
+      group,
     );
-    label(c, id + '.js', x, y - (portrait ? 119 : 155), 28, '#ffaf79');
+    const fold = ease(p - group * 0.25, 7.97, 8.97);
+    const titleSize = portrait ? 35 : 36;
+    const titleY = y - (portrait ? 174 : 219);
+    c.save();
+    c.globalAlpha *= ease(p, 3.8, 4.35);
+    identifier(
+      c,
+      ids,
+      x - (3 - fold) * titleSize * 0.6,
+      titleY,
+      titleSize,
+      fold,
+      '.js',
+    );
+
+    const top = y - leading * 2.5;
+    label(c, 'const', left + advance * 2.5, top, size, '#ff8647');
+    label(c, '_rspack_modules = {', left + advance * 15.5, top, size);
+    label(c, '}', left + advance / 2, y + leading * 2.5, size);
+
+    for (let row = 0; row < 4; row++) {
+      const i = 4 * group + row;
+      const rowY = y + (row - 1.5) * leading;
+      const t = ease(p - i * 0.12, 5.21, 6.26);
+      c.save();
+      c.globalAlpha *= ease(p - row * 0.07, 4.04, 4.46);
+      identifier(c, files[i].ids, left + advance * 2, rowY, size, t, '() {},');
+      const comment = '// ' + files[i].name;
+      label(
+        c,
+        comment,
+        left + (12 + comment.length / 2) * advance,
+        rowY,
+        size,
+        route.includes(i) ? '#efaf80' : '#88878c',
+      );
+      c.restore();
+    }
+    c.restore();
   }
-  c.globalAlpha *= ease(p, 19.1, 19.47);
-  const offset = portrait ? 432 : 215;
+
+  c.save();
+  c.globalAlpha *= ease(p, 4.31, 4.85);
+  const offset = portrait ? 487 : 230;
   for (const [i, option] of ['moduleIds', 'chunkIds'].entries()) {
-    const value = p > (i ? 20.98 : 20.16) ? 'compact-hashed' : 'deterministic';
+    const t = i ? ease(p, 7.94, 8.52) : ease(p, 5.18, 5.76);
+    const y = offset + i * 47;
+    const size = portrait ? 30 : 29;
+    const step = size * 0.6;
+    label(c, option + ':', -(4 + option.length / 2) * step, y, size, '#ddd9d5');
+    // Roll the two values through a single line so they never overprint.
+    c.save();
+    c.beginPath();
+    c.rect(-3 * step, y - 0.7 * size, 17 * step, 1.4 * size);
+    c.clip();
+    const alpha = c.globalAlpha;
+    c.globalAlpha = alpha * (1 - t);
+    label(c, "'deterministic'", 5 * step, y - t * size * 1.4, size);
+    c.globalAlpha = alpha * t;
     label(
       c,
-      `${option}: '${value}'`,
-      0,
-      offset + i * 44,
-      portrait ? 28 : 31,
-      value === 'deterministic' ? '#dbd9d7' : orange,
+      "'compact-hashed'",
+      5.5 * step,
+      y + (1 - t) * size * 1.4,
+      size,
+      orange,
     );
+    c.restore();
   }
   c.restore();
 }
 
 export function modules(frame: Frame, leaf: HTMLElement) {
   const { p, c, unit, time, portrait } = frame;
+  if (p >= 4.38) {
+    leaf.style.visibility = 'hidden';
+    chunks(frame);
+    return;
+  }
   const graph = moduleLayout(portrait);
-  const pull = ease(p, 14.62, 16.86);
-  const group = ease(p, 17.8, 18.75);
-  const live = 1 - ease(p, 16.88, 17.47);
+  const pull = ease(p, 0.12, 2.36);
+  const group = ease(p, 3.3, 4.25);
+  const live = 1 - ease(p, 2.38, 2.97);
   const [lastX, lastY] = graph[9];
   // Pull the camera back from the actual code element until it fits in
   // the graph. Its center remains pinned to the same node throughout.
   const fit = ((portrait ? 178 : 199) * unit) / leaf.offsetWidth;
   const zoom = Math.pow(1 / fit, 1 - pull);
-  const [x, y] = point([0, 0], [lastX, lastY], ease(p, 15.18, 16.86));
+  const [x, y] = point([0, 0], [lastX, lastY], ease(p, 0.68, 2.36));
   plane(frame, leaf, x, y + 20 * pull, zoom * fit, 0, 0, live);
 
   c.save();
@@ -230,10 +273,18 @@ export function modules(frame: Frame, leaf: HTMLElement) {
   c.scale(zoom, zoom);
   c.translate(-lastX, -lastY);
   const alpha = c.globalAlpha;
-  const positions = graph.map((pos, i) =>
-    point(pos, chunkLayout(portrait, i), group),
-  );
-  c.globalAlpha = alpha * ease(p, 14.98, 15.68) * (1 - ease(group, 0.14, 0.96));
+  const positions = graph.map((pos, i) => {
+    const { left, advance, y, leading } = outputLayout(
+      portrait,
+      Math.floor(i / 4),
+    );
+    return point(
+      pos,
+      [left + 3.5 * advance, y + ((i % 4) - 1.5) * leading],
+      group,
+    );
+  });
+  c.globalAlpha = alpha * ease(p, 0.48, 1.18) * (1 - ease(group, 0.14, 0.96));
   for (const [a, b] of branches) {
     line(c, [positions[a], positions[b]], '#75727298', 1.6);
   }
@@ -243,12 +294,11 @@ export function modules(frame: Frame, leaf: HTMLElement) {
     line(c, [a, b], orange, 3);
     flare(c, point(a, b, (time * 0.66) % 1), 9);
   }
+  c.globalAlpha = alpha * ease(p, 0.17, 0.84) * (1 - ease(p, 4.03, 4.38));
+  if (c.globalAlpha)
+    positions.forEach((pos, i) => fileNode(frame, i, pos, live));
   c.globalAlpha = alpha;
-  if (group > 0) chunks(frame, group);
-  positions.forEach((pos, i) => {
-    c.globalAlpha = alpha * ease(p, 14.67, 15.34);
-    fileNode(frame, i, pos, group, live);
-  });
+  if (group > 0) chunks(frame);
   c.restore();
 }
 

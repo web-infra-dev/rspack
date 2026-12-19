@@ -7,24 +7,28 @@ import { story } from './story';
 
 // One unit is one viewport of native scrolling. Leave room to read each
 // file and to follow the light before it enters the next one.
-export const duration = 39;
+const graphStart = arrival + 2;
+const storyStart = graphStart + 10.6;
+export const duration = storyStart + 17.4;
 const stills = [
   0,
   2.33,
-  4.02,
-  5.35,
-  7.84,
-  11.34,
-  14.6,
-  16.99,
-  19.5,
-  21.48,
-  24,
-  26.1,
-  29.1,
-  31.34,
-  34,
-  36.6,
+  3.53,
+  5.89,
+  7.32,
+  10.34,
+  13.84,
+  graphStart + 0.1,
+  graphStart + 2.49,
+  graphStart + 5,
+  graphStart + 7.8,
+  graphStart + 10,
+  storyStart + 2.4,
+  storyStart + 4.5,
+  storyStart + 7.5,
+  storyStart + 9.74,
+  storyStart + 12.4,
+  storyStart + 15,
   duration,
 ];
 
@@ -57,18 +61,18 @@ export function animate(stage: HTMLElement) {
     read(shot);
     flight(shot, barrels, leaf);
     if (p < arrival) leaf.style.visibility = 'hidden';
-    if (p > arrival + 2.02) {
+    if (p > graphStart) {
       c.save();
-      const out = ease(p, 21.69, 22.58);
+      const out = ease(p, storyStart, storyStart + 0.75);
       c.globalAlpha = 1 - out;
       c.scale(1 + out, 1 + out);
-      if (out < 1) modules(shot, leaf);
+      if (out < 1) modules({ ...shot, p: p - graphStart }, leaf);
       else leaf.style.visibility = 'hidden';
       c.restore();
     }
-    if (p < 21.6) return;
+    if (p < storyStart) return;
     // Stretch the remaining build and rebuild sequences to 2.6 screens each.
-    const phase = mix(3.3, 10, (p - 21.6) / (duration - 21.6));
+    const phase = mix(3.3, 10, (p - storyStart) / (duration - storyStart));
     const finish = ease(phase, 9.27, 9.97);
     c.save();
     const size = portrait ? 0.99 : 1.22;
@@ -114,7 +118,7 @@ export function animate(stage: HTMLElement) {
         Math.min(step, Math.abs(distance) * (1 - Math.exp(-delta / 130)));
     }
     render(still ? 0 : now / 1000);
-    if (!still && (p !== target || p >= 4.3))
+    if (!still && (p !== target || p >= 5.9))
       frame = requestAnimationFrame(draw);
   }
   function update() {

@@ -129,7 +129,7 @@ export function plane(
   el.style.opacity = String(opacity);
   el.style.setProperty('--light', String(light));
   el.style.transform = `translate(-50%, -50%) translate(${x * unit}px, ${y * unit}px)
-    perspective(${1300 * unit}px) rotateY(${yaw}deg) rotateX(${pitch}deg) scale(${size})`;
+    perspective(${1300 * unit}px) rotateY(${yaw}deg) rotateX(${pitch}deg) scale3d(${size}, ${size}, ${size})`;
 }
 
 export function anchor(

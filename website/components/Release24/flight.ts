@@ -3,9 +3,7 @@ import {
   curve,
   ease,
   flare,
-  label,
   line,
-  mix,
   plane,
   point,
   type Frame,
@@ -30,9 +28,11 @@ function barrel(frame: Frame, file: HTMLElement, local: number, side: number) {
   const zoom = (0.04 + 0.96 * enter + 0.13 * hold) / (1 - 0.93 * dive);
   const center =
     (path.offsetLeft + path.offsetWidth / 2 - file.offsetWidth / 2) / unit;
+  const lineY =
+    (path.offsetTop + path.offsetHeight / 2 - file.offsetHeight / 2) / unit;
   const cx =
     side * (1 - enter) * (portrait ? 150 : 370) - center * focus * zoom;
-  const cy = side * (1 - enter) * -132;
+  const cy = side * (1 - enter) * -132 - lineY * focus * zoom;
   const tilt = (1 - focus) * side;
   plane(
     frame,
@@ -69,7 +69,7 @@ function barrel(frame: Frame, file: HTMLElement, local: number, side: number) {
 }
 
 export function flight(frame: Frame, files: HTMLElement[], leaf: HTMLElement) {
-  const { p, c, portrait } = frame;
+  const { p, portrait } = frame;
   const index = Math.min(2, Math.max(0, Math.floor((p - launch) / crossing)));
   const phase = p - launch - index * crossing;
   const enter = ease(phase, 0, 1.65);
@@ -78,13 +78,13 @@ export function flight(frame: Frame, files: HTMLElement[], leaf: HTMLElement) {
   space(
     frame,
     index * 3 + enter * 3,
-    ease(p, 4.3, 5.76) * (1 - ease(p, 14, 16.65)),
+    ease(p, launch - 2.1, launch) *
+      (1 - ease(p, arrival + 1.5, arrival + 4.15)),
     velocity,
   );
 
   if (p < launch) {
     for (const file of files) file.style.visibility = 'hidden';
-    charge(frame, [0, 0], ease(p, 5.24, 5.5), 0);
     return;
   }
   let target: Point = [0, 0];
@@ -92,7 +92,8 @@ export function flight(frame: Frame, files: HTMLElement[], leaf: HTMLElement) {
     if (i !== index) file.style.visibility = 'hidden';
     else target = barrel(frame, file, phase, direction);
   }
-  if (index === 2 && phase <= 2.02) {
+  if (phase > 2) return;
+  if (index === 2) {
     plane(
       frame,
       leaf,
@@ -105,30 +106,17 @@ export function flight(frame: Frame, files: HTMLElement[], leaf: HTMLElement) {
     );
     target = anchor(frame, leaf.querySelector<HTMLElement>('[data-bolt]')!);
   }
-  if (phase > 2.02) return;
 
   // The export comes out of the previous portal, banks, then slows down
   // at the star in the next file. It is the same motion in reverse.
   const bend = portrait ? 343 : 685;
   const path = (t: number) =>
     curve([0, 0], [-bend * direction, 535], [bend * direction, 230], target, t);
-  charge(
-    frame,
-    [0, 0],
-    1,
-    index === 0 ? ease(phase, 0, 0.6) : ease(phase, -0.34, 0.43),
-  );
+  charge(frame, [0, 0], 1, ease(phase, -0.34, 0.43));
   comet(
     frame,
     path,
     enter,
-    ease(phase, 0.02, 0.35) * (1 - ease(phase, 1.65, 2.02)),
+    ease(phase, 0.02, 0.35) * (1 - ease(phase, 1.65, 2)),
   );
-  if (index === 0) {
-    c.save();
-    c.globalAlpha = 1 - ease(phase, 0.43, 1.09);
-    const [x, y] = path(enter);
-    label(c, 'Bolt', x, y - velocity * 74, mix(91, 22, enter), '#ffe1b5');
-    c.restore();
-  }
 }

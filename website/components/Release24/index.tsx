@@ -8,18 +8,25 @@ function Entry() {
   return (
     <pre>
       <code>
-        <b>import</b> * <b>as</b> Icons <b>from</b> <i>'./icons'</i>
-        {'\n'}
-        <b>const</b> key ={' '}
-        <i>
-          '<strong data-bolt>Bolt</strong>'
-        </i>
-        {'\n'}
-        <em>render</em>(
-        <span data-read>
-          Icons[<em>key</em>]
+        <span data-prefix>
+          <b>import</b> * <b>as</b> Icons <b>from</b>{' '}
         </span>
-        )
+        <i data-import>'./icons'</i>
+        {'\n'}
+        <span data-binding>
+          <b>const</b> key ={' '}
+          <i>
+            '<strong data-bolt>Bolt</strong>'
+          </i>
+        </span>
+        {'\n'}
+        <span data-call>
+          <em>render</em>(
+          <span data-read>
+            Icons[<em>key</em>]
+          </span>
+          )
+        </span>
       </code>
     </pre>
   );
@@ -29,6 +36,8 @@ function Barrel({ inner = false }: { inner?: boolean }) {
   return (
     <pre>
       <code>
+        <span data-filename>{inner ? '// paths.ts' : '// icons.ts'}</span>
+        {'\n'}
         <span>
           <b>export</b> {'{ '}
           {inner ? 'Star' : 'Cloud'}

@@ -61,6 +61,27 @@
   code {
     font: inherit;
     letter-spacing: inherit;
+    display: block;
+    transform-style: preserve-3d;
+  }
+  [data-binding] {
+    display: inline-block;
+    position: relative;
+    width: 100%;
+    vertical-align: top;
+    [data-bolt] {
+      color: rgb(
+        255 calc(115 + 96 * var(--hit, 0)) calc(37 + 130 * var(--hit, 0))
+      );
+      text-shadow: 0 0 0.6em rgb(255 95 8 / var(--hit, 0));
+    }
+  }
+  [data-import] {
+    color: rgb(
+      calc(231 + 24 * var(--enter, 0)) calc(182 + 43 * var(--enter, 0))
+        calc(144 + 40 * var(--enter, 0))
+    );
+    text-shadow: 0 0 0.5em rgb(255 126 43 / var(--enter, 0));
   }
   b,
   i,
@@ -89,8 +110,12 @@
       255 calc(115 + 120 * var(--light, 0)) calc(37 + 164 * var(--light, 0))
     );
   }
-  pre:not(:first-of-type) span {
+  pre:not(:first-of-type) span:not([data-filename]) {
     opacity: 0.42;
+  }
+  [data-filename] {
+    color: #ffaf73;
+    opacity: calc(1 - 0.5 * var(--light, 0));
   }
 
   @media (max-aspect-ratio: 1/1) {
