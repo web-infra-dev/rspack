@@ -348,7 +348,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
             export_name,
             reexport_deferred: None,
             target: ConcatenationBindingTarget::Direct {
-              symbol: direct_export.as_str().into(),
+              symbol: direct_export.clone(),
               used_name,
             },
           };

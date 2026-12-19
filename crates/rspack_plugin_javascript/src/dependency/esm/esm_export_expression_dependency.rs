@@ -201,7 +201,7 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
       };
 
       if let Some(scope) = concatenation_scope {
-        scope.register_export(JS_DEFAULT_KEYWORD.clone(), name.to_string());
+        scope.register_export(JS_DEFAULT_KEYWORD.clone(), name.into());
       } else if let Some(used) = compilation
         .exports_info_artifact
         .get_exports_info_data(&module_identifier)
@@ -248,7 +248,7 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
       let supports_const = compilation.options.output.environment.supports_const();
       let declaration = |prefix: &str| concat_string!(prefix, DEFAULT_EXPORT, " = (", dep.prefix);
       let content = if let Some(scope) = concatenation_scope {
-        scope.register_export(JS_DEFAULT_KEYWORD.clone(), DEFAULT_EXPORT.to_string());
+        scope.register_export(JS_DEFAULT_KEYWORD.clone(), DEFAULT_EXPORT.into());
         declaration(if supports_const {
           "/* export default */ const "
         } else {
