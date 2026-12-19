@@ -12,7 +12,7 @@ use rspack_core::{
   ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsType, ForwardId,
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleReferenceFlags, ReferencedExport,
-  ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
+  ReferencedExportPath, ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
   TemplateReplaceSource, UsedByExports, UsedName, create_exports_object_referenced,
   is_this_free_export, property_access, should_reference_call_receiver, to_normal_comment,
 };
@@ -20,6 +20,7 @@ use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_util::json_stringify_str;
 use rustc_hash::FxHashSet;
+use smallvec::smallvec;
 
 use super::{
   esm_import_dependency::esm_import_dependency_get_linking_error, esm_import_dependency_apply,
@@ -195,9 +196,18 @@ impl ESMImportSpecifierDependency {
       let prefix = ids.unwrap_or_default();
       let mut refs = Vec::new();
       referenced_properties.traverse_on_leaf(&mut |stack| {
-        let mut name = Vec::with_capacity(prefix.len() + stack.len());
-        name.extend_from_slice(prefix);
-        name.extend(stack.iter().map(|p| p.id.clone()));
+        // Keep short paths inline. Longer paths reuse the Vec allocation.
+        let name = match (prefix, stack.as_slice()) {
+          ([], [prop]) => smallvec![prop.id.clone()],
+          ([], [parent, prop]) => smallvec![parent.id.clone(), prop.id.clone()],
+          ([id], [prop]) => smallvec![id.clone(), prop.id.clone()],
+          _ => {
+            let mut name = Vec::with_capacity(prefix.len() + stack.len());
+            name.extend_from_slice(prefix);
+            name.extend(stack.iter().map(|p| p.id.clone()));
+            ReferencedExportPath::from_vec(name)
+          }
+        };
         // Destructuring references cannot be inlined.
         refs.push(
           ReferencedExport::from(name)
