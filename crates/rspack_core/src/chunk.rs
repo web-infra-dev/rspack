@@ -550,6 +550,13 @@ impl Chunk {
       })
   }
 
+  fn has_child_groups(&self, chunk_group_by_ukey: &ChunkGroupByUkey) -> bool {
+    self
+      .groups
+      .iter()
+      .any(|key| !chunk_group_by_ukey.expect_get(key).children.is_empty())
+  }
+
   pub fn has_async_chunks(&self, chunk_group_by_ukey: &ChunkGroupByUkey) -> bool {
     // The reason why we don't just return !self.get_all_async_chunks(chunk_group_by_ukey).is_empty() here is
     // get_all_async_chunks will check the whether the chunk is inside Entrypoint, which cause the chunk not return
@@ -557,6 +564,9 @@ impl Chunk {
     // is about loading the async chunks, so even the chunk is inside Entrypoint but loading it indeed need the
     // chunk loading runtime.
     // For a real case checkout the test: `rspack-test-tools/configCases/chunk-loading/depend-on-with-chunk-load`
+    if !self.has_child_groups(chunk_group_by_ukey) {
+      return false;
+    }
     let mut queue = FxIndexSet::default();
 
     let initial_chunks = self
@@ -631,6 +641,9 @@ impl Chunk {
     &self,
     chunk_group_by_ukey: &ChunkGroupByUkey,
   ) -> FxIndexSet<ChunkUkey> {
+    if !self.has_child_groups(chunk_group_by_ukey) {
+      return FxIndexSet::default();
+    }
     let mut queue = FxIndexSet::default();
     let mut chunks = FxIndexSet::default();
 
@@ -673,12 +686,14 @@ impl Chunk {
       }
     }
 
-    for chunk_group_ukey in initial_queue.clone().iter() {
+    // add_to_queue visits newly inserted groups recursively.
+    for index in 0..initial_queue.len() {
+      let chunk_group_ukey = initial_queue[index];
       add_to_queue(
         chunk_group_by_ukey,
         &mut queue,
         &mut initial_queue,
-        chunk_group_ukey,
+        &chunk_group_ukey,
       );
     }
 
