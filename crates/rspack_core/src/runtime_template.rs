@@ -1372,7 +1372,7 @@ impl ModuleCodeTemplate {
     if !self.default_interop_vars.contains(import_var) {
       self.default_interop_vars.insert(import_var.to_string());
     }
-    format!("{import_var}_default")
+    concat_string!(import_var, "_default")
   }
 
   pub fn uses_default_interop(&self, import_var: &str) -> bool {
@@ -1381,9 +1381,16 @@ impl ModuleCodeTemplate {
 
   pub fn default_interop_statement(&mut self, import_var: &str, update: bool) -> String {
     let opt_declaration = if update { "" } else { "var " };
-    format!(
-      "/* import */ {opt_declaration}{import_var}_default = /*#__PURE__*/{}({import_var});\n",
-      self.render_runtime_globals(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT),
+    let compat = self.render_runtime_globals_str(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
+    concat_string!(
+      "/* import */ ",
+      opt_declaration,
+      import_var,
+      "_default = /*#__PURE__*/",
+      compat,
+      "(",
+      import_var,
+      ");\n"
     )
   }
 
