@@ -5699,6 +5699,8 @@ dependencies = [
  "rspack_regex",
  "rspack_tracing",
  "rspack_util",
+ "slotmap",
+ "smallvec",
  "tempfile",
  "tokio",
 ]
