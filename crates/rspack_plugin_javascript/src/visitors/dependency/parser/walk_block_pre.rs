@@ -41,7 +41,7 @@ impl JavascriptParser<'_> {
               .block_pre_module_declaration(parser, node)
               .unwrap_or_default()
           },
-          |parser, node| match parser.ast.ast.stmt_data(node) {
+          |parser, node| match ast.stmt_data(node) {
             StmtData::ExportNamedDeclaration(declaration) if declaration.source(ast).is_none() => {
               parser.block_pre_walk_export_named_declaration(ExportNamedDeclaration(declaration))
             }
