@@ -6,15 +6,19 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
   engine::WatcherEngine,
-  event_source::{OsEvent, WatchEventSource, native::NativeEventSource},
   messages::{EngineMsg, WeakEngineTx},
-  scan_pipeline::{EntryStatCompleted, ScanCompleted, ScanRequest},
   time_info::collect_time_info_draft,
   types::{DirId, ScanOutcome},
 };
 use crate::{
-  FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE, executor::Executor,
-  ignored::IgnoredMatcher, scan::ScanMode,
+  FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
+  event_source::{OsEvent, WatchEventSource, native::NativeEventSource},
+  executor::Executor,
+  ignored::IgnoredMatcher,
+  scan::{
+    ScanMode,
+    pipeline::{EntryStatCompleted, ScanCompleted, ScanRequest},
+  },
 };
 
 pub(crate) fn spawn_engine_thread(

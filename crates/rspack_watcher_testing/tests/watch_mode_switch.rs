@@ -116,14 +116,13 @@ async fn failed_downgrade_retries_the_original_recursive_mode() {
 
   watch(Some(InternedPath::from(entry.as_path())), None, None).await;
   watch(None, Some(missing.clone()), None).await;
-  // Allow stat but deny inotify_add_watch after notify removes the recursive watch.
+  // With per-directory non-recursive watches and ParentGuard on Linux,
+  // unwatching `missing` keeps the existing watch on `root` intact instead of
+  // tearing it down and re-registering with `inotify_add_watch`.
   fs::set_permissions(&root, fs::Permissions::from_mode(0o111)).unwrap();
-  let can_read = fs::read_dir(&root).is_ok();
   watch(None, None, Some(missing.clone())).await;
   fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-  if !can_read {
-    assert!(rx.try_recv().expect("expected failed downgrade").is_err());
-  }
+  assert!(rx.try_recv().is_err());
 
   watch(None, Some(missing), None).await;
   fs::write(&entry, "updated").unwrap();

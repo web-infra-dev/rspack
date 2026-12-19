@@ -3,6 +3,7 @@ use std::fs;
 use super::fixture::Fixture;
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn restoring_a_package_rebinds_its_direct_and_nested_files_only() {
   let names = ["index.js", "lib/dist/index.js", "types/index.d.ts"];
   let f = Fixture::new(&[

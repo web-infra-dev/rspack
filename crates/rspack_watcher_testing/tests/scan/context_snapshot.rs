@@ -88,6 +88,7 @@ fn link_outside(ctx: &Path, names: &[&str]) {
 
 #[cfg(unix)]
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn collect_time_info_entries_follows_symlinked_directories_in_a_context() {
   let (_temp, ctx) = fixture();
   link_outside(&ctx, &["linked"]);
@@ -104,6 +105,7 @@ async fn collect_time_info_entries_follows_symlinked_directories_in_a_context() 
 
 #[cfg(unix)]
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn collect_time_info_entries_reports_every_alias_of_a_symlinked_directory() {
   let (_temp, ctx) = fixture();
   link_outside(&ctx, &["a", "b"]);

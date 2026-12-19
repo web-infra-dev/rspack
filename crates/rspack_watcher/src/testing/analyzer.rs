@@ -25,10 +25,9 @@ use super::{
 };
 use crate::{
   EventAggregateHandler, EventHandler, FsEventKind, ResolvedEvents, TimeInfoEntries,
+  event_source::{FakeEventSource, OsEvent},
   graph::{
-    ChangeKind, DirEvent, DirId, SubConsumer, SubId, WatcherEngine,
-    actor::handle_runtime_msg,
-    event_source::{FakeEventSource, OsEvent},
+    ChangeKind, DirEvent, DirId, SubConsumer, SubId, WatcherEngine, actor::handle_runtime_msg,
     messages::EngineMsg,
   },
   ignored::IgnoredMatcher,

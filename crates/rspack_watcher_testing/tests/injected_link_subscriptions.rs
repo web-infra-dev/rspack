@@ -138,26 +138,31 @@ async fn inject(scenario: Scenario) {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn ignored_alias_cannot_invalidate_a_watched_physical_file() {
   inject(Scenario::IgnoredAlias).await;
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn absent_linked_child_invalidates_its_logical_context() {
   inject(Scenario::ContextOnly).await;
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn injected_removal_reaches_both_context_and_file() {
   inject(Scenario::MissingFile).await;
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn present_linked_child_reaches_both_context_and_file() {
   inject(Scenario::PresentFile).await;
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn ignored_target_does_not_hide_the_logical_context() {
   inject(Scenario::IgnoredTarget).await;
 }

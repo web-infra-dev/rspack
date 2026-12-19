@@ -11,13 +11,13 @@ use crate::{
   FsEvent, FsEventKind, ResolvedEvents,
   graph::{
     AttachNotice, ChangeKind, ChildDirState, DirId, ExternalEntryKind, SubConsumer, SubId,
-    SubTarget, WatcherEngine,
-    actor::handle_scan_completed,
-    messages::EngineMsg,
-    scan_pipeline::{ScanRequest, run_directory_scan},
+    SubTarget, WatcherEngine, actor::handle_scan_completed, messages::EngineMsg,
   },
   paths::os_dir_path,
-  scan::ScanMode,
+  scan::{
+    ScanMode,
+    pipeline::{ScanRequest, run_directory_scan},
+  },
   time::{disk_mtime, probe_directory},
 };
 

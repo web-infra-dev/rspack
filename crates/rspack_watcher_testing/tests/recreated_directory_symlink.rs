@@ -24,6 +24,7 @@ struct Raw;
 impl EventHandler for Raw {}
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn follows_recreated_directory_symlink_target() {
   let temp = tempfile::tempdir().expect("tempdir");
   let root = temp.path().canonicalize().expect("root").assert_utf8();

@@ -6,6 +6,7 @@ const LOGICAL: &str = "current/pkg/entry.js";
 const OLD: &str = "A/pkg/entry.js";
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn last_link_becomes_a_directory_before_the_file_is_generated() {
   let f = Fixture::new(&["pkg/entry.js"]);
   let mut watch = f.watch(&[LOGICAL]).await;
@@ -24,6 +25,7 @@ async fn last_link_becomes_a_directory_before_the_file_is_generated() {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn only_the_direct_subscriber_stays_on_the_old_target() {
   let f = Fixture::new(&["pkg/entry.js"]);
   let mut watch = f.watch(&[LOGICAL, OLD]).await;

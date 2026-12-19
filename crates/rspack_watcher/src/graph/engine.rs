@@ -8,11 +8,8 @@ use tokio::sync::mpsc;
 use super::{
   dir_attach::DirAttachScope,
   dir_node::{ChildDirState, DirNode, FileLinkTarget},
-  event_source::WatchEventSource,
   injected::InjectedQueue,
   messages::{EngineMsg, WeakEngineTx},
-  scan_pipeline::{ScanRequest, spawn_entry_stat_job},
-  scan_scheduler::ScanScheduler,
   types::{
     ChangeKind, DirEvent, DirId, ExternalEntryKind, LiveStatFlags, LogicalKind, LogicalSub,
     RealChain, SubConsumer, SubId, SubTarget, Subscription,
@@ -20,9 +17,14 @@ use super::{
 };
 use crate::{
   ResolvedEvents,
+  event_source::WatchEventSource,
   ignored::IgnoredMatcher,
   paths::{LogicalPath, LogicalPathMap, normalize_dir_path, os_dir_path},
-  scan::ScanMode,
+  scan::{
+    ScanMode,
+    pipeline::{ScanRequest, spawn_entry_stat_job},
+    scheduler::ScanScheduler,
+  },
   time::probe_directory,
 };
 

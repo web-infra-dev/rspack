@@ -12,18 +12,20 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use super::{DirectoryScanState, ScanDelta, WatchOrderRecorder};
 use crate::{
   FsEventKind, ResolvedEvents, TimeInfoEntries,
+  event_source::FakeEventSource,
   graph::{
     DirEvent, LogicalKind, SubConsumer, WatcherEngine,
     actor::handle_scan_completed,
-    event_source::FakeEventSource,
     messages::{EngineMsg, WeakEngineTx},
-    scan_pipeline::{ScanRequest, run_directory_scan},
     time_info::collect_time_info_draft,
     watch_batch,
   },
   ignored::IgnoredMatcher,
   paths::{normalize_dir_path, owner_path},
-  scan::ScanMode,
+  scan::{
+    ScanMode,
+    pipeline::{ScanRequest, run_directory_scan},
+  },
 };
 
 struct ScanHarnessInner {
