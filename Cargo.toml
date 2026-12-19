@@ -72,7 +72,7 @@ md4                 = { version = "0.11.0", default-features = false }
 memchr              = { version = "2.8.4", default-features = false }
 micromegas-perfetto = { version = "0.9.0", default-features = false }
 miette              = { version = "7.6.0", default-features = false }
-mimalloc            = { version = "0.1.48", default-features = false }
+mimalloc            = { git = "https://github.com/microsoft/mimalloc", tag = "v3.7.2", default-features = false }
 mime_guess          = { version = "2.0.5", default-features = false, features = ["rev-mappings"] }
 notify              = { version = "9.0.0", default-features = false }
 num-bigint          = { version = "0.5.1", default-features = false }
