@@ -192,26 +192,20 @@ impl ESMImportSpecifierDependency {
     ids: Option<&[Atom]>,
   ) -> Vec<ReferencedExport> {
     if let Some(referenced_properties) = &self.referenced_properties_in_destructuring {
+      let prefix = ids.unwrap_or_default();
       let mut refs = Vec::new();
       referenced_properties.traverse_on_leaf(&mut |stack| {
-        let ids_in_destructuring = stack.iter().map(|p| p.id.clone());
-        if let Some(ids) = ids {
-          let mut ids = ids.to_vec();
-          ids.extend(ids_in_destructuring);
-          refs.push(ids);
-        } else {
-          refs.push(ids_in_destructuring.collect::<Vec<_>>());
-        }
-      });
-      refs
-        .into_iter()
-        // Do not inline if there are any places where used as destructuring
-        .map(|name| {
+        let mut name = Vec::with_capacity(prefix.len() + stack.len());
+        name.extend_from_slice(prefix);
+        name.extend(stack.iter().map(|p| p.id.clone()));
+        // Destructuring references cannot be inlined.
+        refs.push(
           ReferencedExport::from(name)
             .with_can_inline(false)
-            .with_ns_access(self.ns_access)
-        })
-        .collect::<Vec<_>>()
+            .with_ns_access(self.ns_access),
+        );
+      });
+      refs
     } else if let Some(v) = ids {
       vec![
         ReferencedExport::from(v)
