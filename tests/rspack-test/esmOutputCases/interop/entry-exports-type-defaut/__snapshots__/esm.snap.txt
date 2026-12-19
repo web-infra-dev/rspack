@@ -22,8 +22,7 @@ var cjs_default = /*#__PURE__*/__webpack_require__.n(cjs);
 var cjs_default_0 = cjs_default();
 var value = cjs.value;
 
-export { value };
-export default cjs_default_0;
+export { cjs_default_0 as default, value };
 
 ```
 
@@ -31,8 +30,7 @@ export default cjs_default_0;
 // ./index.json
 var index_namespaceObject = {"foo":42};
 var foo = index_namespaceObject.foo;
-export { foo };
-export default index_namespaceObject;
+export { foo, index_namespaceObject as default };
 
 ```
 

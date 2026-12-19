@@ -27,8 +27,7 @@ var dynamic_default = /*#__PURE__*/compatGetDefaultExport(dynamic);
 var dynamic_default_0 = dynamic_default();
 var value = dynamic.value;
 
-export { value };
-export default dynamic_default_0;
+export { dynamic_default_0 as default, value };
 
 ```
 
