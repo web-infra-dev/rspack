@@ -385,6 +385,11 @@ pub fn make_paths_absolute(context: &str, identifier: &str) -> String {
 }
 
 pub fn make_paths_relative(context: &str, identifier: &str) -> String {
+  if memchr2(b'|', b'!', identifier.as_bytes()).is_none() {
+    let mut result = String::with_capacity(identifier.len().saturating_add(2));
+    push_absolute_to_request(context, identifier, &mut result);
+    return result;
+  }
   let ranges = identifier_segment_ranges(identifier);
   let segment_capacity = context.len().saturating_mul(2).saturating_add(2);
   let result_capacity = segment_capacity
