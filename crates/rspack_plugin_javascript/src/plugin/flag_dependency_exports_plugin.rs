@@ -113,7 +113,15 @@ impl<'a> FlagDependencyExportsState<'a> {
             .exports_info_artifact
             .get_exports_info_data(&module_id)
             .clone();
-          let mut dependencies = Vec::with_capacity(exports_specs.len());
+          // Keep the reservation for re-exports. Local exports rarely add backtracking edges.
+          let mut dependencies = if exports_specs
+            .iter()
+            .any(|(_, spec)| spec.dependencies.is_some())
+          {
+            Vec::with_capacity(exports_specs.len())
+          } else {
+            Vec::new()
+          };
           for (dep_id, exports_spec) in exports_specs {
             changed |= process_exports_spec_without_nested(
               self.mg,
