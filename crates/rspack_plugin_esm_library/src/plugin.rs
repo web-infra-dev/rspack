@@ -187,7 +187,6 @@ impl EsmLibraryPlugin {
 
         let relevant_exports = exports_info.get_relevant_exports(None);
         let unknown_exports = relevant_exports
-          .iter()
           .filter(|export_info| {
             export_info.is_reexport()
               && !matches!(
@@ -201,7 +200,6 @@ impl EsmLibraryPlugin {
                 Some(GetTargetResult::Target(_))
               )
           })
-          .copied()
           .collect::<Vec<_>>();
 
         if !unknown_exports.is_empty() {
