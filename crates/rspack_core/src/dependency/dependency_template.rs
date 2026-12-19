@@ -23,6 +23,8 @@ pub struct TemplateContext<'a, 'b> {
   pub compilation: &'a Compilation,
   pub module: &'a dyn Module,
   pub init_fragments: &'a mut ModuleInitFragments,
+  /// Last source order emitted for each synchronous, unconditional ESM import.
+  pub unconditional_esm_imports: IdentifierMap<i32>,
   /// A target can have both eager and deferred bindings in the same module.
   pub emitted_imports: Option<IdentifierMap<SmallVec<[EmittedImport; 1]>>>,
   pub runtime: Option<&'a RuntimeSpec>,

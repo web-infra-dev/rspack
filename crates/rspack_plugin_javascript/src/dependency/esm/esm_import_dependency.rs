@@ -79,6 +79,7 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
 ) {
   let TemplateContext {
     compilation,
+    unconditional_esm_imports,
     emitted_imports,
     init_fragments,
     module,
@@ -145,6 +146,20 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     RuntimeCondition::Boolean(true)
   };
 
+  let is_async_module = matches!(target_module, Some(target_module) if ModuleGraph::is_async(&compilation.async_modules_artifact, &target_module.identifier()));
+  // Multiple specifiers can reference the same import. At the same source order,
+  // the first unconditional fragment already wins when init fragments are merged.
+  // Keep HMR binding tracking, async dependencies and other phases on the full path.
+  if !is_async_module
+    && emitted_imports.is_none()
+    && matches!(phase, ImportPhase::Evaluation)
+    && matches!(runtime_condition, RuntimeCondition::Boolean(true))
+    && let Some(target) = target_module
+    && unconditional_esm_imports.insert(target.identifier(), source_order) == Some(source_order)
+  {
+    return;
+  }
+
   let import_var = compilation.get_import_var(
     module.identifier(),
     target_module,
@@ -194,7 +209,6 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     }
   }
 
-  let is_async_module = matches!(target_module, Some(target_module) if ModuleGraph::is_async(&compilation.async_modules_artifact, &target_module.identifier()));
   init_fragments.push(Box::new(ConditionalInitFragment::new(
     import_content,
     InitFragmentStage::StageESMImports,
