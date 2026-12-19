@@ -11,6 +11,7 @@ use rspack_core::{
   UsedName, create_exports_object_referenced, property_access, to_normal_comment,
 };
 use rspack_hash::{RspackHash, RspackHasher};
+use rspack_util::concat_string;
 
 use super::esm_compatibility_dependency::add_async_module_boundary;
 use crate::Atom;
@@ -190,8 +191,9 @@ impl DependencyTemplate for ProvideDependencyTemplate {
       (module_raw, post_await_expr)
     } else {
       let provided_expr = match used_name {
+        Some(UsedName::Normal(used_name)) if used_name.is_empty() => module_raw,
         Some(UsedName::Normal(used_name)) => {
-          format!("{module_raw}{}", property_access(used_name, 0))
+          concat_string!(module_raw, property_access(used_name, 0))
         }
         Some(UsedName::Inlined(inlined)) => format!(
           "({}, {})",
@@ -208,13 +210,16 @@ impl DependencyTemplate for ProvideDependencyTemplate {
 
     init_fragments.push(Box::new(
       NormalInitFragment::new(
-        format!(
-          "/* provided dependency */ var {} = {};\n",
-          dep.identifier, provided_expr
+        concat_string!(
+          "/* provided dependency */ var ",
+          dep.identifier,
+          " = ",
+          provided_expr,
+          ";\n"
         ),
         InitFragmentStage::StageProvides,
         1,
-        InitFragmentKey::ModuleExternal(format!("provided {}", dep.identifier)),
+        InitFragmentKey::ModuleExternal(concat_string!("provided ", dep.identifier)),
         None,
       )
       .with_top_level_decl_symbols(vec![dep.identifier.clone().into()]),
