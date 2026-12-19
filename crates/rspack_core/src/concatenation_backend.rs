@@ -377,14 +377,12 @@ impl<'a> ConcatenationBindingResolver<'a> {
         ) {
           FindTargetResult::NoTarget => {}
           FindTargetResult::InvalidTarget(target) => {
-            if let Some(export) = target.export {
+            if let Some(mut export) = target.export {
               let target_exports_info = exports_info_artifact.get_exports_info_data(&target.module);
-              let target_export_name = [export, export_name[1..].to_vec()].concat();
-              if let Some(used_name @ UsedName::Inlined(_)) = target_exports_info.get_used_name(
-                exports_info_artifact,
-                runtime,
-                &target_export_name,
-              ) {
+              export.extend_from_slice(&export_name[1..]);
+              if let Some(used_name @ UsedName::Inlined(_)) =
+                target_exports_info.get_used_name(exports_info_artifact, runtime, &export)
+              {
                 return ConcatenationBindingPlan {
                   info_id: info.module,
                   export_name,
@@ -399,10 +397,12 @@ impl<'a> ConcatenationBindingResolver<'a> {
           }
           FindTargetResult::ValidTarget(reexport) => {
             if let Some(ref_info) = module_to_info_map.get(&reexport.module) {
-              let target_export_name = if let Some(reexport_export) = reexport.export {
-                [reexport_export, export_name[1..].to_vec()].concat()
+              let target_export_name = if let Some(mut export) = reexport.export {
+                export.extend(export_name.into_iter().skip(1));
+                export
               } else {
-                export_name[1..].to_vec()
+                export_name.remove(0);
+                export_name
               };
               let mut plan = self.resolve_inner(
                 &ref_info.id(),
