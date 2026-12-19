@@ -393,7 +393,7 @@ pub fn make_paths_relative(context: &str, identifier: &str) -> String {
   };
 
   // The first separator already accounts for two segments.
-  let remaining = separators.collect::<SmallVec<[usize; 3]>>();
+  let remaining = separators.collect::<SmallVec<[usize; 4]>>();
   let segment_capacity = context.len().saturating_mul(2).saturating_add(2);
   let result_capacity = segment_capacity
     .saturating_mul(remaining.len() + 2)
