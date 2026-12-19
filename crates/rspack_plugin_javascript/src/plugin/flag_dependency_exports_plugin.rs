@@ -260,7 +260,8 @@ fn collect_module_exports_specs(
     let info = module.build_info();
     let stars = info.all_star_exports.len();
     share_star_assignments = stars > 2;
-    // Imports don't contribute export specs. Leave a slot for anonymous default exports.
+    // Default export expressions aren't counted in esm_named_exports. Reserve at least
+    // one slot for default-only modules and let the vector grow for mixed exports.
     let esm_exports = info.esm_named_exports.len() + stars;
     if module.build_meta().esm() {
       capacity = capacity.min(esm_exports.max(1));
