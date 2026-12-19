@@ -112,7 +112,7 @@ export function Release24() {
       style={{ height: `${(duration + 1) * 100}svh` }}
       aria-label={frontmatter.title}
     >
-      <div className="rp-doc" ref={stage}>
+      <div className="rp-doc" ref={stage} id="release-2-4">
         <canvas aria-hidden="true" />
         <h1 lang="en">Only parse and build the modules you use.</h1>
         <Entry />

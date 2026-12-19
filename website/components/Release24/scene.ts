@@ -50,7 +50,8 @@ export function animate(stage: HTMLElement) {
   let ratio = 1,
     unit = 1,
     width = 0,
-    height = 0;
+    height = 0,
+    travel = 0;
   let target = start,
     p = start,
     last = 0,
@@ -135,14 +136,17 @@ export function animate(stage: HTMLElement) {
       frame = requestAnimationFrame(draw);
   }
   function update() {
-    const travel = stage.parentElement!.offsetHeight - stage.clientHeight;
-    target = start + duration * clamp(window.scrollY / Math.max(1, travel));
+    if (!travel) return;
+    target = start + duration * clamp(window.scrollY / travel);
     if (!frame) frame = requestAnimationFrame(draw);
   }
   function resize() {
     const w = stage.clientWidth,
       h = stage.clientHeight;
     if (!w || !h) return;
+    travel = Math.max(1, stage.parentElement!.offsetHeight - h);
+    update();
+    p = target;
     portrait = w <= h;
     unit = portrait ? Math.min(w / 740, h / 1220) : Math.min(w / 1360, h / 800);
     width = w / unit;
@@ -154,14 +158,13 @@ export function animate(stage: HTMLElement) {
       const size = file === leaf ? (portrait ? 25 : 36) : portrait ? 33 : 49;
       file.style.fontSize = size * unit + 'px';
     }
-    update();
-    p = target;
   }
+  // The observer supplies the initial measurements after layout, too.
   const observer = new ResizeObserver(resize);
   observer.observe(stage);
+  observer.observe(stage.parentElement!);
   window.addEventListener('scroll', update, { passive: true });
   reduced.addEventListener('change', update);
-  resize();
   return () => {
     cancelAnimationFrame(frame);
     observer.disconnect();

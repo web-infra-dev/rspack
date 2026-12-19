@@ -79,7 +79,7 @@ export function namespace(entry: HTMLElement) {
   const path = entry.querySelector<HTMLElement>('[data-import]')!;
   const prefix = entry.querySelector<HTMLElement>('[data-prefix]')!;
   const call = entry.querySelector<HTMLElement>('[data-call]')!;
-  const exports = exportsGeometry();
+  let exports: ReturnType<typeof exportsGeometry> | undefined;
 
   return (frame: Frame, entryOffset: number) => {
     const { c, p, portrait, unit } = frame;
@@ -185,6 +185,7 @@ export function namespace(entry: HTMLElement) {
     const tap = ease(p, 0.8, 1.27);
     flare(c, origin, 17 * tap * fade * (1 - crossingCall));
     const passing = ease(lift, 0, 0.3) * (1 - ease(lift, 0.87, 1));
+    exports ??= exportsGeometry();
     exports.forEach(({ name, path, shards }, i) => {
       const chosen = name === 'Bolt';
       const row = i - 3;
