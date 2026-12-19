@@ -19,7 +19,8 @@ use rspack_core::{
   concatenated_module::{
     ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
   },
-  ensure_cached_readable_identifier, filter_runtime, get_cached_readable_identifier, get_target,
+  ensure_cached_readable_identifier, filter_runtime, get_cached_readable_identifier,
+  get_target_fresh,
   incremental::IncrementalPasses,
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
@@ -1117,12 +1118,11 @@ impl ModuleConcatenationPlugin {
         for export_info in relevant_exports.iter() {
           if export_info.is_reexport()
             && !matches!(
-              get_target(
+              get_target_fresh(
                 export_info,
                 module_graph,
                 &compilation.exports_info_artifact,
                 &|_| true,
-                &mut Default::default()
               ),
               Some(GetTargetResult::Target(_))
             )
