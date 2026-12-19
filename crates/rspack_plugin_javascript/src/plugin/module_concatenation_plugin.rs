@@ -476,7 +476,7 @@ struct ConcatenationSearchState<'a> {
   failure_cache: &'a mut IdentifierMap<Warning>,
   incoming_modules_cache: &'a mut RuntimeIdentifierCache<IncomingModulesCacheEntry>,
   statistics: &'a mut Statistics,
-  imports_cache: &'a mut RuntimeIdentifierCache<Arc<Vec<ModuleIdentifier>>>,
+  imports_cache: &'a mut RuntimeIdentifierCache<Arc<[ModuleIdentifier]>>,
 }
 
 #[derive(Default)]
@@ -599,29 +599,44 @@ impl ModuleConcatenationPlugin {
     artifacts: &ModuleGraphArtifacts,
     mi: ModuleIdentifier,
     runtime: Option<&RuntimeSpec>,
-    imports_cache: &mut RuntimeIdentifierCache<Arc<Vec<ModuleIdentifier>>>,
+    imports_cache: &mut RuntimeIdentifierCache<Arc<[ModuleIdentifier]>>,
     module_cache: &IdentifierMap<NoRuntimeModuleCache>,
-  ) -> Arc<Vec<ModuleIdentifier>> {
+  ) -> Arc<[ModuleIdentifier]> {
     if let Some(imports) = imports_cache.get(&mi, runtime) {
       return Arc::clone(imports);
     }
 
     let cached = module_cache.get(&mi).expect("should have module");
 
-    let mut imports = Vec::with_capacity(cached.connections.len());
+    // Scan small import lists in place, but bound the cost for large barrels.
+    const LINEAR_IMPORT_LIMIT: usize = 64;
+    let mut imports = Vec::with_capacity(cached.connections.len().min(LINEAR_IMPORT_LIMIT));
+    let mut seen: Option<IdentifierSet> = None;
     let reuse = ConnectionActivityReuse::new(&cached.runtime, runtime);
     for connection in &cached.connections {
       if !connection.can_concatenate {
         continue;
       }
 
-      let active = if reuse.can_reuse(connection.active) {
-        connection.active
-      } else {
-        if imports.contains(&connection.module_identifier) {
-          continue;
-        }
-        mg.connection_by_id(&connection.connection_id)
+      let reusable = reuse.can_reuse(connection.active);
+      if reusable && !connection.active {
+        continue;
+      }
+
+      let target = connection.module_identifier;
+      let duplicate = match &mut seen {
+        Some(seen) if reusable => !seen.insert(target),
+        Some(seen) => seen.contains(&target),
+        None => imports.contains(&target),
+      };
+      if duplicate {
+        continue;
+      }
+
+      // An inactive connection must not hide a later active one to the same target.
+      if !reusable {
+        if !mg
+          .connection_by_id(&connection.connection_id)
           .expect("should have connection")
           .is_target_active(
             mg,
@@ -630,13 +645,21 @@ impl ModuleConcatenationPlugin {
             artifacts.side_effects_state_artifact,
             artifacts.exports_info_artifact,
           )
-      };
-      if active && !imports.contains(&connection.module_identifier) {
-        imports.push(connection.module_identifier);
+        {
+          continue;
+        }
+        if let Some(seen) = &mut seen {
+          seen.insert(target);
+        }
+      }
+
+      imports.push(target);
+      if imports.len() == LINEAR_IMPORT_LIMIT && cached.connections.len() > LINEAR_IMPORT_LIMIT {
+        seen = Some(imports.iter().copied().collect());
       }
     }
 
-    let imports = Arc::new(imports);
+    let imports: Arc<[ModuleIdentifier]> = Arc::from(imports);
     imports_cache.insert(mi, runtime, Arc::clone(&imports));
     imports
   }
@@ -733,7 +756,6 @@ impl ModuleConcatenationPlugin {
           modules.push(CachedIncomingModule {
             module_identifier: *origin_module,
             has_non_esm_connection,
-            chunks: origin_cache.map(|module| Arc::clone(&module.chunks)),
           });
         }
       }
@@ -776,7 +798,6 @@ impl ModuleConcatenationPlugin {
             has_non_esm_connection: active_connections
               .iter()
               .any(|connection| !connection.is_esm),
-            chunks: origin_cache.map(|module| Arc::clone(&module.chunks)),
           });
           incoming_connections_from_modules.push((*origin_module, active_connections));
         }
@@ -916,16 +937,11 @@ impl ModuleConcatenationPlugin {
     };
 
     let has_other_chunk_module = incoming_modules.modules.iter().any(|incoming_module| {
-      if let Some(chunks) = &incoming_module.chunks {
-        !root_chunks.is_subset(chunks)
+      let origin_module = incoming_module.module_identifier;
+      if let Some(origin_cache) = module_cache.get(&origin_module) {
+        !root_chunks.is_subset(&origin_cache.chunks)
       } else {
-        let origin_module = incoming_module.module_identifier;
-        let origin_cache = module_cache.get(&origin_module);
-        if let Some(origin_cache) = origin_cache {
-          !root_chunks.is_subset(&origin_cache.chunks)
-        } else {
-          !root_chunks.is_subset(chunk_graph.get_module_chunks(origin_module))
-        }
+        !root_chunks.is_subset(chunk_graph.get_module_chunks(origin_module))
       }
     });
 
@@ -1395,7 +1411,7 @@ impl ModuleConcatenationPlugin {
     modules_without_runtime_cache.extend(modules_without_runtime_cache_entries);
     let cache_capacity = modules_without_runtime_cache.len();
     let mut imports_cache =
-      RuntimeIdentifierCache::<Arc<Vec<ModuleIdentifier>>>::with_capacity(cache_capacity);
+      RuntimeIdentifierCache::<Arc<[ModuleIdentifier]>>::with_capacity(cache_capacity);
     // Incoming activity depends on runtime, while chunk compatibility remains root-specific.
     let mut incoming_modules_cache = RuntimeIdentifierCache::with_capacity(cache_capacity);
     for current_root in relevant_modules.iter() {
@@ -1824,7 +1840,6 @@ struct CachedIncomingModules {
 struct CachedIncomingModule {
   module_identifier: ModuleIdentifier,
   has_non_esm_connection: bool,
-  chunks: Option<Arc<SsoHashSet<ChunkUkey>>>,
 }
 
 #[derive(Debug)]
@@ -1842,14 +1857,10 @@ impl DifferentChunkModules {
         .incoming_modules
         .iter()
         .filter_map(|incoming_module| {
-          let is_subset = if let Some(chunks) = &incoming_module.chunks {
-            self.root_chunks.is_subset(chunks)
-          } else {
-            self
-              .root_chunks
-              .is_subset(chunk_graph.get_module_chunks(incoming_module.module_identifier))
-          };
-          (!is_subset).then_some(incoming_module.module_identifier)
+          (!self
+            .root_chunks
+            .is_subset(chunk_graph.get_module_chunks(incoming_module.module_identifier)))
+          .then_some(incoming_module.module_identifier)
         })
         .collect::<Vec<_>>()
         .into()

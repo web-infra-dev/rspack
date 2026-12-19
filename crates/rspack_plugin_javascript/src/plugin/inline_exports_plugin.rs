@@ -11,7 +11,7 @@ use rspack_hook::{plugin, plugin_hook};
 use rspack_intern::Atom;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::dependency::ESMImportSpecifierDependency;
+use crate::dependency::{ESMExportImportedSpecifierDependency, ESMImportSpecifierDependency};
 
 fn inline_enabled(module_id: &ModuleIdentifier, mg: &ModuleGraph) -> bool {
   let module = mg
@@ -67,6 +67,7 @@ pub fn connection_active_inline_value_for_esm_import_specifier(
 }
 
 pub fn connection_active_inline_value_for_esm_export_imported_specifier(
+  _dependency: &ESMExportImportedSpecifierDependency,
   mode: &ExportMode,
   connection: &ModuleGraphConnection,
   runtime: Option<&RuntimeSpec>,
