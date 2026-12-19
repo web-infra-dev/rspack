@@ -1,4 +1,4 @@
-import { useFrontmatter, useHead } from '@rspress/core/runtime';
+import { useFrontmatter, useHead, useLang } from '@rspress/core/runtime';
 import { useEffect, useRef } from 'react';
 import { barrels, type IconName } from './example';
 import { animate, duration } from './scene';
@@ -78,6 +78,28 @@ function Definition() {
   );
 }
 
+function CompactIds() {
+  const zh = useLang() === 'zh';
+  return (
+    <section className={styles.compact}>
+      <h2 lang="en">Compact IDs</h2>
+      {zh ? (
+        <p>
+          Rspack 2.4.0 将生产构建的默认 ID 策略从 <code>deterministic</code>{' '}
+          改为 <code>compact-hashed</code>。模块和 Chunk 的 ID
+          更短，产物也更小。
+        </p>
+      ) : (
+        <p>
+          Rspack 2.4.0 switches the default ID strategy for production builds
+          from <code>deterministic</code> to <code>compact-hashed</code>.
+          Shorter module and chunk IDs make bundles smaller.
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function Release24() {
   const { frontmatter } = useFrontmatter();
   useHead({ title: frontmatter.title });
@@ -92,11 +114,15 @@ export function Release24() {
     >
       <div ref={stage}>
         <canvas aria-hidden="true" />
+        <h1 lang="en">
+          Only parse and build <span>the modules you use.</span>
+        </h1>
         <Entry />
         {barrels.map((file) => (
           <Barrel key={file.name} file={file} />
         ))}
         <Definition />
+        <CompactIds />
       </div>
     </main>
   );

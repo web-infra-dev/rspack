@@ -18,7 +18,10 @@ const scanTime = 2.4;
 const scanEnd = landing + scanTime;
 const reachStar = 4.62;
 const crossing = 6.5;
+const flightTime = 2;
 export const arrival = launch + crossing * barrels.length;
+export const landed = arrival + flightTime;
+export const graphStart = landed + 4.25;
 export const barrelStills = barrels.flatMap(({ before, after }, index) => {
   const start = launch + index * crossing;
   const count = before.length + after.length;
@@ -181,7 +184,7 @@ export function flight(frame: Frame, files: Barrel[], leaf: HTMLElement) {
     frame,
     index * 3 + enter * 3,
     ease(p, launch - 2.1, launch) *
-      (1 - ease(p, arrival + 1.5, arrival + 4.15)),
+      (1 - ease(p, arrival + 1.5, graphStart + 2.15)),
     velocity,
   );
 
@@ -194,7 +197,7 @@ export function flight(frame: Frame, files: Barrel[], leaf: HTMLElement) {
     if (i !== index) refs.file.style.visibility = 'hidden';
     else target = barrel(frame, refs, phase, direction);
   }
-  if (phase > 2) return;
+  if (phase > flightTime) return;
   if (index === files.length) {
     plane(
       frame,
@@ -219,6 +222,6 @@ export function flight(frame: Frame, files: Barrel[], leaf: HTMLElement) {
     frame,
     path,
     enter,
-    ease(phase, 0.02, 0.35) * (1 - ease(phase, landing, 2)),
+    ease(phase, 0.02, 0.35) * (1 - ease(phase, landing, flightTime)),
   );
 }

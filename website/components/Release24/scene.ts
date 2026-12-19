@@ -1,23 +1,34 @@
 import { circuitBoard, core, fibers } from './core';
-import { arrival, barrelStills, bindBarrel, flight } from './flight';
+import {
+  arrival,
+  barrelStills,
+  bindBarrel,
+  flight,
+  graphStart,
+  landed,
+} from './flight';
 import { clamp, ease, mix, type Frame } from './graphics';
-import { modules } from './modules';
+import { compactCaption, modules } from './modules';
 import { namespace } from './namespace';
+import { opening, start } from './opening';
 import { story } from './story';
 
 // One unit is one viewport of native scrolling. Leave room to read each
 // file and to follow the light before it enters the next one.
-const graphStart = arrival + 2;
 const storyStart = graphStart + 10.6;
-export const duration = storyStart + 17.4;
+const end = storyStart + 17.4;
+export const duration = end - start;
 const stills = [
+  start,
   0,
   2.33,
   3.53,
   5.89,
   7.32,
   ...barrelStills,
-  graphStart + 0.1,
+  landed + 0.1,
+  graphStart - 1.15,
+  graphStart + 1.12,
   graphStart + 2.49,
   graphStart + 5,
   graphStart + 7.8,
@@ -28,12 +39,14 @@ const stills = [
   storyStart + 9.74,
   storyStart + 12.4,
   storyStart + 15,
-  duration,
+  end,
 ];
 
 export function animate(stage: HTMLElement) {
   const canvas = stage.querySelector('canvas')!;
   const c = canvas.getContext('2d')!;
+  const title = stage.querySelector('h1')!;
+  const compact = stage.querySelector('section')!;
   const [entry, outer, inner, leaf] = stage.querySelectorAll('pre');
   const barrels = [outer, inner].map(bindBarrel);
   const read = namespace(entry);
@@ -43,8 +56,8 @@ export function animate(stage: HTMLElement) {
     unit = 1,
     width = 0,
     height = 0;
-  let target = 0,
-    p = 0,
+  let target = start,
+    p = start,
     last = 0,
     frame = 0;
   let portrait = false;
@@ -57,10 +70,13 @@ export function animate(stage: HTMLElement) {
     c.scale(ratio * unit, ratio * unit);
     const shot: Frame = { c, p, time, width, height, unit, portrait };
 
-    read(shot);
+    const entryOffset = opening(shot, title);
+    if (p === start) entry.style.visibility = 'hidden';
+    else read(shot, entryOffset);
     flight(shot, barrels, leaf);
+    compactCaption(compact, p - graphStart);
     if (p < arrival) leaf.style.visibility = 'hidden';
-    if (p > graphStart) {
+    if (p > landed) {
       c.save();
       const out = ease(p, storyStart, storyStart + 0.75);
       c.globalAlpha = 1 - out;
@@ -71,7 +87,7 @@ export function animate(stage: HTMLElement) {
     }
     if (p < storyStart) return;
     // Stretch the remaining build and rebuild sequences to 2.6 screens each.
-    const phase = mix(3.3, 10, (p - storyStart) / (duration - storyStart));
+    const phase = mix(3.3, 10, (p - storyStart) / (end - storyStart));
     const finish = ease(phase, 9.27, 9.97);
     c.save();
     const size = portrait ? 0.99 : 1.22;
@@ -122,7 +138,7 @@ export function animate(stage: HTMLElement) {
   }
   function update() {
     const travel = stage.parentElement!.offsetHeight - stage.clientHeight;
-    target = duration * clamp(window.scrollY / Math.max(1, travel));
+    target = start + duration * clamp(window.scrollY / Math.max(1, travel));
     if (!frame) frame = requestAnimationFrame(draw);
   }
   function resize() {

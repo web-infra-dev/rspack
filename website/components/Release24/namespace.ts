@@ -81,7 +81,7 @@ export function namespace(entry: HTMLElement) {
   const call = entry.querySelector<HTMLElement>('[data-call]')!;
   const exports = exportsGeometry();
 
-  return (frame: Frame) => {
+  return (frame: Frame, entryOffset: number) => {
     const { c, p, portrait, unit } = frame;
     if (p >= launch) {
       entry.style.visibility = 'hidden';
@@ -111,7 +111,7 @@ export function namespace(entry: HTMLElement) {
       frame,
       entry,
       x,
-      y,
+      y + entryOffset,
       scale,
       yaw,
       pitch,

@@ -24,6 +24,60 @@
     height: 100%;
     pointer-events: none;
   }
+  h1,
+  h2 {
+    margin: 0;
+    font:
+      680 min(7.7vw, 11.4dvh) / 1.08 'Open Sans',
+      system-ui,
+      sans-serif;
+    letter-spacing: -0.065em;
+    text-align: center;
+    text-wrap: balance;
+  }
+  h1 {
+    position: absolute;
+    top: 40%;
+    width: 100%;
+    transform: translateY(-50%);
+  }
+  h1 span,
+  h2 {
+    display: block;
+    width: fit-content;
+    padding-bottom: 0.12em;
+    margin: 0 auto -0.12em;
+    color: transparent;
+    background: linear-gradient(112deg, #ffe1ae 12%, #ff9e59 46%, #ff651c 82%);
+    background-clip: text;
+  }
+  .compact {
+    position: absolute;
+    visibility: hidden;
+    top: 66%;
+    width: 100%;
+    text-align: center;
+    h2 {
+      font-size: min(7vw, 10dvh);
+    }
+    p {
+      max-width: min(34em, 90%);
+      margin: 1.1em auto 0;
+      font-size: min(2vw, 3.4dvh);
+      line-height: 1.65;
+      color: #dbd6d2;
+      text-wrap: balance;
+      word-break: keep-all;
+    }
+    code {
+      font-size: 1em;
+      line-height: inherit;
+      color: #f8eee6;
+      &:last-of-type {
+        color: #ff9956;
+      }
+    }
+  }
   pre,
   code {
     padding: 0;
@@ -54,11 +108,9 @@
     top: 50%;
     transform: translate(-50%, -50%);
     transform-style: preserve-3d;
-    & ~ pre {
-      visibility: hidden;
-    }
+    visibility: hidden;
   }
-  code {
+  pre code {
     font: inherit;
     letter-spacing: inherit;
     display: block;
@@ -160,6 +212,18 @@
   }
 
   @media (max-aspect-ratio: 1/1) {
+    h1 {
+      font-size: min(12.8vw, 9.3dvh);
+    }
+    .compact {
+      top: 62%;
+      h2 {
+        font-size: 12vw;
+      }
+      p {
+        font-size: min(4.5vw, 2.95dvh);
+      }
+    }
     pre {
       font-size: min(4.46vw, 2.71dvh);
     }

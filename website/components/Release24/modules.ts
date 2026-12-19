@@ -257,11 +257,34 @@ function chunks({ c, portrait, p }: Frame) {
   c.restore();
 }
 
+// Times are relative to the start of the pullback into the graph.
+const pinned = -2.85;
+
+export function compactCaption(caption: HTMLElement, p: number) {
+  const enter = ease(p, pinned, -1.72);
+  const exit = ease(p, -0.55, 0);
+  const opacity = enter * (1 - exit);
+  caption.style.visibility = opacity ? 'visible' : 'hidden';
+  if (!opacity) return;
+  caption.style.opacity = String(opacity);
+  const y = 55 * (1 - enter) - 9 * exit;
+  caption.style.transform = `translateY(calc(-50% + ${y}dvh))`;
+}
+
 export function modules(frame: Frame, leaf: HTMLElement) {
-  const { p, c, unit, time, portrait } = frame;
+  const { p, c, unit, time, portrait, height } = frame;
   if (p >= 4.38) {
     leaf.style.visibility = 'hidden';
     chunks(frame);
+    return;
+  }
+  // Dock the definition first. Keep it still while the reader scrolls the
+  // explanation into view, then pull back from that exact position.
+  const dockY = -height * 0.255;
+  const dockScale = portrait ? 0.86 : 0.66;
+  if (p < 0) {
+    const dock = ease(p, -3.92, pinned);
+    plane(frame, leaf, 0, dockY * dock, mix(1, dockScale, dock), 0, 0, 1);
     return;
   }
   const graph = moduleLayout(portrait);
@@ -272,8 +295,10 @@ export function modules(frame: Frame, leaf: HTMLElement) {
   // Pull the camera back from the actual code element until it fits in
   // the graph. Its center remains pinned to the same node throughout.
   const fit = ((portrait ? 178 : 199) * unit) / leaf.offsetWidth;
-  const zoom = Math.pow(1 / fit, 1 - pull);
-  const [x, y] = point([0, 0], [lastX, lastY], ease(p, 0.68, 2.36));
+  const zoom = Math.pow(dockScale / fit, 1 - pull);
+  const pan = ease(p, 0.68, 2.36);
+  const x = lastX * pan;
+  const y = lastY * pan + dockY * (1 - ease(p, 0, 1.28));
   plane(frame, leaf, x, y + 20 * pull, zoom * fit, 0, 0, live);
 
   c.save();
