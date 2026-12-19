@@ -965,7 +965,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     let Some(ref mut scope) = self.generate_context.concatenation_scope else {
       unreachable!();
     };
-    scope.register_export(key.into(), identifier);
+    scope.register_export(key.into(), identifier.into());
     export_source
   }
 
