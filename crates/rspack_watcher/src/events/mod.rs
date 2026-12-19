@@ -334,16 +334,19 @@ async fn process_accepted_event(
   } else {
     false
   };
-  let needs_new_subdir_scan = match update_present_entry(manager, &target, &entry, origin, appeared)
-  {
+  let scan_new_target = match update_present_entry(manager, &target, &entry, origin, appeared) {
     PresentUpdate::Proceed { scan_new_subdir } => scan_new_subdir,
-    PresentUpdate::Skip if retargeted => false,
+    PresentUpdate::Skip if retargeted => None,
     PresentUpdate::Skip => return None,
   };
 
   let mut recovery = RecoveryAccumulator::default();
-  if needs_new_subdir_scan {
-    scan_new_subdir(manager, &target.norm, event_source, &mut recovery).await;
+  let needs_new_subdir_scan = scan_new_target.is_some();
+  if let Some((dir_to_scan, is_external_watch)) = scan_new_target {
+    if is_external_watch && let Some(es) = event_source {
+      crate::scan::DirWatchHook::watch_external(es.as_ref(), std::slice::from_ref(&dir_to_scan));
+    }
+    scan_new_subdir(manager, &dir_to_scan, event_source, &mut recovery).await;
   }
   if entry.effective_dir {
     let reappeared_dir = (appeared || replaced_on_disk) && !entry.is_symlink;
@@ -433,6 +436,7 @@ async fn classify_event(
       mtime,
       birthtime,
       file_link,
+      dir_link_real_path,
     } => {
       let dangling_explicit_dir = initial_missing
         && is_symlink
@@ -453,7 +457,14 @@ async fn classify_event(
       Some(ClassifiedEvent::Present {
         kind: effective_kind,
         replaced_on_disk,
-        entry: PresentEntry::new(is_dir, is_symlink, effective_dir, mtime, birthtime),
+        entry: PresentEntry::new(
+          is_dir,
+          is_symlink,
+          effective_dir,
+          mtime,
+          birthtime,
+          dir_link_real_path,
+        ),
         file_link,
       })
     }

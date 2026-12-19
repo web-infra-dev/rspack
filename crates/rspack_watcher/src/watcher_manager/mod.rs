@@ -4,7 +4,7 @@ mod time_info;
 
 use std::sync::{
   Arc, RwLock,
-  atomic::{AtomicBool, Ordering},
+  atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use dashmap::mapref::one::{Ref, RefMut};
@@ -18,6 +18,7 @@ use crate::{
   directory_watcher::DirectoryWatcher,
   ignored::IgnoredMatcher,
   paths::{LogicalPath, TargetRef, normalize_dir_path, owner_path},
+  symlink_scope::{ScopeId, SymlinkScopes},
 };
 #[cfg(feature = "testing")]
 use crate::{directory_watcher::WatcherSubKind, paths::os_dir_path};
@@ -58,6 +59,8 @@ pub(crate) struct DirAttachOutcome {
 pub struct WatcherManager {
   pub(crate) file_link_owner: Option<crate::actor::WeakActorTx>,
   pub(crate) links: Arc<crate::context_links::ContextLinks>,
+  pub(crate) symlink_scopes: SymlinkScopes,
+  dir_symlink_edge_count: AtomicUsize,
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
   pub(crate) absent_dws: InternedPathDashSet,
@@ -80,6 +83,8 @@ impl WatcherManager {
     Self {
       file_link_owner: None,
       links: Default::default(),
+      symlink_scopes: SymlinkScopes::default(),
+      dir_symlink_edge_count: AtomicUsize::new(0),
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
       absent_dws: InternedPathDashSet::default(),
@@ -235,6 +240,77 @@ impl WatcherManager {
         dw.scan_mut().cancel();
       }
     }
+    self.symlink_scopes.clear();
+  }
+
+  pub(crate) fn has_dir_symlinks(&self) -> bool {
+    self.dir_symlink_edge_count.load(Ordering::Acquire) > 0
+  }
+
+  pub(crate) fn inc_dir_symlink_edges(&self) {
+    self.dir_symlink_edge_count.fetch_add(1, Ordering::AcqRel);
+  }
+
+  pub(crate) fn dec_dir_symlink_edges(&self, count: usize) {
+    if count > 0 {
+      let _ = self
+        .dir_symlink_edge_count
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+          Some(cur.saturating_sub(count))
+        });
+    }
+  }
+
+  #[inline(never)]
+  pub(crate) fn ensure_scope(&self, dir: &InternedPath) -> ScopeId {
+    let mut chain = Vec::new();
+    let mut visited = InternedPathSet::default();
+    let mut current = Some(dir.clone());
+    let mut found = None;
+
+    while let Some(path) = current {
+      if !visited.insert(path.clone()) {
+        break;
+      }
+      let Some((scope, parent_context)) = self
+        .directories
+        .get(&path)
+        .map(|dw| (dw.scope(), dw.parent_context.clone()))
+      else {
+        break;
+      };
+      chain.push(path);
+      if let Some(sid) = scope
+        && self.symlink_scopes.contains(sid)
+      {
+        found = Some(sid);
+        break;
+      }
+      current = parent_context;
+    }
+
+    let sid = found.unwrap_or_else(|| self.symlink_scopes.create_scope());
+    for path in chain {
+      if let Some(mut dw) = self.directories.get_mut(&path)
+        && dw.scope().is_none()
+      {
+        dw.set_scope(sid);
+      }
+    }
+    sid
+  }
+
+  pub(crate) fn external_watch_dirs(&self) -> InternedPathSet {
+    let mut dirs = self.links.watch_dirs();
+    if self.follow_symlinks {
+      for entry in self.directories.iter() {
+        let dw = entry.value();
+        if dw.nested_watching && dw.exists_on_disk && dw.has_external_symlink_context() {
+          dirs.insert(entry.key().clone());
+        }
+      }
+    }
+    dirs
   }
 
   pub(crate) async fn is_ignored_path(&self, path: &Path) -> bool {
@@ -329,22 +405,42 @@ impl WatcherManager {
       })
   }
 
-  // Walk `parent_context` without path-length heuristics (Windows `InternedPath`
-  // can keep `.\` spellings); track visited nodes on deep chains to break cycles.
+  // Walk `parent_context` and `symlink_parents` without path-length heuristics
+  // (Windows `InternedPath` can keep `.\` spellings); track visited nodes to break cycles.
+  #[inline(never)]
   pub(crate) fn min_ancestor_dir_start_time(&self, norm: &InternedPath) -> Option<u64> {
-    let (mut min_start, mut current, mut steps) = (None::<u64>, Some(norm.clone()), 0usize);
+    let mut min_start = None::<u64>;
+    let mut current = Some(norm.clone());
+    let mut extra: Option<Vec<InternedPath>> = None;
     let mut visited: Option<InternedPathSet> = None;
+    let mut steps = 0usize;
+
     while let Some(dir) = current {
-      let Some(dw) = self.directories.get(&dir) else {
-        break;
-      };
-      if steps >= 64 && !visited.get_or_insert_default().insert(dir) {
-        break;
+      if (steps >= 64 || visited.is_some()) && !visited.get_or_insert_default().insert(dir.clone())
+      {
+        current = extra.as_mut().and_then(Vec::pop);
+        continue;
       }
+      let Some(dw) = self.directories.get(&dir) else {
+        current = extra.as_mut().and_then(Vec::pop);
+        continue;
+      };
       if let Some(st) = dw.min_directory_start_time() {
         min_start = Some(min_start.map_or(st, |prev| prev.min(st)));
       }
-      current = dw.parent_context.clone();
+      let next_parent = dw.parent_context.clone();
+      if let Some(symlinks) = &dw.dir_symlinks
+        && !symlinks.symlink_parents.is_empty()
+      {
+        visited.get_or_insert_default().insert(dir);
+        let stack = extra.get_or_insert_with(Vec::new);
+        for sp in &symlinks.symlink_parents {
+          if !visited.as_ref().is_some_and(|v| v.contains(sp)) {
+            stack.push(sp.clone());
+          }
+        }
+      }
+      current = next_parent.or_else(|| extra.as_mut().and_then(Vec::pop));
       steps += 1;
     }
     min_start

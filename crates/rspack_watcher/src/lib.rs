@@ -10,6 +10,7 @@ mod link_resolver;
 mod paths;
 mod scan;
 mod subscriptions;
+mod symlink_scope;
 mod time;
 #[cfg(feature = "testing")]
 mod trigger;

@@ -8,8 +8,17 @@ use crate::{
   directory_watcher::{DirectoryWatcher, NestedAttachPlan, WatcherSubKind},
   paths::{LogicalPath, TargetRef, normalize_dir_path, os_dir_path, owner_path},
   scan::ScanMode,
+  symlink_scope::{ClaimOutcome, extend_real_chain, is_same_or_ancestor},
   time::{disk_mtime, probe_directory},
 };
+
+pub(crate) struct FollowedSymlinkAttach {
+  pub(crate) target_dir: InternedPath,
+  pub(crate) needs_scan: bool,
+  pub(crate) initial: bool,
+  pub(crate) attach_events: EventBatch,
+  pub(crate) nested_subdirs: Vec<InternedPath>,
+}
 
 struct WarmDirAttach {
   needs_scan: bool,
@@ -153,6 +162,7 @@ impl WatcherManager {
             .is_some_and(|dw| !dw.scan().is_initial() && dw.exists_on_disk))
         .then(|| disk_mtime(&child_dir))
         .flatten();
+        self.propagate_scope_and_chain_to_real_child(&p, &child_dir);
         let attach = {
           let mut child = self.watcher_mut(&child_dir);
           let was_initial = child.scan().is_initial();
@@ -238,6 +248,7 @@ impl WatcherManager {
     if self.is_closed() {
       return false;
     }
+    self.propagate_scope_and_chain_to_real_child(&parent, &norm);
     {
       self
         .watcher_mut(&norm)
@@ -255,5 +266,154 @@ impl WatcherManager {
     self.absent_dws.remove(&norm);
     self.clear_swept_absent_ancestors(&norm);
     added
+  }
+
+  #[inline(never)]
+  pub(crate) fn propagate_scope_and_chain_to_real_child(
+    &self,
+    parent: &InternedPath,
+    child: &InternedPath,
+  ) {
+    let Some((scope, real_chain)) = self
+      .directories
+      .get(parent)
+      .map(|dw| (dw.scope(), dw.real_chain().cloned()))
+    else {
+      return;
+    };
+    if scope.is_none() && real_chain.is_none() {
+      return;
+    }
+    let next_chain = real_chain
+      .as_ref()
+      .map(|base| extend_real_chain(parent, Some(base)));
+    let mut child_dw = self.watcher_mut(child);
+    if let Some(sid) = scope
+      && child_dw.scope().is_none()
+    {
+      child_dw.set_scope(sid);
+    }
+    if !child_dw.has_explicit_directory_sub()
+      && child_dw.real_chain().is_none()
+      && let Some(chain) = next_chain
+    {
+      child_dw.set_real_chain(chain);
+    }
+  }
+
+  #[inline(never)]
+  pub(crate) fn attach_followed_dir_symlink(
+    &self,
+    parent: &InternedPath,
+    entry_path: &InternedPath,
+    real_path: &InternedPath,
+    child_mtime: Option<SystemTime>,
+    min_dir_start_time: Option<u64>,
+    scan_id: Option<u64>,
+  ) -> Option<FollowedSymlinkAttach> {
+    if self.is_closed() {
+      return None;
+    }
+    let parent_chain = self.directories.get(parent).and_then(|dw| {
+      if !dw.nested_watching || !dw.directories.contains(entry_path) {
+        return None;
+      }
+      if let Some(id) = scan_id
+        && !dw.scan().matches_id(id)
+      {
+        return None;
+      }
+      Some(dw.real_chain().cloned())
+    })?;
+
+    let with_parent = extend_real_chain(parent, parent_chain.as_ref());
+    if with_parent
+      .iter()
+      .any(|ancestor| is_same_or_ancestor(real_path, ancestor))
+    {
+      return None;
+    }
+
+    let scope_id = self.ensure_scope(parent);
+    if matches!(
+      self
+        .symlink_scopes
+        .claim_target(scope_id, parent, entry_path, real_path),
+      ClaimOutcome::Waiting
+    ) {
+      return None;
+    }
+
+    let recorded = self.directories.get_mut(parent).is_some_and(|mut dw| {
+      let valid = dw.nested_watching
+        && dw.directories.contains(entry_path)
+        && scan_id.is_none_or(|id| dw.scan().matches_id(id));
+      if !valid {
+        return false;
+      }
+      let prev = dw.set_followed_dir_symlink(entry_path.clone(), real_path.clone());
+      if prev.is_none() {
+        self.inc_dir_symlink_edges();
+      }
+      true
+    });
+    if !recorded {
+      self
+        .symlink_scopes
+        .release_target(scope_id, real_path, parent, entry_path);
+      return None;
+    }
+
+    let effective_start_time = min_dir_start_time
+      .or_else(|| self.min_ancestor_dir_start_time(parent))
+      .unwrap_or(0);
+    let mtime = child_mtime.or_else(|| {
+      (effective_start_time > 1
+        && self
+          .directories
+          .get(real_path)
+          .is_some_and(|dw| !dw.scan().is_initial() && dw.exists_on_disk))
+      .then(|| disk_mtime(real_path))
+      .flatten()
+    });
+
+    let (was_initial, attach) = {
+      let mut child = self.watcher_mut(real_path);
+      if !child.has_explicit_directory_sub() {
+        if child.scope().is_none() {
+          child.set_scope(scope_id);
+        }
+        if child.real_chain().is_none() {
+          child.set_real_chain(with_parent);
+        }
+      }
+      let was_initial = child.scan().is_initial();
+      let prev_exists = child.exists_on_disk;
+      let turned_nested = child.attach_symlink_parent(parent.clone());
+      let attach = if was_initial || !prev_exists {
+        WarmDirAttach::initial()
+      } else {
+        plan_warm_dir_attach(
+          &mut child,
+          turned_nested,
+          self.follow_symlinks,
+          effective_start_time,
+          false,
+          mtime,
+        )
+      };
+      (was_initial, attach)
+    };
+
+    self.absent_dws.remove(real_path);
+    self.clear_swept_absent_ancestors(real_path);
+
+    Some(FollowedSymlinkAttach {
+      target_dir: real_path.clone(),
+      needs_scan: attach.needs_scan,
+      initial: was_initial,
+      attach_events: attach.events,
+      nested_subdirs: attach.nested_subdirs,
+    })
   }
 }

@@ -1,11 +1,12 @@
 use std::time::SystemTime;
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathSet};
 
-use super::WatcherManager;
+use super::{WatcherManager, attach::FollowedSymlinkAttach};
 use crate::{
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
   paths::{LogicalPath, TargetPath, TargetRef, normalize_dir_path, os_dir_path, owner_path},
+  symlink_scope::ScopeId,
 };
 
 struct DemoteLink {
@@ -152,6 +153,108 @@ impl WatcherManager {
     true
   }
 
+  pub(crate) fn forget_waiting_entry(
+    &self,
+    scope: Option<ScopeId>,
+    dir: &InternedPath,
+    entry: &InternedPath,
+  ) {
+    if let Some(sid) = scope {
+      self.symlink_scopes.forget_waiting_entry(sid, dir, entry);
+    }
+  }
+
+  pub(crate) fn forget_waiting_for_dir(&self, scope: Option<ScopeId>, dir: &InternedPath) {
+    if let Some(sid) = scope {
+      self.symlink_scopes.forget_waiting_for_dir(sid, dir);
+    }
+  }
+
+  #[inline(never)]
+  fn release_and_handover_target(
+    &self,
+    scope: ScopeId,
+    owner_dir: &InternedPath,
+    entry_path: &InternedPath,
+    real_path: &InternedPath,
+    skip: Option<&InternedPathSet>,
+  ) -> Option<FollowedSymlinkAttach> {
+    let mut candidate = self
+      .symlink_scopes
+      .release_target(scope, real_path, owner_dir, entry_path);
+    while let Some((next_parent, next_entry)) = candidate {
+      let eligible = !skip.is_some_and(|set| set.contains(&next_parent) || set.contains(real_path))
+        && self
+          .directories
+          .get(&next_parent)
+          .is_some_and(|dw| dw.nested_watching && dw.directories.contains(&next_entry));
+      if eligible
+        && let Some(attach) =
+          self.attach_followed_dir_symlink(&next_parent, &next_entry, real_path, None, None, None)
+      {
+        return Some(attach);
+      }
+      candidate = self.symlink_scopes.pop_waiting(scope, real_path);
+    }
+    None
+  }
+
+  #[inline(never)]
+  pub(crate) fn release_followed_dir_symlink(
+    &self,
+    scope: Option<ScopeId>,
+    owner_dir: &InternedPath,
+    entry_path: &InternedPath,
+    real_path: &InternedPath,
+  ) -> Option<FollowedSymlinkAttach> {
+    self.dec_dir_symlink_edges(1);
+    let handover = scope.and_then(|sid| {
+      self.release_and_handover_target(sid, owner_dir, entry_path, real_path, None)
+    });
+
+    let owner_still_follows = self
+      .directories
+      .get(owner_dir)
+      .is_some_and(|dw| dw.has_followed_target(real_path));
+    if !owner_still_follows {
+      self.unsubscribe_symlink_parent(owner_dir, real_path);
+    }
+    handover
+  }
+
+  #[inline(never)]
+  fn unsubscribe_symlink_parent(&self, parent: &InternedPath, target: &InternedPath) {
+    let mut detach_parent = false;
+    let mut removed_subdirs = Vec::new();
+    let mut released_followed = Vec::new();
+    let mut scope = None;
+
+    self.mutate_and_prune(target, &mut |dw| {
+      dw.remove_symlink_parent(parent);
+      if dw.is_active_directory() {
+        return false;
+      }
+      dw.disable_nested_watching();
+      dw.scan_mut().cancel();
+      detach_parent = dw.take_watching_parent();
+      removed_subdirs = dw.nested_child_dirs();
+      released_followed = dw.take_followed_dir_symlinks();
+      scope = dw.scope();
+      dw.reset_if_unowned().is_some()
+    });
+
+    if detach_parent {
+      self.detach_parent_watch(target);
+    }
+    self.forget_waiting_for_dir(scope, target);
+    for (entry, real) in released_followed {
+      self.release_followed_dir_symlink(scope, target, &entry, &real);
+    }
+    if !removed_subdirs.is_empty() {
+      self.unsubscribe_parents(removed_subdirs);
+    }
+  }
+
   /// Prune an unwatched explicit directory after additions in the same batch
   /// have registered. When `defer_prune` is true, a zero-owner DW with a
   /// non-zero `last_watch_event` is kept alive until `prune_deferred` runs
@@ -189,6 +292,8 @@ impl WatcherManager {
     }
 
     let mut removed_subdirs = Vec::new();
+    let mut released_followed = Vec::new();
+    let mut scope = None;
     let mut deferred = None;
     self.mutate_and_prune(&norm, &mut |dw| {
       if dw.is_active_directory() {
@@ -197,6 +302,8 @@ impl WatcherManager {
       dw.disable_nested_watching();
       dw.scan_mut().cancel();
       removed_subdirs = dw.nested_child_dirs();
+      released_followed = dw.take_followed_dir_symlinks();
+      scope = dw.scope();
       if dw.has_any_owner() {
         return false;
       }
@@ -206,6 +313,10 @@ impl WatcherManager {
       }
       dw.reset_if_unowned().is_some()
     });
+    self.forget_waiting_for_dir(scope, &norm);
+    for (entry, real) in released_followed {
+      self.release_followed_dir_symlink(scope, &norm, &entry, &real);
+    }
     if !removed_subdirs.is_empty() {
       self.unsubscribe_parents(removed_subdirs);
     }
@@ -239,6 +350,7 @@ impl WatcherManager {
         self.detach_parent_watch(&norm);
       }
     }
+    self.run_cycle_gc_if_needed();
   }
 
   pub(crate) fn detach_parent_watch(&self, child: &InternedPath) {
@@ -263,14 +375,18 @@ impl WatcherManager {
     while let Some(dir) = stack.pop() {
       let norm = normalize_dir_path(&dir);
       let mut detach_parent = false;
+      let mut released_followed = Vec::new();
+      let mut scope = None;
       self.mutate_and_prune(&norm, &mut |dw| {
         dw.clear_parent_context();
-        if !dw.has_explicit_directory_sub() {
+        if !dw.is_active_directory() {
           dw.disable_nested_watching();
           dw.scan_mut().cancel();
           detach_parent = dw.take_watching_parent();
           let subdirs = dw.nested_child_dirs();
           stack.extend(subdirs);
+          released_followed = dw.take_followed_dir_symlinks();
+          scope = dw.scope();
           dw.reset_if_unowned().is_some()
         } else {
           false
@@ -278,6 +394,10 @@ impl WatcherManager {
       });
       if detach_parent {
         self.detach_parent_watch(&norm);
+      }
+      self.forget_waiting_for_dir(scope, &norm);
+      for (entry, real) in released_followed {
+        self.release_followed_dir_symlink(scope, &norm, &entry, &real);
       }
     }
   }
@@ -312,9 +432,13 @@ impl WatcherManager {
   fn clear_directory_subtree_stack(&self, mut stack: Vec<InternedPath>) {
     while let Some(dir) = stack.pop() {
       let mut detach_parent = false;
+      let mut released_followed = Vec::new();
+      let mut scope = None;
       self.mutate_and_prune(&dir, &mut |dw| {
-        let subdirs = dw.on_directory_removed();
-        stack.extend(subdirs);
+        let removed = dw.on_directory_removed_classified();
+        stack.extend(removed.real_subdirs);
+        released_followed = removed.followed_symlinks;
+        scope = removed.scope;
         dw.clear_parent_context();
         self.unreadable_dws.remove(&dir);
         if dw.has_explicit_directory_sub() {
@@ -329,6 +453,59 @@ impl WatcherManager {
       });
       if detach_parent {
         self.detach_parent_watch(&dir);
+      }
+      self.forget_waiting_for_dir(scope, &dir);
+      for (entry, real) in released_followed {
+        self.release_followed_dir_symlink(scope, &dir, &entry, &real);
+      }
+    }
+    self.run_cycle_gc_if_needed();
+  }
+
+  #[inline(never)]
+  pub(crate) fn run_cycle_gc_if_needed(&self) {
+    if !self.has_dir_symlinks() {
+      return;
+    }
+    let unreachable = crate::symlink_scope::collect_unreachable_dirs(self);
+    if unreachable.is_empty() {
+      return;
+    }
+    let mut unreachable_set = InternedPathSet::default();
+    for dir in &unreachable {
+      unreachable_set.insert(dir.clone());
+      let scope = self.directories.get(dir).and_then(|dw| dw.scope());
+      self.forget_waiting_for_dir(scope, dir);
+    }
+    for dir in unreachable {
+      let Some((_, mut dw)) = self.directories.remove(&dir) else {
+        continue;
+      };
+      self.record_ancestor_dw_remove(&dir);
+      self.absent_dws.remove(&dir);
+      self.unreadable_dws.remove(&dir);
+      if !self.has_descendant_dw(&dir) {
+        self.swept_absent_subtrees.remove(&dir);
+      }
+      dw.scan_mut().cancel();
+      let detach_parent = dw.take_watching_parent();
+      let followed = dw.take_followed_dir_symlinks();
+      let scope = dw.scope();
+      drop(dw);
+
+      if detach_parent {
+        self.detach_parent_watch(&dir);
+      }
+      if !followed.is_empty() {
+        self.dec_dir_symlink_edges(followed.len());
+      }
+      for (entry, real) in followed {
+        if let Some(sid) = scope {
+          self.release_and_handover_target(sid, &dir, &entry, &real, Some(&unreachable_set));
+        }
+        if !unreachable_set.contains(&real) {
+          self.unsubscribe_symlink_parent(&dir, &real);
+        }
       }
     }
   }

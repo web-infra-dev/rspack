@@ -609,6 +609,9 @@ impl<'a> UpdateBatch<'a> {
         .manager
         .prune_file_record(&target, WatcherSubKind::Missing);
     }
+    if !defer_dir_prune {
+      self.state.manager.run_cycle_gc_if_needed();
+    }
     deferred_prune
   }
 }

@@ -167,6 +167,7 @@ pub(super) fn collect_present_associations(
     }
   }
 
+  let mut symlink_stack = Vec::new();
   for ancestor_path in path.ancestors().skip(1) {
     let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
     if record_ancestor_dir_subs(
@@ -186,11 +187,88 @@ pub(super) fn collect_present_associations(
       Some(&mut raw),
       None,
     );
+    if manager.has_dir_symlinks()
+      && let Some(dw) = manager.directories.get(&ancestor)
+    {
+      dw.extend_symlink_parents(&mut symlink_stack);
+    }
+  }
+
+  if !symlink_stack.is_empty() {
+    bubble_symlink_parents(
+      manager,
+      path,
+      kind,
+      watch_event_time,
+      &mut symlink_stack,
+      true,
+      &mut dependencies,
+      Some(&mut raw),
+    );
   }
 
   PresentAssociations {
     dependencies: dependencies.into_vec(),
     raw: raw.into_vec(),
+  }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn bubble_symlink_parents(
+  manager: &WatcherManager,
+  path: &InternedPath,
+  kind: FsEventKind,
+  watch_event_time: Option<u64>,
+  stack: &mut Vec<InternedPath>,
+  seed_ancestors: bool,
+  dependencies: &mut UniqueEvents,
+  mut raw: Option<&mut UniqueEvents>,
+) {
+  let mut visited = InternedPathSet::default();
+  if seed_ancestors {
+    for ancestor_path in path.ancestors().skip(1) {
+      visited.insert(normalize_dir_path(&InternedPath::from(ancestor_path)));
+    }
+  } else {
+    visited.insert(path.clone());
+  }
+
+  while let Some(sp) = stack.pop() {
+    for ancestor_path in sp.ancestors() {
+      let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
+      if !visited.insert(ancestor.clone()) {
+        continue;
+      }
+      if record_ancestor_dir_subs(
+        manager,
+        &ancestor,
+        FsEventKind::Change,
+        watch_event_time,
+        dependencies,
+      ) && let Some(raw_events) = raw.as_deref_mut()
+      {
+        raw_events.push(FsEvent::new(path.clone(), kind));
+      }
+      record_ancestor_missing_subs(
+        manager,
+        &ancestor,
+        FsEventKind::Change,
+        dependencies,
+        raw.as_deref_mut(),
+        None,
+      );
+      if let Some(dw) = manager.directories.get(&ancestor)
+        && let Some(symlinks) = &dw.dir_symlinks
+        && !symlinks.symlink_parents.is_empty()
+      {
+        for next_sp in &symlinks.symlink_parents {
+          if !visited.contains(next_sp) {
+            stack.push(next_sp.clone());
+          }
+        }
+      }
+    }
   }
 }
 
@@ -215,6 +293,24 @@ pub(super) fn record_ancestor_change(
     None,
     None,
   );
+  if manager.has_dir_symlinks()
+    && let Some(dw) = manager.directories.get(ancestor)
+    && dw.has_symlink_parent()
+  {
+    let mut stack = Vec::new();
+    dw.extend_symlink_parents(&mut stack);
+    drop(dw);
+    bubble_symlink_parents(
+      manager,
+      ancestor,
+      FsEventKind::Change,
+      watch_event_time,
+      &mut stack,
+      false,
+      dependencies,
+      None,
+    );
+  }
 }
 
 pub(super) fn record_ancestor_removal(
