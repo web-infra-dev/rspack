@@ -138,9 +138,33 @@ impl DependencyTemplate for URLDependencyTemplate {
       .expect("URLDependencyTemplate should be used for URLDependency");
     let TemplateContext {
       compilation,
+      runtime,
       runtime_template,
       ..
     } = code_generatable_context;
+
+    // Tree shaking removed this `new URL()`: its target is not code generated,
+    // so render nothing that refers to it.
+    let module_graph = compilation.get_module_graph();
+    if let Some(connection) = module_graph.connection_by_dependency_id(&dep.id)
+      && !connection.is_target_active(
+        module_graph,
+        *runtime,
+        &compilation.module_graph_cache_artifact,
+        &compilation
+          .build_module_graph_artifact
+          .side_effects_state_artifact,
+        &compilation.exports_info_artifact,
+      )
+    {
+      source.replace(
+        dep.range.start,
+        dep.range.end,
+        "/* unused asset import */ undefined".to_string(),
+        None,
+      );
+      return;
+    }
 
     match dep.mode {
       Some(JavascriptParserUrl::Relative) => {
