@@ -675,6 +675,7 @@ impl Plugin for JsPlugin {
     "javascript"
   }
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
+    super::narrow_chunk_loading_plugin::NarrowChunkLoadingPlugin::default().apply(ctx)?;
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx
       .compilation_hooks

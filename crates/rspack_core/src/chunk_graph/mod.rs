@@ -12,6 +12,8 @@ pub use chunk_graph_module::{ChunkGraphModule, ModuleId, ModuleIdMap};
 pub struct ChunkGraph {
   /// If a module is imported dynamically, it will be assigned to a unique ChunkGroup
   pub(crate) block_to_chunk_group_ukey: AsyncDependenciesBlockIdentifierMap<ChunkGroupUkey>,
+  /// Order-preserving subsets of a shared group's loading chunks, keyed by import site.
+  pub(crate) block_loading_chunks: AsyncDependenciesBlockIdentifierMap<Vec<ChunkUkey>>,
 
   pub(crate) chunk_graph_module_by_module_identifier: IdentifierMap<ChunkGraphModule>,
   chunk_graph_chunk_by_chunk_ukey: HashMap<ChunkUkey, ChunkGraphChunk>,
@@ -20,6 +22,17 @@ pub struct ChunkGraph {
 }
 
 impl ChunkGraph {
+  pub fn block_chunk_groups(&self) -> &AsyncDependenciesBlockIdentifierMap<ChunkGroupUkey> {
+    &self.block_to_chunk_group_ukey
+  }
+
+  pub fn set_block_loading_chunks(
+    &mut self,
+    plans: AsyncDependenciesBlockIdentifierMap<Vec<ChunkUkey>>,
+  ) {
+    self.block_loading_chunks = plans;
+  }
+
   pub fn is_entry_module(&self, module_id: &ModuleIdentifier) -> bool {
     let cgm = self.expect_chunk_graph_module(*module_id);
     !cgm.entry_in_chunks.is_empty()

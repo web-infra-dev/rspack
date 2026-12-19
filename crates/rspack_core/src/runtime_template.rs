@@ -1145,6 +1145,8 @@ impl ModuleCodeTemplate {
       && let Some(chunk) = chunk_group.get_hmr_loading_chunk(compilation)
     {
       vec![chunk]
+    } else if let Some(chunks) = block.narrowed_loading_chunks(compilation) {
+      chunks.collect()
     } else {
       chunk_group
         .get_loading_chunks(compilation)
@@ -1155,10 +1157,7 @@ impl ModuleCodeTemplate {
       let chunk_id = simd_json::to_string(chunks[0].id().expect("should have chunk.id"))
         .expect("should able to json stringify");
 
-      let fetch_priority = chunk_group
-        .kind
-        .get_normal_options()
-        .and_then(|x| x.fetch_priority);
+      let fetch_priority = chunk_group.fetch_priority();
 
       if fetch_priority.is_some() {
         self
@@ -1172,10 +1171,7 @@ impl ModuleCodeTemplate {
         fetch_priority.map_or_default(|x| format!(r#", "{x}""#))
       )
     } else if !chunks.is_empty() {
-      let fetch_priority = chunk_group
-        .kind
-        .get_normal_options()
-        .and_then(|x| x.fetch_priority);
+      let fetch_priority = chunk_group.fetch_priority();
 
       if fetch_priority.is_some() {
         self
