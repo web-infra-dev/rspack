@@ -163,9 +163,11 @@ impl InlinedUsedName {
   }
 }
 
+pub type UsedNamePath = SmallVec<[Atom; 2]>;
+
 #[derive(Debug, Clone)]
 pub enum UsedName {
-  Normal(SmallVec<[Atom; 2]>),
+  Normal(UsedNamePath),
   Inlined(InlinedUsedName),
 }
 

@@ -3264,7 +3264,7 @@ var {} = {{}};
           Some(Ref::Symbol(SymbolRef::new(
             info_id,
             symbol.clone(),
-            used_name[1..].to_vec(),
+            &used_name[1..],
             Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )))
         }
@@ -3279,7 +3279,7 @@ var {} = {{}};
         Some(Ref::Symbol(SymbolRef::new(
           info_id,
           name.clone(),
-          export_name[1..].to_vec(),
+          &export_name[1..],
           Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
         )))
       }
@@ -3303,7 +3303,7 @@ var {} = {{}};
               .namespace_object_name
               .clone()
               .expect("should have namespace_object_name"),
-            used_name.into_vec(),
+            used_name,
             Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )),
           UsedName::Inlined(inlined) => Ref::Inline(inlined.render("")),
@@ -3334,7 +3334,7 @@ var {} = {{}};
             .required_symbol
             .clone()
             .expect("should have symbol"),
-            used_name.into_vec(),
+            used_name,
             Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )),
           Some(UsedName::Inlined(inlined)) => Ref::Inline(inlined.render(&to_normal_comment(
