@@ -524,14 +524,12 @@ module.exports = "data:,";
         "!",
         resource
       ),
-      loaders => {
-        let s = loaders
-          .iter()
-          .map(|i| i.loader.request())
-          .collect::<Vec<_>>()
-          .join("!");
-        format!("{s}!{resource}")
-      }
+      loaders => loaders
+        .iter()
+        .map(|i| i.loader.request())
+        .chain(std::iter::once(Cow::Borrowed(resource)))
+        .collect::<Vec<_>>()
+        .join("!"),
     };
     let has_metadata = resolved_loaders
       .iter()
