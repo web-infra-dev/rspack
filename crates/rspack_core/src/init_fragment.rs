@@ -508,10 +508,35 @@ impl InitFragment for ESMExportInitFragment {
       .rposition(|(_, binding)| matches!(binding, ESMExportBinding::Getter(_)))
       .map_or(0, |i| i + 1);
 
-    let mut content =
-      runtime_template.render_runtime_globals(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS);
+    let exports = runtime_template.render_exports_argument(self.exports_argument);
+    let getter_len: usize = runtime_template
+      .returning_function_parts("", "")
+      .iter()
+      .map(|part| part.len())
+      .sum();
+    let define =
+      runtime_template.render_runtime_globals_str(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS);
+    // Reserve for the unquoted names, values and separators. Escaping a
+    // property name may still grow the buffer.
+    let entries_len: usize = self
+      .export_map
+      .iter()
+      .map(|(key, binding)| {
+        let (ESMExportBinding::Getter(value) | ESMExportBinding::Value(value)) = binding;
+        key.len() + value.len() + ",\n  : ".len()
+      })
+      .sum();
+    // Include the call and both object literals when the values are split out.
+    let mut content = String::with_capacity(
+      define.len()
+        + exports.len()
+        + "(, {\n}, {\n});\n".len()
+        + entries_len
+        + getter_count * getter_len,
+    );
+    content.push_str(define);
     content.push('(');
-    content.push_str(runtime_template.render_exports_argument(self.exports_argument));
+    content.push_str(exports);
     content.push_str(", {");
     for (i, (key, binding)) in self.export_map.iter().enumerate() {
       if i == getter_count {

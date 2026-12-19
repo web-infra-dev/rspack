@@ -906,7 +906,7 @@ impl ModuleCodeTemplate {
     self.render_runtime_globals_str(runtime_globals).to_string()
   }
 
-  fn render_runtime_globals_str(&mut self, runtime_globals: &RuntimeGlobals) -> &str {
+  pub(crate) fn render_runtime_globals_str(&mut self, runtime_globals: &RuntimeGlobals) -> &str {
     self.runtime_requirements.insert(*runtime_globals);
     self.runtime_globals.get(runtime_globals)
   }
