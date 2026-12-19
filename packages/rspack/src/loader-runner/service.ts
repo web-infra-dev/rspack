@@ -1,9 +1,7 @@
-import { createRequire } from 'node:module';
+import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { SHARE_ENV } from 'node:worker_threads';
 import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
-
-const require = createRequire(import.meta.url);
 
 let maxWorkers: number | undefined;
 let deprecatedMaxWorkers: number | undefined;
@@ -30,8 +28,6 @@ export async function createLoaderTinypool(
   workerData?: Record<string, unknown>,
 ): Promise<Tinypool> {
   const { Tinypool } = await import('tinypool');
-  const cpus = require('node:os').cpus().length;
-  const availableThreads = Math.max(cpus - 1, 1);
   const configuredMaxWorkers = getMaxWorkers();
   const maxWorkersFromEnv = parseInt(
     process.env.RSPACK_LOADER_WORKER_THREADS || '',
@@ -40,7 +36,7 @@ export async function createLoaderTinypool(
   const resolvedMaxWorkers =
     configuredMaxWorkers ||
     (maxWorkersFromEnv > 0 ? maxWorkersFromEnv : undefined) ||
-    availableThreads;
+    Math.max(availableParallelism() - 1, 1);
 
   return new Tinypool({
     filename: path.resolve(import.meta.dirname, filename),

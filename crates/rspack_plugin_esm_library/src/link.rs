@@ -3289,7 +3289,7 @@ var {} = {{}};
           Some(Ref::Symbol(SymbolRef::new(
             info_id,
             symbol.clone(),
-            used_name[1..].to_vec(),
+            &used_name[1..],
             Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )))
         }
@@ -3302,7 +3302,7 @@ var {} = {{}};
       ConcatenationBindingTarget::Raw(symbol) => Some(Ref::Symbol(SymbolRef::new(
         info_id,
         symbol,
-        export_name[1..].to_vec(),
+        &export_name[1..],
         Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
       ))),
       ConcatenationBindingTarget::Inlined(used_name) => {

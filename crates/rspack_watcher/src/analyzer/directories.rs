@@ -4,7 +4,7 @@ use rspack_paths::{InternedPath, InternedPathDashSet, InternedPathMap, InternedP
 use rspack_util::fx_hash::FxHashMap;
 
 use super::{Analyzer, WatchPattern};
-use crate::{subscriptions::SubscriptionView, watcher_manager::os_dir_path};
+use crate::{paths::os_dir_path, subscriptions::SubscriptionView};
 
 /// `WatcherDirectoriesAnalyzer` analyzes the path register and determines
 ///

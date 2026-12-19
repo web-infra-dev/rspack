@@ -3,7 +3,10 @@ use std::borrow::Cow;
 use memchr::memchr_iter;
 use rspack_paths::Utf8Path;
 use rspack_sources::SourceMap;
-use rspack_util::identifier::{make_paths_relative, push_absolute_to_request};
+use rspack_util::{
+  concat_string,
+  identifier::{make_paths_relative, push_absolute_to_request},
+};
 use swc_core::ecma::utils::is_valid_prop_ident;
 
 use crate::BoxLoader;
@@ -99,21 +102,17 @@ fn is_absolute_source(source: &str) -> bool {
 pub fn contextify_source_map(context: &str, source_map: &mut SourceMap) {
   let source_root = source_map
     .source_root()
-    .filter(|source_root| !source_root.is_empty())
-    .map(str::to_string);
+    .filter(|source_root| !source_root.is_empty());
   let sources: Vec<String> = source_map
     .sources()
     .iter()
     .map(|source| {
-      let source = match &source_root {
+      let source = match source_root {
         Some(source_root) if !is_absolute_source(source) => {
-          if source_root.ends_with('/') {
-            format!("{source_root}{source}")
-          } else {
-            format!("{source_root}/{source}")
-          }
+          let separator = if source_root.ends_with('/') { "" } else { "/" };
+          concat_string!(source_root, separator, source)
         }
-        _ => source.to_string(),
+        _ => return contextify_source_url(context, source),
       };
       contextify_source_url(context, &source)
     })
@@ -157,24 +156,32 @@ pub fn to_identifier(v: &str) -> Cow<'_, str> {
   }
 }
 
-pub fn to_identifier_with_escaped(v: String) -> String {
-  if v.is_empty() {
-    return v;
-  }
+// The escape implementation treats `_` as a replacement sentinel, but
+// it is valid anywhere in an identifier.
+pub(super) fn is_ascii_identifier(name: &str) -> bool {
+  let Some((&first, rest)) = name.as_bytes().split_first() else {
+    return false;
+  };
+  is_ident_first_safe(first) && rest.iter().all(|&b| is_ident_safe(b) || b == b'_')
+}
 
-  let bytes = v.as_bytes();
-  // Fast path: the input is already a valid JS identifier — skip the full
-  // escape (see #10760). `_` is a valid continuation char even though
-  // `is_ident_safe` excludes it (it's the replacement sentinel for the escape
-  // impl), so handle it inline here.
-  if is_ident_first_safe(bytes[0]) && bytes.iter().all(|&b| is_ident_safe(b) || b == b'_') {
-    return v;
+pub fn to_identifier_with_escaped(v: String) -> String {
+  match to_identifier_with_escaped_ref(&v) {
+    Cow::Borrowed(_) => v,
+    Cow::Owned(escaped) => escaped,
+  }
+}
+
+pub(crate) fn to_identifier_with_escaped_ref(v: &str) -> Cow<'_, str> {
+  // Skip the full escape for already valid JS identifiers (see #10760).
+  if v.is_empty() || is_ascii_identifier(v) {
+    return Cow::Borrowed(v);
   }
 
   // Defensive path: invalid characters anywhere in the input (e.g. JSON keys
   // like "!top" or "with space") need the full escape so we never emit bare
   // invalid characters into a JS identifier position.
-  to_identifier(&v).into_owned()
+  to_identifier(v)
 }
 
 pub fn escape_identifier(v: &str) -> Cow<'_, str> {

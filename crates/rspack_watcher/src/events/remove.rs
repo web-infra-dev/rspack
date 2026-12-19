@@ -7,11 +7,11 @@ use super::{
   associations::{UniqueEvents, record_ancestor_change, record_ancestor_removal},
 };
 use crate::{
-  FsEventKind, ResolvedEvents,
-  analyzer::{Analyzer, RecommendedAnalyzer},
-  paths::LogicalPath,
+  FsEvent, FsEventKind, ResolvedEvents,
+  analyzer::Analyzer,
+  paths::{LogicalPath, normalize_dir_path, os_dir_path},
   time::ReportedBaseline,
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  watcher_manager::WatcherManager,
 };
 
 #[derive(Clone, Copy)]
@@ -54,8 +54,9 @@ impl RemoveAccumulator {
         }
         let logical = logical.into_interned();
         acc.explicit_dir_deps.insert(logical.clone());
-        acc.associated.push(logical.clone(), FsEventKind::Remove);
-        acc.raw.push(logical, FsEventKind::Remove);
+        let event = FsEvent::new(logical, FsEventKind::Remove);
+        acc.associated.push(event.clone());
+        acc.raw.push(event);
       }
     }
 
@@ -68,8 +69,9 @@ impl RemoveAccumulator {
       let logical = logical.into_interned();
       self.direct_file_deps.insert(logical.clone());
       self.file_or_missing_deps.insert(logical.clone());
-      self.associated.push(logical.clone(), FsEventKind::Remove);
-      self.raw.push(logical, FsEventKind::Remove);
+      let event = FsEvent::new(logical, FsEventKind::Remove);
+      self.associated.push(event.clone());
+      self.raw.push(event);
     }
   }
 
@@ -113,7 +115,7 @@ impl RemoveAccumulator {
 
 pub(super) fn handle_remove_event(
   manager: &Arc<WatcherManager>,
-  analyzer: &Arc<RecommendedAnalyzer>,
+  analyzer: &impl Analyzer,
   target: &EventTarget<'_>,
   retargeted_links: &[LogicalPath],
   options: RemoveOptions,
@@ -281,7 +283,7 @@ fn clear_removed_target(
 /// the first existing ancestor (then switch to pure in-memory propagation).
 fn propagate_removed_ancestors(
   manager: &WatcherManager,
-  analyzer: &RecommendedAnalyzer,
+  analyzer: &impl Analyzer,
   target: &EventTarget<'_>,
   now: u64,
   acc: &mut RemoveAccumulator,

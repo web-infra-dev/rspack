@@ -21,6 +21,17 @@ pub const DEFAULT_EXPORT: &str = "__rspack_default_export";
 const MODULE_REFERENCE_PREFIX: &str = "__rspack_module_ref";
 const MODULE_REFERENCE_PROPERTY_ACCESS_SUFFIX: &str = "._";
 
+/// Flags used when encoding a borrowed export path.
+#[derive(Default, Debug, Clone, Copy)]
+pub struct ModuleReferenceFlags {
+  pub call: bool,
+  pub direct_import: bool,
+  pub this_free: bool,
+  pub deferred_import: bool,
+  pub asi_safe: Option<bool>,
+}
+
+/// Owned reference data decoded from an identifier or retained for ESM library linking.
 #[cacheable]
 #[derive(Default, Debug, Clone)]
 pub struct ModuleReferenceOptions {
@@ -178,18 +189,27 @@ impl ConcatenationScope {
     self.current_module.namespace_export_symbol = Some(symbol.into());
   }
 
+  /// An empty export path refers to the module's namespace object.
   pub fn create_module_reference(
     &mut self,
     module: &ModuleIdentifier,
-    options: ModuleReferenceOptions,
+    ids: &[Atom],
+    flags: ModuleReferenceFlags,
   ) -> String {
+    let ModuleReferenceFlags {
+      call,
+      direct_import,
+      this_free,
+      deferred_import,
+      asi_safe,
+    } = flags;
     let info = self
       .modules_map
       .get(module)
       .expect("should have module info");
 
-    let export_data = if !options.ids.is_empty() {
-      hex::encode(json_stringify_str_array(&options.ids))
+    let export_data = if !ids.is_empty() {
+      hex::encode(json_stringify_str_array(ids))
     } else {
       "ns".to_string()
     };
@@ -201,27 +221,37 @@ impl ConcatenationScope {
     module_ref.push_str(index_str);
     module_ref.push('_');
     module_ref.push_str(&export_data);
-    if options.call {
+    if call {
       module_ref.push_str("_call");
     }
-    if options.direct_import {
+    if direct_import {
       module_ref.push_str("_directImport");
     }
-    if options.this_free {
+    if this_free {
       module_ref.push_str("_thisFree");
     }
-    if options.deferred_import {
+    if deferred_import {
       module_ref.push_str("_deferredImport");
     }
-    if let Some(asi_safe) = options.asi_safe {
+    if let Some(asi_safe) = asi_safe {
       module_ref.push_str(if asi_safe { "_asiSafe1" } else { "_asiSafe0" });
     }
     module_ref.push_str("__._");
     // Regular concatenation decodes references from the generated identifiers.
     // Only the ESM library linker needs the reference map.
     if self.collect_codegen_data {
-      let entry = self.refs.entry(*module).or_default();
-      entry.insert(module_ref.clone(), options);
+      self.refs.entry(*module).or_default().insert(
+        module_ref.clone(),
+        ModuleReferenceOptions {
+          ids: ids.to_vec(),
+          call,
+          direct_import,
+          this_free,
+          deferred_import,
+          asi_safe,
+          ..Default::default()
+        },
+      );
     }
 
     module_ref
@@ -242,7 +272,14 @@ impl ConcatenationScope {
     let ids = if export_data == "ns" {
       vec![]
     } else {
-      serde_json::from_slice(&hex::decode(export_data).ok()?).ok()?
+      // Most export paths are short, so decode them on the stack to avoid a temporary allocation.
+      let mut buffer = [0; 64];
+      if let Some(bytes) = buffer.get_mut(..export_data.len() / 2) {
+        hex::decode_to_slice(export_data, bytes).ok()?;
+        serde_json::from_slice(bytes).ok()?
+      } else {
+        serde_json::from_slice(&hex::decode(export_data).ok()?).ok()?
+      }
     };
 
     let call = if let Some(stripped) = flags.strip_prefix("_call") {
@@ -330,50 +367,41 @@ mod tests {
     )
   }
 
-  fn assert_module_reference_options_eq(
-    actual: &ModuleReferenceOptions,
-    expected: &ModuleReferenceOptions,
-  ) {
-    assert_eq!(actual.ids, expected.ids);
-    assert_eq!(actual.call, expected.call);
-    assert_eq!(actual.direct_import, expected.direct_import);
-    assert_eq!(actual.deferred_import, expected.deferred_import);
-    assert_eq!(actual.asi_safe, expected.asi_safe);
-    assert_eq!(actual.index, expected.index);
-  }
-
   #[test]
   fn create_module_reference_round_trips_through_matcher() {
     let (mut scope, referenced_module_id) = create_test_scope(7);
-    let options = ModuleReferenceOptions {
-      ids: vec![Atom::from("default"), Atom::from("named")],
+    let ids = [Atom::from("default"), Atom::from("named")];
+    let flags = ModuleReferenceFlags {
       call: true,
       direct_import: true,
+      this_free: true,
       deferred_import: true,
       asi_safe: Some(false),
-      ..Default::default()
     };
 
-    let module_ref = scope.create_module_reference(&referenced_module_id, options.clone());
+    let module_ref = scope.create_module_reference(&referenced_module_id, &ids, flags);
     assert!(scope.refs.is_empty());
 
     scope.enable_codegen_data_collection();
-    scope.create_module_reference(&referenced_module_id, options.clone());
+    scope.create_module_reference(&referenced_module_id, &ids, flags);
     let output = scope.take_codegen_data_output();
     let stored = output
       .refs()
       .get(&referenced_module_id)
       .and_then(|refs| refs.get(&module_ref))
       .expect("should store created module reference");
-    assert_module_reference_options_eq(stored, &options);
-
     let parsed = ConcatenationScope::match_module_reference(&module_ref)
       .expect("should parse full module reference");
-    let expected = ModuleReferenceOptions {
-      index: 7,
-      ..options
-    };
-    assert_module_reference_options_eq(&parsed, &expected);
+    for reference in [stored, &parsed] {
+      assert_eq!(reference.ids, ids);
+      assert_eq!(reference.call, flags.call);
+      assert_eq!(reference.direct_import, flags.direct_import);
+      assert_eq!(reference.this_free, flags.this_free);
+      assert_eq!(reference.deferred_import, flags.deferred_import);
+      assert_eq!(reference.asi_safe, flags.asi_safe);
+    }
+    assert_eq!(stored.index, 0);
+    assert_eq!(parsed.index, 7);
   }
 
   #[test]

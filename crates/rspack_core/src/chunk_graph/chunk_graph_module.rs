@@ -11,6 +11,7 @@ use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_util::ext::DynHash;
 use rustc_hash::{FxHashSet, FxHasher};
 use serde::{Serialize, Serializer};
+use smallvec::SmallVec;
 use ustr::Ustr;
 
 use crate::{
@@ -66,6 +67,17 @@ impl Serialize for ModuleId {
 }
 
 impl ModuleId {
+  /// Render a module ID as a JavaScript number or a quoted JSON string.
+  pub fn to_json(&self) -> String {
+    if self.as_number().is_some() {
+      return self.as_str().to_owned();
+    }
+    let mut json = Vec::with_capacity(self.as_str().len() + 2);
+    simd_json::to_writer(&mut json, self.as_str()).expect("should serialize module id");
+    // SAFETY: `json` was empty and `simd_json` only wrote a valid UTF-8 JSON string.
+    unsafe { String::from_utf8_unchecked(json) }
+  }
+
   pub fn as_number(&self) -> Option<u32> {
     rspack_util::numeric_id_value(self.0.as_str())
   }
@@ -193,6 +205,7 @@ impl ChunkGraph {
       .get_mut(&module_identifier)
   }
 
+  #[inline]
   pub fn get_module_chunks(&self, module_identifier: ModuleIdentifier) -> &SsoHashSet<ChunkUkey> {
     let chunk_graph_module = self
       .chunk_graph_module_by_module_identifier
@@ -202,6 +215,7 @@ impl ChunkGraph {
   }
 
   /// Returns the number of chunks that the specified module is part of.
+  #[inline]
   pub fn get_number_of_module_chunks(&self, module_identifier: ModuleIdentifier) -> usize {
     self
       .get_chunk_graph_module(module_identifier)
@@ -341,15 +355,15 @@ impl ChunkGraph {
       .get_module_graph_hash_without_connections(module, compilation, runtime)
       .hash(&mut hasher);
 
-    let mut visited_modules = IdentifierSet::default();
-    visited_modules.insert(module.identifier());
+    // Keep all four inline slots available for distinct dependencies.
+    let root = module.identifier();
+    let mut visited_modules = SsoHashSet::default();
 
     let hash_modules = mg
-      .get_outgoing_deps_in_order(&module.identifier())
-      .filter_map(|c| {
-        let connection = mg.connection_by_dependency_id(c)?;
+      .get_ordered_outgoing_connections(&root)
+      .filter_map(|connection| {
         let module_identifier = connection.module_identifier();
-        if visited_modules.contains(module_identifier) {
+        if *module_identifier == root || visited_modules.contains(module_identifier) {
           return None;
         }
         let active_state = connection.active_state(
@@ -376,24 +390,29 @@ impl ChunkGraph {
           module_identifier.hash(&mut hasher);
         }
         visited_modules.insert(*module_identifier);
-        for_each_runtime(
-          runtime,
-          |runtime| {
-            let runtime = runtime.map(|r| RuntimeSpec::from_iter([*r]));
-            let active_state = connection.active_state(
-              mg,
-              runtime.as_ref(),
-              mg_cache,
-              side_effects_state_artifact,
-              &compilation.exports_info_artifact,
-            );
-            active_state.hash(&mut hasher);
-          },
-          true,
-        );
+        // The state above already covers the only runtime we would hash.
+        if runtime.is_none_or(|runtime| runtime.len() == 1) {
+          active_state.hash(&mut hasher);
+        } else {
+          for_each_runtime(
+            runtime,
+            |runtime| {
+              let runtime = runtime.map(|r| RuntimeSpec::from_iter([*r]));
+              let active_state = connection.active_state(
+                mg,
+                runtime.as_ref(),
+                mg_cache,
+                side_effects_state_artifact,
+                &compilation.exports_info_artifact,
+              );
+              active_state.hash(&mut hasher);
+            },
+            true,
+          );
+        }
         Some(module_identifier)
       })
-      .collect::<Vec<_>>();
+      .collect::<SmallVec<[_; 4]>>();
 
     for module_identifier in hash_modules {
       let module = mg

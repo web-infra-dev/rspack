@@ -54,6 +54,52 @@ pub struct BuildContext {
   pub fs: Arc<dyn ReadableFileSystem>,
 }
 
+impl BuildContext {
+  pub fn compiler_id(&self) -> CompilerId {
+    self.compiler_id
+  }
+
+  pub fn compilation_id(&self) -> CompilationId {
+    self.compilation_id
+  }
+
+  pub fn compiler_options(&self) -> &Arc<CompilerOptions> {
+    &self.compiler_options
+  }
+
+  pub fn fs(&self) -> &Arc<dyn ReadableFileSystem> {
+    &self.fs
+  }
+
+  pub fn resolver_factory(&self) -> &Arc<ResolverFactory> {
+    &self.resolver_factory
+  }
+
+  pub fn plugin_driver(&self) -> &SharedPluginDriver {
+    &self.plugin_driver
+  }
+
+  pub fn file_system_info(&self) -> &FileSystemInfo {
+    &self.file_system_info
+  }
+
+  pub fn module_executor(&self) -> Option<&ModuleExecutorHandle> {
+    self.module_executor.as_ref()
+  }
+
+  pub fn loader_cache(&self) -> Option<Arc<LoaderCache>> {
+    self.loader_cache.upgrade()
+  }
+
+  pub fn loader_build_dependencies_cache(&self) -> Option<&crate::LoaderBuildDependenciesCache> {
+    self.loader_build_dependencies_cache.as_deref()
+  }
+
+  pub fn loader_cache_counters(&self) -> &crate::CacheCounters {
+    &self.loader_cache_counters
+  }
+}
+
 /// Build outputs and build metadata shared via `Arc` between a [`Module`] and `ModuleBuildCache`.
 #[cacheable]
 #[derive(Debug, Default)]
@@ -472,8 +518,7 @@ pub struct BuildInfo {
   pub import_phase: ImportPhase,
   pub isolated_dts: Option<Box<IsolatedDts>>,
   /// Custom fields from JS loaders and plugins. Most modules have none.
-  #[cacheable(with=AsOption<AsInner<AsPreset>>)]
-  pub extras: Option<Box<serde_json::Map<String, serde_json::Value>>>,
+  pub extras: crate::Extras,
   /// Monotonic version bumped whenever a worker mutates `extras`, used by the
   /// binding layer to detect stale cached JS `buildInfo` objects.
   #[cacheable(with=Skip)]
@@ -514,7 +559,7 @@ impl Default for BuildInfo {
       rsc: None,
       import_phase: ImportPhase::Evaluation,
       isolated_dts: None,
-      extras: None,
+      extras: crate::Extras::default(),
       extras_version: 0,
       deferred_pure_checks: HashSet::default(),
     }

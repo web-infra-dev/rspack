@@ -7,8 +7,8 @@ use rspack_core::{
   AsContextDependency, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
   ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport,
-  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource,
-  UsedName, property_access_with_optional,
+  RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedName,
+  property_access_with_optional,
 };
 use rspack_hash::RspackHasher;
 
@@ -170,33 +170,17 @@ impl DependencyTemplate for CommonJsSelfReferenceDependencyTemplate {
       dep.base.is_this() && is_worker_entry_this(compilation, module.identifier(), *runtime);
 
     let used = if is_worker_entry || dep.names.is_empty() {
-      UsedName::Normal(dep.names.clone())
+      UsedName::Normal(dep.names.as_slice().into())
     } else {
       let exports_info = compilation
         .exports_info_artifact
         .get_exports_info_data(&module.identifier());
       exports_info
         .get_used_name(&compilation.exports_info_artifact, *runtime, &dep.names)
-        .unwrap_or_else(|| UsedName::Normal(dep.names.clone()))
+        .unwrap_or_else(|| UsedName::Normal(dep.names.as_slice().into()))
     };
 
-    let exports_argument = module.get_exports_argument();
-    let module_argument = module.get_module_argument();
-
-    let base = if dep.base.is_exports() {
-      runtime_template.render_exports_argument(exports_argument)
-    } else if dep.base.is_module_exports() {
-      format!(
-        "{}.exports",
-        runtime_template.render_module_argument(module_argument)
-      )
-    } else if is_worker_entry {
-      runtime_template.render_runtime_globals(&RuntimeGlobals::GLOBAL)
-    } else if dep.base.is_this() {
-      runtime_template.render_this_exports()
-    } else {
-      unreachable!();
-    };
+    let base = dep.base.render(*module, runtime_template, is_worker_entry);
 
     source.replace(
       dep.range.start,

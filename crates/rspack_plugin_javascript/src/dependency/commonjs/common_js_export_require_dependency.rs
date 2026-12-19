@@ -8,9 +8,9 @@ use rspack_core::{
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportNameOrSpec,
   ExportProvided, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ExportsType,
   ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Nullable,
-  ReferencedExport, RuntimeGlobals, RuntimeSpec, TemplateContext, TemplateReplaceSource,
-  UsageState, UsedName, collect_referenced_export_items, create_exports_object_referenced,
-  create_no_exports_referenced, property_access, to_normal_comment,
+  ReferencedExport, RuntimeSpec, TemplateContext, TemplateReplaceSource, UsageState, UsedName,
+  collect_referenced_export_items, create_exports_object_referenced, create_no_exports_referenced,
+  property_access, to_normal_comment,
 };
 use rspack_hash::RspackHasher;
 use rustc_hash::FxHashSet;
@@ -479,34 +479,18 @@ impl CommonJsExportRequireDependencyTemplate {
 
     let mg = &compilation.get_module_graph();
 
-    let exports_argument = module.get_exports_argument();
-    let module_argument = module.get_module_argument();
-
     let is_worker_entry =
       dep.base.is_this() && is_worker_entry_this(compilation, module.identifier(), *runtime);
     let exports_info = compilation
       .exports_info_artifact
       .get_exports_info_data(&module.identifier());
     let used = if is_worker_entry {
-      Some(UsedName::Normal(dep.names.clone()))
+      Some(UsedName::Normal(dep.names.as_slice().into()))
     } else {
       exports_info.get_used_name(&compilation.exports_info_artifact, *runtime, &dep.names)
     };
 
-    let base = if dep.base.is_exports() {
-      runtime_template.render_exports_argument(exports_argument)
-    } else if dep.base.is_module_exports() {
-      format!(
-        "{}.exports",
-        runtime_template.render_module_argument(module_argument)
-      )
-    } else if is_worker_entry {
-      runtime_template.render_runtime_globals(&RuntimeGlobals::GLOBAL)
-    } else if dep.base.is_this() {
-      runtime_template.render_this_exports()
-    } else {
-      unreachable!()
-    };
+    let base = dep.base.render(*module, runtime_template, is_worker_entry);
 
     let require_expr = if let Some(direct_require) = direct_require {
       direct_require

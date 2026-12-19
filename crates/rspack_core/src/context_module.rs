@@ -1,6 +1,5 @@
 use std::{borrow::Cow, fmt::Write, hash::Hash, sync::Arc};
 
-use concat_string::concat_string;
 use cow_utils::CowUtils;
 use derive_more::Debug;
 use futures::future::BoxFuture;
@@ -17,7 +16,8 @@ use rspack_paths::{InternedPathSet, Utf8PathBuf};
 use rspack_regex::RspackRegex;
 use rspack_sources::{BoxSource, OriginalSource, RawStringSource, SourceExt};
 use rspack_util::{
-  fx_hash::FxIndexMap, identifier::make_paths_relative, itoa, json_stringify, json_stringify_pretty,
+  concat_string, fx_hash::FxIndexMap, identifier::make_paths_relative, itoa, json_stringify,
+  json_stringify_pretty,
 };
 use rustc_hash::FxHashMap as HashMap;
 
@@ -548,11 +548,8 @@ impl ContextModule {
   }
 
   fn get_empty_object_export_source(&self, runtime_template: &mut ModuleCodeTemplate) -> String {
-    concat_string!(
-      "\n",
-      runtime_template.render_module_argument(ModuleArgument::Module),
-      ".exports = {};\n"
-    )
+    let module = runtime_template.render_module_argument(ModuleArgument::Module);
+    concat_string!("\n", module, ".exports = {};\n")
   }
 
   fn append_glob_map_entry(entries: &mut String, index: usize, user_request: &str, value: &str) {
@@ -570,13 +567,8 @@ impl ContextModule {
     runtime_template: &mut ModuleCodeTemplate,
     entries: String,
   ) -> String {
-    concat_string!(
-      "\n",
-      runtime_template.render_module_argument(ModuleArgument::Module),
-      ".exports = {\n",
-      entries,
-      "\n};\n"
-    )
+    let module = runtime_template.render_module_argument(ModuleArgument::Module);
+    concat_string!("\n", module, ".exports = {\n", entries, "\n};\n")
   }
 
   fn get_glob_import_property_access(&self) -> Option<String> {
@@ -687,16 +679,19 @@ impl ContextModule {
             }
             module_expr
           } else {
-            concat_string!("undefined /* ", json_stringify(user_request), " */")
+            let request = json_stringify(user_request);
+            concat_string!("undefined /* ", request, " */")
           };
           Self::append_glob_map_entry(&mut entries, i, user_request, &module_id_expr);
         }
 
+        let fake_map_init = self.get_fake_map_init_statement(&fake_map);
+        let module = runtime_template.render_module_argument(ModuleArgument::Module);
         concat_string!(
           "\n",
-          self.get_fake_map_init_statement(&fake_map),
+          fake_map_init,
           "\n",
-          runtime_template.render_module_argument(ModuleArgument::Module),
+          module,
           ".exports = {\n",
           entries,
           "\n};\n"

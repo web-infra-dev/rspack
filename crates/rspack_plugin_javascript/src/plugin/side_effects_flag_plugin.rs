@@ -135,7 +135,7 @@ impl SideEffectsFlagPlugin {
       return cached;
     }
 
-    let fs = &data.build_context.fs;
+    let fs = data.fs();
     let mut dir = description_root.parent();
     let mut result = OwningSideEffectsResult::default();
 
@@ -376,7 +376,7 @@ async fn optimize_dependencies(
   }
 
   let inner_start = logger.time("prepare connections");
-  let mut modules: Vec<_> = if !self.analyze_side_effects_free
+  let modules: Vec<_> = if !self.analyze_side_effects_free
     && let Some(mutations) = compilation
       .incremental
       .mutations_read(IncrementalPasses::OPTIMIZE_DEPENDENCIES)
@@ -447,11 +447,10 @@ async fn optimize_dependencies(
       .filter_map(|(&module, &state)| (state == ConnectionState::Active(false)).then_some(module))
       .collect()
   };
-  modules.sort_unstable();
   logger.time_end(inner_start);
 
   let inner_start = logger.time("find optimizable connections");
-  let mut optimized_connections = modules
+  let optimized_connections = modules
     .par_iter()
     .flat_map(|module| {
       module_graph
@@ -471,7 +470,6 @@ async fn optimize_dependencies(
       )
     })
     .collect::<Vec<_>>();
-  optimized_connections.sort_unstable_by_key(|(dep_id, _)| *dep_id);
   for (dep_id, can_optimize) in optimized_connections {
     if let Some(do_optimize) = can_optimize {
       side_effects_optimize_artifact.insert(dep_id, do_optimize);

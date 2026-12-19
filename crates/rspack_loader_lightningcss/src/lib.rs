@@ -249,7 +249,7 @@ impl LightningCssLoader {
     }
 
     let mut parcel_source_map = if loader_context.context.source_map_kind.enabled() {
-      let mut sm = parcel_sourcemap::SourceMap::new(&loader_context.context.options.context);
+      let mut sm = parcel_sourcemap::SourceMap::new(&loader_context.context.options().context);
       sm.add_source(&filename);
       sm.set_source_content(0, &content_str).to_rspack_result()?;
       Some(sm)
@@ -295,7 +295,7 @@ impl LightningCssLoader {
 
       let mut posix_context = loader_context
         .context
-        .options
+        .options()
         .context
         .cow_replace("\\", "/");
       if !posix_context.ends_with('/') {

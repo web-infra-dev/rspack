@@ -1,6 +1,5 @@
 use std::{borrow::Cow, ops::Range, sync::LazyLock};
 
-use concat_string::concat_string;
 use cow_utils::CowUtils;
 use memchr::{memchr, memchr2, memchr2_iter, memchr3};
 use regex::Regex;
@@ -9,7 +8,7 @@ use rspack_paths::dos_device_path_prefix_len;
 use rspack_paths::{Utf8Path, Utf8PathExt};
 use smallvec::SmallVec;
 
-use crate::node_path::NodePath;
+use crate::{concat_string, node_path::NodePath};
 
 static WINDOWS_PATH_SEPARATOR: &[char] = &['/', '\\'];
 
@@ -89,12 +88,110 @@ fn is_windows_absolute_path(path: &str) -> bool {
 }
 
 #[inline]
+fn byte_eq_mask(value: u64, pattern: u64) -> u64 {
+  let x = value ^ pattern;
+  !(((x & 0x7f7f_7f7f_7f7f_7f7f).wrapping_add(0x7f7f_7f7f_7f7f_7f7f)) | x | 0x7f7f_7f7f_7f7f_7f7f)
+    & 0x8080_8080_8080_8080
+}
+
+#[inline]
+fn relative_to_context_fast_with_query<'a>(
+  context: &str,
+  path: &'a str,
+) -> Option<(&'a str, Option<&'a str>)> {
+  // On Windows a leading slash can be root-relative and '\\' is a separator.
+  if !cfg!(unix) {
+    return None;
+  }
+  let context = context.as_bytes();
+  let path_bytes = path.as_bytes();
+  if context.first() != Some(&b'/') || path_bytes.first() != Some(&b'/') {
+    return None;
+  }
+  let context_len = if context.last() == Some(&b'/') {
+    context
+      .iter()
+      .rposition(|&byte| byte != b'/')
+      .map_or(0, |index| index + 1)
+  } else {
+    context.len()
+  };
+  let context = &context[..context_len];
+  let rest = path_bytes.strip_prefix(context)?;
+  // The first '?' starts the query even when it falls inside the matched prefix.
+  if memchr(b'?', context).is_some() {
+    return None;
+  }
+  match rest {
+    [] => return Some(("", None)),
+    [b'?', ..] => return Some(("", Some(&path[context_len..]))),
+    [b'/', ..] => {}
+    _ => return None,
+  }
+  let relative_start = context_len + 1;
+  if relative_start >= path_bytes.len() {
+    return None;
+  }
+  let len = path_bytes.len();
+  let mut segment_start = relative_start;
+  let mut index = relative_start;
+  while index < len {
+    if let Some(chunk) = path_bytes[index..].first_chunk::<8>() {
+      let word = u64::from_le_bytes(*chunk);
+      let mut mask =
+        byte_eq_mask(word, 0x2f2f_2f2f_2f2f_2f2f) | byte_eq_mask(word, 0x3f3f_3f3f_3f3f_3f3f);
+      while mask != 0 {
+        let offset = (mask.trailing_zeros() / 8) as usize;
+        let delimiter = index + offset;
+        let segment = &path_bytes[segment_start..delimiter];
+        if segment.is_empty()
+          || (segment.len() == 1 && segment[0] == b'.')
+          || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
+        {
+          return None;
+        }
+        if path_bytes[delimiter] == b'?' {
+          return Some((&path[relative_start..delimiter], Some(&path[delimiter..])));
+        }
+        segment_start = delimiter + 1;
+        mask &= mask - 1;
+      }
+      index += 8;
+    } else {
+      let byte = path_bytes[index];
+      if byte == b'/' || byte == b'?' {
+        let segment = &path_bytes[segment_start..index];
+        if segment.is_empty()
+          || (segment.len() == 1 && segment[0] == b'.')
+          || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
+        {
+          return None;
+        }
+        if byte == b'?' {
+          return Some((&path[relative_start..index], Some(&path[index..])));
+        }
+        segment_start = index + 1;
+      }
+      index += 1;
+    }
+  }
+  let segment = &path_bytes[segment_start..];
+  if segment.is_empty()
+    || (segment.len() == 1 && segment[0] == b'.')
+    || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
+  {
+    return None;
+  }
+  Some((&path[relative_start..], None))
+}
+#[inline]
 fn push_relative_path_to_request(rel: &str, out: &mut String) {
-  if rel.is_empty() {
+  let bytes = rel.as_bytes();
+  if bytes.is_empty() {
     out.push_str("./.");
-  } else if rel == ".." {
+  } else if bytes == b".." {
     out.push_str("../.");
-  } else if rel.starts_with("../") {
+  } else if bytes.len() >= 3 && bytes[0] == b'.' && bytes[1] == b'.' && bytes[2] == b'/' {
     out.push_str(rel);
   } else {
     out.push_str("./");
@@ -113,15 +210,23 @@ fn push_relative_path_to_request(rel: &str, out: &mut String) {
 /// - Query parts (for example `?foo`) are preserved and appended.
 /// - Non-absolute inputs are accepted and appended unchanged.
 pub fn push_absolute_to_request(context: &str, maybe_absolute_path: &str, out: &mut String) {
-  if maybe_absolute_path.starts_with('/')
-    && maybe_absolute_path.len() > 1
-    && maybe_absolute_path.ends_with('/')
-  {
-    out.push_str(maybe_absolute_path);
-    return;
-  }
+  let path_bytes = maybe_absolute_path.as_bytes();
+  if path_bytes.first() == Some(&b'/') {
+    if path_bytes.len() > 1 && path_bytes.last() == Some(&b'/') {
+      out.push_str(maybe_absolute_path);
+      return;
+    }
 
-  if maybe_absolute_path.starts_with('/') {
+    if let Some((relative_resource, query_part)) =
+      relative_to_context_fast_with_query(context, maybe_absolute_path)
+    {
+      push_relative_path_to_request(relative_resource, out);
+      if let Some(query_part) = query_part {
+        out.push_str(query_part);
+      }
+      return;
+    }
+
     let (maybe_absolute_resource, query_part) = split_at_query_mark(maybe_absolute_path);
     let tmp = Utf8Path::new(maybe_absolute_resource).relative(context);
     push_relative_path_to_request(tmp.as_str(), out);

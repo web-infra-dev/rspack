@@ -702,7 +702,7 @@ Rspack 只会从命令行和 `NODE_OPTIONS` 中读取该选项。如果 Node.js 
 
 设置为路径可以使用指定的 package map，设置为 `false` 可以忽略 Node.js 的 package map：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     packageMap: './node_modules/.package-map.json',
@@ -728,9 +728,9 @@ export default {
 - **类型:** `boolean`
 - **默认值:** `!!process.versions.pnp`
 
-启用时，将使用 [Yarn PnP](https://yarnpkg.com/features/pnp) 算法进行路径解析。
+启用时，将使用 [Yarn PnP](https://yarnpkg.com/concepts/pnp) 算法进行路径解析。
 
-当 [`!!process.versions.pnp`](https://yarnpkg.com/advanced/pnpapi#processversionspnp) 为 `true` 时（即应用在 Yarn PnP 环境中运行时），它默认是启用的。
+当 `!!process.versions.pnp` 为 `true` 时（即应用在 Yarn PnP 环境中运行时），它默认是启用的。
 
 ```js filename="rspack.config.mjs"
 export default {

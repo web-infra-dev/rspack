@@ -46,53 +46,32 @@ async fn create_module_hashes_pass_impl(compilation: &mut Compilation) -> Result
     // check if module runtime changes
     let mg = compilation.get_module_graph();
     for mi in mg.modules_keys() {
-      let module_runtimes = compilation
+      let Some(previous) = compilation.cgm_hash_artifact.get_runtime_map(mi) else {
+        continue;
+      };
+      let mut runtimes = compilation
         .build_chunk_graph_artifact
         .chunk_graph
-        .get_module_runtimes(*mi, &compilation.build_chunk_graph_artifact.chunk_by_ukey);
-      let module_runtime_keys = module_runtimes
-        .values()
-        .map(get_runtime_key)
-        .collect::<HashSet<_>>();
-
-      if let Some(runtime_map) = compilation.cgm_hash_artifact.get_runtime_map(mi) {
-        if module_runtimes.is_empty() {
-          // module has no runtime, skip
-          continue;
-        }
-        if module_runtimes.len() == 1 {
-          // single runtime
-          if !matches!(runtime_map.mode, RuntimeMode::SingleEntry)
-            || runtime_map
-              .single_runtime
-              .as_ref()
-              .expect("should have single runtime for single entry")
-              != module_runtimes
-                .values()
-                .next()
-                .expect("should have at least one runtime")
-          {
-            modules.insert(*mi);
-          }
-        } else {
-          // multiple runtimes
-          if matches!(runtime_map.mode, RuntimeMode::SingleEntry) {
-            modules.insert(*mi);
-            continue;
-          }
-
-          if runtime_map.map.len() != module_runtimes.len() {
-            modules.insert(*mi);
-            continue;
-          }
-
-          for runtime_key in runtime_map.map.keys() {
-            if !module_runtime_keys.contains(runtime_key) {
-              modules.insert(*mi);
-              break;
-            }
-          }
-        }
+        .get_module_runtimes_iter(*mi, &compilation.build_chunk_graph_artifact.chunk_by_ukey);
+      let Some(first) = runtimes.next() else {
+        continue;
+      };
+      let changed = if matches!(previous.mode, RuntimeMode::SingleEntry) {
+        previous
+          .single_runtime
+          .as_ref()
+          .expect("should have single runtime for single entry")
+          != first
+          || runtimes.any(|r| r != first)
+      } else {
+        let keys = std::iter::once(first)
+          .chain(runtimes)
+          .map(get_runtime_key)
+          .collect::<HashSet<_>>();
+        keys.len() != previous.map.len() || previous.map.keys().any(|k| !keys.contains(k))
+      };
+      if changed {
+        modules.insert(*mi);
       }
     }
 

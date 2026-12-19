@@ -1,19 +1,21 @@
 mod directory;
 mod fs;
-pub(crate) use fs::{ContextLink, resolve_context_link};
-mod task;
+pub(crate) mod pipeline;
+pub(crate) mod scheduler;
+mod state;
 
-use std::{collections::VecDeque, sync::Arc};
+use std::sync::Arc;
 
 use rspack_paths::{InternedPath, InternedPathMap, Utf8PathBuf as PathBuf};
 
-use self::{directory::AlreadyScannedChild, task::ScanTask};
-use crate::{
-  FsEventKind,
-  watcher_manager::{WatcherManager, normalize_dir_path},
+pub(crate) use self::state::{ScanMode, ScanState};
+use self::{
+  directory::{
+    AlreadyScannedChild, AppliedScan, PendingScan, apply_scan_completed, try_begin_scan,
+  },
+  scheduler::ScanScheduler,
 };
-
-const MAX_TREE_SCAN_CONCURRENCY: usize = 8;
+use crate::{EventBatch, paths::normalize_dir_path, watcher_manager::WatcherManager};
 
 /// Hook invoked by [`scan_directory_tree`] to arm OS watches on directories
 /// before their scan runs.
@@ -22,17 +24,11 @@ pub(crate) trait DirWatchHook: Send + Sync {
   fn watch_external(&self, dirs: &[InternedPath]);
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct ScannedEvent {
-  pub(crate) path: InternedPath,
-  pub(crate) kind: FsEventKind,
-}
-
 /// Shared, immutable chain of canonical ancestor directories visited along the
 /// current symlink-following branch. Empty (`None`) avoids heap allocation on
 /// non-symlink scans, and sibling subdirectories share the same `Arc` slice.
 #[derive(Clone, Default)]
-pub(super) struct ScanAncestry(Option<Arc<[PathBuf]>>);
+pub(crate) struct ScanAncestry(Option<Arc<[PathBuf]>>);
 
 impl ScanAncestry {
   pub(super) fn empty() -> Self {
@@ -61,53 +57,104 @@ impl ScanAncestry {
   }
 }
 
-/// Single queued directory scan unit shared between `directory.rs` discovery
-/// and `TreeScanner`'s BFS work queue.
-pub(crate) struct PendingScan {
-  pub(crate) dir: InternedPath,
-  pub(super) ancestry: ScanAncestry,
-  pub(super) initial: bool,
-}
-
-pub(crate) struct SingleScanOutput {
-  pub(crate) dir: InternedPath,
-  pub(crate) dir_read: bool,
-  pub(crate) events: Vec<ScannedEvent>,
-  pub(crate) child_dirs: Vec<PendingScan>,
-  pub(crate) already_scanned_children: Vec<AlreadyScannedChild>,
-}
-
-impl SingleScanOutput {
-  pub(super) fn empty(dir: InternedPath) -> Self {
-    Self {
-      dir,
-      dir_read: false,
-      events: Vec::new(),
-      child_dirs: Vec::new(),
-      already_scanned_children: Vec::new(),
-    }
-  }
-
-  pub(super) fn record_round(
-    &mut self,
-    dir_read: bool,
-    events: Vec<ScannedEvent>,
-    child_dirs: Vec<PendingScan>,
-    already_scanned_children: Vec<AlreadyScannedChild>,
-  ) {
-    self.dir_read = dir_read;
-    self.events.extend(events);
-    self.child_dirs.extend(child_dirs);
-    self
-      .already_scanned_children
-      .extend(already_scanned_children);
-  }
-}
-
 /// Reserved extension point for polling mode (`poll` timers reschedule
 /// `scan_directory(initial = false)` from here without OS watchers).
 #[inline]
 pub(super) fn on_scan_finished(_dir: &InternedPath) {}
+
+struct ActiveScanGuard<'a> {
+  manager: &'a WatcherManager,
+  active: InternedPathMap<u64>,
+}
+
+impl<'a> ActiveScanGuard<'a> {
+  fn new(manager: &'a WatcherManager) -> Self {
+    Self {
+      manager,
+      active: InternedPathMap::default(),
+    }
+  }
+
+  fn insert(&mut self, dir: InternedPath, scan_id: u64) {
+    self.active.insert(dir, scan_id);
+  }
+
+  fn remove(&mut self, dir: &InternedPath, scan_id: u64) {
+    if self.active.get(dir).copied() == Some(scan_id) {
+      self.active.remove(dir);
+    }
+  }
+}
+
+impl Drop for ActiveScanGuard<'_> {
+  fn drop(&mut self) {
+    for (dir, scan_id) in self.active.drain() {
+      if let Some(mut dw) = self.manager.directories.get_mut(&dir) {
+        dw.scan_mut().finish(scan_id, false);
+      }
+    }
+  }
+}
+
+struct ScanRunner<'a> {
+  manager: &'a WatcherManager,
+  scheduler: ScanScheduler,
+  active_scans: ActiveScanGuard<'a>,
+}
+
+impl<'a> ScanRunner<'a> {
+  fn new(manager: &'a WatcherManager) -> Self {
+    let scheduler = ScanScheduler::new(
+      Arc::clone(&manager.ignored),
+      manager.follow_symlinks,
+      manager.cancel_signal(),
+    );
+    Self {
+      manager,
+      scheduler,
+      active_scans: ActiveScanGuard::new(manager),
+    }
+  }
+
+  fn enqueue(&mut self, dir: InternedPath, mode: ScanMode, ancestry: ScanAncestry) {
+    if let Some(req) = try_begin_scan(self.manager, dir, mode, ancestry) {
+      self.active_scans.insert(req.dir.clone(), req.scan_id);
+      self.scheduler.enqueue(req);
+    }
+  }
+
+  async fn drive(
+    mut self,
+    watch_hook: Option<&dyn DirWatchHook>,
+    mut on_applied: impl FnMut(&mut Self, InternedPath, AppliedScan),
+  ) {
+    while !self.scheduler.is_idle() {
+      if self.manager.is_closed() {
+        self.scheduler.clear();
+        break;
+      }
+      let Some(completed) = self.scheduler.next_completed().await else {
+        break;
+      };
+      self.active_scans.remove(&completed.dir, completed.scan_id);
+      let dir = completed.dir.clone();
+      let Some(mut applied) = apply_scan_completed(self.manager, completed, watch_hook) else {
+        continue;
+      };
+      if let Some(restart_req) = applied.restart.take() {
+        self
+          .active_scans
+          .insert(restart_req.dir.clone(), restart_req.scan_id);
+        self.scheduler.enqueue(restart_req);
+      }
+      if self.manager.is_closed() {
+        self.scheduler.clear();
+        break;
+      }
+      on_applied(&mut self, dir, applied);
+    }
+  }
+}
 
 /// Scans a single `DirectoryWatcher` autonomously via single-level `read_dir` +
 /// `lstat`, matching Watchpack's `doScan(initial)` state machine.
@@ -118,37 +165,44 @@ pub(crate) async fn scan_directory(
   dir: &InternedPath,
   initial: bool,
   ancestry: &[PathBuf],
-) -> SingleScanOutput {
-  scan_directory_with_ancestry(manager, dir, initial, ScanAncestry::from_slice(ancestry)).await
-}
-
-async fn scan_directory_with_ancestry(
-  manager: &Arc<WatcherManager>,
-  dir: &InternedPath,
-  initial: bool,
-  ancestry: ScanAncestry,
-) -> SingleScanOutput {
-  let norm = normalize_dir_path(dir);
-  match ScanTask::request(manager, norm.clone(), initial) {
-    Some(task) => task.run(&ancestry).await,
-    None => SingleScanOutput::empty(norm),
-  }
+) -> (EventBatch, Vec<InternedPath>) {
+  let mut runner = ScanRunner::new(manager);
+  runner.enqueue(
+    normalize_dir_path(dir),
+    ScanMode::from_initial(initial),
+    ScanAncestry::from_slice(ancestry),
+  );
+  let mut events = Vec::new();
+  let mut child_dirs = Vec::new();
+  runner
+    .drive(None, |_, _, applied| {
+      events.extend(applied.events);
+      child_dirs.extend(applied.child_dirs.into_iter().map(|child| child.dir));
+    })
+    .await;
+  (events, child_dirs)
 }
 
 /// Drives single-directory scans across a root list and any discovered child
-/// directories (`nested_watching == true`) in bounded BFS waves.
+/// directories (`nested_watching == true`) using bounded-concurrency scheduling.
 #[inline(never)]
 pub(crate) async fn scan_directory_tree(
   manager: &Arc<WatcherManager>,
   roots: Vec<InternedPath>,
   initial: bool,
   watch_hook: Option<&dyn DirWatchHook>,
-) -> Vec<ScannedEvent> {
+) -> EventBatch {
+  let mut runner = ScanRunner::new(manager);
   let mut scanner = TreeScanner::new(manager, watch_hook);
-  if !scanner.seed_roots(roots, initial) {
+  if !scanner.seed_roots(&mut runner, roots, initial) {
     return scanner.events;
   }
-  scanner.run().await
+  runner
+    .drive(watch_hook, |runner, dir, applied| {
+      scanner.ingest_applied(runner, dir, applied);
+    })
+    .await;
+  scanner.events
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,8 +223,7 @@ struct TreeScanner<'a> {
   manager: &'a Arc<WatcherManager>,
   watch_hook: Option<&'a dyn DirWatchHook>,
   visited: InternedPathMap<VisitState>,
-  queue: VecDeque<PendingScan>,
-  events: Vec<ScannedEvent>,
+  events: EventBatch,
 }
 
 impl<'a> TreeScanner<'a> {
@@ -179,7 +232,6 @@ impl<'a> TreeScanner<'a> {
       manager,
       watch_hook,
       visited: InternedPathMap::default(),
-      queue: VecDeque::new(),
       events: Vec::new(),
     }
   }
@@ -217,7 +269,12 @@ impl<'a> TreeScanner<'a> {
     }
   }
 
-  fn seed_roots(&mut self, roots: Vec<InternedPath>, initial: bool) -> bool {
+  fn seed_roots(
+    &mut self,
+    runner: &mut ScanRunner<'a>,
+    roots: Vec<InternedPath>,
+    initial: bool,
+  ) -> bool {
     let mut deduped_roots = Vec::with_capacity(roots.len());
     for raw in roots {
       let norm = normalize_dir_path(&raw);
@@ -233,91 +290,27 @@ impl<'a> TreeScanner<'a> {
       return false;
     }
 
-    self
-      .queue
-      .extend(deduped_roots.into_iter().map(|dir| PendingScan {
-        dir,
-        ancestry: ScanAncestry::empty(),
-        initial,
-      }));
+    let mode = ScanMode::from_initial(initial);
+    for dir in deduped_roots {
+      runner.enqueue(dir, mode, ScanAncestry::empty());
+    }
     true
   }
 
-  async fn run(mut self) -> Vec<ScannedEvent> {
-    while !self.queue.is_empty() {
-      if self.manager.is_closed() {
-        break;
-      }
-      if self.queue.len() == 1 {
-        let item = self.queue.pop_front().expect("checked len == 1");
-        let out =
-          scan_directory_with_ancestry(self.manager, &item.dir, item.initial, item.ancestry).await;
-        if !out.dir_read {
-          self.visited.remove(&out.dir);
-        }
-        self.ingest_output(out);
-        continue;
-      }
-
-      let wave_outputs = self.run_wave().await;
-      for out in &wave_outputs {
-        if !out.dir_read {
-          self.visited.remove(&out.dir);
-        }
-      }
-      for out in wave_outputs {
-        self.ingest_output(out);
-      }
+  fn ingest_applied(
+    &mut self,
+    runner: &mut ScanRunner<'a>,
+    dir: InternedPath,
+    applied: AppliedScan,
+  ) {
+    if applied.unreadable_gone {
+      self.visited.remove(&dir);
     }
-
-    self.events
-  }
-
-  async fn run_wave(&mut self) -> Vec<SingleScanOutput> {
-    let mut wave = Vec::with_capacity(MAX_TREE_SCAN_CONCURRENCY);
-    while wave.len() < MAX_TREE_SCAN_CONCURRENCY
-      && let Some(item) = self.queue.pop_front()
-    {
-      let manager = Arc::clone(self.manager);
-      wave.push(tokio::spawn(async move {
-        scan_directory_with_ancestry(&manager, &item.dir, item.initial, item.ancestry).await
-      }));
-    }
-    let mut outputs = Vec::with_capacity(wave.len());
-    for handle in wave {
-      if self.manager.is_closed() {
-        handle.abort();
-        continue;
-      }
-      if let Ok(out) = handle.await {
-        outputs.push(out);
-      }
-    }
-    outputs
-  }
-
-  fn ingest_output(&mut self, out: SingleScanOutput) {
-    if self.manager.follow_symlinks
-      && let Some(hook) = self.watch_hook
-    {
-      let dirs = self
-        .manager
-        .directories
-        .get(&out.dir)
-        .and_then(|dw| dw.links.as_ref().map(|links| links.watch_dirs()));
-      if let Some(dirs) = dirs {
-        hook.watch_external(&dirs);
-      }
-    }
-    self.events.extend(out.events);
-    if self.manager.is_closed() {
-      return;
-    }
-
+    self.events.extend(applied.events);
     let mut pending_children = Vec::new();
-    self.expand_already_scanned(out.already_scanned_children, &mut pending_children);
-    pending_children.extend(out.child_dirs);
-    self.watch_and_enqueue(pending_children);
+    self.expand_already_scanned(applied.already_scanned_children, &mut pending_children);
+    pending_children.extend(applied.child_dirs);
+    self.watch_and_enqueue(runner, pending_children);
   }
 
   fn expand_already_scanned(
@@ -336,9 +329,7 @@ impl<'a> TreeScanner<'a> {
           already.nested_subdirs,
           already.min_dir_start_time,
         );
-        for (path, kind) in sub_events {
-          self.events.push(ScannedEvent { path, kind });
-        }
+        self.events.extend(sub_events);
         for sub_dir in sub_dirs_to_scan {
           pending_children.push(PendingScan {
             dir: sub_dir,
@@ -350,7 +341,7 @@ impl<'a> TreeScanner<'a> {
     }
   }
 
-  fn watch_and_enqueue(&mut self, pending_children: Vec<PendingScan>) {
+  fn watch_and_enqueue(&mut self, runner: &mut ScanRunner<'a>, pending_children: Vec<PendingScan>) {
     let active_children: Vec<PendingScan> = pending_children
       .into_iter()
       .filter(|child| self.is_nested_active(&child.dir) && self.try_claim_nested(&child.dir))
@@ -369,7 +360,11 @@ impl<'a> TreeScanner<'a> {
 
     for child in active_children {
       if self.is_nested_active(&child.dir) {
-        self.queue.push_back(child);
+        runner.enqueue(
+          child.dir,
+          ScanMode::from_initial(child.initial),
+          child.ancestry,
+        );
       }
     }
   }

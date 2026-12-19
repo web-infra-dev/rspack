@@ -1,4 +1,8 @@
-use std::{cell::OnceCell, hash::BuildHasherDefault, sync::Arc};
+use std::{
+  cell::OnceCell,
+  hash::BuildHasherDefault,
+  sync::{Arc, LazyLock},
+};
 
 use indexmap::IndexMap;
 use rspack_cacheable::{
@@ -790,7 +794,7 @@ impl ESMExportImportedSpecifierDependency {
               name,
               &import_var,
               ids[0].clone(),
-              ValueKey::UsedName(UsedName::Normal(ids)),
+              ValueKey::UsedName(UsedName::Normal(ids.into())),
             );
             let is_async =
               ModuleGraph::is_async(&compilation.async_modules_artifact, &module_identifier);
@@ -1643,9 +1647,7 @@ impl ModuleDependency for ESMExportImportedSpecifierDependency {
   }
 
   fn get_condition(&self) -> Option<DependencyCondition> {
-    Some(DependencyCondition::new(
-      ESMExportImportedSpecifierDependencyCondition,
-    ))
+    Some(ESM_EXPORT_IMPORTED_SPECIFIER_DEPENDENCY_CONDITION.clone())
   }
 }
 
@@ -1884,6 +1886,9 @@ fn render_dynamic_reexport_excluded(values: &[Atom]) -> String {
 }
 
 struct ESMExportImportedSpecifierDependencyCondition;
+
+static ESM_EXPORT_IMPORTED_SPECIFIER_DEPENDENCY_CONDITION: LazyLock<DependencyCondition> =
+  LazyLock::new(|| DependencyCondition::new(ESMExportImportedSpecifierDependencyCondition));
 
 impl DependencyConditionFn for ESMExportImportedSpecifierDependencyCondition {
   fn get_connection_state(

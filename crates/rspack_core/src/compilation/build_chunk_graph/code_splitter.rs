@@ -36,9 +36,14 @@ pub(crate) type DependenciesBlockIdentifierMap<V> =
 pub(crate) type DependenciesBlockIdentifierSet =
   std::collections::HashSet<DependenciesBlockIdentifier, BuildHasherDefault<FxHasher>>;
 
-// Most prepared connection groups hold one or two dependencies, so keep the ids
-// inline instead of allocating a shared slice per group.
-type ConnectionIdList = SmallVec<[DependencyId; 2]>;
+// Keep small groups inline. Four dependency IDs fit in the same space as two
+// on 64-bit targets with the smallvec union layout.
+const INLINE_CONNECTIONS: usize = if cfg!(target_pointer_width = "64") {
+  4
+} else {
+  2
+};
+type ConnectionIdList = SmallVec<[DependencyId; INLINE_CONNECTIONS]>;
 type PreparedBlockConnectionMap = Vec<PreparedBlockConnection>;
 type BlockModules = Vec<(ModuleIdentifier, ConnectionState, ConnectionIdList)>;
 type BlockConnectionMap = DependenciesBlockIdentifierMap<Arc<BlockModules>>;

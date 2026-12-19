@@ -208,22 +208,20 @@ impl ParserAndGenerator for JsonParserAndGenerator {
         let json_str = utils::escape_json(&final_json_string);
         let (declaration, name, assignment) = if let Some(scope) = concatenation_scope {
           scope.register_namespace_export(NAMESPACE_OBJECT_EXPORT);
-          ("var ", Cow::Borrowed(NAMESPACE_OBJECT_EXPORT), " = ")
+          ("var ", NAMESPACE_OBJECT_EXPORT, " = ")
         } else {
           (
             "",
-            Cow::Owned(
-              generate_context
-                .runtime_template
-                .render_module_argument(ModuleArgument::Module),
-            ),
+            generate_context
+              .runtime_template
+              .render_module_argument(ModuleArgument::Module),
             ".exports = ",
           )
         };
         let content = if self.json_parse && is_js_object && json_str.len() > 20 {
           [
             declaration,
-            name.as_ref(),
+            name,
             assignment,
             "/*#__PURE__*/JSON.parse('",
             json_str
@@ -236,7 +234,7 @@ impl ParserAndGenerator for JsonParserAndGenerator {
         } else {
           [
             declaration,
-            name.as_ref(),
+            name,
             assignment,
             json_str
               .cow_replace("\"__proto__\":", "[\"__proto__\"]:")

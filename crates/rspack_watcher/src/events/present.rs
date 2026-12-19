@@ -1,16 +1,12 @@
-use std::{
-  sync::Arc,
-  time::{SystemTime, UNIX_EPOCH},
-};
+use std::{sync::Arc, time::SystemTime};
 
-use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 
 use super::{EventOrigin, EventTarget};
 use crate::{
   directory_watcher::DirectoryWatcher,
-  time::{ReportedBaseline, disk_mtime, metadata_mtime, mtime_accuracy, mtime_to_millis},
-  watcher_manager::{WatcherManager, os_dir_path},
+  time::{ReportedBaseline, mtime_accuracy, mtime_to_millis},
+  watcher_manager::WatcherManager,
 };
 
 pub(super) struct PresentEntry {
@@ -22,26 +18,13 @@ pub(super) struct PresentEntry {
 }
 
 impl PresentEntry {
-  pub(super) fn from_metadata(
-    path: &InternedPath,
-    meta: std::fs::Metadata,
-    origin: EventOrigin,
+  pub(super) fn new(
+    is_dir: bool,
+    is_symlink: bool,
+    effective_dir: bool,
+    mtime: Option<SystemTime>,
+    birthtime: SystemTime,
   ) -> Self {
-    let is_symlink = meta.file_type().is_symlink();
-    let is_dir = meta.is_dir();
-    let effective_dir = is_dir || (is_symlink && os_dir_path(path).is_dir());
-    let mtime = match origin {
-      EventOrigin::Linked(mtime) if is_symlink => Some(mtime),
-      _ => metadata_mtime(&meta),
-    };
-    let birthtime = if is_dir {
-      meta
-        .created()
-        .or_else(|_| meta.modified())
-        .unwrap_or(UNIX_EPOCH)
-    } else {
-      UNIX_EPOCH
-    };
     Self {
       is_dir,
       is_symlink,
@@ -98,6 +81,15 @@ pub(super) fn update_present_entry(
   let mut should_proceed = true;
 
   if let Some(mut dw) = manager.directories.get_mut(owner_dir) {
+    if let EventOrigin::Linked(mtime) = origin {
+      return if entry.is_symlink && dw.record_target_event(target.path, mtime) {
+        PresentUpdate::Proceed {
+          scan_new_subdir: false,
+        }
+      } else {
+        PresentUpdate::Skip
+      };
+    }
     let is_watched_path = dw.entry_subscribers().has_file_or_missing(target.path);
     let is_nested = dw.nested_watching;
     if entry.is_dir
@@ -108,8 +100,7 @@ pub(super) fn update_present_entry(
     }
 
     if is_watched_path && !matches!(origin, EventOrigin::Scan) {
-      should_proceed =
-        dedup_watched_entry(&mut dw, target, entry, manager.follow_symlinks, appeared);
+      should_proceed = dedup_watched_entry(&mut dw, target, entry, appeared);
     }
 
     if should_proceed {
@@ -162,15 +153,9 @@ fn dedup_watched_entry(
   dw: &mut DirectoryWatcher,
   target: &EventTarget<'_>,
   entry: &PresentEntry,
-  follow_symlinks: bool,
   appeared: bool,
 ) -> bool {
-  let watched_mtime = if !follow_symlinks && !entry.is_dir && entry.is_symlink {
-    disk_mtime(target.path).or(entry.mtime)
-  } else {
-    entry.mtime
-  };
-  let Some(current_mtime) = watched_mtime else {
+  let Some(current_mtime) = entry.mtime else {
     return true;
   };
   let mtime_ms = mtime_to_millis(current_mtime);
@@ -215,7 +200,7 @@ fn update_non_dir_entry(
   let followed_dir_symlink = entry.is_symlink
     && follow_symlinks
     && dw.directories.contains(&target.norm)
-    && os_dir_path(&target.norm).is_dir();
+    && entry.effective_dir;
   if !followed_dir_symlink && dw.remove_subdir(&target.norm) {
     was_dir_now_file = true;
   }

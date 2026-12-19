@@ -69,6 +69,7 @@ impl ModuleGraphModule {
     }
   }
 
+  #[inline]
   pub fn add_incoming_connection(&mut self, connection_id: ModuleGraphConnectionId) {
     self.incoming_connections.insert(connection_id);
   }
@@ -77,8 +78,14 @@ impl ModuleGraphModule {
     self.incoming_connections.remove(connection_id);
   }
 
+  #[inline]
   pub fn add_outgoing_connection(&mut self, connection_id: ModuleGraphConnectionId) {
     self.outgoing_connections.insert(connection_id);
+  }
+
+  #[inline]
+  pub fn reserve_outgoing_connections(&mut self, additional: usize) {
+    self.outgoing_connections.reserve(additional);
   }
 
   pub fn remove_outgoing_connection(&mut self, connection_id: &ModuleGraphConnectionId) {

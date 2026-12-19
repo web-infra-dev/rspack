@@ -125,14 +125,16 @@ impl ModulesContainer for MatchGroup {
   }
 }
 
-fn get_module_deps(module: ModuleIdentifier, module_graph: &ModuleGraph) -> Vec<ModuleIdentifier> {
+fn get_module_deps(
+  module: ModuleIdentifier,
+  module_graph: &ModuleGraph,
+) -> impl Iterator<Item = ModuleIdentifier> {
   module_graph
     .module_by_identifier(&module)
     .expect("should have module")
     .get_dependency_ids()
     .filter_map(|dep_id| module_graph.module_identifier_by_dependency_id(dep_id))
     .copied()
-    .collect()
 }
 
 async fn matches_module_to_cache_group(

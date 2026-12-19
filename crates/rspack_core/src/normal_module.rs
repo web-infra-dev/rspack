@@ -21,6 +21,7 @@ use rspack_sources::{
   BoxSource, CachedSource, OriginalSource, RawBufferSource, RawStringSource, SourceExt, SourceMap,
   SourceMapSource, WithoutOriginalOptions,
 };
+use rspack_util::concat_string;
 use serde_json::json;
 use tracing::{Instrument, info_span};
 
@@ -144,25 +145,30 @@ impl NormalModule {
     phase: ImportPhase,
   ) -> Cow<'request, str> {
     if matches!(module_type, ModuleType::WasmAsync) {
-      let mut id = format!("{module_type}|{request}|{}", phase.as_str());
-      if let Some(layer) = layer {
-        id.push('|');
-        id.push_str(layer);
-      }
-      id.into()
+      let separator = if layer.is_some() { "|" } else { "" };
+      concat_string!(
+        module_type.as_str(),
+        "|",
+        request,
+        "|",
+        phase.as_str(),
+        separator,
+        layer.map_or("", String::as_str)
+      )
+      .into()
     } else if let Some(layer) = layer {
-      format!("{module_type}|{request}|{layer}").into()
+      concat_string!(module_type.as_str(), "|", request, "|", layer).into()
     } else if *module_type == ModuleType::JsAuto {
       request.into()
     } else {
-      format!("{module_type}|{request}").into()
+      concat_string!(module_type.as_str(), "|", request).into()
     }
   }
 
   #[allow(clippy::too_many_arguments)]
-  pub fn new(
-    request: String,
-    user_request: String,
+  pub fn new<'a>(
+    request: impl Into<Cow<'a, str>>,
+    user_request: impl Into<Cow<'a, str>>,
     raw_request: String,
     module_type: impl Into<ModuleType>,
     layer: Option<ModuleLayer>,
@@ -176,13 +182,15 @@ impl NormalModule {
     extract_source_map: Option<bool>,
     import_phase: ImportPhase,
   ) -> Self {
+    let request = request.into();
+    let user_request = user_request.into();
     let module_type = module_type.into();
     let id = ModuleIdentifier::from(
       Self::create_id(&module_type, layer.as_ref(), &request, import_phase).as_ref(),
     );
-    let request = (request != id.as_str()).then(|| request.into_boxed_str());
-    let user_request =
-      (user_request != resource_data.resource()).then(|| user_request.into_boxed_str());
+    let request = (request != id.as_str()).then(|| request.into_owned().into_boxed_str());
+    let user_request = (user_request != resource_data.resource())
+      .then(|| user_request.into_owned().into_boxed_str());
     let mut build_result = ModuleBuildResultState::default();
     build_result.get_mut().build_info_mut().import_phase = import_phase;
     Self {
@@ -460,33 +468,18 @@ impl Module for NormalModule {
       .await?;
 
     let plugin = Arc::new(RspackLoaderRunnerPlugin {
-      plugin_driver: build_context.plugin_driver.clone(),
+      build_context: build_context.clone(),
       extract_source_map: self.extract_source_map,
     });
 
-    let compiler_id = build_context.compiler_id;
-    let compilation_id = build_context.compilation_id;
-    let compiler_options = build_context.compiler_options.clone();
-    let resolver_factory = build_context.resolver_factory.clone();
-    let module_executor = build_context.module_executor.clone();
     let fs = build_context.fs.clone();
-    let loader_cache = build_context.loader_cache.upgrade();
     let (loader_result, err) = run_loaders(
       self.loaders.clone(),
       self.loader_metadata.clone(),
       self.resource_data.clone(),
-      Some(plugin.clone()),
+      Some(plugin),
       RunnerContext {
-        compiler_id,
-        compilation_id,
-        options: compiler_options,
-        fs: fs.clone(),
-        loader_cache,
-        loader_build_dependencies_cache: build_context.loader_build_dependencies_cache.clone(),
-        loader_cache_counters: build_context.loader_cache_counters.clone(),
-        file_system_info: build_context.file_system_info.clone(),
-        resolver_factory,
-        module_executor,
+        build_context,
         source_map_kind: self.build_result.get().source_map_kind,
         module: self,
       },
@@ -494,7 +487,12 @@ impl Module for NormalModule {
     )
     .instrument(info_span!("NormalModule:run_loaders",))
     .await;
-    self = loader_result.context.module;
+    let RunnerContext {
+      build_context,
+      module,
+      ..
+    } = loader_result.context;
+    self = module;
 
     let build_result = self.build_result.get_mut();
     build_result.diagnostics.extend(loader_result.diagnostics);
@@ -749,13 +747,11 @@ impl Module for NormalModule {
   }
 
   fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {
-    let mut ident = String::new();
-    if let Some(layer) = &self.layer {
-      ident += "(";
-      ident += layer;
-      ident += ")/";
-    }
-    ident += &contextify(options.context, self.user_request());
+    let request = contextify(options.context, self.user_request());
+    let ident = match &self.layer {
+      Some(layer) => ["(", layer, ")/", &request].concat(),
+      None => request,
+    };
     Some(Cow::Owned(ident))
   }
 

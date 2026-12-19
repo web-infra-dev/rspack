@@ -96,13 +96,13 @@ interface WorkerPoolOptions {
   /**
    * Maximum number of worker threads used by the shared JavaScript worker pool.
    * Must be a positive integer.
-   * Default: Math.max(os.cpus().length - 1, 1)
+   * Default: Math.max(os.availableParallelism() - 1, 1)
    */
   maxWorkers?: number;
 }
 ```
 
-- `workerPool.maxWorkers`: Sets the maximum number of worker threads used by the shared JavaScript worker pool. Must be a positive integer. Defaults to `Math.max(os.cpus().length - 1, 1)`. Takes precedence over the `RSPACK_LOADER_WORKER_THREADS` environment variable.
+- `workerPool.maxWorkers`: Sets the maximum number of worker threads used by the shared JavaScript worker pool. Must be a positive integer. Takes precedence over the `RSPACK_LOADER_WORKER_THREADS` environment variable. If no worker count is specified, parallel loaders use `Math.max(os.availableParallelism() - 1, 1)` workers by default.
 
 :::tip
 Call `rspack.setGlobalOptions()` before running a compilation that uses [`rules[].use.parallel`](/config/module-rules#rulesuseparallel), because the shared JavaScript worker pool is lazily initialized on first use. Changing `workerPool.maxWorkers` after the worker pool has been initialized does not affect the existing pool.
