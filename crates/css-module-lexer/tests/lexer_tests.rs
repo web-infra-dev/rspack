@@ -504,3 +504,137 @@ fn fast_forward_stops_at_top_level_semicolon() {
     }
   }
 }
+
+#[test]
+fn scan_flat_value_accepts_balanced_non_url_parens_and_slash() {
+  let cases = [
+    (" var(--bs-color);", 16),
+    (" rgb(255 0 0 / 0.5);", 19),
+    (" calc(var(--a) + (1rem / 2))}", 28),
+    (" 16 / 9;", 7),
+    (" hsl(210 50% 40% / 50%) !important", 34),
+  ];
+  for (input, expected_end) in cases {
+    let lexer = Lexer::new(input);
+    assert_eq!(lexer.scan_flat_value(0, true), Ok(expected_end), "{input}");
+  }
+
+  // With allow_parens = false (CSS Modules local mode), parens bail out
+  // immediately while standalone `/` still succeeds.
+  assert_eq!(Lexer::new(" var(--a);").scan_flat_value(0, false), Err(4));
+  assert_eq!(Lexer::new(" 16 / 9;").scan_flat_value(0, false), Ok(7));
+}
+
+#[test]
+fn scan_flat_value_bails_on_urls_comments_nested_rules_and_unbalanced_parens() {
+  let bail_cases = [
+    (" url(a.png);", 4),
+    (" URL(a.png);", 4),
+    (" calc(1px) url(a.png);", 14),
+    (" image-set(a.png 1x);", 10),
+    (" -webkit-image-set(a.png 1x);", 18),
+    (" /* comment */;", 1),
+    (" rgb(255 0 0 /* comment */);", 13),
+    (r#" "hello"; "#, 1),
+    (r" u\72l(a.png);", 2),
+    (" is(.bar) { color: red; }", 10),
+    (" calc(1 + 2;", 11),
+    (" 1px);", 4),
+    (" fn(a; b);", 5),
+    (" var(--x) [a];", 10),
+  ];
+  for (input, expected_bail) in bail_cases {
+    let lexer = Lexer::new(input);
+    assert_eq!(
+      lexer.scan_flat_value(0, true),
+      Err(expected_bail),
+      "{input}"
+    );
+  }
+}
+
+#[test]
+fn flat_value_fast_path_preserves_urls_nested_rules_and_local_vars() {
+  use crate::{Dependency, LocalIdentKind, Mode, collect_dependencies};
+
+  let css = r#"
+    .a {
+      --bg: var(--primary);
+      --img: url(./a.png);
+      color: rgb(255 0 0 / 0.5);
+      background: calc(10px / 2) image-set("./b.png" 1x), -webkit-image-set("./c.png" 2x);
+      a:is(.nested) {
+        background: URL(./d.png);
+      }
+    }
+  "#;
+  let (deps, warnings) = collect_dependencies(css, Mode::Css);
+  assert!(warnings.is_empty());
+  let urls: Vec<&str> = deps
+    .iter()
+    .filter_map(|dep| match dep {
+      Dependency::Url { request, .. } => Some(*request),
+      _ => None,
+    })
+    .collect();
+  assert_eq!(urls, vec!["./a.png", "./b.png", "./c.png", "./d.png"]);
+
+  let local_css = ".a { color: rgb(255 0 0 / var(--accent)); --fn: --my-fn(1); }";
+  let (local_deps, local_warnings) = collect_dependencies(local_css, Mode::Local);
+  assert!(local_warnings.is_empty());
+  assert!(
+    local_deps
+      .iter()
+      .any(|dep| matches!(dep, Dependency::LocalVar { name: "accent", .. }))
+  );
+  assert!(local_deps.iter().any(|dep| matches!(
+    dep,
+    Dependency::LocalIdentDecl {
+      kind: LocalIdentKind::Var,
+      name: "fn",
+      ..
+    }
+  )));
+  assert!(local_deps.iter().any(|dep| matches!(
+    dep,
+    Dependency::LocalIdent {
+      kind: LocalIdentKind::Function,
+      name: "my-fn",
+      ..
+    }
+  )));
+
+  // Mode::Global with a :local override must still track local var() calls.
+  let global_with_local = ":local .x { color: var(--scoped); } .y { color: var(--global); }";
+  let (global_deps, global_warnings) = collect_dependencies(global_with_local, Mode::Global);
+  assert!(global_warnings.is_empty());
+  let local_vars: Vec<&str> = global_deps
+    .iter()
+    .filter_map(|dep| match dep {
+      Dependency::LocalVar { name, .. } => Some(*name),
+      _ => None,
+    })
+    .collect();
+  assert_eq!(local_vars, vec!["scoped"]);
+}
+
+#[test]
+fn failed_flat_probe_blocks_overlapping_suffix_rescans() {
+  use crate::{Mode, collect_dependencies};
+
+  let mut lexer = Lexer::new("a: 0 calc(1px) #abc, 0 calc(1px) #fff/**/;");
+  let mut stream = TokenStream::from_lexer(&mut lexer);
+  let first = stream.peek(false).token;
+  let (prepared, blocked_until) = stream.prepare_declaration(first, false, true, false);
+  assert!(!prepared);
+  assert_eq!(blocked_until, 38);
+
+  // Late bailout after many hash / non-ASCII / nested-selector breaks must stay linear.
+  let shadow = format!(
+    ".a{{box-shadow:{}0 0 #fff/**/;}}",
+    "0 0 calc(1px) #abc,".repeat(2000)
+  );
+  let (deps, warnings) = collect_dependencies(&shadow, Mode::Global);
+  assert!(deps.is_empty());
+  assert!(warnings.is_empty());
+}
