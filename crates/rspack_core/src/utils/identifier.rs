@@ -120,14 +120,30 @@ pub fn contextify_source_map(context: &str, source_map: &mut SourceMap) {
   source_map.set_sources(sources);
 }
 
+const fn ident_safe_table<const FIRST: bool>() -> [bool; 256] {
+  let mut table = [false; 256];
+  let mut i = 0;
+  while i < 256 {
+    let b = i as u8;
+    table[i] = matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'$')
+      || (FIRST && b == b'_')
+      || (!FIRST && matches!(b, b'0'..=b'9'));
+    i += 1;
+  }
+  table
+}
+
+static IDENT_FIRST_SAFE: [bool; 256] = ident_safe_table::<true>();
+static IDENT_SAFE: [bool; 256] = ident_safe_table::<false>();
+
 #[inline]
 fn is_ident_first_safe(b: u8) -> bool {
-  matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'$' | b'_')
+  IDENT_FIRST_SAFE[b as usize]
 }
 
 #[inline]
 fn is_ident_safe(b: u8) -> bool {
-  matches!(b, b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'$')
+  IDENT_SAFE[b as usize]
 }
 
 #[inline]

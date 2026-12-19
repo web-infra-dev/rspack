@@ -15,6 +15,45 @@ use crate::{
   concatenated_module::{ConcatenatedImportMap, ConcatenatedModuleInfo, ModuleInfo},
 };
 
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+#[inline]
+fn hex_encode(input: &str) -> String {
+  let input = input.as_bytes();
+  let mut output = String::with_capacity(input.len() * 2);
+  // SAFETY: only ASCII hex digits are appended to the byte vector.
+  let output = unsafe { output.as_mut_vec() };
+  for &byte in input {
+    output.push(HEX_DIGITS[(byte >> 4) as usize]);
+    output.push(HEX_DIGITS[(byte & 0x0f) as usize]);
+  }
+  // SAFETY: every pushed byte is an ASCII hex digit.
+  unsafe { String::from_utf8_unchecked(std::mem::take(output)) }
+}
+
+#[inline]
+fn hex_decode(input: &str) -> Option<Vec<u8>> {
+  let input = input.as_bytes();
+  if input.len() & 1 != 0 {
+    return None;
+  }
+  let mut output = Vec::with_capacity(input.len() / 2);
+  for pair in input.chunks_exact(2) {
+    output.push((hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?);
+  }
+  Some(output)
+}
+
+#[inline]
+fn hex_nibble(byte: u8) -> Option<u8> {
+  match byte {
+    b'0'..=b'9' => Some(byte - b'0'),
+    b'a'..=b'f' => Some(byte - b'a' + 10),
+    b'A'..=b'F' => Some(byte - b'A' + 10),
+    _ => None,
+  }
+}
+
 pub static DEFAULT_EXPORT_ATOM: LazyLock<Atom> = LazyLock::new(|| "__rspack_default_export".into());
 pub const NAMESPACE_OBJECT_EXPORT: &str = "__rspack_ns_object";
 pub const DEFAULT_EXPORT: &str = "__rspack_default_export";
@@ -209,7 +248,7 @@ impl ConcatenationScope {
       .expect("should have module info");
 
     let export_data = if !ids.is_empty() {
-      hex::encode(json_stringify_str_array(ids))
+      hex_encode(&json_stringify_str_array(ids))
     } else {
       "ns".to_string()
     };
@@ -272,7 +311,7 @@ impl ConcatenationScope {
     let ids = if export_data == "ns" {
       vec![]
     } else {
-      serde_json::from_slice(&hex::decode(export_data).ok()?).ok()?
+      serde_json::from_slice(&hex_decode(export_data)?).ok()?
     };
 
     let call = if let Some(stripped) = flags.strip_prefix("_call") {
