@@ -112,11 +112,9 @@ export function Release24() {
       style={{ height: `${(duration + 1) * 100}svh` }}
       aria-label={frontmatter.title}
     >
-      <div ref={stage}>
+      <div className="rp-doc" ref={stage}>
         <canvas aria-hidden="true" />
-        <h1 lang="en">
-          Only parse and build <span>the modules you use.</span>
-        </h1>
+        <h1 lang="en">Only parse and build the modules you use.</h1>
         <Entry />
         {barrels.map((file) => (
           <Barrel key={file.name} file={file} />

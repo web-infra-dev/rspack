@@ -91,7 +91,13 @@ function outputLayout(portrait: boolean, group: number) {
   const y = portrait ? (group - 1) * 302 - 30 : -4;
   const advance = size * 0.6;
   const left = x - 12.5 * advance;
-  return { size, leading, x, y, left, advance };
+  const titleSize = portrait ? 35 : 36;
+  const titleY = y - (portrait ? 144 : 162);
+  return { size, leading, x, y, left, advance, titleSize, titleY };
+}
+
+function settingLayout(portrait: boolean, index: number) {
+  return { y: (portrait ? 435 : 167) + index * 47, size: portrait ? 30 : 29 };
 }
 
 function fileNode({ c, portrait, p }: Frame, i: number, [x, y]: Point) {
@@ -182,13 +188,9 @@ function identifier(
 
 function chunks({ c, portrait, p }: Frame) {
   for (const [group, { ids, files }] of output.entries()) {
-    const { size, leading, x, y, left, advance } = outputLayout(
-      portrait,
-      group,
-    );
+    const { size, leading, x, y, left, advance, titleSize, titleY } =
+      outputLayout(portrait, group);
     const fold = ease(p - group * 0.25, 7.97, 8.97);
-    const titleSize = portrait ? 35 : 36;
-    const titleY = y - (portrait ? 144 : 162);
     c.save();
     c.globalAlpha *= ease(p, 3.8, 4.35);
     identifier(
@@ -228,11 +230,9 @@ function chunks({ c, portrait, p }: Frame) {
 
   c.save();
   c.globalAlpha *= ease(p, 4.31, 4.85);
-  const offset = portrait ? 435 : 167;
   for (const [i, option] of ['moduleIds', 'chunkIds'].entries()) {
     const t = i ? ease(p, 7.94, 8.52) : ease(p, 5.18, 5.76);
-    const y = offset + i * 47;
-    const size = portrait ? 30 : 29;
+    const { y, size } = settingLayout(portrait, i);
     const step = size * 0.6;
     label(c, option + ':', -(4 + option.length / 2) * step, y, size, '#ddd9d5');
     // Roll the two values through a single line so they never overprint.
@@ -257,34 +257,46 @@ function chunks({ c, portrait, p }: Frame) {
   c.restore();
 }
 
-// Times are relative to the start of the pullback into the graph.
-const pinned = -2.85;
+export const captionDuration = 4.25;
 
-export function compactCaption(caption: HTMLElement, p: number) {
-  const enter = ease(p, pinned, -1.72);
-  const exit = ease(p, -0.55, 0);
+export function compactCaption(
+  { c, portrait, height, unit }: Frame,
+  caption: HTMLElement,
+  elapsed: number,
+) {
+  const dock =
+    ease(elapsed, 0, 0.8) * (1 - ease(elapsed, 3.55, captionDuration));
+  const enter = ease(elapsed, 0.8, 1.8);
+  const exit = ease(elapsed, 3, 3.55);
   const opacity = enter * (1 - exit);
   caption.style.visibility = opacity ? 'visible' : 'hidden';
+  if (!dock) return;
+
+  // Fit the output from the first filename to the chunkIds line above the
+  // actual wrapped text. Keep the files fixed while the caption slides in.
+  const { titleY, titleSize } = outputLayout(portrait, 0);
+  const last = settingLayout(portrait, 1);
+  const top = titleY - titleSize / 2;
+  const bottom = last.y + last.size / 2;
+  const gap = height * 0.07;
+  const copy = caption.offsetHeight / unit;
+  const room = Math.max(0, height * 0.9 - gap - copy);
+  const scale = Math.min(0.94, room / (bottom - top));
+  const shift = -(copy + gap + (bottom + top) * scale) / 2;
+  const zoom = mix(1, scale, dock);
+  c.translate(0, shift * dock);
+  c.scale(zoom, zoom);
   if (!opacity) return;
   caption.style.opacity = String(opacity);
-  const y = 55 * (1 - enter) - 9 * exit;
-  caption.style.transform = `translateY(calc(-50% + ${y}dvh))`;
+  const y = shift + bottom * scale + gap * (1 - 0.6 * exit);
+  caption.style.transform = `translateY(${(y + height * 0.4 * (1 - enter)) * unit}px)`;
 }
 
 export function modules(frame: Frame, leaf: HTMLElement) {
-  const { p, c, unit, time, portrait, height } = frame;
+  const { p, c, unit, time, portrait } = frame;
   if (p >= 4.38) {
     leaf.style.visibility = 'hidden';
     chunks(frame);
-    return;
-  }
-  // Dock the definition first. Keep it still while the reader scrolls the
-  // explanation into view, then pull back from that exact position.
-  const dockY = -height * 0.255;
-  const dockScale = portrait ? 0.86 : 0.66;
-  if (p < 0) {
-    const dock = ease(p, -3.92, pinned);
-    plane(frame, leaf, 0, dockY * dock, mix(1, dockScale, dock), 0, 0, 1);
     return;
   }
   const graph = moduleLayout(portrait);
@@ -295,10 +307,8 @@ export function modules(frame: Frame, leaf: HTMLElement) {
   // Pull the camera back from the actual code element until it fits in
   // the graph. Its center remains pinned to the same node throughout.
   const fit = ((portrait ? 178 : 199) * unit) / leaf.offsetWidth;
-  const zoom = Math.pow(dockScale / fit, 1 - pull);
-  const pan = ease(p, 0.68, 2.36);
-  const x = lastX * pan;
-  const y = lastY * pan + dockY * (1 - ease(p, 0, 1.28));
+  const zoom = Math.pow(1 / fit, 1 - pull);
+  const [x, y] = point([0, 0], [lastX, lastY], ease(p, 0.68, 2.36));
   plane(frame, leaf, x, y + 20 * pull, zoom * fit, 0, 0, live);
 
   c.save();

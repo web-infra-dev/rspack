@@ -22,8 +22,11 @@ export function opening(frame: Frame, title: HTMLElement) {
   // Preview the same seven exports on a single arc of light.
   const gap = Math.min(width * 0.116, portrait ? 86 : 154);
   const rise = gap * 0.06;
+  // A wrapped document heading needs more clearance on short screens.
+  const titleBottom = title.offsetHeight / (2 * unit) - height * 0.1;
+  const arc = Math.max(height * 0.11, titleBottom + height * 0.05 + 70);
   c.save();
-  c.translate(0, height * 0.21 - offset);
+  c.translate(0, arc - offset);
   const light = c.createLinearGradient(-gap * 4, 0, gap * 4, 0);
   light.addColorStop(0, 'transparent');
   light.addColorStop(0.5, '#ff913f');

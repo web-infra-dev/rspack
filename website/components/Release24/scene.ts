@@ -1,21 +1,16 @@
 import { circuitBoard, core, fibers } from './core';
-import {
-  arrival,
-  barrelStills,
-  bindBarrel,
-  flight,
-  graphStart,
-  landed,
-} from './flight';
+import { arrival, barrelStills, bindBarrel, flight, landed } from './flight';
 import { clamp, ease, mix, type Frame } from './graphics';
-import { compactCaption, modules } from './modules';
+import { captionDuration, compactCaption, modules } from './modules';
 import { namespace } from './namespace';
 import { opening, start } from './opening';
 import { story } from './story';
 
-// One unit is one viewport of native scrolling. Leave room to read each
-// file and to follow the light before it enters the next one.
-const storyStart = graphStart + 10.6;
+// One unit is one viewport of native scrolling. Pause after all three
+// output files and both deterministic settings are visible.
+const captionStart = landed + 5;
+const idsStart = captionStart + captionDuration;
+const storyStart = idsStart + 5.6;
 const end = storyStart + 17.4;
 export const duration = end - start;
 const stills = [
@@ -27,12 +22,12 @@ const stills = [
   7.32,
   ...barrelStills,
   landed + 0.1,
-  graphStart - 1.15,
-  graphStart + 1.12,
-  graphStart + 2.49,
-  graphStart + 5,
-  graphStart + 7.8,
-  graphStart + 10,
+  landed + 1.12,
+  landed + 2.49,
+  captionStart,
+  captionStart + captionDuration / 2,
+  idsStart + 2.8,
+  idsStart + 5,
   storyStart + 2.4,
   storyStart + 4.5,
   storyStart + 7.5,
@@ -74,17 +69,20 @@ export function animate(stage: HTMLElement) {
     if (p === start) entry.style.visibility = 'hidden';
     else read(shot, entryOffset);
     flight(shot, barrels, leaf);
-    compactCaption(compact, p - graphStart);
     if (p < arrival) leaf.style.visibility = 'hidden';
+    c.save();
+    const elapsed = p - captionStart;
+    compactCaption(shot, compact, elapsed);
     if (p > landed) {
-      c.save();
       const out = ease(p, storyStart, storyStart + 0.75);
       c.globalAlpha = 1 - out;
       c.scale(1 + out, 1 + out);
-      if (out < 1) modules({ ...shot, p: p - graphStart }, leaf);
+      // Freeze the output while the caption is on screen, in both directions.
+      const pause = Math.max(0, Math.min(elapsed, captionDuration));
+      if (out < 1) modules({ ...shot, p: p - landed - pause }, leaf);
       else leaf.style.visibility = 'hidden';
-      c.restore();
     }
+    c.restore();
     if (p < storyStart) return;
     // Stretch the remaining build and rebuild sequences to 2.6 screens each.
     const phase = mix(3.3, 10, (p - storyStart) / (end - storyStart));

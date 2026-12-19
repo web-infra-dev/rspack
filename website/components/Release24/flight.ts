@@ -21,7 +21,6 @@ const crossing = 6.5;
 const flightTime = 2;
 export const arrival = launch + crossing * barrels.length;
 export const landed = arrival + flightTime;
-export const graphStart = landed + 4.25;
 export const barrelStills = barrels.flatMap(({ before, after }, index) => {
   const start = launch + index * crossing;
   const count = before.length + after.length;
@@ -183,8 +182,7 @@ export function flight(frame: Frame, files: Barrel[], leaf: HTMLElement) {
   space(
     frame,
     index * 3 + enter * 3,
-    ease(p, launch - 2.1, launch) *
-      (1 - ease(p, arrival + 1.5, graphStart + 2.15)),
+    ease(p, launch - 2.1, launch) * (1 - ease(p, arrival + 1.5, landed + 2.15)),
     velocity,
   );
 
