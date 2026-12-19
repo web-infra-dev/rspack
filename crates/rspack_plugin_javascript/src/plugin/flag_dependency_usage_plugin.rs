@@ -160,15 +160,19 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       // Collect and partition referenced exports in one read-only parallel pass.
       let collected = batch
         .into_par_iter()
-        .map(|(block_id, runtime, force_side_effects)| {
-          self.collect_module_tasks(
-            module_graph,
-            &side_effects_state_artifact,
-            block_id,
-            &runtime,
-            force_side_effects,
-          )
-        })
+        .map_init(
+          Vec::new,
+          |dependencies, (block_id, runtime, force_side_effects)| {
+            self.collect_module_tasks(
+              module_graph,
+              &side_effects_state_artifact,
+              block_id,
+              &runtime,
+              force_side_effects,
+              dependencies,
+            )
+          },
+        )
         .collect::<Vec<_>>();
 
       let mut nested_tasks = vec![];
@@ -286,10 +290,11 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     block_id: ModuleOrAsyncDependenciesBlock,
     runtime: &SharedRuntimeSpec,
     force_side_effects: bool,
+    dependencies: &mut Vec<(DependencyId, ModuleIdentifier)>,
   ) -> ModuleTasks {
     let compilation = self.compilation;
 
-    let (dependencies, blocks) = collect_active_dependencies(
+    let blocks = collect_active_dependencies(
       block_id,
       runtime,
       module_graph,
@@ -297,10 +302,11 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       side_effects_state_artifact,
       self.exports_info_artifact,
       self.global,
+      dependencies,
     );
     let mut map = IdentifierMap::with_capacity_and_hasher(dependencies.len(), Default::default());
 
-    for (dep_id, module_id) in dependencies {
+    for &(dep_id, module_id) in dependencies.iter() {
       let referenced_exports_result = get_dependency_referenced_exports(
         dep_id,
         module_graph,
@@ -666,6 +672,7 @@ fn merge_referenced_exports(
   None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_active_dependencies(
   mut block_id: ModuleOrAsyncDependenciesBlock,
   runtime: &SharedRuntimeSpec,
@@ -674,10 +681,11 @@ fn collect_active_dependencies(
   side_effects_state_artifact: &SideEffectsStateArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
   global: bool,
-) -> (Vec<(DependencyId, ModuleIdentifier)>, Vec<ProcessBlockTask>) {
+  dependencies: &mut Vec<(DependencyId, ModuleIdentifier)>,
+) -> Vec<ProcessBlockTask> {
   let mut q = vec![];
   let mut queue = VecDeque::new();
-  let mut dependencies = vec![];
+  dependencies.clear();
   let runtime_spec = runtime.as_deref();
   loop {
     let (blocks, block_dependencies) = match block_id {
@@ -745,7 +753,7 @@ fn collect_active_dependencies(
     block_id = next;
   }
 
-  (dependencies, q)
+  q
 }
 
 fn get_dependency_referenced_exports(
