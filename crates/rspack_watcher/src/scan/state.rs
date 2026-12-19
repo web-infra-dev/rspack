@@ -128,6 +128,7 @@ impl ScanState {
     finished_at
   }
 
+  #[cfg(feature = "testing")]
   pub(crate) fn has_scan_again(&self) -> bool {
     self
       .active
