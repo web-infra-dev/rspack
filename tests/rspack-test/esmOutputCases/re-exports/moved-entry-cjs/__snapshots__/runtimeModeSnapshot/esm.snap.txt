@@ -1,0 +1,58 @@
+```mjs title=main.mjs
+
+export { value } from "./shared.mjs";
+
+```
+
+```mjs title=other.mjs
+
+export { answer, default } from "./shared.mjs";
+
+```
+
+```mjs title=shared.mjs
+import { rspackRequire, moduleFactories, compatGetDefaultExport } from "./runtime.mjs";
+moduleFactories.add({
+"./lib.cjs"
+/*!*****************!*\
+  !*** ./lib.cjs ***!
+  \*****************/
+(__unused_rspack_module, exports) {
+exports.U = 42;
+
+
+},
+"./other.cjs"
+/*!*******************!*\
+  !*** ./other.cjs ***!
+  \*******************/
+(__unused_rspack_module, exports) {
+exports.answer = 43;
+
+
+},
+});
+// ./index.js
+
+
+it("should forward CommonJS exports from the chunk containing the entry", async () => {
+  const mod = await import(/* webpackIgnore: true */ "./main.mjs");
+  const other = await import(/* webpackIgnore: true */ "./other.mjs");
+
+  expect(mod.value).toBe(42);
+  expect(other.answer).toBe(43);
+  expect(other.default.answer).toBe(43);
+});
+
+const lib = rspackRequire("./lib.cjs");
+var U = lib.U;
+
+const other_0 = rspackRequire("./other.cjs");
+var other_0_default = /*#__PURE__*/compatGetDefaultExport(other_0);
+var other_0_default_0 = other_0_default();
+var answer = other_0.answer;
+
+export { U as value, answer };
+export default other_0_default_0;
+
+```
