@@ -157,7 +157,7 @@ catalog:
   'url-loader': '^4.1.1'
   'vue': '^3.5.47'
   'wast-loader': '^1.14.1'
-  'watchpack': '2.6.4'
+  'watchpack': '2.8.1'
   'webpack-sources': '3.7.1'
   'worker-rspack-loader': '^3.1.5'
   'ws': '^8.23.3'
