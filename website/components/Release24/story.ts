@@ -12,7 +12,7 @@ import {
   type Context,
   type Point,
 } from './graphics';
-import { barrels, graph, namespace } from './modules';
+import { cachedGraph } from './modules';
 
 function calls(c: Context, p: number) {
   const start = ease(p, 3.4, 3.87);
@@ -174,7 +174,7 @@ function cache(c: Context, p: number, time: number) {
   c.translate(0, 20);
   c.scale(1 + focus, 1 + focus);
   c.globalAlpha *= 1 - focus;
-  graph(c, p, time, true);
+  cachedGraph(c, p);
   c.restore();
   c.save();
   c.globalAlpha *= 1 - focus;
@@ -283,16 +283,7 @@ export function story(c: Context, p: number, time: number, open: number) {
     render();
     c.restore();
   }
-  draw(ease(p, 0.38, 0.74) * (1 - ease(p, 1.5, 1.61)), () => namespace(c, p));
-  draw(ease(p, 1.52, 1.71) * (1 - ease(p, 2.55, 2.79)), () =>
-    barrels(c, p, time),
-  );
-  draw(
-    ease(p, 2.52, 2.74) * (1 - ease(p, 3.34, 3.61)),
-    () => graph(c, p, time),
-    1 + ease(p, 3.34, 3.65),
-  );
-  draw(ease(p, 3.37, 3.62) * (1 - ease(p, 4.36, 4.65)), () => calls(c, p));
+  draw(ease(p, 3.44, 3.66) * (1 - ease(p, 4.36, 4.65)), () => calls(c, p));
   draw(ease(p, 4.36, 4.65) * (1 - ease(p, 6.36, 6.65)), () =>
     assets(c, p, time),
   );

@@ -1,168 +1,154 @@
-import { lastScene, stops } from './chapters';
 import { circuitBoard, core, fibers } from './core';
-import { ease, mix, glow } from './graphics';
-import { starField } from './particles';
+import { arrival, flight } from './flight';
+import { clamp, ease, mix, type Frame } from './graphics';
+import { modules } from './modules';
+import { namespace } from './namespace';
 import { story } from './story';
 
-export function animate(
-  view: HTMLElement,
-  copy: HTMLElement,
-  canvas: HTMLCanvasElement,
-  background: HTMLCanvasElement,
-  onChapter: (index: number) => void,
-) {
+// One unit is one viewport of native scrolling. Leave room to read each
+// file and to follow the light before it enters the next one.
+export const duration = 39;
+const stills = [
+  0,
+  2.33,
+  4.02,
+  5.35,
+  7.84,
+  11.34,
+  14.6,
+  16.99,
+  19.5,
+  21.48,
+  24,
+  26.1,
+  29.1,
+  31.34,
+  34,
+  36.6,
+  duration,
+];
+
+export function animate(stage: HTMLElement) {
+  const canvas = stage.querySelector('canvas')!;
   const c = canvas.getContext('2d')!;
-  const lid = circuitBoard();
-  const stars = starField(background);
+  const [entry, outer, inner, leaf] = stage.querySelectorAll('pre');
+  const barrels = [outer, inner];
+  const read = namespace(entry);
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  let width = 0,
-    height = 0,
-    ratio = 1;
+  let lid: HTMLCanvasElement | undefined;
+  let ratio = 1,
+    unit = 1,
+    width = 0,
+    height = 0;
   let target = 0,
-    position = 0,
-    index = 0;
-  let x = 0,
-    y = 0,
-    yaw = 0,
-    pitch = 0;
-  let frame = 0,
-    last = 0;
+    p = 0,
+    last = 0,
+    frame = 0;
+  let portrait = false;
 
-  function update() {
-    target = Math.max(
-      0,
-      Math.min(
-        lastScene,
-        (lastScene * view.scrollTop) /
-          Math.max(1, view.scrollHeight - view.clientHeight),
-      ),
-    );
-    if (!frame) frame = requestAnimationFrame(draw);
-  }
-  function resize() {
-    width = view.clientWidth;
-    height = view.clientHeight;
-    // Cap the backing store on high-density desktops.
-    ratio = Math.min(
-      2,
-      devicePixelRatio,
-      Math.sqrt(4_000_000 / (width * height)),
-    );
-    for (const layer of [canvas, background]) {
-      layer.width = Math.round(width * ratio);
-      layer.height = Math.round(height * ratio);
+  function render(time: number) {
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, canvas.width, canvas.height);
+    c.globalAlpha = 1;
+    c.translate(canvas.width / 2, canvas.height / 2);
+    c.scale(ratio * unit, ratio * unit);
+    const shot: Frame = { c, p, time, width, height, unit, portrait };
+
+    read(shot);
+    flight(shot, barrels, leaf);
+    if (p < arrival) leaf.style.visibility = 'hidden';
+    if (p > arrival + 2.02) {
+      c.save();
+      const out = ease(p, 21.69, 22.58);
+      c.globalAlpha = 1 - out;
+      c.scale(1 + out, 1 + out);
+      if (out < 1) modules(shot, leaf);
+      else leaf.style.visibility = 'hidden';
+      c.restore();
     }
-    update();
-  }
-
-  function move(event: PointerEvent) {
-    x = event.clientX / width - 0.5;
-    y = event.clientY / height - 0.5;
+    if (p < 21.6) return;
+    // Stretch the remaining build and rebuild sequences to 2.6 screens each.
+    const phase = mix(3.3, 10, (p - 21.6) / (duration - 21.6));
+    const finish = ease(phase, 9.27, 9.97);
+    c.save();
+    const size = portrait ? 0.99 : 1.22;
+    c.scale(size, size);
+    story(c, phase, time, 1 - finish);
+    c.restore();
+    if (finish > 0) {
+      lid ??= circuitBoard();
+      c.globalAlpha = finish;
+      c.translate(0, -52);
+      fibers(c, time, 1 - finish);
+      core(c, lid, time, 1 - finish, 0, 0);
+      c.fillStyle = '#faf8f6';
+      c.textAlign = 'center';
+      c.font = '600 50px system-ui, sans-serif';
+      c.fillText('Rspack 2.4', 0, 349);
+    }
   }
 
   function draw(now: number) {
     frame = 0;
+    const delta = Math.min(64, now - last);
     const still = reduced.matches;
-    const time = still ? 0 : now / 1000;
-    // At rest keep the ambient light moving without repainting at 120 Hz.
-    if (!still && position === target && now - last < 30) {
+    const idle = Math.abs(p - target) < 0.0001;
+    if (!still && idle && delta < 30) {
       frame = requestAnimationFrame(draw);
       return;
     }
-    const delta = Math.min(96, now - last);
     last = now;
-    position = still
-      ? stops[Math.round(target)]
-      : mix(position, target, 1 - Math.exp(-delta / 84));
-    if (Math.abs(position - target) < 0.0001) position = target;
-    yaw = still ? 0 : mix(yaw, x, 0.065);
-    pitch = still ? 0 : mix(pitch, y, 0.065);
-    const page = Math.round(position);
-    if (page !== index) {
-      onChapter(page);
-      index = page;
-    }
-    const portrait = width <= height;
-    const scale = portrait
-      ? Math.min(0.00133 * width, 0.000705 * height)
-      : Math.min(0.000715 * width, 0.00121 * height);
-    const cx = portrait ? width * 0.5 : width * 0.717;
-    const cy = portrait ? height * 0.674 : height * 0.5;
-    const distance = still ? 0 : position - page;
-    copy.style.opacity = String(1 - 0.56 * ease(Math.abs(distance), 0.39, 0.5));
-    copy.style.translate = '0 ' + -distance * 42 + 'px';
-    const code = page === 0 ? copy.querySelector<HTMLElement>('pre') : null;
-    if (code) {
-      const enter = ease(position, 0.07, 0.62);
-      code.style.setProperty('--key-light', String(ease(position, 0, 0.17)));
-      code.style.transform = `rotateY(${enter * -55}deg) translateX(${enter * 35}%)`;
-    }
-
-    stars?.draw(position, time, ratio);
-    c.setTransform(1, 0, 0, 1, 0, 0);
-    c.clearRect(0, 0, canvas.width, canvas.height);
-    c.scale(ratio, ratio);
-    // Track the source character as it flies into the opening stack.
-    if (code && position > 0) {
-      const key = code.querySelector('strong')!.getBoundingClientRect();
-      const start = key.right + 10;
-      const top = key.y + key.height / 2;
-      const t = ease(position, 0, 0.5);
-      const path = new Path2D();
-      path.moveTo(start, top);
-      path.bezierCurveTo(
-        start + width * 0.14,
-        top,
-        cx - width * 0.18,
-        cy,
-        cx,
-        cy,
+    if (still) {
+      p = stills.reduce((best, v) =>
+        Math.abs(v - target) < Math.abs(best - target) ? v : best,
       );
-      c.save();
-      c.globalAlpha = 4 * t * (1 - t);
-      c.strokeStyle = '#ff722f';
-      c.lineWidth = 1.6;
-      c.stroke(path);
-      const k = 1 - t;
-      glow(
-        c,
-        k * k * k * start +
-          3 * k * k * t * (start + width * 0.14) +
-          3 * k * t * t * (cx - width * 0.18) +
-          t * t * t * cx,
-        mix(top, cy, t * t * (3 - 2 * t)),
-        24,
-        '#ff9c40',
-      );
-      c.restore();
+    } else if (idle) {
+      p = target;
+    } else {
+      // Smooth wheel deltas and short flicks, but let a large jump (Home
+      // or End) seek directly without waiting through the entire animation.
+      const distance = target - p;
+      const step = Math.max(0.0022, Math.abs(distance) * 0.002) * delta;
+      p +=
+        Math.sign(distance) *
+        Math.min(step, Math.abs(distance) * (1 - Math.exp(-delta / 130)));
     }
-    c.translate(cx, cy);
-    c.scale(scale, scale);
-
-    const open = ease(Math.min(position, lastScene - position), 0.06, 0.78);
-    if (open < 1) {
-      c.save();
-      c.globalAlpha = 1 - open;
-      fibers(c, time, open);
-      core(c, lid, time, open, yaw, pitch);
-      c.restore();
-    }
-    story(c, position, time, open);
-    if (!still) frame = requestAnimationFrame(draw);
+    render(still ? 0 : now / 1000);
+    if (!still && (p !== target || p >= 4.3))
+      frame = requestAnimationFrame(draw);
   }
-
+  function update() {
+    const travel = stage.parentElement!.offsetHeight - stage.clientHeight;
+    target = duration * clamp(window.scrollY / Math.max(1, travel));
+    if (!frame) frame = requestAnimationFrame(draw);
+  }
+  function resize() {
+    const w = stage.clientWidth,
+      h = stage.clientHeight;
+    if (!w || !h) return;
+    portrait = w <= h;
+    unit = portrait ? Math.min(w / 740, h / 1220) : Math.min(w / 1360, h / 800);
+    width = w / unit;
+    height = h / unit;
+    ratio = Math.min(2, devicePixelRatio, Math.sqrt(4_000_000 / (w * h)));
+    canvas.width = Math.round(w * ratio);
+    canvas.height = Math.round(h * ratio);
+    for (const file of [entry, outer, inner, leaf]) {
+      const size = file === leaf ? (portrait ? 25 : 36) : portrait ? 33 : 49;
+      file.style.fontSize = size * unit + 'px';
+    }
+    update();
+    p = target;
+  }
   const observer = new ResizeObserver(resize);
-  observer.observe(view);
-  view.addEventListener('scroll', update);
-  view.addEventListener('pointermove', move);
+  observer.observe(stage);
+  window.addEventListener('scroll', update, { passive: true });
   reduced.addEventListener('change', update);
   resize();
   return () => {
     cancelAnimationFrame(frame);
-    stars?.dispose();
     observer.disconnect();
-    view.removeEventListener('scroll', update);
-    view.removeEventListener('pointermove', move);
+    window.removeEventListener('scroll', update);
     reduced.removeEventListener('change', update);
   };
 }

@@ -1,223 +1,44 @@
 import {
-  bolt,
   box,
-  clamp,
   ease,
+  flare,
   glow,
   label,
   line,
   mix,
   orange,
+  plane,
+  point,
   random,
-  type Context,
+  type Frame,
   type Point,
 } from './graphics';
 
-const icons = ['Arrow', 'Cloud', 'Star', 'Bolt', 'Moon', 'Heart', 'Search'];
-
-function pulse(c: Context, x: number, y: number, r = 7) {
-  c.save();
-  c.globalCompositeOperation = 'lighter';
-  glow(c, x, y, r * 7, '#ff520090');
-  glow(c, x, y, r * 2, '#ff8025');
-  c.beginPath();
-  c.arc(x, y, r * 0.58, 0, Math.PI * 2);
-  c.fillStyle = '#fff9db';
-  c.fill();
-  c.restore();
-}
-
-export function namespace(c: Context, p: number) {
-  const turn = ease(p, 0.4, 1.02);
-  const shake = ease(p, 0.94, 1.19);
-  const flight = ease(p, 1.17, 1.44);
-  const angle = turn * 0.85;
-  const zoom = 1 + 0.7 * flight;
-  c.save();
-  c.scale(zoom, zoom);
-  // A pinhole camera rotates around the middle export. The rows separate
-  // in depth before the unused names disintegrate.
-  const project = (x: number, y: number, z: number): Point => {
-    const scale = 890 / (890 + z * Math.cos(angle) + x * Math.sin(angle));
-    return [(x * Math.cos(angle) - z * Math.sin(angle)) * scale, y * scale];
-  };
-  const inlet = project(-240, 0, 18);
-  const opacity = c.globalAlpha;
-  c.globalAlpha *= 1 - ease(flight, 0, 0.65);
-  glow(c, ...inlet, 120, '#ff690044');
-  label(c, '*', inlet[0], inlet[1] + 8, 86, orange);
-  label(c, 'Icons[key]', inlet[0], 53, 18, '#ffad7e');
-  for (const [i, name] of icons.entries()) {
-    const row = i - 3;
-    const used = row === 0;
-    const drop = used ? 0 : shake;
-    const y = row * (48 + 21 * turn);
-    const z = turn * row * 23;
-    const [x0, y0] = project(-108, y, z);
-    const [x1, y1] = project(108, y, z);
-    const [x, y2] = project(0, y, z);
-    c.save();
-    c.globalAlpha *= (1 - drop) * (used ? 1 : 0.8);
-    const color = used ? orange : '#96867c';
-    c.beginPath();
-    c.moveTo(inlet[0] + 32, 0);
-    c.bezierCurveTo(-122, 0, x0 - 52, y0, x0 - 12, y0);
-    c.strokeStyle = used ? orange : '#bcb6ae7d';
-    c.lineWidth = used ? 2 : 1;
-    c.stroke();
-    line(
-      c,
-      [[x1 + 12, y1], project(240, y, z), project(328, y, -49 + z)],
-      used ? orange : '#a08a7d77',
-    );
-    if (used) pulse(c, x1 + 12, y1, 7);
-    c.translate(x + drop * 9 * Math.sin(p * 245 + i), y2);
-    c.transform((x1 - x0) / 171, (y1 - y0) / 171, 0, 1, 0, 0);
-    box(
-      c,
-      0,
-      0,
-      167,
-      44,
-      used ? '#ffad6b' : '#96867c68',
-      used ? '#55200c' : '#171516',
-    );
-    if (used) glow(c, 0, 0, 101, '#ff58003f');
-    label(c, name, 0, 2, 26, used ? '#fff2c8' : '#ded6d0');
-    c.restore();
-    if (drop > 0 && drop < 1) {
-      c.save();
-      c.globalAlpha = opacity * 4 * drop * (1 - drop);
-      for (let j = 0; j < 116; j++) {
-        const seed = i * 160 + j;
-        c.fillStyle = j % 4 ? '#fda368' : '#ffedd3';
-        const d = 1 + random(-seed) * 3;
-        c.fillRect(
-          x + (random(seed) - 0.5) * (110 + drop * 225),
-          y2 + (random(seed + 1) - 0.5) * (24 + drop * 170) + drop * drop * 146,
-          d,
-          d,
-        );
-      }
-      c.restore();
-    }
-  }
-  c.globalAlpha = opacity * ease(flight, 0.35, 1);
-  glow(c, 0, 0, 165, '#ff5b005c');
-  label(c, 'import { BoltPath }', 0, -12, 20, '#fff4e6');
-  label(c, "from './paths'", 0, 17, 20, '#ffa767');
-  c.restore();
-}
-
-// Use the same projected path for the moving camera and its pullback.
-// When the camera reaches the overhead view, the path is part of the graph.
-export function barrels(c: Context, p: number, time: number) {
-  const fly = ease(p, 1.55, 2.25);
-  const overhead = ease(p, 2.14, 2.44);
-  const distance = 7.8 * fly;
-  const camera = (x: number, y: number, z: number): Point => {
-    const scale = 2.25 / (z - distance + 2.65);
-    return [
-      mix((x + (z - distance) * 54 - 80) * scale, (z - 5) * 56, overhead),
-      mix((y - (z - distance) * 20 + 26) * scale, x, overhead),
-    ];
-  };
-  // The two-icon benchmark from PR #17069. Gather the module field
-  // onto a grid, leaving just the 39 built modules lit.
-  const grid = ease(p, 2.12, 2.34);
-  const reveal = ease(p, 2.28, 2.44);
-  c.save();
-  const leave = ease(p, 2.47, 2.67);
-  const angle = (1 - overhead) * 1.22;
-  const tilt = Math.sin(angle);
-  const height = Math.cos(angle);
-  for (let i = 0; i < 1697; i++) {
-    const z = random(i) * 11;
-    if (z < distance - 0.3 && !grid) continue;
-    const [x, y] = camera(
-      (random(-i) - 0.5) * 1640,
-      (random(i + 27) - 0.5) * 1450,
-      Math.max(z, distance - 0.3),
-    );
-    const row = (Math.floor(i / 53) - 16) * 10;
-    const depth = 580 / (580 + row * tilt);
-    const u = mix(x, ((i % 53) - 26) * 11 * depth, grid);
-    const v = mix(y, row * height * depth - 68 * (1 - leave), grid);
-    if (Math.abs(u) > 358 || Math.abs(v) > 308) continue;
-    const size = mix(28 / (Math.max(0, z - distance) + 2.65), 6, grid);
-    // One continuous run of lit modules becomes the path on pullback.
-    const keep = Math.abs(i - (16 * 53 + 26)) <= 19;
-    c.fillStyle = keep ? '#ff9f45' : '#f6762c';
-    c.globalAlpha = grid * (keep ? 1 : (1 - reveal) * 0.73 + 0.1) * (1 - leave);
-    if (grid) c.fillRect(u - size / 2, v - size / 2, size, size);
-    if (grid < 1) {
-      c.globalAlpha = (1 - grid) * 0.31 * ease(p, 1.51, 1.67);
-      c.strokeStyle = '#ffb076';
-      c.lineWidth = 1;
-      c.strokeRect(u, v, size, size);
-    }
-  }
-  c.globalAlpha = reveal * (1 - leave);
-  line(
-    c,
-    [
-      [-214, -68 * (1 - leave)],
-      [214, -68 * (1 - leave)],
-    ],
-    orange,
-    2,
-  );
-  pulse(c, mix(-214, 214, leave), -68 * (1 - leave), 5);
-  c.globalAlpha = reveal * (1 - ease(p, 2.49, 2.6));
-  label(c, '−97.7%', 0, 178, 83, orange);
-  label(c, '@ant-design/icons  ·  2 imports', 0, 246, 24);
-  c.restore();
-  c.save();
-  c.globalAlpha *= 1 - grid;
-  for (let lane = -2; lane <= 2; lane++) {
-    const start = camera(lane * 88, 0, distance - 0.65);
-    const end = camera(lane * 88, 0, 10);
-    line(c, [start, end], lane ? '#ff87402e' : '#ff741d', lane ? 1 : 3);
-  }
-
-  for (const [z, name] of [
-    [9, 'BoltPath'],
-    [6.5, "export * from './all'"],
-    [3.2, "export * from './paths'"],
-  ] as const) {
-    const d = z - distance;
-    if (d < -1) continue;
-    const [x, y] = camera(0, 0, z);
-    const s = 4.1 / (d + 2.5);
-    c.save();
-    c.translate(x, y);
-    c.scale(s, s);
-    c.globalAlpha *=
-      ease(d, -1, -0.18) * (1 - overhead) * (0.15 + 0.85 * ease(d, 4.9, 1.6));
-    c.transform(1, -0.12 + 0.1 * fly, 0, 1, 0, 0);
-    glow(c, 0, 0, 247, '#ff570029');
-    box(c, 0, 0, 415, 323, '#ff8438', '#271008c5');
-    box(c, 0, 0, 394, 301, '#fa7e2a70', '#0f0b094a');
-    label(c, name, 0, -112, 27, '#ffd8ad');
-    if (z === 9) bolt(c, 0.68);
-    else {
-      // Exports not requested stay unlit.
-      for (let col = -3; col <= 3; col++)
-        for (let row = -1; row <= 2; row++) {
-          if (!row && !col) continue;
-          box(c, col * 50, row * 54, 34, 34, '#ffb47a5c', '#20191885');
-        }
-      glow(c, 0, 0, 48, '#ff520088');
-    }
-    c.restore();
-  }
-  const [x, y] = camera(0, 0, distance + 1.2);
-  pulse(c, x, y, 10 + Math.sin(time * 3));
-  c.globalAlpha *= 1 - ease(p, 2.04, 2.15);
-  label(c, 'BoltPath', x, y + 40, 28, '#ffba80');
-  c.restore();
-}
-
+const files = [
+  'main.tsx',
+  'app.tsx',
+  'fonts.ts',
+  'theme.ts',
+  'icons.ts',
+  'header.tsx',
+  'colors.ts',
+  'view.tsx',
+  'paths.ts',
+  'bolt.tsx',
+  'menu.tsx',
+  'jsx.js',
+];
+const route = [0, 4, 8, 9];
+const branches = [
+  [0, 1],
+  [0, 2],
+  [0, 3],
+  [1, 7],
+  [7, 5],
+  [3, 6],
+  [5, 10],
+  [9, 11],
+];
 const ids = [
   '353',
   '711',
@@ -232,120 +53,233 @@ const ids = [
   '297',
   '710',
 ];
-const prefixes = ['i', 'E', 'x', 'R', 'w', 'Y', 'f', 'S', 'u', 'T', 'k', 'H'];
+const hashes = [
+  'iBr',
+  'EwM',
+  'xLp',
+  'RHj',
+  'wxv',
+  'Ynf',
+  'fTu',
+  'SQa',
+  'uNk',
+  'ToG',
+  'kKt',
+  'Hvg',
+];
 
-// Each module keeps its index between graph, chunks and the cached rebuild.
-export function graph(c: Context, p: number, time: number, rebuild = false) {
-  const group = rebuild ? 0 : ease(p, 2.72, 3.01);
-  const hash = ease(p, 3.02, 3.23);
-  const phase = rebuild ? ease(p, 6.55, 7.17) : 1;
-  const coords: Point[] = [
-    [-220, 0],
-    [-123, -143],
-    [-116, 0],
-    [-110, 142],
-    [20, -179],
-    [20, 0],
-    [30, 96],
-    [157, -76],
-    [224, 0],
-    [161, 158],
-    [232, -165],
-    [243, 102],
+function moduleLayout(portrait: boolean): Point[] {
+  const positions: Point[] = [
+    [-459, 0],
+    [-459, -194],
+    [-459, 194],
+    [-153, 194],
+    [-153, 0],
+    [153, -194],
+    [153, 194],
+    [-153, -194],
+    [153, 0],
+    [459, 0],
+    [459, -194],
+    [459, 194],
   ];
-  const positions = coords.map(([x, y], i): Point => [
-    mix(x, ((i % 2) - 0.5) * 94 + (Math.floor(i / 4) - 1) * 215, group),
-    mix(y, ((Math.floor(i / 2) % 2) - 0.5) * 83, group),
-  ]);
-  const trace = [0, 2, 5, 8];
-  const alpha = c.globalAlpha;
-  for (const [from, to] of [
-    [0, 1],
-    [0, 3],
-    [0, 2],
-    [2, 4],
-    [1, 4],
-    [2, 5],
-    [5, 7],
-    [5, 6],
-    [5, 8],
-    [8, 11],
-    [3, 6],
-    [6, 9],
-    [7, 10],
-    [11, 9],
-  ]) {
-    c.globalAlpha = alpha * (1 - group);
-    const hot = trace.includes(from) && trace.includes(to);
-    const a = positions[from],
-      b = positions[to];
-    line(c, [a, b], hot ? orange : '#f8dac266', hot ? 3 : 1.4);
-    if (hot) {
-      const t = time % 1;
-      pulse(c, mix(a[0], b[0], t), mix(a[1], b[1], t), 6);
+  return portrait ? positions.map(([x, y]) => [y * 1.21, x]) : positions;
+}
+
+function groupCenter(portrait: boolean, group: number): Point {
+  return portrait ? [0, (group - 1) * 272] : [(group - 1) * 396, 0];
+}
+
+function chunkLayout(portrait: boolean, i: number): Point {
+  const [x, y] = groupCenter(portrait, Math.floor(i / 4));
+  return [
+    x + ((i % 2) - 0.5) * (portrait ? 218 : 166),
+    y + ((Math.floor(i / 2) % 2) - 0.5) * (portrait ? 82 : 104),
+  ];
+}
+
+function fileNode(
+  frame: Frame,
+  i: number,
+  pos: Point,
+  progress: number,
+  live: number,
+) {
+  const { c, portrait, p } = frame;
+  const active = route.includes(i);
+  // Keep a small moving tile between the two layouts so filenames never cross.
+  const compact = ease(p, 17.46, 18.03) * (1 - ease(p, 18.45, 18.99));
+  const width = mix(
+    mix(portrait ? 204 : 228, portrait ? 206 : 156, progress),
+    40,
+    compact,
+  );
+  const height = mix(mix(132, portrait ? 74 : 94, progress), 36, compact);
+  const [x, y] = pos;
+  const folded = ease(p, 19.61 + i * 0.033, 20.3 + i * 0.033);
+  const numbered = ease(p, 19.16, 19.5);
+  c.save();
+  c.translate(x, y);
+  if (active) glow(c, 0, 0, width * 0.95, '#fc550024');
+  box(
+    c,
+    0,
+    0,
+    width,
+    height,
+    active ? '#ff8138' : '#57555a',
+    active ? '#1b0e08' : '#101011',
+  );
+  if (compact > 0) {
+    c.save();
+    c.globalAlpha *= compact;
+    if (active) flare(c, [0, 0], 9);
+    else {
+      c.fillStyle = '#9ca0aa';
+      c.fillRect(-4, -4, 8, 8);
     }
+    c.restore();
   }
-  c.globalAlpha = alpha * group;
+  c.globalAlpha *= (1 - numbered) * (1 - ease(compact, 0, 0.25));
+  const titleY = mix(-42, 0, progress);
+  label(
+    c,
+    files[i],
+    0,
+    titleY,
+    mix(21, 19, progress),
+    active ? '#ff9d64' : '#ceccd0',
+  );
+  c.save();
+  c.globalAlpha *= (1 - progress) * (i === 9 ? 1 - live : 1);
+  for (let row = 0; row < 5; row++) {
+    const left = -width * 0.39 + (row % 3) * 9;
+    const length = width * (0.32 + 0.38 * random(i * 13 + row));
+    c.fillStyle = active ? '#d5743e' : '#615d5c';
+    c.fillRect(left, -17 + row * 14, length * 0.25, 4);
+    c.fillStyle = active ? '#e9cab296' : '#a09fa48f';
+    c.fillRect(left + length * 0.25 + 6, -17 + row * 14, length * 0.58, 4);
+  }
+  c.restore();
+  c.restore();
+
+  if (!numbered) return;
+  const id =
+    folded === 0 ? ids[i] : hashes[i].slice(0, 3 - Math.round(folded * 2));
+  c.save();
+  c.globalAlpha *= numbered;
+  flare(c, pos, 16 * Math.sin(Math.PI * folded));
+  label(c, id, x, y, mix(32, 42, folded), active ? '#ffb07c' : '#e1dfdc');
+  c.restore();
+}
+
+function chunks(frame: Frame, progress: number) {
+  const { p, c, portrait } = frame;
+  c.save();
+  c.globalAlpha *= ease(progress, 0.48, 0.96);
   for (let i = 0; i < 3; i++) {
-    const x = (i - 1) * 215;
-    box(c, x, 0, 202, 196, '#ffa46483', '#26181290');
-    label(
-      c,
-      'chunk ' + (hash > 0.5 ? ['v', 'Z', 'c'][i] : [342, 635, 827][i]),
-      x,
-      -125,
-      19,
-      '#ecb693',
-    );
-  }
-  if (group > 0) {
-    label(
-      c,
-      hash > 0.5 ? 'compact-hashed' : 'deterministic',
-      0,
-      156,
-      27,
-      orange,
-    );
-  }
-  positions.forEach(([x, y], i) => {
-    const hot = trace.includes(i) && (!rebuild || i === 8);
-    c.globalAlpha =
-      alpha *
-      (rebuild ? ease(phase, random(i) * 0.5, random(i) * 0.5 + 0.4) : 1);
-    if (hot) glow(c, x, y, 78, '#ff641e64');
-    const size = mix(46, 78, group);
+    const [x, y] = groupCenter(portrait, i);
+    const fold = ease(p, 20.56 + i * 0.1, 21.19 + i * 0.1);
+    const id =
+      fold > 0
+        ? ['vRP', 'Zbw', 'cMw'][i].slice(0, 3 - Math.round(2 * fold))
+        : [342, 635, 827][i];
     box(
       c,
       x,
       y,
-      size,
-      size,
-      hot ? '#ffb579' : '#998579',
-      hot ? '#b83d07' : '#211e1c',
+      portrait ? 452 : 364,
+      portrait ? 186 : 230,
+      '#b865358c',
+      '#1f130d99',
     );
-    if (!group) {
-      if (i === 8 && !rebuild) {
-        c.save();
-        c.translate(x, y);
-        bolt(c, 0.14);
-        c.restore();
-      } else label(c, rebuild ? (hot ? '↻' : '✓') : '', x, y, 25);
-    } else {
-      const fold = clamp(1.45 * hash - i * 0.036);
-      const suffix =
-        prefixes[(i + 1) % prefixes.length] +
-        prefixes[(i + 4) % prefixes.length];
-      label(
-        c,
-        fold === 0
-          ? ids[i]
-          : prefixes[i] + suffix.slice(0, Math.round(2 * (1 - fold))),
-        x,
-        y,
-        22 + fold * 7,
-      );
-    }
-  });
+    label(c, id + '.js', x, y - (portrait ? 119 : 155), 28, '#ffaf79');
+  }
+  c.globalAlpha *= ease(p, 19.1, 19.47);
+  const offset = portrait ? 432 : 215;
+  for (const [i, option] of ['moduleIds', 'chunkIds'].entries()) {
+    const value = p > (i ? 20.98 : 20.16) ? 'compact-hashed' : 'deterministic';
+    label(
+      c,
+      `${option}: '${value}'`,
+      0,
+      offset + i * 44,
+      portrait ? 28 : 31,
+      value === 'deterministic' ? '#dbd9d7' : orange,
+    );
+  }
+  c.restore();
+}
+
+export function modules(frame: Frame, leaf: HTMLElement) {
+  const { p, c, unit, time, portrait } = frame;
+  const graph = moduleLayout(portrait);
+  const pull = ease(p, 14.62, 16.86);
+  const group = ease(p, 17.8, 18.75);
+  const live = 1 - ease(p, 16.88, 17.47);
+  const [lastX, lastY] = graph[9];
+  // Pull the camera back from the actual code element until it fits in
+  // the graph. Its center remains pinned to the same node throughout.
+  const fit = ((portrait ? 178 : 199) * unit) / leaf.offsetWidth;
+  const zoom = Math.pow(1 / fit, 1 - pull);
+  const [x, y] = point([0, 0], [lastX, lastY], ease(p, 15.18, 16.86));
+  plane(frame, leaf, x, y + 20 * pull, zoom * fit, 0, 0, live);
+
+  c.save();
+  c.translate(x, y);
+  c.scale(zoom, zoom);
+  c.translate(-lastX, -lastY);
+  const alpha = c.globalAlpha;
+  const positions = graph.map((pos, i) =>
+    point(pos, chunkLayout(portrait, i), group),
+  );
+  c.globalAlpha = alpha * ease(p, 14.98, 15.68) * (1 - ease(group, 0.14, 0.96));
+  for (const [a, b] of branches) {
+    line(c, [positions[a], positions[b]], '#75727298', 1.6);
+  }
+  for (let i = 1; i < route.length; i++) {
+    const a = positions[route[i - 1]],
+      b = positions[route[i]];
+    line(c, [a, b], orange, 3);
+    flare(c, point(a, b, (time * 0.66) % 1), 9);
+  }
   c.globalAlpha = alpha;
+  if (group > 0) chunks(frame, group);
+  positions.forEach((pos, i) => {
+    c.globalAlpha = alpha * ease(p, 14.67, 15.34);
+    fileNode(frame, i, pos, group, live);
+  });
+  c.restore();
+}
+
+export function cachedGraph(c: Frame['c'], p: number) {
+  const positions = moduleLayout(false).map(([x, y]): Point => [
+    x * 0.54,
+    y * 0.76,
+  ]);
+  for (const [a, b] of branches)
+    line(c, [positions[a], positions[b]], '#75655e98');
+  line(
+    c,
+    route.map((i) => positions[i]),
+    orange,
+    2,
+  );
+  positions.forEach(([x, y], i) => {
+    const changed = i === 9;
+    c.save();
+    c.globalAlpha *= ease(p, 6.55 + random(i) * 0.28, 7.15);
+    if (changed) glow(c, x, y, 78, '#ff641e64');
+    box(
+      c,
+      x,
+      y,
+      56,
+      56,
+      changed ? '#ffb579' : '#998579',
+      changed ? '#b83d07' : '#211e1c',
+    );
+    label(c, changed ? '↻' : '✓', x, y, 25);
+    c.restore();
+  });
 }

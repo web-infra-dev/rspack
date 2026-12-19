@@ -102,3 +102,71 @@ export function bolt(c: Context, scale = 1) {
   c.fill();
   c.restore();
 }
+
+export interface Frame {
+  c: Context;
+  p: number;
+  time: number;
+  width: number;
+  height: number;
+  unit: number;
+  portrait: boolean;
+}
+
+// Positions in this scene are relative to the center of the viewport.
+export function plane(
+  { unit }: Frame,
+  el: HTMLElement,
+  x: number,
+  y: number,
+  size: number,
+  yaw: number,
+  pitch: number,
+  opacity: number,
+  light = 0,
+) {
+  el.style.visibility = opacity > 0 ? 'visible' : 'hidden';
+  el.style.opacity = String(opacity);
+  el.style.setProperty('--light', String(light));
+  el.style.transform = `translate(-50%, -50%) translate(${x * unit}px, ${y * unit}px)
+    perspective(${1300 * unit}px) rotateY(${yaw}deg) rotateX(${pitch}deg) scale(${size})`;
+}
+
+export function anchor(
+  { unit, width, height }: Frame,
+  target: HTMLElement,
+): Point {
+  const r = target.getBoundingClientRect();
+  return [
+    (r.left + r.width / 2) / unit - width / 2,
+    (r.top + r.height / 2) / unit - height / 2,
+  ];
+}
+
+export function flare(c: Context, [x, y]: Point, r: number) {
+  if (r <= 0) return;
+  c.save();
+  c.translate(x, y);
+  c.globalCompositeOperation = 'lighter';
+  glow(c, 0, 0, r * 8, '#ff480038');
+  glow(c, 0, 0, r * 3, '#ff62009a');
+  glow(c, 0, 0, r, '#ffad49');
+  c.scale(1, 0.045);
+  glow(c, 0, 0, r * 8, '#ff83168a');
+  c.restore();
+}
+
+export function point(a: Point, b: Point, t: number): Point {
+  return [mix(a[0], b[0], t), mix(a[1], b[1], t)];
+}
+
+export function curve(
+  a: Point,
+  b: Point,
+  c: Point,
+  d: Point,
+  t: number,
+): Point {
+  const m = point(b, c, t);
+  return point(point(point(a, b, t), m, t), point(m, point(c, d, t), t), t);
+}
