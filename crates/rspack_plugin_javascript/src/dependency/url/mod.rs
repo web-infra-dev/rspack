@@ -5,7 +5,7 @@ use rspack_core::{
   AsContextDependency, CodeGenerationPublicPathAutoReplace, ConnectionState, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
   DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
-  ExportsInfoArtifact, JavascriptParserUrl, ModuleDependency, ModuleGraph,
+  ExportsInfoArtifact, JavascriptParserUrl, Module, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, RuntimeGlobals, RuntimeSpec,
   SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, URLStaticMode, UsedByExports,
 };
@@ -119,6 +119,17 @@ pub struct URLDependencyTemplate;
 
 pub static URL_STATIC_PLACEHOLDER: &str = "RSPACK_AUTO_URL_STATIC_PLACEHOLDER_";
 
+/// Whether `url: "new-url-relative"` renders `new URL()` to this target as a
+/// static relative URL. Only an emitted `asset/resource` file has one; any other
+/// target is referenced through the module registry.
+pub fn is_static_url_target(module: &dyn Module) -> bool {
+  module
+    .build_info()
+    .asset
+    .as_ref()
+    .is_some_and(|asset| asset.data_url.is_resource())
+}
+
 impl URLDependencyTemplate {
   pub fn template_type() -> DependencyTemplateType {
     DependencyTemplateType::Dependency(DependencyType::NewUrl)
@@ -142,6 +153,13 @@ impl DependencyTemplate for URLDependencyTemplate {
       ..
     } = code_generatable_context;
 
+    let is_static_url = || {
+      compilation
+        .get_module_graph()
+        .get_module_by_dependency_id(&dep.id)
+        .is_some_and(|module| is_static_url_target(module.as_ref()))
+    };
+
     match dep.mode {
       Some(JavascriptParserUrl::Relative) => {
         source.replace(
@@ -156,7 +174,7 @@ impl DependencyTemplate for URLDependencyTemplate {
           None,
         );
       }
-      Some(JavascriptParserUrl::NewUrlRelative) => {
+      Some(JavascriptParserUrl::NewUrlRelative) if is_static_url() => {
         code_generatable_context.data.insert(URLStaticMode);
         code_generatable_context
           .data
@@ -173,6 +191,17 @@ impl DependencyTemplate for URLDependencyTemplate {
           ),
           None,
         );
+      }
+      Some(JavascriptParserUrl::NewUrlRelative) => {
+        // No emitted file to point a relative URL at (an inline asset or a
+        // non-asset module): take the URL from the module itself, which for
+        // `asset/inline` is its data URI.
+        let request = format!(
+          "/* asset import */ {}({})",
+          runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE),
+          runtime_template.module_id(compilation, &dep.id, &dep.request, false),
+        );
+        dep.replace_request(source, request);
       }
       _ => {
         source.replace(
