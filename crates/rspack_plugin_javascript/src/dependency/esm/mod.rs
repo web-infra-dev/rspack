@@ -127,7 +127,6 @@ fn push_esm_resource_identifier_attribute_part(ident: &mut String, value: &str) 
 
 #[cfg(test)]
 mod tests {
-  use arrayvec::ArrayString;
   use rspack_core::{ImportAttributes, ImportPhase};
 
   use super::create_resource_identifier_for_esm_dependency;
