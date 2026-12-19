@@ -13,7 +13,7 @@ use self::context::TaskContext;
 use super::BuildModuleGraphArtifact;
 use crate::{
   BuildDependency, BuildMeta, Compilation, ExportsInfoArtifact,
-  utils::task_loop::{Task, run_task_loop},
+  utils::task_loop::{Task, run_task_loop_with_queues},
 };
 
 pub async fn repair(
@@ -33,40 +33,38 @@ pub async fn repair(
       .or_insert(vec![])
       .push(dep_id);
   }
-  let init_tasks = grouped_deps
-    .into_iter()
-    .flat_map(|(parent_module_identifier, dependencies)| {
-      if let Some(original_module_identifier) = parent_module_identifier {
-        return vec![Box::new(process_dependencies::ProcessDependenciesTask {
-          original_module_identifier,
-          dependencies,
-          from_unlazy: false,
-        }) as Box<dyn Task<TaskContext>>];
-      }
-      // entry dependencies
-      dependencies
-        .into_iter()
-        .map(|dep_id| {
-          let dependency = module_graph.dependency_ref_by_id(&dep_id);
-          let module_factory = compilation.get_dependency_factory(dependency.as_ref());
-          let dependency = dependency.clone();
-          Box::new(factorize::FactorizeTask {
-            build_context: ctx.build_context.clone(),
-            module_factory,
-            original_module_identifier: None,
-            original_module_source: None,
-            issuer: None,
-            issuer_layer: None,
-            original_module_context: None,
-            dependencies: vec![dependency],
-            resolve_options: None,
-            from_unlazy: false,
-          }) as Box<dyn Task<TaskContext>>
-        })
-        .collect::<Vec<_>>()
-    })
-    .collect::<Vec<_>>();
+  let mut main_tasks: Vec<Box<dyn Task<TaskContext>>> = Vec::with_capacity(grouped_deps.len());
+  let mut background_tasks: Vec<Box<dyn Task<TaskContext>>> = Vec::new();
+  for (parent_module_identifier, dependencies) in grouped_deps {
+    if let Some(original_module_identifier) = parent_module_identifier {
+      main_tasks.push(Box::new(process_dependencies::ProcessDependenciesTask {
+        original_module_identifier,
+        dependencies,
+        from_unlazy: false,
+      }));
+      continue;
+    }
 
-  let result = run_task_loop(&mut ctx, init_tasks, |_| {}).await;
+    // All entry dependencies share the single group without a parent.
+    background_tasks.reserve_exact(dependencies.len());
+    for dep_id in dependencies {
+      let dependency = module_graph.dependency_ref_by_id(&dep_id);
+      let module_factory = compilation.get_dependency_factory(dependency.as_ref());
+      background_tasks.push(Box::new(factorize::FactorizeTask {
+        build_context: ctx.build_context.clone(),
+        module_factory,
+        original_module_identifier: None,
+        original_module_source: None,
+        issuer: None,
+        issuer_layer: None,
+        original_module_context: None,
+        dependencies: vec![dependency.clone()],
+        resolve_options: None,
+        from_unlazy: false,
+      }));
+    }
+  }
+
+  let result = run_task_loop_with_queues(&mut ctx, main_tasks, background_tasks, |_| {}).await;
   (ctx.artifact, ctx.exports_info_artifact, result)
 }
