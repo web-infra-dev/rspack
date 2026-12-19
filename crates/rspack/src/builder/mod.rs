@@ -3193,17 +3193,15 @@ impl OutputOptionsBuilder {
           enabled_wasm_loading_types.insert(WasmLoadingType::Universal);
         }
         for (_, desc) in entry.iter() {
+          if let Some(WasmLoading::Enable(ty)) = &desc.wasm_loading {
+            enabled_wasm_loading_types.insert(ty.clone());
+          }
           if let Some(ChunkLoading::Enable(ChunkLoadingType::Custom(s))) = &desc.chunk_loading
             && s == "universal"
           {
             enabled_wasm_loading_types.insert(WasmLoadingType::Universal);
           }
         }
-        // for (_, desc) in entry.iter() {
-        //   if let Some(wasm_loading) = &desc.wasm_loading {
-        //     enabled_wasm_loading_types.push(wasm_loading.clone());
-        //   }
-        // }
         enabled_wasm_loading_types
       }
     );
