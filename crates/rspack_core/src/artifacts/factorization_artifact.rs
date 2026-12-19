@@ -25,22 +25,6 @@ pub struct FactorizeInfo {
 impl FactorizeInfo {
   pub fn new(
     diagnostics: Vec<Diagnostic>,
-    related_dep_ids: Vec<DependencyId>,
-    file_dependencies: InternedPathSet,
-    context_dependencies: InternedPathSet,
-    missing_dependencies: InternedPathSet,
-  ) -> Self {
-    Self::from_ids(
-      diagnostics,
-      SmallVec::from_vec(related_dep_ids),
-      file_dependencies,
-      context_dependencies,
-      missing_dependencies,
-    )
-  }
-
-  pub(crate) fn from_ids(
-    diagnostics: Vec<Diagnostic>,
     related_dep_ids: RelatedDependencyIds,
     file_dependencies: InternedPathSet,
     context_dependencies: InternedPathSet,
@@ -52,9 +36,9 @@ impl FactorizeInfo {
     );
     Self {
       related_dep_ids,
-      file_dependencies: InternedPathList::from_vec(file_dependencies.into_iter().collect()),
-      context_dependencies: InternedPathList::from_vec(context_dependencies.into_iter().collect()),
-      missing_dependencies: InternedPathList::from_vec(missing_dependencies.into_iter().collect()),
+      file_dependencies: file_dependencies.into_iter().collect(),
+      context_dependencies: context_dependencies.into_iter().collect(),
+      missing_dependencies: missing_dependencies.into_iter().collect(),
       diagnostics,
     }
   }

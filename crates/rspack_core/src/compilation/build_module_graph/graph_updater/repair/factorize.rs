@@ -72,7 +72,7 @@ impl Task<TaskContext> for FactorizeTask {
 
     let mut related_dep_ids = SmallVec::with_capacity(create_data.dependencies.len());
     related_dep_ids.extend(create_data.dependencies.iter().map(|dep| *dep.id()));
-    let factorize_info = FactorizeInfo::from_ids(
+    let factorize_info = FactorizeInfo::new(
       create_data.diagnostics,
       related_dep_ids,
       create_data.file_dependencies,
