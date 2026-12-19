@@ -486,7 +486,7 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
         &data.context,
         request,
         matched.clone(),
-        data.build_context.compiler_options.experiments.runtime_mode,
+        data.compiler_options().experiments.runtime_mode,
         &mut data.diagnostics,
       )
       .await;
@@ -514,7 +514,7 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
           eager: options.eager,
           tree_shaking_mode: options.tree_shaking_mode.clone(),
         }),
-        data.build_context.compiler_options.experiments.runtime_mode,
+        data.compiler_options().experiments.runtime_mode,
         &mut data.diagnostics,
       )
       .await;
@@ -548,7 +548,7 @@ async fn create_module(
         &data.context,
         resource,
         options.clone(),
-        data.build_context.compiler_options.experiments.runtime_mode,
+        data.compiler_options().experiments.runtime_mode,
         &mut data.diagnostics,
       )
       .await;

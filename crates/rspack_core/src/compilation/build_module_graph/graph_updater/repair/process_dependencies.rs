@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use rspack_util::concat_string;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{TaskContext, factorize::FactorizeTask};
@@ -49,9 +50,9 @@ impl Task<TaskContext> for ProcessDependenciesTask {
         let id = if let Some(resource_identifier) = module_dependency.resource_identifier() {
           Cow::Borrowed(resource_identifier)
         } else {
-          Cow::Owned(format!(
-            "{}|{}",
-            module_dependency.dependency_type(),
+          Cow::Owned(concat_string!(
+            module_dependency.dependency_type().as_str(),
+            "|",
             module_dependency.request()
           ))
         };
@@ -79,8 +80,7 @@ impl Task<TaskContext> for ProcessDependenciesTask {
       .module_by_identifier(&original_module_identifier)
       .expect("Module expected");
 
-    let resolve_options =
-      module.get_resolve_options(&context.build_context.compiler_options.module);
+    let resolve_options = module.get_resolve_options(&context.compiler_options().module);
     let mut res: Vec<Box<dyn Task<TaskContext>>> = Vec::with_capacity(sorted_dependencies.len());
     for dependencies in sorted_dependencies.into_values() {
       let original_module_source = module

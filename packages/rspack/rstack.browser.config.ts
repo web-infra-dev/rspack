@@ -85,6 +85,8 @@ define.lib({
       '@rspack/lite-tapable',
       {
         '@rspack/binding': 'module-import ./rspack.wasi-browser.js',
+        // Watchpack reads performance.now() from perf_hooks.
+        perf_hooks: 'var globalThis',
       },
     ],
     copy: {

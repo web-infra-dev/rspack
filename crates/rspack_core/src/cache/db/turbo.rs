@@ -9,25 +9,16 @@ use rspack_error::{Error, Result, error_bail};
 use rspack_paths::{Utf8Component, Utf8Path, Utf8PathBuf};
 use turbo_persistence::{
   CompactConfig, DbConfig, KeyBase, ParallelScheduler, QueryKey, SerialScheduler, StoreKey,
-  TurboPersistence,
+  TurboPersistence, shard::ShardBits,
 };
 
 use crate::cache::{
   CacheKey,
-  db::{DatabaseFamily, DatabaseValue, DatabaseWrite},
+  db::{CompactionMode, DatabaseFamily, DatabaseValue, DatabaseWrite},
   file_cache_strategy::WriteBatch,
 };
 
 const STALE_DIRECTORY: &str = "_stale";
-
-const COMPACT_CONFIG: CompactConfig = CompactConfig {
-  max_space_amplification_percent: 50,
-  min_bottom_merge_bytes: 1024 * 1024,
-  max_files_above_bottom: 6,
-  rewrite_per_fresh_byte: 3.0,
-  size_ratio_percent: 100,
-  max_merge_jobs: 16,
-};
 
 #[derive(Clone, Copy, Default)]
 struct RayonParallelScheduler;
@@ -284,14 +275,14 @@ impl TurboDatabase {
     Ok(writes_len)
   }
 
-  pub fn compact(&self) -> Result<bool> {
+  pub fn compact(&self, mode: CompactionMode) -> Result<bool> {
     let Some(inner) = &self.inner else {
       return Ok(false);
     };
     if self.readonly || inner.is_empty() {
       return Ok(false);
     }
-    Ok(inner.compact(&COMPACT_CONFIG)?.is_some())
+    Ok(inner.compact(&compact_config(mode))?.is_some())
   }
 
   pub fn has_unrecoverable_write_error(&self) -> bool {
@@ -383,10 +374,28 @@ fn stale_directory(base_path: &Utf8Path) -> Utf8PathBuf {
   base_path.join(STALE_DIRECTORY)
 }
 
+fn compact_config(mode: CompactionMode) -> CompactConfig {
+  let parallelism = RayonParallelScheduler.parallelism();
+  CompactConfig {
+    max_space_amplification_percent: 50,
+    min_bottom_merge_bytes: 1024 * 1024,
+    max_files_above_bottom: 6,
+    rewrite_per_fresh_byte: 3.0,
+    size_ratio_percent: 100,
+    max_merge_jobs: match mode {
+      CompactionMode::Idle => parallelism / 2,
+      CompactionMode::Shutdown => parallelism,
+    }
+    .max(4),
+  }
+}
+
 fn database_config() -> DbConfig<{ DatabaseFamily::COUNT }> {
   let mut config = DbConfig::new();
   for family in DatabaseFamily::ALL {
-    config.family_configs[family.index()].name = family.name();
+    let family_config = &mut config.family_configs[family.index()];
+    family_config.name = family.name();
+    family_config.initial_shard_bits = ShardBits::new(family.initial_shard_bits());
   }
   config
 }
