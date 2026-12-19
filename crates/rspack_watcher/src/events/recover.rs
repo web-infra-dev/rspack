@@ -232,13 +232,8 @@ pub(super) async fn recover_reappeared_subtrees(
     .map(|entry| entry.key().clone())
     .collect();
   if !candidate_dirs.is_empty() {
-    if aliased_parent
-      && candidate_dirs.contains(norm)
-      && let Some(event_source) = event_source
-    {
-      DirWatchHook::watch_dirs(event_source.as_ref(), std::slice::from_ref(norm));
-    }
-    let mut scanned = scan_directory_tree(manager, candidate_dirs, false, None).await;
+    let watch_hook = event_source.map(|es| es.as_ref() as &dyn DirWatchHook);
+    let mut scanned = scan_directory_tree(manager, candidate_dirs, false, watch_hook).await;
     recover_replaced_files(&mut scanned, false);
     acc.record_reappeared_entries(manager, scanned);
   }

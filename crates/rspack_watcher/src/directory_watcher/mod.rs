@@ -3,7 +3,6 @@ mod snapshot;
 mod subscribers;
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
-pub(crate) use snapshot::NestedAttachPlan;
 pub use subscribers::WatcherSubKind;
 pub(crate) use subscribers::{DirectorySubscribers, EntrySubscriberTable};
 
@@ -36,6 +35,7 @@ pub struct DirectoryWatcher {
   parent_watch_targets: InternedPathSet,
   /// Whether this directory watcher registered itself in its parent's `parent_watch_targets`.
   watching_parent: bool,
+  pending_symlink_promotion: bool,
   scan: ScanState,
 }
 
@@ -60,6 +60,7 @@ impl DirectoryWatcher {
       parent_context: None,
       parent_watch_targets: Default::default(),
       watching_parent: false,
+      pending_symlink_promotion: false,
       scan: ScanState::new(),
     }
   }
@@ -125,8 +126,13 @@ impl DirectoryWatcher {
   pub fn set_nested_watching(&mut self, flag: bool) -> bool {
     if !flag {
       self.links = None;
+      self.pending_symlink_promotion = false;
     }
     std::mem::replace(&mut self.nested_watching, flag) != flag
+  }
+
+  pub(crate) fn take_pending_symlink_promotion(&mut self) -> bool {
+    std::mem::take(&mut self.pending_symlink_promotion)
   }
 
   pub(crate) fn disable_nested_watching(&mut self) {

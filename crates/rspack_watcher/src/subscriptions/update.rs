@@ -12,6 +12,7 @@ use crate::{
   directory_watcher::WatcherSubKind,
   link_resolver::LinkResolver,
   paths::{LogicalPath, TargetPath, TargetPathSet, TargetRef, normalize_dir_path},
+  scan::{ScanAncestry, ScanMode, ScanRoot},
 };
 
 /// Physical targets whose subscriptions were removed during the current batch,
@@ -64,7 +65,9 @@ pub(super) struct UpdateBatch<'a> {
   base_dir: Option<PathBuf>,
   resolver: Option<LinkResolver>,
   seen_scan_dirs: InternedPathSet,
-  dirs_to_scan: Vec<InternedPath>,
+  dirs_to_scan: Vec<ScanRoot>,
+  seen_rescan_dirs: InternedPathSet,
+  dirs_to_rescan: Vec<ScanRoot>,
   attach_events: Vec<AttachEvent>,
   prune_candidates: PruneCandidates,
 }
@@ -210,6 +213,8 @@ impl<'a> UpdateBatch<'a> {
       resolver: state.manager.follow_symlinks.then(LinkResolver::default),
       seen_scan_dirs: InternedPathSet::default(),
       dirs_to_scan: Vec::new(),
+      seen_rescan_dirs: InternedPathSet::default(),
+      dirs_to_rescan: Vec::new(),
       attach_events: Vec::new(),
       prune_candidates: PruneCandidates::default(),
     }
@@ -241,6 +246,7 @@ impl<'a> UpdateBatch<'a> {
       #[cfg(feature = "testing")]
       added_missing,
       dirs_to_scan: self.dirs_to_scan,
+      dirs_to_rescan: self.dirs_to_rescan,
       dangling_links: Vec::new(),
       attach_events: self.attach_events,
       deferred_prune,
@@ -264,9 +270,23 @@ impl<'a> UpdateBatch<'a> {
       .collect()
   }
 
-  fn queue_scan_dir(&mut self, dir: InternedPath) {
+  fn queue_scan_dir(&mut self, dir: InternedPath, ancestry: ScanAncestry) {
     if self.seen_scan_dirs.insert(dir.clone()) {
-      self.dirs_to_scan.push(dir);
+      self.dirs_to_scan.push(ScanRoot {
+        dir,
+        mode: ScanMode::Initial,
+        ancestry,
+      });
+    }
+  }
+
+  fn queue_rescan_dir(&mut self, dir: InternedPath, ancestry: ScanAncestry) {
+    if !self.seen_scan_dirs.contains(&dir) && self.seen_rescan_dirs.insert(dir.clone()) {
+      self.dirs_to_rescan.push(ScanRoot {
+        dir,
+        mode: ScanMode::Incremental,
+        ancestry,
+      });
     }
   }
 
@@ -418,7 +438,7 @@ impl<'a> UpdateBatch<'a> {
       .manager
       .attach_file(target, sub_kind, logical_path, start_ms)?;
     if outcome.needs_initial_scan {
-      self.queue_scan_dir(outcome.dir);
+      self.queue_scan_dir(outcome.dir, ScanAncestry::empty());
     }
     outcome.event_kind
   }
@@ -523,21 +543,30 @@ impl<'a> UpdateBatch<'a> {
       }
     }
     if outcome.needs_initial_scan {
-      self.queue_scan_dir(outcome.norm);
-    } else if !outcome.nested_subdirs.is_empty() {
-      let (sub_dirs_to_scan, sub_events) = self.state.manager.attach_existing_nested_subdirs(
-        &outcome.norm,
-        outcome.nested_subdirs,
-        start_ms,
-      );
-      for raw in sub_events {
-        self.attach_events.push(AttachEvent {
-          dep: logical_path.clone(),
-          raw,
-        });
+      self.queue_scan_dir(outcome.norm, ScanAncestry::empty());
+    } else {
+      if outcome.needs_incremental_rescan {
+        self.queue_rescan_dir(outcome.norm.clone(), ScanAncestry::empty());
       }
-      for sub in sub_dirs_to_scan {
-        self.queue_scan_dir(sub);
+      if !outcome.nested_subdirs.is_empty() {
+        let nested = self.state.manager.attach_existing_nested_subdirs(
+          &outcome.norm,
+          outcome.nested_subdirs,
+          start_ms,
+          ScanAncestry::empty(),
+        );
+        for raw in nested.events {
+          self.attach_events.push(AttachEvent {
+            dep: logical_path.clone(),
+            raw,
+          });
+        }
+        for (sub, ancestry) in nested.initial_dirs_to_scan {
+          self.queue_scan_dir(sub, ancestry);
+        }
+        for (sub, ancestry) in nested.incremental_dirs_to_rescan {
+          self.queue_rescan_dir(sub, ancestry);
+        }
       }
     }
   }

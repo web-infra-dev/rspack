@@ -16,10 +16,10 @@ pub(crate) struct UnownedReset {
   pub(crate) detach_parent: bool,
 }
 
-pub(crate) enum NestedAttachPlan {
-  None,
-  RescanSelf,
-  AttachSubdirs(Vec<InternedPath>),
+#[derive(Default)]
+pub(crate) struct NestedAttachPlan {
+  pub(crate) rescan_self_incremental: bool,
+  pub(crate) subdirs: Vec<InternedPath>,
 }
 
 impl DirectoryWatcher {
@@ -210,6 +210,7 @@ impl DirectoryWatcher {
 
   fn clear_common_snapshot_state(&mut self) {
     self.links = None;
+    self.pending_symlink_promotion = false;
     self.last_watch_event = 0;
     self.observed_dir_time = None;
     self.directory_safe_times.clear();
@@ -248,17 +249,19 @@ impl DirectoryWatcher {
   }
 
   pub(crate) fn nested_attach_plan(
-    &self,
+    &mut self,
     turned_nested: bool,
     follow_symlinks: bool,
   ) -> NestedAttachPlan {
     if !turned_nested {
-      return NestedAttachPlan::None;
+      return NestedAttachPlan::default();
     }
     if follow_symlinks {
-      NestedAttachPlan::RescanSelf
-    } else {
-      NestedAttachPlan::AttachSubdirs(self.nested_child_dirs())
+      self.pending_symlink_promotion = true;
+    }
+    NestedAttachPlan {
+      rescan_self_incremental: follow_symlinks,
+      subdirs: self.nested_child_dirs(),
     }
   }
 

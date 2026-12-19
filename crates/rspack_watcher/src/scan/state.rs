@@ -127,6 +127,7 @@ impl ScanState {
     finished_at
   }
 
+  #[cfg(feature = "testing")]
   pub(crate) fn has_scan_again(&self) -> bool {
     self
       .active
@@ -186,6 +187,28 @@ impl ScanState {
     if let Some(scan) = &mut self.active {
       scan.scan_again = Some(scan.scan_again.map_or(mode, |prev| prev.merge(mode)));
     }
+  }
+
+  pub(crate) fn restart_early(
+    &mut self,
+    scan_id: u64,
+    current_mode: ScanMode,
+  ) -> Option<ScanRestart> {
+    let active = self.active.as_ref()?;
+    if active.id != scan_id {
+      return None;
+    }
+    let queued_mode = active.scan_again?;
+    let mode = if current_mode.is_initial() || queued_mode.is_initial() {
+      ScanMode::Initial
+    } else {
+      ScanMode::Incremental
+    };
+    let next_id = self.begin();
+    Some(ScanRestart {
+      scan_id: next_id,
+      mode,
+    })
   }
 
   pub(crate) fn finish(&mut self, scan_id: u64, allow_restart: bool) -> Option<ScanRestart> {

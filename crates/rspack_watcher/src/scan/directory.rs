@@ -9,11 +9,8 @@ use super::{
   pipeline::{ScanCompleted, ScanOutcome, ScanRequest},
 };
 use crate::{
-  EventBatch, FsEvent, FsEventKind,
-  directory_watcher::{DirectoryWatcher, NestedAttachPlan},
-  paths::normalize_dir_path,
-  time::FileTime,
-  watcher_manager::WatcherManager,
+  EventBatch, FsEvent, FsEventKind, directory_watcher::DirectoryWatcher, paths::normalize_dir_path,
+  time::FileTime, watcher_manager::WatcherManager,
 };
 
 pub(super) struct PendingScan {
@@ -26,6 +23,7 @@ pub(super) struct AlreadyScannedChild {
   pub(super) dir: InternedPath,
   pub(super) attach_events: EventBatch,
   pub(super) nested_subdirs: Vec<InternedPath>,
+  pub(super) rescan_self_incremental: bool,
   pub(super) ancestry: ScanAncestry,
   pub(super) min_dir_start_time: u64,
 }
@@ -116,16 +114,14 @@ fn check_before_apply(
   if !dw.scan().matches_id(scan_id) {
     return EarlyScanCheck::Stale;
   }
-  if !dw.scan().has_scan_again() {
+  let Some(restart) = dw.scan_mut().restart_early(scan_id, mode) else {
     return EarlyScanCheck::Proceed;
-  }
-  // Preserve `mode` on early restart just like Watchpack's `doScan(initial)`.
-  let next_scan_id = dw.scan_mut().begin();
+  };
   EarlyScanCheck::Restart(build_scan_request(
     &dw,
     dir.clone(),
-    next_scan_id,
-    mode,
+    restart.scan_id,
+    restart.mode,
     ancestry.clone(),
   ))
 }
@@ -207,6 +203,7 @@ fn apply_scanned_entries(
   dw: &mut DirectoryWatcher,
   accepted: Vec<ScannedEntry>,
   initial: bool,
+  promote_symlinks: bool,
   min_dir_start_time: Option<u64>,
   events: &mut EventBatch,
 ) -> ScanApplyDiff {
@@ -228,8 +225,21 @@ fn apply_scanned_entries(
           entry.is_symlink,
           entry.link_target,
         );
-        let (added, event) =
-          dw.apply_scan_directory(&entry.path, birthtime, mtime, initial, min_dir_start_time);
+        let dir_initial = initial
+          || (promote_symlinks
+            && entry.is_symlink
+            && dw
+              .files
+              .get(&entry.path)
+              .or_else(|| dw.files.get(&subdir_norm))
+              .is_some_and(|rec| rec.time.is_some()));
+        let (added, event) = dw.apply_scan_directory(
+          &entry.path,
+          birthtime,
+          mtime,
+          dir_initial,
+          min_dir_start_time,
+        );
         if let Some(kind) = event {
           events.push(FsEvent::new(entry.path, kind));
         }
@@ -309,7 +319,6 @@ fn attach_discovered_children(
   child_dirs: Vec<(InternedPath, Option<SystemTime>)>,
   next_ancestry: &ScanAncestry,
   min_dir_start_time: Option<u64>,
-  events: &mut EventBatch,
 ) -> (Vec<PendingScan>, Vec<AlreadyScannedChild>) {
   let mut children_to_scan = Vec::new();
   let mut already_scanned = Vec::new();
@@ -330,18 +339,13 @@ fn attach_discovered_children(
         } else {
           Vec::new()
         };
-        let (rescan_self, nested_subdirs) =
-          match child.nested_attach_plan(turned_nested, manager.follow_symlinks) {
-            NestedAttachPlan::None => (false, Vec::new()),
-            NestedAttachPlan::RescanSelf => (true, Vec::new()),
-            NestedAttachPlan::AttachSubdirs(subdirs) => (false, subdirs),
-          };
+        let plan = child.nested_attach_plan(turned_nested, manager.follow_symlinks);
         (
           prev_exists,
           was_initial,
-          rescan_self,
+          plan.rescan_self_incremental,
           attach_events,
-          nested_subdirs,
+          plan.subdirs,
         )
       } else {
         (prev_exists, was_initial, false, Vec::new(), Vec::new())
@@ -369,22 +373,14 @@ fn attach_discovered_children(
     }
     manager.absent_dws.remove(&child_dir);
     if !was_initial && prev_exists {
-      if rescan_self {
-        events.extend(attach_events);
-        children_to_scan.push(PendingScan {
-          dir: child_dir,
-          ancestry: next_ancestry.clone(),
-          initial: true,
-        });
-      } else {
-        already_scanned.push(AlreadyScannedChild {
-          dir: child_dir,
-          attach_events,
-          nested_subdirs,
-          ancestry: next_ancestry.clone(),
-          min_dir_start_time: start_time,
-        });
-      }
+      already_scanned.push(AlreadyScannedChild {
+        dir: child_dir,
+        attach_events,
+        nested_subdirs,
+        rescan_self_incremental: rescan_self,
+        ancestry: next_ancestry.clone(),
+        min_dir_start_time: start_time,
+      });
     } else {
       children_to_scan.push(PendingScan {
         dir: child_dir,
@@ -411,6 +407,7 @@ pub(super) fn apply_scan_completed(
     dir,
     scan_id,
     mode,
+    nested_watching,
     ancestry,
     outcome,
   } = completed;
@@ -467,11 +464,13 @@ pub(super) fn apply_scan_completed(
             events.push(FsEvent::new(dir.clone(), FsEventKind::Change));
           }
         }
+        let promote_symlinks = nested_watching && dw.take_pending_symlink_promotion();
         apply_scanned_entries(
           manager,
           &mut dw,
           entries,
           initial,
+          promote_symlinks,
           min_dir_start_time,
           &mut events,
         )
@@ -512,7 +511,6 @@ pub(super) fn apply_scan_completed(
           diff.discovered_child_dirs,
           next_ancestry,
           min_dir_start_time,
-          &mut events,
         )
       };
 
