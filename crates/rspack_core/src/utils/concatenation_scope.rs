@@ -242,6 +242,7 @@ impl ConcatenationScope {
     let ids = if export_data == "ns" {
       vec![]
     } else {
+      // Most export paths are short, so decode them on the stack to avoid a temporary allocation.
       let mut buffer = [0; 64];
       if let Some(bytes) = buffer.get_mut(..export_data.len() / 2) {
         hex::decode_to_slice(export_data, bytes).ok()?;
