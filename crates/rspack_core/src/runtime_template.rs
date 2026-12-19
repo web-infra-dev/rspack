@@ -24,7 +24,8 @@ use crate::{
   FakeNamespaceObjectMode, ImportPhase, InitFragment, InitFragmentExt, InitFragmentKey,
   InitFragmentStage, Module, ModuleArgument, ModuleGraph, ModuleGraphCacheArtifact, ModuleId,
   ModuleIdentifier, NormalInitFragment, PathInfo, RuntimeCondition, RuntimeGlobals, RuntimeSpec,
-  UsedName, compile_boolean_matcher_from_lists, contextify, property_access, render_comment,
+  UsedName, compile_boolean_matcher_from_lists, contextify, escape_comment, property_access,
+  render_comment,
   runtime_globals::{
     RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
     runtime_globals_to_string, runtime_variable_name,
@@ -1202,12 +1203,15 @@ impl ModuleCodeTemplate {
     }
   }
 
-  // add a comment
-  fn comment(&self, comment_options: CommentOptions) -> String {
-    let used_pathinfo = matches!(
+  fn uses_pathinfo(&self) -> bool {
+    matches!(
       self.compiler_options.output.pathinfo,
       PathInfo::Bool(true) | PathInfo::String(_)
-    );
+    )
+  }
+
+  fn comment(&self, comment_options: CommentOptions) -> String {
+    let used_pathinfo = self.uses_pathinfo();
     let request = if used_pathinfo {
       comment_options.request
     } else {
@@ -1283,12 +1287,26 @@ impl ModuleCodeTemplate {
   }
 
   pub fn module_id_expr(&self, request: &str, module_id: &ModuleId) -> String {
-    let comment = self.comment(CommentOptions {
-      request: Some(request),
-      ..Default::default()
-    });
-    let mut expr = Vec::with_capacity(comment.len() + module_id.as_str().len() + 2);
-    expr.extend_from_slice(comment.as_bytes());
+    let id_len = module_id.as_str().len() + 2;
+    let mut expr = if self.uses_pathinfo() && !request.is_empty() {
+      const PREFIX: &[u8] = b"/*! ";
+      const SUFFIX: &[u8] = b" */ ";
+
+      // Borrow plain requests. Let contextify handle loader chains and possible absolute paths.
+      let content = if request.starts_with('/') || request.contains(['!', ':', '\\']) {
+        Cow::Owned(contextify(self.compiler_options.context.as_path(), request))
+      } else {
+        Cow::Borrowed(request)
+      };
+      let escaped = escape_comment(&content);
+      let mut expr = Vec::with_capacity(PREFIX.len() + escaped.len() + SUFFIX.len() + id_len);
+      expr.extend_from_slice(PREFIX);
+      expr.extend_from_slice(escaped.as_bytes());
+      expr.extend_from_slice(SUFFIX);
+      expr
+    } else {
+      Vec::with_capacity(id_len)
+    };
     simd_json::to_writer(&mut expr, module_id).expect("should serialize module id");
     String::from_utf8(expr).expect("module id expression should be valid UTF-8")
   }
