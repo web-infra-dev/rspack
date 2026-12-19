@@ -1830,7 +1830,11 @@ impl JavascriptParser<'_> {
     let ast = self.ast.ast;
     for argument in arguments {
       match ast.argument_data(argument) {
-        ArgumentData::Expr(expression) => self.walk_expression(expression),
+        ArgumentData::Expr(expression) => {
+          let previous = self.current_argument.replace(expression);
+          self.walk_expression(expression);
+          self.current_argument = previous;
+        }
         ArgumentData::SpreadElement(spread) => self.walk_expression(spread.argument(ast)),
       }
     }
