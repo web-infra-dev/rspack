@@ -119,7 +119,7 @@ impl WatcherEngine {
     if let Some(dw) = self.dirs.get_mut(dir_id) {
       dw.exists = false;
       dw.unreadable = !gone;
-      if gone && let Some(os_id) = dw.os_watch.take() {
+      if let Some(os_id) = dw.os_watch.take() {
         self.event_source.release(os_id);
       }
     }
@@ -171,8 +171,25 @@ impl WatcherEngine {
     if exists {
       return;
     }
-    let (is_dir, is_symlink, _) = probe_directory(os_dir_path(&path).as_ref());
+    let os_path = os_dir_path(&path);
+    let (is_dir, is_symlink, _) = probe_directory(os_path.as_ref());
     if !is_dir {
+      return;
+    }
+    if matches!(
+      std::fs::read_dir(os_path.as_ref()),
+      Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
+    ) {
+      if let Some(dw) = self.dirs.get_mut(dir_id) {
+        dw.unreadable = true;
+      }
+      self.dispatch_queue.push_back(DirEvent::DirChanged {
+        dir: dir_id,
+        item: path,
+        safe_time: mtime.max(current_time()),
+        initial: false,
+        kind: ChangeKind::AddDir,
+      });
       return;
     }
     let Some(dw) = self.dirs.get_mut(dir_id) else {

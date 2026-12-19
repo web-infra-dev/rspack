@@ -261,8 +261,8 @@ impl DirNode {
   ) {
     let initial = mode.is_initial();
     let replaced_on_disk = std::mem::take(&mut self.replaced_on_disk);
+    let was_unreadable = std::mem::replace(&mut self.unreadable, false);
     self.exists = true;
-    self.unreadable = false;
     self.removal_reported = false;
     self.listed = true;
 
@@ -282,6 +282,15 @@ impl DirNode {
     }
 
     let now = current_time();
+    if was_unreadable && !initial && self.nested_watching {
+      events.push(DirEvent::DirChanged {
+        dir: self.id,
+        item: self.path.clone(),
+        safe_time: now,
+        initial: false,
+        kind: ChangeKind::Change,
+      });
+    }
     let mut seen = InternedPathSet::default();
     for item in entries {
       let norm = normalize_dir_path(&item.path);
