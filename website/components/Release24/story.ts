@@ -168,7 +168,7 @@ function assets(c: Context, p: number, time: number) {
 }
 
 function cache(c: Context, p: number, time: number) {
-  const change = ease(p, 6.57, 6.97);
+  const change = ease(p, 6.68, 7.04);
   const focus = ease(p, 7.29, 7.74);
   c.save();
   c.translate(0, 20);

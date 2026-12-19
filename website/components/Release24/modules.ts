@@ -257,39 +257,10 @@ function chunks({ c, portrait, p }: Frame) {
   c.restore();
 }
 
-export const captionDuration = 4.25;
-
-export function compactCaption(
-  { c, portrait, height, unit }: Frame,
-  caption: HTMLElement,
-  elapsed: number,
-) {
-  const dock =
-    ease(elapsed, 0, 0.8) * (1 - ease(elapsed, 3.55, captionDuration));
-  const enter = ease(elapsed, 0.8, 1.8);
-  const exit = ease(elapsed, 3, 3.55);
-  const opacity = enter * (1 - exit);
-  caption.style.visibility = opacity ? 'visible' : 'hidden';
-  if (!dock) return;
-
-  // Fit the output from the first filename to the chunkIds line above the
-  // actual wrapped text. Keep the files fixed while the caption slides in.
+export function outputBounds(portrait: boolean) {
   const { titleY, titleSize } = outputLayout(portrait, 0);
   const last = settingLayout(portrait, 1);
-  const top = titleY - titleSize / 2;
-  const bottom = last.y + last.size / 2;
-  const gap = height * 0.07;
-  const copy = caption.offsetHeight / unit;
-  const room = Math.max(0, height * 0.9 - gap - copy);
-  const scale = Math.min(0.94, room / (bottom - top));
-  const shift = -(copy + gap + (bottom + top) * scale) / 2;
-  const zoom = mix(1, scale, dock);
-  c.translate(0, shift * dock);
-  c.scale(zoom, zoom);
-  if (!opacity) return;
-  caption.style.opacity = String(opacity);
-  const y = shift + bottom * scale + gap * (1 - 0.6 * exit);
-  caption.style.transform = `translateY(${(y + height * 0.4 * (1 - enter)) * unit}px)`;
+  return [titleY - titleSize / 2, last.y + last.size / 2];
 }
 
 export function modules(frame: Frame, leaf: HTMLElement) {

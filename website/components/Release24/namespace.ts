@@ -173,12 +173,7 @@ export function namespace(entry: HTMLElement) {
         jump,
         ease(jump, 0, 0.25) * (1 - ease(p, 6.9, 7.26)),
       );
-      charge(
-        frame,
-        dest,
-        ease(p, 6.92, 7.5),
-        ease(p, launch - 0.34, launch + 0.43),
-      );
+      charge(frame, dest, ease(p, 6.92, 7.5), dive);
     }
     if (!fade) return;
     const origin = anchor(frame, read);

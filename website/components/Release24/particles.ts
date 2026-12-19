@@ -77,49 +77,40 @@ export function space(
   c.restore();
 }
 
+// Gather light along the resolved path before the camera crosses it.
 export function charge(
-  { c, time }: Frame,
+  { c, portrait }: Frame,
   center: Point,
   power: number,
-  burst: number,
+  dive: number,
 ) {
-  if (power <= 0 || burst >= 1) return;
+  if (!power || dive === 1) return;
   c.save();
   c.translate(...center);
   c.globalCompositeOperation = 'lighter';
-  c.globalAlpha = power * (1 - burst);
-  for (let i = 0; i < 96; i++) {
-    const angle = random(i) * Math.PI * 2 + time * 0.2;
-    const radius =
-      (1 - power) * random(-i) * 218 +
-      14 +
-      random(i + 112) * 51 +
-      burst * burst * 920;
-    const a = Math.cos(angle),
-      b = Math.sin(angle);
-    const length = 2 + (1 - power) * random(i) * 22 + burst * 75;
+  const strength = power * (1 - ease(dive, 0.4, 1));
+  const width = portrait ? 93 : 136;
+  c.globalAlpha = strength;
+  glow(c, 0, 0, width * 1.5, '#ff640030');
+  for (let i = 0; i < 54; i++) {
+    const angle = random(i) * 2 * Math.PI;
+    const radius = width * (0.68 + random(-i) * 1.26) * (1 - 0.92 * power) + 12;
+    const x = Math.cos(angle) * radius * 1.6;
+    const y = Math.sin(angle) * radius;
+    c.globalAlpha = strength * (0.24 + random(54 + i) * 0.66);
     line(
       c,
       [
-        [a * radius, b * radius],
-        [a * (radius + length), b * (radius + length)],
+        [x, y],
+        [x * 1.16, y * 1.16],
       ],
-      i % 4 === 0 ? '#fff2b6' : '#ff7426a6',
-      0.65 + random(i) * 1.2,
+      i % 3 === 0 ? '#fff0be' : '#ff812c',
+      1,
     );
   }
-  for (let i = 0; i < 3; i++) {
-    const r =
-      26 + (3 - i) * (1 - power) * 59 + i * 9 + burst * burst * (540 + i * 124);
-    c.beginPath();
-    c.arc(0, 0, r, time * (i + 1) * 0.5 + i, time * (i + 1) * 0.5 + i + 5.4);
-    c.lineWidth = i === 0 ? 2 : 1;
-    c.strokeStyle = i === 0 ? '#fff5cecc' : '#fe70268c';
-    c.stroke();
-  }
-  // Leave the text readable until the moment the light bursts through it.
-  c.globalAlpha *= 0.28 + 0.72 * ease(burst, 0, 0.45);
-  flare(c, [0, 0], mix(16, 40, power) + burst * 132);
+  c.globalAlpha = strength;
+  c.scale(1 + 3 * dive, 0.27 + 0.65 * dive);
+  flare(c, [0, 0], 9 + 24 * power + 41 * dive);
   c.restore();
 }
 

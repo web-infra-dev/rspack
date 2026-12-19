@@ -11,7 +11,8 @@ import {
   type Point,
 } from './graphics';
 import { launch } from './namespace';
-import { charge, comet, space } from './particles';
+import { charge, space } from './particles';
+import { horizon, passage } from './passage';
 
 const landing = 1.65;
 const scanTime = 2.4;
@@ -117,10 +118,16 @@ function compareExports(frame: Frame, { rows, star }: Barrel, local: number) {
 }
 
 // Center the camera on the actual path string as the code plane approaches.
-function barrel(frame: Frame, refs: Barrel, local: number, side: number) {
+function barrel(
+  frame: Frame,
+  refs: Barrel,
+  local: number,
+  side: number,
+  focusPoint: Point,
+) {
   const { c, unit, portrait } = frame;
   const { file, path } = refs;
-  const enter = ease(local, 0.61, landing);
+  const enter = ease(local, 0.38, landing);
   const selected = ease(local, 4.14, reachStar);
   const follow = ease(local, 4.7, 5.28);
   const hold = ease(local, 5.26, 6);
@@ -131,9 +138,8 @@ function barrel(frame: Frame, refs: Barrel, local: number, side: number) {
     (path.offsetLeft + path.offsetWidth / 2 - file.offsetWidth / 2) / unit;
   const lineY =
     (path.offsetTop + path.offsetHeight / 2 - file.offsetHeight / 2) / unit;
-  const cx =
-    side * (1 - enter) * (portrait ? 150 : 370) - center * focus * zoom;
-  const cy = side * (1 - enter) * -132 - lineY * focus * zoom;
+  const cx = focusPoint[0] * (1 - enter) - center * focus * zoom;
+  const cy = focusPoint[1] * (1 - enter) - lineY * focus * zoom;
   const tilt = (1 - focus) * side;
   plane(
     frame,
@@ -141,9 +147,9 @@ function barrel(frame: Frame, refs: Barrel, local: number, side: number) {
     cx,
     cy,
     zoom,
-    tilt * (59 - 46 * enter),
+    tilt * (38 - 25 * enter),
     tilt * 7,
-    enter * (1 - ease(dive, 0.35, 0.95)),
+    ease(enter, 0.1, 0.97) * (1 - ease(dive, 0.35, 0.95)),
     selected,
   );
   const { inlet, target } = compareExports(frame, refs, local);
@@ -158,68 +164,58 @@ function barrel(frame: Frame, refs: Barrel, local: number, side: number) {
     line(c, [a, head], '#ff872d', 1.5 + hold);
     flare(c, head, 12);
     c.restore();
-    // Split one shock wave across the exit and entrance of consecutive shots.
-    charge(
-      frame,
-      point(b, destination, hold),
-      hold,
-      ease(local, crossing - 0.34, crossing + 0.43),
-    );
+    charge(frame, point(b, destination, hold), hold, dive);
   }
   return target;
 }
 
 export function flight(frame: Frame, files: Barrel[], leaf: HTMLElement) {
-  const { p, portrait } = frame;
-  const index = Math.min(
-    files.length,
-    Math.max(0, Math.floor((p - launch) / crossing)),
+  const { p } = frame;
+  // Start accelerating during the last half-screen of the outgoing shot.
+  const index = Math.max(
+    0,
+    Math.min(files.length, Math.floor((p - launch + 0.5) / crossing)),
   );
   const phase = p - launch - index * crossing;
-  const enter = ease(phase, 0, landing);
-  const direction = index % 2 === 0 ? 1 : -1;
-  const velocity = Math.sin(Math.PI * enter);
+  const active = phase < 0 ? index - 1 : index;
+  const t = ease(phase, -0.5, landing);
+  const focus = horizon(frame, index, t);
+  frame.c.save();
+  frame.c.translate(focus[0] * Math.sin(Math.PI * t), focus[1]);
   space(
     frame,
-    index * 3 + enter * 3,
+    (index + t) * 3,
     ease(p, launch - 2.1, launch) * (1 - ease(p, arrival + 1.5, landed + 2.15)),
-    velocity,
+    Math.sin(Math.PI * t),
   );
 
-  if (p < launch) {
-    for (const { file } of files) file.style.visibility = 'hidden';
-    return;
-  }
+  frame.c.restore();
   let target: Point = [0, 0];
   for (const [i, refs] of files.entries()) {
-    if (i !== index) refs.file.style.visibility = 'hidden';
-    else target = barrel(frame, refs, phase, direction);
+    if (i !== active) refs.file.style.visibility = 'hidden';
+    else
+      target = barrel(
+        frame,
+        refs,
+        p - launch - i * crossing,
+        i % 2 === 0 ? 1 : -1,
+        focus,
+      );
   }
   if (phase > flightTime) return;
-  if (index === files.length) {
+  if (active === files.length) {
+    const enter = ease(phase, 0.32, landing);
     plane(
       frame,
       leaf,
-      (portrait ? 110 : 360) * (1 - enter),
-      -95 * (1 - enter),
+      focus[0] * (1 - enter),
+      focus[1] * (1 - enter),
       0.04 + 0.96 * enter,
-      58 * (1 - enter),
-      -12 * (1 - enter),
-      ease(enter, 0.27, 1),
+      29 * (1 - enter),
+      -9 * (1 - enter),
+      ease(enter, 0.12, 0.97),
     );
     target = anchor(frame, leaf.querySelector<HTMLElement>('[data-bolt]')!);
   }
-
-  // The export comes out of the previous portal, banks, then slows down
-  // at the first name in the next file. It is the same motion in reverse.
-  const bend = portrait ? 343 : 685;
-  const path = (t: number) =>
-    curve([0, 0], [-bend * direction, 535], [bend * direction, 230], target, t);
-  charge(frame, [0, 0], 1, ease(phase, -0.34, 0.43));
-  comet(
-    frame,
-    path,
-    enter,
-    ease(phase, 0.02, 0.35) * (1 - ease(phase, landing, flightTime)),
-  );
+  passage(frame, index, phase, t, focus, target);
 }

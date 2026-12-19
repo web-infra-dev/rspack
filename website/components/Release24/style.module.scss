@@ -17,6 +17,7 @@
     overflow: hidden;
     background: #050505;
   }
+  .visual,
   canvas {
     position: absolute;
     inset: 0;
@@ -33,20 +34,36 @@
     text-wrap: balance;
     transform: translateY(-50%);
   }
-  .compact {
+  .caption {
     position: absolute;
     visibility: hidden;
     top: 50%;
     inset-inline: 5%;
     text-align: center;
+    &[data-caption='barrel'] {
+      background: linear-gradient(
+        to right,
+        transparent,
+        #050505ee 20% 80%,
+        transparent
+      );
+    }
     h2 {
       margin: 0;
+      font-size: clamp(25px, 4.2vh, 30px);
+      line-height: 1.35;
+      text-wrap: balance;
+      @media (max-width: 480px) {
+        font-size: 26px;
+      }
       &::before {
         display: none;
       }
     }
     p {
-      max-width: 40rem;
+      max-width: 42rem;
+      font-size: clamp(16px, 2.7vh, 18px);
+      line-height: 1.65;
       margin: 0.5rem auto 0;
       color: #dbd6d2;
       text-wrap: balance;

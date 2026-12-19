@@ -1,47 +1,33 @@
 import { circuitBoard, core, fibers } from './core';
-import { arrival, barrelStills, bindBarrel, flight, landed } from './flight';
-import { clamp, ease, mix, type Frame } from './graphics';
-import { captionDuration, compactCaption, modules } from './modules';
+import { arrival, bindBarrel, flight, landed } from './flight';
+import { clamp, ease, type Frame } from './graphics';
+import { modules } from './modules';
 import { namespace } from './namespace';
 import { opening, start } from './opening';
 import { story } from './story';
-
-// One unit is one viewport of native scrolling. Pause after all three
-// output files and both deterministic settings are visible.
-const captionStart = landed + 5;
-const idsStart = captionStart + captionDuration;
-const storyStart = idsStart + 5.6;
-const end = storyStart + 17.4;
-export const duration = end - start;
-const stills = [
-  start,
-  0,
-  2.33,
-  3.53,
-  5.89,
-  7.32,
-  ...barrelStills,
-  landed + 0.1,
-  landed + 1.12,
-  landed + 2.49,
-  captionStart,
-  captionStart + captionDuration / 2,
-  idsStart + 2.8,
-  idsStart + 5,
-  storyStart + 2.4,
-  storyStart + 4.5,
-  storyStart + 7.5,
-  storyStart + 9.74,
-  storyStart + 12.4,
-  storyStart + 15,
-  end,
-];
+import {
+  duration,
+  explain,
+  seek,
+  stills,
+  storyPhase,
+  storyScale,
+  storyStart,
+  type Chapter,
+} from './timeline';
 
 export function animate(stage: HTMLElement) {
   const canvas = stage.querySelector('canvas')!;
   const c = canvas.getContext('2d')!;
   const title = stage.querySelector('h1')!;
-  const compact = stage.querySelector('section')!;
+  const visual = canvas.parentElement!;
+  const captions = new Map(
+    Array.from(stage.querySelectorAll('section'), (el) => [
+      el.dataset.caption,
+      el,
+    ]),
+  );
+  let paused: Chapter | undefined;
   const [entry, outer, inner, leaf] = stage.querySelectorAll('pre');
   const barrels = [outer, inner].map(bindBarrel);
   const read = namespace(entry);
@@ -53,12 +39,13 @@ export function animate(stage: HTMLElement) {
     height = 0,
     travel = 0;
   let target = start,
-    p = start,
+    scroll = start,
+    time = 0,
     last = 0,
     frame = 0;
   let portrait = false;
 
-  function render(time: number) {
+  function render(p: number, time: number) {
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, canvas.width, canvas.height);
     c.globalAlpha = 1;
@@ -72,24 +59,20 @@ export function animate(stage: HTMLElement) {
     flight(shot, barrels, leaf);
     if (p < arrival) leaf.style.visibility = 'hidden';
     c.save();
-    const elapsed = p - captionStart;
-    compactCaption(shot, compact, elapsed);
     if (p > landed) {
       const out = ease(p, storyStart, storyStart + 0.75);
       c.globalAlpha = 1 - out;
       c.scale(1 + out, 1 + out);
-      // Freeze the output while the caption is on screen, in both directions.
-      const pause = Math.max(0, Math.min(elapsed, captionDuration));
-      if (out < 1) modules({ ...shot, p: p - landed - pause }, leaf);
+      if (out < 1) modules({ ...shot, p: p - landed }, leaf);
       else leaf.style.visibility = 'hidden';
     }
     c.restore();
     if (p < storyStart) return;
     // Stretch the remaining build and rebuild sequences to 2.6 screens each.
-    const phase = mix(3.3, 10, (p - storyStart) / (end - storyStart));
+    const phase = storyPhase(p);
     const finish = ease(phase, 9.27, 9.97);
     c.save();
-    const size = portrait ? 0.99 : 1.22;
+    const size = storyScale(portrait);
     c.scale(size, size);
     story(c, phase, time, 1 - finish);
     c.restore();
@@ -110,29 +93,40 @@ export function animate(stage: HTMLElement) {
     frame = 0;
     const delta = Math.min(64, now - last);
     const still = reduced.matches;
-    const idle = Math.abs(p - target) < 0.0001;
+    const idle = Math.abs(scroll - target) < 0.0001;
     if (!still && idle && delta < 30) {
       frame = requestAnimationFrame(draw);
       return;
     }
     last = now;
     if (still) {
-      p = stills.reduce((best, v) =>
+      scroll = stills.reduce((best, v) =>
         Math.abs(v - target) < Math.abs(best - target) ? v : best,
       );
     } else if (idle) {
-      p = target;
+      scroll = target;
     } else {
       // Smooth wheel deltas and short flicks, but let a large jump (Home
       // or End) seek directly without waiting through the entire animation.
-      const distance = target - p;
+      const distance = target - scroll;
       const step = Math.max(0.0022, Math.abs(distance) * 0.002) * delta;
-      p +=
+      scroll +=
         Math.sign(distance) *
         Math.min(step, Math.abs(distance) * (1 - Math.exp(-delta / 130)));
     }
-    render(still ? 0 : now / 1000);
-    if (!still && (p !== target || p >= 5.9))
+    const { p, id, progress } = seek(scroll);
+    if (paused && paused !== id) {
+      captions.get(paused)!.style.visibility = 'hidden';
+      visual.style.transform = '';
+    }
+    if (!id || paused !== id) {
+      if (!id) time += delta / 1000;
+      render(p, still ? 0 : time);
+    }
+    paused = id;
+    if (id)
+      explain(visual, captions.get(id)!, id, progress, portrait, height, unit);
+    if (!still && (scroll !== target || (!id && p >= 5.9)))
       frame = requestAnimationFrame(draw);
   }
   function update() {
@@ -146,7 +140,10 @@ export function animate(stage: HTMLElement) {
     if (!w || !h) return;
     travel = Math.max(1, stage.parentElement!.offsetHeight - h);
     update();
-    p = target;
+    scroll = target;
+    if (paused) captions.get(paused)!.style.visibility = 'hidden';
+    paused = undefined;
+    visual.style.transform = '';
     portrait = w <= h;
     unit = portrait ? Math.min(w / 740, h / 1220) : Math.min(w / 1360, h / 800);
     width = w / unit;
