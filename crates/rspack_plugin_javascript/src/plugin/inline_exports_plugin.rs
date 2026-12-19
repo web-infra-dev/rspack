@@ -1,21 +1,21 @@
 use itertools::Itertools;
 use rayon::prelude::*;
 use rspack_core::{
-  Compilation, CompilationOptimizeDependencies, Dependency, DependencyId, ExportMode,
-  ExportProvided, ExportsInfo, ExportsInfoArtifact, ModuleGraph, ModuleGraphConnection,
-  ModuleIdentifier, Plugin, RuntimeSpec, SideEffectsOptimizeArtifact, UsageState, UsedName,
-  UsedNameItem, build_module_graph::BuildModuleGraphArtifact, incremental::IncrementalPasses,
+  Compilation, CompilationOptimizeDependencies, ExportMode, ExportProvided, ExportsInfo,
+  ExportsInfoArtifact, ModuleGraph, ModuleGraphConnection, ModuleIdentifier, Plugin, RuntimeSpec,
+  SideEffectsOptimizeArtifact, UsageState, UsedName, UsedNameItem,
+  build_module_graph::BuildModuleGraphArtifact, incremental::IncrementalPasses,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_intern::Atom;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::dependency::{ESMExportImportedSpecifierDependency, ESMImportSpecifierDependency};
+use crate::dependency::ESMImportSpecifierDependency;
 
-fn inline_enabled(dependency_id: &DependencyId, mg: &ModuleGraph) -> bool {
+fn inline_enabled(module_id: &ModuleIdentifier, mg: &ModuleGraph) -> bool {
   let module = mg
-    .get_module_by_dependency_id(dependency_id)
+    .module_by_identifier(module_id)
     .expect("should have target module");
   module.build_info().inline_exports
 }
@@ -59,7 +59,7 @@ pub fn connection_active_inline_value_for_esm_import_specifier(
   if ids.is_empty() {
     return true;
   }
-  if !inline_enabled(dependency.id(), mg) {
+  if !inline_enabled(connection.module_identifier(), mg) {
     return true;
   }
   let module = connection.module_identifier();
@@ -67,14 +67,13 @@ pub fn connection_active_inline_value_for_esm_import_specifier(
 }
 
 pub fn connection_active_inline_value_for_esm_export_imported_specifier(
-  dependency: &ESMExportImportedSpecifierDependency,
   mode: &ExportMode,
   connection: &ModuleGraphConnection,
   runtime: Option<&RuntimeSpec>,
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> bool {
-  if !inline_enabled(dependency.id(), mg) {
+  if !inline_enabled(connection.module_identifier(), mg) {
     return true;
   }
   let ExportMode::NormalReexport(mode) = mode else {

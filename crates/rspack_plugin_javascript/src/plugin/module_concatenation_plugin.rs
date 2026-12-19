@@ -33,10 +33,6 @@ use crate::{
   parser_and_generator::JavaScriptParserAndGenerator,
 };
 
-fn format_bailout_reason(msg: &str) -> String {
-  format!("ModuleConcatenation bailout: {msg}")
-}
-
 fn is_plain_export_star(
   dependency: &ESMExportImportedSpecifierDependency,
   module_graph: &ModuleGraph,
@@ -480,7 +476,7 @@ struct ConcatenationSearchState<'a> {
   failure_cache: &'a mut IdentifierMap<Warning>,
   incoming_modules_cache: &'a mut RuntimeIdentifierCache<IncomingModulesCacheEntry>,
   statistics: &'a mut Statistics,
-  imports_cache: &'a mut RuntimeIdentifierCache<Arc<[ModuleIdentifier]>>,
+  imports_cache: &'a mut RuntimeIdentifierCache<Arc<Vec<ModuleIdentifier>>>,
 }
 
 #[derive(Default)]
@@ -545,22 +541,27 @@ impl ModuleConcatenationPlugin {
     compilation: &Compilation,
   ) -> String {
     match warning {
-      Warning::Problem(problem) => format_bailout_reason(&format!(
-        "Cannot concat with {module}: {}",
+      Warning::Problem(problem) => format!(
+        "ModuleConcatenation bailout: Cannot concat with {module}: {}",
         problem.format(module_graph, compilation)
-      )),
+      ),
       Warning::Id(id) => {
         let reason = self.get_inner_bailout_reason(id);
-        let reason_with_prefix = match reason {
-          Some(reason) => format!(": {}", *reason),
-          None => String::new(),
-        };
-        if id == &module {
-          format_bailout_reason(&format!("Cannot concat with {module}{reason_with_prefix}"))
-        } else {
-          format_bailout_reason(&format!(
-            "Cannot concat with {module} because of {id}{reason_with_prefix}"
-          ))
+        match (id == &module, reason) {
+          (true, Some(reason)) => format!(
+            "ModuleConcatenation bailout: Cannot concat with {module}: {}",
+            reason.as_ref()
+          ),
+          (true, None) => {
+            format!("ModuleConcatenation bailout: Cannot concat with {module}")
+          }
+          (false, Some(reason)) => format!(
+            "ModuleConcatenation bailout: Cannot concat with {module} because of {id}: {}",
+            reason.as_ref()
+          ),
+          (false, None) => {
+            format!("ModuleConcatenation bailout: Cannot concat with {module} because of {id}")
+          }
         }
       }
     }
@@ -574,8 +575,8 @@ impl ModuleConcatenationPlugin {
   ) {
     self.set_inner_bailout_reason(module, reason.clone());
     mg.get_optimization_bailout_mut(module)
-      .push(OptimizationBailoutItem::Message(format_bailout_reason(
-        &reason,
+      .push(OptimizationBailoutItem::Message(format!(
+        "ModuleConcatenation bailout: {reason}"
       )));
   }
 
@@ -598,9 +599,9 @@ impl ModuleConcatenationPlugin {
     artifacts: &ModuleGraphArtifacts,
     mi: ModuleIdentifier,
     runtime: Option<&RuntimeSpec>,
-    imports_cache: &mut RuntimeIdentifierCache<Arc<[ModuleIdentifier]>>,
+    imports_cache: &mut RuntimeIdentifierCache<Arc<Vec<ModuleIdentifier>>>,
     module_cache: &IdentifierMap<NoRuntimeModuleCache>,
-  ) -> Arc<[ModuleIdentifier]> {
+  ) -> Arc<Vec<ModuleIdentifier>> {
     if let Some(imports) = imports_cache.get(&mi, runtime) {
       return Arc::clone(imports);
     }
@@ -608,7 +609,6 @@ impl ModuleConcatenationPlugin {
     let cached = module_cache.get(&mi).expect("should have module");
 
     let mut imports = Vec::with_capacity(cached.connections.len());
-    let mut seen = SsoHashSet::new();
     let reuse = ConnectionActivityReuse::new(&cached.runtime, runtime);
     for connection in &cached.connections {
       if !connection.can_concatenate {
@@ -618,7 +618,7 @@ impl ModuleConcatenationPlugin {
       let active = if reuse.can_reuse(connection.active) {
         connection.active
       } else {
-        if seen.contains(&connection.module_identifier) {
+        if imports.contains(&connection.module_identifier) {
           continue;
         }
         mg.connection_by_id(&connection.connection_id)
@@ -631,12 +631,12 @@ impl ModuleConcatenationPlugin {
             artifacts.exports_info_artifact,
           )
       };
-      if active && seen.insert(connection.module_identifier) {
+      if active && !imports.contains(&connection.module_identifier) {
         imports.push(connection.module_identifier);
       }
     }
 
-    let imports: Arc<[ModuleIdentifier]> = Arc::from(imports);
+    let imports = Arc::new(imports);
     imports_cache.insert(mi, runtime, Arc::clone(&imports));
     imports
   }
@@ -733,6 +733,7 @@ impl ModuleConcatenationPlugin {
           modules.push(CachedIncomingModule {
             module_identifier: *origin_module,
             has_non_esm_connection,
+            chunks: origin_cache.map(|module| Arc::clone(&module.chunks)),
           });
         }
       }
@@ -775,6 +776,7 @@ impl ModuleConcatenationPlugin {
             has_non_esm_connection: active_connections
               .iter()
               .any(|connection| !connection.is_esm),
+            chunks: origin_cache.map(|module| Arc::clone(&module.chunks)),
           });
           incoming_connections_from_modules.push((*origin_module, active_connections));
         }
@@ -914,12 +916,16 @@ impl ModuleConcatenationPlugin {
     };
 
     let has_other_chunk_module = incoming_modules.modules.iter().any(|incoming_module| {
-      let origin_module = incoming_module.module_identifier;
-      let origin_cache = module_cache.get(&origin_module);
-      if let Some(origin_cache) = origin_cache {
-        !root_chunks.is_subset(&origin_cache.chunks)
+      if let Some(chunks) = &incoming_module.chunks {
+        !root_chunks.is_subset(chunks)
       } else {
-        !root_chunks.is_subset(chunk_graph.get_module_chunks(origin_module))
+        let origin_module = incoming_module.module_identifier;
+        let origin_cache = module_cache.get(&origin_module);
+        if let Some(origin_cache) = origin_cache {
+          !root_chunks.is_subset(&origin_cache.chunks)
+        } else {
+          !root_chunks.is_subset(chunk_graph.get_module_chunks(origin_module))
+        }
       }
     });
 
@@ -1389,7 +1395,7 @@ impl ModuleConcatenationPlugin {
     modules_without_runtime_cache.extend(modules_without_runtime_cache_entries);
     let cache_capacity = modules_without_runtime_cache.len();
     let mut imports_cache =
-      RuntimeIdentifierCache::<Arc<[ModuleIdentifier]>>::with_capacity(cache_capacity);
+      RuntimeIdentifierCache::<Arc<Vec<ModuleIdentifier>>>::with_capacity(cache_capacity);
     // Incoming activity depends on runtime, while chunk compatibility remains root-specific.
     let mut incoming_modules_cache = RuntimeIdentifierCache::with_capacity(cache_capacity);
     for current_root in relevant_modules.iter() {
@@ -1818,6 +1824,7 @@ struct CachedIncomingModules {
 struct CachedIncomingModule {
   module_identifier: ModuleIdentifier,
   has_non_esm_connection: bool,
+  chunks: Option<Arc<SsoHashSet<ChunkUkey>>>,
 }
 
 #[derive(Debug)]
@@ -1835,10 +1842,14 @@ impl DifferentChunkModules {
         .incoming_modules
         .iter()
         .filter_map(|incoming_module| {
-          (!self
-            .root_chunks
-            .is_subset(chunk_graph.get_module_chunks(incoming_module.module_identifier)))
-          .then_some(incoming_module.module_identifier)
+          let is_subset = if let Some(chunks) = &incoming_module.chunks {
+            self.root_chunks.is_subset(chunks)
+          } else {
+            self
+              .root_chunks
+              .is_subset(chunk_graph.get_module_chunks(incoming_module.module_identifier))
+          };
+          (!is_subset).then_some(incoming_module.module_identifier)
         })
         .collect::<Vec<_>>()
         .into()
