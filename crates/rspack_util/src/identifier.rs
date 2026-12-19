@@ -47,11 +47,9 @@ pub fn absolute_to_request<'b>(context: &str, maybe_absolute_path: &'b str) -> C
     return Cow::Borrowed(maybe_absolute_path);
   }
 
-  // Each two-byte context component like "/a" can add three bytes ("../").
   let mut result = String::with_capacity(
     context
       .len()
-      .saturating_add(context.len() / 2)
       .saturating_add(maybe_absolute_path.len())
       .saturating_add(2),
   );
@@ -389,7 +387,16 @@ pub fn make_paths_absolute(context: &str, identifier: &str) -> String {
 pub fn make_paths_relative(context: &str, identifier: &str) -> String {
   let mut separators = memchr2_iter(b'|', b'!', identifier.as_bytes());
   let Some(first) = separators.next() else {
-    return absolute_to_request(context, identifier).into_owned();
+    // Each two-byte context component like "/a" can add three bytes ("../").
+    let mut result = String::with_capacity(
+      context
+        .len()
+        .saturating_add(context.len() / 2)
+        .saturating_add(identifier.len())
+        .saturating_add(2),
+    );
+    push_absolute_to_request(context, identifier, &mut result);
+    return result;
   };
 
   // The first separator already accounts for two segments.
