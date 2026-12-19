@@ -144,6 +144,10 @@ impl Source for CachedSource {
     }
 
     let chunks = self.get_or_init_chunks();
+    if let [chunk] = chunks {
+      return SourceValue::String(Cow::Borrowed(chunk));
+    }
+
     let mut string = String::with_capacity(self.size());
     if self.cache.is_ascii.get().is_none() {
       let mut is_ascii = true;
@@ -489,5 +493,36 @@ mod tests {
     let cached = CachedSource::new(raw.boxed());
     let cached_size = cached.size();
     assert_eq!(raw_size, cached_size);
+  }
+
+  #[test]
+  fn source_should_borrow_single_chunk_and_own_multiple_chunks() {
+    let single = CachedSource::new(ReplaceSource::new(
+      OriginalSource::new("console.log('hi');", "index.js").boxed(),
+    ));
+    let first_ptr = match single.source() {
+      SourceValue::String(Cow::Borrowed(text)) => {
+        assert_eq!(text, "console.log('hi');");
+        text.as_ptr()
+      }
+      other => panic!("expected borrowed single-chunk string, got {other:?}"),
+    };
+    let cloned = single.clone();
+    match cloned.source() {
+      SourceValue::String(Cow::Borrowed(text)) => {
+        assert_eq!(text, "console.log('hi');");
+        assert_eq!(text.as_ptr(), first_ptr);
+      }
+      other => panic!("expected borrowed single-chunk string on clone, got {other:?}"),
+    }
+
+    let multi = CachedSource::new(ConcatSource::new([
+      OriginalSource::new("hello ", "a.js").boxed(),
+      OriginalSource::new("world", "b.js").boxed(),
+    ]));
+    match multi.source() {
+      SourceValue::String(Cow::Owned(text)) => assert_eq!(text, "hello world"),
+      other => panic!("expected owned multi-chunk string, got {other:?}"),
+    }
   }
 }
