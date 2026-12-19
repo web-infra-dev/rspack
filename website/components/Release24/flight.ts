@@ -12,27 +12,28 @@ import {
 } from './graphics';
 import { launch } from './namespace';
 import { charge, space } from './particles';
-import { horizon, passage } from './passage';
+import { horizon, passage, traveler } from './passage';
 
 const landing = 1.65;
 const scanTime = 2.4;
 const scanEnd = landing + scanTime;
 const reachStar = 4.62;
 const crossing = 6.5;
+const through = launch + crossing;
 const flightTime = 2;
-export const arrival = launch + crossing * barrels.length;
+export const arrival = through + 4.5;
 export const landed = arrival + flightTime;
-export const barrelStills = barrels.flatMap(({ before, after }, index) => {
-  const start = launch + index * crossing;
-  const count = before.length + after.length;
-  return [
-    ...Array.from(
-      { length: count },
-      (_, i) => start + landing + ((i + 0.65) * scanTime) / count,
-    ),
-    start + 5.32,
-  ];
-});
+const count = barrels[0].before.length + barrels[0].after.length;
+export const barrelStills = [
+  ...Array.from(
+    { length: count },
+    (_, i) => launch + landing + ((i + 0.65) * scanTime) / count,
+  ),
+  launch + 5.32,
+  through + 1.6,
+  through + 2.5,
+  through + 3.52,
+];
 
 export function bindBarrel(file: HTMLElement) {
   return {
@@ -51,7 +52,7 @@ export function bindBarrel(file: HTMLElement) {
 
 type Barrel = ReturnType<typeof bindBarrel>;
 
-// Each named re-export in these two files is a miss. Check the names in
+// Each named re-export in icons.ts is a miss. Check the names in
 // source order, including the ones below export *, before following the star.
 function compareExports(frame: Frame, { rows, star }: Barrel, local: number) {
   const { c, portrait, unit } = frame;
@@ -118,13 +119,7 @@ function compareExports(frame: Frame, { rows, star }: Barrel, local: number) {
 }
 
 // Center the camera on the actual path string as the code plane approaches.
-function barrel(
-  frame: Frame,
-  refs: Barrel,
-  local: number,
-  side: number,
-  focusPoint: Point,
-) {
+function barrel(frame: Frame, refs: Barrel, local: number, focusPoint: Point) {
   const { c, unit, portrait } = frame;
   const { file, path } = refs;
   const enter = ease(local, 0.38, landing);
@@ -140,7 +135,7 @@ function barrel(
     (path.offsetTop + path.offsetHeight / 2 - file.offsetHeight / 2) / unit;
   const cx = focusPoint[0] * (1 - enter) - center * focus * zoom;
   const cy = focusPoint[1] * (1 - enter) - lineY * focus * zoom;
-  const tilt = (1 - focus) * side;
+  const tilt = 1 - focus;
   plane(
     frame,
     file,
@@ -169,15 +164,68 @@ function barrel(
   return target;
 }
 
-export function flight(frame: Frame, files: Barrel[], leaf: HTMLElement) {
+// Keep moving through paths.ts. The non-matching names part together,
+// leaving a channel for the same requested name underneath export *.
+function forward(
+  frame: Frame,
+  { file, star, path }: Barrel,
+  t: number,
+  origin: Point,
+): Point {
+  const { c, unit, portrait } = frame;
+  const enter = ease(t, 0.32, landing);
+  const split = ease(t, 1.28, 2.54);
+  const follow = ease(t, 1.93, 3.19);
+  const power = ease(t, 3.15, 4);
+  const dive = ease(t, 4, 4.5);
+  const focus = ease(t, 2.72, 4.28);
+  const scale = (0.04 + 0.96 * enter + 0.14 * split) / (1 - 0.93 * dive);
+  const x =
+    (path.offsetLeft + path.offsetWidth / 2 - file.offsetWidth / 2) / unit;
+  const y =
+    (star.offsetTop + star.offsetHeight / 2 - file.offsetHeight / 2) / unit;
+  file.style.setProperty('--split', String(split));
+  // Bring the lower exports in behind Bolt as it rises to the wildcard.
+  file.style.setProperty('--approach', String(ease(t, 1, landing)));
+  file.style.setProperty('--strike', String(ease(t, 1.62, 2.22)));
+  plane(
+    frame,
+    file,
+    origin[0] * (1 - enter) - x * focus * scale,
+    origin[1] * (1 - enter) - y * enter * scale,
+    scale,
+    (-38 + 54 * enter) * (1 - focus),
+    -9 * (1 - focus),
+    ease(enter, 0.1, 0.97) * (1 - ease(dive, 0.35, 0.95)),
+    enter,
+  );
+
+  const inlet = anchor(frame, star);
+  const destination = anchor(frame, path);
+  const gap = (portrait ? 34 : 47) * scale;
+  const from: Point = [inlet[0], inlet[1] + gap];
+  if (t < landing) return from;
+  const end: Point = [destination[0], destination[1] + gap];
+  const head = point(from, end, follow);
+  c.save();
+  c.globalAlpha = 1 - dive;
+  line(c, [inlet, from, head], '#ff822c', 2);
+  flare(c, head, 14);
+  if (power < 1) traveler(frame, [head[0], head[1] + 45], 1 - power);
+  c.restore();
+  charge(frame, point(end, destination, power), power, dive);
+  return head;
+}
+
+export function flight(
+  frame: Frame,
+  [outer, inner]: Barrel[],
+  leaf: HTMLElement,
+) {
   const { p } = frame;
   // Start accelerating during the last half-screen of the outgoing shot.
-  const index = Math.max(
-    0,
-    Math.min(files.length, Math.floor((p - launch + 0.5) / crossing)),
-  );
-  const phase = p - launch - index * crossing;
-  const active = phase < 0 ? index - 1 : index;
+  const index = p < through - 0.5 ? 0 : p < arrival - 0.5 ? 1 : 2;
+  const phase = p - [launch, through, arrival][index];
   const t = ease(phase, -0.5, landing);
   const focus = horizon(frame, index, t);
   frame.c.save();
@@ -188,22 +236,17 @@ export function flight(frame: Frame, files: Barrel[], leaf: HTMLElement) {
     ease(p, launch - 2.1, launch) * (1 - ease(p, arrival + 1.5, landed + 2.15)),
     Math.sin(Math.PI * t),
   );
-
   frame.c.restore();
+
   let target: Point = [0, 0];
-  for (const [i, refs] of files.entries()) {
-    if (i !== active) refs.file.style.visibility = 'hidden';
-    else
-      target = barrel(
-        frame,
-        refs,
-        p - launch - i * crossing,
-        i % 2 === 0 ? 1 : -1,
-        focus,
-      );
-  }
-  if (phase > flightTime) return;
-  if (active === files.length) {
+  if (p >= launch && p < through)
+    target = barrel(frame, outer, p - launch, focus);
+  else outer.file.style.visibility = 'hidden';
+  if (p >= through && p < arrival)
+    target = forward(frame, inner, p - through, focus);
+  else inner.file.style.visibility = 'hidden';
+  if (phase > flightTime || (index === 1 && phase >= landing)) return;
+  if (p >= arrival) {
     const enter = ease(phase, 0.32, landing);
     plane(
       frame,

@@ -1,17 +1,15 @@
 import {
   bolt,
-  box,
   clamp,
   ease,
   glow,
   label,
-  line,
-  mix,
   orange,
   random,
   type Context,
-  type Point,
 } from './graphics';
+import { loaderCache } from './loader';
+import { diskOutput } from './output';
 import { cachedGraph } from './modules';
 
 function calls(c: Context, p: number) {
@@ -72,157 +70,18 @@ function calls(c: Context, p: number) {
   }
 }
 
-function assets(c: Context, p: number, time: number) {
-  const spread = ease(p, 4.43, 4.94);
-  const emit = ease(p, 5.28, 5.84);
-  const bypass = ease(p, 5.79, 6.05);
-  for (const side of [-1, 1]) {
-    c.save();
-    c.translate(-188 * emit, side * 122 * spread);
-    c.transform(
-      1,
-      -0.2 * (1 - emit),
-      0.5 * (1 - emit),
-      0.73 + 0.27 * emit,
-      0,
-      0,
-    );
-    const color = side < 0 ? orange : '#87c6ff';
-    const w = mix(416, 178, emit);
-    const h = mix(205, 96, emit);
-    glow(c, 0, 0, 200, color + '20');
-    box(c, 0, 0, w, h, color, '#151515e0');
-    const name = side < 0 ? 'main.js' : 'main.css';
-    label(c, name, 0, mix(-65, 0, emit), 23, color);
-    c.globalAlpha *= 1 - emit;
-    const count = side < 0 ? 19 : 5;
-    for (let i = 0; i < count; i++) {
-      const x = (i / (count - 1) - 0.5) * 332;
-      const y = (random(i) - 0.5) * 30;
-      line(
-        c,
-        [
-          [x, -20],
-          [x + y, 30],
-        ],
-        color + '89',
-      );
-      box(c, x, -20, 7, 7, color, color);
-      box(c, x + y, 30, 7, 7, color, color);
-    }
-    label(c, side < 0 ? 'source-map' : 'cheap-module-source-map', 0, 70, 20);
-    c.restore();
-  }
-
-  if (!emit) return;
-  c.save();
-  c.globalAlpha *= emit;
-  // Both routes leave the assets in place. Only the disk path moves.
-  const via = mix(-72, 72, bypass);
-  for (const side of [-1, 1]) {
-    const vertices: Point[] = [
-      [-99, side * 122],
-      [-54, side * 122],
-      [-2, via],
-      [103, via],
-      [171, 0],
-      [220, 0],
-    ];
-    line(c, vertices, side > 0 ? '#87c6ff' : orange, 2);
-    const t = ((((time + side * 0.31) % 1) + 1) % 1) * 5;
-    const j = Math.floor(t);
-    const from = vertices[j],
-      to = vertices[j + 1];
-    glow(
-      c,
-      mix(from[0], to[0], t - j),
-      mix(from[1], to[1], t - j),
-      19,
-      side > 0 ? '#87c6ff' : orange,
-    );
-  }
-  for (const side of [-1, 1]) {
-    const on = side > 0 === bypass > 0.5;
-    box(
-      c,
-      45,
-      side * 72,
-      124,
-      64,
-      on ? orange : '#827f7b',
-      on ? '#44220e' : '#171615',
-    );
-    label(
-      c,
-      side > 0 ? 'Rust' : 'Node.js',
-      45,
-      side * 72,
-      22,
-      on ? '#ffd8ae' : '#ada7a2',
-    );
-  }
-  glow(c, 230, 0, 94, '#ff631333');
-  box(c, 242, 0, 119, 99, '#ffb070');
-  label(c, 'dist/', 242, 0, 23);
-  c.restore();
-}
-
-function cache(c: Context, p: number, time: number) {
-  const change = ease(p, 6.68, 7.04);
-  const focus = ease(p, 7.29, 7.74);
+function cache(c: Context, p: number) {
+  const change = ease(p, 6.32, 6.67);
   c.save();
   c.translate(0, 20);
-  c.scale(1 + focus, 1 + focus);
-  c.globalAlpha *= 1 - focus;
   cachedGraph(c, change);
   c.restore();
-  c.save();
-  c.globalAlpha *= 1 - focus;
   const key =
     change < 0.5
       ? 'Bolt'.slice(0, 4 - Math.round(change * 8))
       : 'Cloud'.slice(0, Math.round((change - 0.5) * 10));
   label(c, `const key = '${key}'`, 0, -231, 28, orange);
   label(c, "cache: { type: 'persistent' }", 0, 244, 20, '#ecbb9d');
-  c.restore();
-
-  if (!focus) return;
-  c.save();
-  c.globalAlpha *= focus;
-  const renew = ease(p, 7.72, 8.02);
-  const y = -60;
-  for (const side of [-1, 1]) {
-    const x = side * 151;
-    line(
-      c,
-      [
-        [0, -165],
-        [0, 66],
-        [x, 66],
-        [x, 145],
-      ],
-      '#f27c36',
-      2,
-    );
-    const t = time % 1;
-    glow(c, x * t, 66, 24, '#ff6813be');
-    box(c, x, 156, 204, 80, '#ab7652');
-    label(c, side < 0 ? 'Client' : 'SSR', x, 156, 24);
-  }
-  label(c, 'theme.less', 0, -191, 24);
-  glow(c, 0, y, 197, '#ff701c3d');
-  box(c, 0, y, 302, 136, orange, '#311709');
-  label(c, 'less-loader', 0, y - 22, 30);
-  label(
-    c,
-    `cache.version = '${renew > 0.5 ? 'v2' : 'v1'}'`,
-    0,
-    y + 24,
-    21,
-    '#ffad75',
-  );
-  glow(c, 0, y, 154, `rgba(255,100,24,${4 * renew * (1 - renew)})`);
-  c.restore();
 }
 
 function update(c: Context, p: number, time: number) {
@@ -272,21 +131,29 @@ function update(c: Context, p: number, time: number) {
   label(c, "hot.accept('./icons', () => render())", 0, 257, 22, orange);
 }
 
-export function story(c: Context, p: number, time: number, open: number) {
+export function story(
+  c: Context,
+  p: number,
+  time: number,
+  open: number,
+  portrait: boolean,
+) {
   // Scenes overlap for part of a viewport. All transitions are pure functions
   // of scroll position so even a jump or a reverse scroll is deterministic.
-  function draw(alpha: number, render: () => void, scale = 1) {
+  function draw(alpha: number, render: () => void) {
     if (alpha <= 0) return;
     c.save();
     c.globalAlpha = clamp(alpha);
-    c.scale(scale, scale);
     render();
     c.restore();
   }
   draw(ease(p, 3.44, 3.66) * (1 - ease(p, 4.36, 4.65)), () => calls(c, p));
-  draw(ease(p, 4.36, 4.65) * (1 - ease(p, 6.36, 6.65)), () =>
-    assets(c, p, time),
+  draw(ease(p, 4.36, 4.65) * (1 - ease(p, 5.84, 6.1)), () =>
+    diskOutput(c, p, portrait),
   );
-  draw(ease(p, 6.36, 6.65) * (1 - ease(p, 8.3, 8.64)), () => cache(c, p, time));
-  draw(ease(p, 8.3, 8.64) * open, () => update(c, p, time));
+  draw(ease(p, 5.84, 6.1) * (1 - ease(p, 6.8, 7.07)), () => cache(c, p));
+  draw(ease(p, 6.8, 7.07) * (1 - ease(p, 8.46, 8.7)), () =>
+    loaderCache(c, p, portrait),
+  );
+  draw(ease(p, 8.46, 8.7) * open, () => update(c, p, time));
 }

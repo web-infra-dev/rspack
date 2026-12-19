@@ -1,4 +1,3 @@
-import { iconPath } from './example';
 import {
   ease,
   flare,
@@ -144,20 +143,30 @@ export function passage(
   }
 
   const chase = ease(phase, -0.15, 0.4) * (1 - ease(phase, 0.85, 1.62));
-  // Let the camera catch up smoothly as the glyph lands on the first name.
+  // On the second barrel keep the name in flight as it passes through *.
   const head = point(focus, lane(1), chase);
   c.globalAlpha = visible;
   flare(c, head, 13 + 9 * chase);
-  if (chase > 0) {
-    c.translate(head[0], head[1] - chase * 54);
-    c.rotate((-turn / 480) * 0.17 * Math.sin(travel));
-    const scale = chase * (portrait ? 2.35 : 2.7);
-    c.scale(scale, scale);
-    c.translate(-12, -12);
-    glow(c, 12, 12, 38, '#ff5d004a');
-    glow(c, 12, 12, 17, '#ff6500c9');
-    c.fillStyle = '#fffad1';
-    c.fill(iconPath('Bolt'));
+  const size = index === 1 ? Math.max(chase, ease(phase, 0.38, 0.79)) : chase;
+  if (size > 0) {
+    const above = index === 1 ? ease(phase, 0.94, 1.56) : 0;
+    traveler(frame, [head[0], head[1] - size * (65 - above * 110)], size);
   }
+  c.restore();
+}
+
+export function traveler({ c, portrait }: Frame, at: Point, size: number) {
+  c.save();
+  c.translate(...at);
+  c.scale(size, size);
+  c.globalCompositeOperation = 'source-over';
+  glow(c, 0, 0, 83, '#100700f0');
+  c.font = `600 ${portrait ? 41 : 36}px "SFMono-Regular", "Liberation Mono", monospace`;
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.shadowColor = '#ff6500';
+  c.shadowBlur = 15;
+  c.fillStyle = '#fff4dc';
+  c.fillText('Bolt', 0, 0);
   c.restore();
 }

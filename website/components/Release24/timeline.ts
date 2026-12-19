@@ -20,10 +20,9 @@ export const chapters = [
   { id: 'barrel', at: launch + 5.28 },
   { id: 'ids', at: ids },
   { id: 'calls', at: storyAt(3.79) },
-  { id: 'maps', at: storyAt(5.1) },
-  { id: 'disk', at: storyAt(5.79) },
-  { id: 'cache', at: storyAt(6.66) },
-  { id: 'loader', at: storyAt(7.74) },
+  { id: 'disk', at: storyAt(5.22) },
+  { id: 'cache', at: storyAt(6.2) },
+  { id: 'loader', at: storyAt(7.91) },
   { id: 'hmr', at: storyAt(8.73) },
 ] as const;
 export type Chapter = (typeof chapters)[number]['id'];
@@ -52,12 +51,13 @@ export const stills = [
     ids,
     ids + 2.8,
     ids + 5,
-    storyStart + 2.4,
-    storyStart + 4.5,
-    storyStart + 7.5,
-    storyStart + 9.74,
-    storyStart + 12.4,
-    storyStart + 15,
+    storyAt(4.25),
+    storyAt(4.93),
+    storyAt(5.8),
+    storyAt(6.72),
+    storyAt(7.35),
+    storyAt(8.44),
+    storyAt(9.18),
     end,
   ].map(scrollAt),
   ...chapters.map(({ id, at }) => scrollAt(at) + span(id) / 2),
@@ -81,9 +81,8 @@ function bounds(id: Chapter, portrait: boolean) {
   if (id === 'tree') return portrait ? [-460, 440] : [-345, 275];
   if (id === 'barrel') return portrait ? [-146, 146] : [-213, 213];
   const half =
-    { calls: 280, maps: 245, disk: 178, cache: 260, loader: 207, hmr: 275 }[
-      id
-    ] * storyScale(portrait);
+    { calls: 280, disk: 218, cache: 260, loader: 247, hmr: 275 }[id] *
+    storyScale(portrait);
   return [-half, half];
 }
 

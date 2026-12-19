@@ -51,7 +51,7 @@ function reexport(name: Exclude<IconName, 'Bolt'>) {
 
 function Barrel({ file }: { file: (typeof barrels)[number] }) {
   return (
-    <pre>
+    <pre data-through={file.name === 'paths' || undefined}>
       <code>
         <span data-filename>{`// ${file.name}.ts`}</span>
         {file.before.map(reexport)}
@@ -95,7 +95,11 @@ export function Release24() {
       <div className="rp-doc" ref={stage} id="release-2-4">
         <div className={styles.visual}>
           <canvas aria-hidden="true" />
-          <h1 lang="en">Only parse and build the modules you use.</h1>
+          <h1 lang="en">
+            {/* Rspack logo, CC BY-NC-SA 4.0, via github.com/rstackjs/rstack-design-resources */}
+            <img src="/rspack-logo.svg" width="578" height="449" alt="" />
+            Rspack V2.4.0
+          </h1>
           <Entry />
           {barrels.map((file) => (
             <Barrel key={file.name} file={file} />

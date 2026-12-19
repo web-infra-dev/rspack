@@ -23,15 +23,10 @@ const copy: Record<Chapter, [string, string, string]> = {
     'When an imported function does not use `this`, Rspack 2.4 can drop the `(0, …)` wrapper and emit `react.useState(0)` directly.',
     '如果导入的函数不依赖 `this`，Rspack 2.4 就能去掉 `(0, …)` 这层包裹，直接生成 `react.useState(0)`。',
   ],
-  maps: [
-    'Per-asset Source Maps',
-    'The `devtool` array lets you choose a source map for each asset type. Here JavaScript keeps column mappings while CSS maps to lines.',
-    '`devtool` 现在支持数组写法，可以分别为 JavaScript 和 CSS 配置 Source Map。这里 JavaScript 保留列映射，CSS 只映射到行。',
-  ],
   disk: [
     'Native Disk Output',
-    'On native platforms, Rspack 2.4 writes files directly from Rust by default. This frees up the Node.js main thread to run loaders.',
-    '在原生平台上，Rspack 2.4 默认由 Rust 直接将产物写入磁盘，让 Node.js 主线程腾出时间运行 loader。',
+    'On native platforms, Rspack 2.4 writes to disk directly from Rust by default. One compiler can write `main.js` while another runs a synchronous loader on the Node.js main thread.',
+    '在原生平台上，Rspack 2.4 默认由 Rust 直接写盘。即使一个编译器的同步 loader 占用了 Node.js 主线程，另一个编译器也能同时写入 `main.js`。',
   ],
   cache: [
     'New Cache Backend',
@@ -40,8 +35,8 @@ const copy: Record<Chapter, [string, string, string]> = {
   ],
   loader: [
     'Loader Cache',
-    'Client and SSR builds can share loader results for the same resource. Change one loader’s `cache.version` to invalidate just its entries.',
-    '客户端和 SSR 构建可以复用同一资源的 loader 处理结果。修改单个 loader 的 `cache.version`，就能单独刷新它的缓存。',
+    'With loader caching enabled, Client and SSR can share the result of compiling `theme.less` with the same options, even when rule order differs. Changing `cache.version` on `less-loader` invalidates only its entries.',
+    '开启 loader 缓存后，客户端和 SSR 用相同选项编译 `theme.less`，即使规则顺序不同也能复用结果。修改 `less-loader` 的 `cache.version` 只会让它自己的缓存失效。',
   ],
   hmr: [
     'More Reliable HMR',

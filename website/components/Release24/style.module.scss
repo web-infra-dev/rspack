@@ -27,12 +27,19 @@
   }
   h1 {
     position: absolute;
-    top: 40%;
+    top: 50%;
     inset-inline: 5%;
     margin: 0;
     text-align: center;
     text-wrap: balance;
     transform: translateY(-50%);
+    img {
+      display: block;
+      width: min(220px, 39vw, 31dvh);
+      height: auto;
+      margin: 0 auto clamp(18px, 3.5dvh, 32px);
+      filter: drop-shadow(0 8px 22px #fc652019);
+    }
   }
   .caption {
     position: absolute;
@@ -184,6 +191,26 @@
       box-shadow: 0 0 0.18em #ff552c;
       transform-origin: left;
       transform: scaleX(var(--strike, 0));
+    }
+  }
+  // The second barrel opens around the wildcard in a single pass.
+  [data-through] {
+    [data-filename],
+    [data-line] {
+      display: inline-block;
+      transform: translateY(calc(-1.85em * var(--split)))
+        rotateX(calc(42deg * var(--split)));
+    }
+    [data-wildcard] ~ [data-export] [data-line] {
+      opacity: calc(var(--approach) * (0.64 - 0.44 * var(--split)));
+      transform: translateY(calc(12.35em - 10em * var(--approach)))
+        rotateX(calc(-42deg * var(--split)));
+    }
+    [data-line] {
+      opacity: calc(0.6 - 0.4 * var(--split));
+    }
+    [data-filename] {
+      opacity: calc(1 - 0.4 * var(--split));
     }
   }
   [data-comparison] {

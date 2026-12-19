@@ -74,7 +74,7 @@ export function animate(stage: HTMLElement) {
     c.save();
     const size = storyScale(portrait);
     c.scale(size, size);
-    story(c, phase, time, 1 - finish);
+    story(c, phase, time, 1 - finish, portrait);
     c.restore();
     if (finish > 0) {
       lid ??= circuitBoard();
