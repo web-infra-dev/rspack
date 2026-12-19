@@ -23,7 +23,8 @@ use rspack_sources::{
   CachedSource, ConcatSource, RawStringSource, ReplaceSource, Source, SourceExt,
 };
 use rspack_util::{
-  SpanExt, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str, swc::join_atom,
+  SpanExt, concat_string, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str,
+  swc::join_atom,
 };
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -2708,19 +2709,19 @@ impl ConcatenatedModule {
             } else {
               to_normal_comment(&property_access(&export_name, 0))
             };
+            let raw_name = if is_deferred {
+              let name = info.deferred_name.as_ref().expect("should have name");
+              concat_string!(name, ".a", comment).into()
+            } else {
+              let name = info.name.as_ref().expect("should have name");
+              if comment.is_empty() {
+                name.clone()
+              } else {
+                concat_string!(name, comment).into()
+              }
+            };
             Binding::Raw(RawBinding {
-              raw_name: format!(
-                "{}{}{}",
-                if is_deferred {
-                  info.deferred_name.as_ref()
-                } else {
-                  info.name.as_ref()
-                }
-                .expect("should have name"),
-                if is_deferred { ".a" } else { "" },
-                comment
-              )
-              .into(),
+              raw_name,
               ids: used_name,
               info_id,
             })
