@@ -12,7 +12,7 @@ use super::{
   JsLoaderRspackPlugin, JsLoaderRspackPluginInner, JsLoaderRunRequest, JsLoaderRunResult,
   JsLoaderRunState, context::SerializedLoaderData,
 };
-use crate::js_tasks::{JsTask, LoaderTask, dispatcher_for_owner};
+use crate::js_tasks::{JsTask, dispatcher_for_owner};
 
 impl JsLoaderRspackPlugin {
   async fn update_loaders_without_pitch(&self, list: Vec<String>) {
@@ -115,7 +115,7 @@ pub(crate) async fn loader_yield(
     mut state,
     mut effects,
   } = if is_parallel {
-    let (task, reply) = LoaderTask::try_from_loader_context(
+    let (task, reply) = JsTask::try_from_loader_context(
       loader_context,
       execution_span,
       self.compiler_thread_id,
@@ -123,7 +123,7 @@ pub(crate) async fn loader_yield(
     )?;
     let dispatcher = dispatcher_for_owner(self.compiler_thread_id)
       .ok_or_else(|| error!("No parallel loader workers are available"))?;
-    dispatcher.dispatch_worker(JsTask::Loader(task));
+    dispatcher.dispatch_worker(task);
     reply
       .await
       .map_err(|_| error!("Parallel loader task was cancelled"))??

@@ -11,6 +11,7 @@ use rspack_loader_runner::{LoaderMetadata, State as LoaderState};
 use rspack_napi::ThreadsafeOneShotRef;
 use rspack_tasks::within_compiler_context;
 use rustc_hash::FxHashMap as HashMap;
+use tokio::sync::oneshot;
 
 use crate::{
   compilation::JsExecuteModuleResult,
@@ -192,6 +193,7 @@ pub(crate) struct WorkerLoaderContextData {
   pub compilation_id: CompilationId,
   pub compiler_thread_id: u32,
   pub options_serialized: Option<Arc<[u8]>>,
+  pub result: Option<oneshot::Sender<rspack_error::Result<JsLoaderRunResult>>>,
 }
 
 #[napi]
@@ -227,6 +229,12 @@ impl JsLoaderContext {
       worker: Some(worker),
       loader_metadata,
     }
+  }
+
+  pub(crate) fn take_worker_result(
+    &mut self,
+  ) -> Option<oneshot::Sender<rspack_error::Result<JsLoaderRunResult>>> {
+    self.worker.as_mut().and_then(|worker| worker.result.take())
   }
 }
 
