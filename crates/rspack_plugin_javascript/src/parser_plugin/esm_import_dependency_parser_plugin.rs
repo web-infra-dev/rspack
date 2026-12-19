@@ -97,8 +97,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let import_span = import_decl.span(ast);
     let resource_identifier =
       create_resource_identifier_for_esm_dependency(source, phase, attributes.as_ref());
+    let request = Atom::from(source);
+    if !import_decl.specifiers(ast).is_empty() {
+      parser.last_import_source = Some(request.clone());
+    }
     let dependency = ESMImportSideEffectDependency::new(
-      source.into(),
+      request,
       parser.last_esm_import_order,
       import_span.into(),
       DependencyType::EsmImport,

@@ -538,6 +538,8 @@ pub struct JavascriptParser<'parser> {
   /// Resource identifier built for the import declaration currently being
   /// visited, shared by its side effect dependency and all specifier dependencies.
   pub(crate) last_import_resource_identifier: Option<(NodeId, ResourceIdentifier)>,
+  /// Request from the import hook, consumed by the specifier walk for the same declaration.
+  pub(crate) last_import_source: Option<Atom>,
   pub(crate) inner_graph: InnerGraphState,
   pub(crate) side_effects_item: Option<SideEffectsBailoutItemWithSpan>,
   pub(crate) is_renaming: Option<Atom>,
@@ -695,6 +697,7 @@ impl<'parser> JavascriptParser<'parser> {
     Self {
       last_esm_import_order: 0,
       last_import_resource_identifier: None,
+      last_import_source: None,
       ast,
       synthetic_asts: Vec::new(),
       active_synthetic_ast: None,
