@@ -1,0 +1,204 @@
+:global(html):has(.tour) {
+  scrollbar-width: none;
+  background: #050505;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.tour {
+  background: #050505;
+  color: #f9f7f4;
+  isolation: isolate;
+  > div {
+    position: sticky;
+    top: 0;
+    height: 100dvh;
+    overflow: hidden;
+    background: #050505;
+  }
+  canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  h1 {
+    position: absolute;
+    top: 40%;
+    inset-inline: 5%;
+    margin: 0;
+    text-align: center;
+    text-wrap: balance;
+    transform: translateY(-50%);
+  }
+  .compact {
+    position: absolute;
+    visibility: hidden;
+    top: 50%;
+    inset-inline: 5%;
+    text-align: center;
+    h2 {
+      margin: 0;
+      &::before {
+        display: none;
+      }
+    }
+    p {
+      max-width: 40rem;
+      margin: 0.5rem auto 0;
+      color: #dbd6d2;
+      text-wrap: balance;
+      word-break: keep-all;
+    }
+    code {
+      padding: 0;
+      border: none;
+      background: none;
+      white-space: nowrap;
+      color: #f8eee6;
+      &:last-of-type {
+        color: #ff9956;
+      }
+    }
+  }
+  pre,
+  pre code {
+    padding: 0;
+    margin: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font:
+      500 min(3.6vw, 6.15vh)/1.68 ui-monospace,
+      'SFMono-Regular',
+      'Cascadia Code',
+      Consolas,
+      'Liberation Mono',
+      monospace;
+    letter-spacing: -0.035em;
+    font-variant-ligatures: none;
+    white-space: pre;
+    overflow: visible;
+    text-align: left;
+    tab-size: 2;
+    -webkit-font-smoothing: antialiased;
+  }
+  pre {
+    position: absolute;
+    width: max-content;
+    max-width: none;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    transform-style: preserve-3d;
+    visibility: hidden;
+  }
+  pre code {
+    font: inherit;
+    letter-spacing: inherit;
+    display: block;
+    transform-style: preserve-3d;
+  }
+  [data-binding] {
+    display: inline-block;
+    position: relative;
+    width: 100%;
+    vertical-align: top;
+    [data-bolt] {
+      color: rgb(
+        255 calc(115 + 96 * var(--hit, 0)) calc(37 + 130 * var(--hit, 0))
+      );
+      text-shadow: 0 0 0.6em rgb(255 95 8 / var(--hit, 0));
+    }
+  }
+  [data-import] {
+    color: rgb(
+      calc(231 + 24 * var(--enter, 0)) calc(182 + 43 * var(--enter, 0))
+        calc(144 + 40 * var(--enter, 0))
+    );
+    text-shadow: 0 0 0.5em rgb(255 126 43 / var(--enter, 0));
+  }
+  b,
+  i,
+  em,
+  strong {
+    font: inherit;
+    color: #ff8747;
+  }
+  em {
+    color: #ffcf9e;
+  }
+  i {
+    color: #e7b690;
+  }
+  strong,
+  [data-path] {
+    color: #ff7325;
+  }
+  [data-star],
+  [data-path],
+  [data-read] {
+    text-shadow: 0 0 0.55em rgb(255 92 8 / var(--light, 0));
+  }
+  [data-path] {
+    color: rgb(
+      255 calc(115 + 120 * var(--light, 0)) calc(37 + 164 * var(--light, 0))
+    );
+  }
+  [data-line] {
+    opacity: calc(0.64 + 0.36 * var(--check, 0) - 0.32 * var(--reject, 0));
+  }
+  [data-name] {
+    position: relative;
+    color: rgb(
+      255 calc(249 - 36 * var(--check, 0)) calc(244 - 100 * var(--check, 0))
+    );
+    text-shadow: 0 0 0.5em rgb(255 131 40 / var(--check, 0));
+    &::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: -0.08em;
+      right: -0.08em;
+      height: 0.07em;
+      background: #ff7254;
+      box-shadow: 0 0 0.18em #ff552c;
+      transform-origin: left;
+      transform: scaleX(var(--strike, 0));
+    }
+  }
+  [data-comparison] {
+    position: absolute;
+    right: 0;
+    top: 0;
+    font-size: 0.9em;
+    line-height: 1.86;
+    pointer-events: none;
+    user-select: none;
+    opacity: var(--check, 0);
+    &::before {
+      content: attr(data-comparison) ' !== ';
+      color: #ffb197;
+    }
+    &::after {
+      content: "'Bolt'";
+      color: #ff963e;
+      text-shadow: 0 0 0.45em #ff6617a8;
+    }
+  }
+  [data-wildcard] {
+    opacity: calc(0.54 + 0.46 * var(--light, 0));
+  }
+  [data-filename] {
+    color: #ffaf73;
+    opacity: calc(1 - 0.5 * var(--light, 0));
+  }
+
+  @media (max-aspect-ratio: 1/1) {
+    pre {
+      font-size: min(4.46vw, 2.71dvh);
+    }
+  }
+}
