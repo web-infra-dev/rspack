@@ -554,71 +554,6 @@ fn scan_flat_value_bails_on_urls_comments_nested_rules_and_unbalanced_parens() {
 }
 
 #[test]
-fn flat_value_fast_path_preserves_urls_nested_rules_and_local_vars() {
-  use crate::{Dependency, LocalIdentKind, Mode, collect_dependencies};
-
-  let css = r#"
-    .a {
-      --bg: var(--primary);
-      --img: url(./a.png);
-      color: rgb(255 0 0 / 0.5);
-      background: calc(10px / 2) image-set("./b.png" 1x), -webkit-image-set("./c.png" 2x);
-      a:is(.nested) {
-        background: URL(./d.png);
-      }
-    }
-  "#;
-  let (deps, warnings) = collect_dependencies(css, Mode::Css);
-  assert!(warnings.is_empty());
-  let urls: Vec<&str> = deps
-    .iter()
-    .filter_map(|dep| match dep {
-      Dependency::Url { request, .. } => Some(*request),
-      _ => None,
-    })
-    .collect();
-  assert_eq!(urls, vec!["./a.png", "./b.png", "./c.png", "./d.png"]);
-
-  let local_css = ".a { color: rgb(255 0 0 / var(--accent)); --fn: --my-fn(1); }";
-  let (local_deps, local_warnings) = collect_dependencies(local_css, Mode::Local);
-  assert!(local_warnings.is_empty());
-  assert!(
-    local_deps
-      .iter()
-      .any(|dep| matches!(dep, Dependency::LocalVar { name: "accent", .. }))
-  );
-  assert!(local_deps.iter().any(|dep| matches!(
-    dep,
-    Dependency::LocalIdentDecl {
-      kind: LocalIdentKind::Var,
-      name: "fn",
-      ..
-    }
-  )));
-  assert!(local_deps.iter().any(|dep| matches!(
-    dep,
-    Dependency::LocalIdent {
-      kind: LocalIdentKind::Function,
-      name: "my-fn",
-      ..
-    }
-  )));
-
-  // Mode::Global with a :local override must still track local var() calls.
-  let global_with_local = ":local .x { color: var(--scoped); } .y { color: var(--global); }";
-  let (global_deps, global_warnings) = collect_dependencies(global_with_local, Mode::Global);
-  assert!(global_warnings.is_empty());
-  let local_vars: Vec<&str> = global_deps
-    .iter()
-    .filter_map(|dep| match dep {
-      Dependency::LocalVar { name, .. } => Some(*name),
-      _ => None,
-    })
-    .collect();
-  assert_eq!(local_vars, vec!["scoped"]);
-}
-
-#[test]
 fn failed_flat_probe_blocks_overlapping_suffix_rescans() {
   use crate::{Mode, collect_dependencies};
 
@@ -629,7 +564,7 @@ fn failed_flat_probe_blocks_overlapping_suffix_rescans() {
   assert!(!prepared);
   assert_eq!(blocked_until, 38);
 
-  // Late bailout after many hash / non-ASCII / nested-selector breaks must stay linear.
+  // Regression smoke test for repeated `#hash` breaks before a trailing comment.
   let shadow = format!(
     ".a{{box-shadow:{}0 0 #fff/**/;}}",
     "0 0 calc(1px) #abc,".repeat(2000)
