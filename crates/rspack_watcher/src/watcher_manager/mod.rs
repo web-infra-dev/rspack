@@ -261,6 +261,7 @@ impl WatcherManager {
     }
   }
 
+  #[inline(never)]
   pub(crate) fn ensure_scope(&self, dir: &InternedPath) -> ScopeId {
     let mut chain = Vec::new();
     let mut visited = InternedPathSet::default();
@@ -274,7 +275,7 @@ impl WatcherManager {
       let Some((scope, parent_context)) = self
         .directories
         .get(&path)
-        .map(|dw| (dw.scope, dw.parent_context.clone()))
+        .map(|dw| (dw.scope(), dw.parent_context.clone()))
       else {
         break;
       };
@@ -291,9 +292,9 @@ impl WatcherManager {
     let sid = found.unwrap_or_else(|| self.symlink_scopes.create_scope());
     for path in chain {
       if let Some(mut dw) = self.directories.get_mut(&path)
-        && dw.scope.is_none()
+        && dw.scope().is_none()
       {
-        dw.scope = Some(sid);
+        dw.set_scope(sid);
       }
     }
     sid
@@ -304,10 +305,7 @@ impl WatcherManager {
     if self.follow_symlinks {
       for entry in self.directories.iter() {
         let dw = entry.value();
-        if dw.nested_watching
-          && dw.exists_on_disk
-          && (dw.has_symlink_parent() || dw.real_chain.is_some())
-        {
+        if dw.nested_watching && dw.exists_on_disk && dw.has_external_symlink_context() {
           dirs.insert(entry.key().clone());
         }
       }
@@ -409,6 +407,7 @@ impl WatcherManager {
 
   // Walk `parent_context` and `symlink_parents` without path-length heuristics
   // (Windows `InternedPath` can keep `.\` spellings); track visited nodes to break cycles.
+  #[inline(never)]
   pub(crate) fn min_ancestor_dir_start_time(&self, norm: &InternedPath) -> Option<u64> {
     let mut min_start = None::<u64>;
     let mut current = Some(norm.clone());
@@ -430,10 +429,12 @@ impl WatcherManager {
         min_start = Some(min_start.map_or(st, |prev| prev.min(st)));
       }
       let next_parent = dw.parent_context.clone();
-      if !dw.symlink_parents.is_empty() {
+      if let Some(symlinks) = &dw.dir_symlinks
+        && !symlinks.symlink_parents.is_empty()
+      {
         visited.get_or_insert_default().insert(dir);
         let stack = extra.get_or_insert_with(Vec::new);
-        for sp in &dw.symlink_parents {
+        for sp in &symlinks.symlink_parents {
           if !visited.as_ref().is_some_and(|v| v.contains(sp)) {
             stack.push(sp.clone());
           }

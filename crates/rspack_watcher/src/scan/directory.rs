@@ -249,7 +249,7 @@ fn apply_scanned_entries(
   events: &mut EventBatch,
 ) -> ScanApplyDiff {
   let mut diff = ScanApplyDiff {
-    scope: dw.scope,
+    scope: dw.scope(),
     ..Default::default()
   };
   let mut seen_paths = InternedPathSet::default();
@@ -287,30 +287,15 @@ fn apply_scanned_entries(
           continue;
         }
         if entry.is_symlink {
-          dw.record_dir_symlink_entry(subdir_norm.clone());
-          if let Some(real_path) = entry.dir_link_real_path.map(|p| normalize_dir_path(&p)) {
-            if let Some(old_real) = dw.followed_dir_symlinks.get(&subdir_norm).cloned()
-              && old_real != real_path
-            {
-              dw.followed_dir_symlinks.remove(&subdir_norm);
-              diff
-                .released_followed_symlinks
-                .push((subdir_norm.clone(), old_real));
-            }
-            if added || initial || !dw.followed_dir_symlinks.contains_key(&subdir_norm) {
-              diff.discovered_child_dirs.push(DiscoveredChildDir {
-                entry_path: subdir_norm,
-                followed_real_path: Some(real_path),
-                mtime,
-              });
-            }
-          } else if let Some(old_real) = dw.followed_dir_symlinks.remove(&subdir_norm) {
-            diff
-              .released_followed_symlinks
-              .push((subdir_norm, old_real));
-          } else {
-            diff.forgotten_waiting_symlinks.push(subdir_norm);
-          }
+          apply_scanned_dir_symlink(
+            dw,
+            subdir_norm,
+            entry.dir_link_real_path,
+            mtime,
+            added,
+            initial,
+            &mut diff,
+          );
         } else if added || initial {
           diff.discovered_child_dirs.push(DiscoveredChildDir {
             entry_path: subdir_norm,
@@ -339,14 +324,12 @@ fn apply_scanned_entries(
     }
   }
 
-  let stale_files: Vec<_> = dw
-    .files
-    .iter()
-    .filter(|(path, rec)| {
-      rec.time.is_some() && !seen_paths.contains(*path) && !dw.scan().is_live_updated(path)
-    })
-    .map(|(path, _)| path.clone())
-    .collect();
+  let mut stale_files = Vec::new();
+  for (path, rec) in &dw.files {
+    if rec.time.is_some() && !seen_paths.contains(path) && !dw.scan().is_live_updated(path) {
+      stale_files.push(path.clone());
+    }
+  }
   for stale in stale_files {
     let had_sub = dw.entry_subscribers().has_file_or_missing(&stale);
     dw.set_missing(&stale, initial);
@@ -357,16 +340,16 @@ fn apply_scanned_entries(
     }
   }
 
-  let stale_dirs: Vec<_> = dw
-    .directories
-    .iter()
-    .filter(|dir_path| !seen_paths.contains(*dir_path) && !dw.scan().is_live_updated(dir_path))
-    .cloned()
-    .collect();
+  let mut stale_dirs = Vec::new();
+  for dir_path in &dw.directories {
+    if !seen_paths.contains(dir_path) && !dw.scan().is_live_updated(dir_path) {
+      stale_dirs.push(dir_path.clone());
+    }
+  }
   for stale_dir in stale_dirs {
     let had_sub = dw.entry_subscribers().has_file_or_missing(&stale_dir);
     let was_symlink = dw.is_dir_symlink_entry(&stale_dir);
-    let old_followed = dw.followed_dir_symlinks.get(&stale_dir).cloned();
+    let old_followed = dw.followed_dir_symlink(&stale_dir);
     dw.set_missing(&stale_dir, initial);
     if let Some(old_real) = old_followed {
       diff
@@ -408,7 +391,7 @@ fn attach_discovered_children(
   let parent_is_external = manager
     .directories
     .get(dir)
-    .is_some_and(|dw| dw.real_chain.is_some() || dw.has_symlink_parent());
+    .is_some_and(|dw| dw.has_external_symlink_context());
 
   for child in child_dirs {
     let child_entry = child.entry_path;
@@ -609,34 +592,26 @@ pub(super) fn apply_scan_completed(
         )
       };
 
-      let had_symlink_releases = !diff.released_followed_symlinks.is_empty();
       for stale_dir in diff.removed_real_subdirs {
         manager.handle_directory_removed(&stale_dir);
       }
       for replaced_dir in diff.replaced_real_subdirs {
         manager.handle_directory_not_dir(&replaced_dir);
       }
-      for waiting_entry in diff.forgotten_waiting_symlinks {
-        manager.forget_waiting_entry(diff.scope, &dir, &waiting_entry);
-      }
-      let mut handover_scans = Vec::new();
-      for (entry, real) in diff.released_followed_symlinks {
-        if let Some(attach) = manager.release_followed_dir_symlink(diff.scope, &dir, &entry, &real)
-        {
-          events.extend(attach.attach_events);
-          if attach.needs_scan {
-            handover_scans.push(PendingScan {
-              dir: attach.target_dir,
-              ancestry: ScanAncestry::empty(),
-              initial: attach.initial,
-              is_external_watch: true,
-            });
-          }
-        }
-      }
-      if had_symlink_releases {
-        manager.run_cycle_gc_if_needed();
-      }
+      let handover_scans = if !diff.forgotten_waiting_symlinks.is_empty()
+        || !diff.released_followed_symlinks.is_empty()
+      {
+        finalize_scan_symlink_changes(
+          manager,
+          &dir,
+          diff.scope,
+          diff.forgotten_waiting_symlinks,
+          diff.released_followed_symlinks,
+          &mut events,
+        )
+      } else {
+        Vec::new()
+      };
 
       if manager.follow_symlinks
         && let Some(hook) = watch_hook
@@ -685,4 +660,73 @@ pub(super) fn apply_scan_completed(
       })
     }
   }
+}
+
+#[inline(never)]
+fn apply_scanned_dir_symlink(
+  dw: &mut DirectoryWatcher,
+  subdir_norm: InternedPath,
+  dir_link_real_path: Option<InternedPath>,
+  mtime: Option<SystemTime>,
+  added: bool,
+  initial: bool,
+  diff: &mut ScanApplyDiff,
+) {
+  dw.record_dir_symlink_entry(subdir_norm.clone());
+  if let Some(real_path) = dir_link_real_path.map(|p| normalize_dir_path(&p)) {
+    if let Some(old_real) = dw.followed_dir_symlink(&subdir_norm)
+      && old_real != real_path
+    {
+      dw.remove_followed_dir_symlink(&subdir_norm);
+      diff
+        .released_followed_symlinks
+        .push((subdir_norm.clone(), old_real));
+    }
+    if added || initial || !dw.has_followed_dir_symlink(&subdir_norm) {
+      diff.discovered_child_dirs.push(DiscoveredChildDir {
+        entry_path: subdir_norm,
+        followed_real_path: Some(real_path),
+        mtime,
+      });
+    }
+  } else if let Some(old_real) = dw.remove_followed_dir_symlink(&subdir_norm) {
+    diff
+      .released_followed_symlinks
+      .push((subdir_norm, old_real));
+  } else {
+    diff.forgotten_waiting_symlinks.push(subdir_norm);
+  }
+}
+
+#[inline(never)]
+fn finalize_scan_symlink_changes(
+  manager: &WatcherManager,
+  dir: &InternedPath,
+  scope: Option<ScopeId>,
+  forgotten_waiting_symlinks: Vec<InternedPath>,
+  released_followed_symlinks: Vec<(InternedPath, InternedPath)>,
+  events: &mut EventBatch,
+) -> Vec<PendingScan> {
+  let had_symlink_releases = !released_followed_symlinks.is_empty();
+  for waiting_entry in forgotten_waiting_symlinks {
+    manager.forget_waiting_entry(scope, dir, &waiting_entry);
+  }
+  let mut handover_scans = Vec::new();
+  for (entry, real) in released_followed_symlinks {
+    if let Some(attach) = manager.release_followed_dir_symlink(scope, dir, &entry, &real) {
+      events.extend(attach.attach_events);
+      if attach.needs_scan {
+        handover_scans.push(PendingScan {
+          dir: attach.target_dir,
+          ancestry: ScanAncestry::empty(),
+          initial: attach.initial,
+          is_external_watch: true,
+        });
+      }
+    }
+  }
+  if had_symlink_releases {
+    manager.run_cycle_gc_if_needed();
+  }
+  handover_scans
 }

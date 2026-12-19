@@ -117,11 +117,15 @@ impl DirectoryWatcher {
     !matches!(self.remove_subdir_classified(norm), RemovedSubdir::None)
   }
 
+  #[inline(never)]
   pub(crate) fn remove_subdir_classified(&mut self, norm: &InternedPath) -> RemovedSubdir {
     let was_dir = self.directories.remove(norm);
     self.directory_safe_times.remove(norm);
-    let was_symlink_entry = self.dir_symlink_entries.remove(norm);
-    let followed = self.followed_dir_symlinks.remove(norm);
+    let was_symlink_entry = self
+      .dir_symlinks
+      .as_mut()
+      .is_some_and(|symlinks| symlinks.dir_symlink_entries.remove(norm));
+    let followed = self.remove_followed_dir_symlink(norm);
     if !was_dir && !was_symlink_entry && followed.is_none() {
       return RemovedSubdir::None;
     }
@@ -239,20 +243,28 @@ impl DirectoryWatcher {
     self.last_watch_event = 0;
     self.observed_dir_time = None;
     self.directory_safe_times.clear();
-    self.dir_symlink_entries.clear();
-    self.followed_dir_symlinks.clear();
+    if let Some(symlinks) = &mut self.dir_symlinks {
+      symlinks.dir_symlink_entries.clear();
+      symlinks.followed_dir_symlinks.clear();
+    }
     self.context_files.clear();
     self.clear_removal_history();
   }
 
+  #[inline(never)]
   fn clear_snapshot_for_removal(&mut self) -> RemovedDirChildren {
-    let symlinks = std::mem::take(&mut self.dir_symlink_entries);
+    let scope = self.scope();
     let followed_symlinks = self.take_followed_dir_symlinks();
-    let real_subdirs: Vec<_> = self
-      .directories
-      .drain()
-      .filter(|dir| !symlinks.contains(dir))
-      .collect();
+    let symlinks = self
+      .dir_symlinks
+      .as_mut()
+      .map_or_default(|s| std::mem::take(&mut s.dir_symlink_entries));
+    let mut real_subdirs = Vec::new();
+    for dir in self.directories.drain() {
+      if !symlinks.contains(&dir) {
+        real_subdirs.push(dir);
+      }
+    }
     self.files.retain(|_, record| {
       record.clear_present();
       !record.is_empty()
@@ -261,7 +273,7 @@ impl DirectoryWatcher {
     RemovedDirChildren {
       real_subdirs,
       followed_symlinks,
-      scope: self.scope,
+      scope,
     }
   }
 
@@ -286,13 +298,15 @@ impl DirectoryWatcher {
     removed
   }
 
+  #[inline(never)]
   pub(crate) fn nested_child_dirs(&self) -> Vec<InternedPath> {
-    self
-      .directories
-      .iter()
-      .filter(|dir| !self.dir_symlink_entries.contains(*dir))
-      .cloned()
-      .collect()
+    let mut out = Vec::with_capacity(self.directories.len());
+    for dir in &self.directories {
+      if !self.is_dir_symlink_entry(dir) {
+        out.push(dir.clone());
+      }
+    }
+    out
   }
 
   pub(crate) fn nested_attach_plan(
@@ -317,8 +331,7 @@ impl DirectoryWatcher {
     self.files.clear();
     self.directories.clear();
     self.clear_common_snapshot_state();
-    self.scope = None;
-    self.real_chain = None;
+    self.dir_symlinks = None;
     self.scan.cancel();
     self.scan.clear_initial_removed();
     Some(UnownedReset {

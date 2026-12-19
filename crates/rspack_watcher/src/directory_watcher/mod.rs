@@ -14,14 +14,23 @@ use crate::{
   time::{FileRecord, FileTime},
 };
 
+/// Symlink-specific per-directory state, heap-allocated lazily only when a
+/// directory watcher actually participates in directory symlink tracking.
+#[derive(Default)]
+pub(crate) struct DirSymlinkState {
+  pub(crate) dir_symlink_entries: InternedPathSet,
+  pub(crate) followed_dir_symlinks: Vec<(InternedPath, InternedPath)>,
+  pub(crate) symlink_parents: InternedPathSet,
+  pub(crate) scope: Option<ScopeId>,
+  pub(crate) real_chain: Option<RealChain>,
+}
+
 /// Single-directory autonomous watcher state owning direct child file records,
 /// direct child directory links, own directory subscribers, and direct child entry subscribers.
 pub struct DirectoryWatcher {
   pub path: InternedPath,
   pub(crate) files: InternedPathMap<FileRecord>,
   pub directories: InternedPathSet,
-  pub(crate) dir_symlink_entries: InternedPathSet,
-  pub(crate) followed_dir_symlinks: InternedPathMap<InternedPath>,
   pub directory_safe_times: InternedPathMap<u64>,
   pub removed_times: InternedPathMap<u64>,
   removed_evicted_until: u64,
@@ -34,9 +43,7 @@ pub struct DirectoryWatcher {
   pub(crate) links: Option<Box<crate::context_links::DirectoryLinks>>,
   pub context_files: InternedPathSet,
   pub parent_context: Option<InternedPath>,
-  pub(crate) symlink_parents: InternedPathSet,
-  pub(crate) scope: Option<ScopeId>,
-  pub(crate) real_chain: Option<RealChain>,
+  pub(crate) dir_symlinks: Option<Box<DirSymlinkState>>,
   /// Direct child directories that asked this watcher to observe them
   /// (either absent child contexts waiting to appear or explicit directory symlinks).
   parent_watch_targets: InternedPathSet,
@@ -53,8 +60,6 @@ impl DirectoryWatcher {
       path,
       files: Default::default(),
       directories: Default::default(),
-      dir_symlink_entries: Default::default(),
-      followed_dir_symlinks: Default::default(),
       directory_safe_times: Default::default(),
       removed_times: Default::default(),
       removed_evicted_until: 0,
@@ -66,9 +71,7 @@ impl DirectoryWatcher {
       links: None,
       context_files: Default::default(),
       parent_context: None,
-      symlink_parents: Default::default(),
-      scope: None,
-      real_chain: None,
+      dir_symlinks: None,
       parent_watch_targets: Default::default(),
       watching_parent: false,
       scan: ScanState::new(),
@@ -112,9 +115,7 @@ impl DirectoryWatcher {
   }
 
   pub(crate) fn is_active_directory(&self) -> bool {
-    self.has_explicit_directory_sub()
-      || self.parent_context.is_some()
-      || !self.symlink_parents.is_empty()
+    self.has_explicit_directory_sub() || self.parent_context.is_some() || self.has_symlink_parent()
   }
 
   pub(crate) fn has_any_subscriber(&self) -> bool {
@@ -124,7 +125,7 @@ impl DirectoryWatcher {
   pub(crate) fn has_any_owner(&self) -> bool {
     self.has_any_subscriber()
       || self.parent_context.is_some()
-      || !self.symlink_parents.is_empty()
+      || self.has_symlink_parent()
       || !self.parent_watch_targets.is_empty()
   }
 
@@ -159,26 +160,123 @@ impl DirectoryWatcher {
     self.parent_context = None;
   }
 
+  #[inline(never)]
+  fn dir_symlinks_mut(&mut self) -> &mut DirSymlinkState {
+    self.dir_symlinks.get_or_insert_with(Default::default)
+  }
+
+  pub(crate) fn scope(&self) -> Option<ScopeId> {
+    self.dir_symlinks.as_ref().and_then(|s| s.scope)
+  }
+
+  pub(crate) fn set_scope(&mut self, id: ScopeId) {
+    self.dir_symlinks_mut().scope = Some(id);
+  }
+
+  pub(crate) fn real_chain(&self) -> Option<&RealChain> {
+    self
+      .dir_symlinks
+      .as_ref()
+      .and_then(|s| s.real_chain.as_ref())
+  }
+
+  pub(crate) fn set_real_chain(&mut self, chain: RealChain) {
+    self.dir_symlinks_mut().real_chain = Some(chain);
+  }
+
+  pub(crate) fn has_external_symlink_context(&self) -> bool {
+    self
+      .dir_symlinks
+      .as_ref()
+      .is_some_and(|s| s.real_chain.is_some() || !s.symlink_parents.is_empty())
+  }
+
   pub(crate) fn attach_symlink_parent(&mut self, parent: InternedPath) -> bool {
-    self.symlink_parents.insert(parent);
+    self.dir_symlinks_mut().symlink_parents.insert(parent);
     self.exists_on_disk = true;
     self.set_nested_watching(true)
   }
 
   pub(crate) fn remove_symlink_parent(&mut self, parent: &InternedPath) {
-    self.symlink_parents.remove(parent);
+    if let Some(symlinks) = &mut self.dir_symlinks {
+      symlinks.symlink_parents.remove(parent);
+    }
   }
 
   pub(crate) fn has_symlink_parent(&self) -> bool {
-    !self.symlink_parents.is_empty()
+    self
+      .dir_symlinks
+      .as_ref()
+      .is_some_and(|s| !s.symlink_parents.is_empty())
   }
 
   pub(crate) fn record_dir_symlink_entry(&mut self, entry: InternedPath) {
-    self.dir_symlink_entries.insert(entry);
+    self.dir_symlinks_mut().dir_symlink_entries.insert(entry);
   }
 
   pub(crate) fn is_dir_symlink_entry(&self, entry: &InternedPath) -> bool {
-    self.dir_symlink_entries.contains(entry)
+    self
+      .dir_symlinks
+      .as_ref()
+      .is_some_and(|s| s.dir_symlink_entries.contains(entry))
+  }
+
+  pub(crate) fn followed_dir_symlink(&self, entry: &InternedPath) -> Option<InternedPath> {
+    self.dir_symlinks.as_ref().and_then(|s| {
+      s.followed_dir_symlinks
+        .iter()
+        .find(|(e, _)| e == entry)
+        .map(|(_, real)| real.clone())
+    })
+  }
+
+  pub(crate) fn has_followed_dir_symlink(&self, entry: &InternedPath) -> bool {
+    self
+      .dir_symlinks
+      .as_ref()
+      .is_some_and(|s| s.followed_dir_symlinks.iter().any(|(e, _)| e == entry))
+  }
+
+  pub(crate) fn remove_followed_dir_symlink(
+    &mut self,
+    entry: &InternedPath,
+  ) -> Option<InternedPath> {
+    let symlinks = self.dir_symlinks.as_mut()?;
+    let idx = symlinks
+      .followed_dir_symlinks
+      .iter()
+      .position(|(e, _)| e == entry)?;
+    Some(symlinks.followed_dir_symlinks.swap_remove(idx).1)
+  }
+
+  pub(crate) fn has_followed_target(&self, target: &InternedPath) -> bool {
+    self.dir_symlinks.as_ref().is_some_and(|s| {
+      s.followed_dir_symlinks
+        .iter()
+        .any(|(_, real)| real == target)
+    })
+  }
+
+  pub(crate) fn extend_followed_targets(&self, out: &mut Vec<InternedPath>) {
+    if let Some(symlinks) = &self.dir_symlinks {
+      for (_, real) in &symlinks.followed_dir_symlinks {
+        out.push(real.clone());
+      }
+    }
+  }
+
+  pub(crate) fn extend_followed_entries(&self, out: &mut Vec<(InternedPath, InternedPath)>) {
+    if let Some(symlinks) = &self.dir_symlinks {
+      out.extend(symlinks.followed_dir_symlinks.iter().cloned());
+    }
+  }
+
+  pub(crate) fn extend_symlink_parents(&self, out: &mut Vec<InternedPath>) {
+    if let Some(symlinks) = &self.dir_symlinks {
+      for parent in &symlinks.symlink_parents {
+        out.push(parent.clone());
+      }
+    }
   }
 
   pub(crate) fn set_followed_dir_symlink(
@@ -186,12 +284,27 @@ impl DirectoryWatcher {
     entry: InternedPath,
     real: InternedPath,
   ) -> Option<InternedPath> {
-    self.dir_symlink_entries.insert(entry.clone());
-    self.followed_dir_symlinks.insert(entry, real)
+    let symlinks = self.dir_symlinks_mut();
+    symlinks.dir_symlink_entries.insert(entry.clone());
+    if let Some((_, existing_real)) = symlinks
+      .followed_dir_symlinks
+      .iter_mut()
+      .find(|(e, _)| *e == entry)
+    {
+      return Some(std::mem::replace(existing_real, real));
+    }
+    symlinks.followed_dir_symlinks.push((entry, real));
+    None
   }
 
+  #[inline(never)]
   pub(crate) fn take_followed_dir_symlinks(&mut self) -> Vec<(InternedPath, InternedPath)> {
-    self.followed_dir_symlinks.drain().collect()
+    self
+      .dir_symlinks
+      .as_mut()
+      .map_or_else(Vec::new, |symlinks| {
+        std::mem::take(&mut symlinks.followed_dir_symlinks)
+      })
   }
 
   pub(crate) fn mark_exists_on_disk(&mut self, exists: bool) {

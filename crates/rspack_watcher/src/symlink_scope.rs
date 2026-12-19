@@ -1,10 +1,7 @@
-use std::{
-  collections::VecDeque,
-  sync::{Arc, RwLock},
-};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap, InternedPathSet};
-use rspack_util::fx_hash::{FxHashMap, FxHashSet};
+use rspack_paths::{AssertUtf8, InternedPath};
+use rspack_util::fx_hash::FxHashMap;
 
 use crate::{
   link_resolver::strip_windows_verbatim,
@@ -20,102 +17,181 @@ pub(crate) enum ClaimOutcome {
   Waiting,
 }
 
+struct ScopeTarget {
+  real_path: InternedPath,
+  owner: Option<(InternedPath, InternedPath)>,
+  waiting: Vec<(InternedPath, InternedPath)>,
+}
+
+impl ScopeTarget {
+  fn is_empty(&self) -> bool {
+    self.owner.is_none() && self.waiting.is_empty()
+  }
+}
+
+#[inline(never)]
+fn remove_waiting_matches(
+  queue: &mut Vec<(InternedPath, InternedPath)>,
+  dir: &InternedPath,
+  entry: Option<&InternedPath>,
+) {
+  let mut i = 0;
+  while i < queue.len() {
+    let matched = queue[i].0 == *dir && entry.is_none_or(|e| queue[i].1 == *e);
+    if matched {
+      queue.remove(i);
+    } else {
+      i += 1;
+    }
+  }
+}
+
 /// Tracks which symlink owns each followed external directory target within a
 /// context tree, matching Watchpack's `SymlinkScope` deduplication and handover.
 #[derive(Default)]
 pub(crate) struct SymlinkScope {
-  owners: InternedPathMap<(InternedPath, InternedPath)>,
-  waiting: InternedPathMap<Vec<(InternedPath, InternedPath)>>,
+  targets: Vec<ScopeTarget>,
 }
 
 impl SymlinkScope {
   pub(crate) fn is_empty(&self) -> bool {
-    self.owners.is_empty() && self.waiting.is_empty()
+    self.targets.is_empty()
   }
 
+  fn find_idx(&self, real_path: &InternedPath) -> Option<usize> {
+    self.targets.iter().position(|t| &t.real_path == real_path)
+  }
+
+  #[inline(never)]
   pub(crate) fn claim_target(
     &mut self,
     parent_dir: &InternedPath,
     entry_path: &InternedPath,
     real_path: &InternedPath,
   ) -> ClaimOutcome {
-    if let Some((owner_dir, owner_entry)) = self.owners.get(real_path)
-      && (owner_dir != parent_dir || owner_entry != entry_path)
-    {
-      let queue = self.waiting.entry(real_path.clone()).or_default();
-      if !queue
-        .iter()
-        .any(|(d, p)| d == parent_dir && p == entry_path)
-      {
-        queue.push((parent_dir.clone(), entry_path.clone()));
+    let idx = match self.find_idx(real_path) {
+      Some(idx) => idx,
+      None => {
+        self.targets.push(ScopeTarget {
+          real_path: real_path.clone(),
+          owner: Some((parent_dir.clone(), entry_path.clone())),
+          waiting: Vec::new(),
+        });
+        return ClaimOutcome::Claimed;
       }
-      return ClaimOutcome::Waiting;
+    };
+    let target = &mut self.targets[idx];
+    if let Some((owner_dir, owner_entry)) = &target.owner {
+      if owner_dir != parent_dir || owner_entry != entry_path {
+        if !target
+          .waiting
+          .iter()
+          .any(|(d, p)| d == parent_dir && p == entry_path)
+        {
+          target
+            .waiting
+            .push((parent_dir.clone(), entry_path.clone()));
+        }
+        return ClaimOutcome::Waiting;
+      }
+      return ClaimOutcome::Claimed;
     }
 
-    if let Some(queue) = self.waiting.get_mut(real_path) {
-      queue.retain(|(d, p)| !(d == parent_dir && p == entry_path));
-      if queue.is_empty() {
-        self.waiting.remove(real_path);
-      }
-    }
-    self
-      .owners
-      .insert(real_path.clone(), (parent_dir.clone(), entry_path.clone()));
+    remove_waiting_matches(&mut target.waiting, parent_dir, Some(entry_path));
+    target.owner = Some((parent_dir.clone(), entry_path.clone()));
     ClaimOutcome::Claimed
   }
 
+  #[inline(never)]
   pub(crate) fn release_target(
     &mut self,
     real_path: &InternedPath,
     parent_dir: &InternedPath,
     entry_path: &InternedPath,
   ) -> Option<(InternedPath, InternedPath)> {
-    let owned_by_caller = self
-      .owners
-      .get(real_path)
+    let idx = self.find_idx(real_path)?;
+    let target = &mut self.targets[idx];
+    let owned_by_caller = target
+      .owner
+      .as_ref()
       .is_some_and(|(d, p)| d == parent_dir && p == entry_path);
     if !owned_by_caller {
       return None;
     }
-    self.owners.remove(real_path);
-    self.pop_waiting(real_path)
+    target.owner = None;
+    let next = if target.waiting.is_empty() {
+      None
+    } else {
+      Some(target.waiting.remove(0))
+    };
+    if target.is_empty() {
+      self.targets.swap_remove(idx);
+    }
+    next
   }
 
+  #[inline(never)]
   pub(crate) fn pop_waiting(
     &mut self,
     real_path: &InternedPath,
   ) -> Option<(InternedPath, InternedPath)> {
-    let queue = self.waiting.get_mut(real_path)?;
-    if queue.is_empty() {
-      self.waiting.remove(real_path);
-      return None;
+    let idx = self.find_idx(real_path)?;
+    let target = &mut self.targets[idx];
+    let next = if target.waiting.is_empty() {
+      None
+    } else {
+      Some(target.waiting.remove(0))
+    };
+    if target.is_empty() {
+      self.targets.swap_remove(idx);
     }
-    let next = queue.remove(0);
-    if queue.is_empty() {
-      self.waiting.remove(real_path);
-    }
-    Some(next)
+    next
   }
 
-  pub(crate) fn forget_waiting_for_dir(&mut self, dir: &InternedPath) {
-    self.waiting.retain(|_, queue| {
-      queue.retain(|(d, _)| d != dir);
-      !queue.is_empty()
-    });
-  }
-
-  pub(crate) fn forget_waiting_entry(&mut self, dir: &InternedPath, entry_path: &InternedPath) {
-    self.waiting.retain(|_, queue| {
-      queue.retain(|(d, p)| !(d == dir && p == entry_path));
-      !queue.is_empty()
-    });
+  #[inline(never)]
+  fn forget_waiting(&mut self, dir: &InternedPath, entry: Option<&InternedPath>) {
+    let mut i = 0;
+    while i < self.targets.len() {
+      remove_waiting_matches(&mut self.targets[i].waiting, dir, entry);
+      if self.targets[i].is_empty() {
+        self.targets.swap_remove(i);
+      } else {
+        i += 1;
+      }
+    }
   }
 }
 
 #[derive(Default)]
 struct SymlinkScopesInner {
   next_id: ScopeId,
-  scopes: FxHashMap<ScopeId, SymlinkScope>,
+  scopes: Vec<(ScopeId, SymlinkScope)>,
+}
+
+impl SymlinkScopesInner {
+  fn find_mut(&mut self, id: ScopeId) -> Option<(usize, &mut SymlinkScope)> {
+    for (idx, (sid, scope)) in self.scopes.iter_mut().enumerate() {
+      if *sid == id {
+        return Some((idx, scope));
+      }
+    }
+    None
+  }
+
+  fn get_or_insert(&mut self, id: ScopeId) -> &mut SymlinkScope {
+    if let Some(pos) = self.scopes.iter().position(|(sid, _)| *sid == id) {
+      return &mut self.scopes[pos].1;
+    }
+    self.scopes.push((id, SymlinkScope::default()));
+    let last = self.scopes.len() - 1;
+    &mut self.scopes[last].1
+  }
+
+  fn prune_if_empty(&mut self, idx: usize) {
+    if self.scopes[idx].1.is_empty() {
+      self.scopes.swap_remove(idx);
+    }
+  }
 }
 
 /// Thread-safe registry of per-context-tree `SymlinkScope` instances.
@@ -133,32 +209,33 @@ pub(crate) type ScopeEdgeSnapshot = (
 );
 
 impl SymlinkScopes {
+  fn read(&self) -> RwLockReadGuard<'_, SymlinkScopesInner> {
+    self.inner.read().expect("symlink_scopes poisoned")
+  }
+
+  fn write(&self) -> RwLockWriteGuard<'_, SymlinkScopesInner> {
+    self.inner.write().expect("symlink_scopes poisoned")
+  }
+
+  #[inline(never)]
   pub(crate) fn create_scope(&self) -> ScopeId {
-    let mut inner = self.inner.write().expect("symlink_scopes poisoned");
+    let mut inner = self.write();
     inner.next_id += 1;
     let id = inner.next_id;
-    inner.scopes.insert(id, SymlinkScope::default());
+    inner.scopes.push((id, SymlinkScope::default()));
     id
   }
 
+  #[inline(never)]
   pub(crate) fn contains(&self, id: ScopeId) -> bool {
-    self
-      .inner
-      .read()
-      .expect("symlink_scopes poisoned")
-      .scopes
-      .contains_key(&id)
+    self.read().scopes.iter().any(|(sid, _)| *sid == id)
   }
 
   pub(crate) fn is_empty(&self) -> bool {
-    self
-      .inner
-      .read()
-      .expect("symlink_scopes poisoned")
-      .scopes
-      .is_empty()
+    self.read().scopes.is_empty()
   }
 
+  #[inline(never)]
   pub(crate) fn claim_target(
     &self,
     id: ScopeId,
@@ -166,11 +243,13 @@ impl SymlinkScopes {
     entry_path: &InternedPath,
     real_path: &InternedPath,
   ) -> ClaimOutcome {
-    let mut inner = self.inner.write().expect("symlink_scopes poisoned");
-    let scope = inner.scopes.entry(id).or_default();
-    scope.claim_target(parent_dir, entry_path, real_path)
+    self
+      .write()
+      .get_or_insert(id)
+      .claim_target(parent_dir, entry_path, real_path)
   }
 
+  #[inline(never)]
   pub(crate) fn release_target(
     &self,
     id: ScopeId,
@@ -178,41 +257,37 @@ impl SymlinkScopes {
     parent_dir: &InternedPath,
     entry_path: &InternedPath,
   ) -> Option<(InternedPath, InternedPath)> {
-    let mut inner = self.inner.write().expect("symlink_scopes poisoned");
-    let next = inner
-      .scopes
-      .get_mut(&id)
-      .and_then(|s| s.release_target(real_path, parent_dir, entry_path));
-    if inner.scopes.get(&id).is_some_and(SymlinkScope::is_empty) {
-      inner.scopes.remove(&id);
-    }
+    let mut inner = self.write();
+    let (idx, scope) = inner.find_mut(id)?;
+    let next = scope.release_target(real_path, parent_dir, entry_path);
+    inner.prune_if_empty(idx);
     next
   }
 
+  #[inline(never)]
   pub(crate) fn pop_waiting(
     &self,
     id: ScopeId,
     real_path: &InternedPath,
   ) -> Option<(InternedPath, InternedPath)> {
-    let mut inner = self.inner.write().expect("symlink_scopes poisoned");
-    let next = inner
-      .scopes
-      .get_mut(&id)
-      .and_then(|s| s.pop_waiting(real_path));
-    if inner.scopes.get(&id).is_some_and(SymlinkScope::is_empty) {
-      inner.scopes.remove(&id);
-    }
+    let mut inner = self.write();
+    let (idx, scope) = inner.find_mut(id)?;
+    let next = scope.pop_waiting(real_path);
+    inner.prune_if_empty(idx);
     next
   }
 
-  pub(crate) fn forget_waiting_for_dir(&self, id: ScopeId, dir: &InternedPath) {
-    let mut inner = self.inner.write().expect("symlink_scopes poisoned");
-    if let Some(scope) = inner.scopes.get_mut(&id) {
-      scope.forget_waiting_for_dir(dir);
-      if scope.is_empty() {
-        inner.scopes.remove(&id);
-      }
+  #[inline(never)]
+  fn forget_waiting(&self, id: ScopeId, dir: &InternedPath, entry: Option<&InternedPath>) {
+    let mut inner = self.write();
+    if let Some((idx, scope)) = inner.find_mut(id) {
+      scope.forget_waiting(dir, entry);
+      inner.prune_if_empty(idx);
     }
+  }
+
+  pub(crate) fn forget_waiting_for_dir(&self, id: ScopeId, dir: &InternedPath) {
+    self.forget_waiting(id, dir, None);
   }
 
   pub(crate) fn forget_waiting_entry(
@@ -221,26 +296,29 @@ impl SymlinkScopes {
     dir: &InternedPath,
     entry_path: &InternedPath,
   ) {
-    let mut inner = self.inner.write().expect("symlink_scopes poisoned");
-    if let Some(scope) = inner.scopes.get_mut(&id) {
-      scope.forget_waiting_entry(dir, entry_path);
-      if scope.is_empty() {
-        inner.scopes.remove(&id);
-      }
-    }
+    self.forget_waiting(id, dir, Some(entry_path));
   }
 
+  #[inline(never)]
   pub(crate) fn snapshot_edges(&self) -> ScopeEdgeSnapshot {
-    let inner = self.inner.read().expect("symlink_scopes poisoned");
+    let inner = self.read();
     let mut owners = Vec::new();
     let mut waiting = Vec::new();
-    for scope in inner.scopes.values() {
-      for (real_path, (parent_dir, entry_path)) in &scope.owners {
-        owners.push((parent_dir.clone(), entry_path.clone(), real_path.clone()));
-      }
-      for (real_path, queue) in &scope.waiting {
-        for (parent_dir, entry_path) in queue {
-          waiting.push((parent_dir.clone(), entry_path.clone(), real_path.clone()));
+    for (_, scope) in &inner.scopes {
+      for target in &scope.targets {
+        if let Some((parent_dir, entry_path)) = &target.owner {
+          owners.push((
+            parent_dir.clone(),
+            entry_path.clone(),
+            target.real_path.clone(),
+          ));
+        }
+        for (parent_dir, entry_path) in &target.waiting {
+          waiting.push((
+            parent_dir.clone(),
+            entry_path.clone(),
+            target.real_path.clone(),
+          ));
         }
       }
     }
@@ -248,12 +326,7 @@ impl SymlinkScopes {
   }
 
   pub(crate) fn clear(&self) {
-    self
-      .inner
-      .write()
-      .expect("symlink_scopes poisoned")
-      .scopes
-      .clear();
+    self.write().scopes.clear();
   }
 }
 
@@ -269,6 +342,7 @@ pub(crate) fn is_same_or_ancestor(
 
 /// Canonicalizes `dir_path` (normalized) and appends it to `base` to track the
 /// physical ancestry chain across symlink hops for cycle detection.
+#[inline(never)]
 pub(crate) fn extend_real_chain(dir_path: &InternedPath, base: Option<&RealChain>) -> RealChain {
   let canonical = std::fs::canonicalize(os_dir_path(dir_path).as_ref()).map_or_else(
     |_| dir_path.clone(),
@@ -284,11 +358,15 @@ pub(crate) fn extend_real_chain(dir_path: &InternedPath, base: Option<&RealChain
 /// Scheme A root-reachability Mark-Sweep GC: collects any directory watcher
 /// unreachable from active explicit directory/file/missing roots (e.g.
 /// disconnected mutual symlink cycles).
+#[inline(never)]
 pub(crate) fn collect_unreachable_dirs(manager: &WatcherManager) -> Vec<InternedPath> {
-  let mut edges: FxHashMap<InternedPath, Vec<InternedPath>> =
-    FxHashMap::with_capacity_and_hasher(manager.directories.len(), Default::default());
-  let mut visited = InternedPathSet::default();
-  let mut queue = VecDeque::new();
+  let len = manager.directories.len();
+  let mut paths = Vec::with_capacity(len);
+  let mut path_to_idx: FxHashMap<InternedPath, usize> =
+    FxHashMap::with_capacity_and_hasher(len, Default::default());
+  let mut neighbor_paths: Vec<Vec<InternedPath>> = Vec::with_capacity(len);
+  let mut stack = Vec::new();
+  let mut visited = vec![false; len];
 
   for entry in manager.directories.iter() {
     let dir = entry.key().clone();
@@ -296,133 +374,128 @@ pub(crate) fn collect_unreachable_dirs(manager: &WatcherManager) -> Vec<Interned
     let mut neighbors = Vec::new();
     if dw.nested_watching {
       neighbors.extend(dw.nested_child_dirs());
-      neighbors.extend(dw.followed_dir_symlinks.values().cloned());
+      dw.extend_followed_targets(&mut neighbors);
     }
     if let Some(links) = &dw.links {
       neighbors.extend(links.watch_dirs());
     }
     if dw.is_watching_parent()
-      && let Some(parent) = owner_path(&dw.path)
+      && let Some(parent) = owner_path(&dir)
     {
       neighbors.push(parent);
     }
+    let idx = paths.len();
     let is_root = dw.has_explicit_directory_sub()
       || !dw.entry_subscribers().is_empty()
       || (!dw.has_any_owner() && dw.has_observed_activity());
-    if is_root && visited.insert(dir.clone()) {
-      queue.push_back(dir.clone());
+    path_to_idx.insert(dir.clone(), idx);
+    paths.push(dir);
+    neighbor_paths.push(neighbors);
+    if is_root {
+      if idx >= visited.len() {
+        visited.resize(idx + 1, false);
+      }
+      visited[idx] = true;
+      stack.push(idx);
     }
-    edges.insert(dir, neighbors);
   }
+  visited.resize(paths.len(), false);
 
-  while let Some(dir) = queue.pop_front() {
-    if let Some(neighbors) = edges.get(&dir) {
-      for next in neighbors {
-        if edges.contains_key(next) && visited.insert(next.clone()) {
-          queue.push_back(next.clone());
-        }
+  while let Some(idx) = stack.pop() {
+    for next_path in &neighbor_paths[idx] {
+      if let Some(&next_idx) = path_to_idx.get(next_path)
+        && !visited[next_idx]
+      {
+        visited[next_idx] = true;
+        stack.push(next_idx);
       }
     }
   }
 
-  edges
-    .into_keys()
-    .filter(|dir| !visited.contains(dir))
-    .collect()
+  let mut unreachable = Vec::new();
+  for (idx, dir) in paths.into_iter().enumerate() {
+    if !visited[idx] {
+      unreachable.push(dir);
+    }
+  }
+  unreachable
 }
 
 /// Scheme A Tarjan SCC safe-time aggregation over `NestedChild` and followed
 /// symlink edges. Tarjan outputs SCCs in reverse topological order, so a single
 /// pass propagates descendant `safe_time`s and equates all nodes inside a mutual cycle.
-pub(crate) fn compute_scc_safe_times(
-  nodes: &FxHashMap<InternedPath, (u64, Vec<InternedPath>)>,
-) -> FxHashMap<InternedPath, u64> {
+#[inline(never)]
+pub(crate) fn compute_scc_safe_times(local_safe: &[u64], edges: &[Vec<usize>]) -> Vec<u64> {
+  let n = local_safe.len();
   struct Tarjan<'a> {
-    nodes: &'a FxHashMap<InternedPath, (u64, Vec<InternedPath>)>,
+    local_safe: &'a [u64],
+    edges: &'a [Vec<usize>],
     next_index: u32,
-    indices: FxHashMap<InternedPath, u32>,
-    lowlink: FxHashMap<InternedPath, u32>,
-    on_stack: FxHashSet<InternedPath>,
-    stack: Vec<InternedPath>,
-    result: FxHashMap<InternedPath, u64>,
+    indices: Vec<u32>,
+    lowlink: Vec<u32>,
+    on_stack: Vec<bool>,
+    stack: Vec<usize>,
+    result: Vec<u64>,
   }
 
   impl Tarjan<'_> {
-    fn strongconnect(&mut self, v: InternedPath) {
+    #[inline(never)]
+    fn strongconnect(&mut self, v: usize) {
       let idx = self.next_index;
       self.next_index += 1;
-      self.indices.insert(v.clone(), idx);
-      self.lowlink.insert(v.clone(), idx);
-      self.stack.push(v.clone());
-      self.on_stack.insert(v.clone());
+      self.indices[v] = idx;
+      self.lowlink[v] = idx;
+      self.stack.push(v);
+      self.on_stack[v] = true;
 
-      let neighbors = self
-        .nodes
-        .get(&v)
-        .map_or(&[][..], |(_, children)| children.as_slice());
-
-      for w in neighbors {
-        if !self.nodes.contains_key(w) {
-          continue;
-        }
-        if !self.indices.contains_key(w) {
-          self.strongconnect(w.clone());
-          let low_w = self.lowlink[w];
-          let low_v = self.lowlink[&v];
-          if low_w < low_v {
-            self.lowlink.insert(v.clone(), low_w);
-          }
-        } else if self.on_stack.contains(w) {
-          let idx_w = self.indices[w];
-          let low_v = self.lowlink[&v];
-          if idx_w < low_v {
-            self.lowlink.insert(v.clone(), idx_w);
-          }
+      for &w in &self.edges[v] {
+        if self.indices[w] == 0 {
+          self.strongconnect(w);
+          self.lowlink[v] = self.lowlink[v].min(self.lowlink[w]);
+        } else if self.on_stack[w] {
+          self.lowlink[v] = self.lowlink[v].min(self.indices[w]);
         }
       }
 
-      if self.lowlink[&v] == idx {
-        let mut component = Vec::new();
-        while let Some(w) = self.stack.pop() {
-          self.on_stack.remove(&w);
-          let done = w == v;
-          component.push(w);
-          if done {
+      if self.lowlink[v] == idx {
+        let mut component_start = self.stack.len();
+        for i in (0..self.stack.len()).rev() {
+          let w = self.stack[i];
+          self.on_stack[w] = false;
+          component_start = i;
+          if w == v {
             break;
           }
         }
-
         let mut scc_safe = 0u64;
-        for u in &component {
-          if let Some((local_safe, children)) = self.nodes.get(u) {
-            scc_safe = scc_safe.max(*local_safe);
-            for child in children {
-              if let Some(&child_safe) = self.result.get(child) {
-                scc_safe = scc_safe.max(child_safe);
-              }
-            }
+        for &u in &self.stack[component_start..] {
+          scc_safe = scc_safe.max(self.local_safe[u]);
+          for &child in &self.edges[u] {
+            scc_safe = scc_safe.max(self.result[child]);
           }
         }
-        for u in component {
-          self.result.insert(u, scc_safe);
+        for &u in &self.stack[component_start..] {
+          self.result[u] = scc_safe;
         }
+        self.stack.truncate(component_start);
       }
     }
   }
 
   let mut state = Tarjan {
-    nodes,
+    local_safe,
+    edges,
     next_index: 1,
-    indices: FxHashMap::with_capacity_and_hasher(nodes.len(), Default::default()),
-    lowlink: FxHashMap::with_capacity_and_hasher(nodes.len(), Default::default()),
-    on_stack: FxHashSet::default(),
+    indices: vec![0; n],
+    lowlink: vec![0; n],
+    on_stack: vec![false; n],
     stack: Vec::new(),
-    result: FxHashMap::with_capacity_and_hasher(nodes.len(), Default::default()),
+    result: vec![0; n],
   };
 
-  for dir in nodes.keys() {
-    if !state.indices.contains_key(dir) {
-      state.strongconnect(dir.clone());
+  for v in 0..n {
+    if state.indices[v] == 0 {
+      state.strongconnect(v);
     }
   }
   state.result

@@ -268,6 +268,7 @@ impl WatcherManager {
     added
   }
 
+  #[inline(never)]
   pub(crate) fn propagate_scope_and_chain_to_real_child(
     &self,
     parent: &InternedPath,
@@ -276,7 +277,7 @@ impl WatcherManager {
     let Some((scope, real_chain)) = self
       .directories
       .get(parent)
-      .map(|dw| (dw.scope, dw.real_chain.clone()))
+      .map(|dw| (dw.scope(), dw.real_chain().cloned()))
     else {
       return;
     };
@@ -287,14 +288,20 @@ impl WatcherManager {
       .as_ref()
       .map(|base| extend_real_chain(parent, Some(base)));
     let mut child_dw = self.watcher_mut(child);
-    if child_dw.scope.is_none() {
-      child_dw.scope = scope;
+    if let Some(sid) = scope
+      && child_dw.scope().is_none()
+    {
+      child_dw.set_scope(sid);
     }
-    if !child_dw.has_explicit_directory_sub() && child_dw.real_chain.is_none() {
-      child_dw.real_chain = next_chain;
+    if !child_dw.has_explicit_directory_sub()
+      && child_dw.real_chain().is_none()
+      && let Some(chain) = next_chain
+    {
+      child_dw.set_real_chain(chain);
     }
   }
 
+  #[inline(never)]
   pub(crate) fn attach_followed_dir_symlink(
     &self,
     parent: &InternedPath,
@@ -316,7 +323,7 @@ impl WatcherManager {
       {
         return None;
       }
-      Some(dw.real_chain.clone())
+      Some(dw.real_chain().cloned())
     })?;
 
     let with_parent = extend_real_chain(parent, parent_chain.as_ref());
@@ -373,11 +380,11 @@ impl WatcherManager {
     let (was_initial, attach) = {
       let mut child = self.watcher_mut(real_path);
       if !child.has_explicit_directory_sub() {
-        if child.scope.is_none() {
-          child.scope = Some(scope_id);
+        if child.scope().is_none() {
+          child.set_scope(scope_id);
         }
-        if child.real_chain.is_none() {
-          child.real_chain = Some(with_parent);
+        if child.real_chain().is_none() {
+          child.set_real_chain(with_parent);
         }
       }
       let was_initial = child.scan().is_initial();

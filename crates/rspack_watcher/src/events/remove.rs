@@ -210,8 +210,8 @@ fn clear_removed_target(
     manager.update_watcher(owner_dir, |dw| {
       was_dir = dw.directories.contains(&target.norm);
       was_dir_symlink = dw.is_dir_symlink_entry(&target.norm);
-      followed_real = dw.followed_dir_symlinks.get(&target.norm).cloned();
-      owner_scope = dw.scope;
+      followed_real = dw.followed_dir_symlink(&target.norm);
+      owner_scope = dw.scope();
       was_file = dw.context_files.contains(target.path)
         || dw
           .files

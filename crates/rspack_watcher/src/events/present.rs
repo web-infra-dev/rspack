@@ -101,8 +101,8 @@ pub(super) fn update_present_entry(
         PresentUpdate::Skip
       };
     }
-    owner_scope = dw.scope;
-    owner_is_external = dw.real_chain.is_some() || dw.has_symlink_parent();
+    owner_scope = dw.scope();
+    owner_is_external = dw.has_external_symlink_context();
     let is_watched_path = dw.entry_subscribers().has_file_or_missing(target.path);
     let is_nested = dw.nested_watching;
     if entry.is_dir
@@ -131,13 +131,13 @@ pub(super) fn update_present_entry(
           }
           dw.record_dir_symlink_entry(target.norm.clone());
           dw.scan_mut().record_live_update(&target.norm);
-          if let Some(old_real) = dw.followed_dir_symlinks.get(&target.norm).cloned()
+          if let Some(old_real) = dw.followed_dir_symlink(&target.norm)
             && &old_real != real_path
           {
-            dw.followed_dir_symlinks.remove(&target.norm);
+            dw.remove_followed_dir_symlink(&target.norm);
             release_old_followed = Some(old_real);
           }
-          if !dw.followed_dir_symlinks.contains_key(&target.norm) {
+          if !dw.has_followed_dir_symlink(&target.norm) {
             followed_dir_target = Some(real_path.clone());
           }
         } else {
@@ -158,7 +158,7 @@ pub(super) fn update_present_entry(
             && entry.dir_link_real_path.is_none()
             && dw.is_dir_symlink_entry(&target.norm)
           {
-            if let Some(old_real) = dw.followed_dir_symlinks.remove(&target.norm) {
+            if let Some(old_real) = dw.remove_followed_dir_symlink(&target.norm) {
               release_old_followed = Some(old_real);
             } else {
               forget_waiting_symlink = true;
@@ -185,35 +185,22 @@ pub(super) fn update_present_entry(
     return PresentUpdate::Skip;
   }
 
-  let mut had_symlink_release = false;
-  match removed_subdir {
-    RemovedSubdir::None => {}
-    RemovedSubdir::RealDir => manager.handle_directory_not_dir(&target.norm),
-    RemovedSubdir::FollowedSymlink(old_real) => {
-      had_symlink_release = true;
-      manager.release_followed_dir_symlink(owner_scope, owner_dir, &target.norm, &old_real);
-    }
-    RemovedSubdir::WaitingSymlink => {
-      manager.forget_waiting_entry(owner_scope, owner_dir, &target.norm);
-    }
-  }
-  if let Some(old_real) = release_old_followed {
-    had_symlink_release = true;
-    manager.release_followed_dir_symlink(owner_scope, owner_dir, &target.norm, &old_real);
-  }
-  if forget_waiting_symlink {
-    manager.forget_waiting_entry(owner_scope, owner_dir, &target.norm);
-  }
-  if had_symlink_release {
-    manager.run_cycle_gc_if_needed();
-  }
-
-  if let Some(real_path) = followed_dir_target {
-    let scan_new_subdir = manager
-      .attach_followed_dir_symlink(owner_dir, &target.norm, &real_path, entry.mtime, None, None)
-      .filter(|attach| attach.needs_scan)
-      .map(|attach| (attach.target_dir, true));
-    return PresentUpdate::Proceed { scan_new_subdir };
+  if !matches!(removed_subdir, RemovedSubdir::None)
+    || release_old_followed.is_some()
+    || forget_waiting_symlink
+    || followed_dir_target.is_some()
+  {
+    return finalize_present_symlink_changes(
+      manager,
+      owner_dir,
+      &target.norm,
+      owner_scope,
+      entry,
+      removed_subdir,
+      release_old_followed,
+      forget_waiting_symlink,
+      followed_dir_target,
+    );
   }
 
   if need_record_new_dir {
@@ -222,6 +209,55 @@ pub(super) fn update_present_entry(
     return PresentUpdate::Proceed {
       scan_new_subdir: added.then(|| (target.norm.clone(), owner_is_external)),
     };
+  }
+
+  PresentUpdate::Proceed {
+    scan_new_subdir: None,
+  }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn finalize_present_symlink_changes(
+  manager: &WatcherManager,
+  owner_dir: &InternedPath,
+  target_norm: &InternedPath,
+  owner_scope: Option<crate::symlink_scope::ScopeId>,
+  entry: &PresentEntry,
+  removed_subdir: RemovedSubdir,
+  release_old_followed: Option<InternedPath>,
+  forget_waiting_symlink: bool,
+  followed_dir_target: Option<InternedPath>,
+) -> PresentUpdate {
+  let mut had_symlink_release = false;
+  match removed_subdir {
+    RemovedSubdir::None => {}
+    RemovedSubdir::RealDir => manager.handle_directory_not_dir(target_norm),
+    RemovedSubdir::FollowedSymlink(old_real) => {
+      had_symlink_release = true;
+      manager.release_followed_dir_symlink(owner_scope, owner_dir, target_norm, &old_real);
+    }
+    RemovedSubdir::WaitingSymlink => {
+      manager.forget_waiting_entry(owner_scope, owner_dir, target_norm);
+    }
+  }
+  if let Some(old_real) = release_old_followed {
+    had_symlink_release = true;
+    manager.release_followed_dir_symlink(owner_scope, owner_dir, target_norm, &old_real);
+  }
+  if forget_waiting_symlink {
+    manager.forget_waiting_entry(owner_scope, owner_dir, target_norm);
+  }
+  if had_symlink_release {
+    manager.run_cycle_gc_if_needed();
+  }
+
+  if let Some(real_path) = followed_dir_target {
+    let scan_new_subdir = manager
+      .attach_followed_dir_symlink(owner_dir, target_norm, &real_path, entry.mtime, None, None)
+      .filter(|attach| attach.needs_scan)
+      .map(|attach| (attach.target_dir, true));
+    return PresentUpdate::Proceed { scan_new_subdir };
   }
 
   PresentUpdate::Proceed {

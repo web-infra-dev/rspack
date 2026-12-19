@@ -1,6 +1,6 @@
 use std::time::SystemTime;
 
-use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 
 use super::WatcherManager;
@@ -51,7 +51,6 @@ pub(super) fn collect_time_info_entries(
 struct TimeInfoCollector {
   file_timestamps: TimeInfoEntries,
   dir_summaries: FxHashMap<InternedPath, DirSummary>,
-  nested_children: FxHashMap<InternedPath, Vec<InternedPath>>,
   dw_safe_times: Vec<(InternedPath, u64)>,
   missing_dir_entries: Vec<InternedPath>,
   non_nested_dirs: Vec<InternedPath>,
@@ -65,7 +64,6 @@ impl TimeInfoCollector {
     Self {
       file_timestamps: TimeInfoEntries::with_capacity(dir_count * 4),
       dir_summaries: FxHashMap::with_capacity_and_hasher(dir_count, Default::default()),
-      nested_children: FxHashMap::default(),
       dw_safe_times: Vec::with_capacity(dir_count),
       missing_dir_entries: Vec::new(),
       non_nested_dirs: Vec::new(),
@@ -76,28 +74,18 @@ impl TimeInfoCollector {
   }
 
   fn scan_watchers(&mut self, manager: &WatcherManager) {
-    let track_scc = manager.has_dir_symlinks();
     for entry in manager.directories.iter() {
-      self.scan_directory_watcher(entry.value(), manager.follow_symlinks, track_scc);
+      self.scan_directory_watcher(entry.value(), manager.follow_symlinks);
     }
   }
 
-  fn scan_directory_watcher(
-    &mut self,
-    dw: &DirectoryWatcher,
-    follow_symlinks: bool,
-    track_scc: bool,
-  ) {
+  fn scan_directory_watcher(&mut self, dw: &DirectoryWatcher, follow_symlinks: bool) {
     let mut local_safe_time = dw.latest_directory_event_time();
     let exported_files = self.export_recorded_files(dw, &mut local_safe_time);
     self.collect_unexported_subscribers(dw, &exported_files);
 
     if !dw.nested_watching {
       self.non_nested_dirs.extend(dw.directories.iter().cloned());
-    } else if track_scc {
-      let mut children = dw.nested_child_dirs();
-      children.extend(dw.followed_dir_symlinks.values().cloned());
-      self.nested_children.insert(dw.path.clone(), children);
     }
     if local_safe_time > 0 {
       self.dw_safe_times.push((dw.path.clone(), local_safe_time));
@@ -241,26 +229,57 @@ impl TimeInfoCollector {
     }
   }
 
+  #[inline(never)]
   fn propagate_scc_safe_times(&mut self, manager: &WatcherManager) {
-    if !manager.has_dir_symlinks() || self.nested_children.is_empty() {
+    if !manager.has_dir_symlinks() {
       return;
     }
-    let mut scc_nodes: FxHashMap<InternedPath, (u64, Vec<InternedPath>)> =
+    let mut paths = Vec::with_capacity(self.dir_summaries.len());
+    let mut local_safe = Vec::with_capacity(self.dir_summaries.len());
+    let mut path_to_idx: FxHashMap<InternedPath, usize> =
       FxHashMap::with_capacity_and_hasher(self.dir_summaries.len(), Default::default());
     for (path, summary) in &self.dir_summaries {
       if summary.disk_state == DirDiskState::Directory {
-        let children = self.nested_children.remove(path).unwrap_or_default();
-        scc_nodes.insert(path.clone(), (summary.safe_time, children));
+        let idx = paths.len();
+        path_to_idx.insert(path.clone(), idx);
+        paths.push(path.clone());
+        local_safe.push(summary.safe_time);
       }
     }
-    let safe_times = compute_scc_safe_times(&scc_nodes);
-    for (path, safe_time) in safe_times {
+    if paths.is_empty() {
+      return;
+    }
+
+    let mut edges = vec![Vec::new(); paths.len()];
+    let mut children = Vec::new();
+    for (idx, path) in paths.iter().enumerate() {
+      let Some(dw) = manager.directories.get(path) else {
+        continue;
+      };
+      if !dw.nested_watching {
+        continue;
+      }
+      children.clear();
+      children.extend(dw.nested_child_dirs());
+      dw.extend_followed_targets(&mut children);
+      drop(dw);
+      let adj = &mut edges[idx];
+      for child in &children {
+        if let Some(&child_idx) = path_to_idx.get(child) {
+          adj.push(child_idx);
+        }
+      }
+    }
+
+    let safe_times = compute_scc_safe_times(&local_safe, &edges);
+    for (path, safe_time) in paths.into_iter().zip(safe_times) {
       if let Some(summary) = self.dir_summaries.get_mut(&path) {
         summary.safe_time = summary.safe_time.max(safe_time);
       }
     }
   }
 
+  #[inline(never)]
   fn project_followed_symlink_trees(&mut self, manager: &WatcherManager) {
     if !manager.follow_symlinks
       || (!manager.has_dir_symlinks() && manager.symlink_scopes.is_empty())
@@ -268,25 +287,14 @@ impl TimeInfoCollector {
       return;
     }
 
-    let (owner_edges, waiting_edges) = manager.symlink_scopes.snapshot_edges();
-    let mut waiting_by_parent: InternedPathMap<Vec<(InternedPath, InternedPath)>> =
-      InternedPathMap::default();
-    for (parent_dir, entry_path, real_path) in waiting_edges {
-      waiting_by_parent
-        .entry(parent_dir)
-        .or_default()
-        .push((entry_path, real_path));
-    }
+    let (owner_edges, mut extra_edges) = manager.symlink_scopes.snapshot_edges();
     for (parent_dir, entry_path, real_path) in owner_edges {
       let already_followed = manager
         .directories
         .get(&parent_dir)
-        .is_some_and(|dw| dw.followed_dir_symlinks.contains_key(&entry_path));
+        .is_some_and(|dw| dw.has_followed_dir_symlink(&entry_path));
       if !already_followed {
-        waiting_by_parent
-          .entry(parent_dir)
-          .or_default()
-          .push((entry_path, real_path));
+        extra_edges.push((parent_dir, entry_path, real_path));
       }
     }
 
@@ -296,44 +304,45 @@ impl TimeInfoCollector {
       if !dw.nested_watching {
         continue;
       }
-      for (entry_path, real_path) in &dw.followed_dir_symlinks {
-        alias_edges.push((dw.path.clone(), entry_path.clone(), real_path.clone()));
+      let mut followed = Vec::new();
+      dw.extend_followed_entries(&mut followed);
+      for (entry_path, real_path) in followed {
+        alias_edges.push((dw.path.clone(), entry_path, real_path));
       }
-      if let Some(waiting) = waiting_by_parent.get(&dw.path) {
-        for (entry_path, real_path) in waiting {
-          alias_edges.push((dw.path.clone(), entry_path.clone(), real_path.clone()));
+      for (parent_dir, entry_path, real_path) in &extra_edges {
+        if parent_dir == &dw.path {
+          alias_edges.push((parent_dir.clone(), entry_path.clone(), real_path.clone()));
         }
       }
     }
 
+    #[inline(never)]
     fn project_symlink_tree(
       target_path: &InternedPath,
       prefix: &InternedPath,
       manager: &WatcherManager,
-      waiting_by_parent: &InternedPathMap<Vec<(InternedPath, InternedPath)>>,
+      extra_edges: &[(InternedPath, InternedPath, InternedPath)],
       dir_summaries: &mut FxHashMap<InternedPath, DirSummary>,
       file_timestamps: &mut TimeInfoEntries,
-      visited: &mut FxHashSet<InternedPath>,
+      visited: &mut InternedPathSet,
     ) {
       if !visited.insert(target_path.clone()) {
         return;
       }
-      let Some((files, real_children, followed_children)) =
-        manager.directories.get(target_path).map(|dw| {
-          let files: Vec<(InternedPath, FileTime)> = dw
-            .files
-            .iter()
-            .filter_map(|(path, rec)| rec.time.map(|ft| (path.clone(), ft)))
-            .collect();
-          let real_children = dw.nested_child_dirs();
-          let followed_children: Vec<(InternedPath, InternedPath)> = dw
-            .followed_dir_symlinks
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-          (files, real_children, followed_children)
-        })
-      else {
+      let Some((files, mut next_dirs)) = manager.directories.get(target_path).map(|dw| {
+        let mut files = Vec::new();
+        for (path, rec) in &dw.files {
+          if let Some(ft) = rec.time {
+            files.push((path.clone(), ft));
+          }
+        }
+        let mut next_dirs = Vec::new();
+        for child_path in dw.nested_child_dirs() {
+          next_dirs.push((child_path.clone(), child_path));
+        }
+        dw.extend_followed_entries(&mut next_dirs);
+        (files, next_dirs)
+      }) else {
         visited.remove(target_path);
         return;
       };
@@ -357,57 +366,30 @@ impl TimeInfoCollector {
         }
       }
 
-      for child_path in real_children {
-        if let Some(name) = child_path.file_name() {
-          let next_prefix = InternedPath::from(prefix.join(name));
-          project_symlink_tree(
-            &child_path,
-            &next_prefix,
-            manager,
-            waiting_by_parent,
-            dir_summaries,
-            file_timestamps,
-            visited,
-          );
+      for (parent_dir, entry_path, real_path) in extra_edges {
+        if parent_dir == target_path {
+          next_dirs.push((entry_path.clone(), real_path.clone()));
         }
       }
-
-      for (entry_path, real_path) in followed_children {
+      for (entry_path, next_target) in next_dirs {
         if let Some(name) = entry_path.file_name() {
           let next_prefix = InternedPath::from(prefix.join(name));
           project_symlink_tree(
-            &real_path,
+            &next_target,
             &next_prefix,
             manager,
-            waiting_by_parent,
+            extra_edges,
             dir_summaries,
             file_timestamps,
             visited,
           );
-        }
-      }
-
-      if let Some(waiting) = waiting_by_parent.get(target_path) {
-        for (entry_path, real_path) in waiting {
-          if let Some(name) = entry_path.file_name() {
-            let next_prefix = InternedPath::from(prefix.join(name));
-            project_symlink_tree(
-              real_path,
-              &next_prefix,
-              manager,
-              waiting_by_parent,
-              dir_summaries,
-              file_timestamps,
-              visited,
-            );
-          }
         }
       }
 
       visited.remove(target_path);
     }
 
-    let mut visited_stack = FxHashSet::default();
+    let mut visited_stack = InternedPathSet::default();
     for (parent_path, entry_path, target_path) in alias_edges {
       visited_stack.clear();
       visited_stack.insert(parent_path);
@@ -415,7 +397,7 @@ impl TimeInfoCollector {
         &target_path,
         &entry_path,
         manager,
-        &waiting_by_parent,
+        &extra_edges,
         &mut self.dir_summaries,
         &mut self.file_timestamps,
         &mut visited_stack,

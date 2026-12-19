@@ -170,6 +170,36 @@ impl WatcherManager {
     }
   }
 
+  #[inline(never)]
+  fn release_and_handover_target(
+    &self,
+    scope: ScopeId,
+    owner_dir: &InternedPath,
+    entry_path: &InternedPath,
+    real_path: &InternedPath,
+    skip: Option<&InternedPathSet>,
+  ) -> Option<FollowedSymlinkAttach> {
+    let mut candidate = self
+      .symlink_scopes
+      .release_target(scope, real_path, owner_dir, entry_path);
+    while let Some((next_parent, next_entry)) = candidate {
+      let eligible = !skip.is_some_and(|set| set.contains(&next_parent) || set.contains(real_path))
+        && self
+          .directories
+          .get(&next_parent)
+          .is_some_and(|dw| dw.nested_watching && dw.directories.contains(&next_entry));
+      if eligible
+        && let Some(attach) =
+          self.attach_followed_dir_symlink(&next_parent, &next_entry, real_path, None, None, None)
+      {
+        return Some(attach);
+      }
+      candidate = self.symlink_scopes.pop_waiting(scope, real_path);
+    }
+    None
+  }
+
+  #[inline(never)]
   pub(crate) fn release_followed_dir_symlink(
     &self,
     scope: Option<ScopeId>,
@@ -178,38 +208,21 @@ impl WatcherManager {
     real_path: &InternedPath,
   ) -> Option<FollowedSymlinkAttach> {
     self.dec_dir_symlink_edges(1);
-    let mut handover = None;
-    if let Some(sid) = scope {
-      let mut candidate = self
-        .symlink_scopes
-        .release_target(sid, real_path, owner_dir, entry_path);
-      while let Some((next_parent, next_entry)) = candidate {
-        let eligible = self
-          .directories
-          .get(&next_parent)
-          .is_some_and(|dw| dw.nested_watching && dw.directories.contains(&next_entry));
-        if eligible
-          && let Some(attach) =
-            self.attach_followed_dir_symlink(&next_parent, &next_entry, real_path, None, None, None)
-        {
-          handover = Some(attach);
-          break;
-        }
-        candidate = self.symlink_scopes.pop_waiting(sid, real_path);
-      }
-    }
-
-    let owner_still_follows = self.directories.get(owner_dir).is_some_and(|dw| {
-      dw.followed_dir_symlinks
-        .values()
-        .any(|target| target == real_path)
+    let handover = scope.and_then(|sid| {
+      self.release_and_handover_target(sid, owner_dir, entry_path, real_path, None)
     });
+
+    let owner_still_follows = self
+      .directories
+      .get(owner_dir)
+      .is_some_and(|dw| dw.has_followed_target(real_path));
     if !owner_still_follows {
       self.unsubscribe_symlink_parent(owner_dir, real_path);
     }
     handover
   }
 
+  #[inline(never)]
   fn unsubscribe_symlink_parent(&self, parent: &InternedPath, target: &InternedPath) {
     let mut detach_parent = false;
     let mut removed_subdirs = Vec::new();
@@ -226,7 +239,7 @@ impl WatcherManager {
       detach_parent = dw.take_watching_parent();
       removed_subdirs = dw.nested_child_dirs();
       released_followed = dw.take_followed_dir_symlinks();
-      scope = dw.scope;
+      scope = dw.scope();
       dw.reset_if_unowned().is_some()
     });
 
@@ -290,7 +303,7 @@ impl WatcherManager {
       dw.scan_mut().cancel();
       removed_subdirs = dw.nested_child_dirs();
       released_followed = dw.take_followed_dir_symlinks();
-      scope = dw.scope;
+      scope = dw.scope();
       if dw.has_any_owner() {
         return false;
       }
@@ -373,7 +386,7 @@ impl WatcherManager {
           let subdirs = dw.nested_child_dirs();
           stack.extend(subdirs);
           released_followed = dw.take_followed_dir_symlinks();
-          scope = dw.scope;
+          scope = dw.scope();
           dw.reset_if_unowned().is_some()
         } else {
           false
@@ -449,6 +462,7 @@ impl WatcherManager {
     self.run_cycle_gc_if_needed();
   }
 
+  #[inline(never)]
   pub(crate) fn run_cycle_gc_if_needed(&self) {
     if !self.has_dir_symlinks() {
       return;
@@ -457,9 +471,10 @@ impl WatcherManager {
     if unreachable.is_empty() {
       return;
     }
-    let unreachable_set: InternedPathSet = unreachable.iter().cloned().collect();
+    let mut unreachable_set = InternedPathSet::default();
     for dir in &unreachable {
-      let scope = self.directories.get(dir).and_then(|dw| dw.scope);
+      unreachable_set.insert(dir.clone());
+      let scope = self.directories.get(dir).and_then(|dw| dw.scope());
       self.forget_waiting_for_dir(scope, dir);
     }
     for dir in unreachable {
@@ -475,7 +490,7 @@ impl WatcherManager {
       dw.scan_mut().cancel();
       let detach_parent = dw.take_watching_parent();
       let followed = dw.take_followed_dir_symlinks();
-      let scope = dw.scope;
+      let scope = dw.scope();
       drop(dw);
 
       if detach_parent {
@@ -486,22 +501,7 @@ impl WatcherManager {
       }
       for (entry, real) in followed {
         if let Some(sid) = scope {
-          let mut candidate = self.symlink_scopes.release_target(sid, &real, &dir, &entry);
-          while let Some((next_parent, next_entry)) = candidate {
-            if !unreachable_set.contains(&next_parent)
-              && !unreachable_set.contains(&real)
-              && self
-                .directories
-                .get(&next_parent)
-                .is_some_and(|pdw| pdw.nested_watching && pdw.directories.contains(&next_entry))
-              && self
-                .attach_followed_dir_symlink(&next_parent, &next_entry, &real, None, None, None)
-                .is_some()
-            {
-              break;
-            }
-            candidate = self.symlink_scopes.pop_waiting(sid, &real);
-          }
+          self.release_and_handover_target(sid, &dir, &entry, &real, Some(&unreachable_set));
         }
         if !unreachable_set.contains(&real) {
           self.unsubscribe_symlink_parent(&dir, &real);
