@@ -20,7 +20,6 @@ use self::walk_data::WalkData;
 use crate::parser_and_generator::JavaScriptParserAndGenerator;
 
 pub(crate) const VALUE_DEP_PREFIX: &str = "rspack/DefinePlugin ";
-const VALUE_DEP_MAIN: &str = "rspack/DefinePlugin_hash";
 
 #[derive(Debug)]
 struct ConflictingValuesError(String, String, String);
@@ -76,7 +75,7 @@ async fn compilation(
   compilation.extend_diagnostics(self.walk_data.diagnostics.clone());
   let mut hasher = RspackHasher::new(&compilation.options.output.hash_function);
   // Include earlier plugin instances, and sort keys for a stable hash across processes.
-  hasher.update(&compilation.value_cache_versions.get(VALUE_DEP_MAIN));
+  hasher.update(&compilation.value_cache_versions.define_keys_hash.as_deref());
   for (key, value) in self
     .walk_data
     .tiling_definitions
@@ -98,12 +97,11 @@ async fn compilation(
         .insert(cache_key, value.clone());
     }
   }
-  compilation.value_cache_versions.insert(
-    VALUE_DEP_MAIN.to_string(),
+  compilation.value_cache_versions.define_keys_hash = Some(
     hasher
       .digest(&compilation.options.output.hash_digest)
       .encoded()
-      .to_string(),
+      .into(),
   );
 
   Ok(())

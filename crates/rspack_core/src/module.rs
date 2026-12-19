@@ -483,7 +483,7 @@ pub struct BuildInfo {
   /// Snapshot used by `need_build` when validating a cached module.
   #[cacheable(with=AsInner)]
   pub snapshot: once_cell::sync::OnceCell<Snapshot>,
-  pub value_dependencies: HashMap<String, String>,
+  pub value_dependencies: ValueCacheVersions,
   #[cacheable(with=AsVec<AsPreset>)]
   pub esm_named_exports: HashSet<Atom>,
   #[cacheable(with=AsVec<AsPreset>)]
@@ -537,7 +537,7 @@ impl Default for BuildInfo {
       exports_argument: Default::default(),
       dependencies: Default::default(),
       snapshot: once_cell::sync::OnceCell::new(),
-      value_dependencies: HashMap::default(),
+      value_dependencies: ValueCacheVersions::default(),
       esm_named_exports: HashSet::default(),
       mutated_bindings: HashSet::default(),
       has_direct_eval: false,
