@@ -174,7 +174,7 @@ function cache(c: Context, p: number, time: number) {
   c.translate(0, 20);
   c.scale(1 + focus, 1 + focus);
   c.globalAlpha *= 1 - focus;
-  cachedGraph(c, p);
+  cachedGraph(c, change);
   c.restore();
   c.save();
   c.globalAlpha *= 1 - focus;

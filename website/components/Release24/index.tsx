@@ -1,5 +1,6 @@
 import { useFrontmatter, useHead } from '@rspress/core/runtime';
 import { useEffect, useRef } from 'react';
+import { barrels, type IconName } from './example';
 import { animate, duration } from './scene';
 import styles from './style.module.scss';
 
@@ -32,26 +33,27 @@ function Entry() {
   );
 }
 
-function Barrel({ inner = false }: { inner?: boolean }) {
+function reexport(name: IconName) {
+  return (
+    <span key={name}>
+      {'\n'}
+      <b>export</b> {'{ '}
+      {name}
+      {' }'} <b>from</b> <i>{`'./${name.toLowerCase()}'`}</i>
+    </span>
+  );
+}
+
+function Barrel({ file }: { file: (typeof barrels)[number] }) {
   return (
     <pre>
       <code>
-        <span data-filename>{inner ? '// paths.ts' : '// icons.ts'}</span>
-        {'\n'}
-        <span>
-          <b>export</b> {'{ '}
-          {inner ? 'Star' : 'Cloud'}
-          {' }'} <b>from</b> <i>{inner ? "'./star'" : "'./cloud'"}</i>
-        </span>
+        <span data-filename>{`// ${file.name}.ts`}</span>
+        {file.before.map(reexport)}
         {'\n'}
         <b>export</b> <strong data-star>*</strong> <b>from</b>{' '}
-        <i data-path>{inner ? "'./bolt'" : "'./paths'"}</i>
-        {'\n'}
-        <span>
-          <b>export</b> {'{ '}
-          {inner ? 'Heart' : 'Moon'}
-          {' }'} <b>from</b> <i>{inner ? "'./heart'" : "'./moon'"}</i>
-        </span>
+        <i data-path>{`'./${file.target}'`}</i>
+        {file.after.map(reexport)}
       </code>
     </pre>
   );
@@ -86,8 +88,9 @@ export function Release24() {
       <div ref={stage}>
         <canvas aria-hidden="true" />
         <Entry />
-        <Barrel />
-        <Barrel inner />
+        {barrels.map((file) => (
+          <Barrel key={file.name} file={file} />
+        ))}
         <Definition />
       </div>
     </main>
