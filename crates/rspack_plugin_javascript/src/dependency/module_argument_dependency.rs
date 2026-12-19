@@ -4,6 +4,7 @@ use rspack_core::{
   DependencyTemplateType, RuntimeGlobals, RuntimeSpec, TemplateContext, TemplateReplaceSource,
 };
 use rspack_hash::{RspackHash, RspackHasher};
+use rspack_util::concat_string;
 
 #[cacheable]
 #[derive(Debug)]
@@ -103,8 +104,20 @@ impl DependencyTemplate for ModuleArgumentDependencyTemplate {
         _ => {}
       };
 
-      let content = format!("{module_argument}.{id}");
-      source.replace(dep.range.start, dep.range.end, content, None);
+      match (module_argument, id.as_str()) {
+        ("module", "id") => {
+          source.replace_static(dep.range.start, dep.range.end, "module.id", None)
+        }
+        ("module", "loaded") => {
+          source.replace_static(dep.range.start, dep.range.end, "module.loaded", None)
+        }
+        _ => source.replace(
+          dep.range.start,
+          dep.range.end,
+          concat_string!(module_argument, ".", id),
+          None,
+        ),
+      }
     } else {
       source.replace_static(dep.range.start, dep.range.end, module_argument, None);
     }
