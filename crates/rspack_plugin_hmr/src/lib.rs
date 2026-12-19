@@ -1069,7 +1069,7 @@ async fn normal_module_loader(&self, context: &mut LoaderContext<RunnerContext>)
 }
 
 #[plugin_hook(NormalModuleFactoryParser for HotModuleReplacementPlugin)]
-async fn normal_module_factory_parser(
+fn normal_module_factory_parser(
   &self,
   module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,
