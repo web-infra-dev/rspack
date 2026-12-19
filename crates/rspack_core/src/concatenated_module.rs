@@ -23,7 +23,8 @@ use rspack_sources::{
   CachedSource, ConcatSource, RawStringSource, ReplaceSource, Source, SourceExt,
 };
 use rspack_util::{
-  SpanExt, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str, swc::join_atom,
+  SpanExt, concat_string, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str,
+  swc::join_atom,
 };
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -1543,8 +1544,10 @@ impl Module for ConcatenatedModule {
         ModuleInfo::External(info) => {
           // Deferred modules namespace objects is hoisted up at above loop
           if !info.deferred {
-            result.add(RawStringSource::from(format!(
-              "\n// EXTERNAL MODULE: {module_readable_identifier}\n"
+            result.add(RawStringSource::from(concat_string!(
+              "\n// EXTERNAL MODULE: ",
+              module_readable_identifier,
+              "\n"
             )));
 
             let condition = runtime_template.runtime_condition_expression(
