@@ -2,7 +2,10 @@ import { values } from "./values";
 
 it("concatenates each active import once across a large list of repeated references", () => {
   const expected = Array.from({ length: 80 }, (_, i) => i);
-  expect(values).toEqual([...expected, ...expected.toReversed()]);
+  expect(values).toEqual([
+    ...expected.flatMap(i => [i, i]),
+    ...expected.toReversed()
+  ]);
 
   const group = __STATS__.modules.find(module =>
     module.modules?.some(nested => nested.name === "./values.js")

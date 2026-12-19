@@ -608,9 +608,9 @@ impl ModuleConcatenationPlugin {
 
     let cached = module_cache.get(&mi).expect("should have module");
 
-    // Scan small import lists in place, but bound the cost for large barrels.
-    const LINEAR_IMPORT_LIMIT: usize = 64;
-    let mut imports = Vec::with_capacity(cached.connections.len().min(LINEAR_IMPORT_LIMIT));
+    const LINEAR_LOOKUP_LIMIT: usize = 64;
+    let mut imports = Vec::with_capacity(cached.connections.len().min(LINEAR_LOOKUP_LIMIT));
+    let mut lookups = 0;
     let mut seen: Option<IdentifierSet> = None;
     let reuse = ConnectionActivityReuse::new(&cached.runtime, runtime);
     for connection in &cached.connections {
@@ -622,6 +622,12 @@ impl ModuleConcatenationPlugin {
       if reusable && !connection.active {
         continue;
       }
+
+      // Count lookups, including duplicates, so repeated references cannot keep scanning the list.
+      if lookups == LINEAR_LOOKUP_LIMIT {
+        seen = Some(imports.iter().copied().collect());
+      }
+      lookups += 1;
 
       let target = connection.module_identifier;
       let duplicate = match &mut seen {
@@ -654,9 +660,6 @@ impl ModuleConcatenationPlugin {
       }
 
       imports.push(target);
-      if imports.len() == LINEAR_IMPORT_LIMIT && cached.connections.len() > LINEAR_IMPORT_LIMIT {
-        seen = Some(imports.iter().copied().collect());
-      }
     }
 
     let imports: Arc<[ModuleIdentifier]> = Arc::from(imports);

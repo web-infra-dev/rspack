@@ -9,9 +9,11 @@ for (let i = 0; i < 80; i++) {
   imports.push(`import value${i} from './leaf-${i}.js';`);
   names.push(`value${i}`);
 }
+// Cross the lookup limit while there are still new targets to discover.
+const repeated = names.flatMap((name) => [name, name]);
 modules['values.js'] = `
   ${imports.join('\n')}
-  export const values = [${names.join(',')}, ${names.reverse().join(',')}];
+  export const values = [${repeated.join(',')}, ${names.reverse().join(',')}];
 `;
 
 export default defineConfig({
