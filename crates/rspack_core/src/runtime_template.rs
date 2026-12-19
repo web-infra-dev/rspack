@@ -1526,7 +1526,7 @@ impl ModuleCodeTemplate {
             };
           }
           ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
-            exclude_default_export_name = Some(export_name[1..].to_vec());
+            exclude_default_export_name = Some(&export_name[1..]);
           }
           _ => {}
         }
@@ -1580,9 +1580,7 @@ impl ModuleCodeTemplate {
       }
     }
 
-    let export_name = exclude_default_export_name
-      .as_deref()
-      .unwrap_or(export_name);
+    let export_name = exclude_default_export_name.unwrap_or(export_name);
     if !export_name.is_empty() {
       let exports_info = compilation
         .exports_info_artifact
