@@ -3,11 +3,17 @@ use swc_next_ecma_ast::{
   AssignmentExpression, AwaitExpression, BinaryExpression, CallExpression, ChainExpression, Class,
   ClassElement, ConditionalExpression, ExportDefaultDeclarationKind, Expr, ForOfStatement,
   IfStatement, ImportDeclaration, ImportExpression, LogicalExpression, MemberExpression,
-  NewExpression, Program, Span, Stmt, ThisExpression, UnaryExpression, VariableDeclaration,
-  VariableDeclarator,
+  NewExpression, Program, Span, Stmt, SwitchStatement, ThisExpression, UnaryExpression,
+  VariableDeclaration, VariableDeclarator,
 };
 
 use crate::visitors::{HookMemberExpression, PatternIdentifier};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchMatch {
+  Case(usize),
+  NoMatch,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -44,6 +50,7 @@ pub enum JavascriptParserPluginHook {
   ExpressionLogicalOperator,
   BinaryExpression,
   StatementIf,
+  StatementSwitch,
   ClassExtendsExpression,
   ClassBodyElement,
   ClassBodyValue,
@@ -415,6 +422,19 @@ Please annotate your `impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ...` block
   /// - `Some(true)` means only need walk `stmt.cons`;
   /// - `Some(false)` means only need walk `stmt.alt`;
   fn statement_if(&self, _parser: &mut JavascriptParser<'p>, _expr: IfStatement) -> Option<bool> {
+    None
+  }
+
+  /// Return:
+  /// - `None` when the matching case cannot be determined at compile time;
+  /// - `Some(SwitchMatch::Case(index))` when execution enters `cases[index]`;
+  /// - `Some(SwitchMatch::NoMatch)` when no case (and no `default`) matches.
+  fn statement_switch(
+    &self,
+    _parser: &mut JavascriptParser<'p>,
+    _stmt: SwitchStatement,
+    _discriminant: &BasicEvaluatedExpression<'p>,
+  ) -> Option<SwitchMatch> {
     None
   }
 
