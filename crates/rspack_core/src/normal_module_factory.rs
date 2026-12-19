@@ -10,7 +10,10 @@ use rspack_loader_runner::{
   Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme, parse_resource,
 };
 use rspack_paths::{InternedPathSet, Utf8PathExt};
-use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
+use rspack_util::{
+  concat_string,
+  identifier::{split_resource, strip_zero_width_space_for_fragment},
+};
 use smallvec::SmallVec;
 
 use crate::{
@@ -514,6 +517,13 @@ module.exports = "data:,";
     let request = match resolved_loaders.as_slice() {
       [] => resource.to_owned(),
       [loader] => [loader.loader.request().as_ref(), "!", resource].concat(),
+      [first, second] => concat_string!(
+        first.loader.request(),
+        "!",
+        second.loader.request(),
+        "!",
+        resource
+      ),
       loaders => {
         let s = loaders
           .iter()
