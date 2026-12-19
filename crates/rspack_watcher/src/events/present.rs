@@ -9,10 +9,10 @@ use crate::{
   watcher_manager::WatcherManager,
 };
 
-pub(super) struct PresentEntry {
-  pub(super) is_dir: bool,
-  pub(super) is_symlink: bool,
-  pub(super) effective_dir: bool,
+pub(crate) struct PresentEntry {
+  pub(crate) is_dir: bool,
+  pub(crate) is_symlink: bool,
+  pub(crate) effective_dir: bool,
   mtime: Option<SystemTime>,
   birthtime: SystemTime,
 }

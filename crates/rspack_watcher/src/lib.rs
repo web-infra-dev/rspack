@@ -11,8 +11,6 @@ mod paths;
 mod scan;
 mod subscriptions;
 mod time;
-#[cfg(feature = "testing")]
-mod trigger;
 mod watcher_manager;
 
 #[cfg(feature = "testing")]
@@ -156,6 +154,23 @@ pub(crate) fn spawn_boxed(
 }
 
 #[inline(never)]
+async fn run_blocking_any(
+  f: Box<dyn FnOnce() -> Box<dyn std::any::Any + Send> + Send + 'static>,
+) -> Option<Box<dyn std::any::Any + Send>> {
+  tokio::task::spawn_blocking(f).await.ok()
+}
+
+pub(crate) async fn run_blocking<T: Send + 'static>(
+  f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+  let boxed = run_blocking_any(Box::new(move || {
+    Box::new(f()) as Box<dyn std::any::Any + Send>
+  }))
+  .await?;
+  boxed.downcast::<T>().ok().map(|v| *v)
+}
+
+#[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
   name: &str,
   fut: Pin<Box<dyn Future<Output = ()> + Send>>,
@@ -197,9 +212,8 @@ impl FsWatcher {
     let weak_actor_tx = actor::WeakActorTx::new(&actor_tx);
 
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
-    let mut manager = WatcherManager::new(matcher, options.follow_symlinks);
-    manager.file_link_owner = options.follow_symlinks.then_some(weak_actor_tx.clone());
-    let state = Arc::new(SubscriptionState::new(Arc::new(manager)));
+    let manager = Arc::new(WatcherManager::new(matcher, options.follow_symlinks));
+    let state = Arc::new(SubscriptionState::new(manager));
 
     let paused = Arc::new(AtomicBool::new(false));
     let executor = Executor::new(resolved_rx, options.aggregate_timeout, Arc::clone(&paused));
@@ -350,12 +364,11 @@ impl FsWatcher {
       if let Some(handle) = handle
         && handle.thread().id() != std::thread::current().id()
       {
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-          let _ = rt
-            .spawn_blocking(move || {
-              let _ = handle.join();
-            })
-            .await;
+        if tokio::runtime::Handle::try_current().is_ok() {
+          let _ = run_blocking(move || {
+            let _ = handle.join();
+          })
+          .await;
         } else {
           let _ = handle.join();
         }

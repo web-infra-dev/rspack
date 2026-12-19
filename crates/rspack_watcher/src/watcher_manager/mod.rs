@@ -8,6 +8,7 @@ use std::sync::{
 };
 
 use dashmap::mapref::one::{Ref, RefMut};
+pub(crate) use prune::{DemoteCandidate, DemoteOutcome, PruneDirStep};
 use rspack_paths::{
   InternedPath, InternedPathDashMap, InternedPathDashSet, InternedPathSet, Utf8Path as Path,
 };
@@ -56,7 +57,6 @@ pub(crate) struct DirAttachOutcome {
 /// Lock-order invariant: never hold two `DashMap` shard guards on `directories`
 /// simultaneously, and never hold a shard guard across an `.await` point.
 pub struct WatcherManager {
-  pub(crate) file_link_owner: Option<crate::actor::WeakActorTx>,
   pub(crate) links: Arc<crate::context_links::ContextLinks>,
   pub directories: Arc<InternedPathDashMap<DirectoryWatcher>>,
   ancestor_dw_counts: RwLock<FxHashMap<InternedPath, usize>>,
@@ -66,6 +66,7 @@ pub struct WatcherManager {
   pub(crate) ignored: Arc<IgnoredMatcher>,
   pub(crate) follow_symlinks: bool,
   pub(crate) closed: Arc<AtomicBool>,
+  #[cfg(feature = "testing")]
   close_notify: Arc<tokio::sync::Notify>,
 }
 
@@ -78,7 +79,6 @@ impl Default for WatcherManager {
 impl WatcherManager {
   pub(crate) fn new(ignored: Arc<IgnoredMatcher>, follow_symlinks: bool) -> Self {
     Self {
-      file_link_owner: None,
       links: Default::default(),
       directories: Arc::new(InternedPathDashMap::default()),
       ancestor_dw_counts: RwLock::new(FxHashMap::default()),
@@ -88,6 +88,7 @@ impl WatcherManager {
       ignored,
       follow_symlinks,
       closed: Arc::new(AtomicBool::new(false)),
+      #[cfg(feature = "testing")]
       close_notify: Arc::new(tokio::sync::Notify::new()),
     }
   }
@@ -218,12 +219,14 @@ impl WatcherManager {
   pub(crate) fn cancel_signal(&self) -> crate::scan::pipeline::CancelSignal {
     crate::scan::pipeline::CancelSignal::new(
       Arc::clone(&self.closed),
+      #[cfg(feature = "testing")]
       Arc::clone(&self.close_notify),
     )
   }
 
   pub(crate) fn close(&self) {
     self.closed.store(true, Ordering::Release);
+    #[cfg(feature = "testing")]
     self.close_notify.notify_waiters();
     let keys: Vec<_> = self
       .directories

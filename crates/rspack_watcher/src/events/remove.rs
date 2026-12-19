@@ -9,7 +9,7 @@ use super::{
 use crate::{
   FsEvent, FsEventKind, ResolvedEvents,
   analyzer::Analyzer,
-  paths::{LogicalPath, normalize_dir_path, os_dir_path},
+  paths::{LogicalPath, normalize_dir_path},
   time::ReportedBaseline,
   watcher_manager::WatcherManager,
 };
@@ -117,6 +117,7 @@ pub(super) fn handle_remove_event(
   manager: &Arc<WatcherManager>,
   analyzer: &impl Analyzer,
   target: &EventTarget<'_>,
+  missing_ancestors: &[InternedPath],
   retargeted_links: &[LogicalPath],
   options: RemoveOptions,
 ) -> Option<ResolvedEvents> {
@@ -133,7 +134,14 @@ pub(super) fn handle_remove_event(
     options.initial_missing,
   );
   if retargeted_links.is_empty() || !acc.associated.is_empty() {
-    propagate_removed_ancestors(manager, analyzer, target, options.now, &mut acc);
+    propagate_removed_ancestors(
+      manager,
+      analyzer,
+      target,
+      missing_ancestors,
+      options.now,
+      &mut acc,
+    );
   }
 
   if options.is_scan {
@@ -279,22 +287,21 @@ fn clear_removed_target(
   direct_logical_deps
 }
 
-/// Because `lstat(path)` failed, check ancestors on disk ONLY until we reach
-/// the first existing ancestor (then switch to pure in-memory propagation).
+/// Propagate removal up pre-probed missing ancestors, then pure in-memory
+/// change bubbling above the first existing ancestor.
 fn propagate_removed_ancestors(
   manager: &WatcherManager,
   analyzer: &impl Analyzer,
   target: &EventTarget<'_>,
+  missing_ancestors: &[InternedPath],
   now: u64,
   acc: &mut RemoveAccumulator,
 ) {
   let mut checking_disk = true;
-  for ancestor_path in target.path.ancestors().skip(1) {
+  for (idx, ancestor_path) in target.path.ancestors().skip(1).enumerate() {
     let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
     if checking_disk {
-      if os_dir_path(&ancestor).exists() {
-        checking_disk = false;
-      } else {
+      if missing_ancestors.get(idx) == Some(&ancestor) {
         analyzer.invalidate_path(&ancestor);
         if !manager.is_subtree_swept(&ancestor) {
           manager.mark_subtree_swept(&ancestor);
@@ -321,6 +328,7 @@ fn propagate_removed_ancestors(
         );
         continue;
       }
+      checking_disk = false;
     }
 
     record_ancestor_change(manager, &ancestor, Some(now), &mut acc.associated);

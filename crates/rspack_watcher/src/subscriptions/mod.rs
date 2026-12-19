@@ -1,3 +1,4 @@
+mod file_link;
 mod tracker;
 mod update;
 
@@ -7,12 +8,21 @@ use std::{
   time::SystemTime,
 };
 
+pub(crate) use file_link::{
+  ResolvedFileLinkUpdate, apply_file_link_updates, collect_file_link_candidates,
+  resolve_file_link_candidates,
+};
+#[cfg(any(test, feature = "testing"))]
 use rspack_error::Result;
 use rspack_paths::InternedPath;
 use rspack_util::time::system_time_to_millis;
 use tracker::SubscriptionTracker;
 pub(crate) use tracker::SubscriptionView;
+#[cfg(any(test, feature = "testing"))]
 use update::UpdateBatch;
+pub(crate) use update::{
+  ActiveUpdateBatch, PendingResolveItems, ResolvedWatchItem, WatchItemKind, resolve_watch_item,
+};
 
 use crate::{
   FsEvent,
@@ -23,7 +33,7 @@ use crate::{
 
 /// Logical entry subscription kind (`files` vs `missing`), excluding internal
 /// `DirectoryHop` targets which are owned by directory resolutions.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum LogicalEntryKind {
   File,
   Missing,
@@ -39,12 +49,12 @@ impl LogicalEntryKind {
 }
 
 #[derive(Clone)]
-enum Resolution {
+pub(crate) enum Resolution {
   Direct,
   Resolved(Arc<ResolvedTargets>),
 }
 
-struct ResolvedTargets {
+pub(crate) struct ResolvedTargets {
   // The resolver's first element can be ignored while its hops remain subscribed.
   target: Option<TargetPath>,
   hops: Vec<TargetPath>,
@@ -250,12 +260,29 @@ impl SubscriptionState {
       .sum()
   }
 
+  pub(crate) fn begin_watch_batch(
+    &self,
+    files: (Vec<InternedPath>, Vec<InternedPath>),
+    directories: (Vec<InternedPath>, Vec<InternedPath>),
+    missing: (Vec<InternedPath>, Vec<InternedPath>),
+    start_time: SystemTime,
+  ) -> (ActiveUpdateBatch, PendingResolveItems) {
+    ActiveUpdateBatch::begin(
+      self,
+      files,
+      directories,
+      missing,
+      system_time_to_millis(start_time),
+    )
+  }
+
   /// Apply incremental subscription diff to `WatcherManager`.
   ///
   /// - Removals run with zero JS `ignored` calls and zero filesystem syscalls.
   /// - Additions register each accepted path into its `DirectoryWatcher`
   ///   immediately after its `ignored` check completes, so mid-batch snapshots
   ///   and live events see already-registered files immediately.
+  #[cfg(any(test, feature = "testing"))]
   #[inline(never)]
   pub(crate) async fn update_with_start_time(
     &self,
