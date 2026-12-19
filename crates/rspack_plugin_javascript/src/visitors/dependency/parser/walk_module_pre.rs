@@ -44,7 +44,10 @@ impl JavascriptParser<'_> {
     if specifiers.is_empty() {
       return;
     }
-    let source_atom = Atom::from(source.as_ref());
+    let source_atom = self
+      .last_import_source
+      .take()
+      .unwrap_or_else(|| Atom::from(source.as_ref()));
     for specifier in ast.nodes(specifiers) {
       match ast.import_declaration_specifier_data(specifier) {
         ImportDeclarationSpecifierData::ImportSpecifier(named) => {
