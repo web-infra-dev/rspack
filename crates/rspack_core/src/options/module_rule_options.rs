@@ -48,12 +48,22 @@ impl ModuleOptions {
       return options;
     }
 
-    let mut local_parser = None;
+    // Merge each rule into the final module type's parser. Merging rule enums
+    // first would replace options when two rules use different subtypes.
+    let mut parser = self
+      .parser
+      .as_ref()
+      .and_then(|map| resolve_global_parser_options(map, &module_type));
     let mut local_generator = None;
     let mut resolve: Option<Resolve> = None;
     for &idx in indices {
       let effect = &self.effects[idx];
-      local_parser = local_parser.merge_from(&effect.parser);
+      if let Some(local) = &effect.parser {
+        parser = merge_parser_options_with_local(
+          normalize_css_parser_options(&module_type, parser),
+          Some(local),
+        );
+      }
       local_generator = local_generator.merge_from(&effect.generator);
       if entries.is_empty()
         && let Some(next) = &effect.resolve
@@ -68,15 +78,10 @@ impl ModuleOptions {
       Some((_, options)) => options.resolve.clone(),
       None => resolve.map(Arc::new),
     };
-    let global_parser = self
-      .parser
-      .as_ref()
-      .and_then(|map| resolve_global_parser_options(map, &module_type));
     let global_generator = self
       .generator
       .as_ref()
       .and_then(|map| resolve_global_generator_options(map, &module_type));
-    let parser = merge_parser_options_with_local(global_parser, local_parser);
     let generator = merge_generator_options_with_local(global_generator, local_generator);
     let options = Arc::new(ModuleRuleOptions {
       resolve,
@@ -157,7 +162,6 @@ fn resolve_global_parser_options(
               Into::<CssAutoOrModuleParserOptions>::into(&a).merge_from(b),
             )
           }
-          // Keep css/global as CssModule until the rule options have been merged.
           (ParserOptions::Css(a), ParserOptions::CssModule(b)) => {
             ParserOptions::CssModule(Into::<CssModuleParserOptions>::into(&a).merge_from(b))
           }
@@ -171,33 +175,44 @@ fn resolve_global_parser_options(
 
 fn merge_parser_options_with_local(
   global_parser: Option<ParserOptions>,
-  local_parser: Option<ParserOptions>,
+  local_parser: Option<&ParserOptions>,
 ) -> Option<ParserOptions> {
-  match (global_parser, local_parser) {
-    (None, options) | (options, None) => options,
-    (Some(global), Some(local)) => Some(match (global, &local) {
-      (ParserOptions::Asset(a), ParserOptions::Asset(b)) => ParserOptions::Asset(a.merge_from(b)),
-      (ParserOptions::Css(a), ParserOptions::Css(b)) => ParserOptions::Css(a.merge_from(b)),
-      (ParserOptions::CssModule(a), ParserOptions::CssModule(b)) => {
-        ParserOptions::CssModule(a.merge_from(b))
-      }
-      // A nested css/global rule can inherit a css/module or css/auto parent's parser.
-      (ParserOptions::CssModule(a), ParserOptions::CssAutoOrModule(b)) => {
-        ParserOptions::CssAutoOrModule(CssAutoOrModuleParserOptions::from(a).merge_from(b))
-      }
-      (ParserOptions::CssAutoOrModule(a), ParserOptions::CssAutoOrModule(b)) => {
-        ParserOptions::CssAutoOrModule(a.merge_from(b))
-      }
+  use ParserOptions::{
+    Asset, Css, CssAutoOrModule, CssModule, Javascript, JavascriptAuto, JavascriptDynamic,
+    JavascriptEsm, Json,
+  };
+
+  rspack_util::merge_from_optional_with(global_parser, local_parser, |base, local| {
+    match (base, local) {
       (
-        ParserOptions::Javascript(a),
-        ParserOptions::JavascriptAuto(b)
-        | ParserOptions::JavascriptDynamic(b)
-        | ParserOptions::JavascriptEsm(b),
-      ) => ParserOptions::Javascript(a.merge_from(b)),
-      (ParserOptions::Json(a), ParserOptions::Json(b)) => ParserOptions::Json(a.merge_from(b)),
-      (global, _) => global,
-    }),
-  }
+        Javascript(a) | JavascriptAuto(a) | JavascriptDynamic(a) | JavascriptEsm(a),
+        Javascript(b) | JavascriptAuto(b) | JavascriptDynamic(b) | JavascriptEsm(b),
+      ) => Javascript(a.merge_from(b)),
+      (CssAutoOrModule(a), CssModule(b)) => {
+        // css/global has no `pure` option. Don't inject its default into a local rule.
+        CssAutoOrModule(a.merge_from(&CssAutoOrModuleParserOptions {
+          pure: None,
+          ..b.clone().into()
+        }))
+      }
+      (CssAutoOrModule(a), Css(b)) => {
+        CssAutoOrModule(a.merge_from(&CssAutoOrModuleParserOptions {
+          animation: None,
+          container: None,
+          custom_idents: None,
+          dashed_idents: None,
+          r#function: None,
+          grid: None,
+          pure: None,
+          ..b.into()
+        }))
+      }
+      (CssAutoOrModule(a), CssAutoOrModule(b)) => CssAutoOrModule(a.merge_from(b)),
+      (Asset(a), Asset(b)) => Asset(a.merge_from(b)),
+      (Json(a), Json(b)) => Json(a.merge_from(b)),
+      (base, _) => base,
+    }
+  })
 }
 
 fn merge_generator_options_with_local(
@@ -298,7 +313,7 @@ mod tests {
       ..Default::default()
     });
 
-    let resolved = merge_parser_options_with_local(Some(global), Some(local))
+    let resolved = merge_parser_options_with_local(Some(global), Some(&local))
       .expect("merged parser options should exist");
 
     let options = resolved
@@ -402,7 +417,7 @@ mod tests {
       ..Default::default()
     });
 
-    let resolved = merge_parser_options_with_local(Some(global), Some(local))
+    let resolved = merge_parser_options_with_local(Some(global), Some(&local))
       .expect("merged parser options should exist");
 
     let options = resolved
