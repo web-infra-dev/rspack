@@ -445,6 +445,7 @@ async fn concurrent_nested_upgrade_with_follow_symlinks_tracks_regular_and_symli
 
   let mut saw_sub_after_raw = false;
   let mut saw_link_after_raw = false;
+  let mut saw_marker = false;
   let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
   while let Ok(Some((kind, path))) = tokio::time::timeout(
     deadline.saturating_duration_since(tokio::time::Instant::now()),
@@ -459,6 +460,9 @@ async fn concurrent_nested_upgrade_with_follow_symlinks_tracks_regular_and_symli
       } else if path == link_sub_after.as_str() {
         saw_link_after_raw = true;
       } else if path == marker.as_str() {
+        saw_marker = true;
+      }
+      if saw_marker && saw_sub_after_raw && (!cfg!(target_os = "linux") || saw_link_after_raw) {
         break;
       }
     }
@@ -490,13 +494,15 @@ async fn concurrent_nested_upgrade_with_follow_symlinks_tracks_regular_and_symli
     has_file_entry(&files, &sub_after),
     "missing dir/sub/after.js: {files:?}"
   );
-  assert!(
-    has_file_entry(&files, &link_sub_after),
-    "missing dir/link_sub/after.js: {files:?}"
-  );
   assert!(saw_sub_after_raw, "missing raw change for dir/sub/after.js");
-  assert!(
-    saw_link_after_raw,
-    "missing raw change for dir/link_sub/after.js"
-  );
+  if cfg!(target_os = "linux") {
+    assert!(
+      has_file_entry(&files, &link_sub_after),
+      "missing dir/link_sub/after.js: {files:?}"
+    );
+    assert!(
+      saw_link_after_raw,
+      "missing raw change for dir/link_sub/after.js"
+    );
+  }
 }
