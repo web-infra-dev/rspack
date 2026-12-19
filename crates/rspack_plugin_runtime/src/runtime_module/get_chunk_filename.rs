@@ -3,58 +3,21 @@ use std::{cmp::Ordering, fmt};
 use itertools::Itertools;
 use rspack_cacheable::with::Unsupported;
 use rspack_core::{
-  Chunk, ChunkGraph, ChunkGroupByUkey, ChunkUkey, Compilation, CompiledStringTemplate,
-  Concatenation, ConcatenationPart, Filename, PathData, PlaceholderKind, RuntimeCodeTemplate,
-  RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeModule, RuntimeModuleGenerateContext,
-  RuntimeTemplate, SourceType, StringTemplatePlaceholder, impl_runtime_module,
-  runtime_module_template,
+  Chunk, ChunkGraph, ChunkUkey, Compilation, CompiledStringTemplate, Concatenation,
+  ConcatenationPart, Filename, PathData, PlaceholderKind, RuntimeCodeTemplate, RuntimeGlobals,
+  RuntimeGlobalsRenderMode, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
+  SourceType, StringTemplatePlaceholder, impl_runtime_module, runtime_module_template,
 };
 use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
 use rustc_hash::FxHashMap;
 
-use super::{stringify_dynamic_chunk_map, stringify_static_chunk_map};
+use super::{
+  get_css_chunk_loading_chunks, stringify_dynamic_chunk_map, stringify_static_chunk_map,
+};
 use crate::get_chunk_runtime_requirements;
 
 type GetChunkFilenameAllChunks = Box<dyn Fn(&RuntimeGlobals) -> bool + Sync + Send>;
 type GetFilenameForChunk = Box<dyn Fn(&Chunk, &Compilation) -> Option<Filename> + Sync + Send>;
-
-// Collect chunks reachable through async chunk groups without excluding chunks that are also
-// present in an initial group. CSS loading can receive these shared chunk ids from import().
-fn get_chunks_in_async_groups(
-  chunk: &Chunk,
-  chunk_group_by_ukey: &ChunkGroupByUkey,
-) -> FxIndexSet<ChunkUkey> {
-  let mut initial_groups = chunk
-    .get_sorted_groups_iter(chunk_group_by_ukey)
-    .copied()
-    .collect::<FxIndexSet<_>>();
-  let mut async_groups = FxIndexSet::default();
-  let mut index = 0;
-
-  while let Some(group_ukey) = initial_groups.get_index(index).copied() {
-    index += 1;
-    let group = chunk_group_by_ukey.expect_get(&group_ukey);
-    for child_ukey in &group.children {
-      let child_group = chunk_group_by_ukey.expect_get(child_ukey);
-      if child_group.is_initial() && !initial_groups.contains(child_ukey) {
-        initial_groups.insert(*child_ukey);
-      } else {
-        async_groups.insert(*child_ukey);
-      }
-    }
-  }
-
-  let mut chunks = FxIndexSet::default();
-  index = 0;
-  while let Some(group_ukey) = async_groups.get_index(index).copied() {
-    index += 1;
-    let group = chunk_group_by_ukey.expect_get(&group_ukey);
-    chunks.extend(group.chunks.iter().copied());
-    async_groups.extend(group.children.iter().copied());
-  }
-
-  chunks
-}
 
 fn render_hash(placeholder: StringTemplatePlaceholder, hash: &str) -> String {
   placeholder
@@ -182,22 +145,20 @@ impl GetChunkFilenameRuntimeModule {
       .map(|chunk| {
         let runtime_requirements = get_chunk_runtime_requirements(compilation, &chunk.ukey());
         let all_chunks = (self.all_chunks)(runtime_requirements);
+        let include_entries = ChunkGraph::get_tree_runtime_requirements(compilation, &chunk.ukey())
+          .contains(RuntimeGlobals::ENSURE_CHUNK_INCLUDE_ENTRIES);
+        if !all_chunks && self.include_initial_chunks_in_async_groups {
+          return get_css_chunk_loading_chunks(chunk, compilation, include_entries);
+        }
+
         let mut chunks = if all_chunks {
           chunk
             .get_all_referenced_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
-        } else if self.include_initial_chunks_in_async_groups {
-          get_chunks_in_async_groups(
-            chunk,
-            &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
-          )
         } else {
           chunk.get_all_async_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
         };
 
-        if !all_chunks
-          && ChunkGraph::get_tree_runtime_requirements(compilation, &chunk.ukey())
-            .contains(RuntimeGlobals::ENSURE_CHUNK_INCLUDE_ENTRIES)
-        {
+        if !all_chunks && include_entries {
           chunks.extend(
             compilation
               .build_chunk_graph_artifact
