@@ -87,3 +87,61 @@ async fn reload_pnp_manifest_after_clear_cache() {
   resolver.clear_cache();
   assert_eq!(cloned.resolve(issuer, "b").await.unwrap().path(), expected);
 }
+
+#[tokio::test]
+async fn keep_pnp_manifest_after_clear_cache_until_it_changes() {
+  let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/pnp-global-cache-rebuild");
+  let temp = tempfile::tempdir().unwrap();
+  let root = dunce::canonicalize(temp.path()).unwrap().assert_utf8();
+  let project = root.join("project");
+  let cache = root.join("cache");
+  fs::create_dir(&project).unwrap();
+  fs::create_dir(&cache).unwrap();
+  for name in ["a.zip", "b.zip"] {
+    fs::copy(fixture.join("cache").join(name), cache.join(name)).unwrap();
+  }
+  fs::copy(cache.join("b.zip"), cache.join("c.zip")).unwrap();
+  fs::copy(cache.join("b.zip"), cache.join("b-v2.zip")).unwrap();
+  let manifest_path = project.join(".pnp.cjs");
+  let manifest = fs::read_to_string(fixture.join("project/.pnp.cjs")).unwrap();
+  fs::write(&manifest_path, &manifest).unwrap();
+
+  let resolver = Resolver::new(ResolveOptions {
+    extensions: vec![".js".into()],
+    enable_pnp: true,
+    ..ResolveOptions::default()
+  });
+  let a = resolver.resolve(&project, "a").await.unwrap();
+  let issuer = a.path().parent().unwrap();
+  let original = cache.join("b.zip/node_modules/b/index.js");
+  assert_eq!(
+    resolver.resolve(issuer, "b").await.unwrap().path(),
+    original
+  );
+
+  // Same size and modification time: the manifest parsed before the clear is kept.
+  let modified = fs::metadata(&manifest_path).unwrap().modified().unwrap();
+  let same_size = manifest.cow_replace("../cache/b.zip/", "../cache/c.zip/");
+  assert_eq!(same_size.len(), manifest.len());
+  fs::write(&manifest_path, same_size.as_bytes()).unwrap();
+  fs::File::options()
+    .write(true)
+    .open(&manifest_path)
+    .unwrap()
+    .set_modified(modified)
+    .unwrap();
+  resolver.clear_cache();
+  assert_eq!(
+    resolver.resolve(issuer, "b").await.unwrap().path(),
+    original
+  );
+
+  // Changed: the first resolution after a clear parses it again.
+  let updated = manifest.cow_replace("../cache/b.zip/", "../cache/b-v2.zip/");
+  fs::write(&manifest_path, updated.as_bytes()).unwrap();
+  resolver.clear_cache();
+  assert_eq!(
+    resolver.resolve(issuer, "b").await.unwrap().path(),
+    cache.join("b-v2.zip/node_modules/b/index.js")
+  );
+}
