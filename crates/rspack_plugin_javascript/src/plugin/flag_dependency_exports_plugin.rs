@@ -252,13 +252,23 @@ fn collect_module_exports_specs(
 
   // The first star has no preceding stars, so a module needs at least three
   // stars to query the same assignment table more than once.
-  let share_star_assignments = all_dependencies.len() > 2
-    && mg
-      .module_by_identifier(module_id)
-      .is_some_and(|module| module.build_info().all_star_exports.len() > 2);
+  let mut capacity = all_dependencies.len();
+  let mut share_star_assignments = false;
+  if all_dependencies.len() > 2
+    && let Some(module) = mg.module_by_identifier(module_id)
+  {
+    let info = module.build_info();
+    let stars = info.all_star_exports.len();
+    share_star_assignments = stars > 2;
+    // Imports don't contribute export specs. Leave a slot for anonymous default exports.
+    let esm_exports = info.esm_named_exports.len() + stars;
+    if module.build_meta().esm() {
+      capacity = capacity.min(esm_exports.max(1));
+    }
+  }
   let star_assignments = OnceCell::new();
   let mut has_nested_exports = false;
-  let mut res = Vec::with_capacity(all_dependencies.len());
+  let mut res = Vec::with_capacity(capacity);
   for id in all_dependencies.iter().copied() {
     let dependency = mg.dependency_by_id(&id);
     let exports_spec = if share_star_assignments
