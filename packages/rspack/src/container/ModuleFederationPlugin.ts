@@ -22,6 +22,7 @@ import {
 import { parseOptions } from './options';
 
 const require = createRequire(import.meta.url);
+const BUNDLER_RUNTIME = '@module-federation/webpack-bundler-runtime';
 const MF_RUNTIME_LOADER = '@module-federation/runtime/rspack.js';
 
 declare const MF_RUNTIME_CODE: string;
@@ -65,15 +66,24 @@ export class ModuleFederationPlugin {
         ? getRuntimeVirtualPath(this._options, compiler)
         : undefined;
     const runtimeVirtualPlugin = runtimeVirtualPath
-      ? new rspack.experiments.VirtualModulesPlugin({
-          [runtimeVirtualPath]: getDefaultEntryRuntimeSource(
-            paths,
-            this._options,
-            compiler,
-          ),
-        })
+      ? new rspack.experiments.VirtualModulesPlugin()
       : undefined;
     runtimeVirtualPlugin?.apply(compiler);
+    if (runtimeVirtualPath && runtimeVirtualPlugin) {
+      let initialized = false;
+      compiler.hooks.thisCompilation.tap('ModuleFederationPlugin', () => {
+        if (initialized) return;
+        // Initialize the entry with the final aliases before resolving modules.
+        // writeModule would also invalidate the active watch compilation.
+        compiler
+          .__internal__get_virtual_file_store()!
+          .writeVirtualFileSync(
+            runtimeVirtualPath,
+            getDefaultEntryRuntimeSource(paths, this._options, compiler),
+          );
+        initialized = true;
+      });
+    }
     const updateRuntimeShareFallbacks = (
       _buildAssets: ShareFallback,
       variants: ShareFallbackVariants,
@@ -178,7 +188,6 @@ export class ModuleFederationPlugin {
 
 interface RuntimePaths {
   runtimeTools: string;
-  bundlerRuntime: string;
   runtime: string;
 }
 
@@ -304,7 +313,6 @@ function getPaths(
   if (IS_BROWSER) {
     return {
       runtimeTools: '@module-federation/runtime-tools',
-      bundlerRuntime: '@module-federation/webpack-bundler-runtime',
       runtime: '@module-federation/runtime',
     };
   }
@@ -326,16 +334,11 @@ function getPaths(
       throw e;
     }
   }
-  const bundlerRuntimePath = require.resolve(
-    '@module-federation/webpack-bundler-runtime',
-    { paths: [runtimeToolsPath] },
-  );
   const runtimePath = require.resolve('@module-federation/runtime', {
     paths: [runtimeToolsPath],
   });
   return {
     runtimeTools: runtimeToolsPath,
-    bundlerRuntime: bundlerRuntimePath,
     runtime: runtimePath,
   };
 }
@@ -353,6 +356,19 @@ function getRuntimeVirtualPath(
 
 function getDefaultEntryRuntimeRequest(resource: string) {
   return `${MF_RUNTIME_LOADER}!=!${resource}`;
+}
+
+function getBundlerRuntimeRequest(paths: RuntimePaths, compiler: Compiler) {
+  const aliases = compiler.options.resolve.alias;
+  if (
+    IS_BROWSER ||
+    (aliases &&
+      (Object.hasOwn(aliases, BUNDLER_RUNTIME) ||
+        Object.hasOwn(aliases, BUNDLER_RUNTIME + '$')))
+  ) {
+    return BUNDLER_RUNTIME;
+  }
+  return require.resolve(BUNDLER_RUNTIME, { paths: [paths.runtimeTools] });
 }
 
 function getDefaultEntryRuntimeSource(
@@ -410,7 +426,7 @@ function getDefaultEntryRuntimeSource(
   );
   const content = [
     `import __module_federation_bundler_runtime__ from ${JSON.stringify(
-      paths.bundlerRuntime,
+      getBundlerRuntimeRequest(paths, compiler),
     )}`,
     ...runtimePluginImports,
     shouldInitializePublicPath
