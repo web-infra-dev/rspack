@@ -110,8 +110,49 @@
       255 calc(115 + 120 * var(--light, 0)) calc(37 + 164 * var(--light, 0))
     );
   }
-  pre:not(:first-of-type) span:not([data-filename]) {
-    opacity: 0.42;
+  [data-line] {
+    opacity: calc(0.64 + 0.36 * var(--check, 0) - 0.32 * var(--reject, 0));
+  }
+  [data-name] {
+    position: relative;
+    color: rgb(
+      255 calc(249 - 36 * var(--check, 0)) calc(244 - 100 * var(--check, 0))
+    );
+    text-shadow: 0 0 0.5em rgb(255 131 40 / var(--check, 0));
+    &::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: -0.08em;
+      right: -0.08em;
+      height: 0.07em;
+      background: #ff7254;
+      box-shadow: 0 0 0.18em #ff552c;
+      transform-origin: left;
+      transform: scaleX(var(--strike, 0));
+    }
+  }
+  [data-comparison] {
+    position: absolute;
+    right: 0;
+    top: 0;
+    font-size: 0.9em;
+    line-height: 1.86;
+    pointer-events: none;
+    user-select: none;
+    opacity: var(--check, 0);
+    &::before {
+      content: attr(data-comparison) ' !== ';
+      color: #ffb197;
+    }
+    &::after {
+      content: "'Bolt'";
+      color: #ff963e;
+      text-shadow: 0 0 0.45em #ff6617a8;
+    }
+  }
+  [data-wildcard] {
+    opacity: calc(0.54 + 0.46 * var(--light, 0));
   }
   [data-filename] {
     color: #ffaf73;

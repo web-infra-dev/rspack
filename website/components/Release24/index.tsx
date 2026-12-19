@@ -33,13 +33,16 @@ function Entry() {
   );
 }
 
-function reexport(name: IconName) {
+function reexport(name: Exclude<IconName, 'Bolt'>) {
   return (
-    <span key={name}>
+    <span key={name} data-export>
       {'\n'}
-      <b>export</b> {'{ '}
-      {name}
-      {' }'} <b>from</b> <i>{`'./${name.toLowerCase()}'`}</i>
+      <span data-line>
+        <b>export</b> {'{ '}
+        <span data-name>{name}</span>
+        {' }'} <b>from</b> <i>{`'./${name.toLowerCase()}'`}</i>
+      </span>
+      <span data-comparison={`'${name}'`} aria-hidden="true" />
     </span>
   );
 }
@@ -51,8 +54,10 @@ function Barrel({ file }: { file: (typeof barrels)[number] }) {
         <span data-filename>{`// ${file.name}.ts`}</span>
         {file.before.map(reexport)}
         {'\n'}
-        <b>export</b> <strong data-star>*</strong> <b>from</b>{' '}
-        <i data-path>{`'./${file.target}'`}</i>
+        <span data-wildcard>
+          <b>export</b> <strong data-star>*</strong> <b>from</b>{' '}
+          <i data-path>{`'./${file.target}'`}</i>
+        </span>
         {file.after.map(reexport)}
       </code>
     </pre>

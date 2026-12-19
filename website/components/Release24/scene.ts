@@ -1,5 +1,5 @@
 import { circuitBoard, core, fibers } from './core';
-import { arrival, flight } from './flight';
+import { arrival, barrelStills, bindBarrel, flight } from './flight';
 import { clamp, ease, mix, type Frame } from './graphics';
 import { modules } from './modules';
 import { namespace } from './namespace';
@@ -16,8 +16,7 @@ const stills = [
   3.53,
   5.89,
   7.32,
-  10.34,
-  13.84,
+  ...barrelStills,
   graphStart + 0.1,
   graphStart + 2.49,
   graphStart + 5,
@@ -36,7 +35,7 @@ export function animate(stage: HTMLElement) {
   const canvas = stage.querySelector('canvas')!;
   const c = canvas.getContext('2d')!;
   const [entry, outer, inner, leaf] = stage.querySelectorAll('pre');
-  const barrels = [outer, inner];
+  const barrels = [outer, inner].map(bindBarrel);
   const read = namespace(entry);
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let lid: HTMLCanvasElement | undefined;
