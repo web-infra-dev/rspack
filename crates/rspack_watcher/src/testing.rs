@@ -443,10 +443,21 @@ impl ScanHarness {
     dir: &InternedPath,
     initial: bool,
   ) -> (Vec<(InternedPath, FsEventKind)>, Vec<InternedPath>) {
-    let out = crate::scan::scan_directory(&self.state.manager, dir, initial, &[]).await;
-    let events = out.events.into_iter().map(into_pair).collect();
-    let child_dirs = out.child_dirs.into_iter().map(|child| child.dir).collect();
-    (events, child_dirs)
+    let (events, child_dirs) =
+      crate::scan::scan_directory(&self.state.manager, dir, initial, &[]).await;
+    (events.into_iter().map(into_pair).collect(), child_dirs)
+  }
+
+  pub fn is_absent_dir(&self, dir: &InternedPath) -> bool {
+    self
+      .state
+      .manager
+      .absent_dws
+      .contains(&normalize_dir_path(dir))
+  }
+
+  pub fn close(&self) {
+    self.state.manager.close();
   }
 
   pub async fn scan_directory_tree(

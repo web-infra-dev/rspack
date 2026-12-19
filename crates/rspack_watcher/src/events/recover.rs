@@ -104,6 +104,51 @@ pub(super) async fn recover_absent_explicit_dirs(
   }
 }
 
+/// Retry watching and scanning directories whose previous scan failed while
+/// remaining on disk (such as `EACCES` on a `0o111` directory or a child under
+/// a `0o600` ancestor) when a live event arrives on the directory or an ancestor.
+/// O(1) when `unreadable_dws` is empty.
+pub(super) async fn recover_unreadable_directories(
+  manager: &Arc<WatcherManager>,
+  norm: &InternedPath,
+  event_source: Option<&SharedEventSource>,
+  acc: &mut RecoveryAccumulator,
+) {
+  if manager.unreadable_dws.is_empty() {
+    return;
+  }
+  let unreadable_dirs: Vec<InternedPath> = manager
+    .unreadable_dws
+    .iter()
+    .filter(|entry| {
+      let candidate = entry.key();
+      *candidate == *norm || candidate.starts_with(norm)
+    })
+    .map(|entry| entry.key().clone())
+    .collect();
+  for dir in unreadable_dirs {
+    if manager.is_closed() {
+      break;
+    }
+    let Some(is_nested) = manager
+      .directories
+      .get(&dir)
+      .filter(|dw| !dw.exists_on_disk && (dw.nested_watching || dw.has_any_subscriber()))
+      .map(|dw| dw.nested_watching)
+    else {
+      manager.unreadable_dws.remove(&dir);
+      continue;
+    };
+    let watch_hook = event_source.map(|es| es.as_ref() as &dyn DirWatchHook);
+    let scanned = scan_directory_tree(manager, vec![dir], false, watch_hook).await;
+    if is_nested {
+      acc.record_scanned(manager, scanned);
+    } else {
+      acc.record_reappeared_entries(manager, scanned);
+    }
+  }
+}
+
 fn reattach_absent_explicit_dir(manager: &WatcherManager, dir: &InternedPath) -> bool {
   let still_explicit = manager
     .directories
