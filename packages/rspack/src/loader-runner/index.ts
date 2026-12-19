@@ -272,14 +272,14 @@ export async function runLoaders(
             nextParallelLoader.request,
           );
         }
-        commitCustomFieldsToRust(inputs._module.buildInfo);
+        commitCustomFieldsToRust(inputs._module.buildInfo, true);
       } catch (error) {
         if (!effects.error) {
           effects.error = normalizeExecutionError(error);
         }
       }
     } else if (compiler.options?.cache) {
-      commitCustomFieldsToRust(inputs._module.buildInfo);
+      commitCustomFieldsToRust(inputs._module.buildInfo, false);
     }
   }
 

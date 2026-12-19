@@ -2,18 +2,31 @@ import { deserializeV8Buffer, serializeV8Buffer } from './v8Serializer';
 
 export interface EncodedExtras {
   keepKeys?: string[];
-  bufferKeys?: string[];
-  bufferValues?: Buffer[];
-  jsonKeys?: string[];
+  keys?: string[];
   jsonValues?: string[];
+  bufferValues?: Array<Buffer | undefined>;
 }
 
 export interface EncodeExtrasOptions {
   skipKeys?: ReadonlySet<string>;
   isUntouchedKey?: (source: Record<string, unknown>, key: string) => boolean;
+  includeBuffers?: boolean;
 }
 
 const MAX_PLAIN_JSON_DEPTH = 16;
+
+const omitBigIntReplacer = (_key: string, val: unknown): unknown =>
+  typeof val === 'bigint' ? undefined : val;
+
+// Fast path tries plain JSON.stringify(value) without a replacer; only falls
+// back to omitBigIntReplacer (to drop nested BigInt fields) when stringify throws.
+const stringifyJsonWithFallback = (value: unknown): string | undefined => {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return JSON.stringify(value, omitBigIntReplacer);
+  }
+};
 
 // Fast recursive check that only accepts values whose JSON.stringify output
 // round-trips without loss (plain objects/arrays, finite non--0 numbers, strings,
@@ -88,17 +101,35 @@ export const encodeExtras = (
   source: Record<string, unknown>,
   options?: EncodeExtrasOptions,
 ): EncodedExtras | undefined => {
-  const keys = Object.keys(source);
+  const sourceKeys = Object.keys(source);
   const skipKeys = options?.skipKeys;
   const isUntouchedKey = options?.isUntouchedKey;
+  const includeBuffers = options?.includeBuffers ?? true;
   let keepKeys: string[] | undefined;
-  let bufferKeys: string[] | undefined;
-  let bufferValues: Buffer[] | undefined;
-  let jsonKeys: string[] | undefined;
+  let keys: string[] | undefined;
   let jsonValues: string[] | undefined;
+  let bufferValues: Array<Buffer | undefined> | undefined;
 
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
+  const pushEncoded = (key: string, json: string, buffer?: Buffer) => {
+    if (keys === undefined) {
+      keys = [];
+      jsonValues = [];
+    }
+    const index = keys.length;
+    keys.push(key);
+    jsonValues!.push(json);
+    if (buffer !== undefined) {
+      if (bufferValues === undefined) {
+        bufferValues = new Array<Buffer | undefined>(index).fill(undefined);
+      }
+      bufferValues.push(buffer);
+    } else if (bufferValues !== undefined) {
+      bufferValues.push(undefined);
+    }
+  };
+
+  for (let i = 0; i < sourceKeys.length; i++) {
+    const key = sourceKeys[i];
     if (skipKeys !== undefined && skipKeys.has(key)) {
       continue;
     }
@@ -117,6 +148,23 @@ export const encodeExtras = (
     ) {
       continue;
     }
+    if (!includeBuffers) {
+      if (typeof value === 'bigint') {
+        continue;
+      }
+      try {
+        const json = stringifyJsonWithFallback(value);
+        if (json !== undefined) {
+          pushEncoded(key, json);
+        }
+      } catch (err) {
+        console.warn(
+          `[Rspack] Failed to serialize extra property "${key}", skipping:`,
+          err,
+        );
+      }
+      continue;
+    }
     let isPlain = false;
     try {
       isPlain = isPlainJsonValue(value, 0);
@@ -127,12 +175,7 @@ export const encodeExtras = (
       try {
         const json = JSON.stringify(value);
         if (json !== undefined) {
-          if (jsonKeys === undefined) {
-            jsonKeys = [];
-            jsonValues = [];
-          }
-          jsonKeys.push(key);
-          jsonValues!.push(json);
+          pushEncoded(key, json);
           continue;
         }
       } catch {
@@ -141,35 +184,35 @@ export const encodeExtras = (
     }
     const buffer = serializeV8Buffer(value);
     if (buffer !== undefined) {
-      if (bufferKeys === undefined) {
-        bufferKeys = [];
-        bufferValues = [];
+      // Retain any JSON-serializable subset alongside the ephemeral V8 buffer
+      // so persistent cache (which skips buffers) keeps backwards-compatible
+      // metadata; values with no JSON representation store "".
+      let json = '';
+      if (typeof value !== 'bigint') {
+        try {
+          json = stringifyJsonWithFallback(value) ?? '';
+        } catch {
+          // Circular or non-JSON-serializable values still sync via V8 buffer.
+        }
       }
-      bufferKeys.push(key);
-      bufferValues!.push(buffer);
+      pushEncoded(key, json, buffer);
       continue;
     }
     try {
-      const json = JSON.stringify(value);
+      const json = stringifyJsonWithFallback(value);
       if (json !== undefined) {
-        if (jsonKeys === undefined) {
-          jsonKeys = [];
-          jsonValues = [];
-        }
-        jsonKeys.push(key);
-        jsonValues!.push(json);
+        pushEncoded(key, json);
       }
-    } catch {
-      // Skip values that cannot be serialized via v8 or JSON.
+    } catch (err) {
+      console.warn(
+        `[Rspack] Failed to serialize extra property "${key}", skipping:`,
+        err,
+      );
     }
   }
 
-  if (
-    keepKeys === undefined &&
-    bufferKeys === undefined &&
-    jsonKeys === undefined
-  ) {
+  if (keepKeys === undefined && keys === undefined) {
     return undefined;
   }
-  return { keepKeys, bufferKeys, bufferValues, jsonKeys, jsonValues };
+  return { keepKeys, keys, jsonValues, bufferValues };
 };

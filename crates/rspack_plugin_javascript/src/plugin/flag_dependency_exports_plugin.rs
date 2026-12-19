@@ -73,7 +73,7 @@ impl<'a> FlagDependencyExportsState<'a> {
       let modules = std::mem::take(&mut batch);
 
       // collect the exports specs from modules by calling `dependency.get_exports`
-      let module_exports_specs = modules
+      let mut module_exports_specs = modules
         .into_par_iter()
         .map(|module_id| {
           let exports_specs = collect_module_exports_specs(
@@ -100,12 +100,12 @@ impl<'a> FlagDependencyExportsState<'a> {
       // There are two cases that the `redirect_to` or nested `exports` exist:
       // 1. exports from json dependency which has nested json object data
       // 2. exports from an esm reexport and the target is a commonjs module which should create a interop `default` export
-      let (non_nested_specs, has_nested_specs): (Vec<_>, Vec<_>) = module_exports_specs
-        .into_iter()
-        .partition(|(_mid, (_, has_nested_exports))| !*has_nested_exports);
+      let has_nested_specs = module_exports_specs
+        .extract_if(.., |(_, (_, has_nested_exports))| *has_nested_exports)
+        .collect::<Vec<_>>();
 
       // parallelize the merging of exports specs to exports info data
-      let non_nested_tasks = non_nested_specs
+      let non_nested_tasks = module_exports_specs
         .into_par_iter()
         .map(|(module_id, (exports_specs, _))| {
           let mut changed = false;

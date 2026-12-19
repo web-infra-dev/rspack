@@ -16,13 +16,13 @@ use tokio::{
 use super::{
   CacheKey, CacheValue, Etag, FileCacheStrategy,
   cache_value::{CacheValueData, ErasedCacheValue},
+  db::CompactionMode,
 };
 use crate::{InfrastructureLogger, Logger};
 
 pub(super) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_IDLE_TIMEOUT_FOR_INITIAL_STORE: Duration = Duration::from_secs(5);
 const DEFAULT_IDLE_TIMEOUT_AFTER_LARGE_CHANGES: Duration = Duration::from_secs(1);
-const MAX_IDLE_COMPACTION_PASSES: usize = 10;
 
 #[derive(Debug)]
 enum Command {
@@ -130,7 +130,7 @@ impl BackgroundJob {
     let start = Instant::now();
     self
       .strategy
-      .after_all_stored(MAX_IDLE_COMPACTION_PASSES, check_idle_ended)
+      .after_all_stored(CompactionMode::Idle, check_idle_ended)
       .await;
     let time_spent_in_store = start.elapsed();
     self.avg_time_spent_in_store = Some(
@@ -156,6 +156,9 @@ pub struct IdleFileCache {
 }
 
 impl IdleFileCache {
+  // WASI workers cannot share the database's file descriptors.
+  pub const SUPPORTED: bool = !cfg!(target_family = "wasm");
+
   pub fn new(
     database_paths: (Utf8PathBuf, Utf8PathBuf),
     strategy: FileCacheStrategy,

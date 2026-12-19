@@ -1,7 +1,4 @@
-use std::{
-  sync::{Arc, Mutex},
-  time::UNIX_EPOCH,
-};
+use std::{sync::Arc, time::UNIX_EPOCH};
 
 use rspack_paths::{InternedPath, InternedPathSet};
 
@@ -10,7 +7,7 @@ use super::associations::{
 };
 use crate::{
   EventBatch, FsEvent, FsEventKind,
-  disk_watcher::DiskWatcher,
+  event_source::SharedEventSource,
   paths::{normalize_dir_path, os_dir_path, owner_path},
   scan::{DirWatchHook, scan_directory_tree},
   time::metadata_mtime,
@@ -65,10 +62,10 @@ impl RecoveryAccumulator {
 pub(super) async fn scan_new_subdir(
   manager: &Arc<WatcherManager>,
   norm: &InternedPath,
-  disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
+  event_source: Option<&SharedEventSource>,
   acc: &mut RecoveryAccumulator,
 ) {
-  let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
+  let watch_hook = event_source.map(|es| es.as_ref() as &dyn DirWatchHook);
   let scanned = scan_directory_tree(manager, vec![norm.clone()], false, watch_hook).await;
   acc.record_scanned(manager, scanned);
 }
@@ -79,7 +76,7 @@ pub(super) async fn scan_new_subdir(
 pub(super) async fn recover_absent_explicit_dirs(
   manager: &Arc<WatcherManager>,
   norm: &InternedPath,
-  disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
+  event_source: Option<&SharedEventSource>,
   acc: &mut RecoveryAccumulator,
 ) {
   if manager.absent_dws.is_empty() {
@@ -101,7 +98,7 @@ pub(super) async fn recover_absent_explicit_dirs(
     if !reattach_absent_explicit_dir(manager, &dir) {
       continue;
     }
-    let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
+    let watch_hook = event_source.map(|es| es.as_ref() as &dyn DirWatchHook);
     let scanned = scan_directory_tree(manager, vec![dir], false, watch_hook).await;
     acc.record_scanned(manager, scanned);
   }
@@ -154,7 +151,7 @@ pub(super) async fn recover_reappeared_subtrees(
   norm: &InternedPath,
   already_scanned_new_subdir: bool,
   replaced_on_disk: bool,
-  disk_watcher: Option<&Arc<Mutex<DiskWatcher>>>,
+  event_source: Option<&SharedEventSource>,
   acc: &mut RecoveryAccumulator,
 ) {
   let aliased_parent = manager.follow_symlinks
@@ -192,9 +189,9 @@ pub(super) async fn recover_reappeared_subtrees(
   if !candidate_dirs.is_empty() {
     if aliased_parent
       && candidate_dirs.contains(norm)
-      && let Some(disk) = disk_watcher
+      && let Some(event_source) = event_source
     {
-      disk.watch_dirs(std::slice::from_ref(norm));
+      DirWatchHook::watch_dirs(event_source.as_ref(), std::slice::from_ref(norm));
     }
     let mut scanned = scan_directory_tree(manager, candidate_dirs, false, None).await;
     recover_replaced_files(&mut scanned, false);
@@ -211,7 +208,7 @@ pub(super) async fn recover_reappeared_subtrees(
       .map(|entry| entry.key().clone())
       .collect();
     if !nested_candidates.is_empty() {
-      let watch_hook = disk_watcher.map(|dw| dw.as_ref() as &dyn DirWatchHook);
+      let watch_hook = event_source.map(|es| es.as_ref() as &dyn DirWatchHook);
       let mut scanned = scan_directory_tree(manager, nested_candidates, false, watch_hook).await;
       recover_replaced_files(&mut scanned, true);
       acc.record_scanned(manager, scanned);

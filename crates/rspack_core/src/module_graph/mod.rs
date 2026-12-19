@@ -170,9 +170,10 @@ pub(crate) struct ModuleGraphData {
   module_graph_modules:
     rollback::OverlayMap<ModuleIdentifier, ModuleGraphModule, BuildHasherDefault<IdentifierHasher>>,
 
-  /// The primary connection for each source dependency.
-  dependency_id_to_connection_id:
-    rollback::DenseIdOverlayMap<DependencyId, ModuleGraphConnectionId>,
+  /// Connection IDs are zero-based. Store `id + 1` as `NonZeroU32`
+  /// so `Option<NonZeroU32>` can use zero for `None`, reducing each
+  /// slot from 8 to 4 bytes.
+  dependency_id_to_connection_id: rollback::DenseIdOverlayMap<DependencyId, NonZeroU32>,
   /// ModuleGraphConnection indexed by its own ID, including connections created during seal.
   /// modified here https://github.com/web-infra-dev/rspack/blob/9ae2f0f3be22370197cd9ed3308982f84f2bb738/crates/rspack_plugin_javascript/src/plugin/module_concatenation_plugin.rs#L820
   connections: rollback::DenseIdOverlayMap<ModuleGraphConnectionId, ModuleGraphConnection>,
@@ -385,11 +386,7 @@ impl ModuleGraph {
       );
     }
 
-    let connection_id = self
-      .inner
-      .dependency_id_to_connection_id
-      .get(dep_id)
-      .copied();
+    let connection_id = self.primary_connection_id(dep_id);
     if let Some(connection_id) = connection_id {
       self.inner.connections.remove(&connection_id);
       self.inner.dependency_id_to_connection_id.remove(dep_id);
@@ -795,6 +792,11 @@ impl ModuleGraph {
       module_identifier,
       conditional,
     );
+    let encoded_id = new_connection
+      .id
+      .checked_add(1)
+      .and_then(NonZeroU32::new)
+      .expect("too many module graph connections");
     if let Some(condition) = condition {
       self
         .inner
@@ -804,7 +806,7 @@ impl ModuleGraph {
     self
       .inner
       .dependency_id_to_connection_id
-      .insert(dependency_id, new_connection.id);
+      .insert(dependency_id, encoded_id);
     self.insert_connection(new_connection);
 
     Ok(())
@@ -870,16 +872,22 @@ impl ModuleGraph {
       .flatten()
   }
 
-  #[inline]
+  #[inline(always)]
+  fn primary_connection_id(&self, dependency_id: &DependencyId) -> Option<ModuleGraphConnectionId> {
+    let encoded_id = self
+      .inner
+      .dependency_id_to_connection_id
+      .get(dependency_id)?;
+    Some((encoded_id.get() - 1).into())
+  }
+
+  #[inline(always)]
   pub fn connection_by_dependency_id(
     &self,
     dependency_id: &DependencyId,
   ) -> Option<&ModuleGraphConnection> {
-    let connection_id = self
-      .inner
-      .dependency_id_to_connection_id
-      .get(dependency_id)?;
-    self.connection_by_id(connection_id)
+    let connection_id = self.primary_connection_id(dependency_id)?;
+    self.connection_by_id(&connection_id)
   }
 
   #[inline]
@@ -939,10 +947,7 @@ impl ModuleGraph {
     &mut self,
     dependency_id: &DependencyId,
   ) -> Option<&mut ModuleGraphConnection> {
-    let connection_id = *self
-      .inner
-      .dependency_id_to_connection_id
-      .get(dependency_id)?;
+    let connection_id = self.primary_connection_id(dependency_id)?;
     self.connection_by_id_mut(&connection_id)
   }
 

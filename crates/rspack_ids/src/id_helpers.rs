@@ -5,7 +5,6 @@ use std::{
   sync::Arc,
 };
 
-use concat_string::concat_string;
 use futures::future::BoxFuture;
 use itertools::{
   EitherOrBoth::{Both, Left, Right},
@@ -21,6 +20,7 @@ use rspack_core::{
 use rspack_error::{Result, error};
 use rspack_util::{
   comparators::{compare_ids, compare_numbers},
+  concat_string,
   identifier::make_paths_relative,
   number_hash::get_number_hash_combined,
 };

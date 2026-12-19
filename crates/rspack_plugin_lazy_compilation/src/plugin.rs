@@ -269,8 +269,8 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
       if DEV_SERVER_CLIENT_RE.test(create_data.resource_resolve_data().resource())
         || !self
           .check_test(
-            module_factory_create_data.build_context.compiler_id,
-            module_factory_create_data.build_context.compilation_id,
+            module_factory_create_data.compiler_id(),
+            module_factory_create_data.compilation_id(),
             module,
           )
           .await

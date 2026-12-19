@@ -19,7 +19,7 @@ use rspack_core::{
   concatenated_module::{
     ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
   },
-  filter_runtime, get_cached_readable_identifier, get_target,
+  ensure_cached_readable_identifier, filter_runtime, get_cached_readable_identifier, get_target,
   incremental::IncrementalPasses,
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
@@ -1614,7 +1614,7 @@ impl ModuleConcatenationPlugin {
     readable_identifier_modules
       .into_par_iter()
       .for_each(|module_id| {
-        let _ = get_cached_readable_identifier(
+        ensure_cached_readable_identifier(
           &module_id,
           module_graph,
           module_static_cache,

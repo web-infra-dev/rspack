@@ -226,17 +226,15 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
               module_declared_side_effect_free(module.as_ref()).unwrap_or_default();
 
             let mut res = vec![];
-            for (runtime, force_side_effects, exports) in tasks {
-              let module_res = process_referenced_module_without_nested(
+            for task in tasks {
+              process_referenced_module_without_nested(
                 module_id,
                 is_exports_type_unset,
                 is_side_effect_free,
                 &mut exports_info,
-                exports,
-                runtime,
-                force_side_effects,
+                task,
+                &mut res,
               );
-              res.extend(module_res);
             }
             (exports_info, res)
           })
@@ -669,7 +667,7 @@ fn merge_referenced_exports(
 }
 
 fn collect_active_dependencies(
-  block_id: ModuleOrAsyncDependenciesBlock,
+  mut block_id: ModuleOrAsyncDependenciesBlock,
   runtime: &SharedRuntimeSpec,
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
@@ -680,9 +678,8 @@ fn collect_active_dependencies(
   let mut q = vec![];
   let mut queue = VecDeque::new();
   let mut dependencies = vec![];
-  queue.push_back(block_id);
   let runtime_spec = runtime.as_deref();
-  while let Some(block_id) = queue.pop_front() {
+  loop {
     let (blocks, block_dependencies) = match block_id {
       ModuleOrAsyncDependenciesBlock::Module(module) => {
         let block = module_graph
@@ -742,6 +739,10 @@ fn collect_active_dependencies(
         ));
       }
     }
+    let Some(next) = queue.pop_front() else {
+      break;
+    };
+    block_id = next;
   }
 
   (dependencies, q)
@@ -775,11 +776,9 @@ fn process_referenced_module_without_nested(
   is_exports_type_unset: bool,
   is_side_effect_free: bool,
   exports_info: &mut ExportsInfoData,
-  used_exports: Vec<ReferencedExport>,
-  runtime: SharedRuntimeSpec,
-  force_side_effects: bool,
-) -> Vec<ProcessBlockTask> {
-  let mut queue = vec![];
+  (runtime, force_side_effects, used_exports): NonNestedTask,
+  queue: &mut Vec<ProcessBlockTask>,
+) {
   if !used_exports.is_empty() {
     if is_exports_type_unset {
       let flag = exports_info.set_used_without_info(runtime.as_deref());
@@ -790,7 +789,7 @@ fn process_referenced_module_without_nested(
           false,
         ));
       }
-      return queue;
+      return;
     }
 
     for used_export_info in used_exports {
@@ -843,7 +842,7 @@ fn process_referenced_module_without_nested(
     }
   } else {
     if !force_side_effects && is_side_effect_free {
-      return queue;
+      return;
     }
     let changed_flag = exports_info.set_used_for_side_effects_only(runtime.as_deref());
     if changed_flag {
@@ -854,5 +853,4 @@ fn process_referenced_module_without_nested(
       ));
     }
   }
-  queue
 }
