@@ -146,7 +146,7 @@ async fn optimize_dependencies(
           exports_info_data
             .exports()
             .values()
-            .map(|export_info_data| {
+            .filter_map(|export_info_data| {
               let do_inline = !export_info_data.has_used_name()
                 && export_info_data.can_inline() == Some(true)
                 && matches!(export_info_data.provided(), Some(ExportProvided::Provided));
@@ -161,7 +161,8 @@ async fn optimize_dependencies(
               } else {
                 None
               };
-              (export_info_data.id(), nested_exports_info, do_inline)
+              (do_inline || nested_exports_info.is_some())
+                .then(|| (export_info_data.id(), nested_exports_info, do_inline))
             })
             .collect::<Vec<_>>()
         };
