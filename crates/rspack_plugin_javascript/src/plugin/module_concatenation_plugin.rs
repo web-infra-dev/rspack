@@ -1983,7 +1983,7 @@ async fn create_concatenated_module(
       &compilation
         .build_module_graph_artifact
         .side_effects_state_artifact,
-      &mut IdentifierSet::default(),
+      &mut SsoHashSet::default(),
       &mut IdentifierMap::default(),
     ),
     factory_meta: root_module.factory_meta().into(),
