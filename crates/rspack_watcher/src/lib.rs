@@ -5,6 +5,9 @@ mod directory_watcher;
 mod event_source;
 mod events;
 mod executor;
+#[cfg(feature = "graph_engine")]
+#[allow(dead_code)]
+mod graph;
 mod ignored;
 mod link_resolver;
 mod paths;
