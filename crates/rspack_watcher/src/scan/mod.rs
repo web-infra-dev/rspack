@@ -227,8 +227,8 @@ pub(crate) async fn scan_directory_tree(
     watch_hook,
     roots,
     initial,
-    &mut |dir, mode, anc| {
-      runner.enqueue(dir, mode, anc);
+    &mut |dir, mode, ancestry| {
+      runner.enqueue(dir, mode, ancestry);
     },
   ) {
     return scanner.events;

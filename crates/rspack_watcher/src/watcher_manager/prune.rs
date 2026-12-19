@@ -143,9 +143,7 @@ impl WatcherManager {
       let probe_path = current.clone();
       let follow_symlinks = self.follow_symlinks;
       let birthtime =
-        tokio::task::spawn_blocking(move || probe_demotable_dir(&probe_path, follow_symlinks))
-          .await
-          .ok()??;
+        crate::run_blocking(move || probe_demotable_dir(&probe_path, follow_symlinks)).await??;
       chain.push(DemoteLink {
         parent: parent.clone(),
         child: current,
@@ -227,7 +225,7 @@ impl WatcherManager {
       return DemoteOutcome::Demote { chain };
     }
     let check_path = candidate.norm.clone();
-    let missing = tokio::task::spawn_blocking(move || {
+    let missing = crate::run_blocking(move || {
       std::fs::symlink_metadata(os_dir_path(&check_path).as_ref()).is_err()
     })
     .await

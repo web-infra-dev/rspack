@@ -54,6 +54,7 @@ struct WatcherActor<A: Analyzer> {
 }
 
 impl<A: Analyzer> WatcherActor<A> {
+  #[inline(never)]
   fn new(
     state: Arc<SubscriptionState>,
     event_source: Option<SharedEventSource>,
@@ -66,7 +67,7 @@ impl<A: Analyzer> WatcherActor<A> {
       state.manager.follow_symlinks,
       state.manager.cancel_signal(),
       Arc::new(move |completed| {
-        scan_tx.send(ActorMsg::ScanCompleted(completed));
+        scan_tx.send(ActorMsg::ScanCompleted(Box::new(completed)));
       }),
     );
     Self {
@@ -98,17 +99,33 @@ impl<A: Analyzer> WatcherActor<A> {
     self.events.enqueue_many_and_pump(items, &self.env);
   }
 
+  #[inline(never)]
   async fn apply_control_effects(
     &mut self,
-    effects: ControlEffects,
+    mut effects: ControlEffects,
     executor: &mut Option<Executor>,
   ) {
-    let mut pending_scanned = effects.scanned_events;
-    let mut next_refresh = effects.refresh;
-
     loop {
-      if !pending_scanned.is_empty() {
-        let items = std::mem::take(&mut pending_scanned)
+      if let Some(pending) = effects.pending_exec.take() {
+        if let Some(exec) = executor.as_mut() {
+          exec
+            .wait_for_execute(pending.event_aggregate_handler, pending.event_handler)
+            .await;
+        }
+        let watch_eff = self.control.finish_watch_after_exec(
+          pending.delta,
+          pending.done,
+          &self.env,
+          &mut self.scan_sessions,
+        );
+        effects.scanned_events.extend(watch_eff.scanned_events);
+        if !matches!(watch_eff.refresh, RefreshAction::None) {
+          effects.refresh = watch_eff.refresh;
+        }
+      }
+
+      if !effects.scanned_events.is_empty() {
+        let items = std::mem::take(&mut effects.scanned_events)
           .into_iter()
           .map(|(event, retargeted_links)| QueuedEvent::Scan {
             event,
@@ -121,99 +138,91 @@ impl<A: Analyzer> WatcherActor<A> {
       let pumped = if let RefreshAction::Finished {
         event_id,
         retargeted,
-      } = next_refresh
+      } = std::mem::take(&mut effects.refresh)
       {
-        let next_op = self.events.on_refresh_file_link_done(
+        if let Some(op) = self.events.on_refresh_file_link_done(
           event_id,
           retargeted,
           &self.env,
           &mut self.scan_sessions,
-        );
-        if let Some(op) = next_op {
+        ) {
           self
             .control
-            .enqueue_or_start(op, &self.env, executor, &mut self.scan_sessions)
-            .await
+            .enqueue_or_start(op, &self.env, executor.as_ref(), &mut self.scan_sessions)
         } else {
           self
             .control
-            .pump_pending(&self.env, executor, &mut self.scan_sessions)
-            .await
+            .pump_pending(&self.env, executor.as_ref(), &mut self.scan_sessions)
         }
       } else {
         self
           .control
-          .pump_pending(&self.env, executor, &mut self.scan_sessions)
-          .await
+          .pump_pending(&self.env, executor.as_ref(), &mut self.scan_sessions)
       };
-      pending_scanned = pumped.scanned_events;
-      next_refresh = pumped.refresh;
-      if pending_scanned.is_empty() && matches!(next_refresh, RefreshAction::None) {
+
+      if pumped.is_empty() {
         break;
       }
+      effects = pumped;
     }
   }
 
-  async fn run_control_op(&mut self, op: ControlOp, executor: &mut Option<Executor>) {
-    let effects = self
-      .control
-      .enqueue_or_start(op, &self.env, executor, &mut self.scan_sessions)
-      .await;
-    self.apply_control_effects(effects, executor).await;
-  }
-
-  async fn handle_msg(&mut self, msg: ActorMsg, executor: &mut Option<Executor>) {
+  #[inline(never)]
+  fn handle_msg(&mut self, msg: ActorMsg, executor: Option<&Executor>) -> ControlEffects {
     match msg {
-      ActorMsg::Watch(req) => self.run_control_op(ControlOp::Watch(req), executor).await,
+      ActorMsg::Watch(req) => self.control.enqueue_or_start(
+        ControlOp::Watch(req),
+        &self.env,
+        executor,
+        &mut self.scan_sessions,
+      ),
       ActorMsg::WatchItemReady { batch_id, item } => {
         self
           .control
-          .on_watch_item_ready(batch_id, item, &self.env.state);
+          .on_watch_item_ready(batch_id, *item, &self.env.state);
+        ControlEffects::default()
       }
       ActorMsg::WatchBatchDone { batch_id } => {
-        let effects = self
+        self
           .control
           .on_watch_batch_done(batch_id, &self.env, executor, &mut self.scan_sessions)
-          .await;
-        self.apply_control_effects(effects, executor).await;
       }
       ActorMsg::PruneDemoteDone { outcomes } => {
-        let effects = self
+        self
           .control
           .on_prune_demote_done(outcomes, &self.env, executor, &mut self.scan_sessions)
-          .await;
-        self.apply_control_effects(effects, executor).await;
       }
-      ActorMsg::FileLinkResolved { event_id, updates } => {
-        let effects = self.control.on_file_link_resolved(
-          event_id,
-          updates,
-          &self.env,
-          executor,
-          &mut self.scan_sessions,
-        );
-        self.apply_control_effects(effects, executor).await;
-      }
-      ActorMsg::Os(ev) => match ev {
-        OsEvent::Path {
-          event,
-          appeared,
-          invalidate_analyzer,
-        } => {
-          if invalidate_analyzer {
-            self.env.analyzer.invalidate_path(&event.path);
+      ActorMsg::FileLinkResolved { event_id, updates } => self.control.on_file_link_resolved(
+        event_id,
+        updates,
+        &self.env,
+        executor,
+        &mut self.scan_sessions,
+      ),
+      ActorMsg::Os(ev) => {
+        match ev {
+          OsEvent::Path {
+            event,
+            appeared,
+            invalidate_analyzer,
+          } => {
+            if invalidate_analyzer {
+              self.env.analyzer.invalidate_path(&event.path);
+            }
+            self
+              .events
+              .enqueue_and_pump(QueuedEvent::Disk { event, appeared }, &self.env);
           }
-          self
-            .events
-            .enqueue_and_pump(QueuedEvent::Disk { event, appeared }, &self.env);
+          OsEvent::RescanAll => self.env.analyzer.invalidate_all(),
         }
-        OsEvent::RescanAll => self.env.analyzer.invalidate_all(),
-      },
+        ControlEffects::default()
+      }
       ActorMsg::TriggerInjected { path, kind } => {
         self.env.analyzer.invalidate_path(&path);
         self
           .events
           .enqueue_and_pump(QueuedEvent::Injected { path, kind }, &self.env);
+        ControlEffects::default()
       }
       ActorMsg::InjectedResolved {
         event_id,
@@ -223,60 +232,59 @@ impl<A: Analyzer> WatcherActor<A> {
         self
           .events
           .on_injected_resolved(event_id, ignored, physical, &self.env);
+        ControlEffects::default()
       }
-      ActorMsg::EventStatCompleted(completed) => {
-        if let Some(op) =
+      ActorMsg::EventStatCompleted(completed) => self
+        .events
+        .on_stat_completed(*completed, &self.env, &mut self.scan_sessions)
+        .map_or_default(|op| {
           self
-            .events
-            .on_stat_completed(completed, &self.env, &mut self.scan_sessions)
-        {
-          self.run_control_op(op, executor).await;
-        }
-      }
-      ActorMsg::AbsentDirsProbed { event_id, probed } => {
-        if let Some(op) =
+            .control
+            .enqueue_or_start(op, &self.env, executor, &mut self.scan_sessions)
+        }),
+      ActorMsg::AbsentDirsProbed { event_id, probed } => self
+        .events
+        .on_absent_dirs_probed(event_id, probed, &self.env, &mut self.scan_sessions)
+        .map_or_default(|op| {
           self
-            .events
-            .on_absent_dirs_probed(event_id, probed, &self.env, &mut self.scan_sessions)
-        {
-          self.run_control_op(op, executor).await;
-        }
-      }
+            .control
+            .enqueue_or_start(op, &self.env, executor, &mut self.scan_sessions)
+        }),
       ActorMsg::ScanCompleted(completed) => {
         let finished = self.scan_sessions.handle_scan_completed(
-          completed,
+          *completed,
           &self.env.state.manager,
           self.env.watch_hook(),
         );
-        if let Some((purpose, events)) = finished {
-          match purpose {
-            ScanSessionPurpose::EventRecovery { event_id, stage } => {
-              if let Some(op) = self.events.on_recovery_scan_finished(
-                event_id,
-                stage,
-                events,
-                &self.env,
-                &mut self.scan_sessions,
-              ) {
-                self.run_control_op(op, executor).await;
-              }
-            }
-            #[cfg(feature = "testing")]
-            ScanSessionPurpose::TestingScan => self.enqueue_scanned_events(events),
-            other => {
-              let effects = self
+        let Some((purpose, events)) = finished else {
+          return ControlEffects::default();
+        };
+        match purpose {
+          ScanSessionPurpose::EventRecovery { event_id, stage } => self
+            .events
+            .on_recovery_scan_finished(event_id, stage, events, &self.env, &mut self.scan_sessions)
+            .map_or_default(|op| {
+              self
                 .control
-                .on_scan_session_finished(other, events, &self.env.state);
-              self.apply_control_effects(effects, executor).await;
-            }
+                .enqueue_or_start(op, &self.env, executor, &mut self.scan_sessions)
+            }),
+          #[cfg(feature = "testing")]
+          ScanSessionPurpose::TestingScan => {
+            self.enqueue_scanned_events(events);
+            ControlEffects::default()
           }
+          other => self
+            .control
+            .on_scan_session_finished(other, events, &self.env.state),
         }
       }
       ActorMsg::CollectTimeInfo { reply } => {
         reply.send(self.env.state.manager.collect_time_info_entries());
+        ControlEffects::default()
       }
       ActorMsg::IndexSizes { reply } => {
         reply.send(self.env.state.index_sizes());
+        ControlEffects::default()
       }
       #[cfg(feature = "testing")]
       ActorMsg::TestingUpdate {
@@ -286,26 +294,28 @@ impl<A: Analyzer> WatcherActor<A> {
         start_time,
         scan_initial,
         done,
-      } => {
-        self
-          .run_control_op(
-            ControlOp::TestingUpdate {
-              files,
-              directories,
-              missing,
-              start_time,
-              scan_initial,
-              done,
-            },
-            executor,
-          )
-          .await;
-      }
+      } => self.control.enqueue_or_start(
+        ControlOp::TestingUpdate {
+          files,
+          directories,
+          missing,
+          start_time,
+          scan_initial,
+          done,
+        },
+        &self.env,
+        executor,
+        &mut self.scan_sessions,
+      ),
       #[cfg(feature = "testing")]
-      ActorMsg::TestingScan { start_time } => self.start_testing_scan(start_time),
+      ActorMsg::TestingScan { start_time } => {
+        self.start_testing_scan(start_time);
+        ControlEffects::default()
+      }
       #[cfg(feature = "testing")]
       ActorMsg::TestingScanMtimesReady { start_ms, mtimes } => {
         self.apply_testing_scan(start_ms, mtimes);
+        ControlEffects::default()
       }
       #[cfg(feature = "testing")]
       ActorMsg::TestingScannedChange { path } => {
@@ -316,9 +326,13 @@ impl<A: Analyzer> WatcherActor<A> {
           },
           &self.env,
         );
+        ControlEffects::default()
       }
       #[cfg(feature = "testing")]
-      ActorMsg::Inspect(inspect) => inspect(&self.env.state),
+      ActorMsg::Inspect(inspect) => {
+        inspect(&self.env.state);
+        ControlEffects::default()
+      }
       #[cfg(feature = "testing")]
       ActorMsg::TestingAnalyze { reply } => {
         let patterns = self
@@ -329,13 +343,15 @@ impl<A: Analyzer> WatcherActor<A> {
           .map(|p| (p.path, p.mode))
           .collect();
         reply.send(patterns);
+        ControlEffects::default()
       }
       #[cfg(feature = "testing")]
       ActorMsg::TestingInvalidatePath { path, reply } => {
         self.env.analyzer.invalidate_path(&path);
         reply.send(());
+        ControlEffects::default()
       }
-      ActorMsg::Close { .. } => {}
+      ActorMsg::Close { .. } => ControlEffects::default(),
     }
   }
 
@@ -370,8 +386,8 @@ impl<A: Analyzer> WatcherActor<A> {
     }
     let tx = self.env.actor_tx.clone();
     let cancel = self.env.state.manager.cancel_signal();
-    tokio::spawn(async move {
-      let Ok(mtimes) = tokio::task::spawn_blocking(move || {
+    crate::spawn_boxed(Box::pin(async move {
+      let Some(mtimes) = crate::run_blocking(move || {
         warm_dirs
           .into_iter()
           .map(|norm| {
@@ -387,7 +403,7 @@ impl<A: Analyzer> WatcherActor<A> {
       if !cancel.is_cancelled() {
         tx.send(ActorMsg::TestingScanMtimesReady { start_ms, mtimes });
       }
-    });
+    }));
   }
 
   #[cfg(feature = "testing")]
@@ -483,6 +499,7 @@ impl<A: Analyzer> WatcherActor<A> {
     }
   }
 
+  #[inline(never)]
   async fn shutdown(&mut self, executor: &mut Option<Executor>) {
     self.env.state.manager.close();
     if let Some(event_source) = &self.env.event_source {
@@ -597,7 +614,10 @@ async fn run_actor_loop<A: Analyzer>(
       }
       break;
     }
-    actor.handle_msg(msg, &mut executor).await;
+    let effects = actor.handle_msg(msg, executor.as_ref());
+    if !effects.is_empty() || actor.control.has_ready_pending() {
+      actor.apply_control_effects(effects, &mut executor).await;
+    }
   }
 
   actor.shutdown(&mut executor).await;

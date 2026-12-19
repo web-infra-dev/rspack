@@ -141,14 +141,11 @@ pub(crate) async fn resolve_watch_item(
   let resolution = if follow_symlinks {
     let mut owned_resolver = resolver.take().unwrap_or_default();
     let logical_arg = logical.as_interned().clone();
-    let Ok((returned_resolver, resolved)) = tokio::task::spawn_blocking(move || {
+    let (returned_resolver, resolved) = crate::run_blocking(move || {
       let resolved = owned_resolver.resolve(&logical_arg);
       (owned_resolver, resolved)
     })
-    .await
-    else {
-      return None;
-    };
+    .await?;
     *resolver = Some(returned_resolver);
     filter_targets(ignored, &logical, is_dir, &resolved, true).await
   } else {
@@ -163,9 +160,7 @@ pub(crate) async fn resolve_watch_item(
     None
   };
   let dir_probe = match dir_probe {
-    Some(norm_dir) => tokio::task::spawn_blocking(move || probe_directory(&os_dir_path(&norm_dir)))
-      .await
-      .ok(),
+    Some(norm_dir) => crate::run_blocking(move || probe_directory(&os_dir_path(&norm_dir))).await,
     None => None,
   };
 

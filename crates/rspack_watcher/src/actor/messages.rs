@@ -25,6 +25,7 @@ impl WeakActorTx {
     Self(tx.downgrade())
   }
 
+  #[inline(never)]
   pub(crate) fn send(&self, msg: ActorMsg) -> bool {
     self.0.upgrade().is_some_and(|tx| tx.send(msg).is_ok())
   }
@@ -113,7 +114,7 @@ pub(crate) enum ActorMsg {
   },
   WatchItemReady {
     batch_id: u64,
-    item: ResolvedWatchItem,
+    item: Box<ResolvedWatchItem>,
   },
   WatchBatchDone {
     batch_id: u64,
@@ -130,12 +131,12 @@ pub(crate) enum ActorMsg {
     ignored: bool,
     physical: Option<InternedPath>,
   },
-  EventStatCompleted(EventStatCompleted),
+  EventStatCompleted(Box<EventStatCompleted>),
   AbsentDirsProbed {
     event_id: u64,
     probed: Vec<ProbedAbsentDir>,
   },
-  ScanCompleted(ScanCompleted),
+  ScanCompleted(Box<ScanCompleted>),
   #[cfg(feature = "testing")]
   TestingUpdate {
     files: (Vec<InternedPath>, Vec<InternedPath>),

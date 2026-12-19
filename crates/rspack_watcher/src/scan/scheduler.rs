@@ -81,7 +81,7 @@ impl ScanScheduler {
         let completed = run_directory_scan(req, ignored, follow_symlinks, cancel).await;
         on_complete(completed);
       });
-      self.in_flight.push((scan_id, tokio::spawn(fut)));
+      self.in_flight.push((scan_id, crate::spawn_boxed(fut)));
     }
   }
 }

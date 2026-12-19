@@ -105,7 +105,7 @@ pub(crate) async fn resolve_file_link_candidates(
   let mut updates = Vec::new();
   for FileLinkCandidate { logical, old } in candidates {
     let logical_arg = logical.clone();
-    let Ok((returned_resolver, resolved, target_state)) = tokio::task::spawn_blocking(move || {
+    let Some((returned_resolver, resolved, target_state)) = crate::run_blocking(move || {
       let resolved = resolver.resolve(logical_arg.as_interned());
       let state = FileLinkTarget::classify(&logical_arg, &resolved);
       (resolver, resolved, state)

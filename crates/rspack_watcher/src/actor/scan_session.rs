@@ -78,12 +78,14 @@ impl ScanSessionManager {
     }
   }
 
+  #[inline(never)]
   pub(crate) fn clear(&mut self) {
     self.scheduler.clear();
     self.sessions.clear();
     self.scan_owners.clear();
   }
 
+  #[inline(never)]
   pub(crate) fn start_session(
     &mut self,
     manager: &WatcherManager,
@@ -129,6 +131,7 @@ impl ScanSessionManager {
     SessionStartOutcome::Started
   }
 
+  #[inline(never)]
   pub(crate) fn handle_scan_completed(
     &mut self,
     completed: ScanCompleted,

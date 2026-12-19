@@ -125,6 +125,7 @@ pub(super) struct EventQueueState {
 }
 
 impl EventQueueState {
+  #[inline(never)]
   pub(super) fn shutdown(&mut self) {
     self.pending.clear();
     if let Some(mut active) = self.active.take() {
@@ -132,11 +133,13 @@ impl EventQueueState {
     }
   }
 
+  #[inline(never)]
   pub(super) fn enqueue_and_pump<A: Analyzer>(&mut self, queued: QueuedEvent, env: &ActorEnv<A>) {
     self.pending.push_back(queued);
     self.pump(env);
   }
 
+  #[inline(never)]
   pub(super) fn enqueue_many_and_pump<A: Analyzer>(
     &mut self,
     items: impl IntoIterator<Item = QueuedEvent>,
@@ -146,6 +149,7 @@ impl EventQueueState {
     self.pump(env);
   }
 
+  #[inline(never)]
   fn pump<A: Analyzer>(&mut self, env: &ActorEnv<A>) {
     while self.active.is_none() && !env.state.manager.is_closed() {
       let Some(next) = self.pending.pop_front() else {
@@ -158,6 +162,7 @@ impl EventQueueState {
     }
   }
 
+  #[inline(never)]
   fn spawn_stat_for_event<A: Analyzer>(
     env: &ActorEnv<A>,
     req: EventStatRequest,
@@ -168,11 +173,12 @@ impl EventQueueState {
       Arc::clone(&env.state.manager.ignored),
       env.state.manager.cancel_signal(),
       move |completed| {
-        tx.send(ActorMsg::EventStatCompleted(completed));
+        tx.send(ActorMsg::EventStatCompleted(Box::new(completed)));
       },
     )
   }
 
+  #[inline(never)]
   fn start_queued_event<A: Analyzer>(
     &mut self,
     queued: QueuedEvent,
@@ -299,6 +305,7 @@ impl EventQueueState {
     }
   }
 
+  #[inline(never)]
   pub(super) fn on_injected_resolved<A: Analyzer>(
     &mut self,
     event_id: u64,
@@ -340,6 +347,7 @@ impl EventQueueState {
     active.job_handle = Some(Self::spawn_stat_for_event(env, req));
   }
 
+  #[inline(never)]
   pub(super) fn on_stat_completed<A: Analyzer>(
     &mut self,
     completed: EventStatCompleted,
@@ -437,6 +445,7 @@ impl EventQueueState {
     }
   }
 
+  #[inline(never)]
   pub(super) fn on_refresh_file_link_done<A: Analyzer>(
     &mut self,
     event_id: u64,
@@ -475,6 +484,7 @@ impl EventQueueState {
     }
   }
 
+  #[inline(never)]
   pub(super) fn on_absent_dirs_probed<A: Analyzer>(
     &mut self,
     event_id: u64,
@@ -500,6 +510,7 @@ impl EventQueueState {
     }
   }
 
+  #[inline(never)]
   pub(super) fn on_recovery_scan_finished<A: Analyzer>(
     &mut self,
     event_id: u64,
@@ -529,6 +540,7 @@ impl EventQueueState {
     }
   }
 
+  #[inline(never)]
   fn process_next_step<A: Analyzer>(
     &mut self,
     env: &ActorEnv<A>,
@@ -639,6 +651,7 @@ impl EventQueueState {
     }
   }
 
+  #[inline(never)]
   #[allow(clippy::too_many_arguments)]
   fn start_present_recovery<A: Analyzer>(
     &mut self,

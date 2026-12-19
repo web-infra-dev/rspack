@@ -1,7 +1,6 @@
 use std::{collections::VecDeque, sync::Arc, time::SystemTime};
 
 use rspack_paths::{InternedPath, InternedPathMap};
-#[cfg(feature = "testing")]
 use tokio::sync::oneshot;
 
 use super::{
@@ -10,7 +9,7 @@ use super::{
   watch_sync::{map_scanned_events, spawn_demote_probe, spawn_watch_resolver, sync_event_source},
 };
 use crate::{
-  FsEvent, ResolvedEvents, WATCHER_UNAVAILABLE,
+  EventAggregateHandler, EventHandler, FsEvent, ResolvedEvents, WATCHER_UNAVAILABLE,
   analyzer::Analyzer,
   executor::Executor,
   paths::{LogicalPath, TargetPathMap},
@@ -110,10 +109,26 @@ pub(super) enum RefreshAction {
   },
 }
 
+pub(super) struct PendingExecStart {
+  pub(super) event_aggregate_handler: Box<dyn EventAggregateHandler + Send>,
+  pub(super) event_handler: Box<dyn EventHandler + Send>,
+  pub(super) delta: SubscriptionDelta,
+  pub(super) done: oneshot::Sender<()>,
+}
+
 #[derive(Default)]
 pub(super) struct ControlEffects {
   pub(super) refresh: RefreshAction,
   pub(super) scanned_events: Vec<(FsEvent, Vec<LogicalPath>)>,
+  pub(super) pending_exec: Option<PendingExecStart>,
+}
+
+impl ControlEffects {
+  pub(super) fn is_empty(&self) -> bool {
+    self.scanned_events.is_empty()
+      && matches!(self.refresh, RefreshAction::None)
+      && self.pending_exec.is_none()
+  }
 }
 
 #[derive(Default)]
@@ -125,6 +140,10 @@ pub(super) struct ControlState {
 }
 
 impl ControlState {
+  pub(super) fn has_ready_pending(&self) -> bool {
+    self.active.is_none() && !self.pending.is_empty()
+  }
+  #[inline(never)]
   pub(super) fn reject_op(op: ControlOp) {
     match op {
       ControlOp::Watch(req) => {
@@ -141,6 +160,7 @@ impl ControlState {
     }
   }
 
+  #[inline(never)]
   pub(super) fn shutdown(&mut self) {
     if let Some(mut active) = self.active.take() {
       active.abort_tasks();
@@ -152,24 +172,26 @@ impl ControlState {
     self.pending_file_links.clear();
   }
 
-  pub(super) async fn enqueue_or_start<A: Analyzer>(
+  #[inline(never)]
+  pub(super) fn enqueue_or_start<A: Analyzer>(
     &mut self,
     op: ControlOp,
     env: &ActorEnv<A>,
-    executor: &mut Option<Executor>,
+    executor: Option<&Executor>,
     scan_sessions: &mut ScanSessionManager,
   ) -> ControlEffects {
     if self.active.is_some() {
       self.pending.push_back(op);
       return ControlEffects::default();
     }
-    self.start_op(op, env, executor, scan_sessions).await
+    self.start_op(op, env, executor, scan_sessions)
   }
 
-  pub(super) async fn pump_pending<A: Analyzer>(
+  #[inline(never)]
+  pub(super) fn pump_pending<A: Analyzer>(
     &mut self,
     env: &ActorEnv<A>,
-    executor: &mut Option<Executor>,
+    executor: Option<&Executor>,
     scan_sessions: &mut ScanSessionManager,
   ) -> ControlEffects {
     let mut combined = ControlEffects::default();
@@ -177,20 +199,23 @@ impl ControlState {
       && !env.state.manager.is_closed()
       && let Some(op) = self.pending.pop_front()
     {
-      let eff = self.start_op(op, env, executor, scan_sessions).await;
-      if !matches!(eff.refresh, RefreshAction::None) {
-        combined.refresh = eff.refresh;
-      }
+      let eff = self.start_op(op, env, executor, scan_sessions);
       combined.scanned_events.extend(eff.scanned_events);
+      if eff.pending_exec.is_some() || !matches!(eff.refresh, RefreshAction::None) {
+        combined.pending_exec = eff.pending_exec;
+        combined.refresh = eff.refresh;
+        break;
+      }
     }
     combined
   }
 
-  async fn start_op<A: Analyzer>(
+  #[inline(never)]
+  fn start_op<A: Analyzer>(
     &mut self,
     op: ControlOp,
     env: &ActorEnv<A>,
-    executor: &mut Option<Executor>,
+    executor: Option<&Executor>,
     scan_sessions: &mut ScanSessionManager,
   ) -> ControlEffects {
     match op {
@@ -201,18 +226,16 @@ impl ControlState {
           req.missing.clone(),
           req.start_time,
         );
-        self
-          .begin_batch(
-            files,
-            dirs,
-            missing,
-            start_time,
-            BatchTarget::Watch(req),
-            env,
-            executor,
-            scan_sessions,
-          )
-          .await
+        self.begin_batch(
+          files,
+          dirs,
+          missing,
+          start_time,
+          BatchTarget::Watch(req),
+          env,
+          executor,
+          scan_sessions,
+        )
       }
       #[cfg(feature = "testing")]
       ControlOp::TestingUpdate {
@@ -222,20 +245,16 @@ impl ControlState {
         start_time,
         scan_initial,
         done,
-      } => {
-        self
-          .begin_batch(
-            files,
-            directories,
-            missing,
-            start_time,
-            BatchTarget::Testing { scan_initial, done },
-            env,
-            executor,
-            scan_sessions,
-          )
-          .await
-      }
+      } => self.begin_batch(
+        files,
+        directories,
+        missing,
+        start_time,
+        BatchTarget::Testing { scan_initial, done },
+        env,
+        executor,
+        scan_sessions,
+      ),
       ControlOp::RefreshFileLink {
         path,
         is_symlink,
@@ -249,7 +268,7 @@ impl ControlState {
                 event_id,
                 retargeted: false,
               },
-              scanned_events: Vec::new(),
+              ..Default::default()
             };
           };
           env.state.reset();
@@ -258,7 +277,7 @@ impl ControlState {
         let ignored = Arc::clone(&env.state.manager.ignored);
         let cancel = env.state.manager.cancel_signal();
         let tx = env.actor_tx.clone();
-        let handle = tokio::spawn(async move {
+        let handle = crate::spawn_boxed(Box::pin(async move {
           if cancel.is_cancelled() {
             return;
           }
@@ -266,7 +285,7 @@ impl ControlState {
           if !cancel.is_cancelled() {
             tx.send(ActorMsg::FileLinkResolved { event_id, updates });
           }
-        });
+        }));
         self.active = Some(ActiveControl::RefreshFileLink {
           path,
           event_id,
@@ -277,8 +296,9 @@ impl ControlState {
     }
   }
 
+  #[inline(never)]
   #[allow(clippy::too_many_arguments)]
-  async fn begin_batch<A: Analyzer>(
+  fn begin_batch<A: Analyzer>(
     &mut self,
     files: (Vec<InternedPath>, Vec<InternedPath>),
     directories: (Vec<InternedPath>, Vec<InternedPath>),
@@ -286,16 +306,14 @@ impl ControlState {
     start_time: SystemTime,
     target: BatchTarget,
     env: &ActorEnv<A>,
-    executor: &mut Option<Executor>,
+    executor: Option<&Executor>,
     scan_sessions: &mut ScanSessionManager,
   ) -> ControlEffects {
     let (batch, pending) = env
       .state
       .begin_watch_batch(files, directories, missing, start_time);
     if pending.is_empty() {
-      return self
-        .finish_batch(batch, target, env, executor, scan_sessions)
-        .await;
+      return self.finish_batch(batch, target, env, executor, scan_sessions);
     }
     self.next_batch_id += 1;
     let batch_id = self.next_batch_id;
@@ -309,6 +327,7 @@ impl ControlState {
     ControlEffects::default()
   }
 
+  #[inline(never)]
   pub(super) fn on_watch_item_ready(
     &mut self,
     batch_id: u64,
@@ -326,11 +345,12 @@ impl ControlState {
     }
   }
 
-  pub(super) async fn on_watch_batch_done<A: Analyzer>(
+  #[inline(never)]
+  pub(super) fn on_watch_batch_done<A: Analyzer>(
     &mut self,
     batch_id: u64,
     env: &ActorEnv<A>,
-    executor: &mut Option<Executor>,
+    executor: Option<&Executor>,
     scan_sessions: &mut ScanSessionManager,
   ) -> ControlEffects {
     match self.active.take() {
@@ -339,11 +359,7 @@ impl ControlState {
         batch,
         target,
         ..
-      }) if active_id == batch_id => {
-        self
-          .finish_batch(batch, target, env, executor, scan_sessions)
-          .await
-      }
+      }) if active_id == batch_id => self.finish_batch(batch, target, env, executor, scan_sessions),
       other => {
         self.active = other;
         ControlEffects::default()
@@ -351,19 +367,18 @@ impl ControlState {
     }
   }
 
-  async fn finish_batch<A: Analyzer>(
+  #[inline(never)]
+  fn finish_batch<A: Analyzer>(
     &mut self,
     mut batch: ActiveUpdateBatch,
     target: BatchTarget,
     env: &ActorEnv<A>,
-    executor: &mut Option<Executor>,
+    executor: Option<&Executor>,
     scan_sessions: &mut ScanSessionManager,
   ) -> ControlEffects {
     let (demotes, deferred_prune) = batch.finish_before_demote(&env.state);
     if demotes.is_empty() {
-      return self
-        .after_demote(batch, deferred_prune, target, env, executor, scan_sessions)
-        .await;
+      return self.after_demote(batch, deferred_prune, target, env, executor, scan_sessions);
     }
     let handle = spawn_demote_probe(demotes, &env.state, &env.actor_tx);
     self.active = Some(ActiveControl::Demote {
@@ -375,11 +390,12 @@ impl ControlState {
     ControlEffects::default()
   }
 
-  pub(super) async fn on_prune_demote_done<A: Analyzer>(
+  #[inline(never)]
+  pub(super) fn on_prune_demote_done<A: Analyzer>(
     &mut self,
     outcomes: Vec<DemoteOutcome>,
     env: &ActorEnv<A>,
-    executor: &mut Option<Executor>,
+    executor: Option<&Executor>,
     scan_sessions: &mut ScanSessionManager,
   ) -> ControlEffects {
     for outcome in outcomes {
@@ -391,11 +407,7 @@ impl ControlState {
         deferred_prune,
         target,
         ..
-      }) => {
-        self
-          .after_demote(batch, deferred_prune, target, env, executor, scan_sessions)
-          .await
-      }
+      }) => self.after_demote(batch, deferred_prune, target, env, executor, scan_sessions),
       other => {
         self.active = other;
         ControlEffects::default()
@@ -403,12 +415,13 @@ impl ControlState {
     }
   }
 
+  #[inline(never)]
   pub(super) fn on_file_link_resolved<A: Analyzer>(
     &mut self,
     event_id: u64,
     updates: Vec<ResolvedFileLinkUpdate>,
     env: &ActorEnv<A>,
-    executor: &mut Option<Executor>,
+    executor: Option<&Executor>,
     scan_sessions: &mut ScanSessionManager,
   ) -> ControlEffects {
     let Some(ActiveControl::RefreshFileLink {
@@ -436,7 +449,7 @@ impl ControlState {
               event_id,
               retargeted: false,
             },
-            scanned_events: Vec::new(),
+            ..Default::default()
           };
         };
         env.state.reset();
@@ -446,6 +459,7 @@ impl ControlState {
     self.finish_refresh_delta(path, event_id, delta, env, executor, scan_sessions)
   }
 
+  #[inline(never)]
   pub(super) fn on_scan_session_finished(
     &mut self,
     purpose: ScanSessionPurpose,
@@ -465,8 +479,8 @@ impl ControlState {
         }
         let _ = done.send(());
         ControlEffects {
-          refresh: RefreshAction::None,
           scanned_events,
+          ..Default::default()
         }
       }
       ScanSessionPurpose::RefreshFileLink { dangling_links } => {
@@ -483,6 +497,7 @@ impl ControlState {
             retargeted: true,
           },
           scanned_events: map_scanned_events(scanned, dangling_links),
+          ..Default::default()
         }
       }
       #[cfg(feature = "testing")]
@@ -501,13 +516,14 @@ impl ControlState {
     }
   }
 
-  async fn after_demote<A: Analyzer>(
+  #[inline(never)]
+  fn after_demote<A: Analyzer>(
     &mut self,
     batch: ActiveUpdateBatch,
     deferred_prune: Vec<InternedPath>,
     target: BatchTarget,
     env: &ActorEnv<A>,
-    executor: &mut Option<Executor>,
+    executor: Option<&Executor>,
     scan_sessions: &mut ScanSessionManager,
   ) -> ControlEffects {
     let delta = batch.into_delta(deferred_prune);
@@ -518,57 +534,18 @@ impl ControlState {
           drop(req.done);
           return ControlEffects::default();
         }
-        if let Some(exec) = executor.as_mut() {
-          exec
-            .wait_for_execute(req.event_aggregate_handler, req.event_handler)
-            .await;
-        }
-        let (dirs_to_scan, dangling_links, deferred_prune) =
-          self.prepare_delta_followups(delta, env);
-        let mut scanned_events = Vec::new();
-        if !dirs_to_scan.is_empty() {
-          match scan_sessions.start_session(
-            &env.state.manager,
-            env.watch_hook(),
-            dirs_to_scan,
-            true,
-            true,
-            ScanSessionPurpose::WatchInitial {
+        if executor.is_some() {
+          return ControlEffects {
+            pending_exec: Some(PendingExecStart {
+              event_aggregate_handler: req.event_aggregate_handler,
+              event_handler: req.event_handler,
+              delta,
               done: req.done,
-              deferred_prune,
-              dangling_links,
-            },
-          ) {
-            SessionStartOutcome::Started => {
-              self.active = Some(ActiveControl::WatchScanning);
-            }
-            SessionStartOutcome::FinishedImmediately {
-              events,
-              purpose:
-                ScanSessionPurpose::WatchInitial {
-                  done,
-                  deferred_prune,
-                  dangling_links,
-                },
-            } => {
-              scanned_events = map_scanned_events(events, dangling_links);
-              if !deferred_prune.is_empty() {
-                env.state.manager.prune_deferred(deferred_prune);
-              }
-              let _ = done.send(());
-            }
-            SessionStartOutcome::FinishedImmediately { .. } => {}
-          }
-        } else {
-          if !deferred_prune.is_empty() {
-            env.state.manager.prune_deferred(deferred_prune);
-          }
-          let _ = req.done.send(());
+            }),
+            ..Default::default()
+          };
         }
-        ControlEffects {
-          refresh: RefreshAction::None,
-          scanned_events,
-        }
+        self.finish_watch_after_exec(delta, req.done, env, scan_sessions)
       }
       #[cfg(feature = "testing")]
       BatchTarget::Testing { scan_initial, done } => {
@@ -614,18 +591,74 @@ impl ControlState {
     }
   }
 
+  #[inline(never)]
+  pub(super) fn finish_watch_after_exec<A: Analyzer>(
+    &mut self,
+    delta: SubscriptionDelta,
+    done: oneshot::Sender<()>,
+    env: &ActorEnv<A>,
+    scan_sessions: &mut ScanSessionManager,
+  ) -> ControlEffects {
+    let (dirs_to_scan, dangling_links, deferred_prune) = self.prepare_delta_followups(delta, env);
+    let mut scanned_events = Vec::new();
+    if !dirs_to_scan.is_empty() {
+      match scan_sessions.start_session(
+        &env.state.manager,
+        env.watch_hook(),
+        dirs_to_scan,
+        true,
+        true,
+        ScanSessionPurpose::WatchInitial {
+          done,
+          deferred_prune,
+          dangling_links,
+        },
+      ) {
+        SessionStartOutcome::Started => {
+          self.active = Some(ActiveControl::WatchScanning);
+        }
+        SessionStartOutcome::FinishedImmediately {
+          events,
+          purpose:
+            ScanSessionPurpose::WatchInitial {
+              done,
+              deferred_prune,
+              dangling_links,
+            },
+        } => {
+          scanned_events = map_scanned_events(events, dangling_links);
+          if !deferred_prune.is_empty() {
+            env.state.manager.prune_deferred(deferred_prune);
+          }
+          let _ = done.send(());
+        }
+        SessionStartOutcome::FinishedImmediately { .. } => {}
+      }
+    } else {
+      if !deferred_prune.is_empty() {
+        env.state.manager.prune_deferred(deferred_prune);
+      }
+      let _ = done.send(());
+    }
+    ControlEffects {
+      scanned_events,
+      ..Default::default()
+    }
+  }
+
+  #[inline(never)]
   fn finish_refresh_delta<A: Analyzer>(
     &mut self,
     path: InternedPath,
     event_id: u64,
     delta: SubscriptionDelta,
     env: &ActorEnv<A>,
-    executor: &mut Option<Executor>,
+    executor: Option<&Executor>,
     scan_sessions: &mut ScanSessionManager,
   ) -> ControlEffects {
     if let Err(error) = sync_event_source(&env.state, &env.analyzer, env.event_source.as_ref()) {
       self.pending_file_links.insert(path, delta);
-      if let Some(exec) = executor.as_ref() {
+      if let Some(exec) = executor {
         exec.report_error(error);
       }
       return ControlEffects {
@@ -633,7 +666,7 @@ impl ControlState {
           event_id,
           retargeted: false,
         },
-        scanned_events: Vec::new(),
+        ..Default::default()
       };
     }
     let (dirs_to_scan, dangling_links, deferred_prune) = self.prepare_delta_followups(delta, env);
@@ -646,7 +679,7 @@ impl ControlState {
           event_id,
           retargeted: true,
         },
-        scanned_events: Vec::new(),
+        ..Default::default()
       };
     }
     match scan_sessions.start_session(
@@ -670,17 +703,19 @@ impl ControlState {
           retargeted: true,
         },
         scanned_events: map_scanned_events(events, dangling_links),
+        ..Default::default()
       },
       SessionStartOutcome::FinishedImmediately { .. } => ControlEffects {
         refresh: RefreshAction::Finished {
           event_id,
           retargeted: true,
         },
-        scanned_events: Vec::new(),
+        ..Default::default()
       },
     }
   }
 
+  #[inline(never)]
   fn prepare_delta_followups<A: Analyzer>(
     &mut self,
     mut delta: SubscriptionDelta,

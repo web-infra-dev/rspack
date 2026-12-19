@@ -12,6 +12,7 @@ use crate::{
   watcher_manager::DemoteCandidate,
 };
 
+#[inline(never)]
 pub(super) fn map_scanned_events(
   scanned: Vec<FsEvent>,
   mut dangling_links: TargetPathMap<Vec<LogicalPath>>,
@@ -29,6 +30,7 @@ pub(super) fn map_scanned_events(
     .collect()
 }
 
+#[inline(never)]
 pub(super) fn spawn_watch_resolver(
   batch_id: u64,
   pending: PendingResolveItems,
@@ -39,7 +41,7 @@ pub(super) fn spawn_watch_resolver(
   let follow_symlinks = state.manager.follow_symlinks;
   let cancel = state.manager.cancel_signal();
   let tx = actor_tx.clone();
-  tokio::spawn(async move {
+  crate::spawn_boxed(Box::pin(async move {
     let mut resolver = follow_symlinks.then(Default::default);
     for (kind, list) in [
       (WatchItemKind::File, pending.files),
@@ -56,16 +58,20 @@ pub(super) fn spawn_watch_resolver(
           if cancel.is_cancelled() {
             return;
           }
-          tx.send(ActorMsg::WatchItemReady { batch_id, item });
+          tx.send(ActorMsg::WatchItemReady {
+            batch_id,
+            item: Box::new(item),
+          });
         }
       }
     }
     if !cancel.is_cancelled() {
       tx.send(ActorMsg::WatchBatchDone { batch_id });
     }
-  })
+  }))
 }
 
+#[inline(never)]
 pub(super) fn spawn_demote_probe(
   demotes: Vec<DemoteCandidate>,
   state: &SubscriptionState,
@@ -74,7 +80,7 @@ pub(super) fn spawn_demote_probe(
   let manager = Arc::clone(&state.manager);
   let cancel = manager.cancel_signal();
   let tx = actor_tx.clone();
-  tokio::spawn(async move {
+  crate::spawn_boxed(Box::pin(async move {
     let mut outcomes = Vec::with_capacity(demotes.len());
     for candidate in demotes {
       if cancel.is_cancelled() {
@@ -85,7 +91,7 @@ pub(super) fn spawn_demote_probe(
     if !cancel.is_cancelled() {
       tx.send(ActorMsg::PruneDemoteDone { outcomes });
     }
-  })
+  }))
 }
 
 fn merge_watch_patterns(
@@ -100,6 +106,7 @@ fn merge_watch_patterns(
     }))
 }
 
+#[inline(never)]
 pub(super) fn sync_event_source<A: Analyzer>(
   state: &SubscriptionState,
   analyzer: &A,

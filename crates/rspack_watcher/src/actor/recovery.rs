@@ -38,6 +38,7 @@ pub(super) struct RecoveringStep {
   pub(super) reappeared_plan: Option<ReappearedSubtreePlan>,
 }
 
+#[inline(never)]
 fn run_recovery_scan<A: Analyzer>(
   env: &ActorEnv<A>,
   scan_sessions: &mut ScanSessionManager,
@@ -59,6 +60,7 @@ fn run_recovery_scan<A: Analyzer>(
   }
 }
 
+#[inline(never)]
 fn apply_reappeared_scan(
   manager: &WatcherManager,
   norm: &InternedPath,
@@ -86,6 +88,7 @@ fn apply_reappeared_scan(
 
 /// Drives recovery stages until waiting on an async scan/probe (`false`) or
 /// finishing synchronously (`true`).
+#[inline(never)]
 pub(super) fn advance_recovery_only<A: Analyzer>(
   active: &mut ActiveEvent,
   mut stage: NextRecoveryStep,
@@ -160,16 +163,16 @@ pub(super) fn advance_recovery_only<A: Analyzer>(
           if !candidates.is_empty() {
             let tx = env.actor_tx.clone();
             let cancel = env.state.manager.cancel_signal();
-            let handle = tokio::spawn(async move {
-              let Ok(probed) =
-                tokio::task::spawn_blocking(move || probe_absent_candidates(candidates)).await
+            let handle = crate::spawn_boxed(Box::pin(async move {
+              let Some(probed) =
+                crate::run_blocking(move || probe_absent_candidates(candidates)).await
               else {
                 return;
               };
               if !cancel.is_cancelled() {
                 tx.send(ActorMsg::AbsentDirsProbed { event_id, probed });
               }
-            });
+            }));
             active.job_handle = Some(handle);
             return false;
           }
@@ -279,6 +282,7 @@ pub(super) fn advance_recovery_only<A: Analyzer>(
 }
 
 /// Returns `true` when ignored-parent recovery finished synchronously and emitted.
+#[inline(never)]
 pub(super) fn drive_ignored_parent_recovery<A: Analyzer>(
   active: &mut ActiveEvent,
   start_non_nested: bool,
@@ -342,6 +346,7 @@ pub(super) fn drive_ignored_parent_recovery<A: Analyzer>(
   true
 }
 
+#[inline(never)]
 pub(super) fn on_scan_finished_in_step<A: Analyzer>(
   active: &mut ActiveEvent,
   stage: RecoveryScanStage,
