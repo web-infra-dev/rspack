@@ -18,7 +18,7 @@ struct PathResourceIds {
 /// The dependency lists that mention one path.
 #[derive(Debug)]
 enum GroupRefs {
-  Small(SmallVec<[InternedPathList; 1]>),
+  Small(SmallVec<[InternedPathList; 2]>),
   /// Paths that belong to very many distinct lists - resolver candidates are
   /// probed from many different factorize results - switch to a set: removing
   /// a reference from a dense vector scans every entry, so dissolving one of
