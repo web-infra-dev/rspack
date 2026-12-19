@@ -1272,11 +1272,9 @@ impl ModuleCodeTemplate {
       && let Some(module_id) =
         ChunkGraph::get_module_id(&compilation.module_ids_artifact, *module_identifier)
     {
-      format!(
-        "{}({})",
-        self.render_runtime_globals(&RuntimeGlobals::REQUIRE),
-        self.module_id_expr(request, module_id)
-      )
+      let module_id_expr = self.module_id_expr(request, module_id);
+      let require = self.render_runtime_globals_str(&RuntimeGlobals::REQUIRE);
+      concat_string!(require, "(", module_id_expr, ")")
     } else if weak {
       self.weak_error_expression(request)
     } else {
