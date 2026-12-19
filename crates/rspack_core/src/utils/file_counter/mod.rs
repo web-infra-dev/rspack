@@ -40,10 +40,11 @@ impl GroupRefs {
   fn push(&mut self, list: InternedPathList) {
     match self {
       GroupRefs::Small(lists) => {
-        lists.push(list);
-        if lists.len() > Self::HOT_THRESHOLD {
+        if lists.len() < Self::HOT_THRESHOLD {
+          lists.push(list);
+        } else {
           let lists = std::mem::take(lists);
-          *self = GroupRefs::Hot(Box::new(lists.into_iter().collect()));
+          *self = GroupRefs::Hot(Box::new(lists.into_iter().chain([list]).collect()));
         }
       }
       GroupRefs::Hot(lists) => {
