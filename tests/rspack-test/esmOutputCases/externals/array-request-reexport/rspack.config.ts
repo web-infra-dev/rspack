@@ -1,7 +1,9 @@
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
+  entry: { main: './index.js', dep: './dep.js' },
   externals: {
+    selected: ['module ./dep.mjs', 'selected'],
     'fs-promises': ['module fs', 'promises'],
   },
   optimization: {

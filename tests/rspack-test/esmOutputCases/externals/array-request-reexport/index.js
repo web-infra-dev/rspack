@@ -1,13 +1,21 @@
-import { ns } from "./lib.js";
+import { value } from "./lib.js";
 
-export { ns, promises } from "./lib.js";
-export const result = ns;
+export { ns, readLocal, promises } from "./lib.js";
+export function read() {
+  return value;
+}
 
-it("should reuse an external property binding across chunks", async () => {
+it("should read the selected external again after reassignment", async () => {
   const mod = await import(/* webpackIgnore: true */ "./main.mjs");
+  const dep = await import(/* webpackIgnore: true */ "./dep.mjs");
   const fs = await import(/* webpackIgnore: true */ "node:fs");
 
   expect(mod.promises).toBe(fs.promises);
-  expect(mod.ns).toBe(fs.promises);
-  expect(mod.result).toBe(fs.promises);
+  expect(mod.readLocal()).toEqual([1, 1]);
+  expect(mod.read()).toBe(1);
+  expect(mod.ns).toBe(dep.selected);
+  dep.replace();
+  expect(mod.readLocal()).toEqual([2, 3]);
+  expect(mod.read()).toBe(2);
+  expect(mod.ns).toBe(dep.selected);
 });

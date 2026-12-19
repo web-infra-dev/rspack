@@ -462,19 +462,23 @@ var {} = {{}};
       }
 
       if info.interop_default_access_used {
-        render_source.add(RawStringSource::from(format!(
-          "\nvar {} = /*#__PURE__*/{}({});",
-          info
-            .interop_default_access_name
-            .clone()
-            .expect("should have interop_default_access_name"),
-          module_runtime_template
-            .render_runtime_globals(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT),
-          info
-            .namespace_object_name
-            .as_ref()
-            .expect("should have name")
-        )));
+        let getter = info
+          .interop_default_access_name
+          .as_ref()
+          .expect("should have interop_default_access_name");
+        let compat = module_runtime_template
+          .render_runtime_globals(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
+        let namespace = info
+          .namespace_object_name
+          .as_ref()
+          .expect("should have name");
+        let init = if Self::selected_external(info, module_graph).is_some() {
+          // The selected value can change after initialization, including its interop mode.
+          module_runtime_template.basic_function("", &format!("return {compat}({namespace})();"))
+        } else {
+          format!("/*#__PURE__*/{compat}({namespace})")
+        };
+        render_source.add(RawStringSource::from(format!("\nvar {getter} = {init};")));
       }
     }
 

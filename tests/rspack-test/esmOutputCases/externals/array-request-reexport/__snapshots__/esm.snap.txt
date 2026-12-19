@@ -1,77 +1,31 @@
 ```mjs title=main.mjs
-import { ns as external_fs_promises_namespaceObject } from "./shared.mjs";
+import { __rspack_external__dep_mjs_76d95743 } from "./shared.mjs";
 
 // ./index.js
 
 
 
-const result = external_fs_promises_namespaceObject;
+function read() {
+  return __rspack_external__dep_mjs_76d95743.selected.value;
+}
 
-it("should reuse an external property binding across chunks", async () => {
+it("should read the selected external again after reassignment", async () => {
   const mod = await import(/* webpackIgnore: true */ "./main.mjs");
+  const dep = await import(/* webpackIgnore: true */ "./dep.mjs");
   const fs = await import(/* webpackIgnore: true */ "node:fs");
 
   expect(mod.promises).toBe(fs.promises);
-  expect(mod.ns).toBe(fs.promises);
-  expect(mod.result).toBe(fs.promises);
+  expect(mod.readLocal()).toEqual([1, 1]);
+  expect(mod.read()).toBe(1);
+  expect(mod.ns).toBe(dep.selected);
+  dep.replace();
+  expect(mod.readLocal()).toEqual([2, 3]);
+  expect(mod.read()).toBe(2);
+  expect(mod.ns).toBe(dep.selected);
 });
 
-export { result };
-export { ns, promises } from "./shared.mjs";
-
-```
-
-```mjs title=runtime.mjs
-// The require scope
-var __webpack_require__ = {};
-
-// webpack/runtime/compat_get_default_export
-(() => {
-// getDefaultExport function for compatibility with non-ESM modules
-__webpack_require__.n = (module) => {
-	var getter = module && module.__esModule ?
-		() => (module['default']) :
-		() => (module);
-	__webpack_require__.d(getter, { a: getter });
-	return getter;
-};
-
-})();
-// webpack/runtime/define_property_getters
-(() => {
-__webpack_require__.d = (exports, getters, values) => {
-	var define = (defs, kind) => {
-		for(var key in defs) {
-			if(__webpack_require__.o(defs, key) && !__webpack_require__.o(exports, key)) {
-				Object.defineProperty(exports, key, { enumerable: true, [kind]: defs[key] });
-			}
-		}
-	};
-	define(getters, "get");
-	define(values, "value");
-};
-})();
-// webpack/runtime/has_own_property
-(() => {
-__webpack_require__.o = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj, prop))
-})();
-
-export { __webpack_require__ };
-
-```
-
-```mjs title=shared.mjs
-import { __webpack_require__ } from "./runtime.mjs";
-import * as __rspack_external_fs from "fs";
-
-// fs-promises
-var external_fs_promises_namespaceObject = __rspack_external_fs.promises;
-
-var external_fs_promises_default = /*#__PURE__*/__webpack_require__.n(external_fs_promises_namespaceObject);// ./lib.js
-
-
-
-var promises = external_fs_promises_default.a;
-export { external_fs_promises_namespaceObject as ns, promises };
+export { read };
+export { promises, readLocal } from "./shared.mjs";
+export { selected as ns } from "./dep.mjs";
 
 ```
