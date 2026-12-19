@@ -468,6 +468,7 @@ impl WatcherManager {
       };
       self.record_ancestor_dw_remove(&dir);
       self.absent_dws.remove(&dir);
+      self.unreadable_dws.remove(&dir);
       if !self.has_descendant_dw(&dir) {
         self.swept_absent_subtrees.remove(&dir);
       }
