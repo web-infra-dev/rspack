@@ -324,15 +324,11 @@ impl WatcherEngine {
               {
                 continue;
               }
-              if let Ok(meta) = std::fs::symlink_metadata(os_dir_path(&entry).as_ref()) {
+              if std::fs::symlink_metadata(os_dir_path(&entry).as_ref()).is_ok() {
                 back_on_disk.push((dir, entry.clone()));
-                if crate::time::metadata_mtime(&meta)
-                  .is_none_or(|m| crate::time::mtime_safe_time(m) >= sub.start_time)
-                {
-                  let p = logical.into_interned();
-                  dependencies.push(p.clone(), FsEventKind::Change);
-                  raw.push(p, FsEventKind::Change);
-                }
+                let p = logical.into_interned();
+                dependencies.push(p.clone(), FsEventKind::Change);
+                raw.push(p, FsEventKind::Change);
               } else {
                 notify_dir_remove = true;
                 let p = logical.into_interned();
