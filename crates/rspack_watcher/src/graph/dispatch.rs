@@ -163,15 +163,14 @@ impl WatcherEngine {
       }
     }
 
-    let mut deferred_initial_missing = Vec::new();
     while let Some(ev) = self.dispatch_queue.pop_front() {
-      if self.active_watch_batch.is_some()
+      if let Some(batch) = self.active_watch_batch.as_mut()
         && matches!(
           ev,
           DirEvent::EntryInitialMissing { .. } | DirEvent::DirInitialMissing { .. }
         )
       {
-        deferred_initial_missing.push(ev);
+        batch.deferred_initial_missing.push(ev);
         continue;
       }
       match ev {
@@ -533,7 +532,6 @@ impl WatcherEngine {
         }
       }
     }
-    self.dispatch_queue.extend(deferred_initial_missing);
 
     for (dir, entry) in back_on_disk {
       self.request_live_entry_stat(dir, entry, true);

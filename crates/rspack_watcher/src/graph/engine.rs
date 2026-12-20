@@ -38,6 +38,7 @@ pub(crate) struct ActiveWatchBatch {
   pub(crate) start_ms: u64,
   pub(crate) deferred_close: Vec<LogicalSub>,
   pub(crate) added_missing: Vec<LogicalPath>,
+  pub(crate) deferred_initial_missing: Vec<DirEvent>,
 }
 
 #[derive(Default)]
