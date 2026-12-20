@@ -26,7 +26,7 @@ use crate::{
   ConcatenatedModuleSymbol, Context, ExportInfo, ExportProvided, ExportsInfoArtifact, ExportsType,
   FindTargetResult, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleInfo,
   ModuleStaticCache, RuntimeSpec, UsedName, escape_name_atom_ref, find_target,
-  get_cached_readable_identifier, split_readable_identifier, utils::to_identifier_with_escaped_ref,
+  get_cached_readable_identifier, split_readable_identifier, utils::to_identifier_with_escaped,
 };
 
 /// Reusable read-only context shared by concatenation implementations.
@@ -108,7 +108,7 @@ impl ConcatenationNameAllocator {
         name = &owned;
       }
 
-      let escaped = to_identifier_with_escaped_ref(name);
+      let escaped = to_identifier_with_escaped(name);
       if !self.used_names.contains(escaped.as_ref()) {
         let candidate = Atom::from(escaped.as_ref());
         self.used_names.insert(candidate.clone());
@@ -116,7 +116,7 @@ impl ConcatenationNameAllocator {
       }
     }
 
-    let base_str = to_identifier_with_escaped_ref(name);
+    let base_str = to_identifier_with_escaped(name);
     if !base_str.is_empty() && !self.used_names.contains(base_str.as_ref()) {
       let base = Atom::from(base_str.as_ref());
       self.used_names.insert(base.clone());
