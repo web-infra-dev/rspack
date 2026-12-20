@@ -4229,6 +4229,7 @@ dependencies = [
  "bitflags 2.13.2",
  "cow-utils",
  "dashmap",
+ "data-encoding",
  "derive_more",
  "dyn-clone",
  "either",
