@@ -29,7 +29,7 @@ authors:
     github: 'stormslowly'
 ---
 
-import { TourBanner, TourLink } from '@components/Release24/banner';
+import { TourBanner } from '@components/Release24/banner';
 import { BlogAuthors } from '@rstackjs/doc-ui/blog-authors';
 
 # Rspack 2.4 发布公告
@@ -66,7 +66,7 @@ Rspack 2.4 现已发布！本次更新默认启用了 compact-hashed ID 和新�
 
 ## 默认启用 compact-hashed ID \{#compact-hashed-ids}
 
-@LingyuCoder <TourLink chapter="ids" />
+@LingyuCoder
 
 在生产模式构建（包括未显式指定 `mode` 的构建）中，[`optimization.chunkIds`](/zh/config/optimization#optimizationchunkids) 和 [`optimization.moduleIds`](/zh/config/optimization#optimizationmoduleids) 现默认设为 `'compact-hashed'`，替代原有的 `'deterministic'`（[#17194](https://github.com/web-infra-dev/rspack/pull/17194)）。
 
@@ -151,7 +151,7 @@ export default {
 
 ### Lazy barrel 跨 `export *` 转发 \{#lazy-barrel}
 
-@hai-x <TourLink chapter="barrel" />
+@hai-x
 
 此前，当一个无副作用（`sideEffects: false`）的 barrel 文件通过 `export *` 再次导出另一个 barrel 时，即使入口只导入了一个符号，Rspack 也会向内层 barrel 请求全部导出，导致大量未使用的模块被构建。
 
@@ -171,7 +171,7 @@ export { default as PlusOutlined } from './PlusOutlined'; // 跳过解析与分�
 
 ### 更精简的函数调用输出 \{#smaller-function-calls}
 
-@hai-x @kdy1 <TourLink chapter="calls" />
+@hai-x @kdy1
 
 调用从外部模块导入的函数时，打包产物通常会生成 `(0, mod.fn)()` 包裹，以确保被调函数的 `this` 不指向模块导出对象。但大多数工具函数、React hooks 以及 `jsx()` 等并不依赖 `this`，这层包裹不仅增加了每个调用点的体积，也让压缩器难以进一步优化。
 
@@ -196,7 +196,7 @@ react.useState(0);
 
 ### 更精准的 ESM 命名空间 tree shaking \{#tree-shaking}
 
-@JSerFeng <TourLink chapter="tree" />
+@JSerFeng
 
 当通过局部 `const` 字符串变量访问 ESM 命名空间属性时，Rspack 可以追踪该 `const` 绑定对应的常量名，仅保留实际访问到的导出，其余未使用的导出可正常被 Tree Shaking 移除（[#17027](https://github.com/web-infra-dev/rspack/pull/17027)）：
 
@@ -210,7 +210,7 @@ Icons[key]();
 
 ### 默认磁盘输出改用原生文件系统 \{#native-fs-emit}
 
-@LingyuCoder <TourLink chapter="disk" />
+@LingyuCoder
 
 在原生目标平台上，使用默认磁盘输出文件系统时，Rspack 现直接通过 Rust 写入产物，不再经过 Node.js 主线程中转（[#17278](https://github.com/web-infra-dev/rspack/pull/17278)），避免了同步 JavaScript loader 与产物写盘争抢主线程的问题。
 

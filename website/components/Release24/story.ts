@@ -1,5 +1,4 @@
-import { circuitBoard, core, fibers } from './core';
-import { clamp, ease, mix } from './graphics';
+import { clamp, mix } from './graphics';
 import { loaderCache } from './loader';
 import { diskOutput } from './output';
 import { demoLayout } from './timeline';
@@ -9,15 +8,14 @@ import { demoLayout } from './timeline';
 export function observeDemo(track: HTMLElement) {
   const canvas = track.querySelector('canvas')!;
   const stage = canvas.parentElement!;
-  const caption = stage.querySelector('section');
+  const caption = stage.querySelector('section')!;
   const id = track.dataset.demo;
   const c = canvas.getContext('2d')!;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  let lid: HTMLCanvasElement | undefined;
   let frame = 0;
   let last = -1;
   let visible = false;
-  function draw(now: number) {
+  function draw() {
     frame = 0;
     const rect = track.getBoundingClientRect();
     const w = stage.clientWidth;
@@ -30,68 +28,45 @@ export function observeDemo(track: HTMLElement) {
     const ratio = Math.min(2, devicePixelRatio, Math.sqrt(4_000_000 / (w * h)));
     const width = Math.round(w * ratio);
     const height = Math.round(h * ratio);
-    const progress = caption
-      ? clamp(-rect.top / (rect.height - h))
-      : clamp((window.innerHeight - rect.top) / h);
-    if (!caption && progress !== last) {
-      canvas.style.opacity = String(ease(progress, 0.35, 0.72));
-    }
-    if (!caption && progress <= 0.35) {
-      last = progress;
-      return;
-    }
+    const progress = clamp(-rect.top / (rect.height - h));
     if (width !== canvas.width || height !== canvas.height) {
       canvas.width = width;
       canvas.height = height;
-    } else if (last === progress && caption) return;
+    } else if (last === progress) return;
     last = progress;
     c.save();
     c.clearRect(0, 0, width, height);
     c.translate(width / 2, height / 2);
     c.scale(unit * ratio, unit * ratio);
-    if (caption) {
-      const disk = id === 'disk';
-      const layout = demoLayout(
-        disk ? 'disk' : 'loader',
-        caption,
+    const disk = id === 'disk';
+    const layout = demoLayout(
+      disk ? 'disk' : 'loader',
+      caption,
+      portrait,
+      w / unit,
+      h / unit,
+      unit,
+    );
+    caption.style.visibility = 'visible';
+    caption.style.transform = `translateY(calc(-50% + ${layout.captionY * unit}px))`;
+    c.translate(layout.x, layout.center);
+    c.scale(layout.scale, layout.scale);
+    if (disk)
+      diskOutput(
+        c,
+        reduced.matches ? 5.22 : mix(4.54, 5.84, progress),
         portrait,
-        w / unit,
-        h / unit,
-        unit,
       );
-      caption.style.visibility = 'visible';
-      caption.style.transform = `translateY(calc(-50% + ${layout.captionY * unit}px))`;
-      c.translate(layout.x, layout.center);
-      c.scale(layout.scale, layout.scale);
-      if (disk)
-        diskOutput(
-          c,
-          reduced.matches ? 5.22 : mix(4.54, 5.84, progress),
-          portrait,
-        );
-      else
-        loaderCache(
-          c,
-          reduced.matches
-            ? progress < 0.5
-              ? 7.61
-              : 8.36
-            : mix(7.07, 8.46, progress),
-          portrait,
-        );
-    } else {
-      lid ??= circuitBoard();
-      const time = reduced.matches ? 0 : now / 1000;
-      const open = reduced.matches ? 0 : 1 - ease(progress, 0.24, 1);
-      c.translate(0, -52);
-      fibers(c, time, open);
-      core(c, lid, time, open, 0, 0);
-      c.fillStyle = '#faf8f6';
-      c.textAlign = 'center';
-      c.font = '600 50px system-ui, sans-serif';
-      c.fillText('Rspack 2.4', 0, 349);
-      if (!reduced.matches) schedule();
-    }
+    else
+      loaderCache(
+        c,
+        reduced.matches
+          ? progress < 0.5
+            ? 7.61
+            : 8.36
+          : mix(7.07, 8.46, progress),
+        portrait,
+      );
     c.restore();
   }
   function schedule() {
@@ -106,7 +81,7 @@ export function observeDemo(track: HTMLElement) {
     visible = entry.isIntersecting;
     if (visible) {
       observer.observe(stage);
-      if (caption) observer.observe(caption);
+      observer.observe(caption);
       window.addEventListener('scroll', schedule, { passive: true });
       resize();
     } else {

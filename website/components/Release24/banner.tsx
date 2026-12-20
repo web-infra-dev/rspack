@@ -1,7 +1,6 @@
 import { useLang } from '@rspress/core/runtime';
 import { useUrl } from '../../theme/i18n';
 import { shapes, type IconName } from './example';
-import type { Chapter } from './timeline';
 import styles from './banner.module.scss';
 
 function Play() {
@@ -15,16 +14,6 @@ function Play() {
     >
       <path d="M3 2.7a1 1 0 0 1 1.5-.88l9 5.3a1 1 0 0 1 0 1.76l-9 5.3a1 1 0 0 1-1.5-.88Z" />
     </svg>
-  );
-}
-
-export function TourLink({ chapter }: { chapter: Chapter }) {
-  const zh = useLang() === 'zh';
-  return (
-    <a className={styles.jump} href={useUrl(`/release/2-4#${chapter}`)}>
-      <Play />
-      {zh ? '查看动画' : 'Watch this demo'}
-    </a>
   );
 }
 

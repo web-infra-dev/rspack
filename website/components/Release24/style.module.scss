@@ -50,9 +50,17 @@
     }
   }
   .ending {
-    position: relative;
-    .stage {
-      position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100dvh;
+    gap: clamp(24px, 5dvh, 48px);
+    padding: 48px 12px;
+    box-sizing: border-box;
+    img {
+      width: min(220px, 39vw, 31dvh);
+      height: auto;
     }
   }
   .links {
@@ -60,7 +68,6 @@
     justify-content: center;
     flex-wrap: wrap;
     gap: 12px;
-    padding: 0 12px 8dvh;
     a {
       display: inline-flex;
       align-items: center;
@@ -94,24 +101,6 @@
       a {
         width: min(85vw, 270px);
         justify-content: space-between;
-      }
-    }
-  }
-  &:not([data-static]) .ending {
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    min-height: 100dvh;
-    @media (max-aspect-ratio: 1/1) {
-      .links {
-        margin-top: -4dvh;
-        position: relative;
-      }
-    }
-    .stage {
-      height: min(82dvh, 75vw);
-      @media (max-aspect-ratio: 1/1) {
-        height: min(65dvh, 135vw);
       }
     }
   }
@@ -363,9 +352,6 @@
       border-top: 0;
     }
   }
-  .stage[data-ending] {
-    position: relative;
-  }
   @media (max-width: 959px) and (max-height: 690px) {
     .stage .caption h2 {
       font-size: 26px;
@@ -391,8 +377,12 @@
     .stage {
       display: contents;
     }
-    .ending .stage[data-ending] {
-      display: none;
+    .ending {
+      min-height: 0;
+      padding-block: 0;
+      img {
+        width: 110px;
+      }
     }
     .controls {
       inset: 0 0 auto;

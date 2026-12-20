@@ -71,7 +71,7 @@ export function mount(stage: HTMLElement) {
     : [
         animate(tour),
         ...Array.from(
-          stage.querySelectorAll<HTMLElement>('[data-demo], [data-ending]'),
+          stage.querySelectorAll<HTMLElement>('[data-demo]'),
           observeDemo,
         ),
       ];

@@ -29,7 +29,7 @@ authors:
     github: 'stormslowly'
 ---
 
-import { TourBanner, TourLink } from '@components/Release24/banner';
+import { TourBanner } from '@components/Release24/banner';
 import { BlogAuthors } from '@rstackjs/doc-ui/blog-authors';
 
 # Announcing Rspack 2.4
@@ -66,7 +66,7 @@ Notable changes include:
 
 ## Compact-hashed IDs by default \{#compact-hashed-ids}
 
-@LingyuCoder <TourLink chapter="ids" />
+@LingyuCoder
 
 In production builds (including builds where `mode` is omitted), [`optimization.chunkIds`](/config/optimization#optimizationchunkids) and [`optimization.moduleIds`](/config/optimization#optimizationmoduleids) now default to `'compact-hashed'` instead of `'deterministic'` ([#17194](https://github.com/web-infra-dev/rspack/pull/17194)).
 
@@ -151,7 +151,7 @@ export default {
 
 ### Lazy barrel forwarding through `export *` \{#lazy-barrel}
 
-@hai-x <TourLink chapter="barrel" />
+@hai-x
 
 Previously, when a side-effect-free barrel file re-exported another barrel with `export *`, importing a single symbol caused Rspack to request all exports from the nested barrel—building every re-exported module even when most were unused.
 
@@ -171,7 +171,7 @@ export { default as PlusOutlined } from './PlusOutlined'; // skipped (stays lazy
 
 ### Smaller output for function calls \{#smaller-function-calls}
 
-@hai-x @kdy1 <TourLink chapter="calls" />
+@hai-x @kdy1
 
 Calls to imported functions are normally wrapped in `(0, mod.fn)()` so `this` does not refer to the module exports object. Most helper functions, React hooks, and `jsx()` calls never read `this`, so this wrapper adds bytes at every call site and is hard for minifiers to remove safely.
 
@@ -196,7 +196,7 @@ react.useState(0);
 
 ### Better tree shaking for ESM namespaces \{#tree-shaking}
 
-@JSerFeng <TourLink chapter="tree" />
+@JSerFeng
 
 When a local `const` string binding selects a property from an ESM namespace object, Rspack narrows the referenced export to the resolved constant name so unused sibling exports can be removed ([#17027](https://github.com/web-infra-dev/rspack/pull/17027)):
 
@@ -210,7 +210,7 @@ Icons[key]();
 
 ### Native filesystem for default disk output \{#native-fs-emit}
 
-@LingyuCoder <TourLink chapter="disk" />
+@LingyuCoder
 
 Builds using the default disk output now write assets directly through Rust on native targets instead of routing filesystem calls through the Node.js main thread ([#17278](https://github.com/web-infra-dev/rspack/pull/17278)). This avoids contention when synchronous JavaScript loaders run on the main thread alongside asset emission.
 

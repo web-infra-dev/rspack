@@ -173,11 +173,9 @@ export function Release24() {
         <Demo id="loader" />
         <Caption id="as" />
         <Caption id="hmr" />
-        <footer className={styles.ending} id="end">
-          <div className={styles.stage} data-ending>
-            <canvas aria-hidden="true" />
-          </div>
-          <div className={styles.links}>
+        <footer className={styles.ending}>
+          <img src="/rspack-logo.svg" width="578" height="449" alt="Rspack" />
+          <div className={styles.links} id="end">
             <a href={url('/blog/announcing-2-4')}>
               {zh ? '阅读完整发布公告' : 'Read the release notes'}
               <span aria-hidden="true">→</span>
