@@ -1390,11 +1390,6 @@ impl ModuleCodeTemplate {
     }
   }
 
-  pub fn default_interop_var(&mut self, import_var: &str) -> String {
-    self.mark_default_interop(import_var);
-    concat_string!(import_var, "_default")
-  }
-
   pub fn uses_default_interop(&self, import_var: &str) -> bool {
     self.default_interop_vars.contains(import_var)
   }
