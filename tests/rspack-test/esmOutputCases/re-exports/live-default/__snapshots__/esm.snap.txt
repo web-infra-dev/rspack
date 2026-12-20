@@ -20,6 +20,35 @@ it("should keep a Unicode binding live as a named and default export", async () 
   expect(mod.initial).toBe(0);
 });
 
+it("should keep both defaults live when their modules share a chunk", async () => {
+  const first = await import(/* webpackIgnore: true */ "./first.mjs");
+  const second = await import(/* webpackIgnore: true */ "./second.mjs");
+  first.increment();
+  expect(first.default).toBe(1);
+  expect(second.default).toBe(0);
+  second.increment();
+  expect(second.default).toBe(1);
+});
+
 export { café, café as default, counter as initial, increment };
+
+```
+
+```mjs title=shared.mjs
+// ./shared.js?first
+let value = 0;
+
+function increment() {
+  value++;
+}
+
+// ./shared.js?second
+let sharedsecond_value = 0;
+
+function sharedsecond_increment() {
+  sharedsecond_value++;
+}
+
+export { increment, sharedsecond_increment as increment_0, sharedsecond_value as default_0, value as default };
 
 ```

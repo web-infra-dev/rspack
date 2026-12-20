@@ -257,7 +257,10 @@ pub enum RawImportSource {
 pub struct ChunkLinkContext {
   pub chunk: ChunkUkey,
 
-  pub decl_before_exports: FxIndexMap<Atom, String>,
+  pub decl_before_exports: FxIndexSet<String>,
+  /// A direct ESM binding can be exported by reference. Computed values
+  /// keep the initialization semantics of an export default expression.
+  pub default_export_is_binding: bool,
 
   /**
   specifier order doesn't matter, we can sort them based on name
@@ -349,6 +352,7 @@ impl ChunkLinkContext {
       hoisted_modules,
       decl_modules,
       decl_before_exports: Default::default(),
+      default_export_is_binding: false,
       exports: Default::default(),
       re_exports: Default::default(),
       imports: Default::default(),

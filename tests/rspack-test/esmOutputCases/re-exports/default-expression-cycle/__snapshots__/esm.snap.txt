@@ -1,25 +1,3 @@
-```mjs title=inline.mjs
-import inline from "./inline.mjs";
-
-// self
-
-// ./inline.js
-
-
-
-let early;
-try {
-  early = inline;
-} catch (error) {
-  early = error.name;
-}
-
-var inline_default = (/* inlined export ["default"] */42);
-export { early };
-export default inline_default;
-
-```
-
 ```mjs title=main.mjs
 import { early } from "./peer.mjs";
 
@@ -46,27 +24,14 @@ it("should preserve the temporal dead zone when the value is inlined", async () 
   expect(mod.default).toBe(42);
 });
 
+it("should preserve the temporal dead zone of a captured CommonJS property", async () => {
+  const mod = await import(/* webpackIgnore: true */ "./property.mjs");
+  expect(mod.early).toBe("ReferenceError");
+  expect(mod.default).toBe(42);
+  expect(mod.bar).toBe(42);
+});
+
 export { value };
 export default index;
-
-```
-
-```mjs title=peer.mjs
-import main, { value } from "./main.mjs";
-
-// entry
-
-// ./peer.js
-
-
-const early = [];
-try {
-  early.push(main);
-} catch (error) {
-  early.push(error.name);
-}
-early.push(value);
-
-export { early };
 
 ```

@@ -10,3 +10,13 @@ it("should keep a Unicode binding live as a named and default export", async () 
   expect(mod.café).toBe(1);
   expect(mod.initial).toBe(0);
 });
+
+it("should keep both defaults live when their modules share a chunk", async () => {
+  const first = await import(/* webpackIgnore: true */ "./first.mjs");
+  const second = await import(/* webpackIgnore: true */ "./second.mjs");
+  first.increment();
+  expect(first.default).toBe(1);
+  expect(second.default).toBe(0);
+  second.increment();
+  expect(second.default).toBe(1);
+});

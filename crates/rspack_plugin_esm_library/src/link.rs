@@ -27,7 +27,8 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result};
 use rspack_intern::{Atom, AtomMap, IndexAtomSet};
 use rspack_plugin_javascript::{
-  JsPlugin, RenderSource, dependency::ESMExportImportedSpecifierDependency,
+  JsPlugin, RenderSource,
+  dependency::{ESMExportExpressionDependency, ESMExportImportedSpecifierDependency},
 };
 use rspack_plugin_runtime::should_export_webpack_require_for_module_chunk_loading;
 use rspack_util::fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet};
@@ -2162,16 +2163,31 @@ var {} = {{}};
               ModuleInfo::Concatenated(info) => {
                 // A configured external property may be absent at runtime. Keep
                 // the namespace lookup here, since a named re-export would fail to link.
-                let local_name = if symbol_binding.ids.is_empty()
-                  && info.interop_default_access_name.as_ref() != Some(&symbol_binding.symbol)
-                {
+                let direct_binding = symbol_binding.ids.is_empty()
+                  && info.interop_default_access_name.as_ref() != Some(&symbol_binding.symbol);
+                // A lowered default expression and a hoisted anonymous function can
+                // both use DEFAULT_EXPORT. Only the expression loses its TDZ with var.
+                let lowered_expression = name == "default"
+                  && !compilation.options.output.environment.supports_const()
+                  && info.get_internal_name(rspack_core::DEFAULT_EXPORT)
+                    == Some(&symbol_binding.symbol)
+                  && module_graph
+                    .module_by_identifier(&symbol_binding.module)
+                    .is_some_and(|module| {
+                      module.get_dependencies().iter().any(|dep| {
+                        dep
+                          .downcast_ref::<ESMExportExpressionDependency>()
+                          .is_some_and(|dep| dep.is_expression())
+                      })
+                    });
+                let local_name = if direct_binding {
                   symbol_binding.symbol
                 } else {
                   let ref_chunk_link = link.get_mut_unwrap(&ref_chunk);
                   let new_name = ref_chunk_link.name_allocator.find_new_name(&name, &[]);
                   ref_chunk_link
                     .decl_before_exports
-                    .insert(new_name.clone(), symbol_binding.render());
+                    .insert(format!("var {new_name} = {};\n", symbol_binding.render()));
 
                   new_name
                 };
@@ -2184,6 +2200,15 @@ var {} = {{}};
                   !allow_rename
                     && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk)),
                 );
+
+                // Several entry defaults can share a chunk. Only the one that
+                // retained the public name "default" determines its syntax.
+                if direct_binding
+                  && !lowered_expression
+                  && exported.as_ref().is_some_and(|name| name == "default")
+                {
+                  link.get_mut_unwrap(&ref_chunk).default_export_is_binding = true;
+                }
 
                 if exported.is_none()
                   && !allow_rename
@@ -2278,7 +2303,7 @@ var {} = {{}};
             {
               entry_chunk_link
                 .decl_before_exports
-                .insert(new_name, inlined_value);
+                .insert(format!("var {new_name} = {inlined_value};\n"));
             }
           }
         }

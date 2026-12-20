@@ -5,17 +5,15 @@ use std::{borrow::Cow, sync::Arc};
 use rspack_collections::IdentifierIndexSet;
 use rspack_core::{
   AssetInfo, Chunk, ChunkGraph, ChunkGroup, ChunkRenderContext, ChunkUkey,
-  CodeGenerationDataPreservedAssetImport, Compilation, ConcatenatedModuleInfo, DEFAULT_EXPORT,
-  DependenciesBlock, InitFragment, ModuleIdentifier, PathData, PathInfo, RuntimeCodeTemplate,
-  RuntimeGlobals, RuntimeVariable, SourceType, export_name, get_js_chunk_filename_template,
-  get_undo_path, render_init_fragments,
+  CodeGenerationDataPreservedAssetImport, Compilation, ConcatenatedModuleInfo, InitFragment,
+  ModuleIdentifier, PathData, PathInfo, RuntimeCodeTemplate, RuntimeGlobals, RuntimeVariable,
+  SourceType, export_name, get_js_chunk_filename_template, get_undo_path, render_init_fragments,
   rspack_sources::{BoxSource, ConcatSource, RawStringSource, ReplaceSource, Source, SourceExt},
 };
 use rspack_error::Result;
 use rspack_intern::Atom;
 use rspack_plugin_javascript::{
   JsPlugin, RenderSource,
-  dependency::ESMExportExpressionDependency,
   runtime::{AUTO_PUBLIC_PATH_MATCHER, render_module, render_runtime_modules},
   url_plugin::replace_static_url_placeholders,
 };
@@ -290,6 +288,7 @@ impl EsmLibraryPlugin {
       .collect();
     let mut render_source = ConcatSource::default();
     let mut export_specifiers: FxIndexSet<Cow<str>> = Default::default();
+    let mut export_default = None;
     let mut imported_chunks = FxIndexMap::<ChunkUkey, FxHashMap<Atom, Atom>>::default();
     let mut runtime_requirements =
       *ChunkGraph::get_chunk_runtime_requirements(compilation, chunk_ukey);
@@ -388,33 +387,11 @@ var {} = {{}};
 
     let mut already_required = IdentifierIndexSet::default();
 
-    let is_default_export = |local: &Atom| {
-      chunk_link
-        .exports()
-        .get(local)
-        .is_some_and(|names| names.iter().any(|name| name == "default"))
-    };
-    let mut default_expression = None;
     for m in &chunk_link.hoisted_modules {
       let info = concatenated_modules_map
         .get(m)
         .expect("should have info")
         .as_concatenated();
-      // Only a lowered expression loses its TDZ when emitted as `var`.
-      // Anonymous function declarations also use DEFAULT_EXPORT and must stay hoisted.
-      if !compilation.options.output.environment.supports_const()
-        && let Some(local) = info.get_internal_name(DEFAULT_EXPORT)
-        && is_default_export(local)
-        && module_graph.module_by_identifier(m).is_some_and(|module| {
-          module.get_dependencies().iter().any(|dep| {
-            dep
-              .downcast_ref::<ESMExportExpressionDependency>()
-              .is_some_and(|dep| dep.is_expression())
-          })
-        })
-      {
-        default_expression = Some(local);
-      }
       if info.public_path_auto_replacement == Some(true) {
         replace_auto_public_path = true;
       }
@@ -515,12 +492,6 @@ var {} = {{}};
         && is_css_only_module(module.as_ref(), module_graph)
       {
         continue;
-      }
-      // The interop getter captures a value in a generated var as well.
-      if let Some(local) = &required_info.default_exported
-        && is_default_export(local)
-      {
-        default_expression = Some(local);
       }
       if already_required.insert(*m) {
         runtime_requirements.insert(RuntimeGlobals::REQUIRE);
@@ -762,18 +733,16 @@ var {} = {{}};
 
     let mut exports = chunk_link.exports().iter().collect::<Vec<_>>();
     exports.sort_by(|a, b| a.0.cmp(b.0));
-    for (name, value) in &chunk_link.decl_before_exports {
-      if is_default_export(name) {
-        default_expression = Some(name);
-      }
-      final_source.add(RawStringSource::from(format!("var {name} = {value};\n")));
+    for decl_before_export in chunk_link.decl_before_exports.iter() {
+      final_source.add(RawStringSource::from(decl_before_export.clone()));
     }
 
     for (raw_symbol, exports) in exports {
       let mut exports = exports.iter().collect::<Vec<_>>();
       exports.sort_unstable();
       for exported_name in exports {
-        if exported_name == "default" && default_expression == Some(raw_symbol) {
+        if exported_name == "default" && !chunk_link.default_export_is_binding {
+          export_default = Some(raw_symbol);
           continue;
         }
         if raw_symbol == exported_name {
@@ -792,7 +761,7 @@ var {} = {{}};
       && export_specifiers.is_empty()
       && chunk_link.raw_star_exports.is_empty()
       && chunk_link.re_exports().is_empty()
-      && default_expression.is_none();
+      && export_default.is_none();
 
     if !export_specifiers.is_empty() {
       let mut export_str = String::with_capacity(export_specifiers.len() * 20);
@@ -809,8 +778,10 @@ var {} = {{}};
 
     final_source.add(re_export_source);
 
-    if let Some(local) = default_expression {
-      final_source.add(RawStringSource::from(format!("export default {local};\n")));
+    if let Some(default_export) = export_default {
+      final_source.add(RawStringSource::from(format!(
+        "export default {default_export};\n",
+      )));
     }
 
     if should_render_empty_export {

@@ -17,3 +17,10 @@ it("should preserve the temporal dead zone when the value is inlined", async () 
   expect(mod.early).toBe("ReferenceError");
   expect(mod.default).toBe(42);
 });
+
+it("should preserve the temporal dead zone of a captured CommonJS property", async () => {
+  const mod = await import(/* webpackIgnore: true */ "./property.mjs");
+  expect(mod.early).toBe("ReferenceError");
+  expect(mod.default).toBe(42);
+  expect(mod.bar).toBe(42);
+});
