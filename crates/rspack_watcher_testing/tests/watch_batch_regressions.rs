@@ -333,3 +333,196 @@ async fn watching_materialized_absent_dir_recovers_instead_of_emitting_remove() 
     rec.agg_deleted
   );
 }
+
+#[tokio::test]
+async fn async_ignored_unscanned_dir_same_batch_absent_file_and_missing_emits_no_removal() {
+  use std::sync::atomic::{AtomicUsize, Ordering};
+
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let sub = root.join("sub");
+  let absent = sub.join("x.js");
+  fs::create_dir(&sub).expect("create unscanned sub dir");
+
+  let calls = Arc::new(AtomicUsize::new(0));
+  let absent_target = absent.clone();
+  let calls_cb = Arc::clone(&calls);
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |candidate: String| {
+    let delay =
+      Path::new(&candidate) == absent_target && calls_cb.fetch_add(1, Ordering::AcqRel) == 1;
+    Box::pin(async move {
+      if delay {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+      }
+      false
+    })
+  }));
+
+  let recorder = RecordingHandler::default();
+  let watcher = FsWatcher::new(Default::default(), ignored);
+  watcher
+    .watch(
+      (std::iter::once(intern(&absent)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::once(intern(&absent)), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(150)).await;
+  watcher.close().await.expect("close watcher");
+
+  let rec = recorder.0.lock().expect("recorder lock poisoned");
+  let absent_str = absent.as_str();
+  assert!(
+    !rec.raw_deletes.iter().any(|p| p == absent_str),
+    "unexpected raw delete for {absent_str}: {:?}",
+    rec.raw_deletes
+  );
+  assert!(
+    !rec.agg_deleted.iter().any(|p| p == absent_str),
+    "unexpected aggregated delete for {absent_str}: {:?}",
+    rec.agg_deleted
+  );
+}
+
+#[tokio::test]
+async fn async_ignored_removing_leaf_while_adding_ignored_parent_keeps_only_root() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let skip = root.join("skip");
+  let leaf = skip.join("leaf");
+  fs::create_dir_all(&leaf).expect("create root/skip/leaf");
+
+  let skip_target = skip.clone();
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |candidate: String| {
+    let is_skip = Path::new(&candidate) == skip_target;
+    Box::pin(async move {
+      tokio::task::yield_now().await;
+      is_skip
+    })
+  }));
+
+  let analyzer = DirectoryAnalyzer::with_options(ignored, false);
+  let root_p = intern(&root);
+  let skip_p = intern(&skip);
+  let leaf_p = intern(&leaf);
+
+  analyzer
+    .update(
+      (vec![], vec![]),
+      (vec![root_p.clone(), leaf_p.clone()], vec![]),
+      (vec![], vec![]),
+    )
+    .await
+    .expect("register root and leaf");
+  analyzer
+    .update((vec![], vec![]), (vec![], vec![]), (vec![], vec![]))
+    .await
+    .expect("flush scans");
+
+  analyzer
+    .update(
+      (vec![], vec![]),
+      (vec![skip_p], vec![leaf_p]),
+      (vec![], vec![]),
+    )
+    .await
+    .expect("add ignored skip while removing leaf");
+
+  let watched = analyzer.analyze();
+  assert_eq!(
+    watched.len(),
+    1,
+    "expected only root to remain watched, got: {watched:?}"
+  );
+  assert_eq!(
+    watched[0].0, root_p,
+    "expected root to remain watched, got: {watched:?}"
+  );
+}
+
+#[tokio::test]
+async fn recovering_parent_dir_during_async_watch_keeps_absent_child_file_removal() {
+  use std::sync::atomic::{AtomicBool, Ordering};
+
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let out = root.join("out");
+  let seed = out.join("seed");
+  let child = out.join("x.js");
+
+  let created_out = Arc::new(AtomicBool::new(false));
+  let out_to_create = out.clone();
+  let child_target = child.clone();
+  let created_cb = Arc::clone(&created_out);
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |candidate: String| {
+    let should_create =
+      Path::new(&candidate) == child_target && !created_cb.swap(true, Ordering::AcqRel);
+    let out_dir = out_to_create.clone();
+    Box::pin(async move {
+      if should_create {
+        let _ = fs::create_dir(&out_dir);
+      }
+      false
+    })
+  }));
+
+  let recorder = RecordingHandler::default();
+  let watcher = FsWatcher::new(Default::default(), ignored);
+  watcher
+    .watch(
+      (std::iter::once(intern(&seed)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  watcher
+    .watch(
+      (std::iter::once(intern(&child)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now() - Duration::from_secs(10),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  let child_str = child.as_str();
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  loop {
+    let done = {
+      let rec = recorder.0.lock().expect("recorder lock poisoned");
+      rec.raw_deletes.iter().any(|p| p == child_str)
+        && rec.agg_deleted.iter().any(|p| p == child_str)
+    };
+    if done {
+      break;
+    }
+    assert!(
+      tokio::time::Instant::now() < deadline,
+      "timed out waiting for removal of absent child {child_str}"
+    );
+    tokio::time::sleep(Duration::from_millis(25)).await;
+  }
+
+  watcher.close().await.expect("close watcher");
+}
