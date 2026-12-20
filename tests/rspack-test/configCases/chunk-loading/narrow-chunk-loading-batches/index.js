@@ -8,12 +8,15 @@ it("tracks all import sites through shared cycles across batches", async () => {
   const check = async (i, expected, ...extra) => {
     ensure.mockClear();
     expect((await loaders[i]()).value).toBe(expected);
-    expect(ensure.mock.calls.flat().sort()).toEqual(["items", ...extra]);
+    expect(ensure.mock.calls.flat().sort()).toEqual(["init", "items", ...extra]);
   };
   await check(0, 7, "other");
+  expect(globalThis.initLoaded).toBe(true);
+  expect(globalThis.initExecuted).toBeUndefined();
   for (let i = 1; i < loaders.length; i++) {
     if (i % 3 === 0) await check(i, i);
     else await check(i, i + 3, "left", "right");
   }
+  expect(globalThis.initExecuted).toBe(true);
   ensure.mockRestore();
 });

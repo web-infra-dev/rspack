@@ -1,11 +1,28 @@
-import { defineConfig } from '@rspack/cli';
-import { experiments } from '@rspack/core';
+import { defineConfig, definePlugin } from '@rspack/cli';
+import { experiments, RuntimeModule } from '@rspack/core';
+
+class Startup extends RuntimeModule {
+  generate() {
+    return 'globalThis.initLoaded = true;';
+  }
+}
+
+const startup = definePlugin(({ hooks }) => {
+  hooks.thisCompilation.tap('Startup', (compilation) => {
+    const { additionalTreeRuntimeRequirements } = compilation.hooks;
+    additionalTreeRuntimeRequirements.tap('Startup', () => {
+      const init = compilation.namedChunks.get('init')!;
+      compilation.addRuntimeModule(init, new Startup('startup'));
+    });
+  });
+});
 
 // Enter the same cycle from both sides across the 64-site batch boundary.
 const modules: Record<string, string> = {
   'other.js': 'export const sum = () => 7;',
+  'init.js': 'globalThis.initExecuted = true;',
   'left.js':
-    'import { right } from "./right"; export const left = () => 1; export const sum = () => left() + right();',
+    'import "./init"; import { right } from "./right"; export const left = () => 1; export const sum = () => left() + right();',
   'right.js':
     'import { left } from "./left"; export const right = () => 2; export const sum = () => right() + left();',
 };
@@ -26,10 +43,11 @@ export default defineConfig({
     splitChunks: {
       cacheGroups: {
         other: { test: /other\.js$/, name: 'other', enforce: true },
+        init: { test: /init\.js$/, name: 'init', enforce: true },
         left: { test: /left\.js$/, name: 'left', enforce: true },
         right: { test: /right\.js$/, name: 'right', enforce: true },
       },
     },
   },
-  plugins: [new experiments.VirtualModulesPlugin(modules)],
+  plugins: [new experiments.VirtualModulesPlugin(modules), startup],
 });
