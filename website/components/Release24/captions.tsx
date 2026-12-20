@@ -45,8 +45,8 @@ const copy: Record<Chapter, [string, string, string]> = {
   ],
   hmr: [
     'More Reliable HMR',
-    "How does `import('./icons')` load the right version?",
-    "热更新时，`import('./icons')` 如何拿到正确版本？",
+    'Hot updates in Rspack 2.4 are less likely to fall back to a full page reload.',
+    'Rspack 2.4 提升了热更新的可靠性，减少了回退到整页刷新（full reload）的情况。',
   ],
 };
 
@@ -54,25 +54,22 @@ function HotUpdate({ zh }: { zh: boolean }) {
   const steps = [
     {
       icon: 'M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5',
-      title: zh ? '一个 ID 加载整组 chunk' : 'One ID loads the group',
+      title: zh ? '缩小热更新范围' : 'Keep updates local',
       detail: zh
-        ? '如果最后一个可加载的 chunk 能唯一确定整组依赖，require.e 就只传它的 ID。'
-        : 'When the last loadable chunk identifies the group, require.e takes just its ID.',
+        ? '当最后一个可加载的 chunk 能唯一确定整组依赖时，require.e 只传它的 ID。拆出新依赖时，更新映射即可，无需改写调用方。'
+        : 'When the last chunk ID identifies the group, require.e uses it alone. The importer can stay unchanged when dependencies move.',
       example: (
-        <>
-          <span>
-            require.e(<b>'icons'</b>)
-          </span>
-          <small>↳ shared.js + icons.js</small>
-        </>
+        <span>
+          require.e(<b>'icons'</b>)
+        </span>
       ),
     },
     {
       icon: 'M12 2v13m-6-6 6 6 6-6 M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4',
-      title: zh ? '热更新时拉取新增的 chunk' : 'Fetch new chunks on update',
+      title: zh ? '先补齐依赖，再执行回调' : 'Load dependencies first',
       detail: zh
-        ? '如果已加载的分组新增了 theme.js，HMR 会先拉取它，再执行 accept 回调。'
-        : 'HMR fetches new chunks in a loaded group before running accept callbacks.',
+        ? '如果已加载的 icons 新增了对 theme.js 的依赖，HMR 会在执行 accept 回调前加载它，避免找不到模块。'
+        : 'If the loaded icons group now needs theme.js, HMR loads it before the accept callback runs.',
       example: (
         <span>
           <b>+ theme.js</b> → accept()
@@ -81,10 +78,10 @@ function HotUpdate({ zh }: { zh: boolean }) {
     },
     {
       icon: 'M12 2 3 6v6c0 5 6 9 9 10 3-1 9-5 9-10V6z M8 12l3 3 5-6',
-      title: zh ? '每次 import() 都校验版本' : 'Check each import()',
+      title: zh ? '避免混用新旧代码' : 'Reject mismatched chunks',
       detail: zh
-        ? '运行时只安装版本匹配的 chunk。收到旧版本时，会等待热更新后重试。'
-        : 'Only matching chunks are installed. On a mismatch, import() waits for HMR and retries.',
+        ? '运行时会在安装前校验内容哈希。如果 import() 在热更新后才收到旧版 icons.js，就会拒绝安装并重试。'
+        : 'The runtime checks the content hash before installation. If import() gets a stale icons.js, it retries.',
       example: (
         <span>
           icons.js <s>v1</s> → <em>v2 ✓</em>

@@ -221,7 +221,6 @@
         color: #f8eee6;
         white-space: nowrap;
       }
-      small,
       s {
         color: #b5ada8;
       }
@@ -273,6 +272,18 @@
       }
     }
     @media (max-width: 959px) {
+      @media (max-height: 610px) {
+        .hmr li {
+          grid-template-columns: 1fr;
+          gap: 0.22em;
+        }
+        .hmr svg {
+          display: none;
+        }
+        .hmr code {
+          grid-column: 1;
+        }
+      }
       &[data-caption='hmr'] {
         margin-top: 20px;
       }
@@ -305,12 +316,11 @@
         .hmr li {
           font-size: 13px;
           grid-template-columns: 1fr 13em;
+          padding-block: 0.8dvh;
           align-items: center;
         }
-        .hmr svg {
-          display: none;
-        }
         .hmr code {
+          grid-column: 2;
           font-size: 1em;
         }
       }
