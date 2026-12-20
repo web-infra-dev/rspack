@@ -1,10 +1,10 @@
 import { useFrontmatter, useHead, useLang } from '@rspress/core/runtime';
 import { useEffect, useRef } from 'react';
-import { Captions } from './captions';
+import { Caption } from './captions';
 import { barrels, type IconName } from './example';
 import { mount } from './mount';
 import styles from './style.module.scss';
-import { duration } from './timeline';
+import { duration, tourChapters } from './timeline';
 
 // Keep the source as text, including the spans that the camera tracks.
 function Entry() {
@@ -80,6 +80,17 @@ function Definition() {
   );
 }
 
+function Demo({ id }: { id: 'disk' | 'loader' }) {
+  return (
+    <div className={styles.track} data-demo={id}>
+      <div className={styles.stage}>
+        <Caption id={id} />
+        <canvas aria-hidden="true" />
+      </div>
+    </div>
+  );
+}
+
 export function Release24() {
   const zh = useLang() === 'zh';
   const { frontmatter } = useFrontmatter();
@@ -88,11 +99,7 @@ export function Release24() {
   useEffect(() => mount(stage.current!), []);
 
   return (
-    <main
-      className={styles.tour}
-      style={{ ['--tour-height' as string]: `${(duration + 1) * 100}svh` }}
-      aria-label={frontmatter.title}
-    >
+    <main className={styles.tour} aria-label={frontmatter.title}>
       <div className="rp-doc" ref={stage} id="release-2-4">
         <nav
           className={styles.controls}
@@ -123,34 +130,50 @@ export function Release24() {
             {zh ? '动画版' : 'Animated view'}
           </a>
         </nav>
-        <div className={styles.visual}>
-          <canvas aria-hidden="true" />
-          <h1 lang="en">
-            {/* Rspack logo, CC BY-NC-SA 4.0, via github.com/rstackjs/rstack-design-resources */}
-            <img src="/rspack-logo.svg" width="578" height="449" alt="" />
-            Rspack V2.4.0
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 32 36"
-              className={styles.scrollCue}
-            >
-              <path
-                d="M16 4v27M5 20l11 11 11-11"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </h1>
-          <Entry />
-          {barrels.map((file) => (
-            <Barrel key={file.name} file={file} />
-          ))}
-          <Definition />
+        <div
+          className={styles.track}
+          style={{ ['--travel' as string]: `${duration * 100}svh` }}
+        >
+          <div className={styles.stage} data-tour>
+            <div className={styles.visual}>
+              <canvas aria-hidden="true" />
+              <h1 lang="en">
+                {/* Rspack logo, CC BY-NC-SA 4.0, via github.com/rstackjs/rstack-design-resources */}
+                <img src="/rspack-logo.svg" width="578" height="449" alt="" />
+                Rspack V2.4.0
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 48 48"
+                  className={styles.scrollCue}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="m13 12 11 10 11-10" />
+                  <path d="m13 24 11 10 11-10" />
+                </svg>
+              </h1>
+              <Entry />
+              {barrels.map((file) => (
+                <Barrel key={file.name} file={file} />
+              ))}
+              <Definition />
+            </div>
+            {tourChapters.map((id) => (
+              <Caption key={id} id={id} />
+            ))}
+          </div>
         </div>
-        <Captions />
+        <Demo id="disk" />
+        <Caption id="cache" />
+        <Demo id="loader" />
+        <Caption id="as" />
+        <Caption id="hmr" />
+        <div className={styles.stage} data-ending>
+          <canvas aria-hidden="true" />
+        </div>
       </div>
     </main>
   );

@@ -8,10 +8,18 @@
 
 .tour {
   background: #050505;
-  height: var(--tour-height);
   color: #f9f7f4;
   isolation: isolate;
-  > div {
+  .track {
+    height: calc(100dvh + var(--travel));
+    &[data-demo='disk'] {
+      --travel: 340svh;
+    }
+    &[data-demo='loader'] {
+      --travel: 560svh;
+    }
+  }
+  .stage {
     position: sticky;
     top: 0;
     height: 100dvh;
@@ -46,24 +54,40 @@
     top: calc(100% + 7dvh);
     inset-inline: 0;
     margin: auto;
-    width: clamp(24px, 4dvh, 34px);
+    width: min(46px, 13dvh);
+    @media (max-width: 640px) {
+      width: min(44px, 13dvh);
+    }
     color: #ff9955;
     transition: opacity 220ms ease-out;
     @media (prefers-reduced-motion: no-preference) {
-      animation: scrollDown 1.8s ease-in-out infinite;
+      path {
+        animation: scrollDown 2s ease-in-out -0.86s infinite;
+      }
+      path + path {
+        animation-delay: -0.58s;
+      }
     }
   }
   h1[data-scrolled] .scrollCue {
     opacity: 0;
-    animation-play-state: paused;
+    path {
+      animation-play-state: paused;
+    }
   }
   @keyframes scrollDown {
     0%,
     100% {
-      transform: translateY(-15%);
+      opacity: 0.36;
+      transform: translateY(-3px);
     }
-    55% {
-      transform: translateY(25%);
+    45% {
+      opacity: 1;
+      transform: translateY(3px);
+    }
+    72% {
+      opacity: 0.36;
+      transform: translateY(4px);
     }
   }
   .controls {
@@ -259,75 +283,51 @@
       }
     }
   }
-  &:not([data-static]) .caption {
-    @media (max-height: 690px) {
-      .hmr li {
-        font-size: 14px;
-        gap: 0.3em 0.7em;
-        padding-block: 1.1dvh;
-        line-height: 1.32;
-      }
-      .hmr strong {
-        font-size: 1.1em;
-      }
+  // Let the browser lay out each reading section at its intrinsic height.
+  > div > .caption,
+  &[data-static] .caption {
+    position: static;
+    visibility: visible;
+    width: 88%;
+    max-width: 1536px;
+    margin: 0 auto;
+    padding: clamp(56px, 8vw, 124px) 0;
+    border-block: 1px solid #ffffff20;
+    & + .caption {
+      border-top: 0;
     }
-    @media (max-width: 959px) {
-      @media (max-height: 610px) {
-        .hmr li {
-          grid-template-columns: 1fr;
-          gap: 0.22em;
-        }
-        .hmr svg {
-          display: none;
-        }
-        .hmr code {
-          grid-column: 1;
-        }
+  }
+  .stage[data-ending] {
+    position: relative;
+  }
+  @media (max-width: 959px) and (max-height: 690px) {
+    .stage .caption h2 {
+      font-size: 26px;
+    }
+    .stage .caption p {
+      font-size: 17px;
+      line-height: 1.45;
+      margin-top: 0.5em;
+    }
+    @media (max-height: 480px) {
+      .stage .caption h2 {
+        font-size: 22px;
       }
-      &[data-caption='hmr'] {
-        margin-top: 20px;
-      }
-      @media (max-height: 690px) {
-        h2 {
-          font-size: 26px;
-        }
-        p {
-          font-size: 17px;
-          line-height: 1.45;
-          margin-top: 0.5em;
-        }
-      }
-      @media (max-height: 480px) {
-        h2 {
-          font-size: 22px;
-        }
-        p {
-          font-size: 16px;
-          line-height: 1.35;
-          margin-top: 0.25em;
-        }
-        .example {
-          margin-top: 12px;
-          font-size: 16px;
-        }
-        .hmr {
-          margin-top: 1dvh;
-        }
-        .hmr li {
-          font-size: 13px;
-          grid-template-columns: 1fr 13em;
-          padding-block: 0.8dvh;
-          align-items: center;
-        }
-        .hmr code {
-          grid-column: 2;
-          font-size: 1em;
-        }
+      .stage .caption p {
+        font-size: 16px;
+        line-height: 1.35;
+        margin-top: 0.25em;
       }
     }
   }
   &[data-static] {
-    height: auto;
+    .track,
+    .stage {
+      display: contents;
+    }
+    .stage[data-ending] {
+      display: none;
+    }
     .controls {
       inset: 0 0 auto;
       padding: max(10px, env(safe-area-inset-top)) 4vw 10px;
@@ -361,18 +361,8 @@
       margin-bottom: 18px;
     }
     .caption {
-      position: static;
-      visibility: visible;
-      width: 88%;
-      max-width: 1536px;
-      margin: 0 auto;
-      padding: clamp(45px, 7vw, 108px) 0;
-      border-bottom: 1px solid #ffffff24;
-      &:last-child {
-        border: 0;
-      }
+      border-top: 0;
     }
-
     .example[data-static-only] {
       color: #ffb47e;
     }

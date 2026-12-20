@@ -1,5 +1,5 @@
 import { useLang } from '@rspress/core/runtime';
-import { chapters, type Chapter } from './timeline';
+import type { Chapter } from './timeline';
 import styles from './style.module.scss';
 
 const copy: Record<Chapter, [string, string, string]> = {
@@ -66,7 +66,7 @@ function HotUpdate({ zh }: { zh: boolean }) {
     },
     {
       icon: 'M12 2v13m-6-6 6 6 6-6 M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4',
-      title: zh ? '先补齐依赖，再执行回调' : 'Load dependencies first',
+      title: zh ? '拉取新增依赖 chunk' : 'Fetch new dependency chunks',
       detail: zh
         ? '如果已加载的 icons 新增了对 theme.js 的依赖，HMR 会在执行 accept 回调前加载它，避免找不到模块。'
         : 'If the loaded icons group now needs theme.js, HMR loads it before the accept callback runs.',
@@ -80,8 +80,8 @@ function HotUpdate({ zh }: { zh: boolean }) {
       icon: 'M12 2 3 6v6c0 5 6 9 9 10 3-1 9-5 9-10V6z M8 12l3 3 5-6',
       title: zh ? '避免混用新旧代码' : 'Reject mismatched chunks',
       detail: zh
-        ? '运行时会在安装前校验内容哈希。如果 import() 在热更新后才收到旧版 icons.js，就会拒绝安装并重试。'
-        : 'The runtime checks the content hash before installation. If import() gets a stale icons.js, it retries.',
+        ? '运行时会在安装前校验内容哈希。如果 import() 拿到旧版 icons.js，运行时会尝试自主更新到最新版本。'
+        : 'The runtime checks the content hash before installation. If import() gets an old icons.js, it tries to load the latest version automatically.',
       example: (
         <span>
           icons.js <s>v1</s> → <em>v2 ✓</em>
@@ -151,24 +151,20 @@ function Example({ id }: { id: Chapter }) {
   );
 }
 
-export function Captions() {
+export function Caption({ id }: { id: Chapter }) {
   const zh = useLang() === 'zh';
-  return chapters.map((id) => {
-    const [title, enText, zhText] = copy[id];
-    return (
-      <section className={styles.caption} data-caption={id} key={id}>
-        <div>
-          <h2 lang="en">{title}</h2>
-          <p>
-            {(zh ? zhText : enText)
-              .split('`')
-              .map((text, i) =>
-                i % 2 ? <code key={text}>{text}</code> : text,
-              )}
-          </p>
-        </div>
-        {id === 'hmr' ? <HotUpdate zh={zh} /> : <Example id={id} />}
-      </section>
-    );
-  });
+  const [title, enText, zhText] = copy[id];
+  return (
+    <section className={styles.caption} data-caption={id}>
+      <div>
+        <h2 lang="en">{title}</h2>
+        <p>
+          {(zh ? zhText : enText)
+            .split('`')
+            .map((text, i) => (i % 2 ? <code key={text}>{text}</code> : text))}
+        </p>
+      </div>
+      {id === 'hmr' ? <HotUpdate zh={zh} /> : <Example id={id} />}
+    </section>
+  );
 }
