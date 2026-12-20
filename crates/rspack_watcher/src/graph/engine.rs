@@ -1,6 +1,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use rspack_paths::{InternedPath, InternedPathMap};
+use rspack_util::fx_hash::FxHashMap;
 use slotmap::SlotMap;
 use tokio::sync::mpsc;
 
@@ -42,6 +43,26 @@ pub(crate) struct ActiveWatchBatch {
   pub(crate) added_missing: Vec<LogicalPath>,
 }
 
+#[derive(Default)]
+pub(crate) struct DeferredBatchScans {
+  order: Vec<(DirId, ScanMode)>,
+  index: FxHashMap<DirId, usize>,
+}
+
+impl DeferredBatchScans {
+  fn push(&mut self, dir_id: DirId, mode: ScanMode) {
+    if let Some(&idx) = self.index.get(&dir_id) {
+      if mode.is_initial() {
+        self.order[idx].1 = ScanMode::Initial;
+      }
+    } else {
+      let idx = self.order.len();
+      self.index.insert(dir_id, idx);
+      self.order.push((dir_id, mode));
+    }
+  }
+}
+
 /// Single-threaded Actor state owning all `DirNode`s, `Subscription` edges,
 /// `SymlinkScope`s, `WatchEventSource`, and `ScanScheduler`.
 pub(crate) struct WatcherEngine {
@@ -71,7 +92,7 @@ pub(crate) struct WatcherEngine {
   pub(crate) active_watch_batch: Option<ActiveWatchBatch>,
   pub(crate) pending_control_ops: VecDeque<EngineMsg>,
   pub(crate) waiting_watch_dones: Vec<tokio::sync::oneshot::Sender<()>>,
-  pub(crate) deferred_batch_scans: Option<Vec<(DirId, ScanMode)>>,
+  pub(crate) deferred_batch_scans: Option<DeferredBatchScans>,
   pub(crate) injected: InjectedQueue,
 }
 
@@ -223,7 +244,7 @@ impl WatcherEngine {
       closed: false,
     });
 
-    let (is_scanning, initial_mode, attach_notice) = {
+    let (rescan_mode, attach_notice) = {
       let dw = &mut self.dirs[dir_id];
       dw.refs += 1;
       dw.entry_subs
@@ -239,35 +260,35 @@ impl WatcherEngine {
         let os_id = self.event_source.acquire(dir_id, dw.path.clone());
         dw.os_watch = Some(os_id);
       }
-      if created {
-        (false, ScanMode::Initial, None)
-      } else if dw.scan.is_scanning() {
-        (true, ScanMode::from_initial(dw.scan.is_initial()), None)
+      let rescan_mode =
+        (!created && dw.scan.is_scanning()).then(|| ScanMode::from_initial(dw.scan.is_initial()));
+      let attach_notice = if created {
+        None
       } else {
-        (
-          false,
-          ScanMode::Initial,
-          dw.check_entry_on_attach(
-            &entry_path,
-            start_time,
-            is_missing_sub,
-            suppress_initial_missing,
-          ),
+        dw.check_entry_on_attach(
+          &entry_path,
+          start_time,
+          is_missing_sub,
+          suppress_initial_missing,
         )
-      }
+      };
+      (rescan_mode, attach_notice)
     };
 
     if created {
       self.schedule_scan(dir_id, ScanMode::Initial);
-    } else if is_scanning {
-      self.dirs[dir_id].scan.request_again(initial_mode);
-    } else if let Some((kind, safe_time)) = attach_notice {
-      self.attach_notices.push(AttachNotice {
-        sub_id,
-        item: entry_path,
-        kind,
-        safe_time,
-      });
+    } else {
+      if let Some(mode) = rescan_mode {
+        self.dirs[dir_id].scan.request_again(mode);
+      }
+      if let Some((kind, safe_time)) = attach_notice {
+        self.attach_notices.push(AttachNotice {
+          sub_id,
+          item: entry_path,
+          kind,
+          safe_time,
+        });
+      }
     }
 
     sub_id
@@ -342,12 +363,11 @@ impl WatcherEngine {
       let dw = &mut self.dirs[dir_id];
       let was_nested_watching = dw.nested_watching;
       let effects = dw.recompute_nesting(&self.subs, self.follow_symlinks);
-      let scan_action = if created {
-        None
-      } else if dw.scan.is_scanning() {
-        (is_external || (!was_nested_watching && dw.nested_watching))
-          .then(|| ScanMode::from_initial(dw.scan.is_initial()))
-      } else if !dw.scan.is_initial() {
+      let scan_action = (!created
+        && dw.scan.is_scanning()
+        && (is_external || (!was_nested_watching && dw.nested_watching)))
+        .then(|| ScanMode::from_initial(dw.scan.is_initial()));
+      if !created && !dw.scan.is_initial() {
         let dir_mtime = (start_time > 1 && dw.exists)
           .then(|| crate::time::disk_mtime(&norm))
           .flatten();
@@ -370,10 +390,7 @@ impl WatcherEngine {
             safe_time,
           });
         }
-        None
-      } else {
-        None
-      };
+      }
       (effects, scan_action)
     };
 
@@ -508,14 +525,14 @@ impl WatcherEngine {
   }
 
   pub(crate) fn begin_batch_scan_coalescing(&mut self) {
-    self.deferred_batch_scans = Some(Vec::new());
+    self.deferred_batch_scans = Some(DeferredBatchScans::default());
   }
 
   pub(crate) fn flush_deferred_batch_scans(&mut self) {
     let Some(batch) = self.deferred_batch_scans.take() else {
       return;
     };
-    for (dir_id, mode) in batch {
+    for (dir_id, mode) in batch.order {
       self.schedule_scan(dir_id, mode);
     }
   }
@@ -525,13 +542,7 @@ impl WatcherEngine {
       return;
     }
     if let Some(batch) = &mut self.deferred_batch_scans {
-      if let Some((_, queued_mode)) = batch.iter_mut().find(|(id, _)| *id == dir_id) {
-        if mode.is_initial() {
-          *queued_mode = ScanMode::Initial;
-        }
-      } else {
-        batch.push((dir_id, mode));
-      }
+      batch.push(dir_id, mode);
       return;
     }
     let Some(dw) = self.dirs.get_mut(dir_id) else {
