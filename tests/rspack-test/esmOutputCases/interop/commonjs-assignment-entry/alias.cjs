@@ -1,2 +1,14 @@
 const target = module;
-target.exports = { __esModule: true, default: 46 };
+let reads = 0;
+target.exports = {
+  __esModule: true,
+  get default() {
+    reads++;
+    return {
+      value: 46,
+      get reads() {
+        return reads;
+      },
+    };
+  },
+};

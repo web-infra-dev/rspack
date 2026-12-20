@@ -15,7 +15,14 @@ it("should expose replacements through IIFE parameters and local aliases", async
   const alias = await import(/* webpackIgnore: true */ "./alias.mjs");
 
   expect(iife.default).toBe(45);
-  expect(alias.default).toBe(46);
+  expect(alias.default.value).toBe(46);
+});
+
+it("should share the default getter result across entries after extraction", async () => {
+  const consumer = await import(/* webpackIgnore: true */ "./consumer.mjs");
+  const alias = await import(/* webpackIgnore: true */ "./alias.mjs");
+  expect(consumer.value).toBe(alias.default);
+  expect(alias.default.reads).toBe(1);
 });
 
 it("should keep named exports alongside a replaced CommonJS object", async () => {

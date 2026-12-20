@@ -60,7 +60,6 @@ impl<V> GetMut<ModuleIdentifier, V> for IdentifierIndexMap<V> {
 static START_EXPORTS: LazyLock<Atom> = LazyLock::new(|| "*".into());
 #[derive(Default, Debug)]
 pub(crate) struct ExportsContext {
-  commonjs_default: Option<ModuleIdentifier>,
   exports: AtomMap<IndexAtomSet>,
   exported_symbols: FxHashSet<Atom>,
   re_exports: FxIndexMap<ReExportFrom, FxHashMap<Atom, FxHashSet<Atom>>>,
@@ -2021,6 +2020,7 @@ var {} = {{}};
     needed_namespace_objects: &mut IdentifierIndexSet,
     entry_imports: &mut IdentifierIndexMap<FxHashMap<Atom, Atom>>,
     exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
+    commonjs_defaults: &IdentifierMap<FxIndexSet<ChunkUkey>>,
     allow_rename: bool,
     filter_unused: bool,
     re_export_star_cache: &mut IdentifierMap<FxIndexSet<Either<Atom, ModuleIdentifier>>>,
@@ -2085,7 +2085,9 @@ var {} = {{}};
     // can coexist with statically known names and respect __esModule.
     if !filter_unused
       && matches!(exports_type, ExportsType::Dynamic)
-      && exports[&entry_chunk].commonjs_default == Some(entry_module)
+      && commonjs_defaults
+        .get(&entry_module)
+        .is_some_and(|entries| entries.contains(&entry_chunk))
     {
       entry_exports.insert("default".into());
     }
@@ -2118,9 +2120,10 @@ var {} = {{}};
         // evaluating a potentially stateful CommonJS default getter.
         if matches!(plan.target, ConcatenationBindingTarget::InteropDefault)
           && plan.export_name.is_empty()
-          && let Ok(provider) = Self::get_module_chunk(plan.info_id, compilation)
+          && let Some(&provider) = commonjs_defaults
+            .get(&plan.info_id)
+            .and_then(|entries| entries.first())
           && provider != entry_chunk
-          && exports[&provider].commonjs_default == Some(plan.info_id)
           && Self::add_chunk_re_export(
             entry_chunk,
             provider,
@@ -2176,15 +2179,27 @@ var {} = {{}};
                   symbol_binding.symbol
                 };
 
+                // The require and its default binding live in the module's chunk.
                 let exported = Self::add_chunk_export(
-                  entry_chunk,
+                  current_chunk,
                   export_name,
                   name.clone(),
                   exports,
-                  !allow_rename,
+                  !allow_rename
+                    && (current_chunk == entry_chunk || self.strict_export_chunk(current_chunk)),
                 );
-
-                if exported.is_none() && !allow_rename {
+                if current_chunk != entry_chunk
+                  && let Some(local) = exported
+                {
+                  Self::add_chunk_re_export(
+                    entry_chunk,
+                    current_chunk,
+                    local,
+                    name,
+                    exports,
+                    !allow_rename,
+                  );
+                } else if exported.is_none() && !allow_rename {
                   errors.push(
                     rspack_error::error!(
                       "Entry {entry_module} has conflict exports: {name} has already been exported"
@@ -2404,22 +2419,23 @@ var {} = {{}};
 
     // Only the last dependency provides the library value. Record it up
     // front so a re-export can refer to an entry linked later.
+    let mut commonjs_defaults = IdentifierMap::<FxIndexSet<ChunkUkey>>::default();
     for (name, group) in &compilation.build_chunk_graph_artifact.entrypoints {
       let chunk = compilation
         .build_chunk_graph_artifact
         .chunk_group_by_ukey
         .expect_get(group)
         .get_entrypoint_chunk();
-      exports.get_mut_unwrap(&chunk).commonjs_default = compilation.entries[name]
+      if let Some(id) = compilation.entries[name]
         .dependencies
         .last()
         .and_then(|dep| module_graph.module_identifier_by_dependency_id(dep))
-        .filter(|id| {
-          module_graph
-            .module_by_identifier(id)
-            .is_some_and(|m| m.build_info().may_replace_commonjs_exports)
-        })
-        .copied();
+        && module_graph
+          .module_by_identifier(id)
+          .is_some_and(|m| m.build_info().may_replace_commonjs_exports)
+      {
+        commonjs_defaults.entry(*id).or_default().insert(chunk);
+      }
     }
 
     // link entry direct exports
@@ -2495,6 +2511,7 @@ var {} = {{}};
           needed_namespace,
           entry_imports,
           &mut exports,
+          &commonjs_defaults,
           false,
           false,
           &mut re_export_star_cache,
@@ -2644,6 +2661,7 @@ var {} = {{}};
           needed_namespace,
           module_imports,
           &mut exports,
+          &commonjs_defaults,
           false,
           false,
           &mut re_export_star_cache,
@@ -2747,6 +2765,7 @@ var {} = {{}};
             needed_namespace,
             target_imports,
             &mut exports,
+            &commonjs_defaults,
             allow_rename,
             true,
             &mut re_export_star_cache,

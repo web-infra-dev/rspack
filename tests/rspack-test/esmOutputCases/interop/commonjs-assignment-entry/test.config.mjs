@@ -1,5 +1,5 @@
 export default {
   snapshotFileFilter(file) {
-    return file === 'mixed.mjs';
+    return file === 'alias.mjs' || file === 'consumer.mjs';
   },
 };

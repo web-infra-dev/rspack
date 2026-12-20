@@ -1,24 +1,15 @@
-```mjs title=mixed.mjs
-import { __webpack_require__ } from "./runtime.mjs";
+```mjs title=alias.mjs
 
-__webpack_require__.add({
-"./mixed.cjs"
-/*!*******************!*\
-  !*** ./mixed.cjs ***!
-  \*******************/
-(module) {
-module.exports = { value: 42 };
-module.exports.other = 43;
+export { default } from "./shared.mjs";
+
+```
+
+```mjs title=consumer.mjs
+import "./shared.mjs";
+
+// ./consumer.js
 
 
-},
-});
-const mixed = __webpack_require__("./mixed.cjs");
-var mixed_default = /*#__PURE__*/__webpack_require__.n(mixed);
-var mixed_default_0 = mixed_default();
-var other = mixed.other;
-
-export { other };
-export default mixed_default_0;
+export { default as value } from "./alias.mjs";
 
 ```
