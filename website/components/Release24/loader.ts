@@ -1,366 +1,273 @@
-import { iconPath } from './example';
 import {
-  curve,
   ease,
+  flare,
   glow,
   label,
   line,
   mix,
   orange,
-  point,
   type Context,
-  type Point,
 } from './graphics';
 
-const cyan = '#75e7ff';
-const amber = '#ffa561';
-const muted = '#918b88';
-const tau = 2 * Math.PI;
-type Route = (t: number) => Point;
+const cached = '#75e7ff';
+const warm = '#ffa465';
+const white = '#faf4ef';
 
-// A completed path keeps its direction when scrolling stops. Fade it out
-// between builds. Only the rejected request travels back to the source.
-function trace(
+function text(
   c: Context,
-  route: Route,
-  progress: number,
-  color: string,
-  opacity = 1,
-  payload = '',
-) {
-  const path = (end: number) =>
-    Array.from({ length: 41 }, (_, i) => route((i * end) / 40));
-  const track = path(1);
-  line(c, track, '#3c3735', 1.6);
-  if (!progress || !opacity) return;
-  c.save();
-  c.globalAlpha *= opacity;
-  const lit = progress === 1 ? track : path(progress);
-  line(c, lit, color + '16', 11);
-  line(c, lit, color, 2.2);
-
-  if (progress > 0.55) {
-    const [x, y] = track[21];
-    c.save();
-    c.translate(x, y);
-    c.rotate(Math.atan2(y - track[20][1], x - track[20][0]));
-    c.globalAlpha *= ease(progress, 0.55, 0.86);
-    line(
-      c,
-      [
-        [-7, -6],
-        [0, 0],
-        [-7, 6],
-      ],
-      color,
-      2.7,
-    );
-    c.restore();
-  }
-  if (progress < 1) {
-    const [x, y] = route(progress);
-    glow(c, x, y, 65, color + '77');
-    glow(c, x, y, 14, color);
-    c.fillStyle = '#fff';
-    c.beginPath();
-    c.arc(x, y, 4, 0, tau);
-    c.fill();
-    if (payload) {
-      c.globalAlpha *=
-        ease(progress, 0.06, 0.32) * (1 - ease(progress, 0.7, 0.94));
-      label(c, payload, x, y - 38, 25, '#fff0d5');
-    }
-  }
-  c.restore();
-}
-
-function file(c: Context, [x, y]: Point, input: boolean, ready: number) {
-  c.save();
-  c.translate(x, y);
-  const tint = input ? amber : orange;
-  glow(c, 0, 0, 100, tint + '22');
-  const outline: Point[] = [
-    [-35, -44],
-    [12, -44],
-    [35, -21],
-    [35, 44],
-    [-35, 44],
-    [-35, -44],
-  ];
-  line(c, outline, ready ? tint : '#69625f', 2.3);
-  c.fillStyle = ready ? '#20140e' : '#0c0a09';
-  c.fill();
-  line(
-    c,
-    [
-      [12, -44],
-      [12, -21],
-      [35, -21],
-    ],
-    ready ? tint : '#69625f',
-    2,
-  );
-  c.globalAlpha *= ready;
-  if (input) label(c, '@', -1, 5, 47, amber);
-  else {
-    c.translate(-24, -19);
-    c.scale(2, 2);
-    c.fillStyle = orange;
-    c.fill(iconPath('Bolt'));
-  }
-  c.restore();
-}
-
-// The wheel turns once per actual transform. Its count and rotation stay
-// fixed throughout the entire SSR hit, including while the camera pulls back.
-function wheel(c: Context, y: number, runs: number, skipped: number) {
-  const pulse = Math.abs(Math.sin(runs * Math.PI));
-  c.save();
-  c.translate(0, y);
-  c.scale(1 + 0.13 * pulse, 1 + 0.13 * pulse);
-  c.save();
-  c.globalAlpha *= 1 - 0.75 * skipped;
-  glow(c, 0, 0, 119 + 50 * pulse, '#ff650033');
-  c.beginPath();
-  c.arc(0, 0, 49, 0, tau);
-  c.strokeStyle = '#b96229';
-  c.lineWidth = 1.6;
-  c.stroke();
-  c.fillStyle = '#1d100a';
-  c.fill();
-  c.rotate(runs * tau);
-  if (pulse > 0.001) {
-    glow(c, 0, -60, 44, '#ff8523bc');
-    c.beginPath();
-    c.arc(0, 0, 56, -0.51 * tau, -0.25 * tau);
-    c.strokeStyle = '#ffe1a6';
-    c.lineWidth = 3;
-    c.stroke();
-  }
-  for (let i = 0; i < 48; i++) {
-    c.rotate(tau / 48);
-    c.fillStyle = i % 12 < 4 ? amber : '#ff742754';
-    c.fillRect(-1, 55, 2, i % 12 === 0 ? 12 : 6);
-  }
-  c.restore();
-  glow(c, 0, 0, 75, 'rgba(255,104,21,' + pulse * 0.5 + ')');
-  label(
-    c,
-    `× ${Math.ceil(runs)}`,
-    0,
-    1,
-    35,
-    skipped > 0.5 ? '#e0dcd7' : '#ffbc89',
-  );
-  c.restore();
-}
-
-// The same three plates open to accept a write or release a cached result.
-function stack(
-  c: Context,
+  value: string,
+  x: number,
   y: number,
-  version: string,
+  size: number,
   color: string,
-  lift: number,
+  align: CanvasTextAlign = 'center',
+  weight = 500,
 ) {
-  c.save();
-  c.translate(0, y);
-  glow(c, 0, 0, 128, color + '28');
-  for (let i = 1; i >= -1; i--) {
-    const dy = i * (15 + 9 * lift);
-    line(
-      c,
-      [
-        [-66, dy],
-        [0, dy - 32],
-        [66, dy],
-        [0, dy + 32],
-        [-66, dy],
-      ],
-      color,
-      2,
-    );
-    c.fillStyle = i === -1 ? '#10161b' : '#0b0a0a';
-    c.fill();
-  }
-  label(c, version, 0, -14 - 9 * lift, 25, color);
-  c.restore();
+  c.font = `${weight} ${size}px "Open Sans", system-ui, sans-serif`;
+  c.textAlign = align;
+  c.textBaseline = 'middle';
+  c.fillStyle = color;
+  c.fillText(value, x, y);
 }
 
-// Keep the same line of Less on screen from the close-up to the final CSS.
-// Only the variable is replaced. A read from cache reveals the same value.
-function source(c: Context, portrait: boolean, open: number, result: number) {
-  const size = mix(portrait ? 38 : 49, portrait ? 36 : 34, open);
+// Only a real loader run replaces the Less variable. A cache hit copies
+// the finished rule, with the color already resolved.
+function rule(c: Context, y: number, size: number, run: number, hit = false) {
   const advance = size * 0.6;
   const x = -12.5 * advance;
-  const y = mix(67, portrait ? 346 : 230, open);
+  const value = x + 18.5 * advance;
+  const color = hit ? cached : orange;
+  if (run > 0 && run < 1)
+    flare(c, [value, y], size * 0.42 * Math.sin(run * Math.PI));
+  label(c, '.bolt { color:', x + 7 * advance, y, size, white);
+  label(c, '; }', x + 23.5 * advance, y, size, white);
   c.save();
-  c.globalAlpha *= 1 - ease(open, 0, 0.6);
-  label(c, '// theme.less', x + advance * 6.5, -108, size, muted);
-  label(c, '@brand:', x + advance * 3.5, -16, size, amber);
-  label(c, '#ff7427;', x + advance * 12, -16, size, orange);
+  const swap = ease(run, 0.36, 0.64);
+  c.globalAlpha *= run < 0.5 ? 1 - swap : swap;
+  if (run < 0.5) label(c, '@brand', value, y - size * 0.5 * run, size, warm);
+  else label(c, '#ff7427', value, y + size * 0.5 * (1 - run), size, color);
   c.restore();
-  label(c, '.bolt { color:', x + 7 * advance, y, size, '#faecde');
-  label(c, '; }', x + 23.5 * advance, y, size, '#faecde');
-  const valueX = x + 18.5 * advance;
+}
+
+function copyRule(
+  c: Context,
+  y: number,
+  row: number,
+  size: number,
+  copy: number,
+  portrait: boolean,
+) {
+  const half = size * 7.6;
+  const bottom = y + row;
+  const pulse = Math.sin(copy * Math.PI);
   c.save();
-  c.beginPath();
-  c.rect(valueX - 4 * advance, y - size * 0.65, 8 * advance, size * 1.3);
-  c.clip();
-  label(c, '@brand', valueX, y - size * 1.3 * result, size, amber);
-  label(c, '#ff7427', valueX, y + size * 1.3 * (1 - result), size, orange);
+  if (portrait) {
+    // A vertical copy would pass through the server label on narrow screens.
+    // Scan the same range of both lines instead.
+    const x = mix(-half, half, copy);
+    if (copy < 1) {
+      for (const center of [y, bottom]) {
+        glow(c, x, center, 86, '#75e7ff45');
+        line(
+          c,
+          [
+            [x, center - 23],
+            [x, center + 23],
+          ],
+          cached,
+          2,
+        );
+      }
+    }
+    c.beginPath();
+    c.rect(-half, bottom - size, x + half, size * 2);
+    c.clip();
+    rule(c, bottom, size, 1, true);
+  } else {
+    const center = mix(y, bottom, copy);
+    c.globalAlpha *= ease(copy, 0, 0.25);
+    if (copy < 1) {
+      glow(c, 0, center, 250, '#75e7ff22');
+      const under = center + size * 0.8;
+      line(
+        c,
+        [
+          [-half, under],
+          [half, under],
+        ],
+        cached,
+        2 * pulse,
+      );
+    }
+    rule(c, center, size, 1, true);
+  }
+  c.restore();
+}
+
+function status(
+  c: Context,
+  x: number,
+  y: number,
+  title: string,
+  size: number,
+  hit: boolean,
+) {
+  const color = hit ? cached : warm;
+  text(c, title, x, y, size, color, 'right', 600);
+  c.save();
+  c.translate(x - c.measureText(title).width - size, y);
+  c.scale(size / 28, size / 28);
+  c.strokeStyle = color;
+  c.lineWidth = 2.4;
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+  if (hit) {
+    // Two identical sheets echo the copy that just landed.
+    c.beginPath();
+    c.roundRect(-6, -6, 17, 18, 3);
+    c.stroke();
+    line(
+      c,
+      [
+        [-12, 5],
+        [-12, -12],
+        [4, -12],
+      ],
+      color,
+      2.4,
+    );
+  } else {
+    line(
+      c,
+      [
+        [-10, 0],
+        [-3, 7],
+        [11, -8],
+      ],
+      color,
+      3,
+    );
+  }
   c.restore();
 }
 
 export function loaderCache(c: Context, p: number, portrait: boolean) {
-  // Client computes and stores the first result.
-  const open = ease(p, 7.09, 7.225);
-  const first = ease(p, 7.235, 7.31);
-  const run = ease(p, 7.31, 7.39);
-  const output = ease(p, 7.39, 7.46);
-  const write = ease(p, 7.46, 7.54);
+  const zh = document.documentElement.lang.startsWith('zh');
+  const row = portrait ? 202 : 142;
+  const edge = portrait ? 322 : 494;
+  const size = portrait ? 38 : 30;
+  const open = ease(p, 7.11, 7.22);
+  const compile = ease(p, 7.255, 7.37);
+  const saved = ease(p, 7.37, 7.43);
+  const server = ease(p, 7.55, 7.65);
+  const copy = ease(p, 7.67, 7.79);
+  const reused = ease(p, 7.79, 7.835);
+  const version = ease(p, 8.02, 8.12);
+  const rerun = ease(p, 8.17, 8.29);
+  const rebuilt = ease(p, 8.29, 8.35);
 
-  // SSR changes only the rule index. Follow the upper route past the loader.
-  const ssr = ease(p, 7.56, 7.635);
-  const lookup = ease(p, 7.64, 7.755);
-  const read = ease(p, 7.775, 7.89);
-
-  // Change the loader's own version. Reject v1, run again and store v2.
-  const edit = ease(p, 7.965, 8.025);
-  const check = ease(p, 8.025, 8.1);
-  const back = ease(p, 8.13, 8.19);
-  const retry = ease(p, 8.19, 8.24);
-  const rerun = ease(p, 8.24, 8.31);
-  const emit = ease(p, 8.31, 8.37);
-  const replace = ease(p, 8.37, 8.43);
-  const stored = write === 1 && back < 1;
-  const saving = (write > 0 && write < 1) || (replace > 0 && replace < 1);
-  const reused = lookup === 1 && edit === 0;
-  const ready =
-    ease(output, 0.7, 1) * (1 - ssr) +
-    ease(read, 0.7, 1) * (1 - edit) +
-    ease(emit, 0.7, 1);
-  source(c, portrait, open, ready);
+  // Leave each completed build on screen so the differences line up.
+  const first = (-row * (1 + server + version)) / 2;
+  const codeY = first + (portrait ? 36 : 0);
+  const openingSize = portrait ? 38 : 49;
+  if (open < 1) {
+    const advance = openingSize * 0.6;
+    c.save();
+    c.globalAlpha *= 1 - ease(open, 0, 0.55);
+    c.translate(0, -65 * open);
+    label(c, '// theme.less', -6 * advance, -108, openingSize, '#aaa3a0');
+    label(c, '@brand:', -9 * advance, -16, openingSize, warm);
+    label(c, '#ff7427;', -0.5 * advance, -16, openingSize, orange);
+    c.restore();
+  }
+  rule(c, mix(67, codeY, open), mix(openingSize, size, open), compile);
   if (!open) return;
 
-  const x = portrait ? 228 : 356;
-  const y = portrait ? 67 : 48;
-  const cacheY = portrait ? -146 : -102;
-  const fileY = y + (portrait ? 90 : 94);
-  const size = portrait ? 30 : 26;
-  const left: Point = [-x, y],
-    right: Point = [x, y];
-  const branch =
-    (sign: number): Route =>
-    (t) =>
-      curve(
-        [sign * x, y - 44],
-        [sign * x, y - 154],
-        [sign * 167, cacheY],
-        [sign * 65, cacheY],
-        t,
-      );
-  const miss = check === 1 && replace === 0;
-  const tint = miss ? amber : write ? cyan : muted;
-  c.save();
-  c.globalAlpha *= ease(open, 0.36, 1);
-  c.translate(0, (1 - open) * -110);
-  c.lineJoin = 'round';
-  c.lineCap = 'round';
-
-  // Keep source, result and number of executions in fixed positions.
-  const bypass = ssr - back;
-  const direct = 1 - 0.84 * bypass;
-  const send = (t: number) => point([-x + 35, y], [-58, y], t);
-  const receive = (t: number) => point([58, y], [x - 35, y], t);
-  trace(c, send, ssr === 1 ? retry : first, orange, direct);
-  trace(c, receive, ssr === 1 ? emit : output, orange, direct);
-
-  const retrieve = branch(1);
-  if (edit === 1)
-    trace(c, branch(-1), check * (1 - back), miss ? amber : cyan, 1, 'v2');
-  else trace(c, branch(-1), lookup, cyan, 1 - edit, 'v1');
-  if (ssr === 1 && edit < 1) {
-    trace(c, (t) => retrieve(1 - t), read, cyan, 1 - edit, orange);
-  } else {
-    trace(
+  const builds = [
+    [
+      zh ? '客户端' : 'Client',
+      zh ? '首次构建' : 'First build',
+      zh ? '编译并缓存' : 'Cached CSS',
+      ease(open, 0.55, 1),
+      saved,
+    ],
+    [
+      zh ? '服务端' : 'Server',
+      zh ? '规则顺序不同' : 'Rules reordered',
+      zh ? '直接复用' : 'Reused CSS',
+      ease(server, 0.4, 1),
+      reused,
+    ],
+    [
+      zh ? '服务端' : 'Server',
+      zh ? '缓存版本 v1 → v2' : 'Cache v1 → v2',
+      zh ? '重新编译' : 'Recompiled',
+      ease(version, 0.4, 1),
+      rebuilt,
+    ],
+  ] as const;
+  for (const [i, [target, change, result, enter, done]] of builds.entries()) {
+    if (!enter) break;
+    const y = first + i * row;
+    const head = y - (portrait ? 40 : 18);
+    c.save();
+    c.globalAlpha *= enter;
+    c.translate(0, (1 - enter) * 24);
+    text(c, target, -edge, head, portrait ? 34 : 31, white, 'left', 600);
+    text(
       c,
-      retrieve,
-      ssr === 1 ? replace : write,
-      cyan,
-      ssr === 1 ? 1 : 1 - ssr,
-      orange,
+      change,
+      portrait ? -10 : -edge,
+      portrait ? head : y + 24,
+      portrait ? 27 : 22,
+      i === 2 ? warm : '#aea6a0',
+      portrait ? 'center' : 'left',
     );
-  }
-
-  file(c, left, true, 1);
-  file(c, right, false, ready);
-  label(c, 'theme.less', -x, fileY, size, amber);
-  label(c, 'CSS', x, fileY, size, ready ? amber : muted);
-  wheel(c, y, run + rerun, bypass);
-  label(
-    c,
-    'less-loader',
-    0,
-    portrait ? 232 : fileY,
-    size,
-    bypass > 0.5 ? muted : amber,
-  );
-
-  const lift = Math.sin(Math.PI * (write + read + back + replace));
-  stack(
-    c,
-    cacheY,
-    replace === 1 ? 'v2' : stored ? 'v1' : '–',
-    tint,
-    Math.abs(lift),
-  );
-  if (miss && stored) {
+    if (i === 2) rule(c, codeY + 2 * row, size, rerun);
+    c.save();
+    if (!i && !portrait) c.globalAlpha *= 1 - Math.sin(copy * Math.PI);
     line(
       c,
       [
-        [-21, cacheY - 14],
-        [mix(-21, 21, ease(p, 8.1, 8.13)), cacheY - 14],
+        [-edge, y + row / 2],
+        [edge, y + row / 2],
       ],
-      orange,
-      3,
+      '#393430',
+      1.2,
     );
+    c.restore();
+    if (done) {
+      c.globalAlpha *= done;
+      status(c, edge, portrait ? head : y, result, portrait ? 28 : 25, i === 1);
+    }
+    c.restore();
   }
-  let status = stored || replace === 1 ? 'CACHED' : 'CACHE';
-  if (saving) status = 'SAVING';
-  if (reused) status = 'CACHE HIT';
-  if (miss) status = 'CACHE MISS';
-  label(c, status, 0, cacheY - (portrait ? 97 : 82), size, tint);
 
-  const top = portrait ? -382 : -247;
-  const titleX = portrait ? 0 : -208;
-  const swap = Math.sin(ssr * Math.PI);
+  // Carry the client's exact CSS down into the server build. The loader
+  // counter stays at one for this entire second build.
+  if (copy > 0) copyRule(c, codeY, row, size, copy, portrait);
+  // Count only finished builds. Clear the previous total before making
+  // room for a new row, especially when the layout is stacked.
+  const opacity =
+    saved * (1 - ease(server, 0, 0.35)) +
+    reused * (1 - ease(version, 0, 0.35)) +
+    rebuilt;
+  if (!opacity) return;
+  const count = rebuilt ? 3 : reused ? 2 : 1;
+  const summary = zh
+    ? `${count} 次构建，less-loader ${count === 2 ? '只' : ''}执行了 ${rebuilt ? 2 : 1} 次`
+    : `${count} ${count === 1 ? 'build' : 'builds'} · less-loader ran ${rebuilt ? 'twice' : 'once'}`;
   c.save();
-  c.globalAlpha *= 1 - swap;
-  c.translate(0, swap * (ssr > 0.5 ? 18 : -18));
-  label(c, ssr > 0.5 ? 'SSR' : 'Client', titleX - 92, top, size + 2);
-  label(c, '/', titleX - 12, top, size, muted);
-  label(
+  c.globalAlpha *= opacity;
+  text(
     c,
-    ssr > 0.5 ? 'rules[2]' : 'rules[0]',
-    titleX + 87,
-    top,
-    size,
-    ssr > 0.5 ? cyan : amber,
-  );
-  c.restore();
-  const versionX = portrait ? 0 : 198;
-  const versionY = portrait ? -326 : top;
-  label(c, 'cache.version =', versionX - size * 1.5, versionY, size, '#cdc4bf');
-  const valueX = versionX + size * 4.8;
-  if (edit) glow(c, valueX, versionY, 76, '#ff641632');
-  label(
-    c,
-    edit > 0.5 ? "'v2'" : "'v1'",
-    valueX,
-    versionY,
-    size,
-    edit > 0.5 ? amber : '#fff4db',
+    summary,
+    0,
+    -first,
+    portrait ? 36 : 34,
+    count === 2 ? cached : white,
+    'center',
+    600,
   );
   c.restore();
 }

@@ -35,8 +35,8 @@ const copy: Record<Chapter, [string, string, string]> = {
   ],
   loader: [
     'Loader Cache',
-    'With the same options and a shared cache, client and SSR builds can reuse the result for `theme.less` even if their rule order differs. Changing `cache.version` on `less-loader` makes it run again.',
-    '客户端和 SSR 共用缓存、编译选项相同时，即使规则顺序不同，也能复用 `theme.less` 的编译结果。修改 `less-loader` 的 `cache.version` 会让它重新执行。',
+    'With the same options, the server can reuse the CSS the client cached for `theme.less`. Changing the cache version on `less-loader` makes it run again.',
+    '两端用相同的选项编译 `theme.less` 时，服务端可以复用客户端缓存的 CSS。修改 `less-loader` 的缓存版本会触发重新编译。',
   ],
   as: [
     'module.rules[].as',

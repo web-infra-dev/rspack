@@ -96,13 +96,12 @@ export const stills = [
     storyAt(5.22),
     storyAt(5.8),
     storyAt(7.08),
-    storyAt(7.33),
-    storyAt(7.54),
-    storyAt(7.68),
+    storyAt(7.24),
+    storyAt(7.48),
+    storyAt(7.66),
     storyAt(7.93),
-    storyAt(8.11),
-    storyAt(8.25),
-    storyAt(8.44),
+    storyAt(8.14),
+    storyAt(8.41),
     storyAt(8.73),
     storyAt(9.18),
     end,
@@ -143,7 +142,7 @@ export function seek(scroll: number) {
 }
 
 // Fit the whole sequence once, including its tallest frame, so changing
-// labels and opening the loader graph never move the explanation.
+// labels and adding build results never move the explanation.
 export function demoLayout(
   id: Page,
   caption: HTMLElement,
