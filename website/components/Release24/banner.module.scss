@@ -1,0 +1,113 @@
+a.banner {
+  display: flex;
+  align-items: center;
+  margin: 24px 0;
+  border: 1px solid #39322d;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #0b0b0c;
+  color: #fff;
+  text-decoration: none;
+  container-type: inline-size;
+  &:hover,
+  &:focus-visible {
+    text-decoration: none;
+    color: #fff;
+    .action {
+      background: #ffb277;
+    }
+  }
+}
+.copy {
+  flex: 1;
+  display: grid;
+  justify-items: start;
+  padding: 32px 0 32px 5%;
+}
+.title {
+  font-size: clamp(24px, 4.25cqw, 38px);
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: -0.045em;
+  span {
+    color: #ff9452;
+  }
+}
+.description {
+  margin: 13px 0 24px;
+  max-width: 20em;
+  color: #c9c6c3;
+  font-size: clamp(15px, 2cqw, 17px);
+  line-height: 1.65;
+  text-wrap: pretty;
+}
+.action,
+a.jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.action {
+  padding: 9px 16px;
+  line-height: 1.6;
+  border-radius: 8px;
+  background: #ff934e;
+  color: #170c06;
+}
+.graph {
+  width: 50%;
+  margin: 0;
+  mask-image: linear-gradient(90deg, transparent, black 14%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .trace {
+    animation: pulse 3s linear infinite;
+  }
+  @keyframes pulse {
+    to {
+      stroke-dashoffset: -310;
+    }
+  }
+}
+@media (max-width: 660px) {
+  a.banner {
+    flex-direction: column-reverse;
+  }
+  .copy {
+    padding: 12px 24px 26px;
+    text-align: center;
+    justify-items: center;
+  }
+  .description {
+    margin: 8px 0 18px;
+    text-wrap: balance;
+  }
+  .graph {
+    width: min(94%, 320px);
+    margin: 8px 0 0;
+    mask-image: linear-gradient(90deg, transparent, black 12% 88%, transparent);
+  }
+}
+
+a.jump {
+  vertical-align: middle;
+  color: var(--rp-c-text-1);
+  margin-inline-start: 0.5em;
+  text-decoration: none;
+  border: 1px solid var(--rp-c-divider);
+  padding: 3px 10px;
+  line-height: 1.45;
+  border-radius: 20px;
+  white-space: nowrap;
+  svg {
+    color: #f47025;
+    width: 12px;
+  }
+  &:hover,
+  &:focus-visible {
+    text-decoration: none;
+    border-color: #ff9754;
+  }
+}

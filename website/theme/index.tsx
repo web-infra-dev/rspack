@@ -17,7 +17,7 @@ import '@rstackjs/doc-ui/theme.css';
 import { HomeLayout } from './pages';
 
 // Enable this when we need a new announcement
-const ANNOUNCEMENT_URL = '';
+const ANNOUNCEMENT_URL = '/release/2-4';
 
 const DocLayout = (props: DocLayoutProps) => {
   const { page } = usePage();
@@ -70,10 +70,10 @@ const Layout = () => {
                 }
                 message={
                   lang === 'en'
-                    ? 'Rspack 2.0 has been released!'
-                    : 'Rspack 2.0 正式发布！'
+                    ? 'Explore Rspack 2.4 →'
+                    : '交互体验 Rspack 2.4 新特性 →'
                 }
-                localStorageKey="rspack-v2-announcement-closed"
+                localStorageKey="rspack-v2-4-announcement-closed"
                 display={page.pageType === 'home'}
               />
             </NoSSR>

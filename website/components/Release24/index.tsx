@@ -1,5 +1,6 @@
 import { useFrontmatter, useHead, useLang } from '@rspress/core/runtime';
 import { useEffect, useRef } from 'react';
+import { useI18nUrl } from '../../theme/i18n';
 import { Caption } from './captions';
 import { barrels, type IconName } from './example';
 import { mount } from './mount';
@@ -92,6 +93,7 @@ function Demo({ id }: { id: 'disk' | 'loader' }) {
 }
 
 export function Release24() {
+  const url = useI18nUrl();
   const zh = useLang() === 'zh';
   const { frontmatter } = useFrontmatter();
   useHead({ title: frontmatter.title });
@@ -171,9 +173,21 @@ export function Release24() {
         <Demo id="loader" />
         <Caption id="as" />
         <Caption id="hmr" />
-        <div className={styles.stage} data-ending>
-          <canvas aria-hidden="true" />
-        </div>
+        <footer className={styles.ending} id="end">
+          <div className={styles.stage} data-ending>
+            <canvas aria-hidden="true" />
+          </div>
+          <div className={styles.links}>
+            <a href={url('/blog/announcing-2-4')}>
+              {zh ? '阅读完整发布公告' : 'Read the release notes'}
+              <span aria-hidden="true">→</span>
+            </a>
+            <a href={url('/guide/start/quick-start')}>
+              {zh ? '开始使用 Rspack' : 'Get started with Rspack'}
+              <span aria-hidden="true">→</span>
+            </a>
+          </div>
+        </footer>
       </div>
     </main>
   );

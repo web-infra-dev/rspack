@@ -32,7 +32,7 @@ export function observeDemo(track: HTMLElement) {
     const height = Math.round(h * ratio);
     const progress = caption
       ? clamp(-rect.top / (rect.height - h))
-      : clamp(1 - rect.top / h);
+      : clamp((window.innerHeight - rect.top) / h);
     if (!caption && progress !== last) {
       canvas.style.opacity = String(ease(progress, 0.35, 0.72));
     }

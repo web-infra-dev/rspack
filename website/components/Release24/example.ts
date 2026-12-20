@@ -25,7 +25,7 @@ export const iconNames = [
 
 export type IconName = (typeof iconNames)[number];
 
-const shapes: Record<IconName, string> = {
+export const shapes: Record<IconName, string> = {
   Arrow: 'M3 12h18m-8-8 8 8-8 8',
   Cloud: 'M6 19a4 4 0 0 1-1-8 7 7 0 0 1 14-1 4.5 4.5 0 0 1-1 9Z',
   Star: 'M12 2l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z',

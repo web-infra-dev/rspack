@@ -49,6 +49,72 @@
       margin: 0 auto clamp(18px, 3.5dvh, 32px);
     }
   }
+  .ending {
+    position: relative;
+    .stage {
+      position: relative;
+    }
+  }
+  .links {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 0 12px 8dvh;
+    a {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      font-weight: 550;
+      font-size: 16px;
+      padding: 12px 20px;
+      border-radius: 9px;
+      background: #ff9858;
+      color: #130e0b;
+      text-decoration: none;
+      line-height: 1.4;
+      &:hover,
+      &:focus-visible {
+        background: #ffb881;
+      }
+      & + a {
+        background: #151414;
+        color: #f9f7f4;
+        border: 1px solid #ffffff36;
+        &:hover,
+        &:focus-visible {
+          border-color: #ff9955;
+        }
+      }
+    }
+    @media (max-width: 530px) {
+      flex-direction: column;
+      align-items: center;
+      a {
+        width: min(85vw, 270px);
+        justify-content: space-between;
+      }
+    }
+  }
+  &:not([data-static]) .ending {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: 100dvh;
+    @media (max-aspect-ratio: 1/1) {
+      .links {
+        margin-top: -4dvh;
+        position: relative;
+      }
+    }
+    .stage {
+      height: min(82dvh, 75vw);
+      @media (max-aspect-ratio: 1/1) {
+        height: min(65dvh, 135vw);
+      }
+    }
+  }
   .scrollCue {
     position: absolute;
     top: calc(100% + 7dvh);
@@ -325,7 +391,7 @@
     .stage {
       display: contents;
     }
-    .stage[data-ending] {
+    .ending .stage[data-ending] {
       display: none;
     }
     .controls {
