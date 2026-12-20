@@ -125,10 +125,10 @@ impl ScanHarness {
       )
     };
 
-    let demote_add_dirs = if ignored.is_async() {
-      add_dirs.clone()
+    let (demote_add_dirs, demote_add_missing) = if ignored.is_async() {
+      (add_dirs.clone(), add_missing.clone())
     } else {
-      Vec::new()
+      (Vec::new(), Vec::new())
     };
 
     let mut resolved_items =
@@ -162,20 +162,20 @@ impl ScanHarness {
       let mut base_dir_rem = None;
       {
         let engine = &mut guard.engine;
-        WatcherEngine::take_removed_logical(
-          &mut engine.logical_files,
+        engine.take_removed_logical(
+          LogicalKind::File,
           &files.1,
           &mut base_dir_rem,
           &mut deferred_close,
         );
-        WatcherEngine::take_removed_logical(
-          &mut engine.logical_missing,
+        engine.take_removed_logical(
+          LogicalKind::Missing,
           &missing.1,
           &mut base_dir_rem,
           &mut deferred_close,
         );
-        WatcherEngine::take_removed_logical(
-          &mut engine.logical_dirs,
+        engine.take_removed_logical(
+          LogicalKind::Directory,
           &directories.1,
           &mut base_dir_rem,
           &mut deferred_close,
@@ -201,9 +201,11 @@ impl ScanHarness {
           .attach_resolved_item(kind, logical, resolved, start_ms, false);
       }
       let demote_candidates = if ignored.is_async() {
-        guard
-          .engine
-          .collect_demote_ignore_candidates(&deferred_close, &demote_add_dirs)
+        guard.engine.collect_demote_ignore_candidates(
+          &deferred_close,
+          &demote_add_dirs,
+          &demote_add_missing,
+        )
       } else {
         Vec::new()
       };

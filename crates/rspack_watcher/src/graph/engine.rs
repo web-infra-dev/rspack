@@ -73,6 +73,7 @@ pub(crate) struct WatcherEngine {
   pub(crate) logical_files: LogicalPathMap<LogicalSub>,
   pub(crate) logical_dirs: LogicalPathMap<LogicalSub>,
   pub(crate) logical_missing: LogicalPathMap<LogicalSub>,
+  pub(crate) logical_missing_by_norm: InternedPathMap<Vec<LogicalPath>>,
 
   pub(crate) scopes: SlotMap<ScopeId, super::symlink_scope::SymlinkScope>,
   pub(crate) dir_symlink_edge_count: usize,
@@ -119,6 +120,7 @@ impl WatcherEngine {
       logical_files: LogicalPathMap::default(),
       logical_dirs: LogicalPathMap::default(),
       logical_missing: LogicalPathMap::default(),
+      logical_missing_by_norm: InternedPathMap::default(),
       scopes: SlotMap::with_key(),
       dir_symlink_edge_count: 0,
       event_source,
@@ -172,6 +174,12 @@ impl WatcherEngine {
       LogicalKind::Directory => &mut self.logical_dirs,
       LogicalKind::Missing => &mut self.logical_missing,
     }
+  }
+
+  pub(crate) fn has_logical_missing(&self, logical: &LogicalPath) -> bool {
+    self
+      .logical_missing_by_norm
+      .contains_key(&logical.normalized_dir())
   }
 
   pub(crate) fn get_or_create_dir(

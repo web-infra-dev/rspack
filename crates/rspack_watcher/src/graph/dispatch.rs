@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, time::SystemTime};
 
-use rspack_paths::{InternedPath, InternedPathSet};
+use rspack_paths::{InternedPath, InternedPathMap};
 use rspack_util::{fx_hash::FxHashSet, time::current_time};
 
 use super::{
@@ -15,17 +15,19 @@ use crate::{
 #[derive(Default)]
 struct UniqueBatch {
   items: EventBatch,
-  seen: InternedPathSet,
+  indices: InternedPathMap<usize>,
 }
 
 impl UniqueBatch {
   fn push(&mut self, path: InternedPath, kind: FsEventKind) {
-    if self.seen.insert(path.clone()) {
+    if let Some(&idx) = self.indices.get(&path) {
+      if kind == FsEventKind::Remove {
+        self.items[idx].kind = FsEventKind::Remove;
+      }
+    } else {
+      let idx = self.items.len();
+      self.indices.insert(path.clone(), idx);
       self.items.push(FsEvent { path, kind });
-    } else if kind == FsEventKind::Remove
-      && let Some(existing) = self.items.iter_mut().find(|ev| ev.path == path)
-    {
-      existing.kind = FsEventKind::Remove;
     }
   }
 
@@ -65,6 +67,38 @@ fn remap_child_item(
 }
 
 impl WatcherEngine {
+  fn has_existing_ancestor_external_dir(&self, start_dir: DirId) -> bool {
+    let mut queue = VecDeque::new();
+    let mut visited = FxHashSet::default();
+    queue.push_back(start_dir);
+    visited.insert(start_dir);
+    while let Some(dir_id) = queue.pop_front() {
+      let Some(dw) = self.dirs.get(dir_id) else {
+        continue;
+      };
+      if !dw.exists {
+        continue;
+      }
+      if dw.has_external_sub(&self.subs) {
+        return true;
+      }
+      for &sub_id in &dw.self_subs {
+        let Some(sub) = self.subs.get(sub_id) else {
+          continue;
+        };
+        if sub.closed {
+          continue;
+        }
+        if let SubConsumer::NestedChild { parent_dir, .. } = sub.consumer
+          && visited.insert(parent_dir)
+        {
+          queue.push_back(parent_dir);
+        }
+      }
+    }
+    false
+  }
+
   /// Iterative trampoline draining `attach_notices` and `dispatch_queue` along
   /// `Subscription` edges without recursive mutable borrows.
   pub(crate) fn drain_dispatch(&mut self) -> Option<ResolvedEvents> {
@@ -101,7 +135,7 @@ impl WatcherEngine {
           if notice.kind == ChangeKind::Unlink {
             if matches!(kind, ExternalEntryKind::Missing)
               || suppress_initial_missing
-              || self.logical_missing.contains_key(&logical)
+              || self.has_logical_missing(&logical)
             {
               continue;
             }
@@ -119,7 +153,7 @@ impl WatcherEngine {
           suppress_initial_missing,
         } => {
           if notice.kind == ChangeKind::UnlinkDir {
-            if suppress_initial_missing || self.logical_missing.contains_key(&logical) {
+            if suppress_initial_missing || self.has_logical_missing(&logical) {
               continue;
             }
             let p = logical.into_interned();
@@ -154,7 +188,17 @@ impl WatcherEngine {
       }
     }
 
+    let mut deferred_initial_missing = Vec::new();
     while let Some(ev) = self.dispatch_queue.pop_front() {
+      if self.active_watch_batch.is_some()
+        && matches!(
+          ev,
+          DirEvent::EntryInitialMissing { .. } | DirEvent::DirInitialMissing { .. }
+        )
+      {
+        deferred_initial_missing.push(ev);
+        continue;
+      }
       match ev {
         DirEvent::EntryChanged {
           dir,
@@ -334,7 +378,7 @@ impl WatcherEngine {
             {
               if matches!(ek, ExternalEntryKind::Missing)
                 || suppress_initial_missing
-                || self.logical_missing.contains_key(&logical)
+                || self.has_logical_missing(&logical)
               {
                 continue;
               }
@@ -385,23 +429,20 @@ impl WatcherEngine {
             if !cur_initial
               && dir_exists
               && !matches!(kind, ChangeKind::Unlink | ChangeKind::UnlinkDir)
-              && !self.logical_missing.is_empty()
+              && !self.logical_missing_by_norm.is_empty()
             {
               for ancestor in dir_path.ancestors() {
-                let ancestor_path = InternedPath::from(ancestor);
-                let norm_p = normalize_dir_path(&ancestor_path);
-                for cand_p in std::iter::once(ancestor_path.clone())
-                  .chain((norm_p != ancestor_path).then_some(norm_p))
-                {
-                  let cand = LogicalPath::new(cand_p);
-                  if let Some(slot) = self.logical_missing.get(&cand)
-                    && slot
-                      .target_sub
-                      .is_some_and(|sid| self.subs.get(sid).is_some_and(|s| !s.closed))
-                  {
-                    let p = cand.into_interned();
-                    dependencies.push(p, FsEventKind::Change);
-                    raw.push(cur_item.clone(), FsEventKind::Change);
+                let norm_p = normalize_dir_path(&InternedPath::from(ancestor));
+                if let Some(logicals) = self.logical_missing_by_norm.get(&norm_p) {
+                  for cand in logicals {
+                    if let Some(slot) = self.logical_missing.get(cand)
+                      && slot
+                        .target_sub
+                        .is_some_and(|sid| self.subs.get(sid).is_some_and(|s| !s.closed))
+                    {
+                      dependencies.push(cand.as_interned().clone(), FsEventKind::Change);
+                      raw.push(cur_item.clone(), FsEventKind::Change);
+                    }
                   }
                 }
               }
@@ -455,13 +496,18 @@ impl WatcherEngine {
 
         DirEvent::DirRemoved { dir } | DirEvent::DirInitialMissing { dir } => {
           let is_initial = matches!(ev, DirEvent::DirInitialMissing { .. });
-          let Some((finished_at, self_subs)) = self
-            .dirs
-            .get(dir)
-            .map(|dw| (dw.scan.initial_finished_at(), dw.self_subs.clone()))
-          else {
+          let Some((exists, finished_at, self_subs)) = self.dirs.get(dir).map(|dw| {
+            (
+              dw.exists,
+              dw.scan.initial_finished_at(),
+              dw.self_subs.clone(),
+            )
+          }) else {
             continue;
           };
+          if is_initial && exists {
+            continue;
+          }
           let mut has_existing_ancestor_context = false;
           if !is_initial {
             for &sub_id in &self_subs {
@@ -478,7 +524,9 @@ impl WatcherEngine {
               } = &sub.consumer
                 && self.dirs.get(*parent_dir).is_some_and(|p| p.exists)
               {
-                has_existing_ancestor_context = true;
+                if self.has_existing_ancestor_external_dir(*parent_dir) {
+                  has_existing_ancestor_context = true;
+                }
                 self.dispatch_queue.push_back(DirEvent::DirChanged {
                   dir: *parent_dir,
                   item: entry_path.clone(),
@@ -520,9 +568,7 @@ impl WatcherEngine {
               suppress_initial_missing,
             } = sub.consumer
             {
-              if is_initial
-                && (suppress_initial_missing || self.logical_missing.contains_key(&logical))
-              {
+              if is_initial && (suppress_initial_missing || self.has_logical_missing(&logical)) {
                 continue;
               }
               if has_existing_ancestor_context {
@@ -548,6 +594,7 @@ impl WatcherEngine {
                 && let Some(ancestor_dw) = self.dirs.get(ancestor_id)
                 && ancestor_dw.exists
                 && ancestor_dw.nested_watching
+                && self.has_existing_ancestor_external_dir(ancestor_id)
               {
                 ancestor_notify = Some(ancestor_id);
                 break;
@@ -566,6 +613,7 @@ impl WatcherEngine {
         }
       }
     }
+    self.dispatch_queue.extend(deferred_initial_missing);
 
     for (dir, entry) in back_on_disk {
       self.request_live_entry_stat(dir, entry, true);
