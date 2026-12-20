@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
   IgnoredMatcher,
-  paths::{LogicalPath, LogicalPathMap, normalize_dir_path, os_dir_path},
+  paths::{LogicalPath, normalize_dir_path, os_dir_path},
   time::probe_directory,
 };
 
@@ -65,20 +65,20 @@ impl WatcherEngine {
     let mut base_dir = None;
     let mut deferred_close = Vec::new();
 
-    Self::take_removed_logical(
-      &mut self.logical_files,
+    self.take_removed_logical(
+      LogicalKind::File,
       &files.1,
       &mut base_dir,
       &mut deferred_close,
     );
-    Self::take_removed_logical(
-      &mut self.logical_missing,
+    self.take_removed_logical(
+      LogicalKind::Missing,
       &missing.1,
       &mut base_dir,
       &mut deferred_close,
     );
-    Self::take_removed_logical(
-      &mut self.logical_dirs,
+    self.take_removed_logical(
+      LogicalKind::Directory,
       &directories.1,
       &mut base_dir,
       &mut deferred_close,
@@ -101,7 +101,7 @@ impl WatcherEngine {
       .collect();
     let pure_removal = add_files.is_empty() && add_dirs.is_empty() && add_missing.is_empty();
     let demote_ignore_candidates = if self.ignored.is_async() {
-      self.collect_demote_ignore_candidates(&deferred_close, &add_dirs)
+      self.collect_demote_ignore_candidates(&deferred_close, &add_dirs, &add_missing)
     } else {
       Vec::new()
     };
@@ -232,14 +232,24 @@ impl WatcherEngine {
   }
 
   pub(crate) fn take_removed_logical(
-    map: &mut LogicalPathMap<LogicalSub>,
+    &mut self,
+    kind: LogicalKind,
     removed: &[InternedPath],
     base_dir: &mut Option<PathBuf>,
     out: &mut Vec<LogicalSub>,
   ) {
     for path in removed {
       let logical = absolutize(base_dir, path.clone());
-      if let Some(sub) = map.remove(&logical) {
+      if let Some(sub) = self.logical_map_mut(kind).remove(&logical) {
+        if kind == LogicalKind::Missing {
+          let norm = logical.normalized_dir();
+          if let Some(count) = self.logical_missing_norm_counts.get_mut(&norm) {
+            *count -= 1;
+            if *count == 0 {
+              self.logical_missing_norm_counts.remove(&norm);
+            }
+          }
+        }
         out.push(sub);
       }
     }
@@ -321,9 +331,6 @@ impl WatcherEngine {
       }
       LogicalKind::Directory => {
         if let Some(target) = resolved.target {
-          let parent_missing = DirNode::owner_path(&target)
-            .and_then(|p| self.dir_by_path.get(&p).copied())
-            .is_some_and(|pid| self.dirs[pid].has_missing_sub(&target, &self.subs));
           lsub.target_sub = Some(self.watch_dir(
             &target,
             start_ms,
@@ -332,7 +339,7 @@ impl WatcherEngine {
               logical: logical.clone(),
               suppress_initial_missing: false,
             },
-            parent_missing,
+            false,
           ));
         }
         for hop in resolved.hops {
@@ -351,6 +358,12 @@ impl WatcherEngine {
         }
       }
     }
+    if kind == LogicalKind::Missing {
+      *self
+        .logical_missing_norm_counts
+        .entry(logical.normalized_dir())
+        .or_insert(0) += 1;
+    }
     self.logical_map_mut(kind).insert(logical, lsub);
   }
 
@@ -358,9 +371,14 @@ impl WatcherEngine {
     &self,
     deferred_close: &[LogicalSub],
     add_dirs: &[LogicalPath],
+    add_missing: &[LogicalPath],
   ) -> Vec<InternedPath> {
     let added_dir_norms: FxHashSet<InternedPath> =
       add_dirs.iter().map(LogicalPath::normalized_dir).collect();
+    let added_missing_norms: FxHashSet<InternedPath> = add_missing
+      .iter()
+      .map(LogicalPath::normalized_dir)
+      .collect();
     let mut seen = InternedPathSet::default();
     let mut candidates = Vec::new();
     for lsub in deferred_close {
@@ -390,11 +408,9 @@ impl WatcherEngine {
           .dir_by_path
           .get(&parent_path)
           .is_some_and(|&id| self.dirs[id].nested_watching)
+          || added_dir_norms.contains(&parent_path)
+          || added_missing_norms.contains(&parent_path)
         {
-          last_match_len = Some(chain.len());
-          break;
-        }
-        if added_dir_norms.contains(&parent_path) {
           last_match_len = Some(chain.len());
         }
         current = parent_path;
@@ -548,11 +564,11 @@ impl WatcherEngine {
     &mut self,
     missing_norms: &FxHashSet<InternedPath>,
   ) {
-    if missing_norms.is_empty() {
+    if missing_norms.is_empty() && self.logical_missing_norm_counts.is_empty() {
       return;
     }
     let subs = &self.subs;
-    let logical_missing = &self.logical_missing;
+    let logical_missing_norms = &self.logical_missing_norm_counts;
     self.attach_notices.retain(|notice| {
       if !matches!(notice.kind, ChangeKind::Unlink | ChangeKind::UnlinkDir) {
         return true;
@@ -562,8 +578,8 @@ impl WatcherEngine {
       };
       match &sub.consumer {
         SubConsumer::ExternalEntry { logical, .. } | SubConsumer::ExternalDir { logical, .. } => {
-          !logical_missing.contains_key(logical)
-            && !missing_norms.contains(&logical.normalized_dir())
+          let norm = logical.normalized_dir();
+          !logical_missing_norms.contains_key(&norm) && !missing_norms.contains(&norm)
         }
         _ => true,
       }

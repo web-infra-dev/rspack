@@ -80,7 +80,7 @@ impl WatcherEngine {
           if notice.kind == ChangeKind::Unlink {
             if matches!(kind, ExternalEntryKind::Missing)
               || suppress_initial_missing
-              || self.logical_missing.contains_key(&logical)
+              || self.has_logical_missing(&logical)
             {
               continue;
             }
@@ -98,7 +98,7 @@ impl WatcherEngine {
           suppress_initial_missing,
         } => {
           if notice.kind == ChangeKind::UnlinkDir {
-            if suppress_initial_missing || self.logical_missing.contains_key(&logical) {
+            if suppress_initial_missing || self.has_logical_missing(&logical) {
               continue;
             }
             let p = logical.into_interned();
@@ -277,7 +277,7 @@ impl WatcherEngine {
             {
               if matches!(ek, ExternalEntryKind::Missing)
                 || suppress_initial_missing
-                || self.logical_missing.contains_key(&logical)
+                || self.has_logical_missing(&logical)
               {
                 continue;
               }
@@ -462,9 +462,7 @@ impl WatcherEngine {
               suppress_initial_missing,
             } = sub.consumer
             {
-              if is_initial
-                && (suppress_initial_missing || self.logical_missing.contains_key(&logical))
-              {
+              if is_initial && (suppress_initial_missing || self.has_logical_missing(&logical)) {
                 continue;
               }
               if has_existing_ancestor_context {
