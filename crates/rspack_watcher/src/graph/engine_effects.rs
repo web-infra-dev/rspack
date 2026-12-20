@@ -1,13 +1,17 @@
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_util::time::current_time;
 
 use super::{
   dir_node::{ChildDirState, DirNode, FileLinkTarget},
   engine::WatcherEngine,
   messages::EngineMsg,
-  types::{ChangeKind, DirEffect, DirEvent, DirId, FileLink, SubConsumer, SubId},
+  symlink_scope::{ClaimOutcome, SymlinkScope, is_same_or_ancestor},
+  types::{
+    ChangeKind, DirEffect, DirEvent, DirId, FileLink, RealChain, ScopeId, SubConsumer, SubId,
+  },
 };
 use crate::{
+  link_resolver::strip_windows_verbatim,
   paths::{normalize_dir_path, os_dir_path},
   scan::ScanMode,
   time::{FileRecord, probe_directory},
@@ -258,11 +262,38 @@ impl WatcherEngine {
           self.update_symlink_file_target(link_dir, link_path, next);
         }
         DirEffect::CloseSub(sub) => close_stack.push(sub),
+        DirEffect::ReleaseSymlinkScopeTarget {
+          scope,
+          real_path,
+          entry_path,
+        } => {
+          let owner = DirNode::owner_path(&entry_path).and_then(|parent_path| {
+            self
+              .dirs
+              .iter()
+              .find(|(_, d)| d.scope == Some(scope) && d.path == parent_path)
+              .map(|(id, _)| id)
+          });
+          if let Some(owner_id) = owner {
+            self.release_scope_target(scope, &real_path, owner_id, &entry_path);
+          }
+        }
+        DirEffect::ForgetWaitingSymlink {
+          scope,
+          dir,
+          entry_path,
+        } => {
+          if let Some(scope_obj) = self.scopes.get_mut(scope) {
+            if let Some(entry) = entry_path {
+              scope_obj.forget_waiting_entry(dir, &entry);
+            } else {
+              scope_obj.forget_waiting_for_dir(dir);
+            }
+          }
+        }
         DirEffect::EnterAbsentState { dir, gone } => self.enter_absent_state(dir, gone),
         DirEffect::RecoverDirectory { dir, mtime } => self.recover_directory(dir, mtime),
         DirEffect::SweepMissingAncestors { start } => self.sweep_missing_ancestors(&start),
-        // Symlink scopes land in Milestone 2 (PR 7).
-        DirEffect::ReleaseSymlinkScopeTarget { .. } | DirEffect::ForgetWaitingSymlink { .. } => {}
       }
     }
   }
@@ -323,10 +354,6 @@ impl WatcherEngine {
     real_path: Option<InternedPath>,
     appeared: bool,
   ) {
-    // Directory symlink following lands in Milestone 2 (PR 7).
-    if real_path.is_some() {
-      return;
-    }
     let Some(parent_dw) = self.dirs.get(parent) else {
       return;
     };
@@ -335,6 +362,52 @@ impl WatcherEngine {
     }
     let parent_depth = u32::try_from(parent_dw.watch_depth.saturating_sub(1)).unwrap_or(0);
     let child_attach_start = parent_dw.min_dir_start_time(&self.subs).unwrap_or(1).max(1);
+    let mut scope_id = parent_dw.scope;
+    let parent_chain = parent_dw.real_chain.clone();
+
+    let is_symlink_dir = real_path.is_some();
+    let mut chain_with_parent: Option<RealChain> = None;
+    let compute_chain_with_parent = |parent_path: &InternedPath, base: Option<&RealChain>| {
+      let canonical = std::fs::canonicalize(os_dir_path(parent_path).as_ref()).map_or_else(
+        |_| parent_path.clone(),
+        |p| normalize_dir_path(&InternedPath::from(strip_windows_verbatim(p.assert_utf8()))),
+      );
+      let base_slice = base.map_or(&[][..], |b| &**b);
+      let mut items = Vec::with_capacity(base_slice.len() + 1);
+      items.extend(base_slice.iter().cloned());
+      items.push(canonical);
+      RealChain::from(items)
+    };
+
+    if let Some(real) = &real_path {
+      let with_parent = compute_chain_with_parent(&self.dirs[parent].path, parent_chain.as_ref());
+      if with_parent
+        .iter()
+        .any(|ancestor| is_same_or_ancestor(real, ancestor))
+      {
+        return;
+      }
+      chain_with_parent = Some(with_parent);
+      let sid = scope_id.unwrap_or_else(|| self.scopes.insert(SymlinkScope::default()));
+      scope_id = Some(sid);
+      if let Some(p_dw) = self.dirs.get_mut(parent) {
+        p_dw.scope = Some(sid);
+      }
+      if matches!(
+        self.scopes[sid].claim_target(parent, &entry_path, real),
+        ClaimOutcome::Waiting
+      ) {
+        return;
+      }
+    }
+
+    let next_chain = if is_symlink_dir || parent_chain.is_some() {
+      Some(chain_with_parent.unwrap_or_else(|| {
+        compute_chain_with_parent(&self.dirs[parent].path, parent_chain.as_ref())
+      }))
+    } else {
+      None
+    };
 
     let child_sub = self.watch_dir_with_chain(
       &target_dir,
@@ -346,16 +419,31 @@ impl WatcherEngine {
         appeared,
       },
       false,
-      None,
+      next_chain.clone(),
     );
 
+    if is_symlink_dir {
+      self.dir_symlink_edge_count += 1;
+    }
+
     let child_dir = self.subs[child_sub].dir;
+    if self.follow_symlinks
+      && let Some(child_dw) = self.dirs.get_mut(child_dir)
+    {
+      if child_dw.scope.is_none() {
+        child_dw.scope = scope_id;
+      }
+      if child_dw.real_chain.is_none() {
+        child_dw.real_chain = next_chain;
+      }
+    }
+
     if let Some(parent_dw) = self.dirs.get_mut(parent) {
       parent_dw.directories.insert(
         entry_path,
         ChildDirState::Nested {
           sub: child_sub,
-          followed_real_path: None,
+          followed_real_path: real_path,
         },
       );
     }
@@ -363,6 +451,33 @@ impl WatcherEngine {
       && probe_directory(os_dir_path(&target_dir).as_ref()).0
     {
       self.recover_directory(child_dir, current_time());
+    }
+  }
+
+  pub(crate) fn release_scope_target(
+    &mut self,
+    scope_id: ScopeId,
+    real_path: &InternedPath,
+    owner_dir: DirId,
+    entry_path: &InternedPath,
+  ) {
+    let next = self
+      .scopes
+      .get_mut(scope_id)
+      .and_then(|s| s.release_target(real_path, owner_dir, entry_path));
+    if let Some((next_dir, next_entry)) = next
+      && self
+        .dirs
+        .get(next_dir)
+        .is_some_and(|d| d.descends() && d.directories.contains_key(&next_entry))
+    {
+      self.attach_nested_child(
+        next_dir,
+        next_entry,
+        real_path.clone(),
+        Some(real_path.clone()),
+        false,
+      );
     }
   }
 

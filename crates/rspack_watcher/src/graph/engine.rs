@@ -13,9 +13,10 @@ use super::{
   messages::{EngineMsg, WeakEngineTx},
   scan_pipeline::{ScanRequest, spawn_entry_stat_job},
   scan_scheduler::ScanScheduler,
+  symlink_scope::collect_unreachable_dirs,
   types::{
     ChangeKind, DirEvent, DirId, ExternalEntryKind, LiveStatFlags, LogicalKind, LogicalSub,
-    RealChain, SubConsumer, SubId, SubTarget, Subscription,
+    RealChain, ScopeId, SubConsumer, SubId, SubTarget, Subscription,
   },
 };
 use crate::{
@@ -61,7 +62,7 @@ impl DeferredBatchScans {
 }
 
 /// Single-threaded Actor state owning all `DirNode`s, `Subscription` edges,
-/// `WatchEventSource`, and `ScanScheduler`.
+/// `SymlinkScope`s, `WatchEventSource`, and `ScanScheduler`.
 pub(crate) struct WatcherEngine {
   pub(crate) dirs: SlotMap<DirId, DirNode>,
   pub(crate) dir_by_path: InternedPathMap<DirId>,
@@ -71,6 +72,9 @@ pub(crate) struct WatcherEngine {
   pub(crate) logical_dirs: LogicalPathMap<LogicalSub>,
   pub(crate) logical_missing: LogicalPathMap<LogicalSub>,
   pub(crate) logical_missing_by_norm: InternedPathMap<Vec<LogicalPath>>,
+
+  pub(crate) scopes: SlotMap<ScopeId, super::symlink_scope::SymlinkScope>,
+  pub(crate) dir_symlink_edge_count: usize,
 
   pub(crate) event_source: Box<dyn WatchEventSource>,
   pub(crate) scan_scheduler: ScanScheduler,
@@ -115,6 +119,8 @@ impl WatcherEngine {
       logical_dirs: LogicalPathMap::default(),
       logical_missing: LogicalPathMap::default(),
       logical_missing_by_norm: InternedPathMap::default(),
+      scopes: SlotMap::with_key(),
+      dir_symlink_edge_count: 0,
       event_source,
       scan_scheduler,
       dispatch_queue: VecDeque::new(),
@@ -424,6 +430,16 @@ impl WatcherEngine {
       sub.closed = true;
       let dir_id = sub.dir;
       let target = sub.target.clone();
+      let is_dir_symlink = matches!(
+        sub.consumer,
+        SubConsumer::NestedChild {
+          entry_path: ref ep,
+          ..
+        } if self.dirs.get(dir_id).is_some_and(|d| &d.path != ep)
+      );
+      if is_dir_symlink {
+        self.dir_symlink_edge_count = self.dir_symlink_edge_count.saturating_sub(1);
+      }
       self.subs.remove(id);
 
       let Some(dw) = self.dirs.get_mut(dir_id) else {
@@ -457,6 +473,25 @@ impl WatcherEngine {
     }
   }
 
+  pub(crate) fn run_cycle_gc_if_needed(&mut self) {
+    if self.dir_symlink_edge_count == 0 {
+      return;
+    }
+    let unreachable = collect_unreachable_dirs(&self.dirs, &self.subs);
+    if unreachable.is_empty() {
+      return;
+    }
+    let mut stack = Vec::new();
+    for dir_id in unreachable {
+      if self.dirs.contains_key(dir_id) {
+        self.teardown_dir(dir_id, &mut stack);
+      }
+    }
+    while let Some(sub_id) = stack.pop() {
+      self.close_sub(sub_id);
+    }
+  }
+
   fn teardown_dir(&mut self, dir_id: DirId, close_stack: &mut Vec<SubId>) {
     let Some(mut dw) = self.dirs.remove(dir_id) else {
       return;
@@ -469,15 +504,27 @@ impl WatcherEngine {
     if let Some(guard) = dw.parent_guard.take() {
       close_stack.push(guard);
     }
-    for (_, state) in dw.directories.drain() {
-      if let ChildDirState::Nested { sub, .. } = state {
+    for (entry_path, state) in dw.directories.drain() {
+      if let ChildDirState::Nested {
+        sub,
+        followed_real_path,
+      } = state
+      {
         close_stack.push(sub);
+        if let (Some(scope_id), Some(real_path)) = (dw.scope, followed_real_path) {
+          self.release_scope_target(scope_id, &real_path, dir_id, &entry_path);
+        }
       }
     }
     for (_, binding) in dw.symlink_file_targets.drain() {
       if let FileLinkTarget::Watched { sub, .. } = binding.target {
         close_stack.push(sub);
       }
+    }
+    if let Some(scope_id) = dw.scope
+      && let Some(scope) = self.scopes.get_mut(scope_id)
+    {
+      scope.forget_waiting_for_dir(dir_id);
     }
     for sub_id in dw
       .self_subs

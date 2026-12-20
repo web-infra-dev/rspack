@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 use slotmap::{SecondaryMap, SlotMap};
@@ -6,6 +8,7 @@ use super::{
   dir_node::{ChildDirState, DirNode},
   engine::WatcherEngine,
   messages::{DirTimeSummary, TimeInfoDraft},
+  symlink_scope::compute_scc_safe_times,
   types::{DirId, ExternalEntryKind, SubConsumer, SubId, Subscription},
 };
 use crate::{
@@ -94,8 +97,58 @@ fn compute_dfs_safe_times(
   memo
 }
 
+fn collect_directly_reachable_dirs(engine: &WatcherEngine) -> FxHashSet<DirId> {
+  let mut visited = FxHashSet::default();
+  let mut queue = VecDeque::new();
+
+  for sub in engine.subs.values() {
+    if !sub.is_active() {
+      continue;
+    }
+    if matches!(
+      sub.consumer,
+      SubConsumer::ExternalEntry { .. }
+        | SubConsumer::ExternalDir { .. }
+        | SubConsumer::MissingDir { .. }
+        | SubConsumer::SymlinkFileTarget { .. }
+    ) && engine.dirs.contains_key(sub.dir)
+      && visited.insert(sub.dir)
+    {
+      queue.push_back(sub.dir);
+    }
+  }
+
+  while let Some(dir_id) = queue.pop_front() {
+    let Some(dw) = engine.dirs.get(dir_id) else {
+      continue;
+    };
+    for child in dw.directories.values() {
+      if let ChildDirState::Nested {
+        sub,
+        followed_real_path: None,
+      } = child
+        && let Some(sub_rec) = engine.subs.get(*sub)
+        && sub_rec.is_active()
+        && engine.dirs.contains_key(sub_rec.dir)
+        && visited.insert(sub_rec.dir)
+      {
+        queue.push_back(sub_rec.dir);
+      }
+    }
+  }
+
+  visited
+}
+
 pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
-  let safe_times = compute_dfs_safe_times(&engine.dirs, &engine.subs);
+  let directly_reachable = engine
+    .follow_symlinks
+    .then(|| collect_directly_reachable_dirs(engine));
+  let safe_times = if engine.dir_symlink_edge_count > 0 {
+    compute_scc_safe_times(&engine.dirs, &engine.subs)
+  } else {
+    compute_dfs_safe_times(&engine.dirs, &engine.subs)
+  };
 
   let mut file_timestamps = TimeInfoEntries::with_capacity(engine.dirs.len() * 4);
   let mut dir_summaries = Vec::new();
@@ -104,6 +157,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
   let mut absent_dirs = Vec::new();
   let mut non_nested_subdirs = Vec::new();
   let mut missing_dir_entries = Vec::new();
+  let mut summary_idx_by_dir: SecondaryMap<DirId, usize> = SecondaryMap::new();
 
   for (dir_id, dw) in &engine.dirs {
     if is_guard_only_dir(dw, &engine.subs) {
@@ -127,37 +181,51 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
       continue;
     }
 
+    let direct = directly_reachable
+      .as_ref()
+      .is_none_or(|set| set.contains(&dir_id));
     let mut exported = InternedPathSet::default();
-    for (path, rec) in &dw.files {
-      if let Some(ft) = rec.time {
-        file_timestamps.push((path.as_str().to_owned(), ft.narrowed().to_time_info_entry()));
-        exported.insert(path.clone());
+    if direct {
+      for (path, rec) in &dw.files {
+        if let Some(ft) = rec.time {
+          file_timestamps.push((path.as_str().to_owned(), ft.narrowed().to_time_info_entry()));
+          exported.insert(path.clone());
+        }
       }
     }
 
     let my_idx = if dw.nested_watching {
       let idx = dir_summaries.len();
-      let mut logical_dirs: Vec<LogicalPath> = dw
-        .self_subs
-        .iter()
-        .filter_map(|&id| engine.subs.get(id))
-        .filter(|s| s.is_active())
-        .filter_map(|s| match &s.consumer {
-          SubConsumer::ExternalDir { logical, .. } => Some(logical.clone()),
-          _ => None,
-        })
-        .collect();
-      let has_nested_parent = dw.self_subs.iter().any(|&id| {
-        engine
-          .subs
-          .get(id)
-          .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::NestedChild { .. }))
-      });
-      if (has_nested_parent || logical_dirs.is_empty())
-        && !logical_dirs.iter().any(|l| l.as_interned() == &dw.path)
-      {
-        logical_dirs.push(LogicalPath::new(dw.path.clone()));
-      }
+      summary_idx_by_dir.insert(dir_id, idx);
+      let logical_dirs: Vec<LogicalPath> = if direct {
+        let mut logical_dirs: Vec<LogicalPath> = dw
+          .self_subs
+          .iter()
+          .filter_map(|&id| engine.subs.get(id))
+          .filter(|s| s.is_active())
+          .filter_map(|s| match &s.consumer {
+            SubConsumer::ExternalDir { logical, .. } => Some(logical.clone()),
+            _ => None,
+          })
+          .collect();
+        if engine.follow_symlinks {
+          logical_dirs.retain(|l| l.normalized_dir() == dw.path);
+        }
+        let has_nested_parent = dw.self_subs.iter().any(|&id| {
+          engine
+            .subs
+            .get(id)
+            .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::NestedChild { .. }))
+        });
+        if (has_nested_parent || logical_dirs.is_empty())
+          && !logical_dirs.iter().any(|l| l.as_interned() == &dw.path)
+        {
+          logical_dirs.push(LogicalPath::new(dw.path.clone()));
+        }
+        logical_dirs
+      } else {
+        Vec::new()
+      };
       let safe_time = safe_times
         .get(dir_id)
         .copied()
@@ -214,6 +282,100 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
       } else {
         untracked_files.push((my_idx, entry_path.clone()));
       }
+    }
+  }
+
+  if engine.follow_symlinks {
+    let mut visited_stack = FxHashSet::default();
+    let mut alias_edges = Vec::new();
+    for (dir_id, dw) in &engine.dirs {
+      let direct = directly_reachable
+        .as_ref()
+        .is_none_or(|set| set.contains(&dir_id));
+      if !dw.nested_watching || !direct {
+        continue;
+      }
+      for (entry_path, state) in &dw.directories {
+        if let ChildDirState::Nested {
+          sub,
+          followed_real_path: Some(_),
+        } = state
+          && let Some(sub_rec) = engine.subs.get(*sub)
+          && sub_rec.is_active()
+          && engine.dirs.contains_key(sub_rec.dir)
+        {
+          alias_edges.push((dir_id, entry_path.clone(), sub_rec.dir));
+        }
+      }
+    }
+
+    fn project_symlink_tree(
+      target_id: DirId,
+      prefix: &InternedPath,
+      engine: &WatcherEngine,
+      summary_idx_by_dir: &SecondaryMap<DirId, usize>,
+      dir_summaries: &mut [DirTimeSummary],
+      file_timestamps: &mut TimeInfoEntries,
+      visited: &mut FxHashSet<DirId>,
+    ) {
+      if !visited.insert(target_id) {
+        return;
+      }
+      let Some(dw) = engine.dirs.get(target_id) else {
+        visited.remove(&target_id);
+        return;
+      };
+      if let Some(&sum_idx) = summary_idx_by_dir.get(target_id) {
+        let lp = LogicalPath::new(prefix.clone());
+        if !dir_summaries[sum_idx].logical_dirs.contains(&lp) {
+          dir_summaries[sum_idx].logical_dirs.push(lp);
+        }
+      }
+      for (file_path, rec) in &dw.files {
+        if let Some(ft) = rec.time
+          && let Ok(rel) = file_path.as_path().strip_prefix(dw.path.as_path())
+          && !rel.as_str().is_empty()
+        {
+          let projected = prefix.join(rel);
+          file_timestamps.push((
+            projected.as_str().to_owned(),
+            ft.narrowed().to_time_info_entry(),
+          ));
+        }
+      }
+      for (entry_path, state) in &dw.directories {
+        if let ChildDirState::Nested { sub, .. } = state
+          && let Some(sub_rec) = engine.subs.get(*sub)
+          && sub_rec.is_active()
+          && let Some(name) = entry_path.file_name()
+        {
+          let next_prefix = InternedPath::from(prefix.join(name));
+          project_symlink_tree(
+            sub_rec.dir,
+            &next_prefix,
+            engine,
+            summary_idx_by_dir,
+            dir_summaries,
+            file_timestamps,
+            visited,
+          );
+        }
+      }
+      visited.remove(&target_id);
+    }
+
+    for (parent_id, entry_path, target_id) in alias_edges {
+      visited_stack.clear();
+      visited_stack.insert(parent_id);
+      project_symlink_tree(
+        target_id,
+        &entry_path,
+        engine,
+        &summary_idx_by_dir,
+        &mut dir_summaries,
+        &mut file_timestamps,
+        &mut visited_stack,
+      );
     }
   }
 

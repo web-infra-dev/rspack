@@ -47,6 +47,25 @@ fn change_to_fs_kind(kind: ChangeKind, initial: bool) -> FsEventKind {
   }
 }
 
+fn remap_child_item(
+  item: &InternedPath,
+  child_dir_path: &InternedPath,
+  entry_path: &InternedPath,
+) -> InternedPath {
+  if child_dir_path == entry_path {
+    return item.clone();
+  }
+  if item == child_dir_path {
+    return entry_path.clone();
+  }
+  if let Ok(rel) = item.as_path().strip_prefix(child_dir_path.as_path())
+    && !rel.as_str().is_empty()
+  {
+    return InternedPath::from(entry_path.join(rel));
+  }
+  item.clone()
+}
+
 impl WatcherEngine {
   fn has_existing_ancestor_external_dir(&self, start_dir: DirId) -> bool {
     let mut queue = VecDeque::new();
@@ -148,12 +167,16 @@ impl WatcherEngine {
         }
         SubConsumer::NestedChild {
           parent_dir,
+          entry_path,
           appeared,
-          ..
         } => {
+          let remapped = self.dirs.get(sub.dir).map_or_else(
+            || notice.item.clone(),
+            |dw| remap_child_item(&notice.item, &dw.path, &entry_path),
+          );
           self.dispatch_queue.push_back(DirEvent::DirChanged {
             dir: parent_dir,
-            item: notice.item,
+            item: remapped,
             safe_time: notice.safe_time,
             initial: !appeared,
             kind: notice.kind,
@@ -455,12 +478,13 @@ impl WatcherEngine {
                 }
                 SubConsumer::NestedChild {
                   parent_dir,
+                  entry_path,
                   appeared,
-                  ..
                 } => {
                   let next_initial = cur_initial && !appeared;
                   if prop_visited.insert((parent_dir, next_initial)) {
-                    prop_queue.push_back((parent_dir, cur_item.clone(), next_initial));
+                    let next_item = remap_child_item(&cur_item, &dir_path, &entry_path);
+                    prop_queue.push_back((parent_dir, next_item, next_initial));
                   }
                 }
                 _ => {}

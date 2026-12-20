@@ -506,6 +506,7 @@ impl WatcherEngine {
     for sub_id in old_subs_to_close {
       self.close_sub(sub_id);
     }
+    self.run_cycle_gc_if_needed();
     let mut events = self.drain_dispatch();
     if notify_on_change && has_resolved_target && kind != LogicalKind::Missing {
       let p = logical.into_interned();

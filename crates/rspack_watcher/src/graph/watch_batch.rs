@@ -526,6 +526,7 @@ impl WatcherEngine {
         self.close_sub(hop);
       }
     }
+    self.run_cycle_gc_if_needed();
     for (dir_id, entry) in removed_file_entries {
       self.prune_demoted_file_time(dir_id, &entry);
     }
