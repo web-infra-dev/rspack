@@ -40,8 +40,9 @@ it('should have exports', async () => {
 var default_0 = __rspack_external_fs["default"];
 var externals_0 = __rspack_external_fs["default"];
 var readFile_0 = __rspack_external_fs.readFile;
-export { default_0 as default, externals_0 as externals, externals_namespaceObject as externalsNs, readFile_0 as readFile };
+export { externals_0 as externals, externals_namespaceObject as externalsNs, readFile_0 as readFile };
 export * from "fs";
+export default default_0;
 
 ```
 

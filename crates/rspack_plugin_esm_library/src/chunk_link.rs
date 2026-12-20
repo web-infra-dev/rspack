@@ -257,7 +257,7 @@ pub enum RawImportSource {
 pub struct ChunkLinkContext {
   pub chunk: ChunkUkey,
 
-  pub decl_before_exports: FxIndexSet<String>,
+  pub decl_before_exports: FxIndexMap<Atom, String>,
 
   /**
   specifier order doesn't matter, we can sort them based on name

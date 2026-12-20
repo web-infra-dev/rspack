@@ -2171,7 +2171,7 @@ var {} = {{}};
                   let new_name = ref_chunk_link.name_allocator.find_new_name(&name, &[]);
                   ref_chunk_link
                     .decl_before_exports
-                    .insert(format!("var {new_name} = {};\n", symbol_binding.render()));
+                    .insert(new_name.clone(), symbol_binding.render());
 
                   new_name
                 };
@@ -2278,7 +2278,7 @@ var {} = {{}};
             {
               entry_chunk_link
                 .decl_before_exports
-                .insert(format!("var {new_name} = {inlined_value};\n"));
+                .insert(new_name, inlined_value);
             }
           }
         }

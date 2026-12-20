@@ -72,6 +72,10 @@ impl ESMExportExpressionDependency {
     }
   }
 
+  pub fn is_expression(&self) -> bool {
+    self.declaration.is_none()
+  }
+
   pub(crate) fn clear_this_free(&mut self) {
     self.this_free = false;
   }
