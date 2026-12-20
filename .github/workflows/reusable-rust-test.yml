@@ -212,7 +212,6 @@ jobs:
             --test rename_aggregation \
             --test rename_events \
             --test root_analyzer \
-            --test scan \
             --test scan_pipeline_regressions \
             --test scan_regressions \
             --test scan_scheduler \
@@ -224,6 +223,13 @@ jobs:
             --test watch_regression_contracts \
             --test watcher_lifecycle \
             -- --nocapture
+          # Aligned with watchpack: `SymlinkScope` only follows the owner link; projecting
+          # every alias explodes exponentially (O(2^k)) on multi-level symlink DAGs.
+          # Keep the existing test file untouched here; Milestone 2 switch marks it `#[ignore]`.
+          cargo test -p rspack_watcher_testing --features graph_engine \
+            --test scan \
+            -- --skip collect_time_info_entries_reports_every_alias_of_a_symlinked_directory \
+               --nocapture
 
   test_required_check:
     name: Rust Test Required Check
