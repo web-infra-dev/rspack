@@ -103,6 +103,9 @@ impl EsmLibraryPlugin {
       .build_chunk_graph_artifact
       .chunk_group_by_ukey
       .expect_get(group);
+    if group.kind.is_entrypoint() {
+      return Some(group);
+    }
     let mut stack = vec![group];
     let mut visited = FxHashSet::default();
 
@@ -132,11 +135,6 @@ impl EsmLibraryPlugin {
     })
   }
 
-  pub(crate) fn get_entry_chunk(chunk_ukey: ChunkUkey, compilation: &Compilation) -> ChunkUkey {
-    Self::get_entrypoint(chunk_ukey, compilation)
-      .map_or(chunk_ukey, ChunkGroup::get_entrypoint_chunk)
-  }
-
   pub(crate) async fn render_chunk(
     &self,
     compilation: &Compilation,
@@ -161,8 +159,13 @@ impl EsmLibraryPlugin {
     let concatenated_modules_map = self.concatenated_modules_map.read().await;
 
     let chunk = get_chunk(compilation, *chunk_ukey);
-    let runtime_chunk_ukey = Self::get_runtime_chunk(*chunk_ukey, compilation);
-    let entry_chunk_ukey = Self::get_entry_chunk(*chunk_ukey, compilation);
+    let (runtime_chunk_ukey, entry_chunk_ukey) = Self::get_entrypoint(*chunk_ukey, compilation)
+      .map_or((*chunk_ukey, *chunk_ukey), |group| {
+        (
+          group.get_runtime_chunk(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey),
+          group.get_entrypoint_chunk(),
+        )
+      });
     let is_separate_runtime_chunk =
       runtime_chunk_ukey == *chunk_ukey && runtime_chunk_ukey != entry_chunk_ukey;
     let module_runtime_template = runtime_template;
