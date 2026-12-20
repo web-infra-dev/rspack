@@ -1,12 +1,13 @@
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 
+use arrayvec::ArrayString;
 use fixedbitset::FixedBitSet;
 use rayon::prelude::*;
 use rspack_collections::{IdentifierIndexMap, IdentifierMap, SsoHashSet};
 use rspack_error::{Error, Result};
 use rspack_intern::{Atom, AtomSet};
 use rspack_util::{
-  SpanExt,
+  SpanExt, concat_string,
   fx_hash::{FxHashMap, FxHashSet},
   itoa,
 };
@@ -83,23 +84,31 @@ impl ConcatenationNameAllocator {
 
   /// Returns a unique name and reserves it in this allocator.
   pub fn find_new_name(&mut self, old_name: &str, extra_info: &[Atom]) -> Atom {
-    let mut name = Cow::Borrowed(old_name);
+    let mut name = old_name;
+    let mut inline;
+    let mut owned;
 
     for info_part in extra_info {
-      let info_str = info_part.as_ref();
-      let mut new_name = String::with_capacity(info_str.len() + 1 + name.len());
-      new_name.push_str(info_str);
-      if !name.is_empty() {
-        if name.starts_with('_') || info_str.ends_with('_') {
-          new_name.push_str(&name);
-        } else {
-          new_name.push('_');
-          new_name.push_str(&name);
-        }
+      let prefix = info_part.as_str();
+      let separator = if name.is_empty() || name.starts_with('_') || prefix.ends_with('_') {
+        ""
+      } else {
+        "_"
+      };
+      // Keep the unescaped candidate for the next prefix in case of a collision.
+      let mut candidate = ArrayString::<64>::new();
+      if prefix.len() + separator.len() + name.len() <= candidate.capacity() {
+        candidate.push_str(prefix);
+        candidate.push_str(separator);
+        candidate.push_str(name);
+        inline = candidate;
+        name = inline.as_str();
+      } else {
+        owned = concat_string!(prefix, separator, name);
+        name = &owned;
       }
-      name = Cow::Owned(new_name);
 
-      let escaped = to_identifier_with_escaped_ref(&name);
+      let escaped = to_identifier_with_escaped_ref(name);
       if !self.used_names.contains(escaped.as_ref()) {
         let candidate = Atom::from(escaped.as_ref());
         self.used_names.insert(candidate.clone());
@@ -107,7 +116,7 @@ impl ConcatenationNameAllocator {
       }
     }
 
-    let base_str = to_identifier_with_escaped_ref(&name);
+    let base_str = to_identifier_with_escaped_ref(name);
     if !base_str.is_empty() && !self.used_names.contains(base_str.as_ref()) {
       let base = Atom::from(base_str.as_ref());
       self.used_names.insert(base.clone());
