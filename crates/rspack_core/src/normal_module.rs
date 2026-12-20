@@ -11,7 +11,7 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{As, Skip},
 };
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_error::{Diagnosable, Diagnostic, Result, error};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
@@ -773,7 +773,7 @@ impl Module for NormalModule {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     side_effects_state_artifact: &SideEffectsStateArtifact,
-    module_chain: &mut IdentifierSet,
+    module_chain: &mut SsoHashSet<ModuleIdentifier>,
     connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     module_graph_cache.cached_get_side_effects_connection_state(self.id(), || {
@@ -786,11 +786,9 @@ impl Module for NormalModule {
       }
 
       if module_analyzed_side_effect_free(self, side_effects_state_artifact) == Some(true) {
-        // use module chain instead of is_evaluating_side_effects to mut module graph
-        if module_chain.contains(&self.identifier()) {
+        if !module_chain.insert(self.id) {
           return ConnectionState::CircularConnection;
         }
-        module_chain.insert(self.identifier());
         let mut current = ConnectionState::Active(false);
         for dependency in self.get_dependencies() {
           let state = dependency.get_module_evaluation_side_effects_state(
@@ -801,15 +799,18 @@ impl Module for NormalModule {
             connection_state_cache,
           );
           if matches!(state, ConnectionState::Active(true)) {
-            // TODO add optimization bailout
-            module_chain.remove(&self.identifier());
-            connection_state_cache.insert(self.id, ConnectionState::Active(true));
-            return ConnectionState::Active(true);
-          } else if !matches!(state, ConnectionState::CircularConnection) {
+            current = state;
+            break;
+          }
+          if !matches!(state, ConnectionState::CircularConnection) {
             current = current + state;
           }
         }
-        module_chain.remove(&self.identifier());
+        // Each pending module will cache its result as this path unwinds.
+        if connection_state_cache.is_empty() {
+          connection_state_cache.reserve(module_chain.len());
+        }
+        module_chain.remove(&self.id);
         connection_state_cache.insert(self.id, current);
         return current;
       }
