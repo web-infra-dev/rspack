@@ -420,7 +420,7 @@ impl RuntimeModule for SRILazyHashesRuntimeModule {
 }
 
 #[plugin_hook(CompilationAdditionalChunkRuntimeRequirements for SubresourceIntegrityPlugin)]
-pub async fn handle_chunk_runtime(
+pub fn handle_chunk_runtime(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
