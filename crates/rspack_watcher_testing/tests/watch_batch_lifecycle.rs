@@ -338,18 +338,25 @@ async fn run_absent_file_with_missing_suffix(suffix: &str) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn exact_missing_masks_absent_file_initial_removal() {
+  let exact = run_absent_file_with_missing_suffix("").await;
+  assert!(
+    !exact.iter().any(|ev| ev.ends_with(":absent")),
+    "exact={exact:?}"
+  );
+}
+
+// On non-Unix targets `InternedPath` hashes and interns by normalized path
+// components, so `absent/` and `absent` collapse to the same `InternedPath`
+// before reaching `FsWatcher::watch`.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
 async fn trailing_slash_missing_does_not_mask_absent_file_initial_removal() {
   let with_slash = run_absent_file_with_missing_suffix("/").await;
   assert!(
     with_slash.iter().any(|ev| ev == "raw-remove:absent")
       && with_slash.iter().any(|ev| ev == "delete:absent"),
     "with_slash={with_slash:?}"
-  );
-
-  let exact = run_absent_file_with_missing_suffix("").await;
-  assert!(
-    !exact.iter().any(|ev| ev.ends_with(":absent")),
-    "exact={exact:?}"
   );
 }
 
