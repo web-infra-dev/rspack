@@ -526,14 +526,19 @@ impl InitFragment for ESMExportInitFragment {
         key.len() + value.len() + ",\n  : ".len()
       })
       .sum();
+    let render_at_end = self.is_circular_module == Some(false);
     // Include the call and both object literals when the values are split out.
     let mut content = String::with_capacity(
       define.len()
         + exports.len()
         + "(, {\n}, {\n});\n".len()
         + entries_len
-        + getter_count * getter_len,
+        + getter_count * getter_len
+        + usize::from(render_at_end),
     );
+    if render_at_end {
+      content.push('\n');
+    }
     content.push_str(define);
     content.push('(');
     content.push_str(exports);
@@ -556,7 +561,7 @@ impl InitFragment for ESMExportInitFragment {
     }
     content.push_str("\n});\n");
 
-    let res = if matches!(self.is_circular_module, None | Some(true)) {
+    let res = if !render_at_end {
       InitFragmentContents {
         start: content,
         end: None,
@@ -564,7 +569,7 @@ impl InitFragment for ESMExportInitFragment {
     } else {
       InitFragmentContents {
         start: String::new(),
-        end: Some(format!("\n{content}")),
+        end: Some(content),
       }
     };
     Ok(res)
