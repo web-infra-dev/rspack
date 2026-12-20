@@ -13,7 +13,7 @@ use self::context::TaskContext;
 use super::BuildModuleGraphArtifact;
 use crate::{
   BuildDependency, BuildMeta, Compilation, ExportsInfoArtifact,
-  utils::task_loop::{Task, run_task_loop_with_queues},
+  utils::task_loop::{Task, run_task_loop},
 };
 
 pub async fn repair(
@@ -65,6 +65,6 @@ pub async fn repair(
     }
   }
 
-  let result = run_task_loop_with_queues(&mut ctx, main_tasks, background_tasks, |_| {}).await;
+  let result = run_task_loop(&mut ctx, main_tasks, background_tasks, |_| {}).await;
   (ctx.artifact, ctx.exports_info_artifact, result)
 }
