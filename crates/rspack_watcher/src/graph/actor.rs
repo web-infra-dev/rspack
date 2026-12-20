@@ -681,10 +681,7 @@ async fn commit_watch_batch(
   if let Err(errs) = engine.event_source.flush_plan()
     && let Some(err) = first_external_watch_error(engine, errs)
   {
-    engine.deferred_batch_scans = None;
     aggregate_handler.on_error(err);
-    engine.flush_waiting_watch_dones();
-    return;
   }
   executor
     .wait_for_execute(aggregate_handler, event_handler)
