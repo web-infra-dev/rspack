@@ -157,6 +157,7 @@ impl WatcherEngine {
       return;
     }
 
+    self.begin_batch_scan_coalescing();
     self.recover_absent_readable_dirs();
 
     let async_rebinds: Vec<(LogicalKind, LogicalPath, u64)> = retained_rebinds
@@ -265,6 +266,7 @@ impl WatcherEngine {
     self.suppress_masked_attach_removals(&missing_norms);
     self.finish_watch_removals(batch.deferred_close, &ignored_demote_paths);
     self.recover_absent_readable_dirs();
+    self.flush_deferred_batch_scans();
     let events = self.drain_dispatch();
     self.emit_resolved_if_any(events);
     self.waiting_watch_dones.push(done);
@@ -437,7 +439,7 @@ impl WatcherEngine {
         continue;
       };
       let mut chain = Vec::new();
-      let mut found_ancestor = false;
+      let mut last_match_len = None;
       loop {
         let Some(parent_path) = DirNode::owner_path(&current) else {
           break;
@@ -446,19 +448,21 @@ impl WatcherEngine {
           break;
         }
         chain.push(current);
-        let parent_active = added_dir_norms.contains(&parent_path)
-          || self
-            .dir_by_path
-            .get(&parent_path)
-            .is_some_and(|&id| self.dirs[id].nested_watching);
-        if parent_active {
-          found_ancestor = true;
+        if self
+          .dir_by_path
+          .get(&parent_path)
+          .is_some_and(|&id| self.dirs[id].nested_watching)
+        {
+          last_match_len = Some(chain.len());
           break;
+        }
+        if added_dir_norms.contains(&parent_path) {
+          last_match_len = Some(chain.len());
         }
         current = parent_path;
       }
-      if found_ancestor {
-        for path in chain {
+      if let Some(len) = last_match_len {
+        for path in chain.into_iter().take(len) {
           if seen.insert(path.clone()) {
             candidates.push(path);
           }
@@ -648,11 +652,17 @@ impl WatcherEngine {
       self.recover_directory(dir_id, current_time());
     }
     let subs = &self.subs;
-    self.attach_notices.retain(|notice| {
-      !matches!(notice.kind, ChangeKind::Unlink | ChangeKind::UnlinkDir)
-        || subs
+    self.attach_notices.retain(|notice| match notice.kind {
+      ChangeKind::UnlinkDir => subs
+        .get(notice.sub_id)
+        .is_none_or(|sub| !recovered.contains(&sub.dir)),
+      ChangeKind::Unlink => {
+        subs
           .get(notice.sub_id)
           .is_none_or(|sub| !recovered.contains(&sub.dir))
+          || std::fs::symlink_metadata(os_dir_path(&notice.item).as_ref()).is_err()
+      }
+      _ => true,
     });
   }
 }

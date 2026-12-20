@@ -321,6 +321,7 @@ async fn close_engine(engine: &mut WatcherEngine, executor: &mut Executor) {
   engine.closed = true;
   engine.injected.clear();
   engine.scan_scheduler.clear();
+  engine.deferred_batch_scans = None;
   for (_, dw) in &mut engine.dirs {
     dw.scan.cancel();
   }
