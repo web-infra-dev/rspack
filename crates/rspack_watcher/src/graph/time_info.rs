@@ -31,13 +31,17 @@ enum AbsentDirProbe {
 }
 
 fn is_guard_only_dir(dw: &DirNode, subs: &SlotMap<SubId, Subscription>) -> bool {
-  if !dw.self_subs.is_empty() {
+  if dw
+    .self_subs
+    .iter()
+    .any(|&id| subs.get(id).is_some_and(Subscription::is_active))
+  {
     return false;
   }
   dw.entry_subs.values().flatten().all(|&sub_id| {
     subs
       .get(sub_id)
-      .is_some_and(|s| s.closed || matches!(s.consumer, SubConsumer::ParentGuard { .. }))
+      .is_some_and(|s| !s.is_active() || matches!(s.consumer, SubConsumer::ParentGuard { .. }))
   })
 }
 
@@ -73,7 +77,7 @@ fn compute_dfs_safe_times(
       for child in dw.directories.values() {
         if let ChildDirState::Nested { sub, .. } = child
           && let Some(sub_rec) = subs.get(*sub)
-          && !sub_rec.closed
+          && sub_rec.is_active()
           && dirs.contains_key(sub_rec.dir)
         {
           safe = safe.max(visit(sub_rec.dir, dirs, subs, memo, visiting));
@@ -98,7 +102,7 @@ fn collect_directly_reachable_dirs(engine: &WatcherEngine) -> FxHashSet<DirId> {
   let mut queue = VecDeque::new();
 
   for sub in engine.subs.values() {
-    if sub.closed {
+    if !sub.is_active() {
       continue;
     }
     if matches!(
@@ -124,7 +128,7 @@ fn collect_directly_reachable_dirs(engine: &WatcherEngine) -> FxHashSet<DirId> {
         followed_real_path: None,
       } = child
         && let Some(sub_rec) = engine.subs.get(*sub)
-        && !sub_rec.closed
+        && sub_rec.is_active()
         && engine.dirs.contains_key(sub_rec.dir)
         && visited.insert(sub_rec.dir)
       {
@@ -160,7 +164,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
       for (entry_path, sub_ids) in &dw.entry_subs {
         let is_non_followed_symlink_child = sub_ids.iter().any(|&id| {
           engine.subs.get(id).is_some_and(|s| {
-            !s.closed
+            s.is_active()
               && matches!(s.consumer, SubConsumer::ParentGuard { child_dir } if !engine.follow_symlinks && engine.dirs.get(child_dir).is_some_and(|c| c.is_symlink_dir))
           })
         });
@@ -198,7 +202,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
           .self_subs
           .iter()
           .filter_map(|&id| engine.subs.get(id))
-          .filter(|s| !s.closed)
+          .filter(|s| s.is_active())
           .filter_map(|s| match &s.consumer {
             SubConsumer::ExternalDir { logical, .. } => Some(logical.clone()),
             _ => None,
@@ -211,7 +215,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
           engine
             .subs
             .get(id)
-            .is_some_and(|s| !s.closed && matches!(s.consumer, SubConsumer::NestedChild { .. }))
+            .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::NestedChild { .. }))
         });
         if (has_nested_parent || logical_dirs.is_empty())
           && !logical_dirs.iter().any(|l| l.as_interned() == &dw.path)
@@ -251,7 +255,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
         let Some(sub) = engine.subs.get(id) else {
           continue;
         };
-        if sub.closed {
+        if !sub.is_active() {
           continue;
         }
         match sub.consumer {
@@ -297,7 +301,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
           followed_real_path: Some(_),
         } = state
           && let Some(sub_rec) = engine.subs.get(*sub)
-          && !sub_rec.closed
+          && sub_rec.is_active()
           && engine.dirs.contains_key(sub_rec.dir)
         {
           alias_edges.push((dir_id, entry_path.clone(), sub_rec.dir));
@@ -342,7 +346,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
       for (entry_path, state) in &dw.directories {
         if let ChildDirState::Nested { sub, .. } = state
           && let Some(sub_rec) = engine.subs.get(*sub)
-          && !sub_rec.closed
+          && sub_rec.is_active()
           && let Some(name) = entry_path.file_name()
         {
           let next_prefix = InternedPath::from(prefix.join(name));

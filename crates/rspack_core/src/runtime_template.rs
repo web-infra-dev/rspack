@@ -1,7 +1,7 @@
 use std::{
   borrow::Cow,
   fmt::{Debug, Write},
-  sync::{Arc, LazyLock, Mutex},
+  sync::{Arc, LazyLock, Mutex, OnceLock},
 };
 
 use cow_utils::CowUtils;
@@ -24,7 +24,8 @@ use crate::{
   FakeNamespaceObjectMode, ImportPhase, InitFragment, InitFragmentExt, InitFragmentKey,
   InitFragmentStage, Module, ModuleArgument, ModuleGraph, ModuleGraphCacheArtifact, ModuleId,
   ModuleIdentifier, NormalInitFragment, PathInfo, RuntimeCondition, RuntimeGlobals, RuntimeSpec,
-  UsedName, compile_boolean_matcher_from_lists, contextify, property_access, render_comment,
+  UsedName, compile_boolean_matcher_from_lists, contextify, escape_comment, property_access,
+  render_comment,
   runtime_globals::{
     RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
     runtime_globals_to_string, runtime_variable_name,
@@ -175,9 +176,19 @@ impl RuntimeTemplateRenderMode {
 #[derive(Debug)]
 struct RuntimeGlobalsRenderMap {
   runtime_values: FxHashMap<RuntimeGlobals, Arc<str>>,
+  template_defaults: OnceLock<FxHashMap<&'static str, Value>>,
 }
 
 impl RuntimeGlobalsRenderMap {
+  fn template_defaults(&self) -> &FxHashMap<&'static str, Value> {
+    self.template_defaults.get_or_init(|| {
+      RuntimeGlobals::all()
+        .iter_names()
+        .map(|(name, global)| (name, Value::String(self.get(&global).to_string())))
+        .collect()
+    })
+  }
+
   fn get(&self, runtime_globals: &RuntimeGlobals) -> &Arc<str> {
     self
       .runtime_values
@@ -504,7 +515,10 @@ fn runtime_globals_to_render_map(render_mode: RuntimeGlobalsRenderMode) -> Runti
 
   runtime_values.shrink_to_fit();
 
-  RuntimeGlobalsRenderMap { runtime_values }
+  RuntimeGlobalsRenderMap {
+    runtime_values,
+    template_defaults: OnceLock::new(),
+  }
 }
 
 fn to_cow<'a>(val: &'a Operand, runtime_globals: &RuntimeGlobalsRenderMap) -> Cow<'a, str> {
@@ -906,7 +920,7 @@ impl ModuleCodeTemplate {
     self.render_runtime_globals_str(runtime_globals).to_string()
   }
 
-  fn render_runtime_globals_str(&mut self, runtime_globals: &RuntimeGlobals) -> &str {
+  pub(crate) fn render_runtime_globals_str(&mut self, runtime_globals: &RuntimeGlobals) -> &str {
     self.runtime_requirements.insert(*runtime_globals);
     self.runtime_globals.get(runtime_globals)
   }
@@ -1202,12 +1216,15 @@ impl ModuleCodeTemplate {
     }
   }
 
-  // add a comment
-  fn comment(&self, comment_options: CommentOptions) -> String {
-    let used_pathinfo = matches!(
+  fn uses_pathinfo(&self) -> bool {
+    matches!(
       self.compiler_options.output.pathinfo,
       PathInfo::Bool(true) | PathInfo::String(_)
-    );
+    )
+  }
+
+  fn comment(&self, comment_options: CommentOptions) -> String {
+    let used_pathinfo = self.uses_pathinfo();
     let request = if used_pathinfo {
       comment_options.request
     } else {
@@ -1283,12 +1300,26 @@ impl ModuleCodeTemplate {
   }
 
   pub fn module_id_expr(&self, request: &str, module_id: &ModuleId) -> String {
-    let comment = self.comment(CommentOptions {
-      request: Some(request),
-      ..Default::default()
-    });
-    let mut expr = Vec::with_capacity(comment.len() + module_id.as_str().len() + 2);
-    expr.extend_from_slice(comment.as_bytes());
+    let id_len = module_id.as_str().len() + 2;
+    let mut expr = if self.uses_pathinfo() && !request.is_empty() {
+      const PREFIX: &[u8] = b"/*! ";
+      const SUFFIX: &[u8] = b" */ ";
+
+      // Borrow plain requests. Let contextify handle loader chains and possible absolute paths.
+      let content = if request.starts_with('/') || request.contains(['!', ':', '\\']) {
+        Cow::Owned(contextify(self.compiler_options.context.as_path(), request))
+      } else {
+        Cow::Borrowed(request)
+      };
+      let escaped = escape_comment(&content);
+      let mut expr = Vec::with_capacity(PREFIX.len() + escaped.len() + SUFFIX.len() + id_len);
+      expr.extend_from_slice(PREFIX);
+      expr.extend_from_slice(escaped.as_bytes());
+      expr.extend_from_slice(SUFFIX);
+      expr
+    } else {
+      Vec::with_capacity(id_len)
+    };
     simd_json::to_writer(&mut expr, module_id).expect("should serialize module id");
     String::from_utf8(expr).expect("module id expression should be valid UTF-8")
   }
@@ -1366,11 +1397,10 @@ impl ModuleCodeTemplate {
     }
   }
 
-  pub fn default_interop_var(&mut self, import_var: &str) -> String {
+  pub fn mark_default_interop(&mut self, import_var: &str) {
     if !self.default_interop_vars.contains(import_var) {
       self.default_interop_vars.insert(import_var.to_string());
     }
-    concat_string!(import_var, "_default")
   }
 
   pub fn uses_default_interop(&self, import_var: &str) -> bool {
@@ -1514,15 +1544,13 @@ impl ModuleCodeTemplate {
         }
         match exports_type {
           ExportsType::Dynamic => {
-            let default_var = self.default_interop_var(import_var);
+            self.mark_default_interop(import_var);
             let access = property_access(export_name, 1);
-            if is_call {
-              return format!("{default_var}(){access}");
-            }
-            return match asi_safe {
-              Some(true) => format!("({default_var}(){access})"),
-              Some(false) => format!(";({default_var}(){access})"),
-              None => format!("{default_var}.a{access}"),
+            return match (is_call, asi_safe) {
+              (true, _) => concat_string!(import_var, "_default()", access),
+              (false, Some(true)) => concat_string!("(", import_var, "_default()", access, ")"),
+              (false, Some(false)) => concat_string!(";(", import_var, "_default()", access, ")"),
+              (false, None) => concat_string!(import_var, "_default.a", access),
             };
           }
           ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
@@ -1618,24 +1646,28 @@ impl ModuleCodeTemplate {
       let suffix = if is_deferred { ".a" } else { "" };
       // Size for dot access. Quoted properties can grow the buffer as needed.
       let property_len = used_name.iter().map(|name| name.len() + 1).sum::<usize>();
-      let mut access =
-        String::with_capacity(import_var.len() + suffix.len() + comment.len() + property_len);
+      let capacity = import_var.len() + suffix.len() + comment.len() + property_len;
+      let wrap = is_call && !call_context;
+      let mut access = if wrap {
+        let prefix = match asi_safe {
+          Some(true) => "(0,",
+          Some(false) => ";(0,",
+          None => "Object(",
+        };
+        let mut result = String::with_capacity(capacity + prefix.len() + 1);
+        result.push_str(prefix);
+        result
+      } else {
+        String::with_capacity(capacity)
+      };
       access.push_str(import_var);
       access.push_str(suffix);
       access.push_str(&comment);
       crate::append_property_access(&mut access, &used_name);
-      if is_call && !call_context {
-        if let Some(asi_safe) = asi_safe {
-          match asi_safe {
-            true => format!("(0,{access})"),
-            false => format!(";(0,{access})"),
-          }
-        } else {
-          format!("Object({access})")
-        }
-      } else {
-        access
+      if wrap {
+        access.push(')');
       }
+      access
     } else if is_deferred {
       let cache_var = format!("var {import_var}_deferred_namespace_cache;\n");
       init_fragments.push(
@@ -2138,31 +2170,11 @@ impl RuntimeCodeTemplate {
     key: &str,
     params: Option<serde_json::Value>,
   ) -> Result<String, Error> {
-    let mut render_params = Value::Object(Default::default());
-
-    render_params
-      .as_object_mut()
-      .unwrap_or_else(|| unreachable!())
-      .extend(RuntimeGlobals::all().iter_names().map(|(name, value)| {
-        (
-          name.to_string(),
-          Value::String(self.runtime_globals.render(&value).to_string()),
-        )
-      }));
-
-    if let Some(params) = params {
-      match params {
-        Value::Object(params) => {
-          for (k, v) in params {
-            render_params
-              .as_object_mut()
-              .unwrap_or_else(|| unreachable!())
-              .insert(k, v);
-          }
-        }
-        _ => panic!("Should receive a map value"),
-      }
-    }
+    let render_params = match params {
+      Some(params @ Value::Object(_)) => params,
+      None => Value::Object(Default::default()),
+      _ => panic!("Should receive a map value"),
+    };
 
     let dojang = self
       .dojang
@@ -2171,7 +2183,7 @@ impl RuntimeCodeTemplate {
     if let Some((executer, file_content)) = dojang.templates.get(key) {
       executer
         .render(
-          &mut Context::new(render_params),
+          &mut Context::with_defaults(render_params, self.runtime_globals.template_defaults()),
           &dojang.templates,
           &dojang.functions,
           file_content,

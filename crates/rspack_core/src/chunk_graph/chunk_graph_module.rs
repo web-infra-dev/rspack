@@ -11,6 +11,7 @@ use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_util::ext::DynHash;
 use rustc_hash::{FxHashSet, FxHasher};
 use serde::{Serialize, Serializer};
+use smallvec::SmallVec;
 use ustr::Ustr;
 
 use crate::{
@@ -411,7 +412,7 @@ impl ChunkGraph {
         }
         Some(module_identifier)
       })
-      .collect::<Vec<_>>();
+      .collect::<SmallVec<[_; 4]>>();
 
     for module_identifier in hash_modules {
       let module = mg

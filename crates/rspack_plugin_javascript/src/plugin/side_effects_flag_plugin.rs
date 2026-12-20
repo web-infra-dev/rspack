@@ -669,7 +669,6 @@ fn can_optimize_connection(
       module_graph,
       exports_info_artifact,
       &resolve_filter,
-      &mut Default::default(),
     ) else {
       return None;
     };

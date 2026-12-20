@@ -13,7 +13,7 @@ use rspack_cacheable::{
   with::{As, AsOption, AsPreset, AsVec},
 };
 use rspack_collections::{
-  Identifier, IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet,
+  Identifier, IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet,
 };
 use rspack_error::{Diagnosable, Diagnostic, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{HashDigest, HashFunction, RspackHash, RspackHashDigest, RspackHasher};
@@ -195,8 +195,8 @@ pub struct ConcatenatedModuleInfo {
   pub trailing_semicolon_position: Option<u32>,
   pub source: Option<ReplaceSource>,
   pub internal_names: AtomMap<Atom>,
-  pub export_map: Option<HashMap<Atom, String>>,
-  pub raw_export_map: Option<HashMap<Atom, String>>,
+  pub export_map: Option<AtomMap<Atom>>,
+  pub raw_export_map: Option<AtomMap<Atom>>,
   pub import_map: ConcatenatedImportMap,
   pub namespace_object_name: Option<Atom>,
   pub interop_namespace_object_used: bool,
@@ -670,7 +670,8 @@ pub fn render_imports(source: &str, attr: Option<&str>, import_spec: &ImportSpec
           if atom == internal {
             atom.to_string()
           } else {
-            format!("{atom} as {internal}")
+            let imported = crate::export_name(atom).expect("should have export_name");
+            format!("{imported} as {internal}")
           }
         })
         .collect::<Vec<String>>()
@@ -1125,7 +1126,7 @@ impl Module for ConcatenatedModule {
     // Move them off the critical path once naming is complete.
     fast_set(&mut concatenation_context.escaped_names, HashMap::default());
     fast_set(
-      &mut concatenation_context.escaped_identifiers,
+      &mut concatenation_context.source_identifiers,
       HashMap::default(),
     );
     fast_set(
@@ -1778,7 +1779,7 @@ impl Module for ConcatenatedModule {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     self.root_module_ctxt.side_effect_connection_state
@@ -2411,28 +2412,27 @@ impl ConcatenatedModule {
     };
     // Size for dot access. Quoted properties can grow the buffer as needed.
     let property_len = ids.iter().map(|id| id.len() + 1).sum::<usize>();
-    let mut reference = String::with_capacity(name.len() + property_len);
+    let capacity = name.len() + property_len;
+    let wrap = is_property_access && as_call && !call_context;
+    let mut reference = if wrap {
+      let prefix = match asi_safe {
+        Some(true) => "(0,",
+        Some(false) => ";(0,",
+        None => "/*#__PURE__*/Object(",
+      };
+      let mut result = String::with_capacity(capacity + prefix.len() + 1);
+      result.push_str(prefix);
+      result
+    } else {
+      String::with_capacity(capacity)
+    };
     reference.push_str(name);
     crate::append_property_access(&mut reference, ids);
 
-    if is_property_access && as_call && !call_context {
-      let res = if asi_safe.unwrap_or_default() {
-        format!("(0,{reference})")
-      } else if let Some(_asi_safe) = asi_safe {
-        format!(";(0,{reference})")
-      } else {
-        format!("/*#__PURE__*/Object({reference})")
-      };
-      return FinalNameResult {
-        name: res,
-        info_id: binding_info_id,
-        interop_namespace_object_used,
-        interop_namespace_object2_used,
-        interop_default_access_used,
-        deferred_namespace_object_used,
-        needed_namespace_object,
-      };
+    if wrap {
+      reference.push(')');
     }
+
     FinalNameResult {
       name: reference,
       info_id: binding_info_id,

@@ -6,9 +6,8 @@ use rspack_cacheable::{
   with::{AsCacheable, AsMap, AsOption, AsPreset, AsVec},
 };
 use rspack_collections::IdentifierIndexMap;
-use rspack_intern::Atom;
+use rspack_intern::{Atom, AtomMap};
 use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify_str_array};
-use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
   ModuleIdentifier,
@@ -53,10 +52,10 @@ pub struct ModuleReferenceOptions {
 pub struct CodeGenerationDataConcatenationScopeOutput {
   #[cacheable(with=AsOption<AsPreset>)]
   namespace_export_symbol: Option<Atom>,
-  #[cacheable(with=AsOption<AsMap<AsPreset, AsCacheable>>)]
-  export_map: Option<HashMap<Atom, String>>,
-  #[cacheable(with=AsOption<AsMap<AsPreset, AsCacheable>>)]
-  raw_export_map: Option<HashMap<Atom, String>>,
+  #[cacheable(with=AsOption<AsMap<AsPreset, AsPreset>>)]
+  export_map: Option<AtomMap<Atom>>,
+  #[cacheable(with=AsOption<AsMap<AsPreset, AsPreset>>)]
+  raw_export_map: Option<AtomMap<Atom>>,
   #[cacheable(with=AsOption<AsMap<AsCacheable, AsCacheable>>)]
   import_map: ConcatenatedImportMap,
   #[cacheable(with=AsMap<AsCacheable, AsMap<AsCacheable, AsCacheable>>)]
@@ -136,12 +135,12 @@ impl ConcatenationScope {
   /**
   export { symbol as export_name }
   */
-  pub fn register_export(&mut self, export_name: Atom, symbol: String) {
+  pub fn register_export(&mut self, export_name: Atom, symbol: Atom) {
     let export_map = self.current_module.export_map.get_or_insert_default();
     export_map.insert(export_name, symbol);
   }
 
-  pub fn register_raw_export(&mut self, export_name: Atom, symbol: String) {
+  pub fn register_raw_export(&mut self, export_name: Atom, symbol: Atom) {
     let raw_export_map = self.current_module.raw_export_map.get_or_insert_default();
     raw_export_map.insert(export_name, symbol);
   }

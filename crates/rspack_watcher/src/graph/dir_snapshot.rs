@@ -451,11 +451,13 @@ impl DirNode {
     if mode.is_initial() {
       self.scan.mark_initial_finished();
       events.push(DirEvent::DirInitialMissing { dir: self.id });
-      for entry in self.entry_subs.keys() {
-        events.push(DirEvent::EntryInitialMissing {
-          dir: self.id,
-          entry: entry.clone(),
-        });
+      if gone {
+        for entry in self.entry_subs.keys() {
+          events.push(DirEvent::EntryInitialMissing {
+            dir: self.id,
+            entry: entry.clone(),
+          });
+        }
       }
     } else if !self.removal_reported {
       self.removal_reported = true;

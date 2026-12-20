@@ -40,7 +40,7 @@ pub(crate) struct ActiveWatchBatch {
   pub(crate) batch_id: u64,
   pub(crate) start_ms: u64,
   pub(crate) deferred_close: Vec<LogicalSub>,
-  pub(crate) added_missing: Vec<LogicalPath>,
+  pub(crate) deferred_initial_missing: Vec<DirEvent>,
 }
 
 #[derive(Default)]
@@ -142,16 +142,18 @@ impl WatcherEngine {
   }
 
   pub(crate) fn flush_waiting_watch_dones(&mut self) {
+    if self.waiting_watch_dones.is_empty() || self.active_watch_batch.is_some() {
+      return;
+    }
     #[cfg(feature = "testing")]
     let wait_for_initial_scans = self.scan_scheduler.is_auto_pump();
     #[cfg(not(feature = "testing"))]
     let wait_for_initial_scans = true;
-    if self.active_watch_batch.is_some()
-      || (wait_for_initial_scans
-        && self
-          .dirs
-          .values()
-          .any(|dw| dw.scan.is_initial() && dw.scan.is_scanning()))
+    if wait_for_initial_scans
+      && self
+        .dirs
+        .values()
+        .any(|dw| dw.scan.is_initial() && dw.scan.is_scanning())
     {
       return;
     }
@@ -176,7 +178,11 @@ impl WatcherEngine {
     }
   }
 
-  pub(crate) fn has_logical_missing(&self, logical: &LogicalPath) -> bool {
+  pub(crate) fn has_exact_logical_missing(&self, logical: &LogicalPath) -> bool {
+    self.logical_missing.contains_key(logical)
+  }
+
+  pub(crate) fn has_normalized_logical_missing(&self, logical: &LogicalPath) -> bool {
     self
       .logical_missing_by_norm
       .contains_key(&logical.normalized_dir())
@@ -250,6 +256,7 @@ impl WatcherEngine {
       start_time,
       consumer,
       closed: false,
+      detached: false,
     });
 
     let (rescan_mode, attach_notice) = {
@@ -342,6 +349,7 @@ impl WatcherEngine {
       start_time,
       consumer,
       closed: false,
+      detached: false,
     });
 
     let (is_symlink_dir, exists, has_guard) = {

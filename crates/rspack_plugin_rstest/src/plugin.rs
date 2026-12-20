@@ -52,7 +52,7 @@ async fn nmf_before_resolve(&self, data: &mut ModuleFactoryCreateData) -> Result
 }
 
 #[plugin_hook(NormalModuleFactoryParser for RstestPlugin)]
-async fn nmf_parser(
+fn nmf_parser(
   &self,
   module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,

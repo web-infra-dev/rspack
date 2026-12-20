@@ -200,7 +200,7 @@ pub(crate) fn compute_scc_safe_times(
         for child in dw.directories.values() {
           if let ChildDirState::Nested { sub, .. } = child
             && let Some(sub_rec) = self.subs.get(*sub)
-            && !sub_rec.closed
+            && sub_rec.is_active()
             && self.dirs.contains_key(sub_rec.dir)
           {
             neighbors.push(sub_rec.dir);
@@ -241,7 +241,7 @@ pub(crate) fn compute_scc_safe_times(
             for child in node.directories.values() {
               if let ChildDirState::Nested { sub, .. } = child
                 && let Some(sub_rec) = self.subs.get(*sub)
-                && !sub_rec.closed
+                && sub_rec.is_active()
                 && let Some(&child_safe) = self.result.get(sub_rec.dir)
               {
                 scc_safe = scc_safe.max(child_safe);

@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
   engine::WatcherEngine,
@@ -28,6 +28,7 @@ pub(crate) fn spawn_engine_thread(
   engine_tx: WeakEngineTx,
   mut engine_rx: mpsc::UnboundedReceiver<EngineMsg>,
   resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
+  closed_tx: watch::Sender<bool>,
 ) -> std::thread::JoinHandle<()> {
   let follow_symlinks = options.follow_symlinks;
   let event_source: Box<dyn WatchEventSource> = match options.poll_interval {
@@ -62,8 +63,16 @@ pub(crate) fn spawn_engine_thread(
           resolved_tx,
         );
         let mut close_dones = Vec::new();
+        let mut pending_handlers: Option<PendingWatchHandlers> = None;
         while let Some(msg) = engine_rx.recv().await {
-          dispatch_message(msg, &mut engine, &mut executor, &mut close_dones).await;
+          dispatch_message(
+            msg,
+            &mut engine,
+            &mut executor,
+            &mut pending_handlers,
+            &mut close_dones,
+          )
+          .await;
           if engine.closed {
             engine_rx.close();
             for queued in engine.pending_control_ops.drain(..) {
@@ -84,6 +93,7 @@ pub(crate) fn spawn_engine_thread(
       // Drop runtime before notifying waiters so spawned tasks and callbacks
       // (such as IgnoredMatcher) are released once close().await resolves.
       drop(runtime);
+      let _ = closed_tx.send(true);
       for done in close_dones {
         let _ = done.send(Ok(()));
       }
@@ -109,45 +119,58 @@ fn reject_or_collect_close(
   }
 }
 
+type PendingWatchHandlers = (
+  u64,
+  Box<dyn crate::EventAggregateHandler + Send>,
+  Box<dyn crate::EventHandler + Send>,
+);
+
 async fn dispatch_message(
   msg: EngineMsg,
   engine: &mut WatcherEngine,
   executor: &mut Executor,
+  pending_handlers: &mut Option<PendingWatchHandlers>,
   close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
 ) {
   match msg {
     msg @ EngineMsg::Close { .. } => {
       engine.active_watch_batch = None;
-      handle_control_op(msg, engine, executor, close_dones).await;
+      pending_handlers.take();
+      handle_control_op(msg, engine, executor, pending_handlers, close_dones).await;
     }
     msg @ EngineMsg::Watch { .. } => {
       if engine.active_watch_batch.is_some() {
         engine.pending_control_ops.push_back(msg);
       } else {
-        handle_control_op(msg, engine, executor, close_dones).await;
+        handle_control_op(msg, engine, executor, pending_handlers, close_dones).await;
       }
     }
     EngineMsg::WatchItemReady { batch_id, item } => {
       engine.on_watch_item_ready(batch_id, item);
-      if let Err(errs) = engine.event_source.flush_plan() {
-        report_external_watch_errors(engine, errs, &mut |err| executor.report_error(err));
-      }
     }
     EngineMsg::WatchBatchDone {
       batch_id,
       ignored_demote_paths,
       done,
     } => {
-      engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
-      if let Err(errs) = engine.event_source.flush_plan() {
-        report_external_watch_errors(engine, errs, &mut |err| executor.report_error(err));
+      let events = engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
+      if let Some((pending_id, aggregate_handler, event_handler)) = pending_handlers.take() {
+        if pending_id == batch_id {
+          commit_watch_batch(engine, executor, aggregate_handler, event_handler, events).await;
+        } else {
+          *pending_handlers = Some((pending_id, aggregate_handler, event_handler));
+          engine.deferred_batch_scans = None;
+          engine.flush_waiting_watch_dones();
+        }
+      } else {
+        engine.deferred_batch_scans = None;
+        engine.flush_waiting_watch_dones();
       }
-      engine.flush_waiting_watch_dones();
       while !engine.closed
         && engine.active_watch_batch.is_none()
         && let Some(queued) = engine.pending_control_ops.pop_front()
       {
-        handle_control_op(queued, engine, executor, close_dones).await;
+        handle_control_op(queued, engine, executor, pending_handlers, close_dones).await;
       }
     }
     other => {
@@ -165,20 +188,18 @@ pub(crate) fn handle_runtime_msg(
   match msg {
     EngineMsg::WatchItemReady { batch_id, item } => {
       engine.on_watch_item_ready(batch_id, item);
-      if let Err(errs) = engine.event_source.flush_plan() {
-        report_external_watch_errors(engine, errs, on_error);
-      }
     }
     EngineMsg::WatchBatchDone {
       batch_id,
       ignored_demote_paths,
       done,
     } => {
-      engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
+      let events = engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
+      engine.emit_resolved_if_any(events);
+      engine.flush_deferred_batch_scans();
       if let Err(errs) = engine.event_source.flush_plan() {
         report_external_watch_errors(engine, errs, on_error);
       }
-      engine.flush_waiting_watch_dones();
     }
     EngineMsg::TriggerInjected { path, kind } => {
       if !engine.closed {
@@ -269,12 +290,14 @@ pub(crate) fn handle_runtime_msg(
     EngineMsg::InspectMut(inspector) => inspector(engine),
     EngineMsg::Watch { .. } | EngineMsg::Close { .. } => {}
   }
+  engine.flush_waiting_watch_dones();
 }
 
 async fn handle_control_op(
   msg: EngineMsg,
   engine: &mut WatcherEngine,
   executor: &mut Executor,
+  pending_handlers: &mut Option<PendingWatchHandlers>,
   close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
 ) {
   match msg {
@@ -295,15 +318,12 @@ async fn handle_control_op(
       event_handler,
       done,
     } => {
-      executor
-        .wait_for_execute(aggregate_handler, event_handler)
-        .await;
-      engine.start_watch_batch(files, directories, missing, start_time, done);
-      if engine.active_watch_batch.is_none() {
-        if let Err(errs) = engine.event_source.flush_plan() {
-          report_external_watch_errors(engine, errs, &mut |err| executor.report_error(err));
-        }
-        engine.flush_waiting_watch_dones();
+      executor.detach_handlers().await;
+      let events = engine.start_watch_batch(files, directories, missing, start_time, done);
+      if let Some(batch) = &engine.active_watch_batch {
+        *pending_handlers = Some((batch.batch_id, aggregate_handler, event_handler));
+      } else {
+        commit_watch_batch(engine, executor, aggregate_handler, event_handler, events).await;
       }
     }
     EngineMsg::Close { done } => {
@@ -427,7 +447,6 @@ fn handle_os_event(
         engine.enter_absent_state(dir_id, false);
       }
       flush_and_dispatch(engine, on_error);
-      engine.flush_waiting_watch_dones();
     }
     OsEvent::RescanAll => {
       let dir_ids: Vec<DirId> = engine.dirs.keys().collect();
@@ -593,7 +612,6 @@ pub(crate) fn handle_scan_completed(
       }
     } else {
       engine.event_source.on_scan_finished(dir_id);
-      engine.flush_waiting_watch_dones();
     }
     return;
   }
@@ -672,7 +690,6 @@ pub(crate) fn handle_scan_completed(
     }
   } else {
     engine.event_source.on_scan_finished(dir_id);
-    engine.flush_waiting_watch_dones();
   }
 }
 
@@ -684,19 +701,45 @@ fn flush_and_dispatch(engine: &mut WatcherEngine, on_error: &mut dyn FnMut(rspac
   }
 }
 
+async fn commit_watch_batch(
+  engine: &mut WatcherEngine,
+  executor: &mut Executor,
+  aggregate_handler: Box<dyn crate::EventAggregateHandler + Send>,
+  event_handler: Box<dyn crate::EventHandler + Send>,
+  events: Option<ResolvedEvents>,
+) {
+  if let Err(errs) = engine.event_source.flush_plan()
+    && let Some(err) = first_external_watch_error(engine, errs)
+  {
+    aggregate_handler.on_error(err);
+  }
+  executor
+    .wait_for_execute(aggregate_handler, event_handler)
+    .await;
+  engine.emit_resolved_if_any(events);
+  engine.flush_deferred_batch_scans();
+  engine.flush_waiting_watch_dones();
+}
+
+fn first_external_watch_error(
+  engine: &WatcherEngine,
+  errs: Vec<(DirId, rspack_error::Error)>,
+) -> Option<rspack_error::Error> {
+  errs.into_iter().find_map(|(dir_id, err)| {
+    engine
+      .dirs
+      .get(dir_id)
+      .is_some_and(|dw| dw.has_any_external_sub(&engine.subs))
+      .then_some(err)
+  })
+}
+
 fn report_external_watch_errors(
   engine: &WatcherEngine,
   errs: Vec<(DirId, rspack_error::Error)>,
   on_error: &mut dyn FnMut(rspack_error::Error),
 ) {
-  for (dir_id, err) in errs {
-    if engine
-      .dirs
-      .get(dir_id)
-      .is_some_and(|dw| dw.has_any_external_sub(&engine.subs))
-    {
-      on_error(err);
-      return;
-    }
+  if let Some(err) = first_external_watch_error(engine, errs) {
+    on_error(err);
   }
 }

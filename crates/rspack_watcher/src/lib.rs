@@ -153,8 +153,9 @@ pub(crate) fn spawn_current_thread_runtime(
 pub struct FsWatcher {
   paused: Arc<AtomicBool>,
   engine_tx: mpsc::UnboundedSender<EngineMsg>,
+  closed: tokio::sync::watch::Receiver<bool>,
   actor_thread: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
-  /// Shared with the executor so `getInfo()` / `peek_aggregated()` can drain synchronously.
+  /// Shared with the executor so `getInfo()` / `peek_aggregated()` / `take_aggregated()` run synchronously.
   aggregated: Aggregated,
   #[cfg(feature = "testing")]
   executor_trace: testing::ExecutorTrace,
@@ -165,6 +166,7 @@ impl FsWatcher {
   pub fn new(options: FsWatcherOptions, ignored: FsWatcherIgnored) -> Self {
     let (resolved_tx, resolved_rx) = mpsc::unbounded_channel();
     let (engine_tx, engine_rx) = mpsc::unbounded_channel();
+    let (closed_tx, closed_rx) = tokio::sync::watch::channel(false);
 
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
     let paused = Arc::new(AtomicBool::new(false));
@@ -180,11 +182,13 @@ impl FsWatcher {
       graph::messages::WeakEngineTx::new(&engine_tx),
       engine_rx,
       resolved_tx,
+      closed_tx,
     );
 
     Self {
       paused,
       engine_tx,
+      closed: closed_rx,
       actor_thread: Arc::new(std::sync::Mutex::new(Some(handle))),
       aggregated,
       #[cfg(feature = "testing")]
@@ -298,6 +302,7 @@ impl FsWatcher {
       .send(EngineMsg::Close { done: done_tx })
       .is_ok();
     let actor_thread = Arc::clone(&self.actor_thread);
+    let mut closed = self.closed.clone();
 
     Box::pin(async move {
       let result = if !submitted {
@@ -310,6 +315,7 @@ impl FsWatcher {
           )),
         }
       };
+      let _ = closed.wait_for(|&done| done).await;
       let handle = actor_thread
         .lock()
         .expect("actor thread lock poisoned")
@@ -317,10 +323,15 @@ impl FsWatcher {
       if let Some(handle) = handle
         && handle.thread().id() != std::thread::current().id()
       {
-        let _ = tokio::task::spawn_blocking(move || {
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+          let _ = rt
+            .spawn_blocking(move || {
+              let _ = handle.join();
+            })
+            .await;
+        } else {
           let _ = handle.join();
-        })
-        .await;
+        }
       }
       result
     })

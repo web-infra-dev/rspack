@@ -86,7 +86,7 @@ impl WatcherEngine {
         let Some(sub) = self.subs.get(sub_id) else {
           continue;
         };
-        if sub.closed {
+        if !sub.is_active() {
           continue;
         }
         if let SubConsumer::NestedChild { parent_dir, .. } = sub.consumer
@@ -123,7 +123,7 @@ impl WatcherEngine {
       let Some(sub) = self.subs.get(notice.sub_id).cloned() else {
         continue;
       };
-      if sub.closed {
+      if !sub.is_active() {
         continue;
       }
       match sub.consumer {
@@ -135,7 +135,7 @@ impl WatcherEngine {
           if notice.kind == ChangeKind::Unlink {
             if matches!(kind, ExternalEntryKind::Missing)
               || suppress_initial_missing
-              || self.has_logical_missing(&logical)
+              || self.has_exact_logical_missing(&logical)
             {
               continue;
             }
@@ -153,7 +153,7 @@ impl WatcherEngine {
           suppress_initial_missing,
         } => {
           if notice.kind == ChangeKind::UnlinkDir {
-            if suppress_initial_missing || self.has_logical_missing(&logical) {
+            if suppress_initial_missing || self.has_normalized_logical_missing(&logical) {
               continue;
             }
             let p = logical.into_interned();
@@ -188,15 +188,14 @@ impl WatcherEngine {
       }
     }
 
-    let mut deferred_initial_missing = Vec::new();
     while let Some(ev) = self.dispatch_queue.pop_front() {
-      if self.active_watch_batch.is_some()
+      if let Some(batch) = self.active_watch_batch.as_mut()
         && matches!(
           ev,
           DirEvent::EntryInitialMissing { .. } | DirEvent::DirInitialMissing { .. }
         )
       {
-        deferred_initial_missing.push(ev);
+        batch.deferred_initial_missing.push(ev);
         continue;
       }
       match ev {
@@ -221,7 +220,7 @@ impl WatcherEngine {
             let Some(sub) = self.subs.get(sub_id).cloned() else {
               continue;
             };
-            if sub.closed || (initial && mtime < sub.start_time) {
+            if !sub.is_active() || (initial && mtime < sub.start_time) {
               continue;
             }
             match sub.consumer {
@@ -304,7 +303,7 @@ impl WatcherEngine {
             let Some(sub) = self.subs.get(sub_id).cloned() else {
               continue;
             };
-            if sub.closed {
+            if !sub.is_active() {
               continue;
             }
             match sub.consumer {
@@ -367,7 +366,7 @@ impl WatcherEngine {
             let Some(sub) = self.subs.get(sub_id).cloned() else {
               continue;
             };
-            if sub.closed || self.dirs[dir].scan.initial_finished_at() < sub.start_time {
+            if !sub.is_active() || self.dirs[dir].scan.initial_finished_at() < sub.start_time {
               continue;
             }
             if let SubConsumer::ExternalEntry {
@@ -378,7 +377,7 @@ impl WatcherEngine {
             {
               if matches!(ek, ExternalEntryKind::Missing)
                 || suppress_initial_missing
-                || self.has_logical_missing(&logical)
+                || self.has_exact_logical_missing(&logical)
               {
                 continue;
               }
@@ -438,7 +437,7 @@ impl WatcherEngine {
                     if let Some(slot) = self.logical_missing.get(cand)
                       && slot
                         .target_sub
-                        .is_some_and(|sid| self.subs.get(sid).is_some_and(|s| !s.closed))
+                        .is_some_and(|sid| self.subs.get(sid).is_some_and(|s| s.is_active()))
                     {
                       dependencies.push(cand.as_interned().clone(), FsEventKind::Change);
                       raw.push(cur_item.clone(), FsEventKind::Change);
@@ -451,7 +450,7 @@ impl WatcherEngine {
               let Some(sub) = self.subs.get(sub_id).cloned() else {
                 continue;
               };
-              if sub.closed || (cur_initial && safe_time < sub.start_time) {
+              if !sub.is_active() || (cur_initial && safe_time < sub.start_time) {
                 continue;
               }
               match sub.consumer {
@@ -508,13 +507,12 @@ impl WatcherEngine {
           if is_initial && exists {
             continue;
           }
-          let mut has_existing_ancestor_context = false;
           if !is_initial {
             for &sub_id in &self_subs {
               let Some(sub) = self.subs.get(sub_id) else {
                 continue;
               };
-              if sub.closed {
+              if !sub.is_active() {
                 continue;
               }
               if let SubConsumer::NestedChild {
@@ -524,9 +522,6 @@ impl WatcherEngine {
               } = &sub.consumer
                 && self.dirs.get(*parent_dir).is_some_and(|p| p.exists)
               {
-                if self.has_existing_ancestor_external_dir(*parent_dir) {
-                  has_existing_ancestor_context = true;
-                }
                 self.dispatch_queue.push_back(DirEvent::DirChanged {
                   dir: *parent_dir,
                   item: entry_path.clone(),
@@ -536,28 +531,13 @@ impl WatcherEngine {
                 });
               }
             }
-            if !has_existing_ancestor_context {
-              let dir_path = self.dirs[dir].path.clone();
-              for ancestor in dir_path.ancestors().skip(1) {
-                let ancestor_norm = normalize_dir_path(&InternedPath::from(ancestor));
-                if let Some(&ancestor_id) = self.dir_by_path.get(&ancestor_norm)
-                  && let Some(ancestor_dw) = self.dirs.get(ancestor_id)
-                  && ancestor_dw.exists
-                  && ancestor_dw.nested_watching
-                  && ancestor_dw.has_external_sub(&self.subs)
-                {
-                  has_existing_ancestor_context = true;
-                  break;
-                }
-              }
-            }
           }
           let mut emitted_initial_missing = false;
           for sub_id in self_subs {
             let Some(sub) = self.subs.get(sub_id).cloned() else {
               continue;
             };
-            if sub.closed {
+            if !sub.is_active() {
               continue;
             }
             if is_initial && finished_at < sub.start_time {
@@ -568,10 +548,9 @@ impl WatcherEngine {
               suppress_initial_missing,
             } = sub.consumer
             {
-              if is_initial && (suppress_initial_missing || self.has_logical_missing(&logical)) {
-                continue;
-              }
-              if has_existing_ancestor_context {
+              if is_initial
+                && (suppress_initial_missing || self.has_normalized_logical_missing(&logical))
+              {
                 continue;
               }
               if is_initial {
@@ -613,7 +592,6 @@ impl WatcherEngine {
         }
       }
     }
-    self.dispatch_queue.extend(deferred_initial_missing);
 
     for (dir, entry) in back_on_disk {
       self.request_live_entry_stat(dir, entry, true);
