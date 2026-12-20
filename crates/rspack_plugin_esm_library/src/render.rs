@@ -587,15 +587,11 @@ var {} = {{}};
           if i > 0 {
             stmt.push_str(", ");
           }
-          let imported_name = export_name(imported_sym).expect("should have export_name");
-          if imported_sym == local {
-            stmt.push_str(&imported_name);
-          } else {
-            let local_name = export_name(local).expect("should have export_name");
-            stmt.push_str(&imported_name);
+          if imported_sym != local {
+            stmt.push_str(&export_name(imported_sym).expect("should have export_name"));
             stmt.push_str(" as ");
-            stmt.push_str(&local_name);
           }
+          stmt.push_str(local);
         }
         stmt.push_str(" } from \"__RSPACK_ESM_CHUNK_");
         stmt.push_str(chunk.expect_id().as_str());
@@ -747,17 +743,10 @@ var {} = {{}};
         // A default specifier preserves live bindings. Default expressions already
         // have a synthesized local that captures their value during evaluation.
         if raw_symbol == exported_name {
-          export_specifiers.insert(Cow::Owned(
-            export_name(raw_symbol)
-              .expect("should have export_name")
-              .into_owned(),
-          ));
+          export_specifiers.insert(Cow::Borrowed(raw_symbol.as_str()));
         } else {
-          let raw_symbol_name = export_name(raw_symbol).expect("should have export_name");
           let exported_name_str = export_name(exported_name).expect("should have export_name");
-          export_specifiers.insert(Cow::Owned(format!(
-            "{raw_symbol_name} as {exported_name_str}"
-          )));
+          export_specifiers.insert(Cow::Owned(format!("{raw_symbol} as {exported_name_str}")));
         }
       }
     }
