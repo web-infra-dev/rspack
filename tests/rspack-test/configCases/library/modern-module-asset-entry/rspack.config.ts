@@ -49,10 +49,10 @@ export default defineConfig({
                 jsContent,
               );
             assert(preseveImport);
-            const hasExports = /export\sdefault\simg_namespaceObject/.test(
+            assert.match(
               jsContent,
+              /export\s*\{\s*img_namespaceObject as default\s*\}/,
             );
-            assert(hasExports);
           });
         });
       }

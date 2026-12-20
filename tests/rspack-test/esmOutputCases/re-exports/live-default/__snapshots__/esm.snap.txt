@@ -1,19 +1,24 @@
 ```mjs title=main.mjs
-// ./index.js
+// ./counter.js
 let count = 0;
-
+/* export default */ const counter = (count);
 function increment() {
   count++;
 }
+
+// ./index.js
+
 
 it("should keep a mutable default export live", async () => {
   const mod = await import(/* webpackIgnore: true */ "./main.mjs");
 
   expect(mod.default).toBe(0);
+  expect(mod.initial).toBe(0);
   mod.increment();
   expect(mod.default).toBe(1);
+  expect(mod.initial).toBe(0);
 });
 
-export { count as default, increment };
+export { count as default, counter as initial, increment };
 
 ```
