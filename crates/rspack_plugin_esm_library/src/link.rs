@@ -2167,8 +2167,8 @@ var {} = {{}};
                   && info.interop_default_access_name.as_ref() != Some(&symbol_binding.symbol);
                 // A lowered default expression and a hoisted anonymous function can
                 // both use DEFAULT_EXPORT. Only the expression loses its TDZ with var.
-                let lowered_expression = name == "default"
-                  && !compilation.options.output.environment.supports_const()
+                // The same local may be requested again through a different alias.
+                let lowered_expression = !compilation.options.output.environment.supports_const()
                   && info.get_internal_name(rspack_core::DEFAULT_EXPORT)
                     == Some(&symbol_binding.symbol)
                   && module_graph

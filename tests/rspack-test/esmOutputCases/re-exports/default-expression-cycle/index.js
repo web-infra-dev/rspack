@@ -1,15 +1,13 @@
-import { early } from "peer";
-
-var value = 41;
-export { value };
-export default value + 1;
-value++;
+import { early } from "./source.js";
+export { value, default } from "./source.js";
 
 it("should preserve the temporal dead zone of a default expression", async () => {
   expect(early).toEqual(["ReferenceError", undefined]);
   const mod = await import(/* webpackIgnore: true */ "./main.mjs");
   expect(mod.default).toBe(42);
   expect(mod.value).toBe(42);
+  const alias = await import(/* webpackIgnore: true */ "./alias.mjs");
+  expect(alias.initial).toBe(42);
 });
 
 it("should preserve the temporal dead zone when the value is inlined", async () => {

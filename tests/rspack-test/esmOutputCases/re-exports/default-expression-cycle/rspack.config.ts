@@ -3,6 +3,7 @@ import { defineConfig } from '@rspack/cli';
 export default defineConfig({
   entry: {
     main: './index.js',
+    alias: './alias.js',
     peer: './peer.js',
     inline: './inline.js',
     property: './property.js',
@@ -14,6 +15,13 @@ export default defineConfig({
     peer: 'module ./peer.mjs',
     entry: 'module ./main.mjs',
     self: 'module ./inline.mjs',
+  },
+  optimization: {
+    splitChunks: {
+      cacheGroups: {
+        source: { test: /source\.js$/, name: 'source', enforce: true },
+      },
+    },
   },
   output: { environment: { const: false } },
 });
