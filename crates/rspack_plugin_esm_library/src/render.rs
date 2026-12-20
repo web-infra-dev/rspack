@@ -388,6 +388,12 @@ var {} = {{}};
 
     let mut already_required = IdentifierIndexSet::default();
 
+    let is_default_export = |local: &Atom| {
+      chunk_link
+        .exports()
+        .get(local)
+        .is_some_and(|names| names.iter().any(|name| name == "default"))
+    };
     let mut default_expression = None;
     for m in &chunk_link.hoisted_modules {
       let info = concatenated_modules_map
@@ -398,10 +404,7 @@ var {} = {{}};
       // Anonymous function declarations also use DEFAULT_EXPORT and must stay hoisted.
       if !compilation.options.output.environment.supports_const()
         && let Some(local) = info.get_internal_name(DEFAULT_EXPORT)
-        && chunk_link
-          .exports()
-          .get(local)
-          .is_some_and(|names| names.iter().any(|name| name == "default"))
+        && is_default_export(local)
         && module_graph.module_by_identifier(m).is_some_and(|module| {
           module.get_dependencies().iter().any(|dep| {
             dep
@@ -512,6 +515,12 @@ var {} = {{}};
         && is_css_only_module(module.as_ref(), module_graph)
       {
         continue;
+      }
+      // The interop getter captures a value in a generated var as well.
+      if let Some(local) = &required_info.default_exported
+        && is_default_export(local)
+      {
+        default_expression = Some(local);
       }
       if already_required.insert(*m) {
         runtime_requirements.insert(RuntimeGlobals::REQUIRE);
@@ -754,6 +763,9 @@ var {} = {{}};
     let mut exports = chunk_link.exports().iter().collect::<Vec<_>>();
     exports.sort_by(|a, b| a.0.cmp(b.0));
     for (name, value) in &chunk_link.decl_before_exports {
+      if is_default_export(name) {
+        default_expression = Some(name);
+      }
       final_source.add(RawStringSource::from(format!("var {name} = {value};\n")));
     }
 
@@ -761,13 +773,10 @@ var {} = {{}};
       let mut exports = exports.iter().collect::<Vec<_>>();
       exports.sort_unstable();
       for exported_name in exports {
-        // Linker-generated temporaries (including inlined values) also use var.
-        if exported_name == "default"
-          && (default_expression == Some(raw_symbol)
-            || chunk_link.decl_before_exports.contains_key(raw_symbol))
-        {
-          default_expression = Some(raw_symbol);
-        } else if raw_symbol == exported_name {
+        if exported_name == "default" && default_expression == Some(raw_symbol) {
+          continue;
+        }
+        if raw_symbol == exported_name {
           export_specifiers.insert(Cow::Borrowed(raw_symbol.as_str()));
         } else {
           let exported_name_str = export_name(exported_name).expect("should have export_name");

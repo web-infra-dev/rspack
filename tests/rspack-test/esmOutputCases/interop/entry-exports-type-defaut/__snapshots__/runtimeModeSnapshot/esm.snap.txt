@@ -21,7 +21,8 @@ var cjs_default = /*#__PURE__*/compatGetDefaultExport(cjs);
 var cjs_default_0 = cjs_default();
 var value = cjs.value;
 
-export { cjs_default_0 as default, value };
+export { value };
+export default cjs_default_0;
 
 ```
 

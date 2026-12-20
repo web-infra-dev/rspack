@@ -22,7 +22,8 @@ var cjs_default = /*#__PURE__*/__webpack_require__.n(cjs);
 var cjs_default_0 = cjs_default();
 var value = cjs.value;
 
-export { cjs_default_0 as default, value };
+export { value };
+export default cjs_default_0;
 
 ```
 
