@@ -106,10 +106,12 @@ pub enum StyleConfig {
   None,
 }
 
+type TransformFn = dyn Sync + Send + Fn(&str) -> Option<String>;
+
 #[derive(Deserialize)]
 pub enum CustomTransform {
   #[serde(skip)]
-  Fn(Box<dyn Sync + Send + Fn(String) -> Option<String>>),
+  Fn(Box<TransformFn>),
   Tpl(String),
 }
 
@@ -264,12 +266,12 @@ impl ImportPlugin<'_> {
 
     let path = if let Some(transform) = &config.custom_name {
       match transform {
-        CustomTransform::Fn(f) => Ok(f(name.to_owned())),
+        CustomTransform::Fn(f) => Ok(f(name)),
         CustomTransform::Tpl(_) => self
           .renderer
           .render(
             format!("{}{}", config.library_name, CUSTOM_JS).as_str(),
-            &render_context(name.to_owned()),
+            &render_context(name),
           )
           .map(Some),
       }
@@ -300,12 +302,12 @@ impl ImportPlugin<'_> {
       None
     } else if let Some(custom) = &config.custom_style_name {
       match custom {
-        CustomTransform::Fn(f) => f(name.to_owned()),
+        CustomTransform::Fn(f) => f(name),
         CustomTransform::Tpl(_) => self
           .renderer
           .render(
             &format!("{}{}", config.library_name, CUSTOM_STYLE_NAME),
-            &render_context(name.to_owned()),
+            &render_context(name),
           )
           .map_or_else(
             |err| {
@@ -327,12 +329,12 @@ impl ImportPlugin<'_> {
           config.library_name, lib, transformed_name
         )),
         StyleConfig::Custom(custom) => match custom {
-          CustomTransform::Fn(f) => f(js_source.clone()),
+          CustomTransform::Fn(f) => f(&js_source),
           CustomTransform::Tpl(_) => self
             .renderer
             .render(
               &format!("{}{}", config.library_name, CUSTOM_STYLE),
-              &render_context(js_source.clone()),
+              &render_context(&js_source),
             )
             .map_or_else(
               |err| {
@@ -506,7 +508,7 @@ impl VisitMut for ImportPlugin<'_> {
   }
 }
 
-fn render_context(s: String) -> HashMap<&'static str, String> {
+fn render_context(s: &str) -> HashMap<&'static str, &str> {
   let mut ctx = HashMap::default();
   ctx.insert("member", s);
   ctx
