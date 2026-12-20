@@ -6,9 +6,9 @@ use super::{DirAttachOutcome, FileAttachOutcome, WatcherManager};
 use crate::{
   EventBatch,
   directory_watcher::{DirectoryWatcher, NestedAttachPlan, WatcherSubKind},
-  paths::{LogicalPath, TargetRef, normalize_dir_path, os_dir_path, owner_path},
+  paths::{LogicalPath, TargetRef, normalize_dir_path, owner_path},
   scan::ScanMode,
-  time::{disk_mtime, probe_directory},
+  time::disk_mtime,
 };
 
 struct WarmDirAttach {
@@ -82,15 +82,15 @@ impl WatcherManager {
     })
   }
 
-  pub(crate) fn attach_directory(
+  pub(crate) fn attach_directory_with_probe(
     &self,
     target_dir: TargetRef<'_>,
     logical_dir: &LogicalPath,
     start_time: u64,
+    probed: (bool, bool, Option<SystemTime>),
   ) -> DirAttachOutcome {
     let norm_target = target_dir.normalized_dir();
-    let os_path = os_dir_path(norm_target.as_interned());
-    let (is_dir, is_symlink, dir_mtime) = probe_directory(&os_path);
+    let (is_dir, is_symlink, dir_mtime) = probed;
     let parent_has_missing =
       self.parent_has_missing_sub_for_logical(norm_target.as_ref(), logical_dir);
     let norm = norm_target.into_interned();

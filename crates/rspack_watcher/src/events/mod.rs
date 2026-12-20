@@ -6,22 +6,24 @@ mod remove;
 use std::sync::Arc;
 
 use associations::{PresentPathKind, UniqueEvents, collect_present_associations};
-use present::{PresentEntry, PresentUpdate, update_present_entry};
-use recover::{
-  RecoveryAccumulator, recover_absent_explicit_dirs, recover_reappeared_subtrees,
-  recover_unreadable_directories, scan_new_subdir,
+pub(crate) use present::PresentEntry;
+use present::{PresentUpdate, update_present_entry};
+pub(crate) use recover::{
+  ProbedAbsentDir, ReappearedSubtreePlan, RecoveryAccumulator, collect_absent_explicit_candidates,
+  collect_unreadable_recovery_dirs, plan_reappeared_subtrees, probe_absent_candidates,
+  reattach_absent_explicit_dirs, recover_replaced_files,
 };
 use remove::{RemoveOptions, handle_remove_event};
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 
 use crate::{
-  FsEvent, FsEventKind, ResolvedEvents,
+  FsEventKind, ResolvedEvents,
   analyzer::Analyzer,
   event_source::SharedEventSource,
   link_resolver::FileLink,
-  paths::{LogicalPath, normalize_dir_path, os_dir_path, owner_path},
-  scan::pipeline::{EntryStatOutcome, EntryStatRequest, stat_entry},
+  paths::{LogicalPath, normalize_dir_path, owner_path},
+  scan::pipeline::{EntryStatOutcome, EntryStatRequest},
   time::{FileRecord, ReportedBaseline},
   watcher_manager::WatcherManager,
 };
@@ -34,10 +36,21 @@ pub(crate) enum EventOrigin {
   Scan,
 }
 
-pub(super) struct EventTarget<'a> {
-  pub(super) path: &'a InternedPath,
-  pub(super) norm: InternedPath,
-  pub(super) owner: Option<InternedPath>,
+impl EventOrigin {
+  pub(crate) fn appeared(self, kind: FsEventKind) -> bool {
+    matches!(self, Self::Disk { appeared: true })
+      || (matches!(self, Self::Injected) && kind == FsEventKind::Create)
+  }
+
+  pub(crate) fn explicit_remove(self, kind: FsEventKind) -> bool {
+    kind == FsEventKind::Remove && !matches!(self, Self::Disk { .. })
+  }
+}
+
+struct EventTarget<'a> {
+  path: &'a InternedPath,
+  norm: InternedPath,
+  owner: Option<InternedPath>,
 }
 
 impl<'a> EventTarget<'a> {
@@ -50,8 +63,10 @@ impl<'a> EventTarget<'a> {
   }
 }
 
-enum ClassifiedEvent {
-  Remove,
+pub(crate) enum ClassifiedEvent {
+  Remove {
+    missing_ancestors: Vec<InternedPath>,
+  },
   Present {
     kind: FsEventKind,
     replaced_on_disk: bool,
@@ -60,128 +75,77 @@ enum ClassifiedEvent {
   },
 }
 
-/// Processes a single file system event directly against `WatcherManager`'s
-/// `DirectoryWatcher` graph.
-///
-/// Hot-path guarantee: on live file edits (`lstat` succeeds), performs ZERO
-/// ancestor `lstat` calls and updates only the direct owning `DirectoryWatcher`
-/// plus in-memory parent context links.
-#[inline(never)]
-pub(crate) async fn process_watch_event(
-  manager: &Arc<WatcherManager>,
-  analyzer: &impl Analyzer,
-  event: &FsEvent,
-  origin: EventOrigin,
-  event_source: Option<&SharedEventSource>,
-  retargeted_links: &[LogicalPath],
-) -> Option<ResolvedEvents> {
-  let path = &event.path;
-  let kind = event.kind;
-  if !matches!(origin, EventOrigin::Scan) && manager.is_ignored_path(path.as_ref()).await {
-    // An exact directory ignore can still allow explicit files inside it.
-    let EventOrigin::Disk { appeared } = origin else {
-      return None;
-    };
-    if !manager.follow_symlinks
-      || (!appeared && kind != FsEventKind::Remove)
-      || !manager
-        .get(path)
-        .is_some_and(|dw| dw.entry_subscribers().aliased_files().next().is_some())
-    {
-      return None;
-    }
-    let target = EventTarget::new(path);
-    if kind == FsEventKind::Remove {
-      invalidate_removed_directory(&target, event_source);
-    }
-    if !os_dir_path(path).is_dir() {
-      return remove::remove_ignored_file_parent(manager, &target);
-    }
-    let mut recovery = RecoveryAccumulator::default();
-    recover_reappeared_subtrees(
-      manager,
-      &target.norm,
-      false,
-      kind == FsEventKind::Remove,
-      event_source,
-      &mut recovery,
-    )
-    .await;
-    return (!recovery.dependencies.is_empty()).then(|| ResolvedEvents {
-      dependencies: recovery.dependencies,
-      raw: Vec::new(),
-      recovered: recovery.recovered.into_vec(),
-      context_removal: None,
-    });
-  }
-
-  let primary = process_accepted_event(
-    manager,
-    analyzer,
-    path,
-    kind,
-    origin,
-    event_source,
-    retargeted_links,
-  )
-  .await;
-  if !manager.follow_symlinks {
-    return primary;
-  }
-
-  match origin {
-    EventOrigin::Disk { .. } => {
-      let aliases = manager.links.aliases(path);
-      if aliases.is_empty() {
-        return primary;
-      }
-      let mtime = match os_dir_path(path).metadata() {
-        Ok(meta) => {
-          let Some(time) = crate::time::metadata_mtime(&meta) else {
-            return primary;
-          };
-          Some(time)
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return primary,
-      };
-      let mut linked = Vec::new();
-      for alias in aliases {
-        if !manager.is_ignored_path(alias.as_path()).await
-          && let Some(events) = process_accepted_event(
-            manager,
-            analyzer,
-            &alias,
-            FsEventKind::Change,
-            EventOrigin::Linked(mtime),
-            event_source,
-            &[],
-          )
-          .await
-        {
-          linked.push(events);
-        }
-      }
-      merge_resolved(primary.into_iter().chain(linked))
-    }
-    EventOrigin::Injected => {
-      // Virtual files can be absent even when a parent resolves through a link.
-      let resolved = crate::link_resolver::LinkResolver::default().resolve(path);
-      let physical = &resolved[0];
-      if physical == path || manager.is_ignored_path(physical.as_ref()).await {
-        return primary;
-      }
-      analyzer.invalidate_path(physical);
-      let physical_events =
-        process_accepted_event(manager, analyzer, physical, kind, origin, event_source, &[]).await;
-      merge_resolved(primary.into_iter().chain(physical_events))
-    }
-    EventOrigin::Scan | EventOrigin::Linked(_) => primary,
-  }
+pub(crate) struct PresentStepReady {
+  pub(crate) needs_new_subdir_scan: bool,
+  pub(crate) reappeared_dir: bool,
+  pub(crate) effective_dir: bool,
+  pub(crate) is_symlink: bool,
+  pub(crate) effective_kind: FsEventKind,
+  pub(crate) check_unreadable: bool,
+  pub(crate) replaced_on_disk: bool,
+  pub(crate) now: u64,
 }
 
-// A target and its context aliases can report the same explicit file subscription.
-fn merge_resolved(mut batches: impl Iterator<Item = ResolvedEvents>) -> Option<ResolvedEvents> {
+pub(crate) fn is_ignored_file_parent_candidate(
+  manager: &WatcherManager,
+  path: &InternedPath,
+  kind: FsEventKind,
+  appeared: bool,
+) -> bool {
+  manager.follow_symlinks
+    && (appeared || kind == FsEventKind::Remove)
+    && manager
+      .get(path)
+      .is_some_and(|dw| dw.entry_subscribers().aliased_files().next().is_some())
+}
+
+pub(crate) fn apply_ignored_file_parent_remove(
+  manager: &WatcherManager,
+  path: &InternedPath,
+  kind: FsEventKind,
+  event_source: Option<&SharedEventSource>,
+) -> Option<ResolvedEvents> {
+  let target = EventTarget::new(path);
+  if kind == FsEventKind::Remove {
+    invalidate_removed_directory(&target, event_source);
+  }
+  remove::remove_ignored_file_parent(manager, &target)
+}
+
+pub(crate) fn plan_ignored_file_parent_recovery(
+  manager: &WatcherManager,
+  path: &InternedPath,
+  kind: FsEventKind,
+  event_source: Option<&SharedEventSource>,
+) -> ReappearedSubtreePlan {
+  let target = EventTarget::new(path);
+  if kind == FsEventKind::Remove {
+    invalidate_removed_directory(&target, event_source);
+  }
+  plan_reappeared_subtrees(
+    manager,
+    &target.norm,
+    false,
+    kind == FsEventKind::Remove,
+    event_source,
+  )
+}
+
+pub(crate) fn finish_ignored_file_parent_recovery(
+  recovery: RecoveryAccumulator,
+) -> Option<ResolvedEvents> {
+  (!recovery.dependencies.is_empty()).then(|| ResolvedEvents {
+    dependencies: recovery.dependencies,
+    raw: Vec::new(),
+    recovered: recovery.recovered.into_vec(),
+    context_removal: None,
+  })
+}
+
+/// A target and its context aliases can report the same explicit file subscription.
+pub(crate) fn merge_resolved(
+  mut batches: impl Iterator<Item = ResolvedEvents>,
+) -> Option<ResolvedEvents> {
   let first = batches.next()?;
   let Some(second) = batches.next() else {
     return Some(first);
@@ -216,73 +180,144 @@ fn invalidate_removed_directory(
   }
 }
 
-async fn process_accepted_event(
-  manager: &Arc<WatcherManager>,
-  analyzer: &impl Analyzer,
+/// Watch the parent before `lstat` so a concurrent recreation either shows up
+/// as a replacement or queues a new event on the parent.
+pub(crate) fn maybe_invalidate_removed_dir_before_stat(
+  manager: &WatcherManager,
   path: &InternedPath,
   kind: FsEventKind,
   origin: EventOrigin,
   event_source: Option<&SharedEventSource>,
-  retargeted_links: &[LogicalPath],
-) -> Option<ResolvedEvents> {
-  let appeared = matches!(origin, EventOrigin::Disk { appeared: true })
-    || (matches!(origin, EventOrigin::Injected) && kind == FsEventKind::Create);
-  let target = EventTarget::new(path);
-  if matches!(origin, EventOrigin::Disk { .. }) && !is_relevant_disk_event(manager, &target) {
-    return None;
-  }
-
-  // Watch the parent before lstat so a concurrent recreation either shows up
-  // as a replacement below or queues a new event on the parent.
+) {
   if kind == FsEventKind::Remove
     && matches!(origin, EventOrigin::Disk { .. })
     && manager.follow_symlinks
-    && manager.directories.get(&target.norm).is_some_and(|dw| {
+  {
+    let target = EventTarget::new(path);
+    if manager.directories.get(&target.norm).is_some_and(|dw| {
       dw.logical_directories()
         .iter()
         .any(|logical| logical.normalized_dir() != target.norm)
         || dw.entry_subscribers().aliased_files().next().is_some()
-    })
-  {
-    invalidate_removed_directory(&target, event_source);
-  }
-
-  let explicit_remove = kind == FsEventKind::Remove && !matches!(origin, EventOrigin::Disk { .. });
-  let initial_missing = explicit_remove && matches!(origin, EventOrigin::Scan);
-  let classified = classify_event(manager, &target, kind, origin, initial_missing).await?;
-  let now = current_time();
-
-  let (effective_kind, replaced_on_disk, entry, file_link) = match classified {
-    ClassifiedEvent::Remove => {
-      if matches!(origin, EventOrigin::Scan)
-        && kind != FsEventKind::Remove
-        && manager.is_ignored_path(target.path.as_ref()).await
-      {
-        return None;
-      }
-      return handle_remove_event(
-        manager,
-        analyzer,
-        &target,
-        retargeted_links,
-        RemoveOptions {
-          initial_missing,
-          is_scan: matches!(origin, EventOrigin::Scan),
-          is_disk: matches!(origin, EventOrigin::Disk { .. }),
-          now,
-        },
-      );
+    }) {
+      invalidate_removed_directory(&target, event_source);
     }
-    ClassifiedEvent::Present {
-      kind,
-      replaced_on_disk,
-      entry,
+  }
+}
+
+pub(crate) fn build_entry_stat_request(
+  manager: &WatcherManager,
+  path: &InternedPath,
+  origin: EventOrigin,
+) -> EntryStatRequest {
+  let owner = owner_path(path);
+  let (is_watched_entry, resolve_context_file_link) = owner
+    .as_ref()
+    .and_then(|owner_dir| manager.directories.get(owner_dir))
+    .map_or((false, false), |dw| {
+      (
+        dw.entry_subscribers().has_file_or_missing(path),
+        manager.follow_symlinks
+          && !matches!(origin, EventOrigin::Scan | EventOrigin::Linked(_))
+          && dw.nested_watching,
+      )
+    });
+  EntryStatRequest {
+    dir_path: owner,
+    entry_path: path.clone(),
+    is_watched_entry,
+    follow_symlinks: manager.follow_symlinks,
+    resolve_context_file_link,
+  }
+}
+
+pub(crate) fn classify_stat_outcome(
+  manager: &WatcherManager,
+  path: &InternedPath,
+  kind: FsEventKind,
+  _origin: EventOrigin,
+  initial_missing: bool,
+  outcome: EntryStatOutcome,
+) -> Option<ClassifiedEvent> {
+  let target = EventTarget::new(path);
+  match outcome {
+    EntryStatOutcome::Aborted => None,
+    EntryStatOutcome::Missing { missing_ancestors } => {
+      Some(ClassifiedEvent::Remove { missing_ancestors })
+    }
+    EntryStatOutcome::Present {
+      is_dir,
+      is_symlink,
+      effective_dir,
+      mtime,
+      birthtime,
       file_link,
     } => {
-      manager.clear_swept_absent_ancestors(&target.norm);
-      (kind, replaced_on_disk, entry, file_link)
+      let dangling_explicit_dir = initial_missing
+        && is_symlink
+        && !effective_dir
+        && manager
+          .directories
+          .get(&target.norm)
+          .is_some_and(|dw| dw.has_explicit_directory_sub());
+      if dangling_explicit_dir {
+        return Some(ClassifiedEvent::Remove {
+          missing_ancestors: Vec::new(),
+        });
+      }
+      let replaced_on_disk = kind == FsEventKind::Remove;
+      let effective_kind = if replaced_on_disk {
+        FsEventKind::Change
+      } else {
+        kind
+      };
+      Some(ClassifiedEvent::Present {
+        kind: effective_kind,
+        replaced_on_disk,
+        entry: PresentEntry::new(is_dir, is_symlink, effective_dir, mtime, birthtime),
+        file_link,
+      })
     }
-  };
+  }
+}
+
+pub(crate) fn apply_remove_classified(
+  manager: &Arc<WatcherManager>,
+  analyzer: &impl Analyzer,
+  path: &InternedPath,
+  origin: EventOrigin,
+  initial_missing: bool,
+  missing_ancestors: &[InternedPath],
+  retargeted_links: &[LogicalPath],
+) -> Option<ResolvedEvents> {
+  let target = EventTarget::new(path);
+  let now = current_time();
+  handle_remove_event(
+    manager,
+    analyzer,
+    &target,
+    missing_ancestors,
+    retargeted_links,
+    RemoveOptions {
+      initial_missing,
+      is_scan: matches!(origin, EventOrigin::Scan),
+      is_disk: matches!(origin, EventOrigin::Disk { .. }),
+      now,
+    },
+  )
+}
+
+pub(crate) fn apply_present_before_refresh(
+  manager: &WatcherManager,
+  path: &InternedPath,
+  origin: EventOrigin,
+  explicit_remove: bool,
+  entry_is_symlink: bool,
+  file_link: Option<FileLink>,
+  event_source: Option<&SharedEventSource>,
+) {
+  let target = EventTarget::new(path);
+  manager.clear_swept_absent_ancestors(&target.norm);
 
   if manager.follow_symlinks
     && !matches!(origin, EventOrigin::Scan | EventOrigin::Linked(_))
@@ -290,7 +325,7 @@ async fn process_accepted_event(
     && manager
       .directories
       .get(owner)
-      .is_some_and(|dw| dw.nested_watching && (entry.is_symlink || dw.links.is_some()))
+      .is_some_and(|dw| dw.nested_watching && (entry_is_symlink || dw.links.is_some()))
   {
     let parent = manager.directories.get_mut(owner).and_then(|mut dw| {
       if !dw.nested_watching {
@@ -300,7 +335,7 @@ async fn process_accepted_event(
         .as_ref()
         .and_then(FileLink::watched_target)
         .and_then(owner_path);
-      dw.update_link(&manager.links, path, entry.is_symlink, file_link);
+      dw.update_link(&manager.links, path, entry_is_symlink, file_link);
       parent
     });
     if let (Some(event_source), Some(dir)) = (event_source, parent) {
@@ -313,67 +348,81 @@ async fn process_accepted_event(
   if explicit_remove {
     clear_replaced_entry(manager, &target, matches!(origin, EventOrigin::Scan));
   }
+}
 
-  let retargeted = if (entry.is_symlink || appeared || replaced_on_disk)
+pub(crate) fn needs_file_link_refresh(
+  manager: &WatcherManager,
+  path: &InternedPath,
+  entry_is_symlink: bool,
+  appeared: bool,
+  replaced_on_disk: bool,
+  origin: EventOrigin,
+) -> bool {
+  let target = EventTarget::new(path);
+  manager.follow_symlinks
+    && (entry_is_symlink || appeared || replaced_on_disk)
     && matches!(origin, EventOrigin::Disk { .. } | EventOrigin::Injected)
-    && let Some(owner) = &manager.file_link_owner
-    && let Some(dir) = &target.owner
-    && (manager
-      .get(dir)
-      .is_some_and(|dw| dw.entry_subscribers().has_explicit_file(path))
-      || manager.directories.contains_key(&target.norm)
-      || manager.has_descendant_dw(&target.norm))
-  {
-    let (done, result) = tokio::sync::oneshot::channel();
-    let op = crate::actor::ActorMsg::RefreshFileLink {
-      path: path.clone(),
-      is_symlink: entry.is_symlink,
-      done,
-    };
-    owner.send(op) && result.await == Ok(true)
-  } else {
-    false
-  };
-  let needs_new_subdir_scan = match update_present_entry(manager, &target, &entry, origin, appeared)
+    && target.owner.as_ref().is_some_and(|dir| {
+      manager
+        .get(dir)
+        .is_some_and(|dw| dw.entry_subscribers().has_explicit_file(path))
+        || manager.directories.contains_key(&target.norm)
+        || manager.has_descendant_dw(&target.norm)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_present_after_refresh(
+  manager: &Arc<WatcherManager>,
+  path: &InternedPath,
+  entry: &PresentEntry,
+  effective_kind: FsEventKind,
+  replaced_on_disk: bool,
+  origin: EventOrigin,
+  appeared: bool,
+  retargeted: bool,
+) -> Option<PresentStepReady> {
+  let target = EventTarget::new(path);
+  let now = current_time();
+  let needs_new_subdir_scan = match update_present_entry(manager, &target, entry, origin, appeared)
   {
     PresentUpdate::Proceed { scan_new_subdir } => scan_new_subdir,
     PresentUpdate::Skip if retargeted => false,
     PresentUpdate::Skip => return None,
   };
+  let reappeared_dir = entry.effective_dir && (appeared || replaced_on_disk) && !entry.is_symlink;
+  let check_unreadable = entry.effective_dir
+    && !reappeared_dir
+    && !needs_new_subdir_scan
+    && matches!(origin, EventOrigin::Disk { .. } | EventOrigin::Injected);
+  Some(PresentStepReady {
+    needs_new_subdir_scan,
+    reappeared_dir,
+    effective_dir: entry.effective_dir,
+    is_symlink: entry.is_symlink,
+    effective_kind,
+    check_unreadable,
+    replaced_on_disk,
+    now,
+  })
+}
 
-  let mut recovery = RecoveryAccumulator::default();
-  if needs_new_subdir_scan {
-    scan_new_subdir(manager, &target.norm, event_source, &mut recovery).await;
-  }
-  if entry.effective_dir {
-    let reappeared_dir = (appeared || replaced_on_disk) && !entry.is_symlink;
-    if !reappeared_dir
-      && !needs_new_subdir_scan
-      && matches!(origin, EventOrigin::Disk { .. } | EventOrigin::Injected)
-    {
-      recover_unreadable_directories(manager, &target.norm, event_source, &mut recovery).await;
-    }
-    recover_absent_explicit_dirs(manager, &target.norm, event_source, &mut recovery).await;
-    if reappeared_dir {
-      recover_reappeared_subtrees(
-        manager,
-        &target.norm,
-        needs_new_subdir_scan,
-        replaced_on_disk && matches!(origin, EventOrigin::Disk { .. }),
-        event_source,
-        &mut recovery,
-      )
-      .await;
-    }
-  }
-
+pub(crate) fn finalize_present_event(
+  manager: &WatcherManager,
+  analyzer: &impl Analyzer,
+  path: &InternedPath,
+  ready: &PresentStepReady,
+  origin: EventOrigin,
+  recovery: RecoveryAccumulator,
+) -> Option<ResolvedEvents> {
+  let target = EventTarget::new(path);
   let mut assoc = collect_present_associations(
     manager,
     target.path,
     &target.norm,
-    PresentPathKind::new(entry.effective_dir, entry.is_symlink),
-    effective_kind,
-    (!matches!(origin, EventOrigin::Scan)).then_some(now),
+    PresentPathKind::new(ready.effective_dir, ready.is_symlink),
+    ready.effective_kind,
+    (!matches!(origin, EventOrigin::Scan)).then_some(ready.now),
   );
   assoc.dependencies.extend(recovery.dependencies);
 
@@ -392,74 +441,6 @@ async fn process_accepted_event(
   })
 }
 
-#[inline(never)]
-async fn classify_event(
-  manager: &WatcherManager,
-  target: &EventTarget<'_>,
-  kind: FsEventKind,
-  origin: EventOrigin,
-  initial_missing: bool,
-) -> Option<ClassifiedEvent> {
-  let (is_watched_entry, resolve_context_file_link) = target
-    .owner
-    .as_ref()
-    .and_then(|owner| manager.directories.get(owner))
-    .map_or((false, false), |dw| {
-      (
-        dw.entry_subscribers().has_file_or_missing(target.path),
-        manager.follow_symlinks
-          && !matches!(origin, EventOrigin::Scan | EventOrigin::Linked(_))
-          && dw.nested_watching,
-      )
-    });
-  let outcome = stat_entry(
-    EntryStatRequest {
-      dir_path: target.owner.clone(),
-      entry_path: target.path.clone(),
-      is_watched_entry,
-      follow_symlinks: manager.follow_symlinks,
-      resolve_context_file_link,
-    },
-    &manager.ignored,
-  )
-  .await;
-  match outcome {
-    EntryStatOutcome::Aborted => None,
-    EntryStatOutcome::Missing => Some(ClassifiedEvent::Remove),
-    EntryStatOutcome::Present {
-      is_dir,
-      is_symlink,
-      effective_dir,
-      mtime,
-      birthtime,
-      file_link,
-    } => {
-      let dangling_explicit_dir = initial_missing
-        && is_symlink
-        && !effective_dir
-        && manager
-          .directories
-          .get(&target.norm)
-          .is_some_and(|dw| dw.has_explicit_directory_sub());
-      if dangling_explicit_dir {
-        return Some(ClassifiedEvent::Remove);
-      }
-      let replaced_on_disk = kind == FsEventKind::Remove;
-      let effective_kind = if replaced_on_disk {
-        FsEventKind::Change
-      } else {
-        kind
-      };
-      Some(ClassifiedEvent::Present {
-        kind: effective_kind,
-        replaced_on_disk,
-        entry: PresentEntry::new(is_dir, is_symlink, effective_dir, mtime, birthtime),
-        file_link,
-      })
-    }
-  }
-}
-
 fn clear_replaced_entry(manager: &WatcherManager, target: &EventTarget<'_>, is_scan: bool) {
   let Some(owner_dir) = &target.owner else {
     return;
@@ -476,7 +457,8 @@ fn clear_replaced_entry(manager: &WatcherManager, target: &EventTarget<'_>, is_s
   });
 }
 
-fn is_relevant_disk_event(manager: &WatcherManager, target: &EventTarget<'_>) -> bool {
+pub(crate) fn is_relevant_disk_event(manager: &WatcherManager, path: &InternedPath) -> bool {
+  let target = EventTarget::new(path);
   if !manager.absent_dws.is_empty()
     || !manager.unreadable_dws.is_empty()
     || manager.directories.contains_key(&target.norm)
