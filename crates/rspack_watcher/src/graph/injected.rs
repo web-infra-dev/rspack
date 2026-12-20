@@ -6,6 +6,7 @@ use rspack_util::time::current_time;
 use super::{
   dir_node::DirNode,
   engine::WatcherEngine,
+  engine_effects::is_path_missing_error,
   messages::EngineMsg,
   types::{ChangeKind, DirEvent, LiveStatFlags},
 };
@@ -205,7 +206,11 @@ impl WatcherEngine {
                 .get(ancestor_id)
                 .is_some_and(|dw| dw.exists && dw.nested_watching)
             {
-              let change_kind = if explicit_remove || !os_dir_path(path).exists() {
+              let missing_on_disk = match std::fs::metadata(os_dir_path(path).as_ref()) {
+                Ok(_) => false,
+                Err(err) => is_path_missing_error(&err),
+              };
+              let change_kind = if explicit_remove || missing_on_disk {
                 ChangeKind::Unlink
               } else {
                 ChangeKind::Change

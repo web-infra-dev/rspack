@@ -17,7 +17,7 @@ use crate::{
   time::{FileRecord, probe_directory},
 };
 
-fn is_path_missing_error(err: &std::io::Error) -> bool {
+pub(super) fn is_path_missing_error(err: &std::io::Error) -> bool {
   matches!(
     err.kind(),
     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
@@ -187,21 +187,22 @@ impl WatcherEngine {
     if !is_dir {
       return;
     }
-    if matches!(
-      std::fs::read_dir(os_path.as_ref()),
-      Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
-    ) {
-      if let Some(dw) = self.dirs.get_mut(dir_id) {
-        dw.unreadable = true;
+    match std::fs::read_dir(os_path.as_ref()) {
+      Ok(_) => {}
+      Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+        if let Some(dw) = self.dirs.get_mut(dir_id) {
+          dw.unreadable = true;
+        }
+        self.dispatch_queue.push_back(DirEvent::DirChanged {
+          dir: dir_id,
+          item: path,
+          safe_time: mtime.max(current_time()),
+          initial: false,
+          kind: ChangeKind::AddDir,
+        });
+        return;
       }
-      self.dispatch_queue.push_back(DirEvent::DirChanged {
-        dir: dir_id,
-        item: path,
-        safe_time: mtime.max(current_time()),
-        initial: false,
-        kind: ChangeKind::AddDir,
-      });
-      return;
+      Err(_) => return,
     }
     let Some(dw) = self.dirs.get_mut(dir_id) else {
       return;
