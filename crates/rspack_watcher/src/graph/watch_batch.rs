@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::SystemTime};
 
-use rspack_paths::{AssertUtf8, InternedPath, Utf8PathBuf as PathBuf};
+use rspack_paths::{AssertUtf8, InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
 use rspack_util::{
   fx_hash::FxHashSet,
   time::{current_time, system_time_to_millis},
@@ -14,12 +14,13 @@ use super::{
   rebind::{LinkTargetState, build_resolved_targets_sync, resolve_with_link_state},
   types::{
     ChangeKind, DirId, ExternalEntryKind, LogicalKind, LogicalSub, ResolvedTargets, SubConsumer,
+    SubTarget,
   },
 };
 use crate::{
   IgnoredMatcher,
   link_resolver::LinkResolver,
-  paths::{LogicalPath, LogicalPathMap, os_dir_path},
+  paths::{LogicalPath, LogicalPathMap, normalize_dir_path, os_dir_path},
   time::probe_directory,
 };
 
@@ -109,9 +110,15 @@ impl WatcherEngine {
       && add_dirs.is_empty()
       && add_missing.is_empty()
       && retained_rebinds.is_empty();
+    let demote_ignore_candidates = if self.ignored.is_async() {
+      self.collect_demote_ignore_candidates(&deferred_close, &add_dirs)
+    } else {
+      Vec::new()
+    };
 
-    if !self.ignored.is_async() || pure_removal {
+    if !self.ignored.is_async() || (pure_removal && demote_ignore_candidates.is_empty()) {
       self.begin_batch_scan_coalescing();
+      self.recover_absent_readable_dirs();
       let mut resolver = self.follow_symlinks.then(LinkResolver::default);
       let mut added_missing_norms = FxHashSet::default();
       for logical in add_files {
@@ -141,7 +148,7 @@ impl WatcherEngine {
         }
       }
       self.suppress_masked_attach_removals(&added_missing_norms);
-      self.finish_watch_removals(deferred_close);
+      self.finish_watch_removals(deferred_close, &InternedPathSet::default());
       self.recover_absent_readable_dirs();
       self.flush_deferred_batch_scans();
       let events = self.drain_dispatch();
@@ -149,6 +156,8 @@ impl WatcherEngine {
       self.waiting_watch_dones.push(done);
       return;
     }
+
+    self.recover_absent_readable_dirs();
 
     let async_rebinds: Vec<(LogicalKind, LogicalPath, u64)> = retained_rebinds
       .into_iter()
@@ -205,7 +214,17 @@ impl WatcherEngine {
           notify_on_change: false,
         });
       }
-      tx.send(EngineMsg::WatchBatchDone { batch_id, done });
+      let mut ignored_demote_paths = InternedPathSet::default();
+      for path in demote_ignore_candidates {
+        if ignored.is_ignored(path.as_str()).await {
+          ignored_demote_paths.insert(path);
+        }
+      }
+      tx.send(EngineMsg::WatchBatchDone {
+        batch_id,
+        ignored_demote_paths,
+        done,
+      });
     });
   }
 
@@ -221,11 +240,14 @@ impl WatcherEngine {
       batch.added_missing.push(item.logical.clone());
     }
     self.attach_resolved_item(item.kind, item.logical, item.resolved, start_ms, false);
-    let events = self.drain_dispatch();
-    self.emit_resolved_if_any(events);
   }
 
-  pub(crate) fn on_watch_batch_done(&mut self, batch_id: u64, done: oneshot::Sender<()>) {
+  pub(crate) fn on_watch_batch_done(
+    &mut self,
+    batch_id: u64,
+    ignored_demote_paths: InternedPathSet,
+    done: oneshot::Sender<()>,
+  ) {
     let Some(batch) = self.active_watch_batch.take() else {
       let _ = done.send(());
       return;
@@ -241,7 +263,7 @@ impl WatcherEngine {
       .map(LogicalPath::normalized_dir)
       .collect();
     self.suppress_masked_attach_removals(&missing_norms);
-    self.finish_watch_removals(batch.deferred_close);
+    self.finish_watch_removals(batch.deferred_close, &ignored_demote_paths);
     self.recover_absent_readable_dirs();
     let events = self.drain_dispatch();
     self.emit_resolved_if_any(events);
@@ -392,14 +414,85 @@ impl WatcherEngine {
     self.logical_map_mut(kind).insert(logical, lsub);
   }
 
-  pub(crate) fn finish_watch_removals(&mut self, deferred: Vec<LogicalSub>) {
+  pub(crate) fn collect_demote_ignore_candidates(
+    &self,
+    deferred_close: &[LogicalSub],
+    add_dirs: &[LogicalPath],
+  ) -> Vec<InternedPath> {
+    let added_dir_norms: FxHashSet<InternedPath> =
+      add_dirs.iter().map(LogicalPath::normalized_dir).collect();
+    let mut seen = InternedPathSet::default();
+    let mut candidates = Vec::new();
+    for lsub in deferred_close {
+      let Some(target_sub) = lsub.target_sub else {
+        continue;
+      };
+      let Some(sub) = self.subs.get(target_sub) else {
+        continue;
+      };
+      if !matches!(sub.consumer, SubConsumer::ExternalDir { .. }) {
+        continue;
+      }
+      let Some(mut current) = self.dirs.get(sub.dir).map(|d| d.path.clone()) else {
+        continue;
+      };
+      let mut chain = Vec::new();
+      let mut found_ancestor = false;
+      loop {
+        let Some(parent_path) = DirNode::owner_path(&current) else {
+          break;
+        };
+        if parent_path == current {
+          break;
+        }
+        chain.push(current);
+        let parent_active = added_dir_norms.contains(&parent_path)
+          || self
+            .dir_by_path
+            .get(&parent_path)
+            .is_some_and(|&id| self.dirs[id].nested_watching);
+        if parent_active {
+          found_ancestor = true;
+          break;
+        }
+        current = parent_path;
+      }
+      if found_ancestor {
+        for path in chain {
+          if seen.insert(path.clone()) {
+            candidates.push(path);
+          }
+        }
+      }
+    }
+    candidates
+  }
+
+  pub(crate) fn finish_watch_removals(
+    &mut self,
+    deferred: Vec<LogicalSub>,
+    ignored_demote_paths: &InternedPathSet,
+  ) {
+    let mut removed_file_entries = Vec::new();
     for lsub in deferred {
       if let Some(target_sub) = lsub.target_sub
         && let Some(sub) = self.subs.get(target_sub)
-        && matches!(sub.consumer, SubConsumer::ExternalDir { .. })
       {
-        let dir_id = sub.dir;
-        self.demote_dir_to_active_ancestor(dir_id);
+        match sub.consumer {
+          SubConsumer::ExternalDir { .. } => {
+            let dir_id = sub.dir;
+            self.demote_dir_to_active_ancestor(dir_id, ignored_demote_paths);
+          }
+          SubConsumer::ExternalEntry {
+            kind: ExternalEntryKind::File | ExternalEntryKind::FileHop | ExternalEntryKind::DirHop,
+            ..
+          } => {
+            if let SubTarget::Entry(ref entry) = sub.target {
+              removed_file_entries.push((sub.dir, entry.clone()));
+            }
+          }
+          _ => {}
+        }
       }
       if let Some(sub) = lsub.target_sub {
         self.close_sub(sub);
@@ -412,11 +505,40 @@ impl WatcherEngine {
       }
     }
     self.run_cycle_gc_if_needed();
+    for (dir_id, entry) in removed_file_entries {
+      self.prune_demoted_file_time(dir_id, &entry);
+    }
+  }
+
+  fn prune_demoted_file_time(&mut self, dir_id: DirId, entry: &InternedPath) {
+    let below_context = entry.ancestors().skip(1).any(|ancestor| {
+      let norm = normalize_dir_path(&InternedPath::from(ancestor));
+      self
+        .dir_by_path
+        .get(&norm)
+        .is_some_and(|&id| self.dirs[id].has_external_sub(&self.subs))
+    });
+    if below_context {
+      return;
+    }
+    let Some(dw) = self.dirs.get_mut(dir_id) else {
+      return;
+    };
+    if !dw.nested_watching
+      && !dw.has_file_level_sub(entry, &self.subs)
+      && dw.has_missing_sub(entry, &self.subs)
+    {
+      dw.clear_file(entry, |record| record.time = None);
+    }
   }
 
   /// Preserves child `DirNode` state (including `last_removal`) when an explicit
   /// child directory subscription is replaced by an ancestor context subscription.
-  fn demote_dir_to_active_ancestor(&mut self, dir_id: DirId) {
+  fn demote_dir_to_active_ancestor(
+    &mut self,
+    dir_id: DirId,
+    ignored_demote_paths: &InternedPathSet,
+  ) {
     let Some(start_path) = self.dirs.get(dir_id).map(|d| d.path.clone()) else {
       return;
     };
@@ -426,7 +548,15 @@ impl WatcherEngine {
       let Some(parent_path) = DirNode::owner_path(&current) else {
         return;
       };
-      if !self.ignored.is_none() && self.ignored.is_ignored_sync(current.as_str()) == Some(true) {
+      let is_ignored = if self.ignored.is_none() {
+        false
+      } else {
+        match self.ignored.is_ignored_sync(current.as_str()) {
+          Some(v) => v,
+          None => ignored_demote_paths.contains(&current),
+        }
+      };
+      if is_ignored {
         return;
       }
       let (is_dir, is_sym, _) = probe_directory(os_dir_path(&current).as_ref());
@@ -505,14 +635,24 @@ impl WatcherEngine {
       .iter()
       .filter(|(_, dw)| {
         !dw.exists
-          && dw.os_watch.is_none()
           && probe_directory(os_dir_path(&dw.path).as_ref()).0
           && std::fs::read_dir(os_dir_path(&dw.path).as_ref()).is_ok()
       })
       .map(|(id, _)| id)
       .collect();
+    if candidates.is_empty() {
+      return;
+    }
+    let recovered: FxHashSet<DirId> = candidates.iter().copied().collect();
     for dir_id in candidates {
       self.recover_directory(dir_id, current_time());
     }
+    let subs = &self.subs;
+    self.attach_notices.retain(|notice| {
+      !matches!(notice.kind, ChangeKind::Unlink | ChangeKind::UnlinkDir)
+        || subs
+          .get(notice.sub_id)
+          .is_none_or(|sub| !recovered.contains(&sub.dir))
+    });
   }
 }

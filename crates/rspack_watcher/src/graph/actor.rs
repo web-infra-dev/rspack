@@ -133,8 +133,12 @@ async fn dispatch_message(
         report_external_watch_errors(engine, errs, &mut |err| executor.report_error(err));
       }
     }
-    EngineMsg::WatchBatchDone { batch_id, done } => {
-      engine.on_watch_batch_done(batch_id, done);
+    EngineMsg::WatchBatchDone {
+      batch_id,
+      ignored_demote_paths,
+      done,
+    } => {
+      engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
       if let Err(errs) = engine.event_source.flush_plan() {
         report_external_watch_errors(engine, errs, &mut |err| executor.report_error(err));
       }
@@ -165,8 +169,12 @@ pub(crate) fn handle_runtime_msg(
         report_external_watch_errors(engine, errs, on_error);
       }
     }
-    EngineMsg::WatchBatchDone { batch_id, done } => {
-      engine.on_watch_batch_done(batch_id, done);
+    EngineMsg::WatchBatchDone {
+      batch_id,
+      ignored_demote_paths,
+      done,
+    } => {
+      engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
       if let Err(errs) = engine.event_source.flush_plan() {
         report_external_watch_errors(engine, errs, on_error);
       }

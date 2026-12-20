@@ -80,7 +80,12 @@ impl WatcherEngine {
     let mut pending_missing_dirs = Vec::<(LogicalPath, InternedPath)>::new();
     let mut pending_close_subs = Vec::new();
 
-    for notice in std::mem::take(&mut self.attach_notices) {
+    let attach_notices = if self.active_watch_batch.is_some() {
+      Vec::new()
+    } else {
+      std::mem::take(&mut self.attach_notices)
+    };
+    for notice in attach_notices {
       let Some(sub) = self.subs.get(notice.sub_id).cloned() else {
         continue;
       };

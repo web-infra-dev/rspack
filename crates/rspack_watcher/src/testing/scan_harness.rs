@@ -5,7 +5,7 @@ use std::{
 };
 
 use futures::stream::{FuturesUnordered, StreamExt};
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::{fx_hash::FxHashSet, time::system_time_to_millis};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -125,6 +125,12 @@ impl ScanHarness {
       )
     };
 
+    let demote_add_dirs = if ignored.is_async() {
+      add_dirs.clone()
+    } else {
+      Vec::new()
+    };
+
     let mut resolved_items =
       Vec::with_capacity(add_files.len() + add_dirs.len() + add_missing.len());
     for (kind, list) in [
@@ -141,53 +147,88 @@ impl ScanHarness {
       }
     }
 
-    let mut guard = self.inner.lock().expect("scan harness poisoned");
-    guard.drain_async_msgs();
+    let (
+      deferred_close,
+      missing_norms,
+      demote_candidates,
+      added_files,
+      added_directories,
+      added_missing,
+    ) = {
+      let mut guard = self.inner.lock().expect("scan harness poisoned");
+      guard.drain_async_msgs();
 
-    let mut deferred_close = Vec::new();
-    let mut base_dir_rem = None;
-    {
-      let engine = &mut guard.engine;
-      WatcherEngine::take_removed_logical(
-        &mut engine.logical_files,
-        &files.1,
-        &mut base_dir_rem,
-        &mut deferred_close,
-      );
-      WatcherEngine::take_removed_logical(
-        &mut engine.logical_missing,
-        &missing.1,
-        &mut base_dir_rem,
-        &mut deferred_close,
-      );
-      WatcherEngine::take_removed_logical(
-        &mut engine.logical_dirs,
-        &directories.1,
-        &mut base_dir_rem,
-        &mut deferred_close,
-      );
-    }
-
-    let mut added_files = Vec::new();
-    let mut added_directories = Vec::new();
-    let mut added_missing = Vec::new();
-    let mut missing_norms = FxHashSet::default();
-    for (kind, logical, resolved) in resolved_items {
-      let raw_path = logical.as_interned().clone();
-      match kind {
-        LogicalKind::File => added_files.push(raw_path),
-        LogicalKind::Directory => added_directories.push(raw_path),
-        LogicalKind::Missing => {
-          missing_norms.insert(logical.normalized_dir());
-          added_missing.push(raw_path);
-        }
+      let mut deferred_close = Vec::new();
+      let mut base_dir_rem = None;
+      {
+        let engine = &mut guard.engine;
+        WatcherEngine::take_removed_logical(
+          &mut engine.logical_files,
+          &files.1,
+          &mut base_dir_rem,
+          &mut deferred_close,
+        );
+        WatcherEngine::take_removed_logical(
+          &mut engine.logical_missing,
+          &missing.1,
+          &mut base_dir_rem,
+          &mut deferred_close,
+        );
+        WatcherEngine::take_removed_logical(
+          &mut engine.logical_dirs,
+          &directories.1,
+          &mut base_dir_rem,
+          &mut deferred_close,
+        );
       }
-      guard
-        .engine
-        .attach_resolved_item(kind, logical, resolved, start_ms, false);
+
+      let mut added_files = Vec::new();
+      let mut added_directories = Vec::new();
+      let mut added_missing = Vec::new();
+      let mut missing_norms = FxHashSet::default();
+      for (kind, logical, resolved) in resolved_items {
+        let raw_path = logical.as_interned().clone();
+        match kind {
+          LogicalKind::File => added_files.push(raw_path),
+          LogicalKind::Directory => added_directories.push(raw_path),
+          LogicalKind::Missing => {
+            missing_norms.insert(logical.normalized_dir());
+            added_missing.push(raw_path);
+          }
+        }
+        guard
+          .engine
+          .attach_resolved_item(kind, logical, resolved, start_ms, false);
+      }
+      let demote_candidates = if ignored.is_async() {
+        guard
+          .engine
+          .collect_demote_ignore_candidates(&deferred_close, &demote_add_dirs)
+      } else {
+        Vec::new()
+      };
+      (
+        deferred_close,
+        missing_norms,
+        demote_candidates,
+        added_files,
+        added_directories,
+        added_missing,
+      )
+    };
+
+    let mut ignored_demote_paths = InternedPathSet::default();
+    for path in demote_candidates {
+      if ignored.is_ignored(path.as_str()).await {
+        ignored_demote_paths.insert(path);
+      }
     }
+
+    let mut guard = self.inner.lock().expect("scan harness poisoned");
     guard.engine.suppress_masked_attach_removals(&missing_norms);
-    guard.engine.finish_watch_removals(deferred_close);
+    guard
+      .engine
+      .finish_watch_removals(deferred_close, &ignored_demote_paths);
     let _ = guard.engine.event_source.flush_plan();
 
     let dirs_to_scan = guard.absorb_scheduler_queue();

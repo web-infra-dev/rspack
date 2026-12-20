@@ -3,7 +3,7 @@ use std::{
   time::SystemTime,
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathSet};
 use tokio::sync::{mpsc, oneshot};
 
 use super::types::{
@@ -159,6 +159,7 @@ pub(crate) enum EngineMsg {
   },
   WatchBatchDone {
     batch_id: u64,
+    ignored_demote_paths: InternedPathSet,
     done: oneshot::Sender<()>,
   },
   LogicalRebindDone {

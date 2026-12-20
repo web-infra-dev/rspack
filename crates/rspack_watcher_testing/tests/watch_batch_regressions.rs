@@ -1,0 +1,335 @@
+use std::{
+  fs,
+  sync::{Arc, Mutex},
+  time::{Duration, SystemTime},
+};
+
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
+use rspack_util::fx_hash::FxHashSet;
+use rspack_watcher::{
+  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, TimeInfoEntries, TimeInfoEntry,
+  testing::DirectoryAnalyzer,
+};
+
+fn intern(path: impl AsRef<Path>) -> InternedPath {
+  InternedPath::from(path.as_ref())
+}
+
+fn find_entry<'a>(entries: &'a TimeInfoEntries, path: &Path) -> Option<&'a TimeInfoEntry> {
+  entries
+    .iter()
+    .find(|(entry_path, _)| Path::new(entry_path) == path)
+    .map(|(_, entry)| entry)
+}
+
+#[derive(Default)]
+struct RecordedEvents {
+  raw_changes: Vec<String>,
+  raw_deletes: Vec<String>,
+  agg_changed: Vec<String>,
+  agg_deleted: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+struct RecordingHandler(Arc<Mutex<RecordedEvents>>);
+
+impl EventAggregateHandler for RecordingHandler {
+  fn on_event_handle(&self, changed: FxHashSet<String>, deleted: FxHashSet<String>) {
+    let mut rec = self.0.lock().expect("recorder lock poisoned");
+    rec.agg_changed.extend(changed);
+    rec.agg_deleted.extend(deleted);
+  }
+
+  fn on_error(&self, error: rspack_error::Error) {
+    panic!("unexpected watcher error: {error}");
+  }
+}
+
+impl EventHandler for RecordingHandler {
+  fn on_change(&self, path: String) -> rspack_error::Result<()> {
+    self
+      .0
+      .lock()
+      .expect("recorder lock poisoned")
+      .raw_changes
+      .push(path);
+    Ok(())
+  }
+
+  fn on_delete(&self, path: String) -> rspack_error::Result<()> {
+    self
+      .0
+      .lock()
+      .expect("recorder lock poisoned")
+      .raw_deletes
+      .push(path);
+    Ok(())
+  }
+}
+
+#[tokio::test]
+async fn async_ignored_same_batch_absent_file_and_missing_emits_no_removal() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let keep = root.join("keep.js");
+  let absent = root.join("x.js");
+  fs::write(&keep, "keep").expect("write keep.js");
+
+  let ignored = FsWatcherIgnored::Function(Arc::new(|_| {
+    Box::pin(async {
+      tokio::task::yield_now().await;
+      false
+    })
+  }));
+  let recorder = RecordingHandler::default();
+  let watcher = FsWatcher::new(Default::default(), ignored);
+
+  watcher
+    .watch(
+      (std::iter::once(intern(&keep)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  watcher
+    .watch(
+      (std::iter::once(intern(&absent)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::once(intern(&absent)), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(150)).await;
+  watcher.close().await.expect("close watcher");
+
+  let rec = recorder.0.lock().expect("recorder lock poisoned");
+  let absent_str = absent.as_str();
+  assert!(
+    !rec.raw_deletes.iter().any(|p| p == absent_str),
+    "unexpected raw delete for {absent_str}: {:?}",
+    rec.raw_deletes
+  );
+  assert!(
+    !rec.agg_deleted.iter().any(|p| p == absent_str),
+    "unexpected aggregated delete for {absent_str}: {:?}",
+    rec.agg_deleted
+  );
+}
+
+#[tokio::test]
+async fn async_ignored_removing_leaf_dir_does_not_demote_through_ignored_ancestor() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let skip = root.join("skip");
+  let leaf = skip.join("leaf");
+  fs::create_dir_all(&leaf).expect("create root/skip/leaf");
+
+  let skip_target = skip.clone();
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |candidate: String| {
+    let is_skip = Path::new(&candidate) == skip_target;
+    Box::pin(async move {
+      tokio::task::yield_now().await;
+      is_skip
+    })
+  }));
+
+  let analyzer = DirectoryAnalyzer::with_options(ignored, false);
+  let root_p = intern(&root);
+  let leaf_p = intern(&leaf);
+
+  analyzer
+    .update(
+      (vec![], vec![]),
+      (vec![root_p.clone(), leaf_p.clone()], vec![]),
+      (vec![], vec![]),
+    )
+    .await
+    .expect("register root and leaf");
+  analyzer
+    .update((vec![], vec![]), (vec![], vec![]), (vec![], vec![]))
+    .await
+    .expect("flush scans");
+
+  analyzer
+    .update((vec![], vec![]), (vec![], vec![leaf_p]), (vec![], vec![]))
+    .await
+    .expect("remove leaf");
+
+  let watched = analyzer.analyze();
+  assert_eq!(
+    watched.len(),
+    1,
+    "expected only root to remain watched, got: {watched:?}"
+  );
+  assert_eq!(
+    watched[0].0, root_p,
+    "expected root to remain watched, got: {watched:?}"
+  );
+}
+
+#[tokio::test]
+async fn moving_deleted_file_from_files_to_missing_clears_cached_time_info() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let file = root.join("a.js");
+  fs::write(&file, "export default 1;").expect("write a.js");
+
+  let analyzer = DirectoryAnalyzer::default();
+  let file_p = intern(&file);
+
+  analyzer
+    .update(
+      (vec![file_p.clone()], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+    )
+    .await
+    .expect("watch a.js");
+  analyzer
+    .update((vec![], vec![]), (vec![], vec![]), (vec![], vec![]))
+    .await
+    .expect("flush initial scan");
+
+  let (files_before, _) = analyzer.collect_time_info_entries();
+  assert!(
+    matches!(
+      find_entry(&files_before, &file),
+      Some(TimeInfoEntry::Entry { .. })
+    ),
+    "expected Entry for {} before moving to missing",
+    file.as_str()
+  );
+
+  fs::remove_file(&file).expect("delete a.js without OS event");
+  analyzer
+    .update(
+      (vec![], vec![file_p.clone()]),
+      (vec![], vec![]),
+      (vec![file_p], vec![]),
+    )
+    .await
+    .expect("move a.js from files to missing");
+
+  let (files_after, _) = analyzer.collect_time_info_entries();
+  assert!(
+    !matches!(
+      find_entry(&files_after, &file),
+      Some(TimeInfoEntry::Entry { .. })
+    ),
+    "expected cached time for {} to be cleared after moving to missing, got: {:?}",
+    file.as_str(),
+    find_entry(&files_after, &file)
+  );
+}
+
+#[tokio::test]
+async fn watching_materialized_absent_dir_recovers_instead_of_emitting_remove() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let out = root.join("out");
+  let seed = out.join("seed");
+  let live = out.join("live.js");
+
+  let recorder = RecordingHandler::default();
+  let watcher = FsWatcher::new(Default::default(), FsWatcherIgnored::None);
+
+  watcher
+    .watch(
+      (std::iter::once(intern(&seed)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  fs::create_dir(&out).expect("materialize out dir");
+
+  let start_before_dir_watch = SystemTime::now() - Duration::from_secs(10);
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::once(intern(&out)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      start_before_dir_watch,
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  let out_str = out.as_str();
+  let live_str = live.as_str();
+  let (_, dirs_after_watch) = watcher.collect_time_info_entries();
+  assert!(
+    matches!(
+      find_entry(&dirs_after_watch, &out),
+      Some(entry) if !matches!(entry, TimeInfoEntry::Null)
+    ),
+    "expected {} to be present in time info, got: {:?}",
+    out_str,
+    find_entry(&dirs_after_watch, &out)
+  );
+
+  fs::write(&live, "export default 'live';").expect("write live.js");
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  loop {
+    let saw_live = recorder
+      .0
+      .lock()
+      .expect("recorder lock poisoned")
+      .raw_changes
+      .iter()
+      .any(|p| p == live_str);
+    if saw_live {
+      break;
+    }
+    assert!(
+      tokio::time::Instant::now() < deadline,
+      "timed out waiting for raw change on {live_str}"
+    );
+    tokio::time::sleep(Duration::from_millis(25)).await;
+  }
+
+  watcher.close().await.expect("close watcher");
+
+  let rec = recorder.0.lock().expect("recorder lock poisoned");
+  assert!(
+    rec.raw_changes.iter().any(|p| p == out_str),
+    "expected raw change for {out_str}, got: {:?}",
+    rec.raw_changes
+  );
+  assert!(
+    !rec.raw_deletes.iter().any(|p| p == out_str),
+    "unexpected raw delete for {out_str}: {:?}",
+    rec.raw_deletes
+  );
+  assert!(
+    !rec.agg_deleted.iter().any(|p| p == out_str),
+    "unexpected aggregated delete for {out_str}: {:?}",
+    rec.agg_deleted
+  );
+}
