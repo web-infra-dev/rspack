@@ -191,13 +191,7 @@ impl EsmLibraryPlugin {
           .filter(|export_info| {
             export_info.is_reexport()
               && !matches!(
-                get_target(
-                  export_info,
-                  module_graph,
-                  exports_info_artifact,
-                  &|_| true,
-                  &mut Default::default()
-                ),
+                get_target(export_info, module_graph, exports_info_artifact, &|_| true),
                 Some(GetTargetResult::Target(_))
               )
           })

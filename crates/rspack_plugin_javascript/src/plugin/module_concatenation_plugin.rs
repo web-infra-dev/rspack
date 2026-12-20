@@ -1122,7 +1122,6 @@ impl ModuleConcatenationPlugin {
                 module_graph,
                 &compilation.exports_info_artifact,
                 &|_| true,
-                &mut Default::default()
               ),
               Some(GetTargetResult::Target(_))
             )
