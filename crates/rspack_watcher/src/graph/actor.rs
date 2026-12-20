@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
   engine::WatcherEngine,
@@ -24,6 +24,7 @@ pub(crate) fn spawn_engine_thread(
   engine_tx: WeakEngineTx,
   mut engine_rx: mpsc::UnboundedReceiver<EngineMsg>,
   resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
+  closed_tx: watch::Sender<bool>,
 ) -> std::thread::JoinHandle<()> {
   let follow_symlinks = _options.follow_symlinks;
   let sink_tx = engine_tx.clone();
@@ -80,6 +81,7 @@ pub(crate) fn spawn_engine_thread(
       // Drop runtime before notifying waiters so spawned tasks and callbacks
       // (such as IgnoredMatcher) are released once close().await resolves.
       drop(runtime);
+      let _ = closed_tx.send(true);
       for done in close_dones {
         let _ = done.send(Ok(()));
       }
