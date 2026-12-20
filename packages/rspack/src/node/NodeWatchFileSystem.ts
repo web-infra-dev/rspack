@@ -345,6 +345,7 @@ export default class NodeWatchFileSystem implements WatchFileSystem {
         (arg2 as number) ?? Date.now(),
         filename,
         'change',
+        'change',
       );
     } else {
       this.watcher._onRemove(filename, filename, 'rename');

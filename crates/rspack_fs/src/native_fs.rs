@@ -127,10 +127,17 @@ impl WritableFileSystem for NativeFileSystem {
 
   #[instrument(skip(self), level = "debug")]
   async fn set_times(&self, path: &Utf8Path, atime_ms: u64, mtime_ms: u64) -> Result<()> {
-    let to_file_time = |ms: u64| {
-      filetime::FileTime::from_unix_time((ms / 1000) as i64, ((ms % 1000) * 1_000_000) as u32)
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let to_system_time = |ms| {
+      UNIX_EPOCH
+        .checked_add(Duration::from_millis(ms))
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "file timestamp out of range"))
     };
-    filetime::set_file_times(path, to_file_time(atime_ms), to_file_time(mtime_ms)).to_fs_result()
+    let times = fs::FileTimes::new()
+      .set_accessed(to_system_time(atime_ms)?)
+      .set_modified(to_system_time(mtime_ms)?);
+    fs::set_times(path, times).to_fs_result()
   }
 }
 

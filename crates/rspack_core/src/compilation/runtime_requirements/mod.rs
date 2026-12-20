@@ -142,52 +142,6 @@ async fn runtime_requirements_pass_impl(compilation: &mut Compilation) -> Result
   Ok(())
 }
 
-macro_rules! process_runtime_requirement_hook_macro {
-  ($name: ident, $s: ty, $c: ty) => {
-    async fn $name<C: ?Sized>(
-      compilation: $s,
-      requirements: &mut RuntimeGlobals,
-      context: &mut C,
-      mut call_hook: impl for<'a> FnMut(
-        $c,
-        &'a RuntimeGlobals,
-        &'a RuntimeGlobals,
-        &'a mut RuntimeGlobals,
-        &'a mut C,
-      ) -> BoxFuture<'a, Result<()>>,
-    ) -> Result<()> {
-      let mut runtime_requirements_mut = *requirements;
-      let mut runtime_requirements;
-
-      loop {
-        runtime_requirements = runtime_requirements_mut;
-        runtime_requirements_mut = RuntimeGlobals::default();
-        // runtime_requirements: rt_requirements of last time
-        // runtime_requirements_mut: changed rt_requirements
-        // requirements: all rt_requirements
-        call_hook(
-          compilation,
-          requirements,
-          &runtime_requirements,
-          &mut runtime_requirements_mut,
-          context,
-        )
-        .await?;
-
-        // check if we have changes to runtime_requirements
-        runtime_requirements_mut =
-          runtime_requirements_mut.difference(requirements.intersection(runtime_requirements_mut));
-        if runtime_requirements_mut.is_empty() {
-          break;
-        } else {
-          requirements.insert(runtime_requirements_mut);
-        }
-      }
-      Ok(())
-    }
-  };
-}
-
 #[instrument("Compilation:process_modules_runtime_requirements", skip_all)]
 pub async fn process_modules_runtime_requirements(
   compilation: &mut Compilation,
@@ -242,43 +196,31 @@ pub async fn process_modules_runtime_requirements(
                     )
                   })?;
 
-                process_runtime_requirement_hook(
-                  compilation,
-                  &mut runtime_requirements,
-                  &mut (),
-                  {
-                    let plugin_driver = plugin_driver.clone();
-                    move |compilation,
-                          all_runtime_requirements,
-                          runtime_requirements,
-                          runtime_requirements_mut,
-                          _| {
-                      Box::pin({
-                        let plugin_driver = plugin_driver.clone();
-                        async move {
-                          plugin_driver
-                            .compilation_hooks
-                            .runtime_requirement_in_module
-                            .call(
-                              compilation,
-                              &module,
-                              all_runtime_requirements,
-                              runtime_requirements,
-                              runtime_requirements_mut,
-                            )
-                            .await
-                            .map_err(|e| {
-                              e.wrap_err(
-                                "caused by plugins in Compilation.hooks.runtimeRequirementInModule",
-                              )
-                            })?;
-                          Ok(())
-                        }
-                      })
-                    }
-                  },
-                )
-                .await?;
+                let mut pending = runtime_requirements;
+                loop {
+                  let mut additional = RuntimeGlobals::default();
+                  plugin_driver
+                    .compilation_hooks
+                    .runtime_requirement_in_module
+                    .call(
+                      compilation,
+                      &module,
+                      &runtime_requirements,
+                      &pending,
+                      &mut additional,
+                    )
+                    .await
+                    .map_err(|e| {
+                      e.wrap_err(
+                        "caused by plugins in Compilation.hooks.runtimeRequirementInModule",
+                      )
+                    })?;
+                  pending = additional.difference(runtime_requirements);
+                  if pending.is_empty() {
+                    break;
+                  }
+                  runtime_requirements.insert(pending);
+                }
                 Ok(runtime_requirements)
               })
               .await?;
@@ -380,41 +322,37 @@ async fn process_chunks_runtime_requirements_impl(
     }
 
     let mut runtime_modules_to_add = Vec::new();
-    process_runtime_requirement_hook_mut(compilation, &mut set, &mut runtime_modules_to_add, {
-      let plugin_driver = plugin_driver.clone();
-      move |compilation,
-            all_runtime_requirements,
-            runtime_requirements,
-            runtime_requirements_mut,
-            runtime_modules_to_add| {
-        Box::pin({
-          let plugin_driver = plugin_driver.clone();
-          async move {
-            plugin_driver
-              .compilation_hooks
-              .runtime_requirement_in_chunk
-              .call(
-                compilation,
-                &chunk_ukey,
-                all_runtime_requirements,
-                runtime_requirements,
-                runtime_requirements_mut,
-                runtime_modules_to_add,
-              )
-              .await
-              .map_err(|e| {
-                e.wrap_err("caused by plugins in Compilation.hooks.runtimeRequirementInChunk")
-              })?;
-            for runtime_module in runtime_modules_to_add.iter() {
-              let runtime_requirements = runtime_module.runtime_requirements(compilation);
-              runtime_requirements_mut.extend(runtime_requirements.dependencies);
-            }
-            Ok(())
-          }
-        })
+    let mut pending = set;
+    loop {
+      let mut additional = RuntimeGlobals::default();
+      plugin_driver
+        .compilation_hooks
+        .runtime_requirement_in_chunk
+        .call(
+          compilation,
+          &chunk_ukey,
+          &set,
+          &pending,
+          &mut additional,
+          &mut runtime_modules_to_add,
+        )
+        .await
+        .map_err(|e| {
+          e.wrap_err("caused by plugins in Compilation.hooks.runtimeRequirementInChunk")
+        })?;
+      for runtime_module in &runtime_modules_to_add {
+        additional.extend(
+          runtime_module
+            .runtime_requirements(compilation)
+            .dependencies,
+        );
       }
-    })
-    .await?;
+      pending = additional.difference(set);
+      if pending.is_empty() {
+        break;
+      }
+      set.insert(pending);
+    }
 
     if compilation.options.experiments.runtime_mode == ExperimentRuntimeMode::Rspack {
       set = set.with_require_scope();
@@ -472,7 +410,6 @@ async fn process_chunks_runtime_requirements_impl(
       compilation.add_runtime_module(&entry_ukey, module)?;
     }
 
-    // Inline process_runtime_requirement_hook logic for runtime_requirement_in_tree
     {
       let mut runtime_requirements_to_add = all_runtime_requirements;
       let mut runtime_requirements_added;
@@ -707,17 +644,6 @@ async fn process_chunks_runtime_requirements_impl(
   logger.time_end(start);
   Ok(())
 }
-
-process_runtime_requirement_hook_macro!(
-  process_runtime_requirement_hook,
-  &Compilation,
-  &'a Compilation
-);
-process_runtime_requirement_hook_macro!(
-  process_runtime_requirement_hook_mut,
-  &mut Compilation,
-  &'a mut Compilation
-);
 
 /// Inspect the final hook source once, then share its classification with every attached chunk.
 async fn collect_runtime_module_bridges(

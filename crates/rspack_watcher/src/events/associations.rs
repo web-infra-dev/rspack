@@ -2,7 +2,7 @@ use rspack_paths::{InternedPath, InternedPathSet};
 
 use crate::{
   EventBatch, FsEvent, FsEventKind,
-  paths::{normalize_dir_path, os_dir_path, owner_path},
+  paths::{normalize_dir_path, owner_path},
   watcher_manager::WatcherManager,
 };
 
@@ -10,23 +10,26 @@ const SMALL_UNIQUE_LIMIT: usize = 16;
 
 #[derive(Clone, Copy)]
 pub(super) struct PresentPathKind {
-  is_dir: bool,
+  effective_dir: bool,
   is_symlink: bool,
 }
 
 impl PresentPathKind {
   pub(super) const FILE: Self = Self {
-    is_dir: false,
+    effective_dir: false,
     is_symlink: false,
   };
 
-  pub(super) fn new(is_dir: bool, is_symlink: bool) -> Self {
-    Self { is_dir, is_symlink }
+  pub(super) fn new(effective_dir: bool, is_symlink: bool) -> Self {
+    Self {
+      effective_dir,
+      is_symlink,
+    }
   }
 
   pub(super) fn from_is_dir(is_dir: bool) -> Self {
     Self {
-      is_dir,
+      effective_dir: is_dir,
       is_symlink: false,
     }
   }
@@ -136,7 +139,7 @@ pub(super) fn collect_present_associations(
 ) -> PresentAssociations {
   let mut dependencies = UniqueEvents::default();
   let mut raw = UniqueEvents::default();
-  let effective_dir = path_kind.is_dir || (path_kind.is_symlink && os_dir_path(path).is_dir());
+  let effective_dir = path_kind.effective_dir;
 
   if effective_dir && let Some(mut dw) = manager.directories.get_mut(norm) {
     if let Some(ts) = watch_event_time {

@@ -9,10 +9,10 @@ version.workspace = true
 [dependencies]
 anymap                     = { workspace = true }
 arc-swap                   = { workspace = true, features = ["weak"] }
+arrayvec                   = { workspace = true }
 async-recursion            = { workspace = true }
 async-trait                = { workspace = true }
 bitflags                   = { workspace = true }
-concat-string              = { workspace = true }
 cow-utils                  = { workspace = true }
 dashmap                    = { workspace = true, features = ["rayon"] }
 derive_more                = { workspace = true, features = ["debug"] }

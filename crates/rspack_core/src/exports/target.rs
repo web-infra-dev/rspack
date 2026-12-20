@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use rspack_collections::SsoHashSet;
 use rspack_intern::Atom;
 use rustc_hash::FxHashSet as HashSet;
 
@@ -64,13 +65,9 @@ pub fn get_terminal_binding(
   if export_info.terminal_binding() {
     return Some(TerminalBinding::ExportInfo(export_info.id()));
   }
-  let Some(GetTargetResult::Target(target)) = get_target(
-    export_info,
-    mg,
-    exports_info_artifact,
-    &|_| true,
-    &mut Default::default(),
-  ) else {
+  let Some(GetTargetResult::Target(target)) =
+    get_target(export_info, mg, exports_info_artifact, &|_| true)
+  else {
     return None;
   };
   let exports_info = exports_info_artifact.get_exports_info(&target.module);
@@ -164,12 +161,28 @@ pub fn find_target(
   }
 }
 
+/// Resolve a target with a fresh cycle guard shared by the entire walk.
 pub fn get_target(
   export_info: &ExportInfoData,
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
   resolve_filter: &ResolveFilterFnTy<'_>,
-  already_visited: &mut HashSet<ExportInfo>,
+) -> Option<GetTargetResult> {
+  get_target_impl(
+    export_info,
+    mg,
+    exports_info_artifact,
+    resolve_filter,
+    &mut SsoHashSet::new(),
+  )
+}
+
+fn get_target_impl(
+  export_info: &ExportInfoData,
+  mg: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+  resolve_filter: &ResolveFilterFnTy<'_>,
+  already_visited: &mut SsoHashSet<ExportInfo>,
 ) -> Option<GetTargetResult> {
   if !export_info.target_is_set() || export_info.target().is_empty() {
     return None;
@@ -214,7 +227,7 @@ pub fn get_target(
 
 fn resolve_target(
   input_target: UnResolvedExportInfoTarget,
-  already_visited: &mut HashSet<ExportInfo>,
+  already_visited: &mut SsoHashSet<ExportInfo>,
   resolve_filter: &ResolveFilterFnTy<'_>,
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
@@ -245,7 +258,7 @@ fn resolve_target(
     if already_visited.contains(&maybe_export_info_id) {
       return Some(GetTargetResult::Circular);
     }
-    let new_target = get_target(
+    let new_target = get_target_impl(
       &maybe_export_info,
       mg,
       exports_info_artifact,
@@ -291,13 +304,9 @@ pub fn can_move_target(
   exports_info_artifact: &ExportsInfoArtifact,
   resolve_filter: &ResolveFilterFnTy<'_>,
 ) -> Option<ResolvedExportInfoTarget> {
-  let Some(GetTargetResult::Target(target)) = get_target(
-    export_info,
-    mg,
-    exports_info_artifact,
-    resolve_filter,
-    &mut Default::default(),
-  ) else {
+  let Some(GetTargetResult::Target(target)) =
+    get_target(export_info, mg, exports_info_artifact, resolve_filter)
+  else {
     return None;
   };
   let max_target = export_info.get_max_target();

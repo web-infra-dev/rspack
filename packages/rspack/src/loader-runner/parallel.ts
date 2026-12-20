@@ -1,9 +1,9 @@
-import { deserialize, serialize } from 'node:v8';
 import { threadId } from 'node:worker_threads';
 import type { JsLoaderRunState } from '@rspack/binding';
 import { pickCustomBuildInfoFields } from '../BuildInfo';
 import type { Compiler } from '../Compiler';
 import { isNil } from '../util';
+import { getV8 } from '../util/v8Serializer';
 import { checkCloneableProps, extractLoaderName, isWasmBinding } from './utils';
 import type { WorkerCompilerOptions } from './workerShared';
 
@@ -35,7 +35,7 @@ export function serializeLoaderOptionsForParallel(
 ): Buffer | undefined {
   if (isWasmBinding()) return undefined;
   try {
-    return serialize(value);
+    return getV8().serialize(value);
   } catch {
     return undefined;
   }
@@ -49,7 +49,7 @@ export function assertCloneableLoaderOptions(
   let cause: unknown;
   if (!isWasmBinding()) {
     try {
-      serialize(options);
+      getV8().serialize(options);
     } catch (error) {
       cause = error;
     }
@@ -91,7 +91,7 @@ function serializeWorkerCompilerOptions(compiler: Compiler): {
     },
   };
   try {
-    return { serialized: serialize(value) };
+    return { serialized: getV8().serialize(value) };
   } catch (error) {
     try {
       if (compiler.options.loader) {
@@ -140,7 +140,7 @@ export function warnWorkerCompilerOptionsFallback(
 export function readAdditionalData(state: JsLoaderRunState): unknown {
   if (!isNil(state.additionalData)) return state.additionalData;
   if (!isWasmBinding() && state.additionalDataSerialized) {
-    return deserialize(state.additionalDataSerialized);
+    return getV8().deserialize(state.additionalDataSerialized);
   }
   return undefined;
 }
@@ -168,7 +168,7 @@ export function writeAdditionalData(
   }
   if (isWasmBinding()) return;
   try {
-    state.additionalDataSerialized = serialize(value);
+    state.additionalDataSerialized = getV8().serialize(value);
   } catch (error) {
     if (mode === 'worker') {
       throw new Error(

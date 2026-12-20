@@ -73,7 +73,7 @@ impl<'a> FlagDependencyExportsState<'a> {
       let modules = std::mem::take(&mut batch);
 
       // collect the exports specs from modules by calling `dependency.get_exports`
-      let module_exports_specs = modules
+      let mut module_exports_specs = modules
         .into_par_iter()
         .map(|module_id| {
           let exports_specs = collect_module_exports_specs(
@@ -100,12 +100,12 @@ impl<'a> FlagDependencyExportsState<'a> {
       // There are two cases that the `redirect_to` or nested `exports` exist:
       // 1. exports from json dependency which has nested json object data
       // 2. exports from an esm reexport and the target is a commonjs module which should create a interop `default` export
-      let (non_nested_specs, has_nested_specs): (Vec<_>, Vec<_>) = module_exports_specs
-        .into_iter()
-        .partition(|(_mid, (_, has_nested_exports))| !*has_nested_exports);
+      let has_nested_specs = module_exports_specs
+        .extract_if(.., |(_, (_, has_nested_exports))| *has_nested_exports)
+        .collect::<Vec<_>>();
 
       // parallelize the merging of exports specs to exports info data
-      let non_nested_tasks = non_nested_specs
+      let non_nested_tasks = module_exports_specs
         .into_par_iter()
         .map(|(module_id, (exports_specs, _))| {
           let mut changed = false;
@@ -115,16 +115,15 @@ impl<'a> FlagDependencyExportsState<'a> {
             .clone();
           let mut dependencies = Vec::with_capacity(exports_specs.len());
           for (dep_id, exports_spec) in exports_specs {
-            let (is_changed, changed_dependencies) = process_exports_spec_without_nested(
+            changed |= process_exports_spec_without_nested(
               self.mg,
               self.exports_info_artifact,
               &module_id,
               dep_id,
               &exports_spec,
               &mut exports_info,
+              &mut dependencies,
             );
-            changed |= is_changed;
-            dependencies.extend(changed_dependencies);
           }
           (module_id, changed, dependencies, exports_info)
         })
@@ -253,13 +252,24 @@ fn collect_module_exports_specs(
 
   // The first star has no preceding stars, so a module needs at least three
   // stars to query the same assignment table more than once.
-  let share_star_assignments = all_dependencies.len() > 2
-    && mg
-      .module_by_identifier(module_id)
-      .is_some_and(|module| module.build_info().all_star_exports.len() > 2);
+  let mut capacity = all_dependencies.len();
+  let mut share_star_assignments = false;
+  if all_dependencies.len() > 2
+    && let Some(module) = mg.module_by_identifier(module_id)
+  {
+    let info = module.build_info();
+    let stars = info.all_star_exports.len();
+    share_star_assignments = stars > 2;
+    // Default export expressions aren't counted in esm_named_exports. Reserve at least
+    // one slot for default-only modules and let the vector grow for mixed exports.
+    let esm_exports = info.esm_named_exports.len() + stars;
+    if module.build_meta().esm() {
+      capacity = capacity.min(esm_exports.max(1));
+    }
+  }
   let star_assignments = OnceCell::new();
   let mut has_nested_exports = false;
-  let mut res = Vec::with_capacity(all_dependencies.len());
+  let mut res = Vec::with_capacity(capacity);
   for id in all_dependencies.iter().copied() {
     let dependency = mg.dependency_by_id(&id);
     let exports_spec = if share_star_assignments
@@ -363,9 +373,9 @@ fn process_exports_spec_without_nested(
   dep_id: DependencyId,
   export_desc: &ExportsSpec,
   exports_info: &mut ExportsInfoData,
-) -> (bool, Vec<(ModuleIdentifier, ModuleIdentifier)>) {
+  dependencies: &mut Vec<(ModuleIdentifier, ModuleIdentifier)>,
+) -> bool {
   let mut changed = false;
-  let mut dependencies = vec![];
 
   let exports = &export_desc.exports;
   let global_can_mangle = &export_desc.can_mangle;
@@ -392,7 +402,7 @@ fn process_exports_spec_without_nested(
     }
     ExportsOfExportsSpec::NoExports => {}
     ExportsOfExportsSpec::Names(ele) => {
-      let (merge_changed, merge_dependencies) = merge_exports_without_nested(
+      changed |= merge_exports_without_nested(
         mg,
         exports_info_artifact,
         module_id,
@@ -405,9 +415,8 @@ fn process_exports_spec_without_nested(
           priority: *global_priority,
         },
         dep_id,
+        dependencies,
       );
-      changed |= merge_changed;
-      dependencies.extend(merge_dependencies);
     }
   }
 
@@ -417,7 +426,7 @@ fn process_exports_spec_without_nested(
     }
   }
 
-  (changed, dependencies)
+  changed
 }
 
 struct ParsedExportSpec<'a> {
@@ -476,6 +485,7 @@ impl<'a> ParsedExportSpec<'a> {
 ///
 /// This method is used for the case that the exports info data will not be nested modified
 /// that means this exports info can be modified parallelly
+#[allow(clippy::too_many_arguments)]
 fn merge_exports_without_nested(
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
@@ -484,9 +494,9 @@ fn merge_exports_without_nested(
   exports: &[ExportNameOrSpec],
   global_export_info: DefaultExportInfo,
   dep_id: DependencyId,
-) -> (bool, Vec<(ModuleIdentifier, ModuleIdentifier)>) {
+  dependencies: &mut Vec<(ModuleIdentifier, ModuleIdentifier)>,
+) -> bool {
   let mut changed = false;
-  let mut dependencies = vec![];
   for export_name_or_spec in exports {
     let ParsedExportSpec {
       name,
@@ -533,7 +543,7 @@ fn merge_exports_without_nested(
       changed = true;
     }
   }
-  (changed, dependencies)
+  changed
 }
 
 /// Do merging of exports info and create export infos from export specs
@@ -757,13 +767,7 @@ fn find_target_exports_info(
   export_info: &ExportInfoData,
 ) -> (Option<ExportsInfo>, Option<ModuleIdentifier>) {
   // Recalculate target exportsInfo
-  let target = get_target(
-    export_info,
-    mg,
-    exports_info_artifact,
-    &|_| true,
-    &mut Default::default(),
-  );
+  let target = get_target(export_info, mg, exports_info_artifact, &|_| true);
 
   let mut target_exports_info = None;
   let mut target_module = None;

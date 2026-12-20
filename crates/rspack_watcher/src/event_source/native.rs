@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{io::Write, time::Duration};
 
 use notify::{
   Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
@@ -45,7 +45,8 @@ impl NativeEventSource {
         Ok(event) => translate_notify_event(event, sink.as_ref()),
         Err(err) => {
           tracing::error!(target: "rspack_watcher::fs_event", "file watcher error: {err:?}");
-          eprintln!("Error in file watcher: {err:?}");
+          // A worker's nonblocking stderr can be full. eprintln! would panic on EAGAIN.
+          let _ = writeln!(std::io::stderr(), "Error in file watcher: {err:?}");
         }
       },
       config,

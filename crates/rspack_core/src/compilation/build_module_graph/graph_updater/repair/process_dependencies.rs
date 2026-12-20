@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use rspack_util::concat_string;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{TaskContext, factorize::FactorizeTask};
@@ -49,9 +50,9 @@ impl Task<TaskContext> for ProcessDependenciesTask {
         let id = if let Some(resource_identifier) = module_dependency.resource_identifier() {
           Cow::Borrowed(resource_identifier)
         } else {
-          Cow::Owned(format!(
-            "{}|{}",
-            module_dependency.dependency_type(),
+          Cow::Owned(concat_string!(
+            module_dependency.dependency_type().as_str(),
+            "|",
             module_dependency.request()
           ))
         };

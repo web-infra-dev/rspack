@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use either::Either;
 use rspack_intern::Atom;
+use smallvec::smallvec;
 
 use super::{ExportInfoData, ExportProvided, ExportsInfoData, UsageState, UsedName, UsedNameItem};
 use crate::{
@@ -267,13 +268,13 @@ impl ExportsInfoData {
       if !self.is_used(runtime) {
         return None;
       }
-      return Some(UsedName::Normal(vec![]));
+      return Some(UsedName::Normal(smallvec![]));
     }
 
     let export_info = self.get_read_only_export_info(&names[0]);
     let first = export_info.get_used_name(Some(&names[0]), runtime)?;
     let mut arr = match first {
-      UsedNameItem::Str(first) => UsedName::Normal(vec![first]),
+      UsedNameItem::Str(first) => UsedName::Normal(smallvec![first]),
       UsedNameItem::Inlined(inlined) => UsedName::Inlined(InlinedUsedName::new(inlined)),
     };
     if names.len() == 1 {

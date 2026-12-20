@@ -483,7 +483,7 @@ pub struct BuildInfo {
   /// Snapshot used by `need_build` when validating a cached module.
   #[cacheable(with=AsInner)]
   pub snapshot: once_cell::sync::OnceCell<Snapshot>,
-  pub value_dependencies: HashMap<String, String>,
+  pub value_dependencies: HashMap<Box<str>, Box<str>>,
   #[cacheable(with=AsVec<AsPreset>)]
   pub esm_named_exports: HashSet<Atom>,
   #[cacheable(with=AsVec<AsPreset>)]
@@ -1206,13 +1206,9 @@ fn get_exports_type_impl(
           if matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
             handle_default(default_object)
           } else {
-            let Some(GetTargetResult::Target(target)) = get_target(
-              export_info,
-              mg,
-              exports_info_artifact,
-              &|_| true,
-              &mut Default::default(),
-            ) else {
+            let Some(GetTargetResult::Target(target)) =
+              get_target(export_info, mg, exports_info_artifact, &|_| true)
+            else {
               return ExportsType::Dynamic;
             };
             if target

@@ -512,18 +512,15 @@ impl LocalIdentNameRenderOptions<'_> {
 pub(crate) fn export_locals_convention(
   key: &str,
   locals_convention: CssExportsConvention,
-) -> Vec<String> {
-  let mut res = Vec::with_capacity(3);
-  if locals_convention.as_is() {
-    res.push(key.to_string());
-  }
-  if locals_convention.camel_case() {
-    res.push(key.to_lower_camel_case());
-  }
-  if locals_convention.dashes() {
-    res.push(key.to_kebab_case());
-  }
-  res
+) -> impl Iterator<Item = String> {
+  let original = locals_convention.as_is().then_some(key);
+  let camel_case = locals_convention.camel_case().then_some(key);
+  let dashes = locals_convention.dashes().then_some(key);
+  original
+    .into_iter()
+    .map(str::to_owned)
+    .chain(camel_case.into_iter().map(|key| key.to_lower_camel_case()))
+    .chain(dashes.into_iter().map(|key| key.to_kebab_case()))
 }
 
 pub fn css_parsing_traceable_error(

@@ -3,7 +3,7 @@ use std::{borrow::Cow, sync::Arc};
 use rspack_collections::{IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet};
 use rspack_core::{
   BoxChunkInitFragment, ChunkGraph, ChunkUkey, Compilation, ConcatenationNameAllocator, ImportSpec,
-  ModuleGraph, ModuleIdentifier, RuntimeCodeTemplate, RuntimeGlobals,
+  ModuleGraph, ModuleIdentifier, RuntimeCodeTemplate, RuntimeGlobals, UsedNamePath,
   rspack_sources::{ConcatSource, RawStringSource},
 };
 use rspack_intern::{Atom, AtomMap, IndexAtomMap, IndexAtomSet};
@@ -28,7 +28,7 @@ impl Ref {
 pub struct SymbolRef {
   pub module: ModuleIdentifier,
   pub symbol: Atom,
-  pub ids: Vec<Atom>,
+  pub ids: UsedNamePath,
   renderer: Arc<dyn Fn(&SymbolRef) -> String + Send + Sync>,
 }
 
@@ -46,13 +46,13 @@ impl SymbolRef {
   pub fn new(
     module: ModuleIdentifier,
     symbol: Atom,
-    ids: Vec<Atom>,
+    ids: impl Into<UsedNamePath>,
     renderer: Arc<dyn Fn(&SymbolRef) -> String + Send + Sync>,
   ) -> Self {
     Self {
       module,
       symbol,
-      ids,
+      ids: ids.into(),
       renderer,
     }
   }

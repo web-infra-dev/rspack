@@ -4,7 +4,6 @@ use std::{
   sync::{Arc, LazyLock, Mutex},
 };
 
-use concat_string::concat_string;
 use cow_utils::CowUtils;
 use heck::ToSnakeCase;
 use itertools::Itertools;
@@ -13,7 +12,9 @@ use rspack_collections::{Identifier, IdentifierSet};
 use rspack_dojang::{Context, Dojang, FunctionContainer, Operand};
 use rspack_error::{Error, Result, ToStringResultToRspackResultExt, error};
 use rspack_intern::Atom;
-use rspack_util::{fx_hash::FxIndexSet, json_stringify, placeholder::PlaceholderFinder};
+use rspack_util::{
+  concat_string, fx_hash::FxIndexSet, json_stringify, placeholder::PlaceholderFinder,
+};
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use serde_json::{Value, json};
 
@@ -23,7 +24,8 @@ use crate::{
   FakeNamespaceObjectMode, ImportPhase, InitFragment, InitFragmentExt, InitFragmentKey,
   InitFragmentStage, Module, ModuleArgument, ModuleGraph, ModuleGraphCacheArtifact, ModuleId,
   ModuleIdentifier, NormalInitFragment, PathInfo, RuntimeCondition, RuntimeGlobals, RuntimeSpec,
-  UsedName, compile_boolean_matcher_from_lists, contextify, property_access, render_comment,
+  UsedName, compile_boolean_matcher_from_lists, contextify, escape_comment, property_access,
+  render_comment,
   runtime_globals::{
     RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
     runtime_globals_to_string, runtime_variable_name,
@@ -905,7 +907,7 @@ impl ModuleCodeTemplate {
     self.render_runtime_globals_str(runtime_globals).to_string()
   }
 
-  fn render_runtime_globals_str(&mut self, runtime_globals: &RuntimeGlobals) -> &str {
+  pub(crate) fn render_runtime_globals_str(&mut self, runtime_globals: &RuntimeGlobals) -> &str {
     self.runtime_requirements.insert(*runtime_globals);
     self.runtime_globals.get(runtime_globals)
   }
@@ -1201,12 +1203,15 @@ impl ModuleCodeTemplate {
     }
   }
 
-  // add a comment
-  fn comment(&self, comment_options: CommentOptions) -> String {
-    let used_pathinfo = matches!(
+  fn uses_pathinfo(&self) -> bool {
+    matches!(
       self.compiler_options.output.pathinfo,
       PathInfo::Bool(true) | PathInfo::String(_)
-    );
+    )
+  }
+
+  fn comment(&self, comment_options: CommentOptions) -> String {
+    let used_pathinfo = self.uses_pathinfo();
     let request = if used_pathinfo {
       comment_options.request
     } else {
@@ -1271,11 +1276,9 @@ impl ModuleCodeTemplate {
       && let Some(module_id) =
         ChunkGraph::get_module_id(&compilation.module_ids_artifact, *module_identifier)
     {
-      format!(
-        "{}({})",
-        self.render_runtime_globals(&RuntimeGlobals::REQUIRE),
-        self.module_id_expr(request, module_id)
-      )
+      let module_id_expr = self.module_id_expr(request, module_id);
+      let require = self.render_runtime_globals_str(&RuntimeGlobals::REQUIRE);
+      concat_string!(require, "(", module_id_expr, ")")
     } else if weak {
       self.weak_error_expression(request)
     } else {
@@ -1284,12 +1287,26 @@ impl ModuleCodeTemplate {
   }
 
   pub fn module_id_expr(&self, request: &str, module_id: &ModuleId) -> String {
-    let comment = self.comment(CommentOptions {
-      request: Some(request),
-      ..Default::default()
-    });
-    let mut expr = Vec::with_capacity(comment.len() + module_id.as_str().len() + 2);
-    expr.extend_from_slice(comment.as_bytes());
+    let id_len = module_id.as_str().len() + 2;
+    let mut expr = if self.uses_pathinfo() && !request.is_empty() {
+      const PREFIX: &[u8] = b"/*! ";
+      const SUFFIX: &[u8] = b" */ ";
+
+      // Borrow plain requests. Let contextify handle loader chains and possible absolute paths.
+      let content = if request.starts_with('/') || request.contains(['!', ':', '\\']) {
+        Cow::Owned(contextify(self.compiler_options.context.as_path(), request))
+      } else {
+        Cow::Borrowed(request)
+      };
+      let escaped = escape_comment(&content);
+      let mut expr = Vec::with_capacity(PREFIX.len() + escaped.len() + SUFFIX.len() + id_len);
+      expr.extend_from_slice(PREFIX);
+      expr.extend_from_slice(escaped.as_bytes());
+      expr.extend_from_slice(SUFFIX);
+      expr
+    } else {
+      Vec::with_capacity(id_len)
+    };
     simd_json::to_writer(&mut expr, module_id).expect("should serialize module id");
     String::from_utf8(expr).expect("module id expression should be valid UTF-8")
   }
@@ -1367,11 +1384,10 @@ impl ModuleCodeTemplate {
     }
   }
 
-  pub fn default_interop_var(&mut self, import_var: &str) -> String {
+  pub fn mark_default_interop(&mut self, import_var: &str) {
     if !self.default_interop_vars.contains(import_var) {
       self.default_interop_vars.insert(import_var.to_string());
     }
-    format!("{import_var}_default")
   }
 
   pub fn uses_default_interop(&self, import_var: &str) -> bool {
@@ -1380,9 +1396,16 @@ impl ModuleCodeTemplate {
 
   pub fn default_interop_statement(&mut self, import_var: &str, update: bool) -> String {
     let opt_declaration = if update { "" } else { "var " };
-    format!(
-      "/* import */ {opt_declaration}{import_var}_default = /*#__PURE__*/{}({import_var});\n",
-      self.render_runtime_globals(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT),
+    let compat = self.render_runtime_globals_str(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
+    concat_string!(
+      "/* import */ ",
+      opt_declaration,
+      import_var,
+      "_default = /*#__PURE__*/",
+      compat,
+      "(",
+      import_var,
+      ");\n"
     )
   }
 
@@ -1508,19 +1531,17 @@ impl ModuleCodeTemplate {
         }
         match exports_type {
           ExportsType::Dynamic => {
-            let default_var = self.default_interop_var(import_var);
+            self.mark_default_interop(import_var);
             let access = property_access(export_name, 1);
-            if is_call {
-              return format!("{default_var}(){access}");
-            }
-            return match asi_safe {
-              Some(true) => format!("({default_var}(){access})"),
-              Some(false) => format!(";({default_var}(){access})"),
-              None => format!("{default_var}.a{access}"),
+            return match (is_call, asi_safe) {
+              (true, _) => concat_string!(import_var, "_default()", access),
+              (false, Some(true)) => concat_string!("(", import_var, "_default()", access, ")"),
+              (false, Some(false)) => concat_string!(";(", import_var, "_default()", access, ")"),
+              (false, None) => concat_string!(import_var, "_default.a", access),
             };
           }
           ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
-            exclude_default_export_name = Some(export_name[1..].to_vec());
+            exclude_default_export_name = Some(&export_name[1..]);
           }
           _ => {}
         }
@@ -1574,9 +1595,7 @@ impl ModuleCodeTemplate {
       }
     }
 
-    let export_name = exclude_default_export_name
-      .as_deref()
-      .unwrap_or(export_name);
+    let export_name = exclude_default_export_name.unwrap_or(export_name);
     if !export_name.is_empty() {
       let exports_info = compilation
         .exports_info_artifact
@@ -1606,7 +1625,7 @@ impl ModuleCodeTemplate {
           return result;
         }
       };
-      let comment = if used_name != export_name {
+      let comment = if used_name.as_slice() != export_name {
         to_normal_comment(&property_access(export_name, 0))
       } else {
         String::new()
@@ -1614,24 +1633,28 @@ impl ModuleCodeTemplate {
       let suffix = if is_deferred { ".a" } else { "" };
       // Size for dot access. Quoted properties can grow the buffer as needed.
       let property_len = used_name.iter().map(|name| name.len() + 1).sum::<usize>();
-      let mut access =
-        String::with_capacity(import_var.len() + suffix.len() + comment.len() + property_len);
+      let capacity = import_var.len() + suffix.len() + comment.len() + property_len;
+      let wrap = is_call && !call_context;
+      let mut access = if wrap {
+        let prefix = match asi_safe {
+          Some(true) => "(0,",
+          Some(false) => ";(0,",
+          None => "Object(",
+        };
+        let mut result = String::with_capacity(capacity + prefix.len() + 1);
+        result.push_str(prefix);
+        result
+      } else {
+        String::with_capacity(capacity)
+      };
       access.push_str(import_var);
       access.push_str(suffix);
       access.push_str(&comment);
-      crate::append_property_access(&mut access, used_name);
-      if is_call && !call_context {
-        if let Some(asi_safe) = asi_safe {
-          match asi_safe {
-            true => format!("(0,{access})"),
-            false => format!(";(0,{access})"),
-          }
-        } else {
-          format!("Object({access})")
-        }
-      } else {
-        access
+      crate::append_property_access(&mut access, &used_name);
+      if wrap {
+        access.push(')');
       }
+      access
     } else if is_deferred {
       let cache_var = format!("var {import_var}_deferred_namespace_cache;\n");
       init_fragments.push(
