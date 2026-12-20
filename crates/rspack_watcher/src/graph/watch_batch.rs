@@ -243,10 +243,10 @@ impl WatcherEngine {
       if let Some(sub) = self.logical_map_mut(kind).remove(&logical) {
         if kind == LogicalKind::Missing {
           let norm = logical.normalized_dir();
-          if let Some(count) = self.logical_missing_norm_counts.get_mut(&norm) {
-            *count -= 1;
-            if *count == 0 {
-              self.logical_missing_norm_counts.remove(&norm);
+          if let Some(list) = self.logical_missing_by_norm.get_mut(&norm) {
+            list.retain(|item| item != &logical);
+            if list.is_empty() {
+              self.logical_missing_by_norm.remove(&norm);
             }
           }
         }
@@ -359,10 +359,11 @@ impl WatcherEngine {
       }
     }
     if kind == LogicalKind::Missing {
-      *self
-        .logical_missing_norm_counts
+      self
+        .logical_missing_by_norm
         .entry(logical.normalized_dir())
-        .or_insert(0) += 1;
+        .or_default()
+        .push(logical.clone());
     }
     self.logical_map_mut(kind).insert(logical, lsub);
   }
@@ -564,11 +565,11 @@ impl WatcherEngine {
     &mut self,
     missing_norms: &FxHashSet<InternedPath>,
   ) {
-    if missing_norms.is_empty() && self.logical_missing_norm_counts.is_empty() {
+    if missing_norms.is_empty() && self.logical_missing_by_norm.is_empty() {
       return;
     }
     let subs = &self.subs;
-    let logical_missing_norms = &self.logical_missing_norm_counts;
+    let logical_missing_norms = &self.logical_missing_by_norm;
     self.attach_notices.retain(|notice| {
       if !matches!(notice.kind, ChangeKind::Unlink | ChangeKind::UnlinkDir) {
         return true;

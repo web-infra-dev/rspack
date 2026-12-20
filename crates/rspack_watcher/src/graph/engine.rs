@@ -70,7 +70,7 @@ pub(crate) struct WatcherEngine {
   pub(crate) logical_files: LogicalPathMap<LogicalSub>,
   pub(crate) logical_dirs: LogicalPathMap<LogicalSub>,
   pub(crate) logical_missing: LogicalPathMap<LogicalSub>,
-  pub(crate) logical_missing_norm_counts: InternedPathMap<usize>,
+  pub(crate) logical_missing_by_norm: InternedPathMap<Vec<LogicalPath>>,
 
   pub(crate) event_source: Box<dyn WatchEventSource>,
   pub(crate) scan_scheduler: ScanScheduler,
@@ -114,7 +114,7 @@ impl WatcherEngine {
       logical_files: LogicalPathMap::default(),
       logical_dirs: LogicalPathMap::default(),
       logical_missing: LogicalPathMap::default(),
-      logical_missing_norm_counts: InternedPathMap::default(),
+      logical_missing_by_norm: InternedPathMap::default(),
       event_source,
       scan_scheduler,
       dispatch_queue: VecDeque::new(),
@@ -170,7 +170,7 @@ impl WatcherEngine {
 
   pub(crate) fn has_logical_missing(&self, logical: &LogicalPath) -> bool {
     self
-      .logical_missing_norm_counts
+      .logical_missing_by_norm
       .contains_key(&logical.normalized_dir())
   }
 
