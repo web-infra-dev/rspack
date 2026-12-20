@@ -33,7 +33,7 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_intern::IndexAtomSet;
-use rspack_util::json_stringify;
+use rspack_util::{concat_string, json_stringify};
 use rustc_hash::{FxHashSet as HashSet, FxHasher};
 
 use super::{
@@ -1043,7 +1043,10 @@ impl ESMExportImportedSpecifierDependency {
   ) -> String {
     match value_key {
       ValueKey::False => "/* unused export */ undefined".to_string(),
-      ValueKey::Null => format!("{}.a", runtime_template.default_interop_var(&name)),
+      ValueKey::Null => {
+        runtime_template.mark_default_interop(&name);
+        concat_string!(name, "_default.a")
+      }
       ValueKey::Name => name,
       ValueKey::UsedName(used) => match used {
         UsedName::Normal(used) => format!("{}{}", name, property_access(used, 0)),

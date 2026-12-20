@@ -1384,11 +1384,10 @@ impl ModuleCodeTemplate {
     }
   }
 
-  pub fn default_interop_var(&mut self, import_var: &str) -> String {
+  pub fn mark_default_interop(&mut self, import_var: &str) {
     if !self.default_interop_vars.contains(import_var) {
       self.default_interop_vars.insert(import_var.to_string());
     }
-    concat_string!(import_var, "_default")
   }
 
   pub fn uses_default_interop(&self, import_var: &str) -> bool {
@@ -1532,15 +1531,13 @@ impl ModuleCodeTemplate {
         }
         match exports_type {
           ExportsType::Dynamic => {
-            let default_var = self.default_interop_var(import_var);
+            self.mark_default_interop(import_var);
             let access = property_access(export_name, 1);
-            if is_call {
-              return format!("{default_var}(){access}");
-            }
-            return match asi_safe {
-              Some(true) => format!("({default_var}(){access})"),
-              Some(false) => format!(";({default_var}(){access})"),
-              None => format!("{default_var}.a{access}"),
+            return match (is_call, asi_safe) {
+              (true, _) => concat_string!(import_var, "_default()", access),
+              (false, Some(true)) => concat_string!("(", import_var, "_default()", access, ")"),
+              (false, Some(false)) => concat_string!(";(", import_var, "_default()", access, ")"),
+              (false, None) => concat_string!(import_var, "_default.a", access),
             };
           }
           ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
