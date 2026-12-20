@@ -3267,9 +3267,13 @@ var {} = {{}};
             Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )))
         }
-        Some(UsedName::Inlined(inlined)) => Some(Ref::Inline(inlined.render(&to_normal_comment(
-          &format!("inlined export {}", property_access(&export_name, 0)),
-        )))),
+        Some(UsedName::Inlined(inlined)) => Some(Ref::Inline(inlined.render_with_asi(
+          &to_normal_comment(&format!(
+            "inlined export {}",
+            property_access(&export_name, 0)
+          )),
+          asi_safe,
+        ))),
         None => Some(Ref::Inline("/* unused export */ undefined".into())),
       },
       ConcatenationBindingTarget::Raw(symbol) => {
@@ -3286,11 +3290,12 @@ var {} = {{}};
         let UsedName::Inlined(inlined) = used_name else {
           unreachable!("inlined binding plan should contain an inlined used name")
         };
-        Some(Ref::Inline(inlined.inlined_value().render(
+        Some(Ref::Inline(inlined.inlined_value().render_with_asi(
           &to_normal_comment(&format!(
             "inlined export {}",
             property_access(&export_name, 0)
           )),
+          asi_safe,
         )))
       }
       ConcatenationBindingTarget::NamespaceExport(used_name) => {
@@ -3305,15 +3310,18 @@ var {} = {{}};
             used_name,
             Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )),
-          UsedName::Inlined(inlined) => Ref::Inline(inlined.render("")),
+          UsedName::Inlined(inlined) => Ref::Inline(inlined.render_with_asi("", asi_safe)),
         })
       }
       ConcatenationBindingTarget::Missing(used_name) => {
         if let Some(UsedName::Inlined(inlined)) = used_name {
-          Some(Ref::Inline(inlined.render(&to_normal_comment(&format!(
-            "inlined export {}",
-            property_access(&export_name, 0)
-          )))))
+          Some(Ref::Inline(inlined.render_with_asi(
+            &to_normal_comment(&format!(
+              "inlined export {}",
+              property_access(&export_name, 0)
+            )),
+            asi_safe,
+          )))
         } else {
           None
         }
@@ -3336,9 +3344,13 @@ var {} = {{}};
             used_name,
             Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )),
-          Some(UsedName::Inlined(inlined)) => Ref::Inline(inlined.render(&to_normal_comment(
-            &format!("inlined export {}", property_access(&export_name, 0)),
-          ))),
+          Some(UsedName::Inlined(inlined)) => Ref::Inline(inlined.render_with_asi(
+            &to_normal_comment(&format!(
+              "inlined export {}",
+              property_access(&export_name, 0)
+            )),
+            asi_safe,
+          )),
           None => Ref::Inline("/* unused export */ undefined".into()),
         })
       }
