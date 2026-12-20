@@ -5,6 +5,7 @@ use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
+use rspack_intern::Atom;
 use rspack_util::json_stringify_str;
 use rustc_hash::FxHashMap as HashMap;
 use serde::Serialize;
@@ -323,8 +324,8 @@ fn module_external_import_statement(
 
 #[derive(Debug, PartialEq, Eq)]
 struct ModuleExternalRemapping {
-  exposed_name: String,
-  raw_export_name: String,
+  exposed_name: Atom,
+  raw_export_name: Atom,
   nested: Option<Vec<ModuleExternalRemapping>>,
 }
 
@@ -360,8 +361,8 @@ fn collect_module_external_remapping(
       };
 
       Some(ModuleExternalRemapping {
-        exposed_name: used_name.to_string(),
-        raw_export_name: export_name.to_string(),
+        exposed_name: used_name,
+        raw_export_name: export_name.clone(),
         nested,
       })
     })
