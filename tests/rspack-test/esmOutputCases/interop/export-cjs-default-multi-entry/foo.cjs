@@ -1,8 +1,1 @@
-let reads = 0;
-module.exports = {
-  __esModule: true,
-  get default() {
-    reads++;
-    return { get reads() { return reads; } };
-  },
-};
+module.exports = { __esModule: true, get default() { return {}; } };

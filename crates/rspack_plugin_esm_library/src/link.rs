@@ -2015,12 +2015,13 @@ var {} = {{}};
     entry_chunk: ChunkUkey,
     compilation: &Compilation,
     binding_resolver: &mut ConcatenationBindingResolver,
-    required: &mut IdentifierIndexMap<ExternalInterop>,
+    requires: &mut FxHashMap<ChunkUkey, IdentifierIndexMap<ExternalInterop>>,
     link: &mut FxHashMap<ChunkUkey, ChunkLinkContext>,
     needed_namespace_objects: &mut IdentifierIndexSet,
     entry_imports: &mut IdentifierIndexMap<FxHashMap<Atom, Atom>>,
     exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
-    commonjs_defaults: &IdentifierMap<FxIndexSet<ChunkUkey>>,
+    commonjs_defaults: &IdentifierSet,
+    library_entry: Option<ModuleIdentifier>,
     allow_rename: bool,
     filter_unused: bool,
     re_export_star_cache: &mut IdentifierMap<FxIndexSet<Either<Atom, ModuleIdentifier>>>,
@@ -2081,18 +2082,18 @@ var {} = {{}};
       module.build_meta().strict_esm_module(),
     );
 
-    // Route the runtime default through the regular binding resolver so it
-    // can coexist with statically known names and respect __esModule.
-    if !filter_unused
+    // Setup modules still run, but only the last entry provides the default.
+    let expose_default = library_entry.is_none_or(|id| id == entry_module);
+    if !expose_default {
+      entry_exports.shift_remove(&Atom::from("default"));
+    } else if library_entry.is_some()
       && matches!(exports_type, ExportsType::Dynamic)
-      && commonjs_defaults
-        .get(&entry_module)
-        .is_some_and(|entries| entries.contains(&entry_chunk))
+      && commonjs_defaults.contains(&entry_module)
     {
       entry_exports.insert("default".into());
     }
 
-    if matches!(exports_type, ExportsType::DefaultOnly) {
+    if expose_default && matches!(exports_type, ExportsType::DefaultOnly) {
       Self::export_namespace_as_default(
         &mut *binding_resolver.module_to_info_map,
         entry_module,
@@ -2100,7 +2101,7 @@ var {} = {{}};
         entry_chunk,
         link,
         exports,
-        required,
+        requires.entry(current_chunk).or_default(),
         self.strict_export_chunk(current_chunk),
         allow_rename,
       );
@@ -2116,27 +2117,24 @@ var {} = {{}};
           vec![name.clone()],
           module.build_meta().strict_esm_module(),
         );
-        // Reuse the entry's binding before allocating another require and
-        // evaluating a potentially stateful CommonJS default getter.
-        if matches!(plan.target, ConcatenationBindingTarget::InteropDefault)
+        // Materialize an entry's CommonJS default in the chunk that owns
+        // the module. Importing its facade could execute unrelated setup.
+        let shared_default = matches!(plan.target, ConcatenationBindingTarget::InteropDefault)
           && plan.export_name.is_empty()
-          && let Some(&provider) = commonjs_defaults
-            .get(&plan.info_id)
-            .and_then(|entries| entries.first())
-          && provider != entry_chunk
-          && Self::add_chunk_re_export(
-            entry_chunk,
-            provider,
-            "default".into(),
-            name.clone(),
-            exports,
-            !allow_rename,
-          )
-          .is_some()
-        {
-          continue;
-        }
-        let chunk_link = link.get_mut_unwrap(&current_chunk);
+          && commonjs_defaults.contains(&plan.info_id);
+        let binding_chunk = if shared_default {
+          match Self::get_module_chunk(plan.info_id, compilation) {
+            Ok(chunk) => chunk,
+            Err(e) => {
+              errors.push(e.into());
+              continue;
+            }
+          }
+        } else {
+          current_chunk
+        };
+        let required = requires.entry(binding_chunk).or_default();
+        let chunk_link = link.get_mut_unwrap(&binding_chunk);
         let Some(binding) = self.get_binding(
           None,
           binding_resolver,
@@ -2179,21 +2177,24 @@ var {} = {{}};
                   symbol_binding.symbol
                 };
 
-                // The require and its default binding live in the module's chunk.
                 let exported = Self::add_chunk_export(
-                  current_chunk,
+                  binding_chunk,
                   export_name,
-                  name.clone(),
+                  if shared_default && binding_chunk != entry_chunk {
+                    "default".into()
+                  } else {
+                    name.clone()
+                  },
                   exports,
                   !allow_rename
-                    && (current_chunk == entry_chunk || self.strict_export_chunk(current_chunk)),
+                    && (binding_chunk == entry_chunk || self.strict_export_chunk(binding_chunk)),
                 );
-                if current_chunk != entry_chunk
+                if binding_chunk != entry_chunk
                   && let Some(local) = exported
                 {
                   Self::add_chunk_re_export(
                     entry_chunk,
-                    current_chunk,
+                    binding_chunk,
                     local,
                     name,
                     exports,
@@ -2333,7 +2334,7 @@ var {} = {{}};
         }
       }
 
-      if matches!(exports_type, ExportsType::DefaultWithNamed) {
+      if expose_default && matches!(exports_type, ExportsType::DefaultWithNamed) {
         Self::export_namespace_as_default(
           &mut *binding_resolver.module_to_info_map,
           entry_module,
@@ -2341,7 +2342,7 @@ var {} = {{}};
           entry_chunk,
           link,
           exports,
-          required,
+          requires.entry(current_chunk).or_default(),
           self.strict_export_chunk(current_chunk),
           allow_rename,
         );
@@ -2373,7 +2374,7 @@ var {} = {{}};
         None,
         None,
         &mut ConcatenationNameAllocator::default(),
-        required,
+        requires.entry(current_chunk).or_default(),
       );
     }
 
@@ -2417,26 +2418,23 @@ var {} = {{}};
     // const symbol = __rspack_require(module);
     let mut required = FxHashMap::<ChunkUkey, IdentifierIndexMap<ExternalInterop>>::default();
 
-    // Only the last dependency provides the library value. Record it up
-    // front so a re-export can refer to an entry linked later.
-    let mut commonjs_defaults = IdentifierMap::<FxIndexSet<ChunkUkey>>::default();
-    for (name, group) in &compilation.build_chunk_graph_artifact.entrypoints {
-      let chunk = compilation
-        .build_chunk_graph_artifact
-        .chunk_group_by_ukey
-        .expect_get(group)
-        .get_entrypoint_chunk();
-      if let Some(id) = compilation.entries[name]
+    let library_entry = |entry: &rspack_core::EntryData| {
+      entry
         .dependencies
         .last()
         .and_then(|dep| module_graph.module_identifier_by_dependency_id(dep))
-        && module_graph
+        .copied()
+    };
+    let commonjs_defaults = compilation
+      .entries
+      .values()
+      .filter_map(library_entry)
+      .filter(|id| {
+        module_graph
           .module_by_identifier(id)
           .is_some_and(|m| m.build_info().may_replace_commonjs_exports)
-      {
-        commonjs_defaults.entry(*id).or_default().insert(chunk);
-      }
-    }
+      })
+      .collect::<IdentifierSet>();
 
     // link entry direct exports
     for (entry_name, entrypoint_ukey) in compilation.build_chunk_graph_artifact.entrypoints.iter() {
@@ -2498,20 +2496,19 @@ var {} = {{}};
         entry module sometimes are splitted to whatever chunk user needs,
         so the entry chunk maynot actually contains entry modules
          */
-        let required = required.entry(entry_module_chunk).or_default();
-
         errors.extend(self.link_entry_module_exports(
           entry_module,
           entry_module_chunk,
           entry_chunk_ukey,
           compilation,
           binding_resolver,
-          required,
+          &mut required,
           link,
           needed_namespace,
           entry_imports,
           &mut exports,
           &commonjs_defaults,
+          library_entry(entry_data),
           false,
           false,
           &mut re_export_star_cache,
@@ -2648,20 +2645,19 @@ var {} = {{}};
           .unwrap_or_else(|| panic!("should set imports for chunk {module_chunk:?}"));
         module_imports.entry(module_id).or_default();
 
-        let required = required.entry(module_chunk).or_default();
-
         errors.extend(self.link_entry_module_exports(
           module_id,
           module_chunk,
           module_chunk,
           compilation,
           binding_resolver,
-          required,
+          &mut required,
           link,
           needed_namespace,
           module_imports,
           &mut exports,
           &commonjs_defaults,
+          None,
           false,
           false,
           &mut re_export_star_cache,
@@ -2734,8 +2730,6 @@ var {} = {{}};
           .entry(target_chunk)
           .or_default();
         let target_imports = imports.entry(target_chunk).or_default();
-        let required = required.entry(target_chunk).or_default();
-
         target_imports.entry(dyn_target).or_default();
 
         // Check if this module has a pre-assigned namespace name (set during optimize_chunks
@@ -2760,12 +2754,13 @@ var {} = {{}};
             target_chunk,
             compilation,
             binding_resolver,
-            required,
+            &mut required,
             link,
             needed_namespace,
             target_imports,
             &mut exports,
             &commonjs_defaults,
+            None,
             allow_rename,
             true,
             &mut re_export_star_cache,

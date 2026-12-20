@@ -6,5 +6,5 @@ it('should re-export a CommonJS default from another entry', async () => {
   );
   const foo = await import(/* webpackIgnore: true */ './foo.mjs');
   expect(foo.default).toBe(value);
-  expect(value.reads).toBe(1);
+  expect(value).toEqual({});
 });

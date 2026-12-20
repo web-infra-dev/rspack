@@ -1,15 +1,8 @@
-```mjs title=alias.mjs
-
-export { default } from "./shared.mjs";
-
-```
-
 ```mjs title=consumer.mjs
-import "./shared.mjs";
 
 // ./consumer.js
 
 
-export { default as value } from "./alias.mjs";
+export { default as value } from "./shared.mjs";
 
 ```

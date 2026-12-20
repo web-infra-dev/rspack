@@ -4,11 +4,6 @@ target.exports = {
   __esModule: true,
   get default() {
     reads++;
-    return {
-      value: 46,
-      get reads() {
-        return reads;
-      },
-    };
+    return { get reads() { return reads; } };
   },
 };
