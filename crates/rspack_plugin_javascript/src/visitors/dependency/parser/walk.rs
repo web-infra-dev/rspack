@@ -643,7 +643,9 @@ impl JavascriptParser<'_> {
       ExprData::LogicalExpression(expr) => self.walk_logical_expression(expr),
       ExprData::CallExpression(expr) => self.walk_call_expression(expr),
       ExprData::Class(expr) => self.walk_class_expression(expr),
-      ExprData::ConditionalExpression(expr) => self.walk_conditional_expression(expr),
+      ExprData::ConditionalExpression(expr) => {
+        self.walk_conditional_expression(expr, Self::walk_expression)
+      }
       ExprData::Function(expr) => self.in_semantic_scope(expr.node_id(), |this| {
         this.walk_function_expression(expr);
       }),
@@ -1224,7 +1226,11 @@ impl JavascriptParser<'_> {
       .meta_property(self, root_name, expr.span(ast));
   }
 
-  fn walk_conditional_expression(&mut self, expr: ConditionalExpression) {
+  fn walk_conditional_expression(
+    &mut self,
+    expr: ConditionalExpression,
+    walk_branch: fn(&mut Self, Expr),
+  ) {
     let ast = self.ast.ast;
     let test = expr.test(ast);
     let consequent = expr.consequent(ast);
@@ -1234,11 +1240,7 @@ impl JavascriptParser<'_> {
       .expression_conditional_operation(self, expr);
 
     if let Some(result) = result {
-      if result {
-        self.walk_expression(consequent);
-      } else {
-        self.walk_expression(alternate);
-      }
+      walk_branch(self, if result { consequent } else { alternate });
     } else {
       let guard = self.collect_dependencies_in_branch_guard(|parser| {
         parser.walk_expression(test);
@@ -1255,17 +1257,17 @@ impl JavascriptParser<'_> {
 
       if let Some(guard) = &guard {
         self.with_branch_guard(DependencyBranchGuard::new(guard.clone()), |this| {
-          this.walk_expression(consequent)
+          walk_branch(this, consequent)
         });
       } else {
-        self.walk_expression(consequent);
+        walk_branch(self, consequent);
       }
       if let Some(guard) = guard {
         self.with_branch_guard(DependencyBranchGuard::new(guard.not()), |this| {
-          this.walk_expression(alternate)
+          walk_branch(this, alternate)
         });
       } else {
-        self.walk_expression(alternate);
+        walk_branch(self, alternate);
       }
     }
   }
@@ -1828,14 +1830,18 @@ impl JavascriptParser<'_> {
   }
 
   pub(crate) fn walk_escaping_value(&mut self, expr: Expr) {
-    // Only the identifier itself escapes, not the receiver in e.g. fn(module.id).
-    if let Some(ident) = expr.as_identifier_reference(self.ast.ast) {
-      let previous = self.in_direct_value_transfer;
-      self.in_direct_value_transfer = true;
-      self.walk_identifier(ident);
-      self.in_direct_value_transfer = previous;
-    } else {
-      self.walk_expression(expr);
+    match self.ast.ast.expr_data(expr) {
+      ExprData::IdentifierReference(ident) => {
+        let previous = self.in_direct_value_transfer;
+        self.in_direct_value_transfer = true;
+        self.walk_identifier(ident);
+        self.in_direct_value_transfer = previous;
+      }
+      ExprData::ConditionalExpression(expr) => {
+        self.walk_conditional_expression(expr, Self::walk_escaping_value)
+      }
+      // A receiver in e.g. fn(module.id) is not itself passed to the call.
+      _ => self.walk_expression(expr),
     }
   }
 

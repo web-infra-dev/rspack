@@ -60,6 +60,7 @@ impl<V> GetMut<ModuleIdentifier, V> for IdentifierIndexMap<V> {
 static START_EXPORTS: LazyLock<Atom> = LazyLock::new(|| "*".into());
 #[derive(Default, Debug)]
 pub(crate) struct ExportsContext {
+  commonjs_default: Option<ModuleIdentifier>,
   exports: AtomMap<IndexAtomSet>,
   exported_symbols: FxHashSet<Atom>,
   re_exports: FxIndexMap<ReExportFrom, FxHashMap<Atom, FxHashSet<Atom>>>,
@@ -922,15 +923,18 @@ impl EsmLibraryPlugin {
             }
 
             if let Some(UsedNameItem::Str(used_name)) = export_info.get_used_name(None, None) {
+              let plan = binding_resolver.resolve(
+                module_info_id,
+                vec![export_info.name().cloned().unwrap_or("".into())],
+                strict_esm_module,
+              );
               let Some(mut binding) = self.get_binding(
                 None,
                 &mut binding_resolver,
-                module_info_id,
-                vec![export_info.name().cloned().unwrap_or("".into())],
+                plan,
                 &mut needed_namespace_objects,
                 false,
                 false,
-                strict_esm_module,
                 Some(true),
                 &mut chunk_link.required,
                 &mut chunk_link.name_allocator,
@@ -1051,15 +1055,14 @@ impl EsmLibraryPlugin {
               .build_meta()
               .strict_esm_module();
 
+            let plan = binding_resolver.resolve(&target_module, vec![], target_strict_esm_module);
             self.get_binding(
               None,
               &mut binding_resolver,
-              &target_module,
-              vec![],
+              plan,
               &mut needed_namespace_objects,
               false,
               false,
-              target_strict_esm_module,
               None,
               &mut chunk_link.required,
               &mut chunk_link.name_allocator,
@@ -2082,7 +2085,7 @@ var {} = {{}};
     // can coexist with statically known names and respect __esModule.
     if !filter_unused
       && matches!(exports_type, ExportsType::Dynamic)
-      && module.build_info().may_replace_commonjs_exports
+      && exports[&entry_chunk].commonjs_default == Some(entry_module)
     {
       entry_exports.insert("default".into());
     }
@@ -2106,16 +2109,38 @@ var {} = {{}};
           continue;
         }
 
+        let plan = binding_resolver.resolve(
+          &entry_module,
+          vec![name.clone()],
+          module.build_meta().strict_esm_module(),
+        );
+        // Reuse the entry's binding before allocating another require and
+        // evaluating a potentially stateful CommonJS default getter.
+        if matches!(plan.target, ConcatenationBindingTarget::InteropDefault)
+          && plan.export_name.is_empty()
+          && let Ok(provider) = Self::get_module_chunk(plan.info_id, compilation)
+          && provider != entry_chunk
+          && exports[&provider].commonjs_default == Some(plan.info_id)
+          && Self::add_chunk_re_export(
+            entry_chunk,
+            provider,
+            "default".into(),
+            name.clone(),
+            exports,
+            !allow_rename,
+          )
+          .is_some()
+        {
+          continue;
+        }
         let chunk_link = link.get_mut_unwrap(&current_chunk);
         let Some(binding) = self.get_binding(
           None,
           binding_resolver,
-          &entry_module,
-          vec![name.clone()],
+          plan,
           needed_namespace_objects,
           false,
           false,
-          module.build_meta().strict_esm_module(),
           None,
           required,
           &mut chunk_link.name_allocator,
@@ -2376,6 +2401,26 @@ var {} = {{}};
 
     // const symbol = __rspack_require(module);
     let mut required = FxHashMap::<ChunkUkey, IdentifierIndexMap<ExternalInterop>>::default();
+
+    // Only the last dependency provides the library value. Record it up
+    // front so a re-export can refer to an entry linked later.
+    for (name, group) in &compilation.build_chunk_graph_artifact.entrypoints {
+      let chunk = compilation
+        .build_chunk_graph_artifact
+        .chunk_group_by_ukey
+        .expect_get(group)
+        .get_entrypoint_chunk();
+      exports.get_mut_unwrap(&chunk).commonjs_default = compilation.entries[name]
+        .dependencies
+        .last()
+        .and_then(|dep| module_graph.module_identifier_by_dependency_id(dep))
+        .filter(|id| {
+          module_graph
+            .module_by_identifier(id)
+            .is_some_and(|m| m.build_info().may_replace_commonjs_exports)
+        })
+        .copied();
+    }
 
     // link entry direct exports
     for (entry_name, entrypoint_ukey) in compilation.build_chunk_graph_artifact.entrypoints.iter() {
@@ -2855,15 +2900,18 @@ var {} = {{}};
               continue;
             }
 
+            let plan = binding_resolver.resolve(
+              ref_module,
+              options.ids.clone(),
+              module.build_meta().strict_esm_module(),
+            );
             let Some(binding) = self.get_binding(
               Some(*m),
               binding_resolver,
-              ref_module,
-              options.ids.clone(),
+              plan,
               needed_namespace_objects,
               options.call,
               !options.direct_import || options.this_free,
-              module.build_meta().strict_esm_module(),
               options.asi_safe,
               required,
               &mut chunk_link.name_allocator,
@@ -3133,12 +3181,10 @@ var {} = {{}};
     &self,
     from: Option<ModuleIdentifier>,
     binding_resolver: &mut ConcatenationBindingResolver,
-    info_id: &ModuleIdentifier,
-    export_name: Vec<Atom>,
+    plan: ConcatenationBindingPlan,
     needed_namespace_objects: &mut IdentifierIndexSet,
     as_call: bool,
     call_context: bool,
-    strict_esm_module: bool,
     asi_safe: Option<bool>,
     required: &mut IdentifierIndexMap<ExternalInterop>,
     name_allocator: &mut ConcatenationNameAllocator,
@@ -3148,7 +3194,7 @@ var {} = {{}};
       export_name,
       target,
       ..
-    } = binding_resolver.resolve(info_id, export_name, strict_esm_module);
+    } = plan;
     let module_to_info_map = &mut *binding_resolver.module_to_info_map;
 
     let namespace_ref = |info: &rspack_core::ConcatenatedModuleInfo,

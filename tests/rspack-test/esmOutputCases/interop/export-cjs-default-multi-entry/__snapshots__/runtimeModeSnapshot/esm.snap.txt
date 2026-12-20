@@ -6,7 +6,14 @@ moduleFactories.add({
   !*** ./foo.cjs ***!
   \*****************/
 (module) {
-module.exports = 42;
+let reads = 0;
+module.exports = {
+  __esModule: true,
+  get default() {
+    reads++;
+    return { get reads() { return reads; } };
+  },
+};
 
 
 },
@@ -20,8 +27,6 @@ export default foo_default_0;
 ```
 
 ```mjs title=main.mjs
-import { rspackRequire, compatGetDefaultExport } from "./runtime.mjs";
-import "./foo.mjs";
 
 // ./index.js
 
@@ -31,15 +36,11 @@ it('should re-export a CommonJS default from another entry', async () => {
     /* webpackIgnore: true */ './main.mjs'
   );
   const foo = await import(/* webpackIgnore: true */ './foo.mjs');
-  expect(value).toBe(42);
   expect(foo.default).toBe(value);
+  expect(value.reads).toBe(1);
 });
 
-const foo_0 = rspackRequire("./foo.cjs");
-var foo_0_default = /*#__PURE__*/compatGetDefaultExport(foo_0);
-var foo_0_default_0 = foo_0_default();
-
-export { foo_0_default_0 as value };
+export { default as value } from "./foo.mjs";
 
 ```
 

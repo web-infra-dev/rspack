@@ -1,9 +1,10 @@
 function assign(target) {
   target.exports = 42;
 }
-assign(module);
+assign(globalThis.setupRan ? module : {});
+delete globalThis.setupRan;
 
-it("should expose a whole CommonJS assignment as the entry default", async () => {
+it("should execute setup and expose only the last entry's default", async () => {
   const mod = await import(/* webpackIgnore: true */ "./main.mjs");
 
   expect(mod.default).toBe(42);

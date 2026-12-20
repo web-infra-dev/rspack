@@ -2,7 +2,7 @@ import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
   entry: {
-    main: './index.js',
+    main: ['./setup.cjs', './index.js'],
     mixed: './mixed.cjs',
     forwarded: './forwarded.cjs',
     iife: './iife.cjs',

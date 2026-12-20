@@ -22,32 +22,3 @@ export { other };
 export default mixed_default_0;
 
 ```
-
-```mjs title=reads.mjs
-import { __webpack_require__ } from "./runtime.mjs";
-
-__webpack_require__.add({
-"./reads.js"
-/*!******************!*\
-  !*** ./reads.js ***!
-  \******************/
-(module, exports, __webpack_require__) {
-/* module decorator */ module = __webpack_require__.nmd(module);
-void this;
-void exports;
-void module;
-void module.exports;
-const id = module.id;
-void String(module.id);
-(function (module) {
-  module.exports = id;
-})({});
-
-
-},
-});
-__webpack_require__("./reads.js");
-
-export {};
-
-```

@@ -21,31 +21,3 @@ export { other };
 export default mixed_default_0;
 
 ```
-
-```mjs title=reads.mjs
-import { rspackRequire, moduleFactories, nodeModuleDecorator } from "./runtime.mjs";
-moduleFactories.add({
-"./reads.js"
-/*!******************!*\
-  !*** ./reads.js ***!
-  \******************/
-(module, exports) {
-/* module decorator */ module = nodeModuleDecorator(module);
-void this;
-void exports;
-void module;
-void module.exports;
-const id = module.id;
-void String(module.id);
-(function (module) {
-  module.exports = id;
-})({});
-
-
-},
-});
-rspackRequire("./reads.js");
-
-export {};
-
-```
