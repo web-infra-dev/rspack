@@ -35,7 +35,7 @@ define_hook!(NormalModuleFactoryResolveInScheme: SeriesBail(data: &mut ModuleFac
 define_hook!(NormalModuleFactoryAfterResolve: SeriesBail(data: &mut ModuleFactoryCreateData, create_data: &mut NormalModuleCreateData) -> bool,tracing=false, intercept = true);
 define_hook!(NormalModuleFactoryCreateModule: SeriesBail(data: &mut ModuleFactoryCreateData, create_data: &mut NormalModuleCreateData) -> BoxModule,tracing=false, intercept = true);
 define_hook!(NormalModuleFactoryModule: Series(data: &mut ModuleFactoryCreateData, create_data: &NormalModuleCreateData, module: &mut BoxModule),tracing=false);
-define_hook!(NormalModuleFactoryParser: Series(module_type: &ModuleType, parser: &mut Box<dyn ParserAndGenerator>, parser_options: Option<&ParserOptions>),tracing=false);
+define_hook!(NormalModuleFactoryParser: Sync(module_type: &ModuleType, parser: &mut Box<dyn ParserAndGenerator>, parser_options: Option<&ParserOptions>),tracing=false);
 define_hook!(NormalModuleFactoryResolveLoader: SeriesBail(context: &Context, resolver: &Resolver, l: &ModuleRuleUseLoader, data: &mut ModuleFactoryCreateData) -> BoxLoader,tracing=false);
 define_hook!(NormalModuleFactoryAfterFactorize: Series(data: &mut ModuleFactoryCreateData, module: &mut BoxModule),tracing=false);
 
@@ -582,16 +582,11 @@ module.exports = "data:,";
       rule_options.parser.as_deref(),
       rule_options.generator.as_deref(),
     );
-    self
-      .plugin_driver
-      .normal_module_factory_hooks
-      .parser
-      .call(
-        &resolved_module_type,
-        &mut resolved_parser_and_generator,
-        rule_options.parser.as_deref(),
-      )
-      .await?;
+    self.plugin_driver.normal_module_factory_hooks.parser.call(
+      &resolved_module_type,
+      &mut resolved_parser_and_generator,
+      rule_options.parser.as_deref(),
+    )?;
 
     let mut create_data = {
       let mut create_data = NormalModuleCreateData {

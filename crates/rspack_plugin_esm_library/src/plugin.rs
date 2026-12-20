@@ -718,7 +718,7 @@ async fn optimize_runtime_chunk_hook(&self, compilation: &mut Compilation) -> Re
 }
 
 #[plugin_hook(NormalModuleFactoryParser for EsmLibraryPlugin)]
-async fn parse(
+fn parse(
   &self,
   module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,
