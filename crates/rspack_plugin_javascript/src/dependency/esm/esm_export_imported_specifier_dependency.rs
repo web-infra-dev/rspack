@@ -1828,7 +1828,9 @@ impl DependencyTemplate for ESMExportImportedSpecifierDependencyTemplate {
       if let ExportMode::ReexportUndefined(mode) = mode {
         scope.register_raw_export(
           mode.name,
-          "/* reexport non-default export from non-ESM */ undefined".into(),
+          rspack_core::ConcatenatedExport::Value(
+            "/* reexport non-default export from non-ESM */ undefined".into(),
+          ),
         );
       };
 

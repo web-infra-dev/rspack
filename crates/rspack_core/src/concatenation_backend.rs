@@ -171,10 +171,10 @@ pub enum ConcatenationBindingTarget {
   Namespace,
   Circular,
   Direct {
-    symbol: Atom,
+    symbol: crate::ConcatenatedExport,
     used_name: Option<UsedName>,
   },
-  Raw(Atom),
+  Raw(crate::ConcatenatedExport),
   Inlined(UsedName),
   NamespaceExport(UsedName),
   Missing(Option<UsedName>),
@@ -523,7 +523,8 @@ impl ConcatenationNameAllocator {
 
     if (existing_name.is_some() || !can_use_name)
       && let Some(raw_export_map) = module_info.raw_export_map.as_mut()
-      && let Some(symbol) = raw_export_map.get_mut(imported_name)
+      && let Some(crate::ConcatenatedExport::Binding(symbol)) =
+        raw_export_map.get_mut(imported_name)
     {
       *symbol = internal_name.clone();
     }

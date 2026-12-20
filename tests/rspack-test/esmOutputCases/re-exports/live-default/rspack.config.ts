@@ -3,13 +3,13 @@ import { defineConfig } from '@rspack/cli';
 export default defineConfig({
   entry: {
     main: './index.js',
-    first: './shared.js?first',
-    second: './shared.js?second',
+    first: './first.js',
+    second: './second.js',
   },
   optimization: {
     splitChunks: {
       cacheGroups: {
-        shared: { test: /shared\.js/, name: 'shared', enforce: true },
+        shared: { test: /counter\.js/, name: 'shared', enforce: true },
       },
     },
   },

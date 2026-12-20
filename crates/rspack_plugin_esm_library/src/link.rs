@@ -27,8 +27,7 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result};
 use rspack_intern::{Atom, AtomMap, IndexAtomSet};
 use rspack_plugin_javascript::{
-  JsPlugin, RenderSource,
-  dependency::{ESMExportExpressionDependency, ESMExportImportedSpecifierDependency},
+  JsPlugin, RenderSource, dependency::ESMExportImportedSpecifierDependency,
 };
 use rspack_plugin_runtime::should_export_webpack_require_for_module_chunk_loading;
 use rspack_util::fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet};
@@ -1977,7 +1976,7 @@ var {} = {{}};
         .as_ref()
         .and_then(|map| map.get(&export_name[0]))
     {
-      return info.get_internal_name(direct_export).cloned();
+      return info.get_internal_name(direct_export.symbol()).cloned();
     }
 
     let target = find_target(
@@ -2163,31 +2162,9 @@ var {} = {{}};
               ModuleInfo::Concatenated(info) => {
                 // A configured external property may be absent at runtime. Keep
                 // the namespace lookup here, since a named re-export would fail to link.
-                let direct_binding = symbol_binding.ids.is_empty()
-                  && info.interop_default_access_name.as_ref() != Some(&symbol_binding.symbol);
-                // Bundled namespaces and interop wrappers are initialized as var.
-                // A native namespace import already provides its own binding.
-                let symbol = Some(&symbol_binding.symbol);
-                let generated_namespace = (info.namespace_export_symbol.is_none()
-                  && info.namespace_object_name.as_ref() == symbol)
-                  || info.interop_namespace_object_name.as_ref() == symbol
-                  || info.interop_namespace_object2_name.as_ref() == symbol;
-                // A lowered default expression and a hoisted anonymous function can
-                // both use DEFAULT_EXPORT. Only the expression loses its TDZ with var.
-                // The same local may be requested again through a different alias.
-                let lowered_expression = !compilation.options.output.environment.supports_const()
-                  && info.get_internal_name(rspack_core::DEFAULT_EXPORT)
-                    == Some(&symbol_binding.symbol)
-                  && module_graph
-                    .module_by_identifier(&symbol_binding.module)
-                    .is_some_and(|module| {
-                      module.get_dependencies().iter().any(|dep| {
-                        dep
-                          .downcast_ref::<ESMExportExpressionDependency>()
-                          .is_some_and(|dep| dep.is_expression())
-                      })
-                    });
-                let local_name = if direct_binding {
+                let local_name = if symbol_binding.ids.is_empty()
+                  && info.interop_default_access_name.as_ref() != Some(&symbol_binding.symbol)
+                {
                   symbol_binding.symbol
                 } else {
                   let ref_chunk_link = link.get_mut_unwrap(&ref_chunk);
@@ -2210,9 +2187,7 @@ var {} = {{}};
 
                 // Several entry defaults can share a chunk. Only the one that
                 // retained the public name "default" determines its syntax.
-                if direct_binding
-                  && !generated_namespace
-                  && !lowered_expression
+                if symbol_binding.is_live_binding
                   && exported.as_ref().is_some_and(|name| name == "default")
                 {
                   link.get_mut_unwrap(&ref_chunk).default_export_is_binding = true;
@@ -3175,6 +3150,23 @@ var {} = {{}};
     } = binding_resolver.resolve(info_id, export_name, strict_esm_module);
     let module_to_info_map = &mut *binding_resolver.module_to_info_map;
 
+    let export_ref =
+      |export: rspack_core::ConcatenatedExport, local: Option<&Atom>, ids: &[Atom]| {
+        let is_binding = matches!(export, rspack_core::ConcatenatedExport::Binding(_));
+        let mut binding = SymbolRef::new(
+          info_id,
+          local.cloned().unwrap_or_else(|| export.into_symbol()),
+          ids,
+          Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
+        );
+        // A raw expression has no local identifier to put in an export list.
+        if local.is_none() && !is_binding {
+          return Ref::Inline(binding.render());
+        }
+        binding.is_live_binding = is_binding && ids.is_empty();
+        Ref::Symbol(binding)
+      };
+
     let namespace_ref = |info: &rspack_core::ConcatenatedModuleInfo,
                          mut ids: rspack_core::UsedNamePath| {
       let mut symbol = info
@@ -3327,28 +3319,18 @@ var {} = {{}};
       ConcatenationBindingTarget::Direct { symbol, used_name } => match used_name {
         Some(UsedName::Normal(used_name)) => {
           let info = module_to_info_map[&info_id].as_concatenated();
-          let symbol = info
-            .get_internal_name(&symbol)
-            .unwrap_or_else(|| panic!("should set internal name for {symbol}"));
-          Some(Ref::Symbol(SymbolRef::new(
-            info_id,
-            symbol.clone(),
-            &used_name[1..],
-            Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
-          )))
+          let local = info
+            .get_internal_name(symbol.symbol())
+            .unwrap_or_else(|| panic!("should set internal name for {symbol:?}"));
+          Some(export_ref(symbol, Some(local), &used_name[1..]))
         }
         Some(UsedName::Inlined(inlined)) => Some(Ref::Inline(inlined.render(&to_normal_comment(
           &format!("inlined export {}", property_access(&export_name, 0)),
         )))),
         None => Some(Ref::Inline("/* unused export */ undefined".into())),
       },
-      // Import deconfliction already writes the final local into the raw export map.
-      ConcatenationBindingTarget::Raw(symbol) => Some(Ref::Symbol(SymbolRef::new(
-        info_id,
-        symbol,
-        &export_name[1..],
-        Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
-      ))),
+      // Import deconfliction has already assigned the final name here.
+      ConcatenationBindingTarget::Raw(symbol) => Some(export_ref(symbol, None, &export_name[1..])),
       ConcatenationBindingTarget::Inlined(used_name) => {
         let UsedName::Inlined(inlined) = used_name else {
           unreachable!("inlined binding plan should contain an inlined used name")

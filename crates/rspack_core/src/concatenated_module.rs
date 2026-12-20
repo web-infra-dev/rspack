@@ -182,6 +182,29 @@ pub struct ConcatenatedImportMapItem {
 pub type ConcatenatedImportMap =
   Option<FxIndexMap<(String, Option<String>), ConcatenatedImportMapItem>>;
 
+/// Code generation knows whether an export denotes a live binding or a
+/// captured value. Keep that distinction when cloning cached scope output.
+#[cacheable]
+#[derive(Debug, Clone)]
+pub enum ConcatenatedExport {
+  Binding(#[cacheable(with=AsPreset)] Atom),
+  Value(#[cacheable(with=AsPreset)] Atom),
+}
+
+impl ConcatenatedExport {
+  pub fn into_symbol(self) -> Atom {
+    match self {
+      Self::Binding(symbol) | Self::Value(symbol) => symbol,
+    }
+  }
+
+  pub fn symbol(&self) -> &Atom {
+    match self {
+      Self::Binding(symbol) | Self::Value(symbol) => symbol,
+    }
+  }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ConcatenatedModuleInfo {
   pub index: usize,
@@ -195,8 +218,8 @@ pub struct ConcatenatedModuleInfo {
   pub trailing_semicolon_position: Option<u32>,
   pub source: Option<ReplaceSource>,
   pub internal_names: AtomMap<Atom>,
-  pub export_map: Option<AtomMap<Atom>>,
-  pub raw_export_map: Option<AtomMap<Atom>>,
+  pub export_map: Option<AtomMap<ConcatenatedExport>>,
+  pub raw_export_map: Option<AtomMap<ConcatenatedExport>>,
   pub import_map: ConcatenatedImportMap,
   pub namespace_object_name: Option<Atom>,
   pub interop_namespace_object_used: bool,
@@ -2617,7 +2640,7 @@ impl ConcatenatedModule {
         FinalBindingResult::from_binding(match used_name {
           Some(UsedName::Normal(used_name)) => Binding::Symbol(SymbolBinding {
             info_id,
-            name: symbol,
+            name: symbol.into_symbol(),
             ids: used_name[1..].into(),
           }),
           Some(UsedName::Inlined(inlined)) => Binding::Raw(RawBinding {
@@ -2641,7 +2664,7 @@ impl ConcatenatedModule {
       ConcatenationBindingTarget::Raw(symbol) => {
         FinalBindingResult::from_binding(Binding::Raw(RawBinding {
           info_id,
-          raw_name: symbol,
+          raw_name: symbol.into_symbol(),
           ids: export_name[1..].into(),
         }))
       }

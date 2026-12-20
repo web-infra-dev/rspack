@@ -171,7 +171,10 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
       ..
     } = code_generatable_context;
     if let Some(scope) = concatenation_scope {
-      scope.register_export(dep.name.clone(), dep.value.clone());
+      scope.register_export(
+        dep.name.clone(),
+        rspack_core::ConcatenatedExport::Binding(dep.value.clone()),
+      );
       return;
     }
     // remove the enum decl export if all the enum members are inlined

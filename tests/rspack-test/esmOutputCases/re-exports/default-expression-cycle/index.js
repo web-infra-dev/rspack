@@ -10,23 +10,28 @@ it("should preserve the temporal dead zone of a default expression", async () =>
   expect(alias.initial).toBe(42);
 });
 
-it("should preserve the temporal dead zone when the value is inlined", async () => {
-  const mod = await import(/* webpackIgnore: true */ "./inline.mjs");
-  expect(mod.early).toBe("ReferenceError");
-  expect(mod.default).toBe(42);
+it("should initialize computed defaults after their cyclic importers run", async () => {
+  async function load(name) {
+    const mod = await import(/* webpackIgnore: true */ `./${name}.mjs`);
+    expect(mod.early).toBe("ReferenceError");
+    return mod;
+  }
+
+  expect((await load("inline")).default).toBe(42);
+  const property = await load("property");
+  expect(property.default).toBe(42);
+  expect(property.bar).toBe(42);
+  expect((await load("json")).default.answer).toBe(42);
+  expect(typeof (await load("external")).default.join).toBe("function");
+  const ns = (await load("namespace")).default;
+  expect(ns.count).toBe(0);
+  ns.increment();
+  expect(ns.count).toBe(1);
 });
 
-it("should preserve the temporal dead zone of a captured CommonJS property", async () => {
-  const mod = await import(/* webpackIgnore: true */ "./property.mjs");
-  expect(mod.early).toBe("ReferenceError");
-  expect(mod.default).toBe(42);
-  expect(mod.bar).toBe(42);
-});
-
-it("should preserve the temporal dead zone of a generated namespace", async () => {
-  const mod = await import(/* webpackIgnore: true */ "./namespace.mjs");
-  expect(mod.early).toBe("ReferenceError");
-  expect(mod.default.count).toBe(0);
-  mod.default.increment();
-  expect(mod.default.count).toBe(1);
+it("should materialize a missing re-export as undefined", async () => {
+  const mod = await import(/* webpackIgnore: true */ "./missing.mjs");
+  expect(Object.keys(mod)).toEqual(["default", "missing"]);
+  expect(mod.default).toBeUndefined();
+  expect(mod.missing).toBeUndefined();
 });

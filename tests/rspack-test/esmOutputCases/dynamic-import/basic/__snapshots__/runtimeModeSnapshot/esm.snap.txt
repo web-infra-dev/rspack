@@ -2,7 +2,7 @@
 // ./dynamic.js
 /* export default */ const dynamic = (42);
 
-export { dynamic as default };
+export default dynamic;
 
 ```
 

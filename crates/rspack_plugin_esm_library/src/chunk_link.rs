@@ -29,6 +29,7 @@ pub struct SymbolRef {
   pub module: ModuleIdentifier,
   pub symbol: Atom,
   pub ids: UsedNamePath,
+  pub is_live_binding: bool,
   renderer: Arc<dyn Fn(&SymbolRef) -> String + Send + Sync>,
 }
 
@@ -53,6 +54,7 @@ impl SymbolRef {
       module,
       symbol,
       ids: ids.into(),
+      is_live_binding: false,
       renderer,
     }
   }

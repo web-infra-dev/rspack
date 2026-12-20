@@ -18,6 +18,7 @@ it("should distinguish external default and namespace imports", async () => {
   expect(typeof mod.fsNs.readFile).toBe("function");
 });
 
-export { __rspack_external_fs as fsNs, index as default };
+export { __rspack_external_fs as fsNs };
+export default index;
 
 ```

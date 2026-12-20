@@ -1,16 +1,8 @@
-```mjs title=source.mjs
-// peer
+```mjs title=alias.mjs
 
-// ./source.js
+// ./alias.js
 
 
-var value = 41;
-
-/* export default */ var source = (value + 1);
-value++;
-
-export { value };
-export { early } from "./peer.mjs";
-export default source;
+export { default as initial } from "./source.mjs";
 
 ```
