@@ -195,7 +195,7 @@ pub struct ConcatenatedModuleInfo {
   pub trailing_semicolon_position: Option<u32>,
   pub source: Option<ReplaceSource>,
   pub internal_names: AtomMap<Atom>,
-  pub export_map: Option<HashMap<Atom, String>>,
+  pub export_map: Option<AtomMap<Atom>>,
   pub raw_export_map: Option<HashMap<Atom, String>>,
   pub import_map: ConcatenatedImportMap,
   pub namespace_object_name: Option<Atom>,

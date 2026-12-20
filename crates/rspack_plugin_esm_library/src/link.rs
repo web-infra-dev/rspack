@@ -1959,8 +1959,7 @@ var {} = {{}};
         .as_ref()
         .and_then(|map| map.get(&export_name[0]))
     {
-      let direct_export = Atom::new(direct_export.clone());
-      return info.get_internal_name(&direct_export).cloned();
+      return info.get_internal_name(direct_export).cloned();
     }
 
     let target = find_target(
