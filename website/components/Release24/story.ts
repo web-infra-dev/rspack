@@ -1,12 +1,4 @@
-import {
-  bolt,
-  ease,
-  glow,
-  label,
-  orange,
-  random,
-  type Context,
-} from './graphics';
+import { ease, glow, label, orange, random, type Context } from './graphics';
 import { loaderCache } from './loader';
 import { diskOutput } from './output';
 
@@ -70,65 +62,8 @@ function calls(c: Context, p: number) {
   }
 }
 
-function update(c: Context, p: number, time: number) {
-  const hot = ease(p, 8.77, 9.05);
-  const spin = time * 0.3;
-  for (let i = 0; i < 3; i++) {
-    c.save();
-    c.rotate(spin + i * 1.05);
-    c.beginPath();
-    c.ellipse(0, 0, 211, 119, 0, 0, 2 * Math.PI);
-    c.strokeStyle = '#ff943d65';
-    c.lineWidth = 1;
-    c.stroke();
-    const x = 211 * Math.cos(spin * 4 + i);
-    const y = 119 * Math.sin(spin * 4 + i);
-    glow(c, x, y, 27, '#ff7119');
-    c.fillStyle = '#fff1c3';
-    c.fillRect(x - 3, y - 3, 6, 6);
-    c.restore();
-  }
-  glow(c, 0, 0, 171, '#ff722451');
-  if (hot < 0.5) bolt(c, 1 - hot * 1.5);
-  else {
-    c.save();
-    c.scale(1.5 * hot - 0.5, 1.5 * hot - 0.5);
-    c.beginPath();
-    c.moveTo(-55, 48);
-    c.bezierCurveTo(-116, 48, -111, -28, -55, -28);
-    c.bezierCurveTo(-38, -103, 52, -102, 66, -23);
-    c.bezierCurveTo(119, -16, 110, 48, 62, 48);
-    c.closePath();
-    c.fillStyle = '#ffac37';
-    c.shadowBlur = 44;
-    c.shadowColor = orange;
-    c.fill();
-    c.restore();
-  }
-  label(
-    c,
-    hot > 0.5
-      ? "const { Cloud } = require('./icons')"
-      : "import { Bolt } from './icons'",
-    0,
-    -257,
-    24,
-  );
-  label(c, "hot.accept('./icons', () => render())", 0, 257, 22, orange);
-}
-
-export function story(
-  c: Context,
-  p: number,
-  time: number,
-  open: number,
-  portrait: boolean,
-) {
+export function story(c: Context, p: number, portrait: boolean) {
   if (p < 4.5) calls(c, p);
   else if (p < 6) diskOutput(c, p, portrait);
-  else if (p < 8.6) loaderCache(c, p, portrait);
-  else {
-    c.globalAlpha = open;
-    update(c, p, time);
-  }
+  else loaderCache(c, p, portrait);
 }

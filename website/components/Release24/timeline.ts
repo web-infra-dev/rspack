@@ -9,7 +9,7 @@ import { start } from './opening';
 const ids = landed + 5;
 const storyStart = ids + 5.6;
 const storyDuration = 17.4;
-// Spend nine more viewports on the three loader requests. Stretch only
+// Spend nine more viewports on the loader comparison. Stretch only
 // the fully visible scene so the incoming and outgoing cuts keep their pace.
 const loaderExtension = 9;
 const loaderIn = 7.07;
@@ -33,7 +33,7 @@ export function storyPhase(p: number) {
 // The middle scenes depend only on scroll position. Leave the canvas
 // untouched while the reader studies a path or stops on a cache result.
 export const needsMotion = (p: number) =>
-  (p >= 5.9 && p < storyStart) || p > loaderStart + loaderLength;
+  (p >= 5.9 && p < storyStart) || p > storyAt(9.4);
 
 // The first three explanations stay attached to a frame of the Bolt journey.
 // The last page of each introduction stays above the demo that follows it.
@@ -96,14 +96,12 @@ export const stills = [
     storyAt(5.22),
     storyAt(5.8),
     storyAt(7.08),
-    storyAt(7.24),
-    storyAt(7.48),
-    storyAt(7.66),
-    storyAt(7.93),
-    storyAt(8.14),
+    storyAt(7.33),
+    storyAt(7.57),
+    storyAt(7.73),
+    storyAt(7.97),
     storyAt(8.41),
-    storyAt(8.73),
-    storyAt(9.18),
+    storyAt(9.1),
     end,
   ].map(scrollAt),
   ...pauses.map(({ at, length }) => scrollAt(at) + length / 2),
@@ -150,8 +148,10 @@ export function demoLayout(
   height: number,
   unit: number,
 ) {
+  if (id === 'hmr') return { id, caption, captionY: 0, center: 0, scale: 1 };
   const copy = caption.offsetHeight / unit;
-  const extent = id === 'disk' ? 430 : id === 'loader' && portrait ? 820 : 570;
+  const loaderHeight = portrait ? 700 : 500;
+  const extent = id === 'disk' ? 430 : id === 'loader' ? loaderHeight : 570;
   const gap = height * 0.065;
   const room = Math.max(0, height * 0.91 - copy - gap);
   const scale = Math.min(portrait ? 0.99 : 1.22, room / extent);

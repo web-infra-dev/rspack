@@ -103,6 +103,117 @@
         color: #ff9956;
       }
     }
+    .hmr {
+      width: min(925px, 100%);
+      margin: clamp(12px, 5dvh, 52px) auto 0;
+      padding: 0;
+      list-style: none;
+      text-align: left;
+      li {
+        display: grid;
+        grid-template-columns: auto 1fr 16em;
+        align-items: center;
+        column-gap: clamp(18px, 3vw, 46px);
+        margin: 0;
+        padding: clamp(14px, 3.3dvh, 38px) 0;
+        color: #c0bab6;
+        font-size: clamp(15px, 1.45vw, 17px);
+        line-height: 1.55;
+        text-wrap: balance;
+        & + li {
+          border-top: 1px solid #ffffff20;
+        }
+      }
+      svg {
+        width: 1.85em;
+        fill: none;
+        stroke: #ff914f;
+        stroke-width: 1.6;
+        stroke-linejoin: round;
+        stroke-linecap: round;
+        filter: drop-shadow(0 0 12px #ff732570);
+      }
+      strong {
+        display: block;
+        font-size: 1.25em;
+        font-weight: 600;
+        margin-bottom: 0.22em;
+        color: #fff9f4;
+      }
+      code {
+        display: grid;
+        gap: 0.35em;
+        justify-content: start;
+        background: none;
+        padding: 0;
+        border: 0;
+        font:
+          500 1.12em/1.35 ui-monospace,
+          'SFMono-Regular',
+          Consolas,
+          'Liberation Mono',
+          monospace;
+        color: #f8eee6;
+        white-space: nowrap;
+      }
+      small,
+      s {
+        color: #b5ada8;
+      }
+      em {
+        color: #75e7ff;
+      }
+      @media (max-width: 760px) and (orientation: portrait) {
+        margin-top: 2dvh;
+        li {
+          grid-template-columns: auto 1fr;
+          gap: 0.6em 1em;
+          padding: 2.3dvh 0;
+          font-size: clamp(14px, 1.86dvh, 16px);
+        }
+        svg {
+          align-self: start;
+          width: 1.5em;
+          margin-top: 0.18em;
+        }
+        code {
+          grid-column: 2;
+        }
+      }
+      @media (max-height: 650px) {
+        margin-top: 1dvh;
+        li {
+          font-size: 14px;
+          line-height: 1.36;
+          padding: 1.7dvh 0;
+          gap: 0.32em 0.9em;
+        }
+        strong {
+          font-size: 1.1em;
+          margin-bottom: 0.14em;
+        }
+        code {
+          font-size: 1em;
+        }
+      }
+    }
+    @media (max-height: 420px) and (orientation: landscape) {
+      &[data-caption='loader'],
+      &[data-caption='hmr'] {
+        h2 {
+          font-size: 21px;
+        }
+        p {
+          margin-top: 0.15em;
+          font-size: 14px;
+          line-height: 1.38;
+        }
+      }
+      .hmr li {
+        grid-template-columns: auto 1fr 13.5em;
+        font-size: 13px;
+      }
+    }
   }
   pre,
   pre code {

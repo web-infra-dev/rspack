@@ -35,8 +35,8 @@ const copy: Record<Chapter, [string, string, string]> = {
   ],
   loader: [
     'Loader Cache',
-    'With the same options, the server can reuse the CSS the client cached for `theme.less`. Changing the cache version on `less-loader` makes it run again.',
-    '两端用相同的选项编译 `theme.less` 时，服务端可以复用客户端缓存的 CSS。修改 `less-loader` 的缓存版本会触发重新编译。',
+    'The client and server share a `less-loader` cache and compile `theme.less` with identical options. In 2.3 the rule index changes the cache key. In 2.4 the server reuses the client’s CSS.',
+    '客户端和服务端共用 `less-loader` 缓存。两边编译同一份 `theme.less`，选项相同，只有规则位置不同。2.3 将位置计入缓存键，2.4 能直接复用客户端生成的 CSS。',
   ],
   as: [
     'module.rules[].as',
@@ -45,10 +45,70 @@ const copy: Record<Chapter, [string, string, string]> = {
   ],
   hmr: [
     'More Reliable HMR',
-    'When you switch from `import` to `require`, hot updates refresh only current bindings. Stale references no longer force a full reload in this case.',
-    '从 `import` 切换到 `require` 时，热更新只刷新当前有效的绑定，避免因访问旧绑定而触发整页刷新。',
+    "How does `import('./icons')` load the right version?",
+    "热更新时，`import('./icons')` 如何拿到正确版本？",
   ],
 };
+
+function HotUpdate({ zh }: { zh: boolean }) {
+  const steps = [
+    {
+      icon: 'M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5',
+      title: zh ? '一个 ID 加载整组 chunk' : 'One ID loads the group',
+      detail: zh
+        ? '如果最后一个可加载的 chunk 能唯一确定整组依赖，require.e 就只传它的 ID。'
+        : 'When the last loadable chunk identifies the group, require.e takes just its ID.',
+      example: (
+        <>
+          <span>
+            require.e(<b>'icons'</b>)
+          </span>
+          <small>↳ shared.js + icons.js</small>
+        </>
+      ),
+    },
+    {
+      icon: 'M12 2v13m-6-6 6 6 6-6 M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4',
+      title: zh ? '热更新时拉取新增的 chunk' : 'Fetch new chunks on update',
+      detail: zh
+        ? '如果已加载的分组新增了 theme.js，HMR 会先拉取它，再执行 accept 回调。'
+        : 'HMR fetches new chunks in a loaded group before running accept callbacks.',
+      example: (
+        <span>
+          <b>+ theme.js</b> → accept()
+        </span>
+      ),
+    },
+    {
+      icon: 'M12 2 3 6v6c0 5 6 9 9 10 3-1 9-5 9-10V6z M8 12l3 3 5-6',
+      title: zh ? '每次 import() 都校验版本' : 'Check each import()',
+      detail: zh
+        ? '运行时只安装版本匹配的 chunk。收到旧版本时，会等待热更新后重试。'
+        : 'Only matching chunks are installed. On a mismatch, import() waits for HMR and retries.',
+      example: (
+        <span>
+          icons.js <s>v1</s> → <em>v2 ✓</em>
+        </span>
+      ),
+    },
+  ];
+  return (
+    <ol className={styles.hmr}>
+      {steps.map(({ icon, title, detail, example }) => (
+        <li key={title}>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d={icon} />
+          </svg>
+          <div>
+            <strong>{title}</strong>
+            {detail}
+          </div>
+          <code>{example}</code>
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 function Example({ id }: { id: Chapter }) {
   if (id === 'cache') {
@@ -89,7 +149,7 @@ export function Captions() {
             .split('`')
             .map((text, i) => (i % 2 ? <code key={text}>{text}</code> : text))}
         </p>
-        <Example id={id} />
+        {id === 'hmr' ? <HotUpdate zh={zh} /> : <Example id={id} />}
       </section>
     );
   });

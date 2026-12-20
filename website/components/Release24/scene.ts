@@ -52,7 +52,7 @@ export function animate(stage: HTMLElement) {
     frame = 0;
   let portrait = false;
 
-  function render(p: number, time: number, phase: number, opacity: number) {
+  function render(p: number, time: number, phase: number) {
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, canvas.width, canvas.height);
     c.globalAlpha = 1;
@@ -70,12 +70,15 @@ export function animate(stage: HTMLElement) {
       return;
     }
     leaf.style.visibility = 'hidden';
+    if (layout.id !== 'hmr') {
+      c.save();
+      c.translate(0, layout.center);
+      c.scale(layout.scale, layout.scale);
+      story(c, phase, portrait);
+      c.restore();
+      return;
+    }
     const finish = ease(phase, 9.4, 9.97);
-    c.save();
-    c.translate(0, layout.center);
-    c.scale(layout.scale, layout.scale);
-    story(c, phase, time, opacity, portrait);
-    c.restore();
     if (finish > 0) {
       lid ??= circuitBoard();
       c.globalAlpha = finish;
@@ -138,7 +141,7 @@ export function animate(stage: HTMLElement) {
           unit,
         );
       if (!reading) time += delta / 1000;
-      render(p, still ? 0 : time, phase, opacity);
+      render(p, still ? 0 : time, phase);
     }
     frozen = reading ? p : undefined;
     if (id) {
