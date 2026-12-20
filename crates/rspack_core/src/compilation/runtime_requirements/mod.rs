@@ -209,7 +209,6 @@ pub async fn process_modules_runtime_requirements(
                       &pending,
                       &mut additional,
                     )
-                    .await
                     .map_err(|e| {
                       e.wrap_err(
                         "caused by plugins in Compilation.hooks.runtimeRequirementInModule",
