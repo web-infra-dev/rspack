@@ -35,8 +35,8 @@ const copy: Record<Chapter, [string, string, string]> = {
   ],
   loader: [
     'Loader Cache',
-    'The client stores the CSS for `theme.less` in a shared cache. In Rspack 2.4, the server can reuse it even with an extra SVG rule before `less-loader`.',
-    '客户端把 `theme.less` 编译成 CSS 并存入共享缓存。即使服务端在 `less-loader` 前多加了一条 SVG 规则，Rspack 2.4 也能直接复用这份 CSS。',
+    'Rspack 2.4 improves the loader cache hit rate, so loaders run less often.',
+    'Rspack 2.4 让 Loader 缓存更容易命中，减少重复编译。',
   ],
   as: [
     'module.rules[].as',

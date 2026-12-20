@@ -9,9 +9,8 @@ import { start } from './opening';
 const ids = landed + 5;
 const storyStart = ids + 5.6;
 const storyDuration = 17.4;
-// Spend nine more viewports on the loader comparison. Stretch only
-// the fully visible scene so the incoming and outgoing cuts keep their pace.
-const loaderExtension = 9;
+// Give the first build and cache hit room to play without slowing the cuts.
+const loaderExtension = 2;
 const loaderIn = 7.07;
 const loaderOut = 8.46;
 const storyAt = (phase: number) =>
@@ -95,10 +94,9 @@ export const stills = [
     storyAt(4.93),
     storyAt(5.22),
     storyAt(5.8),
-    storyAt(7.29),
-    storyAt(7.48),
-    storyAt(7.64),
-    storyAt(7.93),
+    storyAt(7.08),
+    storyAt(7.61),
+    storyAt(7.85),
     storyAt(8.36),
     storyAt(9.1),
     end,
@@ -149,7 +147,7 @@ export function demoLayout(
 ) {
   if (id === 'hmr') return { id, caption, captionY: 0, center: 0, scale: 1 };
   const copy = caption.offsetHeight / unit;
-  const loaderHeight = portrait ? 700 : 500;
+  const loaderHeight = portrait ? 530 : 480;
   const extent = id === 'disk' ? 430 : id === 'loader' ? loaderHeight : 570;
   const gap = height * 0.065;
   const room = Math.max(0, height * 0.91 - copy - gap);

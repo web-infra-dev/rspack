@@ -1,246 +1,156 @@
 import {
+  curve,
   ease,
   flare,
   glow,
   label,
   line,
   mix,
-  orange,
   type Context,
+  type Point,
 } from './graphics';
 
-const warm = '#ff9a56';
+const amber = '#ff9955';
 const cyan = '#75e7ff';
-const muted = '#b4adaa';
 
-function text(
+function file(
   c: Context,
-  value: string,
   x: number,
-  y: number,
+  name: string,
   size: number,
-  color = '#faf4ef',
-  align: CanvasTextAlign = 'center',
-) {
-  c.font = `600 ${size}px "Open Sans", system-ui, sans-serif`;
-  c.textAlign = align;
-  c.textBaseline = 'middle';
-  c.fillStyle = color;
-  c.fillText(value, x, y);
-}
-
-function segment(
-  c: Context,
-  x: number,
-  y: number,
-  endX: number,
-  endY: number,
   color: string,
-  width = 2,
 ) {
-  line(
-    c,
-    [
-      [x, y],
-      [endX, endY],
-    ],
-    color,
-    width,
-  );
-}
-
-function file(c: Context, x: number, y: number, color: string, alpha: number) {
-  if (alpha <= 0) return;
   c.save();
-  c.translate(x, y);
-  c.globalAlpha *= alpha;
-  glow(c, 0, 0, 106, color + '35');
-  c.fillStyle = color + '16';
-  c.strokeStyle = color;
-  c.lineWidth = 2.4;
-  const paper = new Path2D(
-    'M-31 -48 H14 L39 -23 V40 Q39 48 31 48 H-31 Q-39 48 -39 40 V-40 Q-39 -48 -31 -48 Z',
+  c.translate(x, 0);
+  glow(c, 0, 0, 132, color + '30');
+  const sheet = new Path2D(
+    'M-35 -59 H15 L47 -27 V47 Q47 59 35 59 H-35 Q-47 59 -47 47 V-47 Q-47 -59 -35 -59 Z',
   );
-  c.fill(paper);
-  c.stroke(paper);
-  c.stroke(new Path2D('M14 -48 V-29 Q14 -23 20 -23 H39'));
-  label(c, 'CSS', 0, 10, 29, color);
+  const fill = c.createLinearGradient(-43, -59, 47, 59);
+  fill.addColorStop(0, color + '38');
+  fill.addColorStop(1, color + '05');
+  c.fillStyle = fill;
+  c.fill(sheet);
+  c.strokeStyle = color;
+  c.lineWidth = 2.5;
+  c.stroke(sheet);
+  c.stroke(new Path2D('M15 -59 V-35 Q15 -27 23 -27 H47'));
+  label(c, name.endsWith('.css') ? '{ }' : '</>', 0, 10, 34, color);
+  label(c, name, 0, 102, size);
   c.restore();
 }
 
-// A vertical pulse is one less-loader run. Reusing the client result never
-// sends a second pulse through the server rule.
-function compile(c: Context, x: number, start: number, end: number, t: number) {
-  if (!t) return;
-  const y = mix(start, end, t);
-  segment(c, x, start, x, y, orange);
-  segment(c, x - 8, y - 8, x, y, warm, 2.5);
-  segment(c, x + 8, y - 8, x, y, warm, 2.5);
-  flare(c, [x, y], 10 * Math.sin(t * Math.PI));
+function loader(c: Context, progress: number, size: number) {
+  c.save();
+  glow(c, 0, 0, 150, '#ff74273b');
+  c.rotate(progress * Math.PI);
+  c.strokeStyle = amber;
+  c.lineWidth = 3;
+  c.fillStyle = '#ff742721';
+  c.beginPath();
+  for (let i = 0; i < 10; i++) {
+    c.rotate(Math.PI / 5);
+    c.lineTo(-11, -43);
+    c.lineTo(-8, -57);
+    c.lineTo(8, -57);
+    c.lineTo(11, -43);
+  }
+  c.closePath();
+  c.moveTo(20, 0);
+  c.arc(0, 0, 20, 0, 2 * Math.PI);
+  c.fill('evenodd');
+  c.stroke();
+  c.restore();
+  label(c, 'less-loader', 0, 102, size);
+}
+
+// The second pulse goes straight to the cached output, above the idle loader.
+function shortcut(c: Context, side: number, progress: number) {
+  const point = (t: number): Point =>
+    curve([-side, -80], [-side, -219], [side, -219], [side, -80], t);
+  const path = Array.from({ length: 49 }, (_, i) => point((progress * i) / 48));
+  const tip = path[path.length - 1];
+  line(c, path, '#75e7ff15', 18);
+  line(c, path, '#75e7ff27', 8);
+  line(c, path, cyan, 3);
+  glow(c, ...tip, 65, '#75e7ff70');
+  const before = path[path.length - 2];
+  c.save();
+  c.translate(...tip);
+  c.rotate(Math.atan2(tip[1] - before[1], tip[0] - before[0]));
+  c.strokeStyle = cyan;
+  c.lineWidth = 3;
+  c.stroke(new Path2D('M-14 -10 L0 0 L-14 10'));
+  c.restore();
 }
 
 export function loaderCache(c: Context, p: number, portrait: boolean) {
   const zh = document.documentElement.lang.startsWith('zh');
-  const first = ease(p, 7.11, 7.26);
-  const split = ease(p, 7.32, 7.46);
-  const insert = ease(p, 7.51, 7.63);
-  const miss = ease(p, 7.65, 7.73);
-  const repeat = ease(p, 7.75, 7.86);
-  const missVisible = miss * (1 - ease(p, 7.98, 8.03));
-  const hit = ease(p, 8.03, 8.1);
-  const reuse = ease(p, 8.1, 8.27);
-
-  const side = portrait ? 190 : 262;
-  const titleY = portrait ? -304 : -212;
-  const row = portrait ? 86 : 62;
-  const resultY = portrait ? 65 : 45;
-  const size = portrait ? 34 : 29;
-  const client = mix(0, -side, split);
-  const server = side;
-  c.translate(0, (1 - miss) * (portrait ? 96 : 66));
+  const side = portrait ? 246 : 352;
+  const size = portrait ? 33 : 30;
+  const run = ease(p, 7.14, 7.58);
+  const again = ease(p, 7.67, 7.84);
+  const hit = ease(p, 7.86, 8.22);
+  const output = ease(run, 0.88, 1);
   c.lineCap = 'round';
   c.lineJoin = 'round';
+  c.translate(0, mix(23, 64, again));
 
-  function rule(x: number, y: number, index: number, svg: boolean) {
-    const number = x - size * 3.72;
-    const accent = svg ? muted : missVisible ? warm : hit ? '#777370' : muted;
-    c.beginPath();
-    c.arc(number, y, size * 0.65, 0, 2 * Math.PI);
-    c.fillStyle = accent + '16';
-    c.fill();
-    c.strokeStyle = accent;
-    c.lineWidth = 1.5;
-    c.stroke();
-    label(c, String(index), number, y + 1, size * 0.82, accent);
-    if (svg) {
-      text(
+  c.save();
+  c.globalAlpha *= 1 - again * 0.78;
+  const x = mix(-side + 66, side - 66, run);
+  for (const [start, end] of [
+    [-side + 66, -74],
+    [74, side - 66],
+  ]) {
+    line(
+      c,
+      [
+        [start, 0],
+        [end, 0],
+      ],
+      '#ffffff30',
+      2,
+    );
+    if (x > start)
+      line(
         c,
-        zh ? 'SVG 规则' : 'SVG rule',
-        x + size * 0.96,
-        y,
-        size * 0.91,
-        muted,
+        [
+          [start, 0],
+          [Math.min(end, x), 0],
+        ],
+        amber,
+        3,
       );
-    } else {
-      label(c, 'less-loader', x + size * 0.96, y, size, hit ? cyan : '#fff4e9');
-    }
   }
+  loader(c, ease(run, 0.25, 0.75), size);
+  if (run > 0 && run < 1) flare(c, [x, 0], 12 * Math.sin(Math.PI * run));
+  c.restore();
 
-  function config(x: number, isServer: boolean) {
-    c.save();
-    if (isServer) c.globalAlpha *= ease(split, portrait ? 0.6 : 0.05, 1);
-    const title = isServer
-      ? zh
-        ? '服务端'
-        : 'Server'
-      : zh
-        ? '客户端'
-        : 'Client';
-    text(c, title, x + 30, titleY, size * 1.13);
-    c.save();
-    c.translate(x - c.measureText(title).width / 2 - 8, titleY);
-    c.strokeStyle = warm;
-    c.lineWidth = 2.6;
-    if (isServer) {
-      for (const dy of [-17, 3]) {
-        c.beginPath();
-        c.roundRect(-20, dy, 40, 14, 4);
-        c.stroke();
-        segment(c, -13, dy + 7, -10, dy + 7, warm, 3);
-      }
-    } else {
-      c.beginPath();
-      c.roundRect(-20, -16, 40, 28, 4);
-      c.stroke();
-      c.stroke(new Path2D('M0 12 V20 M-10 20 H10'));
-    }
-    c.restore();
+  file(c, -side, 'theme.less', size, amber);
+  c.save();
+  c.globalAlpha *= output;
+  file(c, side, 'theme.css', size, hit > 0.94 ? cyan : amber);
+  c.restore();
 
-    // Insert an unrelated SVG rule above the same transform. Keep the
-    // original row moving continuously so the change in position is visible.
-    const y = titleY + row;
-    const shift = isServer ? insert : 0;
-    rule(x, y + shift * row, shift > 0.5 ? 2 : 1, false);
-    if (shift) {
-      c.globalAlpha *= ease(shift, 0.61, 1);
-      rule(x, y, 1, true);
-    }
-    c.restore();
+  if (hit) shortcut(c, side, hit);
+
+  // Leave only the current build's status above its path.
+  const y = mix(-142, -248, again);
+  const [firstBuild, nextBuild, cacheHit] = zh
+    ? ['首次构建', '再次构建', '缓存命中']
+    : ['First build', 'Next build', 'Cache hit'];
+  const status = hit > 0.5 ? cacheHit : again > 0.5 ? nextBuild : firstBuild;
+  c.globalAlpha *= Math.abs(2 * again - 1) * Math.abs(2 * hit - 1);
+  c.font = `600 ${portrait ? 43 : 38}px "Open Sans", system-ui, sans-serif`;
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.fillStyle = hit > 0.5 ? cyan : '#faf4ef';
+  c.fillText(status, hit > 0.5 ? 28 : 0, y);
+  if (hit > 0.5) {
+    c.translate(-c.measureText(status).width / 2 - 9, y);
+    c.strokeStyle = cyan;
+    c.lineWidth = 4;
+    c.stroke(new Path2D('M-14 0 L-4 10 L16 -12'));
   }
-
-  config(client, false);
-  compile(c, client, titleY + row + 30, resultY - 62, first);
-  file(c, client, resultY, warm, ease(first, 0.7, 1));
-  if (!split) return;
-  config(server, true);
-
-  // Replay the same server request under 2.4. The client keeps its CSS
-  // throughout, and the 2.3 outcome stays on screen for comparison.
-  const left = client + 60;
-  if (missVisible) {
-    c.save();
-    c.globalAlpha *= missVisible;
-    c.setLineDash([6, 9]);
-    segment(c, left, resultY, -28, resultY, '#ff99568a');
-    segment(c, 28, resultY, server - 60, resultY, '#ff99568a');
-    c.setLineDash([]);
-    glow(c, 0, resultY, 60, '#ff702829');
-    for (const dy of [-11, 11]) {
-      segment(c, -11, resultY - dy, 11, resultY + dy, warm, 4);
-    }
-    text(c, zh ? '缓存未命中' : 'Cache miss', 0, resultY - 48, size, warm);
-    compile(c, server, titleY + row * 2 + 28, resultY - 62, repeat);
-    file(c, server, resultY, warm, ease(repeat, 0.7, 1));
-    c.restore();
-  }
-
-  if (hit) {
-    c.save();
-    c.globalAlpha *= hit;
-    // Copy the existing file across the gap, keeping the original in cache.
-    const copy = mix(client, server, reuse);
-    const head = copy - 60;
-    segment(c, left, resultY, server - 60, resultY, '#75e7ff35');
-    if (head > left + 11) {
-      segment(c, left, resultY, head, resultY, cyan, 3);
-      segment(c, head - 11, resultY - 10, head, resultY, cyan, 3);
-      segment(c, head - 11, resultY + 10, head, resultY, cyan, 3);
-    }
-    text(c, zh ? '复用缓存' : 'Cache hit', 0, resultY - 82, size, cyan);
-    file(c, copy, resultY, cyan, ease(copy - client, 62, 108));
-    c.restore();
-  }
-
-  function outcome(
-    version: string,
-    detail: string,
-    y: number,
-    color: string,
-    alpha: number,
-  ) {
-    if (!alpha) return;
-    c.save();
-    c.globalAlpha *= alpha;
-    const font = portrait ? (zh ? 30 : 25) : 27;
-    const start = zh ? -11 * font : -12.4 * font;
-    text(c, version, start, y, font, color, 'left');
-    text(c, detail, start + 6.9 * font, y, font, color, 'left');
-    c.restore();
-  }
-  outcome(
-    'Rspack 2.3',
-    zh
-      ? '规则位置变了，服务端再编译一次'
-      : 'The rule moved, so Less runs again.',
-    portrait ? 222 : 158,
-    hit ? muted : warm,
-    miss,
-  );
-  outcome(
-    'Rspack 2.4',
-    zh ? '忽略规则位置，服务端直接用缓存' : 'The server reuses the cached CSS.',
-    portrait ? 297 : 216,
-    cyan,
-    hit,
-  );
 }
