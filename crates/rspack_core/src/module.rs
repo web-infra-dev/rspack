@@ -483,7 +483,7 @@ pub struct BuildInfo {
   /// Snapshot used by `need_build` when validating a cached module.
   #[cacheable(with=AsInner)]
   pub snapshot: once_cell::sync::OnceCell<Snapshot>,
-  pub value_dependencies: HashMap<String, String>,
+  pub value_dependencies: HashMap<Box<str>, Box<str>>,
   #[cacheable(with=AsVec<AsPreset>)]
   pub esm_named_exports: HashSet<Atom>,
   #[cacheable(with=AsVec<AsPreset>)]
