@@ -166,9 +166,9 @@ impl NormalModule {
   }
 
   #[allow(clippy::too_many_arguments)]
-  pub fn new<'a>(
-    request: impl Into<Cow<'a, str>>,
-    user_request: impl Into<Cow<'a, str>>,
+  pub fn new(
+    request: &str,
+    user_request: &str,
     raw_request: String,
     module_type: impl Into<ModuleType>,
     layer: Option<ModuleLayer>,
@@ -182,15 +182,12 @@ impl NormalModule {
     extract_source_map: Option<bool>,
     import_phase: ImportPhase,
   ) -> Self {
-    let request = request.into();
-    let user_request = user_request.into();
     let module_type = module_type.into();
     let id = ModuleIdentifier::from(
-      Self::create_id(&module_type, layer.as_ref(), &request, import_phase).as_ref(),
+      Self::create_id(&module_type, layer.as_ref(), request, import_phase).as_ref(),
     );
-    let request = (request != id.as_str()).then(|| request.into_owned().into_boxed_str());
-    let user_request = (user_request != resource_data.resource())
-      .then(|| user_request.into_owned().into_boxed_str());
+    let request = (request != id.as_str()).then(|| request.into());
+    let user_request = (user_request != resource_data.resource()).then(|| user_request.into());
     let mut build_result = ModuleBuildResultState::default();
     build_result.get_mut().build_info_mut().import_phase = import_phase;
     Self {
