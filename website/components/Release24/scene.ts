@@ -1,7 +1,7 @@
 import { circuitBoard, core, fibers } from './core';
 import { arrival, bindBarrel, flight, landed } from './flight';
 import { clamp, ease, type Frame } from './graphics';
-import { modules } from './modules';
+import { factory, modules } from './modules';
 import { namespace } from './namespace';
 import { opening, start } from './opening';
 import { story } from './story';
@@ -52,7 +52,7 @@ export function animate(stage: HTMLElement) {
     frame = 0;
   let portrait = false;
 
-  function render(p: number, time: number, phase: number) {
+  function render(p: number, time: number, phase: number, zoom: number) {
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, canvas.width, canvas.height);
     c.globalAlpha = 1;
@@ -70,9 +70,13 @@ export function animate(stage: HTMLElement) {
       return;
     }
     leaf.style.visibility = 'hidden';
+    if (layout.id === 'calls') {
+      factory(shot, layout, zoom, phase);
+      return;
+    }
     if (layout.id !== 'hmr') {
       c.save();
-      c.translate(0, layout.center);
+      c.translate(layout.x, layout.center);
       c.scale(layout.scale, layout.scale);
       story(c, phase, portrait);
       c.restore();
@@ -126,9 +130,18 @@ export function animate(stage: HTMLElement) {
         Math.sign(distance) *
         Math.min(step, Math.abs(distance) * (1 - Math.exp(-delta / 130)));
     }
-    const { p, id, progress, pages, page, demo } = seek(scroll);
+    const {
+      p,
+      id,
+      progress,
+      pages,
+      page,
+      demo,
+      reveal,
+      zoom = 1,
+    } = seek(scroll);
     const phase = demo ? storyPhase(p) : 0;
-    const opacity = 1 - ease(phase, 9.27, 9.7);
+    const opacity = ease(zoom, 0.52, 0.96) * (1 - ease(phase, 9.27, 9.7));
     const reading = Boolean(id || pages);
     if (!reading || frozen !== p) {
       if (frozen !== undefined || layout?.id !== demo) resetLayout();
@@ -137,11 +150,12 @@ export function animate(stage: HTMLElement) {
           demo,
           captions.get(demo)!,
           portrait,
+          width,
           height,
           unit,
         );
       if (!reading) time += delta / 1000;
-      render(p, still ? 0 : time, phase);
+      render(p, still ? 0 : time, phase, zoom);
     }
     frozen = reading ? p : undefined;
     if (id) {
@@ -152,14 +166,16 @@ export function animate(stage: HTMLElement) {
     let offset = 0;
     if (pages) {
       offset = page < 1 ? -page : pages.length + 1 - page;
-      visual.style.transform = `translateY(${offset * height * unit}px)`;
+      // In the two-column layout, bring the diagram alongside the text
+      // during its reading pause. Stacked screens need the full next slide.
+      const shift = layout?.x && page >= pages.length ? 1 - reveal : offset;
+      visual.style.transform = `translateY(${shift * height * unit}px)`;
       pages.forEach((name, i) => {
         if (name !== demo) place(captions.get(name)!, (i + 1 - page) * height);
       });
     }
     if (layout) {
-      // Follow the text column to the center, dock above the incoming
-      // animation, then scroll out together with the completed frame.
+      // Keep the caption with the outgoing demo.
       const y =
         offset > 1
           ? (offset - 1) * height
@@ -186,7 +202,7 @@ export function animate(stage: HTMLElement) {
     scroll = target;
     resetLayout();
     frozen = undefined;
-    portrait = w <= h;
+    portrait = w < 960 && w <= h;
     unit = portrait ? Math.min(w / 740, h / 1220) : Math.min(w / 1360, h / 800);
     width = w / unit;
     height = h / unit;

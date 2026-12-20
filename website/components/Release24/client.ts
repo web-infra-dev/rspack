@@ -1,3 +1,3 @@
-import { animate } from './scene';
+import { mount } from './mount';
 
-animate(document.getElementById('release-2-4')!);
+mount(document.getElementById('release-2-4')!);

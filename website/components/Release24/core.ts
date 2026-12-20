@@ -1,12 +1,4 @@
-import {
-  bolt,
-  ease,
-  glow,
-  line,
-  random,
-  type Context,
-  type Point,
-} from './graphics';
+import { bolt, ease, line, random, type Context, type Point } from './graphics';
 
 const half = 176;
 
@@ -99,10 +91,7 @@ export function circuitBoard() {
     );
     c.stroke();
   }
-  c.globalCompositeOperation = 'lighter';
-  glow(c, 0, 0, 172, '#ff420039');
   c.rotate(-0.57);
-  c.globalCompositeOperation = 'source-over';
   bolt(c, 1.14);
   return lid;
 }
@@ -132,9 +121,7 @@ export function core(
 
   c.save();
   c.translate(0, Math.sin(time * 0.91) * 6);
-  c.globalCompositeOperation = 'lighter';
-  glow(c, 0, 12, 355, '#ff500036');
-  c.globalCompositeOperation = 'source-over';
+
   function plate(y: number, thickness: number, heat: number, top = false) {
     const h = thickness * height;
     c.save();
@@ -150,10 +137,7 @@ export function core(
     edge.addColorStop(0.67, '#603c2d');
     edge.addColorStop(1, '#fff3da');
     c.fillStyle = heat ? '#ff711b' : '#17110f';
-    c.shadowBlur = heat ? 20 : 6;
-    c.shadowColor = heat ? '#ff5900' : '#ff701450';
     c.fill(plane);
-    c.shadowBlur = 0;
     if (top) {
       c.save();
       c.clip(plane);
@@ -237,25 +221,6 @@ export function core(
         1.1,
       );
       c.restore();
-    }
-    c.globalCompositeOperation = 'lighter';
-    for (const [x, z] of [
-      corner,
-      offset(u, v, half, -half),
-      offset(u, v, -half, half),
-    ]) {
-      glow(c, x, z + h, heat ? 60 : 31, heat ? '#ff5e0090' : '#ff760066');
-      glow(c, x, z, 8, '#ffb369cc');
-    }
-    if (heat) {
-      for (const axis of [u, v]) {
-        c.save();
-        c.translate(...corner);
-        c.transform(...axis, 0, 1, 0, h * 0.5);
-        c.scale(1, 0.22);
-        glow(c, -155, 0, 200, '#ff5200a0');
-        c.restore();
-      }
     }
     c.restore();
   }

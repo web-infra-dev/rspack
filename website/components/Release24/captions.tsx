@@ -110,6 +110,18 @@ function HotUpdate({ zh }: { zh: boolean }) {
   );
 }
 
+// Text counterparts to the canvas demos for the static edition.
+const examples = {
+  tree: "import * as Icons from './icons'\nconst key = 'Bolt'\nrender(Icons[key])\n\n// → render(Icons.Bolt)",
+  barrel:
+    "// icons.ts\nexport * from './paths'\n\n// paths.ts\nexport { Bolt } from './bolt'",
+  ids: "moduleIds: 'compact-hashed'\nchunkIds:  'compact-hashed'\n\n// 342.js → v.js\n// 353() {} → i() {}",
+  calls: '(0, react.useState)(0)\n  ↓\nreact.useState(0)',
+  disk: '2.3   Rust → Node.js → main.js\n2.4   Rust → main.js',
+  loader:
+    'theme.less → less-loader → CSS\n             ↓\ntheme.less → cache hit   → CSS',
+};
+
 function Example({ id }: { id: Chapter }) {
   if (id === 'cache') {
     return (
@@ -134,7 +146,12 @@ function Example({ id }: { id: Chapter }) {
       </code>
     );
   }
-  return null;
+  if (id === 'hmr') return null;
+  return (
+    <code className={styles.example} data-static-only>
+      {examples[id]}
+    </code>
+  );
 }
 
 export function Captions() {
@@ -143,12 +160,16 @@ export function Captions() {
     const [title, enText, zhText] = copy[id];
     return (
       <section className={styles.caption} data-caption={id} key={id}>
-        <h2 lang="en">{title}</h2>
-        <p>
-          {(zh ? zhText : enText)
-            .split('`')
-            .map((text, i) => (i % 2 ? <code key={text}>{text}</code> : text))}
-        </p>
+        <div>
+          <h2 lang="en">{title}</h2>
+          <p>
+            {(zh ? zhText : enText)
+              .split('`')
+              .map((text, i) =>
+                i % 2 ? <code key={text}>{text}</code> : text,
+              )}
+          </p>
+        </div>
         {id === 'hmr' ? <HotUpdate zh={zh} /> : <Example id={id} />}
       </section>
     );

@@ -2,8 +2,6 @@ import { barrels, iconPath } from './example';
 import {
   box,
   ease,
-  flare,
-  glow,
   label,
   line,
   mix,
@@ -106,19 +104,12 @@ function fileNode({ c, portrait, p }: Frame, i: number, [x, y]: Point) {
   const height = mix(132, 36, compact);
   c.save();
   c.translate(x, y);
-  glow(c, 0, 0, width * 0.95, '#fc550024');
   box(c, 0, 0, width, height, '#ff8138', '#1b0e08');
-  if (compact > 0) {
-    c.save();
-    c.globalAlpha *= compact;
-    flare(c, [0, 0], 9);
-    c.restore();
-  }
+
   c.globalAlpha *= 1 - ease(compact, 0, 0.25);
   label(c, route[i].name, 0, -42, 21, '#ff9d64');
   if (i === leafIndex) {
     c.globalAlpha *= ease(p, 2.29, 2.49);
-    glow(c, 0, 16, 54, '#ff742737');
     c.translate(-30, -14);
     c.scale(2.5, 2.5);
     c.fillStyle = '#ff913d';
@@ -153,7 +144,6 @@ function identifier(
   const pulse = t < 1 ? Math.sin(t * Math.PI) : 0;
   const swap = ease(t, 0.14, 0.8);
   c.save();
-  flare(c, [x + width / 2, y], size * 0.52 * pulse);
   if (swap < 1) {
     c.save();
     c.globalAlpha *= 1 - swap;
@@ -186,7 +176,7 @@ function identifier(
   c.restore();
 }
 
-function chunks({ c, portrait, p }: Frame) {
+function chunks({ c, portrait, p }: Frame, skipEntry = false) {
   for (const [group, { ids, files }] of output.entries()) {
     const { size, leading, x, y, left, advance, titleSize, titleY } =
       outputLayout(portrait, group);
@@ -203,6 +193,10 @@ function chunks({ c, portrait, p }: Frame) {
       '.js',
     );
 
+    if (skipEntry && group === 0) {
+      c.restore();
+      continue;
+    }
     const top = y - leading * 1.5;
     label(c, 'const', left + advance * 2.5, top, size, '#ff8647');
     label(c, '_rspack_modules = {', left + advance * 15.5, top, size);
@@ -264,7 +258,7 @@ export function outputBounds(portrait: boolean) {
 }
 
 export function modules(frame: Frame, leaf: HTMLElement) {
-  const { p, c, unit, time, portrait } = frame;
+  const { p, c, unit, portrait } = frame;
   if (p >= 4.38) {
     leaf.style.visibility = 'hidden';
     chunks(frame);
@@ -302,11 +296,75 @@ export function modules(frame: Frame, leaf: HTMLElement) {
     const a = positions[i - 1],
       b = positions[i];
     line(c, [a, b], orange, 3);
-    flare(c, point(a, b, (time * 0.66) % 1), 9);
   }
   c.globalAlpha = alpha * ease(p, 0.17, 0.84) * (1 - ease(p, 4.03, 4.38));
   if (c.globalAlpha) positions.forEach((pos, i) => fileNode(frame, i, pos));
   c.globalAlpha = alpha;
   if (group > 0) chunks(frame);
+  c.restore();
+}
+
+// Keep the first factory anchored to its compact ID as the camera moves in.
+// Opening the braces reveals the call without cutting away from the chunk.
+export function factory(
+  frame: Frame,
+  layout: { x: number; center: number; scale: number },
+  zoom: number,
+  phase: number,
+) {
+  const { c, portrait } = frame;
+  const from = outputLayout(portrait, 0);
+  const pan = ease(zoom, 0, 0.83);
+  const open = ease(zoom, 0.35, 0.94);
+  const size = mix(from.size, 35 * layout.scale, pan);
+  const step = size * 0.6;
+  const leading = mix(from.leading, 56 * layout.scale, pan);
+  const x = mix(from.left, layout.x - 15 * step, pan);
+  const y = mix(from.y - 1.5 * from.leading, layout.center - 4 * leading, open);
+  if (zoom < 0.5) {
+    c.save();
+    c.globalAlpha = 1 - ease(zoom, 0, 0.5);
+    c.translate(x, y);
+    c.scale(size / from.size, size / from.size);
+    c.translate(-from.left, -from.y + 1.5 * from.leading);
+    chunks({ ...frame, p: 10.6 }, true);
+    c.restore();
+  }
+
+  function token(text: string, col: number, row: number, color = '#eeeae6') {
+    label(
+      c,
+      text,
+      x + (col + text.length / 2) * step,
+      y + row * leading,
+      size,
+      color,
+    );
+  }
+  c.save();
+  token('const', 0, 0, '#ff8647');
+  token('_rspack_modules = {', 6, 0);
+  token(output[0].files[0].ids[1], 2, 1, '#ff8638');
+  token('() {', 3, 1);
+  token('},', mix(7, 2, open), 1 + 6 * open);
+  token('// main.tsx', mix(12, 8, open), 1, '#efaf80');
+  token('}', 0, 2 + 6 * open);
+
+  const remove = ease(phase, 3.74, 3.91);
+  const trim = ease(phase, 3.87, 4.12);
+  c.globalAlpha = ease(open, 0.87, 1);
+  token('function', 4, 2, orange);
+  token('Counter() {', 13, 2);
+  token('const', 6, 3, orange);
+  token('[count] =', 12, 3);
+  token('return', 6, 5, orange);
+  token('count', 13, 5);
+  token('}', 4, 6);
+  // The two surviving tokens close the exact gaps left by the wrapper.
+  token('react.useState', 12 - 4 * trim, 4);
+  token('(0)', 27 - 5 * trim, 4, '#ffbe8a');
+  c.globalAlpha *= 1 - remove;
+  token('(0,', 8, 4 - 0.45 * remove, orange);
+  token(')', 26, 4 - 0.45 * remove, orange);
   c.restore();
 }

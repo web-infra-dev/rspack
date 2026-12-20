@@ -32,7 +32,7 @@ export function storyPhase(p: number) {
 // The middle scenes depend only on scroll position. Leave the canvas
 // untouched while the reader studies a path or stops on a cache result.
 export const needsMotion = (p: number) =>
-  (p >= 5.9 && p < storyStart) || p > storyAt(9.4);
+  (p >= 5.9 && p < landed + 2.4) || p > storyAt(9.4);
 
 // The first three explanations stay attached to a frame of the Bolt journey.
 // The last page of each introduction stays above the demo that follows it.
@@ -74,6 +74,20 @@ function scrollAt(p: number) {
 }
 export const duration = scrollAt(end) - start;
 
+const chapterStops = [
+  ...pauses.map(({ at, length }) => scrollAt(at) + length / 2),
+  ...introductions.flatMap(({ at, pages }) =>
+    pages.map(
+      (id, i) =>
+        scrollAt(at) + (id === 'calls' ? 2 : slide + read / 2 + i * pageLength),
+    ),
+  ),
+];
+
+// The opening starts before timeline zero. Normalize the chapter links
+// to document scroll distance, while animation stills use the scene clock.
+export const chapterScrolls = chapterStops.map((stop) => stop - start);
+
 export const stills = [
   ...[
     start,
@@ -101,10 +115,7 @@ export const stills = [
     storyAt(9.1),
     end,
   ].map(scrollAt),
-  ...pauses.map(({ at, length }) => scrollAt(at) + length / 2),
-  ...introductions.flatMap(({ at, pages }) =>
-    pages.map((_, i) => scrollAt(at) + slide + read / 2 + i * pageLength),
-  ),
+  ...chapterStops,
 ];
 
 export function seek(scroll: number) {
@@ -120,6 +131,10 @@ export function seek(scroll: number) {
     const next = intro.pages[intro.pages.length - 1];
     const elapsed = p - intro.at;
     if (elapsed < length(intro)) {
+      // Zoom directly out of the compact output instead of sliding in a title.
+      if (next === 'calls') {
+        return { p: intro.at, demo: next, zoom: ease(elapsed, 0, 1.9) };
+      }
       const index = Math.floor(elapsed / pageLength);
       const page = index + ease(elapsed - index * pageLength, 0, slide);
       // Keep the outgoing caption with its frame until both are off screen.
@@ -127,6 +142,11 @@ export function seek(scroll: number) {
         p: page < 1 ? intro.at : intro.resume,
         demo: page < 1 ? demo : next,
         pages: intro.pages,
+        reveal: ease(
+          elapsed,
+          intro.pages.length * pageLength - read,
+          intro.pages.length * pageLength,
+        ),
         page,
       };
     }
@@ -142,22 +162,36 @@ export function demoLayout(
   id: Page,
   caption: HTMLElement,
   portrait: boolean,
+  width: number,
   height: number,
   unit: number,
 ) {
-  if (id === 'hmr') return { id, caption, captionY: 0, center: 0, scale: 1 };
+  if (id === 'hmr')
+    return { id, caption, captionY: 0, x: 0, center: 0, scale: 1 };
   const copy = caption.offsetHeight / unit;
   const loaderHeight = portrait ? 530 : 480;
   const extent = id === 'disk' ? 430 : id === 'loader' ? loaderHeight : 570;
-  const gap = height * 0.065;
-  const room = Math.max(0, height * 0.91 - copy - gap);
+  if (width * unit >= 960) {
+    const span = id === 'disk' ? 800 : id === 'loader' ? 930 : 660;
+    return {
+      id,
+      caption,
+      captionY: 0,
+      x: width * 0.2,
+      center: 0,
+      scale: Math.min((width * 0.51) / span, (height * 0.76) / extent),
+    };
+  }
+  const gap = height * 0.055;
+  const room = Math.max(0, height * 0.91 - copy - gap - 46 / unit);
   const scale = Math.min(portrait ? 0.99 : 1.22, room / extent);
   return {
     id,
     caption,
     scale,
-    center: (copy + gap) / 2,
-    captionY: -(extent * scale + gap) / 2,
+    x: 0,
+    center: (copy + gap) / 2 + 23 / unit,
+    captionY: -(extent * scale + gap) / 2 + 23 / unit,
   };
 }
 
@@ -184,18 +218,26 @@ export function explain(
   const exit = ease(progress, 0.706, 0.835);
   const opacity = enter * (1 - exit);
   const [top, bottom] = bounds(id, portrait);
-  const gap = height * 0.07;
+  const width = visual.clientWidth;
+  caption.style.visibility = opacity ? 'visible' : 'hidden';
+  caption.style.opacity = String(opacity);
+  if (width >= 960) {
+    const scale = Math.min(0.53, (height * 0.76) / (bottom - top));
+    const y = (-(top + bottom) * scale * unit) / 2;
+    visual.style.transform = `translate(${width * 0.2 * dock}px, ${y * dock}px) scale(${mix(1, scale, dock)})`;
+    caption.style.transform = `translateY(calc(-50% + ${24 * (1 - enter - exit)}px))`;
+    return;
+  }
+  const gap = height * 0.055;
   const copy = caption.offsetHeight / unit;
-  const room = Math.max(0, height * 0.9 - gap - copy);
+  const room = Math.max(0, height * 0.9 - gap - copy - 46 / unit);
   const scale = Math.min(
     id === 'ids' ? 0.94 : portrait ? 0.9 : 0.8,
     room / (bottom - top),
   );
-  const shift = -(copy + gap + (bottom + top) * scale) / 2;
+  const shift = 23 / unit - (copy + gap + (bottom + top) * scale) / 2;
   visual.style.transform = `translateY(${shift * unit * dock}px) scale(${mix(1, scale, dock)})`;
-  caption.style.visibility = opacity ? 'visible' : 'hidden';
   if (!opacity) return;
-  caption.style.opacity = String(opacity);
   const y = shift + bottom * scale + gap * (1 - 0.6 * exit);
   caption.style.transform = `translateY(${(y + height * 0.4 * (1 - enter)) * unit}px)`;
 }

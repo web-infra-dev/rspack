@@ -1,8 +1,7 @@
 import {
   curve,
   ease,
-  flare,
-  glow,
+  marker,
   label,
   line,
   mix,
@@ -22,7 +21,6 @@ function file(
 ) {
   c.save();
   c.translate(x, 0);
-  glow(c, 0, 0, 132, color + '30');
   const sheet = new Path2D(
     'M-35 -59 H15 L47 -27 V47 Q47 59 35 59 H-35 Q-47 59 -47 47 V-47 Q-47 -59 -35 -59 Z',
   );
@@ -42,7 +40,6 @@ function file(
 
 function loader(c: Context, progress: number, size: number) {
   c.save();
-  glow(c, 0, 0, 150, '#ff74273b');
   c.rotate(progress * Math.PI);
   c.strokeStyle = amber;
   c.lineWidth = 3;
@@ -70,10 +67,7 @@ function shortcut(c: Context, side: number, progress: number) {
     curve([-side, -80], [-side, -219], [side, -219], [side, -80], t);
   const path = Array.from({ length: 49 }, (_, i) => point((progress * i) / 48));
   const tip = path[path.length - 1];
-  line(c, path, '#75e7ff15', 18);
-  line(c, path, '#75e7ff27', 8);
   line(c, path, cyan, 3);
-  glow(c, ...tip, 65, '#75e7ff70');
   const before = path[path.length - 2];
   c.save();
   c.translate(...tip);
@@ -124,7 +118,7 @@ export function loaderCache(c: Context, p: number, portrait: boolean) {
       );
   }
   loader(c, ease(run, 0.25, 0.75), size);
-  if (run > 0 && run < 1) flare(c, [x, 0], 12 * Math.sin(Math.PI * run));
+  if (run > 0 && run < 1) marker(c, [x, 0], 5 * Math.sin(Math.PI * run));
   c.restore();
 
   file(c, -side, 'theme.less', size, amber);

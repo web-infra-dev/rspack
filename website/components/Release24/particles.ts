@@ -1,15 +1,5 @@
-import {
-  ease,
-  flare,
-  glow,
-  line,
-  mix,
-  random,
-  type Frame,
-  type Point,
-} from './graphics';
+import { ease, line, mix, random, type Frame, type Point } from './graphics';
 
-// The bright stars have a diffuse halo and a small diffraction spike.
 // A change in camera depth stretches distant pinpoints into short streaks.
 export function space(
   { c, time, width, height }: Frame,
@@ -42,13 +32,11 @@ export function space(
       ease(clearance, 0.12, 0.27) + speed * (1 - ease(clearance, 0.12, 0.27)),
     );
     if (star) {
-      glow(c, x, y, size * 16, i % 2 ? '#b7caff4a' : '#ffd6a35e');
-      glow(c, x, y, size * 4, '#ffead79b');
       line(
         c,
         [
-          [x - size * 5, y],
-          [x + size * 5, y],
+          [x - size * 2.5, y],
+          [x + size * 2.5, y],
         ],
         '#fff9ee94',
         0.8,
@@ -56,8 +44,8 @@ export function space(
       line(
         c,
         [
-          [x, y - size * 5],
-          [x, y + size * 5],
+          [x, y - size * 2.5],
+          [x, y + size * 2.5],
         ],
         '#ffffff70',
         0.8,
@@ -91,7 +79,6 @@ export function charge(
   const strength = power * (1 - ease(dive, 0.4, 1));
   const width = portrait ? 93 : 136;
   c.globalAlpha = strength;
-  glow(c, 0, 0, width * 1.5, '#ff640030');
   for (let i = 0; i < 54; i++) {
     const angle = random(i) * 2 * Math.PI;
     const radius = width * (0.68 + random(-i) * 1.26) * (1 - 0.92 * power) + 12;
@@ -108,9 +95,6 @@ export function charge(
       1,
     );
   }
-  c.globalAlpha = strength;
-  c.scale(1 + 3 * dive, 0.27 + 0.65 * dive);
-  flare(c, [0, 0], 9 + 24 * power + 41 * dive);
   c.restore();
 }
 
@@ -150,12 +134,7 @@ export function comet(
     c.lineWidth = strand === 0 ? 3 : 1;
     c.stroke();
   }
-  for (let i = 0; i < points.length; i += 2) {
-    c.globalAlpha = intensity * (1 - i / points.length) * 0.45;
-    glow(c, ...points[i], 34, '#ff500054');
-  }
   c.globalAlpha = intensity;
-  flare(c, head, 24);
   c.fillStyle = '#fffae4';
   c.beginPath();
   c.arc(...head, 6, 0, 2 * Math.PI);

@@ -1,7 +1,6 @@
 import {
   ease,
-  flare,
-  glow,
+  marker,
   point,
   random,
   type Frame,
@@ -50,7 +49,6 @@ function streaks(
     c.lineTo(dx + y * radius, dy - x * radius);
     c.lineTo(dx - y * radius, dy + x * radius);
     c.fill();
-    if (k > 0.91) glow(c, dx, dy, 12, '#ffe8c658');
   }
 }
 
@@ -86,9 +84,6 @@ export function passage(
   if (speed > 0) {
     streaks(frame, focus, travel, speed);
     c.globalAlpha = speed;
-    glow(c, focus[0] - turn * 0.56, focus[1] - 61, 405, '#717dff13');
-    glow(c, ...focus, 375, '#ff61001d');
-    flare(c, focus, 21);
 
     // More samples at the far end keep the crest smooth on high-DPI displays.
     const path = Array.from({ length: 97 }, (_, i) => {
@@ -97,7 +92,7 @@ export function passage(
       return { x, y, q, rotation: travel + 3 / (q + 0.28) };
     });
     c.lineJoin = 'round';
-    for (let strand = 0; strand < 36; strand++) {
+    for (let strand = 0; strand < 17; strand++) {
       const seed = random(strand + 15);
       const width = strand === 0 ? 0 : seed * seed * 133;
       const angle = random(strand + 2) * Math.PI * 2;
@@ -109,16 +104,7 @@ export function passage(
           y + q * width * Math.sin(a) * 0.49,
         );
       }
-      if (strand === 0) {
-        // A few translucent strokes give the core a soft bloom without
-        // a full-screen blur or an extra render buffer.
-        c.strokeStyle = '#ff4e00';
-        for (const radius of [150, 98, 64, 42, 28, 18, 12, 8, 5]) {
-          c.lineWidth = radius;
-          c.globalAlpha = (speed * 1.15) / radius;
-          c.stroke();
-        }
-      }
+
       c.lineWidth = strand === 0 ? 2.4 : 1.15 - seed * 0.58;
       c.globalAlpha = speed * (strand === 0 ? 1 : 0.68 - seed * 0.52);
       c.strokeStyle =
@@ -146,7 +132,7 @@ export function passage(
   // On the second barrel keep the name in flight as it passes through *.
   const head = point(focus, lane(1), chase);
   c.globalAlpha = visible;
-  flare(c, head, 13 + 9 * chase);
+  marker(c, head, 4 + 2 * chase);
   const size = index === 1 ? Math.max(chase, ease(phase, 0.38, 0.79)) : chase;
   if (size > 0) {
     const above = index === 1 ? ease(phase, 0.94, 1.56) : 0;
@@ -160,12 +146,9 @@ export function traveler({ c, portrait }: Frame, at: Point, size: number) {
   c.translate(...at);
   c.scale(size, size);
   c.globalCompositeOperation = 'source-over';
-  glow(c, 0, 0, 83, '#100700f0');
   c.font = `600 ${portrait ? 41 : 36}px "SFMono-Regular", "Liberation Mono", monospace`;
   c.textAlign = 'center';
   c.textBaseline = 'middle';
-  c.shadowColor = '#ff6500';
-  c.shadowBlur = 15;
   c.fillStyle = '#fff4dc';
   c.fillText('Bolt', 0, 0);
   c.restore();

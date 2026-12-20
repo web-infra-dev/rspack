@@ -3,7 +3,7 @@ import {
   anchor,
   curve,
   ease,
-  flare,
+  marker,
   line,
   plane,
   point,
@@ -109,10 +109,10 @@ function compareExports(frame: Frame, { rows, star }: Barrel, local: number) {
     );
     line(c, tail, `rgba(255, 156, 85, ${0.7 * Math.sin(move * Math.PI)})`, 2);
   }
-  flare(
+  marker(
     c,
     travel(move),
-    (portrait ? 8 : 12) * (1 + Math.sin(strike(t) * Math.PI) * 0.4),
+    (portrait ? 3 : 4) * (1 + Math.sin(strike(t) * Math.PI) * 0.4),
   );
   c.restore();
   return { inlet, target: start };
@@ -157,7 +157,7 @@ function barrel(frame: Frame, refs: Barrel, local: number, focusPoint: Point) {
     c.save();
     c.globalAlpha = (1 - dive) * ease(follow, 0, 0.12);
     line(c, [a, head], '#ff872d', 1.5 + hold);
-    flare(c, head, 12);
+    marker(c, head, 4);
     c.restore();
     charge(frame, point(b, destination, hold), hold, dive);
   }
@@ -210,7 +210,7 @@ function forward(
   c.save();
   c.globalAlpha = 1 - dive;
   line(c, [inlet, from, head], '#ff822c', 2);
-  flare(c, head, 14);
+  marker(c, head, 4);
   if (power < 1) traveler(frame, [head[0], head[1] + 45], 1 - power);
   c.restore();
   charge(frame, point(end, destination, power), power, dive);

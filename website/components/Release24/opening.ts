@@ -1,4 +1,4 @@
-import { ease, glow, type Frame } from './graphics';
+import { ease, type Frame } from './graphics';
 import { space } from './particles';
 
 // The logo and the code travel together. Leave the last half screen
@@ -6,7 +6,7 @@ import { space } from './particles';
 export const start = -1.75;
 
 export function opening(frame: Frame, title: HTMLElement) {
-  const { c, height, p, unit } = frame;
+  const { height, p, unit } = frame;
   const scroll = ease(p, start, -0.55);
   const travel = height * 0.72;
   const offset = travel * scroll;
@@ -17,9 +17,6 @@ export function opening(frame: Frame, title: HTMLElement) {
   title.style.opacity = String(visible);
   title.style.transform = `translateY(calc(-50% - ${offset * unit}px))`;
   space({ ...frame, time: scroll }, scroll * 0.35, visible * 0.68, 0);
-  c.save();
-  c.globalAlpha = visible;
-  glow(c, 0, -offset - height * 0.07, 350, '#ff631116');
-  c.restore();
+
   return travel - offset;
 }

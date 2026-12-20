@@ -1,8 +1,7 @@
 import {
   clamp,
   ease,
-  flare,
-  glow,
+  marker,
   label,
   line,
   orange,
@@ -54,7 +53,6 @@ export function diskOutput(c: Context, phase: number, portrait: boolean) {
       c.strokeStyle = color + '2c';
       c.stroke();
     }
-    if (fill > 0 && fill < 1) glow(c, w * fill, 0, 52, color + '67');
     label(c, name, w / 2, 1, step, fill ? '#fff8ee' : '#9e9995');
     c.restore();
   }
@@ -154,7 +152,7 @@ export function diskOutput(c: Context, phase: number, portrait: boolean) {
         2,
       );
       c.restore();
-      if (cursor < busyUntil) flare(c, [waiting, second], 10);
+      if (cursor < busyUntil) marker(c, [waiting, second], 4);
     }
     task(
       native ? second : js,
@@ -181,7 +179,6 @@ export function diskOutput(c: Context, phase: number, portrait: boolean) {
       '#ffdda380',
       1.4,
     );
-    glow(c, play, js - 33, 12, '#ffb46aaa');
     c.fillStyle = '#fff6df';
     c.fillRect(play - 2.5, js - 35, 5, 5);
   }

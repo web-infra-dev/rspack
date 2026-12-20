@@ -4,8 +4,6 @@ import {
   clamp,
   curve,
   ease,
-  flare,
-  glow,
   label,
   mix,
   orange,
@@ -90,7 +88,6 @@ export function namespace(entry: HTMLElement) {
 
     const turn = ease(p, 0.05, 1.06);
     const lift = ease(p, 2.27, 3.36);
-    const lock = ease(p, 3.05, 3.39);
     const release = ease(p, 3.74, 4.18);
     const jump = ease(p, 5.9, 7.04);
     const focus = ease(p, 6.18, 7.18);
@@ -145,11 +142,6 @@ export function namespace(entry: HTMLElement) {
         rotateY(${yaw * (1 - lift)}deg) rotateX(${pitch * (1 - lift)}deg)
         scale(${zoom})`;
       binding.style.setProperty('--hit', String(lift));
-      flare(
-        c,
-        anchor(frame, source),
-        lift * (16 + Math.sin(lock * Math.PI) * 20),
-      );
     } else {
       binding.style.transform = '';
       binding.style.removeProperty('--hit');
@@ -177,8 +169,6 @@ export function namespace(entry: HTMLElement) {
     }
     if (!fade) return;
     const origin = anchor(frame, read);
-    const tap = ease(p, 0.8, 1.27);
-    flare(c, origin, 17 * tap * fade * (1 - crossingCall));
     const passing = ease(lift, 0, 0.3) * (1 - ease(lift, 0.87, 1));
     exports ??= exportsGeometry();
     exports.forEach(({ name, path, shards }, i) => {
@@ -233,7 +223,6 @@ export function namespace(entry: HTMLElement) {
         (chosen
           ? (1 - ease(lift, 0.51, 0.85) + release) * fade
           : 1 - ease(vanish, 0, 0.36));
-      if (chosen) glow(c, 0, 0, 165, '#fc580033');
       token(c, name, path, chosen);
       if (vanish > 0) {
         for (const shard of shards) {

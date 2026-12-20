@@ -15,20 +15,6 @@ export function random(i: number) {
   return v - Math.floor(v);
 }
 
-export function glow(
-  c: Context,
-  x: number,
-  y: number,
-  radius: number,
-  color: string,
-) {
-  const gradient = c.createRadialGradient(x, y, 0, x, y, radius);
-  gradient.addColorStop(0, color);
-  gradient.addColorStop(1, 'transparent');
-  c.fillStyle = gradient;
-  c.fillRect(x - radius, y - radius, radius * 2, radius * 2);
-}
-
 export function line(c: Context, points: Point[], color: string, width = 1) {
   c.strokeStyle = color;
   c.lineWidth = width;
@@ -83,14 +69,11 @@ export function bolt(c: Context, scale = 1) {
   c.lineTo(70, -110);
   c.closePath();
   c.lineJoin = 'round';
-  c.shadowColor = '#ff5900';
-  c.shadowBlur = 32;
   c.strokeStyle = '#ff5a00';
   c.lineWidth = 8;
   c.stroke();
   c.fillStyle = '#ff8b15';
   c.fill();
-  c.shadowBlur = 9;
   c.lineWidth = 2;
   c.strokeStyle = '#ffcd68';
   c.stroke();
@@ -143,16 +126,12 @@ export function anchor(
   ];
 }
 
-export function flare(c: Context, [x, y]: Point, r: number) {
-  if (r <= 0) return;
+export function marker(c: Context, [x, y]: Point, radius: number) {
   c.save();
-  c.translate(x, y);
-  c.globalCompositeOperation = 'lighter';
-  glow(c, 0, 0, r * 8, '#ff480038');
-  glow(c, 0, 0, r * 3, '#ff62009a');
-  glow(c, 0, 0, r, '#ffad49');
-  c.scale(1, 0.045);
-  glow(c, 0, 0, r * 8, '#ff83168a');
+  c.beginPath();
+  c.arc(x, y, radius, 0, Math.PI * 2);
+  c.fillStyle = orange;
+  c.fill();
   c.restore();
 }
 

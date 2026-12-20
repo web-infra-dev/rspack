@@ -1,8 +1,8 @@
-import { useFrontmatter, useHead } from '@rspress/core/runtime';
+import { useFrontmatter, useHead, useLang } from '@rspress/core/runtime';
 import { useEffect, useRef } from 'react';
 import { Captions } from './captions';
 import { barrels, type IconName } from './example';
-import { animate } from './scene';
+import { mount } from './mount';
 import styles from './style.module.scss';
 import { duration } from './timeline';
 
@@ -81,18 +81,48 @@ function Definition() {
 }
 
 export function Release24() {
+  const zh = useLang() === 'zh';
   const { frontmatter } = useFrontmatter();
   useHead({ title: frontmatter.title });
   const stage = useRef<HTMLDivElement>(null);
-  useEffect(() => animate(stage.current!), []);
+  useEffect(() => mount(stage.current!), []);
 
   return (
     <main
       className={styles.tour}
-      style={{ height: `${(duration + 1) * 100}svh` }}
+      style={{ ['--tour-height' as string]: `${(duration + 1) * 100}svh` }}
       aria-label={frontmatter.title}
     >
       <div className="rp-doc" ref={stage} id="release-2-4">
+        <nav
+          className={styles.controls}
+          aria-label={zh ? '阅读选项' : 'Reading options'}
+        >
+          <a
+            data-locale
+            href={zh ? '/release/2-4' : '/zh/release/2-4'}
+            lang={zh ? 'en' : 'zh'}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <ellipse cx="12" cy="12" rx="4" ry="9" />
+              <path d="M3 12h18" />
+            </svg>
+            {zh ? 'English' : '中文'}
+          </a>
+          <a data-read-mode href="?view=static">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 5h16M4 12h16M4 19h10" />
+            </svg>
+            {zh ? '静态版' : 'Static view'}
+          </a>
+          <a data-play-mode href="?view=animated">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 4l13 8-13 8z" />
+            </svg>
+            {zh ? '动画版' : 'Animated view'}
+          </a>
+        </nav>
         <div className={styles.visual}>
           <canvas aria-hidden="true" />
           <h1 lang="en">
