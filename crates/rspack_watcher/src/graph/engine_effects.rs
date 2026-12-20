@@ -17,6 +17,13 @@ use crate::{
   time::{FileRecord, probe_directory},
 };
 
+fn is_path_missing_error(err: &std::io::Error) -> bool {
+  matches!(
+    err.kind(),
+    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+  )
+}
+
 impl WatcherEngine {
   pub(crate) fn attach_parent_guard(&mut self, child_id: DirId, gone: bool) {
     let Some(child_dw) = self.dirs.get(child_id) else {
@@ -102,7 +109,13 @@ impl WatcherEngine {
         let os_path = os_dir_path(&child_path);
         match std::fs::metadata(&*os_path) {
           Ok(meta) => (meta.is_dir(), false),
-          Err(_) => (false, std::fs::symlink_metadata(&*os_path).is_err()),
+          Err(_) => (
+            false,
+            matches!(
+              std::fs::symlink_metadata(&*os_path),
+              Err(err) if is_path_missing_error(&err)
+            ),
+          ),
         }
       })
       .await
@@ -123,9 +136,7 @@ impl WatcherEngine {
         self.event_source.release(os_id);
       }
     }
-    if gone {
-      self.attach_parent_guard(dir_id, true);
-    }
+    self.attach_parent_guard(dir_id, gone);
   }
 
   pub(crate) fn recover_unreadable_under(&mut self, changed_dir: &InternedPath) {
@@ -293,7 +304,11 @@ impl WatcherEngine {
         break;
       }
       let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
-      if os_dir_path(&ancestor).is_dir() {
+      let ancestor_missing = match std::fs::metadata(os_dir_path(&ancestor).as_ref()) {
+        Ok(meta) => !meta.is_dir(),
+        Err(err) => is_path_missing_error(&err),
+      };
+      if !ancestor_missing {
         break;
       }
       top_missing = ancestor;
