@@ -2411,28 +2411,27 @@ impl ConcatenatedModule {
     };
     // Size for dot access. Quoted properties can grow the buffer as needed.
     let property_len = ids.iter().map(|id| id.len() + 1).sum::<usize>();
-    let mut reference = String::with_capacity(name.len() + property_len);
+    let capacity = name.len() + property_len;
+    let wrap = is_property_access && as_call && !call_context;
+    let mut reference = if wrap {
+      let prefix = match asi_safe {
+        Some(true) => "(0,",
+        Some(false) => ";(0,",
+        None => "/*#__PURE__*/Object(",
+      };
+      let mut result = String::with_capacity(capacity + prefix.len() + 1);
+      result.push_str(prefix);
+      result
+    } else {
+      String::with_capacity(capacity)
+    };
     reference.push_str(name);
     crate::append_property_access(&mut reference, ids);
 
-    if is_property_access && as_call && !call_context {
-      let res = if asi_safe.unwrap_or_default() {
-        format!("(0,{reference})")
-      } else if let Some(_asi_safe) = asi_safe {
-        format!(";(0,{reference})")
-      } else {
-        format!("/*#__PURE__*/Object({reference})")
-      };
-      return FinalNameResult {
-        name: res,
-        info_id: binding_info_id,
-        interop_namespace_object_used,
-        interop_namespace_object2_used,
-        interop_default_access_used,
-        deferred_namespace_object_used,
-        needed_namespace_object,
-      };
+    if wrap {
+      reference.push(')');
     }
+
     FinalNameResult {
       name: reference,
       info_id: binding_info_id,
