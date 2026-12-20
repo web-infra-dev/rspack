@@ -9,12 +9,17 @@ use crate::{
   utils::task_loop::TaskResult,
 };
 
-/// Whether this edge supplied the module that will be built.
+/// How the graph writer handles the build claim for a resolved dependency edge.
 #[derive(Debug)]
 pub(super) enum ModuleBuild {
+  /// This edge won the claim. Its factory result goes to the build task, and
+  /// its parent determines the issuer even if another edge arrives first.
   BuildOwner(ModuleIdentifier),
+  /// Another edge claimed this module ID. The graph writer connects this edge
+  /// without setting the issuer or scheduling a second build.
   ClaimedByOther(ModuleIdentifier),
-  /// The graph writer decides whether to schedule a build.
+  /// The worker bypassed the registry. The graph writer decides whether to
+  /// schedule a build and resolves `SelfModule` directly to its issuer.
   Unclaimed(BoxModule),
 }
 
