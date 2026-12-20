@@ -1,32 +1,49 @@
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod actor;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod analyzer;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod context_links;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod directory_watcher;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod event_source;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod events;
 mod executor;
 #[cfg(feature = "graph_engine")]
 #[allow(dead_code)]
 mod graph;
 mod ignored;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod link_resolver;
 mod paths;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod scan;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod subscriptions;
 mod time;
 #[cfg(feature = "testing")]
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod trigger;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod watcher_manager;
 
-#[cfg(feature = "testing")]
+#[cfg(all(feature = "testing", not(feature = "graph_engine")))]
+#[doc(hidden)]
+pub mod testing;
+#[cfg(all(feature = "testing", feature = "graph_engine"))]
+#[path = "graph/testing/mod.rs"]
 #[doc(hidden)]
 pub mod testing;
 
+#[cfg(not(feature = "graph_engine"))]
+use std::sync::Mutex;
 use std::{
   future::Future,
   pin::Pin,
   sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
   },
   time::SystemTime,
@@ -38,10 +55,13 @@ pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
 use rspack_error::Result;
 use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet as HashSet;
+#[cfg(not(feature = "graph_engine"))]
 use subscriptions::SubscriptionState;
 use tokio::sync::{mpsc, oneshot};
+#[cfg(not(feature = "graph_engine"))]
 use watcher_manager::WatcherManager;
 
+#[cfg_attr(feature = "graph_engine", allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WatchPattern {
   path: InternedPath,
@@ -62,6 +82,7 @@ pub(crate) struct FsEvent {
 }
 
 impl FsEvent {
+  #[cfg_attr(feature = "graph_engine", allow(dead_code))]
   pub(crate) fn new(path: InternedPath, kind: FsEventKind) -> Self {
     Self { path, kind }
   }
@@ -148,9 +169,11 @@ pub struct FsWatcherOptions {
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
 
+#[cfg_attr(feature = "graph_engine", allow(dead_code))]
 pub(crate) const USE_DIRECTORY_WATCHES: bool =
   cfg!(not(any(target_os = "macos", target_os = "windows")));
 
+#[cfg_attr(feature = "graph_engine", allow(dead_code))]
 #[inline(never)]
 pub(crate) fn spawn_boxed(
   fut: Pin<Box<dyn Future<Output = ()> + Send>>,
@@ -158,6 +181,7 @@ pub(crate) fn spawn_boxed(
   tokio::spawn(fut)
 }
 
+#[cfg_attr(feature = "graph_engine", allow(dead_code))]
 #[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
   name: &str,
@@ -182,6 +206,7 @@ pub(crate) fn spawn_current_thread_runtime(
     .expect("spawn watcher thread")
 }
 
+#[cfg(not(feature = "graph_engine"))]
 pub struct FsWatcher {
   paused: Arc<AtomicBool>,
   actor_tx: mpsc::UnboundedSender<actor::ActorMsg>,
@@ -192,6 +217,7 @@ pub struct FsWatcher {
   executor_trace: testing::ExecutorTrace,
 }
 
+#[cfg(not(feature = "graph_engine"))]
 impl FsWatcher {
   /// Creates a new [`FsWatcher`] instance with the specified options and ignored paths.
   pub fn new(options: FsWatcherOptions, ignored: FsWatcherIgnored) -> Self {
@@ -372,6 +398,205 @@ impl FsWatcher {
       path: path.clone(),
       kind,
     });
+  }
+
+  /// Pauses the file system watcher, stopping the execution of the event loop.
+  pub fn pause(&self) -> Result<()> {
+    self.paused.store(true, Ordering::Relaxed);
+
+    Ok(())
+  }
+}
+
+#[cfg(feature = "graph_engine")]
+pub struct FsWatcher {
+  paused: Arc<AtomicBool>,
+  engine_tx: mpsc::UnboundedSender<graph::messages::EngineMsg>,
+  closed: tokio::sync::watch::Receiver<bool>,
+  actor_thread: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
+  /// Shared with the executor so `getInfo()` / `peek_aggregated()` / `take_aggregated()` run synchronously.
+  aggregated: Aggregated,
+  #[cfg(feature = "testing")]
+  executor_trace: testing::ExecutorTrace,
+}
+
+#[cfg(feature = "graph_engine")]
+impl FsWatcher {
+  /// Creates a new [`FsWatcher`] instance with the specified options and ignored paths.
+  pub fn new(options: FsWatcherOptions, ignored: FsWatcherIgnored) -> Self {
+    let (resolved_tx, resolved_rx) = mpsc::unbounded_channel();
+    let (engine_tx, engine_rx) = mpsc::unbounded_channel();
+    let (closed_tx, closed_rx) = tokio::sync::watch::channel(false);
+
+    let matcher = Arc::new(IgnoredMatcher::new(ignored));
+    let paused = Arc::new(AtomicBool::new(false));
+    let executor = Executor::new(resolved_rx, options.aggregate_timeout, Arc::clone(&paused));
+    let aggregated = executor.aggregated();
+    #[cfg(feature = "testing")]
+    let executor_trace = executor.trace();
+
+    let handle = graph::actor::spawn_engine_thread(
+      &options,
+      matcher,
+      executor,
+      graph::messages::WeakEngineTx::new(&engine_tx),
+      engine_rx,
+      resolved_tx,
+      closed_tx,
+    );
+
+    Self {
+      paused,
+      engine_tx,
+      closed: closed_rx,
+      actor_thread: Arc::new(std::sync::Mutex::new(Some(handle))),
+      aggregated,
+      #[cfg(feature = "testing")]
+      executor_trace,
+    }
+  }
+
+  /// watchpack's `aggregatedChanges` / `aggregatedRemovals`: the events that
+  /// arrived since the last aggregated batch, typically while paused. Read,
+  /// not drained, so a caller peeking at them cannot swallow the batch they
+  /// are about to be delivered in.
+  pub fn peek_aggregated(&self) -> (HashSet<String>, HashSet<String>) {
+    let files = self.aggregated.lock().expect("aggregated sets poisoned");
+    (files.changed.clone(), files.deleted.clone())
+  }
+
+  /// [`Self::peek_aggregated`], drained: for the build that folds these events in,
+  /// so they are not delivered again as a batch of their own on resume.
+  /// Events arriving afterwards are kept.
+  pub fn take_aggregated(&self) -> (HashSet<String>, HashSet<String>) {
+    let files = std::mem::take(&mut *self.aggregated.lock().expect("aggregated sets poisoned"));
+    (files.changed, files.deleted)
+  }
+
+  /// watchpack's `collectTimeInfoEntries`, as `(fileTimestamps, directoryTimestamps)`.
+  pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
+    let (reply_tx, reply_rx) = graph::messages::sync_reply();
+    if self
+      .engine_tx
+      .send(graph::messages::EngineMsg::CollectTimeInfo { reply: reply_tx })
+      .is_err()
+    {
+      return (Vec::new(), Vec::new());
+    }
+    reply_rx.recv().map_or_else(
+      || (Vec::new(), Vec::new()),
+      graph::messages::TimeInfoDraft::finalize,
+    )
+  }
+
+  /// How many directories index recorded paths (with their entries), and how
+  /// many index registered ones, so tests can check they are reclaimed.
+  #[doc(hidden)]
+  pub fn index_sizes(&self) -> (usize, usize) {
+    let (reply_tx, reply_rx) = graph::messages::sync_reply();
+    if self
+      .engine_tx
+      .send(graph::messages::EngineMsg::IndexSizes { reply: reply_tx })
+      .is_err()
+    {
+      return (0, 0);
+    }
+    reply_rx.recv().unwrap_or((0, 0))
+  }
+
+  /// Starts the file system watcher.
+  pub fn watch(
+    &self,
+    files: (
+      impl Iterator<Item = InternedPath>,
+      impl Iterator<Item = InternedPath>,
+    ),
+    directories: (
+      impl Iterator<Item = InternedPath>,
+      impl Iterator<Item = InternedPath>,
+    ),
+    missing: (
+      impl Iterator<Item = InternedPath>,
+      impl Iterator<Item = InternedPath>,
+    ),
+    start_time: SystemTime,
+    event_aggregate_handler: Box<dyn EventAggregateHandler + Send>,
+    event_handler: Box<dyn EventHandler + Send>,
+  ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    let (done_tx, done_rx) = oneshot::channel();
+
+    let send_result = self.engine_tx.send(graph::messages::EngineMsg::Watch {
+      files: (files.0.collect(), files.1.collect()),
+      directories: (directories.0.collect(), directories.1.collect()),
+      missing: (missing.0.collect(), missing.1.collect()),
+      start_time,
+      aggregate_handler: event_aggregate_handler,
+      event_handler,
+      done: done_tx,
+    });
+    if let Err(send_error) = send_result
+      && let graph::messages::EngineMsg::Watch {
+        aggregate_handler, ..
+      } = send_error.0
+    {
+      aggregate_handler.on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
+    }
+
+    Box::pin(async move {
+      let _ = done_rx.await;
+    })
+  }
+
+  /// Closes the file system watcher, stopping all background tasks and releasing resources.
+  pub fn close(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+    let (done_tx, done_rx) = oneshot::channel();
+    let submitted = self
+      .engine_tx
+      .send(graph::messages::EngineMsg::Close { done: done_tx })
+      .is_ok();
+    let actor_thread = Arc::clone(&self.actor_thread);
+    let mut closed = self.closed.clone();
+
+    Box::pin(async move {
+      let result = if !submitted {
+        Ok(())
+      } else {
+        match done_rx.await {
+          Ok(result) => result,
+          Err(_) => Err(rspack_error::error!(
+            "The watcher stopped before close completed"
+          )),
+        }
+      };
+      let _ = closed.wait_for(|&done| done).await;
+      let handle = actor_thread
+        .lock()
+        .expect("actor thread lock poisoned")
+        .take();
+      if let Some(handle) = handle
+        && handle.thread().id() != std::thread::current().id()
+      {
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+          let _ = rt
+            .spawn_blocking(move || {
+              let _ = handle.join();
+            })
+            .await;
+        } else {
+          let _ = handle.join();
+        }
+      }
+      result
+    })
+  }
+
+  pub fn trigger_event(&self, path: &InternedPath, kind: FsEventKind) {
+    let _ = self
+      .engine_tx
+      .send(graph::messages::EngineMsg::TriggerInjected {
+        path: path.clone(),
+        kind,
+      });
   }
 
   /// Pauses the file system watcher, stopping the execution of the event loop.

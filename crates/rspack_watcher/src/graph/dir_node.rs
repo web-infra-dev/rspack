@@ -184,7 +184,7 @@ impl DirNode {
     self.entry_subs.get(entry).is_some_and(|list| {
       list.iter().any(|&id| {
         subs.get(id).is_some_and(|s| {
-          !s.closed
+          s.is_active()
             && matches!(
               s.consumer,
               SubConsumer::ExternalEntry {
@@ -208,7 +208,7 @@ impl DirNode {
       list.iter().any(|&id| {
         subs
           .get(id)
-          .is_some_and(|s| !s.closed && matches!(s.consumer, SubConsumer::ExternalEntry { .. }))
+          .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::ExternalEntry { .. }))
       })
     })
   }
@@ -218,7 +218,7 @@ impl DirNode {
       list.iter().any(|&id| {
         subs
           .get(id)
-          .is_some_and(|s| !s.closed && matches!(s.consumer, SubConsumer::ParentGuard { .. }))
+          .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::ParentGuard { .. }))
       })
     })
   }
@@ -231,7 +231,7 @@ impl DirNode {
     self.entry_subs.get(entry).is_some_and(|list| {
       list.iter().any(|&id| {
         subs.get(id).is_some_and(|s| {
-          !s.closed
+          s.is_active()
             && matches!(
               s.consumer,
               SubConsumer::ExternalEntry {
@@ -248,14 +248,14 @@ impl DirNode {
     self.self_subs.iter().any(|&id| {
       subs
         .get(id)
-        .is_some_and(|s| !s.closed && matches!(s.consumer, SubConsumer::ExternalDir { .. }))
+        .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::ExternalDir { .. }))
     })
   }
 
   pub(crate) fn has_any_external_sub(&self, subs: &SlotMap<SubId, Subscription>) -> bool {
     self.self_subs.iter().any(|&id| {
       subs.get(id).is_some_and(|s| {
-        !s.closed
+        s.is_active()
           && matches!(
             s.consumer,
             SubConsumer::ExternalDir { .. } | SubConsumer::MissingDir { .. }
@@ -265,7 +265,7 @@ impl DirNode {
       list.iter().any(|&id| {
         subs
           .get(id)
-          .is_some_and(|s| !s.closed && matches!(s.consumer, SubConsumer::ExternalEntry { .. }))
+          .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::ExternalEntry { .. }))
       })
     })
   }
@@ -275,7 +275,7 @@ impl DirNode {
       .self_subs
       .iter()
       .filter_map(|&id| subs.get(id))
-      .filter(|s| !s.closed)
+      .filter(|s| s.is_active())
       .map(|s| s.start_time)
       .min()
   }

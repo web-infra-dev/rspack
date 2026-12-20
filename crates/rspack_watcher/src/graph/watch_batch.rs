@@ -17,7 +17,7 @@ use super::{
   },
 };
 use crate::{
-  IgnoredMatcher,
+  IgnoredMatcher, ResolvedEvents,
   paths::{LogicalPath, normalize_dir_path, os_dir_path},
   time::probe_directory,
 };
@@ -60,7 +60,7 @@ impl WatcherEngine {
     missing: (Vec<InternedPath>, Vec<InternedPath>),
     start_time: SystemTime,
     done: oneshot::Sender<()>,
-  ) {
+  ) -> Option<ResolvedEvents> {
     let start_ms = system_time_to_millis(start_time);
     let mut base_dir = None;
     let mut deferred_close = Vec::new();
@@ -109,7 +109,6 @@ impl WatcherEngine {
     if !self.ignored.is_async() || (pure_removal && demote_ignore_candidates.is_empty()) {
       self.begin_batch_scan_coalescing();
       self.recover_absent_readable_dirs();
-      let mut added_missing_norms = FxHashSet::default();
       for logical in add_files {
         if let Some(resolved) = self.resolve_sync(LogicalKind::File, &logical) {
           self.attach_resolved_item(LogicalKind::File, logical, resolved, start_ms, false);
@@ -122,18 +121,15 @@ impl WatcherEngine {
       }
       for logical in add_missing {
         if let Some(resolved) = self.resolve_sync(LogicalKind::Missing, &logical) {
-          added_missing_norms.insert(logical.normalized_dir());
           self.attach_resolved_item(LogicalKind::Missing, logical, resolved, start_ms, false);
         }
       }
-      self.suppress_masked_attach_removals(&added_missing_norms);
+      self.suppress_masked_attach_removals();
       self.finish_watch_removals(deferred_close, &InternedPathSet::default());
       self.recover_absent_readable_dirs();
-      self.flush_deferred_batch_scans();
       let events = self.drain_dispatch();
-      self.emit_resolved_if_any(events);
       self.waiting_watch_dones.push(done);
-      return;
+      return events;
     }
 
     self.begin_batch_scan_coalescing();
@@ -144,7 +140,6 @@ impl WatcherEngine {
       batch_id,
       start_ms,
       deferred_close,
-      added_missing: Vec::new(),
       deferred_initial_missing: Vec::new(),
     });
 
@@ -187,6 +182,7 @@ impl WatcherEngine {
         done,
       });
     });
+    None
   }
 
   pub(crate) fn on_watch_item_ready(&mut self, batch_id: u64, item: ResolvedWatchItem) {
@@ -197,9 +193,6 @@ impl WatcherEngine {
       return;
     }
     let start_ms = batch.start_ms;
-    if item.kind == LogicalKind::Missing {
-      batch.added_missing.push(item.logical.clone());
-    }
     self.attach_resolved_item(item.kind, item.logical, item.resolved, start_ms, false);
   }
 
@@ -208,29 +201,36 @@ impl WatcherEngine {
     batch_id: u64,
     ignored_demote_paths: InternedPathSet,
     done: oneshot::Sender<()>,
-  ) {
+  ) -> Option<ResolvedEvents> {
     let Some(batch) = self.active_watch_batch.take() else {
       let _ = done.send(());
-      return;
+      return None;
     };
     if batch.batch_id != batch_id {
       self.active_watch_batch = Some(batch);
       let _ = done.send(());
-      return;
+      return None;
     }
-    let missing_norms: FxHashSet<_> = batch
-      .added_missing
-      .iter()
-      .map(LogicalPath::normalized_dir)
-      .collect();
-    self.suppress_masked_attach_removals(&missing_norms);
+    self.suppress_masked_attach_removals();
     self.finish_watch_removals(batch.deferred_close, &ignored_demote_paths);
     self.recover_absent_readable_dirs();
-    self.flush_deferred_batch_scans();
     self.dispatch_queue.extend(batch.deferred_initial_missing);
     let events = self.drain_dispatch();
-    self.emit_resolved_if_any(events);
     self.waiting_watch_dones.push(done);
+    events
+  }
+
+  fn detach_logical_sub(&mut self, sub: &LogicalSub) {
+    for sub_id in sub
+      .target_sub
+      .into_iter()
+      .chain(sub.missing_dir_sub)
+      .chain(sub.hop_subs.iter().copied())
+    {
+      if let Some(entry) = self.subs.get_mut(sub_id) {
+        entry.detached = true;
+      }
+    }
   }
 
   pub(crate) fn take_removed_logical(
@@ -252,6 +252,7 @@ impl WatcherEngine {
             }
           }
         }
+        self.detach_logical_sub(&sub);
         out.push(sub);
       }
     }
@@ -563,14 +564,12 @@ impl WatcherEngine {
     }
   }
 
-  pub(crate) fn suppress_masked_attach_removals(
-    &mut self,
-    missing_norms: &FxHashSet<InternedPath>,
-  ) {
-    if missing_norms.is_empty() && self.logical_missing_by_norm.is_empty() {
+  pub(crate) fn suppress_masked_attach_removals(&mut self) {
+    if self.logical_missing.is_empty() {
       return;
     }
     let subs = &self.subs;
+    let logical_missing = &self.logical_missing;
     let logical_missing_norms = &self.logical_missing_by_norm;
     self.attach_notices.retain(|notice| {
       if !matches!(notice.kind, ChangeKind::Unlink | ChangeKind::UnlinkDir) {
@@ -580,9 +579,9 @@ impl WatcherEngine {
         return true;
       };
       match &sub.consumer {
-        SubConsumer::ExternalEntry { logical, .. } | SubConsumer::ExternalDir { logical, .. } => {
-          let norm = logical.normalized_dir();
-          !logical_missing_norms.contains_key(&norm) && !missing_norms.contains(&norm)
+        SubConsumer::ExternalEntry { logical, .. } => !logical_missing.contains_key(logical),
+        SubConsumer::ExternalDir { logical, .. } => {
+          !logical_missing_norms.contains_key(&logical.normalized_dir())
         }
         _ => true,
       }
