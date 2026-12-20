@@ -7,6 +7,7 @@ import { opening, start } from './opening';
 import { story } from './story';
 import {
   duration,
+  needsMotion,
   explain,
   seek,
   stills,
@@ -68,7 +69,6 @@ export function animate(stage: HTMLElement) {
     }
     c.restore();
     if (p < storyStart) return;
-    // Stretch the remaining build and rebuild sequences to 2.6 screens each.
     const phase = storyPhase(p);
     const finish = ease(phase, 9.27, 9.97);
     c.save();
@@ -126,7 +126,7 @@ export function animate(stage: HTMLElement) {
     paused = id;
     if (id)
       explain(visual, captions.get(id)!, id, progress, portrait, height, unit);
-    if (!still && (scroll !== target || (!id && p >= 5.9)))
+    if (!still && (scroll !== target || (!id && needsMotion(p))))
       frame = requestAnimationFrame(draw);
   }
   function update() {

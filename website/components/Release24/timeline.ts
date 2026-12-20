@@ -1,5 +1,5 @@
 import { barrelStills, landed } from './flight';
-import { ease, mix } from './graphics';
+import { clamp, ease, mix } from './graphics';
 import { outputBounds } from './modules';
 import { launch } from './namespace';
 import { start } from './opening';
@@ -9,11 +9,31 @@ import { start } from './opening';
 const ids = landed + 5;
 export const storyStart = ids + 5.6;
 const storyDuration = 17.4;
-const end = storyStart + storyDuration;
+// Spend nine more viewports on the three loader requests. Stretch only
+// the fully visible scene so the incoming and outgoing cuts keep their pace.
+const loaderExtension = 9;
+const loaderIn = 7.07;
+const loaderOut = 8.46;
 const storyAt = (phase: number) =>
-  storyStart + ((phase - 3.3) / 6.7) * storyDuration;
-export const storyPhase = (p: number) =>
-  mix(3.3, 10, (p - storyStart) / storyDuration);
+  storyStart +
+  ((phase - 3.3) / 6.7) * storyDuration +
+  loaderExtension * clamp((phase - loaderIn) / (loaderOut - loaderIn));
+const end = storyAt(10);
+const loaderStart = storyAt(loaderIn);
+const loaderLength = storyAt(loaderOut) - loaderStart;
+export function storyPhase(p: number) {
+  const progress = clamp((p - loaderStart) / loaderLength);
+  return mix(
+    3.3,
+    10,
+    (p - storyStart - loaderExtension * progress) / storyDuration,
+  );
+}
+
+// The middle scenes depend only on scroll position. Leave the canvas
+// untouched while the reader studies a path or stops on a cache result.
+export const needsMotion = (p: number) =>
+  (p >= 5.9 && p < storyStart) || p > loaderStart + loaderLength;
 
 export const chapters = [
   { id: 'tree', at: 3.55 },
@@ -22,7 +42,7 @@ export const chapters = [
   { id: 'calls', at: storyAt(3.79) },
   { id: 'disk', at: storyAt(5.22) },
   { id: 'cache', at: storyAt(6.2) },
-  { id: 'loader', at: storyAt(7.91) },
+  { id: 'loader', at: storyAt(7.93) },
   { id: 'hmr', at: storyAt(8.73) },
 ] as const;
 export type Chapter = (typeof chapters)[number]['id'];
@@ -55,7 +75,12 @@ export const stills = [
     storyAt(4.93),
     storyAt(5.8),
     storyAt(6.72),
-    storyAt(7.35),
+    storyAt(7.08),
+    storyAt(7.33),
+    storyAt(7.54),
+    storyAt(7.68),
+    storyAt(8.1),
+    storyAt(8.25),
     storyAt(8.44),
     storyAt(9.18),
     end,
@@ -81,8 +106,13 @@ function bounds(id: Chapter, portrait: boolean) {
   if (id === 'tree') return portrait ? [-460, 440] : [-345, 275];
   if (id === 'barrel') return portrait ? [-146, 146] : [-213, 213];
   const half =
-    { calls: 280, disk: 218, cache: 260, loader: 247, hmr: 275 }[id] *
-    storyScale(portrait);
+    {
+      calls: 280,
+      disk: 218,
+      cache: 260,
+      loader: portrait ? 409 : 270,
+      hmr: 275,
+    }[id] * storyScale(portrait);
   return [-half, half];
 }
 
