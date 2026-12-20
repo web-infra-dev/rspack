@@ -127,7 +127,6 @@ impl WatcherEngine {
       self.suppress_masked_attach_removals();
       self.finish_watch_removals(deferred_close, &InternedPathSet::default());
       self.recover_absent_readable_dirs();
-      self.flush_deferred_batch_scans();
       let events = self.drain_dispatch();
       self.waiting_watch_dones.push(done);
       return events;
@@ -215,7 +214,6 @@ impl WatcherEngine {
     self.suppress_masked_attach_removals();
     self.finish_watch_removals(batch.deferred_close, &ignored_demote_paths);
     self.recover_absent_readable_dirs();
-    self.flush_deferred_batch_scans();
     self.dispatch_queue.extend(batch.deferred_initial_missing);
     let events = self.drain_dispatch();
     self.waiting_watch_dones.push(done);

@@ -579,6 +579,7 @@ fn run_watch_msg(msg: EngineMsg, engine: &mut WatcherEngine) {
   let events = engine.start_watch_batch(files, directories, missing, start_time, done);
   engine.emit_resolved_if_any(events);
   if engine.active_watch_batch.is_none() {
+    engine.flush_deferred_batch_scans();
     let _ = engine.event_source.flush_plan();
     engine.flush_waiting_watch_dones();
   }

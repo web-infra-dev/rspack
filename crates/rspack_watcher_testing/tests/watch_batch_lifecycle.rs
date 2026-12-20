@@ -390,3 +390,242 @@ async fn missing_without_trailing_slash_masks_trailing_slash_absent_directory() 
   assert!(log.snapshot().is_empty(), "log={:?}", log.snapshot());
   watcher.close().await.expect("close watcher");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn new_file_edit_during_async_watch_batch_notifies_second_handler_not_first() {
+  let temp_old = tempfile::tempdir().expect("create old tempdir");
+  let temp_new = tempfile::tempdir().expect("create new tempdir");
+  let old_js = InternedPath::from(temp_old.path().join("old.js").to_str().expect("utf8 path"));
+  let out_dir = InternedPath::from(temp_new.path().join("out").to_str().expect("utf8 path"));
+  let item0 = InternedPath::from(
+    temp_new
+      .path()
+      .join("out/0.js")
+      .to_str()
+      .expect("utf8 path"),
+  );
+  let gate_js = InternedPath::from(
+    temp_new
+      .path()
+      .join("out/gate.js")
+      .to_str()
+      .expect("utf8 path"),
+  );
+  fs::write(old_js.as_str(), "1").expect("write old.js");
+  fs::create_dir(out_dir.as_str()).expect("create out dir");
+  fs::write(item0.as_str(), "v1").expect("write 0.js");
+  fs::write(gate_js.as_str(), "2").expect("write gate.js");
+  age_file(old_js.as_str());
+  age_file(item0.as_str());
+  age_file(gate_js.as_str());
+  age_dir(out_dir.as_str());
+  #[cfg(target_os = "macos")]
+  sleep(Duration::from_millis(250)).await;
+
+  let (ignored, entered, release) = gated_ignored("gate.js");
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    ignored,
+  );
+  let first = EventLog::default();
+  let second = EventLog::default();
+  let start = SystemTime::now();
+
+  watcher
+    .watch(
+      (std::iter::once(old_js.clone()), std::iter::empty()),
+      empty_paths(),
+      empty_paths(),
+      start,
+      Box::new(first.clone()),
+      Box::new(first.clone()),
+    )
+    .await;
+  watcher.pause().expect("pause watcher");
+
+  let update = watcher.watch(
+    (
+      vec![item0.clone(), gate_js.clone()].into_iter(),
+      std::iter::once(old_js.clone()),
+    ),
+    empty_paths(),
+    empty_paths(),
+    start,
+    Box::new(second.clone()),
+    Box::new(second.clone()),
+  );
+
+  timeout(Duration::from_secs(3), entered.acquire())
+    .await
+    .expect("timed out waiting for gate.js ignored check")
+    .expect("entered semaphore closed")
+    .forget();
+  fs::write(item0.as_str(), "v2").expect("edit 0.js");
+  sleep(Duration::from_millis(250)).await;
+
+  release.add_permits(1);
+  timeout(Duration::from_secs(2), update)
+    .await
+    .expect("watch batch should finish after gate release");
+  sleep(Duration::from_millis(250)).await;
+
+  let first_events = first.snapshot();
+  let second_events = second.snapshot();
+  assert!(
+    !first_events
+      .iter()
+      .any(|ev| ev.ends_with(":0.js") || ev.ends_with(":old.js")),
+    "first={first_events:?}"
+  );
+  assert!(
+    second_events.iter().any(|ev| ev == "raw-change:0.js")
+      && second_events.iter().any(|ev| ev == "change:0.js"),
+    "second={second_events:?}"
+  );
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "current_thread")]
+async fn unreadable_0o111_dir_watch_error_routes_to_second_handler_not_first() {
+  use std::os::unix::fs::PermissionsExt;
+
+  struct RestorePermissionsOnDrop(InternedPath, u32);
+  impl Drop for RestorePermissionsOnDrop {
+    fn drop(&mut self) {
+      let _ = fs::set_permissions(self.0.as_str(), fs::Permissions::from_mode(self.1));
+    }
+  }
+
+  #[derive(Clone, Default)]
+  struct ErrorEventLog {
+    events: Arc<Mutex<Vec<String>>>,
+    errors: Arc<Mutex<Vec<String>>>,
+  }
+  impl ErrorEventLog {
+    fn push(&self, kind: &str, path: &str) {
+      let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+      self
+        .events
+        .lock()
+        .expect("events lock poisoned")
+        .push(format!("{kind}:{name}"));
+    }
+    fn events(&self) -> Vec<String> {
+      self.events.lock().expect("events lock poisoned").clone()
+    }
+    fn errors(&self) -> Vec<String> {
+      self.errors.lock().expect("errors lock poisoned").clone()
+    }
+  }
+  impl EventHandler for ErrorEventLog {
+    fn on_change(&self, path: String) -> rspack_error::Result<()> {
+      self.push("raw-change", &path);
+      Ok(())
+    }
+    fn on_delete(&self, path: String) -> rspack_error::Result<()> {
+      self.push("raw-remove", &path);
+      Ok(())
+    }
+  }
+  impl EventAggregateHandler for ErrorEventLog {
+    fn on_event_handle(&self, changes: FxHashSet<String>, removed: FxHashSet<String>) {
+      for path in changes {
+        self.push("change", &path);
+      }
+      for path in removed {
+        self.push("delete", &path);
+      }
+    }
+    fn on_error(&self, err: rspack_error::Error) {
+      self
+        .errors
+        .lock()
+        .expect("errors lock poisoned")
+        .push(err.to_string());
+    }
+  }
+
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let root = temp.path();
+  let path = |s: &str| InternedPath::from(root.join(s).to_str().expect("utf8 path"));
+
+  let old_js = path("old.js");
+  let locked = path("locked");
+  let config_js = path("locked/config.js");
+  fs::write(old_js.as_str(), "1").expect("write old.js");
+  fs::create_dir(locked.as_str()).expect("create locked dir");
+  fs::write(config_js.as_str(), "export default 1").expect("write config.js");
+  age_file(old_js.as_str());
+  age_file(config_js.as_str());
+
+  let _restore = RestorePermissionsOnDrop(locked.clone(), 0o700);
+  fs::set_permissions(locked.as_str(), fs::Permissions::from_mode(0o111)).expect("chmod 0o111");
+  if fs::read_dir(locked.as_str()).is_ok() {
+    return;
+  }
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    FsWatcherIgnored::Function(Arc::new(|_| Box::pin(async { false }))),
+  );
+  let first = ErrorEventLog::default();
+  let second = ErrorEventLog::default();
+  let start = SystemTime::now();
+
+  watcher
+    .watch(
+      (std::iter::once(old_js), std::iter::empty()),
+      empty_paths(),
+      empty_paths(),
+      start,
+      Box::new(first.clone()),
+      Box::new(first.clone()),
+    )
+    .await;
+  watcher.pause().expect("pause watcher");
+
+  watcher
+    .watch(
+      (std::iter::once(config_js), std::iter::empty()),
+      empty_paths(),
+      empty_paths(),
+      start,
+      Box::new(second.clone()),
+      Box::new(second.clone()),
+    )
+    .await;
+  sleep(Duration::from_millis(250)).await;
+
+  assert!(
+    first.errors().is_empty(),
+    "first errors={:?}",
+    first.errors()
+  );
+  assert!(
+    !first.events().iter().any(|ev| ev.ends_with(":config.js")),
+    "first events={:?}",
+    first.events()
+  );
+  assert!(
+    !second.errors().is_empty(),
+    "second should receive watch error for 0o111 dir"
+  );
+  assert!(
+    !second
+      .events()
+      .iter()
+      .any(|ev| ev.ends_with("change:config.js")),
+    "second events={:?}",
+    second.events()
+  );
+
+  watcher.close().await.expect("close watcher");
+}
