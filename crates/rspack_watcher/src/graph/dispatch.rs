@@ -450,7 +450,6 @@ impl WatcherEngine {
           if is_initial && exists {
             continue;
           }
-          let mut has_existing_ancestor_context = false;
           if !is_initial {
             for &sub_id in &self_subs {
               let Some(sub) = self.subs.get(sub_id) else {
@@ -466,9 +465,6 @@ impl WatcherEngine {
               } = &sub.consumer
                 && self.dirs.get(*parent_dir).is_some_and(|p| p.exists)
               {
-                if self.has_existing_ancestor_external_dir(*parent_dir) {
-                  has_existing_ancestor_context = true;
-                }
                 self.dispatch_queue.push_back(DirEvent::DirChanged {
                   dir: *parent_dir,
                   item: entry_path.clone(),
@@ -476,21 +472,6 @@ impl WatcherEngine {
                   initial: false,
                   kind: ChangeKind::UnlinkDir,
                 });
-              }
-            }
-            if !has_existing_ancestor_context {
-              let dir_path = self.dirs[dir].path.clone();
-              for ancestor in dir_path.ancestors().skip(1) {
-                let ancestor_norm = normalize_dir_path(&InternedPath::from(ancestor));
-                if let Some(&ancestor_id) = self.dir_by_path.get(&ancestor_norm)
-                  && let Some(ancestor_dw) = self.dirs.get(ancestor_id)
-                  && ancestor_dw.exists
-                  && ancestor_dw.nested_watching
-                  && ancestor_dw.has_external_sub(&self.subs)
-                {
-                  has_existing_ancestor_context = true;
-                  break;
-                }
               }
             }
           }
@@ -511,9 +492,6 @@ impl WatcherEngine {
             } = sub.consumer
             {
               if is_initial && (suppress_initial_missing || self.has_logical_missing(&logical)) {
-                continue;
-              }
-              if has_existing_ancestor_context {
                 continue;
               }
               if is_initial {
