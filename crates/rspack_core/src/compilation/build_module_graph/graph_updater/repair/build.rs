@@ -216,7 +216,7 @@ impl Task<TaskContext> for BuildResultTask {
     };
     // On a fresh graph this synchronous task runs next on the same writer.
     // Keep it visible to the module executor, which tracks individual tasks.
-    if context.fresh_graph_scheduler.is_some() {
+    if context.module_build_registry.is_some() {
       process_dependencies.run(context)
     } else {
       Ok(vec![Box::new(process_dependencies)])

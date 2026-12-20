@@ -16,7 +16,7 @@ use crate::{
 
 #[derive(Debug)]
 pub struct FactorizeTask {
-  pub(crate) fresh_graph_scheduler: Option<Arc<FreshGraphScheduler>>,
+  pub(crate) module_build_registry: Option<Arc<ModuleBuildRegistry>>,
   pub build_context: Arc<BuildContext>,
   pub module_factory: Arc<dyn ModuleFactory>,
   pub original_module_identifier: Option<ModuleIdentifier>,
@@ -73,7 +73,7 @@ impl Task<TaskContext> for FactorizeTask {
     };
 
     let (outcome, build_task) =
-      FactorizationOutcome::plan_build(module, &create_data, self.fresh_graph_scheduler.as_deref());
+      FactorizationOutcome::plan_build(module, &create_data, self.module_build_registry.as_deref());
     let mut related_dep_ids = SmallVec::with_capacity(create_data.dependencies.len());
     related_dep_ids.extend(create_data.dependencies.iter().map(|dep| *dep.id()));
     let factorize_info = FactorizeInfo::new(
@@ -99,14 +99,15 @@ impl Task<TaskContext> for FactorizeTask {
   }
 }
 
-/// Shared by all factorization workers for a single fresh graph.
+/// Tracks which module IDs have been claimed by workers building a fresh graph.
 #[derive(Debug)]
-pub(crate) struct FreshGraphScheduler {
+pub(crate) struct ModuleBuildRegistry {
   claimed_modules: IdentifierDashSet,
+  // Share the cache handle across workers and clone it only for the build owner.
   module_build_cache: Option<ModuleBuildCache>,
 }
 
-impl FreshGraphScheduler {
+impl ModuleBuildRegistry {
   pub(super) fn new(module_build_cache: Option<ModuleBuildCache>) -> Self {
     Self {
       claimed_modules: Default::default(),
@@ -114,22 +115,8 @@ impl FreshGraphScheduler {
     }
   }
 
-  fn claim_build(
-    &self,
-    module: BoxModule,
-    build_context: &Arc<BuildContext>,
-  ) -> (ModuleBuild, Option<BuildTask>) {
-    let id = module.identifier();
-    if !self.claimed_modules.insert(id) {
-      return (ModuleBuild::ClaimedByOther(id), None);
-    }
-    let task = BuildTask {
-      build_context: build_context.clone(),
-      module,
-      module_build_cache: self.module_build_cache.clone(),
-      force_build: false,
-    };
-    (ModuleBuild::BuildOwner(id), Some(task))
+  fn try_claim(&self, id: ModuleIdentifier) -> bool {
+    self.claimed_modules.insert(id)
   }
 }
 
@@ -144,7 +131,7 @@ impl FactorizationOutcome {
   fn plan_build(
     module: Option<BoxModule>,
     data: &ModuleFactoryCreateData,
-    scheduler: Option<&FreshGraphScheduler>,
+    registry: Option<&ModuleBuildRegistry>,
   ) -> (Self, Option<BuildTask>) {
     let Some(module) = module else {
       return (Self::Unresolved, None);
@@ -154,13 +141,22 @@ impl FactorizationOutcome {
     }
     // SelfModule only links back to its issuer. All buildable module types
     // must share the same claim, since factories can return the same ID.
-    let Some(scheduler) = scheduler.filter(|_| !module.is::<SelfModule>()) else {
+    let Some(registry) = registry.filter(|_| !module.is::<SelfModule>()) else {
       return (Self::Resolved(ModuleBuild::Unclaimed(module)), None);
     };
 
     // All factory hooks have run. Only the build is scheduled once per ID.
-    let (target, build) = scheduler.claim_build(module, &data.build_context);
-    (Self::Resolved(target), build)
+    let id = module.identifier();
+    if !registry.try_claim(id) {
+      return (Self::Resolved(ModuleBuild::ClaimedByOther(id)), None);
+    }
+    let build = BuildTask {
+      build_context: data.build_context.clone(),
+      module,
+      module_build_cache: registry.module_build_cache.clone(),
+      force_build: false,
+    };
+    (Self::Resolved(ModuleBuild::BuildOwner(id)), Some(build))
   }
 }
 

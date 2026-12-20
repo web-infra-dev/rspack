@@ -108,7 +108,7 @@ impl ProcessDependenciesTask {
         })
         .clone();
       tasks.push(Box::new(FactorizeTask {
-        fresh_graph_scheduler: context.fresh_graph_scheduler.clone(),
+        module_build_registry: context.module_build_registry.clone(),
         build_context: context.build_context.clone(),
         module_factory,
         original_module_identifier: Some(module.identifier()),

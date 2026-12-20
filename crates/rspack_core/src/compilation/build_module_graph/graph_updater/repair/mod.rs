@@ -30,7 +30,7 @@ pub async fn repair(
   let module_graph = &ctx.artifact.module_graph;
   // Only a fresh graph can schedule builds without checking existing nodes.
   if ctx.force_build_modules.is_empty() && module_graph.module_graph_modules().next().is_none() {
-    ctx.fresh_graph_scheduler = Some(Arc::new(factorize::FreshGraphScheduler::new(
+    ctx.module_build_registry = Some(Arc::new(factorize::ModuleBuildRegistry::new(
       ctx.module_build_cache.clone(),
     )));
   }
@@ -59,7 +59,7 @@ pub async fn repair(
           let module_factory = compilation.get_dependency_factory(dependency.as_ref());
           let dependency = dependency.clone();
           Box::new(factorize::FactorizeTask {
-            fresh_graph_scheduler: ctx.fresh_graph_scheduler.clone(),
+            module_build_registry: ctx.module_build_registry.clone(),
             build_context: ctx.build_context.clone(),
             module_factory,
             original_module_identifier: None,
