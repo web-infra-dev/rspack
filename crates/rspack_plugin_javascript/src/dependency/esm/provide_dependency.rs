@@ -222,7 +222,7 @@ impl DependencyTemplate for ProvideDependencyTemplate {
         InitFragmentKey::ModuleExternal(concat_string!("provided ", dep.identifier)),
         None,
       )
-      .with_top_level_decl_symbols(vec![dep.identifier.clone().into()]),
+      .with_top_level_decl_symbols(vec![Atom::from(dep.identifier.as_str())]),
     ));
     if is_async {
       if module.build_meta().exports_type() != BuildMetaExportsType::Namespace {
