@@ -184,6 +184,11 @@ pub(crate) enum EngineMsg {
   PollTick {
     dir_id: DirId,
   },
+
+  #[cfg(feature = "testing")]
+  Inspect(Box<dyn FnOnce(&super::engine::WatcherEngine) + Send>),
+  #[cfg(feature = "testing")]
+  InspectMut(Box<dyn FnOnce(&mut super::engine::WatcherEngine) + Send>),
 }
 
 impl From<(DirId, InternedPath, EntryStatOutcome, LiveStatFlags)> for EntryStatCompleted {
