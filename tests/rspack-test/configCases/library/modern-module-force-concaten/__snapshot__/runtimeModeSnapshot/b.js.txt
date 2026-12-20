@@ -1,10 +1,12 @@
-import { rspackRequire, moduleFactories } from "./runtime~0.js";
+import { rspackRequire, moduleFactories, compatGetDefaultExport } from "./runtime~0.js";
 moduleFactories.add({
 "u"(module) {
 module.exports = 'b'
 
 },
 });
-rspackRequire("u");
+const b = rspackRequire("u");
+var b_default = /*#__PURE__*/compatGetDefaultExport(b);
+var b_default_0 = b_default();
 
-export {};
+export default b_default_0;

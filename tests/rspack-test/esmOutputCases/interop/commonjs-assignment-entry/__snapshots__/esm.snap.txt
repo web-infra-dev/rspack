@@ -1,82 +1,3 @@
-```mjs title=forwarded.mjs
-import { __webpack_require__ } from "./runtime.mjs";
-
-__webpack_require__.add({
-"./forwarded.cjs"
-/*!***********************!*\
-  !*** ./forwarded.cjs ***!
-  \***********************/
-(module, __unused_rspack_exports, __webpack_require__) {
-module.exports = __webpack_require__(/*! ./value.cjs */ "./value.cjs");
-
-
-},
-"./value.cjs"
-/*!*******************!*\
-  !*** ./value.cjs ***!
-  \*******************/
-(module) {
-module.exports = 44;
-
-
-},
-});
-const forwarded = __webpack_require__("./forwarded.cjs");
-var forwarded_default = /*#__PURE__*/__webpack_require__.n(forwarded);
-var forwarded_default_0 = forwarded_default();
-
-export default forwarded_default_0;
-
-```
-
-```mjs title=main.mjs
-import { __webpack_require__ } from "./runtime.mjs";
-
-__webpack_require__.add({
-"./index.js"
-/*!******************!*\
-  !*** ./index.js ***!
-  \******************/
-(module, __unused_rspack_exports, __webpack_require__) {
-/* module decorator */ module = __webpack_require__.nmd(module);
-function assign(target) {
-  target.exports = 42;
-}
-assign(module);
-
-it("should expose a whole CommonJS assignment as the entry default", async () => {
-  const mod = await import(/* webpackIgnore: true */ "./main.mjs");
-
-  expect(mod.default).toBe(42);
-});
-
-it("should keep named exports alongside a replaced CommonJS object", async () => {
-  const mixed = await import(/* webpackIgnore: true */ "./mixed.mjs");
-  const forwarded = await import(/* webpackIgnore: true */ "./forwarded.mjs");
-
-  expect(mixed.default.value).toBe(42);
-  expect(mixed.other).toBe(43);
-  expect(mixed.default.other).toBe(mixed.other);
-  expect(forwarded.default).toBe(44);
-});
-
-it("should leave a read-only script without library exports", async () => {
-  const reads = await import(/* webpackIgnore: true */ "./reads.mjs");
-
-  expect(Object.keys(reads)).toEqual([]);
-});
-
-
-},
-});
-const index = __webpack_require__("./index.js");
-var index_default = /*#__PURE__*/__webpack_require__.n(index);
-var index_default_0 = index_default();
-
-export default index_default_0;
-
-```
-
 ```mjs title=mixed.mjs
 import { __webpack_require__ } from "./runtime.mjs";
 
@@ -116,6 +37,11 @@ void this;
 void exports;
 void module;
 void module.exports;
+const id = module.id;
+void String(module.id);
+(function (module) {
+  module.exports = id;
+})({});
 
 
 },

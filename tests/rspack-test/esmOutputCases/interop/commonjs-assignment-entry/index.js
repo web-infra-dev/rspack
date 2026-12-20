@@ -9,6 +9,14 @@ it("should expose a whole CommonJS assignment as the entry default", async () =>
   expect(mod.default).toBe(42);
 });
 
+it("should expose replacements through IIFE parameters and local aliases", async () => {
+  const iife = await import(/* webpackIgnore: true */ "./iife.mjs");
+  const alias = await import(/* webpackIgnore: true */ "./alias.mjs");
+
+  expect(iife.default).toBe(45);
+  expect(alias.default).toBe(46);
+});
+
 it("should keep named exports alongside a replaced CommonJS object", async () => {
   const mixed = await import(/* webpackIgnore: true */ "./mixed.mjs");
   const forwarded = await import(/* webpackIgnore: true */ "./forwarded.mjs");

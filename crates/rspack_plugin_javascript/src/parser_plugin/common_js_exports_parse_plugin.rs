@@ -470,12 +470,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
       let decorator = if parser.is_esm {
         RuntimeGlobals::ESM_MODULE_DECORATOR
       } else {
-        // A helper receiving the module object can replace its exports.
-        if parser.active_synthetic_ast.is_none()
-          && parser
-            .current_argument
-            .is_some_and(|arg| arg.span(parser.ast.ast) == span)
-        {
+        // A helper or a local alias can replace the factory's exports.
+        if parser.in_direct_value_transfer {
           parser.build_info.may_replace_commonjs_exports = true;
         }
         RuntimeGlobals::NODE_MODULE_DECORATOR

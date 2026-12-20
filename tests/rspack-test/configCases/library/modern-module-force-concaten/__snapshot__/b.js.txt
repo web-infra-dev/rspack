@@ -6,6 +6,8 @@ module.exports = 'b'
 
 },
 });
-__webpack_require__("u");
+const b = __webpack_require__("u");
+var b_default = /*#__PURE__*/__webpack_require__.n(b);
+var b_default_0 = b_default();
 
-export {};
+export default b_default_0;

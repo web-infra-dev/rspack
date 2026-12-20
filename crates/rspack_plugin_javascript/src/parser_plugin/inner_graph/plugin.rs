@@ -918,7 +918,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
         Self::on_usage(parser, InnerGraphUsageOperation::PureExpression(dep_idx));
       }
 
-      parser.walk_expression(init);
+      parser.walk_escaping_value(init);
       parser.inner_graph.set_top_level_symbol(None);
       return Some(true);
     } else if decl

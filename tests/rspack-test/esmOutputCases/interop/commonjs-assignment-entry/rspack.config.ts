@@ -5,6 +5,8 @@ export default defineConfig({
     main: './index.js',
     mixed: './mixed.cjs',
     forwarded: './forwarded.cjs',
+    iife: './iife.cjs',
+    alias: './alias.cjs',
     reads: './reads.js',
   },
 });

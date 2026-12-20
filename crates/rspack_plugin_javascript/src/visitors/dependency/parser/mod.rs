@@ -516,9 +516,8 @@ pub struct JavascriptParser<'parser> {
   pub in_try: bool,
   pub(crate) terminated: Option<ScopeTerminated>,
   pub(crate) in_short_hand: bool,
-  /// The argument currently being walked, for hooks distinguishing a value
-  /// passed to a call from a reference nested inside the argument.
-  pub(crate) current_argument: Option<Expr>,
+  /// The identifier itself is passed to a call or bound to another variable.
+  pub(crate) in_direct_value_transfer: bool,
   pub(crate) in_assignment_pattern: bool,
   pub(crate) in_tagged_template_tag: bool,
   /// The key and whether the object is the call receiver while walking `obj[key]`.
@@ -713,7 +712,7 @@ impl<'parser> JavascriptParser<'parser> {
       in_try: false,
       terminated: None,
       in_short_hand: false,
-      current_argument: None,
+      in_direct_value_transfer: false,
       in_assignment_pattern: false,
       top_level_scope: TopLevelScope::Top,
       is_esm: matches!(module_type, ModuleType::JsEsm),

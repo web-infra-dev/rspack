@@ -617,7 +617,11 @@ impl JavascriptParser<'_> {
       if !drive.declarator(self, declarator, decl).unwrap_or_default() {
         self.walk_pattern(id);
         if let Some(init) = init {
-          self.walk_expression(init);
+          if id.is_binding_identifier(ast) {
+            self.walk_escaping_value(init);
+          } else {
+            self.walk_expression(init);
+          }
         }
       }
     }
@@ -1566,7 +1570,7 @@ impl JavascriptParser<'_> {
         }
         return None;
       }
-      parser.walk_expression(expr);
+      parser.walk_escaping_value(expr);
       None
     }
 
@@ -1579,7 +1583,7 @@ impl JavascriptParser<'_> {
       match ast.argument_data(argument) {
         ArgumentData::Expr(expression) if *can_map_parameter => get_var_name(parser, expression),
         ArgumentData::Expr(expression) => {
-          parser.walk_expression(expression);
+          parser.walk_escaping_value(expression);
           None
         }
         ArgumentData::SpreadElement(spread) => {
@@ -1823,6 +1827,18 @@ impl JavascriptParser<'_> {
     )
   }
 
+  pub(crate) fn walk_escaping_value(&mut self, expr: Expr) {
+    // Only the identifier itself escapes, not the receiver in e.g. fn(module.id).
+    if let Some(ident) = expr.as_identifier_reference(self.ast.ast) {
+      let previous = self.in_direct_value_transfer;
+      self.in_direct_value_transfer = true;
+      self.walk_identifier(ident);
+      self.in_direct_value_transfer = previous;
+    } else {
+      self.walk_expression(expr);
+    }
+  }
+
   pub fn walk_arguments<I>(&mut self, arguments: I)
   where
     I: Iterator<Item = Argument>,
@@ -1830,11 +1846,7 @@ impl JavascriptParser<'_> {
     let ast = self.ast.ast;
     for argument in arguments {
       match ast.argument_data(argument) {
-        ArgumentData::Expr(expression) => {
-          let previous = self.current_argument.replace(expression);
-          self.walk_expression(expression);
-          self.current_argument = previous;
-        }
+        ArgumentData::Expr(expression) => self.walk_escaping_value(expression),
         ArgumentData::SpreadElement(spread) => self.walk_expression(spread.argument(ast)),
       }
     }
@@ -2068,7 +2080,11 @@ impl JavascriptParser<'_> {
           .as_identifier_reference(ast)
           .is_some_and(|rhs| self.has_create_require_tag(ast.get_utf8(rhs.name(ast)), false))
       {
-        self.walk_expression(right);
+        if expr.operator(ast) == AssignmentOperator::Assign {
+          self.walk_escaping_value(right);
+        } else {
+          self.walk_expression(right);
+        }
       }
       let name = ast.get_utf8(ident.name(ast));
       if self.javascript_options.is_create_require_enabled() {
