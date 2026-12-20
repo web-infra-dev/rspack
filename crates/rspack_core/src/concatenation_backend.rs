@@ -364,7 +364,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
             info_id: info.module,
             export_name,
             reexport_deferred: None,
-            target: ConcatenationBindingTarget::Raw(raw_export.as_str().into()),
+            target: ConcatenationBindingTarget::Raw(raw_export.clone()),
           };
         }
 
@@ -513,9 +513,9 @@ impl ConcatenationNameAllocator {
 
     if should_update_raw_export
       && let Some(raw_export_map) = module_info.raw_export_map.as_mut()
-      && raw_export_map.contains_key(imported_name)
+      && let Some(symbol) = raw_export_map.get_mut(imported_name)
     {
-      raw_export_map.insert(imported_name.clone(), internal_name.to_string());
+      *symbol = internal_name.clone();
     }
     module_info
       .internal_names

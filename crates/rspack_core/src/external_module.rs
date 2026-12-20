@@ -1070,7 +1070,7 @@ impl ExternalModule {
                       attributes.clone(),
                       Some(atom.clone()),
                     );
-                    concatenation_scope.register_raw_export(atom.clone(), atom.to_string());
+                    concatenation_scope.register_raw_export(atom.clone(), atom.clone());
                   }
                   String::new()
                 }
