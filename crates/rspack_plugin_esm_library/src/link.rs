@@ -20,9 +20,9 @@ use rspack_core::{
   NormalModule, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeTemplateRenderMode,
   RuntimeVariable, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState, UsedName,
   UsedNameItem, all_runtime_module_variables, analyze_module_scope, find_target,
-  get_cached_readable_identifier, get_module_directives, get_module_hashbang, property_access,
-  property_name, reserved_names::RESERVED_NAMES_ATOM_SET, rspack_sources::ReplaceSource,
-  runtime_variable_name, to_normal_comment,
+  get_module_directives, get_module_hashbang, property_access, property_name,
+  reserved_names::RESERVED_NAMES_ATOM_SET, rspack_sources::ReplaceSource, runtime_variable_name,
+  to_normal_comment,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_intern::{Atom, AtomMap, IndexAtomSet};
@@ -298,18 +298,17 @@ impl EsmLibraryPlugin {
   }
 
   fn assign_external_candidate_name(
-    readable_identifier: &str,
+    identifier: &[Atom],
     name_allocator: &mut ConcatenationNameAllocator,
-    escaped_identifiers: &FxHashMap<String, Vec<Atom>>,
   ) -> Atom {
-    name_allocator.find_new_name("", &escaped_identifiers[readable_identifier])
+    name_allocator.find_new_name("", identifier)
   }
 
   fn register_preserved_asset_imports(
     compilation: &Compilation,
     chunk_link: &mut ChunkLinkContext,
     name_allocator: &mut ConcatenationNameAllocator,
-    escaped_identifiers: &FxHashMap<String, Vec<Atom>>,
+    concatenation_context: &ConcatenationContext,
   ) {
     // Follow module externals: imports are owned by the chunk link context, so their bindings are
     // allocated before bundled top-level declarations and participate in the same deconfliction.
@@ -336,14 +335,8 @@ impl EsmLibraryPlugin {
         .get(&source)
         .and_then(|import_spec| import_spec.default_import.clone())
         .unwrap_or_else(|| {
-          let readable_identifier = get_cached_readable_identifier(
-            &module,
-            compilation.get_module_graph(),
-            &compilation.module_static_cache,
-            &compilation.options.context,
-          );
           let binding =
-            name_allocator.find_new_name("", &escaped_identifiers[&readable_identifier]);
+            name_allocator.find_new_name("", concatenation_context.module_identifier(&module));
           chunk_link
             .raw_import_stmts
             .entry(source)
@@ -1215,14 +1208,10 @@ var {} = {{}};
     chunk_link: &mut ChunkLinkContext,
     deconflict_context: &DeconflictSymbolsContext<'_>,
   ) {
-    let context = &compilation.options.context;
     let DeconflictSymbolsContext {
       runtime_module_used_names,
       concatenation_context,
     } = deconflict_context;
-    let escaped_identifiers = &concatenation_context.escaped_identifiers;
-
-    let module_graph = compilation.get_module_graph();
 
     let mut all_used_names: FxHashSet<Atom> = RESERVED_NAMES_ATOM_SET.clone();
     // Shared by the require bootstrap and deferred namespace runtime in both
@@ -1299,7 +1288,7 @@ var {} = {{}};
       compilation,
       chunk_link,
       &mut name_allocator,
-      escaped_identifiers,
+      concatenation_context,
     );
 
     // deconflict top level symbols
@@ -1523,17 +1512,9 @@ var {} = {{}};
       };
 
       if info.name.is_none() {
-        let readable_identifier = get_cached_readable_identifier(
-          external_module,
-          module_graph,
-          &compilation.module_static_cache,
-          context,
-        );
-
         let name = Self::assign_external_candidate_name(
-          &readable_identifier,
+          concatenation_context.module_identifier(external_module),
           &mut external_candidate_name_allocator,
-          escaped_identifiers,
         );
         info.name = Some(name);
       }
@@ -3742,13 +3723,9 @@ mod tests {
     let mut candidate_used_names = ConcatenationNameAllocator::default();
     let mut chunk_used_names = ConcatenationNameAllocator::default();
     let mut required = Default::default();
-    let escaped_identifiers =
-      FxHashMap::from_iter([("./lib.js".to_string(), vec![Atom::from("lib")])]);
-
     let candidate = EsmLibraryPlugin::assign_external_candidate_name(
-      "./lib.js",
+      &[Atom::from("lib")],
       &mut candidate_used_names,
-      &escaped_identifiers,
     );
 
     assert_eq!(candidate.as_ref(), "lib");
