@@ -41,6 +41,32 @@
       filter: drop-shadow(0 8px 22px #fc652019);
     }
   }
+  .scrollCue {
+    position: absolute;
+    top: calc(100% + 7dvh);
+    inset-inline: 0;
+    margin: auto;
+    width: clamp(24px, 4dvh, 34px);
+    color: #ff9955;
+    filter: drop-shadow(0 2px 8px #ff732566);
+    transition: opacity 220ms ease-out;
+    @media (prefers-reduced-motion: no-preference) {
+      animation: scrollDown 1.8s ease-in-out infinite;
+    }
+  }
+  h1[data-scrolled] .scrollCue {
+    opacity: 0;
+    animation-play-state: paused;
+  }
+  @keyframes scrollDown {
+    0%,
+    100% {
+      transform: translateY(-15%);
+    }
+    55% {
+      transform: translateY(25%);
+    }
+  }
   .caption {
     position: absolute;
     visibility: hidden;

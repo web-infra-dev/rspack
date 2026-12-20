@@ -173,6 +173,7 @@ export function animate(stage: HTMLElement) {
   }
   function update() {
     if (!travel) return;
+    title.toggleAttribute('data-scrolled', window.scrollY > 0);
     target = start + duration * clamp(window.scrollY / travel);
     if (!frame) frame = requestAnimationFrame(draw);
   }

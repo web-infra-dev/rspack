@@ -99,6 +99,20 @@ export function Release24() {
             {/* Rspack logo, CC BY-NC-SA 4.0, via github.com/rstackjs/rstack-design-resources */}
             <img src="/rspack-logo.svg" width="578" height="449" alt="" />
             Rspack V2.4.0
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 32 36"
+              className={styles.scrollCue}
+            >
+              <path
+                d="M16 4v27M5 20l11 11 11-11"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </h1>
           <Entry />
           {barrels.map((file) => (
