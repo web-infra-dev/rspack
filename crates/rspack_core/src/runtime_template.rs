@@ -1165,54 +1165,37 @@ impl ModuleCodeTemplate {
         .collect::<Vec<_>>()
     };
 
+    if chunks.is_empty() {
+      return format!("Promise.resolve({})", comment.trim());
+    }
+    let fetch_priority = chunk_group
+      .kind
+      .get_normal_options()
+      .and_then(|x| x.fetch_priority);
+    if fetch_priority.is_some() {
+      self
+        .runtime_requirements
+        .insert(RuntimeGlobals::HAS_FETCH_PRIORITY);
+    }
+    let priority = fetch_priority.map_or_default(|x| format!(r#", "{x}""#));
+    let ensure_chunk = self.render_runtime_globals_str(&RuntimeGlobals::ENSURE_CHUNK);
     if chunks.len() == 1 {
       let chunk_id = simd_json::to_string(chunks[0].id().expect("should have chunk.id"))
         .expect("should able to json stringify");
-
-      let fetch_priority = chunk_group
-        .kind
-        .get_normal_options()
-        .and_then(|x| x.fetch_priority);
-
-      if fetch_priority.is_some() {
-        self
-          .runtime_requirements
-          .insert(RuntimeGlobals::HAS_FETCH_PRIORITY);
-      }
-
-      format!(
-        "{}({comment}{chunk_id}{})",
-        self.render_runtime_globals(&RuntimeGlobals::ENSURE_CHUNK),
-        fetch_priority.map_or_default(|x| format!(r#", "{x}""#))
-      )
-    } else if !chunks.is_empty() {
-      let fetch_priority = chunk_group
-        .kind
-        .get_normal_options()
-        .and_then(|x| x.fetch_priority);
-
-      if fetch_priority.is_some() {
-        self
-          .runtime_requirements
-          .insert(RuntimeGlobals::HAS_FETCH_PRIORITY);
-      }
-
+      format!("{ensure_chunk}({comment}{chunk_id}{priority})")
+    } else {
       format!(
         "Promise.all({comment}[{}])",
         chunks
           .iter()
           .map(|c| format!(
-            "{}({}{})",
-            self.render_runtime_globals(&RuntimeGlobals::ENSURE_CHUNK),
+            "{ensure_chunk}({}{priority})",
             simd_json::to_string(c.id().expect("should have chunk.id"))
               .expect("should able to json stringify"),
-            fetch_priority.map_or_default(|x| format!(r#", "{x}""#))
           ))
           .collect::<Vec<_>>()
           .join(", ")
       )
-    } else {
-      format!("Promise.resolve({})", comment.trim())
     }
   }
 
@@ -1702,10 +1685,12 @@ impl ModuleCodeTemplate {
   pub fn deferred_call(&mut self, function: &RuntimeGlobals, args: &str) -> String {
     let needs_require_context = self.render_mode() == RuntimeGlobalsRenderMode::RspackExport
       && *function == RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT;
-    let function = self.render_runtime_globals(function);
     // Keep the require runtime requirement even when the arrow form does not
     // spell it out. Some runtime helpers receive it through their call context.
-    let require = self.render_runtime_globals(&RuntimeGlobals::REQUIRE);
+    self
+      .runtime_requirements
+      .insert(*function | RuntimeGlobals::REQUIRE);
+    let function = self.runtime_globals.get(function);
     if needs_require_context
       || !self
         .compiler_options
@@ -1713,9 +1698,17 @@ impl ModuleCodeTemplate {
         .environment
         .supports_arrow_function()
     {
-      format!("{function}.bind({require}, {args})")
+      let require = self.runtime_globals.get(&RuntimeGlobals::REQUIRE);
+      concat_string!(
+        function.as_ref(),
+        ".bind(",
+        require.as_ref(),
+        ", ",
+        args,
+        ")"
+      )
     } else {
-      format!("() => {function}({args})")
+      concat_string!("() => ", function.as_ref(), "(", args, ")")
     }
   }
 
