@@ -15,7 +15,7 @@ use rspack_core::{
   ResolvedExportInfoTarget, SideEffectsDoOptimize, SideEffectsDoOptimizeMoveTarget,
   SideEffectsOptimizeArtifact, SideEffectsState, SideEffectsStateArtifact,
   build_module_graph::BuildModuleGraphArtifact,
-  can_move_target, get_target_fresh,
+  can_move_target, get_target,
   incremental::{self, IncrementalPasses, Mutation},
 };
 use rspack_error::{Diagnostic, Result};
@@ -664,7 +664,7 @@ fn can_optimize_connection(
     let resolve_filter = |target: &ResolvedExportInfoTarget| {
       side_effects_state_map[&target.module] == ConnectionState::Active(false)
     };
-    let Some(GetTargetResult::Target(target)) = get_target_fresh(
+    let Some(GetTargetResult::Target(target)) = get_target(
       &export_info,
       module_graph,
       exports_info_artifact,

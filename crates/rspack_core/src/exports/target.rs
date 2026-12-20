@@ -66,7 +66,7 @@ pub fn get_terminal_binding(
     return Some(TerminalBinding::ExportInfo(export_info.id()));
   }
   let Some(GetTargetResult::Target(target)) =
-    get_target_fresh(export_info, mg, exports_info_artifact, &|_| true)
+    get_target(export_info, mg, exports_info_artifact, &|_| true)
   else {
     return None;
   };
@@ -161,57 +161,20 @@ pub fn find_target(
   }
 }
 
+/// Resolve a target with a fresh cycle guard shared by the entire walk.
 pub fn get_target(
   export_info: &ExportInfoData,
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
   resolve_filter: &ResolveFilterFnTy<'_>,
-  already_visited: &mut HashSet<ExportInfo>,
 ) -> Option<GetTargetResult> {
   get_target_impl(
     export_info,
     mg,
     exports_info_artifact,
     resolve_filter,
-    &mut VisitedExports::Shared(already_visited),
+    &mut SsoHashSet::new(),
   )
-}
-
-/// Resolve a target with a fresh cycle guard shared by the entire walk.
-pub fn get_target_fresh(
-  export_info: &ExportInfoData,
-  mg: &ModuleGraph,
-  exports_info_artifact: &ExportsInfoArtifact,
-  resolve_filter: &ResolveFilterFnTy<'_>,
-) -> Option<GetTargetResult> {
-  get_target_impl(
-    export_info,
-    mg,
-    exports_info_artifact,
-    resolve_filter,
-    &mut VisitedExports::Local(SsoHashSet::new()),
-  )
-}
-
-enum VisitedExports<'a> {
-  Local(SsoHashSet<ExportInfo>),
-  Shared(&'a mut HashSet<ExportInfo>),
-}
-
-impl VisitedExports<'_> {
-  fn insert(&mut self, id: ExportInfo) -> bool {
-    match self {
-      Self::Local(set) => set.insert(id),
-      Self::Shared(set) => set.insert(id),
-    }
-  }
-
-  fn contains(&self, id: &ExportInfo) -> bool {
-    match self {
-      Self::Local(set) => set.contains(id),
-      Self::Shared(set) => set.contains(id),
-    }
-  }
 }
 
 fn get_target_impl(
@@ -219,7 +182,7 @@ fn get_target_impl(
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
   resolve_filter: &ResolveFilterFnTy<'_>,
-  already_visited: &mut VisitedExports<'_>,
+  already_visited: &mut SsoHashSet<ExportInfo>,
 ) -> Option<GetTargetResult> {
   if !export_info.target_is_set() || export_info.target().is_empty() {
     return None;
@@ -264,7 +227,7 @@ fn get_target_impl(
 
 fn resolve_target(
   input_target: UnResolvedExportInfoTarget,
-  already_visited: &mut VisitedExports<'_>,
+  already_visited: &mut SsoHashSet<ExportInfo>,
   resolve_filter: &ResolveFilterFnTy<'_>,
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
@@ -342,7 +305,7 @@ pub fn can_move_target(
   resolve_filter: &ResolveFilterFnTy<'_>,
 ) -> Option<ResolvedExportInfoTarget> {
   let Some(GetTargetResult::Target(target)) =
-    get_target_fresh(export_info, mg, exports_info_artifact, resolve_filter)
+    get_target(export_info, mg, exports_info_artifact, resolve_filter)
   else {
     return None;
   };

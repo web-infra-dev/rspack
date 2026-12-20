@@ -1,7 +1,7 @@
 use rspack_core::{
   Compilation, DependencyId, ExportsInfoArtifact, GetTargetResult, ModuleGraph,
   ModuleGraphConnection, ModuleIdentifier, ResolvedExportInfoTarget, RuntimeCondition, RuntimeSpec,
-  UsageState, UsedByExports, UsedByExportsCondition, filter_runtime, get_target_fresh,
+  UsageState, UsedByExports, UsedByExportsCondition, filter_runtime, get_target,
 };
 
 use crate::Atom;
@@ -34,13 +34,12 @@ pub fn deferred_pure_check_is_impure(
   let target_export_info = target_exports_info.get_export_info_without_mut_module_graph(atom);
   let resolve_filter = |_: &ResolvedExportInfoTarget| true;
 
-  let (ref_module_id, resolved_atom) = if let Some(GetTargetResult::Target(target)) =
-    get_target_fresh(
-      &target_export_info,
-      module_graph,
-      exports_info_artifact,
-      &resolve_filter,
-    ) {
+  let (ref_module_id, resolved_atom) = if let Some(GetTargetResult::Target(target)) = get_target(
+    &target_export_info,
+    module_graph,
+    exports_info_artifact,
+    &resolve_filter,
+  ) {
     let atom = if target.module == *ref_module {
       Some(atom.clone())
     } else {
