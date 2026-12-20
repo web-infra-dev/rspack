@@ -168,7 +168,7 @@ jobs:
       - name: Run directory analyzer regression tests
         run: cargo test -p rspack_watcher_testing -- --nocapture
 
-      - name: Run graph_engine non-FSL watcher tests
+      - name: Run graph_engine watcher tests
         shell: bash
         run: |
           # Skip `a_scanned_removal_of_a_file_back_on_disk_is_reported_as_a_change` while keeping
@@ -182,14 +182,31 @@ jobs:
           cargo test -p rspack_watcher --features graph_engine -- \
             --skip a_scanned_removal_of_a_file_back_on_disk_is_reported_as_a_change \
             --nocapture
+          # `follow_symlinks_top_level` and the two symlinked-directory cases in `scan`
+          # require directory symlink projection (`SymlinkScope`), which lands in PR 7.
           cargo test -p rspack_watcher_testing --features rspack_watcher/graph_engine \
             --test burst_aggregation \
+            --test context_file_links \
+            --test context_link_resolution \
+            --test context_link_subscriptions \
             --test directory_accuracy \
             --test directory_removal_file_subs \
             --test directory_watcher_transitions \
+            --test file_link_dangling \
+            --test file_link_parent_recovery \
+            --test file_link_retarget \
+            --test file_link_retry \
+            --test file_parent_link \
+            --test follow_symlinks_file_parent \
+            --test follow_symlinks_top_level_regressions \
             --test fs_accuracy \
+            --test ignored_context_file_links \
+            --test injected_link_subscriptions \
+            --test injected_symlink_path \
             --test link_resolver \
             --test macos_context_directory_watches \
+            --test recreated_directory_symlink \
+            --test recursive_root_switch \
             --test registered_directory_accuracy \
             --test rename_aggregation \
             --test rename_events \
@@ -197,6 +214,7 @@ jobs:
             --test scan_pipeline_regressions \
             --test scan_regressions \
             --test scan_scheduler \
+            --test symlink_subscriptions \
             --test time_info_contracts \
             --test time_info_without_follow_symlinks \
             --test watch_batch_lifecycle \
