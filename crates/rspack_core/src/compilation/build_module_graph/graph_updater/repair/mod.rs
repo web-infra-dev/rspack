@@ -26,6 +26,9 @@ pub async fn repair(
   let mut ctx = TaskContext::new(compilation, artifact, exports_info_artifact);
   ctx.force_build_modules = force_build_modules;
   let module_graph = &ctx.artifact.module_graph;
+  if ctx.force_build_modules.is_empty() && module_graph.module_graph_modules().next().is_none() {
+    ctx.published = Some(Default::default());
+  }
   let mut grouped_deps = HashMap::default();
   for (dep_id, parent_module_identifier) in build_dependencies {
     grouped_deps
@@ -51,6 +54,7 @@ pub async fn repair(
           let module_factory = compilation.get_dependency_factory(dependency.as_ref());
           let dependency = dependency.clone();
           Box::new(factorize::FactorizeTask {
+            published: ctx.published.clone(),
             build_context: ctx.build_context.clone(),
             module_factory,
             original_module_identifier: None,

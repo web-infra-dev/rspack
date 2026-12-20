@@ -4,7 +4,10 @@ use rspack_error::Diagnostic;
 use rspack_sources::BoxSource;
 use smallvec::SmallVec;
 
-use super::{TaskContext, add::AddTask};
+use super::{
+  TaskContext,
+  add::{AddTask, ModuleToAdd},
+};
 use crate::{
   BuildContext, Context, DependencyRef, FactorizeInfo, ImportPhase, ModuleFactory,
   ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleLayer, NormalModule,
@@ -15,6 +18,7 @@ use crate::{
 
 #[derive(Debug)]
 pub struct FactorizeTask {
+  pub published: Option<Arc<rspack_collections::IdentifierDashSet>>,
   pub build_context: Arc<BuildContext>,
   pub module_factory: Arc<dyn ModuleFactory>,
   pub original_module_identifier: Option<ModuleIdentifier>,
@@ -44,7 +48,7 @@ impl Task<TaskContext> for FactorizeTask {
       self.original_module_identifier,
       self.issuer_layer,
     );
-    let factory_result = match self.module_factory.create(&mut create_data).await {
+    let mut factory_result = match self.module_factory.create(&mut create_data).await {
       Ok(result) => Some(result),
       Err(mut e) => {
         // Wrap source code if available
@@ -70,6 +74,22 @@ impl Task<TaskContext> for FactorizeTask {
       }
     };
 
+    // An absent hint always takes the original route, including concurrent first arrivals.
+    let mut reuse = None;
+    if let Some(published) = &self.published
+      && let Some(result) = factory_result.as_mut()
+      && let Some(module) = &result.module
+      && !module.is::<crate::SelfModule>()
+      && published.contains(&module.identifier())
+      && !skip_side_effect_free_esm_import_side_effect_dependencies(
+        module,
+        &create_data.dependencies,
+      )
+    {
+      reuse = Some(module.identifier());
+      drop(result.module.take());
+    }
+
     let mut related_dep_ids = SmallVec::with_capacity(create_data.dependencies.len());
     related_dep_ids.extend(create_data.dependencies.iter().map(|dep| *dep.id()));
     let factorize_info = FactorizeInfo::new(
@@ -83,6 +103,7 @@ impl Task<TaskContext> for FactorizeTask {
       build_context: create_data.build_context,
       original_module_identifier: self.original_module_identifier,
       factory_result,
+      reuse,
       dependencies: create_data.dependencies,
       factorize_info,
       from_unlazy: self.from_unlazy,
@@ -97,6 +118,7 @@ pub struct FactorizeResultTask {
   pub original_module_identifier: Option<ModuleIdentifier>,
   /// Result will be available if [crate::ModuleFactory::create] returns `Ok`.
   pub factory_result: Option<ModuleFactoryResult>,
+  reuse: Option<ModuleIdentifier>,
   pub dependencies: Vec<DependencyRef>,
   pub factorize_info: FactorizeInfo,
   pub from_unlazy: bool,
@@ -112,6 +134,7 @@ impl Task<TaskContext> for FactorizeResultTask {
       build_context,
       original_module_identifier,
       factory_result,
+      reuse,
       dependencies,
       factorize_info,
       from_unlazy,
@@ -154,7 +177,11 @@ impl Task<TaskContext> for FactorizeResultTask {
       return Ok(vec![]);
     }
 
-    let Some(module) = factory_result.module else {
+    let module = if let Some(id) = reuse {
+      ModuleToAdd::Published(id)
+    } else if let Some(module) = factory_result.module {
+      ModuleToAdd::Candidate(module)
+    } else {
       let dep = &dependencies[0];
       tracing::trace!("Module ignored: {dep:?}");
       // sync dependencies to mg

@@ -27,6 +27,7 @@ pub struct TaskContext {
   pub dependency_templates: HashMap<DependencyTemplateType, Arc<dyn DependencyTemplate>>,
   pub(crate) cache: CompilerCache,
   pub(crate) module_build_cache: Option<ModuleBuildCache>,
+  pub(super) published: Option<Arc<rspack_collections::IdentifierDashSet>>,
   pub(crate) force_build_modules: IdentifierMap<BuildMeta>,
 
   pub artifact: BuildModuleGraphArtifact,
@@ -82,6 +83,7 @@ impl TaskContext {
       intermediate_fs: compilation.intermediate_filesystem.clone(),
       output_fs: compilation.output_filesystem.clone(),
       module_build_cache: artifact.module_build_cache.clone(),
+      published: None,
       force_build_modules: Default::default(),
       cache: compilation.cache.clone(),
       artifact,

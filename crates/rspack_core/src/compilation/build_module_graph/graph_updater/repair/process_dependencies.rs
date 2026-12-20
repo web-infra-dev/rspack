@@ -101,6 +101,7 @@ impl Task<TaskContext> for ProcessDependenciesTask {
         })
         .clone();
       res.push(Box::new(FactorizeTask {
+        published: context.published.clone(),
         build_context: context.build_context.clone(),
         module_factory,
         original_module_identifier: Some(module.identifier()),

@@ -10,10 +10,25 @@ use crate::{
 };
 
 #[derive(Debug)]
+pub enum ModuleToAdd {
+  Candidate(BoxModule),
+  Published(ModuleIdentifier),
+}
+
+impl ModuleToAdd {
+  pub fn identifier(&self) -> ModuleIdentifier {
+    match self {
+      Self::Candidate(module) => module.identifier(),
+      Self::Published(id) => *id,
+    }
+  }
+}
+
+#[derive(Debug)]
 pub struct AddTask {
   pub build_context: Arc<BuildContext>,
   pub original_module_identifier: Option<ModuleIdentifier>,
-  pub module: BoxModule,
+  pub module: ModuleToAdd,
   pub dependencies: Vec<DependencyRef>,
   pub from_unlazy: bool,
 }
@@ -34,7 +49,7 @@ impl Task<TaskContext> for AddTask {
     let module_identifier = module.identifier();
 
     // reuse module for self referenced module
-    if module.is::<SelfModule>() {
+    if matches!(&module, ModuleToAdd::Candidate(m) if m.is::<SelfModule>()) {
       let issuer = original_module_identifier.expect("self module should have issuer");
 
       set_resolved_module(
@@ -106,12 +121,20 @@ impl Task<TaskContext> for AddTask {
       return Ok(tasks);
     }
 
+    let ModuleToAdd::Candidate(module) = module else {
+      unreachable!("a published graph node cannot disappear during fresh graph repair");
+    };
     let mut module_graph_module = ModuleGraphModule::new(module_identifier);
     module_graph_module.set_issuer_if_unset(original_module_identifier);
     context
       .artifact
       .module_graph
       .add_module_graph_module(module_graph_module);
+
+    // Only the graph writer publishes IDs, after it has picked the build and issuer.
+    if let Some(published) = &context.published {
+      published.insert(module_identifier);
+    }
 
     context
       .exports_info_artifact
