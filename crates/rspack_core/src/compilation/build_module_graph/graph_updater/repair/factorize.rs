@@ -120,14 +120,16 @@ impl FreshGraphScheduler {
     build_context: &Arc<BuildContext>,
   ) -> (ModuleBuild, Option<BuildTask>) {
     let id = module.identifier();
-    let task = self.claimed_modules.insert(id).then(|| BuildTask {
+    if !self.claimed_modules.insert(id) {
+      return (ModuleBuild::ClaimedByOther(id), None);
+    }
+    let task = BuildTask {
       build_context: build_context.clone(),
       module,
       module_build_cache: self.module_build_cache.clone(),
       force_build: false,
-    });
-    // Every edge refers to the same claim. Only its owner gets a task.
-    (ModuleBuild::Claimed(id), task)
+    };
+    (ModuleBuild::BuildOwner(id), Some(task))
   }
 }
 

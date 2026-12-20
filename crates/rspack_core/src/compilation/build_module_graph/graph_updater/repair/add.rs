@@ -9,18 +9,19 @@ use crate::{
   utils::task_loop::TaskResult,
 };
 
-/// A claimed build is owned by a worker. For an unclaimed module the graph
-/// writer must first check whether the module already exists.
+/// Whether this edge supplied the module that will be built.
 #[derive(Debug)]
 pub(super) enum ModuleBuild {
-  Claimed(ModuleIdentifier),
+  BuildOwner(ModuleIdentifier),
+  ClaimedByOther(ModuleIdentifier),
+  /// The graph writer decides whether to schedule a build.
   Unclaimed(BoxModule),
 }
 
 impl ModuleBuild {
   pub(super) fn identifier(&self) -> ModuleIdentifier {
     match self {
-      Self::Claimed(id) => *id,
+      Self::BuildOwner(id) | Self::ClaimedByOther(id) => *id,
       Self::Unclaimed(module) => module.identifier(),
     }
   }
@@ -57,6 +58,15 @@ impl ModuleBuild {
       .module_graph_module_by_identifier(&module_identifier)
       .is_some()
     {
+      // Another edge can reach the writer before the build owner.
+      if matches!(self, Self::BuildOwner(_)) {
+        context
+          .artifact
+          .module_graph
+          .module_graph_module_by_identifier_mut(&module_identifier)
+          .set_issuer_if_unset(original_module_identifier);
+      }
+
       let built = context
         .artifact
         .module_graph
@@ -109,9 +119,11 @@ impl ModuleBuild {
       return Ok(tasks);
     }
 
-    // The first incoming edge processed by the writer determines the issuer.
     let mut module_graph_module = ModuleGraphModule::new(module_identifier);
-    module_graph_module.set_issuer_if_unset(original_module_identifier);
+    // Keep the issuer unset until the edge whose factory result is used arrives.
+    if !matches!(self, Self::ClaimedByOther(_)) {
+      module_graph_module.set_issuer_if_unset(original_module_identifier);
+    }
     context
       .artifact
       .module_graph
