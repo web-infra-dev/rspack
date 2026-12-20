@@ -1114,7 +1114,8 @@ impl ModuleConcatenationPlugin {
 
         let relevant_exports = exports_info.get_relevant_exports(None);
         let mut unknown_exports = None;
-        for export_info in relevant_exports.iter() {
+        let mut unknown_provided_exports = None;
+        for export_info in relevant_exports {
           if export_info.is_reexport()
             && !matches!(
               get_target(
@@ -1137,24 +1138,6 @@ impl ModuleConcatenationPlugin {
               format!("{} : {}", name, export_info.get_used_info())
             });
           }
-        }
-        if let Some(unknown_exports) = unknown_exports {
-          let cur_bailout_reason = unknown_exports.join(", ");
-          // self.set_bailout_reason(
-          //   &module_id,
-          //   format!("Reexports in this module do not have a static target ({bailout_reason})"),
-          //   &mut module_graph,
-          // );
-
-          bailout_reason.push(
-            format!("Reexports in this module do not have a static target ({cur_bailout_reason})")
-              .into(),
-          );
-
-          return (false, false, module_id, bailout_reason);
-        }
-        let mut unknown_provided_exports = None;
-        for export_info in relevant_exports.iter() {
           // Code generation omits missing star exports from the validated empty targets.
           // Other unknown exports still need runtime checks and cannot provide a root surface.
           if !matches!(export_info.provided(), Some(ExportProvided::Provided))
@@ -1177,6 +1160,21 @@ impl ModuleConcatenationPlugin {
           }
         }
 
+        if let Some(unknown_exports) = unknown_exports {
+          let cur_bailout_reason = unknown_exports.join(", ");
+          // self.set_bailout_reason(
+          //   &module_id,
+          //   format!("Reexports in this module do not have a static target ({bailout_reason})"),
+          //   &mut module_graph,
+          // );
+
+          bailout_reason.push(
+            format!("Reexports in this module do not have a static target ({cur_bailout_reason})")
+              .into(),
+          );
+
+          return (false, false, module_id, bailout_reason);
+        }
         if let Some(unknown_provided_exports) = unknown_provided_exports {
           let cur_bailout_reason = unknown_provided_exports.join(", ");
           // self.set_bailout_reason(
