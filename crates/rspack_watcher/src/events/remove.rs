@@ -26,9 +26,6 @@ pub(super) struct RemoveOptions {
 struct RemoveAccumulator {
   associated: UniqueEvents,
   raw: UniqueEvents,
-  explicit_dir_deps: InternedPathSet,
-  direct_file_deps: InternedPathSet,
-  file_or_missing_deps: InternedPathSet,
 }
 
 impl RemoveAccumulator {
@@ -53,7 +50,6 @@ impl RemoveAccumulator {
           continue;
         }
         let logical = logical.into_interned();
-        acc.explicit_dir_deps.insert(logical.clone());
         let event = FsEvent::new(logical, FsEventKind::Remove);
         acc.associated.push(event.clone());
         acc.raw.push(event);
@@ -67,8 +63,6 @@ impl RemoveAccumulator {
   fn record_removed_files(&mut self, logicals: Vec<LogicalPath>) {
     for logical in logicals {
       let logical = logical.into_interned();
-      self.direct_file_deps.insert(logical.clone());
-      self.file_or_missing_deps.insert(logical.clone());
       let event = FsEvent::new(logical, FsEventKind::Remove);
       self.associated.push(event.clone());
       self.raw.push(event);
@@ -76,7 +70,7 @@ impl RemoveAccumulator {
   }
 
   fn into_resolved(
-    mut self,
+    self,
     target: &EventTarget<'_>,
     initial_missing: bool,
   ) -> Option<ResolvedEvents> {
@@ -85,24 +79,6 @@ impl RemoveAccumulator {
         dep.kind == FsEventKind::Change && normalize_dir_path(&dep.path) != target.norm
       }))
     .then(|| target.path.clone());
-    if context_removal.is_some() {
-      self.associated.retain_mut(|dep| {
-        if dep.kind == FsEventKind::Remove
-          && !self.file_or_missing_deps.contains(&dep.path)
-          && !(self.explicit_dir_deps.contains(&dep.path)
-            && normalize_dir_path(&dep.path) != target.norm)
-        {
-          dep.kind = FsEventKind::Change;
-          return normalize_dir_path(&dep.path) != target.norm;
-        }
-        true
-      });
-      self.raw.retain(|ev| {
-        self.direct_file_deps.contains(&ev.path)
-          || !self.explicit_dir_deps.contains(&ev.path)
-          || normalize_dir_path(&ev.path) != target.norm
-      });
-    }
 
     (!self.associated.is_empty()).then(|| ResolvedEvents {
       dependencies: self.associated.into_vec(),
@@ -313,12 +289,7 @@ fn propagate_removed_ancestors(
             manager.handle_directory_removed(&dw_key);
           }
         }
-        record_ancestor_removal(
-          manager,
-          &ancestor,
-          &mut acc.associated,
-          &mut acc.file_or_missing_deps,
-        );
+        record_ancestor_removal(manager, &ancestor, &mut acc.associated);
         continue;
       }
     }
