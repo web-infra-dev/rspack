@@ -2433,6 +2433,9 @@ impl ConcatenatedModule {
         needed_namespace_object,
       };
     }
+    if asi_safe == Some(false) && reference.starts_with('(') {
+      reference.insert(0, ';');
+    }
     FinalNameResult {
       name: reference,
       info_id: binding_info_id,
