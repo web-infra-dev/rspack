@@ -1634,26 +1634,24 @@ impl ModuleCodeTemplate {
         String::new()
       };
       let suffix = if is_deferred { ".a" } else { "" };
+      let (prefix, end) = match (is_call && !call_context, asi_safe) {
+        (false, _) => ("", ""),
+        (true, Some(true)) => ("(0,", ")"),
+        (true, Some(false)) => (";(0,", ")"),
+        (true, None) => ("Object(", ")"),
+      };
       // Size for dot access. Quoted properties can grow the buffer as needed.
       let property_len = used_name.iter().map(|name| name.len() + 1).sum::<usize>();
-      let mut access =
-        String::with_capacity(import_var.len() + suffix.len() + comment.len() + property_len);
+      let mut access = String::with_capacity(
+        prefix.len() + import_var.len() + suffix.len() + comment.len() + property_len + end.len(),
+      );
+      access.push_str(prefix);
       access.push_str(import_var);
       access.push_str(suffix);
       access.push_str(&comment);
       crate::append_property_access(&mut access, &used_name);
-      if is_call && !call_context {
-        if let Some(asi_safe) = asi_safe {
-          match asi_safe {
-            true => format!("(0,{access})"),
-            false => format!(";(0,{access})"),
-          }
-        } else {
-          format!("Object({access})")
-        }
-      } else {
-        access
-      }
+      access.push_str(end);
+      access
     } else if is_deferred {
       let cache_var = format!("var {import_var}_deferred_namespace_cache;\n");
       init_fragments.push(
