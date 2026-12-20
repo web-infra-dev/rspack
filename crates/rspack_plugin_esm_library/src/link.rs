@@ -2180,26 +2180,8 @@ var {} = {{}};
                 }
               }
               ModuleInfo::Concatenated(info) => {
-                // A single selection from a native namespace can be re-exported
-                // directly, preserving the external module's live binding.
-                if let [selected] = symbol_binding.ids.as_slice()
-                  && Self::selected_external(info, module_graph).is_some()
-                  && let Some(((source, None), _)) = info.import_map.as_ref().and_then(|map| {
-                    map
-                      .iter()
-                      .find(|(_, import)| import.namespace.as_ref() == Some(&symbol_binding.symbol))
-                  })
-                {
-                  Self::add_re_export_from_request(
-                    entry_chunk,
-                    source.clone(),
-                    selected.clone(),
-                    name,
-                    exports,
-                  );
-                  continue;
-                }
-
+                // A configured external property may be absent at runtime. Keep
+                // the namespace lookup here, since a named re-export would fail to link.
                 let local_name = if symbol_binding.ids.is_empty()
                   && info.interop_default_access_name.as_ref() != Some(&symbol_binding.symbol)
                 {
