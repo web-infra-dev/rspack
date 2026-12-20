@@ -670,7 +670,8 @@ pub fn render_imports(source: &str, attr: Option<&str>, import_spec: &ImportSpec
           if atom == internal {
             atom.to_string()
           } else {
-            format!("{atom} as {internal}")
+            let imported = crate::export_name(atom).expect("should have export_name");
+            format!("{imported} as {internal}")
           }
         })
         .collect::<Vec<String>>()

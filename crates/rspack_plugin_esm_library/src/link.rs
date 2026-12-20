@@ -479,6 +479,41 @@ impl EsmLibraryPlugin {
       .insert(export_name);
   }
 
+  pub(super) fn selected_external<'a>(
+    info: &'a rspack_core::ConcatenatedModuleInfo,
+    module_graph: &'a ModuleGraph,
+  ) -> Option<(&'a Atom, &'a [String])> {
+    info.namespace_export_symbol.as_ref()?;
+    // A remapped namespace already has its own declaration and live getters.
+    if info
+      .internal_names
+      .contains_key(info.namespace_object_name.as_ref()?)
+    {
+      return None;
+    }
+    let path = module_graph
+      .module_by_identifier(&info.module)?
+      .downcast_ref::<ExternalModule>()?
+      .try_get_request()?
+      .rest()?;
+    let namespace = info
+      .import_map
+      .as_ref()
+      .and_then(|map| map.values().find_map(|import| import.namespace.as_ref()))
+      .or_else(|| {
+        info
+          .chunk_init_fragments
+          .iter()
+          .find(|fragment| matches!(fragment.key(), InitFragmentKey::ModuleExternal(_)))?
+          .top_level_decl_symbols()
+          .first()
+      })?;
+    Some((
+      info.internal_names.get(namespace).unwrap_or(namespace),
+      path,
+    ))
+  }
+
   fn get_external_import_source_and_binding(
     info: &rspack_core::ConcatenatedModuleInfo,
     local_name: &Atom,
@@ -1324,6 +1359,7 @@ var {} = {{}};
             }
 
             if let Some(ns_import) = &imported_atoms.namespace {
+              name_allocator.insert(ns_import.clone());
               if let Some(existing_local) = existing_namespace_import.as_ref() {
                 if existing_local != ns_import {
                   concate_info
@@ -2123,9 +2159,13 @@ var {} = {{}};
                   );
                 }
               }
-              ModuleInfo::Concatenated(_) => {
-                let local_name = if symbol_binding.ids.is_empty() {
-                  symbol_binding.render().into()
+              ModuleInfo::Concatenated(info) => {
+                // A configured external property may be absent at runtime. Keep
+                // the namespace lookup here, since a named re-export would fail to link.
+                let local_name = if symbol_binding.ids.is_empty()
+                  && info.interop_default_access_name.as_ref() != Some(&symbol_binding.symbol)
+                {
+                  symbol_binding.symbol
                 } else {
                   let ref_chunk_link = link.get_mut_unwrap(&ref_chunk);
                   let new_name = ref_chunk_link.name_allocator.find_new_name(&name, &[]);
@@ -3102,6 +3142,28 @@ var {} = {{}};
     } = binding_resolver.resolve(info_id, export_name, strict_esm_module);
     let module_to_info_map = &mut *binding_resolver.module_to_info_map;
 
+    let namespace_ref = |info: &rspack_core::ConcatenatedModuleInfo,
+                         mut ids: rspack_core::UsedNamePath| {
+      let mut symbol = info
+        .namespace_object_name
+        .as_ref()
+        .expect("should have namespace name");
+      // Import the namespace itself across chunks. Read its selected path on
+      // each use so reassignment by the external module remains observable.
+      if let Some((namespace, path)) =
+        Self::selected_external(info, binding_resolver.context.module_graph)
+      {
+        symbol = namespace;
+        ids.insert_many(0, path.iter().map(|key| Atom::from(key.as_str())));
+      }
+      Ref::Symbol(SymbolRef::new(
+        info.module,
+        symbol.clone(),
+        ids,
+        Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
+      ))
+    };
+
     match target {
       ConcatenationBindingTarget::InteropNamespace(kind) => {
         let info = &mut module_to_info_map[&info_id];
@@ -3152,6 +3214,8 @@ var {} = {{}};
       ConcatenationBindingTarget::InteropDefault => {
         let info = &mut module_to_info_map[&info_id];
         info.set_interop_default_access_used(true);
+        let live = matches!(info, ModuleInfo::Concatenated(info)
+          if Self::selected_external(info, binding_resolver.context.module_graph).is_some());
         let symbol = match info {
           ModuleInfo::External(info) => Self::add_require(
             info_id,
@@ -3173,7 +3237,7 @@ var {} = {{}};
           export_name,
           Arc::new(move |binding| {
             let default_access_name = &binding.symbol;
-            let default_export = if as_call {
+            let default_export = if as_call || (live && asi_safe.is_none()) {
               format!("{default_access_name}()")
             } else if let Some(true) = asi_safe {
               format!("({default_access_name}())")
@@ -3206,15 +3270,7 @@ var {} = {{}};
       ConcatenationBindingTarget::Namespace => match module_to_info_map.get_mut_unwrap(&info_id) {
         ModuleInfo::Concatenated(info) => {
           needed_namespace_objects.insert(info.module);
-          Some(Ref::Symbol(SymbolRef::new(
-            info.module,
-            info
-              .namespace_object_name
-              .clone()
-              .expect("should have namespace_object_name"),
-            export_name,
-            Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
-          )))
+          Some(namespace_ref(info, export_name.into()))
         }
         ModuleInfo::External(info) => Some(Ref::Symbol(SymbolRef::new(
           info.module,
@@ -3253,16 +3309,13 @@ var {} = {{}};
         )))),
         None => Some(Ref::Inline("/* unused export */ undefined".into())),
       },
-      ConcatenationBindingTarget::Raw(symbol) => {
-        let info = module_to_info_map[&info_id].as_concatenated();
-        let name = info.get_internal_name(&symbol).unwrap_or(&symbol);
-        Some(Ref::Symbol(SymbolRef::new(
-          info_id,
-          name.clone(),
-          &export_name[1..],
-          Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
-        )))
-      }
+      // Import deconfliction already writes the final local into the raw export map.
+      ConcatenationBindingTarget::Raw(symbol) => Some(Ref::Symbol(SymbolRef::new(
+        info_id,
+        symbol,
+        &export_name[1..],
+        Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
+      ))),
       ConcatenationBindingTarget::Inlined(used_name) => {
         let UsedName::Inlined(inlined) = used_name else {
           unreachable!("inlined binding plan should contain an inlined used name")
@@ -3277,15 +3330,7 @@ var {} = {{}};
       ConcatenationBindingTarget::NamespaceExport(used_name) => {
         let info = module_to_info_map[&info_id].as_concatenated();
         Some(match used_name {
-          UsedName::Normal(used_name) => Ref::Symbol(SymbolRef::new(
-            info_id,
-            info
-              .namespace_object_name
-              .clone()
-              .expect("should have namespace_object_name"),
-            used_name,
-            Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
-          )),
+          UsedName::Normal(used_name) => namespace_ref(info, used_name),
           UsedName::Inlined(inlined) => Ref::Inline(inlined.render("")),
         })
       }
