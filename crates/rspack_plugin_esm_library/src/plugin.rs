@@ -727,7 +727,7 @@ fn parse(
 }
 
 #[plugin_hook(NormalModuleFactoryAfterFactorize for EsmLibraryPlugin)]
-async fn after_factorize(
+fn after_factorize(
   &self,
   data: &mut ModuleFactoryCreateData,
   module: &mut BoxModule,
