@@ -1,6 +1,5 @@
 import {
   bolt,
-  clamp,
   ease,
   glow,
   label,
@@ -10,7 +9,6 @@ import {
 } from './graphics';
 import { loaderCache } from './loader';
 import { diskOutput } from './output';
-import { cachedGraph } from './modules';
 
 function calls(c: Context, p: number) {
   const start = ease(p, 3.4, 3.87);
@@ -70,20 +68,6 @@ function calls(c: Context, p: number) {
   }
 }
 
-function cache(c: Context, p: number) {
-  const change = ease(p, 6.32, 6.67);
-  c.save();
-  c.translate(0, 20);
-  cachedGraph(c, change);
-  c.restore();
-  const key =
-    change < 0.5
-      ? 'Bolt'.slice(0, 4 - Math.round(change * 8))
-      : 'Cloud'.slice(0, Math.round((change - 0.5) * 10));
-  label(c, `const key = '${key}'`, 0, -231, 28, orange);
-  label(c, "cache: { type: 'persistent' }", 0, 244, 20, '#ecbb9d');
-}
-
 function update(c: Context, p: number, time: number) {
   const hot = ease(p, 8.77, 9.05);
   const spin = time * 0.3;
@@ -138,22 +122,11 @@ export function story(
   open: number,
   portrait: boolean,
 ) {
-  // Scenes overlap for part of a viewport. All transitions are pure functions
-  // of scroll position so even a jump or a reverse scroll is deterministic.
-  function draw(alpha: number, render: () => void) {
-    if (alpha <= 0) return;
-    c.save();
-    c.globalAlpha = clamp(alpha);
-    render();
-    c.restore();
+  if (p < 4.5) calls(c, p);
+  else if (p < 6) diskOutput(c, p, portrait);
+  else if (p < 8.6) loaderCache(c, p, portrait);
+  else {
+    c.globalAlpha = open;
+    update(c, p, time);
   }
-  draw(ease(p, 3.44, 3.66) * (1 - ease(p, 4.36, 4.65)), () => calls(c, p));
-  draw(ease(p, 4.36, 4.65) * (1 - ease(p, 5.84, 6.1)), () =>
-    diskOutput(c, p, portrait),
-  );
-  draw(ease(p, 5.84, 6.1) * (1 - ease(p, 6.8, 7.07)), () => cache(c, p));
-  draw(ease(p, 6.8, 7.07) * (1 - ease(p, 8.46, 8.7)), () =>
-    loaderCache(c, p, portrait),
-  );
-  draw(ease(p, 8.46, 8.7) * open, () => update(c, p, time));
 }

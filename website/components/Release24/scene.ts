@@ -14,7 +14,6 @@ import {
   storyPhase,
   storyScale,
   storyStart,
-  type Chapter,
 } from './timeline';
 
 export function animate(stage: HTMLElement) {
@@ -28,7 +27,13 @@ export function animate(stage: HTMLElement) {
       el,
     ]),
   );
-  let paused: Chapter | undefined;
+  let frozen: number | undefined;
+  const showing = new Set<HTMLElement>();
+  function resetLayout() {
+    for (const el of showing) el.style.visibility = 'hidden';
+    showing.clear();
+    visual.style.transform = '';
+  }
   const [entry, outer, inner, leaf] = stage.querySelectorAll('pre');
   const barrels = [outer, inner].map(bindBarrel);
   const read = namespace(entry);
@@ -59,16 +64,11 @@ export function animate(stage: HTMLElement) {
     else read(shot, entryOffset);
     flight(shot, barrels, leaf);
     if (p < arrival) leaf.style.visibility = 'hidden';
-    c.save();
-    if (p > landed) {
-      const out = ease(p, storyStart, storyStart + 0.75);
-      c.globalAlpha = 1 - out;
-      c.scale(1 + out, 1 + out);
-      if (out < 1) modules({ ...shot, p: p - landed }, leaf);
-      else leaf.style.visibility = 'hidden';
+    if (p <= storyStart) {
+      if (p > landed) modules({ ...shot, p: p - landed }, leaf);
+      return;
     }
-    c.restore();
-    if (p < storyStart) return;
+    leaf.style.visibility = 'hidden';
     const phase = storyPhase(p);
     const finish = ease(phase, 9.27, 9.97);
     c.save();
@@ -114,19 +114,36 @@ export function animate(stage: HTMLElement) {
         Math.sign(distance) *
         Math.min(step, Math.abs(distance) * (1 - Math.exp(-delta / 130)));
     }
-    const { p, id, progress } = seek(scroll);
-    if (paused && paused !== id) {
-      captions.get(paused)!.style.visibility = 'hidden';
-      visual.style.transform = '';
-    }
-    if (!id || paused !== id) {
-      if (!id) time += delta / 1000;
+    const { p, id, progress, pages, page } = seek(scroll);
+    const reading = Boolean(id || pages);
+    if (!reading || frozen !== p) {
+      if (frozen !== undefined) resetLayout();
+      if (!reading) time += delta / 1000;
       render(p, still ? 0 : time);
     }
-    paused = id;
-    if (id)
-      explain(visual, captions.get(id)!, id, progress, portrait, height, unit);
-    if (!still && (scroll !== target || (!id && needsMotion(p))))
+    frozen = reading ? p : undefined;
+    if (id) {
+      const caption = captions.get(id)!;
+      showing.add(caption);
+      explain(visual, caption, id, progress, portrait, height, unit);
+    } else if (pages) {
+      // Move whole pages, including static examples, as a single column.
+      const h = height * unit;
+      const offset = page < 1 ? -page : pages.length + 1 - page;
+      visual.style.transform = `translateY(${offset * h}px)`;
+      pages.forEach((name, i) => {
+        const distance = i + 1 - page;
+        const caption = captions.get(name)!;
+        if (Math.abs(distance) >= 1) {
+          caption.style.visibility = 'hidden';
+          return;
+        }
+        caption.style.visibility = 'visible';
+        caption.style.transform = `translateY(calc(-50% + ${distance * h}px))`;
+        showing.add(caption);
+      });
+    }
+    if (!still && (scroll !== target || (!reading && needsMotion(p))))
       frame = requestAnimationFrame(draw);
   }
   function update() {
@@ -141,9 +158,8 @@ export function animate(stage: HTMLElement) {
     travel = Math.max(1, stage.parentElement!.offsetHeight - h);
     update();
     scroll = target;
-    if (paused) captions.get(paused)!.style.visibility = 'hidden';
-    paused = undefined;
-    visual.style.transform = '';
+    resetLayout();
+    frozen = undefined;
     portrait = w <= h;
     unit = portrait ? Math.min(w / 740, h / 1220) : Math.min(w / 1360, h / 800);
     width = w / unit;

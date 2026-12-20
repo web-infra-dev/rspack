@@ -35,24 +35,42 @@ export function storyPhase(p: number) {
 export const needsMotion = (p: number) =>
   (p >= 5.9 && p < storyStart) || p > loaderStart + loaderLength;
 
-export const chapters = [
-  { id: 'tree', at: 3.55 },
-  { id: 'barrel', at: launch + 5.28 },
-  { id: 'ids', at: ids },
-  { id: 'calls', at: storyAt(3.79) },
-  { id: 'disk', at: storyAt(5.22) },
-  { id: 'cache', at: storyAt(6.2) },
-  { id: 'loader', at: storyAt(7.93) },
-  { id: 'hmr', at: storyAt(8.73) },
+// The first three explanations stay attached to a frame of the Bolt journey.
+// Later features start with a page of text before the next demo comes into view.
+const pauses = [
+  { id: 'tree', at: 3.55, length: 3 },
+  { id: 'barrel', at: launch + 5.28, length: 3 },
+  { id: 'ids', at: ids, length: 4.25 },
 ] as const;
-export type Chapter = (typeof chapters)[number]['id'];
+type Pause = (typeof pauses)[number]['id'];
 
-const span = (id: Chapter) => (id === 'ids' ? 4.25 : 3);
+const introductions = [
+  { at: storyStart, resume: storyAt(3.4), pages: ['calls'] },
+  { at: storyAt(4.36), resume: storyAt(4.54), pages: ['disk'] },
+  { at: storyAt(5.84), resume: storyAt(7.07), pages: ['cache', 'loader'] },
+  { at: storyAt(8.46), resume: storyAt(8.68), pages: ['as', 'hmr'] },
+] as const;
+type Introduction = (typeof introductions)[number];
+export type Chapter = Pause | Introduction['pages'][number];
+export const chapters = [
+  ...pauses.map(({ id }) => id),
+  ...introductions.flatMap(({ pages }) => pages),
+];
+
+const slide = 0.85;
+const read = 1.15;
+const pageLength = slide + read;
+const length = (intro: Introduction) => slide + intro.pages.length * pageLength;
+
 function scrollAt(p: number) {
-  return chapters.reduce(
-    (scroll, chapter) => scroll + (chapter.at < p ? span(chapter.id) : 0),
-    p,
-  );
+  let scroll = p;
+  for (const pause of pauses) {
+    if (pause.at < p) scroll += pause.length;
+  }
+  for (const intro of introductions) {
+    if (intro.at < p) scroll += length(intro) - (intro.resume - intro.at);
+  }
+  return scroll;
 }
 export const duration = scrollAt(end) - start;
 
@@ -71,49 +89,61 @@ export const stills = [
     ids,
     ids + 2.8,
     ids + 5,
+    storyAt(3.78),
     storyAt(4.25),
     storyAt(4.93),
+    storyAt(5.22),
     storyAt(5.8),
-    storyAt(6.72),
     storyAt(7.08),
     storyAt(7.33),
     storyAt(7.54),
     storyAt(7.68),
-    storyAt(8.1),
+    storyAt(7.93),
+    storyAt(8.11),
     storyAt(8.25),
     storyAt(8.44),
+    storyAt(8.73),
     storyAt(9.18),
     end,
   ].map(scrollAt),
-  ...chapters.map(({ id, at }) => scrollAt(at) + span(id) / 2),
+  ...pauses.map(({ at, length }) => scrollAt(at) + length / 2),
+  ...introductions.flatMap(({ at, pages }) =>
+    pages.map((_, i) => scrollAt(at) + slide + read / 2 + i * pageLength),
+  ),
 ];
 
 export function seek(scroll: number) {
   let p = scroll;
-  for (const { id, at } of chapters) {
+  for (const { id, at, length } of pauses) {
     if (p < at) break;
-    if (p < at + span(id)) return { p: at, id, progress: (p - at) / span(id) };
-    p -= span(id);
+    if (p < at + length) return { p: at, id, progress: (p - at) / length };
+    p -= length;
   }
-  return { p, id: undefined, progress: 0 };
+  for (const intro of introductions) {
+    if (p < intro.at) break;
+    const elapsed = p - intro.at;
+    if (elapsed < length(intro)) {
+      const index = Math.floor(elapsed / pageLength);
+      const page = index + ease(elapsed - index * pageLength, 0, slide);
+      // Switch the canvas to the next scene while it is off screen.
+      return {
+        p: page < 1 ? intro.at : intro.resume,
+        pages: intro.pages,
+        page,
+      };
+    }
+    p -= length(intro) - (intro.resume - intro.at);
+  }
+  return { p };
 }
 
 export const storyScale = (portrait: boolean) => (portrait ? 0.99 : 1.22);
 
 // Content extents in the camera's coordinates, excluding the star field.
-function bounds(id: Chapter, portrait: boolean) {
+function bounds(id: Pause, portrait: boolean) {
   if (id === 'ids') return outputBounds(portrait);
   if (id === 'tree') return portrait ? [-460, 440] : [-345, 275];
-  if (id === 'barrel') return portrait ? [-146, 146] : [-213, 213];
-  const half =
-    {
-      calls: 280,
-      disk: 218,
-      cache: 260,
-      loader: portrait ? 409 : 270,
-      hmr: 275,
-    }[id] * storyScale(portrait);
-  return [-half, half];
+  return portrait ? [-146, 146] : [-213, 213];
 }
 
 // Zoom the entire frozen frame, including the DOM code and canvas. Only
@@ -121,7 +151,7 @@ function bounds(id: Chapter, portrait: boolean) {
 export function explain(
   visual: HTMLElement,
   caption: HTMLElement,
-  id: Chapter,
+  id: Pause,
   progress: number,
   portrait: boolean,
   height: number,

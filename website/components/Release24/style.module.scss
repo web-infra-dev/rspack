@@ -55,6 +55,23 @@
         transparent
       );
     }
+    .example {
+      display: block;
+      width: fit-content;
+      margin: clamp(18px, 5vh, 44px) auto 0;
+      padding: 0;
+      border: none;
+      background: none;
+      font:
+        500 min(3.7vh, 4.55vw, 25px)/1.55 ui-monospace,
+        'SFMono-Regular',
+        Consolas,
+        'Liberation Mono',
+        monospace;
+      white-space: pre;
+      text-align: left;
+      color: #f9f7f4;
+    }
     h2 {
       margin: 0;
       font-size: clamp(25px, 4.2vh, 30px);
@@ -76,7 +93,7 @@
       text-wrap: balance;
       word-break: keep-all;
     }
-    code {
+    p code {
       padding: 0;
       border: none;
       background: none;

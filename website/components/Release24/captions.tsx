@@ -30,13 +30,18 @@ const copy: Record<Chapter, [string, string, string]> = {
   ],
   cache: [
     'New Cache Backend',
-    'Memory and persistent caches now use the new backend by default. When the key changes from `Bolt` to `Cloud`, unaffected modules can reuse cached results.',
-    '内存缓存和持久化缓存默认使用新版后端。把 `Bolt` 改成 `Cloud` 时，未受影响的模块可以复用缓存。',
+    'Memory and persistent caches now use the new backend by default. Remove `experiments.newCache` and set `cache` directly to enable persistent caching.',
+    '内存缓存和持久化缓存默认使用新版后端。可以移除 `experiments.newCache`，直接配置 `cache` 启用持久化缓存。',
   ],
   loader: [
     'Loader Cache',
-    'With a shared cache and identical options, SSR reuses the CSS from the client build. The rule index changed, but `less-loader` ran only once. Changing its `cache.version` makes it run again.',
-    '客户端和 SSR 共用缓存，编译选项相同。即使规则位置不同，SSR 也能直接取出 CSS，`less-loader` 只运行一次。修改它的 `cache.version` 后才会重新编译。',
+    'With the same options and a shared cache, client and SSR builds can reuse the result for `theme.less` even if their rule order differs. Changing `cache.version` on `less-loader` makes it run again.',
+    '客户端和 SSR 共用缓存、编译选项相同时，即使规则顺序不同，也能复用 `theme.less` 的编译结果。修改 `less-loader` 的 `cache.version` 会让它重新执行。',
+  ],
+  as: [
+    'module.rules[].as',
+    'Add a virtual extension with `as`. Later and nested rules match `bolt.svg.txt`, while Rspack and loaders still read the original `bolt.svg`.',
+    '用 `as` 添加虚拟后缀，后续规则和嵌套规则会按 `bolt.svg.txt` 匹配。Rspack 和 loader 仍然读取原文件 `bolt.svg`。',
   ],
   hmr: [
     'More Reliable HMR',
@@ -45,9 +50,36 @@ const copy: Record<Chapter, [string, string, string]> = {
   ],
 };
 
+function Example({ id }: { id: Chapter }) {
+  if (id === 'cache') {
+    return (
+      <code className={styles.example}>
+        <b>export default</b>
+        {' {\n  cache: { type: '}
+        <i>'persistent'</i>
+        {' },\n}'}
+      </code>
+    );
+  }
+  if (id === 'as') {
+    return (
+      <code className={styles.example}>
+        {'{\n  test: '}
+        <i>{'/\\.svg$/'}</i>
+        {',\n  '}
+        <b>as</b>
+        {': '}
+        <i>'[resource-path].txt'</i>
+        {',\n}'}
+      </code>
+    );
+  }
+  return null;
+}
+
 export function Captions() {
   const zh = useLang() === 'zh';
-  return chapters.map(({ id }) => {
+  return chapters.map((id) => {
     const [title, enText, zhText] = copy[id];
     return (
       <section className={styles.caption} data-caption={id} key={id}>
@@ -57,6 +89,7 @@ export function Captions() {
             .split('`')
             .map((text, i) => (i % 2 ? <code key={text}>{text}</code> : text))}
         </p>
+        <Example id={id} />
       </section>
     );
   });
