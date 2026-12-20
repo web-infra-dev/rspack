@@ -38,7 +38,7 @@ pub struct ConcatenationContext<'a> {
   pub runtime: Option<&'a RuntimeSpec>,
   pub compiler_context: &'a Context,
   pub escaped_names: FxHashMap<Atom, Atom>,
-  pub escaped_identifiers: FxHashMap<String, Vec<Atom>>,
+  pub source_identifiers: FxHashMap<String, Vec<Atom>>,
   pub module_identifiers: IdentifierMap<Vec<Atom>>,
 }
 
@@ -868,7 +868,7 @@ impl<'a> ConcatenationContext<'a> {
       Module(ModuleIdentifier),
       Source(String),
     }
-    let (escaped_name_entries, escaped_identifier_entries) = module_to_info_map
+    let (escaped_name_entries, identifier_entries) = module_to_info_map
       .par_values()
       .map(|info| {
         let (name_capacity, identifier_capacity) = match info {
@@ -896,7 +896,7 @@ impl<'a> ConcatenationContext<'a> {
         };
         let mut escaped_names =
           FxHashMap::with_capacity_and_hasher(name_capacity, Default::default());
-        let mut escaped_identifiers = Vec::with_capacity(identifier_capacity);
+        let mut identifiers = Vec::with_capacity(identifier_capacity);
         let readable_identifier = get_cached_readable_identifier(
           &info.id(),
           module_graph,
@@ -904,7 +904,7 @@ impl<'a> ConcatenationContext<'a> {
           compiler_context,
         );
         let module_identifier = split_readable_identifier(&readable_identifier);
-        escaped_identifiers.push((IdentifierKey::Module(info.id()), module_identifier));
+        identifiers.push((IdentifierKey::Module(info.id()), module_identifier));
 
         if let ModuleInfo::Concatenated(info) = info {
           if let Some(analysis) = &info.analysis {
@@ -917,7 +917,7 @@ impl<'a> ConcatenationContext<'a> {
 
           if let Some(import_map) = &info.import_map {
             for ((source, _), imported) in import_map {
-              escaped_identifiers.push((
+              identifiers.push((
                 IdentifierKey::Source(source.clone()),
                 split_readable_identifier(source.as_str()),
               ));
@@ -935,10 +935,7 @@ impl<'a> ConcatenationContext<'a> {
           }
         }
 
-        (
-          escaped_names.into_iter().collect::<Vec<_>>(),
-          escaped_identifiers,
-        )
+        (escaped_names.into_iter().collect::<Vec<_>>(), identifiers)
       })
       .reduce(
         || (Vec::new(), Vec::new()),
@@ -952,19 +949,19 @@ impl<'a> ConcatenationContext<'a> {
     let mut escaped_names =
       FxHashMap::with_capacity_and_hasher(escaped_name_entries.len(), Default::default());
     escaped_names.extend(escaped_name_entries);
-    let mut escaped_identifiers = FxHashMap::with_capacity_and_hasher(
-      escaped_identifier_entries.len() - module_to_info_map.len(),
+    let mut source_identifiers = FxHashMap::with_capacity_and_hasher(
+      identifier_entries.len() - module_to_info_map.len(),
       Default::default(),
     );
     let mut module_identifiers = IdentifierMap::default();
     module_identifiers.reserve(module_to_info_map.len());
-    for (key, identifier) in escaped_identifier_entries {
+    for (key, identifier) in identifier_entries {
       match key {
         IdentifierKey::Module(module) => {
           module_identifiers.insert(module, identifier);
         }
         IdentifierKey::Source(source) => {
-          escaped_identifiers.insert(source, identifier);
+          source_identifiers.insert(source, identifier);
         }
       }
     }
@@ -977,7 +974,7 @@ impl<'a> ConcatenationContext<'a> {
       runtime,
       compiler_context,
       escaped_names,
-      escaped_identifiers,
+      source_identifiers,
       module_identifiers,
     }
   }
@@ -1000,7 +997,7 @@ impl<'a> ConcatenationContext<'a> {
 
   pub fn source_identifier(&self, source: &str) -> &[Atom] {
     self
-      .escaped_identifiers
+      .source_identifiers
       .get(source)
       .expect("should have escaped identifier")
   }

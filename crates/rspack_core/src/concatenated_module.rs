@@ -1123,7 +1123,7 @@ impl Module for ConcatenatedModule {
     // Move them off the critical path once naming is complete.
     fast_set(&mut concatenation_context.escaped_names, HashMap::default());
     fast_set(
-      &mut concatenation_context.escaped_identifiers,
+      &mut concatenation_context.source_identifiers,
       HashMap::default(),
     );
     fast_set(
