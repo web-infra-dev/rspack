@@ -1,13 +1,10 @@
 use std::{
   any::Any,
   fmt::Debug,
-  sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-  },
+  sync::{Arc, OnceLock},
 };
 
-use rspack_error::Result;
+use rspack_error::{Error, Result};
 use tokio::{
   sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
   task,
@@ -59,13 +56,15 @@ impl<Ctx: 'static> dyn Task<Ctx> {
 enum WorkerMessage<Ctx> {
   /// The worker has more work to do after publishing these tasks.
   TasksReady(Vec<Box<dyn Task<Ctx>>>),
-  /// Each chain reports one final result, including on cancellation.
-  ChainFinished(TaskResult<Ctx>),
+  /// Each chain reports completion once, even on failure or cancellation.
+  ChainFinished(Vec<Box<dyn Task<Ctx>>>),
 }
 
 struct WorkerState<Ctx> {
   sender: UnboundedSender<WorkerMessage<Ctx>>,
-  cancelled: AtomicBool,
+  /// Publish the first failure independently of the queue of successful tasks.
+  /// Its presence also tells workers to stop starting new tasks.
+  first_error: OnceLock<Error>,
 }
 
 struct TaskLoop<Ctx> {
@@ -80,14 +79,14 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
     Self {
       worker_state: Arc::new(WorkerState {
         sender,
-        cancelled: AtomicBool::new(false),
+        first_error: OnceLock::new(),
       }),
       receiver,
       pending_chains: 0,
     }
   }
 
-  async fn receive(&mut self) -> TaskResult<Ctx> {
+  async fn receive(&mut self) -> Vec<Box<dyn Task<Ctx>>> {
     // A ready result should not consume Tokio's cooperative budget. Yielding
     // here can leave the only graph writer queued behind its own producers.
     let message = match self.receiver.try_recv() {
@@ -95,10 +94,10 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
       Err(_) => self.receiver.recv().await.expect("task loop owns a sender"),
     };
     match message {
-      WorkerMessage::TasksReady(tasks) => Ok(tasks),
-      WorkerMessage::ChainFinished(result) => {
+      WorkerMessage::TasksReady(tasks) => tasks,
+      WorkerMessage::ChainFinished(tasks) => {
         self.pending_chains -= 1;
-        result
+        tasks
       }
     }
   }
@@ -108,10 +107,16 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
     // main tasks need a stack, to finish each chain before the next result.
     let mut main_tasks = Vec::new();
     loop {
-      ready = if let Some(task) = self.schedule(ready, &mut main_tasks) {
+      let next = self.schedule(ready, &mut main_tasks);
+      // A worker can fail while the writer awaits a hook or dispatches a batch.
+      // Check before running any local follow-up or previously queued success.
+      if let Some(error) = self.worker_state.first_error.get() {
+        return Err(error.clone());
+      }
+      ready = if let Some(task) = next {
         task.main_run(ctx).await?
       } else if self.pending_chains > 0 {
-        self.receive().await?
+        self.receive().await
       } else {
         return Ok(());
       };
@@ -134,6 +139,7 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
     for task in tasks.into_iter().rev() {
       match task.get_task_type() {
         TaskType::Main => main_tasks.push(task),
+        TaskType::Background if self.worker_state.first_error.get().is_some() => break,
         TaskType::Background => self.spawn(task),
       }
     }
@@ -152,23 +158,26 @@ impl<Ctx: 'static> WorkerState<Ctx> {
   // Publish preceding tasks before continuing with the trailing background
   // task so the writer always sees a factorization before its build result.
   async fn run_chain(self: Arc<Self>, mut task: Box<dyn Task<Ctx>>) {
-    let result = loop {
-      if self.cancelled.load(Ordering::Acquire) {
-        break Ok(Vec::new());
+    let tasks = loop {
+      if self.first_error.get().is_some() {
+        break Vec::new();
       }
       let mut tasks = match task.background_run().await {
         Ok(tasks) => tasks,
-        Err(error) => break Err(error),
+        Err(error) => {
+          let _ = self.first_error.set(error);
+          break Vec::new();
+        }
       };
       let Some(next) = tasks.pop_if(|t| matches!(t.get_task_type(), TaskType::Background)) else {
-        break Ok(tasks);
+        break tasks;
       };
       if !tasks.is_empty() && self.sender.send(WorkerMessage::TasksReady(tasks)).is_err() {
         return;
       }
       task = next;
     };
-    let _ = self.sender.send(WorkerMessage::ChainFinished(result));
+    let _ = self.sender.send(WorkerMessage::ChainFinished(tasks));
   }
 }
 
@@ -179,16 +188,17 @@ pub async fn run_task_loop<Ctx: 'static>(
 ) -> Result<()> {
   let mut task_loop = TaskLoop::new();
   let result = task_loop.run(ctx, init_tasks).await;
-  if result.is_err() {
-    // Release tasks waiting on the failed graph before waiting for loaders.
-    // Do not schedule any further graph work from their completion results.
+  if let Err(error) = &result {
+    // A failure in the writer must stop worker chains too.
     task_loop
       .worker_state
-      .cancelled
-      .store(true, Ordering::Release);
+      .first_error
+      .get_or_init(|| error.clone());
+    // Release tasks waiting on the failed graph before waiting for loaders.
+    // Do not schedule any further graph work from their completion results.
     on_error(ctx);
     while task_loop.pending_chains > 0 {
-      let _ = task_loop.receive().await;
+      task_loop.receive().await;
     }
   }
   result
