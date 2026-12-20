@@ -7,7 +7,7 @@ import { start } from './opening';
 // Keep the original animation clock independent of the reading pauses.
 // Each unit of scroll is one viewport. Rewinding undoes the same pauses.
 const ids = landed + 5;
-export const storyStart = ids + 5.6;
+const storyStart = ids + 5.6;
 const storyDuration = 17.4;
 // Spend nine more viewports on the three loader requests. Stretch only
 // the fully visible scene so the incoming and outgoing cuts keep their pace.
@@ -36,7 +36,7 @@ export const needsMotion = (p: number) =>
   (p >= 5.9 && p < storyStart) || p > loaderStart + loaderLength;
 
 // The first three explanations stay attached to a frame of the Bolt journey.
-// Later features start with a page of text before the next demo comes into view.
+// The last page of each introduction stays above the demo that follows it.
 const pauses = [
   { id: 'tree', at: 3.55, length: 3 },
   { id: 'barrel', at: launch + 5.28, length: 3 },
@@ -51,7 +51,8 @@ const introductions = [
   { at: storyAt(8.46), resume: storyAt(8.68), pages: ['as', 'hmr'] },
 ] as const;
 type Introduction = (typeof introductions)[number];
-export type Chapter = Pause | Introduction['pages'][number];
+type Page = Introduction['pages'][number];
+export type Chapter = Pause | Page;
 export const chapters = [
   ...pauses.map(({ id }) => id),
   ...introductions.flatMap(({ pages }) => pages),
@@ -119,25 +120,50 @@ export function seek(scroll: number) {
     if (p < at + length) return { p: at, id, progress: (p - at) / length };
     p -= length;
   }
+  let demo: Page | undefined;
   for (const intro of introductions) {
     if (p < intro.at) break;
+    const next = intro.pages[intro.pages.length - 1];
     const elapsed = p - intro.at;
     if (elapsed < length(intro)) {
       const index = Math.floor(elapsed / pageLength);
       const page = index + ease(elapsed - index * pageLength, 0, slide);
-      // Switch the canvas to the next scene while it is off screen.
+      // Keep the outgoing caption with its frame until both are off screen.
       return {
         p: page < 1 ? intro.at : intro.resume,
+        demo: page < 1 ? demo : next,
         pages: intro.pages,
         page,
       };
     }
+    demo = next;
     p -= length(intro) - (intro.resume - intro.at);
   }
-  return { p };
+  return { p, demo };
 }
 
-export const storyScale = (portrait: boolean) => (portrait ? 0.99 : 1.22);
+// Fit the whole sequence once, including its tallest frame, so changing
+// labels and opening the loader graph never move the explanation.
+export function demoLayout(
+  id: Page,
+  caption: HTMLElement,
+  portrait: boolean,
+  height: number,
+  unit: number,
+) {
+  const copy = caption.offsetHeight / unit;
+  const extent = id === 'disk' ? 430 : id === 'loader' && portrait ? 820 : 570;
+  const gap = height * 0.065;
+  const room = Math.max(0, height * 0.91 - copy - gap);
+  const scale = Math.min(portrait ? 0.99 : 1.22, room / extent);
+  return {
+    id,
+    caption,
+    scale,
+    center: (copy + gap) / 2,
+    captionY: -(extent * scale + gap) / 2,
+  };
+}
 
 // Content extents in the camera's coordinates, excluding the star field.
 function bounds(id: Pause, portrait: boolean) {

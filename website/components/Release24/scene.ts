@@ -6,14 +6,13 @@ import { namespace } from './namespace';
 import { opening, start } from './opening';
 import { story } from './story';
 import {
+  demoLayout,
   duration,
   needsMotion,
   explain,
   seek,
   stills,
   storyPhase,
-  storyScale,
-  storyStart,
 } from './timeline';
 
 export function animate(stage: HTMLElement) {
@@ -28,10 +27,12 @@ export function animate(stage: HTMLElement) {
     ]),
   );
   let frozen: number | undefined;
+  let layout: ReturnType<typeof demoLayout> | undefined;
   const showing = new Set<HTMLElement>();
   function resetLayout() {
     for (const el of showing) el.style.visibility = 'hidden';
     showing.clear();
+    layout = undefined;
     visual.style.transform = '';
   }
   const [entry, outer, inner, leaf] = stage.querySelectorAll('pre');
@@ -51,7 +52,7 @@ export function animate(stage: HTMLElement) {
     frame = 0;
   let portrait = false;
 
-  function render(p: number, time: number) {
+  function render(p: number, time: number, phase: number, opacity: number) {
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, canvas.width, canvas.height);
     c.globalAlpha = 1;
@@ -64,17 +65,16 @@ export function animate(stage: HTMLElement) {
     else read(shot, entryOffset);
     flight(shot, barrels, leaf);
     if (p < arrival) leaf.style.visibility = 'hidden';
-    if (p <= storyStart) {
+    if (!layout) {
       if (p > landed) modules({ ...shot, p: p - landed }, leaf);
       return;
     }
     leaf.style.visibility = 'hidden';
-    const phase = storyPhase(p);
-    const finish = ease(phase, 9.27, 9.97);
+    const finish = ease(phase, 9.4, 9.97);
     c.save();
-    const size = storyScale(portrait);
-    c.scale(size, size);
-    story(c, phase, time, 1 - finish, portrait);
+    c.translate(0, layout.center);
+    c.scale(layout.scale, layout.scale);
+    story(c, phase, time, opacity, portrait);
     c.restore();
     if (finish > 0) {
       lid ??= circuitBoard();
@@ -87,6 +87,15 @@ export function animate(stage: HTMLElement) {
       c.font = '600 50px system-ui, sans-serif';
       c.fillText('Rspack 2.4', 0, 349);
     }
+  }
+
+  function place(caption: HTMLElement, y: number, opacity = 1) {
+    showing.add(caption);
+    const visible = opacity > 0 && Math.abs(y) < height;
+    caption.style.visibility = visible ? 'visible' : 'hidden';
+    if (!visible) return;
+    caption.style.opacity = String(opacity);
+    caption.style.transform = `translateY(calc(-50% + ${y * unit}px))`;
   }
 
   function draw(now: number) {
@@ -114,34 +123,47 @@ export function animate(stage: HTMLElement) {
         Math.sign(distance) *
         Math.min(step, Math.abs(distance) * (1 - Math.exp(-delta / 130)));
     }
-    const { p, id, progress, pages, page } = seek(scroll);
+    const { p, id, progress, pages, page, demo } = seek(scroll);
+    const phase = demo ? storyPhase(p) : 0;
+    const opacity = 1 - ease(phase, 9.27, 9.7);
     const reading = Boolean(id || pages);
     if (!reading || frozen !== p) {
-      if (frozen !== undefined) resetLayout();
+      if (frozen !== undefined || layout?.id !== demo) resetLayout();
+      if (demo)
+        layout ??= demoLayout(
+          demo,
+          captions.get(demo)!,
+          portrait,
+          height,
+          unit,
+        );
       if (!reading) time += delta / 1000;
-      render(p, still ? 0 : time);
+      render(p, still ? 0 : time, phase, opacity);
     }
     frozen = reading ? p : undefined;
     if (id) {
       const caption = captions.get(id)!;
       showing.add(caption);
       explain(visual, caption, id, progress, portrait, height, unit);
-    } else if (pages) {
-      // Move whole pages, including static examples, as a single column.
-      const h = height * unit;
-      const offset = page < 1 ? -page : pages.length + 1 - page;
-      visual.style.transform = `translateY(${offset * h}px)`;
+    }
+    let offset = 0;
+    if (pages) {
+      offset = page < 1 ? -page : pages.length + 1 - page;
+      visual.style.transform = `translateY(${offset * height * unit}px)`;
       pages.forEach((name, i) => {
-        const distance = i + 1 - page;
-        const caption = captions.get(name)!;
-        if (Math.abs(distance) >= 1) {
-          caption.style.visibility = 'hidden';
-          return;
-        }
-        caption.style.visibility = 'visible';
-        caption.style.transform = `translateY(calc(-50% + ${distance * h}px))`;
-        showing.add(caption);
+        if (name !== demo) place(captions.get(name)!, (i + 1 - page) * height);
       });
+    }
+    if (layout) {
+      // Follow the text column to the center, dock above the incoming
+      // animation, then scroll out together with the completed frame.
+      const y =
+        offset > 1
+          ? (offset - 1) * height
+          : offset > 0
+            ? (1 - offset) * layout.captionY
+            : layout.captionY + offset * height;
+      place(layout.caption, y, opacity);
     }
     if (!still && (scroll !== target || (!reading && needsMotion(p))))
       frame = requestAnimationFrame(draw);
@@ -176,6 +198,7 @@ export function animate(stage: HTMLElement) {
   const observer = new ResizeObserver(resize);
   observer.observe(stage);
   observer.observe(stage.parentElement!);
+  for (const caption of captions.values()) observer.observe(caption);
   window.addEventListener('scroll', update, { passive: true });
   reduced.addEventListener('change', update);
   return () => {

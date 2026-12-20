@@ -37,11 +37,13 @@ function calls(c: Context, p: number) {
       '#ffc397',
     );
     c.globalAlpha *= 1 - t;
+    // Keep the top row's fragments below the pinned explanation.
+    const lift = t * t * Math.min(80, y + 280);
     label(
       c,
       '(0,',
       center - (name.length / 2 + 2 + t) * advance,
-      -t * t * 64,
+      -lift * 0.8,
       size * (1 + t),
       orange,
     );
@@ -49,7 +51,7 @@ function calls(c: Context, p: number) {
       c,
       ')',
       center + (name.length / 2 + 0.5) * advance,
-      -t * t * 80,
+      -lift,
       size * (1 + t),
       orange,
     );
@@ -60,9 +62,9 @@ function calls(c: Context, p: number) {
     c.globalAlpha *= end;
     for (let i = 0; i < 60; i++) {
       const x = (random(i) - 0.5) * 610;
-      const y = (random(-i) - 0.5) * 520;
+      const y = (random(-i) - 0.5) * 440;
       c.fillStyle = '#ff74277d';
-      c.fillRect(x, y - 83 * end, 2, 6);
+      c.fillRect(x, y - 65 * end, 2, 6);
     }
     c.restore();
   }
