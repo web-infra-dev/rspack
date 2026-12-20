@@ -413,7 +413,7 @@ pub fn css_module_render_conditions_identifier<'a>(
 
 pub fn push_css_module_identifier_part(identifier: &mut String, value: &str) {
   identifier.push('|');
-  identifier.push_str(&value.len().to_string());
+  identifier.push_str(rspack_util::itoa::Buffer::new().format(value.len()));
   identifier.push(':');
   identifier.push_str(value);
 }
