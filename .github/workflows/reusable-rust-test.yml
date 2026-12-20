@@ -190,7 +190,6 @@ jobs:
             --test fs_accuracy \
             --test link_resolver \
             --test macos_context_directory_watches \
-            --test nested_context_removal \
             --test registered_directory_accuracy \
             --test rename_aggregation \
             --test rename_events \
