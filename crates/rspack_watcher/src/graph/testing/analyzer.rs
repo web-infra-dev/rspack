@@ -460,7 +460,7 @@ impl DirectoryAnalyzer {
       recover_appeared_dirs(engine);
       engine.dispatch_queue.clear();
       for (_, sub) in &mut engine.subs {
-        if !sub.closed
+        if sub.is_active()
           && matches!(
             sub.consumer,
             SubConsumer::ExternalEntry { .. } | SubConsumer::ExternalDir { .. }
@@ -576,7 +576,8 @@ fn run_watch_msg(msg: EngineMsg, engine: &mut WatcherEngine) {
     let _ = done.send(());
     return;
   }
-  engine.start_watch_batch(files, directories, missing, start_time, done);
+  let events = engine.start_watch_batch(files, directories, missing, start_time, done);
+  engine.emit_resolved_if_any(events);
   if engine.active_watch_batch.is_none() {
     let _ = engine.event_source.flush_plan();
     engine.flush_waiting_watch_dones();

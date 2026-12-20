@@ -50,8 +50,16 @@ pub(crate) fn spawn_engine_thread(
           resolved_tx,
         );
         let mut close_dones = Vec::new();
+        let mut pending_handlers: Option<PendingWatchHandlers> = None;
         while let Some(msg) = engine_rx.recv().await {
-          dispatch_message(msg, &mut engine, &mut executor, &mut close_dones).await;
+          dispatch_message(
+            msg,
+            &mut engine,
+            &mut executor,
+            &mut pending_handlers,
+            &mut close_dones,
+          )
+          .await;
           if engine.closed {
             engine_rx.close();
             for queued in engine.pending_control_ops.drain(..) {
@@ -97,22 +105,30 @@ fn reject_or_collect_close(
   }
 }
 
+type PendingWatchHandlers = (
+  u64,
+  Box<dyn crate::EventAggregateHandler + Send>,
+  Box<dyn crate::EventHandler + Send>,
+);
+
 async fn dispatch_message(
   msg: EngineMsg,
   engine: &mut WatcherEngine,
   executor: &mut Executor,
+  pending_handlers: &mut Option<PendingWatchHandlers>,
   close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
 ) {
   match msg {
     msg @ EngineMsg::Close { .. } => {
       engine.active_watch_batch = None;
-      handle_control_op(msg, engine, executor, close_dones).await;
+      pending_handlers.take();
+      handle_control_op(msg, engine, executor, pending_handlers, close_dones).await;
     }
     msg @ EngineMsg::Watch { .. } => {
       if engine.active_watch_batch.is_some() {
         engine.pending_control_ops.push_back(msg);
       } else {
-        handle_control_op(msg, engine, executor, close_dones).await;
+        handle_control_op(msg, engine, executor, pending_handlers, close_dones).await;
       }
     }
     EngineMsg::WatchItemReady { batch_id, item } => {
@@ -126,7 +142,17 @@ async fn dispatch_message(
       ignored_demote_paths,
       done,
     } => {
-      engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
+      let events = engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
+      if let Some((pending_id, aggregate_handler, event_handler)) = pending_handlers.take() {
+        if pending_id == batch_id {
+          executor
+            .wait_for_execute(aggregate_handler, event_handler)
+            .await;
+        } else {
+          *pending_handlers = Some((pending_id, aggregate_handler, event_handler));
+        }
+      }
+      engine.emit_resolved_if_any(events);
       if let Err(errs) = engine.event_source.flush_plan() {
         report_external_watch_errors(engine, errs, &mut |err| executor.report_error(err));
       }
@@ -135,7 +161,7 @@ async fn dispatch_message(
         && engine.active_watch_batch.is_none()
         && let Some(queued) = engine.pending_control_ops.pop_front()
       {
-        handle_control_op(queued, engine, executor, close_dones).await;
+        handle_control_op(queued, engine, executor, pending_handlers, close_dones).await;
       }
     }
     other => {
@@ -162,11 +188,11 @@ pub(crate) fn handle_runtime_msg(
       ignored_demote_paths,
       done,
     } => {
-      engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
+      let events = engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
+      engine.emit_resolved_if_any(events);
       if let Err(errs) = engine.event_source.flush_plan() {
         report_external_watch_errors(engine, errs, on_error);
       }
-      engine.flush_waiting_watch_dones();
     }
     EngineMsg::TriggerInjected { path, kind } => {
       if !engine.closed {
@@ -235,12 +261,14 @@ pub(crate) fn handle_runtime_msg(
     EngineMsg::InspectMut(inspector) => inspector(engine),
     EngineMsg::Watch { .. } | EngineMsg::Close { .. } => {}
   }
+  engine.flush_waiting_watch_dones();
 }
 
 async fn handle_control_op(
   msg: EngineMsg,
   engine: &mut WatcherEngine,
   executor: &mut Executor,
+  pending_handlers: &mut Option<PendingWatchHandlers>,
   close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
 ) {
   match msg {
@@ -261,11 +289,14 @@ async fn handle_control_op(
       event_handler,
       done,
     } => {
-      executor
-        .wait_for_execute(aggregate_handler, event_handler)
-        .await;
-      engine.start_watch_batch(files, directories, missing, start_time, done);
-      if engine.active_watch_batch.is_none() {
+      let events = engine.start_watch_batch(files, directories, missing, start_time, done);
+      if let Some(batch) = &engine.active_watch_batch {
+        *pending_handlers = Some((batch.batch_id, aggregate_handler, event_handler));
+      } else {
+        executor
+          .wait_for_execute(aggregate_handler, event_handler)
+          .await;
+        engine.emit_resolved_if_any(events);
         if let Err(errs) = engine.event_source.flush_plan() {
           report_external_watch_errors(engine, errs, &mut |err| executor.report_error(err));
         }
@@ -393,7 +424,6 @@ fn handle_os_event(
         engine.enter_absent_state(dir_id, false);
       }
       flush_and_dispatch(engine, on_error);
-      engine.flush_waiting_watch_dones();
     }
     OsEvent::RescanAll => {
       let dir_ids: Vec<DirId> = engine.dirs.keys().collect();
@@ -559,7 +589,6 @@ pub(crate) fn handle_scan_completed(
       }
     } else {
       engine.event_source.on_scan_finished(dir_id);
-      engine.flush_waiting_watch_dones();
     }
     return;
   }
@@ -638,7 +667,6 @@ pub(crate) fn handle_scan_completed(
     }
   } else {
     engine.event_source.on_scan_finished(dir_id);
-    engine.flush_waiting_watch_dones();
   }
 }
 

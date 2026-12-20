@@ -6,7 +6,7 @@ use std::{
 
 use futures::stream::{FuturesUnordered, StreamExt};
 use rspack_paths::{InternedPath, InternedPathSet};
-use rspack_util::{fx_hash::FxHashSet, time::system_time_to_millis};
+use rspack_util::time::system_time_to_millis;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::{DirectoryScanState, ScanDelta, WatchOrderRecorder};
@@ -145,14 +145,7 @@ impl ScanHarness {
       }
     }
 
-    let (
-      deferred_close,
-      missing_norms,
-      demote_candidates,
-      added_files,
-      added_directories,
-      added_missing,
-    ) = {
+    let (deferred_close, demote_candidates, added_files, added_directories, added_missing) = {
       let mut guard = self.inner.lock().expect("scan harness poisoned");
       guard.drain_async_msgs();
 
@@ -183,14 +176,12 @@ impl ScanHarness {
       let mut added_files = Vec::new();
       let mut added_directories = Vec::new();
       let mut added_missing = Vec::new();
-      let mut missing_norms = FxHashSet::default();
       for (kind, logical, resolved) in resolved_items {
         let raw_path = logical.as_interned().clone();
         match kind {
           LogicalKind::File => added_files.push(raw_path),
           LogicalKind::Directory => added_directories.push(raw_path),
           LogicalKind::Missing => {
-            missing_norms.insert(logical.normalized_dir());
             added_missing.push(raw_path);
           }
         }
@@ -209,7 +200,6 @@ impl ScanHarness {
       };
       (
         deferred_close,
-        missing_norms,
         demote_candidates,
         added_files,
         added_directories,
@@ -225,7 +215,7 @@ impl ScanHarness {
     }
 
     let mut guard = self.inner.lock().expect("scan harness poisoned");
-    guard.engine.suppress_masked_attach_removals(&missing_norms);
+    guard.engine.suppress_masked_attach_removals();
     guard
       .engine
       .finish_watch_removals(deferred_close, &ignored_demote_paths);
@@ -548,11 +538,11 @@ impl ScanHarness {
         .engine
         .subs
         .get(*sub_id)
-        .is_some_and(|s| !s.closed && matches!(s.consumer, SubConsumer::ExternalDir { .. }))
+        .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::ExternalDir { .. }))
     });
     let parent_context = dw.self_subs.iter().find_map(|sub_id| {
       let sub = guard.engine.subs.get(*sub_id)?;
-      if sub.closed {
+      if !sub.is_active() {
         return None;
       }
       match &sub.consumer {

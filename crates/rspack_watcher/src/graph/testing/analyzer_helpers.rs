@@ -33,7 +33,7 @@ pub(super) fn trigger_folder_create_scan(
     let mut dep_paths = Vec::new();
     for &sub_id in &engine.dirs[dir_id].self_subs {
       if let Some(sub) = engine.subs.get(sub_id)
-        && !sub.closed
+        && sub.is_active()
         && let SubConsumer::ExternalDir { logical, .. } = &sub.consumer
       {
         dep_paths.push(logical.clone().into_interned());
@@ -220,7 +220,7 @@ pub(super) fn collect_fresh_attach_notices(
     let Some(sub) = engine.subs.get(sub_id).cloned() else {
       continue;
     };
-    if sub.closed {
+    if !sub.is_active() {
       continue;
     }
     let Some(dw) = engine.dirs.get_mut(sub.dir) else {
@@ -290,7 +290,7 @@ pub(super) fn collect_fresh_attach_notices(
 
 fn current_sub_state(engine: &WatcherEngine, sub_id: SubId) -> Option<SystemTime> {
   let sub = engine.subs.get(sub_id)?;
-  if sub.closed {
+  if !sub.is_active() {
     return None;
   }
   let dw = engine.dirs.get(sub.dir)?;
@@ -304,7 +304,7 @@ pub(super) fn snapshot_reported_states(engine: &WatcherEngine) -> Vec<(SubId, Op
   engine
     .subs
     .iter()
-    .filter(|(_, s)| !s.closed)
+    .filter(|(_, s)| s.is_active())
     .map(|(id, _)| (id, current_sub_state(engine, id)))
     .collect()
 }

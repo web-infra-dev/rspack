@@ -199,6 +199,7 @@ jobs:
             --test scan_scheduler \
             --test time_info_contracts \
             --test time_info_without_follow_symlinks \
+            --test watch_batch_lifecycle \
             --test watch_regression_contracts \
             --test watcher_lifecycle \
             -- --nocapture
