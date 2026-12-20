@@ -43,14 +43,16 @@ async fn render_manifest(
     .build_chunk_graph_artifact
     .chunk_by_ukey
     .expect_get(chunk_ukey);
-  let module_graph = &compilation.get_module_graph();
+  let module_graph = compilation.get_module_graph();
 
-  let ordered_modules = compilation
+  let modules = compilation
     .build_chunk_graph_artifact
     .chunk_graph
-    .get_chunk_modules(chunk_ukey, module_graph);
+    .get_chunk_modules_identifier(chunk_ukey)
+    .iter()
+    .filter_map(|id| module_graph.module_by_identifier(id));
 
-  for m in ordered_modules {
+  for m in modules {
     if m.module_type() != &ModuleType::WasmAsync {
       continue;
     }
