@@ -422,9 +422,7 @@ fn get_source_for_module_external(
   module_and_specifiers: &ExternalRequestValue,
   ident: &str,
   dependency_meta: &DependencyMeta,
-  exports_info_artifact: &crate::ExportsInfoArtifact,
-  exports_info: &crate::ExportsInfoData,
-  runtime: Option<&RuntimeSpec>,
+  remapping: Option<&[ModuleExternalRemapping]>,
   runtime_template: &mut ModuleCodeTemplate,
 ) -> (Option<String>, String, ChunkInitFragments) {
   let external_module_id = format!("__rspack_external_{ident}");
@@ -451,10 +449,9 @@ fn get_source_for_module_external(
     "{external_module_id}{}",
     property_access(module_and_specifiers.iter(), 1)
   );
-  let remapping = collect_module_external_remapping(exports_info_artifact, exports_info, runtime);
   let create_namespace_object_name = format!("__rspack_create_module_external_namespace_{ident}");
   let wrap_namespace_getter_name = format!("__rspack_wrap_module_external_namespace_{ident}");
-  let expression = if let Some(remapping) = remapping.as_ref() {
+  let expression = if let Some(remapping) = remapping {
     render_module_external_remapping(
       &base_access,
       remapping,
@@ -896,10 +893,11 @@ impl ExternalModule {
           } else {
             to_identifier(&request.primary)
           };
+          let exports_info_artifact = &compilation.exports_info_artifact;
+          let exports_info = exports_info_artifact.get_exports_info_data(&self.identifier());
+          let collect_remapping =
+            || collect_module_external_remapping(exports_info_artifact, exports_info, runtime);
           if let Some(concatenation_scope) = concatenation_scope {
-            let exports_info = compilation
-              .exports_info_artifact
-              .get_exports_info_data(&self.identifier());
             let used_exports = exports_info.get_used_exports(runtime);
             let namespace_used_by_named_exports = matches!(
               &used_exports,
@@ -1002,21 +1000,13 @@ impl ExternalModule {
               }
               UsedExports::UsedNames(atoms) => {
                 if !safe_to_optimize || namespace_used_by_named_exports || force_namespace {
-                  if collect_module_external_remapping(
-                    &compilation.exports_info_artifact,
-                    exports_info,
-                    runtime,
-                  )
-                  .is_some()
-                  {
+                  if let Some(remapping) = collect_remapping() {
                     let (init, expression, module_external_fragments) =
                       get_source_for_module_external(
                         request,
                         id.as_ref(),
                         &self.dependency_meta,
-                        &compilation.exports_info_artifact,
-                        exports_info,
-                        runtime,
+                        Some(&remapping),
                         runtime_template,
                       );
                     chunk_init_fragments.extend(module_external_fragments);
@@ -1078,16 +1068,11 @@ impl ExternalModule {
               }
             }
           } else {
-            let exports_info = compilation
-              .exports_info_artifact
-              .get_exports_info_data(&self.identifier());
             let (init, expression, module_external_fragments) = get_source_for_module_external(
               request,
               id.as_ref(),
               &self.dependency_meta,
-              &compilation.exports_info_artifact,
-              exports_info,
-              runtime,
+              collect_remapping().as_deref(),
               runtime_template,
             );
             chunk_init_fragments.extend(module_external_fragments);
