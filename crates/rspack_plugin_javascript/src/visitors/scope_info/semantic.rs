@@ -467,13 +467,7 @@ impl<'ast> ScopeInfoDB<'ast> {
     }
   }
 
-  /// Collects current-scope variables from the name overlay and semantic bindings.
-  pub fn current_variables(&self) -> Vec<(Atom, BindingState)> {
-    let mut variables = Vec::new();
-    self.for_each_current_variable(|name, state| variables.push((name, state)));
-    variables
-  }
-
+  /// Visits current-scope variables from the name overlay and semantic bindings.
   pub(crate) fn for_each_current_variable(&self, mut visit: impl FnMut(Atom, BindingState)) {
     let scope = self.current_scope();
     for (name, _, visible) in self.scope_variable_bindings(scope) {
