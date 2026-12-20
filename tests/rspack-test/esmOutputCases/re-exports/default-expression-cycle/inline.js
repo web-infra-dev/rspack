@@ -1,9 +1,5 @@
 import snapshot from "self";
+import { read } from "./read.js";
 export { default } from "./constant.js";
 
-export let early;
-try {
-  early = snapshot;
-} catch (error) {
-  early = error.name;
-}
+export const early = read(() => snapshot);

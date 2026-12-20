@@ -1,9 +1,4 @@
 import snapshot, { value } from "entry";
+import { read } from "./read.js";
 
-export const early = [];
-try {
-  early.push(snapshot);
-} catch (error) {
-  early.push(error.name);
-}
-early.push(value);
+export const early = [read(() => snapshot), value];

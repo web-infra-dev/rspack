@@ -2165,6 +2165,13 @@ var {} = {{}};
                 // the namespace lookup here, since a named re-export would fail to link.
                 let direct_binding = symbol_binding.ids.is_empty()
                   && info.interop_default_access_name.as_ref() != Some(&symbol_binding.symbol);
+                // Bundled namespaces and interop wrappers are initialized as var.
+                // A native namespace import already provides its own binding.
+                let symbol = Some(&symbol_binding.symbol);
+                let generated_namespace = (info.namespace_export_symbol.is_none()
+                  && info.namespace_object_name.as_ref() == symbol)
+                  || info.interop_namespace_object_name.as_ref() == symbol
+                  || info.interop_namespace_object2_name.as_ref() == symbol;
                 // A lowered default expression and a hoisted anonymous function can
                 // both use DEFAULT_EXPORT. Only the expression loses its TDZ with var.
                 // The same local may be requested again through a different alias.
@@ -2204,6 +2211,7 @@ var {} = {{}};
                 // Several entry defaults can share a chunk. Only the one that
                 // retained the public name "default" determines its syntax.
                 if direct_binding
+                  && !generated_namespace
                   && !lowered_expression
                   && exported.as_ref().is_some_and(|name| name == "default")
                 {

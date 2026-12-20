@@ -1,8 +1,4 @@
 import snapshot from "property-entry";
+import { read } from "./read.js";
 
-export let early;
-try {
-  early = snapshot;
-} catch (error) {
-  early = error.name;
-}
+export const early = read(() => snapshot);
