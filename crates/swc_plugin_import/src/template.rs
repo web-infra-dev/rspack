@@ -87,7 +87,7 @@ impl<'a> Template<'a> {
   fn render(
     &self,
     engine: &TemplateEngine<'a>,
-    ctx: &HashMap<&'static str, String>,
+    ctx: &HashMap<&'static str, &str>,
   ) -> Result<String, TemplateError> {
     let mut output = String::new();
     for segment in &self.segments {
@@ -175,7 +175,7 @@ impl<'a> TemplateEngine<'a> {
   pub fn render(
     &self,
     name: &str,
-    ctx: &HashMap<&'static str, String>,
+    ctx: &HashMap<&'static str, &str>,
   ) -> Result<String, TemplateError> {
     let template = self
       .templates
@@ -197,9 +197,9 @@ mod tests {
 
   use super::*;
 
-  fn simple_ctx(value: &str) -> HashMap<&'static str, String> {
+  fn simple_ctx(value: &str) -> HashMap<&'static str, &str> {
     let mut map = HashMap::default();
-    map.insert("member", value.to_string());
+    map.insert("member", value);
     map
   }
 
