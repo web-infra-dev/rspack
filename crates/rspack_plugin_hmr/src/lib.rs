@@ -173,7 +173,7 @@ async fn compilation(
 // css-related entries, and before the chunk-hash salt is applied to them, so
 // the digests change exactly when the chunk's css content does.
 #[plugin_hook(CompilationContentHash for HotModuleReplacementPlugin, stage = 100)]
-async fn content_hash(
+fn content_hash(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
