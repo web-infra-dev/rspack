@@ -4,12 +4,15 @@ use std::{
   time::{SystemTime, UNIX_EPOCH},
 };
 
+use either::Either;
+use itertools::Itertools;
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 use rspack_error::{Error, Result, error_bail};
 use rspack_paths::{Utf8Component, Utf8Path, Utf8PathBuf};
 use turbo_persistence::{
-  CompactConfig, DbConfig, KeyBase, ParallelScheduler, QueryKey, SerialScheduler, StoreKey,
-  TurboPersistence, shard::ShardBits,
+  CompactConfig, DbConfig, Entry, EntryValue, KeyBase, MetaFileEntryInfo, MetaFileInfo,
+  ParallelScheduler, QueryKey, SerialScheduler, StaticSortedFileMetaData, StoreKey,
+  TurboPersistence, shard::ShardBits, static_sorted_file::StaticSortedFileIter,
 };
 
 use crate::cache::{
@@ -252,21 +255,48 @@ impl TurboDatabase {
     self.inner.as_ref().is_none_or(Inner::is_empty)
   }
 
+  pub fn cache_keys(&self) -> Result<CacheKeys<'_>> {
+    let family = DatabaseFamily::Cache.index();
+    let mut metas = self.inner.as_ref().expect("database is open").meta_info()?;
+    metas.retain(|meta| meta.family == family as u32);
+
+    // Resharding can leave SSTs of different widths. Split only on hash
+    // prefixes shared by both ends of every file, so each SST is read once.
+    let bits = metas
+      .iter()
+      .flat_map(|meta| &meta.entries)
+      .map(|file| (file.min_hash ^ file.max_hash).leading_zeros())
+      .min()
+      .unwrap_or(0)
+      .min(rayon::current_num_threads().next_power_of_two().ilog2());
+    let bits = ShardBits::new((bits as u8).min(ShardBits::MAX.get()));
+    Ok(CacheKeys {
+      path: &self.path,
+      metas,
+      bits,
+    })
+  }
+
   pub fn write_batch(&self, entries: WriteBatch<'_>) -> Result<usize> {
     let Some(inner) = &self.inner else {
       return Ok(0);
     };
     let batch = inner.write_batch::<CacheKey>()?;
-    let put = |count, (family, key, value): DatabaseWrite| -> Result<usize> {
-      batch.put(family.index() as u32, key, value.into())?;
+    let apply = |count, change: Result<DatabaseWrite>| -> Result<usize> {
+      match change? {
+        DatabaseWrite::Put(family, key, value) => {
+          batch.put(family.index() as u32, key, value.into())?
+        }
+        DatabaseWrite::Delete(family, key) => batch.delete(family.index() as u32, key)?,
+      }
       Ok(count + 1)
     };
     let writes_len = if RayonParallelScheduler.parallelism() <= 1 {
-      entries.into_iter().try_fold(0, put)?
+      entries.into_iter().try_fold(0, apply)?
     } else {
       entries
         .into_par_iter()
-        .try_fold(|| 0, put)
+        .try_fold(|| 0, apply)
         .try_reduce(|| 0, |a, b| Ok(a + b))?
     };
     if writes_len > 0 {
@@ -372,6 +402,81 @@ fn move_to_stale(base_path: &Utf8Path, path: &Utf8Path) -> Result<()> {
 
 fn stale_directory(base_path: &Utf8Path) -> Utf8PathBuf {
   base_path.join(STALE_DIRECTORY)
+}
+
+/// A snapshot of the file metadata. Each shard can be scanned independently.
+pub struct CacheKeys<'a> {
+  path: &'a Utf8Path,
+  metas: Vec<MetaFileInfo>,
+  bits: ShardBits,
+}
+
+type SstEntryResult = <StaticSortedFileIter as Iterator>::Item;
+
+impl CacheKeys<'_> {
+  pub fn shards(&self) -> std::ops::Range<u32> {
+    0..self.bits.count()
+  }
+
+  fn open_sst(&self, file: &MetaFileEntryInfo) -> impl Iterator<Item = SstEntryResult> + use<> {
+    let path = self.path.as_std_path();
+    let config = database_config().family_configs[DatabaseFamily::Cache.index()];
+    let meta = StaticSortedFileMetaData {
+      sequence_number: file.sequence_number,
+      block_count: file.block_count,
+    };
+    match StaticSortedFileIter::open(path, meta, config.compression, config.key_hash) {
+      Ok(entries) => Either::Left(entries),
+      Err(error) => Either::Right(std::iter::once(Err(error))),
+    }
+  }
+
+  /// Merge SSTs in disjoint hash ranges, keeping one candidate per file.
+  pub fn iter<F: Fn(u64) -> bool + Clone>(
+    &self,
+    shard: u32,
+    matches: F,
+  ) -> impl Iterator<Item = Result<CacheKey>> + use<F> {
+    // meta_info is newest first. Reverse entries within each meta to match lookup order.
+    let streams = self
+      .metas
+      .iter()
+      .flat_map(|meta| meta.entries.iter().rev())
+      .filter(|file| self.bits.shard_of(file.min_hash) == shard)
+      .map(|file| {
+        let entries = self.open_sst(file);
+        let matches = matches.clone();
+        entries.filter_ok(move |entry| matches(entry.key_hash()))
+      });
+
+    // SingleValue SSTs have unique keys. Across SSTs, the lowest file
+    // index wins, including when the newest entry is a tombstone.
+    let entries = match streams.exactly_one() {
+      Ok(single) => Either::Left(single),
+      Err(streams) => Either::Right(
+        streams
+          .enumerate()
+          .map(|(order, entries)| entries.map(move |entry| (order, entry)))
+          .kmerge_by(|(i, a), (j, b)| (sst_key(a), i) < (sst_key(b), j))
+          .map(|(_, entry)| entry)
+          .dedup_by(|a, b| a.is_ok() && sst_key(a) == sst_key(b)),
+      ),
+    };
+    entries
+      .filter_ok(|entry| !matches!(entry.value(), EntryValue::KeyDeleted))
+      .map(|result| {
+        let entry = result?;
+        std::str::from_utf8(entry.key_bytes())
+          .map(CacheKey::new)
+          .map_err(|e| rspack_error::error!("Invalid cache key in SST: {e}"))
+      })
+  }
+}
+
+// Match the SST sort order. Errors sort first so the scan can fail immediately.
+fn sst_key(entry: &SstEntryResult) -> Option<(u64, &[u8])> {
+  let entry = entry.as_ref().ok()?;
+  Some((entry.key_hash(), entry.key_bytes()))
 }
 
 fn compact_config(mode: CompactionMode) -> CompactConfig {
