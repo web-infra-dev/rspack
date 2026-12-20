@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
   FsEventKind,
+  link_resolver::LinkResolver,
   paths::{normalize_dir_path, os_dir_path},
   scan::ScanMode,
 };
@@ -105,7 +106,7 @@ impl WatcherEngine {
       let Some((path, kind)) = self.injected.pop_front() else {
         break;
       };
-      if self.ignored.is_none() {
+      if !self.follow_symlinks && self.ignored.is_none() {
         self.inject_path_event(&path, kind, true, false);
         continue;
       }
@@ -113,13 +114,40 @@ impl WatcherEngine {
       let path_arg = path.clone();
       let tx = self.engine_tx.clone();
       let ignored = Arc::clone(&self.ignored);
+      let follow_symlinks = self.follow_symlinks;
       tokio::spawn(async move {
-        let is_ignored = !ignored.is_none() && ignored.is_ignored(path_arg.as_str()).await;
+        if !ignored.is_none() && ignored.is_ignored(path_arg.as_str()).await {
+          tx.send(EngineMsg::InjectedResolved {
+            path,
+            physical: None,
+            kind,
+            ignored: true,
+          });
+          return;
+        }
+        let physical = if follow_symlinks {
+          let resolved = tokio::task::spawn_blocking(move || {
+            let resolved = LinkResolver::default().resolve(&path_arg);
+            (resolved[0] != path_arg).then(|| resolved[0].clone())
+          })
+          .await
+          .unwrap_or(None);
+          match resolved {
+            Some(real_path)
+              if !(!ignored.is_none() && ignored.is_ignored(real_path.as_str()).await) =>
+            {
+              Some(real_path)
+            }
+            _ => None,
+          }
+        } else {
+          None
+        };
         tx.send(EngineMsg::InjectedResolved {
           path,
-          physical: None,
+          physical,
           kind,
-          ignored: is_ignored,
+          ignored: false,
         });
       });
       break;

@@ -9,6 +9,7 @@ pub(crate) mod engine_effects;
 pub(crate) mod event_source;
 pub(crate) mod injected;
 pub(crate) mod messages;
+pub(crate) mod rebind;
 pub(crate) mod scan_fs;
 pub(crate) mod scan_pipeline;
 pub(crate) mod scan_scheduler;

@@ -2,15 +2,15 @@ use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 
 use super::{
-  dir_node::{ChildDirState, DirNode},
+  dir_node::{ChildDirState, DirNode, FileLinkTarget},
   engine::WatcherEngine,
   messages::EngineMsg,
-  types::{ChangeKind, DirEffect, DirEvent, DirId, SubConsumer, SubId},
+  types::{ChangeKind, DirEffect, DirEvent, DirId, FileLink, SubConsumer, SubId},
 };
 use crate::{
   paths::{normalize_dir_path, os_dir_path},
   scan::ScanMode,
-  time::probe_directory,
+  time::{FileRecord, probe_directory},
 };
 
 pub(super) fn is_path_missing_error(err: &std::io::Error) -> bool {
@@ -215,11 +215,14 @@ impl WatcherEngine {
     self.schedule_scan(dir_id, ScanMode::Incremental);
     self.dispatch_queue.push_back(DirEvent::DirChanged {
       dir: dir_id,
-      item: path,
+      item: path.clone(),
       safe_time: mtime.max(current_time()),
       initial: false,
       kind: ChangeKind::AddDir,
     });
+    if self.follow_symlinks {
+      self.rebind_affected_logicals(&path);
+    }
   }
 
   pub(crate) fn apply_effects(&mut self, effects: Vec<DirEffect>) {
@@ -247,14 +250,19 @@ impl WatcherEngine {
         } => {
           self.attach_nested_child(parent, entry_path, target_dir, real_path, appeared);
         }
+        DirEffect::UpdateSymlinkFileTarget {
+          link_dir,
+          link_path,
+          next,
+        } => {
+          self.update_symlink_file_target(link_dir, link_path, next);
+        }
         DirEffect::CloseSub(sub) => close_stack.push(sub),
         DirEffect::EnterAbsentState { dir, gone } => self.enter_absent_state(dir, gone),
         DirEffect::RecoverDirectory { dir, mtime } => self.recover_directory(dir, mtime),
         DirEffect::SweepMissingAncestors { start } => self.sweep_missing_ancestors(&start),
-        // Symlink file targets and symlink scopes land in Milestone 2 (PR 6 / PR 7).
-        DirEffect::UpdateSymlinkFileTarget { .. }
-        | DirEffect::ReleaseSymlinkScopeTarget { .. }
-        | DirEffect::ForgetWaitingSymlink { .. } => {}
+        // Symlink scopes land in Milestone 2 (PR 7).
+        DirEffect::ReleaseSymlinkScopeTarget { .. } | DirEffect::ForgetWaitingSymlink { .. } => {}
       }
     }
   }
@@ -356,5 +364,54 @@ impl WatcherEngine {
     {
       self.recover_directory(child_dir, current_time());
     }
+  }
+
+  fn update_symlink_file_target(
+    &mut self,
+    link_dir: DirId,
+    link_path: InternedPath,
+    next: Option<FileLink>,
+  ) {
+    let next_target = match next {
+      None => None,
+      Some(FileLink::Ignored(p)) => Some(FileLinkTarget::Ignored(p)),
+      Some(FileLink::Resolved(real_path)) => {
+        let already_same = self
+          .dirs
+          .get(link_dir)
+          .and_then(|d| d.symlink_file_targets.get(&link_path))
+          .is_some_and(|b| b.target.watched_path() == Some(&real_path));
+        if already_same {
+          if let Some(d) = self.dirs.get_mut(link_dir)
+            && let Some(binding) = d.symlink_file_targets.get_mut(&link_path)
+            && std::mem::take(&mut binding.target_missing)
+          {
+            d.clear_file(&link_path, FileRecord::clear_present);
+          }
+          return;
+        }
+        let Some(target_owner) = DirNode::owner_path(&real_path) else {
+          return;
+        };
+        let sub = self.watch_entry(
+          &target_owner,
+          real_path.clone(),
+          current_time(),
+          SubConsumer::SymlinkFileTarget {
+            link_dir,
+            link_path: link_path.clone(),
+          },
+        );
+        Some(FileLinkTarget::Watched { real_path, sub })
+      }
+    };
+
+    let mut effects = Vec::new();
+    if let Some(dw) = self.dirs.get_mut(link_dir) {
+      dw.update_symlink_file_binding(&link_path, next_target, &mut effects);
+    } else if let Some(FileLinkTarget::Watched { sub, .. }) = next_target {
+      effects.push(DirEffect::CloseSub(sub));
+    }
+    self.apply_effects(effects);
   }
 }

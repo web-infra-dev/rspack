@@ -11,6 +11,7 @@ use super::{
   dir_node::DirNode,
   engine::{ActiveWatchBatch, WatcherEngine},
   messages::{EngineMsg, ResolvedWatchItem},
+  rebind::{LinkTargetState, build_resolved_targets_sync, resolve_with_link_state},
   types::{
     ChangeKind, DirId, ExternalEntryKind, LogicalKind, LogicalSub, ResolvedTargets, SubConsumer,
     SubTarget,
@@ -18,6 +19,7 @@ use super::{
 };
 use crate::{
   IgnoredMatcher, ResolvedEvents,
+  link_resolver::LinkResolver,
   paths::{LogicalPath, normalize_dir_path, os_dir_path},
   time::probe_directory,
 };
@@ -35,21 +37,25 @@ pub(crate) fn absolutize(base_dir: &mut Option<PathBuf>, path: InternedPath) -> 
 pub(crate) async fn resolve_item_targets(
   kind: LogicalKind,
   logical: &LogicalPath,
-  _follow_symlinks: bool,
+  follow_symlinks: bool,
   ignored: &IgnoredMatcher,
 ) -> Option<ResolvedTargets> {
   if !ignored.is_none() && ignored.is_ignored(logical.as_str()).await {
     return None;
   }
-  let target = if kind == LogicalKind::Directory {
-    logical.normalized_dir()
-  } else {
-    logical.as_interned().clone()
-  };
-  Some(ResolvedTargets {
-    target: Some(target),
-    hops: Vec::new(),
-  })
+  if !follow_symlinks {
+    let target = if kind == LogicalKind::Directory {
+      logical.normalized_dir()
+    } else {
+      logical.as_interned().clone()
+    };
+    return Some(ResolvedTargets {
+      target: Some(target),
+      hops: Vec::new(),
+    });
+  }
+  let is_dir = kind == LogicalKind::Directory;
+  Some(resolve_with_link_state(logical.clone(), is_dir, ignored).await)
 }
 
 impl WatcherEngine {
@@ -99,7 +105,11 @@ impl WatcherEngine {
       .into_iter()
       .map(|p| absolutize(&mut base_dir, p))
       .collect();
-    let pure_removal = add_files.is_empty() && add_dirs.is_empty() && add_missing.is_empty();
+    let retained_rebinds = self.collect_retained_symlink_rebinds();
+    let pure_removal = add_files.is_empty()
+      && add_dirs.is_empty()
+      && add_missing.is_empty()
+      && retained_rebinds.is_empty();
     let demote_ignore_candidates = if self.ignored.is_async() {
       self.collect_demote_ignore_candidates(&deferred_close, &add_dirs, &add_missing)
     } else {
@@ -109,19 +119,30 @@ impl WatcherEngine {
     if !self.ignored.is_async() || (pure_removal && demote_ignore_candidates.is_empty()) {
       self.begin_batch_scan_coalescing();
       self.recover_absent_readable_dirs();
+      let mut resolver = self.follow_symlinks.then(LinkResolver::default);
       for logical in add_files {
-        if let Some(resolved) = self.resolve_sync(LogicalKind::File, &logical) {
+        if let Some(resolved) = self.resolve_sync(LogicalKind::File, &logical, resolver.as_mut()) {
           self.attach_resolved_item(LogicalKind::File, logical, resolved, start_ms, false);
         }
       }
       for logical in add_dirs {
-        if let Some(resolved) = self.resolve_sync(LogicalKind::Directory, &logical) {
+        if let Some(resolved) =
+          self.resolve_sync(LogicalKind::Directory, &logical, resolver.as_mut())
+        {
           self.attach_resolved_item(LogicalKind::Directory, logical, resolved, start_ms, false);
         }
       }
       for logical in add_missing {
-        if let Some(resolved) = self.resolve_sync(LogicalKind::Missing, &logical) {
+        if let Some(resolved) = self.resolve_sync(LogicalKind::Missing, &logical, resolver.as_mut())
+        {
           self.attach_resolved_item(LogicalKind::Missing, logical, resolved, start_ms, false);
+        }
+      }
+      for (kind, logical) in retained_rebinds {
+        if let Some(resolved) = self.resolve_sync(kind, &logical, resolver.as_mut())
+          && let Some(existing) = self.logical_map(kind).get(&logical).cloned()
+        {
+          self.apply_rebind_resolved(kind, logical, existing, resolved, false);
         }
       }
       self.suppress_masked_attach_removals();
@@ -134,6 +155,13 @@ impl WatcherEngine {
 
     self.begin_batch_scan_coalescing();
     self.recover_absent_readable_dirs();
+    let async_rebinds: Vec<(LogicalKind, LogicalPath, u64)> = retained_rebinds
+      .into_iter()
+      .filter_map(|(kind, logical)| {
+        let seq = self.bump_rebind_seq(kind, &logical)?;
+        Some((kind, logical, seq))
+      })
+      .collect();
     let batch_id = self.next_batch_id;
     self.next_batch_id += 1;
     self.active_watch_batch = Some(ActiveWatchBatch {
@@ -170,6 +198,17 @@ impl WatcherEngine {
       stream_kind(LogicalKind::File, add_files).await;
       stream_kind(LogicalKind::Directory, add_dirs).await;
       stream_kind(LogicalKind::Missing, add_missing).await;
+      for (kind, logical, seq) in async_rebinds {
+        let resolved =
+          resolve_with_link_state(logical.clone(), kind == LogicalKind::Directory, &ignored).await;
+        tx.send(EngineMsg::LogicalRebindDone {
+          kind,
+          logical,
+          seq,
+          resolved,
+          notify_on_change: false,
+        });
+      }
       let mut ignored_demote_paths = InternedPathSet::default();
       for path in demote_ignore_candidates {
         if ignored.is_ignored(path.as_str()).await {
@@ -258,19 +297,40 @@ impl WatcherEngine {
     }
   }
 
-  fn resolve_sync(&self, kind: LogicalKind, logical: &LogicalPath) -> Option<ResolvedTargets> {
+  fn resolve_sync(
+    &self,
+    kind: LogicalKind,
+    logical: &LogicalPath,
+    resolver: Option<&mut LinkResolver>,
+  ) -> Option<ResolvedTargets> {
     if self.ignored.is_ignored_sync(logical.as_str()) == Some(true) {
       return None;
     }
-    let target = if kind == LogicalKind::Directory {
-      logical.normalized_dir()
-    } else {
-      logical.as_interned().clone()
+    let Some(resolver) = resolver else {
+      let target = if kind == LogicalKind::Directory {
+        logical.normalized_dir()
+      } else {
+        logical.as_interned().clone()
+      };
+      return Some(ResolvedTargets {
+        target: Some(target),
+        hops: Vec::new(),
+      });
     };
-    Some(ResolvedTargets {
-      target: Some(target),
-      hops: Vec::new(),
-    })
+
+    let is_dir = kind == LogicalKind::Directory;
+    let resolved = resolver.resolve(logical.as_interned());
+    let unreachable = matches!(
+      LinkTargetState::classify(logical, &resolved, is_dir),
+      Some(LinkTargetState::Unreachable)
+    );
+    Some(build_resolved_targets_sync(
+      logical,
+      is_dir,
+      &resolved,
+      unreachable,
+      |p| self.ignored.is_ignored_sync(p) == Some(true),
+    ))
   }
 
   pub(crate) fn attach_resolved_item(

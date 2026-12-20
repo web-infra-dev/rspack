@@ -1,11 +1,11 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::SystemTime};
 
 use rspack_paths::{InternedPath, InternedPathMap};
 use rspack_util::{fx_hash::FxHashSet, time::current_time};
 
 use super::{
   engine::WatcherEngine,
-  types::{ChangeKind, DirEvent, DirId, ExternalEntryKind, SubConsumer},
+  types::{ChangeKind, DirEvent, DirId, ExternalEntryKind, LogicalKind, SubConsumer},
 };
 use crate::{
   EventBatch, FsEvent, FsEventKind, ResolvedEvents,
@@ -90,6 +90,8 @@ impl WatcherEngine {
     let mut prop_queue = VecDeque::<(DirId, InternedPath, bool)>::new();
     let mut prop_visited = FxHashSet::<(DirId, bool)>::default();
     let mut back_on_disk = Vec::<(DirId, InternedPath)>::new();
+    let mut pending_rebinds = Vec::<(LogicalKind, LogicalPath)>::new();
+    let mut pending_affected_paths = Vec::<InternedPath>::new();
     let mut pending_missing_dirs = Vec::<(LogicalPath, InternedPath)>::new();
     let mut pending_close_subs = Vec::new();
 
@@ -181,7 +183,7 @@ impl WatcherEngine {
           raw_mtime,
           initial,
           kind,
-          ..
+          is_symlink,
         } => {
           let Some(sub_ids) = self
             .dirs
@@ -211,8 +213,19 @@ impl WatcherEngine {
                 {
                   pending_missing_dirs.push((logical.clone(), normalize_dir_path(&entry)));
                 }
+                if self.follow_symlinks
+                  && is_symlink
+                  && matches!(ek, ExternalEntryKind::File | ExternalEntryKind::Missing)
+                {
+                  self.collect_file_or_missing_rebind(&logical, &mut pending_rebinds);
+                }
                 let fs_kind =
                   if matches!(ek, ExternalEntryKind::FileHop | ExternalEntryKind::DirHop) {
+                    if ek == ExternalEntryKind::DirHop {
+                      pending_rebinds.push((LogicalKind::Directory, logical.clone()));
+                    } else {
+                      self.collect_file_or_missing_rebind(&logical, &mut pending_rebinds);
+                    }
                     FsEventKind::Change
                   } else {
                     change_to_fs_kind(kind, initial)
@@ -232,13 +245,22 @@ impl WatcherEngine {
                 dependencies.push(p, fs_kind);
               }
               SubConsumer::ParentGuard { child_dir } => {
+                if self.follow_symlinks {
+                  pending_affected_paths.push(entry.clone());
+                }
                 if !self.dirs.get(child_dir).is_some_and(|dw| dw.unreadable) {
                   self.recover_directory(child_dir, mtime);
                 }
               }
-              // Symlink target forwarding lands in Milestone 2 (PR 6).
-              SubConsumer::SymlinkFileTarget { .. }
-              | SubConsumer::ExternalDir { .. }
+              SubConsumer::SymlinkFileTarget {
+                link_dir,
+                link_path,
+              } => {
+                if !initial {
+                  self.forward_symlink_target_event(link_dir, &link_path, raw_mtime);
+                }
+              }
+              SubConsumer::ExternalDir { .. }
               | SubConsumer::MissingDir { .. }
               | SubConsumer::NestedChild { .. } => {}
             }
@@ -273,11 +295,19 @@ impl WatcherEngine {
                 {
                   pending_close_subs.push(sub);
                 }
+                if ek == ExternalEntryKind::DirHop {
+                  pending_rebinds.push((LogicalKind::Directory, logical.clone()));
+                } else if ek == ExternalEntryKind::FileHop {
+                  self.collect_file_or_missing_rebind(&logical, &mut pending_rebinds);
+                }
                 let p = logical.into_interned();
                 dependencies.push(p.clone(), FsEventKind::Remove);
                 raw.push(p, FsEventKind::Remove);
               }
               SubConsumer::ParentGuard { child_dir } => {
+                if self.follow_symlinks {
+                  pending_affected_paths.push(entry.clone());
+                }
                 let mut events = Vec::new();
                 let mut effects = Vec::new();
                 if let Some(child_dw) = self.dirs.get_mut(child_dir) {
@@ -286,9 +316,13 @@ impl WatcherEngine {
                 self.dispatch_queue.extend(events);
                 self.apply_effects(effects);
               }
-              // Symlink target forwarding lands in Milestone 2 (PR 6).
-              SubConsumer::SymlinkFileTarget { .. }
-              | SubConsumer::ExternalDir { .. }
+              SubConsumer::SymlinkFileTarget {
+                link_dir,
+                link_path,
+              } => {
+                self.forward_symlink_target_event(link_dir, &link_path, None);
+              }
+              SubConsumer::ExternalDir { .. }
               | SubConsumer::MissingDir { .. }
               | SubConsumer::NestedChild { .. } => {}
             }
@@ -566,6 +600,14 @@ impl WatcherEngine {
       }
     }
 
+    for (kind, logical) in pending_rebinds {
+      self.spawn_logical_rebind(kind, logical);
+    }
+
+    for changed_path in pending_affected_paths {
+      self.rebind_affected_logicals(&changed_path);
+    }
+
     let deps = dependencies.into_vec();
     let raw_events = raw.into_vec();
     let recovered_events = recovered.into_vec();
@@ -582,6 +624,32 @@ impl WatcherEngine {
         recovered: recovered_events,
         context_removal,
       })
+    }
+  }
+
+  fn forward_symlink_target_event(
+    &mut self,
+    link_dir: DirId,
+    link_path: &InternedPath,
+    mtime: Option<SystemTime>,
+  ) {
+    let mut events = Vec::new();
+    if let Some(dw) = self.dirs.get_mut(link_dir) {
+      dw.apply_symlink_target_event(link_path, mtime, &mut events);
+    }
+    self.dispatch_queue.extend(events);
+  }
+
+  fn collect_file_or_missing_rebind(
+    &self,
+    logical: &LogicalPath,
+    out: &mut Vec<(LogicalKind, LogicalPath)>,
+  ) {
+    if self.logical_files.contains_key(logical) {
+      out.push((LogicalKind::File, logical.clone()));
+    }
+    if self.logical_missing.contains_key(logical) {
+      out.push((LogicalKind::Missing, logical.clone()));
     }
   }
 }

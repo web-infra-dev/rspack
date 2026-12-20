@@ -248,8 +248,22 @@ pub(crate) fn handle_runtime_msg(
         }
       }
     }
-    // Logical rebinding lands in Milestone 2 (PR 6); polling lands in Milestone 3 (PR 9).
-    EngineMsg::LogicalRebindDone { .. } | EngineMsg::PollTick { .. } => {}
+    EngineMsg::LogicalRebindDone {
+      kind,
+      logical,
+      seq,
+      resolved,
+      notify_on_change,
+    } => {
+      if !engine.closed {
+        engine.rebind_logical(kind, logical, seq, resolved, notify_on_change);
+        if let Err(errs) = engine.event_source.flush_plan() {
+          report_external_watch_errors(engine, errs, on_error);
+        }
+      }
+    }
+    // Polling lands in Milestone 3 (PR 9).
+    EngineMsg::PollTick { .. } => {}
     #[cfg(feature = "testing")]
     EngineMsg::Inspect(inspector) => inspector(engine),
     #[cfg(feature = "testing")]
@@ -677,10 +691,7 @@ async fn commit_watch_batch(
   if let Err(errs) = engine.event_source.flush_plan()
     && let Some(err) = first_external_watch_error(engine, errs)
   {
-    engine.deferred_batch_scans = None;
     aggregate_handler.on_error(err);
-    engine.flush_waiting_watch_dones();
-    return;
   }
   executor
     .wait_for_execute(aggregate_handler, event_handler)
