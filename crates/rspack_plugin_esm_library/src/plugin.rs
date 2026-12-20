@@ -448,7 +448,7 @@ async fn after_code_generation(
 #[plugin_hook(CompilationAdditionalModuleRuntimeRequirements for EsmLibraryPlugin)]
 async fn additional_module_runtime_requirements(
   &self,
-  _compilation: &Compilation,
+  compilation: &Compilation,
   module_identifier: &ModuleIdentifier,
   runtime_requirements: &mut RuntimeGlobals,
 ) -> Result<()> {
@@ -459,7 +459,10 @@ async fn additional_module_runtime_requirements(
 
   runtime_requirements.extend(*info.get_runtime_requirements());
 
-  if info.get_interop_default_access_used() {
+  if info.get_interop_default_access_used()
+    && !matches!(info, ModuleInfo::Concatenated(info)
+      if EsmLibraryPlugin::selected_external(info, compilation.get_module_graph()).is_some())
+  {
     runtime_requirements.insert(RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
   }
 
