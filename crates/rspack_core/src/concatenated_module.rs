@@ -196,7 +196,7 @@ pub struct ConcatenatedModuleInfo {
   pub source: Option<ReplaceSource>,
   pub internal_names: AtomMap<Atom>,
   pub export_map: Option<AtomMap<Atom>>,
-  pub raw_export_map: Option<HashMap<Atom, String>>,
+  pub raw_export_map: Option<AtomMap<Atom>>,
   pub import_map: ConcatenatedImportMap,
   pub namespace_object_name: Option<Atom>,
   pub interop_namespace_object_used: bool,
