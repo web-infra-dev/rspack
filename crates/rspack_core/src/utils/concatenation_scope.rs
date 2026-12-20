@@ -6,7 +6,7 @@ use rspack_cacheable::{
   with::{AsCacheable, AsMap, AsOption, AsPreset, AsVec},
 };
 use rspack_collections::IdentifierIndexMap;
-use rspack_intern::Atom;
+use rspack_intern::{Atom, AtomMap};
 use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify_str_array};
 use rustc_hash::FxHashMap as HashMap;
 
@@ -53,8 +53,8 @@ pub struct ModuleReferenceOptions {
 pub struct CodeGenerationDataConcatenationScopeOutput {
   #[cacheable(with=AsOption<AsPreset>)]
   namespace_export_symbol: Option<Atom>,
-  #[cacheable(with=AsOption<AsMap<AsPreset, AsCacheable>>)]
-  export_map: Option<HashMap<Atom, String>>,
+  #[cacheable(with=AsOption<AsMap<AsPreset, AsPreset>>)]
+  export_map: Option<AtomMap<Atom>>,
   #[cacheable(with=AsOption<AsMap<AsPreset, AsCacheable>>)]
   raw_export_map: Option<HashMap<Atom, String>>,
   #[cacheable(with=AsOption<AsMap<AsCacheable, AsCacheable>>)]
@@ -136,7 +136,7 @@ impl ConcatenationScope {
   /**
   export { symbol as export_name }
   */
-  pub fn register_export(&mut self, export_name: Atom, symbol: String) {
+  pub fn register_export(&mut self, export_name: Atom, symbol: Atom) {
     let export_map = self.current_module.export_map.get_or_insert_default();
     export_map.insert(export_name, symbol);
   }
@@ -272,7 +272,14 @@ impl ConcatenationScope {
     let ids = if export_data == "ns" {
       vec![]
     } else {
-      serde_json::from_slice(&hex::decode(export_data).ok()?).ok()?
+      // Most export paths are short, so decode them on the stack to avoid a temporary allocation.
+      let mut buffer = [0; 64];
+      if let Some(bytes) = buffer.get_mut(..export_data.len() / 2) {
+        hex::decode_to_slice(export_data, bytes).ok()?;
+        serde_json::from_slice(bytes).ok()?
+      } else {
+        serde_json::from_slice(&hex::decode(export_data).ok()?).ok()?
+      }
     };
 
     let call = if let Some(stripped) = flags.strip_prefix("_call") {

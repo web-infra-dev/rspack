@@ -1959,8 +1959,7 @@ var {} = {{}};
         .as_ref()
         .and_then(|map| map.get(&export_name[0]))
     {
-      let direct_export = Atom::new(direct_export.clone());
-      return info.get_internal_name(&direct_export).cloned();
+      return info.get_internal_name(direct_export).cloned();
     }
 
     let target = find_target(
@@ -3264,7 +3263,7 @@ var {} = {{}};
           Some(Ref::Symbol(SymbolRef::new(
             info_id,
             symbol.clone(),
-            used_name[1..].to_vec(),
+            &used_name[1..],
             Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )))
         }
@@ -3279,7 +3278,7 @@ var {} = {{}};
         Some(Ref::Symbol(SymbolRef::new(
           info_id,
           name.clone(),
-          export_name[1..].to_vec(),
+          &export_name[1..],
           Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
         )))
       }

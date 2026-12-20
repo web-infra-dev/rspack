@@ -3,6 +3,7 @@ use std::sync::Arc;
 use rspack_collections::IdentifierDashSet;
 use rspack_error::Diagnostic;
 use rspack_sources::BoxSource;
+use smallvec::SmallVec;
 
 use super::{TaskContext, add::ModuleBuild, build::BuildTask};
 use crate::{
@@ -73,13 +74,11 @@ impl Task<TaskContext> for FactorizeTask {
 
     let (outcome, build_task) =
       FactorizationOutcome::plan_build(module, &create_data, self.fresh_graph_scheduler.as_deref());
+    let mut related_dep_ids = SmallVec::with_capacity(create_data.dependencies.len());
+    related_dep_ids.extend(create_data.dependencies.iter().map(|dep| *dep.id()));
     let factorize_info = FactorizeInfo::new(
       create_data.diagnostics,
-      create_data
-        .dependencies
-        .iter()
-        .map(|dep| *dep.id())
-        .collect(),
+      related_dep_ids,
       create_data.file_dependencies,
       create_data.context_dependencies,
       create_data.missing_dependencies,

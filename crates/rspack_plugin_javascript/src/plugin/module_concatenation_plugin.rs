@@ -1707,8 +1707,8 @@ impl ModuleConcatenationPlugin {
       let root_module_id = config.root_module;
       add_concatenated_module(compilation, new_module, config);
 
-      for connection in outgoings {
-        copy_connection_tasks.push((connection, new_module_id));
+      if !outgoings.is_empty() {
+        copy_connection_tasks.push((new_module_id, outgoings));
       }
       for connection in &root_outgoings {
         set_original_mid_tasks.push((*connection, new_module_id));
@@ -1732,7 +1732,9 @@ impl ModuleConcatenationPlugin {
     // Copy after moving root connections so references to another concatenated
     // root already point to its replacement. Inner modules may occur in multiple
     // groups, so their original connections must remain available to every copy.
-    module_graph.batch_copy_connections(copy_connection_tasks);
+    for (new_module_id, connection_ids) in copy_connection_tasks {
+      module_graph.batch_copy_connections(new_module_id, connection_ids);
+    }
 
     Ok(())
   }
@@ -2051,36 +2053,24 @@ where
 {
   let mg = compilation.get_module_graph();
 
-  let connection_parts = modules_set
+  modules_set
     .par_iter()
-    .filter_map(|m| {
-      if m == root_module {
-        return None;
-      }
-      let old_mgm_connections = mg
-        .module_graph_module_by_identifier(m)
+    .filter(|m| *m != root_module)
+    .flat_map_iter(|m| {
+      let filter_connection = &filter_connection;
+      mg.module_graph_module_by_identifier(m)
         .expect("should have mgm")
-        .outgoing_connections();
-
-      let mut part = vec![];
-      for connection_id in old_mgm_connections {
-        let connection = mg
-          .connection_by_id(connection_id)
-          .expect("should have connection");
-        let dep = mg.dependency_by_id(&connection.dependency_id);
-        if filter_connection(m, connection, dep) {
-          part.push(*connection_id);
-        }
-      }
-      Some(part)
+        .outgoing_connections()
+        .iter()
+        .filter_map(move |connection_id| {
+          let connection = mg
+            .connection_by_id(connection_id)
+            .expect("should have connection");
+          let dep = mg.dependency_by_id(&connection.dependency_id);
+          filter_connection(m, connection, dep).then_some(*connection_id)
+        })
     })
-    .collect::<Vec<_>>();
-
-  let mut res = vec![];
-  for part in connection_parts {
-    res.extend(part);
-  }
-  res
+    .collect()
 }
 
 fn prepare_concatenated_root_module_connections<F>(

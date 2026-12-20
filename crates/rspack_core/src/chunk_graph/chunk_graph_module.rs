@@ -11,6 +11,7 @@ use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_util::ext::DynHash;
 use rustc_hash::{FxHashSet, FxHasher};
 use serde::{Serialize, Serializer};
+use smallvec::SmallVec;
 use ustr::Ustr;
 
 use crate::{
@@ -204,6 +205,7 @@ impl ChunkGraph {
       .get_mut(&module_identifier)
   }
 
+  #[inline]
   pub fn get_module_chunks(&self, module_identifier: ModuleIdentifier) -> &SsoHashSet<ChunkUkey> {
     let chunk_graph_module = self
       .chunk_graph_module_by_module_identifier
@@ -213,6 +215,7 @@ impl ChunkGraph {
   }
 
   /// Returns the number of chunks that the specified module is part of.
+  #[inline]
   pub fn get_number_of_module_chunks(&self, module_identifier: ModuleIdentifier) -> usize {
     self
       .get_chunk_graph_module(module_identifier)
@@ -352,15 +355,15 @@ impl ChunkGraph {
       .get_module_graph_hash_without_connections(module, compilation, runtime)
       .hash(&mut hasher);
 
-    let mut visited_modules = IdentifierSet::default();
-    visited_modules.insert(module.identifier());
+    // Keep all four inline slots available for distinct dependencies.
+    let root = module.identifier();
+    let mut visited_modules = SsoHashSet::default();
 
     let hash_modules = mg
-      .get_outgoing_deps_in_order(&module.identifier())
-      .filter_map(|c| {
-        let connection = mg.connection_by_dependency_id(c)?;
+      .get_ordered_outgoing_connections(&root)
+      .filter_map(|connection| {
         let module_identifier = connection.module_identifier();
-        if visited_modules.contains(module_identifier) {
+        if *module_identifier == root || visited_modules.contains(module_identifier) {
           return None;
         }
         let active_state = connection.active_state(
@@ -409,7 +412,7 @@ impl ChunkGraph {
         }
         Some(module_identifier)
       })
-      .collect::<Vec<_>>();
+      .collect::<SmallVec<[_; 4]>>();
 
     for module_identifier in hash_modules {
       let module = mg

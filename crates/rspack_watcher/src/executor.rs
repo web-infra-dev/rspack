@@ -230,7 +230,7 @@ impl Executor {
         let _ = exec_tx.send(ExecEvent::Close);
       };
 
-      tokio::spawn(future);
+      crate::spawn_boxed(Box::pin(future));
       self.start_waiting = true;
     }
 
@@ -313,7 +313,7 @@ fn create_execute_task(
       }
     }
   };
-  tokio::spawn(future)
+  crate::spawn_boxed(Box::pin(future))
 }
 
 fn create_execute_aggregate_task(
@@ -382,5 +382,5 @@ fn create_execute_aggregate_task(
     }
   };
 
-  tokio::spawn(future)
+  crate::spawn_boxed(Box::pin(future))
 }

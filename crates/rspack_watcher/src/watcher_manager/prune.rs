@@ -91,6 +91,7 @@ impl WatcherManager {
     });
     if detach_parent {
       self.absent_dws.remove(&dir);
+      self.unreadable_dws.remove(&dir);
       self.detach_parent_watch(&dir);
     }
   }
@@ -167,6 +168,7 @@ impl WatcherManager {
         return None;
       }
       self.absent_dws.remove(&norm);
+      self.unreadable_dws.remove(&norm);
       (dw.take_watching_parent(), dw.parent_context.is_some())
     };
     if detach_parent {
@@ -314,6 +316,7 @@ impl WatcherManager {
         let subdirs = dw.on_directory_removed();
         stack.extend(subdirs);
         dw.clear_parent_context();
+        self.unreadable_dws.remove(&dir);
         if dw.has_explicit_directory_sub() {
           self.absent_dws.insert(dir.clone());
           false

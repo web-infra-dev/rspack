@@ -44,18 +44,30 @@ impl JavascriptParser<'_> {
     if specifiers.is_empty() {
       return;
     }
-    let source_atom = Atom::from(source.as_ref());
+    let source_atom = self
+      .last_import_source
+      .take()
+      .unwrap_or_else(|| Atom::from(source.as_ref()));
     for specifier in ast.nodes(specifiers) {
       match ast.import_declaration_specifier_data(specifier) {
         ImportDeclarationSpecifierData::ImportSpecifier(named) => {
           let local = named.local(ast);
-          let identifier_name = Atom::from(ast.get_utf8(local.name(ast)));
-          let export_name = module_export_name_to_atom(ast, named.imported(ast));
+          let local_name = local.name(ast);
+          let identifier_name = Atom::from(ast.get_utf8(local_name));
+          let imported = named.imported(ast);
+          let export_name = if imported
+            .as_identifier_name(ast)
+            .is_some_and(|id| id.name(ast) == local_name)
+          {
+            &identifier_name
+          } else {
+            &module_export_name_to_atom(ast, imported)
+          };
           drive.import_specifier(
             self,
             declaration,
             &source_atom,
-            Some(&export_name),
+            Some(export_name),
             &identifier_name,
             local,
           );
