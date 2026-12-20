@@ -1300,26 +1300,25 @@ impl ModuleCodeTemplate {
   }
 
   pub fn module_id_expr(&self, request: &str, module_id: &ModuleId) -> String {
-    let id_len = module_id.as_str().len() + 2;
-    let mut expr = if self.uses_pathinfo() && !request.is_empty() {
-      const PREFIX: &[u8] = b"/*! ";
-      const SUFFIX: &[u8] = b" */ ";
+    if !self.uses_pathinfo() || request.is_empty() {
+      return module_id.to_json();
+    }
 
-      // Borrow plain requests. Let contextify handle loader chains and possible absolute paths.
-      let content = if request.starts_with('/') || request.contains(['!', ':', '\\']) {
-        Cow::Owned(contextify(self.compiler_options.context.as_path(), request))
-      } else {
-        Cow::Borrowed(request)
-      };
-      let escaped = escape_comment(&content);
-      let mut expr = Vec::with_capacity(PREFIX.len() + escaped.len() + SUFFIX.len() + id_len);
-      expr.extend_from_slice(PREFIX);
-      expr.extend_from_slice(escaped.as_bytes());
-      expr.extend_from_slice(SUFFIX);
-      expr
+    let id_len = module_id.as_str().len() + 2;
+    const PREFIX: &[u8] = b"/*! ";
+    const SUFFIX: &[u8] = b" */ ";
+
+    // Borrow plain requests. Let contextify handle loader chains and possible absolute paths.
+    let content = if request.starts_with('/') || request.contains(['!', ':', '\\']) {
+      Cow::Owned(contextify(self.compiler_options.context.as_path(), request))
     } else {
-      Vec::with_capacity(id_len)
+      Cow::Borrowed(request)
     };
+    let escaped = escape_comment(&content);
+    let mut expr = Vec::with_capacity(PREFIX.len() + escaped.len() + SUFFIX.len() + id_len);
+    expr.extend_from_slice(PREFIX);
+    expr.extend_from_slice(escaped.as_bytes());
+    expr.extend_from_slice(SUFFIX);
     simd_json::to_writer(&mut expr, module_id).expect("should serialize module id");
     String::from_utf8(expr).expect("module id expression should be valid UTF-8")
   }
