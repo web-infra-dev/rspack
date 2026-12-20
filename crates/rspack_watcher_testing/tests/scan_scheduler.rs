@@ -566,3 +566,241 @@ async fn unreadable_0o111_directory_rescans_existing_files_after_chmod_0o700() {
     pre.as_str()
   );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn independently_watched_unreadable_0o111_directory_recovers_after_chmod_0o700() {
+  use std::os::unix::fs::DirBuilderExt;
+
+  #[derive(Clone)]
+  struct TolerantRawCapture(mpsc::UnboundedSender<String>);
+
+  impl EventAggregateHandler for TolerantRawCapture {
+    fn on_event_handle(&self, _: FxHashSet<String>, _: FxHashSet<String>) {}
+
+    fn on_error(&self, _: rspack_error::Error) {}
+  }
+
+  impl EventHandler for TolerantRawCapture {
+    fn on_change(&self, path: String) -> rspack_error::Result<()> {
+      let _ = self.0.send(path);
+      Ok(())
+    }
+  }
+
+  async fn recv_path_until(rx: &mut mpsc::UnboundedReceiver<String>, target: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+      let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+      let next = tokio::time::timeout(remaining, rx.recv())
+        .await
+        .expect("timed out waiting for raw event")
+        .expect("raw watcher channel closed");
+      if next == target {
+        return;
+      }
+    }
+  }
+
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+
+  let probe = root.join("probe");
+  fs::DirBuilder::new()
+    .mode(0o111)
+    .create(&probe)
+    .expect("create probe dir");
+  let _restore_probe = RestorePermissionsOnDrop(probe.clone(), 0o700);
+  if fs::read_dir(&probe).is_ok() {
+    return;
+  }
+
+  let isolated_parent = root.join("isolated");
+  let dir = isolated_parent.join("generated");
+  let pre = dir.join("pre.js");
+  let after = dir.join("after.js");
+  let marker_dir = root.join("markers");
+  let marker = marker_dir.join("marker");
+
+  fs::create_dir_all(&dir).expect("create isolated generated dir");
+  fs::create_dir_all(&marker_dir).expect("create marker dir");
+  fs::write(&pre, "export default 'pre';").expect("write pre.js");
+  let _restore_dir = RestorePermissionsOnDrop(dir.clone(), 0o700);
+  fs::set_permissions(&dir, fs::Permissions::from_mode(0o111)).expect("chmod 0o111");
+  assert_eq!(
+    fs::read_dir(&dir).unwrap_err().kind(),
+    std::io::ErrorKind::PermissionDenied
+  );
+
+  let (tx, mut rx) = mpsc::unbounded_channel();
+  let capture = TolerantRawCapture(tx);
+  let watcher = FsWatcher::new(Default::default(), FsWatcherIgnored::None);
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::once(intern(&dir)), std::iter::empty()),
+      (std::iter::once(intern(&marker)), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(capture.clone()),
+      Box::new(capture),
+    )
+    .await;
+
+  let (files_before, _) = watcher.collect_time_info_entries();
+  assert!(
+    find_entry(&files_before, &pre).is_none(),
+    "pre.js should not be readable while directory is 0o111"
+  );
+
+  fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod 0o700");
+  recv_path_until(&mut rx, pre.as_str()).await;
+
+  fs::write(&after, "export default 'after';").expect("write after.js");
+  fs::write(&marker, "done").expect("write marker");
+
+  let mut saw_after = false;
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  loop {
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let next = tokio::time::timeout(remaining, rx.recv())
+      .await
+      .expect("timed out waiting for marker")
+      .expect("raw watcher channel closed");
+    if next == marker.as_str() {
+      break;
+    }
+    saw_after |= next == after.as_str();
+  }
+
+  let late_deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+  while let Ok(Some(next)) = tokio::time::timeout(
+    late_deadline.saturating_duration_since(tokio::time::Instant::now()),
+    rx.recv(),
+  )
+  .await
+  {
+    saw_after |= next == after.as_str();
+  }
+
+  let (files_after, _) = watcher.collect_time_info_entries();
+  watcher.close().await.expect("close watcher");
+
+  assert!(
+    saw_after,
+    "expected raw change event for {} after chmod 0o700",
+    after.as_str()
+  );
+  assert!(
+    matches!(
+      find_entry(&files_after, &pre),
+      Some(TimeInfoEntry::Entry { .. })
+    ),
+    "expected TimeInfoEntry for {} after chmod 0o700",
+    pre.as_str()
+  );
+  assert!(
+    matches!(
+      find_entry(&files_after, &after),
+      Some(TimeInfoEntry::Entry { .. })
+    ),
+    "expected TimeInfoEntry for {} after chmod 0o700",
+    after.as_str()
+  );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sweep_missing_ancestors_does_not_remove_permission_denied_sibling() {
+  use notify::{Event, EventKind, event::RemoveKind};
+  use rspack_watcher::{FsEventKind, testing::DirectoryAnalyzer};
+
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+
+  let probe_parent = root.join("probe_noexec");
+  let probe_child = probe_parent.join("child");
+  fs::create_dir_all(&probe_child).expect("create probe dirs");
+  let _restore_probe = RestorePermissionsOnDrop(probe_parent.clone(), 0o700);
+  fs::set_permissions(&probe_parent, fs::Permissions::from_mode(0o600)).expect("chmod 0o600");
+  if fs::metadata(&probe_child).is_ok() {
+    return;
+  }
+
+  let noexec = root.join("noexec");
+  let mid = noexec.join("mid");
+  let gone_leaf = mid.join("gone_leaf");
+  let sibling = mid.join("sibling");
+  let keep = sibling.join("keep.js");
+  fs::create_dir_all(&gone_leaf).expect("create gone_leaf");
+  fs::create_dir_all(&sibling).expect("create sibling");
+  fs::write(&keep, "export default 'keep';").expect("write keep.js");
+
+  let mut analyzer = DirectoryAnalyzer::default();
+  analyzer
+    .register_and_scan_context(intern(&gone_leaf), SystemTime::now())
+    .await
+    .expect("register gone_leaf");
+  analyzer
+    .register_and_scan_context(intern(&sibling), SystemTime::now())
+    .await
+    .expect("register sibling");
+
+  let (files_before, _) = analyzer.collect_time_info_entries();
+  assert!(
+    matches!(
+      find_entry(&files_before, &keep),
+      Some(TimeInfoEntry::Entry { .. })
+    ),
+    "expected TimeInfoEntry for {} before sweep",
+    keep.as_str()
+  );
+
+  fs::remove_dir(&gone_leaf).expect("remove gone_leaf");
+  let _restore_noexec = RestorePermissionsOnDrop(noexec.clone(), 0o700);
+  fs::set_permissions(&noexec, fs::Permissions::from_mode(0o600)).expect("chmod noexec 0o600");
+
+  analyzer.on_native_event(
+    Event::new(EventKind::Remove(RemoveKind::Folder))
+      .add_path(gone_leaf.as_std_path().to_path_buf()),
+  );
+  let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("timed out waiting for gone_leaf removal batch");
+
+  let sibling_p = intern(&sibling);
+  let keep_p = intern(&keep);
+  assert!(
+    !batch
+      .raw
+      .iter()
+      .any(|(path, kind)| (*path == sibling_p || *path == keep_p) && *kind == FsEventKind::Remove),
+    "unexpected raw removal for permission-denied sibling: {:?}",
+    batch.raw
+  );
+  assert!(
+    !batch
+      .dependencies
+      .iter()
+      .any(|(path, kind)| (*path == sibling_p || *path == keep_p) && *kind == FsEventKind::Remove),
+    "unexpected dependency removal for permission-denied sibling: {:?}",
+    batch.dependencies
+  );
+
+  let (files_after, _) = analyzer.collect_time_info_entries();
+  assert!(
+    matches!(
+      find_entry(&files_after, &keep),
+      Some(TimeInfoEntry::Entry { .. })
+    ),
+    "expected TimeInfoEntry for {} to remain after sweep",
+    keep.as_str()
+  );
+}

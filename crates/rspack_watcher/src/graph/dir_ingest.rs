@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
   paths::normalize_dir_path,
-  scan::ScanMode,
+  scan::state::ScanMode,
   time::{FileTime, ReportedBaseline, mtime_accuracy, mtime_to_millis},
 };
 

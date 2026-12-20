@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
   paths::normalize_dir_path,
-  scan::ScanMode,
+  scan::state::ScanMode,
   time::{
     FileRecord, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_safe_time, mtime_to_millis,
   },

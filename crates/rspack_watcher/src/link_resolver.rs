@@ -5,34 +5,7 @@ use rspack_paths::{
   Utf8Path as Path, Utf8PathBuf as PathBuf,
 };
 
-use crate::{
-  ignored::IgnoredMatcher,
-  paths::{normalize_dir_path, os_dir_path, owner_path},
-};
-
-#[derive(PartialEq, Eq)]
-pub(crate) enum FileLink {
-  Resolved(InternedPath),
-  // Keep the target identity for retargets without subscribing to it.
-  Ignored(InternedPath),
-}
-
-impl FileLink {
-  pub(crate) async fn apply_ignored(&mut self, ignored: &IgnoredMatcher) {
-    if let Self::Resolved(target) = self
-      && ignored.is_ignored(target.as_str()).await
-    {
-      *self = Self::Ignored(target.clone());
-    }
-  }
-
-  pub(crate) fn watched_target(&self) -> Option<&InternedPath> {
-    match self {
-      Self::Resolved(path) => Some(path),
-      Self::Ignored(_) => None,
-    }
-  }
-}
+use crate::paths::{normalize_dir_path, os_dir_path};
 
 /// Resolves logical paths through symlinks into `[real_target, ...hops]`,
 /// matching Watchpack's `LinkResolver` with cycle protection and per-`watch()` caching.
@@ -66,10 +39,11 @@ impl LinkResolver {
   }
 
   fn resolve_uncached(&mut self, norm: &InternedPath) -> Arc<[InternedPath]> {
-    let Some(parent_path) = owner_path(norm) else {
+    let Some(parent) = norm.parent() else {
       return Arc::from([norm.clone()]);
     };
 
+    let parent_path = normalize_dir_path(&InternedPath::from(parent));
     let parent_resolved = self.resolve(&parent_path);
 
     let real_file = if parent_resolved[0] != parent_path {

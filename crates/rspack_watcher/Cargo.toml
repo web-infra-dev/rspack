@@ -7,12 +7,12 @@ repository        = "https://github.com/web-infra-dev/rspack"
 version.workspace = true
 
 [features]
-graph_engine = ["dep:slotmap", "dep:smallvec"]
+default      = ["graph_engine"]
+graph_engine = []
 testing      = []
 
 [dependencies]
 cow-utils    = { workspace = true }
-dashmap      = { workspace = true }
 futures      = { workspace = true }
 notify       = { workspace = true, features = ["macos_fsevent"] }
 regex        = { workspace = true }
@@ -20,8 +20,8 @@ rspack_error = { workspace = true }
 rspack_paths = { workspace = true }
 rspack_regex = { workspace = true }
 rspack_util  = { workspace = true }
-slotmap      = { workspace = true, optional = true }
-smallvec     = { workspace = true, optional = true }
+slotmap      = { workspace = true }
+smallvec     = { workspace = true }
 tokio        = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 tracing      = { workspace = true }
 

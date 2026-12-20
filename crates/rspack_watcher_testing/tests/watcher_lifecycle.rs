@@ -40,7 +40,7 @@ fn tracked_ignored(token: &Arc<()>) -> FsWatcherIgnored {
 }
 
 #[tokio::test]
-async fn closing_native_watchers_releases_ignored_callback() {
+async fn closing_native_and_poll_watchers_releases_ignored_callback() {
   let temp = tempfile::tempdir().expect("tempdir");
   let root = temp
     .path()
@@ -55,49 +55,51 @@ async fn closing_native_watchers_releases_ignored_callback() {
   let token = Arc::new(());
   assert_eq!(Arc::strong_count(&token), 1);
 
-  for _ in 0..5 {
-    let watcher = FsWatcher::new(
-      FsWatcherOptions {
-        follow_symlinks: true,
-        poll_interval: None,
-        aggregate_timeout: Some(25),
-      },
-      tracked_ignored(&token),
-    );
-    assert!(Arc::strong_count(&token) >= 2);
-    watcher
-      .watch(
-        (
-          vec![InternedPath::from(&file)].into_iter(),
-          std::iter::empty(),
-        ),
-        (
-          vec![InternedPath::from(&dir)].into_iter(),
-          std::iter::empty(),
-        ),
-        (std::iter::empty(), std::iter::empty()),
-        SystemTime::now(),
-        Box::new(ErrorCapture::default()),
-        Box::new(ErrorCapture::default()),
-      )
-      .await;
-    watcher.close().await.expect("close watcher");
-    assert_eq!(
-      Arc::strong_count(&token),
-      1,
-      "ignored callback leaked immediately after close()"
-    );
-    drop(watcher);
-    assert_eq!(
-      Arc::strong_count(&token),
-      1,
-      "ignored callback leaked after dropping closed watcher"
-    );
+  for poll_interval in [None, Some(50)] {
+    for _ in 0..5 {
+      let watcher = FsWatcher::new(
+        FsWatcherOptions {
+          follow_symlinks: true,
+          poll_interval,
+          aggregate_timeout: Some(25),
+        },
+        tracked_ignored(&token),
+      );
+      assert!(Arc::strong_count(&token) >= 2);
+      watcher
+        .watch(
+          (
+            vec![InternedPath::from(&file)].into_iter(),
+            std::iter::empty(),
+          ),
+          (
+            vec![InternedPath::from(&dir)].into_iter(),
+            std::iter::empty(),
+          ),
+          (std::iter::empty(), std::iter::empty()),
+          SystemTime::now(),
+          Box::new(ErrorCapture::default()),
+          Box::new(ErrorCapture::default()),
+        )
+        .await;
+      watcher.close().await.expect("close watcher");
+      assert_eq!(
+        Arc::strong_count(&token),
+        1,
+        "ignored callback leaked immediately after close() (poll_interval={poll_interval:?})"
+      );
+      drop(watcher);
+      assert_eq!(
+        Arc::strong_count(&token),
+        1,
+        "ignored callback leaked after dropping closed watcher (poll_interval={poll_interval:?})"
+      );
+    }
   }
 }
 
 #[tokio::test]
-async fn dropping_native_watchers_without_close_exits_actor_and_releases_ignored_callback() {
+async fn dropping_watchers_without_close_exits_actor_and_releases_ignored_callback() {
   let temp = tempfile::tempdir().expect("tempdir");
   let root = temp
     .path()
@@ -110,41 +112,43 @@ async fn dropping_native_watchers_without_close_exits_actor_and_releases_ignored
   fs::write(&file, "export default 1;").expect("write entry.js");
 
   let token = Arc::new(());
-  for follow_symlinks in [false, true] {
-    let watcher = FsWatcher::new(
-      FsWatcherOptions {
-        follow_symlinks,
-        poll_interval: None,
-        aggregate_timeout: Some(25),
-      },
-      tracked_ignored(&token),
-    );
-    watcher
-      .watch(
-        (
-          vec![InternedPath::from(&file)].into_iter(),
-          std::iter::empty(),
-        ),
-        (
-          vec![InternedPath::from(&dir)].into_iter(),
-          std::iter::empty(),
-        ),
-        (std::iter::empty(), std::iter::empty()),
-        SystemTime::now(),
-        Box::new(ErrorCapture::default()),
-        Box::new(ErrorCapture::default()),
-      )
-      .await;
-    drop(watcher);
-
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Arc::strong_count(&token) != 1 {
-      assert!(
-        Instant::now() < deadline,
-        "timed out waiting for dropped watcher to release ignored callback (follow_symlinks={follow_symlinks}), count={}",
-        Arc::strong_count(&token)
+  for poll_interval in [None, Some(50)] {
+    for follow_symlinks in [false, true] {
+      let watcher = FsWatcher::new(
+        FsWatcherOptions {
+          follow_symlinks,
+          poll_interval,
+          aggregate_timeout: Some(25),
+        },
+        tracked_ignored(&token),
       );
-      tokio::time::sleep(Duration::from_millis(10)).await;
+      watcher
+        .watch(
+          (
+            vec![InternedPath::from(&file)].into_iter(),
+            std::iter::empty(),
+          ),
+          (
+            vec![InternedPath::from(&dir)].into_iter(),
+            std::iter::empty(),
+          ),
+          (std::iter::empty(), std::iter::empty()),
+          SystemTime::now(),
+          Box::new(ErrorCapture::default()),
+          Box::new(ErrorCapture::default()),
+        )
+        .await;
+      drop(watcher);
+
+      let deadline = Instant::now() + Duration::from_secs(2);
+      while Arc::strong_count(&token) != 1 {
+        assert!(
+          Instant::now() < deadline,
+          "timed out waiting for dropped watcher to release ignored callback (poll_interval={poll_interval:?}, follow_symlinks={follow_symlinks}), count={}",
+          Arc::strong_count(&token)
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+      }
     }
   }
 }

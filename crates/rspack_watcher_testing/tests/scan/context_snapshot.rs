@@ -104,6 +104,7 @@ async fn collect_time_info_entries_follows_symlinked_directories_in_a_context() 
 
 #[cfg(unix)]
 #[tokio::test]
+#[ignore = "Aligned with watchpack: SymlinkScope only follows the owner link; projecting every alias explodes exponentially (O(2^k)) on multi-level symlink DAGs."]
 async fn collect_time_info_entries_reports_every_alias_of_a_symlinked_directory() {
   let (_temp, ctx) = fixture();
   link_outside(&ctx, &["a", "b"]);
@@ -112,6 +113,38 @@ async fn collect_time_info_entries_reports_every_alias_of_a_symlinked_directory(
   for name in ["a/deep", "b/deep"] {
     file_safe_time(&files, &ctx.join(name));
   }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn collect_time_info_entries_follows_only_owner_alias_for_multi_level_symlinks() {
+  let (_temp, ctx) = fixture();
+  let outside = ctx.parent().expect("fixture root").join("outside");
+  let deep = outside.join("deep");
+  write_with_mtime(&deep, "member", SystemTime::now());
+  fs::create_dir(ctx.join("sub")).expect("create sub");
+  let link_a = ctx.join("a");
+  let link_b = ctx.join("sub/b");
+  symlink(&outside, &link_a).expect("link a");
+  symlink(&outside, &link_b).expect("link sub/b");
+
+  let (files, directories) = scan_context(&ctx, Default::default(), true).await;
+  let a_deep = find_entry(&files, &link_a.join("deep")).is_some();
+  let b_deep = find_entry(&files, &link_b.join("deep")).is_some();
+  assert!(
+    a_deep ^ b_deep,
+    "exactly one symlink owner must expose deep: files={files:?}"
+  );
+  let owner_link = if a_deep { &link_a } else { &link_b };
+  assert!(matches!(
+    find_entry(&directories, owner_link),
+    Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
+  ));
+  assert_eq!(
+    find_entry(&files, &deep),
+    None,
+    "unwatched real target path must not leak outside symlink owner projection: files={files:?}"
+  );
 }
 
 #[cfg(unix)]

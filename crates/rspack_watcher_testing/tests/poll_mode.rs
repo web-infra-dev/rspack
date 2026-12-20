@@ -1,0 +1,385 @@
+use std::{
+  fs,
+  sync::{Arc, Mutex},
+  time::{Duration, SystemTime},
+};
+
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
+use rspack_util::fx_hash::FxHashSet;
+use rspack_watcher::{
+  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
+  TimeInfoEntries, TimeInfoEntry, testing::watcher_counts,
+};
+use tokio::sync::mpsc;
+
+#[derive(Clone, Default)]
+struct PollRecorder {
+  changed: Arc<Mutex<Vec<String>>>,
+  deleted: Arc<Mutex<Vec<String>>>,
+  raw_changed: Arc<Mutex<Vec<String>>>,
+  raw_removed: Arc<Mutex<Vec<String>>>,
+  notify_tx: Option<mpsc::UnboundedSender<()>>,
+}
+
+impl PollRecorder {
+  fn with_notifier() -> (Self, mpsc::UnboundedReceiver<()>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    (
+      Self {
+        changed: Arc::new(Mutex::new(Vec::new())),
+        deleted: Arc::new(Mutex::new(Vec::new())),
+        raw_changed: Arc::new(Mutex::new(Vec::new())),
+        raw_removed: Arc::new(Mutex::new(Vec::new())),
+        notify_tx: Some(tx),
+      },
+      rx,
+    )
+  }
+
+  fn clear(&self) {
+    self.changed.lock().expect("lock changed").clear();
+    self.deleted.lock().expect("lock deleted").clear();
+    self.raw_changed.lock().expect("lock raw_changed").clear();
+    self.raw_removed.lock().expect("lock raw_removed").clear();
+  }
+
+  fn contains(list: &Mutex<Vec<String>>, path: &Path) -> bool {
+    list
+      .lock()
+      .expect("lock events")
+      .iter()
+      .any(|item| Path::new(item) == path)
+  }
+
+  fn has_changed(&self, path: &Path) -> bool {
+    Self::contains(&self.changed, path)
+  }
+
+  fn has_deleted(&self, path: &Path) -> bool {
+    Self::contains(&self.deleted, path)
+  }
+
+  fn has_raw_changed(&self, path: &Path) -> bool {
+    Self::contains(&self.raw_changed, path)
+  }
+
+  fn has_raw_removed(&self, path: &Path) -> bool {
+    Self::contains(&self.raw_removed, path)
+  }
+}
+
+impl EventAggregateHandler for PollRecorder {
+  fn on_event_handle(&self, changed: FxHashSet<String>, deleted: FxHashSet<String>) {
+    self.changed.lock().expect("lock changed").extend(changed);
+    self.deleted.lock().expect("lock deleted").extend(deleted);
+    if let Some(tx) = &self.notify_tx {
+      let _ = tx.send(());
+    }
+  }
+}
+
+impl EventHandler for PollRecorder {
+  fn on_change(&self, changed_file: String) -> rspack_error::Result<()> {
+    self
+      .raw_changed
+      .lock()
+      .expect("lock raw_changed")
+      .push(changed_file);
+    if let Some(tx) = &self.notify_tx {
+      let _ = tx.send(());
+    }
+    Ok(())
+  }
+
+  fn on_delete(&self, file: String) -> rspack_error::Result<()> {
+    self
+      .raw_removed
+      .lock()
+      .expect("lock raw_removed")
+      .push(file);
+    if let Some(tx) = &self.notify_tx {
+      let _ = tx.send(());
+    }
+    Ok(())
+  }
+}
+
+fn empty_paths() -> std::vec::IntoIter<InternedPath> {
+  Vec::new().into_iter()
+}
+
+fn write_with_past_mtime(path: &Path, content: &str, age_secs: u64) {
+  fs::write(path, content).expect("write file");
+  let past = SystemTime::now() - Duration::from_secs(age_secs);
+  fs::OpenOptions::new()
+    .write(true)
+    .open(path)
+    .expect("open file")
+    .set_modified(past)
+    .expect("set mtime");
+}
+
+fn new_poll_watcher(
+  follow_symlinks: bool,
+) -> (FsWatcher, PollRecorder, mpsc::UnboundedReceiver<()>) {
+  let (events, rx) = PollRecorder::with_notifier();
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks,
+      poll_interval: Some(50),
+      aggregate_timeout: Some(30),
+    },
+    FsWatcherIgnored::None,
+  );
+  (watcher, events, rx)
+}
+
+async fn wait_until(rx: &mut mpsc::UnboundedReceiver<()>, mut cond: impl FnMut() -> bool) {
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  loop {
+    if cond() {
+      return;
+    }
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    assert!(!remaining.is_zero(), "timed out waiting for poll condition");
+    let _ = tokio::time::timeout(remaining.min(Duration::from_millis(50)), rx.recv()).await;
+  }
+}
+
+fn find_entry(entries: &TimeInfoEntries, path: &Path) -> Option<TimeInfoEntry> {
+  entries
+    .iter()
+    .find(|(name, _)| Path::new(name) == path)
+    .map(|(_, entry)| entry.clone())
+}
+
+#[tokio::test]
+async fn poll_detects_file_create_modify_and_remove() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let dir = root.join("src");
+  fs::create_dir(&dir).expect("create src");
+  let existing = dir.join("existing.js");
+  write_with_past_mtime(&existing, "v0", 5);
+
+  let (watcher, events, mut rx) = new_poll_watcher(false);
+  let dir_interned = InternedPath::from(&dir);
+  let existing_interned = InternedPath::from(&existing);
+  watcher
+    .watch(
+      (vec![existing_interned.clone()].into_iter(), empty_paths()),
+      (vec![dir_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(80)).await;
+  events.clear();
+  let created = dir.join("created.js");
+  write_with_past_mtime(&created, "new", 2);
+  wait_until(&mut rx, || {
+    events.has_changed(&dir) && events.has_raw_changed(&created)
+  })
+  .await;
+
+  tokio::time::sleep(Duration::from_millis(80)).await;
+  events.clear();
+  fs::write(&existing, "v1").expect("modify existing");
+  wait_until(&mut rx, || events.has_changed(&existing)).await;
+
+  tokio::time::sleep(Duration::from_millis(80)).await;
+  events.clear();
+  fs::remove_file(&existing).expect("remove existing");
+  wait_until(&mut rx, || {
+    events.has_deleted(&existing) && events.has_raw_removed(&existing)
+  })
+  .await;
+
+  watcher
+    .watch(
+      (empty_paths(), vec![existing_interned].into_iter()),
+      (empty_paths(), vec![dir_interned].into_iter()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
+
+#[tokio::test]
+async fn poll_recovers_absent_directory_and_nested_file() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let target = root.join("missing_dir/nested/app.js");
+  let target_interned = InternedPath::from(&target);
+
+  let (watcher, events, mut rx) = new_poll_watcher(false);
+  watcher
+    .watch(
+      (vec![target_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (vec![target_interned.clone()].into_iter(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(80)).await;
+  events.clear();
+  fs::create_dir_all(target.parent().expect("parent")).expect("create missing_dir/nested");
+  write_with_past_mtime(&target, "v1", 2);
+  wait_until(&mut rx, || events.has_changed(&target)).await;
+
+  tokio::time::sleep(Duration::from_millis(80)).await;
+  events.clear();
+  fs::write(&target, "v2").expect("edit recovered file");
+  wait_until(&mut rx, || events.has_changed(&target)).await;
+
+  watcher
+    .watch(
+      (empty_paths(), vec![target_interned.clone()].into_iter()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), vec![target_interned].into_iter()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
+
+#[tokio::test]
+async fn poll_detects_watched_directory_removal_and_recreation() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let watched_dir = root.join("watched_dir");
+  fs::create_dir(&watched_dir).expect("create watched_dir");
+  let sub_file = watched_dir.join("sub.js");
+  write_with_past_mtime(&sub_file, "v0", 5);
+
+  let (watcher, events, mut rx) = new_poll_watcher(false);
+  let dir_interned = InternedPath::from(&watched_dir);
+  watcher
+    .watch(
+      (empty_paths(), empty_paths()),
+      (vec![dir_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(80)).await;
+  fs::remove_dir_all(&watched_dir).expect("remove watched_dir");
+  wait_until(&mut rx, || {
+    let (_, dirs) = watcher.collect_time_info_entries();
+    find_entry(&dirs, &watched_dir) == Some(TimeInfoEntry::Null)
+  })
+  .await;
+
+  events.clear();
+  fs::create_dir(&watched_dir).expect("recreate watched_dir");
+  let new_file = watched_dir.join("new.js");
+  write_with_past_mtime(&new_file, "v1", 2);
+  wait_until(&mut rx, || {
+    events.has_changed(&watched_dir) && {
+      let (_, dirs) = watcher.collect_time_info_entries();
+      matches!(
+        find_entry(&dirs, &watched_dir),
+        Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
+      )
+    }
+  })
+  .await;
+
+  watcher
+    .watch(
+      (empty_paths(), empty_paths()),
+      (empty_paths(), vec![dir_interned].into_iter()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn poll_follows_symlinked_directory_and_file() {
+  use std::os::unix::fs::symlink;
+
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let real_dir = root.join("real_dir");
+  fs::create_dir(&real_dir).expect("create real_dir");
+  let real_file = real_dir.join("item.js");
+  write_with_past_mtime(&real_file, "v0", 5);
+
+  let link_dir = root.join("link_dir");
+  let link_file = root.join("link_file.js");
+  symlink(&real_dir, &link_dir).expect("symlink dir");
+  symlink(&real_file, &link_file).expect("symlink file");
+
+  let (watcher, events, mut rx) = new_poll_watcher(true);
+  let link_dir_interned = InternedPath::from(&link_dir);
+  let link_file_interned = InternedPath::from(&link_file);
+  watcher
+    .watch(
+      (vec![link_file_interned.clone()].into_iter(), empty_paths()),
+      (vec![link_dir_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(80)).await;
+  events.clear();
+  fs::write(&real_file, "v1").expect("edit symlink target file");
+  wait_until(&mut rx, || {
+    events.has_changed(&link_dir) && events.has_changed(&link_file)
+  })
+  .await;
+
+  watcher
+    .watch(
+      (empty_paths(), vec![link_file_interned].into_iter()),
+      (empty_paths(), vec![link_dir_interned].into_iter()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}

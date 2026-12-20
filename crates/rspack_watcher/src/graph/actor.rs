@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
@@ -6,19 +6,23 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
   engine::WatcherEngine,
-  event_source::{OsEvent, WatchEventSource, native::NativeEventSource},
   messages::{EngineMsg, WeakEngineTx},
-  scan_pipeline::{EntryStatCompleted, ScanCompleted, ScanRequest},
   time_info::collect_time_info_draft,
   types::{DirId, ScanOutcome},
 };
 use crate::{
-  FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE, executor::Executor,
-  ignored::IgnoredMatcher, scan::ScanMode,
+  FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
+  event_source::{OsEvent, WatchEventSource, native::NativeEventSource, poll::PollEventSource},
+  executor::Executor,
+  ignored::IgnoredMatcher,
+  scan::{
+    pipeline::{EntryStatCompleted, ScanCompleted, ScanRequest},
+    state::ScanMode,
+  },
 };
 
 pub(crate) fn spawn_engine_thread(
-  _options: &FsWatcherOptions,
+  options: &FsWatcherOptions,
   ignored: Arc<IgnoredMatcher>,
   mut executor: Executor,
   engine_tx: WeakEngineTx,
@@ -26,12 +30,20 @@ pub(crate) fn spawn_engine_thread(
   resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
   closed_tx: watch::Sender<bool>,
 ) -> std::thread::JoinHandle<()> {
-  let follow_symlinks = _options.follow_symlinks;
-  let sink_tx = engine_tx.clone();
-  let sink = Arc::new(move |ev: OsEvent| {
-    sink_tx.send(EngineMsg::Os(ev));
-  });
-  let event_source: Box<dyn WatchEventSource> = Box::new(NativeEventSource::new(sink));
+  let follow_symlinks = options.follow_symlinks;
+  let event_source: Box<dyn WatchEventSource> = match options.poll_interval {
+    Some(interval_ms) => Box::new(PollEventSource::new(
+      Duration::from_millis(u64::from(interval_ms.max(1))),
+      engine_tx.clone(),
+    )),
+    None => {
+      let sink_tx = engine_tx.clone();
+      let sink = Arc::new(move |ev: OsEvent| {
+        sink_tx.send(EngineMsg::Os(ev));
+      });
+      Box::new(NativeEventSource::new(sink))
+    }
+  };
 
   std::thread::Builder::new()
     .name("rspack-fs-watcher".to_string())
@@ -248,8 +260,30 @@ pub(crate) fn handle_runtime_msg(
         }
       }
     }
-    // Logical rebinding lands in Milestone 2 (PR 6); polling lands in Milestone 3 (PR 9).
-    EngineMsg::LogicalRebindDone { .. } | EngineMsg::PollTick { .. } => {}
+    EngineMsg::LogicalRebindDone {
+      kind,
+      logical,
+      seq,
+      resolved,
+      notify_on_change,
+    } => {
+      if !engine.closed {
+        engine.rebind_logical(kind, logical, seq, resolved, notify_on_change);
+        if let Err(errs) = engine.event_source.flush_plan() {
+          report_external_watch_errors(engine, errs, on_error);
+        }
+      }
+    }
+    EngineMsg::PollTick { dir_id } => {
+      if !engine.closed
+        && engine
+          .dirs
+          .get(dir_id)
+          .is_some_and(|dw| dw.exists && dw.os_watch.is_some())
+      {
+        engine.schedule_scan(dir_id, ScanMode::Incremental);
+      }
+    }
     #[cfg(feature = "testing")]
     EngineMsg::Inspect(inspector) => inspector(engine),
     #[cfg(feature = "testing")]
@@ -677,10 +711,7 @@ async fn commit_watch_batch(
   if let Err(errs) = engine.event_source.flush_plan()
     && let Some(err) = first_external_watch_error(engine, errs)
   {
-    engine.deferred_batch_scans = None;
     aggregate_handler.on_error(err);
-    engine.flush_waiting_watch_dones();
-    return;
   }
   executor
     .wait_for_execute(aggregate_handler, event_handler)

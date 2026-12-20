@@ -3,7 +3,7 @@ use std::{sync::Arc, time::SystemTime};
 use rspack_paths::InternedPath;
 use smallvec::SmallVec;
 
-use crate::{paths::LogicalPath, scan::ScanMode};
+use crate::{paths::LogicalPath, scan::state::ScanMode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FileLink {

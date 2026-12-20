@@ -6,14 +6,17 @@ use std::{
 use rspack_paths::{InternedPath, InternedPathSet};
 use tokio::sync::{mpsc, oneshot};
 
-use super::{
-  event_source::OsEvent,
-  scan_pipeline::{EntryStatCompleted, ScanCompleted},
-  types::{DirId, EntryStatOutcome, LiveStatFlags, LogicalKind, ResolvedTargets, ScanOutcome},
+use super::types::{
+  DirId, EntryStatOutcome, LiveStatFlags, LogicalKind, ResolvedTargets, ScanOutcome,
 };
 use crate::{
-  EventAggregateHandler, EventHandler, FsEventKind, TimeInfoEntries, paths::LogicalPath,
-  scan::ScanMode,
+  EventAggregateHandler, EventHandler, FsEventKind, TimeInfoEntries,
+  event_source::OsEvent,
+  paths::LogicalPath,
+  scan::{
+    pipeline::{EntryStatCompleted, ScanCompleted},
+    state::ScanMode,
+  },
 };
 
 #[derive(Clone)]
@@ -185,7 +188,6 @@ pub(crate) enum EngineMsg {
   PollTick {
     dir_id: DirId,
   },
-
   #[cfg(feature = "testing")]
   Inspect(Box<dyn FnOnce(&super::engine::WatcherEngine) + Send>),
   #[cfg(feature = "testing")]

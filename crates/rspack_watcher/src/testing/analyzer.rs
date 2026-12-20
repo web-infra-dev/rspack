@@ -25,15 +25,14 @@ use super::{
 };
 use crate::{
   EventAggregateHandler, EventHandler, FsEventKind, ResolvedEvents, TimeInfoEntries,
+  event_source::{FakeEventSource, OsEvent},
   graph::{
-    ChangeKind, DirEvent, DirId, SubConsumer, SubId, WatcherEngine,
-    actor::handle_runtime_msg,
-    event_source::{FakeEventSource, OsEvent},
+    ChangeKind, DirEvent, DirId, SubConsumer, SubId, WatcherEngine, actor::handle_runtime_msg,
     messages::EngineMsg,
   },
   ignored::IgnoredMatcher,
   paths::{normalize_dir_path, os_dir_path},
-  scan::ScanMode,
+  scan::state::ScanMode,
   time::probe_directory,
 };
 
@@ -121,7 +120,7 @@ impl DirectoryAnalyzer {
       }
     };
 
-    crate::spawn_current_thread_runtime("rspack-test-analyzer", Box::pin(actor_loop), None);
+    crate::spawn_current_thread_runtime("rspack-test-analyzer", Box::pin(actor_loop));
 
     Self {
       engine_tx,

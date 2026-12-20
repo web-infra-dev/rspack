@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::{sync::Arc, time::SystemTime};
 
 use rspack_paths::InternedPath;
 use rspack_util::{
@@ -10,14 +10,12 @@ use tokio::sync::mpsc::unbounded_channel;
 use crate::{
   FsEvent, FsEventKind, ResolvedEvents,
   graph::{
-    AttachNotice, ChangeKind, ChildDirState, DirId, ExternalEntryKind, SubConsumer, SubId,
-    SubTarget, WatcherEngine,
-    actor::handle_scan_completed,
-    messages::EngineMsg,
-    scan_pipeline::{ScanRequest, run_directory_scan},
+    AttachNotice, ChangeKind, ChildDirState, DirId, ExternalEntryKind, LogicalKind, SubConsumer,
+    SubId, SubTarget, WatcherEngine, actor::handle_scan_completed, messages::EngineMsg,
   },
+  link_resolver::LinkResolver,
   paths::os_dir_path,
-  scan::ScanMode,
+  scan::{pipeline::run_directory_scan, state::ScanMode},
   time::{disk_mtime, probe_directory},
 };
 
@@ -45,7 +43,7 @@ pub(super) fn trigger_folder_create_scan(
     handled = true;
     let dw = &mut engine.dirs[dir_id];
     let scan_id = dw.scan.begin();
-    let req = ScanRequest {
+    let req = crate::scan::pipeline::ScanRequest {
       dir_id,
       dir_path: dw.path.clone(),
       scan_id,
@@ -54,7 +52,7 @@ pub(super) fn trigger_folder_create_scan(
       watched_entries: dw.watched_entry_paths(),
       real_chain: dw.real_chain.clone(),
     };
-    let ignored = std::sync::Arc::clone(&engine.ignored);
+    let ignored = Arc::clone(&engine.ignored);
     let follow_symlinks = engine.follow_symlinks;
     let cancel = engine.scan_scheduler.cancel_signal();
     let tx = engine.engine_tx.clone();
@@ -197,6 +195,43 @@ pub(super) fn refresh_missing_and_recover(engine: &mut WatcherEngine, emit_event
 
 pub(super) fn refresh_testing_dirs(engine: &mut WatcherEngine) {
   refresh_missing_and_recover(engine, false);
+  if engine.follow_symlinks {
+    let mut pairs = Vec::new();
+    for (kind, map) in [
+      (LogicalKind::File, &engine.logical_files),
+      (LogicalKind::Directory, &engine.logical_dirs),
+      (LogicalKind::Missing, &engine.logical_missing),
+    ] {
+      for (logical, slot) in map {
+        pairs.push((kind, logical.clone(), slot.rebind_seq));
+      }
+    }
+    let ignored = Arc::clone(&engine.ignored);
+    let mut resolver = LinkResolver::default();
+    let tx = engine.engine_tx.clone();
+    for (kind, logical, seq) in pairs {
+      let paths = resolver.resolve(logical.as_interned());
+      let tx = tx.clone();
+      let ignored = Arc::clone(&ignored);
+      tokio::spawn(async move {
+        let targets = crate::graph::rebind::filter_resolved_targets(
+          &logical,
+          kind == LogicalKind::Directory,
+          &paths,
+          false,
+          &ignored,
+        )
+        .await;
+        tx.send(EngineMsg::LogicalRebindDone {
+          kind,
+          logical,
+          seq,
+          resolved: targets,
+          notify_on_change: false,
+        });
+      });
+    }
+  }
   engine.dispatch_queue.clear();
   engine.attach_notices.clear();
   let _ = engine.event_source.flush_plan();
