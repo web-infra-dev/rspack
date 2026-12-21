@@ -56,7 +56,7 @@ impl EmbedFederationRuntimePlugin {
 }
 
 #[plugin_hook(CompilationAdditionalChunkRuntimeRequirements for EmbedFederationRuntimePlugin)]
-async fn additional_chunk_runtime_requirements_tree(
+fn additional_chunk_runtime_requirements_tree(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,

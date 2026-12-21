@@ -466,7 +466,7 @@ async fn additional_module_runtime_requirements(
 }
 
 #[plugin_hook(CompilationAdditionalChunkRuntimeRequirements for EsmLibraryPlugin)]
-async fn additional_chunk_runtime_requirements(
+fn additional_chunk_runtime_requirements(
   &self,
   _compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
