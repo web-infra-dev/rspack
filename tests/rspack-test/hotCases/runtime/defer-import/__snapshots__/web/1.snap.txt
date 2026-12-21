@@ -7,7 +7,7 @@
 ## Asset Files
 - Bundle: bundle.js
 - Manifest: main.LAST_HASH.hot-update.json, size: 28
-- Update: main.LAST_HASH.hot-update.js, size: 6064
+- Update: main.LAST_HASH.hot-update.js, size: 6081
 
 ## Manifest
 
@@ -104,7 +104,7 @@ __webpack_require__.t = function(value, mode) {
 	}
 	var ns = Object.create(null);
   __webpack_require__.r(ns);
-	var def = {};
+	var def = Object.create(null);
 	leafPrototypes = leafPrototypes || [null, getProto({}), getProto([]), getProto(getProto)];
 	for(var current = mode & 2 && value; (typeof current == 'object' || typeof current == 'function') && !~leafPrototypes.indexOf(current); current = getProto(current)) {
 		Object.getOwnPropertyNames(current).forEach((key) => { def[key] = () => (value[key]) });

@@ -227,7 +227,8 @@ impl ExternalInterop {
 
       for (s, local) in &self.property_access {
         source.add(RawStringSource::from(format!(
-          "var {local} = {name}.{s};\n"
+          "var {local} = {name}{};\n",
+          rspack_core::property_access([s], 0)
         )));
       }
     } else {
