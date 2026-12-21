@@ -1,4 +1,5 @@
-use super::*;
+use css_module_lexer::{Lexer, Pos, Range, Token, TokenKind, testing::TokenStream};
+
 fn token_text(input: &str, token: Token) -> &str {
   Lexer::slice_range(input, &token.range).expect("test setup must produce the expected value")
 }
@@ -200,10 +201,10 @@ fn token_stream_peeks_past_comments_without_rescanning() {
   assert_eq!(stream.next(true).token.kind, TokenKind::Ident);
   let next = stream.peek_significant_skipping_comments(true);
   assert_eq!(next.token.kind, TokenKind::Delim);
-  let scan_after_peek = stream.lexer().scan_pos();
+  let scan_after_peek = stream.scan_pos();
   assert_eq!(stream.next(true).token.kind, TokenKind::Comment);
   assert_eq!(stream.next(true).token.kind, TokenKind::Delim);
-  assert_eq!(stream.lexer().scan_pos(), scan_after_peek);
+  assert_eq!(stream.scan_pos(), scan_after_peek);
 }
 
 #[test]
@@ -236,7 +237,7 @@ fn token_stream_cursors_are_monotonic_and_cover_the_input() {
     let mut previous_end = 0;
     loop {
       let item = stream.next_parser_token();
-      let scan = stream.lexer().scan_pos();
+      let scan = stream.scan_pos();
       let consumed = stream.consumed_pos();
       assert!(scan >= previous_scan, "scan_pos went backward in {input:?}");
       assert!(
@@ -279,10 +280,10 @@ fn token_stream_single_peek_does_not_rescan() {
   assert_eq!(stream.next(true).token.kind, TokenKind::Colon);
   let red = stream.peek_significant_skipping_comments(true).token;
   assert_eq!(red.kind, TokenKind::Ident);
-  let scan_before = stream.lexer().scan_pos();
+  let scan_before = stream.scan_pos();
   assert_eq!(stream.next(true).token.kind, TokenKind::Ident);
   assert_eq!(
-    stream.lexer().scan_pos(),
+    stream.scan_pos(),
     scan_before,
     "consuming the buffered token must not advance the scanner"
   );
@@ -299,11 +300,11 @@ fn token_stream_comment_separated_mode_stays_buffered_in_source_order() {
   assert_eq!(stream.next(true).token.kind, TokenKind::Ident);
   let delim = stream.peek_significant_skipping_comments(true).token;
   assert_eq!(delim.kind, TokenKind::Delim);
-  let scan_after_peek = stream.lexer().scan_pos();
+  let scan_after_peek = stream.scan_pos();
   assert_eq!(stream.next(true).token.kind, TokenKind::Comment);
   assert_eq!(stream.next(true).token.kind, TokenKind::Delim);
   assert_eq!(
-    stream.lexer().scan_pos(),
+    stream.scan_pos(),
     scan_after_peek,
     "the buffered comment and delim must be consumed without rescanning"
   );
@@ -358,7 +359,7 @@ fn generic_value_fast_forward_buffers_plain_ascii_candidate_once() {
   let mut lexer = Lexer::new(input);
   let mut stream = TokenStream::from_lexer(&mut lexer);
 
-  assert_eq!(stream.consumed_pos(), stream.lexer().scan_pos());
+  assert_eq!(stream.consumed_pos(), stream.scan_pos());
   stream.fast_forward_generic_value_if_buffer_empty(
     false,
     false,
@@ -368,13 +369,13 @@ fn generic_value_fast_forward_buffers_plain_ascii_candidate_once() {
     |_| false,
   );
   assert_eq!(stream.consumed_pos(), 4);
-  assert_eq!(stream.lexer().scan_pos(), 12);
+  assert_eq!(stream.scan_pos(), 12);
 
   let candidate = stream.next(false).token;
   assert_eq!(candidate.kind, TokenKind::Ident);
   assert_eq!(candidate.range, Range::new(4, 12));
   assert_eq!(stream.consumed_pos(), 12);
-  assert_eq!(stream.lexer().scan_pos(), 12);
+  assert_eq!(stream.scan_pos(), 12);
 }
 
 #[test]
@@ -390,7 +391,7 @@ fn fast_forward_skips_plain_nesting() {
     Some(Range::new(4, 10))
   );
   assert_eq!(stream.consumed_pos(), 10);
-  assert_eq!(stream.lexer().scan_pos(), 10);
+  assert_eq!(stream.scan_pos(), 10);
   assert_eq!(stream.next(false).token.kind, TokenKind::Eof);
 }
 
@@ -441,7 +442,7 @@ fn fast_forward_returns_none_on_unclosed_function() {
   let mut stream = TokenStream::from_lexer(&mut lexer);
   stream.next(false);
   assert_eq!(stream.fast_forward(TokenKind::RightParenthesis), None);
-  assert_eq!(stream.lexer().scan_pos(), 4);
+  assert_eq!(stream.scan_pos(), 4);
   assert_eq!(stream.consumed_pos(), 4);
   assert_eq!(stream.next(false).token.kind, TokenKind::Ident);
 }
@@ -453,7 +454,7 @@ fn fast_forward_returns_none_on_unbalanced_closing_bracket() {
   let mut stream = TokenStream::from_lexer(&mut lexer);
   stream.next(false);
   assert_eq!(stream.fast_forward(TokenKind::RightParenthesis), None);
-  assert_eq!(stream.lexer().scan_pos(), 4);
+  assert_eq!(stream.scan_pos(), 4);
   assert_eq!(stream.next(false).token.kind, TokenKind::RightSquareBracket);
 }
 
@@ -495,7 +496,7 @@ fn fast_forward_stops_at_top_level_semicolon() {
   let mut stream = TokenStream::from_lexer(&mut lexer);
   stream.next(false);
   assert_eq!(stream.fast_forward(TokenKind::RightParenthesis), None);
-  assert_eq!(stream.lexer().scan_pos(), 9);
+  assert_eq!(stream.scan_pos(), 9);
   loop {
     let token = stream.next(false).token;
     if token.kind == TokenKind::Semicolon {
