@@ -8,7 +8,7 @@ use rspack_util::{
 
 use crate::{
   Error, FileMetadata, IntermediateFileSystem, IntermediateFileSystemExtras, ReadableFileSystem,
-  Result, WritableFileSystem, WriteStream, file_metadata::FilePermissions,
+  Result, WritableFileSystem, file_metadata::FilePermissions,
 };
 
 fn new_error(msg: &str) -> Error {
@@ -360,50 +360,9 @@ impl IntermediateFileSystemExtras for MemoryFileSystem {
     self._rename(from, to)?;
     Ok(())
   }
-
-  async fn create_write_stream(&self, file: &Utf8Path) -> Result<Box<dyn WriteStream>> {
-    let writer = MemoryWriteStream::new(file, self.clone());
-    Ok(Box::new(writer))
-  }
 }
 
 impl IntermediateFileSystem for MemoryFileSystem {}
-
-#[derive(Debug)]
-pub struct MemoryWriteStream {
-  file: Utf8PathBuf,
-  contents: Vec<u8>,
-  fs: MemoryFileSystem,
-}
-
-impl MemoryWriteStream {
-  pub fn new(file: &Utf8Path, fs: MemoryFileSystem) -> Self {
-    Self {
-      file: file.to_path_buf(),
-      contents: vec![],
-      fs,
-    }
-  }
-}
-
-#[async_trait::async_trait]
-impl WriteStream for MemoryWriteStream {
-  async fn write(&mut self, buf: &[u8]) -> Result<usize> {
-    self.contents.extend(buf);
-    Ok(buf.len())
-  }
-  async fn write_all(&mut self, buf: &[u8]) -> Result<()> {
-    self.contents = buf.to_vec();
-    Ok(())
-  }
-  async fn flush(&mut self) -> Result<()> {
-    self.fs.write(&self.file, &self.contents).await?;
-    Ok(())
-  }
-  async fn close(&mut self) -> Result<()> {
-    Ok(())
-  }
-}
 
 #[cfg(test)]
 mod tests {

@@ -26,11 +26,7 @@ const NOOP_FILESYSTEM: NodeFileSystemCallbacks = {
   readlink: ASYNC_NOOP,
   chmod: ASYNC_NOOP,
   realpath: ASYNC_NOOP,
-  open: ASYNC_NOOP,
   rename: ASYNC_NOOP,
-  close: ASYNC_NOOP,
-  write: ASYNC_NOOP,
-  writeAll: ASYNC_NOOP,
 };
 
 function __to_binding_stat(stat: IStats): NodeFsStats {
@@ -67,15 +63,7 @@ class ThreadsafeInputNodeFS implements NodeFileSystemCallbacks {
   readlink!: (name: string) => Promise<string | void>;
   chmod?: (name: string, mode: number) => Promise<void>;
   realpath!: (name: string) => Promise<string | void>;
-  open!: (name: string, flags: string) => Promise<number | void>;
   rename!: (from: string, to: string) => Promise<void>;
-  close!: (fd: number) => Promise<void>;
-  write!: (
-    fd: number,
-    content: Buffer,
-    position: number,
-  ) => Promise<number | void>;
-  writeAll!: (fd: number, content: Buffer) => Promise<number | void>;
 
   constructor(fs?: InputFileSystem) {
     Object.assign(this, NOOP_FILESYSTEM);
@@ -158,15 +146,7 @@ class ThreadsafeOutputNodeFS implements NodeFileSystemCallbacks {
   chmod?: (name: string, mode: number) => Promise<void>;
   utimes?: (name: string, atimeMs: number, mtimeMs: number) => Promise<void>;
   realpath!: (name: string) => Promise<string | void>;
-  open!: (name: string, flags: string) => Promise<number | void>;
   rename!: (from: string, to: string) => Promise<void>;
-  close!: (fd: number) => Promise<void>;
-  write!: (
-    fd: number,
-    content: Buffer,
-    position: number,
-  ) => Promise<number | void>;
-  writeAll!: (fd: number, content: Buffer) => Promise<number | void>;
 
   constructor(fs?: OutputFileSystem) {
     Object.assign(this, NOOP_FILESYSTEM);
@@ -222,23 +202,7 @@ class ThreadsafeIntermediateNodeFS extends ThreadsafeOutputNodeFS {
     if (!fs) {
       return;
     }
-    this.open = memoizeFn(() => util.promisify(fs.open.bind(fs)));
     this.rename = memoizeFn(() => util.promisify(fs.rename.bind(fs)));
-    this.close = memoizeFn(() => util.promisify(fs.close.bind(fs)));
-    this.write = memoizeFn(() => {
-      const writeFn = util.promisify(fs.write.bind(fs));
-      return async (fd: number, content: Buffer, position: number) => {
-        return writeFn(fd, content, {
-          position,
-        });
-      };
-    });
-    this.writeAll = memoizeFn(() => {
-      const writeFn = util.promisify(fs.writeFile.bind(fs));
-      return async (fd: number, content: Buffer) => {
-        return writeFn(fd, content);
-      };
-    });
   }
 
   static __to_binding(fs?: IntermediateFileSystem) {

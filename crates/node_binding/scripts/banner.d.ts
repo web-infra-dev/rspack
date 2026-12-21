@@ -61,6 +61,10 @@ export type JsSourceFromJs =
 
 // Keep the original binding interface for callers that supply stream callbacks.
 export interface ThreadsafeNodeFS extends NodeFileSystemCallbacks {
+	open: (name: string, flags: string) => Promise<number | void>;
+	close: (fd: number) => Promise<void>;
+	write: (fd: number, content: Buffer, position: number) => Promise<number | void>;
+	writeAll: (fd: number, content: Buffer) => Promise<number | void>;
 	read: (fd: number, length: number, position: number) => Promise<Buffer | void>;
 	readUntil: (fd: number, code: number, position: number) => Promise<Buffer | void>;
 	readToEnd: (fd: number, position: number) => Promise<Buffer | void>;
