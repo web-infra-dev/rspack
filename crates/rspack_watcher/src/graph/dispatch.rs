@@ -145,6 +145,10 @@ impl WatcherEngine {
       if !sub.is_active() {
         continue;
       }
+      if notice.kind == ChangeKind::UnlinkDir && self.dirs.get(sub.dir).is_some_and(|dw| dw.exists)
+      {
+        continue;
+      }
       match sub.consumer {
         SubConsumer::ExternalEntry {
           kind,

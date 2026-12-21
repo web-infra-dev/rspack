@@ -390,6 +390,9 @@ impl WatcherEngine {
           attach_scope,
         );
         for (item, kind, safe_time) in notices {
+          if !is_external && kind == ChangeKind::UnlinkDir {
+            continue;
+          }
           self.attach_notices.push(AttachNotice {
             sub_id,
             item,
