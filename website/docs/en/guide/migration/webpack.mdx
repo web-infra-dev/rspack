@@ -136,9 +136,7 @@ export default {
 
 3. Keep webpack [`cache.name`](/config/cache#name) and [`cache.version`](/config/cache#version) as-is. Rspack uses the same `cache.name` semantics to create coexisting caches.
 
-4. Keep webpack's [`snapshot`](/config/snapshot) option at the top level, alongside `cache`.
-
-5. Move webpack `cache.cacheDirectory` to Rspack [`cache.storage.directory`](/config/cache#storagedirectory), and webpack `cache.cacheLocation` to Rspack [`cache.storage.location`](/config/cache#storagelocation). The option names differ, but their semantics are aligned. Rspack also defaults `storage.location` to `storage.directory/cache.name`.
+4. Move webpack `cache.cacheDirectory` to Rspack [`cache.storage.directory`](/config/cache#storagedirectory), and webpack `cache.cacheLocation` to Rspack [`cache.storage.location`](/config/cache#storagelocation). The option names differ, but their semantics are aligned. Rspack also defaults `storage.location` to `storage.directory/cache.name`.
 
 ```diff filename="rspack.config.mjs"
 export default {

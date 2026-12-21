@@ -2,7 +2,11 @@
 description: '配置 Rspack 的快照策略，指定哪些文件可以跳过检查，哪些依赖只需比较包名和版本号。'
 ---
 
+import { ApiMeta } from '@components/ApiMeta';
+
 # Snapshot
+
+<ApiMeta addedVersion="2.4.0" />
 
 - **类型：** `SnapshotOptions`
 - **默认值：** `{ immutablePaths: [], managedPaths: [/[\\/]node_modules[\\/][^.]/], unmanagedPaths: [] }`

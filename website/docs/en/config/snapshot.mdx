@@ -2,7 +2,11 @@
 description: 'Configure which files Rspack skips and which dependencies it checks by package name and version when validating snapshots.'
 ---
 
+import { ApiMeta } from '@components/ApiMeta';
+
 # Snapshot
+
+<ApiMeta addedVersion="2.4.0" />
 
 - **Type:** `SnapshotOptions`
 - **Default:** `{ immutablePaths: [], managedPaths: [/[\\/]node_modules[\\/][^.]/], unmanagedPaths: [] }`

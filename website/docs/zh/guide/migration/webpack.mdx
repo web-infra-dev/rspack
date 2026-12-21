@@ -133,9 +133,7 @@ export default {
 
 3. webpack 的 [`cache.name`](/config/cache#name) 和 [`cache.version`](/config/cache#version) 可以保持不变。Rspack 使用相同的 `cache.name` 语义创建可同时存在的缓存。
 
-4. 保留 webpack 顶层的 [`snapshot`](/config/snapshot) 配置，与 `cache` 同级。
-
-5. 将 webpack 的 `cache.cacheDirectory` 移动到 Rspack [`cache.storage.directory`](/config/cache#storagedirectory)，并将 webpack 的 `cache.cacheLocation` 移动到 Rspack [`cache.storage.location`](/config/cache#storagelocation)。它们的配置名称不同，但语义一致。Rspack 同样会将 `storage.location` 默认设置为 `storage.directory/cache.name`。
+4. 将 webpack 的 `cache.cacheDirectory` 移动到 Rspack [`cache.storage.directory`](/config/cache#storagedirectory)，并将 webpack 的 `cache.cacheLocation` 移动到 Rspack [`cache.storage.location`](/config/cache#storagelocation)。它们的配置名称不同，但语义一致。Rspack 同样会将 `storage.location` 默认设置为 `storage.directory/cache.name`。
 
 ```diff filename="rspack.config.mjs"
 export default {
