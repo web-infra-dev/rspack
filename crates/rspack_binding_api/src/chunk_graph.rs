@@ -66,16 +66,14 @@ impl ChunkGraph {
       let modules = compilation
         .build_chunk_graph_artifact
         .chunk_graph
-        .get_chunk_modules(&chunk.chunk_ukey, module_graph);
+        .collect_chunk_modules(&chunk.chunk_ukey, module_graph);
 
-      let mut objects = Vec::with_capacity(modules.size_hint().1.unwrap_or_default());
-      for module in modules {
-        objects.push(ModuleObject::with_ref(
-          module.as_ref(),
-          compilation.compiler_id(),
-        ));
-      }
-      Ok(objects)
+      Ok(
+        modules
+          .iter()
+          .map(|module| ModuleObject::with_ref(module.as_ref(), compilation.compiler_id()))
+          .collect::<Vec<_>>(),
+      )
     })
   }
 

@@ -397,6 +397,19 @@ impl ChunkGraph {
       .filter_map(move |id| module_graph.module_by_identifier(id))
   }
 
+  /// Collect module references in one allocation for callers that need a snapshot
+  /// or benefit from separating graph lookups from module processing.
+  pub fn collect_chunk_modules<'module>(
+    &self,
+    chunk: &ChunkUkey,
+    module_graph: &'module ModuleGraph,
+  ) -> Vec<&'module ModuleRef> {
+    let modules = self.get_chunk_modules(chunk, module_graph);
+    let mut result = Vec::with_capacity(modules.size_hint().1.unwrap_or_default());
+    result.extend(modules);
+    result
+  }
+
   /// Get all identifiers of chunk modules, including runtime modules
   pub fn get_chunk_modules_identifier(&self, chunk: &ChunkUkey) -> &IdentifierSet {
     let chunk_graph_chunk = self.expect_chunk_graph_chunk(chunk);
@@ -418,7 +431,7 @@ impl ChunkGraph {
     chunk: &ChunkUkey,
     module_graph: &'module ModuleGraph,
   ) -> Vec<&'module ModuleRef> {
-    let mut modules: Vec<_> = self.get_chunk_modules(chunk, module_graph).collect();
+    let mut modules = self.collect_chunk_modules(chunk, module_graph);
     // SAFETY: module identifier is unique
     modules.sort_unstable_by_key(|m| m.identifier().as_str());
     modules
@@ -1064,8 +1077,7 @@ impl ChunkGraph {
     chunk_a.set_runtime(merge_runtime(chunk_a.runtime(), chunk_b.runtime()));
 
     // Collect first because disconnect_chunk_and_module mutates the chunk's module set.
-    let modules: Vec<_> = self.get_chunk_modules(b, module_graph).collect();
-    for module in modules {
+    for module in self.collect_chunk_modules(b, module_graph) {
       self.disconnect_chunk_and_module(b, module.identifier());
       self.connect_chunk_and_module(*a, module.identifier());
     }

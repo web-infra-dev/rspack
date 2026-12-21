@@ -121,7 +121,8 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
     }
 
     let modules: Vec<&dyn Module> = chunk_graph
-      .get_chunk_modules(chunk_ukey, module_graph)
+      .collect_chunk_modules(chunk_ukey, module_graph)
+      .into_iter()
       .filter(|module| {
         module.source_types(module_graph).iter().any(|t| match t {
           SourceType::Css => true,
