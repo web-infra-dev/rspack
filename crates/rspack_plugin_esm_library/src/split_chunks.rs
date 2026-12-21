@@ -3,12 +3,12 @@ use std::hash::BuildHasherDefault;
 use rayon::{iter::Either, prelude::*};
 use rspack_collections::{IdentifierIndexSet, IdentifierSet};
 use rspack_core::{
-  Compilation, DependenciesBlock, Filename, Module, ModuleGraph, ModuleIdentifier, SourceType,
+  Compilation, DependenciesBlock, Filename, Module, ModuleGraph, ModuleIdentifier,
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_plugin_split_chunks::{
   CacheGroup, CacheGroupTest, CacheGroupTestFnCtx, ChunkNameGetter, ChunkNameGetterFnCtx,
-  ModuleSizes, SplitChunkSizes, get_module_sizes, min_size::ModulesContainer,
+  ModuleSizes, SplitChunkSizes, get_module_sizes,
 };
 use rspack_util::fx_hash::FxHashMap as HashMap;
 
@@ -17,11 +17,8 @@ use crate::EsmLibraryPlugin;
 #[derive(Default)]
 struct MatchGroup {
   modules: IdentifierSet,
-  removed: Vec<ModuleIdentifier>,
   added: Vec<ModuleIdentifier>,
   sizes: SplitChunkSizes,
-  source_types_modules: HashMap<SourceType, IdentifierSet>,
-  total_size: f64,
   name_hint: Option<String>,
   filename_template: Option<Filename>,
 }
@@ -37,12 +34,6 @@ impl MatchGroup {
     inserted
   }
 
-  pub fn remove_module(&mut self, module: ModuleIdentifier) {
-    if self.modules.remove(&module) {
-      self.removed.push(module);
-    }
-  }
-
   pub fn get_sizes(&mut self, module_sizes: &ModuleSizes) -> &SplitChunkSizes {
     if !self.added.is_empty() {
       let added = std::mem::take(&mut self.added);
@@ -51,77 +42,10 @@ impl MatchGroup {
         for (ty, s) in module_sizes.iter() {
           let size = self.sizes.entry(*ty).or_default();
           *size += s;
-          self.total_size += s;
-          self
-            .source_types_modules
-            .entry(*ty)
-            .or_default()
-            .insert(module);
         }
       }
     }
-    if !self.removed.is_empty() {
-      let removed = std::mem::take(&mut self.removed);
-      for module in removed {
-        let module_sizes = module_sizes.get(&module).expect("should have module size");
-        for (ty, s) in module_sizes.iter() {
-          let size = self.sizes.entry(*ty).or_default();
-          *size -= s;
-          *size = size.max(0.0);
-          self.total_size -= s;
-          self
-            .source_types_modules
-            .entry(*ty)
-            .or_default()
-            .remove(&module);
-        }
-      }
-    }
-
     &self.sizes
-  }
-}
-
-impl ModulesContainer for MatchGroup {
-  fn get_sizes(&mut self, module_sizes: &ModuleSizes) -> &SplitChunkSizes {
-    MatchGroup::get_sizes(self, module_sizes)
-  }
-
-  fn get_source_types_modules(
-    &self,
-    ty: &[SourceType],
-    module_sizes: &ModuleSizes,
-  ) -> IdentifierSet {
-    // if there is only one source type, we can just use the `source_types_modules` directly
-    // instead of iterating over all modules
-    if ty.len() == 1 {
-      self
-        .source_types_modules
-        .get(ty.first().expect("should have at least one source type"))
-        .cloned()
-        .unwrap_or_default()
-    } else {
-      self
-        .modules
-        .iter()
-        .filter_map(|module| {
-          let sizes = module_sizes.get(module).expect("should have module size");
-          if ty.iter().any(|ty| sizes.contains_key(ty)) {
-            Some(*module)
-          } else {
-            None
-          }
-        })
-        .collect()
-    }
-  }
-
-  fn modules(&self) -> &IdentifierSet {
-    &self.modules
-  }
-
-  fn remove_module(&mut self, module: ModuleIdentifier) {
-    MatchGroup::remove_module(self, module);
   }
 }
 
