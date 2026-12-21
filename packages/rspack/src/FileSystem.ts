@@ -15,7 +15,6 @@ const ASYNC_NOOP = async () => {};
 const NOOP_FILESYSTEM: ThreadsafeNodeFS = {
   writeFile: ASYNC_NOOP,
   removeFile: ASYNC_NOOP,
-  mkdir: ASYNC_NOOP,
   mkdirp: ASYNC_NOOP,
   removeDirAll: ASYNC_NOOP,
   readDir: ASYNC_NOOP,
@@ -51,7 +50,6 @@ function toMs(i: Date | number): number {
 class ThreadsafeInputNodeFS implements ThreadsafeNodeFS {
   writeFile!: (name: string, content: Buffer) => Promise<void>;
   removeFile!: (name: string) => Promise<void>;
-  mkdir!: (name: string) => Promise<void>;
   mkdirp!: (name: string) => Promise<string | void>;
   removeDirAll!: (name: string) => Promise<string | void>;
   readDir!: (name: string) => Promise<string[] | void>;
@@ -132,7 +130,6 @@ class ThreadsafeInputNodeFS implements ThreadsafeNodeFS {
 class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
   writeFile!: (name: string, content: Buffer) => Promise<void>;
   removeFile!: (name: string) => Promise<void>;
-  mkdir!: (name: string) => Promise<void>;
   mkdirp!: (name: string) => Promise<string | void>;
   removeDirAll!: (name: string) => Promise<string | void>;
   readDir!: (name: string) => Promise<string[] | void>;
@@ -151,7 +148,6 @@ class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
     }
     this.writeFile = memoizeFn(() => util.promisify(fs.writeFile.bind(fs)));
     this.removeFile = memoizeFn(() => util.promisify(fs.unlink.bind(fs)));
-    this.mkdir = memoizeFn(() => util.promisify(fs.mkdir.bind(fs)));
     this.mkdirp = memoizeFn(() => util.promisify(mkdirp.bind(null, fs)));
     this.removeDirAll = memoizeFn(() => util.promisify(rmrf.bind(null, fs)));
     this.readDir = memoizeFn(() => {

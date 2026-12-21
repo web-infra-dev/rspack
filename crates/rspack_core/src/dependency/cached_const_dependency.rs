@@ -103,7 +103,6 @@ impl DependencyCodeGeneration for CachedConstDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Default)]
 pub struct CachedConstDependencyTemplate;
 

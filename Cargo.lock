@@ -1152,10 +1152,18 @@ name = "css-module-lexer"
 version = "0.104.0-beta.0"
 dependencies = [
  "bitflags 2.13.2",
- "indoc",
- "linked-hash-map",
  "memchr",
  "rustc-hash",
+ "smallvec",
+]
+
+[[package]]
+name = "css-module-lexer-test"
+version = "0.104.0-beta.0"
+dependencies = [
+ "css-module-lexer",
+ "indoc",
+ "linked-hash-map",
  "similar-asserts",
  "smallvec",
 ]

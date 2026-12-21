@@ -80,7 +80,6 @@ impl DependencyCodeGeneration for ESMCompatibilityDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Default)]
 pub struct ESMCompatibilityDependencyTemplate;
 

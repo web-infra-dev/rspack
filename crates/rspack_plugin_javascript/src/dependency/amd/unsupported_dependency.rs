@@ -59,7 +59,6 @@ impl AsModuleDependency for UnsupportedDependency {}
 
 impl AsContextDependency for UnsupportedDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct UnsupportedDependencyTemplate;
 

@@ -492,7 +492,6 @@ impl DependencyCodeGeneration for ESMImportSpecifierDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMImportSpecifierDependencyTemplate;
 
