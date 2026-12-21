@@ -657,7 +657,7 @@ impl SourceMapDevToolPlugin {
     reference_to_source_name_mapping: &mut ReferenceToSourceNameMapping,
   ) -> Result<()> {
     let output_options = &compilation.options.output;
-    let mut used_names_set = HashSet::<SourceName>::with_capacity_and_hasher(
+    let mut used_names_set = HashSet::<&SourceName>::with_capacity_and_hasher(
       reference_to_source_name_mapping.len(),
       Default::default(),
     );
@@ -692,7 +692,8 @@ impl SourceMapDevToolPlugin {
         });
 
     for (source_reference, source_name_entry) in sorted_iter {
-      if used_names_set.insert(source_name_entry.source_name.clone()) {
+      if !used_names_set.contains(&source_name_entry.source_name) {
+        used_names_set.insert(&source_name_entry.source_name);
         continue;
       }
 
@@ -723,17 +724,12 @@ impl SourceMapDevToolPlugin {
       let mut new_source_name =
         SourceName::new(new_source_name, Some(unresolved_source_map_path.as_path()));
 
-      if used_names_set.insert(new_source_name.clone()) {
-        source_name_entry.source_name = new_source_name;
-        continue;
-      }
-
       // Otherwise, append stars until we have a valid name
       while used_names_set.contains(&new_source_name) {
         new_source_name.push('*');
       }
-      used_names_set.insert(new_source_name.clone());
       source_name_entry.source_name = new_source_name;
+      used_names_set.insert(&source_name_entry.source_name);
     }
 
     Ok(())
