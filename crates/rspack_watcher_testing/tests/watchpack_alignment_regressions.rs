@@ -22,7 +22,7 @@ fn set_aged(path: &Path) {
     .expect("set modified time");
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct RecordedEvents {
   raw_changes: Vec<String>,
   raw_deletes: Vec<String>,
@@ -44,23 +44,8 @@ impl RecordingHandler {
     rec.agg_deleted.clear();
   }
 
-  fn snapshot_all(
-    &self,
-  ) -> (
-    Vec<String>,
-    Vec<String>,
-    Vec<String>,
-    Vec<String>,
-    Vec<String>,
-  ) {
-    let rec = self.0.lock().expect("recorder lock poisoned");
-    (
-      rec.raw_changes.clone(),
-      rec.raw_deletes.clone(),
-      rec.context_removals.clone(),
-      rec.agg_changed.clone(),
-      rec.agg_deleted.clone(),
-    )
+  fn snapshot_all(&self) -> RecordedEvents {
+    self.0.lock().expect("recorder lock poisoned").clone()
   }
 }
 
@@ -276,7 +261,7 @@ async fn ignored_file_edit_does_not_mark_directory_outdated_on_attach() {
   sleep(Duration::from_millis(500)).await;
   assert_eq!(
     recorder.snapshot_all(),
-    (vec![], vec![], vec![], vec![], vec![]),
+    RecordedEvents::default(),
     "editing an ignored file must not mark its directory outdated on attach"
   );
 
@@ -344,7 +329,7 @@ async fn missing_existing_directory_does_not_watch_nested_files_or_leak_snapshot
   sleep(Duration::from_millis(500)).await;
   assert_eq!(
     recorder.snapshot_all(),
-    (vec![], vec![], vec![], vec![], vec![]),
+    RecordedEvents::default(),
     "editing a nested file inside a missing-registered directory must stay silent"
   );
 
