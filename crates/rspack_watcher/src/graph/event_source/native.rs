@@ -49,10 +49,29 @@ pub(crate) fn install_parent_watches<E>(
 }
 
 #[cfg(any(target_os = "windows", feature = "testing"))]
+fn is_notify_error_missing(err: &notify::Error) -> bool {
+  matches!(err.kind, notify::ErrorKind::PathNotFound)
+    || matches!(
+      &err.kind,
+      notify::ErrorKind::Io(io_err)
+        if matches!(
+          io_err.kind(),
+          std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        )
+    )
+}
+
+#[cfg(any(target_os = "windows", feature = "testing"))]
+pub(crate) fn is_notify_dir_gone(entry: &NativeWatchEntry, err: &notify::Error) -> bool {
+  is_notify_error_missing(err) || !os_dir_path(&entry.logical_path).is_dir()
+}
+
+#[cfg(any(target_os = "windows", feature = "testing"))]
 pub(crate) trait WindowsWatchOps {
   type Error;
   fn watch(&mut self, path: &InternedPath, mode: RecursiveMode) -> Result<(), Self::Error>;
   fn unwatch(&mut self, path: &InternedPath);
+  fn is_dir_gone(&self, entry: &NativeWatchEntry, err: &Self::Error) -> bool;
 }
 
 #[cfg(any(target_os = "windows", feature = "testing"))]
@@ -75,7 +94,7 @@ pub(crate) fn apply_windows_watch_plan<O: WindowsWatchOps>(
   desired: &InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>,
   watches: &SlotMap<OsWatchId, NativeWatchEntry>,
   ops: &mut O,
-  mut on_watch_error: impl FnMut(&NativeWatchEntry, &O::Error),
+  mut on_watch_error: impl FnMut(&NativeWatchEntry, &O::Error, bool),
 ) -> bool {
   let mut kept_paths = InternedPathSet::default();
   let mut retained_fallback = false;
@@ -118,29 +137,39 @@ pub(crate) fn apply_windows_watch_plan<O: WindowsWatchOps>(
             {
               continue;
             }
+            if target == path && ops.is_dir_gone(entry, &err) {
+              on_watch_error(entry, &err, true);
+              continue;
+            }
             if active_os_watches.get(target) == Some(&RecursiveMode::NonRecursive) {
               kept_paths.insert(target.clone());
               continue;
             }
             if let Err(fallback_err) = ops.watch(target, RecursiveMode::NonRecursive) {
-              if let Some(covering) = covering_recursive_watch(active_os_watches, target) {
+              let gone = ops.is_dir_gone(entry, &fallback_err);
+              if !gone && let Some(covering) = covering_recursive_watch(active_os_watches, target) {
                 kept_paths.insert(covering);
                 retained_fallback = true;
               } else {
-                on_watch_error(entry, &fallback_err);
+                on_watch_error(entry, &fallback_err, gone);
               }
             } else {
               active_os_watches.insert(target.clone(), RecursiveMode::NonRecursive);
               kept_paths.insert(target.clone());
             }
           }
-        } else if let Some(covering) = covering_recursive_watch(active_os_watches, path) {
-          kept_paths.insert(covering);
-          retained_fallback = true;
         } else {
+          let covering = covering_recursive_watch(active_os_watches, path);
           for id in member_ids {
-            if let Some(entry) = watches.get(*id) {
-              on_watch_error(entry, &err);
+            let Some(entry) = watches.get(*id) else {
+              continue;
+            };
+            let gone = ops.is_dir_gone(entry, &err);
+            if !gone && let Some(covering) = &covering {
+              kept_paths.insert(covering.clone());
+              retained_fallback = true;
+            } else {
+              on_watch_error(entry, &err, gone);
             }
           }
         }
@@ -448,6 +477,9 @@ impl NativeEventSource {
           );
         }
       }
+      fn is_dir_gone(&self, entry: &NativeWatchEntry, err: &Self::Error) -> bool {
+        is_notify_dir_gone(entry, err)
+      }
     }
 
     let mut ops = NotifyWatchOps(&mut watcher);
@@ -456,8 +488,7 @@ impl NativeEventSource {
       &desired,
       &self.watches,
       &mut ops,
-      |entry, err| {
-        let gone = !os_dir_path(&entry.logical_path).is_dir();
+      |entry, err, gone| {
         (sink)(OsEvent::DirError {
           dir_id: entry.dir_id,
           gone,
