@@ -295,7 +295,9 @@ impl WatcherEngine {
                 if let Some(child_dw) = self.dirs.get_mut(child_dir) {
                   child_dw.on_directory_removed(true, &mut events, &mut effects);
                 }
-                self.dispatch_queue.extend(events);
+                for event in events.into_iter().rev() {
+                  self.dispatch_queue.push_front(event);
+                }
                 self.apply_effects(effects);
               }
               // Symlink target forwarding lands in Milestone 2 (PR 6).
@@ -349,7 +351,7 @@ impl WatcherEngine {
             }
           }
           if notify_dir_remove && self.dirs.get(dir).is_some_and(|dw| dw.exists) {
-            self.dispatch_queue.push_back(DirEvent::DirChanged {
+            self.dispatch_queue.push_front(DirEvent::DirChanged {
               dir,
               item: entry,
               safe_time: current_time(),
@@ -434,6 +436,7 @@ impl WatcherEngine {
             continue;
           }
           if !is_initial {
+            let mut nested_unlinks = Vec::new();
             for &sub_id in &self_subs {
               let Some(sub) = self.subs.get(sub_id) else {
                 continue;
@@ -448,7 +451,7 @@ impl WatcherEngine {
               } = &sub.consumer
                 && self.dirs.get(*parent_dir).is_some_and(|p| p.exists)
               {
-                self.dispatch_queue.push_back(DirEvent::DirChanged {
+                nested_unlinks.push(DirEvent::DirChanged {
                   dir: *parent_dir,
                   item: entry_path.clone(),
                   safe_time: current_time(),
@@ -456,6 +459,9 @@ impl WatcherEngine {
                   kind: ChangeKind::UnlinkDir,
                 });
               }
+            }
+            for event in nested_unlinks.into_iter().rev() {
+              self.dispatch_queue.push_front(event);
             }
           }
           let mut emitted_initial_missing = false;
@@ -506,7 +512,7 @@ impl WatcherEngine {
               }
             }
             if let Some(ancestor_id) = ancestor_notify {
-              self.dispatch_queue.push_back(DirEvent::DirChanged {
+              self.dispatch_queue.push_front(DirEvent::DirChanged {
                 dir: ancestor_id,
                 item: dir_path,
                 safe_time: current_time().max(finished_at),

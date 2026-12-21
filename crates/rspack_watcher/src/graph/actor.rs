@@ -505,6 +505,13 @@ fn handle_entry_stat_completed(
     if let Some(dw) = engine.dirs.get_mut(dir_id) {
       dw.set_missing(&completed.entry_path, false, &mut events, &mut effects);
     }
+    if completed.flags.suppress_dir_events {
+      events.retain(|ev| !matches!(ev, super::types::DirEvent::DirChanged { .. }));
+    }
+    engine.dispatch_queue.extend(std::mem::take(&mut events));
+    engine.apply_effects(std::mem::take(&mut effects));
+    let resolved = engine.drain_dispatch();
+    engine.emit_resolved_if_any(resolved);
   }
   if let Some(dw) = engine.dirs.get_mut(dir_id) {
     dw.apply_live_stat(

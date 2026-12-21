@@ -107,7 +107,10 @@ impl FileTime {
   /// watchpack's `fixupEntryAccuracy`: a record taken while the filesystem
   /// accuracy was coarser is read with the accuracy learned since.
   pub(crate) fn narrowed(self) -> Self {
-    let accuracy = fs_accuracy();
+    self.narrowed_with(fs_accuracy())
+  }
+
+  pub(crate) fn narrowed_with(self, accuracy: u64) -> Self {
     if self.accuracy <= accuracy {
       return self;
     }
@@ -140,7 +143,11 @@ impl FileTime {
   }
 
   pub(crate) fn to_time_info_entry(self) -> TimeInfoEntry {
-    let time = self.narrowed();
+    self.to_time_info_entry_with(fs_accuracy())
+  }
+
+  pub(crate) fn to_time_info_entry_with(self, accuracy: u64) -> TimeInfoEntry {
+    let time = self.narrowed_with(accuracy);
     TimeInfoEntry::Entry {
       safe_time: time.safe_time,
       timestamp: mtime_to_millis(time.mtime),
