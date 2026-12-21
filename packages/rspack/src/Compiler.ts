@@ -155,6 +155,10 @@ class Compiler {
 
   #nonSkippableRegisters: binding.RegisterJsTapKind[];
   #registers?: binding.RegisterJsTaps;
+  #registerChecks: {
+    get: () => { isUsed(): boolean };
+    registerKind: binding.RegisterJsTapKind;
+  }[] = [];
 
   #ruleSet: RuleSetCompiler;
 
@@ -962,6 +966,13 @@ class Compiler {
       VirtualModulesPlugin.__internal__take_virtual_files(this);
 
     this.#registers = this.#createHooksRegisters();
+    // The getters are stable, but they can return new hooks on each compilation.
+    this.#registerChecks = Object.values(this.#registers).map(
+      ({ getHook, getHookMap, registerKind }) => ({
+        get: getHook ?? getHookMap,
+        registerKind,
+      }),
+    );
 
     const inputFileSystem =
       this.inputFileSystem &&
@@ -1060,25 +1071,27 @@ class Compiler {
   }
 
   #updateNonSkippableRegisters() {
-    const kinds: binding.RegisterJsTapKind[] = [];
-    for (const { getHook, getHookMap, registerKind } of Object.values(
-      this.#registers!,
-    )) {
-      const get = getHook ?? getHookMap;
-      const hookOrMap = get();
-      if (hookOrMap.isUsed()) {
-        kinds.push(registerKind);
+    const previous = this.#nonSkippableRegisters;
+    let kinds: binding.RegisterJsTapKind[] | undefined;
+    let index = 0;
+
+    // Reuse the matching prefix until the first change in the active kinds.
+    for (const { get, registerKind } of this.#registerChecks) {
+      if (!get().isUsed()) continue;
+      if (!kinds && previous[index] !== registerKind) {
+        kinds = previous.slice(0, index);
       }
+      kinds?.push(registerKind);
+      index++;
     }
-    if (
-      this.#nonSkippableRegisters.length !== kinds.length ||
-      this.#nonSkippableRegisters.some((kind, index) => kind !== kinds[index])
-    ) {
-      this.#getInstance((_error, instance) => {
-        instance!.setNonSkippableRegisters(kinds);
-        this.#nonSkippableRegisters = kinds;
-      });
-    }
+
+    if (!kinds && index === previous.length) return;
+    // If only trailing kinds disappeared, the entire new list is a prefix.
+    const next = kinds ?? previous.slice(0, index);
+    this.#getInstance((_error, instance) => {
+      instance!.setNonSkippableRegisters(next);
+      this.#nonSkippableRegisters = next;
+    });
   }
 
   #decorateJsTaps(jsTaps: binding.JsTap[]) {
