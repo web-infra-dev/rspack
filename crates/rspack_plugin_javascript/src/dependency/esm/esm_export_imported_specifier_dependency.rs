@@ -27,7 +27,7 @@ use rspack_core::{
   RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo, TemplateContext,
   TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
   create_exports_object_referenced, create_no_exports_referenced, filter_runtime, get_exports_type,
-  get_runtime_key, get_terminal_binding, property_access, property_name,
+  get_runtime_key, get_terminal_binding, property_access,
   render_make_deferred_namespace_mode_from_exports_type, to_normal_comment,
 };
 use rspack_error::{Diagnostic, Error, Severity};
@@ -830,8 +830,14 @@ impl ESMExportImportedSpecifierDependency {
         let mut ignored = ignored.into_iter().collect::<Vec<_>>();
         ignored.sort_unstable();
 
-        let use_runtime =
-          self.has_repeated_dynamic_reexports(mg, runtime, mg_cache, exports_info_artifact);
+        // A module can shadow Object even through injected bindings. Use the
+        // ES2015 prototype setter inline and leave Object.create to the runtime.
+        let use_runtime = !compilation
+          .options
+          .output
+          .environment
+          .supports_computed_property()
+          || self.has_repeated_dynamic_reexports(mg, runtime, mg_cache, exports_info_artifact);
         let exports_name = module.get_exports_argument();
         let is_async =
           ModuleGraph::is_async(&compilation.async_modules_artifact, &module.identifier());
@@ -848,7 +854,7 @@ impl ESMExportImportedSpecifierDependency {
           let supports_const = environment.supports_const();
           let mut content = format!(
             r"
-/* reexport */ var __rspack_reexport = {{}};
+/* reexport */ var __rspack_reexport = {{ __proto__: null }};
 /* reexport */ for( {} __rspack_import_key in {import_var}) ",
             if supports_const { "const" } else { "var" }
           );
@@ -1075,15 +1081,21 @@ impl ESMExportImportedSpecifierDependency {
     } = ctxt;
     let return_value = Self::get_return_value(runtime_template, name.clone(), value_key);
     let exports_name = module.get_exports_argument();
+    let mut definition = String::new();
+    runtime_template
+      .push_export_property(
+        &mut definition,
+        &key,
+        ["function() { return ", &return_value, "; }"],
+      )
+      .expect("should render re-export property");
     format!(
-      "if({}({}, {})) {}({}, {{ {}: function() {{ return {}; }} }});\n",
+      "if({}({}, {})) {}({}, {{ {definition} }});\n",
       runtime_template.render_runtime_globals(&RuntimeGlobals::HAS_OWN_PROPERTY),
       name,
       rspack_util::json_stringify_str(&first_value_key),
       runtime_template.render_runtime_globals(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS),
       runtime_template.render_exports_argument(exports_name),
-      property_name(&key).expect("should have property_name"),
-      return_value
     )
   }
 
@@ -1828,7 +1840,9 @@ impl DependencyTemplate for ESMExportImportedSpecifierDependencyTemplate {
       if let ExportMode::ReexportUndefined(mode) = mode {
         scope.register_raw_export(
           mode.name,
-          "/* reexport non-default export from non-ESM */ undefined".into(),
+          rspack_core::ConcatenatedExport::Value(
+            "/* reexport non-default export from non-ESM */ undefined".into(),
+          ),
         );
       };
 
@@ -1839,7 +1853,13 @@ impl DependencyTemplate for ESMExportImportedSpecifierDependencyTemplate {
       mode,
       ExportMode::LazyMake | ExportMode::Unused(_) | ExportMode::EmptyStar(_)
     ) {
-      esm_import_dependency_apply(dep, dep.source_order, dep.phase, code_generatable_context);
+      esm_import_dependency_apply(
+        dep,
+        dep.source_order,
+        dep.phase,
+        None,
+        code_generatable_context,
+      );
       dep.add_export_fragments(code_generatable_context, mode);
     }
   }

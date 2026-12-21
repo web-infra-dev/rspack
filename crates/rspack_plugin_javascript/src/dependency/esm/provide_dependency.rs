@@ -208,22 +208,19 @@ impl DependencyTemplate for ProvideDependencyTemplate {
       (provided_expr, None)
     };
 
-    init_fragments.push(Box::new(
-      NormalInitFragment::new(
-        concat_string!(
-          "/* provided dependency */ var ",
-          dep.identifier,
-          " = ",
-          provided_expr,
-          ";\n"
-        ),
-        InitFragmentStage::StageProvides,
-        1,
-        InitFragmentKey::ModuleExternal(concat_string!("provided ", dep.identifier)),
-        None,
-      )
-      .with_top_level_decl_symbols(vec![dep.identifier.clone().into()]),
-    ));
+    init_fragments.push(Box::new(NormalInitFragment::new(
+      concat_string!(
+        "/* provided dependency */ var ",
+        dep.identifier,
+        " = ",
+        provided_expr,
+        ";\n"
+      ),
+      InitFragmentStage::StageProvides,
+      1,
+      InitFragmentKey::ModuleExternal(concat_string!("provided ", dep.identifier)),
+      None,
+    )));
     if is_async {
       if module.build_meta().exports_type() != BuildMetaExportsType::Namespace {
         add_async_module_boundary(

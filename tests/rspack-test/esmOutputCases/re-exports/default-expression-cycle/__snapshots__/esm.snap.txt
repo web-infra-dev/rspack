@@ -1,0 +1,8 @@
+```mjs title=alias.mjs
+
+// ./alias.js
+
+
+export { default as initial } from "./source.mjs";
+
+```

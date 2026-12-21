@@ -575,7 +575,7 @@ impl ModuleHandle {
   pub fn name_for_condition(&self) -> napi::Result<Either<String, ()>> {
     self.with_local_ref(|module| {
       Ok(match module.name_for_condition() {
-        Some(s) => Either::A(s.to_string()),
+        Some(s) => Either::A(s.into()),
         None => Either::B(()),
       })
     })

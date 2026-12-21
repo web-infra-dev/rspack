@@ -1,3 +1,3 @@
-const foo = () => 42
+const café = () => 42
 
-export {foo as "a.b"}
+export {café as "a.b"}

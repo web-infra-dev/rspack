@@ -631,7 +631,7 @@ async fn runtime_requirement_in_tree(
 }
 
 #[plugin_hook(CompilationContentHash for PluginCssExtract)]
-async fn content_hash(
+fn content_hash(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,

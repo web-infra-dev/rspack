@@ -209,10 +209,17 @@ impl Task<TaskContext> for BuildResultTask {
       all_dependencies.retain(|dep| !module_graph.is_lazy_dependency(dep));
     }
 
-    Ok(vec![Box::new(ProcessDependenciesTask {
+    let process_dependencies = ProcessDependenciesTask {
       dependencies: all_dependencies,
       original_module_identifier: module_identifier,
       from_unlazy: false,
-    })])
+    };
+    // On a fresh graph this synchronous task runs next on the same writer.
+    // Keep it visible to the module executor, which tracks individual tasks.
+    if context.module_build_registry.is_some() {
+      process_dependencies.run(context)
+    } else {
+      Ok(vec![Box::new(process_dependencies)])
+    }
   }
 }
