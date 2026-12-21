@@ -8,10 +8,7 @@ use super::{
   dir_snapshot::FileTimeUpdate,
   types::{ChangeKind, DirEffect, DirEvent},
 };
-use crate::{
-  paths::normalize_dir_path,
-  time::{FileRecord, FileTime},
-};
+use crate::{paths::normalize_dir_path, time::FileTime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DirAttachScope {
@@ -95,9 +92,7 @@ impl DirNode {
           _ => false,
         };
         if same {
-          if std::mem::take(&mut existing.target_missing) {
-            self.clear_file(link_path, FileRecord::clear_present);
-          }
+          existing.target_missing = false;
           if let FileLinkTarget::Watched { sub, .. } = next_target {
             effects.push(DirEffect::CloseSub(sub));
           }
@@ -110,19 +105,14 @@ impl DirNode {
           target: next_target,
           target_missing: false,
         },
-      ) {
-        if let FileLinkTarget::Watched { sub, .. } = old.target {
-          effects.push(DirEffect::CloseSub(sub));
-        }
-        self.clear_file(link_path, FileRecord::clear_present);
-      }
-    } else if let Some(old) = self.symlink_file_targets.remove(link_path) {
-      if let FileLinkTarget::Watched { sub, .. } = old.target {
+      ) && let FileLinkTarget::Watched { sub, .. } = old.target
+      {
         effects.push(DirEffect::CloseSub(sub));
       }
-      if !old.target_missing {
-        self.clear_file(link_path, FileRecord::clear_present);
-      }
+    } else if let Some(old) = self.symlink_file_targets.remove(link_path)
+      && let FileLinkTarget::Watched { sub, .. } = old.target
+    {
+      effects.push(DirEffect::CloseSub(sub));
     }
   }
 

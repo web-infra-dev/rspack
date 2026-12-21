@@ -161,3 +161,64 @@ async fn present_linked_child_reaches_both_context_and_file() {
 async fn ignored_target_does_not_hide_the_logical_context() {
   inject(Scenario::IgnoredTarget).await;
 }
+
+#[tokio::test]
+async fn injected_virtual_file_under_directly_watched_symlink_dir_invalidates_alias() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let alias = root.join("alias");
+  fs::create_dir(&ctx).expect("create ctx");
+  symlink(&ctx, &alias).expect("symlink alias -> ctx");
+
+  let virtual_file = alias.join("virtual.js");
+  let nested_virtual_file = alias.join("nested").join("virtual.js");
+  let ready = root.join("ready");
+  let barrier = root.join("barrier");
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: true,
+      aggregate_timeout: Some(30_000),
+      ..Default::default()
+    },
+    FsWatcherIgnored::None,
+  );
+  let events = Events::default();
+  let intern = |p: &Utf8Path| InternedPath::from(p);
+  let empty = std::iter::empty;
+  watcher
+    .watch(
+      (empty(), empty()),
+      (std::iter::once(intern(&alias)), empty()),
+      ([intern(&ready), intern(&barrier)].into_iter(), empty()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  flush(&watcher, &ready).await;
+  watcher.take_aggregated();
+
+  watcher.trigger_event(&intern(&virtual_file), FsEventKind::Change);
+  flush(&watcher, &barrier).await;
+  let (changed, removed) = watcher.peek_aggregated();
+  assert!(
+    changed.contains(alias.as_str()),
+    "expected directly watched symlink dir {alias} in changed={changed:?}, removed={removed:?}"
+  );
+
+  watcher.take_aggregated();
+  watcher.trigger_event(&intern(&nested_virtual_file), FsEventKind::Change);
+  flush(&watcher, &barrier).await;
+  let (changed, removed) = watcher.peek_aggregated();
+  watcher.close().await.expect("close watcher");
+  assert!(
+    changed.contains(alias.as_str()),
+    "expected directly watched symlink dir {alias} for nested virtual file in changed={changed:?}, removed={removed:?}"
+  );
+}

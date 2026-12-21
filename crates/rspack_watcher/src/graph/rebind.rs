@@ -204,6 +204,9 @@ fn path_overlaps(candidate: &InternedPath, changed: &InternedPath) -> bool {
 
 impl WatcherEngine {
   fn is_retained_rebind_candidate(&self, lsub: &LogicalSub) -> bool {
+    if !lsub.hop_subs.is_empty() {
+      return true;
+    }
     let Some(target_sub) = lsub.target_sub else {
       return true;
     };

@@ -9,7 +9,7 @@ use super::{
   engine_effects::is_path_missing_error,
   messages::EngineMsg,
   rebind::spawn_resolve_link,
-  types::{ChangeKind, DirEvent, LiveStatFlags},
+  types::{ChangeKind, DirEvent, LiveStatFlags, SubConsumer},
 };
 use crate::{
   FsEventKind,
@@ -79,6 +79,40 @@ impl WatcherEngine {
     self.pump_next_injected();
   }
 
+  fn has_matching_symlink_dir_sub(
+    &self,
+    logical_path: &InternedPath,
+    physical_path: &InternedPath,
+  ) -> bool {
+    for ancestor in physical_path.as_path().ancestors().skip(1) {
+      let ancestor_norm = normalize_dir_path(&InternedPath::from(ancestor));
+      let Some(&dir_id) = self.dir_by_path.get(&ancestor_norm) else {
+        continue;
+      };
+      let Some(dw) = self.dirs.get(dir_id) else {
+        continue;
+      };
+      if !dw.exists || !dw.nested_watching {
+        continue;
+      }
+      for &sub_id in &dw.self_subs {
+        let Some(sub) = self.subs.get(sub_id) else {
+          continue;
+        };
+        if !sub.is_active() {
+          continue;
+        }
+        if let SubConsumer::ExternalDir { logical, .. } = &sub.consumer {
+          let logical_norm = logical.normalized_dir();
+          if logical_norm != dw.path && logical_path.as_path().starts_with(logical_norm.as_path()) {
+            return true;
+          }
+        }
+      }
+    }
+    false
+  }
+
   pub(crate) fn on_injected_resolved(
     &mut self,
     path: InternedPath,
@@ -92,7 +126,8 @@ impl WatcherEngine {
       if let Some(real_path) = physical
         && real_path != path
       {
-        self.inject_path_event(&real_path, kind, true, true);
+        let suppress_dir_events = !self.has_matching_symlink_dir_sub(&path, &real_path);
+        self.inject_path_event(&real_path, kind, true, suppress_dir_events);
       }
     }
     self.pump_next_injected();
