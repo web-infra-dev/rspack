@@ -8,7 +8,7 @@ export default defineConfig({
   },
   devtool: 'source-map',
   output: {
-    filename: 'bundle0.js?[contenthash]',
+    filename: 'bundle0.js?[contenthash]-[contenthash:8]',
     sourceMapFilename:
       '[file]-[contenthash].map?[contenthash]-[contenthash:6][query]',
   },
