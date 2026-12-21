@@ -1,19 +1,20 @@
 ```mjs title=lib-lib_js.mjs
 // ./lib.js
-const foo = () => 42;
+const café = () => 42;
 
 
-export { foo as "b.c" };
+
+export { café as "b.c" };
 
 ```
 
 ```mjs title=main.mjs
-import { "b.c" as lib_foo } from "./lib-lib_js.mjs";
+import { "b.c" as café } from "./lib-lib_js.mjs";
 
 // ./index.js
 
 
-console.log.bind(lib_foo)
+console.log.bind(café)
 
 
 
