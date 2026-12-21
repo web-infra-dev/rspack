@@ -9,7 +9,6 @@ if (Math.random() < 0) {
 	m.x.y.z.v.E;
 	m.x.y.Z.v.E;
 	m.p.r.q;
-	m.x.missing = 1;
 }
 
 it("should emit the correct warnings", () => {});

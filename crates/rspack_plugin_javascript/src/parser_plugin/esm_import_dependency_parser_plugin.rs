@@ -6,9 +6,8 @@ use rspack_core::{
 };
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
-  AssignmentOperator, BinaryExpression, BinaryOperator, CallExpression, Expr, ExprData, GetSpan,
-  ImportDeclaration, PropertyKeyData, ScopeId, Span, VariableDeclaration, VariableDeclarator,
-  VariableKind,
+  BinaryExpression, BinaryOperator, CallExpression, Expr, ExprData, GetSpan, ImportDeclaration,
+  PropertyKeyData, ScopeId, Span, VariableDeclaration, VariableDeclarator, VariableKind,
 };
 
 use super::{
@@ -21,8 +20,8 @@ use super::{
 use crate::{
   Atom,
   dependency::{
-    ComputedWrite, ESMImportSideEffectDependency, ESMImportSpecifierDependency, ImportAccess,
-    LogicalAssignment, create_resource_identifier_for_esm_dependency,
+    ESMImportSideEffectDependency, ESMImportSpecifierDependency,
+    create_resource_identifier_for_esm_dependency,
   },
   utils::{
     eval::{BasicEvaluatedExpression, DependencyData},
@@ -30,7 +29,7 @@ use crate::{
   },
   visitors::{
     AllowedMemberTypes, AtomMembers, ExportedVariableInfo, ExpressionExpressionInfo,
-    HookMemberExpression, JavascriptParser, MemberExpressionInfo, PatternIdentifier, TagInfoData,
+    HookMemberExpression, JavascriptParser, MemberExpressionInfo, TagInfoData,
     get_non_optional_member_chain_from_expr, get_non_optional_member_chain_from_member,
     get_non_optional_part,
   },
@@ -39,50 +38,6 @@ use crate::{
 pub struct ESMImportDependencyParserPlugin;
 
 pub const ESM_SPECIFIER_TAG: &str = "_identifier__esm_specifier_tag__";
-
-fn track_member_write(
-  parser: &mut JavascriptParser,
-  span: Span,
-  dep: &mut ESMImportSpecifierDependency,
-) {
-  let Some((target, delete)) = parser.member_write_target else {
-    return;
-  };
-  let ast = parser.ast.ast;
-  if target.span(ast) == span {
-    dep.access = ImportAccess::MemberWrite;
-  } else if !delete
-    && target.computed(ast)
-    && target.object(ast).span(ast) == span
-    && let PropertyKeyData::Expr(key) = ast.property_key_data(target.property(ast))
-  {
-    // The helper is shared across scopes. Avoid both local bindings and
-    // references that would otherwise resolve to globals.
-    let helper = parser.namespace_ref_helper.get_or_insert_with(|| {
-      let semantic = parser.ast.semantic;
-      let mut name = String::from("__rspack_namespace_ref__");
-      while semantic
-        .iter_symbols()
-        .any(|s| ast.get_wtf8(s.symbol.name).as_str() == Some(name.as_str()))
-        || semantic
-          .iter_references()
-          .any(|r| r.reference.symbol.is_none() && ast.get_utf8(r.reference.name) == name)
-      {
-        name.push('_');
-      }
-      Atom::from(name)
-    });
-    dep.access = ImportAccess::ComputedWrite(Box::new(ComputedWrite {
-      helper: helper.clone(),
-      member: target.span(ast).into(),
-      key: key.span(ast).into(),
-      name: match &dep.access {
-        ImportAccess::Computed(name) => Some(name.clone()),
-        _ => None,
-      },
-    }));
-  }
-}
 
 // The dependency boxes these IDs. SmallVec::into_vec gives short inline
 // paths spare capacity that would immediately be shrunk again.
@@ -378,18 +333,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     None
   }
 
-  fn pattern(
-    &self,
-    parser: &mut JavascriptParser<'p>,
-    ident: PatternIdentifier,
-    for_name: &str,
-  ) -> Option<bool> {
-    if parser.in_assignment_pattern && for_name == ESM_SPECIFIER_TAG {
-      return self.identifier(parser, ident.span(parser.ast.ast), for_name);
-    }
-    None
-  }
-
   fn identifier(
     &self,
     parser: &mut JavascriptParser<'p>,
@@ -399,45 +342,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     if for_name != ESM_SPECIFIER_TAG {
       return None;
     }
-    let mut range = DependencyRange::from(span);
-    let mut access = ImportAccess::Read;
-    if parser.in_assignment_pattern {
-      let ast = parser.ast.ast;
-      let assign = parser.assignment;
-      let op = assign.and_then(|expr| match expr.operator(ast) {
-        AssignmentOperator::LogicalAndAssign => Some(LogicalAssignment::And),
-        AssignmentOperator::LogicalOrAssign => Some(LogicalAssignment::Or),
-        AssignmentOperator::NullishAssign => Some(LogicalAssignment::Nullish),
-        _ => None,
-      });
-      let inferred_class = assign
-        .filter(|expr| op.is_some() || expr.operator(ast) == AssignmentOperator::Assign)
-        .map(|expr| (expr.span(ast), expr.right(ast)))
-        .or_else(|| {
-          parser
-            .assignment_default
-            .map(|p| (p.span(ast), p.right(ast)))
-        })
-        .filter(|(target, _)| target.start == span.start)
-        .and_then(|(_, rhs)| rhs.as_class(ast))
-        .filter(|class| class.id(ast).is_none())
-        .map(|class| class.span(ast).into());
-      access = if let (Some(expr), Some(op)) = (assign, op) {
-        let assignment = expr.span(ast);
-        let rhs = expr.right(ast).span(ast);
-        range = Span::new(assignment.start, rhs.start).into();
-        ImportAccess::Assignment {
-          op,
-          tail: Span::new(rhs.end, assignment.end).into(),
-          infer_name: inferred_class.is_some(),
-        }
-      } else {
-        ImportAccess::BindingWrite {
-          inferred_class,
-          write_only: assign.is_some_and(|expr| expr.operator(ast) == AssignmentOperator::Assign),
-        }
-      };
-    }
     let tag_info = parser
       .definitions_db
       .expect_get_tag_info(parser.current_tag_info?);
@@ -446,13 +350,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       .destructuring_assignment_properties
       .get(&span)
       .cloned();
+    let range = DependencyRange::from(span);
     let loc = parser.to_dependency_location(range);
     let mut dep = ESMImportSpecifierDependency::new(
       settings.source,
       settings.name,
       settings.source_order,
       parser.in_short_hand,
-      !parser.is_asi_position(range.start),
+      !parser.is_asi_position(span.real_lo()),
       !parser.needs_space_before(range.start),
       range,
       into_import_ids(settings.ids),
@@ -466,7 +371,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.resource_identifier,
       loc,
     );
-    dep.access = access;
     if settings.namespace_import
       && settings.phase == ImportPhase::Evaluation
       && parser.active_synthetic_ast.is_none()
@@ -478,10 +382,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       && let Some(symbol) = parser.ast.semantic.reference(reference).symbol
       && let Some(&name) = keys.get(&symbol)
     {
-      dep.access = ImportAccess::Computed(Atom::from(name));
+      dep.computed_export = Some(Atom::from(name));
       dep.namespace_object_as_context = is_call;
     }
-    track_member_write(parser, span, &mut dep);
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
     parser.add_dependency(BoxDependency::new(dep));
@@ -633,9 +536,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.resource_identifier,
       parser.to_dependency_location(range),
     );
-    if !members.is_empty() && members.len() == non_optional_members.len() {
-      track_member_write(parser, span, &mut dep);
-    }
+    // Keep `ns.x` as a namespace property, but leave `ns.obj.x` alone.
+    dep.namespace_object_as_context =
+      ns_access && members.len() == 1 && parser.member_write_target == Some(span);
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
     parser.add_dependency(BoxDependency::new(dep));
