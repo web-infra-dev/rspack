@@ -11,6 +11,7 @@ use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_util::ext::DynHash;
 use rustc_hash::{FxHashSet, FxHasher};
 use serde::{Serialize, Serializer};
+use smallvec::SmallVec;
 use ustr::Ustr;
 
 use crate::{
@@ -354,8 +355,8 @@ impl ChunkGraph {
       .get_module_graph_hash_without_connections(module, compilation, runtime)
       .hash(&mut hasher);
 
-    let mut visited_modules = IdentifierSet::default();
-    visited_modules.insert(module.identifier());
+    let mut visited_modules = SmallVec::<[ModuleIdentifier; 8]>::new();
+    visited_modules.push(module.identifier());
 
     let hash_modules = mg
       .get_outgoing_deps_in_order(&module.identifier())
@@ -388,7 +389,7 @@ impl ChunkGraph {
         if is_commonjs_external {
           module_identifier.hash(&mut hasher);
         }
-        visited_modules.insert(*module_identifier);
+        visited_modules.push(*module_identifier);
         // The state above already covers the only runtime we would hash.
         if runtime.is_none_or(|runtime| runtime.len() == 1) {
           active_state.hash(&mut hasher);
