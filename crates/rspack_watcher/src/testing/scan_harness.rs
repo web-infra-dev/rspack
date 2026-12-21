@@ -125,10 +125,10 @@ impl ScanHarness {
       )
     };
 
-    let (demote_add_dirs, demote_add_missing) = if ignored.is_async() {
-      (add_dirs.clone(), add_missing.clone())
+    let demote_add_dirs = if ignored.is_async() {
+      add_dirs.clone()
     } else {
-      (Vec::new(), Vec::new())
+      Vec::new()
     };
 
     let mut resolved_items =
@@ -192,11 +192,9 @@ impl ScanHarness {
           .attach_resolved_item(kind, logical, resolved, start_ms, false);
       }
       let demote_candidates = if ignored.is_async() {
-        guard.engine.collect_demote_ignore_candidates(
-          &deferred_close,
-          &demote_add_dirs,
-          &demote_add_missing,
-        )
+        guard
+          .engine
+          .collect_demote_ignore_candidates(&deferred_close, &demote_add_dirs)
       } else {
         Vec::new()
       };
