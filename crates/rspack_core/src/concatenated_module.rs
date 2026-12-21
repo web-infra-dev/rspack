@@ -997,10 +997,7 @@ impl Module for ConcatenatedModule {
           name_allocator.assign_module_binding_names(info, &concatenation_context);
 
           if let Some(analysis) = &info.analysis {
-            for symbol in analysis
-              .symbol_groups()
-              .filter(|&symbol| analysis.is_top_level(symbol))
-            {
+            for symbol in analysis.symbol_groups() {
               let name = analysis.symbol_name(symbol);
               let new_name = info
                 .internal_names

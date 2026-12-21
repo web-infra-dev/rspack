@@ -24,7 +24,6 @@ pub struct ConcatenatedModuleReference {
 #[derive(Debug)]
 pub struct ConcatenatedModuleSymbol {
   pub name: Atom,
-  pub top_level: bool,
   /// Occurrences in the analysis's shared reference buffer.
   pub references: Range<usize>,
 }
@@ -67,10 +66,6 @@ impl ConcatenatedModuleAnalysis {
 
   pub fn symbol_name(&self, symbol: SymbolId) -> &Atom {
     &self.binding_to_ref[&symbol].name
-  }
-
-  pub fn is_top_level(&self, symbol: SymbolId) -> bool {
-    self.binding_to_ref[&symbol].top_level
   }
 
   pub fn unresolved_references(&self) -> impl Iterator<Item = &ConcatenatedModuleIdent> {

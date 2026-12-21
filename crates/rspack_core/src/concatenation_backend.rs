@@ -466,12 +466,8 @@ impl ConcatenationNameAllocator {
     let Some(analysis) = &module_info.analysis else {
       return;
     };
-    for symbol in analysis.symbol_groups() {
-      if !analysis.is_top_level(symbol) {
-        continue;
-      }
-
-      let name = &analysis.binding_to_ref[&symbol].name;
+    for symbol in analysis.binding_to_ref.values() {
+      let name = &symbol.name;
       let internal_name = if self.contains(name) {
         self.find_new_name(
           context
@@ -704,14 +700,9 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
         shorthand: has_shorthand && shorthand.contains(&node),
       }));
     let references = start..analysis.references.len();
-    analysis.binding_to_ref.insert(
-      entry.id,
-      ConcatenatedModuleSymbol {
-        name,
-        top_level: true,
-        references,
-      },
-    );
+    analysis
+      .binding_to_ref
+      .insert(entry.id, ConcatenatedModuleSymbol { name, references });
   }
   // SymbolId breaks ties in original insertion order without allocating cached sort keys.
   let references = &analysis.references;
