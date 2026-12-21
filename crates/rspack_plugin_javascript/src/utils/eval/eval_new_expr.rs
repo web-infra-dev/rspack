@@ -35,7 +35,9 @@ pub fn eval_new_expression<'parser>(
     }
   }
   let identifier = identifier?;
-  if ast.get_utf8(identifier.name(ast)) != "RegExp" || parser.get_variable_info("RegExp").is_some()
+  if parser.in_with
+    || ast.get_utf8(identifier.name(ast)) != "RegExp"
+    || parser.get_variable_info("RegExp").is_some()
   {
     return None;
   }

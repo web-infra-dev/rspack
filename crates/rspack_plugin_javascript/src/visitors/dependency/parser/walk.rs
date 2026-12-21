@@ -281,9 +281,11 @@ impl<'parser> JavascriptParser<'parser> {
   fn walk_with_statement(&mut self, stmt: WithStatement) {
     self.in_block_scope(true, |this| {
       this.walk_expression(stmt.object(this.ast.ast));
+      let old_in_with = std::mem::replace(&mut this.in_with, true);
       this.in_semantic_scope(stmt.node_id(), |this| {
         this.walk_nested_statement(stmt.body(this.ast.ast));
       });
+      this.in_with = old_in_with;
     });
   }
 

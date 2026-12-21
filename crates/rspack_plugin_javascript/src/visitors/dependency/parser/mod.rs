@@ -508,6 +508,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) top_level_scope: TopLevelScope,
   pub(crate) current_tag_info: Option<TagInfoId>,
   pub in_try: bool,
+  pub(crate) in_with: bool,
   pub(crate) terminated: bool,
   pub(crate) in_short_hand: bool,
   pub(crate) in_assignment_pattern: bool,
@@ -699,6 +700,7 @@ impl<'parser> JavascriptParser<'parser> {
       presentational_dependencies,
       blocks,
       in_try: false,
+      in_with: false,
       terminated: false,
       in_short_hand: false,
       in_assignment_pattern: false,
@@ -1841,7 +1843,7 @@ impl<'parser> JavascriptParser<'parser> {
         {
           call_hooks_name::call_hooks_info(state, self, evaluate)
         } else if name == "undefined" {
-          Some(eval::evaluate_to_undefined(span.real_lo(), span.real_hi()))
+          (!self.in_with).then(|| eval::evaluate_to_undefined(span.real_lo(), span.real_hi()))
         } else {
           evaluate(self, name)
         };
