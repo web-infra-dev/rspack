@@ -39,6 +39,8 @@ it("should expose compact clear cache metadata only for Node SSR chunks with rem
 	expect(parentMap["./sibling.js"]).toContain("./index.js");
 	expect(parentMap["./page.js"]).toContain("./middle.js");
 	expect(parentMap["./index.js"]).toBeUndefined();
+	const parentKeys = Object.keys(parentMap);
+	expect(parentKeys).toEqual([...parentKeys].sort());
 	expect(
 		Object.values(data.chunkMapping).some(ids => ids.includes(remoteModuleId))
 	).toBe(true);

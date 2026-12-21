@@ -1,13 +1,14 @@
-use std::sync::LazyLock;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
-  ChunkGraph, ChunkUkey, Compilation, ConcatenatedModule, DependenciesBlock, Module, ModuleGraph,
-  ModuleId, ModuleIdentifier, NormalModule, RuntimeGlobals, RuntimeModule,
+  ChunkGraph, ChunkUkey, Compilation, ConcatenatedModule, DependenciesBlock, ExternalModule,
+  Module, ModuleGraph, ModuleId, ModuleIdentifier, NormalModule, RuntimeGlobals, RuntimeModule,
   RuntimeModuleGenerateContext, RuntimeModuleRuntimeRequirements, RuntimeModuleStage, RuntimeSpec,
   RuntimeTemplate, SourceType, impl_runtime_module, runtime_module_template,
 };
 use rspack_plugin_runtime::extract_runtime_globals_from_ejs;
+use rspack_util::fx_hash::FxIndexSet;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 
@@ -47,10 +48,24 @@ pub fn should_emit_remote_cache_data(
   chunk_ukey: &ChunkUkey,
   enhanced: bool,
 ) -> bool {
-  enhanced
-    && compilation.platform.is_node()
-    && chunk_has_remotes(chunk_ukey, compilation)
-    && has_node_cache_runtime(compilation.get_module_graph())
+  if !enhanced || !compilation.platform.is_node() {
+    return false;
+  }
+  let Some(chunk) = compilation
+    .build_chunk_graph_artifact
+    .chunk_by_ukey
+    .get(chunk_ukey)
+  else {
+    return false;
+  };
+  let referenced_chunks =
+    chunk.get_all_referenced_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey);
+  let module_graph = compilation.get_module_graph();
+  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+  let has_remotes = referenced_chunks.iter().any(|referenced| {
+    chunk_graph.has_chunk_module_by_source_type(referenced, SourceType::Remote, module_graph)
+  });
+  has_remotes && has_node_cache_runtime(&referenced_chunks, chunk_graph, module_graph)
 }
 
 #[async_trait::async_trait]
@@ -94,20 +109,26 @@ impl RuntimeModule for RemoteRuntimeModule {
       .build_chunk_graph_artifact
       .chunk_by_ukey
       .expect_get(&chunk_ukey);
+    let referenced_chunks =
+      chunk.get_all_referenced_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey);
     let mut chunk_to_remotes_mapping = FxHashMap::default();
     let mut id_to_remote_data_mapping = FxHashMap::default();
-    let mut module_id_to_parent_module_ids = FxHashMap::default();
+    let mut module_id_to_parent_module_ids: BTreeMap<ModuleId, Vec<ModuleId>> = BTreeMap::new();
     let module_graph = compilation.get_module_graph();
     let with_cache_data = self.with_cache_data;
     let consumers = if with_cache_data {
-      collect_consumers(compilation, module_graph, chunk.runtime())
+      collect_consumers(
+        compilation,
+        module_graph,
+        &referenced_chunks,
+        chunk.runtime(),
+      )
     } else {
       IdentifierMap::default()
     };
+    let mut pending = Vec::new();
     // Match enhanced/webpack behavior: include all referenced chunks so async ones are mapped too
-    for chunk in
-      chunk.get_all_referenced_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
-    {
+    for chunk in referenced_chunks {
       let modules = compilation
         .build_chunk_graph_artifact
         .chunk_graph
@@ -137,28 +158,7 @@ impl RuntimeModule for RemoteRuntimeModule {
         )
         .expect("should have module_id at <RemoteRuntimeModule as RuntimeModule>::generate");
         if with_cache_data {
-          let mut pending = vec![(m.identifier(), id.clone())];
-          let mut visited = IdentifierSet::default();
-          while let Some((current_identifier, current_id)) = pending.pop() {
-            if !visited.insert(current_identifier) {
-              continue;
-            }
-            let parents = consumers
-              .get(&current_identifier)
-              .cloned()
-              .unwrap_or_default();
-            if !parents.is_empty() {
-              add_to_mapping(
-                &mut module_id_to_parent_module_ids,
-                current_id,
-                parents
-                  .iter()
-                  .map(|(_, parent_id)| parent_id.clone())
-                  .collect(),
-              );
-              pending.extend(parents);
-            }
-          }
+          pending.push((m.identifier(), id.clone()));
         }
         remotes.push(id.to_string());
         id_to_remote_data_mapping.insert(
@@ -183,7 +183,25 @@ impl RuntimeModule for RemoteRuntimeModule {
         .expect("should have chunkId at <RemoteRuntimeModule as RuntimeModule>::generate");
       chunk_to_remotes_mapping.insert(chunk_id, remotes);
     }
-    sort_mapping_values(&mut module_id_to_parent_module_ids);
+    if with_cache_data {
+      let mut visited = IdentifierSet::default();
+      while let Some((current_identifier, current_id)) = pending.pop() {
+        if !visited.insert(current_identifier) {
+          continue;
+        }
+        if let Some(parents) = consumers.get(&current_identifier)
+          && !parents.is_empty()
+        {
+          add_to_mapping(
+            &mut module_id_to_parent_module_ids,
+            current_id,
+            parents.iter().map(|(_, parent_id)| parent_id.clone()),
+          );
+          pending.extend(parents.iter().cloned());
+        }
+      }
+      sort_mapping_values(&mut module_id_to_parent_module_ids);
+    }
 
     let remotes_loading_impl = if self.enhanced {
       format!(
@@ -218,72 +236,71 @@ impl RuntimeModule for RemoteRuntimeModule {
   }
 }
 
-fn chunk_has_remotes(chunk_ukey: &ChunkUkey, compilation: &Compilation) -> bool {
-  let Some(chunk) = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .get(chunk_ukey)
-  else {
-    return false;
-  };
-  let module_graph = compilation.get_module_graph();
-  chunk
-    .get_all_referenced_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
-    .into_iter()
-    .any(|referenced| {
-      compilation
-        .build_chunk_graph_artifact
-        .chunk_graph
-        .has_chunk_module_by_source_type(&referenced, SourceType::Remote, module_graph)
-    })
-}
-
 fn is_node_cache_specifier(specifier: &str) -> bool {
   specifier.contains("@module-federation/node")
+    || specifier.contains("@module-federation\\node")
     || specifier.contains("webpack-bundler-runtime/clear-cache")
+    || specifier.contains("webpack-bundler-runtime\\clear-cache")
     || specifier.contains("webpack-bundler-runtime/dist/clear-cache")
     || specifier.contains("webpack-bundler-runtime\\dist\\clear-cache")
 }
 
-fn has_node_cache_runtime(module_graph: &ModuleGraph) -> bool {
-  module_graph.modules().any(|(identifier, module)| {
-    if is_node_cache_specifier(identifier.as_str()) {
-      return true;
-    }
-    if let Some(concatenated) = module
-      .as_ref()
-      .as_any()
-      .downcast_ref::<ConcatenatedModule>()
-    {
-      return concatenated
-        .get_modules()
-        .iter()
-        .any(|inner| is_node_cache_specifier(inner.id.as_str()));
-    }
-    let Some(normal_module) = module.as_ref().as_any().downcast_ref::<NormalModule>() else {
-      return false;
-    };
-    is_node_cache_specifier(normal_module.raw_request())
-      || is_node_cache_specifier(normal_module.user_request())
-      || normal_module
-        .resource_resolved_data()
-        .description()
-        .and_then(|data| data.json().get("name"))
-        .and_then(|name| name.as_str())
-        == Some("@module-federation/node")
+fn has_node_cache_runtime(
+  referenced_chunks: &FxIndexSet<ChunkUkey>,
+  chunk_graph: &ChunkGraph,
+  module_graph: &ModuleGraph,
+) -> bool {
+  let mut visited = IdentifierSet::default();
+  referenced_chunks.iter().any(|chunk_ukey| {
+    chunk_graph
+      .get_chunk_modules_identifier(chunk_ukey)
+      .iter()
+      .any(|identifier| {
+        visited.insert(*identifier) && is_node_cache_module(identifier, module_graph)
+      })
   })
 }
 
-fn add_to_mapping<K, V>(mapping: &mut FxHashMap<K, Vec<V>>, key: K, values: Vec<V>)
+fn is_node_cache_module(identifier: &ModuleIdentifier, module_graph: &ModuleGraph) -> bool {
+  if is_node_cache_specifier(identifier.as_str()) {
+    return true;
+  }
+  let Some(module) = module_graph.module_by_identifier(identifier) else {
+    return false;
+  };
+  if let Some(concatenated) = module.as_any().downcast_ref::<ConcatenatedModule>() {
+    return concatenated
+      .get_modules()
+      .iter()
+      .any(|inner| is_node_cache_module(&inner.id, module_graph));
+  }
+  if let Some(external_module) = module.as_any().downcast_ref::<ExternalModule>() {
+    return is_node_cache_specifier(external_module.user_request());
+  }
+  let Some(normal_module) = module.as_any().downcast_ref::<NormalModule>() else {
+    return false;
+  };
+  is_node_cache_specifier(normal_module.raw_request())
+    || is_node_cache_specifier(normal_module.user_request())
+    || normal_module
+      .resource_resolved_data()
+      .description()
+      .and_then(|data| data.json().get("name"))
+      .and_then(|name| name.as_str())
+      == Some("@module-federation/node")
+}
+
+fn add_to_mapping<K, V, I>(mapping: &mut BTreeMap<K, Vec<V>>, key: K, values: I)
 where
-  K: std::hash::Hash + Eq,
+  K: Ord,
+  I: IntoIterator<Item = V>,
 {
   mapping.entry(key).or_default().extend(values);
 }
 
-fn sort_mapping_values<K, V>(mapping: &mut FxHashMap<K, Vec<V>>)
+fn sort_mapping_values<K, V>(mapping: &mut BTreeMap<K, Vec<V>>)
 where
-  K: std::hash::Hash + Eq,
+  K: Ord,
   V: Ord,
 {
   for values in mapping.values_mut() {
@@ -301,34 +318,42 @@ fn get_module_id(
 
 // A source module may be concatenated into several emitted modules. Its dependency
 // IDs are shared, so incoming connections can retain only one rewritten origin.
-// Reverse each emitted module's active outgoing edges instead: every concatenation
-// owner must be invalidated, even when the dependency's recorded origin is another owner.
+// Reverse active outgoing edges from modules reachable in this chunk tree so every
+// concatenation owner in the runtime is invalidated without leaking other entries.
 fn collect_consumers(
   compilation: &Compilation,
   module_graph: &ModuleGraph,
+  referenced_chunks: &FxIndexSet<ChunkUkey>,
   runtime: &RuntimeSpec,
 ) -> IdentifierMap<Vec<(ModuleIdentifier, ModuleId)>> {
+  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+  let mut seen_modules = IdentifierSet::default();
   let mut consumers = IdentifierMap::<Vec<_>>::default();
-  for (identifier, _) in module_graph.modules() {
-    let Some(id) = get_module_id(compilation, identifier) else {
-      continue;
-    };
-    for connection in module_graph.get_outgoing_connections(identifier) {
-      if !connection.is_target_active(
-        module_graph,
-        Some(runtime),
-        &compilation.module_graph_cache_artifact,
-        &compilation
-          .build_module_graph_artifact
-          .side_effects_state_artifact,
-        &compilation.exports_info_artifact,
-      ) {
+  for chunk_ukey in referenced_chunks {
+    for identifier in chunk_graph.get_chunk_modules_identifier(chunk_ukey) {
+      if !seen_modules.insert(*identifier) {
         continue;
       }
-      consumers
-        .entry(*connection.module_identifier())
-        .or_default()
-        .push((*identifier, id.clone()));
+      let Some(id) = get_module_id(compilation, identifier) else {
+        continue;
+      };
+      for connection in module_graph.get_outgoing_connections(identifier) {
+        if !connection.is_target_active(
+          module_graph,
+          Some(runtime),
+          &compilation.module_graph_cache_artifact,
+          &compilation
+            .build_module_graph_artifact
+            .side_effects_state_artifact,
+          &compilation.exports_info_artifact,
+        ) {
+          continue;
+        }
+        consumers
+          .entry(*connection.module_identifier())
+          .or_default()
+          .push((*identifier, id.clone()));
+      }
     }
   }
   for entries in consumers.values_mut() {
