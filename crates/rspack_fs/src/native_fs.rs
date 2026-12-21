@@ -1,6 +1,6 @@
 use std::{
-  fs::{self, File},
-  io::{self, BufWriter, ErrorKind, Write},
+  fs,
+  io::{self, ErrorKind},
 };
 
 use pnp::fs::{FileType, LruZipCache, VPath, VPathInfo, ZipCache};
@@ -11,7 +11,7 @@ use tracing::instrument;
 
 use crate::{
   Error, FileMetadata, FilePermissions, IntermediateFileSystem, IntermediateFileSystemExtras,
-  IoResultToFsResultExt, ReadableFileSystem, Result, WritableFileSystem, WriteStream,
+  IoResultToFsResultExt, ReadableFileSystem, Result, WritableFileSystem,
 };
 #[derive(Debug)]
 struct NativeFileSystemOptions {
@@ -443,44 +443,9 @@ impl IntermediateFileSystemExtras for NativeFileSystem {
       ))
     })
   }
-  #[instrument(skip(self), level = "debug")]
-  async fn create_write_stream(&self, file: &Utf8Path) -> Result<Box<dyn WriteStream>> {
-    let writer = NativeWriteStream::try_new(file)?;
-    Ok(Box::new(writer))
-  }
 }
 
 impl IntermediateFileSystem for NativeFileSystem {}
-
-#[derive(Debug)]
-pub struct NativeWriteStream(BufWriter<File>);
-
-impl NativeWriteStream {
-  pub fn try_new(file: &Utf8Path) -> Result<Self> {
-    let file = File::create_new(file).to_fs_result()?;
-    Ok(Self(BufWriter::new(file)))
-  }
-}
-
-#[async_trait::async_trait]
-impl WriteStream for NativeWriteStream {
-  #[instrument(skip(self), level = "debug")]
-  async fn write(&mut self, buf: &[u8]) -> Result<usize> {
-    self.0.write(buf).to_fs_result()
-  }
-  #[instrument(skip(self), level = "debug")]
-  async fn write_all(&mut self, buf: &[u8]) -> Result<()> {
-    self.0.write_all(buf).to_fs_result()
-  }
-  #[instrument(skip(self), level = "debug")]
-  async fn flush(&mut self) -> Result<()> {
-    self.0.flush().to_fs_result()
-  }
-  #[instrument(skip(self), level = "debug")]
-  async fn close(&mut self) -> Result<()> {
-    Ok(())
-  }
-}
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
