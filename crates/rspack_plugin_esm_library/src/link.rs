@@ -1253,17 +1253,7 @@ var {} = {{}};
     // runtime modes. Hoisted user bindings must not shadow this cache.
     all_used_names.insert("__rspack_deferred_exports".into());
     all_used_names.extend(runtime_module_used_names.iter().cloned());
-    all_used_names.extend(chunk_link.hoisted_modules.iter().flat_map(|m| {
-      let info = &concate_modules_map[m];
-      info
-        .as_concatenated()
-        .analysis
-        .iter()
-        .flat_map(|analysis| analysis.unresolved_references())
-        .map(|ident| ident.name.clone())
-    }));
-
-    // merge all all_used_names from hoisted modules
+    // Each module's `all_used_names` already includes the names of unresolved references.
     for id in &chunk_link.hoisted_modules {
       let concate_info = concate_modules_map[id].as_concatenated();
       all_used_names.extend(concate_info.all_used_names.iter().cloned());
