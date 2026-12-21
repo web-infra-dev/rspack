@@ -77,16 +77,15 @@ impl SnapshotOptions {
   }
 
   pub fn is_managed_path(&self, path_str: &str) -> bool {
-    if self.is_unmanaged_path(path_str) {
-      return false;
-    }
+    !self.is_unmanaged_path(path_str) && self.matches_managed_paths(path_str)
+  }
 
-    for item in &self.managed_paths {
-      if item.try_match(path_str) {
-        return true;
-      }
-    }
-    false
+  /// Only checks managedPaths. Callers must rule out unmanagedPaths first.
+  pub(crate) fn matches_managed_paths(&self, path_str: &str) -> bool {
+    self
+      .managed_paths
+      .iter()
+      .any(|item| item.try_match(path_str))
   }
 }
 
