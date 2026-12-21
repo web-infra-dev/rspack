@@ -3,10 +3,13 @@ import { defineConfig, definePlugin } from '@rspack/cli';
 const pluginName = 'OverlappingReexportsTest';
 
 function createGate(name: string) {
-  const { promise, resolve } = Promise.withResolvers<void>();
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
   const wait = () =>
     Promise.race([
-      promise,
+      opened,
       new Promise<never>((_, reject) => {
         setTimeout(
           () => reject(new Error(`Timed out waiting for ${name}`)),
@@ -14,7 +17,7 @@ function createGate(name: string) {
         ).unref();
       }),
     ]);
-  return { open: () => resolve(), wait };
+  return { open, wait };
 }
 
 export default defineConfig({
