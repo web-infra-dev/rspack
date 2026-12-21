@@ -194,6 +194,21 @@ export default {
 			        ],
 			      },
 			      Object {
+			        dependency: bundle-url,
+			        oneOf: Array [
+			          Object {
+			            scheme: /\\^data\\$/,
+			            type: asset/inline,
+			          },
+			          Object {
+			            test: Object {
+			              not: /\\\\\\.\\[cm\\]\\?js\\$/,
+			            },
+			            type: asset/resource,
+			          },
+			        ],
+			      },
+			      Object {
 			        type: json,
 			        with: Object {
 			          type: json,
@@ -323,6 +338,7 @@ export default {
 			        typeReexportsPresence: no-tolerant,
 			        unknownContextCritical: true,
 			        url: true,
+			        urlBundle: false,
 			        worker: Array [
 			          ...,
 			        ],
@@ -508,6 +524,26 @@ export default {
 			          module,
 			          ...,
 			        ],
+			      },
+			      bundle-url: Object {
+			        aliasFields: Array [
+			          browser,
+			        ],
+			        conditionNames: Array [
+			          import,
+			          module,
+			          ...,
+			        ],
+			        extensions: Array [
+			          .js,
+			          .json,
+			        ],
+			        mainFields: Array [
+			          browser,
+			          module,
+			          ...,
+			        ],
+			        preferRelative: true,
 			      },
 			      commonjs: Object {
 			        aliasFields: Array [

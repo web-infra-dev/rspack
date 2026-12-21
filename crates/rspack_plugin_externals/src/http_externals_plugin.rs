@@ -42,7 +42,7 @@ impl HttpPreset {
 
     if matches!(
       category,
-      DependencyCategory::Url | DependencyCategory::CssImport
+      DependencyCategory::Url | DependencyCategory::BundleUrl | DependencyCategory::CssImport
     ) {
       if !is_http && !request.starts_with('#') {
         return None;
@@ -50,11 +50,16 @@ impl HttpPreset {
       if matches!(self, Self::Css) && !issuer.is_some_and(is_css_issuer) {
         return None;
       }
-      return Some(if category == DependencyCategory::Url {
-        "asset"
-      } else {
-        "css-import"
-      });
+      return Some(
+        if matches!(
+          category,
+          DependencyCategory::Url | DependencyCategory::BundleUrl
+        ) {
+          "asset"
+        } else {
+          "css-import"
+        },
+      );
     }
 
     if !matches!(self, Self::Css) && (is_http || request.starts_with("std:")) {

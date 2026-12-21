@@ -31,8 +31,12 @@ it("should handle a context require.resolve with a trailing comma", function () 
 });
 
 it("should handle import.meta.resolve with a trailing comma", function () {
-	const id = import.meta.resolve(
+	const fs = __non_webpack_require__("fs");
+	const { fileURLToPath } = __non_webpack_require__("url");
+	const url = import.meta.resolve(
 		"./foo.js",
 	);
-	expect(id).toBe(require.resolve("./foo.js"));
+	expect(typeof url).toBe("string");
+	expect(url).toMatch(/^file:\/\/.*\.js$/);
+	expect(fs.readFileSync(fileURLToPath(url), "utf-8")).toContain('"foo"');
 });

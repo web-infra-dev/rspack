@@ -19,10 +19,24 @@ globalThis.__rstest_import_meta_resolve__ = factory;
 globalThis.__custom_import_meta_resolve__ = factory;
 
 it('respects importMetaResolve enabled globally or by a module rule', () => {
+	const fs = __non_webpack_require__('fs');
+	const { fileURLToPath } = __non_webpack_require__('url');
 	expect(getResolveType()).toBe('function');
-	expect(resolveTarget()).toBe(require.resolve('./target'));
-	expect(resolveConditional(true)).toBe(require.resolve('./target'));
-	expect(resolveConditional(false)).toBe(require.resolve('./nested/resolver'));
+	const targetUrl = resolveTarget();
+	const condTargetUrl = resolveConditional(true);
+	const condResolverUrl = resolveConditional(false);
+	expect(targetUrl).toMatch(/^file:\/\/.*\.js$/);
+	expect(condTargetUrl).toMatch(/^file:\/\/.*\.js$/);
+	expect(condResolverUrl).toMatch(/^file:\/\/.*\.js$/);
+	expect(fs.readFileSync(fileURLToPath(targetUrl), 'utf-8')).toContain(
+		'nested',
+	);
+	expect(fs.readFileSync(fileURLToPath(condTargetUrl), 'utf-8')).toContain(
+		'nested',
+	);
+	expect(fs.readFileSync(fileURLToPath(condResolverUrl), 'utf-8')).toContain(
+		'resolveSibling',
+	);
 });
 
 it('preserves source origins for calls and resolver values', () => {

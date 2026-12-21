@@ -356,6 +356,7 @@ const applyJavascriptParserOptionsDefaults = (
   D(parserOptions, 'dynamicImportPrefetch', false);
   D(parserOptions, 'dynamicImportPreload', false);
   D(parserOptions, 'url', true);
+  D(parserOptions, 'urlBundle', false);
   D(parserOptions, 'dynamicUrl', true);
   D(parserOptions, 'exprContextCritical', true);
   D(parserOptions, 'unknownContextCritical', true);
@@ -649,6 +650,19 @@ const applyModuleDefaults = (
             type: 'asset/inline',
           },
           {
+            type: 'asset/resource',
+          },
+        ],
+      },
+      {
+        dependency: 'bundle-url',
+        oneOf: [
+          {
+            scheme: /^data$/,
+            type: 'asset/inline',
+          },
+          {
+            test: { not: /\.[cm]?js$/ },
             type: 'asset/resource',
           },
         ],
@@ -1350,6 +1364,10 @@ const getResolveDefaults = ({
       esm: esmDeps(),
       loaderImport: esmDeps(),
       url: {
+        preferRelative: true,
+      },
+      'bundle-url': {
+        ...esmDeps(),
         preferRelative: true,
       },
       worker: {

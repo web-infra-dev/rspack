@@ -1402,6 +1402,12 @@ export type JavascriptParserOptions = {
   url?: 'relative' | 'new-url-relative' | boolean;
 
   /**
+   * Bundle targets referenced by `new URL()` using the `bundle-url` dependency category instead of forcing asset modules.
+   * @default false
+   */
+  urlBundle?: boolean;
+
+  /**
    * Enable parsing of dynamic requests in new URL().
    * @default true
    */
@@ -1471,9 +1477,10 @@ export type JavascriptParserOptions = {
 
   /**
    * Control whether `require.resolve()` calls will be parsed.
+   * Set to `'url-bundle'` to resolve static `require.resolve()` calls to bundled entry or asset URL strings via the `bundle-url` dependency category.
    * @default true
    */
-  requireResolve?: boolean;
+  requireResolve?: boolean | 'url-bundle';
 
   /**
    * CommonJS-specific parser options. `true` enables the default behaviour, `{ exports: 'skipInEsm' }` preserves CommonJS export mutations when executed inside ESM.

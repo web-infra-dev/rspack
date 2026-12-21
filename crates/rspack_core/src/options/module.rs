@@ -182,6 +182,24 @@ impl From<&str> for JavascriptParserUrl {
 }
 
 #[cacheable]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, MergeFrom)]
+pub enum JavascriptParserRequireResolve {
+  Enable,
+  Disable,
+  UrlBundle,
+}
+
+impl From<&str> for JavascriptParserRequireResolve {
+  fn from(value: &str) -> Self {
+    match value {
+      "false" => Self::Disable,
+      "url-bundle" => Self::UrlBundle,
+      _ => Self::Enable,
+    }
+  }
+}
+
+#[cacheable]
 #[derive(Debug, Clone, Copy, MergeFrom)]
 pub enum JavascriptParserOrder {
   Disable,
@@ -506,6 +524,7 @@ pub struct JavascriptParserOptions {
   pub dynamic_import_prefetch: Option<JavascriptParserOrder>,
   pub dynamic_import_fetch_priority: Option<DynamicImportFetchPriority>,
   pub url: Option<JavascriptParserUrl>,
+  pub url_bundle: Option<bool>,
   pub dynamic_url: Option<bool>,
   pub unknown_context_critical: Option<bool>,
   pub expr_context_critical: Option<bool>,
@@ -522,7 +541,7 @@ pub struct JavascriptParserOptions {
   pub require_alias: Option<bool>,
   pub require_as_expression: Option<bool>,
   pub require_dynamic: Option<bool>,
-  pub require_resolve: Option<bool>,
+  pub require_resolve: Option<JavascriptParserRequireResolve>,
   pub commonjs: Option<JavascriptParserCommonjsOptions>,
   pub import_dynamic: Option<bool>,
   pub commonjs_magic_comments: Option<bool>,

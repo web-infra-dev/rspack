@@ -1,0 +1,5 @@
+@import "./imported.css";
+
+.imr-entry {
+  color: green;
+}

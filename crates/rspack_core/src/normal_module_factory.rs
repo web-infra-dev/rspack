@@ -319,8 +319,10 @@ impl NormalModuleFactory {
 
             let raw_module = if matches!(
               dependency_type,
-              DependencyType::CssUrl | DependencyType::NewUrl
-            ) {
+              DependencyType::CssUrl | DependencyType::NewUrl | DependencyType::ImportMetaResolve
+            ) || (dependency_type == DependencyType::RequireResolve
+              && dependency_category == DependencyCategory::BundleUrl)
+            {
               // use RawModule instead of RawDataUrlModule
               // Keep ignored assets separate from ignored JS modules in the graph and cache.
               RawModule::new(
@@ -549,20 +551,35 @@ module.exports = "data:,";
     let mut resolved_module_layer = data.issuer_layer.as_ref();
     let mut resolved_side_effects = None;
     let mut resolved_extract_source_map = None;
+    let force_asset_url = dependency_category == DependencyCategory::Url;
     for &idx in &effect_indices {
       let effect = &self.options.module.effects[idx];
-      rule_module_type = effect.r#type.or(rule_module_type);
+      if let Some(effect_type) = effect.r#type
+        && (!force_asset_url || is_allowed_url_asset_type(effect_type, dependency_type))
+      {
+        rule_module_type = Some(effect_type);
+      }
       resolved_module_layer = effect.layer.as_ref().or(resolved_module_layer);
       resolved_side_effects = effect.side_effects.or(resolved_side_effects);
       resolved_extract_source_map = effect.extract_source_map.or(resolved_extract_source_map);
     }
     // Like webpack, `!!` also disables Rule.type, but preserves an explicit matchResource type.
-    let resolved_module_type = if no_pre_post_auto_loaders {
+    let mut resolved_module_type = if no_pre_post_auto_loaders {
       match_module_type
     } else {
       rule_module_type.or(match_module_type)
     }
     .unwrap_or(ModuleType::JsAuto);
+    if force_asset_url && !is_allowed_url_asset_type(resolved_module_type, dependency_type) {
+      let resource_scheme = match_resource_data
+        .as_ref()
+        .map_or_else(|| resource_data.get_scheme(), ResourceData::get_scheme);
+      resolved_module_type = if resource_scheme.is_data() {
+        ModuleType::AssetInline
+      } else {
+        ModuleType::AssetResource
+      };
+    }
     let resolved_module_layer = resolved_module_layer.cloned();
     let rule_options = self
       .options
@@ -713,6 +730,18 @@ fn merge_resolve_dependencies(target: &mut InternedPathSet, resolved: InternedPa
     *target = resolved;
   } else {
     target.extend(resolved);
+  }
+}
+
+fn is_allowed_url_asset_type(module_type: ModuleType, dependency_type: DependencyType) -> bool {
+  if matches!(dependency_type, DependencyType::CssUrl) {
+    module_type.is_asset_like()
+      || matches!(
+        module_type,
+        ModuleType::AssetSource | ModuleType::AssetBytes
+      )
+  } else {
+    module_type.is_asset_like()
   }
 }
 

@@ -2724,6 +2724,7 @@ export interface RawJavascriptParserOptions {
   dynamicImportPrefetch?: string
   dynamicImportFetchPriority?: string
   url?: string
+  urlBundle?: boolean
   exprContextCritical?: boolean
   unknownContextCritical?: boolean
   wrappedContextCritical?: boolean
@@ -2759,7 +2760,7 @@ export interface RawJavascriptParserOptions {
    * This option is experimental in Rspack only and subject to change or be removed anytime.
    * @experimental
    */
-  requireResolve?: boolean
+  requireResolve?: string
   /**
    * This option is experimental in Rspack only and subject to change or be removed anytime.
    * @experimental
