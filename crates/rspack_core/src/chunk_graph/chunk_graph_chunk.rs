@@ -386,11 +386,11 @@ impl ChunkGraph {
   }
 
   /// Iterate over chunk modules, skipping identifiers missing from the module graph.
-  pub fn get_chunk_modules<'module>(
-    &self,
+  pub fn get_chunk_modules<'graph, 'module>(
+    &'graph self,
     chunk: &ChunkUkey,
     module_graph: &'module ModuleGraph,
-  ) -> impl Iterator<Item = &'module ModuleRef> {
+  ) -> impl Iterator<Item = &'module ModuleRef> + use<'graph, 'module> {
     self
       .get_chunk_modules_identifier(chunk)
       .iter()
