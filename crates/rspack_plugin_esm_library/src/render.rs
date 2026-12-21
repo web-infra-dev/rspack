@@ -874,10 +874,7 @@ var {} = {{}};
           source.replace(ident.span.real_lo(), ident.span.real_hi() + 2, name, None);
         }
       }
-      for symbol in analysis
-        .symbol_groups()
-        .filter(|&symbol| analysis.is_top_level(symbol))
-      {
+      for symbol in analysis.symbol_groups() {
         if let Some(internal_name) = info.get_internal_name(analysis.symbol_name(symbol))
           && internal_name != analysis.symbol_name(symbol)
         {
