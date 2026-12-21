@@ -30,12 +30,16 @@ export default {
 - **类型：** `(RegExp | string)[]`
 - **默认值：** `[]`
 
-校验快照时，Rspack 会跳过匹配这些路径的文件。请仅指定写入后不会再变化的文件，例如以内容哈希命名的文件。
+校验快照时，Rspack 会跳过匹配这些路径的文件。请仅指定写入后不会再变化的文件。
+
+例如，项目使用 Yarn 把依赖压缩包缓存在 `.yarn/cache` 中。如果压缩包的内容一变，文件名也随之变化，就可以将这个目录加入 `immutablePaths`。
 
 ```js filename="rspack.config.mjs"
+import { join } from 'node:path';
+
 export default {
   snapshot: {
-    immutablePaths: [/[\\/]\.yarn[\\/]cache[\\/]/],
+    immutablePaths: [join(import.meta.dirname, '.yarn/cache/')],
   },
 };
 ```
@@ -47,10 +51,14 @@ export default {
 
 对于仅通过包管理器更新的依赖，可以将其路径加入 `managedPaths`。Rspack 通过 `package.json` 中的 `version` 字段判断包是否发生变化，无需逐个检查包内的文件。
 
+在 monorepo 根目录的 `rspack.config.mjs` 中，可以用下面的配置替换默认规则。Rspack 只对提升到根目录 `node_modules` 的共享依赖按版本校验。对于 `packages/app/node_modules` 中的依赖，Rspack 会检查文件变化。
+
 ```js filename="rspack.config.mjs"
+import { join } from 'node:path';
+
 export default {
   snapshot: {
-    managedPaths: [/[\\/]node_modules[\\/]/],
+    managedPaths: [join(import.meta.dirname, 'node_modules/')],
   },
 };
 ```
@@ -62,10 +70,12 @@ export default {
 
 使用 `unmanagedPaths` 从 [`snapshot.managedPaths`](#snapshotmanagedpaths) 中排除指定路径。根据快照策略，Rspack 会检查这些路径下文件的时间戳、内容哈希或两者。
 
+例如，使用 `patch-package` 给 `lodash` 打补丁时，包的版本号不会随补丁更新。将 `node_modules/lodash` 加入 `unmanagedPaths`，让 Rspack 检测补丁对包内文件的修改。
+
 ```js filename="rspack.config.mjs"
 export default {
   snapshot: {
-    unmanagedPaths: [/[\\/]node_modules[\\/]my-linked-package[\\/]/],
+    unmanagedPaths: [/[\\/]node_modules[\\/]lodash[\\/]/],
   },
 };
 ```

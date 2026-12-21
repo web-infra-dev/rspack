@@ -30,12 +30,16 @@ export default {
 - **Type:** `(RegExp | string)[]`
 - **Default:** `[]`
 
-Rspack skips files that match these paths when it validates a snapshot. Use this option only for files that never change once written, such as files named by their content hash.
+Rspack skips files that match these paths when it validates a snapshot. Use this option only for files that never change once written.
+
+For example, suppose Yarn stores package archives in your project's `.yarn/cache` directory. If each archive's name changes whenever its contents change, you can add this directory to `immutablePaths`.
 
 ```js filename="rspack.config.mjs"
+import { join } from 'node:path';
+
 export default {
   snapshot: {
-    immutablePaths: [/[\\/]\.yarn[\\/]cache[\\/]/],
+    immutablePaths: [join(import.meta.dirname, '.yarn/cache/')],
   },
 };
 ```
@@ -47,10 +51,14 @@ export default {
 
 Use `managedPaths` for packages you update only through a package manager. Rspack checks the `version` field in each package's `package.json` and skips individual file checks.
 
+In a monorepo, add this configuration to `rspack.config.mjs` at the repository root to replace the default pattern. Rspack checks package versions only for shared dependencies hoisted to the root `node_modules` directory. It checks individual files in `packages/app/node_modules`.
+
 ```js filename="rspack.config.mjs"
+import { join } from 'node:path';
+
 export default {
   snapshot: {
-    managedPaths: [/[\\/]node_modules[\\/]/],
+    managedPaths: [join(import.meta.dirname, 'node_modules/')],
   },
 };
 ```
@@ -62,10 +70,12 @@ export default {
 
 Use `unmanagedPaths` to exclude paths from [`snapshot.managedPaths`](#snapshotmanagedpaths). For these paths, the snapshot strategy determines whether Rspack checks file timestamps, content hashes, or both.
 
+For example, if you use `patch-package` to patch `lodash`, updating the patch leaves the package version unchanged. Add `node_modules/lodash` to `unmanagedPaths` so Rspack detects changes to the patched files.
+
 ```js filename="rspack.config.mjs"
 export default {
   snapshot: {
-    unmanagedPaths: [/[\\/]node_modules[\\/]my-linked-package[\\/]/],
+    unmanagedPaths: [/[\\/]node_modules[\\/]lodash[\\/]/],
   },
 };
 ```
