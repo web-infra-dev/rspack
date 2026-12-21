@@ -384,6 +384,23 @@ pub fn make_paths_absolute(context: &str, identifier: &str) -> String {
   result
 }
 
+pub fn push_make_paths_relative(context: &str, identifier: &str, out: &mut String) {
+  let mut separators = memchr2_iter(b'|', b'!', identifier.as_bytes());
+  let Some(first) = separators.next() else {
+    push_absolute_to_request(context, identifier, out);
+    return;
+  };
+
+  let remaining = separators.collect::<SmallVec<[usize; 4]>>();
+  let mut start = 0;
+  for end in std::iter::once(first).chain(remaining) {
+    push_absolute_to_request(context, &identifier[start..end], out);
+    out.push(identifier.as_bytes()[end] as char);
+    start = end + 1;
+  }
+  push_absolute_to_request(context, &identifier[start..], out);
+}
+
 pub fn make_paths_relative(context: &str, identifier: &str) -> String {
   let mut separators = memchr2_iter(b'|', b'!', identifier.as_bytes());
   let Some(first) = separators.next() else {
