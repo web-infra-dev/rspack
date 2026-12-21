@@ -33,6 +33,31 @@ const fn build_plain_ascii_name_byte_table() -> [bool; 256] {
 
 const PLAIN_ASCII_NAME_BYTE: [bool; 256] = build_plain_ascii_name_byte_table();
 
+const FLAT_PLAIN: u8 = 0;
+const FLAT_END: u8 = 1;
+const FLAT_LPAREN: u8 = 2;
+const FLAT_RPAREN: u8 = 3;
+const FLAT_SLASH: u8 = 4;
+const FLAT_BAIL: u8 = 5;
+
+const fn build_flat_value_class_table() -> [u8; 256] {
+  let mut table = [FLAT_PLAIN; 256];
+  table[C_SEMICOLON as usize] = FLAT_END;
+  table[C_RIGHT_CURLY as usize] = FLAT_END;
+  table[C_LEFT_PARENTHESIS as usize] = FLAT_LPAREN;
+  table[C_RIGHT_PARENTHESIS as usize] = FLAT_RPAREN;
+  table[C_SOLIDUS as usize] = FLAT_SLASH;
+  table[C_LEFT_CURLY as usize] = FLAT_BAIL;
+  table[C_QUOTATION_MARK as usize] = FLAT_BAIL;
+  table[C_APOSTROPHE as usize] = FLAT_BAIL;
+  table[C_REVERSE_SOLIDUS as usize] = FLAT_BAIL;
+  table[C_LEFT_SQUARE as usize] = FLAT_BAIL;
+  table[C_RIGHT_SQUARE as usize] = FLAT_BAIL;
+  table
+}
+
+const FLAT_VALUE_CLASS: [u8; 256] = build_flat_value_class_table();
+
 pub const C_LINE_FEED: u8 = b'\n';
 pub const C_CARRIAGE_RETURN: u8 = b'\r';
 pub const C_FORM_FEED: u8 = b'\x0c';
@@ -269,30 +294,58 @@ impl<'s> Lexer<'s> {
     })
   }
 
-  /// A flat run has no semantic value events. Check short runs in one pass;
-  /// use memchr for long runs, retaining the validated endpoint for the caller.
-  fn scan_flat_value(&self, start: usize) -> Option<usize> {
+  /// A flat run has no semantic value events, no quotes, comments, escapes,
+  /// brackets, or `{`, and (when `allow_parens` is true) only balanced
+  /// non-URL parentheses. Returns `Ok(end)` at `;`, `}`, or EOF so callers can
+  /// skip speculative block-item validation and token-by-token value scanning,
+  /// or `Err(bail_pos)` at the first byte that prevented the fast path so
+  /// callers never rescan overlapping suffixes.
+  pub(crate) fn scan_flat_value(&self, start: usize, allow_parens: bool) -> Result<usize, usize> {
     let rest = &self.value[start..];
-    let short = rest.len().min(32);
-    for (index, byte) in rest[..short].iter().copied().enumerate() {
-      if matches!(byte, C_LEFT_CURLY | C_SEMICOLON | C_RIGHT_CURLY) {
-        return (byte != C_LEFT_CURLY).then_some(start + index);
+    let mut index = 0usize;
+    let mut paren_depth = 0u32;
+    while index < rest.len() {
+      match FLAT_VALUE_CLASS[rest[index] as usize] {
+        FLAT_PLAIN => {}
+        FLAT_END => {
+          return if paren_depth == 0 {
+            Ok(start + index)
+          } else {
+            Err(start + index)
+          };
+        }
+        FLAT_LPAREN => {
+          if !allow_parens || is_url_or_image_set_before_paren(&rest[..index]) {
+            return Err(start + index);
+          }
+          let Some(next_depth) = paren_depth.checked_add(1) else {
+            return Err(start + index);
+          };
+          paren_depth = next_depth;
+        }
+        FLAT_RPAREN => {
+          if !allow_parens {
+            return Err(start + index);
+          }
+          let Some(next_depth) = paren_depth.checked_sub(1) else {
+            return Err(start + index);
+          };
+          paren_depth = next_depth;
+        }
+        FLAT_SLASH => {
+          if rest.get(index + 1) == Some(&C_ASTERISK) {
+            return Err(start + index);
+          }
+        }
+        _ => return Err(start + index),
       }
-      if is_non_flat_value_byte(byte) {
-        return None;
-      }
+      index += 1;
     }
-    let boundary = memchr3(C_LEFT_CURLY, C_SEMICOLON, C_RIGHT_CURLY, &rest[short..])
-      .map_or(rest.len(), |index| short + index);
-    if rest.get(boundary) == Some(&C_LEFT_CURLY)
-      || rest[short..boundary]
-        .iter()
-        .copied()
-        .any(is_non_flat_value_byte)
-    {
-      return None;
+    if paren_depth == 0 {
+      Ok(start + rest.len())
+    } else {
+      Err(start + rest.len())
     }
-    Some(start + boundary)
   }
 
   /// Skip value text that cannot produce a dependency or change the block
@@ -346,23 +399,28 @@ impl<'s> Lexer<'s> {
     {
       return None;
     }
-    // Each suffix gets at most one flat-value proof. A failed prefix proof
-    // from prepare_declaration is carried here, rather than being repeated.
+    // Each suffix byte is scanned by `scan_flat_value` at most once per
+    // block item: a failed probe from prepare_declaration or an earlier
+    // re-entry records the bailout position so overlapping retries are skipped.
     if options.allow_flat_scan
       && !options.keep_comments
       && !options.preserve_strings
       && !options.preserve_delimiters
       && !value_is_nested(state, &block_item)
       && let Some(candidate) = block_item.as_mut()
-      && candidate.flat_probe_start != Some(position as Pos)
+      && position as Pos >= candidate.flat_probe_blocked_until
     {
-      candidate.flat_probe_start = Some(position as Pos);
-      if let Some(end) = self.scan_flat_value(position) {
-        if end > position {
-          note_opaque_value(&mut block_item);
+      match self.scan_flat_value(position, !options.track_local_functions) {
+        Ok(end) => {
+          if end > position {
+            note_opaque_value(&mut block_item);
+          }
+          self.scan_pos = end as Pos;
+          return None;
         }
-        self.scan_pos = end as Pos;
-        return None;
+        Err(bail_pos) => {
+          candidate.flat_probe_blocked_until = (bail_pos as Pos).saturating_add(1);
+        }
       }
     }
     let preserve_selector = block_item
@@ -2149,49 +2207,53 @@ impl<'a, 's> TokenStream<'a, 's> {
 
   /// Resolve cheap prefixes with their semantic result. The validated range
   /// is consumed by the value parser, so it never scans this text again.
-  /// Return whether the declaration is prepared and, on failure, the attempted
-  /// flat scan's start so candidate parsing can avoid repeating it.
+  /// Return whether the declaration is prepared and, on failure, the first
+  /// position past the failed flat scan's bailout so candidate parsing never
+  /// rescans overlapping suffixes.
   pub(crate) fn prepare_declaration(
     &mut self,
     ident: Token,
     custom: bool,
     flat: bool,
-  ) -> (bool, Option<Pos>) {
-    let mut flat_probe_start = None;
+    track_local_functions: bool,
+  ) -> (bool, Pos) {
     if self.byte_at(ident.range.end) != Some(C_COLON) {
-      return (false, flat_probe_start);
+      return (false, 0);
     }
     if !custom && !flat {
-      return (false, flat_probe_start);
+      return (false, 0);
     }
-    let end = if custom {
-      None
-    } else {
-      flat_probe_start = Some(ident.range.end + 1);
-      let Some(end) = self.lexer.scan_flat_value(ident.range.end as usize + 1) else {
-        return (false, flat_probe_start);
-      };
-      Some(end as Pos)
-    };
     // `peek` has already buffered the identifier. Its colon is read once too.
     if self.buffered.len() != 1 {
-      return (false, flat_probe_start);
+      return (false, 0);
     }
+    let end = if flat {
+      match self
+        .lexer
+        .scan_flat_value(ident.range.end as usize + 1, !track_local_functions)
+      {
+        Ok(end) => Some(end as Pos),
+        Err(_) if custom => None,
+        Err(bail_pos) => return (false, (bail_pos as Pos).saturating_add(1)),
+      }
+    } else {
+      None
+    };
     let colon = self.read_significant(false);
     debug_assert_eq!(colon.token.kind, TokenKind::Colon);
     self.buffered.push_back(colon);
     self.parsed_value_end = end;
-    (true, None)
+    (true, 0)
   }
 
   pub(crate) fn begin_block_item(
     &mut self,
     custom: bool,
     has_mode: bool,
-    flat_probe_start: Option<Pos>,
+    flat_probe_blocked_until: Pos,
   ) {
     let mut candidate = BlockItemCandidates::new(custom, has_mode);
-    candidate.flat_probe_start = flat_probe_start;
+    candidate.flat_probe_blocked_until = flat_probe_blocked_until;
     self.block_item = Some(candidate);
   }
 
@@ -2692,18 +2754,15 @@ pub fn is_digit(c: u8) -> bool {
 }
 
 #[inline]
-fn is_non_flat_value_byte(byte: u8) -> bool {
-  matches!(
-    byte,
-    C_QUOTATION_MARK
-      | C_APOSTROPHE
-      | C_SOLIDUS
-      | C_REVERSE_SOLIDUS
-      | C_LEFT_PARENTHESIS
-      | C_RIGHT_PARENTHESIS
-      | C_LEFT_SQUARE
-      | C_RIGHT_SQUARE
-  )
+fn is_url_or_image_set_before_paren(prefix: &[u8]) -> bool {
+  let Some(&last) = prefix.last() else {
+    return false;
+  };
+  match last | 0x20 {
+    b'l' => prefix.len() >= 3 && prefix[prefix.len() - 3..].eq_ignore_ascii_case(b"url"),
+    b't' => prefix.len() >= 9 && prefix[prefix.len() - 9..].eq_ignore_ascii_case(b"image-set"),
+    _ => false,
+  }
 }
 
 #[inline]

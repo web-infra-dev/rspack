@@ -707,3 +707,81 @@ fn css_modules_grid_shorthand_string_areas() {
   assert_local_var_dependency(input, &dependencies[6], "x", None);
   assert_eq!(dependencies.len(), 7);
 }
+
+#[test]
+fn flat_value_fast_path_preserves_urls_and_nested_rules() {
+  let input = indoc! {r#"
+        .a {
+            --bg: var(--primary);
+            --img: url(./a.png);
+            color: rgb(255 0 0 / 0.5);
+            background: calc(10px / 2) image-set("./b.png" 1x), -webkit-image-set("./c.png" 2x);
+            a:is(.nested) {
+                background: URL(./d.png);
+            }
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert!(warnings.is_empty());
+  assert_url_dependency(
+    input,
+    &dependencies[0],
+    "./a.png",
+    UrlRangeKind::Function,
+    "url(./a.png)",
+  );
+  assert_url_dependency(
+    input,
+    &dependencies[1],
+    "./b.png",
+    UrlRangeKind::Function,
+    "\"./b.png\"",
+  );
+  assert_url_dependency(
+    input,
+    &dependencies[2],
+    "./c.png",
+    UrlRangeKind::Function,
+    "\"./c.png\"",
+  );
+  assert_url_dependency(
+    input,
+    &dependencies[3],
+    "./d.png",
+    UrlRangeKind::Function,
+    "URL(./d.png)",
+  );
+  assert_eq!(dependencies.len(), 4);
+}
+
+#[test]
+fn flat_value_fast_path_preserves_local_vars_and_functions() {
+  let local_input = indoc! {r#"
+        .a {
+            color: rgb(255 0 0 / var(--accent));
+            --fn: --my-fn(1);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(local_input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_class_dependency(local_input, &dependencies[0], ".a", false);
+  assert_local_var_dependency(local_input, &dependencies[1], "accent", None);
+  assert_local_var_decl_dependency(local_input, &dependencies[2], "fn");
+  assert_local_function_dependency(local_input, &dependencies[3], "my-fn");
+  assert_eq!(dependencies.len(), 4);
+
+  let global_input = indoc! {r#"
+        :local .x {
+            color: var(--scoped);
+        }
+        .y {
+            color: var(--global);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(global_input, Mode::Global);
+  assert!(warnings.is_empty());
+  assert_replace_dependency(global_input, &dependencies[0], "", ":local ");
+  assert_local_class_dependency(global_input, &dependencies[1], ".x", true);
+  assert_local_var_dependency(global_input, &dependencies[2], "scoped", None);
+  assert_eq!(dependencies.len(), 3);
+}
