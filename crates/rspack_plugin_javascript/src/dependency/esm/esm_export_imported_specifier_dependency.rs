@@ -830,8 +830,14 @@ impl ESMExportImportedSpecifierDependency {
         let mut ignored = ignored.into_iter().collect::<Vec<_>>();
         ignored.sort_unstable();
 
-        let use_runtime =
-          self.has_repeated_dynamic_reexports(mg, runtime, mg_cache, exports_info_artifact);
+        // The inline getter table needs the global Object.create. Keep that
+        // lookup in the runtime when a local declaration would shadow it.
+        let use_runtime = module
+          .build_info()
+          .top_level_declarations
+          .as_ref()
+          .is_some_and(|names| names.contains("Object"))
+          || self.has_repeated_dynamic_reexports(mg, runtime, mg_cache, exports_info_artifact);
         let exports_name = module.get_exports_argument();
         let is_async =
           ModuleGraph::is_async(&compilation.async_modules_artifact, &module.identifier());
@@ -848,7 +854,7 @@ impl ESMExportImportedSpecifierDependency {
           let supports_const = environment.supports_const();
           let mut content = format!(
             r"
-/* reexport */ var __rspack_reexport = {{}};
+/* reexport */ var __rspack_reexport = Object.create(null);
 /* reexport */ for( {} __rspack_import_key in {import_var}) ",
             if supports_const { "const" } else { "var" }
           );

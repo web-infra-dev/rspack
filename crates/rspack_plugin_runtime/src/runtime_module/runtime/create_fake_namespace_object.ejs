@@ -15,7 +15,7 @@
 	}
 	var ns = Object.create(null);
   <%- MAKE_NAMESPACE_OBJECT %>(ns);
-	var def = {};
+	var def = Object.create(null);
 	leafPrototypes <% if (supports("logicalAssignment")) { %>||=<% } else { %>= leafPrototypes ||<% } %> [null, getProto({}), getProto([]), getProto(getProto)];
 	for(var current = mode & 2 && value; (typeof current == 'object' || typeof current == 'function') && !~leafPrototypes.indexOf(current); current = getProto(current)) {
 		Object.getOwnPropertyNames(current).forEach(<%- basicFunction("key") %> { def[key] = <%- returningFunction("value[key]", "") %> });

@@ -9,3 +9,13 @@ it("should expose a live __proto__ export without computed properties", function
   ns.increment();
   expect(ns.__proto__).toBe(43);
 });
+
+it("should preserve __proto__ when a reexporting module shadows Object", function () {
+  var reexports = require("./shadow");
+  expect(reexports.Object).toBe(1);
+  expect(reexports.__proto__).toBe(42);
+});
+
+it("should preserve a fixed __proto__ value", function () {
+  expect(require("./constant").__proto__).toBe(42);
+});
