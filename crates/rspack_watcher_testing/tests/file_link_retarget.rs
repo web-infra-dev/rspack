@@ -188,3 +188,117 @@ async fn file_link_replaced_with_same_mtime_rebinds_on_next_watch() {
   assert_eq!(watcher.index_sizes(), (0, 0));
   watcher.close().await.expect("close");
 }
+
+#[tokio::test]
+async fn stale_async_rebind_does_not_overwrite_rewatched_symlink_target() {
+  use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  };
+
+  use rspack_watcher::{FsWatcherIgnored, IgnoredFn};
+  use tokio::sync::Notify;
+
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("root").assert_utf8();
+  let src = root.join("src");
+  let dir_a = root.join("pkg-a");
+  let dir_b = root.join("pkg-b");
+  let dir_c = root.join("pkg-c");
+  for dir in [&src, &dir_a, &dir_b, &dir_c] {
+    fs::create_dir(dir).expect("mkdir");
+  }
+  let target_a = dir_a.join("index.js");
+  let target_b = dir_b.join("index.js");
+  let target_c = dir_c.join("index.js");
+  let link = src.join("entry.js");
+  let staged = src.join(".next");
+  fs::write(&target_a, "a1").expect("write a");
+  fs::write(&target_b, "b1").expect("write b");
+  fs::write(&target_c, "c1").expect("write c");
+  symlink(&target_a, &link).expect("link -> a");
+
+  let target_b_str = target_b.to_string();
+  let gate_armed = Arc::new(AtomicBool::new(true));
+  let entered = Arc::new(Notify::new());
+  let release = Arc::new(Notify::new());
+  let entered_cb = Arc::clone(&entered);
+  let release_cb = Arc::clone(&release);
+  let gate_armed_cb = Arc::clone(&gate_armed);
+  let ignored_fn: IgnoredFn = Arc::new(move |p: String| {
+    let target_b_str = target_b_str.clone();
+    let entered = Arc::clone(&entered_cb);
+    let release = Arc::clone(&release_cb);
+    let gate_armed = Arc::clone(&gate_armed_cb);
+    Box::pin(async move {
+      if p == target_b_str && gate_armed.swap(false, Ordering::SeqCst) {
+        entered.notify_one();
+        release.notified().await;
+      }
+      false
+    })
+  });
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: true,
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    FsWatcherIgnored::Function(ignored_fn),
+  );
+  let (tx, mut rx) = mpsc::unbounded_channel();
+  let watch_call = |added: &[&Path], removed: &[&Path]| {
+    watcher.watch(
+      (
+        added.iter().copied().map(InternedPath::from),
+        removed.iter().copied().map(InternedPath::from),
+      ),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      std::time::SystemTime::now(),
+      Box::new(Recorder(tx.clone())),
+      Box::new(Recorder(tx.clone())),
+    )
+  };
+
+  // 1. Watch link -> A.
+  watch_call(&[&link], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  while rx.try_recv().is_ok() {}
+
+  // 2. Retarget link -> B and hold B's async ignored callback mid-flight.
+  symlink(&target_b, &staged).expect("stage link -> b");
+  fs::rename(&staged, &link).expect("replace link -> b");
+  timeout(Duration::from_secs(5), entered.notified())
+    .await
+    .expect("rebind for B entered ignored callback");
+
+  // 3. Unwatch link, retarget link -> C, rewatch link, and run another watch()
+  //    (which previously bumped the fresh subscription's rebind_seq back to 1).
+  watch_call(&[], &[&link]).await;
+  symlink(&target_c, &staged).expect("stage link -> c");
+  fs::rename(&staged, &link).expect("replace link -> c");
+  watch_call(&[&link], &[]).await;
+  watch_call(&[], &[]).await;
+
+  // 4. Release the stale rebind for B and give the actor time to process it.
+  release.notify_waiters();
+  tokio::time::sleep(Duration::from_millis(250)).await;
+  while rx.try_recv().is_ok() {}
+
+  // 5. Editing old target B must stay silent; editing current target C must notify link.
+  fs::write(&target_b, "b2").expect("edit stale target b");
+  let stale = timeout(Duration::from_millis(300), rx.recv()).await;
+  assert!(
+    stale.is_err(),
+    "stale rebind overwrote subscription to B: {stale:?}"
+  );
+
+  fs::write(&target_c, "c2").expect("edit current target c");
+  expect_batch(&mut rx, &[&link], "edit current target c").await;
+
+  watch_call(&[], &[&link]).await;
+  assert_eq!(watcher.index_sizes(), (0, 0));
+  watcher.close().await.expect("close");
+}

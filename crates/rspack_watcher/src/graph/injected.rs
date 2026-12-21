@@ -9,10 +9,10 @@ use super::{
   engine_effects::is_path_missing_error,
   messages::EngineMsg,
   rebind::spawn_resolve_link,
-  types::{ChangeKind, DirEvent, LiveStatFlags, SubConsumer},
+  types::{ChangeKind, DirEvent, LiveStatFlags},
 };
 use crate::{
-  FsEventKind,
+  FsEvent, FsEventKind, RawEvent, RawEventKind, ResolvedEvents,
   paths::{LogicalPath, normalize_dir_path, os_dir_path},
   scan::ScanMode,
 };
@@ -79,38 +79,68 @@ impl WatcherEngine {
     self.pump_next_injected();
   }
 
-  fn has_matching_symlink_dir_sub(
-    &self,
-    logical_path: &InternedPath,
-    physical_path: &InternedPath,
-  ) -> bool {
-    for ancestor in physical_path.as_path().ancestors().skip(1) {
-      let ancestor_norm = normalize_dir_path(&InternedPath::from(ancestor));
-      let Some(&dir_id) = self.dir_by_path.get(&ancestor_norm) else {
+  fn notify_matching_symlink_dirs(&mut self, path: &InternedPath, kind: FsEventKind) {
+    if !self.follow_symlinks || self.logical_dirs.is_empty() {
+      return;
+    }
+    let norm = normalize_dir_path(path);
+    let mut matched_dirs = Vec::new();
+    for (logical, lsub) in &self.logical_dirs {
+      let Some(sub_id) = lsub.target_sub else {
         continue;
       };
-      let Some(dw) = self.dirs.get(dir_id) else {
+      let Some(sub) = self.subs.get(sub_id) else {
+        continue;
+      };
+      if !sub.is_active() {
+        continue;
+      }
+      let Some(dw) = self.dirs.get(sub.dir) else {
         continue;
       };
       if !dw.exists || !dw.nested_watching {
         continue;
       }
-      for &sub_id in &dw.self_subs {
-        let Some(sub) = self.subs.get(sub_id) else {
-          continue;
-        };
-        if !sub.is_active() {
-          continue;
-        }
-        if let SubConsumer::ExternalDir { logical, .. } = &sub.consumer {
-          let logical_norm = logical.normalized_dir();
-          if logical_norm != dw.path && logical_path.as_path().starts_with(logical_norm.as_path()) {
-            return true;
-          }
-        }
+      let logical_norm = logical.normalized_dir();
+      if logical_norm == dw.path {
+        continue;
+      }
+      if norm != logical_norm && path.as_path().starts_with(logical_norm.as_path()) {
+        matched_dirs.push((sub.dir, logical.as_interned().clone()));
       }
     }
-    false
+    if matched_dirs.is_empty() {
+      return;
+    }
+
+    let now = current_time();
+    let missing_on_disk = match std::fs::metadata(os_dir_path(path).as_ref()) {
+      Ok(_) => false,
+      Err(err) => is_path_missing_error(&err),
+    };
+    let mut dependencies = Vec::with_capacity(matched_dirs.len());
+    for (dir_id, logical_dep) in matched_dirs {
+      if let Some(dw) = self.dirs.get_mut(dir_id) {
+        dw.mark_watch_event(now);
+      }
+      dependencies.push(FsEvent {
+        path: logical_dep,
+        kind: FsEventKind::Change,
+      });
+    }
+    let raw_kind = if kind == FsEventKind::Remove || missing_on_disk {
+      RawEventKind::ContextRemove
+    } else {
+      kind.into()
+    };
+    self.emit_resolved_if_any(Some(ResolvedEvents {
+      dependencies,
+      raw: vec![RawEvent {
+        path: path.clone(),
+        kind: raw_kind,
+      }],
+      recovered: Vec::new(),
+    }));
   }
 
   pub(crate) fn on_injected_resolved(
@@ -123,11 +153,11 @@ impl WatcherEngine {
     self.injected.on_resolve_finished();
     if !ignored {
       self.inject_path_event(&path, kind, true, false);
+      self.notify_matching_symlink_dirs(&path, kind);
       if let Some(real_path) = physical
         && real_path != path
       {
-        let suppress_dir_events = !self.has_matching_symlink_dir_sub(&path, &real_path);
-        self.inject_path_event(&real_path, kind, true, suppress_dir_events);
+        self.inject_path_event(&real_path, kind, true, true);
       }
     }
     self.pump_next_injected();

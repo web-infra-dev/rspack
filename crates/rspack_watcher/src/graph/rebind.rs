@@ -240,9 +240,11 @@ impl WatcherEngine {
     kind: LogicalKind,
     logical: &LogicalPath,
   ) -> Option<u64> {
+    let seq = self.next_rebind_seq;
     let entry = self.logical_map_mut(kind).get_mut(logical)?;
-    entry.rebind_seq += 1;
-    Some(entry.rebind_seq)
+    entry.rebind_seq = seq;
+    self.next_rebind_seq += 1;
+    Some(seq)
   }
 
   pub(crate) fn rebind_affected_logicals(&mut self, changed_path: &InternedPath) {
