@@ -3664,7 +3664,6 @@ export interface ThreadsafeNodeFS {
   lstat: (name: string) => Promise<NodeFsStats | void>
   readlink: (name: string) => Promise<string | void>
   realpath: (name: string) => Promise<string | void>
-  rename: (from: string, to: string) => Promise<void>
   chmod?: (name: string, mode: number) => Promise<void>
   utimes?: (name: string, atimeMs: number, mtimeMs: number) => Promise<void>
 }

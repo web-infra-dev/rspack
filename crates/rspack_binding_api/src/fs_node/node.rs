@@ -34,8 +34,6 @@ pub struct ThreadsafeNodeFS {
   pub readlink: ThreadsafeFunction<String, Promise<Either<String, ()>>>,
   #[napi(ts_type = "(name: string) => Promise<string | void>")]
   pub realpath: ThreadsafeFunction<String, Promise<Either<String, ()>>>,
-  #[napi(ts_type = "(from: string, to: string) => Promise<void>")]
-  pub rename: ThreadsafeFunction<FnArgs<(String, String)>, Promise<()>>,
   // Not every output file system supports changing file metadata.
   #[napi(ts_type = "(name: string, mode: number) => Promise<void>")]
   pub chmod: Option<Chmod>,

@@ -3,7 +3,6 @@ import type { NodeFsStats, ThreadsafeNodeFS } from '@rspack/binding';
 
 import {
   type InputFileSystem,
-  type IntermediateFileSystem,
   type IStats,
   mkdirp,
   type OutputFileSystem,
@@ -26,7 +25,6 @@ const NOOP_FILESYSTEM: ThreadsafeNodeFS = {
   readlink: ASYNC_NOOP,
   chmod: ASYNC_NOOP,
   realpath: ASYNC_NOOP,
-  rename: ASYNC_NOOP,
 };
 
 function __to_binding_stat(stat: IStats): NodeFsStats {
@@ -63,7 +61,6 @@ class ThreadsafeInputNodeFS implements ThreadsafeNodeFS {
   readlink!: (name: string) => Promise<string | void>;
   chmod?: (name: string, mode: number) => Promise<void>;
   realpath!: (name: string) => Promise<string | void>;
-  rename!: (from: string, to: string) => Promise<void>;
 
   constructor(fs?: InputFileSystem) {
     Object.assign(this, NOOP_FILESYSTEM);
@@ -146,7 +143,6 @@ class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
   chmod?: (name: string, mode: number) => Promise<void>;
   utimes?: (name: string, atimeMs: number, mtimeMs: number) => Promise<void>;
   realpath!: (name: string) => Promise<string | void>;
-  rename!: (from: string, to: string) => Promise<void>;
 
   constructor(fs?: OutputFileSystem) {
     Object.assign(this, NOOP_FILESYSTEM);
@@ -196,22 +192,4 @@ class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
   }
 }
 
-class ThreadsafeIntermediateNodeFS extends ThreadsafeOutputNodeFS {
-  constructor(fs?: IntermediateFileSystem) {
-    super(fs);
-    if (!fs) {
-      return;
-    }
-    this.rename = memoizeFn(() => util.promisify(fs.rename.bind(fs)));
-  }
-
-  static __to_binding(fs?: IntermediateFileSystem) {
-    return new this(fs);
-  }
-}
-
-export {
-  ThreadsafeInputNodeFS,
-  ThreadsafeIntermediateNodeFS,
-  ThreadsafeOutputNodeFS,
-};
+export { ThreadsafeInputNodeFS, ThreadsafeOutputNodeFS };
