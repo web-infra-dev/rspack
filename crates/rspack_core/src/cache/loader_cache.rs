@@ -144,7 +144,8 @@ pub(crate) fn create_loader_cache(
     // Read-only policy is enforced by each compiler before storing loader results.
     let strategy = FileCacheStrategy::new(
       false,
-      rspack_workspace::rspack_pkg_version!().to_string(),
+      // Like memory generations, retention is fixed by the first compiler.
+      (!options.readonly).then_some(options.max_age),
       // Ignore top-level `cache.version`; per-rule `cache.version` is part of each entry's etag.
       String::new(),
       Default::default(),

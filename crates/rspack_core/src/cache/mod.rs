@@ -1,3 +1,4 @@
+mod access_history;
 mod build_dependencies;
 mod cache_entry;
 mod cache_facade;
@@ -83,7 +84,7 @@ pub fn create_cache(
   };
   let strategy = FileCacheStrategy::new(
     options.readonly,
-    rspack_workspace::rspack_pkg_version!().to_string(),
+    (!options.readonly).then_some(options.max_age),
     options.version.clone(),
     options
       .build_dependencies

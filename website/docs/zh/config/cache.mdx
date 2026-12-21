@@ -193,7 +193,16 @@ export default {
 - **类型：** 正整数（单位为秒，最大值为 `4294967295`）或 `Infinity`
 - **默认值：** `7 * 24 * 60 * 60`（7 天）
 
-Rspack 保留 `cache.maxAge` 以兼容已有配置。当前缓存实现暂不按时间清理缓存。
+`cache.maxAge` 指定持久化缓存条目在最后一次命中或写入后至少保留多少秒。Rspack 按时间窗口清理未使用的条目，因此实际清理时间可能稍晚。设置为 `Infinity` 可关闭按时间清理。
+
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'persistent',
+    maxAge: 14 * 24 * 60 * 60,
+  },
+};
+```
 
 ### maxMemoryGenerations
 
