@@ -25,10 +25,6 @@
 /guide/optimization/lazy-barrel/ /guide/advanced/lazy-barrel 301
 /guide/compatibility/plugin /plugins/community-plugin-compatibility 301
 /guide/compatibility/plugin/ /plugins/community-plugin-compatibility 301
-/plugins/css-chunking-plugin /guide/migration/css-chunking-plugin 301
-/plugins/css-chunking-plugin/ /guide/migration/css-chunking-plugin 301
-/plugins/rspack/css-chunking-plugin /guide/migration/css-chunking-plugin 301
-/plugins/rspack/css-chunking-plugin/ /guide/migration/css-chunking-plugin 301
 /plugins/webpack/warn-case-sensitive-modules-plugin /plugins/case-sensitive-plugin 301
 /plugins/webpack/warn-case-sensitive-modules-plugin/ /plugins/case-sensitive-plugin 301
 /plugins/webpack /plugins/webpack-built-in-plugin-support 301
@@ -61,10 +57,6 @@
 /zh/guide/optimization/lazy-barrel/ /zh/guide/advanced/lazy-barrel 301
 /zh/guide/compatibility/plugin /zh/plugins/community-plugin-compatibility 301
 /zh/guide/compatibility/plugin/ /zh/plugins/community-plugin-compatibility 301
-/zh/plugins/css-chunking-plugin /zh/guide/migration/css-chunking-plugin 301
-/zh/plugins/css-chunking-plugin/ /zh/guide/migration/css-chunking-plugin 301
-/zh/plugins/rspack/css-chunking-plugin /zh/guide/migration/css-chunking-plugin 301
-/zh/plugins/rspack/css-chunking-plugin/ /zh/guide/migration/css-chunking-plugin 301
 /zh/plugins/webpack/warn-case-sensitive-modules-plugin /zh/plugins/case-sensitive-plugin 301
 /zh/plugins/webpack/warn-case-sensitive-modules-plugin/ /zh/plugins/case-sensitive-plugin 301
 /zh/plugins/webpack /zh/plugins/webpack-built-in-plugin-support 301
