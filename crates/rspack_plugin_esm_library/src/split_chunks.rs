@@ -301,13 +301,8 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
     })
     .collect::<Vec<_>>();
 
-  let mut splitted_modules = IdentifierSet::default();
   let entry_modules = compilation.entry_modules();
-  for (index_or_name, mut match_group) in group_modules {
-    match_group
-      .modules
-      .retain(|m| !splitted_modules.contains(m));
-
+  for (index_or_name, match_group) in group_modules {
     if match_group.modules.is_empty() {
       continue;
     }
@@ -417,8 +412,6 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
         &mut compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
       );
     }
-
-    splitted_modules.extend(match_group.modules);
   }
 
   Ok(())
