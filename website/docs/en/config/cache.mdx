@@ -36,6 +36,7 @@ type CacheOptions =
       maxVersions?: number;
       portable?: boolean;
       readonly?: boolean;
+      /** @deprecated Use the top-level snapshot option instead. */
       snapshot?: SnapshotOptions;
       storage?: {
         type: 'filesystem';
@@ -257,75 +258,11 @@ export default {
 
 ### snapshot
 
+<ApiMeta stability={Stability.Deprecated} />
+
 - **Type:** `SnapshotOptions`
-- **Default:** `{ immutablePaths: [], managedPaths: [/[\\/]node_modules[\\/][^.]/], unmanagedPaths: [] }`
 
-Configure the snapshot strategy used by persistent cache to determine which dependencies have changed since the previous build.
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      managedPaths: [/[\\/]node_modules[\\/]/],
-    },
-  },
-};
-```
-
-#### snapshot.immutablePaths
-
-- **Type:** `(RegExp | string)[]`
-- **Default:** `[]`
-
-An array of immutable paths. When restoring from persistent cache, Rspack treats matching paths as unchanged and does not re-check their contents. This is suitable for content-addressed paths that never change after being written.
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      immutablePaths: [/[\\/]\.yarn[\\/]cache[\\/]/],
-    },
-  },
-};
-```
-
-#### snapshot.managedPaths
-
-- **Type:** `(RegExp | string)[]`
-- **Default:** `[/[\\/]node_modules[\\/][^.]/]`
-
-An array of paths managed by the package manager. When restoring from persistent cache, Rspack uses the `version` field in the corresponding `package.json` to determine whether a package has changed, instead of hashing file contents. This speeds up cache validation for packages that are only updated through the package manager.
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      managedPaths: [/[\\/]node_modules[\\/]/],
-    },
-  },
-};
-```
-
-#### snapshot.unmanagedPaths
-
-- **Type:** `(RegExp | string)[]`
-- **Default:** `[]`
-
-Specifies paths within [`cache.snapshot.managedPaths`](#snapshotmanagedpaths) that should not be treated as managed by the package manager. Files in these paths fall back to content-hash-based cache validation.
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      unmanagedPaths: [/[\\/]node_modules[\\/]my-linked-package[\\/]/],
-    },
-  },
-};
-```
+Move `cache.snapshot` to the top-level [`snapshot`](/config/snapshot) option. If you set the same field in both places, the top-level value takes precedence.
 
 ### storage
 

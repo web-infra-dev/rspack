@@ -136,25 +136,7 @@ export default {
 
 3. Keep webpack [`cache.name`](/config/cache#name) and [`cache.version`](/config/cache#version) as-is. Rspack uses the same `cache.name` semantics to create coexisting caches.
 
-4. Move webpack top-level `snapshot` options into Rspack [`cache.snapshot`](/config/cache#snapshot).
-
-```diff filename="rspack.config.mjs"
-export default {
-- snapshot: {
--   immutablePaths: [path.join(__dirname, 'constant')],
--   managedPaths: [path.join(__dirname, 'node_modules')],
--   unmanagedPaths: []
-- },
-+ cache: {
-+   type: 'persistent',
-+   snapshot: {
-+     immutablePaths: [path.join(import.meta.dirname, 'constant')],
-+     managedPaths: [path.join(import.meta.dirname, 'node_modules')],
-+     unmanagedPaths: []
-+   }
-+ },
-};
-```
+4. Keep webpack's [`snapshot`](/config/snapshot) option at the top level, alongside `cache`.
 
 5. Move webpack `cache.cacheDirectory` to Rspack [`cache.storage.directory`](/config/cache#storagedirectory), and webpack `cache.cacheLocation` to Rspack [`cache.storage.location`](/config/cache#storagelocation). The option names differ, but their semantics are aligned. Rspack also defaults `storage.location` to `storage.directory/cache.name`.
 
@@ -181,6 +163,10 @@ separate migration decision.
 
 ```js
 function transform(webpackConfig, rspackConfig) {
+  if (webpackConfig.snapshot) {
+    rspackConfig.snapshot = webpackConfig.snapshot;
+  }
+
   if (webpackConfig.cache === undefined) {
     webpackConfig.cache = webpackConfig.mode === 'development';
   }
@@ -203,12 +189,6 @@ function transform(webpackConfig, rspackConfig) {
 
   rspackConfig.cache.name = webpackConfig.cache.name;
   rspackConfig.cache.version = webpackConfig.cache.version;
-
-  rspackConfig.cache.snapshot = {
-    immutablePaths: webpackConfig.snapshot?.immutablePaths,
-    managedPaths: webpackConfig.snapshot?.managedPaths,
-    unmanagedPaths: webpackConfig.snapshot?.unmanagedPaths,
-  };
 
   rspackConfig.cache.storage = {
     type: 'filesystem',
