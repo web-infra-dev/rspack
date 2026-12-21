@@ -1123,7 +1123,7 @@ impl ModuleCodeTemplate {
         chunk_name: None,
         message: Some(message),
       });
-      return format!("Promise.resolve({})", comment.trim());
+      return concat_string!("Promise.resolve(", comment.trim(), ")");
     };
     let chunk_group = compilation
       .build_chunk_graph_artifact
@@ -1138,7 +1138,7 @@ impl ModuleCodeTemplate {
         chunk_name: None,
         message: Some(message),
       });
-      return format!("Promise.resolve({})", comment.trim());
+      return concat_string!("Promise.resolve(", comment.trim(), ")");
     };
     if chunk_group.chunks.is_empty() {
       let comment = self.comment(CommentOptions {
@@ -1146,7 +1146,7 @@ impl ModuleCodeTemplate {
         chunk_name: None,
         message: Some(message),
       });
-      return format!("Promise.resolve({})", comment.trim());
+      return concat_string!("Promise.resolve(", comment.trim(), ")");
     }
     let mg = compilation.get_module_graph();
     let block = mg.block_by_id_expect(block);
@@ -1166,7 +1166,7 @@ impl ModuleCodeTemplate {
     };
 
     if chunks.is_empty() {
-      return format!("Promise.resolve({})", comment.trim());
+      return concat_string!("Promise.resolve(", comment.trim(), ")");
     }
     let fetch_priority = chunk_group
       .kind
@@ -1177,25 +1177,23 @@ impl ModuleCodeTemplate {
         .runtime_requirements
         .insert(RuntimeGlobals::HAS_FETCH_PRIORITY);
     }
-    let priority = fetch_priority.map_or_default(|x| format!(r#", "{x}""#));
+    let priority = fetch_priority.map_or_default(|x| concat_string!(", \"", x.as_str(), "\""));
     let ensure_chunk = self.render_runtime_globals_str(&RuntimeGlobals::ENSURE_CHUNK);
     if chunks.len() == 1 {
       let chunk_id = simd_json::to_string(chunks[0].id().expect("should have chunk.id"))
         .expect("should able to json stringify");
-      format!("{ensure_chunk}({comment}{chunk_id}{priority})")
+      concat_string!(ensure_chunk, "(", comment, chunk_id, priority, ")")
     } else {
-      format!(
-        "Promise.all({comment}[{}])",
-        chunks
-          .iter()
-          .map(|c| format!(
-            "{ensure_chunk}({}{priority})",
-            simd_json::to_string(c.id().expect("should have chunk.id"))
-              .expect("should able to json stringify"),
-          ))
-          .collect::<Vec<_>>()
-          .join(", ")
-      )
+      let calls = chunks
+        .iter()
+        .map(|c| {
+          let chunk_id = simd_json::to_string(c.id().expect("should have chunk.id"))
+            .expect("should able to json stringify");
+          concat_string!(ensure_chunk, "(", chunk_id, priority, ")")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+      concat_string!("Promise.all(", comment, "[", calls, "])")
     }
   }
 
