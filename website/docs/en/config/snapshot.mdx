@@ -1,57 +1,71 @@
 ---
-description: 'Configure how Rspack detects changes to dependencies using paths, package versions, timestamps, and content hashes.'
+description: 'Configure which paths Rspack skips or checks by package version when validating snapshots.'
 ---
 
 # Snapshot
 
-Rspack uses snapshots to check whether dependencies have changed before reusing cached results. Configure `snapshot` at the top level, alongside [`cache`](/config/cache).
+- **Type:** `SnapshotOptions`
+- **Default:** `{ immutablePaths: [], managedPaths: [/[\\/]node_modules[\\/][^.]/], unmanagedPaths: [] }`
 
-For example, if you edit a package in `node_modules` without changing its version, add it to `unmanagedPaths` so Rspack checks its files for changes.
+The top-level `snapshot` option controls how Rspack detects file changes in different paths.
+
+One common use for snapshots is [persistent cache](/config/cache#persistent-cache) validation. Before reusing build results from disk, Rspack checks whether dependencies have changed since it took the snapshot.
+
+If you edit files in `node_modules/my-linked-package`, add the package path to `unmanagedPaths`. Rspack can then detect your edits even if the package version stays the same.
 
 ```js filename="rspack.config.mjs"
 export default {
-  cache: { type: 'persistent' },
+  cache: {
+    type: 'persistent',
+  },
   snapshot: {
-    immutablePaths: [/[\\/]\.yarn[\\/]cache[\\/]/],
-    managedPaths: [/[\\/]node_modules[\\/][^.]/],
+    managedPaths: [/[\\/]node_modules[\\/]/],
     unmanagedPaths: [/[\\/]node_modules[\\/]my-linked-package[\\/]/],
   },
 };
 ```
-
-In all three path options, strings match path prefixes and regular expressions test the full path. If a path matches multiple options, Rspack checks `unmanagedPaths` first, then `immutablePaths`, then `managedPaths`.
 
 ## snapshot.immutablePaths
 
 - **Type:** `(RegExp | string)[]`
 - **Default:** `[]`
 
-Rspack treats matching paths as unchanged and skips validation. Use this only for files that never change once written, such as files whose paths include a content hash.
+Rspack skips files that match these paths when it validates a snapshot. Use this option only for files that never change once written, such as files named by their content hash.
+
+```js filename="rspack.config.mjs"
+export default {
+  snapshot: {
+    immutablePaths: [/[\\/]\.yarn[\\/]cache[\\/]/],
+  },
+};
+```
 
 ## snapshot.managedPaths
 
 - **Type:** `(RegExp | string)[]`
 - **Default:** `[/[\\/]node_modules[\\/][^.]/]`
 
-For packages in these paths, Rspack checks the `version` field in the package's `package.json`. Use this for dependencies you update only through a package manager.
+Use `managedPaths` for packages you update only through a package manager. Rspack checks the `version` field in each package's `package.json` and skips individual file checks.
+
+```js filename="rspack.config.mjs"
+export default {
+  snapshot: {
+    managedPaths: [/[\\/]node_modules[\\/]/],
+  },
+};
+```
 
 ## snapshot.unmanagedPaths
 
 - **Type:** `(RegExp | string)[]`
 - **Default:** `[]`
 
-Exclude paths from [`snapshot.managedPaths`](#snapshotmanagedpaths) or [`snapshot.immutablePaths`](#snapshotimmutablepaths). Rspack checks these paths using the applicable [snapshot strategy](#snapshot-strategies).
+Use `unmanagedPaths` to exclude paths from [`snapshot.managedPaths`](#snapshotmanagedpaths). For these paths, the snapshot strategy determines whether Rspack checks file timestamps, content hashes, or both.
 
-## Snapshot strategies
-
-Each strategy accepts `{ timestamp?: boolean; hash?: boolean }`. You can check file timestamps (`timestamp`), content hashes (`hash`), or both. If neither is enabled, Rspack falls back to timestamps.
-
-| Option                              | Dependencies                                                                               | Default                                                                          |
-| ----------------------------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| `snapshot.module`                   | Module dependencies                                                                        | `{ timestamp: true, hash: true }` in production, `{ timestamp: true }` otherwise |
-| `snapshot.contextModule`            | Context module dependencies                                                                | `{ timestamp: true }`                                                            |
-| `snapshot.resolve`                  | Dependencies used to resolve module requests                                               | `{ timestamp: true, hash: true }` in production, `{ timestamp: true }` otherwise |
-| `snapshot.buildDependencies`        | Build dependencies, including [`cache.buildDependencies`](/config/cache#builddependencies) | `{ timestamp: true, hash: true }`                                                |
-| `snapshot.resolveBuildDependencies` | Build dependency resolution                                                                | `{ timestamp: true, hash: true }`                                                |
-
-Rspack accepts `snapshot.resolveBuildDependencies` for webpack compatibility. It currently uses `snapshot.buildDependencies` to check the resolved build dependencies.
+```js filename="rspack.config.mjs"
+export default {
+  snapshot: {
+    unmanagedPaths: [/[\\/]node_modules[\\/]my-linked-package[\\/]/],
+  },
+};
+```

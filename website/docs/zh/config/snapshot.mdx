@@ -1,57 +1,71 @@
 ---
-description: '配置 Rspack 如何通过路径、包版本、时间戳和内容哈希判断依赖是否发生变化。'
+description: '配置 Rspack 的快照策略，指定哪些路径可以跳过检查或按包版本校验。'
 ---
 
 # Snapshot
 
-Rspack 在复用缓存结果前，会通过快照判断依赖是否发生了变化。请将 `snapshot` 配置在顶层，与 [`cache`](/config/cache) 同级。
+- **类型：** `SnapshotOptions`
+- **默认值：** `{ immutablePaths: [], managedPaths: [/[\\/]node_modules[\\/][^.]/], unmanagedPaths: [] }`
 
-例如，如果你直接修改了 `node_modules` 中某个包的文件，但没有更新包版本，可以将该包的路径加入 `unmanagedPaths`，让 Rspack 检查文件变化。
+顶层选项 `snapshot` 决定 Rspack 如何检测不同路径下的文件变化。
+
+校验[持久化缓存](/config/cache#持久化缓存)是快照的主要用途之一。复用磁盘上的构建结果前，Rspack 会通过快照检查依赖是否发生了变化。
+
+如果你直接修改了 `node_modules/my-linked-package` 中的文件，可以将这个包的路径加入 `unmanagedPaths`。这样即使版本号不变，Rspack 也能检测到文件变化。
 
 ```js filename="rspack.config.mjs"
 export default {
-  cache: { type: 'persistent' },
+  cache: {
+    type: 'persistent',
+  },
   snapshot: {
-    immutablePaths: [/[\\/]\.yarn[\\/]cache[\\/]/],
-    managedPaths: [/[\\/]node_modules[\\/][^.]/],
+    managedPaths: [/[\\/]node_modules[\\/]/],
     unmanagedPaths: [/[\\/]node_modules[\\/]my-linked-package[\\/]/],
   },
 };
 ```
-
-以下三个路径选项中，字符串按路径前缀匹配，正则表达式对完整路径进行匹配。如果同一路径匹配多个选项，优先级从高到低依次为 `unmanagedPaths`、`immutablePaths` 和 `managedPaths`。
 
 ## snapshot.immutablePaths
 
 - **类型：** `(RegExp | string)[]`
 - **默认值：** `[]`
 
-Rspack 将匹配的路径视为未变化，跳过校验。请仅用于写入后不会再变化的文件，例如路径中包含内容哈希的文件。
+校验快照时，Rspack 会跳过匹配这些路径的文件。请仅指定写入后不会再变化的文件，例如以内容哈希命名的文件。
+
+```js filename="rspack.config.mjs"
+export default {
+  snapshot: {
+    immutablePaths: [/[\\/]\.yarn[\\/]cache[\\/]/],
+  },
+};
+```
 
 ## snapshot.managedPaths
 
 - **类型：** `(RegExp | string)[]`
 - **默认值：** `[/[\\/]node_modules[\\/][^.]/]`
 
-这些路径由包管理器管理。Rspack 根据包的 `package.json` 中的 `version` 字段判断包是否发生了变化。此选项适用于仅通过包管理器更新的依赖。
+对于仅通过包管理器更新的依赖，可以将其路径加入 `managedPaths`。Rspack 通过 `package.json` 中的 `version` 字段判断包是否发生变化，无需逐个检查包内的文件。
+
+```js filename="rspack.config.mjs"
+export default {
+  snapshot: {
+    managedPaths: [/[\\/]node_modules[\\/]/],
+  },
+};
+```
 
 ## snapshot.unmanagedPaths
 
 - **类型：** `(RegExp | string)[]`
 - **默认值：** `[]`
 
-从 [`snapshot.managedPaths`](#snapshotmanagedpaths) 或 [`snapshot.immutablePaths`](#snapshotimmutablepaths) 中排除指定路径。Rspack 会按相应的[快照策略](#snapshot-strategies)检查这些路径。
+使用 `unmanagedPaths` 从 [`snapshot.managedPaths`](#snapshotmanagedpaths) 中排除指定路径。根据快照策略，Rspack 会检查这些路径下文件的时间戳、内容哈希或两者。
 
-## 快照策略 \{#snapshot-strategies}
-
-每个策略的类型均为 `{ timestamp?: boolean; hash?: boolean }`。启用 `timestamp` 可检查文件时间戳，启用 `hash` 可检查内容哈希，也可以同时启用两者。如果两者都未启用，Rspack 会使用时间戳。
-
-| 配置项                              | 检查的依赖                                                                               | 默认值                                                                                |
-| ----------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `snapshot.module`                   | 模块依赖                                                                                 | production 模式为 `{ timestamp: true, hash: true }`，其他模式为 `{ timestamp: true }` |
-| `snapshot.contextModule`            | 上下文模块依赖                                                                           | `{ timestamp: true }`                                                                 |
-| `snapshot.resolve`                  | 解析模块请求时用到的依赖                                                                 | production 模式为 `{ timestamp: true, hash: true }`，其他模式为 `{ timestamp: true }` |
-| `snapshot.buildDependencies`        | 构建依赖，包括 [`cache.buildDependencies`](/config/cache#builddependencies) 中配置的依赖 | `{ timestamp: true, hash: true }`                                                     |
-| `snapshot.resolveBuildDependencies` | 解析构建依赖时用到的依赖                                                                 | `{ timestamp: true, hash: true }`                                                     |
-
-Rspack 支持配置 `snapshot.resolveBuildDependencies` 以兼容 webpack。目前 Rspack 使用 `snapshot.buildDependencies` 校验解析后的构建依赖。
+```js filename="rspack.config.mjs"
+export default {
+  snapshot: {
+    unmanagedPaths: [/[\\/]node_modules[\\/]my-linked-package[\\/]/],
+  },
+};
+```
