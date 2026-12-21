@@ -237,7 +237,8 @@ async fn nmf_module(
       return Ok(());
     }
 
-    inherited = self.get_owning_side_effects(data, description_root).await;
+    // Keep the package lookup future out of the per-module hook.
+    inherited = Box::pin(self.get_owning_side_effects(data, description_root)).await;
     let Some(owning) = &inherited.owning else {
       return Ok(());
     };
