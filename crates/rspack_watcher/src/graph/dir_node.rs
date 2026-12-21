@@ -254,13 +254,9 @@ impl DirNode {
 
   pub(crate) fn has_any_external_sub(&self, subs: &SlotMap<SubId, Subscription>) -> bool {
     self.self_subs.iter().any(|&id| {
-      subs.get(id).is_some_and(|s| {
-        s.is_active()
-          && matches!(
-            s.consumer,
-            SubConsumer::ExternalDir { .. } | SubConsumer::MissingDir { .. }
-          )
-      })
+      subs
+        .get(id)
+        .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::ExternalDir { .. }))
     }) || self.entry_subs.values().any(|list| {
       list.iter().any(|&id| {
         subs

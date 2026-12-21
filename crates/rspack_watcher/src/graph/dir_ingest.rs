@@ -15,7 +15,7 @@ use super::{
 use crate::{
   paths::normalize_dir_path,
   scan::ScanMode,
-  time::{FileTime, ReportedBaseline, mtime_accuracy, mtime_to_millis},
+  time::{FileTime, ReportedBaseline},
 };
 
 impl DirNode {
@@ -37,34 +37,42 @@ impl DirNode {
       ..
     } = flags;
     let norm = normalize_dir_path(entry_path);
+
+    if let EntryStatOutcome::Ignored(state) = outcome {
+      match state {
+        IgnoredEntryState::Missing { dir_missing } => {
+          if dir_missing && self.exists {
+            self.on_directory_removed(true, events, effects);
+            effects.push(DirEffect::SweepMissingAncestors {
+              start: self.path.clone(),
+            });
+          }
+        }
+        IgnoredEntryState::Present { .. } => {
+          if let Some(sub_ids) = self.entry_subs.get(&norm) {
+            for &sub_id in sub_ids {
+              if let Some(sub) = subs.get(sub_id)
+                && !sub.closed
+                && let SubConsumer::ParentGuard { child_dir } = sub.consumer
+              {
+                effects.push(DirEffect::RecoverDirectory {
+                  dir: child_dir,
+                  mtime: current_time(),
+                });
+              }
+            }
+          }
+        }
+      }
+      return;
+    }
+
     self.scan.record_live_update(entry_path);
     self.scan.record_live_update(&norm);
     self.mark_watch_event(current_time());
 
     match outcome {
-      EntryStatOutcome::Ignored(IgnoredEntryState::Missing { dir_missing }) => {
-        if dir_missing && self.exists {
-          self.on_directory_removed(true, events, effects);
-          effects.push(DirEffect::SweepMissingAncestors {
-            start: self.path.clone(),
-          });
-        }
-      }
-      EntryStatOutcome::Ignored(IgnoredEntryState::Present { .. }) => {
-        if let Some(sub_ids) = self.entry_subs.get(&norm) {
-          for &sub_id in sub_ids {
-            if let Some(sub) = subs.get(sub_id)
-              && !sub.closed
-              && let SubConsumer::ParentGuard { child_dir } = sub.consumer
-            {
-              effects.push(DirEffect::RecoverDirectory {
-                dir: child_dir,
-                mtime: current_time(),
-              });
-            }
-          }
-        }
-      }
+      EntryStatOutcome::Ignored(_) => unreachable!(),
       EntryStatOutcome::Missing { dir_missing } => {
         let already_absent = self
           .files
@@ -218,18 +226,11 @@ impl DirNode {
           }
         } else if let Some(m) = mtime {
           let now = current_time();
-          let aged = mtime_to_millis(m).saturating_add(mtime_accuracy(m)) < now;
-          let preserve_initial = is_watched_entry
-            && !injected
-            && aged
-            && self.scan.is_initial()
-            && self.scan.is_scanning()
-            && !self.files.contains_key(entry_path);
           let updated = self.set_file_time(
             entry_path,
             m,
             FileTimeUpdate {
-              initial: preserve_initial,
+              initial: false,
               ignore_when_equal: false,
               check_aged_same_mtime: !is_watched_entry
                 && !explicit_remove
@@ -242,7 +243,7 @@ impl DirNode {
             events,
             effects,
           );
-          if is_watched_entry && updated && !preserve_initial {
+          if is_watched_entry && updated {
             self.record_reported_present(entry_path, m, false);
           }
         }

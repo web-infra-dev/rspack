@@ -333,10 +333,7 @@ impl WatcherEngine {
     let norm = normalize_dir_path(dir_path);
     let (dir_id, created) = self.get_or_create_dir(&norm, None);
 
-    let is_external = matches!(
-      consumer,
-      SubConsumer::ExternalDir { .. } | SubConsumer::MissingDir { .. }
-    );
+    let is_external = matches!(consumer, SubConsumer::ExternalDir { .. });
     let sub_id = self.subs.insert(Subscription {
       dir: dir_id,
       target: SubTarget::SelfDir { depth },

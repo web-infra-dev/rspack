@@ -769,57 +769,6 @@ async fn deleting_explicit_subdir_under_missing_dir_emits_remove() {
 }
 
 #[tokio::test]
-async fn trailing_slash_missing_dir_receives_change_from_nested_file() {
-  let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp
-    .path()
-    .canonicalize()
-    .expect("canonicalize tempdir")
-    .assert_utf8();
-  let out = root.join("out");
-  let out_slash = format!("{out}/");
-  let file = out.join("a.js");
-  fs::create_dir(&out).expect("create root/out");
-
-  let recorder = RecordingHandler::default();
-  let watcher = FsWatcher::new(Default::default(), FsWatcherIgnored::None);
-
-  watcher
-    .watch(
-      (std::iter::empty(), std::iter::empty()),
-      (std::iter::empty(), std::iter::empty()),
-      (
-        std::iter::once(InternedPath::from(out_slash.as_str())),
-        std::iter::empty(),
-      ),
-      SystemTime::now(),
-      Box::new(recorder.clone()),
-      Box::new(recorder.clone()),
-    )
-    .await;
-
-  fs::write(&file, "export default 1;").expect("write a.js");
-
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-  loop {
-    let done = {
-      let rec = recorder.0.lock().expect("recorder lock poisoned");
-      rec.agg_changed.iter().any(|p| p == &out_slash)
-    };
-    if done {
-      break;
-    }
-    assert!(
-      tokio::time::Instant::now() < deadline,
-      "timed out waiting for aggregated change on trailing-slash missing dir {out_slash}"
-    );
-    tokio::time::sleep(Duration::from_millis(25)).await;
-  }
-
-  watcher.close().await.expect("close watcher");
-}
-
-#[tokio::test]
 async fn in_flight_initial_missing_is_deferred_until_async_watch_batch_done() {
   use std::sync::atomic::{AtomicUsize, Ordering};
 

@@ -200,7 +200,6 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
           }
           SubConsumer::ParentGuard { .. }
           | SubConsumer::ExternalDir { .. }
-          | SubConsumer::MissingDir { .. }
           | SubConsumer::NestedChild { .. } => {}
         }
       }

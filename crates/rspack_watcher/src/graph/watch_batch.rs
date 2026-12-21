@@ -101,7 +101,7 @@ impl WatcherEngine {
       .collect();
     let pure_removal = add_files.is_empty() && add_dirs.is_empty() && add_missing.is_empty();
     let demote_ignore_candidates = if self.ignored.is_async() {
-      self.collect_demote_ignore_candidates(&deferred_close, &add_dirs, &add_missing)
+      self.collect_demote_ignore_candidates(&deferred_close, &add_dirs)
     } else {
       Vec::new()
     };
@@ -224,7 +224,6 @@ impl WatcherEngine {
     for sub_id in sub
       .target_sub
       .into_iter()
-      .chain(sub.missing_dir_sub)
       .chain(sub.hop_subs.iter().copied())
     {
       if let Some(entry) = self.subs.get_mut(sub_id) {
@@ -293,17 +292,6 @@ impl WatcherEngine {
           ExternalEntryKind::Missing
         };
         if let Some(target) = resolved.target {
-          if kind == LogicalKind::Missing && probe_directory(os_dir_path(&target).as_ref()).0 {
-            lsub.missing_dir_sub = Some(self.watch_dir(
-              &target,
-              start_ms,
-              u32::MAX,
-              SubConsumer::MissingDir {
-                logical: logical.clone(),
-              },
-              false,
-            ));
-          }
           if let Some(owner) = DirNode::owner_path(&target) {
             lsub.target_sub = Some(self.watch_entry(
               &owner,
@@ -375,14 +363,9 @@ impl WatcherEngine {
     &self,
     deferred_close: &[LogicalSub],
     add_dirs: &[LogicalPath],
-    add_missing: &[LogicalPath],
   ) -> Vec<InternedPath> {
     let added_dir_norms: FxHashSet<InternedPath> =
       add_dirs.iter().map(LogicalPath::normalized_dir).collect();
-    let added_missing_norms: FxHashSet<InternedPath> = add_missing
-      .iter()
-      .map(LogicalPath::normalized_dir)
-      .collect();
     let mut seen = InternedPathSet::default();
     let mut candidates = Vec::new();
     for lsub in deferred_close {
@@ -413,7 +396,6 @@ impl WatcherEngine {
           .get(&parent_path)
           .is_some_and(|&id| self.dirs[id].nested_watching)
           || added_dir_norms.contains(&parent_path)
-          || added_missing_norms.contains(&parent_path)
         {
           last_match_len = Some(chain.len());
         }
@@ -457,9 +439,6 @@ impl WatcherEngine {
         }
       }
       if let Some(sub) = lsub.target_sub {
-        self.close_sub(sub);
-      }
-      if let Some(sub) = lsub.missing_dir_sub {
         self.close_sub(sub);
       }
       for hop in lsub.hop_subs {

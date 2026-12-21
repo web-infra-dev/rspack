@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
   EventBatch, FsEvent, FsEventKind, ResolvedEvents,
-  paths::{LogicalPath, normalize_dir_path, os_dir_path},
+  paths::{normalize_dir_path, os_dir_path},
 };
 
 #[derive(Default)]
@@ -90,8 +90,6 @@ impl WatcherEngine {
     let mut prop_queue = VecDeque::<(DirId, InternedPath, bool)>::new();
     let mut prop_visited = FxHashSet::<(DirId, bool)>::default();
     let mut back_on_disk = Vec::<(DirId, InternedPath)>::new();
-    let mut pending_missing_dirs = Vec::<(LogicalPath, InternedPath)>::new();
-    let mut pending_close_subs = Vec::new();
 
     let attach_notices = if self.active_watch_batch.is_some() {
       Vec::new()
@@ -157,9 +155,7 @@ impl WatcherEngine {
             kind: notice.kind,
           });
         }
-        SubConsumer::ParentGuard { .. }
-        | SubConsumer::SymlinkFileTarget { .. }
-        | SubConsumer::MissingDir { .. } => {}
+        SubConsumer::ParentGuard { .. } | SubConsumer::SymlinkFileTarget { .. } => {}
       }
     }
 
@@ -202,15 +198,6 @@ impl WatcherEngine {
               SubConsumer::ExternalEntry {
                 kind: ek, logical, ..
               } => {
-                if ek == ExternalEntryKind::Missing
-                  && crate::time::probe_directory(os_dir_path(&entry).as_ref()).0
-                  && self
-                    .logical_missing
-                    .get(&logical)
-                    .is_some_and(|slot| slot.missing_dir_sub.is_none())
-                {
-                  pending_missing_dirs.push((logical.clone(), normalize_dir_path(&entry)));
-                }
                 let fs_kind =
                   if matches!(ek, ExternalEntryKind::FileHop | ExternalEntryKind::DirHop) {
                     FsEventKind::Change
@@ -239,7 +226,6 @@ impl WatcherEngine {
               // Symlink target forwarding lands in Milestone 2 (PR 6).
               SubConsumer::SymlinkFileTarget { .. }
               | SubConsumer::ExternalDir { .. }
-              | SubConsumer::MissingDir { .. }
               | SubConsumer::NestedChild { .. } => {}
             }
           }
@@ -262,17 +248,7 @@ impl WatcherEngine {
               continue;
             }
             match sub.consumer {
-              SubConsumer::ExternalEntry {
-                kind: ek, logical, ..
-              } => {
-                if ek == ExternalEntryKind::Missing
-                  && let Some(sub) = self
-                    .logical_missing
-                    .get_mut(&logical)
-                    .and_then(|slot| slot.missing_dir_sub.take())
-                {
-                  pending_close_subs.push(sub);
-                }
+              SubConsumer::ExternalEntry { logical, .. } => {
                 let p = logical.into_interned();
                 dependencies.push(p.clone(), FsEventKind::Remove);
                 raw.push(p, FsEventKind::Remove);
@@ -289,7 +265,6 @@ impl WatcherEngine {
               // Symlink target forwarding lands in Milestone 2 (PR 6).
               SubConsumer::SymlinkFileTarget { .. }
               | SubConsumer::ExternalDir { .. }
-              | SubConsumer::MissingDir { .. }
               | SubConsumer::NestedChild { .. } => {}
             }
           }
@@ -360,35 +335,14 @@ impl WatcherEngine {
           prop_queue.push_back((dir, item, initial));
           prop_visited.insert((dir, initial));
           while let Some((cur_dir, cur_item, cur_initial)) = prop_queue.pop_front() {
-            let Some((dir_path, dir_exists, self_subs)) = self.dirs.get_mut(cur_dir).map(|dw| {
+            let Some(self_subs) = self.dirs.get_mut(cur_dir).map(|dw| {
               if !cur_initial {
                 dw.mark_watch_event(safe_time);
               }
-              (dw.path.clone(), dw.exists, dw.self_subs.clone())
+              dw.self_subs.clone()
             }) else {
               continue;
             };
-            if !cur_initial
-              && dir_exists
-              && !matches!(kind, ChangeKind::Unlink | ChangeKind::UnlinkDir)
-              && !self.logical_missing_by_norm.is_empty()
-            {
-              for ancestor in dir_path.ancestors() {
-                let norm_p = normalize_dir_path(&InternedPath::from(ancestor));
-                if let Some(logicals) = self.logical_missing_by_norm.get(&norm_p) {
-                  for cand in logicals {
-                    if let Some(slot) = self.logical_missing.get(cand)
-                      && slot
-                        .target_sub
-                        .is_some_and(|sid| self.subs.get(sid).is_some_and(|s| s.is_active()))
-                    {
-                      dependencies.push(cand.as_interned().clone(), FsEventKind::Change);
-                      raw.push(cur_item.clone(), FsEventKind::Change);
-                    }
-                  }
-                }
-              }
-            }
             for sub_id in self_subs {
               let Some(sub) = self.subs.get(sub_id).cloned() else {
                 continue;
@@ -411,12 +365,6 @@ impl WatcherEngine {
                     } else {
                       raw.push(cur_item.clone(), raw_kind);
                     }
-                  }
-                }
-                SubConsumer::MissingDir { logical } => {
-                  if !cur_initial && !matches!(kind, ChangeKind::Unlink | ChangeKind::UnlinkDir) {
-                    dependencies.push(logical.into_interned(), FsEventKind::Change);
-                    raw.push(cur_item.clone(), FsEventKind::Change);
                   }
                 }
                 SubConsumer::NestedChild {
@@ -537,33 +485,6 @@ impl WatcherEngine {
 
     for (dir, entry) in back_on_disk {
       self.request_live_entry_stat(dir, entry, true);
-    }
-
-    for sub in pending_close_subs {
-      self.close_sub(sub);
-    }
-
-    for (logical, target_dir) in pending_missing_dirs {
-      let already = self
-        .logical_missing
-        .get(&logical)
-        .is_some_and(|slot| slot.missing_dir_sub.is_some());
-      if !already && self.logical_missing.contains_key(&logical) {
-        let sub = self.watch_dir(
-          &target_dir,
-          current_time(),
-          u32::MAX,
-          SubConsumer::MissingDir {
-            logical: logical.clone(),
-          },
-          false,
-        );
-        if let Some(slot) = self.logical_missing.get_mut(&logical) {
-          slot.missing_dir_sub = Some(sub);
-        } else {
-          self.close_sub(sub);
-        }
-      }
     }
 
     let deps = dependencies.into_vec();

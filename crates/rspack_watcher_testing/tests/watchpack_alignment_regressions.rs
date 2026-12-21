@@ -1,0 +1,375 @@
+use std::{
+  fs,
+  sync::{Arc, Mutex},
+  time::{Duration, SystemTime},
+};
+
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
+use rspack_util::fx_hash::FxHashSet;
+use rspack_watcher::{
+  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions, TimeInfoEntry,
+};
+use tokio::{sync::Notify, time::sleep};
+
+fn intern(path: impl AsRef<Path>) -> InternedPath {
+  InternedPath::from(path.as_ref())
+}
+
+fn set_aged(path: &Path) {
+  fs::File::open(path.as_std_path())
+    .expect("open path")
+    .set_modified(SystemTime::now() - Duration::from_secs(60))
+    .expect("set modified time");
+}
+
+#[derive(Default)]
+struct RecordedEvents {
+  raw_changes: Vec<String>,
+  raw_deletes: Vec<String>,
+  context_removals: Vec<String>,
+  agg_changed: Vec<String>,
+  agg_deleted: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+struct RecordingHandler(Arc<Mutex<RecordedEvents>>);
+
+impl RecordingHandler {
+  fn clear(&self) {
+    let mut rec = self.0.lock().expect("recorder lock poisoned");
+    rec.raw_changes.clear();
+    rec.raw_deletes.clear();
+    rec.context_removals.clear();
+    rec.agg_changed.clear();
+    rec.agg_deleted.clear();
+  }
+
+  fn snapshot_all(
+    &self,
+  ) -> (
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+  ) {
+    let rec = self.0.lock().expect("recorder lock poisoned");
+    (
+      rec.raw_changes.clone(),
+      rec.raw_deletes.clone(),
+      rec.context_removals.clone(),
+      rec.agg_changed.clone(),
+      rec.agg_deleted.clone(),
+    )
+  }
+}
+
+impl EventAggregateHandler for RecordingHandler {
+  fn on_event_handle(&self, changed: FxHashSet<String>, deleted: FxHashSet<String>) {
+    let mut rec = self.0.lock().expect("recorder lock poisoned");
+    rec.agg_changed.extend(changed);
+    rec.agg_deleted.extend(deleted);
+  }
+
+  fn on_error(&self, error: rspack_error::Error) {
+    panic!("unexpected watcher error: {error}");
+  }
+}
+
+impl EventHandler for RecordingHandler {
+  fn on_change(&self, path: String) -> rspack_error::Result<()> {
+    self
+      .0
+      .lock()
+      .expect("recorder lock poisoned")
+      .raw_changes
+      .push(path);
+    Ok(())
+  }
+
+  fn on_delete(&self, path: String) -> rspack_error::Result<()> {
+    self
+      .0
+      .lock()
+      .expect("recorder lock poisoned")
+      .raw_deletes
+      .push(path);
+    Ok(())
+  }
+
+  fn on_context_remove(&self, path: String) -> rspack_error::Result<()> {
+    self
+      .0
+      .lock()
+      .expect("recorder lock poisoned")
+      .context_removals
+      .push(path);
+    Ok(())
+  }
+}
+
+async fn wait_until(predicate: impl Fn() -> bool, label: &str) {
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  loop {
+    if predicate() {
+      return;
+    }
+    assert!(
+      tokio::time::Instant::now() < deadline,
+      "timed out waiting for {label}"
+    );
+    sleep(Duration::from_millis(25)).await;
+  }
+}
+
+#[tokio::test]
+async fn renamed_old_mtime_file_into_missing_during_initial_scan_emits_change_and_live_safe_time() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let dir = root.join("src");
+  fs::create_dir(&dir).expect("create src");
+  let gate = dir.join("gate");
+  let file = dir.join("child.js");
+  let staged = root.join("staged");
+  let marker = dir.join("ready.js");
+  for p in [&gate, &staged, &marker] {
+    fs::write(p, "0").expect("write seed file");
+    set_aged(p);
+  }
+  set_aged(&dir);
+
+  let entered = Arc::new(Notify::new());
+  let release = Arc::new(Notify::new());
+  let entered_cb = Arc::clone(&entered);
+  let release_cb = Arc::clone(&release);
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |p: String| {
+    let entered = Arc::clone(&entered_cb);
+    let release = Arc::clone(&release_cb);
+    Box::pin(async move {
+      if p.ends_with("/gate") {
+        entered.notify_one();
+        release.notified().await;
+        return true;
+      }
+      false
+    })
+  }));
+
+  let recorder = RecordingHandler::default();
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    ignored,
+  );
+  let watch = watcher.watch(
+    (std::iter::once(intern(&marker)), std::iter::empty()),
+    (std::iter::empty(), std::iter::empty()),
+    (std::iter::once(intern(&file)), std::iter::empty()),
+    SystemTime::now(),
+    Box::new(recorder.clone()),
+    Box::new(recorder.clone()),
+  );
+
+  tokio::time::timeout(Duration::from_secs(5), entered.notified())
+    .await
+    .expect("initial scan should reach ignored gate");
+  fs::rename(&staged, &file).expect("rename aged file into missing target");
+  sleep(Duration::from_millis(450)).await;
+  release.notify_one();
+  watch.await;
+
+  let file_str = file.as_str();
+  wait_until(
+    || {
+      let rec = recorder.0.lock().expect("recorder lock poisoned");
+      rec.raw_changes.iter().any(|p| p == file_str) && rec.agg_changed.iter().any(|p| p == file_str)
+    },
+    "raw and aggregated change for renamed aged file during initial scan",
+  )
+  .await;
+
+  let (files, _) = watcher.collect_time_info_entries();
+  let entry = files
+    .into_iter()
+    .find(|(p, _)| p == file_str)
+    .map(|(_, entry)| entry)
+    .expect("snapshot should include child.js");
+  match entry {
+    TimeInfoEntry::Entry {
+      safe_time,
+      timestamp,
+      ..
+    } => assert!(
+      safe_time.saturating_sub(timestamp) > 30_000,
+      "expected live safe_time > timestamp + 30s, got safe_time={safe_time}, timestamp={timestamp}"
+    ),
+    other => panic!("expected Entry for child.js, got {other:?}"),
+  }
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn ignored_file_edit_does_not_mark_directory_outdated_on_attach() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let dir = root.join("src");
+  fs::create_dir(&dir).expect("create src");
+  let gate = dir.join("gate");
+  let marker = dir.join("ready.js");
+  for p in [&gate, &marker] {
+    fs::write(p, "0").expect("write seed file");
+    set_aged(p);
+  }
+  set_aged(&dir);
+
+  let ignored = FsWatcherIgnored::Function(Arc::new(|p: String| {
+    Box::pin(async move { p.ends_with("/gate") })
+  }));
+
+  let recorder = RecordingHandler::default();
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    ignored,
+  );
+  watcher
+    .watch(
+      (std::iter::once(intern(&marker)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  sleep(Duration::from_millis(200)).await;
+  let since = SystemTime::now();
+  sleep(Duration::from_millis(50)).await;
+  fs::write(&gate, "changed").expect("edit ignored gate file");
+  sleep(Duration::from_millis(300)).await;
+  recorder.clear();
+
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::once(intern(&dir)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      since,
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+  sleep(Duration::from_millis(500)).await;
+  assert_eq!(
+    recorder.snapshot_all(),
+    (vec![], vec![], vec![], vec![], vec![]),
+    "editing an ignored file must not mark its directory outdated on attach"
+  );
+
+  fs::write(&marker, "1").expect("touch marker");
+  let marker_str = marker.as_str();
+  wait_until(
+    || {
+      recorder
+        .0
+        .lock()
+        .expect("recorder lock poisoned")
+        .agg_changed
+        .iter()
+        .any(|p| p == marker_str)
+    },
+    "marker change notification",
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn missing_existing_directory_does_not_watch_nested_files_or_leak_snapshot() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let dir = root.join("src");
+  let nested = dir.join("nested");
+  let deep = nested.join("deep.js");
+  let marker = root.join("ready.js");
+  fs::create_dir_all(&nested).expect("create src/nested");
+  fs::write(&deep, "0").expect("write deep.js");
+  fs::write(&marker, "0").expect("write ready.js");
+  set_aged(&deep);
+  set_aged(&nested);
+  set_aged(&dir);
+  set_aged(&marker);
+
+  let recorder = RecordingHandler::default();
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(30),
+      ..Default::default()
+    },
+    FsWatcherIgnored::None,
+  );
+  watcher
+    .watch(
+      (std::iter::once(intern(&marker)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::once(intern(&dir)), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  sleep(Duration::from_millis(200)).await;
+  recorder.clear();
+  fs::write(&deep, "1").expect("edit nested deep.js");
+  sleep(Duration::from_millis(500)).await;
+  assert_eq!(
+    recorder.snapshot_all(),
+    (vec![], vec![], vec![], vec![], vec![]),
+    "editing a nested file inside a missing-registered directory must stay silent"
+  );
+
+  let (files, _) = watcher.collect_time_info_entries();
+  let deep_str = deep.as_str();
+  assert!(
+    !files.iter().any(|(p, _)| p == deep_str),
+    "snapshot must not leak nested file {deep_str} for missing-registered directory"
+  );
+
+  fs::write(&marker, "1").expect("touch marker");
+  let marker_str = marker.as_str();
+  wait_until(
+    || {
+      recorder
+        .0
+        .lock()
+        .expect("recorder lock poisoned")
+        .agg_changed
+        .iter()
+        .any(|p| p == marker_str)
+    },
+    "marker change notification",
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
+}
