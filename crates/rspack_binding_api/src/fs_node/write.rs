@@ -36,11 +36,6 @@ impl NodeFileSystem {
 
 #[async_trait]
 impl WritableFileSystem for NodeFileSystem {
-  async fn create_dir(&self, dir: &Utf8Path) -> Result<()> {
-    let dir = dir.as_str().to_string();
-    self.0.mkdir.call_with_promise(dir).await.to_fs_result()
-  }
-
   async fn create_dir_all(&self, dir: &Utf8Path) -> Result<()> {
     let dir = dir.as_str().to_string();
     self

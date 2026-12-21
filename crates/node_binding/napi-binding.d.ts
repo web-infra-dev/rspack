@@ -3656,7 +3656,6 @@ export interface SyntheticDependencyLocation {
 export interface ThreadsafeNodeFS {
   writeFile: (name: string, content: Buffer) => Promise<void>
   removeFile: (name: string) => Promise<void>
-  mkdir: (name: string) => Promise<void>
   mkdirp: (name: string) => Promise<string | void>
   removeDirAll: (name: string) => Promise<string | void>
   readDir: (name: string) => Promise<string[] | void>
