@@ -7,7 +7,7 @@ use std::{
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
-  AsyncModulesArtifact, BoxModule, Compilation, CompilationFinishModules,
+  AsyncModulesArtifact, BoxModule, BuildMetaExportsType, Compilation, CompilationFinishModules,
   CompilationOptimizeDependencies, ConnectionState, DependencyExtraMeta, DependencyId,
   ExportProvided, ExportsInfoArtifact, FactoryMeta, GetTargetResult, Logger, Module,
   ModuleFactoryCreateData, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
@@ -610,6 +610,33 @@ fn can_optimize_connection(
     });
   }
 
+  // Redirecting a synthetic namespace can change which properties it exposes.
+  // For example, only the default export of JSON is visible through an .mjs
+  // re-export, even if the final consumer is a .js module.
+  let can_redirect = |target: &ResolvedExportInfoTarget,
+                      namespace_property: Option<&crate::Atom>| {
+    if !module_graph.can_update_module(&dependency_id, &target.module) {
+      return false;
+    }
+    if target.export.is_some()
+      || namespace_property.is_some_and(|name| name == "default")
+      || module_graph
+        .module_by_identifier(&target.module)
+        .is_some_and(|module| module.build_meta().exports_type() == BuildMetaExportsType::Namespace)
+    {
+      return true;
+    }
+    let strict = |id| {
+      module_graph
+        .module_by_identifier(id)
+        .map(|module| module.get_strict_esm_module())
+    };
+    module_graph
+      .get_parent_module(&target.dependency)
+      .and_then(strict)
+      == strict(&original_module)
+  };
+
   if let Some(dep) = dep.downcast_ref::<ESMExportImportedSpecifierDependency>()
     && let Some(name) = &dep.name
   {
@@ -625,7 +652,7 @@ fn can_optimize_connection(
       exports_info_artifact,
       &resolve_filter,
     )?;
-    if !module_graph.can_update_module(&dependency_id, &target.module) {
+    if !can_redirect(&target, None) {
       return None;
     }
 
@@ -657,6 +684,8 @@ fn can_optimize_connection(
     && !dep.namespace_object_as_context
     && let ids = dep.get_ids(module_graph)
     && !ids.is_empty()
+    // The final property of a write belongs to the original namespace.
+    && !(dep.is_member_write() && ids.len() == 1)
   {
     let exports_info = exports_info_artifact.get_exports_info_data(connection.module_identifier());
     let export_info = exports_info.get_export_info_without_mut_module_graph(&ids[0]);
@@ -673,7 +702,9 @@ fn can_optimize_connection(
       return None;
     };
 
-    if !module_graph.can_update_module(&dependency_id, &target.module) {
+    // The default value is shared, but even a deep access like ns.key.x
+    // requires that the re-exported namespace actually exposes key.
+    if !can_redirect(&target, ids.get(1)) {
       return None;
     }
 

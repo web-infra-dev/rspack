@@ -5,6 +5,7 @@ use rspack_util::{
 };
 use smallvec::SmallVec;
 use swc_next_ecma_ast::*;
+use swc_next_ecma_semantic::SymbolFlags;
 
 use super::{
   AllowedMemberTypes, CallHooksName, ExpressionExpressionInfo, JavascriptParser,
@@ -518,10 +519,13 @@ impl JavascriptParser<'_> {
         self.walk_variable_declaration(decl);
       }
       ForStatementLeftData::AssignmentTarget(target) => {
-        // `for (x of …)` / `for (x in …)` assign into the left-hand target;
-        // enter_assignment_target records mutated_bindings for value-binding emit.
-        self.enter_assignment_target(target, |_, _| {});
-        self.walk_assignment_target(target);
+        // Pattern hooks may already handle a write (including shorthand).
+        let pattern = self.enter_assignment_target(target, |this, ident| {
+          if let PatternIdentifier::Reference(ident) = ident {
+            this.walk_identifier(ident);
+          }
+        });
+        self.walk_pattern_with_identifiers(pattern, false);
       }
     }
   }
@@ -797,6 +801,16 @@ impl JavascriptParser<'_> {
     }
   }
 
+  // An assignment to an import cannot create a local alias (e.g. a = URL).
+  fn is_import_binding(&self, ident: IdentifierReference) -> bool {
+    let semantic = self.ast.semantic;
+    self.is_esm
+      && semantic
+        .reference_of(ident.node_id())
+        .and_then(|id| semantic.reference(id).symbol)
+        .is_some_and(|id| semantic.symbol(id).flags.contains(SymbolFlags::IMPORT))
+  }
+
   #[cold]
   #[inline(never)]
   fn try_walk_created_require_assignment(
@@ -805,6 +819,9 @@ impl JavascriptParser<'_> {
     ident: IdentifierReference,
   ) -> Option<bool> {
     let ast = self.ast.ast;
+    if self.is_import_binding(ident) {
+      return None;
+    }
     let ident_name = ast.get_utf8(ident.name(ast));
     if matches!(
       expr.operator(ast),
@@ -906,6 +923,11 @@ impl JavascriptParser<'_> {
   fn walk_unary_expression(&mut self, expr: UnaryExpression) {
     let ast = self.ast.ast;
     let argument = expr.argument(ast);
+    if expr.operator(ast) == UnaryOperator::Delete
+      && let Some(member) = argument.as_member_expression(ast)
+    {
+      return self.walk_member_write_target(member);
+    }
     let drive = self.plugin_drive();
     if expr.operator(ast) == UnaryOperator::Typeof
       && let Some(expr_info) =
@@ -1278,6 +1300,12 @@ impl JavascriptParser<'_> {
         |parser, member| parser.walk_member_expression(member),
       );
     }
+  }
+
+  fn walk_member_write_target(&mut self, member: MemberExpression) {
+    let previous = self.member_write_target.replace(member);
+    self.walk_member_expression(member);
+    self.member_write_target = previous;
   }
 
   fn walk_member_expression(&mut self, expr: MemberExpression) {
@@ -1945,7 +1973,7 @@ impl JavascriptParser<'_> {
     result.is_identifier().then(|| result.identifier().clone())
   }
 
-  fn enter_assignment_target<F>(&mut self, target: AssignmentTarget, on_ident: F)
+  fn enter_assignment_target<F>(&mut self, target: AssignmentTarget, on_ident: F) -> BindingPattern
   where
     F: FnOnce(&mut Self, PatternIdentifier) + Copy,
   {
@@ -1960,6 +1988,7 @@ impl JavascriptParser<'_> {
     };
     self.enter_assignment_target_pattern(pattern, on_ident);
     self.in_assignment_pattern = old;
+    pattern
   }
 
   fn enter_assignment_target_pattern<F>(&mut self, pattern: BindingPattern, on_ident: F)
@@ -1998,7 +2027,9 @@ impl JavascriptParser<'_> {
         None
       }
       BindingPatternData::AssignmentPattern(assign) => {
+        let old = self.assignment_default.replace(assign);
         self.enter_assignment_target_pattern(assign.left(ast), on_ident);
+        self.assignment_default = old;
         None
       }
       BindingPatternData::BindingRestElement(rest) => {
@@ -2039,6 +2070,7 @@ impl JavascriptParser<'_> {
       }
       if expr.operator(ast) == AssignmentOperator::Assign
         && let Some(rename_identifier) = self.get_rename_identifier(right)
+        && !self.is_import_binding(ident)
         && self
           .call_hooks_name(&rename_identifier, |this, for_name| {
             drive.can_rename(this, for_name)
@@ -2073,6 +2105,7 @@ impl JavascriptParser<'_> {
         // reconstruct the name from a hook-facing span.
         self.clear_create_require_tag(name);
       }
+      let previous = self.assignment.replace(expr);
       self.enter_assignment_target(left, |this, identifier| {
         if !ident
           .call_hooks_name(this, |this, for_name| {
@@ -2083,6 +2116,7 @@ impl JavascriptParser<'_> {
           this.walk_identifier(ident);
         }
       });
+      self.assignment = previous;
     } else if let Some(array) = left.as_array_assignment_target(ast) {
       self.walk_expression(right);
       if self.javascript_options.is_create_require_enabled() {
@@ -2279,7 +2313,7 @@ impl JavascriptParser<'_> {
         self.walk_rest_element(rest, walk_identifiers)
       }
       BindingPatternData::SimpleAssignmentTarget(target) => {
-        if walk_identifiers || !target.is_identifier_reference(ast) {
+        if walk_identifiers || simple_assignment_target_identifier(ast, target).is_none() {
           self.walk_simple_assign_target(target);
         }
       }
@@ -2291,9 +2325,12 @@ impl JavascriptParser<'_> {
     let ast = self.ast.ast;
     match ast.simple_assignment_target_data(target) {
       SimpleAssignmentTargetData::IdentifierReference(identifier) => {
+        let old = self.in_assignment_pattern;
+        self.in_assignment_pattern = true;
         self.walk_identifier(identifier);
+        self.in_assignment_pattern = old;
       }
-      SimpleAssignmentTargetData::MemberExpression(member) => self.walk_member_expression(member),
+      SimpleAssignmentTargetData::MemberExpression(member) => self.walk_member_write_target(member),
       SimpleAssignmentTargetData::TsAsExpression(expression) => {
         self.walk_expression(expression.expression(ast));
       }

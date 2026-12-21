@@ -16,5 +16,8 @@ export default [
 	],
 	[
 		/export 'p' \(imported as 'm'\) was not found in '.\/a' \(possible exports: a, x\)/
+	],
+	[
+		/export 'x'.'missing' \(imported as 'm'\) was not found in '.\/a' \(possible exports: b, y\)/
 	]
 ];

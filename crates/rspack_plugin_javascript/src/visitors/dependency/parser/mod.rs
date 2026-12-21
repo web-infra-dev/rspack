@@ -34,10 +34,10 @@ use rspack_util::fx_hash::FxIndexSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use swc_next_ecma_ast::{
-  ArrayPattern, AssignmentPattern, Ast, BindingIdentifier, BindingPattern, BindingPatternData,
-  BindingRestElement, CallExpression, Decl, DeclData, Expr, ExprData, GetSpan, IdentifierReference,
-  MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
-  SourceType, Span, SymbolId, ThisExpression,
+  ArrayPattern, AssignmentExpression, AssignmentPattern, Ast, BindingIdentifier, BindingPattern,
+  BindingPatternData, BindingRestElement, CallExpression, Decl, DeclData, Expr, ExprData, GetSpan,
+  IdentifierReference, MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey,
+  PropertyKeyData, SourceType, Span, SymbolId, ThisExpression,
 };
 use walk_this::ThisFreeState;
 pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
@@ -517,7 +517,11 @@ pub struct JavascriptParser<'parser> {
   pub(crate) terminated: Option<ScopeTerminated>,
   pub(crate) in_short_hand: bool,
   pub(crate) in_assignment_pattern: bool,
+  pub(crate) assignment: Option<AssignmentExpression>,
+  pub(crate) assignment_default: Option<AssignmentPattern>,
   pub(crate) in_tagged_template_tag: bool,
+  /// Only the target itself needs a property reference. Its object and key are reads.
+  pub(crate) member_write_target: Option<MemberExpression>,
   /// The key and whether the object is the call receiver while walking `obj[key]`.
   pub(crate) computed_member: Option<(IdentifierReference, bool)>,
   pub(crate) namespace_keys: Option<FxHashMap<SymbolId, &'parser str>>,
@@ -708,9 +712,12 @@ impl<'parser> JavascriptParser<'parser> {
       terminated: None,
       in_short_hand: false,
       in_assignment_pattern: false,
+      assignment: None,
+      assignment_default: None,
       top_level_scope: TopLevelScope::Top,
       is_esm: matches!(module_type, ModuleType::JsEsm),
       in_tagged_template_tag: false,
+      member_write_target: None,
       computed_member: None,
       namespace_keys: None,
       definitions_db,

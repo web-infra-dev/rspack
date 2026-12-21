@@ -9,13 +9,13 @@ use rspack_core::{
   AsContextDependency, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyCondition, DependencyConditionFn, DependencyDiagnosticsContext, DependencyId,
   DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
-  ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsType, ForwardId,
+  ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsType, ForwardId, GetTargetResult,
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
   ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
   SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports, UsedName,
-  create_exports_object_referenced, is_this_free_export, property_access,
-  should_reference_call_receiver, to_normal_comment,
+  create_exports_object_referenced, get_exports_type, get_target, is_this_free_export,
+  property_access, should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -36,6 +36,37 @@ use crate::{
   visitors::DestructuringAssignmentProperties,
 };
 
+// The name of a named function expression is an immutable lexical binding.
+// Assigning to it in strict mode throws the intrinsic TypeError, even when
+// the caller shadows globalThis or replaces the global TypeError constructor.
+const READ_ONLY: &str = r#"(function readOnly() { "use strict"; readOnly = 0; })"#;
+
+#[cacheable]
+#[derive(Debug)]
+pub(crate) enum ImportAssignment {
+  Assign,
+  LogicalAnd,
+  LogicalOr,
+  Nullish,
+}
+
+#[cacheable]
+#[derive(Debug)]
+pub(crate) enum ImportAccess {
+  Read,
+  // Usage only. Keep the namespace and the original `[key]` in generated code.
+  Computed(#[cacheable(with=AsPreset)] Atom),
+  MemberWrite,
+  BindingWrite {
+    default_class: Option<DependencyRange>,
+  },
+  Assignment {
+    op: ImportAssignment,
+    tail: DependencyRange,
+    infer_name: bool,
+  },
+}
+
 #[cacheable]
 #[derive(Debug)]
 pub struct ESMImportSpecifierDependency {
@@ -51,9 +82,7 @@ pub struct ESMImportSpecifierDependency {
   range: DependencyRange,
   #[cacheable(with=AsVec<AsPreset>)]
   ids: Box<[Atom]>,
-  // Usage only. Keep the namespace and the original `[key]` in generated code.
-  #[cacheable(with=AsOption<AsPreset>)]
-  pub(crate) computed_export: Option<Atom>,
+  pub(crate) access: ImportAccess,
   call: bool,
   direct_import: bool,
   used_by_exports: Option<Arc<UsedByExports>>,
@@ -102,7 +131,7 @@ impl ESMImportSpecifierDependency {
       space_safe,
       range,
       ids: ids.into_boxed_slice(),
-      computed_export: None,
+      access: ImportAccess::Read,
       call,
       direct_import,
       export_presence_mode,
@@ -183,6 +212,40 @@ impl ESMImportSpecifierDependency {
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {
     mg.get_dep_meta_if_existing(&self.id)
       .map_or(self.ids.as_ref(), |meta| meta.ids.as_slice())
+  }
+
+  pub(crate) fn is_member_write(&self) -> bool {
+    matches!(self.access, ImportAccess::MemberWrite)
+  }
+
+  // A write to an exported object's property is an ordinary object access.
+  // Only a namespace reference needs to retain the final property as an lvalue.
+  fn namespace_write_target<'a>(
+    &self,
+    ids: &[Atom],
+    mg: &'a ModuleGraph,
+    exports: &ExportsInfoArtifact,
+  ) -> Option<&'a ModuleGraphConnection> {
+    if !self.is_member_write() {
+      return None;
+    }
+    let (_, receiver) = ids.split_last()?;
+    let connection = mg.connection_by_dependency_id(&self.id)?;
+    let Some((name, prefix)) = receiver.split_last() else {
+      return Some(connection);
+    };
+    // Look up the receiver itself. Walking through the final `default` of a
+    // fake namespace would conflate it with the namespace's mutable value.
+    let info = exports
+      .get_exports_info_data(connection.module_identifier())
+      .get_nested_exports_info(exports, Some(prefix))?
+      .named_exports(name)?;
+    if let Some(GetTargetResult::Target(target)) = get_target(info, mg, exports, &|_| true)
+      && target.export.is_none()
+    {
+      return mg.connection_by_dependency_id(&target.dependency);
+    }
+    None
   }
 
   pub fn imported_name(&self) -> &Atom {
@@ -347,7 +410,7 @@ impl Dependency for ESMImportSpecifierDependency {
     let mut ids = self.get_ids(module_graph);
     // namespace import
     if ids.is_empty() {
-      if let Some(name) = &self.computed_export
+      if let ImportAccess::Computed(name) = &self.access
         && let Some(this_free) = self.computed_export_this_free(
           name,
           module_graph,
@@ -383,6 +446,9 @@ impl Dependency for ESMImportSpecifierDependency {
       strict,
     );
 
+    let namespace_write = self
+      .namespace_write_target(ids, module_graph, exports_info_artifact)
+      .is_some();
     if let Some(id) = ids.first()
       && id == "default"
     {
@@ -398,6 +464,16 @@ impl Dependency for ESMImportSpecifierDependency {
         }
         _ => {}
       }
+    }
+
+    if namespace_write {
+      // The namespace must expose this property under its source name.
+      return vec![
+        ReferencedExport::from(ids)
+          .with_can_mangle(false)
+          .with_can_inline(false)
+          .with_ns_access(true),
+      ];
     }
 
     if self.call
@@ -756,14 +832,100 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
       );
     }
 
+    let namespace = dep
+      .namespace_write_target(ids, module_graph, &compilation.exports_info_artifact)
+      .zip(ids.split_last());
+    let code_ids = namespace.map_or(ids, |(_, (_, receiver))| receiver);
+    let prefix = if dep.asi_safe || dep.shorthand {
+      ""
+    } else {
+      ";"
+    };
     let export_expr = self.get_code_for_ids(
-      ids,
+      code_ids,
       dep,
       connection,
-      dep.asi_safe,
+      dep.asi_safe
+        || namespace.is_some()
+        || matches!(
+          dep.access,
+          ImportAccess::BindingWrite { .. } | ImportAccess::Assignment { .. }
+        ),
       target_active,
       code_generatable_context,
     );
+
+    let export_expr = match &dep.access {
+      ImportAccess::Assignment {
+        op,
+        tail,
+        infer_name,
+      } => {
+        let head = match op {
+          ImportAssignment::Assign => prefix.to_string(),
+          ImportAssignment::LogicalAnd => format!("{prefix}{export_expr} && "),
+          ImportAssignment::LogicalOr => format!("{prefix}{export_expr} || "),
+          ImportAssignment::Nullish => format!("{prefix}{export_expr} ?? "),
+        };
+        // Emit both halves after the active-connection check. The RHS must
+        // finish before the write throws, and must not run on a short circuit.
+        if *infer_name {
+          // A computed key preserves an anonymous class's inferred name in
+          // static initializers without introducing a new binding in its body.
+          let key = json_stringify_str(&dep.name);
+          source.replace(tail.start, tail.end, format!("}})[{key}])"), None);
+          format!("{head}{READ_ONLY}(({{[{key}]: ")
+        } else {
+          source.replace_static(tail.start, tail.end, "))", None);
+          format!("{head}{READ_ONLY}((")
+        }
+      }
+      // Updates and destructuring need an actual reference. Keep reads live
+      // and throw only when JavaScript invokes the setter.
+      ImportAccess::BindingWrite { default_class } => {
+        if let Some(range) = default_class {
+          let key = json_stringify_str(&dep.name);
+          source.insert(range.start, format!("({{[{key}]: "), None);
+          source.insert(range.end, format!("}})[{key}]"), None);
+        }
+        format!(
+          "{prefix}({{ get value() {{ return {export_expr}; }}, set value(_) {{ {READ_ONLY}(); }} }}).value"
+        )
+      }
+      ImportAccess::MemberWrite if let Some((target, (name, _))) = namespace => {
+        let exports = &compilation.exports_info_artifact;
+        let info = exports.get_exports_info_data(target.module_identifier());
+        // JSON only exposes default when the module creating the namespace
+        // (possibly a re-export) is strict ESM.
+        let exports_type = get_exports_type(
+          module_graph,
+          &compilation.module_graph_cache_artifact,
+          exports,
+          &target.dependency_id,
+          module_graph
+            .get_parent_module(&target.dependency_id)
+            .expect("namespace import should have a parent"),
+        );
+        let missing = match exports_type {
+          ExportsType::DefaultOnly => name != "default",
+          ExportsType::DefaultWithNamed | ExportsType::Dynamic if name == "default" => false,
+          _ => matches!(
+            info.get_read_only_export_info(name).provided(),
+            Some(ExportProvided::NotProvided)
+          ),
+        };
+        let property = property_access(std::slice::from_ref(name), 0);
+        if missing {
+          // Runtime namespace objects can be extensible when a missing export
+          // only generates a warning. Writes still fail and delete succeeds.
+          let key = json_stringify_str(name);
+          format!("{prefix}({export_expr}, {{ set [{key}](_) {{ {READ_ONLY}(); }} }}){property}")
+        } else {
+          format!("{prefix}{export_expr}{property}")
+        }
+      }
+      _ => export_expr,
+    };
 
     if dep.shorthand {
       source.insert(dep.range.end, format!(": {export_expr}"), None);
