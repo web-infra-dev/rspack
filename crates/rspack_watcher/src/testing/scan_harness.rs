@@ -53,7 +53,16 @@ impl ScanHarnessInner {
 
   fn drain_resolved(&mut self, out: &mut Vec<(InternedPath, FsEventKind)>) {
     while let Ok(batch) = self.resolved_rx.try_recv() {
-      for ev in batch.raw.into_iter().chain(batch.recovered) {
+      for ev in batch.raw {
+        if let Some(kind) = ev.kind.as_fs_event_kind() {
+          let kind = match kind {
+            FsEventKind::Create => FsEventKind::Change,
+            other => other,
+          };
+          out.push((ev.path, kind));
+        }
+      }
+      for ev in batch.recovered {
         let kind = match ev.kind {
           FsEventKind::Create => FsEventKind::Change,
           other => other,

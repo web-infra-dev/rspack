@@ -66,13 +66,49 @@ pub enum TimeInfoEntry {
 /// watchpack's `TimeInfoEntries`, as `(path, entry)` rows.
 pub type TimeInfoEntries = Vec<(String, TimeInfoEntry)>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RawEventKind {
+  Change,
+  Remove,
+  Create,
+  ContextRemove,
+}
+
+impl From<FsEventKind> for RawEventKind {
+  fn from(kind: FsEventKind) -> Self {
+    match kind {
+      FsEventKind::Change => Self::Change,
+      FsEventKind::Remove => Self::Remove,
+      FsEventKind::Create => Self::Create,
+    }
+  }
+}
+
+impl RawEventKind {
+  #[cfg(feature = "testing")]
+  pub(crate) fn as_fs_event_kind(self) -> Option<FsEventKind> {
+    match self {
+      Self::Change => Some(FsEventKind::Change),
+      Self::Remove => Some(FsEventKind::Remove),
+      Self::Create => Some(FsEventKind::Create),
+      Self::ContextRemove => None,
+    }
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawEvent {
+  pub path: InternedPath,
+  pub kind: RawEventKind,
+}
+
 pub(crate) type EventBatch = Vec<FsEvent>;
+pub(crate) type RawEventList = Vec<RawEvent>;
 
 pub(crate) struct ResolvedEvents {
   pub dependencies: EventBatch,
-  pub raw: EventBatch,
+  pub raw: RawEventList,
   pub recovered: EventBatch,
-  pub context_removal: Option<InternedPath>,
 }
 
 /// `EventAggregateHandler` is a trait for handling aggregated file system events.

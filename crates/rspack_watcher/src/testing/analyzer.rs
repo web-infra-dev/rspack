@@ -325,8 +325,9 @@ impl DirectoryAnalyzer {
         batch
           .raw
           .into_iter()
-          .chain(batch.recovered)
-          .map(|ev| ev.path),
+          .filter(|ev| ev.kind != crate::RawEventKind::ContextRemove)
+          .map(|ev| ev.path)
+          .chain(batch.recovered.into_iter().map(|ev| ev.path)),
       );
     }
     Ok(changed)
@@ -505,15 +506,20 @@ impl DirectoryAnalyzer {
       .await
       .expect("event processor should remain active");
     let into_pair = |event: crate::FsEvent| (event.path, event.kind);
+    let mut context_removal = None;
+    let mut raw = Vec::with_capacity(events.raw.len() + events.recovered.len());
+    for event in events.raw {
+      if let Some(kind) = event.kind.as_fs_event_kind() {
+        raw.push((event.path, kind));
+      } else if context_removal.is_none() {
+        context_removal = Some(event.path);
+      }
+    }
+    raw.extend(events.recovered.into_iter().map(into_pair));
     AnalyzedEvents {
       dependencies: events.dependencies.into_iter().map(into_pair).collect(),
-      raw: events
-        .raw
-        .into_iter()
-        .chain(events.recovered)
-        .map(into_pair)
-        .collect(),
-      context_removal: events.context_removal,
+      raw,
+      context_removal,
     }
   }
 }

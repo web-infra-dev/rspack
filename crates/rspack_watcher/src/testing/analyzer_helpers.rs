@@ -8,7 +8,7 @@ use rspack_util::{
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::{
-  FsEvent, FsEventKind, ResolvedEvents,
+  FsEvent, FsEventKind, RawEvent, RawEventKind, ResolvedEvents,
   graph::{
     AttachNotice, ChangeKind, ChildDirState, DirId, ExternalEntryKind, SubConsumer, SubId,
     SubTarget, WatcherEngine, actor::handle_scan_completed, messages::EngineMsg,
@@ -74,9 +74,9 @@ pub(super) fn trigger_folder_create_scan(
         engine.resolved_tx = resolved_tx;
 
         let mut deps = Vec::new();
-        let mut raw = vec![FsEvent {
+        let mut raw = vec![RawEvent {
           path: dir_p.clone(),
-          kind: FsEventKind::Create,
+          kind: RawEventKind::Create,
         }];
         for dep in &dep_paths {
           deps.push(FsEvent {
@@ -84,30 +84,35 @@ pub(super) fn trigger_folder_create_scan(
             kind: FsEventKind::Create,
           });
         }
-        let mut context_removal = None;
         while let Ok(batch) = cap_rx.try_recv() {
           for d in batch.dependencies {
             if !deps.iter().any(|x| x.path == d.path && x.kind == d.kind) {
               deps.push(d);
             }
           }
-          for mut r in batch.raw.into_iter().chain(batch.recovered) {
-            if r.kind == FsEventKind::Create && had_symlinks.contains(&r.path) {
-              r.kind = FsEventKind::Change;
+          for mut r in batch.raw {
+            if r.kind == RawEventKind::Create && had_symlinks.contains(&r.path) {
+              r.kind = RawEventKind::Change;
             }
             if r.path != dir_p {
               raw.push(r);
             }
           }
-          if context_removal.is_none() {
-            context_removal = batch.context_removal;
+          for r in batch.recovered {
+            let kind = if r.kind == FsEventKind::Create && had_symlinks.contains(&r.path) {
+              RawEventKind::Change
+            } else {
+              RawEventKind::from(r.kind)
+            };
+            if r.path != dir_p {
+              raw.push(RawEvent { path: r.path, kind });
+            }
           }
         }
         let _ = engine.resolved_tx.send(ResolvedEvents {
           dependencies: deps,
           raw,
           recovered: Vec::new(),
-          context_removal,
         });
       })));
     });

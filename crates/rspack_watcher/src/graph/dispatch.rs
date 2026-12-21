@@ -8,7 +8,7 @@ use super::{
   types::{ChangeKind, DirEvent, DirId, ExternalEntryKind, SubConsumer},
 };
 use crate::{
-  EventBatch, FsEvent, FsEventKind, ResolvedEvents,
+  EventBatch, FsEvent, FsEventKind, RawEvent, RawEventKind, RawEventList, ResolvedEvents,
   paths::{normalize_dir_path, os_dir_path},
 };
 
@@ -34,23 +34,41 @@ impl UniqueBatch {
   }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RawPolarity {
+  Change,
+  Remove,
+  ContextRemove,
+}
+
+impl From<RawEventKind> for RawPolarity {
+  fn from(kind: RawEventKind) -> Self {
+    match kind {
+      RawEventKind::Change | RawEventKind::Create => Self::Change,
+      RawEventKind::Remove => Self::Remove,
+      RawEventKind::ContextRemove => Self::ContextRemove,
+    }
+  }
+}
+
 #[derive(Default)]
 struct RawEventBatch {
-  items: EventBatch,
-  last_is_remove: InternedPathMap<bool>,
+  items: RawEventList,
+  last_polarity: InternedPathMap<RawPolarity>,
 }
 
 impl RawEventBatch {
-  fn push(&mut self, path: InternedPath, kind: FsEventKind) {
-    let is_remove = kind == FsEventKind::Remove;
-    if self.last_is_remove.get(&path) == Some(&is_remove) {
+  fn push(&mut self, path: InternedPath, kind: impl Into<RawEventKind>) {
+    let kind = kind.into();
+    let polarity = RawPolarity::from(kind);
+    if self.last_polarity.get(&path) == Some(&polarity) {
       return;
     }
-    self.last_is_remove.insert(path.clone(), is_remove);
-    self.items.push(FsEvent { path, kind });
+    self.last_polarity.insert(path.clone(), polarity);
+    self.items.push(RawEvent { path, kind });
   }
 
-  fn into_vec(self) -> EventBatch {
+  fn into_vec(self) -> RawEventList {
     self.items
   }
 }
@@ -105,7 +123,6 @@ impl WatcherEngine {
     let mut dependencies = UniqueBatch::default();
     let mut raw = RawEventBatch::default();
     let mut recovered = UniqueBatch::default();
-    let mut context_removal: Option<InternedPath> = None;
     let mut prop_queue = VecDeque::<(DirId, InternedPath, bool)>::new();
     let mut prop_visited = FxHashSet::<(DirId, bool)>::default();
     let mut back_on_disk = Vec::<(DirId, InternedPath)>::new();
@@ -374,8 +391,8 @@ impl WatcherEngine {
                   let dep = logical.into_interned();
                   dependencies.push(dep, FsEventKind::Change);
                   if matches!(kind, ChangeKind::Unlink | ChangeKind::UnlinkDir) {
-                    if !cur_initial && context_removal.is_none() {
-                      context_removal = Some(cur_item.clone());
+                    if !cur_initial {
+                      raw.push(cur_item.clone(), RawEventKind::ContextRemove);
                     }
                   } else {
                     let raw_kind = change_to_fs_kind(kind, cur_initial);
@@ -509,18 +526,13 @@ impl WatcherEngine {
     let deps = dependencies.into_vec();
     let raw_events = raw.into_vec();
     let recovered_events = recovered.into_vec();
-    if deps.is_empty()
-      && raw_events.is_empty()
-      && recovered_events.is_empty()
-      && context_removal.is_none()
-    {
+    if deps.is_empty() && raw_events.is_empty() && recovered_events.is_empty() {
       None
     } else {
       Some(ResolvedEvents {
         dependencies: deps,
         raw: raw_events,
         recovered: recovered_events,
-        context_removal,
       })
     }
   }
