@@ -18,7 +18,7 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_util::concat_string;
+use rspack_util::{concat_string, sort::SortExt};
 
 use crate::Atom;
 
@@ -377,7 +377,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
             && !names.iter().any(|name| name == "default")
           {
             names.push("default".into());
-            names.sort_unstable();
+            names.sort_introsort();
           }
           let more_info = if let ProvidedExports::ProvidedNames(exports) = &provided_exports {
             if exports.is_empty() {

@@ -3935,6 +3935,7 @@ version = "0.104.0-rc.0"
 dependencies = [
  "proc-macro2",
  "quote",
+ "rspack_sort",
  "rustc-hash",
  "syn 2.0.119",
 ]
@@ -4327,6 +4328,7 @@ dependencies = [
  "rspack_collections",
  "rspack_location",
  "rspack_paths",
+ "rspack_sort",
  "serde_json",
  "termcolor",
  "textwrap",
@@ -4377,6 +4379,7 @@ dependencies = [
  "async-trait",
  "rspack_error",
  "rspack_macros",
+ "rspack_sort",
  "rspack_tracing",
 ]
 
@@ -4575,6 +4578,7 @@ dependencies = [
  "heck",
  "proc-macro2",
  "quote",
+ "rspack_sort",
  "syn 2.0.119",
 ]
 
@@ -4690,6 +4694,7 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "rspack_util",
  "rustc-hash",
 ]
 
@@ -4707,6 +4712,7 @@ dependencies = [
  "rspack_hook",
  "rspack_paths",
  "rspack_regex",
+ "rspack_util",
  "rustc-hash",
 ]
 
@@ -5151,6 +5157,7 @@ dependencies = [
  "rspack_hook",
  "rspack_plugin_css",
  "rspack_plugin_javascript",
+ "rspack_util",
  "rustc-hash",
 ]
 
@@ -5517,6 +5524,7 @@ dependencies = [
  "rspack-allocative",
  "rspack_cacheable",
  "rspack_error",
+ "rspack_sort",
  "swc_core",
 ]
 
@@ -5540,6 +5548,7 @@ dependencies = [
  "regex",
  "rspack-allocative",
  "rspack_paths",
+ "rspack_sort",
  "rspack_tracing",
  "rustc-hash",
  "serde",
@@ -5550,6 +5559,10 @@ dependencies = [
  "tokio",
  "vfs",
 ]
+
+[[package]]
+name = "rspack_sort"
+version = "0.104.0-rc.0"
 
 [[package]]
 name = "rspack_sources"
@@ -5608,6 +5621,7 @@ version = "0.104.0-rc.0"
 dependencies = [
  "pin-project-lite",
  "rspack_macros",
+ "rspack_sort",
  "rustc-hash",
  "serde_json",
  "tracing",
@@ -5648,6 +5662,7 @@ dependencies = [
  "rspack_intern",
  "rspack_paths",
  "rspack_regex",
+ "rspack_sort",
  "rustc-hash",
  "ryu-js",
  "serde",

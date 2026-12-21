@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use rspack_error::Result;
+use rspack_sort::SortExt;
 
 pub struct HookMetadata {
   pub name: &'static str,
@@ -65,7 +66,7 @@ impl HookCommon {
 pub fn sort_indices_by_stage(stages: &[i32]) -> Vec<u16> {
   debug_assert!(stages.len() <= HookTapIndex::INDEX_LIMIT);
   let mut indices: Vec<_> = (0..stages.len()).map(|index| index as u16).collect();
-  indices.sort_by_key(|&index| {
+  indices.sort_insertion_by_key(|&index| {
     let index = index as usize;
     (stages[index], index)
   });

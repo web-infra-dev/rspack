@@ -1,6 +1,7 @@
 use napi_derive::napi;
 use rayon::prelude::*;
 use rspack_core::{ChunkGroup, ChunkGroupOrderKey, ChunkGroupUkey, compare_chunk_group};
+use rspack_util::sort::SortExt;
 use rustc_hash::FxHashSet;
 
 use super::{JsStatsChunkId, JsStatsOptions, Stats, to_js_stats_chunk_id};
@@ -161,7 +162,7 @@ impl<'a> Stats<'a> {
         )
       })
       .collect();
-    groups.sort_unstable_by_key(|group| group.name);
+    groups.sort_by_dyn(&|a, b| a.name.cmp(b.name));
     groups
   }
 

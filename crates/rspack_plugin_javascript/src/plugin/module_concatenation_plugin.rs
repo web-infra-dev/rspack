@@ -26,7 +26,7 @@ use rspack_core::{
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::{concat_string, itoa};
+use rspack_util::{concat_string, itoa, sort::SortExt};
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 use triomphe::ThinArc;
@@ -257,9 +257,9 @@ impl ConcatenationProblem {
           .filter(|(chunk, _)| !module_chunks.contains_key(chunk))
           .map(|(_, name)| chunk_name(name))
           .collect::<Vec<_>>();
-        missing_chunks.sort_unstable();
+        missing_chunks.sort_introsort();
         let mut chunks = module_chunks.values().map(chunk_name).collect::<Vec<_>>();
-        chunks.sort_unstable();
+        chunks.sort_introsort();
         format!(
           "Module {} is not in the same chunk(s) (expected in chunk(s) {}, module is in chunk(s) {})",
           module_readable_identifier,
@@ -315,7 +315,7 @@ impl ConcatenationProblem {
             )
           })
           .collect();
-        names.sort();
+        names.sort_introsort();
         format!(
           "Module {} is referenced from different chunks by these modules: {}",
           module_readable_identifier,
@@ -389,7 +389,7 @@ impl ConcatConfiguration {
   }
 
   fn into_warnings_sorted(mut self) -> Vec<(ModuleIdentifier, Arc<Warning>)> {
-    self.warnings.sort_unstable_by_key(|(id, _)| *id);
+    self.warnings.sort_introsort_by_key(|(id, _)| *id);
     self.warnings
   }
 

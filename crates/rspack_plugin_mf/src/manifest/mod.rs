@@ -30,7 +30,10 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::fx_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use rspack_util::{
+  fx_hash::{FxHashMap as HashMap, FxHashSet as HashSet},
+  sort::SortExt,
+};
 use utils::{
   ExposeIdentity, ExposeInfo, SharedInfo, collect_entry_files, collect_expose_requirements,
   compose_id_with_separator, compose_shared_id, ensure_configured_remotes, ensure_shared_entry,
@@ -870,7 +873,7 @@ fn emit_manifest_assets(
       entry.share_scope = Some(ShareScope::Single("default".to_string()));
     }
   }
-  exposes.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.layer.cmp(&b.layer)));
+  exposes.sort_by_dyn(&|a, b| a.id.cmp(&b.id).then_with(|| a.layer.cmp(&b.layer)));
   shared.sort_unstable_by(compare_shared_rows);
   // Ensure all configured remotes exist in stats, add missing with defaults
   let mut remote_list = remote_list;
