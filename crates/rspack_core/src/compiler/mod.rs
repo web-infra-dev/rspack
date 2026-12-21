@@ -74,7 +74,6 @@ pub struct CompilerHooks {
 
 static COMPILER_ID: AtomicU32 = AtomicU32::new(0);
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Ord, PartialOrd)]
 pub struct CompilerId(u32);
 

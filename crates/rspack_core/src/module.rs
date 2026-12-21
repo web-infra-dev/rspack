@@ -1289,13 +1289,11 @@ impl<T: Module> ModuleExt for T {
 }
 
 /// A newtype wrapper around `Box<dyn Module>` for improved type safety.
-#[cacheable(with=AsInner)]
 #[repr(transparent)]
 pub struct BoxModule(Box<dyn Module>);
 
 /// A built module shared by the module graph. After publication, the executor
 /// merges imported assets and the module build cache initializes the snapshot.
-#[cacheable]
 #[derive(Debug, Clone)]
 #[repr(transparent)]
 pub struct ModuleRef(Arc<dyn Module>);
