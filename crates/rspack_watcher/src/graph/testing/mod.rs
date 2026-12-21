@@ -354,7 +354,7 @@ pub fn verify_windows_watch_plan_installs_before_unwatch() {
     ops.ops,
     vec![
       Op::Watch(parent.clone(), RecursiveMode::Recursive),
-      Op::Watch(parent.clone(), RecursiveMode::NonRecursive),
+      Op::Watch(parent, RecursiveMode::NonRecursive),
     ]
   );
 }
