@@ -218,10 +218,12 @@ impl ESMImportSpecifierDependency {
       });
       refs
     } else if let Some(v) = ids {
+      // A namespace write must retain the property used by the generated access.
+      let namespace_write = self.namespace_object_as_context && !self.call;
       vec![
         ReferencedExport::from(v)
-          // Need access the export value to trigger side effects for deferred module
-          .with_can_inline(!self.phase.is_defer())
+          .with_can_mangle(!namespace_write)
+          .with_can_inline(!self.phase.is_defer() && !namespace_write)
           .with_ns_access(self.ns_access),
       ]
     } else {
@@ -426,7 +428,7 @@ impl Dependency for ESMImportSpecifierDependency {
   fn forward_id(&self) -> ForwardId {
     match self.ids.as_ref() {
       [] => ForwardId::All,
-      [_] if self.namespace_object_as_context => ForwardId::All,
+      [_] if self.call && self.namespace_object_as_context => ForwardId::All,
       [first, ..] => ForwardId::Id(first.clone()),
     }
   }
@@ -492,7 +494,6 @@ impl DependencyCodeGeneration for ESMImportSpecifierDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMImportSpecifierDependencyTemplate;
 
@@ -556,7 +557,13 @@ impl ESMImportSpecifierDependencyTemplate {
         code_generatable_context.runtime,
       );
       let this_free = dep.is_this_free_call(ids, code_generatable_context.compilation);
-      esm_import_dependency_apply(dep, dep.source_order, dep.phase, code_generatable_context);
+      esm_import_dependency_apply(
+        dep,
+        dep.source_order,
+        dep.phase,
+        Some(&import_var),
+        code_generatable_context,
+      );
       let TemplateContext {
         compilation,
         module,

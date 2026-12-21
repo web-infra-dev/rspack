@@ -12,7 +12,7 @@ use super::ExportInfoData;
 /// Lookups scan linearly using `Atom` equality (word/pointer comparison without
 /// `memcmp`). Once a module exceeds [`INLINE_EXPORTS`], entries spill to a
 /// boxed [`FxIndexMap`] for `O(1)` hash-indexed lookups while keeping the enum
-/// size unchanged. Both variants iterate in ascending key order.
+/// size unchanged. Both variants iterate in ascending key order by default.
 #[derive(Debug, Clone)]
 pub enum NamedExports {
   Inline(SmallVec<[(Atom, ExportInfoData); 1]>),
@@ -194,6 +194,14 @@ impl NamedExports {
 
   pub fn values(&self) -> impl Iterator<Item = &ExportInfoData> {
     self.iter().map(|(_, info)| info)
+  }
+
+  /// Skip allocating and sorting spilled entries for order-independent checks.
+  pub(super) fn values_unordered(&self) -> impl Iterator<Item = &ExportInfoData> {
+    match self {
+      Self::Inline(exports) => Either::Left(exports.iter().map(|(_, info)| info)),
+      Self::Spilled(exports) => Either::Right(exports.values()),
+    }
   }
 
   pub fn values_mut(&mut self) -> impl Iterator<Item = &mut ExportInfoData> {

@@ -42,8 +42,9 @@ impl RstestPlugin {
 
 #[plugin_hook(NormalModuleFactoryBeforeResolve for RstestPlugin)]
 async fn nmf_before_resolve(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<bool>> {
+  // Keep the mock resolver future out of ordinary dependency lookups.
   if is_synthetic_mock_dep(data)
-    && let Some(result) = resolve_mock_request(&self.options.manual_mock_root, data).await
+    && let Some(result) = Box::pin(resolve_mock_request(&self.options.manual_mock_root, data)).await
   {
     return Ok(Some(result));
   }

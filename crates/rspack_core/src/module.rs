@@ -413,7 +413,7 @@ pub fn css_module_render_conditions_identifier<'a>(
 
 pub fn push_css_module_identifier_part(identifier: &mut String, value: &str) {
   identifier.push('|');
-  identifier.push_str(&value.len().to_string());
+  identifier.push_str(rspack_util::itoa::Buffer::new().format(value.len()));
   identifier.push(':');
   identifier.push_str(value);
 }
@@ -1289,13 +1289,11 @@ impl<T: Module> ModuleExt for T {
 }
 
 /// A newtype wrapper around `Box<dyn Module>` for improved type safety.
-#[cacheable(with=AsInner)]
 #[repr(transparent)]
 pub struct BoxModule(Box<dyn Module>);
 
 /// A built module shared by the module graph. After publication, the executor
 /// merges imported assets and the module build cache initializes the snapshot.
-#[cacheable]
 #[derive(Debug, Clone)]
 #[repr(transparent)]
 pub struct ModuleRef(Arc<dyn Module>);

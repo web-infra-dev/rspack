@@ -176,6 +176,17 @@ impl WatcherEngine {
   }
 
   pub(crate) fn recover_directory(&mut self, dir_id: DirId, mtime: u64) {
+    let mut events = Vec::new();
+    self.recover_directory_with_events(dir_id, mtime, &mut events);
+    self.dispatch_queue.extend(events);
+  }
+
+  pub(crate) fn recover_directory_with_events(
+    &mut self,
+    dir_id: DirId,
+    mtime: u64,
+    events: &mut Vec<DirEvent>,
+  ) {
     let Some((exists, path)) = self.dirs.get(dir_id).map(|dw| (dw.exists, dw.path.clone())) else {
       return;
     };
@@ -193,7 +204,7 @@ impl WatcherEngine {
         if let Some(dw) = self.dirs.get_mut(dir_id) {
           dw.unreadable = true;
         }
-        self.dispatch_queue.push_back(DirEvent::DirChanged {
+        events.push(DirEvent::DirChanged {
           dir: dir_id,
           item: path,
           safe_time: mtime.max(current_time()),
@@ -217,7 +228,7 @@ impl WatcherEngine {
     }
     self.maybe_release_parent_guard(dir_id);
     self.schedule_scan(dir_id, ScanMode::Incremental);
-    self.dispatch_queue.push_back(DirEvent::DirChanged {
+    events.push(DirEvent::DirChanged {
       dir: dir_id,
       item: path.clone(),
       safe_time: mtime.max(current_time()),
@@ -361,7 +372,11 @@ impl WatcherEngine {
       return;
     }
     let parent_depth = u32::try_from(parent_dw.watch_depth.saturating_sub(1)).unwrap_or(0);
-    let child_attach_start = parent_dw.min_dir_start_time(&self.subs).unwrap_or(1).max(1);
+    let child_attach_start = if appeared {
+      1
+    } else {
+      parent_dw.min_dir_start_time(&self.subs).unwrap_or(1).max(1)
+    };
     let mut scope_id = parent_dw.scope;
     let parent_chain = parent_dw.real_chain.clone();
 
@@ -409,6 +424,14 @@ impl WatcherEngine {
       None
     };
 
+    let target_norm = normalize_dir_path(&target_dir);
+    if let Some(&existing_id) = self.dir_by_path.get(&target_norm)
+      && self.dirs.get(existing_id).is_some_and(|d| !d.exists)
+      && probe_directory(os_dir_path(&target_dir).as_ref()).0
+    {
+      self.recover_directory(existing_id, current_time());
+    }
+
     let child_sub = self.watch_dir_with_chain(
       &target_dir,
       child_attach_start,
@@ -437,7 +460,6 @@ impl WatcherEngine {
         child_dw.real_chain = next_chain;
       }
     }
-
     if let Some(parent_dw) = self.dirs.get_mut(parent) {
       parent_dw.directories.insert(
         entry_path,
@@ -446,11 +468,6 @@ impl WatcherEngine {
           followed_real_path: real_path,
         },
       );
-    }
-    if self.dirs.get(child_dir).is_some_and(|d| !d.exists)
-      && probe_directory(os_dir_path(&target_dir).as_ref()).0
-    {
-      self.recover_directory(child_dir, current_time());
     }
   }
 

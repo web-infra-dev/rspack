@@ -220,7 +220,6 @@ impl IgnoredMatcher {
     matches!(self, Self::Function(_))
   }
 
-  #[cfg(feature = "graph_engine")]
   pub(crate) fn is_ignored_sync(&self, path: &str) -> Option<bool> {
     match self {
       IgnoredMatcher::None => Some(false),

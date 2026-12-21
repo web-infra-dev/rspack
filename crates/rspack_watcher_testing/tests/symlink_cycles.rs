@@ -1,4 +1,4 @@
-#![cfg(all(unix, feature = "graph_engine"))]
+#![cfg(unix)]
 
 use std::{
   fs,

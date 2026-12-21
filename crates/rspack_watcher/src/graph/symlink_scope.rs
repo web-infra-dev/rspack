@@ -120,9 +120,7 @@ pub(crate) fn collect_unreachable_dirs(
     }
     if matches!(
       sub.consumer,
-      SubConsumer::ExternalEntry { .. }
-        | SubConsumer::ExternalDir { .. }
-        | SubConsumer::MissingDir { .. }
+      SubConsumer::ExternalEntry { .. } | SubConsumer::ExternalDir { .. }
     ) && dirs.contains_key(sub.dir)
       && visited.insert(sub.dir)
     {
@@ -173,10 +171,12 @@ pub(crate) fn collect_unreachable_dirs(
 pub(crate) fn compute_scc_safe_times(
   dirs: &SlotMap<DirId, DirNode>,
   subs: &SlotMap<SubId, Subscription>,
+  accuracy: u64,
 ) -> SecondaryMap<DirId, u64> {
   struct Tarjan<'a> {
     dirs: &'a SlotMap<DirId, DirNode>,
     subs: &'a SlotMap<SubId, Subscription>,
+    accuracy: u64,
     next_index: u32,
     indices: SecondaryMap<DirId, u32>,
     lowlink: SecondaryMap<DirId, u32>,
@@ -235,7 +235,7 @@ pub(crate) fn compute_scc_safe_times(
 
         let mut scc_safe = 0u64;
         for &u in &component {
-          scc_safe = scc_safe.max(self.dirs[u].local_safe_time());
+          scc_safe = scc_safe.max(self.dirs[u].local_safe_time_with(self.accuracy));
           let node = &self.dirs[u];
           if node.nested_watching {
             for child in node.directories.values() {
@@ -259,6 +259,7 @@ pub(crate) fn compute_scc_safe_times(
   let mut state = Tarjan {
     dirs,
     subs,
+    accuracy,
     next_index: 1,
     indices: SecondaryMap::new(),
     lowlink: SecondaryMap::new(),

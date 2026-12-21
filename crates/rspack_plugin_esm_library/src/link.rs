@@ -20,7 +20,7 @@ use rspack_core::{
   NormalModule, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeTemplateRenderMode,
   RuntimeVariable, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState, UsedName,
   UsedNameItem, all_runtime_module_variables, analyze_module_scope, find_target,
-  get_module_directives, get_module_hashbang, property_access, property_name,
+  get_module_directives, get_module_hashbang, property_access,
   reserved_names::RESERVED_NAMES_ATOM_SET, rspack_sources::ReplaceSource, runtime_variable_name,
   to_normal_comment,
 };
@@ -1026,11 +1026,7 @@ impl EsmLibraryPlugin {
                 }
               }
 
-              ns_obj.push(format!(
-                "\n  {}: {}",
-                property_name(&used_name).expect("should have property_name"),
-                runtime_template.returning_function(&binding.render(), "")
-              ));
+              ns_obj.push(runtime_template.export_getter(&used_name, &binding.render()));
             }
           }
           let name = namespace_name.expect("should have name_space_name");
@@ -1253,17 +1249,7 @@ var {} = {{}};
     // runtime modes. Hoisted user bindings must not shadow this cache.
     all_used_names.insert("__rspack_deferred_exports".into());
     all_used_names.extend(runtime_module_used_names.iter().cloned());
-    all_used_names.extend(chunk_link.hoisted_modules.iter().flat_map(|m| {
-      let info = &concate_modules_map[m];
-      info
-        .as_concatenated()
-        .analysis
-        .iter()
-        .flat_map(|analysis| analysis.unresolved_references())
-        .map(|ident| ident.name.clone())
-    }));
-
-    // merge all all_used_names from hoisted modules
+    // Each module's `all_used_names` already includes the names of unresolved references.
     for id in &chunk_link.hoisted_modules {
       let concate_info = concate_modules_map[id].as_concatenated();
       all_used_names.extend(concate_info.all_used_names.iter().cloned());
@@ -1976,7 +1962,7 @@ var {} = {{}};
         .as_ref()
         .and_then(|map| map.get(&export_name[0]))
     {
-      return info.get_internal_name(direct_export).cloned();
+      return info.get_internal_name(direct_export.symbol()).cloned();
     }
 
     let target = find_target(
@@ -2184,6 +2170,14 @@ var {} = {{}};
                   !allow_rename
                     && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk)),
                 );
+
+                // Several entry defaults can share a chunk. Only the one that
+                // retained the public name "default" determines its syntax.
+                if symbol_binding.is_live_binding
+                  && exported.as_ref().is_some_and(|name| name == "default")
+                {
+                  link.get_mut_unwrap(&ref_chunk).default_export_is_binding = true;
+                }
 
                 if exported.is_none()
                   && !allow_rename
@@ -2953,7 +2947,6 @@ var {} = {{}};
         }
       }
 
-      chunk_link.needed_namespace_objects = needed_namespace_objects.clone();
       chunk_link.refs = refs;
 
       // ensure imports external module
@@ -3142,6 +3135,23 @@ var {} = {{}};
     } = binding_resolver.resolve(info_id, export_name, strict_esm_module);
     let module_to_info_map = &mut *binding_resolver.module_to_info_map;
 
+    let export_ref =
+      |export: rspack_core::ConcatenatedExport, local: Option<&Atom>, ids: &[Atom]| {
+        let is_binding = matches!(export, rspack_core::ConcatenatedExport::Binding(_));
+        let mut binding = SymbolRef::new(
+          info_id,
+          local.cloned().unwrap_or_else(|| export.into_symbol()),
+          ids,
+          Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
+        );
+        // A raw expression has no local identifier to put in an export list.
+        if local.is_none() && !is_binding {
+          return Ref::Inline(binding.render());
+        }
+        binding.is_live_binding = is_binding && ids.is_empty();
+        Ref::Symbol(binding)
+      };
+
     let namespace_ref = |info: &rspack_core::ConcatenatedModuleInfo,
                          mut ids: rspack_core::UsedNamePath| {
       let mut symbol = info
@@ -3294,28 +3304,18 @@ var {} = {{}};
       ConcatenationBindingTarget::Direct { symbol, used_name } => match used_name {
         Some(UsedName::Normal(used_name)) => {
           let info = module_to_info_map[&info_id].as_concatenated();
-          let symbol = info
-            .get_internal_name(&symbol)
-            .unwrap_or_else(|| panic!("should set internal name for {symbol}"));
-          Some(Ref::Symbol(SymbolRef::new(
-            info_id,
-            symbol.clone(),
-            &used_name[1..],
-            Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
-          )))
+          let local = info
+            .get_internal_name(symbol.symbol())
+            .unwrap_or_else(|| panic!("should set internal name for {symbol:?}"));
+          Some(export_ref(symbol, Some(local), &used_name[1..]))
         }
         Some(UsedName::Inlined(inlined)) => Some(Ref::Inline(inlined.render(&to_normal_comment(
           &format!("inlined export {}", property_access(&export_name, 0)),
         )))),
         None => Some(Ref::Inline("/* unused export */ undefined".into())),
       },
-      // Import deconfliction already writes the final local into the raw export map.
-      ConcatenationBindingTarget::Raw(symbol) => Some(Ref::Symbol(SymbolRef::new(
-        info_id,
-        symbol,
-        &export_name[1..],
-        Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
-      ))),
+      // Import deconfliction has already assigned the final name here.
+      ConcatenationBindingTarget::Raw(symbol) => Some(export_ref(symbol, None, &export_name[1..])),
       ConcatenationBindingTarget::Inlined(used_name) => {
         let UsedName::Inlined(inlined) = used_name else {
           unreachable!("inlined binding plan should contain an inlined used name")

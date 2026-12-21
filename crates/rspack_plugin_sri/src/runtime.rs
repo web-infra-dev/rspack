@@ -58,7 +58,6 @@ fn chunk_has_code(chunk: &ChunkUkey, compilation: &Compilation) -> bool {
     .build_chunk_graph_artifact
     .chunk_graph
     .get_chunk_modules(chunk, module_graph)
-    .iter()
     .any(|m| {
       // `css/mini-extract` modules deliberately generate no code: their content is
       // emitted as a standalone css asset. A chunk holding them is not empty, so it
@@ -420,7 +419,7 @@ impl RuntimeModule for SRILazyHashesRuntimeModule {
 }
 
 #[plugin_hook(CompilationAdditionalChunkRuntimeRequirements for SubresourceIntegrityPlugin)]
-pub async fn handle_chunk_runtime(
+pub fn handle_chunk_runtime(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,

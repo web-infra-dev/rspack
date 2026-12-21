@@ -985,6 +985,44 @@ impl ModuleCodeTemplate {
     self.runtime_globals_render_mode
   }
 
+  // A literal __proto__ key sets the prototype even when quoted. An ES5
+  // accessor also creates an enumerable own property on the definition table.
+  pub fn push_export_property<'a>(
+    &self,
+    out: &mut String,
+    key: &str,
+    value: impl IntoIterator<Item = &'a str>,
+  ) -> Result<()> {
+    if key == "__proto__" {
+      if self
+        .compiler_options
+        .output
+        .environment
+        .supports_computed_property()
+      {
+        out.push_str(r#"["__proto__"]: "#);
+      } else {
+        out.push_str("get __proto__() { return ");
+        out.extend(value);
+        out.push_str("; }");
+        return Ok(());
+      }
+    } else {
+      out.push_str(&crate::property_name(key)?);
+      out.push_str(": ");
+    }
+    out.extend(value);
+    Ok(())
+  }
+
+  pub fn export_getter(&self, key: &str, value: &str) -> String {
+    let mut out = String::from("\n  ");
+    self
+      .push_export_property(&mut out, key, self.returning_function_parts(value, ""))
+      .expect("should render export property");
+    out
+  }
+
   pub fn returning_function(&self, return_value: &str, args: &str) -> String {
     self.returning_function_parts(return_value, args).concat()
   }
@@ -1123,7 +1161,7 @@ impl ModuleCodeTemplate {
         chunk_name: None,
         message: Some(message),
       });
-      return format!("Promise.resolve({})", comment.trim());
+      return concat_string!("Promise.resolve(", comment.trim(), ")");
     };
     let chunk_group = compilation
       .build_chunk_graph_artifact
@@ -1138,7 +1176,7 @@ impl ModuleCodeTemplate {
         chunk_name: None,
         message: Some(message),
       });
-      return format!("Promise.resolve({})", comment.trim());
+      return concat_string!("Promise.resolve(", comment.trim(), ")");
     };
     if chunk_group.chunks.is_empty() {
       let comment = self.comment(CommentOptions {
@@ -1146,7 +1184,7 @@ impl ModuleCodeTemplate {
         chunk_name: None,
         message: Some(message),
       });
-      return format!("Promise.resolve({})", comment.trim());
+      return concat_string!("Promise.resolve(", comment.trim(), ")");
     }
     let mg = compilation.get_module_graph();
     let block = mg.block_by_id_expect(block);
@@ -1165,54 +1203,35 @@ impl ModuleCodeTemplate {
         .collect::<Vec<_>>()
     };
 
+    if chunks.is_empty() {
+      return concat_string!("Promise.resolve(", comment.trim(), ")");
+    }
+    let fetch_priority = chunk_group
+      .kind
+      .get_normal_options()
+      .and_then(|x| x.fetch_priority);
+    if fetch_priority.is_some() {
+      self
+        .runtime_requirements
+        .insert(RuntimeGlobals::HAS_FETCH_PRIORITY);
+    }
+    let priority = fetch_priority.map_or_default(|x| concat_string!(", \"", x.as_str(), "\""));
+    let ensure_chunk = self.render_runtime_globals_str(&RuntimeGlobals::ENSURE_CHUNK);
     if chunks.len() == 1 {
       let chunk_id = simd_json::to_string(chunks[0].id().expect("should have chunk.id"))
         .expect("should able to json stringify");
-
-      let fetch_priority = chunk_group
-        .kind
-        .get_normal_options()
-        .and_then(|x| x.fetch_priority);
-
-      if fetch_priority.is_some() {
-        self
-          .runtime_requirements
-          .insert(RuntimeGlobals::HAS_FETCH_PRIORITY);
-      }
-
-      format!(
-        "{}({comment}{chunk_id}{})",
-        self.render_runtime_globals(&RuntimeGlobals::ENSURE_CHUNK),
-        fetch_priority.map_or_default(|x| format!(r#", "{x}""#))
-      )
-    } else if !chunks.is_empty() {
-      let fetch_priority = chunk_group
-        .kind
-        .get_normal_options()
-        .and_then(|x| x.fetch_priority);
-
-      if fetch_priority.is_some() {
-        self
-          .runtime_requirements
-          .insert(RuntimeGlobals::HAS_FETCH_PRIORITY);
-      }
-
-      format!(
-        "Promise.all({comment}[{}])",
-        chunks
-          .iter()
-          .map(|c| format!(
-            "{}({}{})",
-            self.render_runtime_globals(&RuntimeGlobals::ENSURE_CHUNK),
-            simd_json::to_string(c.id().expect("should have chunk.id"))
-              .expect("should able to json stringify"),
-            fetch_priority.map_or_default(|x| format!(r#", "{x}""#))
-          ))
-          .collect::<Vec<_>>()
-          .join(", ")
-      )
+      concat_string!(ensure_chunk, "(", comment, chunk_id, priority, ")")
     } else {
-      format!("Promise.resolve({})", comment.trim())
+      let calls = chunks
+        .iter()
+        .map(|c| {
+          let chunk_id = simd_json::to_string(c.id().expect("should have chunk.id"))
+            .expect("should able to json stringify");
+          concat_string!(ensure_chunk, "(", chunk_id, priority, ")")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+      concat_string!("Promise.all(", comment, "[", calls, "])")
     }
   }
 
@@ -1300,26 +1319,25 @@ impl ModuleCodeTemplate {
   }
 
   pub fn module_id_expr(&self, request: &str, module_id: &ModuleId) -> String {
-    let id_len = module_id.as_str().len() + 2;
-    let mut expr = if self.uses_pathinfo() && !request.is_empty() {
-      const PREFIX: &[u8] = b"/*! ";
-      const SUFFIX: &[u8] = b" */ ";
+    if !self.uses_pathinfo() || request.is_empty() {
+      return module_id.to_json();
+    }
 
-      // Borrow plain requests. Let contextify handle loader chains and possible absolute paths.
-      let content = if request.starts_with('/') || request.contains(['!', ':', '\\']) {
-        Cow::Owned(contextify(self.compiler_options.context.as_path(), request))
-      } else {
-        Cow::Borrowed(request)
-      };
-      let escaped = escape_comment(&content);
-      let mut expr = Vec::with_capacity(PREFIX.len() + escaped.len() + SUFFIX.len() + id_len);
-      expr.extend_from_slice(PREFIX);
-      expr.extend_from_slice(escaped.as_bytes());
-      expr.extend_from_slice(SUFFIX);
-      expr
+    let id_len = module_id.as_str().len() + 2;
+    const PREFIX: &[u8] = b"/*! ";
+    const SUFFIX: &[u8] = b" */ ";
+
+    // Borrow plain requests. Let contextify handle loader chains and possible absolute paths.
+    let content = if request.starts_with('/') || request.contains(['!', ':', '\\']) {
+      Cow::Owned(contextify(self.compiler_options.context.as_path(), request))
     } else {
-      Vec::with_capacity(id_len)
+      Cow::Borrowed(request)
     };
+    let escaped = escape_comment(&content);
+    let mut expr = Vec::with_capacity(PREFIX.len() + escaped.len() + SUFFIX.len() + id_len);
+    expr.extend_from_slice(PREFIX);
+    expr.extend_from_slice(escaped.as_bytes());
+    expr.extend_from_slice(SUFFIX);
     simd_json::to_writer(&mut expr, module_id).expect("should serialize module id");
     String::from_utf8(expr).expect("module id expression should be valid UTF-8")
   }
@@ -1702,10 +1720,12 @@ impl ModuleCodeTemplate {
   pub fn deferred_call(&mut self, function: &RuntimeGlobals, args: &str) -> String {
     let needs_require_context = self.render_mode() == RuntimeGlobalsRenderMode::RspackExport
       && *function == RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT;
-    let function = self.render_runtime_globals(function);
     // Keep the require runtime requirement even when the arrow form does not
     // spell it out. Some runtime helpers receive it through their call context.
-    let require = self.render_runtime_globals(&RuntimeGlobals::REQUIRE);
+    self
+      .runtime_requirements
+      .insert(*function | RuntimeGlobals::REQUIRE);
+    let function = self.runtime_globals.get(function);
     if needs_require_context
       || !self
         .compiler_options
@@ -1713,9 +1733,17 @@ impl ModuleCodeTemplate {
         .environment
         .supports_arrow_function()
     {
-      format!("{function}.bind({require}, {args})")
+      let require = self.runtime_globals.get(&RuntimeGlobals::REQUIRE);
+      concat_string!(
+        function.as_ref(),
+        ".bind(",
+        require.as_ref(),
+        ", ",
+        args,
+        ")"
+      )
     } else {
-      format!("() => {function}({args})")
+      concat_string!("() => ", function.as_ref(), "(", args, ")")
     }
   }
 

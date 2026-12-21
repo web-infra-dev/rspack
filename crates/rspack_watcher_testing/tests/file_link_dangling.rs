@@ -272,6 +272,34 @@ async fn retarget_to_absent_file_does_not_change_its_parent() {
   f.retarget(&f.v2);
   watch.expect("retarget", &[&f.entry], &[]).await;
   fs::write(&f.v2, "two").expect("create target");
+  watch.expect("create target", &[&f.entry], &[]).await;
+  watch.watcher.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn retarget_to_absent_file_does_not_change_watched_parent_directory() {
+  let f = Fixture::new();
+  let parent = f.v2.parent().expect("target parent");
+  let mut watch = Watch::start(&[&f.entry], FsWatcherIgnored::None).await;
+  watch.expect("initial scan", &[&f.entry], &[]).await;
+  watch
+    .watcher
+    .watch(
+      (std::iter::empty(), std::iter::empty()),
+      (
+        std::iter::once(InternedPath::from(parent)),
+        std::iter::empty(),
+      ),
+      (std::iter::empty(), std::iter::empty()),
+      UNIX_EPOCH,
+      Box::new(Recorder(watch.tx.clone())),
+      Box::new(Recorder(watch.tx.clone())),
+    )
+    .await;
+  watch.expect("watch parent", &[parent], &[]).await;
+  f.retarget(&f.v2);
+  watch.expect("retarget", &[&f.entry], &[]).await;
+  fs::write(&f.v2, "two").expect("create target");
   watch
     .expect("create target", &[&f.entry, parent], &[])
     .await;

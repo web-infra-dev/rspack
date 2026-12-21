@@ -8,11 +8,8 @@ use tokio::sync::mpsc;
 use super::{
   dir_attach::DirAttachScope,
   dir_node::{ChildDirState, DirNode, FileLinkTarget},
-  event_source::WatchEventSource,
   injected::InjectedQueue,
   messages::{EngineMsg, WeakEngineTx},
-  scan_pipeline::{ScanRequest, spawn_entry_stat_job},
-  scan_scheduler::ScanScheduler,
   symlink_scope::collect_unreachable_dirs,
   types::{
     ChangeKind, DirEvent, DirId, ExternalEntryKind, LiveStatFlags, LogicalKind, LogicalSub,
@@ -21,9 +18,14 @@ use super::{
 };
 use crate::{
   ResolvedEvents,
+  event_source::WatchEventSource,
   ignored::IgnoredMatcher,
   paths::{LogicalPath, LogicalPathMap, normalize_dir_path, os_dir_path},
-  scan::ScanMode,
+  scan::{
+    ScanMode,
+    pipeline::{ScanRequest, spawn_entry_stat_job},
+    scheduler::ScanScheduler,
+  },
   time::probe_directory,
 };
 
@@ -337,10 +339,7 @@ impl WatcherEngine {
     let norm = normalize_dir_path(dir_path);
     let (dir_id, created) = self.get_or_create_dir(&norm, None);
 
-    let is_external = matches!(
-      consumer,
-      SubConsumer::ExternalDir { .. } | SubConsumer::MissingDir { .. }
-    );
+    let is_external = matches!(consumer, SubConsumer::ExternalDir { .. });
     let sub_id = self.subs.insert(Subscription {
       dir: dir_id,
       target: SubTarget::SelfDir { depth },
@@ -397,6 +396,9 @@ impl WatcherEngine {
           attach_scope,
         );
         for (item, kind, safe_time) in notices {
+          if !is_external && kind == ChangeKind::UnlinkDir {
+            continue;
+          }
           self.attach_notices.push(AttachNotice {
             sub_id,
             item,

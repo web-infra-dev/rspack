@@ -148,10 +148,12 @@ impl DefineHookInput {
         quote! { self.call_with_interceptors(#arg_names) }
       };
       quote! {
-        if self.common.interceptor_count() != 0 {
-          #slow_call
-        } else {
+        if self.interceptors.is_empty()
+          || matches!(self.interceptors.as_slice(), [only] if !only.is_enabled())
+        {
           #fast_body
+        } else {
+          #slow_call
         }
       }
     } else {
@@ -378,7 +380,10 @@ impl ExecKind {
     quote! {
       let mut additional_taps = std::vec::Vec::new();
       for interceptor in self.interceptors.iter() {
-        #call
+        // A single interceptor was already checked before entering the slow path.
+        if self.interceptors.len() == 1 || interceptor.is_enabled() {
+          #call
+        }
       }
       let additional_stages: std::vec::Vec<_> = additional_taps.iter().map(|tap| tap.stage()).collect();
     }

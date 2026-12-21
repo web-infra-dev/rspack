@@ -1836,8 +1836,7 @@ async fn process_chunk_hash(
     .clone()
     .compilation_hooks
     .content_hash
-    .call(compilation, &chunk_ukey, &mut content_hashes)
-    .await?;
+    .call(compilation, &chunk_ukey, &mut content_hashes)?;
 
   let content_hashes = content_hashes
     .into_iter()

@@ -11,7 +11,7 @@ use super::{
   types::{ExternalEntryKind, LogicalKind, LogicalSub, ResolvedTargets, SubConsumer, SubId},
 };
 use crate::{
-  FsEvent, FsEventKind, IgnoredMatcher, ResolvedEvents,
+  FsEvent, FsEventKind, IgnoredMatcher, RawEvent, RawEventKind, ResolvedEvents,
   link_resolver::LinkResolver,
   paths::{LogicalPath, normalize_dir_path, os_dir_path},
   time::probe_directory,
@@ -355,14 +355,7 @@ impl WatcherEngine {
             .get(sub_id)
             .is_some_and(|s| matches!(&s.target, super::types::SubTarget::Entry(e) if e == *hop))
         });
-    let wants_missing_dir = kind == LogicalKind::Missing
-      && resolved
-        .target
-        .as_ref()
-        .is_some_and(|t| probe_directory(os_dir_path(t).as_ref()).0);
-    let missing_dir_matches = wants_missing_dir == existing.missing_dir_sub.is_some();
-
-    if target_matches && hops_matches && missing_dir_matches {
+    if target_matches && hops_matches {
       if let Some(sub_id) = existing.target_sub
         && let Some(sub) = self.subs.get(sub_id)
       {
@@ -388,23 +381,8 @@ impl WatcherEngine {
       LogicalKind::Directory => None,
     };
 
-    if let Some(old_missing_dir) = existing.missing_dir_sub {
-      old_subs_to_close.push(old_missing_dir);
-    }
     let mut next_target_sub = None;
-    let mut next_missing_dir_sub = None;
     if let Some(new_target) = resolved.target {
-      if kind == LogicalKind::Missing && probe_directory(os_dir_path(&new_target).as_ref()).0 {
-        next_missing_dir_sub = Some(self.watch_dir(
-          &new_target,
-          current_time(),
-          u32::MAX,
-          SubConsumer::MissingDir {
-            logical: logical.clone(),
-          },
-          false,
-        ));
-      }
       let reused = existing.target_sub.and_then(|sub_id| {
         let sub = self.subs.get(sub_id)?;
         let matches = match (&sub.target, entry_kind) {
@@ -500,7 +478,6 @@ impl WatcherEngine {
     if let Some(slot) = self.logical_map_mut(kind).get_mut(&logical) {
       slot.target_sub = next_target_sub;
       slot.hop_subs = next_hops;
-      slot.missing_dir_sub = next_missing_dir_sub;
     }
 
     for sub_id in old_subs_to_close {
@@ -511,22 +488,24 @@ impl WatcherEngine {
     if notify_on_change && has_resolved_target && kind != LogicalKind::Missing {
       let p = logical.into_interned();
       let ev = FsEvent {
-        path: p,
+        path: p.clone(),
         kind: FsEventKind::Change,
       };
       let batch = events.get_or_insert_with(|| ResolvedEvents {
         dependencies: Vec::new(),
         raw: Vec::new(),
         recovered: Vec::new(),
-        context_removal: None,
       });
       if !batch.dependencies.iter().any(|item| item.path == ev.path) {
-        batch.dependencies.push(ev.clone());
+        batch.dependencies.push(ev);
       }
-      if !batch.raw.iter().any(|item| item.path == ev.path)
-        && !batch.recovered.iter().any(|item| item.path == ev.path)
+      if !batch.raw.iter().any(|item| item.path == p)
+        && !batch.recovered.iter().any(|item| item.path == p)
       {
-        batch.raw.push(ev);
+        batch.raw.push(RawEvent {
+          path: p,
+          kind: RawEventKind::Change,
+        });
       }
     }
     self.emit_resolved_if_any(events);

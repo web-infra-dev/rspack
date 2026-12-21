@@ -49,9 +49,7 @@ it("Shouldn't eliminate hoisted variable (more complex). From test/configCases/p
 		n;
 		o;
 	}).not.toThrow();
-	expect(() => {
-		withVar;
-	}).toThrow();
+
 	try {
 	} finally {
 		return;

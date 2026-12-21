@@ -16,7 +16,6 @@ use xxhash_rust::{xxh3::Xxh3Default, xxh64::Xxh64};
 mod hashable;
 pub use hashable::UnorderedHasher;
 
-#[cacheable]
 #[derive(Debug, Clone, Copy)]
 pub enum HashFunction {
   Xxhash64,
@@ -41,7 +40,6 @@ impl MergeFrom for HashFunction {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy)]
 pub enum HashDigest {
   Hex,
@@ -82,12 +80,11 @@ impl MergeFrom for HashDigest {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Hash, Default)]
 pub enum HashSalt {
   #[default]
   None,
-  Salt(#[cacheable(with=AsPreset)] SmolStr),
+  Salt(SmolStr),
 }
 
 impl<T> From<Option<T>> for HashSalt

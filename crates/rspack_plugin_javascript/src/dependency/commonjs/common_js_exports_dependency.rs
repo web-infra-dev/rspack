@@ -202,7 +202,6 @@ impl DependencyCodeGeneration for CommonJsExportsDependency {
 
 impl AsContextDependency for CommonJsExportsDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct CommonJsExportsDependencyTemplate;
 

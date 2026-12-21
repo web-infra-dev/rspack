@@ -66,13 +66,13 @@ fn encode_lowercase_alphanumeric_hash(mut hash: u64) -> [u8; FULL_LOWERCASE_ALPH
 
 pub(crate) const MAX_REHASH_ATTEMPTS: usize = 1024;
 
-pub(crate) struct CompactHashedIdAssigner {
+pub(crate) struct CompactHashedIdAssigner<const N: usize> {
   min_length: usize,
   used_ids: FxHashSet<String>,
-  used_hashes: FxHashSet<String>,
+  used_hashes: FxHashSet<[u8; N]>,
 }
 
-impl CompactHashedIdAssigner {
+impl<const N: usize> CompactHashedIdAssigner<N> {
   pub(crate) fn new(min_length: usize, used_ids: FxHashSet<String>) -> Self {
     Self {
       min_length,
@@ -81,7 +81,7 @@ impl CompactHashedIdAssigner {
     }
   }
 
-  pub(crate) fn assign<const N: usize>(
+  pub(crate) fn assign(
     &mut self,
     key: &str,
     hash: [u8; N],
@@ -93,7 +93,7 @@ impl CompactHashedIdAssigner {
       let hash_str = unsafe { std::str::from_utf8_unchecked(&hash) };
       // Identical keys produce identical hashes whose prefixes are all taken already.
       // Rehash with a salt instead of spending one extra character per duplicate.
-      if self.used_hashes.insert(hash_str.to_owned())
+      if self.used_hashes.insert(hash)
         && let Some(id) = self.assign_prefix(hash_str)
       {
         return Some(id);

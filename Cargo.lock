@@ -1152,10 +1152,18 @@ name = "css-module-lexer"
 version = "0.104.0-beta.0"
 dependencies = [
  "bitflags 2.13.2",
- "indoc",
- "linked-hash-map",
  "memchr",
  "rustc-hash",
+ "smallvec",
+]
+
+[[package]]
+name = "css-module-lexer-test"
+version = "0.104.0-beta.0"
+dependencies = [
+ "css-module-lexer",
+ "indoc",
+ "linked-hash-map",
  "similar-asserts",
  "smallvec",
 ]
@@ -4035,7 +4043,6 @@ dependencies = [
  "rspack_plugin_circular_dependencies",
  "rspack_plugin_copy",
  "rspack_plugin_css",
- "rspack_plugin_css_chunking",
  "rspack_plugin_devtool",
  "rspack_plugin_dll",
  "rspack_plugin_dynamic_entry",
@@ -4229,6 +4236,7 @@ dependencies = [
  "bitflags 2.13.2",
  "cow-utils",
  "dashmap",
+ "data-encoding",
  "derive_more",
  "dyn-clone",
  "either",
@@ -4248,7 +4256,9 @@ dependencies = [
  "napi",
  "once_cell",
  "parking_lot",
+ "postcard",
  "pretty_assertions",
+ "qfilter",
  "rayon",
  "regex",
  "rkyv 0.8.18",
@@ -4335,7 +4345,6 @@ dependencies = [
  "rspack_paths",
  "rspack_tracing",
  "rspack_util",
- "tempfile",
  "tokio",
 ]
 
@@ -4759,20 +4768,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rspack_plugin_css_chunking"
-version = "0.104.0-beta.0"
-dependencies = [
- "indexmap",
- "rspack_collections",
- "rspack_core",
- "rspack_error",
- "rspack_hook",
- "rspack_plugin_css",
- "rspack_regex",
- "rustc-hash",
-]
-
-[[package]]
 name = "rspack_plugin_devtool"
 version = "0.104.0-beta.0"
 dependencies = [
@@ -5130,6 +5125,7 @@ dependencies = [
  "rspack_loader_runner",
  "rspack_plugin_javascript",
  "rspack_plugin_runtime",
+ "rspack_regex",
  "rspack_util",
  "rustc-hash",
  "serde",
@@ -5678,7 +5674,6 @@ name = "rspack_watcher"
 version = "0.104.0-beta.0"
 dependencies = [
  "cow-utils",
- "dashmap",
  "futures",
  "notify",
  "regex",
