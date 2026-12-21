@@ -1126,7 +1126,7 @@ fn is_versioned(compilation: &Compilation, chunk: &Chunk) -> bool {
 }
 
 #[plugin_hook(CompilationAdditionalChunkRuntimeRequirements for HotModuleReplacementPlugin)]
-async fn additional_chunk_runtime_requirements(
+fn additional_chunk_runtime_requirements(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,

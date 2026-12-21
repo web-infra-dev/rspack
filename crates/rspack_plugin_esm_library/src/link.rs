@@ -20,7 +20,7 @@ use rspack_core::{
   NormalModule, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeTemplateRenderMode,
   RuntimeVariable, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState, UsedName,
   UsedNameItem, all_runtime_module_variables, analyze_module_scope, find_target,
-  get_module_directives, get_module_hashbang, property_access, property_name,
+  get_module_directives, get_module_hashbang, property_access,
   reserved_names::RESERVED_NAMES_ATOM_SET, rspack_sources::ReplaceSource, runtime_variable_name,
   to_normal_comment,
 };
@@ -1026,11 +1026,7 @@ impl EsmLibraryPlugin {
                 }
               }
 
-              ns_obj.push(format!(
-                "\n  {}: {}",
-                property_name(&used_name).expect("should have property_name"),
-                runtime_template.returning_function(&binding.render(), "")
-              ));
+              ns_obj.push(runtime_template.export_getter(&used_name, &binding.render()));
             }
           }
           let name = namespace_name.expect("should have name_space_name");
@@ -2951,7 +2947,6 @@ var {} = {{}};
         }
       }
 
-      chunk_link.needed_namespace_objects = needed_namespace_objects.clone();
       chunk_link.refs = refs;
 
       // ensure imports external module

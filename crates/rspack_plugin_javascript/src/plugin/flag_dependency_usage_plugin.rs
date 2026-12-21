@@ -302,17 +302,24 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         runtime.as_deref(),
       );
 
-      compilation
+      if !compilation
         .plugin_driver
         .compilation_hooks
         .dependency_referenced_exports
-        .call(
-          compilation,
-          &dep_id,
-          &referenced_exports_result,
-          runtime.as_deref(),
-          Some(module_graph),
-        );
+        .is_empty()
+      {
+        compilation
+          .plugin_driver
+          .compilation_hooks
+          .dependency_referenced_exports
+          .call(
+            compilation,
+            &dep_id,
+            &referenced_exports_result,
+            runtime.as_deref(),
+            Some(module_graph),
+          );
+      }
 
       if let Some(referenced_exports) = referenced_exports_result {
         // An active import() must evaluate its target even when no exports are

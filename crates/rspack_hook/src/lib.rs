@@ -177,6 +177,11 @@ impl Iterator for MergedTapIndicesByStage<'_> {
 
 #[async_trait]
 pub trait Interceptor<H: Hook> {
+  /// Checked on each invocation, before an async interceptor allocates its future.
+  fn is_enabled(&self) -> bool {
+    true
+  }
+
   async fn call(&self, _hook: &H) -> Result<Vec<<H as Hook>::Tap>> {
     unreachable!("Interceptor::call should only used in async hook")
   }

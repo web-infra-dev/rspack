@@ -152,7 +152,7 @@ impl RspackHash for DynamicImportFetchPriority {
 }
 
 impl DynamicImportFetchPriority {
-  fn as_str(&self) -> &'static str {
+  pub(crate) fn as_str(&self) -> &'static str {
     match self {
       DynamicImportFetchPriority::Low => "low",
       DynamicImportFetchPriority::High => "high",

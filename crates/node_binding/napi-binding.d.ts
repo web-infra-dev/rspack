@@ -599,7 +599,6 @@ export declare enum BuiltinPluginName {
   LazyCompilationPlugin = 'LazyCompilationPlugin',
   ModuleInfoHeaderPlugin = 'ModuleInfoHeaderPlugin',
   HttpUriPlugin = 'HttpUriPlugin',
-  CssChunkingPlugin = 'CssChunkingPlugin',
   RscServerPlugin = 'RscServerPlugin',
   RscClientPlugin = 'RscClientPlugin',
 }
@@ -2361,13 +2360,6 @@ export interface RawCssAutoOrModuleParserOptions {
   function?: boolean
   grid?: boolean
   pure?: boolean
-}
-
-export interface RawCssChunkingPluginOptions {
-  strict?: boolean
-  minSize?: number
-  maxSize?: number
-  exclude?: RegExp
 }
 
 export interface RawCssExtractPluginOption {

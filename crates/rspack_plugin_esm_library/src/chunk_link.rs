@@ -227,7 +227,8 @@ impl ExternalInterop {
 
       for (s, local) in &self.property_access {
         source.add(RawStringSource::from(format!(
-          "var {local} = {name}.{s};\n"
+          "var {local} = {name}{};\n",
+          rspack_core::property_access([s], 0)
         )));
       }
     } else {
@@ -271,11 +272,6 @@ pub struct ChunkLinkContext {
   exports: AtomMap<IndexAtomSet>,
 
   /**
-  symbols that this chunk provides
-  */
-  pub exported_symbols: FxHashSet<Atom>,
-
-  /**
   exports that need to be re-exported
   Map<chunk, Map<local_name, export_name>>
   */
@@ -308,11 +304,6 @@ pub struct ChunkLinkContext {
   `const symbol = __rspack_require(module_id)`
   */
   pub required: IdentifierIndexMap<ExternalInterop>,
-
-  /**
-  which module needs namespace objects
-  */
-  pub needed_namespace_objects: IdentifierIndexSet,
 
   pub namespace_object_sources: IdentifierMap<String>,
 
@@ -359,14 +350,12 @@ impl ChunkLinkContext {
       re_exports: Default::default(),
       imports: Default::default(),
       required: Default::default(),
-      needed_namespace_objects: Default::default(),
       namespace_object_sources: Default::default(),
       init_fragments: Default::default(),
       hashbang: None,
       directives: Default::default(),
       refs: Default::default(),
       name_allocator: Default::default(),
-      exported_symbols: Default::default(),
       raw_import_stmts: Default::default(),
       request_order: Default::default(),
       module_external_namespace_imports: Default::default(),
