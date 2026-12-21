@@ -5,6 +5,7 @@ use std::{
 };
 
 use rspack_error::{Error, Result};
+use smallvec::SmallVec;
 use tokio::{
   sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
   task,
@@ -40,8 +41,8 @@ pub trait Task<Ctx>: Debug + Send + Any {
     unreachable!();
   }
 
-  /// A trailing background task may continue on the same worker once the
-  /// preceding tasks have been queued for the main loop.
+  /// Main tasks are queued in order. Background tasks run independently of
+  /// the writer, and the last one may continue on this worker.
   async fn background_run(self: Box<Self>) -> TaskResult<Ctx> {
     unreachable!();
   }
@@ -54,9 +55,12 @@ impl<Ctx: 'static> dyn Task<Ctx> {
 }
 
 enum WorkerMessage<Ctx> {
-  /// The worker has more work to do after publishing these tasks.
-  TasksReady(Vec<Box<dyn Task<Ctx>>>),
-  /// Each chain reports completion once, even on failure or cancellation.
+  /// The worker continues its own chain and may start additional chains.
+  TasksReady {
+    main_tasks: Vec<Box<dyn Task<Ctx>>>,
+    additional_chains: usize,
+  },
+  /// Each chain reports completion once while the loop is alive, even on failure.
   ChainFinished(Vec<Box<dyn Task<Ctx>>>),
 }
 
@@ -94,7 +98,13 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
       Err(_) => self.receiver.recv().await.expect("task loop owns a sender"),
     };
     match message {
-      WorkerMessage::TasksReady(tasks) => tasks,
+      WorkerMessage::TasksReady {
+        main_tasks,
+        additional_chains,
+      } => {
+        self.pending_chains += additional_chains;
+        main_tasks
+      }
       WorkerMessage::ChainFinished(tasks) => {
         self.pending_chains -= 1;
         tasks
@@ -162,17 +172,24 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
 
   fn spawn(&mut self, task: Box<dyn Task<Ctx>>) {
     self.pending_chains += 1;
-    rspack_tasks::spawn_in_compiler_context(task::unconstrained(
-      self.worker_state.clone().run_chain(task).in_current_span(),
-    ));
+    self.worker_state.spawn(task);
   }
 }
 
 impl<Ctx: 'static> WorkerState<Ctx> {
-  // Publish preceding tasks before continuing with the trailing background
-  // task so the writer always sees a factorization before its build result.
+  fn spawn(self: &Arc<Self>, task: Box<dyn Task<Ctx>>) {
+    rspack_tasks::spawn_in_compiler_context(task::unconstrained(
+      self.clone().run_chain(task).in_current_span(),
+    ));
+  }
+
   async fn run_chain(self: Arc<Self>, mut task: Box<dyn Task<Ctx>>) {
     let tasks = loop {
+      // A dropped task loop closes the receiver without publishing an error.
+      // A chain of single background tasks may never send a ready message.
+      if self.sender.is_closed() {
+        return;
+      }
       if self.first_error.get().is_some() {
         break Vec::new();
       }
@@ -183,11 +200,27 @@ impl<Ctx: 'static> WorkerState<Ctx> {
           break Vec::new();
         }
       };
-      let Some(next) = tasks.pop_if(|t| matches!(t.get_task_type(), TaskType::Background)) else {
+      // The writer may be waiting on any of these background tasks. Keep the
+      // usual Factorize -> Build continuation inline without allocating.
+      let mut background = tasks
+        .extract_if(.., |t| matches!(t.get_task_type(), TaskType::Background))
+        .collect::<SmallVec<[_; 1]>>();
+      let Some(next) = background.pop() else {
         break tasks;
       };
-      if !tasks.is_empty() && self.sender.send(WorkerMessage::TasksReady(tasks)).is_err() {
-        return;
+      if !tasks.is_empty() || !background.is_empty() {
+        // Publish graph updates and account for sibling chains before any
+        // of them can send a result, including during error cleanup.
+        let message = WorkerMessage::TasksReady {
+          main_tasks: tasks,
+          additional_chains: background.len(),
+        };
+        if self.sender.send(message).is_err() {
+          return;
+        }
+        for sibling in background {
+          self.spawn(sibling);
+        }
       }
       task = next;
     };
