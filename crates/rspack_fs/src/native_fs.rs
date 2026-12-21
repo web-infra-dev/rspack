@@ -1,6 +1,6 @@
 use std::{
   fs::{self, File},
-  io::{self, BufRead, BufReader, BufWriter, ErrorKind, Read, Write},
+  io::{self, BufWriter, ErrorKind, Write},
 };
 
 use pnp::fs::{FileType, LruZipCache, VPath, VPathInfo, ZipCache};
@@ -11,7 +11,7 @@ use tracing::instrument;
 
 use crate::{
   Error, FileMetadata, FilePermissions, IntermediateFileSystem, IntermediateFileSystemExtras,
-  IoResultToFsResultExt, ReadStream, ReadableFileSystem, Result, WritableFileSystem, WriteStream,
+  IoResultToFsResultExt, ReadableFileSystem, Result, WritableFileSystem, WriteStream,
 };
 #[derive(Debug)]
 struct NativeFileSystemOptions {
@@ -444,11 +444,6 @@ impl IntermediateFileSystemExtras for NativeFileSystem {
     })
   }
   #[instrument(skip(self), level = "debug")]
-  async fn create_read_stream(&self, file: &Utf8Path) -> Result<Box<dyn ReadStream>> {
-    let reader = NativeReadStream::try_new(file)?;
-    Ok(Box::new(reader))
-  }
-  #[instrument(skip(self), level = "debug")]
   async fn create_write_stream(&self, file: &Utf8Path) -> Result<Box<dyn WriteStream>> {
     let writer = NativeWriteStream::try_new(file)?;
     Ok(Box::new(writer))
@@ -456,49 +451,6 @@ impl IntermediateFileSystemExtras for NativeFileSystem {
 }
 
 impl IntermediateFileSystem for NativeFileSystem {}
-
-#[derive(Debug)]
-pub struct NativeReadStream(BufReader<File>);
-
-impl NativeReadStream {
-  pub fn try_new(file: &Utf8Path) -> Result<Self> {
-    let file = File::open(file).to_fs_result()?;
-    Ok(Self(BufReader::new(file)))
-  }
-}
-
-#[async_trait::async_trait]
-impl ReadStream for NativeReadStream {
-  #[instrument(skip(self), level = "debug")]
-  async fn read(&mut self, length: usize) -> Result<Vec<u8>> {
-    let mut buf = vec![0u8; length];
-    self.0.read_exact(&mut buf).to_fs_result()?;
-    Ok(buf)
-  }
-  #[instrument(skip(self), level = "debug")]
-  async fn read_until(&mut self, byte: u8) -> Result<Vec<u8>> {
-    let mut buf = vec![];
-    self.0.read_until(byte, &mut buf).to_fs_result()?;
-    if buf.last().is_some_and(|b| b == &byte) {
-      buf.pop();
-    }
-    Ok(buf)
-  }
-  #[instrument(skip(self), level = "debug")]
-  async fn read_to_end(&mut self) -> Result<Vec<u8>> {
-    let mut buf = vec![];
-    self.0.read_to_end(&mut buf).to_fs_result()?;
-    Ok(buf)
-  }
-  #[instrument(skip(self), level = "debug")]
-  async fn skip(&mut self, offset: usize) -> Result<()> {
-    self.0.seek_relative(offset as i64).to_fs_result()
-  }
-  #[instrument(skip(self), level = "debug")]
-  async fn close(&mut self) -> Result<()> {
-    Ok(())
-  }
-}
 
 #[derive(Debug)]
 pub struct NativeWriteStream(BufWriter<File>);

@@ -59,6 +59,15 @@ export type JsSourceFromJs =
 	| { kind: "concat"; children: JsSourceFromJs[] }
 	| { kind: "replace"; original: JsSourceFromJs; replacements: JsReplaceSourceEdit[]; fallback: () => JsSourceFromJs }
 
+// Keep the original binding interface for callers that supply stream callbacks.
+export interface ThreadsafeNodeFS extends NodeFileSystemCallbacks {
+	read: (fd: number, length: number, position: number) => Promise<Buffer | void>;
+	readUntil: (fd: number, code: number, position: number) => Promise<Buffer | void>;
+	readToEnd: (fd: number, position: number) => Promise<Buffer | void>;
+}
+
+type FileSystemInput = NodeFileSystemCallbacks | ThreadsafeNodeFS;
+
 export type CompilerId = number;
 export type CompilationId = number;
 /* -- banner.d.ts end -- */
@@ -294,7 +303,7 @@ export declare class JsCompilation {
 }
 
 export declare class JsCompiler {
-  constructor(compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: OutputFileSystemKind | ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers)
+  constructor(compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: OutputFileSystemKind | FileSystemInput, intermediateFilesystem: FileSystemInput | undefined | null, inputFilesystem: FileSystemInput | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers)
   setNonSkippableRegisters(kinds: Array<RegisterJsTapKind>): void
   /** Build with the given option passed to the constructor */
   build(callback: (err: null | Error) => void): void
@@ -1989,6 +1998,27 @@ export interface NativeWatchUndelayedEvent {
   mtime?: null
 }
 
+export interface NodeFileSystemCallbacks {
+  writeFile: (name: string, content: Buffer) => Promise<void>
+  removeFile: (name: string) => Promise<void>
+  mkdir: (name: string) => Promise<void>
+  mkdirp: (name: string) => Promise<string | void>
+  removeDirAll: (name: string) => Promise<string | void>
+  readDir: (name: string) => Promise<string[] | void>
+  readFile: (name: string) => Promise<Buffer | string | void>
+  stat: (name: string) => Promise<NodeFsStats | void>
+  lstat: (name: string) => Promise<NodeFsStats | void>
+  readlink: (name: string) => Promise<string | void>
+  realpath: (name: string) => Promise<string | void>
+  open: (name: string, flags: string) => Promise<number | void>
+  rename: (from: string, to: string) => Promise<void>
+  close: (fd: number) => Promise<void>
+  write: (fd: number, content: Buffer, position: number) => Promise<number | void>
+  writeAll: (fd: number, content: Buffer) => Promise<number | void>
+  chmod?: (name: string, mode: number) => Promise<void>
+  utimes?: (name: string, atimeMs: number, mtimeMs: number) => Promise<void>
+}
+
 export interface NodeFsStats {
   isFile: boolean
   isDirectory: boolean
@@ -3658,30 +3688,6 @@ export declare function syncTraceEvent(events: Array<RawTraceEvent>): void
 
 export interface SyntheticDependencyLocation {
   name: string
-}
-
-export interface ThreadsafeNodeFS {
-  writeFile: (name: string, content: Buffer) => Promise<void>
-  removeFile: (name: string) => Promise<void>
-  mkdir: (name: string) => Promise<void>
-  mkdirp: (name: string) => Promise<string | void>
-  removeDirAll: (name: string) => Promise<string | void>
-  readDir: (name: string) => Promise<string[] | void>
-  readFile: (name: string) => Promise<Buffer | string | void>
-  stat: (name: string) => Promise<NodeFsStats | void>
-  lstat: (name: string) => Promise<NodeFsStats | void>
-  readlink: (name: string) => Promise<string | void>
-  realpath: (name: string) => Promise<string | void>
-  open: (name: string, flags: string) => Promise<number | void>
-  rename: (from: string, to: string) => Promise<void>
-  close: (fd: number) => Promise<void>
-  write: (fd: number, content: Buffer, position: number) => Promise<number | void>
-  writeAll: (fd: number, content: Buffer) => Promise<number | void>
-  read: (fd: number, length: number, position: number) => Promise<Buffer | void>
-  readUntil: (fd: number, code: number, position: number) => Promise<Buffer | void>
-  readToEnd: (fd: number, position: number) => Promise<Buffer | void>
-  chmod?: (name: string, mode: number) => Promise<void>
-  utimes?: (name: string, atimeMs: number, mtimeMs: number) => Promise<void>
 }
 
 export declare function transform(source: string, options: string): Promise<TransformOutput>
