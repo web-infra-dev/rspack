@@ -180,7 +180,21 @@ export default {
 };
 ```
 
-Setting `parallel: true` enables parallel execution with an automatically chosen number of worker threads.
+Setting `parallel: true` enables parallel execution with `Math.max(os.availableParallelism() - 1, 1)` worker threads by default, using a JavaScript worker pool shared across compilers. To customize the maximum number of worker threads, call [`rspack.setGlobalOptions()`](/api/javascript-api/#rspacksetglobaloptions) with `workerPool.maxWorkers` before starting a compilation:
+
+```js filename="rspack.config.mjs"
+import { rspack } from '@rspack/core';
+
+rspack.setGlobalOptions({
+  workerPool: {
+    maxWorkers: 4,
+  },
+});
+
+export default {
+  // ...
+};
+```
 
 When multiple loaders within the same rule have `parallel` enabled, Rspack executes them sequentially inside the same worker until it encounters a non-parallel loader or a Rust-implemented builtin loader. This preserves the loader execution order while maximizing parallel efficiency.
 

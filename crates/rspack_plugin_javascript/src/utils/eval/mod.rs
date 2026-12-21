@@ -43,15 +43,9 @@ type String = std::string::String;
 type Regexp = (String, String); // (expr, flags)
 
 #[derive(Debug, Clone)]
-struct IdentifierData {
+struct MemberIdentifierData {
   identifier: Atom,
   root_info: ExportedVariableInfo,
-  member_path: Option<MemberPathData>,
-}
-
-/// Keeps short member paths inline when transferring them from the parser.
-#[derive(Debug, Clone)]
-struct MemberPathData {
   members: AtomMembers,
   members_optionals: OptionalMembers,
   member_ranges: MemberRanges,
@@ -117,7 +111,9 @@ enum Payload<'a> {
   Conditional(Vec<BasicEvaluatedExpression<'a>>),
   Array(Vec<BasicEvaluatedExpression<'a>>),
   Wrapped(Box<WrappedData<'a>>),
-  Identifier(Box<IdentifierData>),
+  // Keep plain identifiers inline. Only member expressions need path storage.
+  Identifier(Atom, ExportedVariableInfo),
+  MemberIdentifier(Box<MemberIdentifierData>),
   Dependency(DependencyData),
   TemplateString(Box<TemplateStringData<'a>>),
   Unknown,
@@ -189,7 +185,10 @@ impl<'a> BasicEvaluatedExpression<'a> {
   // }
 
   pub fn is_identifier(&self) -> bool {
-    matches!(self.payload, Payload::Identifier(_))
+    matches!(
+      self.payload,
+      Payload::Identifier(..) | Payload::MemberIdentifier(_)
+    )
   }
 
   pub fn is_dependency(&self) -> bool {
@@ -504,17 +503,18 @@ impl<'a> BasicEvaluatedExpression<'a> {
     root_info: ExportedVariableInfo,
     member_path: Option<(AtomMembers, OptionalMembers, MemberRanges)>,
   ) {
-    self.payload = Payload::Identifier(Box::new(IdentifierData {
-      identifier: name,
-      root_info,
-      member_path: member_path.map(
-        |(members, members_optionals, member_ranges)| MemberPathData {
+    self.payload = match member_path {
+      Some((members, members_optionals, member_ranges)) => {
+        Payload::MemberIdentifier(Box::new(MemberIdentifierData {
+          identifier: name,
+          root_info,
           members,
           members_optionals,
           member_ranges,
-        },
-      ),
-    }));
+        }))
+      }
+      None => Payload::Identifier(name, root_info),
+    };
     self.side_effects = true;
   }
 
@@ -582,7 +582,8 @@ impl<'a> BasicEvaluatedExpression<'a> {
   pub fn identifier(&self) -> &Atom {
     assert!(self.is_identifier());
     match &self.payload {
-      Payload::Identifier(identifier) => &identifier.identifier,
+      Payload::Identifier(name, _) => name,
+      Payload::MemberIdentifier(identifier) => &identifier.identifier,
       _ => panic!("make sure identifier exist"),
     }
   }
@@ -590,7 +591,8 @@ impl<'a> BasicEvaluatedExpression<'a> {
   pub fn root_info(&self) -> &ExportedVariableInfo {
     assert!(self.is_identifier());
     match &self.payload {
-      Payload::Identifier(identifier) => &identifier.root_info,
+      Payload::Identifier(_, root_info) => root_info,
+      Payload::MemberIdentifier(identifier) => &identifier.root_info,
       _ => panic!("make sure identifier exist"),
     }
   }
@@ -598,7 +600,8 @@ impl<'a> BasicEvaluatedExpression<'a> {
   pub fn members(&self) -> Option<&AtomMembers> {
     assert!(self.is_identifier());
     match &self.payload {
-      Payload::Identifier(identifier) => identifier.member_path.as_ref().map(|path| &path.members),
+      Payload::Identifier(..) => None,
+      Payload::MemberIdentifier(path) => Some(&path.members),
       _ => panic!("make sure identifier exist"),
     }
   }
@@ -606,13 +609,12 @@ impl<'a> BasicEvaluatedExpression<'a> {
   pub fn member_path(&self) -> Option<(&[Atom], &[bool], &[Span])> {
     assert!(self.is_identifier());
     match &self.payload {
-      Payload::Identifier(identifier) => identifier.member_path.as_ref().map(|path| {
-        (
-          path.members.as_slice(),
-          path.members_optionals.as_slice(),
-          path.member_ranges.as_slice(),
-        )
-      }),
+      Payload::Identifier(..) => None,
+      Payload::MemberIdentifier(path) => Some((
+        path.members.as_slice(),
+        path.members_optionals.as_slice(),
+        path.member_ranges.as_slice(),
+      )),
       _ => panic!("make sure identifier exist"),
     }
   }

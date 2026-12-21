@@ -103,6 +103,9 @@ impl EsmLibraryPlugin {
       .build_chunk_graph_artifact
       .chunk_group_by_ukey
       .expect_get(group);
+    if group.kind.is_entrypoint() {
+      return Some(group);
+    }
     let mut stack = vec![group];
     let mut visited = FxHashSet::default();
 
@@ -132,11 +135,6 @@ impl EsmLibraryPlugin {
     })
   }
 
-  pub(crate) fn get_entry_chunk(chunk_ukey: ChunkUkey, compilation: &Compilation) -> ChunkUkey {
-    Self::get_entrypoint(chunk_ukey, compilation)
-      .map_or(chunk_ukey, ChunkGroup::get_entrypoint_chunk)
-  }
-
   pub(crate) async fn render_chunk(
     &self,
     compilation: &Compilation,
@@ -161,8 +159,13 @@ impl EsmLibraryPlugin {
     let concatenated_modules_map = self.concatenated_modules_map.read().await;
 
     let chunk = get_chunk(compilation, *chunk_ukey);
-    let runtime_chunk_ukey = Self::get_runtime_chunk(*chunk_ukey, compilation);
-    let entry_chunk_ukey = Self::get_entry_chunk(*chunk_ukey, compilation);
+    let (runtime_chunk_ukey, entry_chunk_ukey) = Self::get_entrypoint(*chunk_ukey, compilation)
+      .map_or((*chunk_ukey, *chunk_ukey), |group| {
+        (
+          group.get_runtime_chunk(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey),
+          group.get_entrypoint_chunk(),
+        )
+      });
     let is_separate_runtime_chunk =
       runtime_chunk_ukey == *chunk_ukey && runtime_chunk_ukey != entry_chunk_ukey;
     let module_runtime_template = runtime_template;
@@ -462,19 +465,26 @@ var {} = {{}};
       }
 
       if info.interop_default_access_used {
-        render_source.add(RawStringSource::from(format!(
-          "\nvar {} = /*#__PURE__*/{}({});",
-          info
-            .interop_default_access_name
-            .clone()
-            .expect("should have interop_default_access_name"),
-          module_runtime_template
-            .render_runtime_globals(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT),
-          info
-            .namespace_object_name
-            .as_ref()
-            .expect("should have name")
-        )));
+        let getter = info
+          .interop_default_access_name
+          .as_ref()
+          .expect("should have interop_default_access_name");
+        let namespace = info
+          .namespace_object_name
+          .as_ref()
+          .expect("should have name");
+        let init = if Self::selected_external(info, module_graph).is_some() {
+          // Read the path once per access. Both the value and its interop mode can change.
+          module_runtime_template.basic_function(
+            "",
+            &format!("var value = {namespace};\nreturn value && value.__esModule ? value['default'] : value;"),
+          )
+        } else {
+          let compat = module_runtime_template
+            .render_runtime_globals(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
+          format!("/*#__PURE__*/{compat}({namespace})")
+        };
+        render_source.add(RawStringSource::from(format!("\nvar {getter} = {init};")));
       }
     }
 
@@ -687,9 +697,9 @@ var {} = {{}};
           }
         }
       }
-      stmt.push_str(" } from \"");
-      stmt.push_str(&from_str);
-      stmt.push_str("\";\n");
+      stmt.push_str(" } from ");
+      stmt.push_str(&rspack_util::json_stringify_str(&from_str));
+      stmt.push_str(";\n");
       slot.re_exports.add(RawStringSource::from(stmt));
     }
 

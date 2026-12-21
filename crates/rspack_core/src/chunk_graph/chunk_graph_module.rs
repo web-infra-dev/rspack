@@ -355,66 +355,73 @@ impl ChunkGraph {
       .get_module_graph_hash_without_connections(module, compilation, runtime)
       .hash(&mut hasher);
 
-    let mut visited_modules = SmallVec::<[ModuleIdentifier; 8]>::new();
-    visited_modules.push(module.identifier());
+    let root = module.identifier();
+    let mut hash_modules = SmallVec::<[ModuleIdentifier; 8]>::new();
+    let mut visited_modules: Option<IdentifierSet> = None;
 
-    let hash_modules = mg
-      .get_outgoing_deps_in_order(&module.identifier())
-      .filter_map(|c| {
-        let connection = mg.connection_by_dependency_id(c)?;
-        let module_identifier = connection.module_identifier();
-        if visited_modules.contains(module_identifier) {
-          return None;
-        }
-        let active_state = connection.active_state(
-          mg,
+    for connection in mg.get_ordered_outgoing_connections(&root) {
+      let module_identifier = connection.module_identifier();
+      let visited = match &visited_modules {
+        Some(set) => set.contains(module_identifier),
+        None => hash_modules.contains(module_identifier),
+      };
+      if *module_identifier == root || visited {
+        continue;
+      }
+      let active_state = connection.active_state(
+        mg,
+        runtime,
+        mg_cache,
+        side_effects_state_artifact,
+        &compilation.exports_info_artifact,
+      );
+      let is_commonjs_external = mg
+        .module_by_identifier(module_identifier)
+        .and_then(|module| module.downcast_ref::<ExternalModule>())
+        .is_some_and(|external| {
+          crate::CommonJsExternalRequireKind::from_external_type(external.resolve_external_type())
+            .is_some()
+        });
+      if active_state.is_false() && !is_commonjs_external {
+        continue;
+      }
+      // Direct CommonJS external templates still read the request/type
+      // after the placement connection is cut out. Such modules may
+      // have no chunk module id, so also hash their semantic identity.
+      if is_commonjs_external {
+        module_identifier.hash(&mut hasher);
+      }
+      // Reuse the ordered list for short scans. Index it once it spills so
+      // large barrels don't scan all previous targets for every connection.
+      hash_modules.push(*module_identifier);
+      if let Some(set) = &mut visited_modules {
+        set.insert(*module_identifier);
+      } else if hash_modules.spilled() {
+        visited_modules = Some(hash_modules.iter().copied().collect());
+      }
+      // The state above already covers the only runtime we would hash.
+      if runtime.is_none_or(|runtime| runtime.len() == 1) {
+        active_state.hash(&mut hasher);
+      } else {
+        for_each_runtime(
           runtime,
-          mg_cache,
-          side_effects_state_artifact,
-          &compilation.exports_info_artifact,
+          |runtime| {
+            let runtime = runtime.map(|r| RuntimeSpec::from_iter([*r]));
+            let active_state = connection.active_state(
+              mg,
+              runtime.as_ref(),
+              mg_cache,
+              side_effects_state_artifact,
+              &compilation.exports_info_artifact,
+            );
+            active_state.hash(&mut hasher);
+          },
+          true,
         );
-        let is_commonjs_external = mg
-          .module_by_identifier(module_identifier)
-          .and_then(|module| module.downcast_ref::<ExternalModule>())
-          .is_some_and(|external| {
-            crate::CommonJsExternalRequireKind::from_external_type(external.resolve_external_type())
-              .is_some()
-          });
-        if active_state.is_false() && !is_commonjs_external {
-          return None;
-        }
-        // Direct CommonJS external templates still read the request/type
-        // after the placement connection is cut out. Such modules may
-        // have no chunk module id, so also hash their semantic identity.
-        if is_commonjs_external {
-          module_identifier.hash(&mut hasher);
-        }
-        visited_modules.push(*module_identifier);
-        // The state above already covers the only runtime we would hash.
-        if runtime.is_none_or(|runtime| runtime.len() == 1) {
-          active_state.hash(&mut hasher);
-        } else {
-          for_each_runtime(
-            runtime,
-            |runtime| {
-              let runtime = runtime.map(|r| RuntimeSpec::from_iter([*r]));
-              let active_state = connection.active_state(
-                mg,
-                runtime.as_ref(),
-                mg_cache,
-                side_effects_state_artifact,
-                &compilation.exports_info_artifact,
-              );
-              active_state.hash(&mut hasher);
-            },
-            true,
-          );
-        }
-        Some(module_identifier)
-      })
-      .collect::<Vec<_>>();
+      }
+    }
 
-    for module_identifier in hash_modules {
+    for module_identifier in &hash_modules {
       let module = mg
         .module_by_identifier(module_identifier)
         .expect("should have module")

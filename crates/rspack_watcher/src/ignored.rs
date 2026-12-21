@@ -220,6 +220,23 @@ impl IgnoredMatcher {
     matches!(self, Self::Function(_))
   }
 
+  #[cfg(feature = "graph_engine")]
+  pub(crate) fn is_ignored_sync(&self, path: &str) -> Option<bool> {
+    match self {
+      IgnoredMatcher::None => Some(false),
+      IgnoredMatcher::Globs(re) => Some(re.is_match(&normalize_path(path))),
+      IgnoredMatcher::Regex(re) => Some(re.test(&normalize_path(path))),
+      IgnoredMatcher::Function(_) => None,
+      IgnoredMatcher::Mixed { globs, regexes } => {
+        let normalized = normalize_path(path);
+        Some(
+          globs.as_ref().is_some_and(|re| re.is_match(&normalized))
+            || regexes.iter().any(|re| re.test(&normalized)),
+        )
+      }
+    }
+  }
+
   /// Whether `path` is ignored — directly or by living inside an ignored
   /// directory. Single regex test against the normalized path.
   pub async fn is_ignored(&self, path: &str) -> bool {

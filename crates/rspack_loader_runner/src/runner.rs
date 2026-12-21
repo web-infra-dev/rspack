@@ -237,7 +237,7 @@ async fn run_loaders_impl<Context: Send>(
   fs: Arc<dyn ReadableFileSystem>,
 ) -> Result<()> {
   if let Some(plugin) = cx.plugin.clone() {
-    plugin.before_all(cx).await?;
+    plugin.before_all(cx)?;
   }
   loop {
     match cx.state {
@@ -351,10 +351,6 @@ mod test {
 
     fn name(&self) -> &'static str {
       "test-content"
-    }
-
-    async fn before_all(&self, _context: &mut LoaderContext<Self::Context>) -> Result<()> {
-      Ok(())
     }
 
     async fn process_resource(

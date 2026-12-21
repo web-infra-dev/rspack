@@ -691,7 +691,6 @@ async fn removing_nested_context_members_reports_each_path_and_its_affected_depe
   ] {
     let is_dependency = |path| files.0.contains(path) || missing.0.contains(path);
     let inside_dependency = is_dependency(&inside);
-    let child_dependency = is_dependency(&child);
     fs::create_dir(&child).expect("create nested context");
     fs::write(&inside, "").expect("populate nested context");
 
@@ -716,14 +715,7 @@ async fn removing_nested_context_members_reports_each_path_and_its_affected_depe
     .await;
 
     fs::remove_dir(&child).expect("remove empty context");
-    assert_context_removal(
-      &mut analyzer,
-      &child,
-      RemoveKind::Folder,
-      &[&parent],
-      child_dependency,
-    )
-    .await;
+    assert_context_removal(&mut analyzer, &child, RemoveKind::Folder, &[&parent], true).await;
   }
 }
 

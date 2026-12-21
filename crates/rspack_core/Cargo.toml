@@ -9,6 +9,7 @@ version.workspace = true
 [dependencies]
 anymap                     = { workspace = true }
 arc-swap                   = { workspace = true, features = ["weak"] }
+arrayvec                   = { workspace = true }
 async-recursion            = { workspace = true }
 async-trait                = { workspace = true }
 bitflags                   = { workspace = true }
