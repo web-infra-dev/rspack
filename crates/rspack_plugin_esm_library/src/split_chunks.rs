@@ -18,7 +18,6 @@ use crate::EsmLibraryPlugin;
 struct MatchGroup {
   modules: IdentifierSet,
   added: Vec<ModuleIdentifier>,
-  sizes: SplitChunkSizes,
   name_hint: Option<String>,
   filename_template: Option<Filename>,
 }
@@ -34,18 +33,15 @@ impl MatchGroup {
     inserted
   }
 
-  pub fn get_sizes(&mut self, module_sizes: &ModuleSizes) -> &SplitChunkSizes {
-    if !self.added.is_empty() {
-      let added = std::mem::take(&mut self.added);
-      for module in added {
-        let module_sizes = module_sizes.get(&module).expect("should have module size");
-        for (ty, s) in module_sizes.iter() {
-          let size = self.sizes.entry(*ty).or_default();
-          *size += s;
-        }
+  fn take_sizes(&mut self, module_sizes: &ModuleSizes) -> SplitChunkSizes {
+    let mut sizes = SplitChunkSizes::default();
+    for module in std::mem::take(&mut self.added) {
+      let module_sizes = module_sizes.get(&module).expect("should have module size");
+      for (ty, s) in module_sizes.iter() {
+        *sizes.entry(*ty).or_default() += s;
       }
     }
-    &self.sizes
+    sizes
   }
 }
 
@@ -216,7 +212,7 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
     .filter_map(|(index_or_name, mut match_group)| {
       if let Either::Right(index) = &index_or_name {
         let min_size = &groups[*index].min_size;
-        if match_group.get_sizes(&module_sizes).smaller_than(min_size) {
+        if match_group.take_sizes(&module_sizes).smaller_than(min_size) {
           return None;
         }
       }
@@ -225,13 +221,8 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
     })
     .collect::<Vec<_>>();
 
-  let mut splitted_modules = IdentifierSet::default();
   let entry_modules = compilation.entry_modules();
-  for (index_or_name, mut match_group) in group_modules {
-    match_group
-      .modules
-      .retain(|m| !splitted_modules.contains(m));
-
+  for (index_or_name, match_group) in group_modules {
     if match_group.modules.is_empty() {
       continue;
     }
@@ -341,8 +332,6 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
         &mut compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
       );
     }
-
-    splitted_modules.extend(match_group.modules);
   }
 
   Ok(())

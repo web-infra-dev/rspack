@@ -84,7 +84,6 @@ description: '了解 Rspack monorepo 的目录结构，查找 Rust crate、JavaS
 
 - **`rspack_plugin_css`**: CSS 插件，用于处理 CSS 模块和样式
 - **`rspack_plugin_extract_css`**: CSS 提取插件，用于将 CSS 提取到单独的文件
-- **`rspack_plugin_css_chunking`**: CSS 代码分割插件
 - **`rspack_plugin_lightning_css_minimizer`**: Lightning CSS 压缩插件
 
 #### 优化插件

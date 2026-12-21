@@ -1,5 +1,5 @@
 import util from 'node:util';
-import type { NodeFsStats, NodeFileSystemCallbacks } from '@rspack/binding';
+import type { NodeFsStats, ThreadsafeNodeFS } from '@rspack/binding';
 
 import {
   type InputFileSystem,
@@ -12,7 +12,7 @@ import { memoizeFn } from './util/memoize';
 
 const ASYNC_NOOP = async () => {};
 
-const NOOP_FILESYSTEM: NodeFileSystemCallbacks = {
+const NOOP_FILESYSTEM: ThreadsafeNodeFS = {
   writeFile: ASYNC_NOOP,
   removeFile: ASYNC_NOOP,
   mkdir: ASYNC_NOOP,
@@ -48,7 +48,7 @@ function toMs(i: Date | number): number {
   return i as number;
 }
 
-class ThreadsafeInputNodeFS implements NodeFileSystemCallbacks {
+class ThreadsafeInputNodeFS implements ThreadsafeNodeFS {
   writeFile!: (name: string, content: Buffer) => Promise<void>;
   removeFile!: (name: string) => Promise<void>;
   mkdir!: (name: string) => Promise<void>;
@@ -129,7 +129,7 @@ class ThreadsafeInputNodeFS implements NodeFileSystemCallbacks {
   }
 }
 
-class ThreadsafeOutputNodeFS implements NodeFileSystemCallbacks {
+class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
   writeFile!: (name: string, content: Buffer) => Promise<void>;
   removeFile!: (name: string) => Promise<void>;
   mkdir!: (name: string) => Promise<void>;

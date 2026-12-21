@@ -182,12 +182,13 @@ jobs:
           cargo test -p rspack_watcher --features graph_engine -- \
             --skip a_scanned_removal_of_a_file_back_on_disk_is_reported_as_a_change \
             --nocapture
-          cargo test -p rspack_watcher_testing --features rspack_watcher/graph_engine \
+          cargo test -p rspack_watcher_testing --features graph_engine \
             --test burst_aggregation \
             --test directory_accuracy \
             --test directory_removal_file_subs \
             --test directory_watcher_transitions \
             --test fs_accuracy \
+            --test graph_native_event_source \
             --test link_resolver \
             --test macos_context_directory_watches \
             --test registered_directory_accuracy \
@@ -203,7 +204,7 @@ jobs:
             --test watch_regression_contracts \
             --test watcher_lifecycle \
             -- --nocapture
-          cargo test -p rspack_watcher_testing --features rspack_watcher/graph_engine \
+          cargo test -p rspack_watcher_testing --features graph_engine \
             --test scan \
             -- --skip collect_time_info_entries_follows_symlinked_directories_in_a_context \
                --skip collect_time_info_entries_reports_every_alias_of_a_symlinked_directory \

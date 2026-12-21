@@ -385,21 +385,35 @@ pub fn make_paths_absolute(context: &str, identifier: &str) -> String {
 }
 
 pub fn make_paths_relative(context: &str, identifier: &str) -> String {
-  let ranges = identifier_segment_ranges(identifier);
+  let mut separators = memchr2_iter(b'|', b'!', identifier.as_bytes());
+  let Some(first) = separators.next() else {
+    // Each two-byte context component like "/a" can add three bytes ("../").
+    let mut result = String::with_capacity(
+      context
+        .len()
+        .saturating_add(context.len() / 2)
+        .saturating_add(identifier.len())
+        .saturating_add(2),
+    );
+    push_absolute_to_request(context, identifier, &mut result);
+    return result;
+  };
+
+  // The first separator already accounts for two segments.
+  let remaining = separators.collect::<SmallVec<[usize; 4]>>();
   let segment_capacity = context.len().saturating_mul(2).saturating_add(2);
   let result_capacity = segment_capacity
-    .saturating_mul(ranges.len())
+    .saturating_mul(remaining.len() + 2)
     .saturating_add(identifier.len());
   let mut result = String::with_capacity(result_capacity);
 
-  for range in ranges {
-    let start = range.start as usize;
-    let end = range.end as usize;
+  let mut start = 0;
+  for end in std::iter::once(first).chain(remaining) {
     push_absolute_to_request(context, &identifier[start..end], &mut result);
-    if end < identifier.len() {
-      result.push(identifier.as_bytes()[end] as char);
-    }
+    result.push(identifier.as_bytes()[end] as char);
+    start = end + 1;
   }
+  push_absolute_to_request(context, &identifier[start..], &mut result);
   result
 }
 

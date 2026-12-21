@@ -45,8 +45,7 @@ use crate::{
   RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState,
   UsedName, UsedNameItem, UsedNamePath, analyze_module_scope, escape_identifier, fast_set,
   filter_runtime, get_runtime_key, merge_runtime_condition, merge_runtime_condition_non_false,
-  module_update_hash, property_access, property_name,
-  render_make_deferred_namespace_mode_from_exports_type,
+  module_update_hash, property_access, render_make_deferred_namespace_mode_from_exports_type,
   reserved_names::RESERVED_NAMES_ATOM_SET,
   subtract_runtime_condition, to_normal_comment,
   utils::{SourceSizeCache, SourceSizeCacheSerde},
@@ -998,10 +997,7 @@ impl Module for ConcatenatedModule {
           name_allocator.assign_module_binding_names(info, &concatenation_context);
 
           if let Some(analysis) = &info.analysis {
-            for symbol in analysis
-              .symbol_groups()
-              .filter(|&symbol| analysis.is_top_level(symbol))
-            {
+            for symbol in analysis.symbol_groups() {
               let name = analysis.symbol_name(symbol);
               let new_name = info
                 .internal_names
@@ -1336,13 +1332,7 @@ impl Module for ConcatenatedModule {
     if !exports_map.is_empty() {
       let definitions: Vec<_> = exports_map
         .iter()
-        .map(|(key, value)| {
-          format!(
-            "\n  {}: {}",
-            property_name(key).expect("should convert to property_name"),
-            runtime_template.returning_function(value, "")
-          )
-        })
+        .map(|(key, value)| runtime_template.export_getter(key, value))
         .collect();
 
       let exports_argument = self.get_exports_argument();
@@ -1436,11 +1426,7 @@ impl Module for ConcatenatedModule {
             &mut needed_namespace_objects_queue,
           );
 
-          ns_obj.push(format!(
-            "\n  {}: {}",
-            property_name(&used_name).expect("should have property_name"),
-            runtime_template.returning_function(&final_name.name, "")
-          ));
+          ns_obj.push(runtime_template.export_getter(&used_name, &final_name.name));
         }
       }
       // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/ConcatenatedModule.js#L1539
