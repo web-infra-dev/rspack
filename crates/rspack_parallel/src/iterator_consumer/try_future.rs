@@ -3,7 +3,7 @@ use std::{future::Future, sync::Arc};
 use rspack_tasks::spawn_in_context;
 use tokio::{sync::mpsc::unbounded_channel, task::JoinHandle};
 
-/// Like [`FutureConsumer`](super::future::FutureConsumer), but for fallible futures.
+/// Consumes the results of an iterator of fallible futures.
 ///
 /// Spawns all futures concurrently. Calls `func` for each `Ok` value as it
 /// arrives. On the first `Err`, cancels remaining tasks and returns that error.
