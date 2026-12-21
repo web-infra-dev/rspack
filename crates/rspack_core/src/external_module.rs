@@ -1,6 +1,6 @@
 use std::{borrow::Cow, iter, sync::Arc};
 
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_cacheable::cacheable;
 use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
@@ -1166,7 +1166,6 @@ if(typeof {global} !== "undefined") return resolve();
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ExternalModule {
   impl_module_state!();

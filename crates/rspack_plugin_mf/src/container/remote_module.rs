@@ -1,7 +1,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_cacheable::cacheable;
 use rspack_collections::Identifier;
 use rspack_core::{
   BoxDependency, BoxModule, BuildContext, ChunkGraph, CodeGenerationResultBuilder, Compilation,
@@ -78,7 +78,6 @@ impl RemoteModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for RemoteModule {
   impl_module_state!();

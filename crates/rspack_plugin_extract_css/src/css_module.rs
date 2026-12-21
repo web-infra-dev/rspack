@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_cacheable::cacheable;
 use rspack_collections::Identifier;
 use rspack_core::{
   BoxModule, BuildCachePolicy, BuildContext, CodeGenerationResultBuilder, Compilation,
@@ -85,7 +85,6 @@ impl CssModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for CssModule {
   impl_module_state!();

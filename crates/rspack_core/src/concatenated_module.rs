@@ -9,7 +9,7 @@ use std::{
 use rayon::prelude::*;
 use regex::Regex;
 use rspack_cacheable::{
-  cacheable, cacheable_dyn,
+  cacheable,
   with::{As, AsOption, AsPreset, AsVec},
 };
 use rspack_collections::{
@@ -705,7 +705,6 @@ pub fn render_imports(source: &str, attr: Option<&str>, import_spec: &ImportSpec
   format!("{import_ns_stmt}{import_stmt}")
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ConcatenatedModule {
   #[inline]

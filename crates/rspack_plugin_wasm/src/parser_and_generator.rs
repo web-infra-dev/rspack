@@ -41,7 +41,6 @@ struct DepModule<'a> {
   deps: Vec<(DependencyId, Atom)>,
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for AsyncWasmParserAndGenerator {
   fn source_types(&self, _module: &dyn Module, _module_graph: &ModuleGraph) -> &[SourceType] {

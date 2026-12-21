@@ -335,7 +335,7 @@ impl<Context: Send> LoaderResult<Context> {
 mod test {
   use std::{borrow::Cow, cell::RefCell, sync::Arc};
 
-  use rspack_cacheable::{cacheable, cacheable_dyn};
+  use rspack_cacheable::cacheable;
   use rspack_error::{Diagnostic, Result};
   use rspack_fs::{NativeFileSystem, ReadableFileSystem};
   use rspack_sources::SourceMap;
@@ -373,7 +373,6 @@ mod test {
     #[cacheable]
     struct Pitching;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Pitching {
       fn request(&self) -> Cow<'_, str> {
@@ -389,7 +388,6 @@ mod test {
     #[cacheable]
     struct Pitching2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Pitching2 {
       fn request(&self) -> Cow<'_, str> {
@@ -405,7 +403,6 @@ mod test {
     #[cacheable]
     struct Normal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
       fn request(&self) -> Cow<'_, str> {
@@ -421,7 +418,6 @@ mod test {
     #[cacheable]
     struct Normal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
       fn request(&self) -> Cow<'_, str> {
@@ -437,7 +433,6 @@ mod test {
     #[cacheable]
     struct PitchNormalBase;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormalBase {
       fn request(&self) -> Cow<'_, str> {
@@ -458,7 +453,6 @@ mod test {
     #[cacheable]
     struct PitchNormal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal {
       fn request(&self) -> Cow<'_, str> {
@@ -480,7 +474,6 @@ mod test {
     #[cacheable]
     struct PitchNormal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal2 {
       fn request(&self) -> Cow<'_, str> {
@@ -562,7 +555,6 @@ mod test {
     #[cacheable]
     struct Normal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
       fn request(&self) -> Cow<'_, str> {
@@ -585,7 +577,6 @@ mod test {
     #[cacheable]
     struct Normal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
       fn request(&self) -> Cow<'_, str> {
@@ -624,7 +615,6 @@ mod test {
     #[cacheable]
     struct Normal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
       fn request(&self) -> Cow<'_, str> {
@@ -645,7 +635,6 @@ mod test {
     #[cacheable]
     struct Normal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
       fn request(&self) -> Cow<'_, str> {

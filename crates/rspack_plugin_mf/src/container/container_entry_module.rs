@@ -141,7 +141,6 @@ impl ContainerEntryModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for ContainerEntryModule {
   impl_module_state!();
@@ -545,5 +544,6 @@ pub struct CodeGenerationDataExpose {
   pub share_scope: ShareScope,
 }
 
+/// Code generation persists the expose data independently of the container module.
 #[cacheable_dyn]
 impl CodeGenerationDataItem for CodeGenerationDataExpose {}

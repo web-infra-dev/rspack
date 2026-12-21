@@ -1,6 +1,6 @@
 use std::{borrow::Cow, sync::Arc};
 
-use rspack_cacheable::{cacheable, cacheable_dyn, with::AsVec};
+use rspack_cacheable::{cacheable, with::AsVec};
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext, ChunkGraph,
   CodeGenerationResultBuilder, Compilation, CompilerOptions, Context, DependenciesBlock,
@@ -142,7 +142,6 @@ impl LazyCompilationProxyModule {
 
 impl_empty_diagnosable_trait!(LazyCompilationProxyModule);
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for LazyCompilationProxyModule {
   impl_module_state!();

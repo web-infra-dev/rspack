@@ -3,7 +3,7 @@ mod plugin;
 use std::borrow::Cow;
 
 pub use plugin::PreactRefreshLoaderPlugin;
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_cacheable::cacheable;
 use rspack_core::RunnerContext;
 use rspack_error::Result;
 use rspack_loader_runner::{Identifier, Loader, LoaderContext};
@@ -31,7 +31,6 @@ impl PreactRefreshLoader {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for PreactRefreshLoader {
   fn request(&self) -> Cow<'_, str> {

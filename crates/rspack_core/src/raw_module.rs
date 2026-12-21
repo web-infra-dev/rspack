@@ -1,6 +1,6 @@
 use std::{borrow::Cow, sync::Arc};
 
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_cacheable::cacheable;
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
@@ -47,7 +47,6 @@ impl RawModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for RawModule {
   impl_module_state!();

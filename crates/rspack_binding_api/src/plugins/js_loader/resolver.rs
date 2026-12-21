@@ -1,7 +1,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use rspack_cacheable::{
-  cacheable, cacheable_dyn,
+  cacheable,
   with::{AsOption, AsRefStr},
 };
 use rspack_core::{
@@ -28,7 +28,6 @@ pub struct JsLoader {
   build_dependencies: Vec<InternedPath>,
 }
 
-#[cacheable_dyn]
 impl Loader<RunnerContext> for JsLoader {
   fn request(&self) -> Cow<'_, str> {
     match self.query.as_deref() {

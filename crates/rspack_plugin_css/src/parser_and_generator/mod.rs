@@ -147,7 +147,6 @@ pub struct CodeGenerationDataUnusedLocalIdent {
 #[cacheable_dyn]
 impl CodeGenerationDataItem for CodeGenerationDataUnusedLocalIdent {}
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for CssParserAndGenerator {
   fn source_types(&self, module: &dyn Module, module_graph: &ModuleGraph) -> &[SourceType] {

@@ -3,7 +3,7 @@ use std::{borrow::Cow, fmt::Write, sync::Arc};
 use async_trait::async_trait;
 use cow_utils::CowUtils;
 use rspack_cacheable::{
-  cacheable, cacheable_dyn,
+  cacheable,
   with::{AsCacheable, AsMap, AsVec},
 };
 use rspack_collections::Identifier;
@@ -179,7 +179,6 @@ impl RscEntryModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for RscEntryModule {
   impl_module_state!();

@@ -4,7 +4,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_cacheable::cacheable;
 use rspack_core::{CompilerId, Loader, LoaderContext, RunnerContext};
 use rspack_error::Result;
 use rspack_loader_runner::{DisplayWithSuffix, Identifier};
@@ -13,7 +13,7 @@ use serde_json::json;
 
 #[cacheable]
 pub struct SimpleLoader;
-#[cacheable_dyn]
+
 #[async_trait]
 impl Loader<RunnerContext> for SimpleLoader {
   fn request(&self) -> Cow<'_, str> {
@@ -33,7 +33,7 @@ pub const SIMPLE_LOADER_REQUEST: &str = "builtin:test-simple-loader";
 
 #[cacheable]
 pub struct SimpleAsyncLoader;
-#[cacheable_dyn]
+
 #[async_trait]
 impl Loader<RunnerContext> for SimpleAsyncLoader {
   fn request(&self) -> Cow<'_, str> {
@@ -52,7 +52,7 @@ pub const SIMPLE_ASYNC_LOADER_REQUEST: &str = "builtin:test-simple-async-loader"
 
 #[cacheable]
 pub struct PitchingLoader;
-#[cacheable_dyn]
+
 #[async_trait]
 impl Loader<RunnerContext> for PitchingLoader {
   fn request(&self) -> Cow<'_, str> {
@@ -76,7 +76,7 @@ pub const PITCHING_LOADER_REQUEST: &str = "builtin:test-pitching-loader";
 
 #[cacheable]
 pub struct PassthroughLoader;
-#[cacheable_dyn]
+
 #[async_trait]
 impl Loader<RunnerContext> for PassthroughLoader {
   fn request(&self) -> Cow<'_, str> {
@@ -93,7 +93,7 @@ pub const PASS_THROUGH_LOADER_REQUEST: &str = "builtin:test-passthrough-loader";
 
 #[cacheable]
 pub struct NoPassthroughLoader;
-#[cacheable_dyn]
+
 #[async_trait]
 impl Loader<RunnerContext> for NoPassthroughLoader {
   fn request(&self) -> Cow<'_, str> {
@@ -114,7 +114,7 @@ static DEPENDENCY_LOADER_RUNS: LazyLock<Mutex<FxHashMap<(CompilerId, Identifier)
 
 #[cacheable]
 pub struct DependencyLoader;
-#[cacheable_dyn]
+
 #[async_trait]
 impl Loader<RunnerContext> for DependencyLoader {
   fn request(&self) -> Cow<'_, str> {

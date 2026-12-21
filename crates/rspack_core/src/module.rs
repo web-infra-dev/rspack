@@ -8,7 +8,7 @@ use std::{
 use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
-  cacheable, cacheable_dyn,
+  cacheable,
   with::{AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Skip, Unsupported},
 };
 use rspack_collections::{Identifier, IdentifierMap, SsoHashSet};
@@ -965,7 +965,6 @@ pub struct ModuleCodeGenerationContext<'a> {
   pub runtime_template: &'a mut ModuleCodeTemplate,
 }
 
-#[cacheable_dyn]
 #[async_trait]
 pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
   /// Modules with the same identifier are considered the same module.
@@ -1448,7 +1447,6 @@ mod test {
     ($ident: ident) => {
       impl_empty_diagnosable_trait!($ident);
 
-      #[::rspack_cacheable::cacheable_dyn]
       #[::async_trait::async_trait]
       impl Module for $ident {
         fn identifier(&self) -> Identifier {

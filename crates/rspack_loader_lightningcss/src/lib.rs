@@ -17,7 +17,7 @@ use lightningcss::{
   traits::IntoOwned,
   values::ident::DashedIdent,
 };
-use rspack_cacheable::{cacheable, cacheable_dyn, with::Skip};
+use rspack_cacheable::{cacheable, with::Skip};
 use rspack_core::{
   Loader, LoaderContext, RunnerContext,
   rspack_sources::{
@@ -353,7 +353,6 @@ impl LightningCssLoader {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for LightningCssLoader {
   fn request(&self) -> Cow<'_, str> {

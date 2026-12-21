@@ -1,7 +1,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_cacheable::cacheable;
 use rspack_collections::Identifier;
 use rspack_core::{
   BoxDependency, BoxModule, BuildContext, CodeGenerationResultBuilder, Compilation, Context,
@@ -49,7 +49,6 @@ impl DllModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for DllModule {
   impl_module_state!();

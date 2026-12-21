@@ -6,7 +6,7 @@ use futures::future::BoxFuture;
 use indoc::formatdoc;
 use itertools::Itertools;
 use rspack_cacheable::{
-  cacheable, cacheable_dyn,
+  cacheable,
   with::{AsCacheable, AsOption, AsPreset, AsVec, Skip},
 };
 use rspack_collections::Identifier;
@@ -1277,7 +1277,6 @@ impl ContextModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ContextModule {
   impl_module_state!();
