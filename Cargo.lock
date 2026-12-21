@@ -4248,6 +4248,7 @@ dependencies = [
  "napi",
  "once_cell",
  "parking_lot",
+ "postcard",
  "pretty_assertions",
  "qfilter",
  "rayon",

@@ -1,36 +1,23 @@
 import { setTimeout } from 'node:timers/promises';
 import { defineConfig, definePlugin } from '@rspack/cli';
 
-let generation = 0;
+let buildIndex = 0;
 
 export default defineConfig({
-  mode: 'none',
-  cache: { type: 'persistent', maxAge: 1, maxMemoryGenerations: 0 },
-  module: {
-    rules: [
-      { test: /cold\.js$/, use: [{ loader: './loader.mjs', cache: true }] },
-    ],
-  },
+  cache: { type: 'persistent', maxAge: 1 },
   plugins: [
-    definePlugin({
-      apply(compiler) {
-        const current = generation++;
-        if (current === 1) {
-          // Wait until the first compiler has closed and its three half-second
-          // windows have elapsed. Only the unused module should be collected.
-          compiler.hooks.beforeRun.tapPromise('MaxAge', () => setTimeout(1600));
-        }
-        compiler.hooks.done.tap('MaxAge', (stats) => {
-          const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
-          const modules = cacheInfo!['|Compilation/modules'];
-          // index.js and hot.js stay live. The restored import of cold.js
-          // must miss even though its source and etag have not changed.
-          expect(modules.reused).toBe(current === 0 ? 0 : 2);
-          expect(modules.misses).toBe([4, 0, 1][current]);
-          // The separate loader cache has no pending stores in the middle build.
-          if (current === 2) expect(cacheInfo!['|LoaderRunner'].misses).toBe(1);
-        });
-      },
+    definePlugin((compiler) => {
+      if (buildIndex === 1) {
+        // Allow maxAge plus one access window to elapse before the second build.
+        compiler.hooks.beforeRun.tapPromise('MaxAge', () => setTimeout(1200));
+      }
+      compiler.hooks.done.tap('MaxAge', (stats) => {
+        const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
+        const { hits, misses } = cacheInfo!['|Compilation/modules'];
+        expect(hits).toBe([0, 2, 2][buildIndex]);
+        expect(misses).toBe([3, 0, 1][buildIndex]);
+        buildIndex++;
+      });
     }),
   ],
 });

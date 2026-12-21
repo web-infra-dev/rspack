@@ -206,11 +206,16 @@ configuring this option emits a deprecation warning.
 - **Type:** A positive integer in seconds (up to `4294967295`) or `Infinity`
 - **Default:** `7 * 24 * 60 * 60` (7 days)
 
-Rspack can remove a persistent cache entry once it has gone unused for at least `cache.maxAge` seconds. A cache hit or a new write restarts this period. Set `cache.maxAge` to `Infinity` to disable age-based cleanup.
+`cache.maxAge` sets the minimum number of seconds to keep a persistent cache entry after its last hit or write. Rspack uses time windows to track unused entries, so cleanup may happen later. Set it to `Infinity` to disable age-based cleanup.
 
-Rspack checks for unused entries periodically when the compiler is idle or closing. It tracks access in time windows, so entries may remain available longer. Disk space is reclaimed during compaction. Read-only builds skip cleanup and do not update access history.
-
-When compilers share a loader cache in the same directory, the first compiler's `maxAge` applies until the last compiler closes. If the first compiler is read-only, the shared loader cache skips age-based cleanup for that period.
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'persistent',
+    maxAge: 14 * 24 * 60 * 60,
+  },
+};
+```
 
 ### maxMemoryGenerations
 

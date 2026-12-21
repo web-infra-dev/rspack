@@ -256,25 +256,8 @@ impl TurboDatabase {
   }
 
   pub fn cache_keys(&self) -> Result<CacheKeys<'_>> {
-    let family = DatabaseFamily::Cache.index();
-    let mut metas = self.inner.as_ref().expect("database is open").meta_info()?;
-    metas.retain(|meta| meta.family == family as u32);
-
-    // Resharding can leave SSTs of different widths. Split only on hash
-    // prefixes shared by both ends of every file, so each SST is read once.
-    let bits = metas
-      .iter()
-      .flat_map(|meta| &meta.entries)
-      .map(|file| (file.min_hash ^ file.max_hash).leading_zeros())
-      .min()
-      .unwrap_or(0)
-      .min(rayon::current_num_threads().next_power_of_two().ilog2());
-    let bits = ShardBits::new((bits as u8).min(ShardBits::MAX.get()));
-    Ok(CacheKeys {
-      path: &self.path,
-      metas,
-      bits,
-    })
+    let metas = self.inner.as_ref().expect("database is open").meta_info()?;
+    Ok(CacheKeys::new(&self.path, metas))
   }
 
   pub fn write_batch(&self, entries: WriteBatch<'_>) -> Result<usize> {
@@ -413,9 +396,37 @@ pub struct CacheKeys<'a> {
 
 type SstEntryResult = <StaticSortedFileIter as Iterator>::Item;
 
-impl CacheKeys<'_> {
-  pub fn shards(&self) -> std::ops::Range<u32> {
-    0..self.bits.count()
+impl<'a> CacheKeys<'a> {
+  fn new(path: &'a Utf8Path, mut metas: Vec<MetaFileInfo>) -> Self {
+    metas.retain(|meta| meta.family == DatabaseFamily::Cache.index() as u32);
+    // Older SSTs may use fewer shard bits. A common prefix keeps each file in one scan.
+    let bits = metas
+      .iter()
+      .map(|meta| meta.shard_bits)
+      .min()
+      .unwrap_or_default()
+      .min(rayon::current_num_threads().next_power_of_two().ilog2() as u8);
+    Self {
+      path,
+      metas,
+      bits: ShardBits::new(bits),
+    }
+  }
+
+  pub fn into_iter(
+    self,
+    matches: impl Fn(u64) -> bool + Copy,
+  ) -> impl Iterator<Item = Result<CacheKey>> {
+    (0..self.bits.count()).flat_map(move |shard| self.scan_shard(shard, matches))
+  }
+
+  pub fn into_par_iter(
+    self,
+    matches: impl Fn(u64) -> bool + Copy + Send + Sync,
+  ) -> impl ParallelIterator<Item = Result<CacheKey>> {
+    (0..self.bits.count())
+      .into_par_iter()
+      .flat_map_iter(move |shard| self.scan_shard(shard, matches))
   }
 
   fn open_sst(&self, file: &MetaFileEntryInfo) -> impl Iterator<Item = SstEntryResult> + use<> {
@@ -432,7 +443,7 @@ impl CacheKeys<'_> {
   }
 
   /// Merge SSTs in disjoint hash ranges, keeping one candidate per file.
-  pub fn iter<F: Fn(u64) -> bool + Clone>(
+  fn scan_shard<F: Fn(u64) -> bool + Copy>(
     &self,
     shard: u32,
     matches: F,
@@ -444,9 +455,9 @@ impl CacheKeys<'_> {
       .flat_map(|meta| meta.entries.iter().rev())
       .filter(|file| self.bits.shard_of(file.min_hash) == shard)
       .map(|file| {
-        let entries = self.open_sst(file);
-        let matches = matches.clone();
-        entries.filter_ok(move |entry| matches(entry.key_hash()))
+        self
+          .open_sst(file)
+          .filter_ok(move |entry| matches(entry.key_hash()))
       });
 
     // SingleValue SSTs have unique keys. Across SSTs, the lowest file

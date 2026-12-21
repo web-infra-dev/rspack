@@ -1,396 +1,310 @@
-use qfilter::{Builder, Filter};
-use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
+use std::ops::Range;
+
+use qfilter::Filter;
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use rspack_cacheable::cacheable;
-use rspack_error::Result;
-use rspack_util::{current_time, fx_hash::FxDashMap};
+use rspack_error::{Error, Result};
+use rspack_util::{current_time, fx_hash::FxDashSet};
 
 use super::{
   CacheCodec, CacheKey,
   db::{
     CacheKeys, Database,
     DatabaseFamily::{Cache, Metadata},
-    DatabaseWrite, hash_key,
+    DatabaseWrite,
   },
   file_cache_strategy::FileCacheHandle,
 };
 use crate::Logger;
 
-const INDEX_KEY: &str = "age";
-const WINDOWS: usize = 3;
-const HISTORY_KEYS: [&str; WINDOWS + 1] = ["age/0", "age/1", "age/2", INDEX_KEY];
-const SHARDS: usize = 16;
+/// Number of complete access windows since the Unix epoch.
+type WindowEpoch = u64;
+
+const WINDOWS_INDEX_KEY: &str = "age";
+const WINDOW_COUNT: usize = 8;
+const HISTORY_KEYS: [&str; WINDOW_COUNT + 1] = [
+  "age/0",
+  "age/1",
+  "age/2",
+  "age/3",
+  "age/4",
+  "age/5",
+  "age/6",
+  "age/7",
+  WINDOWS_INDEX_KEY,
+];
 
 #[cacheable]
-#[derive(PartialEq)]
-struct Index {
+#[derive(Debug)]
+struct WindowsIndex {
   window_ms: u64,
-  epochs: [Option<u64>; WINDOWS],
-  next_gc: u64,
+  // Slots cover [next_gc_epoch - WINDOW_COUNT, next_gc_epoch). Zero starts observation.
+  next_gc_epoch: WindowEpoch,
 }
 
-type SavedWindow = [Option<Vec<u32>>; SHARDS];
-
-#[derive(Debug)]
-enum AccessFilter {
-  Filter(Filter),
-  // Losing a fingerprint could evict a live entry. Protect the whole shard instead.
-  KeepAll,
-}
-
-impl Default for AccessFilter {
-  fn default() -> Self {
-    Filter::with_fingerprint_size(0, u32::BITS as u8).map_or(Self::KeepAll, Self::Filter)
-  }
-}
-
-impl AccessFilter {
-  fn insert(&mut self, hash: u64) {
-    if let Self::Filter(filter) = self
-      && filter.insert_fingerprint(false, hash).is_err()
-    {
-      *self = Self::KeepAll;
-    }
+impl WindowsIndex {
+  fn current_epoch(&self) -> WindowEpoch {
+    current_time() / self.window_ms
   }
 
-  fn merge(&mut self, incoming: Self) -> bool {
-    let Self::Filter(current) = self else {
-      return false;
-    };
-    let Self::Filter(delta) = incoming else {
-      *self = Self::KeepAll;
-      return true;
-    };
-    if current.is_empty() {
-      *current = delta;
-      return true;
-    }
-    let before = current.len();
-    // A sorted merge rebuilds the whole filter. Insert sparse updates in place.
-    let result = if delta.len() <= before / 8 {
-      delta
-        .fingerprints()
-        .try_for_each(|fp| current.insert_fingerprint(false, fp).map(|_| ()))
-    } else {
-      current.merge(false, &delta)
-    };
-    if result.is_err() {
-      *self = Self::KeepAll;
-      return true;
-    }
-    current.len() != before
+  fn slots_to_restore(&self) -> impl Iterator<Item = usize> {
+    // Keep slots that could still be live if the clock moves back before the first flush.
+    let epoch = self.current_epoch().min(self.next_gc_epoch);
+    let oldest = (epoch + 1).saturating_sub(WINDOW_COUNT as u64);
+    window_slots(oldest..self.next_gc_epoch)
   }
-
-  fn contains(&self, hash: u64) -> bool {
-    match self {
-      Self::Filter(filter) => filter.contains_fingerprint(hash),
-      Self::KeepAll => true,
-    }
-  }
-}
-
-// Swapped together with pending writes so concurrent hits go to the next flush.
-#[derive(Default)]
-pub struct AccessLog {
-  shards: Option<FxDashMap<usize, AccessFilter>>,
-}
-
-impl AccessLog {
-  pub fn record(&self, key: &CacheKey) {
-    if let Some(shards) = &self.shards {
-      let hash = hash_key(key);
-      shards.entry(shard_for(hash)).or_default().insert(hash);
-    }
-  }
-
-  pub fn take(&mut self) -> Self {
-    Self {
-      shards: self.shards.as_mut().map(std::mem::take),
-    }
-  }
-
-  fn is_empty(&self) -> bool {
-    self.shards.as_ref().is_none_or(FxDashMap::is_empty)
-  }
-}
-
-#[derive(Debug)]
-struct Window {
-  epoch: u64,
-  shards: [AccessFilter; SHARDS],
-}
-
-impl Window {
-  fn encode(&self, codec: &CacheCodec) -> Result<Vec<u8>> {
-    let saved: SavedWindow = self.shards.each_ref().map(|shard| match shard {
-      AccessFilter::Filter(filter) => Some(filter.fingerprints().map(|fp| fp as u32).collect()),
-      AccessFilter::KeepAll => None,
-    });
-    codec.encode(&saved)
-  }
-}
-
-#[derive(Debug)]
-pub struct Windows {
-  window_ms: u64,
-  next_gc: u64,
-  windows: [Option<Box<Window>>; WINDOWS],
 }
 
 #[derive(Debug)]
 pub enum AccessHistory {
-  Disable { clear: bool },
-  Enable(Windows),
+  Disabled { clear_pending: bool },
+  Enabled(AccessWindows),
 }
 
 impl AccessHistory {
-  pub fn restore(&mut self, db: &Database, handle: &FileCacheHandle) -> AccessLog {
+  pub fn restore(&mut self, db: &Database, handle: &FileCacheHandle) {
     if handle.is_readonly() {
-      return AccessLog::default();
+      return;
     }
-    *self = Self::open(db, handle.max_age(), handle.codec()).unwrap_or_else(|error| {
-      handle
-        .logger()
-        .warn(format!("Failed to load cache access history: {error:#}"));
-      Self::Disable { clear: false }
+    *self = Self::load(db, handle.max_age(), handle.codec()).unwrap_or_else(|error| {
+      let logger = handle.logger();
+      logger.warn(format!("Failed to load cache access history: {error:#}"));
+      // Discard stale history with the next batch so untracked writes get a full maxAge.
+      Self::Disabled {
+        clear_pending: true,
+      }
     });
-    AccessLog {
-      shards: matches!(self, Self::Enable(_)).then(FxDashMap::default),
-    }
   }
 
-  fn open(db: &Database, max_age: Option<u64>, codec: &CacheCodec) -> Result<Self> {
-    let data = db.get(Metadata, &CacheKey::new(INDEX_KEY))?;
+  fn load(db: &Database, max_age: Option<u64>, codec: &CacheCodec) -> Result<Self> {
+    let data = db.get(Metadata, &CacheKey::new(WINDOWS_INDEX_KEY))?;
     let Some(age) = max_age.filter(|&age| age != 0) else {
-      return Ok(Self::Disable {
-        clear: data.is_some(),
+      return Ok(Self::Disabled {
+        clear_pending: data.is_some(),
       });
     };
 
-    // The current half-maxAge window and its two predecessors cover at least maxAge.
-    let window_ms = age.saturating_mul(500);
-    let now = current_time() / window_ms;
-    let fresh = || {
-      Self::Enable(Windows {
-        window_ms,
-        next_gc: 0,
-        windows: Default::default(),
-      })
+    // Seven complete windows cover maxAge, plus the current partial window.
+    let window_ms = age.saturating_mul(1000).div_ceil((WINDOW_COUNT - 1) as u64);
+    let windows = match data.and_then(|bytes| codec.decode::<WindowsIndex>(&bytes).ok()) {
+      Some(index) if index.window_ms == window_ms => AccessWindows::load_filters(db, index)?,
+      _ => AccessWindows::new(window_ms),
     };
-    let Some(index) = data.and_then(|bytes| codec.decode::<Index>(&bytes).ok()) else {
-      return Ok(fresh());
-    };
-    if index.window_ms != window_ms || index.epochs.iter().flatten().any(|&e| e > now) {
-      return Ok(fresh());
-    }
-
-    let mut history = Windows {
-      window_ms,
-      next_gc: index.next_gc,
-      windows: Default::default(),
-    };
-    for (i, epoch) in index.epochs.into_iter().enumerate() {
-      let Some(epoch) = epoch.filter(|&e| now - e < WINDOWS as u64) else {
-        continue;
-      };
-      let Some(saved) = db
-        .get(Metadata, &CacheKey::new(HISTORY_KEYS[i]))?
-        .and_then(|bytes| codec.decode::<SavedWindow>(&bytes).ok())
-      else {
-        return Ok(fresh());
-      };
-      history.windows[i] = Some(Box::new(Window {
-        epoch,
-        shards: saved.map(|fps| {
-          fps
-            .and_then(restore_filter)
-            .map_or(AccessFilter::KeepAll, AccessFilter::Filter)
-        }),
-      }));
-    }
-    Ok(Self::Enable(history))
+    Ok(Self::Enabled(windows))
   }
 
-  pub fn needs_flush(&self, accesses: &AccessLog, db: &Database) -> bool {
-    if !accesses.is_empty() {
-      return true;
+  pub fn needs_update(&self) -> bool {
+    match self {
+      Self::Disabled { clear_pending } => *clear_pending,
+      Self::Enabled(windows) => {
+        windows.action_at(windows.index.current_epoch()) != WindowAction::Keep
+      }
     }
-    let due = match self {
-      Self::Disable { clear } => *clear,
-      Self::Enable(history) => history.next_gc <= current_time() / history.window_ms,
-    };
-    due && !db.is_empty()
   }
 
   pub fn update<'a>(
     &'a mut self,
-    accesses: AccessLog,
-    entries: &FxDashMap<CacheKey, impl Send + Sync>,
+    accessed_key_hashes: Option<FxDashSet<u64>>,
     db: &'a Database,
     codec: &CacheCodec,
-  ) -> Result<MaxAgeWrites<'a>> {
-    let mut writes = MaxAgeWrites::default();
-    let history = match self {
-      Self::Disable { clear } => {
-        if std::mem::take(clear) {
-          writes.history =
-            HISTORY_KEYS.map(|key| Some(DatabaseWrite::Delete(Metadata, key.into())));
-        }
-        return Ok(writes);
-      }
-      Self::Enable(history) => history,
+  ) -> Result<AccessHistoryUpdate<'a>> {
+    let mut update = AccessHistoryUpdate::default();
+    if let Self::Disabled { clear_pending } = self
+      && std::mem::take(clear_pending)
+    {
+      update.clear_history();
+    }
+    let (Self::Enabled(windows), Some(accessed_key_hashes)) = (self, accessed_key_hashes) else {
+      return Ok(update);
     };
 
-    // The batch must never contain both a put and a delete for the same key.
-    entries
-      .par_iter()
-      .for_each(|entry| accesses.record(entry.key()));
-    // Timestamp at flush so a delayed flush only extends retention.
-    let now = current_time() / history.window_ms;
-    let before = history.index();
-    if let Some((slot, window)) = history.update(now, accesses) {
-      writes.history[slot] = Some(DatabaseWrite::Put(
-        Metadata,
-        HISTORY_KEYS[slot].into(),
-        window.encode(codec)?,
-      ));
+    let epoch = windows.index.current_epoch();
+    let action = windows.action_at(epoch);
+    match action {
+      WindowAction::Keep => {}
+      WindowAction::Reset => {
+        windows.reset(epoch);
+        if !db.is_empty() {
+          update.clear_history();
+        }
+      }
+      WindowAction::Collect => windows.rotate(epoch, &mut update),
     }
 
-    if history.next_gc == 0 {
-      // Give existing entries a full observation period before the first scan.
-      history.next_gc = now + WINDOWS as u64;
-    } else if now >= history.next_gc {
-      history.next_gc = now + 1;
-      writes.expired = Some(ExpiredKeys {
-        history,
-        keys: db.cache_keys()?,
-      });
+    match windows.update_filter(epoch, accessed_key_hashes) {
+      Ok(Some((slot, filter))) => update.put_filter(slot, filter)?,
+      Ok(None) => {}
+      Err(_) => {
+        // Reset the windows to avoid evicting live keys with missing fingerprints.
+        *windows = AccessWindows::new(windows.index.window_ms);
+        update.clear_history();
+        return Ok(update);
+      }
     }
-    let index = history.index();
-    if index != before {
-      writes.history[WINDOWS] = Some(DatabaseWrite::Put(
-        Metadata,
-        INDEX_KEY.into(),
-        codec.encode(&index)?,
-      ));
+    if action != WindowAction::Keep {
+      update.put_index(&windows.index, codec)?;
     }
-    Ok(writes)
+    if action == WindowAction::Collect {
+      update.scan = Some((db.cache_keys()?, windows));
+    }
+    Ok(update)
   }
 }
 
-impl Windows {
-  fn index(&self) -> Index {
-    Index {
-      window_ms: self.window_ms,
-      epochs: self.windows.each_ref().map(|w| w.as_ref().map(|w| w.epoch)),
-      next_gc: self.next_gc,
+fn window_slot(epoch: WindowEpoch) -> usize {
+  (epoch % WINDOW_COUNT as u64) as usize
+}
+
+// A long gap between builds can expire every slot, but each only needs clearing once.
+fn window_slots(epochs: Range<WindowEpoch>) -> impl Iterator<Item = usize> {
+  epochs.take(WINDOW_COUNT).map(window_slot)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WindowAction {
+  Keep,
+  Reset,
+  Collect,
+}
+
+#[derive(Debug)]
+pub struct AccessWindows {
+  index: WindowsIndex,
+  filters: Box<[Option<Filter>; WINDOW_COUNT]>,
+}
+
+impl AccessWindows {
+  fn new(window_ms: u64) -> Self {
+    Self {
+      index: WindowsIndex {
+        window_ms,
+        next_gc_epoch: 0,
+      },
+      filters: Default::default(),
     }
   }
 
-  // Rotate even on flushes without hits. Only the current window can gain fingerprints.
-  fn update(&mut self, now: u64, accesses: AccessLog) -> Option<(usize, &Window)> {
-    for slot in &mut self.windows {
-      if let Some(window) = slot {
-        if window.epoch > now {
-          // A backwards clock jump requires a fresh observation period.
-          self.next_gc = 0;
-          *slot = None;
-        } else if now - window.epoch >= WINDOWS as u64 {
-          *slot = None;
-        }
-      }
+  fn load_filters(db: &Database, index: WindowsIndex) -> Result<Self> {
+    let mut filters = Box::new([const { None }; WINDOW_COUNT]);
+    for slot in index.slots_to_restore() {
+      let Some(bytes) = db.get(Metadata, &CacheKey::new(HISTORY_KEYS[slot]))? else {
+        continue;
+      };
+      let Ok(filter) = postcard::from_bytes(&bytes) else {
+        return Ok(Self::new(index.window_ms));
+      };
+      filters[slot] = Some(filter);
     }
+    Ok(Self { index, filters })
+  }
 
-    let shards = accesses.shards.filter(|shards| !shards.is_empty())?;
-    let slot = (now % WINDOWS as u64) as usize;
-    let window = self.windows[slot].get_or_insert_with(|| {
-      Box::new(Window {
-        epoch: now,
-        shards: Default::default(),
-      })
-    });
+  fn action_at(&self, epoch: WindowEpoch) -> WindowAction {
+    let next = self.index.next_gc_epoch;
+    // Reset on first use or clock rollback. Future slots must be empty during warmup.
+    if next == 0
+      || next > epoch + WINDOW_COUNT as u64
+      || window_slots(epoch + 1..next).any(|slot| self.filters[slot].is_some())
+    {
+      WindowAction::Reset
+    } else if epoch >= next {
+      WindowAction::Collect
+    } else {
+      WindowAction::Keep
+    }
+  }
+
+  fn reset(&mut self, epoch: WindowEpoch) {
+    self.filters.fill_with(|| None);
+    self.index.next_gc_epoch = epoch + WINDOW_COUNT as u64;
+  }
+
+  fn rotate(&mut self, epoch: WindowEpoch, update: &mut AccessHistoryUpdate<'_>) {
+    for slot in window_slots(self.index.next_gc_epoch..epoch + 1) {
+      self.filters[slot] = None;
+      update.delete_filter(slot);
+    }
+    self.index.next_gc_epoch = epoch + 1;
+  }
+
+  fn update_filter(
+    &mut self,
+    epoch: WindowEpoch,
+    hashes: FxDashSet<u64>,
+  ) -> Result<Option<(usize, &Filter)>, qfilter::Error> {
+    let count = hashes.len() as u64;
+    if count == 0 {
+      return Ok(None);
+    }
+    let slot = window_slot(epoch);
+    let filter = match &mut self.filters[slot] {
+      Some(filter) => filter,
+      empty @ None => empty.insert(Filter::with_fingerprint_size(count, u32::BITS as u8)?),
+    };
     let mut changed = false;
-    for (id, incoming) in shards {
-      changed |= window.shards[id].merge(incoming);
+    for hash in hashes {
+      changed |= filter.insert_fingerprint(false, hash)?;
     }
-    changed.then_some((slot, window))
+    Ok(changed.then_some((slot, filter)))
   }
 
-  fn contains(&self, hash: u64) -> bool {
-    let shard = shard_for(hash);
-    self
-      .windows
-      .iter()
-      .flatten()
-      .any(|window| window.shards[shard].contains(hash))
+  fn expired_key_filter(&self) -> impl Fn(u64) -> bool + Copy {
+    // After rotation the next slot is the oldest. Split once per scan, newest first.
+    let (newer, older) = self.filters.split_at(window_slot(self.index.next_gc_epoch));
+    move |hash| {
+      newer
+        .iter()
+        .rev()
+        .chain(older.iter().rev())
+        .flatten()
+        .all(|filter| !filter.contains_fingerprint(hash))
+    }
   }
 }
 
 #[derive(Default)]
-pub struct MaxAgeWrites<'a> {
-  expired: Option<ExpiredKeys<'a>>,
+pub struct AccessHistoryUpdate<'a> {
   history: [Option<DatabaseWrite>; HISTORY_KEYS.len()],
+  scan: Option<(CacheKeys<'a>, &'a AccessWindows)>,
 }
 
-impl MaxAgeWrites<'_> {
+impl AccessHistoryUpdate<'_> {
+  fn put_filter(&mut self, slot: usize, filter: &Filter) -> Result<()> {
+    // Reusing the slot replaces its pending delete in the same batch.
+    let key = HISTORY_KEYS[slot].into();
+    let bytes = postcard::to_allocvec(filter).map_err(Error::from_error)?;
+    self.history[slot] = Some(DatabaseWrite::Put(Metadata, key, bytes));
+    Ok(())
+  }
+
+  fn delete_filter(&mut self, slot: usize) {
+    self.history[slot] = Some(DatabaseWrite::Delete(Metadata, HISTORY_KEYS[slot].into()));
+  }
+
+  fn put_index(&mut self, index: &WindowsIndex, codec: &CacheCodec) -> Result<()> {
+    let key = WINDOWS_INDEX_KEY.into();
+    self.history[WINDOW_COUNT] = Some(DatabaseWrite::Put(Metadata, key, codec.encode(index)?));
+    Ok(())
+  }
+
+  fn clear_history(&mut self) {
+    self.history = HISTORY_KEYS.map(|key| Some(DatabaseWrite::Delete(Metadata, key.into())));
+  }
+
   pub fn into_iter(self) -> impl Iterator<Item = Result<DatabaseWrite>> {
-    self
-      .history
+    let history = self.history.into_iter().flatten().map(Ok);
+    let expired = self
+      .scan
       .into_iter()
-      .flatten()
-      .map(Ok)
-      .chain(self.expired.into_iter().flat_map(ExpiredKeys::into_iter))
+      .flat_map(|(keys, windows)| keys.into_iter(windows.expired_key_filter()));
+    history.chain(expired.map(|key| key.map(|key| DatabaseWrite::Delete(Cache, key))))
   }
 
   pub fn into_par_iter(self) -> impl ParallelIterator<Item = Result<DatabaseWrite>> {
-    self.history.into_par_iter().flatten().map(Ok).chain(
-      self
-        .expired
-        .into_par_iter()
-        .flat_map(ExpiredKeys::into_par_iter),
-    )
-  }
-}
-
-struct ExpiredKeys<'a> {
-  history: &'a Windows,
-  keys: CacheKeys<'a>,
-}
-
-impl<'a> ExpiredKeys<'a> {
-  fn shard(&self, shard: u32) -> impl Iterator<Item = Result<DatabaseWrite>> + use<'a> {
-    let history = self.history;
-    self
-      .keys
-      .iter(shard, move |hash| !history.contains(hash))
-      .map(|key| key.map(|key| DatabaseWrite::Delete(Cache, key)))
-  }
-
-  fn into_iter(self) -> impl Iterator<Item = Result<DatabaseWrite>> {
-    self.keys.shards().flat_map(move |shard| self.shard(shard))
-  }
-
-  fn into_par_iter(self) -> impl ParallelIterator<Item = Result<DatabaseWrite>> {
-    self
-      .keys
-      .shards()
+    let history = self.history.into_par_iter().flatten().map(Ok);
+    let expired = self
+      .scan
       .into_par_iter()
-      .flat_map_iter(move |shard| self.shard(shard))
+      .flat_map(|(keys, windows)| keys.into_par_iter(windows.expired_key_filter()));
+    history.chain(expired.map(|key| key.map(|key| DatabaseWrite::Delete(Cache, key))))
   }
-}
-
-// qfilter uses the low 32 bits. The high bits select an independent shard.
-fn shard_for(hash: u64) -> usize {
-  (hash >> (64 - SHARDS.ilog2())) as usize
-}
-
-fn restore_filter(fingerprints: Vec<u32>) -> Option<Filter> {
-  if !fingerprints.is_sorted() {
-    return None;
-  }
-  let filter = Filter::with_fingerprint_size(fingerprints.len() as u64, u32::BITS as u8).ok()?;
-  let mut builder = Builder::new(filter);
-  for fp in fingerprints {
-    builder.insert_fingerprint(false, u64::from(fp)).ok()?;
-  }
-  Some(builder.into_filter())
 }

@@ -2254,8 +2254,8 @@ export type PersistentCacheOptions = {
    */
   version?: string;
   /**
-   * Minimum time in seconds to keep unused filesystem cache entries.
-   * Idle cleanup may retain entries longer. Set to Infinity to disable it.
+   * Minimum time in seconds to keep a persistent cache entry after its last
+   * hit or write. Time windows may delay cleanup. Set to `Infinity` to disable it.
    * @default 7 * 24 * 60 * 60
    */
   maxAge?: number;

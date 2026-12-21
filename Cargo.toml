@@ -85,10 +85,11 @@ parking_lot         = { version = "0.12.5", default-features = false, features =
 path-clean          = { version = "1.0.1", default-features = false }
 pathdiff            = { version = "0.2.3", default-features = false }
 pin-project-lite    = { version = "0.2.19", default-features = false }
+postcard            = { version = "1.1.3", default-features = false, features = ["alloc"] }
 pretty_assertions   = { version = "1.4.1", default-features = false, features = ["std"] }
 proc-macro2         = { version = "1.0.107", default-features = false }
 prost               = { version = "0.13", default-features = false }
-qfilter             = { version = "=0.3.0-alpha.4", default-features = false, features = ["legacy_x86_64_support"] }
+qfilter             = { version = "=0.3.0-alpha.4", default-features = false, features = ["legacy_x86_64_support", "serde"] }
 quote               = { version = "1.0.47", default-features = false }
 rayon               = { version = "1.12.0", default-features = false }
 real-tracing        = { package = "tracing", version = "0.1.45", default-features = false, features = ["std", "max_level_trace", "release_max_level_trace"] }

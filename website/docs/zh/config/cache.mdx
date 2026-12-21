@@ -193,11 +193,16 @@ export default {
 - **类型：** 正整数（单位为秒，最大值为 `4294967295`）或 `Infinity`
 - **默认值：** `7 * 24 * 60 * 60`（7 天）
 
-持久化缓存条目连续 `cache.maxAge` 秒未使用后，Rspack 可以将其清理。每次命中或写入都会重新计时。将 `cache.maxAge` 设为 `Infinity` 可关闭按时间清理的功能。
+`cache.maxAge` 指定持久化缓存条目在最后一次命中或写入后至少保留多少秒。Rspack 按时间窗口清理未使用的条目，因此实际清理时间可能稍晚。设置为 `Infinity` 可关闭按时间清理。
 
-Rspack 会在编译器空闲或关闭时定期检查未使用的条目。由于访问记录按时间窗口统计，条目可能保留更久。磁盘空间会在数据库合并文件时释放。只读构建会跳过清理，也不会更新访问记录。
-
-多个编译器共用同一目录下的 loader 缓存时，该缓存沿用首个编译器的 `maxAge`，直到最后一个编译器关闭。如果首个编译器以只读模式打开缓存，共享的 loader 缓存在此期间不会按时间清理。
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'persistent',
+    maxAge: 14 * 24 * 60 * 60,
+  },
+};
+```
 
 ### maxMemoryGenerations
 

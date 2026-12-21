@@ -76,7 +76,7 @@ impl BackgroundJob {
       };
 
       let Some(command) = command else {
-        if self.strategy.has_pending_writes() {
+        if self.strategy.has_pending_changes() {
           self
             .logger
             .warn("Idle file cache was dropped before shutdown with pending cache items");

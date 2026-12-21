@@ -1,21 +1,21 @@
 use std::{
-  fmt,
+  mem::take,
   sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use rspack_error::Result;
 use rspack_paths::{InternedPathSet, Utf8PathBuf};
-use rspack_util::fx_hash::FxDashMap;
+use rspack_util::fx_hash::{FxDashMap, FxDashSet};
 use tokio::sync::Notify;
 
 use super::{
   CacheKey, CacheValue, Etag,
-  access_history::{AccessHistory, AccessLog, MaxAgeWrites},
+  access_history::{AccessHistory, AccessHistoryUpdate},
   cache_value::{
     CacheEntry, CacheValueData, CacheValueDecoder, CacheValueEncoder, ErasedCacheValue,
   },
-  db::{CompactionMode, Database, DatabaseFamily, DatabaseWrite},
+  db::{CompactionMode, Database, DatabaseFamily, DatabaseWrite, hash_key},
   snapshot::FileSystemInfo,
   validator::{CacheValidator, CacheValidatorResult},
 };
@@ -24,32 +24,51 @@ use crate::{InfrastructureLogger, Logger, cache::CacheCodec};
 const VALIDATOR_KEY: &str = "validator";
 const MAX_IDLE_COMPACTION_PASSES: usize = 10;
 
-#[derive(Debug, Default)]
-struct PendingWrites {
-  entries: FxDashMap<CacheKey, PendingWrite>,
-  new_build_dependencies: Mutex<Option<InternedPathSet>>,
-}
-
 #[derive(Debug)]
-struct PendingWrite {
+struct PendingEntry {
   entry: CacheEntry,
   encoder: CacheValueEncoder,
 }
 
-impl PendingWrites {
+#[derive(Debug)]
+struct State {
+  database: Database,
+  pending_entries: FxDashMap<CacheKey, PendingEntry>,
+  new_build_dependencies: Mutex<Option<InternedPathSet>>,
+  accessed_key_hashes: Option<FxDashSet<u64>>,
+}
+
+impl State {
+  fn record_access(&self, key: &CacheKey) {
+    if let Some(hashes) = &self.accessed_key_hashes {
+      hashes.insert(hash_key(key));
+    }
+  }
+
   fn new_build_dependencies(&self) -> MutexGuard<'_, Option<InternedPathSet>> {
     self.new_build_dependencies.lock().expect("should lock")
   }
 
-  fn is_empty(&self) -> bool {
-    self.entries.is_empty() && self.new_build_dependencies().is_none()
+  fn has_pending_changes(&self) -> bool {
+    !self.pending_entries.is_empty()
+      || self
+        .accessed_key_hashes
+        .as_ref()
+        .is_some_and(|hashes| !hashes.is_empty())
+      || self.new_build_dependencies().is_some()
   }
 }
 
+struct FlushSnapshot {
+  entries: FxDashMap<CacheKey, PendingEntry>,
+  new_build_dependencies: Option<InternedPathSet>,
+  accessed_key_hashes: Option<FxDashSet<u64>>,
+}
+
 pub struct WriteBatch<'a> {
-  entries: FxDashMap<CacheKey, PendingWrite>,
+  entries: FxDashMap<CacheKey, PendingEntry>,
   validator: Option<DatabaseWrite>,
-  max_age: MaxAgeWrites<'a>,
+  access_history: AccessHistoryUpdate<'a>,
   handle: &'a FileCacheHandle,
 }
 
@@ -61,7 +80,7 @@ impl WriteBatch<'_> {
       .filter_map(|entry| self.handle.encode(entry))
       .chain(self.validator)
       .map(Ok)
-      .chain(self.max_age.into_iter())
+      .chain(self.access_history.into_iter())
   }
 
   pub fn into_par_iter(self) -> impl ParallelIterator<Item = Result<DatabaseWrite>> {
@@ -71,22 +90,7 @@ impl WriteBatch<'_> {
       .filter_map(|entry| self.handle.encode(entry))
       .chain(self.validator)
       .map(Ok)
-      .chain(self.max_age.into_par_iter())
-  }
-}
-
-struct State {
-  database: Database,
-  accesses: AccessLog,
-  pending_writes: PendingWrites,
-}
-
-impl std::fmt::Debug for State {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.debug_struct("State")
-      .field("database", &"..")
-      .field("pending_writes", &self.pending_writes)
-      .finish()
+      .chain(self.access_history.into_par_iter())
   }
 }
 
@@ -127,7 +131,9 @@ impl FileCacheStrategy {
         cache_version,
         build_dependencies,
       ),
-      access_history: AccessHistory::Disable { clear: false },
+      access_history: AccessHistory::Disabled {
+        clear_pending: false,
+      },
       handle: Arc::new(FileCacheHandle {
         codec,
         file_system_info,
@@ -175,14 +181,16 @@ impl FileCacheStrategy {
       self.handle.logger().time_end(start);
     }
 
-    let accesses = self.access_history.restore(&database, &self.handle);
+    self.access_history.restore(&database, &self.handle);
     self
       .handle
       .state
       .set(RwLock::new(Some(State {
         database,
-        accesses,
-        pending_writes: Default::default(),
+        pending_entries: Default::default(),
+        new_build_dependencies: Default::default(),
+        accessed_key_hashes: matches!(self.access_history, AccessHistory::Enabled(_))
+          .then(FxDashSet::default),
       })))
       .expect("cache state should be initialized only once");
   }
@@ -235,22 +243,14 @@ impl FileCacheStrategy {
     }
 
     let logger = handle.logger();
-    if self.has_pending_writes() {
+    if let Some(FlushSnapshot {
+      entries,
+      new_build_dependencies,
+      accessed_key_hashes,
+    }) = self.take_snapshot()
+    {
       logger.log("Storing cache...");
       let start = logger.time("store cache");
-
-      // Take one snapshot. Concurrent hits and stores go to the next flush.
-      let (entries, new_build_dependencies, accesses) = {
-        let mut state = handle.write_state();
-        let Some(state) = state.as_mut() else {
-          return Ok(());
-        };
-        (
-          std::mem::take(&mut state.pending_writes.entries),
-          state.pending_writes.new_build_dependencies().take(),
-          state.accesses.take(),
-        )
-      };
 
       // A hit-only flush can update history without changing the validator.
       let validator = if entries.is_empty() && new_build_dependencies.is_none() {
@@ -268,14 +268,14 @@ impl FileCacheStrategy {
         let Some(state) = state.as_ref() else {
           return Ok(());
         };
-        let max_age =
+        let access_history =
           self
             .access_history
-            .update(accesses, &entries, &state.database, handle.codec())?;
+            .update(accessed_key_hashes, &state.database, handle.codec())?;
         state.database.write_batch(WriteBatch {
           entries,
           validator,
-          max_age,
+          access_history,
           handle,
         })?
       };
@@ -326,12 +326,33 @@ impl FileCacheStrategy {
     self.handle.session_unavailable(None);
   }
 
-  pub fn has_pending_writes(&self) -> bool {
-    self.handle.read_state().as_ref().is_some_and(|state| {
-      !state.pending_writes.is_empty()
+  pub fn has_pending_changes(&self) -> bool {
+    self
+      .handle
+      .read_state()
+      .as_ref()
+      .is_some_and(State::has_pending_changes)
+  }
+
+  fn take_snapshot(&self) -> Option<FlushSnapshot> {
+    let mut state = self.handle.write_state();
+    let state = state.as_mut().filter(|state| {
+      state.has_pending_changes()
         // A shared loader cache opened by a reader waits for an actual write.
         || (self.handle.max_age().is_some()
-          && self.access_history.needs_flush(&state.accesses, &state.database))
+          && self.access_history.needs_update()
+          && !state.database.is_empty())
+    })?;
+
+    // Concurrent hits and stores go to the next flush.
+    Some(FlushSnapshot {
+      entries: take(&mut state.pending_entries),
+      new_build_dependencies: state
+        .new_build_dependencies
+        .get_mut()
+        .expect("should lock")
+        .take(),
+      accessed_key_hashes: state.accessed_key_hashes.as_mut().map(take),
     })
   }
 
@@ -406,14 +427,9 @@ impl FileCacheHandle {
       ));
     }
 
-    if let Some(State {
-      mut database,
-      pending_writes,
-      ..
-    }) = state
-    {
-      drop(pending_writes);
-      database.shutdown();
+    if let Some(mut state) = state {
+      drop(state.pending_entries);
+      state.database.shutdown();
     } else {
       self
         .state
@@ -425,10 +441,11 @@ impl FileCacheHandle {
   }
 
   pub fn touch(&self, key: &CacheKey) {
+    // Avoid waiting for the database or taking its read lock on untracked memory hits.
     if self.max_age.is_some_and(|age| age != 0)
       && let Some(state) = self.read_state().as_ref()
     {
-      state.accesses.record(key);
+      state.record_access(key);
     }
   }
 
@@ -450,9 +467,11 @@ impl FileCacheHandle {
     let Some(state) = state.as_ref() else {
       return;
     };
-    state.pending_writes.entries.insert(
+    // Keep the write and its access in the same snapshot so GC can't delete this key.
+    state.record_access(&key);
+    state.pending_entries.insert(
       key,
-      PendingWrite {
+      PendingEntry {
         entry: CacheEntry::new(etag, value),
         encoder,
       },
@@ -468,7 +487,6 @@ impl FileCacheHandle {
       return;
     };
     state
-      .pending_writes
       .new_build_dependencies()
       .get_or_insert_default()
       .extend(dependencies);
@@ -492,7 +510,7 @@ impl FileCacheHandle {
   ) -> Option<ErasedCacheValue> {
     let state_guard = self.read_state();
     let state = state_guard.as_ref()?;
-    if let Some(pending) = state.pending_writes.entries.get(key) {
+    if let Some(pending) = state.pending_entries.get(key) {
       return pending
         .entry
         .matches(etag)
@@ -510,7 +528,7 @@ impl FileCacheHandle {
     };
     let entry = entry?;
     match decoder(&entry, etag, &self.codec) {
-      Ok(decoded) => decoded.inspect(|_| state.accesses.record(key)),
+      Ok(decoded) => decoded.inspect(|_| state.record_access(key)),
       Err(e) => {
         self
           .logger
@@ -520,7 +538,7 @@ impl FileCacheHandle {
     }
   }
 
-  fn encode(&self, (key, pending): (CacheKey, PendingWrite)) -> Option<DatabaseWrite> {
+  fn encode(&self, (key, pending): (CacheKey, PendingEntry)) -> Option<DatabaseWrite> {
     match (pending.encoder)(&pending.entry, &self.codec) {
       Ok(value) => Some(DatabaseWrite::Put(DatabaseFamily::Cache, key, value)),
       Err(error) => {

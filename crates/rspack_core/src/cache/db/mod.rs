@@ -36,8 +36,7 @@ impl DatabaseFamily {
   pub const fn name(self) -> &'static str {
     match self {
       Self::Cache => "cache",
-      // Keep the existing on-disk family name.
-      Self::Metadata => "validator",
+      Self::Metadata => "metadata",
     }
   }
 
