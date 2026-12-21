@@ -378,7 +378,9 @@ impl ExecKind {
     quote! {
       let mut additional_taps = std::vec::Vec::new();
       for interceptor in self.interceptors.iter() {
-        #call
+        if interceptor.is_enabled() {
+          #call
+        }
       }
       let additional_stages: std::vec::Vec<_> = additional_taps.iter().map(|tap| tap.stage()).collect();
     }
