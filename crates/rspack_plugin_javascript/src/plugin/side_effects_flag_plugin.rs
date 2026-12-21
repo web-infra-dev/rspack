@@ -119,22 +119,23 @@ impl SideEffectsFlagPlugin {
     Self::new_inner(analyze_side_effects_free, Default::default())
   }
 
-  async fn get_owning_side_effects(
+  fn get_cached_owning_side_effects(
     &self,
-    data: &mut ModuleFactoryCreateData,
     description_root: &Utf8Path,
-  ) -> Arc<OwningSideEffectsResult> {
-    if let Some(cached) = self
+  ) -> Option<Arc<OwningSideEffectsResult>> {
+    self
       .owning_side_effects_cache
       .read()
       .expect("sideEffects cache lock should not be poisoned")
       .get(description_root)
       .cloned()
-    {
-      cached.add_dependencies(data);
-      return cached;
-    }
+  }
 
+  async fn resolve_owning_side_effects(
+    &self,
+    data: &mut ModuleFactoryCreateData,
+    description_root: &Utf8Path,
+  ) -> Arc<OwningSideEffectsResult> {
     let fs = data.fs();
     let mut dir = description_root.parent();
     let mut result = OwningSideEffectsResult::default();
@@ -237,8 +238,13 @@ async fn nmf_module(
       return Ok(());
     }
 
-    // Keep the package lookup future out of the per-module hook.
-    inherited = Box::pin(self.get_owning_side_effects(data, description_root)).await;
+    inherited = if let Some(cached) = self.get_cached_owning_side_effects(description_root) {
+      cached.add_dependencies(data);
+      cached
+    } else {
+      // Keep the filesystem lookup future out of the per-module hook.
+      Box::pin(self.resolve_owning_side_effects(data, description_root)).await
+    };
     let Some(owning) = &inherited.owning else {
       return Ok(());
     };
