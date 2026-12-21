@@ -106,6 +106,9 @@ pub fn get_hoisted_declarations<'a>(
       NodeKindData::LabeledStatement(statement) => {
         stmt_stack.push(statement.body(ast));
       }
+      NodeKindData::WithStatement(statement) => {
+        stmt_stack.push(statement.body(ast));
+      }
       NodeKindData::SwitchStatement(statement) => {
         for case in ast.nodes(statement.cases(ast)) {
           stmt_stack.extend(ast.nodes(case.consequent(ast)));

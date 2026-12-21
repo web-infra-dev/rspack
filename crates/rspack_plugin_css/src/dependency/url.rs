@@ -153,7 +153,6 @@ impl DependencyCodeGeneration for CssUrlDependency {
 
 impl AsContextDependency for CssUrlDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct CssUrlDependencyTemplate;
 

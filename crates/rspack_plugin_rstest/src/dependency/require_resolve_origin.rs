@@ -34,7 +34,6 @@ impl DependencyCodeGeneration for RstestRequireResolveOriginDependency {
 impl AsModuleDependency for RstestRequireResolveOriginDependency {}
 impl AsContextDependency for RstestRequireResolveOriginDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct RstestRequireResolveOriginDependencyTemplate {
   function_name: String,

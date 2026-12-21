@@ -206,7 +206,16 @@ configuring this option emits a deprecation warning.
 - **Type:** A positive integer in seconds (up to `4294967295`) or `Infinity`
 - **Default:** `7 * 24 * 60 * 60` (7 days)
 
-Rspack accepts `cache.maxAge` for compatibility. The current cache implementation does not remove entries based on age.
+`cache.maxAge` sets the minimum number of seconds to keep a persistent cache entry after its last hit or write. Rspack uses time windows to track unused entries, so cleanup may happen later. Set it to `Infinity` to disable age-based cleanup.
+
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'persistent',
+    maxAge: 14 * 24 * 60 * 60,
+  },
+};
+```
 
 ### maxMemoryGenerations
 

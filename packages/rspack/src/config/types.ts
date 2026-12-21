@@ -2254,8 +2254,8 @@ export type PersistentCacheOptions = {
    */
   version?: string;
   /**
-   * Maximum age of unused filesystem cache entries in seconds, or Infinity.
-   * Accepted for compatibility. Age-based eviction is not implemented yet.
+   * Minimum time in seconds to keep a persistent cache entry after its last
+   * hit or write. Time windows may delay cleanup. Set to `Infinity` to disable it.
    * @default 7 * 24 * 60 * 60
    */
   maxAge?: number;

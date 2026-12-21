@@ -38,7 +38,6 @@ impl DependencyCodeGeneration for ESMAcceptDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMAcceptDependencyTemplate;
 
