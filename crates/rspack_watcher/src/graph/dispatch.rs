@@ -21,14 +21,33 @@ struct UniqueBatch {
 impl UniqueBatch {
   fn push(&mut self, path: InternedPath, kind: FsEventKind) {
     if let Some(&idx) = self.indices.get(&path) {
-      if kind == FsEventKind::Remove {
-        self.items[idx].kind = FsEventKind::Remove;
-      }
+      self.items[idx].kind = kind;
     } else {
       let idx = self.items.len();
       self.indices.insert(path.clone(), idx);
       self.items.push(FsEvent { path, kind });
     }
+  }
+
+  fn into_vec(self) -> EventBatch {
+    self.items
+  }
+}
+
+#[derive(Default)]
+struct RawEventBatch {
+  items: EventBatch,
+  last_is_remove: InternedPathMap<bool>,
+}
+
+impl RawEventBatch {
+  fn push(&mut self, path: InternedPath, kind: FsEventKind) {
+    let is_remove = kind == FsEventKind::Remove;
+    if self.last_is_remove.get(&path) == Some(&is_remove) {
+      return;
+    }
+    self.last_is_remove.insert(path.clone(), is_remove);
+    self.items.push(FsEvent { path, kind });
   }
 
   fn into_vec(self) -> EventBatch {
@@ -84,7 +103,7 @@ impl WatcherEngine {
   /// `Subscription` edges without recursive mutable borrows.
   pub(crate) fn drain_dispatch(&mut self) -> Option<ResolvedEvents> {
     let mut dependencies = UniqueBatch::default();
-    let mut raw = UniqueBatch::default();
+    let mut raw = RawEventBatch::default();
     let mut recovered = UniqueBatch::default();
     let mut context_removal: Option<InternedPath> = None;
     let mut prop_queue = VecDeque::<(DirId, InternedPath, bool)>::new();

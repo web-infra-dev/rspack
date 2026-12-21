@@ -95,22 +95,12 @@ impl DirNode {
               entry: entry_path.clone(),
             });
           }
-          if injected && !explicit_remove && self.nested_watching && self.exists {
-            events.push(DirEvent::DirChanged {
-              dir: self.id,
-              item: entry_path.clone(),
-              safe_time: current_time(),
-              initial: false,
-              kind: ChangeKind::Unlink,
-            });
-          }
         }
         if !removed
-          && explicit_remove
           && !dir_missing
           && self.exists
           && self.nested_watching
-          && self.scan.is_initial()
+          && (injected || (explicit_remove && self.scan.is_initial()))
         {
           events.push(DirEvent::DirChanged {
             dir: self.id,
