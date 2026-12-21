@@ -2,7 +2,7 @@ use std::{borrow::Cow, ops::Deref};
 
 use rspack_cacheable::{
   Result as CacheableResult, cacheable,
-  with::{AsMap, AsMapConverter, AsPreset, Skip},
+  with::{AsMap, AsMapConverter, AsPreset},
 };
 use rspack_intern::{Atom, AtomRef, IndexAtomMap};
 use serde::{Serialize, de::DeserializeOwned};
@@ -15,11 +15,9 @@ use serde::{Serialize, de::DeserializeOwned};
 ///
 /// `Clone` duplicates the owned serialized bytes so binding refresh paths can snapshot
 /// [`BuildInfo::extras`](crate::BuildInfo::extras) before releasing the compiler borrow.
-#[cacheable]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SerializedJsValue {
   json: Box<str>,
-  #[cacheable(with = Skip)]
   buffer: Option<Box<[u8]>>,
 }
 
