@@ -277,6 +277,10 @@ it("should keep do-while test reachable when body terminates after a conditional
 	expect(steps).toBe(2);
 });
 
+it("should keep var declarations inside with in removed code", () => {
+	expect(require("./with-dep")).toEqual(["undefined", undefined, undefined]);
+});
+
 it("should remove unreachable cases from the output", () => {
 	const content = fs.readFileSync(__filename, "utf-8");
 	expect(content).not.toMatch(/require\("\.\/non-existent-module"\)/);
