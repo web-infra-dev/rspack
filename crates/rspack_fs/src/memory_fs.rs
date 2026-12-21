@@ -1,7 +1,4 @@
-use std::{
-  io::{BufRead, Cursor, Read, Seek},
-  sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathBuf};
 use rspack_util::{
@@ -10,8 +7,7 @@ use rspack_util::{
 };
 
 use crate::{
-  Error, FileMetadata, IntermediateFileSystem, IntermediateFileSystemExtras, IoResultToFsResultExt,
-  ReadStream, ReadableFileSystem, Result, WritableFileSystem, WriteStream,
+  Error, FileMetadata, ReadableFileSystem, Result, WritableFileSystem,
   file_metadata::FilePermissions,
 };
 
@@ -98,22 +94,6 @@ impl MemoryFileSystem {
     Ok(false)
   }
 
-  fn _remove_file(&self, file: &Utf8Path) -> Result<()> {
-    if self.contains_file(file)? {
-      let mut files = self.files.lock().expect("should get lock");
-      files.remove(file);
-    }
-    Ok(())
-  }
-
-  async fn _remove_dir_all(&self, dir: &Utf8Path) -> Result<()> {
-    if self.contains_dir(dir)? {
-      let mut files = self.files.lock().expect("should get lock");
-      files.retain(|path, _| !path.starts_with(dir));
-    }
-    Ok(())
-  }
-
   fn _read_dir(&self, dir: &Utf8Path) -> Result<Vec<String>> {
     if !self.contains_dir(dir)? {
       return Err(new_error("dir not exist"));
@@ -129,67 +109,6 @@ impl MemoryFileSystem {
       }
     }
     Ok(res.into_iter().collect())
-  }
-
-  fn _rename_file(&self, from: &Utf8Path, to: &Utf8Path) -> Result<()> {
-    if !self.contains_file(from)? {
-      return Err(new_error("from file not exist"));
-    }
-    self._remove_file(to)?;
-
-    let mut files = self.files.lock().expect("should get lock");
-    let file = files.remove(from).expect("should have file");
-    files.insert(to.into(), file);
-
-    Ok(())
-  }
-
-  fn _rename_dir(&self, from: &Utf8Path, to: &Utf8Path) -> Result<()> {
-    if to.starts_with(from) {
-      return Err(new_error("cannot rename into itself"));
-    }
-    if !self.contains_dir(from)? {
-      return Err(new_error("from dir not exist"));
-    }
-    if self.metadata_sync(to).is_ok() {
-      return Err(new_error("target path already exist"));
-    }
-
-    let mut files = self.files.lock().expect("should get lock");
-    let entries = files
-      .keys()
-      .filter(|path| path.starts_with(from))
-      .cloned()
-      .collect::<Vec<_>>();
-    for path in entries {
-      let file = files.remove(&path).expect("should have file");
-      let relative = path.strip_prefix(from).expect("should strip prefix");
-      files.insert(to.join(relative), file);
-    }
-
-    Ok(())
-  }
-
-  fn _rename(&self, from: &Utf8Path, to: &Utf8Path) -> Result<()> {
-    if from == to {
-      return Ok(());
-    }
-
-    let parent = to
-      .parent()
-      .ok_or_else(|| new_error("target parent dir not exist"))?;
-    if !self.contains_dir(parent)? {
-      return Err(new_error("target parent dir not exist"));
-    }
-
-    let metadata = self.metadata_sync(from)?;
-    if metadata.is_file {
-      self._rename_file(from, to)
-    } else if metadata.is_directory {
-      self._rename_dir(from, to)
-    } else {
-      Err(new_error("unsupported source path type"))
-    }
   }
 }
 #[async_trait::async_trait]
@@ -253,11 +172,19 @@ impl WritableFileSystem for MemoryFileSystem {
   }
 
   async fn remove_file(&self, file: &Utf8Path) -> Result<()> {
-    self._remove_file(file)
+    if self.contains_file(file)? {
+      let mut files = self.files.lock().expect("should get lock");
+      files.remove(file);
+    }
+    Ok(())
   }
 
   async fn remove_dir_all(&self, dir: &Utf8Path) -> Result<()> {
-    self._remove_dir_all(dir).await
+    if self.contains_dir(dir)? {
+      let mut files = self.files.lock().expect("should get lock");
+      files.retain(|path, _| !path.starts_with(dir));
+    }
+    Ok(())
   }
 
   async fn read_dir(&self, dir: &Utf8Path) -> Result<Vec<String>> {
@@ -355,101 +282,6 @@ impl ReadableFileSystem for MemoryFileSystem {
 
   async fn permissions(&self, _path: &Utf8Path) -> Result<Option<FilePermissions>> {
     Ok(None)
-  }
-}
-
-#[async_trait::async_trait]
-impl IntermediateFileSystemExtras for MemoryFileSystem {
-  async fn rename(&self, from: &Utf8Path, to: &Utf8Path) -> Result<()> {
-    self._rename(from, to)?;
-    Ok(())
-  }
-
-  async fn create_read_stream(&self, file: &Utf8Path) -> Result<Box<dyn ReadStream>> {
-    let contents = self.read(file).await?;
-    let reader = MemoryReadStream::new(contents);
-    Ok(Box::new(reader))
-  }
-
-  async fn create_write_stream(&self, file: &Utf8Path) -> Result<Box<dyn WriteStream>> {
-    let writer = MemoryWriteStream::new(file, self.clone());
-    Ok(Box::new(writer))
-  }
-}
-
-impl IntermediateFileSystem for MemoryFileSystem {}
-
-#[derive(Debug)]
-pub struct MemoryReadStream(Cursor<Vec<u8>>);
-
-impl MemoryReadStream {
-  pub fn new(contents: Vec<u8>) -> Self {
-    Self(Cursor::new(contents))
-  }
-}
-
-#[async_trait::async_trait]
-impl ReadStream for MemoryReadStream {
-  async fn read(&mut self, length: usize) -> Result<Vec<u8>> {
-    let mut buf = vec![0u8; length];
-    self.0.read_exact(&mut buf).to_fs_result()?;
-    Ok(buf)
-  }
-
-  async fn read_until(&mut self, byte: u8) -> Result<Vec<u8>> {
-    let mut buf = vec![];
-    self.0.read_until(byte, &mut buf).to_fs_result()?;
-    if buf.last().is_some_and(|b| b == &byte) {
-      buf.pop();
-    }
-    Ok(buf)
-  }
-  async fn read_to_end(&mut self) -> Result<Vec<u8>> {
-    let mut buf = vec![];
-    self.0.read_to_end(&mut buf).to_fs_result()?;
-    Ok(buf)
-  }
-  async fn skip(&mut self, offset: usize) -> Result<()> {
-    self.0.seek_relative(offset as i64).to_fs_result()
-  }
-  async fn close(&mut self) -> Result<()> {
-    Ok(())
-  }
-}
-
-#[derive(Debug)]
-pub struct MemoryWriteStream {
-  file: Utf8PathBuf,
-  contents: Vec<u8>,
-  fs: MemoryFileSystem,
-}
-
-impl MemoryWriteStream {
-  pub fn new(file: &Utf8Path, fs: MemoryFileSystem) -> Self {
-    Self {
-      file: file.to_path_buf(),
-      contents: vec![],
-      fs,
-    }
-  }
-}
-
-#[async_trait::async_trait]
-impl WriteStream for MemoryWriteStream {
-  async fn write(&mut self, buf: &[u8]) -> Result<usize> {
-    self.contents.extend(buf);
-    Ok(buf.len())
-  }
-  async fn write_all(&mut self, buf: &[u8]) -> Result<()> {
-    self.contents = buf.to_vec();
-    Ok(())
-  }
-  async fn flush(&mut self) -> Result<()> {
-    self.fs.write(&self.file, &self.contents).await?;
-    Ok(())
-  }
-  async fn close(&mut self) -> Result<()> {
-    Ok(())
   }
 }
 

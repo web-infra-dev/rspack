@@ -519,7 +519,7 @@ impl Plugin for AssignLibraryPlugin {
 }
 
 #[plugin_hook(CompilationAdditionalChunkRuntimeRequirements for AssignLibraryPlugin)]
-async fn additional_chunk_runtime_requirements(
+fn additional_chunk_runtime_requirements(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,

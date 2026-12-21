@@ -1,3 +1,0 @@
-[toolchain]
-channel = "nightly-2026-11-13"
-components = ["llvm-tools-preview", "rustc-dev"]

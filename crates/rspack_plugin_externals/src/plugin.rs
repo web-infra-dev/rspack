@@ -11,10 +11,18 @@ use rspack_hook::{plugin, plugin_hook};
 use rspack_plugin_css::dependency::CssImportDependency;
 use rspack_plugin_javascript::dependency::{ESMImportSideEffectDependency, ImportDependency};
 
+use crate::http_externals_plugin::HttpPreset;
+
+#[derive(Debug)]
+enum Externals {
+  Items(Vec<ExternalItem>),
+  Http(HttpPreset),
+}
+
 #[plugin]
 #[derive(Debug)]
 pub struct ExternalsPlugin {
-  externals: Vec<ExternalItem>,
+  externals: Externals,
   r#type: ExternalType,
   place_in_initial: bool,
   fallback_type: ExternalType,
@@ -31,7 +39,22 @@ impl ExternalsPlugin {
     place_in_initial: bool,
     fallback_type: ExternalType,
   ) -> Self {
-    Self::new_inner(externals, r#type, place_in_initial, fallback_type)
+    Self::new_inner(
+      Externals::Items(externals),
+      r#type,
+      place_in_initial,
+      fallback_type,
+    )
+  }
+
+  pub(crate) fn http(preset: HttpPreset) -> Self {
+    let default_type = preset.default_type();
+    Self::new_inner(
+      Externals::Http(preset),
+      default_type.to_owned(),
+      false,
+      "commonjs".to_owned(),
+    )
   }
 
   fn handle_external(
@@ -204,8 +227,29 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
   let dependency = data.dependencies[0]
     .as_module_dependency()
     .expect("should be module dependency");
+  let items = match &self.externals {
+    Externals::Items(items) => items,
+    Externals::Http(preset) => {
+      let Some(external_type) = preset.external_type(
+        dependency.request(),
+        *dependency.category(),
+        data.issuer.as_deref(),
+      ) else {
+        return Ok(None);
+      };
+      return Ok(
+        self
+          .handle_external(
+            &ExternalItemValue::Bool(true),
+            Some(external_type.to_owned()),
+            dependency,
+          )?
+          .map(|m| m.boxed()),
+      );
+    }
+  };
   let context = &data.context;
-  for external_item in &self.externals {
+  for external_item in items {
     match external_item {
       ExternalItem::Object(eh) => {
         let request = dependency.request();

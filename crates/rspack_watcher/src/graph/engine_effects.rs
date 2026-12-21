@@ -1,0 +1,360 @@
+use rspack_paths::InternedPath;
+use rspack_util::time::current_time;
+
+use super::{
+  dir_node::{ChildDirState, DirNode},
+  engine::WatcherEngine,
+  messages::EngineMsg,
+  types::{ChangeKind, DirEffect, DirEvent, DirId, SubConsumer, SubId},
+};
+use crate::{
+  paths::{normalize_dir_path, os_dir_path},
+  scan::ScanMode,
+  time::probe_directory,
+};
+
+pub(super) fn is_path_missing_error(err: &std::io::Error) -> bool {
+  matches!(
+    err.kind(),
+    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+  )
+}
+
+impl WatcherEngine {
+  pub(crate) fn attach_parent_guard(&mut self, child_id: DirId, gone: bool) {
+    let Some(child_dw) = self.dirs.get(child_id) else {
+      return;
+    };
+    if child_dw.parent_guard.is_some() {
+      if gone {
+        self.spawn_check_parent_directory(child_id);
+      }
+      return;
+    }
+    let child_path = child_dw.path.clone();
+    let Some(parent_path) = DirNode::owner_path(&child_path) else {
+      return;
+    };
+    if parent_path == child_path {
+      return;
+    }
+    let guard_sub = self.watch_entry(
+      &parent_path,
+      child_path,
+      1,
+      SubConsumer::ParentGuard {
+        child_dir: child_id,
+      },
+    );
+    if let Some(child_dw) = self.dirs.get_mut(child_id) {
+      child_dw.parent_guard = Some(guard_sub);
+    } else {
+      self.close_sub(guard_sub);
+      return;
+    }
+    if gone {
+      self.spawn_check_parent_directory(child_id);
+    }
+  }
+
+  pub(crate) fn maybe_release_parent_guard(&mut self, child_id: DirId) {
+    let Some(dw) = self.dirs.get(child_id) else {
+      return;
+    };
+    let Some(guard_sub) = dw.parent_guard else {
+      return;
+    };
+    if !dw.exists || dw.os_watch.is_none() {
+      return;
+    }
+    if dw.is_symlink_dir && !self.follow_symlinks {
+      return;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    if !dw.has_any_external_sub(&self.subs) {
+      return;
+    }
+    if let Some(dw) = self.dirs.get_mut(child_id) {
+      dw.parent_guard = None;
+    }
+    self.close_sub(guard_sub);
+  }
+
+  pub(crate) fn spawn_check_parent_directory(&self, child_id: DirId) {
+    let Some(child) = self.dirs.get(child_id) else {
+      return;
+    };
+    let Some(guard_sub) = child.parent_guard else {
+      return;
+    };
+    let Some(parent_id) = self.subs.get(guard_sub).map(|s| s.dir) else {
+      return;
+    };
+    let Some(parent) = self.dirs.get(parent_id) else {
+      return;
+    };
+    if parent.scan.is_initial()
+      || (!parent.directories.contains_key(&child.path) && !parent.files.contains_key(&child.path))
+    {
+      return;
+    }
+    let child_path = child.path.clone();
+    let tx = self.engine_tx.clone();
+    tokio::spawn(async move {
+      let (is_dir, is_missing) = tokio::task::spawn_blocking(move || {
+        let os_path = os_dir_path(&child_path);
+        match std::fs::metadata(&*os_path) {
+          Ok(meta) => (meta.is_dir(), false),
+          Err(_) => (
+            false,
+            matches!(
+              std::fs::symlink_metadata(&*os_path),
+              Err(err) if is_path_missing_error(&err)
+            ),
+          ),
+        }
+      })
+      .await
+      .unwrap_or((false, false));
+      tx.send(EngineMsg::ParentChecked {
+        child_id,
+        is_dir,
+        is_missing,
+      });
+    });
+  }
+
+  pub(crate) fn enter_absent_state(&mut self, dir_id: DirId, gone: bool) {
+    if let Some(dw) = self.dirs.get_mut(dir_id) {
+      dw.exists = false;
+      dw.unreadable = !gone;
+      if let Some(os_id) = dw.os_watch.take() {
+        self.event_source.release(os_id);
+      }
+    }
+    self.attach_parent_guard(dir_id, gone);
+  }
+
+  pub(crate) fn recover_unreadable_under(&mut self, changed_dir: &InternedPath) {
+    if !self.dirs.values().any(|dw| dw.unreadable) {
+      return;
+    }
+    let norm = normalize_dir_path(changed_dir);
+    let candidates: Vec<DirId> = self
+      .dirs
+      .iter()
+      .filter(|(_, dw)| {
+        dw.unreadable && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path()))
+      })
+      .map(|(id, _)| id)
+      .collect();
+    for dir_id in candidates {
+      let Some((path, has_os_watch)) = self
+        .dirs
+        .get(dir_id)
+        .map(|dw| (dw.path.clone(), dw.os_watch.is_some()))
+      else {
+        continue;
+      };
+      let os_path = os_dir_path(&path);
+      let (is_dir, _, _) = probe_directory(os_path.as_ref());
+      if !is_dir || std::fs::read_dir(os_path.as_ref()).is_err() {
+        continue;
+      }
+      if !has_os_watch {
+        let os_id = self.event_source.acquire(dir_id, path);
+        if let Some(dw) = self.dirs.get_mut(dir_id) {
+          dw.os_watch = Some(os_id);
+        }
+      }
+      self.schedule_scan(dir_id, ScanMode::Incremental);
+    }
+  }
+
+  pub(crate) fn recover_directory(&mut self, dir_id: DirId, mtime: u64) {
+    let Some((exists, path)) = self.dirs.get(dir_id).map(|dw| (dw.exists, dw.path.clone())) else {
+      return;
+    };
+    if exists {
+      return;
+    }
+    let os_path = os_dir_path(&path);
+    let (is_dir, is_symlink, _) = probe_directory(os_path.as_ref());
+    if !is_dir {
+      return;
+    }
+    match std::fs::read_dir(os_path.as_ref()) {
+      Ok(_) => {}
+      Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+        if let Some(dw) = self.dirs.get_mut(dir_id) {
+          dw.unreadable = true;
+        }
+        self.dispatch_queue.push_back(DirEvent::DirChanged {
+          dir: dir_id,
+          item: path,
+          safe_time: mtime.max(current_time()),
+          initial: false,
+          kind: ChangeKind::AddDir,
+        });
+        return;
+      }
+      Err(_) => return,
+    }
+    let Some(dw) = self.dirs.get_mut(dir_id) else {
+      return;
+    };
+    dw.exists = true;
+    dw.unreadable = false;
+    dw.is_symlink_dir = is_symlink;
+    dw.removal_reported = false;
+    if dw.os_watch.is_none() {
+      let os_id = self.event_source.acquire(dir_id, path.clone());
+      dw.os_watch = Some(os_id);
+    }
+    self.maybe_release_parent_guard(dir_id);
+    self.schedule_scan(dir_id, ScanMode::Incremental);
+    self.dispatch_queue.push_back(DirEvent::DirChanged {
+      dir: dir_id,
+      item: path,
+      safe_time: mtime.max(current_time()),
+      initial: false,
+      kind: ChangeKind::AddDir,
+    });
+  }
+
+  pub(crate) fn apply_effects(&mut self, effects: Vec<DirEffect>) {
+    let mut close_stack = Vec::new();
+    self.collect_effects_into_stack(effects, &mut close_stack);
+    while let Some(sub_id) = close_stack.pop() {
+      self.close_sub(sub_id);
+    }
+  }
+
+  pub(crate) fn collect_effects_into_stack(
+    &mut self,
+    effects: Vec<DirEffect>,
+    close_stack: &mut Vec<SubId>,
+  ) {
+    for effect in effects {
+      match effect {
+        DirEffect::ScheduleScan { dir, mode } => self.schedule_scan(dir, mode),
+        DirEffect::AttachNestedChild {
+          parent,
+          entry_path,
+          target_dir,
+          real_path,
+          appeared,
+        } => {
+          self.attach_nested_child(parent, entry_path, target_dir, real_path, appeared);
+        }
+        DirEffect::CloseSub(sub) => close_stack.push(sub),
+        DirEffect::EnterAbsentState { dir, gone } => self.enter_absent_state(dir, gone),
+        DirEffect::RecoverDirectory { dir, mtime } => self.recover_directory(dir, mtime),
+        DirEffect::SweepMissingAncestors { start } => self.sweep_missing_ancestors(&start),
+        // Symlink file targets and symlink scopes land in Milestone 2 (PR 6 / PR 7).
+        DirEffect::UpdateSymlinkFileTarget { .. }
+        | DirEffect::ReleaseSymlinkScopeTarget { .. }
+        | DirEffect::ForgetWaitingSymlink { .. } => {}
+      }
+    }
+  }
+
+  pub(crate) fn sweep_missing_ancestors(&mut self, start: &InternedPath) {
+    let mut top_missing = start.clone();
+    for ancestor_path in start.as_path().ancestors().skip(1) {
+      if ancestor_path.parent().is_none() {
+        break;
+      }
+      let ancestor = normalize_dir_path(&InternedPath::from(ancestor_path));
+      let ancestor_missing = match std::fs::metadata(os_dir_path(&ancestor).as_ref()) {
+        Ok(meta) => !meta.is_dir(),
+        Err(err) => is_path_missing_error(&err),
+      };
+      if !ancestor_missing {
+        break;
+      }
+      top_missing = ancestor;
+    }
+
+    self.sweep_existing_subtree(&top_missing, true);
+  }
+
+  pub(crate) fn sweep_existing_subtree(&mut self, root: &InternedPath, gone: bool) {
+    let mut targets: Vec<(usize, DirId)> = self
+      .dirs
+      .iter()
+      .filter(|(_, dw)| {
+        dw.exists && (dw.path == *root || dw.path.as_path().starts_with(root.as_path()))
+      })
+      .map(|(id, dw)| (dw.path.as_str().len(), id))
+      .collect();
+    targets.sort_by_key(|a| std::cmp::Reverse(a.0));
+
+    let mut close_stack = Vec::new();
+    for (_, dir_id) in targets {
+      let mut events = Vec::new();
+      let mut effects = Vec::new();
+      if let Some(dw) = self.dirs.get_mut(dir_id)
+        && dw.exists
+      {
+        dw.on_directory_removed(gone, &mut events, &mut effects);
+      }
+      self.dispatch_queue.extend(events);
+      self.collect_effects_into_stack(effects, &mut close_stack);
+    }
+    while let Some(sub_id) = close_stack.pop() {
+      self.close_sub(sub_id);
+    }
+  }
+
+  pub(crate) fn attach_nested_child(
+    &mut self,
+    parent: DirId,
+    entry_path: InternedPath,
+    target_dir: InternedPath,
+    real_path: Option<InternedPath>,
+    appeared: bool,
+  ) {
+    // Directory symlink following lands in Milestone 2 (PR 7).
+    if real_path.is_some() {
+      return;
+    }
+    let Some(parent_dw) = self.dirs.get(parent) else {
+      return;
+    };
+    if !parent_dw.descends() || !parent_dw.directories.contains_key(&entry_path) {
+      return;
+    }
+    let parent_depth = u32::try_from(parent_dw.watch_depth.saturating_sub(1)).unwrap_or(0);
+    let child_attach_start = parent_dw.min_dir_start_time(&self.subs).unwrap_or(1).max(1);
+
+    let child_sub = self.watch_dir_with_chain(
+      &target_dir,
+      child_attach_start,
+      parent_depth,
+      SubConsumer::NestedChild {
+        parent_dir: parent,
+        entry_path: entry_path.clone(),
+        appeared,
+      },
+      false,
+      None,
+    );
+
+    let child_dir = self.subs[child_sub].dir;
+    if let Some(parent_dw) = self.dirs.get_mut(parent) {
+      parent_dw.directories.insert(
+        entry_path,
+        ChildDirState::Nested {
+          sub: child_sub,
+          followed_real_path: None,
+        },
+      );
+    }
+    if self.dirs.get(child_dir).is_some_and(|d| !d.exists)
+      && probe_directory(os_dir_path(&target_dir).as_ref()).0
+    {
+      self.recover_directory(child_dir, current_time());
+    }
+  }
+}

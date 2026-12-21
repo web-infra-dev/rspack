@@ -9,7 +9,11 @@
  */
 import type { Compiler, EntryDescriptionNormalized, EntryNormalized } from '..';
 import type { EntryOptions } from '../builtin-plugin';
-import { DynamicEntryPlugin, EntryPlugin } from '../builtin-plugin';
+import {
+  DynamicEntryPlugin,
+  EnableWasmLoadingPlugin,
+  EntryPlugin,
+} from '../builtin-plugin';
 
 export class EntryOptionPlugin {
   /**
@@ -65,7 +69,7 @@ export class EntryOptionPlugin {
    * @returns options for the entry
    */
   static entryDescriptionToOptions(
-    _compiler: Compiler,
+    compiler: Compiler,
     name: string,
     desc: EntryDescriptionNormalized,
   ): EntryOptions {
@@ -79,17 +83,16 @@ export class EntryOptionPlugin {
       publicPath: desc.publicPath,
       chunkLoading: desc.chunkLoading,
       asyncChunks: desc.asyncChunks,
-      // wasmLoading: desc.wasmLoading,
+      wasmLoading: desc.wasmLoading,
       library: desc.library,
     };
     // if (desc.chunkLoading) {
     // 	const EnableChunkLoadingPlugin = require("./javascript/EnableChunkLoadingPlugin");
     // 	EnableChunkLoadingPlugin.checkEnabled(compiler, desc.chunkLoading);
     // }
-    // if (desc.wasmLoading) {
-    // 	const EnableWasmLoadingPlugin = require("./wasm/EnableWasmLoadingPlugin");
-    // 	EnableWasmLoadingPlugin.checkEnabled(compiler, desc.wasmLoading);
-    // }
+    if (desc.wasmLoading) {
+      EnableWasmLoadingPlugin.checkEnabled(compiler, desc.wasmLoading);
+    }
     // if (desc.library) {
     // 	const EnableLibraryPlugin = require("./library/EnableLibraryPlugin");
     // 	EnableLibraryPlugin.checkEnabled(compiler, desc.library.type);

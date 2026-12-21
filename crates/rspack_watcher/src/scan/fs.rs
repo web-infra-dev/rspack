@@ -6,7 +6,7 @@ use crate::{link_resolver::FileLink, paths::os_dir_path, time::metadata_mtime};
 
 pub(super) const EBUSY_MAX_RETRIES: u32 = 5;
 
-pub(super) enum ScannedEntryKind {
+pub(crate) enum ScannedEntryKind {
   File {
     mtime: SystemTime,
   },
@@ -16,7 +16,7 @@ pub(super) enum ScannedEntryKind {
   },
 }
 
-pub(super) struct ScannedEntry {
+pub(crate) struct ScannedEntry {
   pub(super) is_symlink: bool,
   pub(super) link_target: Option<FileLink>,
   pub(super) path: InternedPath,
@@ -24,7 +24,9 @@ pub(super) struct ScannedEntry {
 }
 
 pub(super) enum DirPathsResult {
-  Unreadable,
+  Unreadable {
+    gone: bool,
+  },
   Paths {
     real_dir: Option<PathBuf>,
     dir_mtime: Option<SystemTime>,
@@ -47,13 +49,13 @@ pub(super) fn is_retryable_ebusy(err: &std::io::Error) -> bool {
   false
 }
 
-pub(crate) enum ContextLink {
+pub(super) enum ContextLink {
   File(FileLink),
   Directory(std::fs::Metadata),
 }
 
 /// A failed realpath leaves only the link itself in the context snapshot.
-pub(crate) fn resolve_context_link(
+pub(super) fn resolve_context_link(
   os_path: &Path,
   path: &InternedPath,
   real_dir: &Path,
@@ -137,6 +139,14 @@ fn stat_scanned_entry(
   })
 }
 
+fn is_gone_error(err: &std::io::Error, dir_os: &Path) -> bool {
+  match err.kind() {
+    ErrorKind::NotFound | ErrorKind::NotADirectory => true,
+    ErrorKind::PermissionDenied => false,
+    _ => !dir_os.is_dir(),
+  }
+}
+
 pub(super) fn read_single_directory_paths(
   dir: &InternedPath,
   follow_symlinks: bool,
@@ -166,7 +176,11 @@ pub(super) fn read_single_directory_paths(
         Some(real)
       }
       Err(err) if is_retryable_ebusy(&err) => return Err(err),
-      Err(_) => return Ok(DirPathsResult::Unreadable),
+      Err(err) => {
+        return Ok(DirPathsResult::Unreadable {
+          gone: is_gone_error(&err, &dir_os),
+        });
+      }
     }
   } else {
     None
@@ -175,7 +189,11 @@ pub(super) fn read_single_directory_paths(
   let read_dir = match std::fs::read_dir(&*dir_os) {
     Ok(rd) => rd,
     Err(err) if is_retryable_ebusy(&err) => return Err(err),
-    Err(_) => return Ok(DirPathsResult::Unreadable),
+    Err(err) => {
+      return Ok(DirPathsResult::Unreadable {
+        gone: is_gone_error(&err, &dir_os),
+      });
+    }
   };
 
   let paths = read_dir

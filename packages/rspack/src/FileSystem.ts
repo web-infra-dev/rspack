@@ -3,15 +3,12 @@ import type { NodeFsStats, ThreadsafeNodeFS } from '@rspack/binding';
 
 import {
   type InputFileSystem,
-  type IntermediateFileSystem,
   type IStats,
   mkdirp,
   type OutputFileSystem,
   rmrf,
 } from './util/fs';
 import { memoizeFn } from './util/memoize';
-
-const BUFFER_SIZE = 1000;
 
 const ASYNC_NOOP = async () => {};
 
@@ -28,14 +25,6 @@ const NOOP_FILESYSTEM: ThreadsafeNodeFS = {
   readlink: ASYNC_NOOP,
   chmod: ASYNC_NOOP,
   realpath: ASYNC_NOOP,
-  open: ASYNC_NOOP,
-  rename: ASYNC_NOOP,
-  close: ASYNC_NOOP,
-  write: ASYNC_NOOP,
-  writeAll: ASYNC_NOOP,
-  read: ASYNC_NOOP,
-  readUntil: ASYNC_NOOP,
-  readToEnd: ASYNC_NOOP,
 };
 
 function __to_binding_stat(stat: IStats): NodeFsStats {
@@ -72,26 +61,6 @@ class ThreadsafeInputNodeFS implements ThreadsafeNodeFS {
   readlink!: (name: string) => Promise<string | void>;
   chmod?: (name: string, mode: number) => Promise<void>;
   realpath!: (name: string) => Promise<string | void>;
-  open!: (name: string, flags: string) => Promise<number | void>;
-  rename!: (from: string, to: string) => Promise<void>;
-  close!: (fd: number) => Promise<void>;
-  write!: (
-    fd: number,
-    content: Buffer,
-    position: number,
-  ) => Promise<number | void>;
-  writeAll!: (fd: number, content: Buffer) => Promise<number | void>;
-  read!: (
-    fd: number,
-    length: number,
-    position: number,
-  ) => Promise<Buffer | void>;
-  readUntil!: (
-    fd: number,
-    code: number,
-    position: number,
-  ) => Promise<Buffer | void>;
-  readToEnd!: (fd: number, position: number) => Promise<Buffer | void>;
 
   constructor(fs?: InputFileSystem) {
     Object.assign(this, NOOP_FILESYSTEM);
@@ -174,26 +143,6 @@ class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
   chmod?: (name: string, mode: number) => Promise<void>;
   utimes?: (name: string, atimeMs: number, mtimeMs: number) => Promise<void>;
   realpath!: (name: string) => Promise<string | void>;
-  open!: (name: string, flags: string) => Promise<number | void>;
-  rename!: (from: string, to: string) => Promise<void>;
-  close!: (fd: number) => Promise<void>;
-  write!: (
-    fd: number,
-    content: Buffer,
-    position: number,
-  ) => Promise<number | void>;
-  writeAll!: (fd: number, content: Buffer) => Promise<number | void>;
-  read!: (
-    fd: number,
-    length: number,
-    position: number,
-  ) => Promise<Buffer | void>;
-  readUntil!: (
-    fd: number,
-    code: number,
-    position: number,
-  ) => Promise<Buffer | void>;
-  readToEnd!: (fd: number, position: number) => Promise<Buffer | void>;
 
   constructor(fs?: OutputFileSystem) {
     Object.assign(this, NOOP_FILESYSTEM);
@@ -243,94 +192,4 @@ class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
   }
 }
 
-class ThreadsafeIntermediateNodeFS extends ThreadsafeOutputNodeFS {
-  constructor(fs?: IntermediateFileSystem) {
-    super(fs);
-    if (!fs) {
-      return;
-    }
-    this.open = memoizeFn(() => util.promisify(fs.open.bind(fs)));
-    this.rename = memoizeFn(() => util.promisify(fs.rename.bind(fs)));
-    this.close = memoizeFn(() => util.promisify(fs.close.bind(fs)));
-    this.write = memoizeFn(() => {
-      const writeFn = util.promisify(fs.write.bind(fs));
-      return async (fd: number, content: Buffer, position: number) => {
-        return writeFn(fd, content, {
-          position,
-        });
-      };
-    });
-    this.writeAll = memoizeFn(() => {
-      const writeFn = util.promisify(fs.writeFile.bind(fs));
-      return async (fd: number, content: Buffer) => {
-        return writeFn(fd, content);
-      };
-    });
-    this.read = memoizeFn(() => {
-      const readFn = fs.read.bind(fs);
-      return (fd: number, length: number, position: number) => {
-        return new Promise((resolve, reject) => {
-          readFn(
-            fd,
-            {
-              position,
-              length,
-            },
-            (err, _bytesRead, buffer) => {
-              if (err) {
-                reject(err);
-              } else {
-                resolve(buffer);
-              }
-            },
-          );
-        });
-      };
-    });
-    this.readUntil = memoizeFn(() => {
-      return async (fd: number, delim: number, position: number) => {
-        const res: Buffer[] = [];
-        let current_position = position;
-        while (true) {
-          const buffer = await this.read(fd, BUFFER_SIZE, current_position);
-          if (!buffer || buffer.length === 0) {
-            break;
-          }
-          const pos = buffer.indexOf(delim);
-          if (pos >= 0) {
-            res.push(buffer.slice(0, pos));
-            break;
-          }
-          res.push(buffer);
-          current_position += buffer.length;
-        }
-        return Buffer.concat(res);
-      };
-    });
-    this.readToEnd = memoizeFn(() => {
-      return async (fd: number, position: number) => {
-        const res: Buffer[] = [];
-        let current_position = position;
-        while (true) {
-          const buffer = await this.read(fd, BUFFER_SIZE, current_position);
-          if (!buffer || buffer.length === 0) {
-            break;
-          }
-          res.push(buffer);
-          current_position += buffer.length;
-        }
-        return Buffer.concat(res);
-      };
-    });
-  }
-
-  static __to_binding(fs?: IntermediateFileSystem) {
-    return new this(fs);
-  }
-}
-
-export {
-  ThreadsafeInputNodeFS,
-  ThreadsafeIntermediateNodeFS,
-  ThreadsafeOutputNodeFS,
-};
+export { ThreadsafeInputNodeFS, ThreadsafeOutputNodeFS };

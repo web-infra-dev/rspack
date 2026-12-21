@@ -17,7 +17,7 @@ pub trait LoaderRunnerPlugin: Send + Sync {
     "unknown"
   }
 
-  async fn before_all(&self, _context: &mut LoaderContext<Self::Context>) -> Result<()> {
+  fn before_all(&self, _context: &mut LoaderContext<Self::Context>) -> Result<()> {
     Ok(())
   }
 

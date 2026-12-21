@@ -11,7 +11,7 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{As, Skip},
 };
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_error::{Diagnosable, Diagnostic, Result, error};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
@@ -21,6 +21,7 @@ use rspack_sources::{
   BoxSource, CachedSource, OriginalSource, RawBufferSource, RawStringSource, SourceExt, SourceMap,
   SourceMapSource, WithoutOriginalOptions,
 };
+use rspack_util::concat_string;
 use serde_json::json;
 use tracing::{Instrument, info_span};
 
@@ -75,7 +76,7 @@ impl ModuleIssuer {
 }
 
 define_hook!(NormalModuleReadResource: SeriesBail(resource_data: &ResourceData, fs: &Arc<dyn ReadableFileSystem>) -> Content,tracing=false);
-define_hook!(NormalModuleLoader: Series(loader_context: &mut LoaderContext<RunnerContext>),tracing=false);
+define_hook!(NormalModuleLoader: Sync(loader_context: &mut LoaderContext<RunnerContext>),tracing=false);
 define_hook!(NormalModuleLoaderStartYielding: Series(loader_context: &mut LoaderContext<RunnerContext>),tracing=false);
 define_hook!(NormalModuleBeforeLoaders: Series(module: &mut NormalModule),tracing=false);
 
@@ -144,25 +145,30 @@ impl NormalModule {
     phase: ImportPhase,
   ) -> Cow<'request, str> {
     if matches!(module_type, ModuleType::WasmAsync) {
-      let mut id = format!("{module_type}|{request}|{}", phase.as_str());
-      if let Some(layer) = layer {
-        id.push('|');
-        id.push_str(layer);
-      }
-      id.into()
+      let separator = if layer.is_some() { "|" } else { "" };
+      concat_string!(
+        module_type.as_str(),
+        "|",
+        request,
+        "|",
+        phase.as_str(),
+        separator,
+        layer.map_or("", String::as_str)
+      )
+      .into()
     } else if let Some(layer) = layer {
-      format!("{module_type}|{request}|{layer}").into()
+      concat_string!(module_type.as_str(), "|", request, "|", layer).into()
     } else if *module_type == ModuleType::JsAuto {
       request.into()
     } else {
-      format!("{module_type}|{request}").into()
+      concat_string!(module_type.as_str(), "|", request).into()
     }
   }
 
   #[allow(clippy::too_many_arguments)]
-  pub fn new<'a>(
-    request: impl Into<Cow<'a, str>>,
-    user_request: impl Into<Cow<'a, str>>,
+  pub fn new(
+    request: &str,
+    user_request: &str,
     raw_request: String,
     module_type: impl Into<ModuleType>,
     layer: Option<ModuleLayer>,
@@ -176,15 +182,12 @@ impl NormalModule {
     extract_source_map: Option<bool>,
     import_phase: ImportPhase,
   ) -> Self {
-    let request = request.into();
-    let user_request = user_request.into();
     let module_type = module_type.into();
     let id = ModuleIdentifier::from(
-      Self::create_id(&module_type, layer.as_ref(), &request, import_phase).as_ref(),
+      Self::create_id(&module_type, layer.as_ref(), request, import_phase).as_ref(),
     );
-    let request = (request != id.as_str()).then(|| request.into_owned().into_boxed_str());
-    let user_request = (user_request != resource_data.resource())
-      .then(|| user_request.into_owned().into_boxed_str());
+    let request = (request != id.as_str()).then(|| request.into());
+    let user_request = (user_request != resource_data.resource()).then(|| user_request.into());
     let mut build_result = ModuleBuildResultState::default();
     build_result.get_mut().build_info_mut().import_phase = import_phase;
     Self {
@@ -770,7 +773,7 @@ impl Module for NormalModule {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     side_effects_state_artifact: &SideEffectsStateArtifact,
-    module_chain: &mut IdentifierSet,
+    module_chain: &mut SsoHashSet<ModuleIdentifier>,
     connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     module_graph_cache.cached_get_side_effects_connection_state(self.id(), || {
@@ -783,11 +786,9 @@ impl Module for NormalModule {
       }
 
       if module_analyzed_side_effect_free(self, side_effects_state_artifact) == Some(true) {
-        // use module chain instead of is_evaluating_side_effects to mut module graph
-        if module_chain.contains(&self.identifier()) {
+        if !module_chain.insert(self.id) {
           return ConnectionState::CircularConnection;
         }
-        module_chain.insert(self.identifier());
         let mut current = ConnectionState::Active(false);
         for dependency in self.get_dependencies() {
           let state = dependency.get_module_evaluation_side_effects_state(
@@ -798,15 +799,18 @@ impl Module for NormalModule {
             connection_state_cache,
           );
           if matches!(state, ConnectionState::Active(true)) {
-            // TODO add optimization bailout
-            module_chain.remove(&self.identifier());
-            connection_state_cache.insert(self.id, ConnectionState::Active(true));
-            return ConnectionState::Active(true);
-          } else if !matches!(state, ConnectionState::CircularConnection) {
+            current = state;
+            break;
+          }
+          if !matches!(state, ConnectionState::CircularConnection) {
             current = current + state;
           }
         }
-        module_chain.remove(&self.identifier());
+        // Each pending module will cache its result as this path unwinds.
+        if connection_state_cache.is_empty() {
+          connection_state_cache.reserve(module_chain.len());
+        }
+        module_chain.remove(&self.id);
         connection_state_cache.insert(self.id, current);
         return current;
       }

@@ -4,15 +4,15 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsPreset, AsVec},
 };
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, ConnectionState, Dependency, DependencyCategory,
   DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportNameOrSpec, ExportSpec, ExportsInfoArtifact,
   ExportsOfExportsSpec, ExportsSpec, InitFragmentExt, InitFragmentKey, InitFragmentStage, Module,
-  ModuleCodeTemplate, ModuleGraph, ModuleGraphCacheArtifact, NormalInitFragment, RuntimeGlobals,
-  RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedName,
-  property_access,
+  ModuleCodeTemplate, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, NormalInitFragment,
+  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource,
+  UsedName, property_access,
 };
 use rspack_hash::RspackHasher;
 use rspack_util::json_stringify_str;
@@ -172,7 +172,7 @@ impl Dependency for CommonJsExportsDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     ConnectionState::Active(false)
@@ -242,7 +242,7 @@ impl DependencyTemplate for CommonJsExportsDependencyTemplate {
       .exports_info_artifact
       .get_exports_info_data(&module.identifier());
     let used = if is_worker_entry {
-      Some(UsedName::Normal(dep.names.clone()))
+      Some(UsedName::Normal(dep.names.as_slice().into()))
     } else {
       exports_info.get_used_name(&compilation.exports_info_artifact, *runtime, &dep.names)
     };

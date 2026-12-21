@@ -2,7 +2,10 @@ use std::{
   ffi::c_void,
   hash::Hash,
   marker::PhantomData,
-  sync::{Arc, RwLock},
+  sync::{
+    Arc, RwLock,
+    atomic::{AtomicU64, Ordering},
+  },
 };
 
 use async_trait::async_trait;
@@ -288,18 +291,11 @@ impl RegisterJsTapsInner {
     }
   }
 
-  #[inline(never)]
-  async fn call_register_if_needed(
-    &self,
-    kind: RegisterJsTapKind,
-    tap_stages: &[i32],
-  ) -> rspack_error::Result<RegisterFunctionOutput> {
-    if let Some(non_skippable_registers) = &self.non_skippable_registers
-      && !non_skippable_registers.is_non_skippable(&kind)
-    {
-      return Ok(Vec::new());
-    }
-    self.call_register(tap_stages).await
+  fn is_enabled(&self, bit: u64) -> bool {
+    self
+      .non_skippable_registers
+      .as_ref()
+      .is_none_or(|registers| registers.is_non_skippable(bit))
   }
 
   pub async fn call_register(
@@ -435,14 +431,16 @@ macro_rules! define_register {
   (@INTERCEPTOR $name:ident, $tap_name:ident, $tap_hook:ty, $cache:literal, $kind:expr) => {
     #[async_trait]
     impl Interceptor<$tap_hook> for $name {
+      fn is_enabled(&self) -> bool {
+        // Evaluate at compile time so a hook that exceeds the bitmap fails to build.
+        self.inner.is_enabled(const { $kind.bit() })
+      }
+
       async fn call(
         &self,
         hook: &$tap_hook,
       ) -> rspack_error::Result<Vec<<$tap_hook as Hook>::Tap>> {
-        let js_taps = self
-          .inner
-          .call_register_if_needed($kind, hook.tap_stages())
-          .await?;
+        let js_taps = self.inner.call_register(hook.tap_stages()).await?;
         let mut taps = Vec::with_capacity(js_taps.len());
         for tap in js_taps {
           taps.push(Box::new($tap_name::new(tap)) as <$tap_hook as Hook>::Tap);
@@ -512,17 +510,28 @@ pub enum RegisterJsTapKind {
   RsdoctorPluginAssets,
 }
 
+impl RegisterJsTapKind {
+  const fn bit(self) -> u64 {
+    let index = self as u32;
+    assert!(
+      index < u64::BITS,
+      "RegisterJsTapKind exceeds the 64-bit bitmap"
+    );
+    1u64 << index
+  }
+}
+
 #[derive(Default, Clone)]
-pub struct NonSkippableRegisters(Arc<RwLock<Vec<RegisterJsTapKind>>>);
+pub struct NonSkippableRegisters(Arc<AtomicU64>);
 
 impl NonSkippableRegisters {
   pub fn set_non_skippable_registers(&self, kinds: Vec<RegisterJsTapKind>) {
-    let mut ks = self.0.write().expect("failed to write lock");
-    *ks = kinds;
+    let bits = kinds.into_iter().fold(0, |bits, kind| bits | kind.bit());
+    self.0.store(bits, Ordering::Release);
   }
 
-  pub fn is_non_skippable(&self, kind: &RegisterJsTapKind) -> bool {
-    self.0.read().expect("should lock").contains(kind)
+  fn is_non_skippable(&self, bit: u64) -> bool {
+    self.0.load(Ordering::Acquire) & bit != 0
   }
 }
 

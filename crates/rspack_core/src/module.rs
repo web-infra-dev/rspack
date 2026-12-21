@@ -11,7 +11,7 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Skip, Unsupported},
 };
-use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
+use rspack_collections::{Identifier, IdentifierMap, SsoHashSet};
 use rspack_error::{Diagnosable, Diagnostic, Result};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher, write_u64_hex};
@@ -413,7 +413,7 @@ pub fn css_module_render_conditions_identifier<'a>(
 
 pub fn push_css_module_identifier_part(identifier: &mut String, value: &str) {
   identifier.push('|');
-  identifier.push_str(&value.len().to_string());
+  identifier.push_str(rspack_util::itoa::Buffer::new().format(value.len()));
   identifier.push(':');
   identifier.push_str(value);
 }
@@ -483,7 +483,7 @@ pub struct BuildInfo {
   /// Snapshot used by `need_build` when validating a cached module.
   #[cacheable(with=AsInner)]
   pub snapshot: once_cell::sync::OnceCell<Snapshot>,
-  pub value_dependencies: HashMap<String, String>,
+  pub value_dependencies: HashMap<Box<str>, Box<str>>,
   #[cacheable(with=AsVec<AsPreset>)]
   pub esm_named_exports: HashSet<Atom>,
   #[cacheable(with=AsVec<AsPreset>)]
@@ -1111,7 +1111,7 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     ConnectionState::Active(true)
@@ -1206,13 +1206,9 @@ fn get_exports_type_impl(
           if matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
             handle_default(default_object)
           } else {
-            let Some(GetTargetResult::Target(target)) = get_target(
-              export_info,
-              mg,
-              exports_info_artifact,
-              &|_| true,
-              &mut Default::default(),
-            ) else {
+            let Some(GetTargetResult::Target(target)) =
+              get_target(export_info, mg, exports_info_artifact, &|_| true)
+            else {
               return ExportsType::Dynamic;
             };
             if target

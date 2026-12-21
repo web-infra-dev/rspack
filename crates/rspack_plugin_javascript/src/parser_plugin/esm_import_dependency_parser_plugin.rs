@@ -39,6 +39,19 @@ pub struct ESMImportDependencyParserPlugin;
 
 pub const ESM_SPECIFIER_TAG: &str = "_identifier__esm_specifier_tag__";
 
+// The dependency boxes these IDs. SmallVec::into_vec gives short inline
+// paths spare capacity that would immediately be shrunk again.
+fn into_import_ids(ids: AtomMembers) -> Vec<Atom> {
+  if ids.spilled() {
+    return ids.into_vec();
+  }
+  let mut result = Vec::with_capacity(ids.len());
+  for id in ids {
+    result.push(id);
+  }
+  result
+}
+
 fn is_esm_specifier_reference(
   parser: &mut JavascriptParser,
   for_name: &str,
@@ -87,7 +100,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     &self,
     parser: &mut JavascriptParser<'p>,
     import_decl: ImportDeclaration,
-    source: &str,
+    source: &Atom,
   ) -> Option<bool> {
     let ast = parser.ast.ast;
     parser.last_esm_import_order += 1;
@@ -98,7 +111,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let resource_identifier =
       create_resource_identifier_for_esm_dependency(source, phase, attributes.as_ref());
     let dependency = ESMImportSideEffectDependency::new(
-      source.into(),
+      source.clone(),
       parser.last_esm_import_order,
       import_span.into(),
       DependencyType::EsmImport,
@@ -244,7 +257,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       !parser.is_asi_position(expr_span.real_lo()),
       !parser.needs_space_before(range.start),
       range,
-      ids.into_vec(),
+      into_import_ids(ids),
       parser.in_tagged_template_tag,
       direct_import,
       namespace_import,
@@ -347,7 +360,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       !parser.is_asi_position(span.real_lo()),
       !parser.needs_space_before(range.start),
       range,
-      settings.ids.into_vec(),
+      into_import_ids(settings.ids),
       parser.in_tagged_template_tag,
       true,
       settings.namespace_import && referenced_properties_in_destructuring.is_some(),
@@ -431,7 +444,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       !parser.is_asi_position(call_expr.span(ast).real_lo()),
       !parser.needs_space_before(range.start),
       range,
-      ids.into_vec(),
+      into_import_ids(ids),
       true,
       direct_import,
       ns_access,
@@ -512,7 +525,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       !parser.is_asi_position(member_expr.span(ast).real_lo()),
       !parser.needs_space_before(range.start),
       range,
-      ids.into_vec(),
+      into_import_ids(ids),
       false,
       false, // x.xx()
       ns_access,

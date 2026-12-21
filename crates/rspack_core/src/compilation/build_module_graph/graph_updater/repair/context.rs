@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use rspack_collections::IdentifierMap;
-use rspack_fs::{IntermediateFileSystem, ReadableFileSystem, WritableFileSystem};
+use rspack_fs::{ReadableFileSystem, WritableFileSystem};
 use rspack_tasks::CURRENT_COMPILER_CONTEXT;
 use rustc_hash::FxHashMap as HashMap;
 
-use super::BuildModuleGraphArtifact;
+use super::{BuildModuleGraphArtifact, factorize::ModuleBuildRegistry};
 use crate::{
   BuildContext, BuildMeta, Compilation, CompilationId, CompilerId, CompilerOptions,
   CompilerPlatform, DependencyTemplate, DependencyTemplateType, DependencyType,
@@ -17,9 +17,10 @@ use crate::{
 
 #[derive(Debug)]
 pub struct TaskContext {
+  pub(crate) module_build_registry: Option<Arc<ModuleBuildRegistry>>,
   pub build_context: Arc<BuildContext>,
   pub buildtime_plugin_driver: SharedPluginDriver,
-  pub intermediate_fs: Arc<dyn IntermediateFileSystem>,
+  pub intermediate_fs: Arc<dyn WritableFileSystem>,
   pub output_fs: Arc<dyn WritableFileSystem>,
   pub platform: Arc<CompilerPlatform>,
   pub loader_resolver_factory: Arc<ResolverFactory>,
@@ -58,6 +59,7 @@ impl TaskContext {
     module_executor: Option<ModuleExecutorHandle>,
   ) -> Self {
     Self {
+      module_build_registry: None,
       build_context: Arc::new(BuildContext {
         compiler_id: compilation.compiler_id(),
         compilation_id: compilation.id(),

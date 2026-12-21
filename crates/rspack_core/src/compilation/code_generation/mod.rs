@@ -2,8 +2,8 @@ use async_trait::async_trait;
 
 use super::*;
 use crate::{
-  CacheValue, ConcatenatedModule, Etag, ModuleCodeGenerationContext, MultiItemCache,
-  cache::namespace, compilation::pass::PassExt, get_runtime_key, logger::Logger,
+  CacheValue, CodeGenerationJob, ConcatenatedModule, Etag, ModuleCodeGenerationContext,
+  MultiItemCache, cache::namespace, compilation::pass::PassExt, get_runtime_key, logger::Logger,
 };
 
 pub struct CodeGenerationPass;
@@ -103,15 +103,6 @@ pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierS
   code_generation_modules(compilation, has_codegen_dependencies_modules).await
 }
 
-struct PendingCodeGenerationJob<'a> {
-  module: ModuleIdentifier,
-  hash: RspackHashDigest,
-  runtime: &'a RuntimeSpec,
-  runtimes: Vec<RuntimeSpec>,
-  // Most jobs have no scope. Keep it out of the queue's inline storage.
-  scope: Option<Box<ConcatenationScope>>,
-}
-
 async fn code_generation_modules(
   compilation: &mut Compilation,
   modules: IdentifierSet,
@@ -138,7 +129,7 @@ async fn code_generation_modules(
     };
     let first_hash = ChunkGraph::get_module_hash(compilation, module, first_runtime)
       .expect("should have cgm.hash in code generation");
-    let first_job = PendingCodeGenerationJob {
+    let first_job = CodeGenerationJob {
       module,
       hash: first_hash.clone(),
       runtime: first_runtime,
@@ -176,7 +167,7 @@ async fn code_generation_modules(
       } else {
         map.insert(
           hash.clone(),
-          PendingCodeGenerationJob {
+          CodeGenerationJob {
             module,
             hash: hash.clone(),
             runtime,
@@ -247,8 +238,9 @@ async fn code_generation_modules(
         let codegen_res: Result<CodeGenerationResult> = if let Some(cache) = cache {
           let etag = Etag::from(job.hash.encoded());
           let items = MultiItemCache::new(job.runtimes.iter().map(|runtime| {
-            cache.get_item_cache(
-              &format!("{}|{}", job.module, get_runtime_key(runtime)),
+            cache.get_item_cache_with_suffix(
+              job.module.as_str(),
+              get_runtime_key(runtime).as_str(),
               Some(etag.clone()),
             )
           }));

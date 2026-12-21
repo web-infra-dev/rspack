@@ -1,11 +1,9 @@
-use rspack_cacheable::{cacheable, utils::PortablePath, with::As};
 use rspack_regex::RspackRegex;
 
 /// Use string or regex to match path
-#[cacheable]
 #[derive(Debug, Clone, Hash)]
 pub enum PathMatcher {
-  String(#[cacheable(with=As<PortablePath>)] String),
+  String(String),
   Regexp(RspackRegex),
 }
 
@@ -19,7 +17,6 @@ impl PathMatcher {
 }
 
 /// Snapshot options
-#[cacheable]
 #[derive(Debug, Clone, Hash)]
 pub struct SnapshotOptions {
   /// immutable paths, snapshot will ignore them
@@ -36,7 +33,6 @@ pub struct SnapshotOptions {
   pub context_module: SnapshotStrategyOptions,
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, Hash)]
 pub struct SnapshotStrategyOptions {
   pub hash: bool,

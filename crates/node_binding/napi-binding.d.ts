@@ -599,7 +599,6 @@ export declare enum BuiltinPluginName {
   LazyCompilationPlugin = 'LazyCompilationPlugin',
   ModuleInfoHeaderPlugin = 'ModuleInfoHeaderPlugin',
   HttpUriPlugin = 'HttpUriPlugin',
-  CssChunkingPlugin = 'CssChunkingPlugin',
   RscServerPlugin = 'RscServerPlugin',
   RscClientPlugin = 'RscClientPlugin',
 }
@@ -2363,13 +2362,6 @@ export interface RawCssAutoOrModuleParserOptions {
   pure?: boolean
 }
 
-export interface RawCssChunkingPluginOptions {
-  strict?: boolean
-  minSize?: number
-  maxSize?: number
-  exclude?: RegExp
-}
-
 export interface RawCssExtractPluginOption {
   filename: JsFilename
   chunkFilename: JsFilename
@@ -3672,14 +3664,6 @@ export interface ThreadsafeNodeFS {
   lstat: (name: string) => Promise<NodeFsStats | void>
   readlink: (name: string) => Promise<string | void>
   realpath: (name: string) => Promise<string | void>
-  open: (name: string, flags: string) => Promise<number | void>
-  rename: (from: string, to: string) => Promise<void>
-  close: (fd: number) => Promise<void>
-  write: (fd: number, content: Buffer, position: number) => Promise<number | void>
-  writeAll: (fd: number, content: Buffer) => Promise<number | void>
-  read: (fd: number, length: number, position: number) => Promise<Buffer | void>
-  readUntil: (fd: number, code: number, position: number) => Promise<Buffer | void>
-  readToEnd: (fd: number, position: number) => Promise<Buffer | void>
   chmod?: (name: string, mode: number) => Promise<void>
   utimes?: (name: string, atimeMs: number, mtimeMs: number) => Promise<void>
 }

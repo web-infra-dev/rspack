@@ -4,11 +4,13 @@ use swc_next_ecma_ast::{
   AssignmentExpression, AwaitExpression, BinaryExpression, CallExpression, ChainExpression, Class,
   ClassElement, ConditionalExpression, ExportDefaultDeclarationKind, Expr, ForOfStatement,
   IfStatement, ImportDeclaration, ImportExpression, LogicalExpression, MemberExpression,
-  NewExpression, Program, Span, Stmt, ThisExpression, UnaryExpression, UnaryOperator,
-  VariableDeclaration, VariableDeclarator,
+  NewExpression, Program, Span, Stmt, SwitchStatement, ThisExpression, UnaryExpression,
+  UnaryOperator, VariableDeclaration, VariableDeclarator,
 };
 
-use super::{BoxJavascriptParserPlugin, JavascriptParserPlugin, JavascriptParserPluginHook};
+use super::{
+  BoxJavascriptParserPlugin, JavascriptParserPlugin, JavascriptParserPluginHook, SwitchMatch,
+};
 use crate::{
   Atom,
   utils::eval::BasicEvaluatedExpression,
@@ -462,6 +464,22 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     None
   }
 
+  fn statement_switch(
+    &self,
+    parser: &mut JavascriptParser<'p>,
+    stmt: SwitchStatement,
+    discriminant: &BasicEvaluatedExpression<'p>,
+  ) -> Option<SwitchMatch> {
+    dispatch!(
+      self,
+      bail,
+      StatementSwitch,
+      statement_switch,
+      (parser, stmt, discriminant)
+    );
+    None
+  }
+
   fn declarator(
     &self,
     parser: &mut JavascriptParser<'p>,
@@ -769,7 +787,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     &self,
     parser: &mut JavascriptParser<'p>,
     statement: ImportDeclaration,
-    source: &str,
+    source: &Atom,
   ) -> Option<bool> {
     dispatch!(self, bail, Import, import, (parser, statement, source));
     None

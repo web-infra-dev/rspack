@@ -1,11 +1,9 @@
-use std::borrow::Cow;
-
 use rspack_cacheable::with::AsVecConverter;
 use rspack_core::{
   BuildMetaExportsType, ChunkGraph, ChunkInitFragments, ChunkUkey, Compilation, CompilationParams,
   CompilerCompilation, ExportInfo, ExportProvided, ExportsInfoArtifact, ExportsInfoData,
-  GetTargetResult, Module, ModuleGraph, ModuleIdentifier, OptimizationBailoutItem, Plugin,
-  RuntimeCodeTemplate, UsageState, get_target,
+  GetTargetResult, Module, ModuleGraph, ModuleIdentifier, Plugin, RuntimeCodeTemplate, UsageState,
+  get_target,
   rspack_sources::{ConcatSource, RawStringSource, SourceExt},
   to_comment_with_nl,
 };
@@ -69,13 +67,8 @@ fn print_exports_info_to_source<F>(
     let usage_info = export_info.get_used_info();
     let rename_info = export_info.get_rename_info();
 
-    let target_desc = match get_target(
-      export_info,
-      module_graph,
-      exports_info_artifact,
-      &|_| true,
-      &mut Default::default(),
-    ) {
+    let target_desc = match get_target(export_info, module_graph, exports_info_artifact, &|_| true)
+    {
       Some(GetTargetResult::Target(resolve_target)) => {
         let target_module = request_shortener(&resolve_target.module);
         match resolve_target.export {
@@ -120,7 +113,6 @@ fn print_exports_info_to_source<F>(
       module_graph,
       exports_info_artifact,
       &|_| true,
-      &mut Default::default(),
     );
     if matches!(target, Some(GetTargetResult::Target(_)))
       || !matches!(
@@ -303,10 +295,7 @@ async fn render_js_module_package(
     }
 
     for b in module_graph.get_optimization_bailout(&module.identifier()) {
-      let s = match b {
-        OptimizationBailoutItem::Message(msg) => Cow::Borrowed(msg.as_str()),
-        b => Cow::Owned(b.to_string()),
-      };
+      let s = b.message(module_graph, compilation);
       new_source.add(RawStringSource::from(to_comment_with_nl(&s)));
     }
   }

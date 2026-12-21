@@ -106,7 +106,7 @@ impl BuildModuleGraphArtifact {
     self.factorization_artifact.insert(factorize_info);
   }
 
-  fn revoke_factorization(&mut self, dep_id: &DependencyId) -> Option<Vec<DependencyId>> {
+  fn revoke_factorization(&mut self, dep_id: &DependencyId) -> Option<FactorizeInfo> {
     let (owner_dep_id, factorize_info) = self.factorization_artifact.revoke(dep_id)?;
     self.make_failed_dependencies.remove(&owner_dep_id);
 
@@ -120,7 +120,7 @@ impl BuildModuleGraphArtifact {
       .missing_dependencies
       .remove_dependency_files(owner_dep_id, factorize_info.missing_dependencies());
 
-    Some(factorize_info.related_dep_ids().to_vec())
+    Some(factorize_info)
   }
 
   pub fn steal_side_effects_state_artifact(&mut self) -> SideEffectsStateArtifact {
@@ -192,9 +192,10 @@ impl BuildModuleGraphArtifact {
   pub fn revoke_dependency(&mut self, dep_id: &DependencyId, force: bool) -> Vec<BuildDependency> {
     self.make_failed_dependencies.remove(dep_id);
 
-    let revoke_dep_ids = self
-      .revoke_factorization(dep_id)
-      .unwrap_or_else(|| vec![*dep_id]);
+    let factorization = self.revoke_factorization(dep_id);
+    let revoke_dep_ids = factorization
+      .as_ref()
+      .map_or(std::slice::from_ref(dep_id), FactorizeInfo::related_dep_ids);
     let mg = &mut self.module_graph;
     revoke_dep_ids
       .iter()

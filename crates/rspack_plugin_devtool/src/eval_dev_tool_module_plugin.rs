@@ -17,7 +17,7 @@ use rspack_plugin_javascript::{
   JavascriptModulesChunkHash, JavascriptModulesInlineInRuntimeBailout,
   JavascriptModulesRenderModuleContent, JsPlugin, RenderSource,
 };
-use rspack_util::{fx_hash::FxDashMap, json_stringify_str};
+use rspack_util::{concat_string, fx_hash::FxDashMap, json_stringify_str};
 
 use crate::{
   ModuleFilenameTemplate, SourceReference, default_eval_module_filename_template,
@@ -152,31 +152,21 @@ async fn render_module_content(
   };
   let source = {
     let source = &origin_source.source().into_string_lossy();
-    let footer = format!(
-      "\n{}",
-      self.source_url_comment.cow_replace(
-        "[url]",
-        encode_uri(&str)
-          .cow_replace("%2F", "/")
-          .cow_replace("%20", "_")
-          .cow_replace("%5E", "^")
-          .cow_replace("%5C", "\\")
-          .trim_start_matches('/')
-      )
+    let footer = self.source_url_comment.cow_replace(
+      "[url]",
+      encode_uri(&str)
+        .cow_replace("%2F", "/")
+        .cow_replace("%20", "_")
+        .cow_replace("%5E", "^")
+        .cow_replace("%5C", "\\")
+        .trim_start_matches('/'),
     );
 
-    let module_content = json_stringify_str(&format!("{{{source}{footer}\n}}"));
-    RawStringSource::from(format!(
-      "eval({});",
-      if compilation.options.output.trusted_types.is_some() {
-        format!(
-          "{}({})",
-          runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_SCRIPT),
-          module_content
-        )
-      } else {
-        module_content
-      }
+    let module_content = json_stringify_str(&concat_string!("{", source, "\n", footer, "\n}"));
+    RawStringSource::from(crate::render_eval(
+      &module_content,
+      runtime_template,
+      compilation.options.output.trusted_types.is_some(),
     ))
     .boxed()
   };

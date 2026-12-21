@@ -66,7 +66,7 @@ impl ChunkGraph {
       let modules = compilation
         .build_chunk_graph_artifact
         .chunk_graph
-        .get_chunk_modules(&chunk.chunk_ukey, module_graph);
+        .collect_chunk_modules(&chunk.chunk_ukey, module_graph);
 
       Ok(
         modules
