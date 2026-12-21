@@ -20,12 +20,12 @@ use rspack_core::{
   ExportPresenceMode, FuncUseCtx, GeneratorOptions, GeneratorOptionsMap, ImportMeta,
   ImportMetaOptions, JavascriptParserCommonjsExportsOption, JavascriptParserCommonjsOptions,
   JavascriptParserCreateRequire, JavascriptParserOptions, JavascriptParserOrder,
-  JavascriptParserUrl, JavascriptParserWorkerOptions, JavascriptParserWorkerUrl,
-  JsonGeneratorOptions, JsonParserOptions, LoaderCacheMetadata, LoaderFilter, LoaderMetadata,
-  LoaderReferenceMap, ModuleNoParseRule, ModuleNoParseRules, ModuleNoParseTestFn, ModuleOptions,
-  ModuleRule, ModuleRuleEffect, ModuleRuleEnforce, ModuleRuleMatcher, ModuleRuleUse,
-  ModuleRuleUseLoader, ModuleRuleUseLoaderInner, OverrideStrict, ParseOption, ParserOptions,
-  ParserOptionsMap, TypeReexportPresenceMode,
+  JavascriptParserRequireResolve, JavascriptParserUrl, JavascriptParserWorkerOptions,
+  JavascriptParserWorkerUrl, JsonGeneratorOptions, JsonParserOptions, LoaderCacheMetadata,
+  LoaderFilter, LoaderMetadata, LoaderReferenceMap, ModuleNoParseRule, ModuleNoParseRules,
+  ModuleNoParseTestFn, ModuleOptions, ModuleRule, ModuleRuleEffect, ModuleRuleEnforce,
+  ModuleRuleMatcher, ModuleRuleUse, ModuleRuleUseLoader, ModuleRuleUseLoaderInner, OverrideStrict,
+  ParseOption, ParserOptions, ParserOptionsMap, TypeReexportPresenceMode,
 };
 use rspack_error::error;
 use rspack_regex::RspackRegex;
@@ -364,7 +364,7 @@ pub struct RawJavascriptParserOptions {
   pub require_dynamic: Option<bool>,
   /// This option is experimental in Rspack only and subject to change or be removed anytime.
   /// @experimental
-  pub require_resolve: Option<bool>,
+  pub require_resolve: Option<String>,
   /// This option is experimental in Rspack only and subject to change or be removed anytime.
   /// @experimental
   pub import_dynamic: Option<bool>,
@@ -469,7 +469,9 @@ impl From<RawJavascriptParserOptions> for JavascriptParserOptions {
       require_alias: value.require_alias,
       require_as_expression: value.require_as_expression,
       require_dynamic: value.require_dynamic,
-      require_resolve: value.require_resolve,
+      require_resolve: value
+        .require_resolve
+        .map(|v| JavascriptParserRequireResolve::from(v.as_str())),
       commonjs: value.commonjs.map(|commonjs| match commonjs {
         Either::A(flag) => JavascriptParserCommonjsOptions {
           exports: JavascriptParserCommonjsExportsOption::from(flag),

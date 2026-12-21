@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, ContextDependency, ContextMode, ContextOptions,
-  Dependency, DependencyCategory, EntryOptions, GroupOptions, JavascriptParserUrl, RuntimeGlobals,
-  RuntimeRequirementsDependency,
+  Dependency, DependencyCategory, DependencyRange, EntryOptions, GroupOptions, JavascriptParserUrl,
+  RuntimeGlobals, RuntimeRequirementsDependency,
 };
 use rspack_hash::{HashDigest, RspackHash, RspackHasher};
 use rspack_util::{SpanExt, concat_string, swc::AstSubRangeExt};
@@ -94,6 +94,49 @@ pub fn get_url_request(
   None
 }
 
+pub(crate) fn walk_conditional_tests(parser: &mut JavascriptParser, expr: Expr) {
+  let ast = parser.ast.ast;
+  match ast.expr_data(expr) {
+    ExprData::ParenthesizedExpression(paren) => {
+      walk_conditional_tests(parser, paren.expression(ast))
+    }
+    ExprData::ConditionalExpression(cond) => {
+      parser.walk_expression(cond.test(ast));
+      walk_conditional_tests(parser, cond.consequent(ast));
+      walk_conditional_tests(parser, cond.alternate(ast));
+    }
+    _ => {}
+  }
+}
+
+pub(crate) fn add_url_bundle_block(
+  parser: &mut JavascriptParser,
+  dep: BoxDependency,
+  request: String,
+  range: DependencyRange,
+  runtime_prefix: &str,
+) {
+  let mut hasher = RspackHasher::from(&parser.compiler_options.output);
+  parser.module_identifier.hash(&mut hasher);
+  request.hash(&mut hasher);
+  (range.start, range.end).hash(&mut hasher);
+  let hash = hasher.digest(&HashDigest::Hex);
+  let runtime = concat_string!(runtime_prefix, "-", hash.rendered(16));
+  let loc = parser.to_dependency_location(range);
+  let mut block = Box::new(AsyncDependenciesBlock::new(
+    *parser.module_identifier,
+    loc,
+    None,
+    vec![dep],
+    Some(request),
+  ));
+  block.set_group_options(GroupOptions::Entrypoint(Box::new(EntryOptions {
+    runtime: Some(runtime.into()),
+    ..Default::default()
+  })));
+  parser.add_block(block);
+}
+
 pub struct URLPlugin {
   pub mode: Option<JavascriptParserUrl>,
   pub url_bundle: bool,
@@ -171,25 +214,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
       );
       let dep_id = *dep.id();
       if self.url_bundle {
-        let mut hasher = RspackHasher::from(&parser.compiler_options.output);
-        parser.module_identifier.hash(&mut hasher);
-        request.hash(&mut hasher);
-        (start, end).hash(&mut hasher);
-        let hash = hasher.digest(&HashDigest::Hex);
-        let runtime = concat_string!("url-", hash.rendered(16));
-        let loc = parser.to_dependency_location(expr.span(ast).into());
-        let mut block = Box::new(AsyncDependenciesBlock::new(
-          *parser.module_identifier,
-          loc,
-          None,
-          vec![BoxDependency::new(dep)],
-          Some(request),
-        ));
-        block.set_group_options(GroupOptions::Entrypoint(Box::new(EntryOptions {
-          runtime: Some(runtime.into()),
-          ..Default::default()
-        })));
-        parser.add_block(block);
+        add_url_bundle_block(
+          parser,
+          BoxDependency::new(dep),
+          request,
+          expr.span(ast).into(),
+          "url",
+        );
       } else {
         parser.add_dependency(BoxDependency::new(dep));
       }

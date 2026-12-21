@@ -1,10 +1,15 @@
+use std::sync::Arc;
+
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
-  DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact,
-  ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport, RuntimeSpec,
-  TemplateContext, TemplateReplaceSource,
+  AsContextDependency, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
+  DependencyCondition, DependencyConditionFn, DependencyId, DependencyRange, DependencyTemplate,
+  DependencyTemplateType, DependencyType, ExportsInfoArtifact, JavascriptParserUrl,
+  ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, RuntimeSpec,
+  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
 };
+
+use crate::dependency::{render_url_string_dependency, url_entry_connection_state};
 
 #[cacheable]
 #[derive(Debug)]
@@ -12,17 +17,30 @@ pub struct ImportMetaResolveDependency {
   pub id: DependencyId,
   pub request: String,
   range: DependencyRange,
+  mode: Option<JavascriptParserUrl>,
   optional: bool,
+  used_by_exports: Option<Arc<UsedByExports>>,
 }
 
 impl ImportMetaResolveDependency {
-  pub fn new(request: String, range: DependencyRange, optional: bool) -> Self {
+  pub fn new(
+    request: String,
+    range: DependencyRange,
+    mode: Option<JavascriptParserUrl>,
+    optional: bool,
+  ) -> Self {
     Self {
-      range,
-      request,
-      optional,
       id: DependencyId::new(),
+      request,
+      range,
+      mode,
+      optional,
+      used_by_exports: None,
     }
+  }
+
+  pub fn set_used_by_exports(&mut self, used_by_exports: Option<Arc<UsedByExports>>) {
+    self.used_by_exports = used_by_exports;
   }
 }
 
@@ -33,25 +51,19 @@ impl Dependency for ImportMetaResolveDependency {
   }
 
   fn category(&self) -> &DependencyCategory {
-    &DependencyCategory::Esm
+    &DependencyCategory::BundleUrl
   }
 
   fn dependency_type(&self) -> &DependencyType {
     &DependencyType::ImportMetaResolve
   }
 
-  fn range(&self) -> Option<DependencyRange> {
-    Some(self.range)
+  fn url_mode(&self) -> Option<JavascriptParserUrl> {
+    self.mode
   }
 
-  fn get_referenced_exports(
-    &self,
-    _module_graph: &ModuleGraph,
-    _module_graph_cache: &ModuleGraphCacheArtifact,
-    _exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
-  ) -> Vec<ReferencedExport> {
-    vec![]
+  fn range(&self) -> Option<DependencyRange> {
+    Some(self.range)
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
@@ -71,6 +83,12 @@ impl ModuleDependency for ImportMetaResolveDependency {
 
   fn get_optional(&self) -> bool {
     self.optional
+  }
+
+  fn get_condition(&self) -> Option<DependencyCondition> {
+    Some(DependencyCondition::new(
+      ImportMetaResolveDependencyCondition,
+    ))
   }
 }
 
@@ -107,16 +125,39 @@ impl DependencyTemplate for ImportMetaResolveDependencyTemplate {
         "ImportMetaResolveDependencyTemplate should only be used for ImportMetaResolveDependency",
       );
 
-    source.replace(
-      dep.range.start,
-      dep.range.end,
-      code_generatable_context.runtime_template.module_id(
-        code_generatable_context.compilation,
-        &dep.id,
-        &dep.request,
-        false,
-      ),
-      None,
+    render_url_string_dependency(
+      &dep.id,
+      &dep.request,
+      dep.range,
+      dep.mode,
+      source,
+      code_generatable_context,
     );
+  }
+}
+
+struct ImportMetaResolveDependencyCondition;
+
+impl DependencyConditionFn for ImportMetaResolveDependencyCondition {
+  fn get_connection_state(
+    &self,
+    connection: &ModuleGraphConnection,
+    runtime: Option<&RuntimeSpec>,
+    module_graph: &ModuleGraph,
+    _module_graph_cache: &ModuleGraphCacheArtifact,
+    _side_effects_state_artifact: &SideEffectsStateArtifact,
+    exports_info_artifact: &ExportsInfoArtifact,
+  ) -> ConnectionState {
+    let dependency = module_graph
+      .dependency_by_id(&connection.dependency_id)
+      .downcast_ref::<ImportMetaResolveDependency>()
+      .expect("should be ImportMetaResolveDependency");
+    url_entry_connection_state(
+      connection,
+      runtime,
+      module_graph,
+      exports_info_artifact,
+      dependency.used_by_exports.as_deref(),
+    )
   }
 }

@@ -191,8 +191,10 @@ impl ParserAndGenerator for CssParserAndGenerator {
       matches!(
         dep.dependency_type(),
         DependencyType::CssImport | DependencyType::EsmImport
-      ) || (matches!(dep.dependency_type(), DependencyType::NewUrl)
-        && matches!(dep.category(), DependencyCategory::BundleUrl))
+      ) || (matches!(
+        dep.dependency_type(),
+        DependencyType::NewUrl | DependencyType::ImportMetaResolve | DependencyType::RequireResolve
+      ) && matches!(dep.category(), DependencyCategory::BundleUrl))
     };
     let no_need_js = incoming_connections
       .next()

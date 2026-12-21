@@ -606,7 +606,7 @@ function getRawJavascriptParserOptions(
     requireAsExpression: parser.requireAsExpression,
     requireAlias: parser.requireAlias,
     requireDynamic: parser.requireDynamic,
-    requireResolve: parser.requireResolve,
+    requireResolve: parser.requireResolve?.toString(),
     commonjs: parser.commonjs,
     importDynamic: parser.importDynamic,
     commonjsMagicComments: parser.commonjsMagicComments,

@@ -22,7 +22,7 @@ use crate::{
   Atom,
   dependency::{
     ESMImportSpecifierDependency, ImportDependency, ImportEagerDependency,
-    PureExpressionDependency, URLDependency,
+    ImportMetaResolveDependency, PureExpressionDependency, RequireResolveDependency, URLDependency,
   },
   parser_plugin::{DEFAULT_STAR_JS_WORD, JavascriptParserPlugin},
   side_effects_parser_plugin::{
@@ -342,6 +342,8 @@ impl InnerGraphParserPlugin {
           }
         }
         InnerGraphUsageOperation::URLDependency(dep_id)
+        | InnerGraphUsageOperation::ImportMetaResolveDependency(dep_id)
+        | InnerGraphUsageOperation::RequireResolveDependency(dep_id)
         | InnerGraphUsageOperation::ImportDependency(dep_id) => {
           block_or_dep_usage.insert(dep_id, used_by_exports);
         }
@@ -359,9 +361,15 @@ impl InnerGraphParserPlugin {
               dependency.set_used_by_exports(Some(used_by_exports));
             } else if let Some(dependency) = dependency.downcast_mut::<URLDependency>() {
               dependency.set_used_by_exports(Some(used_by_exports));
+            } else if let Some(dependency) =
+              dependency.downcast_mut::<ImportMetaResolveDependency>()
+            {
+              dependency.set_used_by_exports(Some(used_by_exports));
+            } else if let Some(dependency) = dependency.downcast_mut::<RequireResolveDependency>() {
+              dependency.set_used_by_exports(Some(used_by_exports));
             } else {
               unreachable!(
-                "inner graph block dependency should be a dynamic import or URL dependency"
+                "inner graph block dependency should be a dynamic import, URL, import.meta.resolve, or require.resolve dependency"
               );
             }
           }

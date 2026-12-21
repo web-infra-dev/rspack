@@ -51,16 +51,16 @@ use rspack_core::{
   EntryDescription, EntryOptions, EntryRuntime, Environment, Experiments, ExternalItem,
   ExternalType, Filename, GeneratorOptions, GeneratorOptionsMap, ImportMeta,
   JavascriptParserCommonjsExportsOption, JavascriptParserCommonjsOptions, JavascriptParserOptions,
-  JavascriptParserOrder, JavascriptParserUrl, JavascriptParserWorkerOptions, JsonGeneratorOptions,
-  JsonParserOptions, LibraryName, LibraryNonUmdObject, LibraryOptions, LibraryType,
-  MangleExportsOption, MemoryCacheGenerations, Mode, ModuleIdsOption, ModuleNoParseRules,
-  ModuleOptions, ModuleRule, ModuleRuleEffect, ModuleRuleMatcher, ModuleType, NodeDirnameOption,
-  NodeFilenameOption, NodeGlobalOption, NodeOption, Optimization, OutputOptions, ParseOption,
-  ParserOptions, ParserOptionsMap, PathInfo, PathMatcher, PrintlnInfrastructureLogSink, PublicPath,
-  Resolve, ResolverFactory, RuleSetCondition, RuleSetLogicalConditions, SideEffectOption,
-  SnapshotOptions, SnapshotStrategyOptions, StatsOptions, TrustedTypes, UsedExportsOption,
-  WasmLoading, WasmLoadingType, create_cache, incremental::IncrementalOptions,
-  runtime_mode::RuntimeMode,
+  JavascriptParserOrder, JavascriptParserRequireResolve, JavascriptParserUrl,
+  JavascriptParserWorkerOptions, JsonGeneratorOptions, JsonParserOptions, LibraryName,
+  LibraryNonUmdObject, LibraryOptions, LibraryType, MangleExportsOption, MemoryCacheGenerations,
+  Mode, ModuleIdsOption, ModuleNoParseRules, ModuleOptions, ModuleRule, ModuleRuleEffect,
+  ModuleRuleMatcher, ModuleType, NodeDirnameOption, NodeFilenameOption, NodeGlobalOption,
+  NodeOption, Optimization, OutputOptions, ParseOption, ParserOptions, ParserOptionsMap, PathInfo,
+  PathMatcher, PrintlnInfrastructureLogSink, PublicPath, Resolve, ResolverFactory,
+  RuleSetCondition, RuleSetLogicalConditions, SideEffectOption, SnapshotOptions,
+  SnapshotStrategyOptions, StatsOptions, TrustedTypes, UsedExportsOption, WasmLoading,
+  WasmLoadingType, create_cache, incremental::IncrementalOptions, runtime_mode::RuntimeMode,
 };
 use rspack_error::{Error, Result};
 use rspack_fs::{NativeFileSystem, ReadableFileSystem, WritableFileSystem};
@@ -1454,7 +1454,7 @@ fn get_resolve_defaults(mode: Mode, target_properties: &TargetProperties, css: b
       "bundle-url".into(),
       Resolve {
         prefer_relative: Some(true),
-        ..Default::default()
+        ..esm_deps()
       },
     ),
     (
@@ -1836,7 +1836,7 @@ impl ModuleOptionsBuilder {
           require_alias: Some(false),
           require_as_expression: Some(true),
           require_dynamic: Some(true),
-          require_resolve: Some(true),
+          require_resolve: Some(JavascriptParserRequireResolve::Enable),
           commonjs: Some(JavascriptParserCommonjsOptions {
             exports: JavascriptParserCommonjsExportsOption::Enable,
           }),

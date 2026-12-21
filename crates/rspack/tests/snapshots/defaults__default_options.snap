@@ -357,7 +357,12 @@ CompilerOptions {
                         builtin_modules: false,
                     },
                     "bundle-url": Resolve {
-                        extensions: None,
+                        extensions: Some(
+                            [
+                                ".js",
+                                ".json",
+                            ],
+                        ),
                         alias: None,
                         prefer_relative: Some(
                             true,
@@ -365,15 +370,33 @@ CompilerOptions {
                         prefer_absolute: None,
                         symlinks: None,
                         main_files: None,
-                        main_fields: None,
-                        condition_names: None,
+                        main_fields: Some(
+                            [
+                                "browser",
+                                "module",
+                                "...",
+                            ],
+                        ),
+                        condition_names: Some(
+                            [
+                                "import",
+                                "module",
+                                "...",
+                            ],
+                        ),
                         tsconfig: None,
                         modules: None,
                         fallback: None,
                         fully_specified: None,
                         exports_fields: None,
                         extension_alias: None,
-                        alias_fields: None,
+                        alias_fields: Some(
+                            [
+                                [
+                                    "browser",
+                                ],
+                            ],
+                        ),
                         roots: None,
                         restrictions: None,
                         imports_fields: None,
@@ -1928,7 +1951,7 @@ CompilerOptions {
                                 true,
                             ),
                             require_resolve: Some(
-                                true,
+                                Enable,
                             ),
                             commonjs: Some(
                                 JavascriptParserCommonjsOptions {

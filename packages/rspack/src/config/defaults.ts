@@ -1367,6 +1367,7 @@ const getResolveDefaults = ({
         preferRelative: true,
       },
       'bundle-url': {
+        ...esmDeps(),
         preferRelative: true,
       },
       worker: {

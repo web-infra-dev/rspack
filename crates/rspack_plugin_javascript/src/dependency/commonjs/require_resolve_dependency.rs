@@ -1,12 +1,18 @@
+use std::sync::Arc;
+
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  AsContextDependency, Context, Dependency, DependencyCategory, DependencyCodeGeneration,
-  DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
-  ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport,
-  ResourceIdentifier, RuntimeSpec, TemplateContext, TemplateReplaceSource,
+  AsContextDependency, ConnectionState, Context, Dependency, DependencyCategory,
+  DependencyCodeGeneration, DependencyCondition, DependencyConditionFn, DependencyId,
+  DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact,
+  JavascriptParserUrl, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleGraphConnection, ReferencedExport, ResourceIdentifier, RuntimeSpec,
+  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
+  create_exports_object_referenced,
 };
 
 use super::create_resource_identifier_for_contextual_commonjs_dependency;
+use crate::dependency::{render_url_string_dependency, url_entry_connection_state};
 
 #[cacheable]
 #[derive(Debug)]
@@ -18,6 +24,9 @@ pub struct RequireResolveDependency {
   optional: bool,
   context: Option<Context>,
   resource_identifier: ResourceIdentifier,
+  url_bundle: bool,
+  mode: Option<JavascriptParserUrl>,
+  used_by_exports: Option<Arc<UsedByExports>>,
 }
 
 impl RequireResolveDependency {
@@ -30,6 +39,9 @@ impl RequireResolveDependency {
       id: DependencyId::new(),
       context: None,
       resource_identifier: Default::default(),
+      url_bundle: false,
+      mode: None,
+      used_by_exports: None,
     }
   }
 
@@ -52,6 +64,29 @@ impl RequireResolveDependency {
       ..Self::new(request, range, weak, optional)
     }
   }
+
+  pub fn new_url_bundle(
+    request: String,
+    range: DependencyRange,
+    optional: bool,
+    mode: Option<JavascriptParserUrl>,
+    context: Option<Context>,
+  ) -> Self {
+    let dep = if let Some(context) = context {
+      Self::new_contextual(request, range, false, optional, context)
+    } else {
+      Self::new(request, range, false, optional)
+    };
+    Self {
+      url_bundle: true,
+      mode,
+      ..dep
+    }
+  }
+
+  pub fn set_used_by_exports(&mut self, used_by_exports: Option<Arc<UsedByExports>>) {
+    self.used_by_exports = used_by_exports;
+  }
 }
 
 #[cacheable_dyn]
@@ -61,11 +96,19 @@ impl Dependency for RequireResolveDependency {
   }
 
   fn category(&self) -> &DependencyCategory {
-    &DependencyCategory::CommonJS
+    if self.url_bundle {
+      &DependencyCategory::BundleUrl
+    } else {
+      &DependencyCategory::CommonJS
+    }
   }
 
   fn dependency_type(&self) -> &DependencyType {
     &DependencyType::RequireResolve
+  }
+
+  fn url_mode(&self) -> Option<JavascriptParserUrl> {
+    self.mode
   }
 
   fn get_context(&self) -> Option<&Context> {
@@ -90,7 +133,11 @@ impl Dependency for RequireResolveDependency {
     _exports_info_artifact: &ExportsInfoArtifact,
     _runtime: Option<&RuntimeSpec>,
   ) -> Vec<ReferencedExport> {
-    vec![]
+    if self.url_bundle {
+      create_exports_object_referenced()
+    } else {
+      vec![]
+    }
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
@@ -114,6 +161,12 @@ impl ModuleDependency for RequireResolveDependency {
 
   fn get_optional(&self) -> bool {
     self.optional
+  }
+
+  fn get_condition(&self) -> Option<DependencyCondition> {
+    self
+      .url_bundle
+      .then(|| DependencyCondition::new(RequireResolveUrlBundleCondition))
   }
 }
 
@@ -148,6 +201,18 @@ impl DependencyTemplate for RequireResolveDependencyTemplate {
       .downcast_ref::<RequireResolveDependency>()
       .expect("RequireResolveDependencyTemplate should only be used for RequireResolveDependency");
 
+    if dep.url_bundle {
+      render_url_string_dependency(
+        &dep.id,
+        &dep.request,
+        dep.range,
+        dep.mode,
+        source,
+        code_generatable_context,
+      );
+      return;
+    }
+
     source.replace(
       dep.range.start,
       dep.range.end,
@@ -159,5 +224,31 @@ impl DependencyTemplate for RequireResolveDependencyTemplate {
       ),
       None,
     );
+  }
+}
+
+struct RequireResolveUrlBundleCondition;
+
+impl DependencyConditionFn for RequireResolveUrlBundleCondition {
+  fn get_connection_state(
+    &self,
+    connection: &ModuleGraphConnection,
+    runtime: Option<&RuntimeSpec>,
+    module_graph: &ModuleGraph,
+    _module_graph_cache: &ModuleGraphCacheArtifact,
+    _side_effects_state_artifact: &SideEffectsStateArtifact,
+    exports_info_artifact: &ExportsInfoArtifact,
+  ) -> ConnectionState {
+    let dependency = module_graph
+      .dependency_by_id(&connection.dependency_id)
+      .downcast_ref::<RequireResolveDependency>()
+      .expect("should be RequireResolveDependency");
+    url_entry_connection_state(
+      connection,
+      runtime,
+      module_graph,
+      exports_info_artifact,
+      dependency.used_by_exports.as_deref(),
+    )
   }
 }

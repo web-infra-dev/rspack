@@ -526,6 +526,23 @@ export default {
 			        ],
 			      },
 			      bundle-url: Object {
+			        aliasFields: Array [
+			          browser,
+			        ],
+			        conditionNames: Array [
+			          import,
+			          module,
+			          ...,
+			        ],
+			        extensions: Array [
+			          .js,
+			          .json,
+			        ],
+			        mainFields: Array [
+			          browser,
+			          module,
+			          ...,
+			        ],
 			        preferRelative: true,
 			      },
 			      commonjs: Object {

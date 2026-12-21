@@ -2760,7 +2760,7 @@ export interface RawJavascriptParserOptions {
    * This option is experimental in Rspack only and subject to change or be removed anytime.
    * @experimental
    */
-  requireResolve?: boolean
+  requireResolve?: string
   /**
    * This option is experimental in Rspack only and subject to change or be removed anytime.
    * @experimental

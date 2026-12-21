@@ -3,9 +3,9 @@ use std::sync::Arc;
 use cow_utils::CowUtils;
 use itertools::Itertools;
 use rspack_core::{
-  BoxDependency, ConstDependency, ContextDependency, ContextMode, ContextOptions,
-  DependencyCategory, DependencyRange, ImportMeta, ImportMetaKnownProperties, RscMeta,
-  RscModuleType, RuntimeGlobals, RuntimeRequirementsDependency, property_access, to_normal_comment,
+  BoxDependency, ConstDependency, Dependency, DependencyRange, ImportMeta,
+  ImportMetaKnownProperties, RscMeta, RscModuleType, RuntimeGlobals, RuntimeRequirementsDependency,
+  property_access, to_normal_comment,
 };
 use rspack_error::{Error, Severity};
 use rspack_util::{
@@ -13,13 +13,13 @@ use rspack_util::{
   swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key},
 };
 use swc_next_ecma_ast::{
-  AssignmentExpression, CallExpression, ChainExpression, Expr, GetSpan, PropertyKeyData, Span,
-  UnaryExpression,
+  AssignmentExpression, CallExpression, ChainExpression, Expr, ExprData, GetSpan, PropertyKeyData,
+  Span, UnaryExpression,
 };
 use url::Url;
 
 use super::{
-  JavascriptParserPlugin,
+  InnerGraphParserPlugin, JavascriptParserPlugin,
   api_plugin::{
     import_meta_runtime_api_assign, import_meta_runtime_api_call,
     import_meta_runtime_api_from_name, import_meta_runtime_api_from_property,
@@ -28,19 +28,21 @@ use super::{
   import_meta_path::{
     get_import_meta_eval_value, get_import_meta_member_replacement, should_handle_import_meta_path,
   },
+  inner_graph::state::InnerGraphUsageOperation,
+  url_plugin::{add_url_bundle_block, walk_conditional_tests},
 };
 use crate::{
   Atom,
   dependency::{
-    IMPORT_META_RSC_BINDING, ImportMetaResolveContextDependency, ImportMetaResolveDependency,
-    ImportMetaResolveHeaderDependency, ImportMetaRscDependency,
+    IMPORT_META_RSC_BINDING, ImportMetaResolveDependency, ImportMetaResolveHeaderDependency,
+    ImportMetaRscDependency,
   },
-  utils::eval::{self, BasicEvaluatedExpression},
+  utils::eval,
   visitors::{
     AllowedMemberTypes, ExportedVariableInfo, HookMemberExpression, JavascriptParser,
-    MemberExpressionInfo, RootName, context_reg_exp, create_context_dependency,
-    create_traceable_error, expr_name, get_non_optional_member_chain_from_expr,
-    member_property_key_to_atom, resolve_call_trailing_comma_range,
+    MemberExpressionInfo, RootName, create_traceable_error, expr_name,
+    get_non_optional_member_chain_from_expr, member_property_key_to_atom,
+    resolve_call_trailing_comma_range,
   },
 };
 
@@ -48,32 +50,6 @@ fn single_quoted_string(value: &str) -> String {
   let json = json_stringify_str(value);
   let escaped = json[1..json.len() - 1].cow_replace('\'', "\\'");
   concat_string!("'", escaped, "'")
-}
-
-fn create_import_meta_resolve_context_dependency(
-  parser: &mut JavascriptParser,
-  param: &BasicEvaluatedExpression,
-  range: DependencyRange,
-) -> ImportMetaResolveContextDependency {
-  let start = range.start;
-  let end = range.end;
-  let result = create_context_dependency(param, parser);
-  let request = result.request();
-
-  let options = ContextOptions {
-    mode: ContextMode::Sync,
-    recursive: true,
-    pattern: context_reg_exp(&result.reg, "", None, parser).into(),
-    category: DependencyCategory::Esm,
-    request,
-    replaces: result.replaces,
-    start,
-    end,
-    ..Default::default()
-  };
-  let dep = ImportMetaResolveContextDependency::new(options, range, parser.in_try);
-  dep.set_critical(result.critical);
-  dep
 }
 
 #[derive(Clone, Copy)]
@@ -353,60 +329,80 @@ impl ImportMetaPlugin {
     let ast = parser.ast.ast;
     let arguments = call_expr.arguments(ast);
     if arguments.len() != 1 {
+      parser.walk_arguments(ast.nodes(arguments));
       return;
     }
 
     let Some(argument_expr) = ast.first(arguments).and_then(|arg| arg.as_expr(ast)) else {
+      parser.walk_arguments(ast.nodes(arguments));
       return;
     };
     let param = parser.evaluate_expression(argument_expr);
-    let callee_span = call_expr.callee(ast).span(ast);
-    let range = DependencyRange::from(callee_span);
-    let loc = parser.to_dependency_location(range);
-    let import_meta_resolve_header_dependency = BoxDependency::new(
-      ImportMetaResolveHeaderDependency::new(callee_span.into(), loc),
-    );
-
-    if let Some(range) = resolve_call_trailing_comma_range(parser, call_expr) {
-      parser.add_presentational_dependency(Arc::new(ConstDependency::new(range, ")".into())));
-    }
-
-    if param.is_conditional() {
-      for option in param.options() {
-        if !self.process_import_meta_resolve_item(parser, option) {
-          self.process_import_meta_resolve_context(parser, option);
-        }
-      }
-    } else if !self.process_import_meta_resolve_item(parser, &param) {
-      self.process_import_meta_resolve_context(parser, &param);
-    }
-    parser.add_dependency(import_meta_resolve_header_dependency);
-  }
-
-  fn process_import_meta_resolve_item(
-    &self,
-    parser: &mut JavascriptParser,
-    param: &eval::BasicEvaluatedExpression,
-  ) -> bool {
     if param.is_string() {
-      parser.add_dependency(BoxDependency::new(ImportMetaResolveDependency::new(
-        param.string().to_owned(),
-        param.range().into(),
+      let range: DependencyRange = call_expr.span(ast).into();
+      let request = param.string().to_owned();
+      let dep = ImportMetaResolveDependency::new(
+        request.clone(),
+        range,
+        parser.javascript_options.url,
         parser.in_try,
-      )));
-      return true;
+      );
+      let dep_id = *dep.id();
+      add_url_bundle_block(
+        parser,
+        BoxDependency::new(dep),
+        request,
+        range,
+        "import-meta-resolve",
+      );
+      InnerGraphParserPlugin::on_usage(
+        parser,
+        InnerGraphUsageOperation::ImportMetaResolveDependency(dep_id),
+      );
+      return;
     }
 
-    false
-  }
+    if param.is_conditional() && param.options().iter().all(|option| option.is_string()) {
+      walk_conditional_tests(parser, argument_expr);
+      let callee_span = call_expr.callee(ast).span(ast);
+      let range = DependencyRange::from(callee_span);
+      let loc = parser.to_dependency_location(range);
+      let import_meta_resolve_header_dependency = BoxDependency::new(
+        ImportMetaResolveHeaderDependency::new(callee_span.into(), loc),
+      );
 
-  fn process_import_meta_resolve_context(
-    &self,
-    parser: &mut JavascriptParser,
-    param: &BasicEvaluatedExpression,
-  ) {
-    let dep = create_import_meta_resolve_context_dependency(parser, param, param.range().into());
-    parser.add_dependency(BoxDependency::new(dep));
+      if let Some(range) = resolve_call_trailing_comma_range(parser, call_expr) {
+        parser.add_presentational_dependency(Arc::new(ConstDependency::new(range, ")".into())));
+      }
+
+      for option in param.options() {
+        let range: DependencyRange = option.range().into();
+        let request = option.string().to_owned();
+        let dep = ImportMetaResolveDependency::new(
+          request.clone(),
+          range,
+          parser.javascript_options.url,
+          parser.in_try,
+        );
+        let dep_id = *dep.id();
+        add_url_bundle_block(
+          parser,
+          BoxDependency::new(dep),
+          request,
+          range,
+          "import-meta-resolve",
+        );
+        InnerGraphParserPlugin::on_usage(
+          parser,
+          InnerGraphUsageOperation::ImportMetaResolveDependency(dep_id),
+        );
+      }
+      parser.add_dependency(import_meta_resolve_header_dependency);
+      return;
+    }
+
+    // Preserve the native call, while still collecting dependencies in its arguments.
+    parser.walk_arguments(ast.nodes(arguments));
   }
 
   fn process_rspack_rsc(parser: &mut JavascriptParser, member_expr: HookMemberExpression) {
@@ -740,6 +736,40 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
       return import_meta_runtime_api_call(parser, call_expr, api);
     }
     None
+  }
+
+  fn is_pure(&self, parser: &mut JavascriptParser<'p>, expr: Expr) -> Option<bool> {
+    let import_meta = parser.javascript_options.import_meta();
+    if parser.javascript_options.import_meta_resolve != Some(true)
+      || !import_meta.is_known_property_enabled(ImportMetaKnownProperties::RESOLVE)
+    {
+      return None;
+    }
+    let ast = parser.ast.ast;
+    let call = expr.as_call_expression(ast)?;
+    let member = call.callee(ast).as_member_expression(ast)?;
+    if member.optional(ast) {
+      return None;
+    }
+    let chain = parser.extract_member_expression_chain(Expr::MemberExpression(member));
+    let ExprData::MetaProperty(meta) = ast.expr_data(chain.object) else {
+      return None;
+    };
+    if !meta
+      .get_root_name(ast)
+      .is_some_and(|name| name == expr_name::IMPORT_META)
+      || chain.members.len() != 1
+      || chain.members[0] != "resolve"
+    {
+      return None;
+    }
+    let arguments = call.arguments(ast);
+    if arguments.len() != 1 {
+      return None;
+    }
+    let arg_expr = ast.first(arguments)?.as_expr(ast)?;
+    let param = parser.evaluate_expression(arg_expr);
+    (param.is_string() && !param.could_have_side_effects()).then_some(true)
   }
 
   fn assign_member_chain(

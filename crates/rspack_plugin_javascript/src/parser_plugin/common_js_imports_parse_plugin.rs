@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use rspack_core::{
   BoxDependency, ConstDependency, Context, ContextDependency, ContextMode, ContextModulePattern,
-  ContextOptions, DependencyCategory, DependencyRange, DependencyType, ImportMetaKnownProperties,
-  ModuleType, ReferencedSpecifier, RuntimeGlobals, RuntimeRequirementsDependency,
+  ContextOptions, Dependency, DependencyCategory, DependencyRange, DependencyType,
+  ImportMetaKnownProperties, JavascriptParserRequireResolve, ModuleType, ReferencedSpecifier,
+  RuntimeGlobals, RuntimeRequirementsDependency,
 };
 use rspack_error::{Diagnostic, Severity};
 use rspack_intern::AtomRef;
@@ -25,7 +26,7 @@ use super::{
   esm_import_dependency_parser_plugin::{ESM_SPECIFIER_TAG, ESMSpecifierData},
   get_url_request,
   inner_graph::state::InnerGraphUsageOperation,
-  url_plugin::is_meta_url,
+  url_plugin::{add_url_bundle_block, is_meta_url, walk_conditional_tests},
 };
 use crate::{
   Atom,
@@ -711,8 +712,10 @@ fn should_clear_create_require_call(
   parser: &mut JavascriptParser,
   args: SubRange<Argument>,
 ) -> bool {
-  !matches!(parser.javascript_options.require_resolve, Some(false))
-    && can_defer_create_require_call(parser, args)
+  !matches!(
+    parser.javascript_options.require_resolve,
+    Some(JavascriptParserRequireResolve::Disable)
+  ) && can_defer_create_require_call(parser, args)
 }
 
 #[inline(never)]
@@ -1677,6 +1680,92 @@ impl CommonJsImportsParserPlugin {
     }
   }
 
+  fn process_resolve_url_bundle(
+    &self,
+    parser: &mut JavascriptParser,
+    call_expr: CallExpression,
+    request_context: Option<Context>,
+  ) -> bool {
+    let ast = parser.ast.ast;
+    let args = call_expr.arguments(ast);
+    if args.len() != 1 {
+      return false;
+    }
+
+    let Some(argument_expr) = ast.first(args).and_then(|arg| arg.as_expr(ast)) else {
+      return false;
+    };
+    if Self::has_ignore_comment(parser, call_expr.span(ast), argument_expr.span(ast)) {
+      return false;
+    }
+
+    let param = parser.evaluate_expression(argument_expr);
+    if param.is_string() {
+      let range: DependencyRange = call_expr.span(ast).into();
+      let request = param.string().to_owned();
+      let dep = RequireResolveDependency::new_url_bundle(
+        request.clone(),
+        range,
+        parser.in_try,
+        parser.javascript_options.url,
+        request_context,
+      );
+      let dep_id = *dep.id();
+      add_url_bundle_block(
+        parser,
+        BoxDependency::new(dep),
+        request,
+        range,
+        "require-resolve",
+      );
+      InnerGraphParserPlugin::on_usage(
+        parser,
+        InnerGraphUsageOperation::RequireResolveDependency(dep_id),
+      );
+      return true;
+    }
+
+    if param.is_conditional() && param.options().iter().all(|option| option.is_string()) {
+      walk_conditional_tests(parser, argument_expr);
+      let range: DependencyRange = call_expr.callee(ast).span(ast).into();
+      let loc = parser.to_dependency_location(range);
+      let require_resolve_header_dependency =
+        BoxDependency::new(RequireResolveHeaderDependency::new(range, loc));
+
+      if let Some(range) = resolve_call_trailing_comma_range(parser, call_expr) {
+        parser.add_presentational_dependency(Arc::new(ConstDependency::new(range, ")".into())));
+      }
+
+      for option in param.options() {
+        let option_range: DependencyRange = option.range().into();
+        let request = option.string().to_owned();
+        let dep = RequireResolveDependency::new_url_bundle(
+          request.clone(),
+          option_range,
+          parser.in_try,
+          parser.javascript_options.url,
+          request_context.clone(),
+        );
+        let dep_id = *dep.id();
+        add_url_bundle_block(
+          parser,
+          BoxDependency::new(dep),
+          request,
+          option_range,
+          "require-resolve",
+        );
+        InnerGraphParserPlugin::on_usage(
+          parser,
+          InnerGraphUsageOperation::RequireResolveDependency(dep_id),
+        );
+      }
+      parser.add_dependency(require_resolve_header_dependency);
+      return true;
+    }
+
+    false
+  }
+
   fn process_created_require_resolve_call(
     &self,
     parser: &mut JavascriptParser,
@@ -1695,9 +1784,22 @@ impl CommonJsImportsParserPlugin {
       parser.walk_arguments(ast.nodes(args));
       return Some(true);
     }
-    if matches!(parser.javascript_options.require_resolve, Some(false)) {
+    if matches!(
+      parser.javascript_options.require_resolve,
+      Some(JavascriptParserRequireResolve::Disable)
+    ) {
       preserve_unhandled_created_require(parser);
       parser.walk_arguments(ast.nodes(args));
+      return Some(true);
+    }
+    if matches!(
+      parser.javascript_options.require_resolve,
+      Some(JavascriptParserRequireResolve::UrlBundle)
+    ) {
+      if !self.process_resolve_url_bundle(parser, expr, current_created_require_context(parser)) {
+        preserve_unhandled_created_require(parser);
+        parser.walk_arguments(ast.nodes(args));
+      }
       return Some(true);
     }
     self.process_resolve(parser, expr, false, current_created_require_context(parser));
@@ -2564,10 +2666,23 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
         None
       }
     } else if for_name == expr_name::REQUIRE_RESOLVE && should_parse_commonjs_require(parser) {
-      if matches!(parser.javascript_options.require_resolve, Some(false))
-        || !Self::should_process_resolve(parser, call_expr)
+      if matches!(
+        parser.javascript_options.require_resolve,
+        Some(JavascriptParserRequireResolve::Disable)
+      ) || !Self::should_process_resolve(parser, call_expr)
       {
         return None;
+      }
+
+      if matches!(
+        parser.javascript_options.require_resolve,
+        Some(JavascriptParserRequireResolve::UrlBundle)
+      ) {
+        if !self.process_resolve_url_bundle(parser, call_expr, None) {
+          let ast = parser.ast.ast;
+          parser.walk_arguments(ast.nodes(call_expr.arguments(ast)));
+        }
+        return Some(true);
       }
 
       self.process_resolve(parser, call_expr, false, None);
@@ -2677,8 +2792,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
     {
       let ast = parser.ast.ast;
       let call_args = call_expr.arguments(ast);
-      if matches!(parser.javascript_options.require_resolve, Some(false))
-        || call_args.len() != 1
+      if matches!(
+        parser.javascript_options.require_resolve,
+        Some(JavascriptParserRequireResolve::Disable)
+      ) || call_args.len() != 1
         || ast
           .first(call_args)
           .expect("argument index should be within range")
@@ -2692,8 +2809,20 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       let ast = parser.ast.ast;
       let inner_args = inner_call_expr.arguments(ast);
       let side_effects = create_require_args_side_effects(parser, inner_args, &argument);
-      wrap_span_with_side_effects(parser, call_expr.span(parser.ast.ast), &side_effects);
       let context = argument.context;
+      if matches!(
+        parser.javascript_options.require_resolve,
+        Some(JavascriptParserRequireResolve::UrlBundle)
+      ) {
+        if self.process_resolve_url_bundle(parser, call_expr, Some(context)) {
+          wrap_span_with_side_effects(parser, call_expr.span(parser.ast.ast), &side_effects);
+          walk_create_require_ignored_args(parser, inner_call_expr);
+        } else {
+          walk_unsupported_create_require_resolve(parser, inner_call_expr, call_expr);
+        }
+        return Some(true);
+      }
+      wrap_span_with_side_effects(parser, call_expr.span(parser.ast.ast), &side_effects);
       walk_create_require_ignored_args(parser, inner_call_expr);
       self.process_resolve(parser, call_expr, false, Some(context));
       return Some(true);
@@ -2842,5 +2971,39 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       }
     }
     None
+  }
+
+  fn is_pure(&self, parser: &mut JavascriptParser<'p>, expr: Expr) -> Option<bool> {
+    if !matches!(
+      parser.javascript_options.require_resolve,
+      Some(JavascriptParserRequireResolve::UrlBundle)
+    ) || !should_parse_commonjs_require(parser)
+    {
+      return None;
+    }
+    let ast = parser.ast.ast;
+    let call = expr.as_call_expression(ast)?;
+    let member = call.callee(ast).as_member_expression(ast)?;
+    if member.optional(ast) || !Self::should_process_resolve(parser, call) {
+      return None;
+    }
+    let chain = parser.extract_member_expression_chain(Expr::MemberExpression(member));
+    let ident = chain.object.as_identifier_reference(ast)?;
+    if ast.get_utf8(ident.name(ast)) != expr_name::REQUIRE
+      || chain.members.len() != 1
+      || chain.members[0] != "resolve"
+    {
+      return None;
+    }
+    let args = call.arguments(ast);
+    if args.len() != 1 {
+      return None;
+    }
+    let arg_expr = ast.first(args)?.as_expr(ast)?;
+    if Self::has_ignore_comment(parser, call.span(ast), arg_expr.span(ast)) {
+      return None;
+    }
+    let param = parser.evaluate_expression(arg_expr);
+    (param.is_string() && !param.could_have_side_effects()).then_some(true)
   }
 }

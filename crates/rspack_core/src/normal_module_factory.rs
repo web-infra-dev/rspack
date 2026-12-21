@@ -319,8 +319,10 @@ impl NormalModuleFactory {
 
             let raw_module = if matches!(
               dependency_type,
-              DependencyType::CssUrl | DependencyType::NewUrl
-            ) {
+              DependencyType::CssUrl | DependencyType::NewUrl | DependencyType::ImportMetaResolve
+            ) || (dependency_type == DependencyType::RequireResolve
+              && dependency_category == DependencyCategory::BundleUrl)
+            {
               // use RawModule instead of RawDataUrlModule
               // Keep ignored assets separate from ignored JS modules in the graph and cache.
               RawModule::new(

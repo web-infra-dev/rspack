@@ -202,5 +202,7 @@ pub(crate) enum InnerGraphUsageOperation {
   PureExpression(usize),
   ESMImportSpecifier(usize),
   URLDependency(DependencyId),
+  ImportMetaResolveDependency(DependencyId),
+  RequireResolveDependency(DependencyId),
   ImportDependency(DependencyId),
 }
