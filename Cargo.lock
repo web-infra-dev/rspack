@@ -4223,6 +4223,7 @@ version = "0.104.0-beta.0"
 dependencies = [
  "anymap3",
  "arc-swap",
+ "arrayvec",
  "async-recursion",
  "async-trait",
  "bitflags 2.13.2",

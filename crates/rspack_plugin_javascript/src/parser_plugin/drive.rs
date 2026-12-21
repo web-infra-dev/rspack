@@ -769,7 +769,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     &self,
     parser: &mut JavascriptParser<'p>,
     statement: ImportDeclaration,
-    source: &str,
+    source: &Atom,
   ) -> Option<bool> {
     dispatch!(self, bail, Import, import, (parser, statement, source));
     None

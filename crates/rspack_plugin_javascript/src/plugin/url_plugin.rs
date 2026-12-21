@@ -170,7 +170,7 @@ async fn compilation(
   Ok(())
 }
 #[plugin_hook(NormalModuleFactoryParser for URLPlugin)]
-async fn normal_module_factory_parser(
+fn normal_module_factory_parser(
   &self,
   _module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,

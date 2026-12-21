@@ -102,10 +102,23 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
     }
   }
 
-  async fn run(&mut self, ctx: &mut Ctx, mut ready: Vec<Box<dyn Task<Ctx>>>) -> Result<()> {
-    // The channel already orders worker results. Only locally generated
-    // main tasks need a stack, to finish each chain before the next result.
-    let mut main_tasks = Vec::new();
+  async fn run(
+    &mut self,
+    ctx: &mut Ctx,
+    mut main_tasks: Vec<Box<dyn Task<Ctx>>>,
+    background_tasks: Vec<Box<dyn Task<Ctx>>>,
+  ) -> Result<()> {
+    for task in background_tasks {
+      debug_assert!(matches!(task.get_task_type(), TaskType::Background));
+      if self.worker_state.first_error.get().is_some() {
+        break;
+      }
+      self.spawn(task);
+    }
+
+    // Reuse the initial queue as a stack, preserving the caller's task order.
+    main_tasks.reverse();
+    let mut ready = Vec::new();
     loop {
       let next = self.schedule(ready, &mut main_tasks);
       // A worker can fail while the writer awaits a hook or dispatches a batch.
@@ -114,6 +127,7 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
         return Err(error.clone());
       }
       ready = if let Some(task) = next {
+        debug_assert!(matches!(task.get_task_type(), TaskType::Main));
         task.main_run(ctx).await?
       } else if self.pending_chains > 0 {
         self.receive().await
@@ -181,13 +195,15 @@ impl<Ctx: 'static> WorkerState<Ctx> {
   }
 }
 
+/// Run initial tasks grouped by their respective `TaskType`.
 pub async fn run_task_loop<Ctx: 'static>(
   ctx: &mut Ctx,
-  init_tasks: Vec<Box<dyn Task<Ctx>>>,
+  main_tasks: Vec<Box<dyn Task<Ctx>>>,
+  background_tasks: Vec<Box<dyn Task<Ctx>>>,
   on_error: impl FnOnce(&mut Ctx),
 ) -> Result<()> {
   let mut task_loop = TaskLoop::new();
-  let result = task_loop.run(ctx, init_tasks).await;
+  let result = task_loop.run(ctx, main_tasks, background_tasks).await;
   if let Err(error) = &result {
     // A failure in the writer must stop worker chains too.
     task_loop
@@ -273,6 +289,7 @@ mod test {
       };
       let res = run_task_loop(
         &mut context,
+        Vec::new(),
         vec![Box::new(AsyncTask {
           async_return_error: false,
         })],
@@ -290,6 +307,7 @@ mod test {
       };
       let res = run_task_loop(
         &mut context,
+        Vec::new(),
         vec![Box::new(AsyncTask {
           async_return_error: false,
         })],
@@ -310,6 +328,7 @@ mod test {
       };
       let res = run_task_loop(
         &mut context,
+        Vec::new(),
         vec![Box::new(AsyncTask {
           async_return_error: false,
         })],

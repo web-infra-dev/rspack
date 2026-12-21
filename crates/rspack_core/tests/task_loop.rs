@@ -56,8 +56,8 @@ async fn test_queued_worker_error_preempts_success_hook() {
   let mut cleaned_up = false;
   let result = within_compiler_context_for_testing(run_task_loop(
     &mut (),
+    vec![Box::new(Step::PauseWriter(paused))],
     vec![
-      Box::new(Step::PauseWriter(paused)),
       Box::new(Step::Succeed(start_failure)),
       Box::new(Step::Fail(start, resume)),
     ],

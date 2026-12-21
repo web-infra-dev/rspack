@@ -462,19 +462,26 @@ var {} = {{}};
       }
 
       if info.interop_default_access_used {
-        render_source.add(RawStringSource::from(format!(
-          "\nvar {} = /*#__PURE__*/{}({});",
-          info
-            .interop_default_access_name
-            .clone()
-            .expect("should have interop_default_access_name"),
-          module_runtime_template
-            .render_runtime_globals(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT),
-          info
-            .namespace_object_name
-            .as_ref()
-            .expect("should have name")
-        )));
+        let getter = info
+          .interop_default_access_name
+          .as_ref()
+          .expect("should have interop_default_access_name");
+        let namespace = info
+          .namespace_object_name
+          .as_ref()
+          .expect("should have name");
+        let init = if Self::selected_external(info, module_graph).is_some() {
+          // Read the path once per access. Both the value and its interop mode can change.
+          module_runtime_template.basic_function(
+            "",
+            &format!("var value = {namespace};\nreturn value && value.__esModule ? value['default'] : value;"),
+          )
+        } else {
+          let compat = module_runtime_template
+            .render_runtime_globals(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
+          format!("/*#__PURE__*/{compat}({namespace})")
+        };
+        render_source.add(RawStringSource::from(format!("\nvar {getter} = {init};")));
       }
     }
 
@@ -687,9 +694,9 @@ var {} = {{}};
           }
         }
       }
-      stmt.push_str(" } from \"");
-      stmt.push_str(&from_str);
-      stmt.push_str("\";\n");
+      stmt.push_str(" } from ");
+      stmt.push_str(&rspack_util::json_stringify_str(&from_str));
+      stmt.push_str(";\n");
       slot.re_exports.add(RawStringSource::from(stmt));
     }
 

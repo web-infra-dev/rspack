@@ -187,21 +187,13 @@ impl EsmLibraryPlugin {
 
         let relevant_exports = exports_info.get_relevant_exports(None);
         let unknown_exports = relevant_exports
-          .iter()
           .filter(|export_info| {
             export_info.is_reexport()
               && !matches!(
-                get_target(
-                  export_info,
-                  module_graph,
-                  exports_info_artifact,
-                  &|_| true,
-                  &mut Default::default()
-                ),
+                get_target(export_info, module_graph, exports_info_artifact, &|_| true),
                 Some(GetTargetResult::Target(_))
               )
           })
-          .copied()
           .collect::<Vec<_>>();
 
         if !unknown_exports.is_empty() {
@@ -448,7 +440,7 @@ async fn after_code_generation(
 #[plugin_hook(CompilationAdditionalModuleRuntimeRequirements for EsmLibraryPlugin)]
 async fn additional_module_runtime_requirements(
   &self,
-  _compilation: &Compilation,
+  compilation: &Compilation,
   module_identifier: &ModuleIdentifier,
   runtime_requirements: &mut RuntimeGlobals,
 ) -> Result<()> {
@@ -459,7 +451,10 @@ async fn additional_module_runtime_requirements(
 
   runtime_requirements.extend(*info.get_runtime_requirements());
 
-  if info.get_interop_default_access_used() {
+  if info.get_interop_default_access_used()
+    && !matches!(info, ModuleInfo::Concatenated(info)
+      if EsmLibraryPlugin::selected_external(info, compilation.get_module_graph()).is_some())
+  {
     runtime_requirements.insert(RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
   }
 
@@ -718,7 +713,7 @@ async fn optimize_runtime_chunk_hook(&self, compilation: &mut Compilation) -> Re
 }
 
 #[plugin_hook(NormalModuleFactoryParser for EsmLibraryPlugin)]
-async fn parse(
+fn parse(
   &self,
   module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,
@@ -733,7 +728,7 @@ async fn parse(
 }
 
 #[plugin_hook(NormalModuleFactoryAfterFactorize for EsmLibraryPlugin)]
-async fn after_factorize(
+fn after_factorize(
   &self,
   data: &mut ModuleFactoryCreateData,
   module: &mut BoxModule,

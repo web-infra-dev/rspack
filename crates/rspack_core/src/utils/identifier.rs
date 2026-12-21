@@ -165,14 +165,7 @@ pub(super) fn is_ascii_identifier(name: &str) -> bool {
   is_ident_first_safe(first) && rest.iter().all(|&b| is_ident_safe(b) || b == b'_')
 }
 
-pub fn to_identifier_with_escaped(v: String) -> String {
-  match to_identifier_with_escaped_ref(&v) {
-    Cow::Borrowed(_) => v,
-    Cow::Owned(escaped) => escaped,
-  }
-}
-
-pub(crate) fn to_identifier_with_escaped_ref(v: &str) -> Cow<'_, str> {
+pub(crate) fn to_identifier_with_escaped(v: &str) -> Cow<'_, str> {
   // Skip the full escape for already valid JS identifiers (see #10760).
   if v.is_empty() || is_ascii_identifier(v) {
     return Cow::Borrowed(v);
@@ -285,22 +278,19 @@ fn test_to_identifier() {
 #[test]
 fn test_to_identifier_with_escaped() {
   // Already-valid identifiers pass through unchanged.
-  assert_eq!(to_identifier_with_escaped("ident0".into()), "ident0");
-  assert_eq!(to_identifier_with_escaped("_top".into()), "_top");
-  assert_eq!(to_identifier_with_escaped("$foo".into()), "$foo");
+  assert_eq!(to_identifier_with_escaped("ident0"), "ident0");
+  assert_eq!(to_identifier_with_escaped("_top"), "_top");
+  assert_eq!(to_identifier_with_escaped("$foo"), "$foo");
 
   // First-char-only fixups still work.
-  assert_eq!(to_identifier_with_escaped("0ident".into()), "_0ident");
+  assert_eq!(to_identifier_with_escaped("0ident"), "_0ident");
 
   // Invalid characters anywhere in the input are escaped — regression coverage
   // for JSON keys like "!top" / "with space" leaking into JS identifier positions.
-  assert_eq!(to_identifier_with_escaped("!top".into()), "_top");
-  assert_eq!(to_identifier_with_escaped("_!top".into()), "_top");
-  assert_eq!(
-    to_identifier_with_escaped("with space".into()),
-    "with_space"
-  );
-  assert_eq!(to_identifier_with_escaped("a.b".into()), "a_b");
+  assert_eq!(to_identifier_with_escaped("!top"), "_top");
+  assert_eq!(to_identifier_with_escaped("_!top"), "_top");
+  assert_eq!(to_identifier_with_escaped("with space"), "with_space");
+  assert_eq!(to_identifier_with_escaped("a.b"), "a_b");
 }
 
 #[test]

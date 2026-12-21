@@ -135,7 +135,7 @@ async fn js_chunk_hash(
 }
 
 #[plugin_hook(CompilationRuntimeRequirementInModule for RuntimePlugin,tracing=false)]
-async fn runtime_requirements_in_module(
+fn runtime_requirements_in_module(
   &self,
   _compilation: &Compilation,
   _module: &ModuleIdentifier,

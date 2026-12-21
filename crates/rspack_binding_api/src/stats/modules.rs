@@ -246,7 +246,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
       let counts = self.counts.get(&identifier);
       stats.identifier = Some(identifier);
       stats.name = Some(module.readable_identifier(&compilation.options.context));
-      stats.name_for_condition = module.name_for_condition().map(|n| n.to_string());
+      stats.name_for_condition = module.name_for_condition().map(String::from);
       stats.pre_order_index = module_graph.get_pre_order_index(&identifier);
       stats.post_order_index = mgm.post_order_index;
       stats.cacheable = Some(module.build_info().cacheable);
@@ -399,7 +399,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
     if stats.code_generated || self.options.cached_modules {
       stats.identifier = Some(module.identifier());
       stats.name = Some(module.readable_identifier(&compilation.options.context));
-      stats.name_for_condition = module.name_for_condition().map(|n| n.to_string());
+      stats.name_for_condition = module.name_for_condition().map(String::from);
       stats.cacheable = Some(!(module.full_hash() || module.dependent_hash()));
       stats.orphan = Some(
         self

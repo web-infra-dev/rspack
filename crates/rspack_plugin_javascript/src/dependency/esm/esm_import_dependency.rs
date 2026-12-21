@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use itertools::Itertools;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AwaitDependenciesInitFragment, BuildMetaDefaultObject, ChunkGraph,
   ConditionalInitFragment, ConnectionState, DefaultInteropInitFragment, Dependency,
@@ -539,7 +539,7 @@ impl Dependency for ESMImportSideEffectDependency {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     side_effects_state_artifact: &SideEffectsStateArtifact,
-    module_chain: &mut IdentifierSet,
+    module_chain: &mut SsoHashSet<ModuleIdentifier>,
     connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     if let Some(module) = module_graph.get_module_by_dependency_id(&self.id) {
@@ -627,7 +627,7 @@ impl DependencyConditionFn for ESMImportSideEffectDependencyCondition {
         module_graph,
         module_graph_cache,
         side_effects_state_artifact,
-        &mut IdentifierSet::default(),
+        &mut SsoHashSet::default(),
         &mut IdentifierMap::default(),
       )
     } else {
