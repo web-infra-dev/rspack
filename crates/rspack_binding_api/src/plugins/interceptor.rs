@@ -288,18 +288,11 @@ impl RegisterJsTapsInner {
     }
   }
 
-  #[inline(never)]
-  async fn call_register_if_needed(
-    &self,
-    kind: RegisterJsTapKind,
-    tap_stages: &[i32],
-  ) -> rspack_error::Result<RegisterFunctionOutput> {
-    if let Some(non_skippable_registers) = &self.non_skippable_registers
-      && !non_skippable_registers.is_non_skippable(&kind)
-    {
-      return Ok(Vec::new());
-    }
-    self.call_register(tap_stages).await
+  fn is_enabled(&self, kind: &RegisterJsTapKind) -> bool {
+    self
+      .non_skippable_registers
+      .as_ref()
+      .is_none_or(|registers| registers.is_non_skippable(kind))
   }
 
   pub async fn call_register(
@@ -435,14 +428,15 @@ macro_rules! define_register {
   (@INTERCEPTOR $name:ident, $tap_name:ident, $tap_hook:ty, $cache:literal, $kind:expr) => {
     #[async_trait]
     impl Interceptor<$tap_hook> for $name {
+      fn is_enabled(&self) -> bool {
+        self.inner.is_enabled(&$kind)
+      }
+
       async fn call(
         &self,
         hook: &$tap_hook,
       ) -> rspack_error::Result<Vec<<$tap_hook as Hook>::Tap>> {
-        let js_taps = self
-          .inner
-          .call_register_if_needed($kind, hook.tap_stages())
-          .await?;
+        let js_taps = self.inner.call_register(hook.tap_stages()).await?;
         let mut taps = Vec::with_capacity(js_taps.len());
         for tap in js_taps {
           taps.push(Box::new($tap_name::new(tap)) as <$tap_hook as Hook>::Tap);
