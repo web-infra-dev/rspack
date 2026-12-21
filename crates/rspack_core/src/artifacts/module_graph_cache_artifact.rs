@@ -338,6 +338,8 @@ pub(super) mod get_mode {
 }
 
 pub(super) mod determine_export_assignments {
+  use rspack_collections::IdentifierMap;
+
   use super::*;
 
   /// All star re-exports of a module share its ordered dependency list.
@@ -347,7 +349,7 @@ pub(super) mod determine_export_assignments {
 
   #[derive(Debug, Default)]
   pub struct DetermineExportAssignmentsCache {
-    cache: RwLock<HashMap<DetermineExportAssignmentsKey, DetermineExportAssignmentsValue>>,
+    cache: RwLock<IdentifierMap<DetermineExportAssignmentsValue>>,
   }
 
   impl DetermineExportAssignmentsCache {
