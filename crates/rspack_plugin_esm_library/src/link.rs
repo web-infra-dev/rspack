@@ -420,7 +420,6 @@ impl EsmLibraryPlugin {
     }
   }
 
-  // // orig_chunk
   // export { local_name as export_name } from 'ref_chunk'
   fn add_chunk_re_export(
     orig_chunk: ChunkUkey,
@@ -429,14 +428,19 @@ impl EsmLibraryPlugin {
     export_name: Atom,
     chunk_exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
     strict_exports: bool,
-  ) -> Option<&Atom> {
+  ) -> bool {
     let exports_context = chunk_exports.get_mut_unwrap(&orig_chunk);
 
     let export_name = if !exports_context.exported_symbols.contains(&export_name) {
       export_name
     } else {
       if strict_exports {
-        return None;
+        // Repeating the same binding is valid, just like a local export.
+        return exports_context
+          .re_exports
+          .get(&ReExportFrom::Chunk(ref_chunk))
+          .and_then(|names| names.get(&local_name))
+          .is_some_and(|aliases| aliases.contains(&export_name));
       }
       let mut idx = 0;
       let mut new_export = Atom::new(format!("{export_name}_{idx}"));
@@ -456,8 +460,7 @@ impl EsmLibraryPlugin {
       .entry(local_name)
       .or_default();
 
-    set.insert(export_name.clone());
-    Some(set.get(&export_name).expect("should have inserted"))
+    set.insert(export_name)
   }
 
   fn add_re_export_from_request(
@@ -2088,7 +2091,7 @@ var {} = {{}};
           continue;
         };
 
-        match binding {
+        let (ref_chunk, exported) = match binding {
           Ref::Symbol(symbol_binding) => {
             let ref_chunk = match Self::get_module_chunk(symbol_binding.module, compilation) {
               Ok(c) => c,
@@ -2155,30 +2158,7 @@ var {} = {{}};
               link.get_mut_unwrap(&ref_chunk).default_export_is_binding = true;
             }
 
-            if exported.is_none()
-              && !allow_rename
-              && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk))
-            {
-              errors.push(
-                rspack_error::error!(
-                  "Entry {entry_module} has conflict exports: {name} has already been exported"
-                )
-                .into(),
-              );
-            }
-
-            if ref_chunk != entry_chunk
-              && let Some(exported) = exported
-            {
-              Self::add_chunk_re_export(
-                entry_chunk,
-                ref_chunk,
-                exported,
-                name,
-                exports,
-                !allow_rename,
-              );
-            }
+            (ref_chunk, exported)
           }
           Ref::Inline(inlined_value) => {
             let current_chunk_link = link
@@ -2202,53 +2182,45 @@ var {} = {{}};
                   && (current_chunk == entry_chunk || self.strict_export_chunk(current_chunk)),
               );
 
-              if exported.is_none()
-                && !allow_rename
-                && (current_chunk == entry_chunk || self.strict_export_chunk(current_chunk))
+              (current_chunk, exported)
+            } else {
+              let entry_chunk_link = link.get_mut_unwrap(&entry_chunk);
+              let new_name = entry_chunk_link.name_allocator.find_new_name(
+                &name,
+                binding_resolver.context.module_identifier(&entry_module),
+              );
+              // A preserved dynamic target can materialize the same inlined
+              // value twice. Its generated local does not identify a binding.
+              if Self::add_chunk_export(entry_chunk, new_name.clone(), name, exports, !allow_rename)
+                .is_some()
               {
-                errors.push(
-                  rspack_error::error!(
-                    "Entry {entry_module} has conflict exports: {name} has already been exported"
-                  )
-                  .into(),
-                );
+                entry_chunk_link
+                  .decl_before_exports
+                  .insert(format!("var {new_name} = {inlined_value};\n"));
               }
-
-              if current_chunk != entry_chunk
-                && let Some(exported) = exported
-              {
-                Self::add_chunk_re_export(
-                  entry_chunk,
-                  current_chunk,
-                  exported,
-                  name,
-                  exports,
-                  !allow_rename,
-                );
-              }
-
               continue;
             }
+          }
+        };
 
-            let entry_chunk_link = link.get_mut_unwrap(&entry_chunk);
-            let new_name = entry_chunk_link.name_allocator.find_new_name(
-              &name,
-              binding_resolver.context.module_identifier(&entry_module),
-            );
-            if Self::add_chunk_export(
+        let registered = exported.is_some_and(|exported| {
+          ref_chunk == entry_chunk
+            || Self::add_chunk_re_export(
               entry_chunk,
-              new_name.clone(),
+              ref_chunk,
+              exported,
               name.clone(),
               exports,
               !allow_rename,
             )
-            .is_some()
-            {
-              entry_chunk_link
-                .decl_before_exports
-                .insert(format!("var {new_name} = {inlined_value};\n"));
-            }
-          }
+        });
+        if !registered && !allow_rename {
+          errors.push(
+            rspack_error::error!(
+              "Entry {entry_module} has conflict exports: {name} has already been exported"
+            )
+            .into(),
+          );
         }
       }
 

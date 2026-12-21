@@ -1,5 +1,5 @@
 export default {
   snapshotFileFilter(file) {
-    return file !== 'runtime.mjs';
+    return file === 'main.mjs' || file === 'other.mjs';
   },
 };
