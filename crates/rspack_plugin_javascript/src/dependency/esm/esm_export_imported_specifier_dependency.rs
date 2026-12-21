@@ -830,13 +830,13 @@ impl ESMExportImportedSpecifierDependency {
         let mut ignored = ignored.into_iter().collect::<Vec<_>>();
         ignored.sort_unstable();
 
-        // The inline getter table needs the global Object.create. Keep that
-        // lookup in the runtime when a local declaration would shadow it.
-        let use_runtime = module
-          .build_info()
-          .top_level_declarations
-          .as_ref()
-          .is_some_and(|names| names.contains("Object"))
+        // A module can shadow Object even through injected bindings. Use the
+        // ES2015 prototype setter inline and leave Object.create to the runtime.
+        let use_runtime = !compilation
+          .options
+          .output
+          .environment
+          .supports_computed_property()
           || self.has_repeated_dynamic_reexports(mg, runtime, mg_cache, exports_info_artifact);
         let exports_name = module.get_exports_argument();
         let is_async =
@@ -854,7 +854,7 @@ impl ESMExportImportedSpecifierDependency {
           let supports_const = environment.supports_const();
           let mut content = format!(
             r"
-/* reexport */ var __rspack_reexport = Object.create(null);
+/* reexport */ var __rspack_reexport = {{ __proto__: null }};
 /* reexport */ for( {} __rspack_import_key in {import_var}) ",
             if supports_const { "const" } else { "var" }
           );

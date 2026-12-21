@@ -19,3 +19,15 @@ it("should preserve __proto__ when a reexporting module shadows Object", functio
 it("should preserve a fixed __proto__ value", function () {
   expect(require("./constant").__proto__).toBe(42);
 });
+
+it("should reexport when ProvidePlugin injects Object", function () {
+  var injected = require("./injected");
+  expect(injected.provided).toBe(globalThis.Object);
+  expect(injected.__proto__).toBe(42);
+});
+
+it("should reexport when Object is a free alias", function () {
+  var aliased = require("./alias");
+  expect(aliased.alias).toBe(URL);
+  expect(aliased.__proto__).toBe(42);
+});
