@@ -4,14 +4,16 @@
 //
 // When the "napi" feature is enabled, BindingCell uses the napi_binding module.
 // 1. BindingCell establishes a 1:1 relationship between a Rust instance and a JS Object.
-// 2. BindingCell creates a JS Object only when converting a Rust instance to a JS object.
-// 3. The JS Object is hold a weak reference to the Rust instance. If the Rust instance is dropped,
+// 2. BindingCell allocates its JS reflection heap (`Arc<Heap>`) lazily on first `reflector()`
+//    or `downgrade()` call, and creates a JS Object only when converting a Rust instance to a JS object.
+// 3. The JS Object holds a weak reference to the Rust instance. If the Rust instance is dropped,
 //    any attempt to access the JS Object will throw an exception indicating that the Rust instance has been dropped.
 
 #[cfg(feature = "napi")]
 mod napi_binding {
   use std::{
-    any::{Any, TypeId},
+    any::TypeId,
+    fmt,
     hash::{Hash, Hasher},
     ops::{Deref, DerefMut},
     sync::{Arc, Weak},
@@ -42,7 +44,7 @@ mod napi_binding {
     pub fn upgrade(&self) -> Option<BindingCell<T>> {
       self.heap.upgrade().map(|heap| BindingCell {
         ptr: self.ptr,
-        heap,
+        heap: OnceCell::with_value(heap),
       })
     }
   }
@@ -86,7 +88,7 @@ mod napi_binding {
           HeapVariant::AssetInfo(asset_info) => {
             let binding_cell = BindingCell {
               ptr: asset_info.as_ref() as *const AssetInfo as *mut AssetInfo,
-              heap: heap.clone(),
+              heap: OnceCell::with_value(heap.clone()),
             };
             let napi_val = allocator.allocate_asset_info(raw_env, &binding_cell)?;
             let target = Object::from_raw(raw_env, napi_val);
@@ -96,7 +98,7 @@ mod napi_binding {
             let binding_cell = BindingCell {
               ptr: code_generation_result.as_ref() as *const CodeGenerationResult
                 as *mut CodeGenerationResult,
-              heap: heap.clone(),
+              heap: OnceCell::with_value(heap.clone()),
             };
             let napi_val = allocator.allocate_code_generation_result(raw_env, &binding_cell)?;
             let target = Object::from_raw(raw_env, napi_val);
@@ -106,7 +108,7 @@ mod napi_binding {
             let binding_cell = BindingCell {
               ptr: sources.as_ref() as *const FxHashMap<SourceType, BoxSource>
                 as *mut FxHashMap<SourceType, BoxSource>,
-              heap: heap.clone(),
+              heap: OnceCell::with_value(heap.clone()),
             };
             let napi_val = allocator.allocate_sources(raw_env, &binding_cell)?;
             let target = Object::from_raw(raw_env, napi_val);
@@ -116,7 +118,7 @@ mod napi_binding {
             let binding_cell = BindingCell {
               ptr: code_generation_results.as_ref() as *const CodeGenerationResults
                 as *mut CodeGenerationResults,
-              heap: heap.clone(),
+              heap: OnceCell::with_value(heap.clone()),
             };
             let napi_val = allocator.allocate_code_generation_results(raw_env, &binding_cell)?;
             let target = Object::from_raw(raw_env, napi_val);
@@ -125,7 +127,7 @@ mod napi_binding {
           HeapVariant::Assets(assets) => {
             let binding_cell = BindingCell {
               ptr: std::ptr::from_ref(assets.as_ref()).cast_mut(),
-              heap: heap.clone(),
+              heap: OnceCell::with_value(heap.clone()),
             };
             let napi_val = allocator.allocate_assets(raw_env, &binding_cell)?;
             let target = Object::from_raw(raw_env, napi_val);
@@ -139,7 +141,7 @@ mod napi_binding {
           HeapVariant::AssetInfo(asset_info) => {
             let binding_cell = BindingCell {
               ptr: asset_info.as_ref() as *const AssetInfo as *mut AssetInfo,
-              heap: heap.clone(),
+              heap: OnceCell::with_value(heap.clone()),
             };
             let napi_val = allocator.allocate_asset_info(raw_env, &binding_cell)?;
             let new_object = Object::from_raw(raw_env, napi_val);
@@ -160,6 +162,7 @@ mod napi_binding {
   // The reason HeapVariant does not use the generic type T is that for types requiring the implementation of the Reflectable trait,
   // the implementation of Reflectable needs to use the concrete type T, which prevents the trait from inheriting the Reflectable trait.
   #[derive(Debug)]
+  #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
   enum HeapVariant {
     AssetInfo(Box<AssetInfo>),
     CodeGenerationResults(Box<CodeGenerationResults>),
@@ -169,50 +172,114 @@ mod napi_binding {
   }
 
   #[derive(Debug)]
+  #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
   struct Heap {
     variant: HeapVariant,
     #[debug(skip)]
     jsobject: OnceCell<ThreadsafeOneShotRef>,
   }
 
-  #[derive(Debug)]
-  #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
-  #[cfg_attr(allocative, allocative(bound = ""))]
   pub struct BindingCell<T: ?Sized> {
-    // Projection into heap.variant; the owning Arc is visited below.
-    #[cfg_attr(allocative, allocative(skip))]
+    // Always points to the stable heap-allocated `T`.
+    // Owned by `self` until `heap` is lazily initialized, at which point `Arc<Heap>` takes ownership.
     ptr: *mut T,
-    heap: Arc<Heap>,
+    heap: OnceCell<Arc<Heap>>,
+  }
+
+  #[cfg(allocative)]
+  impl<T: rspack_allocative::Visit + ?Sized> rspack_allocative::Allocative for BindingCell<T> {
+    fn visit<'a, 'b: 'a>(&self, visitor: &'a mut rspack_allocative::Visitor<'b>) {
+      use rspack_allocative::Key;
+
+      let mut visitor = visitor.enter_self_sized::<Self>();
+      if self.heap.get().is_some() {
+        visitor.visit_field(Key::new("heap"), &self.heap);
+      } else {
+        let mut ptr_visitor = visitor.enter_unique(Key::new("ptr"), std::mem::size_of::<*mut T>());
+        self.as_ref().visit_memory(&mut ptr_visitor);
+        ptr_visitor.exit();
+      }
+      visitor.exit();
+    }
   }
 
   impl<T: ?Sized> BindingCell<T> {
-    pub fn reflector(&self) -> Reflector {
-      Reflector {
-        heap: Arc::downgrade(&self.heap),
+    fn from_boxed(boxed: Box<T>) -> Self {
+      Self {
+        ptr: Box::into_raw(boxed),
+        heap: OnceCell::new(),
       }
     }
   }
 
-  impl<T: ?Sized> Reflectable for BindingCell<T> {
-    fn reflector(&self) -> Reflector {
+  impl<T: ?Sized + 'static> BindingCell<T> {
+    fn heap(&self) -> &Arc<Heap> {
+      self.heap.get_or_init(|| {
+        let type_id = TypeId::of::<T>();
+
+        macro_rules! init_variant {
+          ($variant:path, $target:ty) => {
+            if type_id == TypeId::of::<$target>() {
+              let boxed = unsafe { Box::from_raw(self.ptr as *mut $target) };
+              return Arc::new(Heap {
+                variant: $variant(boxed),
+                jsobject: OnceCell::default(),
+              });
+            }
+          };
+        }
+
+        init_variant!(HeapVariant::AssetInfo, AssetInfo);
+        init_variant!(HeapVariant::CodeGenerationResults, CodeGenerationResults);
+        init_variant!(HeapVariant::CodeGenerationResult, CodeGenerationResult);
+        init_variant!(HeapVariant::Sources, FxHashMap<SourceType, BoxSource>);
+        init_variant!(HeapVariant::Assets, FreezeLock<CompilationAssets>);
+
+        unreachable!()
+      })
+    }
+
+    pub fn reflector(&self) -> Reflector {
       Reflector {
-        heap: Arc::downgrade(&self.heap),
+        heap: Arc::downgrade(self.heap()),
+      }
+    }
+
+    pub fn downgrade(&self) -> WeakBindingCell<T> {
+      WeakBindingCell {
+        ptr: self.ptr,
+        heap: Arc::downgrade(self.heap()),
+      }
+    }
+  }
+
+  impl<T: ?Sized + 'static> Reflectable for BindingCell<T> {
+    fn reflector(&self) -> Reflector {
+      BindingCell::reflector(self)
+    }
+  }
+
+  impl<T: ?Sized> Drop for BindingCell<T> {
+    fn drop(&mut self) {
+      if self.heap.get_mut().is_none() {
+        // SAFETY: `heap` was never initialized, so `self` still exclusively owns `self.ptr`.
+        unsafe { drop(Box::from_raw(self.ptr)) };
       }
     }
   }
 
   unsafe impl<T: ?Sized + Send> Send for BindingCell<T> {}
-  unsafe impl<T: ?Sized + Sync> Sync for BindingCell<T> {}
+  unsafe impl<T: ?Sized + Send + Sync> Sync for BindingCell<T> {}
+
+  impl<T: ?Sized + fmt::Debug> fmt::Debug for BindingCell<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+      self.as_ref().fmt(f)
+    }
+  }
 
   impl BindingCell<AssetInfo> {
     pub fn new(asset_info: AssetInfo) -> Self {
-      let boxed = Box::new(asset_info);
-      let ptr = boxed.as_ref() as *const AssetInfo as *mut AssetInfo;
-      let heap = Arc::new(Heap {
-        variant: HeapVariant::AssetInfo(boxed),
-        jsobject: Default::default(),
-      });
-      Self { ptr, heap }
+      Self::from_boxed(Box::new(asset_info))
     }
   }
 
@@ -224,13 +291,7 @@ mod napi_binding {
 
   impl BindingCell<CodeGenerationResults> {
     pub fn new(code_generation_results: CodeGenerationResults) -> Self {
-      let boxed = Box::new(code_generation_results);
-      let ptr = boxed.as_ref() as *const CodeGenerationResults as *mut CodeGenerationResults;
-      let heap = Arc::new(Heap {
-        variant: HeapVariant::CodeGenerationResults(boxed),
-        jsobject: Default::default(),
-      });
-      Self { ptr, heap }
+      Self::from_boxed(Box::new(code_generation_results))
     }
   }
 
@@ -242,13 +303,7 @@ mod napi_binding {
 
   impl BindingCell<CodeGenerationResult> {
     pub fn new(code_generation_result: CodeGenerationResult) -> Self {
-      let boxed = Box::new(code_generation_result);
-      let ptr = boxed.as_ref() as *const CodeGenerationResult as *mut CodeGenerationResult;
-      let heap = Arc::new(Heap {
-        variant: HeapVariant::CodeGenerationResult(boxed),
-        jsobject: Default::default(),
-      });
-      Self { ptr, heap }
+      Self::from_boxed(Box::new(code_generation_result))
     }
   }
 
@@ -260,14 +315,7 @@ mod napi_binding {
 
   impl BindingCell<FxHashMap<SourceType, BoxSource>> {
     pub fn new(sources: FxHashMap<SourceType, BoxSource>) -> Self {
-      let boxed = Box::new(sources);
-      let ptr = boxed.as_ref() as *const FxHashMap<SourceType, BoxSource>
-        as *mut FxHashMap<SourceType, BoxSource>;
-      let heap = Arc::new(Heap {
-        variant: HeapVariant::Sources(boxed),
-        jsobject: Default::default(),
-      });
-      Self { ptr, heap }
+      Self::from_boxed(Box::new(sources))
     }
   }
 
@@ -279,28 +327,13 @@ mod napi_binding {
 
   impl BindingCell<FreezeLock<CompilationAssets>> {
     pub fn new(assets: FreezeLock<CompilationAssets>) -> Self {
-      let boxed = Box::new(assets);
-      let ptr = std::ptr::from_ref(boxed.as_ref()).cast_mut();
-      let heap = Arc::new(Heap {
-        variant: HeapVariant::Assets(boxed),
-        jsobject: Default::default(),
-      });
-      Self { ptr, heap }
+      Self::from_boxed(Box::new(assets))
     }
   }
 
   impl From<FreezeLock<CompilationAssets>> for BindingCell<FreezeLock<CompilationAssets>> {
     fn from(assets: FreezeLock<CompilationAssets>) -> Self {
       Self::new(assets)
-    }
-  }
-
-  impl<T: ?Sized> BindingCell<T> {
-    pub fn downgrade(&self) -> WeakBindingCell<T> {
-      WeakBindingCell {
-        ptr: self.ptr,
-        heap: Arc::downgrade(&self.heap),
-      }
     }
   }
 
@@ -400,46 +433,7 @@ mod napi_binding {
   {
     fn deserialize(&self, deserializer: &mut D) -> Result<BindingCell<T>, D::Error> {
       let boxed: Box<T> = self.deserialize(deserializer)?;
-      let type_id = boxed.type_id();
-
-      macro_rules! deserialize_variant {
-        ($type_id:expr, $boxed:expr, $variant:path, $target:ty) => {
-          if $type_id == TypeId::of::<Box<$target>>() {
-            let ptr = Box::into_raw($boxed);
-            let boxed = unsafe { Box::from_raw(ptr as *mut $target) };
-            return Ok(BindingCell {
-              ptr,
-              heap: Arc::new(Heap {
-                variant: $variant(boxed),
-                jsobject: OnceCell::default(),
-              }),
-            });
-          }
-        };
-      }
-
-      deserialize_variant!(type_id, boxed, HeapVariant::AssetInfo, AssetInfo);
-      deserialize_variant!(
-        type_id,
-        boxed,
-        HeapVariant::CodeGenerationResults,
-        CodeGenerationResults
-      );
-      deserialize_variant!(
-        type_id,
-        boxed,
-        HeapVariant::CodeGenerationResult,
-        CodeGenerationResult
-      );
-      deserialize_variant!(type_id, boxed, HeapVariant::Sources, FxHashMap<SourceType, BoxSource>);
-      deserialize_variant!(
-        type_id,
-        boxed,
-        HeapVariant::Assets,
-        FreezeLock<CompilationAssets>
-      );
-
-      unreachable!()
+      Ok(BindingCell::from_boxed(boxed))
     }
   }
 }
