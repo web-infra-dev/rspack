@@ -1253,7 +1253,7 @@ var {} = {{}};
     // runtime modes. Hoisted user bindings must not shadow this cache.
     all_used_names.insert("__rspack_deferred_exports".into());
     all_used_names.extend(runtime_module_used_names.iter().cloned());
-    // Module scope analysis already includes unresolved references in all_used_names.
+    // Each module's `all_used_names` already includes the names of unresolved references.
     for id in &chunk_link.hoisted_modules {
       let concate_info = concate_modules_map[id].as_concatenated();
       all_used_names.extend(concate_info.all_used_names.iter().cloned());
