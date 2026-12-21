@@ -89,6 +89,17 @@ impl TSEnumValue {
   pub fn new(value: FxHashMap<Atom, Option<EvaluatedInlinableValue>>) -> Self {
     Self(value)
   }
+
+  /// Property keys of the reverse mappings (`E[E["A"] = 0] = "A"`) that TypeScript
+  /// generates for numeric enum members.
+  pub fn reverse_mapping_names(&self) -> impl Iterator<Item = Atom> + '_ {
+    self.0.values().filter_map(|value| match value {
+      Some(EvaluatedInlinableValue::Number(n)) => {
+        Some(Atom::from(rspack_util::ryu_js::Buffer::new().format(*n)))
+      }
+      _ => None,
+    })
+  }
 }
 
 impl Deref for TSEnumValue {
