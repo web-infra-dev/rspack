@@ -3,7 +3,10 @@ mod accuracy;
 
 use std::{
   fs,
-  sync::{Arc, Mutex},
+  sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+  },
   time::{Duration, SystemTime},
 };
 
@@ -12,7 +15,7 @@ use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions, TimeInfoEntry,
 };
-use tokio::time::sleep;
+use tokio::{sync::Notify, time::sleep};
 
 fn intern(path: impl AsRef<Path>) -> InternedPath {
   InternedPath::from(path.as_ref())
@@ -417,4 +420,118 @@ async fn moving_directory_with_aged_files_into_watched_dir_reports_nested_files_
 
     watcher.close().await.expect("close watcher");
   }
+}
+
+#[tokio::test]
+async fn moving_directory_pre_scanned_by_file_watch_reports_files_and_subdirs() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
+
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let src = root.join("src");
+  let config = src.join("config");
+  let leaf = config.join("leaf.js");
+  let sub = config.join("sub");
+  let deep = sub.join("deep.js");
+  let stage = root.join("stage");
+  let stage_sub = stage.join("sub");
+  let stage_leaf = stage.join("leaf.js");
+  let stage_deep = stage_sub.join("deep.js");
+
+  fs::create_dir(&src).expect("create src");
+  fs::create_dir_all(&stage_sub).expect("create stage/sub");
+  fs::write(&stage_leaf, "old").expect("write stage/leaf.js");
+  fs::write(&stage_deep, "old").expect("write stage/sub/deep.js");
+  for p in [&stage_leaf, &stage_deep, &stage_sub, &stage, &src] {
+    set_aged(p);
+  }
+
+  let entered = Arc::new(Notify::new());
+  let release = Arc::new(Notify::new());
+  let entered_cb = Arc::clone(&entered);
+  let release_cb = Arc::clone(&release);
+  let seen = AtomicBool::new(false);
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |p: String| {
+    let block = Path::new(&p).ends_with("config") && !seen.swap(true, Ordering::SeqCst);
+    let entered = Arc::clone(&entered_cb);
+    let release = Arc::clone(&release_cb);
+    Box::pin(async move {
+      if block {
+        entered.notify_one();
+        release.notified().await;
+      }
+      false
+    })
+  }));
+
+  let recorder = RecordingHandler::default();
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(120),
+      ..Default::default()
+    },
+    ignored,
+  );
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::once(intern(&src)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  sleep(Duration::from_millis(300)).await;
+  recorder.clear();
+
+  fs::rename(&stage, &config).expect("move stage into src/config");
+  tokio::time::timeout(Duration::from_secs(5), entered.notified())
+    .await
+    .expect("src watcher should reach ignored gate for moved-in config");
+
+  // Pre-scan `config` via a file watch before `src` finishes attaching `config`.
+  watcher
+    .watch(
+      (std::iter::once(intern(&leaf)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  release.notify_one();
+
+  let src_str = src.as_str();
+  let config_str = config.as_str();
+  let leaf_str = leaf.as_str();
+  let sub_str = sub.as_str();
+  let deep_str = deep.as_str();
+  wait_until(
+    || {
+      let rec = recorder.0.lock().expect("recorder lock poisoned");
+      let has = |target: &str| {
+        rec
+          .raw_order
+          .iter()
+          .any(|(p, k)| p == target && *k == RecordedRawKind::Change)
+      };
+      has(config_str)
+        && has(leaf_str)
+        && has(sub_str)
+        && has(deep_str)
+        && rec.agg_changed.iter().any(|p| p == src_str)
+    },
+    "raw change notifications for config, leaf.js, sub, and sub/deep.js",
+  )
+  .await;
+
+  watcher.close().await.expect("close watcher");
 }
