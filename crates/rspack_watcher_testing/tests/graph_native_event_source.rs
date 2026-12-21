@@ -1,5 +1,3 @@
-#![cfg(feature = "graph_engine")]
-
 #[test]
 fn parent_watch_failure_does_not_bump_refcount() {
   rspack_watcher::testing::verify_parent_watch_failure_does_not_bump_refcount();

@@ -6,14 +6,17 @@ use std::{
 use rspack_paths::{InternedPath, InternedPathSet};
 use tokio::sync::{mpsc, oneshot};
 
-use super::{
-  event_source::OsEvent,
-  scan_pipeline::{EntryStatCompleted, ScanCompleted},
-  types::{DirId, EntryStatOutcome, LiveStatFlags, LogicalKind, ResolvedTargets, ScanOutcome},
+use super::types::{
+  DirId, EntryStatOutcome, LiveStatFlags, LogicalKind, ResolvedTargets, ScanOutcome,
 };
 use crate::{
-  EventAggregateHandler, EventHandler, FsEventKind, TimeInfoEntries, paths::LogicalPath,
-  scan::ScanMode,
+  EventAggregateHandler, EventHandler, FsEventKind, TimeInfoEntries,
+  event_source::OsEvent,
+  paths::LogicalPath,
+  scan::{
+    ScanMode,
+    pipeline::{EntryStatCompleted, ScanCompleted},
+  },
 };
 
 #[derive(Clone)]

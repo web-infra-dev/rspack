@@ -5674,7 +5674,6 @@ name = "rspack_watcher"
 version = "0.104.0-beta.0"
 dependencies = [
  "cow-utils",
- "dashmap",
  "futures",
  "notify",
  "regex",

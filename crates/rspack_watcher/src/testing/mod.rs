@@ -15,12 +15,21 @@ use rspack_util::fx_hash::FxHashSet;
 pub use scan_harness::ScanHarness;
 
 use crate::{FsEventKind, FsWatcher};
-pub use crate::{
-  directory_watcher::{DirectoryWatcher, WatcherSubKind},
-  link_resolver::LinkResolver,
-  paths::normalize_dir_path,
-  watcher_manager::{ContextLookup, WatcherManager},
-};
+pub use crate::{link_resolver::LinkResolver, paths::normalize_dir_path};
+
+pub const TEST_FS_ACCURACY_MS: u64 = 10;
+
+/// Pin the process-wide filesystem accuracy so parallel non-accuracy tests
+/// observe a deterministic accuracy floor instead of racing while narrowing.
+pub fn pin_fs_accuracy_for_test(accuracy: u64) {
+  crate::time::set_fs_accuracy_for_test(accuracy);
+}
+
+/// Pin process-wide filesystem accuracy to [`TEST_FS_ACCURACY_MS`] (`10ms`)
+/// in non-accuracy test binaries.
+pub fn setup_test_fs_accuracy() {
+  pin_fs_accuracy_for_test(TEST_FS_ACCURACY_MS);
+}
 
 /// Recorded under the aggregate-set lock to preserve acceptance and snapshot order.
 #[derive(Debug)]
@@ -163,10 +172,94 @@ pub fn directory_watcher_has_no_files(watcher: &FsWatcher, dir: &InternedPath) -
   .unwrap_or(false)
 }
 
+pub fn verify_dir_node_removed_times_cap() {
+  use std::time::{Duration, SystemTime};
+  let now = SystemTime::now();
+  let earlier = now - Duration::from_secs(3600);
+  let now_ms = rspack_util::time::current_time();
+  let mut dirs: slotmap::SlotMap<crate::graph::DirId, crate::graph::DirNode> =
+    slotmap::SlotMap::with_key();
+  let id = dirs.insert_with_key(|id| crate::graph::DirNode::new(id, "/r".into(), true, false));
+  let dw = &mut dirs[id];
+  let (child_file, subdir_slash, subdir_norm) = (
+    InternedPath::from("/r/c"),
+    InternedPath::from("/r/d/"),
+    InternedPath::from("/r/d"),
+  );
+  let mut events = Vec::new();
+  let mut effects = Vec::new();
+  let update = |initial, ignore_when_equal| crate::graph::dir_snapshot::FileTimeUpdate {
+    initial,
+    ignore_when_equal,
+    check_aged_same_mtime: false,
+    appeared: false,
+    is_symlink: false,
+    now: now_ms,
+  };
+  assert!(dw.set_file_time(
+    &child_file,
+    earlier,
+    update(true, false),
+    &mut events,
+    &mut effects
+  ));
+  assert!(!dw.set_file_time(
+    &child_file,
+    earlier,
+    update(false, true),
+    &mut events,
+    &mut effects
+  ));
+  assert!(dw.set_directory(
+    &subdir_slash,
+    earlier,
+    Some(earlier),
+    None,
+    true,
+    &mut events,
+    &mut effects
+  ));
+  assert!(!dw.set_directory(
+    &InternedPath::from("/r"),
+    earlier,
+    None,
+    None,
+    true,
+    &mut events,
+    &mut effects
+  ));
+  assert!(dw.set_missing(&child_file, false, &mut events, &mut effects));
+  assert!(dw.removed_times.contains_key(&child_file));
+  assert!(dw.set_file_time(
+    &child_file,
+    now,
+    update(false, false),
+    &mut events,
+    &mut effects
+  ));
+  assert!(!dw.removed_times.contains_key(&child_file));
+  assert!(dw.directory_safe_times.contains_key(&subdir_norm));
+  dw.on_directory_removed(true, &mut events, &mut effects);
+  assert!(!dw.exists);
+
+  dw.removed_times.clear();
+  dw.removed_times.insert(InternedPath::from("/r/old"), 0);
+  for index in 0..1025 {
+    let path = InternedPath::from(format!("/r/f{index}"));
+    assert!(dw.set_file_time(&path, now, update(false, false), &mut events, &mut effects));
+    assert!(dw.set_missing(&path, false, &mut events, &mut effects));
+    if index == 1023 {
+      assert_eq!(dw.removed_times.len(), 1024);
+    }
+  }
+  assert_eq!(dw.removed_times.len(), 1);
+  assert!(!dw.removed_times.contains_key(&InternedPath::from("/r/old")));
+}
+
 pub fn verify_parent_watch_failure_does_not_bump_refcount() {
   use rspack_paths::InternedPathMap;
 
-  use crate::graph::event_source::native::install_parent_watches;
+  use crate::event_source::native::install_parent_watches;
 
   let parent = InternedPath::from("/r");
   let mut refcounts = InternedPathMap::default();
@@ -222,9 +315,9 @@ pub fn verify_windows_watch_plan_installs_before_unwatch() {
   use rspack_paths::InternedPathMap;
   use slotmap::SlotMap;
 
-  use crate::graph::{
-    DirId, OsWatchId,
+  use crate::{
     event_source::native::{NativeWatchEntry, WindowsWatchOps, apply_windows_watch_plan},
+    graph::{DirId, OsWatchId},
   };
 
   #[derive(Debug, PartialEq, Eq)]
@@ -471,11 +564,11 @@ pub fn verify_windows_watch_plan_reports_missing_dir_despite_covering_watch(
   use rspack_paths::InternedPathMap;
   use slotmap::SlotMap;
 
-  use crate::graph::{
-    DirId, OsWatchId,
+  use crate::{
     event_source::native::{
       NativeWatchEntry, WindowsWatchOps, apply_windows_watch_plan, is_notify_dir_gone,
     },
+    graph::{DirId, OsWatchId},
   };
 
   #[derive(Debug, Clone, Copy, PartialEq, Eq)]

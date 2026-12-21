@@ -12,18 +12,20 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use super::{DirectoryScanState, ScanDelta, WatchOrderRecorder};
 use crate::{
   FsEventKind, ResolvedEvents, TimeInfoEntries,
+  event_source::FakeEventSource,
   graph::{
     DirEvent, LogicalKind, SubConsumer, WatcherEngine,
     actor::handle_scan_completed,
-    event_source::FakeEventSource,
     messages::{EngineMsg, WeakEngineTx},
-    scan_pipeline::{ScanRequest, run_directory_scan},
     time_info::collect_time_info_draft,
     watch_batch,
   },
   ignored::IgnoredMatcher,
   paths::{normalize_dir_path, owner_path},
-  scan::ScanMode,
+  scan::{
+    ScanMode,
+    pipeline::{ScanRequest, run_directory_scan},
+  },
 };
 
 struct ScanHarnessInner {
@@ -51,7 +53,16 @@ impl ScanHarnessInner {
 
   fn drain_resolved(&mut self, out: &mut Vec<(InternedPath, FsEventKind)>) {
     while let Ok(batch) = self.resolved_rx.try_recv() {
-      for ev in batch.raw.into_iter().chain(batch.recovered) {
+      for ev in batch.raw {
+        if let Some(kind) = ev.kind.as_fs_event_kind() {
+          let kind = match kind {
+            FsEventKind::Create => FsEventKind::Change,
+            other => other,
+          };
+          out.push((ev.path, kind));
+        }
+      }
+      for ev in batch.recovered {
         let kind = match ev.kind {
           FsEventKind::Create => FsEventKind::Change,
           other => other,
@@ -123,10 +134,10 @@ impl ScanHarness {
       )
     };
 
-    let (demote_add_dirs, demote_add_missing) = if ignored.is_async() {
-      (add_dirs.clone(), add_missing.clone())
+    let demote_add_dirs = if ignored.is_async() {
+      add_dirs.clone()
     } else {
-      (Vec::new(), Vec::new())
+      Vec::new()
     };
 
     let mut resolved_items =
@@ -190,11 +201,9 @@ impl ScanHarness {
           .attach_resolved_item(kind, logical, resolved, start_ms, false);
       }
       let demote_candidates = if ignored.is_async() {
-        guard.engine.collect_demote_ignore_candidates(
-          &deferred_close,
-          &demote_add_dirs,
-          &demote_add_missing,
-        )
+        guard
+          .engine
+          .collect_demote_ignore_candidates(&deferred_close, &demote_add_dirs)
       } else {
         Vec::new()
       };
