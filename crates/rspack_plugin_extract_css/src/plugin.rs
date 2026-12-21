@@ -631,7 +631,7 @@ async fn runtime_requirement_in_tree(
 }
 
 #[plugin_hook(CompilationContentHash for PluginCssExtract)]
-async fn content_hash(
+fn content_hash(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
@@ -753,7 +753,7 @@ async fn render_manifest(
 }
 
 #[plugin_hook(NormalModuleFactoryParser for PluginCssExtract)]
-async fn nmf_parser(
+fn nmf_parser(
   &self,
   module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,

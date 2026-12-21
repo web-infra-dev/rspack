@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use concat_string::concat_string;
 use cow_utils::CowUtils;
 use itertools::Itertools;
 use rspack_core::{
@@ -10,7 +9,7 @@ use rspack_core::{
 };
 use rspack_error::{Error, Severity};
 use rspack_util::{
-  SpanExt, json_stringify_str,
+  SpanExt, concat_string, json_stringify_str,
   swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key},
 };
 use swc_next_ecma_ast::{
@@ -221,35 +220,29 @@ impl ImportMetaBuiltinProperty {
     }
 
     let property = self.property_name();
-    match self.property {
-      ImportMetaKnownProperties::URL => Some(concat_string!(
-        property,
-        ": \"",
-        ImportMetaPlugin::import_meta_url(parser),
-        "\""
-      )),
-      ImportMetaKnownProperties::WEBPACK => Some(concat_string!(
-        property,
-        ": ",
-        ImportMetaPlugin::WEBPACK_VERSION
-      )),
-      ImportMetaKnownProperties::MAIN => Some(concat_string!(
-        property,
-        ": ",
-        ImportMetaPlugin::import_meta_main(parser)
-      )),
-      ImportMetaKnownProperties::FILENAME | ImportMetaKnownProperties::DIRNAME => {
-        get_import_meta_member_replacement(parser, self.property)
-          .map(|value| concat_string!(property, ": ", value))
+    let value = match self.property {
+      ImportMetaKnownProperties::URL => {
+        let url = ImportMetaPlugin::import_meta_url(parser);
+        return Some(concat_string!(property, ": \"", url, "\""));
       }
-      ImportMetaKnownProperties::RSPACK_RSC => Some(concat_string!(
-        property,
-        ": ",
+      ImportMetaKnownProperties::WEBPACK => {
+        return Some(concat_string!(
+          property,
+          ": ",
+          ImportMetaPlugin::WEBPACK_VERSION
+        ));
+      }
+      ImportMetaKnownProperties::MAIN => ImportMetaPlugin::import_meta_main(parser),
+      ImportMetaKnownProperties::FILENAME | ImportMetaKnownProperties::DIRNAME => {
+        get_import_meta_member_replacement(parser, self.property)?
+      }
+      ImportMetaKnownProperties::RSPACK_RSC => {
         ImportMetaPlugin::process_rspack_rsc_destructuring(parser, span)
-      )),
-      ImportMetaKnownProperties::RESOLVE => None,
+      }
+      ImportMetaKnownProperties::RESOLVE => return None,
       _ => unreachable!("unexpected import.meta builtin property"),
-    }
+    };
+    Some(concat_string!(property, ": ", value))
   }
 
   fn member(
@@ -330,35 +323,29 @@ impl ImportMetaPlugin {
     parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::add_only(
       RuntimeGlobals::MODULE_CACHE | RuntimeGlobals::ENTRY_MODULE_ID | RuntimeGlobals::MODULE,
     )));
+    let module_argument = parser
+      .parser_runtime_requirements
+      .module_argument(&parser.build_info.module_argument);
     concat_string!(
       "(",
       parser.parser_runtime_requirements.module_cache,
       "[",
       parser.parser_runtime_requirements.entry_module_id,
       "] === ",
-      parser
-        .parser_runtime_requirements
-        .module_argument(&parser.build_info.module_argument),
+      module_argument,
       ")"
     )
   }
 
   fn import_meta_unknown_property(import_meta: &ImportMeta, members: &[Atom]) -> String {
     if Self::preserve_property(import_meta, members.first().map(Atom::as_ref)) {
-      concat_string!(
-        "import.meta",
-        property_access(members.iter().map(Atom::as_ref), 0)
-      )
+      let access = property_access(members.iter().map(Atom::as_ref), 0);
+      concat_string!("import.meta", access)
     } else {
-      let comment = to_normal_comment(&concat_string!(
-        "unsupported import.meta.",
-        members.iter().join(".")
-      ));
-      concat_string!(
-        comment,
-        " undefined",
-        property_access(members.iter().map(Atom::as_ref), 1)
-      )
+      let property = members.iter().join(".");
+      let comment = to_normal_comment(&concat_string!("unsupported import.meta.", property));
+      let access = property_access(members.iter().map(Atom::as_ref), 1);
+      concat_string!(comment, " undefined", access)
     }
   }
 

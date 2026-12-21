@@ -12,7 +12,7 @@ use crate::{
   BoxSource, MapOptions, RawStringSource, Source, SourceExt, SourceMap, SourceValue,
   helpers::{Chunks, GeneratedInfo, StreamChunks, get_map},
   linear_map::LinearMap,
-  source_map::{Mapping, OriginalLocation},
+  source_map::Mapping,
 };
 
 /// Concatenate multiple [Source]s to a single [Source].
@@ -308,66 +308,26 @@ impl<'source> Chunks<'source> for ConcatSourceChunks<'source> {
             }
             need_to_close_mapping = false;
           }
-          let result_source_index = mapping.original.as_ref().and_then(|original| {
-            source_index_mapping
-              .borrow()
-              .get(&original.source_index)
-              .copied()
+          let original = mapping.original.and_then(|mut original| {
+            original.source_index = *source_index_mapping.borrow().get(&original.source_index)?;
+            original.name_index = original
+              .name_index
+              .and_then(|index| name_index_mapping.borrow().get(&index).copied());
+            Some(original)
           });
-          let result_name_index = mapping
-            .original
-            .as_ref()
-            .and_then(|original| original.name_index)
-            .and_then(|name_index| name_index_mapping.borrow().get(&name_index).copied());
-          last_mapping_line = if result_source_index.is_none() {
-            0
-          } else {
+          last_mapping_line = if original.is_some() {
             mapping.generated_line
-          };
-          if options.final_source {
-            if let (Some(result_source_index), Some(original)) =
-              (result_source_index, &mapping.original)
-            {
-              on_chunk(
-                None,
-                Mapping {
-                  generated_line: line,
-                  generated_column: column,
-                  original: Some(OriginalLocation {
-                    source_index: result_source_index,
-                    original_line: original.original_line,
-                    original_column: original.original_column,
-                    name_index: result_name_index,
-                  }),
-                },
-              );
-            }
-          } else if let (Some(result_source_index), Some(original)) =
-            (result_source_index, &mapping.original)
-          {
-            on_chunk(
-              chunk,
-              Mapping {
-                generated_line: line,
-                generated_column: column,
-                original: Some(OriginalLocation {
-                  source_index: result_source_index,
-                  original_line: original.original_line,
-                  original_column: original.original_column,
-                  name_index: result_name_index,
-                }),
-              },
-            );
           } else {
-            on_chunk(
-              chunk,
-              Mapping {
-                generated_line: line,
-                generated_column: column,
-                original: None,
-              },
-            );
-          }
+            0
+          };
+          on_chunk(
+            if options.final_source { None } else { chunk },
+            Mapping {
+              generated_line: line,
+              generated_column: column,
+              original,
+            },
+          );
         },
         &mut |i, source, source_content| {
           let mut global_index = source_mapping.get(source).copied();

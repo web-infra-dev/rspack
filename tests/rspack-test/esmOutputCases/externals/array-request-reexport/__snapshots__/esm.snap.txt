@@ -1,0 +1,5 @@
+```mjs title=main.mjs
+import { __rspack_external__dep_mjs_76d95743 } from "./shared.mjs";
+export { read, readNamespace };
+export { missing, ns, promises, readLocal } from "./shared.mjs";
+```

@@ -1,33 +1,13 @@
-use std::sync::{Arc, RwLock};
+use std::{
+  sync::{Arc, RwLock},
+  time::SystemTime,
+};
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 
-use crate::directory_watcher::DirectoryWatcher;
-
-pub(crate) enum FileLink {
-  Resolved(InternedPath),
-  // Keep the target identity for retargets without subscribing to it.
-  Ignored(InternedPath),
-  // A failed realpath can preserve an existing subscription, never create one.
-  Dangling(InternedPath),
-}
-
-impl FileLink {
-  fn preserves(&self, previous: &Self) -> bool {
-    match (self, previous) {
-      (Self::Resolved(path) | Self::Dangling(path), Self::Resolved(old))
-      | (Self::Ignored(path) | Self::Dangling(path), Self::Ignored(old)) => path == old,
-      _ => false,
-    }
-  }
-
-  pub(crate) fn watched_target(&self) -> Option<&InternedPath> {
-    match self {
-      Self::Resolved(path) => Some(path),
-      Self::Ignored(_) | Self::Dangling(_) => None,
-    }
-  }
-}
+use crate::{
+  directory_watcher::DirectoryWatcher, link_resolver::FileLink, paths::owner_path, time::FileRecord,
+};
 
 #[derive(Default)]
 pub(crate) struct ContextLinks {
@@ -48,7 +28,7 @@ impl ContextLinks {
       .read()
       .expect("read context links")
       .keys()
-      .filter_map(DirectoryWatcher::owner)
+      .filter_map(owner_path)
       .collect()
   }
 
@@ -63,38 +43,41 @@ impl ContextLinks {
   }
 }
 
+pub(crate) struct LinkSubscription {
+  target: FileLink,
+  missing: bool,
+}
+
 // A directory owns its outgoing links. Dropping its snapshot also removes
 // just those aliases from the shared target index.
 pub(crate) struct DirectoryLinks {
   index: Arc<ContextLinks>,
-  targets: InternedPathMap<FileLink>,
+  targets: InternedPathMap<LinkSubscription>,
 }
 
 impl DirectoryLinks {
-  pub(crate) fn remove(&mut self, link: &InternedPath) -> bool {
-    let Some(old) = self.targets.remove(link) else {
-      return false;
-    };
-    if let Some(target) = old.watched_target() {
+  pub(crate) fn remove(&mut self, link: &InternedPath) -> Option<LinkSubscription> {
+    let old = self.targets.remove(link)?;
+    if let Some(target) = old.target.watched_target() {
       self.index.remove(link, target);
     }
-    true
+    Some(old)
   }
 
   pub(crate) fn watch_dirs(&self) -> Vec<InternedPath> {
     self
       .targets
       .values()
-      .filter_map(FileLink::watched_target)
-      .filter_map(DirectoryWatcher::owner)
+      .filter_map(|sub| sub.target.watched_target())
+      .filter_map(owner_path)
       .collect()
   }
 }
 
 impl Drop for DirectoryLinks {
   fn drop(&mut self) {
-    for (link, target) in &self.targets {
-      if let Some(path) = target.watched_target() {
+    for (link, sub) in &self.targets {
+      if let Some(path) = sub.target.watched_target() {
         self.index.remove(link, path);
       }
     }
@@ -102,27 +85,74 @@ impl Drop for DirectoryLinks {
 }
 
 impl DirectoryWatcher {
-  /// Returns whether the file link changed, including retargets between ignored files.
+  // Target events invalidate the intact link without re-resolving it. Only
+  // observing the link itself can replace or close its subscription.
+  pub(crate) fn record_target_event(
+    &mut self,
+    link: &InternedPath,
+    mtime: Option<SystemTime>,
+  ) -> bool {
+    let Some(sub) = self
+      .links
+      .as_mut()
+      .and_then(|links| links.targets.get_mut(link))
+    else {
+      return false;
+    };
+    if sub.target.watched_target().is_none() {
+      return false;
+    }
+    let missing = mtime.is_none();
+    if missing != sub.missing {
+      let Some(time) = mtime.or_else(|| self.files.get(link)?.time.map(|time| time.mtime)) else {
+        return false;
+      };
+      sub.missing = missing;
+      self.record_reported_present(link, time, false);
+    } else if !mtime.is_some_and(|time| self.set_file_time(link, time, false, false)) {
+      return false;
+    }
+    self.scan_mut().record_live_update(link);
+    true
+  }
+
   pub(crate) fn update_link(
     &mut self,
     index: &Arc<ContextLinks>,
     link: &InternedPath,
+    is_symlink: bool,
+    target: Option<FileLink>,
+  ) {
+    let target = target.filter(|_| self.nested_watching);
+    if self.replace_link(index, link, is_symlink, target) {
+      // A rescan can see target loss before the target watcher does,
+      // even though the link's own mtime has not changed.
+      self.clear_file(link, FileRecord::clear_present);
+    }
+  }
+
+  fn replace_link(
+    &mut self,
+    index: &Arc<ContextLinks>,
+    link: &InternedPath,
+    is_symlink: bool,
     target: Option<FileLink>,
   ) -> bool {
-    let target = target.filter(|_| self.nested_watching);
     let removed = if let Some(links) = &mut self.links {
       if let Some(target) = &target
-        && let Some(previous) = links.targets.get(link)
-        && target.preserves(previous)
+        && let Some(previous) = links.targets.get_mut(link)
+        && *target == previous.target
       {
-        return false;
+        return std::mem::take(&mut previous.missing);
       }
       links.remove(link)
     } else {
-      false
+      None
     };
-    let Some(target @ (FileLink::Resolved(_) | FileLink::Ignored(_))) = target else {
-      return removed;
+    let Some(target) = target else {
+      // A missing target was already reported, but replacing the link itself
+      // must invalidate the entry even if the replacement has the same mtime.
+      return removed.is_some_and(|old| !is_symlink || !old.missing);
     };
     let links = self.links.get_or_insert_with(|| {
       Box::new(DirectoryLinks {
@@ -139,7 +169,13 @@ impl DirectoryWatcher {
         .or_default()
         .insert(link.clone());
     }
-    links.targets.insert(link.clone(), target);
+    links.targets.insert(
+      link.clone(),
+      LinkSubscription {
+        target,
+        missing: false,
+      },
+    );
     true
   }
 }

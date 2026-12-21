@@ -2,7 +2,6 @@
 
 use std::sync::LazyLock;
 
-use concat_string::concat_string;
 use rspack_core::{
   ChunkInitFragments, ChunkUkey, CodeGenerationDataFilename, Compilation, CompilationParams,
   CompilerCompilation, DependencyId, ImportMetaKnownProperties, JavascriptParserUrl, Module,
@@ -13,7 +12,7 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::placeholder::PlaceholderFinder;
+use rspack_util::{concat_string, placeholder::PlaceholderFinder};
 
 use crate::{
   JavascriptModulesRenderModuleContent, JsPlugin, RenderSource,
@@ -171,7 +170,7 @@ async fn compilation(
   Ok(())
 }
 #[plugin_hook(NormalModuleFactoryParser for URLPlugin)]
-async fn normal_module_factory_parser(
+fn normal_module_factory_parser(
   &self,
   _module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,

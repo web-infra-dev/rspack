@@ -5,7 +5,7 @@ mod sharing;
 use rspack_hash::{RspackHash, RspackHasher};
 
 pub(crate) fn push_identifier_component(key: &mut String, value: &str) {
-  key.push_str(&value.len().to_string());
+  key.push_str(rspack_util::itoa::Buffer::new().format(value.len()));
   key.push(':');
   key.push_str(value);
 }
@@ -37,7 +37,7 @@ impl ShareScope {
       }
       ShareScope::Multiple(scopes) => {
         key.push('m');
-        key.push_str(&scopes.len().to_string());
+        key.push_str(rspack_util::itoa::Buffer::new().format(scopes.len()));
         key.push(':');
         for scope in scopes {
           push_identifier_component(&mut key, scope);

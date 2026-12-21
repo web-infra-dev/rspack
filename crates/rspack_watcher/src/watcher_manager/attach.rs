@@ -2,17 +2,18 @@ use std::time::SystemTime;
 
 use rspack_paths::InternedPath;
 
-use super::{DirAttachOutcome, FileAttachOutcome, WatcherManager, normalize_dir_path, os_dir_path};
+use super::{DirAttachOutcome, FileAttachOutcome, WatcherManager};
 use crate::{
-  FsEventKind,
-  directory_watcher::{DirectoryWatcher, NestedAttachPlan, ScanMode, WatcherSubKind},
-  paths::{LogicalPath, TargetRef},
+  EventBatch,
+  directory_watcher::{DirectoryWatcher, NestedAttachPlan, WatcherSubKind},
+  paths::{LogicalPath, TargetRef, normalize_dir_path, os_dir_path, owner_path},
+  scan::ScanMode,
   time::{disk_mtime, probe_directory},
 };
 
 struct WarmDirAttach {
   needs_scan: bool,
-  events: Vec<(InternedPath, FsEventKind)>,
+  events: EventBatch,
   nested_subdirs: Vec<InternedPath>,
 }
 
@@ -63,7 +64,7 @@ impl WatcherManager {
     start_time: u64,
   ) -> Option<FileAttachOutcome> {
     let target_path = target.as_interned();
-    let dir = DirectoryWatcher::owner(target_path)?;
+    let dir = owner_path(target_path)?;
     self.clear_swept_absent_ancestors(&dir);
     let mut dw = self.watcher_mut(&dir);
     dw.entry_subscribers_mut()
@@ -73,13 +74,11 @@ impl WatcherManager {
       dw.scan_mut().request_again(mode);
     }
     let needs_initial_scan = dw.scan().needs_initial_scan();
-    let event = dw
-      .check_target_on_attach(target, kind, logical_path, start_time)
-      .map(|event_kind| (target_path.clone(), event_kind));
+    let event_kind = dw.check_target_on_attach(target, kind, logical_path, start_time);
     Some(FileAttachOutcome {
       dir,
       needs_initial_scan,
-      event,
+      event_kind,
     })
   }
 
@@ -140,7 +139,7 @@ impl WatcherManager {
     parent: &InternedPath,
     subdirs: Vec<InternedPath>,
     start_time: u64,
-  ) -> (Vec<InternedPath>, Vec<(InternedPath, FsEventKind)>) {
+  ) -> (Vec<InternedPath>, EventBatch) {
     let mut dirs_to_scan = Vec::new();
     let mut events = Vec::new();
     let mut worklist = vec![(parent.clone(), subdirs)];
@@ -191,7 +190,7 @@ impl WatcherManager {
     norm: &InternedPath,
     require_explicit: bool,
   ) -> bool {
-    let Some(parent) = DirectoryWatcher::owner(norm) else {
+    let Some(parent) = owner_path(norm) else {
       return true;
     };
     self
@@ -222,7 +221,7 @@ impl WatcherManager {
       return false;
     }
     let norm = normalize_dir_path(dir);
-    let Some(parent) = DirectoryWatcher::owner(&norm) else {
+    let Some(parent) = owner_path(&norm) else {
       return false;
     };
     let added = {

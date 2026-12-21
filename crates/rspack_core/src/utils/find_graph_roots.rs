@@ -100,9 +100,17 @@ pub fn find_graph_roots<
   let mut keys = (0..nodes.len()).collect::<Vec<_>>();
   keys.sort_unstable_by_key(|node_id| nodes[*node_id].item);
 
+  let mut stack = Vec::new();
+
   // For all non-marked nodes
   for select_node in keys {
     if matches!(nodes[select_node].marker, Marker::NoMarker) {
+      if nodes[select_node].dependencies.is_empty() {
+        nodes[select_node].marker = Marker::DoneAndRootMarker;
+        roots.insert(select_node);
+        continue;
+      }
+
       // deep-walk all referenced modules
       // in a non-recursive way
 
@@ -110,10 +118,10 @@ pub fn find_graph_roots<
       nodes[select_node].marker = Marker::InProgressMarker;
 
       // keep a stack to avoid recursive walk
-      let mut stack = vec![StackEntry {
+      stack.push(StackEntry {
         node: select_node,
         next_edge: nodes[select_node].dependencies.len(),
-      }];
+      });
 
       // process the top item until stack is empty
       while !stack.is_empty() {

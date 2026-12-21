@@ -331,15 +331,11 @@ async fn check_target_recreation(as_directory: bool) {
   analyzer.on_native_event(
     Event::new(EventKind::Remove(RemoveKind::File)).add_path(target.clone().into_std_path_buf()),
   );
-  // A delayed directory creation event can rescan the context while the link
-  // is dangling. This must be the first notification after deleting the file.
-  analyzer.on_native_event(
-    Event::new(EventKind::Create(CreateKind::Folder)).add_path(ctx.clone().into_std_path_buf()),
-  );
-  let rescan = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+  let removed = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
     .await
-    .expect("context rescan");
-  assert_eq!(rescan.raw, [(intern(&ctx), FsEventKind::Create)]);
+    .expect("external target disappears");
+  assert_eq!(removed.raw, [(intern(&link), FsEventKind::Change)]);
+  assert_eq!(removed.dependencies, [(intern(&ctx), FsEventKind::Change)]);
   assert_eq!(
     analyzer.context_link_aliases(&intern(&target)),
     [intern(&link)]

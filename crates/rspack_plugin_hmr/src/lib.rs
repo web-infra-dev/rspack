@@ -173,7 +173,7 @@ async fn compilation(
 // css-related entries, and before the chunk-hash salt is applied to them, so
 // the digests change exactly when the chunk's css content does.
 #[plugin_hook(CompilationContentHash for HotModuleReplacementPlugin, stage = 100)]
-async fn content_hash(
+fn content_hash(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
@@ -1063,13 +1063,13 @@ To fix this, make sure to include [runtime] in the output.hotUpdateMainFilename 
 }
 
 #[plugin_hook(NormalModuleLoader for HotModuleReplacementPlugin)]
-async fn normal_module_loader(&self, context: &mut LoaderContext<RunnerContext>) -> Result<()> {
+fn normal_module_loader(&self, context: &mut LoaderContext<RunnerContext>) -> Result<()> {
   context.hot = true;
   Ok(())
 }
 
 #[plugin_hook(NormalModuleFactoryParser for HotModuleReplacementPlugin)]
-async fn normal_module_factory_parser(
+fn normal_module_factory_parser(
   &self,
   module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,

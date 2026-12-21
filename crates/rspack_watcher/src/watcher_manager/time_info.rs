@@ -3,11 +3,11 @@ use std::time::SystemTime;
 use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 
-use super::{WatcherManager, normalize_dir_path, os_dir_path};
+use super::WatcherManager;
 use crate::{
   TimeInfoEntries, TimeInfoEntry,
   directory_watcher::DirectoryWatcher,
-  paths::LogicalPath,
+  paths::{LogicalPath, normalize_dir_path, os_dir_path},
   time::{FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_safe_time},
 };
 

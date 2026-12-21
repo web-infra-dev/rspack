@@ -1,12 +1,11 @@
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::Arc;
 
-use rspack_paths::InternedPath;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use super::{FsEvent, FsEventKind, ResolvedEvents};
 use crate::{
-  analyzer::{Analyzer, RecommendedAnalyzer},
-  disk_watcher::DiskWatcher,
+  FsEvent, ResolvedEvents,
+  analyzer::Analyzer,
+  event_source::{EventSink, OsEvent},
   events::{EventOrigin, process_watch_event},
   paths::LogicalPath,
   watcher_manager::WatcherManager,
@@ -14,15 +13,9 @@ use crate::{
 
 enum TriggerMessage {
   Event {
-    path: InternedPath,
-    kind: FsEventKind,
+    event: FsEvent,
     origin: EventOrigin,
     retargeted_links: Box<[LogicalPath]>,
-  },
-  Attached {
-    dep: InternedPath,
-    raw: InternedPath,
-    kind: FsEventKind,
   },
 }
 
@@ -32,19 +25,15 @@ enum TriggerMessage {
 /// The OS watcher callback hands events over immediately and returns, so slow
 /// JS `ignored` predicates or disk `lstat`s never stall the kernel reader thread
 /// (`IN_Q_OVERFLOW` on Linux).
-pub struct Trigger {
+pub(crate) struct EventTrigger<A> {
   pending: UnboundedSender<TriggerMessage>,
-  pub(crate) analyzer: Arc<RecommendedAnalyzer>,
+  pub(crate) analyzer: Arc<A>,
 }
 
-impl Trigger {
-  pub fn new(
-    manager: Arc<WatcherManager>,
-    tx: UnboundedSender<ResolvedEvents>,
-    disk_watcher: Option<Arc<OnceLock<Weak<Mutex<DiskWatcher>>>>>,
-  ) -> Self {
+impl<A: Analyzer> EventTrigger<A> {
+  pub fn new(manager: Arc<WatcherManager>, tx: UnboundedSender<ResolvedEvents>) -> Self {
     let (pending, mut incoming) = unbounded_channel::<TriggerMessage>();
-    let analyzer = Arc::new(RecommendedAnalyzer::default());
+    let analyzer = Arc::new(A::default());
     let processor_analyzer = Arc::clone(&analyzer);
 
     crate::spawn_current_thread_runtime(
@@ -56,22 +45,16 @@ impl Trigger {
           }
           match msg {
             TriggerMessage::Event {
-              path,
-              kind,
+              event,
               origin,
               retargeted_links,
             } => {
-              let disk_watcher_arc = disk_watcher
-                .as_deref()
-                .and_then(OnceLock::get)
-                .and_then(Weak::upgrade);
               if let Some(resolved) = process_watch_event(
                 &manager,
-                &processor_analyzer,
-                &path,
-                kind,
+                processor_analyzer.as_ref(),
+                &event,
                 origin,
-                disk_watcher_arc.as_ref(),
+                None,
                 &retargeted_links,
               )
               .await
@@ -79,76 +62,53 @@ impl Trigger {
                 let _ = tx.send(resolved);
               }
             }
-            TriggerMessage::Attached { dep, raw, kind } => {
-              processor_analyzer.invalidate_path(&dep);
-              if raw != dep {
-                processor_analyzer.invalidate_path(&raw);
-              }
-              let _ = tx.send(ResolvedEvents {
-                dependencies: vec![FsEvent { path: dep, kind }],
-                raw: vec![FsEvent { path: raw, kind }],
-                recovered: Vec::new(),
-                context_removal: None,
-              });
-            }
           }
         }
       }),
+      None,
     );
 
     Self { pending, analyzer }
   }
 
-  /// Queues an explicit event from `FsWatcher::trigger_event` without blocking.
-  pub fn on_event(&self, path: &InternedPath, kind: FsEventKind) {
-    self.analyzer.invalidate_path(path);
-    let _ = self.pending.send(TriggerMessage::Event {
-      path: path.clone(),
-      kind,
-      origin: EventOrigin::Injected,
-      retargeted_links: Box::default(),
-    });
+  pub(crate) fn event_sink(self: &Arc<Self>) -> EventSink {
+    let trigger = Arc::clone(self);
+    Arc::new(move |event| trigger.on_os_event(event))
+  }
+
+  pub(crate) fn on_os_event(&self, event: OsEvent) {
+    match event {
+      OsEvent::Path {
+        event,
+        appeared,
+        invalidate_analyzer,
+      } => {
+        if invalidate_analyzer {
+          self.analyzer.invalidate_path(&event.path);
+        }
+        self.on_disk_event(event, appeared);
+      }
+      OsEvent::RescanAll => {
+        self.analyzer.invalidate_all();
+      }
+    }
   }
 
   /// Queues a raw OS watcher event, preserving whether the OS reported a
   /// creation or rename into place.
-  pub(crate) fn on_disk_event(&self, path: &InternedPath, kind: FsEventKind, appeared: bool) {
+  pub(crate) fn on_disk_event(&self, event: FsEvent, appeared: bool) {
     let _ = self.pending.send(TriggerMessage::Event {
-      path: path.clone(),
-      kind,
+      event,
       origin: EventOrigin::Disk { appeared },
       retargeted_links: Box::default(),
     });
   }
 
-  /// Queues a change, creation, or removal discovered by `scan.rs`.
-  pub(crate) fn on_scanned_event(&self, path: &InternedPath, kind: FsEventKind) {
+  pub(crate) fn on_scanned_event(&self, event: FsEvent, retargeted_links: Vec<LogicalPath>) {
     let _ = self.pending.send(TriggerMessage::Event {
-      path: path.clone(),
-      kind,
+      event,
       origin: EventOrigin::Scan,
-      retargeted_links: Box::default(),
+      retargeted_links: retargeted_links.into_boxed_slice(),
     });
-  }
-
-  pub(crate) fn on_scanned_removal_after_retarget(
-    &self,
-    path: &InternedPath,
-    links: Vec<LogicalPath>,
-  ) {
-    let _ = self.pending.send(TriggerMessage::Event {
-      path: path.clone(),
-      kind: FsEventKind::Remove,
-      origin: EventOrigin::Scan,
-      retargeted_links: links.into_boxed_slice(),
-    });
-  }
-
-  /// Queues a catch-up attach event targeted at a newly attached logical
-  /// subscription without re-broadcasting to existing siblings.
-  pub(crate) fn on_attached_event(&self, dep: InternedPath, raw: InternedPath, kind: FsEventKind) {
-    let _ = self
-      .pending
-      .send(TriggerMessage::Attached { dep, raw, kind });
   }
 }

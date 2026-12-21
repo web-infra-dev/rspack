@@ -174,21 +174,20 @@ where
 
 // Most parsed member chains are one or two segments long, so keep them inline.
 pub type AtomMembers = SmallVec<[Atom; 2]>;
-pub type OptionalMembers = SmallVec<[bool; 2]>;
+pub type OptionalMembers = SmallVec<[bool; 4]>;
 pub type MemberRanges = SmallVec<[Span; 2]>;
-type RawMembers = SmallVec<[RawMember; 2]>;
+type RawMembers = SmallVec<[RawMember; 4]>;
 
-/// Keep each segment together until its root needs member hooks. Spans and
-/// owned names are only read when materializing the parallel hook arguments.
+/// Keep the AST handle and the effective optional flag until a hook needs
+/// the property name and object span. Four segments fit in 32 bytes.
 struct RawMember {
-  property: PropertyKeyData,
-  object: Expr,
+  node: MemberExpression,
   optional: bool,
 }
 
 impl RawMember {
   fn atom(&self, ast: &Ast<'_>) -> Atom {
-    match self.property {
+    match ast.property_key_data(self.node.property(ast)) {
       PropertyKeyData::IdentifierName(identifier) => Atom::from(ast.get_utf8(identifier.name(ast))),
       property => member_property_key_data_to_atom(ast, property)
         .expect("validated computed member property should convert to an atom"),
@@ -204,7 +203,7 @@ struct RawExtractedMemberExpressionChainData {
 /// Preserve extraction order (outermost first) for consumers that reverse it.
 fn materialize_members(
   ast: &Ast<'_>,
-  members: RawMembers,
+  members: &[RawMember],
 ) -> (AtomMembers, OptionalMembers, MemberRanges) {
   let mut atoms = AtomMembers::with_capacity(members.len());
   let mut optionals = OptionalMembers::with_capacity(members.len());
@@ -212,7 +211,7 @@ fn materialize_members(
   for member in members {
     atoms.push(member.atom(ast));
     optionals.push(member.optional);
-    ranges.push(member.object.span(ast));
+    ranges.push(member.node.object(ast).span(ast));
   }
   (atoms, optionals, ranges)
 }
@@ -997,6 +996,15 @@ impl<'parser> JavascriptParser<'parser> {
     }
   }
 
+  pub fn needs_space_before(&self, pos: u32) -> bool {
+    pos
+      .checked_sub(1)
+      .and_then(|index| self.source.as_bytes().get(index as usize))
+      .is_some_and(|&byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || !byte.is_ascii()
+      })
+  }
+
   pub fn set_asi_position(&mut self, pos: u32) -> bool {
     self.semicolons.insert(pos)
   }
@@ -1349,7 +1357,7 @@ impl<'parser> JavascriptParser<'parser> {
           .map(|member| member.atom(ast))
           .collect();
         let (mut members, mut members_optionals, mut member_ranges) =
-          materialize_members(ast, members);
+          materialize_members(ast, &members);
         members.reverse();
         members_optionals.reverse();
         member_ranges.reverse();
@@ -1377,7 +1385,7 @@ impl<'parser> JavascriptParser<'parser> {
         } = self.get_name_info_from_root(object)?;
 
         let (mut members, mut members_optionals, mut member_ranges) =
-          materialize_members(ast, members);
+          materialize_members(ast, &members);
         let name = object_and_members_to_name(resolved_root, &members);
         members.reverse();
         members_optionals.reverse();
@@ -1423,7 +1431,7 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn extract_member_expression_chain(&self, expr: Expr) -> ExtractedMemberExpressionChainData {
     let RawExtractedMemberExpressionChainData { object, members } =
       self.extract_member_expression_chain_raw(expr);
-    let (members, members_optionals, member_ranges) = materialize_members(self.ast.ast, members);
+    let (members, members_optionals, member_ranges) = materialize_members(self.ast.ast, &members);
     ExtractedMemberExpressionChainData {
       object,
       members,
@@ -1444,21 +1452,17 @@ impl<'parser> JavascriptParser<'parser> {
       match ast.expr_data(object) {
         ExprData::MemberExpression(expr) => {
           let property = expr.property(ast);
-          let property_data = if expr.computed(ast) {
+          if expr.computed(ast) {
             let property_data = ast.property_key_data(property);
             if !member_property_key_data_can_be_atom(ast, property_data) {
               break;
             }
-            property_data
-          } else if let Some(identifier) = property.as_identifier_name(ast) {
-            PropertyKeyData::IdentifierName(identifier)
-          } else {
+          } else if property.as_identifier_name(ast).is_none() {
             break;
-          };
+          }
           let member_object = expr.object(ast);
           members.push(RawMember {
-            property: property_data,
-            object: member_object,
+            node: expr,
             optional: in_optional_chain || expr.optional(ast),
           });
           object = member_object;

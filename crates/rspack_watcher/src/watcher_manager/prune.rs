@@ -2,10 +2,10 @@ use std::time::SystemTime;
 
 use rspack_paths::InternedPath;
 
-use super::{WatcherManager, normalize_dir_path, os_dir_path};
+use super::WatcherManager;
 use crate::{
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
-  paths::{LogicalPath, TargetPath, TargetRef},
+  paths::{LogicalPath, TargetPath, TargetRef, normalize_dir_path, os_dir_path, owner_path},
 };
 
 struct DemoteLink {
@@ -59,7 +59,7 @@ impl WatcherManager {
     kind: WatcherSubKind,
     logical_path: &LogicalPath,
   ) {
-    if let Some(dir) = DirectoryWatcher::owner(target.as_interned())
+    if let Some(dir) = owner_path(target.as_interned())
       && let Some(mut dw) = self.directories.get_mut(&dir)
     {
       dw.entry_subscribers_mut()
@@ -69,7 +69,7 @@ impl WatcherManager {
 
   pub(crate) fn prune_file_record(&self, target: &TargetPath, removed_kind: WatcherSubKind) {
     let path = target.as_interned();
-    let Some(dir) = DirectoryWatcher::owner(path) else {
+    let Some(dir) = owner_path(path) else {
       return;
     };
     let below_context = removed_kind.is_file_level()
@@ -91,6 +91,7 @@ impl WatcherManager {
     });
     if detach_parent {
       self.absent_dws.remove(&dir);
+      self.unreadable_dws.remove(&dir);
       self.detach_parent_watch(&dir);
     }
   }
@@ -114,7 +115,7 @@ impl WatcherManager {
     let mut chain = Vec::new();
     let mut current = norm.clone();
     loop {
-      let parent = DirectoryWatcher::owner(&current)?;
+      let parent = owner_path(&current)?;
       let parent_active = self
         .directories
         .get(&parent)
@@ -167,6 +168,7 @@ impl WatcherManager {
         return None;
       }
       self.absent_dws.remove(&norm);
+      self.unreadable_dws.remove(&norm);
       (dw.take_watching_parent(), dw.parent_context.is_some())
     };
     if detach_parent {
@@ -222,7 +224,7 @@ impl WatcherManager {
       self.handle_directory_removed(&norm);
       return;
     }
-    if let Some(parent) = DirectoryWatcher::owner(&norm) {
+    if let Some(parent) = owner_path(&norm) {
       self.update_watcher(&parent, |dw| {
         dw.remove_subdir(&norm);
       });
@@ -243,7 +245,7 @@ impl WatcherManager {
     let mut owned_current: Option<InternedPath> = None;
     loop {
       let current = owned_current.as_ref().unwrap_or(child);
-      let Some(parent) = DirectoryWatcher::owner(current) else {
+      let Some(parent) = owner_path(current) else {
         break;
       };
       let parent_detach = self.mutate_and_reset_if_unowned(&parent, |dw| {
@@ -294,7 +296,7 @@ impl WatcherManager {
 
   fn clear_directory_tree(&self, root: &InternedPath, clear_parent_file: bool) {
     let root_norm = normalize_dir_path(root);
-    if let Some(parent) = DirectoryWatcher::owner(&root_norm) {
+    if let Some(parent) = owner_path(&root_norm) {
       self.update_watcher(&parent, |dw| {
         if clear_parent_file {
           dw.set_missing(&root_norm, true);
@@ -314,6 +316,7 @@ impl WatcherManager {
         let subdirs = dw.on_directory_removed();
         stack.extend(subdirs);
         dw.clear_parent_context();
+        self.unreadable_dws.remove(&dir);
         if dw.has_explicit_directory_sub() {
           self.absent_dws.insert(dir.clone());
           false

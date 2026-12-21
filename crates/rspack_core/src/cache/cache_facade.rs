@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use rspack_util::concat_string;
+
 use super::{
   Cache, CacheKey, CacheRecord, CacheValue, Etag, cache_value::CacheValueData,
   statistics::CacheCounters,
@@ -34,9 +36,23 @@ impl CacheFacade {
   }
 
   pub fn get_item_cache(&self, identifier: &str, etag: Option<Etag>) -> ItemCacheFacade {
+    self.item_cache(self.key(identifier), etag)
+  }
+
+  pub(crate) fn get_item_cache_with_suffix(
+    &self,
+    identifier: &str,
+    suffix: &str,
+    etag: Option<Etag>,
+  ) -> ItemCacheFacade {
+    let key = concat_string!(self.name, "|", identifier, "|", suffix);
+    self.item_cache(CacheKey::from(key), etag)
+  }
+
+  fn item_cache(&self, key: CacheKey, etag: Option<Etag>) -> ItemCacheFacade {
     ItemCacheFacade {
       cache: self.cache.clone(),
-      key: self.key(identifier),
+      key,
       etag,
       counters: self.counters.clone(),
     }

@@ -11,7 +11,7 @@ use regex::Regex;
 use rspack_core::{
   AssetInfo, CacheValue, ChunkUkey, Compilation, CompilationAsset, CompilationParams,
   CompilationProcessAssets, CompilerCompilation, Etag, Plugin,
-  cache::{CachedExtractedComments, CachedMinimizeEntry},
+  cache::{CachedExtractedComments, CachedMinimizeEntry, CachedMinimizeSource},
   diagnostics::MinifyError,
   rspack_sources::{
     BoxSource, ConcatSource, MapOptions, RawStringSource, ReplaceSource, SourceExt,
@@ -237,6 +237,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   let minimizer_options = &self.options.minimizer_options;
 
   let cache = compilation.get_cache(PLUGIN_NAME);
+  let persistent = cache.is_some() && compilation.cache.has_file_cache();
 
   let (tx, rx) = mpsc::channel::<Vec<Diagnostic>>();
   // collect all extracted comments info
@@ -299,9 +300,10 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         });
         if let Some((cache, item)) = &cache_item
           && let Some(cached) = item.get::<CachedMinimizeEntry>()
+          && let Some((source, banner)) = cached.source.restore(original_source.as_ref(), filename)
         {
           cache.record_reuse();
-          original.set_source(Some(cached.source.clone()));
+          original.set_source(Some(with_banner(source, banner)));
           original.get_info_mut().minimized.replace(true);
           if let Some(ec) = &cached.extracted_comments {
             all_extracted_comments
@@ -434,39 +436,25 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             None
           };
 
-        let shebang = if banner.is_some() && output.code.starts_with("#!") {
-          output.code.split_inclusive('\n').next().map(str::to_owned)
-        } else {
-          None
-        };
+        let mut indexed = None;
         let source = if let Some(source_map) = output.map {
-          SourceMapSource::new(WithoutOriginalOptions {
+          let source = SourceMapSource::new(WithoutOriginalOptions {
             value: output.code,
             name: filename,
             source_map,
-          }).boxed()
+          });
+          if persistent {
+            indexed = CachedMinimizeSource::indexed(
+              original_source.as_ref(),
+              &source,
+              banner.as_deref(),
+            );
+          }
+          source.boxed()
         } else {
           RawStringSource::from(output.code).boxed()
         };
-        let source = if let Some(banner) = banner {
-          let mut prefix = shebang.unwrap_or_default();
-          let body = if prefix.is_empty() {
-            source
-          } else {
-            // Remove the shebang from the mapped source before putting it above the banner.
-            let mut body = ReplaceSource::new(source);
-            body.replace_static(0, prefix.len() as u32, "", None);
-            if !prefix.ends_with('\n') {
-              prefix.push('\n');
-            }
-            body.boxed()
-          };
-          prefix.push_str(&banner);
-          prefix.push('\n');
-          ConcatSource::new([RawStringSource::from(prefix).boxed(), body]).boxed()
-        } else {
-          source
-        };
+        let source = with_banner(source, banner.as_deref());
 
         if let Some((_, item)) = cache_item {
           let extracted_comments_for_cache = all_extracted_comments
@@ -478,7 +466,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
               comments_file_name: ec.comments_file_name.clone(),
             });
           let entry = CachedMinimizeEntry {
-            source: source.clone(),
+            source: indexed.unwrap_or_else(|| CachedMinimizeSource::Source(source.clone())),
             extracted_comments: extracted_comments_for_cache,
           };
           item.store(CacheValue::new(entry));
@@ -513,6 +501,29 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     });
 
   Ok(())
+}
+
+fn with_banner(source: BoxSource, banner: Option<&str>) -> BoxSource {
+  let Some(banner) = banner else {
+    return source;
+  };
+  let code = source.source().into_string_lossy();
+  let (mut prefix, body) = if code.starts_with("#!") {
+    // Move the shebang above the banner without changing the mapped body.
+    let end = code.find('\n').unwrap_or(code.len());
+    let mut prefix = String::with_capacity(end + banner.len() + 2);
+    prefix.push_str(&code[..end]);
+    prefix.push('\n');
+    let offset = (end + 1).min(code.len());
+    let mut body = ReplaceSource::new(source);
+    body.replace_static(0, offset as u32, "", None);
+    (prefix, body.boxed())
+  } else {
+    (String::with_capacity(banner.len() + 1), source)
+  };
+  prefix.push_str(banner);
+  prefix.push('\n');
+  ConcatSource::new([RawStringSource::from(prefix).boxed(), body]).boxed()
 }
 
 fn minimize_cache_hash(

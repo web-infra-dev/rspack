@@ -6,8 +6,9 @@ use rspack_core::{
   ChunkGraph, Compilation, ConcatenatedModule, Context, Dependency, DependencyId, DependencyType,
   ExportMode, ExportProvided, ExportsInfoArtifact, Module, ModuleGraph, ModuleGraphCacheArtifact,
   ModuleIdsArtifact, ModuleRef, ModuleType, NamedReexportKind, NormalModule,
-  OptimizationBailoutItem, SideEffectsStateArtifact, UsageState, UsedByExports,
-  UsedByExportsCondition, collect_referenced_export_items, rspack_sources::MapOptions,
+  OptimizationBailoutItem, ReferencedExportPath, SideEffectsStateArtifact, UsageState,
+  UsedByExports, UsedByExportsCondition, collect_referenced_export_items,
+  rspack_sources::MapOptions,
 };
 use rspack_intern::Atom;
 use rspack_paths::Utf8PathBuf;
@@ -25,7 +26,7 @@ use crate::{
   RsdoctorModuleOriginalSource, RsdoctorSideEffectLocation,
 };
 
-type ExportUsageExport = Option<Vec<String>>;
+type ExportUsageExport = Option<ReferencedExportPath>;
 type ExportUsageExports = Vec<ExportUsageExport>;
 type DependencyExportUsage = Vec<(ExportUsageExport, ExportUsageExport)>;
 
@@ -302,7 +303,7 @@ pub fn collect_module_dependencies(
 }
 
 #[inline(never)]
-fn get_origin_exports(used_by_exports: Option<&UsedByExports>) -> Vec<Option<Vec<String>>> {
+fn get_origin_exports(used_by_exports: Option<&UsedByExports>) -> ExportUsageExports {
   match used_by_exports.map(|used_by_exports| used_by_exports.condition()) {
     None | Some(UsedByExportsCondition::Bool(true)) => vec![None],
     Some(UsedByExportsCondition::Bool(false)) => {
@@ -316,7 +317,7 @@ fn get_origin_exports(used_by_exports: Option<&UsedByExports>) -> Vec<Option<Vec
     }
     Some(UsedByExportsCondition::Set(exports)) => exports
       .iter()
-      .map(|export| Some(vec![export.to_string()]))
+      .map(|export| Some(ReferencedExportPath::from(std::slice::from_ref(export))))
       .collect::<Vec<_>>(),
   }
 }
@@ -326,7 +327,7 @@ fn get_esm_import_specifier_target_exports(
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-) -> Vec<Option<Vec<String>>> {
+) -> ExportUsageExports {
   dependency
     .get_referenced_exports(
       module_graph,
@@ -335,14 +336,7 @@ fn get_esm_import_specifier_target_exports(
       None,
     )
     .into_iter()
-    .map(|referenced_export| referenced_export.name)
-    .map(|ids| {
-      if ids.is_empty() {
-        None
-      } else {
-        Some(ids.into_iter().map(|id| id.to_string()).collect())
-      }
-    })
+    .map(|export| (!export.name.is_empty()).then_some(export.name))
     .collect()
 }
 
@@ -400,7 +394,7 @@ fn get_esm_export_imported_specifier_target_exports(
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-) -> Vec<Option<Vec<String>>> {
+) -> ExportUsageExports {
   let ExportMode::Named {
     kind, export_info, ..
   } = dependency.get_mode(
@@ -443,14 +437,14 @@ fn get_esm_export_imported_specifier_target_exports(
   map_referenced_target_exports(referenced_exports)
 }
 
-fn map_referenced_target_exports(referenced_exports: Vec<Vec<&Atom>>) -> Vec<Option<Vec<String>>> {
+fn map_referenced_target_exports(referenced_exports: Vec<Vec<&Atom>>) -> ExportUsageExports {
   referenced_exports
     .into_iter()
     .map(|ids| {
       if ids.is_empty() {
         None
       } else {
-        Some(ids.into_iter().map(|id| id.to_string()).collect())
+        Some(ids.into_iter().cloned().collect())
       }
     })
     .collect()
@@ -491,7 +485,7 @@ fn get_esm_export_imported_specifier_exports(
 ) -> DependencyExportUsage {
   if let Some(name) = &dependency.name {
     return cross_export_usage(
-      vec![Some(vec![name.to_string()])],
+      vec![Some(ReferencedExportPath::from(std::slice::from_ref(name)))],
       get_esm_export_imported_specifier_target_exports(
         dependency,
         module_graph,
@@ -612,13 +606,9 @@ fn is_origin_export_used(
   let Some(origin_export) = &candidate.origin_export else {
     return true;
   };
-  let origin_export = origin_export
-    .iter()
-    .map(|name| Atom::from(name.as_str()))
-    .collect::<Vec<_>>();
   let origin_exports_info =
     exports_info_artifact.get_exports_info_data(&candidate.origin_module_identifier);
-  origin_exports_info.get_used(exports_info_artifact, &origin_export, None) != UsageState::Unused
+  origin_exports_info.get_used(exports_info_artifact, origin_export, None) != UsageState::Unused
 }
 
 fn dependency_has_impure_deferred_pure_checks(
@@ -678,6 +668,7 @@ pub fn collect_export_usage_edges(
   dependencies: Vec<RsdoctorExportUsageDependency>,
   module_ukeys: &IdentifierMap<ModuleUkey>,
 ) -> Vec<RsdoctorExportUsageEdge> {
+  let stringify = |path: ReferencedExportPath| path.iter().map(ToString::to_string).collect();
   dependencies
     .into_iter()
     .filter_map(|dependency| {
@@ -686,9 +677,9 @@ pub fn collect_export_usage_edges(
 
       Some(RsdoctorExportUsageEdge {
         origin_module,
-        origin_export: dependency.origin_export,
+        origin_export: dependency.origin_export.map(stringify),
         target_module,
-        target_export: dependency.target_export,
+        target_export: dependency.target_export.map(stringify),
         dependency_id: dependency.dependency_id.as_u32().to_string(),
         loc: dependency.loc,
       })

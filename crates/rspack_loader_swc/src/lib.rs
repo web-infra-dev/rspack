@@ -86,7 +86,7 @@ impl SwcLoader {
       if swc_options.config.jsc.transform.as_ref().is_some() {
         let mut transform = TransformConfig::default();
         transform.react.development =
-          Some(Mode::is_development(&loader_context.context.options.mode));
+          Some(Mode::is_development(&loader_context.context.options().mode));
         swc_options
           .config
           .jsc
@@ -228,7 +228,7 @@ impl SwcLoader {
                 is_react_server_layer,
                 enable_server_entry: !server_entry_proxy,
                 disable_client_api_checks,
-                is_development: Mode::is_development(&loader_context.context.options.mode),
+                is_development: Mode::is_development(&loader_context.context.options().mode),
                 hash_salt: String::new(),
               },
             ))
@@ -253,6 +253,7 @@ impl SwcLoader {
     if let Some(isolated_dts) = isolated_dts? {
       handle_isolated_dts_diagnostics(isolated_dts.diagnostics)?;
 
+      let compiler_options = loader_context.context.options().clone();
       set_build_info(
         loader_context
           .context
@@ -260,7 +261,7 @@ impl SwcLoader {
           .build_result_mut()
           .build_info_mut(),
         loader_context.resource_data.path().unwrap_or(Path::new("")),
-        loader_context.context.options.context.as_path(),
+        compiler_options.context.as_path(),
         isolated_dts.code,
         isolated_dts.references,
       );
@@ -288,7 +289,11 @@ impl SwcLoader {
     if let (Some(map), Some(resource_dir)) = (
       map.as_mut(),
       loader_context.resource_path().and_then(Path::parent),
-    ) {
+    ) && map
+      .sources()
+      .iter()
+      .any(|source| Path::new(source.as_str()).is_relative())
+    {
       map.set_sources(
         map
           .sources()
@@ -300,8 +305,9 @@ impl SwcLoader {
                 .absolutize_with(resource_dir)
                 .into_owned()
                 .into_string()
+                .into()
             } else {
-              source.to_string()
+              source.clone()
             }
           })
           .collect::<Vec<_>>(),

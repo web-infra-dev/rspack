@@ -4,10 +4,9 @@ use rspack_paths::{InternedPath, InternedPathSet};
 
 use super::{DirectoryWatcher, WatcherSubKind};
 use crate::{
-  FsEventKind,
-  paths::{LogicalPath, TargetRef},
+  EventBatch, FsEvent, FsEventKind,
+  paths::{LogicalPath, TargetRef, normalize_dir_path},
   time::{FileTime, ReportedBaseline, mtime_accuracy, mtime_safe_time},
-  watcher_manager::normalize_dir_path,
 };
 
 impl DirectoryWatcher {
@@ -194,13 +193,13 @@ impl DirectoryWatcher {
     start_time: u64,
     parent_has_missing_for_self: bool,
     dir_mtime: Option<SystemTime>,
-  ) -> Vec<(InternedPath, FsEventKind)> {
+  ) -> EventBatch {
     if !self.exists_on_disk {
       if !self.scan().is_scanning()
         && !parent_has_missing_for_self
         && start_time <= self.scan().initial_finished_at()
       {
-        return vec![(self.path.clone(), FsEventKind::Remove)];
+        return vec![FsEvent::new(self.path.clone(), FsEventKind::Remove)];
       }
       return Vec::new();
     }
@@ -215,7 +214,7 @@ impl DirectoryWatcher {
         && ft.narrowed().safe_time >= start_time
         && emitted_paths.insert(path.clone())
       {
-        events.push((path.clone(), FsEventKind::Change));
+        events.push(FsEvent::new(path.clone(), FsEventKind::Change));
       }
     }
     let mut max_subdir_safe_time = 0u64;
@@ -223,7 +222,7 @@ impl DirectoryWatcher {
       for (dir, &safe_time) in &self.directory_safe_times {
         if safe_time >= start_time && emitted_paths.insert(dir.clone()) {
           max_subdir_safe_time = max_subdir_safe_time.max(safe_time);
-          events.push((dir.clone(), FsEventKind::Change));
+          events.push(FsEvent::new(dir.clone(), FsEventKind::Change));
         }
       }
     }
@@ -242,7 +241,7 @@ impl DirectoryWatcher {
         }
       }
       if self.latest_directory_event_time() >= start_time || own_dir_changed {
-        events.push((self.path.clone(), FsEventKind::Change));
+        events.push(FsEvent::new(self.path.clone(), FsEventKind::Change));
       }
     }
     events

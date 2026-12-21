@@ -1,4 +1,8 @@
-use std::{cell::OnceCell, hash::BuildHasherDefault, sync::Arc};
+use std::{
+  cell::OnceCell,
+  hash::BuildHasherDefault,
+  sync::{Arc, LazyLock},
+};
 
 use either::Either;
 use indexmap::IndexMap;
@@ -6,7 +10,7 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsOption, AsPreset, AsVec},
 };
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, ChunkGraph, ConditionalInitFragment, ConnectionState, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
@@ -27,7 +31,7 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_intern::IndexAtomSet;
-use rspack_util::json_stringify;
+use rspack_util::{concat_string, json_stringify};
 use rustc_hash::{FxHashSet as HashSet, FxHasher};
 
 use super::{
@@ -587,13 +591,13 @@ impl ESMExportImportedSpecifierDependency {
         let key = export_key(&name);
         let (comment, value) = match kind {
           NamedReexportKind::Direct => ("reexport safe", direct_value(self.get_ids(mg))),
-          NamedReexportKind::DynamicDefault => (
-            "reexport default from dynamic",
-            format!(
-              "{}.a",
-              ctxt.runtime_template.default_interop_var(&import_var)
-            ),
-          ),
+          NamedReexportKind::DynamicDefault => {
+            ctxt.runtime_template.mark_default_interop(&import_var);
+            (
+              "reexport default from dynamic",
+              concat_string!(import_var, "_default.a"),
+            )
+          }
           NamedReexportKind::NamedDefault => {
             ("reexport default export from named module", import_var)
           }
@@ -1277,7 +1281,7 @@ impl Dependency for ESMExportImportedSpecifierDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     ConnectionState::Active(false)
@@ -1431,9 +1435,7 @@ impl ModuleDependency for ESMExportImportedSpecifierDependency {
   }
 
   fn get_condition(&self) -> Option<DependencyCondition> {
-    Some(DependencyCondition::new(
-      ESMExportImportedSpecifierDependencyCondition,
-    ))
+    Some(ESM_EXPORT_IMPORTED_SPECIFIER_DEPENDENCY_CONDITION.clone())
   }
 }
 
@@ -1600,7 +1602,9 @@ impl DependencyTemplate for ESMExportImportedSpecifierDependencyTemplate {
       {
         scope.register_raw_export(
           name,
-          String::from("/* reexport non-default export from non-ESM */ undefined"),
+          rspack_core::ConcatenatedExport::Value(
+            "/* reexport non-default export from non-ESM */ undefined".into(),
+          ),
         );
       };
 
@@ -1611,7 +1615,13 @@ impl DependencyTemplate for ESMExportImportedSpecifierDependencyTemplate {
       mode,
       ExportMode::LazyMake | ExportMode::Unused | ExportMode::EmptyStar(_)
     ) {
-      esm_import_dependency_apply(dep, dep.source_order, dep.phase, code_generatable_context);
+      esm_import_dependency_apply(
+        dep,
+        dep.source_order,
+        dep.phase,
+        None,
+        code_generatable_context,
+      );
       dep.add_export_fragments(code_generatable_context, mode);
     }
   }
@@ -1653,6 +1663,9 @@ fn render_dynamic_reexport_excluded(values: &[&Atom]) -> String {
 }
 
 struct ESMExportImportedSpecifierDependencyCondition;
+
+static ESM_EXPORT_IMPORTED_SPECIFIER_DEPENDENCY_CONDITION: LazyLock<DependencyCondition> =
+  LazyLock::new(|| DependencyCondition::new(ESMExportImportedSpecifierDependencyCondition));
 
 impl DependencyConditionFn for ESMExportImportedSpecifierDependencyCondition {
   fn get_connection_state(

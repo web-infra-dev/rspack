@@ -1,6 +1,5 @@
 use std::sync::{Arc, OnceLock};
 
-use rspack_collections::IdentifierSet;
 use rspack_core::{
   Compilation, CompilationOptimizeDependencies, CompilationParams, CompilationProcessAssets,
   CompilerCompilation, DependencyType, ExportsInfoArtifact, FactoryMeta, ModuleFactoryCreateData,
@@ -53,7 +52,7 @@ async fn nmf_before_resolve(&self, data: &mut ModuleFactoryCreateData) -> Result
 }
 
 #[plugin_hook(NormalModuleFactoryParser for RstestPlugin)]
-async fn nmf_parser(
+fn nmf_parser(
   &self,
   module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,
@@ -165,8 +164,7 @@ async fn compilation_stage_9999(
 
 #[plugin_hook(CompilationProcessAssets for RstestPlugin, stage = Compilation::PROCESS_ASSETS_STAGE_ADDITIONAL)]
 async fn mock_hoist_process_assets(&self, compilation: &mut Compilation) -> Result<()> {
-  hoist_chunk_assets(compilation);
-  Ok(())
+  hoist_chunk_assets(compilation)
 }
 
 #[plugin_hook(CompilationOptimizeDependencies for RstestPlugin, stage = -1000)]
@@ -178,22 +176,11 @@ async fn optimize_dependencies(
   _exports_info_artifact: &mut ExportsInfoArtifact,
   _diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Option<bool>> {
-  let mocked_module_ids: IdentifierSet = {
-    let module_graph = build_module_graph_artifact.get_module_graph();
-    module_graph
-      .dependencies()
-      .filter(|(_, dep)| dep.dependency_type() == &DependencyType::RstestMockModuleId)
-      .filter_map(|(dep_id, _)| {
-        module_graph
-          .module_identifier_by_dependency_id(&dep_id)
-          .copied()
-      })
-      .collect()
-  };
-
   let module_graph = build_module_graph_artifact.get_module_graph();
-  for module_id in mocked_module_ids {
-    if let Some(module) = module_graph.module_by_identifier(&module_id)
+  for (dep_id, dep) in module_graph.dependencies() {
+    if dep.dependency_type() == &DependencyType::RstestMockModuleId
+      && let Some(module_id) = module_graph.module_identifier_by_dependency_id(&dep_id)
+      && let Some(module) = module_graph.module_by_identifier(module_id)
       && module_declared_side_effect_free(module.as_ref()) == Some(true)
     {
       module.set_factory_meta(FactoryMeta {

@@ -135,7 +135,7 @@ impl SideEffectsFlagPlugin {
       return cached;
     }
 
-    let fs = &data.build_context.fs;
+    let fs = data.fs();
     let mut dir = description_root.parent();
     let mut result = OwningSideEffectsResult::default();
 
@@ -669,7 +669,6 @@ fn can_optimize_connection(
       module_graph,
       exports_info_artifact,
       &resolve_filter,
-      &mut Default::default(),
     ) else {
       return None;
     };

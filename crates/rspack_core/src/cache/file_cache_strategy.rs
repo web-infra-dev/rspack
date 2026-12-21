@@ -3,7 +3,6 @@ use std::{
   sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
-#[cfg(not(target_family = "wasm"))]
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use rspack_error::Result;
 use rspack_paths::{InternedPathSet, Utf8PathBuf};
@@ -13,13 +12,14 @@ use tokio::sync::Notify;
 use super::{
   CacheKey, Etag,
   cache_value::{CacheEntry, CacheValueDecoder, CacheValueEncoder, ErasedCacheValue},
-  db::{Database, DatabaseFamily, DatabaseWrite},
+  db::{CompactionMode, Database, DatabaseFamily, DatabaseWrite},
   snapshot::FileSystemInfo,
   validator::{CacheValidator, CacheValidatorResult},
 };
 use crate::{InfrastructureLogger, Logger, cache::CacheCodec};
 
 const VALIDATOR_KEY: &str = "validator";
+const MAX_IDLE_COMPACTION_PASSES: usize = 10;
 
 #[derive(Debug, Default)]
 struct PendingWrites {
@@ -58,7 +58,6 @@ impl WriteBatch<'_> {
       .chain(self.validator)
   }
 
-  #[cfg(not(target_family = "wasm"))]
   pub fn into_par_iter(self) -> impl ParallelIterator<Item = DatabaseWrite> {
     self
       .entries
@@ -133,13 +132,21 @@ impl FileCacheStrategy {
     }
 
     let start = self.logger.time("open cache database");
-    let mut database = match Database::open(base_path, path, self.readonly) {
-      Ok(database) => database,
-      Err(error) => {
+    let mut database = Database::new(base_path, path, self.readonly);
+    if let Err(open_error) = database.open() {
+      if self.readonly {
+        self.session_unavailable(Some(&open_error));
+        return;
+      }
+      if let Err(reset_error) = database.reset() {
+        let error = open_error.wrap_err(format!("Failed to reset cache database: {reset_error}"));
         self.session_unavailable(Some(&error));
         return;
       }
-    };
+      self.logger.warn(format!(
+        "Resetting persistent cache because the existing cache database could not be opened: {open_error:#}"
+      ));
+    }
     self.logger.time_end(start);
 
     if database.is_empty() {
@@ -149,7 +156,7 @@ impl FileCacheStrategy {
 
     let start = self.logger.time("validate cache database");
     if let Err(e) = self.db_validate(&mut database).await {
-      self.shutdown_database(database);
+      database.shutdown();
       self.session_unavailable(Some(&e));
       return;
     }
@@ -159,8 +166,10 @@ impl FileCacheStrategy {
   }
 
   async fn db_validate(&self, database: &mut Database) -> Result<()> {
-    let data = database.get(DatabaseFamily::Validator, &CacheKey::new(VALIDATOR_KEY))?;
-    let validation = self.validator.validate(data.as_deref()).await?;
+    let validation = {
+      let data = database.get(DatabaseFamily::Validator, &CacheKey::new(VALIDATOR_KEY))?;
+      self.validator.validate(data.as_deref()).await?
+    };
     match validation {
       CacheValidatorResult::Valid => {}
       CacheValidatorResult::InvalidVersion => {
@@ -211,44 +220,36 @@ impl FileCacheStrategy {
   }
 
   fn session_unavailable(&self, error: Option<&rspack_error::Error>) {
-    let state = if self.state.get().is_none() {
-      self
-        .state
-        .set(RwLock::new(None))
-        .expect("cache state should be initialized only once");
-      None
-    } else {
-      let state = self.write_state().take();
-      if state.is_none() {
+    let state = if self.state.get().is_some() {
+      let Some(state) = self.write_state().take() else {
         return;
-      }
-      state
+      };
+      Some(state)
+    } else {
+      None
     };
 
     if let Some(error) = error {
       self.logger.warn(format!(
-        "Filesystem cache unavailable for this session: {error}"
+        "Filesystem cache unavailable for this session: {error:#}"
       ));
     }
 
     if let Some(State {
-      database,
+      mut database,
       pending_writes,
     }) = state
     {
       drop(pending_writes);
-      self.shutdown_database(database);
+      database.shutdown();
+    } else {
+      self
+        .state
+        .set(RwLock::new(None))
+        .expect("cache state should be initialized only once");
     }
     // Notify to exit background job
     self.unavailable.notify_one();
-  }
-
-  fn shutdown_database(&self, database: Database) {
-    if let Err(error) = database.shutdown() {
-      self
-        .logger
-        .warn(format!("Failed to shutdown cache database: {error}"));
-    }
   }
 
   pub(super) fn store(
@@ -322,7 +323,7 @@ impl FileCacheStrategy {
       Err(e) => {
         self
           .logger
-          .warn(format!("Failed to decode cache entry for key {key}: {e}"));
+          .warn(format!("Failed to decode cache entry for key {key}: {e:#}"));
         None
       }
     }
@@ -333,7 +334,7 @@ impl FileCacheStrategy {
       Ok(value) => Some((DatabaseFamily::Cache, key, value)),
       Err(error) => {
         self.logger.warn(format!(
-          "Failed to encode cache entry for key {key}: {error}"
+          "Failed to encode cache entry for key {key}: {error:#}"
         ));
         None
       }
@@ -342,20 +343,17 @@ impl FileCacheStrategy {
 
   pub(super) async fn after_all_stored(
     &self,
-    max_compaction_passes: usize,
+    mode: CompactionMode,
     check_idle_ended: impl FnMut() -> bool,
   ) {
-    if let Err(e) = self
-      .after_all_stored_impl(max_compaction_passes, check_idle_ended)
-      .await
-    {
+    if let Err(e) = self.after_all_stored_impl(mode, check_idle_ended).await {
       self.session_unavailable(Some(&e));
     }
   }
 
   async fn after_all_stored_impl(
     &self,
-    max_compaction_passes: usize,
+    mode: CompactionMode,
     mut check_idle_ended: impl FnMut() -> bool,
   ) -> Result<()> {
     if self.readonly {
@@ -411,33 +409,43 @@ impl FileCacheStrategy {
     let Some(state) = state.as_ref() else {
       return Ok(());
     };
+    let max_compaction_passes = match mode {
+      CompactionMode::Idle => MAX_IDLE_COMPACTION_PASSES,
+      CompactionMode::Shutdown => 1,
+    };
     for _ in 0..max_compaction_passes {
       if check_idle_ended() {
         return Ok(());
       }
-      if let Err(error) = state.database.compact() {
-        self
-          .logger
-          .warn(format!("Failed to compact cache database: {error}"));
-        if state.database.has_unrecoverable_write_error() {
-          return Err(error);
+      match state.database.compact(mode) {
+        Ok(true) => {}
+        Ok(false) => break,
+        Err(error) => {
+          self
+            .logger
+            .warn(format!("Failed to compact cache database: {error:#}"));
+          if state.database.has_unrecoverable_write_error() {
+            return Err(error);
+          }
+          break;
         }
-        break;
       }
     }
     if check_idle_ended() {
       return Ok(());
     }
     if let Err(error) = state.database.cleanup_stale() {
-      self
-        .logger
-        .warn(format!("Failed to clean up stale cache databases: {error}"));
+      self.logger.warn(format!(
+        "Failed to clean up stale cache databases: {error:#}"
+      ));
     }
     Ok(())
   }
 
   pub async fn shutdown(&self) {
-    self.after_all_stored(1, || false).await;
+    self
+      .after_all_stored(CompactionMode::Shutdown, || false)
+      .await;
     self.session_unavailable(None);
   }
 
