@@ -16,8 +16,6 @@ pub struct ThreadsafeNodeFS {
   pub write_file: ThreadsafeFunction<FnArgs<(String, Buffer)>, Promise<()>>,
   #[napi(ts_type = "(name: string) => Promise<void>")]
   pub remove_file: ThreadsafeFunction<String, Promise<()>>,
-  #[napi(ts_type = "(name: string) => Promise<void>")]
-  pub mkdir: ThreadsafeFunction<String, Promise<()>>,
   #[napi(ts_type = "(name: string) => Promise<string | void>")]
   pub mkdirp: ThreadsafeFunction<String, Promise<Either<String, ()>>>,
   #[napi(ts_type = "(name: string) => Promise<string | void>")]
