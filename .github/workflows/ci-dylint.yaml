@@ -35,7 +35,23 @@ concurrency:
 
 jobs:
   dylint:
-    name: Dylint
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Dylint
+            cache: v1
+            target: target/dylint/
+            sccache: true
+          - name: Dylint (libraries only, sccache)
+            cache: libraries-experiment-v1
+            target: target/dylint/libraries/
+            sccache: true
+          - name: Dylint (libraries only, no sccache)
+            cache: libraries-experiment-v1
+            target: target/dylint/libraries/
+            sccache: false
     runs-on: ${{ fromJSON(vars.LINUX_SELF_HOSTED_RUNNER_LABELS || '"ubuntu-22.04"') }}
     env:
       DYLINT_RUSTFLAGS: '-D warnings'
@@ -64,10 +80,10 @@ jobs:
             ~/.cargo/git/db/
             ~/.cargo/git/checkouts/
             ~/.dylint_drivers/
-            target/dylint/
-          key: dylint-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}-${{ hashFiles('rust-toolchain.toml', 'linting/**/Cargo.toml', 'linting/**/Cargo.lock', 'linting/**/.cargo/*.toml', 'linting/**/src/**/*.rs') }}
+            ${{ matrix.target }}
+          key: dylint-cache-${{ matrix.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}-${{ hashFiles('rust-toolchain.toml', 'linting/**/Cargo.toml', 'linting/**/Cargo.lock', 'linting/**/.cargo/*.toml', 'linting/**/src/**/*.rs') }}
           restore-keys: |
-            dylint-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}-
+            dylint-cache-${{ matrix.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}-
 
       - name: Install Rust Toolchain
         uses: ./.github/actions/rustup
@@ -109,11 +125,26 @@ jobs:
             ~/.cargo/bin/dylint-link
           key: dylint-tool-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}
 
+      - name: Reset sccache statistics
+        if: runner.environment == 'self-hosted'
+        run: sccache --zero-stats
+
       - name: Run dylint
-        run: cargo dylint --all
+        run: |
+          if [[ '${{ matrix.cache }}' != v1 ]]; then
+            export CARGO_BUILD_INCREMENTAL=false
+          fi
+          if [[ '${{ toJSON(matrix.sccache) }}' == false ]]; then
+            export RUSTC_WRAPPER=''
+          fi
+          cargo dylint --all
+
+      - name: Report Dylint sccache statistics
+        if: always() && runner.environment == 'self-hosted'
+        run: sccache --show-stats
 
       - name: Save Dylint cache
-        if: ${{ success() && steps.dylint-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && matrix.sccache && steps.dylint-cache.outputs.cache-hit != 'true' }}
         uses: ./.github/actions/cache/save
         with:
           path: |
@@ -122,6 +153,6 @@ jobs:
             ~/.cargo/git/db/
             ~/.cargo/git/checkouts/
             ~/.dylint_drivers/
-            target/dylint/
+            ${{ matrix.target }}
           # Cargo can update the lint crate's lockfile during the build.
           key: ${{ steps.dylint-cache.outputs.cache-primary-key }}
