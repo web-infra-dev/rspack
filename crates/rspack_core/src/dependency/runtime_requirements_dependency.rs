@@ -197,7 +197,6 @@ impl CodeGenerationRuntimeRequirementsWrite {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Default)]
 pub struct RuntimeRequirementsDependencyTemplate;
 

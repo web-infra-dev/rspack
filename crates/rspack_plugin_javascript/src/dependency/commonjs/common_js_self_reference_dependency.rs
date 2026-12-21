@@ -136,7 +136,6 @@ impl DependencyCodeGeneration for CommonJsSelfReferenceDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct CommonJsSelfReferenceDependencyTemplate;
 

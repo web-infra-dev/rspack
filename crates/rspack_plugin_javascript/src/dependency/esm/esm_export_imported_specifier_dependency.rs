@@ -1798,7 +1798,6 @@ fn find_dependency_for_name<'a>(
   None
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMExportImportedSpecifierDependencyTemplate;
 

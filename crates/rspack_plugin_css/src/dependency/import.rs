@@ -163,7 +163,6 @@ fn create_resource_identifier(
   identifier.into()
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct CssImportDependencyTemplate;
 impl CssImportDependencyTemplate {

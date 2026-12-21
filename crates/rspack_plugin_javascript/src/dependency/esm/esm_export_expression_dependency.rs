@@ -149,7 +149,6 @@ impl DependencyCodeGeneration for ESMExportExpressionDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMExportExpressionDependencyTemplate;
 

@@ -435,7 +435,6 @@ impl DependencyCodeGeneration for CommonJsExportRequireDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct CommonJsExportRequireDependencyTemplate;
 
