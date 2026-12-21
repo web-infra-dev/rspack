@@ -2,7 +2,10 @@ use std::{
   ffi::c_void,
   hash::Hash,
   marker::PhantomData,
-  sync::{Arc, RwLock},
+  sync::{
+    Arc, RwLock,
+    atomic::{AtomicU64, Ordering},
+  },
 };
 
 use async_trait::async_trait;
@@ -288,11 +291,11 @@ impl RegisterJsTapsInner {
     }
   }
 
-  fn is_enabled(&self, kind: &RegisterJsTapKind) -> bool {
+  fn is_enabled(&self, bit: u64) -> bool {
     self
       .non_skippable_registers
       .as_ref()
-      .is_none_or(|registers| registers.is_non_skippable(kind))
+      .is_none_or(|registers| registers.is_non_skippable(bit))
   }
 
   pub async fn call_register(
@@ -429,7 +432,8 @@ macro_rules! define_register {
     #[async_trait]
     impl Interceptor<$tap_hook> for $name {
       fn is_enabled(&self) -> bool {
-        self.inner.is_enabled(&$kind)
+        // Evaluate at compile time so a hook that exceeds the bitmap fails to build.
+        self.inner.is_enabled(const { $kind.bit() })
       }
 
       async fn call(
@@ -506,17 +510,28 @@ pub enum RegisterJsTapKind {
   RsdoctorPluginAssets,
 }
 
+impl RegisterJsTapKind {
+  const fn bit(self) -> u64 {
+    let index = self as u32;
+    assert!(
+      index < u64::BITS,
+      "RegisterJsTapKind exceeds the 64-bit bitmap"
+    );
+    1u64 << index
+  }
+}
+
 #[derive(Default, Clone)]
-pub struct NonSkippableRegisters(Arc<RwLock<Vec<RegisterJsTapKind>>>);
+pub struct NonSkippableRegisters(Arc<AtomicU64>);
 
 impl NonSkippableRegisters {
   pub fn set_non_skippable_registers(&self, kinds: Vec<RegisterJsTapKind>) {
-    let mut ks = self.0.write().expect("failed to write lock");
-    *ks = kinds;
+    let bits = kinds.into_iter().fold(0, |bits, kind| bits | kind.bit());
+    self.0.store(bits, Ordering::Release);
   }
 
-  pub fn is_non_skippable(&self, kind: &RegisterJsTapKind) -> bool {
-    self.0.read().expect("should lock").contains(kind)
+  fn is_non_skippable(&self, bit: u64) -> bool {
+    self.0.load(Ordering::Acquire) & bit != 0
   }
 }
 
