@@ -16,7 +16,8 @@ pub struct ModuleTracker {
   /// If a module not in this map, it means the module and its submodules have already been built.
   unfinished_module: IdentifierMap<usize>,
 
-  reopened_module: IdentifierSet,
+  /// Finished modules that got new lazy dependencies. Their issuer is already notified.
+  issuer_notified_module: IdentifierSet,
 
   /// Entry dependency id to target box tasks.
   ///
@@ -69,7 +70,7 @@ impl ModuleTracker {
 
       self.reused_unfinished_module.remove(&module_identifier);
 
-      if self.reopened_module.remove(&module_identifier) {
+      if self.issuer_notified_module.remove(&module_identifier) {
         continue;
       }
 
@@ -167,12 +168,13 @@ impl ModuleTracker {
     self.unfinished_module.insert(mid, 1);
   }
 
+  /// Handle lazy dependencies activated on an existing module.
   pub fn on_unlazy(&mut self, mid: ModuleIdentifier) {
     match self.unfinished_module.entry(mid) {
       Entry::Occupied(mut entry) => *entry.get_mut() += 1,
       Entry::Vacant(entry) => {
         entry.insert(1);
-        self.reopened_module.insert(mid);
+        self.issuer_notified_module.insert(mid);
       }
     }
     self.reused_unfinished_module.insert(mid);
