@@ -353,7 +353,7 @@ impl FileSystemInfo {
       PathClassification::Unmanaged
     } else if options.is_immutable_path(path_str) {
       PathClassification::Immutable
-    } else if options.matches_managed_paths(path_str) {
+    } else if options.is_managed_path(path_str) {
       PathClassification::Managed
     } else {
       PathClassification::Unmanaged
