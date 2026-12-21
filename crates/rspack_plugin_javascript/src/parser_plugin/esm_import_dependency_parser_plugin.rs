@@ -21,7 +21,7 @@ use super::{
 use crate::{
   Atom,
   dependency::{
-    ESMImportSideEffectDependency, ESMImportSpecifierDependency, ImportAccess, ImportAssignment,
+    ESMImportSideEffectDependency, ESMImportSpecifierDependency, ImportAccess, LogicalAssignment,
     create_resource_identifier_for_esm_dependency,
   },
   utils::{
@@ -361,34 +361,34 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       let ast = parser.ast.ast;
       let assign = parser.assignment;
       let op = assign.and_then(|expr| match expr.operator(ast) {
-        AssignmentOperator::Assign => Some(ImportAssignment::Assign),
-        AssignmentOperator::LogicalAndAssign => Some(ImportAssignment::LogicalAnd),
-        AssignmentOperator::LogicalOrAssign => Some(ImportAssignment::LogicalOr),
-        AssignmentOperator::NullishAssign => Some(ImportAssignment::Nullish),
+        AssignmentOperator::LogicalAndAssign => Some(LogicalAssignment::And),
+        AssignmentOperator::LogicalOrAssign => Some(LogicalAssignment::Or),
+        AssignmentOperator::NullishAssign => Some(LogicalAssignment::Nullish),
         _ => None,
       });
-      let default_class = parser
-        .assignment_default
-        .filter(|pattern| pattern.span(ast).start == span.start)
-        .and_then(|pattern| pattern.right(ast).as_class(ast))
+      let inferred_class = assign
+        .filter(|expr| op.is_some() || expr.operator(ast) == AssignmentOperator::Assign)
+        .map(|expr| (expr.span(ast), expr.right(ast)))
+        .or_else(|| {
+          parser
+            .assignment_default
+            .map(|p| (p.span(ast), p.right(ast)))
+        })
+        .filter(|(target, _)| target.start == span.start)
+        .and_then(|(_, rhs)| rhs.as_class(ast))
         .filter(|class| class.id(ast).is_none())
         .map(|class| class.span(ast).into());
       access = if let (Some(expr), Some(op)) = (assign, op) {
         let assignment = expr.span(ast);
-        let rhs = expr.right(ast);
-        let infer_name = assignment.start == span.start
-          && rhs
-            .as_class(ast)
-            .is_some_and(|class| class.id(ast).is_none());
-        let rhs = rhs.span(ast);
+        let rhs = expr.right(ast).span(ast);
         range = Span::new(assignment.start, rhs.start).into();
         ImportAccess::Assignment {
           op,
           tail: Span::new(rhs.end, assignment.end).into(),
-          infer_name,
+          infer_name: inferred_class.is_some(),
         }
       } else {
-        ImportAccess::BindingWrite { default_class }
+        ImportAccess::BindingWrite { inferred_class }
       };
     }
     let tag_info = parser

@@ -4,11 +4,9 @@ import { inner, json, read, reexportedJson } from "./barrel";
 import { json as strictJson, write } from "./strict-json.mjs";
 import data from "./data.json";
 
-const globalThis = 42;
-
 it("should reject writes to imports without changing live bindings", () => {
-	const writeDefault = TypeError => (value = globalThis);
-	expect(() => writeDefault(RangeError)).toThrow(TypeError);
+	expect(() => (value = 42)).toThrow(TypeError);
+	expect(() => (a = 2)).toThrow(TypeError);
 	expect(() => (a = URL)).toThrow(TypeError);
 	expect(() => (a += 1)).toThrow(TypeError);
 	expect(() => a++).toThrow(TypeError);

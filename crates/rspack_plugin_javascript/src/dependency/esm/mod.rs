@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use arrayvec::ArrayString;
 use rspack_core::{DependencyCategory, ImportAttributes, ImportPhase, ResourceIdentifier};
 
-pub(crate) use self::esm_import_specifier_dependency::{ImportAccess, ImportAssignment};
+pub(crate) use self::esm_import_specifier_dependency::{ImportAccess, LogicalAssignment};
 pub use self::{
   esm_compatibility_dependency::{ESMCompatibilityDependency, ESMCompatibilityDependencyTemplate},
   esm_export_expression_dependency::{

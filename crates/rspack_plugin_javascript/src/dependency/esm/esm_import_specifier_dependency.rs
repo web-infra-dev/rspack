@@ -14,8 +14,8 @@ use rspack_core::{
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
   ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
   SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports, UsedName,
-  create_exports_object_referenced, get_exports_type, get_target, is_this_free_export,
-  property_access, should_reference_call_receiver, to_normal_comment,
+  UsedNameItem, create_exports_object_referenced, get_exports_type, get_target,
+  is_this_free_export, property_access, should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -36,17 +36,14 @@ use crate::{
   visitors::DestructuringAssignmentProperties,
 };
 
-// The name of a named function expression is an immutable lexical binding.
-// Assigning to it in strict mode throws the intrinsic TypeError, even when
-// the caller shadows globalThis or replaces the global TypeError constructor.
-const READ_ONLY: &str = r#"(function readOnly() { "use strict"; readOnly = 0; })"#;
+// Match webpack's explicit setter. A getter alone can lose the write during minification.
+const THROW_READ_ONLY: &str = r#"throw new TypeError("Assignment to constant variable.");"#;
 
 #[cacheable]
 #[derive(Debug)]
-pub(crate) enum ImportAssignment {
-  Assign,
-  LogicalAnd,
-  LogicalOr,
+pub(crate) enum LogicalAssignment {
+  And,
+  Or,
   Nullish,
 }
 
@@ -58,10 +55,10 @@ pub(crate) enum ImportAccess {
   Computed(#[cacheable(with=AsPreset)] Atom),
   MemberWrite,
   BindingWrite {
-    default_class: Option<DependencyRange>,
+    inferred_class: Option<DependencyRange>,
   },
   Assignment {
-    op: ImportAssignment,
+    op: LogicalAssignment,
     tail: DependencyRange,
     infer_name: bool,
   },
@@ -855,42 +852,73 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
       code_generatable_context,
     );
 
+    // Outside concatenation a real ESM export is already a read-only property.
+    // Inlined values, bare namespaces and interop expressions still need a setter.
+    let is_read_only_property = || {
+      let ([name], Some(module)) = (ids, module_graph.get_module_by_dependency_id(&dep.id)) else {
+        return false;
+      };
+      let info = compilation
+        .exports_info_artifact
+        .get_exports_info_data(&module.identifier())
+        .get_read_only_export_info(name);
+      code_generatable_context.module.build_info().strict
+        && module.build_meta().esm()
+        && !code_generatable_context
+          .concatenation_scope
+          .as_ref()
+          .is_some_and(|scope| scope.is_module_in_scope(&module.identifier()))
+        && matches!(info.provided(), Some(ExportProvided::Provided))
+        && matches!(
+          info.get_used_name(Some(name), runtime),
+          Some(UsedNameItem::Str(_))
+        )
+    };
     let export_expr = match &dep.access {
       ImportAccess::Assignment {
         op,
         tail,
         infer_name,
       } => {
-        let head = match op {
-          ImportAssignment::Assign => prefix.to_string(),
-          ImportAssignment::LogicalAnd => format!("{prefix}{export_expr} && "),
-          ImportAssignment::LogicalOr => format!("{prefix}{export_expr} || "),
-          ImportAssignment::Nullish => format!("{prefix}{export_expr} ?? "),
+        let op = match op {
+          LogicalAssignment::And => "&&",
+          LogicalAssignment::Or => "||",
+          LogicalAssignment::Nullish => "??",
         };
-        // Emit both halves after the active-connection check. The RHS must
-        // finish before the write throws, and must not run on a short circuit.
+        let name = &dep.name;
+        let head = if is_read_only_property() {
+          format!("{prefix}({export_expr} {op}= (")
+        } else {
+          // Only create the setter when the logical assignment actually writes.
+          format!(
+            "{prefix}{export_expr} {op} (({{ set {name}(_) {{ {THROW_READ_ONLY} }} }}).{name} = ("
+          )
+        };
         if *infer_name {
           // A computed key preserves an anonymous class's inferred name in
           // static initializers without introducing a new binding in its body.
           let key = json_stringify_str(&dep.name);
           source.replace(tail.start, tail.end, format!("}})[{key}])"), None);
-          format!("{head}{READ_ONLY}(({{[{key}]: ")
+          format!("{head}{{[{key}]: ")
         } else {
           source.replace_static(tail.start, tail.end, "))", None);
-          format!("{head}{READ_ONLY}((")
+          head
         }
       }
-      // Updates and destructuring need an actual reference. Keep reads live
-      // and throw only when JavaScript invokes the setter.
-      ImportAccess::BindingWrite { default_class } => {
-        if let Some(range) = default_class {
+      ImportAccess::BindingWrite { inferred_class } => {
+        if let Some(range) = inferred_class {
           let key = json_stringify_str(&dep.name);
           source.insert(range.start, format!("({{[{key}]: "), None);
           source.insert(range.end, format!("}})[{key}]"), None);
         }
-        format!(
-          "{prefix}({{ get value() {{ return {export_expr}; }}, set value(_) {{ {READ_ONLY}(); }} }}).value"
-        )
+        if is_read_only_property() {
+          export_expr
+        } else {
+          let name = &dep.name;
+          format!(
+            "{prefix}({{ get {name}() {{ return {export_expr}; }}, set {name}(_) {{ {THROW_READ_ONLY} }} }}).{name}"
+          )
+        }
       }
       ImportAccess::MemberWrite if let Some((target, (name, _))) = namespace => {
         let exports = &compilation.exports_info_artifact;
@@ -919,7 +947,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
           // Runtime namespace objects can be extensible when a missing export
           // only generates a warning. Writes still fail and delete succeeds.
           let key = json_stringify_str(name);
-          format!("{prefix}({export_expr}, {{ set [{key}](_) {{ {READ_ONLY}(); }} }}){property}")
+          format!("{prefix}({export_expr}, {{ set [{key}](_) {{ {THROW_READ_ONLY} }} }}){property}")
         } else {
           format!("{prefix}{export_expr}{property}")
         }
