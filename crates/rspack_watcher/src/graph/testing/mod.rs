@@ -357,4 +357,41 @@ pub fn verify_windows_watch_plan_installs_before_unwatch() {
       Op::Watch(parent, RecursiveMode::NonRecursive),
     ]
   );
+
+  // 5. Recursive failure fallback preserves an existing Recursive watch covering descendants.
+  let a = InternedPath::from("/r");
+  let ab = InternedPath::from("/r/b");
+  let abc = InternedPath::from("/r/b/c");
+  let d_a = dirs.insert(());
+  let d_ab = dirs.insert(());
+  let d_abc = dirs.insert(());
+  let w_a = watches.insert(make_entry(d_a, &a));
+  let w_ab = watches.insert(make_entry(d_ab, &ab));
+  let w_abc = watches.insert(make_entry(d_abc, &abc));
+  let mut active = InternedPathMap::default();
+  active.insert(ab.clone(), RecursiveMode::Recursive);
+  let mut desired = InternedPathMap::default();
+  desired.insert(
+    a.clone(),
+    (RecursiveMode::Recursive, vec![w_a, w_ab, w_abc]),
+  );
+  let mut ops = FakeOps {
+    ops: Vec::new(),
+    fail_path: Some(a.clone()),
+  };
+  let mut errors = Vec::new();
+  apply_windows_watch_plan(&mut active, &desired, &watches, &mut ops, |entry, ()| {
+    errors.push(entry.dir_id)
+  });
+  assert_eq!(errors, vec![d_a]);
+  assert_eq!(active.get(&ab), Some(&RecursiveMode::Recursive));
+  assert!(!active.contains_key(&a));
+  assert!(!active.contains_key(&abc));
+  assert_eq!(
+    ops.ops,
+    vec![
+      Op::Watch(a.clone(), RecursiveMode::Recursive),
+      Op::Watch(a, RecursiveMode::NonRecursive),
+    ]
+  );
 }

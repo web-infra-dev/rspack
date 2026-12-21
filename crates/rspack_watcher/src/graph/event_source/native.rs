@@ -79,11 +79,30 @@ pub(crate) fn apply_windows_watch_plan<O: WindowsWatchOps>(
       }
       Err(err) => {
         if *mode == RecursiveMode::Recursive {
+          let mut retained_recursive: Vec<InternedPath> = Vec::new();
           for id in member_ids {
             let Some(entry) = watches.get(*id) else {
               continue;
             };
             let target = &entry.watch_path;
+            if active_os_watches.get(target) == Some(&RecursiveMode::Recursive)
+              && !retained_recursive.contains(target)
+            {
+              kept_paths.insert(target.clone());
+              retained_recursive.push(target.clone());
+            }
+          }
+          for id in member_ids {
+            let Some(entry) = watches.get(*id) else {
+              continue;
+            };
+            let target = &entry.watch_path;
+            if retained_recursive
+              .iter()
+              .any(|rec| target == rec || target.as_path().starts_with(rec.as_path()))
+            {
+              continue;
+            }
             if active_os_watches.get(target) == Some(&RecursiveMode::NonRecursive) {
               kept_paths.insert(target.clone());
               continue;

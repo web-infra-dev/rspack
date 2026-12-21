@@ -1,4 +1,4 @@
-#![cfg(all(feature = "graph_engine", feature = "testing"))]
+#![cfg(feature = "graph_engine")]
 
 #[test]
 fn parent_watch_failure_does_not_bump_refcount() {
