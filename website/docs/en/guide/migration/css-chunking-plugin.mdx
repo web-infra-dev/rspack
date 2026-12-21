@@ -1,0 +1,27 @@
+---
+description: 'Remove CssChunkingPlugin from your Rspack configuration, check stylesheet order, and work around the missing plugin in Next.js 16.4.6.'
+---
+
+# Migrating from CssChunkingPlugin
+
+Remove `new rspack.experiments.CssChunkingPlugin(...)` from the `plugins` array in your Rspack configuration. Rspack no longer exports this experimental plugin. Leaving the call in place causes a `CssChunkingPlugin is not a constructor` error when the configuration loads.
+
+After upgrading, run a production build. Check the order of stylesheets and the resulting styles both on the first page load and after navigating between routes. Pay particular attention to rules that override shared styles.
+
+## Next.js 16.4.6
+
+This workaround applies only if `next-rspack` uses a version of `@rspack/core` that no longer exports the plugin. [Next.js 16.4.6](https://github.com/vercel/next.js/blob/v16.4.6/packages/next/src/build/webpack-config.ts#L2211-L2225) calls the constructor during production client builds in both the default `loose` mode and `strict` mode. These builds fail even if you never added the plugin yourself.
+
+To skip that call, temporarily set `experimental.cssChunking` to `false` in your existing Next.js configuration.
+
+```js filename="next.config.js"
+const withRspack = require('next-rspack');
+
+module.exports = withRspack({
+  experimental: {
+    cssChunking: false,
+  },
+});
+```
+
+Once you upgrade to a Next.js integration that no longer calls the removed constructor, remove the workaround and recheck stylesheet order.
