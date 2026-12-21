@@ -1,5 +1,5 @@
 ---
-description: '配置 Rspack 的快照策略，指定哪些路径可以跳过检查或按包版本校验。'
+description: '配置 Rspack 的快照策略，指定哪些文件可以跳过检查，哪些依赖只需比较包名和版本号。'
 ---
 
 # Snapshot
@@ -9,9 +9,9 @@ description: '配置 Rspack 的快照策略，指定哪些路径可以跳过检�
 
 顶层选项 `snapshot` 决定 Rspack 如何检测不同路径下的文件变化。
 
-校验[持久化缓存](/config/cache#持久化缓存)是快照的主要用途之一。复用磁盘上的构建结果前，Rspack 会通过快照检查依赖是否发生了变化。
+快照的一个常见用途是校验[持久化缓存](/config/cache#持久化缓存)。复用缓存结果前，Rspack 会检查依赖自上次快照以来是否发生了变化。
 
-如果你直接修改了 `node_modules/my-linked-package` 中的文件，可以将这个包的路径加入 `unmanagedPaths`。这样即使版本号不变，Rspack 也能检测到文件变化。
+如果你直接修改了 `node_modules/my-linked-package` 中的文件，可以将该目录加入 `unmanagedPaths`。即使包的版本号不变，Rspack 也能检测到这些修改。
 
 ```js filename="rspack.config.mjs"
 export default {
@@ -19,7 +19,6 @@ export default {
     type: 'persistent',
   },
   snapshot: {
-    managedPaths: [/[\\/]node_modules[\\/]/],
     unmanagedPaths: [/[\\/]node_modules[\\/]my-linked-package[\\/]/],
   },
 };
@@ -32,14 +31,14 @@ export default {
 
 校验快照时，Rspack 会跳过匹配这些路径的文件。请仅指定写入后不会再变化的文件。
 
-例如，构建前的图片处理脚本用内容哈希为图片命名，如 `logo.a1b2c3d4.png`。如果 `src/generated/images` 只存放这类图片，就可以将该目录加入 `immutablePaths`。
+如果 Yarn 在包内容变化时使用新的缓存文件名，就可以将本地缓存目录 `.yarn/cache` 加入 `immutablePaths`。
 
 ```js filename="rspack.config.mjs"
 import { join } from 'node:path';
 
 export default {
   snapshot: {
-    immutablePaths: [join(import.meta.dirname, 'src/generated/images/')],
+    immutablePaths: [join(import.meta.dirname, '.yarn/cache/')],
   },
 };
 ```
@@ -51,12 +50,14 @@ export default {
 
 对于仅通过包管理器更新的依赖，可以将其路径加入 `managedPaths`。
 
-下面的配置让 Rspack 按 `package.json` 中的 `version` 校验 `node_modules` 下的依赖，无需逐个检查文件。
+例如，Rspack 会读取 `node_modules/lodash/package.json`。如果包名和版本号都与快照中的记录一致，Rspack 就认为 `lodash` 没有变化，无需逐个检查文件。
+
+默认规则用 `[^.]` 排除 `node_modules` 下以 `.` 开头的目录，例如 `.bin` 和 `.cache`。下面的规则只排除 `.cache` 下的文件，仍会匹配 `.bin` 下的文件。
 
 ```js filename="rspack.config.mjs"
 export default {
   snapshot: {
-    managedPaths: [/[\\/]node_modules[\\/]/],
+    managedPaths: [/[\\/]node_modules[\\/](?!\.cache[\\/])/],
   },
 };
 ```
@@ -66,9 +67,9 @@ export default {
 - **类型：** `(RegExp | string)[]`
 - **默认值：** `[]`
 
-使用 `unmanagedPaths` 从 [`snapshot.managedPaths`](#snapshotmanagedpaths) 中排除指定路径。根据快照策略，Rspack 会检查这些路径下文件的时间戳、内容哈希或两者。
+使用 `unmanagedPaths` 从 [`snapshot.managedPaths`](#snapshotmanagedpaths) 中排除指定路径。Rspack 会根据快照策略检查这些文件的时间戳、内容哈希或两者。
 
-例如，使用包管理器的 `patch` 功能修改 `lodash` 时，包的版本号可能不变。将 `node_modules/lodash` 加入 `unmanagedPaths`，让 Rspack 检测补丁对包内文件的修改。
+用包管理器的 `patch` 功能修改 `lodash` 时，包的版本号可能不变。要让 Rspack 检测到这些修改，请将 `node_modules/lodash` 加入 `unmanagedPaths`。
 
 ```js filename="rspack.config.mjs"
 export default {
