@@ -383,7 +383,7 @@ fn handle_os_event(
           if engine.ignored.is_async() {
             let ignored = Arc::clone(&engine.ignored);
             let tx = engine.engine_tx.clone();
-            tokio::spawn(async move {
+            super::spawn_detached(async move {
               let _ = ignored.is_ignored(dir_path.as_str()).await;
               tx.send(EngineMsg::DirSelfRemoved { dir_id });
             });

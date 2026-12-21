@@ -100,8 +100,8 @@ impl WatcherEngine {
     }
     let child_path = child.path.clone();
     let tx = self.engine_tx.clone();
-    tokio::spawn(async move {
-      let (is_dir, is_missing) = tokio::task::spawn_blocking(move || {
+    super::spawn_detached(async move {
+      let (is_dir, is_missing) = super::run_blocking(move || {
         let os_path = os_dir_path(&child_path);
         match std::fs::metadata(&*os_path) {
           Ok(meta) => (meta.is_dir(), false),
@@ -383,6 +383,7 @@ impl WatcherEngine {
     }
   }
 
+  #[inline(never)]
   fn update_symlink_file_target(
     &mut self,
     link_dir: DirId,

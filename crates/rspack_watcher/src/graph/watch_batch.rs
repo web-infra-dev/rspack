@@ -155,13 +155,12 @@ impl WatcherEngine {
 
     self.begin_batch_scan_coalescing();
     self.recover_absent_readable_dirs();
-    let async_rebinds: Vec<(LogicalKind, LogicalPath, u64)> = retained_rebinds
-      .into_iter()
-      .filter_map(|(kind, logical)| {
-        let seq = self.bump_rebind_seq(kind, &logical)?;
-        Some((kind, logical, seq))
-      })
-      .collect();
+    let mut async_rebinds = Vec::with_capacity(retained_rebinds.len());
+    for (kind, logical) in retained_rebinds {
+      if let Some(seq) = self.bump_rebind_seq(kind, &logical) {
+        async_rebinds.push((kind, logical, seq));
+      }
+    }
     let batch_id = self.next_batch_id;
     self.next_batch_id += 1;
     self.active_watch_batch = Some(ActiveWatchBatch {
@@ -174,30 +173,27 @@ impl WatcherEngine {
     let tx = self.engine_tx.clone();
     let ignored = Arc::clone(&self.ignored);
     let follow_symlinks = self.follow_symlinks;
-    tokio::spawn(async move {
-      let stream_kind = |kind: LogicalKind, list: Vec<LogicalPath>| {
-        let tx = &tx;
-        let ignored = &ignored;
-        async move {
-          for logical in list {
-            if let Some(resolved) =
-              resolve_item_targets(kind, &logical, follow_symlinks, ignored).await
-            {
-              tx.send(EngineMsg::WatchItemReady {
-                batch_id,
-                item: ResolvedWatchItem {
-                  kind,
-                  logical,
-                  resolved,
-                },
-              });
-            }
+    super::spawn_detached(async move {
+      for (kind, list) in [
+        (LogicalKind::File, add_files),
+        (LogicalKind::Directory, add_dirs),
+        (LogicalKind::Missing, add_missing),
+      ] {
+        for logical in list {
+          if let Some(resolved) =
+            resolve_item_targets(kind, &logical, follow_symlinks, &ignored).await
+          {
+            tx.send(EngineMsg::WatchItemReady {
+              batch_id,
+              item: ResolvedWatchItem {
+                kind,
+                logical,
+                resolved,
+              },
+            });
           }
         }
-      };
-      stream_kind(LogicalKind::File, add_files).await;
-      stream_kind(LogicalKind::Directory, add_dirs).await;
-      stream_kind(LogicalKind::Missing, add_missing).await;
+      }
       for (kind, logical, seq) in async_rebinds {
         let resolved =
           resolve_with_link_state(logical.clone(), kind == LogicalKind::Directory, &ignored).await;
@@ -328,7 +324,7 @@ impl WatcherEngine {
       is_dir,
       &resolved,
       unreachable,
-      |p| self.ignored.is_ignored_sync(p) == Some(true),
+      &self.ignored,
     ))
   }
 

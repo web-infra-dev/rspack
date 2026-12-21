@@ -58,7 +58,7 @@ impl LinkTargetState {
     }
     if cfg!(unix)
       && let Ok(raw) = link.read_link_utf8()
-      && matches!(raw.as_str().rsplit('/').next(), Some("" | "." | ".."))
+      && has_trailing_dir_component(raw.as_str())
     {
       return Some(Self::Unreachable);
     }
@@ -78,12 +78,33 @@ impl LinkTargetState {
   }
 }
 
+fn has_trailing_dir_component(raw: &str) -> bool {
+  let tail = match raw.rfind('/') {
+    Some(idx) => &raw[idx + 1..],
+    None => raw,
+  };
+  matches!(tail, "" | "." | "..")
+}
+
+fn push_accepted_target(
+  idx: usize,
+  inner_norm: InternedPath,
+  target: &mut Option<InternedPath>,
+  hops: &mut Vec<InternedPath>,
+) {
+  if idx == 0 {
+    *target = Some(inner_norm);
+  } else {
+    hops.push(inner_norm);
+  }
+}
+
 pub(crate) fn build_resolved_targets_sync(
   logical: &LogicalPath,
   is_dir: bool,
   resolved: &[InternedPath],
   unreachable: bool,
-  mut is_ignored: impl FnMut(&str) -> bool,
+  ignored: &IgnoredMatcher,
 ) -> ResolvedTargets {
   let accepted_logical = if is_dir {
     logical.normalized_dir()
@@ -102,13 +123,9 @@ pub(crate) fn build_resolved_targets_sync(
     } else {
       inner.clone()
     };
-    let accepted = inner_norm == accepted_logical || !is_ignored(inner_norm.as_str());
-    if accepted {
-      if idx == 0 {
-        target = Some(inner_norm);
-      } else {
-        hops.push(inner_norm);
-      }
+    if inner_norm == accepted_logical || ignored.is_ignored_sync(inner_norm.as_str()) != Some(true)
+    {
+      push_accepted_target(idx, inner_norm, &mut target, &mut hops);
     }
   }
   ResolvedTargets { target, hops }
@@ -138,38 +155,42 @@ pub(crate) async fn filter_resolved_targets(
     } else {
       inner.clone()
     };
-    let accepted = inner_norm == accepted_logical
+    if inner_norm == accepted_logical
       || ignored.is_none()
-      || !ignored.is_ignored(inner_norm.as_str()).await;
-    if accepted {
-      if idx == 0 {
-        target = Some(inner_norm);
-      } else {
-        hops.push(inner_norm);
-      }
+      || !ignored.is_ignored(inner_norm.as_str()).await
+    {
+      push_accepted_target(idx, inner_norm, &mut target, &mut hops);
     }
   }
   ResolvedTargets { target, hops }
 }
 
+pub(crate) async fn spawn_resolve_link(
+  logical: LogicalPath,
+  is_dir: bool,
+  classify: bool,
+) -> (Arc<[InternedPath]>, bool) {
+  let fallback = logical.as_interned().clone();
+  super::run_blocking(move || {
+    let resolved = LinkResolver::default().resolve(logical.as_interned());
+    let unreachable = classify
+      && matches!(
+        LinkTargetState::classify(&logical, &resolved, is_dir),
+        Some(LinkTargetState::Unreachable)
+      );
+    (resolved, unreachable)
+  })
+  .await
+  .unwrap_or_else(|| (Arc::from([fallback]), false))
+}
+
+#[inline(never)]
 pub(crate) async fn resolve_with_link_state(
   logical: LogicalPath,
   is_dir: bool,
   ignored: &IgnoredMatcher,
 ) -> ResolvedTargets {
-  let path = logical.as_interned().clone();
-  let logical_for_classify = logical.clone();
-  let (resolved_paths, unreachable) = tokio::task::spawn_blocking(move || {
-    let resolved = LinkResolver::default().resolve(&path);
-    let unreachable = matches!(
-      LinkTargetState::classify(&logical_for_classify, &resolved, is_dir),
-      Some(LinkTargetState::Unreachable)
-    );
-    (resolved, unreachable)
-  })
-  .await
-  .unwrap_or_else(|_| (Arc::from([logical.as_interned().clone()]), false));
-
+  let (resolved_paths, unreachable) = spawn_resolve_link(logical.clone(), is_dir, true).await;
   filter_resolved_targets(&logical, is_dir, &resolved_paths, unreachable, ignored).await
 }
 
@@ -285,7 +306,7 @@ impl WatcherEngine {
     let tx = self.engine_tx.clone();
     let is_dir = kind == LogicalKind::Directory;
 
-    tokio::spawn(async move {
+    super::spawn_detached(async move {
       let resolved = resolve_with_link_state(logical.clone(), is_dir, &ignored).await;
       tx.send(EngineMsg::LogicalRebindDone {
         kind,
@@ -314,6 +335,43 @@ impl WatcherEngine {
     self.apply_rebind_resolved(kind, logical, existing, resolved, notify_on_change);
   }
 
+  fn recover_sub_dir_if_present(&mut self, sub_id: SubId) -> bool {
+    let Some(dir_id) = self.subs.get(sub_id).map(|sub| sub.dir) else {
+      return false;
+    };
+    if self
+      .dirs
+      .get(dir_id)
+      .is_some_and(|dw| !dw.exists && probe_directory(os_dir_path(&dw.path).as_ref()).0)
+    {
+      self.recover_directory(dir_id, current_time());
+      return true;
+    }
+    false
+  }
+
+  fn hops_match_existing(&self, hops: &[InternedPath], existing_hops: &[SubId]) -> bool {
+    let mut matched = 0usize;
+    for hop in hops {
+      if DirNode::owner_path(hop).is_none() {
+        continue;
+      }
+      let Some(&sub_id) = existing_hops.get(matched) else {
+        return false;
+      };
+      if !self
+        .subs
+        .get(sub_id)
+        .is_some_and(|s| matches!(&s.target, super::types::SubTarget::Entry(e) if e == hop))
+      {
+        return false;
+      }
+      matched += 1;
+    }
+    matched == existing_hops.len()
+  }
+
+  #[inline(never)]
   pub(crate) fn apply_rebind_resolved(
     &mut self,
     kind: LogicalKind,
@@ -340,41 +398,18 @@ impl WatcherEngine {
       }),
       _ => false,
     };
-    let valid_hops: Vec<&InternedPath> = resolved
-      .hops
-      .iter()
-      .filter(|hop| DirNode::owner_path(hop).is_some())
-      .collect();
-    let hops_matches = valid_hops.len() == existing.hop_subs.len()
-      && valid_hops
-        .iter()
-        .zip(existing.hop_subs.iter())
-        .all(|(hop, &sub_id)| {
-          self
-            .subs
-            .get(sub_id)
-            .is_some_and(|s| matches!(&s.target, super::types::SubTarget::Entry(e) if e == *hop))
-        });
-    if target_matches && hops_matches {
+    if target_matches && self.hops_match_existing(&resolved.hops, &existing.hop_subs) {
       if let Some(sub_id) = existing.target_sub
-        && let Some(sub) = self.subs.get(sub_id)
+        && self.recover_sub_dir_if_present(sub_id)
       {
-        let dir_id = sub.dir;
-        if self
-          .dirs
-          .get(dir_id)
-          .is_some_and(|dw| !dw.exists && probe_directory(os_dir_path(&dw.path).as_ref()).0)
-        {
-          self.recover_directory(dir_id, current_time());
-          let events = self.drain_dispatch();
-          self.emit_resolved_if_any(events);
-        }
+        let events = self.drain_dispatch();
+        self.emit_resolved_if_any(events);
       }
       return;
     }
 
     let has_resolved_target = resolved.target.is_some();
-    let mut old_subs_to_close: SmallVec<[SubId; 4]> = SmallVec::new();
+    let mut old_subs_to_close: Vec<SubId> = Vec::new();
     let entry_kind = match kind {
       LogicalKind::File => Some(ExternalEntryKind::File),
       LogicalKind::Missing => Some(ExternalEntryKind::Missing),
@@ -383,29 +418,21 @@ impl WatcherEngine {
 
     let mut next_target_sub = None;
     if let Some(new_target) = resolved.target {
-      let reused = existing.target_sub.and_then(|sub_id| {
-        let sub = self.subs.get(sub_id)?;
-        let matches = match (&sub.target, entry_kind) {
-          (super::types::SubTarget::Entry(e), Some(_)) => e == &new_target,
-          (super::types::SubTarget::SelfDir { .. }, None) => {
-            self.dirs.get(sub.dir).is_some_and(|d| d.path == new_target)
-          }
-          _ => false,
-        };
-        matches.then_some(sub_id)
+      let reused = existing.target_sub.filter(|&sub_id| {
+        self
+          .subs
+          .get(sub_id)
+          .is_some_and(|sub| match (&sub.target, entry_kind) {
+            (super::types::SubTarget::Entry(e), Some(_)) => e == &new_target,
+            (super::types::SubTarget::SelfDir { .. }, None) => {
+              self.dirs.get(sub.dir).is_some_and(|d| d.path == new_target)
+            }
+            _ => false,
+          })
       });
       if let Some(sub_id) = reused {
         next_target_sub = Some(sub_id);
-        if let Some(sub) = self.subs.get(sub_id) {
-          let dir_id = sub.dir;
-          if self
-            .dirs
-            .get(dir_id)
-            .is_some_and(|dw| !dw.exists && probe_directory(os_dir_path(&dw.path).as_ref()).0)
-          {
-            self.recover_directory(dir_id, current_time());
-          }
-        }
+        self.recover_sub_dir_if_present(sub_id);
       } else {
         if let Some(old_id) = existing.target_sub {
           old_subs_to_close.push(old_id);
@@ -445,7 +472,6 @@ impl WatcherEngine {
       ExternalEntryKind::FileHop
     };
     let mut next_hops: SmallVec<[SubId; 2]> = SmallVec::new();
-    let mut kept_old_hops = rspack_util::fx_hash::FxHashSet::default();
     for hop in resolved.hops {
       let reused = existing.hop_subs.iter().copied().find(|&sub_id| {
         self
@@ -454,7 +480,6 @@ impl WatcherEngine {
           .is_some_and(|s| matches!(&s.target, super::types::SubTarget::Entry(e) if e == &hop))
       });
       if let Some(sub_id) = reused {
-        kept_old_hops.insert(sub_id);
         next_hops.push(sub_id);
       } else if let Some(owner) = DirNode::owner_path(&hop) {
         next_hops.push(self.watch_entry(
@@ -470,7 +495,7 @@ impl WatcherEngine {
       }
     }
     for old_hop in existing.hop_subs {
-      if !kept_old_hops.contains(&old_hop) {
+      if !next_hops.contains(&old_hop) {
         old_subs_to_close.push(old_hop);
       }
     }
