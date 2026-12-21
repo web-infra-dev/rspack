@@ -23,6 +23,17 @@ fn set_aged(path: &Path) {
   accuracy::set_modified(&intern(path), SystemTime::now() - Duration::from_secs(60));
 }
 
+fn new_watcher(aggregate_timeout: u32, ignored: FsWatcherIgnored) -> FsWatcher {
+  rspack_watcher::testing::setup_test_fs_accuracy();
+  FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(aggregate_timeout),
+      ..Default::default()
+    },
+    ignored,
+  )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordedRawKind {
   Change,
@@ -148,13 +159,7 @@ async fn renamed_old_mtime_file_into_missing_during_initial_scan_emits_change_an
   }));
 
   let recorder = RecordingHandler::default();
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(30),
-      ..Default::default()
-    },
-    ignored,
-  );
+  let watcher = new_watcher(30, ignored);
   let watch = watcher.watch(
     (std::iter::once(intern(&marker)), std::iter::empty()),
     (std::iter::empty(), std::iter::empty()),
@@ -226,13 +231,7 @@ async fn ignored_file_edit_does_not_mark_directory_outdated_on_attach() {
   }));
 
   let recorder = RecordingHandler::default();
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(30),
-      ..Default::default()
-    },
-    ignored,
-  );
+  let watcher = new_watcher(30, ignored);
   watcher
     .watch(
       (std::iter::once(intern(&marker)), std::iter::empty()),
@@ -308,13 +307,7 @@ async fn missing_existing_directory_does_not_watch_nested_files_or_leak_snapshot
   set_aged(&marker);
 
   let recorder = RecordingHandler::default();
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(30),
-      ..Default::default()
-    },
-    FsWatcherIgnored::None,
-  );
+  let watcher = new_watcher(30, FsWatcherIgnored::None);
   watcher
     .watch(
       (std::iter::once(intern(&marker)), std::iter::empty()),
@@ -383,13 +376,7 @@ async fn missing_path_swapping_between_dir_and_file_reports_remove_change_and_ag
   set_aged(&src);
 
   let recorder = RecordingHandler::default();
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(150),
-      ..Default::default()
-    },
-    FsWatcherIgnored::None,
-  );
+  let watcher = new_watcher(150, FsWatcherIgnored::None);
   watcher
     .watch(
       (std::iter::once(intern(&marker)), std::iter::empty()),
@@ -529,13 +516,7 @@ async fn injected_virtual_file_removal_notifies_watched_directory() {
   set_aged(&src);
 
   let recorder = RecordingHandler::default();
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(30),
-      ..Default::default()
-    },
-    FsWatcherIgnored::None,
-  );
+  let watcher = new_watcher(30, FsWatcherIgnored::None);
   watcher
     .watch(
       (std::iter::once(intern(&marker)), std::iter::empty()),
@@ -712,13 +693,7 @@ async fn dir_replaced_by_aged_dir_with_parent_dir_watched_ends_with_change() {
   set_aged(&src);
 
   let recorder = RecordingHandler::default();
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(100),
-      ..Default::default()
-    },
-    FsWatcherIgnored::None,
-  );
+  let watcher = new_watcher(100, FsWatcherIgnored::None);
   watcher
     .watch(
       (

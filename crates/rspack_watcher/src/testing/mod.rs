@@ -17,6 +17,20 @@ pub use scan_harness::ScanHarness;
 use crate::{FsEventKind, FsWatcher};
 pub use crate::{link_resolver::LinkResolver, paths::normalize_dir_path};
 
+pub const TEST_FS_ACCURACY_MS: u64 = 10;
+
+/// Pin the process-wide filesystem accuracy so parallel non-accuracy tests
+/// observe a deterministic accuracy floor instead of racing while narrowing.
+pub fn pin_fs_accuracy_for_test(accuracy: u64) {
+  crate::time::set_fs_accuracy_for_test(accuracy);
+}
+
+/// Pin process-wide filesystem accuracy to [`TEST_FS_ACCURACY_MS`] (`10ms`)
+/// in non-accuracy test binaries.
+pub fn setup_test_fs_accuracy() {
+  pin_fs_accuracy_for_test(TEST_FS_ACCURACY_MS);
+}
+
 /// Recorded under the aggregate-set lock to preserve acceptance and snapshot order.
 #[derive(Debug)]
 pub enum ExecutorEvent {

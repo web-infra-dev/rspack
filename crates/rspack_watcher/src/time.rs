@@ -14,6 +14,11 @@ pub(crate) fn fs_accuracy() -> u64 {
   FS_ACCURACY.load(Ordering::Relaxed)
 }
 
+#[cfg(feature = "testing")]
+pub(crate) fn set_fs_accuracy_for_test(accuracy: u64) {
+  FS_ACCURACY.store(accuracy, Ordering::Relaxed);
+}
+
 /// Match Node's `Stats.mtime`: `new Date(Math.round(mtimeMs))`.
 pub(crate) fn mtime_to_millis(mtime: SystemTime) -> u64 {
   mtime.duration_since(UNIX_EPOCH).map_or(0, |duration| {

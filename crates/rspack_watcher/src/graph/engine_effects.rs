@@ -172,6 +172,17 @@ impl WatcherEngine {
   }
 
   pub(crate) fn recover_directory(&mut self, dir_id: DirId, mtime: u64) {
+    let mut events = Vec::new();
+    self.recover_directory_with_events(dir_id, mtime, &mut events);
+    self.dispatch_queue.extend(events);
+  }
+
+  pub(crate) fn recover_directory_with_events(
+    &mut self,
+    dir_id: DirId,
+    mtime: u64,
+    events: &mut Vec<DirEvent>,
+  ) {
     let Some((exists, path)) = self.dirs.get(dir_id).map(|dw| (dw.exists, dw.path.clone())) else {
       return;
     };
@@ -189,7 +200,7 @@ impl WatcherEngine {
         if let Some(dw) = self.dirs.get_mut(dir_id) {
           dw.unreadable = true;
         }
-        self.dispatch_queue.push_back(DirEvent::DirChanged {
+        events.push(DirEvent::DirChanged {
           dir: dir_id,
           item: path,
           safe_time: mtime.max(current_time()),
@@ -213,7 +224,7 @@ impl WatcherEngine {
     }
     self.maybe_release_parent_guard(dir_id);
     self.schedule_scan(dir_id, ScanMode::Incremental);
-    self.dispatch_queue.push_back(DirEvent::DirChanged {
+    events.push(DirEvent::DirChanged {
       dir: dir_id,
       item: path,
       safe_time: mtime.max(current_time()),
