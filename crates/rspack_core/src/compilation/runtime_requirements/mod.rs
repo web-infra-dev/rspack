@@ -164,6 +164,10 @@ pub async fn process_modules_runtime_requirements(
     .collect();
   let tasks = rayon::current_num_threads().saturating_mul(4).max(1);
   let batch_size = (module_identifiers.len() / tasks).max(1);
+  let has_additional_module_runtime_requirements_taps = !plugin_driver
+    .compilation_hooks
+    .additional_module_runtime_requirements
+    .is_empty();
   let module_results = rspack_parallel::scope::<_, Vec<Result<_>>>(|token| {
     for batch in module_identifiers.chunks(batch_size) {
       let s = unsafe { token.used((compilation_ref, &plugin_driver, batch)) };
@@ -185,16 +189,18 @@ pub async fn process_modules_runtime_requirements(
                   .code_generation_results
                   .get_runtime_requirements(&module, Some(runtime));
 
-                plugin_driver
-                  .compilation_hooks
-                  .additional_module_runtime_requirements
-                  .call(compilation, &module, &mut runtime_requirements)
-                  .await
-                  .map_err(|e| {
-                    e.wrap_err(
-                      "caused by plugins in Compilation.hooks.additionalModuleRuntimeRequirements",
-                    )
-                  })?;
+                if has_additional_module_runtime_requirements_taps {
+                  plugin_driver
+                    .compilation_hooks
+                    .additional_module_runtime_requirements
+                    .call(compilation, &module, &mut runtime_requirements)
+                    .await
+                    .map_err(|e| {
+                      e.wrap_err(
+                        "caused by plugins in Compilation.hooks.additionalModuleRuntimeRequirements",
+                      )
+                    })?;
+                }
 
                 let mut pending = runtime_requirements;
                 loop {
