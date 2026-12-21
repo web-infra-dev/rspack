@@ -85,6 +85,13 @@ pub(crate) struct Subscription {
   pub(crate) start_time: u64,
   pub(crate) consumer: SubConsumer,
   pub(crate) closed: bool,
+  pub(crate) detached: bool,
+}
+
+impl Subscription {
+  pub(crate) fn is_active(&self) -> bool {
+    !self.closed && !self.detached
+  }
 }
 
 #[derive(Debug, Clone, Default)]

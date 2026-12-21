@@ -3,7 +3,7 @@ use std::{
   time::SystemTime,
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathSet};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
@@ -156,6 +156,7 @@ pub(crate) enum EngineMsg {
   },
   WatchBatchDone {
     batch_id: u64,
+    ignored_demote_paths: InternedPathSet,
     done: oneshot::Sender<()>,
   },
   LogicalRebindDone {
@@ -184,6 +185,11 @@ pub(crate) enum EngineMsg {
   PollTick {
     dir_id: DirId,
   },
+
+  #[cfg(feature = "testing")]
+  Inspect(Box<dyn FnOnce(&super::engine::WatcherEngine) + Send>),
+  #[cfg(feature = "testing")]
+  InspectMut(Box<dyn FnOnce(&mut super::engine::WatcherEngine) + Send>),
 }
 
 impl From<(DirId, InternedPath, EntryStatOutcome, LiveStatFlags)> for EntryStatCompleted {

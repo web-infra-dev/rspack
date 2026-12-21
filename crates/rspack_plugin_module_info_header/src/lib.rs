@@ -69,13 +69,8 @@ fn print_exports_info_to_source<F>(
     let usage_info = export_info.get_used_info();
     let rename_info = export_info.get_rename_info();
 
-    let target_desc = match get_target(
-      export_info,
-      module_graph,
-      exports_info_artifact,
-      &|_| true,
-      &mut Default::default(),
-    ) {
+    let target_desc = match get_target(export_info, module_graph, exports_info_artifact, &|_| true)
+    {
       Some(GetTargetResult::Target(resolve_target)) => {
         let target_module = request_shortener(&resolve_target.module);
         match resolve_target.export {
@@ -120,7 +115,6 @@ fn print_exports_info_to_source<F>(
       module_graph,
       exports_info_artifact,
       &|_| true,
-      &mut Default::default(),
     );
     if matches!(target, Some(GetTargetResult::Target(_)))
       || !matches!(

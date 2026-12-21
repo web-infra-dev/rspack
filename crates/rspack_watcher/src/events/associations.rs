@@ -80,16 +80,6 @@ impl UniqueEvents {
     self.items.is_empty()
   }
 
-  pub(super) fn retain(&mut self, mut f: impl FnMut(&FsEvent) -> bool) {
-    self.items.retain(|ev| f(ev));
-    self.seen = None;
-  }
-
-  pub(super) fn retain_mut(&mut self, mut f: impl FnMut(&mut FsEvent) -> bool) {
-    self.items.retain_mut(|ev| f(ev));
-    self.seen = None;
-  }
-
   pub(super) fn any(&self, f: impl FnMut(&FsEvent) -> bool) -> bool {
     self.items.iter().any(f)
   }
@@ -184,7 +174,6 @@ pub(super) fn collect_present_associations(
       FsEventKind::Change,
       &mut dependencies,
       Some(&mut raw),
-      None,
     );
   }
 
@@ -207,31 +196,16 @@ pub(super) fn record_ancestor_change(
     watch_event_time,
     dependencies,
   );
-  record_ancestor_missing_subs(
-    manager,
-    ancestor,
-    FsEventKind::Change,
-    dependencies,
-    None,
-    None,
-  );
+  record_ancestor_missing_subs(manager, ancestor, FsEventKind::Change, dependencies, None);
 }
 
 pub(super) fn record_ancestor_removal(
   manager: &WatcherManager,
   ancestor: &InternedPath,
   dependencies: &mut UniqueEvents,
-  missing_deps: &mut InternedPathSet,
 ) {
   record_ancestor_dir_subs(manager, ancestor, FsEventKind::Remove, None, dependencies);
-  record_ancestor_missing_subs(
-    manager,
-    ancestor,
-    FsEventKind::Remove,
-    dependencies,
-    None,
-    Some(missing_deps),
-  );
+  record_ancestor_missing_subs(manager, ancestor, FsEventKind::Remove, dependencies, None);
 }
 
 fn record_ancestor_dir_subs(
@@ -264,7 +238,6 @@ fn record_ancestor_missing_subs(
   kind: FsEventKind,
   dependencies: &mut UniqueEvents,
   mut raw: Option<&mut UniqueEvents>,
-  mut missing_deps: Option<&mut InternedPathSet>,
 ) {
   let Some(ancestor_owner) = owner_path(ancestor) else {
     return;
@@ -277,9 +250,6 @@ fn record_ancestor_missing_subs(
     .file_or_missing_logical_paths(ancestor, false, true)
   {
     let logical = logical.into_interned();
-    if let Some(deps) = missing_deps.as_deref_mut() {
-      deps.insert(logical.clone());
-    }
     let event = FsEvent::new(logical, kind);
     if let Some(raw) = raw.as_deref_mut() {
       raw.push(event.clone());

@@ -76,6 +76,10 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
     init_background_tasks: Vec<Box<dyn Task<Ctx>>>,
   ) -> Result<()> {
     for background_task in init_background_tasks {
+      debug_assert!(matches!(
+        background_task.get_task_type(),
+        TaskType::Background
+      ));
       self.spawn_background(background_task);
     }
 
@@ -159,14 +163,13 @@ impl<Ctx: 'static> TaskLoop<Ctx> {
   }
 }
 
+/// Run initial tasks grouped by their respective `TaskType`.
 pub async fn run_task_loop<Ctx: 'static>(
   ctx: &mut Ctx,
-  init_tasks: Vec<Box<dyn Task<Ctx>>>,
+  main_tasks: Vec<Box<dyn Task<Ctx>>>,
+  background_tasks: Vec<Box<dyn Task<Ctx>>>,
   on_error: impl FnOnce(&mut Ctx),
 ) -> Result<()> {
-  let (background_tasks, main_tasks) = init_tasks
-    .into_iter()
-    .partition(|task| matches!(task.get_task_type(), TaskType::Background));
   let mut task_loop = TaskLoop::new(main_tasks);
   let result = task_loop.run_task_loop(ctx, background_tasks).await;
   if result.is_err() {
@@ -255,6 +258,7 @@ mod test {
       };
       let res = run_task_loop(
         &mut context,
+        Vec::new(),
         vec![Box::new(AsyncTask {
           async_return_error: false,
         })],
@@ -272,6 +276,7 @@ mod test {
       };
       let res = run_task_loop(
         &mut context,
+        Vec::new(),
         vec![Box::new(AsyncTask {
           async_return_error: false,
         })],
@@ -292,6 +297,7 @@ mod test {
       };
       let res = run_task_loop(
         &mut context,
+        Vec::new(),
         vec![Box::new(AsyncTask {
           async_return_error: false,
         })],

@@ -39,7 +39,6 @@ pub fn deferred_pure_check_is_impure(
     module_graph,
     exports_info_artifact,
     &resolve_filter,
-    &mut Default::default(),
   ) {
     let atom = if target.module == *ref_module {
       Some(atom.clone())

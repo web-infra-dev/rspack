@@ -1063,7 +1063,7 @@ To fix this, make sure to include [runtime] in the output.hotUpdateMainFilename 
 }
 
 #[plugin_hook(NormalModuleLoader for HotModuleReplacementPlugin)]
-async fn normal_module_loader(&self, context: &mut LoaderContext<RunnerContext>) -> Result<()> {
+fn normal_module_loader(&self, context: &mut LoaderContext<RunnerContext>) -> Result<()> {
   context.hot = true;
   Ok(())
 }

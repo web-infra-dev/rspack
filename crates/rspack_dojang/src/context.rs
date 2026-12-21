@@ -8,6 +8,7 @@ use crate::{eval::*, exec::*, expr::*};
 #[derive(Debug)]
 pub struct Context {
   pub context: Value,
+  defaults: Option<&'static HashMap<&'static str, Value>>,
 }
 
 pub enum FunctionContainer {
@@ -47,28 +48,32 @@ impl FunctionContainer {
 
 impl Context {
   pub fn new(context: Value) -> Self {
-    Context { context }
+    Self {
+      context,
+      defaults: None,
+    }
+  }
+
+  /// Look up missing top-level names in read-only defaults. Assignments stay local.
+  pub fn with_defaults(context: Value, defaults: &'static HashMap<&'static str, Value>) -> Self {
+    Self {
+      context,
+      defaults: Some(defaults),
+    }
   }
 
   fn get_value(&self, names: &Vec<&str>) -> Result<&Value, String> {
-    if names.is_empty() {
+    let Some((&name, path)) = names.split_first() else {
       return Err(format!("Mapping not exist : {names:?}"));
-    }
+    };
 
-    let mut value;
-    match self.context.get(names.first().unwrap()) {
-      Some(v) => {
-        value = v;
-      }
-      _ => {
-        return Err(format!(
-          "ReferenceError: {} is not defined",
-          names.first().unwrap()
-        ));
-      }
-    }
+    let mut value = self
+      .context
+      .get(name)
+      .or_else(|| self.defaults?.get(name))
+      .ok_or_else(|| format!("ReferenceError: {name} is not defined"))?;
 
-    for n in names.iter().skip(1) {
+    for n in path {
       if value.is_array() {
         match n.parse::<usize>() {
           Ok(index) => {
