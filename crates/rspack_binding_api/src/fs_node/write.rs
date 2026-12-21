@@ -4,8 +4,7 @@ use async_trait::async_trait;
 use napi::{Either, bindgen_prelude::Either3};
 use rspack_fs::{
   Error, FileMetadata, FilePermissions, IntermediateFileSystem, IntermediateFileSystemExtras,
-  ReadStream, ReadableFileSystem, Result, RspackResultToFsResultExt, WritableFileSystem,
-  WriteStream,
+  ReadableFileSystem, Result, RspackResultToFsResultExt, WritableFileSystem, WriteStream,
 };
 use rspack_paths::{Utf8Path, Utf8PathBuf};
 use tracing::instrument;
@@ -181,11 +180,6 @@ impl IntermediateFileSystemExtras for NodeFileSystem {
       .to_fs_result()
   }
 
-  async fn create_read_stream(&self, file: &Utf8Path) -> Result<Box<dyn ReadStream>> {
-    let reader = NodeReadStream::try_new(file, self.0.clone()).await?;
-    Ok(Box::new(reader))
-  }
-
   async fn create_write_stream(&self, file: &Utf8Path) -> Result<Box<dyn WriteStream>> {
     let writer = NodeWriteStream::try_new(file, self.0.clone()).await?;
     Ok(Box::new(writer))
@@ -327,105 +321,6 @@ impl ReadableFileSystem for NodeFileSystem {
         "input file system call stat failed",
       )),
     }
-  }
-}
-
-#[derive(Debug)]
-pub struct NodeReadStream {
-  fd: i32,
-  pos: usize,
-  fs: Arc<ThreadsafeNodeFS>,
-}
-
-impl NodeReadStream {
-  pub async fn try_new(file: &Utf8Path, fs: Arc<ThreadsafeNodeFS>) -> Result<Self> {
-    let res = fs
-      .open
-      .call_with_promise((file.as_str().to_string(), "r".to_string()).into())
-      .await
-      .to_fs_result()?;
-
-    match res {
-      Either::A(fd) => Ok(Self { fd, pos: 0, fs }),
-      Either::B(_) => Err(Error::new(
-        std::io::ErrorKind::Other,
-        "file system call read open failed:",
-      )),
-    }
-  }
-}
-
-#[async_trait]
-impl ReadStream for NodeReadStream {
-  async fn read(&mut self, length: usize) -> Result<Vec<u8>> {
-    let buffer = self
-      .fs
-      .read
-      .call_with_promise((self.fd, length as u32, self.pos as u32).into())
-      .await
-      .to_fs_result()?;
-
-    match buffer {
-      Either::A(buffer) => {
-        self.pos += buffer.len();
-        Ok(buffer.to_vec())
-      }
-      Either::B(_) => Err(Error::new(
-        std::io::ErrorKind::Other,
-        "file system call read failed:",
-      )),
-    }
-  }
-
-  async fn read_until(&mut self, byte: u8) -> Result<Vec<u8>> {
-    let buffer = self
-      .fs
-      .read_until
-      .call_with_promise((self.fd, byte, self.pos as u32).into())
-      .await
-      .to_fs_result()?;
-
-    match buffer {
-      Either::A(buffer) => {
-        self.pos += buffer.len() + 1;
-        Ok(buffer.to_vec())
-      }
-      Either::B(_) => Err(Error::new(
-        std::io::ErrorKind::Other,
-        "file system call read until failed:",
-      )),
-    }
-  }
-  async fn read_to_end(&mut self) -> Result<Vec<u8>> {
-    let buffer = self
-      .fs
-      .read_to_end
-      .call_with_promise((self.fd, self.pos as u32).into())
-      .await
-      .to_fs_result()?;
-
-    match buffer {
-      Either::A(buffer) => {
-        self.pos += buffer.len();
-        Ok(buffer.to_vec())
-      }
-      Either::B(_) => Err(Error::new(
-        std::io::ErrorKind::Other,
-        "file system call read to end failed:",
-      )),
-    }
-  }
-  async fn skip(&mut self, offset: usize) -> Result<()> {
-    self.pos += offset;
-    Ok(())
-  }
-  async fn close(&mut self) -> Result<()> {
-    self
-      .fs
-      .close
-      .call_with_promise(self.fd)
-      .await
-      .to_fs_result()
   }
 }
 

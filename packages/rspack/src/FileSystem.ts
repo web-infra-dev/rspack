@@ -11,8 +11,6 @@ import {
 } from './util/fs';
 import { memoizeFn } from './util/memoize';
 
-const BUFFER_SIZE = 1000;
-
 const ASYNC_NOOP = async () => {};
 
 const NOOP_FILESYSTEM: ThreadsafeNodeFS = {
@@ -33,9 +31,6 @@ const NOOP_FILESYSTEM: ThreadsafeNodeFS = {
   close: ASYNC_NOOP,
   write: ASYNC_NOOP,
   writeAll: ASYNC_NOOP,
-  read: ASYNC_NOOP,
-  readUntil: ASYNC_NOOP,
-  readToEnd: ASYNC_NOOP,
 };
 
 function __to_binding_stat(stat: IStats): NodeFsStats {
@@ -81,17 +76,6 @@ class ThreadsafeInputNodeFS implements ThreadsafeNodeFS {
     position: number,
   ) => Promise<number | void>;
   writeAll!: (fd: number, content: Buffer) => Promise<number | void>;
-  read!: (
-    fd: number,
-    length: number,
-    position: number,
-  ) => Promise<Buffer | void>;
-  readUntil!: (
-    fd: number,
-    code: number,
-    position: number,
-  ) => Promise<Buffer | void>;
-  readToEnd!: (fd: number, position: number) => Promise<Buffer | void>;
 
   constructor(fs?: InputFileSystem) {
     Object.assign(this, NOOP_FILESYSTEM);
@@ -183,17 +167,6 @@ class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
     position: number,
   ) => Promise<number | void>;
   writeAll!: (fd: number, content: Buffer) => Promise<number | void>;
-  read!: (
-    fd: number,
-    length: number,
-    position: number,
-  ) => Promise<Buffer | void>;
-  readUntil!: (
-    fd: number,
-    code: number,
-    position: number,
-  ) => Promise<Buffer | void>;
-  readToEnd!: (fd: number, position: number) => Promise<Buffer | void>;
 
   constructor(fs?: OutputFileSystem) {
     Object.assign(this, NOOP_FILESYSTEM);
@@ -264,62 +237,6 @@ class ThreadsafeIntermediateNodeFS extends ThreadsafeOutputNodeFS {
       const writeFn = util.promisify(fs.writeFile.bind(fs));
       return async (fd: number, content: Buffer) => {
         return writeFn(fd, content);
-      };
-    });
-    this.read = memoizeFn(() => {
-      const readFn = fs.read.bind(fs);
-      return (fd: number, length: number, position: number) => {
-        return new Promise((resolve, reject) => {
-          readFn(
-            fd,
-            {
-              position,
-              length,
-            },
-            (err, _bytesRead, buffer) => {
-              if (err) {
-                reject(err);
-              } else {
-                resolve(buffer);
-              }
-            },
-          );
-        });
-      };
-    });
-    this.readUntil = memoizeFn(() => {
-      return async (fd: number, delim: number, position: number) => {
-        const res: Buffer[] = [];
-        let current_position = position;
-        while (true) {
-          const buffer = await this.read(fd, BUFFER_SIZE, current_position);
-          if (!buffer || buffer.length === 0) {
-            break;
-          }
-          const pos = buffer.indexOf(delim);
-          if (pos >= 0) {
-            res.push(buffer.slice(0, pos));
-            break;
-          }
-          res.push(buffer);
-          current_position += buffer.length;
-        }
-        return Buffer.concat(res);
-      };
-    });
-    this.readToEnd = memoizeFn(() => {
-      return async (fd: number, position: number) => {
-        const res: Buffer[] = [];
-        let current_position = position;
-        while (true) {
-          const buffer = await this.read(fd, BUFFER_SIZE, current_position);
-          if (!buffer || buffer.length === 0) {
-            break;
-          }
-          res.push(buffer);
-          current_position += buffer.length;
-        }
-        return Buffer.concat(res);
       };
     });
   }

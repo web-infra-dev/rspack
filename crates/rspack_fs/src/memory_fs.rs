@@ -1,7 +1,4 @@
-use std::{
-  io::{BufRead, Cursor, Read, Seek},
-  sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathBuf};
 use rspack_util::{
@@ -10,9 +7,8 @@ use rspack_util::{
 };
 
 use crate::{
-  Error, FileMetadata, IntermediateFileSystem, IntermediateFileSystemExtras, IoResultToFsResultExt,
-  ReadStream, ReadableFileSystem, Result, WritableFileSystem, WriteStream,
-  file_metadata::FilePermissions,
+  Error, FileMetadata, IntermediateFileSystem, IntermediateFileSystemExtras, ReadableFileSystem,
+  Result, WritableFileSystem, WriteStream, file_metadata::FilePermissions,
 };
 
 fn new_error(msg: &str) -> Error {
@@ -365,12 +361,6 @@ impl IntermediateFileSystemExtras for MemoryFileSystem {
     Ok(())
   }
 
-  async fn create_read_stream(&self, file: &Utf8Path) -> Result<Box<dyn ReadStream>> {
-    let contents = self.read(file).await?;
-    let reader = MemoryReadStream::new(contents);
-    Ok(Box::new(reader))
-  }
-
   async fn create_write_stream(&self, file: &Utf8Path) -> Result<Box<dyn WriteStream>> {
     let writer = MemoryWriteStream::new(file, self.clone());
     Ok(Box::new(writer))
@@ -378,44 +368,6 @@ impl IntermediateFileSystemExtras for MemoryFileSystem {
 }
 
 impl IntermediateFileSystem for MemoryFileSystem {}
-
-#[derive(Debug)]
-pub struct MemoryReadStream(Cursor<Vec<u8>>);
-
-impl MemoryReadStream {
-  pub fn new(contents: Vec<u8>) -> Self {
-    Self(Cursor::new(contents))
-  }
-}
-
-#[async_trait::async_trait]
-impl ReadStream for MemoryReadStream {
-  async fn read(&mut self, length: usize) -> Result<Vec<u8>> {
-    let mut buf = vec![0u8; length];
-    self.0.read_exact(&mut buf).to_fs_result()?;
-    Ok(buf)
-  }
-
-  async fn read_until(&mut self, byte: u8) -> Result<Vec<u8>> {
-    let mut buf = vec![];
-    self.0.read_until(byte, &mut buf).to_fs_result()?;
-    if buf.last().is_some_and(|b| b == &byte) {
-      buf.pop();
-    }
-    Ok(buf)
-  }
-  async fn read_to_end(&mut self) -> Result<Vec<u8>> {
-    let mut buf = vec![];
-    self.0.read_to_end(&mut buf).to_fs_result()?;
-    Ok(buf)
-  }
-  async fn skip(&mut self, offset: usize) -> Result<()> {
-    self.0.seek_relative(offset as i64).to_fs_result()
-  }
-  async fn close(&mut self) -> Result<()> {
-    Ok(())
-  }
-}
 
 #[derive(Debug)]
 pub struct MemoryWriteStream {

@@ -8,9 +8,6 @@ use rspack_napi::threadsafe_function::ThreadsafeFunction;
 
 type Open = ThreadsafeFunction<FnArgs<(String, String)>, Promise<Either<i32, ()>>>;
 type Write = ThreadsafeFunction<FnArgs<(i32, Buffer, u32)>, Promise<Either<u32, ()>>>;
-type Read = ThreadsafeFunction<FnArgs<(i32, u32, u32)>, Promise<Either<Buffer, ()>>>;
-type ReadUtil = ThreadsafeFunction<FnArgs<(i32, u8, u32)>, Promise<Either<Buffer, ()>>>;
-type ReadToEnd = ThreadsafeFunction<FnArgs<(i32, u32)>, Promise<Either<Buffer, ()>>>;
 type Chmod = ThreadsafeFunction<FnArgs<(String, u32)>, Promise<()>>;
 type Utimes = ThreadsafeFunction<FnArgs<(String, f64, f64)>, Promise<()>>;
 
@@ -49,12 +46,6 @@ pub struct ThreadsafeNodeFS {
   pub write: Write,
   #[napi(ts_type = "(fd: number, content: Buffer) => Promise<number | void>")]
   pub write_all: ThreadsafeFunction<FnArgs<(i32, Buffer)>, Promise<()>>,
-  #[napi(ts_type = "(fd: number, length: number, position: number) => Promise<Buffer | void>")]
-  pub read: Read,
-  #[napi(ts_type = "(fd: number, code: number, position: number) => Promise<Buffer | void>")]
-  pub read_until: ReadUtil,
-  #[napi(ts_type = "(fd: number, position: number) => Promise<Buffer | void>")]
-  pub read_to_end: ReadToEnd,
   // Not every output file system supports changing file metadata.
   #[napi(ts_type = "(name: string, mode: number) => Promise<void>")]
   pub chmod: Option<Chmod>,
