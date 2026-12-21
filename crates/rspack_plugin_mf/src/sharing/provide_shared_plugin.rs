@@ -7,8 +7,8 @@ use camino::Utf8Path as Path;
 use regex::Regex;
 use rspack_core::{
   BoxDependency, BoxModule, Compilation, CompilationParams, CompilerCompilation,
-  CompilerFinishMake, Dependency, DependencyType, EntryOptions, ModuleFactoryCreateData,
-  NormalModule, NormalModuleCreateData, NormalModuleFactoryModule, Plugin,
+  CompilerFinishMake, Dependency, DependencyId, DependencyType, EntryOptions,
+  ModuleFactoryCreateData, NormalModuleCreateData, NormalModuleFactoryModule, Plugin,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -221,6 +221,9 @@ pub struct ProvideSharedPlugin {
   resolved_provide_map: RwLock<FxHashMap<RequestMatchKey, Vec<VersionedProvideOptions>>>,
   match_provides: RwLock<FxHashMap<RequestMatchKey, Vec<NormalizedProvideOptions>>>,
   prefix_match_provides: RwLock<Vec<(RequestMatchKey, Vec<NormalizedProvideOptions>)>>,
+  // Dependencies that requested each provider. They outlive a compilation so reused
+  // modules keep their providers alive, and each is dropped once it leaves the graph.
+  discoveries: RwLock<FxHashMap<RequestMatchKey, FxHashSet<DependencyId>>>,
 }
 
 impl ProvideSharedPlugin {
@@ -244,6 +247,7 @@ impl ProvideSharedPlugin {
       Default::default(),
       Default::default(),
       Default::default(),
+      Default::default(),
     )
   }
 
@@ -252,6 +256,7 @@ impl ProvideSharedPlugin {
     request: &str,
     effective_layer: Option<&str>,
     resource_data: &ResourceData,
+    dependency_ids: &[DependencyId],
     mut add_diagnostic: impl FnMut(Diagnostic),
   ) {
     let mut matched = {
@@ -272,6 +277,16 @@ impl ProvideSharedPlugin {
       }
     }
     for config in matched {
+      self
+        .discoveries
+        .write()
+        .await
+        .entry(RequestMatchKey::new(
+          resource_data.resource(),
+          config.layer.as_deref(),
+        ))
+        .or_default()
+        .extend(dependency_ids.iter().copied());
       self
         .provide_shared_module(
           config.config_id,
@@ -460,27 +475,27 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
         .then(|| RequestMatchKey::new(actual_request, config.layer.as_deref()))
     })
     .collect();
+  // A provider found in an earlier watch build stays only while a dependency that
+  // requested it is still in the graph.
+  {
+    let module_graph = compilation.get_module_graph();
+    self.discoveries.write().await.retain(|_, dependency_ids| {
+      dependency_ids.retain(|id| {
+        module_graph.get_parent_module(id).is_some()
+          || module_graph.connection_by_dependency_id(id).is_some()
+      });
+      !dependency_ids.is_empty()
+    });
+  }
   let mut included = FxHashSet::default();
   loop {
-    // A provider discovered in an earlier watch build can outlive its module.
-    // Re-add only providers whose resource is still in the module graph.
-    let live_resources: FxHashSet<String> = compilation
-      .get_module_graph()
-      .modules()
-      .filter_map(|(_, module)| {
-        module
-          .as_ref()
-          .as_any()
-          .downcast_ref::<NormalModule>()
-          .map(|m| m.resource_resolved_data().resource().to_string())
-      })
-      .collect();
-    // Release the lock before building: included modules can discover more
-    // providers through `normal_module_factory_module` on the same map.
+    // Release the locks before building: included modules can discover more
+    // providers through `normal_module_factory_module` on the same maps.
     let dependencies = {
       let resolved_provide_map = self.resolved_provide_map.read().await;
+      let discoveries = self.discoveries.read().await;
       provide_dependencies(&resolved_provide_map, |key| {
-        static_keys.contains(key) || live_resources.contains(key.request())
+        static_keys.contains(key) || discoveries.contains_key(key)
       })
     };
     let entries = dependencies
@@ -519,11 +534,24 @@ async fn normal_module_factory_module(
   module: &mut BoxModule,
 ) -> Result<()> {
   let effective_layer = module.get_layer().or(data.issuer_layer.as_ref());
+  // Provide-shared includes must not keep their own provider alive.
+  let dependency_ids: Vec<DependencyId> = data
+    .dependencies
+    .iter()
+    .filter(|dep| {
+      !matches!(
+        dep.dependency_type(),
+        DependencyType::ProvideSharedModule | DependencyType::ProvideModuleForShared
+      )
+    })
+    .map(|dep| *dep.id())
+    .collect();
   self
     .collect_providers(
       &data.request,
       effective_layer.map(String::as_str),
       create_data.resource_resolve_data(),
+      &dependency_ids,
       |diagnostic| data.diagnostics.push(diagnostic),
     )
     .await;
