@@ -84,7 +84,6 @@ hook bridge, and lifecycle relationships between these crates and `@rspack/core`
 
 - **`rspack_plugin_css`**: CSS plugin for processing CSS modules and styles
 - **`rspack_plugin_extract_css`**: CSS extraction plugin for extracting CSS to separate files
-- **`rspack_plugin_css_chunking`**: CSS code splitting plugin
 - **`rspack_plugin_lightning_css_minimizer`**: Lightning CSS minifier plugin
 
 #### Optimization plugins

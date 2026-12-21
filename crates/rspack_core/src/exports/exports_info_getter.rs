@@ -165,7 +165,7 @@ impl ExportsInfoData {
 
     self
       .exports()
-      .values()
+      .values_unordered()
       .any(|export_info| export_info.is_used(runtime))
   }
 

@@ -496,7 +496,7 @@ async fn chunk_hash(
 }
 
 #[plugin_hook(CompilationContentHash for JsPlugin)]
-async fn content_hash(
+fn content_hash(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,

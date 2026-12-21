@@ -46,11 +46,14 @@ export default function uploadBinarySize({ sha, token }) {
       '--single-branch',
       '--depth',
       '1',
+      '--filter=blob:none',
+      '--sparse',
       remote,
       DATA_DIR,
     ],
     { stdio: 'inherit' },
   );
+  git('sparse-checkout', 'set', relativePath);
   git('config', 'user.name', 'github-actions[bot]');
   git(
     'config',

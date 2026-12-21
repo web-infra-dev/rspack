@@ -1078,8 +1078,7 @@ export default {
 
 Controls whether a given loader should run in worker threads for parallel execution. Loaders marked with `parallel` are scheduled across multiple threads, reducing pressure on the main thread and improving overall build performance.
 
-- When set to `true`, the loader runs in a worker. Rspack defaults to `Math.max(os.availableParallelism() - 1, 1)` worker threads (or uses [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) or the `RSPACK_LOADER_WORKER_THREADS` environment variable if configured).
-- When set to `{ maxWorkers }` (deprecated), Rspack emits a deprecation warning and applies `maxWorkers` to the shared worker pool. Use `parallel: true` and configure [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) instead (`RSPACK_LOADER_WORKER_THREADS` also remains supported as an environment variable fallback).
+- When set to `true`, the loader runs in a worker.
 - When set to `false` or omitted, the loader runs on the main thread.
 
 For usage examples and limitations, see [Parallel loader](/guide/features/loader#parallel-loader).
@@ -1088,14 +1087,12 @@ For usage examples and limitations, see [Parallel loader](/guide/features/loader
 
 <ApiMeta stability={Stability.Deprecated} />
 
-> Deprecated: Use `parallel: true` and configure [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) instead. The `RSPACK_LOADER_WORKER_THREADS` environment variable also remains supported as a fallback.
+> Deprecated: Use `parallel: true` and configure [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) instead.
 
 - **Type:** `number`
 - **Default:** `Math.max(os.availableParallelism() - 1, 1)`
 
 Limits the maximum number of worker threads used by the shared JavaScript worker pool when `parallel` is configured as an object. Use a positive integer.
-
-The JavaScript worker pool is shared across compilers, so configuring `maxWorkers` sets the global worker pool count. Prefer configuring [`rspack.setGlobalOptions({ workerPool: { maxWorkers } })`](/api/javascript-api/#rspacksetglobaloptions) with `parallel: true`.
 
 ```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';

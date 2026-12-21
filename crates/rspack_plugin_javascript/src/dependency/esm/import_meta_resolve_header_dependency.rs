@@ -48,7 +48,6 @@ impl DependencyCodeGeneration for ImportMetaResolveHeaderDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ImportMetaResolveHeaderDependencyTemplate;
 

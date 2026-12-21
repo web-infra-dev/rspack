@@ -11,7 +11,7 @@ use super::{
 use crate::{
   TimeInfoEntries, TimeInfoEntry,
   paths::{LogicalPath, normalize_dir_path, os_dir_path},
-  time::{FileTime, ReportedBaseline, disk_mtime, metadata_mtime, mtime_safe_time},
+  time::{FileTime, ReportedBaseline, disk_mtime, fs_accuracy, metadata_mtime, mtime_safe_time},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,11 +54,13 @@ fn is_known_subdir_entry(dw: &DirNode, path: &InternedPath) -> bool {
 fn compute_dfs_safe_times(
   dirs: &SlotMap<DirId, DirNode>,
   subs: &SlotMap<SubId, Subscription>,
+  accuracy: u64,
 ) -> SecondaryMap<DirId, u64> {
   fn visit(
     dir_id: DirId,
     dirs: &SlotMap<DirId, DirNode>,
     subs: &SlotMap<SubId, Subscription>,
+    accuracy: u64,
     memo: &mut SecondaryMap<DirId, u64>,
     visiting: &mut FxHashSet<DirId>,
   ) -> u64 {
@@ -69,7 +71,7 @@ fn compute_dfs_safe_times(
       return 0;
     }
     let dw = &dirs[dir_id];
-    let mut safe = dw.local_safe_time();
+    let mut safe = dw.local_safe_time_with(accuracy);
     if dw.nested_watching {
       for child in dw.directories.values() {
         if let ChildDirState::Nested { sub, .. } = child
@@ -77,7 +79,7 @@ fn compute_dfs_safe_times(
           && sub_rec.is_active()
           && dirs.contains_key(sub_rec.dir)
         {
-          safe = safe.max(visit(sub_rec.dir, dirs, subs, memo, visiting));
+          safe = safe.max(visit(sub_rec.dir, dirs, subs, accuracy, memo, visiting));
         }
       }
     }
@@ -89,13 +91,14 @@ fn compute_dfs_safe_times(
   let mut memo = SecondaryMap::new();
   let mut visiting = FxHashSet::default();
   for dir_id in dirs.keys() {
-    visit(dir_id, dirs, subs, &mut memo, &mut visiting);
+    visit(dir_id, dirs, subs, accuracy, &mut memo, &mut visiting);
   }
   memo
 }
 
 pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
-  let safe_times = compute_dfs_safe_times(&engine.dirs, &engine.subs);
+  let accuracy = fs_accuracy();
+  let safe_times = compute_dfs_safe_times(&engine.dirs, &engine.subs, accuracy);
 
   let mut file_timestamps = TimeInfoEntries::with_capacity(engine.dirs.len() * 4);
   let mut dir_summaries = Vec::new();
@@ -120,7 +123,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
         {
           file_timestamps.push((
             entry_path.as_str().to_owned(),
-            ft.narrowed().to_time_info_entry(),
+            ft.to_time_info_entry_with(accuracy),
           ));
         }
       }
@@ -130,7 +133,10 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
     let mut exported = InternedPathSet::default();
     for (path, rec) in &dw.files {
       if let Some(ft) = rec.time {
-        file_timestamps.push((path.as_str().to_owned(), ft.narrowed().to_time_info_entry()));
+        file_timestamps.push((
+          path.as_str().to_owned(),
+          ft.to_time_info_entry_with(accuracy),
+        ));
         exported.insert(path.clone());
       }
     }
@@ -161,7 +167,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
       let safe_time = safe_times
         .get(dir_id)
         .copied()
-        .unwrap_or_else(|| dw.local_safe_time());
+        .unwrap_or_else(|| dw.local_safe_time_with(accuracy));
       dir_summaries.push(DirTimeSummary {
         logical_dirs,
         exists: dw.exists,
@@ -200,7 +206,6 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
           }
           SubConsumer::ParentGuard { .. }
           | SubConsumer::ExternalDir { .. }
-          | SubConsumer::MissingDir { .. }
           | SubConsumer::NestedChild { .. } => {}
         }
       }

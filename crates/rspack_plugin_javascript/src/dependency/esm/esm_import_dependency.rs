@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 use itertools::Itertools;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
@@ -75,6 +75,7 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
   module_dependency: &T,
   source_order: i32,
   phase: ImportPhase,
+  import_var: Option<&str>,
   code_generatable_context: &mut TemplateContext,
 ) {
   let TemplateContext {
@@ -145,13 +146,16 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     RuntimeCondition::Boolean(true)
   };
 
-  let import_var = compilation.get_import_var(
-    module.identifier(),
-    target_module,
-    module_dependency.user_request(),
-    phase,
-    *runtime,
-  );
+  let import_var = match import_var {
+    Some(name) => Cow::Borrowed(name),
+    None => Cow::Owned(compilation.get_import_var(
+      module.identifier(),
+      target_module,
+      module_dependency.user_request(),
+      phase,
+      *runtime,
+    )),
+  };
   let (import_content, default_interop) = runtime_template.import_statement(
     *module,
     compilation,
@@ -183,7 +187,7 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
         merge_runtime_condition_non_false(&binding.runtime_condition, &runtime_condition, *runtime);
     } else {
       bindings.push(EmittedImport {
-        import_var: import_var.clone(),
+        import_var: import_var.to_string(),
         phase: if phase.is_defer() && target.build_meta().has_top_level_await() {
           ImportPhase::Evaluation
         } else {
@@ -204,12 +208,12 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     runtime_condition.clone(),
   )));
   if is_async_module {
-    init_fragments.push(AwaitDependenciesInitFragment::new_single(import_var.clone()).boxed());
+    init_fragments.push(AwaitDependenciesInitFragment::new_single(import_var.to_string()).boxed());
   }
   if default_interop {
     init_fragments.push(
       DefaultInteropInitFragment::new(
-        import_var,
+        import_var.into_owned(),
         if is_async_module {
           InitFragmentStage::StageAsyncESMImports
         } else {
@@ -656,7 +660,6 @@ impl DependencyCodeGeneration for ESMImportSideEffectDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMImportSideEffectDependencyTemplate;
 
@@ -705,6 +708,12 @@ impl DependencyTemplate for ESMImportSideEffectDependencyTemplate {
     {
       return;
     }
-    esm_import_dependency_apply(dep, dep.source_order, dep.phase, code_generatable_context);
+    esm_import_dependency_apply(
+      dep,
+      dep.source_order,
+      dep.phase,
+      None,
+      code_generatable_context,
+    );
   }
 }

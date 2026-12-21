@@ -15,7 +15,7 @@ use crate::runtime_module::{
 pub struct ChunkPrefetchPreloadPlugin;
 
 #[plugin_hook(CompilationAdditionalChunkRuntimeRequirements for ChunkPrefetchPreloadPlugin)]
-async fn additional_chunk_runtime_requirements(
+fn additional_chunk_runtime_requirements(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,

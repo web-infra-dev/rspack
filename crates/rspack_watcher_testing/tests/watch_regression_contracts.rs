@@ -176,6 +176,7 @@ async fn drain_event_queue(watched_dir: &Path, recorder: &Recorder) {
 #[cfg(unix)]
 #[tokio::test]
 async fn moving_intermediate_directory_and_unwatching_nested_context_clears_descendants() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
 
   for linked in [false, true] {
@@ -288,6 +289,7 @@ async fn moving_intermediate_directory_and_unwatching_nested_context_clears_desc
 /// context must invoke the `ignored` predicate 0 times.
 #[tokio::test]
 async fn unwatching_missing_paths_under_context_invokes_ignored_zero_times() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
     .path()
@@ -390,6 +392,7 @@ async fn unwatching_missing_paths_under_context_invokes_ignored_zero_times() {
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn unwatching_file_while_retaining_missing_in_symlinked_package_keeps_timestamp() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let old_mtime = UNIX_EPOCH + Duration::from_millis(1_600_000_000_125);
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
@@ -465,6 +468,7 @@ async fn unwatching_file_while_retaining_missing_in_symlinked_package_keeps_time
 /// not leave the snapshot stuck on the pre-save mtime.
 #[tokio::test]
 async fn saving_nested_context_file_during_initial_scan_ignored_records_new_mtime() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let new_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
   let new_mtime_ms = 1_700_000_000_000;
@@ -564,6 +568,7 @@ async fn saving_nested_context_file_during_initial_scan_ignored_records_new_mtim
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn absent_explicit_context_appearing_as_directory_symlink_recovers_entries() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
@@ -646,6 +651,7 @@ async fn absent_explicit_context_appearing_as_directory_symlink_recovers_entries
 
 #[tokio::test]
 async fn collect_time_info_entries_derives_a_context_safe_time_from_its_files() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let tmp = tempfile::tempdir().expect("create context");
   let ctx = tmp
     .path()
@@ -686,6 +692,7 @@ async fn collect_time_info_entries_derives_a_context_safe_time_from_its_files() 
 
 #[tokio::test]
 async fn unwatching_directory_while_keeping_sibling_file_detects_pre_register_changes() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let aged = SystemTime::now() - Duration::from_secs(60);
   let aged_ms = system_time_to_millis(aged);
 

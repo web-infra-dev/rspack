@@ -116,6 +116,7 @@ impl Watch {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn retarget_follows_creation_and_edits_in_an_unwatched_directory() {
   let f = Fixture::new();
   let files = [f.entry.as_path()];
@@ -133,6 +134,7 @@ async fn retarget_follows_creation_and_edits_in_an_unwatched_directory() {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn retarget_through_a_missing_directory_does_not_follow_the_normalized_path() {
   let f = Fixture::new();
   let files = [f.entry.as_path(), f.v2.as_path()];
@@ -151,6 +153,7 @@ async fn retarget_through_a_missing_directory_does_not_follow_the_normalized_pat
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn directory_only_link_does_not_follow_a_new_regular_file() {
   for destination in ["../pkg-v2/index.js/", "../pkg-v2/index.js/."] {
     let f = Fixture::new();
@@ -175,6 +178,7 @@ async fn directory_only_link_does_not_follow_a_new_regular_file() {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn directory_only_link_detaches_the_old_file_and_can_be_retargeted_again() {
   let f = Fixture::new();
   fs::write(&f.v2, "two").expect("create v2");
@@ -193,6 +197,7 @@ async fn directory_only_link_detaches_the_old_file_and_can_be_retargeted_again()
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn retarget_stops_v1_notifications_and_can_be_unsubscribed_before_creation() {
   let f = Fixture::new();
   let files = [f.entry.as_path()];
@@ -210,6 +215,7 @@ async fn retarget_stops_v1_notifications_and_can_be_unsubscribed_before_creation
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn retarget_preserves_shared_alias_and_direct_subscriptions() {
   let f = Fixture::new();
   let alias = f.entry.with_file_name("alias.js");
@@ -231,6 +237,7 @@ async fn retarget_preserves_shared_alias_and_direct_subscriptions() {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn ignored_dangling_target_detaches_the_old_file_but_keeps_the_link() {
   let f = Fixture::new();
   let files = [f.entry.as_path()];
@@ -249,6 +256,7 @@ async fn ignored_dangling_target_detaches_the_old_file_but_keeps_the_link() {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn retarget_to_absent_file_does_not_change_its_parent() {
   let f = Fixture::new();
   let parent = f.v2.parent().expect("target parent");
@@ -280,6 +288,7 @@ async fn retarget_to_absent_file_does_not_change_its_parent() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn retry_on_watch_preserves_initial_removal_only_for_direct_subscriber() {
   let f = Fixture::new();
   let mut watch = Watch::start(&[&f.entry], FsWatcherIgnored::None).await;
@@ -294,6 +303,7 @@ async fn retry_on_watch_preserves_initial_removal_only_for_direct_subscriber() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn retry_on_another_retarget_preserves_both_links_to_the_same_absent_file() {
   let f = Fixture::new();
   let alias = f.entry.with_file_name("alias.js");

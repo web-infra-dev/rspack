@@ -251,7 +251,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
   ) -> Option<bool> {
     let ast = parser.ast.ast;
     let statement_span = statement.span(ast);
-    let star_exports = if let Some(export_name) = export_name {
+    let star_export_index = if let Some(export_name) = export_name {
       if !parser
         .build_info
         .esm_named_exports
@@ -269,7 +269,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       }
       None
     } else {
-      Some(parser.build_info.all_star_exports.clone())
+      Some(parser.build_info.all_star_exports.len())
     };
     let attributes = get_import_attributes(ast, statement.attributes(ast));
     let resource_identifier = create_resource_identifier_for_esm_dependency(
@@ -282,7 +282,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       parser.last_esm_import_order,
       local_id.map_or_default(|id| vec![id.clone()]),
       export_name.cloned(),
-      star_exports,
+      star_export_index,
       statement_span.into(),
       ESMExportImportedSpecifierDependency::create_export_presence_mode(parser.javascript_options),
       ImportPhase::Evaluation,

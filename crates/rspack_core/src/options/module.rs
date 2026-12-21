@@ -9,7 +9,7 @@ use async_recursion::async_recursion;
 use bitflags::bitflags;
 use derive_more::Debug;
 use futures::future::BoxFuture;
-use rspack_cacheable::{cacheable, with::Unsupported};
+use rspack_cacheable::cacheable;
 use rspack_error::Result;
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHash, RspackHasher};
 use rspack_macros::MergeFrom;
@@ -51,7 +51,6 @@ impl ParserOptionsMap {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub enum ParserOptions {
   Asset(AssetParserOptions),
@@ -95,7 +94,6 @@ impl ParserOptions {
   get_variant!(get_json, Json, JsonParserOptions);
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, MergeFrom)]
 pub enum DynamicImportMode {
   Lazy,
@@ -152,7 +150,7 @@ impl RspackHash for DynamicImportFetchPriority {
 }
 
 impl DynamicImportFetchPriority {
-  fn as_str(&self) -> &'static str {
+  pub(crate) fn as_str(&self) -> &'static str {
     match self {
       DynamicImportFetchPriority::Low => "low",
       DynamicImportFetchPriority::High => "high",
@@ -181,7 +179,6 @@ impl From<&str> for JavascriptParserUrl {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, MergeFrom)]
 pub enum JavascriptParserOrder {
   Disable,
@@ -213,7 +210,6 @@ impl From<&str> for JavascriptParserOrder {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, MergeFrom, PartialEq, Eq)]
 pub enum JavascriptParserCommonjsExportsOption {
   Enable,
@@ -227,7 +223,6 @@ impl From<bool> for JavascriptParserCommonjsExportsOption {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub struct JavascriptParserCommonjsOptions {
   pub exports: JavascriptParserCommonjsExportsOption,
@@ -283,7 +278,6 @@ impl From<&str> for TypeReexportPresenceMode {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, MergeFrom)]
 pub enum OverrideStrict {
   Strict,
@@ -300,7 +294,6 @@ impl From<&str> for OverrideStrict {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub enum ImportMeta {
   PreserveUnknown,
@@ -343,7 +336,6 @@ impl RspackHash for JavascriptParserWorkerUrl {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Hash)]
 pub struct ImportMetaKnownProperties(u32);
 
@@ -420,7 +412,6 @@ impl MergeFrom for ImportMetaKnownProperties {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom, Default)]
 pub struct JavascriptParserWorkerOptions {
   pub alias: Option<Vec<String>>,
@@ -436,7 +427,6 @@ impl JavascriptParserWorkerOptions {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct ImportMetaOptions {
   enabled_known_properties: ImportMetaKnownProperties,
@@ -498,7 +488,6 @@ impl ImportMeta {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom, Default)]
 pub struct JavascriptParserOptions {
   pub dynamic_import_mode: Option<DynamicImportMode>,
@@ -554,7 +543,6 @@ impl JavascriptParserOptions {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub enum JavascriptParserCreateRequire {
   Disabled,
@@ -567,7 +555,6 @@ impl MergeFrom for JavascriptParserCreateRequire {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub struct AssetParserOptions {
   pub data_url_condition: Option<AssetParserDataUrl>,
@@ -598,10 +585,9 @@ pub struct CssParserImportContext {
 pub type CssParserImportFn =
   Arc<dyn Fn(CssParserImportContext) -> BoxFuture<'static, Result<bool>> + Sync + Send>;
 
-#[cacheable]
 pub enum CssParserImport {
   Bool(bool),
-  Func(#[cacheable(with=Unsupported)] CssParserImportFn),
+  Func(CssParserImportFn),
 }
 
 impl Default for CssParserImport {
@@ -634,7 +620,6 @@ impl MergeFrom for CssParserImport {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub struct CssParserOptions {
   pub export_type: Option<CssExportType>,
@@ -656,7 +641,6 @@ impl Default for CssParserOptions {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub struct CssModuleParserOptions {
   pub export_type: Option<CssExportType>,
@@ -690,7 +674,6 @@ impl Default for CssModuleParserOptions {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub struct CssAutoOrModuleParserOptions {
   pub export_type: Option<CssExportType>,
@@ -807,9 +790,8 @@ impl From<String> for CssExportType {
 
 pub type JsonParseFn = Arc<dyn Fn(String) -> BoxFuture<'static, Result<String>> + Sync + Send>;
 
-#[cacheable]
 pub enum ParseOption {
-  Func(#[cacheable(with=Unsupported)] JsonParseFn),
+  Func(JsonParseFn),
   None,
 }
 
@@ -837,7 +819,6 @@ impl MergeFrom for ParseOption {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub struct JsonParserOptions {
   pub exports_depth: Option<u32>,
@@ -873,7 +854,6 @@ impl GeneratorOptionsMap {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub enum GeneratorOptions {
   Asset(AssetGeneratorOptions),
@@ -944,7 +924,6 @@ impl GeneratorOptions {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub struct AssetInlineGeneratorOptions {
   pub data_url: Option<AssetGeneratorDataUrl>,
@@ -996,7 +975,6 @@ impl Default for AssetGeneratorImportMode {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default, MergeFrom)]
 pub struct AssetResourceGeneratorOptions {
   pub emit: Option<bool>,
@@ -1020,7 +998,6 @@ impl From<AssetGeneratorOptions> for AssetResourceGeneratorOptions {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default, MergeFrom)]
 pub struct AssetGeneratorOptions {
   pub emit: Option<bool>,
@@ -1042,10 +1019,9 @@ pub type AssetGeneratorDataUrlFn = Arc<
   dyn Fn(Vec<u8>, AssetGeneratorDataUrlFnCtx) -> BoxFuture<'static, Result<String>> + Sync + Send,
 >;
 
-#[cacheable]
 pub enum AssetGeneratorDataUrl {
   Options(AssetGeneratorDataUrlOptions),
-  Func(#[cacheable(with=Unsupported)] AssetGeneratorDataUrlFn),
+  Func(AssetGeneratorDataUrlFn),
 }
 
 impl fmt::Debug for AssetGeneratorDataUrl {
@@ -1072,7 +1048,6 @@ impl MergeFrom for AssetGeneratorDataUrl {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub struct AssetGeneratorDataUrlOptions {
   pub encoding: Option<DataUrlEncoding>,
@@ -1094,7 +1069,6 @@ impl RspackHash for AssetGeneratorDataUrlOptions {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub enum DataUrlEncoding {
   None,
@@ -1132,7 +1106,6 @@ impl From<String> for DataUrlEncoding {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub struct CssGeneratorOptions {
   pub exports_only: Option<bool>,
@@ -1140,7 +1113,6 @@ pub struct CssGeneratorOptions {
   pub es_module: Option<bool>,
 }
 
-#[cacheable]
 #[derive(Default, Debug, Clone, MergeFrom)]
 pub struct CssModuleGeneratorOptions {
   pub exports_convention: Option<CssExportsConvention>,
@@ -1180,13 +1152,11 @@ impl From<&CssGeneratorOptions> for CssModuleGeneratorOptions {
   }
 }
 
-#[cacheable]
 #[derive(Default, Debug, Clone, MergeFrom)]
 pub struct JsonGeneratorOptions {
   pub json_parse: Option<bool>,
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub struct LocalIdentName {
   pub template: Filename,

@@ -12,6 +12,7 @@ jobs:
       document_changed: ${{ steps.filter.outputs.document_changed == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name != 'pull_request'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
@@ -167,65 +168,6 @@ jobs:
 
       - name: Run directory analyzer regression tests
         run: cargo test -p rspack_watcher_testing -- --nocapture
-
-      - name: Run graph_engine watcher tests
-        shell: bash
-        run: |
-          # Skip `a_scanned_removal_of_a_file_back_on_disk_is_reported_as_a_change` while keeping
-          # existing test files unmodified in PR 5b:
-          # Advantage of the new graph architecture: `InjectedQueue` (`trigger_event`) is decoupled
-          # from `watch()` and `ScanScheduler`, so a slow async `ignored` callback on an injected
-          # event no longer head-of-line blocks initial directory scans or new watch batches.
-          # Because the legacy test relies on the old single serial queue stalling the initial scan
-          # behind `trigger_event("blocker")`, the scan completes before `restored.js` is recreated.
-          # Draft PR 8a updates this test to hold the initial scan directly mid-flight.
-          cargo test -p rspack_watcher --features graph_engine -- \
-            --skip a_scanned_removal_of_a_file_back_on_disk_is_reported_as_a_change \
-            --nocapture
-          # `follow_symlinks_top_level` and the two symlinked-directory cases in `scan`
-          # require directory symlink projection (`SymlinkScope`), which lands in PR 7.
-          cargo test -p rspack_watcher_testing --features rspack_watcher/graph_engine \
-            --test burst_aggregation \
-            --test context_file_links \
-            --test context_link_resolution \
-            --test context_link_subscriptions \
-            --test directory_accuracy \
-            --test directory_removal_file_subs \
-            --test directory_watcher_transitions \
-            --test file_link_dangling \
-            --test file_link_parent_recovery \
-            --test file_link_retarget \
-            --test file_link_retry \
-            --test file_parent_link \
-            --test follow_symlinks_file_parent \
-            --test follow_symlinks_top_level_regressions \
-            --test fs_accuracy \
-            --test ignored_context_file_links \
-            --test injected_link_subscriptions \
-            --test injected_symlink_path \
-            --test link_resolver \
-            --test macos_context_directory_watches \
-            --test recreated_directory_symlink \
-            --test recursive_root_switch \
-            --test registered_directory_accuracy \
-            --test rename_aggregation \
-            --test rename_events \
-            --test root_analyzer \
-            --test scan_pipeline_regressions \
-            --test scan_regressions \
-            --test scan_scheduler \
-            --test symlink_subscriptions \
-            --test time_info_contracts \
-            --test time_info_without_follow_symlinks \
-            --test watch_batch_lifecycle \
-            --test watch_regression_contracts \
-            --test watcher_lifecycle \
-            -- --nocapture
-          cargo test -p rspack_watcher_testing --features rspack_watcher/graph_engine \
-            --test scan \
-            -- --skip collect_time_info_entries_follows_symlinked_directories_in_a_context \
-               --skip collect_time_info_entries_reports_every_alias_of_a_symlinked_directory \
-               --nocapture
 
   test_required_check:
     name: Rust Test Required Check

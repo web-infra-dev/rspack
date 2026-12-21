@@ -52,7 +52,6 @@ impl DependencyCodeGeneration for AMDExportsDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct AMDExportsDependencyTemplate;
 

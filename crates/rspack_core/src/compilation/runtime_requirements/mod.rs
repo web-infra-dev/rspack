@@ -309,7 +309,6 @@ async fn process_chunks_runtime_requirements_impl(
         &mut set,
         &mut additional_runtime_modules,
       )
-      .await
       .map_err(|e| {
         e.wrap_err("caused by plugins in Compilation.hooks.additionalChunkRuntimeRequirements")
       })?;

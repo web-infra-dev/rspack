@@ -744,11 +744,10 @@ fn set_export_target(
     changed |= if hidden {
       export_info.unset_target(&dep_id)
     } else {
-      let fallback = rspack_core::Nullable::Value(vec![name.clone()]);
-      let export_name = if let Some(from) = from_export {
-        Some(from)
-      } else {
-        Some(&fallback)
+      let export_name = match from_export {
+        Some(Nullable::Null) => None,
+        Some(Nullable::Value(path)) => Some(path.as_slice()),
+        None => Some(std::slice::from_ref(name)),
       };
       export_info.set_target(
         Some(dep_id),
