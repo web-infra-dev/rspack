@@ -618,11 +618,17 @@ fn can_optimize_connection(
     if !module_graph.can_update_module(&dependency_id, &target.module) {
       return false;
     }
-    if target.export.is_some()
-      || namespace_property.is_some_and(|name| name == "default")
-      || module_graph
-        .module_by_identifier(&target.module)
-        .is_some_and(|module| module.build_meta().exports_type() == BuildMetaExportsType::Namespace)
+    if target.export.is_some() {
+      return true;
+    }
+    let Some(module) = module_graph.module_by_identifier(&target.module) else {
+      return false;
+    };
+    // JSON shares its default across importers. A flagged CommonJS module
+    // can expose either module.exports or module.exports.default.
+    if module.build_meta().exports_type() == BuildMetaExportsType::Namespace
+      || (module.build_meta().exports_type() == BuildMetaExportsType::Default
+        && namespace_property.is_some_and(|name| name == "default"))
     {
       return true;
     }
@@ -702,8 +708,7 @@ fn can_optimize_connection(
       return None;
     };
 
-    // The default value is shared, but even a deep access like ns.key.x
-    // requires that the re-exported namespace actually exposes key.
+    // Even a deep access like ns.key.x depends on the original namespace.
     if !can_redirect(&target, ids.get(1)) {
       return None;
     }

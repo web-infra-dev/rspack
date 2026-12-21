@@ -1,7 +1,8 @@
 import value, { a, b as renamed } from "./dep";
 import * as ns from "./dep";
 import { inner, json, read, reexportedJson } from "./barrel";
-import { json as strictJson, write } from "./strict-json.mjs";
+import * as strict from "./strict.mjs";
+import { flagged, json as strictJson, write } from "./strict.mjs";
 import data from "./data.json";
 
 it("should reject writes to imports without changing live bindings", () => {
@@ -53,6 +54,24 @@ it("should preserve read-only namespace properties through re-exports", () => {
 	expect(() => (inner.missing = 2)).toThrow(TypeError);
 	expect(delete inner.missing).toBe(true);
 	expect(ns.a).toBe(1);
+});
+
+it("should coerce a dynamic namespace key on read and again on write", () => {
+	const order = [];
+	const key = {
+		toString() {
+			order.push("key");
+			return "missing";
+		}
+	};
+	expect(() => (strict[key] ??= order.push("rhs"))).toThrow(TypeError);
+	expect(order).toEqual(["key", "rhs", "key"]);
+});
+
+it("should preserve the default of a CommonJS namespace re-exported by strict ESM", () => {
+	const copy = flagged;
+	expect(flagged.default).toBe(copy.default);
+	expect(flagged.default.default).toBe("inner");
 });
 
 it("should keep exported objects writable and tree-shake unused keys", () => {

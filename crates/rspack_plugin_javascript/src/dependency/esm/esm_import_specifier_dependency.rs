@@ -49,11 +49,21 @@ pub(crate) enum LogicalAssignment {
 
 #[cacheable]
 #[derive(Debug)]
+pub(crate) struct ComputedWrite {
+  pub member: DependencyRange,
+  pub key: DependencyRange,
+  #[cacheable(with=AsOption<AsPreset>)]
+  pub name: Option<Atom>,
+}
+
+#[cacheable]
+#[derive(Debug)]
 pub(crate) enum ImportAccess {
   Read,
   // Usage only. Keep the namespace and the original `[key]` in generated code.
   Computed(#[cacheable(with=AsPreset)] Atom),
   MemberWrite,
+  ComputedWrite(Box<ComputedWrite>),
   BindingWrite {
     inferred_class: Option<DependencyRange>,
   },
@@ -223,10 +233,11 @@ impl ESMImportSpecifierDependency {
     mg: &'a ModuleGraph,
     exports: &ExportsInfoArtifact,
   ) -> Option<&'a ModuleGraphConnection> {
-    if !self.is_member_write() {
-      return None;
-    }
-    let (_, receiver) = ids.split_last()?;
+    let receiver = match self.access {
+      ImportAccess::MemberWrite => ids.split_last()?.1,
+      ImportAccess::ComputedWrite(_) => ids,
+      _ => return None,
+    };
     let connection = mg.connection_by_dependency_id(&self.id)?;
     let Some((name, prefix)) = receiver.split_last() else {
       return Some(connection);
@@ -407,7 +418,12 @@ impl Dependency for ESMImportSpecifierDependency {
     let mut ids = self.get_ids(module_graph);
     // namespace import
     if ids.is_empty() {
-      if let ImportAccess::Computed(name) = &self.access
+      let computed = match &self.access {
+        ImportAccess::Computed(name) => Some(name),
+        ImportAccess::ComputedWrite(write) => write.name.as_ref(),
+        _ => None,
+      };
+      if let Some(name) = computed
         && let Some(this_free) = self.computed_export_this_free(
           name,
           module_graph,
@@ -829,10 +845,12 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
       );
     }
 
-    let namespace = dep
-      .namespace_write_target(ids, module_graph, &compilation.exports_info_artifact)
+    let namespace =
+      dep.namespace_write_target(ids, module_graph, &compilation.exports_info_artifact);
+    let property = namespace
+      .filter(|_| dep.is_member_write())
       .zip(ids.split_last());
-    let code_ids = namespace.map_or(ids, |(_, (_, receiver))| receiver);
+    let code_ids = property.map_or(ids, |(_, (_, receiver))| receiver);
     let prefix = if dep.asi_safe || dep.shorthand {
       ""
     } else {
@@ -920,7 +938,23 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
           )
         }
       }
-      ImportAccess::MemberWrite if let Some((target, (name, _))) = namespace => {
+      ImportAccess::ComputedWrite(write) if namespace.is_some() => {
+        // Evaluate the key expression once. PutValue coerces the key after the
+        // RHS, even if GetValue already coerced it for a compound assignment.
+        // `in` performs ToPropertyKey without reading or mutating the namespace.
+        source.replace(
+          write.member.start,
+          write.key.start,
+          format!(
+            "{prefix}({{ ns: {export_expr}, get value() {{ return this.ns[this.key]; }}, \
+             set value(_) {{ this.key in {{}}; {THROW_READ_ONLY} }}, key: ("
+          ),
+          None,
+        );
+        source.replace_static(write.key.end, write.member.end, ") }).value", None);
+        return;
+      }
+      ImportAccess::MemberWrite if let Some((target, (name, _))) = property => {
         let exports = &compilation.exports_info_artifact;
         let info = exports.get_exports_info_data(target.module_identifier());
         // JSON only exposes default when the module creating the namespace

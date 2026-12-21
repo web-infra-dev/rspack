@@ -21,8 +21,8 @@ use super::{
 use crate::{
   Atom,
   dependency::{
-    ESMImportSideEffectDependency, ESMImportSpecifierDependency, ImportAccess, LogicalAssignment,
-    create_resource_identifier_for_esm_dependency,
+    ComputedWrite, ESMImportSideEffectDependency, ESMImportSpecifierDependency, ImportAccess,
+    LogicalAssignment, create_resource_identifier_for_esm_dependency,
   },
   utils::{
     eval::{BasicEvaluatedExpression, DependencyData},
@@ -39,6 +39,34 @@ use crate::{
 pub struct ESMImportDependencyParserPlugin;
 
 pub const ESM_SPECIFIER_TAG: &str = "_identifier__esm_specifier_tag__";
+
+fn track_member_write(
+  parser: &JavascriptParser,
+  span: Span,
+  dep: &mut ESMImportSpecifierDependency,
+) {
+  let Some((target, delete)) = parser.member_write_target else {
+    return;
+  };
+  let ast = parser.ast.ast;
+  if target.span(ast) == span {
+    dep.access = ImportAccess::MemberWrite;
+  } else if !delete
+    && target.computed(ast)
+    && target.object(ast).span(ast) == span
+    && let PropertyKeyData::Expr(key) = ast.property_key_data(target.property(ast))
+  {
+    // With a dynamic key the parser visits the receiver and key separately.
+    dep.access = ImportAccess::ComputedWrite(Box::new(ComputedWrite {
+      member: target.span(ast).into(),
+      key: key.span(ast).into(),
+      name: match &dep.access {
+        ImportAccess::Computed(name) => Some(name.clone()),
+        _ => None,
+      },
+    }));
+  }
+}
 
 // The dependency boxes these IDs. SmallVec::into_vec gives short inline
 // paths spare capacity that would immediately be shrunk again.
@@ -434,6 +462,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       dep.access = ImportAccess::Computed(Atom::from(name));
       dep.namespace_object_as_context = is_call;
     }
+    track_member_write(parser, span, &mut dep);
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
     parser.add_dependency(BoxDependency::new(dep));
@@ -585,12 +614,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.resource_identifier,
       parser.to_dependency_location(range),
     );
-    if let Some(target) = parser.member_write_target
-      && member_expr.ecma() == Some(target)
-      && !members.is_empty()
-      && members.len() == non_optional_members.len()
-    {
-      dep.access = ImportAccess::MemberWrite;
+    if !members.is_empty() && members.len() == non_optional_members.len() {
+      track_member_write(parser, span, &mut dep);
     }
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();

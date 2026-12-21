@@ -520,8 +520,8 @@ pub struct JavascriptParser<'parser> {
   pub(crate) assignment: Option<AssignmentExpression>,
   pub(crate) assignment_default: Option<AssignmentPattern>,
   pub(crate) in_tagged_template_tag: bool,
-  /// Only the target itself needs a property reference. Its object and key are reads.
-  pub(crate) member_write_target: Option<MemberExpression>,
+  /// The target and whether it is being deleted. Its object and key are reads.
+  pub(crate) member_write_target: Option<(MemberExpression, bool)>,
   /// The key and whether the object is the call receiver while walking `obj[key]`.
   pub(crate) computed_member: Option<(IdentifierReference, bool)>,
   pub(crate) namespace_keys: Option<FxHashMap<SymbolId, &'parser str>>,

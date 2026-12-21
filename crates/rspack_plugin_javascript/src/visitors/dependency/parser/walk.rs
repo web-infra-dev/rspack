@@ -21,7 +21,8 @@ use crate::{
   dependency::DependencyBranchGuard,
   parser_plugin::{
     CREATE_REQUIRE_EVALUATED_TAG, CREATE_REQUIRE_SPECIFIER_TAG, CREATED_REQUIRE_IDENTIFIER_TAG,
-    CreatedRequireTagData, JavascriptParserPlugin, is_create_require_namespace_member,
+    CreatedRequireTagData, ESM_SPECIFIER_TAG, JavascriptParserPlugin,
+    is_create_require_namespace_member,
   },
   utils::eval::{BasicEvaluatedExpression, DependencyData, eval_member_expression_with_info},
   visitors::{
@@ -705,22 +706,17 @@ impl JavascriptParser<'_> {
     let name = name.into();
     if let Some(variable_info) = self.get_variable_info(name) {
       let declared_scope = variable_info.declared_scope;
-      let should_clear_name = variable_info.name.is_some_and(|name| {
-        name == CREATED_REQUIRE_IDENTIFIER_TAG
-          || name == CREATE_REQUIRE_SPECIFIER_TAG
-          || name == CREATE_REQUIRE_EVALUATED_TAG
-      });
-      let mut should_clear = should_clear_name;
+      let mut should_clear = variable_info
+        .name
+        .is_some_and(|name| is_create_require_tag(name, true));
       let mut tag_info_id = variable_info.tag_info;
       while let Some(id) = tag_info_id {
         let tag_info = self.definitions_db.expect_get_tag_info(id);
-        if tag_info.tag == CREATED_REQUIRE_IDENTIFIER_TAG
-          || tag_info.tag == CREATE_REQUIRE_SPECIFIER_TAG
-          || tag_info.tag == CREATE_REQUIRE_EVALUATED_TAG
-        {
-          should_clear = true;
-          break;
+        // An assignment cannot replace an imported createRequire binding.
+        if tag_info.tag == ESM_SPECIFIER_TAG {
+          return;
         }
+        should_clear |= is_create_require_tag(tag_info.tag, true);
         tag_info_id = tag_info.next;
       }
       if should_clear {
@@ -926,7 +922,7 @@ impl JavascriptParser<'_> {
     if expr.operator(ast) == UnaryOperator::Delete
       && let Some(member) = argument.as_member_expression(ast)
     {
-      return self.walk_member_write_target(member);
+      return self.walk_member_write_target(member, true);
     }
     let drive = self.plugin_drive();
     if expr.operator(ast) == UnaryOperator::Typeof
@@ -1302,8 +1298,8 @@ impl JavascriptParser<'_> {
     }
   }
 
-  fn walk_member_write_target(&mut self, member: MemberExpression) {
-    let previous = self.member_write_target.replace(member);
+  fn walk_member_write_target(&mut self, member: MemberExpression, delete: bool) {
+    let previous = self.member_write_target.replace((member, delete));
     self.walk_member_expression(member);
     self.member_write_target = previous;
   }
@@ -2330,7 +2326,9 @@ impl JavascriptParser<'_> {
         self.walk_identifier(identifier);
         self.in_assignment_pattern = old;
       }
-      SimpleAssignmentTargetData::MemberExpression(member) => self.walk_member_write_target(member),
+      SimpleAssignmentTargetData::MemberExpression(member) => {
+        self.walk_member_write_target(member, false)
+      }
       SimpleAssignmentTargetData::TsAsExpression(expression) => {
         self.walk_expression(expression.expression(ast));
       }
