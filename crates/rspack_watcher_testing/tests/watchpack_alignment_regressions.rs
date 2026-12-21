@@ -132,7 +132,7 @@ async fn renamed_old_mtime_file_into_missing_during_initial_scan_emits_change_an
     let entered = Arc::clone(&entered_cb);
     let release = Arc::clone(&release_cb);
     Box::pin(async move {
-      if std::path::Path::new(&p).ends_with("gate") {
+      if Path::new(&p).ends_with("gate") {
         entered.notify_one();
         release.notified().await;
         return true;
@@ -216,7 +216,7 @@ async fn ignored_file_edit_does_not_mark_directory_outdated_on_attach() {
   set_aged(&dir);
 
   let ignored = FsWatcherIgnored::Function(Arc::new(|p: String| {
-    Box::pin(async move { std::path::Path::new(&p).ends_with("gate") })
+    Box::pin(async move { Path::new(&p).ends_with("gate") })
   }));
 
   let recorder = RecordingHandler::default();
