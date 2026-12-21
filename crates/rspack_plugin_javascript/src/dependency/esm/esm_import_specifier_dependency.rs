@@ -556,7 +556,13 @@ impl ESMImportSpecifierDependencyTemplate {
         code_generatable_context.runtime,
       );
       let this_free = dep.is_this_free_call(ids, code_generatable_context.compilation);
-      esm_import_dependency_apply(dep, dep.source_order, dep.phase, code_generatable_context);
+      esm_import_dependency_apply(
+        dep,
+        dep.source_order,
+        dep.phase,
+        Some(&import_var),
+        code_generatable_context,
+      );
       let TemplateContext {
         compilation,
         module,
