@@ -660,7 +660,6 @@ impl DependencyCodeGeneration for ESMImportSideEffectDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMImportSideEffectDependencyTemplate;
 

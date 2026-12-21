@@ -201,7 +201,7 @@ struct SourceMapTask {
   pub asset_filename: Arc<str>,
   pub source: BoxSource,
   pub source_map: SourceMap,
-  pub unresolved_source_map_path: Option<Utf8PathBuf>,
+  pub unresolved_source_map_path: Arc<Utf8PathBuf>,
   pub source_references: Vec<SourceReference>,
 }
 
@@ -236,15 +236,12 @@ impl SourceName {
 #[derive(Debug, Clone)]
 struct SourceNameWithBaseUrl {
   source_name: SourceName,
-  unresolved_source_map_path: Option<Utf8PathBuf>,
+  unresolved_source_map_path: Arc<Utf8PathBuf>,
 }
 
 impl SourceNameWithBaseUrl {
-  fn new(source_name: String, unresolved_source_map_path: Option<Utf8PathBuf>) -> Self {
-    let source_name = SourceName::new(
-      source_name,
-      unresolved_source_map_path.as_ref().map(|p| p.as_path()),
-    );
+  fn new(source_name: String, unresolved_source_map_path: Arc<Utf8PathBuf>) -> Self {
+    let source_name = SourceName::new(source_name, Some(unresolved_source_map_path.as_path()));
     Self {
       source_name,
       unresolved_source_map_path,
@@ -362,7 +359,7 @@ impl SourceMapDevToolPlugin {
     compilation: &Compilation,
     output_path: &Utf8Path,
     asset_filename: &str,
-  ) -> Result<Option<Utf8PathBuf>> {
+  ) -> Result<Arc<Utf8PathBuf>> {
     match self.source_map_filename.as_ref() {
       Some(template) => {
         let filename = match &self.file_context {
@@ -377,9 +374,9 @@ impl SourceMapDevToolPlugin {
         let data = PathData::default().filename(&filename);
         // The SourceMapDevToolPlugin 'filename' option is a plain string
         let filename = compilation.get_asset_path(template, data).await?;
-        Ok(Some(output_path.node_join(filename.as_str())))
+        Ok(Arc::new(output_path.node_join(filename.as_str())))
       }
-      None => Ok(Some(output_path.node_join(asset_filename))),
+      None => Ok(Arc::new(output_path.node_join(asset_filename))),
     }
   }
 
@@ -535,7 +532,7 @@ impl SourceMapDevToolPlugin {
                   template,
                   &compilation.options.output,
                   &namespace,
-                  unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+                  Some(unresolved_source_map_path.as_path()),
                 );
                 source_name_entries.push((
                   source_reference.clone(),
@@ -609,7 +606,7 @@ impl SourceMapDevToolPlugin {
                   f,
                   &compilation.options.output,
                   &plugin.namespace,
-                  unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+                  Some(unresolved_source_map_path.as_path()),
                 )
                 .await?;
                 source_name_entries.push((
@@ -708,7 +705,7 @@ impl SourceMapDevToolPlugin {
             s,
             output_options,
             self.namespace.as_str(),
-            unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+            Some(unresolved_source_map_path.as_path()),
           )
         }
         ModuleFilenameTemplate::Fn(f) => {
@@ -718,15 +715,13 @@ impl SourceMapDevToolPlugin {
             f,
             output_options,
             self.namespace.as_str(),
-            unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+            Some(unresolved_source_map_path.as_path()),
           )
           .await?
         }
       };
-      let mut new_source_name = SourceName::new(
-        new_source_name,
-        unresolved_source_map_path.as_ref().map(|p| p.as_path()),
-      );
+      let mut new_source_name =
+        SourceName::new(new_source_name, Some(unresolved_source_map_path.as_path()));
 
       if used_names_set.insert(new_source_name.clone()) {
         source_name_entry.source_name = new_source_name;
@@ -878,7 +873,7 @@ impl SourceMapDevToolPlugin {
     asset_filename: Arc<str>,
     source: BoxSource,
     mut source_map: SourceMap,
-    unresolved_source_map_path: Option<Utf8PathBuf>,
+    unresolved_source_map_path: Arc<Utf8PathBuf>,
     source_references: Vec<SourceReference>,
   ) -> Result<MappedAsset> {
     // Generate debug ID and serialize source map
@@ -891,7 +886,7 @@ impl SourceMapDevToolPlugin {
       &mut source_map,
       reference_to_source_name_mapping,
       asset_filename_ref,
-      unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+      Some(unresolved_source_map_path.as_path()),
       &source_references,
       debug_id.as_deref(),
     );

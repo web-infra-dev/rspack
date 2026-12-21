@@ -158,7 +158,6 @@ impl DependencyCodeGeneration for ImportWeakDependency {
 
 impl AsContextDependency for ImportWeakDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ImportWeakDependencyTemplate;
 

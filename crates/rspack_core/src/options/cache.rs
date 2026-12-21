@@ -30,7 +30,7 @@ pub struct PersistentCacheOptions {
   /// Reserved for portable path serialization.
   pub portable: bool,
   pub readonly: bool,
-  /// Reserved for age-based eviction, in seconds. Zero represents infinity.
+  /// Minimum unused lifetime on disk, in seconds. Zero represents infinity.
   pub max_age: u64,
   /// Retention for the memory front cache. `None` disables the memory layer.
   pub max_memory_generations: Option<MemoryCacheGenerations>,

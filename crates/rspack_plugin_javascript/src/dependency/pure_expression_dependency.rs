@@ -106,7 +106,6 @@ impl DependencyCodeGeneration for PureExpressionDependency {
 
 impl AsContextDependency for PureExpressionDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct PureExpressionDependencyTemplate;
 
