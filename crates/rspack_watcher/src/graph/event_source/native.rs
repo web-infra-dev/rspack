@@ -49,13 +49,19 @@ pub(crate) fn install_parent_watches<E>(
 }
 
 #[cfg(any(target_os = "windows", feature = "testing"))]
-pub(crate) fn apply_windows_watch_plan<E>(
+pub(crate) trait WindowsWatchOps {
+  type Error;
+  fn watch(&mut self, path: &InternedPath, mode: RecursiveMode) -> Result<(), Self::Error>;
+  fn unwatch(&mut self, path: &InternedPath);
+}
+
+#[cfg(any(target_os = "windows", feature = "testing"))]
+pub(crate) fn apply_windows_watch_plan<O: WindowsWatchOps>(
   active_os_watches: &mut InternedPathMap<RecursiveMode>,
   desired: &InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>,
   watches: &SlotMap<OsWatchId, NativeWatchEntry>,
-  mut watch_dir: impl FnMut(&InternedPath, RecursiveMode) -> Result<(), E>,
-  mut unwatch_dir: impl FnMut(&InternedPath),
-  mut on_watch_error: impl FnMut(&NativeWatchEntry, &E),
+  ops: &mut O,
+  mut on_watch_error: impl FnMut(&NativeWatchEntry, &O::Error),
 ) {
   let mut kept_paths = InternedPathSet::default();
 
@@ -66,7 +72,7 @@ pub(crate) fn apply_windows_watch_plan<E>(
       kept_paths.insert(path.clone());
       continue;
     }
-    match watch_dir(path, *mode) {
+    match ops.watch(path, *mode) {
       Ok(()) => {
         active_os_watches.insert(path.clone(), *mode);
         kept_paths.insert(path.clone());
@@ -82,7 +88,7 @@ pub(crate) fn apply_windows_watch_plan<E>(
               kept_paths.insert(target.clone());
               continue;
             }
-            if let Err(fallback_err) = watch_dir(target, RecursiveMode::NonRecursive) {
+            if let Err(fallback_err) = ops.watch(target, RecursiveMode::NonRecursive) {
               on_watch_error(entry, &fallback_err);
             } else {
               active_os_watches.insert(target.clone(), RecursiveMode::NonRecursive);
@@ -107,7 +113,7 @@ pub(crate) fn apply_windows_watch_plan<E>(
     .collect();
   for path in stale_paths {
     active_os_watches.remove(&path);
-    unwatch_dir(&path);
+    ops.unwatch(&path);
   }
 }
 
@@ -382,13 +388,14 @@ impl NativeEventSource {
     let mut errors: Vec<(DirId, rspack_error::Error)> = Vec::new();
     let sink = &self.sink;
 
-    apply_windows_watch_plan(
-      &mut self.active_os_watches,
-      &desired,
-      &self.watches,
-      |path, mode| watcher.watch(os_dir_path(path).as_std_path(), mode),
-      |path| {
-        if let Err(err) = watcher.unwatch(os_dir_path(path).as_std_path())
+    struct NotifyWatchOps<'a>(&'a mut RecommendedWatcher);
+    impl WindowsWatchOps for NotifyWatchOps<'_> {
+      type Error = notify::Error;
+      fn watch(&mut self, path: &InternedPath, mode: RecursiveMode) -> Result<(), Self::Error> {
+        self.0.watch(os_dir_path(path).as_std_path(), mode)
+      }
+      fn unwatch(&mut self, path: &InternedPath) {
+        if let Err(err) = self.0.unwatch(os_dir_path(path).as_std_path())
           && !matches!(err.kind, notify::ErrorKind::WatchNotFound)
         {
           tracing::warn!(
@@ -397,7 +404,15 @@ impl NativeEventSource {
             "failed to unwatch stale path: {err:?}"
           );
         }
-      },
+      }
+    }
+
+    let mut ops = NotifyWatchOps(&mut watcher);
+    apply_windows_watch_plan(
+      &mut self.active_os_watches,
+      &desired,
+      &self.watches,
+      &mut ops,
       |entry, err| {
         let gone = !os_dir_path(&entry.logical_path).is_dir();
         (sink)(OsEvent::DirError {

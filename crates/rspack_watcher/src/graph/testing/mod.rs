@@ -224,13 +224,34 @@ pub fn verify_windows_watch_plan_installs_before_unwatch() {
 
   use crate::graph::{
     DirId, OsWatchId,
-    event_source::native::{NativeWatchEntry, apply_windows_watch_plan},
+    event_source::native::{NativeWatchEntry, WindowsWatchOps, apply_windows_watch_plan},
   };
 
   #[derive(Debug, PartialEq, Eq)]
   enum Op {
     Watch(InternedPath, RecursiveMode),
     Unwatch(InternedPath),
+  }
+
+  #[derive(Default)]
+  struct FakeOps {
+    ops: Vec<Op>,
+    fail_path: Option<InternedPath>,
+  }
+
+  impl WindowsWatchOps for FakeOps {
+    type Error = ();
+    fn watch(&mut self, path: &InternedPath, mode: RecursiveMode) -> Result<(), ()> {
+      self.ops.push(Op::Watch(path.clone(), mode));
+      if self.fail_path.as_ref() == Some(path) {
+        Err(())
+      } else {
+        Ok(())
+      }
+    }
+    fn unwatch(&mut self, path: &InternedPath) {
+      self.ops.push(Op::Unwatch(path.clone()));
+    }
   }
 
   let make_entry = |dir_id: DirId, path: &InternedPath| NativeWatchEntry {
@@ -261,22 +282,14 @@ pub fn verify_windows_watch_plan_installs_before_unwatch() {
     parent.clone(),
     (RecursiveMode::Recursive, vec![w_parent, w_child]),
   );
-  let mut ops = Vec::new();
+  let mut ops = FakeOps::default();
   let mut errors = Vec::new();
-  apply_windows_watch_plan(
-    &mut active,
-    &desired,
-    &watches,
-    |path, mode| -> Result<(), ()> {
-      ops.push(Op::Watch(path.clone(), mode));
-      Ok(())
-    },
-    |path| ops.push(Op::Unwatch(path.clone())),
-    |entry, ()| errors.push(entry.dir_id),
-  );
+  apply_windows_watch_plan(&mut active, &desired, &watches, &mut ops, |entry, ()| {
+    errors.push(entry.dir_id)
+  });
   assert!(errors.is_empty());
   assert_eq!(
-    ops,
+    ops.ops,
     vec![
       Op::Watch(parent.clone(), RecursiveMode::Recursive),
       Op::Unwatch(child.clone()),
@@ -288,22 +301,14 @@ pub fn verify_windows_watch_plan_installs_before_unwatch() {
   active.insert(parent.clone(), RecursiveMode::Recursive);
   let mut desired = InternedPathMap::default();
   desired.insert(child.clone(), (RecursiveMode::NonRecursive, vec![w_child]));
-  let mut ops = Vec::new();
+  let mut ops = FakeOps::default();
   let mut errors = Vec::new();
-  apply_windows_watch_plan(
-    &mut active,
-    &desired,
-    &watches,
-    |path, mode| -> Result<(), ()> {
-      ops.push(Op::Watch(path.clone(), mode));
-      Ok(())
-    },
-    |path| ops.push(Op::Unwatch(path.clone())),
-    |entry, ()| errors.push(entry.dir_id),
-  );
+  apply_windows_watch_plan(&mut active, &desired, &watches, &mut ops, |entry, ()| {
+    errors.push(entry.dir_id)
+  });
   assert!(errors.is_empty());
   assert_eq!(
-    ops,
+    ops.ops,
     vec![
       Op::Watch(child.clone(), RecursiveMode::NonRecursive),
       Op::Unwatch(parent.clone()),
@@ -315,22 +320,14 @@ pub fn verify_windows_watch_plan_installs_before_unwatch() {
   active.insert(parent.clone(), RecursiveMode::NonRecursive);
   let mut desired = InternedPathMap::default();
   desired.insert(parent.clone(), (RecursiveMode::Recursive, vec![w_parent]));
-  let mut ops = Vec::new();
+  let mut ops = FakeOps::default();
   let mut errors = Vec::new();
-  apply_windows_watch_plan(
-    &mut active,
-    &desired,
-    &watches,
-    |path, mode| -> Result<(), ()> {
-      ops.push(Op::Watch(path.clone(), mode));
-      Ok(())
-    },
-    |path| ops.push(Op::Unwatch(path.clone())),
-    |entry, ()| errors.push(entry.dir_id),
-  );
+  apply_windows_watch_plan(&mut active, &desired, &watches, &mut ops, |entry, ()| {
+    errors.push(entry.dir_id)
+  });
   assert!(errors.is_empty());
   assert_eq!(
-    ops,
+    ops.ops,
     vec![Op::Watch(parent.clone(), RecursiveMode::Recursive)]
   );
 
@@ -342,24 +339,19 @@ pub fn verify_windows_watch_plan_installs_before_unwatch() {
     parent.clone(),
     (RecursiveMode::Recursive, vec![w_parent, w_child]),
   );
-  let mut ops = Vec::new();
+  let mut ops = FakeOps {
+    ops: Vec::new(),
+    fail_path: Some(parent.clone()),
+  };
   let mut errors = Vec::new();
-  apply_windows_watch_plan(
-    &mut active,
-    &desired,
-    &watches,
-    |path, mode| -> Result<(), ()> {
-      ops.push(Op::Watch(path.clone(), mode));
-      if path == &parent { Err(()) } else { Ok(()) }
-    },
-    |path| ops.push(Op::Unwatch(path.clone())),
-    |entry, ()| errors.push(entry.dir_id),
-  );
+  apply_windows_watch_plan(&mut active, &desired, &watches, &mut ops, |entry, ()| {
+    errors.push(entry.dir_id)
+  });
   assert_eq!(errors, vec![d_parent]);
   assert_eq!(active.get(&child), Some(&RecursiveMode::NonRecursive));
   assert!(!active.contains_key(&parent));
   assert_eq!(
-    ops,
+    ops.ops,
     vec![
       Op::Watch(parent.clone(), RecursiveMode::Recursive),
       Op::Watch(parent.clone(), RecursiveMode::NonRecursive),
