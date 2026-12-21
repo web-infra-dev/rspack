@@ -203,6 +203,7 @@ async fn injected_virtual_file_under_directly_watched_symlink_dir_invalidates_al
 
   flush(&watcher, &ready).await;
   watcher.take_aggregated();
+  events.0.lock().expect("context removals").clear();
 
   watcher.trigger_event(&intern(&virtual_file), FsEventKind::Change);
   flush(&watcher, &barrier).await;
@@ -211,14 +212,142 @@ async fn injected_virtual_file_under_directly_watched_symlink_dir_invalidates_al
     changed.contains(alias.as_str()),
     "expected directly watched symlink dir {alias} in changed={changed:?}, removed={removed:?}"
   );
+  assert_eq!(
+    *events.0.lock().expect("context removals"),
+    [virtual_file.to_string()],
+    "raw context removal must preserve logical path"
+  );
 
   watcher.take_aggregated();
+  events.0.lock().expect("context removals").clear();
   watcher.trigger_event(&intern(&nested_virtual_file), FsEventKind::Change);
+  flush(&watcher, &barrier).await;
+  let (changed, removed) = watcher.peek_aggregated();
+  assert!(
+    changed.contains(alias.as_str()),
+    "expected directly watched symlink dir {alias} for nested virtual file in changed={changed:?}, removed={removed:?}"
+  );
+  assert_eq!(
+    *events.0.lock().expect("context removals"),
+    [nested_virtual_file.to_string()],
+    "nested virtual file raw context removal must preserve logical path"
+  );
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn injected_virtual_file_under_symlink_dir_does_not_invalidate_shared_physical_dir() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let alias = root.join("alias");
+  fs::create_dir(&ctx).expect("create ctx");
+  symlink(&ctx, &alias).expect("symlink alias -> ctx");
+
+  let virtual_file = alias.join("virtual.js");
+  let ready = root.join("ready");
+  let barrier = root.join("barrier");
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: true,
+      aggregate_timeout: Some(30_000),
+      ..Default::default()
+    },
+    FsWatcherIgnored::None,
+  );
+  let events = Events::default();
+  let intern = |p: &Utf8Path| InternedPath::from(p);
+  let empty = std::iter::empty;
+  watcher
+    .watch(
+      (empty(), empty()),
+      ([intern(&alias), intern(&ctx)].into_iter(), empty()),
+      ([intern(&ready), intern(&barrier)].into_iter(), empty()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  flush(&watcher, &ready).await;
+  watcher.take_aggregated();
+  events.0.lock().expect("context removals").clear();
+
+  watcher.trigger_event(&intern(&virtual_file), FsEventKind::Change);
   flush(&watcher, &barrier).await;
   let (changed, removed) = watcher.peek_aggregated();
   watcher.close().await.expect("close watcher");
   assert!(
     changed.contains(alias.as_str()),
-    "expected directly watched symlink dir {alias} for nested virtual file in changed={changed:?}, removed={removed:?}"
+    "expected alias invalidated: changed={changed:?}, removed={removed:?}"
+  );
+  assert!(
+    !changed.contains(ctx.as_str()),
+    "physical dir ctx must not be invalidated by logical alias injection: changed={changed:?}"
+  );
+  assert_eq!(
+    *events.0.lock().expect("context removals"),
+    [virtual_file.to_string()]
+  );
+}
+
+#[tokio::test]
+async fn ignoring_physical_virtual_file_does_not_suppress_directly_watched_symlink_dir() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let alias = root.join("alias");
+  fs::create_dir(&ctx).expect("create ctx");
+  symlink(&ctx, &alias).expect("symlink alias -> ctx");
+
+  let logical_virtual = alias.join("virtual.js");
+  let physical_virtual = ctx.join("virtual.js");
+  let ready = root.join("ready");
+  let barrier = root.join("barrier");
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: true,
+      aggregate_timeout: Some(30_000),
+      ..Default::default()
+    },
+    FsWatcherIgnored::Path(physical_virtual.to_string()),
+  );
+  let events = Events::default();
+  let intern = |p: &Utf8Path| InternedPath::from(p);
+  let empty = std::iter::empty;
+  watcher
+    .watch(
+      (empty(), empty()),
+      (std::iter::once(intern(&alias)), empty()),
+      ([intern(&ready), intern(&barrier)].into_iter(), empty()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  flush(&watcher, &ready).await;
+  watcher.take_aggregated();
+  events.0.lock().expect("context removals").clear();
+
+  watcher.trigger_event(&intern(&logical_virtual), FsEventKind::Change);
+  flush(&watcher, &barrier).await;
+  let (changed, removed) = watcher.peek_aggregated();
+  watcher.close().await.expect("close watcher");
+  assert!(
+    changed.contains(alias.as_str()),
+    "expected alias invalidated even when physical path is ignored: changed={changed:?}, removed={removed:?}"
+  );
+  assert_eq!(
+    *events.0.lock().expect("context removals"),
+    [logical_virtual.to_string()]
   );
 }
