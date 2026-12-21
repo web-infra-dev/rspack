@@ -48,7 +48,7 @@ async fn render_manifest(
   let modules = compilation
     .build_chunk_graph_artifact
     .chunk_graph
-    .get_chunk_modules(chunk_ukey, module_graph);
+    .collect_chunk_modules(chunk_ukey, module_graph);
 
   for m in modules {
     if m.module_type() != &ModuleType::WasmAsync {
