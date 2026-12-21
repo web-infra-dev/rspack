@@ -75,12 +75,10 @@ See https://w3c.github.io/webappsec-subresource-integrity/#cross-origin-data-lea
         files.sort_by_dyn(&|a, b| {
           let a_file = a.1.split("?").next().expect("should have a file name");
           let b_file = b.1.split("?").next().expect("should have a file name");
-          if a_file.ends_with(".css") {
-            Ordering::Less
-          } else if b_file.ends_with(".css") {
-            Ordering::Greater
-          } else {
-            a_file.cmp(b_file)
+          match (a_file.ends_with(".css"), b_file.ends_with(".css")) {
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            _ => a_file.cmp(b_file),
           }
         });
         files

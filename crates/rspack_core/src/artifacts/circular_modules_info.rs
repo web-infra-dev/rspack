@@ -296,7 +296,7 @@ impl<'a> CycleDetector<'a> {
     }
   }
 
-  fn record_circular_component(&mut self, mut component: Vec<ModuleIndex>) {
+  fn record_circular_component(&mut self, component: Vec<ModuleIndex>) {
     if let Some(modules) = self.circular_info.modules_mut() {
       for m in component.iter() {
         let module = self.graph.module(*m);
@@ -315,13 +315,15 @@ impl<'a> CycleDetector<'a> {
       return;
     }
 
-    component.sort_unstable();
     let mut in_component = vec![false; self.graph.modules.len()];
     for &module_index in &component {
       in_component[module_index.to_usize()] = true;
     }
 
-    let module_index = component[0];
+    let module_index = *component
+      .iter()
+      .min()
+      .expect("circular component should not be empty");
     if let Some(path) = find_cycle_path(self.graph, module_index, &in_component) {
       cycle_paths.push(path);
     }

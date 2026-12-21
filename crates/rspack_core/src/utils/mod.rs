@@ -1,8 +1,8 @@
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 
 use itertools::Itertools;
 use rspack_collections::Identifier;
-use rspack_util::comparators::compare_ids;
+use rspack_util::{comparators::compare_ids, sort::SortExt};
 
 use crate::{
   ChunkGraph, ChunkGroupByUkey, ChunkGroupUkey, ChunkUkey, Compilation, ConcatenatedModule,
@@ -134,6 +134,142 @@ pub fn compare_chunk_group(
 
 pub fn compare_modules_by_identifier(a: &Identifier, b: &Identifier) -> std::cmp::Ordering {
   compare_ids(a, b)
+}
+
+/// Precomputed comparison key for [`compare_chunks_with_graph`].
+///
+/// Computing this once per chunk avoids repeatedly collecting and sorting the
+/// chunk's module identifiers inside the sort comparator.
+pub struct CachedChunkCompareKey {
+  len: usize,
+  modules: Vec<ModuleIdentifier>,
+}
+
+impl CachedChunkCompareKey {
+  pub fn new(chunk_graph: &ChunkGraph, module_graph: &ModuleGraph, chunk: &ChunkUkey) -> Self {
+    let mut modules = chunk_graph.get_ordered_chunk_modules_identifier(chunk);
+    let len = modules.len();
+    modules.retain(|module_id| module_graph.module_by_identifier(module_id).is_some());
+    Self { len, modules }
+  }
+}
+
+impl PartialEq for CachedChunkCompareKey {
+  fn eq(&self, other: &Self) -> bool {
+    self.cmp(other) == Ordering::Equal
+  }
+}
+
+impl Eq for CachedChunkCompareKey {}
+
+impl PartialOrd for CachedChunkCompareKey {
+  fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl Ord for CachedChunkCompareKey {
+  fn cmp(&self, other: &Self) -> Ordering {
+    match self.len.cmp(&other.len) {
+      Ordering::Less => Ordering::Greater,
+      Ordering::Greater => Ordering::Less,
+      Ordering::Equal => compare_module_iterables(&self.modules, &other.modules),
+    }
+  }
+}
+
+/// Precomputed comparison key for [`compare_chunk_group`].
+///
+/// Each chunk in the group is keyed once, so sorting chunk groups does not
+/// repeatedly allocate and sort chunk module lists inside comparisons.
+struct CachedChunkGroupCompareKey {
+  chunks: Vec<CachedChunkCompareKey>,
+}
+
+impl CachedChunkGroupCompareKey {
+  fn new(
+    chunk_group_by_ukey: &ChunkGroupByUkey,
+    chunk_graph: &ChunkGraph,
+    module_graph: &ModuleGraph,
+    group_ukey: &ChunkGroupUkey,
+  ) -> Self {
+    let chunks = chunk_group_by_ukey
+      .expect_get(group_ukey)
+      .chunks
+      .iter()
+      .map(|chunk| CachedChunkCompareKey::new(chunk_graph, module_graph, chunk))
+      .collect();
+    Self { chunks }
+  }
+}
+
+impl PartialEq for CachedChunkGroupCompareKey {
+  fn eq(&self, other: &Self) -> bool {
+    self.cmp(other) == Ordering::Equal
+  }
+}
+
+impl Eq for CachedChunkGroupCompareKey {}
+
+impl PartialOrd for CachedChunkGroupCompareKey {
+  fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl Ord for CachedChunkGroupCompareKey {
+  fn cmp(&self, other: &Self) -> Ordering {
+    match self.chunks.len().cmp(&other.chunks.len()) {
+      Ordering::Less => Ordering::Greater,
+      Ordering::Greater => Ordering::Less,
+      Ordering::Equal => self
+        .chunks
+        .iter()
+        .zip(&other.chunks)
+        .find_map(|(a, b)| {
+          let ordering = a.cmp(b);
+          (ordering != Ordering::Equal).then_some(ordering)
+        })
+        .unwrap_or(Ordering::Equal),
+    }
+  }
+}
+
+/// Stable-sorts rows by chunk group order, breaking ties with
+/// [`compare_chunk_group`] using precomputed comparison keys.
+///
+/// `order_and_group` returns the row's order and the chunk group used to break
+/// ties. Rows in the same order run with the same tie-break group keep their
+/// relative order.
+pub fn sort_chunk_groups_by_order<T>(
+  rows: &mut [T],
+  order_and_group: impl Fn(&T) -> (i32, ChunkGroupUkey),
+  chunk_group_by_ukey: &ChunkGroupByUkey,
+  chunk_graph: &ChunkGraph,
+  module_graph: &ModuleGraph,
+) {
+  if rows.len() < 2 {
+    return;
+  }
+
+  rows.sort_stable_by_key(|row| Reverse(order_and_group(row).0));
+  for run in rows.chunk_by_mut(|a, b| order_and_group(a).0 == order_and_group(b).0) {
+    if run.len() < 2 {
+      continue;
+    }
+    let first_group = order_and_group(&run[0]).1;
+    if run.iter().all(|row| order_and_group(row).1 == first_group) {
+      continue;
+    }
+    run.sort_cached_key(|row| {
+      CachedChunkGroupCompareKey::new(
+        chunk_group_by_ukey,
+        chunk_graph,
+        module_graph,
+        &order_and_group(row).1,
+      )
+    });
+  }
 }
 
 /// # Returns

@@ -6,16 +6,14 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Result, error};
 use rspack_hook::{plugin, plugin_hook};
+use rspack_util::sort::SortExt;
 
 use crate::{
   compact_hashed_id::{
     CompactHashedIdAssigner, FULL_IDENTIFIER_LENGTH, MAX_REHASH_ATTEMPTS, hash_identifier,
     normalize_min_length, validate_min_length,
   },
-  id_helpers::{
-    collect_used_module_ids_and_modules, compare_modules_by_pre_order_index_or_identifier,
-    get_full_module_name,
-  },
+  id_helpers::{PreOrderIndexOrIdKey, collect_used_module_ids_and_modules, get_full_module_name},
 };
 
 #[derive(Debug, Clone, Default)]
@@ -91,8 +89,8 @@ async fn module_ids(
     })
     .collect::<Vec<_>>();
 
-  modules_with_hashes.sort_unstable_by(|(a, _, _), (b, _, _)| {
-    compare_modules_by_pre_order_index_or_identifier(module_graph, &a.identifier(), &b.identifier())
+  modules_with_hashes.sort_introsort_by_cached_key(|(module, _, _)| {
+    PreOrderIndexOrIdKey::new(module_graph, &module.identifier())
   });
 
   module_ids_map.reserve(modules_with_hashes.len());

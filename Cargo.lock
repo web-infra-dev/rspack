@@ -5027,6 +5027,7 @@ dependencies = [
  "async-trait",
  "cow-utils",
  "json",
+ "memchr",
  "rspack_cacheable",
  "rspack_core",
  "rspack_error",

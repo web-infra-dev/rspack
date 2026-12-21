@@ -289,13 +289,20 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
   let mut shared = shared_variants
     .iter_mut()
     .filter_map(|(share_key, variants)| {
-      variants.sort_unstable_by(|a, b| {
-        a.layer.cmp(&b.layer).then_with(|| {
-          a.share_scope
-            .identifier_key()
-            .cmp(&b.share_scope.identifier_key())
-        })
-      });
+      if variants.len() > 1 {
+        variants.sort_by(|a, b| a.layer.cmp(&b.layer));
+        let mut start = 0;
+        while start < variants.len() {
+          let mut end = start + 1;
+          while end < variants.len() && variants[end].layer == variants[start].layer {
+            end += 1;
+          }
+          if end - start > 1 {
+            variants[start..end].sort_by_cached_key(|variant| variant.share_scope.identifier_key());
+          }
+          start = end;
+        }
+      }
       let preferred = variants
         .iter()
         .find(|entry| entry.layer.is_none())

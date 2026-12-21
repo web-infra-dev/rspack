@@ -1,6 +1,6 @@
 use napi_derive::napi;
 use rayon::prelude::*;
-use rspack_core::{ChunkGroup, ChunkGroupOrderKey, ChunkGroupUkey, compare_chunk_group};
+use rspack_core::{ChunkGroup, ChunkGroupOrderKey, ChunkGroupUkey, sort_chunk_groups_by_order};
 use rspack_util::sort::SortExt;
 use rustc_hash::FxHashSet;
 
@@ -185,11 +185,13 @@ impl<'a> Stats<'a> {
         Some((order, child))
       })
       .collect::<Vec<_>>();
-    ordered.sort_by(|(a_order, a), (b_order, b)| {
-      b_order
-        .cmp(a_order)
-        .then_with(|| compare_chunk_group(&a.ukey, &b.ukey, self.compilation))
-    });
+    sort_chunk_groups_by_order(
+      &mut ordered,
+      |&(order, child)| (order, child.ukey),
+      groups,
+      &self.compilation.build_chunk_graph_artifact.chunk_graph,
+      self.compilation.get_module_graph(),
+    );
     ordered.into_iter().map(|(_, child)| child)
   }
 }

@@ -423,6 +423,28 @@ where
   }
 }
 
+/// Iterator extension for sorting owned items by a cached key.
+pub trait SortOwnedExt: Iterator + Sized {
+  /// Collects `(key, item)` pairs, stably sorts them by key, and yields the
+  /// items in sorted order. The key is computed once per item.
+  fn sort_by_key_owned<K, F>(self, mut key: F) -> impl Iterator<Item = Self::Item>
+  where
+    K: Ord,
+    F: FnMut(&Self::Item) -> K,
+  {
+    let mut keyed: Vec<(K, Self::Item)> = self
+      .map(|item| {
+        let key = key(&item);
+        (key, item)
+      })
+      .collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    keyed.into_iter().map(|(_, item)| item)
+  }
+}
+
+impl<I: Iterator> SortOwnedExt for I {}
+
 /// Method-style access to the compact sort algorithms.
 ///
 /// The method names intentionally differ from the standard library names so
