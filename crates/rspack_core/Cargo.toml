@@ -35,6 +35,8 @@ mime_guess                 = { workspace = true }
 napi                       = { workspace = true, optional = true }
 once_cell                  = { workspace = true }
 parking_lot                = { workspace = true }
+postcard                   = { workspace = true }
+qfilter                    = { workspace = true }
 rayon                      = { workspace = true }
 regex                      = { workspace = true }
 rkyv                       = { workspace = true, optional = true }

@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathBuf};
 use rspack_util::{
@@ -7,8 +7,8 @@ use rspack_util::{
 };
 
 use crate::{
-  Error, FileMetadata, IntermediateFileSystem, IntermediateFileSystemExtras, ReadableFileSystem,
-  Result, WritableFileSystem, file_metadata::FilePermissions,
+  Error, FileMetadata, ReadableFileSystem, Result, WritableFileSystem,
+  file_metadata::FilePermissions,
 };
 
 fn new_error(msg: &str) -> Error {
@@ -64,9 +64,9 @@ impl FileType {
   }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default)]
 pub struct MemoryFileSystem {
-  files: Arc<Mutex<FxHashMap<Utf8PathBuf, FileType>>>,
+  files: Mutex<FxHashMap<Utf8PathBuf, FileType>>,
 }
 
 impl MemoryFileSystem {
@@ -94,22 +94,6 @@ impl MemoryFileSystem {
     Ok(false)
   }
 
-  fn _remove_file(&self, file: &Utf8Path) -> Result<()> {
-    if self.contains_file(file)? {
-      let mut files = self.files.lock().expect("should get lock");
-      files.remove(file);
-    }
-    Ok(())
-  }
-
-  async fn _remove_dir_all(&self, dir: &Utf8Path) -> Result<()> {
-    if self.contains_dir(dir)? {
-      let mut files = self.files.lock().expect("should get lock");
-      files.retain(|path, _| !path.starts_with(dir));
-    }
-    Ok(())
-  }
-
   fn _read_dir(&self, dir: &Utf8Path) -> Result<Vec<String>> {
     if !self.contains_dir(dir)? {
       return Err(new_error("dir not exist"));
@@ -126,86 +110,9 @@ impl MemoryFileSystem {
     }
     Ok(res.into_iter().collect())
   }
-
-  fn _rename_file(&self, from: &Utf8Path, to: &Utf8Path) -> Result<()> {
-    if !self.contains_file(from)? {
-      return Err(new_error("from file not exist"));
-    }
-    self._remove_file(to)?;
-
-    let mut files = self.files.lock().expect("should get lock");
-    let file = files.remove(from).expect("should have file");
-    files.insert(to.into(), file);
-
-    Ok(())
-  }
-
-  fn _rename_dir(&self, from: &Utf8Path, to: &Utf8Path) -> Result<()> {
-    if to.starts_with(from) {
-      return Err(new_error("cannot rename into itself"));
-    }
-    if !self.contains_dir(from)? {
-      return Err(new_error("from dir not exist"));
-    }
-    if self.metadata_sync(to).is_ok() {
-      return Err(new_error("target path already exist"));
-    }
-
-    let mut files = self.files.lock().expect("should get lock");
-    let entries = files
-      .keys()
-      .filter(|path| path.starts_with(from))
-      .cloned()
-      .collect::<Vec<_>>();
-    for path in entries {
-      let file = files.remove(&path).expect("should have file");
-      let relative = path.strip_prefix(from).expect("should strip prefix");
-      files.insert(to.join(relative), file);
-    }
-
-    Ok(())
-  }
-
-  fn _rename(&self, from: &Utf8Path, to: &Utf8Path) -> Result<()> {
-    if from == to {
-      return Ok(());
-    }
-
-    let parent = to
-      .parent()
-      .ok_or_else(|| new_error("target parent dir not exist"))?;
-    if !self.contains_dir(parent)? {
-      return Err(new_error("target parent dir not exist"));
-    }
-
-    let metadata = self.metadata_sync(from)?;
-    if metadata.is_file {
-      self._rename_file(from, to)
-    } else if metadata.is_directory {
-      self._rename_dir(from, to)
-    } else {
-      Err(new_error("unsupported source path type"))
-    }
-  }
 }
 #[async_trait::async_trait]
 impl WritableFileSystem for MemoryFileSystem {
-  async fn create_dir(&self, dir: &Utf8Path) -> Result<()> {
-    if self.contains_dir(dir)? {
-      return Ok(());
-    }
-
-    if let Some(p) = dir.parent()
-      && !self.contains_dir(p)?
-    {
-      return Err(new_error("parent directory not exist"));
-    }
-
-    let mut files = self.files.lock().expect("should get lock");
-    files.insert(dir.to_path_buf(), FileType::new_dir());
-    Ok(())
-  }
-
   async fn create_dir_all(&self, dir: &Utf8Path) -> Result<()> {
     if self.contains_dir(dir)? {
       return Ok(());
@@ -249,11 +156,19 @@ impl WritableFileSystem for MemoryFileSystem {
   }
 
   async fn remove_file(&self, file: &Utf8Path) -> Result<()> {
-    self._remove_file(file)
+    if self.contains_file(file)? {
+      let mut files = self.files.lock().expect("should get lock");
+      files.remove(file);
+    }
+    Ok(())
   }
 
   async fn remove_dir_all(&self, dir: &Utf8Path) -> Result<()> {
-    self._remove_dir_all(dir).await
+    if self.contains_dir(dir)? {
+      let mut files = self.files.lock().expect("should get lock");
+      files.retain(|path, _| !path.starts_with(dir));
+    }
+    Ok(())
   }
 
   async fn read_dir(&self, dir: &Utf8Path) -> Result<Vec<String>> {
@@ -354,16 +269,6 @@ impl ReadableFileSystem for MemoryFileSystem {
   }
 }
 
-#[async_trait::async_trait]
-impl IntermediateFileSystemExtras for MemoryFileSystem {
-  async fn rename(&self, from: &Utf8Path, to: &Utf8Path) -> Result<()> {
-    self._rename(from, to)?;
-    Ok(())
-  }
-}
-
-impl IntermediateFileSystem for MemoryFileSystem {}
-
 #[cfg(test)]
 mod tests {
   use rspack_paths::Utf8Path;
@@ -381,33 +286,6 @@ mod tests {
       .await
       .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-    // test create_dir
-    assert!(
-      WritableFileSystem::create_dir(&fs, Utf8Path::new("/a/b/c/d/e"))
-        .await
-        .is_err()
-    );
-    assert!(
-      WritableFileSystem::create_dir(&fs, Utf8Path::new("/a/b/c/d"))
-        .await
-        .is_ok()
-    );
-    assert!(
-      WritableFileSystem::create_dir(&fs, Utf8Path::new("/a/b/c/d/e"))
-        .await
-        .is_ok()
-    );
-    assert!(
-      WritableFileSystem::create_dir(&fs, Utf8Path::new("/a/file1/c/d"))
-        .await
-        .is_err()
-    );
-    assert!(
-      WritableFileSystem::create_dir(&fs, Utf8Path::new("/a/file1/c"))
-        .await
-        .is_err()
-    );
 
     // test create_dir_all
     assert!(

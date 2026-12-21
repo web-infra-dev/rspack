@@ -2907,6 +2907,7 @@ export interface RawModuleFederationRuntimeExperimentsOptions {
 
 export interface RawModuleFederationRuntimePluginOptions {
   entryRuntime?: string | undefined
+  removeUnusedRuntime?: boolean | RegExp
   experiments?: RawModuleFederationRuntimeExperimentsOptions
 }
 
@@ -3655,7 +3656,6 @@ export interface SyntheticDependencyLocation {
 export interface ThreadsafeNodeFS {
   writeFile: (name: string, content: Buffer) => Promise<void>
   removeFile: (name: string) => Promise<void>
-  mkdir: (name: string) => Promise<void>
   mkdirp: (name: string) => Promise<string | void>
   removeDirAll: (name: string) => Promise<string | void>
   readDir: (name: string) => Promise<string[] | void>
@@ -3664,7 +3664,6 @@ export interface ThreadsafeNodeFS {
   lstat: (name: string) => Promise<NodeFsStats | void>
   readlink: (name: string) => Promise<string | void>
   realpath: (name: string) => Promise<string | void>
-  rename: (from: string, to: string) => Promise<void>
   chmod?: (name: string, mode: number) => Promise<void>
   utimes?: (name: string, atimeMs: number, mtimeMs: number) => Promise<void>
 }

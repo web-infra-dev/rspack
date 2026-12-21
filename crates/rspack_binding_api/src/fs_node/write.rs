@@ -3,8 +3,8 @@ use std::borrow::Cow;
 use async_trait::async_trait;
 use napi::{Either, bindgen_prelude::Either3};
 use rspack_fs::{
-  Error, FileMetadata, FilePermissions, IntermediateFileSystem, IntermediateFileSystemExtras,
-  ReadableFileSystem, Result, RspackResultToFsResultExt, WritableFileSystem,
+  Error, FileMetadata, FilePermissions, ReadableFileSystem, Result, RspackResultToFsResultExt,
+  WritableFileSystem,
 };
 use rspack_paths::{Utf8Path, Utf8PathBuf};
 use tracing::instrument;
@@ -36,11 +36,6 @@ impl NodeFileSystem {
 
 #[async_trait]
 impl WritableFileSystem for NodeFileSystem {
-  async fn create_dir(&self, dir: &Utf8Path) -> Result<()> {
-    let dir = dir.as_str().to_string();
-    self.0.mkdir.call_with_promise(dir).await.to_fs_result()
-  }
-
   async fn create_dir_all(&self, dir: &Utf8Path) -> Result<()> {
     let dir = dir.as_str().to_string();
     self
@@ -166,22 +161,6 @@ impl WritableFileSystem for NodeFileSystem {
       .to_fs_result()
   }
 }
-
-#[async_trait]
-impl IntermediateFileSystemExtras for NodeFileSystem {
-  async fn rename(&self, from: &Utf8Path, to: &Utf8Path) -> Result<()> {
-    let from = from.as_str().to_string();
-    let to = to.as_str().to_string();
-    self
-      .0
-      .rename
-      .call_with_promise((from, to).into())
-      .await
-      .to_fs_result()
-  }
-}
-
-impl IntermediateFileSystem for NodeFileSystem {}
 
 #[async_trait]
 impl ReadableFileSystem for NodeFileSystem {
