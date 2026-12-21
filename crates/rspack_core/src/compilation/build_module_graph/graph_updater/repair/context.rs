@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use rspack_collections::IdentifierMap;
-use rspack_fs::{IntermediateFileSystem, ReadableFileSystem, WritableFileSystem};
+use rspack_fs::{ReadableFileSystem, WritableFileSystem};
 use rspack_tasks::CURRENT_COMPILER_CONTEXT;
 use rustc_hash::FxHashMap as HashMap;
 
@@ -19,7 +19,7 @@ use crate::{
 pub struct TaskContext {
   pub build_context: Arc<BuildContext>,
   pub buildtime_plugin_driver: SharedPluginDriver,
-  pub intermediate_fs: Arc<dyn IntermediateFileSystem>,
+  pub intermediate_fs: Arc<dyn WritableFileSystem>,
   pub output_fs: Arc<dyn WritableFileSystem>,
   pub platform: Arc<CompilerPlatform>,
   pub loader_resolver_factory: Arc<ResolverFactory>,

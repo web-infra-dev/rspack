@@ -46,7 +46,7 @@ use rspack_cacheable::{
 };
 use rspack_collections::{Identifier, IdentifierDashMap, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnostic, Result, Severity, ToStringResultToRspackResultExt};
-use rspack_fs::{IntermediateFileSystem, ReadableFileSystem, WritableFileSystem};
+use rspack_fs::{ReadableFileSystem, WritableFileSystem};
 use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
 use rspack_paths::{InternedPath, InternedPathIndexSet, InternedPathSet};
@@ -309,7 +309,7 @@ pub struct Compilation {
   pub build_module_graph_artifact: StealCell<BuildModuleGraphArtifact>,
   pub input_filesystem: Arc<dyn ReadableFileSystem>,
 
-  pub intermediate_filesystem: Arc<dyn IntermediateFileSystem>,
+  pub intermediate_filesystem: Arc<dyn WritableFileSystem>,
   pub output_filesystem: Arc<dyn WritableFileSystem>,
 
   /// A flag indicating whether the current compilation is being rebuilt.
@@ -349,7 +349,7 @@ impl Compilation {
     modified_files: InternedPathSet,
     removed_files: InternedPathSet,
     input_filesystem: Arc<dyn ReadableFileSystem>,
-    intermediate_filesystem: Arc<dyn IntermediateFileSystem>,
+    intermediate_filesystem: Arc<dyn WritableFileSystem>,
     output_filesystem: Arc<dyn WritableFileSystem>,
     is_rebuild: bool,
     compiler_context: Arc<CompilerContext>,

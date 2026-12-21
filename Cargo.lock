@@ -4335,7 +4335,6 @@ dependencies = [
  "rspack_paths",
  "rspack_tracing",
  "rspack_util",
- "tempfile",
  "tokio",
 ]
 

@@ -123,9 +123,7 @@ use rspack_core::{
   ModuleIdentifier, Plugin, PluginExt,
 };
 use rspack_error::Diagnostic;
-use rspack_fs::{
-  IntermediateFileSystem, NativeFileSystem, NoopFileSystem, ReadableFileSystem, WritableFileSystem,
-};
+use rspack_fs::{NativeFileSystem, NoopFileSystem, ReadableFileSystem, WritableFileSystem};
 use rspack_tasks::{CURRENT_COMPILER_CONTEXT, CompilerContext, within_compiler_context_sync};
 use rustc_hash::{FxHashMap, FxHashSet};
 use swc_core::common::util::take::Take;
@@ -390,7 +388,7 @@ impl JsCompiler {
       let resolver_factory = resolver_factory_reference.get_resolver_factory();
       let loader_resolver_factory = resolver_factory_reference.get_loader_resolver_factory();
 
-      let intermediate_filesystem: Arc<dyn IntermediateFileSystem> =
+      let intermediate_filesystem: Arc<dyn WritableFileSystem> =
         if let Some(fs) = intermediate_filesystem {
           Arc::new(NodeFileSystem::new(fs))
         } else {

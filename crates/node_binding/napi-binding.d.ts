@@ -59,8 +59,9 @@ export type JsSourceFromJs =
 	| { kind: "concat"; children: JsSourceFromJs[] }
 	| { kind: "replace"; original: JsSourceFromJs; replacements: JsReplaceSourceEdit[]; fallback: () => JsSourceFromJs }
 
-// Keep the original binding interface for callers that supply stream callbacks.
+// Keep the original binding interface for callers that supply stream and rename callbacks.
 export interface ThreadsafeNodeFS extends NodeFileSystemCallbacks {
+	rename: (from: string, to: string) => Promise<void>;
 	open: (name: string, flags: string) => Promise<number | void>;
 	close: (fd: number) => Promise<void>;
 	write: (fd: number, content: Buffer, position: number) => Promise<number | void>;
@@ -2014,7 +2015,6 @@ export interface NodeFileSystemCallbacks {
   lstat: (name: string) => Promise<NodeFsStats | void>
   readlink: (name: string) => Promise<string | void>
   realpath: (name: string) => Promise<string | void>
-  rename: (from: string, to: string) => Promise<void>
   chmod?: (name: string, mode: number) => Promise<void>
   utimes?: (name: string, atimeMs: number, mtimeMs: number) => Promise<void>
 }
