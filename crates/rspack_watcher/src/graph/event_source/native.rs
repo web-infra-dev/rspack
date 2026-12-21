@@ -56,14 +56,29 @@ pub(crate) trait WindowsWatchOps {
 }
 
 #[cfg(any(target_os = "windows", feature = "testing"))]
+fn covering_recursive_watch(
+  active_os_watches: &InternedPathMap<RecursiveMode>,
+  target: &InternedPath,
+) -> Option<InternedPath> {
+  active_os_watches
+    .iter()
+    .find(|(path, mode)| {
+      **mode == RecursiveMode::Recursive
+        && (*path == target || target.as_path().starts_with(path.as_path()))
+    })
+    .map(|(path, _)| path.clone())
+}
+
+#[cfg(any(target_os = "windows", feature = "testing"))]
 pub(crate) fn apply_windows_watch_plan<O: WindowsWatchOps>(
   active_os_watches: &mut InternedPathMap<RecursiveMode>,
   desired: &InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>,
   watches: &SlotMap<OsWatchId, NativeWatchEntry>,
   ops: &mut O,
   mut on_watch_error: impl FnMut(&NativeWatchEntry, &O::Error),
-) {
+) -> bool {
   let mut kept_paths = InternedPathSet::default();
+  let mut retained_fallback = false;
 
   // Install or replace desired watches before removing stale ones so switching
   // scope never leaves an unwatched gap; notify 9 replaces modes atomically.
@@ -108,12 +123,20 @@ pub(crate) fn apply_windows_watch_plan<O: WindowsWatchOps>(
               continue;
             }
             if let Err(fallback_err) = ops.watch(target, RecursiveMode::NonRecursive) {
-              on_watch_error(entry, &fallback_err);
+              if let Some(covering) = covering_recursive_watch(active_os_watches, target) {
+                kept_paths.insert(covering);
+                retained_fallback = true;
+              } else {
+                on_watch_error(entry, &fallback_err);
+              }
             } else {
               active_os_watches.insert(target.clone(), RecursiveMode::NonRecursive);
               kept_paths.insert(target.clone());
             }
           }
+        } else if let Some(covering) = covering_recursive_watch(active_os_watches, path) {
+          kept_paths.insert(covering);
+          retained_fallback = true;
         } else {
           for id in member_ids {
             if let Some(entry) = watches.get(*id) {
@@ -134,6 +157,7 @@ pub(crate) fn apply_windows_watch_plan<O: WindowsWatchOps>(
     active_os_watches.remove(&path);
     ops.unwatch(&path);
   }
+  retained_fallback
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -427,7 +451,7 @@ impl NativeEventSource {
     }
 
     let mut ops = NotifyWatchOps(&mut watcher);
-    apply_windows_watch_plan(
+    let retained_fallback = apply_windows_watch_plan(
       &mut self.active_os_watches,
       &desired,
       &self.watches,
@@ -441,6 +465,9 @@ impl NativeEventSource {
         errors.push((entry.dir_id, rspack_error::error!(err.to_string())));
       },
     );
+    if retained_fallback {
+      self.plan_dirty = true;
+    }
 
     self.watcher = Some(watcher);
     if errors.is_empty() {

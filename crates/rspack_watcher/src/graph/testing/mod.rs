@@ -284,9 +284,13 @@ pub fn verify_windows_watch_plan_installs_before_unwatch() {
   );
   let mut ops = FakeOps::default();
   let mut errors = Vec::new();
-  apply_windows_watch_plan(&mut active, &desired, &watches, &mut ops, |entry, ()| {
-    errors.push(entry.dir_id)
-  });
+  assert!(!apply_windows_watch_plan(
+    &mut active,
+    &desired,
+    &watches,
+    &mut ops,
+    |entry, ()| errors.push(entry.dir_id),
+  ));
   assert!(errors.is_empty());
   assert_eq!(
     ops.ops,
@@ -303,10 +307,58 @@ pub fn verify_windows_watch_plan_installs_before_unwatch() {
   desired.insert(child.clone(), (RecursiveMode::NonRecursive, vec![w_child]));
   let mut ops = FakeOps::default();
   let mut errors = Vec::new();
-  apply_windows_watch_plan(&mut active, &desired, &watches, &mut ops, |entry, ()| {
-    errors.push(entry.dir_id)
-  });
+  assert!(!apply_windows_watch_plan(
+    &mut active,
+    &desired,
+    &watches,
+    &mut ops,
+    |entry, ()| errors.push(entry.dir_id),
+  ));
   assert!(errors.is_empty());
+  assert_eq!(
+    ops.ops,
+    vec![
+      Op::Watch(child.clone(), RecursiveMode::NonRecursive),
+      Op::Unwatch(parent.clone()),
+    ]
+  );
+
+  // 2b. Unfold with transient child watch failure: keep live parent Recursive until retry succeeds.
+  let mut active = InternedPathMap::default();
+  active.insert(parent.clone(), RecursiveMode::Recursive);
+  let mut desired = InternedPathMap::default();
+  desired.insert(child.clone(), (RecursiveMode::NonRecursive, vec![w_child]));
+  let mut ops = FakeOps {
+    ops: Vec::new(),
+    fail_path: Some(child.clone()),
+  };
+  let mut errors = Vec::new();
+  assert!(apply_windows_watch_plan(
+    &mut active,
+    &desired,
+    &watches,
+    &mut ops,
+    |entry, ()| errors.push(entry.dir_id),
+  ));
+  assert!(errors.is_empty());
+  assert_eq!(active.get(&parent), Some(&RecursiveMode::Recursive));
+  assert!(!active.contains_key(&child));
+  assert_eq!(
+    ops.ops,
+    vec![Op::Watch(child.clone(), RecursiveMode::NonRecursive)]
+  );
+  ops.ops.clear();
+  ops.fail_path = None;
+  assert!(!apply_windows_watch_plan(
+    &mut active,
+    &desired,
+    &watches,
+    &mut ops,
+    |entry, ()| errors.push(entry.dir_id),
+  ));
+  assert!(errors.is_empty());
+  assert_eq!(active.get(&child), Some(&RecursiveMode::NonRecursive));
+  assert!(!active.contains_key(&parent));
   assert_eq!(
     ops.ops,
     vec![
@@ -322,9 +374,13 @@ pub fn verify_windows_watch_plan_installs_before_unwatch() {
   desired.insert(parent.clone(), (RecursiveMode::Recursive, vec![w_parent]));
   let mut ops = FakeOps::default();
   let mut errors = Vec::new();
-  apply_windows_watch_plan(&mut active, &desired, &watches, &mut ops, |entry, ()| {
-    errors.push(entry.dir_id)
-  });
+  assert!(!apply_windows_watch_plan(
+    &mut active,
+    &desired,
+    &watches,
+    &mut ops,
+    |entry, ()| errors.push(entry.dir_id),
+  ));
   assert!(errors.is_empty());
   assert_eq!(
     ops.ops,
@@ -344,9 +400,13 @@ pub fn verify_windows_watch_plan_installs_before_unwatch() {
     fail_path: Some(parent.clone()),
   };
   let mut errors = Vec::new();
-  apply_windows_watch_plan(&mut active, &desired, &watches, &mut ops, |entry, ()| {
-    errors.push(entry.dir_id)
-  });
+  assert!(!apply_windows_watch_plan(
+    &mut active,
+    &desired,
+    &watches,
+    &mut ops,
+    |entry, ()| errors.push(entry.dir_id),
+  ));
   assert_eq!(errors, vec![d_parent]);
   assert_eq!(active.get(&child), Some(&RecursiveMode::NonRecursive));
   assert!(!active.contains_key(&parent));
@@ -380,9 +440,13 @@ pub fn verify_windows_watch_plan_installs_before_unwatch() {
     fail_path: Some(a.clone()),
   };
   let mut errors = Vec::new();
-  apply_windows_watch_plan(&mut active, &desired, &watches, &mut ops, |entry, ()| {
-    errors.push(entry.dir_id)
-  });
+  assert!(!apply_windows_watch_plan(
+    &mut active,
+    &desired,
+    &watches,
+    &mut ops,
+    |entry, ()| errors.push(entry.dir_id),
+  ));
   assert_eq!(errors, vec![d_a]);
   assert_eq!(active.get(&ab), Some(&RecursiveMode::Recursive));
   assert!(!active.contains_key(&a));
