@@ -126,11 +126,7 @@ impl FileCacheStrategy {
     logger: Arc<InfrastructureLogger>,
   ) -> Self {
     Self {
-      validator: CacheValidator::new(
-        rspack_workspace::rspack_pkg_version!().to_string(),
-        cache_version,
-        build_dependencies,
-      ),
+      validator: CacheValidator::new(cache_version, build_dependencies),
       access_history: AccessHistory::Disabled {
         clear_pending: false,
       },
@@ -205,21 +201,18 @@ impl FileCacheStrategy {
     };
     let logger = self.handle.logger();
     match validation {
-      CacheValidatorResult::Valid => {}
+      CacheValidatorResult::Valid => return Ok(()),
       CacheValidatorResult::InvalidVersion => {
         logger.log("Resetting cache, the cache version doesn't match");
-        database.reset()?;
       }
       CacheValidatorResult::InvalidBuildDependencies => {
         logger.log("Resetting cache, build dependencies have changed");
-        database.reset()?;
       }
       CacheValidatorResult::InvalidError => {
         logger.warn("Resetting cache, unexpected error occurred");
-        database.reset()?;
       }
     }
-    Ok(())
+    database.reset()
   }
 
   pub async fn after_all_stored(
@@ -344,7 +337,6 @@ impl FileCacheStrategy {
           && !state.database.is_empty())
     })?;
 
-    // Concurrent hits and stores go to the next flush.
     Some(FlushSnapshot {
       entries: take(&mut state.pending_entries),
       new_build_dependencies: state
@@ -441,7 +433,7 @@ impl FileCacheHandle {
   }
 
   pub fn touch(&self, key: &CacheKey) {
-    // Avoid waiting for the database or taking its read lock on untracked memory hits.
+    // Untracked memory hits must not wait for the database to open.
     if self.max_age.is_some_and(|age| age != 0)
       && let Some(state) = self.read_state().as_ref()
     {

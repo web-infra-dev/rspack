@@ -387,7 +387,7 @@ fn stale_directory(base_path: &Utf8Path) -> Utf8PathBuf {
   base_path.join(STALE_DIRECTORY)
 }
 
-/// A snapshot of the file metadata. Each shard can be scanned independently.
+/// A snapshot of the cache files to scan.
 pub struct CacheKeys<'a> {
   path: &'a Utf8Path,
   metas: Vec<MetaFileInfo>,
@@ -442,7 +442,6 @@ impl<'a> CacheKeys<'a> {
     }
   }
 
-  /// Merge SSTs in disjoint hash ranges, keeping one candidate per file.
   fn scan_shard<F: Fn(u64) -> bool + Copy>(
     &self,
     shard: u32,
@@ -460,8 +459,7 @@ impl<'a> CacheKeys<'a> {
           .filter_ok(move |entry| matches(entry.key_hash()))
       });
 
-    // SingleValue SSTs have unique keys. Across SSTs, the lowest file
-    // index wins, including when the newest entry is a tombstone.
+    // Deduplicate before dropping tombstones so deleted keys stay hidden.
     let entries = match streams.exactly_one() {
       Ok(single) => Either::Left(single),
       Err(streams) => Either::Right(

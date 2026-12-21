@@ -67,8 +67,9 @@ impl AccessHistory {
       return;
     }
     *self = Self::load(db, handle.max_age(), handle.codec()).unwrap_or_else(|error| {
-      let logger = handle.logger();
-      logger.warn(format!("Failed to load cache access history: {error:#}"));
+      handle
+        .logger()
+        .warn(format!("Failed to load cache access history: {error:#}"));
       // Discard stale history with the next batch so untracked writes get a full maxAge.
       Self::Disabled {
         clear_pending: true,
@@ -84,7 +85,7 @@ impl AccessHistory {
       });
     };
 
-    // Seven complete windows cover maxAge, plus the current partial window.
+    // The current window may be partial, so the other windows must cover maxAge.
     let window_ms = age.saturating_mul(1000).div_ceil((WINDOW_COUNT - 1) as u64);
     let windows = match data.and_then(|bytes| codec.decode::<WindowsIndex>(&bytes).ok()) {
       Some(index) if index.window_ms == window_ms => AccessWindows::load_filters(db, index)?,
@@ -200,7 +201,7 @@ impl AccessWindows {
 
   fn action_at(&self, epoch: WindowEpoch) -> WindowAction {
     let next = self.index.next_gc_epoch;
-    // Reset on first use or clock rollback. Future slots must be empty during warmup.
+    // A populated future slot during warmup indicates a clock rollback.
     if next == 0
       || next > epoch + WINDOW_COUNT as u64
       || window_slots(epoch + 1..next).any(|slot| self.filters[slot].is_some())
@@ -248,13 +249,13 @@ impl AccessWindows {
   }
 
   fn expired_key_filter(&self) -> impl Fn(u64) -> bool + Copy {
-    // After rotation the next slot is the oldest. Split once per scan, newest first.
+    // After rotation the next slot is the oldest.
     let (newer, older) = self.filters.split_at(window_slot(self.index.next_gc_epoch));
     move |hash| {
-      newer
+      older
         .iter()
+        .chain(newer)
         .rev()
-        .chain(older.iter().rev())
         .flatten()
         .all(|filter| !filter.contains_fingerprint(hash))
     }

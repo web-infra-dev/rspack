@@ -26,13 +26,9 @@ pub struct CacheValidator {
 }
 
 impl CacheValidator {
-  pub fn new(
-    rspack_pkg_version: String,
-    cache_version: String,
-    configured_build_dependencies: InternedPathSet,
-  ) -> Self {
+  pub fn new(cache_version: String, configured_build_dependencies: InternedPathSet) -> Self {
     Self {
-      rspack_pkg_version,
+      rspack_pkg_version: rspack_workspace::rspack_pkg_version!().to_string(),
       cache_version,
       configured_build_dependencies,
       build_dependencies: Default::default(),
@@ -73,8 +69,7 @@ impl CacheValidator {
       .check_snapshot_valid(build_dependencies_snapshot)
       .await;
     logger.time_end(start);
-    let validation = validation?;
-    Ok(match validation {
+    Ok(match validation? {
       SnapshotValidationResult::Valid => {
         *self = validator;
         CacheValidatorResult::Valid
