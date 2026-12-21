@@ -32,14 +32,14 @@ export default {
 
 Rspack skips files that match these paths when it validates a snapshot. Use this option only for files that never change once written.
 
-For example, suppose Yarn stores package archives in your project's `.yarn/cache` directory. If each archive's name changes whenever its contents change, you can add this directory to `immutablePaths`.
+For example, a script that processes images before the build can include a content hash in each filename, as in `logo.a1b2c3d4.png`. If `src/generated/images` contains only these images, you can add the directory to `immutablePaths`.
 
 ```js filename="rspack.config.mjs"
 import { join } from 'node:path';
 
 export default {
   snapshot: {
-    immutablePaths: [join(import.meta.dirname, '.yarn/cache/')],
+    immutablePaths: [join(import.meta.dirname, 'src/generated/images/')],
   },
 };
 ```
@@ -49,16 +49,14 @@ export default {
 - **Type:** `(RegExp | string)[]`
 - **Default:** `[/[\\/]node_modules[\\/][^.]/]`
 
-Use `managedPaths` for packages you update only through a package manager. Rspack checks the `version` field in each package's `package.json` and skips individual file checks.
+Use `managedPaths` for packages you update only through a package manager.
 
-In a monorepo, add this configuration to `rspack.config.mjs` at the repository root to replace the default pattern. Rspack checks package versions only for shared dependencies hoisted to the root `node_modules` directory. It checks individual files in `packages/app/node_modules`.
+For packages in `node_modules`, this configuration tells Rspack to check the `version` field in `package.json` and skip individual file checks.
 
 ```js filename="rspack.config.mjs"
-import { join } from 'node:path';
-
 export default {
   snapshot: {
-    managedPaths: [join(import.meta.dirname, 'node_modules/')],
+    managedPaths: [/[\\/]node_modules[\\/]/],
   },
 };
 ```
@@ -70,7 +68,7 @@ export default {
 
 Use `unmanagedPaths` to exclude paths from [`snapshot.managedPaths`](#snapshotmanagedpaths). For these paths, the snapshot strategy determines whether Rspack checks file timestamps, content hashes, or both.
 
-For example, if you use `patch-package` to patch `lodash`, updating the patch leaves the package version unchanged. Add `node_modules/lodash` to `unmanagedPaths` so Rspack detects changes to the patched files.
+For example, if you use your package manager to patch `lodash`, the package version may stay the same. Add `node_modules/lodash` to `unmanagedPaths` so Rspack detects changes to the patched files.
 
 ```js filename="rspack.config.mjs"
 export default {
