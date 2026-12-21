@@ -103,6 +103,7 @@ pub(crate) enum ImportAccess {
   MemberWrite,
   ComputedWrite(Box<ComputedWrite>),
   BindingWrite {
+    write_only: bool,
     inferred_class: Option<DependencyRange>,
   },
   Assignment {
@@ -191,6 +192,20 @@ impl ESMImportSpecifierDependency {
       resource_identifier,
       loc,
     }
+  }
+
+  // A plain assignment never reads the old value. Keep real ESM references
+  // so non-concatenated modules can write to the native read-only property.
+  fn setter_only(&self, mg: &ModuleGraph) -> bool {
+    matches!(
+      self.access,
+      ImportAccess::BindingWrite {
+        write_only: true,
+        ..
+      }
+    ) && mg
+      .get_module_by_dependency_id(&self.id)
+      .is_some_and(|m| !m.build_meta().esm())
   }
 
   fn computed_export_this_free(
@@ -458,6 +473,9 @@ impl Dependency for ESMImportSpecifierDependency {
     exports_info_artifact: &ExportsInfoArtifact,
     _runtime: Option<&RuntimeSpec>,
   ) -> Vec<ReferencedExport> {
+    if self.setter_only(module_graph) {
+      return rspack_core::create_no_exports_referenced();
+    }
     let mut ids = self.get_ids(module_graph);
     // namespace import
     if ids.is_empty() {
@@ -525,10 +543,9 @@ impl Dependency for ESMImportSpecifierDependency {
     }
 
     if namespace_write {
-      // The namespace must expose this property under its source name.
+      // The receiver and property can be renamed, but writes need an lvalue.
       return vec![
         ReferencedExport::from(ids)
-          .with_can_mangle(false)
           .with_can_inline(false)
           .with_ns_access(true),
       ];
@@ -915,19 +932,24 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
     } else {
       ";"
     };
-    let export_expr = self.get_code_for_ids(
-      code_ids,
-      dep,
-      connection,
-      dep.asi_safe
-        || namespace.is_some()
-        || matches!(
-          dep.access,
-          ImportAccess::BindingWrite { .. } | ImportAccess::Assignment { .. }
-        ),
-      target_active,
-      code_generatable_context,
-    );
+    let setter_only = dep.setter_only(module_graph);
+    let export_expr = if setter_only {
+      String::new()
+    } else {
+      self.get_code_for_ids(
+        code_ids,
+        dep,
+        connection,
+        dep.asi_safe
+          || namespace.is_some()
+          || matches!(
+            dep.access,
+            ImportAccess::BindingWrite { .. } | ImportAccess::Assignment { .. }
+          ),
+        target_active,
+        code_generatable_context,
+      )
+    };
 
     // Outside concatenation a real ESM export is already a read-only property.
     // Inlined values, bare namespaces and interop expressions still need a setter.
@@ -982,7 +1004,10 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
           head
         }
       }
-      ImportAccess::BindingWrite { inferred_class } => {
+      ImportAccess::BindingWrite {
+        inferred_class,
+        write_only,
+      } => {
         if let Some(range) = inferred_class {
           let key = json_stringify_str(&dep.name);
           source.insert(range.start, format!("({{[{key}]: "), None);
@@ -990,6 +1015,9 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
         }
         if is_read_only_property() {
           export_expr
+        } else if *write_only {
+          let name = &dep.name;
+          format!("{prefix}({{ set {name}(_) {{ {THROW_READ_ONLY} }} }}).{name}")
         } else {
           let name = &dep.name;
           format!(
@@ -1009,7 +1037,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
             format!(
               "function {helper}(ns, key) {{\n\
                function Ref(ns, key) {{ this.ns = ns; this.key = key; }}\n\
-               Ref.prototype = {{ get value() {{ return this.ns[this.key]; }}, \
+               Ref.prototype = {{ ns: 0, key: 0, get value() {{ return this.ns[this.key]; }}, \
                set value(_) {{ this.key in {{}}; {THROW_READ_ONLY} }} }};\n\
                {helper} = Ref; return new Ref(ns, key);\n}}\n"
             ),
@@ -1033,16 +1061,20 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
         return;
       }
       ImportAccess::MemberWrite if let Some(((target, exports_type), (name, _))) = property => {
-        let info = exports.get_exports_info_data(target.module_identifier());
-        let missing = match exports_type {
-          ExportsType::DefaultOnly => name != "default",
-          ExportsType::DefaultWithNamed | ExportsType::Dynamic if name == "default" => false,
-          _ => matches!(
-            info.get_read_only_export_info(name).provided(),
-            Some(ExportProvided::NotProvided)
-          ),
+        let info = exports
+          .get_exports_info_data(target.module_identifier())
+          .get_read_only_export_info(name);
+        // A synthetic default is added by interop and has no mangled name.
+        let synthetic_default =
+          name == "default" && !matches!(exports_type, ExportsType::Namespace);
+        let missing = !synthetic_default
+          && (matches!(exports_type, ExportsType::DefaultOnly)
+            || matches!(info.provided(), Some(ExportProvided::NotProvided)));
+        let property_name = match info.used_name() {
+          Some(UsedNameItem::Str(used)) if !missing && !synthetic_default => used,
+          _ => name,
         };
-        let property = property_access(std::slice::from_ref(name), 0);
+        let property = property_access(std::slice::from_ref(property_name), 0);
         if missing {
           // Runtime namespace objects can be extensible when a missing export
           // only generates a warning. Writes still fail and delete succeeds.

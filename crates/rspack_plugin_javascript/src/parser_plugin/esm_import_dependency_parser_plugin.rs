@@ -56,13 +56,24 @@ fn track_member_write(
     && target.object(ast).span(ast) == span
     && let PropertyKeyData::Expr(key) = ast.property_key_data(target.property(ast))
   {
-    // With a dynamic key the parser visits the receiver and key separately.
-    let mut helper = Atom::from("__rspack_namespace_ref__");
-    while parser.is_variable_defined(helper.as_str()) {
-      helper = Atom::from(format!("{helper}_"));
-    }
+    // The helper is shared across scopes. Avoid both local bindings and
+    // references that would otherwise resolve to globals.
+    let helper = parser.namespace_ref_helper.get_or_insert_with(|| {
+      let semantic = parser.ast.semantic;
+      let mut name = String::from("__rspack_namespace_ref__");
+      while semantic
+        .iter_symbols()
+        .any(|s| ast.get_wtf8(s.symbol.name).as_str() == Some(name.as_str()))
+        || semantic
+          .iter_references()
+          .any(|r| r.reference.symbol.is_none() && ast.get_utf8(r.reference.name) == name)
+      {
+        name.push('_');
+      }
+      Atom::from(name)
+    });
     dep.access = ImportAccess::ComputedWrite(Box::new(ComputedWrite {
-      helper,
+      helper: helper.clone(),
       member: target.span(ast).into(),
       key: key.span(ast).into(),
       name: match &dep.access {
@@ -421,7 +432,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
           infer_name: inferred_class.is_some(),
         }
       } else {
-        ImportAccess::BindingWrite { inferred_class }
+        ImportAccess::BindingWrite {
+          inferred_class,
+          write_only: assign.is_some_and(|expr| expr.operator(ast) == AssignmentOperator::Assign),
+        }
       };
     }
     let tag_info = parser

@@ -525,6 +525,7 @@ pub struct JavascriptParser<'parser> {
   /// The key and whether the object is the call receiver while walking `obj[key]`.
   pub(crate) computed_member: Option<(IdentifierReference, bool)>,
   pub(crate) namespace_keys: Option<FxHashMap<SymbolId, &'parser str>>,
+  pub(crate) namespace_ref_helper: Option<Atom>,
   pub(crate) member_expr_in_optional_chain: bool,
   pub(crate) semicolons: &'parser mut FxHashSet<u32>,
   pub(crate) statement_path: Vec<StatementPath>,
@@ -720,6 +721,7 @@ impl<'parser> JavascriptParser<'parser> {
       member_write_target: None,
       computed_member: None,
       namespace_keys: None,
+      namespace_ref_helper: None,
       definitions_db,
       top_level_definitions,
       plugin_drive,

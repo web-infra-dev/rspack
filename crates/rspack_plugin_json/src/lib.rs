@@ -188,6 +188,11 @@ impl ParserAndGenerator for JsonParserAndGenerator {
           .get_exports_info_data(&module.identifier());
 
         let final_json = match json_data {
+          // A string has no properties to prune when only the module's
+          // evaluation is retained.
+          JsonValue::String(_) | JsonValue::Short(_) if !exports_info.is_used(*runtime) => {
+            Cow::Owned(JsonValue::Null)
+          }
           json::JsonValue::Object(_) | json::JsonValue::Array(_)
             if matches!(
               exports_info.other_exports_info().get_used(*runtime),

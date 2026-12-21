@@ -1,6 +1,6 @@
 import value, { a, b as renamed } from "./dep";
 import * as ns from "./dep";
-import { inner, json, read, reexportedJson } from "./barrel";
+import { canMangleInner, inner, json, read, reexportedJson } from "./barrel";
 import * as strict from "./strict.mjs";
 import { flagged, json as strictJson, write } from "./strict.mjs";
 import * as loose from "./flagged.cjs";
@@ -53,6 +53,8 @@ it("should preserve read-only namespace properties through re-exports", () => {
 	expect(() => ns.a++).toThrow(TypeError);
 	expect(() => ([ns.a] = [2])).toThrow(TypeError);
 	expect(() => (inner.a = 2)).toThrow(TypeError);
+	expect(canMangleInner).toBe(true);
+	expect(inner.canMangleObject ||= false).toBe(true);
 	expect(() => (inner.missing = 2)).toThrow(TypeError);
 	expect(delete inner.missing).toBe(true);
 	expect(ns.a).toBe(1);
@@ -75,6 +77,16 @@ it("should coerce a dynamic namespace key on read and again on write", () => {
 	}] ||= 1)).toThrow(TypeError);
 });
 
+it("should isolate computed writes from globals and inherited properties", () => {
+	expect(typeof __rspack_namespace_ref__).toBe("undefined");
+	Object.defineProperty(Object.prototype, "key", { value: 1, configurable: true });
+	try {
+		strict[String("write")] ||= 1;
+	} finally {
+		delete Object.prototype.key;
+	}
+});
+
 it("should keep CommonJS exports and require re-exports writable", () => {
 	const key = String("extra");
 	child[key] = 2;
@@ -93,6 +105,7 @@ it("should preserve the default of a CommonJS namespace re-exported by strict ES
 it("should keep exported objects writable and tree-shake unused keys", () => {
 	expect(ns.canMangleObject).toBe(true);
 	ns.obj.x = 2;
+	expect(() => (data = 2)).toThrow(TypeError);
 	data.x = 2;
 	expect(ns.obj.x).toBe(2);
 	expect(data.x).toBe(2);
