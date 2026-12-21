@@ -35,7 +35,6 @@ impl DependencyCodeGeneration for ModulePathNameDependency {
 impl AsModuleDependency for ModulePathNameDependency {}
 impl AsContextDependency for ModulePathNameDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ModulePathNameDependencyTemplate;
 

@@ -113,7 +113,6 @@ impl DependencyCodeGeneration for ImportMetaRscDependency {
 
 impl AsContextDependency for ImportMetaRscDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ImportMetaRscDependencyTemplate;
 

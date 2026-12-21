@@ -97,7 +97,6 @@ impl DependencyCodeGeneration for RstestImportDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Default)]
 pub struct ImportDependencyTemplate;
 
