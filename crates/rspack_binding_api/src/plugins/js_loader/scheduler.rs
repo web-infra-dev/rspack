@@ -17,7 +17,7 @@ use crate::js_tasks::{JsTask, LoaderTask, dispatcher_for_owner};
 impl JsLoaderRspackPlugin {
   #[inline]
   fn parallel_v2_enabled(&self) -> bool {
-    self.parallel_mode == 2
+    !cfg!(target_family = "wasm") && self.parallel_mode == 2
   }
 
   async fn update_loaders_without_pitch(&self, list: Vec<String>) {
