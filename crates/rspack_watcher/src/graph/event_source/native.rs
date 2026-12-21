@@ -4,6 +4,8 @@ use notify::{
   Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
   event::{ModifyKind, RenameMode},
 };
+#[cfg(any(target_os = "windows", feature = "testing"))]
+use rspack_paths::InternedPathSet;
 use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap};
 use slotmap::SlotMap;
 use smallvec::SmallVec;
@@ -16,15 +18,97 @@ use crate::{
   paths::{normalize_dir_path, os_dir_path, owner_path},
 };
 
-struct NativeWatchEntry {
-  dir_id: DirId,
-  logical_path: InternedPath,
-  canonical_path: InternedPath,
-  watch_path: InternedPath,
+pub(crate) struct NativeWatchEntry {
+  pub(crate) dir_id: DirId,
+  pub(crate) logical_path: InternedPath,
+  pub(crate) canonical_path: InternedPath,
+  pub(crate) watch_path: InternedPath,
   #[cfg(not(target_os = "windows"))]
-  parent_watches: SmallVec<[InternedPath; 1]>,
+  pub(crate) parent_watches: SmallVec<[InternedPath; 1]>,
   #[cfg(not(target_os = "windows"))]
-  active: bool,
+  pub(crate) active: bool,
+}
+
+#[cfg(any(not(target_os = "windows"), feature = "testing"))]
+pub(crate) fn install_parent_watches<E>(
+  watched_refcounts: &mut InternedPathMap<usize>,
+  parent_watches: &[InternedPath],
+  mut watch_dir: impl FnMut(&InternedPath) -> Result<(), E>,
+) -> SmallVec<[InternedPath; 1]> {
+  let mut installed = SmallVec::new();
+  for parent in parent_watches {
+    if let Some(p_count) = watched_refcounts.get_mut(parent) {
+      *p_count += 1;
+      installed.push(parent.clone());
+    } else if watch_dir(parent).is_ok() {
+      watched_refcounts.insert(parent.clone(), 1);
+      installed.push(parent.clone());
+    }
+  }
+  installed
+}
+
+#[cfg(any(target_os = "windows", feature = "testing"))]
+pub(crate) fn apply_windows_watch_plan<E>(
+  active_os_watches: &mut InternedPathMap<RecursiveMode>,
+  desired: &InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>,
+  watches: &SlotMap<OsWatchId, NativeWatchEntry>,
+  mut watch_dir: impl FnMut(&InternedPath, RecursiveMode) -> Result<(), E>,
+  mut unwatch_dir: impl FnMut(&InternedPath),
+  mut on_watch_error: impl FnMut(&NativeWatchEntry, &E),
+) {
+  let mut kept_paths = InternedPathSet::default();
+
+  // Install or replace desired watches before removing stale ones so switching
+  // scope never leaves an unwatched gap; notify 9 replaces modes atomically.
+  for (path, (mode, member_ids)) in desired {
+    if active_os_watches.get(path) == Some(mode) {
+      kept_paths.insert(path.clone());
+      continue;
+    }
+    match watch_dir(path, *mode) {
+      Ok(()) => {
+        active_os_watches.insert(path.clone(), *mode);
+        kept_paths.insert(path.clone());
+      }
+      Err(err) => {
+        if *mode == RecursiveMode::Recursive {
+          for id in member_ids {
+            let Some(entry) = watches.get(*id) else {
+              continue;
+            };
+            let target = &entry.watch_path;
+            if active_os_watches.get(target) == Some(&RecursiveMode::NonRecursive) {
+              kept_paths.insert(target.clone());
+              continue;
+            }
+            if let Err(fallback_err) = watch_dir(target, RecursiveMode::NonRecursive) {
+              on_watch_error(entry, &fallback_err);
+            } else {
+              active_os_watches.insert(target.clone(), RecursiveMode::NonRecursive);
+              kept_paths.insert(target.clone());
+            }
+          }
+        } else {
+          for id in member_ids {
+            if let Some(entry) = watches.get(*id) {
+              on_watch_error(entry, &err);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let stale_paths: Vec<InternedPath> = active_os_watches
+    .keys()
+    .filter(|path| !kept_paths.contains(*path))
+    .cloned()
+    .collect();
+  for path in stale_paths {
+    active_os_watches.remove(&path);
+    unwatch_dir(&path);
+  }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -196,16 +280,14 @@ impl NativeEventSource {
       return Err((dir_id, rspack_error::error!(err.to_string())));
     }
     *count += 1;
-    for parent in &parent_watches {
-      let p_count = self.watched_refcounts.entry(parent.clone()).or_insert(0);
-      if *p_count == 0 {
-        let _ = watcher.watch(
+    let installed_parents =
+      install_parent_watches(&mut self.watched_refcounts, &parent_watches, |parent| {
+        watcher.watch(
           os_dir_path(parent).as_std_path(),
           RecursiveMode::NonRecursive,
-        );
-      }
-      *p_count += 1;
-    }
+        )
+      });
+    entry.parent_watches = installed_parents;
     entry.active = true;
     Ok(())
   }
@@ -298,78 +380,33 @@ impl NativeEventSource {
     };
 
     let mut errors: Vec<(DirId, rspack_error::Error)> = Vec::new();
+    let sink = &self.sink;
 
-    let stale_paths: Vec<InternedPath> = self
-      .active_os_watches
-      .keys()
-      .filter(|path| !desired.contains_key(*path))
-      .cloned()
-      .collect();
-    for path in stale_paths {
-      self.active_os_watches.remove(&path);
-      if let Err(err) = watcher.unwatch(os_dir_path(&path).as_std_path())
-        && !matches!(err.kind, notify::ErrorKind::WatchNotFound)
-      {
-        tracing::warn!(
-          target: "rspack_watcher::event_source",
-          path = ?path,
-          "failed to unwatch stale path: {err:?}"
-        );
-      }
-    }
-
-    for (path, (mode, member_ids)) in &desired {
-      if self.active_os_watches.get(path) == Some(mode) {
-        continue;
-      }
-      if self.active_os_watches.remove(path).is_some() {
-        let _ = watcher.unwatch(os_dir_path(path).as_std_path());
-      }
-      match watcher.watch(os_dir_path(path).as_std_path(), *mode) {
-        Ok(()) => {
-          self.active_os_watches.insert(path.clone(), *mode);
+    apply_windows_watch_plan(
+      &mut self.active_os_watches,
+      &desired,
+      &self.watches,
+      |path, mode| watcher.watch(os_dir_path(path).as_std_path(), mode),
+      |path| {
+        if let Err(err) = watcher.unwatch(os_dir_path(path).as_std_path())
+          && !matches!(err.kind, notify::ErrorKind::WatchNotFound)
+        {
+          tracing::warn!(
+            target: "rspack_watcher::event_source",
+            path = ?path,
+            "failed to unwatch stale path: {err:?}"
+          );
         }
-        Err(err) => {
-          if *mode == RecursiveMode::Recursive {
-            for id in member_ids {
-              let Some(entry) = self.watches.get(*id) else {
-                continue;
-              };
-              let target = &entry.watch_path;
-              if self.active_os_watches.get(target) == Some(&RecursiveMode::NonRecursive) {
-                continue;
-              }
-              if let Err(fallback_err) = watcher.watch(
-                os_dir_path(target).as_std_path(),
-                RecursiveMode::NonRecursive,
-              ) {
-                let gone = !os_dir_path(&entry.logical_path).is_dir();
-                (self.sink)(OsEvent::DirError {
-                  dir_id: entry.dir_id,
-                  gone,
-                });
-                errors.push((entry.dir_id, rspack_error::error!(fallback_err.to_string())));
-              } else {
-                self
-                  .active_os_watches
-                  .insert(target.clone(), RecursiveMode::NonRecursive);
-              }
-            }
-          } else if !member_ids.is_empty() {
-            let gone = !os_dir_path(path).is_dir();
-            for id in member_ids {
-              if let Some(entry) = self.watches.get(*id) {
-                (self.sink)(OsEvent::DirError {
-                  dir_id: entry.dir_id,
-                  gone,
-                });
-                errors.push((entry.dir_id, rspack_error::error!(err.to_string())));
-              }
-            }
-          }
-        }
-      }
-    }
+      },
+      |entry, err| {
+        let gone = !os_dir_path(&entry.logical_path).is_dir();
+        (sink)(OsEvent::DirError {
+          dir_id: entry.dir_id,
+          gone,
+        });
+        errors.push((entry.dir_id, rspack_error::error!(err.to_string())));
+      },
+    );
 
     self.watcher = Some(watcher);
     if errors.is_empty() {

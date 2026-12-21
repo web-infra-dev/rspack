@@ -162,3 +162,207 @@ pub fn directory_watcher_has_no_files(watcher: &FsWatcher, dir: &InternedPath) -
   })
   .unwrap_or(false)
 }
+
+pub fn verify_parent_watch_failure_does_not_bump_refcount() {
+  use rspack_paths::InternedPathMap;
+
+  use crate::graph::event_source::native::install_parent_watches;
+
+  let parent = InternedPath::from("/r");
+  let mut refcounts = InternedPathMap::default();
+  let mut calls = 0usize;
+
+  let installed_fail = install_parent_watches(
+    &mut refcounts,
+    std::slice::from_ref(&parent),
+    |_| -> Result<(), ()> {
+      calls += 1;
+      Err(())
+    },
+  );
+  assert_eq!(calls, 1);
+  assert!(installed_fail.is_empty());
+  assert!(!refcounts.contains_key(&parent));
+
+  let installed_retry = install_parent_watches(
+    &mut refcounts,
+    std::slice::from_ref(&parent),
+    |_| -> Result<(), ()> {
+      calls += 1;
+      Ok(())
+    },
+  );
+  assert_eq!(calls, 2);
+  assert_eq!(installed_retry.as_slice(), std::slice::from_ref(&parent));
+  assert_eq!(refcounts.get(&parent), Some(&1));
+
+  let installed_reuse = install_parent_watches(
+    &mut refcounts,
+    std::slice::from_ref(&parent),
+    |_| -> Result<(), ()> {
+      calls += 1;
+      panic!("watch_dir must not be called when refcount > 0");
+    },
+  );
+  assert_eq!(calls, 2);
+  assert_eq!(installed_reuse.as_slice(), std::slice::from_ref(&parent));
+  assert_eq!(refcounts.get(&parent), Some(&2));
+
+  // Releasing the failed entry decrements nothing because it holds no installed parent watch.
+  for path in &installed_fail {
+    if let Some(count) = refcounts.get_mut(path) {
+      *count = count.saturating_sub(1);
+    }
+  }
+  assert_eq!(refcounts.get(&parent), Some(&2));
+}
+
+pub fn verify_windows_watch_plan_installs_before_unwatch() {
+  use notify::RecursiveMode;
+  use rspack_paths::InternedPathMap;
+  use slotmap::SlotMap;
+
+  use crate::graph::{
+    DirId, OsWatchId,
+    event_source::native::{NativeWatchEntry, apply_windows_watch_plan},
+  };
+
+  #[derive(Debug, PartialEq, Eq)]
+  enum Op {
+    Watch(InternedPath, RecursiveMode),
+    Unwatch(InternedPath),
+  }
+
+  let make_entry = |dir_id: DirId, path: &InternedPath| NativeWatchEntry {
+    dir_id,
+    logical_path: path.clone(),
+    canonical_path: path.clone(),
+    watch_path: path.clone(),
+    #[cfg(not(target_os = "windows"))]
+    parent_watches: smallvec::SmallVec::new(),
+    #[cfg(not(target_os = "windows"))]
+    active: false,
+  };
+
+  let parent = InternedPath::from("/r");
+  let child = InternedPath::from("/r/a");
+  let mut dirs: SlotMap<DirId, ()> = SlotMap::with_key();
+  let d_parent = dirs.insert(());
+  let d_child = dirs.insert(());
+  let mut watches: SlotMap<OsWatchId, NativeWatchEntry> = SlotMap::with_key();
+  let w_parent = watches.insert(make_entry(d_parent, &parent));
+  let w_child = watches.insert(make_entry(d_child, &child));
+
+  // 1. Fold child NonRecursive -> parent Recursive: install parent before unwatching child.
+  let mut active = InternedPathMap::default();
+  active.insert(child.clone(), RecursiveMode::NonRecursive);
+  let mut desired = InternedPathMap::default();
+  desired.insert(
+    parent.clone(),
+    (RecursiveMode::Recursive, vec![w_parent, w_child]),
+  );
+  let mut ops = Vec::new();
+  let mut errors = Vec::new();
+  apply_windows_watch_plan(
+    &mut active,
+    &desired,
+    &watches,
+    |path, mode| -> Result<(), ()> {
+      ops.push(Op::Watch(path.clone(), mode));
+      Ok(())
+    },
+    |path| ops.push(Op::Unwatch(path.clone())),
+    |entry, ()| errors.push(entry.dir_id),
+  );
+  assert!(errors.is_empty());
+  assert_eq!(
+    ops,
+    vec![
+      Op::Watch(parent.clone(), RecursiveMode::Recursive),
+      Op::Unwatch(child.clone()),
+    ]
+  );
+
+  // 2. Unfold parent Recursive -> child NonRecursive: install child before unwatching parent.
+  let mut active = InternedPathMap::default();
+  active.insert(parent.clone(), RecursiveMode::Recursive);
+  let mut desired = InternedPathMap::default();
+  desired.insert(child.clone(), (RecursiveMode::NonRecursive, vec![w_child]));
+  let mut ops = Vec::new();
+  let mut errors = Vec::new();
+  apply_windows_watch_plan(
+    &mut active,
+    &desired,
+    &watches,
+    |path, mode| -> Result<(), ()> {
+      ops.push(Op::Watch(path.clone(), mode));
+      Ok(())
+    },
+    |path| ops.push(Op::Unwatch(path.clone())),
+    |entry, ()| errors.push(entry.dir_id),
+  );
+  assert!(errors.is_empty());
+  assert_eq!(
+    ops,
+    vec![
+      Op::Watch(child.clone(), RecursiveMode::NonRecursive),
+      Op::Unwatch(parent.clone()),
+    ]
+  );
+
+  // 3. Same-path upgrade NonRecursive -> Recursive: replace in place without unwatching first.
+  let mut active = InternedPathMap::default();
+  active.insert(parent.clone(), RecursiveMode::NonRecursive);
+  let mut desired = InternedPathMap::default();
+  desired.insert(parent.clone(), (RecursiveMode::Recursive, vec![w_parent]));
+  let mut ops = Vec::new();
+  let mut errors = Vec::new();
+  apply_windows_watch_plan(
+    &mut active,
+    &desired,
+    &watches,
+    |path, mode| -> Result<(), ()> {
+      ops.push(Op::Watch(path.clone(), mode));
+      Ok(())
+    },
+    |path| ops.push(Op::Unwatch(path.clone())),
+    |entry, ()| errors.push(entry.dir_id),
+  );
+  assert!(errors.is_empty());
+  assert_eq!(
+    ops,
+    vec![Op::Watch(parent.clone(), RecursiveMode::Recursive)]
+  );
+
+  // 4. Recursive failure fallback keeps the existing child NonRecursive watch untouched.
+  let mut active = InternedPathMap::default();
+  active.insert(child.clone(), RecursiveMode::NonRecursive);
+  let mut desired = InternedPathMap::default();
+  desired.insert(
+    parent.clone(),
+    (RecursiveMode::Recursive, vec![w_parent, w_child]),
+  );
+  let mut ops = Vec::new();
+  let mut errors = Vec::new();
+  apply_windows_watch_plan(
+    &mut active,
+    &desired,
+    &watches,
+    |path, mode| -> Result<(), ()> {
+      ops.push(Op::Watch(path.clone(), mode));
+      if path == &parent { Err(()) } else { Ok(()) }
+    },
+    |path| ops.push(Op::Unwatch(path.clone())),
+    |entry, ()| errors.push(entry.dir_id),
+  );
+  assert_eq!(errors, vec![d_parent]);
+  assert_eq!(active.get(&child), Some(&RecursiveMode::NonRecursive));
+  assert!(!active.contains_key(&parent));
+  assert_eq!(
+    ops,
+    vec![
+      Op::Watch(parent.clone(), RecursiveMode::Recursive),
+      Op::Watch(parent.clone(), RecursiveMode::NonRecursive),
+    ]
+  );
+}

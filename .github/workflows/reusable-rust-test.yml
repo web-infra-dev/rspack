@@ -182,6 +182,7 @@ jobs:
           cargo test -p rspack_watcher --features graph_engine -- \
             --skip a_scanned_removal_of_a_file_back_on_disk_is_reported_as_a_change \
             --nocapture
+          cargo test -p rspack_watcher --features graph_engine,testing --test graph_native_event_source -- --nocapture
           cargo test -p rspack_watcher_testing --features rspack_watcher/graph_engine \
             --test burst_aggregation \
             --test directory_accuracy \
