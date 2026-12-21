@@ -14,7 +14,7 @@ use crate::{
   link_resolver::strip_windows_verbatim,
   paths::{normalize_dir_path, os_dir_path},
   scan::ScanMode,
-  time::{FileRecord, probe_directory},
+  time::probe_directory,
 };
 
 pub(super) fn is_path_missing_error(err: &std::io::Error) -> bool {
@@ -517,9 +517,8 @@ impl WatcherEngine {
         if already_same {
           if let Some(d) = self.dirs.get_mut(link_dir)
             && let Some(binding) = d.symlink_file_targets.get_mut(&link_path)
-            && std::mem::take(&mut binding.target_missing)
           {
-            d.clear_file(&link_path, FileRecord::clear_present);
+            binding.target_missing = false;
           }
           return;
         }

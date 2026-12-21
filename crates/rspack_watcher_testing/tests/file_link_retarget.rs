@@ -107,3 +107,84 @@ async fn file_link_moves_to_new_target() {
 async fn file_link_leaves_shared_target_subscribed() {
   retarget(true).await;
 }
+
+#[tokio::test]
+async fn file_link_replaced_with_same_mtime_rebinds_on_next_watch() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("root").assert_utf8();
+  let src = root.join("src");
+  let dir_a = root.join("pkg-a");
+  let dir_b = root.join("pkg-b");
+  for dir in [&src, &dir_a, &dir_b] {
+    fs::create_dir(dir).expect("mkdir");
+  }
+  let target_a = dir_a.join("index.js");
+  let target_b = dir_b.join("index.js");
+  let link = src.join("entry.js");
+  let staged = src.join(".next");
+  fs::write(&target_a, "a1").expect("write a");
+  fs::write(&target_b, "b1").expect("write b");
+  symlink(&target_a, &link).expect("link -> a");
+  let set_old_symlink_mtime = |path: &Path| {
+    let status = std::process::Command::new("touch")
+      .args(["-h", "-t", "202001010000", path.as_str()])
+      .status()
+      .expect("run touch -h");
+    assert!(status.success(), "touch -h failed for {path}");
+  };
+  set_old_symlink_mtime(&link);
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: true,
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    Default::default(),
+  );
+  let (tx, mut rx) = mpsc::unbounded_channel();
+  let watch_call = |added: &[&Path], removed: &[&Path]| {
+    watcher.watch(
+      (
+        added.iter().copied().map(InternedPath::from),
+        removed.iter().copied().map(InternedPath::from),
+      ),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      std::time::SystemTime::now(),
+      Box::new(Recorder(tx.clone())),
+      Box::new(Recorder(tx.clone())),
+    )
+  };
+  watch_call(&[&link], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  while rx.try_recv().is_ok() {}
+
+  // Atomically replace link -> a with link -> b carrying the exact same historical mtime.
+  symlink(&target_b, &staged).expect("stage link -> b");
+  set_old_symlink_mtime(&staged);
+  fs::rename(&staged, &link).expect("replace link");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  while rx.try_recv().is_ok() {}
+
+  // Re-calling watch() with retained dependencies must re-resolve the symlink.
+  watch_call(&[], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  while rx.try_recv().is_ok() {}
+
+  // Old target A must no longer trigger notifications.
+  fs::write(&target_a, "a2").expect("edit old target a");
+  let stale = timeout(Duration::from_millis(300), rx.recv()).await;
+  assert!(
+    stale.is_err(),
+    "stale notification for old target A: {stale:?}"
+  );
+
+  // New target B must trigger notifications for link.
+  fs::write(&target_b, "b2").expect("edit new target b");
+  expect_batch(&mut rx, &[&link], "edit new target b").await;
+
+  watch_call(&[], &[&link]).await;
+  assert_eq!(watcher.index_sizes(), (0, 0));
+  watcher.close().await.expect("close");
+}

@@ -460,3 +460,47 @@ async fn retargeting_to_a_missing_file_drops_the_old_context_subscription() {
       .is_empty()
   );
 }
+
+#[tokio::test]
+async fn retargeting_file_symlink_preserves_timestamp_and_reports_subsequent_delete() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let target_a = root.join("a.js");
+  let target_b = root.join("b.js");
+  let link = ctx.join("link.js");
+  let staged = root.join("staged.js");
+  fs::create_dir(&ctx).expect("create ctx");
+  fs::write(&target_a, "a").expect("write a");
+  fs::write(&target_b, "b").expect("write b");
+  symlink(&target_a, &link).expect("create link -> a");
+
+  let watcher = new_follow_watcher();
+  let recorder = EventRecorder::default();
+  watch_dirs(&watcher, &recorder, &[ctx.as_path()], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  recorder.clear();
+
+  symlink(&target_b, &staged).expect("stage link -> b");
+  fs::rename(&staged, &link).expect("atomically retarget link");
+  wait_until(|| recorder.has_changed(&ctx), "retarget notifies ctx").await;
+
+  let (files, _) = watcher.collect_time_info_entries();
+  assert!(
+    files.iter().any(|(path, _)| path == link.as_str()),
+    "link timestamp must be preserved after retarget: {files:?}"
+  );
+
+  recorder.clear();
+  fs::remove_file(&link).expect("remove retargeted link");
+  wait_until(
+    || recorder.has_changed(&ctx),
+    "deleting retargeted link notifies ctx",
+  )
+  .await;
+  watcher.close().await.expect("close watcher");
+}
