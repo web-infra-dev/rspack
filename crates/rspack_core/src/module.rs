@@ -17,7 +17,9 @@ use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher, write_u64_hex};
 use rspack_intern::{Atom, AtomSet, IndexAtomMap};
 use rspack_sources::BoxSource;
-use rspack_util::{ext::AsAny, fx_hash::FxIndexMap, source_map::SourceMapKind};
+use rspack_util::{
+  ext::AsAny, fx_hash::FxIndexMap, identifier::make_paths_relative, source_map::SourceMapKind,
+};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::Serialize;
 use smol_str::SmolStr;
@@ -1071,6 +1073,14 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
   fn lib_ident(&self, _options: LibIdentOptions) -> Option<Cow<'_, str>> {
     // Align with https://github.com/webpack/webpack/blob/4b4ca3bb53f36a5b8fc6bc1bd976ed7af161bd80/lib/Module.js#L845
     None
+  }
+
+  /// The name that the hashed and deterministic id plugins hash for this module: its identifier
+  /// with absolute paths made relative to `context`. Override it when the identifier embeds an
+  /// absolute path that [`make_paths_relative`] cannot find (it only splits on `|` and `!`), so
+  /// module and chunk ids do not depend on where the project is located on disk.
+  fn id_name(&self, context: &str) -> String {
+    make_paths_relative(context, &self.identifier())
   }
 
   fn get_concatenation_bailout_reason(

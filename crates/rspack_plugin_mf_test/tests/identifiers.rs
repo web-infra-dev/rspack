@@ -176,3 +176,61 @@ fn test_consume_identifier_distinguishes_strict_and_singleton() {
   assert!(singleton.identifier().as_str().contains(" (singleton)"));
   assert!(!singleton.identifier().as_str().contains(" (strict)"));
 }
+
+fn shared_modules_under(root: &str) -> [Box<dyn Module>; 2] {
+  let path = format!("{root}/node_modules/react/index.js");
+  let consume = ConsumeSharedModule::new_enhanced(
+    Context::from(root),
+    EnhancedConsumeOptions {
+      request: None,
+      issuer_layer: None,
+      layer: None,
+      import: None,
+      import_resolved: Some(path.clone()),
+      share_key: "react".to_string(),
+      share_scope: ShareScope::Single("default".into()),
+      required_version: None,
+      package_name: None,
+      strict_version: true,
+      singleton: false,
+      eager: false,
+      tree_shaking_mode: None,
+    },
+    RuntimeMode::Webpack,
+  );
+  let provide = ProvideSharedModule::new_enhanced(
+    ShareScope::Single("default".into()),
+    "react".to_string(),
+    ProvideVersion::Version("1.0.0".to_string()),
+    path,
+    false,
+    None,
+    None,
+    None,
+    None,
+    None,
+    RuntimeMode::Webpack,
+  );
+  [Box::new(consume), Box::new(provide)]
+}
+
+#[test]
+fn test_id_names_do_not_depend_on_the_project_location() {
+  let [consume_a, provide_a] = shared_modules_under("/checkout/a");
+  let [consume_b, provide_b] = shared_modules_under("/elsewhere/b");
+  assert_ne!(consume_a.identifier(), consume_b.identifier());
+
+  let consume = consume_a.id_name("/checkout/a");
+  assert_eq!(consume, consume_b.id_name("/elsewhere/b"));
+  assert!(
+    consume.contains("(fallback: ./node_modules/react/index.js)"),
+    "{consume}"
+  );
+
+  let provide = provide_a.id_name("/checkout/a");
+  assert_eq!(provide, provide_b.id_name("/elsewhere/b"));
+  assert!(
+    provide.contains(" = ./node_modules/react/index.js [identity:"),
+    "{provide}"
+  );
+}
