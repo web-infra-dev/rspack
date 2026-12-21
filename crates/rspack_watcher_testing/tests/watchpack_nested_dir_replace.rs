@@ -261,3 +261,160 @@ async fn replacing_nested_dir_kept_alive_by_subscription_never_ends_with_stale_c
     watcher.close().await.expect("close watcher");
   }
 }
+
+#[tokio::test]
+async fn moving_directory_with_aged_files_into_watched_dir_reports_nested_files_without_duplicate_dir_notice()
+ {
+  rspack_watcher::testing::setup_test_fs_accuracy();
+
+  for replace_existing in [false, true] {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let root = tmp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+    let src = root.join("src");
+    let config = src.join("config");
+    let leaf = config.join("leaf.js");
+    let sub = config.join("sub");
+    let deep = sub.join("deep.js");
+    let stage = root.join("stage");
+    let stage_sub = stage.join("sub");
+    let stage_leaf = stage.join("leaf.js");
+    let stage_deep = stage_sub.join("deep.js");
+
+    fs::create_dir(&src).expect("create src");
+    if replace_existing {
+      fs::create_dir(&config).expect("create existing config dir");
+      set_aged(&config);
+    }
+    fs::create_dir_all(&stage_sub).expect("create stage/sub");
+    fs::write(&stage_leaf, "export default 1").expect("write stage/leaf.js");
+    fs::write(&stage_deep, "export default 2").expect("write stage/sub/deep.js");
+    set_aged(&stage_leaf);
+    set_aged(&stage_deep);
+    set_aged(&stage_sub);
+    set_aged(&stage);
+    set_aged(&src);
+
+    let recorder = RecordingHandler::default();
+    let watcher = FsWatcher::new(
+      FsWatcherOptions {
+        aggregate_timeout: Some(120),
+        ..Default::default()
+      },
+      FsWatcherIgnored::None,
+    );
+    watcher
+      .watch(
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::once(intern(&src)), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        SystemTime::now(),
+        Box::new(recorder.clone()),
+        Box::new(recorder.clone()),
+      )
+      .await;
+
+    sleep(Duration::from_millis(400)).await;
+    wait_until(
+      || {
+        let (changed, deleted) = watcher.peek_aggregated();
+        changed.is_empty() && deleted.is_empty()
+      },
+      "initial aggregate to settle",
+    )
+    .await;
+    recorder.clear();
+
+    if replace_existing {
+      fs::remove_dir(&config).expect("remove existing config dir");
+    }
+    fs::rename(&stage, &config).expect("move aged stage directory into src/config");
+
+    let src_str = src.as_str();
+    let config_str = config.as_str();
+    let sub_str = sub.as_str();
+    let leaf_str = leaf.as_str();
+    let deep_str = deep.as_str();
+
+    wait_until(
+      || {
+        let rec = recorder.0.lock().expect("recorder lock poisoned");
+        let saw_leaf = rec
+          .raw_order
+          .iter()
+          .any(|(p, k)| p == leaf_str && *k == RecordedRawKind::Change);
+        let saw_deep = rec
+          .raw_order
+          .iter()
+          .any(|(p, k)| p == deep_str && *k == RecordedRawKind::Change);
+        saw_leaf && saw_deep && rec.agg_changed.iter().any(|p| p == src_str)
+      },
+      "raw change events for aged files inside moved-in directory",
+    )
+    .await;
+    sleep(Duration::from_millis(200)).await;
+
+    let snap = recorder.snapshot();
+    assert!(
+      snap.agg_changed.iter().any(|p| p == src_str)
+        && !snap.agg_deleted.iter().any(|p| p == src_str),
+      "replace_existing={replace_existing}: expected src changed, got {snap:?}"
+    );
+    if !replace_existing {
+      let config_changes = snap
+        .raw_order
+        .iter()
+        .filter(|(p, k)| p == config_str && *k == RecordedRawKind::Change)
+        .count();
+      let sub_changes = snap
+        .raw_order
+        .iter()
+        .filter(|(p, k)| p == sub_str && *k == RecordedRawKind::Change)
+        .count();
+      assert_eq!(
+        config_changes, 1,
+        "fresh move-in must not emit duplicate Change for config dir, got {:?}",
+        snap.raw_order
+      );
+      assert_eq!(
+        sub_changes, 1,
+        "fresh move-in must not emit duplicate Change for nested sub dir, got {:?}",
+        snap.raw_order
+      );
+    }
+
+    let (files, _) = watcher.collect_time_info_entries();
+    assert!(
+      matches!(
+        files
+          .iter()
+          .rev()
+          .find(|(p, _)| p == leaf_str)
+          .map(|(_, e)| e),
+        Some(TimeInfoEntry::Entry { .. })
+      ),
+      "replace_existing={replace_existing}: snapshot must include leaf.js, got {files:?}"
+    );
+
+    // Editing the moved-in file afterwards must also trigger notifications.
+    recorder.clear();
+    fs::write(&leaf, "export default 3").expect("edit moved-in leaf.js");
+    wait_until(
+      || {
+        let rec = recorder.0.lock().expect("recorder lock poisoned");
+        rec
+          .raw_order
+          .iter()
+          .any(|(p, k)| p == leaf_str && *k == RecordedRawKind::Change)
+          && rec.agg_changed.iter().any(|p| p == src_str)
+      },
+      "subsequent edit of moved-in leaf.js",
+    )
+    .await;
+
+    watcher.close().await.expect("close watcher");
+  }
+}

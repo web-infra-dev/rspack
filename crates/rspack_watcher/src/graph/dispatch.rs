@@ -190,9 +190,12 @@ impl WatcherEngine {
         }
         SubConsumer::NestedChild {
           parent_dir,
+          entry_path,
           appeared,
-          ..
         } => {
+          if appeared && notice.kind == ChangeKind::Change && notice.item == entry_path {
+            continue;
+          }
           self.dispatch_queue.push_back(DirEvent::DirChanged {
             dir: parent_dir,
             item: notice.item,
@@ -414,9 +417,12 @@ impl WatcherEngine {
                 }
                 SubConsumer::NestedChild {
                   parent_dir,
+                  entry_path,
                   appeared,
-                  ..
                 } => {
+                  if cur_initial && sub.start_time == 1 && cur_item == entry_path {
+                    continue;
+                  }
                   let next_initial = cur_initial && !appeared;
                   if prop_visited.insert((parent_dir, next_initial)) {
                     prop_queue.push_back((parent_dir, cur_item.clone(), next_initial));

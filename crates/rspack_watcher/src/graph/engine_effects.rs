@@ -337,7 +337,11 @@ impl WatcherEngine {
       return;
     }
     let parent_depth = u32::try_from(parent_dw.watch_depth.saturating_sub(1)).unwrap_or(0);
-    let child_attach_start = parent_dw.min_dir_start_time(&self.subs).unwrap_or(1).max(1);
+    let child_attach_start = if appeared {
+      1
+    } else {
+      parent_dw.min_dir_start_time(&self.subs).unwrap_or(1).max(1)
+    };
 
     let target_norm = normalize_dir_path(&target_dir);
     if let Some(&existing_id) = self.dir_by_path.get(&target_norm)
