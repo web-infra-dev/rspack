@@ -39,7 +39,7 @@ export default {
 			        related: Object {},
 			      },
 			      name: entryB.js,
-			      size: 3001,
+			      size: 3018,
 			      type: asset,
 			    },
 			    Object {
