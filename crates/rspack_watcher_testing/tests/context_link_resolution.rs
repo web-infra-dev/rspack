@@ -14,7 +14,6 @@ use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_watcher::{FsEventKind, testing::DirectoryAnalyzer};
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn a_broken_context_link_cannot_keep_a_lexically_matching_target() {
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp
@@ -55,13 +54,11 @@ async fn a_broken_context_link_cannot_keep_a_lexically_matching_target() {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn a_rescan_reports_target_loss_before_detaching_the_link() {
   check_rescan(false).await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn a_rescan_detaches_the_link_without_repeating_a_reported_target_loss() {
   check_rescan(true).await;
 }
@@ -137,13 +134,11 @@ async fn check_rescan(report_removal: bool) {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn rename_reports_a_regular_file_replacing_a_dangling_link_with_the_same_mtime() {
   check_link_replacement(false).await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn rescan_reports_a_regular_file_replacing_a_dangling_link_with_the_same_mtime() {
   check_link_replacement(true).await;
 }

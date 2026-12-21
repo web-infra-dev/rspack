@@ -26,7 +26,6 @@ impl EventAggregateHandler for Events {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn same_target_link_event_retries_failed_watch_and_initial_scan() {
   let tmp = tempfile::tempdir().unwrap();
   let root = tmp.path().canonicalize().unwrap().assert_utf8();

@@ -3,7 +3,6 @@ use std::fs;
 use super::fixture::Fixture;
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn directory_link_returns_as_a_regular_directory() {
   let f = Fixture::new(&["pkg/entry.js"]);
   let logical = "current/pkg/entry.js";
@@ -31,7 +30,6 @@ async fn directory_link_returns_as_a_regular_directory() {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn restored_tree_contains_a_file_link() {
   let f = Fixture::new(&["pkg/entry.js"]);
   let logical = "current/pkg/entry.js";
@@ -58,7 +56,6 @@ async fn restored_tree_contains_a_file_link() {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn file_link_returns_as_a_regular_file() {
   let f = Fixture::with_file_link();
   let logical = "current/entry.js";

@@ -3,7 +3,6 @@ use rspack_watcher::FsWatcherIgnored;
 use super::fixture::Fixture;
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn shared_parent_keeps_direct_subscribers_and_filters_ignored_targets() {
   let f = Fixture::new(&["pkg/file.js", "pkg/shared.js", "pkg/ignored.js"]);
   let file = "current/pkg/file.js";
@@ -35,7 +34,6 @@ async fn shared_parent_keeps_direct_subscribers_and_filters_ignored_targets() {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn add_and_remove_a_shared_hop_without_changing_the_file() {
   let f = Fixture::new(&["dist/generated.js"]);
   f.switch("stable", "A");

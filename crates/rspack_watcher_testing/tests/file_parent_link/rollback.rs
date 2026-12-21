@@ -3,7 +3,6 @@ use std::{fs, time::SystemTime};
 use super::fixture::Fixture;
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn multiple_missing_children_survive_empty_watch_updates() {
   let names = ["generated.js", "generated.css"];
   let f = Fixture::new(&names);
@@ -40,49 +39,41 @@ enum Output {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn direct_subscription_to_b_survives_rollback() {
   compare(Output::Shared, "A").await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn missing_output() {
   compare(Output::MissingFile, "A").await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn missing_output_directory() {
   compare(Output::MissingDirectory, "A").await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn existing_output_through_alias() {
   compare(Output::Present, "stable").await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn missing_output_through_alias() {
   compare(Output::MissingFile, "stable").await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn missing_output_directory_through_alias() {
   compare(Output::MissingDirectory, "stable").await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn dangling_parent_link() {
   compare(Output::DanglingParent, "A").await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn dangling_file_link() {
   compare(Output::DanglingFile, "A").await;
 }

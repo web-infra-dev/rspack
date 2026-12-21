@@ -164,13 +164,11 @@ async fn check_explicit_link(missing: bool) {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn explicit_file_link_still_notifies_its_context() {
   check_explicit_link(false).await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn explicit_missing_link_still_notifies_its_context() {
   check_explicit_link(true).await;
 }
@@ -187,7 +185,6 @@ mod linux {
   }
 
   #[tokio::test]
-  #[ignore = "Milestone 2: follow_symlinks"]
   async fn inaccessible_link_parent_does_not_interrupt_the_context_and_is_retried() {
     let tmp = tempfile::tempdir().expect("temporary project");
     let (ctx, link, target) = create_link(&tmp);
@@ -227,7 +224,6 @@ mod linux {
   }
 
   #[tokio::test]
-  #[ignore = "Milestone 2: follow_symlinks"]
   async fn explicit_subscription_to_a_link_target_still_reports_watch_errors() {
     let tmp = tempfile::tempdir().expect("temporary project");
     let (ctx, _, target) = create_link(&tmp);

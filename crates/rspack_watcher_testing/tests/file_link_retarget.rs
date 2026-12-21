@@ -99,13 +99,11 @@ async fn retarget(shared: bool) {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn file_link_moves_to_new_target() {
   retarget(false).await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn file_link_leaves_shared_target_subscribed() {
   retarget(true).await;
 }
