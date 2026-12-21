@@ -291,19 +291,19 @@ impl WatcherEngine {
         } else {
           ExternalEntryKind::Missing
         };
-        if let Some(target) = resolved.target {
-          if let Some(owner) = DirNode::owner_path(&target) {
-            lsub.target_sub = Some(self.watch_entry(
-              &owner,
-              target,
-              start_ms,
-              SubConsumer::ExternalEntry {
-                kind: entry_kind,
-                logical: logical.clone(),
-                suppress_initial_missing,
-              },
-            ));
-          }
+        if let Some(target) = resolved.target
+          && let Some(owner) = DirNode::owner_path(&target)
+        {
+          lsub.target_sub = Some(self.watch_entry(
+            &owner,
+            target,
+            start_ms,
+            SubConsumer::ExternalEntry {
+              kind: entry_kind,
+              logical: logical.clone(),
+              suppress_initial_missing,
+            },
+          ));
         }
         for hop in resolved.hops {
           if let Some(owner) = DirNode::owner_path(&hop) {
