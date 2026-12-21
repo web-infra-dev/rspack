@@ -3,6 +3,8 @@ import * as ns from "./dep";
 import { inner, json, read, reexportedJson } from "./barrel";
 import * as strict from "./strict.mjs";
 import { flagged, json as strictJson, write } from "./strict.mjs";
+import * as loose from "./flagged.cjs";
+import { child } from "./flagged.cjs";
 import data from "./data.json";
 
 it("should reject writes to imports without changing live bindings", () => {
@@ -66,6 +68,20 @@ it("should coerce a dynamic namespace key on read and again on write", () => {
 	};
 	expect(() => (strict[key] ??= order.push("rhs"))).toThrow(TypeError);
 	expect(order).toEqual(["key", "rhs", "key"]);
+	expect(() => (strict[class {
+		static [Symbol.toPrimitive]() {
+			return this.name ? "write" : "missing";
+		}
+	}] ||= 1)).toThrow(TypeError);
+});
+
+it("should keep CommonJS exports and require re-exports writable", () => {
+	const key = String("extra");
+	child[key] = 2;
+	expect(child.extra).toBe(2);
+	loose[key] = 3;
+	expect(loose[key]).toBe(3);
+	expect(() => (flagged[key] = 4)).toThrow(TypeError);
 });
 
 it("should preserve the default of a CommonJS namespace re-exported by strict ESM", () => {

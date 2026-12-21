@@ -41,7 +41,7 @@ pub struct ESMImportDependencyParserPlugin;
 pub const ESM_SPECIFIER_TAG: &str = "_identifier__esm_specifier_tag__";
 
 fn track_member_write(
-  parser: &JavascriptParser,
+  parser: &mut JavascriptParser,
   span: Span,
   dep: &mut ESMImportSpecifierDependency,
 ) {
@@ -57,7 +57,12 @@ fn track_member_write(
     && let PropertyKeyData::Expr(key) = ast.property_key_data(target.property(ast))
   {
     // With a dynamic key the parser visits the receiver and key separately.
+    let mut helper = Atom::from("__rspack_namespace_ref__");
+    while parser.is_variable_defined(helper.as_str()) {
+      helper = Atom::from(format!("{helper}_"));
+    }
     dep.access = ImportAccess::ComputedWrite(Box::new(ComputedWrite {
+      helper,
       member: target.span(ast).into(),
       key: key.span(ast).into(),
       name: match &dep.access {
