@@ -217,14 +217,15 @@ impl ESMImportSpecifierDependency {
         );
       });
       // An empty pattern (`const {} = imported`) still reads and coerces the
-      // imported value, so the import itself is referenced.
+      // imported value, so the import itself is referenced, but no property of it.
       if refs.is_empty()
         && let Some(ids) = ids
       {
         refs.push(
           ReferencedExport::from(ids)
             .with_can_inline(false)
-            .with_ns_access(self.ns_access),
+            .with_ns_access(self.ns_access)
+            .with_only_properties(true),
         );
       }
       refs
