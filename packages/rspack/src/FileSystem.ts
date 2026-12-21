@@ -3,7 +3,6 @@ import type { NodeFsStats, ThreadsafeNodeFS } from '@rspack/binding';
 
 import {
   type InputFileSystem,
-  type IntermediateFileSystem,
   type IStats,
   mkdirp,
   type OutputFileSystem,
@@ -16,7 +15,6 @@ const ASYNC_NOOP = async () => {};
 const NOOP_FILESYSTEM: ThreadsafeNodeFS = {
   writeFile: ASYNC_NOOP,
   removeFile: ASYNC_NOOP,
-  mkdir: ASYNC_NOOP,
   mkdirp: ASYNC_NOOP,
   removeDirAll: ASYNC_NOOP,
   readDir: ASYNC_NOOP,
@@ -26,11 +24,6 @@ const NOOP_FILESYSTEM: ThreadsafeNodeFS = {
   readlink: ASYNC_NOOP,
   chmod: ASYNC_NOOP,
   realpath: ASYNC_NOOP,
-  open: ASYNC_NOOP,
-  rename: ASYNC_NOOP,
-  close: ASYNC_NOOP,
-  write: ASYNC_NOOP,
-  writeAll: ASYNC_NOOP,
 };
 
 function __to_binding_stat(stat: IStats): NodeFsStats {
@@ -57,7 +50,6 @@ function toMs(i: Date | number): number {
 class ThreadsafeInputNodeFS implements ThreadsafeNodeFS {
   writeFile!: (name: string, content: Buffer) => Promise<void>;
   removeFile!: (name: string) => Promise<void>;
-  mkdir!: (name: string) => Promise<void>;
   mkdirp!: (name: string) => Promise<string | void>;
   removeDirAll!: (name: string) => Promise<string | void>;
   readDir!: (name: string) => Promise<string[] | void>;
@@ -67,15 +59,6 @@ class ThreadsafeInputNodeFS implements ThreadsafeNodeFS {
   readlink!: (name: string) => Promise<string | void>;
   chmod?: (name: string, mode: number) => Promise<void>;
   realpath!: (name: string) => Promise<string | void>;
-  open!: (name: string, flags: string) => Promise<number | void>;
-  rename!: (from: string, to: string) => Promise<void>;
-  close!: (fd: number) => Promise<void>;
-  write!: (
-    fd: number,
-    content: Buffer,
-    position: number,
-  ) => Promise<number | void>;
-  writeAll!: (fd: number, content: Buffer) => Promise<number | void>;
 
   constructor(fs?: InputFileSystem) {
     Object.assign(this, NOOP_FILESYSTEM);
@@ -147,7 +130,6 @@ class ThreadsafeInputNodeFS implements ThreadsafeNodeFS {
 class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
   writeFile!: (name: string, content: Buffer) => Promise<void>;
   removeFile!: (name: string) => Promise<void>;
-  mkdir!: (name: string) => Promise<void>;
   mkdirp!: (name: string) => Promise<string | void>;
   removeDirAll!: (name: string) => Promise<string | void>;
   readDir!: (name: string) => Promise<string[] | void>;
@@ -158,15 +140,6 @@ class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
   chmod?: (name: string, mode: number) => Promise<void>;
   utimes?: (name: string, atimeMs: number, mtimeMs: number) => Promise<void>;
   realpath!: (name: string) => Promise<string | void>;
-  open!: (name: string, flags: string) => Promise<number | void>;
-  rename!: (from: string, to: string) => Promise<void>;
-  close!: (fd: number) => Promise<void>;
-  write!: (
-    fd: number,
-    content: Buffer,
-    position: number,
-  ) => Promise<number | void>;
-  writeAll!: (fd: number, content: Buffer) => Promise<number | void>;
 
   constructor(fs?: OutputFileSystem) {
     Object.assign(this, NOOP_FILESYSTEM);
@@ -175,7 +148,6 @@ class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
     }
     this.writeFile = memoizeFn(() => util.promisify(fs.writeFile.bind(fs)));
     this.removeFile = memoizeFn(() => util.promisify(fs.unlink.bind(fs)));
-    this.mkdir = memoizeFn(() => util.promisify(fs.mkdir.bind(fs)));
     this.mkdirp = memoizeFn(() => util.promisify(mkdirp.bind(null, fs)));
     this.removeDirAll = memoizeFn(() => util.promisify(rmrf.bind(null, fs)));
     this.readDir = memoizeFn(() => {
@@ -216,38 +188,4 @@ class ThreadsafeOutputNodeFS implements ThreadsafeNodeFS {
   }
 }
 
-class ThreadsafeIntermediateNodeFS extends ThreadsafeOutputNodeFS {
-  constructor(fs?: IntermediateFileSystem) {
-    super(fs);
-    if (!fs) {
-      return;
-    }
-    this.open = memoizeFn(() => util.promisify(fs.open.bind(fs)));
-    this.rename = memoizeFn(() => util.promisify(fs.rename.bind(fs)));
-    this.close = memoizeFn(() => util.promisify(fs.close.bind(fs)));
-    this.write = memoizeFn(() => {
-      const writeFn = util.promisify(fs.write.bind(fs));
-      return async (fd: number, content: Buffer, position: number) => {
-        return writeFn(fd, content, {
-          position,
-        });
-      };
-    });
-    this.writeAll = memoizeFn(() => {
-      const writeFn = util.promisify(fs.writeFile.bind(fs));
-      return async (fd: number, content: Buffer) => {
-        return writeFn(fd, content);
-      };
-    });
-  }
-
-  static __to_binding(fs?: IntermediateFileSystem) {
-    return new this(fs);
-  }
-}
-
-export {
-  ThreadsafeInputNodeFS,
-  ThreadsafeIntermediateNodeFS,
-  ThreadsafeOutputNodeFS,
-};
+export { ThreadsafeInputNodeFS, ThreadsafeOutputNodeFS };

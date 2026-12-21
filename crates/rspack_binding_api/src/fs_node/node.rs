@@ -6,8 +6,6 @@ use napi_derive::napi;
 use rspack_fs::FileMetadata;
 use rspack_napi::threadsafe_function::ThreadsafeFunction;
 
-type Open = ThreadsafeFunction<FnArgs<(String, String)>, Promise<Either<i32, ()>>>;
-type Write = ThreadsafeFunction<FnArgs<(i32, Buffer, u32)>, Promise<Either<u32, ()>>>;
 type Chmod = ThreadsafeFunction<FnArgs<(String, u32)>, Promise<()>>;
 type Utimes = ThreadsafeFunction<FnArgs<(String, f64, f64)>, Promise<()>>;
 
@@ -18,8 +16,6 @@ pub struct ThreadsafeNodeFS {
   pub write_file: ThreadsafeFunction<FnArgs<(String, Buffer)>, Promise<()>>,
   #[napi(ts_type = "(name: string) => Promise<void>")]
   pub remove_file: ThreadsafeFunction<String, Promise<()>>,
-  #[napi(ts_type = "(name: string) => Promise<void>")]
-  pub mkdir: ThreadsafeFunction<String, Promise<()>>,
   #[napi(ts_type = "(name: string) => Promise<string | void>")]
   pub mkdirp: ThreadsafeFunction<String, Promise<Either<String, ()>>>,
   #[napi(ts_type = "(name: string) => Promise<string | void>")]
@@ -36,16 +32,6 @@ pub struct ThreadsafeNodeFS {
   pub readlink: ThreadsafeFunction<String, Promise<Either<String, ()>>>,
   #[napi(ts_type = "(name: string) => Promise<string | void>")]
   pub realpath: ThreadsafeFunction<String, Promise<Either<String, ()>>>,
-  #[napi(ts_type = "(name: string, flags: string) => Promise<number | void>")]
-  pub open: Open,
-  #[napi(ts_type = "(from: string, to: string) => Promise<void>")]
-  pub rename: ThreadsafeFunction<FnArgs<(String, String)>, Promise<()>>,
-  #[napi(ts_type = "(fd: number) => Promise<void>")]
-  pub close: ThreadsafeFunction<i32, Promise<()>>,
-  #[napi(ts_type = "(fd: number, content: Buffer, position: number) => Promise<number | void>")]
-  pub write: Write,
-  #[napi(ts_type = "(fd: number, content: Buffer) => Promise<number | void>")]
-  pub write_all: ThreadsafeFunction<FnArgs<(i32, Buffer)>, Promise<()>>,
   // Not every output file system supports changing file metadata.
   #[napi(ts_type = "(name: string, mode: number) => Promise<void>")]
   pub chmod: Option<Chmod>,

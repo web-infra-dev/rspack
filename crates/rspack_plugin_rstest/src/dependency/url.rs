@@ -1,11 +1,9 @@
-use rspack_cacheable::cacheable;
 use rspack_core::{
   DependencyCodeGeneration, DependencyTemplate, DependencyTemplateType, DependencyType,
   ModuleDependency, TemplateContext, TemplateReplaceSource,
 };
 use rspack_plugin_javascript::dependency::{URLDependency, URLDependencyTemplate};
 
-#[cacheable]
 #[derive(Debug, Default)]
 pub struct RstestUrlDependencyTemplate {
   /// List of extensions to preserve (e.g., `[".wasm", ".node"]`)

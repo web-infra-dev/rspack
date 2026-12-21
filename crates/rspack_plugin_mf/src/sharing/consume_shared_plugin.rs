@@ -24,7 +24,6 @@ use super::{
 };
 use crate::ShareScope;
 
-#[cacheable]
 #[derive(Debug, Clone, rspack_hash::RspackHash)]
 pub struct ConsumeOptions {
   pub import: Option<String>,
@@ -362,6 +361,7 @@ impl ConsumeSharedPlugin {
     }
   }
 
+  // Both factory hooks box this future only after matching a shared request or resource.
   async fn create_consume_shared_module(
     &self,
     context: &Context,
@@ -481,43 +481,41 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
   if let Some(matched) =
     find_exact_match(&consumes.unresolved, request, data.issuer_layer.as_deref())
   {
-    let module = self
-      .create_consume_shared_module(
-        &data.context,
-        request,
-        matched.clone(),
-        data.compiler_options().experiments.runtime_mode,
-        &mut data.diagnostics,
-      )
-      .await;
+    let module = Box::pin(self.create_consume_shared_module(
+      &data.context,
+      request,
+      matched.clone(),
+      data.compiler_options().experiments.runtime_mode,
+      &mut data.diagnostics,
+    ))
+    .await;
     return Ok(Some(module.boxed()));
   }
   if let Some((options, remainder)) =
     find_prefix_match(&consumes.prefixed, request, data.issuer_layer.as_deref())
   {
-    let mut module = self
-      .create_consume_shared_module(
-        &data.context,
-        request,
-        Arc::new(EnhancedConsumeOptions {
-          request: Some(request.to_owned()),
-          issuer_layer: options.issuer_layer.clone(),
-          layer: options.layer.clone(),
-          import: options.import.as_ref().map(|i| i.to_owned() + remainder),
-          import_resolved: options.import_resolved.clone(),
-          share_key: options.share_key.clone() + remainder,
-          share_scope: options.share_scope.clone(),
-          required_version: options.required_version.clone(),
-          package_name: options.package_name.clone(),
-          strict_version: options.strict_version,
-          singleton: options.singleton,
-          eager: options.eager,
-          tree_shaking_mode: options.tree_shaking_mode.clone(),
-        }),
-        data.compiler_options().experiments.runtime_mode,
-        &mut data.diagnostics,
-      )
-      .await;
+    let mut module = Box::pin(self.create_consume_shared_module(
+      &data.context,
+      request,
+      Arc::new(EnhancedConsumeOptions {
+        request: Some(request.to_owned()),
+        issuer_layer: options.issuer_layer.clone(),
+        layer: options.layer.clone(),
+        import: options.import.as_ref().map(|i| i.to_owned() + remainder),
+        import_resolved: options.import_resolved.clone(),
+        share_key: options.share_key.clone() + remainder,
+        share_scope: options.share_scope.clone(),
+        required_version: options.required_version.clone(),
+        package_name: options.package_name.clone(),
+        strict_version: options.strict_version,
+        singleton: options.singleton,
+        eager: options.eager,
+        tree_shaking_mode: options.tree_shaking_mode.clone(),
+      }),
+      data.compiler_options().experiments.runtime_mode,
+      &mut data.diagnostics,
+    ))
+    .await;
     module.set_configured_share_key(options.share_key.clone());
     return Ok(Some(module.boxed()));
   }
@@ -543,15 +541,14 @@ async fn create_module(
   if let Some(options) =
     find_exact_match(&consumes.resolved, resource, data.issuer_layer.as_deref())
   {
-    let module = self
-      .create_consume_shared_module(
-        &data.context,
-        resource,
-        options.clone(),
-        data.compiler_options().experiments.runtime_mode,
-        &mut data.diagnostics,
-      )
-      .await;
+    let module = Box::pin(self.create_consume_shared_module(
+      &data.context,
+      resource,
+      options.clone(),
+      data.compiler_options().experiments.runtime_mode,
+      &mut data.diagnostics,
+    ))
+    .await;
     return Ok(Some(module.boxed()));
   }
   Ok(None)
@@ -561,13 +558,38 @@ async fn create_module(
 async fn additional_tree_runtime_requirements(
   &self,
   compilation: &Compilation,
-  _chunk_ukey: &ChunkUkey,
+  chunk_ukey: &ChunkUkey,
   _runtime_requirements: &mut RuntimeGlobals,
   runtime_modules: &mut Vec<Box<dyn RuntimeModule>>,
 ) -> Result<()> {
+  let enhanced = if self.options.enhanced {
+    if crate::utils::has_federation_runtime(compilation, chunk_ukey) {
+      true
+    } else {
+      let artifact = &compilation.build_chunk_graph_artifact;
+      let chunk = artifact.chunk_by_ukey.expect_get(chunk_ukey);
+      let mg = compilation.get_module_graph();
+      let has_consume_shared = chunk
+        .get_all_referenced_chunks(&artifact.chunk_group_by_ukey)
+        .into_iter()
+        .any(|c| {
+          artifact.chunk_graph.has_chunk_module_by_source_type(
+            &c,
+            rspack_core::SourceType::ConsumeShared,
+            mg,
+          )
+        });
+      if !has_consume_shared {
+        return Ok(());
+      }
+      false
+    }
+  } else {
+    false
+  };
   runtime_modules.push(Box::new(ConsumeSharedRuntimeModule::new(
     &compilation.runtime_template,
-    self.options.enhanced,
+    enhanced,
   )));
   Ok(())
 }

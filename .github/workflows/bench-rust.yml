@@ -59,7 +59,8 @@ jobs:
       - name: Install Rust Toolchain
         uses: ./.github/actions/rustup
         with:
-          save-if: true
+          # The dedicated walltime runner has no credentials for the remote cache.
+          save-if: ${{ inputs.measurement != 'walltime' }}
           key: rust-bench-${{ inputs.target }}
 
       - name: Install cargo-codspeed binary

@@ -1,17 +1,17 @@
-use std::{borrow::Cow, sync::Arc};
+use std::borrow::Cow;
 
 use async_trait::async_trait;
 use napi::{Either, bindgen_prelude::Either3};
 use rspack_fs::{
-  Error, FileMetadata, FilePermissions, IntermediateFileSystem, IntermediateFileSystemExtras,
-  ReadableFileSystem, Result, RspackResultToFsResultExt, WritableFileSystem, WriteStream,
+  Error, FileMetadata, FilePermissions, ReadableFileSystem, Result, RspackResultToFsResultExt,
+  WritableFileSystem,
 };
 use rspack_paths::{Utf8Path, Utf8PathBuf};
 use tracing::instrument;
 
 use super::node::ThreadsafeNodeFS;
 
-pub struct NodeFileSystem(Arc<ThreadsafeNodeFS>);
+pub struct NodeFileSystem(ThreadsafeNodeFS);
 
 impl std::fmt::Debug for NodeFileSystem {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -20,8 +20,8 @@ impl std::fmt::Debug for NodeFileSystem {
 }
 
 impl NodeFileSystem {
-  pub fn new(tsfs: ThreadsafeNodeFS) -> napi::Result<Self> {
-    Ok(Self(Arc::new(tsfs)))
+  pub fn new(tsfs: ThreadsafeNodeFS) -> Self {
+    Self(tsfs)
   }
 
   async fn write_file(&self, file: &Utf8Path, data: Vec<u8>) -> Result<()> {
@@ -36,11 +36,6 @@ impl NodeFileSystem {
 
 #[async_trait]
 impl WritableFileSystem for NodeFileSystem {
-  async fn create_dir(&self, dir: &Utf8Path) -> Result<()> {
-    let dir = dir.as_str().to_string();
-    self.0.mkdir.call_with_promise(dir).await.to_fs_result()
-  }
-
   async fn create_dir_all(&self, dir: &Utf8Path) -> Result<()> {
     let dir = dir.as_str().to_string();
     self
@@ -166,27 +161,6 @@ impl WritableFileSystem for NodeFileSystem {
       .to_fs_result()
   }
 }
-
-#[async_trait]
-impl IntermediateFileSystemExtras for NodeFileSystem {
-  async fn rename(&self, from: &Utf8Path, to: &Utf8Path) -> Result<()> {
-    let from = from.as_str().to_string();
-    let to = to.as_str().to_string();
-    self
-      .0
-      .rename
-      .call_with_promise((from, to).into())
-      .await
-      .to_fs_result()
-  }
-
-  async fn create_write_stream(&self, file: &Utf8Path) -> Result<Box<dyn WriteStream>> {
-    let writer = NodeWriteStream::try_new(file, self.0.clone()).await?;
-    Ok(Box::new(writer))
-  }
-}
-
-impl IntermediateFileSystem for NodeFileSystem {}
 
 #[async_trait]
 impl ReadableFileSystem for NodeFileSystem {
@@ -321,77 +295,5 @@ impl ReadableFileSystem for NodeFileSystem {
         "input file system call stat failed",
       )),
     }
-  }
-}
-
-#[derive(Debug)]
-pub struct NodeWriteStream {
-  fd: i32,
-  pos: usize,
-  fs: Arc<ThreadsafeNodeFS>,
-}
-
-impl NodeWriteStream {
-  pub async fn try_new(file: &Utf8Path, fs: Arc<ThreadsafeNodeFS>) -> Result<Self> {
-    let res = fs
-      .open
-      .call_with_promise((file.as_str().to_string(), "w+".to_string()).into())
-      .await
-      .to_fs_result()?;
-
-    match res {
-      Either::A(fd) => Ok(Self { fd, pos: 0, fs }),
-      Either::B(_) => Err(Error::new(
-        std::io::ErrorKind::Other,
-        "file system call write open failed:",
-      )),
-    }
-  }
-}
-
-#[async_trait]
-impl WriteStream for NodeWriteStream {
-  async fn write_line(&mut self, line: &str) -> Result<()> {
-    self.write(line.as_bytes()).await?;
-    self.write(b"\n").await?;
-    Ok(())
-  }
-  async fn write(&mut self, buf: &[u8]) -> Result<usize> {
-    let res = self
-      .fs
-      .write
-      .call_with_promise((self.fd, buf.to_vec().into(), self.pos as u32).into())
-      .await
-      .to_fs_result()?;
-
-    match res {
-      Either::A(size) => {
-        self.pos += size as usize;
-        Ok(size as usize)
-      }
-      Either::B(_) => Err(Error::new(
-        std::io::ErrorKind::Other,
-        "file system call write failed:",
-      )),
-    }
-  }
-  async fn write_all(&mut self, buf: &[u8]) -> Result<()> {
-    self
-      .fs
-      .write_all
-      .call_with_promise((self.fd, buf.to_vec().into()).into())
-      .await
-      .to_fs_result()
-  }
-  async fn flush(&mut self) -> Result<()> {
-    Ok(())
-  }
-  async fn close(&mut self) -> Result<()> {
-    self
-      .fs
-      .close
-      .call_with_promise(self.fd)
-      .await
-      .to_fs_result()
   }
 }

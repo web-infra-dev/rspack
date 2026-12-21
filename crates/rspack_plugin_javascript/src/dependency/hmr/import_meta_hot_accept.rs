@@ -73,7 +73,6 @@ impl DependencyCodeGeneration for ImportMetaHotAcceptDependency {
 
 impl AsContextDependency for ImportMetaHotAcceptDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ImportMetaHotAcceptDependencyTemplate;
 
