@@ -4,7 +4,6 @@ use std::{
 };
 
 use regex::Regex;
-use rspack_cacheable::{cacheable, with::Skip};
 use rspack_core::{
   AsyncDependenciesBlockIdentifier, BuildMetaExportsType, COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY,
   ChunkGraph, CollectedTypeScriptInfo, Compilation, DependenciesBlock, Dependency, GenerateContext,
@@ -137,10 +136,8 @@ impl ParserRuntimeRequirementsData {
   }
 }
 
-#[cacheable]
 #[derive(Default)]
 pub struct JavaScriptParserAndGenerator {
-  #[cacheable(with=Skip)]
   parser_plugins: Vec<BoxJavascriptParserPlugin>,
 }
 

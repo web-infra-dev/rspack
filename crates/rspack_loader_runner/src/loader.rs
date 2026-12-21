@@ -401,12 +401,10 @@ pub fn parse_resource(resource: &str) -> ResourceParsedData {
 pub(crate) mod test {
   use std::{borrow::Cow, sync::Arc};
 
-  use rspack_cacheable::cacheable;
   use rspack_paths::Utf8PathBuf;
 
   use super::{Loader, LoaderItem};
 
-  #[cacheable]
   #[allow(dead_code)]
   pub(crate) struct Custom;
   #[async_trait::async_trait]
@@ -416,7 +414,6 @@ pub(crate) mod test {
     }
   }
 
-  #[cacheable]
   #[allow(dead_code)]
   pub(crate) struct Custom2;
   #[async_trait::async_trait]
@@ -426,7 +423,6 @@ pub(crate) mod test {
     }
   }
 
-  #[cacheable]
   #[allow(dead_code)]
   pub(crate) struct Builtin;
   #[async_trait::async_trait]
@@ -436,7 +432,6 @@ pub(crate) mod test {
     }
   }
 
-  #[cacheable]
   pub(crate) struct PosixNonLenBlankUnicode;
 
   #[async_trait::async_trait]
@@ -446,7 +441,6 @@ pub(crate) mod test {
     }
   }
 
-  #[cacheable]
   pub(crate) struct WinNonLenBlankUnicode;
   #[async_trait::async_trait]
   impl Loader<()> for WinNonLenBlankUnicode {

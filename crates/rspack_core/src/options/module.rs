@@ -560,14 +560,12 @@ pub struct AssetParserOptions {
   pub data_url_condition: Option<AssetParserDataUrl>,
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub enum AssetParserDataUrl {
   Options(AssetParserDataUrlOptions),
   // TODO: Function
 }
 
-#[cacheable]
 #[derive(Debug, Clone, MergeFrom)]
 pub struct AssetParserDataUrlOptions {
   pub max_size: Option<f64>,
@@ -939,7 +937,6 @@ impl From<AssetGeneratorOptions> for AssetInlineGeneratorOptions {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, MergeFrom)]
 struct AssetGeneratorImportModeFlags(u8);
 bitflags! {
@@ -949,7 +946,6 @@ bitflags! {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, MergeFrom)]
 pub struct AssetGeneratorImportMode(AssetGeneratorImportModeFlags);
 

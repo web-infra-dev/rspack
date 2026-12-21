@@ -1,7 +1,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use rspack_cacheable::{
-  cacheable,
+  cacheable, cacheable_dyn,
   with::{AsOption, AsRefStr},
 };
 use rspack_core::{
@@ -17,13 +17,11 @@ use rspack_util::{concat_string, identifier::split_at_query_mark};
 
 use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
 
-#[cacheable]
 #[derive(Debug)]
 pub struct JsLoader {
   path: String,
   query: Option<Box<str>>,
   cache_name: Option<Box<str>>,
-  #[cacheable(with=AsOption<AsRefStr>)]
   r#type: Option<Cow<'static, str>>,
   build_dependencies: Vec<InternedPath>,
 }

@@ -17,7 +17,6 @@ use lightningcss::{
   traits::IntoOwned,
   values::ident::DashedIdent,
 };
-use rspack_cacheable::{cacheable, with::Skip};
 use rspack_core::{
   Loader, LoaderContext, RunnerContext,
   rspack_sources::{
@@ -38,12 +37,10 @@ pub const LIGHTNINGCSS_LOADER_REQUEST: &str = "builtin:lightningcss-loader";
 
 pub type LightningcssLoaderVisitor = Box<dyn Send + Fn(&mut StyleSheet<'static>)>;
 
-#[cacheable]
 #[derive(Debug)]
 pub struct LightningCssLoader {
   request: Identifier,
   #[debug(skip)]
-  #[cacheable(with=Skip)]
   visitors: Option<Mutex<Vec<LightningcssLoaderVisitor>>>,
   config: Config,
 }

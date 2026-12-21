@@ -1,6 +1,5 @@
 use std::{borrow::Cow, sync::Arc};
 
-use rspack_cacheable::cacheable;
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
@@ -14,7 +13,6 @@ use crate::{
   module_declared_side_effect_free, module_update_hash,
 };
 
-#[cacheable]
 #[derive(Debug)]
 pub struct RawModule {
   source_str: String,

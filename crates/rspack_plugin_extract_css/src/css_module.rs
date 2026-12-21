@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use rspack_cacheable::cacheable;
 use rspack_collections::Identifier;
 use rspack_core::{
   BoxModule, BuildCachePolicy, BuildContext, CodeGenerationResultBuilder, Compilation,
@@ -18,7 +17,6 @@ use crate::{
   plugin::{MODULE_TYPE, SOURCE_TYPE},
 };
 
-#[cacheable]
 #[derive(Debug)]
 pub(crate) struct CssModule {
   pub(crate) identifier: String,

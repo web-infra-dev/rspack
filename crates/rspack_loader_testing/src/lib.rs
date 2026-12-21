@@ -4,14 +4,12 @@ use std::{
 };
 
 use async_trait::async_trait;
-use rspack_cacheable::cacheable;
 use rspack_core::{CompilerId, Loader, LoaderContext, RunnerContext};
 use rspack_error::Result;
 use rspack_loader_runner::{DisplayWithSuffix, Identifier};
 use rspack_util::fx_hash::FxHashMap;
 use serde_json::json;
 
-#[cacheable]
 pub struct SimpleLoader;
 
 #[async_trait]
@@ -31,7 +29,6 @@ impl Loader<RunnerContext> for SimpleLoader {
 }
 pub const SIMPLE_LOADER_REQUEST: &str = "builtin:test-simple-loader";
 
-#[cacheable]
 pub struct SimpleAsyncLoader;
 
 #[async_trait]
@@ -50,7 +47,6 @@ impl Loader<RunnerContext> for SimpleAsyncLoader {
 }
 pub const SIMPLE_ASYNC_LOADER_REQUEST: &str = "builtin:test-simple-async-loader";
 
-#[cacheable]
 pub struct PitchingLoader;
 
 #[async_trait]
@@ -74,7 +70,6 @@ impl Loader<RunnerContext> for PitchingLoader {
 }
 pub const PITCHING_LOADER_REQUEST: &str = "builtin:test-pitching-loader";
 
-#[cacheable]
 pub struct PassthroughLoader;
 
 #[async_trait]
@@ -91,7 +86,6 @@ impl Loader<RunnerContext> for PassthroughLoader {
 }
 pub const PASS_THROUGH_LOADER_REQUEST: &str = "builtin:test-passthrough-loader";
 
-#[cacheable]
 pub struct NoPassthroughLoader;
 
 #[async_trait]
@@ -112,7 +106,6 @@ pub const NO_PASS_THROUGH_LOADER_REQUEST: &str = "builtin:test-no-passthrough-lo
 static DEPENDENCY_LOADER_RUNS: LazyLock<Mutex<FxHashMap<(CompilerId, Identifier), usize>>> =
   LazyLock::new(Default::default);
 
-#[cacheable]
 pub struct DependencyLoader;
 
 #[async_trait]

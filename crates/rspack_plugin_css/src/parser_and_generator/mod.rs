@@ -47,7 +47,6 @@ pub(crate) static CSS_MODULE_EXPORTS_ONLY_SOURCE_TYPE_LIST: &[SourceType; 1] =
 
 pub type CssExportsRef<'a> = FxIndexMap<&'a str, &'a CssIcssExportDependency>;
 
-#[cacheable]
 #[derive(Debug, Default)]
 pub struct CssParserAndGenerator {
   pub hot: bool,

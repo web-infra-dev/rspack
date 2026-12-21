@@ -1,7 +1,6 @@
 use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
-use rspack_cacheable::cacheable;
 use rspack_collections::Identifier;
 use rspack_core::{
   BoxDependency, BoxModule, BuildContext, CodeGenerationResultBuilder, Compilation, Context,
@@ -15,7 +14,6 @@ use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 
 use super::dll_entry_dependency::DllEntryDependency;
 
-#[cacheable]
 #[derive(Debug)]
 pub struct DllModule {
   // TODO: it should be set to EntryDependency.loc

@@ -9,7 +9,6 @@ use json::{
   number::Number,
   object::Object,
 };
-use rspack_cacheable::cacheable;
 use rspack_core::{
   BoxDependency, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, ExportsInfoArtifact,
   ExportsInfoData, GenerateContext, GeneratorOptions, Module, ModuleArgument, ModuleGraph,
@@ -26,7 +25,6 @@ use crate::json_exports_dependency::JsonExportsDependency;
 mod json_exports_dependency;
 mod utils;
 
-#[cacheable]
 #[derive(Debug)]
 struct JsonParserAndGenerator {
   pub exports_depth: u32,

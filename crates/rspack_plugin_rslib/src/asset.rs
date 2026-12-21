@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 
-use rspack_cacheable::cacheable;
 use rspack_core::{
   ChunkGraph, Compilation, GenerateContext, Module, ModuleGraph, NormalModule, ParseContext,
   ParseResult, ParserAndGenerator, RuntimeSpec, SourceType, rspack_sources::BoxSource,
@@ -10,7 +9,6 @@ use rspack_hash::RspackHashDigest;
 use rspack_plugin_asset::AssetParserAndGenerator;
 use rustc_hash::FxHashSet;
 
-#[cacheable]
 #[derive(Debug)]
 pub(crate) struct RslibAssetParserAndGenerator(pub AssetParserAndGenerator);
 

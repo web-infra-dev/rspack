@@ -335,7 +335,6 @@ impl<Context: Send> LoaderResult<Context> {
 mod test {
   use std::{borrow::Cow, cell::RefCell, sync::Arc};
 
-  use rspack_cacheable::cacheable;
   use rspack_error::{Diagnostic, Result};
   use rspack_fs::{NativeFileSystem, ReadableFileSystem};
   use rspack_sources::SourceMap;
@@ -370,7 +369,6 @@ mod test {
       static IDENTS: RefCell<Vec<String>> = RefCell::default();
     }
 
-    #[cacheable]
     struct Pitching;
 
     #[async_trait::async_trait]
@@ -385,7 +383,6 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Pitching2;
 
     #[async_trait::async_trait]
@@ -400,7 +397,6 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Normal;
 
     #[async_trait::async_trait]
@@ -415,7 +411,6 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Normal2;
 
     #[async_trait::async_trait]
@@ -430,7 +425,6 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct PitchNormalBase;
 
     #[async_trait::async_trait]
@@ -450,7 +444,6 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct PitchNormal;
 
     #[async_trait::async_trait]
@@ -471,7 +464,6 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct PitchNormal2;
 
     #[async_trait::async_trait]
@@ -552,7 +544,6 @@ mod test {
 
   #[tokio::test]
   async fn should_able_to_consume_additional_data() {
-    #[cacheable]
     struct Normal;
 
     #[async_trait::async_trait]
@@ -574,7 +565,6 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Normal2;
 
     #[async_trait::async_trait]
@@ -612,7 +602,6 @@ mod test {
 
   #[tokio::test]
   async fn should_override_data_if_finish_with_is_not_called() {
-    #[cacheable]
     struct Normal;
 
     #[async_trait::async_trait]
@@ -632,7 +621,6 @@ mod test {
       "/rspack/main.js?abc=123#efg".to_owned(),
     ));
 
-    #[cacheable]
     struct Normal2;
 
     #[async_trait::async_trait]

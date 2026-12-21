@@ -7,7 +7,7 @@ use indoc::formatdoc;
 use itertools::Itertools;
 use rspack_cacheable::{
   cacheable,
-  with::{AsCacheable, AsOption, AsPreset, AsVec, Skip},
+  with::{AsCacheable, AsOption, AsVec},
 };
 use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
@@ -230,11 +230,9 @@ pub fn context_identifier(compiler_context: &str, context: &str) -> Option<Strin
   (context != "./.").then_some(context)
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct ContextModuleOptions {
   pub addon: String,
-  #[cacheable(with=AsPreset)]
   pub resource: Utf8PathBuf,
   pub resource_query: String,
   pub resource_fragment: String,
@@ -262,7 +260,6 @@ pub type ResolveContextModuleDependencies = Arc<
     + Sync,
 >;
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ContextModule {
   identifier: Identifier,
@@ -271,7 +268,6 @@ pub struct ContextModule {
   build_result: ModuleBuildResultState,
   // Only needed before building. Cache misses build a fresh module from the factory.
   #[debug(skip)]
-  #[cacheable(with=Skip)]
   resolve_dependencies: Option<ResolveContextModuleDependencies>,
 }
 

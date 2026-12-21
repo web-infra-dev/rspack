@@ -54,7 +54,6 @@ pub fn impl_runtime_module(
     }
   };
   quote! {
-    #[rspack_cacheable::cacheable]
     #input
 
     impl #impl_generics #name #ty_generics #where_clause {

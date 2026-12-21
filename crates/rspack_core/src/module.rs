@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
   cacheable,
-  with::{AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Skip, Unsupported},
+  with::{AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Skip},
 };
 use rspack_collections::{Identifier, IdentifierMap, SsoHashSet};
 use rspack_error::{Diagnosable, Diagnostic, Result};
@@ -151,15 +151,13 @@ impl ModuleBuildResult {
   }
 }
 
-#[cacheable]
 #[derive(Debug)]
 enum ModuleBuildResultInner {
-  Unbuilt(#[cacheable(with=Unsupported)] UniqueArc<ModuleBuildResult>),
+  Unbuilt(UniqueArc<ModuleBuildResult>),
   Built(Arc<ModuleBuildResult>),
 }
 
 /// Lifecycle state of a module's build result across factory setup, build, and cache sharing.
-#[cacheable]
 #[derive(Debug)]
 pub struct ModuleBuildResultState(ModuleBuildResultInner);
 
@@ -879,7 +877,6 @@ pub struct FactoryMeta {
 /// - `1`: `Some(FactoryMeta { side_effect_free: None })`
 /// - `2`: `Some(FactoryMeta { side_effect_free: Some(false) })`
 /// - `3`: `Some(FactoryMeta { side_effect_free: Some(true) })`
-#[cacheable(with=rspack_cacheable::with::Custom)]
 #[derive(Debug, Default)]
 pub struct FactoryMetaStore(std::sync::atomic::AtomicU8);
 
@@ -933,24 +930,6 @@ impl From<Option<FactoryMeta>> for FactoryMetaStore {
   #[inline]
   fn from(value: Option<FactoryMeta>) -> Self {
     Self(std::sync::atomic::AtomicU8::new(Self::encode(value)))
-  }
-}
-
-impl rspack_cacheable::with::CustomConverter for FactoryMetaStore {
-  type Target = Option<FactoryMeta>;
-
-  fn serialize(
-    &self,
-    _guard: &rspack_cacheable::ContextGuard,
-  ) -> rspack_cacheable::Result<Self::Target> {
-    Ok(self.get())
-  }
-
-  fn deserialize(
-    data: Self::Target,
-    _guard: &rspack_cacheable::ContextGuard,
-  ) -> rspack_cacheable::Result<Self> {
-    Ok(Self::from(data))
   }
 }
 
@@ -1424,7 +1403,6 @@ pub struct LibIdentOptions<'me> {
 mod test {
   use std::{borrow::Cow, sync::Arc};
 
-  use rspack_cacheable::cacheable;
   use rspack_collections::Identifier;
   use rspack_error::{Result, impl_empty_diagnosable_trait};
   use rspack_hash::RspackHashDigest;
@@ -1435,11 +1413,9 @@ mod test {
     ModuleExt, ModuleGraph, ModuleType, RuntimeSpec, SourceType,
   };
 
-  #[cacheable]
   #[derive(Debug)]
   struct RawModule(String);
 
-  #[cacheable]
   #[derive(Debug)]
   struct ExternalModule(String);
 

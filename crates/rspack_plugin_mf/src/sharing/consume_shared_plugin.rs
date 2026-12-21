@@ -79,7 +79,6 @@ impl From<ConsumeSharedPluginOptions> for EnhancedConsumeSharedPluginOptions {
 
 /// Consumer options with request, issuer-layer, and shared-layer selection.
 /// Cloned when resolving a fallback without changing the configured consumer.
-#[cacheable]
 #[derive(Debug, Clone, rspack_hash::RspackHash)]
 pub struct EnhancedConsumeOptions {
   pub request: Option<String>,

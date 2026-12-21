@@ -17,7 +17,6 @@ use wasmparser::{Import, Parser, Payload};
 
 use crate::dependency::WasmImportDependency;
 
-#[cacheable]
 #[derive(Debug)]
 pub struct AsyncWasmParserAndGenerator;
 

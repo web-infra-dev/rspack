@@ -1,6 +1,5 @@
 use std::{borrow::Cow, sync::Arc};
 
-use rspack_cacheable::{cacheable, with::AsVec};
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext, ChunkGraph,
   CodeGenerationResultBuilder, Compilation, CompilerOptions, Context, DependenciesBlock,
@@ -23,11 +22,9 @@ use crate::{
 static MODULE_TYPE: ModuleType = ModuleType::JsAuto;
 static SOURCE_TYPE: [SourceType; 1] = [SourceType::JavaScript];
 
-#[cacheable]
 #[derive(Debug)]
 pub(crate) struct ReservedLayerExternals {
   pub layer: ModuleLayer,
-  #[cacheable(with=AsVec)]
   pub requests: Arc<[String]>,
 }
 
@@ -48,7 +45,6 @@ pub(crate) fn has_closure_library(output: &OutputOptions) -> bool {
     .is_some_and(|library| CLOSURE_LIBRARY_TYPES.contains(&library.library_type.as_str()))
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub(crate) struct LazyCompilationProxyModule {
   factory_meta: FactoryMetaStore,
@@ -66,11 +62,8 @@ pub(crate) struct LazyCompilationProxyModule {
   client: String,
   // Immutable once collected for a layer; shared across its proxy modules as a
   // slice so each clones the `Arc`, not the whole list.
-  #[cacheable(with=AsVec)]
   reserved_externals: Arc<[String]>,
-  #[cacheable(with=AsVec)]
   reserved_layer_externals: Arc<[ReservedLayerExternals]>,
-  #[cacheable(with=rspack_cacheable::rkyv::with::AtomicLoad<rspack_cacheable::rkyv::with::Relaxed>)]
   need_build: std::sync::atomic::AtomicBool,
 }
 

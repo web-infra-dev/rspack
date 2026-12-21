@@ -1,7 +1,6 @@
 use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
-use rspack_cacheable::cacheable;
 use rspack_collections::Identifier;
 use rspack_core::{
   BoxDependency, BoxModule, BuildContext, ChunkGraph, ChunkUkey, CodeGenerationResultBuilder,
@@ -19,7 +18,6 @@ use rspack_util::itoa;
 use super::fallback_item_dependency::FallbackItemDependency;
 use crate::utils::{json_stringify, module_identifier_namespace};
 
-#[cacheable]
 #[derive(Debug)]
 pub struct FallbackModule {
   identifier: ModuleIdentifier,
