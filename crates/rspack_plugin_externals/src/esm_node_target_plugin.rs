@@ -1,5 +1,6 @@
 use rspack_core::{
-  BoxModule, DependencyType, ModuleFactoryCreateData, NormalModuleFactoryAfterFactorize, Plugin,
+  BoxModule, DependencyType, ExternalModule, ModuleFactoryCreateData,
+  NormalModuleFactoryAfterFactorize, Plugin,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
@@ -29,12 +30,12 @@ impl EsmNodeTargetPlugin {
 /// stage = -10 ensures this runs BEFORE EsmLibraryPlugin's after_factorize (stage 0)
 /// which calls set_id based on the external type.
 #[plugin_hook(NormalModuleFactoryAfterFactorize for EsmNodeTargetPlugin, stage = -10)]
-async fn after_factorize(
+fn after_factorize(
   &self,
   data: &mut ModuleFactoryCreateData,
   module: &mut BoxModule,
 ) -> Result<()> {
-  if let Some(external_module) = module.as_external_module_mut()
+  if let Some(external_module) = module.downcast_mut::<ExternalModule>()
     && external_module.get_external_type().starts_with("module")
   {
     let request = external_module.get_request().primary().to_string();

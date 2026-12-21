@@ -12,12 +12,13 @@ use tracing::instrument;
 
 pub use self::{
   graph_updater::{
-    ModuleGraphUpdateResult, UpdateParam, expand_rebuild_modules, update_module_graph,
+    ModuleGraphUpdateResult, UpdateParam, expand_module_executor_results, update_module_graph,
   },
-  lazy_barrel_artifact::{
-    ForwardId, ForwardedIdSet, HasLazyDependencies, LazyDependencies, LazyUntil, ModuleToLazyMake,
+  lazy_barrel_artifact::{ForwardId, LazyRole, ModuleToLazyMake},
+  module_executor::{
+    ExecuteModuleId, ExecuteModuleResult, ExecutedRuntimeModule, ModuleExecutor,
+    ModuleExecutorHandle,
   },
-  module_executor::{ExecuteModuleId, ExecutedRuntimeModule, ModuleExecutor},
 };
 pub use crate::BuildModuleGraphArtifact;
 use crate::{Compilation, ExportsInfoArtifact};

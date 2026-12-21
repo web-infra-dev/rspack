@@ -1,15 +1,15 @@
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, Dependency, DependencyCategory,
   DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ESMExportBinding, ESMExportInitFragment,
-  ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, LazyUntil,
-  ModuleGraph, ModuleGraphCacheArtifact, SideEffectsStateArtifact, TSEnumValue, TemplateContext,
-  TemplateReplaceSource, UsedName,
+  EvaluatedInlinableValue, ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec,
+  ExportsSpec, LazyRole, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
+  SideEffectsStateArtifact, TSEnumValue, TemplateContext, TemplateReplaceSource, UsedName,
 };
 
-use crate::{Atom, ConstValue, is_export_inlined};
+use crate::{Atom, is_export_inlined};
 
 // Create __rspack_context.d(__rspack_exports, {}) for each export.
 #[cacheable]
@@ -22,28 +22,35 @@ pub struct ESMExportSpecifierDependency {
   name: Atom,
   #[cacheable(with=AsPreset)]
   value: Atom, // id
-  const_value: Option<ConstValue>,
+  inlinable: Option<EvaluatedInlinableValue>,
   enum_value: Option<TSEnumValue>,
+  this_free: bool,
 }
 
 impl ESMExportSpecifierDependency {
   pub fn new(
     name: Atom,
     value: Atom,
-    const_value: Option<ConstValue>,
+    inlinable: Option<EvaluatedInlinableValue>,
     enum_value: Option<TSEnumValue>,
+    this_free: bool,
     range: DependencyRange,
     loc: Option<DependencyLocation>,
   ) -> Self {
     Self {
       name,
       value,
-      const_value,
+      inlinable,
       enum_value,
+      this_free,
       range,
       loc,
       id: DependencyId::new(),
     }
+  }
+
+  pub(crate) fn clear_this_free(&mut self) {
+    self.this_free = false;
   }
 }
 
@@ -74,10 +81,7 @@ impl Dependency for ESMExportSpecifierDependency {
     Some(ExportsSpec {
       exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
         name: self.name.clone(),
-        inlinable: self
-          .const_value
-          .as_ref()
-          .and_then(|const_value| const_value.as_inlinable().cloned()),
+        inlinable: self.inlinable.clone(),
         exports: self.enum_value.as_ref().map(|enum_value| {
           enum_value
             .iter()
@@ -91,6 +95,7 @@ impl Dependency for ESMExportSpecifierDependency {
             })
             .collect()
         }),
+        this_free: self.this_free.then_some(true),
         ..Default::default()
       })]),
       priority: Some(1),
@@ -108,7 +113,7 @@ impl Dependency for ESMExportSpecifierDependency {
     _module_graph: &rspack_core::ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<rspack_core::ConnectionState>,
   ) -> rspack_core::ConnectionState {
     rspack_core::ConnectionState::Active(false)
@@ -118,8 +123,8 @@ impl Dependency for ESMExportSpecifierDependency {
     rspack_core::AffectType::False
   }
 
-  fn lazy_until(&self) -> Option<LazyUntil> {
-    Some(LazyUntil::Local(self.name.clone()))
+  fn lazy_role(&self) -> Option<LazyRole> {
+    Some(LazyRole::LocalExport(self.name.clone()))
   }
 }
 
@@ -166,7 +171,10 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
       ..
     } = code_generatable_context;
     if let Some(scope) = concatenation_scope {
-      scope.register_export(dep.name.clone(), dep.value.to_string());
+      scope.register_export(
+        dep.name.clone(),
+        rspack_core::ConcatenatedExport::Binding(dep.value.clone()),
+      );
       return;
     }
     // remove the enum decl export if all the enum members are inlined

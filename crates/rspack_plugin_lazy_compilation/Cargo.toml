@@ -2,7 +2,6 @@
 description             = "rspack lazy compilation plugin"
 documentation.workspace = true
 edition.workspace       = true
-homepage.workspace      = true
 license                 = "MIT"
 name                    = "rspack_plugin_lazy_compilation"
 repository.workspace    = true
@@ -12,7 +11,6 @@ version.workspace       = true
 async-trait = { workspace = true }
 simd-json   = { workspace = true }
 tokio       = { workspace = true }
-tracing     = { workspace = true }
 
 rspack_cacheable         = { workspace = true }
 rspack_collections       = { workspace = true }
@@ -24,9 +22,6 @@ rspack_paths             = { workspace = true }
 rspack_plugin_javascript = { workspace = true }
 rspack_regex             = { workspace = true }
 rspack_util              = { workspace = true }
-
-[package.metadata.cargo-shear]
-ignored = ["tracing"]
 
 [lints]
 workspace = true

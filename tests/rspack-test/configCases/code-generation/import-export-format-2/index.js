@@ -9,8 +9,7 @@ import * as mod3 from "./harmony-module-3.js";
 export { mod3 };
 export { theDefaultExpression }
 
-const { expectSourceToContain, expectSourceToMatch } = require("@rspack/test-tools/helper/legacy/expectSource");
-const { regexEscape } = require("@rspack/test-tools/helper/legacy/regexEscape");
+const { expectSourceToContain } = require("@rspack/test-tools/helper/legacy/expectSource");
 
 // It's important to use propertyName when generating object members to ensure that the exported property name
 // uses the same accessor syntax (quotes vs. dot notatation) as the imported property name on the other end
@@ -36,13 +35,13 @@ it("should use the same accessor syntax for import and export", function () {
 	expectSourceToContain(source, "bar: bar");
 
 	// Checking formation of imports
-	if (globalThis.__RSPACK_TEST_RUNTIME_MODE_RSPACK) {
-		expectSourceToMatch(source, `${regexEscape("const { harmonyexport_cjsimport } = (__rspack_context.r(")}\\d+${regexEscape(")/* .bar */.bar);")}`);
-		expectSourceToMatch(source, `${regexEscape("const harmonyexport_cjsimportdefault = (__rspack_context.r(")}\\d+${regexEscape(")/* [\"default\"] */[\"default\"]);")}`);
-	} else {
-		expectSourceToMatch(source, `${regexEscape("const { harmonyexport_cjsimport } = (__webpack_require__(")}\\d+${regexEscape(")/* .bar */.bar);")}`);
-		expectSourceToMatch(source, `${regexEscape("const harmonyexport_cjsimportdefault = (__webpack_require__(")}\\d+${regexEscape(")/* [\"default\"] */[\"default\"]);")}`);
-	}
+	const runtimeRequire = globalThis.__RSPACK_TEST_RUNTIME_MODE_RSPACK
+		? "__rspack_context.r"
+		: "__webpack_require__";
+	const harmonyId = JSON.stringify(require.resolve("./harmony-module.js"));
+	expectSourceToContain(source, `const { harmonyexport_cjsimport } = (${runtimeRequire}(${harmonyId})/* .bar */.bar);`);
+	const defaultId = JSON.stringify(require.resolve("./export-default-expression.js"));
+	expectSourceToContain(source, `const harmonyexport_cjsimportdefault = (${runtimeRequire}(${defaultId})/* ["default"] */["default"]);`);
 
 	// Checking concatenatedmodule.js formation of exports
 	expectSourceToContain(source, "mod3: () => (/* reexport */ harmony_module_3_namespaceObject)");

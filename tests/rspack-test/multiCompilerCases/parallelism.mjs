@@ -1,6 +1,8 @@
 import path from "node:path";
 import { createFsFromVolume, Volume } from "memfs";
 
+const sourceDir = path.join(import.meta.dirname, "parallelism");
+
 /** @type {import('@rspack/test-tools').TMultiCompilerCaseConfig[]} */
 export default [
   (() => {
@@ -12,18 +14,18 @@ export default [
           parallelism: 1,
           2: {
             name: "c",
-            context: path.join(import.meta.dirname, "fixtures"),
+            context: sourceDir,
             entry: "./a.js",
             dependencies: ["d", "e"]
           },
           3: {
             name: "d",
-            context: path.join(import.meta.dirname, "fixtures"),
+            context: sourceDir,
             entry: "./a.js"
           },
           4: {
             name: "e",
-            context: path.join(import.meta.dirname, "fixtures"),
+            context: sourceDir,
             entry: "./a.js"
           }
         };
@@ -63,20 +65,20 @@ export default [
             0: {
               name: "a",
               mode: "development",
-              context: path.join(import.meta.dirname, "../fixtures"),
+              context: sourceDir,
               entry: "./a.js",
               dependencies: ["b", "c"]
             },
             1: {
               name: "b",
               mode: "development",
-              context: path.join(import.meta.dirname, "../fixtures"),
+              context: sourceDir,
               entry: "./b.js"
             },
             2: {
               name: "c",
               mode: "development",
-              context: path.join(import.meta.dirname, "../fixtures"),
+              context: sourceDir,
               entry: "./a.js"
             }
           },
@@ -266,13 +268,13 @@ export default [
               name: "a",
               mode: "development",
               entry: { a: "./a.js" },
-              context: path.join(import.meta.dirname, "fixtures")
+              context: sourceDir
             },
             1: {
               name: "b",
               mode: "development",
               entry: { b: "./b.js" },
-              context: path.join(import.meta.dirname, "fixtures")
+              context: sourceDir
             }
           },
           { parallelism: 1 }

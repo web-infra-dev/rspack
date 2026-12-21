@@ -85,6 +85,8 @@ define.lib({
       '@rspack/lite-tapable',
       {
         '@rspack/binding': 'module-import ./rspack.wasi-browser.js',
+        // Watchpack reads performance.now() from perf_hooks.
+        perf_hooks: 'var globalThis',
       },
     ],
     copy: {
@@ -137,9 +139,6 @@ define.lib({
   tools: {
     rspack: [
       {
-        experiments: {
-          runtimeMode: 'rspack',
-        },
         module: {
           parser: {
             javascript: {
@@ -155,12 +154,20 @@ define.lib({
             resourceRegExp: /(moduleFederationDefaultRuntime|inspector)/,
           }),
           new rspack.NormalModuleReplacementPlugin(
-            /src[/\\]loader-runner[/\\]service\.ts/,
+            /src[/\\]loader-runner[/\\](?:parallel-v[12][/\\])?service\.ts/,
             path.resolve('./src/browser/service.ts'),
+          ),
+          new rspack.NormalModuleReplacementPlugin(
+            /src[/\\]loader-runner[/\\]parallel\.ts/,
+            path.resolve('./src/browser/parallel.ts'),
           ),
           new rspack.NormalModuleReplacementPlugin(
             /src[/\\]builtin-plugin[/\\]lazy-compilation[/\\]middleware\.ts/,
             path.resolve('./src/browser/middleware.ts'),
+          ),
+          new rspack.NormalModuleReplacementPlugin(
+            /src[/\\]util[/\\]v8Serializer\.ts/,
+            path.resolve('./src/browser/v8Serializer.ts'),
           ),
         );
       },

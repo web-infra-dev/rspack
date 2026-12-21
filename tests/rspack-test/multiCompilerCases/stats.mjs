@@ -1,18 +1,14 @@
+import path from "node:path";
 import { createFsFromVolume, Volume } from "memfs";
 
 /** @type {import('@rspack/test-tools').TMultiCompilerCaseConfig[]} */
 export default {
   description: "should create JSON of children stats",
-  options(context) {
+  options() {
+    const context = path.join(import.meta.dirname, "stats");
     return [
-      {
-        context: import.meta.dirname,
-        entry: "../fixtures/a"
-      },
-      {
-        context: import.meta.dirname,
-        entry: "../fixtures/b"
-      }
+      { context, entry: "./a.js" },
+      { context, entry: "./b.js" }
     ];
   },
   compiler(context, compiler) {

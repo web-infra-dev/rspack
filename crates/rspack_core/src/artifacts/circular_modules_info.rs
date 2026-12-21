@@ -1,3 +1,4 @@
+use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use smallvec::SmallVec;
 
@@ -108,7 +109,7 @@ impl CycleGraph {
   fn build(module_graph: &ModuleGraph) -> Self {
     let mut modules = module_graph
       .modules()
-      .filter_map(|(&id, module)| module.source().is_some().then_some(id))
+      .filter_map(|(&id, module)| module.build_result().source.is_some().then_some(id))
       .collect::<Vec<_>>();
     modules.sort_unstable();
 
@@ -120,28 +121,32 @@ impl CycleGraph {
 
     let mut edges = vec![ModuleEdges::new(); modules.len()];
     let mut self_loop_modules = vec![false; modules.len()];
-    for (index, module_id) in modules.iter().enumerate() {
-      let module_edges = &mut edges[index];
-      for connection in module_graph.get_outgoing_connections(module_id) {
-        let dependency = module_graph.dependency_by_id(&connection.dependency_id);
-        if should_ignore_dependency_type(*dependency.dependency_type()) {
-          continue;
+    edges
+      .par_iter_mut()
+      .zip(self_loop_modules.par_iter_mut())
+      .enumerate()
+      .for_each(|(index, (module_edges, self_loop))| {
+        let module_id = &modules[index];
+        for connection in module_graph.get_outgoing_connections(module_id) {
+          let dependency = module_graph.dependency_by_id(&connection.dependency_id);
+          if should_ignore_dependency_type(*dependency.dependency_type()) {
+            continue;
+          }
+
+          let target_id = *connection.module_identifier();
+          if target_id == *module_id {
+            *self_loop = true;
+            continue;
+          }
+
+          if let Some(&target_index) = indexes.get(&target_id) {
+            module_edges.push(target_index);
+          }
         }
 
-        let target_id = *connection.module_identifier();
-        if target_id == *module_id {
-          self_loop_modules[index] = true;
-          continue;
-        }
-
-        if let Some(&target_index) = indexes.get(&target_id) {
-          module_edges.push(target_index);
-        }
-      }
-
-      module_edges.sort_unstable();
-      module_edges.dedup();
-    }
+        module_edges.sort_unstable();
+        module_edges.dedup();
+      });
 
     Self {
       modules,

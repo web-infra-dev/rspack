@@ -5,7 +5,7 @@ use rspack_core::{DependencyId, FileCounter, ModuleIdentifier};
 use rspack_paths::{InternedPath, InternedPathList};
 
 fn path(value: &str) -> InternedPath {
-  InternedPath::from(std::path::PathBuf::from(value))
+  InternedPath::from(value)
 }
 
 /// The dependency ids the counter reports for one path, sorted.

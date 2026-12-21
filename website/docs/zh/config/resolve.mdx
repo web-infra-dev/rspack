@@ -22,7 +22,7 @@ type ResolveAlias = false | Record<string, false | string | (false | string)[]>;
 
 使用 `resolve.alias` 可以将模块请求重定向到其他路径：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -40,7 +40,7 @@ export default {
 
 在别名键的末尾添加 `$`，可以让该别名只匹配完整的模块请求。`$` 是 `resolve.alias` 的特殊标记，不属于实际的模块请求：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -78,7 +78,7 @@ export default {
 
 将 `resolve.alias` 设置为 `false` 会清空合并后的 resolve 选项中的所有别名。它不同于不配置 `resolve.alias` 或设置为 `{}`，后者只是不会新增别名，不会清除从其他 resolve 选项合并来的别名。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     alias: false,
@@ -103,7 +103,7 @@ export default {
 
 例如，下面的配置会使用 `browser` 字段中的别名映射，将模块替换为包提供的浏览器版本。映射规则遵循 [browser 字段规范](https://github.com/defunctzombie/package-browser-field-spec)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     aliasFields: ['browser'],
@@ -113,7 +113,7 @@ export default {
 
 例如，某个包的 `package.json` 包含以下映射：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "browser": {
     "./storage.js": "./storage.browser.js"
@@ -148,7 +148,7 @@ Rspack 支持以下依赖类型：
 
 ### 示例
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     byDependency: {
@@ -180,7 +180,7 @@ export default {
 - 数组选项默认会替换当前值。
 - 如果数组里写了 `'...'`，则会在该位置插入顶层的值。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     extensions: ['.ts', '.tsx', '.js', '.json'],
@@ -204,7 +204,7 @@ export default {
 
 指定用于匹配包 [`exports` 字段](https://nodejs.org/api/packages.html#packages_exports) 入口点的 condition names（条件名称）。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     conditionNames: ['require', 'node'],
@@ -251,7 +251,7 @@ Rspack 会匹配 `resolve.conditionNames` 数组中列出的 [export conditions]
 
 例如：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "foo",
   "exports": {
@@ -272,7 +272,7 @@ Rspack 会匹配 `resolve.conditionNames` 数组中列出的 [export conditions]
 }
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     conditionNames: ['require', 'node'],
@@ -290,7 +290,7 @@ export default {
 
 如果你希望在保留 Rspack 默认值的同时添加自定义的 condition names，可以使用 `"..."`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     conditionNames: ['my-custom-condition', '...'],
@@ -307,7 +307,7 @@ export default {
 
 用于描述的 JSON 文件。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     descriptionFiles: ['package.json'],
@@ -323,7 +323,7 @@ export default {
 
 如果是 `true`，将不允许无扩展名文件。默认如果 `./foo` 有 `.js` 扩展，`require('./foo')` 可以正常运行。但如果启用此选项，只有 `require('./foo.js')` 能够正常工作。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     enforceExtension: false,
@@ -338,7 +338,7 @@ export default {
 
 自定义 package.json 中的 exports 字段，例如：
 
-```json title="lib/package.json"
+```json filename="lib/package.json"
 {
   "name": "lib",
   "testExports": {
@@ -359,7 +359,7 @@ export default {
 
 定义拓展名的别名，例如：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     extensionAlias: {
@@ -371,7 +371,7 @@ export default {
 
 这对于 TypeScript 项目来说非常有用，因为 TypeScript 推荐使用 `.js` 扩展名来引用 TypeScript 文件。
 
-```ts title="index.ts"
+```ts filename="index.ts"
 import { foo } from './foo.js'; // 实际引用的是 foo.ts
 ```
 
@@ -397,7 +397,7 @@ Rspack 在解析 `import './foo.js'` 时，会依次尝试解析 `'./foo.ts'` �
 
 下面演示如何配置自定义扩展名来包含 TypeScript 和 JSX 文件：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     extensions: ['.ts', '.tsx', '.mjs', '.js', '.jsx', '.json'],
@@ -422,7 +422,7 @@ export default {
 
 如果你希望在添加自定义扩展名的同时保留 Rspack 针对当前依赖类型的默认扩展名，可以使用展开语法 `'...'`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     // 对常见 JavaScript 模块请求，等价于 ['.ts', '.js', '.json']
@@ -449,7 +449,7 @@ type ResolveFallback =
 
 当常规解析失败时重定向模块请求。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -466,7 +466,7 @@ Rspack 默认不会为 Node.js 核心模块提供 polyfills，这意味着如果
 
 你可以使用 [node-polyfill-webpack-plugin](https://www.npmjs.com/package/node-polyfill-webpack-plugin) 来自动 polyfill Node.js 核心模块。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import NodePolyfillPlugin from 'node-polyfill-webpack-plugin';
 
 export default {
@@ -476,7 +476,7 @@ export default {
 
 或者参考 webpack 4 使用的 Node.js polyfills 列表：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -538,7 +538,7 @@ export default {
 
 如果第三方包省略了导入路径的扩展名，导致构建时报错，可以通过 [module.rules[].resolve](/config/module-rules#rulesresolve) 允许这种写法：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -564,7 +564,7 @@ export default {
 
 例如：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "lib",
   "imports": {
@@ -590,7 +590,7 @@ export default {
 
 对于以 `'web'` 或 `'webworker'` 为目标的 JavaScript 请求，默认值为 `["browser", "module", "main"]`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     mainFields: ['browser', 'module', 'main'],
@@ -600,7 +600,7 @@ export default {
 
 以 Node.js 为目标时，JavaScript 请求的默认值为 `["module", "main"]`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     mainFields: ['module', 'main'],
@@ -612,7 +612,7 @@ CSS `@import` 请求的默认值为 `["style", "main"]`，URL 请求的默认值
 
 例如，对于一个名为 `foo` 的库，它的 `package.json` 包含以下字段：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "foo",
   "browser": "./dist/browser.js",
@@ -626,7 +626,7 @@ CSS `@import` 请求的默认值为 `["style", "main"]`，URL 请求的默认值
 
 例如，下面的 package.json 中，`lib` 会通过 `exports` 字段解析到 `./dist/index.mjs`，而 `main` 字段将被忽略。
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "lib",
   "main": "./dist/index.cjs",
@@ -645,7 +645,7 @@ CSS `@import` 请求的默认值为 `["style", "main"]`，URL 请求的默认值
 
 可以配置多个文件名后缀：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     mainFiles: ['index', 'main'],
@@ -669,7 +669,7 @@ Rspack 会按照数组顺序依次尝试每一项。数组项可以是目录名�
 
 例如，下面的配置支持使用非相对模块请求导入 `src` 中的模块，同时保留从 `node_modules` 查找第三方依赖的默认行为：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -683,16 +683,56 @@ export default {
 
 显式设置 `resolve.modules` 会替换默认数组。如果仍需正常解析第三方依赖，应在数组中保留 `'node_modules'`。
 
+## resolve.packageMap
+
+- **类型：** `string | false`
+- **默认值：** 通过 `--experimental-package-map` 传递给 Node.js 的路径
+
+[Node.js package map](https://nodejs.org/api/packages.html#package-maps) 文件的路径。设置后，Rspack 会通过 package map 定位 package，而不再查找 `node_modules` 目录。
+
+package map 是一个 JSON 文件，其中列出了每个 package 的位置以及它可以引用的 package。包管理器可以生成该文件，例如通过 [pnpm](https://pnpm.io/settings/node-modules#nodeexperimentalpackagemap) 或 [Yarn](https://yarnpkg.com/configuration/yarnrc#nodeExperimentalPackageMap) 的 `nodeExperimentalPackageMap` 设置。
+
+默认情况下，Rspack 使用与 Node.js 相同的 package map。当 Node.js 通过命令行或 `NODE_OPTIONS` 中的 `--experimental-package-map` 启动时，无需任何配置：
+
+```bash
+NODE_OPTIONS="--experimental-package-map=./node_modules/.package-map.json" rspack build
+```
+
+Rspack 只会从命令行和 `NODE_OPTIONS` 中读取该选项。如果 Node.js 是通过其他方式（例如配置文件）获得该选项的，请显式设置路径。
+
+设置为路径可以使用指定的 package map，设置为 `false` 可以忽略 Node.js 的 package map：
+
+```js filename="rspack.config.mjs"
+export default {
+  resolve: {
+    packageMap: './node_modules/.package-map.json',
+  },
+};
+```
+
+相对路径会基于当前工作目录解析。
+
+`resolve.packageMap` 只作用于模块。loader 通过 [`resolveLoader.packageMap`](/config/resolve-loader) 解析，它具有相同的默认值，需要单独设置。该选项也可以在 [rule](/config/module-rules) 的 `resolve` 中设置，但不支持在 [`resolve.byDependency`](#resolvebydependency) 中使用。
+
+使用 package map 时：
+
+- 只有当引用方文件所在的 package 在 package map 的 `dependencies` 中声明了 `lodash` 时，`lodash` 或 `lodash/merge` 这样的 package 请求才能被解析。其余的解析过程（如 `exports`、`resolve.mainFields` 和 `resolve.extensions`）会在该 package 的位置继续进行。
+- 如果引用方文件不在 package map 的任何 package 中，package 请求会解析失败。如果该文件所在的位置由 package map 中的多个 package 共享，解析同样会失败。
+- package map 会取代 [`resolve.modules`](#resolvemodules) 中的 `'node_modules'` 项。对于没有在 package map 中声明为依赖的 package，仍会在 `resolve.modules` 的其他目录中查找，[`resolve.pnp`](#resolvepnp) 会被忽略。
+- 相对路径和绝对路径请求、[`resolve.alias`](#resolvealias)、[`resolve.fallback`](#resolvefallback) 和 [`resolve.tsConfig`](#resolvetsconfig) 照常生效。
+
+在 watch 模式下，只有当 package map 文件被监听时，对它的修改才会触发重新构建。位于 `node_modules` 中的 package map 会被默认的 [`watchOptions.ignored`](/config/watch#watchoptionsignored) 忽略。
+
 ## resolve.pnp
 
 - **类型:** `boolean`
 - **默认值:** `!!process.versions.pnp`
 
-启用时，将使用 [Yarn PnP](https://yarnpkg.com/features/pnp) 算法进行路径解析。
+启用时，将使用 [Yarn PnP](https://yarnpkg.com/concepts/pnp) 算法进行路径解析。
 
-当 [`!!process.versions.pnp`](https://yarnpkg.com/advanced/pnpapi#processversionspnp) 为 `true` 时（即应用在 Yarn PnP 环境中运行时），它默认是启用的。
+当 `!!process.versions.pnp` 为 `true` 时（即应用在 Yarn PnP 环境中运行时），它默认是启用的。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     pnp: true,
@@ -730,7 +770,7 @@ export default {
 
 例如，导入 `'/static/app.js'` 时，期望其相对于项目根目录进行解析：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   resolve: {
     roots: [import.meta.dirname],
@@ -756,7 +796,7 @@ Rspack 中用来替代 [tsconfig-paths-webpack-plugin](https://www.npmjs.com/pac
 
 - string:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -768,7 +808,7 @@ export default {
 
 - object:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -855,7 +895,7 @@ export default {
 
 如果无法调整目录结构，也可以把 `references` 配置为数组，只列出目录互不重叠的 reference，明确指定要使用哪个 reference：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {

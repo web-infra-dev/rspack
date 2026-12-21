@@ -27,19 +27,36 @@ export const CssChunkingPlugin = create(
         exclude: /^pages\//,
       };
     }
-    const { splitChunks } = this.options.optimization;
+    const removeCssSizeTypes = () => {
+      const { splitChunks } = this.options.optimization;
+      const types = splitChunks && splitChunks.defaultSizeTypes;
+      if (!types) {
+        return;
+      }
 
-    if (splitChunks) {
-      const cssMiniExtractIndex =
-        splitChunks.defaultSizeTypes!.indexOf('css/mini-extract');
-      if (cssMiniExtractIndex) {
-        splitChunks.defaultSizeTypes!.splice(cssMiniExtractIndex, 1);
+      for (let i = types.length - 1; i >= 0; i--) {
+        if (types[i] === 'css' || types[i] === 'css/mini-extract') {
+          types.splice(i, 1);
+        }
       }
-      const cssIndex = splitChunks.defaultSizeTypes!.indexOf('css');
-      if (cssIndex) {
-        splitChunks.defaultSizeTypes!.splice(cssIndex, 1);
+    };
+
+    // SplitChunks may already hold this array when applied after rspack() returns.
+    removeCssSizeTypes();
+
+    const { splitChunks } = this.options.optimization;
+    const cacheGroups = splitChunks && splitChunks.cacheGroups;
+    // Check before defaults are applied so explicit cache groups stay untouched.
+    const useDefaultVendors =
+      cacheGroups && cacheGroups.defaultVendors === undefined;
+    this.hooks.afterEnvironment.tap('CssChunkingPlugin', () => {
+      // Filter again after '...' expands and CssExtractRspackPlugin adds its type.
+      removeCssSizeTypes();
+      // Extracting vendor CSS from an ordered chunk can reverse the cascade.
+      if (useDefaultVendors && cacheGroups.defaultVendors) {
+        cacheGroups.defaultVendors.type ??= /^(?!css(?:$|\/))/;
       }
-    }
+    });
     return options;
   },
 );

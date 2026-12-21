@@ -230,33 +230,30 @@ const applyCacheDefaults = (
   },
 ) => {
   if (cache === false) return;
-  if (cache.type === 'persistent') {
-    F(cache, 'name', () => {
-      const cacheName = name ? `${name}-${mode}` : mode;
-      return compilerIndex !== undefined && compilerIndex > 0
-        ? `${cacheName}-${compilerIndex}`
-        : cacheName;
-    });
-    D(cache, 'version', '');
-    D(cache, 'maxMemoryGenerations', mode === 'development' ? 5 : Infinity);
-    D(cache, 'readonly', false);
+  if (cache.type === 'memory') {
+    D(cache, 'maxGenerations', 5);
+    return;
   }
-  switch (cache.type) {
-    case 'memory':
-      break;
-    case 'persistent':
-      D(cache.storage, 'type', 'filesystem');
-      F(cache.storage, 'directory', () =>
-        path.resolve(context, 'node_modules/.cache/rspack'),
-      );
-      F(cache.storage, 'location', () =>
-        path.resolve(cache.storage.directory!, cache.name!),
-      );
-      D(cache, 'maxAge', DEFAULT_FILESYSTEM_CACHE_MAX_AGE_SECONDS);
-      F(cache, 'buildDependencies', () => []);
-      D(cache, 'portable', false);
-      break;
-  }
+
+  F(cache, 'name', () => {
+    const cacheName = name ? `${name}-${mode}` : mode;
+    return compilerIndex !== undefined && compilerIndex > 0
+      ? `${cacheName}-${compilerIndex}`
+      : cacheName;
+  });
+  D(cache, 'version', '');
+  D(cache, 'readonly', false);
+  D(cache.storage, 'type', 'filesystem');
+  F(cache.storage, 'directory', () =>
+    path.resolve(context, 'node_modules/.cache/rspack'),
+  );
+  F(cache.storage, 'location', () =>
+    path.resolve(cache.storage.directory!, cache.name!),
+  );
+  D(cache, 'maxAge', DEFAULT_FILESYSTEM_CACHE_MAX_AGE_SECONDS);
+  D(cache, 'maxMemoryGenerations', mode === 'development' ? 5 : Infinity);
+  F(cache, 'buildDependencies', () => []);
+  D(cache, 'portable', false);
 };
 
 const applySnapshotDefaults = (
@@ -304,15 +301,6 @@ const applyExperimentsDefaults = (
   { production }: { production: boolean },
 ) => {
   D(experiments, 'futureDefaults', false);
-  D(experiments, 'newCache', false);
-  if (typeof experiments.newCache === 'object') {
-    D(experiments.newCache, 'codeGeneration', true);
-    D(experiments.newCache, 'module', true);
-    D(experiments.newCache, 'devtool', true);
-    D(experiments.newCache, 'loader', true);
-    D(experiments.newCache, 'minimize', true);
-    D(experiments.newCache, 'resolver', false);
-  }
   D(experiments, 'asyncWebAssembly', true);
   D(experiments, 'deferImport', false);
   D(experiments, 'sourceImport', false);
@@ -810,6 +798,8 @@ const applyOutputDefaults = (
     // No optimistic, because it is new syntax and older runtimes parse-fail on it.
     () => tp && tp.logicalAssignment === true,
   );
+  F(environment, 'spread', () => tp && optimistic(tp.spread));
+  F(environment, 'symbol', () => tp && optimistic(tp.symbol));
   F(
     environment,
     'nodePrefixForCoreModules',
@@ -1214,13 +1204,13 @@ const applyOptimizationDefaults = (
 ) => {
   D(optimization, 'removeEmptyChunks', true);
   D(optimization, 'mergeDuplicateChunks', true);
-  F(optimization, 'moduleIds', (): 'natural' | 'named' | 'deterministic' => {
-    if (production) return 'deterministic';
+  F(optimization, 'moduleIds', (): 'natural' | 'named' | 'compact-hashed' => {
+    if (production) return 'compact-hashed';
     if (development) return 'named';
     return 'natural';
   });
-  F(optimization, 'chunkIds', (): 'natural' | 'named' | 'deterministic' => {
-    if (production) return 'deterministic';
+  F(optimization, 'chunkIds', (): 'natural' | 'named' | 'compact-hashed' => {
+    if (production) return 'compact-hashed';
     if (development) return 'named';
     return 'natural';
   });
@@ -1289,6 +1279,11 @@ const getResolveLoaderDefaults = () => {
     extensions: ['.js'],
     mainFiles: ['index'],
   };
+
+  const packageMap = getPackageMapDefault();
+  if (packageMap !== undefined) {
+    resolveOptions.packageMap = packageMap;
+  }
 
   return resolveOptions;
 };
@@ -1390,6 +1385,12 @@ const getResolveDefaults = ({
   resolveOptions.byDependency!['css-import-local-module'] = cssResolveOptions;
   resolveOptions.byDependency!['css-import-global-module'] = cssResolveOptions;
 
+  // use the package map only when Node.js itself uses one, see https://nodejs.org/api/packages.html#package-maps
+  const packageMap = getPackageMapDefault();
+  if (packageMap !== undefined) {
+    resolveOptions.packageMap = packageMap;
+  }
+
   return resolveOptions;
 };
 
@@ -1437,4 +1438,71 @@ const A = <T, P extends keyof T>(
 
 export const getPnpDefault = () => {
   return !!process.versions.pnp;
+};
+
+const PACKAGE_MAP_OPTION = '--experimental-package-map';
+
+/**
+ * Splits the value of `NODE_OPTIONS` into arguments, with the quoting and escaping rules of Node.js.
+ * Node.js refuses to start with a value it cannot split, so no arguments are returned for one.
+ */
+const parseNodeOptions = (nodeOptions: string): string[] => {
+  const args: string[] = [];
+  let isInString = false;
+  let willStartNewArg = true;
+
+  for (let index = 0; index < nodeOptions.length; index++) {
+    let char = nodeOptions[index];
+    if (char === '\\' && isInString) {
+      index++;
+      if (index === nodeOptions.length) {
+        return [];
+      }
+      char = nodeOptions[index];
+    } else if (char === ' ' && !isInString) {
+      willStartNewArg = true;
+      continue;
+    } else if (char === '"') {
+      isInString = !isInString;
+      continue;
+    }
+
+    if (willStartNewArg) {
+      args.push(char);
+      willStartNewArg = false;
+    } else {
+      args[args.length - 1] += char;
+    }
+  }
+
+  return isInString ? [] : args;
+};
+
+/** The path of the last `--experimental-package-map` option in `args`. */
+const findPackageMapOption = (args: string[]): string | undefined => {
+  for (let index = args.length - 1; index >= 0; index--) {
+    const arg = args[index];
+    const separator = arg.indexOf('=');
+    const name = separator === -1 ? arg : arg.slice(0, separator);
+    // Node.js accepts underscores in place of the dashes of an option name.
+    if (name.replaceAll('_', '-') !== PACKAGE_MAP_OPTION) {
+      continue;
+    }
+    return separator === -1
+      ? (args[index + 1] ?? '')
+      : arg.slice(separator + 1);
+  }
+};
+
+/**
+ * The package map that Node.js was started with, which is selected by
+ * `--experimental-package-map` on the command line or in `NODE_OPTIONS`.
+ * The command line takes precedence.
+ */
+export const getPackageMapDefault = (): string | undefined => {
+  const packageMap =
+    findPackageMapOption(process.execArgv ?? []) ??
+    findPackageMapOption(parseNodeOptions(process.env?.NODE_OPTIONS ?? ''));
+  // Node.js resolves the path from the working directory.
+  return packageMap ? path.resolve(packageMap) : undefined;
 };

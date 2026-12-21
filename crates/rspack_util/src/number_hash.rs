@@ -31,39 +31,73 @@ enum NumberHashStateInner {
   Fnv64(u64),
 }
 
+#[inline]
+fn fnv1a32_update_ascii_bytes(mut hash: u32, bytes: &[u8]) -> u32 {
+  for &b in bytes {
+    hash ^= u32::from(b);
+    hash = hash.wrapping_mul(FNV_PRIME_32);
+  }
+  hash
+}
+
+#[cold]
+#[inline(never)]
+fn fnv1a32_update_utf16(mut hash: u32, s: &str) -> u32 {
+  for code_unit in s.encode_utf16() {
+    hash ^= u32::from(code_unit);
+    hash = hash.wrapping_mul(FNV_PRIME_32);
+  }
+  hash
+}
+
+#[inline]
+fn fnv1a32_update(hash: u32, s: &str) -> u32 {
+  if s.is_ascii() {
+    fnv1a32_update_ascii_bytes(hash, s.as_bytes())
+  } else {
+    fnv1a32_update_utf16(hash, s)
+  }
+}
+
+#[inline]
 fn fnv1a32(s: &str) -> u32 {
   fnv1a32_update(FNV_OFFSET_32, s) & MASK_31
 }
 
-fn fnv1a32_update(mut hash: u32, s: &str) -> u32 {
-  for code_unit in s.encode_utf16() {
-    hash ^= code_unit as u32;
-    hash = hash.wrapping_mul(FNV_PRIME_32);
+#[inline]
+fn fnv1a64_update_ascii_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+  for &b in bytes {
+    hash ^= u64::from(b);
+    hash = hash.wrapping_mul(FNV_PRIME_64);
   }
-
   hash
 }
 
+#[cold]
+#[inline(never)]
+fn fnv1a64_update_utf16(mut hash: u64, s: &str) -> u64 {
+  for code_unit in s.encode_utf16() {
+    hash ^= u64::from(code_unit);
+    hash = hash.wrapping_mul(FNV_PRIME_64);
+  }
+  hash
+}
+
+#[inline]
+fn fnv1a64_update(hash: u64, s: &str) -> u64 {
+  if s.is_ascii() {
+    fnv1a64_update_ascii_bytes(hash, s.as_bytes())
+  } else {
+    fnv1a64_update_utf16(hash, s)
+  }
+}
+
+#[inline]
 fn fnv1a64(s: &str) -> u64 {
-  let mut hash = FNV_OFFSET_64;
-
-  for code_unit in s.encode_utf16() {
-    hash ^= code_unit as u64;
-    hash = hash.wrapping_mul(FNV_PRIME_64);
-  }
-
-  hash
+  fnv1a64_update(FNV_OFFSET_64, s)
 }
 
-fn fnv1a64_update(mut hash: u64, s: &str) -> u64 {
-  for code_unit in s.encode_utf16() {
-    hash ^= code_unit as u64;
-    hash = hash.wrapping_mul(FNV_PRIME_64);
-  }
-
-  hash
-}
-
+#[inline]
 pub fn get_number_hash(s: &str, range: usize) -> usize {
   if range < FNV_64_THRESHOLD {
     (fnv1a32(s) as usize) % range
@@ -72,6 +106,7 @@ pub fn get_number_hash(s: &str, range: usize) -> usize {
   }
 }
 
+#[inline]
 pub fn get_number_hash_state(prefix: &str, range: usize) -> NumberHashState {
   let inner = if range < FNV_64_THRESHOLD {
     NumberHashStateInner::Fnv32(fnv1a32_update(FNV_OFFSET_32, prefix))
@@ -81,16 +116,42 @@ pub fn get_number_hash_state(prefix: &str, range: usize) -> NumberHashState {
   NumberHashState { inner, range }
 }
 
+#[inline]
 pub fn get_number_hash_combined_from_state(state: NumberHashState, suffix: u64) -> usize {
-  let mut suffix_buffer = itoa::Buffer::new();
-  let suffix = suffix_buffer.format(suffix);
-
   match state.inner {
-    NumberHashStateInner::Fnv32(hash) => {
-      ((fnv1a32_update(hash, suffix) & MASK_31) as usize) % state.range
+    NumberHashStateInner::Fnv32(mut hash) => {
+      if suffix < 10 {
+        hash ^= u32::from(b'0') + suffix as u32;
+        hash = hash.wrapping_mul(FNV_PRIME_32);
+      } else if suffix < 100 {
+        let tens = (suffix / 10) as u32;
+        let ones = (suffix % 10) as u32;
+        hash ^= u32::from(b'0') + tens;
+        hash = hash.wrapping_mul(FNV_PRIME_32);
+        hash ^= u32::from(b'0') + ones;
+        hash = hash.wrapping_mul(FNV_PRIME_32);
+      } else {
+        let mut suffix_buffer = itoa::Buffer::new();
+        hash = fnv1a32_update_ascii_bytes(hash, suffix_buffer.format(suffix).as_bytes());
+      }
+      ((hash & MASK_31) as usize) % state.range
     }
-    NumberHashStateInner::Fnv64(hash) => {
-      (fnv1a64_update(hash, suffix) % (state.range as u64)) as usize
+    NumberHashStateInner::Fnv64(mut hash) => {
+      if suffix < 10 {
+        hash ^= u64::from(b'0') + suffix;
+        hash = hash.wrapping_mul(FNV_PRIME_64);
+      } else if suffix < 100 {
+        let tens = suffix / 10;
+        let ones = suffix % 10;
+        hash ^= u64::from(b'0') + tens;
+        hash = hash.wrapping_mul(FNV_PRIME_64);
+        hash ^= u64::from(b'0') + ones;
+        hash = hash.wrapping_mul(FNV_PRIME_64);
+      } else {
+        let mut suffix_buffer = itoa::Buffer::new();
+        hash = fnv1a64_update_ascii_bytes(hash, suffix_buffer.format(suffix).as_bytes());
+      }
+      (hash % (state.range as u64)) as usize
     }
   }
 }

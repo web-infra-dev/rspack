@@ -4,7 +4,7 @@ use rspack_cacheable::with::AsMap;
 use rspack_core::{
   Compilation, IndexChunkIdMap, RuntimeModule, RuntimeModuleGenerateContext,
   RuntimeModuleRuntimeRequirements, RuntimeModuleStage, RuntimeTemplate,
-  chunk_graph_chunk::ChunkId, impl_runtime_module,
+  chunk_graph_chunk::ChunkId, impl_runtime_module, runtime_module_template,
 };
 
 use crate::{extract_runtime_globals_from_ejs, extract_runtime_module_variables_from_ejs};
@@ -34,12 +34,7 @@ impl RuntimeModule for ChunkPrefetchTriggerRuntimeModule {
     RUNTIME_MODULE_VARIABLES.as_slice()
   }
 
-  fn template(&self) -> Vec<(String, String)> {
-    vec![(
-      self.id().to_string(),
-      CHUNK_PREFETCH_TRIGGER_TEMPLATE.to_string(),
-    )]
-  }
+  runtime_module_template!(source = CHUNK_PREFETCH_TRIGGER_TEMPLATE);
 
   async fn generate(
     &self,

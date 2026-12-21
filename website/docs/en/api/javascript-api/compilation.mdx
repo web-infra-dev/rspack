@@ -272,6 +272,18 @@ compiler.hooks.compilation.tap('MyPlugin', (compilation) => {
   </CollapsePanel>
 </Collapse>
 
+### getAssetBuffer
+
+- **Version:** `>= 2.4.0`
+
+Returns the named asset's contents as a Node.js `Buffer`, or `undefined` if the asset is missing or has no source.
+
+Use this method when you need the bytes to hash or compress an asset. It avoids creating a JavaScript `Source` object. Each call returns a fresh copy, so modifying the buffer leaves the asset unchanged.
+
+```ts
+getAssetBuffer(name: string): Buffer | undefined;
+```
+
 ### getPath
 
 Generate path string based on the Filename template, see [Filename placeholders](/config/filename-placeholders) for the template rules.
@@ -448,7 +460,7 @@ addRuntimeModule(
 
 The following code adds a Rspack runtime module to the `"main"` chunk to define `__webpack_require__.mock`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: './index.js',
   plugins: [
@@ -747,7 +759,7 @@ class EntryManifestPlugin {
 
 The manifest maps each entry name to an array of filenames. For example, if the `main` entry produces an entry script, a separate Rspack runtime, and a CSS file, the manifest might look like this:
 
-```json title="entrypoints.json"
+```json filename="entrypoints.json"
 {
   "main": ["runtime.js", "main.js", "main.css"]
 }
@@ -825,7 +837,9 @@ Provides access to module dependencies:
 - `getOutgoingConnections(module)`: connections from this module to its dependencies; `connection.module` is the target module, or `null`.
 - `getIncomingConnections(module)`: connections from other modules to this module; `connection.originModule` is the importing module, or `null`.
 
-You can query these relationships in the `finishModules` hook, after modules have been built. For example, log each module and the modules it depends on:
+You can query these relationships in `compiler.hooks.finishMake` or `compilation.hooks.finishModules`. The module graph is temporarily unavailable while Rspack builds it during `make`. For example, querying the module graph in `compilation.hooks.buildModule` throws an exception. To query export information or module async status, use a hook that runs after `finishModules`, such as `compilation.hooks.afterOptimizeModules`.
+
+For example, log each module and the modules it depends on:
 
 ```js
 compiler.hooks.compilation.tap('InspectModules', (compilation) => {

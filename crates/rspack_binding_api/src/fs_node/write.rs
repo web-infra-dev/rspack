@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
 use napi::{Either, bindgen_prelude::Either3};
@@ -24,7 +24,17 @@ impl NodeFileSystem {
   pub fn new(tsfs: ThreadsafeNodeFS) -> napi::Result<Self> {
     Ok(Self(Arc::new(tsfs)))
   }
+
+  async fn write_file(&self, file: &Utf8Path, data: Vec<u8>) -> Result<()> {
+    self
+      .0
+      .write_file
+      .call_with_promise((file.as_str().to_string(), data.into()).into())
+      .await
+      .to_fs_result()
+  }
 }
+
 #[async_trait]
 impl WritableFileSystem for NodeFileSystem {
   async fn create_dir(&self, dir: &Utf8Path) -> Result<()> {
@@ -44,14 +54,11 @@ impl WritableFileSystem for NodeFileSystem {
   }
 
   async fn write(&self, file: &Utf8Path, data: &[u8]) -> Result<()> {
-    let file = file.as_str().to_string();
-    let data = data.to_vec();
-    self
-      .0
-      .write_file
-      .call_with_promise((file, data.into()).into())
-      .await
-      .to_fs_result()
+    self.write_file(file, data.to_vec()).await
+  }
+
+  async fn write_buffer(&self, file: &Utf8Path, data: Cow<'_, [u8]>) -> Result<()> {
+    self.write_file(file, data.into_owned()).await
   }
 
   async fn remove_file(&self, file: &Utf8Path) -> Result<()> {
@@ -126,6 +133,14 @@ impl WritableFileSystem for NodeFileSystem {
     }
   }
 
+  async fn lstat(&self, file: &Utf8Path) -> Result<FileMetadata> {
+    ReadableFileSystem::symlink_metadata(self, file).await
+  }
+
+  fn supports_set_permissions(&self) -> bool {
+    cfg!(unix) && self.0.chmod.is_some()
+  }
+
   async fn set_permissions(&self, path: &Utf8Path, perm: FilePermissions) -> Result<()> {
     if let Some(mode) = perm.into_mode()
       && let Some(chmod) = &self.0.chmod
@@ -137,6 +152,19 @@ impl WritableFileSystem for NodeFileSystem {
         .to_fs_result();
     }
     Ok(())
+  }
+
+  async fn set_times(&self, path: &Utf8Path, atime_ms: u64, mtime_ms: u64) -> Result<()> {
+    let utimes = self.0.utimes.as_ref().ok_or_else(|| {
+      Error::new(
+        std::io::ErrorKind::Unsupported,
+        "output file system cannot set file timestamps",
+      )
+    })?;
+    utimes
+      .call_with_promise((path.as_str().to_string(), atime_ms as f64, mtime_ms as f64).into())
+      .await
+      .to_fs_result()
   }
 }
 

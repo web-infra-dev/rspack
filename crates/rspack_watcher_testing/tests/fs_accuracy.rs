@@ -3,7 +3,7 @@ use std::{
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_util::{
   fx_hash::FxHashSet,
   time::{fs_accuracy, mtime_accuracy},
@@ -38,7 +38,7 @@ fn assert_accuracy(watcher: &FsWatcher, path: &InternedPath, expected: u64) -> u
   let (entries, _) = watcher.collect_time_info_entries();
   let entry = entries
     .iter()
-    .find(|(name, _)| name == &path.to_string_lossy())
+    .find(|(name, _)| name == path.as_str())
     .expect("file entry");
   match entry.1 {
     TimeInfoEntry::Entry {
@@ -58,8 +58,14 @@ fn assert_accuracy(watcher: &FsWatcher, path: &InternedPath, expected: u64) -> u
 #[tokio::test]
 async fn watcher_accuracy_is_shared_between_instances_and_isolated_from_cache() {
   let temp = tempfile::tempdir().expect("create fixture");
-  let base = temp.path().canonicalize().expect("resolve fixture");
-  let coarse = InternedPath::from(base.join("coarse"));
+  let base = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
+  let coarse_dir = base.join("coarse-dir");
+  fs::create_dir(&coarse_dir).expect("create coarse dir");
+  let coarse = InternedPath::from(coarse_dir.join("coarse"));
   fs::write(&coarse, "coarse").expect("create coarse file");
   let round = UNIX_EPOCH + Duration::from_millis(1_700_000_000_000);
   fs::File::options()
@@ -132,7 +138,9 @@ async fn watcher_accuracy_is_shared_between_instances_and_isolated_from_cache() 
     (Duration::from_micros(1500), 10, 2),
     (Duration::ZERO, 10, 0),
   ] {
-    let path = InternedPath::from(base.join(format!("fine-{}", offset.as_nanos())));
+    let fine_dir = base.join(format!("fine-{}", offset.as_nanos()));
+    fs::create_dir(&fine_dir).expect("create fine dir");
+    let path = InternedPath::from(fine_dir.join("file"));
     fs::write(&path, "fine").expect("create fine file");
     let mtime = round + offset;
     fs::File::options()
@@ -186,7 +194,7 @@ async fn watcher_accuracy_is_shared_between_instances_and_isolated_from_cache() 
         notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Data(
           notify::event::DataChange::Any,
         )))
-        .add_path(path.as_ref().to_path_buf()),
+        .add_path(path.as_std_path().to_path_buf()),
       );
       let events = tokio::time::timeout(Duration::from_secs(5), analyzer.next_events())
         .await

@@ -1,6 +1,6 @@
 import { a } from "./lib";
 
-it("basic", () => {
+it("should use the entry and shared module IDs as eval source map filenames", () => {
 	expect(a).toBe("a");
 	const fs = require("fs");
 	const source = fs.readFileSync(__filename, "utf-8");
@@ -13,7 +13,6 @@ it("basic", () => {
 		files.push(map.file);
 	}
 	expect(files).toHaveLength(2);
-	for (const file of files) {
-		expect(file).toMatch(/^\d+\.js$/);
-	}
+	expect(files).toContain(module.id);
+	expect(files).toContain(require.resolve("./lib"));
 });

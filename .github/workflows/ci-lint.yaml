@@ -9,10 +9,14 @@ on:
   push:
     branches:
       - main
-      - release/2.3.0
       - v1.x
     tags-ignore:
       - '**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
     name: Lint and format
@@ -22,6 +26,10 @@ jobs:
 
       - name: Pnpm Setup
         uses: ./.github/actions/pnpm/setup
+
+      # Catch peer dependency conflicts before merge.
+      - name: Check peer dependencies
+        run: pnpm peers check --lockfile-only
 
       - name: Pnpm Install
         run: pnpm i
@@ -33,6 +41,6 @@ jobs:
         run: pnpm --dir website run check:spell
 
       - name: Typos Check
-        uses: crate-ci/typos@7f9d0819ca1c008ade73f4b41fa9d258d48f605b # v1.51.1
+        uses: crate-ci/typos@276087d9a4f06398b3e04825487805e2d7375888 # v1.52.2
         with:
           files: .

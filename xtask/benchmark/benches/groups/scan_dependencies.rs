@@ -1,20 +1,15 @@
 #![allow(clippy::unwrap_used)]
 
-use std::{
-  fs,
-  path::{Path, PathBuf},
-  process::Command,
-  sync::Arc,
-};
+use std::{fs, process::Command};
 
 use criterion::{BatchSize, black_box};
 use rspack::builder::{Builder as _, NodeOptionBuilder};
 use rspack_benchmark::Criterion;
 use rspack_core::{
   BuildInfo, BuildMeta, Compiler, CompilerOptions, Mode, ModuleIdentifier, ModuleType,
-  Optimization, ParseMeta, ResolvedModuleOptions, ResolvedModuleOptionsCacheKey, ResourceData,
-  RuntimeTemplate, SideEffectOption,
+  Optimization, ParseMeta, ParserOptions, ResourceData, RuntimeTemplate, SideEffectOption,
 };
+use rspack_paths::{AssertUtf8, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_plugin_javascript::{
   BoxJavascriptParserPlugin,
   parser_and_generator::{AstScanner, ParserRuntimeRequirementsData},
@@ -42,12 +37,12 @@ struct ScanDependenciesBenchmarkCaseSpec {
   module_type: ModuleType,
 }
 
-struct PreparedScanDependenciesBenchmarkCase {
+struct PreparedScanDependenciesBenchmarkCase<'a> {
   benchmark_id: &'static str,
   source_text: String,
-  compiler_options: Arc<CompilerOptions>,
+  compiler_options: &'a CompilerOptions,
   initial_semicolons: FxHashSet<u32>,
-  module_options: Arc<ResolvedModuleOptions>,
+  parser_options: &'a ParserOptions,
   parsed_ast: ParsedJavaScriptAst<'static>,
   module_identifier: ModuleIdentifier,
   module_type: ModuleType,
@@ -90,7 +85,7 @@ fn register_scan_dependencies_benchmarks(c: &mut Criterion) {
 
 fn register_scan_dependencies_benchmark_case(
   c: &mut Criterion,
-  benchmark_case: &PreparedScanDependenciesBenchmarkCase,
+  benchmark_case: &PreparedScanDependenciesBenchmarkCase<'_>,
 ) {
   c.bench_function(benchmark_case.benchmark_id, |b| {
     b.iter_batched_ref(
@@ -132,7 +127,7 @@ fn load_scan_dependencies_benchmark_specs() -> Vec<ScanDependenciesBenchmarkCase
 fn prepare_scan_dependencies_benchmark_case(
   compiler: &Compiler,
   case_spec: ScanDependenciesBenchmarkCaseSpec,
-) -> PreparedScanDependenciesBenchmarkCase {
+) -> PreparedScanDependenciesBenchmarkCase<'_> {
   let ScanDependenciesBenchmarkCaseSpec {
     benchmark_id,
     source_text,
@@ -143,34 +138,27 @@ fn prepare_scan_dependencies_benchmark_case(
     parsed_ast,
     semicolons,
   } = parse_benchmark_program(resource_path, &source_text, &module_type);
-  let compiler_options = compiler.options.clone();
   let parser_options = compiler
     .options
     .module
     .parser
     .as_ref()
     .and_then(|parser_map| parser_map.get("javascript"))
-    .cloned()
     .expect("scan_dependencies benchmark compiler should include javascript parser options");
-  let module_options = Arc::new(ResolvedModuleOptions::new(
-    ResolvedModuleOptionsCacheKey::new(&[], module_type),
-    Some(parser_options),
-    None,
-  ));
 
   let runtime_template =
-    RuntimeTemplate::new(compiler_options.clone()).create_module_code_template();
+    RuntimeTemplate::new(compiler.options.clone()).create_module_code_template();
 
   PreparedScanDependenciesBenchmarkCase {
     benchmark_id,
     source_text,
-    compiler_options,
+    compiler_options: &compiler.options,
     initial_semicolons: semicolons,
-    module_options,
+    parser_options,
     parsed_ast,
     module_identifier: resource_path.into(),
     module_type,
-    resource_data: ResourceData::new_with_resource(resource_path.to_string()),
+    resource_data: ResourceData::parse(resource_path.to_owned()),
     parser_runtime_requirements: ParserRuntimeRequirementsData::new(&runtime_template),
   }
 }
@@ -198,6 +186,7 @@ fn parse_benchmark_program(
       },
       preserve_parens: false,
       comments: CommentMode::Flat,
+      decode_jsx_html_entities: false,
     },
     TokenParserConfig,
   )
@@ -245,7 +234,7 @@ fn parse_benchmark_program(
   }
 }
 
-impl PreparedScanDependenciesBenchmarkCase {
+impl PreparedScanDependenciesBenchmarkCase<'_> {
   fn build_iteration_state(&self) -> ScanDependenciesIterationState {
     ScanDependenciesIterationState {
       semicolons: self.initial_semicolons.clone(),
@@ -261,7 +250,7 @@ impl PreparedScanDependenciesBenchmarkCase {
       &self.source_text,
       &self.parsed_ast,
       &self.resource_data,
-      self.compiler_options.as_ref(),
+      self.compiler_options,
       &Default::default(),
       &self.module_type,
       None,
@@ -269,15 +258,7 @@ impl PreparedScanDependenciesBenchmarkCase {
       &mut iteration_state.build_meta,
       &mut iteration_state.build_info,
       self.module_identifier,
-      self.module_options.parser_options(),
-      self
-        .module_options
-        .parser_options_computed(|options| {
-          options
-            .get_javascript()
-            .map(|javascript_options| javascript_options.import_meta())
-        })
-        .expect("scan_dependencies benchmark compiler should include import_meta parser options"),
+      Some(self.parser_options),
       &mut iteration_state.semicolons,
       &mut iteration_state.parser_plugins,
       std::mem::take(&mut iteration_state.parse_meta),
@@ -304,10 +285,7 @@ fn load_three_module_benchmark_source() -> String {
   }
 
   fs::read_to_string(&cache_path).unwrap_or_else(|err| {
-    panic!(
-      "failed to read cached three.module.js benchmark source from {}: {err}",
-      cache_path.display()
-    )
+    panic!("failed to read cached three.module.js benchmark source from {cache_path}: {err}")
   })
 }
 
@@ -324,22 +302,15 @@ fn cache_three_module_benchmark_source(cache_path: &Path) {
     &temporary_source_path,
   );
   fs::rename(&temporary_source_path, cache_path).unwrap_or_else(|err| {
-    panic!(
-      "failed to move extracted three.module.js benchmark source into {}: {err}",
-      cache_path.display()
-    )
+    panic!("failed to move extracted three.module.js benchmark source into {cache_path}: {err}")
   });
   let _ = fs::remove_file(&tarball_path);
 }
 
 fn ensure_parent_directory_exists(path: &Path) {
   if let Some(parent) = path.parent() {
-    fs::create_dir_all(parent).unwrap_or_else(|err| {
-      panic!(
-        "failed to create benchmark cache directory {}: {err}",
-        parent.display()
-      )
-    });
+    fs::create_dir_all(parent)
+      .unwrap_or_else(|err| panic!("failed to create benchmark cache directory {parent}: {err}"));
   }
 }
 
@@ -351,8 +322,10 @@ fn three_module_source_cache_path() -> PathBuf {
 }
 
 fn benchmark_target_dir() -> PathBuf {
-  std::env::var_os("CARGO_TARGET_DIR")
-    .map_or_else(|| workspace_root().join("target"), PathBuf::from)
+  std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+    || workspace_root().join("target"),
+    |dir| PathBuf::from(dir.assert_utf8()),
+  )
 }
 
 fn workspace_root() -> PathBuf {
@@ -373,8 +346,7 @@ fn download_file(url: &str, destination: &Path) {
 
   if !output.status.success() {
     panic!(
-      "failed to download {url} into {}: {}",
-      destination.display(),
+      "failed to download {url} into {destination}: {}",
       String::from_utf8_lossy(&output.stderr)
     );
   }
@@ -387,24 +359,17 @@ fn extract_tarball_entry_to_file(archive_path: &Path, tar_entry: &str, destinati
     .arg(tar_entry)
     .output()
     .unwrap_or_else(|err| {
-      panic!(
-        "failed to spawn tar while extracting {tar_entry} from {}: {err}",
-        archive_path.display()
-      )
+      panic!("failed to spawn tar while extracting {tar_entry} from {archive_path}: {err}")
     });
 
   if !output.status.success() {
     panic!(
-      "failed to extract {tar_entry} from {}: {}",
-      archive_path.display(),
+      "failed to extract {tar_entry} from {archive_path}: {}",
       String::from_utf8_lossy(&output.stderr)
     );
   }
 
   fs::write(destination, output.stdout).unwrap_or_else(|err| {
-    panic!(
-      "failed to write extracted benchmark source to {}: {err}",
-      destination.display()
-    )
+    panic!("failed to write extracted benchmark source to {destination}: {err}")
   });
 }

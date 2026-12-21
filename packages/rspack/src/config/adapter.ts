@@ -1,4 +1,3 @@
-import path from 'node:path';
 import {
   type RawAssetGeneratorDataUrlFnCtx,
   type RawAssetGeneratorOptions,
@@ -33,6 +32,7 @@ import { normalizeStatsPreset } from '../Stats';
 import { isNil } from '../util';
 import { parseResource } from '../util/identifier';
 import { isStatsColorSupported } from '../util/supportsColor';
+import { getRawResolve } from './adapterResolve';
 import {
   type ComposeJsUseOptions,
   createRawModuleRuleUses,
@@ -64,12 +64,10 @@ import type {
   JavascriptParserOptions,
   JsonGeneratorOptions,
   JsonParserOptions,
-  NewCache,
   Node,
   Optimization,
   Output,
   ParserOptionsByModuleType,
-  Resolve,
   RuleSetCondition,
   RuleSetLogicalConditions,
   RuleSetRule,
@@ -85,23 +83,17 @@ export type {
 
 const MAX_U32 = 0xffffffff;
 
-type ExperimentsWithDefaults = Omit<
-  Required<ExperimentsNormalized>,
-  'newCache'
-> & {
-  newCache: false | Required<NewCache>;
-};
-
 // invariant: `options` is normalized with default value applied
 export const getRawOptions = (
   options: RspackOptionsNormalized,
   compiler: Compiler,
 ): RawOptions => {
   const mode = options.mode;
-  const experiments = options.experiments as ExperimentsWithDefaults;
+  const experiments = options.experiments as Required<ExperimentsNormalized>;
   const cache = options.cache!;
   return {
     name: options.name,
+    devtool: options.devtool || undefined,
     mode,
     context: options.context!,
     output: getRawOutput(options.output),
@@ -112,6 +104,7 @@ export const getRawOptions = (
       mode,
       context: options.context!,
       experiments,
+      loaderCache: cache !== false,
     }),
     optimization: options.optimization as Required<Optimization>,
     stats: getRawStats(options.stats),
@@ -122,7 +115,6 @@ export const getRawOptions = (
     node: getRawNode(options.node),
     amd: options.amd ? JSON.stringify(options.amd || {}) : undefined,
     bail: options.bail!,
-    __references: {},
   };
 };
 
@@ -147,37 +139,37 @@ function getRawSnapshot(
   };
 }
 
+function getRawCacheLimit(
+  option: 'maxAge' | 'maxGenerations' | 'maxMemoryGenerations',
+  value: number,
+) {
+  if (value === Infinity) return undefined;
+  const min = option === 'maxMemoryGenerations' ? 0 : 1;
+  if (!Number.isSafeInteger(value) || value < min || value > MAX_U32) {
+    throw new Error(
+      `Invalid Rspack configuration: "cache.${option}" must be a ${min ? 'positive' : 'non-negative'} integer (${min}..${MAX_U32}) or Infinity, get \`${value}\`.`,
+    );
+  }
+  return value;
+}
+
 function getRawCache(cache: CacheNormalized): RawOptions['cache'] {
   if (cache === false) return false;
   if (cache.type === 'memory') {
     return {
       type: cache.type,
+      maxGenerations: getRawCacheLimit('maxGenerations', cache.maxGenerations!),
     };
   }
-  const toRawStorageLimit = (name: string, value: number) => {
-    if (value === Infinity) return 0;
-    if (!Number.isSafeInteger(value) || value < 1 || value > MAX_U32) {
-      throw new Error(
-        `Invalid Rspack configuration: "${name}" must be a positive integer (1..${MAX_U32}) or Infinity, get \`${value}\`.`,
-      );
-    }
-    return value;
-  };
-  const toRawMemoryGenerations = (value: number) => {
-    if (value === Infinity) return undefined;
-    if (!Number.isSafeInteger(value) || value < 0 || value > MAX_U32) {
-      throw new Error(
-        `Invalid Rspack configuration: "cache.maxMemoryGenerations" must be a non-negative integer (0..${MAX_U32}) or Infinity, get \`${value}\`.`,
-      );
-    }
-    return value;
-  };
   return {
     type: cache.type,
     buildDependencies: cache.buildDependencies,
     version: cache.version,
-    maxAge: toRawStorageLimit('cache.maxAge', cache.maxAge!),
-    maxMemoryGenerations: toRawMemoryGenerations(cache.maxMemoryGenerations!),
+    maxAge: getRawCacheLimit('maxAge', cache.maxAge!) ?? 0,
+    maxMemoryGenerations: getRawCacheLimit(
+      'maxMemoryGenerations',
+      cache.maxMemoryGenerations!,
+    ),
     storage: {
       type: cache.storage.type,
       directory: cache.storage.directory!,
@@ -215,6 +207,8 @@ function getRawOutputEnvironment(
     module: Boolean(environment.module),
     optionalChaining: Boolean(environment.optionalChaining),
     logicalAssignment: Boolean(environment.logicalAssignment),
+    spread: Boolean(environment.spread),
+    symbol: Boolean(environment.symbol),
     templateLiteral: Boolean(environment.templateLiteral),
     topLevelAwait: Boolean(environment.topLevelAwait),
     importMetaDirnameAndFilename: Boolean(
@@ -223,73 +217,7 @@ function getRawOutputEnvironment(
   };
 }
 
-function getRawExtensionAlias(
-  alias: Resolve['extensionAlias'] = {},
-): RawOptions['resolve']['extensionAlias'] {
-  if (typeof alias === 'object' && alias !== null) {
-    const entries = Object.entries(alias).map(([key, value]) => {
-      if (Array.isArray(value)) {
-        return [key, value];
-      }
-      return [key, [value]];
-    });
-    return Object.fromEntries(entries);
-  }
-  return;
-}
-
-function getRawAlias(
-  alias: Resolve['alias'] = {},
-): RawOptions['resolve']['alias'] {
-  if (typeof alias === 'object' && alias !== null && !Array.isArray(alias)) {
-    return Object.entries(alias).map(([key, value]) => ({
-      path: key,
-      redirect: Array.isArray(value) ? value : [value],
-    }));
-  }
-  return false;
-}
-
-function getRawResolveByDependency(
-  byDependency: Resolve['byDependency'],
-): RawOptions['resolve']['byDependency'] {
-  if (byDependency === undefined) return byDependency;
-  return Object.fromEntries(
-    Object.entries(byDependency).map(([k, v]) => [k, getRawResolve(v)]),
-  );
-}
-
-function getRawTsConfig(
-  tsConfig: Resolve['tsConfig'],
-): RawOptions['resolve']['tsconfig'] {
-  if (typeof tsConfig === 'string') {
-    throw new Error('should resolve string tsConfig in normalization');
-  }
-
-  if (tsConfig === undefined) return tsConfig;
-  const { configFile, references } = tsConfig;
-  return {
-    // WASI's cwd can differ from the JavaScript host's working directory.
-    configFile: path.resolve(configFile),
-    referencesType:
-      references === 'auto' ? 'auto' : references ? 'manual' : 'disabled',
-    references: references === 'auto' ? undefined : references,
-  };
-}
-
-export function getRawResolve(resolve: Resolve): RawOptions['resolve'] {
-  return {
-    ...resolve,
-    alias: getRawAlias(resolve.alias),
-    fallback: getRawAlias(resolve.fallback),
-    extensionAlias: getRawExtensionAlias(resolve.extensionAlias) as Record<
-      string,
-      string[]
-    >,
-    tsconfig: getRawTsConfig(resolve.tsConfig),
-    byDependency: getRawResolveByDependency(resolve.byDependency),
-  };
-}
+export { getRawResolve };
 
 function getRawModule(
   module: ModuleOptionsNormalized,
@@ -375,7 +303,7 @@ const getRawModuleRule = (
       };
       const uses = use(context);
 
-      return createRawModuleRuleUses(uses ?? [], `${path}.use`, options);
+      return createRawModuleRuleUses(uses ?? [], `${path}.use`, options, true);
     };
   }
 

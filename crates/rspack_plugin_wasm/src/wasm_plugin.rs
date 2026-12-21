@@ -43,14 +43,14 @@ async fn render_manifest(
     .build_chunk_graph_artifact
     .chunk_by_ukey
     .expect_get(chunk_ukey);
-  let module_graph = &compilation.get_module_graph();
+  let module_graph = compilation.get_module_graph();
 
-  let ordered_modules = compilation
+  let modules = compilation
     .build_chunk_graph_artifact
     .chunk_graph
-    .get_chunk_modules(chunk_ukey, module_graph);
+    .collect_chunk_modules(chunk_ukey, module_graph);
 
-  for m in ordered_modules {
+  for m in modules {
     if m.module_type() != &ModuleType::WasmAsync {
       continue;
     }
@@ -98,7 +98,7 @@ impl Plugin for AsyncWasmPlugin {
 
     ctx.register_parser_and_generator_builder(
       ModuleType::WasmAsync,
-      Box::new(move |_| Box::new(AsyncWasmParserAndGenerator) as Box<dyn ParserAndGenerator>),
+      Box::new(move |_, _| Box::new(AsyncWasmParserAndGenerator) as Box<dyn ParserAndGenerator>),
     );
 
     Ok(())

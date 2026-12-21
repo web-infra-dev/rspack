@@ -10,7 +10,7 @@ use rspack_core::{
   Compilation, CompilationParams, CompilerCompilation, ModuleType, NormalModuleFactoryParser,
   ParserAndGenerator, ParserOptions, Plugin,
 };
-use rspack_error::{Diagnostic, Error, Result};
+use rspack_error::{Diagnostic, Error, Result, cyan, yellow};
 use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::FxHashMap;
@@ -19,7 +19,7 @@ use serde_json::Value;
 use self::walk_data::WalkData;
 use crate::parser_and_generator::JavaScriptParserAndGenerator;
 
-const VALUE_DEP_PREFIX: &str = "rspack/DefinePlugin ";
+pub(crate) const VALUE_DEP_PREFIX: &str = "rspack/DefinePlugin ";
 const VALUE_DEP_MAIN: &str = "rspack/DefinePlugin_hash";
 
 #[derive(Debug)]
@@ -27,11 +27,29 @@ struct ConflictingValuesError(String, String, String);
 
 impl ConflictingValuesError {
   fn into_diagnostic(self) -> Diagnostic {
-    Error::warning(format!(
-      "DefinePlugin:\nConflicting values for '{}' ({} !== {})",
-      self.0, self.1, self.2
-    ))
-    .into()
+    let Self(key, previous, current) = self;
+    // String definitions are JavaScript expressions serialized as JSON for the cache.
+    // Decode the outer JSON string so "\"production\"" is displayed as "production".
+    let (previous, current) = match (
+      serde_json::from_str::<String>(&previous),
+      serde_json::from_str::<String>(&current),
+    ) {
+      (Ok(decoded_previous), Ok(decoded_current)) => (decoded_previous, decoded_current),
+      _ => (previous, current),
+    };
+    let mut warning = Error::warning(format!(
+      "DefinePlugin: {} has conflicting values: {} and {}.",
+      yellow(&format_args!("'{key}'")),
+      cyan(&previous),
+      cyan(&current),
+    ));
+    if key == "process.env.NODE_ENV" {
+      warning.help = Some(format!(
+        "Check {} and any DefinePlugin entries for this key. Remove the duplicate definition or make the values match.",
+        cyan(&"'optimization.nodeEnv'"),
+      ));
+    }
+    warning.into()
   }
 }
 
@@ -92,7 +110,7 @@ async fn compilation(
 }
 
 #[plugin_hook(NormalModuleFactoryParser for DefinePlugin, tracing=false)]
-async fn nmf_parser(
+fn nmf_parser(
   &self,
   module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,

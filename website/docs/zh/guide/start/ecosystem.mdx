@@ -120,7 +120,7 @@ Nitro 支持通过 [`builder: 'rspack'`](https://nitro.build/config/build#builde
 
 [Nuxt](https://nuxt.com/) 是一个开源框架，提供了直观且可扩展的方式来使用 Vue.js 创建类型安全、高性能和生产级的全栈 Web 应用程序和网站。
 
-Nuxt v3.14 引入了对 Rspack 的官方支持，详见 [Nuxt 3.14](https://nuxt.com/blog/v3-14)。
+[Nuxt 4.7](https://nuxt.com/blog/v4-7#rsbuild-builder) 新增了对 Rsbuild 的官方支持。通过 [`@nuxt/rsbuild-builder`](https://nuxt.com/docs/4.x/api/nuxt-config#rsbuild)，你可以在 Nuxt 应用中使用 Rsbuild 作为构建工具。
 
 ### Nx
 
@@ -181,6 +181,12 @@ TanStack Router 可以通过 [Rspack 插件](https://tanstack.com/router/latest/
 
 TanStack Start 提供了对 Rsbuild 的官方支持，允许你使用 Rsbuild 来构建全栈 Web 应用，详见 [TanStack Start Adds First-Class Rsbuild Support](https://tanstack.com/blog/start-adds-rsbuild-support)。
 
+### VuePress
+
+<Tag color="geekblue">静态站点生成器</Tag> <Tag color="purple">Vue</Tag>
+
+VuePress 是一个基于 Vue 的静态站点生成器。在 VuePress 2 中，你可以通过 [`@vuepress/bundler-rspack`](https://v2.vuepress.vuejs.org/zh/reference/bundler/rspack.html) 使用 Rspack 作为打包工具。
+
 ## 社区 Plugins \{#community-plugins}
 
 以下社区插件可用于 Rspack，使用方法请参考[插件指南](/guide/features/plugin)。
@@ -218,14 +224,13 @@ TanStack Start 提供了对 Rsbuild 的官方支持，允许你使用 Rsbuild �
 - [clean-webpack-plugin](https://github.com/johnagan/clean-webpack-plugin)：清理构建输出目录中的文件。
 - [code-inspector-plugin](https://github.com/zh-lx/code-inspector)：点击页面元素，在编辑器中打开对应的源代码。
 - [compression-rspack-plugin](https://github.com/ramon-villain/compression-rspack-plugin)：使用 Rust 实现并行压缩资源。
-- [compression-webpack-plugin](https://github.com/webpack/compression-webpack-plugin)：生成资源的压缩版本。
 - [csp-rspack-plugin](https://github.com/rstackjs/csp-rspack-plugin)：为 HTML 文件生成 Content Security Policy 指令。
-- [css-minimizer-webpack-plugin](https://github.com/webpack/css-minimizer-webpack-plugin)：使用 cssnano 压缩 CSS。
 - [dotenv-webpack](https://github.com/mrsteele/dotenv-webpack)：从 `.env` 文件加载环境变量。
 - [eslint-rspack-plugin](https://github.com/rstackjs/eslint-rspack-plugin)：在编译过程中运行 ESLint 检查。
 - [html-rspack-plugin](https://github.com/rstackjs/html-rspack-plugin)：为 Rspack 构建产物生成 HTML 文件。
 - [ide-byebye](https://github.com/bo-516/ide-byebye)：将页面元素的源码位置和你的修改要求发送给 AI 编程代理。
 - [inject-manifest-plugin](https://github.com/tobua/inject-manifest-plugin)：将 Workbox 预缓存清单注入 service worker。
+- [minimizer-webpack-plugin](https://github.com/webpack/minimizer-webpack-plugin)：压缩 JavaScript、CSS、HTML、JSON 和图片。
 - [node-polyfill-webpack-plugin](https://github.com/Richienb/node-polyfill-webpack-plugin)：为 Node.js 核心模块提供 polyfill。
 - [oxc-webpack-plugin](https://github.com/oxc-project/oxc-webpack-plugin)：使用 Oxc 压缩 JavaScript 资源。
 - [prosebook](https://github.com/gkurt/prosebook)：编译翻译资源并移除未使用的消息。

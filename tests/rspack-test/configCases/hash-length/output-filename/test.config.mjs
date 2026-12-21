@@ -18,7 +18,7 @@ export default {
 
 		var bundleDetects = [
 			options.amd.expectedChunkFilenameLength && {
-				regex: new RegExp("^\\d+.bundle" + i, "i"),
+				regex: new RegExp(`^[a-z0-9]+\\.bundle${i}\\.`, "i"),
 				expectedNameLength: options.amd.expectedChunkFilenameLength
 			},
 			{
@@ -40,7 +40,7 @@ export default {
 				);
 			}
 			verifyFilenameLength(
-				filename.replace(/^\d+\./, "X."),
+				filename.replace(/^[a-z0-9]+\.(?=bundle)/i, "X."),
 				bundleDetect.expectedNameLength
 			);
 		}

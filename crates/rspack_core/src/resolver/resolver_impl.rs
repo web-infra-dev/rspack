@@ -1,7 +1,6 @@
 use std::{
   fmt,
   hash::{Hash, Hasher},
-  path::{Path, PathBuf},
   sync::Arc,
 };
 
@@ -11,14 +10,14 @@ use rspack_cacheable::cacheable;
 use rspack_error::{Error, Severity, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
 use rspack_loader_runner::DescriptionData;
-use rspack_paths::{AssertUtf8, InternedPathSet};
+use rspack_paths::{InternedPathSet, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_util::location::byte_line_column_to_offset;
 use rustc_hash::FxHasher;
 
 use super::{ResolveResult, Resource, boxfs::BoxFS};
 use crate::{
-  Alias, AliasMap, DependencyCategory, Resolve, ResolveArgs, ResolveOptionsWithDependencyType,
-  ResolverCache,
+  Alias, AliasMap, DependencyCategory, PackageMap, Resolve, ResolveArgs,
+  ResolveOptionsWithDependencyType, ResolverCache,
 };
 
 /// Cloning returns independent dependency collections to each cache caller while sharing paths.
@@ -194,12 +193,12 @@ impl Resolver {
   ) -> Result<ResolveResult, ResolveInnerError> {
     match self.resolver.resolve(path, request).await {
       Ok(r) => Ok(ResolveResult::Resource(Resource {
-        path: r.path().to_path_buf().assert_utf8(),
         query: r.query().unwrap_or_default().to_string(),
         fragment: r.fragment().unwrap_or_default().to_string(),
         description_data: r
           .package_json()
           .map(|d| DescriptionData::from_package_json(d)),
+        path: r.into_path_buf(),
       })),
       Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResult::Ignored),
       Err(error) => Err(ResolveInnerError::RspackResolver(error)),
@@ -225,12 +224,12 @@ impl Resolver {
     };
     let result = match result {
       Ok(r) => Ok(ResolveResult::Resource(Resource {
-        path: r.path().to_path_buf().assert_utf8(),
         query: r.query().unwrap_or_default().to_string(),
         fragment: r.fragment().unwrap_or_default().to_string(),
         description_data: r
           .package_json()
           .map(|d| DescriptionData::from_package_json(d)),
+        path: r.into_path_buf(),
       })),
       Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResult::Ignored),
       Err(error) => Err(ResolveInnerError::RspackResolver(error)),
@@ -363,10 +362,7 @@ fn to_rspack_resolver_options(
     .map(|s| match s {
       crate::Restriction::Path(s) => rspack_resolver::Restriction::Path(s.into()),
       crate::Restriction::Regex(r) => {
-        rspack_resolver::Restriction::Fn(Arc::new(move |path| match path.to_str() {
-          Some(path) => r.test(path),
-          None => false,
-        }))
+        rspack_resolver::Restriction::Fn(Arc::new(move |path| r.test(path.as_str())))
       }
     })
     .collect();
@@ -400,6 +396,10 @@ fn to_rspack_resolver_options(
     builtin_modules: options.builtin_modules,
     imports_fields,
     enable_pnp: options.pnp.unwrap_or(false),
+    package_map: match options.package_map {
+      Some(PackageMap::Path(path)) => Some(path),
+      Some(PackageMap::Disabled) | None => None,
+    },
     node_path: false,
   }
 }
@@ -410,15 +410,34 @@ fn map_rspack_resolver_error(
 ) -> Error {
   match error {
     rspack_resolver::ResolveError::IOError(error) => rspack_error::error!(error.to_string()),
-    rspack_resolver::ResolveError::Recursion => map_resolver_error(true, args),
-    rspack_resolver::ResolveError::NotFound(_) => map_resolver_error(false, args),
+    rspack_resolver::ResolveError::Recursion => map_resolver_error(true, None, args),
+    rspack_resolver::ResolveError::NotFound(_) => map_resolver_error(false, None, args),
+    rspack_resolver::ResolveError::PackageMapExternalFile {
+      parent_path,
+      package_map_path,
+      ..
+    } => map_package_map_error(
+      "is not within any package",
+      &parent_path,
+      &package_map_path,
+      args,
+    ),
+    rspack_resolver::ResolveError::PackageMapAmbiguousResolution {
+      parent_path,
+      package_map_path,
+      ..
+    } => map_package_map_error(
+      "is within multiple packages",
+      &parent_path,
+      &package_map_path,
+      args,
+    ),
     rspack_resolver::ResolveError::JSON(error) => {
       if let Some(content) = &error.content {
         let Some(offset) = byte_line_column_to_offset(content, error.line, error.column) else {
           return rspack_error::error!(format!(
             "JSON parse error: {:?} in '{}'",
-            error,
-            error.path.display()
+            error, error.path
           ));
         };
 
@@ -445,7 +464,7 @@ fn map_rspack_resolver_error(
             offset,
             offset,
             "JSON parse error".to_string(),
-            format!("BOM character found in '{}'", error.path.display()),
+            format!("BOM character found in '{}'", error.path),
           );
         }
 
@@ -454,35 +473,49 @@ fn map_rspack_resolver_error(
           offset,
           offset,
           "JSON parse error".to_string(),
-          format!("{} in '{}'", error.message, error.path.display()),
+          format!("{} in '{}'", error.message, error.path),
         )
       } else {
-        rspack_error::error!(format!(
-          "JSON parse error: {:?} in '{}'",
-          error,
-          error.path.display()
-        ))
+        rspack_error::error!(format!("JSON parse error: {:?} in '{}'", error, error.path))
       }
     }
     _ => Error::error(error.to_string()),
   }
 }
 
-fn map_resolver_error(is_recursion: bool, args: &ResolveArgs<'_>) -> Error {
+/// A package map cannot tell which package imports the request from `parent_path`.
+fn map_package_map_error(
+  problem: &str,
+  parent_path: &Path,
+  package_map_path: &Path,
+  args: &ResolveArgs<'_>,
+) -> Error {
+  map_resolver_error(
+    false,
+    Some(format!(
+      "'{parent_path}' {problem} defined in the package map '{package_map_path}'"
+    )),
+    args,
+  )
+}
+
+/// `reason` tells why the request cannot be resolved, when the files on disk do not explain it.
+fn map_resolver_error(is_recursion: bool, reason: Option<String>, args: &ResolveArgs<'_>) -> Error {
   let request = &args.specifier;
   let context = &args.context;
+  let reason = reason.map_or_else(String::new, |reason| format!(", because {reason}"));
 
   let importer = args.importer;
   if importer.is_none() {
     return rspack_error::error!(format!(
-      "Module not found: Can't resolve {} in {}",
+      "Module not found: Can't resolve {} in {}{reason}",
       yellow(&format!("'{request}'")),
       cyan(&format!("'{context}'")),
     ));
   }
 
   let message = format!(
-    "Can't resolve {} in {}",
+    "Can't resolve {} in {}{reason}",
     yellow(&format!("'{request}'")),
     cyan(&format!("'{context}'"))
   );

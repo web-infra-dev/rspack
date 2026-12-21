@@ -20,7 +20,12 @@ if (typeof document === "undefined") return;
 		}
 	}
 	linkTag.onerror = linkTag.onload = onLinkComplete;
-	<%- _insert %>
+	<% if (_insert_type == "function") { %>(<%- _insert_value %>)(linkTag);<% } else if (_insert_type == "selector") { %>var target = document.querySelector(<%- _insert_value %>);
+target.parentNode.insertBefore(linkTag, target.nextSibling);<% } else { %>if (oldTag) {
+            oldTag.parentNode.insertBefore(linkTag, oldTag.nextSibling);
+          } else {
+            document.head.appendChild(linkTag);
+          }<% } %>
 	return linkTag;
 }
 <%- var("extractCssFindStylesheet") %> = function (href, fullhref) {

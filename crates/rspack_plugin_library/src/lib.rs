@@ -7,13 +7,12 @@ mod system_library_plugin;
 mod umd_library_plugin;
 mod utils;
 
-use std::path::PathBuf;
-
 pub use amd_library_plugin::AmdLibraryPlugin;
 pub use assign_library_plugin::*;
 pub use export_property_library_plugin::ExportPropertyLibraryPlugin;
 pub use jsonp_library_plugin::JsonpLibraryPlugin;
 use rspack_core::{BoxPlugin, PluginExt};
+use rspack_paths::Utf8PathBuf as PathBuf;
 use rspack_plugin_esm_library::EsmLibraryPlugin;
 use rspack_plugin_split_chunks::CacheGroup;
 pub use system_library_plugin::SystemLibraryPlugin;

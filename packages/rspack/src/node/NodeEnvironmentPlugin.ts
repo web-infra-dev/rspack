@@ -8,16 +8,37 @@
  * https://github.com/webpack/webpack/blob/main/LICENSE
  */
 import fs from 'node:fs';
+import binding from '@rspack/binding';
 // @ts-expect-error we directly import from enhanced-resolve inner js file to improve performance
 import CachedInputFileSystem from 'enhanced-resolve/lib/CachedInputFileSystem';
 
 import type { Compiler } from '..';
 import type { InfrastructureLogging } from '../config';
+import { ThreadsafeOutputNodeFS } from '../FileSystem';
 import { createConsoleLogger } from '../logging/createConsoleLogger';
 import NativeWatchFileSystem from '../NativeWatchFileSystem';
-import type { InputFileSystem } from '../util/fs';
+import type { InputFileSystem, OutputFileSystem } from '../util/fs';
 import NodeWatchFileSystem from './NodeWatchFileSystem';
 import nodeConsole from './nodeConsole';
+
+export function getOutputFileSystemForBinding(
+  outputFileSystem: OutputFileSystem | null | undefined,
+) {
+  if (outputFileSystem === null) {
+    return binding.OutputFileSystemKind.Noop;
+  }
+  if (outputFileSystem !== undefined) {
+    return ThreadsafeOutputNodeFS.__to_binding(outputFileSystem);
+  }
+  // The generated WASI loaders mark the active binding, including automatic fallback.
+  const isWasi =
+    '__napiBindingTarget' in binding &&
+    binding.__napiBindingTarget === 'wasm32-wasi';
+  if (isWasi || process.permission) {
+    return ThreadsafeOutputNodeFS.__to_binding(fs);
+  }
+  return binding.OutputFileSystemKind.Native;
+}
 
 export interface NodeEnvironmentPluginOptions {
   infrastructureLogging: InfrastructureLogging;
@@ -49,7 +70,6 @@ export default class NodeEnvironmentPlugin {
       60000,
     );
     compiler.inputFileSystem = inputFileSystem;
-    compiler.outputFileSystem = fs;
     compiler.intermediateFileSystem = null;
 
     if (compiler.options.experiments.nativeWatcher) {

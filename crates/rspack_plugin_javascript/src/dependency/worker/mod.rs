@@ -1,6 +1,5 @@
 mod create_script_url_dependency;
 
-use concat_string::concat_string;
 pub use create_script_url_dependency::{
   CreateScriptUrlDependency, CreateScriptUrlDependencyTemplate,
 };
@@ -13,6 +12,7 @@ use rspack_core::{
   TemplateReplaceSource, URLStaticMode,
 };
 use rspack_hash::{RspackHash, RspackHasher};
+use rspack_util::concat_string;
 
 #[cacheable]
 #[derive(Debug)]
@@ -197,10 +197,10 @@ impl DependencyTemplate for WorkerDependencyTemplate {
     ) && compilation.options.output.module
     {
       code_generatable_context.data.insert(URLStaticMode);
-      let request = rspack_util::json_stringify_str(&concat_string!(
-        WORKER_STATIC_URL_PLACEHOLDER,
-        dep.id.as_u32().to_string()
-      ));
+      let mut buffer = rspack_util::itoa::Buffer::new();
+      let id = buffer.format(dep.id.as_u32());
+      let request =
+        rspack_util::json_stringify_str(&concat_string!(WORKER_STATIC_URL_PLACEHOLDER, id));
       dep.replace_request(source, request);
       return;
     } else {

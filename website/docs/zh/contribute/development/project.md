@@ -46,7 +46,6 @@ description: '了解 Rspack monorepo 的目录结构，查找 Rust crate、JavaS
 - **`rspack_cacheable`**: 缓存系统，提供可缓存数据的序列化和反序列化
 - **`rspack_cacheable_macros`**: 缓存系统宏，用于自动生成缓存相关代码
 - **`rspack_cacheable_test`**: 缓存系统测试
-- **`rspack_storage`**: 存储抽象层，提供持久化存储接口
 
 ### Hook 系统
 
@@ -163,7 +162,7 @@ description: '了解 Rspack monorepo 的目录结构，查找 Rust crate、JavaS
 ### CLI 工具
 
 - **`@rspack/cli`**: 命令行接口，提供 build、serve 和 preview 命令，用于从终端运行 Rspack
-- **`create-rspack`**: 项目脚手架工具，用于创建新的 Rspack 项目，支持多种模板（vanilla、React、Vue），同时支持 JavaScript 和 TypeScript
+- **`create-rspack`**: 项目脚手架工具，支持通过多种模板创建 Rspack 项目
 
 ### 浏览器支持
 
@@ -195,7 +194,7 @@ Rspack 核心功能的主要测试套件，包含各种模拟构建过程的测�
 - **`hookCases/`** (`Hook.test.js`): 用于测试各种 hook 功能的测试用例，在快照中记录 hook 的输入/输出
 - **`treeShakingCases/`** (`TreeShaking.test.js`): 用于测试 Tree Shaking 相关功能的测试用例，产品快照存储在 `__snapshots__/treeshaking.snap.txt`
 - **`builtinCases/`** (`Builtin.test.js`): 用于测试具有内置原生实现的插件的测试用例，根据插件类型（CSS、CSS 模块、HTML、JavaScript）生成不同的快照
-- **`cacheCases/`** (`Cache.test.js`): 用于测试缓存功能的测试用例，包括通用缓存、失效、快照、存储和可移植缓存场景
+- **`cacheCases/`**（`Cache.test.mjs`）测试编译器重启后的缓存复用、失效、快照和存储行为。
 - **`serialCases/`** (`Serial.test.js`): 用于测试串行执行场景的测试用例
 - **`exampleCases/`** (`Example.test.js`): 演示各种 Rspack 功能的示例测试用例
 - **`esmOutputCases/`** (`EsmOutput.test.js`): 用于测试 ES 模块输出功能的测试用例，包括基本输出、去冲突、动态导入、外部依赖、互操作、命名空间、保留模块、重新导出和代码分割场景

@@ -64,7 +64,7 @@ type LazyCompilationOptions =
 
 将 `lazyCompilation` 设置为 `true`，会同时对这两类模块开启懒编译：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   lazyCompilation: true,
 };
@@ -72,7 +72,7 @@ export default {
 
 这等价于：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   lazyCompilation: {
     entries: true,
@@ -96,7 +96,7 @@ export default {
 
 设为 `false` 时，入口模块会在首次编译中完成构建。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   lazyCompilation: {
     entries: false,
@@ -113,7 +113,7 @@ export default {
 
 设为 `false` 时，动态导入的模块会在首次编译中完成构建。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   lazyCompilation: {
     imports: false,
@@ -128,7 +128,7 @@ export default {
 
 在 `entries` 和 `imports` 选出的入口模块及动态导入模块上进一步筛选。两者均未设置时，都会默认为 `true`，因此 `test` 会同时筛选这两类模块。正则表达式会匹配 `module.nameForCondition()`，函数则直接接收 `Module` 实例。匹配成功或返回 `true` 时，该模块会进行懒编译；否则会正常构建。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   lazyCompilation: {
     test: /src/,
@@ -150,7 +150,7 @@ export default {
 - [web 环境运行时](https://github.com/web-infra-dev/rspack/blob/699229b9e7c33b7db7968c2f803f750e0367fe8a/packages/rspack/hot/lazy-compilation-web.js)
 - [node 环境运行时](https://github.com/web-infra-dev/rspack/blob/699229b9e7c33b7db7968c2f803f750e0367fe8a/packages/rspack/hot/lazy-compilation-node.js)
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -167,7 +167,7 @@ export default {
 
 设置懒编译客户端请求的服务端基础 URL，Rspack 会在该值后拼接 [`lazyCompilation.prefix`](#prefix)。未设置时，Web 客户端会向当前页面所在的服务端发送请求；在 Node.js 环境中，需要显式指定开发服务器 URL。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   lazyCompilation: {
     serverUrl: 'http://localhost:3000',
@@ -182,7 +182,7 @@ export default {
 
 自定义懒编译请求前缀。默认情况下，懒编译中间件使用 `/_rspack/lazy/trigger` 前缀来处理请求。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   lazyCompilation: {
     prefix: '/custom-lazy-endpoint-',

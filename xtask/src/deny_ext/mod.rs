@@ -1,8 +1,9 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use anyhow::Context;
 use cargo_toml::{Dependency, DepsSet, Inheritable, LintGroups, Manifest};
 use clap::Args;
+use rspack_paths::{AssertUtf8, Utf8Path as Path, Utf8PathBuf as PathBuf};
 /// check every workspace dependencies has default-features=false
 fn check_setting_default_features_false(workspace_deps: &DepsSet) -> Vec<String> {
   let mut errors = Vec::new();
@@ -51,7 +52,7 @@ fn enforce_workspace_version() -> anyhow::Result<()> {
           for entry in fs::read_dir(&base_dir)? {
             let entry = entry?;
             if entry.file_type()?.is_dir() {
-              let crate_path = entry.path();
+              let crate_path = entry.path().assert_utf8();
               let manifest_path = crate_path.join("Cargo.toml");
               if manifest_path.exists() {
                 let deps_count =
@@ -101,7 +102,6 @@ fn check_crate_dependencies(
   let crate_name = manifest_path
     .parent()
     .and_then(|p| p.file_name())
-    .and_then(|n| n.to_str())
     .unwrap_or("unknown");
 
   let mut deps_count = 0;
@@ -198,8 +198,8 @@ fn check_dependency_section(
   count
 }
 
-fn find_workspace_root() -> anyhow::Result<std::path::PathBuf> {
-  let mut current_dir = std::env::current_dir()?;
+fn find_workspace_root() -> anyhow::Result<PathBuf> {
+  let mut current_dir = std::env::current_dir()?.assert_utf8();
   loop {
     let manifest_path = current_dir.join("Cargo.toml");
     if manifest_path.exists() {

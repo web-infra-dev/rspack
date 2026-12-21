@@ -9,8 +9,12 @@
  */
 import type binding from '@rspack/binding';
 
-import type { Compilation } from './Compilation';
+import { type Compilation, originalCreateStatsFactory } from './Compilation';
 import type { StatsOptions, StatsValue } from './config';
+import {
+  canCreateDefaultStatsJson,
+  createDefaultStatsJson,
+} from './stats/DefaultStatsFactoryPlugin';
 import type { StatsCompilation } from './stats/statsFactoryUtils';
 
 export type {
@@ -21,6 +25,13 @@ export type {
   StatsError,
   StatsModule,
 } from './stats/statsFactoryUtils';
+
+// Extractors can change the output options and still read raw chunk origins.
+function getFactoryBindingOptions(options: binding.JsStatsOptions) {
+  return options.chunks && !options.chunkOrigins
+    ? { ...options, chunkOrigins: true }
+    : options;
+}
 
 export class Stats {
   #inner: binding.JsStats;
@@ -82,19 +93,20 @@ export class Stats {
   }
 
   toJson(opts?: StatsValue, forToString?: boolean): StatsCompilation {
-    const options = this.compilation.createStatsOptions(opts, {
-      forToString,
-    });
-
-    const statsFactory = this.compilation.createStatsFactory(options);
-
+    const rootCompilation = this.compilation;
+    const options = rootCompilation.createStatsOptions(opts, { forToString });
+    const createStatsFactory = rootCompilation.createStatsFactory;
+    const useDefaultStatsJson =
+      !forToString &&
+      createStatsFactory === originalCreateStatsFactory &&
+      canCreateDefaultStatsJson(rootCompilation);
     const statsCompilationMap = new Map<
       Compilation,
       binding.JsStatsCompilation
     >();
 
-    const stats = statsFactory.create('compilation', this.compilation, {
-      compilation: this.compilation,
+    const context = {
+      compilation: rootCompilation,
       getStatsCompilation: (
         compilation: Compilation,
       ): binding.JsStatsCompilation => {
@@ -118,13 +130,27 @@ export class Stats {
         }
         const innerStats = this.#getInnerByCompilation(compilation);
         options.warnings = false;
-        const innerStatsCompilation = innerStats.toJson(options);
+        const innerStatsCompilation = innerStats.toJson(
+          useDefaultStatsJson ? options : getFactoryBindingOptions(options),
+        );
         statsCompilationMap.set(compilation, innerStatsCompilation);
         return innerStatsCompilation;
       },
       getInner: this.#getInnerByCompilation.bind(this),
-    });
-    return stats as StatsCompilation;
+    };
+
+    if (useDefaultStatsJson) {
+      return createDefaultStatsJson(rootCompilation, options, context);
+    }
+
+    const statsFactory = Reflect.apply(createStatsFactory, rootCompilation, [
+      options,
+    ]);
+    return statsFactory.create(
+      'compilation',
+      rootCompilation,
+      context,
+    ) as StatsCompilation;
   }
 
   toString(opts?: StatsValue) {
@@ -164,7 +190,9 @@ export class Stats {
           };
         }
         const innerStats = this.#getInnerByCompilation(compilation);
-        const innerStatsCompilation = innerStats.toJson(options);
+        const innerStatsCompilation = innerStats.toJson(
+          getFactoryBindingOptions(options),
+        );
         statsCompilationMap.set(compilation, innerStatsCompilation);
         return innerStatsCompilation;
       },

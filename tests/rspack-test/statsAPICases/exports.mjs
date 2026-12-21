@@ -43,7 +43,7 @@ export default {
 			        main,
 			      ],
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      emitted: true,
 			      filteredRelated: 0,
@@ -59,7 +59,7 @@ export default {
 			      isOverSizeLimit: false,
 			      name: main.js,
 			      related: Array [],
-			      size: 444,
+			      size: 384,
 			      type: asset,
 			    },
 			  ],
@@ -79,8 +79,8 @@ export default {
 			        main.js,
 			      ],
 			      filteredModules: undefined,
-			      hash: 02ae7aba44580286,
-			      id: 889,
+			      hash: a462f92155c1313d,
+			      id: 6,
 			      idHints: Array [],
 			      initial: true,
 			      modules: Array [
@@ -91,7 +91,7 @@ export default {
 			          cacheable: true,
 			          cached: false,
 			          chunks: Array [
-			            889,
+			            6,
 			          ],
 			          codeGenerated: true,
 			          dependent: false,
@@ -100,7 +100,7 @@ export default {
 			          failed: false,
 			          filteredModules: undefined,
 			          filteredReasons: undefined,
-			          id: 19,
+			          id: S,
 			          identifier: <TEST_ROOT>/fixtures/esm/abc.js|03380b8b9c8c2fbd,
 			          index: 0,
 			          index2: 3,
@@ -437,7 +437,7 @@ export default {
 			      size: 192,
 			      sizes: Object {
 			        javascript: 192,
-			        runtime: 705,
+			        runtime: 615,
 			      },
 			      type: chunk,
 			    },
@@ -447,16 +447,16 @@ export default {
 			      assets: Array [
 			        Object {
 			          name: main.js,
-			          size: 444,
+			          size: 384,
 			        },
 			      ],
-			      assetsSize: 444,
+			      assetsSize: 384,
 			      auxiliaryAssets: Array [],
 			      auxiliaryAssetsSize: 0,
 			      childAssets: Object {},
 			      children: Object {},
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      filteredAssets: 0,
 			      isOverSizeLimit: false,
@@ -467,7 +467,7 @@ export default {
 			  errorsCount: 0,
 			  filteredAssets: undefined,
 			  filteredModules: undefined,
-			  hash: 759bcc8caca805df,
+			  hash: b0b753f54ba16bb8,
 			  modules: Array [
 			    Object {
 			      assets: Array [],
@@ -518,7 +518,7 @@ export default {
 			      cacheable: true,
 			      cached: false,
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      codeGenerated: true,
 			      dependent: undefined,
@@ -527,7 +527,7 @@ export default {
 			      failed: false,
 			      filteredModules: undefined,
 			      filteredReasons: undefined,
-			      id: 19,
+			      id: S,
 			      identifier: <TEST_ROOT>/fixtures/esm/abc.js|03380b8b9c8c2fbd,
 			      index: 0,
 			      index2: 3,
@@ -1079,7 +1079,7 @@ export default {
 			      cacheable: true,
 			      cached: false,
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      codeGenerated: true,
 			      dependent: false,
@@ -1121,7 +1121,7 @@ export default {
 			      cacheable: true,
 			      cached: false,
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      codeGenerated: true,
 			      dependent: false,
@@ -1163,7 +1163,7 @@ export default {
 			      cacheable: true,
 			      cached: false,
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      codeGenerated: true,
 			      dependent: false,
@@ -1190,9 +1190,9 @@ export default {
 			      preOrderIndex: undefined,
 			      providedExports: Array [],
 			      reasons: Array [],
-			      size: 274,
+			      size: 184,
 			      sizes: Object {
-			        runtime: 274,
+			        runtime: 184,
 			      },
 			      type: module,
 			      usedExports: null,
@@ -1204,16 +1204,16 @@ export default {
 			      assets: Array [
 			        Object {
 			          name: main.js,
-			          size: 444,
+			          size: 384,
 			        },
 			      ],
-			      assetsSize: 444,
+			      assetsSize: 384,
 			      auxiliaryAssets: Array [],
 			      auxiliaryAssetsSize: 0,
 			      childAssets: Object {},
 			      children: Object {},
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      filteredAssets: 0,
 			      isOverSizeLimit: false,
@@ -1235,9 +1235,9 @@ export default {
 			builtAt: false,
 			version: false
 		})).toMatchInlineSnapshot(`
-			asset main.js 444 bytes [emitted] (name: main)
+			asset main.js 384 bytes [emitted] (name: main)
 			orphan modules 192 bytes [orphan] 4 modules
-			runtime modules 705 bytes 3 modules
+			runtime modules 615 bytes 3 modules
 			./fixtures/esm/abc.js + 3 modules 192 bytes [code generated]
 			  [no exports]
 			  [no exports used]

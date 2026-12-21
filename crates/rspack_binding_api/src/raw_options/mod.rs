@@ -5,7 +5,7 @@ use napi::{
 use napi_derive::napi;
 use rspack_core::{
   CompilerOptions, Context, Experiments, ModuleOptions, NodeDirnameOption, NodeFilenameOption,
-  NodeGlobalOption, NodeOption, OutputOptions, References, incremental::IncrementalOptions,
+  NodeGlobalOption, NodeOption, OutputOptions, incremental::IncrementalOptions,
 };
 use rspack_error::error;
 
@@ -45,6 +45,7 @@ use crate::virtual_modules::JsVirtualFile;
 #[derive(Debug)]
 #[napi(object, object_to_js = false)]
 pub struct RawOptions {
+  pub devtool: Option<Either<String, Vec<JsDevtoolEntry>>>,
   pub name: Option<String>,
   #[napi(ts_type = "undefined | 'production' | 'development' | 'none'")]
   pub mode: Option<RawMode>,
@@ -55,9 +56,8 @@ pub struct RawOptions {
   pub module: RawModuleOptions,
   pub optimization: RawOptimizationOptions,
   pub stats: RawStatsOptions,
-  // For now, memory.max_generation will not be exposed to the js side.
   #[napi(
-    ts_type = r#"boolean | { type: "memory" } | ({ type: "persistent" } & RawCacheOptionsPersistent)"#
+    ts_type = r#"false | ({ type: "memory" } & RawCacheOptionsMemory) | ({ type: "persistent" } & RawCacheOptionsPersistent)"#
   )]
   pub cache: RawCacheOptions,
   pub snapshot: RawSnapshotOptions,
@@ -67,8 +67,6 @@ pub struct RawOptions {
   pub node: Option<RawNodeOption>,
   pub amd: Option<String>,
   pub bail: bool,
-  #[napi(js_name = "__references", ts_type = "Record<string, any>")]
-  pub __references: References,
   #[napi(js_name = "__virtual_files")]
   pub __virtual_files: Option<Vec<JsVirtualFile>>,
 }
@@ -130,6 +128,7 @@ impl TryFrom<RawOptions> for CompilerOptions {
       .transpose()?;
 
     Ok(CompilerOptions {
+      devtool: value.devtool.map(normalize_raw_devtool).transpose()?,
       name: value.name,
       context,
       mode,
@@ -146,7 +145,6 @@ impl TryFrom<RawOptions> for CompilerOptions {
       node,
       amd: value.amd,
       bail: value.bail,
-      __references: value.__references,
     })
   }
 }

@@ -42,7 +42,7 @@ pub struct ModuleGraphConnection {
   module_identifier: ModuleIdentifier,
 
   active: bool,
-  conditional: bool,
+  pub conditional: bool,
 }
 
 impl std::hash::Hash for ModuleGraphConnection {
@@ -82,6 +82,7 @@ impl ModuleGraphConnection {
     self.conditional = false;
   }
 
+  #[inline]
   pub fn is_active(
     &self,
     module_graph: &ModuleGraph,
@@ -104,6 +105,7 @@ impl ModuleGraphConnection {
       .is_not_false()
   }
 
+  #[inline]
   pub fn is_target_active(
     &self,
     module_graph: &ModuleGraph,
@@ -145,11 +147,13 @@ impl ModuleGraphConnection {
     )
   }
 
+  #[inline]
   pub fn module_identifier(&self) -> &ModuleIdentifier {
     &self.module_identifier
   }
 
   /// used for set module identifier after clone the [ModuleGraphConnection]
+  #[inline]
   pub fn set_module_identifier(&mut self, mi: ModuleIdentifier) {
     self.module_identifier = mi;
   }

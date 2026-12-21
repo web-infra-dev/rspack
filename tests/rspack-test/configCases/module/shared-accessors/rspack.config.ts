@@ -20,6 +20,30 @@ export default defineConfig({
   plugins: [
     (compiler: Compiler) => {
       compiler.hooks.compilation.tap('SharedAccessors', (compilation) => {
+        const modulesFromBuild = new Map<string, NormalModule>();
+        compilation.hooks.buildModule.tap('SharedAccessors', (module) => {
+          if (!(module instanceof compiler.rspack.NormalModule)) return;
+          modulesFromBuild.set(module.identifier(), module);
+          expect(module.context).toBe(import.meta.dirname);
+        });
+        compiler.rspack.NormalModule.getCompilationHooks(
+          compilation,
+        ).loader.tap('SharedAccessors', (_context, module) => {
+          expect(module).toBe(modulesFromBuild.get(module.identifier()));
+          expect(module.context).toBe(import.meta.dirname);
+        });
+        compilation.hooks.succeedModule.tap('SharedAccessors', (module) => {
+          expect(module).toBe(modulesFromBuild.get(module.identifier()));
+          expect(module.originalSource()).not.toBeNull();
+        });
+        compilation.hooks.finishModules.tap('SharedAccessors', () => {
+          for (const module of modulesFromBuild.values()) {
+            expect(module.originalSource()).not.toBeNull();
+            expect(() => {
+              module.matchResource = 'ignored';
+            }).toThrow(/only modify the module in the loader/);
+          }
+        });
         compilation.hooks.finishModules.tap('SharedAccessors', (modules) => {
           const normalModules = [...modules].filter(
             (m): m is NormalModule => m instanceof NormalModule,
@@ -33,7 +57,6 @@ export default defineConfig({
             expect(Reflect.ownKeys(info)).toEqual([
               'resource',
               ...buildInfoKeys,
-              commitKey,
             ]);
             expect(info.resource).toBe(module.resource);
             expect(info.fileDependencies.has(module.resource)).toBe(true);
@@ -62,13 +85,18 @@ export default defineConfig({
               );
               expect(() => descriptor.get!.call({})).toThrow();
             }
-            const commit = Object.getOwnPropertyDescriptor(info, commitKey)!;
+            const commit = Object.getOwnPropertyDescriptor(
+              Object.getPrototypeOf(info),
+              commitKey,
+            )!;
             expect(commit.enumerable).toBe(false);
             expect(commit.configurable).toBe(true);
             expect(commit.writable).toBe(false);
             expect(commit.value).toBe(
-              Object.getOwnPropertyDescriptor(first.buildInfo, commitKey)!
-                .value,
+              Object.getOwnPropertyDescriptor(
+                Object.getPrototypeOf(first.buildInfo),
+                commitKey,
+              )!.value,
             );
           }
           const moduleKeys = [

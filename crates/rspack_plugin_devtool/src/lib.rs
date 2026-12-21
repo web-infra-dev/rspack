@@ -1,6 +1,7 @@
 mod eval_dev_tool_module_plugin;
 mod eval_source_map_dev_tool_plugin;
 mod generate_debug_id;
+mod inline_source_map;
 mod module_filename_helpers;
 mod source_map_dev_tool_module_options_plugin;
 mod source_map_dev_tool_plugin;
@@ -10,8 +11,11 @@ use std::sync::{Arc, LazyLock};
 pub use eval_dev_tool_module_plugin::*;
 pub use eval_source_map_dev_tool_plugin::*;
 use futures::future::BoxFuture;
-use rspack_core::{ModuleIdentifier, runtime_mode::RuntimeMode};
+use rspack_core::{
+  Compilation, ModuleIdentifier, RuntimeCodeTemplate, RuntimeGlobals, runtime_mode::RuntimeMode,
+};
 use rspack_error::Result;
+use rspack_util::{concat_string, identifier::make_paths_absolute};
 pub use source_map_dev_tool_module_options_plugin::*;
 pub use source_map_dev_tool_plugin::*;
 
@@ -50,6 +54,19 @@ pub(crate) fn default_source_map_fallback_module_filename_template(
   }
 }
 
+fn render_eval(
+  module_content: &str,
+  runtime_template: &RuntimeCodeTemplate,
+  trusted_types: bool,
+) -> String {
+  if trusted_types {
+    let create_script = runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_SCRIPT);
+    concat_string!("eval(", create_script, "(", module_content, "));")
+  } else {
+    concat_string!("eval(", module_content, ");")
+  }
+}
+
 pub(crate) fn default_eval_module_filename_template(
   runtime_mode: RuntimeMode,
 ) -> &'static ModuleFilenameTemplate {
@@ -78,4 +95,23 @@ pub struct ModuleFilenameTemplateFnCtx {
 enum SourceReference {
   Source(Arc<str>),
   Module(ModuleIdentifier),
+}
+
+fn resolve_source_reference(compilation: &Compilation, source: &str) -> SourceReference {
+  let Some(stripped) = source
+    .strip_prefix("webpack://")
+    .or_else(|| source.strip_prefix("rspack://"))
+  else {
+    return SourceReference::Source(Arc::from(source));
+  };
+
+  let source = make_paths_absolute(compilation.options.context.as_str(), stripped);
+  let identifier = ModuleIdentifier::from(source.as_str());
+  match compilation
+    .get_module_graph()
+    .module_by_identifier(&identifier)
+  {
+    Some(module) => SourceReference::Module(module.identifier()),
+    None => SourceReference::Source(Arc::from(source)),
+  }
 }

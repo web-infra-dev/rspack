@@ -1,12 +1,13 @@
 use std::sync::{Arc, atomic::AtomicI32};
 
 use rayon::iter::{IntoParallelRefIterator, ParallelBridge, ParallelIterator};
-use rspack_collections::{Identifiable, IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
-  ChunkGraph, Compilation, Context, Dependency, DependencyId, DependencyType, ExportInfoData,
-  ExportMode, ExportProvided, ExportsInfoArtifact, Module, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdsArtifact, ModuleRef, ModuleType, OptimizationBailoutItem, SideEffectsStateArtifact,
-  UsageState, UsedByExports, UsedByExportsCondition, collect_referenced_export_items,
+  ChunkGraph, Compilation, ConcatenatedModule, Context, Dependency, DependencyId, DependencyType,
+  ExportInfoData, ExportMode, ExportProvided, ExportsInfoArtifact, Module, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleIdsArtifact, ModuleRef, ModuleType, NormalModule,
+  OptimizationBailoutItem, ReferencedExportPath, SideEffectsStateArtifact, UsageState,
+  UsedByExports, UsedByExportsCondition, collect_referenced_export_items,
   rspack_sources::MapOptions,
 };
 use rspack_intern::Atom;
@@ -25,7 +26,7 @@ use crate::{
   RsdoctorModuleOriginalSource, RsdoctorSideEffectLocation,
 };
 
-type ExportUsageExport = Option<Vec<String>>;
+type ExportUsageExport = Option<ReferencedExportPath>;
 type ExportUsageExports = Vec<ExportUsageExport>;
 type DependencyExportUsage = Vec<(ExportUsageExport, ExportUsageExport)>;
 
@@ -91,13 +92,13 @@ pub fn collect_modules(
     .map(|(module_id, module)| {
       let ukey = module_ukey_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
       let depth = module_graph.get_depth(module_id);
-      let path = if let Some(module) = module.as_normal_module() {
+      let path = if let Some(module) = module.downcast_ref::<NormalModule>() {
         module.resource_resolved_data().resource().to_owned()
-      } else if let Some(module) = module.as_concatenated_module() {
+      } else if let Some(module) = module.downcast_ref::<ConcatenatedModule>() {
         let root = module.get_root();
         if let Some(module) = module_graph
           .module_by_identifier(&root)
-          .and_then(|m| m.as_normal_module())
+          .and_then(|m| m.downcast_ref::<NormalModule>())
         {
           module.resource_resolved_data().resource().to_owned()
         } else {
@@ -106,7 +107,7 @@ pub fn collect_modules(
       } else {
         module.readable_identifier(context).to_string()
       };
-      let is_concatenated = module.as_concatenated_module().is_some();
+      let is_concatenated = module.is::<ConcatenatedModule>();
       let chunks = chunk_graph
         .try_get_module_chunks(module_id)
         .map_or_default(|chunks| {
@@ -151,7 +152,7 @@ pub fn collect_concatenated_modules(
   let children_map = modules
     .par_iter()
     .filter_map(|(module_id, module)| {
-      let concatenated_module = module.as_concatenated_module()?;
+      let concatenated_module = module.downcast_ref::<ConcatenatedModule>()?;
       Some((
         module_id.to_owned(),
         concatenated_module
@@ -193,17 +194,19 @@ pub fn collect_module_original_sources(
   modules
     .par_iter()
     .filter_map(|(module_id, module)| {
-      let module = if let Some(module) = module.as_concatenated_module() {
+      let module = if let Some(module) = module.downcast_ref::<ConcatenatedModule>() {
         module_graph
           .module_by_identifier(&module.get_root())?
-          .as_normal_module()?
+          .downcast_ref::<NormalModule>()?
       } else {
-        module.as_normal_module()?
+        module.downcast_ref::<NormalModule>()?
       };
       let resource = module.resource_resolved_data().resource().to_owned();
       let module_ukey = module_ukeys.get(module_id)?;
       let source = module
-        .source()
+        .build_result()
+        .source
+        .as_ref()
         .and_then(|s| s.map(&MapOptions::default()))
         .and_then(|s| {
           let idx = s.sources().iter().position(|s| s.eq(&resource))?;
@@ -300,7 +303,7 @@ pub fn collect_module_dependencies(
 }
 
 #[inline(never)]
-fn get_origin_exports(used_by_exports: Option<&UsedByExports>) -> Vec<Option<Vec<String>>> {
+fn get_origin_exports(used_by_exports: Option<&UsedByExports>) -> ExportUsageExports {
   match used_by_exports.map(|used_by_exports| used_by_exports.condition()) {
     None | Some(UsedByExportsCondition::Bool(true)) => vec![None],
     Some(UsedByExportsCondition::Bool(false)) => {
@@ -314,7 +317,7 @@ fn get_origin_exports(used_by_exports: Option<&UsedByExports>) -> Vec<Option<Vec
     }
     Some(UsedByExportsCondition::Set(exports)) => exports
       .iter()
-      .map(|export| Some(vec![export.to_string()]))
+      .map(|export| Some(ReferencedExportPath::from(std::slice::from_ref(export))))
       .collect::<Vec<_>>(),
   }
 }
@@ -324,7 +327,7 @@ fn get_esm_import_specifier_target_exports(
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-) -> Vec<Option<Vec<String>>> {
+) -> ExportUsageExports {
   dependency
     .get_referenced_exports(
       module_graph,
@@ -333,14 +336,7 @@ fn get_esm_import_specifier_target_exports(
       None,
     )
     .into_iter()
-    .map(|referenced_export| referenced_export.name)
-    .map(|ids| {
-      if ids.is_empty() {
-        None
-      } else {
-        Some(ids.into_iter().map(|id| id.to_string()).collect())
-      }
-    })
+    .map(|export| (!export.name.is_empty()).then_some(export.name))
     .collect()
 }
 
@@ -398,7 +394,7 @@ fn get_esm_export_imported_specifier_target_exports(
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-) -> Vec<Option<Vec<String>>> {
+) -> ExportUsageExports {
   let ids = dependency.get_ids(module_graph);
   if dependency.name.is_some() {
     let mode = dependency.get_mode(
@@ -475,14 +471,14 @@ fn get_esm_export_imported_specifier_target_exports(
   if ids.is_empty() {
     vec![None]
   } else {
-    vec![Some(ids.iter().map(|id| id.to_string()).collect())]
+    vec![Some(ReferencedExportPath::from(ids))]
   }
 }
 
 fn collect_referenced_target_exports(
   exports_info_artifact: &ExportsInfoArtifact,
   export_info: &ExportInfoData,
-) -> Vec<Option<Vec<String>>> {
+) -> ExportUsageExports {
   let mut referenced_exports = Vec::new();
   collect_referenced_export_items(
     exports_info_artifact,
@@ -495,14 +491,14 @@ fn collect_referenced_target_exports(
   map_referenced_target_exports(referenced_exports)
 }
 
-fn map_referenced_target_exports(referenced_exports: Vec<Vec<&Atom>>) -> Vec<Option<Vec<String>>> {
+fn map_referenced_target_exports(referenced_exports: Vec<Vec<&Atom>>) -> ExportUsageExports {
   referenced_exports
     .into_iter()
     .map(|ids| {
       if ids.is_empty() {
         None
       } else {
-        Some(ids.into_iter().map(|id| id.to_string()).collect())
+        Some(ids.into_iter().cloned().collect())
       }
     })
     .collect()
@@ -543,7 +539,7 @@ fn get_esm_export_imported_specifier_exports(
 ) -> DependencyExportUsage {
   if let Some(name) = &dependency.name {
     return cross_export_usage(
-      vec![Some(vec![name.to_string()])],
+      vec![Some(ReferencedExportPath::from(std::slice::from_ref(name)))],
       get_esm_export_imported_specifier_target_exports(
         dependency,
         module_graph,
@@ -664,13 +660,9 @@ fn is_origin_export_used(
   let Some(origin_export) = &candidate.origin_export else {
     return true;
   };
-  let origin_export = origin_export
-    .iter()
-    .map(|name| Atom::from(name.as_str()))
-    .collect::<Vec<_>>();
   let origin_exports_info =
     exports_info_artifact.get_exports_info_data(&candidate.origin_module_identifier);
-  origin_exports_info.get_used(exports_info_artifact, &origin_export, None) != UsageState::Unused
+  origin_exports_info.get_used(exports_info_artifact, origin_export, None) != UsageState::Unused
 }
 
 fn dependency_has_impure_deferred_pure_checks(
@@ -730,6 +722,7 @@ pub fn collect_export_usage_edges(
   dependencies: Vec<RsdoctorExportUsageDependency>,
   module_ukeys: &IdentifierMap<ModuleUkey>,
 ) -> Vec<RsdoctorExportUsageEdge> {
+  let stringify = |path: ReferencedExportPath| path.iter().map(ToString::to_string).collect();
   dependencies
     .into_iter()
     .filter_map(|dependency| {
@@ -738,9 +731,9 @@ pub fn collect_export_usage_edges(
 
       Some(RsdoctorExportUsageEdge {
         origin_module,
-        origin_export: dependency.origin_export,
+        origin_export: dependency.origin_export.map(stringify),
         target_module,
-        target_export: dependency.target_export,
+        target_export: dependency.target_export.map(stringify),
         dependency_id: dependency.dependency_id.as_u32().to_string(),
         loc: dependency.loc,
       })
@@ -777,7 +770,7 @@ pub fn collect_module_side_effects_locations(
     .filter_map(|(module_id, module)| {
       let bailout_reasons = module_graph.get_optimization_bailout(module_id);
       let module_ukey = module_ukeys.get(module_id)?;
-      let request = if let Some(normal_module) = module.as_normal_module() {
+      let request = if let Some(normal_module) = module.downcast_ref::<NormalModule>() {
         normal_module.request().to_string()
       } else {
         module.identifier().to_string()

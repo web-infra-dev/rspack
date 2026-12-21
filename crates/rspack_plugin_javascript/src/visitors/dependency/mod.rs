@@ -3,10 +3,9 @@ mod parser;
 mod util;
 
 use rspack_core::{
-  ArcComputed, AsyncDependenciesBlock, BoxDependency, BuildInfo, BuildMeta, CompilerOptions,
-  DependencyCodeGenerationRef, FactoryMeta, ImportMeta, ModuleIdentifier, ModuleLayer, ModuleType,
-  ParseMeta, ParserOptions, ResolvedModuleOptions, ResourceData, SideEffectsBailoutItemWithSpan,
-  ValueCacheVersions,
+  AsyncDependenciesBlock, BoxDependency, BuildInfo, BuildMeta, CompilerOptions,
+  DependencyCodeGenerationRef, FactoryMeta, ModuleIdentifier, ModuleLayer, ModuleType, ParseMeta,
+  ParserOptions, ResourceData, SideEffectsBailoutItemWithSpan, ValueCacheVersions,
 };
 use rspack_error::Diagnostic;
 use rspack_util::swc::RspackComments;
@@ -14,7 +13,10 @@ use rustc_hash::FxHashSet;
 use swc_next_ecma_ast::{Ast, Program};
 use swc_next_ecma_semantic::Semantic;
 
-pub(crate) use self::parser::{StatementPath, member_property_key_to_atom};
+pub(crate) use self::parser::{
+  StatementPath, is_this_free_function, is_this_free_function_expression,
+  member_property_key_to_atom,
+};
 pub use self::{
   context_dependency_helper::{ContextModuleScanResult, create_context_dependency},
   parser::{
@@ -56,7 +58,6 @@ pub fn scan_dependencies(
   build_info: &mut BuildInfo,
   module_identifier: ModuleIdentifier,
   module_parser_options: Option<&ParserOptions>,
-  import_meta: ArcComputed<ResolvedModuleOptions, ImportMeta>,
   semicolons: &mut FxHashSet<u32>,
   parser_plugins: &mut Vec<BoxJavascriptParserPlugin>,
   parse_meta: ParseMeta,
@@ -72,7 +73,6 @@ pub fn scan_dependencies(
     compiler_options,
     javascript_options,
     module_type,
-    import_meta,
     build_info,
     parser_plugins,
   );

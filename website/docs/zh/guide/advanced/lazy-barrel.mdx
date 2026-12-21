@@ -32,7 +32,7 @@ import { Button, Card } from './components';
 
 ### 示例
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { Button } from './components';
 
 console.log(Button);
@@ -62,7 +62,7 @@ export { Modal } from './Modal';
 
 1. 包级声明：`package.json` 文件声明了 `"sideEffects": false`
 
-   ```json title="package.json"
+   ```json filename="package.json"
    {
      "name": "my-components",
      "sideEffects": false
@@ -73,7 +73,7 @@ export { Modal } from './Modal';
 
 2. 模块级声明：通过 [`rules[].sideEffects`](/config/module-rules#rulessideeffects) 显式标记为无副作用的模块
 
-   ```js title="rspack.config.mjs"
+   ```js filename="rspack.config.mjs"
    export default {
      module: {
        rules: [
@@ -134,14 +134,14 @@ export * from './Modal';
 在以下情况下，lazy barrel 仍会构建星号重导出：
 
 1. barrel 文件不是无副作用的，或者
-2. 你导入的特定导出在 barrel 的具名导出中未找到
+2. 你导入的特定导出在 barrel 的具名导出中未找到，且不是 `default`
 
 ### Lazy barrel 仍可优化的情况
 
 Lazy barrel 将跳过构建星号重导出仅当：
 
 1. barrel 文件是无副作用的，并且
-2. 导入的标识符在 barrel 的具名导出中找到
+2. 导入的标识符在 barrel 的具名导出中找到，或者是 `default`（`export *` 不会重导出 `default`）
 
 优化生效的场景示例：
 
@@ -152,7 +152,7 @@ export * from './Modal';
 export const API_VERSION = '1.0';
 ```
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { API_VERSION } from './components';
 console.log(API_VERSION);
 ```
@@ -164,7 +164,7 @@ console.log(API_VERSION);
 
 优化失效的场景示例：
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { Button } from './components';
 console.log(Button);
 ```
@@ -173,6 +173,30 @@ console.log(Button);
 
 - ❌ `Button` 不是 barrel 文件的具名导出——它来自 `export * from './Button'`
 - ❌ Rspack 必须构建 `./Button.js` 以及可能的所有其他星号重导出来找到哪个模块导出了 `Button`
+
+### 嵌套的 barrel 文件
+
+当导入的标识符不在 barrel 的具名导出中时，Rspack 会构建星号重导出的模块，但只向它们请求未找到的标识符。如果星号重导出的模块本身也是无副作用的 barrel 文件，lazy barrel 同样会作用于它：对于它重导出的模块，只要请求的标识符都不来自该模块，该模块仍会被跳过。
+
+```js title="components/index.js (barrel 文件)"
+export * from './Button';
+export * from './forms';
+```
+
+```js title="components/forms/index.js (barrel 文件)"
+export { Input } from './Input';
+export { Select } from './Select';
+```
+
+```js filename="src/index.js"
+import { Input } from './components';
+console.log(Input);
+```
+
+在这种情况下：
+
+- ❌ 为了找到导出 `Input` 的模块，`Button.js` 和 `forms/index.js` 会被构建
+- ✅ Rspack 只向 `forms/index.js` 请求 `Input`，因此只构建 `Input.js`，跳过 `Select.js`
 
 ### 星号重导出为何有问题
 
@@ -212,7 +236,7 @@ Rspack 可以分析模块是否有副作用（这个能力已经被 [`optimizati
 
 对于下面这种仅用于触发副作用的 ESM 导入：
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import './module';
 ```
 

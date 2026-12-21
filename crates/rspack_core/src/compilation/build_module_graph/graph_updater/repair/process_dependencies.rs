@@ -1,10 +1,11 @@
 use std::borrow::Cow;
 
+use rspack_util::concat_string;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{TaskContext, factorize::FactorizeTask};
 use crate::{
-  ContextDependency, DependencyId, Module, ModuleIdentifier,
+  ContextDependency, DependencyId, Module, ModuleIdentifier, NormalModule,
   utils::task_loop::{Task, TaskResult, TaskType},
 };
 
@@ -22,12 +23,18 @@ impl Task<TaskContext> for ProcessDependenciesTask {
   }
 
   async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
+    self.run(context)
+  }
+}
+
+impl ProcessDependenciesTask {
+  pub(super) fn run(self, context: &mut TaskContext) -> TaskResult<TaskContext> {
     let Self {
       original_module_identifier,
       dependencies,
       from_unlazy,
-    } = *self;
-    let mut sorted_dependencies = HashMap::default();
+    } = self;
+    let mut dependencies_by_resource = HashMap::default();
 
     // First mark all dependencies as added
     for dependency_id in &dependencies {
@@ -49,9 +56,9 @@ impl Task<TaskContext> for ProcessDependenciesTask {
         let id = if let Some(resource_identifier) = module_dependency.resource_identifier() {
           Cow::Borrowed(resource_identifier)
         } else {
-          Cow::Owned(format!(
-            "{}|{}",
-            module_dependency.dependency_type(),
+          Cow::Owned(concat_string!(
+            module_dependency.dependency_type().as_str(),
+            "|",
             module_dependency.request()
           ))
         };
@@ -64,23 +71,28 @@ impl Task<TaskContext> for ProcessDependenciesTask {
 
       if let Some(resource_identifier) = resource_identifier {
         let dependency = module_graph.dependency_ref_by_id(&dependency_id).clone();
-        sorted_dependencies
+        dependencies_by_resource
           .entry(resource_identifier)
           .or_insert(vec![])
           .push(dependency);
       }
     }
 
+    if dependencies_by_resource.is_empty() {
+      return Ok(Vec::new());
+    }
+
     let module = module_graph
       .module_by_identifier(&original_module_identifier)
       .expect("Module expected");
 
-    let mut res: Vec<Box<dyn Task<TaskContext>>> = vec![];
-    for dependencies in sorted_dependencies.into_values() {
-      let original_module_source = module_graph
-        .module_by_identifier(&original_module_identifier)
-        .and_then(|m| m.as_normal_module())
-        .and_then(|m| m.source().cloned());
+    let resolve_options = module.get_resolve_options(&context.compiler_options().module);
+    let mut tasks: Vec<Box<dyn Task<TaskContext>>> =
+      Vec::with_capacity(dependencies_by_resource.len());
+    for dependencies in dependencies_by_resource.into_values() {
+      let original_module_source = module
+        .downcast_ref::<NormalModule>()
+        .and_then(|m| m.build_result().source.clone());
       let dependency = &dependencies[0];
       let dependency_type = dependency.dependency_type();
       // TODO move module_factory calculate to dependency factories
@@ -95,21 +107,22 @@ impl Task<TaskContext> for ProcessDependenciesTask {
           )
         })
         .clone();
-      res.push(Box::new(FactorizeTask {
+      tasks.push(Box::new(FactorizeTask {
+        module_build_registry: context.module_build_registry.clone(),
         build_context: context.build_context.clone(),
         module_factory,
         original_module_identifier: Some(module.identifier()),
-        original_module_context: module.get_context(),
+        original_module_context: module.get_context().cloned(),
         original_module_source,
         issuer: module
-          .as_normal_module()
+          .downcast_ref::<NormalModule>()
           .and_then(|module| module.name_for_condition()),
         issuer_layer: module.get_layer().cloned(),
         dependencies,
-        resolve_options: module.get_resolve_options(),
+        resolve_options: resolve_options.clone(),
         from_unlazy,
       }));
     }
-    Ok(res)
+    Ok(tasks)
   }
 }

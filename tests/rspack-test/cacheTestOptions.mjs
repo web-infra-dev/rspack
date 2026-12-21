@@ -1,67 +1,20 @@
 import path from "node:path";
 
 const excludes = {
-	normal: [],
+	normal: [
+		// Concurrent factorization with and without inline coffee-loader makes
+		// NormalModule.user_request (and named module ids) non-deterministic;
+		// see #17105.
+		/^loaders\/coffee-loader$/
+	],
 	config: [
-		// This case expects stateful loaders to build again on every compiler.
-		/^css-extract\/rebuild-module$/,
-
-		// Module cache misses after restarting the compiler.
-		/^asset-modules\/custom-encoder$/,
-		/^asset-modules\/keep-source-maps$/,
-		/^asset-modules\/query-and-custom-encoder$/,
-		/^asset-modules\/rule-generator-publicPath$/,
-		/^asset\/filename$/,
-		/^contenthash\/assets$/,
-		/^css\/import-filter$/,
-		/^custom-modules\/json-custom$/,
-		/^json\/top-level-json-parser$/,
-		/^loader-import-module\/execute-failed$/,
-		/^loader-parallel-import-module\/execute-failed$/,
-		/^module\/rspack-issue-8785$/,
-
-		// Source map cache misses after restarting the compiler.
-		/^source-map\/empty-mapping$/,
-
-		// Independent shared fallback compilers write to the same cache database as their parent.
-		/^container-1-5\/tree-shaking-shared-infer-mode$/,
-		/^container-1-5\/tree-shaking-shared-pnpm-versions$/,
-		/^container-1-5\/tree-shaking-shared-provide-only$/,
-		/^container-1-5\/tree-shaking-shared-server-mode$/,
-		/^sharing\/reshake-share$/,
-		/^sharing\/tree-shaking-shared$/,
-
-		// Loader-emitted errors or warnings are not fully restored.
-		/^source-map\/extract-source-map$/,
+		// Concurrent factorization with inline/matchResource requests makes
+		// NormalModule.user_request (and named module ids) non-deterministic;
+		// see #17105.
+		/^asset\/inline-module-type$/,
 
 		// Existing bundle/compiler assertions fail in the compatibility suite.
-		/^context\/import-meta-glob-case-insensitive-pruning$/,
-		/^loader\/context-module$/,
-		/^module\/shared-accessors$/,
-
-		// Module cache entries are not fully reused after restarting the compiler.
-		/^builtin-swc-loader\/react-compiler-long-expressions$/,
-		/^builtins\/provide-issue-8553$/,
-		/^chunk-loading\/worker-loader$/,
-		/^loader\/hook-context-initialization$/,
-		// Shared extracted CSS can retain different producers' loader dependencies.
-		/^plugins\/mini-css-extract-plugin$/,
-		/^plugins\/virtual-modules-context$/,
-		/^rsc-plugin\/client-chunk-grouping$/,
-		/^rsc-plugin\/css-link-props$/,
-		/^rsc-plugin\/entry-with-multiple-modules$/,
-		/^rsc-plugin\/on-manifest$/,
-		/^rsc-plugin\/rsc-entry-debug-comments$/,
-		/^rsc-plugin\/server-css$/,
-		/^rsc-plugin\/server-css-async-chunks-false$/,
-		/^rsc-plugin\/server-entry$/,
-		/^rsc-plugin\/tree-shaking$/,
-		/^rsc-plugin\/tree-shaking-client-barrel$/,
-		/^rsc-plugin\/with-concatenated-module$/,
-		/^rsc-plugin\/worker$/,
-		/^split-chunks\/batch-name-output-order$/,
-		/^split-chunks\/dedup-depth-plugin$/,
-		/^split-chunks\/intersections-min-size$/
+		/^loader\/context-module$/
 	]
 };
 
@@ -85,7 +38,7 @@ export function getCacheTestOptions(type, src) {
 			import.meta.dirname,
 			"js",
 			"temp",
-			"new-cache",
+			"cache",
 			source,
 			name,
 			".cache"

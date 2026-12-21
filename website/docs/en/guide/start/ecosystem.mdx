@@ -127,7 +127,7 @@ Nitro supports using Rspack to bundle the server through [`builder: 'rspack'`](h
 
 [Nuxt](https://nuxt.com/) is a free and open-source framework with an intuitive and extendable way to create type-safe, performant and production-grade full-stack web applications and websites with Vue.js.
 
-Nuxt v3.14 introduces a new first-class Nuxt builder for Rspack, see [Nuxt 3.14](https://nuxt.com/blog/v3-14) for details.
+[Nuxt 4.7](https://nuxt.com/blog/v4-7#rsbuild-builder) added official support for Rsbuild. With [`@nuxt/rsbuild-builder`](https://nuxt.com/docs/4.x/api/nuxt-config#rsbuild), you can use Rsbuild as the build tool for your Nuxt app.
 
 ### Nx
 
@@ -195,6 +195,13 @@ You can integrate TanStack Router with Rspack through the [Rspack plugin](https:
 
 TanStack Start provides official support for Rsbuild, allowing you to use Rsbuild to build full-stack web applications. See [TanStack Start Adds First-Class Rsbuild Support](https://tanstack.com/blog/start-adds-rsbuild-support) for details.
 
+### VuePress
+
+<Tag color="geekblue">Static site generator</Tag>
+<Tag color="purple">Vue</Tag>
+
+VuePress is a Vue-powered static site generator. In VuePress 2, you can use Rspack as the bundler with [`@vuepress/bundler-rspack`](https://v2.vuepress.vuejs.org/reference/bundler/rspack.html).
+
 ## Community plugins
 
 The following community plugins work with Rspack. See the [plugin guide](/guide/features/plugin) to learn how to use them.
@@ -232,14 +239,13 @@ Plugins are listed alphabetically by package name. We welcome PRs to add your pu
 - [clean-webpack-plugin](https://github.com/johnagan/clean-webpack-plugin): Removes files from the build output directory.
 - [code-inspector-plugin](https://github.com/zh-lx/code-inspector): Opens an element's source code in the editor when you click it on the page.
 - [compression-rspack-plugin](https://github.com/ramon-villain/compression-rspack-plugin): Compresses assets in parallel with a Rust implementation.
-- [compression-webpack-plugin](https://github.com/webpack/compression-webpack-plugin): Generates compressed versions of assets.
 - [csp-rspack-plugin](https://github.com/rstackjs/csp-rspack-plugin): Generates Content Security Policy directives for HTML files.
-- [css-minimizer-webpack-plugin](https://github.com/webpack/css-minimizer-webpack-plugin): Minifies CSS with cssnano.
 - [dotenv-webpack](https://github.com/mrsteele/dotenv-webpack): Loads environment variables from `.env` files.
 - [eslint-rspack-plugin](https://github.com/rstackjs/eslint-rspack-plugin): Runs ESLint checks during compilation.
 - [html-rspack-plugin](https://github.com/rstackjs/html-rspack-plugin): Generates HTML files for Rspack bundles.
 - [ide-byebye](https://github.com/bo-516/ide-byebye): Sends an element's source location and your instructions to AI coding agents.
 - [inject-manifest-plugin](https://github.com/tobua/inject-manifest-plugin): Injects a Workbox precache manifest into a service worker.
+- [minimizer-webpack-plugin](https://github.com/webpack/minimizer-webpack-plugin): Minifies JavaScript, CSS, HTML, JSON, and images.
 - [node-polyfill-webpack-plugin](https://github.com/Richienb/node-polyfill-webpack-plugin): Provides polyfills for Node.js core modules.
 - [oxc-webpack-plugin](https://github.com/oxc-project/oxc-webpack-plugin): Minifies JavaScript assets with Oxc.
 - [prosebook](https://github.com/gkurt/prosebook): Compiles translation catalogs and removes unused messages.

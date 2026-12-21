@@ -120,12 +120,7 @@ async fn finish_modules(
 
   let module_graph = compilation.get_module_graph();
   for (module_identifier, module) in module_graph.modules() {
-    if module
-      .as_ref()
-      .as_any()
-      .downcast_ref::<ContainerEntryModule>()
-      .is_some()
-    {
+    if module.is::<ContainerEntryModule>() {
       async_modules_artifact.insert(*module_identifier);
     }
   }

@@ -32,7 +32,7 @@ When lazy barrel optimization is enabled (which it is by default), Rspack will s
 
 ### Example
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { Button } from './components';
 
 console.log(Button);
@@ -62,7 +62,7 @@ For lazy barrel optimization to work, barrel files must be side-effect-free. A m
 
 1. Package-level declaration: The `package.json` file declares `"sideEffects": false`
 
-   ```json title="package.json"
+   ```json filename="package.json"
    {
      "name": "my-components",
      "sideEffects": false
@@ -73,7 +73,7 @@ For lazy barrel optimization to work, barrel files must be side-effect-free. A m
 
 2. Module-level declaration: Modules explicitly marked as side-effect-free through [`rules[].sideEffects`](/config/module-rules#rulessideeffects)
 
-   ```js title="rspack.config.mjs"
+   ```js filename="rspack.config.mjs"
    export default {
      module: {
        rules: [
@@ -137,11 +137,11 @@ export const API_VERSION = '1.0';
 Lazy barrel will skip building star re-exports only when:
 
 1. The barrel file is side-effect-free, and
-2. The imported specifier is found in the barrel's named exports
+2. The imported specifier is found in the barrel's named exports, or is `default` (`export *` never re-exports `default`)
 
 Example scenario where optimization works:
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { API_VERSION } from './components';
 console.log(API_VERSION);
 ```
@@ -153,7 +153,7 @@ In this case:
 
 Example scenario where optimization fails:
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { Button } from './components';
 console.log(Button);
 ```
@@ -162,6 +162,30 @@ In this case:
 
 - ❌ `Button` is not a named export in the barrel file—it's from `export * from './Button'`
 - ❌ Rspack must build `./Button.js` and potentially all other star re-exports to find which module exports `Button`
+
+### Nested barrel files
+
+When an imported name is not found in the barrel's named exports, Rspack builds the star re-exported modules but only requests the names that were not found from them. If a star re-exported module is itself a side-effect-free barrel file, lazy barrel applies to it as well: a module it re-exports from is still skipped when none of the requested names come from that module.
+
+```js title="components/index.js (barrel file)"
+export * from './Button';
+export * from './forms';
+```
+
+```js title="components/forms/index.js (barrel file)"
+export { Input } from './Input';
+export { Select } from './Select';
+```
+
+```js filename="src/index.js"
+import { Input } from './components';
+console.log(Input);
+```
+
+In this case:
+
+- ❌ `Button.js` and `forms/index.js` are built to find which module exports `Input`
+- ✅ Only `Input` is requested from `forms/index.js`, so `Input.js` is built and `Select.js` is skipped
 
 ## FAQ
 
@@ -181,7 +205,7 @@ This optimization is not a part of lazy barrel, but it was inspired by lazy barr
 
 For the following ESM import that is only used to trigger side effects:
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import './module';
 ```
 

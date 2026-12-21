@@ -65,7 +65,7 @@ For example, if an application has twenty entries, Rspack builds only the entrie
 
 Setting `lazyCompilation` to `true` enables lazy compilation for both groups:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   lazyCompilation: true,
 };
@@ -73,7 +73,7 @@ export default {
 
 This is equivalent to:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   lazyCompilation: {
     entries: true,
@@ -97,7 +97,7 @@ Controls whether entry modules are lazily compiled.
 
 When set to `false`, entry modules are built during the initial compilation.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   lazyCompilation: {
     entries: false,
@@ -114,7 +114,7 @@ Controls whether modules loaded through dynamic `import()` are lazily compiled.
 
 When set to `false`, dynamically imported modules are built during the initial compilation.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   lazyCompilation: {
     imports: false,
@@ -129,7 +129,7 @@ export default {
 
 Further filters the entry and dynamically imported modules selected by `entries` and `imports`. When neither option is specified, both default to `true`, so `test` filters both groups. A regular expression is tested against `module.nameForCondition()`, while a function receives the `Module` instance directly. A match or a return value of `true` enables lazy compilation for the module; otherwise, the module is built normally.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   lazyCompilation: {
     test: /src/,
@@ -149,7 +149,7 @@ The path to custom runtime code that overrides the default lazy compilation clie
 - [Client for web](https://github.com/web-infra-dev/rspack/blob/699229b9e7c33b7db7968c2f803f750e0367fe8a/packages/rspack/hot/lazy-compilation-web.js)
 - [Client for node](https://github.com/web-infra-dev/rspack/blob/699229b9e7c33b7db7968c2f803f750e0367fe8a/packages/rspack/hot/lazy-compilation-node.js)
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -166,7 +166,7 @@ export default {
 
 Sets the base URL requested by the lazy compilation client. Rspack appends [`lazyCompilation.prefix`](#prefix) to this value. When omitted, the web client sends requests to the current origin; in a Node.js environment, specify the development server URL explicitly.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   lazyCompilation: {
     serverUrl: 'http://localhost:3000',
@@ -181,7 +181,7 @@ export default {
 
 Customize the prefix used for lazy compilation endpoint. By default, the lazy compilation middleware uses the `/_rspack/lazy/trigger` prefix for handling requests.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   lazyCompilation: {
     prefix: '/custom-lazy-endpoint-',

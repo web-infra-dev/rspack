@@ -140,8 +140,24 @@ pub struct Resolve {
   pub enforce_extension: Option<EnforceExtension>,
   /// If set, Yarn PnP resolution will be supported.
   pub pnp: Option<bool>,
+  /// The [Node.js package map](https://nodejs.org/api/packages.html#package-maps) to locate packages with.
+  /// It is not supported in `by_dependency`.
+  pub package_map: Option<PackageMap>,
   /// Whether to parse [module.builtinModules](https://nodejs.org/api/module.html#modulebuiltinmodules) or not.
   pub builtin_modules: bool,
+}
+
+/// Package map options
+///
+/// See [Node.js package maps](https://nodejs.org/api/packages.html#package-maps).
+#[cacheable]
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Default)]
+pub enum PackageMap {
+  /// Locate packages in the `node_modules` hierarchy.
+  #[default]
+  Disabled,
+  /// Locate packages with the package map at this path.
+  Path(#[cacheable(with=AsPreset)] Utf8PathBuf),
 }
 
 /// Tsconfig Options
@@ -164,7 +180,7 @@ pub struct TsconfigOptions {
 impl From<TsconfigOptions> for rspack_resolver::TsconfigOptions {
   fn from(val: TsconfigOptions) -> Self {
     rspack_resolver::TsconfigOptions {
-      config_file: val.config_file.into(),
+      config_file: val.config_file,
       references: val.references.into(),
     }
   }
@@ -186,9 +202,7 @@ impl From<TsconfigReferences> for rspack_resolver::TsconfigReferences {
     match val {
       TsconfigReferences::Disabled => rspack_resolver::TsconfigReferences::Disabled,
       TsconfigReferences::Auto => rspack_resolver::TsconfigReferences::Auto,
-      TsconfigReferences::Paths(paths) => {
-        rspack_resolver::TsconfigReferences::Paths(paths.into_iter().map(Into::into).collect())
-      }
+      TsconfigReferences::Paths(paths) => rspack_resolver::TsconfigReferences::Paths(paths),
     }
   }
 }

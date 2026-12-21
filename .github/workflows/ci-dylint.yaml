@@ -17,7 +17,6 @@ on:
   push:
     branches:
       - main
-      - release/2.3.0
       - v1.x
     paths:
       - '.github/workflows/ci-dylint.yaml'
@@ -29,6 +28,10 @@ on:
       - 'rust-toolchain.toml'
     tags-ignore:
       - '**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   dylint:
@@ -78,7 +81,7 @@ jobs:
       - name: Install Dylint components
         run: rustup component add --toolchain "$DYLINT_TOOLCHAIN" rustc-dev llvm-tools-preview rust-src
 
-      - uses: cargo-bins/cargo-binstall@81df5c23b0dc775b009efdfc9895c5965b7a4e40 # v1.26.1
+      - uses: cargo-bins/cargo-binstall@4b6fa09d0d1ef9740a0c332e31b9ae336f97efa0 # v1.28.0
 
       - name: Install cargo-dylint
         run: |

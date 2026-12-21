@@ -1,3 +1,5 @@
+mod asset_files;
+
 use std::{cmp::Ordering, fmt::Debug};
 
 use itertools::Itertools;
@@ -9,10 +11,11 @@ use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use ustr::Ustr;
 
+pub(crate) use self::asset_files::ChunkFileLookup;
 use crate::{
   ChunkGraph, ChunkGroupByUkey, ChunkGroupOrderKey, ChunkGroupUkey, ChunkHashesArtifact, ChunkUkey,
-  Compilation, EntryOptions, Filename, ModuleIdsArtifact, RenderManifestEntry, RuntimeSpec,
-  SourceType,
+  Compilation, EntryOptions, Filename, ModuleIdentifier, ModuleIdsArtifact, RenderManifestEntry,
+  RuntimeSpec, SourceType,
   chunk_graph_chunk::{ChunkId, IndexChunkIdMap},
   compare_chunk_group, sort_group_by_index,
 };
@@ -547,6 +550,13 @@ impl Chunk {
       })
   }
 
+  fn has_child_groups(&self, chunk_group_by_ukey: &ChunkGroupByUkey) -> bool {
+    self
+      .groups
+      .iter()
+      .any(|key| !chunk_group_by_ukey.expect_get(key).children.is_empty())
+  }
+
   pub fn has_async_chunks(&self, chunk_group_by_ukey: &ChunkGroupByUkey) -> bool {
     // The reason why we don't just return !self.get_all_async_chunks(chunk_group_by_ukey).is_empty() here is
     // get_all_async_chunks will check the whether the chunk is inside Entrypoint, which cause the chunk not return
@@ -554,6 +564,9 @@ impl Chunk {
     // is about loading the async chunks, so even the chunk is inside Entrypoint but loading it indeed need the
     // chunk loading runtime.
     // For a real case checkout the test: `rspack-test-tools/configCases/chunk-loading/depend-on-with-chunk-load`
+    if !self.has_child_groups(chunk_group_by_ukey) {
+      return false;
+    }
     let mut queue = FxIndexSet::default();
 
     let initial_chunks = self
@@ -628,6 +641,9 @@ impl Chunk {
     &self,
     chunk_group_by_ukey: &ChunkGroupByUkey,
   ) -> FxIndexSet<ChunkUkey> {
+    if !self.has_child_groups(chunk_group_by_ukey) {
+      return FxIndexSet::default();
+    }
     let mut queue = FxIndexSet::default();
     let mut chunks = FxIndexSet::default();
 
@@ -670,12 +686,14 @@ impl Chunk {
       }
     }
 
-    for chunk_group_ukey in initial_queue.clone().iter() {
+    // add_to_queue visits newly inserted groups recursively.
+    for index in 0..initial_queue.len() {
+      let chunk_group_ukey = initial_queue[index];
       add_to_queue(
         chunk_group_by_ukey,
         &mut queue,
         &mut initial_queue,
-        chunk_group_ukey,
+        &chunk_group_ukey,
       );
     }
 
@@ -739,65 +757,68 @@ impl Chunk {
 
   pub fn update_hash(&self, hasher: &mut RspackHasher, compilation: &Compilation) {
     self.id().hash(hasher);
-    let runtime_modules = compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_chunk_runtime_modules_iterable(&self.ukey)
-      .copied()
-      .collect::<IdentifierSet>();
+    let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+    let cgc = chunk_graph.expect_chunk_graph_chunk(&self.ukey);
+    let runtime_modules = cgc.runtime_modules();
 
     let module_ids: &ModuleIdsArtifact = &compilation.module_ids_artifact;
-    let modules = compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_ordered_chunk_modules_identifier(&self.ukey);
-    // 16-byte default codegen digest + 8-byte module_id precomputed hash.
-    let mut hashes = Vec::with_capacity(modules.len() * 24);
-    for module_identifier in modules {
-      if runtime_modules.contains(&module_identifier) {
-        continue;
-      }
-      if let Some(hash) = compilation
-        .code_generation_results
-        .get_hash(&module_identifier, Some(&self.runtime))
-      {
-        let digest = hash.encoded().as_bytes();
-        if digest.len() == 16 {
-          // Fast path for default xxhash64 + hex digests
-          hashes.extend_from_slice(digest);
-        } else {
-          hashes.extend_from_slice(digest);
-        }
-        if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
-          hashes.extend_from_slice(&module_id.precomputed_hash().to_le_bytes());
-        }
-      }
+    let mut modules: Vec<ModuleIdentifier> = Vec::with_capacity(cgc.modules().len());
+    if runtime_modules.is_empty() {
+      modules.extend(cgc.modules().iter().copied());
+    } else if runtime_modules.len() <= 16 {
+      modules.extend(
+        cgc
+          .modules()
+          .iter()
+          .copied()
+          .filter(|mid| !runtime_modules.contains(mid)),
+      );
+    } else {
+      let runtime_module_set: IdentifierSet = runtime_modules.iter().copied().collect();
+      modules.extend(
+        cgc
+          .modules()
+          .iter()
+          .copied()
+          .filter(|mid| !runtime_module_set.contains(mid)),
+      );
     }
-    hasher.write(&hashes);
+    // SAFETY: module identifier is unique
+    modules.sort_unstable_by_key(|m| m.as_str());
 
-    for (runtime_module_identifier, _) in compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_chunk_runtime_modules_in_order(&self.ukey, compilation)
-    {
-      let hash = compilation
-        .runtime_modules_hash
-        .get(runtime_module_identifier)
-        .unwrap_or_else(|| {
-          panic!(
-            "Runtime module ({runtime_module_identifier}) should have hash result when updating chunk hash."
-          );
-        });
-      hash.hash(hasher);
+    hasher.with_buffered_writer(|writer| {
+      for module_identifier in modules {
+        if let Some(hash) = compilation
+          .code_generation_results
+          .get_hash(&module_identifier, Some(&self.runtime))
+        {
+          writer.write(hash.encoded().as_bytes());
+          if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
+            writer.write(&module_id.precomputed_hash().to_le_bytes());
+          }
+        }
+      }
+    });
+
+    if !runtime_modules.is_empty() {
+      for (runtime_module_identifier, _) in
+        chunk_graph.get_chunk_runtime_modules_in_order(&self.ukey, compilation)
+      {
+        let hash = compilation
+          .runtime_modules_hash
+          .get(runtime_module_identifier)
+          .unwrap_or_else(|| {
+            panic!(
+              "Runtime module ({runtime_module_identifier}) should have hash result when updating chunk hash."
+            );
+          });
+        hash.hash(hasher);
+      }
     }
 
     "entry".hash(hasher);
-    for (module, chunk_group) in compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_chunk_entry_modules_with_chunk_group_iterable(&self.ukey)
-    {
-      ChunkGraph::get_module_id(&compilation.module_ids_artifact, *module).hash(hasher);
+    for (module, chunk_group) in cgc.entry_modules() {
+      ChunkGraph::get_module_id(module_ids, *module).hash(hasher);
       if let Some(chunk_group) = compilation
         .build_chunk_graph_artifact
         .chunk_group_by_ukey

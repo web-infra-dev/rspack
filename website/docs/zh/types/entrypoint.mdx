@@ -12,6 +12,7 @@ type Entrypoint = {
     loc?: string | RealDependencyLocation;
   }>;
   readonly childrenIterable: ChunkGroup[];
+  readonly parentsIterable: ChunkGroup[];
   isInitial(): boolean; // 是否在页面初始加载
   getFiles(): string[]; // 关联的文件列表
   getParents(): ChunkGroup[]; // 父 chunk group 列表

@@ -38,7 +38,7 @@ const cases = [false, true].map(suspended => ({
                 }
               });
               if (suspended) watching.suspend();
-              watcher._onChange(file, 1, file, "change");
+              compiler.watchFileSystem.emit("change", file, 1);
               clearTimeout(watcher.aggregateTimer);
               watcher._onTimeout();
               if (suspended) {
@@ -94,7 +94,12 @@ cases.push({
         files.set(file, { safeTime: 1 });
         directories.set(compiler.context, { safeTime: 1 });
       };
-      watcher._onChange(file, 1, file, "change");
+      let changeKind;
+      watcher.once("change", (_file, _mtime, _type, kind) => {
+        changeKind = kind;
+      });
+      fs.emit("change", file, 1);
+      expect(changeKind).toBe("change");
       clearTimeout(watcher.aggregateTimer);
       watcher._onTimeout();
       expect(calls).toBe(1);

@@ -1,0 +1,8 @@
+.shared-box {
+  view-transition-name: shared-hero;
+  view-transition-class: --shared-dashed;
+}
+
+.shared-composed {
+  composes: shared-box;
+}

@@ -1,14 +1,21 @@
-use rspack_cacheable::cacheable;
 use rspack_error::Diagnostic;
 use rspack_paths::{InternedPathList, InternedPathSet};
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use crate::DependencyId;
 
-#[cacheable]
+// Fit the inline IDs in the two pointer-sized slots used by the heap variant.
+const INLINE_DEPENDENCIES: usize = if cfg!(target_pointer_width = "64") {
+  4
+} else {
+  2
+};
+type RelatedDependencyIds = SmallVec<[DependencyId; INLINE_DEPENDENCIES]>;
+
 #[derive(Debug, Clone)]
 pub struct FactorizeInfo {
-  related_dep_ids: Vec<DependencyId>,
+  related_dep_ids: RelatedDependencyIds,
   file_dependencies: InternedPathList,
   context_dependencies: InternedPathList,
   missing_dependencies: InternedPathList,
@@ -18,7 +25,7 @@ pub struct FactorizeInfo {
 impl FactorizeInfo {
   pub fn new(
     diagnostics: Vec<Diagnostic>,
-    related_dep_ids: Vec<DependencyId>,
+    related_dep_ids: RelatedDependencyIds,
     file_dependencies: InternedPathSet,
     context_dependencies: InternedPathSet,
     missing_dependencies: InternedPathSet,
@@ -29,9 +36,9 @@ impl FactorizeInfo {
     );
     Self {
       related_dep_ids,
-      file_dependencies: InternedPathList::from_vec(file_dependencies.into_iter().collect()),
-      context_dependencies: InternedPathList::from_vec(context_dependencies.into_iter().collect()),
-      missing_dependencies: InternedPathList::from_vec(missing_dependencies.into_iter().collect()),
+      file_dependencies: file_dependencies.into_iter().collect(),
+      context_dependencies: context_dependencies.into_iter().collect(),
+      missing_dependencies: missing_dependencies.into_iter().collect(),
       diagnostics,
     }
   }
@@ -96,10 +103,6 @@ impl FactorizationArtifact {
     self.infos.get(owner_dep_id)
   }
 
-  pub(crate) fn get_by_owner(&self, dep_id: &DependencyId) -> Option<&FactorizeInfo> {
-    self.infos.get(dep_id)
-  }
-
   pub(crate) fn revoke(&mut self, dep_id: &DependencyId) -> Option<(DependencyId, FactorizeInfo)> {
     let owner_dep_id = *self.dependency_owners.get(dep_id)?;
     let info = self
@@ -110,9 +113,5 @@ impl FactorizationArtifact {
       self.dependency_owners.remove(related_dep_id);
     }
     Some((owner_dep_id, info))
-  }
-
-  pub(crate) fn iter(&self) -> impl Iterator<Item = (DependencyId, &FactorizeInfo)> {
-    self.infos.iter().map(|(dep_id, info)| (*dep_id, info))
   }
 }

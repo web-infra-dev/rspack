@@ -6,7 +6,7 @@ use rspack_core::{
   parse_resource,
 };
 use rspack_error::{Diagnostic, cyan, yellow};
-use sugar_path::SugarPath;
+use rspack_paths::Utf8PathExt;
 use swc_next_ecma_ast::{Expr, GetSpan, Span, UnaryExpression};
 
 use crate::{
@@ -62,20 +62,16 @@ impl NodeStuffPlugin {
         parser
           .resource_data
           .path()?
-          .as_std_path()
           .relative(&parser.compiler_options.context)
-          .to_string_lossy()
-          .to_string(),
+          .into_string(),
       ),
       NodeMetaProperty::Dirname => Some(
         parser
           .resource_data
           .path()?
           .parent()?
-          .as_std_path()
           .relative(&parser.compiler_options.context)
-          .to_string_lossy()
-          .to_string(),
+          .into_string(),
       ),
     }
   }
@@ -129,7 +125,7 @@ impl NodeStuffPlugin {
   }
 }
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for NodeStuffPlugin {
   fn identifier(
     &self,
@@ -346,7 +342,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for NodeStuffPlugin {
       {
         return None;
       }
-      let resource = parse_resource(parser.resource_data.path()?.as_str())?;
+      let resource = parse_resource(parser.resource_data.path()?.as_str());
       Some(eval::evaluate_to_string(
         resource.path.to_string(),
         start,

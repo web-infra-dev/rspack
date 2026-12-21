@@ -1,16 +1,17 @@
-use itertools::Itertools;
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, DEFAULT_EXPORT, Dependency, DependencyCodeGeneration,
   DependencyId, DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType,
-  DependencyType, ESMExportBinding, ESMExportInitFragment, ExportNameOrSpec, ExportSpec,
-  ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId, LazyUntil, ModuleGraph,
-  ModuleGraphCacheArtifact, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource,
-  UsedName, property_access, rspack_sources::ReplacementEnforce,
+  DependencyType, ESMExportBinding, ESMExportInitFragment, EvaluatedInlinableValue,
+  ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId,
+  LazyRole, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, SideEffectsStateArtifact,
+  TemplateContext, TemplateReplaceSource, UsedName, property_access,
+  rspack_sources::ReplacementEnforce,
 };
+use rspack_util::concat_string;
 
-use crate::{Atom, ConstValue, parser_plugin::JS_DEFAULT_KEYWORD};
+use crate::{Atom, parser_plugin::JS_DEFAULT_KEYWORD};
 
 #[cacheable]
 #[derive(Debug, Clone)]
@@ -45,7 +46,8 @@ pub struct ESMExportExpressionDependency {
   range_stmt: DependencyRange,
   prefix: String,
   declaration: Option<DeclarationId>,
-  const_value: Option<ConstValue>,
+  inlinable: Option<EvaluatedInlinableValue>,
+  this_free: bool,
   loc: Option<DependencyLocation>,
 }
 
@@ -55,7 +57,8 @@ impl ESMExportExpressionDependency {
     range_stmt: DependencyRange,
     prefix: String,
     declaration: Option<DeclarationId>,
-    const_value: Option<ConstValue>,
+    inlinable: Option<EvaluatedInlinableValue>,
+    this_free: bool,
     loc: Option<DependencyLocation>,
   ) -> Self {
     Self {
@@ -63,10 +66,15 @@ impl ESMExportExpressionDependency {
       range,
       range_stmt,
       declaration,
-      const_value,
+      inlinable,
+      this_free,
       prefix,
       loc,
     }
+  }
+
+  pub(crate) fn clear_this_free(&mut self) {
+    self.this_free = false;
   }
 }
 
@@ -93,10 +101,8 @@ impl Dependency for ESMExportExpressionDependency {
     Some(ExportsSpec {
       exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
         name: JS_DEFAULT_KEYWORD.clone(),
-        inlinable: self
-          .const_value
-          .as_ref()
-          .and_then(|const_value| const_value.as_inlinable().cloned()),
+        inlinable: self.inlinable.clone(),
+        this_free: self.this_free.then_some(true),
         ..Default::default()
       })]),
       priority: Some(1),
@@ -114,7 +120,7 @@ impl Dependency for ESMExportExpressionDependency {
     _module_graph: &rspack_core::ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<rspack_core::ConnectionState>,
   ) -> rspack_core::ConnectionState {
     rspack_core::ConnectionState::Active(false)
@@ -128,8 +134,8 @@ impl Dependency for ESMExportExpressionDependency {
     ForwardId::Id(JS_DEFAULT_KEYWORD.clone())
   }
 
-  fn lazy_until(&self) -> Option<LazyUntil> {
-    Some(LazyUntil::Local(JS_DEFAULT_KEYWORD.clone()))
+  fn lazy_role(&self) -> Option<LazyRole> {
+    Some(LazyRole::LocalExport(JS_DEFAULT_KEYWORD.clone()))
   }
 }
 
@@ -196,7 +202,10 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
       };
 
       if let Some(scope) = concatenation_scope {
-        scope.register_export(JS_DEFAULT_KEYWORD.clone(), name.to_string());
+        scope.register_export(
+          JS_DEFAULT_KEYWORD.clone(),
+          rspack_core::ConcatenatedExport::Binding(name.into()),
+        );
       } else if let Some(used) = compilation
         .exports_info_artifact
         .get_exports_info_data(&module_identifier)
@@ -225,15 +234,7 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
         };
         init_fragments.push(Box::new(ESMExportInitFragment::new(
           module.get_exports_argument(),
-          vec![(
-            used
-              .iter()
-              .map(|i| i.to_string())
-              .collect_vec()
-              .join("")
-              .into(),
-            binding,
-          )],
+          vec![(used[0].clone(), binding)],
           is_circular_module,
         )));
       } else {
@@ -249,12 +250,17 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
     } else {
       // 'var' is a little bit incorrect as TDZ is not correct, but we can't use 'const'
       let supports_const = compilation.options.output.environment.supports_const();
+      let declaration = |prefix: &str| concat_string!(prefix, DEFAULT_EXPORT, " = (", dep.prefix);
       let content = if let Some(scope) = concatenation_scope {
-        scope.register_export(JS_DEFAULT_KEYWORD.clone(), DEFAULT_EXPORT.to_string());
-        format!(
-          "/* export default */ {} {DEFAULT_EXPORT} = ",
-          if supports_const { "const" } else { "var" }
-        )
+        scope.register_export(
+          JS_DEFAULT_KEYWORD.clone(),
+          rspack_core::ConcatenatedExport::Value(DEFAULT_EXPORT.into()),
+        );
+        declaration(if supports_const {
+          "/* export default */ const "
+        } else {
+          "/* export default */ var "
+        })
       } else if let Some(used) = compilation
         .exports_info_artifact
         .get_exports_info_data(&module_identifier)
@@ -279,38 +285,27 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
               };
             init_fragments.push(Box::new(ESMExportInitFragment::new(
               module.get_exports_argument(),
-              vec![(
-                used
-                  .iter()
-                  .map(|i| i.to_string())
-                  .collect_vec()
-                  .join("")
-                  .into(),
-                binding,
-              )],
+              vec![(used[0].clone(), binding)],
               is_circular_module,
             )));
-            format!("/* export default */ const {DEFAULT_EXPORT} = ")
+            declaration("/* export default */ const ")
           } else {
-            format!(
-              r#"/* export default */ {}{} = "#,
+            concat_string!(
+              "/* export default */ ",
               runtime_template.render_exports_argument(module.get_exports_argument()),
-              property_access(used, 0)
+              property_access(used, 0),
+              " = (",
+              dep.prefix
             )
           }
         } else {
-          format!("/* inlined export default */ var {DEFAULT_EXPORT} = ")
+          declaration("/* inlined export default */ var ")
         }
       } else {
-        format!("/* unused export default */ var {DEFAULT_EXPORT} = ")
+        declaration("/* unused export default */ var ")
       };
 
-      source.replace(
-        dep.range_stmt.start,
-        dep.range.start,
-        format!("{}({}", content, dep.prefix),
-        None,
-      );
+      source.replace(dep.range_stmt.start, dep.range.start, content, None);
       source.replace_static_with_enforce(
         dep.range.end,
         dep.range_stmt.end,

@@ -23,6 +23,17 @@ impl From<napi::Status> for ErrorCode {
   }
 }
 
+impl From<&Error> for ErrorCode {
+  fn from(error: &Error) -> Self {
+    error
+      .code
+      .as_ref()
+      .map_or(Self::Napi(napi::Status::GenericFailure), |code| {
+        Self::Custom(code.clone())
+      })
+  }
+}
+
 impl AsRef<str> for ErrorCode {
   fn as_ref(&self) -> &str {
     match self {
@@ -329,19 +340,22 @@ impl RspackError {
     compilation: &Compilation,
     diagnostic: &Diagnostic,
   ) -> napi::Result<Self> {
-    let message = diagnostic
-      .render_report(false)
-      .map_err(|e| napi::Error::from_reason(e.to_string()))?;
-
-    let mut module = None;
+    let mut error = Self::from_module_diagnostic(diagnostic)?;
     if let Some(module_identifier) = &diagnostic.module_identifier
-      && let Some(m) = compilation.module_by_identifier(module_identifier)
+      && let Some(module) = compilation.module_by_identifier(module_identifier)
     {
-      module = Some(ModuleObject::with_ref(
-        m.as_ref(),
+      error.module = Some(ModuleObject::with_ref(
+        module.as_ref(),
         compilation.compiler_id(),
       ));
     }
+    Ok(error)
+  }
+
+  pub(crate) fn from_module_diagnostic(diagnostic: &Diagnostic) -> napi::Result<Self> {
+    let message = diagnostic
+      .render_report(false)
+      .map_err(|e| napi::Error::from_reason(e.to_string()))?;
 
     let rust_diagnostic = Some(diagnostic.clone());
     let name = diagnostic
@@ -360,7 +374,7 @@ impl RspackError {
       message,
       details: diagnostic.details.as_ref().cloned(),
       stack: diagnostic.stack.as_ref().cloned(),
-      module,
+      module: None,
       loc: diagnostic.loc.as_ref().map(Into::into),
       file: diagnostic.file.as_ref().map(|f| f.as_str().to_string()),
       hide_stack: diagnostic.hide_stack,
@@ -405,30 +419,12 @@ impl<T, E: ToString> RspackResultToNapiResultExt<T, E> for Result<T, E> {
 
 impl<T> RspackResultToNapiResultExt<T, Error, ErrorCode> for Result<T, Error> {
   fn to_napi_result(self) -> napi::Result<T, ErrorCode> {
-    self.map_err(|e| {
-      napi::Error::new(
-        e.code
-          .as_ref()
-          .map_or(ErrorCode::Napi(napi::Status::GenericFailure), |code| {
-            ErrorCode::Custom(code.clone())
-          }),
-        e.to_string(),
-      )
-    })
+    self.map_err(|e| napi::Error::new(ErrorCode::from(&e), e.to_string()))
   }
   fn to_napi_result_with_message(
     self,
     f: impl FnOnce(Error) -> String,
   ) -> napi::Result<T, ErrorCode> {
-    self.map_err(|e| {
-      napi::Error::new(
-        e.code
-          .as_ref()
-          .map_or(ErrorCode::Napi(napi::Status::GenericFailure), |code| {
-            ErrorCode::Custom(code.clone())
-          }),
-        f(e),
-      )
-    })
+    self.map_err(|e| napi::Error::new(ErrorCode::from(&e), f(e)))
   }
 }

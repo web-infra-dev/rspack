@@ -1,5 +1,6 @@
 use rspack::builder::{BuilderContext, CompilerOptionsBuilder, OutputOptionsBuilder};
 use rspack_core::{LibraryOptions, Mode};
+use rspack_paths::AssertUtf8;
 use supports_color::Stream;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -9,10 +10,10 @@ async fn default_options() {
     .mode(Mode::None)
     .build(&mut builder_context)
     .unwrap();
-  let cwd = std::env::current_dir().unwrap();
+  let cwd = std::env::current_dir().unwrap().assert_utf8();
 
   let mut settings = insta::Settings::clone_current();
-  settings.add_filter(&cwd.to_string_lossy(), "<cwd>");
+  settings.add_filter(cwd.as_str(), "<cwd>");
   // stats.colors defaults to env-dependent (TTY / FORCE_COLOR / NO_COLOR)
   settings.add_filter(
     r"(?m)^\s*colors: (true|false),$",

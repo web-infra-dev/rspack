@@ -917,6 +917,9 @@ const joinOneLine = (items: { content?: string }[]) => {
 };
 
 const indent = (str: string, prefix: string, noPrefixInFirstLine?: boolean) => {
+  if (!str.includes('\n')) {
+    return noPrefixInFirstLine ? str : prefix + str;
+  }
   const rem = str.replace(/\n([^\n])/g, `\n${prefix}$1`);
   if (noPrefixInFirstLine) return rem;
   const ind = str[0] === '\n' ? '' : prefix;
@@ -1241,23 +1244,25 @@ const RESULT_MODIFIER: Record<
   },
 };
 
-const createOrder = (array: unknown[], preferredOrder: string[]) => {
-  const originalArray = array.slice();
-  const set = new Set(array);
-  const usedSet = new Set();
-  array.length = 0;
-  for (const element of preferredOrder) {
-    if (element.endsWith('!') || set.has(element)) {
-      array.push(element);
-      usedSet.add(element);
+const createOrder = (preferredOrder: string[]) => {
+  let preferredElements: Set<string> | undefined;
+  return (elements: string[]) => {
+    preferredElements ??= new Set(preferredOrder);
+    const original = elements.slice();
+    const present = new Set(original);
+    elements.length = 0;
+    // The order can include repeated separators, so iterate the original list.
+    for (const element of preferredOrder) {
+      if (element.endsWith('!') || present.has(element)) {
+        elements.push(element);
+      }
     }
-  }
-  for (const element of originalArray) {
-    if (!usedSet.has(element)) {
-      array.push(element);
+    for (const element of original) {
+      if (!preferredElements.has(element)) {
+        elements.push(element);
+      }
     }
-  }
-  return array;
+  };
 };
 
 export class DefaultStatsPrinterPlugin {
@@ -1334,9 +1339,7 @@ export class DefaultStatsPrinterPlugin {
               const preferredOrder = PREFERRED_ORDERS[key];
               stats.hooks.sortElements
                 .for(key)
-                .tap('DefaultStatsPrinterPlugin', (elements) => {
-                  createOrder(elements, preferredOrder);
-                });
+                .tap('DefaultStatsPrinterPlugin', createOrder(preferredOrder));
             }
 
             for (const key of Object.keys(ITEM_NAMES)) {

@@ -1,5 +1,6 @@
 use rspack_core::DependencyRange;
-use rspack_util::{SpanExt, ryu_js};
+use rspack_util::{SpanExt, concat_string, ryu_js};
+use smallvec::{SmallVec, smallvec};
 use swc_next_ecma_ast::{
   BinaryExpression, BinaryOperator, GetSpan, LogicalExpression, LogicalOperator,
 };
@@ -305,12 +306,10 @@ fn handle_add<'parser>(
   let right = scanner.evaluate_expression(expr.right(ast));
   let mut res =
     BasicEvaluatedExpression::with_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
-  if left.could_have_side_effects() || right.could_have_side_effects() {
-    res.set_side_effects(true)
-  }
+  let had_side_effects = left.could_have_side_effects() || right.could_have_side_effects();
   if left.is_string() {
     if right.is_string() {
-      res.set_string(format!("{}{}", left.string(), right.string()));
+      res.set_string(concat_string!(left.string(), right.string()));
     } else if right.is_number() {
       res.set_string(format!(
         "{}{}",
@@ -325,7 +324,7 @@ fn handle_add<'parser>(
       {
         let (start, end) = join_locations(left.range_ref(), prefix.range_ref());
         let mut left_prefix = BasicEvaluatedExpression::with_range(start, end);
-        left_prefix.set_string(format!("{}{}", left.string(), prefix.string()));
+        left_prefix.set_string(concat_string!(left.string(), prefix.string()));
         res.set_wrapped(Some(left_prefix), right_postfix, right_inner_expressions)
       } else {
         res.set_wrapped(Some(left), right_postfix, right_inner_expressions);
@@ -341,12 +340,11 @@ fn handle_add<'parser>(
         right.string()
       ));
     } else if right.is_number() {
-      res.set_number(left.number() + right.number())
+      res.set_number(left.number() + right.number());
     } else {
       return None;
     }
   } else if left.is_bigint() {
-    let had_side_effects = res.could_have_side_effects();
     if let (Some(l), Some(r)) = (left.bigint(), right.bigint()) {
       res.set_bigint(l.clone() + r.clone());
       if had_side_effects {
@@ -364,7 +362,7 @@ fn handle_add<'parser>(
     {
       let range = join_locations(postfix.range_ref(), right.range_ref());
       let mut right_postfix = BasicEvaluatedExpression::with_range(range.0, range.1);
-      right_postfix.set_string(format!("{}{}", postfix.string(), right.string()));
+      right_postfix.set_string(concat_string!(postfix.string(), right.string()));
       res.set_wrapped(
         left_prefix.take(),
         Some(right_postfix),
@@ -437,7 +435,35 @@ fn handle_add<'parser>(
     return None;
   }
 
+  if had_side_effects {
+    res.set_side_effects(true);
+  }
   Some(res)
+}
+
+fn eval_js_pow(base: f64, exp: f64) -> Option<f64> {
+  if exp.is_nan() || (base.abs() == 1.0 && exp.is_infinite()) {
+    return Some(f64::NAN);
+  }
+  if exp == 0.0 {
+    return Some(1.0);
+  }
+  if base.is_nan() {
+    return Some(f64::NAN);
+  }
+  if !base.is_finite() || !exp.is_finite() || base == 0.0 || base.abs() == 1.0 {
+    return Some(base.powf(exp));
+  }
+  if base < 0.0 && exp.fract() != 0.0 {
+    return Some(f64::NAN);
+  }
+  if base.fract() == 0.0 && exp > 0.0 && exp.fract() == 0.0 && exp <= 53.0 {
+    let value = base.powi(exp as i32);
+    if value.abs() <= 9_007_199_254_740_991.0 {
+      return Some(value);
+    }
+  }
+  None
 }
 
 #[inline(always)]
@@ -473,7 +499,7 @@ pub fn handle_const_operation<'parser>(
           BinaryOperator::Multiply => left_number * right_number,
           BinaryOperator::Divide => left_number / right_number,
           BinaryOperator::Modulo => left_number % right_number,
-          BinaryOperator::Exponent => left_number.powf(right_number),
+          BinaryOperator::Exponent => eval_js_pow(left_number, right_number)?,
           _ => unreachable!(),
         });
         if had_side_effects {
@@ -526,15 +552,20 @@ pub fn handle_const_operation<'parser>(
     | BinaryOperator::LessThanOrEqual
     | BinaryOperator::GreaterThanOrEqual => {
       if left.is_string() && right.is_string() {
-        let left_str = left.string();
-        let right_str = right.string();
+        let ord = left
+          .string()
+          .encode_utf16()
+          .cmp(right.string().encode_utf16());
         res.set_bool(match expr.operator(ast) {
-          BinaryOperator::LessThan => left_str < right_str,
-          BinaryOperator::LessThanOrEqual => left_str <= right_str,
-          BinaryOperator::GreaterThan => left_str > right_str,
-          BinaryOperator::GreaterThanOrEqual => left_str >= right_str,
+          BinaryOperator::LessThan => ord.is_lt(),
+          BinaryOperator::LessThanOrEqual => ord.is_le(),
+          BinaryOperator::GreaterThan => ord.is_gt(),
+          BinaryOperator::GreaterThanOrEqual => ord.is_ge(),
           _ => unreachable!(),
         });
+        if had_side_effects {
+          res.set_side_effects(true);
+        }
         Some(res)
       } else if let Some(left_number) = left.as_number()
         && let Some(right_number) = right.as_number()
@@ -546,6 +577,9 @@ pub fn handle_const_operation<'parser>(
           BinaryOperator::GreaterThanOrEqual => left_number >= right_number,
           _ => unreachable!(),
         });
+        if had_side_effects {
+          res.set_side_effects(true);
+        }
         Some(res)
       } else {
         None
@@ -560,7 +594,7 @@ pub fn eval_binary_expression<'parser>(
   expr: BinaryExpression,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
   let ast = scanner.ast.ast;
-  let mut stack = vec![expr];
+  let mut stack: SmallVec<[_; 4]> = smallvec![expr];
   let mut left_expression = expr.left(ast);
   while let Some(bin) = left_expression.as_binary_expression(ast) {
     stack.push(bin);
@@ -597,7 +631,7 @@ pub fn eval_logical_expression<'parser>(
   expr: LogicalExpression,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
   let ast = scanner.ast.ast;
-  let mut stack = vec![expr];
+  let mut stack: SmallVec<[_; 4]> = smallvec![expr];
   let mut left_expression = expr.left(ast);
   while let Some(logical) = left_expression.as_logical_expression(ast) {
     stack.push(logical);

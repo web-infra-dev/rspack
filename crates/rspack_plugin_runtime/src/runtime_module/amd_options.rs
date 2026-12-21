@@ -1,6 +1,6 @@
 use rspack_core::{
   Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext, RuntimeTemplate,
-  impl_runtime_module,
+  impl_runtime_module, runtime_module_template,
 };
 
 #[impl_runtime_module]
@@ -31,16 +31,15 @@ impl RuntimeModule for AmdOptionsRuntimeModule {
     }
   }
 
+  runtime_module_template!("runtime/amd_options.ejs");
+
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
-    Ok(format!(
-      "{} = {}",
-      context
-        .runtime_template
-        .render_runtime_global_definition(&RuntimeGlobals::AMD_OPTIONS),
-      self.options,
-    ))
+    context.runtime_template.render_preserving_line_endings(
+      self.id(),
+      Some(serde_json::json!({ "_options": &self.options })),
+    )
   }
 }

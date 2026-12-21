@@ -3,7 +3,6 @@ use std::ops::Range;
 use rspack_intern::Atom;
 use rspack_sources::ReplaceSource;
 use rspack_util::{SpanExt, fx_hash::FxIndexMap};
-use smallvec::SmallVec;
 use swc_next_ecma_ast::{Span, SymbolId};
 
 /// An owned declaration or reference position retained after dropping the AST.
@@ -21,22 +20,23 @@ pub struct ConcatenatedModuleReference {
   pub shorthand: bool,
 }
 
-/// The symbols whose names semantic requires us to rename together.
+/// A group of declarations and references that must be renamed together.
 #[derive(Debug)]
 pub struct ConcatenatedModuleSymbol {
   pub name: Atom,
-  pub symbols: SmallVec<[SymbolId; 1]>,
-  pub top_level: bool,
   /// Occurrences in the analysis's shared reference buffer.
   pub references: Range<usize>,
 }
 
 /// Owned renaming facts extracted from semantic for module rendering and caches.
-/// Each key is a representative SymbolId; linked symbols and their occurrences
-/// are collected once per rename group, including declarations without uses.
+/// Each key is a representative SymbolId. Occurrences of linked symbols are
+/// collected once per rename group, including declarations without uses.
 #[derive(Debug, Default)]
 pub struct ConcatenatedModuleAnalysis {
+  /// Top-level rename groups keyed by representative `SymbolId`.
   pub binding_to_ref: FxIndexMap<SymbolId, ConcatenatedModuleSymbol>,
+  /// Deduplicated names of non-top-level bindings, used only to avoid name collisions.
+  pub non_top_level_names: Vec<Atom>,
   pub references: Vec<ConcatenatedModuleReference>,
   pub global_scope_ident: Vec<ConcatenatedModuleIdent>,
 }
@@ -47,6 +47,7 @@ impl ConcatenatedModuleAnalysis {
       .binding_to_ref
       .values()
       .map(|symbol| &symbol.name)
+      .chain(self.non_top_level_names.iter())
       .chain(
         self
           .global_scope_ident
@@ -55,16 +56,16 @@ impl ConcatenatedModuleAnalysis {
       )
   }
 
+  pub fn non_top_level_names(&self) -> &[Atom] {
+    &self.non_top_level_names
+  }
+
   pub fn symbol_groups(&self) -> impl Iterator<Item = SymbolId> + '_ {
     self.binding_to_ref.keys().copied()
   }
 
   pub fn symbol_name(&self, symbol: SymbolId) -> &Atom {
     &self.binding_to_ref[&symbol].name
-  }
-
-  pub fn is_top_level(&self, symbol: SymbolId) -> bool {
-    self.binding_to_ref[&symbol].top_level
   }
 
   pub fn unresolved_references(&self) -> impl Iterator<Item = &ConcatenatedModuleIdent> {

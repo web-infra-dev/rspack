@@ -7,6 +7,7 @@ mod walk;
 mod walk_block_pre;
 mod walk_module_pre;
 mod walk_pre;
+mod walk_this;
 
 use std::{
   fmt::Display,
@@ -21,12 +22,11 @@ use rspack_cacheable::{
   with::{AsCacheable, AsOption, AsPreset, AsVec},
 };
 use rspack_core::{
-  ArcComputed, AsyncDependenciesBlock, BoxDependency, BuildInfo, BuildMeta, CompilerOptions,
-  ConstDependency, DependenciesBlock, Dependency, DependencyCodeGeneration,
-  DependencyCodeGenerationRef, DependencyId, DependencyLocation, DependencyRange, FactoryMeta,
-  ImportMeta, ImportMetaKnownProperties, JavascriptParserCommonjsExportsOption,
-  JavascriptParserOptions, ModuleIdentifier, ModuleLayer, ModuleType, ParseMeta,
-  ResolvedModuleOptions, ResourceData, ResourceIdentifier, SideEffectsBailoutItemWithSpan,
+  AsyncDependenciesBlock, BoxDependency, BuildInfo, BuildMeta, CompilerOptions, ConstDependency,
+  DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyCodeGenerationRef,
+  DependencyId, DependencyLocation, DependencyRange, FactoryMeta, ImportMetaKnownProperties,
+  JavascriptParserCommonjsExportsOption, JavascriptParserOptions, ModuleIdentifier, ModuleLayer,
+  ModuleType, ParseMeta, ResourceData, ResourceIdentifier, SideEffectsBailoutItemWithSpan,
   ValueCacheVersions,
 };
 use rspack_error::{Diagnostic, Result};
@@ -37,8 +37,10 @@ use swc_next_ecma_ast::{
   ArrayPattern, AssignmentPattern, Ast, BindingIdentifier, BindingPattern, BindingPatternData,
   BindingRestElement, CallExpression, Decl, DeclData, Expr, ExprData, GetSpan, IdentifierReference,
   MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
-  SourceType, Span, ThisExpression,
+  SourceType, Span, SymbolId, ThisExpression,
 };
+use walk_this::ThisFreeState;
+pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
 use crate::{
   Atom, BoxJavascriptParserPlugin,
@@ -172,21 +174,20 @@ where
 
 // Most parsed member chains are one or two segments long, so keep them inline.
 pub type AtomMembers = SmallVec<[Atom; 2]>;
-pub type OptionalMembers = SmallVec<[bool; 2]>;
+pub type OptionalMembers = SmallVec<[bool; 4]>;
 pub type MemberRanges = SmallVec<[Span; 2]>;
-type RawMembers = SmallVec<[RawMember; 2]>;
+type RawMembers = SmallVec<[RawMember; 4]>;
 
-/// Keep each segment together until its root needs member hooks. Spans and
-/// owned names are only read when materializing the parallel hook arguments.
+/// Keep the AST handle and the effective optional flag until a hook needs
+/// the property name and object span. Four segments fit in 32 bytes.
 struct RawMember {
-  property: PropertyKeyData,
-  object: Expr,
+  node: MemberExpression,
   optional: bool,
 }
 
 impl RawMember {
   fn atom(&self, ast: &Ast<'_>) -> Atom {
-    match self.property {
+    match ast.property_key_data(self.node.property(ast)) {
       PropertyKeyData::IdentifierName(identifier) => Atom::from(ast.get_utf8(identifier.name(ast))),
       property => member_property_key_data_to_atom(ast, property)
         .expect("validated computed member property should convert to an atom"),
@@ -202,7 +203,7 @@ struct RawExtractedMemberExpressionChainData {
 /// Preserve extraction order (outermost first) for consumers that reverse it.
 fn materialize_members(
   ast: &Ast<'_>,
-  members: RawMembers,
+  members: &[RawMember],
 ) -> (AtomMembers, OptionalMembers, MemberRanges) {
   let mut atoms = AtomMembers::with_capacity(members.len());
   let mut optionals = OptionalMembers::with_capacity(members.len());
@@ -210,7 +211,7 @@ fn materialize_members(
   for member in members {
     atoms.push(member.atom(ast));
     optionals.push(member.optional);
-    ranges.push(member.object.span(ast));
+    ranges.push(member.node.object(ast).span(ast));
   }
   (atoms, optionals, ranges)
 }
@@ -480,7 +481,8 @@ pub struct JavascriptParser<'parser> {
   // #3530: https://github.com/rust-lang/rust-clippy/issues/3530
   #[allow(clippy::vec_box)]
   blocks: Vec<Option<Box<AsyncDependenciesBlock>>>,
-  block_parents: Vec<Option<usize>>,
+  // (child, parent) pairs in reservation order. Top-level blocks have no entry.
+  block_parents: Vec<(usize, usize)>,
   // ===== inputs =======
   pub(crate) source: &'parser str,
   pub ast: &'parser ParsedJavaScriptAst<'parser>,
@@ -516,6 +518,9 @@ pub struct JavascriptParser<'parser> {
   pub(crate) in_short_hand: bool,
   pub(crate) in_assignment_pattern: bool,
   pub(crate) in_tagged_template_tag: bool,
+  /// The key and whether the object is the call receiver while walking `obj[key]`.
+  pub(crate) computed_member: Option<(IdentifierReference, bool)>,
+  pub(crate) namespace_keys: Option<FxHashMap<SymbolId, &'parser str>>,
   pub(crate) member_expr_in_optional_chain: bool,
   pub(crate) semicolons: &'parser mut FxHashSet<u32>,
   pub(crate) statement_path: Vec<StatementPath>,
@@ -539,6 +544,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) collecting_dependencies_for_block: Option<usize>,
   pub(crate) dependencies_in_branch_guard: Option<FxHashMap<DependencyRange, DependencyId>>,
   pub(crate) current_branch_guard: Option<DependencyBranchGuard>,
+  this_free: ThisFreeState,
 }
 
 impl<'parser> JavascriptParser<'parser> {
@@ -556,63 +562,50 @@ impl<'parser> JavascriptParser<'parser> {
     compiler_options: &CompilerOptions,
     javascript_options: &JavascriptParserOptions,
     module_type: &ModuleType,
-    import_meta: ArcComputed<ResolvedModuleOptions, ImportMeta>,
     build_info: &mut BuildInfo,
     parser_plugins: &mut Vec<BoxJavascriptParserPlugin>,
   ) -> JavaScriptParserPluginDrive {
-    let mut plugins: Vec<BoxJavascriptParserPlugin> = Vec::with_capacity(32 + parser_plugins.len());
-
-    plugins.append(parser_plugins);
-
-    plugins.push(Box::new(parser_plugin::InitializeEvaluating));
-    plugins.push(Box::new(parser_plugin::JavascriptMetaInfoPlugin));
-    plugins.push(Box::new(parser_plugin::ConstPlugin));
-    plugins.push(Box::new(parser_plugin::UseStrictPlugin));
+    let mut builtins = parser_plugin::BuiltinPlugins::default();
 
     if matches!(module_type, ModuleType::JsAuto | ModuleType::JsDynamic) {
-      plugins.push(Box::new(
-        parser_plugin::RequireContextDependencyParserPlugin,
-      ));
-      plugins.push(Box::new(
-        parser_plugin::RequireEnsureDependenciesBlockParserPlugin,
-      ));
+      builtins.require_context_dependency =
+        Some(parser_plugin::RequireContextDependencyParserPlugin);
+      builtins.require_ensure_dependencies_block =
+        Some(parser_plugin::RequireEnsureDependenciesBlockParserPlugin);
     }
-    plugins.push(Box::new(parser_plugin::CompatibilityPlugin));
 
     if module_type.is_js_auto() || module_type.is_js_esm() {
-      plugins.push(Box::new(parser_plugin::ESMTopLevelThisParserPlugin));
-      plugins.push(Box::<parser_plugin::ESMDetectionParserPlugin>::default());
-      plugins.push(Box::new(
-        parser_plugin::ImportMetaContextDependencyParserPlugin {
+      let import_meta = javascript_options.import_meta();
+      builtins.esm_detection = Some(parser_plugin::ESMDetectionParserPlugin::default());
+      builtins.import_meta_context_dependency =
+        Some(parser_plugin::ImportMetaContextDependencyParserPlugin {
           webpack_context: import_meta
             .is_known_property_enabled(ImportMetaKnownProperties::WEBPACK_CONTEXT),
           glob: import_meta.is_known_property_enabled(ImportMetaKnownProperties::GLOB),
-        },
-      ));
+        });
       if import_meta.is_enabled() {
-        plugins.push(Box::new(parser_plugin::ImportMetaPlugin(import_meta)));
+        builtins.import_meta = Some(parser_plugin::ImportMetaPlugin);
       } else {
-        plugins.push(Box::new(parser_plugin::ImportMetaDisabledPlugin));
+        builtins.import_meta_disabled = Some(parser_plugin::ImportMetaDisabledPlugin);
       }
 
-      plugins.push(Box::new(parser_plugin::ESMImportDependencyParserPlugin));
-      plugins.push(Box::new(parser_plugin::ESMExportDependencyParserPlugin));
+      builtins.esm_import_dependency = Some(parser_plugin::ESMImportDependencyParserPlugin);
+      builtins.esm_export_dependency = Some(parser_plugin::ESMExportDependencyParserPlugin);
     }
 
     if compiler_options.amd.is_some() && (module_type.is_js_auto() || module_type.is_js_dynamic()) {
-      plugins.push(Box::new(
-        parser_plugin::AMDRequireDependenciesBlockParserPlugin,
-      ));
-      plugins.push(Box::new(parser_plugin::AMDDefineDependencyParserPlugin));
-      plugins.push(Box::new(parser_plugin::AMDParserPlugin));
+      builtins.amd_require_dependencies_block =
+        Some(parser_plugin::AMDRequireDependenciesBlockParserPlugin);
+      builtins.amd_define_dependency = Some(parser_plugin::AMDDefineDependencyParserPlugin);
+      builtins.amd = Some(parser_plugin::AMDParserPlugin);
     }
 
     if module_type.is_js_auto() || module_type.is_js_dynamic() || module_type.is_js_esm() {
-      plugins.push(Box::new(parser_plugin::CommonJsImportsParserPlugin));
+      builtins.common_js_imports = Some(parser_plugin::CommonJsImportsParserPlugin);
     }
 
     if module_type.is_js_auto() || module_type.is_js_dynamic() {
-      plugins.push(Box::new(parser_plugin::CommonJsPlugin));
+      builtins.common_js = Some(parser_plugin::CommonJsPlugin);
       let commonjs_exports = javascript_options
         .commonjs
         .as_ref()
@@ -620,9 +613,9 @@ impl<'parser> JavascriptParser<'parser> {
           commonjs.exports
         });
       if commonjs_exports != JavascriptParserCommonjsExportsOption::Disable {
-        plugins.push(Box::new(parser_plugin::CommonJsExportsParserPlugin::new(
+        builtins.common_js_exports = Some(parser_plugin::CommonJsExportsParserPlugin::new(
           commonjs_exports == JavascriptParserCommonjsExportsOption::SkipInEsm,
-        )));
+        ));
       }
     }
 
@@ -630,43 +623,41 @@ impl<'parser> JavascriptParser<'parser> {
     let handle_cjs =
       (module_type.is_js_auto() || module_type.is_js_dynamic()) && compiler_options.node.is_some();
     if handle_cjs {
-      plugins.push(Box::new(parser_plugin::NodeStuffPlugin::new(handle_cjs)));
+      builtins.node_stuff = Some(parser_plugin::NodeStuffPlugin::new(handle_cjs));
     }
 
     if module_type.is_js_auto() || module_type.is_js_dynamic() || module_type.is_js_esm() {
-      plugins.push(Box::new(parser_plugin::APIPlugin::new(
+      builtins.api = Some(parser_plugin::APIPlugin::new(
         compiler_options.output.module,
-      )));
-      plugins.push(Box::new(parser_plugin::ImportParserPlugin));
-      plugins.push(Box::new(parser_plugin::WorkerPlugin::new(
+      ));
+      builtins.import = Some(parser_plugin::ImportParserPlugin);
+      builtins.worker = Some(parser_plugin::WorkerPlugin::new(
         javascript_options
           .worker
           .as_ref()
           .expect("should have worker"),
-      )));
-      plugins.push(Box::new(parser_plugin::OverrideStrictPlugin));
+      ));
+      builtins.override_strict = Some(parser_plugin::OverrideStrictPlugin);
     }
 
     let inline_exports = compiler_options.optimization.inline_exports;
     if inline_exports {
       build_info.inline_exports = true;
     }
-    plugins.push(Box::new(parser_plugin::ConstValuePlugin::new(
-      inline_exports,
-    )));
+    builtins.const_value = Some(parser_plugin::ConstValuePlugin::new(inline_exports));
     if compiler_options.optimization.inner_graph {
-      plugins.push(Box::new(parser_plugin::InnerGraphParserPlugin::new(
+      builtins.inner_graph = Some(parser_plugin::InnerGraphParserPlugin::new(
         compiler_options.experiments.pure_functions,
-      )));
+      ));
     }
 
     if compiler_options.optimization.side_effects.is_true() {
-      plugins.push(Box::new(parser_plugin::SideEffectsParserPlugin::new(
+      builtins.side_effects = Some(parser_plugin::SideEffectsParserPlugin::new(
         compiler_options.experiments.pure_functions,
-      )));
+      ));
     }
 
-    JavaScriptParserPluginDrive::new(plugins)
+    JavaScriptParserPluginDrive::new(std::mem::take(parser_plugins), builtins)
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -690,13 +681,11 @@ impl<'parser> JavascriptParser<'parser> {
   ) -> Self {
     let warning_diagnostics: Vec<Diagnostic> = Vec::new();
     let errors = Vec::new();
-    // These three vectors are moved into the scan result and stay alive for the
-    // whole build, so their capacity is a per-module constant cost. Most modules
-    // have a handful of dependencies and no async blocks, while presentational
-    // dependencies average around seven in a large app, so start small without
-    // going all the way down to one element and let the rare large module grow.
+    // The dependency vectors stay alive for the whole build. Most modules have
+    // a handful of dependencies and around seven presentational dependencies.
+    // Most have no async blocks, so allocate block storage on the first push.
     let dependencies = Vec::with_capacity(16);
-    let blocks = Vec::with_capacity(4);
+    let blocks = Vec::new();
     let presentational_dependencies = Vec::with_capacity(8);
     let parser_exports_state: Option<bool> = None;
     let definitions_db = ScopeInfoDB::with_semantic(ast);
@@ -722,6 +711,8 @@ impl<'parser> JavascriptParser<'parser> {
       top_level_scope: TopLevelScope::Top,
       is_esm: matches!(module_type, ModuleType::JsEsm),
       in_tagged_template_tag: false,
+      computed_member: None,
+      namespace_keys: None,
       definitions_db,
       top_level_definitions,
       plugin_drive,
@@ -756,6 +747,7 @@ impl<'parser> JavascriptParser<'parser> {
       block_parents: Vec::new(),
       dependencies_in_branch_guard: None,
       current_branch_guard: None,
+      this_free: Default::default(),
     }
   }
 
@@ -770,20 +762,14 @@ impl<'parser> JavascriptParser<'parser> {
       // from children to parents while preserving each block's insertion order.
       let mut nested_blocks = vec![Vec::new(); self.blocks.len()];
       let mut blocks = Vec::new();
-      for (index, (block, parent)) in self
-        .blocks
-        .into_iter()
-        .zip(self.block_parents)
-        .enumerate()
-        .rev()
-      {
+      for (index, block) in self.blocks.into_iter().enumerate().rev() {
         let mut block = block.expect("reserved parser block should be initialized");
         // Drain the indexed adjacency list without moving it out of its parent.
         #[allow(clippy::iter_with_drain)]
         for child in nested_blocks[index].drain(..).rev() {
           block.add_block(child);
         }
-        if let Some(parent) = parent {
+        if let Some((_, parent)) = self.block_parents.pop_if(|(child, _)| *child == index) {
           nested_blocks[parent].push(block.into());
         } else {
           blocks.push(block);
@@ -853,11 +839,13 @@ impl<'parser> JavascriptParser<'parser> {
     &mut self,
     f: impl FnOnce(&mut JavascriptParser) -> T,
   ) -> T {
-    let old_deps = self
-      .dependencies_in_branch_guard
-      .replace(Default::default());
+    if self.dependencies_in_branch_guard.is_some() {
+      // Keep references from nested tests available when evaluating the outer test.
+      return f(self);
+    }
+    self.dependencies_in_branch_guard = Some(Default::default());
     let result = f(self);
-    self.dependencies_in_branch_guard = old_deps;
+    self.dependencies_in_branch_guard = None;
     result
   }
 
@@ -888,8 +876,7 @@ impl<'parser> JavascriptParser<'parser> {
     if !self.in_short_hand {
       return;
     }
-    let ast = self.ast.ast;
-    let key = ast.get_utf8(ast.source_slice(ident_span.start, ident_span.end));
+    let key = &self.ast.ast.source()[ident_span.start as usize..ident_span.end as usize];
     let start = ident_span.real_lo();
     self.add_presentational_dependency(Arc::new(ConstDependency::new(
       (start, start).into(),
@@ -911,9 +898,9 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn reserve_block(&mut self) -> usize {
     let index = self.blocks.len();
     self.blocks.push(None);
-    self
-      .block_parents
-      .push(self.collecting_dependencies_for_block);
+    if let Some(parent) = self.collecting_dependencies_for_block {
+      self.block_parents.push((index, parent));
+    }
     index
   }
 
@@ -1007,6 +994,15 @@ impl<'parser> JavascriptParser<'parser> {
     } else {
       false
     }
+  }
+
+  pub fn needs_space_before(&self, pos: u32) -> bool {
+    pos
+      .checked_sub(1)
+      .and_then(|index| self.source.as_bytes().get(index as usize))
+      .is_some_and(|&byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || !byte.is_ascii()
+      })
   }
 
   pub fn set_asi_position(&mut self, pos: u32) -> bool {
@@ -1361,7 +1357,7 @@ impl<'parser> JavascriptParser<'parser> {
           .map(|member| member.atom(ast))
           .collect();
         let (mut members, mut members_optionals, mut member_ranges) =
-          materialize_members(ast, members);
+          materialize_members(ast, &members);
         members.reverse();
         members_optionals.reverse();
         member_ranges.reverse();
@@ -1389,7 +1385,7 @@ impl<'parser> JavascriptParser<'parser> {
         } = self.get_name_info_from_root(object)?;
 
         let (mut members, mut members_optionals, mut member_ranges) =
-          materialize_members(ast, members);
+          materialize_members(ast, &members);
         let name = object_and_members_to_name(resolved_root, &members);
         members.reverse();
         members_optionals.reverse();
@@ -1435,7 +1431,7 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn extract_member_expression_chain(&self, expr: Expr) -> ExtractedMemberExpressionChainData {
     let RawExtractedMemberExpressionChainData { object, members } =
       self.extract_member_expression_chain_raw(expr);
-    let (members, members_optionals, member_ranges) = materialize_members(self.ast.ast, members);
+    let (members, members_optionals, member_ranges) = materialize_members(self.ast.ast, &members);
     ExtractedMemberExpressionChainData {
       object,
       members,
@@ -1456,21 +1452,17 @@ impl<'parser> JavascriptParser<'parser> {
       match ast.expr_data(object) {
         ExprData::MemberExpression(expr) => {
           let property = expr.property(ast);
-          let property_data = if expr.computed(ast) {
+          if expr.computed(ast) {
             let property_data = ast.property_key_data(property);
             if !member_property_key_data_can_be_atom(ast, property_data) {
               break;
             }
-            property_data
-          } else if let Some(identifier) = property.as_identifier_name(ast) {
-            PropertyKeyData::IdentifierName(identifier)
-          } else {
+          } else if property.as_identifier_name(ast).is_none() {
             break;
-          };
+          }
           let member_object = expr.object(ast);
           members.push(RawMember {
-            property: property_data,
-            object: member_object,
+            node: expr,
             optional: in_optional_chain || expr.optional(ast),
           });
           object = member_object;
@@ -1707,7 +1699,7 @@ impl<'parser> JavascriptParser<'parser> {
     drive.finish(self);
   }
 
-  fn set_strict(&mut self, value: bool) {
+  pub(crate) fn set_strict(&mut self, value: bool) {
     let current_scope = self
       .definitions_db
       .expect_get_mut_scope(self.definitions_db.current_scope());

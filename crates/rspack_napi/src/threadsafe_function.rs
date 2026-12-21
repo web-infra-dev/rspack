@@ -14,6 +14,8 @@ use rspack_error::{Error, Result};
 use crate::{JsCallback, NapiErrorToRspackErrorExt};
 
 type ErrorResolver = dyn FnOnce(Env);
+type RawDynTsFn =
+  RawThreadsafeFunction<DynJsArgs, Unknown<'static>, DynJsArgs, Status, false, true>;
 
 thread_local! {
   // Each Node worker has its own JS thread and env. Capture its resolver when
@@ -21,17 +23,19 @@ thread_local! {
   static ERROR_RESOLVER: OnceCell<JsCallback<Box<ErrorResolver>>> = const { OnceCell::new() };
 }
 
-pub struct ThreadsafeFunction<T: 'static + JsValuesTupleIntoVec, R> {
-  inner: Arc<RawThreadsafeFunction<T, Unknown<'static>, T, Status, false, true>>,
+#[derive(Clone)]
+struct ThreadsafeFunctionInner {
+  inner: Arc<RawDynTsFn>,
   error_resolver: JsCallback<Box<ErrorResolver>>,
-  env: napi_env,
-  _data: PhantomData<R>,
+}
+
+pub struct ThreadsafeFunction<T: 'static + JsValuesTupleIntoVec, R> {
+  inner: ThreadsafeFunctionInner,
+  _data: PhantomData<fn(T) -> R>,
 }
 
 pub struct DynThreadsafeFunction {
-  inner: Arc<RawThreadsafeFunction<DynJsArgs, Unknown<'static>, DynJsArgs, Status, false, true>>,
-  error_resolver: JsCallback<Box<ErrorResolver>>,
-  env: napi_env,
+  inner: ThreadsafeFunctionInner,
 }
 
 struct DynJsArgs(Box<dyn DynJsArgsToVec>);
@@ -62,9 +66,7 @@ impl<T: 'static + JsValuesTupleIntoVec, R> Clone for ThreadsafeFunction<T, R> {
   fn clone(&self) -> Self {
     Self {
       inner: self.inner.clone(),
-      error_resolver: self.error_resolver.clone(),
-      env: self.env,
-      _data: self._data,
+      _data: PhantomData,
     }
   }
 }
@@ -80,20 +82,151 @@ impl Clone for DynThreadsafeFunction {
   fn clone(&self) -> Self {
     Self {
       inner: self.inner.clone(),
-      error_resolver: self.error_resolver.clone(),
-      env: self.env,
     }
   }
 }
 
+unsafe impl Sync for ThreadsafeFunctionInner {}
+unsafe impl Send for ThreadsafeFunctionInner {}
 unsafe impl<T: 'static + JsValuesTupleIntoVec, R> Sync for ThreadsafeFunction<T, R> {}
 unsafe impl<T: 'static + JsValuesTupleIntoVec, R> Send for ThreadsafeFunction<T, R> {}
 unsafe impl Sync for DynThreadsafeFunction {}
 unsafe impl Send for DynThreadsafeFunction {}
 
+#[cold]
+fn tsfn_call_error(status: Status) -> Error {
+  rspack_error::error!("Failed to call JavaScript threadsafe function: {status:?}")
+}
+
+#[cold]
+fn tsfn_closed_error() -> Error {
+  rspack_error::error!("JavaScript environment closed before threadsafe function returned")
+}
+
+impl ThreadsafeFunctionInner {
+  unsafe fn from_napi_value_inner(
+    env: sys::napi_env,
+    napi_val: sys::napi_value,
+    finalize: Option<Box<dyn FnOnce() + 'static>>,
+  ) -> napi::Result<Self> {
+    let finalize = scopeguard::guard(finalize, |finalize| {
+      if let Some(finalize) = finalize {
+        finalize();
+      }
+    });
+    let error_resolver = ERROR_RESOLVER.with(|cell| -> napi::Result<_> {
+      if let Some(resolver) = cell.get() {
+        return Ok(resolver.clone());
+      }
+      let resolver = unsafe { JsCallback::new(env)? };
+      Ok(cell.get_or_init(|| resolver).clone())
+    })?;
+    let function = unsafe { Function::<DynJsArgs, Unknown>::from_napi_value(env, napi_val) }?;
+    let inner = function
+      .build_threadsafe_function::<DynJsArgs>()
+      .callee_handled::<false>()
+      .weak::<true>()
+      .build_callback(move |ctx| {
+        // napi-rs owns this closure until its TSFN finalizer drops it on the
+        // JS thread. Dropping a Rust TSFN handle on a worker does not drop it.
+        let _keep_finalize = &finalize;
+        Ok(ctx.value)
+      })?;
+    Ok(Self {
+      inner: Arc::new(inner),
+      error_resolver,
+    })
+  }
+
+  async fn resolve_error(&self, err: napi::Error) -> Error {
+    let fallback = err.to_string();
+    let (tx, rx) = tokio::sync::oneshot::channel::<rspack_error::Error>();
+    if !self.error_resolver.try_call(Box::new(move |env| {
+      let err = err.to_rspack_error(&env);
+      let _ = tx.send(err);
+    })) {
+      return rspack_error::error!("{fallback}");
+    }
+    rx.await
+      .unwrap_or_else(|_| rspack_error::error!("{fallback}"))
+  }
+
+  fn call_with_return<D: 'static + FromNapiValue>(
+    &self,
+    args: DynJsArgs,
+  ) -> Result<Receiver<Result<D>>> {
+    let (tx, rx) = channel::<Result<D>>();
+    let status = self.inner.call_with_return_value(
+      args,
+      ThreadsafeFunctionCallMode::NonBlocking,
+      move |r: napi::Result<Unknown>, env| {
+        let r = convert_napi_return::<D>(r, &env);
+        let _ = tx.send(r);
+        Ok(())
+      },
+    );
+    if status != Status::Ok {
+      return Err(tsfn_call_error(status));
+    }
+    Ok(rx)
+  }
+
+  async fn await_tsfn_promise<R: 'static + FromNapiValue>(
+    &self,
+    rx: Receiver<Result<Promise<R>>>,
+  ) -> Result<R> {
+    match await_tsfn_receiver(rx).await {
+      Ok(r) => match r.await {
+        Ok(r) => Ok(r),
+        Err(err) => Err(self.resolve_error(err).await),
+      },
+      Err(err) => Err(err),
+    }
+  }
+
+  async fn call_with_sync<T, R>(&self, value: T) -> Result<R>
+  where
+    T: 'static + JsValuesTupleIntoVec,
+    R: 'static + FromNapiValue,
+  {
+    let rx = self.call_with_return::<R>(DynJsArgs(Box::new(value)))?;
+    await_tsfn_receiver(rx).await
+  }
+
+  async fn call_with_promise<T, R>(&self, value: T) -> Result<R>
+  where
+    T: 'static + JsValuesTupleIntoVec,
+    R: 'static + FromNapiValue,
+  {
+    let rx = self.call_with_return::<Promise<R>>(DynJsArgs(Box::new(value)))?;
+    self.await_tsfn_promise(rx).await
+  }
+}
+
+fn convert_napi_return<D: 'static + FromNapiValue>(
+  r: napi::Result<Unknown<'static>>,
+  env: &Env,
+) -> Result<D> {
+  match r {
+    Err(err) => Err(err.to_rspack_error(env)),
+    Ok(o) => {
+      let raw_env = env.raw();
+      let return_value = o.raw();
+      unsafe { D::from_napi_value(raw_env, return_value) }.map_err(|e| pretty_type_error(o, e))
+    }
+  }
+}
+
+async fn await_tsfn_receiver<D>(rx: Receiver<Result<D>>) -> Result<D> {
+  rx.await.map_err(|_| tsfn_closed_error())?
+}
+
 impl<T: 'static + JsValuesTupleIntoVec, R> FromNapiValue for ThreadsafeFunction<T, R> {
   unsafe fn from_napi_value(env: sys::napi_env, napi_val: sys::napi_value) -> napi::Result<Self> {
-    unsafe { Self::from_napi_value_with_finalize(env, napi_val, || {}) }
+    Ok(Self {
+      inner: unsafe { ThreadsafeFunctionInner::from_napi_value_inner(env, napi_val, None)? },
+      _data: PhantomData,
+    })
   }
 }
 
@@ -110,27 +243,10 @@ impl<T: 'static + JsValuesTupleIntoVec, R> ThreadsafeFunction<T, R> {
     napi_val: sys::napi_value,
     finalize: impl FnOnce() + 'static,
   ) -> napi::Result<Self> {
-    let finalize = scopeguard::guard(finalize, |finalize| finalize());
-    let function = unsafe { Function::<T, Unknown>::from_napi_value(env, napi_val) }?;
-    let inner = function
-      .build_threadsafe_function::<T>()
-      .callee_handled::<false>()
-      .weak::<true>()
-      .build_callback(move |ctx| {
-        // napi-rs owns this closure until its TSFN finalizer drops it on the
-        // JS thread. Dropping a Rust TSFN handle on a worker does not drop it.
-        let _keep_finalize = &finalize;
-        Ok(ctx.value)
-      })?;
-    let error_resolver = ERROR_RESOLVER.with(|resolver| {
-      resolver
-        .get_or_init(|| unsafe { JsCallback::new(env).expect("should initialize error resolver") })
-        .clone()
-    });
     Ok(Self {
-      inner: Arc::new(inner),
-      error_resolver,
-      env,
+      inner: unsafe {
+        ThreadsafeFunctionInner::from_napi_value_inner(env, napi_val, Some(Box::new(finalize)))?
+      },
       _data: PhantomData,
     })
   }
@@ -138,142 +254,60 @@ impl<T: 'static + JsValuesTupleIntoVec, R> ThreadsafeFunction<T, R> {
 
 impl FromNapiValue for DynThreadsafeFunction {
   unsafe fn from_napi_value(env: sys::napi_env, napi_val: sys::napi_value) -> napi::Result<Self> {
-    let inner = unsafe {
-      <RawThreadsafeFunction<DynJsArgs, Unknown, DynJsArgs, Status, false, true> as FromNapiValue>::from_napi_value(
-        env, napi_val,
-      )
-    }?;
-    let error_resolver = ERROR_RESOLVER.with(|resolver| {
-      resolver
-        .get_or_init(|| unsafe { JsCallback::new(env).expect("should initialize error resolver") })
-        .clone()
-    });
     Ok(Self {
-      inner: Arc::new(inner),
-      error_resolver,
-      env,
+      inner: unsafe { ThreadsafeFunctionInner::from_napi_value_inner(env, napi_val, None)? },
     })
   }
 }
 
-impl<T: 'static + JsValuesTupleIntoVec, R> ThreadsafeFunction<T, R> {
-  async fn resolve_error(&self, err: napi::Error) -> Error {
-    let (tx, rx) = tokio::sync::oneshot::channel::<rspack_error::Error>();
-    self.error_resolver.call(Box::new(move |env| {
-      let err = err.to_rspack_error(&env);
-      tx.send(err).expect("failed to resolve js error");
-    }));
-    rx.await.expect("failed to resolve js error")
-  }
-
-  fn call_with_return<D: 'static + FromNapiValue>(&self, value: T) -> Receiver<Result<D>> {
-    let (tx, rx) = channel::<Result<D>>();
-    self
-      .inner
-      .call_with_return_value(value, ThreadsafeFunctionCallMode::NonBlocking, {
-        move |r: napi::Result<Unknown>, env| {
-          let r = match r {
-            Err(err) => Err(err.to_rspack_error(&env)),
-            Ok(o) => {
-              let raw_env = env.raw();
-              let return_value = o.raw();
-              unsafe { D::from_napi_value(raw_env, return_value) }
-                .map_err(|e| pretty_type_error(o, e))
-            }
-          };
-          tx.send(r)
-            .unwrap_or_else(|_| panic!("failed to send tsfn value"));
-          Ok(())
-        }
-      });
-    rx
-  }
-
-  async fn call_async<D: 'static + FromNapiValue>(&self, value: T) -> Result<D> {
-    let rx = self.call_with_return(value);
-    rx.await.expect("failed to receive tsfn value")
-  }
-}
-
 impl DynThreadsafeFunction {
-  async fn resolve_error(&self, err: napi::Error) -> Error {
-    let (tx, rx) = tokio::sync::oneshot::channel::<rspack_error::Error>();
-    self.error_resolver.call(Box::new(move |env| {
-      let err = err.to_rspack_error(&env);
-      tx.send(err).expect("failed to resolve js error");
-    }));
-    rx.await.expect("failed to resolve js error")
-  }
-
-  fn call_with_return<T, D>(&self, value: T) -> Receiver<Result<D>>
-  where
-    T: 'static + JsValuesTupleIntoVec,
-    D: 'static + FromNapiValue,
-  {
-    let (tx, rx) = channel::<Result<D>>();
-    self.inner.call_with_return_value(
-      DynJsArgs(Box::new(value)),
-      ThreadsafeFunctionCallMode::NonBlocking,
-      {
-        move |r: napi::Result<Unknown>, env| {
-          let r = match r {
-            Err(err) => Err(err.to_rspack_error(&env)),
-            Ok(o) => {
-              let raw_env = env.raw();
-              let return_value = o.raw();
-              unsafe { D::from_napi_value(raw_env, return_value) }
-                .map_err(|e| pretty_type_error(o, e))
-            }
-          };
-          tx.send(r)
-            .unwrap_or_else(|_| panic!("failed to send tsfn value"));
-          Ok(())
-        }
+  /// Runs `finalize` on the owning JS thread when N-API finalizes the TSFN, or
+  /// during construction if it fails. The callback may own thread-local data;
+  /// it must not retain the TSFN itself and prevent its finalization.
+  /// The callback must not panic, since finalization runs through N-API.
+  ///
+  /// # Safety
+  /// `env` and `napi_val` must be valid on the calling JS thread.
+  pub unsafe fn from_napi_value_with_finalize(
+    env: sys::napi_env,
+    napi_val: sys::napi_value,
+    finalize: impl FnOnce() + 'static,
+  ) -> napi::Result<Self> {
+    Ok(Self {
+      inner: unsafe {
+        ThreadsafeFunctionInner::from_napi_value_inner(env, napi_val, Some(Box::new(finalize)))?
       },
-    );
-    rx
-  }
-
-  async fn call_async<T, D>(&self, value: T) -> Result<D>
-  where
-    T: 'static + JsValuesTupleIntoVec,
-    D: 'static + FromNapiValue,
-  {
-    let rx = self.call_with_return(value);
-    rx.await.expect("failed to receive tsfn value")
+    })
   }
 
   /// Call the JS function.
-  pub async fn call_with_sync<T, R>(&self, value: T) -> Result<R>
+  #[inline]
+  pub fn call_with_sync<T, R>(&self, value: T) -> impl Future<Output = Result<R>>
   where
     T: 'static + JsValuesTupleIntoVec,
     R: 'static + FromNapiValue,
   {
-    self.call_async::<T, R>(value).await
+    self.inner.call_with_sync(value)
   }
 
   /// Call the JS function.
   /// If `Promise<T>` is returned, it will be awaited and its value `T` will be returned.
   /// Otherwise, an [napi::Error] is returned.
-  pub async fn call_with_promise<T, R>(&self, value: T) -> Result<R>
+  #[inline]
+  pub fn call_with_promise<T, R>(&self, value: T) -> impl Future<Output = Result<R>>
   where
     T: 'static + JsValuesTupleIntoVec,
     R: 'static + FromNapiValue,
   {
-    match self.call_async::<T, Promise<R>>(value).await {
-      Ok(r) => match r.await {
-        Ok(r) => Ok(r),
-        Err(err) => Err(self.resolve_error(err).await),
-      },
-      Err(err) => Err(err),
-    }
+    self.inner.call_with_promise(value)
   }
 }
 
 impl<T: 'static + JsValuesTupleIntoVec, R: 'static + FromNapiValue> ThreadsafeFunction<T, R> {
   /// Call the JS function.
-  pub async fn call_with_sync(&self, value: T) -> Result<R> {
-    self.call_async::<R>(value).await
+  #[inline]
+  pub fn call_with_sync(&self, value: T) -> impl Future<Output = Result<R>> {
+    self.inner.call_with_sync(value)
   }
 }
 
@@ -283,21 +317,13 @@ impl<T: 'static + JsValuesTupleIntoVec, R: 'static + FromNapiValue>
   /// Call the JS function.
   /// If `Promise<T>` is returned, it will be awaited and its value `T` will be returned.
   /// Otherwise, an [napi::Error] is returned.
-  pub async fn call_with_promise(&self, value: T) -> Result<R> {
-    match self.call_async::<Promise<R>>(value).await {
-      Ok(r) => match r.await {
-        Ok(r) => Ok(r),
-        Err(err) => Err(self.resolve_error(err).await),
-      },
-      Err(err) => Err(err),
-    }
+  #[inline]
+  pub fn call_with_promise(&self, value: T) -> impl Future<Output = Result<R>> {
+    self.inner.call_with_promise(value)
   }
 }
 
-impl<T: 'static + JsValuesTupleIntoVec + JsValuesTupleIntoVec, R> ValidateNapiValue
-  for ThreadsafeFunction<T, R>
-{
-}
+impl<T: 'static + JsValuesTupleIntoVec, R> ValidateNapiValue for ThreadsafeFunction<T, R> {}
 
 impl ValidateNapiValue for DynThreadsafeFunction {}
 
@@ -364,8 +390,8 @@ impl<T: 'static + JsValuesTupleIntoVec, R> rspack_allocative::Allocative
 {
   fn visit<'a, 'b: 'a>(&self, visitor: &'a mut rspack_allocative::Visitor<'b>) {
     let mut visitor = visitor.enter_self(self);
-    visitor.visit_field(rspack_allocative::Key::new("inner"), &self.inner);
-    // env is borrowed from Node; PhantomData owns no T/R values.
+    visitor.visit_field(rspack_allocative::Key::new("inner"), &self.inner.inner);
+    // PhantomData owns no T/R values.
     visitor.exit();
   }
 }
@@ -373,7 +399,7 @@ impl<T: 'static + JsValuesTupleIntoVec, R> rspack_allocative::Allocative
 impl rspack_allocative::Allocative for DynThreadsafeFunction {
   fn visit<'a, 'b: 'a>(&self, visitor: &'a mut rspack_allocative::Visitor<'b>) {
     let mut visitor = visitor.enter_self(self);
-    visitor.visit_field(rspack_allocative::Key::new("inner"), &self.inner);
+    visitor.visit_field(rspack_allocative::Key::new("inner"), &self.inner.inner);
     visitor.exit();
   }
 }

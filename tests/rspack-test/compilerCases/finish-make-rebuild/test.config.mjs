@@ -180,6 +180,9 @@ for (const hook of ['make', 'finishMake', 'rebuildModule']) {
             throwBuild = true;
             const result = await request(compilation, module);
             expect(result.error.message).toContain('rebuild failed');
+            const builtModules = compilation.builtModules;
+            expect(builtModules.has(module)).toBe(false);
+            expect(builtModules.size).toBe([...builtModules].length);
             // Deliberately swallow the callback error. The incomplete graph must
             // still fail this compilation, and the next build must retry it.
           });

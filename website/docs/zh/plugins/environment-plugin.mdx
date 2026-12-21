@@ -110,7 +110,7 @@ new rspack.EnvironmentPlugin({
 
 `EnvironmentPlugin` 本身不会读取 `.env` 文件。若要从文件中加载变量，可以使用 [`dotenv-webpack`](https://github.com/mrsteele/dotenv-webpack) 等第三方插件：
 
-```text title=".env"
+```text filename=".env"
 PUBLIC_API_ORIGIN=https://api.example.com
 FEATURE_ENABLED=true
 ```

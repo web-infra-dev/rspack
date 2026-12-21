@@ -228,9 +228,8 @@ Incremental does not make separate one-shot `rspack build` invocations increment
 those invocations comes from filesystem Cache. Incremental is conceptually aligned with webpack's
 `cacheUnaffected` behavior, but Rspack exposes it independently from Cache.
 
-Rspack currently has two internal Cache backend implementations, `legacy_cache` and `new_cache`.
-Both implement Cache storage responsibilities and must remain independent from the compiler-owned
-Incremental artifacts.
+The cache backend provides memory and filesystem storage through `CompilerCache`.
+The compiler owns Incremental artifacts independently of those cache entries.
 
 See [Cache and Incremental Compilation](./CACHE_AND_INCREMENTAL.md) for the configuration matrix,
 ownership model, backend boundary, and architectural invariants.

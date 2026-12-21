@@ -11,7 +11,10 @@ The `devtool` option controls the debugging information Rspack generates for out
 - **Type:**
 
 ```ts
-type Devtool = string | false;
+type Devtool =
+  | string
+  | false
+  | { type: 'all' | 'javascript' | 'css'; use: string | false }[];
 ```
 
 - **Default:** `cheap-module-source-map` in development mode and `false` in production mode
@@ -24,7 +27,7 @@ The following examples use `process.env.NODE_ENV` to distinguish development fro
 
 If you only need debugging information during development and do not need source maps in production, use the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';
 
 export default {
@@ -39,7 +42,7 @@ export default {
 
 If neither environment needs source maps, use the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devtool: false,
 };
@@ -51,7 +54,7 @@ This configuration has the lowest build overhead and does not emit `.map` files.
 
 If you want fast source maps during development and complete line and column mappings in production, use the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';
 
 export default {
@@ -66,7 +69,7 @@ export default {
 
 If you need production source maps to reconstruct error stack traces but do not want browsers to discover them automatically from the bundle, use the following configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';
 
 export default {
@@ -80,6 +83,29 @@ export default {
 :::warning
 `hidden-source-map` only removes the reference from the bundle; it does not encrypt or protect the `.map` file. Unless you explicitly intend to publish your source code, do not deploy production `.map` files to a publicly accessible web server or CDN. Upload them to an access-controlled error monitoring service instead.
 :::
+
+## By asset type \{#source-maps-by-asset-type}
+
+Set `devtool` to an array to choose different source map modes for JavaScript and CSS. For example, the following configuration uses `eval-source-map` for JavaScript and generates separate `.map` files for CSS.
+
+```js filename="rspack.config.mjs"
+export default {
+  devtool: [
+    { type: 'javascript', use: 'eval-source-map' },
+    { type: 'css', use: 'source-map' },
+  ],
+};
+```
+
+In each entry, `type` selects the files and `use` sets the source map mode. Set `use` to `false` to disable source maps for the selected files.
+
+- `javascript` matches `.js`, `.mjs`, and `.cjs` files.
+- `css` matches `.css` files.
+- `all` matches both JavaScript and CSS files, but [`eval`](#eval) modes apply only to JavaScript.
+
+If several entries apply to the same file type, Rspack uses the last one. For example, set a default mode with `all`, then add a `css` entry to override it for CSS. If no entry applies, Rspack skips source maps for that file type.
+
+When you embed CSS in JavaScript (for example, with `exportType: 'style'`), you can optionally include a source map in the CSS text by choosing a CSS mode with the `inline` modifier, such as `inline-source-map`.
 
 ## Common values
 
@@ -103,9 +129,11 @@ Without modifiers, `source-map` emits a separate `.map` file with line and colum
 
 ### `eval`
 
-Wraps each module in `eval()`. When combined with `source-map` as `eval-source-map`, each module's source map is written to its `eval()` as a Data URL. This avoids combining source maps at the chunk level and improves rebuild performance. This modifier is normally used only in development.
+The `eval` modifier wraps each JavaScript module in `eval()`. With `eval-source-map`, Rspack embeds each module's source map in its `eval()` call as a Data URL. This avoids combining source maps at the chunk level and improves rebuild performance. This modifier is normally used only in development.
 
 Using `devtool: 'eval'` by itself does not generate a source map. Instead, a `//# sourceURL` comment gives each module a readable name. This identifies the module but cannot map generated code back to the original source.
+
+CSS does not support `eval` or modes that start with `eval-`. If you use `eval-source-map` for JavaScript, you can [configure `devtool` by asset type](#source-maps-by-asset-type) to use `source-map` for CSS.
 
 ### `inline`
 

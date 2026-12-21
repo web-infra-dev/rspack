@@ -1,3 +1,4 @@
+mod concat_string;
 mod merge;
 
 pub mod asset_condition;
@@ -77,6 +78,23 @@ pub fn json_stringify_pretty<T: ?Sized + serde::Serialize + std::fmt::Debug>(v: 
 #[inline]
 pub fn json_stringify_str(s: &str) -> String {
   json_escape_simd::escape(s)
+}
+
+/// Serialize a slice of strings as a JSON array, escaping directly into one buffer.
+pub fn json_stringify_str_array(values: &[impl AsRef<str>]) -> String {
+  let mut buf = Vec::with_capacity(128);
+  buf.push(b'[');
+  if let Some((first, rest)) = values.split_first() {
+    json_escape_simd::escape_into(first, &mut buf);
+    for value in rest {
+      buf.push(b',');
+      json_escape_simd::escape_into(value, &mut buf);
+    }
+  }
+  buf.push(b']');
+  // SAFETY: `escape_into` appends valid UTF-8 JSON strings. The only other
+  // bytes we write are ASCII brackets and commas.
+  unsafe { String::from_utf8_unchecked(buf) }
 }
 
 /// Parse a string as a valid non-negative chunk/module ID suitable for rendering

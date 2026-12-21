@@ -2,16 +2,20 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsPreset, AsVec},
 };
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
-  ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport,
-  RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedName,
-  property_access_with_optional,
+  ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
+  ReferencedExport, RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource,
+  UsedName, property_access_with_optional,
 };
+use rspack_hash::RspackHasher;
 
-use super::ExportsBase;
+use super::{
+  ExportsBase,
+  common_js_dependency_helpers::{is_worker_entry_this, update_worker_entry_this_hash},
+};
 use crate::Atom;
 
 #[cacheable]
@@ -97,7 +101,7 @@ impl Dependency for CommonJsSelfReferenceDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     ConnectionState::Active(false)
@@ -117,6 +121,18 @@ impl AsContextDependency for CommonJsSelfReferenceDependency {}
 impl DependencyCodeGeneration for CommonJsSelfReferenceDependency {
   fn dependency_template(&self) -> Option<DependencyTemplateType> {
     Some(CommonJsSelfReferenceDependencyTemplate::template_type())
+  }
+
+  fn update_hash(
+    &self,
+    hasher: &mut RspackHasher,
+    compilation: &rspack_core::Compilation,
+    runtime: Option<&RuntimeSpec>,
+  ) {
+    if !self.base.is_this() {
+      return;
+    }
+    update_worker_entry_this_hash(&self.id, hasher, compilation, runtime);
   }
 }
 
@@ -150,32 +166,21 @@ impl DependencyTemplate for CommonJsSelfReferenceDependencyTemplate {
       ..
     } = code_generatable_context;
 
-    let used = if !dep.names.is_empty() {
+    let is_worker_entry =
+      dep.base.is_this() && is_worker_entry_this(compilation, module.identifier(), *runtime);
+
+    let used = if is_worker_entry || dep.names.is_empty() {
+      UsedName::Normal(dep.names.as_slice().into())
+    } else {
       let exports_info = compilation
         .exports_info_artifact
         .get_exports_info_data(&module.identifier());
       exports_info
         .get_used_name(&compilation.exports_info_artifact, *runtime, &dep.names)
-        .unwrap_or_else(|| UsedName::Normal(dep.names.clone()))
-    } else {
-      UsedName::Normal(dep.names.clone())
+        .unwrap_or_else(|| UsedName::Normal(dep.names.as_slice().into()))
     };
 
-    let exports_argument = module.get_exports_argument();
-    let module_argument = module.get_module_argument();
-
-    let base = if dep.base.is_exports() {
-      runtime_template.render_exports_argument(exports_argument)
-    } else if dep.base.is_module_exports() {
-      format!(
-        "{}.exports",
-        runtime_template.render_module_argument(module_argument)
-      )
-    } else if dep.base.is_this() {
-      runtime_template.render_this_exports()
-    } else {
-      unreachable!();
-    };
+    let base = dep.base.render(*module, runtime_template, is_worker_entry);
 
     source.replace(
       dep.range.start,

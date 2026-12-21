@@ -17,7 +17,7 @@ pub struct ConstPlugin;
 const RESOURCE_FRAGMENT: &str = "__resourceFragment";
 const RESOURCE_QUERY: &str = "__resourceQuery";
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
   fn expression_logical_operator(
     &self,
@@ -129,9 +129,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
     }
 
     // Compute hoisted declarations from the dead statement without cloning the AST.
-    let include_function_declarations = !parser.is_strict();
-    let declarations =
-      self::if_stmt::get_hoisted_declarations(parser.ast.ast, stmt, include_function_declarations);
+    let declarations = self::if_stmt::get_hoisted_declarations(parser, stmt);
 
     let replacement_body = if declarations.is_empty() {
       "{}".to_string()

@@ -206,24 +206,41 @@ impl ParserAndGenerator for JsonParserAndGenerator {
         let is_js_object = final_json.is_object() || final_json.is_array();
         let final_json_string = final_json.dump();
         let json_str = utils::escape_json(&final_json_string);
-        let json_expr = if self.json_parse && is_js_object && json_str.len() > 20 {
-          Cow::Owned(format!(
-            "/*#__PURE__*/JSON.parse('{}')",
-            json_str.cow_replace('\\', r"\\").cow_replace('\'', r"\'")
-          ))
-        } else {
-          json_str.cow_replace("\"__proto__\":", "[\"__proto__\"]:")
-        };
-        let content = if let Some(scope) = concatenation_scope {
+        let (declaration, name, assignment) = if let Some(scope) = concatenation_scope {
           scope.register_namespace_export(NAMESPACE_OBJECT_EXPORT);
-          format!("var {NAMESPACE_OBJECT_EXPORT} = {json_expr}")
+          ("var ", NAMESPACE_OBJECT_EXPORT, " = ")
         } else {
-          format!(
-            r#"{}.exports = {json_expr}"#,
+          (
+            "",
             generate_context
               .runtime_template
-              .render_module_argument(ModuleArgument::Module)
+              .render_module_argument(ModuleArgument::Module),
+            ".exports = ",
           )
+        };
+        let content = if self.json_parse && is_js_object && json_str.len() > 20 {
+          [
+            declaration,
+            name,
+            assignment,
+            "/*#__PURE__*/JSON.parse('",
+            json_str
+              .cow_replace('\\', r"\\")
+              .cow_replace('\'', r"\'")
+              .as_ref(),
+            "')",
+          ]
+          .concat()
+        } else {
+          [
+            declaration,
+            name,
+            assignment,
+            json_str
+              .cow_replace("\"__proto__\":", "[\"__proto__\"]:")
+              .as_ref(),
+          ]
+          .concat()
         };
         Ok(RawStringSource::from(content).boxed())
       }
@@ -255,13 +272,13 @@ impl Plugin for JsonPlugin {
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     ctx.register_parser_and_generator_builder(
       rspack_core::ModuleType::Json,
-      Box::new(|options| {
-        let p = options
-          .parser_options_computed(ParserOptions::get_json)
+      Box::new(|parser_options, generator_options| {
+        let p = parser_options
+          .and_then(ParserOptions::get_json)
           .expect("should have JsonParserOptions");
 
-        let g = options
-          .generator_options_computed(GeneratorOptions::get_json)
+        let g = generator_options
+          .and_then(GeneratorOptions::get_json)
           .expect("should have JsonGeneratorOptions");
 
         Box::new(JsonParserAndGenerator {

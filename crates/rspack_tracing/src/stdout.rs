@@ -1,182 +1,354 @@
 use std::{
-  io::Write,
   sync::{Arc, Mutex},
+  time::{Duration, Instant},
 };
 
-use tracing_subscriber::fmt::{MakeWriter, format::FmtSpan};
+use rustc_hash::FxHashMap as HashMap;
+use serde_json::{Map, Value, json};
 
 use crate::{
-  TraceEvent,
-  tracer::{Layered, Tracer},
+  Event, Field, Fields, Level, Metadata, SpanId, Subscriber, TraceEvent, Tracer, Visit, time,
+  tracer::SharedWriter,
 };
 
-// A custom MakeWriter that wraps a shared Arc<Mutex<>> writer
-#[derive(Clone)]
-struct SharedWriterMaker {
-  writer: Arc<Mutex<dyn Write + Send>>,
-}
-
-// Wrapper to implement Write trait for the MakeWriter
-struct SharedWriter {
-  writer: Arc<Mutex<dyn Write + Send>>,
-}
-
-impl Write for SharedWriter {
-  fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-    self
-      .writer
-      .lock()
-      .expect("Failed to lock writer")
-      .write(buf)
-  }
-
-  fn flush(&mut self) -> std::io::Result<()> {
-    self.writer.lock().expect("Failed to lock writer").flush()
-  }
-}
-
-impl<'a> MakeWriter<'a> for SharedWriterMaker {
-  type Writer = SharedWriter;
-
-  fn make_writer(&'a self) -> Self::Writer {
-    SharedWriter {
-      writer: self.writer.clone(),
-    }
-  }
-}
-
-/// Converts a microsecond timestamp to ISO 8601 format with microsecond precision
-/// Example: 1704708707916028 -> "2026-01-08T11:31:47.916028Z"
-fn format_timestamp_iso8601(micros: u64) -> String {
-  use chrono::{DateTime, Utc};
-
-  let secs = (micros / 1_000_000) as i64;
-  let subsec_micros = (micros % 1_000_000) as u32;
-  let nanos = subsec_micros * 1000;
-
-  DateTime::<Utc>::from_timestamp(secs, nanos).map_or_else(
-    || "Invalid timestamp".to_string(),
-    |dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
-  )
-}
-
+/// Writes JSON Lines logs.
 #[derive(Default)]
 pub struct StdoutTracer {
   begin_ts: u64,
-  writer: Option<Arc<Mutex<dyn Write + Send>>>,
+  writer: Option<SharedWriter>,
 }
 
 impl Tracer for StdoutTracer {
-  fn setup(&mut self, output: &str) -> Option<Layered> {
-    use tracing_subscriber::{fmt, prelude::*};
+  fn setup(&mut self, output: &str) -> Option<Box<dyn Subscriber>> {
+    self.begin_ts = time::now_micros();
 
-    // Record the start time in microseconds since UNIX epoch
-    self.begin_ts = std::time::SystemTime::now()
-      .duration_since(std::time::UNIX_EPOCH)
-      .expect("System time before UNIX epoch")
-      .as_micros() as u64;
-
-    // Create the shared writer wrapped in Arc<Mutex<>>
-    let writer: Arc<Mutex<Box<dyn Write + Send>>> = match output {
-      "stdout" => Arc::new(Mutex::new(Box::new(std::io::stdout()))),
-      "stderr" => Arc::new(Mutex::new(Box::new(std::io::stderr()))),
+    let writer: SharedWriter = match output {
+      "stdout" => Arc::new(Mutex::new(std::io::stdout())),
+      "stderr" => Arc::new(Mutex::new(std::io::stderr())),
       path => {
         let file = std::fs::File::create(path)
           .unwrap_or_else(|e| panic!("Failed to create trace file: {path} due to {e}"));
-        Arc::new(Mutex::new(Box::new(file)))
+        Arc::new(Mutex::new(file))
       }
     };
 
-    // Store the shared writer for sync_trace
-    self.writer = Some(writer.clone());
-
-    // Create a custom MakeWriter that uses the same shared writer
-    let make_writer = SharedWriterMaker { writer };
-
-    Some(
-      fmt::layer()
-        .json() // Use JSON format for structured logging for easier parsing and debugging
-        .with_file(false)
-        // To keep track of the closing point of spans
-        .with_span_events(FmtSpan::CLOSE)
-        .with_writer(make_writer)
-        .boxed(),
-    )
+    self.writer = Some(Arc::clone(&writer));
+    Some(Box::new(StdoutSubscriber {
+      writer,
+      spans: Mutex::new(HashMap::default()),
+    }))
   }
 
   fn sync_trace(&mut self, events: Vec<TraceEvent>) {
-    if let Some(writer) = &self.writer {
-      use rustc_hash::FxHashMap as HashMap;
+    let Some(writer) = &self.writer else {
+      return;
+    };
 
-      // Track begin events by uuid to match with end events
-      let mut pending_events: HashMap<u32, TraceEvent> = HashMap::default();
+    let mut pending: HashMap<u32, TraceEvent> = HashMap::default();
+    for event in events {
+      match event.ph.as_str() {
+        "b" => {
+          pending.insert(event.uuid, event);
+        }
+        "e" => {
+          let Some(begin) = pending.remove(&event.uuid) else {
+            continue;
+          };
+          let duration_ns = event.ts.saturating_sub(begin.ts);
 
-      for event in events {
-        match event.ph.as_str() {
-          "b" => {
-            // Store begin event
-            pending_events.insert(event.uuid, event);
-          }
-          "e" => {
-            // Find matching begin event and calculate duration
-            if let Some(begin_event) = pending_events.remove(&event.uuid) {
-              let duration_ns = event.ts.saturating_sub(begin_event.ts);
-              let duration_ms = duration_ns as f64 / 1_000_000.0;
-
-              // Build fields object
-              let mut fields = serde_json::Map::new();
-              fields.insert("message".to_string(), serde_json::json!("close"));
-              fields.insert(
-                "time.busy".to_string(),
-                serde_json::json!(format!("{:.2}ms", duration_ms)),
-              );
-
-              // Add any args from the event
-              if let Some(args) = begin_event.args {
-                for (key, value) in args {
-                  fields.insert(key, serde_json::json!(value));
-                }
-              }
-
-              // Build span object if we have track_name
-              let span_obj = begin_event.track_name.map(|track_name| {
-                serde_json::json!({
-                  "name": track_name,
-                })
-              });
-
-              // Convert relative nanosecond timestamp to an absolute microsecond timestamp
-              let absolute_ts_micros = self.begin_ts + begin_event.ts / 1_000;
-              let timestamp_iso = format_timestamp_iso8601(absolute_ts_micros);
-
-              // Build JSON in Rust trace format
-              let json_value = serde_json::json!({
-                "timestamp": timestamp_iso,
-                "level": "DEBUG",
-                "fields": fields,
-                "target": "javascript",
-                "span": span_obj,
-              });
-
-              if let Ok(json_str) = simd_json::to_string(&json_value) {
-                // Lock the mutex to access the writer
-                let _ = writeln!(writer.lock().expect("Failed to lock writer"), "{json_str}");
-              }
+          let mut fields = Map::new();
+          fields.insert("message".into(), json!("close"));
+          fields.insert(
+            "time.busy".into(),
+            json!(format!("{:.2}ms", duration_ns as f64 / 1_000_000.0)),
+          );
+          if let Some(args) = begin.args {
+            for (key, value) in args {
+              fields.insert(key, json!(value));
             }
           }
-          _ => {}
-        }
-      }
 
-      // Flush to ensure events are written immediately
-      let _ = writer.lock().expect("Failed to lock writer").flush();
+          let mut event = Map::new();
+          event.insert(
+            "timestamp".into(),
+            json!(time::format_timestamp_micros(
+              self.begin_ts + begin.ts / 1_000
+            )),
+          );
+          event.insert("level".into(), json!("DEBUG"));
+          event.insert("fields".into(), Value::Object(fields));
+          event.insert("target".into(), json!("javascript"));
+          if let Some(track_name) = begin.track_name {
+            event.insert("span".into(), json!({ "name": track_name }));
+          }
+          write_json_line(writer, &Value::Object(event));
+        }
+        _ => {}
+      }
     }
+
+    let _ = writer.lock().expect("Failed to lock writer").flush();
   }
 
   fn teardown(&mut self) {
-    // Flush any remaining data
     if let Some(writer) = &self.writer {
       let _ = writer.lock().expect("Failed to lock writer").flush();
     }
   }
+}
+
+struct StdoutSubscriber {
+  writer: SharedWriter,
+  spans: Mutex<HashMap<SpanId, SpanState>>,
+}
+
+struct SpanState {
+  name: &'static str,
+  target: &'static str,
+  level: Level,
+  fields: Vec<(&'static str, StoredValue)>,
+  parent: Option<SpanId>,
+  busy_ns: u64,
+  idle_ns: u64,
+  last: Instant,
+  entered: bool,
+}
+
+#[derive(Clone, Debug)]
+enum StoredValue {
+  Str(String),
+  I64(i64),
+  U64(u64),
+  F64(f64),
+  Bool(bool),
+}
+
+impl StoredValue {
+  fn to_json(&self) -> Value {
+    match self {
+      Self::Str(value) => Value::String(value.clone()),
+      Self::I64(value) => json!(value),
+      Self::U64(value) => json!(value),
+      Self::F64(value) => {
+        if value.is_finite() {
+          json!(value)
+        } else {
+          Value::String(value.to_string())
+        }
+      }
+      Self::Bool(value) => json!(value),
+    }
+  }
+}
+
+#[derive(Default)]
+struct FieldsVisitor(Vec<(&'static str, StoredValue)>);
+
+impl FieldsVisitor {
+  fn to_json(&self) -> Map<String, Value> {
+    self
+      .0
+      .iter()
+      .map(|(field, value)| ((*field).to_string(), value.to_json()))
+      .collect()
+  }
+}
+
+impl Visit for FieldsVisitor {
+  fn record_str(&mut self, field: &Field, value: &str) {
+    self
+      .0
+      .push((field.name(), StoredValue::Str(value.to_owned())));
+  }
+
+  fn record_i64(&mut self, field: &Field, value: i64) {
+    self.0.push((field.name(), StoredValue::I64(value)));
+  }
+
+  fn record_u64(&mut self, field: &Field, value: u64) {
+    self.0.push((field.name(), StoredValue::U64(value)));
+  }
+
+  fn record_f64(&mut self, field: &Field, value: f64) {
+    self.0.push((field.name(), StoredValue::F64(value)));
+  }
+
+  fn record_bool(&mut self, field: &Field, value: bool) {
+    self.0.push((field.name(), StoredValue::Bool(value)));
+  }
+
+  fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+    self
+      .0
+      .push((field.name(), StoredValue::Str(format!("{value:?}"))));
+  }
+}
+
+impl Subscriber for StdoutSubscriber {
+  fn event(&self, event: &mut Event<'_, '_>, parent: Option<SpanId>) {
+    let metadata = event.metadata();
+    let mut visitor = FieldsVisitor::default();
+    event.record(&mut visitor);
+
+    let mut event = Map::new();
+    event.insert(
+      "timestamp".into(),
+      json!(time::format_timestamp_micros(time::now_micros())),
+    );
+    event.insert("level".into(), json!(metadata.level().as_str()));
+    event.insert("fields".into(), Value::Object(visitor.to_json()));
+    event.insert("target".into(), json!(metadata.target()));
+
+    {
+      let spans = self.spans.lock().expect("Failed to lock spans");
+      if let Some(parent) = parent
+        && let Some(state) = spans.get(&parent)
+      {
+        event.insert("span".into(), span_json(state));
+        event.insert(
+          "spans".into(),
+          Value::Array(
+            ancestor_chain(&spans, Some(parent))
+              .into_iter()
+              .map(span_json)
+              .collect(),
+          ),
+        );
+      }
+    }
+
+    write_json_line(&self.writer, &Value::Object(event));
+  }
+
+  fn new_span(
+    &self,
+    id: SpanId,
+    metadata: &Metadata<'static>,
+    fields: &mut Fields<'_>,
+    parent: Option<SpanId>,
+  ) {
+    let mut visitor = FieldsVisitor::default();
+    fields(&mut visitor);
+    let state = SpanState {
+      name: metadata.name(),
+      target: metadata.target(),
+      level: metadata.level(),
+      fields: visitor.0,
+      parent,
+      busy_ns: 0,
+      idle_ns: 0,
+      last: Instant::now(),
+      entered: false,
+    };
+    self
+      .spans
+      .lock()
+      .expect("Failed to lock spans")
+      .insert(id, state);
+  }
+
+  fn enter(&self, id: SpanId) {
+    let mut spans = self.spans.lock().expect("Failed to lock spans");
+    if let Some(state) = spans.get_mut(&id)
+      && !state.entered
+    {
+      let now = Instant::now();
+      state.idle_ns += now.duration_since(state.last).as_nanos() as u64;
+      state.last = now;
+      state.entered = true;
+    }
+  }
+
+  fn exit(&self, id: SpanId) {
+    let mut spans = self.spans.lock().expect("Failed to lock spans");
+    if let Some(state) = spans.get_mut(&id)
+      && state.entered
+    {
+      let now = Instant::now();
+      state.busy_ns += now.duration_since(state.last).as_nanos() as u64;
+      state.last = now;
+      state.entered = false;
+    }
+  }
+
+  fn close(&self, id: SpanId) {
+    let Some(mut state) = self.spans.lock().expect("Failed to lock spans").remove(&id) else {
+      return;
+    };
+
+    let now = Instant::now();
+    if state.entered {
+      state.busy_ns += now.duration_since(state.last).as_nanos() as u64;
+    } else {
+      state.idle_ns += now.duration_since(state.last).as_nanos() as u64;
+    }
+
+    let mut fields = Map::new();
+    fields.insert("message".into(), json!("close"));
+    fields.insert(
+      "time.busy".into(),
+      json!(format!("{:?}", Duration::from_nanos(state.busy_ns))),
+    );
+    fields.insert(
+      "time.idle".into(),
+      json!(format!("{:?}", Duration::from_nanos(state.idle_ns))),
+    );
+    for (key, value) in &state.fields {
+      fields.insert((*key).to_string(), value.to_json());
+    }
+
+    let mut event = Map::new();
+    event.insert(
+      "timestamp".into(),
+      json!(time::format_timestamp_micros(time::now_micros())),
+    );
+    event.insert("level".into(), json!(state.level.as_str()));
+    event.insert("fields".into(), Value::Object(fields));
+    event.insert("target".into(), json!(state.target));
+    event.insert("span".into(), span_json(&state));
+
+    {
+      let spans = self.spans.lock().expect("Failed to lock spans");
+      event.insert(
+        "spans".into(),
+        Value::Array(
+          ancestor_chain(&spans, state.parent)
+            .into_iter()
+            .map(span_json)
+            .collect(),
+        ),
+      );
+    }
+
+    write_json_line(&self.writer, &Value::Object(event));
+  }
+}
+
+fn write_json_line(writer: &SharedWriter, value: &Value) {
+  let mut writer = writer.lock().expect("Failed to lock writer");
+  let _ = serde_json::to_writer(&mut *writer, value);
+  let _ = writer.write_all(b"\n");
+}
+
+fn span_json(state: &SpanState) -> Value {
+  let mut span = Map::new();
+  span.insert("name".into(), json!(state.name));
+  for (key, value) in &state.fields {
+    span.insert((*key).to_string(), value.to_json());
+  }
+  Value::Object(span)
+}
+
+fn ancestor_chain(spans: &HashMap<SpanId, SpanState>, parent: Option<SpanId>) -> Vec<&SpanState> {
+  let mut chain = Vec::new();
+  let mut current = parent;
+  while let Some(id) = current {
+    let Some(state) = spans.get(&id) else {
+      break;
+    };
+    chain.push(state);
+    current = state.parent.clone();
+  }
+  chain.reverse();
+  chain
 }

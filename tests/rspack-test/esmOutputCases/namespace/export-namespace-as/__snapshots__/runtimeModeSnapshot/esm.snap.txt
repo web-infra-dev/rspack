@@ -4,6 +4,7 @@ import { rspackRequire, definePropertyGetters, makeNamespaceObject } from "./run
 var dep_namespaceObject = {};
 makeNamespaceObject(dep_namespaceObject);
 definePropertyGetters(dep_namespaceObject, { 
+  ["__proto__"]: () => (__proto__),
   bar: () => (bar),
   foo: () => (foo) });
 
@@ -11,6 +12,7 @@ definePropertyGetters(dep_namespaceObject, {
 // ./dep.js
 const foo = "foo1";
 const bar = "bar1";
+const __proto__ = 42;
 
 // ./index.js
 
@@ -18,6 +20,8 @@ const bar = "bar1";
 it("should export a local namespace with direct export-star-as syntax", async () => {
   const mod = await import(/* webpackIgnore: true */ "./main.mjs");
 
+  expect(Object.hasOwn(mod.dep, "__proto__")).toBe(true);
+  expect(mod.dep.__proto__).toBe(42);
   expect(mod.dep.foo).toBe("foo1");
   expect(mod.dep.bar).toBe("bar1");
 });
@@ -49,10 +53,7 @@ var hasOwnProperty = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj, p
 // rspack/runtime/make_namespace_object
 // define __esModule on exports
 var makeNamespaceObject = (exports) => {
-	if(typeof Symbol !== 'undefined' && Symbol.toStringTag) {
-		Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
-	}
-	Object.defineProperty(exports, '__esModule', { value: true });
+	Object.defineProperties(exports, { [Symbol.toStringTag]: { value: 'Module' }, __esModule: { value: true } });
 };;
 export { makeNamespaceObject };
 

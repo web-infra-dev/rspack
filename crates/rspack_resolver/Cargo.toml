@@ -12,9 +12,6 @@ readme               = "README.md"
 repository.workspace = true
 version.workspace    = true
 
-[lib]
-doctest = false
-
 [lints]
 workspace = true
 
@@ -33,6 +30,7 @@ cow-utils           = { workspace = true }
 dunce               = { workspace = true }                           # Normalize Windows paths to the most compatible format, avoiding UNC where possible
 indexmap            = { workspace = true, features = ["serde"] }
 json-strip-comments = { workspace = true }
+memchr              = { workspace = true }
 rspack_paths        = { workspace = true, default-features = false } # no cacheable: it pulls swc_core, which breaks wasm32-unknown-unknown
 rustc-hash          = { workspace = true, features = ["std"] }
 thiserror           = { workspace = true }
@@ -52,10 +50,9 @@ tokio = { workspace = true, features = ["sync", "rt-multi-thread", "macros"] }
 tokio = { workspace = true, features = ["sync", "macros"] }
 
 [dev-dependencies]
-normalize-path = { workspace = true }
-regex          = { workspace = true }
-tempfile       = { workspace = true }
-vfs            = { workspace = true } # for testing with in memory file system
+regex    = { workspace = true }
+tempfile = { workspace = true }
+vfs      = { workspace = true } # for testing with in memory file system
 
 [features]
 allocative = ["dep:rspack-allocative", "rspack-allocative/pnp"]

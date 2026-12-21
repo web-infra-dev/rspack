@@ -9,7 +9,9 @@ type ModuleGraphConnectionConstructor = typeof BindingModuleGraphConnection & {
   readonly CIRCULAR_CONNECTION: typeof CIRCULAR_CONNECTION_SYMBOL;
 };
 
-export interface ModuleGraphConnection extends BindingModuleGraphConnection {}
+export interface ModuleGraphConnection extends BindingModuleGraphConnection {
+  getActiveState(runtime: string | string[] | undefined): ConnectionState;
+}
 
 export const ModuleGraphConnection =
   BindingModuleGraphConnection as ModuleGraphConnectionConstructor;

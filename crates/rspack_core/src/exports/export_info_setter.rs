@@ -3,7 +3,7 @@ use std::collections::hash_map::Entry;
 use rspack_intern::Atom;
 
 use super::{ExportInfoData, ExportInfoTargetValue, UsageState};
-use crate::{CanInlineUse, DependencyId, Nullable, RuntimeSpec};
+use crate::{CanInlineUse, DependencyId, RuntimeSpec};
 
 impl ExportInfoData {
   pub fn reset_provide_info(&mut self) {
@@ -13,6 +13,7 @@ impl ExportInfoData {
     self.set_exports_info(None);
     self.set_exports_info_owned(false);
     self.set_default_points_to_self(false);
+    self.set_this_free(false);
     self.set_target_is_set(false);
     self.reset_target();
     self.set_terminal_binding(false);
@@ -30,21 +31,16 @@ impl ExportInfoData {
     &mut self,
     key: Option<DependencyId>,
     dependency: Option<DependencyId>,
-    export_name: Option<&Nullable<Vec<Atom>>>,
+    export_name: Option<&[Atom]>,
     priority: Option<u8>,
   ) -> bool {
-    let export_name = match export_name {
-      Some(Nullable::Null) => None,
-      Some(Nullable::Value(vec)) => Some(vec),
-      None => None,
-    };
     let normalized_priority = priority.unwrap_or(0);
     if !self.target_is_set() {
       self.target_mut().insert(
         key,
         ExportInfoTargetValue {
           dependency,
-          export: export_name.cloned(),
+          export: export_name.map(<[Atom]>::to_vec),
           priority: normalized_priority,
         },
       );
@@ -60,7 +56,7 @@ impl ExportInfoData {
         key,
         ExportInfoTargetValue {
           dependency,
-          export: export_name.cloned(),
+          export: export_name.map(<[Atom]>::to_vec),
           priority: normalized_priority,
         },
       );
@@ -68,9 +64,9 @@ impl ExportInfoData {
     };
     if old_target.dependency != dependency
       || old_target.priority != normalized_priority
-      || old_target.export.as_ref() != export_name
+      || old_target.export.as_deref() != export_name
     {
-      old_target.export = export_name.cloned();
+      old_target.export = export_name.map(<[Atom]>::to_vec);
       old_target.priority = normalized_priority;
       old_target.dependency = dependency;
       return true;

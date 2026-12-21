@@ -1,7 +1,6 @@
 use std::{
   fmt::{Display, Formatter},
   hash::Hasher,
-  path::Path,
   sync::{LazyLock, Mutex, mpsc},
 };
 
@@ -11,19 +10,19 @@ use rayon::prelude::*;
 use regex::Regex;
 use rspack_core::{
   AssetInfo, CacheValue, ChunkUkey, Compilation, CompilationAsset, CompilationParams,
-  CompilationProcessAssets, CompilerCompilation, Etag, Logger, Plugin,
-  cache::{CachedExtractedComments, CachedMinimizeEntry},
+  CompilationProcessAssets, CompilerCompilation, Etag, Plugin,
+  cache::{CachedExtractedComments, CachedMinimizeEntry, CachedMinimizeSource},
   diagnostics::MinifyError,
-  legacy_cache::persistent::occasion::minimize::MinimizeCacheKey,
   rspack_sources::{
-    BoxSource, ConcatSource, MapOptions, RawStringSource, SourceExt, SourceMapSource,
-    SourceMapSourceOptions,
+    BoxSource, ConcatSource, MapOptions, RawStringSource, ReplaceSource, SourceExt,
+    SourceMapSource, WithoutOriginalOptions,
   },
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_javascript_compiler::JavaScriptCompiler;
+use rspack_paths::Utf8Path as Path;
 use rspack_plugin_javascript::{ExtractedCommentsInfo, JavascriptModulesChunkHash, JsPlugin};
 use rspack_regex::RspackRegex;
 use rspack_util::{
@@ -173,8 +172,21 @@ impl std::hash::Hash for ExtractComments {
 #[derive(Debug)]
 struct NormalizedExtractComments {
   filename: String,
-  condition: RspackRegex,
+  condition: Option<RspackRegex>,
   banner: Option<String>,
+}
+
+impl NormalizedExtractComments {
+  fn matches(&self, text: &str) -> bool {
+    if let Some(condition) = &self.condition {
+      return condition.test(text);
+    }
+
+    text.trim_start_matches('*').starts_with('!')
+      || text.contains("@lic")
+      || text.contains("@preserve")
+      || text.contains("@cc_on")
+  }
 }
 
 #[plugin]
@@ -224,37 +236,34 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   let options = &self.options;
   let minimizer_options = &self.options.minimizer_options;
 
-  let new_cache = compilation
-    .options
-    .experiments
-    .new_cache
-    .minimize
-    .then(|| compilation.get_cache(PLUGIN_NAME));
-  let minimize_persistent_cache = compilation.minimize_persistent_cache.take();
-  let legacy_cache_entries: Mutex<Vec<(MinimizeCacheKey, CachedMinimizeEntry)>> =
-    Mutex::new(Vec::new());
-  let logger = compilation.get_logger(PLUGIN_NAME);
-  let minimize_cache_counter = (new_cache.is_none() && minimize_persistent_cache.is_some())
-    .then(|| logger.cache("minimize persistent cache"));
+  let cache = compilation.get_cache(PLUGIN_NAME);
+  let persistent = cache.is_some() && compilation.cache.has_file_cache();
 
   let (tx, rx) = mpsc::channel::<Vec<Diagnostic>>();
   // collect all extracted comments info
   let all_extracted_comments = Mutex::new(FxHashMap::default());
-  let extract_comments_condition = options.extract_comments.as_ref().map(|extract_comment| {
-    RspackRegex::with_flags(
-      extract_comment.condition.as_ref(),
-      extract_comment.condition_flags.as_ref(),
-    )
-    .unwrap_or_else(|_| {
-      panic!(
-        "`/{}/{}` is invalid extractComments condition",
-        extract_comment.condition, extract_comment.condition_flags
-      )
+  let condition = options
+    .extract_comments
+    .as_ref()
+    .filter(|extract| {
+      // Only specialize the exact flagless pattern from SwcJsMinimizerPlugin.ts.
+      !extract.condition_flags.is_empty() || extract.condition != r"@preserve|@lic|@cc_on|^\**!"
     })
-  });
+    .map(|extract_comment| {
+      RspackRegex::with_flags(
+        extract_comment.condition.as_ref(),
+        extract_comment.condition_flags.as_ref(),
+      )
+      .unwrap_or_else(|_| {
+        panic!(
+          "`/{}/{}` is invalid extractComments condition",
+          extract_comment.condition, extract_comment.condition_flags
+        )
+      })
+    });
   let enter_span = tracing::Span::current();
 
-  compilation
+  let mut assets = compilation
     .assets_mut()
     .par_iter_mut()
     .filter(|(filename, original)| {
@@ -263,45 +272,38 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       !(!is_matched || original.get_info().minimized.unwrap_or(false))
     })
+    .map(|(filename, original)| {
+      let size = original.get_source().map_or(0, |source| source.size());
+      (size, filename, original)
+    })
+    .collect::<Vec<_>>();
+  assets.par_sort_unstable_by(|(a_size, a_name, _), (b_size, b_name, _)| {
+    b_size.cmp(a_size).then_with(|| a_name.cmp(b_name))
+  });
+
+  assets
+    .into_iter()
+    .map(|(_, asset_filename, original)| (asset_filename, original))
+    .par_bridge()
     .try_for_each_with(tx,|tx, (asset_filename, original)| -> Result<()>  {
       let _guard = enter_span.enter();
       let filename = asset_filename.split('?').next().expect("Should have filename");
       if let Some(original_source) = original.get_source() {
         let is_module = get_is_module(minimizer_options, original, filename);
 
-        let new_cache_entry = if let Some(cache) = &new_cache {
+        let cache_item = cache.as_ref().map(|cache| {
           let etag = Etag::from(format!(
             "{:016x}",
             minimize_cache_hash(original_source, self.options_hash, filename, is_module)
           ));
-          let value = cache.get::<CachedMinimizeEntry>(asset_filename, Some(etag.clone()));
-          Some((cache, etag, value))
-        } else {
-          None
-        };
-
-        let mut cache_key = None;
-        let cached = if let Some((_, _, cached)) = &new_cache_entry {
-          cached.as_deref()
-        } else if let Some(cache) = &minimize_persistent_cache {
-          let key = MinimizeCacheKey::new(minimize_cache_hash(
-            original_source,
-            self.options_hash,
-            filename,
-            is_module,
-          ));
-          cache_key = Some(key);
-          cache.get(key)
-        } else {
-          None
-        };
-        if let Some(cached) = cached {
-          if let Some(cache) = &new_cache {
-            cache.record_reuse();
-          } else if let Some(counter) = &minimize_cache_counter {
-            counter.hit();
-          }
-          original.set_source(Some(cached.source.clone()));
+          (cache, cache.get_item_cache(asset_filename, Some(etag)))
+        });
+        if let Some((cache, item)) = &cache_item
+          && let Some(cached) = item.get::<CachedMinimizeEntry>()
+          && let Some((source, banner)) = cached.source.restore(original_source.as_ref(), filename)
+        {
+          cache.record_reuse();
+          original.set_source(Some(with_banner(source, banner)));
           original.get_info_mut().minimized.replace(true);
           if let Some(ec) = &cached.extracted_comments {
             all_extracted_comments
@@ -316,9 +318,6 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
               );
           }
           return Ok(());
-        }
-        if cache_key.is_some() && let Some(counter) = &minimize_cache_counter {
-          counter.miss();
         }
         let input = original_source.source().into_string_lossy().into_owned();
         let input_source_map = original_source.map(&MapOptions::default());
@@ -339,7 +338,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           let banner = match &extract_comments.banner {
             OptionWrapper::Default => {
               let dir = Path::new(filename).parent().expect("should has parent");
-              let raw = Path::new(&comments_filename).strip_prefix(dir).expect("should has common prefix").to_string_lossy();
+              let raw = Path::new(&comments_filename).strip_prefix(dir).expect("should has common prefix").as_str();
               let relative = raw.cow_replace('\\', "/");
               Some(format!("/*! LICENSE: {relative} */"))
             },
@@ -348,12 +347,11 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           };
           NormalizedExtractComments {
             filename: comments_filename,
-            condition: extract_comments_condition.as_ref().expect("must exist").clone(),
+            condition: condition.clone(),
             banner
           }
         });
 
-        let javascript_compiler = JavaScriptCompiler::new();
         let comments_op = |comments: &SingleThreadedComments| {
           if let Some(ref extract_comments) = extract_comments_option {
             let mut extracted_comments = FxHashSet::default();
@@ -363,7 +361,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
             leading_trivial.iter().for_each(|(_, comments)| {
               comments.iter().for_each(|c| {
-                if extract_comments.condition.test(&c.text) {
+                if extract_comments.matches(&c.text) {
                   let comment = match c.kind {
                     CommentKind::Line => {
                       format!("//{}", c.text)
@@ -378,7 +376,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             });
             trailing_trivial.iter().for_each(|(_, comments)| {
               comments.iter().for_each(|c| {
-                if extract_comments.condition.test(&c.text) {
+                if extract_comments.matches(&c.text) {
                   let comment = match c.kind {
                     CommentKind::Line => {
                       format!("//{}", c.text)
@@ -410,10 +408,11 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           }
         };
 
-        let mut output = match javascript_compiler.minify(
+        let output = match JavaScriptCompiler::new().minify(
           swc_core::common::FileName::Custom(filename.to_string()),
           input,
           js_minify_options,
+          input_source_map,
           Some(comments_op),
         ) {
             Ok(r) => r,
@@ -437,72 +436,27 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             None
           };
 
-        let source = match banner {
-            Some(banner) => {
-              // There are two cases with banner:
-              // 1. There's no shebang, we just prepend the banner to the code.
-              // 2. There's a shebang, we prepend the shebang, then the banner, then the code.
-
-              let mut shebang = None;
-              if output.code.starts_with("#!") {
-                if let Some(line_pos) = output.code.find('\n') {
-                  shebang = Some(output.code[0..line_pos + 1].to_string());
-                  output.code = output.code[line_pos + 1..].to_string();
-                } else {
-                  // Handle shebang without newline - treat entire content as shebang
-                  shebang = Some(output.code.clone());
-                  output.code = String::new();
-                }
-              }
-
-              let source = if let Some(source_map) = output.map {
-                SourceMapSource::new(SourceMapSourceOptions {
-                  value: output.code,
-                  name: filename,
-                  source_map,
-                  original_source: None,
-                  inner_source_map: input_source_map,
-                  remove_original_source: true,
-                })
-                .boxed()
-              } else {
-                RawStringSource::from(output.code).boxed()
-              };
-
-              if let Some(shebang) = shebang {
-                ConcatSource::new([
-                  RawStringSource::from(shebang).boxed(),
-                  RawStringSource::from(banner).boxed(),
-                  RawStringSource::from_static("\n").boxed(),
-                  source
-                ]).boxed()
-              } else {
-                ConcatSource::new([
-                  RawStringSource::from(banner).boxed(),
-                  RawStringSource::from_static("\n").boxed(),
-                  source
-                ]).boxed()
-              }
-            },
-            None => {
-              // If there's no banner, we don't need to handle `output.code` at all.
-              if let Some(source_map) = output.map {
-                SourceMapSource::new(SourceMapSourceOptions {
-                  value: output.code,
-                  name: filename,
-                  source_map,
-                  original_source: None,
-                  inner_source_map: input_source_map,
-                  remove_original_source: true,
-                })
-                .boxed()
-              } else {
-                RawStringSource::from(output.code).boxed()
-              }
-            },
+        let mut indexed = None;
+        let source = if let Some(source_map) = output.map {
+          let source = SourceMapSource::new(WithoutOriginalOptions {
+            value: output.code,
+            name: filename,
+            source_map,
+          });
+          if persistent {
+            indexed = CachedMinimizeSource::indexed(
+              original_source.as_ref(),
+              &source,
+              banner.as_deref(),
+            );
+          }
+          source.boxed()
+        } else {
+          RawStringSource::from(output.code).boxed()
         };
+        let source = with_banner(source, banner.as_deref());
 
-        if new_cache_entry.is_some() || cache_key.is_some() {
+        if let Some((_, item)) = cache_item {
           let extracted_comments_for_cache = all_extracted_comments
             .lock()
             .expect("all_extract_comments lock failed")
@@ -512,17 +466,10 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
               comments_file_name: ec.comments_file_name.clone(),
             });
           let entry = CachedMinimizeEntry {
-            source: source.clone(),
+            source: indexed.unwrap_or_else(|| CachedMinimizeSource::Source(source.clone())),
             extracted_comments: extracted_comments_for_cache,
           };
-          if let Some((cache, etag, _)) = &new_cache_entry {
-            cache.store(asset_filename, Some(etag.clone()), CacheValue::new(entry));
-          } else if let Some(cache_key) = cache_key {
-            legacy_cache_entries
-              .lock()
-              .expect("legacy_cache_entries lock failed")
-              .push((cache_key, entry));
-          }
+          item.store(CacheValue::new(entry));
         }
 
         original.set_source(Some(source));
@@ -531,20 +478,6 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       Ok(())
   })?;
-
-  if let Some(mut cache) = minimize_persistent_cache {
-    for (key, entry) in legacy_cache_entries
-      .into_inner()
-      .expect("legacy_cache_entries lock failed")
-    {
-      cache.insert(key, entry);
-    }
-    compilation.minimize_persistent_cache = Some(cache);
-  }
-
-  if let Some(counter) = minimize_cache_counter {
-    logger.cache_end(counter);
-  }
 
   compilation.extend_diagnostics(rx.into_iter().flatten().collect::<Vec<_>>());
 
@@ -568,6 +501,29 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     });
 
   Ok(())
+}
+
+fn with_banner(source: BoxSource, banner: Option<&str>) -> BoxSource {
+  let Some(banner) = banner else {
+    return source;
+  };
+  let code = source.source().into_string_lossy();
+  let (mut prefix, body) = if code.starts_with("#!") {
+    // Move the shebang above the banner without changing the mapped body.
+    let end = code.find('\n').unwrap_or(code.len());
+    let mut prefix = String::with_capacity(end + banner.len() + 2);
+    prefix.push_str(&code[..end]);
+    prefix.push('\n');
+    let offset = (end + 1).min(code.len());
+    let mut body = ReplaceSource::new(source);
+    body.replace_static(0, offset as u32, "", None);
+    (prefix, body.boxed())
+  } else {
+    (String::with_capacity(banner.len() + 1), source)
+  };
+  prefix.push_str(banner);
+  prefix.push('\n');
+  ConcatSource::new([RawStringSource::from(prefix).boxed(), body]).boxed()
 }
 
 fn minimize_cache_hash(

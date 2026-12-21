@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use rspack_core::{
-  ModuleFactory, ModuleFactoryCreateData, ModuleFactoryResult, NormalModuleFactory,
+  ExternalModule, ModuleFactory, ModuleFactoryCreateData, ModuleFactoryResult, NormalModuleFactory,
 };
 use rspack_error::Result;
 
@@ -27,7 +27,7 @@ impl ModuleFactory for LazyCompilationDependencyFactory {
       .as_any()
       .is::<ReservedExternalDependency>()
     {
-      let plugin_driver = data.build_context.plugin_driver.clone();
+      let plugin_driver = data.plugin_driver().clone();
       if let Some(false) = plugin_driver
         .normal_module_factory_hooks
         .before_resolve
@@ -41,14 +41,13 @@ impl ModuleFactory for LazyCompilationDependencyFactory {
         .factorize
         .call(data)
         .await?;
-      let Some(mut module) = module.filter(|module| module.as_external_module().is_some()) else {
+      let Some(mut module) = module.filter(|module| module.is::<ExternalModule>()) else {
         return Ok(ModuleFactoryResult::default());
       };
       plugin_driver
         .normal_module_factory_hooks
         .after_factorize
-        .call(data, &mut module)
-        .await?;
+        .call(data, &mut module)?;
       return Ok(ModuleFactoryResult::new_with_module(module));
     }
     let dep: &LazyCompilationDependency = data.dependencies[0]

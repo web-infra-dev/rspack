@@ -16,7 +16,7 @@ __webpack_require__.d(__webpack_exports__, {
 /* import */ var _app__rspack_import_0 = __webpack_require__("./app.js");
 
 
-(0,_app__rspack_import_0.something)();
+_app__rspack_import_0.something();
 
 
 },

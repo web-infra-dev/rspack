@@ -25,7 +25,13 @@ impl ModuleFactory for ContainerEntryModuleFactory {
           dep.name.clone(),
           dep.request.clone().expect("should have request"),
           dep.version.clone().expect("should have version"),
-          data.build_context.compiler_options.experiments.runtime_mode,
+          dep.share_scope.clone(),
+          dep
+            .share_key
+            .clone()
+            .expect("share container entry should have a share key"),
+          dep.layer.clone(),
+          data.compiler_options().experiments.runtime_mode,
         )
         .boxed(),
       ))
@@ -36,7 +42,7 @@ impl ModuleFactory for ContainerEntryModuleFactory {
           dep.exposes.clone(),
           dep.share_scope.clone(),
           dep.enhanced,
-          data.build_context.compiler_options.experiments.runtime_mode,
+          data.compiler_options().experiments.runtime_mode,
         )
         .boxed(),
       ))

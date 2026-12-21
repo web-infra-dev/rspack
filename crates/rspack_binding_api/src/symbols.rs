@@ -9,12 +9,12 @@ pub(crate) const BUILD_INFO_CONTEXT_DEPENDENCIES_SYMBOL: &str =
 pub(crate) const BUILD_INFO_MISSING_DEPENDENCIES_SYMBOL: &str =
   "rspack.buildInfo.missingDependencies";
 pub(crate) const BUILD_INFO_BUILD_DEPENDENCIES_SYMBOL: &str = "rspack.buildInfo.buildDependencies";
-pub(crate) const COMMIT_CUSTOM_FIELDS_SYMBOL: &str = "rspack.buildInfo.commitCustomFields";
 pub(crate) const RUST_ERROR_SYMBOL: &str = "rspack.error.rust";
 pub(crate) const CIRCULAR_CONNECTION_SYMBOL: &str =
   "rspack.moduleGraphConnection.circularConnection";
 pub(crate) const TRANSITIVE_ONLY_SYMBOL: &str = "rspack.moduleGraphConnection.transitiveOnly";
 pub(crate) const JS_HELPERS_SYMBOL: &str = "rspack.jsHelpers";
+pub(crate) const STATS_COMPILATION_SYMBOL: &str = "rspack.stats.compilation";
 pub(crate) const FILE_SYSTEM_DEPENDENCY_STRING_POOL_SYMBOL: &str =
   "rspack.fileSystemDependencyStringPool";
 pub(crate) const FILE_SYSTEM_DEPENDENCY_ARRAY_SYMBOL: &str = "rspack.fileSystemDependencyArray";

@@ -1,0 +1,5 @@
+@import './base.module.css';
+
+.entry {
+  color: red;
+}

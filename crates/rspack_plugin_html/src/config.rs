@@ -1,11 +1,11 @@
-use std::{fmt, path::PathBuf, str::FromStr};
+use std::{fmt, str::FromStr};
 
 use futures::future::BoxFuture;
 use rspack_core::{Compilation, PublicPath};
 use rspack_error::Result;
+use rspack_paths::{Utf8PathBuf as PathBuf, Utf8PathExt};
 use rspack_util::fx_hash::FxHashMap;
 use serde::Serialize;
-use sugar_path::SugarPath;
 
 #[derive(Serialize, Debug, Clone, Copy, Default)]
 #[serde(rename_all = "snake_case")]
@@ -234,10 +234,9 @@ impl HtmlRspackPluginOptions {
     let mut file_path = PathBuf::from(filename);
 
     if file_path.is_absolute() {
-      let context_path = PathBuf::from(compilation.options.context.to_string());
-      file_path = file_path.relative(context_path);
+      file_path = file_path.relative(compilation.options.context.as_path());
     }
 
-    file_path.to_string_lossy().to_string()
+    file_path.into_string()
   }
 }

@@ -1,14 +1,13 @@
 import { fileURLToPath } from 'node:url';
 import { define } from 'rstack';
 import type { RstestConfig } from 'rstack/test';
+import { createNodeMinifyConfig } from '../../scripts/config/lib.ts';
 import packageJson from './package.json' with { type: 'json' };
 
 define.lib({
-  tools: {
-    rspack: {
-      experiments: {
-        runtimeMode: 'rspack',
-      },
+  exports: {
+    custom: {
+      './package.json': './package.json',
     },
   },
   lib: [
@@ -25,6 +24,7 @@ define.lib({
     },
   ],
   output: {
+    minify: createNodeMinifyConfig(),
     externals: [
       ({ request }, callback) => {
         if (request === 'jiti') {

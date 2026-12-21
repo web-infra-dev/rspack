@@ -1,12 +1,7 @@
-use std::{
-  path::PathBuf,
-  sync::{Arc, LazyLock},
-};
+use std::sync::{Arc, LazyLock};
 
 use atomic_refcell::AtomicRefCell;
-use rspack_collections::{
-  Identifiable, Identifier, IdentifierIndexMap, IdentifierMap, IdentifierSet,
-};
+use rspack_collections::{Identifier, IdentifierIndexMap, IdentifierMap, IdentifierSet};
 use rspack_core::{
   ApplyContext, AssetInfo, AsyncModulesArtifact, BoxModule, BuildModuleGraphArtifact, ChunkUkey,
   Compilation, CompilationAdditionalChunkRuntimeRequirements,
@@ -14,17 +9,19 @@ use rspack_core::{
   CompilationAfterCodeGeneration, CompilationConcatenationScope, CompilationFinishModules,
   CompilationOptimizeChunkModules, CompilationOptimizeChunks, CompilationOptimizeDependencies,
   CompilationParams, CompilationProcessAssets, CompilationRuntimeRequirementInTree,
-  CompilerCompilation, ConcatenatedModuleInfo, ConcatenationScope, DependencyType,
-  ExportsInfoArtifact, ExternalModuleInfo, GetTargetResult, JavascriptParserUrl, Logger,
-  ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleInfo, ModuleType,
-  NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions,
-  Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
-  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target, is_esm_dep_like,
+  CompilerCompilation, ConcatenatedModuleInfo, ConcatenationScope, DependenciesBlock,
+  DependencyType, ExportsInfoArtifact, ExternalModule, ExternalModuleInfo, GetTargetResult,
+  JavascriptParserUrl, Logger, Module, ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier,
+  ModuleInfo, ModuleType, NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser,
+  ParserAndGenerator, ParserOptions, Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate,
+  RuntimeGlobals, RuntimeModule, SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target,
+  is_esm_dep_like,
   rspack_sources::{ReplaceSource, Source},
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_intern::Atom;
+use rspack_paths::{Utf8PathBuf as PathBuf, Utf8PathExt};
 use rspack_plugin_javascript::{
   JavascriptModulesRenderChunkContent, JsPlugin, RenderSource,
   dependency::{
@@ -42,7 +39,6 @@ use rspack_util::{
   fx_hash::{FxHashMap, FxHashSet},
   placeholder::PlaceholderFinder,
 };
-use sugar_path::SugarPath;
 use tokio::sync::RwLock;
 
 use crate::{
@@ -93,6 +89,8 @@ pub struct EsmLibraryPlugin {
 }
 
 impl EsmLibraryPlugin {
+  pub(crate) const DIAGNOSTIC_TITLE: &str = "EsmLibraryPlugin";
+
   pub fn new(preserve_modules: Option<PathBuf>, split_chunks: Option<Vec<CacheGroup>>) -> Self {
     Self::new_inner(
       preserve_modules,
@@ -189,21 +187,13 @@ impl EsmLibraryPlugin {
 
         let relevant_exports = exports_info.get_relevant_exports(None);
         let unknown_exports = relevant_exports
-          .iter()
           .filter(|export_info| {
             export_info.is_reexport()
               && !matches!(
-                get_target(
-                  export_info,
-                  module_graph,
-                  exports_info_artifact,
-                  &|_| true,
-                  &mut Default::default()
-                ),
+                get_target(export_info, module_graph, exports_info_artifact, &|_| true),
                 Some(GetTargetResult::Target(_))
               )
           })
-          .copied()
           .collect::<Vec<_>>();
 
         if !unknown_exports.is_empty() {
@@ -450,7 +440,7 @@ async fn after_code_generation(
 #[plugin_hook(CompilationAdditionalModuleRuntimeRequirements for EsmLibraryPlugin)]
 async fn additional_module_runtime_requirements(
   &self,
-  _compilation: &Compilation,
+  compilation: &Compilation,
   module_identifier: &ModuleIdentifier,
   runtime_requirements: &mut RuntimeGlobals,
 ) -> Result<()> {
@@ -461,7 +451,10 @@ async fn additional_module_runtime_requirements(
 
   runtime_requirements.extend(*info.get_runtime_requirements());
 
-  if info.get_interop_default_access_used() {
+  if info.get_interop_default_access_used()
+    && !matches!(info, ModuleInfo::Concatenated(info)
+      if EsmLibraryPlugin::selected_external(info, compilation.get_module_graph()).is_some())
+  {
     runtime_requirements.insert(RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
   }
 
@@ -580,7 +573,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       }
 
       let mut replace_source = ReplaceSource::new(source.clone());
-      let output_path = compilation.options.output.path.as_std_path();
+      let output_path = &compilation.options.output.path;
       let mut self_path = output_path.join(asset_name);
 
       // only use the path, pop filename
@@ -636,9 +629,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         }
         let chunk_path = output_path.join(js_files.first().expect("have at least one file"));
         let relative = chunk_path.relative(self_path.as_path());
-        let relative = relative
-          .to_slash()
-          .expect("should have correct to_str for chunk path");
+        let relative = relative.to_slash();
 
         // change relative path to unix style
         let import_str = if relative.starts_with("./") || relative.starts_with("../") {
@@ -681,14 +672,17 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
 
   let extracted_tla_shared = extract_tla_shared_modules(compilation);
   if extracted_tla_shared {
-    compilation.push_diagnostic(rspack_error::Diagnostic::warn(
-      "EsmLibraryPlugin".into(),
-      "Top-level await with shared modules caused a circular dependency between async and \
+    compilation.push_diagnostic(
+      rspack_error::Diagnostic::warn(
+        EsmLibraryPlugin::DIAGNOSTIC_TITLE.into(),
+        "Top-level await with shared modules caused a circular dependency between async and \
        parent chunks. The shared modules have been extracted into separate chunks to break \
        the cycle. After bundling, the execution order of top-level await may differ from the \
        original source, which could lead to incorrect runtime behavior."
-        .into(),
-    ));
+          .into(),
+      )
+      .with_title(EsmLibraryPlugin::DIAGNOSTIC_TITLE),
+    );
   }
 
   ensure_entry_exports(compilation);
@@ -719,7 +713,7 @@ async fn optimize_runtime_chunk_hook(&self, compilation: &mut Compilation) -> Re
 }
 
 #[plugin_hook(NormalModuleFactoryParser for EsmLibraryPlugin)]
-async fn parse(
+fn parse(
   &self,
   module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,
@@ -734,13 +728,13 @@ async fn parse(
 }
 
 #[plugin_hook(NormalModuleFactoryAfterFactorize for EsmLibraryPlugin)]
-async fn after_factorize(
+fn after_factorize(
   &self,
   data: &mut ModuleFactoryCreateData,
   module: &mut BoxModule,
 ) -> Result<()> {
   // Check if this is an external module using the existing downcast helper
-  if let Some(external_module) = module.as_external_module_mut()
+  if let Some(external_module) = module.downcast_mut::<ExternalModule>()
     && external_module.resolve_external_type() == "module"
     && (external_module.get_external_type() != "modern-module"
       || data
@@ -771,7 +765,7 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
   let modules_map = self.concatenated_modules_map.read().await;
 
   for (id, module) in mg.modules() {
-    if module.as_external_module().is_some() {
+    if module.is::<ExternalModule>() {
       let id_str = id.as_str();
       if modules_map[id].is_external()
         && let Some(pipe_pos) = id_str.rfind('|')

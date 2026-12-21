@@ -39,6 +39,7 @@ impl Task<ExecutorTaskContext> for EntryTask {
       tracker,
       executed_entry_deps,
       has_build_cycle,
+      ..
     } = context;
 
     let mut res = vec![];
@@ -56,6 +57,7 @@ impl Task<ExecutorTaskContext> for EntryTask {
         mg.add_dependency_ref(dep.clone());
 
         res.extend(overwrite_tasks(vec![Box::new(FactorizeTask {
+          module_build_registry: None,
           build_context: origin_context.build_context.clone(),
           module_factory: origin_context
             .dependency_factories

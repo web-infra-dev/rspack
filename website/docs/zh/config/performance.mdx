@@ -31,7 +31,7 @@ import Attribution from '@components/Attribution';
 
 将 `performance` 设为 `false` 可禁用性能提示功能：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   performance: false,
 };
@@ -47,7 +47,7 @@ export default {
 
 例如在性能提示计算时忽略 CSS 文件：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   performance: {
     assetFilter: (assetFilename) => !assetFilename.endsWith('.css'),
@@ -75,7 +75,7 @@ export default {
 
 例如将性能提示视为构建错误：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   performance: {
     hints: process.env.NODE_ENV === 'production' ? 'error' : false,
@@ -92,7 +92,7 @@ export default {
 
 降低单个资源体积上限，以更早发现体积过大的文件：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   performance: {
     maxAssetSize: 100000,
@@ -109,7 +109,7 @@ export default {
 
 例如设置入口总体积阈值为 500 KB：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   performance: {
     maxEntrypointSize: 500000,

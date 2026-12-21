@@ -1,15 +1,12 @@
 import path from 'node:path';
 import {
   rspack,
-  type MultiStats,
   type RspackOptions,
-  type Stats,
   type StatsCompilation,
 } from '@rspack/core';
 import fs from 'fs-extra';
 import { isJavaScript, RSPACK_CONFIG_FILES } from '../helper';
 import { getCacheStats } from '../helper/cache';
-import { normalizePlaceholder } from '../helper/expect/placeholder';
 import { HotUpdatePlugin } from '../helper/hot-update';
 import { checkArrayExpectation } from '../helper/legacy/checkArrayExpectation';
 import { NodeRunner } from '../runner';
@@ -19,11 +16,6 @@ import { afterExecute, build, check, compiler, config, run } from './common';
 import { cachedStats } from './runner';
 
 type TTarget = RspackOptions['target'];
-
-export type TCacheCaseOptions = {
-  /** Enable persistent newCache, restart unchanged cases, and check cache hits. */
-  newCache?: boolean;
-};
 
 interface CacheState {
   compilerIndex: number;
@@ -36,23 +28,19 @@ function createCacheProcessor(
   src: string,
   temp: string,
   target: TTarget,
-  caseOptions: TCacheCaseOptions,
 ): ITestProcessor {
-  const compileTemp = caseOptions.newCache ? path.join(temp, 'src') : temp;
+  const compileTemp = path.join(temp, 'src');
   const updatePlugin = new HotUpdatePlugin(src, compileTemp);
   const base: ITestProcessor = {
     config: async (context) => {
-      context
-        .getCompiler()
-        .setOptions(
-          await generateOptions(
-            context,
-            compileTemp,
-            target,
-            updatePlugin,
-            !!caseOptions.newCache,
-          ),
-        );
+      const options = await generateOptions(
+        context,
+        compileTemp,
+        target,
+        updatePlugin,
+      );
+      context.getCompiler().setOptions(options);
+      configureCache(context, temp);
     },
     compiler: async (context) => {
       await compiler(context, name);
@@ -75,17 +63,8 @@ function createCacheProcessor(
   let buildIndex = 0;
   let testEnv: ITestEnv;
 
-  const checkCache = (
-    env: ITestEnv,
-    context: ITestContext,
-    unchanged = false,
-  ) => {
+  const checkCache = (env: ITestEnv, context: ITestContext) => {
     const stats = context.getCompiler().getStats()!;
-    if (!caseOptions.newCache) {
-      if (!unchanged)
-        matchStatsSnapshot(env, src, updatePlugin.getUpdateIndex(), stats);
-      return;
-    }
     const cacheStats = getCacheStats(stats);
     fs.outputJsonSync(
       context.getTemp(`cache-stats/${buildIndex}.json`)!,
@@ -112,19 +91,15 @@ function createCacheProcessor(
           const manager = context.getCompiler();
           // close() flushes the filesystem cache before a fresh compiler reads it.
           await manager.close();
-          const advanceUpdate = !!(
+          const advanceUpdate =
             advance &&
-            (!caseOptions.newCache ||
-              updatePlugin.getUpdateIndex() + 1 <
-                updatePlugin.getTotalUpdates())
-          );
+            updatePlugin.getUpdateIndex() + 1 < updatePlugin.getTotalUpdates();
           if (advanceUpdate) await updatePlugin.goNext();
           state.compilerIndex++;
           buildIndex++;
           manager.createCompiler();
           await manager.build();
           const jsonStats = await checkRestart(env, context, advanceUpdate);
-          checkCache(env, context, !advanceUpdate);
 
           // Every restart needs fresh runners, including every child of a MultiCompiler.
           context.setValue('modules', []);
@@ -144,19 +119,14 @@ function createCacheProcessor(
           buildIndex++;
           await context.getCompiler().build();
           const jsonStats = await checkRestart(env, context, true);
-          checkCache(env, context);
           const updatedModules = await module.hot.check(options || true);
           if (!updatedModules) throw new Error('No update available');
           return jsonStats;
         },
       };
       context.setValue('cacheState', state);
-      await base.before?.(context);
     },
-    config: async (context) => {
-      await base.config(context);
-      if (caseOptions.newCache) enableNewCache(context, temp);
-    },
+    config: base.config,
     compiler: base.compiler,
     build: base.build,
     run: async (env, context) => {
@@ -168,14 +138,11 @@ function createCacheProcessor(
       testEnv = env;
       if (!context.getCompiler().getStats()) return;
       checkCache(env, context);
-      if (caseOptions.newCache) {
-        // Bundle tests run after processor.check(). Queue this after their tests
-        // so explicit NEXT_START calls take precedence over the automatic restart.
-        env.it('should restore the persistent cache on restart', async () => {
-          const state = context.getValue<CacheState>('cacheState')!;
-          if (state.compilerIndex === 0) await state.nextStart(false);
-        });
-      }
+      // Let the bundle's explicit NEXT_START calls run before the automatic restart.
+      env.it('should restore the persistent cache on restart', async () => {
+        const state = context.getValue<CacheState>('cacheState')!;
+        if (state.compilerIndex === 0) await state.nextStart(false);
+      });
     },
     after: base.after,
     afterAll: () => {
@@ -220,6 +187,7 @@ function createCacheProcessor(
         );
       }
     }
+    checkCache(env, context);
     return jsonStats;
   }
 }
@@ -232,18 +200,16 @@ export function createCacheCase(
   dist: string,
   target: TTarget,
   temp: string,
-  options: TCacheCaseOptions = {},
 ) {
-  const key = JSON.stringify([target, options]);
+  const key = JSON.stringify(target);
   let creator = creators.get(key);
   if (!creator) {
     creator = new BasicCaseCreator({
       clean: true,
       describe: true,
       target,
-      newCache: options.newCache,
       steps: ({ name, src, temp }) => [
-        createCacheProcessor(name, src, temp!, target, options),
+        createCacheProcessor(name, src, temp!, target),
       ],
       runner: {
         key: (context, name, file) => {
@@ -261,70 +227,36 @@ export function createCacheCase(
   creator.create(name, src, dist, temp);
 }
 
-function enableNewCache(context: ITestContext, temp: string) {
+function configureCache(context: ITestContext, temp: string) {
   const options = context.getCompiler().getOptions();
-  const defaultNewCache = {
-    codeGeneration: true,
-    module: true,
-    devtool: true,
-    loader: true,
-    minimize: true,
-    resolver: true,
-  };
-  for (const [index, config] of (Array.isArray(options)
-    ? options
-    : [options]
-  ).entries()) {
-    config.experiments = {
-      ...config.experiments,
-      newCache: config.experiments?.newCache ?? defaultNewCache,
-    };
-    const cache = config.cache;
-    const storage = {
-      type: 'filesystem' as const,
-      directory: path.join(temp, '.cache', String(index)),
-    };
-    if (cache === undefined) {
-      // NewCache cases need filesystem storage to verify cache restoration.
-      config.cache = { type: 'persistent', storage };
-    } else if (
-      typeof cache === 'object' &&
-      cache?.type === 'persistent' &&
-      cache.storage?.directory === undefined &&
-      cache.storage?.location === undefined
-    ) {
-      // Keep the user's persistent cache options, but isolate its storage.
-      config.cache = { ...cache, storage };
+  const configs = Array.isArray(options) ? options : [options];
+  const isCI = Boolean(process.env.CI) && process.env.CI !== 'false';
+  for (const [index, config] of configs.entries()) {
+    if (isCI) {
+      // Avoid cache misses when a fixture write and build share a timestamp.
+      config.snapshot = {
+        module: { timestamp: true, hash: true },
+        contextModule: { timestamp: true, hash: true },
+        ...config.snapshot,
+      };
     }
+
+    const cache = config.cache ?? { type: 'persistent' };
+    if (typeof cache === 'boolean' || cache.type !== 'persistent') continue;
+    if (
+      cache.storage?.directory !== undefined ||
+      cache.storage?.location !== undefined
+    ) {
+      continue;
+    }
+    config.cache = {
+      ...cache,
+      storage: {
+        type: 'filesystem',
+        directory: path.join(temp, '.cache', String(index)),
+      },
+    };
   }
-}
-
-function matchStatsSnapshot(
-  env: ITestEnv,
-  source: string,
-  updateIndex: number,
-  stats: Stats | MultiStats,
-) {
-  const content = normalizePlaceholder(
-    stats
-      .toString({
-        all: false,
-        logging: false,
-        loggingDebug: /^rspack\.persistentCache$/,
-        colors: false,
-      })
-      .replace(/[0-9]+(\.[0-9]+)? ms/g, 'xx ms'),
-  ).trim();
-
-  if (!content.includes('rspack.persistentCache')) {
-    return;
-  }
-
-  env
-    .expect(content)
-    .toMatchFileSnapshotSync(
-      path.resolve(source, '__snapshots__', `stats-${updateIndex}.txt`),
-    );
 }
 
 async function generateOptions(
@@ -332,13 +264,9 @@ async function generateOptions(
   temp: string,
   target: TTarget,
   updatePlugin: HotUpdatePlugin,
-  newCache: boolean,
 ): Promise<RspackOptions> {
-  let options = {
+  const defaults: RspackOptions = {
     context: temp,
-    // Legacy cache cases default to memory cache. NewCache cases leave it
-    // unset so an explicit user configuration can take precedence.
-    ...(newCache ? {} : { cache: true }),
     devtool: false,
     output: {
       path: context.getDist(),
@@ -355,34 +283,29 @@ async function generateOptions(
       emitOnErrors: true,
     },
     target,
-  } as RspackOptions;
+    plugins: [new rspack.HotModuleReplacementPlugin()],
+  };
 
-  options.plugins ??= [];
-  options.plugins.push(new rspack.HotModuleReplacementPlugin());
-
-  options = await config(
+  const options = await config(
     context,
     'cacheCase',
     RSPACK_CONFIG_FILES.map((i) => path.resolve(temp, i)),
-    options,
+    defaults,
   );
 
-  // overwrite
   if (!options.entry) {
     options.entry = './index.js';
   }
 
-  // rewrite context to temp dir
   options.context = temp;
   options.module ??= {};
+  const generator = (options.module.generator ??= {});
   for (const cssModuleType of ['css/auto', 'css/module', 'css'] as const) {
-    options.module!.generator ??= {};
-    options.module!.generator[cssModuleType] ??= {};
-    options.module!.generator[cssModuleType]!.exportsOnly ??=
-      target === 'async-node';
+    const css = (generator[cssModuleType] ??= {});
+    css.exportsOnly ??= target === 'async-node';
   }
   options.plugins ??= [];
-  (options as RspackOptions).plugins!.push(updatePlugin);
+  options.plugins.push(updatePlugin);
   if (!global.printLogger) {
     options.infrastructureLogging = {
       level: 'error',
