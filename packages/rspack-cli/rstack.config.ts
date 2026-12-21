@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 import { define } from 'rstack';
 import type { RstestConfig } from 'rstack/test';
 import { createNodeMinifyConfig } from '../../scripts/config/lib.ts';
@@ -16,10 +15,6 @@ define.lib({
       syntax: ['es2023'],
       dts: {
         bundle: true,
-        tsgo: true,
-        typescriptPath: fileURLToPath(
-          import.meta.resolve('@typescript/native'),
-        ),
       },
     },
   ],

@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { type Edit, Lang, parse, type SgNode } from '@ast-grep/napi';
 import type { Kinds, TypesMap } from '@ast-grep/napi/types/staticTypes';
 import { define } from 'rstack';
@@ -215,10 +214,6 @@ define.lib({
     merge(nodeLibConfig, {
       dts: {
         build: true,
-        tsgo: true,
-        typescriptPath: fileURLToPath(
-          import.meta.resolve('@typescript/native'),
-        ),
         alias: {
           // alias to pre-bundled types as they are public API
           open: './compiled/open',
