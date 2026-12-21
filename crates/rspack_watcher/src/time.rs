@@ -6,7 +6,7 @@ use std::{
 use rspack_paths::{InternedPath, Utf8Path as Path};
 use rspack_util::time::current_time;
 
-use crate::{TimeInfoEntry, watcher_manager::os_dir_path};
+use crate::{TimeInfoEntry, paths::os_dir_path};
 
 static FS_ACCURACY: AtomicU64 = AtomicU64::new(2000);
 

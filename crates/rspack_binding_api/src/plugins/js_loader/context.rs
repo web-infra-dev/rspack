@@ -313,6 +313,14 @@ impl JsLoaderContext {
         None::<fn(&Env, &mut _)>,
       );
     };
+    let import_guard = if self.worker.is_some() {
+      Some(
+        crate::js_tasks::spawn_import_loop()
+          .map_err(|err| napi::Error::new(err.status.into(), err.reason))?,
+      )
+    } else {
+      None
+    };
     let (tsfn_manager, public_path) = if let Some(public_path) = public_path {
       let is_function = public_path
         .get_type()
@@ -353,6 +361,7 @@ impl JsLoaderContext {
       }),
       Some(move |_: &Env, _: &mut _| {
         drop(tsfn_manager);
+        drop(import_guard);
       }),
     )
   }
@@ -504,7 +513,7 @@ impl JsLoaderRunRequest {
   ) -> rspack_error::Result<Self> {
     let is_parallel = worker_context.is_some();
     let state = build_js_loader_run_state(cx, is_parallel)?;
-    let compiler_id = cx.context.compiler_id;
+    let compiler_id = cx.context.compiler_id();
     let resource = cx.resource_data.resource().to_owned();
     let hot = cx.hot;
     let loaders = cx.loader_items.iter().map(Into::into).collect();
@@ -535,8 +544,8 @@ impl JsLoaderRunRequest {
       Vec::new()
     };
     let loader_state = cx.state().into();
-    let module_executor = cx.context.module_executor.clone();
-    let resolver_factory = cx.context.resolver_factory.clone();
+    let module_executor = cx.context.module_executor().cloned();
+    let resolver_factory = cx.context.resolver_factory().clone();
     let context = match worker_context {
       Some(worker) => {
         JsLoaderContext::new_worker(module_executor, resolver_factory, worker, loader_metadata)
@@ -544,7 +553,7 @@ impl JsLoaderRunRequest {
       None => JsLoaderContext::new(module_executor, resolver_factory),
     };
     let module = if is_parallel {
-      let compiler_context = cx.context.options.context.clone();
+      let compiler_context = cx.context.options().context.clone();
       ModuleObject::with_worker_mut(cx.context.module.as_mut(), compiler_id, compiler_context)
     } else {
       ModuleObject::with_mut(cx.context.module.as_mut(), compiler_id)

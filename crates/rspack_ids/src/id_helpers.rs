@@ -20,6 +20,7 @@ use rspack_core::{
 use rspack_error::{Result, error};
 use rspack_util::{
   comparators::{compare_ids, compare_numbers},
+  concat_string,
   identifier::make_paths_relative,
   number_hash::get_number_hash_combined,
 };
@@ -107,11 +108,11 @@ pub async fn get_used_module_ids_and_modules_with_async_filter(
 pub fn get_short_module_name(module: &ModuleRef, context: &str) -> String {
   let lib_ident = module.lib_ident(rspack_core::LibIdentOptions { context });
   if let Some(lib_ident) = lib_ident {
-    return avoid_number(&lib_ident).to_string();
+    return avoid_number(lib_ident);
   };
   let name_for_condition = module.name_for_condition();
   if let Some(name_for_condition) = name_for_condition {
-    return avoid_number(&make_paths_relative(context, &name_for_condition)).to_string();
+    return avoid_number(make_paths_relative(context, &name_for_condition).into());
   };
   String::new()
 }
@@ -142,7 +143,7 @@ pub(crate) fn get_short_module_name_with_graph(
         // External modules are deduplicated by their resolved request. Choose a stable
         // name from all incoming requests instead of the request whose factorization
         // happened to finish first.
-        return avoid_number(min_request).to_string();
+        return avoid_number(min_request.into());
       }
     }
   }
@@ -150,26 +151,12 @@ pub(crate) fn get_short_module_name_with_graph(
   get_short_module_name(module, context)
 }
 
-fn avoid_number(s: &str) -> Cow<'_, str> {
-  if s.len() > 21 {
-    return Cow::Borrowed(s);
+fn avoid_number(name: Cow<'_, str>) -> String {
+  if name.len() <= 21 && name.bytes().all(|b| b.is_ascii_digit()) {
+    concat_string!("_", name)
+  } else {
+    name.into_owned()
   }
-
-  let first_char = s.chars().next();
-
-  if let Some(first_char) = first_char {
-    if first_char < '1' {
-      if first_char == '-' {
-        return Cow::Borrowed(s);
-      };
-    } else if first_char > '9' {
-      return Cow::Borrowed(s);
-    }
-  }
-  if s.chars().all(|c| c.is_ascii_digit()) {
-    return Cow::Owned(format!("_{s}"));
-  }
-  Cow::Borrowed(s)
 }
 
 pub fn get_long_module_name(short_name: &str, module: &ModuleRef, context: &str) -> String {

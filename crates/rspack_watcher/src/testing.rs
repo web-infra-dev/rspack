@@ -11,13 +11,16 @@ use rspack_util::{fx_hash::FxHashSet, time::system_time_to_millis};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::{
-  FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries,
-  analyzer::Analyzer,
-  disk_watcher::handle_event,
-  paths::{LogicalPath, TargetRef},
+  FsEvent, FsEventKind, FsWatcher, ResolvedEvents, TimeInfoEntries,
+  analyzer::{Analyzer, WatcherDirectoriesAnalyzer},
+  event_source::{
+    WatchEventSource,
+    native::{NativeEventSource, translate_notify_event},
+  },
+  paths::{LogicalPath, TargetRef, owner_path},
   scan,
   subscriptions::SubscriptionState,
-  trigger::Trigger,
+  trigger::EventTrigger,
 };
 
 /// Recorded under the aggregate-set lock to preserve acceptance and snapshot order.
@@ -50,7 +53,11 @@ pub fn take_executor_events(watcher: &FsWatcher) -> Vec<ExecutorEvent> {
 pub fn begin_time_info_snapshot(
   watcher: &FsWatcher,
 ) -> impl FnOnce() -> (TimeInfoEntries, TimeInfoEntries) + '_ {
-  move || watcher.state.manager.collect_time_info_entries()
+  move || watcher.collect_time_info_entries()
+}
+
+fn into_pair(event: FsEvent) -> (InternedPath, FsEventKind) {
+  (event.path, event.kind)
 }
 
 pub struct AnalyzedEvents {
@@ -61,7 +68,7 @@ pub struct AnalyzedEvents {
 
 pub struct DirectoryAnalyzer {
   state: Arc<SubscriptionState>,
-  trigger: Arc<Trigger>,
+  trigger: Arc<EventTrigger<WatcherDirectoriesAnalyzer>>,
   events: UnboundedReceiver<ResolvedEvents>,
 }
 
@@ -81,7 +88,7 @@ impl DirectoryAnalyzer {
     let manager = Arc::new(WatcherManager::new(matcher, follow_symlinks));
     let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
     let (tx, events) = unbounded_channel();
-    let trigger = Arc::new(Trigger::new(manager, tx, None));
+    let trigger = Arc::new(EventTrigger::new(manager, tx));
     Self {
       state,
       trigger,
@@ -91,6 +98,22 @@ impl DirectoryAnalyzer {
 
   pub fn context_link_aliases(&self, target: &InternedPath) -> Vec<InternedPath> {
     self.state.manager.links.aliases(target)
+  }
+
+  /// Exercise recursive root replacement independently of directory analysis.
+  pub fn recursive_root_watcher(
+    &self,
+  ) -> impl FnMut(InternedPath) -> rspack_error::Result<()> + use<> {
+    let mut source = NativeEventSource::new(None, self.trigger.event_sink());
+    move |path| {
+      source.sync_patterns(
+        &mut std::iter::once(crate::WatchPattern {
+          path,
+          mode: RecursiveMode::Recursive,
+        }),
+        &Default::default(),
+      )
+    }
   }
 
   pub async fn update(
@@ -125,7 +148,7 @@ impl DirectoryAnalyzer {
     let mut changed: Vec<InternedPath> = delta
       .attach_events
       .into_iter()
-      .map(|event| event.raw)
+      .map(|event| event.raw.path)
       .collect();
     let scanned =
       scan::scan_directory_tree(&self.state.manager, delta.dirs_to_scan, true, None).await;
@@ -152,11 +175,13 @@ impl DirectoryAnalyzer {
   }
 
   pub fn on_native_event(&self, event: Event) {
-    handle_event(event, &self.trigger);
+    translate_notify_event(event, &|ev| self.trigger.on_os_event(ev));
   }
 
   pub fn on_scanned_change(&self, path: &InternedPath) {
-    self.trigger.on_scanned_event(path, FsEventKind::Change);
+    self
+      .trigger
+      .on_scanned_event(FsEvent::new(path.clone(), FsEventKind::Change), Vec::new());
   }
 
   pub fn scan(&self, start_time: SystemTime) {
@@ -182,7 +207,7 @@ impl DirectoryAnalyzer {
             .map(|p| (p, WatcherSubKind::Missing)),
         )
       {
-        if let Some(dir) = DirectoryWatcher::owner(&path)
+        if let Some(dir) = owner_path(&path)
           && let Some(mut dw) = manager.directories.get_mut(&dir)
         {
           let logical = LogicalPath::new(path);
@@ -196,7 +221,7 @@ impl DirectoryAnalyzer {
           } else if let Some(ev_kind) =
             dw.check_target_on_attach(target, kind, &logical, start_ms.max(1))
           {
-            events.push((logical.into_interned(), ev_kind));
+            events.push(FsEvent::new(logical.into_interned(), ev_kind));
           }
         }
       }
@@ -237,14 +262,14 @@ impl DirectoryAnalyzer {
         }
       }
 
-      for (path, kind) in events {
-        trigger.on_scanned_event(&path, kind);
+      for event in events {
+        trigger.on_scanned_event(event, Vec::new());
       }
 
       if !initial_scan_dirs.is_empty() {
         let scanned = scan::scan_directory_tree(&manager, initial_scan_dirs, true, None).await;
         for ev in scanned {
-          trigger.on_scanned_event(&ev.path, ev.kind);
+          trigger.on_scanned_event(ev, Vec::new());
         }
       }
     });
@@ -260,7 +285,6 @@ impl DirectoryAnalyzer {
       .recv()
       .await
       .expect("event processor should remain active");
-    let into_pair = |event: crate::FsEvent| (event.path, event.kind);
     AnalyzedEvents {
       dependencies: events.dependencies.into_iter().map(into_pair).collect(),
       raw: events
@@ -277,23 +301,44 @@ impl DirectoryAnalyzer {
 pub use crate::{
   directory_watcher::{DirectoryWatcher, WatcherSubKind},
   link_resolver::LinkResolver,
-  watcher_manager::{ContextLookup, WatcherManager, normalize_dir_path},
+  paths::normalize_dir_path,
+  watcher_manager::{ContextLookup, WatcherManager},
 };
+fn inspect_state<R: Send + 'static>(
+  watcher: &FsWatcher,
+  f: impl FnOnce(&SubscriptionState) -> R + Send + 'static,
+) -> Option<R> {
+  let (tx, rx) = crate::actor::sync_oneshot();
+  watcher
+    .actor_tx
+    .send(crate::actor::ActorMsg::Inspect(Box::new(move |state| {
+      tx.send(f(state));
+    })))
+    .ok()?;
+  rx.recv()
+}
+
 pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {
-  let directory_watchers = watcher.state.manager.directories.len();
-  (directory_watchers, watcher.state.index_sizes())
+  inspect_state(watcher, |state| {
+    let directory_watchers = state.manager.directories.len();
+    (directory_watchers, state.index_sizes())
+  })
+  .unwrap_or((0, (0, 0)))
 }
 
 pub fn context_index_len(watcher: &FsWatcher) -> usize {
-  watcher.state.context_index_len()
+  inspect_state(watcher, |state| state.context_index_len()).unwrap_or(0)
 }
 
 pub fn directory_watcher_has_no_files(watcher: &FsWatcher, dir: &InternedPath) -> bool {
-  watcher
-    .state
-    .manager
-    .get(dir)
-    .is_some_and(|directory_watcher| directory_watcher.files.is_empty())
+  let dir = dir.clone();
+  inspect_state(watcher, move |state| {
+    state
+      .manager
+      .get(&dir)
+      .is_some_and(|directory_watcher| directory_watcher.files.is_empty())
+  })
+  .unwrap_or(false)
 }
 
 pub struct ScanDelta {
@@ -388,7 +433,7 @@ impl ScanHarness {
       attach_events: delta
         .attach_events
         .into_iter()
-        .map(|event| (event.raw, event.kind))
+        .map(|event| into_pair(event.raw))
         .collect(),
     })
   }
@@ -398,14 +443,21 @@ impl ScanHarness {
     dir: &InternedPath,
     initial: bool,
   ) -> (Vec<(InternedPath, FsEventKind)>, Vec<InternedPath>) {
-    let out = crate::scan::scan_directory(&self.state.manager, dir, initial, &[]).await;
-    let events = out
-      .events
-      .into_iter()
-      .map(|event| (event.path, event.kind))
-      .collect();
-    let child_dirs = out.child_dirs.into_iter().map(|child| child.dir).collect();
-    (events, child_dirs)
+    let (events, child_dirs) =
+      crate::scan::scan_directory(&self.state.manager, dir, initial, &[]).await;
+    (events.into_iter().map(into_pair).collect(), child_dirs)
+  }
+
+  pub fn is_absent_dir(&self, dir: &InternedPath) -> bool {
+    self
+      .state
+      .manager
+      .absent_dws
+      .contains(&normalize_dir_path(dir))
+  }
+
+  pub fn close(&self) {
+    self.state.manager.close();
   }
 
   pub async fn scan_directory_tree(
@@ -418,7 +470,7 @@ impl ScanHarness {
     crate::scan::scan_directory_tree(&self.state.manager, roots, initial, hook)
       .await
       .into_iter()
-      .map(|event| (event.path, event.kind))
+      .map(into_pair)
       .collect()
   }
 

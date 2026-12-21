@@ -1,45 +1,67 @@
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
+mod actor;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod analyzer;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod context_links;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod directory_watcher;
-mod disk_watcher;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
+mod event_source;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod events;
 mod executor;
+#[cfg(feature = "graph_engine")]
+#[allow(dead_code)]
+mod graph;
 mod ignored;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod link_resolver;
 mod paths;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod scan;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod subscriptions;
 mod time;
+#[cfg(feature = "testing")]
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod trigger;
+#[cfg_attr(feature = "graph_engine", allow(dead_code, unused_imports))]
 mod watcher_manager;
 
-#[cfg(feature = "testing")]
+#[cfg(all(feature = "testing", not(feature = "graph_engine")))]
+#[doc(hidden)]
+pub mod testing;
+#[cfg(all(feature = "testing", feature = "graph_engine"))]
+#[path = "graph/testing/mod.rs"]
 #[doc(hidden)]
 pub mod testing;
 
+#[cfg(not(feature = "graph_engine"))]
+use std::sync::Mutex;
 use std::{
   future::Future,
   pin::Pin,
   sync::{
-    Arc, Mutex, OnceLock,
+    Arc,
     atomic::{AtomicBool, Ordering},
   },
   time::SystemTime,
 };
 
-use analyzer::{Analyzer, RecommendedAnalyzer};
-use disk_watcher::DiskWatcher;
 use executor::{Aggregated, Executor};
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
 use rspack_error::Result;
 use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet as HashSet;
+#[cfg(not(feature = "graph_engine"))]
 use subscriptions::SubscriptionState;
 use tokio::sync::{mpsc, oneshot};
-use trigger::Trigger;
+#[cfg(not(feature = "graph_engine"))]
 use watcher_manager::WatcherManager;
 
+#[cfg_attr(feature = "graph_engine", allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WatchPattern {
   path: InternedPath,
@@ -58,6 +80,15 @@ pub(crate) struct FsEvent {
   pub path: InternedPath,
   pub kind: FsEventKind,
 }
+
+impl FsEvent {
+  #[cfg_attr(feature = "graph_engine", allow(dead_code))]
+  pub(crate) fn new(path: InternedPath, kind: FsEventKind) -> Self {
+    Self { path, kind }
+  }
+}
+
+pub(crate) type EventBatch = Vec<FsEvent>;
 
 /// One value of watchpack's `TimeInfoEntries` map (`types/index.d.ts`):
 /// `Entry | OnlySafeTimeEntry | ExistenceOnlyTimeEntry | null`.
@@ -79,8 +110,6 @@ pub enum TimeInfoEntry {
 
 /// watchpack's `TimeInfoEntries`, as `(path, entry)` rows.
 pub type TimeInfoEntries = Vec<(String, TimeInfoEntry)>;
-
-pub(crate) type EventBatch = Vec<FsEvent>;
 
 pub(crate) struct ResolvedEvents {
   pub dependencies: EventBatch,
@@ -140,17 +169,25 @@ pub struct FsWatcherOptions {
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
 
-// On macOS, testing selects the non-recursive directory analyzer instead of the root analyzer.
-pub(crate) const USE_DIRECTORY_WATCHES: bool = cfg!(all(
-  not(target_os = "windows"),
-  any(feature = "testing", not(target_os = "macos"))
-));
+#[cfg_attr(feature = "graph_engine", allow(dead_code))]
+pub(crate) const USE_DIRECTORY_WATCHES: bool =
+  cfg!(not(any(target_os = "macos", target_os = "windows")));
 
+#[cfg_attr(feature = "graph_engine", allow(dead_code))]
+#[inline(never)]
+pub(crate) fn spawn_boxed(
+  fut: Pin<Box<dyn Future<Output = ()> + Send>>,
+) -> tokio::task::JoinHandle<()> {
+  tokio::spawn(fut)
+}
+
+#[cfg_attr(feature = "graph_engine", allow(dead_code))]
 #[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
   name: &str,
   fut: Pin<Box<dyn Future<Output = ()> + Send>>,
-) {
+  after_runtime_drop: Option<Box<dyn FnOnce() + Send>>,
+) -> std::thread::JoinHandle<()> {
   std::thread::Builder::new()
     .name(name.to_string())
     .spawn(move || {
@@ -161,98 +198,57 @@ pub(crate) fn spawn_current_thread_runtime(
         .expect("create watcher runtime");
 
       runtime.block_on(fut);
+      drop(runtime);
+      if let Some(after) = after_runtime_drop {
+        after();
+      }
     })
-    .expect("spawn watcher thread");
+    .expect("spawn watcher thread")
 }
 
-fn merge_watch_patterns(
-  explicit: Vec<WatchPattern>,
-  nested_dirs: Vec<InternedPath>,
-) -> impl Iterator<Item = WatchPattern> {
-  explicit
-    .into_iter()
-    .chain(nested_dirs.into_iter().map(|path| WatchPattern {
-      path,
-      mode: notify::RecursiveMode::NonRecursive,
-    }))
-}
-
-enum WatcherOp {
-  Watch {
-    files: (Vec<InternedPath>, Vec<InternedPath>),
-    directories: (Vec<InternedPath>, Vec<InternedPath>),
-    missing: (Vec<InternedPath>, Vec<InternedPath>),
-    start_time: SystemTime,
-    event_aggregate_handler: Box<dyn EventAggregateHandler + Send>,
-    event_handler: Box<dyn EventHandler + Send>,
-    done: oneshot::Sender<()>,
-  },
-  Close {
-    done: oneshot::Sender<Result<()>>,
-  },
-}
-
+#[cfg(not(feature = "graph_engine"))]
 pub struct FsWatcher {
   paused: Arc<AtomicBool>,
-  trigger: Arc<Mutex<Option<Arc<Trigger>>>>,
-  op_tx: mpsc::UnboundedSender<WatcherOp>,
-  /// Shared with the owner thread's [`FsWatcherInner`], so the synchronous
-  /// napi getter can read time info without awaiting the op channel.
-  state: Arc<SubscriptionState>,
-  /// Shared with the executor for the same reason: `getInfo()` drains it.
+  actor_tx: mpsc::UnboundedSender<actor::ActorMsg>,
+  actor_thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+  /// Shared with the executor so `getInfo()` / `peek_aggregated()` / `take_aggregated()` run synchronously.
   aggregated: Aggregated,
   #[cfg(feature = "testing")]
   executor_trace: testing::ExecutorTrace,
 }
 
-struct FsWatcherInner {
-  state: Arc<SubscriptionState>,
-  disk_watcher: Arc<Mutex<DiskWatcher>>,
-  executor: Executor,
-  analyzer: Arc<RecommendedAnalyzer>,
-  trigger: Arc<Mutex<Option<Arc<Trigger>>>>,
-}
-
+#[cfg(not(feature = "graph_engine"))]
 impl FsWatcher {
   /// Creates a new [`FsWatcher`] instance with the specified options and ignored paths.
   pub fn new(options: FsWatcherOptions, ignored: FsWatcherIgnored) -> Self {
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (resolved_tx, resolved_rx) = mpsc::unbounded_channel();
+    let (actor_tx, actor_rx) = mpsc::unbounded_channel();
+    let weak_actor_tx = actor::WeakActorTx::new(&actor_tx);
 
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
-    let manager = Arc::new(WatcherManager::new(matcher, options.follow_symlinks));
-    let state = Arc::new(SubscriptionState::new(Arc::clone(&manager)));
-    let disk_watcher_cell =
-      (USE_DIRECTORY_WATCHES || options.follow_symlinks).then(|| Arc::new(OnceLock::new()));
-    let trigger = Arc::new(Trigger::new(manager, tx, disk_watcher_cell.clone()));
-    let analyzer = Arc::clone(&trigger.analyzer);
-    let disk_watcher = Arc::new(Mutex::new(DiskWatcher::new(
-      options.follow_symlinks,
-      options.poll_interval,
-      trigger.clone(),
-    )));
-    if let Some(cell) = disk_watcher_cell {
-      let _ = cell.set(Arc::downgrade(&disk_watcher));
-    }
+    let mut manager = WatcherManager::new(matcher, options.follow_symlinks);
+    manager.file_link_owner = options.follow_symlinks.then_some(weak_actor_tx.clone());
+    let state = Arc::new(SubscriptionState::new(Arc::new(manager)));
+
     let paused = Arc::new(AtomicBool::new(false));
-    let executor = Executor::new(rx, options.aggregate_timeout, Arc::clone(&paused));
+    let executor = Executor::new(resolved_rx, options.aggregate_timeout, Arc::clone(&paused));
     let aggregated = executor.aggregated();
     #[cfg(feature = "testing")]
     let executor_trace = executor.trace();
-    let trigger = Arc::new(Mutex::new(Some(trigger)));
 
-    let inner = FsWatcherInner {
-      state: Arc::clone(&state),
-      disk_watcher,
+    let handle = actor::spawn_actor_thread(
+      &options,
+      state,
       executor,
-      analyzer,
-      trigger: Arc::clone(&trigger),
-    };
+      weak_actor_tx,
+      actor_rx,
+      resolved_tx,
+    );
 
     Self {
       paused,
-      trigger,
-      op_tx: spawn_owner_thread(inner),
-      state,
+      actor_tx,
+      actor_thread: Arc::new(Mutex::new(Some(handle))),
       aggregated,
       #[cfg(feature = "testing")]
       executor_trace,
@@ -278,14 +274,30 @@ impl FsWatcher {
 
   /// watchpack's `collectTimeInfoEntries`, as `(fileTimestamps, directoryTimestamps)`.
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    self.state.manager.collect_time_info_entries()
+    let (reply_tx, reply_rx) = actor::sync_oneshot();
+    if self
+      .actor_tx
+      .send(actor::ActorMsg::CollectTimeInfo { reply: reply_tx })
+      .is_err()
+    {
+      return (Vec::new(), Vec::new());
+    }
+    reply_rx.recv().unwrap_or_default()
   }
 
   /// How many directories index recorded paths (with their entries), and how
   /// many index registered ones, so tests can check they are reclaimed.
   #[doc(hidden)]
   pub fn index_sizes(&self) -> (usize, usize) {
-    self.state.index_sizes()
+    let (reply_tx, reply_rx) = actor::sync_oneshot();
+    if self
+      .actor_tx
+      .send(actor::ActorMsg::IndexSizes { reply: reply_tx })
+      .is_err()
+    {
+      return (0, 0);
+    }
+    reply_rx.recv().unwrap_or((0, 0))
   }
 
   /// Starts the file system watcher.
@@ -316,22 +328,23 @@ impl FsWatcher {
   ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
     let (done_tx, done_rx) = oneshot::channel();
 
-    let send_result = self.op_tx.send(WatcherOp::Watch {
-      files: (files.0.collect(), files.1.collect()),
-      directories: (directories.0.collect(), directories.1.collect()),
-      missing: (missing.0.collect(), missing.1.collect()),
-      start_time,
-      event_aggregate_handler,
-      event_handler,
-      done: done_tx,
-    });
-    if let Err(send_error) = send_result
-      && let WatcherOp::Watch {
+    let send_result = self
+      .actor_tx
+      .send(actor::ActorMsg::Watch(Box::new(actor::WatchRequest {
+        files: (files.0.collect(), files.1.collect()),
+        directories: (directories.0.collect(), directories.1.collect()),
+        missing: (missing.0.collect(), missing.1.collect()),
+        start_time,
         event_aggregate_handler,
-        ..
-      } = send_error.0
+        event_handler,
+        done: done_tx,
+      })));
+    if let Err(send_error) = send_result
+      && let actor::ActorMsg::Watch(req) = send_error.0
     {
-      event_aggregate_handler.on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
+      req
+        .event_aggregate_handler
+        .on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
     }
 
     Box::pin(async move {
@@ -342,26 +355,49 @@ impl FsWatcher {
   /// Closes the file system watcher, stopping all background tasks and releasing resources.
   pub fn close(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
     let (done_tx, done_rx) = oneshot::channel();
-    let submitted = self.op_tx.send(WatcherOp::Close { done: done_tx }).is_ok();
+    let submitted = self
+      .actor_tx
+      .send(actor::ActorMsg::Close { done: done_tx })
+      .is_ok();
+    let actor_thread = Arc::clone(&self.actor_thread);
 
     Box::pin(async move {
-      if !submitted {
-        return Ok(());
+      let result = if !submitted {
+        Ok(())
+      } else {
+        match done_rx.await {
+          Ok(result) => result,
+          Err(_) => Err(rspack_error::error!(
+            "The watcher stopped before close completed"
+          )),
+        }
+      };
+      let handle = actor_thread
+        .lock()
+        .expect("actor thread lock poisoned")
+        .take();
+      if let Some(handle) = handle
+        && handle.thread().id() != std::thread::current().id()
+      {
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+          let _ = rt
+            .spawn_blocking(move || {
+              let _ = handle.join();
+            })
+            .await;
+        } else {
+          let _ = handle.join();
+        }
       }
-      match done_rx.await {
-        Ok(result) => result,
-        Err(_) => Err(rspack_error::error!(
-          "The watcher stopped before close completed"
-        )),
-      }
+      result
     })
   }
 
   pub fn trigger_event(&self, path: &InternedPath, kind: FsEventKind) {
-    let trigger = self.trigger.lock().expect("should lock trigger").clone();
-    if let Some(trigger) = trigger {
-      trigger.on_event(path, kind);
-    }
+    let _ = self.actor_tx.send(actor::ActorMsg::TriggerInjected {
+      path: path.clone(),
+      kind,
+    });
   }
 
   /// Pauses the file system watcher, stopping the execution of the event loop.
@@ -372,159 +408,200 @@ impl FsWatcher {
   }
 }
 
-fn spawn_owner_thread(mut inner: FsWatcherInner) -> mpsc::UnboundedSender<WatcherOp> {
-  let (tx, mut rx) = mpsc::unbounded_channel::<WatcherOp>();
-
-  let owner_loop = async move {
-    let mut closed = false;
-    while let Some(op) = rx.recv().await {
-      match op {
-        WatcherOp::Watch {
-          event_aggregate_handler,
-          done,
-          ..
-        } if closed => {
-          event_aggregate_handler.on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
-          drop(done);
-        }
-        WatcherOp::Watch {
-          files,
-          directories,
-          missing,
-          start_time,
-          event_aggregate_handler,
-          event_handler,
-          done,
-        } => {
-          inner
-            .watch(
-              files,
-              directories,
-              missing,
-              start_time,
-              event_aggregate_handler,
-              event_handler,
-            )
-            .await;
-          let _ = done.send(());
-        }
-        WatcherOp::Close { done } if closed => {
-          let _ = done.send(Ok(()));
-        }
-        WatcherOp::Close { done } => {
-          let _ = done.send(inner.close().await);
-          closed = true;
-        }
-      }
-    }
-  };
-
-  spawn_current_thread_runtime("rspack-fs-watcher", Box::pin(owner_loop));
-
-  tx
+#[cfg(feature = "graph_engine")]
+pub struct FsWatcher {
+  paused: Arc<AtomicBool>,
+  engine_tx: mpsc::UnboundedSender<graph::messages::EngineMsg>,
+  closed: tokio::sync::watch::Receiver<bool>,
+  actor_thread: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
+  /// Shared with the executor so `getInfo()` / `peek_aggregated()` / `take_aggregated()` run synchronously.
+  aggregated: Aggregated,
+  #[cfg(feature = "testing")]
+  executor_trace: testing::ExecutorTrace,
 }
 
-impl FsWatcherInner {
-  async fn watch(
-    &mut self,
-    files: (Vec<InternedPath>, Vec<InternedPath>),
-    directories: (Vec<InternedPath>, Vec<InternedPath>),
-    missing: (Vec<InternedPath>, Vec<InternedPath>),
+#[cfg(feature = "graph_engine")]
+impl FsWatcher {
+  /// Creates a new [`FsWatcher`] instance with the specified options and ignored paths.
+  pub fn new(options: FsWatcherOptions, ignored: FsWatcherIgnored) -> Self {
+    let (resolved_tx, resolved_rx) = mpsc::unbounded_channel();
+    let (engine_tx, engine_rx) = mpsc::unbounded_channel();
+    let (closed_tx, closed_rx) = tokio::sync::watch::channel(false);
+
+    let matcher = Arc::new(IgnoredMatcher::new(ignored));
+    let paused = Arc::new(AtomicBool::new(false));
+    let executor = Executor::new(resolved_rx, options.aggregate_timeout, Arc::clone(&paused));
+    let aggregated = executor.aggregated();
+    #[cfg(feature = "testing")]
+    let executor_trace = executor.trace();
+
+    let handle = graph::actor::spawn_engine_thread(
+      &options,
+      matcher,
+      executor,
+      graph::messages::WeakEngineTx::new(&engine_tx),
+      engine_rx,
+      resolved_tx,
+      closed_tx,
+    );
+
+    Self {
+      paused,
+      engine_tx,
+      closed: closed_rx,
+      actor_thread: Arc::new(std::sync::Mutex::new(Some(handle))),
+      aggregated,
+      #[cfg(feature = "testing")]
+      executor_trace,
+    }
+  }
+
+  /// watchpack's `aggregatedChanges` / `aggregatedRemovals`: the events that
+  /// arrived since the last aggregated batch, typically while paused. Read,
+  /// not drained, so a caller peeking at them cannot swallow the batch they
+  /// are about to be delivered in.
+  pub fn peek_aggregated(&self) -> (HashSet<String>, HashSet<String>) {
+    let files = self.aggregated.lock().expect("aggregated sets poisoned");
+    (files.changed.clone(), files.deleted.clone())
+  }
+
+  /// [`Self::peek_aggregated`], drained: for the build that folds these events in,
+  /// so they are not delivered again as a batch of their own on resume.
+  /// Events arriving afterwards are kept.
+  pub fn take_aggregated(&self) -> (HashSet<String>, HashSet<String>) {
+    let files = std::mem::take(&mut *self.aggregated.lock().expect("aggregated sets poisoned"));
+    (files.changed, files.deleted)
+  }
+
+  /// watchpack's `collectTimeInfoEntries`, as `(fileTimestamps, directoryTimestamps)`.
+  pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
+    let (reply_tx, reply_rx) = graph::messages::sync_reply();
+    if self
+      .engine_tx
+      .send(graph::messages::EngineMsg::CollectTimeInfo { reply: reply_tx })
+      .is_err()
+    {
+      return (Vec::new(), Vec::new());
+    }
+    reply_rx.recv().map_or_else(
+      || (Vec::new(), Vec::new()),
+      graph::messages::TimeInfoDraft::finalize,
+    )
+  }
+
+  /// How many directories index recorded paths (with their entries), and how
+  /// many index registered ones, so tests can check they are reclaimed.
+  #[doc(hidden)]
+  pub fn index_sizes(&self) -> (usize, usize) {
+    let (reply_tx, reply_rx) = graph::messages::sync_reply();
+    if self
+      .engine_tx
+      .send(graph::messages::EngineMsg::IndexSizes { reply: reply_tx })
+      .is_err()
+    {
+      return (0, 0);
+    }
+    reply_rx.recv().unwrap_or((0, 0))
+  }
+
+  /// Starts the file system watcher.
+  pub fn watch(
+    &self,
+    files: (
+      impl Iterator<Item = InternedPath>,
+      impl Iterator<Item = InternedPath>,
+    ),
+    directories: (
+      impl Iterator<Item = InternedPath>,
+      impl Iterator<Item = InternedPath>,
+    ),
+    missing: (
+      impl Iterator<Item = InternedPath>,
+      impl Iterator<Item = InternedPath>,
+    ),
     start_time: SystemTime,
     event_aggregate_handler: Box<dyn EventAggregateHandler + Send>,
     event_handler: Box<dyn EventHandler + Send>,
-  ) {
-    self.state.reset();
+  ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    let (done_tx, done_rx) = oneshot::channel();
 
-    let delta = match self
-      .prepare_watch(files, directories, missing, start_time)
-      .await
+    let send_result = self.engine_tx.send(graph::messages::EngineMsg::Watch {
+      files: (files.0.collect(), files.1.collect()),
+      directories: (directories.0.collect(), directories.1.collect()),
+      missing: (missing.0.collect(), missing.1.collect()),
+      start_time,
+      aggregate_handler: event_aggregate_handler,
+      event_handler,
+      done: done_tx,
+    });
+    if let Err(send_error) = send_result
+      && let graph::messages::EngineMsg::Watch {
+        aggregate_handler, ..
+      } = send_error.0
     {
-      Ok(delta) => delta,
-      Err(e) => {
-        event_aggregate_handler.on_error(e);
-        return;
-      }
-    };
-
-    self
-      .executor
-      .wait_for_execute(event_aggregate_handler, event_handler)
-      .await;
-
-    self.dispatch_delta_followups(delta).await;
-  }
-
-  async fn dispatch_delta_followups(&self, delta: subscriptions::SubscriptionDelta) {
-    let trigger = self.trigger.lock().expect("should lock trigger").clone();
-    if let Some(trigger) = &trigger {
-      for event in delta.attach_events {
-        trigger.on_attached_event(event.dep.into_interned(), event.raw, event.kind);
-      }
+      aggregate_handler.on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
     }
 
-    if !delta.dirs_to_scan.is_empty() {
-      let manager = &self.state.manager;
-      let watch_hook = (USE_DIRECTORY_WATCHES || manager.follow_symlinks)
-        .then_some(self.disk_watcher.as_ref() as &dyn scan::DirWatchHook);
-      let scanned = scan::scan_directory_tree(manager, delta.dirs_to_scan, true, watch_hook).await;
-      if let Some(trigger) = &trigger {
-        for ev in scanned {
-          trigger.on_scanned_event(&ev.path, ev.kind);
+    Box::pin(async move {
+      let _ = done_rx.await;
+    })
+  }
+
+  /// Closes the file system watcher, stopping all background tasks and releasing resources.
+  pub fn close(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+    let (done_tx, done_rx) = oneshot::channel();
+    let submitted = self
+      .engine_tx
+      .send(graph::messages::EngineMsg::Close { done: done_tx })
+      .is_ok();
+    let actor_thread = Arc::clone(&self.actor_thread);
+    let mut closed = self.closed.clone();
+
+    Box::pin(async move {
+      let result = if !submitted {
+        Ok(())
+      } else {
+        match done_rx.await {
+          Ok(result) => result,
+          Err(_) => Err(rspack_error::error!(
+            "The watcher stopped before close completed"
+          )),
+        }
+      };
+      let _ = closed.wait_for(|&done| done).await;
+      let handle = actor_thread
+        .lock()
+        .expect("actor thread lock poisoned")
+        .take();
+      if let Some(handle) = handle
+        && handle.thread().id() != std::thread::current().id()
+      {
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+          let _ = rt
+            .spawn_blocking(move || {
+              let _ = handle.join();
+            })
+            .await;
+        } else {
+          let _ = handle.join();
         }
       }
-    }
-
-    if !delta.deferred_prune.is_empty() {
-      self.state.manager.prune_deferred(delta.deferred_prune);
-    }
+      result
+    })
   }
 
-  async fn close(&mut self) -> Result<()> {
-    self.state.manager.close();
-    self.disk_watcher.lock().expect("lock disk watcher").close();
-    self.executor.close().await;
-    self.trigger.lock().expect("should lock trigger").take();
-
-    Ok(())
+  pub fn trigger_event(&self, path: &InternedPath, kind: FsEventKind) {
+    let _ = self
+      .engine_tx
+      .send(graph::messages::EngineMsg::TriggerInjected {
+        path: path.clone(),
+        kind,
+      });
   }
 
-  async fn prepare_watch(
-    &mut self,
-    files: (Vec<InternedPath>, Vec<InternedPath>),
-    directories: (Vec<InternedPath>, Vec<InternedPath>),
-    missing: (Vec<InternedPath>, Vec<InternedPath>),
-    start_time: SystemTime,
-  ) -> Result<subscriptions::SubscriptionDelta> {
-    let delta = self
-      .state
-      .update_with_start_time(files, directories, missing, start_time)
-      .await?;
-
-    self.sync_disk_watcher()?;
-    Ok(delta)
-  }
-
-  fn sync_disk_watcher(&self) -> Result<()> {
-    let explicit_patterns = self.analyzer.analyze(self.state.view());
-    let watch_result = {
-      let mut disk_watcher = self.disk_watcher.lock().expect("lock disk watcher");
-      let nested_dirs = if USE_DIRECTORY_WATCHES {
-        self.state.manager.active_nested_directories()
-      } else {
-        Vec::new()
-      };
-      let watch_patterns = merge_watch_patterns(explicit_patterns, nested_dirs);
-      if self.state.manager.follow_symlinks {
-        disk_watcher.watch_with_external(watch_patterns, self.state.manager.links.watch_dirs())
-      } else {
-        disk_watcher.watch(watch_patterns)
-      }
-    };
-    if let Err(error) = watch_result {
-      self.analyzer.invalidate_all();
-      return Err(error);
-    }
+  /// Pauses the file system watcher, stopping the execution of the event loop.
+  pub fn pause(&self) -> Result<()> {
+    self.paused.store(true, Ordering::Relaxed);
 
     Ok(())
   }

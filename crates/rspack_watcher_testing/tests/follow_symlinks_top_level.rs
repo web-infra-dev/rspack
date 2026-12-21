@@ -1,5 +1,8 @@
 #[cfg(unix)]
 mod unix_top_level_follow_symlinks {
+  #[cfg(target_os = "linux")]
+  mod recreated_parent;
+
   use std::{
     fs,
     os::unix::fs::symlink,

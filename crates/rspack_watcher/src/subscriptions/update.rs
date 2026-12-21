@@ -1,16 +1,17 @@
-use std::sync::Arc;
+use std::{io::ErrorKind, sync::Arc};
 
-use rspack_paths::{AssertUtf8, InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
+use rspack_paths::{
+  AssertUtf8, InternedPath, InternedPathSet, Utf8Component, Utf8PathBuf as PathBuf,
+};
 
 use super::{
   AttachEvent, LogicalEntryKind, Resolution, ResolvedTargets, SubscriptionDelta, SubscriptionState,
 };
 use crate::{
-  FsEventKind,
+  FsEvent, FsEventKind,
   directory_watcher::WatcherSubKind,
   link_resolver::LinkResolver,
-  paths::{LogicalPath, TargetPath, TargetPathSet, TargetRef},
-  watcher_manager::normalize_dir_path,
+  paths::{LogicalPath, TargetPath, TargetPathSet, TargetRef, normalize_dir_path},
 };
 
 /// Physical targets whose subscriptions were removed during the current batch,
@@ -47,8 +48,7 @@ impl LogicalEventDeduper {
       *slot = true;
       events.push(AttachEvent {
         dep: dep.clone(),
-        raw: dep.as_interned().clone(),
-        kind,
+        raw: FsEvent::new(dep.as_interned().clone(), kind),
       });
     }
   }
@@ -69,7 +69,139 @@ pub(super) struct UpdateBatch<'a> {
   prune_candidates: PruneCandidates,
 }
 
+enum FileLinkTarget {
+  Present,
+  Missing,
+  Unreachable,
+}
+
+impl FileLinkTarget {
+  fn classify(logical: &LogicalPath, resolved: &[InternedPath]) -> Option<Self> {
+    let link = logical.as_path();
+    let error = match link.metadata() {
+      Ok(meta) => return meta.is_file().then_some(Self::Present),
+      Err(err) => err.kind(),
+    };
+    let (target, hops) = resolved.split_first()?;
+    if hops.is_empty() {
+      // The last symlink can become a real directory before its files are generated.
+      return (error == ErrorKind::NotFound && target == logical.as_interned())
+        .then_some(Self::Missing);
+    }
+    match error {
+      ErrorKind::NotADirectory => return Some(Self::Unreachable),
+      ErrorKind::NotFound => {}
+      _ => return None,
+    }
+    if cfg!(unix)
+      && let Ok(raw) = link.read_link_utf8()
+      && matches!(raw.as_str().rsplit('/').next(), Some("" | "." | ".."))
+    {
+      return Some(Self::Unreachable);
+    }
+    // A missing suffix can be watched, but normalization can also erase an unreachable `missing/..`.
+    for hop in hops {
+      let raw = hop.read_link_utf8().ok()?;
+      let parent = hop.parent()?;
+      if raw.ancestors().any(|prefix| {
+        matches!(
+          prefix.components().next_back(),
+          Some(Utf8Component::ParentDir)
+        ) && !parent.join(prefix).is_dir()
+      }) {
+        return Some(Self::Unreachable);
+      }
+    }
+    Some(Self::Missing)
+  }
+}
+
+impl SubscriptionState {
+  pub(crate) async fn refresh_file_link(
+    &self,
+    path: &InternedPath,
+    is_symlink: bool,
+  ) -> Option<SubscriptionDelta> {
+    let files = self.manager.file_link_subscribers(path);
+    let mut batch = UpdateBatch::new(self, rspack_util::time::current_time());
+    let mut changed = false;
+    let mut dangling_links = Vec::new();
+    for logical in files {
+      let Some(old) = self.lock_logical().files.get(&logical).cloned() else {
+        continue;
+      };
+      // A delayed create for the final file cannot change its own resolution.
+      if !is_symlink
+        && old
+          .target(&logical)
+          .is_some_and(|target| target.as_interned() == path)
+      {
+        continue;
+      }
+      let Some((new, target_state)) = batch.resolve_file_link(&logical, &old).await else {
+        continue;
+      };
+      if !changed {
+        self.reset();
+        changed = true;
+      }
+      new.for_each_target(&logical, |target| {
+        if old.contains_target(&logical, target) {
+          return;
+        }
+        batch.attach_entry_target(target, WatcherSubKind::File, &logical, batch.start_ms);
+        if matches!(target_state, FileLinkTarget::Missing) && new.target(&logical) == Some(target) {
+          dangling_links.push((target.to_owned(), logical.clone()));
+        }
+      });
+      old.for_each_target(&logical, |target| {
+        if !new.contains_target(&logical, target) {
+          // A restored directory drops out of the reverse index before event delivery.
+          if target.as_interned() == path
+            && matches!(target_state, FileLinkTarget::Present)
+            && new.target(&logical).is_some()
+          {
+            batch.attach_events.push(AttachEvent {
+              dep: logical.clone(),
+              raw: FsEvent::new(logical.as_interned().clone(), FsEventKind::Change),
+            });
+          }
+          batch.detach_entry_target(LogicalEntryKind::File, target.to_owned(), &logical);
+        }
+      });
+      self.lock_logical().files.insert(logical, new);
+    }
+    if !changed {
+      return None;
+    }
+    batch.prune_removed(false).await;
+    Some(SubscriptionDelta {
+      dirs_to_scan: batch.dirs_to_scan,
+      dangling_links,
+      attach_events: batch.attach_events,
+      ..Default::default()
+    })
+  }
+}
+
 impl<'a> UpdateBatch<'a> {
+  async fn resolve_file_link(
+    &mut self,
+    logical: &LogicalPath,
+    old: &Resolution,
+  ) -> Option<(Resolution, FileLinkTarget)> {
+    let resolved = self.resolver.as_mut()?.resolve(logical.as_interned());
+    let target_state = FileLinkTarget::classify(logical, &resolved)?;
+    let include_target = !matches!(target_state, FileLinkTarget::Unreachable);
+    let new = self
+      .filter_targets(logical, false, &resolved, include_target)
+      .await;
+    if new.hops() == old.hops() && new.target(logical) == old.target(logical) {
+      return None;
+    }
+    Some((new, target_state))
+  }
+
   pub(super) fn new(state: &'a SubscriptionState, start_ms: u64) -> Self {
     Self {
       state,
@@ -109,6 +241,7 @@ impl<'a> UpdateBatch<'a> {
       #[cfg(feature = "testing")]
       added_missing,
       dirs_to_scan: self.dirs_to_scan,
+      dangling_links: Vec::new(),
       attach_events: self.attach_events,
       deferred_prune,
     }
@@ -224,6 +357,18 @@ impl<'a> UpdateBatch<'a> {
       return Resolution::Direct;
     };
     let resolved = resolver.resolve(logical_path.as_interned());
+    self
+      .filter_targets(logical_path, is_directory, &resolved, true)
+      .await
+  }
+
+  async fn filter_targets(
+    &self,
+    logical_path: &LogicalPath,
+    is_directory: bool,
+    resolved: &[InternedPath],
+    include_target: bool,
+  ) -> Resolution {
     if resolved.len() == 1 && &resolved[0] == logical_path.as_interned() {
       return Resolution::Direct;
     }
@@ -235,6 +380,9 @@ impl<'a> UpdateBatch<'a> {
     let mut target = None;
     let mut hops = Vec::with_capacity(resolved.len().saturating_sub(1));
     for (idx, inner) in resolved.iter().enumerate() {
+      if idx == 0 && !include_target {
+        continue;
+      }
       let accepted =
         inner == accepted_logical || !self.state.manager.is_ignored_path(inner.as_ref()).await;
       if accepted {
@@ -272,7 +420,7 @@ impl<'a> UpdateBatch<'a> {
     if outcome.needs_initial_scan {
       self.queue_scan_dir(outcome.dir);
     }
-    outcome.event.map(|(_, ev_kind)| ev_kind)
+    outcome.event_kind
   }
 
   async fn add_entries(
@@ -361,17 +509,16 @@ impl<'a> UpdateBatch<'a> {
       .state
       .manager
       .attach_directory(target, logical_path, start_ms);
-    for (ev_path, ev_kind) in outcome.events {
-      if ev_kind == FsEventKind::Remove && normalize_dir_path(&ev_path) == outcome.norm {
+    for raw in outcome.events {
+      if raw.kind == FsEventKind::Remove && normalize_dir_path(&raw.path) == outcome.norm {
         deduper.push_self(&mut self.attach_events, logical_path, FsEventKind::Remove);
       } else {
-        if ev_path == *logical_path.as_interned() && ev_kind != FsEventKind::Remove {
+        if raw.path == *logical_path.as_interned() && raw.kind != FsEventKind::Remove {
           deduper.mark_change();
         }
         self.attach_events.push(AttachEvent {
           dep: logical_path.clone(),
-          raw: ev_path,
-          kind: ev_kind,
+          raw,
         });
       }
     }
@@ -383,11 +530,10 @@ impl<'a> UpdateBatch<'a> {
         outcome.nested_subdirs,
         start_ms,
       );
-      for (ev_path, ev_kind) in sub_events {
+      for raw in sub_events {
         self.attach_events.push(AttachEvent {
           dep: logical_path.clone(),
-          raw: ev_path,
-          kind: ev_kind,
+          raw,
         });
       }
       for sub in sub_dirs_to_scan {
@@ -423,7 +569,7 @@ impl<'a> UpdateBatch<'a> {
       || !self
         .attach_events
         .iter()
-        .any(|ev| ev.kind == FsEventKind::Remove)
+        .any(|ev| ev.raw.kind == FsEventKind::Remove)
     {
       return;
     }
@@ -433,7 +579,7 @@ impl<'a> UpdateBatch<'a> {
       .collect();
     let logical = self.state.lock_logical();
     self.attach_events.retain(|ev| {
-      ev.kind != FsEventKind::Remove
+      ev.raw.kind != FsEventKind::Remove
         || (!logical.contains_entry(LogicalEntryKind::Missing, &ev.dep)
           && !missing_norm.contains(&ev.dep.normalized_dir()))
     });

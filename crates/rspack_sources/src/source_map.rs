@@ -311,6 +311,19 @@ impl SourceMap {
   /// - Extra escaping overhead for `sourcesContent` and a ~10% overall safety margin
   #[inline]
   pub fn json_size_hint(&self) -> usize {
+    self.json_size_hint_with_content_len(self.sources_content_len())
+  }
+
+  pub(crate) fn sources_content_len(&self) -> usize {
+    self
+      .sources_content()
+      .iter()
+      .flatten()
+      .map(|c| c.len())
+      .sum()
+  }
+
+  pub(crate) fn json_size_hint_with_content_len(&self, content_len: usize) -> usize {
     // Base structure overhead:
     // {"version":3,"sources":[],"sourcesContent":[],"names":[],"mappings":""}
     // ≈ 70 bytes base + optional fields
@@ -328,12 +341,6 @@ impl SourceMap {
 
     // sourcesContent array
     if !self.sources_content().is_empty() {
-      let content_len: usize = self
-        .sources_content()
-        .iter()
-        .flatten()
-        .map(|c| c.len())
-        .sum();
       // Source content often contains special characters that need escaping
       // Estimate 10% escaping overhead for source content
       size += 19 + content_len + (content_len / 10) + self.sources_content().len() * 5;

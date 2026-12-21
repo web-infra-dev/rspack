@@ -1,10 +1,10 @@
 use std::sync::{
-  Arc, RwLock,
+  Arc,
   atomic::{AtomicBool, Ordering},
 };
 
 use readable_identifier::*;
-use rustc_hash::FxHashMap as HashMap;
+use rspack_util::fx_hash::FxDashMap;
 
 pub type ModuleStaticCache = Arc<ModuleStaticCacheInner>;
 
@@ -45,6 +45,23 @@ impl ModuleStaticCacheInner {
       }
     }
   }
+
+  pub fn ensure_cached_readable_identifier<F: FnOnce() -> String>(
+    &self,
+    key: ReadableIdentifierCacheKey,
+    f: F,
+  ) {
+    if !self.cache_enabled.load(Ordering::Acquire) {
+      return;
+    }
+
+    if self.readable_identifier_cache.contains(&key) {
+      return;
+    }
+
+    let value = f();
+    self.readable_identifier_cache.set(key, value);
+  }
 }
 
 pub(super) mod readable_identifier {
@@ -56,25 +73,24 @@ pub(super) mod readable_identifier {
 
   #[derive(Debug, Default)]
   pub struct ReadableIdentifierCache {
-    cache: RwLock<HashMap<ReadableIdentifierCacheKey, String>>,
+    cache: FxDashMap<ReadableIdentifierCacheKey, String>,
   }
 
   impl ReadableIdentifierCache {
     pub fn clear(&self) {
-      self.cache.write().expect("should get lock").clear();
+      self.cache.clear();
     }
 
     pub fn get(&self, key: &ReadableIdentifierCacheKey) -> Option<String> {
-      let inner = self.cache.read().expect("should get lock");
-      inner.get(key).cloned()
+      self.cache.get(key).map(|value| value.value().clone())
+    }
+
+    pub fn contains(&self, key: &ReadableIdentifierCacheKey) -> bool {
+      self.cache.contains_key(key)
     }
 
     pub fn set(&self, key: ReadableIdentifierCacheKey, value: String) {
-      self
-        .cache
-        .write()
-        .expect("should get lock")
-        .insert(key, value);
+      self.cache.insert(key, value);
     }
   }
 }

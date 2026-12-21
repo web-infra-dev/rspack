@@ -77,6 +77,7 @@ enum ExecAggregateEvent {
 }
 
 enum ExecEvent {
+  Error(rspack_error::Error),
   Execute(EventBatch, EventBatch, Option<InternedPath>),
   Aggregate(FilesData),
   Close,
@@ -121,13 +122,17 @@ impl Executor {
     Arc::clone(&self.files_data)
   }
 
+  pub(crate) fn report_error(&self, error: rspack_error::Error) {
+    let _ = self.exec_tx.send(ExecEvent::Error(error));
+  }
+
   #[cfg(feature = "testing")]
   pub(crate) fn trace(&self) -> crate::testing::ExecutorTrace {
     Arc::clone(&self.aggregate_time.trace)
   }
 
-  /// Abort all executor.
-  async fn abort(&mut self) {
+  /// Detach active handlers without changing `paused` or stopping the forwarding loop.
+  pub(crate) async fn detach_handlers(&mut self) {
     if let Some(execute_aggregate_handle) = std::mem::take(&mut self.execute_aggregate_handle) {
       execute_aggregate_handle.abort();
       // Wait for the aggregate executor to finish
@@ -149,7 +154,7 @@ impl Executor {
 
   /// Abort all executor and close the receiver.
   pub async fn close(&mut self) {
-    self.abort().await;
+    self.detach_handlers().await;
   }
 
   /// Execute the watcher executor loop.
@@ -225,13 +230,13 @@ impl Executor {
         let _ = exec_tx.send(ExecEvent::Close);
       };
 
-      tokio::spawn(future);
+      crate::spawn_boxed(Box::pin(future));
       self.start_waiting = true;
     }
 
     self.paused.store(false, Ordering::Relaxed);
     // abort the previous handlers if they exist
-    self.abort().await;
+    self.detach_handlers().await;
 
     self.run_execute_handler(event_aggregate_handler, event_handler);
 
@@ -280,6 +285,7 @@ fn create_execute_task(
   let future = async move {
     'deliveries: while let Some(exec_event) = exec_rx.lock().await.recv().await {
       match exec_event {
+        ExecEvent::Error(error) => event_aggregate_handler.on_error(error),
         ExecEvent::Execute(raw, recovered, context_removal) => {
           for event in raw.into_iter().chain(recovered) {
             // Handle each event based on its kind
@@ -307,7 +313,7 @@ fn create_execute_task(
       }
     }
   };
-  tokio::spawn(future)
+  crate::spawn_boxed(Box::pin(future))
 }
 
 fn create_execute_aggregate_task(
@@ -376,5 +382,5 @@ fn create_execute_aggregate_task(
     }
   };
 
-  tokio::spawn(future)
+  crate::spawn_boxed(Box::pin(future))
 }

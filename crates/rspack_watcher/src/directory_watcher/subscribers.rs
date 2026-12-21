@@ -475,6 +475,22 @@ pub(crate) struct EntrySubscriberTable {
 }
 
 impl EntrySubscriberTable {
+  pub(crate) fn aliased_files(&self) -> impl Iterator<Item = &InternedPath> {
+    self
+      .entries
+      .iter()
+      .filter(|(target, subs)| match &subs.0 {
+        EntrySubscribersInner::Single(sub) => {
+          sub.kind == WatcherSubKind::File && !target.same_spelling_as(&sub.logical_path)
+        }
+        EntrySubscribersInner::Many(map) => map
+          .entries
+          .iter()
+          .any(|(logical, sub)| sub.mask & MASK_FILE != 0 && !target.same_spelling_as(logical)),
+      })
+      .map(|(target, _)| target.as_interned())
+  }
+
   pub(crate) fn is_empty(&self) -> bool {
     self.entries.is_empty()
   }
@@ -538,6 +554,27 @@ impl EntrySubscriberTable {
       .entries
       .get(target.borrow())
       .is_some_and(EntrySubscribers::has_file)
+  }
+
+  pub(crate) fn has_explicit_file(&self, target: &InternedPath) -> bool {
+    self.entries.get(target).is_some_and(|subs| match &subs.0 {
+      EntrySubscribersInner::Single(sub) => sub.kind == WatcherSubKind::File,
+      EntrySubscribersInner::Many(map) => map.file_count > 0,
+    })
+  }
+
+  pub(crate) fn file_logical_paths(&self, target: &InternedPath) -> Vec<LogicalPath> {
+    self
+      .entries
+      .get(target)
+      .map_or_else(Vec::new, |subs| subs.logical_paths_matching(MASK_FILE))
+  }
+
+  pub(crate) fn all_file_logical_paths(&self) -> impl Iterator<Item = LogicalPath> + '_ {
+    self
+      .entries
+      .values()
+      .flat_map(|subs| subs.logical_paths_matching(MASK_FILE))
   }
 
   pub(crate) fn has_missing(&self, target: &(impl Borrow<InternedPath> + ?Sized)) -> bool {

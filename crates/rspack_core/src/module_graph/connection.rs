@@ -8,7 +8,6 @@ use crate::{
 
 /// A copyable connection identity allocated by its owning module graph.
 /// Multiple connections may share a dependency while retaining distinct IDs.
-#[cacheable(hashable)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModuleGraphConnectionId(u32);
 
@@ -28,7 +27,6 @@ impl std::ops::Deref for ModuleGraphConnectionId {
 
 /// Connections are cloned when concatenation copies an inner module's external
 /// references to a new root, preserving the dependency while changing the origin.
-#[cacheable]
 #[derive(Debug, Clone, Eq)]
 pub struct ModuleGraphConnection {
   pub id: ModuleGraphConnectionId,
@@ -82,6 +80,7 @@ impl ModuleGraphConnection {
     self.conditional = false;
   }
 
+  #[inline]
   pub fn is_active(
     &self,
     module_graph: &ModuleGraph,
@@ -104,6 +103,7 @@ impl ModuleGraphConnection {
       .is_not_false()
   }
 
+  #[inline]
   pub fn is_target_active(
     &self,
     module_graph: &ModuleGraph,
@@ -145,11 +145,13 @@ impl ModuleGraphConnection {
     )
   }
 
+  #[inline]
   pub fn module_identifier(&self) -> &ModuleIdentifier {
     &self.module_identifier
   }
 
   /// used for set module identifier after clone the [ModuleGraphConnection]
+  #[inline]
   pub fn set_module_identifier(&mut self, mi: ModuleIdentifier) {
     self.module_identifier = mi;
   }

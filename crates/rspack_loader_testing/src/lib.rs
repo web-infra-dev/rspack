@@ -164,7 +164,7 @@ impl Loader<RunnerContext> for DependencyLoader {
     );
     let value = loader_context
       .context
-      .fs
+      .fs()
       .read_to_string(&dependency)
       .await?;
     let runs = {
@@ -173,7 +173,7 @@ impl Loader<RunnerContext> for DependencyLoader {
         .expect("dependency loader run counter lock should not be poisoned");
       let count = runs
         .entry((
-          loader_context.context.compiler_id,
+          loader_context.context.compiler_id(),
           loader_context.resource().into(),
         ))
         .or_default();

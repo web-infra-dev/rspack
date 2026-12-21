@@ -107,7 +107,7 @@ impl JavascriptParser<'_> {
 
   fn block_pre_walk_export_named_declaration(&mut self, export: ExportNamedDeclaration) {
     let ast = self.ast.ast;
-    if export.source(ast).is_some() {
+    if export.0.source(ast).is_some() {
       return;
     }
     let drive = self.plugin_drive();

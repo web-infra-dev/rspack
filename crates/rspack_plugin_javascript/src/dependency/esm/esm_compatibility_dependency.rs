@@ -80,7 +80,6 @@ impl DependencyCodeGeneration for ESMCompatibilityDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Default)]
 pub struct ESMCompatibilityDependencyTemplate;
 
@@ -124,11 +123,7 @@ impl DependencyTemplate for ESMCompatibilityDependencyTemplate {
       .get_used(*runtime);
     if !matches!(used, UsageState::Unused) {
       init_fragments.push(Box::new(NormalInitFragment::new(
-        format!(
-          "{}({});\n",
-          runtime_template.render_runtime_globals(&RuntimeGlobals::MAKE_NAMESPACE_OBJECT),
-          runtime_template.render_exports_argument(module.get_exports_argument()),
-        ),
+        runtime_template.define_es_module_flag_statement(module.get_exports_argument()),
         InitFragmentStage::StageESMExports,
         0,
         InitFragmentKey::ESMCompatibility,

@@ -362,3 +362,50 @@ mod async_interceptors {
     Ok(())
   }
 }
+
+mod sync_bail {
+  use rspack_hook::Hook as _;
+
+  use super::*;
+
+  define_hook!(Step: SyncBail(log: &mut String) -> bool, intercept = true);
+
+  struct Tap(char, i32, Option<bool>);
+
+  impl Step for Tap {
+    fn run(&self, log: &mut String) -> Result<Option<bool>> {
+      log.push(self.0);
+      Ok(self.2)
+    }
+
+    fn stage(&self) -> i32 {
+      self.1
+    }
+  }
+
+  struct Extra;
+
+  impl rspack_hook::Interceptor<StepHook> for Extra {
+    fn call_blocking(&self, _hook: &StepHook) -> Result<Vec<<StepHook as rspack_hook::Hook>::Tap>> {
+      Ok(vec![Box::new(Tap('B', 5, Some(false)))])
+    }
+  }
+
+  #[test]
+  fn stops_at_first_some_with_and_without_interceptors() -> Result<()> {
+    let mut hook = StepHook::default();
+    hook.tap(Tap('A', 0, None));
+    hook.tap(Tap('C', 10, Some(true)));
+    hook.tap(Tap('D', 20, None));
+
+    let mut log = String::new();
+    assert_eq!(hook.call(&mut log)?, Some(true));
+    assert_eq!(log, "AC");
+
+    log.clear();
+    hook.intercept(Extra);
+    assert_eq!(hook.call(&mut log)?, Some(false));
+    assert_eq!(log, "AB");
+    Ok(())
+  }
+}

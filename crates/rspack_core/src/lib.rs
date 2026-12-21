@@ -10,6 +10,7 @@ mod compilation;
 mod transient_cache;
 
 mod exports;
+mod extras;
 mod value_cache_versions;
 pub use artifacts::*;
 pub use binding::*;
@@ -25,6 +26,7 @@ pub use compilation::{
   *,
 };
 pub use exports::*;
+pub use extras::*;
 pub use transient_cache::*;
 pub use value_cache_versions::ValueCacheVersions;
 mod concatenation_backend;
@@ -98,8 +100,6 @@ use ustr::Ustr;
 pub use utils::*;
 mod chunk_graph;
 pub use chunk_graph::*;
-mod stats;
-pub use stats::*;
 mod runtime;
 mod runtime_module;
 mod runtime_module_bridge;

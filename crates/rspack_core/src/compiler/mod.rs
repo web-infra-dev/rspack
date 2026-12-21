@@ -5,7 +5,7 @@ use arc_swap::ArcSwapOption;
 use futures::future::join_all;
 use rspack_cacheable::cacheable;
 use rspack_error::{Error, Result};
-use rspack_fs::{IntermediateFileSystem, ReadableFileSystem, WritableFileSystem};
+use rspack_fs::{FilePermissions, ReadableFileSystem, WritableFileSystem};
 use rspack_hook::define_hook;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
 use rspack_sources::BoxSource;
@@ -74,7 +74,6 @@ pub struct CompilerHooks {
 
 static COMPILER_ID: AtomicU32 = AtomicU32::new(0);
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Ord, PartialOrd)]
 pub struct CompilerId(u32);
 
@@ -108,7 +107,7 @@ pub struct Compiler {
   pub compiler_path: Arc<str>,
   pub options: Arc<CompilerOptions>,
   pub output_filesystem: Arc<dyn WritableFileSystem>,
-  pub intermediate_filesystem: Arc<dyn IntermediateFileSystem>,
+  pub intermediate_filesystem: Arc<dyn WritableFileSystem>,
   pub input_filesystem: Arc<dyn ReadableFileSystem>,
   pub compilation: Compilation,
   pub plugin_driver: SharedPluginDriver,
@@ -135,7 +134,7 @@ impl Compiler {
     buildtime_plugins: Vec<BoxPlugin>,
     input_filesystem: Arc<dyn ReadableFileSystem>,
     output_filesystem: Arc<dyn WritableFileSystem>,
-    intermediate_filesystem: Arc<dyn IntermediateFileSystem>,
+    intermediate_filesystem: Arc<dyn WritableFileSystem>,
     resolver_factory: Arc<ResolverFactory>,
     loader_resolver_factory: Arc<ResolverFactory>,
     compiler_context: Option<Arc<CompilerContext>>,
@@ -476,11 +475,15 @@ impl Compiler {
             new_emitted_asset_versions.insert(filename.clone(), asset.info.version.clone());
           }
 
-          if emit_assets_incremental
-            && let Some(old_version) = self.emitted_asset_versions.get(filename)
-            && old_version.as_str() == asset.info.version
-            && !old_version.is_empty()
-          {
+          let version_unchanged = emit_assets_incremental
+            && self
+              .emitted_asset_versions
+              .get(filename)
+              .is_some_and(|old_version| {
+                !old_version.is_empty() && old_version.as_str() == asset.info.version
+              });
+
+          if version_unchanged && (!write_files || asset.info.file_attributes.is_none()) {
             return;
           }
 
@@ -488,12 +491,14 @@ impl Compiler {
           let s = unsafe { token.used((&self, filename, asset, output_path)) };
 
           let emit_limit = emit_limit.clone();
-          s.spawn(|(this, filename, asset, output_path)| async move {
+          s.spawn(move |(this, filename, asset, output_path)| async move {
             let _permit = emit_limit
               .acquire()
               .await
               .expect("emit limit semaphore should not be closed");
-            this.emit_asset(output_path, filename, asset).await
+            this
+              .emit_asset(output_path, filename, asset, version_unchanged)
+              .await
           });
         })
     })
@@ -518,6 +523,7 @@ impl Compiler {
     output_path: &Utf8Path,
     filename: &str,
     asset: &CompilationAsset,
+    version_unchanged: bool,
   ) -> Result<()> {
     let Some(source) = asset.get_source() else {
       return Ok(());
@@ -553,17 +559,70 @@ impl Compiler {
             .chain(&info.full_hash)
             .any(|hash| target_file.contains(hash)));
 
-      if !reuse_immutable {
+      let wrote_file = if reuse_immutable {
+        false
+      } else {
         let content = source.buffer();
-        let unchanged = existing_file.is_some_and(|stat| stat.size == content.len() as u64)
+        let unchanged = existing_file
+          .as_ref()
+          .is_some_and(|stat| stat.size == content.len() as u64)
           && fs
             .read_file(&file_path)
             .await
             .is_ok_and(|previous| content == previous);
         if !unchanged {
           fs.write_buffer(&file_path, content).await?;
-          self.compilation.emitted_assets.insert(filename.to_string());
         }
+        !unchanged
+      };
+
+      // Access times can change during the content comparison.
+      if let Some(attributes) = &info.file_attributes
+        && (wrote_file
+          || existing_file.as_ref().is_none_or(|stat| {
+            let mode_mask = if attributes.permissions_required {
+              0o777
+            } else {
+              0o7777
+            };
+            attributes
+              .mode
+              .is_some_and(|mode| stat.mode.map(|mode| mode & mode_mask) != Some(mode))
+              || attributes
+                .timestamps
+                .is_some_and(|(_, mtime)| stat.mtime_ms != mtime)
+          }))
+      {
+        if let Some(mode) = attributes.mode {
+          if attributes.permissions_required && !fs.supports_set_permissions() {
+            return Err(rspack_error::error!(
+              "Failed to set permissions for {file_path}: output file system cannot set file permissions"
+            ));
+          }
+          if let Err(error) = fs
+            .set_permissions(&file_path, FilePermissions::from_mode(u32::from(mode)))
+            .await
+          {
+            let message = format!("Failed to set permissions for {file_path}: {error}");
+            if attributes.permissions_required {
+              return Err(rspack_error::error!("{message}"));
+            }
+            self.compilation.get_logger("rspack.Compiler").warn(message);
+          }
+        }
+        if let Some((atime, mtime)) = attributes.timestamps {
+          fs.set_times(&file_path, atime, mtime)
+            .await
+            .map_err(|error| {
+              rspack_error::error!("Failed to set timestamps for {file_path}: {error}")
+            })?;
+        }
+      }
+
+      if wrote_file {
+        self.compilation.emitted_assets.insert(filename.to_string());
+      } else if version_unchanged {
+        return Ok(());
       }
     }
 

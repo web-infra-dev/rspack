@@ -1,6 +1,9 @@
 use rspack_intern::Atom;
 
-use crate::{ExportsInfoArtifact, ExportsInfoData, GetTargetResult, ModuleGraph, get_target};
+use crate::{
+  ExportInfoData, ExportsInfoArtifact, ExportsInfoData, GetTargetResult, ModuleGraph,
+  ResolvedExportInfoTarget, get_target,
+};
 
 pub fn is_this_free_export(
   exports_info: &ExportsInfoData,
@@ -16,19 +19,22 @@ pub fn is_this_free_export(
   if export_info.this_free() {
     return true;
   }
-  let Some(GetTargetResult::Target(target)) = get_target(
-    export_info,
-    mg,
-    exports_info_artifact,
-    &|_| true,
-    &mut Default::default(),
-  ) else {
+  let resolve_filter = |target: &ResolvedExportInfoTarget| {
+    mg.dependency_by_id(&target.dependency).forwards_this_free()
+  };
+  let Some(GetTargetResult::Target(target)) =
+    get_target(export_info, mg, exports_info_artifact, &resolve_filter)
+  else {
     return false;
   };
-  target.export.as_deref().is_some_and(|names| {
-    exports_info_artifact
-      .get_exports_info_data(&target.module)
-      .get_read_only_export_info_recursive(exports_info_artifact, names)
-      .is_some_and(|export_info| export_info.this_free())
-  })
+  if !resolve_filter(&target) {
+    return false;
+  }
+  let Some(names) = target.export.as_deref() else {
+    return false;
+  };
+  exports_info_artifact
+    .get_exports_info_data(&target.module)
+    .get_read_only_export_info_recursive(exports_info_artifact, names)
+    .is_some_and(ExportInfoData::this_free)
 }

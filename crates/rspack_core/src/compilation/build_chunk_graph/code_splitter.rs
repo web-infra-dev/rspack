@@ -36,9 +36,14 @@ pub(crate) type DependenciesBlockIdentifierMap<V> =
 pub(crate) type DependenciesBlockIdentifierSet =
   std::collections::HashSet<DependenciesBlockIdentifier, BuildHasherDefault<FxHasher>>;
 
-// Most prepared connection groups hold one or two dependencies, so keep the ids
-// inline instead of allocating a shared slice per group.
-type ConnectionIdList = SmallVec<[DependencyId; 2]>;
+// Keep small groups inline. Four dependency IDs fit in the same space as two
+// on 64-bit targets with the smallvec union layout.
+const INLINE_CONNECTIONS: usize = if cfg!(target_pointer_width = "64") {
+  4
+} else {
+  2
+};
+type ConnectionIdList = SmallVec<[DependencyId; INLINE_CONNECTIONS]>;
 type PreparedBlockConnectionMap = Vec<PreparedBlockConnection>;
 type BlockModules = Vec<(ModuleIdentifier, ConnectionState, ConnectionIdList)>;
 type BlockConnectionMap = DependenciesBlockIdentifierMap<Arc<BlockModules>>;
@@ -1394,11 +1399,9 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         continue;
       };
 
-      let mut visited = IdentifierSet::default();
-
       let mut ctx = (0, 0, Default::default());
       for root in roots {
-        self.calculate_order_index(root, runtime.clone(), &mut visited, &mut ctx, compilation);
+        self.calculate_order_index(root, &runtime, &mut ctx, compilation);
 
         let chunk_group = compilation
           .build_chunk_graph_artifact
@@ -1488,33 +1491,30 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
   fn calculate_order_index(
     &mut self,
     module_identifier: ModuleIdentifier,
-    runtime: Arc<RuntimeSpec>,
-    visited: &mut IdentifierSet,
+    runtime: &Arc<RuntimeSpec>,
     ctx: &mut (u32, u32, IdentifierIndexMap<(u32, u32)>),
     compilation: &Compilation,
   ) {
-    if !visited.insert(module_identifier) {
+    // Insert before descending to break cycles. Descendants only append, so the
+    // index remains valid even when the map grows during recursion.
+    let indexmap::map::Entry::Vacant(entry) = ctx.2.entry(module_identifier) else {
       return;
-    }
-    let block_modules =
-      self.get_block_modules(module_identifier.into(), Some(runtime.clone()), compilation);
-
-    let indices = ctx.2.entry(module_identifier).or_default();
-
-    indices.0 = ctx.0;
+    };
+    let index = entry.index();
+    entry.insert((ctx.0, 0));
     ctx.0 += 1;
 
+    let block_modules =
+      self.get_block_modules(module_identifier.into(), Some(runtime.clone()), compilation);
     for (module, state, _) in block_modules.iter() {
       if state.is_false() {
         continue;
       }
 
-      self.calculate_order_index(*module, runtime.clone(), visited, ctx, compilation);
+      self.calculate_order_index(*module, runtime, ctx, compilation);
     }
 
-    let indices = ctx.2.entry(module_identifier).or_default();
-
-    indices.1 = ctx.1;
+    ctx.2[index].1 = ctx.1;
     ctx.1 += 1;
   }
 
@@ -2892,16 +2892,22 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       })
       .filter_map(|entry| entry)
       .collect::<IdentifierMap<_>>();
-    self.conditional_modules = self
-      .prepared_connection_map
-      .iter()
-      .filter_map(|(module, connections)| {
-        connections
-          .iter()
-          .any(|connection| connection.has_conditional_imports(mg))
-          .then_some(*module)
-      })
-      .collect();
+    // Only incremental chunk graph reuse revalidates conditional imports.
+    if compilation
+      .incremental
+      .passes_enabled(IncrementalPasses::BUILD_CHUNK_GRAPH)
+    {
+      self.conditional_modules = self
+        .prepared_connection_map
+        .iter()
+        .filter_map(|(module, connections)| {
+          connections
+            .iter()
+            .any(|connection| connection.has_conditional_imports(mg))
+            .then_some(*module)
+        })
+        .collect();
+    }
 
     let mut prepared_blocks_map = DependenciesBlockIdentifierMap::<
       Vec<AsyncDependenciesBlockIdentifier>,

@@ -7,11 +7,11 @@ use super::{
   associations::{UniqueEvents, record_ancestor_change, record_ancestor_removal},
 };
 use crate::{
-  FsEventKind, ResolvedEvents,
-  analyzer::{Analyzer, RecommendedAnalyzer},
-  paths::LogicalPath,
+  FsEvent, FsEventKind, ResolvedEvents,
+  analyzer::Analyzer,
+  paths::{LogicalPath, normalize_dir_path, os_dir_path},
   time::ReportedBaseline,
-  watcher_manager::{WatcherManager, normalize_dir_path, os_dir_path},
+  watcher_manager::WatcherManager,
 };
 
 #[derive(Clone, Copy)]
@@ -26,9 +26,6 @@ pub(super) struct RemoveOptions {
 struct RemoveAccumulator {
   associated: UniqueEvents,
   raw: UniqueEvents,
-  explicit_dir_deps: InternedPathSet,
-  direct_file_deps: InternedPathSet,
-  file_or_missing_deps: InternedPathSet,
 }
 
 impl RemoveAccumulator {
@@ -53,9 +50,9 @@ impl RemoveAccumulator {
           continue;
         }
         let logical = logical.into_interned();
-        acc.explicit_dir_deps.insert(logical.clone());
-        acc.associated.push(logical.clone(), FsEventKind::Remove);
-        acc.raw.push(logical, FsEventKind::Remove);
+        let event = FsEvent::new(logical, FsEventKind::Remove);
+        acc.associated.push(event.clone());
+        acc.raw.push(event);
       }
     }
 
@@ -66,15 +63,14 @@ impl RemoveAccumulator {
   fn record_removed_files(&mut self, logicals: Vec<LogicalPath>) {
     for logical in logicals {
       let logical = logical.into_interned();
-      self.direct_file_deps.insert(logical.clone());
-      self.file_or_missing_deps.insert(logical.clone());
-      self.associated.push(logical.clone(), FsEventKind::Remove);
-      self.raw.push(logical, FsEventKind::Remove);
+      let event = FsEvent::new(logical, FsEventKind::Remove);
+      self.associated.push(event.clone());
+      self.raw.push(event);
     }
   }
 
   fn into_resolved(
-    mut self,
+    self,
     target: &EventTarget<'_>,
     initial_missing: bool,
   ) -> Option<ResolvedEvents> {
@@ -83,24 +79,6 @@ impl RemoveAccumulator {
         dep.kind == FsEventKind::Change && normalize_dir_path(&dep.path) != target.norm
       }))
     .then(|| target.path.clone());
-    if context_removal.is_some() {
-      self.associated.retain_mut(|dep| {
-        if dep.kind == FsEventKind::Remove
-          && !self.file_or_missing_deps.contains(&dep.path)
-          && !(self.explicit_dir_deps.contains(&dep.path)
-            && normalize_dir_path(&dep.path) != target.norm)
-        {
-          dep.kind = FsEventKind::Change;
-          return normalize_dir_path(&dep.path) != target.norm;
-        }
-        true
-      });
-      self.raw.retain(|ev| {
-        self.direct_file_deps.contains(&ev.path)
-          || !self.explicit_dir_deps.contains(&ev.path)
-          || normalize_dir_path(&ev.path) != target.norm
-      });
-    }
 
     (!self.associated.is_empty()).then(|| ResolvedEvents {
       dependencies: self.associated.into_vec(),
@@ -113,18 +91,26 @@ impl RemoveAccumulator {
 
 pub(super) fn handle_remove_event(
   manager: &Arc<WatcherManager>,
-  analyzer: &Arc<RecommendedAnalyzer>,
+  analyzer: &impl Analyzer,
   target: &EventTarget<'_>,
+  retargeted_links: &[LogicalPath],
   options: RemoveOptions,
 ) -> Option<ResolvedEvents> {
-  let direct_logical_deps = clear_removed_target(manager, target, options);
+  let mut direct_logical_deps = clear_removed_target(manager, target, options);
+  // A retargeted link already reported a change. Its absent target should
+  // only notify ancestors if another subscription needs the initial removal.
+  if !retargeted_links.is_empty() {
+    direct_logical_deps.retain(|dep| !retargeted_links.contains(dep));
+  }
   let mut acc = RemoveAccumulator::collect_direct(
     manager,
     target,
     direct_logical_deps,
     options.initial_missing,
   );
-  propagate_removed_ancestors(manager, analyzer, target, options.now, &mut acc);
+  if retargeted_links.is_empty() || !acc.associated.is_empty() {
+    propagate_removed_ancestors(manager, analyzer, target, options.now, &mut acc);
+  }
 
   if options.is_scan {
     analyzer.invalidate_path(target.path);
@@ -134,6 +120,18 @@ pub(super) fn handle_remove_event(
   }
 
   acc.into_resolved(target, options.initial_missing)
+}
+
+pub(super) fn remove_ignored_file_parent(
+  manager: &WatcherManager,
+  target: &EventTarget<'_>,
+) -> Option<ResolvedEvents> {
+  let mut files = Vec::new();
+  collect_removed_dir_file_subs(manager, &target.norm, &mut files);
+  manager.handle_directory_removed(&target.norm);
+  let mut acc = RemoveAccumulator::default();
+  acc.record_removed_files(files);
+  acc.into_resolved(target, false)
 }
 
 fn collect_removed_dir_file_subs(
@@ -170,21 +168,6 @@ fn collect_removed_subtree_file_subs(
   for dw_key in descendants {
     collect_removed_dir_file_subs(manager, dw_key, out);
   }
-}
-
-fn collect_descendant_dws(manager: &WatcherManager, root: &InternedPath) -> Vec<InternedPath> {
-  if !manager.has_descendant_dw(root) {
-    return Vec::new();
-  }
-  manager
-    .directories
-    .iter()
-    .filter(|entry| {
-      let key = entry.key();
-      *key != *root && key.starts_with(root)
-    })
-    .map(|entry| entry.key().clone())
-    .collect()
 }
 
 fn clear_removed_target(
@@ -242,7 +225,7 @@ fn clear_removed_target(
     // descendant invalidates this marker rather than being overwritten by it.
     manager.mark_subtree_swept(&target.norm);
     let affected_dws = if !was_file {
-      collect_descendant_dws(manager, &target.norm)
+      manager.collect_descendant_dws(&target.norm)
     } else {
       Vec::new()
     };
@@ -276,7 +259,7 @@ fn clear_removed_target(
 /// the first existing ancestor (then switch to pure in-memory propagation).
 fn propagate_removed_ancestors(
   manager: &WatcherManager,
-  analyzer: &RecommendedAnalyzer,
+  analyzer: &impl Analyzer,
   target: &EventTarget<'_>,
   now: u64,
   acc: &mut RemoveAccumulator,
@@ -291,7 +274,7 @@ fn propagate_removed_ancestors(
         analyzer.invalidate_path(&ancestor);
         if !manager.is_subtree_swept(&ancestor) {
           manager.mark_subtree_swept(&ancestor);
-          let descendants = collect_descendant_dws(manager, &ancestor);
+          let descendants = manager.collect_descendant_dws(&ancestor);
           let mut removed_files = Vec::new();
           collect_removed_subtree_file_subs(
             manager,
@@ -306,12 +289,7 @@ fn propagate_removed_ancestors(
             manager.handle_directory_removed(&dw_key);
           }
         }
-        record_ancestor_removal(
-          manager,
-          &ancestor,
-          &mut acc.associated,
-          &mut acc.file_or_missing_deps,
-        );
+        record_ancestor_removal(manager, &ancestor, &mut acc.associated);
         continue;
       }
     }

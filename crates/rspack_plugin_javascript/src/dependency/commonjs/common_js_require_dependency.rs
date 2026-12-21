@@ -190,7 +190,6 @@ impl DependencyCodeGeneration for CommonJsRequireDependency {
 
 impl AsContextDependency for CommonJsRequireDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct CommonJsRequireDependencyTemplate;
 

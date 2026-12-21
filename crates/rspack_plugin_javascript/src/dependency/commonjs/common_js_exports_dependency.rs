@@ -1,15 +1,18 @@
+use std::borrow::Cow;
+
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsPreset, AsVec},
 };
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, ConnectionState, Dependency, DependencyCategory,
   DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportNameOrSpec, ExportSpec, ExportsInfoArtifact,
-  ExportsOfExportsSpec, ExportsSpec, InitFragmentExt, InitFragmentKey, InitFragmentStage,
-  ModuleGraph, ModuleGraphCacheArtifact, NormalInitFragment, RuntimeGlobals, RuntimeSpec,
-  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedName, property_access,
+  ExportsOfExportsSpec, ExportsSpec, InitFragmentExt, InitFragmentKey, InitFragmentStage, Module,
+  ModuleCodeTemplate, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, NormalInitFragment,
+  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource,
+  UsedName, property_access,
 };
 use rspack_hash::RspackHasher;
 use rspack_util::json_stringify_str;
@@ -29,6 +32,28 @@ pub enum ExportsBase {
 }
 
 impl ExportsBase {
+  pub(super) fn render(
+    self,
+    module: &dyn Module,
+    runtime_template: &mut ModuleCodeTemplate,
+    is_worker_entry: bool,
+  ) -> Cow<'static, str> {
+    match self {
+      Self::Exports | Self::DefinePropertyExports => {
+        Cow::Borrowed(runtime_template.render_exports_argument(module.get_exports_argument()))
+      }
+      Self::ModuleExports | Self::DefinePropertyModuleExports => Cow::Owned(format!(
+        "{}.exports",
+        runtime_template.render_module_argument(module.get_module_argument())
+      )),
+      Self::This | Self::DefinePropertyThis => Cow::Owned(if is_worker_entry {
+        runtime_template.render_runtime_globals(&RuntimeGlobals::GLOBAL)
+      } else {
+        runtime_template.render_this_exports()
+      }),
+    }
+  }
+
   pub const fn is_exports(&self) -> bool {
     matches!(self, Self::Exports | Self::DefinePropertyExports)
   }
@@ -65,6 +90,9 @@ pub struct CommonJsExportsDependency {
   base: ExportsBase,
   #[cacheable(with=AsVec<AsPreset>)]
   names: Vec<Atom>,
+  /// The assigned value is a function that never observes its `this` value,
+  /// so importers may call it without the `(0, fn)()` wrapper.
+  this_free: bool,
 }
 
 impl CommonJsExportsDependency {
@@ -80,7 +108,12 @@ impl CommonJsExportsDependency {
       value_range,
       base,
       names,
+      this_free: false,
     }
+  }
+
+  pub(crate) fn set_this_free(&mut self) {
+    self.this_free = true;
   }
 }
 
@@ -115,6 +148,7 @@ impl Dependency for CommonJsExportsDependency {
       // Check out test case `configCases/mangle/mangle-with-object-prop`
       can_mangle: Some(!OBJECT_PROTOTYPE_METHODS.contains(&name.as_str())),
       name,
+      this_free: self.this_free.then_some(true),
       ..Default::default()
     })];
     Some(ExportsSpec {
@@ -138,7 +172,7 @@ impl Dependency for CommonJsExportsDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     ConnectionState::Active(false)
@@ -168,7 +202,6 @@ impl DependencyCodeGeneration for CommonJsExportsDependency {
 
 impl AsContextDependency for CommonJsExportsDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct CommonJsExportsDependencyTemplate;
 
@@ -208,28 +241,12 @@ impl DependencyTemplate for CommonJsExportsDependencyTemplate {
       .exports_info_artifact
       .get_exports_info_data(&module.identifier());
     let used = if is_worker_entry {
-      Some(UsedName::Normal(dep.names.clone()))
+      Some(UsedName::Normal(dep.names.as_slice().into()))
     } else {
       exports_info.get_used_name(&compilation.exports_info_artifact, *runtime, &dep.names)
     };
 
-    let exports_argument = module.get_exports_argument();
-    let module_argument = module.get_module_argument();
-
-    let base = if dep.base.is_exports() {
-      runtime_template.render_exports_argument(exports_argument)
-    } else if dep.base.is_module_exports() {
-      format!(
-        "{}.exports",
-        runtime_template.render_module_argument(module_argument)
-      )
-    } else if is_worker_entry {
-      runtime_template.render_runtime_globals(&RuntimeGlobals::GLOBAL)
-    } else if dep.base.is_this() {
-      runtime_template.render_this_exports()
-    } else {
-      panic!("Unexpected base type");
-    };
+    let base = dep.base.render(*module, runtime_template, is_worker_entry);
 
     if dep.base.is_expression() {
       if let Some(UsedName::Normal(used)) = used {

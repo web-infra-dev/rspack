@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use either::Either;
 use rspack_intern::Atom;
+use smallvec::smallvec;
 
 use super::{ExportInfoData, ExportProvided, ExportsInfoData, UsageState, UsedName, UsedNameItem};
 use crate::{
@@ -61,28 +62,18 @@ impl ExportsInfoData {
     Some(self)
   }
 
-  pub fn get_relevant_exports(&self, runtime: Option<&RuntimeSpec>) -> Vec<&ExportInfoData> {
-    let mut list = Vec::with_capacity(self.exports().len() + 1);
-    for export_info in self.exports().values() {
-      let used = export_info.get_used(runtime);
-      if matches!(used, UsageState::Unused) {
-        continue;
-      }
-      if matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
-        continue;
-      }
-      list.push(export_info);
-    }
-
-    let other_export_info = self.other_exports_info();
-    if !matches!(
-      other_export_info.provided(),
-      Some(ExportProvided::NotProvided)
-    ) && other_export_info.get_used(runtime) != UsageState::Unused
-    {
-      list.push(other_export_info);
-    }
-    list
+  pub fn get_relevant_exports<'a>(
+    &'a self,
+    runtime: Option<&'a RuntimeSpec>,
+  ) -> impl Iterator<Item = &'a ExportInfoData> {
+    self
+      .exports()
+      .values()
+      .chain(std::iter::once(self.other_exports_info()))
+      .filter(move |info| {
+        info.get_used(runtime) != UsageState::Unused
+          && !matches!(info.provided(), Some(ExportProvided::NotProvided))
+      })
   }
 
   pub fn get_used_exports(&self, runtime: Option<&RuntimeSpec>) -> UsedExports {
@@ -267,13 +258,13 @@ impl ExportsInfoData {
       if !self.is_used(runtime) {
         return None;
       }
-      return Some(UsedName::Normal(vec![]));
+      return Some(UsedName::Normal(smallvec![]));
     }
 
     let export_info = self.get_read_only_export_info(&names[0]);
     let first = export_info.get_used_name(Some(&names[0]), runtime)?;
     let mut arr = match first {
-      UsedNameItem::Str(first) => UsedName::Normal(vec![first]),
+      UsedNameItem::Str(first) => UsedName::Normal(smallvec![first]),
       UsedNameItem::Inlined(inlined) => UsedName::Inlined(InlinedUsedName::new(inlined)),
     };
     if names.len() == 1 {

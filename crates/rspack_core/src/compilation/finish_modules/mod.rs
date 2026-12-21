@@ -146,96 +146,78 @@ fn collect_dependencies_diagnostics(
   dependencies_diagnostics_artifact: &mut DependenciesDiagnosticsArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> Vec<Diagnostic> {
-  let build_module_graph_artifact = &compilation.build_module_graph_artifact;
-  // Compute modules while holding the lock, then release it
-  let (modules, has_mutations) = {
-    let mutations = compilation
-      .incremental
-      .mutations_read(IncrementalPasses::FINISH_MODULES);
+  let module_graph = compilation.build_module_graph_artifact.get_module_graph();
+  let module_graph_cache = &compilation.module_graph_cache_artifact;
+  let collect_diagnostics = |module_identifier: &ModuleIdentifier| {
+    let mgm = module_graph
+      .module_graph_module_by_identifier(module_identifier)
+      .expect("should have mgm");
+    let diagnostics_context = DependencyDiagnosticsContext::default();
+    mgm
+      .all_dependencies()
+      .iter()
+      .filter_map(|dependency_id| {
+        let dependency = module_graph.dependency_by_id(dependency_id);
+        dependency
+          .get_diagnostics(
+            module_graph,
+            module_graph_cache,
+            exports_info_artifact,
+            &diagnostics_context,
+          )
+          .map(|diagnostics| {
+            diagnostics.into_iter().map(|mut diagnostic| {
+              diagnostic.module_identifier = Some(*module_identifier);
+              diagnostic.loc = dependency.loc();
+              diagnostic
+            })
+          })
+      })
+      .flatten()
+      .collect::<Vec<_>>()
+  };
 
-    // TODO move diagnostic collect to make
-    if let Some(mutations) = mutations {
-      if !dependencies_diagnostics_artifact.is_empty() {
-        let revoked_modules = mutations.iter().filter_map(|mutation| match mutation {
-          Mutation::ModuleRemove { module } => Some(*module),
-          _ => None,
-        });
-        for revoked_module in revoked_modules {
-          dependencies_diagnostics_artifact.remove(&revoked_module);
-        }
-        let modules = mutations
-          .get_affected_modules_with_module_graph(build_module_graph_artifact.get_module_graph());
-        let logger = compilation.get_logger("rspack.incremental.finishModules");
-        logger.log(format!(
-          "{} modules are affected, {} in total",
-          modules.len(),
-          build_module_graph_artifact.get_module_graph().modules_len()
-        ));
-        (modules, true)
-      } else {
-        (
-          build_module_graph_artifact
-            .get_module_graph()
-            .modules_keys()
-            .copied()
-            .collect(),
-          true,
-        )
-      }
+  let modules = {
+    let Some(mutations) = compilation
+      .incremental
+      .mutations_read(IncrementalPasses::FINISH_MODULES)
+    else {
+      return module_graph
+        .modules_par()
+        .flat_map_iter(|(id, _)| collect_diagnostics(id))
+        .collect();
+    };
+    if dependencies_diagnostics_artifact.is_empty() {
+      module_graph.modules_keys().copied().collect()
     } else {
-      (
-        build_module_graph_artifact
-          .get_module_graph()
-          .modules_keys()
-          .copied()
-          .collect(),
-        false,
-      )
+      let revoked_modules = mutations.iter().filter_map(|mutation| match mutation {
+        Mutation::ModuleRemove { module } => Some(*module),
+        _ => None,
+      });
+      for revoked_module in revoked_modules {
+        dependencies_diagnostics_artifact.remove(&revoked_module);
+      }
+      let modules = mutations.get_affected_modules_with_module_graph(module_graph);
+      let logger = compilation.get_logger("rspack.incremental.finishModules");
+      logger.log(format!(
+        "{} modules are affected, {} in total",
+        modules.len(),
+        module_graph.modules_len()
+      ));
+      modules
     }
   };
-
-  let module_graph = build_module_graph_artifact.get_module_graph();
-  let module_graph_cache = &compilation.module_graph_cache_artifact;
   let dependencies_diagnostics: DependenciesDiagnosticsArtifact = modules
     .par_iter()
-    .map(|module_identifier| {
-      let mgm = module_graph
-        .module_graph_module_by_identifier(module_identifier)
-        .expect("should have mgm");
-      let diagnostics_context = DependencyDiagnosticsContext::default();
-      let diagnostics = mgm
-        .all_dependencies()
-        .iter()
-        .filter_map(|dependency_id| {
-          let dependency = module_graph.dependency_by_id(dependency_id);
-          dependency
-            .get_diagnostics(
-              module_graph,
-              module_graph_cache,
-              exports_info_artifact,
-              &diagnostics_context,
-            )
-            .map(|diagnostics| {
-              diagnostics.into_iter().map(|mut diagnostic| {
-                diagnostic.module_identifier = Some(*module_identifier);
-                diagnostic.loc = dependency.loc();
-                diagnostic
-              })
-            })
-        })
-        .flatten()
-        .collect::<Vec<_>>();
-      (*module_identifier, diagnostics)
-    })
+    .map(|id| (*id, collect_diagnostics(id)))
     .collect::<rspack_collections::IdentifierMap<Vec<Diagnostic>>>()
     .into();
-  let all_modules_diagnostics = if has_mutations {
-    dependencies_diagnostics_artifact.extend(dependencies_diagnostics);
-    dependencies_diagnostics_artifact.clone()
-  } else {
-    dependencies_diagnostics
-  };
-  all_modules_diagnostics.into_values().flatten().collect()
+  dependencies_diagnostics_artifact.extend(dependencies_diagnostics);
+  dependencies_diagnostics_artifact
+    .clone()
+    .into_values()
+    .flatten()
+    .collect()
 }
 
 fn apply_side_effects_state_artifact(

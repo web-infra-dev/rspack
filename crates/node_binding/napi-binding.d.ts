@@ -490,6 +490,8 @@ export interface AssetInfoRelated {
 
 export declare function async(path: string, request: string): Promise<ResolveResult>
 
+export declare function buildInfoCommitExtras(buildInfo: KnownBuildInfo, keys?: Array<string>, jsonValues?: Array<string>, bufferValues?: Array<Buffer | undefined>): void
+
 export interface BuiltinPlugin {
   name: BuiltinPluginName | CustomPluginName
   options: unknown
@@ -597,7 +599,6 @@ export declare enum BuiltinPluginName {
   LazyCompilationPlugin = 'LazyCompilationPlugin',
   ModuleInfoHeaderPlugin = 'ModuleInfoHeaderPlugin',
   HttpUriPlugin = 'HttpUriPlugin',
-  CssChunkingPlugin = 'CssChunkingPlugin',
   RscServerPlugin = 'RscServerPlugin',
   RscClientPlugin = 'RscClientPlugin',
 }
@@ -883,6 +884,7 @@ export interface JsHelpers {
   createDescriptionFileData: (read: { (): string[]; (key: string): unknown }) => object
   applyIndexedArrayUpdates: <T>(source: ReadonlyArray<T>, target: T[], commands: Uint32Array) => void
   swapRemoveArrayElements: <T>(array: T[], removedIndices: Uint32Array) => void
+  hydrateBuildInfo: (target: BuildInfo, keys: Array<string>, values: Array<string | Buffer>) => void
 }
 
 export interface JsHtmlPluginAssets {
@@ -1446,7 +1448,7 @@ export interface JsStatsChunk {
   reason?: string
   rendered: boolean
   sizes: Record<string, number>
-  origins: Array<JsOriginRecord>
+  origins?: Array<JsOriginRecord>
   moduleListId?: number
 }
 
@@ -1593,6 +1595,7 @@ export interface JsStatsOptions {
   chunkGroupChildren: boolean
   chunkGroups: boolean
   chunkModules: boolean
+  chunkOrigins?: boolean
   chunkRelations: boolean
   depth: boolean
   entrypoints: boolean | string
@@ -1935,6 +1938,13 @@ export interface NapiResolveOptions {
    * Default `false`
    */
   enablePnp?: boolean
+  /**
+   * Path to a [Node.js package map](https://nodejs.org/api/packages.html#package-maps).
+   * When set, packages are located through the package map instead of the `node_modules` hierarchy.
+   *
+   * Default `None`
+   */
+  packageMap?: string
 }
 
 /**
@@ -2309,12 +2319,22 @@ export interface RawCopyPattern {
    */
   info?: RawInfo
   /**
-   * Determines whether to copy file permissions from the source to the destination.
-   * When set to true, the plugin will preserve executable permissions and other file modes.
-   * This is particularly useful when copying scripts or executable files.
+   * Legacy alias for `preservePermissions`, used when that option is unset.
+   * Permission failures are logged as warnings and the build continues.
+   * @deprecated Use `preservePermissions` instead. This option will be removed in a future release.
    * @default false
    */
   copyPermissions?: boolean
+  /**
+   * Preserve the source file's Unix read, write, and execute permissions.
+   * @default false
+   */
+  preservePermissions?: boolean
+  /**
+   * Preserve the source file's access and modification times.
+   * @default false
+   */
+  preserveTimestamps?: boolean
   /**
    * Allows to modify the file contents.
    * @default undefined
@@ -2340,13 +2360,6 @@ export interface RawCssAutoOrModuleParserOptions {
   function?: boolean
   grid?: boolean
   pure?: boolean
-}
-
-export interface RawCssChunkingPluginOptions {
-  strict?: boolean
-  minSize?: number
-  maxSize?: number
-  exclude?: RegExp
 }
 
 export interface RawCssExtractPluginOption {
@@ -2894,6 +2907,7 @@ export interface RawModuleFederationRuntimeExperimentsOptions {
 
 export interface RawModuleFederationRuntimePluginOptions {
   entryRuntime?: string | undefined
+  removeUnusedRuntime?: boolean | RegExp
   experiments?: RawModuleFederationRuntimeExperimentsOptions
 }
 
@@ -3176,6 +3190,7 @@ export interface RawResolveOptions {
   restrictions?: (string | RegExp)[]
   roots?: Array<string>
   pnp?: boolean
+  packageMap?: string | false
 }
 
 export interface RawResolveOptionsWithDependencyType {
@@ -3203,6 +3218,7 @@ export interface RawResolveOptionsWithDependencyType {
   dependencyType?: string
   resolveToContext?: boolean
   pnp?: boolean
+  packageMap?: string | false
 }
 
 export interface RawResolveTsconfigOptions {
@@ -3540,7 +3556,7 @@ export interface RegisterJsTaps {
   registerCompilerEmitTaps: (stages: Array<number>) => Array<{ function: (() => Promise<void>); stage: number; }>
   registerCompilerAfterEmitTaps: (stages: Array<number>) => Array<{ function: (() => Promise<void>); stage: number; }>
   registerCompilerAssetEmittedTaps: (stages: Array<number>) => Array<{ function: ((arg: JsAssetEmittedArgs) => Promise<void>); stage: number; }>
-  registerCompilationBuildModuleTaps: (stages: Array<number>) => Array<{ function: ((arg: Module) => void); stage: number; }>
+  registerCompilationBuildModuleTaps: (stages: Array<number>) => Array<{ function: ((module: Module, hasParallelLoaders: boolean) => void); stage: number; }>
   registerCompilationStillValidModuleTaps: (stages: Array<number>) => Array<{ function: ((arg: Module) => void); stage: number; }>
   registerCompilationSucceedModuleTaps: (stages: Array<number>) => Array<{ function: ((arg: Module) => void); stage: number; }>
   registerCompilationExecuteModuleTaps: (stages: Array<number>) => Array<{ function: ((arg: JsExecuteModuleArg) => void); stage: number; }>
@@ -3627,6 +3643,8 @@ export interface SourcePosition {
   column?: number
 }
 
+export declare function subscribeJsTasks(ownerThreadId: number, runner: (request: JsLoaderRunRequest) => Promise<JsLoaderRunResult>, helpers: JsHelpers): void
+
 export declare function sync(path: string, request: string): ResolveResult
 
 export declare function syncTraceEvent(events: Array<RawTraceEvent>): void
@@ -3638,7 +3656,6 @@ export interface SyntheticDependencyLocation {
 export interface ThreadsafeNodeFS {
   writeFile: (name: string, content: Buffer) => Promise<void>
   removeFile: (name: string) => Promise<void>
-  mkdir: (name: string) => Promise<void>
   mkdirp: (name: string) => Promise<string | void>
   removeDirAll: (name: string) => Promise<string | void>
   readDir: (name: string) => Promise<string[] | void>
@@ -3647,15 +3664,8 @@ export interface ThreadsafeNodeFS {
   lstat: (name: string) => Promise<NodeFsStats | void>
   readlink: (name: string) => Promise<string | void>
   realpath: (name: string) => Promise<string | void>
-  open: (name: string, flags: string) => Promise<number | void>
-  rename: (from: string, to: string) => Promise<void>
-  close: (fd: number) => Promise<void>
-  write: (fd: number, content: Buffer, position: number) => Promise<number | void>
-  writeAll: (fd: number, content: Buffer) => Promise<number | void>
-  read: (fd: number, length: number, position: number) => Promise<Buffer | void>
-  readUntil: (fd: number, code: number, position: number) => Promise<Buffer | void>
-  readToEnd: (fd: number, position: number) => Promise<Buffer | void>
   chmod?: (name: string, mode: number) => Promise<void>
+  utimes?: (name: string, atimeMs: number, mtimeMs: number) => Promise<void>
 }
 
 export declare function transform(source: string, options: string): Promise<TransformOutput>

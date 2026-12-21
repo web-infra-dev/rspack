@@ -11,7 +11,7 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{As, Skip},
 };
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_error::{Diagnosable, Diagnostic, Result, error};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
@@ -21,6 +21,7 @@ use rspack_sources::{
   BoxSource, CachedSource, OriginalSource, RawBufferSource, RawStringSource, SourceExt, SourceMap,
   SourceMapSource, WithoutOriginalOptions,
 };
+use rspack_util::concat_string;
 use serde_json::json;
 use tracing::{Instrument, info_span};
 
@@ -75,7 +76,7 @@ impl ModuleIssuer {
 }
 
 define_hook!(NormalModuleReadResource: SeriesBail(resource_data: &ResourceData, fs: &Arc<dyn ReadableFileSystem>) -> Content,tracing=false);
-define_hook!(NormalModuleLoader: Series(loader_context: &mut LoaderContext<RunnerContext>),tracing=false);
+define_hook!(NormalModuleLoader: Sync(loader_context: &mut LoaderContext<RunnerContext>),tracing=false);
 define_hook!(NormalModuleLoaderStartYielding: Series(loader_context: &mut LoaderContext<RunnerContext>),tracing=false);
 define_hook!(NormalModuleBeforeLoaders: Series(module: &mut NormalModule),tracing=false);
 
@@ -144,25 +145,30 @@ impl NormalModule {
     phase: ImportPhase,
   ) -> Cow<'request, str> {
     if matches!(module_type, ModuleType::WasmAsync) {
-      let mut id = format!("{module_type}|{request}|{}", phase.as_str());
-      if let Some(layer) = layer {
-        id.push('|');
-        id.push_str(layer);
-      }
-      id.into()
+      let separator = if layer.is_some() { "|" } else { "" };
+      concat_string!(
+        module_type.as_str(),
+        "|",
+        request,
+        "|",
+        phase.as_str(),
+        separator,
+        layer.map_or("", String::as_str)
+      )
+      .into()
     } else if let Some(layer) = layer {
-      format!("{module_type}|{request}|{layer}").into()
+      concat_string!(module_type.as_str(), "|", request, "|", layer).into()
     } else if *module_type == ModuleType::JsAuto {
       request.into()
     } else {
-      format!("{module_type}|{request}").into()
+      concat_string!(module_type.as_str(), "|", request).into()
     }
   }
 
   #[allow(clippy::too_many_arguments)]
   pub fn new(
-    request: String,
-    user_request: String,
+    request: &str,
+    user_request: &str,
     raw_request: String,
     module_type: impl Into<ModuleType>,
     layer: Option<ModuleLayer>,
@@ -178,11 +184,10 @@ impl NormalModule {
   ) -> Self {
     let module_type = module_type.into();
     let id = ModuleIdentifier::from(
-      Self::create_id(&module_type, layer.as_ref(), &request, import_phase).as_ref(),
+      Self::create_id(&module_type, layer.as_ref(), request, import_phase).as_ref(),
     );
-    let request = (request != id.as_str()).then(|| request.into_boxed_str());
-    let user_request =
-      (user_request != resource_data.resource()).then(|| user_request.into_boxed_str());
+    let request = (request != id.as_str()).then(|| request.into());
+    let user_request = (user_request != resource_data.resource()).then(|| user_request.into());
     let mut build_result = ModuleBuildResultState::default();
     build_result.get_mut().build_info_mut().import_phase = import_phase;
     Self {
@@ -242,6 +247,19 @@ impl NormalModule {
 
   pub fn loaders(&self) -> &[BoxLoader] {
     &self.loaders
+  }
+
+  pub fn has_parallel_js_loaders(&self) -> bool {
+    let metadata = self.loader_metadata.as_deref();
+    self.loaders.iter().enumerate().any(|(index, loader)| {
+      let metadata = metadata
+        .and_then(|list| list.get(index))
+        .and_then(Option::as_deref);
+      loader
+        .execution_kind()
+        .resolve(metadata)
+        .is_parallel_javascript()
+    })
   }
 
   pub fn error(&self) -> Option<&Diagnostic> {
@@ -447,33 +465,18 @@ impl Module for NormalModule {
       .await?;
 
     let plugin = Arc::new(RspackLoaderRunnerPlugin {
-      plugin_driver: build_context.plugin_driver.clone(),
+      build_context: build_context.clone(),
       extract_source_map: self.extract_source_map,
     });
 
-    let compiler_id = build_context.compiler_id;
-    let compilation_id = build_context.compilation_id;
-    let compiler_options = build_context.compiler_options.clone();
-    let resolver_factory = build_context.resolver_factory.clone();
-    let module_executor = build_context.module_executor.clone();
     let fs = build_context.fs.clone();
-    let loader_cache = build_context.loader_cache.upgrade();
     let (loader_result, err) = run_loaders(
       self.loaders.clone(),
       self.loader_metadata.clone(),
       self.resource_data.clone(),
-      Some(plugin.clone()),
+      Some(plugin),
       RunnerContext {
-        compiler_id,
-        compilation_id,
-        options: compiler_options,
-        fs: fs.clone(),
-        loader_cache,
-        loader_build_dependencies_cache: build_context.loader_build_dependencies_cache.clone(),
-        loader_cache_counters: build_context.loader_cache_counters.clone(),
-        file_system_info: build_context.file_system_info.clone(),
-        resolver_factory,
-        module_executor,
+        build_context,
         source_map_kind: self.build_result.get().source_map_kind,
         module: self,
       },
@@ -481,7 +484,12 @@ impl Module for NormalModule {
     )
     .instrument(info_span!("NormalModule:run_loaders",))
     .await;
-    self = loader_result.context.module;
+    let RunnerContext {
+      build_context,
+      module,
+      ..
+    } = loader_result.context;
+    self = module;
 
     let build_result = self.build_result.get_mut();
     build_result.diagnostics.extend(loader_result.diagnostics);
@@ -736,13 +744,11 @@ impl Module for NormalModule {
   }
 
   fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {
-    let mut ident = String::new();
-    if let Some(layer) = &self.layer {
-      ident += "(";
-      ident += layer;
-      ident += ")/";
-    }
-    ident += &contextify(options.context, self.user_request());
+    let request = contextify(options.context, self.user_request());
+    let ident = match &self.layer {
+      Some(layer) => ["(", layer, ")/", &request].concat(),
+      None => request,
+    };
     Some(Cow::Owned(ident))
   }
 
@@ -767,7 +773,7 @@ impl Module for NormalModule {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     side_effects_state_artifact: &SideEffectsStateArtifact,
-    module_chain: &mut IdentifierSet,
+    module_chain: &mut SsoHashSet<ModuleIdentifier>,
     connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     module_graph_cache.cached_get_side_effects_connection_state(self.id(), || {
@@ -780,11 +786,9 @@ impl Module for NormalModule {
       }
 
       if module_analyzed_side_effect_free(self, side_effects_state_artifact) == Some(true) {
-        // use module chain instead of is_evaluating_side_effects to mut module graph
-        if module_chain.contains(&self.identifier()) {
+        if !module_chain.insert(self.id) {
           return ConnectionState::CircularConnection;
         }
-        module_chain.insert(self.identifier());
         let mut current = ConnectionState::Active(false);
         for dependency in self.get_dependencies() {
           let state = dependency.get_module_evaluation_side_effects_state(
@@ -795,15 +799,18 @@ impl Module for NormalModule {
             connection_state_cache,
           );
           if matches!(state, ConnectionState::Active(true)) {
-            // TODO add optimization bailout
-            module_chain.remove(&self.identifier());
-            connection_state_cache.insert(self.id, ConnectionState::Active(true));
-            return ConnectionState::Active(true);
-          } else if !matches!(state, ConnectionState::CircularConnection) {
+            current = state;
+            break;
+          }
+          if !matches!(state, ConnectionState::CircularConnection) {
             current = current + state;
           }
         }
-        module_chain.remove(&self.identifier());
+        // Each pending module will cache its result as this path unwinds.
+        if connection_state_cache.is_empty() {
+          connection_state_cache.reserve(module_chain.len());
+        }
+        module_chain.remove(&self.id);
         connection_state_cache.insert(self.id, current);
         return current;
       }

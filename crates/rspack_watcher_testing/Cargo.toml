@@ -3,11 +3,14 @@ edition.workspace = true
 license.workspace = true
 name              = "rspack_watcher_testing"
 publish           = false
-version           = "0.103.7"
+version           = "0.104.0-beta.0"
 
 [lib]
 doctest = false
 test    = false
+
+[features]
+graph_engine = ["rspack_watcher/graph_engine"]
 
 [dev-dependencies]
 notify         = { workspace = true }

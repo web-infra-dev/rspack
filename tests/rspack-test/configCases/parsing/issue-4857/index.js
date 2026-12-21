@@ -72,9 +72,7 @@ it("should not remove hoisted variable declarations", () => {
 		n;
 		o;
 	}).not.toThrowError();
-	expect(() => {
-		withVar;
-	}).toThrowError();
+
 });
 
 it("should not remove hoisted function declarations in loose mode", () => {

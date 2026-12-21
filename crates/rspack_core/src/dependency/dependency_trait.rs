@@ -13,7 +13,7 @@ use rspack_cacheable::{
     rc::{ArcFlavor, ArchivedRc, RcResolver},
   },
 };
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_error::Diagnostic;
 use rspack_location::DependencyLocation;
 use rspack_util::ext::AsAny;
@@ -25,7 +25,7 @@ use super::{
 use crate::{
   AsContextDependency, ConnectionState, Context, ExportsInfoArtifact, ForwardId, ImportAttributes,
   ImportPhase, JavascriptParserUrl, LazyRole, Module, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleLayer, ReferencedExport, RuntimeSpec, SideEffectsStateArtifact,
+  ModuleIdentifier, ModuleLayer, ReferencedExport, RuntimeSpec, SideEffectsStateArtifact,
   create_exports_object_referenced,
 };
 
@@ -115,7 +115,7 @@ pub trait Dependency:
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     ConnectionState::Active(true)
@@ -174,6 +174,10 @@ pub trait Dependency:
   /// Whether the dependency is currently deferred belongs to the module graph.
   fn lazy_role(&self) -> Option<LazyRole> {
     None
+  }
+
+  fn forwards_this_free(&self) -> bool {
+    true
   }
 }
 

@@ -607,7 +607,7 @@ fn stream_chunks_of_source_map_final<'chunk, 'source>(
     on_name(i as u32, name);
   }
   let mut mapping_active_line = 0;
-  let mut on_mapping = |mapping: Mapping| {
+  let on_mapping = |mapping: Mapping| {
     if mapping.generated_line >= result.generated_line
       && (mapping.generated_column >= result.generated_column
         || mapping.generated_line > result.generated_line)
@@ -635,9 +635,7 @@ fn stream_chunks_of_source_map_final<'chunk, 'source>(
       );
     }
   };
-  for mapping in source_map.decoded_mappings() {
-    on_mapping(mapping);
-  }
+  source_map.decoded_mappings().for_each(on_mapping);
   result
 }
 
@@ -771,9 +769,7 @@ fn stream_chunks_of_source_map_full<'chunk>(
     }
   };
 
-  for mapping in source_map.decoded_mappings() {
-    on_mapping(mapping);
-  }
+  source_map.decoded_mappings().for_each(&mut on_mapping);
   on_mapping(Mapping {
     generated_line: final_line,
     generated_column: final_column,
@@ -813,7 +809,7 @@ fn stream_chunks_of_source_map_lines_final<'chunk, 'source>(
   };
   let mut current_generated_line = 1;
 
-  let mut on_mapping = |mut mapping: Mapping| {
+  let on_mapping = |mut mapping: Mapping| {
     if let Some(original) = mapping.original.as_mut().filter(|_| {
       current_generated_line <= mapping.generated_line && mapping.generated_line <= final_line
     }) {
@@ -823,9 +819,7 @@ fn stream_chunks_of_source_map_lines_final<'chunk, 'source>(
       on_chunk(None, mapping);
     }
   };
-  for mapping in source_map.decoded_mappings() {
-    on_mapping(mapping);
-  }
+  source_map.decoded_mappings().for_each(on_mapping);
   result
 }
 
@@ -851,7 +845,7 @@ fn stream_chunks_of_source_map_lines_full<'chunk>(
     )
   }
   let mut current_generated_line = 1;
-  let mut on_mapping = |mut mapping: Mapping| {
+  let on_mapping = |mut mapping: Mapping| {
     if mapping.original.is_none()
       || mapping.generated_line < current_generated_line
       || mapping.generated_line as usize > lines.len()
@@ -884,9 +878,7 @@ fn stream_chunks_of_source_map_lines_full<'chunk>(
       current_generated_line += 1;
     }
   };
-  for mapping in source_map.decoded_mappings() {
-    on_mapping(mapping);
-  }
+  source_map.decoded_mappings().for_each(on_mapping);
   while current_generated_line as usize <= lines.len() {
     let chunk = &lines[current_generated_line as usize - 1];
     on_chunk(
@@ -991,7 +983,7 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
   };
   let source_index_mapping: RefCell<LinearMap<i64>> = RefCell::new(LinearMap::default());
   let name_index_mapping: RefCell<LinearMap<i64>> = RefCell::new(LinearMap::default());
-  let inner_source_index: RefCell<i64> = RefCell::new(-2);
+  let outer_source_index: RefCell<i64> = RefCell::new(-2);
   let inner_source_index_mapping: RefCell<LinearMap<i64>> = RefCell::new(LinearMap::default());
   let inner_source_index_value_mapping: RefCell<LinearMap<BytesStr>> =
     RefCell::new(LinearMap::default());
@@ -1061,7 +1053,7 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
         .unwrap_or(-1);
 
       // Check if this is a mapping to the inner source
-      if source_index == *inner_source_index.borrow() {
+      if source_index == *outer_source_index.borrow() {
         let source_index = source_index as u32;
 
         // Check if there is a mapping in the inner source
@@ -1270,7 +1262,7 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
     },
     &mut |i, source, source_content| {
       if source == inner_source_name {
-        *inner_source_index.borrow_mut() = i as i64;
+        *outer_source_index.borrow_mut() = i as i64;
         let mut inner_source = inner_source.borrow_mut();
         if inner_source.is_none() {
           *inner_source = source_map.get_source_content(i as usize);

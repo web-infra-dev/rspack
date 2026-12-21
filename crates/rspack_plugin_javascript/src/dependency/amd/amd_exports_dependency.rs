@@ -52,7 +52,6 @@ impl DependencyCodeGeneration for AMDExportsDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct AMDExportsDependencyTemplate;
 
@@ -82,6 +81,6 @@ impl DependencyTemplate for AMDExportsDependencyTemplate {
 
     let content = runtime_template.render_exports_argument(module.get_exports_argument());
 
-    source.replace(dep.range.start, dep.range.end, content, None);
+    source.replace_static(dep.range.start, dep.range.end, content, None);
   }
 }

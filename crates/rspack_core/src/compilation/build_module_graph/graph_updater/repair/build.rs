@@ -5,7 +5,7 @@ use rspack_util::time::current_time;
 use super::{TaskContext, process_dependencies::ProcessDependenciesTask};
 use crate::{
   AsyncDependenciesBlockRef, BoxModule, BuildContext, DependenciesBlock, DependencyParents,
-  DependencyRef, ModuleRef, SharedPluginDriver,
+  DependencyRef, ModuleRef,
   compilation::build_module_graph::module_build_cache::ModuleBuildCache,
   module_declared_side_effect_free,
   utils::task_loop::{Task, TaskResult, TaskType},
@@ -31,7 +31,6 @@ impl Task<TaskContext> for BuildTask {
       module_build_cache,
       force_build,
     } = *self;
-    let plugin_driver = build_context.plugin_driver.clone();
 
     if let Some(module_build_cache) = &module_build_cache
       && module_build_cache
@@ -40,18 +39,18 @@ impl Task<TaskContext> for BuildTask {
     {
       return Ok(vec![Box::new(BuildResultTask {
         build_result: BuildTaskResult::Cached(module.finish()),
-        plugin_driver,
       })]);
     }
 
     let pending_cache = module_build_cache.map(|cache| (cache, current_time()));
 
-    plugin_driver
+    build_context
+      .plugin_driver
       .compilation_hooks
       .build_module
       .call(
-        build_context.compiler_id,
-        build_context.compilation_id,
+        build_context.compiler_id(),
+        build_context.compilation_id(),
         &mut module,
       )
       .await?;
@@ -64,7 +63,6 @@ impl Task<TaskContext> for BuildTask {
 
     Ok(vec![Box::new(BuildResultTask {
       build_result: BuildTaskResult::Built(result),
-      plugin_driver,
     })])
   }
 }
@@ -78,7 +76,6 @@ pub(super) enum BuildTaskResult {
 #[derive(Debug)]
 pub(super) struct BuildResultTask {
   pub build_result: BuildTaskResult,
-  pub plugin_driver: SharedPluginDriver,
 }
 
 #[async_trait::async_trait]
@@ -87,20 +84,14 @@ impl Task<TaskContext> for BuildResultTask {
     TaskType::Main
   }
   async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
-    let BuildResultTask {
-      build_result,
-      plugin_driver,
-    } = *self;
+    let BuildResultTask { build_result } = *self;
     let module = match build_result {
       BuildTaskResult::Built(mut module) => {
-        plugin_driver
+        context
+          .plugin_driver()
           .compilation_hooks
           .succeed_module
-          .call(
-            context.build_context.compiler_id,
-            context.build_context.compilation_id,
-            &mut module,
-          )
+          .call(context.compiler_id(), context.compilation_id(), &mut module)
           .await?;
         if module.build_result().error().is_some()
           && let Some(&build_meta) = context.force_build_modules.get(&module.identifier())
@@ -110,12 +101,13 @@ impl Task<TaskContext> for BuildResultTask {
         module.finish()
       }
       BuildTaskResult::Cached(module) => {
-        plugin_driver
+        context
+          .plugin_driver()
           .compilation_hooks
           .still_valid_module
           .call(
-            context.build_context.compiler_id,
-            context.build_context.compilation_id,
+            context.compiler_id(),
+            context.compilation_id(),
             module.as_ref(),
           )
           .await?;
@@ -158,7 +150,15 @@ impl Task<TaskContext> for BuildResultTask {
     let module_graph = &mut context.artifact.module_graph;
     let side_effect_free = module_declared_side_effect_free(module.as_ref()) == Some(true);
     let mut queue = VecDeque::new();
-    let mut all_dependencies = vec![];
+    let dependencies = module.get_dependencies();
+    let blocks = module.get_block_refs();
+    let mut all_dependencies = Vec::with_capacity(
+      dependencies.len()
+        + blocks
+          .iter()
+          .map(|block| block.get_dependencies().len())
+          .sum::<usize>(),
+    );
     let mut handle_block =
       |dependencies: &[DependencyRef], current_block: Option<&AsyncDependenciesBlockRef>| {
         for (index_in_block, dependency) in dependencies.iter().enumerate() {
@@ -178,8 +178,8 @@ impl Task<TaskContext> for BuildResultTask {
           module_graph.add_block(current_block.clone());
         }
       };
-    handle_block(module.get_dependencies(), None);
-    queue.extend(module.get_block_refs().iter().cloned());
+    handle_block(dependencies, None);
+    queue.extend(blocks.iter().cloned());
 
     while let Some(block) = queue.pop_front() {
       handle_block(block.get_dependencies(), Some(&block));
@@ -209,10 +209,17 @@ impl Task<TaskContext> for BuildResultTask {
       all_dependencies.retain(|dep| !module_graph.is_lazy_dependency(dep));
     }
 
-    Ok(vec![Box::new(ProcessDependenciesTask {
+    let process_dependencies = ProcessDependenciesTask {
       dependencies: all_dependencies,
       original_module_identifier: module_identifier,
       from_unlazy: false,
-    })])
+    };
+    // On a fresh graph this synchronous task runs next on the same writer.
+    // Keep it visible to the module executor, which tracks individual tasks.
+    if context.module_build_registry.is_some() {
+      process_dependencies.run(context)
+    } else {
+      Ok(vec![Box::new(process_dependencies)])
+    }
   }
 }

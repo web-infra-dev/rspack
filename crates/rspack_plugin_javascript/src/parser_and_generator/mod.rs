@@ -1,6 +1,6 @@
 use std::{
   borrow::Cow,
-  sync::{Arc, LazyLock},
+  sync::{Arc, LazyLock, OnceLock},
 };
 
 use regex::Regex;
@@ -85,6 +85,22 @@ fn append_swc_next_diagnostics(
 }
 
 impl ParserRuntimeRequirementsData {
+  fn for_template(runtime_template: &ModuleCodeTemplate) -> &'static Self {
+    // The parser only reads names determined by the render mode.
+    static WEBPACK: OnceLock<ParserRuntimeRequirementsData> = OnceLock::new();
+    static RSPACK_CONTEXT: OnceLock<ParserRuntimeRequirementsData> = OnceLock::new();
+    static RSPACK_LEXICAL: OnceLock<ParserRuntimeRequirementsData> = OnceLock::new();
+    static RSPACK_EXPORT: OnceLock<ParserRuntimeRequirementsData> = OnceLock::new();
+
+    let data = match runtime_template.render_mode() {
+      RuntimeGlobalsRenderMode::Webpack => &WEBPACK,
+      RuntimeGlobalsRenderMode::RspackContext => &RSPACK_CONTEXT,
+      RuntimeGlobalsRenderMode::RspackLexical => &RSPACK_LEXICAL,
+      RuntimeGlobalsRenderMode::RspackExport => &RSPACK_EXPORT,
+    };
+    data.get_or_init(|| Self::new(runtime_template))
+  }
+
   pub fn new(runtime_template: &ModuleCodeTemplate) -> Self {
     let require_name =
       runtime_template.render_runtime_globals_without_adding(&RuntimeGlobals::REQUIRE);
@@ -366,7 +382,6 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       semantic: &semantic,
       program,
     };
-    let parser_runtime_requirements = ParserRuntimeRequirementsData::new(runtime_template);
 
     let ScanDependenciesResult {
       dependencies,
@@ -390,7 +405,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       &mut semicolons,
       &mut self.parser_plugins,
       parse_meta,
-      &parser_runtime_requirements,
+      ParserRuntimeRequirementsData::for_template(runtime_template),
     ) {
       Ok(result) => result,
       Err(mut e) => {
