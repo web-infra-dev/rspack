@@ -12,7 +12,7 @@ type Chmod = ThreadsafeFunction<FnArgs<(String, u32)>, Promise<()>>;
 type Utimes = ThreadsafeFunction<FnArgs<(String, f64, f64)>, Promise<()>>;
 
 #[derive(Debug)]
-#[napi(object, object_to_js = false, js_name = "NodeFileSystemCallbacks")]
+#[napi(object, object_to_js = false, js_name = "ThreadsafeNodeFS")]
 pub struct ThreadsafeNodeFS {
   #[napi(ts_type = "(name: string, content: Buffer) => Promise<void>")]
   pub write_file: ThreadsafeFunction<FnArgs<(String, Buffer)>, Promise<()>>,
