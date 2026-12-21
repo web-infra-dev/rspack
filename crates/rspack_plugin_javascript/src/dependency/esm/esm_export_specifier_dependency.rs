@@ -139,7 +139,6 @@ impl DependencyCodeGeneration for ESMExportSpecifierDependency {
 
 impl AsContextDependency for ESMExportSpecifierDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMExportSpecifierDependencyTemplate;
 

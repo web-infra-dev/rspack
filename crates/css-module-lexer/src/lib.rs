@@ -3,6 +3,9 @@ mod dependencies;
 mod dependency_types;
 mod lexer;
 mod parser;
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub mod testing;
 
 pub use dependencies::{LexDependencies, ModeData};
 pub use dependency_types::{

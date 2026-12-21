@@ -1,4 +1,4 @@
-use super::{Dependency, ImportAttributes};
+use css_module_lexer::{Dependency, ImportAttributes};
 
 #[test]
 #[cfg(target_pointer_width = "64")]

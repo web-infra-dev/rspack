@@ -10,8 +10,8 @@ use tokio::fs as tokio_fs;
 use tracing::instrument;
 
 use crate::{
-  Error, FileMetadata, FilePermissions, IntermediateFileSystem, IntermediateFileSystemExtras,
-  IoResultToFsResultExt, ReadableFileSystem, Result, WritableFileSystem,
+  Error, FileMetadata, FilePermissions, IoResultToFsResultExt, ReadableFileSystem, Result,
+  WritableFileSystem,
 };
 #[derive(Debug)]
 struct NativeFileSystemOptions {
@@ -58,10 +58,6 @@ fn remove_path(path: &Utf8Path) -> io::Result<()> {
 #[cfg(not(target_family = "wasm"))]
 #[async_trait::async_trait]
 impl WritableFileSystem for NativeFileSystem {
-  #[instrument(skip(self), level = "debug")]
-  async fn create_dir(&self, dir: &Utf8Path) -> Result<()> {
-    fs::create_dir(dir).to_fs_result()
-  }
   #[instrument(skip(self), level = "debug")]
   async fn create_dir_all(&self, dir: &Utf8Path) -> Result<()> {
     fs::create_dir_all(dir).to_fs_result()
@@ -144,10 +140,6 @@ impl WritableFileSystem for NativeFileSystem {
 #[cfg(target_family = "wasm")]
 #[async_trait::async_trait]
 impl WritableFileSystem for NativeFileSystem {
-  #[instrument(skip(self), level = "debug")]
-  async fn create_dir(&self, dir: &Utf8Path) -> Result<()> {
-    fs::create_dir(dir).to_fs_result()
-  }
   #[instrument(skip(self), level = "debug")]
   async fn create_dir_all(&self, dir: &Utf8Path) -> Result<()> {
     fs::create_dir_all(dir).to_fs_result()
@@ -429,49 +421,5 @@ impl ReadableFileSystem for NativeFileSystem {
   #[instrument(skip(self), level = "debug")]
   async fn permissions(&self, path: &Utf8Path) -> Result<Option<FilePermissions>> {
     Ok(None)
-  }
-}
-
-#[async_trait::async_trait]
-impl IntermediateFileSystemExtras for NativeFileSystem {
-  #[instrument(skip(self), level = "debug")]
-  async fn rename(&self, from: &Utf8Path, to: &Utf8Path) -> Result<()> {
-    fs::rename(from, to).map_err(|error| {
-      Error::Io(std::io::Error::new(
-        error.kind(),
-        format!("failed to rename file from `{from}` to `{to}`: {error}"),
-      ))
-    })
-  }
-}
-
-impl IntermediateFileSystem for NativeFileSystem {}
-
-#[cfg(all(test, not(target_family = "wasm")))]
-mod tests {
-  use rspack_paths::AssertUtf8;
-
-  use super::{IntermediateFileSystemExtras, NativeFileSystem};
-
-  #[tokio::test]
-  async fn test_rename_error_includes_source_and_destination_paths() {
-    let temp = tempfile::tempdir().expect("should create temp directory");
-    let source = temp.path().join("source").assert_utf8();
-    let destination = temp.path().join("destination").assert_utf8();
-    std::fs::create_dir(&source).expect("should create source directory");
-    std::fs::write(source.join("content"), "source")
-      .expect("should make source directory non-empty");
-    std::fs::create_dir(&destination).expect("should create destination directory");
-    std::fs::write(destination.join("blocker"), "blocker")
-      .expect("should make destination directory non-empty");
-
-    let error = NativeFileSystem::new(false)
-      .rename(&source, &destination)
-      .await
-      .expect_err("rename should fail when destination is a non-empty directory");
-    let message = error.to_string();
-
-    assert!(message.contains(source.as_str()));
-    assert!(message.contains(destination.as_str()));
   }
 }

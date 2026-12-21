@@ -123,4 +123,5 @@ jobs:
             ~/.cargo/git/checkouts/
             ~/.dylint_drivers/
             target/dylint/
-          key: dylint-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}-${{ hashFiles('rust-toolchain.toml', 'linting/**/Cargo.toml', 'linting/**/Cargo.lock', 'linting/**/.cargo/*.toml', 'linting/**/src/**/*.rs') }}
+          # Cargo can update the lint crate's lockfile during the build.
+          key: ${{ steps.dylint-cache.outputs.cache-primary-key }}

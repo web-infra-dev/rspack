@@ -361,7 +361,14 @@ pub async fn render_module(
         ("", "")
       };
 
-      let mut container_sources = ConcatSource::default();
+      // Without wrapper hooks the module ID and container can share one source.
+      let direct =
+        hooks.render_module_container.is_empty() && hooks.render_module_package.is_empty();
+      let mut container_sources = if direct {
+        std::mem::take(&mut sources)
+      } else {
+        ConcatSource::default()
+      };
       let opening = if use_method_shorthand {
         "("
       } else {
@@ -418,6 +425,12 @@ pub async fn render_module(
         container_sources.add(RawStringSource::from_static("\n\n}),\n"));
       }
 
+      if direct {
+        return Ok(Some((
+          container_sources.boxed(),
+          module_chunk_init_fragments,
+        )));
+      }
       RenderSource {
         source: container_sources.boxed(),
       }

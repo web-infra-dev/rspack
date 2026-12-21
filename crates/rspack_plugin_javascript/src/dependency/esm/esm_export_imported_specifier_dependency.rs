@@ -1721,7 +1721,6 @@ fn determine_export_assignments(
   Arc::new((names, dependency_indices))
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMExportImportedSpecifierDependencyTemplate;
 

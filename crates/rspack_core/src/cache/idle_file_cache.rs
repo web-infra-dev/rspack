@@ -14,13 +14,12 @@ use tokio::{
 };
 
 use super::{
-  CacheKey, CacheValue, Etag, FileCacheStrategy,
-  cache_value::{CacheValueData, ErasedCacheValue},
-  db::CompactionMode,
+  CacheKey, CacheValue, Etag, FileCacheStrategy, cache_value::CacheValueData, db::CompactionMode,
+  file_cache_strategy::FileCacheHandle,
 };
 use crate::{InfrastructureLogger, Logger};
 
-pub(super) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_IDLE_TIMEOUT_FOR_INITIAL_STORE: Duration = Duration::from_secs(5);
 const DEFAULT_IDLE_TIMEOUT_AFTER_LARGE_CHANGES: Duration = Duration::from_secs(1);
 
@@ -38,7 +37,7 @@ struct IdleDeadline {
 }
 
 struct BackgroundJob {
-  strategy: Arc<FileCacheStrategy>,
+  strategy: FileCacheStrategy,
   logger: Arc<InfrastructureLogger>,
   command_receiver: mpsc::UnboundedReceiver<Command>,
   idle_epoch: Arc<AtomicU64>,
@@ -55,12 +54,11 @@ impl BackgroundJob {
     self.strategy.db_init(database_paths).await;
 
     let idle_epoch = Arc::clone(&self.idle_epoch);
-    let strategy = Arc::clone(&self.strategy);
     loop {
       let idle_deadline = self.idle_deadline;
       let command = tokio::select! {
         biased;
-        _ = strategy.wait_until_unavailable() => return,
+        _ = self.strategy.wait_until_unavailable() => return,
         command = self.command_receiver.recv() => command,
         epoch = async {
           match idle_deadline {
@@ -78,7 +76,7 @@ impl BackgroundJob {
       };
 
       let Some(command) = command else {
-        if self.strategy.has_pending_writes() {
+        if self.strategy.has_pending_changes() {
           self
             .logger
             .warn("Idle file cache was dropped before shutdown with pending cache items");
@@ -149,7 +147,7 @@ impl BackgroundJob {
 #[derive(Debug)]
 pub struct IdleFileCache {
   worker: thread::JoinHandle<()>,
-  strategy: Arc<FileCacheStrategy>,
+  handle: Arc<FileCacheHandle>,
   logger: Arc<InfrastructureLogger>,
   command_sender: mpsc::UnboundedSender<Command>,
   idle_epoch: Arc<AtomicU64>,
@@ -174,9 +172,9 @@ impl IdleFileCache {
       idle_timeout_after_large_changes.unwrap_or(DEFAULT_IDLE_TIMEOUT_AFTER_LARGE_CHANGES);
     let (command_sender, command_receiver) = mpsc::unbounded_channel();
     let idle_epoch = Arc::new(AtomicU64::new(0));
-    let strategy = Arc::new(strategy);
+    let handle = strategy.handle();
     let background_job = BackgroundJob {
-      strategy: Arc::clone(&strategy),
+      strategy,
       logger: Arc::clone(&logger),
       command_receiver,
       idle_epoch: Arc::clone(&idle_epoch),
@@ -200,7 +198,7 @@ impl IdleFileCache {
 
     Self {
       worker,
-      strategy,
+      handle,
       logger,
       command_sender,
       idle_epoch,
@@ -208,7 +206,7 @@ impl IdleFileCache {
   }
 
   fn send(&self, command: Command) {
-    if self.strategy.is_available()
+    if self.handle.is_available()
       && let Err(e) = self.command_sender.send(command)
     {
       self.logger.warn(format!(
@@ -217,10 +215,12 @@ impl IdleFileCache {
     }
   }
 
+  pub fn touch(&self, key: &CacheKey) {
+    self.handle.touch(key);
+  }
+
   pub fn store<T: CacheValueData>(&self, key: CacheKey, etag: Option<Etag>, value: CacheValue<T>) {
-    self
-      .strategy
-      .store(key, etag, value.erase(), CacheValue::<T>::encoder());
+    self.handle.store(key, etag, value);
   }
 
   pub fn restore<T: CacheValueData>(
@@ -228,14 +228,11 @@ impl IdleFileCache {
     key: CacheKey,
     etag: Option<Etag>,
   ) -> Option<CacheValue<T>> {
-    let restored = self
-      .strategy
-      .restore(&key, etag.as_ref(), CacheValue::<T>::decoder());
-    restored.and_then(ErasedCacheValue::downcast)
+    self.handle.restore(&key, etag.as_ref())
   }
 
   pub fn store_build_dependencies(&self, dependencies: InternedPathSet) {
-    self.strategy.store_build_dependencies(dependencies);
+    self.handle.store_build_dependencies(dependencies);
   }
 
   pub fn begin_idle(&self, build_time: Duration) {
@@ -256,7 +253,7 @@ impl IdleFileCache {
     self.command_sender.closed().await;
   }
 
-  pub(super) fn shutdown_blocking(self) {
+  pub fn shutdown_blocking(self) {
     self.idle_epoch.fetch_add(1, Ordering::Release);
     let _ = self.command_sender.send(Command::Shutdown);
     if self.worker.join().is_err() {

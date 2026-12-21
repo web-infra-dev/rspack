@@ -16,8 +16,6 @@ pub struct ThreadsafeNodeFS {
   pub write_file: ThreadsafeFunction<FnArgs<(String, Buffer)>, Promise<()>>,
   #[napi(ts_type = "(name: string) => Promise<void>")]
   pub remove_file: ThreadsafeFunction<String, Promise<()>>,
-  #[napi(ts_type = "(name: string) => Promise<void>")]
-  pub mkdir: ThreadsafeFunction<String, Promise<()>>,
   #[napi(ts_type = "(name: string) => Promise<string | void>")]
   pub mkdirp: ThreadsafeFunction<String, Promise<Either<String, ()>>>,
   #[napi(ts_type = "(name: string) => Promise<string | void>")]
@@ -34,8 +32,6 @@ pub struct ThreadsafeNodeFS {
   pub readlink: ThreadsafeFunction<String, Promise<Either<String, ()>>>,
   #[napi(ts_type = "(name: string) => Promise<string | void>")]
   pub realpath: ThreadsafeFunction<String, Promise<Either<String, ()>>>,
-  #[napi(ts_type = "(from: string, to: string) => Promise<void>")]
-  pub rename: ThreadsafeFunction<FnArgs<(String, String)>, Promise<()>>,
   // Not every output file system supports changing file metadata.
   #[napi(ts_type = "(name: string, mode: number) => Promise<void>")]
   pub chmod: Option<Chmod>,
