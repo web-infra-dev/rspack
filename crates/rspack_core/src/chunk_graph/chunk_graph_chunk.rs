@@ -385,18 +385,16 @@ impl ChunkGraph {
     }
   }
 
-  // Get chunk modules without runtime modules
+  /// Iterate over chunk modules, skipping identifiers missing from the module graph.
   pub fn get_chunk_modules<'module>(
     &self,
     chunk: &ChunkUkey,
     module_graph: &'module ModuleGraph,
-  ) -> Vec<&'module ModuleRef> {
-    let chunk_graph_chunk = self.expect_chunk_graph_chunk(chunk);
-    chunk_graph_chunk
-      .modules
+  ) -> impl Iterator<Item = &'module ModuleRef> {
+    self
+      .get_chunk_modules_identifier(chunk)
       .iter()
-      .filter_map(|uri| module_graph.module_by_identifier(uri))
-      .collect()
+      .filter_map(move |id| module_graph.module_by_identifier(id))
   }
 
   /// Get all identifiers of chunk modules, including runtime modules
@@ -420,7 +418,7 @@ impl ChunkGraph {
     chunk: &ChunkUkey,
     module_graph: &'module ModuleGraph,
   ) -> Vec<&'module ModuleRef> {
-    let mut modules = self.get_chunk_modules(chunk, module_graph);
+    let mut modules: Vec<_> = self.get_chunk_modules(chunk, module_graph).collect();
     // SAFETY: module identifier is unique
     modules.sort_unstable_by_key(|m| m.identifier().as_str());
     modules
@@ -964,11 +962,7 @@ impl ChunkGraph {
     module_graph: &ModuleGraph,
     compilation: &Compilation,
   ) -> f64 {
-    let cgc = self.expect_chunk_graph_chunk(chunk_ukey);
-    let modules = cgc
-      .modules
-      .iter()
-      .filter_map(|id| module_graph.module_by_identifier(id));
+    let modules = self.get_chunk_modules(chunk_ukey, module_graph);
     let modules_size = get_modules_size(modules, compilation);
     let chunk_overhead = options.chunk_overhead.unwrap_or(10000f64);
     let entry_chunk_multiplicator = options.entry_chunk_multiplicator.unwrap_or(10f64);
@@ -1069,8 +1063,9 @@ impl ChunkGraph {
     // Merge runtime
     chunk_a.set_runtime(merge_runtime(chunk_a.runtime(), chunk_b.runtime()));
 
-    // get_chunk_modules is used here to create a clone, because disconnect_chunk_and_module modifies
-    for module in self.get_chunk_modules(b, module_graph) {
+    // Collect first because disconnect_chunk_and_module mutates the chunk's module set.
+    let modules: Vec<_> = self.get_chunk_modules(b, module_graph).collect();
+    for module in modules {
       self.disconnect_chunk_and_module(b, module.identifier());
       self.connect_chunk_and_module(*a, module.identifier());
     }

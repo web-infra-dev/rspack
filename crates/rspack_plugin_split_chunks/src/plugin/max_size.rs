@@ -253,25 +253,22 @@ fn get_key(module: &dyn Module, delimiter: &str, compilation: &Compilation) -> S
   request_to_id(&full_key)
 }
 
-fn deterministic_grouping_for_modules(
+fn deterministic_grouping_for_modules<'a>(
   compilation: &Compilation,
-  items: &[&ModuleRef],
+  items: impl Iterator<Item = &'a ModuleRef>,
   allow_max_size: &SplitChunkSizes,
   min_size: &SplitChunkSizes,
   delimiter: &str,
 ) -> Vec<Group> {
-  let nodes = items
-    .iter()
-    .map(|module| {
-      let module: &dyn Module = module.as_ref();
-
-      GroupItem {
-        module: module.identifier(),
-        size: get_size(module, compilation),
-        key: get_key(module, delimiter, compilation),
-      }
-    })
-    .collect::<Vec<_>>();
+  let mut nodes = Vec::with_capacity(items.size_hint().1.unwrap_or_default());
+  for module in items {
+    let module = module.as_ref();
+    nodes.push(GroupItem {
+      module: module.identifier(),
+      size: get_size(module, compilation),
+      key: get_key(module, delimiter, compilation),
+    });
+  }
 
   deterministic_grouping(nodes, allow_max_size, min_size)
 }
@@ -621,7 +618,7 @@ impl SplitChunksPlugin {
           .get_chunk_modules(chunk, module_graph);
         let results = deterministic_grouping_for_modules(
           compilation_ref,
-          &items,
+          items,
           allow_max_size,
           min_size,
           automatic_name_delimiter,
