@@ -131,7 +131,6 @@ impl DependencyCodeGeneration for ProvideDependency {
 
 impl AsContextDependency for ProvideDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ProvideDependencyTemplate;
 

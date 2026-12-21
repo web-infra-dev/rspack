@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathBuf};
 use rspack_util::{
@@ -64,9 +64,9 @@ impl FileType {
   }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default)]
 pub struct MemoryFileSystem {
-  files: Arc<Mutex<FxHashMap<Utf8PathBuf, FileType>>>,
+  files: Mutex<FxHashMap<Utf8PathBuf, FileType>>,
 }
 
 impl MemoryFileSystem {
@@ -113,22 +113,6 @@ impl MemoryFileSystem {
 }
 #[async_trait::async_trait]
 impl WritableFileSystem for MemoryFileSystem {
-  async fn create_dir(&self, dir: &Utf8Path) -> Result<()> {
-    if self.contains_dir(dir)? {
-      return Ok(());
-    }
-
-    if let Some(p) = dir.parent()
-      && !self.contains_dir(p)?
-    {
-      return Err(new_error("parent directory not exist"));
-    }
-
-    let mut files = self.files.lock().expect("should get lock");
-    files.insert(dir.to_path_buf(), FileType::new_dir());
-    Ok(())
-  }
-
   async fn create_dir_all(&self, dir: &Utf8Path) -> Result<()> {
     if self.contains_dir(dir)? {
       return Ok(());
@@ -302,33 +286,6 @@ mod tests {
       .await
       .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-    // test create_dir
-    assert!(
-      WritableFileSystem::create_dir(&fs, Utf8Path::new("/a/b/c/d/e"))
-        .await
-        .is_err()
-    );
-    assert!(
-      WritableFileSystem::create_dir(&fs, Utf8Path::new("/a/b/c/d"))
-        .await
-        .is_ok()
-    );
-    assert!(
-      WritableFileSystem::create_dir(&fs, Utf8Path::new("/a/b/c/d/e"))
-        .await
-        .is_ok()
-    );
-    assert!(
-      WritableFileSystem::create_dir(&fs, Utf8Path::new("/a/file1/c/d"))
-        .await
-        .is_err()
-    );
-    assert!(
-      WritableFileSystem::create_dir(&fs, Utf8Path::new("/a/file1/c"))
-        .await
-        .is_err()
-    );
 
     // test create_dir_all
     assert!(

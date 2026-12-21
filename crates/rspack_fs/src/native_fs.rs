@@ -59,10 +59,6 @@ fn remove_path(path: &Utf8Path) -> io::Result<()> {
 #[async_trait::async_trait]
 impl WritableFileSystem for NativeFileSystem {
   #[instrument(skip(self), level = "debug")]
-  async fn create_dir(&self, dir: &Utf8Path) -> Result<()> {
-    fs::create_dir(dir).to_fs_result()
-  }
-  #[instrument(skip(self), level = "debug")]
   async fn create_dir_all(&self, dir: &Utf8Path) -> Result<()> {
     fs::create_dir_all(dir).to_fs_result()
   }
@@ -144,10 +140,6 @@ impl WritableFileSystem for NativeFileSystem {
 #[cfg(target_family = "wasm")]
 #[async_trait::async_trait]
 impl WritableFileSystem for NativeFileSystem {
-  #[instrument(skip(self), level = "debug")]
-  async fn create_dir(&self, dir: &Utf8Path) -> Result<()> {
-    fs::create_dir(dir).to_fs_result()
-  }
   #[instrument(skip(self), level = "debug")]
   async fn create_dir_all(&self, dir: &Utf8Path) -> Result<()> {
     fs::create_dir_all(dir).to_fs_result()

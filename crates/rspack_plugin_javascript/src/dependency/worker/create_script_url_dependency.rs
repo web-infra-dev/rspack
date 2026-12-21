@@ -56,7 +56,6 @@ impl DependencyCodeGeneration for CreateScriptUrlDependency {
 impl AsModuleDependency for CreateScriptUrlDependency {}
 impl AsContextDependency for CreateScriptUrlDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct CreateScriptUrlDependencyTemplate;
 
