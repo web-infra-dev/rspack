@@ -8,12 +8,12 @@ use super::{
   engine::WatcherEngine,
   engine_effects::is_path_missing_error,
   messages::EngineMsg,
+  rebind::spawn_resolve_link,
   types::{ChangeKind, DirEvent, LiveStatFlags},
 };
 use crate::{
   FsEventKind,
-  link_resolver::LinkResolver,
-  paths::{normalize_dir_path, os_dir_path},
+  paths::{LogicalPath, normalize_dir_path, os_dir_path},
   scan::ScanMode,
 };
 
@@ -115,7 +115,7 @@ impl WatcherEngine {
       let tx = self.engine_tx.clone();
       let ignored = Arc::clone(&self.ignored);
       let follow_symlinks = self.follow_symlinks;
-      tokio::spawn(async move {
+      super::spawn_detached(async move {
         if !ignored.is_none() && ignored.is_ignored(path_arg.as_str()).await {
           tx.send(EngineMsg::InjectedResolved {
             path,
@@ -126,13 +126,10 @@ impl WatcherEngine {
           return;
         }
         let physical = if follow_symlinks {
-          let resolved = tokio::task::spawn_blocking(move || {
-            let resolved = LinkResolver::default().resolve(&path_arg);
-            (resolved[0] != path_arg).then(|| resolved[0].clone())
-          })
-          .await
-          .unwrap_or(None);
-          match resolved {
+          let (resolved, _) =
+            spawn_resolve_link(LogicalPath::new(path_arg.clone()), false, false).await;
+          let candidate = (resolved[0] != path_arg).then(|| resolved[0].clone());
+          match candidate {
             Some(real_path)
               if !(!ignored.is_none() && ignored.is_ignored(real_path.as_str()).await) =>
             {
