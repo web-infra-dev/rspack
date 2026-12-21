@@ -6,8 +6,7 @@ use rspack_cacheable::{
 };
 use rspack_error::Result;
 
-use super::etag::Etag;
-use crate::cache::CacheCodec;
+use super::{codec, etag::Etag};
 
 /// Shared immutable cache value.
 ///
@@ -73,9 +72,8 @@ where
 {
 }
 
-pub(super) type CacheValueEncoder = fn(&CacheEntry, &CacheCodec) -> Result<Vec<u8>>;
-pub(super) type CacheValueDecoder =
-  fn(&[u8], Option<&Etag>, &CacheCodec) -> Result<Option<ErasedCacheValue>>;
+pub(super) type CacheValueEncoder = fn(&CacheEntry) -> Result<Vec<u8>>;
+pub(super) type CacheValueDecoder = fn(&[u8], Option<&Etag>) -> Result<Option<ErasedCacheValue>>;
 
 /// Type-erased value used only inside the shared cache layers.
 #[derive(Clone)]
@@ -149,13 +147,10 @@ impl<T: CacheValueData> CacheValue<T> {
   }
 }
 
-fn encode_cache_entry<T: CacheValueData>(
-  entry: &CacheEntry,
-  codec: &CacheCodec,
-) -> Result<Vec<u8>> {
+fn encode_cache_entry<T: CacheValueData>(entry: &CacheEntry) -> Result<Vec<u8>> {
   let value = Arc::downcast::<T>(entry.value.0.clone())
     .map_err(|_| rspack_error::error!("Cache value type mismatch"))?;
-  codec.encode(&StoredCacheEntry {
+  codec::encode(&StoredCacheEntry {
     etag: entry.etag.clone(),
     value,
   })
@@ -164,8 +159,7 @@ fn encode_cache_entry<T: CacheValueData>(
 fn decode_cache_entry<T: CacheValueData>(
   bytes: &[u8],
   etag: Option<&Etag>,
-  codec: &CacheCodec,
 ) -> Result<Option<ErasedCacheValue>> {
-  let entry = codec.decode::<StoredCacheEntry<T>>(bytes)?;
+  let entry = codec::decode::<StoredCacheEntry<T>>(bytes)?;
   Ok((entry.etag.as_ref() == etag).then(|| ErasedCacheValue::new(entry.value)))
 }

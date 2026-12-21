@@ -5,7 +5,7 @@ use rspack_error::Result;
 use rspack_paths::InternedPathSet;
 
 use super::{
-  CacheCodec,
+  codec,
   snapshot::{FileSystemInfo, Snapshot, SnapshotValidationResult},
 };
 use crate::{InfrastructureLogger, Logger};
@@ -50,7 +50,6 @@ pub(super) enum CacheValidatorResult {
 #[derive(Debug)]
 pub(super) struct CacheValidator {
   data: Mutex<CacheValidatorData>,
-  codec: Arc<CacheCodec>,
   file_system_info: Option<FileSystemInfo>,
   logger: Arc<InfrastructureLogger>,
 }
@@ -60,7 +59,6 @@ impl CacheValidator {
     rspack_pkg_version: String,
     cache_version: String,
     configured_build_dependencies: InternedPathSet,
-    codec: Arc<CacheCodec>,
     file_system_info: Option<FileSystemInfo>,
     logger: Arc<InfrastructureLogger>,
   ) -> Self {
@@ -70,7 +68,6 @@ impl CacheValidator {
         cache_version,
         configured_build_dependencies,
       )),
-      codec,
       file_system_info,
       logger,
     }
@@ -93,7 +90,7 @@ impl CacheValidator {
     let Some(data) = data else {
       return Ok(CacheValidatorResult::InvalidError);
     };
-    let validator = self.codec.decode::<CacheValidatorData>(data)?;
+    let validator = codec::decode::<CacheValidatorData>(data)?;
     if !validator.has_same_version(&self.data()) {
       return Ok(CacheValidatorResult::InvalidVersion);
     }
@@ -128,7 +125,7 @@ impl CacheValidator {
     new_build_dependencies: Option<InternedPathSet>,
   ) -> Result<Option<Vec<u8>>> {
     let Some(file_system_info) = &self.file_system_info else {
-      return Ok(Some(self.codec.encode(&*self.data())?));
+      return Ok(Some(codec::encode(&*self.data())?));
     };
     let Some(mut new_build_dependencies) = new_build_dependencies else {
       return Ok(None);
@@ -172,6 +169,6 @@ impl CacheValidator {
       },
     );
     data.build_dependencies.extend(new_build_dependencies);
-    Ok(Some(self.codec.encode(&*data)?))
+    Ok(Some(codec::encode(&*data)?))
   }
 }

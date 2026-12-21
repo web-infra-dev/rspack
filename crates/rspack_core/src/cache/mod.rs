@@ -28,7 +28,6 @@ pub use cache_entry::{
 pub use cache_facade::{CacheFacade, ItemCacheFacade, MultiItemCache};
 pub use cache_key::CacheKey;
 pub use cache_value::CacheValue;
-pub use codec::CacheCodec;
 pub use etag::Etag;
 pub use file_cache_strategy::FileCacheStrategy;
 pub use idle_file_cache::IdleFileCache;
@@ -69,7 +68,6 @@ pub fn create_cache(
     return Cache::new(memory_cache, None, logger);
   }
 
-  let codec = Arc::new(CacheCodec::new(None));
   let file_system_info = FileSystemInfo::new(
     input_filesystem,
     logger.get_child("rspack.FileSystemInfo"),
@@ -92,7 +90,6 @@ pub fn create_cache(
       .iter()
       .map(|path| InternedPath::from(path.as_path()))
       .collect(),
-    codec,
     Some(file_system_info),
     logger.clone(),
   );

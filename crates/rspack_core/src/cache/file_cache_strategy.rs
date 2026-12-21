@@ -16,7 +16,7 @@ use super::{
   snapshot::FileSystemInfo,
   validator::{CacheValidator, CacheValidatorResult},
 };
-use crate::{InfrastructureLogger, Logger, cache::CacheCodec};
+use crate::{InfrastructureLogger, Logger};
 
 const VALIDATOR_KEY: &str = "validator";
 const MAX_IDLE_COMPACTION_PASSES: usize = 10;
@@ -85,7 +85,6 @@ impl std::fmt::Debug for State {
 #[derive(Debug)]
 pub struct FileCacheStrategy {
   validator: CacheValidator,
-  codec: Arc<CacheCodec>,
   // Unset: initializing; Some: available; None: unavailable.
   state: OnceLock<RwLock<Option<State>>>,
   unavailable: Notify,
@@ -99,7 +98,6 @@ impl FileCacheStrategy {
     rspack_pkg_version: String,
     cache_version: String,
     build_dependencies: InternedPathSet,
-    codec: Arc<CacheCodec>,
     file_system_info: Option<FileSystemInfo>,
     logger: Arc<InfrastructureLogger>,
   ) -> Self {
@@ -108,11 +106,9 @@ impl FileCacheStrategy {
         rspack_pkg_version,
         cache_version,
         build_dependencies,
-        codec.clone(),
         file_system_info,
         logger.clone(),
       ),
-      codec,
       state: OnceLock::new(),
       unavailable: Notify::new(),
       readonly,
@@ -318,7 +314,7 @@ impl FileCacheStrategy {
       }
     };
     let entry = entry?;
-    match decoder(&entry, etag, &self.codec) {
+    match decoder(&entry, etag) {
       Ok(decoded) => decoded,
       Err(e) => {
         self
@@ -330,7 +326,7 @@ impl FileCacheStrategy {
   }
 
   fn encode(&self, (key, pending): (CacheKey, PendingWrite)) -> Option<DatabaseWrite> {
-    match (pending.encoder)(&pending.entry, &self.codec) {
+    match (pending.encoder)(&pending.entry) {
       Ok(value) => Some((DatabaseFamily::Cache, key, value)),
       Err(error) => {
         self.logger.warn(format!(

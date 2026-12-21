@@ -13,7 +13,7 @@ use super::{
   Cache, CompilerCache, FileCacheStrategy, IdleFileCache, MemoryCache,
   idle_file_cache::DEFAULT_IDLE_TIMEOUT,
 };
-use crate::{CacheOptions, CompilerOptions, StorageOptions, cache::CacheCodec};
+use crate::{CacheOptions, CompilerOptions, StorageOptions};
 
 static MEMORY_LOADER_CACHE: LazyLock<ArcSwapWeak<LoaderCache>> = LazyLock::new(Default::default);
 static PERSISTENT_LOADER_CACHES: LazyLock<InternedPathDashMap<PersistentLoaderCacheEntry>> =
@@ -148,7 +148,6 @@ pub(crate) fn create_loader_cache(
       // Ignore top-level `cache.version`; per-rule `cache.version` is part of each entry's etag.
       String::new(),
       Default::default(),
-      Arc::new(CacheCodec::new(None)),
       // Omit FileSystemInfo to skip database-wide build dependency tracking.
       None,
       Arc::clone(&logger),
