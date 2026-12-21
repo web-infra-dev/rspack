@@ -13,7 +13,6 @@ const CONCAT_LAZY_PANELS_PER_ROOT: usize = 3;
 #[derive(Clone, Copy)]
 enum ConcatenationBenchmarkTopology {
   DisjointGroups,
-  RepeatedReferences,
   SharedRoots(SharedRootsTopology),
 }
 
@@ -26,7 +25,6 @@ enum SharedRootsTopology {
 
 #[derive(Clone, Copy)]
 pub(super) enum ConcatenationStatistic {
-  Added,
   IncorrectChunksOfImporter,
   IncorrectModuleDependency,
   ImporterFailed,
@@ -35,7 +33,6 @@ pub(super) enum ConcatenationStatistic {
 impl ConcatenationStatistic {
   pub(super) const fn log_label(self) -> &'static str {
     match self {
-      Self::Added => "added",
       Self::IncorrectChunksOfImporter => "incorrect chunks of importer",
       Self::IncorrectModuleDependency => "incorrect module dependency",
       Self::ImporterFailed => "importer failed",
@@ -56,7 +53,6 @@ pub(super) struct ConcatenationBenchmarkCase {
 // - Use `DisjointGroups` as the general-purpose baseline for successful module concatenation. It
 //   keeps every group independent and in the same chunk, so the result is dominated by finding and
 //   creating concatenation configurations rather than rejecting candidates shared across chunks.
-// - Use `RepeatedReferences` for import deduplication when many connections share a target.
 // - Use `SharedRoots(Standard)` for changes that analyze the same modules from many roots, such as
 //   incoming-connection analysis, runtime-aware caches, or chunk-membership checks.
 // - Use `SharedRoots(Bailouts)` for changes to candidate rejection, failure caching/propagation, or
@@ -69,7 +65,7 @@ pub(super) struct ConcatenationBenchmarkCase {
 //
 // Run all cases when changing shared candidate-search or `try_to_add` logic, since those changes
 // can affect both successful concatenation and several independent bailout paths.
-pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 5] = [
+pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 4] = [
   // Legacy / disjoint-groups benchmark (160 groups x 12 modules):
   //
   //   index.js
@@ -148,12 +144,6 @@ pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 5] 
     expected_statistics: &[ConcatenationStatistic::IncorrectModuleDependency],
     topology: ConcatenationBenchmarkTopology::SharedRoots(SharedRootsTopology::UnsupportedSyntax),
   },
-  ConcatenationBenchmarkCase {
-    name: "rust@create_concatenate_module_repeated_references",
-    setup_label: "create_concatenate_module_repeated_references setup",
-    expected_statistics: &[ConcatenationStatistic::Added],
-    topology: ConcatenationBenchmarkTopology::RepeatedReferences,
-  },
 ];
 
 pub(super) async fn prepare_concatenation_benchmark_case(
@@ -164,42 +154,10 @@ pub(super) async fn prepare_concatenation_benchmark_case(
     ConcatenationBenchmarkTopology::DisjointGroups => {
       prepare_large_concatenation_case(CONCAT_GROUPS, CONCAT_MODULES_PER_GROUP, fs).await;
     }
-    ConcatenationBenchmarkTopology::RepeatedReferences => {
-      prepare_repeated_references_case(fs).await;
-    }
     ConcatenationBenchmarkTopology::SharedRoots(topology) => {
       prepare_shared_concatenation_case(topology, fs).await;
     }
   }
-}
-
-async fn prepare_repeated_references_case(fs: &MemoryFileSystem) {
-  // Stay below 64 distinct targets and repeatedly hit the end of the import list.
-  const TARGETS: usize = 63;
-  const REPEATS: usize = 4096;
-
-  fs.create_dir_all("/src".into()).await.unwrap();
-  let mut imports = Vec::with_capacity(TARGETS);
-  let mut values = Vec::with_capacity(TARGETS);
-  for i in 0..TARGETS {
-    fs.write(
-      format!("/src/leaf-{i}.js").as_str().into(),
-      format!("export default {i};").as_bytes(),
-    )
-    .await
-    .unwrap();
-    imports.push(format!("import v{i} from './leaf-{i}.js';"));
-    values.push(format!("v{i}"));
-  }
-  let repeated = format!(",v{}", TARGETS - 1).repeat(REPEATS);
-  let entry = format!(
-    "{}\nconsole.log([{}{repeated}]);",
-    imports.join("\n"),
-    values.join(",")
-  );
-  fs.write("/src/index.js".into(), entry.as_bytes())
-    .await
-    .unwrap();
 }
 
 // Keep the code-generation benchmark on the legacy disjoint graph: it reliably produces many
