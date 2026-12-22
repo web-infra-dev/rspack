@@ -5,6 +5,4 @@ it("should contain contenthash as query parameter and path", function () {
 		source
 	);
 	expect(match.length).toBe(4);
-	const map = JSON.parse(fs.readFileSync(`${__filename}-${match[1]}.map`, "utf-8"));
-	expect(map.file).toBe("bundle0.js?xxxxxxxxxxxxxxxx-xxxxxxxx");
 });

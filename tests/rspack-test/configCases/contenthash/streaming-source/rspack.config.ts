@@ -129,11 +129,7 @@ class TestPlugin {
             if (mapName) {
               const mapAsset = compilation.getAsset(mapName as string)!;
               const map = JSON.parse(mapAsset.source.source().toString());
-              const expectedFile =
-                !this.overrideHash && asset.name.startsWith('main.')
-                  ? 'main.xxxxxxxx.js'
-                  : asset.name;
-              expect(map.file).toBe(expectedFile);
+              expect(map.file).toBe(asset.name);
               expect(map.mappings.length).toBeGreaterThan(0);
             }
           }
