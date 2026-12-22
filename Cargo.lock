@@ -4451,7 +4451,6 @@ dependencies = [
  "lightningcss",
  "parcel_sourcemap",
  "rspack_browserslist",
- "rspack_cacheable",
  "rspack_core",
  "rspack_error",
  "rspack_hook",
@@ -4467,7 +4466,6 @@ name = "rspack_loader_preact_refresh"
 version = "0.104.0-beta.0"
 dependencies = [
  "async-trait",
- "rspack_cacheable",
  "rspack_core",
  "rspack_error",
  "rspack_hook",
@@ -4479,7 +4477,6 @@ name = "rspack_loader_react_refresh"
 version = "0.104.0-beta.0"
 dependencies = [
  "async-trait",
- "rspack_cacheable",
  "rspack_core",
  "rspack_error",
  "rspack_hook",
@@ -4522,7 +4519,6 @@ dependencies = [
  "indoc",
  "once_cell",
  "regex",
- "rspack_cacheable",
  "rspack_core",
  "rspack_error",
  "rspack_hash",
@@ -4552,7 +4548,6 @@ name = "rspack_loader_testing"
 version = "0.104.0-beta.0"
 dependencies = [
  "async-trait",
- "rspack_cacheable",
  "rspack_core",
  "rspack_error",
  "rspack_loader_runner",
@@ -4914,7 +4909,6 @@ version = "0.104.0-beta.0"
 dependencies = [
  "async-trait",
  "atomic_refcell",
- "rspack_cacheable",
  "rspack_collections",
  "rspack_core",
  "rspack_error",
@@ -5295,7 +5289,6 @@ dependencies = [
  "async-trait",
  "cow-utils",
  "pathdiff",
- "rspack_cacheable",
  "rspack_collections",
  "rspack_core",
  "rspack_error",
@@ -5344,7 +5337,6 @@ dependencies = [
  "futures",
  "itertools 0.14.0",
  "regex",
- "rspack_cacheable",
  "rspack_collections",
  "rspack_core",
  "rspack_error",
@@ -5441,7 +5433,6 @@ dependencies = [
  "pathdiff",
  "rayon",
  "regex",
- "rspack_cacheable",
  "rspack_collections",
  "rspack_core",
  "rspack_error",

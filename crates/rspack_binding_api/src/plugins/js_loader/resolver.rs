@@ -17,18 +17,15 @@ use rspack_util::{concat_string, identifier::split_at_query_mark};
 
 use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
 
-#[cacheable]
 #[derive(Debug)]
 pub struct JsLoader {
   path: String,
   query: Option<Box<str>>,
   cache_name: Option<Box<str>>,
-  #[cacheable(with=AsOption<AsRefStr>)]
   r#type: Option<Cow<'static, str>>,
   build_dependencies: Vec<InternedPath>,
 }
 
-#[cacheable_dyn]
 impl Loader<RunnerContext> for JsLoader {
   fn request(&self) -> Cow<'_, str> {
     match self.query.as_deref() {
