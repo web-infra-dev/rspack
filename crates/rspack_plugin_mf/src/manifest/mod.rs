@@ -91,7 +91,11 @@ fn remote_entry_type(compilation: &Compilation, container_name: &str) -> String 
     .get(container_name)
     .and_then(|entry| entry.options.library.as_ref())
     .or(compilation.options.output.library.as_ref());
-  match library.map(|library| library.library_type.as_str()) {
+  manifest_library_type(library.map(|library| library.library_type.as_str()))
+}
+
+fn manifest_library_type(library_type: Option<&str>) -> String {
+  match library_type {
     Some("modern-module") => "module".to_string(),
     Some("var") | None => "global".to_string(),
     Some(library_type) => library_type.to_string(),
@@ -964,5 +968,29 @@ impl Plugin for ModuleFederationManifestPlugin {
       .process_assets
       .tap(process_assets::new(self));
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::manifest_library_type;
+
+  #[test]
+  fn modern_module_is_reported_as_module() {
+    assert_eq!(manifest_library_type(Some("modern-module")), "module");
+  }
+
+  #[test]
+  fn var_and_missing_library_are_reported_as_global() {
+    assert_eq!(manifest_library_type(Some("var")), "global");
+    assert_eq!(manifest_library_type(None), "global");
+  }
+
+  #[test]
+  fn other_library_types_are_passed_through() {
+    assert_eq!(
+      manifest_library_type(Some("commonjs-module")),
+      "commonjs-module"
+    );
   }
 }
