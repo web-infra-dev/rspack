@@ -183,7 +183,7 @@ async fn async_ignored_removing_leaf_dir_does_not_demote_through_ignored_ancesto
 }
 
 #[tokio::test]
-async fn moving_deleted_file_from_files_to_missing_clears_cached_time_info() {
+async fn unwatching_file_while_retaining_missing_keeps_cached_time_info() {
   let tmp = tempfile::tempdir().expect("create tempdir");
   let root = tmp
     .path()
@@ -193,52 +193,69 @@ async fn moving_deleted_file_from_files_to_missing_clears_cached_time_info() {
   let file = root.join("a.js");
   fs::write(&file, "export default 1;").expect("write a.js");
 
-  let analyzer = DirectoryAnalyzer::default();
+  let recorder = RecordingHandler::default();
+  let watcher = FsWatcher::new(Default::default(), FsWatcherIgnored::None);
   let file_p = intern(&file);
 
-  analyzer
-    .update(
-      (vec![file_p.clone()], vec![]),
-      (vec![], vec![]),
-      (vec![], vec![]),
+  watcher
+    .watch(
+      (std::iter::once(file_p.clone()), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::once(file_p.clone()), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
     )
-    .await
-    .expect("watch a.js");
-  analyzer
-    .update((vec![], vec![]), (vec![], vec![]), (vec![], vec![]))
-    .await
-    .expect("flush initial scan");
+    .await;
 
-  let (files_before, _) = analyzer.collect_time_info_entries();
+  let (files_before, _) = watcher.collect_time_info_entries();
+  let entry_before = find_entry(&files_before, &file).cloned();
   assert!(
-    matches!(
-      find_entry(&files_before, &file),
-      Some(TimeInfoEntry::Entry { .. })
-    ),
-    "expected Entry for {} before moving to missing",
+    matches!(entry_before, Some(TimeInfoEntry::Entry { .. })),
+    "expected Entry for {} before unwatching file",
     file.as_str()
   );
 
-  fs::remove_file(&file).expect("delete a.js without OS event");
-  analyzer
-    .update(
-      (vec![], vec![file_p.clone()]),
-      (vec![], vec![]),
-      (vec![file_p], vec![]),
+  // Aligning with Watchpack: removing the `files` subscription while keeping
+  // `missing` must keep the cached file timestamp intact until an actual
+  // removal event or scan observes the file gone.
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::once(file_p)),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
     )
-    .await
-    .expect("move a.js from files to missing");
+    .await;
 
-  let (files_after, _) = analyzer.collect_time_info_entries();
-  assert!(
-    !matches!(
-      find_entry(&files_after, &file),
-      Some(TimeInfoEntry::Entry { .. })
-    ),
-    "expected cached time for {} to be cleared after moving to missing, got: {:?}",
-    file.as_str(),
-    find_entry(&files_after, &file)
+  let (files_after, _) = watcher.collect_time_info_entries();
+  assert_eq!(
+    find_entry(&files_after, &file).cloned(),
+    entry_before,
+    "expected cached time for {} to stay intact when retaining missing",
+    file.as_str()
   );
+
+  // Once the file is actually removed, the snapshot clears to Null.
+  fs::remove_file(&file).expect("remove a.js");
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  loop {
+    let (files_removed, _) = watcher.collect_time_info_entries();
+    if find_entry(&files_removed, &file) == Some(&TimeInfoEntry::Null) {
+      break;
+    }
+    assert!(
+      tokio::time::Instant::now() < deadline,
+      "timed out waiting for Null after removing {}, got: {:?}",
+      file.as_str(),
+      find_entry(&files_removed, &file)
+    );
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+
+  watcher.close().await.expect("close watcher");
 }
 
 #[tokio::test]

@@ -418,9 +418,11 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       if has_side_effects {
         build_info.deferred_pure_checks.clear();
       }
-      side_effects_bailout = side_effects_item.take().and_then(|item| -> Option<_> {
-        let msg = item.loc?.to_string();
-        Some(SideEffectsBailoutItem { msg, ty: item.ty })
+      side_effects_bailout = side_effects_item.take().and_then(|item| {
+        Some(SideEffectsBailoutItem {
+          loc: item.loc?,
+          ty: item.ty,
+        })
       });
     }
 
