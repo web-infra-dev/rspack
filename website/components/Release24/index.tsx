@@ -80,7 +80,7 @@ function Definition() {
   );
 }
 
-function Demo({ id }: { id: 'disk' | 'loader' }) {
+function Demo({ id }: { id: 'disk' | 'loader' | 'parallel' }) {
   return (
     <div className={styles.track} data-demo={id}>
       <div className={styles.stage}>
@@ -169,6 +169,7 @@ export function Release24() {
         <Demo id="disk" />
         <Caption id="cache" />
         <Demo id="loader" />
+        <Demo id="parallel" />
         <Caption id="as" />
         <Caption id="hmr" />
         <div className={styles.stage} data-ending>

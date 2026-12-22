@@ -22,7 +22,7 @@ const pauses = [
 type Pause = (typeof pauses)[number]['id'];
 
 export const tourChapters = [...pauses.map(({ id }) => id), 'calls'] as const;
-type Demo = 'calls' | 'disk' | 'loader';
+type Demo = 'calls' | 'disk' | 'loader' | 'parallel';
 export type Chapter = Pause | Demo | 'cache' | 'as' | 'hmr';
 
 function scrollAt(p: number) {
@@ -94,9 +94,24 @@ export function demoLayout(
 ) {
   const copy = caption.offsetHeight / unit;
   const loaderHeight = portrait ? 530 : 480;
-  const extent = id === 'disk' ? 430 : id === 'loader' ? loaderHeight : 570;
+  const parallelHeight = portrait ? 540 : 520;
+  const extent =
+    id === 'disk'
+      ? 430
+      : id === 'loader'
+        ? loaderHeight
+        : id === 'parallel'
+          ? parallelHeight
+          : 570;
   if (width * unit >= 960) {
-    const span = id === 'disk' ? 800 : id === 'loader' ? 930 : 660;
+    const span =
+      id === 'disk'
+        ? 800
+        : id === 'loader'
+          ? 930
+          : id === 'parallel'
+            ? 880
+            : 660;
     return {
       id,
       caption,

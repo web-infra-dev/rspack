@@ -38,6 +38,11 @@ const copy: Record<Chapter, [string, string, string]> = {
     'Rspack 2.4 improves the loader cache hit rate, so loaders run less often.',
     'Rspack 2.4 让 Loader 缓存更容易命中，减少重复编译。',
   ],
+  parallel: [
+    'Parallel Loaders v2',
+    '`parallel-v2` dispatches loader tasks directly from Rust to worker threads, bypassing the Node.js main thread. This avoids main-thread relay overhead and keeps workers running even when the main thread is busy.',
+    '`parallel-v2` 由 Rust 直接向 Worker 线程派发任务，完全绕过 Node.js 主线程，避免中转开销，即使主线程繁忙也能保持 Worker 持续执行。',
+  ],
   as: [
     'module.rules[].as',
     'Add a virtual extension with `as`. Later and nested rules match `bolt.svg.txt`, while Rspack and loaders still read the original `bolt.svg`.',
@@ -117,6 +122,7 @@ const examples = {
   disk: '2.3   Rust → Node.js → main.js\n2.4   Rust → main.js',
   loader:
     'theme.less → less-loader → CSS\n             ↓\ntheme.less → cache hit   → CSS',
+  parallel: 'v1  Rust → Node.js → Worker → Node.js → Rust\nv2  Rust ⇄ Worker',
 };
 
 function Example({ id }: { id: Chapter }) {

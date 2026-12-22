@@ -18,6 +18,9 @@
     &[data-demo='loader'] {
       --travel: 560svh;
     }
+    &[data-demo='parallel'] {
+      --travel: 420svh;
+    }
   }
   .stage {
     position: sticky;

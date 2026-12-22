@@ -2,6 +2,7 @@ import { circuitBoard, core, fibers } from './core';
 import { clamp, ease, mix } from './graphics';
 import { loaderCache } from './loader';
 import { diskOutput } from './output';
+import { parallelLoader } from './parallel';
 import { demoLayout } from './timeline';
 
 // Each demo has its own sticky viewport. Only draw while it is on screen.
@@ -50,9 +51,9 @@ export function observeDemo(track: HTMLElement) {
     c.translate(width / 2, height / 2);
     c.scale(unit * ratio, unit * ratio);
     if (caption) {
-      const disk = id === 'disk';
+      const demo = id as 'disk' | 'loader' | 'parallel';
       const layout = demoLayout(
-        disk ? 'disk' : 'loader',
+        demo,
         caption,
         portrait,
         w / unit,
@@ -63,12 +64,14 @@ export function observeDemo(track: HTMLElement) {
       caption.style.transform = `translateY(calc(-50% + ${layout.captionY * unit}px))`;
       c.translate(layout.x, layout.center);
       c.scale(layout.scale, layout.scale);
-      if (disk)
+      if (demo === 'disk')
         diskOutput(
           c,
           reduced.matches ? 5.22 : mix(4.54, 5.84, progress),
           portrait,
         );
+      else if (demo === 'parallel')
+        parallelLoader(c, reduced.matches ? 0.82 : progress, portrait);
       else
         loaderCache(
           c,
