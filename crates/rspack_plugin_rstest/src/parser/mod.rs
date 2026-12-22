@@ -15,9 +15,9 @@ use rspack_plugin_javascript::{
 };
 use rustc_hash::FxHashSet;
 use swc_next_ecma_ast::{
-  Ast, CallExpression, ChainExpression, Expr, ExprData, IdentifierName, IdentifierReference,
-  ImportDeclaration, ImportExpression, PropertyKeyData, Span, Stmt, UnaryExpression,
-  VariableDeclaration, VariableDeclarator,
+  Ast, CallExpression, ChainExpression, Expr, ExprData, GetSpan, IdentifierName,
+  IdentifierReference, ImportDeclaration, ImportExpression, PropertyKeyData, Span, Stmt,
+  UnaryExpression, VariableDeclaration, VariableDeclarator,
 };
 
 use crate::{
@@ -138,12 +138,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
     &self,
     parser: &mut JavascriptParser<'p>,
     _statement: ImportDeclaration,
-    _source: &Atom,
+    source: &Atom,
     export_name: Option<&Atom>,
     identifier_name: &Atom,
     _identifier: swc_next_ecma_ast::BindingIdentifier,
   ) -> Option<bool> {
-    self.tag_esm_api_import(parser, export_name, identifier_name);
+    self.tag_esm_api_import(parser, source, export_name, identifier_name);
     None
   }
 
@@ -167,7 +167,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
       return None;
     };
     let (obj_ident, prop_ident) = call_member_identifiers(ast, call_expr)?;
-    self.handle_rstest_method_call(parser, call_expr, obj_ident, prop_ident)
+    let result = self.handle_rstest_method_call(parser, call_expr, obj_ident, prop_ident);
+    if result == Some(false) {
+      self.mark_handled_statement_call(call_expr.span(ast));
+    }
+    result
   }
 
   fn call(

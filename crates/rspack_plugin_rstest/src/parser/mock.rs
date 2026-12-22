@@ -6,7 +6,6 @@ use rspack_core::{
 };
 use rspack_intern::Atom;
 use rspack_plugin_javascript::{
-  JS_DEFAULT_KEYWORD,
   dependency::{CommonJsRequireDependency, ImportDependency, RequireHeaderDependency},
   visitors::{JavascriptParser, expr_name},
 };
@@ -75,7 +74,12 @@ enum HoistTarget {
 
 #[derive(Clone, Copy)]
 enum RstestApiBinding {
-  Esm(i32),
+  Esm {
+    source_order: i32,
+    /// True when imported directly from `@rstest/core` or `rstack/test`
+    /// rather than matched heuristically by local name on a re-export module.
+    from_rstest_package: bool,
+  },
   CommonJs,
   Global,
 }
@@ -83,8 +87,18 @@ enum RstestApiBinding {
 impl RstestApiBinding {
   fn esm_source_order(self) -> Option<i32> {
     match self {
-      Self::Esm(order) => Some(order),
+      Self::Esm { source_order, .. } => Some(source_order),
       Self::CommonJs | Self::Global => None,
+    }
+  }
+
+  fn is_verified_for_diagnostics(self) -> bool {
+    match self {
+      Self::Esm {
+        from_rstest_package,
+        ..
+      } => from_rstest_package,
+      Self::CommonJs | Self::Global => true,
     }
   }
 }
@@ -93,11 +107,38 @@ fn is_api_name(name: &str) -> bool {
   matches!(name, "rs" | "rstest")
 }
 
+fn is_rstest_package(source: &str) -> bool {
+  matches!(source, "@rstest/core" | "rstack/test")
+}
+
 fn is_non_hoisted_mock_api(name: &str) -> bool {
   matches!(
     name,
     "doMock" | "doMockRequire" | "doUnmock" | "doUnmockRequire" | "resetModules"
   )
+}
+
+fn expression_hoist_error_message(method: &str) -> Option<&'static str> {
+  match method {
+    "mock" => Some(
+      "Cannot call `rs.mock` in an expression. Call it as a standalone statement or use `rs.doMock`.",
+    ),
+    "mockRequire" => Some(
+      "Cannot call `rs.mockRequire` in an expression. Call it as a standalone statement or use `rs.doMockRequire`.",
+    ),
+    "unmock" => Some(
+      "Cannot call `rs.unmock` in an expression. Call it as a standalone statement or use `rs.doUnmock`.",
+    ),
+    "unmockRequire" => Some(concat!(
+      "Cannot call `rs.unmockRequire` in an expression. ",
+      "Call it as a standalone statement or use `rs.doUnmockRequire`.",
+    )),
+    "hoisted" => Some(concat!(
+      "Cannot call `rs.hoisted` in this expression. ",
+      "Call it as a standalone statement or assign it directly in a variable declaration.",
+    )),
+    _ => None,
+  }
 }
 
 fn is_valid_hoisted_call(ast: &Ast<'_>, call_expr: CallExpression) -> bool {
@@ -567,17 +608,16 @@ impl RstestParserPlugin {
     test_api_import_source_order: Option<i32>,
   ) -> Option<bool> {
     let ast = parser.ast.ast;
-    let call_span = call_expr.span(ast);
-    self.mark_handled_statement_call(call_span);
     if !is_valid_hoisted_call(ast, call_expr) {
       add_invalid_call_error(
         parser,
         "`rs.hoisted` function expects 1 argument",
-        call_span,
+        call_expr.span(ast),
       );
       return Some(false);
     }
 
+    let call_span = call_expr.span(ast);
     let can_emit = match hoist_target {
       HoistTarget::Statement(stmt_span) => {
         self.check_and_record_hoist(parser, stmt_span, call_span, "hoisted")
@@ -590,6 +630,7 @@ impl RstestParserPlugin {
     if !can_emit {
       return Some(false);
     }
+
     let callee_span = call_expr.callee(ast).span(ast);
     let request = call_span.real_lo().to_string();
     let dep = match hoist_target {
@@ -850,9 +891,6 @@ impl RstestParserPlugin {
     };
 
     if let Some((spec, short_circuit)) = mock_call {
-      if !short_circuit {
-        self.mark_handled_statement_call(call_expr.span(ast));
-      }
       self.process_mock(parser, call_expr, spec, test_api_import_source_order);
       return Some(short_circuit);
     }
@@ -901,10 +939,11 @@ impl RstestParserPlugin {
       return None;
     }
     let request = ast.first(args)?.as_expr(ast)?.as_string_literal(ast)?;
-    if !matches!(
-      ast.get_wtf8(request.value(ast)).as_str(),
-      Some("@rstest/core" | "rstack/test")
-    ) || parser.is_variable_defined(expr_name::REQUIRE)
+    if !ast
+      .get_wtf8(request.value(ast))
+      .as_str()
+      .is_some_and(is_rstest_package)
+      || parser.is_variable_defined(expr_name::REQUIRE)
     {
       return None;
     }
@@ -932,17 +971,21 @@ impl RstestParserPlugin {
   pub(super) fn tag_esm_api_import(
     &self,
     parser: &mut JavascriptParser<'_>,
+    source: &Atom,
     export_name: Option<&Atom>,
     identifier_name: &Atom,
   ) {
-    if is_api_name(identifier_name.as_str())
-      && export_name.is_some_and(|name| is_api_name(name.as_str()) || *name == *JS_DEFAULT_KEYWORD)
-    {
+    if is_api_name(identifier_name.as_str()) {
+      let from_rstest_package = is_rstest_package(source.as_str())
+        && export_name.is_some_and(|name| is_api_name(name.as_str()));
       let source_order = parser.current_esm_import_order();
       parser.tag_variable(
         identifier_name.clone(),
         RSTEST_API_TAG,
-        Some(RstestApiBinding::Esm(source_order)),
+        Some(RstestApiBinding::Esm {
+          source_order,
+          from_rstest_package,
+        }),
       );
     }
   }
@@ -1005,15 +1048,19 @@ impl RstestParserPlugin {
       HoistTarget::Statement(stmt_span)
     };
 
-    self.hoisted(
+    let result = self.hoisted(
       parser,
       call_expr,
       hoist_target,
       test_api_import_source_order,
-    )
+    );
+    if result == Some(false) {
+      self.mark_handled_statement_call(call_expr.span(ast));
+    }
+    result
   }
 
-  fn mark_handled_statement_call(&self, call_span: Span) {
+  pub(super) fn mark_handled_statement_call(&self, call_span: Span) {
     self
       .handled_statement_calls
       .lock()
@@ -1029,42 +1076,6 @@ impl RstestParserPlugin {
       .contains(&call_span)
   }
 
-  fn report_expression_hoist_error(
-    &self,
-    parser: &mut JavascriptParser,
-    call_expr: CallExpression,
-    method: &str,
-  ) -> Option<bool> {
-    let message = match method {
-      "mock" => {
-        "Cannot call `rs.mock` in an expression. Call it as a standalone statement or use `rs.doMock`."
-      }
-      "mockRequire" => {
-        "Cannot call `rs.mockRequire` in an expression. Call it as a standalone statement or use `rs.doMockRequire`."
-      }
-      "unmock" => {
-        "Cannot call `rs.unmock` in an expression. Call it as a standalone statement or use `rs.doUnmock`."
-      }
-      "unmockRequire" => concat!(
-        "Cannot call `rs.unmockRequire` in an expression. ",
-        "Call it as a standalone statement or use `rs.doUnmockRequire`.",
-      ),
-      "hoisted" => concat!(
-        "Cannot call `rs.hoisted` in this expression. ",
-        "Call it as a standalone statement or assign it directly in a variable declaration.",
-      ),
-      _ => return None,
-    };
-
-    let call_span = call_expr.span(parser.ast.ast);
-    if self.is_handled_statement_call(call_span) {
-      return None;
-    }
-
-    add_invalid_call_error(parser, message, call_span);
-    Some(true)
-  }
-
   pub(super) fn handle_call_member_chain(
     &self,
     parser: &mut JavascriptParser<'_>,
@@ -1078,9 +1089,10 @@ impl RstestParserPlugin {
 
     let (ident, prop_ident) = call_member_identifiers(parser.ast.ast, call_expr)?;
     let name = parser.ast.ast.get_utf8(ident.name(parser.ast.ast));
-    let should_handle = match self.api_binding(parser, name)? {
+    let binding = self.api_binding(parser, name)?;
+    let should_handle = match binding {
       // An ESM import can be consumed before dispatch reaches RSTEST_API_TAG.
-      RstestApiBinding::Esm(_) => true,
+      RstestApiBinding::Esm { .. } => true,
       RstestApiBinding::CommonJs => for_name == RSTEST_API_TAG,
       RstestApiBinding::Global => for_name == name,
     };
@@ -1097,15 +1109,20 @@ impl RstestParserPlugin {
       // statement position, e.g. `afterAll(() => rs.doUnmock('./foo'))` or
       // `void 0, rs.doMock('./foo', factory)`.
       // Statement-level calls are already handled by the `statement` hook.
-      prop
-        if self.config.hoist_mock_module
-          && is_non_hoisted_mock_api(prop)
-          && !self.is_handled_statement_call(call_expr.span(parser.ast.ast)) =>
-      {
+      prop if self.config.hoist_mock_module && is_non_hoisted_mock_api(prop) => {
+        if self.is_handled_statement_call(call_expr.span(parser.ast.ast)) {
+          return None;
+        }
         self.handle_rstest_method_call(parser, call_expr, ident, prop_ident)
       }
-      prop if self.config.hoist_mock_module => {
-        self.report_expression_hoist_error(parser, call_expr, prop)
+      prop if self.config.hoist_mock_module && binding.is_verified_for_diagnostics() => {
+        let message = expression_hoist_error_message(prop)?;
+        let call_span = call_expr.span(parser.ast.ast);
+        if self.is_handled_statement_call(call_span) {
+          return None;
+        }
+        add_invalid_call_error(parser, message, call_span);
+        Some(true)
       }
       _ => None,
     }
