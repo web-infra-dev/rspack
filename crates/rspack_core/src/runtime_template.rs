@@ -1328,7 +1328,9 @@ impl ModuleCodeTemplate {
     const SUFFIX: &[u8] = b" */ ";
 
     // Borrow plain requests. Let contextify handle loader chains and possible absolute paths.
-    let content = if request.starts_with('/') || request.contains(['!', ':', '\\']) {
+    let content = if request.starts_with('/')
+      || memchr::memchr3(b'!', b':', b'\\', request.as_bytes()).is_some()
+    {
       Cow::Owned(contextify(self.compiler_options.context.as_path(), request))
     } else {
       Cow::Borrowed(request)
