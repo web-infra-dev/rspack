@@ -189,9 +189,15 @@ impl Parser {
   fn parse_tag(template: &str, parse_tree: &mut Vec<Action<Tokens>>) -> Result<(), String> {
     let mut current = 0;
     let mut token_begin = 0;
+    let bytes = template.as_bytes();
 
     while current < template.len() {
-      let current_char = template.chars().nth(current).unwrap();
+      let current_byte = bytes[current];
+      let current_char = if current_byte.is_ascii() {
+        char::from(current_byte)
+      } else {
+        template[current..].chars().next().unwrap()
+      };
 
       // Check string literal.
       if current_char == '"' || current_char == '\'' {
@@ -201,14 +207,25 @@ impl Parser {
       }
 
       // Handle Operators.
-      if template[current..current + 1]
-        .find(
-          &[
-            '&', '|', '(', ')', '!', '=', '<', '>', '+', '-', '*', '/', ',', '[', ']', '.',
-          ][..],
-        )
-        .is_some()
-      {
+      if matches!(
+        current_char,
+        '&'
+          | '|'
+          | '('
+          | ')'
+          | '!'
+          | '='
+          | '<'
+          | '>'
+          | '+'
+          | '-'
+          | '*'
+          | '/'
+          | ','
+          | '['
+          | ']'
+          | '.'
+      ) {
         Parser::handle_operand(&template[token_begin..current], parse_tree);
 
         current = Parser::handle_operator(template, current, parse_tree.last_mut().unwrap())?;
@@ -258,7 +275,7 @@ impl Parser {
         token_begin = current + 1;
       }
 
-      current += 1;
+      current += current_char.len_utf8();
     }
 
     Parser::handle_token(&template[token_begin..template.len()], parse_tree);
@@ -271,7 +288,7 @@ impl Parser {
     start: usize,
     parse_tree: &mut [Action<Tokens>],
   ) -> Result<usize, String> {
-    let starting_quote = template.chars().nth(start).unwrap();
+    let starting_quote = char::from(template.as_bytes()[start]);
     assert!(starting_quote == '"' || starting_quote == '\'');
     let string_literal_end;
 
@@ -281,11 +298,7 @@ impl Parser {
       match template[find_end_quote_start..].find(starting_quote) {
         Some(end_quote_pos) => {
           if end_quote_pos == 0
-            || template[find_end_quote_start..]
-              .chars()
-              .nth(end_quote_pos - 1)
-              .unwrap()
-              != '\\'
+            || template.as_bytes()[find_end_quote_start + end_quote_pos - 1] != b'\\'
           {
             string_literal_end = find_end_quote_start + end_quote_pos;
             break;
@@ -325,23 +338,26 @@ impl Parser {
     }
 
     // Check for the unary operators.
-    match template.chars().nth(start).unwrap() {
-      '!' => action.add_op(Op::Not),
-      '(' => action.add_op(Op::ParenOpen),
-      ')' => action.add_op(Op::ParenClose),
-      '[' => action.add_op(Op::BracketOpen),
-      ']' => action.add_op(Op::BracketClose),
-      '<' => action.add_op(Op::Less),
-      '>' => action.add_op(Op::Greater),
-      '=' => action.add_op(Op::Assign),
-      '+' => action.add_op(Op::Plus),
-      '-' => action.add_op(Op::Minus),
-      '*' => action.add_op(Op::Multiply),
-      '/' => action.add_op(Op::Divide),
-      ',' => action.add_op(Op::Comma),
-      '.' => action.add_op(Op::Dot),
-      c => {
-        return Err(format!("Unknown operator at '{template}', unknown : {c}"));
+    match template.as_bytes()[start] {
+      b'!' => action.add_op(Op::Not),
+      b'(' => action.add_op(Op::ParenOpen),
+      b')' => action.add_op(Op::ParenClose),
+      b'[' => action.add_op(Op::BracketOpen),
+      b']' => action.add_op(Op::BracketClose),
+      b'<' => action.add_op(Op::Less),
+      b'>' => action.add_op(Op::Greater),
+      b'=' => action.add_op(Op::Assign),
+      b'+' => action.add_op(Op::Plus),
+      b'-' => action.add_op(Op::Minus),
+      b'*' => action.add_op(Op::Multiply),
+      b'/' => action.add_op(Op::Divide),
+      b',' => action.add_op(Op::Comma),
+      b'.' => action.add_op(Op::Dot),
+      byte => {
+        return Err(format!(
+          "Unknown operator at '{template}', unknown : {}",
+          char::from(byte)
+        ));
       }
     }
 
@@ -375,8 +391,7 @@ impl Parser {
 
     let action = parse_tree.last_mut().unwrap();
 
-    let first_char = operand.chars().nth(0).unwrap();
-    if first_char.is_ascii_digit() {
+    if operand.as_bytes()[0].is_ascii_digit() {
       if operand.contains('.') {
         action.add_op(Op::Operand(Operand::Value(Value::from(
           operand.parse().unwrap_or(0.0),
