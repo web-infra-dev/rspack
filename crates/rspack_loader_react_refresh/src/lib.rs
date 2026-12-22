@@ -3,12 +3,10 @@ mod plugin;
 use std::borrow::Cow;
 
 pub use plugin::ReactRefreshLoaderPlugin;
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::RunnerContext;
 use rspack_error::Result;
 use rspack_loader_runner::{Identifier, Loader, LoaderContext};
 
-#[cacheable]
 pub struct ReactRefreshLoader {
   request: Identifier,
 }
@@ -31,7 +29,6 @@ impl ReactRefreshLoader {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for ReactRefreshLoader {
   fn request(&self) -> Cow<'_, str> {

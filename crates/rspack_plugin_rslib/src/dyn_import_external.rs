@@ -54,8 +54,7 @@ pub fn cutout_star_re_export_externals(
       } else if let Some(esm_export_dep) = dep
         .as_any()
         .downcast_ref::<ESMExportImportedSpecifierDependency>()
-        && esm_export_dep.name.is_none()
-        && esm_export_dep.other_star_exports.is_some()
+        && esm_export_dep.star_export_index.is_some()
       {
         *star_export_deps_by_module
           .entry(external_module.id)
@@ -270,8 +269,7 @@ impl DependencyTemplate for ExportImportedDependencyTemplate {
     let mg = code_generatable_context.compilation.get_module_graph();
     let module = mg.module_identifier_by_dependency_id(&dep.id);
 
-    if dep.name.is_none()
-      && dep.other_star_exports.is_some()
+    if dep.star_export_index.is_some()
       && let Some(module) = module
         .and_then(|mid| mg.module_by_identifier(mid))
         .and_then(|m| {

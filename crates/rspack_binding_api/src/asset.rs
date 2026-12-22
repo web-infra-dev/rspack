@@ -7,7 +7,7 @@ use napi::{
   sys,
 };
 use napi_derive::napi;
-use rspack_core::Reflector;
+use rspack_core::{AssetFileAttributes, Reflector};
 use rspack_napi::unknown_to_json_value;
 use rspack_napi_macros::field_names;
 use rustc_hash::FxHashSet;
@@ -33,6 +33,14 @@ impl From<AssetInfoRelated> for rspack_core::AssetInfoRelated {
 }
 
 #[napi(object)]
+pub struct AssetTimestamps {
+  /// Last access time in milliseconds since the Unix epoch.
+  pub atime: f64,
+  /// Last modification time in milliseconds since the Unix epoch.
+  pub mtime: f64,
+}
+
+#[napi(object)]
 #[field_names]
 pub struct KnownAssetInfo {
   /// if the asset can be long term cached forever (contains a hash)
@@ -51,6 +59,10 @@ pub struct KnownAssetInfo {
   pub source_filename: Option<String>,
   /// when asset was created from a source file (potentially transformed), it should be flagged as copied
   pub copied: Option<bool>,
+  /// Permissions to apply to the emitted file.
+  pub mode: Option<f64>,
+  /// Access and modification times to apply to the emitted file.
+  pub timestamps: Option<AssetTimestamps>,
   /// size in bytes, only set after asset has been emitted
   // pub size: f64,
   /// when asset is only used for development and doesn't count towards user-facing assets
@@ -79,6 +91,24 @@ impl FromNapiValue for AssetInfo {
   unsafe fn from_napi_value(env: sys::napi_env, napi_val: sys::napi_value) -> napi::Result<Self> {
     unsafe {
       let known = KnownAssetInfo::from_napi_value(env, napi_val)?;
+      // Check JS numbers before narrowing them to the filesystem types.
+      if let Some(mode) = known.mode
+        && (mode.fract() != 0.0 || !(0.0..=u16::MAX as f64).contains(&mode))
+      {
+        return Err(napi::Error::from_reason(
+          "Asset mode must be an integer between 0 and 65535",
+        ));
+      }
+      // The filesystem uses unsigned milliseconds and JS Date caps them at 1e8 days.
+      if let Some(times) = &known.timestamps
+        && ![times.atime, times.mtime]
+          .into_iter()
+          .all(|ms| (0.0..=8.64e15).contains(&ms))
+      {
+        return Err(napi::Error::from_reason(
+          "Asset timestamps must be valid non-negative times in milliseconds",
+        ));
+      }
       let known_field_names = FxHashSet::from_iter(KnownAssetInfo::field_names());
 
       let mut extras = serde_json::Map::new();
@@ -136,6 +166,8 @@ impl From<AssetInfo> for rspack_core::AssetInfo {
       contenthash,
       source_filename,
       copied,
+      mode,
+      timestamps,
       development,
       hot_module_replacement,
       javascript_module,
@@ -176,7 +208,13 @@ impl From<AssetInfo> for rspack_core::AssetInfo {
       css_unused_idents: css_unused_idents.map(|i| i.into_iter().map(Into::into).collect()),
       is_over_size_limit,
       asset_type: asset_type.map_or_default(Into::into),
-      file_attributes: None,
+      file_attributes: (mode.is_some() || timestamps.is_some()).then(|| {
+        Box::new(AssetFileAttributes {
+          mode: mode.map(|mode| mode as u16),
+          permissions_required: mode.is_some(),
+          timestamps: timestamps.map(|times| (times.atime as u64, times.mtime as u64)),
+        })
+      }),
       extras,
     }
   }
@@ -188,8 +226,35 @@ impl AssetInfo {
     unsafe { FromNapiValue::from_napi_value(env.raw(), object.raw()) }
   }
 
-  pub fn get_related(&self) -> Option<AssetInfoRelated> {
-    self.known.related.clone()
+  pub fn merge_into(self, original: &mut rspack_core::AssetInfo, replace_attributes: bool) {
+    let remove_source_map = matches!(
+      self.known.related,
+      Some(AssetInfoRelated {
+        source_map: Some(Either::B(_))
+      })
+    );
+    let mut update: rspack_core::AssetInfo = self.into();
+    // Object updates patch individual attributes. A callback supplies the
+    // complete set, so omitted attributes must be cleared.
+    if let Some(mut attrs) = update.file_attributes.take() {
+      if let Some(old) = &original.file_attributes {
+        if !replace_attributes {
+          attrs.mode = attrs.mode.or(old.mode);
+          attrs.timestamps = attrs.timestamps.or(old.timestamps);
+        }
+        // Keep copyPermissions best-effort when the mode is unchanged.
+        if attrs.mode == old.mode {
+          attrs.permissions_required = old.permissions_required;
+        }
+      }
+      original.file_attributes = Some(attrs);
+    } else if replace_attributes {
+      original.file_attributes = None;
+    }
+    original.merge_another_asset(update);
+    if remove_source_map {
+      original.related.source_map = None;
+    }
   }
 }
 
@@ -225,6 +290,7 @@ impl From<rspack_core::AssetInfo> for AssetInfo {
       css_unused_idents,
       is_over_size_limit,
       asset_type,
+      file_attributes,
       extras,
       ..
     } = value;
@@ -241,6 +307,16 @@ impl From<rspack_core::AssetInfo> for AssetInfo {
         contenthash: Some(Either::B(content_hash.into_iter().collect())),
         source_filename,
         copied,
+        mode: file_attributes
+          .as_ref()
+          .and_then(|attrs| attrs.mode)
+          .map(f64::from),
+        timestamps: file_attributes
+          .and_then(|attrs| attrs.timestamps)
+          .map(|(atime, mtime)| AssetTimestamps {
+            atime: atime as f64,
+            mtime: mtime as f64,
+          }),
         javascript_module,
         css_unused_idents: css_unused_idents.map(|i| i.into_iter().map(String::from).collect()),
         is_over_size_limit,

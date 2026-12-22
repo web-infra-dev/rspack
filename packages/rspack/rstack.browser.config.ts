@@ -1,6 +1,5 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { pluginNodePolyfill } from '@rsbuild/plugin-node-polyfill';
 import { define } from 'rstack';
@@ -47,10 +46,6 @@ define.lib({
       syntax: 'es2023',
       dts: {
         build: true,
-        tsgo: true,
-        typescriptPath: fileURLToPath(
-          import.meta.resolve('@typescript/native'),
-        ),
       },
       output: {
         autoExternal: false,
@@ -154,7 +149,7 @@ define.lib({
             resourceRegExp: /(moduleFederationDefaultRuntime|inspector)/,
           }),
           new rspack.NormalModuleReplacementPlugin(
-            /src[/\\]loader-runner[/\\](?:parallel-v[12][/\\])?service\.ts/,
+            /src[/\\](?:worker[/\\]pool|loader-runner[/\\]parallel-v[12][/\\]service)\.ts/,
             path.resolve('./src/browser/service.ts'),
           ),
           new rspack.NormalModuleReplacementPlugin(

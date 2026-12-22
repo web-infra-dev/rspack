@@ -3,24 +3,25 @@ use std::{
     Arc,
     atomic::{AtomicBool, Ordering},
   },
-  time::{Duration, SystemTime, UNIX_EPOCH},
+  time::{Duration, UNIX_EPOCH},
 };
 
 use rspack_paths::{AssertUtf8, InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
 use tokio::sync::Notify;
 
-use super::{
-  ScanAncestry,
-  fs::{
-    ContextLink, DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntry, is_retryable_ebusy,
-    read_single_directory_paths, resolve_context_link, stat_accepted_entries,
-  },
-  state::ScanMode,
+use super::fs::{
+  ContextLink, DirPathsResult, EBUSY_MAX_RETRIES, ScannedEntryKind, is_retryable_ebusy,
+  read_single_directory_paths, resolve_context_link, stat_accepted_entries,
 };
 use crate::{
+  graph::{
+    DirId, EntryStatOutcome, FileLink, IgnoredEntryState, LiveStatFlags, PresentEntry, RealChain,
+    ScanOutcome, ScannedItem, SymlinkTarget,
+  },
   ignored::IgnoredMatcher,
-  link_resolver::{FileLink, strip_windows_verbatim},
+  link_resolver::strip_windows_verbatim,
   paths::os_dir_path,
+  scan::ScanMode,
   time::metadata_mtime,
 };
 
@@ -33,8 +34,16 @@ pub(crate) struct CancelSignal {
 }
 
 impl CancelSignal {
-  pub(crate) fn new(closed: Arc<AtomicBool>, notify: Arc<Notify>) -> Self {
-    Self { closed, notify }
+  pub(crate) fn new() -> Self {
+    Self {
+      closed: Arc::new(AtomicBool::new(false)),
+      notify: Arc::new(Notify::new()),
+    }
+  }
+
+  pub(crate) fn cancel(&self) {
+    self.closed.store(true, Ordering::Release);
+    self.notify.notify_waiters();
   }
 
   pub(crate) fn is_cancelled(&self) -> bool {
@@ -53,61 +62,47 @@ impl CancelSignal {
 }
 
 pub(crate) struct ScanRequest {
-  pub(crate) dir: InternedPath,
+  pub(crate) dir_id: DirId,
+  pub(crate) dir_path: InternedPath,
   pub(crate) scan_id: u64,
   pub(crate) mode: ScanMode,
   pub(crate) nested_watching: bool,
-  pub(crate) watched_paths: InternedPathSet,
-  pub(crate) ancestry: ScanAncestry,
-}
-
-pub(crate) enum ScanOutcome {
-  Aborted,
-  Unreadable {
-    gone: bool,
-  },
-  Entries {
-    real_dir: Option<PathBuf>,
-    dir_mtime: Option<SystemTime>,
-    entries: Vec<ScannedEntry>,
-  },
+  pub(crate) watched_entries: InternedPathSet,
+  pub(crate) real_chain: Option<RealChain>,
 }
 
 pub(crate) struct ScanCompleted {
-  pub(crate) dir: InternedPath,
+  pub(crate) dir_id: DirId,
   pub(crate) scan_id: u64,
   pub(crate) mode: ScanMode,
-  pub(crate) ancestry: ScanAncestry,
   pub(crate) outcome: ScanOutcome,
 }
 
-pub(crate) struct EntryStatRequest {
-  pub(crate) dir_path: Option<InternedPath>,
+pub(crate) struct EntryStatCompleted {
+  pub(crate) dir_id: DirId,
   pub(crate) entry_path: InternedPath,
-  pub(crate) is_watched_entry: bool,
-  pub(crate) follow_symlinks: bool,
-  pub(crate) resolve_context_file_link: bool,
+  pub(crate) flags: LiveStatFlags,
+  pub(crate) outcome: EntryStatOutcome,
 }
 
-pub(crate) enum EntryStatOutcome {
-  Aborted,
-  Missing,
-  Present {
-    is_dir: bool,
-    is_symlink: bool,
-    effective_dir: bool,
-    mtime: Option<SystemTime>,
-    birthtime: SystemTime,
-    file_link: Option<FileLink>,
-  },
+fn chain_to_bufs(chain: Option<&RealChain>) -> Vec<PathBuf> {
+  chain.map_or_default(|items| items.iter().map(|p| p.as_path().to_path_buf()).collect())
 }
 
-#[inline(never)]
+fn aborted_scan(dir_id: DirId, scan_id: u64, mode: ScanMode) -> ScanCompleted {
+  ScanCompleted {
+    dir_id,
+    scan_id,
+    mode,
+    outcome: ScanOutcome::Aborted,
+  }
+}
+
 async fn read_dir_with_retry(
-  dir: InternedPath,
+  dir_path: InternedPath,
   follow_symlinks: bool,
   read_dir_mtime: bool,
-  ancestry: ScanAncestry,
+  ancestry: Vec<PathBuf>,
   cancel: &CancelSignal,
 ) -> Option<DirPathsResult> {
   let mut attempt = 0u32;
@@ -115,25 +110,23 @@ async fn read_dir_with_retry(
     if cancel.is_cancelled() {
       return None;
     }
-    let dir_arg = dir.clone();
+    let dir_arg = dir_path.clone();
     let ancestry_arg = ancestry.clone();
     let res = tokio::task::spawn_blocking(move || {
-      read_single_directory_paths(
-        &dir_arg,
-        follow_symlinks,
-        read_dir_mtime,
-        ancestry_arg.as_slice(),
-      )
-    })
-    .await;
+      read_single_directory_paths(&dir_arg, follow_symlinks, read_dir_mtime, &ancestry_arg)
+    });
+    let res = tokio::select! {
+      _ = cancel.cancelled() => return None,
+      res = res => res,
+    };
     match res {
       Ok(Ok(paths)) => return Some(paths),
       Ok(Err(err)) if is_retryable_ebusy(&err) && attempt < EBUSY_MAX_RETRIES => {
-        if cancel.is_cancelled() {
-          return None;
-        }
         attempt += 1;
-        tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt))).await;
+        tokio::select! {
+          _ = cancel.cancelled() => return None,
+          _ = tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt))) => {}
+        }
       }
       Ok(Err(_)) => return Some(DirPathsResult::Unreadable { gone: false }),
       Err(_) => return None,
@@ -141,10 +134,9 @@ async fn read_dir_with_retry(
   }
 }
 
-#[inline(never)]
 async fn filter_ignored_paths(
   raw_paths: Vec<InternedPath>,
-  watched_paths: &InternedPathSet,
+  watched_entries: &InternedPathSet,
   ignored: &Arc<IgnoredMatcher>,
   cancel: &CancelSignal,
 ) -> Option<Vec<InternedPath>> {
@@ -160,7 +152,7 @@ async fn filter_ignored_paths(
       if cancel.is_cancelled() {
         return None;
       }
-      if !watched_paths.contains(&path) && ignored.is_ignored(path.as_str()).await {
+      if !watched_entries.contains(&path) && ignored.is_ignored(path.as_str()).await {
         continue;
       }
       accepted.push(path);
@@ -179,7 +171,7 @@ async fn filter_ignored_paths(
         join_set.abort_all();
         return None;
       }
-      if watched_paths.contains(&path) {
+      if watched_entries.contains(&path) {
         accepted_slots[idx] = Some(path);
         continue;
       }
@@ -189,7 +181,14 @@ async fn filter_ignored_paths(
         (idx, keep.then_some(path))
       });
     }
-    let Some(res) = join_set.join_next().await else {
+    let next = tokio::select! {
+      _ = cancel.cancelled() => {
+        join_set.abort_all();
+        return None;
+      }
+      next = join_set.join_next() => next,
+    };
+    let Some(res) = next else {
       break;
     };
     if cancel.is_cancelled() {
@@ -211,17 +210,6 @@ async fn filter_ignored_paths(
   Some(accepted_slots.into_iter().flatten().collect())
 }
 
-fn completed_scan(req: ScanRequest, outcome: ScanOutcome) -> ScanCompleted {
-  ScanCompleted {
-    dir: req.dir,
-    scan_id: req.scan_id,
-    mode: req.mode,
-    ancestry: req.ancestry,
-    outcome,
-  }
-}
-
-#[inline(never)]
 pub(crate) async fn run_directory_scan(
   req: ScanRequest,
   ignored: Arc<IgnoredMatcher>,
@@ -229,26 +217,32 @@ pub(crate) async fn run_directory_scan(
   cancel: CancelSignal,
 ) -> ScanCompleted {
   if cancel.is_cancelled() {
-    return completed_scan(req, ScanOutcome::Aborted);
+    return aborted_scan(req.dir_id, req.scan_id, req.mode);
   }
   let follow_links_here = follow_symlinks && req.nested_watching;
   let read_dir_mtime = req.mode.is_initial() && req.nested_watching;
+  let ancestry = chain_to_bufs(req.real_chain.as_ref());
 
   let Some(dir_paths) = read_dir_with_retry(
-    req.dir.clone(),
+    req.dir_path.clone(),
     follow_links_here,
     read_dir_mtime,
-    req.ancestry.clone(),
+    ancestry,
     &cancel,
   )
   .await
   else {
-    return completed_scan(req, ScanOutcome::Aborted);
+    return aborted_scan(req.dir_id, req.scan_id, req.mode);
   };
 
   let (real_dir, dir_mtime, raw_paths) = match dir_paths {
     DirPathsResult::Unreadable { gone } => {
-      return completed_scan(req, ScanOutcome::Unreadable { gone });
+      return ScanCompleted {
+        dir_id: req.dir_id,
+        scan_id: req.scan_id,
+        mode: req.mode,
+        outcome: ScanOutcome::Unreadable { gone },
+      };
     }
     DirPathsResult::Paths {
       real_dir,
@@ -258,84 +252,187 @@ pub(crate) async fn run_directory_scan(
   };
 
   let Some(accepted_paths) =
-    filter_ignored_paths(raw_paths, &req.watched_paths, &ignored, &cancel).await
+    filter_ignored_paths(raw_paths, &req.watched_entries, &ignored, &cancel).await
   else {
-    return completed_scan(req, ScanOutcome::Aborted);
+    return aborted_scan(req.dir_id, req.scan_id, req.mode);
   };
 
   if cancel.is_cancelled() {
-    return completed_scan(req, ScanOutcome::Aborted);
+    return aborted_scan(req.dir_id, req.scan_id, req.mode);
   }
 
   let mut entries = if accepted_paths.is_empty() {
     Vec::new()
   } else {
     let real_dir_arg = real_dir.clone();
-    let watched = req.watched_paths.clone();
-    let Ok(entries) = tokio::task::spawn_blocking(move || {
+    let watched = req.watched_entries;
+    let stat_task = tokio::task::spawn_blocking(move || {
       stat_accepted_entries(
         real_dir_arg.as_ref(),
         accepted_paths,
         &watched,
         follow_symlinks,
       )
-    })
-    .await
-    else {
-      return completed_scan(req, ScanOutcome::Aborted);
+    });
+    let res = tokio::select! {
+      _ = cancel.cancelled() => return aborted_scan(req.dir_id, req.scan_id, req.mode),
+      res = stat_task => res,
+    };
+    let Ok(entries) = res else {
+      return aborted_scan(req.dir_id, req.scan_id, req.mode);
     };
     entries
   };
 
-  // Keep the logical entry in the snapshot even when its target is ignored.
   if follow_links_here && !ignored.is_none() {
     for entry in &mut entries {
       if cancel.is_cancelled() {
-        return completed_scan(req, ScanOutcome::Aborted);
+        return aborted_scan(req.dir_id, req.scan_id, req.mode);
       }
-      if let Some(link) = &mut entry.link_target {
-        link.apply_ignored(&ignored).await;
+      if let Some(FileLink::Resolved(target)) = &entry.link_target {
+        let is_ignored = tokio::select! {
+          _ = cancel.cancelled() => return aborted_scan(req.dir_id, req.scan_id, req.mode),
+          is_ignored = ignored.is_ignored(target.as_str()) => is_ignored,
+        };
+        if is_ignored {
+          entry.link_target = Some(FileLink::Ignored(target.clone()));
+        }
+      }
+      if let Some(dir_real) = &entry.dir_link_real_path {
+        let is_ignored = tokio::select! {
+          _ = cancel.cancelled() => return aborted_scan(req.dir_id, req.scan_id, req.mode),
+          is_ignored = ignored.is_ignored(dir_real.as_str()) => is_ignored,
+        };
+        if is_ignored {
+          entry.dir_link_real_path = None;
+        }
       }
     }
   }
 
-  completed_scan(
-    req,
-    ScanOutcome::Entries {
-      real_dir,
+  let items = entries
+    .into_iter()
+    .map(|entry| match entry.kind {
+      ScannedEntryKind::File { mtime } => ScannedItem {
+        path: entry.path,
+        is_dir: false,
+        is_symlink: entry.is_symlink,
+        mtime: Some(mtime),
+        birthtime: UNIX_EPOCH,
+        file_link: entry.link_target,
+        dir_link_real_path: None,
+      },
+      ScannedEntryKind::Directory { birthtime, mtime } => ScannedItem {
+        path: entry.path,
+        is_dir: true,
+        is_symlink: entry.is_symlink,
+        mtime,
+        birthtime,
+        file_link: None,
+        dir_link_real_path: entry.dir_link_real_path,
+      },
+    })
+    .collect();
+
+  ScanCompleted {
+    dir_id: req.dir_id,
+    scan_id: req.scan_id,
+    mode: req.mode,
+    outcome: ScanOutcome::Entries {
       dir_mtime,
-      entries,
+      entries: items,
     },
-  )
-}
-
-#[inline(never)]
-pub(crate) async fn stat_entry(
-  req: EntryStatRequest,
-  ignored: &IgnoredMatcher,
-) -> EntryStatOutcome {
-  let Ok(mut outcome) = tokio::task::spawn_blocking(move || stat_single_entry(req)).await else {
-    tracing::warn!(
-      target: "rspack_watcher::scan",
-      "aborting live entry stat after blocking task failed"
-    );
-    return EntryStatOutcome::Aborted;
-  };
-
-  if let EntryStatOutcome::Present {
-    file_link: Some(link),
-    ..
-  } = &mut outcome
-    && !ignored.is_none()
-  {
-    link.apply_ignored(ignored).await;
   }
-
-  outcome
 }
 
-fn stat_single_entry(req: EntryStatRequest) -> EntryStatOutcome {
-  let os_path = os_dir_path(&req.entry_path);
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_entry_stat_job(
+  dir_id: DirId,
+  dir_path: InternedPath,
+  entry_path: InternedPath,
+  flags: LiveStatFlags,
+  is_watched_entry: bool,
+  follow_symlinks: bool,
+  nested_watching: bool,
+  ignored: Arc<IgnoredMatcher>,
+  reply: impl FnOnce(EntryStatCompleted) + Send + 'static,
+) {
+  tokio::spawn(async move {
+    let entry_ignored =
+      !flags.injected && !ignored.is_none() && ignored.is_ignored(entry_path.as_str()).await;
+    if entry_ignored {
+      let path_for_stat = entry_path.clone();
+      let dir_for_stat = dir_path.clone();
+      let outcome = tokio::task::spawn_blocking(move || {
+        let os_path = os_dir_path(&path_for_stat);
+        let state = match std::fs::symlink_metadata(&*os_path) {
+          Ok(meta) => IgnoredEntryState::Present {
+            is_dir: meta.is_dir(),
+          },
+          Err(_) => IgnoredEntryState::Missing {
+            dir_missing: !os_dir_path(&dir_for_stat).is_dir(),
+          },
+        };
+        EntryStatOutcome::Ignored(state)
+      })
+      .await
+      .unwrap_or(EntryStatOutcome::Ignored(IgnoredEntryState::Missing {
+        dir_missing: false,
+      }));
+      reply(EntryStatCompleted {
+        dir_id,
+        entry_path,
+        flags,
+        outcome,
+      });
+      return;
+    }
+
+    let path_for_stat = entry_path.clone();
+    let dir_for_stat = dir_path.clone();
+    let mut outcome = tokio::task::spawn_blocking(move || {
+      stat_single_entry(
+        &dir_for_stat,
+        &path_for_stat,
+        is_watched_entry,
+        follow_symlinks,
+        nested_watching,
+      )
+    })
+    .await
+    .unwrap_or(EntryStatOutcome::Missing { dir_missing: false });
+
+    if let EntryStatOutcome::Present(PresentEntry::Symlink { target, .. }) = &mut outcome
+      && !ignored.is_none()
+    {
+      match target {
+        SymlinkTarget::File(FileLink::Resolved(p)) if ignored.is_ignored(p.as_str()).await => {
+          *target = SymlinkTarget::File(FileLink::Ignored(p.clone()));
+        }
+        SymlinkTarget::Directory(real_dir) if ignored.is_ignored(real_dir.as_str()).await => {
+          *target = SymlinkTarget::Unresolved;
+        }
+        _ => {}
+      }
+    }
+
+    reply(EntryStatCompleted {
+      dir_id,
+      entry_path,
+      flags,
+      outcome,
+    });
+  });
+}
+
+fn stat_single_entry(
+  dir_path: &InternedPath,
+  entry_path: &InternedPath,
+  is_watched_entry: bool,
+  follow_symlinks: bool,
+  nested_watching: bool,
+) -> EntryStatOutcome {
+  let os_path = os_dir_path(entry_path);
   let mut attempt = 0u32;
   let meta = loop {
     match std::fs::symlink_metadata(&*os_path) {
@@ -344,52 +441,51 @@ fn stat_single_entry(req: EntryStatRequest) -> EntryStatOutcome {
         attempt += 1;
         std::thread::sleep(Duration::from_millis(50 * u64::from(attempt)));
       }
-      Err(_) => return EntryStatOutcome::Missing,
+      Err(_) => {
+        return EntryStatOutcome::Missing {
+          dir_missing: !os_dir_path(dir_path).is_dir(),
+        };
+      }
     }
   };
 
-  let is_symlink = meta.file_type().is_symlink();
-  let is_dir = meta.is_dir();
-  let effective_dir = is_dir || (is_symlink && os_path.is_dir());
-  let birthtime = if is_dir {
-    meta
+  if meta.is_dir() {
+    let birthtime = meta
       .created()
       .or_else(|_| meta.modified())
-      .unwrap_or(UNIX_EPOCH)
-  } else {
-    UNIX_EPOCH
-  };
-
-  let file_link = if req.resolve_context_file_link
-    && is_symlink
-    && let Some(dir_path) = req.dir_path.as_ref()
-    && let Some(real_dir) = std::fs::canonicalize(os_dir_path(dir_path).as_ref())
-      .ok()
-      .map(|r| strip_windows_verbatim(r.assert_utf8()))
-      .or_else(|| Some(dir_path.as_path().to_path_buf()))
-    && let Some(ContextLink::File(link)) =
-      resolve_context_link(&os_path, &req.entry_path, real_dir.as_path())
-  {
-    Some(link)
-  } else {
-    None
-  };
-
-  let mtime = if !req.follow_symlinks && !is_dir && is_symlink && req.is_watched_entry {
-    std::fs::metadata(&*os_path)
-      .ok()
-      .and_then(|m| metadata_mtime(&m))
-      .or_else(|| metadata_mtime(&meta))
-  } else {
-    metadata_mtime(&meta)
-  };
-
-  EntryStatOutcome::Present {
-    is_dir,
-    is_symlink,
-    effective_dir,
-    mtime,
-    birthtime,
-    file_link,
+      .unwrap_or(UNIX_EPOCH);
+    return EntryStatOutcome::Present(PresentEntry::Directory {
+      mtime: metadata_mtime(&meta),
+      birthtime,
+    });
   }
+
+  if meta.file_type().is_symlink() {
+    let target = if follow_symlinks
+      && nested_watching
+      && let Ok(real_dir) = std::fs::canonicalize(os_dir_path(dir_path).as_ref())
+    {
+      let real_dir = strip_windows_verbatim(real_dir.assert_utf8());
+      match resolve_context_link(&os_path, entry_path, real_dir.as_path()) {
+        Some(ContextLink::File(link)) => SymlinkTarget::File(link),
+        Some(ContextLink::Directory(real_target, _)) => SymlinkTarget::Directory(real_target),
+        None => SymlinkTarget::Unresolved,
+      }
+    } else {
+      SymlinkTarget::Unresolved
+    };
+    let mtime = if !follow_symlinks && is_watched_entry {
+      std::fs::metadata(&*os_path)
+        .ok()
+        .and_then(|m| metadata_mtime(&m))
+        .or_else(|| metadata_mtime(&meta))
+    } else {
+      metadata_mtime(&meta)
+    };
+    return EntryStatOutcome::Present(PresentEntry::Symlink { mtime, target });
+  }
+
+  EntryStatOutcome::Present(PresentEntry::File {
+    mtime: metadata_mtime(&meta),
+  })
 }

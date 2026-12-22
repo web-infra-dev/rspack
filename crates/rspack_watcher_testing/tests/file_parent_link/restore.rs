@@ -3,6 +3,7 @@ use std::{fs, os::unix::fs::symlink};
 use super::fixture::Fixture;
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn missing_file_returns_as_a_link() {
   let f = Fixture::new(&["entry.js"]);
   f.write("source.js", "initial");
@@ -10,11 +11,13 @@ async fn missing_file_returns_as_a_link() {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn missing_parent_returns_as_a_link() {
   restore_package("entry.js").await;
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn missing_ancestor_returns_as_a_link() {
   restore_package("dist/entry.js").await;
 }

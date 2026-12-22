@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use derive_more::Debug;
 use futures::future::BoxFuture;
-use rspack_cacheable::with::Unsupported;
 use rspack_core::{
   Compilation, RuntimeModule, RuntimeModuleGenerateContext, RuntimeModuleStage,
   impl_runtime_module, rspack_sources::BoxSource, runtime_mode::RuntimeMode,
@@ -15,7 +14,6 @@ type GenerateFn = Arc<dyn Fn() -> BoxFuture<'static, rspack_error::Result<String
 #[derive(Debug)]
 pub struct RuntimeModuleFromJs {
   #[debug(skip)]
-  #[cacheable(with=Unsupported)]
   pub generator: GenerateFn,
   pub full_hash: bool,
   pub dependent_hash: bool,

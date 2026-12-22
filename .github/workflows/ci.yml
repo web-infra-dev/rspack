@@ -88,6 +88,7 @@ jobs:
     with:
       target: x86_64-unknown-linux-gnu
       runner: '"ubuntu-22.04"'
+      use-system-chrome: true
 
   bench-rust:
     name: Rust Bench
@@ -270,6 +271,10 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: |
+            .github/actions/artifact/download
+            .github/actions/binary-limit
 
       - name: Download binding artifact
         uses: ./.github/actions/artifact/download

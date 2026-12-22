@@ -1,7 +1,11 @@
 use std::{borrow::Cow, sync::Arc};
 
-use rspack_cacheable::{cacheable, with::Unsupported};
+use rspack_cacheable::{
+  cacheable,
+  with::{AsPreset, Unsupported},
+};
 use rustc_hash::FxHashSet;
+use smol_str::SmolStr;
 
 use crate::{
   Compilation, DependencyId, ModuleGraph, ModuleGraphConnectionId, ModuleIdentifier, ModuleIssuer,
@@ -22,9 +26,10 @@ pub trait OptimizationBailoutReason: std::fmt::Debug + Send + Sync {
 pub enum OptimizationBailoutItem {
   Message(String),
   SideEffects {
-    node_type: String,
+    #[cacheable(with=AsPreset)]
+    node_type: SmolStr,
     loc: String,
-    short_id: String,
+    short_id: Box<str>,
   },
   Deferred {
     module: ModuleIdentifier,
