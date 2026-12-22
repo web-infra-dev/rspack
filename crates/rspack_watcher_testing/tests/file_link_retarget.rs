@@ -238,3 +238,94 @@ async fn rebind_with_build_start_time_detects_edits_made_during_build() {
     }
   }
 }
+
+#[tokio::test]
+async fn empty_watch_delta_skips_re_resolving_unchanged_symlink_descendants() {
+  use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+  };
+
+  use rspack_watcher::{FsWatcherIgnored, IgnoredFn};
+
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("root").assert_utf8();
+  let real_dir = root.join("real");
+  let link_dir = root.join("link");
+  fs::create_dir(&real_dir).expect("mkdir real");
+  symlink(&real_dir, &link_dir).expect("symlink link -> real");
+
+  let ignored_calls = Arc::new(AtomicUsize::new(0));
+  let hop_calls = Arc::new(AtomicUsize::new(0));
+  let link_str = link_dir.to_string();
+  let calls_cb = Arc::clone(&ignored_calls);
+  let hop_cb = Arc::clone(&hop_calls);
+  let ignored_fn: IgnoredFn = Arc::new(move |p: String| {
+    let calls = Arc::clone(&calls_cb);
+    let hops = Arc::clone(&hop_cb);
+    let link_str = link_str.clone();
+    Box::pin(async move {
+      calls.fetch_add(1, Ordering::SeqCst);
+      if p == link_str {
+        hops.fetch_add(1, Ordering::SeqCst);
+      }
+      false
+    })
+  });
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: true,
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    FsWatcherIgnored::Function(ignored_fn),
+  );
+  let (tx, _rx) = mpsc::unbounded_channel();
+  let missing: Vec<InternedPath> = (0..100)
+    .map(|i| InternedPath::from(link_dir.join(format!("missing_{i}.js"))))
+    .collect();
+
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (missing.clone().into_iter(), std::iter::empty()),
+      std::time::SystemTime::now(),
+      Box::new(Recorder(tx.clone())),
+      Box::new(Recorder(tx.clone())),
+    )
+    .await;
+  // Shared symlink hop must be checked only once across the whole initial batch.
+  assert_eq!(hop_calls.load(Ordering::SeqCst), 1);
+
+  ignored_calls.store(0, Ordering::SeqCst);
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      std::time::SystemTime::now(),
+      Box::new(Recorder(tx.clone())),
+      Box::new(Recorder(tx.clone())),
+    )
+    .await;
+  assert_eq!(
+    ignored_calls.load(Ordering::SeqCst),
+    0,
+    "empty watch delta must not re-invoke ignored for unchanged symlink descendants"
+  );
+
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), missing.into_iter()),
+      std::time::SystemTime::now(),
+      Box::new(Recorder(tx.clone())),
+      Box::new(Recorder(tx)),
+    )
+    .await;
+  assert_eq!(watcher.index_sizes(), (0, 0));
+  watcher.close().await.expect("close");
+}

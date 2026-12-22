@@ -1,13 +1,19 @@
 use std::{io::ErrorKind, sync::Arc};
 
-use rspack_paths::{InternedPath, InternedPathSet};
-use rspack_util::time::current_time;
+use rspack_paths::{InternedPath, InternedPathSet, Utf8Path};
+use rspack_util::{
+  fx_hash::{FxHashMap, FxHashSet},
+  time::current_time,
+};
 use smallvec::SmallVec;
 
 use super::{
   dir_node::DirNode,
   engine::WatcherEngine,
-  types::{ExternalEntryKind, LogicalKind, LogicalSub, ResolvedTargets, SubConsumer, SubId},
+  types::{
+    DirId, ExternalEntryKind, LogicalKind, LogicalSub, ResolvedTargets, SubConsumer, SubId,
+    SubTarget,
+  },
 };
 use crate::{
   IgnoredMatcher,
@@ -83,12 +89,31 @@ pub(crate) fn build_resolved_targets_sync(
   ResolvedTargets { target, hops }
 }
 
-pub(crate) async fn filter_resolved_targets(
+#[inline(never)]
+pub(crate) async fn is_ignored_cached(
+  ignored: &IgnoredMatcher,
+  path: &InternedPath,
+  cache: &mut FxHashMap<InternedPath, bool>,
+) -> bool {
+  if ignored.is_none() {
+    return false;
+  }
+  if let Some(&cached) = cache.get(path) {
+    return cached;
+  }
+  let res = ignored.is_ignored(path.as_str()).await;
+  cache.insert(path.clone(), res);
+  res
+}
+
+#[inline(never)]
+pub(crate) async fn filter_resolved_targets_cached(
   logical: &LogicalPath,
   is_directory: bool,
   resolved: &[InternedPath],
   unreachable: bool,
   ignored: &IgnoredMatcher,
+  ignored_cache: &mut FxHashMap<InternedPath, bool>,
 ) -> ResolvedTargets {
   let accepted_logical = if is_directory {
     logical.normalized_dir()
@@ -108,13 +133,32 @@ pub(crate) async fn filter_resolved_targets(
       inner.clone()
     };
     if inner_norm == accepted_logical
-      || ignored.is_none()
-      || !ignored.is_ignored(inner_norm.as_str()).await
+      || !is_ignored_cached(ignored, &inner_norm, ignored_cache).await
     {
       push_accepted_target(idx, inner_norm, &mut target, &mut hops);
     }
   }
   ResolvedTargets { target, hops }
+}
+
+#[cfg(feature = "testing")]
+pub(crate) async fn filter_resolved_targets(
+  logical: &LogicalPath,
+  is_directory: bool,
+  resolved: &[InternedPath],
+  unreachable: bool,
+  ignored: &IgnoredMatcher,
+) -> ResolvedTargets {
+  let mut cache = FxHashMap::default();
+  filter_resolved_targets_cached(
+    logical,
+    is_directory,
+    resolved,
+    unreachable,
+    ignored,
+    &mut cache,
+  )
+  .await
 }
 
 pub(crate) async fn spawn_resolve_link(
@@ -132,41 +176,43 @@ pub(crate) async fn spawn_resolve_link(
   .unwrap_or_else(|| (Arc::from([fallback]), false))
 }
 
+pub(crate) type BatchLinkResolution = (
+  Vec<(LogicalKind, LogicalPath, Arc<[InternedPath]>, bool)>,
+  Vec<(InternedPath, Arc<[InternedPath]>)>,
+);
+
 #[inline(never)]
-pub(crate) async fn resolve_with_link_state(
-  logical: LogicalPath,
-  is_dir: bool,
-  ignored: &IgnoredMatcher,
-) -> ResolvedTargets {
-  let (resolved_paths, unreachable) = spawn_resolve_link(logical.clone(), is_dir, true).await;
-  filter_resolved_targets(&logical, is_dir, &resolved_paths, unreachable, ignored).await
+pub(crate) async fn resolve_links_batch(
+  requests: Vec<(LogicalKind, LogicalPath)>,
+) -> BatchLinkResolution {
+  super::run_blocking(move || {
+    let mut resolver = LinkResolver::default();
+    let mut results = Vec::with_capacity(requests.len());
+    let mut seen_hops = InternedPathSet::default();
+    let mut hop_updates = Vec::new();
+    for (kind, logical) in requests {
+      let is_dir = kind == LogicalKind::Directory;
+      let resolved = resolver.resolve_detailed(logical.as_interned());
+      let unreachable = is_link_target_unreachable(&logical, &resolved, is_dir);
+      for hop in resolved.paths.iter().skip(1) {
+        if seen_hops.insert(hop.clone()) {
+          let hop_paths = resolver.resolve_detailed(hop).paths;
+          hop_updates.push((hop.clone(), hop_paths));
+        }
+      }
+      results.push((kind, logical, resolved.paths, unreachable));
+    }
+    (results, hop_updates)
+  })
+  .await
+  .unwrap_or_default()
 }
 
-fn path_at_or_under(candidate: &InternedPath, root: &InternedPath) -> bool {
-  candidate == root || candidate.as_path().starts_with(root.as_path())
-}
-
-fn path_overlaps(candidate: &InternedPath, changed: &InternedPath) -> bool {
-  path_at_or_under(candidate, changed) || path_at_or_under(changed, candidate)
+fn has_ancestor_in(path: &Utf8Path, roots: &FxHashSet<&Utf8Path>) -> bool {
+  path.ancestors().any(|anc| roots.contains(anc))
 }
 
 impl WatcherEngine {
-  fn is_retained_rebind_candidate(&self, lsub: &LogicalSub) -> bool {
-    if !lsub.hop_subs.is_empty() {
-      return true;
-    }
-    let Some(target_sub) = lsub.target_sub else {
-      return true;
-    };
-    let Some(sub) = self.subs.get(target_sub) else {
-      return true;
-    };
-    self
-      .dirs
-      .get(sub.dir)
-      .is_none_or(|dw| !dw.exists || dw.is_symlink_dir)
-  }
-
   pub(crate) fn mark_dirty_file_or_missing_rebind(&mut self, logical: &LogicalPath) {
     if !self.follow_symlinks || self.closed {
       return;
@@ -187,47 +233,130 @@ impl WatcherEngine {
     if !self.follow_symlinks || self.closed {
       return;
     }
-    let norm = normalize_dir_path(changed_path);
-    for (kind, map) in [
-      (LogicalKind::File, &self.logical_files),
-      (LogicalKind::Directory, &self.logical_dirs),
-      (LogicalKind::Missing, &self.logical_missing),
-    ] {
-      for (logical, lsub) in map {
-        let logical_matches = path_at_or_under(&logical.normalized_dir(), &norm)
-          || path_at_or_under(logical.as_interned(), &norm);
-        let target_matches = lsub
-          .target_sub
-          .and_then(|sid| self.subs.get(sid))
-          .is_some_and(|sub| {
-            let sub_path = match &sub.target {
-              super::types::SubTarget::Entry(entry) => entry,
-              super::types::SubTarget::SelfDir { .. } => self
-                .dirs
-                .get(sub.dir)
-                .map_or(logical.as_interned(), |dw| &dw.path),
-            };
-            path_at_or_under(sub_path, &norm)
-          });
-        let hop_matches = lsub.target_sub.is_none()
-          && lsub.hop_subs.iter().any(|&sid| {
-            self.subs.get(sid).is_some_and(|sub| match &sub.target {
-              super::types::SubTarget::Entry(entry) => path_overlaps(entry, &norm),
-              super::types::SubTarget::SelfDir { .. } => false,
-            })
-          });
-        if logical_matches || target_matches || hop_matches {
-          self.dirty_rebinds.insert((kind, logical.clone()));
-        }
+    self
+      .dirty_rebind_roots
+      .insert(normalize_dir_path(changed_path));
+  }
+
+  pub(crate) fn record_resolved_hops(
+    &mut self,
+    hops: &[InternedPath],
+    resolver: &mut LinkResolver,
+  ) {
+    for hop in hops {
+      if !self.hop_resolved_paths.contains_key(hop) {
+        let paths = resolver.resolve_detailed(hop).paths;
+        self.hop_resolved_paths.insert(hop.clone(), paths);
       }
     }
   }
 
-  pub(crate) fn collect_retained_symlink_rebinds(&mut self) -> Vec<(LogicalKind, LogicalPath)> {
+  pub(crate) fn apply_hop_updates(&mut self, updates: Vec<(InternedPath, Arc<[InternedPath]>)>) {
+    for (hop, paths) in updates {
+      self.hop_resolved_paths.insert(hop, paths);
+    }
+  }
+
+  fn matches_dirty_roots(
+    &self,
+    logical: &LogicalPath,
+    lsub: &LogicalSub,
+    root_paths: &FxHashSet<&Utf8Path>,
+    root_ancestors: &FxHashSet<&Utf8Path>,
+  ) -> bool {
+    if has_ancestor_in(logical.normalized_dir().as_path(), root_paths)
+      || has_ancestor_in(logical.as_path(), root_paths)
+    {
+      return true;
+    }
+    let target_matches = lsub
+      .target_sub
+      .and_then(|sid| self.subs.get(sid))
+      .is_some_and(|sub| {
+        let sub_path = match &sub.target {
+          SubTarget::Entry(entry) => entry.as_path(),
+          SubTarget::SelfDir { .. } => self
+            .dirs
+            .get(sub.dir)
+            .map_or(logical.as_path(), |dw| dw.path.as_path()),
+        };
+        has_ancestor_in(sub_path, root_paths)
+      });
+    if target_matches {
+      return true;
+    }
+    lsub.target_sub.is_none()
+      && lsub.hop_subs.iter().any(|&sid| {
+        self.subs.get(sid).is_some_and(|sub| match &sub.target {
+          SubTarget::Entry(entry) => {
+            has_ancestor_in(entry.as_path(), root_paths) || root_ancestors.contains(entry.as_path())
+          }
+          SubTarget::SelfDir { .. } => false,
+        })
+      })
+  }
+
+  #[inline(never)]
+  pub(crate) fn collect_retained_symlink_rebinds(
+    &mut self,
+    resolver: Option<&mut LinkResolver>,
+  ) -> Vec<(LogicalKind, LogicalPath)> {
     let dirty = std::mem::take(&mut self.dirty_rebinds);
+    let dirty_roots = std::mem::take(&mut self.dirty_rebind_roots);
     if !self.follow_symlinks {
       return Vec::new();
     }
+
+    let mut unique_hops = InternedPathSet::default();
+    for sub in self.subs.values() {
+      if !sub.is_active() {
+        continue;
+      }
+      if matches!(
+        sub.consumer,
+        SubConsumer::ExternalEntry {
+          kind: ExternalEntryKind::FileHop | ExternalEntryKind::DirHop,
+          ..
+        }
+      ) && let SubTarget::Entry(entry) = &sub.target
+      {
+        unique_hops.insert(entry.clone());
+      }
+    }
+
+    let mut changed_hops = InternedPathSet::default();
+    if let Some(resolver) = resolver {
+      for hop in &unique_hops {
+        let current = resolver.resolve_detailed(hop).paths;
+        let unchanged = self
+          .hop_resolved_paths
+          .get(hop)
+          .is_some_and(|prev| *prev == current);
+        if !unchanged {
+          changed_hops.insert(hop.clone());
+          self.hop_resolved_paths.insert(hop.clone(), current);
+        }
+      }
+    }
+    self
+      .hop_resolved_paths
+      .retain(|hop, _| unique_hops.contains(hop));
+
+    let mut recoverable_absent_dirs: FxHashSet<DirId> = FxHashSet::default();
+    for (dir_id, dw) in &self.dirs {
+      if !dw.exists && probe_directory(os_dir_path(&dw.path).as_ref()).0 {
+        recoverable_absent_dirs.insert(dir_id);
+      }
+    }
+
+    let root_paths: FxHashSet<&Utf8Path> = dirty_roots.iter().map(|p| p.as_path()).collect();
+    let mut root_ancestors: FxHashSet<&Utf8Path> = FxHashSet::default();
+    for root in &dirty_roots {
+      for anc in root.as_path().ancestors() {
+        root_ancestors.insert(anc);
+      }
+    }
+
     let mut out = Vec::new();
     for (kind, map) in [
       (LogicalKind::File, &self.logical_files),
@@ -235,9 +364,27 @@ impl WatcherEngine {
       (LogicalKind::Missing, &self.logical_missing),
     ] {
       for (logical, lsub) in map {
-        if self.is_retained_rebind_candidate(lsub)
-          || (!dirty.is_empty() && dirty.contains(&(kind, logical.clone())))
-        {
+        let needs_target_rebind = match lsub.target_sub {
+          None => true,
+          Some(target_sub) => match self.subs.get(target_sub) {
+            None => true,
+            Some(sub) => match self.dirs.get(sub.dir) {
+              None => true,
+              Some(dw) => dw.is_symlink_dir || recoverable_absent_dirs.contains(&sub.dir),
+            },
+          },
+        };
+        let hop_changed = !changed_hops.is_empty()
+          && lsub.hop_subs.iter().any(|&sid| {
+            self.subs.get(sid).is_some_and(|sub| match &sub.target {
+              SubTarget::Entry(entry) => changed_hops.contains(entry),
+              SubTarget::SelfDir { .. } => false,
+            })
+          });
+        let is_dirty = (!dirty.is_empty() && dirty.contains(&(kind, logical.clone())))
+          || (!dirty_roots.is_empty()
+            && self.matches_dirty_roots(logical, lsub, &root_paths, &root_ancestors));
+        if needs_target_rebind || hop_changed || is_dirty {
           out.push((kind, logical.clone()));
         }
       }
