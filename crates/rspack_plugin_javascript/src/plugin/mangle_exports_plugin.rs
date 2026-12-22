@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use itertools::Itertools;
 use rayon::prelude::*;
 use rspack_core::{
@@ -9,9 +7,9 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_intern::Atom;
+use rspack_intern::{Atom, AtomSet};
 use rspack_util::number_hash::{get_number_hash_combined_from_state, get_number_hash_state};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::utils::mangle_exports::{
   CONTINUATION_BASE, START_BASE, START_CHARS, number_to_identifier,
@@ -76,7 +74,7 @@ fn get_mangleable_state(
   let mut has_mangleable_export = false;
   let mut avoid_mangle_non_provided = !is_namespace;
   let check_non_provided = deterministic && !avoid_mangle_non_provided;
-  for export_info in exports_info.exports().values() {
+  for export_info in exports_info.exports().values_unordered() {
     if export_info.can_mangle() == Some(true) {
       has_mangleable_export = true;
       if !check_non_provided || avoid_mangle_non_provided {
@@ -128,7 +126,7 @@ struct PreparedMangleableExports<'a> {
   changes: Vec<(ExportInfo, UsedNameItem)>,
   nested_exports: Vec<ExportsInfo>,
   used_single_char_mask: u64,
-  used_names: FxHashSet<Cow<'a, str>>,
+  used_names: AtomSet,
   mangleable_exports: Vec<MangleableExport<'a>>,
 }
 
@@ -143,7 +141,7 @@ fn prepare_mangleable_exports<'a>(
   let mut changes = Vec::with_capacity(export_list.len());
   let mut nested_exports = vec![];
   let mut used_single_char_mask = 0u64;
-  let mut used_names = FxHashSet::with_capacity_and_hasher(export_list.len(), Default::default());
+  let mut used_names = AtomSet::with_capacity(export_list.len());
   let mut mangleable_exports = Vec::with_capacity(export_list.len());
 
   for export_info in export_list {
@@ -153,7 +151,7 @@ fn prepare_mangleable_exports<'a>(
         if let Some(slot) = identifier_start_char_to_slot(name.as_str()) {
           used_single_char_mask |= 1u64 << slot;
         } else {
-          used_names.insert(Cow::Borrowed(name.as_str()));
+          used_names.insert(name.clone());
         }
       }
       Manglable::CanMangle(name) => {
@@ -166,7 +164,7 @@ fn prepare_mangleable_exports<'a>(
         if let Some(slot) = identifier_start_char_to_slot(name.as_str()) {
           used_single_char_mask |= 1u64 << slot;
         } else {
-          used_names.insert(Cow::Borrowed(name.as_str()));
+          used_names.insert(name.clone());
         }
       }
       Manglable::Inlined => {}
@@ -233,7 +231,7 @@ async fn optimize_code_generation(
           *exports_info,
           exports_info_data
             .exports()
-            .values()
+            .values_unordered()
             .map(|export_info_data| {
               let can_mangle = if !export_info_data.has_used_name() {
                 let name = export_info_data
@@ -405,8 +403,9 @@ fn mangle_exports_info(
             }
           } else {
             let name = number_to_identifier(id as u32);
-            if used_names.insert(Cow::Owned(name.as_str().to_owned())) {
-              break 'assign Atom::from(name.as_str());
+            let atom = Atom::from(name.as_str());
+            if used_names.insert(atom.clone()) {
+              break 'assign atom;
             }
           }
         }
