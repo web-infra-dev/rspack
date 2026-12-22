@@ -661,11 +661,11 @@ The browser application name is platform-dependent. Don't hard code it in reusab
 ## devServer.port
 
 - **Type:** `'auto' | string | number`
-- **Default:** `'auto'`
+- **Default:** `'auto'` for the dev server, `8080` for the preview server
 
-Specifies the port on which the dev server listens.
+Specifies the port on which the server listens.
 
-When `devServer.port` is set to `'auto'` or omitted, the dev server uses the first available port starting at `8080`.
+When `devServer.port` is set to `'auto'`, the server uses the first available port starting at `8080`.
 
 To use a fixed port, set `devServer.port` to a port number.
 
@@ -679,13 +679,13 @@ export default {
 
 ### Environment variables
 
-The following environment variables apply only when the dev server selects a port automatically.
+The following environment variables apply only when the server selects a port automatically.
 
 - `RSPACK_DEV_SERVER_BASE_PORT` sets the first port to check. The default is `8080`.
 - `RSPACK_DEV_SERVER_PORT_RETRY` sets the maximum number of retries if the search fails. The default is `3`. Skipping a port that's already in use doesn't count as a retry.
 - `RSPACK_DEV_SERVER_EXCLUDED_PORTS` lists the ports to skip, separated by commas. By default, no ports are excluded.
 
-For example, set `RSPACK_DEV_SERVER_EXCLUDED_PORTS=8081,8082` to leave those ports free for other services. If `8080` is in use, the dev server checks `8083` next.
+For example, set `RSPACK_DEV_SERVER_EXCLUDED_PORTS=8081,8082` to leave those ports free for other services. If `8080` is in use, the server checks `8083` next.
 
 ## devServer.proxy
 
