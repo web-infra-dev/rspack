@@ -124,6 +124,9 @@ pub(crate) enum DirEvent {
     dir: DirId,
     entry: InternedPath,
   },
+  LogicalRemove {
+    path: InternedPath,
+  },
   EntryInitialMissing {
     dir: DirId,
     entry: InternedPath,

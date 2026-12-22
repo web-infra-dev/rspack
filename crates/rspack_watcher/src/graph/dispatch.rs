@@ -332,9 +332,9 @@ impl WatcherEngine {
                 } else if ek == ExternalEntryKind::FileHop {
                   self.collect_file_or_missing_rebind(&logical, &mut pending_rebinds);
                 }
-                let p = logical.into_interned();
-                dependencies.push(p.clone(), FsEventKind::Remove);
-                raw.push(p, FsEventKind::Remove);
+                followups.push(DirEvent::LogicalRemove {
+                  path: logical.into_interned(),
+                });
               }
               SubConsumer::ParentGuard { child_dir } => {
                 if self.follow_symlinks {
@@ -355,6 +355,11 @@ impl WatcherEngine {
               SubConsumer::ExternalDir { .. } | SubConsumer::NestedChild { .. } => {}
             }
           }
+        }
+
+        DirEvent::LogicalRemove { path } => {
+          dependencies.push(path.clone(), FsEventKind::Remove);
+          raw.push(path, FsEventKind::Remove);
         }
 
         DirEvent::EntryInitialMissing { dir, entry } => {
@@ -392,7 +397,7 @@ impl WatcherEngine {
                 dependencies.push(p.clone(), FsEventKind::Change);
                 raw.push(p, FsEventKind::Change);
               } else {
-                notify_dir_remove = true;
+                notify_dir_remove |= logical.as_interned() == &entry;
                 let p = logical.into_interned();
                 dependencies.push(p.clone(), FsEventKind::Remove);
                 raw.push(p, FsEventKind::Remove);

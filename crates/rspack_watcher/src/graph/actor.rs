@@ -257,10 +257,11 @@ pub(crate) fn handle_runtime_msg(
       logical,
       seq,
       resolved,
+      start_ms,
       notify_on_change,
     } => {
       if !engine.closed {
-        engine.rebind_logical(kind, logical, seq, resolved, notify_on_change);
+        engine.rebind_logical(kind, logical, seq, resolved, start_ms, notify_on_change);
         if let Err(errs) = engine.event_source.flush_plan() {
           report_external_watch_errors(engine, errs, on_error);
         }

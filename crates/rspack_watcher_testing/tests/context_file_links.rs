@@ -584,3 +584,111 @@ async fn context_file_symlink_does_not_leak_external_directory_time_info() {
 
   watcher.close().await.expect("close watcher");
 }
+
+#[tokio::test]
+async fn deleting_symlink_target_respects_subscription_order() {
+  use tokio::sync::mpsc;
+
+  #[derive(Clone, Copy)]
+  enum Order {
+    DirThenFile,
+    DirThenMissing,
+    FileThenDir,
+    Simultaneous,
+  }
+
+  type Batch = (FxHashSet<String>, FxHashSet<String>);
+  struct BatchRecorder(mpsc::UnboundedSender<Batch>);
+  impl EventAggregateHandler for BatchRecorder {
+    fn on_event_handle(&self, changed: FxHashSet<String>, deleted: FxHashSet<String>) {
+      let _ = self.0.send((changed, deleted));
+    }
+  }
+  impl EventHandler for BatchRecorder {}
+
+  for order in [
+    Order::DirThenFile,
+    Order::DirThenMissing,
+    Order::FileThenDir,
+    Order::Simultaneous,
+  ] {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let root = tmp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+    let src = root.join("src");
+    let pkg = root.join("pkg");
+    fs::create_dir(&src).expect("create src");
+    fs::create_dir(&pkg).expect("create pkg");
+    let target = pkg.join("a.js");
+    fs::write(&target, "a").expect("write target");
+    let link = src.join("link.js");
+    symlink(&target, &link).expect("create link");
+
+    let watcher = new_follow_watcher();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let watch_step =
+      |files: Vec<InternedPath>, dirs: Vec<InternedPath>, missing: Vec<InternedPath>| {
+        watcher.watch(
+          (files.into_iter(), std::iter::empty()),
+          (dirs.into_iter(), std::iter::empty()),
+          (missing.into_iter(), std::iter::empty()),
+          SystemTime::now(),
+          Box::new(BatchRecorder(tx.clone())),
+          Box::new(BatchRecorder(tx.clone())),
+        )
+      };
+
+    match order {
+      Order::DirThenFile => {
+        watch_step(vec![], vec![intern(&src)], vec![]).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        watch_step(vec![intern(&link)], vec![], vec![]).await;
+      }
+      Order::DirThenMissing => {
+        watch_step(vec![], vec![intern(&src)], vec![]).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        watch_step(vec![], vec![], vec![intern(&link)]).await;
+      }
+      Order::FileThenDir => {
+        watch_step(vec![intern(&link)], vec![], vec![]).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        watch_step(vec![], vec![intern(&src)], vec![]).await;
+      }
+      Order::Simultaneous => {
+        watch_step(vec![intern(&link)], vec![intern(&src)], vec![]).await;
+      }
+    }
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while rx.try_recv().is_ok() {}
+
+    fs::remove_file(&target).expect("remove target");
+    let (changed, deleted) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+      .await
+      .expect("wait for target removal batch")
+      .expect("batch present");
+    watcher.close().await.expect("close watcher");
+
+    assert!(
+      changed.contains(src.as_str()),
+      "src dir must be changed: changed={changed:?}, deleted={deleted:?}"
+    );
+    match order {
+      Order::DirThenFile | Order::DirThenMissing => {
+        assert!(
+          deleted.contains(link.as_str()) && !changed.contains(link.as_str()),
+          "dir-first order must aggregate link as deleted: changed={changed:?}, deleted={deleted:?}"
+        );
+      }
+      Order::FileThenDir | Order::Simultaneous => {
+        assert!(
+          changed.contains(link.as_str()) && !deleted.contains(link.as_str()),
+          "file-first/simultaneous order must aggregate link as changed: changed={changed:?}, deleted={deleted:?}"
+        );
+      }
+    }
+  }
+}

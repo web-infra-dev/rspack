@@ -235,6 +235,7 @@ pub(super) fn refresh_testing_dirs(engine: &mut WatcherEngine) {
           logical,
           seq,
           resolved: targets,
+          start_ms: rspack_util::time::current_time(),
           notify_on_change: false,
         });
       });
