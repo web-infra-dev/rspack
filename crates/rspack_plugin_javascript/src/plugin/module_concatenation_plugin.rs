@@ -29,6 +29,7 @@ use rspack_hook::{plugin, plugin_hook};
 use rspack_util::itoa;
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
+use triomphe::ThinArc;
 
 use crate::{
   dependency::ESMExportImportedSpecifierDependency,
@@ -209,12 +210,12 @@ enum ConcatenationProblem {
   RuntimeDependent {
     module: ModuleIdentifier,
     expected_runtime: Arc<RuntimeSpec>,
-    modules: Arc<[(ModuleIdentifier, RuntimeCondition)]>,
+    modules: SharedSlice<(ModuleIdentifier, RuntimeCondition)>,
   },
   ReferencedFromDifferentChunks {
     module: ModuleIdentifier,
     root_chunks: Arc<SsoHashSet<ChunkUkey>>,
-    incoming_modules: Arc<[CachedIncomingModule]>,
+    incoming_modules: SharedSlice<CachedIncomingModule>,
   },
   UnsupportedSyntax {
     module: ModuleIdentifier,
@@ -415,6 +416,31 @@ pub struct ModuleConcatenationPlugin {
   bailout_reason_map: IdentifierDashMap<Arc<Cow<'static, str>>>,
 }
 
+// Keep each cached list one pointer wide. A cached empty list needs no allocation
+// and remains distinct from a cache miss.
+#[derive(Debug)]
+struct SharedSlice<T>(Option<ThinArc<(), T>>);
+
+impl<T> From<Vec<T>> for SharedSlice<T> {
+  fn from(items: Vec<T>) -> Self {
+    Self((!items.is_empty()).then(|| ThinArc::from_header_and_iter((), items.into_iter())))
+  }
+}
+
+impl<T> Clone for SharedSlice<T> {
+  fn clone(&self) -> Self {
+    Self(self.0.clone())
+  }
+}
+
+impl<T> std::ops::Deref for SharedSlice<T> {
+  type Target = [T];
+
+  fn deref(&self) -> &Self::Target {
+    self.0.as_ref().map_or(&[], |items| &items.slice)
+  }
+}
+
 #[derive(Default)]
 pub struct RuntimeIdentifierCache<T> {
   no_runtime_map: IdentifierMap<T>,
@@ -454,7 +480,7 @@ struct ConcatenationSearchState<'a> {
   failure_cache: &'a mut IdentifierMap<Arc<Warning>>,
   incoming_modules_cache: &'a mut RuntimeIdentifierCache<IncomingModulesCacheEntry>,
   statistics: &'a mut Statistics,
-  imports_cache: &'a mut RuntimeIdentifierCache<Arc<[ModuleIdentifier]>>,
+  imports_cache: &'a mut RuntimeIdentifierCache<SharedSlice<ModuleIdentifier>>,
 }
 
 #[derive(Default)]
@@ -578,11 +604,11 @@ impl ModuleConcatenationPlugin {
     artifacts: &ModuleGraphArtifacts,
     mi: ModuleIdentifier,
     runtime: Option<&RuntimeSpec>,
-    imports_cache: &mut RuntimeIdentifierCache<Arc<[ModuleIdentifier]>>,
+    imports_cache: &mut RuntimeIdentifierCache<SharedSlice<ModuleIdentifier>>,
     module_cache: &IdentifierMap<NoRuntimeModuleCache>,
-  ) -> Arc<[ModuleIdentifier]> {
+  ) -> SharedSlice<ModuleIdentifier> {
     if let Some(imports) = imports_cache.get(&mi, runtime) {
-      return Arc::clone(imports);
+      return imports.clone();
     }
 
     let cached = module_cache.get(&mi).expect("should have module");
@@ -641,8 +667,8 @@ impl ModuleConcatenationPlugin {
       imports.push(target);
     }
 
-    let imports: Arc<[ModuleIdentifier]> = Arc::from(imports);
-    imports_cache.insert(mi, runtime, Arc::clone(&imports));
+    let imports = SharedSlice::from(imports);
+    imports_cache.insert(mi, runtime, imports.clone());
     imports
   }
 
@@ -837,15 +863,16 @@ impl ModuleConcatenationPlugin {
       if !runtime_dependent_modules.is_empty() {
         return Err(RuntimeDependentBailout {
           expected_runtime: Arc::new(runtime.clone()),
-          modules: Arc::from(runtime_dependent_modules),
+          modules: runtime_dependent_modules.into(),
         });
       }
     }
 
     // try_to_add reports the first importer that fails, so traversal order is observable.
     modules.sort_unstable_by_key(|module| module.module_identifier);
-    let modules: Arc<[CachedIncomingModule]> = Arc::from(modules);
-    Ok(CachedIncomingModules { modules })
+    Ok(CachedIncomingModules {
+      modules: modules.into(),
+    })
   }
 
   fn try_to_add(
@@ -941,7 +968,7 @@ impl ModuleConcatenationPlugin {
       let problem = Warning::problem(ConcatenationProblem::ReferencedFromDifferentChunks {
         module: *module_id,
         root_chunks: Arc::clone(root_chunks),
-        incoming_modules: Arc::clone(&incoming_modules.modules),
+        incoming_modules: incoming_modules.modules.clone(),
       });
       state.failure_cache.insert(*module_id, problem.clone());
       return Some(problem);
@@ -1395,7 +1422,7 @@ impl ModuleConcatenationPlugin {
     modules_without_runtime_cache.extend(modules_without_runtime_cache_entries);
     let cache_capacity = modules_without_runtime_cache.len();
     let mut imports_cache =
-      RuntimeIdentifierCache::<Arc<[ModuleIdentifier]>>::with_capacity(cache_capacity);
+      RuntimeIdentifierCache::<SharedSlice<ModuleIdentifier>>::with_capacity(cache_capacity);
     // Incoming activity depends on runtime, while chunk compatibility remains root-specific.
     let mut incoming_modules_cache = RuntimeIdentifierCache::with_capacity(cache_capacity);
     for current_root in relevant_modules.iter() {
@@ -1780,7 +1807,7 @@ enum IncomingModulesCacheEntry {
 #[derive(Clone)]
 struct RuntimeDependentBailout {
   expected_runtime: Arc<RuntimeSpec>,
-  modules: Arc<[(ModuleIdentifier, RuntimeCondition)]>,
+  modules: SharedSlice<(ModuleIdentifier, RuntimeCondition)>,
 }
 
 impl RuntimeDependentBailout {
@@ -1788,14 +1815,14 @@ impl RuntimeDependentBailout {
     Warning::problem(ConcatenationProblem::RuntimeDependent {
       module,
       expected_runtime: Arc::clone(&self.expected_runtime),
-      modules: Arc::clone(&self.modules),
+      modules: self.modules.clone(),
     })
   }
 }
 
 #[derive(Debug, Clone)]
 struct CachedIncomingModules {
-  modules: Arc<[CachedIncomingModule]>,
+  modules: SharedSlice<CachedIncomingModule>,
 }
 
 #[derive(Debug)]
