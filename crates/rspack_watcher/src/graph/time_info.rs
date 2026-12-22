@@ -30,7 +30,7 @@ enum AbsentDirProbe {
   Absent,
 }
 
-fn is_guard_only_dir(dw: &DirNode, subs: &SlotMap<SubId, Subscription>) -> bool {
+fn is_internal_only_dir(dw: &DirNode, subs: &SlotMap<SubId, Subscription>) -> bool {
   if dw
     .self_subs
     .iter()
@@ -39,9 +39,13 @@ fn is_guard_only_dir(dw: &DirNode, subs: &SlotMap<SubId, Subscription>) -> bool 
     return false;
   }
   dw.entry_subs.values().flatten().all(|&sub_id| {
-    subs
-      .get(sub_id)
-      .is_some_and(|s| !s.is_active() || matches!(s.consumer, SubConsumer::ParentGuard { .. }))
+    subs.get(sub_id).is_some_and(|s| {
+      !s.is_active()
+        || matches!(
+          s.consumer,
+          SubConsumer::ParentGuard { .. } | SubConsumer::SymlinkFileTarget { .. }
+        )
+    })
   })
 }
 
@@ -109,9 +113,7 @@ fn collect_directly_reachable_dirs(engine: &WatcherEngine) -> FxHashSet<DirId> {
     }
     if matches!(
       sub.consumer,
-      SubConsumer::ExternalEntry { .. }
-        | SubConsumer::ExternalDir { .. }
-        | SubConsumer::SymlinkFileTarget { .. }
+      SubConsumer::ExternalEntry { .. } | SubConsumer::ExternalDir { .. }
     ) && engine.dirs.contains_key(sub.dir)
       && visited.insert(sub.dir)
     {
@@ -162,7 +164,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
   let mut summary_idx_by_dir: SecondaryMap<DirId, usize> = SecondaryMap::new();
 
   for (dir_id, dw) in &engine.dirs {
-    if is_guard_only_dir(dw, &engine.subs) {
+    if is_internal_only_dir(dw, &engine.subs) {
       for (entry_path, sub_ids) in &dw.entry_subs {
         let is_non_followed_symlink_child = sub_ids.iter().any(|&id| {
           engine.subs.get(id).is_some_and(|s| {
@@ -268,10 +270,11 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
             kind: ExternalEntryKind::Missing,
             ..
           } => has_missing = true,
-          SubConsumer::ExternalEntry { .. } | SubConsumer::SymlinkFileTarget { .. } => {
+          SubConsumer::ExternalEntry { .. } => {
             has_file = true;
           }
           SubConsumer::ParentGuard { .. }
+          | SubConsumer::SymlinkFileTarget { .. }
           | SubConsumer::ExternalDir { .. }
           | SubConsumer::NestedChild { .. } => {}
         }
