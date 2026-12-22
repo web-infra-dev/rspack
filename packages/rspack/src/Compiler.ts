@@ -150,7 +150,6 @@ class Compiler {
 
   #moduleExecutionResultsMap: Map<number, ModuleExecutionResult>;
 
-  #nonSkippableRegisters: binding.RegisterJsTapKind[];
   #lastHooksVersion?: number;
   #registers?: binding.RegisterJsTaps;
 
@@ -222,7 +221,6 @@ class Compiler {
 
     this.#builtinPlugins = [];
 
-    this.#nonSkippableRegisters = [];
     this.#moduleExecutionResultsMap = new Map();
 
     this.#ruleSet = new RuleSetCompiler();
@@ -1065,21 +1063,11 @@ class Compiler {
     for (const { getHook, getHookMap, registerKind } of Object.values(
       this.#registers!,
     )) {
-      const get = getHook ?? getHookMap;
-      const hookOrMap = get();
-      if (hookOrMap.isUsed()) {
+      if ((getHook ?? getHookMap)().isUsed()) {
         kinds.push(registerKind);
       }
     }
-    if (
-      this.#nonSkippableRegisters.length !== kinds.length ||
-      this.#nonSkippableRegisters.some((kind, index) => kind !== kinds[index])
-    ) {
-      this.#getInstance((_error, instance) => {
-        instance!.setNonSkippableRegisters(kinds);
-        this.#nonSkippableRegisters = kinds;
-      });
-    }
+    this.#instance!.setNonSkippableRegisters(kinds);
     this.#lastHooksVersion = version;
   }
 
