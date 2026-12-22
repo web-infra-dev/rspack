@@ -258,14 +258,15 @@ impl CompilationRecords {
       .map(|chunk| {
         let chunk_id = chunk.expect_id().clone();
         let chunk_runtime = chunk.runtime().clone();
-        let chunk_modules: ModuleIdSet = compilation
+        let modules = compilation
           .build_chunk_graph_artifact
           .chunk_graph
-          .get_chunk_modules_identifier(&chunk.ukey())
-          .iter()
-          .filter_map(|m| ChunkGraph::get_module_id(&compilation.module_ids_artifact, *m))
-          .cloned()
-          .collect();
+          .get_chunk_modules_identifier(&chunk.ukey());
+        let mut chunk_modules =
+          ModuleIdSet::with_capacity_and_hasher(modules.len(), Default::default());
+        chunk_modules.extend(modules.iter().filter_map(|m| {
+          ChunkGraph::get_module_id(&compilation.module_ids_artifact, *m).cloned()
+        }));
         (chunk_id, (chunk_runtime, chunk_modules))
       })
       .collect()
