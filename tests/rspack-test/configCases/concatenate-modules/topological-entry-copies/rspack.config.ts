@@ -1,11 +1,18 @@
 import { defineConfig } from '@rspack/cli';
 import { ConcatenatedModule, type Compiler } from '@rspack/core';
 
-export default ['b', 'require'].map((second) =>
+const entries = [
+  ['a', 'b'],
+  ['a', 'direct'],
+  ['a', 'require'],
+  ['direct', 'require'],
+];
+
+export default entries.map(([first, second]) =>
   defineConfig({
     mode: 'production',
-    entry: { a: './a.js', b: `./${second}.js` },
-    output: { filename: `${second}-[name].js` },
+    entry: { a: `./${first}.js`, b: `./${second}.js` },
+    output: { filename: `${first}-${second}-[name].js` },
     optimization: {
       concatenateModules: true,
       splitChunks: false,
@@ -26,13 +33,23 @@ export default ['b', 'require'].map((second) =>
                   )
                   .sort(),
               );
-              if (second === 'require') {
-                // A root kept for require() must not also move into entry a.
-                expect(groups).toHaveLength(2);
-                expect(groups).toContainEqual(['counter.js', 'mid.js']);
-              } else {
+              const entry = name === 'a' ? first : second;
+              if (second !== 'require') {
                 expect(groups).toEqual([
-                  [`${name}.js`, 'counter.js', 'mid.js'],
+                  [`${entry}.js`, 'counter.js', 'mid.js', 'step.js'].sort(),
+                ]);
+              } else if (first === 'direct') {
+                // Keeping mid + step for require() also keeps their dependency
+                // outside the entry, even though it imports counter directly.
+                expect(groups).toHaveLength(3);
+                expect(groups).toContainEqual(['mid.js', 'step.js']);
+                expect(groups).toContainEqual(['counter.js']);
+              } else {
+                expect(groups).toHaveLength(2);
+                expect(groups).toContainEqual([
+                  'counter.js',
+                  'mid.js',
+                  'step.js',
                 ]);
               }
             }

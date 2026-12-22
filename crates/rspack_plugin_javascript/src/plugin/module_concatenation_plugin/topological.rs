@@ -1,4 +1,6 @@
 //! Build the importer graph, group modules and handle existing entry-local copies.
+mod entry_copies;
+
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
@@ -196,7 +198,7 @@ impl ImportGraph<'_> {
           {
             continue;
           }
-          other.len() == 1 && other.contains(&copy.chunk)
+          other.contains(&copy.chunk)
         }
         None => {
           let chunks = cg.get_module_chunks(id);
@@ -246,88 +248,6 @@ impl ImportGraph<'_> {
         )
         .iter()
         .all(|item| !item.name.is_empty())
-  }
-
-  // Entry chunks can already contain separate copies of a module. Partition
-  // incoming edges by runtime so a require in one entry does not block ESM
-  // concatenation in another. Never create a new copy or split a shared root.
-  fn add_entry_copies(&self, nodes: &[Node], owners: &[u32], groups: &mut Groups) {
-    let compilation = self.compilation;
-    let mg = compilation.get_module_graph();
-    let artifact = &compilation.build_chunk_graph_artifact;
-    let cg = &artifact.chunk_graph;
-    let mut seen = IdentifierSet::default();
-    let mut destinations = SmallVec::<[u32; 2]>::new();
-    for (i, node) in nodes.iter().enumerate() {
-      let id = node.id;
-      if !node.can_be_inner || owners[i] as usize != i || cg.get_number_of_module_chunks(id) < 2 {
-        continue;
-      }
-      let chunks = cg.get_module_chunks(id);
-      let mut by_runtime = FxHashMap::default();
-      if !chunks.iter().all(|key| {
-        let runtime = artifact.chunk_by_ukey.expect_get(key).runtime();
-        !runtime.is_empty()
-          && runtime
-            .iter()
-            .all(|&r| by_runtime.insert(r, *key).is_none())
-      }) {
-        continue;
-      }
-      let mut local: FxHashMap<_, Vec<_>> = FxHashMap::default();
-      for edge in mg.get_incoming_connections(&id) {
-        let Some(origin) = edge.original_module_identifier else {
-          local.clear();
-          break;
-        };
-        if cg.get_number_of_module_chunks(origin) == 0 {
-          continue;
-        }
-        for r in cg
-          .get_module_runtimes_iter(origin, &artifact.chunk_by_ukey)
-          .flat_map(|rt| rt.iter())
-        {
-          if let Some(&key) = by_runtime.get(r) {
-            local.entry(key).or_default().push(edge);
-          }
-        }
-      }
-      let source = groups.get(&(i as u32));
-      destinations.clear();
-      for (key, edges) in local {
-        let runtime = artifact.chunk_by_ukey.expect_get(&key).runtime();
-        let copy = EntryCopy {
-          chunk: key,
-          group: source,
-        };
-        let parents = self.importers(id, runtime, Some(&copy), edges.into_iter(), &mut seen);
-        let Some(&first) = parents.first() else {
-          continue;
-        };
-        let root = owners[first as usize];
-        if nodes[root as usize].can_be_root && parents.iter().all(|&p| owners[p as usize] == root) {
-          destinations.push(root);
-        }
-      }
-
-      // All members of a planned group share the same chunk set. Applying it
-      // replaces its root in every chunk, so move the whole group or keep it
-      // intact. A standalone module can still be inlined in just one entry.
-      if destinations.is_empty() || (source.is_some() && destinations.len() != chunks.len()) {
-        continue;
-      }
-      let source = groups.remove(&(i as u32));
-      for &root in &destinations {
-        let target = groups
-          .entry(root)
-          .or_insert_with(|| new_group(compilation, nodes[root as usize].id));
-        if let Some(group) = &source {
-          target.modules.extend(group.modules.iter().copied());
-        } else {
-          target.add(id);
-        }
-      }
-    }
   }
 
   // Empty star targets may omit the wrapper only if they actually join the group.

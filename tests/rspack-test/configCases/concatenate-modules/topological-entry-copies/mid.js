@@ -1,5 +1,5 @@
-import { increment } from './counter';
+import { step } from './step';
 
 export function next() {
-  return increment();
+  return step();
 }
