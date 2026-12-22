@@ -6,6 +6,11 @@ export default defineConfig({
     new rspack.HtmlRspackPlugin({
       templateContent: String.raw`<!DOCTYPE html><html><body>
         <div><%= env %></div>
+        <p><%="中"\é\"%></p>
+        <p><%="中中"+é\"%></p>
+        <p><%="A"+é%></p>
+        <p><%="中中"+"\\test"%></p>
+        <p><%="中中"+'\\test'+"!"%></p>
         <p><%= "x\\"y" %></p>
         <p><%= 'x\\'y' %></p>
         <p><%="C:\\café\\"%></p>
@@ -14,6 +19,7 @@ export default defineConfig({
       </body></html>`,
       templateParameters: {
         env: 'production',
+        é: 'B',
       },
     }),
   ],

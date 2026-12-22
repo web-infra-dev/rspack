@@ -282,7 +282,24 @@ impl Parser {
     Ok(())
   }
 
-  // Returns the next of the end of the string literal.
+  // The legacy parser used the segment's last byte index as a character
+  // index. One extra UTF-8 byte put it on the quote, two on the next char.
+  // Only look within the next segment, so each character is visited a
+  // constant number of times and escapes in other literals stay separate.
+  fn legacy_quote_is_escaped(segment: &str, after_quote: &str) -> bool {
+    if segment.is_ascii() {
+      return false;
+    }
+    let extra_bytes = segment.len() - segment.chars().count();
+    extra_bytes >= 2
+      && after_quote
+        .chars()
+        .take_while(|&c| c != '"' && c != '\'')
+        .nth(extra_bytes - 2)
+        == Some('\\')
+  }
+
+  // Returns the byte offset after the closing quote.
   fn handle_string_literal(
     template: &str,
     start: usize,
@@ -295,16 +312,20 @@ impl Parser {
     let mut segment_start = start + 1;
     for (offset, _) in template[start + 1..].match_indices(starting_quote) {
       let quote_pos = start + 1 + offset;
+      let segment = &template[segment_start..quote_pos];
+      segment_start = quote_pos + 1;
       // In Dojang, any backslash escapes an interior quote, even in "x\\"y".
       if bytes[quote_pos - 1] != b'\\' {
         string_literal_end = Some(quote_pos);
+        if Self::legacy_quote_is_escaped(segment, &template[segment_start..]) {
+          continue;
+        }
         break;
       }
 
       // Only use this fallback if there is no later quote. The old parser used
       // the last byte index of this segment as a character index. For "café\"
       // that index points to the closing quote itself, so it was accepted.
-      let segment = &template[segment_start..quote_pos];
       let backslashes = segment
         .bytes()
         .rev()
@@ -312,7 +333,6 @@ impl Parser {
         .count();
       let can_close = backslashes.is_multiple_of(2) || segment.len() - 1 == segment.chars().count();
       string_literal_end = can_close.then_some(quote_pos);
-      segment_start = quote_pos + 1;
     }
     let Some(string_literal_end) = string_literal_end else {
       return Err(format!(
@@ -335,16 +355,25 @@ impl Parser {
     start: usize,
     action: &mut Action<Tokens>,
   ) -> Result<usize, String> {
-    // Check for the binary operators.
-    if template.len() >= start + 2
-      && let Some(op) = check_2_char_op(&template[start..start + 2])
-    {
-      action.add_op(op);
-      return Ok(start + 2);
+    let bytes = template.as_bytes();
+    if start + 1 < bytes.len() {
+      let op = match (bytes[start], bytes[start + 1]) {
+        (b'&', b'&') => Some(Op::And),
+        (b'|', b'|') => Some(Op::Or),
+        (b'=', b'=') => Some(Op::Equal),
+        (b'!', b'=') => Some(Op::NotEqual),
+        (b'<', b'=') => Some(Op::LessEq),
+        (b'>', b'=') => Some(Op::GreaterEq),
+        _ => None,
+      };
+      if let Some(op) = op {
+        action.add_op(op);
+        return Ok(start + 2);
+      }
     }
 
     // Check for the unary operators.
-    match template.as_bytes()[start] {
+    match bytes[start] {
       b'!' => action.add_op(Op::Not),
       b'(' => action.add_op(Op::ParenOpen),
       b')' => action.add_op(Op::ParenClose),
@@ -424,28 +453,6 @@ impl Parser {
       }
     }
   }
-}
-
-fn check_2_char_op(s: &str) -> Option<Op> {
-  if s.len() != 2 {
-    return None;
-  }
-
-  if s == "&&" {
-    return Some(Op::And);
-  } else if s == "||" {
-    return Some(Op::Or);
-  } else if s == "==" {
-    return Some(Op::Equal);
-  } else if s == "!=" {
-    return Some(Op::NotEqual);
-  } else if s == "<=" {
-    return Some(Op::LessEq);
-  } else if s == ">=" {
-    return Some(Op::GreaterEq);
-  }
-
-  None
 }
 
 // Returns the operator priority; Lower number == Higher priority.
