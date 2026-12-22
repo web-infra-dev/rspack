@@ -10,7 +10,8 @@ pub mod testing;
 pub use dependencies::{LexDependencies, ModeData};
 pub use dependency_types::{
   Dependency, DependencyContext, DependencyIndex, DependencyListRange, ImportAttributes,
-  LocalIdentKind, Mode, Range, UrlRangeKind, Warning, WarningKind,
+  LocalIdentKind, Mode, Range, SelectorIdentKind, SelectorScope, UrlRangeKind, Warning,
+  WarningKind,
 };
 pub use lexer::{Lexer, Pos, Token, TokenFlags, TokenKind, TokenWithTrivia, Trivia};
 

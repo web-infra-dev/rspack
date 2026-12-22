@@ -142,8 +142,11 @@ fn rspack_nested_comment_separated_modes_recover_selector_dependencies() {
   let local_dependencies = dependencies
     .iter()
     .filter_map(|dependency| match dependency {
-      Dependency::LocalClass { name, explicit, .. }
-      | Dependency::LocalId { name, explicit, .. } => Some((*name, *explicit)),
+      Dependency::SelectorIdent {
+        scope: SelectorScope::Local { explicit },
+        name,
+        ..
+      } => Some((*name, *explicit)),
       _ => None,
     })
     .collect::<Vec<_>>();

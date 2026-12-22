@@ -50,13 +50,25 @@ fn dependency_css_module_names_preserve_css_escapes() {
   let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
   assert!(warnings.is_empty());
 
-  let Dependency::LocalClass { name, range, .. } = &dependencies[0] else {
+  let Dependency::SelectorIdent {
+    kind: SelectorIdentKind::Class,
+    scope: SelectorScope::Local { .. },
+    name,
+    range,
+  } = &dependencies[0]
+  else {
     panic!("unexpected dependency");
   };
   assert_eq!(*name, r".f\6f o");
   assert_eq!(Lexer::slice_range(input, range), Some(r".f\6f o"));
 
-  let Dependency::LocalId { name, range, .. } = &dependencies[1] else {
+  let Dependency::SelectorIdent {
+    kind: SelectorIdentKind::Id,
+    scope: SelectorScope::Local { .. },
+    name,
+    range,
+  } = &dependencies[1]
+  else {
     panic!("unexpected dependency");
   };
   assert_eq!(*name, r"#i\64");

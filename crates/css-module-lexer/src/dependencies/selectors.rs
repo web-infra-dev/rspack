@@ -3,14 +3,14 @@ use super::{
   at_rules::{ImportDataLayer, ImportDataSupports},
   state::{
     AtRuleKind, BalancedItem, BalancedItemKind, PureSelectorState, ScanContext, Scope,
-    SelectorIdentKind, SingleLocalClass,
+    SingleLocalClass,
   },
   trivia_only,
 };
 use crate::{
   HandleWarning, Lexer, Pos,
   css_syntax::{MAX_CSS_KEYWORD_LEN, decode_css_keyword},
-  dependency_types::{Dependency, Range, Warning, WarningKind},
+  dependency_types::{Dependency, Range, SelectorIdentKind, SelectorScope, Warning, WarningKind},
   lexer::{FunctionKind, TokenKind, TokenStream},
 };
 
@@ -137,19 +137,14 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     let range = Range::new(start, end);
     if mode_data.is_current_local_mode() {
       let explicit = mode_data.is_mode_explicit();
-      let dep = match kind {
-        SelectorIdentKind::Class => Dependency::LocalClass {
+      self
+        .dependency_context
+        .push_dependency(Dependency::SelectorIdent {
+          kind,
+          scope: SelectorScope::Local { explicit },
           name,
           range,
-          explicit,
-        },
-        SelectorIdentKind::Id => Dependency::LocalId {
-          name,
-          range,
-          explicit,
-        },
-      };
-      self.dependency_context.push_dependency(dep);
+        });
       let mode_data = self
         .mode_data
         .as_mut()
@@ -182,11 +177,14 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           return Some(());
         }
       }
-      let dep = match kind {
-        SelectorIdentKind::Class => Dependency::GlobalClass { name, range },
-        SelectorIdentKind::Id => Dependency::GlobalId { name, range },
-      };
-      self.dependency_context.push_dependency(dep);
+      self
+        .dependency_context
+        .push_dependency(Dependency::SelectorIdent {
+          kind,
+          scope: SelectorScope::Global,
+          name,
+          range,
+        });
     }
     Some(())
   }

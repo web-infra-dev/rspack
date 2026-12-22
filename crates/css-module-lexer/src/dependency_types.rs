@@ -181,6 +181,19 @@ impl<'s> ImportAttributes<'s> {
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub enum SelectorIdentKind {
+  Class,
+  Id,
+}
+
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub enum SelectorScope {
+  Local { explicit: bool },
+  Global,
+}
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum LocalIdentKind {
   Keyframes,
   CounterStyle,
@@ -224,21 +237,9 @@ pub enum Dependency<'s> {
     value: &'s str,
     range: Range,
   },
-  LocalClass {
-    name: &'s str,
-    range: Range,
-    explicit: bool,
-  },
-  LocalId {
-    name: &'s str,
-    range: Range,
-    explicit: bool,
-  },
-  GlobalClass {
-    name: &'s str,
-    range: Range,
-  },
-  GlobalId {
+  SelectorIdent {
+    kind: SelectorIdentKind,
+    scope: SelectorScope,
     name: &'s str,
     range: Range,
   },

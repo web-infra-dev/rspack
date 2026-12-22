@@ -33,12 +33,6 @@ pub(super) enum ScanContext {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SelectorIdentKind {
-  Class,
-  Id,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AtRuleKind {
   Namespace,
   Import,

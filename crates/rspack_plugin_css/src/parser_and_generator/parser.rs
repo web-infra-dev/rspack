@@ -571,21 +571,23 @@ impl<'context> CssModuleParser<'context> {
         self.handle_charset(*range);
         Ok(())
       }
-      css_module_lexer::Dependency::LocalClass { name, range, .. }
-      | css_module_lexer::Dependency::LocalId { name, range, .. } => {
-        self.reset_current_composes_rule();
-        let (_prefix, name) = name.split_at(1);
-        self.handle_local_class_or_id_declaration(name, range.start + 1, range.end)
-      }
-      css_module_lexer::Dependency::GlobalClass { name, .. }
-      | css_module_lexer::Dependency::GlobalId { name, .. } => {
-        if self.export_globals() {
+      css_module_lexer::Dependency::SelectorIdent {
+        scope, name, range, ..
+      } => match scope {
+        css_module_lexer::SelectorScope::Local { .. } => {
           self.reset_current_composes_rule();
           let (_prefix, name) = name.split_at(1);
-          self.handle_global_class_or_id_declaration(name);
+          self.handle_local_class_or_id_declaration(name, range.start + 1, range.end)
         }
-        Ok(())
-      }
+        css_module_lexer::SelectorScope::Global => {
+          if self.export_globals() {
+            self.reset_current_composes_rule();
+            let (_prefix, name) = name.split_at(1);
+            self.handle_global_class_or_id_declaration(name);
+          }
+          Ok(())
+        }
+      },
       css_module_lexer::Dependency::Composes {
         local_classes,
         names,

@@ -1,6 +1,7 @@
 pub(crate) use css_module_lexer::{
   Dependency, DependencyContext, ImportAttributes, Lexer, LocalIdentKind, Mode, ModeData, Range,
-  UrlRangeKind, Warning, WarningKind, collect_dependencies, lex_dependencies,
+  SelectorIdentKind, SelectorScope, UrlRangeKind, Warning, WarningKind, collect_dependencies,
+  lex_dependencies,
 };
 pub(crate) use indoc::indoc;
 pub(crate) use smallvec::SmallVec;
@@ -106,9 +107,12 @@ pub(crate) fn assert_local_class_dependency(
   name: &str,
   explicit: bool,
 ) {
-  let Dependency::LocalClass {
+  let Dependency::SelectorIdent {
+    kind: SelectorIdentKind::Class,
+    scope: SelectorScope::Local {
+      explicit: actual_explicit,
+    },
     name: actual_name,
-    explicit: actual_explicit,
     range,
   } = dependency
   else {
@@ -128,9 +132,12 @@ pub(crate) fn assert_local_id_dependency(
   name: &str,
   explicit: bool,
 ) {
-  let Dependency::LocalId {
+  let Dependency::SelectorIdent {
+    kind: SelectorIdentKind::Id,
+    scope: SelectorScope::Local {
+      explicit: actual_explicit,
+    },
     name: actual_name,
-    explicit: actual_explicit,
     range,
   } = dependency
   else {
@@ -145,7 +152,9 @@ pub(crate) fn assert_local_id_dependency(
 }
 
 pub(crate) fn assert_global_class_dependency(input: &str, dependency: &Dependency, name: &str) {
-  let Dependency::GlobalClass {
+  let Dependency::SelectorIdent {
+    kind: SelectorIdentKind::Class,
+    scope: SelectorScope::Global,
     name: actual_name,
     range,
   } = dependency
@@ -160,7 +169,9 @@ pub(crate) fn assert_global_class_dependency(input: &str, dependency: &Dependenc
 }
 
 pub(crate) fn assert_global_id_dependency(input: &str, dependency: &Dependency, name: &str) {
-  let Dependency::GlobalId {
+  let Dependency::SelectorIdent {
+    kind: SelectorIdentKind::Id,
+    scope: SelectorScope::Global,
     name: actual_name,
     range,
   } = dependency

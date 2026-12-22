@@ -4,7 +4,7 @@ use std::{
 };
 
 use css_module_lexer::{
-  Dependency, Lexer, Mode, Range, Warning, WarningKind, collect_dependencies,
+  Dependency, Lexer, Mode, Range, SelectorScope, Warning, WarningKind, collect_dependencies,
 };
 use indoc::indoc;
 use linked_hash_map::LinkedHashMap;
@@ -137,7 +137,10 @@ impl ExtractImports {
     let (dependencies, mut warnings) = collect_dependencies(input, Mode::Local);
     for dependency in &dependencies {
       match dependency {
-        Dependency::LocalClass { .. } | Dependency::LocalId { .. } => {
+        Dependency::SelectorIdent {
+          scope: SelectorScope::Local { .. },
+          ..
+        } => {
           rule_index += 1;
         }
         Dependency::Composes {

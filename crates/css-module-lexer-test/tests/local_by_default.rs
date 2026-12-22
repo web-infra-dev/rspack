@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use css_module_lexer::{
-  Dependency, Lexer, LocalIdentKind, Mode, Range, Warning, collect_dependencies,
+  Dependency, Lexer, LocalIdentKind, Mode, Range, SelectorScope, Warning, collect_dependencies,
 };
 use indoc::indoc;
 
@@ -23,15 +23,11 @@ impl LocalByDefault {
     let (dependencies, warnings) = collect_dependencies(input, self.mode);
     for dependency in &dependencies {
       match dependency {
-        Dependency::LocalClass {
+        Dependency::SelectorIdent {
+          scope: SelectorScope::Local { explicit },
           name,
           range,
-          explicit,
-        }
-        | Dependency::LocalId {
-          name,
-          range,
-          explicit,
+          ..
         } => {
           if !explicit && local_alias.contains(&name[1..]) {
             continue;

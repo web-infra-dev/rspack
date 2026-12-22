@@ -1,5 +1,6 @@
 use css_module_lexer::{
-  Dependency, Lexer, LocalIdentKind, Mode, Range, Warning, collect_dependencies,
+  Dependency, Lexer, LocalIdentKind, Mode, Range, SelectorIdentKind, SelectorScope, Warning,
+  collect_dependencies,
 };
 use indoc::indoc;
 use linked_hash_map::LinkedHashMap;
@@ -25,21 +26,19 @@ impl Scope {
     let (dependencies, warnings) = collect_dependencies(input, Mode::Global);
     for dependency in &dependencies {
       match dependency {
-        Dependency::LocalClass { name, range, .. } => {
+        Dependency::SelectorIdent {
+          kind,
+          scope: SelectorScope::Local { .. },
+          name,
+          range,
+        } => {
           result += Lexer::slice_range(input, &Range::new(index, range.start))
             .expect("test setup must produce the expected value");
           let name = &name[1..];
-          result += ".";
-          let new_name = generate_local_name(name);
-          result += &new_name;
-          exports.insert(name.to_string(), vec![new_name]);
-          index = range.end;
-        }
-        Dependency::LocalId { name, range, .. } => {
-          result += Lexer::slice_range(input, &Range::new(index, range.start))
-            .expect("test setup must produce the expected value");
-          let name = &name[1..];
-          result += "#";
+          result += match kind {
+            SelectorIdentKind::Class => ".",
+            SelectorIdentKind::Id => "#",
+          };
           let new_name = generate_local_name(name);
           result += &new_name;
           exports.insert(name.to_string(), vec![new_name]);

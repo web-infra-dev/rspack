@@ -16,8 +16,7 @@ use self::{
   properties::normalize_keyword,
   state::{
     BalancedItem, BalancedItemKind, BalancedStack, BlockItemCheckpoint, DeclarationPhase,
-    DeclarationState, IcssSymbolTable, ModeCheckpoint, ScanContext, Scope, SelectorIdentKind,
-    WarningHandler,
+    DeclarationState, IcssSymbolTable, ModeCheckpoint, ScanContext, Scope, WarningHandler,
   },
 };
 use crate::{
@@ -27,7 +26,8 @@ use crate::{
     is_css_modules_pure_magic_comment, is_css_space_byte,
   },
   dependency_types::{
-    Dependency, DependencyContext, LocalIdentKind, Mode, Range, Warning, WarningKind,
+    Dependency, DependencyContext, LocalIdentKind, Mode, Range, SelectorIdentKind, Warning,
+    WarningKind,
   },
   lexer::{Token, TokenKind, TokenStream},
   parser::{BlockItemKind, BlockItemProgress, RecoveryBoundary, resolve_block_item},
