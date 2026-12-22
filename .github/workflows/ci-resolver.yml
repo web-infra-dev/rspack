@@ -30,7 +30,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     name: Check Resolver Changed
     outputs:
-      changed: ${{ steps.filter.outputs.changed == 'true' }}
+      changed: ${{ steps.filter.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: github.event_name != 'pull_request'
@@ -141,10 +141,14 @@ jobs:
     if: ${{ always() && !cancelled() }}
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
-      - name: Log
-        run: echo ${{ join(needs.*.result, ',') }}
-      - name: Test check
-        if: ${{ needs.check-changed.outputs.changed == 'true' && (needs.test.result != 'success' || needs.check.result != 'success') }}
-        run: echo "Resolver CI Failed" && exit 1
-      - name: No check to run
-        run: echo "Success"
+      - name: Check resolver results
+        env:
+          CHANGED: ${{ needs.check-changed.outputs.changed }}
+        run: |
+          test "${{ needs.check-changed.result }}" = success
+          if [ "$CHANGED" = false ]; then
+            exit 0
+          fi
+          test "$CHANGED" = true
+          test "${{ needs.test.result }}" = success
+          test "${{ needs.check.result }}" = success
