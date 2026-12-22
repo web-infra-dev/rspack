@@ -83,7 +83,7 @@ export function ensureWorkerPool(): Promise<Tinypool> {
   const currentPoolId = getWorkerPoolId();
   ensureJsTaskPool(owner);
   let createdPool: Tinypool | undefined;
-  return (pool = createWorkerTinypool('worker.js', {
+  pool = createWorkerTinypool('worker.js', {
     ownerThreadId: owner,
     poolId: currentPoolId,
   } satisfies WorkerThreadData)
@@ -121,7 +121,11 @@ export function ensureWorkerPool(): Promise<Tinypool> {
         await createdPool.destroy().catch(() => {});
       }
       throw error;
-    }));
+    });
+  void pool.catch((error: unknown) => {
+    console.warn('Failed to initialize worker pool:', error);
+  });
+  return pool;
 }
 
 const registeredWorkerPoolCompilers = new WeakSet<Compiler>();
@@ -131,13 +135,6 @@ export function registerWorkerPool(compiler: Compiler): void {
   const ready = ensureWorkerPool();
   if (!registeredWorkerPoolCompilers.has(compiler)) {
     registeredWorkerPoolCompilers.add(compiler);
-    void ready.catch((error: unknown) => {
-      compiler
-        .getInfrastructureLogger('rspack.WorkerPool')
-        .warn(
-          `Failed to initialize worker pool:\n${error instanceof Error ? error.stack || error.message : String(error)}`,
-        );
-    });
     compiler.hooks.make.tapPromise(
       { name: 'RspackJsTaskWorkerPool', stage: Number.NEGATIVE_INFINITY },
       async () => {
