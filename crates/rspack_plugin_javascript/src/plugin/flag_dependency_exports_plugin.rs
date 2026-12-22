@@ -441,6 +441,7 @@ struct ParsedExportSpec<'a> {
   inlinable: Option<&'a EvaluatedInlinableValue>,
   default_points_to_self: bool,
   this_free: bool,
+  constant: bool,
 }
 
 impl<'a> ParsedExportSpec<'a> {
@@ -461,6 +462,7 @@ impl<'a> ParsedExportSpec<'a> {
         inlinable: None,
         default_points_to_self: false,
         this_free: false,
+        constant: false,
       },
       ExportNameOrSpec::ExportSpec(spec) => Self {
         name: &spec.name,
@@ -476,6 +478,7 @@ impl<'a> ParsedExportSpec<'a> {
         inlinable: spec.inlinable.as_ref(),
         default_points_to_self: spec.default_points_to_self.unwrap_or(false),
         this_free: spec.this_free.unwrap_or(false),
+        constant: spec.constant.unwrap_or(false),
       },
     }
   }
@@ -498,29 +501,18 @@ fn merge_exports_without_nested(
 ) -> bool {
   let mut changed = false;
   for export_name_or_spec in exports {
+    let spec = ParsedExportSpec::new(export_name_or_spec, &global_export_info);
+    let export_info = exports_info.ensure_owned_export_info(spec.name);
+    changed |= set_export_base_info(export_info, &spec);
+
     let ParsedExportSpec {
       name,
-      can_mangle,
-      terminal_binding,
       from,
       from_export,
       priority,
       hidden,
-      inlinable,
-      default_points_to_self,
-      this_free,
       ..
-    } = ParsedExportSpec::new(export_name_or_spec, &global_export_info);
-
-    let export_info = exports_info.ensure_owned_export_info(name);
-    changed |= set_export_base_info(
-      export_info,
-      can_mangle,
-      terminal_binding,
-      inlinable,
-      default_points_to_self,
-      this_free,
-    );
+    } = spec;
 
     changed |= set_export_target(
       export_info,
@@ -561,31 +553,21 @@ pub fn merge_exports(
   let mut changed = false;
   let mut dependencies = vec![];
   for export_name_or_spec in exports {
+    let spec = ParsedExportSpec::new(export_name_or_spec, &global_export_info);
+    let export_info = exports_info
+      .as_data_mut(exports_info_artifact)
+      .ensure_export_info(spec.name);
+    changed |= set_export_base_info(export_info.as_data_mut(exports_info_artifact), &spec);
+
     let ParsedExportSpec {
       name,
-      can_mangle,
-      terminal_binding,
       exports,
       from,
       from_export,
       priority,
       hidden,
-      inlinable,
-      default_points_to_self,
-      this_free,
-    } = ParsedExportSpec::new(export_name_or_spec, &global_export_info);
-
-    let export_info = exports_info
-      .as_data_mut(exports_info_artifact)
-      .ensure_export_info(name);
-    changed |= set_export_base_info(
-      export_info.as_data_mut(exports_info_artifact),
-      can_mangle,
-      terminal_binding,
-      inlinable,
-      default_points_to_self,
-      this_free,
-    );
+      ..
+    } = spec;
 
     if let Some(exports) = exports {
       let (merge_changed, merge_dependencies) = merge_nested_exports(
@@ -632,14 +614,7 @@ pub fn merge_exports(
   (changed, dependencies)
 }
 
-fn set_export_base_info(
-  export_info: &mut ExportInfoData,
-  can_mangle: Option<bool>,
-  terminal_binding: bool,
-  inlinable: Option<&EvaluatedInlinableValue>,
-  default_points_to_self: bool,
-  this_free: bool,
-) -> bool {
+fn set_export_base_info(export_info: &mut ExportInfoData, spec: &ParsedExportSpec<'_>) -> bool {
   let mut changed = false;
   if let Some(provided) = export_info.provided()
     && matches!(
@@ -651,30 +626,35 @@ fn set_export_base_info(
     changed = true;
   }
 
-  if Some(false) != export_info.can_mangle_provide() && can_mangle == Some(false) {
+  if Some(false) != export_info.can_mangle_provide() && spec.can_mangle == Some(false) {
     export_info.set_can_mangle_provide(Some(false));
     changed = true;
   }
 
-  if let Some(inlined) = inlinable
+  if let Some(inlined) = spec.inlinable
     && export_info.can_inline_provide().is_none()
   {
     export_info.set_can_inline_provide(Some(inlined.clone()));
     changed = true;
   }
 
-  if terminal_binding && !export_info.terminal_binding() {
+  if spec.terminal_binding && !export_info.terminal_binding() {
     export_info.set_terminal_binding(true);
     changed = true;
   }
 
-  if default_points_to_self && !export_info.default_points_to_self() {
+  if spec.default_points_to_self && !export_info.default_points_to_self() {
     export_info.set_default_points_to_self(true);
     changed = true;
   }
 
-  if this_free && !export_info.this_free() {
+  if spec.this_free && !export_info.this_free() {
     export_info.set_this_free(true);
+    changed = true;
+  }
+
+  if spec.constant && !export_info.constant() {
+    export_info.set_constant(true);
     changed = true;
   }
   changed

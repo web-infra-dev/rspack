@@ -3,14 +3,16 @@ use std::{fmt::Debug, sync::Arc};
 use rspack_cacheable::cacheable_dyn;
 use rspack_collections::IdentifierMap;
 use rspack_hash::RspackHasher;
+use rspack_intern::Atom;
 use rspack_sources::ReplaceSource;
 use rspack_util::ext::AsAny;
+use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 use crate::{
   ChunkInitFragments, CodeGenerationData, CodeGenerationDataChunkInitFragments, Compilation,
-  ConcatenationScope, DependencyType, ImportPhase, Module, ModuleCodeTemplate, ModuleInitFragments,
-  RuntimeCondition, RuntimeSpec,
+  ConcatenationScope, DependencyType, ImportPhase, Module, ModuleCodeTemplate, ModuleIdentifier,
+  ModuleInitFragments, RuntimeCondition, RuntimeSpec,
 };
 
 pub struct EmittedImport {
@@ -25,6 +27,7 @@ pub struct TemplateContext<'a, 'b> {
   pub init_fragments: &'a mut ModuleInitFragments,
   /// A target can have both eager and deferred bindings in the same module.
   pub emitted_imports: Option<IdentifierMap<SmallVec<[EmittedImport; 1]>>>,
+  pub captured_imports: Option<FxHashSet<(ModuleIdentifier, Atom)>>,
   pub runtime: Option<&'a RuntimeSpec>,
   pub concatenation_scope: Option<&'b mut ConcatenationScope>,
   pub data: &'a mut CodeGenerationData,

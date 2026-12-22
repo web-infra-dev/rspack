@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
 use super::*;
-use crate::{compilation::pass::PassExt, logger::Logger};
+use crate::{ConcatenatedModule, compilation::pass::PassExt, logger::Logger};
 
 pub struct CreateModuleHashesPass;
 
@@ -75,6 +75,8 @@ async fn create_module_hashes_pass_impl(compilation: &mut Compilation) -> Result
       }
     }
 
+    add_importers_of_changed_cycles(compilation, &mut modules);
+
     tracing::debug!(target: incremental::TRACING_TARGET, passes = %IncrementalPasses::MODULES_HASHES, %mutations, ?modules);
     let logger = compilation.get_logger("rspack.incremental.modulesHashes");
     logger.log(format!(
@@ -91,7 +93,51 @@ async fn create_module_hashes_pass_impl(compilation: &mut Compilation) -> Result
       .copied()
       .collect()
   };
-  create_module_hashes(compilation, create_module_hashes_modules).await
+  create_module_hashes(compilation, create_module_hashes_modules).await?;
+
+  if compilation
+    .incremental
+    .passes_enabled(IncrementalPasses::MODULES_HASHES)
+  {
+    let circular_modules = compilation
+      .circular_modules
+      .modules()
+      .cloned()
+      .unwrap_or_default();
+    compilation
+      .cgm_hash_artifact
+      .set_circular_modules(circular_modules);
+  }
+  Ok(())
+}
+
+fn add_importers_of_changed_cycles(compilation: &Compilation, modules: &mut IdentifierSet) {
+  let Some(current) = compilation.circular_modules.modules() else {
+    return;
+  };
+  let changed = compilation
+    .cgm_hash_artifact
+    .circular_modules()
+    .symmetric_difference(current)
+    .copied()
+    .collect::<IdentifierSet>();
+  if changed.is_empty() {
+    return;
+  }
+  let module_graph = compilation.get_module_graph();
+  for (identifier, module) in module_graph.modules() {
+    let root = module
+      .downcast_ref::<ConcatenatedModule>()
+      .map_or(*identifier, |module| module.get_root());
+    if changed.contains(&root) {
+      modules.extend(
+        module_graph
+          .get_incoming_connections(identifier)
+          .filter_map(|connection| connection.original_module_identifier)
+          .filter(|importer| module_graph.module_by_identifier(importer).is_some()),
+      );
+    }
+  }
 }
 
 #[instrument("Compilation:create_module_hashes", skip_all)]

@@ -6,21 +6,23 @@ use rspack_cacheable::{
 };
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
-  AsContextDependency, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
-  DependencyCondition, DependencyConditionFn, DependencyDiagnosticsContext, DependencyId,
-  DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
-  ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsType, ForwardId,
-  ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
-  ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
-  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports, UsedName,
-  create_exports_object_referenced, is_this_free_export, property_access,
-  should_reference_call_receiver, to_normal_comment,
+  AsContextDependency, Compilation, ConnectionState, DependenciesBlock, Dependency,
+  DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
+  DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
+  DependencyTemplate, DependencyTemplateType, DependencyType, ExportPresenceMode, ExportProvided,
+  ExportsInfoArtifact, ExportsType, ForwardId, ImportAttributes, ImportPhase, ImportUsage,
+  InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions, Module,
+  ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier,
+  ModuleReferenceFlags, NormalInitFragment, ReferencedExport, ReferencedExportPath,
+  ResourceIdentifier, RuntimeCondition, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
+  TemplateReplaceSource, UsedByExports, UsedName, UsedNamePath, create_exports_object_referenced,
+  is_constant_export, is_this_free_export, property_access, should_reference_call_receiver,
+  to_identifier, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_util::json_stringify_str;
-use rustc_hash::FxHashSet;
+use rspack_util::{concat_string, json_stringify_str};
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::smallvec;
 
 use super::{
@@ -68,6 +70,7 @@ pub struct ESMImportSpecifierDependency {
   pub evaluated_in_operator: bool,
   loc: Option<DependencyLocation>,
   pub namespace_object_as_context: bool,
+  pub capturable: bool,
   ns_access: bool,
 }
 
@@ -110,6 +113,7 @@ impl ESMImportSpecifierDependency {
       branch_guard: None,
       evaluated_in_operator: false,
       namespace_object_as_context: false,
+      capturable: false,
       ns_access,
       referenced_properties_in_destructuring: referenced_properties_in_destructuring.map(Box::new),
       phase,
@@ -178,6 +182,73 @@ impl ESMImportSpecifierDependency {
           &compilation.exports_info_artifact,
         )
       })
+  }
+
+  fn reads_constant_export(&self, ids: &[Atom], compilation: &Compilation) -> bool {
+    if !self.capturable
+      || self.namespace_object_as_context
+      || compilation.hot
+      || compilation.circular_modules.modules().is_none()
+      || self.phase != ImportPhase::Evaluation
+    {
+      return false;
+    }
+    let Some(name) = ids.first() else {
+      return false;
+    };
+    let module_graph = compilation.get_module_graph();
+    let Some(target) = module_graph.module_identifier_by_dependency_id(&self.id) else {
+      return false;
+    };
+    let exports_info_artifact = &compilation.exports_info_artifact;
+    let observes_receiver = self.call
+      && !self.direct_import
+      && ids.len() == 1
+      && !is_this_free_export(
+        exports_info_artifact.get_exports_info_data(target),
+        ids,
+        module_graph,
+        exports_info_artifact,
+      );
+    !observes_receiver
+      && is_constant_export(target, name, module_graph, exports_info_artifact)
+      && module_graph
+        .get_parent_module(&self.id)
+        .and_then(|module| module_graph.module_by_identifier(module))
+        .is_some_and(|module| !module.build_info().mutated_bindings.contains(&self.name))
+  }
+
+  fn captured_import<'a>(
+    &self,
+    ids: &[Atom],
+    compilation: &'a Compilation,
+    runtime: Option<&RuntimeSpec>,
+  ) -> Option<(&'a ModuleIdentifier, UsedNamePath)> {
+    let name = ids.first()?;
+    if to_identifier(name) != name.as_str()
+      || !self.reads_constant_export(ids, compilation)
+      || !self.reads_acyclic_module(compilation)
+    {
+      return None;
+    }
+    let target = compilation
+      .get_module_graph()
+      .module_identifier_by_dependency_id(&self.id)?;
+    match compilation
+      .exports_info_artifact
+      .get_exports_info_data(target)
+      .get_used_name(&compilation.exports_info_artifact, runtime, ids)?
+    {
+      UsedName::Normal(used_name) => Some((target, used_name)),
+      UsedName::Inlined(_) => None,
+    }
+  }
+
+  fn reads_acyclic_module(&self, compilation: &Compilation) -> bool {
+    compilation
+      .get_module_graph()
+      .module_identifier_by_dependency_id(&self.id)
+      .is_some_and(|module| compilation.is_acyclic_module(module))
   }
 
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {
@@ -481,6 +552,12 @@ impl DependencyCodeGeneration for ESMImportSpecifierDependency {
       ids.hash(hasher);
       true.hash(hasher);
     }
+    if self.reads_constant_export(ids, compilation) {
+      "capture".hash(hasher);
+      self.range.hash(hasher);
+      ids.hash(hasher);
+      self.reads_acyclic_module(compilation).hash(hasher);
+    }
     if let Some(UsedName::Inlined(inlined)) =
       exports_info.get_used_name(&compilation.exports_info_artifact, runtime, ids)
     {
@@ -542,6 +619,7 @@ impl ESMImportSpecifierDependencyTemplate {
             call: dep.call,
             direct_import: dep.direct_import,
             this_free: dep.is_this_free_call(ids, compilation),
+            capture: dep.reads_constant_export(ids, compilation),
             ..flags
           },
         )
@@ -557,13 +635,25 @@ impl ESMImportSpecifierDependencyTemplate {
         code_generatable_context.runtime,
       );
       let this_free = dep.is_this_free_call(ids, code_generatable_context.compilation);
-      esm_import_dependency_apply(
+      let runtime_condition = esm_import_dependency_apply(
         dep,
         dep.source_order,
         dep.phase,
         Some(&import_var),
         code_generatable_context,
       );
+      if matches!(runtime_condition, RuntimeCondition::Boolean(true))
+        && let Some(captured) = self.capture_import(
+          ids,
+          dep,
+          &import_var,
+          asi_safe,
+          this_free,
+          code_generatable_context,
+        )
+      {
+        return captured;
+      }
       let TemplateContext {
         compilation,
         module,
@@ -588,6 +678,72 @@ impl ESMImportSpecifierDependencyTemplate {
         dep.phase,
       )
     }
+  }
+
+  fn capture_import(
+    &self,
+    ids: &[Atom],
+    dep: &ESMImportSpecifierDependency,
+    import_var: &str,
+    asi_safe: bool,
+    this_free: bool,
+    code_generatable_context: &mut TemplateContext,
+  ) -> Option<String> {
+    let TemplateContext {
+      compilation,
+      module,
+      runtime,
+      init_fragments,
+      captured_imports,
+      ..
+    } = code_generatable_context;
+    let (target, used_name) = dep.captured_import(ids, compilation, *runtime)?;
+    let (name, (used, members)) = (ids.first()?, used_name.split_first()?);
+    let captured_imports = captured_imports
+      .get_or_insert_with(|| collect_captured_imports(*module, compilation, *runtime));
+    if !captured_imports.contains(&(*target, name.clone())) {
+      return None;
+    }
+    let captured = concat_string!(import_var, "__", name);
+    let comment = if used == name {
+      String::new()
+    } else {
+      to_normal_comment(&property_access(std::slice::from_ref(name), 0))
+    };
+    let content = concat_string!(
+      "var ",
+      captured,
+      " = ",
+      import_var,
+      comment,
+      property_access(std::slice::from_ref(used), 0),
+      ";\n"
+    );
+    let stage = if ModuleGraph::is_async(&compilation.async_modules_artifact, target) {
+      InitFragmentStage::StageAsyncESMImports
+    } else {
+      InitFragmentStage::StageESMImports
+    };
+    init_fragments.push(
+      NormalInitFragment::new(
+        content,
+        stage,
+        dep.source_order,
+        InitFragmentKey::Const(captured.clone()),
+        None,
+      )
+      .boxed(),
+    );
+    let access = captured + property_access(members, 0).as_str();
+    if members.is_empty() || !dep.call || !dep.direct_import || this_free {
+      return Some(access);
+    }
+    let prefix = if dep.shorthand || asi_safe {
+      "(0,"
+    } else {
+      ";(0,"
+    };
+    Some(concat_string!(prefix, access, ")"))
   }
 
   fn render_evaluated_in_operator(
@@ -837,6 +993,36 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
       });
     }
   }
+}
+
+fn collect_captured_imports(
+  module: &dyn Module,
+  compilation: &Compilation,
+  runtime: Option<&RuntimeSpec>,
+) -> FxHashSet<(ModuleIdentifier, Atom)> {
+  let module_graph = compilation.get_module_graph();
+  let mut usages = FxHashMap::<(ModuleIdentifier, Atom), ImportUsage>::default();
+  for dependency in module.get_dependencies() {
+    let Some(dependency) = dependency.downcast_ref::<ESMImportSpecifierDependency>() else {
+      continue;
+    };
+    let ids = dependency.get_ids(module_graph);
+    let Some((target, _)) = dependency.captured_import(ids, compilation, runtime) else {
+      continue;
+    };
+    let needs_receiver_guard = dependency.call
+      && dependency.direct_import
+      && !dependency.is_this_free_call(ids, compilation);
+    usages
+      .entry((*target, ids[0].clone()))
+      .or_default()
+      .add(needs_receiver_guard);
+  }
+  usages
+    .into_iter()
+    .filter(|(_, usage)| usage.is_worth_capturing())
+    .map(|(import, _)| import)
+    .collect()
 }
 
 struct ESMImportSpecifierDependencyCondition;

@@ -1,3 +1,4 @@
+mod constant;
 mod export_info;
 mod export_info_getter;
 mod export_info_setter;
@@ -10,6 +11,7 @@ mod target;
 mod this_free;
 mod utils;
 
+pub use constant::*;
 pub use export_info::*;
 pub use exports_info::*;
 pub use named_exports::*;

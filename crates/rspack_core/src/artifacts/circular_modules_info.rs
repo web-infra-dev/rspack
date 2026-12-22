@@ -50,6 +50,13 @@ impl CircularModulesInfo {
     }
   }
 
+  pub fn modules(&self) -> Option<&IdentifierSet> {
+    match &self.modules {
+      CollectState::Collected(modules) => Some(modules),
+      _ => None,
+    }
+  }
+
   pub fn is_circular_module(&self, module: &ModuleIdentifier) -> Option<bool> {
     match &self.modules {
       CollectState::Collected(modules) => Some(modules.contains(module)),

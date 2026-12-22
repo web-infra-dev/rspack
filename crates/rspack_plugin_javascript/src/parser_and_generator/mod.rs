@@ -465,6 +465,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         module,
         init_fragments: &mut init_fragments,
         emitted_imports: has_esm_accept.then(Default::default),
+        captured_imports: None,
         runtime: generate_context.runtime,
         concatenation_scope: generate_context.concatenation_scope.take(),
         data: generate_context.data,

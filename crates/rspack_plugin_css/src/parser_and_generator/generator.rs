@@ -478,6 +478,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       runtime: self.generate_context.runtime,
       init_fragments: &mut init_fragments,
       emitted_imports: None,
+      captured_imports: None,
       concatenation_scope: self.generate_context.concatenation_scope.take(),
       data: self.generate_context.data,
       runtime_template: self.generate_context.runtime_template,

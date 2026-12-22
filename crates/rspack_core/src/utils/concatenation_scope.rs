@@ -27,6 +27,7 @@ pub struct ModuleReferenceFlags {
   pub direct_import: bool,
   pub this_free: bool,
   pub deferred_import: bool,
+  pub capture: bool,
   pub asi_safe: Option<bool>,
 }
 
@@ -40,6 +41,7 @@ pub struct ModuleReferenceOptions {
   pub direct_import: bool,
   pub this_free: bool,
   pub deferred_import: bool,
+  pub capture: bool,
   pub asi_safe: Option<bool>,
   pub index: usize,
 }
@@ -206,6 +208,7 @@ impl ConcatenationScope {
       direct_import,
       this_free,
       deferred_import,
+      capture,
       asi_safe,
     } = flags;
     let info = self
@@ -239,6 +242,9 @@ impl ConcatenationScope {
     if deferred_import {
       module_ref.push_str("_deferredImport");
     }
+    if capture {
+      module_ref.push_str("_capture");
+    }
     if let Some(asi_safe) = asi_safe {
       module_ref.push_str(if asi_safe { "_asiSafe1" } else { "_asiSafe0" });
     }
@@ -254,6 +260,7 @@ impl ConcatenationScope {
           direct_import,
           this_free,
           deferred_import,
+          capture,
           asi_safe,
           ..Default::default()
         },
@@ -312,6 +319,12 @@ impl ConcatenationScope {
     } else {
       false
     };
+    let capture = if let Some(stripped) = flags.strip_prefix("_capture") {
+      flags = stripped;
+      true
+    } else {
+      false
+    };
     let asi_safe = if let Some(stripped) = flags.strip_prefix("_asiSafe") {
       let (flag, rest) = stripped.split_at(1);
       flags = rest;
@@ -334,6 +347,7 @@ impl ConcatenationScope {
       direct_import,
       this_free,
       deferred_import,
+      capture,
       asi_safe,
       index,
     })
@@ -382,6 +396,7 @@ mod tests {
       direct_import: true,
       this_free: true,
       deferred_import: true,
+      capture: true,
       asi_safe: Some(false),
     };
 
@@ -404,6 +419,7 @@ mod tests {
       assert_eq!(reference.direct_import, flags.direct_import);
       assert_eq!(reference.this_free, flags.this_free);
       assert_eq!(reference.deferred_import, flags.deferred_import);
+      assert_eq!(reference.capture, flags.capture);
       assert_eq!(reference.asi_safe, flags.asi_safe);
     }
     assert_eq!(stored.index, 0);

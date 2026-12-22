@@ -9,6 +9,7 @@ use rspack_core::{
   SideEffectsStateArtifact, TSEnumValue, TemplateContext, TemplateReplaceSource, UsedName,
 };
 
+use super::is_constant_local_binding;
 use crate::{Atom, is_export_inlined};
 
 // Create __rspack_context.d(__rspack_exports, {}) for each export.
@@ -74,7 +75,7 @@ impl Dependency for ESMExportSpecifierDependency {
 
   fn get_exports(
     &self,
-    _mg: &ModuleGraph,
+    mg: &ModuleGraph,
     _mg_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<ExportsSpec> {
@@ -99,6 +100,7 @@ impl Dependency for ESMExportSpecifierDependency {
             .collect()
         }),
         this_free: self.this_free.then_some(true),
+        constant: Some(is_constant_local_binding(mg, &self.id, &self.value)),
         ..Default::default()
       })]),
       priority: Some(1),

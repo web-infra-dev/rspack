@@ -37,7 +37,7 @@ use crate::{
   ConcatenationContext, ConcatenationInterop, ConcatenationNameAllocator, ConcatenationScope,
   ConditionalInitFragment, ConnectionState, Context, DEFAULT_EXPORT, DEFAULT_EXPORT_ATOM,
   DependenciesBlock, Dependency, DependencyId, DependencyType, ExportInfo, ExportInfoData,
-  ExportProvided, ExportsInfoArtifact, FactoryMeta, FactoryMetaStore,
+  ExportProvided, ExportsInfoArtifact, FactoryMeta, FactoryMetaStore, ImportUsage,
   ImportedByDeferModulesArtifact, InitFragment, InitFragmentStage, LibIdentOptions, Module,
   ModuleBuildResult, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleLayer, ModuleOptions,
@@ -292,6 +292,13 @@ pub struct ExternalModuleInfo {
   pub deferred_namespace_object_used: bool,
   pub deferred_name: Option<Atom>,
   pub runtime_requirements: RuntimeGlobals,
+  pub captures: FxIndexMap<Atom, CapturedExport>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CapturedExport {
+  pub export_name: Atom,
+  pub local_name: Atom,
 }
 
 impl ExternalModuleInfo {
@@ -311,6 +318,7 @@ impl ExternalModuleInfo {
       deferred_namespace_object_used: false,
       deferred_name: None,
       runtime_requirements: RuntimeGlobals::default(),
+      captures: FxIndexMap::default(),
     }
   }
 }
@@ -1131,10 +1139,6 @@ impl Module for ConcatenatedModule {
       }
     }
 
-    // `ConcatenationNameAllocator` can retain a large amount of temporary name state.
-    // Move it off the critical path once naming is complete.
-    drop(name_allocator);
-
     // The escaped naming maps can retain a large amount of temporary state.
     // Move them off the critical path once naming is complete.
     fast_set(&mut concatenation_context.escaped_names, HashMap::default());
@@ -1142,10 +1146,21 @@ impl Module for ConcatenatedModule {
       &mut concatenation_context.source_identifiers,
       HashMap::default(),
     );
-    fast_set(
-      &mut concatenation_context.module_identifiers,
-      IdentifierMap::default(),
-    );
+    let mut module_identifiers = mem::take(&mut concatenation_context.module_identifiers);
+
+    let capturable_externals = references_info
+      .iter()
+      .filter(|(id, reference)| {
+        matches!(reference.runtime_condition, RuntimeCondition::Boolean(true))
+          && module_to_info_map
+            .get(id)
+            .and_then(|info| info.try_as_external())
+            .is_some_and(|info| !info.deferred)
+          && !ModuleGraph::is_async(&compilation.async_modules_artifact, id)
+          && compilation.is_acyclic_module(id)
+      })
+      .map(|(id, _)| *id)
+      .collect::<IdentifierSet>();
 
     let binding_resolver = ConcatenationBindingResolver {
       context: &concatenation_context,
@@ -1185,6 +1200,7 @@ impl Module for ConcatenatedModule {
               !match_info.direct_import || match_info.this_free,
               build_meta.strict_esm_module(),
               match_info.asi_safe,
+              match_info.capture.then_some(&capturable_externals),
             );
 
             let span = reference.span;
@@ -1199,8 +1215,50 @@ impl Module for ConcatenatedModule {
       })
       .collect::<Vec<_>>();
 
+    let mut external_usages = HashMap::<(ModuleIdentifier, Atom), ImportUsage>::default();
+    for (_, module_changes) in &changes {
+      for (name_result, _) in module_changes {
+        if let Some(captured) = &name_result.captured {
+          external_usages
+            .entry((name_result.info_id, captured.used_name.clone()))
+            .or_default()
+            .add(captured.call_guard.is_some());
+        }
+      }
+    }
+
     for (module_info_id, module_changes) in changes.iter_mut() {
-      for (name_result, (low, high)) in mem::take(module_changes) {
+      for (mut name_result, (low, high)) in mem::take(module_changes) {
+        if let Some(captured) = &name_result.captured
+          && external_usages
+            .get(&(name_result.info_id, captured.used_name.clone()))
+            .is_some_and(ImportUsage::is_worth_capturing)
+        {
+          let info_id = name_result.info_id;
+          let Some(ModuleInfo::External(info)) =
+            binding_resolver.module_to_info_map.get_mut(&info_id)
+          else {
+            unreachable!("captured exports should belong to an external module");
+          };
+          let local_name = &info
+            .captures
+            .entry(captured.used_name.clone())
+            .or_insert_with(|| {
+              let local_name = name_allocator.find_new_name(
+                &captured.export_name,
+                module_identifiers
+                  .get(&info_id)
+                  .expect("should have escaped identifier"),
+              );
+              top_level_declarations.insert(local_name.clone());
+              CapturedExport {
+                export_name: captured.export_name.clone(),
+                local_name,
+              }
+            })
+            .local_name;
+          name_result.name = captured.render(local_name);
+        }
         name_result.apply_to_info(
           &mut *binding_resolver.module_to_info_map,
           &mut needed_namespace_objects,
@@ -1219,6 +1277,11 @@ impl Module for ConcatenatedModule {
     // `changes` can accumulate many final-name rewrites for large concatenated modules.
     // Move it off the critical path once all replacements are applied.
     fast_set(&mut changes, Vec::new());
+
+    // `ConcatenationNameAllocator` can retain a large amount of temporary name state.
+    // Move it off the critical path once naming is complete.
+    drop(name_allocator);
+    fast_set(&mut module_identifiers, IdentifierMap::default());
 
     let mut exports_map = IndexAtomMap::<String>::default();
     let mut unused_exports = IndexAtomSet::default();
@@ -1272,6 +1335,7 @@ impl Module for ConcatenatedModule {
           false,
           strict_esm_module,
           Some(true),
+          None,
         );
         final_name.apply_to_info(
           &mut *binding_resolver.module_to_info_map,
@@ -1413,6 +1477,7 @@ impl Module for ConcatenatedModule {
             false,
             strict_esm_module,
             Some(true),
+            None,
           );
           final_name.apply_to_info(
             &mut *binding_resolver.module_to_info_map,
@@ -1582,6 +1647,25 @@ impl Module for ConcatenatedModule {
                   .expect("should have module id")
               )
             )));
+            for (used_name, captured) in &info.captures {
+              let comment = if used_name == &captured.export_name {
+                String::new()
+              } else {
+                to_normal_comment(&property_access(
+                  std::slice::from_ref(&captured.export_name),
+                  0,
+                ))
+              };
+              result.add(RawStringSource::from(concat_string!(
+                "\nvar ",
+                captured.local_name,
+                " = ",
+                info.name.as_ref().expect("should have name"),
+                comment,
+                property_access(std::slice::from_ref(used_name), 0),
+                ";"
+              )));
+            }
 
             name.clone_from(&info.name);
           }
@@ -1754,6 +1838,18 @@ impl Module for ConcatenatedModule {
     for batch in hashes {
       for hash in batch? {
         hash.hash(&mut hasher);
+      }
+    }
+    if compilation.circular_modules.modules().is_some() {
+      let module_graph = compilation.get_module_graph();
+      for entry in &concatenation_entries {
+        if let ConcatenationEntry::External(external) = entry {
+          let module = external.module(module_graph);
+          if !compilation.is_acyclic_module(&module) {
+            "circular external".hash(&mut hasher);
+            module.hash(&mut hasher);
+          }
+        }
       }
     }
     module_update_hash(self, &mut hasher, compilation, generation_runtime);
@@ -2368,6 +2464,7 @@ impl ConcatenatedModule {
     call_context: bool,
     strict_esm_module: bool,
     asi_safe: Option<bool>,
+    capturable_externals: Option<&IdentifierSet>,
   ) -> FinalNameResult {
     let final_binding_result = self.get_final_binding(
       binding_resolver,
@@ -2386,6 +2483,7 @@ impl ConcatenatedModule {
       interop_default_access_used,
       deferred_namespace_object_used,
       needed_namespace_object,
+      external_export,
     } = final_binding_result;
 
     let (name, ids, is_property_access) = match &binding {
@@ -2418,11 +2516,7 @@ impl ConcatenatedModule {
     let capacity = name.len() + property_len;
     let wrap = is_property_access && as_call && !call_context;
     let mut reference = if wrap {
-      let prefix = match asi_safe {
-        Some(true) => "(0,",
-        Some(false) => ";(0,",
-        None => "/*#__PURE__*/Object(",
-      };
+      let prefix = call_receiver_guard(asi_safe);
       let mut result = String::with_capacity(capacity + prefix.len() + 1);
       result.push_str(prefix);
       result
@@ -2436,6 +2530,20 @@ impl ConcatenatedModule {
       reference.push(')');
     }
 
+    let captured = if let Some(export_name) = external_export
+      && capturable_externals.is_some_and(|externals| externals.contains(&binding_info_id))
+      && let Some((used_name, members)) = ids.split_first()
+    {
+      Some(CapturedReference {
+        export_name,
+        used_name: used_name.clone(),
+        members: members.into(),
+        call_guard: wrap.then(|| call_receiver_guard(asi_safe)),
+      })
+    } else {
+      None
+    };
+
     FinalNameResult {
       name: reference,
       info_id: binding_info_id,
@@ -2444,6 +2552,7 @@ impl ConcatenatedModule {
       interop_default_access_used,
       deferred_namespace_object_used,
       needed_namespace_object,
+      captured,
     }
   }
 
@@ -2504,6 +2613,7 @@ impl ConcatenatedModule {
           interop_default_access_used: None,
           deferred_namespace_object_used: is_deferred.then_some(true),
           needed_namespace_object,
+          external_export: None,
         }
       }
       ConcatenationBindingTarget::InteropDefault => {
@@ -2552,6 +2662,7 @@ impl ConcatenatedModule {
           interop_namespace_object2_used: None,
           deferred_namespace_object_used: None,
           needed_namespace_object: None,
+          external_export: None,
         }
       }
       ConcatenationBindingTarget::EsModule(ids) => {
@@ -2579,6 +2690,7 @@ impl ConcatenatedModule {
             info_id: info.module,
           }),
           needed_namespace_object: Some(info.module),
+          external_export: None,
           interop_namespace_object_used: None,
           interop_namespace_object2_used: None,
           interop_default_access_used: None,
@@ -2600,6 +2712,7 @@ impl ConcatenatedModule {
               interop_default_access_used: None,
               deferred_namespace_object_used: Some(true),
               needed_namespace_object: None,
+              external_export: None,
             };
           }
           FinalBindingResult::from_binding(Binding::Raw(RawBinding {
@@ -2707,8 +2820,10 @@ impl ConcatenatedModule {
       }
       ConcatenationBindingTarget::External(used_name) => {
         let info = info.as_external();
+        let mut external_export = None;
         let binding = match used_name {
           Some(UsedName::Normal(used_name)) => {
+            external_export = (!is_deferred).then(|| export_name[0].clone());
             let comment = if used_name.as_slice() == export_name {
               String::new()
             } else {
@@ -2754,7 +2869,10 @@ impl ConcatenatedModule {
             info_id,
           }),
         };
-        FinalBindingResult::from_binding(binding)
+        FinalBindingResult {
+          external_export,
+          ..FinalBindingResult::from_binding(binding)
+        }
       }
     }
   }
@@ -2780,6 +2898,7 @@ struct FinalBindingResult {
   interop_default_access_used: Option<bool>,
   deferred_namespace_object_used: Option<bool>,
   needed_namespace_object: Option<ModuleIdentifier>,
+  external_export: Option<Atom>,
 }
 
 impl FinalBindingResult {
@@ -2791,6 +2910,7 @@ impl FinalBindingResult {
       interop_default_access_used: None,
       deferred_namespace_object_used: None,
       needed_namespace_object: None,
+      external_export: None,
     }
   }
 
@@ -2811,6 +2931,34 @@ struct FinalNameResult {
   interop_default_access_used: Option<bool>,
   deferred_namespace_object_used: Option<bool>,
   needed_namespace_object: Option<ModuleIdentifier>,
+  captured: Option<CapturedReference>,
+}
+
+#[derive(Debug)]
+struct CapturedReference {
+  export_name: Atom,
+  used_name: Atom,
+  members: UsedNamePath,
+  call_guard: Option<&'static str>,
+}
+
+impl CapturedReference {
+  fn render(&self, local_name: &str) -> String {
+    let mut access = String::from(local_name);
+    crate::append_property_access(&mut access, &self.members);
+    match self.call_guard {
+      Some(guard) if !self.members.is_empty() => concat_string!(guard, access, ")"),
+      _ => access,
+    }
+  }
+}
+
+fn call_receiver_guard(asi_safe: Option<bool>) -> &'static str {
+  match asi_safe {
+    Some(true) => "(0,",
+    Some(false) => ";(0,",
+    None => "/*#__PURE__*/Object(",
+  }
 }
 
 impl FinalNameResult {

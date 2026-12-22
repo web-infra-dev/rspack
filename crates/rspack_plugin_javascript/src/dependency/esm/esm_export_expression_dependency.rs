@@ -11,6 +11,7 @@ use rspack_core::{
 };
 use rspack_util::concat_string;
 
+use super::is_constant_local_binding;
 use crate::{Atom, parser_plugin::JS_DEFAULT_KEYWORD};
 
 #[cacheable]
@@ -94,15 +95,20 @@ impl Dependency for ESMExportExpressionDependency {
 
   fn get_exports(
     &self,
-    _mg: &ModuleGraph,
+    mg: &ModuleGraph,
     _mg_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<ExportsSpec> {
+    let local = match &self.declaration {
+      Some(DeclarationId::Id(name)) => Atom::from(name.as_str()),
+      Some(DeclarationId::Func(_)) | None => DEFAULT_EXPORT.into(),
+    };
     Some(ExportsSpec {
       exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
         name: JS_DEFAULT_KEYWORD.clone(),
         inlinable: self.inlinable.clone(),
         this_free: self.this_free.then_some(true),
+        constant: Some(is_constant_local_binding(mg, &self.id, &local)),
         ..Default::default()
       })]),
       priority: Some(1),
