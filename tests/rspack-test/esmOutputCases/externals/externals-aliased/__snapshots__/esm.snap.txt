@@ -17,9 +17,9 @@ it('should handle aliased external', async () => {
 
 	expect(f).toBe(fs.readFile)
 	expect(w).toBe(fs.writeFile)
-});
+})
 
-
+;
 
 export { readFile as f, writeFile as w } from "fs";
 

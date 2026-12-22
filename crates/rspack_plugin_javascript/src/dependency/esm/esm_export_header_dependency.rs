@@ -13,14 +13,14 @@ use rspack_core::{
 pub struct ESMExportHeaderDependency {
   id: DependencyId,
   range: DependencyRange,
-  range_decl: Option<DependencyRange>,
+  range_decl: DependencyRange,
   loc: Option<DependencyLocation>,
 }
 
 impl ESMExportHeaderDependency {
   pub fn new(
     range: DependencyRange,
-    range_decl: Option<DependencyRange>,
+    range_decl: DependencyRange,
     loc: Option<DependencyLocation>,
   ) -> Self {
     Self {
@@ -83,15 +83,6 @@ impl DependencyTemplate for ESMExportHeaderDependencyTemplate {
       .expect(
         "ESMExportHeaderDependencyTemplate should only be used for ESMExportHeaderDependency",
       );
-    source.replace_static(
-      dep.range.start,
-      if let Some(range) = &dep.range_decl {
-        range.start
-      } else {
-        dep.range.end
-      },
-      "",
-      None,
-    );
+    source.replace_static(dep.range.start, dep.range_decl.start, "", None);
   }
 }

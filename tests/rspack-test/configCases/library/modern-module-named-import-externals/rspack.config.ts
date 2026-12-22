@@ -56,7 +56,7 @@ export default defineConfig({
 
 
 						// named import
-						;
+
 
 						// default import
 

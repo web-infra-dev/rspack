@@ -70,9 +70,9 @@ const lib3 = 42
 
 const lib_local = 24
 
+;
 
-
-
+;
 __webpack_require__.d(__webpack_exports__, {
   fs: () => (/* reexport module object */ fs__rspack_import_0)
 });

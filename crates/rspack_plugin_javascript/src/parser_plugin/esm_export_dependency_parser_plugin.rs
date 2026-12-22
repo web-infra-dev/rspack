@@ -79,18 +79,29 @@ fn create_default_exported_namespace_dependency(
   Some(dep)
 }
 
+/// Removes a whole export statement, keeping the semicolon that ASI inserted before it.
+fn remove_export_statement(parser: &mut JavascriptParser, span: Span) {
+  let content = if parser.is_asi_position(span.start) {
+    ";"
+  } else {
+    ""
+  };
+  parser.add_presentational_dependency(Arc::new(ConstDependency::new(span.into(), content.into())));
+  parser.unset_asi_position(span.end);
+}
+
 #[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin {
   fn export(&self, parser: &mut JavascriptParser<'p>, statement: ExportLocal) -> Option<bool> {
     let ast = parser.ast.ast;
     let statement_span = statement.span(ast);
+    let Some(declaration_span) = statement.declaration_span(ast) else {
+      remove_export_statement(parser, statement_span);
+      return Some(true);
+    };
     let range = DependencyRange::from(statement_span);
     let loc = parser.to_dependency_location(range);
-    let dep = ESMExportHeaderDependency::new(
-      statement_span.into(),
-      statement.declaration_span(ast).map(|span| span.into()),
-      loc,
-    );
+    let dep = ESMExportHeaderDependency::new(range, declaration_span.into(), loc);
     parser.add_presentational_dependency(Arc::new(dep));
     Some(true)
   }
@@ -104,8 +115,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     let ast = parser.ast.ast;
     let statement_span = statement.span(ast);
     parser.last_esm_import_order += 1;
-    let clean_dep = ConstDependency::new(statement_span.into(), "".into());
-    parser.add_presentational_dependency(Arc::new(clean_dep));
+    remove_export_statement(parser, statement_span);
     let range = DependencyRange::from(statement_span);
     let loc = parser.to_dependency_location(range);
     let attributes = get_import_attributes(ast, statement.attributes(ast));
@@ -232,10 +242,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         loc,
       ))
     };
-    let is_asi_safe = !parser.is_asi_position(statement_span.start);
-    if !is_asi_safe {
-      parser.set_asi_position(statement_span.end);
-    }
     parser.add_dependency(dep);
     Some(true)
   }
@@ -292,10 +298,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     );
     if export_name.is_none() {
       parser.build_info.all_star_exports.push(dep.id);
-    }
-    let is_asi_safe = !parser.is_asi_position(statement_span.start);
-    if !is_asi_safe {
-      parser.set_asi_position(statement_span.end);
     }
     parser.add_dependency(BoxDependency::new(dep));
     Some(true)

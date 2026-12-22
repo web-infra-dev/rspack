@@ -1,8 +1,8 @@
 ```mjs title=lib-lib_js.mjs
 // ./lib.js
-const café = () => 42;
+const café = () => 42
 
-
+;
 
 export { café as "b.c" };
 
@@ -16,7 +16,7 @@ import { "b.c" as café } from "./lib-lib_js.mjs";
 
 console.log.bind(café)
 
-
+;
 
 it('should have correct export', async () => {
   const { "b.c": foo } = await import(/* webpackIgnore: true */ './main.mjs')
