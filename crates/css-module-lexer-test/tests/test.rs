@@ -2,7 +2,6 @@ mod support;
 
 mod composes;
 mod dependency_types;
-mod export_globals;
 mod exports;
 mod extract_imports;
 mod lexer;

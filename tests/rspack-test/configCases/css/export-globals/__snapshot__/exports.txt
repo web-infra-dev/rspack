@@ -1,0 +1,46 @@
+Object {
+  autoStyles: Object {
+    --dashed-global: --dashed-global,
+    aliasOne: alias-one auto.module__aliasOne,
+    both: auto.module__both both,
+    composedFromGlobal: auto.module__composed-from-global shared-global,
+    escaped:class: escaped:class,
+    importedAlias: shared.module__shared-local,
+    localBtn: auto.module__local-btn,
+    modalRoot: modal-root,
+    nestedGlobal: nested-global,
+    overlay: overlay,
+    spaceGlobal: space-global,
+  },
+  camelOnlyStyles: Object {
+    camelGlobal: camel-global,
+    camelLocal: camel-only.module__camel-local,
+  },
+  defaultImportStyles: Object {
+    global-card: global-card,
+    globalCard: global-card,
+    local-card: default-import.module__local-card,
+    localCard: default-import.module__local-card,
+  },
+  defaultStyles: Object {
+    button: default.module__button,
+  },
+  globalStyles: Object {
+    global-modal: global-modal,
+    global-overlay: global-overlay,
+    globalModal: global-modal,
+    globalOverlay: global-overlay,
+    inner-global: inner-global,
+    innerGlobal: inner-global,
+    outer-global: outer-global,
+    outerGlobal: outer-global,
+    scoped-button: global__scoped-button,
+    scopedButton: global__scoped-button,
+  },
+  plainStyles: Object {},
+  pureStyles: Object {
+    ignored-global: ignored-global,
+    paired-global: paired-global,
+    pure-local: pure.module__pure-local,
+  },
+}
