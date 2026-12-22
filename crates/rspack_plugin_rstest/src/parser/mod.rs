@@ -13,6 +13,7 @@ use rspack_plugin_javascript::{
     JavascriptParser, create_traceable_error, expr_name,
   },
 };
+use rustc_hash::FxHashSet;
 use swc_next_ecma_ast::{
   Ast, CallExpression, ChainExpression, Expr, ExprData, IdentifierName, IdentifierReference,
   ImportDeclaration, ImportExpression, PropertyKeyData, Span, Stmt, UnaryExpression,
@@ -92,6 +93,9 @@ pub(crate) struct RstestParserPlugin {
   /// Hoisted source spans recorded while walking the current module, used to
   /// reject nested hoisted API calls (e.g. `rs.mock` inside `rs.hoisted`).
   hoisted_ranges: Mutex<Vec<mock::HoistedRange>>,
+  /// Spans of hoisted API calls already handled by `statement` or `declarator`,
+  /// so `call_member_chain` rejects only unhandled expression-position calls.
+  handled_hoisted_calls: Mutex<FxHashSet<Span>>,
 }
 
 impl RstestParserPlugin {
@@ -105,6 +109,7 @@ impl RstestParserPlugin {
       import_meta_resolve_disabled,
       commonjs_magic_comments,
       hoisted_ranges: Mutex::new(Vec::new()),
+      handled_hoisted_calls: Mutex::new(FxHashSet::default()),
     }
   }
 

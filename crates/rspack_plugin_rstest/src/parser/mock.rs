@@ -566,16 +566,17 @@ impl RstestParserPlugin {
     test_api_import_source_order: Option<i32>,
   ) -> Option<bool> {
     let ast = parser.ast.ast;
+    let call_span = call_expr.span(ast);
+    self.mark_handled_hoisted_call(call_span);
     if !is_valid_hoisted_call(ast, call_expr) {
       add_invalid_call_error(
         parser,
         "`rs.hoisted` function expects 1 argument",
-        call_expr.span(ast),
+        call_span,
       );
       return Some(false);
     }
 
-    let call_span = call_expr.span(ast);
     let can_emit = match hoist_target {
       HoistTarget::Statement(stmt_span) => {
         self.check_and_record_hoist(parser, stmt_span, call_span, "hoisted")
@@ -588,7 +589,6 @@ impl RstestParserPlugin {
     if !can_emit {
       return Some(false);
     }
-
     let callee_span = call_expr.callee(ast).span(ast);
     let request = call_span.real_lo().to_string();
     let dep = match hoist_target {
@@ -849,6 +849,9 @@ impl RstestParserPlugin {
     };
 
     if let Some((spec, short_circuit)) = mock_call {
+      if spec.hoisted_method.is_some() && !short_circuit {
+        self.mark_handled_hoisted_call(call_expr.span(ast));
+      }
       self.process_mock(parser, call_expr, spec, test_api_import_source_order);
       return Some(short_circuit);
     }
@@ -1006,6 +1009,53 @@ impl RstestParserPlugin {
     )
   }
 
+  fn mark_handled_hoisted_call(&self, call_span: Span) {
+    self
+      .handled_hoisted_calls
+      .lock()
+      .expect("handled_hoisted_calls lock poisoned")
+      .insert(call_span);
+  }
+
+  fn report_expression_hoist_error(
+    &self,
+    parser: &mut JavascriptParser,
+    call_expr: CallExpression,
+    method: &str,
+  ) -> Option<bool> {
+    let message = match method {
+      "mock" => {
+        "Cannot call `rs.mock` in an expression. Call it as a standalone statement or use `rs.doMock`."
+      }
+      "mockRequire" => {
+        "Cannot call `rs.mockRequire` in an expression. Call it as a standalone statement or use `rs.doMockRequire`."
+      }
+      "unmock" => {
+        "Cannot call `rs.unmock` in an expression. Call it as a standalone statement or use `rs.doUnmock`."
+      }
+      "unmockRequire" => {
+        "Cannot call `rs.unmockRequire` in an expression. Call it as a standalone statement or use `rs.doUnmockRequire`."
+      }
+      "hoisted" => {
+        "Cannot call `rs.hoisted` in this expression. Call it as a standalone statement or assign it directly in a variable declaration."
+      }
+      _ => return None,
+    };
+
+    let call_span = call_expr.span(parser.ast.ast);
+    if self
+      .handled_hoisted_calls
+      .lock()
+      .expect("handled_hoisted_calls lock poisoned")
+      .contains(&call_span)
+    {
+      return None;
+    }
+
+    add_invalid_call_error(parser, message, call_span);
+    Some(true)
+  }
+
   pub(super) fn handle_call_member_chain(
     &self,
     parser: &mut JavascriptParser<'_>,
@@ -1043,6 +1093,9 @@ impl RstestParserPlugin {
           && !parser.is_statement_level_expression(call_expr.span(parser.ast.ast)) =>
       {
         self.handle_rstest_method_call(parser, call_expr, ident, prop_ident)
+      }
+      prop if self.config.hoist_mock_module => {
+        self.report_expression_hoist_error(parser, call_expr, prop)
       }
       _ => None,
     }
