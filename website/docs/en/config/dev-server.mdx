@@ -663,39 +663,29 @@ The browser application name is platform-dependent. Don't hard code it in reusab
 - **Type:** `'auto' | string | number`
 - **Default:** `'auto'`
 
-By default, `rspack dev` and `rspack serve` use the first available port starting at `8080`. To use a fixed port, set `devServer.port` to the desired port number.
+Specifies the port on which the dev server listens.
+
+When `devServer.port` is set to `'auto'` or omitted, the dev server uses the first available port starting at `8080`.
+
+To use a fixed port, set `devServer.port` to a port number.
 
 ```js filename="rspack.config.mjs"
 export default {
   devServer: {
-    port: 8080,
-  },
-};
-```
-
-`rspack preview` defaults to the fixed port `8080`. Set `port` to `'auto'` to let the preview server select an available port.
-
-```js filename="rspack.config.mjs"
-export default {
-  devServer: {
-    port: 'auto',
+    port: 3000,
   },
 };
 ```
 
 ### Environment variables
 
-The dev server uses these variables only for automatic port selection. Specifying a port number takes precedence.
+The following environment variables apply only when the dev server selects a port automatically.
 
 - `RSPACK_DEV_SERVER_BASE_PORT` sets the first port to check. The default is `8080`.
-- `RSPACK_DEV_SERVER_PORT_RETRY` sets how many times to retry a failed search. The default is `3`. Skipping a busy port does not count as a retry.
-- `RSPACK_DEV_SERVER_EXCLUDED_PORTS` is a comma-separated list of ports to skip even if they are available. By default, no ports are excluded.
+- `RSPACK_DEV_SERVER_PORT_RETRY` sets the maximum number of retries if the search fails. The default is `3`. Skipping a port that's already in use doesn't count as a retry.
+- `RSPACK_DEV_SERVER_EXCLUDED_PORTS` lists the ports to skip, separated by commas. By default, no ports are excluded.
 
-For example, this command leaves ports `8081` and `8082` available for other services. If `8080` is in use, the dev server checks `8083` next.
-
-```bash
-RSPACK_DEV_SERVER_EXCLUDED_PORTS=8081,8082 rspack dev
-```
+For example, set `RSPACK_DEV_SERVER_EXCLUDED_PORTS=8081,8082` to leave those ports free for other services. If `8080` is in use, the dev server checks `8083` next.
 
 ## devServer.proxy
 
