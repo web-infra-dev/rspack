@@ -316,8 +316,8 @@ impl ExternalModuleInfo {
 }
 
 #[derive(Debug, Clone)]
-struct ConcatenatedImport {
-  connection: Arc<ModuleGraphConnection>,
+struct ConcatenatedImport<'a> {
+  connection: &'a ModuleGraphConnection,
   runtime_condition: RuntimeCondition,
   non_defer_access: NonDeferAccess,
 }
@@ -1934,10 +1934,10 @@ impl ConcatenatedModule {
     module_set: &IdentifierIndexSet,
     runtime: Option<&RuntimeSpec>,
     mg: &ModuleGraph,
-    import: &ConcatenatedImport,
+    import: &ConcatenatedImport<'_>,
     exists_entry: &mut IdentifierMap<MergedConcatenatedImport>,
     list: &mut Vec<ConcatenationEntry>,
-    imports_map: &IdentifierMap<Vec<ConcatenatedImport>>,
+    imports_map: &IdentifierMap<Vec<ConcatenatedImport<'_>>>,
   ) {
     let module = import.connection.module_identifier();
     if let Some(existing) = exists_entry.get(module)
@@ -2047,14 +2047,14 @@ impl ConcatenatedModule {
     }
   }
 
-  fn get_concatenated_imports(
+  fn get_concatenated_imports<'mg>(
     &self,
     module_id: &ModuleIdentifier,
     root_module_id: &ModuleIdentifier,
     runtime: Option<&RuntimeSpec>,
-    mg: &ModuleGraph,
+    mg: &'mg ModuleGraph,
     artifacts: &ConcatenationArtifacts,
-  ) -> Vec<ConcatenatedImport> {
+  ) -> Vec<ConcatenatedImport<'mg>> {
     #[derive(Debug)]
     struct ConcatenatedModuleImportInfo<'a> {
       connection: &'a ModuleGraphConnection,
@@ -2141,7 +2141,8 @@ impl ConcatenatedModule {
       }
     });
 
-    let mut references_map: IdentifierIndexMap<ConcatenatedImport> = IdentifierIndexMap::default();
+    let mut references_map: IdentifierIndexMap<ConcatenatedImport<'_>> =
+      IdentifierIndexMap::default();
     for reference in references {
       let runtime_condition = filter_runtime(runtime, |r| {
         reference.connection.is_target_active(
@@ -2175,7 +2176,7 @@ impl ConcatenatedModule {
         }
         indexmap::map::Entry::Vacant(vac) => {
           vac.insert(ConcatenatedImport {
-            connection: Arc::new(reference.connection.clone()),
+            connection: reference.connection,
             runtime_condition,
             non_defer_access,
           });
