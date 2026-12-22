@@ -151,11 +151,8 @@ class Compiler {
   #moduleExecutionResultsMap: Map<number, ModuleExecutionResult>;
 
   #nonSkippableRegisters: binding.RegisterJsTapKind[];
+  #lastHooksVersion?: number;
   #registers?: binding.RegisterJsTaps;
-  #registerChecks: {
-    get: () => { isUsed(): boolean };
-    registerKind: binding.RegisterJsTapKind;
-  }[] = [];
 
   #ruleSet: RuleSetCompiler;
 
@@ -907,6 +904,8 @@ class Compiler {
       compilation.name = this.name;
     }
 
+    // A new compilation has fresh hooks even if no taps were added.
+    this.#lastHooksVersion = undefined;
     this.#compilation = compilation;
     return compilation;
   }
@@ -963,13 +962,6 @@ class Compiler {
       VirtualModulesPlugin.__internal__take_virtual_files(this);
 
     this.#registers = this.#createHooksRegisters();
-    // The getters are stable, but they can return new hooks on each compilation.
-    this.#registerChecks = Object.values(this.#registers).map(
-      ({ getHook, getHookMap, registerKind }) => ({
-        get: getHook ?? getHookMap,
-        registerKind,
-      }),
-    );
 
     const inputFileSystem =
       this.inputFileSystem &&
@@ -1066,27 +1058,29 @@ class Compiler {
   }
 
   #updateNonSkippableRegisters() {
-    const previous = this.#nonSkippableRegisters;
-    let kinds: binding.RegisterJsTapKind[] | undefined;
-    let index = 0;
+    const version = liteTapable.getHooksVersion();
+    if (version === this.#lastHooksVersion) return;
 
-    // Reuse the matching prefix until the first change in the active kinds.
-    for (const { get, registerKind } of this.#registerChecks) {
-      if (!get().isUsed()) continue;
-      if (!kinds && previous[index] !== registerKind) {
-        kinds = previous.slice(0, index);
+    const kinds: binding.RegisterJsTapKind[] = [];
+    for (const { getHook, getHookMap, registerKind } of Object.values(
+      this.#registers!,
+    )) {
+      const get = getHook ?? getHookMap;
+      const hookOrMap = get();
+      if (hookOrMap.isUsed()) {
+        kinds.push(registerKind);
       }
-      kinds?.push(registerKind);
-      index++;
     }
-
-    if (!kinds && index === previous.length) return;
-    // If only trailing kinds disappeared, the entire new list is a prefix.
-    const next = kinds ?? previous.slice(0, index);
-    this.#getInstance((_error, instance) => {
-      instance!.setNonSkippableRegisters(next);
-      this.#nonSkippableRegisters = next;
-    });
+    if (
+      this.#nonSkippableRegisters.length !== kinds.length ||
+      this.#nonSkippableRegisters.some((kind, index) => kind !== kinds[index])
+    ) {
+      this.#getInstance((_error, instance) => {
+        instance!.setNonSkippableRegisters(kinds);
+        this.#nonSkippableRegisters = kinds;
+      });
+    }
+    this.#lastHooksVersion = version;
   }
 
   #decorateJsTaps(jsTaps: binding.JsTap[]) {
