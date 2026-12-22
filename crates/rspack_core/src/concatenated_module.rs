@@ -962,14 +962,17 @@ impl Module for ConcatenatedModule {
       }
     }
 
-    for (id, info) in module_to_info_map.iter_mut() {
-      if let ModuleInfo::Concatenated(info) = info {
-        compilation
-          .plugin_driver
-          .concatenated_module_hooks
-          .concatenated_info
-          .call(compilation, *id, runtime, info, &mut all_used_names)
-          .await?;
+    let hook = &compilation
+      .plugin_driver
+      .concatenated_module_hooks
+      .concatenated_info;
+    if !hook.is_empty() {
+      for (id, info) in module_to_info_map.iter_mut() {
+        if let ModuleInfo::Concatenated(info) = info {
+          hook
+            .call(compilation, *id, runtime, info, &mut all_used_names)
+            .await?;
+        }
       }
     }
 
