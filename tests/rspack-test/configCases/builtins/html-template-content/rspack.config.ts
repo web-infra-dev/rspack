@@ -11,9 +11,13 @@ export default defineConfig({
         <p><%="C:\\café\\"%></p>
         <p><%="C:\\café\"%></p>
         <p><%='x\'café\'%></p>
+        <p>loop:<% for x in (arr) { %><%= x %><% } %></p>
+        <p>range:<% for x in (range(3)) { %><%= x %><% } %></p>
+        <p>files:<% for x in (htmlRspackPlugin.files.js) { %><%= x %>;<% } %></p>
       </body></html>`,
       templateParameters: {
         env: 'production',
+        arr: 'AB',
       },
     }),
   ],

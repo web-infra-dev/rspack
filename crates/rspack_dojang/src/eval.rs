@@ -56,9 +56,10 @@ impl EvalParser {
     let mut left = self.parse_prefix()?;
     while let Some(op) = self.ops.peek() {
       let Some(bp) = binary_binding_power(op) else {
-        // Dojang allows adjacent operands such as `for a in b`, which the
-        // legacy stack evaluator flattened in source order.
-        if min_bp == 0 && matches!(op, Op::Operand(_)) {
+        // The expression language allows adjacent operands such as `for a in b`,
+        // which the legacy stack evaluator flattened in source order. Grouped
+        // expressions such as `for a in (b)` are adjacent operands too.
+        if min_bp == 0 && matches!(op, Op::Operand(_) | Op::ParenOpen | Op::Not) {
           let right = self.parse_expr(0)?;
           left = self.push(Node::Concat { left, right });
           continue;

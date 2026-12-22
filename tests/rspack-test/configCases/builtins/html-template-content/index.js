@@ -10,4 +10,7 @@ it("html template content", () => {
 	expect(htmlContent).toContain(String.raw`<p>C:\\café\\</p>`);
 	expect(htmlContent).toContain(String.raw`<p>C:\\café\</p>`);
 	expect(htmlContent).toContain(String.raw`<p>x\'café\</p>`);
+	expect(htmlContent).toContain(`<p>loop:AB</p>`);
+	expect(htmlContent).toContain(`<p>range:012</p>`);
+	expect(htmlContent).toMatch(/<p>files:[^<]*\.js;<\/p>/);
 });
