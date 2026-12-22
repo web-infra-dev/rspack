@@ -17,7 +17,7 @@ use rspack_core::{
   AssignRuntimeIdsPass, AsyncModulesArtifact, CacheOptions, ChunkByUkey, ChunkContentHash,
   ChunkGraph, ChunkNamedIdArtifact, ChunkUkey, CodeGenerationJob, CodeGenerationPass, Compilation,
   CompilationAsset, CompilationAssets, Compiler, ConcatenatedModule, CreateChunkAssetsPass,
-  CreateHashPass, CreateModuleAssetsPass, CreateModuleHashesPass, DEFAULT_DELIMITER, LogType,
+  CreateHashPass, CreateModuleAssetsPass, CreateModuleHashesPass, DEFAULT_DELIMITER,
   MangleExportsOption, Mode, ModuleCodeGenerationContext, ModuleIdsArtifact, Optimization,
   OptimizeCodeGenerationPass, OutputOptions, ProcessAssetsPass, RuntimeRequirementsPass,
   SideEffectsOptimizeArtifact, SourceType, UsedExportsOption, build_chunk_graph,
@@ -39,8 +39,8 @@ use rustc_hash::FxHashMap;
 use tokio::runtime::Runtime;
 
 use self::concatenation_cases::{
-  CONCATENATION_BENCHMARK_CASES, ConcatenationBenchmarkCase, ConcatenationStatistic,
-  prepare_concatenation_benchmark_case, prepare_default_concatenation_case,
+  CONCATENATION_BENCHMARK_CASES, ConcatenationBenchmarkCase, prepare_concatenation_benchmark_case,
+  prepare_default_concatenation_case,
 };
 use crate::groups::{
   build_chunk_graph::prepare_large_code_splitting_case, diagnostics::assert_no_compilation_errors,
@@ -991,20 +991,7 @@ fn register_create_concatenate_module_benchmark(
       .await
       .unwrap();
   });
-  let statistics_fingerprint = concatenation_statistics_fingerprint(&compiler.compilation);
-  assert!(
-    statistics_fingerprint > 0,
-    "create_concatenate_module setup should produce module concatenation statistics"
-  );
-  for &statistic in case.expected_statistics {
-    assert!(
-      concatenation_statistic_count(&compiler.compilation, statistic)
-        .is_some_and(|count| count > 0),
-      "{} should exercise {}",
-      case.setup_label,
-      statistic.log_label()
-    );
-  }
+  case.assert_groups(&compiler.compilation);
   compiler
     .compilation
     .build_module_graph_artifact
@@ -1015,7 +1002,7 @@ fn register_create_concatenate_module_benchmark(
     .compilation
     .build_chunk_graph_artifact
     .chunk_by_ukey = initial_chunk_by_ukey.clone();
-  clear_concatenation_statistics_logs(&compiler.compilation);
+  clear_concatenation_logs(&compiler.compilation);
 
   let compiler = RefCell::new(compiler);
   let should_reset = Cell::new(false);
@@ -1042,7 +1029,7 @@ fn register_create_concatenate_module_benchmark(
           .compilation
           .build_chunk_graph_artifact
           .chunk_by_ukey = initial_chunk_by_ukey.clone();
-        clear_concatenation_statistics_logs(&compiler.compilation);
+        clear_concatenation_logs(&compiler.compilation);
       },
       |_| {
         let mut compiler = compiler.borrow_mut();
@@ -1051,7 +1038,7 @@ fn register_create_concatenate_module_benchmark(
             .await
             .unwrap();
         });
-        black_box(concatenation_statistics_fingerprint(&compiler.compilation));
+        black_box(compiler.compilation.get_module_graph().modules_len());
       },
       BatchSize::PerIteration,
     );
@@ -1984,55 +1971,10 @@ async fn prepare_large_split_chunks_case(
   }
 }
 
-fn clear_concatenation_statistics_logs(compilation: &Compilation) {
+fn clear_concatenation_logs(compilation: &Compilation) {
   compilation
     .get_logging()
     .remove("rspack.ModuleConcatenationPlugin");
-}
-
-fn concatenation_statistics_fingerprint(compilation: &Compilation) -> usize {
-  let Some(logs) = compilation
-    .get_logging()
-    .get("rspack.ModuleConcatenationPlugin")
-  else {
-    return 0;
-  };
-
-  logs
-    .iter()
-    .filter_map(|log| match log {
-      LogType::Debug { message } | LogType::Log { message } => Some(message),
-      _ => None,
-    })
-    .filter(|message| {
-      message.contains("successful concat configurations")
-        || message.contains("candidates were considered")
-    })
-    .map(|message| message.bytes().map(usize::from).sum::<usize>())
-    .sum()
-}
-
-fn concatenation_statistic_count(
-  compilation: &Compilation,
-  statistic: ConcatenationStatistic,
-) -> Option<usize> {
-  let logs = compilation
-    .get_logging()
-    .get("rspack.ModuleConcatenationPlugin")?;
-
-  logs.iter().find_map(|log| {
-    let message = match log {
-      LogType::Debug { message } | LogType::Log { message } => message,
-      _ => return None,
-    };
-    let (_, statistics) = message.split_once("candidates were considered for adding (")?;
-    let statistics = statistics.strip_suffix(')')?;
-    statistics.split(", ").find_map(|item| {
-      item
-        .strip_suffix(statistic.log_label())
-        .and_then(|count| count.trim().parse().ok())
-    })
-  })
 }
 
 fn count_assigned_export_used_names(compilation: &Compilation) -> usize {
