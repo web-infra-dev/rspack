@@ -14,7 +14,6 @@ bitflags               = { workspace = true }
 cow-utils              = { workspace = true }
 either                 = { workspace = true }
 fast-glob              = { workspace = true }
-fixedbitset            = { workspace = true }
 form_urlencoded        = { workspace = true }
 indexmap               = { workspace = true }
 itertools              = { workspace = true }

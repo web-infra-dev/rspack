@@ -1849,6 +1849,7 @@ CompilerOptions {
     experiments: Experiments {
         css: false,
         defer_import: false,
+        topological_module_concatenation: false,
         source_import: false,
         pure_functions: false,
         runtime_mode: Webpack,

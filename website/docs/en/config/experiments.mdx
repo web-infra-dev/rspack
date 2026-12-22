@@ -167,25 +167,6 @@ import defer * as __rspack_external_jquery from 'jquery';
 
 :::
 
-## experiments.graphModuleConcatenation
-
-- **Type:** `boolean`
-- **Default:** `false`
-
-Use graph-based module concatenation when [optimization.concatenateModules](/config/optimization#optimizationconcatenatemodules) is enabled.
-
-Two async pages might both import `a.js` followed by `b.js`. If the modules share the same chunk and always execute together in the same order, Rspack can emit one factory with separate public IDs for both modules. Each import still receives its own exports.
-
-The experiment currently groups JavaScript modules within a single runtime. JSON and asset modules remain separate. Additional namespace objects and cache entries can increase bundle size. Compare the production output before enabling it for an application.
-
-```js filename="rspack.config.mjs"
-export default {
-  experiments: {
-    graphModuleConcatenation: true,
-  },
-};
-```
-
 ## experiments.sourceImport
 
 <ApiMeta stability={Stability.Experimental} addedVersion="2.0.8" />
@@ -390,7 +371,7 @@ const getDefault = compatGetDefaultExport(value);
 
 Use a topological traversal to form concatenation groups when [optimization.concatenateModules](/config/optimization#optimizationconcatenatemodules) is enabled. If two modules import a shared dependency, Rspack waits until both importers have been assigned to a group. The dependency can join them only if they belong to the same group. Rspack makes this decision for a cycle as a whole.
 
-The modules must belong to the same layer and the same set of chunks. Multiple runtimes can share a group if each import within the group is active in all of them. For example, if two entries share a chunk and both use the same price calculation, Rspack can concatenate the calculation with its tax helper. A discount helper used only by one entry stays separate. It can skip some opportunities available to the default algorithm. It cannot be enabled together with `experiments.graphModuleConcatenation`.
+The modules must belong to the same layer and the same set of chunks. Multiple runtimes can share a group if each import within the group is active in all of them. For example, if two entries share a chunk and both use the same price calculation, Rspack can concatenate the calculation with its tax helper. A discount helper used only by one entry stays separate. It can skip some opportunities available to the default algorithm.
 
 ```js filename="rspack.config.mjs"
 export default {

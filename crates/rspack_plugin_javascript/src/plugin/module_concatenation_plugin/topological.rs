@@ -12,17 +12,13 @@ struct Node {
 
 pub(super) fn plan(
   compilation: &Compilation,
-  eligible: EligibleModules,
+  roots: Vec<ModuleIdentifier>,
+  inners: &IdentifierSet,
+  ignorable_dynamic_star_export_dependencies: &HashSet<DependencyId>,
 ) -> Vec<ConcatConfiguration> {
   let mg = compilation.get_module_graph();
   let artifact = &compilation.build_chunk_graph_artifact;
   let cg = &artifact.chunk_graph;
-  let EligibleModules {
-    roots,
-    inners,
-    ignorable_dynamic_star_export_dependencies,
-    ..
-  } = eligible;
 
   // Leave dynamic exports and runtime-specific activity to separate factories.
   // Asset and JSON modules may be leaves, but never roots of a JS group.

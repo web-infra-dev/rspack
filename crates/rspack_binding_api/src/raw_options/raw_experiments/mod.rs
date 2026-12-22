@@ -13,7 +13,6 @@ pub struct RawExperiments {
   #[napi(ts_type = "false | Array<RegExp>")]
   pub use_input_file_system: Option<WithFalse<Vec<RspackRegex>>>,
   pub css: Option<bool>,
-  pub graph_module_concatenation: Option<bool>,
   pub topological_module_concatenation: Option<bool>,
   pub defer_import: bool,
   pub source_import: bool,
@@ -32,7 +31,6 @@ impl From<RawExperiments> for Experiments {
 
     Self {
       css: value.css.unwrap_or(false),
-      graph_module_concatenation: value.graph_module_concatenation.unwrap_or_default(),
       topological_module_concatenation: value.topological_module_concatenation.unwrap_or_default(),
       defer_import: value.defer_import,
       source_import: value.source_import,

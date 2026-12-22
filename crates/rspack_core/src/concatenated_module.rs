@@ -517,22 +517,12 @@ pub struct ImportSpec {
   pub ns_import: Option<Atom>,
 }
 
-/// A public module ID sharing the primary module's factory. Exposing a
-/// namespace must not eagerly evaluate an otherwise nested dependency.
-#[derive(Debug, Clone, Copy, Hash)]
-pub struct GraphEntry {
-  pub module: ModuleIdentifier,
-  pub is_evaluation_root: bool,
-}
-
 #[derive(Debug)]
 pub struct ConcatenatedModule {
   id: ModuleIdentifier,
   /// Used to implementing [Module] trait for [ConcatenatedModule]
   root_module_ctxt: RootModuleContext,
   modules: Vec<ConcatenatedInnerModule>,
-  /// Other externally addressable entries, in evaluation order before the root.
-  pub graph_entries: Vec<GraphEntry>,
   runtime: Option<RuntimeSpec>,
 
   cached_source_sizes: SourceSizeCache,
@@ -553,7 +543,6 @@ impl ConcatenatedModule {
       root_module_ctxt,
       modules,
       runtime,
-      graph_entries: Vec::new(),
       cached_source_sizes: SourceSizeCache::default(),
       build_result: ModuleBuildResultState::new(build_result),
     }
@@ -614,21 +603,6 @@ impl ConcatenatedModule {
       runtime,
       build_result,
     )
-  }
-
-  pub fn with_graph_entries(mut self, entries: Vec<GraphEntry>) -> Self {
-    if !entries.is_empty() {
-      let mut hash = RspackHasher::new(&HashFunction::Xxhash64);
-      for entry in &entries {
-        entry.module.hash(&mut hash);
-        entry.is_evaluation_root.hash(&mut hash);
-      }
-      self.id = format!("{}|graph|{:x}", self.id, hash.finish())
-        .as_str()
-        .into();
-      self.graph_entries = entries;
-    }
-    self
   }
 
   fn create_identifier(
@@ -1390,12 +1364,6 @@ impl Module for ConcatenatedModule {
 
     let mut namespace_object_sources: IdentifierMap<String> = IdentifierMap::default();
 
-    for entry in &self.graph_entries {
-      let id = &entry.module;
-      if needed_namespace_objects.insert(*id) {
-        needed_namespace_objects_queue.push_back(*id);
-      }
-    }
     while let Some(module_info_id) = needed_namespace_objects_queue.pop_front() {
       let module_info = binding_resolver
         .module_to_info_map
@@ -1540,23 +1508,6 @@ impl Module for ConcatenatedModule {
           )));
         }
       }
-    }
-
-    // Publish live bindings before evaluation so a re-entrant import sees the same namespace.
-    for entry in &self.graph_entries {
-      let id = &entry.module;
-      let info = binding_resolver.module_to_info_map[id].as_concatenated();
-      let name = info
-        .namespace_object_name
-        .as_ref()
-        .expect("graph entry needs a namespace");
-      let key = ChunkGraph::get_module_id(&compilation.module_ids_artifact, *id)
-        .expect("graph entry needs an id")
-        .to_json();
-      let cache = runtime_template.render_runtime_globals(&RuntimeGlobals::MODULE_CACHE);
-      result.add(RawStringSource::from(format!(
-        "{cache}[{key}] = {{ exports: {name} }};\n"
-      )));
     }
 
     // Evaluate modules in order
@@ -1805,9 +1756,6 @@ impl Module for ConcatenatedModule {
         hash.hash(&mut hasher);
       }
     }
-    for entry in &self.graph_entries {
-      ChunkGraph::get_module_id(&compilation.module_ids_artifact, entry.module).hash(&mut hasher);
-    }
     module_update_hash(self, &mut hasher, compilation, generation_runtime);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
@@ -1941,6 +1889,14 @@ impl ConcatenatedModule {
 
         let mut list = vec![];
         let mut exists_entries = IdentifierMap::default();
+        exists_entries.insert(
+          root_module,
+          MergedConcatenatedImport {
+            runtime_condition: RuntimeCondition::Boolean(true),
+            non_defer_access: NonDeferAccess(true),
+          },
+        );
+
         let imports_map = module_set
           .par_iter()
           .map(|module| {
@@ -1950,40 +1906,23 @@ impl ConcatenatedModule {
           })
           .collect::<IdentifierMap<_>>();
 
-        for entry in self
-          .graph_entries
-          .iter()
-          .filter(|e| e.is_evaluation_root)
-          .map(|e| e.module)
-          .chain(std::iter::once(root_module))
-        {
-          if exists_entries.contains_key(&entry) {
-            continue;
-          }
-          exists_entries.insert(
-            entry,
-            MergedConcatenatedImport {
-              runtime_condition: RuntimeCondition::Boolean(true),
-              non_defer_access: NonDeferAccess(true),
-            },
+        let imports = imports_map.get(&root_module).expect("should have imports");
+        for i in imports {
+          self.enter_module(
+            &module_set,
+            runtime,
+            mg,
+            i,
+            &mut exists_entries,
+            &mut list,
+            &imports_map,
           );
-
-          let imports = imports_map.get(&entry).expect("should have imports");
-          for i in imports {
-            self.enter_module(
-              &module_set,
-              runtime,
-              mg,
-              i,
-              &mut exists_entries,
-              &mut list,
-              &imports_map,
-            );
-          }
-          list.push(ConcatenationEntry::Concatenated(
-            ConcatenationEntryConcatenated { module: entry },
-          ));
         }
+        list.push(ConcatenationEntry::Concatenated(
+          ConcatenationEntryConcatenated {
+            module: root_module,
+          },
+        ));
         list
       },
     )

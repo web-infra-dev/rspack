@@ -301,19 +301,6 @@ pub async fn render_module(
     let mut sources = ConcatSource::default();
     let module_id = ChunkGraph::get_module_id(&compilation.module_ids_artifact, module_identifier)
       .expect("should have module_id in render_module");
-    if let Some(group) =
-      module.downcast_ref::<rspack_core::concatenated_module::ConcatenatedModule>()
-    {
-      for entry in &group.graph_entries {
-        let alias = ChunkGraph::get_module_id(&compilation.module_ids_artifact, entry.module)
-          .expect("graph entry needs an id");
-        sources.add(RawStringSource::from(format!(
-          "{}:{},",
-          alias.to_json(),
-          module_id.to_json()
-        )));
-      }
-    }
     sources.add(RawStringSource::from(module_id.to_json()));
 
     let mut post_module_container = {
