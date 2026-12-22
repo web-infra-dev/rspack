@@ -824,7 +824,7 @@ impl Module for ConcatenatedModule {
       }
 
       // populate blocks
-      for block in module.get_block_refs() {
+      for block in module.get_blocks() {
         build_result.dependencies_block.add_block(block.clone());
       }
       // populate diagnostic

@@ -18,11 +18,11 @@ use smallvec::{SmallVec, smallvec};
 
 use super::incremental::ChunkCreateData;
 use crate::{
-  AsyncDependenciesBlockIdentifier, AsyncDependenciesBlockIdentifierMap,
-  AsyncDependenciesBlockIdentifierSet, ChunkGraph, ChunkGroup, ChunkGroupKind, ChunkGroupOptions,
-  ChunkGroupUkey, ChunkLoading, ChunkUkey, Compilation, ConnectionState, DependenciesBlock,
-  DependencyId, DependencyLocation, DependencyType, EntryDependency, EntryRuntime,
-  ExportsInfoArtifact, GroupOptions, Logger, ModuleDependency, ModuleGraph,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, AsyncDependenciesBlockIdMap,
+  AsyncDependenciesBlockIdSet, AsyncDependenciesBlockIds, ChunkGraph, ChunkGroup, ChunkGroupKind,
+  ChunkGroupOptions, ChunkGroupUkey, ChunkLoading, ChunkUkey, Compilation, ConnectionState,
+  DependenciesBlock, DependencyId, DependencyLocation, DependencyType, EntryDependency,
+  EntryRuntime, ExportsInfoArtifact, GroupOptions, Logger, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleIdentifier, RuntimeSpec, SideEffectsStateArtifact,
   SyntheticDependencyLocation, assign_depths,
   dependencies_block::AsyncDependenciesToInitialChunkError,
@@ -170,11 +170,10 @@ fn prepare_module_connection_map(
       continue;
     };
 
-    let block = module_graph
-      .get_parent_block(dependency_id)
-      .map_or(DependenciesBlockIdentifier::Module(module), |block| {
-        DependenciesBlockIdentifier::AsyncDependenciesBlock(*block)
-      });
+    let block = module_graph.get_parent_block(dependency_id).map_or(
+      DependenciesBlockIdentifier::Module(module),
+      DependenciesBlockIdentifier::AsyncDependenciesBlock,
+    );
     let connection = PreparedBlockConnectionBuilder {
       block,
       module: *connection.module_identifier(),
@@ -239,7 +238,7 @@ pub struct ChunkGroupInfo {
   // A derived attribute, therefore utilizing interior mutability to manage updates
   resulting_available_modules: Option<Arc<FixedBitSet>>,
 
-  pub outgoing_blocks: AsyncDependenciesBlockIdentifierSet,
+  pub outgoing_blocks: AsyncDependenciesBlockIdSet,
 }
 
 impl ChunkGroupInfo {
@@ -431,7 +430,7 @@ pub(crate) struct CodeSplitter {
 
   // outgoing blocks for a chunk group
   // 2 direction map
-  pub(crate) block_owner: AsyncDependenciesBlockIdentifierMap<HashSet<CgiUkey>>,
+  pub(crate) block_owner: AsyncDependenciesBlockIdMap<HashSet<CgiUkey>>,
 
   pub(crate) named_chunk_groups: HashMap<String, CgiUkey>,
   pub(crate) named_async_entrypoints: HashMap<String, CgiUkey>,
@@ -455,20 +454,61 @@ pub(crate) struct CodeSplitter {
   pub(crate) stat_cache_miss_by_available_modules: u32,
 
   // represents the edge of how chunk is created
-  pub(crate) edges: AsyncDependenciesBlockIdentifierMap<ModuleIdentifier>,
+  pub(crate) edges: AsyncDependenciesBlockIdMap<ModuleIdentifier>,
 
   // created from edges
-  pub(crate) chunk_caches: AsyncDependenciesBlockIdentifierMap<ChunkCreateData>,
+  pub(crate) chunk_caches: AsyncDependenciesBlockIdMap<ChunkCreateData>,
 
   prepared_connection_map: IdentifierMap<PreparedBlockConnectionMap>,
 
-  prepared_blocks_map: DependenciesBlockIdentifierMap<Vec<AsyncDependenciesBlockIdentifier>>,
+  // Only parents with at least one child are present.
+  prepared_blocks_map: DependenciesBlockIdentifierMap<Vec<AsyncDependenciesBlockId>>,
 
-  prepared_block_group_options: AsyncDependenciesBlockIdentifierMap<GroupOptions>,
+  prepared_block_metadata: AsyncDependenciesBlockIdMap<BlockMetadata>,
 
   // Conditions on async and eager dynamic imports can change with exports
   // usage even when their owning module is not part of the mutation set.
   conditional_modules: IdentifierSet,
+}
+
+/// Chunk group options and origins can change even when the block ID stays the same.
+#[derive(Debug)]
+struct BlockMetadata {
+  options: Option<GroupOptions>,
+  loc: Option<DependencyLocation>,
+  request: Option<String>,
+}
+
+impl BlockMetadata {
+  fn matches(&self, block: &AsyncDependenciesBlock) -> bool {
+    self.options.as_ref() == block.get_group_options()
+      && self.loc.as_ref() == block.loc()
+      && &self.request == block.request()
+  }
+}
+
+/// Merged groups need a stable traversal root for CSS ordering. Use the slot only to break ties.
+fn order_index_root<'a>(
+  blocks: &DependenciesBlockIdentifierSet,
+  graph: &'a ModuleGraph,
+) -> Option<&'a AsyncDependenciesBlock> {
+  let resources = |block: &'a AsyncDependenciesBlock| {
+    block
+      .get_dependencies()
+      .iter()
+      .filter_map(|dep| dep.resource_identifier())
+  };
+  blocks
+    .iter()
+    .filter_map(|id| graph.block_by_id(&id.as_async()?))
+    .min_by(|a, b| {
+      a.parent()
+        .cmp(b.parent())
+        .then_with(|| resources(a).cmp(resources(b)))
+        .then_with(|| a.loc().cmp(&b.loc()))
+        .then_with(|| a.request().cmp(b.request()))
+        .then_with(|| a.identifier().index().cmp(&b.identifier().index()))
+    })
 }
 
 fn add_chunk_in_group(
@@ -569,8 +609,8 @@ impl CodeSplitter {
     compilation: &Compilation,
   ) -> Option<ModuleReuseInfo> {
     let module_block = DependenciesBlockIdentifier::Module(module);
-    let current_blocks = compilation
-      .get_module_graph()
+    let module_graph = compilation.get_module_graph();
+    let current_blocks = module_graph
       .module_by_identifier(&module)
       .expect("should have module")
       .get_blocks();
@@ -579,27 +619,22 @@ impl CodeSplitter {
       .get(&module_block)
       .map_or_default(Vec::as_slice);
 
-    if current_blocks != cached_blocks {
+    if current_blocks.len() != cached_blocks.len() {
       return None;
     }
 
-    let module_graph = compilation.get_module_graph();
-    for block_id in current_blocks {
-      let block = module_graph.block_by_id_expect(block_id);
-      // Nested async blocks need recursive validation, including children removed
-      // since the previous compilation. Keep the reuse path conservative.
+    for (block, block_id) in current_blocks.iter().zip(cached_blocks) {
+      if block.identifier() != *block_id {
+        return None;
+      }
+      // We only validate top-level blocks, so check for children in both builds.
       if !block.get_blocks().is_empty()
-        || self
-          .prepared_blocks_map
-          .get(&DependenciesBlockIdentifier::AsyncDependenciesBlock(
-            *block_id,
-          ))
-          .is_some_and(|blocks| !blocks.is_empty())
+        || self.prepared_blocks_map.contains_key(&(*block_id).into())
       {
         return None;
       }
 
-      if block.get_group_options() != self.prepared_block_group_options.get(block_id) {
+      if !self.prepared_block_metadata.get(block_id)?.matches(block) {
         return None;
       }
     }
@@ -629,7 +664,7 @@ impl CodeSplitter {
     // module connection prove that its placement is derived from a stable
     // parent topology. Entry-only and isolated modules stay conservative since
     // their placement is not represented by the cached connection map.
-    let mut found_cached_root = current_blocks.is_empty()
+    let mut found_cached_root = cached_blocks.is_empty()
       && current_connections_by_block.is_empty()
       && module_graph
         .get_incoming_connections(&module)
@@ -646,7 +681,7 @@ impl CodeSplitter {
       }
 
       for block in std::iter::once(module_block).chain(
-        current_blocks
+        cached_blocks
           .iter()
           .copied()
           .map(DependenciesBlockIdentifier::AsyncDependenciesBlock),
@@ -1359,22 +1394,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       let module_graph = compilation.get_module_graph();
 
       let roots = if let Some(blocks) = self.incoming_blocks_by_cgi.get(&cgi.ukey) {
-        let mut blocks = blocks.iter().copied().collect::<Vec<_>>();
-        blocks.sort_unstable();
-
-        // if one chunk group has multiple blocks, the modules order indices are very likely incorrect
-        // in every block. For example:
-        // one chunk import 'a' first then import 'b', while in other chunk import 'b' first then import 'a'.
-        // User use webpackChunkName to merge these 2 chunks, the `a` and `b` will be in the same chunk, their
-        // orders cannot be determined.
-        // Only use the first block to calculate the order indices.
-        let Some(DependenciesBlockIdentifier::AsyncDependenciesBlock(block)) =
-          blocks.first().copied()
-        else {
-          continue;
-        };
-
-        let Some(block) = module_graph.block_by_id(&block) else {
+        let Some(block) = order_index_root(blocks, module_graph) else {
           continue;
         };
         let root_modules = block
@@ -1947,7 +1967,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
 
   pub(crate) fn make_chunk_group(
     &mut self,
-    block_id: AsyncDependenciesBlockIdentifier,
+    block_id: AsyncDependenciesBlockId,
     module_id: ModuleIdentifier,
     item_chunk_group_info_ukey: CgiUkey,
     item_chunk_ukey: ChunkUkey,
@@ -2053,7 +2073,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       let chunk_name = block.get_group_options().and_then(|o| o.name());
       let entry_options = block.get_group_options().and_then(|o| o.entry_options());
       let request = block.request().clone();
-      let loc = block.loc();
+      let loc = block.loc().cloned();
 
       let cgi = if let Some(entry_options) = entry_options {
         let cgi = if let Some(cgi) =
@@ -2162,7 +2182,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
           .block_by_id(&block_id)
           .expect("should have block");
         let request = block.request().clone();
-        let loc = block.loc();
+        let loc = block.loc().cloned();
 
         if compilation
           .build_chunk_graph_artifact
@@ -2192,7 +2212,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         let mut chunk_group = add_chunk_in_group(
           block.get_group_options(),
           module_id,
-          block.loc(),
+          block.loc().cloned(),
           block.request().clone(),
         );
         let chunk_group_ukey = chunk_group.ukey;
@@ -2307,7 +2327,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     }
 
     extract_block_modules(
-      module.get_root_block(compilation.get_module_graph()),
+      module.get_root_block(),
       runtime,
       compilation,
       &self.prepared_blocks_map,
@@ -2892,11 +2912,10 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       })
       .filter_map(|entry| entry)
       .collect::<IdentifierMap<_>>();
-    // Only incremental chunk graph reuse revalidates conditional imports.
-    if compilation
+    let track_reuse = compilation
       .incremental
-      .passes_enabled(IncrementalPasses::BUILD_CHUNK_GRAPH)
-    {
+      .passes_enabled(IncrementalPasses::BUILD_CHUNK_GRAPH);
+    if track_reuse {
       self.conditional_modules = self
         .prepared_connection_map
         .iter()
@@ -2909,40 +2928,38 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         .collect();
     }
 
-    let mut prepared_blocks_map = DependenciesBlockIdentifierMap::<
-      Vec<AsyncDependenciesBlockIdentifier>,
-    >::with_capacity_and_hasher(
-      all_modules.len(), Default::default()
+    let mut prepared_blocks_map = DependenciesBlockIdentifierMap::with_capacity_and_hasher(
+      all_modules.len(),
+      Default::default(),
     );
-    let mut prepared_block_group_options =
-      AsyncDependenciesBlockIdentifierMap::<GroupOptions>::default();
-
-    for module in all_modules {
-      let blocks = compilation
-        .get_module_graph()
-        .module_by_identifier(module)
-        .expect("should have module")
-        .get_blocks();
-
-      if !blocks.is_empty() {
-        prepared_blocks_map.insert((*module).into(), blocks.to_vec());
+    let mut record_blocks = |parent, ids: AsyncDependenciesBlockIds<'_>| {
+      if ids.len() > 0 {
+        prepared_blocks_map.insert(parent, ids.copied().collect());
       }
+    };
+    let mut prepared_block_metadata = AsyncDependenciesBlockIdMap::default();
+
+    for &id in all_modules {
+      let module = mg.module_by_identifier(&id).expect("should have module");
+      record_blocks(id.into(), module.get_block_ids());
     }
 
-    for (block_id, block) in mg.blocks() {
-      let blocks = block.get_blocks();
-
-      if !blocks.is_empty() {
-        prepared_blocks_map.insert((*block_id).into(), blocks.to_vec());
-      }
-
-      if let Some(group_options) = block.get_group_options() {
-        prepared_block_group_options.insert(*block_id, group_options.clone());
+    for (&block_id, block) in mg.blocks() {
+      record_blocks(block_id.into(), block.get_block_ids());
+      if track_reuse {
+        prepared_block_metadata.insert(
+          block_id,
+          BlockMetadata {
+            options: block.get_group_options().cloned(),
+            loc: block.loc().cloned(),
+            request: block.request().clone(),
+          },
+        );
       }
     }
 
     self.prepared_blocks_map = prepared_blocks_map;
-    self.prepared_block_group_options = prepared_block_group_options;
+    self.prepared_block_metadata = prepared_block_metadata;
 
     Ok(())
   }
@@ -2990,29 +3007,26 @@ pub(crate) struct ProcessBlock {
 #[derive(Debug)]
 pub(crate) struct ProcessEntryBlock {
   module: ModuleIdentifier,
-  block: AsyncDependenciesBlockIdentifier,
+  block: AsyncDependenciesBlockId,
   chunk_group_info: CgiUkey,
   chunk: ChunkUkey,
 }
 
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub(crate) enum DependenciesBlockIdentifier {
   Module(ModuleIdentifier),
-  AsyncDependenciesBlock(AsyncDependenciesBlockIdentifier),
+  AsyncDependenciesBlock(AsyncDependenciesBlockId),
 }
 
 impl DependenciesBlockIdentifier {
-  pub fn get_root_block<'a>(&'a self, module_graph: &'a ModuleGraph) -> ModuleIdentifier {
+  pub fn get_root_block(&self) -> ModuleIdentifier {
     match self {
-      DependenciesBlockIdentifier::Module(m) => *m,
-      DependenciesBlockIdentifier::AsyncDependenciesBlock(id) => *module_graph
-        .block_by_id(id)
-        .expect("should have block")
-        .parent(),
+      Self::Module(m) => *m,
+      Self::AsyncDependenciesBlock(id) => *id.module(),
     }
   }
 
-  pub fn as_async(self) -> Option<AsyncDependenciesBlockIdentifier> {
+  pub fn as_async(self) -> Option<AsyncDependenciesBlockId> {
     if let DependenciesBlockIdentifier::AsyncDependenciesBlock(id) = self {
       Some(id)
     } else {
@@ -3027,8 +3041,8 @@ impl From<ModuleIdentifier> for DependenciesBlockIdentifier {
   }
 }
 
-impl From<AsyncDependenciesBlockIdentifier> for DependenciesBlockIdentifier {
-  fn from(value: AsyncDependenciesBlockIdentifier) -> Self {
+impl From<AsyncDependenciesBlockId> for DependenciesBlockIdentifier {
+  fn from(value: AsyncDependenciesBlockId) -> Self {
     Self::AsyncDependenciesBlock(value)
   }
 }
@@ -3043,7 +3057,7 @@ fn extract_block_modules(
   module: ModuleIdentifier,
   runtime: Option<Arc<RuntimeSpec>>,
   compilation: &Compilation,
-  prepared_blocks_map: &DependenciesBlockIdentifierMap<Vec<AsyncDependenciesBlockIdentifier>>,
+  prepared_blocks_map: &DependenciesBlockIdentifierMap<Vec<AsyncDependenciesBlockId>>,
   prepared_connection_map: &IdentifierMap<PreparedBlockConnectionMap>,
   map: &mut BlockConnectionMap,
 ) {
@@ -3079,11 +3093,9 @@ fn extract_block_modules(
   // dependencies inside those are attributed to the nested block rather than to
   // the root or its direct child. Only take the direct path when the single
   // block has no nested children; the map-based path below walks them.
-  let has_nested_async_blocks = blocks.first().is_some_and(|async_block| {
-    prepared_blocks_map
-      .get(&DependenciesBlockIdentifier::from(*async_block))
-      .is_some_and(|nested| !nested.is_empty())
-  });
+  let has_nested_async_blocks = blocks
+    .first()
+    .is_some_and(|async_block| prepared_blocks_map.contains_key(&(*async_block).into()));
 
   // Most roots have no async block or a single async block. Construct their results
   // directly, without a temporary hash map or repeatedly growing the output vectors.

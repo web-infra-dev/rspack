@@ -432,9 +432,7 @@ fn emit_manifest_assets(
           let expose_file_key = strip_ext(import);
           let expose_layer = options.layer.clone();
           let expose_identity = ExposeIdentity::new(expose_key, expose_layer.as_deref());
-          let expose_block = blocks
-            .get(index)
-            .and_then(|block_id| module_graph.block_by_id(block_id));
+          let expose_block = blocks.get(index);
           for (import_index, import) in options.import.iter().enumerate() {
             if import.is_empty() {
               continue;
@@ -482,12 +480,12 @@ fn emit_manifest_assets(
           });
           expose.import = expose_file_key;
 
-          if let Some(block_id) = blocks.get(index)
+          if let Some(block) = expose_block
             && let Some(chunk_group) = compilation
               .build_chunk_graph_artifact
               .chunk_graph
               .get_block_chunk_group(
-                block_id,
+                &block.identifier(),
                 &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
               )
           {

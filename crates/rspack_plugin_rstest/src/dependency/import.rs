@@ -1,6 +1,6 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  AsContextDependency, AsyncDependenciesBlockIdentifier, ChunkGraph, Compilation, Dependency,
+  AsContextDependency, AsyncDependenciesBlockId, ChunkGraph, Compilation, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyId, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact, ExportsType,
   ExternalModule, FakeNamespaceObjectMode, ImportAttributes, ImportPhase, ModuleCodeTemplate,
@@ -137,7 +137,7 @@ impl DependencyTemplate for ImportDependencyTemplate {
       module_namespace_promise_rstest(
         code_generatable_context,
         inner.id(),
-        block,
+        block.as_ref(),
         inner.request(),
         inner.dependency_type().as_str(),
         mode,
@@ -186,7 +186,7 @@ enum RstestImportMode {
 fn module_namespace_promise_rstest(
   code_generatable_context: &mut TemplateContext,
   dep_id: &DependencyId,
-  block: Option<&AsyncDependenciesBlockIdentifier>,
+  block: Option<&AsyncDependenciesBlockId>,
   request: &str,
   message: &str,
   mode: RstestImportMode,
