@@ -291,33 +291,28 @@ impl Parser {
     let bytes = template.as_bytes();
     let starting_quote = char::from(bytes[start]);
     assert!(starting_quote == '"' || starting_quote == '\'');
-    let string_literal_end;
-
-    // Read until closing " is found.
-    let mut find_end_quote_start = start + 1;
-    loop {
-      match template[find_end_quote_start..].find(starting_quote) {
-        Some(end_quote_pos) => {
-          let quote_pos = find_end_quote_start + end_quote_pos;
-          let preceding_backslashes = bytes[..quote_pos]
-            .iter()
-            .rev()
-            .take_while(|&&byte| byte == b'\\')
-            .count();
-          if preceding_backslashes % 2 == 0 {
-            string_literal_end = quote_pos;
-            break;
-          } else {
-            find_end_quote_start = quote_pos + 1;
-          }
-        }
-        _ => {
-          return Err(format!(
-            "template '{template}' does not have terminated {starting_quote} for string."
-          ));
-        }
+    let mut string_literal_end = None;
+    for (offset, _) in template[start + 1..].match_indices(starting_quote) {
+      let quote_pos = start + 1 + offset;
+      // In Dojang, any backslash escapes an interior quote, even in "x\\"y".
+      if bytes[quote_pos - 1] != b'\\' {
+        string_literal_end = Some(quote_pos);
+        break;
       }
+
+      // Allow trailing pairs of backslashes only if no later quote is found.
+      let backslashes = bytes[..quote_pos]
+        .iter()
+        .rev()
+        .take_while(|&&byte| byte == b'\\')
+        .count();
+      string_literal_end = backslashes.is_multiple_of(2).then_some(quote_pos);
     }
+    let Some(string_literal_end) = string_literal_end else {
+      return Err(format!(
+        "template '{template}' does not have terminated {starting_quote} for string."
+      ));
+    };
 
     parse_tree
       .last_mut()

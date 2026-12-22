@@ -4,8 +4,12 @@ import { rspack } from '@rspack/core';
 export default defineConfig({
   plugins: [
     new rspack.HtmlRspackPlugin({
-      templateContent:
-        '<!DOCTYPE html><html><body><div><%= env %></div></body></html>',
+      templateContent: String.raw`<!DOCTYPE html><html><body>
+        <div><%= env %></div>
+        <p><%= "x\\"y" %></p>
+        <p><%= 'x\\'y' %></p>
+        <p><%="C:\\café\\"%></p>
+      </body></html>`,
       templateParameters: {
         env: 'production',
       },

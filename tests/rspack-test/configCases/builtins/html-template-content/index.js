@@ -5,4 +5,7 @@ it("html template content", () => {
 	const htmlPath = path.join(__dirname, "./index.html");
 	const htmlContent = fs.readFileSync(htmlPath, "utf-8");
 	expect(htmlContent.includes("<div>production</div>")).toBe(true);
+	expect(htmlContent).toContain(String.raw`<p>x\\"y</p>`);
+	expect(htmlContent).toContain(String.raw`<p>x\\'y</p>`);
+	expect(htmlContent).toContain(String.raw`<p>C:\\café\\</p>`);
 });
