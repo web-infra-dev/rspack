@@ -496,3 +496,80 @@ async fn poll_fresh_missing_directory_notifies_once_without_repeating() {
   watcher.close().await.expect("close poll watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
+
+#[tokio::test]
+async fn poll_min_heap_schedules_many_directories_and_cancels_unwatched() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+
+  let mut dirs = Vec::new();
+  let mut files = Vec::new();
+  for i in 0..32 {
+    let dir = root.join(format!("dir_{i:02}"));
+    fs::create_dir(&dir).expect("create dir");
+    let file = dir.join("entry.js");
+    write_with_past_mtime(&file, "v0", 5);
+    dirs.push(dir);
+    files.push(file);
+  }
+
+  let (watcher, events, mut rx) = new_poll_watcher(false);
+  let all_dir_interned: Vec<InternedPath> = dirs.iter().map(InternedPath::from).collect();
+  watcher
+    .watch(
+      (empty_paths(), empty_paths()),
+      (all_dir_interned.clone().into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(120)).await;
+  let (unwatched_dirs, kept_dirs) = all_dir_interned.split_at(16);
+  watcher
+    .watch(
+      (empty_paths(), empty_paths()),
+      (empty_paths(), unwatched_dirs.iter().cloned()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(100)).await;
+  events.clear();
+
+  fs::write(&files[0], "unwatched-v1").expect("write unwatched file");
+  fs::write(&files[16], "kept-16-v1").expect("write kept 16");
+  fs::write(&files[24], "kept-24-v1").expect("write kept 24");
+  fs::write(&files[31], "kept-31-v1").expect("write kept 31");
+
+  wait_until(&mut rx, || {
+    events.has_changed(&dirs[16]) && events.has_changed(&dirs[24]) && events.has_changed(&dirs[31])
+  })
+  .await;
+  assert!(
+    !events.has_changed(&dirs[0]) && !events.has_raw_changed(&files[0]),
+    "unwatched directory must not receive poll ticks after cancel"
+  );
+
+  watcher
+    .watch(
+      (empty_paths(), empty_paths()),
+      (empty_paths(), kept_dirs.iter().cloned()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
