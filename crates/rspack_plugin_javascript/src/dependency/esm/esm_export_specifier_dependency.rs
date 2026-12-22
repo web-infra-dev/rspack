@@ -85,10 +85,13 @@ impl Dependency for ESMExportSpecifierDependency {
         exports: self.enum_value.as_ref().map(|enum_value| {
           enum_value
             .iter()
-            .map(|(enum_name, enum_member)| {
+            .map(|(enum_name, enum_member)| (enum_name.clone(), enum_member.clone()))
+            // reverse mappings (`Enum[0]`) are not inlinable, they read the enum object
+            .chain(enum_value.reverse_mapping_names().map(|name| (name, None)))
+            .map(|(name, inlinable)| {
               ExportNameOrSpec::ExportSpec(ExportSpec {
-                name: enum_name.clone(),
-                inlinable: enum_member.clone(),
+                name,
+                inlinable,
                 can_mangle: Some(false),
                 ..Default::default()
               })
@@ -191,7 +194,20 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
           *runtime,
         )
       });
-      if all_enum_member_inlined {
+      let exports_info = compilation
+        .exports_info_artifact
+        .get_exports_info_data(&module.identifier());
+      // the enum object is still needed when a reverse mapping is read from it
+      let reverse_mapping_used = enum_value.reverse_mapping_names().any(|name| {
+        exports_info
+          .get_used_name(
+            &compilation.exports_info_artifact,
+            *runtime,
+            &[dep.name.clone(), name],
+          )
+          .is_some()
+      });
+      if all_enum_member_inlined && !reverse_mapping_used {
         return;
       }
     }

@@ -5,11 +5,10 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result};
 use rspack_hash::{HashDigest, HashFunction, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
-use rustc_hash::FxHashSet;
 
 use crate::id_helpers::{
-  compare_modules_by_pre_order_index_or_identifier, get_full_module_name,
-  get_used_module_ids_and_modules_with_artifact,
+  collect_used_module_ids_and_modules, compare_modules_by_pre_order_index_or_identifier,
+  push_full_module_name,
 };
 
 #[derive(Debug, Clone)]
@@ -75,9 +74,7 @@ async fn module_ids(
     .as_deref()
     .unwrap_or(compilation.options.context.as_ref());
 
-  let (used_ids, mut modules) =
-    get_used_module_ids_and_modules_with_artifact(compilation, module_ids, None);
-  let mut used_ids: FxHashSet<String> = used_ids;
+  let (mut used_ids, mut modules) = collect_used_module_ids_and_modules(compilation, module_ids);
 
   let mut module_ids_map = std::mem::take(module_ids);
   let module_graph = compilation.get_module_graph();
@@ -85,11 +82,13 @@ async fn module_ids(
   modules
     .sort_unstable_by(|a, b| compare_modules_by_pre_order_index_or_identifier(module_graph, a, b));
 
+  let mut ident = String::new();
   for module_identifier in modules {
     let Some(module) = module_graph.module_by_identifier(&module_identifier) else {
       continue;
     };
-    let ident = get_full_module_name(module, context);
+    ident.clear();
+    push_full_module_name(module, context, &mut ident);
 
     let mut hasher = RspackHasher::new(&self.hash_function);
     hasher.write(ident.as_bytes());

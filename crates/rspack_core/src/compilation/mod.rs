@@ -118,6 +118,7 @@ define_hook!(CompilationAfterOptimizeModules: Series(compilation: &Compilation),
 define_hook!(CompilationOptimizeChunks: SeriesBail(compilation: &mut Compilation) -> bool);
 define_hook!(CompilationOptimizeTree: Series(compilation: &Compilation), intercept = true);
 define_hook!(CompilationOptimizeChunkModules: SeriesBail(compilation: &mut Compilation) -> bool, intercept = true);
+define_hook!(CompilationAfterOptimizeChunkModules: Series(compilation: &mut Compilation));
 define_hook!(CompilationReviveModules: Series(compilation: &Compilation, modules: &IdentifierSet, preserved_module_ids: &mut ModuleIdsArtifact));
 define_hook!(CompilationBeforeModuleIds: Series(compilation: &Compilation, modules: &IdentifierSet, preserved_module_ids: &mut ModuleIdsArtifact), intercept = true);
 define_hook!(CompilationModuleIds: Series(compilation: &Compilation, module_ids: &mut ModuleIdsArtifact, preserved_module_ids: &ModuleIdsArtifact, diagnostics: &mut Vec<Diagnostic>));
@@ -160,6 +161,7 @@ pub struct CompilationHooks {
   pub optimize_chunks: CompilationOptimizeChunksHook,
   pub optimize_tree: CompilationOptimizeTreeHook,
   pub optimize_chunk_modules: CompilationOptimizeChunkModulesHook,
+  pub after_optimize_chunk_modules: CompilationAfterOptimizeChunkModulesHook,
   pub revive_modules: CompilationReviveModulesHook,
   pub before_module_ids: CompilationBeforeModuleIdsHook,
   pub module_ids: CompilationModuleIdsHook,
@@ -417,12 +419,10 @@ impl Compilation {
       module_graph_cache_artifact: StealCell::new(Default::default()),
       module_static_cache: Default::default(),
       code_generated_modules: Default::default(),
-      chunk_render_cache_artifact: StealCell::new(ChunkRenderCacheArtifact::new(
-        match &options.cache {
-          CacheOptions::Disabled => 0, // FIXME: this should be removed in future
-          _ => 1,
-        },
-      )),
+      chunk_render_cache_artifact: StealCell::new(match &options.cache {
+        CacheOptions::Disabled => ChunkRenderCacheArtifact::default(),
+        _ => ChunkRenderCacheArtifact::new(1),
+      }),
       process_runtime_requirements_cache_artifact: StealCell::new(
         ProcessRuntimeRequirementsCacheArtifact::new(&options),
       ),
@@ -796,26 +796,29 @@ impl Compilation {
       BindingCell<AssetInfo>,
     ) -> Result<(BoxSource, BindingCell<AssetInfo>)>,
   ) -> Result<()> {
-    let assets = &mut self.assets;
-
-    let (old_info, new_source, new_info) = match assets.remove(filename) {
-      Some(CompilationAsset {
-        source: Some(source),
-        info: old_info,
-      }) => {
-        let (new_source, new_info) = updater(source, old_info.clone())?;
-        (old_info, new_source, new_info)
-      }
-      _ => {
-        return Err(rspack_error::error!(
-          "Called Compilation.updateAsset for not existing filename {}",
-          filename
-        ));
-      }
+    let missing_asset = || {
+      rspack_error::error!(
+        "Called Compilation.updateAsset for not existing filename {}",
+        filename
+      )
     };
-    self.set_asset_info(filename, Some(&new_info), Some(&old_info));
+    let Some(CompilationAsset {
+      source: Some(source),
+      info,
+    }) = self.assets.get(filename)
+    else {
+      return Err(missing_asset());
+    };
+
+    // Keep the original asset and its relations intact if the updater fails.
+    let (new_source, new_info) = updater(source.clone(), info.clone())?;
+    let (name, old_asset) = self
+      .assets
+      .remove_entry(filename)
+      .ok_or_else(missing_asset)?;
+    self.set_asset_info(filename, Some(&new_info), Some(&old_asset.info));
     self.assets.insert(
-      filename.to_owned(),
+      name,
       CompilationAsset {
         source: Some(new_source),
         info: new_info,
