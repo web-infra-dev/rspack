@@ -24,6 +24,7 @@ import type { CompilationParams } from './Compilation';
 import { Compilation, getCompilationByBinding } from './Compilation';
 import { ContextModuleFactory } from './ContextModuleFactory';
 import { bindingHelpers } from './util/bindingHelpers';
+import { getOwnerThreadId } from './worker/pool';
 import type {
   EntryNormalized,
   Falsy,
@@ -989,6 +990,7 @@ class Compiler {
         },
         Cache.__to_binding(this.cache),
         bindingHelpers,
+        getOwnerThreadId(),
       );
       compilerByBinding.set(this.#instance, this);
 

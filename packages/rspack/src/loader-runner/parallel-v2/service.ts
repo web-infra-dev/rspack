@@ -3,7 +3,7 @@ import type { CompilationId, CompilerId } from '@rspack/binding';
 import { type Compilation, getCompilationById } from '../../Compilation';
 import { type Compiler, getCompilerById } from '../../Compiler';
 import { WorkerRpcServer } from '../../util/worker/server';
-import { ensureWorkerPool, getWorkerPoolId } from '../../worker/pool';
+import { getWorkerPoolId, registerWorkerPool } from '../../worker/pool';
 import {
   assertCloneableLoaderOptions,
   markParallelCompiler,
@@ -169,14 +169,6 @@ function ensureCompilerBridgeHost(): void {
 export function registerParallelLoader(compiler: Compiler): void {
   if (IS_BROWSER || isWasmBinding()) return;
   ensureCompilerBridgeHost();
-  const ready = ensureWorkerPool();
-  void ready.catch(() => {});
-  if (markParallelCompiler(compiler)) {
-    compiler.hooks.make.tapPromise(
-      { name: 'RspackLoaderWorkerPool', stage: Number.NEGATIVE_INFINITY },
-      async () => {
-        await ready;
-      },
-    );
-  }
+  markParallelCompiler(compiler);
+  registerWorkerPool(compiler);
 }

@@ -4,8 +4,13 @@ import path from 'node:path';
 import { SHARE_ENV, threadId } from 'node:worker_threads';
 import { closeJsTaskPool, ensureJsTaskPool } from '@rspack/binding';
 import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
+import type { Compiler } from '../Compiler';
 import { isWasmBinding } from '../util/isWasmBinding';
 import type { WorkerThreadData } from './types';
+
+export function getOwnerThreadId(): number {
+  return isWasmBinding() ? 0 : threadId;
+}
 
 let maxWorkers: number | undefined;
 let deprecatedMaxWorkers: number | undefined;
@@ -74,7 +79,7 @@ export function ensureWorkerPool(): Promise<Tinypool> {
   if (pool) {
     return pool;
   }
-  const owner = isWasmBinding() ? 0 : threadId;
+  const owner = getOwnerThreadId();
   const currentPoolId = getWorkerPoolId();
   ensureJsTaskPool(owner);
   let createdPool: Tinypool | undefined;
@@ -117,4 +122,27 @@ export function ensureWorkerPool(): Promise<Tinypool> {
       }
       throw error;
     }));
+}
+
+const registeredWorkerPoolCompilers = new WeakSet<Compiler>();
+
+export function registerWorkerPool(compiler: Compiler): void {
+  if (IS_BROWSER || isWasmBinding()) return;
+  const ready = ensureWorkerPool();
+  if (!registeredWorkerPoolCompilers.has(compiler)) {
+    registeredWorkerPoolCompilers.add(compiler);
+    void ready.catch((error: unknown) => {
+      compiler
+        .getInfrastructureLogger('rspack.WorkerPool')
+        .warn(
+          `Failed to initialize worker pool:\n${error instanceof Error ? error.stack || error.message : String(error)}`,
+        );
+    });
+    compiler.hooks.make.tapPromise(
+      { name: 'RspackJsTaskWorkerPool', stage: Number.NEGATIVE_INFINITY },
+      async () => {
+        await ready;
+      },
+    );
+  }
 }
