@@ -7,6 +7,11 @@ export default [
   /Cannot call `rs\.mock` inside `rs\.mock`: both are hoisted to the top of the module and cannot be nested/,
   /Cannot call `rs\.hoisted` inside `rs\.mock`: both are hoisted to the top of the module and cannot be nested/,
   /Cannot call `rs\.hoisted` inside `rs\.mock`: both are hoisted to the top of the module and cannot be nested/,
+  /Cannot call `rs\.mock` in the same variable declaration as `rs\.hoisted`: both are hoisted to the top of the module; split them into separate declarations/,
   /Cannot call `rs\.mock` inside `rs\.hoisted`: both are hoisted to the top of the module and cannot be nested/,
+  /Cannot call `rs\.mock` in the same variable declaration as `rs\.hoisted`: both are hoisted to the top of the module; split them into separate declarations/,
   /Cannot call `rs\.mock` inside `rs\.hoisted`: both are hoisted to the top of the module and cannot be nested/,
+  /Cannot call `rs\.mock` in the same variable declaration as `rs\.hoisted`: both are hoisted to the top of the module; split them into separate declarations/,
+  /Cannot call `rs\.mock` inside `rs\.mock`: both are hoisted to the top of the module and cannot be nested/,
+  /Cannot call `rs\.mock` inside `rs\.mock`: both are hoisted to the top of the module and cannot be nested/,
 ];

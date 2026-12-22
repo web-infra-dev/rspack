@@ -21,7 +21,7 @@ rs.mock('./foo', () => {
   return { value: x + y };
 });
 
-// 4. Reverse walk-order: inner rs.mock in an earlier declarator of a hoisted statement
+// 4. Reverse walk-order: rs.mock in an earlier sibling declarator of a hoisted statement
 const helper = () => {
     rs.mock('./foo', () => ({ value: 7 }));
   },
@@ -33,4 +33,35 @@ const first = rs.hoisted(() => 9),
     rs.mock('./bar', () => ({ value: 10 }));
   });
 
-export { a, afterHelper, first, helper, second };
+// 6. Both sibling-declarator conflict and callback-nested conflict in the same declaration
+const beforeHoisted = () => {
+    rs.mock('./foo', () => ({ value: 11 }));
+  },
+  mixedHoisted = rs.hoisted(() => {
+    rs.mock('./bar', () => ({ value: 12 }));
+  });
+
+// 7. Forward walk-order: rs.mock in a later sibling declarator of a hoisted statement
+const hoistedFirst = rs.hoisted(() => 13),
+  afterHoisted = () => {
+    rs.mock('./foo', () => ({ value: 14 }));
+  };
+
+// 8. Three-level nesting should report each inner call once without duplicate diagnostics
+rs.mock('./foo', () => {
+  rs.mock('./bar', () => {
+    rs.mock('./foo', () => ({ value: 15 }));
+  });
+});
+
+export {
+  a,
+  afterHelper,
+  afterHoisted,
+  beforeHoisted,
+  first,
+  helper,
+  hoistedFirst,
+  mixedHoisted,
+  second,
+};

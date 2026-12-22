@@ -40,7 +40,18 @@ const RSTEST_API_TAG: &str = "rstest test api";
 pub(super) struct HoistedRange {
   range: Span,
   call_span: Span,
+  secondary_call_spans: Vec<Span>,
   method: &'static str,
+}
+
+impl HoistedRange {
+  fn contains_call(&self, span: Span) -> bool {
+    span_contains(self.call_span, span)
+      || self
+        .secondary_call_spans
+        .iter()
+        .any(|secondary| span_contains(*secondary, span))
+  }
 }
 
 struct MockCallSpec {
@@ -160,19 +171,23 @@ fn span_contains(outer: Span, inner: Span) -> bool {
   outer.start <= inner.start && inner.end <= outer.end
 }
 
-fn add_nested_hoist_error(
+fn add_hoist_conflict_error(
   parser: &mut JavascriptParser,
   inner_method: &str,
   outer_method: &str,
   span: Span,
+  inside_outer_call: bool,
 ) {
-  add_invalid_call_error(
-    parser,
+  let message = if inside_outer_call {
     format!(
       "Cannot call `rs.{inner_method}` inside `rs.{outer_method}`: both are hoisted to the top of the module and cannot be nested"
-    ),
-    span,
-  );
+    )
+  } else {
+    format!(
+      "Cannot call `rs.{inner_method}` in the same variable declaration as `rs.{outer_method}`: both are hoisted to the top of the module; split them into separate declarations"
+    )
+  };
+  add_invalid_call_error(parser, message, span);
 }
 
 impl RstestParserPlugin {
@@ -314,28 +329,50 @@ impl RstestParserPlugin {
       .hoisted_ranges
       .lock()
       .expect("hoisted_ranges lock poisoned");
-    let conflicts: Vec<_> = hoisted_ranges
-      .iter()
-      .filter(|existing| spans_overlap(range, existing.range))
-      .map(|existing| {
-        if span_contains(existing.range, range) {
-          (method, existing.method, call_span)
-        } else {
-          (existing.method, method, existing.call_span)
-        }
-      })
-      .collect();
-    if conflicts.is_empty() {
+    let mut covered_by_existing = false;
+    let mut conflicts = Vec::new();
+    for existing in hoisted_ranges.iter() {
+      if !spans_overlap(range, existing.range) {
+        continue;
+      }
+      if span_contains(existing.range, range) {
+        covered_by_existing = true;
+        conflicts.push((
+          method,
+          existing.method,
+          call_span,
+          existing.contains_call(call_span),
+        ));
+      } else {
+        conflicts.push((
+          existing.method,
+          method,
+          existing.call_span,
+          span_contains(call_span, existing.call_span),
+        ));
+      }
+    }
+    if !covered_by_existing {
+      if !conflicts.is_empty() {
+        hoisted_ranges.retain(|existing| !spans_overlap(range, existing.range));
+      }
       hoisted_ranges.push(HoistedRange {
         range,
         call_span,
+        secondary_call_spans: Vec::new(),
         method,
       });
     }
     drop(hoisted_ranges);
 
-    for (inner_method, outer_method, error_span) in &conflicts {
-      add_nested_hoist_error(parser, inner_method, outer_method, *error_span);
+    for (inner_method, outer_method, error_span, inside_outer_call) in &conflicts {
+      add_hoist_conflict_error(
+        parser,
+        inner_method,
+        outer_method,
+        *error_span,
+        *inside_outer_call,
+      );
     }
 
     conflicts.is_empty()
@@ -347,20 +384,48 @@ impl RstestParserPlugin {
     stmt_span: Span,
     call_span: Span,
   ) -> bool {
-    let enclosing_method = self
+    let mut hoisted_ranges = self
       .hoisted_ranges
       .lock()
-      .expect("hoisted_ranges lock poisoned")
+      .expect("hoisted_ranges lock poisoned");
+    let conflict = hoisted_ranges
       .iter()
       .find(|existing| existing.range != stmt_span && spans_overlap(call_span, existing.range))
-      .map(|existing| existing.method);
+      .map(|existing| (existing.method, existing.contains_call(call_span)));
+    if conflict.is_none()
+      && let Some(stmt_range) = hoisted_ranges
+        .iter_mut()
+        .find(|existing| existing.range == stmt_span)
+    {
+      stmt_range.secondary_call_spans.push(call_span);
+    }
+    drop(hoisted_ranges);
 
-    if let Some(outer_method) = enclosing_method {
-      add_nested_hoist_error(parser, "hoisted", outer_method, call_span);
+    if let Some((outer_method, inside_outer_call)) = conflict {
+      add_hoist_conflict_error(
+        parser,
+        "hoisted",
+        outer_method,
+        call_span,
+        inside_outer_call,
+      );
       return false;
     }
 
     true
+  }
+
+  fn check_hoisted_mock_call(
+    &self,
+    parser: &mut JavascriptParser,
+    call_expr: CallExpression,
+    spec: &MockCallSpec,
+  ) -> bool {
+    let Some(method) = spec.hoisted_method else {
+      return true;
+    };
+    let call_span = call_expr.span(parser.ast.ast);
+    self.check_and_record_hoist(parser, call_span, call_span, method)
   }
 
   fn process_mock(
@@ -379,10 +444,7 @@ impl RstestParserPlugin {
           return;
         };
 
-        let call_span = call_expr.span(ast);
-        if let Some(method) = spec.hoisted_method
-          && !self.check_and_record_hoist(parser, call_span, call_span, method)
-        {
+        if !self.check_hoisted_mock_call(parser, call_expr, &spec) {
           return;
         }
 
@@ -449,10 +511,7 @@ impl RstestParserPlugin {
           return;
         };
 
-        let call_span = call_expr.span(ast);
-        if let Some(method) = spec.hoisted_method
-          && !self.check_and_record_hoist(parser, call_span, call_span, method)
-        {
+        if !self.check_hoisted_mock_call(parser, call_expr, &spec) {
           return;
         }
 
