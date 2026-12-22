@@ -209,7 +209,7 @@ pub(crate) async fn resolve_links_batch(
 }
 
 fn has_ancestor_in(path: &Utf8Path, roots: &FxHashSet<&Utf8Path>) -> bool {
-  path.ancestors().any(|anc| roots.contains(anc))
+  path.ancestors().any(|ancestor| roots.contains(ancestor))
 }
 
 impl WatcherEngine {
@@ -352,8 +352,8 @@ impl WatcherEngine {
     let root_paths: FxHashSet<&Utf8Path> = dirty_roots.iter().map(|p| p.as_path()).collect();
     let mut root_ancestors: FxHashSet<&Utf8Path> = FxHashSet::default();
     for root in &dirty_roots {
-      for anc in root.as_path().ancestors() {
-        root_ancestors.insert(anc);
+      for ancestor in root.as_path().ancestors() {
+        root_ancestors.insert(ancestor);
       }
     }
 
