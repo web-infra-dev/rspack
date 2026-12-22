@@ -17,7 +17,7 @@ import {
   warnWorkerCompilerOptionsFallback,
 } from '../loader-runner/parallel';
 import { registerParallelLoader } from '../loader-runner/parallel-v2/service';
-import { setMaxWorkers } from '../worker/pool';
+import { registerWorkerPool, setMaxWorkers } from '../worker/pool';
 import type { Logger } from '../logging/Logger';
 import type { Module } from '../Module';
 import type { ResolveRequest } from '../Resolver';
@@ -535,6 +535,18 @@ function getBuiltinLoaderOptions(
 ): RuleSetLoaderWithOptions['options'] {
   if (identifier.startsWith(`${BUILTIN_LOADER_PREFIX}swc-loader`)) {
     return getSwcLoaderOptions(o, options);
+  }
+
+  if (identifier.startsWith(`${BUILTIN_LOADER_PREFIX}swc-next`)) {
+    if (o && typeof o === 'object') {
+      const plugins =
+        (o as { plugins?: unknown; plugin?: unknown }).plugins ??
+        (o as { plugin?: unknown }).plugin;
+      if (Array.isArray(plugins) && plugins.length > 0) {
+        registerWorkerPool(options.compiler);
+      }
+    }
+    return o;
   }
 
   if (identifier.startsWith(`${BUILTIN_LOADER_PREFIX}lightningcss-loader`)) {

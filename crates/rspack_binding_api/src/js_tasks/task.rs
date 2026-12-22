@@ -12,11 +12,22 @@ use rspack_error::{Result, error};
 use rspack_napi::threadsafe_function::DynThreadsafeFunction;
 use tokio::sync::{oneshot, watch};
 
-use crate::plugins::js_loader::{JsLoaderRunRequest, JsLoaderRunResult, WorkerLoaderContextData};
+use crate::plugins::{
+  JsSwcNextResolvePlanRequest, JsSwcNextRunPassRequest,
+  js_loader::{JsLoaderRunRequest, JsLoaderRunResult, WorkerLoaderContextData},
+};
 
 #[napi(object_from_js = false)]
 pub enum JsTask {
-  Loader { request: JsLoaderRunRequest },
+  Loader {
+    request: JsLoaderRunRequest,
+  },
+  SwcNextResolvePlan {
+    request: JsSwcNextResolvePlanRequest,
+  },
+  SwcNextRunPass {
+    request: JsSwcNextRunPassRequest,
+  },
 }
 
 impl JsTask {
@@ -94,6 +105,22 @@ impl JsTask {
           .call_worker(worker, cancel_rx, result)
           .await
       }
+      Self::SwcNextResolvePlan { mut request } => {
+        let result = request
+          .take_result()
+          .expect("swc-next resolve plan task is missing result channel");
+        Self::SwcNextResolvePlan { request }
+          .call_worker(worker, cancel_rx, result)
+          .await
+      }
+      Self::SwcNextRunPass { mut request } => {
+        let result = request
+          .take_result()
+          .expect("swc-next run pass task is missing result channel");
+        Self::SwcNextRunPass { request }
+          .call_worker(worker, cancel_rx, result)
+          .await
+      }
     }
   }
 
@@ -101,6 +128,16 @@ impl JsTask {
     match self {
       Self::Loader { mut request } => {
         if let Some(result) = request.context.take_worker_result() {
+          let _ = result.send(Err(error!("{message}")));
+        }
+      }
+      Self::SwcNextResolvePlan { mut request } => {
+        if let Some(result) = request.take_result() {
+          let _ = result.send(Err(error!("{message}")));
+        }
+      }
+      Self::SwcNextRunPass { mut request } => {
+        if let Some(result) = request.take_result() {
           let _ = result.send(Err(error!("{message}")));
         }
       }
