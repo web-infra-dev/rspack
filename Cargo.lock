@@ -5141,6 +5141,7 @@ dependencies = [
 name = "rspack_plugin_module_info_header"
 version = "0.104.0-beta.0"
 dependencies = [
+ "cow-utils",
  "rspack_cacheable",
  "rspack_core",
  "rspack_error",

@@ -1,3 +1,4 @@
+use cow_utils::CowUtils;
 use rspack_cacheable::with::AsVecConverter;
 use rspack_core::{
   BuildMetaExportsType, ChunkGraph, ChunkInitFragments, ChunkUkey, Compilation, CompilationParams,
@@ -151,7 +152,7 @@ impl ModuleInfoHeaderPlugin {
 
   pub fn generate_header(module: &dyn Module, compilation: &Compilation) -> String {
     let req = module.readable_identifier(&compilation.options.context);
-    let req = req.split("*/").collect::<Vec<_>>().join("*_/");
+    let req = req.cow_replace("*/", "*_/");
 
     let req_stars_str = "*".repeat(req.len());
 
