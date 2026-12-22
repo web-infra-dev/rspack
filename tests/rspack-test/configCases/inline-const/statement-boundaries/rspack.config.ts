@@ -22,7 +22,7 @@ export default [
   {
     ...config,
     output: {
-      filename: 'modern.mjs',
+      filename: 'bundle2.mjs',
       module: true,
       library: { type: 'modern-module' },
     },
