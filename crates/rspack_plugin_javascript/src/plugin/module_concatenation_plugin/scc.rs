@@ -7,7 +7,10 @@ pub(super) type Edges = SmallVec<[u32; 2]>;
 // Follow edges towards importers. Tarjan finishes these components before
 // the modules they import, so we can assign owners as soon as an SCC closes.
 // No reverse adjacency lists, component graph or separate ready queue.
-pub(super) fn assign_group_roots(importers: &[Edges]) -> Vec<u32> {
+pub(super) fn assign_group_roots(
+  importers: &[Edges],
+  can_root_cycle: impl Fn(u32) -> bool,
+) -> Vec<u32> {
   const UNASSIGNED: u32 = u32::MAX;
   let mut owners = vec![UNASSIGNED; importers.len()];
   let mut discovery = vec![0u32; importers.len()];
@@ -53,14 +56,25 @@ pub(super) fn assign_group_roots(importers: &[Edges]) -> Vec<u32> {
         .rposition(|&m| m == id)
         .expect("active SCC root");
       let members = &active[first..];
-      // Only internal edges still have no owner here. Without a unique
-      // external owner the members retain their individual factories.
+      // Only internal edges still have no owner here.
       let mut external = members
         .iter()
         .flat_map(|&m| &importers[m as usize])
         .map(|&p| owners[p as usize])
         .filter(|&o| o != UNASSIGNED);
-      let owner = external.next().filter(|&root| external.all(|o| o == root));
+      let mut owner = external.next().filter(|&root| external.all(|o| o == root));
+      // Different groups can still share a cycle through a single public
+      // member. Keep its factory and hide the rest of the cycle inside it.
+      if owner.is_none() && members.len() > 1 {
+        let mut entries = members.iter().copied().filter(|&m| {
+          importers[m as usize]
+            .iter()
+            .any(|&p| owners[p as usize] != UNASSIGNED)
+        });
+        owner = entries
+          .next()
+          .filter(|&m| entries.next().is_none() && can_root_cycle(m));
+      }
       for &m in members {
         owners[m as usize] = owner.unwrap_or(m);
       }

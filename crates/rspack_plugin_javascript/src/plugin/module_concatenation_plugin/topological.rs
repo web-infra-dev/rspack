@@ -34,7 +34,9 @@ pub(super) fn plan_groups(
     empty_star_exports,
   };
 
-  let owners = assign_group_roots(&graph.collect_importers(nodes));
+  let owners = assign_group_roots(&graph.collect_importers(nodes), |m| {
+    nodes[m as usize].can_be_root
+  });
   let mut groups = GroupsByRoot::default();
   for (i, &root) in owners.iter().enumerate() {
     if root as usize != i && nodes[root as usize].can_be_root {
