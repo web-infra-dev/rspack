@@ -25,14 +25,12 @@ pub struct Executer {
 }
 
 impl Executer {
-  pub fn new(mut parser: Parser) -> Result<Self, String> {
-    let mut insts = Vec::new();
+  pub fn new(parser: Parser) -> Result<Self, String> {
+    let mut insts = Vec::with_capacity(parser.parse_tree.len());
 
-    while let Some(expr) = parser.parse_tree.pop() {
+    for expr in parser.parse_tree {
       insts.push(convert_expr_to_eval(expr)?)
     }
-
-    insts.reverse();
 
     let (jump_table, break_table) = Executer::compute_jump_table(&insts)?;
     Ok(Executer {

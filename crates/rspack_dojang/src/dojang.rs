@@ -1,4 +1,4 @@
-use std::{fs, io, sync::Mutex};
+use std::{collections::hash_map::Entry, fs, io, sync::Mutex};
 
 use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
 use rustc_hash::FxHashMap as HashMap;
@@ -93,31 +93,24 @@ impl Dojang {
   /// dojang.add("tmpl".to_string(), "<%= 1 + 1 %>".to_string());
   /// ```
   pub fn add(&mut self, file_name: String, template: String) -> Result<&Self, String> {
-    if self.templates.contains_key(&file_name) {
-      return Err(format!("{file_name} is already added as a template"));
+    match self.templates.entry(file_name) {
+      Entry::Occupied(entry) => Err(format!("{} is already added as a template", entry.key())),
+      Entry::Vacant(entry) => {
+        let executer = Executer::new(Parser::parse(&template)?)?;
+        entry.insert((executer, template));
+        Ok(self)
+      }
     }
-
-    self.templates.insert(
-      file_name,
-      (Executer::new(Parser::parse(&template)?)?, template),
-    );
-
-    Ok(self)
   }
   pub fn add_with_option(&mut self, file_name: String, template: String) -> Result<&Self, String> {
-    if self.templates.contains_key(&file_name) {
-      return Err(format!("{file_name} is already added as a template"));
+    match self.templates.entry(file_name) {
+      Entry::Occupied(entry) => Err(format!("{} is already added as a template", entry.key())),
+      Entry::Vacant(entry) => {
+        let executer = Executer::new(Parser::parse_with_options(&template, &self.options)?)?;
+        entry.insert((executer, template));
+        Ok(self)
+      }
     }
-
-    self.templates.insert(
-      file_name,
-      (
-        Executer::new(Parser::parse_with_options(&template, self.options.clone())?)?,
-        template,
-      ),
-    );
-
-    Ok(self)
   }
 
   /// Adds a function that can be used in the template.

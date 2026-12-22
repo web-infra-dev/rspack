@@ -104,10 +104,15 @@ pub struct Parser {
 
 impl Parser {
   pub fn parse(template: &str) -> Result<Self, String> {
-    Parser::parse_with_options(template, DojangOptions::default())
+    let options = DojangOptions::default();
+    Parser::parse_with_options(template, &options)
   }
-  pub fn parse_with_options(mut template: &str, options: DojangOptions) -> Result<Self, String> {
-    let mut parse_tree = Vec::new();
+  pub fn parse_with_options(mut template: &str, options: &DojangOptions) -> Result<Self, String> {
+    let mut parse_tree = Vec::with_capacity((template.len() / 64).clamp(4, 64));
+    let escape = options.escape.as_str();
+    let unescape = options.unescape.as_str();
+    let escape_byte = (escape.len() == 1).then(|| escape.as_bytes()[0]);
+    let unescape_byte = (unescape.len() == 1).then(|| unescape.as_bytes()[0]);
 
     let mut index_offset = 0;
     while !template.is_empty() {
@@ -126,41 +131,38 @@ impl Parser {
 
           match after_tag.find("%>") {
             Some(tag_end) => {
-              //let escape = options.escape.as_str();
-              let escape = options.escape.as_str();
-              let unescape = options.unescape.as_str();
+              let first_byte = after_tag.as_bytes().first().copied();
+              let tag_to_parse = if first_byte == escape_byte && first_byte.is_some() {
+                parse_tree.push(Action::Show(Show::ExprEscaped(Tokens { ops: Vec::new() })));
+                &after_tag[1..tag_end]
+              } else if first_byte == unescape_byte && first_byte.is_some() {
+                parse_tree.push(Action::Show(Show::ExprUnescaped(Tokens {
+                  ops: Vec::new(),
+                })));
+                &after_tag[1..tag_end]
+              } else {
+                match first_byte {
+                  Some(b'#') => {
+                    // Ignore the comment.
+                    template = &after_tag[tag_end + 2..];
+                    index_offset += tag_end + 2;
+                    continue;
+                  }
+                  Some(b'%') => {
+                    // Show '%'.
+                    parse_tree.push(Action::Show(Show::Html {
+                      start: tag_start + 2,
+                      end: tag_start + 3,
+                    }));
 
-              let tag_to_parse = match &template[tag_start + 2..tag_start + 3] {
-                str if str == escape => {
-                  parse_tree.push(Action::Show(Show::ExprEscaped(Tokens { ops: Vec::new() })));
-                  &after_tag[1..tag_end]
-                }
-                str if str == unescape => {
-                  parse_tree.push(Action::Show(Show::ExprUnescaped(Tokens {
-                    ops: Vec::new(),
-                  })));
-                  &after_tag[1..tag_end]
-                }
-                "#" => {
-                  // Ignore the comment.
-                  template = &after_tag[tag_end + 2..];
-                  index_offset += tag_end + 2;
-                  continue;
-                }
-                "%" => {
-                  // Show '%'.
-                  parse_tree.push(Action::Show(Show::Html {
-                    start: tag_start + 2,
-                    end: tag_start + 3,
-                  }));
-
-                  template = &after_tag[tag_end + 2..];
-                  index_offset += tag_end + 2;
-                  continue;
-                }
-                _ => {
-                  parse_tree.push(Action::Do(Tokens { ops: Vec::new() }));
-                  &after_tag[..tag_end]
+                    template = &after_tag[tag_end + 2..];
+                    index_offset += tag_end + 2;
+                    continue;
+                  }
+                  _ => {
+                    parse_tree.push(Action::Do(Tokens { ops: Vec::new() }));
+                    &after_tag[..tag_end]
+                  }
                 }
               };
 
@@ -190,17 +192,13 @@ impl Parser {
     let mut current = 0;
     let mut token_begin = 0;
     let bytes = template.as_bytes();
+    let len = bytes.len();
 
-    while current < template.len() {
-      let current_byte = bytes[current];
-      let current_char = if current_byte.is_ascii() {
-        char::from(current_byte)
-      } else {
-        template[current..].chars().next().unwrap()
-      };
+    while current < len {
+      let byte = bytes[current];
 
       // Check string literal.
-      if current_char == '"' || current_char == '\'' {
+      if byte == b'"' || byte == b'\'' {
         current = Parser::handle_string_literal(template, current, parse_tree)?;
         token_begin = current;
         continue;
@@ -208,77 +206,93 @@ impl Parser {
 
       // Handle Operators.
       if matches!(
-        current_char,
-        '&'
-          | '|'
-          | '('
-          | ')'
-          | '!'
-          | '='
-          | '<'
-          | '>'
-          | '+'
-          | '-'
-          | '*'
-          | '/'
-          | ','
-          | '['
-          | ']'
-          | '.'
+        byte,
+        b'&'
+          | b'|'
+          | b'('
+          | b')'
+          | b'!'
+          | b'='
+          | b'<'
+          | b'>'
+          | b'+'
+          | b'-'
+          | b'*'
+          | b'/'
+          | b','
+          | b'['
+          | b']'
+          | b'.'
       ) {
-        Parser::handle_operand(&template[token_begin..current], parse_tree);
+        if token_begin != current {
+          Parser::handle_operand(&template[token_begin..current], parse_tree);
+        }
 
         current = Parser::handle_operator(template, current, parse_tree.last_mut().unwrap())?;
         token_begin = current;
         continue;
       }
 
-      if current_char == ' ' {
-        let token = &template[token_begin..current];
-        Parser::handle_token(token, parse_tree);
-
-        token_begin = current + 1;
-      } else if current_char == '{' {
-        Parser::handle_token(&template[token_begin..current], parse_tree);
-        parse_tree.push(Action::Do(Tokens { ops: Vec::new() }));
-        token_begin = current + 1;
-      } else if current_char == '}' {
-        Parser::handle_token(&template[token_begin..current], parse_tree);
-        parse_tree.push(Action::End());
-        token_begin = current + 1;
-      } else if current_char == ';' {
-        Parser::handle_token(&template[token_begin..current], parse_tree);
-        match parse_tree.pop().unwrap() {
-          Action::Do(expr) => {
-            parse_tree.push(Action::Do(expr));
-            parse_tree.push(Action::Do(Tokens { ops: Vec::new() }));
+      match byte {
+        b' ' => {
+          if token_begin != current {
+            Parser::handle_token(&template[token_begin..current], parse_tree);
           }
-          Action::Show(show) => match show {
-            Show::Html { start: _, end: _ } => {
-              panic!("Show should not contain html");
-            }
-            Show::ExprUnescaped(expr) => {
-              // For <%= ... %> tags, only the last expression will be shown.
-              // In other words, <%= a; b %> is identical to <%= b %>
-              parse_tree.push(Action::Do(expr));
-              parse_tree.push(Action::Show(Show::ExprUnescaped(Tokens {
-                ops: Vec::new(),
-              })))
-            }
-            Show::ExprEscaped(expr) => {
-              parse_tree.push(Action::Do(expr));
-              parse_tree.push(Action::Show(Show::ExprEscaped(Tokens { ops: Vec::new() })))
-            }
-          },
-          _ => return Err(format!("Invalid position of ; at {template}")),
+          token_begin = current + 1;
         }
-        token_begin = current + 1;
+        b'{' => {
+          if token_begin != current {
+            Parser::handle_token(&template[token_begin..current], parse_tree);
+          }
+          parse_tree.push(Action::Do(Tokens { ops: Vec::new() }));
+          token_begin = current + 1;
+        }
+        b'}' => {
+          if token_begin != current {
+            Parser::handle_token(&template[token_begin..current], parse_tree);
+          }
+          parse_tree.push(Action::End());
+          token_begin = current + 1;
+        }
+        b';' => {
+          if token_begin != current {
+            Parser::handle_token(&template[token_begin..current], parse_tree);
+          }
+          match parse_tree.pop().unwrap() {
+            Action::Do(expr) => {
+              parse_tree.push(Action::Do(expr));
+              parse_tree.push(Action::Do(Tokens { ops: Vec::new() }));
+            }
+            Action::Show(show) => match show {
+              Show::Html { start: _, end: _ } => {
+                panic!("Show should not contain html");
+              }
+              Show::ExprUnescaped(expr) => {
+                // For <%= ... %> tags, only the last expression will be shown.
+                // In other words, <%= a; b %> is identical to <%= b %>
+                parse_tree.push(Action::Do(expr));
+                parse_tree.push(Action::Show(Show::ExprUnescaped(Tokens {
+                  ops: Vec::new(),
+                })))
+              }
+              Show::ExprEscaped(expr) => {
+                parse_tree.push(Action::Do(expr));
+                parse_tree.push(Action::Show(Show::ExprEscaped(Tokens { ops: Vec::new() })))
+              }
+            },
+            _ => return Err(format!("Invalid position of ; at {template}")),
+          }
+          token_begin = current + 1;
+        }
+        _ => {}
       }
 
-      current += current_char.len_utf8();
+      current += 1;
     }
 
-    Parser::handle_token(&template[token_begin..template.len()], parse_tree);
+    if token_begin < len {
+      Parser::handle_token(&template[token_begin..len], parse_tree);
+    }
     Ok(())
   }
 
@@ -335,16 +349,25 @@ impl Parser {
     start: usize,
     action: &mut Action<Tokens>,
   ) -> Result<usize, String> {
-    // Check for the binary operators.
-    if template.len() >= start + 2
-      && let Some(op) = check_2_char_op(&template[start..start + 2])
-    {
-      action.add_op(op);
-      return Ok(start + 2);
+    let bytes = template.as_bytes();
+    if start + 1 < bytes.len() {
+      let op = match (bytes[start], bytes[start + 1]) {
+        (b'&', b'&') => Some(Op::And),
+        (b'|', b'|') => Some(Op::Or),
+        (b'=', b'=') => Some(Op::Equal),
+        (b'!', b'=') => Some(Op::NotEqual),
+        (b'<', b'=') => Some(Op::LessEq),
+        (b'>', b'=') => Some(Op::GreaterEq),
+        _ => None,
+      };
+      if let Some(op) = op {
+        action.add_op(op);
+        return Ok(start + 2);
+      }
     }
 
     // Check for the unary operators.
-    match template.as_bytes()[start] {
+    match bytes[start] {
       b'!' => action.add_op(Op::Not),
       b'(' => action.add_op(Op::ParenOpen),
       b')' => action.add_op(Op::ParenClose),
@@ -371,16 +394,12 @@ impl Parser {
   }
 
   fn handle_token(token: &str, parse_tree: &mut Vec<Action<Tokens>>) {
-    if token == "if" {
-      parse_tree.push(Action::If(Tokens { ops: Vec::new() }));
-    } else if token == "while" {
-      parse_tree.push(Action::While(Tokens { ops: Vec::new() }));
-    } else if token == "for" {
-      parse_tree.push(Action::For(Tokens { ops: Vec::new() }));
-    } else if token == "else" {
-      parse_tree.push(Action::Else());
-    } else {
-      Parser::handle_operand(token, parse_tree);
+    match token {
+      "if" => parse_tree.push(Action::If(Tokens { ops: Vec::new() })),
+      "while" => parse_tree.push(Action::While(Tokens { ops: Vec::new() })),
+      "for" => parse_tree.push(Action::For(Tokens { ops: Vec::new() })),
+      "else" => parse_tree.push(Action::Else()),
+      _ => Parser::handle_operand(token, parse_tree),
     }
   }
 
@@ -389,7 +408,17 @@ impl Parser {
       return;
     }
 
-    operand = operand.trim();
+    let bytes = operand.as_bytes();
+    if bytes[0].is_ascii_whitespace()
+      || bytes[bytes.len() - 1].is_ascii_whitespace()
+      || !bytes[0].is_ascii()
+      || !bytes[bytes.len() - 1].is_ascii()
+    {
+      operand = operand.trim();
+      if operand.is_empty() {
+        return;
+      }
+    }
 
     if let Action::End() = parse_tree.last().unwrap() {
       parse_tree.push(Action::Do(Tokens { ops: Vec::new() }));
@@ -398,7 +427,7 @@ impl Parser {
     let action = parse_tree.last_mut().unwrap();
 
     if operand.as_bytes()[0].is_ascii_digit() {
-      if operand.contains('.') {
+      if operand.as_bytes().contains(&b'.') {
         action.add_op(Op::Operand(Operand::Value(Value::from(
           operand.parse().unwrap_or(0.0),
         ))));
@@ -423,55 +452,6 @@ impl Parser {
         }))),
       }
     }
-  }
-}
-
-fn check_2_char_op(s: &str) -> Option<Op> {
-  if s.len() != 2 {
-    return None;
-  }
-
-  if s == "&&" {
-    return Some(Op::And);
-  } else if s == "||" {
-    return Some(Op::Or);
-  } else if s == "==" {
-    return Some(Op::Equal);
-  } else if s == "!=" {
-    return Some(Op::NotEqual);
-  } else if s == "<=" {
-    return Some(Op::LessEq);
-  } else if s == ">=" {
-    return Some(Op::GreaterEq);
-  }
-
-  None
-}
-
-// Returns the operator priority; Lower number == Higher priority.
-// Used the precedence table at
-//   https://en.cppreference.com/w/c/language/operator_precedence.
-pub fn operator_priority(op: &Op) -> u32 {
-  match op {
-    Op::Not => 2,
-    Op::Multiply => 3,
-    Op::Divide => 3,
-    Op::Plus => 4,
-    Op::Minus => 4,
-    Op::Greater => 6,
-    Op::GreaterEq => 6,
-    Op::Less => 6,
-    Op::LessEq => 6,
-    Op::Equal => 7,
-    Op::NotEqual => 7,
-    Op::And => 11,
-    Op::Or => 12,
-    Op::Assign => 14,
-    Op::BracketOpen => 100,
-    Op::BracketClose => 100,
-    Op::ParenOpen => 100,
-    Op::ParenClose => 100,
-    _ => panic!("Oops {op:?}"),
   }
 }
 

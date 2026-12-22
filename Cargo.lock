@@ -4312,6 +4312,7 @@ dependencies = [
  "rspack_paths",
  "rustc-hash",
  "serde_json",
+ "smallvec",
 ]
 
 [[package]]
