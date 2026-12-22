@@ -208,14 +208,10 @@ jobs:
           RUST_TARGET=${{ inputs.target }} pnpm build:binding:${{ inputs.profile }}
 
       # WASM
-      # For CI, build the full WASI binding once and reuse it for browser tests by
-      # copying it to the browser artifact name. The browser-specific slim build is
-      # only needed for release packaging.
+      # CI tests create the browser copy after downloading the WASI artifact.
       - name: Build wasm32-wasip1-threads with linux
         if: ${{ inputs.target == 'wasm32-wasip1-threads' && inputs.profile != 'release' }}
-        run: |
-          DISABLE_PLUGIN=1 RUST_TARGET=wasm32-wasip1-threads pnpm build:binding:${{ inputs.profile }}
-          cp crates/node_binding/rspack.wasm32-wasi.wasm crates/node_binding/rspack.browser.wasm
+        run: DISABLE_PLUGIN=1 RUST_TARGET=wasm32-wasip1-threads pnpm build:binding:${{ inputs.profile }}
 
       - name: Setup binaryen
         if: ${{ inputs.target == 'wasm32-wasip1-threads' && inputs.profile == 'release' }}
@@ -263,4 +259,4 @@ jobs:
             ${{ inputs.target == 'wasm32-wasip1-threads' && 'crates/node_binding/rspack.wasi.d.cts' || '' }}
             crates/node_binding/rspack.wasm32-wasi.wasm
             crates/node_binding/rspack.wasm32-wasi.debug.wasm
-            crates/node_binding/rspack.browser.wasm
+            ${{ inputs.binding_postfix == '-browser' && 'crates/node_binding/rspack.browser.wasm' || '' }}
