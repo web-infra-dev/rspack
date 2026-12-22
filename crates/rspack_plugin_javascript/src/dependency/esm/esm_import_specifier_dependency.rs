@@ -241,6 +241,42 @@ impl ESMImportSpecifierDependency {
     }
   }
 
+  /// `const { a } = await imported` reads `imported.then` before `a`, and a
+  /// callable `then` receives `imported` as its receiver. So, like a dynamic
+  /// import, the import is kept whole unless it is known not to provide `then`.
+  fn get_referenced_exports_in_awaitable_destructuring(
+    &self,
+    module_graph: &ModuleGraph,
+    exports_info_artifact: &ExportsInfoArtifact,
+    ids: Option<&[Atom]>,
+  ) -> Vec<ReferencedExport> {
+    if self
+      .referenced_properties_in_destructuring
+      .as_ref()
+      .is_some_and(|properties| properties.awaited())
+      && let Some(module) = module_graph.module_identifier_by_dependency_id(&self.id)
+      && !matches!(
+        exports_info_artifact
+          .get_exports_info_data(module)
+          .is_export_provided(
+            exports_info_artifact,
+            &[ids.unwrap_or_default(), &[Atom::from("then")]].concat()
+          ),
+        Some(ExportProvided::NotProvided)
+      )
+    {
+      return match ids {
+        Some(ids) => vec![
+          ReferencedExport::from(ids)
+            .with_can_inline(false)
+            .with_ns_access(self.ns_access),
+        ],
+        None => create_exports_object_referenced(),
+      };
+    }
+    self.get_referenced_exports_in_destructuring(ids)
+  }
+
   pub fn create_export_presence_mode(options: &JavascriptParserOptions) -> ExportPresenceMode {
     options
       .import_exports_presence
@@ -375,7 +411,11 @@ impl Dependency for ESMImportSpecifierDependency {
             .with_ns_access(true),
         ];
       }
-      return self.get_referenced_exports_in_destructuring(None);
+      return self.get_referenced_exports_in_awaitable_destructuring(
+        module_graph,
+        exports_info_artifact,
+        None,
+      );
     }
 
     let module = module_graph
@@ -401,7 +441,11 @@ impl Dependency for ESMImportSpecifierDependency {
       match exports_type {
         ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
           if ids.len() == 1 {
-            return self.get_referenced_exports_in_destructuring(None);
+            return self.get_referenced_exports_in_awaitable_destructuring(
+              module_graph,
+              exports_info_artifact,
+              None,
+            );
           }
           ids = &ids[1..];
         }
@@ -428,7 +472,11 @@ impl Dependency for ESMImportSpecifierDependency {
         return create_exports_object_referenced();
       }
     }
-    self.get_referenced_exports_in_destructuring(Some(ids))
+    self.get_referenced_exports_in_awaitable_destructuring(
+      module_graph,
+      exports_info_artifact,
+      Some(ids),
+    )
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
