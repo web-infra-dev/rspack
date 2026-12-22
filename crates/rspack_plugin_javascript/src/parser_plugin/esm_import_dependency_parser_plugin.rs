@@ -441,7 +441,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.name,
       settings.source_order,
       false,
-      !parser.is_asi_position(call_expr.span(ast).real_lo()),
+      !parser.is_asi_position(range.start),
       !parser.needs_space_before(range.start),
       range,
       into_import_ids(ids),
