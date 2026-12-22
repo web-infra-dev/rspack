@@ -95,21 +95,25 @@ fn integrate_groups(
       root_incoming,
       config,
     } = result?;
-    let new_module_id = module.identifier();
-    let root_module_id = config.root_module;
+    let new_module_identifier = module.identifier();
+    let root_module_identifier = config.root_module;
     add_concatenated_module(compilation, module, config);
 
     if !inner_outgoing.is_empty() {
-      copy_connection_tasks.push((new_module_id, inner_outgoing));
+      copy_connection_tasks.push((new_module_identifier, inner_outgoing));
     }
     for connection in &root_outgoing {
-      redirect_origins.push((*connection, new_module_id));
+      redirect_origins.push((*connection, new_module_identifier));
     }
     for connection in root_incoming.iter() {
-      redirect_targets.push((*connection, new_module_id));
+      redirect_targets.push((*connection, new_module_identifier));
     }
-    add_connection_tasks.push((new_module_id, root_outgoing.clone(), root_incoming.clone()));
-    remove_connection_tasks.push((root_module_id, root_outgoing, root_incoming));
+    add_connection_tasks.push((
+      new_module_identifier,
+      root_outgoing.clone(),
+      root_incoming.clone(),
+    ));
+    remove_connection_tasks.push((root_module_identifier, root_outgoing, root_incoming));
   }
 
   let module_graph = compilation.get_module_graph_mut();
@@ -120,8 +124,8 @@ fn integrate_groups(
   // Copy after moving root connections so references to another concatenated
   // root already point to its replacement. Inner modules may occur in multiple
   // groups, so their original connections must remain available to every copy.
-  for (new_module_id, connection_ids) in copy_connection_tasks {
-    module_graph.batch_copy_connections(new_module_id, connection_ids);
+  for (new_module_identifier, connection_ids) in copy_connection_tasks {
+    module_graph.batch_copy_connections(new_module_identifier, connection_ids);
   }
 
   Ok(())
@@ -132,17 +136,17 @@ async fn create_concatenated_module(
   config: &ConcatConfiguration,
 ) -> Result<BoxModule> {
   let module_graph = compilation.get_module_graph();
-  let root_module_id = config.root_module;
+  let root_module_identifier = config.root_module;
   let modules_set = &config.modules;
 
   let root_module = module_graph
-    .module_by_identifier(&root_module_id)
+    .module_by_identifier(&root_module_identifier)
     .expect("should have module");
 
   let root_module_ctxt = RootModuleContext {
-    id: root_module_id,
+    id: root_module_identifier,
     readable_identifier: get_cached_readable_identifier(
-      &root_module_id,
+      &root_module_identifier,
       module_graph,
       &compilation.module_static_cache,
       &compilation.options.context,
@@ -282,12 +286,12 @@ fn add_concatenated_module(
   new_module: BoxModule,
   config: ConcatConfiguration,
 ) {
-  let root_module_id = config.root_module;
+  let root_module_identifier = config.root_module;
   let modules_set = &config.modules;
 
   let module_graph = compilation.get_module_graph();
   let box_module = module_graph
-    .module_by_identifier(&root_module_id)
+    .module_by_identifier(&root_module_identifier)
     .expect("should have module");
   let root_module_source_types = box_module.source_types(module_graph);
   let has_root_module_non_js_source_types = root_module_source_types
@@ -299,13 +303,19 @@ fn add_concatenated_module(
 
   let module_graph_module = ModuleGraphModule::new(new_module.identifier());
   module_graph.add_module_graph_module(module_graph_module);
-  ModuleGraph::clone_module_attributes(compilation, &root_module_id, &new_module.identifier());
+  ModuleGraph::clone_module_attributes(
+    compilation,
+    &root_module_identifier,
+    &new_module.identifier(),
+  );
 
   let module_graph = compilation.get_module_graph_mut();
-  let root_chunks = chunk_graph.get_module_chunks(root_module_id).clone();
+  let root_chunks = chunk_graph
+    .get_module_chunks(root_module_identifier)
+    .clone();
 
   for m in modules_set.iter() {
-    if *m == root_module_id {
+    if *m == root_module_identifier {
       continue;
     }
     let module = module_graph
@@ -332,14 +342,14 @@ fn add_concatenated_module(
   // keep it connected to its chunks for those remaining source types because
   // ConcatenatedModule only emits JavaScript.
   if has_root_module_non_js_source_types {
-    chunk_graph.replace_module(&root_module_id, &new_module.identifier());
-    chunk_graph.add_module(root_module_id);
+    chunk_graph.replace_module(&root_module_identifier, &new_module.identifier());
+    chunk_graph.add_module(root_module_identifier);
     for chunk_ukey in chunk_graph
       .get_module_chunks(new_module.identifier())
       .clone()
     {
       let module = module_graph
-        .module_by_identifier(&root_module_id)
+        .module_by_identifier(&root_module_identifier)
         .expect("should exist module");
 
       let source_types =
@@ -350,12 +360,16 @@ fn add_concatenated_module(
         .copied()
         .collect::<HashSet<_>>();
       if !new_source_types.is_empty() {
-        chunk_graph.set_chunk_modules_source_types(&chunk_ukey, root_module_id, new_source_types);
-        chunk_graph.connect_chunk_and_module(chunk_ukey, root_module_id);
+        chunk_graph.set_chunk_modules_source_types(
+          &chunk_ukey,
+          root_module_identifier,
+          new_source_types,
+        );
+        chunk_graph.connect_chunk_and_module(chunk_ukey, root_module_identifier);
       }
     }
   } else {
-    chunk_graph.replace_module(&root_module_id, &new_module.identifier());
+    chunk_graph.replace_module(&root_module_identifier, &new_module.identifier());
   }
 
   module_graph.add_module(new_module.finish());

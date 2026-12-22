@@ -41,12 +41,12 @@ struct Eligibility {
 pub(super) fn select(compilation: &mut Compilation) -> Selection {
   let module_graph = compilation.get_module_graph();
 
-  let modules: Vec<_> = module_graph
+  let module_identifiers: Vec<_> = module_graph
     .module_graph_modules()
     .map(|(k, _)| *k)
     .collect();
   let safe_unknown_empty_commonjs_modules = get_unknown_empty_commonjs_candidates(
-    &modules,
+    &module_identifiers,
     module_graph,
     &compilation.module_graph_cache_artifact,
     &compilation
@@ -61,7 +61,7 @@ pub(super) fn select(compilation: &mut Compilation) -> Selection {
     &compilation.exports_info_artifact,
   );
 
-  let results: Vec<_> = modules
+  let results: Vec<_> = module_identifiers
     .into_par_iter()
     .map(|id| {
       check_module(
@@ -103,12 +103,12 @@ pub(super) fn select(compilation: &mut Compilation) -> Selection {
 
 fn check_module(
   compilation: &Compilation,
-  module_id: ModuleIdentifier,
+  module_identifier: ModuleIdentifier,
   empty_commonjs: bool,
   empty_star_exports: &HashSet<DependencyId>,
 ) -> Eligibility {
   let mut node = Node {
-    id: module_id,
+    id: module_identifier,
     can_be_root: !empty_commonjs,
     can_be_inner: true,
     grouped: false,
@@ -116,7 +116,7 @@ fn check_module(
   let mut reasons = Vec::new();
   let reject = |reason| Eligibility {
     node: Node {
-      id: module_id,
+      id: module_identifier,
       can_be_root: false,
       can_be_inner: false,
       grouped: false,
@@ -126,7 +126,7 @@ fn check_module(
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let module_graph = compilation.get_module_graph();
   let module = module_graph
-    .module_by_identifier(&module_id)
+    .module_by_identifier(&module_identifier)
     .expect("should have module");
   // Custom generators retain their own bailout checks; this exception belongs to JS only.
   let bailout = if empty_commonjs
@@ -147,17 +147,17 @@ fn check_module(
   if let Some(reason) = bailout {
     return reject(reason);
   }
-  if ModuleGraph::is_async(&compilation.async_modules_artifact, &module_id) {
+  if ModuleGraph::is_async(&compilation.async_modules_artifact, &module_identifier) {
     return reject("Module is async".into());
   }
   if !module.build_info().strict {
     return reject("Module is not in strict mode".into());
   }
-  if chunk_graph.get_number_of_module_chunks(module_id) == 0 {
+  if chunk_graph.get_number_of_module_chunks(module_identifier) == 0 {
     return reject("Module is not in any chunk".into());
   }
 
-  match check_exports(compilation, module_id, empty_star_exports) {
+  match check_exports(compilation, module_identifier, empty_star_exports) {
     ExportSurface::Unresolved(reason) => return reject(reason.into()),
     ExportSurface::Dynamic(reason) => {
       node.can_be_root = false;
@@ -165,13 +165,16 @@ fn check_module(
     }
     ExportSurface::Static => {}
   }
-  if chunk_graph.is_entry_module(&module_id) {
+  if chunk_graph.is_entry_module(&module_identifier) {
     node.can_be_inner = false;
     reasons.push("Module is an entry point".into());
   }
 
   if compilation.options.experiments.defer_import
-    && module_graph.is_deferred(&compilation.imported_by_defer_modules_artifact, &module_id)
+    && module_graph.is_deferred(
+      &compilation.imported_by_defer_modules_artifact,
+      &module_identifier,
+    )
   {
     reasons.push("Module is deferred".into());
     node.can_be_inner = false;
@@ -190,13 +193,13 @@ enum ExportSurface {
 
 fn check_exports(
   compilation: &Compilation,
-  module_id: ModuleIdentifier,
+  module_identifier: ModuleIdentifier,
   empty_star_exports: &HashSet<DependencyId>,
 ) -> ExportSurface {
   let module_graph = compilation.get_module_graph();
   let exports_info = compilation
     .exports_info_artifact
-    .get_exports_info_data(&module_id);
+    .get_exports_info_data(&module_identifier);
   let relevant_exports = exports_info.get_relevant_exports(None);
   let mut unknown_exports = None;
   let mut unknown_provided_exports = None;
@@ -297,17 +300,17 @@ fn is_export_info_from_dependencies(
 }
 
 fn get_unknown_empty_commonjs_candidates(
-  module_ids: &[ModuleIdentifier],
+  module_identifiers: &[ModuleIdentifier],
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
   side_effects_state_artifact: &SideEffectsStateArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> IdentifierSet {
-  module_ids
+  module_identifiers
     .par_iter()
     .with_min_len(256)
-    .filter_map(|module_id| {
-      let module = module_graph.module_by_identifier(module_id)?;
+    .filter_map(|module_identifier| {
+      let module = module_graph.module_by_identifier(module_identifier)?;
       // Most modules never qualify. Avoid export and incoming-edge analysis for those modules.
       if module.build_info().module_exports_accessed != Some(false)
         || !module.module_type().is_js_auto()
@@ -316,7 +319,7 @@ fn get_unknown_empty_commonjs_candidates(
       {
         return None;
       }
-      let exports_info = exports_info_artifact.get_exports_info_data(module_id);
+      let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
       if !matches!(
         exports_info.other_exports_info().provided(),
         Some(ExportProvided::Unknown)
@@ -339,7 +342,7 @@ fn get_unknown_empty_commonjs_candidates(
         return None;
       }
       let safe_imports = module_graph
-        .get_incoming_connections(module_id)
+        .get_incoming_connections(module_identifier)
         .all(|connection| {
           // Ignore only connections that are inactive in every runtime. A namespace used by
           // another entry must still retain the wrapper, even if unused in this one.
@@ -357,7 +360,7 @@ fn get_unknown_empty_commonjs_candidates(
           // omitted from the ESM barrel's surface during concatenation code generation.
           can_reference_unknown_empty_commonjs_without_wrapper(dependency, module_graph)
         });
-      safe_imports.then_some(*module_id)
+      safe_imports.then_some(*module_identifier)
     })
     .collect()
 }
@@ -370,7 +373,7 @@ fn get_empty_star_exports(
 ) -> HashSet<DependencyId> {
   safe_unknown_empty_commonjs_modules
     .iter()
-    .flat_map(|module_id| module_graph.get_incoming_connections(module_id))
+    .flat_map(|module_identifier| module_graph.get_incoming_connections(module_identifier))
     .filter_map(|connection| {
       let dependency = module_graph
         .dependency_by_id(&connection.dependency_id)
