@@ -9,6 +9,7 @@ jobs:
     name: Check Source Changed
     outputs:
       code_changed: ${{ steps.filter.outputs.code_changed == 'true' }}
+      watcher_changed: ${{ steps.filter.outputs.watcher_changed == 'true' }}
       document_changed: ${{ steps.filter.outputs.document_changed == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -16,13 +17,24 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
-          predicate-quantifier: 'every'
+          predicate-quantifier: 'some-with-excludes'
           filters: |
             code_changed:
+              - "**"
               - "!**/*.md"
               - "!**/*.mdx"
               - "!.agents/**"
               - "!website/**"
+            watcher_changed:
+              - "crates/rspack_watcher/**"
+              - "crates/rspack_watcher_testing/**"
+              - ".github/workflows/ci-rust.yaml"
+              - ".github/workflows/reusable-rust-test.yml"
+              - "Cargo.lock"
+              - "Cargo.toml"
+              - "rust-toolchain.toml"
+              - "!**/*.md"
+              - "!**/*.mdx"
             document_changed:
               - "website/**"
 
@@ -141,7 +153,7 @@ jobs:
           - runner: ${{ '"windows-latest"' }}
           - runner: ${{ vars.MAC_SELF_HOSTED_RUNNER_LABELS || '"macos-latest"' }}
     needs: [check-changed]
-    if: ${{ needs.check-changed.outputs.code_changed == 'true' }}
+    if: ${{ needs.check-changed.outputs.watcher_changed == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -185,7 +197,16 @@ jobs:
       - name: Log
         run: echo ${{ join(needs.*.result, ',') }}
       - name: Test check
-        if: ${{ needs.check-changed.outputs.code_changed == 'true' && join(needs.*.result, ',')!='success,success,success,success,success' }}
+        if: >-
+          ${{
+            needs.check-changed.result != 'success' ||
+            (needs.check-changed.outputs.code_changed == 'true' &&
+              (needs.rust_test.result != 'success' ||
+                needs.rust_check.result != 'success' ||
+                needs.rust_unused_dependencies.result != 'success')) ||
+            (needs.check-changed.outputs.watcher_changed == 'true' &&
+              needs.rust_watcher_test.result != 'success')
+          }}
         run: echo "Tests Failed" && exit 1
       - name: No check to Run test
         run: echo "Success"
