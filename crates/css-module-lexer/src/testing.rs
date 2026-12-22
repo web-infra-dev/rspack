@@ -1,6 +1,10 @@
 //! Internal test support for `css-module-lexer`.
 
-use crate::{Lexer, Pos, Range, TokenKind, TokenWithTrivia};
+use crate::{Lexer, Pos, Range, Token, TokenKind, TokenWithTrivia};
+
+pub fn scan_flat_value(input: &str, allow_parens: bool) -> Result<usize, usize> {
+  Lexer::new(input).scan_flat_value(0, allow_parens)
+}
 
 pub struct TokenStream<'a, 's>(crate::lexer::TokenStream<'a, 's>);
 
@@ -11,6 +15,10 @@ impl<'a, 's> TokenStream<'a, 's> {
 
   pub fn next(&mut self, keep_comments: bool) -> TokenWithTrivia {
     self.0.next(keep_comments)
+  }
+
+  pub fn peek(&mut self, keep_comments: bool) -> TokenWithTrivia {
+    self.0.peek(keep_comments)
   }
 
   pub fn next_parser_token(&mut self) -> TokenWithTrivia {
@@ -42,6 +50,18 @@ impl<'a, 's> TokenStream<'a, 's> {
       is_candidate,
       is_comment_candidate,
     );
+  }
+
+  pub fn prepare_declaration(
+    &mut self,
+    ident: Token,
+    custom: bool,
+    flat: bool,
+    track_local_functions: bool,
+  ) -> (bool, Pos) {
+    self
+      .0
+      .prepare_declaration(ident, custom, flat, track_local_functions)
   }
 
   pub fn fast_forward(&mut self, end: TokenKind) -> Option<Range> {
