@@ -28,7 +28,8 @@ pub enum OptimizationBailoutItem {
   SideEffects {
     #[cacheable(with=AsPreset)]
     node_type: SmolStr,
-    loc: String,
+    #[cacheable(with=AsPreset)]
+    loc: SmolStr,
     short_id: Box<str>,
   },
   Deferred {

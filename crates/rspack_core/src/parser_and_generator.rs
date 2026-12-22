@@ -102,7 +102,7 @@ impl Deref for TSEnumValue {
 
 #[derive(Debug)]
 pub struct SideEffectsBailoutItem {
-  pub msg: String,
+  pub msg: SmolStr,
   /// The type of AstNode
   pub ty: SmolStr,
 }
