@@ -12,6 +12,7 @@ use rspack_core::{
   SideEffectsStateArtifact, TSEnumValue, TemplateContext, TemplateReplaceSource, UsedName,
 };
 
+use super::is_constant_local_binding;
 use crate::{Atom, is_export_inlined};
 
 /// Most exports have neither an inline value nor TypeScript enum members.
@@ -93,7 +94,7 @@ impl Dependency for ESMExportSpecifierDependency {
 
   fn get_exports(
     &self,
-    _mg: &ModuleGraph,
+    mg: &ModuleGraph,
     _mg_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<ExportsSpec> {
@@ -106,6 +107,7 @@ impl Dependency for ESMExportSpecifierDependency {
         name: self.name.clone(),
         inlinable,
         this_free: self.this_free,
+        constant: is_constant_local_binding(mg, &self.id, &self.value),
       },
       Some(enum_value) => {
         ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
@@ -128,6 +130,7 @@ impl Dependency for ESMExportSpecifierDependency {
               .collect(),
           ),
           this_free: self.this_free.then_some(true),
+          constant: Some(is_constant_local_binding(mg, &self.id, &self.value)),
           ..Default::default()
         })])
       }
