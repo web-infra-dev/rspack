@@ -541,6 +541,7 @@ impl WatcherEngine {
 
     let deps = dependencies.into_vec();
     let raw_events = raw.into_vec();
+    for e in &raw_events { eprintln!("RAW {:?} {:?}", e.path, e.kind); }
     let recovered_events = recovered.into_vec();
     if deps.is_empty() && raw_events.is_empty() && recovered_events.is_empty() {
       None

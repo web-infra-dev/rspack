@@ -24,7 +24,46 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  trace_watcher:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/windows-disable-cpu-hogs
+        continue-on-error: true
+      - uses: ./.github/actions/rustup
+        with:
+          key: 'test-os-"windows-latest"'
+      - name: Compile original regression test
+        shell: bash
+        run: |
+          printf '\n[profile.test]\ndebug = false\n' >> Cargo.toml
+          cargo test -p rspack_watcher_testing --test trace_directory_removal --no-run --message-format=json > build.json
+      - name: Trace removal and compare absence tracking
+        shell: bash
+        run: |
+          python -u - <<'PY'
+          import json, os, subprocess, concurrent.futures, collections
+          binary, = [r['executable'] for r in map(json.loads, open('build.json', encoding='utf-8')) if r.get('executable') and r['target']['name']=='trace_directory_removal']
+          def run(i):
+              env = dict(os.environ, TRACK_ABSENCE=str(i%2))
+              test = 'delayed_directory_replacement' if i < 40 else 'dir_replaced_by_aged_dir_with_parent_dir_watched_ends_with_change'
+              r = subprocess.run([binary, test, '--exact', '--nocapture'], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15)
+              assert 'running 1 test' in r.stdout, r.stdout
+              return (i<40, i%2, r.returncode, 'SECOND_REMOVE' in r.stdout, 'SELF_MISSING' in r.stdout), r.stdout
+          totals = collections.Counter()
+          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+              for i,(key,log) in enumerate(pool.map(run,range(1040))):
+                  totals[key] += 1
+                  if totals[key] <= (3 if key[2] else 1):
+                      print(i, key, log)
+                  if i%100 == 39:
+                      print('delayed, track_absence, exit, second_remove, self_missing', totals)
+          PY
+
   rust_tests:
+    if: github.event_name != 'workflow_dispatch'
     name: Run Rust Tests
     uses: ./.github/workflows/reusable-rust-test.yml
 
