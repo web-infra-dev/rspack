@@ -1,24 +1,115 @@
-//! Single-root scope hoisting with no speculative importer search.
-//! A dependency can join a factory only after every active importer has
-//! been assigned to that factory. Cycles are decided as a single unit.
-use super::*;
+//! Build the importer graph, group modules and handle existing entry-local copies.
+use rayon::prelude::*;
+use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_core::{
+  ChunkUkey, Compilation, Dependency, DependencyId, ExportProvided, ModuleGraphConnection,
+  ModuleIdentifier, RuntimeCondition, RuntimeSpec, concatenated_module::is_esm_dep_like,
+  filter_runtime,
+};
+use rustc_hash::{FxHashMap, FxHashSet as HashSet};
+use smallvec::SmallVec;
 
-type Edges = SmallVec<[u32; 2]>;
+use super::{
+  ConcatConfiguration,
+  scc::{Edges, assign_groups},
+  selection::Node,
+};
 
-pub(super) struct Node {
-  pub(super) id: ModuleIdentifier,
-  pub(super) can_be_root: bool,
-  pub(super) can_be_inner: bool,
-  pub(super) grouped: bool,
+type Groups = FxHashMap<u32, ConcatConfiguration>;
+
+pub(super) fn plan(
+  compilation: &Compilation,
+  nodes: &mut [Node],
+  empty_star_exports: &HashSet<DependencyId>,
+) -> Vec<ConcatConfiguration> {
+  // Reserve u32::MAX for modules that have not yet been assigned.
+  let count = u32::try_from(nodes.len()).expect("too many modules for concatenation");
+  let indices = nodes.iter().zip(0..count).map(|(n, i)| (n.id, i)).collect();
+
+  let graph = ImportGraph {
+    compilation,
+    indices,
+    empty_star_exports,
+  };
+
+  let owners = assign_groups(&graph.collect_importers(nodes));
+  let mut groups = Groups::default();
+  for (i, &root) in owners.iter().enumerate() {
+    if root as usize != i && nodes[root as usize].can_be_root {
+      groups
+        .entry(root)
+        .or_insert_with(|| new_group(compilation, nodes[root as usize].id))
+        .add(nodes[i].id);
+    }
+  }
+  graph.add_entry_copies(nodes, &owners, &mut groups);
+  let mut groups = groups.into_values().collect::<Vec<_>>();
+  if !empty_star_exports.is_empty() {
+    groups.retain(|group| graph.includes_empty_star_targets(group));
+  }
+  // Reuse the existing dense index for diagnostics and name prewarming.
+  // A module may occur in several groups in independent runtimes.
+  for group in &groups {
+    for id in &group.modules {
+      nodes[graph.indices[id] as usize].grouped = true;
+    }
+  }
+  groups.sort_unstable_by_key(|g| g.root_module);
+  groups
+}
+
+fn new_group(compilation: &Compilation, id: ModuleIdentifier) -> ConcatConfiguration {
+  let artifact = &compilation.build_chunk_graph_artifact;
+  let cg = &artifact.chunk_graph;
+  let runtime =
+    RuntimeSpec::from_runtimes(cg.get_module_runtimes_iter(id, &artifact.chunk_by_ukey));
+  let exports = compilation.exports_info_artifact.get_exports_info_data(&id);
+  let active_runtime = match filter_runtime(Some(&runtime), |r| exports.is_module_used(r)) {
+    RuntimeCondition::Boolean(true) => Some(runtime),
+    RuntimeCondition::Boolean(false) => None,
+    RuntimeCondition::Spec(spec) => Some(spec),
+  };
+  ConcatConfiguration::new(id, active_runtime)
 }
 
 struct ImportGraph<'a> {
   compilation: &'a Compilation,
   indices: IdentifierMap<u32>,
-  ignorable_dynamic_star_export_dependencies: &'a HashSet<DependencyId>,
+  empty_star_exports: &'a HashSet<DependencyId>,
 }
 
 impl ImportGraph<'_> {
+  fn collect_importers(&self, nodes: &[Node]) -> Vec<Edges> {
+    let compilation = self.compilation;
+    let mg = compilation.get_module_graph();
+    let artifact = &compilation.build_chunk_graph_artifact;
+    let cg = &artifact.chunk_graph;
+    nodes
+      .par_iter()
+      .with_min_len(64)
+      .map_init(IdentifierSet::default, |seen, node| {
+        if !node.can_be_inner {
+          return Edges::new();
+        }
+        let id = node.id;
+        // A single chunk already owns exactly the runtime set we need.
+        let chunks = cg.get_module_chunks(id);
+        let merged;
+        let runtime = if chunks.len() == 1 {
+          artifact
+            .chunk_by_ukey
+            .expect_get(chunks.iter().next().expect("one chunk"))
+            .runtime()
+        } else {
+          merged =
+            RuntimeSpec::from_runtimes(cg.get_module_runtimes_iter(id, &artifact.chunk_by_ukey));
+          &merged
+        };
+        self.importers(id, runtime, None, mg.get_incoming_connections(&id), seen)
+      })
+      .collect()
+  }
+
   // A blocked module may still absorb its dependencies, but cannot become
   // an inner module itself. Never cross a factory boundary within a runtime.
   fn importers<'a>(
@@ -101,31 +192,8 @@ impl ImportGraph<'_> {
       if !colocated {
         return Edges::new();
       }
-      // An unknown export surface can still forward statically named bindings.
-      let known = matches!(
-        compilation
-          .exports_info_artifact
-          .get_exports_info_data(&origin)
-          .other_exports_info()
-          .provided(),
-        Some(ExportProvided::NotProvided)
-      );
-      if !known
-        && !self
-          .ignorable_dynamic_star_export_dependencies
-          .contains(dep.id())
-        && dep
-          .as_module_dependency()
-          .expect("module dependency")
-          .get_referenced_exports(
-            mg,
-            &compilation.module_graph_cache_artifact,
-            &compilation.exports_info_artifact,
-            None,
-          )
-          .iter()
-          .any(|item| item.name.is_empty())
-      {
+
+      if !self.can_reference_exports(origin, dep) {
         // A separate import from the same module may name the binding.
         pending.push(origin);
         continue;
@@ -138,222 +206,113 @@ impl ImportGraph<'_> {
     }
     parents
   }
-}
 
-pub(super) fn plan(
-  compilation: &Compilation,
-  nodes: &mut [Node],
-  ignorable_dynamic_star_export_dependencies: &HashSet<DependencyId>,
-) -> Vec<ConcatConfiguration> {
-  let mg = compilation.get_module_graph();
-  let artifact = &compilation.build_chunk_graph_artifact;
-  let cg = &artifact.chunk_graph;
-  // Reserve u32::MAX for modules that have not yet been assigned.
-  let count = u32::try_from(nodes.len()).expect("too many modules for concatenation");
-  let indices = nodes.iter().zip(0..count).map(|(n, i)| (n.id, i)).collect();
-
-  let graph = ImportGraph {
-    compilation,
-    indices,
-    ignorable_dynamic_star_export_dependencies,
-  };
-  let parents: Vec<Edges> = nodes
-    .par_iter()
-    .with_min_len(64)
-    .map_init(IdentifierSet::default, |seen, node| {
-      if !node.can_be_inner {
-        return Edges::new();
-      }
-      let id = node.id;
-      // A single chunk already owns exactly the runtime set we need.
-      let chunks = cg.get_module_chunks(id);
-      let merged;
-      let runtime = if chunks.len() == 1 {
-        artifact
-          .chunk_by_ukey
-          .expect_get(chunks.iter().next().expect("one chunk"))
-          .runtime()
-      } else {
-        merged =
-          RuntimeSpec::from_runtimes(cg.get_module_runtimes_iter(id, &artifact.chunk_by_ukey));
-        &merged
-      };
-      graph.importers(id, runtime, None, mg.get_incoming_connections(&id), seen)
-    })
-    .collect();
-  let owners = assign_groups(&parents);
-  drop(parents);
-  let mut groups: FxHashMap<u32, ConcatConfiguration> = FxHashMap::default();
-  let new_group = |root: u32| {
-    let id = nodes[root as usize].id;
-    let runtime =
-      RuntimeSpec::from_runtimes(cg.get_module_runtimes_iter(id, &artifact.chunk_by_ukey));
-    let exports = compilation.exports_info_artifact.get_exports_info_data(&id);
-    let active_runtime = match filter_runtime(Some(&runtime), |r| exports.is_module_used(r)) {
-      RuntimeCondition::Boolean(true) => Some(runtime),
-      RuntimeCondition::Boolean(false) => None,
-      RuntimeCondition::Spec(spec) => Some(spec),
-    };
-    ConcatConfiguration::new(id, active_runtime)
-  };
-  for (i, &root) in owners.iter().enumerate() {
-    if root as usize != i && nodes[root as usize].can_be_root {
-      groups
-        .entry(root)
-        .or_insert_with(|| new_group(root))
-        .add(nodes[i].id);
-    }
+  // An unknown export surface can still forward statically named bindings.
+  fn can_reference_exports(&self, origin: ModuleIdentifier, dep: &dyn Dependency) -> bool {
+    let compilation = self.compilation;
+    let mg = compilation.get_module_graph();
+    let known = matches!(
+      compilation
+        .exports_info_artifact
+        .get_exports_info_data(&origin)
+        .other_exports_info()
+        .provided(),
+      Some(ExportProvided::NotProvided)
+    );
+    known
+      || self.empty_star_exports.contains(dep.id())
+      || dep
+        .as_module_dependency()
+        .expect("module dependency")
+        .get_referenced_exports(
+          mg,
+          &compilation.module_graph_cache_artifact,
+          &compilation.exports_info_artifact,
+          None,
+        )
+        .iter()
+        .all(|item| !item.name.is_empty())
   }
 
   // Entry chunks can already contain separate copies of a module. Partition
   // incoming edges by runtime so a require in one entry does not block ESM
   // concatenation in another. Never create a new copy or split a shared root.
-  let mut seen = IdentifierSet::default();
-  for (i, node) in nodes.iter().enumerate() {
-    let id = node.id;
-    if !node.can_be_inner
-      || owners[i] as usize != i
-      || groups.contains_key(&(i as u32))
-      || cg.get_number_of_module_chunks(id) < 2
-    {
-      continue;
-    }
-    let chunks = cg.get_module_chunks(id);
-    let mut by_runtime = FxHashMap::default();
-    if !chunks.iter().all(|key| {
-      let runtime = artifact.chunk_by_ukey.expect_get(key).runtime();
-      !runtime.is_empty()
-        && runtime
-          .iter()
-          .all(|&r| by_runtime.insert(r, *key).is_none())
-    }) {
-      continue;
-    }
-    let mut local: FxHashMap<_, Vec<_>> = FxHashMap::default();
-    for edge in mg.get_incoming_connections(&id) {
-      let Some(origin) = edge.original_module_identifier else {
-        local.clear();
-        break;
-      };
-      if cg.get_number_of_module_chunks(origin) == 0 {
-        continue;
-      }
-      for r in cg
-        .get_module_runtimes_iter(origin, &artifact.chunk_by_ukey)
-        .flat_map(|rt| rt.iter())
+  fn add_entry_copies(&self, nodes: &[Node], owners: &[u32], groups: &mut Groups) {
+    let compilation = self.compilation;
+    let mg = compilation.get_module_graph();
+    let artifact = &compilation.build_chunk_graph_artifact;
+    let cg = &artifact.chunk_graph;
+    let mut seen = IdentifierSet::default();
+    for (i, node) in nodes.iter().enumerate() {
+      let id = node.id;
+      if !node.can_be_inner
+        || owners[i] as usize != i
+        || groups.contains_key(&(i as u32))
+        || cg.get_number_of_module_chunks(id) < 2
       {
-        if let Some(&key) = by_runtime.get(r) {
-          local.entry(key).or_default().push(edge);
+        continue;
+      }
+      let chunks = cg.get_module_chunks(id);
+      let mut by_runtime = FxHashMap::default();
+      if !chunks.iter().all(|key| {
+        let runtime = artifact.chunk_by_ukey.expect_get(key).runtime();
+        !runtime.is_empty()
+          && runtime
+            .iter()
+            .all(|&r| by_runtime.insert(r, *key).is_none())
+      }) {
+        continue;
+      }
+      let mut local: FxHashMap<_, Vec<_>> = FxHashMap::default();
+      for edge in mg.get_incoming_connections(&id) {
+        let Some(origin) = edge.original_module_identifier else {
+          local.clear();
+          break;
+        };
+        if cg.get_number_of_module_chunks(origin) == 0 {
+          continue;
+        }
+        for r in cg
+          .get_module_runtimes_iter(origin, &artifact.chunk_by_ukey)
+          .flat_map(|rt| rt.iter())
+        {
+          if let Some(&key) = by_runtime.get(r) {
+            local.entry(key).or_default().push(edge);
+          }
+        }
+      }
+      for (key, edges) in local {
+        let runtime = artifact.chunk_by_ukey.expect_get(&key).runtime();
+        let parents = self.importers(id, runtime, Some(key), edges.into_iter(), &mut seen);
+        let Some(&first) = parents.first() else {
+          continue;
+        };
+        let root = owners[first as usize];
+        if nodes[root as usize].can_be_root && parents.iter().all(|&p| owners[p as usize] == root) {
+          groups
+            .entry(root)
+            .or_insert_with(|| new_group(compilation, nodes[root as usize].id))
+            .add(id);
         }
       }
     }
-    for (key, edges) in local {
-      let runtime = artifact.chunk_by_ukey.expect_get(&key).runtime();
-      let parents = graph.importers(id, runtime, Some(key), edges.into_iter(), &mut seen);
-      let Some(&first) = parents.first() else {
-        continue;
-      };
-      let root = owners[first as usize];
-      if nodes[root as usize].can_be_root && parents.iter().all(|&p| owners[p as usize] == root) {
-        groups
-          .entry(root)
-          .or_insert_with(|| new_group(root))
-          .add(id);
-      }
-    }
   }
-  let mut groups = groups.into_values().collect::<Vec<_>>();
+
   // Empty star targets may omit the wrapper only if they actually join the group.
-  if !ignorable_dynamic_star_export_dependencies.is_empty() {
-    groups.retain(|group| {
-      group.modules.iter().all(|id| {
-        mg.module_by_identifier(id)
-          .expect("module")
-          .build_info()
-          .all_star_exports
-          .iter()
-          .all(|dep| {
-            !ignorable_dynamic_star_export_dependencies.contains(dep)
-              || mg
-                .module_identifier_by_dependency_id(dep)
-                .is_some_and(|target| group.modules.contains(target))
-          })
-      })
-    });
-  }
-  // Reuse the existing dense index for diagnostics and name prewarming.
-  // A module may occur in several groups in independent runtimes.
-  for group in &groups {
-    for id in &group.modules {
-      nodes[graph.indices[id] as usize].grouped = true;
-    }
-  }
-  groups.sort_unstable_by_key(|g| g.root_module);
-  groups
-}
-
-// Follow edges towards importers. Tarjan finishes these components before
-// the modules they import, so we can assign owners as soon as an SCC closes.
-// No reverse adjacency lists, component graph or separate ready queue.
-fn assign_groups(parents: &[Edges]) -> Vec<u32> {
-  const UNASSIGNED: u32 = u32::MAX;
-  let mut owners = vec![UNASSIGNED; parents.len()];
-  let mut discovery = vec![0u32; parents.len()];
-  let mut low = vec![0u32; parents.len()];
-  let mut active = Vec::<u32>::new();
-  // Explicit DFS frames (module, next edge) keep deep chains off the call stack.
-  let mut frames = Vec::<(u32, u32)>::new();
-  let mut time = 0;
-  for start in 0..parents.len() {
-    if owners[start] != UNASSIGNED {
-      continue;
-    }
-    frames.push((start as u32, 0));
-    while let Some((id, next)) = frames.last_mut() {
-      let v = *id as usize;
-      if *next == 0 {
-        time += 1;
-        discovery[v] = time;
-        low[v] = time;
-        active.push(*id);
-      }
-      if let Some(&p) = parents[v].get(*next as usize) {
-        *next += 1;
-        let importer = p as usize;
-        if discovery[importer] == 0 {
-          frames.push((p, 0));
-        } else if owners[importer] == UNASSIGNED {
-          low[v] = low[v].min(discovery[importer]);
-        }
-        continue;
-      }
-      let id = *id;
-      frames.pop();
-      if let Some(&(caller, _)) = frames.last() {
-        low[caller as usize] = low[caller as usize].min(low[v]);
-      }
-      if low[v] != discovery[v] {
-        continue;
-      }
-
-      let first = active
+  fn includes_empty_star_targets(&self, group: &ConcatConfiguration) -> bool {
+    let mg = self.compilation.get_module_graph();
+    group.modules.iter().all(|id| {
+      mg.module_by_identifier(id)
+        .expect("module")
+        .build_info()
+        .all_star_exports
         .iter()
-        .rposition(|&m| m == id)
-        .expect("active SCC root");
-      let members = &active[first..];
-      // Only internal edges still have no owner here. Without a unique
-      // external owner the members retain their individual factories.
-      let mut external = members
-        .iter()
-        .flat_map(|&m| &parents[m as usize])
-        .map(|&p| owners[p as usize])
-        .filter(|&o| o != UNASSIGNED);
-      let owner = external.next().filter(|&root| external.all(|o| o == root));
-      for &m in members {
-        owners[m as usize] = owner.unwrap_or(m);
-      }
-      active.truncate(first);
-    }
+        .all(|dep| {
+          !self.empty_star_exports.contains(dep)
+            || mg
+              .module_identifier_by_dependency_id(dep)
+              .is_some_and(|target| group.modules.contains(target))
+        })
+    })
   }
-  owners
 }

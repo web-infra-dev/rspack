@@ -1,0 +1,71 @@
+//! Assign a root to each module in a dense graph of module -> importer edges.
+//! This pass only sees eligible edges. Chunk and runtime checks live in topological.
+use smallvec::SmallVec;
+
+pub(super) type Edges = SmallVec<[u32; 2]>;
+
+// Follow edges towards importers. Tarjan finishes these components before
+// the modules they import, so we can assign owners as soon as an SCC closes.
+// No reverse adjacency lists, component graph or separate ready queue.
+pub(super) fn assign_groups(parents: &[Edges]) -> Vec<u32> {
+  const UNASSIGNED: u32 = u32::MAX;
+  let mut owners = vec![UNASSIGNED; parents.len()];
+  let mut discovery = vec![0u32; parents.len()];
+  let mut low = vec![0u32; parents.len()];
+  let mut active = Vec::<u32>::new();
+  // Explicit DFS frames (module, next edge) keep deep chains off the call stack.
+  let mut frames = Vec::<(u32, u32)>::new();
+  let mut time = 0;
+  for start in 0..parents.len() {
+    if owners[start] != UNASSIGNED {
+      continue;
+    }
+    frames.push((start as u32, 0));
+    while let Some((id, next)) = frames.last_mut() {
+      let v = *id as usize;
+      if *next == 0 {
+        time += 1;
+        discovery[v] = time;
+        low[v] = time;
+        active.push(*id);
+      }
+      if let Some(&p) = parents[v].get(*next as usize) {
+        *next += 1;
+        let importer = p as usize;
+        if discovery[importer] == 0 {
+          frames.push((p, 0));
+        } else if owners[importer] == UNASSIGNED {
+          low[v] = low[v].min(discovery[importer]);
+        }
+        continue;
+      }
+      let id = *id;
+      frames.pop();
+      if let Some(&(caller, _)) = frames.last() {
+        low[caller as usize] = low[caller as usize].min(low[v]);
+      }
+      if low[v] != discovery[v] {
+        continue;
+      }
+
+      let first = active
+        .iter()
+        .rposition(|&m| m == id)
+        .expect("active SCC root");
+      let members = &active[first..];
+      // Only internal edges still have no owner here. Without a unique
+      // external owner the members retain their individual factories.
+      let mut external = members
+        .iter()
+        .flat_map(|&m| &parents[m as usize])
+        .map(|&p| owners[p as usize])
+        .filter(|&o| o != UNASSIGNED);
+      let owner = external.next().filter(|&root| external.all(|o| o == root));
+      for &m in members {
+        owners[m as usize] = owner.unwrap_or(m);
+      }
+      active.truncate(first);
+    }
+  }
+  owners
+}

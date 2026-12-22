@@ -1,4 +1,24 @@
-use super::*;
+//! Preserve the pre-concatenation graph facts needed by deferred stats messages.
+use std::{borrow::Cow, sync::Arc};
+
+use itertools::Itertools;
+use rayon::prelude::*;
+use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_core::{
+  ChunkUkey, Compilation, DependenciesBlock, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
+  OptimizationBailoutItem, OptimizationBailoutReason, RuntimeCondition, RuntimeSpec,
+  concatenated_module::is_esm_dep_like, filter_runtime, get_cached_readable_identifier,
+};
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
+
+use super::selection::{InnerBailouts, Node};
+
+struct RootImports {
+  root: ModuleIdentifier,
+  runtime: RuntimeSpec,
+  targets: Vec<ModuleIdentifier>,
+}
 
 // A shared dependency can have thousands of importers. Capture each relevant
 // module once before rewiring the graph. Only stats needs per-root explanations.
@@ -29,26 +49,57 @@ struct Bailout {
   snapshot: Arc<Snapshot>,
 }
 
-pub(super) fn record(
-  compilation: &mut Compilation,
-  nodes: &[topological::Node],
-  reasons: &IdentifierMap<Arc<Cow<'static, str>>>,
-) {
+pub(super) fn record(compilation: &mut Compilation, nodes: &[Node], reasons: &InnerBailouts) {
+  let roots = collect_root_imports(compilation, nodes);
+  if roots.is_empty() {
+    return;
+  }
+  let snapshot = Arc::new(Snapshot::capture(compilation, &roots, reasons));
+  let mg = compilation.get_module_graph_mut();
+  for RootImports {
+    root,
+    runtime,
+    targets,
+  } in roots
+  {
+    let reason: Arc<dyn OptimizationBailoutReason> = Arc::new(Bailout {
+      root,
+      runtime,
+      snapshot: Arc::clone(&snapshot),
+    });
+    mg.get_optimization_bailout_mut(&root)
+      .extend(
+        targets
+          .into_iter()
+          .map(|module| OptimizationBailoutItem::Deferred {
+            module,
+            reason: Arc::clone(&reason),
+          }),
+      );
+  }
+}
+
+fn is_active(
+  compilation: &Compilation,
+  edge: &ModuleGraphConnection,
+  runtime: Option<&RuntimeSpec>,
+) -> bool {
+  edge.is_target_active(
+    compilation.get_module_graph(),
+    runtime,
+    &compilation.module_graph_cache_artifact,
+    &compilation
+      .build_module_graph_artifact
+      .side_effects_state_artifact,
+    &compilation.exports_info_artifact,
+  )
+}
+
+fn collect_root_imports(compilation: &Compilation, nodes: &[Node]) -> Vec<RootImports> {
   let mg = compilation.get_module_graph();
   let artifact = &compilation.build_chunk_graph_artifact;
   let cg = &artifact.chunk_graph;
-  let active = |edge: &ModuleGraphConnection, rt: Option<&RuntimeSpec>| {
-    edge.is_target_active(
-      mg,
-      rt,
-      &compilation.module_graph_cache_artifact,
-      &compilation
-        .build_module_graph_artifact
-        .side_effects_state_artifact,
-      &compilation.exports_info_artifact,
-    )
-  };
-  let roots: Vec<_> = nodes
+  nodes
     .par_iter()
     .with_min_len(128)
     .filter_map(|node| {
@@ -69,108 +120,128 @@ pub(super) fn record(
           }
           let edge = mg.connection_by_dependency_id(dep.id())?;
           let target = *edge.module_identifier();
-          (target != root && active(edge, Some(&runtime))).then_some(target)
+          (target != root && is_active(compilation, edge, Some(&runtime))).then_some(target)
         })
         .collect::<Vec<_>>();
       targets.sort_unstable();
       targets.dedup();
-      (!targets.is_empty()).then_some((root, runtime, targets))
+      (!targets.is_empty()).then_some(RootImports {
+        root,
+        runtime,
+        targets,
+      })
     })
-    .collect();
-  if roots.is_empty() {
-    return;
-  }
-  let targets: IdentifierSet = roots
-    .iter()
-    .flat_map(|(_, _, ids)| ids.iter().copied())
-    .collect();
-  let mut needed = targets.clone();
-  for &target in &targets {
-    if !reasons.contains_key(&target) {
-      needed.extend(
-        mg.get_incoming_connections(&target)
-          .filter_map(|e| e.original_module_identifier),
-      );
+    .collect()
+}
+
+impl Snapshot {
+  fn capture(compilation: &Compilation, roots: &[RootImports], reasons: &InnerBailouts) -> Self {
+    let mg = compilation.get_module_graph();
+    let artifact = &compilation.build_chunk_graph_artifact;
+    let targets: IdentifierSet = roots
+      .iter()
+      .flat_map(|root| root.targets.iter().copied())
+      .collect();
+    let mut needed = targets.clone();
+    for &target in &targets {
+      if !reasons.contains_key(&target) {
+        needed.extend(
+          mg.get_incoming_connections(&target)
+            .filter_map(|e| e.original_module_identifier),
+        );
+      }
     }
+    needed.extend(roots.iter().map(|root| root.root));
+    let facts: IdentifierMap<_> = needed
+      .into_par_iter()
+      .map(|id| {
+        (
+          id,
+          Facts::capture(compilation, id, targets.contains(&id), reasons),
+        )
+      })
+      .collect();
+    let mut names = FxHashMap::default();
+    for info in facts.values() {
+      for &key in &info.chunks {
+        names.entry(key).or_insert_with(|| {
+          artifact
+            .chunk_by_ukey
+            .expect_get(&key)
+            .name()
+            .map(Into::into)
+        });
+      }
+    }
+
+    Self { facts, names }
   }
-  needed.extend(roots.iter().map(|&(id, _, _)| id));
-  let facts: IdentifierMap<_> = needed
-    .into_par_iter()
-    .map(|id| {
-      let mut info = Facts {
-        reason: reasons.get(&id).map(Arc::clone),
-        ..Default::default()
-      };
-      if cg.get_number_of_module_chunks(id) == 0 {
-        return (id, info);
+}
+
+impl Facts {
+  fn capture(
+    compilation: &Compilation,
+    id: ModuleIdentifier,
+    target: bool,
+    reasons: &InnerBailouts,
+  ) -> Self {
+    let mg = compilation.get_module_graph();
+    let artifact = &compilation.build_chunk_graph_artifact;
+    let cg = &artifact.chunk_graph;
+    let mut info = Facts {
+      reason: reasons.get(&id).map(Arc::clone),
+      ..Default::default()
+    };
+    if cg.get_number_of_module_chunks(id) == 0 {
+      return info;
+    }
+    info.chunks.extend(cg.get_module_chunks(id).iter().copied());
+    if info.reason.is_some() {
+      return info;
+    }
+    let runtime =
+      RuntimeSpec::from_runtimes(cg.get_module_runtimes_iter(id, &artifact.chunk_by_ukey));
+
+    for edge in mg.get_incoming_connections(&id) {
+      let dep = mg.dependency_by_id(&edge.dependency_id);
+      let unsupported = (!is_esm_dep_like(dep)).then(|| dep.dependency_type().as_str());
+      if !target
+        && unsupported.is_none()
+        && !edge
+          .original_module_identifier
+          .is_some_and(|id| reasons.contains_key(&id))
+      {
+        continue;
       }
-      info.chunks.extend(cg.get_module_chunks(id).iter().copied());
-      if info.reason.is_none() {
-        let runtime =
-          RuntimeSpec::from_runtimes(cg.get_module_runtimes_iter(id, &artifact.chunk_by_ukey));
-        let target = targets.contains(&id);
-        for edge in mg.get_incoming_connections(&id) {
-          let dep = mg.dependency_by_id(&edge.dependency_id);
-          let unsupported = (!is_esm_dep_like(dep)).then(|| dep.dependency_type().as_str());
-          if !target
-            && unsupported.is_none()
-            && !edge
-              .original_module_identifier
-              .is_some_and(|id| reasons.contains_key(&id))
-          {
-            continue;
-          }
-          let origin = edge.original_module_identifier;
-          let condition = filter_runtime(Some(&runtime), |rt| {
-            active(edge, rt)
-              && origin.is_none_or(|mid| {
-                cg.get_number_of_module_chunks(mid) > 0
-                  && cg
-                    .get_module_runtimes_iter(mid, &artifact.chunk_by_ukey)
-                    .any(|r| rt.is_none_or(|rt| !rt.is_disjoint(r)))
-              })
-          });
-          if !matches!(condition, RuntimeCondition::Boolean(false)) {
-            info.imports.push(Incoming {
-              origin,
-              unsupported,
-              condition,
-            });
-          }
-        }
-      }
-      (id, info)
-    })
-    .collect();
-  let mut names = FxHashMap::default();
-  for info in facts.values() {
-    for &key in &info.chunks {
-      names.entry(key).or_insert_with(|| {
-        artifact
-          .chunk_by_ukey
-          .expect_get(&key)
-          .name()
-          .map(Into::into)
+      let origin = edge.original_module_identifier;
+      let condition = filter_runtime(Some(&runtime), |rt| {
+        is_active(compilation, edge, rt)
+          && origin.is_none_or(|mid| {
+            cg.get_number_of_module_chunks(mid) > 0
+              && cg
+                .get_module_runtimes_iter(mid, &artifact.chunk_by_ukey)
+                .any(|r| rt.is_none_or(|rt| !rt.is_disjoint(r)))
+          })
       });
+      if !matches!(condition, RuntimeCondition::Boolean(false)) {
+        info.imports.push(Incoming {
+          origin,
+          unsupported,
+          condition,
+        });
+      }
     }
+
+    info
   }
-  let snapshot = Arc::new(Snapshot { facts, names });
-  let mg = compilation.get_module_graph_mut();
-  for (root, runtime, targets) in roots {
-    let reason: Arc<dyn OptimizationBailoutReason> = Arc::new(Bailout {
-      root,
-      runtime,
-      snapshot: Arc::clone(&snapshot),
-    });
-    mg.get_optimization_bailout_mut(&root)
-      .extend(
-        targets
-          .into_iter()
-          .map(|module| OptimizationBailoutItem::Deferred {
-            module,
-            reason: Arc::clone(&reason),
-          }),
-      );
+}
+
+impl Incoming {
+  fn applies_to(&self, runtime: &RuntimeSpec) -> bool {
+    match &self.condition {
+      RuntimeCondition::Boolean(active) => *active,
+      RuntimeCondition::Spec(spec) => !spec.is_disjoint(runtime),
+    }
   }
 }
 
@@ -220,12 +291,9 @@ impl OptimizationBailoutReason for Bailout {
         missing.join(", ")
       );
     }
-    let relevant = |edge: &Incoming| match &edge.condition {
-      RuntimeCondition::Boolean(b) => *b,
-      RuntimeCondition::Spec(s) => !s.is_disjoint(&self.runtime),
-    };
+
     let mut others = IdentifierSet::default();
-    for edge in info.imports.iter().filter(|e| relevant(e)) {
+    for edge in info.imports.iter().filter(|e| e.applies_to(&self.runtime)) {
       let Some(origin) = edge.origin else {
         return format!("{prefix}: Module {name} is referenced");
       };
@@ -259,15 +327,29 @@ impl OptimizationBailoutReason for Bailout {
         different.join(", ")
       );
     }
+    self
+      .importer_reason(module, others, &prefix, readable)
+      .unwrap_or(prefix)
+  }
+}
+
+impl Bailout {
+  fn importer_reason(
+    &self,
+    module: ModuleIdentifier,
+    others: IdentifierSet,
+    prefix: &str,
+    readable: impl Fn(ModuleIdentifier) -> String,
+  ) -> Option<String> {
     for id in std::iter::once(module).chain(others.into_iter().sorted_unstable()) {
       let fact = &self.snapshot.facts[&id];
       if let Some(reason) = &fact.reason {
-        return format!("{prefix} because of {id}: {reason}");
+        return Some(format!("{prefix} because of {id}: {reason}"));
       }
       let mut syntax: IdentifierMap<Vec<&'static str>> = IdentifierMap::default();
       for edge in &fact.imports {
         let Some(origin) = edge.origin else { continue };
-        if origin == id || !relevant(edge) {
+        if origin == id || !edge.applies_to(&self.runtime) {
           continue;
         }
         if let Some(kind) = edge.unsupported {
@@ -280,7 +362,7 @@ impl OptimizationBailoutReason for Bailout {
             .get(&origin)
             .and_then(|f| f.reason.as_ref())
         {
-          return format!("{prefix} because of {origin}: {reason}");
+          return Some(format!("{prefix} because of {origin}: {reason}"));
         }
       }
       if !syntax.is_empty() {
@@ -295,12 +377,12 @@ impl OptimizationBailoutReason for Bailout {
             )
           })
           .join(", ");
-        return format!(
+        return Some(format!(
           "{prefix}: Module {} is referenced from these modules with unsupported syntax: {list}",
           readable(id)
-        );
+        ));
       }
     }
-    prefix
+    None
   }
 }
