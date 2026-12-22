@@ -26,7 +26,7 @@ use rspack_core::{
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::itoa;
+use rspack_util::{concat_string, itoa};
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 
@@ -546,23 +546,6 @@ impl OptimizationBailoutReason for Warning {
 }
 
 impl ModuleConcatenationPlugin {
-  fn set_bailout_reason(
-    &self,
-    module: &ModuleIdentifier,
-    reason: Cow<'static, str>,
-    mg: &mut ModuleGraph,
-  ) {
-    self.set_inner_bailout_reason(module, reason.clone());
-    mg.get_optimization_bailout_mut(module)
-      .push(OptimizationBailoutItem::Message(format!(
-        "ModuleConcatenation bailout: {reason}"
-      )));
-  }
-
-  fn set_inner_bailout_reason(&self, module: &ModuleIdentifier, reason: Cow<'static, str>) {
-    self.bailout_reason_map.insert(*module, Arc::new(reason));
-  }
-
   fn get_inner_bailout_reason(
     &self,
     module_id: &ModuleIdentifier,
@@ -1171,12 +1154,6 @@ impl ModuleConcatenationPlugin {
 
         if let Some(unknown_exports) = unknown_exports {
           let cur_bailout_reason = unknown_exports.join(", ");
-          // self.set_bailout_reason(
-          //   &module_id,
-          //   format!("Reexports in this module do not have a static target ({bailout_reason})"),
-          //   &mut module_graph,
-          // );
-
           bailout_reason.push(
             format!("Reexports in this module do not have a static target ({cur_bailout_reason})")
               .into(),
@@ -1186,22 +1163,12 @@ impl ModuleConcatenationPlugin {
         }
         if let Some(unknown_provided_exports) = unknown_provided_exports {
           let cur_bailout_reason = unknown_provided_exports.join(", ");
-          // self.set_bailout_reason(
-          //   &module_id,
-          //   format!("List of module exports is dynamic ({bailout_reason})"),
-          //   &mut module_graph,
-          // );
           bailout_reason
             .push(format!("List of module exports is dynamic ({cur_bailout_reason})").into());
           can_be_root = false;
         }
 
         if is_entry_module {
-          // self.set_bailout_reason(
-          //   &module_id,
-          //   "Module is an entry point".to_string(),
-          //   &mut module_graph,
-          // );
           can_be_inner = false;
           bailout_reason.push("Module is an entry point".into());
         }
@@ -1226,7 +1193,7 @@ impl ModuleConcatenationPlugin {
     let module_graph = compilation.get_module_graph_mut();
 
     let mut cache_modules = Vec::with_capacity(res.len());
-    for (can_be_root, can_be_inner, module_id, bailout_reason) in res {
+    for (can_be_root, can_be_inner, module_id, bailout_reasons) in res {
       if can_be_root || can_be_inner {
         cache_modules.push(module_id);
       }
@@ -1236,8 +1203,16 @@ impl ModuleConcatenationPlugin {
       if can_be_inner {
         possible_inners.insert(module_id);
       }
-      for bailout_reason in bailout_reason {
-        self.set_bailout_reason(&module_id, bailout_reason, module_graph);
+      if !bailout_reasons.is_empty() {
+        let bailouts = module_graph.get_optimization_bailout_mut(&module_id);
+        bailouts.reserve_exact(bailout_reasons.len());
+        for reason in bailout_reasons {
+          bailouts.push(OptimizationBailoutItem::Message(concat_string!(
+            "ModuleConcatenation bailout: ",
+            reason
+          )));
+          self.bailout_reason_map.insert(module_id, Arc::new(reason));
+        }
       }
     }
 
