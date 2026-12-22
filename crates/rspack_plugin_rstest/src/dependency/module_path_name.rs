@@ -4,7 +4,7 @@ use rspack_core::{
   DependencyTemplateType, DependencyType, InitFragmentExt, InitFragmentKey, InitFragmentStage,
   NormalInitFragment, NormalModule, TemplateContext, TemplateReplaceSource,
 };
-use rspack_util::json_stringify;
+use rspack_util::json_stringify_str;
 
 #[cacheable]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,6 @@ impl DependencyCodeGeneration for ModulePathNameDependency {
 impl AsModuleDependency for ModulePathNameDependency {}
 impl AsContextDependency for ModulePathNameDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ModulePathNameDependencyTemplate;
 
@@ -81,7 +80,7 @@ impl DependencyTemplate for ModulePathNameDependencyTemplate {
     };
 
     let init = NormalInitFragment::new(
-      format!("const {var_name} = {};\n", json_stringify(path)),
+      format!("const {var_name} = {};\n", json_stringify_str(path)),
       InitFragmentStage::StageConstants,
       0,
       InitFragmentKey::Const(format!("rstest {var_name} {}", m.id())),

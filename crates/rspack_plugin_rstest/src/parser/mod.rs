@@ -140,10 +140,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
   fn declarator(
     &self,
     parser: &mut JavascriptParser<'p>,
-    _expr: VariableDeclarator,
+    expr: VariableDeclarator,
     stmt: VariableDeclaration,
   ) -> Option<bool> {
-    self.handle_declarator(parser, stmt)
+    self.handle_declarator(parser, expr, stmt)
   }
 
   fn statement(&self, parser: &mut JavascriptParser<'p>, stmt: Stmt) -> Option<bool> {
@@ -157,7 +157,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
       return None;
     };
     let (obj_ident, prop_ident) = call_member_identifiers(ast, call_expr)?;
-    self.handle_rstest_method_call(parser, call_expr, obj_ident, prop_ident, None)
+    self.handle_rstest_method_call(parser, call_expr, obj_ident, prop_ident)
   }
 
   fn call(
@@ -252,7 +252,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
         end,
       ));
     }
-    self.handle_import_meta_path_evaluate_identifier(parser, for_name, start, end)
+    None
   }
 
   fn r#typeof(

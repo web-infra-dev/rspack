@@ -1,4 +1,11 @@
+use std::borrow::Cow;
+
 use cow_utils::CowUtils;
+
+#[inline]
+pub(crate) fn escape_comment(content: &str) -> Cow<'_, str> {
+  content.cow_replace("*/", "* /")
+}
 
 #[inline]
 pub(crate) fn render_comment(content: &str, prefix: &str, suffix: &str) -> String {
@@ -6,7 +13,7 @@ pub(crate) fn render_comment(content: &str, prefix: &str, suffix: &str) -> Strin
     return String::new();
   }
 
-  let escaped = content.cow_replace("*/", "* /");
+  let escaped = escape_comment(content);
   [prefix, &escaped, suffix].concat()
 }
 

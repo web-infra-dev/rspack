@@ -25,14 +25,19 @@ impl<'a> SourceMapInput<'a> {
     {
       return None;
     }
+    Some(Self::from_source(source, collect_contents))
+  }
+
+  /// Index input text even for pass-through maps when a consumer produces a new map.
+  pub fn from_source(source: &'a dyn Source, collect_contents: bool) -> Self {
     let mut hash = FxHasher::default();
     source.update_hash(&mut hash);
     let mut contents = Vec::new();
     visit_inputs(source, &mut hash, collect_contents.then_some(&mut contents));
-    Some(Self {
+    Self {
       hash: hash.finish(),
       contents,
-    })
+    }
   }
 
   /// Store positions in the input graph, never pointers or copies of the source text.

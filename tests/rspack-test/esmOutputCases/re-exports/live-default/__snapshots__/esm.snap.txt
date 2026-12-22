@@ -1,0 +1,8 @@
+```mjs title=second.mjs
+
+// ./second.js
+
+
+export { default_0 as default, increment_0 as increment } from "./shared.mjs";
+
+```

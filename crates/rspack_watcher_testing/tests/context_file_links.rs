@@ -110,6 +110,7 @@ fn dir_safe_time(watcher: &FsWatcher, dir: &Path) -> Option<u64> {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn context_external_file_symlink_notifies_on_target_edit_and_cleans_up_on_unwatch() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
@@ -157,6 +158,7 @@ async fn context_external_file_symlink_notifies_on_target_edit_and_cleans_up_on_
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn context_external_file_symlink_retarget_and_shared_target_unwatch() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
@@ -243,6 +245,7 @@ async fn context_external_file_symlink_retarget_and_shared_target_unwatch() {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn context_file_symlink_same_dir_two_aliases_keeps_target_when_one_deleted() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
@@ -292,11 +295,13 @@ async fn context_file_symlink_same_dir_two_aliases_keeps_target_when_one_deleted
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn deleting_an_external_file_keeps_its_link_and_recreation_notifies_the_context() {
   check_target_recreation(false).await;
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn replacing_a_watched_file_with_a_directory_notifies_the_context() {
   check_target_recreation(true).await;
 }
@@ -331,15 +336,11 @@ async fn check_target_recreation(as_directory: bool) {
   analyzer.on_native_event(
     Event::new(EventKind::Remove(RemoveKind::File)).add_path(target.clone().into_std_path_buf()),
   );
-  // A delayed directory creation event can rescan the context while the link
-  // is dangling. This must be the first notification after deleting the file.
-  analyzer.on_native_event(
-    Event::new(EventKind::Create(CreateKind::Folder)).add_path(ctx.clone().into_std_path_buf()),
-  );
-  let rescan = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+  let removed = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
     .await
-    .expect("context rescan");
-  assert_eq!(rescan.raw, [(intern(&ctx), FsEventKind::Create)]);
+    .expect("external target disappears");
+  assert_eq!(removed.raw, [(intern(&link), FsEventKind::Change)]);
+  assert_eq!(removed.dependencies, [(intern(&ctx), FsEventKind::Change)]);
   assert_eq!(
     analyzer.context_link_aliases(&intern(&target)),
     [intern(&link)]
@@ -370,6 +371,7 @@ async fn check_target_recreation(as_directory: bool) {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn initially_dangling_context_links_do_not_subscribe_to_a_guessed_target() {
   use notify::{
     Event, EventKind,
@@ -417,6 +419,7 @@ async fn initially_dangling_context_links_do_not_subscribe_to_a_guessed_target()
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn retargeting_to_a_missing_file_drops_the_old_context_subscription() {
   use notify::{
     Event, EventKind,

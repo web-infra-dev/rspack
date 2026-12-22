@@ -18,8 +18,7 @@ use modules::Modules;
 use napi_derive::napi;
 use rspack_core::{
   BindingCell, Compilation, CompilationId, DependencyRef, EntryOptions, ExecuteModuleResult,
-  ExportsInfoArtifact, ModuleIdentifier, OptimizationBailoutItem, Reflector,
-  rspack_sources::BoxSource,
+  ExportsInfoArtifact, ModuleIdentifier, Reflector, rspack_sources::BoxSource,
 };
 use rspack_error::{Diagnostic, Severity, ToStringResultToRspackResultExt};
 use rspack_napi::napi::bindgen_prelude::*;
@@ -42,6 +41,7 @@ use crate::{
   path_data::{JsPathData, PathWithInfo},
   source::{JsSourceFromJs, JsSourceToJs},
   stats::{JsStats, JsStatsOptimizationBailout, create_stats_warnings},
+  symbols,
   utils::callbackify,
   with_compilation,
 };
@@ -275,19 +275,15 @@ impl JsCompilation {
   #[napi]
   pub fn get_optimization_bailout(&self) -> Result<Vec<JsStatsOptimizationBailout>> {
     self.with_module_graph(|compilation| {
+      let module_graph = compilation.get_module_graph();
       Ok(
-        compilation
-          .get_module_graph()
+        module_graph
           .module_graph_modules()
-          .map(|(_, mgm)| mgm)
-          .flat_map(|item| {
-            item.optimization_bailout.iter().map(|b| match b {
-              OptimizationBailoutItem::Message(msg) => msg.as_str().to_owned(),
-              b => b.to_string(),
-            })
+          .flat_map(|(_, mgm)| &mgm.optimization_bailout)
+          .map(|b| JsStatsOptimizationBailout {
+            inner: b.message(module_graph, compilation).into_owned(),
           })
-          .map(|item| JsStatsOptimizationBailout { inner: item })
-          .collect::<Vec<_>>(),
+          .collect(),
       )
     })
   }
@@ -602,8 +598,19 @@ impl JsCompilation {
   }
 
   #[napi]
-  pub fn get_stats(&self, reference: Reference<JsCompilation>) -> JsStats {
-    JsStats::new(reference)
+  pub fn get_stats<'env>(
+    &self,
+    env: &'env Env,
+    reference: Reference<JsCompilation>,
+  ) -> Result<ClassInstance<'env, JsStats>> {
+    let stats = JsStats::new(reference.downgrade()).into_instance(env)?;
+    // A compiler hook can cache Stats. Let the JS object own its compilation
+    // so V8 can collect the cycle when the compiler becomes unreachable.
+    stats.as_object(env).define_properties(&[Property::new()
+      .with_name(env, env.symbol_for(symbols::STATS_COMPILATION_SYMBOL)?)?
+      .with_napi_value(env, reference)?
+      .with_property_attributes(PropertyAttributes::Default)])?;
+    Ok(stats)
   }
 
   #[napi]

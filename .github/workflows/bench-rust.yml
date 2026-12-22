@@ -39,6 +39,8 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runner) }}
     env:
       BENCH_MODE: ${{ inputs.measurement }}
+      # Only the benchmark fixtures need JS dependencies. setup.mjs installs them explicitly.
+      PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false'
     defaults:
       run:
         shell: bash
@@ -59,7 +61,8 @@ jobs:
       - name: Install Rust Toolchain
         uses: ./.github/actions/rustup
         with:
-          save-if: true
+          # The dedicated walltime runner has no credentials for the remote cache.
+          save-if: ${{ inputs.measurement != 'walltime' }}
           key: rust-bench-${{ inputs.target }}
 
       - name: Install cargo-codspeed binary

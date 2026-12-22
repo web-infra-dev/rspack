@@ -43,7 +43,7 @@ pub use concatenated_module_visitor::*;
 pub use concatenation_scope::*;
 pub use freeze_lock::{FreezeLock, FreezeReadGuard};
 pub use memory_gc::MemoryGCStorage;
-pub use rspack_parallel::{FutureConsumer, RayonConsumer};
+pub use rspack_parallel::RayonConsumer;
 pub use steal_cell::StealCell;
 
 #[cfg(feature = "codspeed")]
@@ -184,14 +184,7 @@ pub fn get_module_directives(
 
   build_info
     .extras
-    .get("react_directives")
-    .and_then(|v| v.as_array())
-    .map(|arr| {
-      arr
-        .iter()
-        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-        .collect()
-    })
+    .deserialize::<Vec<String>>("react_directives")
 }
 
 pub fn compare_module_iterables(modules_a: &[Identifier], modules_b: &[Identifier]) -> Ordering {

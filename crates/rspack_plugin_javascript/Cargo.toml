@@ -8,9 +8,9 @@ version.workspace = true
 
 [dependencies]
 anymap                 = { workspace = true }
+arrayvec               = { workspace = true }
 async-trait            = { workspace = true }
 bitflags               = { workspace = true }
-concat-string          = { workspace = true }
 cow-utils              = { workspace = true }
 either                 = { workspace = true }
 fast-glob              = { workspace = true }

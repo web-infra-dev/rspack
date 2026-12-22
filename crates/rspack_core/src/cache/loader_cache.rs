@@ -114,6 +114,11 @@ pub(crate) fn create_loader_cache(
     },
     CacheOptions::Persistent(options) => options,
   };
+
+  if !IdleFileCache::SUPPORTED && options.max_memory_generations.is_none() {
+    return None;
+  }
+
   let StorageOptions::FileSystem { directory, .. } = &options.storage;
   let location = directory.join("loader");
   let key = InternedPath::from(location.as_path());
@@ -135,31 +140,34 @@ pub(crate) fn create_loader_cache(
   };
 
   let logger = logger();
-  // Read-only policy is enforced by each compiler before storing loader results.
-  let strategy = FileCacheStrategy::new(
-    false,
-    rspack_workspace::rspack_pkg_version!().to_string(),
-    // Ignore top-level `cache.version`; per-rule `cache.version` is part of each entry's etag.
-    String::new(),
-    Default::default(),
-    Arc::new(CacheCodec::new(None)),
-    // Omit FileSystemInfo to skip database-wide build dependency tracking.
-    None,
-    Arc::clone(&logger),
-  );
-  let file_cache = IdleFileCache::new(
-    (directory.clone(), location),
-    strategy,
-    Arc::clone(&logger),
-    Some(DEFAULT_IDLE_TIMEOUT),
-    // Keep the loader cache timeout fixed for initial stores and large changes.
-    Some(DEFAULT_IDLE_TIMEOUT),
-    Some(DEFAULT_IDLE_TIMEOUT),
-  );
+  let file_cache = IdleFileCache::SUPPORTED.then(|| {
+    // Read-only policy is enforced by each compiler before storing loader results.
+    let strategy = FileCacheStrategy::new(
+      false,
+      // Like memory generations, retention is fixed by the first compiler.
+      (!options.readonly).then_some(options.max_age),
+      // Ignore top-level `cache.version`; per-rule `cache.version` is part of each entry's etag.
+      String::new(),
+      Default::default(),
+      CacheCodec::new(None),
+      // Omit FileSystemInfo to skip database-wide build dependency tracking.
+      None,
+      Arc::clone(&logger),
+    );
+    IdleFileCache::new(
+      (directory.clone(), location),
+      strategy,
+      Arc::clone(&logger),
+      Some(DEFAULT_IDLE_TIMEOUT),
+      // Keep the loader cache timeout fixed for initial stores and large changes.
+      Some(DEFAULT_IDLE_TIMEOUT),
+      Some(DEFAULT_IDLE_TIMEOUT),
+    )
+  });
   let cache = LoaderCache::new(
     Cache::new(
       options.max_memory_generations.map(MemoryCache::new),
-      Some(file_cache),
+      file_cache,
       logger,
     ),
     Some(key),

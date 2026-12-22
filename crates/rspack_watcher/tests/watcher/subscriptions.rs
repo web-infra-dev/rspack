@@ -300,34 +300,84 @@ fn a_scanned_removal_of_a_file_back_on_disk_is_reported_as_a_change() {
       })
     }))
   };
-  let mut helper = h!(
-    FsWatcherOptions {
-      aggregate_timeout: Some(100),
-      ..Default::default()
-    },
-    ignored
-  );
-  helper.file("sibling");
+
+  let temp = tempfile::tempdir().unwrap();
+  let root = rspack_paths::AssertUtf8::assert_utf8(temp.path().canonicalize().unwrap());
+  let sibling = rspack_paths::InternedPath::from(root.join("sibling"));
+  let restored = rspack_paths::InternedPath::from(root.join("restored.js"));
+  let blocker = root.join("blocker");
+  std::fs::write(&sibling, "0").unwrap();
+  std::fs::write(&blocker, "0").unwrap();
   // Let the setup's own writes age out, so FSEvents cannot deliver them late.
   std::thread::sleep(std::time::Duration::from_millis(1000));
 
-  // Hold the event queue, so the scan's removal waits behind this event.
-  helper.trigger_event("blocker", rspack_watcher::FsEventKind::Change);
+  let rt = tokio::runtime::Builder::new_multi_thread()
+    .enable_all()
+    .build()
+    .unwrap();
+  let _guard = rt.enter();
+  let watcher = Arc::new(rspack_watcher::FsWatcher::new(
+    rspack_watcher::FsWatcherOptions {
+      aggregate_timeout: Some(100),
+      ..Default::default()
+    },
+    ignored,
+  ));
+
+  let (tx, rx) = std::sync::mpsc::channel();
+  #[derive(Clone)]
+  struct AggTx(std::sync::mpsc::Sender<helpers::AggregatedEvent>);
+  impl rspack_watcher::EventAggregateHandler for AggTx {
+    fn on_event_handle(
+      &self,
+      changed_files: rspack_util::fx_hash::FxHashSet<String>,
+      deleted_files: rspack_util::fx_hash::FxHashSet<String>,
+    ) {
+      let _ = self.0.send(helpers::AggregatedEvent {
+        changed_files,
+        deleted_files,
+      });
+    }
+  }
+  #[derive(Clone)]
+  struct NoopEv;
+  impl rspack_watcher::EventHandler for NoopEv {}
+
+  let start_time = std::time::SystemTime::now();
+  let w_clone = Arc::clone(&watcher);
+  let sibling_w = sibling;
+  let restored_w = restored.clone();
+  let watch_task = rt.spawn(async move {
+    w_clone
+      .watch(
+        ([restored_w, sibling_w].into_iter(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        start_time,
+        Box::new(AggTx(tx)),
+        Box::new(NoopEv),
+      )
+      .await;
+  });
+
+  // Hold the initial scan mid-flight after readdir so the file restoration races before dispatch.
+  let hold_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
   while !blocking.load(Ordering::SeqCst) {
+    assert!(
+      std::time::Instant::now() < hold_deadline,
+      "timed out waiting for initial scan to hit blocker"
+    );
     std::thread::sleep(std::time::Duration::from_millis(10));
   }
-  let rx = helper.watch(f!("restored.js", "sibling"), e!(), e!());
-  // Give the scan time to queue its removal.
-  std::thread::sleep(std::time::Duration::from_millis(300));
-  helper.file("restored.js");
+  std::fs::write(restored.as_str(), "restored").unwrap();
   release.store(true, Ordering::SeqCst);
+  rt.block_on(watch_task).unwrap();
 
-  let restored = helper.join("restored.js");
   let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
   loop {
     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
     match rx.recv_timeout(remaining) {
-      Ok(helpers::Event::Aggregated(batch)) => {
+      Ok(batch) => {
         assert!(
           !batch.deleted_files.contains(restored.as_str()),
           "a file back on disk is not reported removed: {batch:?}"
@@ -336,7 +386,6 @@ fn a_scanned_removal_of_a_file_back_on_disk_is_reported_as_a_change() {
           return;
         }
       }
-      Ok(_) => {}
       Err(_) => panic!("no aggregated change for the restored file"),
     }
   }

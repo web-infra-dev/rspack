@@ -1296,10 +1296,7 @@ var {} = {{}};
       let mut source = None;
       let mut identifier = None;
       let analysis = &info.analysis;
-      for symbol in analysis
-        .symbol_groups()
-        .filter(|&symbol| analysis.is_top_level(symbol))
-      {
+      for symbol in analysis.symbol_groups() {
         let name = analysis.symbol_name(symbol);
         if !non_inlined_module_used_names.contains(name) {
           continue;

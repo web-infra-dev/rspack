@@ -1,6 +1,5 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { pluginNodePolyfill } from '@rsbuild/plugin-node-polyfill';
 import { define } from 'rstack';
@@ -47,10 +46,6 @@ define.lib({
       syntax: 'es2023',
       dts: {
         build: true,
-        tsgo: true,
-        typescriptPath: fileURLToPath(
-          import.meta.resolve('@typescript/native'),
-        ),
       },
       output: {
         autoExternal: false,
@@ -85,6 +80,8 @@ define.lib({
       '@rspack/lite-tapable',
       {
         '@rspack/binding': 'module-import ./rspack.wasi-browser.js',
+        // Watchpack reads performance.now() from perf_hooks.
+        perf_hooks: 'var globalThis',
       },
     ],
     copy: {
@@ -162,6 +159,10 @@ define.lib({
           new rspack.NormalModuleReplacementPlugin(
             /src[/\\]builtin-plugin[/\\]lazy-compilation[/\\]middleware\.ts/,
             path.resolve('./src/browser/middleware.ts'),
+          ),
+          new rspack.NormalModuleReplacementPlugin(
+            /src[/\\]util[/\\]v8Serializer\.ts/,
+            path.resolve('./src/browser/v8Serializer.ts'),
           ),
         );
       },

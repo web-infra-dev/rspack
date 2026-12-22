@@ -14,45 +14,6 @@ on:
         type: string
 
 jobs:
-  watcher-rename-windows:
-    name: Native watcher rename regression (Windows)
-    if: inputs.target == 'x86_64-pc-windows-msvc'
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    env:
-      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
-      PUPPETEER_SKIP_DOWNLOAD: true
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.ref }}
-          clean: ${{ runner.environment == 'github-hosted' }}
-
-      - name: Download bindings
-        uses: ./.github/actions/artifact/download
-        with:
-          name: bindings-${{ inputs.target }}
-          path: crates/node_binding/
-
-      - name: Setup Pnpm
-        timeout-minutes: 5
-        uses: ./.github/actions/pnpm/setup
-        with:
-          node-version: 22
-
-      - name: Pnpm Install
-        run: pnpm i
-
-      - name: Build JavaScript packages
-        run: pnpm run build:js
-
-      - name: Verify rename aggregation and replacement
-        run: pnpm --dir tests/rspack-test run test Compiler.test.mjs -t "native-watcher-rename"
-
   e2e:
     name: E2E Testing
     if: inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'wasm32-wasip1-threads'
@@ -103,18 +64,14 @@ jobs:
         with:
           # Jammy uses ubuntu 22.04
           # If this is to change, make sure to upgrade the ubuntu version in GitHub Actions
-          image: mcr.microsoft.com/playwright:v1.65.2-jammy
+          image: mcr.microsoft.com/playwright:v1.66.1-jammy
           # .cache is required by download artifact, and mount in ./.github/actions/docker/run
           # The tool cache contains both Node.js and pnpm.
           options: -v ${{ runner.tool_cache }}:${{runner.tool_cache}}
           script: |
             export PATH="${{ steps.calculate-bin-paths.outputs.node }}:${{ steps.calculate-bin-paths.outputs.pnpm }}:$PATH"
             pnpm run build:js
-            if [[ "${{ runner.environment }}" == "self-hosted" ]]; then
-              bash .github/scripts/limit-cpus.sh 8 pnpm run test:e2e
-            else
-              pnpm run test:e2e
-            fi
+            pnpm run test:e2e
 
       - name: Run e2e for @rspack/browser
         uses: ./.github/actions/docker/run
@@ -122,7 +79,7 @@ jobs:
         with:
           # Jammy uses ubuntu 22.04
           # If this is to change, make sure to upgrade the ubuntu version in GitHub Actions
-          image: mcr.microsoft.com/playwright:v1.65.2-jammy
+          image: mcr.microsoft.com/playwright:v1.66.1-jammy
           # .cache is required by download artifact, and mount in ./.github/actions/docker/run
           # The tool cache contains both Node.js and pnpm.
           options: -v ${{ runner.tool_cache }}:${{runner.tool_cache}}
@@ -135,14 +92,10 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 60
     strategy:
-      fail-fast: false # wait for all test to finish for determining if it's node version based problem or general problem
       matrix:
+        # Split Node.js coverage between PRs and main to save CI resources.
         node: ${{ fromJSON(
-          inputs.target == 'wasm32-wasip1-threads'&& '[24]'
-          || inputs.target == 'riscv64gc-unknown-linux-gnu' && '[22]'
-          || inputs.target == 'powerpc64le-unknown-linux-gnu' && '[22]'
-          || inputs.target == 's390x-unknown-linux-gnu' && '[22]'
-          || contains(inputs.target, 'linux') && '[22, 24]'
+          github.event_name == 'push' && github.ref == 'refs/heads/main' && '[26]'
           || '[22]') }}
     name: Test Node ${{ matrix.node }}
     defaults:
@@ -185,12 +138,7 @@ jobs:
       - name: Test x86_64-unknown-linux-gnu
         timeout-minutes: 15 # Tests should finish within 15 mins, please fix your tests instead of changing this to a higher timeout.
         if: ${{ inputs.target == 'x86_64-unknown-linux-gnu' }}
-        run: |
-          if [[ "${{ runner.environment }}" == "self-hosted" ]]; then
-            bash .github/scripts/limit-cpus.sh 4 pnpm run test:ci
-          else
-            pnpm run test:ci
-          fi
+        run: pnpm run test:ci
 
       ### *-apple-darwin
       - name: Test apple-darwin

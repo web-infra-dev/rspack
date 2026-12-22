@@ -9,8 +9,11 @@ use rspack_hook::define_hook;
 use rspack_loader_runner::{
   Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme, parse_resource,
 };
-use rspack_paths::Utf8PathExt;
-use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
+use rspack_paths::{InternedPathSet, Utf8PathExt};
+use rspack_util::{
+  concat_string,
+  identifier::{split_resource, strip_zero_width_space_for_fragment},
+};
 use smallvec::SmallVec;
 
 use crate::{
@@ -32,9 +35,9 @@ define_hook!(NormalModuleFactoryResolveInScheme: SeriesBail(data: &mut ModuleFac
 define_hook!(NormalModuleFactoryAfterResolve: SeriesBail(data: &mut ModuleFactoryCreateData, create_data: &mut NormalModuleCreateData) -> bool,tracing=false, intercept = true);
 define_hook!(NormalModuleFactoryCreateModule: SeriesBail(data: &mut ModuleFactoryCreateData, create_data: &mut NormalModuleCreateData) -> BoxModule,tracing=false, intercept = true);
 define_hook!(NormalModuleFactoryModule: Series(data: &mut ModuleFactoryCreateData, create_data: &NormalModuleCreateData, module: &mut BoxModule),tracing=false);
-define_hook!(NormalModuleFactoryParser: Series(module_type: &ModuleType, parser: &mut Box<dyn ParserAndGenerator>, parser_options: Option<&ParserOptions>),tracing=false);
+define_hook!(NormalModuleFactoryParser: Sync(module_type: &ModuleType, parser: &mut Box<dyn ParserAndGenerator>, parser_options: Option<&ParserOptions>),tracing=false);
 define_hook!(NormalModuleFactoryResolveLoader: SeriesBail(context: &Context, resolver: &Resolver, l: &ModuleRuleUseLoader, data: &mut ModuleFactoryCreateData) -> BoxLoader,tracing=false);
-define_hook!(NormalModuleFactoryAfterFactorize: Series(data: &mut ModuleFactoryCreateData, module: &mut BoxModule),tracing=false);
+define_hook!(NormalModuleFactoryAfterFactorize: Sync(data: &mut ModuleFactoryCreateData, module: &mut BoxModule),tracing=false);
 
 pub enum NormalModuleFactoryResolveResult {
   Module(BoxModule),
@@ -79,8 +82,7 @@ impl ModuleFactory for NormalModuleFactory {
         .plugin_driver
         .normal_module_factory_hooks
         .after_factorize
-        .call(data, module)
-        .await?;
+        .call(data, module)?;
     }
 
     Ok(factory_result)
@@ -301,12 +303,14 @@ impl NormalModuleFactory {
         };
 
         let (resource_data, resolve_dependencies) = resolve(resolve_args, plugin_driver).await;
-        data
-          .file_dependencies
-          .extend(resolve_dependencies.file_dependencies);
-        data
-          .missing_dependencies
-          .extend(resolve_dependencies.missing_dependencies);
+        merge_resolve_dependencies(
+          &mut data.file_dependencies,
+          resolve_dependencies.file_dependencies,
+        );
+        merge_resolve_dependencies(
+          &mut data.missing_dependencies,
+          resolve_dependencies.missing_dependencies,
+        );
 
         match resource_data {
           Ok(ResolveResult::Resource(resource)) => UniqueArc::new(resource.into()),
@@ -512,14 +516,19 @@ module.exports = "data:,";
     let request = match resolved_loaders.as_slice() {
       [] => resource.to_owned(),
       [loader] => [loader.loader.request().as_ref(), "!", resource].concat(),
-      loaders => {
-        let s = loaders
-          .iter()
-          .map(|i| i.loader.request())
-          .collect::<Vec<_>>()
-          .join("!");
-        format!("{s}!{resource}")
-      }
+      [first, second] => concat_string!(
+        first.loader.request(),
+        "!",
+        second.loader.request(),
+        "!",
+        resource
+      ),
+      loaders => loaders
+        .iter()
+        .map(|i| i.loader.request())
+        .chain(std::iter::once(Cow::Borrowed(resource)))
+        .collect::<Vec<_>>()
+        .join("!"),
     };
     let has_metadata = resolved_loaders
       .iter()
@@ -572,16 +581,11 @@ module.exports = "data:,";
       rule_options.parser.as_deref(),
       rule_options.generator.as_deref(),
     );
-    self
-      .plugin_driver
-      .normal_module_factory_hooks
-      .parser
-      .call(
-        &resolved_module_type,
-        &mut resolved_parser_and_generator,
-        rule_options.parser.as_deref(),
-      )
-      .await?;
+    self.plugin_driver.normal_module_factory_hooks.parser.call(
+      &resolved_module_type,
+      &mut resolved_parser_and_generator,
+      rule_options.parser.as_deref(),
+    )?;
 
     let mut create_data = {
       let mut create_data = NormalModuleCreateData {
@@ -623,8 +627,8 @@ module.exports = "data:,";
       module
     } else {
       NormalModule::new(
-        create_data.request.clone(),
-        create_data.user_request.clone(),
+        create_data.request.as_str(),
+        create_data.user_request.as_str(),
         create_data.raw_request.clone(),
         resolved_module_type,
         resolved_module_layer,
@@ -700,6 +704,15 @@ module.exports = "data:,";
     Err(error!(
       "Failed to factorize module, neither hook nor factorize method returns"
     ))
+  }
+}
+
+fn merge_resolve_dependencies(target: &mut InternedPathSet, resolved: InternedPathSet) {
+  // Hooks may have added dependencies before resolution.
+  if target.is_empty() {
+    *target = resolved;
+  } else {
+    target.extend(resolved);
   }
 }
 

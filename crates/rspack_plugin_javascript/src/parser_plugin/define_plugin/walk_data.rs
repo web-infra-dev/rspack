@@ -12,7 +12,7 @@ use swc_next_ecma_ast::Span;
 
 use super::{
   ConflictingValuesError, DefineValue,
-  utils::{code_to_string, gen_const_dep},
+  utils::{add_const_dependency, code_to_string},
 };
 use crate::{
   utils::eval::{BasicEvaluatedExpression, eval_source_with_warning},
@@ -275,9 +275,7 @@ impl WalkData {
               Some(!parser.is_asi_position(span.start)),
               None,
             );
-            for dep in gen_const_dep(parser, code, for_name, start, end) {
-              parser.add_presentational_dependency(dep);
-            }
+            add_const_dependency(parser, code, for_name, start, end);
 
             Some(true)
           },
@@ -296,15 +294,13 @@ impl WalkData {
                 return None;
               }
               debug_assert!(!parser.in_short_hand);
-              for dep in gen_const_dep(
+              add_const_dependency(
                 parser,
                 Cow::Owned(format!("{}", json!(evaluated.string()))),
                 "",
                 start,
                 end,
-              ) {
-                parser.add_presentational_dependency(dep);
-              }
+              );
               Some(true)
             })
         }));
@@ -338,9 +334,7 @@ impl WalkData {
               Some(!parser.is_asi_position(span.start)),
               None,
             );
-            for dep in gen_const_dep(parser, code, for_name, start, end) {
-              parser.add_presentational_dependency(dep);
-            }
+            add_const_dependency(parser, code, for_name, start, end);
             Some(true)
           },
         ));
@@ -361,9 +355,7 @@ impl WalkData {
               Some(!parser.is_asi_position(span.start)),
               parser.destructuring_assignment_properties.get(&span),
             );
-            for dep in gen_const_dep(parser, code, for_name, start, end) {
-              parser.add_presentational_dependency(dep);
-            }
+            add_const_dependency(parser, code, for_name, start, end);
             Some(true)
           },
         ));

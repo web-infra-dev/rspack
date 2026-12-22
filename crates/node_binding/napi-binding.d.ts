@@ -490,6 +490,8 @@ export interface AssetInfoRelated {
 
 export declare function async(path: string, request: string): Promise<ResolveResult>
 
+export declare function buildInfoCommitExtras(buildInfo: KnownBuildInfo, keys?: Array<string>, jsonValues?: Array<string>, bufferValues?: Array<Buffer | undefined>): void
+
 export interface BuiltinPlugin {
   name: BuiltinPluginName | CustomPluginName
   options: unknown
@@ -597,7 +599,6 @@ export declare enum BuiltinPluginName {
   LazyCompilationPlugin = 'LazyCompilationPlugin',
   ModuleInfoHeaderPlugin = 'ModuleInfoHeaderPlugin',
   HttpUriPlugin = 'HttpUriPlugin',
-  CssChunkingPlugin = 'CssChunkingPlugin',
   RscServerPlugin = 'RscServerPlugin',
   RscClientPlugin = 'RscClientPlugin',
 }
@@ -883,6 +884,7 @@ export interface JsHelpers {
   createDescriptionFileData: (read: { (): string[]; (key: string): unknown }) => object
   applyIndexedArrayUpdates: <T>(source: ReadonlyArray<T>, target: T[], commands: Uint32Array) => void
   swapRemoveArrayElements: <T>(array: T[], removedIndices: Uint32Array) => void
+  hydrateBuildInfo: (target: BuildInfo, keys: Array<string>, values: Array<string | Buffer>) => void
 }
 
 export interface JsHtmlPluginAssets {
@@ -2360,13 +2362,6 @@ export interface RawCssAutoOrModuleParserOptions {
   pure?: boolean
 }
 
-export interface RawCssChunkingPluginOptions {
-  strict?: boolean
-  minSize?: number
-  maxSize?: number
-  exclude?: RegExp
-}
-
 export interface RawCssExtractPluginOption {
   filename: JsFilename
   chunkFilename: JsFilename
@@ -2912,6 +2907,7 @@ export interface RawModuleFederationRuntimeExperimentsOptions {
 
 export interface RawModuleFederationRuntimePluginOptions {
   entryRuntime?: string | undefined
+  removeUnusedRuntime?: boolean | RegExp
   experiments?: RawModuleFederationRuntimeExperimentsOptions
 }
 
@@ -3660,7 +3656,6 @@ export interface SyntheticDependencyLocation {
 export interface ThreadsafeNodeFS {
   writeFile: (name: string, content: Buffer) => Promise<void>
   removeFile: (name: string) => Promise<void>
-  mkdir: (name: string) => Promise<void>
   mkdirp: (name: string) => Promise<string | void>
   removeDirAll: (name: string) => Promise<string | void>
   readDir: (name: string) => Promise<string[] | void>
@@ -3669,14 +3664,6 @@ export interface ThreadsafeNodeFS {
   lstat: (name: string) => Promise<NodeFsStats | void>
   readlink: (name: string) => Promise<string | void>
   realpath: (name: string) => Promise<string | void>
-  open: (name: string, flags: string) => Promise<number | void>
-  rename: (from: string, to: string) => Promise<void>
-  close: (fd: number) => Promise<void>
-  write: (fd: number, content: Buffer, position: number) => Promise<number | void>
-  writeAll: (fd: number, content: Buffer) => Promise<number | void>
-  read: (fd: number, length: number, position: number) => Promise<Buffer | void>
-  readUntil: (fd: number, code: number, position: number) => Promise<Buffer | void>
-  readToEnd: (fd: number, position: number) => Promise<Buffer | void>
   chmod?: (name: string, mode: number) => Promise<void>
   utimes?: (name: string, atimeMs: number, mtimeMs: number) => Promise<void>
 }

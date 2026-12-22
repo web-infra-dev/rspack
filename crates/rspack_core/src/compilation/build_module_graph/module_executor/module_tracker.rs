@@ -1,4 +1,4 @@
-use std::collections::{VecDeque, hash_map::Entry};
+use std::collections::hash_map::Entry;
 
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rustc_hash::FxHashMap;
@@ -14,8 +14,10 @@ pub struct ModuleTracker {
   /// A map to record unfinished modules and its unfinished submodules count.
   ///
   /// If a module not in this map, it means the module and its submodules have already been built.
-  /// If the submodules count is usize::MAX means the module is building.
   unfinished_module: IdentifierMap<usize>,
+
+  /// Finished modules that got new lazy dependencies. Their issuer is already notified.
+  issuer_notified_module: IdentifierSet,
 
   /// Entry dependency id to target box tasks.
   ///
@@ -58,15 +60,19 @@ impl ModuleTracker {
   /// recursively checks the status of all unfinished parent modules of this module.
   /// Call this method when a module and its submodules are built.
   fn finish_module(&mut self, context: &mut TaskContext, mid: ModuleIdentifier) -> Vec<BoxTask> {
-    let mut queue = VecDeque::from(vec![mid]);
+    let mut current = Some(mid);
     let mut ready_tasks = vec![];
     let module_graph = context.artifact.get_module_graph();
-    while let Some(module_identifier) = queue.pop_front() {
+    while let Some(module_identifier) = current.take() {
       tracing::debug!("finish build module {:?}", module_identifier);
       let count = self.unfinished_module.remove(&module_identifier);
       debug_assert_eq!(count, Some(0));
 
       self.reused_unfinished_module.remove(&module_identifier);
+
+      if self.issuer_notified_module.remove(&module_identifier) {
+        continue;
+      }
 
       let mgm = module_graph
         .module_graph_module_by_identifier(&module_identifier)
@@ -91,7 +97,7 @@ impl ModuleTracker {
           if let Some(count) = self.unfinished_module.get_mut(mid) {
             *count -= 1;
             if count == &0 {
-              queue.push_back(*mid);
+              current = Some(*mid);
             }
           }
         }
@@ -159,7 +165,19 @@ impl ModuleTracker {
   /// Handle add task with module need build
   pub fn on_add(&mut self, mid: ModuleIdentifier) {
     // will build module
-    self.unfinished_module.insert(mid, usize::MAX);
+    self.unfinished_module.insert(mid, 1);
+  }
+
+  /// Handle lazy dependencies activated on an existing module.
+  pub fn on_unlazy(&mut self, mid: ModuleIdentifier) {
+    match self.unfinished_module.entry(mid) {
+      Entry::Occupied(mut entry) => *entry.get_mut() += 1,
+      Entry::Vacant(entry) => {
+        entry.insert(1);
+        self.issuer_notified_module.insert(mid);
+      }
+    }
+    self.reused_unfinished_module.insert(mid);
   }
 
   /// Handle process dependencies task.
@@ -169,8 +187,12 @@ impl ModuleTracker {
     mid: ModuleIdentifier,
     child_count: usize,
   ) -> Vec<BoxTask> {
-    self.unfinished_module.insert(mid, child_count);
-    if child_count == 0 {
+    let count = self
+      .unfinished_module
+      .get_mut(&mid)
+      .expect("should process dependencies of unfinished module");
+    *count = *count + child_count - 1;
+    if *count == 0 {
       self.finish_module(context, mid)
     } else {
       vec![]

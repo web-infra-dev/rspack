@@ -33,7 +33,6 @@ impl DependencyCodeGeneration for RequireMainDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct RequireMainDependencyTemplate;
 

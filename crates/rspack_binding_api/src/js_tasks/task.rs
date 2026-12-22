@@ -70,8 +70,8 @@ impl LoaderTask {
     worker_options: Option<&Arc<[u8]>>,
   ) -> Result<(Self, oneshot::Receiver<Result<JsLoaderRunResult>>)> {
     let worker_context = WorkerLoaderContextData {
-      compiler_id: loader_context.context.compiler_id,
-      compilation_id: loader_context.context.compilation_id,
+      compiler_id: loader_context.context.compiler_id(),
+      compilation_id: loader_context.context.compilation_id(),
       compiler_thread_id,
       options_serialized: worker_options.cloned(),
     };

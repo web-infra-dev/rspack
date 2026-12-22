@@ -16,6 +16,7 @@ mod provide_dependency;
 
 use std::fmt::Write as _;
 
+use arrayvec::ArrayString;
 use rspack_core::{DependencyCategory, ImportAttributes, ImportPhase, ResourceIdentifier};
 
 pub use self::{
@@ -60,7 +61,17 @@ pub fn create_resource_identifier_for_esm_dependency(
   attributes: Option<&ImportAttributes>,
 ) -> ResourceIdentifier {
   let category = DependencyCategory::Esm.as_str();
-  let mut ident = String::with_capacity(category.len() + 1 + request.len());
+  const INLINE_CAPACITY: usize = 64;
+  let len = category.len() + 1 + request.len();
+  // Most imports only need the category and a short request before interning.
+  if phase == ImportPhase::Evaluation && attributes.is_none() && len <= INLINE_CAPACITY {
+    let mut ident = ArrayString::<INLINE_CAPACITY>::new();
+    ident.push_str(category);
+    ident.push('|');
+    ident.push_str(request);
+    return ident.as_str().into();
+  }
+  let mut ident = String::with_capacity(len);
   ident.push_str(category);
   ident.push('|');
   ident.push_str(request);

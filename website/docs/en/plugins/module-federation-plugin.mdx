@@ -37,6 +37,37 @@ export default {
 
 ## Options
 
+### removeUnusedRuntime
+
+- Type: `boolean | RegExp`
+- Default: `false`
+
+Removes the Module Federation runtime from entries and Web Workers that do not need it.
+
+- **`true`**: Automatically detects federation usage per entry and Web Worker (each Worker is evaluated independently from its parent). The runtime is **retained** when an entry or Worker:
+  - Exposes modules via `exposes` or imports modules from `remotes` (sync or async).
+  - Consumes a `shared` module with `import: false`, or (for non-Worker entries) with `singleton: true`.
+  - Directly imports `@module-federation/runtime`, `@module-federation/runtime-core`, `@module-federation/enhanced/runtime`, or `@module-federation/webpack-bundler-runtime`.
+  - Shares a runtime (`runtimeChunk` / `dependOn`) with another entry that retains it.
+
+  Entries that only consume local-fallback non-`singleton` `shared` modules (or any local-fallback `shared` module in a Web Worker) have the federation runtime removed and fall back to the lightweight sharing runtime. Global `runtimePlugins` alone do not retain the runtime and will not run in removed entries.
+
+- **`RegExp`**: Strictly follows your pattern without automatic detection—removes the runtime from entries and named Workers (`webpackChunkName` or constructor `name`, with comments taking precedence) whose names match. Unmatched entries and unnamed Workers keep the runtime; shared runtimes (`runtimeChunk` / `dependOn`) are removed only when all members match. Ensure the pattern does not match entries that require federation.
+
+```js
+// Automatic detection across all entries and Workers
+new rspack.container.ModuleFederationPlugin({
+  name: 'app',
+  removeUnusedRuntime: true,
+});
+
+// Explicit removal by entry / Worker name
+new rspack.container.ModuleFederationPlugin({
+  name: 'app',
+  removeUnusedRuntime: /^local-/,
+});
+```
+
 ### implementation
 
 - Type: `string`

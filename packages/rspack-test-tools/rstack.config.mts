@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 import { define } from 'rstack';
 
 const commonConfig = {
@@ -25,12 +24,7 @@ define.lib({
           extension: true,
         },
       },
-      dts: {
-        tsgo: true,
-        typescriptPath: fileURLToPath(
-          import.meta.resolve('@typescript/native'),
-        ),
-      },
+      dts: true,
     },
   ],
   source: {

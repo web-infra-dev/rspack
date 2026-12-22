@@ -86,6 +86,7 @@ struct DeferredCreateRequireCallee {
   range: DependencyRange,
   ids: Vec<Atom>,
   asi_safe: bool,
+  space_safe: bool,
   direct_import: bool,
   ns_access: bool,
   branch_guard: Option<DependencyBranchGuard>,
@@ -1088,6 +1089,7 @@ fn deferred_create_require_callee(
     range,
     ids,
     asi_safe: !parser.is_asi_position(call_span.real_lo()),
+    space_safe: !parser.needs_space_before(range.start),
     direct_import,
     ns_access,
     branch_guard: parser.current_branch_guard.clone(),
@@ -1103,6 +1105,7 @@ fn add_deferred_create_require_callee_dependency(
     range,
     ids,
     asi_safe,
+    space_safe,
     direct_import,
     ns_access,
     branch_guard,
@@ -1113,6 +1116,7 @@ fn add_deferred_create_require_callee_dependency(
     settings.source_order,
     false,
     asi_safe,
+    space_safe,
     range,
     ids,
     true,
@@ -1921,7 +1925,7 @@ impl CommonJsImportsParserPlugin {
     // return/throw (e.g. require("fail") in dead code should not be resolved).
     // We still walk the AST so scope and other code are correct (issue-19514,
     // dead-code-elimination). Mirrors import_parser_plugin's dynamic import check.
-    if parser.terminated.is_some() && !parser.is_top_level_scope() {
+    if parser.terminated && !parser.is_top_level_scope() {
       return Some(true);
     }
 

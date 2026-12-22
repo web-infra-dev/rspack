@@ -1,10 +1,14 @@
+use std::hash::{Hash, Hasher};
+
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, DependencyCodeGeneration, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, InitFragmentExt, InitFragmentKey,
-  InitFragmentStage, NormalInitFragment, RuntimeGlobals, TemplateContext, TemplateReplaceSource,
+  InitFragmentStage, ModuleIdentifier, NormalInitFragment, RuntimeGlobals, TemplateContext,
+  TemplateReplaceSource,
 };
-use rspack_util::json_stringify_str;
+use rspack_util::{identifier::make_paths_relative, json_stringify_str};
+use rustc_hash::FxHasher;
 
 use crate::init_fragment_ext::{clone_default_interop_fragment_at, clone_esm_import_fragment_at};
 
@@ -95,10 +99,19 @@ impl MockMethodDependency {
     self
   }
 
-  fn hoist_id(&self) -> String {
+  pub(crate) fn should_hoist(&self) -> bool {
+    self.hoist && MockMethodDependencyTemplate::get_hoist_flag(&self.method).is_some()
+  }
+
+  fn hoist_id(&self, context: &str, module_identifier: ModuleIdentifier) -> String {
+    let normalized = make_paths_relative(context, module_identifier.as_str());
+    let mut hasher = FxHasher::default();
+    normalized.hash(&mut hasher);
     format!(
-      "{}-{}",
-      self.call_expr_range.start, self.call_expr_range.end
+      "{:016x}-{}-{}",
+      hasher.finish(),
+      self.call_expr_range.start,
+      self.call_expr_range.end
     )
   }
 }
@@ -113,7 +126,6 @@ impl DependencyCodeGeneration for MockMethodDependency {
 impl AsModuleDependency for MockMethodDependency {}
 impl AsContextDependency for MockMethodDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct MockMethodDependencyTemplate;
 
@@ -131,8 +143,10 @@ impl DependencyTemplate for MockMethodDependencyTemplate {
     code_generatable_context: &mut TemplateContext,
   ) {
     let TemplateContext {
+      compilation,
       init_fragments,
       runtime_template,
+      module,
       ..
     } = code_generatable_context;
     let dep = dep
@@ -142,7 +156,7 @@ impl DependencyTemplate for MockMethodDependencyTemplate {
 
     let request = &dep.request;
     let require_name = runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE);
-    let hoist_id = dep.hoist_id();
+    let hoist_id = dep.hoist_id(compilation.options.context.as_str(), module.identifier());
 
     let hoist_flag = Self::get_hoist_flag(&dep.method);
     let mock_method = Self::get_mock_method(&dep.method);
@@ -152,8 +166,11 @@ impl DependencyTemplate for MockMethodDependencyTemplate {
     {
       // Step 1: Add placeholder init fragment for hoistable methods
       Self::add_placeholder_fragment(init_fragments, flag, &hoist_id, request);
+    }
 
-      // Step 2: Hoist the import that provides the test API before all hoisted code
+    if (dep.hoist && hoist_flag.is_some()) || dep.method == MockMethod::Hoisted {
+      // Step 2: Hoist the import that provides the test API before all hoisted code,
+      // including secondary `rs.hoisted(...)` calls inside an already-hoisted statement.
       Self::hoist_test_api_import(init_fragments, dep.test_api_import_source_order);
     }
 

@@ -221,38 +221,12 @@ export default {
 ### EnableWasmLoadingPlugin \{#enable-wasm-loading-plugin}
 
 ```js
-new rspack.wasm.EnableWasmLoadingPlugin(type);
+new rspack.wasm.EnableWasmLoadingPlugin('fetch');
 ```
 
-`EnableWasmLoadingPlugin` 会启用指定 WebAssembly 加载类型所需的 Rspack 运行时模块。Rspack 通常会根据 [`output.enabledWasmLoadingTypes`](/config/output#outputenabledwasmloadingtypes) 收集到的类型应用该插件。
+`EnableWasmLoadingPlugin` 用于启用指定的 WebAssembly 加载类型，支持 `'fetch'`、`'async-node'` 和 `'universal'`。
 
-支持的类型包括 `'fetch'`、`'async-node'` 和 `'universal'`。
-
-下面的示例将 `output.wasmLoading` 设为 `false` 以关闭自动配置，然后直接应用 `EnableWasmLoadingPlugin` 安装 Rspack 运行时中的 `'fetch'` 加载代码：
-
-```js filename="src/index.js"
-import { add } from './add.wasm';
-
-console.log(add(1, 2));
-```
-
-```js filename="rspack.config.mjs"
-import { rspack } from '@rspack/core';
-
-export default {
-  target: 'web',
-  entry: './src/index.js',
-  experiments: {
-    asyncWebAssembly: true,
-  },
-  output: {
-    wasmLoading: false,
-  },
-  plugins: [new rspack.wasm.EnableWasmLoadingPlugin('fetch')],
-};
-```
-
-常规构建应优先使用 [`output.wasmLoading`](/config/output#outputwasmloading)，Rspack 会自动启用所选类型。
+Rspack 会根据 [`output.enabledWasmLoadingTypes`](/config/output#outputenabledwasmloadingtypes) 自动应用该插件。如果动态入口还需要其他加载类型，可以通过该插件手动启用。
 
 ### EvalDevToolModulePlugin
 
@@ -286,33 +260,9 @@ export default {
 new rspack.web.FetchCompileAsyncWasmPlugin();
 ```
 
-`FetchCompileAsyncWasmPlugin` 会添加在浏览器中获取并编译异步 WebAssembly 模块的 Rspack 运行时代码。`EnableWasmLoadingPlugin('fetch')` 会在内部应用这个实现。
+`FetchCompileAsyncWasmPlugin` 为使用 `'fetch'` 加载方式的 chunk 提供加载和编译异步 WebAssembly 模块的运行时代码。
 
-下面的示例关闭 WebAssembly loading 的自动配置，并直接安装 fetch 实现：
-
-```js filename="src/index.js"
-import { add } from './add.wasm';
-
-console.log(add(1, 2));
-```
-
-```js filename="rspack.config.mjs"
-import { rspack } from '@rspack/core';
-
-export default {
-  target: 'web',
-  entry: './src/index.js',
-  experiments: {
-    asyncWebAssembly: true,
-  },
-  output: {
-    wasmLoading: false,
-  },
-  plugins: [new rspack.web.FetchCompileAsyncWasmPlugin()],
-};
-```
-
-常规 web 构建应优先使用 `output.wasmLoading: 'fetch'`，它会自动启用相同的 Rspack 运行时加载代码。
+`EnableWasmLoadingPlugin('fetch')` 会在内部应用该插件。
 
 ### JsonpTemplatePlugin \{#jsonp-template-plugin}
 

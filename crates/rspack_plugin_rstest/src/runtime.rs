@@ -2,8 +2,8 @@ use cow_utils::CowUtils;
 use rspack_collections::IdentifierMap;
 use rspack_core::{
   BoxPlugin, ChunkUkey, Compilation, CompilationRuntimeModule, CompilationRuntimeRequirementInTree,
-  ModuleIdentifier, Plugin, PluginExt, RuntimeGlobals, RuntimeModule, RuntimeVariable,
-  runtime_variable_name,
+  ModuleIdentifier, Plugin, PluginExt, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
+  RuntimeVariable, runtime_variable_name,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
@@ -21,10 +21,9 @@ impl RstestRuntimePlugin {
     Self::new_inner()
   }
 
-  fn generate_define_property_getters_runtime_source(compilation: &Compilation) -> String {
-    let runtime_template = compilation
-      .runtime_template
-      .create_runtime_module_code_template();
+  fn generate_define_property_getters_runtime_source(
+    runtime_template: &RuntimeCodeTemplate,
+  ) -> String {
     let define_property_getters =
       runtime_template.render_runtime_globals(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS);
     let has_own_property =
@@ -119,16 +118,19 @@ async fn runtime_module(
     return Ok(());
   };
 
-  let runtime_template = compilation
-    .runtime_template
-    .create_runtime_module_code_template();
   match runtime_module.get_constructor_name().as_str() {
     "DefinePropertyGettersRuntimeModule" => {
+      let runtime_template = compilation
+        .runtime_template
+        .create_runtime_module_code_template();
       runtime_module.set_custom_source(
-        RstestRuntimePlugin::generate_define_property_getters_runtime_source(compilation),
+        RstestRuntimePlugin::generate_define_property_getters_runtime_source(&runtime_template),
       );
     }
     "RequireChunkLoadingRuntimeModule" | "ModuleChunkLoadingRuntimeModule" => {
+      let runtime_template = compilation
+        .runtime_template
+        .create_runtime_module_code_template();
       let context = rspack_core::RuntimeModuleGenerateContext {
         compilation,
         runtime_template: &runtime_template,
