@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use cow_utils::CowUtils;
 use notify::{Error, ErrorKind, PathOp, RecursiveMode, UpdatePathsError};
 use rspack_paths::{InternedPath, InternedPathMap, Utf8Path};
 use slotmap::SlotMap;
@@ -64,12 +65,19 @@ impl FakeMacosOps {
   }
 }
 
+fn op_key(op: &PathOp) -> String {
+  op.as_path()
+    .to_string_lossy()
+    .cow_replace('\\', "/")
+    .into_owned()
+}
+
 impl MacosBatchOps for FakeMacosOps {
   fn update_paths(&mut self, ops: Vec<PathOp>) -> Result<(), Box<UpdatePathsError>> {
     let recorded: Vec<RecordedOp> = ops
       .iter()
       .map(|op| {
-        let key = op.as_path().to_string_lossy().into_owned();
+        let key = op_key(op);
         match op {
           PathOp::Watch(_, cfg) => RecordedOp::Watch(key, cfg.recursive_mode()),
           PathOp::Unwatch(_) => RecordedOp::Unwatch(key),
@@ -80,7 +88,7 @@ impl MacosBatchOps for FakeMacosOps {
     self.batches.push(recorded);
     let mut iter = ops.into_iter();
     while let Some(op) = iter.next() {
-      let key = op.as_path().to_string_lossy().into_owned();
+      let key = op_key(&op);
       match &op {
         PathOp::Watch(_, config) => {
           if let Some(make_err) = self.fail_watch.get(&key) {
