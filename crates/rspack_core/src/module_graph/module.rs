@@ -65,9 +65,7 @@ pub struct ModuleGraphModule {
   pub(crate) pre_order_index: Option<u32>,
   pub post_order_index: Option<u32>,
   pub depth: Option<usize>,
-  // None borrows the non-empty BuildInfo list until the first graph mutation.
-  // An owned empty list avoids a module lookup and stays empty after clear().
-  pub(super) optimization_bailout: Option<Vec<OptimizationBailoutItem>>,
+  pub optimization_bailout: Vec<OptimizationBailoutItem>,
 }
 
 impl ModuleGraphModule {
@@ -82,7 +80,7 @@ impl ModuleGraphModule {
       pre_order_index: None,
       post_order_index: None,
       depth: None,
-      optimization_bailout: Some(Vec::new()),
+      optimization_bailout: vec![],
     }
   }
 
@@ -139,30 +137,7 @@ impl ModuleGraphModule {
     &self.issuer
   }
 
-  pub(crate) fn set_build_bailouts(&mut self, build: &[OptimizationBailoutItem]) {
-    if build.is_empty() {
-      return;
-    }
-    if let Some(items) = &mut self.optimization_bailout
-      && !items.is_empty()
-    {
-      // Preserve diagnostics added before the build completed.
-      items.extend_from_slice(build);
-    } else {
-      self.optimization_bailout = None;
-    }
-  }
-
-  pub fn optimization_bailout<'a>(
-    &'a self,
-    graph: &'a ModuleGraph,
-  ) -> &'a Vec<OptimizationBailoutItem> {
-    self.optimization_bailout.as_ref().unwrap_or_else(|| {
-      &graph
-        .module_by_identifier(&self.module_identifier)
-        .expect("should have built module")
-        .build_info()
-        .optimization_bailouts
-    })
+  pub(crate) fn optimization_bailout_mut(&mut self) -> &mut Vec<OptimizationBailoutItem> {
+    &mut self.optimization_bailout
   }
 }

@@ -296,7 +296,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
     if options.optimization_bailout {
       stats.optimization_bailout = Some(
         mgm
-          .optimization_bailout(module_graph)
+          .optimization_bailout
           .iter()
           .map(|b| b.message(module_graph, compilation))
           .collect(),
