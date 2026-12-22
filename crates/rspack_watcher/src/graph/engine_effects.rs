@@ -525,10 +525,17 @@ impl WatcherEngine {
         let Some(target_owner) = DirNode::owner_path(&real_path) else {
           return;
         };
+        let target_start = self
+          .dirs
+          .get(link_dir)
+          .filter(|d| d.scan.is_scanning() && !d.symlink_file_targets.contains_key(&link_path))
+          .and_then(|d| d.min_dir_start_time(&self.subs))
+          .filter(|&t| t > 1)
+          .unwrap_or_else(current_time);
         let sub = self.watch_entry(
           &target_owner,
           real_path.clone(),
-          current_time(),
+          target_start,
           SubConsumer::SymlinkFileTarget {
             link_dir,
             link_path: link_path.clone(),

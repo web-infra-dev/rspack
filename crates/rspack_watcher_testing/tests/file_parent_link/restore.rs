@@ -41,6 +41,7 @@ async fn check_restore(f: &Fixture, file: &str, link: &str, target: &str) {
     watch.refresh().await;
   }
   symlink(destination, f.root.join(entry)).expect("restore link");
+  watch.changed(&[&logical], "restore link").await;
   watch.refresh().await;
   for content in ["first edit", "second edit"] {
     fs::write(&source, content).expect("edit source");

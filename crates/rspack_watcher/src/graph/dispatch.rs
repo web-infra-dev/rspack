@@ -236,7 +236,24 @@ impl WatcherEngine {
             kind: notice.kind,
           });
         }
-        SubConsumer::ParentGuard { .. } | SubConsumer::SymlinkFileTarget { .. } => {}
+        SubConsumer::SymlinkFileTarget {
+          link_dir,
+          link_path,
+        } => {
+          if notice.kind != ChangeKind::Unlink {
+            if let Some(dw) = self.dirs.get_mut(link_dir) {
+              dw.record_observed_dir_time(crate::time::FileTime::from_safe_time(notice.safe_time));
+            }
+            self.dispatch_queue.push_back(DirEvent::DirChanged {
+              dir: link_dir,
+              item: link_path,
+              safe_time: notice.safe_time,
+              initial: true,
+              kind: ChangeKind::Change,
+            });
+          }
+        }
+        SubConsumer::ParentGuard { .. } => {}
       }
     }
 
@@ -317,7 +334,18 @@ impl WatcherEngine {
                 link_dir,
                 link_path,
               } => {
-                if !initial {
+                if initial {
+                  if let Some(dw) = self.dirs.get_mut(link_dir) {
+                    dw.record_observed_dir_time(crate::time::FileTime::from_safe_time(mtime));
+                  }
+                  followups.push(DirEvent::DirChanged {
+                    dir: link_dir,
+                    item: link_path,
+                    safe_time: mtime,
+                    initial: true,
+                    kind: ChangeKind::Change,
+                  });
+                } else {
                   self.forward_symlink_target_event(
                     link_dir,
                     &link_path,
