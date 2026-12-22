@@ -305,6 +305,7 @@ impl<'a> BuiltinPlugin<'a> {
     self,
     env: Env,
     compiler_object: &mut Object,
+    owner_thread_id: u32,
     plugins: &mut Vec<BoxPlugin>,
   ) -> napi::Result<()> {
     let name = match self.name {
@@ -851,9 +852,6 @@ impl<'a> BuiltinPlugin<'a> {
           "_runLoader",
           options.get_named_property::<napi::Unknown>("runner")?,
         )?;
-        let compiler_thread_id = options
-          .get_named_property::<Option<u32>>("threadId")?
-          .unwrap_or(0);
         let parallel_mode = options
           .get_named_property::<Option<u8>>("parallelMode")?
           .unwrap_or(1);
@@ -864,7 +862,7 @@ impl<'a> BuiltinPlugin<'a> {
         plugins.push(
           JsLoaderRspackPlugin::new(
             loader_runner_getter,
-            compiler_thread_id,
+            owner_thread_id,
             parallel_mode,
             worker_options,
           )

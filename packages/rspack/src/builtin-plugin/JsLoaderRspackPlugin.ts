@@ -3,7 +3,6 @@ import { BuiltinPluginName } from '@rspack/binding';
 import type { Compiler } from '../Compiler';
 import { createLoaderRunner } from '../loader-runner';
 import {
-  getCompilerThreadId,
   getWorkerCompilerOptions,
   useParallelLoaderV2,
 } from '../loader-runner/parallel';
@@ -13,7 +12,6 @@ export const JsLoaderRspackPlugin = create(
   BuiltinPluginName.JsLoaderRspackPlugin,
   (compiler: Compiler) => ({
     runner: createLoaderRunner(compiler),
-    threadId: getCompilerThreadId(),
     // Read lazily when creating the native JsCompiler so defaulted and
     // plugin-mutated `compiler.options` fields are included.
     get parallelMode() {
