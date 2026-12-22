@@ -204,16 +204,24 @@ pub(super) fn refresh_missing_and_recover(engine: &mut WatcherEngine, emit_event
 pub(super) fn refresh_testing_dirs(engine: &mut WatcherEngine) {
   refresh_missing_and_recover(engine, false);
   if engine.follow_symlinks {
-    let mut pairs = Vec::new();
+    let mut logicals = Vec::new();
     for (kind, map) in [
       (LogicalKind::File, &engine.logical_files),
       (LogicalKind::Directory, &engine.logical_dirs),
       (LogicalKind::Missing, &engine.logical_missing),
     ] {
-      for (logical, slot) in map {
-        pairs.push((kind, logical.clone(), slot.rebind_seq));
+      for logical in map.keys() {
+        logicals.push((kind, logical.clone()));
       }
     }
+    let pairs: Vec<_> = logicals
+      .into_iter()
+      .filter_map(|(kind, logical)| {
+        engine
+          .begin_rebind(kind, &logical)
+          .map(|seq| (kind, logical, seq))
+      })
+      .collect();
     let ignored = Arc::clone(&engine.ignored);
     let mut resolver = LinkResolver::default();
     let tx = engine.engine_tx.clone();
@@ -382,6 +390,22 @@ pub(super) fn link_nested_external_dirs(engine: &mut WatcherEngine) {
 }
 
 impl crate::FsWatcher {
+  pub fn logical_file_rebind_seq_for_test(&self, logical: InternedPath) -> Option<u64> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let logical = crate::paths::LogicalPath::new(logical);
+    let _ = self
+      .engine_tx
+      .send(EngineMsg::Inspect(Box::new(move |engine| {
+        let _ = tx.send(
+          engine
+            .logical_files
+            .get(&logical)
+            .map(|slot| slot.rebind_seq),
+        );
+      })));
+    rx.recv().ok().flatten()
+  }
+
   pub fn send_logical_file_rebind_done_for_test(
     &self,
     logical: InternedPath,

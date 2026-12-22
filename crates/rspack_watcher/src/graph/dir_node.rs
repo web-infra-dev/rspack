@@ -203,16 +203,22 @@ impl DirNode {
     })
   }
 
-  pub(crate) fn has_external_file_or_missing_sub(
+  pub(crate) fn has_entry_removal_sub(
     &self,
     entry: &InternedPath,
     subs: &SlotMap<SubId, Subscription>,
   ) -> bool {
     self.entry_subs.get(entry).is_some_and(|list| {
       list.iter().any(|&id| {
-        subs
-          .get(id)
-          .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::ExternalEntry { .. }))
+        subs.get(id).is_some_and(|s| {
+          s.is_active()
+            && match s.consumer {
+              SubConsumer::ExternalEntry { .. } | SubConsumer::SymlinkFileTarget { .. } => true,
+              SubConsumer::ParentGuard { .. }
+              | SubConsumer::ExternalDir { .. }
+              | SubConsumer::NestedChild { .. } => false,
+            }
+        })
       })
     })
   }

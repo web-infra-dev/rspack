@@ -3,7 +3,7 @@ use std::{sync::Arc, time::SystemTime};
 use rspack_paths::InternedPath;
 use smallvec::SmallVec;
 
-use crate::{paths::LogicalPath, scan::ScanMode};
+use crate::{FsEventKind, paths::LogicalPath, scan::ScanMode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FileLink {
@@ -133,8 +133,10 @@ pub(crate) enum DirEvent {
     dir: DirId,
     entry: InternedPath,
   },
-  LogicalRemove {
+  LogicalEntry {
     path: InternedPath,
+    kind: FsEventKind,
+    initial: bool,
   },
   EntryInitialMissing {
     dir: DirId,

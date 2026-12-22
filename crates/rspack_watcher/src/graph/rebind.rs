@@ -1,6 +1,6 @@
 use std::{io::ErrorKind, sync::Arc};
 
-use rspack_paths::{InternedPath, Utf8Component};
+use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 use smallvec::SmallVec;
 
@@ -12,67 +12,31 @@ use super::{
 };
 use crate::{
   FsEvent, FsEventKind, IgnoredMatcher, RawEvent, RawEventKind, ResolvedEvents,
-  link_resolver::LinkResolver,
+  link_resolver::{LinkResolver, ResolvedLink},
   paths::{LogicalPath, normalize_dir_path, os_dir_path},
   time::probe_directory,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LinkTargetState {
-  Present,
-  Missing,
-  Unreachable,
-}
-
-impl LinkTargetState {
-  pub(crate) fn classify(
-    logical: &LogicalPath,
-    resolved: &[InternedPath],
-    is_dir: bool,
-    requires_dir: bool,
-  ) -> Option<Self> {
-    let link = logical.as_path();
-    let error = match link.metadata() {
-      Ok(meta) => {
-        let matches_kind = if is_dir {
-          meta.is_dir()
-        } else {
-          meta.is_file()
-        };
-        return matches_kind.then_some(Self::Present);
-      }
-      Err(err) => err.kind(),
-    };
-    let (target, hops) = resolved.split_first()?;
-    if hops.is_empty() {
-      let expected_target = if is_dir {
-        logical.normalized_dir()
-      } else {
-        logical.as_interned().clone()
-      };
-      return (error == ErrorKind::NotFound && *target == expected_target).then_some(Self::Missing);
+pub(crate) fn is_link_target_unreachable(
+  logical: &LogicalPath,
+  resolved: &ResolvedLink,
+  is_dir: bool,
+) -> bool {
+  let Err(err) = logical.as_path().metadata() else {
+    return false;
+  };
+  let Some((_, hops)) = resolved.paths.split_first() else {
+    return false;
+  };
+  if hops.is_empty() {
+    return false;
+  }
+  match err.kind() {
+    ErrorKind::NotADirectory => true,
+    ErrorKind::NotFound => {
+      (cfg!(unix) && !is_dir && resolved.requires_dir) || resolved.broken_parent_dir
     }
-    match error {
-      ErrorKind::NotADirectory => return Some(Self::Unreachable),
-      ErrorKind::NotFound => {}
-      _ => return None,
-    }
-    if cfg!(unix) && !is_dir && requires_dir {
-      return Some(Self::Unreachable);
-    }
-    for hop in hops {
-      let raw = hop.read_link_utf8().ok()?;
-      let parent = hop.parent()?;
-      if raw.ancestors().any(|prefix| {
-        matches!(
-          prefix.components().next_back(),
-          Some(Utf8Component::ParentDir)
-        ) && !parent.join(prefix).is_dir()
-      }) {
-        return Some(Self::Unreachable);
-      }
-    }
-    Some(Self::Missing)
+    _ => false,
   }
 }
 
@@ -162,14 +126,9 @@ pub(crate) async fn spawn_resolve_link(
 ) -> (Arc<[InternedPath]>, bool) {
   let fallback = logical.as_interned().clone();
   super::run_blocking(move || {
-    let (resolved, requires_dir) =
-      LinkResolver::default().resolve_with_dir_constraint(logical.as_interned());
-    let unreachable = classify
-      && matches!(
-        LinkTargetState::classify(&logical, &resolved, is_dir, requires_dir),
-        Some(LinkTargetState::Unreachable)
-      );
-    (resolved, unreachable)
+    let resolved = LinkResolver::default().resolve_detailed(logical.as_interned());
+    let unreachable = classify && is_link_target_unreachable(&logical, &resolved, is_dir);
+    (resolved.paths, unreachable)
   })
   .await
   .unwrap_or_else(|| (Arc::from([fallback]), false))
@@ -226,11 +185,13 @@ impl WatcherEngine {
     out
   }
 
-  pub(crate) fn bump_rebind_seq(
-    &mut self,
-    kind: LogicalKind,
-    logical: &LogicalPath,
-  ) -> Option<u64> {
+  pub(crate) fn alloc_rebind_seq(&mut self) -> u64 {
+    let seq = self.next_rebind_seq;
+    self.next_rebind_seq += 1;
+    seq
+  }
+
+  pub(crate) fn begin_rebind(&mut self, kind: LogicalKind, logical: &LogicalPath) -> Option<u64> {
     let seq = self.next_rebind_seq;
     let entry = self.logical_map_mut(kind).get_mut(logical)?;
     entry.rebind_seq = seq;
@@ -295,7 +256,7 @@ impl WatcherEngine {
     if !self.follow_symlinks || self.closed {
       return;
     }
-    let Some(seq) = self.bump_rebind_seq(kind, &logical) else {
+    let Some(seq) = self.begin_rebind(kind, &logical) else {
       return;
     };
     let ignored = Arc::clone(&self.ignored);
@@ -316,7 +277,7 @@ impl WatcherEngine {
     });
   }
 
-  pub(crate) fn rebind_logical(
+  pub(crate) fn commit_rebind(
     &mut self,
     kind: LogicalKind,
     logical: LogicalPath,
@@ -378,7 +339,7 @@ impl WatcherEngine {
   }
 
   #[inline(never)]
-  pub(crate) fn apply_rebind_resolved(
+  fn apply_rebind_resolved(
     &mut self,
     kind: LogicalKind,
     logical: LogicalPath,
