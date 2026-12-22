@@ -119,8 +119,8 @@ use std::{
 use napi::{CallContext, bindgen_prelude::*};
 pub use raw_options::{CustomPluginBuilder, register_custom_plugin};
 use rspack_core::{
-  Compilation, CompilationId, CompilerId, CompilerPlatform, DependencyRef, EntryOptions,
-  ModuleIdentifier, Plugin, PluginExt,
+  Compilation, CompilationId, CompilerId, CompilerPlatform, DependencyRef, ModuleIdentifier,
+  Plugin, PluginExt,
 };
 use rspack_error::Diagnostic;
 use rspack_fs::{NativeFileSystem, NoopFileSystem, ReadableFileSystem, WritableFileSystem};

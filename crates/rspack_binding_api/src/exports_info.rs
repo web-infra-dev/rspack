@@ -1,8 +1,6 @@
 use napi::Either;
 use napi_derive::napi;
-use rspack_core::{
-  Compilation, CompilationId, ExportsInfo, ExportsInfoArtifact, ModuleGraph, RuntimeSpec,
-};
+use rspack_core::{Compilation, CompilationId, ExportsInfo, ExportsInfoArtifact, RuntimeSpec};
 use rspack_intern::Atom;
 
 use crate::{runtime::JsRuntimeSpec, with_compilation, with_compilation_mut};

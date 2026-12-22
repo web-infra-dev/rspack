@@ -2,22 +2,18 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use napi::{
-  Env, Status,
+  Status,
   bindgen_prelude::{
-    ClassInstance, Either, Either3, FromNapiValue, Function, JsObjectValue, Null, Object, Promise,
-    Reference, Undefined, ValidateNapiValue, WeakReference, sys,
+    ClassInstance, Either, Either3, FromNapiValue, Function, Null, Object, Promise, Undefined,
+    ValidateNapiValue, sys,
   },
   threadsafe_function::ThreadsafeFunction,
 };
-use once_cell::unsync::OnceCell;
-use rspack_core::Compiler;
 use rspack_error::ToStringResultToRspackResultExt;
 use rspack_plugin_rsc::{
   Coordinator, OnManifest, RscClientPluginOptions, RscCssLinkProps, RscServerPluginOptions,
 };
 use rspack_util::fx_hash::FxIndexMap;
-
-use crate::JsCompiler;
 
 type InvalidateTsFn = Arc<ThreadsafeFunction<(), (), (), Status, false, true, 0>>;
 type OnServerComponentChangesReturn = Either3<Promise<()>, Undefined, Null>;
