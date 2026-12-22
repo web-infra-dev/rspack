@@ -651,9 +651,9 @@ export default {
 ## devServer.port
 
 - **类型：** `'auto' | string | number`
-- **默认值：** `[]`
+- **默认值：** `'auto'`
 
-指定要监听请求的端口号：
+默认情况下，`rspack dev` 和 `rspack serve` 从 `8080` 开始查找并使用第一个可用端口。要使用固定端口，请将 `devServer.port` 设为对应的端口号。
 
 ```js filename="rspack.config.mjs"
 export default {
@@ -663,7 +663,7 @@ export default {
 };
 ```
 
-`port` 选项不能为 `null` 或为空字符串，要自动使用空闲端口，请使用 `port: 'auto'`。
+`rspack preview` 默认使用固定端口 `8080`。将 `port` 设为 `'auto'` 后，预览服务器会自动选择可用端口。
 
 ```js filename="rspack.config.mjs"
 export default {
@@ -671,6 +671,20 @@ export default {
     port: 'auto',
   },
 };
+```
+
+### 环境变量 \{#environment-variables}
+
+以下环境变量仅在自动选择端口时生效。显式指定的端口号优先。
+
+- `RSPACK_DEV_SERVER_BASE_PORT` 指定从哪个端口开始查找，默认为 `8080`。
+- `RSPACK_DEV_SERVER_PORT_RETRY` 设置查找失败后的重试次数，默认为 `3`。跳过已占用的端口不计入重试次数。
+- `RSPACK_DEV_SERVER_EXCLUDED_PORTS` 指定要排除的端口，多个端口号用逗号分隔。即使这些端口空闲，开发服务器也会跳过它们。默认不排除任何端口。
+
+例如，以下命令会为其他服务留出端口 `8081` 和 `8082`。如果端口 `8080` 已被占用，开发服务器接下来会检查端口 `8083`。
+
+```bash
+RSPACK_DEV_SERVER_EXCLUDED_PORTS=8081,8082 rspack dev
 ```
 
 ## devServer.proxy
