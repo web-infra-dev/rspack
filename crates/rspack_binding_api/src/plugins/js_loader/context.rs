@@ -6,7 +6,7 @@ use rspack_core::{
   CodeFilter, CompilationId, CompilerId, Content, LoaderContext, LoaderDependencies,
   ModuleExecutorHandle, ModuleIdentifier, ResolverFactory, RunnerContext,
 };
-use rspack_error::{ToStringResultToRspackResultExt, error};
+use rspack_error::error;
 use rspack_loader_runner::{LoaderMetadata, State as LoaderState};
 use rspack_napi::ThreadsafeOneShotRef;
 use rspack_tasks::within_compiler_context;
