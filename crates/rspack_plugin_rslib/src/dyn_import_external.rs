@@ -114,6 +114,7 @@ pub fn cutout_star_re_export_externals(
           rspack_core::ExportsOfExportsSpec::UnknownExports => true,
           rspack_core::ExportsOfExportsSpec::NoExports => false,
           rspack_core::ExportsOfExportsSpec::Names(_) => false,
+          rspack_core::ExportsOfExportsSpec::Single { .. } => false,
         }
       });
 
