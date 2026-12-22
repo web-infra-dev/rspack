@@ -302,3 +302,118 @@ async fn stale_async_rebind_does_not_overwrite_rewatched_symlink_target() {
   assert_eq!(watcher.index_sizes(), (0, 0));
   watcher.close().await.expect("close");
 }
+
+#[tokio::test]
+async fn rebind_with_build_start_time_detects_edits_made_during_build() {
+  use std::sync::Arc;
+
+  use rspack_watcher::{FsWatcherIgnored, IgnoredFn};
+
+  let set_old_symlink_mtime = |path: &Path| {
+    let status = std::process::Command::new("touch")
+      .args(["-h", "-t", "202001010000", path.as_str()])
+      .status()
+      .expect("run touch -h");
+    assert!(status.success(), "touch -h failed for {path}");
+  };
+
+  for use_async_ignored in [false, true] {
+    for edit_during_build in [false, true] {
+      let tmp = tempfile::tempdir().expect("tempdir");
+      let root = tmp.path().canonicalize().expect("root").assert_utf8();
+      let src = root.join("src");
+      let dir_a = root.join("pkg-a");
+      let dir_b = root.join("pkg-b");
+      for dir in [&src, &dir_a, &dir_b] {
+        fs::create_dir(dir).expect("mkdir");
+      }
+      let target_a = dir_a.join("index.js");
+      let target_b = dir_b.join("index.js");
+      let link = src.join("entry.js");
+      let staged = src.join(".next");
+      let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+      fs::write(&target_a, "a1").expect("write a");
+      fs::write(&target_b, "b1").expect("write b");
+      for p in [&target_a, &target_b] {
+        fs::File::options()
+          .write(true)
+          .open(p)
+          .expect("open aged target")
+          .set_modified(old)
+          .expect("age target");
+      }
+      symlink(&target_a, &link).expect("link -> a");
+      set_old_symlink_mtime(&link);
+
+      let ignored = if use_async_ignored {
+        let cb: IgnoredFn = Arc::new(|_| Box::pin(async { false }));
+        FsWatcherIgnored::Function(cb)
+      } else {
+        FsWatcherIgnored::None
+      };
+
+      let watcher = FsWatcher::new(
+        FsWatcherOptions {
+          follow_symlinks: true,
+          aggregate_timeout: Some(50),
+          ..Default::default()
+        },
+        ignored,
+      );
+      let (tx, mut rx) = mpsc::unbounded_channel();
+      let watch_at = |added: &[&Path], removed: &[&Path], start: std::time::SystemTime| {
+        watcher.watch(
+          (
+            added.iter().copied().map(InternedPath::from),
+            removed.iter().copied().map(InternedPath::from),
+          ),
+          (std::iter::empty(), std::iter::empty()),
+          (std::iter::empty(), std::iter::empty()),
+          start,
+          Box::new(Recorder(tx.clone())),
+          Box::new(Recorder(tx.clone())),
+        )
+      };
+
+      watch_at(&[&link], &[], std::time::SystemTime::now()).await;
+      tokio::time::sleep(Duration::from_millis(200)).await;
+      while rx.try_recv().is_ok() {}
+
+      watcher.pause().expect("pause");
+      let build_start = std::time::SystemTime::now();
+      tokio::time::sleep(Duration::from_millis(50)).await;
+
+      symlink(&target_b, &staged).expect("stage link -> b");
+      set_old_symlink_mtime(&staged);
+      fs::rename(&staged, &link).expect("replace link with same mtime");
+      if edit_during_build {
+        fs::write(&target_b, "b-during-build").expect("edit b during build");
+      }
+      tokio::time::sleep(Duration::from_millis(100)).await;
+
+      watch_at(&[], &[], build_start).await;
+      if edit_during_build {
+        expect_batch(
+          &mut rx,
+          &[&link],
+          "rebind with build_start must report edit made during build",
+        )
+        .await;
+      } else {
+        let quiet = timeout(Duration::from_millis(300), rx.recv()).await;
+        assert!(
+          quiet.is_err(),
+          "aged B untouched during build must stay silent (async={use_async_ignored}): {quiet:?}"
+        );
+      }
+
+      // Subsequent edits to B must continue notifying link.
+      fs::write(&target_b, "b-after").expect("edit b after watch");
+      expect_batch(&mut rx, &[&link], "edit b after watch").await;
+
+      watch_at(&[], &[&link], std::time::SystemTime::now()).await;
+      assert_eq!(watcher.index_sizes(), (0, 0));
+      watcher.close().await.expect("close");
+    }
+  }
+}

@@ -310,6 +310,7 @@ impl WatcherEngine {
     let ignored = Arc::clone(&self.ignored);
     let tx = self.engine_tx.clone();
     let is_dir = kind == LogicalKind::Directory;
+    let start_ms = current_time();
 
     super::spawn_detached(async move {
       let resolved = resolve_with_link_state(logical.clone(), is_dir, &ignored).await;
@@ -318,6 +319,7 @@ impl WatcherEngine {
         logical,
         seq,
         resolved,
+        start_ms,
         notify_on_change,
       });
     });
@@ -329,6 +331,7 @@ impl WatcherEngine {
     logical: LogicalPath,
     seq: u64,
     resolved: ResolvedTargets,
+    start_ms: u64,
     notify_on_change: bool,
   ) {
     let Some(existing) = self.logical_map(kind).get(&logical).cloned() else {
@@ -337,7 +340,14 @@ impl WatcherEngine {
     if existing.rebind_seq != seq {
       return;
     }
-    self.apply_rebind_resolved(kind, logical, existing, resolved, notify_on_change);
+    self.apply_rebind_resolved(
+      kind,
+      logical,
+      existing,
+      resolved,
+      start_ms,
+      notify_on_change,
+    );
   }
 
   fn recover_sub_dir_if_present(&mut self, sub_id: SubId) -> bool {
@@ -383,6 +393,7 @@ impl WatcherEngine {
     logical: LogicalPath,
     existing: LogicalSub,
     resolved: ResolvedTargets,
+    start_ms: u64,
     notify_on_change: bool,
   ) {
     let target_for_sub = resolved
@@ -447,7 +458,7 @@ impl WatcherEngine {
             self.watch_entry(
               &owner,
               new_target,
-              current_time(),
+              start_ms,
               SubConsumer::ExternalEntry {
                 kind: ek,
                 logical: logical.clone(),
@@ -457,7 +468,7 @@ impl WatcherEngine {
           }),
           None => Some(self.watch_dir(
             &new_target,
-            current_time(),
+            start_ms,
             u32::MAX,
             SubConsumer::ExternalDir {
               logical: logical.clone(),
@@ -490,7 +501,7 @@ impl WatcherEngine {
         next_hops.push(self.watch_entry(
           &owner,
           hop,
-          current_time(),
+          start_ms,
           SubConsumer::ExternalEntry {
             kind: hop_kind,
             logical: logical.clone(),

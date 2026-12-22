@@ -306,6 +306,87 @@ async fn retarget_to_absent_file_does_not_change_watched_parent_directory() {
   watch.watcher.close().await.expect("close");
 }
 
+#[tokio::test]
+async fn initial_watch_of_dangling_symlink_does_not_invalidate_target_parent_dir() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("root").assert_utf8();
+  let src = root.join("src");
+  let pkg = root.join("pkg");
+  fs::create_dir(&src).expect("mkdir src");
+  fs::create_dir(&pkg).expect("mkdir pkg");
+  let target = pkg.join("a.js");
+  let link = src.join("link.js");
+  symlink(&target, &link).expect("create dangling link");
+
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  fs::File::open(&pkg)
+    .expect("open pkg")
+    .set_modified(old)
+    .expect("age pkg");
+  let status = std::process::Command::new("touch")
+    .args(["-h", "-t", "202001010000", link.as_str()])
+    .status()
+    .expect("age symlink");
+  assert!(status.success());
+  #[cfg(target_os = "macos")]
+  tokio::time::sleep(Duration::from_millis(500)).await;
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: true,
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    FsWatcherIgnored::None,
+  );
+  let (tx, rx) = mpsc::unbounded_channel();
+  watcher
+    .watch(
+      (
+        std::iter::once(InternedPath::from(&link)),
+        std::iter::empty(),
+      ),
+      (
+        std::iter::once(InternedPath::from(&pkg)),
+        std::iter::empty(),
+      ),
+      (std::iter::empty(), std::iter::empty()),
+      std::time::SystemTime::now(),
+      Box::new(Recorder(tx.clone())),
+      Box::new(Recorder(tx.clone())),
+    )
+    .await;
+
+  let mut watch = Watch { watcher, tx, rx };
+  watch
+    .expect(
+      "initial dangling scan reports only link removal",
+      &[],
+      &[&link],
+    )
+    .await;
+  watch.expect_quiet("no extra initial batch").await;
+
+  fs::write(&target, "created").expect("create target");
+  watch
+    .expect(
+      "creating target notifies both link and pkg",
+      &[&link, &pkg],
+      &[],
+    )
+    .await;
+
+  fs::write(&target, "edited").expect("edit target");
+  watch
+    .expect(
+      "editing target notifies both link and pkg",
+      &[&link, &pkg],
+      &[],
+    )
+    .await;
+  watch.watcher.close().await.expect("close");
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn retry_on_watch_preserves_initial_removal_only_for_direct_subscriber() {

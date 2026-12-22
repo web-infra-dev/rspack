@@ -167,6 +167,7 @@ pub(crate) enum EngineMsg {
     logical: LogicalPath,
     seq: u64,
     resolved: ResolvedTargets,
+    start_ms: u64,
     notify_on_change: bool,
   },
   InjectedResolved {

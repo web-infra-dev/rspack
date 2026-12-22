@@ -142,7 +142,7 @@ impl WatcherEngine {
         if let Some(resolved) = self.resolve_sync(kind, &logical, resolver.as_mut())
           && let Some(existing) = self.logical_map(kind).get(&logical).cloned()
         {
-          self.apply_rebind_resolved(kind, logical, existing, resolved, false);
+          self.apply_rebind_resolved(kind, logical, existing, resolved, start_ms, false);
         }
       }
       self.suppress_masked_attach_removals();
@@ -202,6 +202,7 @@ impl WatcherEngine {
           logical,
           seq,
           resolved,
+          start_ms,
           notify_on_change: false,
         });
       }
