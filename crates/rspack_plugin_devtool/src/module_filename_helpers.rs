@@ -291,37 +291,20 @@ impl ModuleFilenameHelpers {
     template_replace(module_filename_template, &ctx)
   }
 
-  pub fn replace_duplicates<F>(filenames: Vec<String>, mut fn_replace: F) -> Vec<String>
-  where
-    F: FnMut(String, usize, usize) -> String,
-  {
-    let mut count_map: HashMap<String, Vec<usize>> = HashMap::default();
-    let mut pos_map: HashMap<String, usize> = HashMap::default();
-
-    for (idx, item) in filenames.iter().enumerate() {
-      count_map.entry(item.clone()).or_default().push(idx);
-      pos_map.entry(item.clone()).or_insert(0);
+  pub fn deduplicate_filenames(filenames: &mut [String]) {
+    if filenames.len() < 2 {
+      return;
     }
 
-    filenames
-      .into_iter()
-      .enumerate()
-      .map(|(i, item)| {
-        let count = count_map
-          .get(&item)
-          .expect("should have a count entry in count_map");
-        if count.len() > 1 {
-          let pos = pos_map
-            .get_mut(&item)
-            .expect("should have a position entry in pos_map");
-          let result = fn_replace(item, i, *pos);
-          *pos += 1;
-          result
-        } else {
-          item
-        }
-      })
-      .collect()
+    let mut counts = HashMap::<&str, usize>::default();
+    for filename in filenames {
+      if let Some(count) = counts.get_mut(filename.as_str()) {
+        filename.extend(std::iter::repeat_n('*', *count));
+        *count += 1;
+      } else {
+        counts.insert(filename, 1);
+      }
+    }
   }
 
   fn create_module_filename_template_string_ctx<'a>(
