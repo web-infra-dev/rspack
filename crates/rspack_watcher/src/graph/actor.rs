@@ -142,10 +142,11 @@ async fn dispatch_message(
     }
     EngineMsg::WatchBatchDone {
       batch_id,
+      rebinds,
       ignored_demote_paths,
       done,
     } => {
-      let events = engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
+      let events = engine.on_watch_batch_done(batch_id, rebinds, ignored_demote_paths, done);
       if let Some((pending_id, aggregate_handler, event_handler)) = pending_handlers.take() {
         if pending_id == batch_id {
           commit_watch_batch(engine, executor, aggregate_handler, event_handler, events).await;
@@ -183,10 +184,11 @@ pub(crate) fn handle_runtime_msg(
     }
     EngineMsg::WatchBatchDone {
       batch_id,
+      rebinds,
       ignored_demote_paths,
       done,
     } => {
-      let events = engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
+      let events = engine.on_watch_batch_done(batch_id, rebinds, ignored_demote_paths, done);
       engine.emit_resolved_if_any(events);
       engine.flush_deferred_batch_scans();
       if let Err(errs) = engine.event_source.flush_plan() {
@@ -252,21 +254,6 @@ pub(crate) fn handle_runtime_msg(
         }
       }
     }
-    EngineMsg::LogicalRebindDone {
-      kind,
-      logical,
-      seq,
-      resolved,
-      start_ms,
-      notify_on_change,
-    } => {
-      if !engine.closed {
-        engine.commit_rebind(kind, logical, seq, resolved, start_ms, notify_on_change);
-        if let Err(errs) = engine.event_source.flush_plan() {
-          report_external_watch_errors(engine, errs, on_error);
-        }
-      }
-    }
     // Polling lands in Milestone 3 (PR 9).
     EngineMsg::PollTick { .. } => {}
     #[cfg(feature = "testing")]
@@ -321,7 +308,6 @@ async fn handle_control_op(
     | EngineMsg::Os(_)
     | EngineMsg::WatchItemReady { .. }
     | EngineMsg::WatchBatchDone { .. }
-    | EngineMsg::LogicalRebindDone { .. }
     | EngineMsg::InjectedResolved { .. }
     | EngineMsg::EntryStatCompleted(_)
     | EngineMsg::DirSelfRemoved { .. }

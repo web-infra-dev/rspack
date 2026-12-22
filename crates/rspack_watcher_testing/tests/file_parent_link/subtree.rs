@@ -23,11 +23,14 @@ async fn restoring_a_package_rebinds_its_direct_and_nested_files_only() {
   for round in ["first", "second"] {
     f.switch("current", "B");
     watch.changed(&files, "move to B").await;
+    watch.refresh().await;
     fs::remove_file(f.root.join("A/pkg")).expect("unlink inactive package");
     f.switch("current", "A");
     watch.changed(&files, "return to absent package").await;
+    watch.refresh().await;
     f.switch("A/pkg", "../src");
-    watch.changed(&files, "restore package").await;
+    watch.changed_eventually(&files, "restore package").await;
+    watch.refresh().await;
     for (name, file) in names.into_iter().zip(files) {
       f.write(&format!("src/{name}"), round);
       watch.changed(&[file], name).await;

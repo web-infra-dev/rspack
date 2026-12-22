@@ -296,9 +296,20 @@ async fn diamond_symlink_owner_handover_preserves_target_notifications() {
     .await;
 
   tokio::time::sleep(Duration::from_millis(80)).await;
-  // Unlink link1 on disk so ownership transfers to link2 inside SymlinkScope.
+  // Unlink link1 on disk and refresh watch() so link1 rebinds away from `shared`
+  // while ownership transfers to link2 inside SymlinkScope.
   fs::remove_file(&link1).expect("unlink link1");
   tokio::time::sleep(Duration::from_millis(120)).await;
+  watcher
+    .watch(
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
 
   events.clear();
   fs::write(&shared_file, "v1").expect("edit shared mod.js");

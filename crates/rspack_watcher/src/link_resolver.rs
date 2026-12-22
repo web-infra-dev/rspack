@@ -12,6 +12,7 @@ pub(crate) struct ResolvedLink {
   pub(crate) paths: Arc<[InternedPath]>,
   pub(crate) requires_dir: bool,
   pub(crate) broken_parent_dir: bool,
+  pub(crate) cut_loop: bool,
 }
 
 /// Resolves logical paths through symlinks into `[real_target, ...hops]`,
@@ -42,6 +43,7 @@ impl LinkResolver {
         paths: Arc::from([norm]),
         requires_dir: false,
         broken_parent_dir: false,
+        cut_loop: true,
       };
     }
 
@@ -62,13 +64,12 @@ impl LinkResolver {
         paths: Arc::from([norm.clone()]),
         requires_dir: false,
         broken_parent_dir: false,
+        cut_loop: false,
       };
     };
 
     let parent_path = normalize_dir_path(&InternedPath::from(parent));
-    let cuts_before_parent = self.loop_cuts;
     let parent_resolved = self.resolve_detailed(&parent_path);
-    let parent_cut_loop = self.loop_cuts > cuts_before_parent;
 
     let real_file = if parent_resolved.paths[0] != parent_path {
       if let Some(file_name) = norm.file_name() {
@@ -85,7 +86,7 @@ impl LinkResolver {
     match std::fs::read_link(os_dir_path(&real_file).as_ref()) {
       Ok(link_content) => {
         let link_content = strip_windows_verbatim(link_content.assert_utf8());
-        let (target, link_hops, target_requires_dir, target_broken_parent) =
+        let (target, link_hops, target_requires_dir, target_broken_parent, target_cut_loop) =
           self.resolve_link_target(&parent_resolved.paths[0], &link_content);
 
         let mut merged = Vec::with_capacity(2 + link_hops.len() + parent_resolved.paths.len());
@@ -102,14 +103,16 @@ impl LinkResolver {
           paths: Arc::from(merged),
           requires_dir: target_requires_dir,
           broken_parent_dir: parent_resolved.broken_parent_dir || target_broken_parent,
+          cut_loop: target_cut_loop,
         }
       }
       Err(_) => {
-        if parent_resolved.paths.len() == 1 && !parent_cut_loop {
+        if parent_resolved.paths.len() == 1 && !parent_resolved.cut_loop {
           return ResolvedLink {
             paths: Arc::from([real_file]),
             requires_dir: false,
             broken_parent_dir: parent_resolved.broken_parent_dir,
+            cut_loop: false,
           };
         }
         let mut merged = Vec::with_capacity(parent_resolved.paths.len() + 1);
@@ -117,7 +120,8 @@ impl LinkResolver {
         // When parent resolution stopped at a symlink (e.g. a loop entry),
         // `parent_resolved.paths[0]` is itself a link that contributes to this path.
         let loop_entry = &parent_resolved.paths[0];
-        if parent_cut_loop && std::fs::read_link(os_dir_path(loop_entry).as_ref()).is_ok() {
+        if parent_resolved.cut_loop && std::fs::read_link(os_dir_path(loop_entry).as_ref()).is_ok()
+        {
           push_unique(&mut merged, loop_entry.clone());
         }
         for hop in parent_resolved.paths.iter().skip(1) {
@@ -127,6 +131,7 @@ impl LinkResolver {
           paths: Arc::from(merged),
           requires_dir: false,
           broken_parent_dir: parent_resolved.broken_parent_dir,
+          cut_loop: false,
         }
       }
     }
@@ -139,24 +144,27 @@ impl LinkResolver {
     &mut self,
     base: &InternedPath,
     link_content: &Path,
-  ) -> (InternedPath, Vec<InternedPath>, bool, bool) {
+  ) -> (InternedPath, Vec<InternedPath>, bool, bool, bool) {
     let mut current = base.clone();
     let mut prefix_root: Option<PathBuf> = None;
     let mut hops = Vec::new();
     let trailing_dir = has_trailing_dir_component(link_content.as_str());
     let mut last_step_requires_dir = false;
     let mut broken_parent_dir = false;
+    let mut last_step_cut_loop = false;
 
     for comp in link_content.components() {
       match comp {
         Component::Prefix(prefix) => {
           last_step_requires_dir = false;
+          last_step_cut_loop = false;
           let buf = PathBuf::from(prefix.as_str());
           prefix_root = Some(buf.clone());
           current = normalize_dir_path(&InternedPath::from(buf));
         }
         Component::RootDir => {
           last_step_requires_dir = false;
+          last_step_cut_loop = false;
           let mut root = prefix_root.take().unwrap_or_else(|| {
             let mut base_prefix = PathBuf::new();
             if let Some(Component::Prefix(p)) = base.as_path().components().next() {
@@ -170,6 +178,7 @@ impl LinkResolver {
         Component::CurDir => {}
         Component::ParentDir => {
           last_step_requires_dir = false;
+          last_step_cut_loop = false;
           if !current.as_path().is_dir() {
             broken_parent_dir = true;
           }
@@ -183,6 +192,7 @@ impl LinkResolver {
           current = step.paths[0].clone();
           last_step_requires_dir = step.requires_dir;
           broken_parent_dir |= step.broken_parent_dir;
+          last_step_cut_loop = step.cut_loop;
           for hop in step.paths.iter().skip(1) {
             push_unique(&mut hops, hop.clone());
           }
@@ -195,6 +205,7 @@ impl LinkResolver {
       hops,
       trailing_dir || last_step_requires_dir,
       broken_parent_dir,
+      last_step_cut_loop,
     )
   }
 
@@ -203,7 +214,7 @@ impl LinkResolver {
     &mut self,
     base: &InternedPath,
     link_content: &Path,
-  ) -> (InternedPath, Vec<InternedPath>, bool, bool) {
+  ) -> (InternedPath, Vec<InternedPath>, bool, bool, bool) {
     let normalized = normalize_dir_path(&InternedPath::from(lexical_join_and_normalize(
       base.as_path(),
       link_content,
@@ -214,6 +225,7 @@ impl LinkResolver {
       resolved.paths[1..].to_vec(),
       false,
       false,
+      resolved.cut_loop,
     )
   }
 }

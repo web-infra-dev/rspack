@@ -236,7 +236,7 @@ impl WatcherEngine {
       kind: ChangeKind::AddDir,
     });
     if self.follow_symlinks {
-      self.rebind_affected_logicals(&path);
+      self.mark_dirty_rebinds_under(&path);
     }
   }
 

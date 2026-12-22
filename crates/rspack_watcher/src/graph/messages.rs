@@ -159,16 +159,9 @@ pub(crate) enum EngineMsg {
   },
   WatchBatchDone {
     batch_id: u64,
+    rebinds: Vec<ResolvedWatchItem>,
     ignored_demote_paths: InternedPathSet,
     done: oneshot::Sender<()>,
-  },
-  LogicalRebindDone {
-    kind: LogicalKind,
-    logical: LogicalPath,
-    seq: u64,
-    resolved: ResolvedTargets,
-    start_ms: u64,
-    notify_on_change: bool,
   },
   InjectedResolved {
     path: InternedPath,

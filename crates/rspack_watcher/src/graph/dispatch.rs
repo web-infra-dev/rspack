@@ -5,7 +5,7 @@ use rspack_util::{fx_hash::FxHashSet, time::current_time};
 
 use super::{
   engine::WatcherEngine,
-  types::{ChangeKind, DirEvent, DirId, ExternalEntryKind, LogicalKind, SubConsumer},
+  types::{ChangeKind, DirEvent, DirId, ExternalEntryKind, SubConsumer},
 };
 use crate::{
   EventBatch, FsEvent, FsEventKind, RawEvent, RawEventKind, RawEventList, ResolvedEvents,
@@ -145,14 +145,21 @@ impl WatcherEngine {
   /// Iterative trampoline draining `attach_notices` and `dispatch_queue` along
   /// `Subscription` edges without recursive mutable borrows.
   pub(crate) fn drain_dispatch(&mut self) -> Option<ResolvedEvents> {
+    if self
+      .active_watch_batch
+      .as_ref()
+      .is_some_and(|batch| batch.has_pending_rebinds)
+    {
+      return None;
+    }
     let mut dependencies = UniqueBatch::default();
     let mut raw = RawEventBatch::default();
     let mut recovered = UniqueBatch::default();
     let mut prop_queue = VecDeque::<(DirId, InternedPath, bool)>::new();
     let mut prop_visited = FxHashSet::<(DirId, bool)>::default();
     let mut back_on_disk = Vec::<(DirId, InternedPath)>::new();
-    let mut pending_rebinds = Vec::<(LogicalKind, LogicalPath)>::new();
-    let mut pending_affected_paths = Vec::<InternedPath>::new();
+    let mut dirty_symlink_logicals = Vec::<LogicalPath>::new();
+    let mut dirty_affected_paths = Vec::<InternedPath>::new();
 
     let attach_notices = if self.active_watch_batch.is_some() {
       Vec::new()
@@ -277,15 +284,10 @@ impl WatcherEngine {
                   && is_symlink
                   && matches!(ek, ExternalEntryKind::File | ExternalEntryKind::Missing)
                 {
-                  self.collect_file_or_missing_rebind(&logical, &mut pending_rebinds);
+                  dirty_symlink_logicals.push(logical.clone());
                 }
                 let fs_kind =
                   if matches!(ek, ExternalEntryKind::FileHop | ExternalEntryKind::DirHop) {
-                    if ek == ExternalEntryKind::DirHop {
-                      pending_rebinds.push((LogicalKind::Directory, logical.clone()));
-                    } else {
-                      self.collect_file_or_missing_rebind(&logical, &mut pending_rebinds);
-                    }
                     FsEventKind::Change
                   } else {
                     change_to_fs_kind(kind, initial)
@@ -305,7 +307,7 @@ impl WatcherEngine {
               }
               SubConsumer::ParentGuard { child_dir } => {
                 if self.follow_symlinks {
-                  pending_affected_paths.push(entry.clone());
+                  dirty_affected_paths.push(entry.clone());
                 }
                 if !self.dirs.get(child_dir).is_some_and(|dw| dw.unreadable) {
                   self.recover_directory_with_events(child_dir, mtime, &mut followups);
@@ -346,14 +348,7 @@ impl WatcherEngine {
               continue;
             }
             match sub.consumer {
-              SubConsumer::ExternalEntry {
-                kind: ek, logical, ..
-              } => {
-                if ek == ExternalEntryKind::DirHop {
-                  pending_rebinds.push((LogicalKind::Directory, logical.clone()));
-                } else if ek == ExternalEntryKind::FileHop {
-                  self.collect_file_or_missing_rebind(&logical, &mut pending_rebinds);
-                }
+              SubConsumer::ExternalEntry { logical, .. } => {
                 followups.push(DirEvent::LogicalEntry {
                   path: logical.into_interned(),
                   kind: FsEventKind::Remove,
@@ -362,7 +357,7 @@ impl WatcherEngine {
               }
               SubConsumer::ParentGuard { child_dir } => {
                 if self.follow_symlinks {
-                  pending_affected_paths.push(entry.clone());
+                  dirty_affected_paths.push(entry.clone());
                 }
                 let mut effects = Vec::new();
                 if let Some(child_dw) = self.dirs.get_mut(child_dir) {
@@ -633,12 +628,12 @@ impl WatcherEngine {
       self.request_live_entry_stat(dir, entry, true);
     }
 
-    for (kind, logical) in pending_rebinds {
-      self.spawn_logical_rebind(kind, logical);
+    for logical in dirty_symlink_logicals {
+      self.mark_dirty_file_or_missing_rebind(&logical);
     }
 
-    for changed_path in pending_affected_paths {
-      self.rebind_affected_logicals(&changed_path);
+    for changed_path in dirty_affected_paths {
+      self.mark_dirty_rebinds_under(&changed_path);
     }
 
     let deps = dependencies.into_vec();
@@ -664,19 +659,6 @@ impl WatcherEngine {
   ) {
     if let Some(dw) = self.dirs.get_mut(link_dir) {
       dw.apply_symlink_target_event(link_path, mtime, followups);
-    }
-  }
-
-  fn collect_file_or_missing_rebind(
-    &self,
-    logical: &LogicalPath,
-    out: &mut Vec<(LogicalKind, LogicalPath)>,
-  ) {
-    if self.logical_files.contains_key(logical) {
-      out.push((LogicalKind::File, logical.clone()));
-    }
-    if self.logical_missing.contains_key(logical) {
-      out.push((LogicalKind::Missing, logical.clone()));
     }
   }
 }

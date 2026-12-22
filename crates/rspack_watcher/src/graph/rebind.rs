@@ -7,11 +7,10 @@ use smallvec::SmallVec;
 use super::{
   dir_node::DirNode,
   engine::WatcherEngine,
-  messages::EngineMsg,
   types::{ExternalEntryKind, LogicalKind, LogicalSub, ResolvedTargets, SubConsumer, SubId},
 };
 use crate::{
-  FsEvent, FsEventKind, IgnoredMatcher, RawEvent, RawEventKind, ResolvedEvents,
+  IgnoredMatcher,
   link_resolver::{LinkResolver, ResolvedLink},
   paths::{LogicalPath, normalize_dir_path, os_dir_path},
   time::probe_directory,
@@ -162,48 +161,33 @@ impl WatcherEngine {
     let Some(sub) = self.subs.get(target_sub) else {
       return true;
     };
-    self.dirs.get(sub.dir).is_none_or(|dw| !dw.exists)
+    self
+      .dirs
+      .get(sub.dir)
+      .is_none_or(|dw| !dw.exists || dw.is_symlink_dir)
   }
 
-  pub(crate) fn collect_retained_symlink_rebinds(&self) -> Vec<(LogicalKind, LogicalPath)> {
-    if !self.follow_symlinks {
-      return Vec::new();
+  pub(crate) fn mark_dirty_file_or_missing_rebind(&mut self, logical: &LogicalPath) {
+    if !self.follow_symlinks || self.closed {
+      return;
     }
-    let mut out = Vec::new();
-    for (kind, map) in [
-      (LogicalKind::File, &self.logical_files),
-      (LogicalKind::Directory, &self.logical_dirs),
-      (LogicalKind::Missing, &self.logical_missing),
-    ] {
-      for (logical, lsub) in map {
-        if self.is_retained_rebind_candidate(lsub) {
-          out.push((kind, logical.clone()));
-        }
-      }
+    if self.logical_files.contains_key(logical) {
+      self
+        .dirty_rebinds
+        .insert((LogicalKind::File, logical.clone()));
     }
-    out
+    if self.logical_missing.contains_key(logical) {
+      self
+        .dirty_rebinds
+        .insert((LogicalKind::Missing, logical.clone()));
+    }
   }
 
-  pub(crate) fn alloc_rebind_seq(&mut self) -> u64 {
-    let seq = self.next_rebind_seq;
-    self.next_rebind_seq += 1;
-    seq
-  }
-
-  pub(crate) fn begin_rebind(&mut self, kind: LogicalKind, logical: &LogicalPath) -> Option<u64> {
-    let seq = self.next_rebind_seq;
-    let entry = self.logical_map_mut(kind).get_mut(logical)?;
-    entry.rebind_seq = seq;
-    self.next_rebind_seq += 1;
-    Some(seq)
-  }
-
-  pub(crate) fn rebind_affected_logicals(&mut self, changed_path: &InternedPath) {
+  pub(crate) fn mark_dirty_rebinds_under(&mut self, changed_path: &InternedPath) {
     if !self.follow_symlinks || self.closed {
       return;
     }
     let norm = normalize_dir_path(changed_path);
-    let mut affected = Vec::new();
     for (kind, map) in [
       (LogicalKind::File, &self.logical_files),
       (LogicalKind::Directory, &self.logical_dirs),
@@ -233,95 +217,32 @@ impl WatcherEngine {
             })
           });
         if logical_matches || target_matches || hop_matches {
-          affected.push((kind, logical.clone()));
+          self.dirty_rebinds.insert((kind, logical.clone()));
         }
       }
     }
-    for (kind, logical) in affected {
-      self.spawn_logical_rebind_with_notify(kind, logical, true);
-    }
   }
 
-  pub(crate) fn spawn_logical_rebind(&mut self, kind: LogicalKind, logical: LogicalPath) {
-    self.spawn_logical_rebind_with_notify(kind, logical, false);
-  }
-
-  fn spawn_logical_rebind_with_notify(
-    &mut self,
-    kind: LogicalKind,
-    logical: LogicalPath,
-    notify_on_change: bool,
-  ) {
-    if !self.follow_symlinks || self.closed {
-      return;
+  pub(crate) fn collect_retained_symlink_rebinds(&mut self) -> Vec<(LogicalKind, LogicalPath)> {
+    let dirty = std::mem::take(&mut self.dirty_rebinds);
+    if !self.follow_symlinks {
+      return Vec::new();
     }
-    let Some(seq) = self.begin_rebind(kind, &logical) else {
-      return;
-    };
-    let ignored = Arc::clone(&self.ignored);
-    let tx = self.engine_tx.clone();
-    let is_dir = kind == LogicalKind::Directory;
-    let start_ms = current_time();
-
-    super::spawn_detached(async move {
-      let resolved = resolve_with_link_state(logical.clone(), is_dir, &ignored).await;
-      tx.send(EngineMsg::LogicalRebindDone {
-        kind,
-        logical,
-        seq,
-        resolved,
-        start_ms,
-        notify_on_change,
-      });
-    });
-  }
-
-  pub(crate) fn commit_rebind(
-    &mut self,
-    kind: LogicalKind,
-    logical: LogicalPath,
-    seq: u64,
-    resolved: ResolvedTargets,
-    start_ms: u64,
-    notify_on_change: bool,
-  ) {
-    let in_watch_batch = !notify_on_change && self.active_watch_batch.is_some();
-    let (suppress_target_attach, suppress_hop_attaches) =
-      if in_watch_batch && let Some(batch) = self.active_watch_batch.as_ref() {
-        let suppress_target = resolved.target.as_ref().is_some_and(|target| {
-          if kind == LogicalKind::Directory {
-            batch
-              .preexisting_external_dirs
-              .contains(&normalize_dir_path(target))
-          } else {
-            batch.preexisting_external_entries.contains(target)
-          }
-        });
-        let suppress_hops: SmallVec<[bool; 2]> = resolved
-          .hops
-          .iter()
-          .map(|hop| batch.preexisting_external_entries.contains(hop))
-          .collect();
-        (suppress_target, suppress_hops)
-      } else {
-        (false, SmallVec::new())
-      };
-    let deferred = self.commit_rebind_inner(
-      kind,
-      logical,
-      seq,
-      resolved,
-      start_ms,
-      notify_on_change,
-      suppress_target_attach,
-      &suppress_hop_attaches,
-      in_watch_batch,
-    );
-    if !deferred.is_empty()
-      && let Some(batch) = self.active_watch_batch.as_mut()
-    {
-      batch.deferred_sub_closes.extend(deferred);
+    let mut out = Vec::new();
+    for (kind, map) in [
+      (LogicalKind::File, &self.logical_files),
+      (LogicalKind::Directory, &self.logical_dirs),
+      (LogicalKind::Missing, &self.logical_missing),
+    ] {
+      for (logical, lsub) in map {
+        if self.is_retained_rebind_candidate(lsub)
+          || (!dirty.is_empty() && dirty.contains(&(kind, logical.clone())))
+        {
+          out.push((kind, logical.clone()));
+        }
+      }
     }
+    out
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -329,13 +250,15 @@ impl WatcherEngine {
     &mut self,
     kind: LogicalKind,
     logical: LogicalPath,
-    seq: u64,
     resolved: ResolvedTargets,
     start_ms: u64,
     preexisting_entries: &InternedPathSet,
     preexisting_dirs: &InternedPathSet,
     deferred_sub_closes: &mut Vec<SubId>,
   ) {
+    let Some(existing) = self.logical_map(kind).get(&logical).cloned() else {
+      return;
+    };
     let suppress_target_attach = resolved.target.as_ref().is_some_and(|target| {
       if kind == LogicalKind::Directory {
         preexisting_dirs.contains(&normalize_dir_path(target))
@@ -348,50 +271,16 @@ impl WatcherEngine {
       .iter()
       .map(|hop| preexisting_entries.contains(hop))
       .collect();
-    let deferred = self.commit_rebind_inner(
-      kind,
-      logical,
-      seq,
-      resolved,
-      start_ms,
-      false,
-      suppress_target_attach,
-      &suppress_hop_attaches,
-      true,
-    );
-    deferred_sub_closes.extend(deferred);
-  }
-
-  #[allow(clippy::too_many_arguments)]
-  fn commit_rebind_inner(
-    &mut self,
-    kind: LogicalKind,
-    logical: LogicalPath,
-    seq: u64,
-    resolved: ResolvedTargets,
-    start_ms: u64,
-    notify_on_change: bool,
-    suppress_target_attach: bool,
-    suppress_hop_attaches: &[bool],
-    defer_sub_closes: bool,
-  ) -> Vec<SubId> {
-    let Some(existing) = self.logical_map(kind).get(&logical).cloned() else {
-      return Vec::new();
-    };
-    if existing.rebind_seq != seq {
-      return Vec::new();
-    }
-    self.apply_rebind_resolved(
+    let deferred = self.apply_rebind_resolved(
       kind,
       logical,
       existing,
       resolved,
       start_ms,
-      notify_on_change,
       suppress_target_attach,
-      suppress_hop_attaches,
-      defer_sub_closes,
-    )
+      &suppress_hop_attaches,
+    );
+    deferred_sub_closes.extend(deferred);
   }
 
   fn recover_sub_dir_if_present(&mut self, sub_id: SubId) -> bool {
@@ -439,10 +328,8 @@ impl WatcherEngine {
     existing: LogicalSub,
     resolved: ResolvedTargets,
     start_ms: u64,
-    notify_on_change: bool,
     suppress_target_attach: bool,
     suppress_hop_attaches: &[bool],
-    defer_sub_closes: bool,
   ) -> Vec<SubId> {
     let target_for_sub = resolved
       .target
@@ -463,17 +350,12 @@ impl WatcherEngine {
       _ => false,
     };
     if target_matches && self.hops_match_existing(&resolved.hops, &existing.hop_subs) {
-      if let Some(sub_id) = existing.target_sub
-        && self.recover_sub_dir_if_present(sub_id)
-        && !defer_sub_closes
-      {
-        let events = self.drain_dispatch();
-        self.emit_resolved_if_any(events);
+      if let Some(sub_id) = existing.target_sub {
+        self.recover_sub_dir_if_present(sub_id);
       }
       return Vec::new();
     }
 
-    let has_resolved_target = resolved.target.is_some();
     let mut old_subs_to_close: Vec<SubId> = Vec::new();
     let entry_kind = match kind {
       LogicalKind::File => Some(ExternalEntryKind::File),
@@ -575,44 +457,11 @@ impl WatcherEngine {
       slot.hop_subs = next_hops;
     }
 
-    if defer_sub_closes {
-      for &sub_id in &old_subs_to_close {
-        if let Some(sub) = self.subs.get_mut(sub_id) {
-          sub.detached = true;
-        }
-      }
-      return old_subs_to_close;
-    }
-
-    for sub_id in old_subs_to_close {
-      self.close_sub(sub_id);
-    }
-    self.run_cycle_gc_if_needed();
-    let mut events = self.drain_dispatch();
-    if notify_on_change && has_resolved_target && kind != LogicalKind::Missing {
-      let p = logical.into_interned();
-      let ev = FsEvent {
-        path: p.clone(),
-        kind: FsEventKind::Change,
-      };
-      let batch = events.get_or_insert_with(|| ResolvedEvents {
-        dependencies: Vec::new(),
-        raw: Vec::new(),
-        recovered: Vec::new(),
-      });
-      if !batch.dependencies.iter().any(|item| item.path == ev.path) {
-        batch.dependencies.push(ev);
-      }
-      if !batch.raw.iter().any(|item| item.path == p)
-        && !batch.recovered.iter().any(|item| item.path == p)
-      {
-        batch.raw.push(RawEvent {
-          path: p,
-          kind: RawEventKind::Change,
-        });
+    for &sub_id in &old_subs_to_close {
+      if let Some(sub) = self.subs.get_mut(sub_id) {
+        sub.detached = true;
       }
     }
-    self.emit_resolved_if_any(events);
-    Vec::new()
+    old_subs_to_close
   }
 }
