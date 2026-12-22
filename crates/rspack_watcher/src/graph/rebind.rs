@@ -285,9 +285,10 @@ impl WatcherEngine {
     start_ms: u64,
     notify_on_change: bool,
   ) {
-    let suppress_target_attach = !notify_on_change
-      && resolved.target.as_ref().is_some_and(|target| {
-        self.active_watch_batch.as_ref().is_some_and(|batch| {
+    let in_watch_batch = !notify_on_change && self.active_watch_batch.is_some();
+    let (suppress_target_attach, suppress_hop_attaches) =
+      if in_watch_batch && let Some(batch) = self.active_watch_batch.as_ref() {
+        let suppress_target = resolved.target.as_ref().is_some_and(|target| {
           if kind == LogicalKind::Directory {
             batch
               .preexisting_external_dirs
@@ -295,9 +296,17 @@ impl WatcherEngine {
           } else {
             batch.preexisting_external_entries.contains(target)
           }
-        })
-      });
-    self.commit_rebind_inner(
+        });
+        let suppress_hops: SmallVec<[bool; 2]> = resolved
+          .hops
+          .iter()
+          .map(|hop| batch.preexisting_external_entries.contains(hop))
+          .collect();
+        (suppress_target, suppress_hops)
+      } else {
+        (false, SmallVec::new())
+      };
+    let deferred = self.commit_rebind_inner(
       kind,
       logical,
       seq,
@@ -305,7 +314,14 @@ impl WatcherEngine {
       start_ms,
       notify_on_change,
       suppress_target_attach,
+      &suppress_hop_attaches,
+      in_watch_batch,
     );
+    if !deferred.is_empty()
+      && let Some(batch) = self.active_watch_batch.as_mut()
+    {
+      batch.deferred_sub_closes.extend(deferred);
+    }
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -318,6 +334,7 @@ impl WatcherEngine {
     start_ms: u64,
     preexisting_entries: &InternedPathSet,
     preexisting_dirs: &InternedPathSet,
+    deferred_sub_closes: &mut Vec<SubId>,
   ) {
     let suppress_target_attach = resolved.target.as_ref().is_some_and(|target| {
       if kind == LogicalKind::Directory {
@@ -326,7 +343,12 @@ impl WatcherEngine {
         preexisting_entries.contains(target)
       }
     });
-    self.commit_rebind_inner(
+    let suppress_hop_attaches: SmallVec<[bool; 2]> = resolved
+      .hops
+      .iter()
+      .map(|hop| preexisting_entries.contains(hop))
+      .collect();
+    let deferred = self.commit_rebind_inner(
       kind,
       logical,
       seq,
@@ -334,7 +356,10 @@ impl WatcherEngine {
       start_ms,
       false,
       suppress_target_attach,
+      &suppress_hop_attaches,
+      true,
     );
+    deferred_sub_closes.extend(deferred);
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -347,12 +372,14 @@ impl WatcherEngine {
     start_ms: u64,
     notify_on_change: bool,
     suppress_target_attach: bool,
-  ) {
+    suppress_hop_attaches: &[bool],
+    defer_sub_closes: bool,
+  ) -> Vec<SubId> {
     let Some(existing) = self.logical_map(kind).get(&logical).cloned() else {
-      return;
+      return Vec::new();
     };
     if existing.rebind_seq != seq {
-      return;
+      return Vec::new();
     }
     self.apply_rebind_resolved(
       kind,
@@ -362,7 +389,9 @@ impl WatcherEngine {
       start_ms,
       notify_on_change,
       suppress_target_attach,
-    );
+      suppress_hop_attaches,
+      defer_sub_closes,
+    )
   }
 
   fn recover_sub_dir_if_present(&mut self, sub_id: SubId) -> bool {
@@ -412,7 +441,9 @@ impl WatcherEngine {
     start_ms: u64,
     notify_on_change: bool,
     suppress_target_attach: bool,
-  ) {
+    suppress_hop_attaches: &[bool],
+    defer_sub_closes: bool,
+  ) -> Vec<SubId> {
     let target_for_sub = resolved
       .target
       .as_ref()
@@ -434,11 +465,12 @@ impl WatcherEngine {
     if target_matches && self.hops_match_existing(&resolved.hops, &existing.hop_subs) {
       if let Some(sub_id) = existing.target_sub
         && self.recover_sub_dir_if_present(sub_id)
+        && !defer_sub_closes
       {
         let events = self.drain_dispatch();
         self.emit_resolved_if_any(events);
       }
-      return;
+      return Vec::new();
     }
 
     let has_resolved_target = resolved.target.is_some();
@@ -508,7 +540,7 @@ impl WatcherEngine {
       ExternalEntryKind::FileHop
     };
     let mut next_hops: SmallVec<[SubId; 2]> = SmallVec::new();
-    for hop in resolved.hops {
+    for (idx, hop) in resolved.hops.into_iter().enumerate() {
       let reused = existing.hop_subs.iter().copied().find(|&sub_id| {
         self
           .subs
@@ -518,7 +550,8 @@ impl WatcherEngine {
       if let Some(sub_id) = reused {
         next_hops.push(sub_id);
       } else if let Some(owner) = DirNode::owner_path(&hop) {
-        next_hops.push(self.watch_entry(
+        let suppress_hop_attach = suppress_hop_attaches.get(idx).copied().unwrap_or(false);
+        next_hops.push(self.watch_entry_inner(
           &owner,
           hop,
           start_ms,
@@ -527,6 +560,7 @@ impl WatcherEngine {
             logical: logical.clone(),
             suppress_initial_missing: false,
           },
+          suppress_hop_attach,
         ));
       }
     }
@@ -539,6 +573,15 @@ impl WatcherEngine {
     if let Some(slot) = self.logical_map_mut(kind).get_mut(&logical) {
       slot.target_sub = next_target_sub;
       slot.hop_subs = next_hops;
+    }
+
+    if defer_sub_closes {
+      for &sub_id in &old_subs_to_close {
+        if let Some(sub) = self.subs.get_mut(sub_id) {
+          sub.detached = true;
+        }
+      }
+      return old_subs_to_close;
     }
 
     for sub_id in old_subs_to_close {
@@ -570,5 +613,6 @@ impl WatcherEngine {
       }
     }
     self.emit_resolved_if_any(events);
+    Vec::new()
   }
 }

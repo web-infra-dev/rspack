@@ -66,7 +66,9 @@ impl LinkResolver {
     };
 
     let parent_path = normalize_dir_path(&InternedPath::from(parent));
+    let cuts_before_parent = self.loop_cuts;
     let parent_resolved = self.resolve_detailed(&parent_path);
+    let parent_cut_loop = self.loop_cuts > cuts_before_parent;
 
     let real_file = if parent_resolved.paths[0] != parent_path {
       if let Some(file_name) = norm.file_name() {
@@ -103,7 +105,7 @@ impl LinkResolver {
         }
       }
       Err(_) => {
-        if parent_resolved.paths.len() == 1 && self.loop_cuts == 0 {
+        if parent_resolved.paths.len() == 1 && !parent_cut_loop {
           return ResolvedLink {
             paths: Arc::from([real_file]),
             requires_dir: false,
@@ -115,7 +117,7 @@ impl LinkResolver {
         // When parent resolution stopped at a symlink (e.g. a loop entry),
         // `parent_resolved.paths[0]` is itself a link that contributes to this path.
         let loop_entry = &parent_resolved.paths[0];
-        if self.loop_cuts > 0 && std::fs::read_link(os_dir_path(loop_entry).as_ref()).is_ok() {
+        if parent_cut_loop && std::fs::read_link(os_dir_path(loop_entry).as_ref()).is_ok() {
           push_unique(&mut merged, loop_entry.clone());
         }
         for hop in parent_resolved.paths.iter().skip(1) {
