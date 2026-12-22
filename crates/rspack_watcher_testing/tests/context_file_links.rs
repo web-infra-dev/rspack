@@ -523,6 +523,8 @@ async fn context_file_symlink_does_not_leak_external_directory_time_info() {
   fs::write(&unrelated_b, "b1").expect("write b");
   let link = ctx.join("link.js");
   symlink(&target_a, &link).expect("create link -> external/a.js");
+  #[cfg(target_os = "macos")]
+  tokio::time::sleep(Duration::from_millis(500)).await;
 
   let watcher = new_follow_watcher();
   let recorder = EventRecorder::default();
@@ -689,6 +691,99 @@ async fn deleting_symlink_target_respects_subscription_order() {
         assert!(
           changed.contains(link.as_str()) && !deleted.contains(link.as_str()),
           "file-first/simultaneous order must aggregate link as changed: changed={changed:?}, deleted={deleted:?}"
+        );
+      }
+    }
+  }
+}
+
+#[tokio::test]
+async fn initial_missing_of_symlink_target_respects_subscription_order() {
+  use std::time::UNIX_EPOCH;
+
+  use rspack_watcher::{FsEventKind, FsWatcherIgnored, testing::ScanHarness};
+
+  #[derive(Clone, Copy, Debug)]
+  enum Order {
+    DirThenFile,
+    FileThenDir,
+  }
+
+  for order in [Order::DirThenFile, Order::FileThenDir] {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let root = tmp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+    let src = root.join("src");
+    let pkg = root.join("pkg");
+    fs::create_dir(&src).expect("create src");
+    fs::create_dir(&pkg).expect("create pkg");
+    let target = pkg.join("a.js");
+    fs::write(&target, "a").expect("write target");
+    let link = src.join("link.js");
+    symlink(&target, &link).expect("create link");
+
+    let harness = ScanHarness::new(FsWatcherIgnored::None, true);
+    let src_p = intern(&src);
+    let pkg_p = intern(&pkg);
+    let link_p = intern(&link);
+
+    let update = |files, dirs| {
+      harness.update(
+        (files, vec![]),
+        (dirs, vec![]),
+        (vec![], vec![]),
+        UNIX_EPOCH,
+      )
+    };
+    match order {
+      Order::DirThenFile => {
+        update(vec![], vec![src_p.clone()])
+          .await
+          .expect("watch src");
+        // Scanning src attaches SymlinkFileTarget on pkg/a.js before pkg's initial scan runs.
+        harness.scan_directory(&src_p, true).await;
+        update(vec![link_p.clone()], vec![])
+          .await
+          .expect("watch link");
+      }
+      Order::FileThenDir => {
+        update(vec![link_p.clone()], vec![])
+          .await
+          .expect("watch link");
+        update(vec![], vec![src_p.clone()])
+          .await
+          .expect("watch src");
+        // Scanning src attaches SymlinkFileTarget on pkg/a.js after ExternalEntry.
+        harness.scan_directory(&src_p, true).await;
+      }
+    }
+
+    // Target disappears after both subscriptions are attached, before pkg finishes initial scan.
+    fs::remove_file(&target).expect("remove target before pkg initial scan");
+    let (events, _) = harness.scan_directory(&pkg_p, true).await;
+    harness.close();
+
+    let link_kinds: Vec<FsEventKind> = events
+      .into_iter()
+      .filter(|(p, _)| *p == link_p)
+      .map(|(_, k)| k)
+      .collect();
+    match order {
+      Order::DirThenFile => {
+        assert_eq!(
+          link_kinds,
+          vec![FsEventKind::Change, FsEventKind::Remove],
+          "dir-first initial-missing must emit Change then Remove: {link_kinds:?}"
+        );
+      }
+      Order::FileThenDir => {
+        assert_eq!(
+          link_kinds,
+          vec![FsEventKind::Remove, FsEventKind::Change],
+          "file-first initial-missing must emit Remove then Change: {link_kinds:?}"
         );
       }
     }

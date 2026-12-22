@@ -226,15 +226,18 @@ pub(super) fn refresh_testing_dirs(engine: &mut WatcherEngine) {
     let mut resolver = LinkResolver::default();
     let tx = engine.engine_tx.clone();
     for (kind, logical, seq) in pairs {
-      let paths = resolver.resolve(logical.as_interned());
+      let is_dir = kind == LogicalKind::Directory;
+      let resolved = resolver.resolve_detailed(logical.as_interned());
+      let unreachable =
+        crate::graph::rebind::is_link_target_unreachable(&logical, &resolved, is_dir);
       let tx = tx.clone();
       let ignored = Arc::clone(&ignored);
       tokio::spawn(async move {
         let targets = crate::graph::rebind::filter_resolved_targets(
           &logical,
-          kind == LogicalKind::Directory,
-          &paths,
-          false,
+          is_dir,
+          &resolved.paths,
+          unreachable,
           &ignored,
         )
         .await;

@@ -425,14 +425,18 @@ impl WatcherEngine {
                 }
                 if std::fs::symlink_metadata(os_dir_path(&entry).as_ref()).is_ok() {
                   back_on_disk.push((dir, entry.clone()));
-                  let p = logical.into_interned();
-                  dependencies.push(p.clone(), FsEventKind::Change);
-                  raw.push(p, FsEventKind::Change);
+                  followups.push(DirEvent::LogicalEntry {
+                    path: logical.into_interned(),
+                    kind: FsEventKind::Change,
+                    initial: false,
+                  });
                 } else {
                   notify_dir_remove |= logical.as_interned() == &entry;
-                  let p = logical.into_interned();
-                  dependencies.push(p.clone(), FsEventKind::Remove);
-                  raw.push(p, FsEventKind::Remove);
+                  followups.push(DirEvent::LogicalEntry {
+                    path: logical.into_interned(),
+                    kind: FsEventKind::Remove,
+                    initial: false,
+                  });
                 }
               }
               SubConsumer::SymlinkFileTarget {
