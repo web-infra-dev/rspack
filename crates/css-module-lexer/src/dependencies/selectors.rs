@@ -169,16 +169,24 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       if mode_data.is_pure_mode() {
         mode_data.pure_selector = PureSelectorState::Pure;
       }
-    } else if kind == SelectorIdentKind::Class && self.selector_square_depth == 0 {
-      let ident = &name[1..];
-      if !ident.starts_with("--") && self.contains_icss_symbol(ident) {
-        self
-          .dependency_context
-          .push_dependency(Dependency::ICSSSelectorSymbol {
-            name: ident,
-            range: Range::new(start + 1, end),
-          });
+    } else if self.selector_square_depth == 0 {
+      if kind == SelectorIdentKind::Class {
+        let ident = &name[1..];
+        if !ident.starts_with("--") && self.contains_icss_symbol(ident) {
+          self
+            .dependency_context
+            .push_dependency(Dependency::ICSSSelectorSymbol {
+              name: ident,
+              range: Range::new(start + 1, end),
+            });
+          return Some(());
+        }
       }
+      let dep = match kind {
+        SelectorIdentKind::Class => Dependency::GlobalClass { name, range },
+        SelectorIdentKind::Id => Dependency::GlobalId { name, range },
+      };
+      self.dependency_context.push_dependency(dep);
     }
     Some(())
   }

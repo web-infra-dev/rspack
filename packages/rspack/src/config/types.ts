@@ -1235,6 +1235,14 @@ export type CssModuleParserOptions = {
    * @default true
    */
   grid?: boolean;
+
+  /**
+   * Export global class names and IDs from CSS Modules with their original names as values.
+   * This is an experimental API and may change or be removed in the future.
+   * @experimental
+   * @default false
+   */
+  exportGlobals?: boolean;
 };
 
 /** Options object for `css/auto` and `css/module` modules. */

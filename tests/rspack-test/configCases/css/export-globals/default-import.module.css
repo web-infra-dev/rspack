@@ -1,0 +1,7 @@
+:global(.global-card) {
+  box-sizing: border-box;
+}
+
+.local-card {
+  border-radius: 4px;
+}

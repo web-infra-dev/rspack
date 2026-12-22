@@ -1,0 +1,8 @@
+.pure-local :global(.paired-global) {
+  color: teal;
+}
+
+/* cssmodules-pure-ignore */
+:global(.ignored-global) {
+  color: orange;
+}

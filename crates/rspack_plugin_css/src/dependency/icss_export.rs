@@ -29,6 +29,8 @@ pub enum CssExportKind {
   LocalIdent,
   /// Local `--custom-property`, `@property`, `@function`, or `@font-palette-values`.
   LocalDashedIdent,
+  /// Global `.class` or `#id` exported when `exportGlobals` is enabled.
+  GlobalIdent,
   /// `.class` or `#id` selector bound to an imported ICSS value.
   /// Resolves to `import`'s scoped `LocalIdent` when the target is one; otherwise
   /// falls back to the local identifier stored in `value`.
@@ -51,6 +53,7 @@ impl RspackHash for CssExportKind {
       Self::Value => state.write(b"Value"),
       Self::LocalIdent => state.write(b"LocalIdent"),
       Self::LocalDashedIdent => state.write(b"LocalDashedIdent"),
+      Self::GlobalIdent => state.write(b"GlobalIdent"),
       Self::ImportedSelector { .. } => state.write(b"ImportedSelector"),
       Self::ImportedSelectorExport { .. } => state.write(b"ImportedSelectorExport"),
       Self::ImportedSelectorCompose { .. } => state.write(b"ImportedSelectorCompose"),

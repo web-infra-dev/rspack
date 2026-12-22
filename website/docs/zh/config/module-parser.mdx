@@ -1456,6 +1456,50 @@ export default {
 };
 ```
 
+### ["css/auto"].exportGlobals
+
+<ApiMeta stability={Stability.Experimental} />
+
+- **类型：** `boolean`
+- **默认值：** `false`
+
+`exportGlobals` 控制 CSS Module 是否也将全局类名和 ID（例如包裹在 `:global(...)` 中的选择器，或 `css/global` 模式下的未局部化选择器）按原始名称导出到 JavaScript。
+
+默认情况下，CSS Module 只会导出局部作用域的类名和 ID。启用 `exportGlobals` 后，全局类名和 ID 也会随局部导出一起导出，同时仍然遵循 `namedExports` 和 `exportsConvention` 选项。
+
+```css filename="button.module.css"
+:global(.overlay) {
+  position: fixed;
+}
+
+.button {
+  color: blue;
+}
+```
+
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    parser: {
+      'css/auto': {
+        exportGlobals: true,
+      },
+    },
+  },
+};
+```
+
+```js filename="index.js"
+import { overlay, button } from './button.module.css';
+
+console.log(overlay); // "overlay"
+console.log(button); // 局部作用域后的类名
+```
+
+:::warning
+该选项在 Rspack 中处于实验阶段，未来可能会发生变更或被移除。
+:::
+
 ### ["css/auto"].function
 
 - **类型：** `boolean`
@@ -1830,6 +1874,24 @@ export default {
 };
 ```
 
+### ["css/global"].exportGlobals
+
+<ApiMeta stability={Stability.Experimental} />
+
+和 [`module.parser["css/auto"].exportGlobals`](#cssautoexportglobals) 一样。
+
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    parser: {
+      'css/global': {
+        exportGlobals: true,
+      },
+    },
+  },
+};
+```
+
 ### ["css/global"].function
 
 和 [`module.parser["css/auto"].function`](#cssautofunction) 一样。
@@ -2018,6 +2080,24 @@ export default {
     parser: {
       'css/module': {
         dashedIdents: true,
+      },
+    },
+  },
+};
+```
+
+### ["css/module"].exportGlobals
+
+<ApiMeta stability={Stability.Experimental} />
+
+和 [`module.parser["css/auto"].exportGlobals`](#cssautoexportglobals) 一样。
+
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    parser: {
+      'css/module': {
+        exportGlobals: true,
       },
     },
   },

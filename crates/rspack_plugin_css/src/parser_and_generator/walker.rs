@@ -298,7 +298,9 @@ fn visit_definition<'g, S: CssModuleGraphSink<'g>>(
       }
       return Ok(resolved);
     }
-    CssExportKind::Value | CssExportKind::ImportedSelectorExport { .. } => {
+    CssExportKind::Value
+    | CssExportKind::GlobalIdent
+    | CssExportKind::ImportedSelectorExport { .. } => {
       let mut resolved = S::ExportValue::default();
       let mut cursor = 0;
       for reference in &export.references {

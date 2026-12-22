@@ -519,11 +519,12 @@ fn weird_composes() {
     "#};
   let (dependencies, warnings) = collect_dependencies(input, Mode::Global);
   assert!(warnings.is_empty());
-  assert_local_class_dependency(input, &dependencies[1], ".exportName31", true);
+  assert_global_class_dependency(input, &dependencies[0], ".from");
+  assert_local_class_dependency(input, &dependencies[2], ".exportName31", true);
   assert_composes_dependency(
     input,
     &dependencies,
-    &dependencies[3],
+    &dependencies[4],
     "exportName31",
     "from from",
     None,

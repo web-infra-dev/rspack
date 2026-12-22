@@ -1,0 +1,7 @@
+:global(.shared-global) {
+  display: flex;
+}
+
+.shared-local {
+  align-items: center;
+}

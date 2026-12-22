@@ -144,6 +144,36 @@ pub(crate) fn assert_local_id_dependency(
   );
 }
 
+pub(crate) fn assert_global_class_dependency(input: &str, dependency: &Dependency, name: &str) {
+  let Dependency::GlobalClass {
+    name: actual_name,
+    range,
+  } = dependency
+  else {
+    panic!("unexpected dependency");
+  };
+  assert_eq!(*actual_name, name);
+  assert_eq!(
+    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
+    name
+  );
+}
+
+pub(crate) fn assert_global_id_dependency(input: &str, dependency: &Dependency, name: &str) {
+  let Dependency::GlobalId {
+    name: actual_name,
+    range,
+  } = dependency
+  else {
+    panic!("unexpected dependency");
+  };
+  assert_eq!(*actual_name, name);
+  assert_eq!(
+    Lexer::slice_range(input, range).expect("test setup must produce the expected value"),
+    name
+  );
+}
+
 pub(crate) fn assert_local_var_dependency(
   input: &str,
   dependency: &Dependency,

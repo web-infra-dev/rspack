@@ -1,0 +1,68 @@
+@value shared-local as imported-alias from "./shared.module.css";
+
+:global(.overlay) {
+  position: fixed;
+}
+
+:global(.overlay:hover) {
+  opacity: 0.9;
+}
+
+:global(#modal-root) {
+  z-index: 10;
+}
+
+:global .space-global {
+  margin: 0;
+}
+
+.local-btn {
+  color: blue;
+}
+
+:global(.escaped\:class) {
+  padding: 4px;
+}
+
+:global(.--dashed-global) {
+  border: 1px solid red;
+}
+
+.both {
+  color: green;
+}
+
+:global(.both) {
+  background: yellow;
+}
+
+:global(.alias-one) {
+  top: 0;
+}
+
+.aliasOne {
+  left: 0;
+}
+
+.composed-from-global {
+  composes: shared-global from "./shared.module.css";
+  font-weight: bold;
+}
+
+:global(.imported-alias) {
+  letter-spacing: 1px;
+}
+
+:global(.unused-global) {
+  visibility: visible;
+}
+
+.unused-local {
+  visibility: hidden;
+}
+
+.parent {
+  :global(.nested-global) {
+    cursor: pointer;
+  }
+}

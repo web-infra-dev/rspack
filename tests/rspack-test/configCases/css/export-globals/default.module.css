@@ -1,0 +1,11 @@
+:global(.overlay) {
+  position: fixed;
+}
+
+:global(#modal) {
+  z-index: 10;
+}
+
+.button {
+  color: blue;
+}

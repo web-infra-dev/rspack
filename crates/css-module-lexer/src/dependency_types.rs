@@ -234,6 +234,14 @@ pub enum Dependency<'s> {
     range: Range,
     explicit: bool,
   },
+  GlobalClass {
+    name: &'s str,
+    range: Range,
+  },
+  GlobalId {
+    name: &'s str,
+    range: Range,
+  },
   LocalVar {
     name: &'s str,
     range: Range,
@@ -505,8 +513,7 @@ struct DependencyContextCapacity {
 impl DependencyContextCapacity {
   fn estimate(input_len: usize, mode: Mode) -> Self {
     let dependency_denominator = match mode {
-      Mode::Local | Mode::Pure => 32,
-      Mode::Global => 80,
+      Mode::Local | Mode::Pure | Mode::Global => 32,
       Mode::Css => 4096,
     };
     let dependencies = estimate_capacity(input_len, dependency_denominator, 4, 8192);

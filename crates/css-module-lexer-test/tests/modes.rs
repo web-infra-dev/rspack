@@ -7,10 +7,14 @@ fn css_modules_pseudo_1() {
   assert!(warnings.is_empty());
   assert_local_class_dependency(input, &dependencies[0], ".localA", false);
   assert_replace_dependency(input, &dependencies[1], "", ":global ");
-  assert_replace_dependency(input, &dependencies[2], "", ":local(");
-  assert_local_class_dependency(input, &dependencies[3], ".localD", true);
-  assert_local_class_dependency(input, &dependencies[4], ".localE", true);
-  assert_replace_dependency(input, &dependencies[5], "", ")");
+  assert_global_class_dependency(input, &dependencies[2], ".global-b");
+  assert_global_class_dependency(input, &dependencies[3], ".global-c");
+  assert_replace_dependency(input, &dependencies[4], "", ":local(");
+  assert_local_class_dependency(input, &dependencies[5], ".localD", true);
+  assert_local_class_dependency(input, &dependencies[6], ".localE", true);
+  assert_replace_dependency(input, &dependencies[7], "", ")");
+  assert_global_class_dependency(input, &dependencies[8], ".global-d");
+  assert_eq!(dependencies.len(), 9);
 }
 
 #[test]
@@ -22,12 +26,14 @@ fn css_modules_pseudo_2() {
   let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
   assert!(warnings.is_empty());
   assert_replace_dependency(input, &dependencies[0], "", ":global ");
-  assert_replace_dependency(input, &dependencies[1], "", ":local ");
-  assert_local_class_dependency(input, &dependencies[2], ".b", true);
-  assert_replace_dependency(input, &dependencies[3], "", ":global ");
-  assert_local_class_dependency(input, &dependencies[4], ".d", false);
-  assert_local_id_dependency(input, &dependencies[5], "#e", false);
-  assert_eq!(dependencies.len(), 6);
+  assert_global_class_dependency(input, &dependencies[1], ".a");
+  assert_replace_dependency(input, &dependencies[2], "", ":local ");
+  assert_local_class_dependency(input, &dependencies[3], ".b", true);
+  assert_replace_dependency(input, &dependencies[4], "", ":global ");
+  assert_global_class_dependency(input, &dependencies[5], ".c");
+  assert_local_class_dependency(input, &dependencies[6], ".d", false);
+  assert_local_id_dependency(input, &dependencies[7], "#e", false);
+  assert_eq!(dependencies.len(), 8);
 }
 
 #[test]
@@ -76,7 +82,8 @@ fn css_modules_global_class_after_comment_keeps_dependencies() {
     ["Missing trailing whitespace"]
   );
   assert_replace_dependency(input, &dependencies[0], "", ":global");
-  assert_eq!(dependencies.len(), 1);
+  assert_global_class_dependency(input, &dependencies[1], ".class");
+  assert_eq!(dependencies.len(), 2);
 }
 
 #[test]
@@ -254,10 +261,11 @@ fn rspack_mixed_nested_selector_recovers_dependencies() {
       .iter()
       .all(|warning| matches!(warning.kind(), WarningKind::InconsistentModeResult))
   );
-  assert_replace_dependency(input, &dependencies[5], "", ":global ");
-  assert_replace_dependency(input, &dependencies[6], "", ":local ");
-  assert_local_class_dependency(input, &dependencies[7], ".my-global-class-again", true);
-  assert_eq!(dependencies.len(), 8);
+  assert_replace_dependency(input, &dependencies[6], "", ":global ");
+  assert_global_class_dependency(input, &dependencies[7], ".my-global-class-again");
+  assert_replace_dependency(input, &dependencies[8], "", ":local ");
+  assert_local_class_dependency(input, &dependencies[9], ".my-global-class-again", true);
+  assert_eq!(dependencies.len(), 10);
 }
 
 #[test]
@@ -270,9 +278,10 @@ fn css_modules_uppercase_pseudo_does_not_leave_balanced_stack_dirty() {
   let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
   assert!(warnings.is_empty());
   assert_replace_dependency(input, &dependencies[0], "", ":GLOBAL ");
-  assert_replace_dependency(input, &dependencies[1], "", ":LOCAL ");
-  assert_local_class_dependency(input, &dependencies[2], ".localUpperCase", true);
-  assert_eq!(dependencies.len(), 3);
+  assert_global_class_dependency(input, &dependencies[1], ".globalUpperCase");
+  assert_replace_dependency(input, &dependencies[2], "", ":LOCAL ");
+  assert_local_class_dependency(input, &dependencies[3], ".localUpperCase", true);
+  assert_eq!(dependencies.len(), 4);
 }
 
 #[test]
@@ -282,9 +291,14 @@ fn css_modules_pseudo_3() {
   assert!(warnings.is_empty());
   assert_local_class_dependency(input, &dependencies[0], ".a", false);
   assert_replace_dependency(input, &dependencies[1], "", ":global ");
-  assert_replace_dependency(input, &dependencies[2], "", ":global ");
-  assert_local_class_dependency(input, &dependencies[3], ".g", false);
-  assert_eq!(dependencies.len(), 4);
+  assert_global_class_dependency(input, &dependencies[2], ".b");
+  assert_global_class_dependency(input, &dependencies[3], ".c");
+  assert_replace_dependency(input, &dependencies[4], "", ":global ");
+  assert_global_class_dependency(input, &dependencies[5], ".d");
+  assert_global_class_dependency(input, &dependencies[6], ".e");
+  assert_global_class_dependency(input, &dependencies[7], ".f");
+  assert_local_class_dependency(input, &dependencies[8], ".g", false);
+  assert_eq!(dependencies.len(), 9);
 }
 
 #[test]
@@ -294,12 +308,15 @@ fn css_modules_pseudo_4() {
   assert!(warnings.is_empty());
   assert_local_class_dependency(input, &dependencies[0], ".a", false);
   assert_replace_dependency(input, &dependencies[1], "", ":global ");
-  assert_replace_dependency(input, &dependencies[2], "", ":local ");
-  assert_local_class_dependency(input, &dependencies[3], ".c", true);
-  assert_replace_dependency(input, &dependencies[4], "", ":global ");
-  assert_local_class_dependency(input, &dependencies[5], ".e", true);
-  assert_local_class_dependency(input, &dependencies[6], ".g", false);
-  assert_eq!(dependencies.len(), 7);
+  assert_global_class_dependency(input, &dependencies[2], ".b");
+  assert_replace_dependency(input, &dependencies[3], "", ":local ");
+  assert_local_class_dependency(input, &dependencies[4], ".c", true);
+  assert_replace_dependency(input, &dependencies[5], "", ":global ");
+  assert_global_class_dependency(input, &dependencies[6], ".d");
+  assert_local_class_dependency(input, &dependencies[7], ".e", true);
+  assert_global_class_dependency(input, &dependencies[8], ".f");
+  assert_local_class_dependency(input, &dependencies[9], ".g", false);
+  assert_eq!(dependencies.len(), 10);
 }
 
 #[test]
@@ -308,8 +325,10 @@ fn css_modules_pseudo_5() {
   let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
   assert!(warnings.is_empty());
   assert_replace_dependency(input, &dependencies[0], "", ":global(");
-  assert_replace_dependency(input, &dependencies[1], "", ")");
-  assert_eq!(dependencies.len(), 2);
+  assert_global_class_dependency(input, &dependencies[1], ".a");
+  assert_global_class_dependency(input, &dependencies[2], ".b");
+  assert_replace_dependency(input, &dependencies[3], "", ")");
+  assert_eq!(dependencies.len(), 4);
 }
 
 #[test]
@@ -376,9 +395,10 @@ fn pure_mode_ignore_comment_suppresses_next_rule() {
   let (dependencies, warnings) = collect_dependencies(input, Mode::Pure);
   assert!(warnings.is_empty());
   assert_replace_dependency(input, &dependencies[0], "", ":global(");
-  assert_replace_dependency(input, &dependencies[1], "", ")");
-  assert_local_class_dependency(input, &dependencies[2], ".normal", false);
-  assert_eq!(dependencies.len(), 3);
+  assert_global_class_dependency(input, &dependencies[1], ".ignored");
+  assert_replace_dependency(input, &dependencies[2], "", ")");
+  assert_local_class_dependency(input, &dependencies[3], ".normal", false);
+  assert_eq!(dependencies.len(), 4);
 }
 
 #[test]
@@ -461,7 +481,8 @@ fn css_modules_missing_white_space_1() {
   assert_local_class_dependency(input, &dependencies[0], ".a", false);
   assert_replace_dependency(input, &dependencies[1], "", ":global");
   assert_replace_dependency(input, &dependencies[2], "", ":global ");
-  assert_eq!(dependencies.len(), 3);
+  assert_global_class_dependency(input, &dependencies[3], ".b");
+  assert_eq!(dependencies.len(), 4);
 }
 
 #[test]
@@ -471,7 +492,8 @@ fn css_modules_missing_white_space_2() {
   assert!(warnings.is_empty());
   assert_local_class_dependency(input, &dependencies[0], ".a", false);
   assert_replace_dependency(input, &dependencies[1], "", ":global ");
-  assert_eq!(dependencies.len(), 2);
+  assert_global_class_dependency(input, &dependencies[2], ".b");
+  assert_eq!(dependencies.len(), 3);
 }
 
 #[test]
@@ -480,7 +502,8 @@ fn css_modules_missing_white_space_3() {
   let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
   assert!(warnings.is_empty());
   assert_replace_dependency(input, &dependencies[0], "", ":global ");
-  assert_eq!(dependencies.len(), 1);
+  assert_global_class_dependency(input, &dependencies[1], ".a");
+  assert_eq!(dependencies.len(), 2);
 }
 
 #[test]
@@ -490,7 +513,8 @@ fn css_modules_missing_white_space_4() {
   assert!(warnings.is_empty());
   assert_local_class_dependency(input, &dependencies[0], ".a", false);
   assert_replace_dependency(input, &dependencies[1], "", ":global ");
-  assert_eq!(dependencies.len(), 2);
+  assert_global_class_dependency(input, &dependencies[2], ".b");
+  assert_eq!(dependencies.len(), 3);
 }
 
 #[test]
@@ -544,7 +568,8 @@ fn css_modules_missing_white_space_9() {
   assert_local_class_dependency(input, &dependencies[0], ".a", false);
   assert_replace_dependency(input, &dependencies[1], "", ":global ");
   assert_replace_dependency(input, &dependencies[2], "", ":global ");
-  assert_eq!(dependencies.len(), 3);
+  assert_global_class_dependency(input, &dependencies[3], ".b");
+  assert_eq!(dependencies.len(), 4);
 }
 
 #[test]
@@ -555,9 +580,10 @@ fn css_modules_missing_white_space_10() {
   assert_local_class_dependency(input, &dependencies[0], ".a", false);
   assert_local_class_dependency(input, &dependencies[1], ".b", false);
   assert_replace_dependency(input, &dependencies[2], "", ":global ");
-  assert_replace_dependency(input, &dependencies[3], "", ":local ");
-  assert_local_class_dependency(input, &dependencies[4], ".d", true);
-  assert_eq!(dependencies.len(), 5);
+  assert_global_class_dependency(input, &dependencies[3], ".c");
+  assert_replace_dependency(input, &dependencies[4], "", ":local ");
+  assert_local_class_dependency(input, &dependencies[5], ".d", true);
+  assert_eq!(dependencies.len(), 6);
 }
 
 #[test]
@@ -566,7 +592,8 @@ fn css_modules_missing_white_space_11() {
   let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
   assert!(warnings.is_empty());
   assert_replace_dependency(input, &dependencies[0], "", ":global ");
-  assert_eq!(dependencies.len(), 1);
+  assert_global_id_dependency(input, &dependencies[1], "#a");
+  assert_eq!(dependencies.len(), 2);
 }
 
 #[test]
@@ -602,8 +629,9 @@ fn css_modules_nesting() {
     false,
   );
   assert_replace_dependency(input, &dependencies[4], "", ":global ");
-  assert_local_class_dependency(input, &dependencies[5], ".nested2-nested", false);
-  assert_eq!(dependencies.len(), 6);
+  assert_global_class_dependency(input, &dependencies[5], ".nested2");
+  assert_local_class_dependency(input, &dependencies[6], ".nested2-nested", false);
+  assert_eq!(dependencies.len(), 7);
 }
 
 #[test]
@@ -628,9 +656,11 @@ fn css_modules_nested_mode_pseudo_class_restores_local_mode() {
   assert_replace_dependency(input, &dependencies[1], "", ":local ");
   assert_local_class_dependency(input, &dependencies[2], ".local", true);
   assert_replace_dependency(input, &dependencies[3], "", ":global ");
-  assert_replace_dependency(input, &dependencies[4], "", ":global ");
-  assert_local_class_dependency(input, &dependencies[5], ".bar", false);
-  assert_local_id_dependency(input, &dependencies[6], "#id-foo", false);
-  assert_local_id_dependency(input, &dependencies[7], "#id-bar", false);
-  assert_eq!(dependencies.len(), 8);
+  assert_global_class_dependency(input, &dependencies[4], ".global");
+  assert_replace_dependency(input, &dependencies[5], "", ":global ");
+  assert_global_class_dependency(input, &dependencies[6], ".foo");
+  assert_local_class_dependency(input, &dependencies[7], ".bar", false);
+  assert_local_id_dependency(input, &dependencies[8], "#id-foo", false);
+  assert_local_id_dependency(input, &dependencies[9], "#id-bar", false);
+  assert_eq!(dependencies.len(), 10);
 }

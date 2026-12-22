@@ -435,6 +435,7 @@ const applyCssModuleParserOptionsDefaults = (
   D(parserOptions, 'dashedIdents', true);
   D(parserOptions, 'function', true);
   D(parserOptions, 'grid', true);
+  D(parserOptions, 'exportGlobals', false);
 };
 
 const applyCssAutoOrModuleParserOptionsDefaults = (

@@ -1,0 +1,7 @@
+:global(.camel-global) {
+  line-height: 1.5;
+}
+
+.camel-local {
+  line-height: 2;
+}

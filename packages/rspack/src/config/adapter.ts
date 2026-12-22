@@ -690,6 +690,7 @@ function getRawCssModuleParserOptions(
     dashedIdents: parser.dashedIdents,
     function: parser.function,
     grid: parser.grid,
+    exportGlobals: parser.exportGlobals,
   };
 }
 

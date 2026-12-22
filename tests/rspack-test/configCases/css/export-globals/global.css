@@ -1,0 +1,17 @@
+.global-overlay {
+  position: fixed;
+}
+
+#global-modal {
+  z-index: 20;
+}
+
+:local(.scoped-button) {
+  color: purple;
+}
+
+.outer-global {
+  .inner-global {
+    display: block;
+  }
+}

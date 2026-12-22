@@ -51,6 +51,8 @@ pub(super) struct CssModuleParser<'context> {
   // Raw dashed local names (such as custom properties), kept separate from
   // ordinary identifiers because they require a different generated name.
   local_dashed_ident_definitions: FxHashMap<SmolStr, DependencyId>,
+  // Raw global class/id names exported when `exportGlobals` is enabled.
+  global_ident_definitions: FxHashMap<SmolStr, DependencyId>,
   // Declared locals only, persisted in CssBuildInfo so codegen can report
   // unused generated identifiers to the CSS minimizer.
   css_local_names: CssLocalNames,
@@ -320,6 +322,7 @@ impl<'context> CssModuleParser<'context> {
       css_exports: Default::default(),
       local_ident_definitions: Default::default(),
       local_dashed_ident_definitions: Default::default(),
+      global_ident_definitions: Default::default(),
       css_local_names: Default::default(),
       pending_local_composes: Default::default(),
       global_composes: Default::default(),
@@ -573,6 +576,15 @@ impl<'context> CssModuleParser<'context> {
         self.reset_current_composes_rule();
         let (_prefix, name) = name.split_at(1);
         self.handle_local_class_or_id_declaration(name, range.start + 1, range.end)
+      }
+      css_module_lexer::Dependency::GlobalClass { name, .. }
+      | css_module_lexer::Dependency::GlobalId { name, .. } => {
+        if self.export_globals() {
+          self.reset_current_composes_rule();
+          let (_prefix, name) = name.split_at(1);
+          self.handle_global_class_or_id_declaration(name);
+        }
+        Ok(())
       }
       css_module_lexer::Dependency::Composes {
         local_classes,
@@ -921,6 +933,10 @@ impl<'context> CssModuleParser<'context> {
     }
   }
 
+  fn export_globals(&self) -> bool {
+    self.parser_options.export_globals.unwrap_or(false)
+  }
+
   fn pure(&self) -> bool {
     self.parser_options.pure.unwrap_or(false)
   }
@@ -1030,6 +1046,11 @@ impl<'context> CssModuleParser<'context> {
       return Ok(());
     }
     self.add_local_declaration(name.as_ref(), (start, end).into(), LocalCssIdentKind::Ident)
+  }
+
+  fn handle_global_class_or_id_declaration(&mut self, name: &str) {
+    let name = unescape_identifier(name);
+    self.ensure_global_definition(name.as_ref());
   }
 
   fn strip_local_var_from_clause(&mut self, range_end: u32, from_end: u32) {
@@ -1314,7 +1335,10 @@ impl<'context> CssModuleParser<'context> {
       let Some(dep) = self.definition(id) else {
         return false;
       };
-      if dep.kind == CssExportKind::LocalIdent {
+      if matches!(
+        dep.kind,
+        CssExportKind::LocalIdent | CssExportKind::GlobalIdent
+      ) {
         return false;
       }
       if dep.kind == CssExportKind::LocalDashedIdent
@@ -1387,6 +1411,29 @@ impl<'context> CssModuleParser<'context> {
       self.definition_mut(id).can_mangle = Some(true);
       self.css_local_names.insert(name.into(), id);
     }
+    self.register_css_export_aliases(name, id, kind);
+    id
+  }
+
+  fn ensure_global_definition(&mut self, name: &str) -> DependencyId {
+    let id = if let Some(&id) = self.global_ident_definitions.get(name) {
+      id
+    } else {
+      let id = self.add_dependency(CssIcssExportDependency::new(
+        name.into(),
+        name.into(),
+        vec![],
+        CssExportKind::GlobalIdent,
+        Some(true),
+      ));
+      self.global_ident_definitions.insert(name.into(), id);
+      id
+    };
+    self.register_css_export_aliases(name, id, LocalCssIdentKind::Ident);
+    id
+  }
+
+  fn register_css_export_aliases(&mut self, name: &str, id: DependencyId, kind: LocalCssIdentKind) {
     let mut appended = FxHashMap::default();
     for alias in export_locals_convention(name, self.convention()) {
       let export = if let Some(previous) = self.css_exports.get(alias.as_str()).copied() {
@@ -1427,7 +1474,6 @@ impl<'context> CssModuleParser<'context> {
       };
       self.css_exports.insert(alias.into(), export);
     }
-    id
   }
 
   fn definition_exports_import(&self, root: DependencyId, target_import: DependencyId) -> bool {

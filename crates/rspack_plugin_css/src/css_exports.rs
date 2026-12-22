@@ -117,7 +117,9 @@ fn resolve_imported_ident<'a>(
         })?;
         return Some((module, export));
       }
-      CssExportKind::LocalIdent | CssExportKind::LocalDashedIdent => return None,
+      CssExportKind::LocalIdent | CssExportKind::LocalDashedIdent | CssExportKind::GlobalIdent => {
+        return None;
+      }
       CssExportKind::ImportedSelector { import }
       | CssExportKind::ImportedSelectorExport { import }
       | CssExportKind::ImportedSelectorCompose { import } => {

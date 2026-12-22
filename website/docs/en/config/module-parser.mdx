@@ -1457,6 +1457,50 @@ export default {
 };
 ```
 
+### ["css/auto"].exportGlobals
+
+<ApiMeta stability={Stability.Experimental} />
+
+- **Type:** `boolean`
+- **Default:** `false`
+
+`exportGlobals` controls whether a CSS Module also exports its global class and ID names (such as selectors wrapped in `:global(...)`, or unscoped selectors in `css/global` mode) to JavaScript with their original names as values.
+
+By default, only locally scoped class and ID names are exported. Enable `exportGlobals` to export global class and ID names alongside local exports, while still respecting `namedExports` and `exportsConvention`.
+
+```css filename="button.module.css"
+:global(.overlay) {
+  position: fixed;
+}
+
+.button {
+  color: blue;
+}
+```
+
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    parser: {
+      'css/auto': {
+        exportGlobals: true,
+      },
+    },
+  },
+};
+```
+
+```js filename="index.js"
+import { overlay, button } from './button.module.css';
+
+console.log(overlay); // "overlay"
+console.log(button); // scoped class name
+```
+
+:::warning
+This option is experimental in Rspack and may change or be removed.
+:::
+
 ### ["css/auto"].function
 
 - **Type:** `boolean`
@@ -1831,6 +1875,24 @@ export default {
 };
 ```
 
+### ["css/global"].exportGlobals
+
+<ApiMeta stability={Stability.Experimental} />
+
+Same as [`module.parser["css/auto"].exportGlobals`](#cssautoexportglobals).
+
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    parser: {
+      'css/global': {
+        exportGlobals: true,
+      },
+    },
+  },
+};
+```
+
 ### ["css/global"].function
 
 Same as [`module.parser["css/auto"].function`](#cssautofunction).
@@ -2019,6 +2081,24 @@ export default {
     parser: {
       'css/module': {
         dashedIdents: true,
+      },
+    },
+  },
+};
+```
+
+### ["css/module"].exportGlobals
+
+<ApiMeta stability={Stability.Experimental} />
+
+Same as [`module.parser["css/auto"].exportGlobals`](#cssautoexportglobals).
+
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    parser: {
+      'css/module': {
+        exportGlobals: true,
       },
     },
   },

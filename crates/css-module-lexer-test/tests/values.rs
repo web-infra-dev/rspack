@@ -538,7 +538,8 @@ fn css_modules_local_var_global_mode() {
   assert_local_class_dependency(input, &dependencies[1], ".box", true);
   assert_local_var_dependency(input, &dependencies[2], "local-prop", None);
   assert_local_var_decl_dependency(input, &dependencies[3], "local-prop");
-  assert_eq!(dependencies.len(), 4);
+  assert_global_class_dependency(input, &dependencies[4], ".global");
+  assert_eq!(dependencies.len(), 5);
 }
 
 #[test]

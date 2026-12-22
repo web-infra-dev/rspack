@@ -652,6 +652,7 @@ pub struct CssModuleParserOptions {
   pub dashed_idents: Option<bool>,
   pub r#function: Option<bool>,
   pub grid: Option<bool>,
+  pub export_globals: Option<bool>,
 }
 
 impl Default for CssModuleParserOptions {
@@ -668,6 +669,7 @@ impl Default for CssModuleParserOptions {
       dashed_idents: Some(true),
       r#function: Some(true),
       grid: Some(true),
+      export_globals: Some(false),
     }
   }
 }
@@ -685,6 +687,7 @@ pub struct CssAutoOrModuleParserOptions {
   pub dashed_idents: Option<bool>,
   pub r#function: Option<bool>,
   pub grid: Option<bool>,
+  pub export_globals: Option<bool>,
   pub pure: Option<bool>,
 }
 
@@ -724,6 +727,7 @@ impl From<CssModuleParserOptions> for CssAutoOrModuleParserOptions {
       dashed_idents: value.dashed_idents,
       r#function: value.r#function,
       grid: value.grid,
+      export_globals: value.export_globals,
       pure: Some(false),
     }
   }

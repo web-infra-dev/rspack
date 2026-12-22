@@ -2362,6 +2362,7 @@ export interface RawCssAutoOrModuleParserOptions {
   dashedIdents?: boolean
   function?: boolean
   grid?: boolean
+  exportGlobals?: boolean
   pure?: boolean
 }
 
@@ -2415,6 +2416,7 @@ export interface RawCssModuleParserOptions {
   dashedIdents?: boolean
   function?: boolean
   grid?: boolean
+  exportGlobals?: boolean
 }
 
 export interface RawCssParserOptions {

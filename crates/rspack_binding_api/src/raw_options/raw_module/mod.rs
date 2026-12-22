@@ -658,6 +658,7 @@ pub struct RawCssModuleParserOptions {
   #[napi(js_name = "function")]
   pub r#function: Option<bool>,
   pub grid: Option<bool>,
+  pub export_globals: Option<bool>,
 }
 
 impl From<RawCssModuleParserOptions> for CssModuleParserOptions {
@@ -674,6 +675,7 @@ impl From<RawCssModuleParserOptions> for CssModuleParserOptions {
       dashed_idents: value.dashed_idents,
       r#function: value.r#function,
       grid: value.grid,
+      export_globals: value.export_globals,
     }
   }
 }
@@ -698,6 +700,7 @@ pub struct RawCssAutoOrModuleParserOptions {
   #[napi(js_name = "function")]
   pub r#function: Option<bool>,
   pub grid: Option<bool>,
+  pub export_globals: Option<bool>,
   pub pure: Option<bool>,
 }
 
@@ -715,6 +718,7 @@ impl From<RawCssAutoOrModuleParserOptions> for CssAutoOrModuleParserOptions {
       dashed_idents: value.dashed_idents,
       r#function: value.r#function,
       grid: value.grid,
+      export_globals: value.export_globals,
       pure: value.pure,
     }
   }
