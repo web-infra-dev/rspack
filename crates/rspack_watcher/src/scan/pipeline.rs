@@ -398,13 +398,17 @@ pub(crate) fn spawn_entry_stat_job(
       && !ignored.is_none()
     {
       match target {
-        SymlinkTarget::File(FileLink::Resolved(p)) if ignored.is_ignored(p.as_str()).await => {
-          *target = SymlinkTarget::File(FileLink::Ignored(p.clone()));
+        SymlinkTarget::File(FileLink::Resolved(p)) => {
+          if ignored.is_ignored(p.as_str()).await {
+            *target = SymlinkTarget::File(FileLink::Ignored(p.clone()));
+          }
         }
-        SymlinkTarget::Directory(real_dir) if ignored.is_ignored(real_dir.as_str()).await => {
-          *target = SymlinkTarget::Unresolved;
+        SymlinkTarget::Directory(real_dir) => {
+          if ignored.is_ignored(real_dir.as_str()).await {
+            *target = SymlinkTarget::Unresolved;
+          }
         }
-        _ => {}
+        SymlinkTarget::File(FileLink::Ignored(_)) | SymlinkTarget::Unresolved => {}
       }
     }
 

@@ -315,7 +315,21 @@ async fn handle_control_op(
       close_engine(engine, executor).await;
       close_dones.push(done);
     }
-    _ => {}
+    EngineMsg::TriggerInjected { .. }
+    | EngineMsg::CollectTimeInfo { .. }
+    | EngineMsg::IndexSizes { .. }
+    | EngineMsg::Os(_)
+    | EngineMsg::WatchItemReady { .. }
+    | EngineMsg::WatchBatchDone { .. }
+    | EngineMsg::LogicalRebindDone { .. }
+    | EngineMsg::InjectedResolved { .. }
+    | EngineMsg::EntryStatCompleted(_)
+    | EngineMsg::DirSelfRemoved { .. }
+    | EngineMsg::ScanCompleted(_)
+    | EngineMsg::ParentChecked { .. }
+    | EngineMsg::PollTick { .. } => {}
+    #[cfg(feature = "testing")]
+    EngineMsg::Inspect(_) | EngineMsg::InspectMut(_) => {}
   }
 }
 

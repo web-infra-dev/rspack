@@ -493,7 +493,13 @@ impl WatcherEngine {
               removed_file_entries.push((sub.dir, entry.clone()));
             }
           }
-          _ => {}
+          SubConsumer::ExternalEntry {
+            kind: ExternalEntryKind::Missing,
+            ..
+          }
+          | SubConsumer::NestedChild { .. }
+          | SubConsumer::ParentGuard { .. }
+          | SubConsumer::SymlinkFileTarget { .. } => {}
         }
       }
       if let Some(sub) = lsub.target_sub {
@@ -620,7 +626,9 @@ impl WatcherEngine {
         SubConsumer::ExternalDir { logical, .. } => {
           !logical_missing_norms.contains_key(&logical.normalized_dir())
         }
-        _ => true,
+        SubConsumer::NestedChild { .. }
+        | SubConsumer::ParentGuard { .. }
+        | SubConsumer::SymlinkFileTarget { .. } => true,
       }
     });
   }
@@ -654,7 +662,7 @@ impl WatcherEngine {
           .is_none_or(|sub| !recovered.contains(&sub.dir))
           || std::fs::symlink_metadata(os_dir_path(&notice.item).as_ref()).is_err()
       }
-      _ => true,
+      ChangeKind::Change | ChangeKind::Add | ChangeKind::AddDir => true,
     });
   }
 }

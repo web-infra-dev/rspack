@@ -472,7 +472,9 @@ impl WatcherEngine {
                     prop_queue.push_back((parent_dir, cur_item.clone(), next_initial));
                   }
                 }
-                _ => {}
+                SubConsumer::ExternalEntry { .. }
+                | SubConsumer::ParentGuard { .. }
+                | SubConsumer::SymlinkFileTarget { .. } => {}
               }
             }
           }

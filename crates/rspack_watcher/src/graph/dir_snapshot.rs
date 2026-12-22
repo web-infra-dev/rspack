@@ -153,7 +153,9 @@ impl DirNode {
       let dir_mtime = if initial {
         match record.reported {
           ReportedBaseline::Directory(existing) => existing,
-          _ => None,
+          ReportedBaseline::Unknown | ReportedBaseline::Present(_) | ReportedBaseline::Absent => {
+            None
+          }
         }
       } else {
         mtime
@@ -243,11 +245,11 @@ impl DirNode {
           initial: false,
           kind: ChangeKind::Change,
         });
-        true
+        return true;
       }
-      _ => {
-        let mut attached = false;
-        if matches!(existing, ChildDirState::KnownOnly) && self.descends() {
+      ChildDirState::Nested { .. } => {}
+      ChildDirState::KnownOnly => {
+        if self.descends() {
           let target_dir = real_path.clone().unwrap_or_else(|| norm.clone());
           effects.push(DirEffect::AttachNestedChild {
             parent: self.id,
@@ -256,46 +258,46 @@ impl DirNode {
             real_path,
             appeared: false,
           });
-          attached = true;
         }
-        if !initial
-          && self.entry_subs.contains_key(norm)
-          && let Some(record) = self.files.get_mut(norm)
-        {
-          let now = current_time();
-          let should_report = match record.reported {
-            ReportedBaseline::Directory(Some(prev)) => {
-              mtime != Some(prev)
-                || mtime_to_millis(prev).saturating_add(mtime_accuracy(prev)) >= now
-            }
-            _ => true,
-          };
-          if should_report {
-            record.reported = ReportedBaseline::Directory(mtime);
-            self.directory_safe_times.insert(norm.clone(), now);
-            events.push(DirEvent::EntryChanged {
-              dir: self.id,
-              entry: norm.clone(),
-              mtime: now,
-              raw_mtime: mtime,
-              initial: false,
-              kind: ChangeKind::Change,
-              is_symlink: false,
-            });
-            events.push(DirEvent::DirChanged {
-              dir: self.id,
-              item: norm.clone(),
-              safe_time: now,
-              initial: false,
-              kind: ChangeKind::Change,
-            });
-            return true;
-          }
-        }
-        let _ = attached;
-        false
       }
     }
+    if !initial
+      && self.entry_subs.contains_key(norm)
+      && let Some(record) = self.files.get_mut(norm)
+    {
+      let now = current_time();
+      let should_report = match record.reported {
+        ReportedBaseline::Directory(Some(prev)) => {
+          mtime != Some(prev) || mtime_to_millis(prev).saturating_add(mtime_accuracy(prev)) >= now
+        }
+        ReportedBaseline::Directory(None)
+        | ReportedBaseline::Unknown
+        | ReportedBaseline::Present(_)
+        | ReportedBaseline::Absent => true,
+      };
+      if should_report {
+        record.reported = ReportedBaseline::Directory(mtime);
+        self.directory_safe_times.insert(norm.clone(), now);
+        events.push(DirEvent::EntryChanged {
+          dir: self.id,
+          entry: norm.clone(),
+          mtime: now,
+          raw_mtime: mtime,
+          initial: false,
+          kind: ChangeKind::Change,
+          is_symlink: false,
+        });
+        events.push(DirEvent::DirChanged {
+          dir: self.id,
+          item: norm.clone(),
+          safe_time: now,
+          initial: false,
+          kind: ChangeKind::Change,
+        });
+        return true;
+      }
+    }
+    false
   }
 
   pub(crate) fn set_missing(

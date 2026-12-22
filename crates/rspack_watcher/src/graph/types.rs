@@ -76,6 +76,15 @@ pub(crate) enum SubConsumer {
   },
 }
 
+impl SubConsumer {
+  pub(crate) fn is_internal(&self) -> bool {
+    match self {
+      Self::ParentGuard { .. } | Self::SymlinkFileTarget { .. } | Self::NestedChild { .. } => true,
+      Self::ExternalEntry { .. } | Self::ExternalDir { .. } => false,
+    }
+  }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Subscription {
   pub(crate) dir: DirId,
