@@ -2119,7 +2119,7 @@ impl ConcatenatedModule {
       .filter_map(|connection| {
         to_reference(connection, module_id, self.runtime.as_ref(), mg, artifacts)
       })
-      .collect::<Vec<_>>();
+      .collect::<smallvec::SmallVec<[_; 8]>>();
     if module_id == root_module_id {
       references.extend(
         mg.get_outgoing_connections(&self.id)
