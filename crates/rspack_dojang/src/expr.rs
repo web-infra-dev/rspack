@@ -66,27 +66,17 @@ pub enum Action<T> {
 }
 
 impl Action<Tokens> {
-  pub fn add_op(&mut self, op: Op) {
-    match self {
-      Action::Show(show) => match show {
-        Show::ExprEscaped(e) => e.ops.push(op),
-        Show::ExprUnescaped(e) => e.ops.push(op),
-        _ => panic!("Cannot add op to Show; op {op:?}"),
-      },
-      Action::If(expr) => {
-        expr.ops.push(op);
-      }
-      Action::While(expr) => {
-        expr.ops.push(op);
-      }
-      Action::For(expr) => {
-        expr.ops.push(op);
-      }
-      Action::Do(expr) => {
-        expr.ops.push(op);
-      }
-      _ => panic!("Cannot add op to {self:?}; op {op:?}"),
-    }
+  fn add_op(&mut self, op: Op) -> Result<(), String> {
+    let tokens = match self {
+      Action::Show(Show::ExprEscaped(tokens) | Show::ExprUnescaped(tokens))
+      | Action::If(tokens)
+      | Action::While(tokens)
+      | Action::For(tokens)
+      | Action::Do(tokens) => tokens,
+      _ => return Err(format!("Cannot add op to {self:?}; op {op:?}")),
+    };
+    tokens.ops.push(op);
+    Ok(())
   }
 }
 
@@ -104,94 +94,74 @@ pub struct Parser {
 
 impl Parser {
   pub fn parse(template: &str) -> Result<Self, String> {
-    let options = DojangOptions::default();
-    Parser::parse_with_options(template, &options)
+    Self::parse_with_delimiters(
+      template,
+      DojangOptions::DEFAULT_ESCAPE,
+      DojangOptions::DEFAULT_UNESCAPE,
+    )
   }
-  pub fn parse_with_options(mut template: &str, options: &DojangOptions) -> Result<Self, String> {
+
+  pub fn parse_with_options(template: &str, options: &DojangOptions) -> Result<Self, String> {
+    Self::parse_with_delimiters(template, &options.escape, &options.unescape)
+  }
+
+  fn parse_with_delimiters(template: &str, escape: &str, unescape: &str) -> Result<Self, String> {
     let mut parse_tree = Vec::with_capacity((template.len() / 64).clamp(4, 64));
-    let escape = options.escape.as_str();
-    let unescape = options.unescape.as_str();
-    let escape_byte = (escape.len() == 1).then(|| escape.as_bytes()[0]);
-    let unescape_byte = (unescape.len() == 1).then(|| unescape.as_bytes()[0]);
-
-    let mut index_offset = 0;
-    while !template.is_empty() {
-      match template.find("<%") {
-        Some(tag_start) => {
-          let before_tag = &template[..tag_start];
-          if !before_tag.is_empty() {
-            parse_tree.push(Action::Show(Show::Html {
-              start: index_offset,
-              end: index_offset + tag_start,
-            }));
-          }
-
-          let after_tag = &template[tag_start + 2..];
-          index_offset += tag_start + 2;
-
-          match after_tag.find("%>") {
-            Some(tag_end) => {
-              let first_byte = after_tag.as_bytes().first().copied();
-              let tag_to_parse = if first_byte == escape_byte && first_byte.is_some() {
-                parse_tree.push(Action::Show(Show::ExprEscaped(Tokens { ops: Vec::new() })));
-                &after_tag[1..tag_end]
-              } else if first_byte == unescape_byte && first_byte.is_some() {
-                parse_tree.push(Action::Show(Show::ExprUnescaped(Tokens {
-                  ops: Vec::new(),
-                })));
-                &after_tag[1..tag_end]
-              } else {
-                match first_byte {
-                  Some(b'#') => {
-                    // Ignore the comment.
-                    template = &after_tag[tag_end + 2..];
-                    index_offset += tag_end + 2;
-                    continue;
-                  }
-                  Some(b'%') => {
-                    // Show '%'.
-                    parse_tree.push(Action::Show(Show::Html {
-                      start: tag_start + 2,
-                      end: tag_start + 3,
-                    }));
-
-                    template = &after_tag[tag_end + 2..];
-                    index_offset += tag_end + 2;
-                    continue;
-                  }
-                  _ => {
-                    parse_tree.push(Action::Do(Tokens { ops: Vec::new() }));
-                    &after_tag[..tag_end]
-                  }
-                }
-              };
-
-              Parser::parse_tag(tag_to_parse, &mut parse_tree)?;
-              template = &after_tag[tag_end + 2..];
-              index_offset += tag_end + 2;
-            }
-            _ => {
-              return Err("Unmatched %> tag found".to_string());
-            }
-          }
-        }
-        _ => {
-          parse_tree.push(Action::Show(Show::Html {
-            start: index_offset,
-            end: index_offset + template.len(),
-          }));
-          break;
-        }
+    let bytes = template.as_bytes();
+    // Both delimiters contain a percent sign. Scan for it once and keep all
+    // ranges relative to the original template, including literal percent tags.
+    let mut percents = template.match_indices('%').map(|(index, _)| index);
+    let mut offset = 0;
+    while let Some(open) = percents.find(|&i| i > offset && bytes[i - 1] == b'<') {
+      if offset < open - 1 {
+        parse_tree.push(Action::Show(Show::Html {
+          start: offset,
+          end: open - 1,
+        }));
       }
+      let close = percents
+        .find(|&i| bytes.get(i + 1) == Some(&b'>'))
+        .ok_or_else(|| "Unmatched %> tag found".to_string())?;
+      offset = close + 2;
+      let tag = &template[open + 1..close];
+      let first = bytes[open + 1];
+      let tokens = Tokens { ops: Vec::new() };
+      let body = if escape.as_bytes() == [first] && !tag.is_empty() {
+        parse_tree.push(Action::Show(Show::ExprEscaped(tokens)));
+        &tag[1..]
+      } else if unescape.as_bytes() == [first] && !tag.is_empty() {
+        parse_tree.push(Action::Show(Show::ExprUnescaped(tokens)));
+        &tag[1..]
+      } else {
+        match first {
+          b'#' => continue,
+          b'%' => {
+            parse_tree.push(Action::Show(Show::Html {
+              start: open + 1,
+              end: open + 2,
+            }));
+            continue;
+          }
+          _ => {
+            parse_tree.push(Action::Do(tokens));
+            tag
+          }
+        }
+      };
+      Self::parse_tag(body, &mut parse_tree)?;
     }
-
+    if offset < template.len() {
+      parse_tree.push(Action::Show(Show::Html {
+        start: offset,
+        end: template.len(),
+      }));
+    }
     Ok(Parser { parse_tree })
   }
 
   fn parse_tag(template: &str, parse_tree: &mut Vec<Action<Tokens>>) -> Result<(), String> {
     let mut current = 0;
     let mut token_begin = 0;
-    let mut legacy_quotes = None;
     let bytes = template.as_bytes();
     let len = bytes.len();
 
@@ -200,18 +170,14 @@ impl Parser {
 
       // Check string literal.
       if byte == b'"' || byte == b'\'' {
-        let legacy =
-          *legacy_quotes.get_or_insert_with(|| Self::needs_legacy_quotes(&template[current..]));
-        let end = Self::string_literal_end(template, current, legacy).ok_or_else(|| {
-          let quote = char::from(byte);
-          format!("template '{template}' does not have terminated {quote} for string.")
-        })?;
+        let end = Self::string_literal_end(template, current)
+          .ok_or_else(|| format!("Unterminated string in template tag '{template}'"))?;
         parse_tree
           .last_mut()
           .unwrap()
           .add_op(Op::Operand(Operand::Value(Value::from(
             &template[current + 1..end],
-          ))));
+          ))))?;
         current = end + 1;
         token_begin = current;
         continue;
@@ -238,7 +204,7 @@ impl Parser {
           | b'.'
       ) {
         if token_begin != current {
-          Parser::handle_operand(&template[token_begin..current], parse_tree);
+          Self::handle_operand(&template[token_begin..current], parse_tree)?;
         }
 
         current = Parser::handle_operator(template, current, parse_tree.last_mut().unwrap())?;
@@ -247,29 +213,29 @@ impl Parser {
       }
 
       match byte {
-        b' ' => {
+        b' ' | b'\t' | b'\r' | b'\n' => {
           if token_begin != current {
-            Parser::handle_token(&template[token_begin..current], parse_tree);
+            Self::handle_token(&template[token_begin..current], parse_tree)?;
           }
           token_begin = current + 1;
         }
         b'{' => {
           if token_begin != current {
-            Parser::handle_token(&template[token_begin..current], parse_tree);
+            Self::handle_token(&template[token_begin..current], parse_tree)?;
           }
           parse_tree.push(Action::Do(Tokens { ops: Vec::new() }));
           token_begin = current + 1;
         }
         b'}' => {
           if token_begin != current {
-            Parser::handle_token(&template[token_begin..current], parse_tree);
+            Self::handle_token(&template[token_begin..current], parse_tree)?;
           }
           parse_tree.push(Action::End());
           token_begin = current + 1;
         }
         b';' => {
           if token_begin != current {
-            Parser::handle_token(&template[token_begin..current], parse_tree);
+            Self::handle_token(&template[token_begin..current], parse_tree)?;
           }
           match parse_tree.pop().unwrap() {
             Action::Do(expr) => {
@@ -304,67 +270,24 @@ impl Parser {
     }
 
     if token_begin < len {
-      Parser::handle_token(&template[token_begin..len], parse_tree);
+      Self::handle_token(&template[token_begin..len], parse_tree)?;
     }
     Ok(())
   }
 
-  // Prefer ordinary quote boundaries whenever they produce complete literals.
-  // Check this once per tag: a legacy lookahead can cross either kind of
-  // quote, including a quote that actually starts a separate string.
-  fn needs_legacy_quotes(mut tag: &str) -> bool {
-    if !tag.contains('\\') || tag.is_ascii() {
-      return false;
-    }
-    while let Some(start) = tag.find(['"', '\'']) {
-      let Some(end) = Self::string_literal_end(tag, start, false) else {
-        return true;
-      };
-      tag = &tag[end + 1..];
-    }
-    false
-  }
-
-  fn string_literal_end(template: &str, start: usize, legacy: bool) -> Option<usize> {
-    let bytes = template.as_bytes();
-    let starting_quote = char::from(bytes[start]);
-    assert!(starting_quote == '"' || starting_quote == '\'');
-    let mut string_literal_end = None;
-    let mut segment_start = start + 1;
-    for (offset, _) in template[start + 1..].match_indices(starting_quote) {
-      let quote_pos = start + 1 + offset;
-      let segment = &template[segment_start..quote_pos];
-      let remaining = &template[segment_start..];
-      segment_start = quote_pos + 1;
-      // The old parser used the segment's last byte index as a character
-      // index. The segments are disjoint, so the total lookahead is linear.
-      if legacy
-        && !segment.is_ascii()
-        && let Some(c) = remaining.chars().nth(segment.len() - 1)
-      {
-        if c == '\\' {
-          continue;
-        }
-        return Some(quote_pos);
-      }
-
-      // In Dojang, any backslash escapes an interior quote, even in "x\\"y".
-      if bytes[quote_pos - 1] != b'\\' {
-        return Some(quote_pos);
-      }
-
-      // Only use this fallback if there is no later quote. The old parser used
-      // the last byte index of this segment as a character index. For "café\"
-      // that index points to the closing quote itself, so it was accepted.
-      let backslashes = segment
-        .bytes()
+  // Only an odd run of backslashes escapes a quote. Preserve the raw
+  // literal contents, including the backslashes, as Dojang always has.
+  fn string_literal_end(template: &str, start: usize) -> Option<usize> {
+    let quote = char::from(template.as_bytes()[start]);
+    let body = &template[start + 1..];
+    body.match_indices(quote).find_map(|(index, _)| {
+      let backslashes = body.as_bytes()[..index]
+        .iter()
         .rev()
-        .take_while(|&byte| byte == b'\\')
+        .take_while(|&&byte| byte == b'\\')
         .count();
-      let can_close = backslashes.is_multiple_of(2) || segment.len() - 1 == segment.chars().count();
-      string_literal_end = can_close.then_some(quote_pos);
-    }
-    string_literal_end
+      backslashes.is_multiple_of(2).then_some(start + 1 + index)
+    })
   }
 
   fn handle_operator(
@@ -372,63 +295,47 @@ impl Parser {
     start: usize,
     action: &mut Action<Tokens>,
   ) -> Result<usize, String> {
-    let bytes = template.as_bytes();
-    if start + 1 < bytes.len() {
-      let op = match (bytes[start], bytes[start + 1]) {
-        (b'&', b'&') => Some(Op::And),
-        (b'|', b'|') => Some(Op::Or),
-        (b'=', b'=') => Some(Op::Equal),
-        (b'!', b'=') => Some(Op::NotEqual),
-        (b'<', b'=') => Some(Op::LessEq),
-        (b'>', b'=') => Some(Op::GreaterEq),
-        _ => None,
-      };
-      if let Some(op) = op {
-        action.add_op(op);
-        return Ok(start + 2);
-      }
-    }
-
-    // Check for the unary operators.
-    match bytes[start] {
-      b'!' => action.add_op(Op::Not),
-      b'(' => action.add_op(Op::ParenOpen),
-      b')' => action.add_op(Op::ParenClose),
-      b'[' => action.add_op(Op::BracketOpen),
-      b']' => action.add_op(Op::BracketClose),
-      b'<' => action.add_op(Op::Less),
-      b'>' => action.add_op(Op::Greater),
-      b'=' => action.add_op(Op::Assign),
-      b'+' => action.add_op(Op::Plus),
-      b'-' => action.add_op(Op::Minus),
-      b'*' => action.add_op(Op::Multiply),
-      b'/' => action.add_op(Op::Divide),
-      b',' => action.add_op(Op::Comma),
-      b'.' => action.add_op(Op::Dot),
-      byte => {
-        return Err(format!(
-          "Unknown operator at '{template}', unknown : {}",
-          char::from(byte)
-        ));
-      }
-    }
-
-    Ok(start + 1)
+    let (op, len) = match &template.as_bytes()[start..] {
+      [b'&', b'&', ..] => (Op::And, 2),
+      [b'|', b'|', ..] => (Op::Or, 2),
+      [b'=', b'=', ..] => (Op::Equal, 2),
+      [b'!', b'=', ..] => (Op::NotEqual, 2),
+      [b'<', b'=', ..] => (Op::LessEq, 2),
+      [b'>', b'=', ..] => (Op::GreaterEq, 2),
+      [b'!', ..] => (Op::Not, 1),
+      [b'(', ..] => (Op::ParenOpen, 1),
+      [b')', ..] => (Op::ParenClose, 1),
+      [b'[', ..] => (Op::BracketOpen, 1),
+      [b']', ..] => (Op::BracketClose, 1),
+      [b'<', ..] => (Op::Less, 1),
+      [b'>', ..] => (Op::Greater, 1),
+      [b'=', ..] => (Op::Assign, 1),
+      [b'+', ..] => (Op::Plus, 1),
+      [b'-', ..] => (Op::Minus, 1),
+      [b'*', ..] => (Op::Multiply, 1),
+      [b'/', ..] => (Op::Divide, 1),
+      [b',', ..] => (Op::Comma, 1),
+      [b'.', ..] => (Op::Dot, 1),
+      _ => return Err(format!("Unknown operator in '{template}' at byte {start}")),
+    };
+    action.add_op(op)?;
+    Ok(start + len)
   }
 
-  fn handle_token(token: &str, parse_tree: &mut Vec<Action<Tokens>>) {
+  fn handle_token(token: &str, parse_tree: &mut Vec<Action<Tokens>>) -> Result<(), String> {
     match token {
       "if" => parse_tree.push(Action::If(Tokens { ops: Vec::new() })),
       "while" => parse_tree.push(Action::While(Tokens { ops: Vec::new() })),
       "for" => parse_tree.push(Action::For(Tokens { ops: Vec::new() })),
       "else" => parse_tree.push(Action::Else()),
-      _ => Parser::handle_operand(token, parse_tree),
+      _ => return Self::handle_operand(token, parse_tree),
     }
+    Ok(())
   }
 
-  fn handle_operand(mut operand: &str, parse_tree: &mut Vec<Action<Tokens>>) {
+  fn handle_operand(mut operand: &str, parse_tree: &mut Vec<Action<Tokens>>) -> Result<(), String> {
     if operand.is_empty() {
-      return;
+      return Ok(());
     }
 
     let bytes = operand.as_bytes();
@@ -439,7 +346,7 @@ impl Parser {
     {
       operand = operand.trim();
       if operand.is_empty() {
-        return;
+        return Ok(());
       }
     }
 
@@ -449,32 +356,22 @@ impl Parser {
 
     let action = parse_tree.last_mut().unwrap();
 
-    if operand.as_bytes()[0].is_ascii_digit() {
-      if operand.as_bytes().contains(&b'.') {
-        action.add_op(Op::Operand(Operand::Value(Value::from(
-          operand.parse().unwrap_or(0.0),
-        ))));
-      } else {
-        action.add_op(Op::Operand(Operand::Value(Value::from(
-          operand.parse().unwrap_or(0),
-        ))));
+    let value = match operand {
+      "in" => Operand::Keyword(Keyword::In),
+      "break" => Operand::Keyword(Keyword::Break),
+      "continue" => Operand::Keyword(Keyword::Continue),
+      _ if operand.as_bytes()[0].is_ascii_digit() => {
+        if operand.as_bytes().contains(&b'.') {
+          Operand::Value(Value::from(operand.parse().unwrap_or(0.0)))
+        } else {
+          Operand::Value(Value::from(operand.parse().unwrap_or(0)))
+        }
       }
-    } else {
-      match operand {
-        "in" => {
-          action.add_op(Op::Operand(Operand::Keyword(Keyword::In)));
-        }
-        "break" => {
-          action.add_op(Op::Operand(Operand::Keyword(Keyword::Break)));
-        }
-        "continue" => {
-          action.add_op(Op::Operand(Operand::Keyword(Keyword::Continue)));
-        }
-        _ => action.add_op(Op::Operand(Operand::Object(Object {
-          name: operand.to_string(),
-        }))),
-      }
-    }
+      _ => Operand::Object(Object {
+        name: operand.to_string(),
+      }),
+    };
+    action.add_op(Op::Operand(value))
   }
 }
 
@@ -483,47 +380,6 @@ pub fn operator_num_operands(op: &Op) -> usize {
     Op::Not => 1,
     _ => 2,
   }
-}
-
-pub fn get_nth_element_from_operand(operand: &Operand, index: usize) -> Option<Value> {
-  match operand {
-    Operand::Value(value) => {
-      if value.is_array() {
-        let arr = value.as_array().unwrap();
-        if index >= arr.len() {
-          return None;
-        }
-
-        return Some(arr[index].clone());
-      } else if value.is_string() {
-        let s = value.as_str().unwrap();
-        if index >= s.len() {
-          return None;
-        }
-
-        return Some(Value::from(s.chars().nth(index).unwrap().to_string()));
-      }
-
-      return None;
-    }
-    Operand::Array(arr) => {
-      if index >= arr.len() {
-        return None;
-      }
-
-      match &arr[index] {
-        Operand::Value(value) => {
-          return Some(value.clone());
-        }
-        _ => {
-          return None;
-        }
-      }
-    }
-    _ => {}
-  }
-
-  None
 }
 
 pub fn convert_value_to_operand(value: Value) -> Operand {

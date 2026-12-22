@@ -16,11 +16,17 @@ pub struct DojangOptions {
   pub escape: String,
   pub unescape: String,
 }
+
+impl DojangOptions {
+  pub(crate) const DEFAULT_ESCAPE: &'static str = "=";
+  pub(crate) const DEFAULT_UNESCAPE: &'static str = "-";
+}
+
 impl Default for DojangOptions {
   fn default() -> Self {
     Self {
-      escape: "=".to_string(),
-      unescape: "-".to_string(),
+      escape: Self::DEFAULT_ESCAPE.to_string(),
+      unescape: Self::DEFAULT_UNESCAPE.to_string(),
     }
   }
 }
