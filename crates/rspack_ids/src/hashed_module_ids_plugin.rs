@@ -8,8 +8,8 @@ use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::FxHashSet;
 
 use crate::id_helpers::{
-  compare_modules_by_pre_order_index_or_identifier, get_full_module_name,
-  get_used_module_ids_and_modules_with_artifact,
+  compare_modules_by_pre_order_index_or_identifier, get_used_module_ids_and_modules_with_artifact,
+  push_full_module_name,
 };
 
 #[derive(Debug, Clone)]
@@ -85,11 +85,13 @@ async fn module_ids(
   modules
     .sort_unstable_by(|a, b| compare_modules_by_pre_order_index_or_identifier(module_graph, a, b));
 
+  let mut ident = String::new();
   for module_identifier in modules {
     let Some(module) = module_graph.module_by_identifier(&module_identifier) else {
       continue;
     };
-    let ident = get_full_module_name(module, context);
+    ident.clear();
+    push_full_module_name(module, context, &mut ident);
 
     let mut hasher = RspackHasher::new(&self.hash_function);
     hasher.write(ident.as_bytes());

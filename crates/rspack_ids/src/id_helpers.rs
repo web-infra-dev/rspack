@@ -21,7 +21,7 @@ use rspack_error::{Result, error};
 use rspack_util::{
   comparators::{compare_ids, compare_numbers},
   concat_string,
-  identifier::make_paths_relative,
+  identifier::{make_paths_relative, push_make_paths_relative},
   number_hash::get_number_hash_combined,
 };
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -167,6 +167,10 @@ pub fn get_long_module_name(short_name: &str, module: &ModuleRef, context: &str)
 
 pub fn get_full_module_name(module: &ModuleRef, context: &str) -> String {
   make_paths_relative(context, &module.identifier())
+}
+
+pub fn push_full_module_name(module: &ModuleRef, context: &str, out: &mut String) {
+  push_make_paths_relative(context, &module.identifier(), out);
 }
 
 pub fn get_hash(s: impl Hash, length: usize) -> String {
