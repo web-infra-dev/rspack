@@ -1,4 +1,6 @@
 pub(crate) mod native;
+pub(crate) mod reduce_plan;
+pub(crate) mod watch_plan;
 
 use std::sync::Arc;
 #[cfg(feature = "testing")]
@@ -38,7 +40,6 @@ pub(crate) trait WatchEventSource: Send {
   fn acquire(&mut self, dir_id: DirId, dir_path: InternedPath) -> OsWatchId;
   fn release(&mut self, id: OsWatchId);
   #[cfg(feature = "testing")]
-  #[allow(dead_code)]
   fn is_covered_by_recursive(&self, id: OsWatchId) -> bool;
   fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>>;
   fn on_scan_finished(&mut self, _dir_id: DirId) {}
