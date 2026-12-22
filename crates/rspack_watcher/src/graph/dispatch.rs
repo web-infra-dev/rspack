@@ -90,6 +90,7 @@ fn change_to_fs_kind(kind: ChangeKind, initial: bool) -> FsEventKind {
   }
 }
 
+#[inline(never)]
 fn remap_child_item(
   item: &InternedPath,
   child_dir_path: &InternedPath,

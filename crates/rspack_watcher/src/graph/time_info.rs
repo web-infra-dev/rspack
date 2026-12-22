@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-
 use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 use slotmap::{SecondaryMap, SlotMap};
@@ -8,7 +6,7 @@ use super::{
   dir_node::{ChildDirState, DirNode},
   engine::WatcherEngine,
   messages::{DirTimeSummary, TimeInfoDraft},
-  symlink_scope::compute_scc_safe_times,
+  symlink_scope::{collect_reachable_dirs, compute_scc_safe_times},
   types::{DirId, ExternalEntryKind, SubConsumer, SubId, Subscription},
 };
 use crate::{
@@ -54,101 +52,13 @@ fn is_known_subdir_entry(dw: &DirNode, path: &InternedPath) -> bool {
       .is_some_and(|rec| matches!(rec.reported, ReportedBaseline::Directory(_)))
 }
 
-fn compute_dfs_safe_times(
-  dirs: &SlotMap<DirId, DirNode>,
-  subs: &SlotMap<SubId, Subscription>,
-  accuracy: u64,
-) -> SecondaryMap<DirId, u64> {
-  fn visit(
-    dir_id: DirId,
-    dirs: &SlotMap<DirId, DirNode>,
-    subs: &SlotMap<SubId, Subscription>,
-    accuracy: u64,
-    memo: &mut SecondaryMap<DirId, u64>,
-    visiting: &mut FxHashSet<DirId>,
-  ) -> u64 {
-    if let Some(&cached) = memo.get(dir_id) {
-      return cached;
-    }
-    if !visiting.insert(dir_id) {
-      return 0;
-    }
-    let dw = &dirs[dir_id];
-    let mut safe = dw.local_safe_time_with(accuracy);
-    if dw.nested_watching {
-      for child in dw.directories.values() {
-        if let ChildDirState::Nested { sub, .. } = child
-          && let Some(sub_rec) = subs.get(*sub)
-          && sub_rec.is_active()
-          && dirs.contains_key(sub_rec.dir)
-        {
-          safe = safe.max(visit(sub_rec.dir, dirs, subs, accuracy, memo, visiting));
-        }
-      }
-    }
-    visiting.remove(&dir_id);
-    memo.insert(dir_id, safe);
-    safe
-  }
-
-  let mut memo = SecondaryMap::new();
-  let mut visiting = FxHashSet::default();
-  for dir_id in dirs.keys() {
-    visit(dir_id, dirs, subs, accuracy, &mut memo, &mut visiting);
-  }
-  memo
-}
-
-fn collect_directly_reachable_dirs(engine: &WatcherEngine) -> FxHashSet<DirId> {
-  let mut visited = FxHashSet::default();
-  let mut queue = VecDeque::new();
-
-  for sub in engine.subs.values() {
-    if !sub.is_active() {
-      continue;
-    }
-    if matches!(
-      sub.consumer,
-      SubConsumer::ExternalEntry { .. } | SubConsumer::ExternalDir { .. }
-    ) && engine.dirs.contains_key(sub.dir)
-      && visited.insert(sub.dir)
-    {
-      queue.push_back(sub.dir);
-    }
-  }
-
-  while let Some(dir_id) = queue.pop_front() {
-    let Some(dw) = engine.dirs.get(dir_id) else {
-      continue;
-    };
-    for child in dw.directories.values() {
-      if let ChildDirState::Nested {
-        sub,
-        followed_real_path: None,
-      } = child
-        && let Some(sub_rec) = engine.subs.get(*sub)
-        && sub_rec.is_active()
-        && engine.dirs.contains_key(sub_rec.dir)
-        && visited.insert(sub_rec.dir)
-      {
-        queue.push_back(sub_rec.dir);
-      }
-    }
-  }
-
-  visited
-}
-
+#[inline(never)]
 pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
   let accuracy = fs_accuracy();
   let directly_reachable = engine
     .follow_symlinks
-    .then(|| collect_directly_reachable_dirs(engine));
-  let safe_times = if engine.dir_symlink_edge_count > 0 {
-    compute_scc_safe_times(&engine.dirs, &engine.subs, accuracy)
-  } else {
-    compute_dfs_safe_times(&engine.dirs, &engine.subs, accuracy)
-  };
+    .then(|| collect_reachable_dirs(&engine.dirs, &engine.subs, false));
+  let safe_times = compute_scc_safe_times(&engine.dirs, &engine.subs, accuracy);
 
   let mut file_timestamps = TimeInfoEntries::with_capacity(engine.dirs.len() * 4);
   let mut dir_summaries = Vec::new();
@@ -404,6 +314,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
 impl TimeInfoDraft {
   /// Completes rare fallback probes off the Actor thread and produces final
   /// `(file_timestamps, directory_timestamps)` tables.
+  #[inline(never)]
   pub(crate) fn finalize(mut self) -> (TimeInfoEntries, TimeInfoEntries) {
     let mut disk_states: Vec<DirDiskState> = self
       .dir_summaries

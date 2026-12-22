@@ -605,7 +605,7 @@ impl WatcherEngine {
     if let Some(scope_id) = dw.scope
       && let Some(scope) = self.scopes.get_mut(scope_id)
     {
-      scope.forget_waiting_for_dir(dir_id);
+      scope.forget_waiting(dir_id, None);
     }
     for sub_id in dw
       .self_subs

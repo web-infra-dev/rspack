@@ -24,6 +24,19 @@ pub(super) fn is_path_missing_error(err: &std::io::Error) -> bool {
   )
 }
 
+#[inline(never)]
+fn extend_real_chain(parent_path: &InternedPath, base: Option<&RealChain>) -> RealChain {
+  let canonical = std::fs::canonicalize(os_dir_path(parent_path).as_ref()).map_or_else(
+    |_| parent_path.clone(),
+    |p| normalize_dir_path(&InternedPath::from(strip_windows_verbatim(p.assert_utf8()))),
+  );
+  let base_slice = base.map_or(&[][..], |b| &**b);
+  let mut items = Vec::with_capacity(base_slice.len() + 1);
+  items.extend(base_slice.iter().cloned());
+  items.push(canonical);
+  RealChain::from(items)
+}
+
 impl WatcherEngine {
   pub(crate) fn attach_parent_guard(&mut self, child_id: DirId, gone: bool) {
     let Some(child_dw) = self.dirs.get(child_id) else {
@@ -240,6 +253,7 @@ impl WatcherEngine {
     }
   }
 
+  #[inline(never)]
   pub(crate) fn apply_effects(&mut self, effects: Vec<DirEffect>) {
     let mut close_stack = Vec::new();
     self.collect_effects_into_stack(effects, &mut close_stack);
@@ -295,11 +309,7 @@ impl WatcherEngine {
           entry_path,
         } => {
           if let Some(scope_obj) = self.scopes.get_mut(scope) {
-            if let Some(entry) = entry_path {
-              scope_obj.forget_waiting_entry(dir, &entry);
-            } else {
-              scope_obj.forget_waiting_for_dir(dir);
-            }
+            scope_obj.forget_waiting(dir, entry_path.as_ref());
           }
         }
         DirEffect::EnterAbsentState { dir, gone } => self.enter_absent_state(dir, gone),
@@ -357,6 +367,7 @@ impl WatcherEngine {
     }
   }
 
+  #[inline(never)]
   pub(crate) fn attach_nested_child(
     &mut self,
     parent: DirId,
@@ -382,20 +393,9 @@ impl WatcherEngine {
 
     let is_symlink_dir = real_path.is_some();
     let mut chain_with_parent: Option<RealChain> = None;
-    let compute_chain_with_parent = |parent_path: &InternedPath, base: Option<&RealChain>| {
-      let canonical = std::fs::canonicalize(os_dir_path(parent_path).as_ref()).map_or_else(
-        |_| parent_path.clone(),
-        |p| normalize_dir_path(&InternedPath::from(strip_windows_verbatim(p.assert_utf8()))),
-      );
-      let base_slice = base.map_or(&[][..], |b| &**b);
-      let mut items = Vec::with_capacity(base_slice.len() + 1);
-      items.extend(base_slice.iter().cloned());
-      items.push(canonical);
-      RealChain::from(items)
-    };
 
     if let Some(real) = &real_path {
-      let with_parent = compute_chain_with_parent(&self.dirs[parent].path, parent_chain.as_ref());
+      let with_parent = extend_real_chain(&self.dirs[parent].path, parent_chain.as_ref());
       if with_parent
         .iter()
         .any(|ancestor| is_same_or_ancestor(real, ancestor))
@@ -417,9 +417,10 @@ impl WatcherEngine {
     }
 
     let next_chain = if is_symlink_dir || parent_chain.is_some() {
-      Some(chain_with_parent.unwrap_or_else(|| {
-        compute_chain_with_parent(&self.dirs[parent].path, parent_chain.as_ref())
-      }))
+      Some(
+        chain_with_parent
+          .unwrap_or_else(|| extend_real_chain(&self.dirs[parent].path, parent_chain.as_ref())),
+      )
     } else {
       None
     };
@@ -471,6 +472,7 @@ impl WatcherEngine {
     }
   }
 
+  #[inline(never)]
   pub(crate) fn release_scope_target(
     &mut self,
     scope_id: ScopeId,
