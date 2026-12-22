@@ -250,6 +250,7 @@ impl NodePath for Utf8PathBuf {
         .is_some_and(|c| !is_posix_path_separator(c));
 
     let mut string = std::mem::take(self).into_string();
+    string.reserve(path.len() + usize::from(need_sep));
     if need_sep {
       string.push('/');
     }
