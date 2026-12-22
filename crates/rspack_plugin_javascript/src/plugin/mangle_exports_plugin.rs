@@ -74,7 +74,7 @@ fn get_mangleable_state(
   let mut has_mangleable_export = false;
   let mut avoid_mangle_non_provided = !is_namespace;
   let check_non_provided = deterministic && !avoid_mangle_non_provided;
-  for export_info in exports_info.exports().values_unordered() {
+  for export_info in exports_info.exports().values() {
     if export_info.can_mangle() == Some(true) {
       has_mangleable_export = true;
       if !check_non_provided || avoid_mangle_non_provided {
@@ -231,7 +231,7 @@ async fn optimize_code_generation(
           *exports_info,
           exports_info_data
             .exports()
-            .values_unordered()
+            .values()
             .map(|export_info_data| {
               let can_mangle = if !export_info_data.has_used_name() {
                 let name = export_info_data

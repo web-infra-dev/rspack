@@ -197,7 +197,7 @@ impl NamedExports {
   }
 
   /// Skip allocating and sorting spilled entries for order-independent checks.
-  pub fn values_unordered(&self) -> impl Iterator<Item = &ExportInfoData> {
+  pub(super) fn values_unordered(&self) -> impl Iterator<Item = &ExportInfoData> {
     match self {
       Self::Inline(exports) => Either::Left(exports.iter().map(|(_, info)| info)),
       Self::Spilled(exports) => Either::Right(exports.values()),
