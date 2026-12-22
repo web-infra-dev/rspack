@@ -1,4 +1,3 @@
-import { threadId } from 'node:worker_threads';
 import type { JsLoaderRunState } from '@rspack/binding';
 import { pickCustomBuildInfoFields } from '../BuildInfo';
 import type { Compiler } from '../Compiler';
@@ -16,11 +15,6 @@ export function useParallelLoaderV2(): boolean {
       process.env.RSPACK_PARALLEL_LOADER?.trim().toLowerCase() !== 'v1';
   }
   return cachedUseParallelLoaderV2;
-}
-
-export function getCompilerThreadId(): number {
-  if (isWasmBinding()) return 0;
-  return threadId;
 }
 
 const parallelCompilers = new WeakSet<Compiler>();

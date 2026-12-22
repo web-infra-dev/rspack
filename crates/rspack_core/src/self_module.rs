@@ -1,7 +1,6 @@
 use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::RspackHashDigest;
@@ -12,7 +11,6 @@ use crate::{
   ModuleGraph, ModuleIdentifier, ModuleType, RuntimeSpec, SourceType, impl_module_state,
 };
 
-#[cacheable]
 #[derive(Debug)]
 pub struct SelfModule {
   identifier: ModuleIdentifier,
@@ -35,7 +33,6 @@ impl SelfModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for SelfModule {
   impl_module_state!();

@@ -9,7 +9,6 @@ use std::{
 };
 
 use camino::Utf8Path;
-use rspack_cacheable::cacheable;
 use rspack_collections::IdentifierSet;
 use rspack_core::{
   AsyncModulesArtifact, BoxDependency, ChunkUkey, Compilation,
@@ -108,7 +107,6 @@ pub struct ModuleFederationRuntimePluginOptions {
   pub experiments: ModuleFederationRuntimeExperimentsOptions,
 }
 
-#[cacheable]
 #[derive(Debug, Default, Deserialize, Clone, Hash, PartialEq, Eq)]
 pub struct ModuleFederationRuntimeExperimentsOptions {
   #[serde(default)]

@@ -78,24 +78,11 @@ fn should_watch_a_single_file() {
   });
 
   let rx = watch!(helper, "a");
-
-  helper.tick(|| {
-    helper.file("a");
+  helper.file("a");
+  // The initial removal of the absent file may arrive in a separate batch.
+  helper.wait_for_change(&rx, "a", "a", |entry| {
+    matches!(entry, Some(TimeInfoEntry::Entry { .. }))
   });
-
-  let change_events = c!();
-  helper.collect_events(
-    rx,
-    |file, _| {
-      file.assert_path(helper.join("a"));
-      add!(change_events);
-    },
-    |changes, abort| {
-      changes.assert_changed(helper.join("a"));
-      assert!(load!(change_events) > 0);
-      *abort = true;
-    },
-  );
 }
 
 #[test]
@@ -181,29 +168,32 @@ async fn should_report_error_when_watching_after_close() {
   assert!(message.contains("stopped"), "unexpected message: {message}");
 }
 
+fn watch_existing_file(
+  helper: &mut helpers::TestHelper,
+  name: &str,
+) -> std::sync::mpsc::Receiver<helpers::Event> {
+  helper.file(name);
+  // Include the fixture write in the initial batch so it cannot satisfy the next assertion.
+  let rx = helper.watch_since(f!(name), e!(), e!(), std::time::UNIX_EPOCH);
+  let path = helper.join(name);
+  wait_for_aggregated_ref(&rx, |batch| batch.changed_files.contains(path.as_str()));
+  rx
+}
+
 #[test]
 fn should_emit_remove_when_a_watched_file_is_deleted() {
   let mut helper = h!(FsWatcherOptions {
     aggregate_timeout: Some(1000),
     ..Default::default()
   });
-
-  // The file must exist before watching so its deletion is observed.
-  helper.file("a");
-
-  let rx = watch!(helper, "a");
-
-  helper.tick(|| {
-    std::fs::remove_file(helper.join("a")).unwrap();
-  });
+  let rx = watch_existing_file(&mut helper, "a");
+  std::fs::remove_file(helper.join("a")).unwrap();
 
   let delete_events = c!();
+  let mut received_removal = false;
   helper.collect_events(
     rx,
     |event, _| {
-      // The initial scan and macOS FSEvents can emit an unrelated `change` for
-      // `a` around the deletion; we only require that the deletion itself
-      // surfaces as a `remove`, not a `change`.
       if let helpers::ChangedEvent::Deleted(_) = event {
         event.assert_path(helper.join("a"));
         add!(delete_events);
@@ -212,9 +202,11 @@ fn should_emit_remove_when_a_watched_file_is_deleted() {
     |changes, abort| {
       changes.assert_deleted(helper.join("a"));
       assert!(load!(delete_events) > 0);
+      received_removal = true;
       *abort = true;
     },
   );
+  assert!(received_removal, "expected an aggregated removal");
 }
 
 fn now_millis() -> u64 {

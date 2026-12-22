@@ -2,7 +2,7 @@ mod import_meta;
 mod mock;
 mod origin_injection;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rspack_intern::Atom;
 use rspack_plugin_javascript::{
@@ -13,10 +13,11 @@ use rspack_plugin_javascript::{
     JavascriptParser, create_traceable_error, expr_name,
   },
 };
+use rustc_hash::FxHashSet;
 use swc_next_ecma_ast::{
-  Ast, CallExpression, ChainExpression, Expr, ExprData, IdentifierName, IdentifierReference,
-  ImportDeclaration, ImportExpression, PropertyKeyData, Span, Stmt, UnaryExpression,
-  VariableDeclaration, VariableDeclarator,
+  Ast, CallExpression, ChainExpression, Expr, ExprData, GetSpan, IdentifierName,
+  IdentifierReference, ImportDeclaration, ImportExpression, PropertyKeyData, Span, Stmt,
+  UnaryExpression, VariableDeclaration, VariableDeclarator,
 };
 
 use crate::{
@@ -89,6 +90,13 @@ pub(crate) struct RstestParserPlugin {
   import_meta_resolve_disabled: bool,
   /// Whether to respect `/* webpackIgnore: true */` in CommonJS calls.
   pub(super) commonjs_magic_comments: bool,
+  /// Hoisted source spans recorded while walking the current module, used to
+  /// reject nested hoisted API calls (e.g. `rs.mock` inside `rs.hoisted`).
+  hoisted_ranges: Mutex<Vec<mock::HoistedRange>>,
+  /// Spans of mock/hoisted API calls already handled by `statement` or
+  /// `declarator`, so `call_member_chain` handles only unhandled
+  /// expression-position calls.
+  handled_statement_calls: Mutex<FxHashSet<Span>>,
 }
 
 impl RstestParserPlugin {
@@ -101,6 +109,8 @@ impl RstestParserPlugin {
       config,
       import_meta_resolve_disabled,
       commonjs_magic_comments,
+      hoisted_ranges: Mutex::new(Vec::new()),
+      handled_statement_calls: Mutex::new(FxHashSet::default()),
     }
   }
 
@@ -128,12 +138,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
     &self,
     parser: &mut JavascriptParser<'p>,
     _statement: ImportDeclaration,
-    _source: &Atom,
-    _export_name: Option<&Atom>,
+    source: &Atom,
+    export_name: Option<&Atom>,
     identifier_name: &Atom,
     _identifier: swc_next_ecma_ast::BindingIdentifier,
   ) -> Option<bool> {
-    self.tag_esm_api_import(parser, identifier_name);
+    self.tag_esm_api_import(parser, source, export_name, identifier_name);
     None
   }
 
@@ -157,7 +167,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
       return None;
     };
     let (obj_ident, prop_ident) = call_member_identifiers(ast, call_expr)?;
-    self.handle_rstest_method_call(parser, call_expr, obj_ident, prop_ident)
+    let result = self.handle_rstest_method_call(parser, call_expr, obj_ident, prop_ident);
+    if result == Some(false) {
+      self.mark_handled_statement_call(call_expr.span(ast));
+    }
+    result
   }
 
   fn call(

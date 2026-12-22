@@ -13,8 +13,8 @@ use crate::{
     normalize_min_length, validate_min_length,
   },
   id_helpers::{
-    compare_modules_by_pre_order_index_or_identifier, get_full_module_name,
-    get_used_module_ids_and_modules_with_artifact,
+    collect_used_module_ids_and_modules, compare_modules_by_pre_order_index_or_identifier,
+    get_full_module_name,
   },
 };
 
@@ -71,8 +71,7 @@ async fn module_ids(
     "CompactHashedModuleIdsPlugin",
   )?;
 
-  let (used_ids, modules) =
-    get_used_module_ids_and_modules_with_artifact(compilation, module_ids, None);
+  let (used_ids, modules) = collect_used_module_ids_and_modules(compilation, module_ids);
 
   let mut module_ids_map = std::mem::take(module_ids);
   let context = compilation.options.context.as_ref();
@@ -105,7 +104,7 @@ async fn module_ids(
       ));
     };
 
-    ChunkGraph::set_module_id(&mut module_ids_map, module.identifier(), module_id.into());
+    ChunkGraph::set_module_id(&mut module_ids_map, module.identifier(), module_id);
   }
 
   *module_ids = module_ids_map;

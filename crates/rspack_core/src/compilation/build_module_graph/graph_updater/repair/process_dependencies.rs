@@ -6,6 +6,7 @@ use rustc_hash::FxHashMap as HashMap;
 use super::{TaskContext, factorize::FactorizeTask};
 use crate::{
   ContextDependency, DependencyId, Module, ModuleIdentifier, NormalModule,
+  module_declared_side_effect_free,
   utils::task_loop::{Task, TaskResult, TaskType},
 };
 
@@ -45,6 +46,9 @@ impl ProcessDependenciesTask {
     }
 
     let module_graph = &context.artifact.module_graph;
+    let side_effect_free = module_graph
+      .module_by_identifier(&original_module_identifier)
+      .is_some_and(|module| module_declared_side_effect_free(module.as_ref()) == Some(true));
 
     for dependency_id in dependencies {
       let dependency = module_graph.dependency_by_id(&dependency_id);
@@ -70,9 +74,11 @@ impl ProcessDependenciesTask {
       };
 
       if let Some(resource_identifier) = resource_identifier {
+        // Lazy re-exports get their own batch, so batches don't depend on build order
+        let lazyable_reexport = side_effect_free && dependency.lazy_role().is_some();
         let dependency = module_graph.dependency_ref_by_id(&dependency_id).clone();
         dependencies_by_resource
-          .entry(resource_identifier)
+          .entry((resource_identifier, lazyable_reexport))
           .or_insert(vec![])
           .push(dependency);
       }

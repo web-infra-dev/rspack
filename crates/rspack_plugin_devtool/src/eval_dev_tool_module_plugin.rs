@@ -152,15 +152,22 @@ async fn render_module_content(
   };
   let source = {
     let source = &origin_source.source().into_string_lossy();
-    let footer = self.source_url_comment.cow_replace(
-      "[url]",
-      encode_uri(&str)
-        .cow_replace("%2F", "/")
-        .cow_replace("%20", "_")
-        .cow_replace("%5E", "^")
-        .cow_replace("%5C", "\\")
-        .trim_start_matches('/'),
-    );
+    let render_footer = |url: &str| {
+      self
+        .source_url_comment
+        .cow_replace("[url]", url.trim_start_matches('/'))
+    };
+    let footer = match encode_uri(&str) {
+      // Unescaped URLs cannot contain percent escapes.
+      Cow::Borrowed(url) => render_footer(url),
+      Cow::Owned(url) => render_footer(
+        &url
+          .cow_replace("%2F", "/")
+          .cow_replace("%20", "_")
+          .cow_replace("%5E", "^")
+          .cow_replace("%5C", "\\"),
+      ),
+    };
 
     let module_content = json_stringify_str(&concat_string!("{", source, "\n", footer, "\n}"));
     RawStringSource::from(crate::render_eval(
@@ -255,12 +262,7 @@ fn encode_uri(string: &str) -> Cow<'_, str> {
   let mut r = Cow::Borrowed(string);
   // Let alwaysUnescaped be the string-concatenation of the ASCII word characters and "-.!~*'()".
   for (byte_idx, c) in string.char_indices() {
-    let is_unescape = c
-      .try_into()
-      .ok()
-      .filter(|&ascii| is_unescape(ascii))
-      .is_some();
-    if is_unescape {
+    if c.is_ascii() && is_unescape(c as u8) {
       match r {
         Cow::Borrowed(_) => {}
         Cow::Owned(mut inner) => {

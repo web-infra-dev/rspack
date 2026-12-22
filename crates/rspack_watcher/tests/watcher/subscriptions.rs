@@ -45,14 +45,9 @@ fn should_report_a_recreated_file_as_changed_only() {
     ..Default::default()
   });
 
+  let rx = watch_existing_file(&mut helper, "a");
+  std::fs::remove_file(helper.join("a")).unwrap();
   helper.file("a");
-
-  let rx = watch!(helper, "a");
-
-  helper.tick(|| {
-    std::fs::remove_file(helper.join("a")).unwrap();
-    helper.file("a");
-  });
 
   let aggregate_events = c!();
   helper.collect_events(

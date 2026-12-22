@@ -5,7 +5,6 @@ use std::{
 
 use cow_utils::CowUtils;
 use regex::Regex;
-use rspack_cacheable::cacheable;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   AssetInfo, Chunk, ChunkGraph, ChunkGroupUkey, ChunkKind, ChunkUkey, Compilation,
@@ -122,7 +121,6 @@ pub struct CssExtractOptions {
 //   }
 // }
 
-#[cacheable]
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum InsertType {
   Fn(String),

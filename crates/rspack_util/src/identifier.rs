@@ -384,6 +384,27 @@ pub fn make_paths_absolute(context: &str, identifier: &str) -> String {
   result
 }
 
+fn push_relative_segments(
+  context: &str,
+  identifier: &str,
+  separators: impl Iterator<Item = usize>,
+  out: &mut String,
+) {
+  let mut start = 0;
+  for end in separators {
+    push_absolute_to_request(context, &identifier[start..end], out);
+    out.push(identifier.as_bytes()[end] as char);
+    start = end + 1;
+  }
+  push_absolute_to_request(context, &identifier[start..], out);
+}
+
+/// Appends the context-relative identifier without clearing `out`.
+pub fn push_make_paths_relative(context: &str, identifier: &str, out: &mut String) {
+  let separators = memchr2_iter(b'|', b'!', identifier.as_bytes());
+  push_relative_segments(context, identifier, separators, out);
+}
+
 pub fn make_paths_relative(context: &str, identifier: &str) -> String {
   let mut separators = memchr2_iter(b'|', b'!', identifier.as_bytes());
   let Some(first) = separators.next() else {
@@ -407,13 +428,12 @@ pub fn make_paths_relative(context: &str, identifier: &str) -> String {
     .saturating_add(identifier.len());
   let mut result = String::with_capacity(result_capacity);
 
-  let mut start = 0;
-  for end in std::iter::once(first).chain(remaining) {
-    push_absolute_to_request(context, &identifier[start..end], &mut result);
-    result.push(identifier.as_bytes()[end] as char);
-    start = end + 1;
-  }
-  push_absolute_to_request(context, &identifier[start..], &mut result);
+  push_relative_segments(
+    context,
+    identifier,
+    std::iter::once(first).chain(remaining),
+    &mut result,
+  );
   result
 }
 

@@ -1,15 +1,9 @@
-use napi::{
-  Either,
-  bindgen_prelude::{Object, Promise},
-};
+use napi::Either;
 use napi_derive::napi;
-use rspack_error::Error;
 use rspack_plugin_module_replacement::{
   NormalModuleReplacementPluginOptions, NormalModuleReplacer,
 };
-use rspack_plugin_runtime_chunk::RuntimeChunkName;
 use rspack_regex::RspackRegex;
-use rustc_hash::FxHashMap;
 
 use crate::{
   compiler_scoped_tsfn::CompilerScopedTsFnHandle as ThreadsafeFunction,
