@@ -78,6 +78,11 @@ struct ImportGraph<'a> {
   empty_star_exports: &'a HashSet<DependencyId>,
 }
 
+struct EntryCopy<'a> {
+  chunk: ChunkUkey,
+  group: Option<&'a ConcatConfiguration>,
+}
+
 impl ImportGraph<'_> {
   fn collect_importers(&self, nodes: &[Node]) -> Vec<Edges> {
     let compilation = self.compilation;
@@ -116,7 +121,7 @@ impl ImportGraph<'_> {
     &self,
     id: ModuleIdentifier,
     runtime: &RuntimeSpec,
-    local_chunk: Option<ChunkUkey>,
+    local_copy: Option<&EntryCopy<'_>>,
     incoming: impl Iterator<Item = &'a ModuleGraphConnection>,
     seen: &mut IdentifierSet,
   ) -> Edges {
@@ -182,8 +187,17 @@ impl ImportGraph<'_> {
         return Edges::new();
       };
       let other = cg.get_module_chunks(origin);
-      let colocated = match local_chunk {
-        Some(key) => other.len() == 1 && other.contains(&key),
+      let colocated = match local_copy {
+        Some(copy) => {
+          // A validated ESM back edge inside the group moves with its root.
+          if copy
+            .group
+            .is_some_and(|group| group.modules.contains(&origin))
+          {
+            continue;
+          }
+          other.len() == 1 && other.contains(&copy.chunk)
+        }
         None => {
           let chunks = cg.get_module_chunks(id);
           other.len() == chunks.len() && other.is_subset(chunks)
@@ -243,13 +257,10 @@ impl ImportGraph<'_> {
     let artifact = &compilation.build_chunk_graph_artifact;
     let cg = &artifact.chunk_graph;
     let mut seen = IdentifierSet::default();
+    let mut destinations = SmallVec::<[u32; 2]>::new();
     for (i, node) in nodes.iter().enumerate() {
       let id = node.id;
-      if !node.can_be_inner
-        || owners[i] as usize != i
-        || groups.contains_key(&(i as u32))
-        || cg.get_number_of_module_chunks(id) < 2
-      {
+      if !node.can_be_inner || owners[i] as usize != i || cg.get_number_of_module_chunks(id) < 2 {
         continue;
       }
       let chunks = cg.get_module_chunks(id);
@@ -281,18 +292,39 @@ impl ImportGraph<'_> {
           }
         }
       }
+      let source = groups.get(&(i as u32));
+      destinations.clear();
       for (key, edges) in local {
         let runtime = artifact.chunk_by_ukey.expect_get(&key).runtime();
-        let parents = self.importers(id, runtime, Some(key), edges.into_iter(), &mut seen);
+        let copy = EntryCopy {
+          chunk: key,
+          group: source,
+        };
+        let parents = self.importers(id, runtime, Some(&copy), edges.into_iter(), &mut seen);
         let Some(&first) = parents.first() else {
           continue;
         };
         let root = owners[first as usize];
         if nodes[root as usize].can_be_root && parents.iter().all(|&p| owners[p as usize] == root) {
-          groups
-            .entry(root)
-            .or_insert_with(|| new_group(compilation, nodes[root as usize].id))
-            .add(id);
+          destinations.push(root);
+        }
+      }
+
+      // All members of a planned group share the same chunk set. Applying it
+      // replaces its root in every chunk, so move the whole group or keep it
+      // intact. A standalone module can still be inlined in just one entry.
+      if destinations.is_empty() || (source.is_some() && destinations.len() != chunks.len()) {
+        continue;
+      }
+      let source = groups.remove(&(i as u32));
+      for &root in &destinations {
+        let target = groups
+          .entry(root)
+          .or_insert_with(|| new_group(compilation, nodes[root as usize].id));
+        if let Some(group) = &source {
+          target.modules.extend(group.modules.iter().copied());
+        } else {
+          target.add(id);
         }
       }
     }
