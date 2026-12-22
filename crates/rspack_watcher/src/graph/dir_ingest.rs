@@ -6,7 +6,7 @@ use slotmap::SlotMap;
 
 use super::{
   dir_node::{DirNode, FileLinkTarget},
-  dir_snapshot::FileTimeUpdate,
+  dir_snapshot::{FileTimeUpdate, SubdirTransition},
   types::{
     ChangeKind, DirEffect, DirEvent, EntryStatOutcome, IgnoredEntryState, LiveStatFlags,
     PresentEntry, ScannedItem, SubConsumer, SubId, Subscription, SymlinkTarget,
@@ -193,7 +193,7 @@ impl DirNode {
           });
         }
         if let Some((birthtime, dir_link_real_path)) = dir_info {
-          let changed = self.set_directory(
+          let transition = self.sync_subdirectory(
             entry_path,
             birthtime,
             mtime,
@@ -202,14 +202,8 @@ impl DirNode {
             events,
             effects,
           );
-          if !changed && self.nested_watching && !is_watched_entry {
-            events.push(DirEvent::DirChanged {
-              dir: self.id,
-              item: norm,
-              safe_time: current_time(),
-              initial: false,
-              kind: ChangeKind::Change,
-            });
+          if transition == SubdirTransition::Unchanged {
+            self.notify_existing_subdir_change(&norm, mtime, is_watched_entry, events);
           }
           if is_watched_entry && let Some(m) = mtime {
             self.record_reported_present(entry_path, m, true);
@@ -296,7 +290,7 @@ impl DirNode {
         {
           effects.push(DirEffect::CloseSub(sub));
         }
-        self.set_directory(
+        let transition = self.sync_subdirectory(
           &item.path,
           item.birthtime,
           item.mtime,
@@ -305,6 +299,16 @@ impl DirNode {
           events,
           effects,
         );
+        if replaced_on_disk
+          && !initial
+          && transition == SubdirTransition::Unchanged
+          && self.has_entry_sub(&norm)
+        {
+          self.notify_existing_subdir_change(&norm, item.mtime, true, events);
+          if let Some(m) = item.mtime {
+            self.record_reported_present(&norm, m, true);
+          }
+        }
       } else {
         let had_binding = self.symlink_file_targets.get(&item.path);
         let was_dangling = had_binding.is_some_and(|b| b.target_missing);

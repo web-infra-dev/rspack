@@ -529,7 +529,7 @@ impl WatcherEngine {
       let mut events = Vec::new();
       let mut effects = Vec::new();
       if let Some(parent_dw) = self.dirs.get_mut(parent_id) {
-        parent_dw.set_directory(
+        parent_dw.sync_subdirectory(
           &child_path,
           SystemTime::UNIX_EPOCH,
           None,

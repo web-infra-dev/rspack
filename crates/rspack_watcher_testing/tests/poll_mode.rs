@@ -384,3 +384,115 @@ async fn poll_follows_symlinked_directory_and_file() {
   watcher.close().await.expect("close poll watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
+
+#[tokio::test]
+async fn poll_aged_missing_directory_tracks_only_existence_transitions() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let dir = root.join("src");
+  fs::create_dir(&dir).expect("create src");
+
+  let (watcher, events, mut rx) = new_poll_watcher(false);
+  let dir_interned = InternedPath::from(&dir);
+  let start_time = SystemTime::now() + Duration::from_secs(5);
+  watcher
+    .watch(
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (vec![dir_interned.clone()].into_iter(), empty_paths()),
+      start_time,
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(250)).await;
+  assert!(
+    !events.has_changed(&dir) && !events.has_raw_changed(&dir),
+    "poll scans must not report an unchanged pre-existing directory registered as missing"
+  );
+
+  fs::write(dir.join("inner.js"), "v1").expect("write inner file");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  assert!(
+    !events.has_changed(&dir) && !events.has_raw_changed(&dir),
+    "writing inside a missing-registered directory must not trigger poll change events"
+  );
+
+  fs::remove_dir_all(&dir).expect("remove src");
+  wait_until(&mut rx, || {
+    events.has_deleted(&dir) && events.has_raw_removed(&dir)
+  })
+  .await;
+
+  events.clear();
+  fs::create_dir(&dir).expect("recreate src");
+  wait_until(&mut rx, || {
+    events.has_changed(&dir) && events.has_raw_changed(&dir)
+  })
+  .await;
+
+  watcher
+    .watch(
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), vec![dir_interned].into_iter()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
+
+#[tokio::test]
+async fn poll_fresh_missing_directory_notifies_once_without_repeating() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let dir = root.join("fresh_src");
+  fs::create_dir(&dir).expect("create fresh_src");
+
+  let (watcher, events, mut rx) = new_poll_watcher(false);
+  let dir_interned = InternedPath::from(&dir);
+  watcher
+    .watch(
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (vec![dir_interned.clone()].into_iter(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  wait_until(&mut rx, || events.has_changed(&dir)).await;
+  events.clear();
+
+  tokio::time::sleep(Duration::from_millis(250)).await;
+  assert!(
+    !events.has_changed(&dir) && !events.has_raw_changed(&dir),
+    "fresh missing directory must not keep firing on subsequent poll ticks"
+  );
+
+  watcher
+    .watch(
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), vec![dir_interned].into_iter()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}

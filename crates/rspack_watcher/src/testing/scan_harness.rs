@@ -518,15 +518,17 @@ impl ScanHarness {
       if !initial {
         parent_dw.scan.record_live_update(&norm);
       }
-      parent_dw.set_directory(
-        &norm,
-        birthtime,
-        mtime,
-        None,
-        initial,
-        &mut events,
-        &mut effects,
-      )
+      parent_dw
+        .sync_subdirectory(
+          &norm,
+          birthtime,
+          mtime,
+          None,
+          initial,
+          &mut events,
+          &mut effects,
+        )
+        .changed()
     } else {
       false
     };
