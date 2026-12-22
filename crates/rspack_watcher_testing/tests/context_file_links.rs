@@ -504,3 +504,83 @@ async fn retargeting_file_symlink_preserves_timestamp_and_reports_subsequent_del
   .await;
   watcher.close().await.expect("close watcher");
 }
+
+#[tokio::test]
+async fn context_file_symlink_does_not_leak_external_directory_time_info() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let external = root.join("external");
+  fs::create_dir(&ctx).expect("create ctx");
+  fs::create_dir(&external).expect("create external");
+  let target_a = external.join("a.js");
+  let unrelated_b = external.join("b.js");
+  fs::write(&target_a, "a1").expect("write a");
+  fs::write(&unrelated_b, "b1").expect("write b");
+  let link = ctx.join("link.js");
+  symlink(&target_a, &link).expect("create link -> external/a.js");
+
+  let watcher = new_follow_watcher();
+  let recorder = EventRecorder::default();
+  watch_dirs(&watcher, &recorder, &[ctx.as_path()], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let (files, dirs) = watcher.collect_time_info_entries();
+  assert!(
+    files.iter().any(|(path, _)| path == link.as_str()),
+    "context link timestamp must be present: {files:?}"
+  );
+  assert!(
+    !files
+      .iter()
+      .any(|(path, _)| Path::new(path).starts_with(external.as_path())),
+    "internal SymlinkFileTarget must not leak external files into time_info: {files:?}"
+  );
+  assert!(
+    !dirs
+      .iter()
+      .any(|(path, _)| Path::new(path).starts_with(external.as_path())),
+    "internal SymlinkFileTarget must not leak external dir into time_info: {dirs:?}"
+  );
+
+  // Editing an unrelated file in external/ stays silent; editing target_a notifies ctx.
+  recorder.clear();
+  fs::write(&unrelated_b, "b2").expect("edit unrelated b");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  assert!(
+    !recorder.has_changed(&ctx),
+    "editing unrelated external/b.js must stay silent: {:?}",
+    recorder.snapshot()
+  );
+
+  fs::write(&target_a, "a2").expect("edit target a");
+  wait_until(
+    || recorder.has_changed(&ctx),
+    "editing target external/a.js notifies ctx",
+  )
+  .await;
+
+  // Adding an independent explicit subscription in external/ exports external/ timestamps normally.
+  watcher
+    .watch(
+      (std::iter::once(intern(&unrelated_b)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  let (files, _) = watcher.collect_time_info_entries();
+  assert!(
+    files.iter().any(|(path, _)| path == unrelated_b.as_str()),
+    "explicit file subscription in external/ must export time_info: {files:?}"
+  );
+
+  watcher.close().await.expect("close watcher");
+}
