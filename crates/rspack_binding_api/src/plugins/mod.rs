@@ -9,4 +9,5 @@ pub use js_hooks_plugin::*;
 pub(super) use js_loader::{JsLoaderDescriptor, JsLoaderRspackPlugin, JsLoaderRunnerGetter};
 pub mod buildtime_plugins;
 pub use interceptor::*;
-pub use rsc::{JsCoordinator, JsRscClientPluginOptions, JsRscServerPluginOptions};
+#[cfg(not(feature = "browser"))]
+pub use rsc::{JsRscClientPluginOptions, JsRscServerPluginOptions};

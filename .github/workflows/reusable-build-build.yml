@@ -52,7 +52,7 @@ jobs:
       - name: Download and install zstd
         if: ${{ runner.os == 'Windows' }}
         run: |
-          curl -L https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-v1.5.7-win64.zip --output zstd.zip
+          curl -L --fail --retry 3 --retry-all-errors https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-v1.5.7-win64.zip --output zstd.zip
           # Use Windows' built-in bsdtar for ZIP support.
           C:/Windows/System32/tar.exe -xf zstd.zip
           mv zstd-v1.5.7-win64/zstd.exe C:/Windows/System32/

@@ -50,6 +50,54 @@ async fn scan_and_wait(
 }
 
 #[tokio::test]
+async fn directory_watched_as_an_entry_and_through_its_parent_reports_removal_once() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let src = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let config = src.join("config");
+  let marker = src.join("marker.js");
+  fs::create_dir(&config).expect("create config");
+
+  let mut analyzer = DirectoryAnalyzer::default();
+  analyzer
+    .register_and_scan_context(intern(&src), SystemTime::now())
+    .await
+    .expect("scan parent directory");
+  analyzer
+    .update(
+      (vec![intern(&config)], vec![]),
+      Default::default(),
+      Default::default(),
+    )
+    .await
+    .expect("watch config as an entry");
+
+  fs::remove_dir(&config).expect("remove config");
+  analyzer.on_native_event(
+    Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(config.as_std_path().to_path_buf()),
+  );
+  // The analyzer processes the marker after the parent's stat of config completes.
+  fs::write(&marker, "").expect("create marker");
+  analyzer.on_native_event(
+    Event::new(EventKind::Create(CreateKind::File)).add_path(marker.as_std_path().to_path_buf()),
+  );
+
+  let removal = tokio::time::timeout(Duration::from_secs(2), analyzer.next_event_batch())
+    .await
+    .expect("receive directory removal");
+  assert_eq!(removal.raw, vec![(intern(&config), FsEventKind::Remove)]);
+  assert_eq!(removal.context_removal, Some(intern(&config)));
+
+  let next = tokio::time::timeout(Duration::from_secs(2), analyzer.next_event_batch())
+    .await
+    .expect("receive marker");
+  assert_eq!(next.raw, vec![(intern(&marker), FsEventKind::Create)]);
+}
+
+#[tokio::test]
 async fn coalesced_directory_removal_reports_explicit_file_subscribers_and_marks_absent() {
   let temp = tempfile::tempdir().expect("create tempdir");
   let root = temp

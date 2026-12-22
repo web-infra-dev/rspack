@@ -12,47 +12,12 @@ on:
       ref: # Git reference to checkout
         required: false
         type: string
+      use-system-chrome:
+        description: Run Linux E2E tests with Chrome preinstalled on the runner
+        type: boolean
+        default: false
 
 jobs:
-  watcher-rename-windows:
-    name: Native watcher rename regression (Windows)
-    if: inputs.target == 'x86_64-pc-windows-msvc'
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    env:
-      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
-      PUPPETEER_SKIP_DOWNLOAD: true
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.ref }}
-          clean: ${{ runner.environment == 'github-hosted' }}
-
-      - name: Download bindings
-        uses: ./.github/actions/artifact/download
-        with:
-          name: bindings-${{ inputs.target }}
-          path: crates/node_binding/
-
-      - name: Setup Pnpm
-        timeout-minutes: 5
-        uses: ./.github/actions/pnpm/setup
-        with:
-          node-version: 22
-
-      - name: Pnpm Install
-        run: pnpm i
-
-      - name: Build JavaScript packages
-        run: pnpm run build:js
-
-      - name: Verify rename aggregation and replacement
-        run: pnpm --dir tests/rspack-test run test Compiler.test.mjs -t "native-watcher-rename"
-
   e2e:
     name: E2E Testing
     if: inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'wasm32-wasip1-threads'
@@ -91,15 +56,25 @@ jobs:
       - name: Pnpm Install
         run: pnpm i
 
+      - name: Run e2e with system Chrome
+        if: inputs.target == 'x86_64-unknown-linux-gnu' && inputs.use-system-chrome
+        env:
+          RSPACK_E2E_BROWSER_CHANNEL: chrome
+        run: |
+          google-chrome --version
+          pnpm run build:js
+          pnpm run test:e2e
+
       - name: Calculate Node.js and pnpm Bin Paths
+        if: inputs.target == 'wasm32-wasip1-threads' || !inputs.use-system-chrome
         id: calculate-bin-paths
         run: |
           echo "node=$(dirname "$(command -v node)")" >> "$GITHUB_OUTPUT"
           echo "pnpm=$(dirname "$(command -v pnpm)")" >> "$GITHUB_OUTPUT"
 
-      - name: Run e2e
+      - name: Run e2e in Docker
         uses: ./.github/actions/docker/run
-        if: inputs.target == 'x86_64-unknown-linux-gnu'
+        if: inputs.target == 'x86_64-unknown-linux-gnu' && !inputs.use-system-chrome
         with:
           # Jammy uses ubuntu 22.04
           # If this is to change, make sure to upgrade the ubuntu version in GitHub Actions
@@ -131,14 +106,10 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 60
     strategy:
-      fail-fast: false # wait for all test to finish for determining if it's node version based problem or general problem
       matrix:
+        # Split Node.js coverage between PRs and main to save CI resources.
         node: ${{ fromJSON(
-          inputs.target == 'wasm32-wasip1-threads'&& '[24]'
-          || inputs.target == 'riscv64gc-unknown-linux-gnu' && '[22]'
-          || inputs.target == 'powerpc64le-unknown-linux-gnu' && '[22]'
-          || inputs.target == 's390x-unknown-linux-gnu' && '[22]'
-          || contains(inputs.target, 'linux') && '[22, 24]'
+          github.event_name == 'push' && github.ref == 'refs/heads/main' && '[26]'
           || '[22]') }}
     name: Test Node ${{ matrix.node }}
     defaults:

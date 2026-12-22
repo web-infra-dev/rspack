@@ -1,4 +1,3 @@
-use rspack_cacheable::cacheable;
 use rspack_core::{
   Dependency, DependencyCodeGeneration, DependencyTemplate, DependencyTemplateType, DependencyType,
   InitFragmentStage, ModuleDependency, TemplateContext, TemplateReplaceSource,
@@ -12,7 +11,6 @@ use crate::init_fragment_ext::{
   clone_default_interop_fragment_at, clone_esm_import_fragment_at, is_import_actual_attr,
 };
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct RstestESMImportSideEffectDependencyTemplate;
 
@@ -41,7 +39,6 @@ impl DependencyTemplate for RstestESMImportSideEffectDependencyTemplate {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct RstestESMImportSpecifierDependencyTemplate;
 

@@ -124,10 +124,6 @@ pub struct RunPatternResult {
   pub filename: String,
   pub source: BoxSource,
   pub file_attributes: Option<Box<AssetFileAttributes>>,
-  pub info: Option<Info>,
-  pub force: bool,
-  pub priority: i32,
-  pub pattern_index: usize,
 }
 
 #[plugin]
@@ -214,7 +210,6 @@ impl CopyRspackPlugin {
     diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
     compilation: &Compilation,
     logger: &CompilationLogger,
-    pattern_index: usize,
   ) -> Result<Option<RunPatternResult>> {
     // Exclude directories
     if entry.is_dir() {
@@ -434,10 +429,6 @@ impl CopyRspackPlugin {
       filename,
       source,
       file_attributes,
-      info: pattern.info.clone(),
-      force: pattern.force,
-      priority: pattern.priority,
-      pattern_index,
     }))
   }
 
@@ -652,7 +643,6 @@ impl CopyRspackPlugin {
                   diagnostics,
                   compilation,
                   logger,
-                  index,
                 )
                 .await
               },
@@ -718,17 +708,18 @@ impl CopyRspackPlugin {
     compilation: &mut Compilation,
     results_by_pattern: Vec<Option<Vec<RunPatternResult>>>,
   ) {
-    for (_, result) in
+    for (index, result) in
       order_pattern_results(results_by_pattern, |index| self.patterns[index].priority)
     {
+      let pattern = &self.patterns[index];
       if let Some(exist_asset) = compilation.assets_mut().get_mut(&result.filename) {
-        if !result.force {
+        if !pattern.force {
           continue;
         }
         exist_asset.set_source(Some(Arc::new(result.source)));
         exist_asset.info.file_attributes = result.file_attributes;
-        if let Some(info) = result.info {
-          set_info(&mut exist_asset.info, info);
+        if let Some(info) = &pattern.info {
+          set_info(&mut exist_asset.info, info.clone());
         }
         exist_asset.info.source_filename = Some(result.source_filename.to_string());
         exist_asset.info.copied = Some(true);
@@ -740,8 +731,8 @@ impl CopyRspackPlugin {
           ..Default::default()
         };
 
-        if let Some(info) = result.info {
-          set_info(&mut asset_info, info);
+        if let Some(info) = &pattern.info {
+          set_info(&mut asset_info, info.clone());
         }
 
         compilation.emit_asset(

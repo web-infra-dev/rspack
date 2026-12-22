@@ -744,11 +744,10 @@ fn set_export_target(
     changed |= if hidden {
       export_info.unset_target(&dep_id)
     } else {
-      let fallback = rspack_core::Nullable::Value(vec![name.clone()]);
-      let export_name = if let Some(from) = from_export {
-        Some(from)
-      } else {
-        Some(&fallback)
+      let export_name = match from_export {
+        Some(Nullable::Null) => None,
+        Some(Nullable::Value(path)) => Some(path.as_slice()),
+        None => Some(std::slice::from_ref(name)),
       };
       export_info.set_target(
         Some(dep_id),
@@ -767,13 +766,7 @@ fn find_target_exports_info(
   export_info: &ExportInfoData,
 ) -> (Option<ExportsInfo>, Option<ModuleIdentifier>) {
   // Recalculate target exportsInfo
-  let target = get_target(
-    export_info,
-    mg,
-    exports_info_artifact,
-    &|_| true,
-    &mut Default::default(),
-  );
+  let target = get_target(export_info, mg, exports_info_artifact, &|_| true);
 
   let mut target_exports_info = None;
   let mut target_module = None;

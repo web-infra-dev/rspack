@@ -341,12 +341,6 @@ impl PatRef {
   }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScopeTerminated {
-  Return,
-  Throw,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub enum TopLevelScope {
   Top,
@@ -514,10 +508,11 @@ pub struct JavascriptParser<'parser> {
   pub(crate) top_level_scope: TopLevelScope,
   pub(crate) current_tag_info: Option<TagInfoId>,
   pub in_try: bool,
-  pub(crate) terminated: Option<ScopeTerminated>,
+  pub(crate) terminated: bool,
   pub(crate) in_short_hand: bool,
   pub(crate) in_assignment_pattern: bool,
   pub(crate) in_tagged_template_tag: bool,
+  pub(crate) member_write_target: Option<Span>,
   /// The key and whether the object is the call receiver while walking `obj[key]`.
   pub(crate) computed_member: Option<(IdentifierReference, bool)>,
   pub(crate) namespace_keys: Option<FxHashMap<SymbolId, &'parser str>>,
@@ -537,8 +532,6 @@ pub struct JavascriptParser<'parser> {
   /// Resource identifier built for the import declaration currently being
   /// visited, shared by its side effect dependency and all specifier dependencies.
   pub(crate) last_import_resource_identifier: Option<(NodeId, ResourceIdentifier)>,
-  /// Request from the import hook, consumed by the specifier walk for the same declaration.
-  pub(crate) last_import_source: Option<Atom>,
   pub(crate) inner_graph: InnerGraphState,
   pub(crate) side_effects_item: Option<SideEffectsBailoutItemWithSpan>,
   pub(crate) is_renaming: Option<Atom>,
@@ -696,7 +689,6 @@ impl<'parser> JavascriptParser<'parser> {
     Self {
       last_esm_import_order: 0,
       last_import_resource_identifier: None,
-      last_import_source: None,
       ast,
       synthetic_asts: Vec::new(),
       active_synthetic_ast: None,
@@ -708,12 +700,13 @@ impl<'parser> JavascriptParser<'parser> {
       presentational_dependencies,
       blocks,
       in_try: false,
-      terminated: None,
+      terminated: false,
       in_short_hand: false,
       in_assignment_pattern: false,
       top_level_scope: TopLevelScope::Top,
       is_esm: matches!(module_type, ModuleType::JsEsm),
       in_tagged_template_tag: false,
+      member_write_target: None,
       computed_member: None,
       namespace_keys: None,
       definitions_db,

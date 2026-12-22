@@ -8,10 +8,9 @@ use rspack_cacheable::{
 use rspack_collections::IdentifierIndexMap;
 use rspack_intern::{Atom, AtomMap};
 use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify_str_array};
-use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  ModuleIdentifier,
+  ConcatenatedExport, ModuleIdentifier,
   concatenated_module::{ConcatenatedImportMap, ConcatenatedModuleInfo, ModuleInfo},
 };
 
@@ -53,10 +52,10 @@ pub struct ModuleReferenceOptions {
 pub struct CodeGenerationDataConcatenationScopeOutput {
   #[cacheable(with=AsOption<AsPreset>)]
   namespace_export_symbol: Option<Atom>,
-  #[cacheable(with=AsOption<AsMap<AsPreset, AsPreset>>)]
-  export_map: Option<AtomMap<Atom>>,
   #[cacheable(with=AsOption<AsMap<AsPreset, AsCacheable>>)]
-  raw_export_map: Option<HashMap<Atom, String>>,
+  export_map: Option<AtomMap<ConcatenatedExport>>,
+  #[cacheable(with=AsOption<AsMap<AsPreset, AsCacheable>>)]
+  raw_export_map: Option<AtomMap<ConcatenatedExport>>,
   #[cacheable(with=AsOption<AsMap<AsCacheable, AsCacheable>>)]
   import_map: ConcatenatedImportMap,
   #[cacheable(with=AsMap<AsCacheable, AsMap<AsCacheable, AsCacheable>>)]
@@ -136,13 +135,19 @@ impl ConcatenationScope {
   /**
   export { symbol as export_name }
   */
-  pub fn register_export(&mut self, export_name: Atom, symbol: Atom) {
-    let export_map = self.current_module.export_map.get_or_insert_default();
+  pub fn register_export(&mut self, export_name: Atom, symbol: ConcatenatedExport) {
+    let export_map = self
+      .current_module
+      .export_map
+      .get_or_insert_with(|| AtomMap::with_capacity(1));
     export_map.insert(export_name, symbol);
   }
 
-  pub fn register_raw_export(&mut self, export_name: Atom, symbol: String) {
-    let raw_export_map = self.current_module.raw_export_map.get_or_insert_default();
+  pub fn register_raw_export(&mut self, export_name: Atom, symbol: ConcatenatedExport) {
+    let raw_export_map = self
+      .current_module
+      .raw_export_map
+      .get_or_insert_with(|| AtomMap::with_capacity(1));
     raw_export_map.insert(export_name, symbol);
   }
 
@@ -208,19 +213,20 @@ impl ConcatenationScope {
       .get(module)
       .expect("should have module info");
 
-    let export_data = if !ids.is_empty() {
-      hex::encode(json_stringify_str_array(ids))
-    } else {
-      "ns".to_string()
-    };
+    let export_data = (!ids.is_empty()).then(|| json_stringify_str_array(ids));
+    let export_len = export_data.as_ref().map_or(2, |json| json.len() * 2);
 
     let mut index_buffer = itoa::Buffer::new();
     let index_str = index_buffer.format(info.index());
-    let mut module_ref = String::with_capacity(index_str.len() + export_data.len() + 64);
+    let mut module_ref = String::with_capacity(index_str.len() + export_len + 64);
     module_ref.push_str("__rspack_module_ref");
     module_ref.push_str(index_str);
     module_ref.push('_');
-    module_ref.push_str(&export_data);
+    if let Some(json) = export_data {
+      data_encoding::HEXLOWER.encode_append(json.as_bytes(), &mut module_ref);
+    } else {
+      module_ref.push_str("ns");
+    }
     if call {
       module_ref.push_str("_call");
     }

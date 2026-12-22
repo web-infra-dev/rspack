@@ -45,15 +45,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Restore Dylint tool cache
-        id: dylint-tool-cache
-        uses: ./.github/actions/cache/restore
-        with:
-          path: |
-            ~/.cargo/bin/cargo-dylint
-            ~/.cargo/bin/dylint-link
-          key: dylint-tool-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}
-
       - name: Restore Dylint cache
         id: dylint-cache
         uses: ./.github/actions/cache/restore
@@ -64,10 +55,10 @@ jobs:
             ~/.cargo/git/db/
             ~/.cargo/git/checkouts/
             ~/.dylint_drivers/
-            target/dylint/
-          key: dylint-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}-${{ hashFiles('rust-toolchain.toml', 'linting/**/Cargo.toml', 'linting/**/Cargo.lock', 'linting/**/.cargo/*.toml', 'linting/**/src/**/*.rs') }}
+            target/dylint/libraries/
+          key: dylint-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}-${{ hashFiles('rust-toolchain.toml', 'linting/**/Cargo.toml', 'linting/**/Cargo.lock', 'linting/**/.cargo/*.toml', 'linting/**/src/**/*.rs') }}
           restore-keys: |
-            dylint-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}-
+            dylint-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}-
 
       - name: Install Rust Toolchain
         uses: ./.github/actions/rustup
@@ -81,24 +72,25 @@ jobs:
       - name: Install Dylint components
         run: rustup component add --toolchain "$DYLINT_TOOLCHAIN" rustc-dev llvm-tools-preview rust-src
 
+      - name: Restore Dylint tool cache
+        id: dylint-tool-cache
+        uses: ./.github/actions/cache/restore
+        with:
+          path: |
+            ~/.cargo/bin/cargo-dylint
+            ~/.cargo/bin/dylint-link
+          key: dylint-tool-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}
+
       - uses: cargo-bins/cargo-binstall@4b6fa09d0d1ef9740a0c332e31b9ae336f97efa0 # v1.28.0
+        if: ${{ steps.dylint-tool-cache.outputs.cache-hit != 'true' }}
 
       - name: Install cargo-dylint
+        if: ${{ steps.dylint-tool-cache.outputs.cache-hit != 'true' }}
         run: |
           # Build from source: the Linux prebuilt binaries require GLIBC 2.38+,
           # which is newer than the glibc available on older CI runners.
-          # The binaries are restored from the tool cache above, so this only
-          # compiles on a cache miss.
-          install_dylint_tool() {
-            local tool="$1"
-            if command -v "$tool" >/dev/null 2>&1 && "$tool" --version 2>/dev/null | grep -Eq " ${DYLINT_VERSION}$"; then
-              echo "$tool $DYLINT_VERSION is already installed"
-            else
-              cargo binstall --no-confirm --force --strategies compile "$tool@$DYLINT_VERSION"
-            fi
-          }
-          install_dylint_tool cargo-dylint
-          install_dylint_tool dylint-link
+          cargo binstall --no-confirm --force --strategies compile "cargo-dylint@$DYLINT_VERSION"
+          cargo binstall --no-confirm --force --strategies compile "dylint-link@$DYLINT_VERSION"
 
       - name: Save Dylint tool cache
         if: ${{ success() && steps.dylint-tool-cache.outputs.cache-hit != 'true' }}
@@ -110,6 +102,8 @@ jobs:
           key: dylint-tool-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}
 
       - name: Run dylint
+        env:
+          CARGO_BUILD_INCREMENTAL: 'false'
         run: cargo dylint --all
 
       - name: Save Dylint cache
@@ -122,5 +116,6 @@ jobs:
             ~/.cargo/git/db/
             ~/.cargo/git/checkouts/
             ~/.dylint_drivers/
-            target/dylint/
-          key: dylint-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}-${{ hashFiles('rust-toolchain.toml', 'linting/**/Cargo.toml', 'linting/**/Cargo.lock', 'linting/**/.cargo/*.toml', 'linting/**/src/**/*.rs') }}
+            target/dylint/libraries/
+          # Cargo can update the lint crate's lockfile during the build.
+          key: ${{ steps.dylint-cache.outputs.cache-primary-key }}

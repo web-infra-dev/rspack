@@ -63,7 +63,6 @@ catalog:
   '@types/react-dom': '^19.3.0'
   '@types/semver': '^7.8.0'
   '@types/yamljs': '^0.2.34'
-  '@typescript/native': 'npm:typescript@^7.1.2'
   '@webdiscus/pug-loader': '^2.11.1'
   'babel-loader': '^10.1.1'
   'babel-plugin-import': '^1.13.8'
@@ -126,7 +125,7 @@ catalog:
   'postcss-loader': '^8.2.2'
   'postcss-pxtorem': '^6.1.0'
   'preact': '^10.29.8'
-  'prebundle': '^1.6.7'
+  'prebundle': '^1.7.0'
   'prettier': '3.10.3'
   'prettier-plugin-toml': '2.0.6'
   'pretty-format': '30.5.1'
@@ -153,7 +152,7 @@ catalog:
   'tinypool': '^2.2.0'
   'toml': '^5.0.1'
   'ts-checker-rspack-plugin': '^1.9.1'
-  'typescript': '^6.0.3'
+  'typescript': '^7.1.2'
   'url-loader': '^4.1.1'
   'vue': '^3.5.47'
   'wast-loader': '^1.14.1'
@@ -168,8 +167,6 @@ catalog:
 catalogs:
   tailwindcss3:
     'tailwindcss': '^3.4.19'
-  typescript7:
-    'typescript': '^7.0.2'
 
 allowBuilds:
   '@parcel/watcher': false
@@ -215,6 +212,7 @@ minimumReleaseAgeExclude:
   - '@rslint/*'
   - 'rsbuild-plugin-*'
   - 'rstack'
+  - 'prebundle'
   - '@swc/*'
   - '@swc-next/*'
   - 'heading-case'

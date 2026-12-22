@@ -47,8 +47,7 @@ impl ModuleFactory for LazyCompilationDependencyFactory {
       plugin_driver
         .normal_module_factory_hooks
         .after_factorize
-        .call(data, &mut module)
-        .await?;
+        .call(data, &mut module)?;
       return Ok(ModuleFactoryResult::new_with_module(module));
     }
     let dep: &LazyCompilationDependency = data.dependencies[0]

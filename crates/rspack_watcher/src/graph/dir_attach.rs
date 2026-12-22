@@ -200,12 +200,10 @@ impl DirNode {
         }
       }
       let mut max_subdir_safe = 0u64;
-      if start_time > 1 {
-        for (dir, &safe) in &self.directory_safe_times {
-          if safe >= start_time && emitted.insert(dir.clone()) {
-            max_subdir_safe = max_subdir_safe.max(safe);
-            events.push((dir.clone(), ChangeKind::Change, safe));
-          }
+      for (dir, &safe) in &self.directory_safe_times {
+        if safe >= start_time && emitted.insert(dir.clone()) {
+          max_subdir_safe = max_subdir_safe.max(safe);
+          events.push((dir.clone(), ChangeKind::Change, safe));
         }
       }
       if max_subdir_safe > 0 {

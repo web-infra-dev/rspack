@@ -1,6 +1,14 @@
 mod turbo;
 
-pub type DatabaseWrite = (DatabaseFamily, super::CacheKey, Vec<u8>);
+pub use turbo::{CacheKeys, TurboDatabase as Database};
+pub use turbo_persistence::hash_key;
+
+use super::CacheKey;
+
+pub enum DatabaseWrite {
+  Put(DatabaseFamily, CacheKey, Vec<u8>),
+  Delete(DatabaseFamily, CacheKey),
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum CompactionMode {
@@ -11,24 +19,24 @@ pub enum CompactionMode {
 #[derive(Debug, Clone, Copy)]
 pub enum DatabaseFamily {
   Cache,
-  Validator,
+  Metadata,
 }
 
 impl DatabaseFamily {
   pub const COUNT: usize = 2;
-  pub const ALL: [Self; Self::COUNT] = [Self::Cache, Self::Validator];
+  pub const ALL: [Self; Self::COUNT] = [Self::Cache, Self::Metadata];
 
   pub const fn index(self) -> usize {
     match self {
       Self::Cache => 0,
-      Self::Validator => 1,
+      Self::Metadata => 1,
     }
   }
 
   pub const fn name(self) -> &'static str {
     match self {
       Self::Cache => "cache",
-      Self::Validator => "validator",
+      Self::Metadata => "metadata",
     }
   }
 
@@ -36,10 +44,9 @@ impl DatabaseFamily {
     match self {
       // Match turbo-persistence's MAX_COLLECTOR_SHARD_BITS.
       Self::Cache => 2,
-      Self::Validator => 0,
+      Self::Metadata => 0,
     }
   }
 }
 
 pub type DatabaseValue = turbo_persistence::ArcBytes;
-pub use turbo::TurboDatabase as Database;

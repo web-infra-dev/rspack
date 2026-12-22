@@ -1,11 +1,7 @@
 use std::fmt;
 
-use async_trait::async_trait;
 use napi::{Env, Result};
-use rspack_core::{
-  ApplyContext, Compilation, CompilationId, CompilationParams, CompilerCompilation,
-  CompilerOptions, Plugin,
-};
+use rspack_core::{Compilation, CompilationId, CompilationParams, CompilerCompilation, Plugin};
 use rspack_hook::{Hook as _, plugin, plugin_hook};
 use rspack_plugin_html::HtmlRspackPlugin;
 use rspack_plugin_javascript::JsPlugin;

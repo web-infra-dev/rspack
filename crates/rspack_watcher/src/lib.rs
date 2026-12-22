@@ -1,22 +1,13 @@
-mod actor;
-mod analyzer;
-mod context_links;
-mod directory_watcher;
 mod event_source;
-mod events;
 mod executor;
-#[cfg(feature = "graph_engine")]
 #[allow(dead_code)]
 mod graph;
 mod ignored;
+#[allow(dead_code)]
 mod link_resolver;
 mod paths;
 mod scan;
-mod subscriptions;
 mod time;
-#[cfg(feature = "testing")]
-mod trigger;
-mod watcher_manager;
 
 #[cfg(feature = "testing")]
 #[doc(hidden)]
@@ -26,27 +17,20 @@ use std::{
   future::Future,
   pin::Pin,
   sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
   },
   time::SystemTime,
 };
 
 use executor::{Aggregated, Executor};
+use graph::messages::EngineMsg;
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
 use rspack_error::Result;
 use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet as HashSet;
-use subscriptions::SubscriptionState;
 use tokio::sync::{mpsc, oneshot};
-use watcher_manager::WatcherManager;
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct WatchPattern {
-  path: InternedPath,
-  mode: notify::RecursiveMode,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FsEventKind {
@@ -60,14 +44,6 @@ pub(crate) struct FsEvent {
   pub path: InternedPath,
   pub kind: FsEventKind,
 }
-
-impl FsEvent {
-  pub(crate) fn new(path: InternedPath, kind: FsEventKind) -> Self {
-    Self { path, kind }
-  }
-}
-
-pub(crate) type EventBatch = Vec<FsEvent>;
 
 /// One value of watchpack's `TimeInfoEntries` map (`types/index.d.ts`):
 /// `Entry | OnlySafeTimeEntry | ExistenceOnlyTimeEntry | null`.
@@ -90,11 +66,49 @@ pub enum TimeInfoEntry {
 /// watchpack's `TimeInfoEntries`, as `(path, entry)` rows.
 pub type TimeInfoEntries = Vec<(String, TimeInfoEntry)>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RawEventKind {
+  Change,
+  Remove,
+  Create,
+  ContextRemove,
+}
+
+impl From<FsEventKind> for RawEventKind {
+  fn from(kind: FsEventKind) -> Self {
+    match kind {
+      FsEventKind::Change => Self::Change,
+      FsEventKind::Remove => Self::Remove,
+      FsEventKind::Create => Self::Create,
+    }
+  }
+}
+
+impl RawEventKind {
+  #[cfg(feature = "testing")]
+  pub(crate) fn as_fs_event_kind(self) -> Option<FsEventKind> {
+    match self {
+      Self::Change => Some(FsEventKind::Change),
+      Self::Remove => Some(FsEventKind::Remove),
+      Self::Create => Some(FsEventKind::Create),
+      Self::ContextRemove => None,
+    }
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawEvent {
+  pub path: InternedPath,
+  pub kind: RawEventKind,
+}
+
+pub(crate) type EventBatch = Vec<FsEvent>;
+pub(crate) type RawEventList = Vec<RawEvent>;
+
 pub(crate) struct ResolvedEvents {
   pub dependencies: EventBatch,
-  pub raw: EventBatch,
+  pub raw: RawEventList,
   pub recovered: EventBatch,
-  pub context_removal: Option<InternedPath>,
 }
 
 /// `EventAggregateHandler` is a trait for handling aggregated file system events.
@@ -148,16 +162,13 @@ pub struct FsWatcherOptions {
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
 
-pub(crate) const USE_DIRECTORY_WATCHES: bool =
-  cfg!(not(any(target_os = "macos", target_os = "windows")));
-
-#[inline(never)]
 pub(crate) fn spawn_boxed(
   fut: Pin<Box<dyn Future<Output = ()> + Send>>,
 ) -> tokio::task::JoinHandle<()> {
   tokio::spawn(fut)
 }
 
+#[cfg(feature = "testing")]
 #[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
   name: &str,
@@ -184,9 +195,10 @@ pub(crate) fn spawn_current_thread_runtime(
 
 pub struct FsWatcher {
   paused: Arc<AtomicBool>,
-  actor_tx: mpsc::UnboundedSender<actor::ActorMsg>,
-  actor_thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
-  /// Shared with the executor so `getInfo()` / `peek_aggregated()` / `take_aggregated()` run synchronously.
+  engine_tx: mpsc::UnboundedSender<EngineMsg>,
+  closed: tokio::sync::watch::Receiver<bool>,
+  actor_thread: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
+  /// Shared with the executor so `getInfo()` / `peek_aggregated()` can drain synchronously.
   aggregated: Aggregated,
   #[cfg(feature = "testing")]
   executor_trace: testing::ExecutorTrace,
@@ -196,33 +208,31 @@ impl FsWatcher {
   /// Creates a new [`FsWatcher`] instance with the specified options and ignored paths.
   pub fn new(options: FsWatcherOptions, ignored: FsWatcherIgnored) -> Self {
     let (resolved_tx, resolved_rx) = mpsc::unbounded_channel();
-    let (actor_tx, actor_rx) = mpsc::unbounded_channel();
-    let weak_actor_tx = actor::WeakActorTx::new(&actor_tx);
+    let (engine_tx, engine_rx) = mpsc::unbounded_channel();
+    let (closed_tx, closed_rx) = tokio::sync::watch::channel(false);
 
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
-    let mut manager = WatcherManager::new(matcher, options.follow_symlinks);
-    manager.file_link_owner = options.follow_symlinks.then_some(weak_actor_tx.clone());
-    let state = Arc::new(SubscriptionState::new(Arc::new(manager)));
-
     let paused = Arc::new(AtomicBool::new(false));
     let executor = Executor::new(resolved_rx, options.aggregate_timeout, Arc::clone(&paused));
     let aggregated = executor.aggregated();
     #[cfg(feature = "testing")]
     let executor_trace = executor.trace();
 
-    let handle = actor::spawn_actor_thread(
+    let handle = graph::actor::spawn_engine_thread(
       &options,
-      state,
+      matcher,
       executor,
-      weak_actor_tx,
-      actor_rx,
+      graph::messages::WeakEngineTx::new(&engine_tx),
+      engine_rx,
       resolved_tx,
+      closed_tx,
     );
 
     Self {
       paused,
-      actor_tx,
-      actor_thread: Arc::new(Mutex::new(Some(handle))),
+      engine_tx,
+      closed: closed_rx,
+      actor_thread: Arc::new(std::sync::Mutex::new(Some(handle))),
       aggregated,
       #[cfg(feature = "testing")]
       executor_trace,
@@ -248,25 +258,28 @@ impl FsWatcher {
 
   /// watchpack's `collectTimeInfoEntries`, as `(fileTimestamps, directoryTimestamps)`.
   pub fn collect_time_info_entries(&self) -> (TimeInfoEntries, TimeInfoEntries) {
-    let (reply_tx, reply_rx) = actor::sync_oneshot();
+    let (reply_tx, reply_rx) = graph::messages::sync_reply();
     if self
-      .actor_tx
-      .send(actor::ActorMsg::CollectTimeInfo { reply: reply_tx })
+      .engine_tx
+      .send(EngineMsg::CollectTimeInfo { reply: reply_tx })
       .is_err()
     {
       return (Vec::new(), Vec::new());
     }
-    reply_rx.recv().unwrap_or_default()
+    reply_rx.recv().map_or_else(
+      || (Vec::new(), Vec::new()),
+      graph::messages::TimeInfoDraft::finalize,
+    )
   }
 
   /// How many directories index recorded paths (with their entries), and how
   /// many index registered ones, so tests can check they are reclaimed.
   #[doc(hidden)]
   pub fn index_sizes(&self) -> (usize, usize) {
-    let (reply_tx, reply_rx) = actor::sync_oneshot();
+    let (reply_tx, reply_rx) = graph::messages::sync_reply();
     if self
-      .actor_tx
-      .send(actor::ActorMsg::IndexSizes { reply: reply_tx })
+      .engine_tx
+      .send(EngineMsg::IndexSizes { reply: reply_tx })
       .is_err()
     {
       return (0, 0);
@@ -275,13 +288,6 @@ impl FsWatcher {
   }
 
   /// Starts the file system watcher.
-  ///
-  /// # Arguments
-  /// * `files` - An tuple of iterators for files to watch (added, removed).
-  /// * `directories` - An tuple of iterators for directories to watch (added, removed).
-  /// * `missing` - An tuple of iterators for missing paths to watch (added, removed).
-  /// * `event_aggregate_handler` - A boxed trait object for handling aggregated events.
-  /// * `event_handler` - A boxed trait object for handling individual events.
   pub fn watch(
     &self,
     files: (
@@ -302,23 +308,21 @@ impl FsWatcher {
   ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
     let (done_tx, done_rx) = oneshot::channel();
 
-    let send_result = self
-      .actor_tx
-      .send(actor::ActorMsg::Watch(Box::new(actor::WatchRequest {
-        files: (files.0.collect(), files.1.collect()),
-        directories: (directories.0.collect(), directories.1.collect()),
-        missing: (missing.0.collect(), missing.1.collect()),
-        start_time,
-        event_aggregate_handler,
-        event_handler,
-        done: done_tx,
-      })));
+    let send_result = self.engine_tx.send(EngineMsg::Watch {
+      files: (files.0.collect(), files.1.collect()),
+      directories: (directories.0.collect(), directories.1.collect()),
+      missing: (missing.0.collect(), missing.1.collect()),
+      start_time,
+      aggregate_handler: event_aggregate_handler,
+      event_handler,
+      done: done_tx,
+    });
     if let Err(send_error) = send_result
-      && let actor::ActorMsg::Watch(req) = send_error.0
+      && let EngineMsg::Watch {
+        aggregate_handler, ..
+      } = send_error.0
     {
-      req
-        .event_aggregate_handler
-        .on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
+      aggregate_handler.on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
     }
 
     Box::pin(async move {
@@ -330,10 +334,11 @@ impl FsWatcher {
   pub fn close(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
     let (done_tx, done_rx) = oneshot::channel();
     let submitted = self
-      .actor_tx
-      .send(actor::ActorMsg::Close { done: done_tx })
+      .engine_tx
+      .send(EngineMsg::Close { done: done_tx })
       .is_ok();
     let actor_thread = Arc::clone(&self.actor_thread);
+    let mut closed = self.closed.clone();
 
     Box::pin(async move {
       let result = if !submitted {
@@ -346,6 +351,7 @@ impl FsWatcher {
           )),
         }
       };
+      let _ = closed.wait_for(|&done| done).await;
       let handle = actor_thread
         .lock()
         .expect("actor thread lock poisoned")
@@ -368,7 +374,7 @@ impl FsWatcher {
   }
 
   pub fn trigger_event(&self, path: &InternedPath, kind: FsEventKind) {
-    let _ = self.actor_tx.send(actor::ActorMsg::TriggerInjected {
+    let _ = self.engine_tx.send(EngineMsg::TriggerInjected {
       path: path.clone(),
       kind,
     });

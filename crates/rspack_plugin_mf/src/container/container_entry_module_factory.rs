@@ -24,7 +24,7 @@ impl ModuleFactory for ContainerEntryModuleFactory {
         ContainerEntryModule::new_share_container_entry(
           dep.name.clone(),
           dep.request.clone().expect("should have request"),
-          dep.version.clone().expect("should have version"),
+          dep.version.as_deref().expect("should have version"),
           dep.share_scope.clone(),
           dep
             .share_key

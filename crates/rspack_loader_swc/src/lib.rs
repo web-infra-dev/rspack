@@ -13,7 +13,6 @@ use isolated_dts::{handle_isolated_dts_diagnostics, set_build_info};
 use options::SwcCompilerOptionsWithAdditional;
 pub use options::SwcLoaderJsOptions;
 pub use plugin::SwcLoaderPlugin;
-use rspack_cacheable::{cacheable, cacheable_dyn, with::AsInterned};
 use rspack_core::{COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY, Mode, Module, RscMeta, RunnerContext};
 use rspack_error::{Diagnostic, Error, Result, SerdeResultToRspackResultExt};
 use rspack_hash::RspackHasher;
@@ -33,11 +32,9 @@ use crate::{
   rsc_transforms::{RscTransformOptions, rsc_transform, to_server_entry},
 };
 
-#[cacheable]
 #[derive(Debug)]
 pub struct SwcLoader {
   request: Identifier,
-  #[cacheable(with=AsInterned)]
   options_with_additional: Arc<SwcCompilerOptionsWithAdditional>,
 }
 
@@ -328,7 +325,6 @@ impl SwcLoader {
 
 pub const SWC_LOADER_REQUEST: &str = "builtin:swc-loader";
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for SwcLoader {
   fn request(&self) -> Cow<'_, str> {

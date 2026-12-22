@@ -39,16 +39,9 @@ impl JavascriptParser<'_> {
     let source = ast
       .get_wtf8(declaration.source(ast).value(ast))
       .to_string_lossy();
+    let source = Atom::from(source.as_ref());
     drive.import(self, declaration, &source);
-    let specifiers = declaration.specifiers(ast);
-    if specifiers.is_empty() {
-      return;
-    }
-    let source_atom = self
-      .last_import_source
-      .take()
-      .unwrap_or_else(|| Atom::from(source.as_ref()));
-    for specifier in ast.nodes(specifiers) {
+    for specifier in ast.nodes(declaration.specifiers(ast)) {
       match ast.import_declaration_specifier_data(specifier) {
         ImportDeclarationSpecifierData::ImportSpecifier(named) => {
           let local = named.local(ast);
@@ -66,7 +59,7 @@ impl JavascriptParser<'_> {
           drive.import_specifier(
             self,
             declaration,
-            &source_atom,
+            &source,
             Some(export_name),
             &identifier_name,
             local,
@@ -77,7 +70,7 @@ impl JavascriptParser<'_> {
           drive.import_specifier(
             self,
             declaration,
-            &source_atom,
+            &source,
             Some(&JS_DEFAULT_KEYWORD),
             &identifier_name,
             default.local(ast),
@@ -88,7 +81,7 @@ impl JavascriptParser<'_> {
           drive.import_specifier(
             self,
             declaration,
-            &source_atom,
+            &source,
             None,
             &identifier_name,
             namespace.local(ast),

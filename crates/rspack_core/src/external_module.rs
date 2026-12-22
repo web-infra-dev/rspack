@@ -1,10 +1,10 @@
 use std::{borrow::Cow, iter, sync::Arc};
 
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
+use rspack_intern::Atom;
 use rspack_util::json_stringify_str;
 use rustc_hash::FxHashMap as HashMap;
 use serde::Serialize;
@@ -29,7 +29,6 @@ static EXTERNAL_MODULE_JS_SOURCE_TYPES: &[SourceType] = &[SourceType::JavaScript
 static EXTERNAL_MODULE_CSS_SOURCE_TYPES: &[SourceType] = &[SourceType::CssImport];
 static EXTERNAL_MODULE_ASSET_URL_SOURCE_TYPES: &[SourceType] = &[SourceType::AssetUrl];
 
-#[cacheable]
 #[derive(Debug, Clone, Copy)]
 pub enum ExternalInterop {
   Default,
@@ -50,7 +49,6 @@ define_hook!(ExternalModuleChunkCondition: SeriesBail(
   compilation: &Compilation
 ) -> bool,tracing=false, intercept = true);
 
-#[cacheable]
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum ExternalRequest {
@@ -58,7 +56,6 @@ pub enum ExternalRequest {
   Map(HashMap<String, ExternalRequestValue>),
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct ExternalRequestValue {
   pub primary: String,
@@ -323,8 +320,8 @@ fn module_external_import_statement(
 
 #[derive(Debug, PartialEq, Eq)]
 struct ModuleExternalRemapping {
-  exposed_name: String,
-  raw_export_name: String,
+  exposed_name: Atom,
+  raw_export_name: Atom,
   nested: Option<Vec<ModuleExternalRemapping>>,
 }
 
@@ -360,8 +357,8 @@ fn collect_module_external_remapping(
       };
 
       Some(ModuleExternalRemapping {
-        exposed_name: used_name.to_string(),
-        raw_export_name: export_name.to_string(),
+        exposed_name: used_name,
+        raw_export_name: export_name.clone(),
         nested,
       })
     })
@@ -421,9 +418,7 @@ fn get_source_for_module_external(
   module_and_specifiers: &ExternalRequestValue,
   ident: &str,
   dependency_meta: &DependencyMeta,
-  exports_info_artifact: &crate::ExportsInfoArtifact,
-  exports_info: &crate::ExportsInfoData,
-  runtime: Option<&RuntimeSpec>,
+  remapping: Option<&[ModuleExternalRemapping]>,
   runtime_template: &mut ModuleCodeTemplate,
 ) -> (Option<String>, String, ChunkInitFragments) {
   let external_module_id = format!("__rspack_external_{ident}");
@@ -450,10 +445,9 @@ fn get_source_for_module_external(
     "{external_module_id}{}",
     property_access(module_and_specifiers.iter(), 1)
   );
-  let remapping = collect_module_external_remapping(exports_info_artifact, exports_info, runtime);
   let create_namespace_object_name = format!("__rspack_create_module_external_namespace_{ident}");
   let wrap_namespace_getter_name = format!("__rspack_wrap_module_external_namespace_{ident}");
-  let expression = if let Some(remapping) = remapping.as_ref() {
+  let expression = if let Some(remapping) = remapping {
     render_module_external_remapping(
       &base_access,
       remapping,
@@ -530,7 +524,6 @@ fn resolve_external_type<'a>(
   }
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ExternalModule {
   pub id: Identifier,
@@ -545,7 +538,6 @@ pub struct ExternalModule {
   interop: Option<ExternalInterop>,
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub enum ExternalTypeEnum {
   Import,
@@ -555,7 +547,6 @@ pub enum ExternalTypeEnum {
 
 pub type MetaExternalType = Option<ExternalTypeEnum>;
 
-#[cacheable]
 #[derive(Debug)]
 pub struct DependencyMeta {
   pub external_type: MetaExternalType,
@@ -895,10 +886,11 @@ impl ExternalModule {
           } else {
             to_identifier(&request.primary)
           };
+          let exports_info_artifact = &compilation.exports_info_artifact;
+          let exports_info = exports_info_artifact.get_exports_info_data(&self.identifier());
+          let collect_remapping =
+            || collect_module_external_remapping(exports_info_artifact, exports_info, runtime);
           if let Some(concatenation_scope) = concatenation_scope {
-            let exports_info = compilation
-              .exports_info_artifact
-              .get_exports_info_data(&self.identifier());
             let used_exports = exports_info.get_used_exports(runtime);
             let namespace_used_by_named_exports = matches!(
               &used_exports,
@@ -1001,21 +993,13 @@ impl ExternalModule {
               }
               UsedExports::UsedNames(atoms) => {
                 if !safe_to_optimize || namespace_used_by_named_exports || force_namespace {
-                  if collect_module_external_remapping(
-                    &compilation.exports_info_artifact,
-                    exports_info,
-                    runtime,
-                  )
-                  .is_some()
-                  {
+                  if let Some(remapping) = collect_remapping() {
                     let (init, expression, module_external_fragments) =
                       get_source_for_module_external(
                         request,
                         id.as_ref(),
                         &self.dependency_meta,
-                        &compilation.exports_info_artifact,
-                        exports_info,
-                        runtime,
+                        Some(&remapping),
                         runtime_template,
                       );
                     chunk_init_fragments.extend(module_external_fragments);
@@ -1070,23 +1054,21 @@ impl ExternalModule {
                       attributes.clone(),
                       Some(atom.clone()),
                     );
-                    concatenation_scope.register_raw_export(atom.clone(), atom.to_string());
+                    concatenation_scope.register_raw_export(
+                      atom.clone(),
+                      crate::ConcatenatedExport::Binding(atom.clone()),
+                    );
                   }
                   String::new()
                 }
               }
             }
           } else {
-            let exports_info = compilation
-              .exports_info_artifact
-              .get_exports_info_data(&self.identifier());
             let (init, expression, module_external_fragments) = get_source_for_module_external(
               request,
               id.as_ref(),
               &self.dependency_meta,
-              &compilation.exports_info_artifact,
-              exports_info,
-              runtime,
+              collect_remapping().as_deref(),
               runtime_template,
             );
             chunk_init_fragments.extend(module_external_fragments);
@@ -1177,7 +1159,6 @@ if(typeof {global} !== "undefined") return resolve();
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ExternalModule {
   impl_module_state!();

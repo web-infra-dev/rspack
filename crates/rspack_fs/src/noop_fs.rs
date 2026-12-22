@@ -11,10 +11,6 @@ impl WritableFileSystem for NoopFileSystem {
     true
   }
 
-  async fn create_dir(&self, _dir: &Utf8Path) -> Result<()> {
-    Ok(())
-  }
-
   async fn create_dir_all(&self, _dir: &Utf8Path) -> Result<()> {
     Ok(())
   }

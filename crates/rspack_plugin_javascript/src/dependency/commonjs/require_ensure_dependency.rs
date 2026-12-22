@@ -63,7 +63,6 @@ impl DependencyCodeGeneration for RequireEnsureDependency {
 
 impl AsContextDependency for RequireEnsureDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct RequireEnsureDependencyTemplate;
 

@@ -1,7 +1,6 @@
 use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext,
@@ -26,7 +25,6 @@ use crate::{
   utils::{json_stringify, module_identifier_namespace},
 };
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ConsumeSharedModule {
   build_result: ModuleBuildResultState,
@@ -66,6 +64,14 @@ impl ConsumeSharedModule {
 
   pub(crate) fn required_version(&self) -> Option<&ConsumeVersion> {
     self.options.required_version.as_ref()
+  }
+
+  pub(crate) fn has_fallback(&self) -> bool {
+    self.options.import.is_some()
+  }
+
+  pub(crate) fn is_singleton(&self) -> bool {
+    self.options.singleton
   }
 
   pub fn new(context: Context, options: crate::ConsumeOptions, runtime_mode: RuntimeMode) -> Self {
@@ -154,7 +160,6 @@ impl ConsumeSharedModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for ConsumeSharedModule {
   impl_module_state!();

@@ -1,6 +1,5 @@
 use std::{hash::Hash, sync::atomic::Ordering::Relaxed};
 
-use rspack_cacheable::cacheable;
 use rspack_intern::Atom;
 use rustc_hash::FxHashSet;
 use serde::Serialize;
@@ -8,7 +7,6 @@ use serde::Serialize;
 use super::{ExportInfoData, NEXT_EXPORTS_INFO_UKEY, NamedExports};
 use crate::{ExportsInfoArtifact, RuntimeSpec};
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub struct ExportsInfo(u32);
 
