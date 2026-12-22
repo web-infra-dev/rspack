@@ -135,16 +135,22 @@ pub trait NodePath {
 impl NodePath for Utf8Path {
   #[inline]
   fn node_join(&self, path: impl AsRef<Utf8Path>) -> Utf8PathBuf {
-    self.to_path_buf().node_join(path.as_ref())
+    let mut buf = self.to_path_buf();
+    buf.node_push(path);
+    buf
   }
 
   #[inline]
   fn node_join_posix(&self, path: impl AsRef<Utf8Path>) -> Utf8PathBuf {
-    self.to_path_buf().node_join_posix(path.as_ref())
+    let mut buf = self.to_path_buf();
+    buf.node_push_posix(path);
+    buf
   }
 
   fn node_join_win32(&self, path: impl AsRef<Utf8Path>) -> Utf8PathBuf {
-    self.to_path_buf().node_join_win32(path.as_ref())
+    let mut buf = self.to_path_buf();
+    buf.node_push_win32(path);
+    buf
   }
 
   #[inline]
@@ -243,7 +249,7 @@ impl NodePath for Utf8PathBuf {
         .first()
         .is_some_and(|c| !is_posix_path_separator(c));
 
-    let mut string = self.as_str().to_string();
+    let mut string = std::mem::take(self).into_string();
     if need_sep {
       string.push('/');
     }
