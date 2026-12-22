@@ -14,6 +14,11 @@ pub(crate) fn fs_accuracy() -> u64 {
   FS_ACCURACY.load(Ordering::Relaxed)
 }
 
+#[cfg(feature = "testing")]
+pub(crate) fn set_fs_accuracy_for_test(accuracy: u64) {
+  FS_ACCURACY.store(accuracy, Ordering::Relaxed);
+}
+
 /// Match Node's `Stats.mtime`: `new Date(Math.round(mtimeMs))`.
 pub(crate) fn mtime_to_millis(mtime: SystemTime) -> u64 {
   mtime.duration_since(UNIX_EPOCH).map_or(0, |duration| {
@@ -107,7 +112,10 @@ impl FileTime {
   /// watchpack's `fixupEntryAccuracy`: a record taken while the filesystem
   /// accuracy was coarser is read with the accuracy learned since.
   pub(crate) fn narrowed(self) -> Self {
-    let accuracy = fs_accuracy();
+    self.narrowed_with(fs_accuracy())
+  }
+
+  pub(crate) fn narrowed_with(self, accuracy: u64) -> Self {
     if self.accuracy <= accuracy {
       return self;
     }
@@ -140,7 +148,11 @@ impl FileTime {
   }
 
   pub(crate) fn to_time_info_entry(self) -> TimeInfoEntry {
-    let time = self.narrowed();
+    self.to_time_info_entry_with(fs_accuracy())
+  }
+
+  pub(crate) fn to_time_info_entry_with(self, accuracy: u64) -> TimeInfoEntry {
+    let time = self.narrowed_with(accuracy);
     TimeInfoEntry::Entry {
       safe_time: time.safe_time,
       timestamp: mtime_to_millis(time.mtime),

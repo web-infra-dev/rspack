@@ -14,6 +14,9 @@ inputs:
     required: false
 
 outputs:
+  cache-primary-key:
+    description: 'The key requested for restore, even when a fallback key matched'
+    value: ${{ inputs.key }}
   cache-hit:
     description: 'A boolean value to indicate an exact match was found for the primary key'
     value: ${{ steps.github-cache.outputs.cache-hit == 'true' || steps.local-cache.outputs.cache-hit == 'true' }}

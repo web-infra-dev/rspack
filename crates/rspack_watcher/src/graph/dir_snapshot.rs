@@ -356,23 +356,13 @@ impl DirNode {
         });
       }
     }
-    if !initial {
-      self.record_removal_timestamp(norm.clone());
-    }
-    self.clear_file(norm, FileRecord::clear_present);
-    events.push(DirEvent::EntryRemoved {
-      dir: self.id,
-      entry: norm.clone(),
-    });
-    if !initial && emit_dir_changed {
-      events.push(DirEvent::DirChanged {
-        dir: self.id,
-        item: norm.clone(),
-        safe_time: current_time(),
-        initial,
-        kind: ChangeKind::UnlinkDir,
-      });
-    }
+    self.record_entry_removal(
+      norm,
+      ChangeKind::UnlinkDir,
+      initial,
+      emit_dir_changed,
+      events,
+    );
     true
   }
 
@@ -390,12 +380,23 @@ impl DirNode {
       effects.push(DirEffect::CloseSub(sub));
     }
     let had_record = self.files.get(path).is_some_and(|rec| rec.time.is_some());
-    let has_subs = self.entry_subs.contains_key(path);
     if !had_record {
       self.clear_file(path, FileRecord::clear_present);
       return false;
     }
-    if has_subs {
+    self.record_entry_removal(path, ChangeKind::Unlink, initial, emit_dir_changed, events);
+    true
+  }
+
+  fn record_entry_removal(
+    &mut self,
+    path: &InternedPath,
+    kind: ChangeKind,
+    initial: bool,
+    emit_dir_changed: bool,
+    events: &mut Vec<DirEvent>,
+  ) {
+    if self.has_entry_sub(path) {
       self.mark_reported_absent(path);
     } else {
       self.clear_file(path, FileRecord::clear_present);
@@ -413,10 +414,9 @@ impl DirNode {
         item: path.clone(),
         safe_time: current_time(),
         initial,
-        kind: ChangeKind::Unlink,
+        kind,
       });
     }
-    true
   }
 
   pub(crate) fn on_directory_removed(
@@ -451,11 +451,13 @@ impl DirNode {
     if mode.is_initial() {
       self.scan.mark_initial_finished();
       events.push(DirEvent::DirInitialMissing { dir: self.id });
-      for entry in self.entry_subs.keys() {
-        events.push(DirEvent::EntryInitialMissing {
-          dir: self.id,
-          entry: entry.clone(),
-        });
+      if gone {
+        for entry in self.entry_subs.keys() {
+          events.push(DirEvent::EntryInitialMissing {
+            dir: self.id,
+            entry: entry.clone(),
+          });
+        }
       }
     } else if !self.removal_reported {
       self.removal_reported = true;

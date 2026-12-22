@@ -1,4 +1,4 @@
-import { setMaxWorkers } from './loader-runner/service';
+import { setMaxWorkers } from './worker/pool';
 
 export interface WorkerPoolOptions {
   /**

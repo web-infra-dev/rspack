@@ -15,7 +15,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use super::{
   JsStatsChunkId, JsStatsSizes, ModuleSnapshotRegistry, ModuleTable, PackedReasons, StatsModule,
   modules::{ModuleCollector, sort_modules},
-  to_js_optional_stats_chunk_ids, to_js_stats_chunk_id, to_js_stats_chunk_ids,
+  to_js_optional_stats_chunk_ids, to_js_stats_chunk_id,
 };
 
 pub(super) struct StatsChunk<'a> {

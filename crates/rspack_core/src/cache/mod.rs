@@ -1,3 +1,4 @@
+mod access_history;
 mod build_dependencies;
 mod cache_entry;
 mod cache_facade;
@@ -69,7 +70,6 @@ pub fn create_cache(
     return Cache::new(memory_cache, None, logger);
   }
 
-  let codec = Arc::new(CacheCodec::new(None));
   let file_system_info = FileSystemInfo::new(
     input_filesystem,
     logger.get_child("rspack.FileSystemInfo"),
@@ -85,14 +85,14 @@ pub fn create_cache(
   };
   let strategy = FileCacheStrategy::new(
     options.readonly,
-    rspack_workspace::rspack_pkg_version!().to_string(),
+    (!options.readonly).then_some(options.max_age),
     options.version.clone(),
     options
       .build_dependencies
       .iter()
       .map(|path| InternedPath::from(path.as_path()))
       .collect(),
-    codec,
+    CacheCodec::new(None),
     Some(file_system_info),
     logger.clone(),
   );

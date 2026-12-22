@@ -170,7 +170,7 @@ async fn compilation(
   Ok(())
 }
 #[plugin_hook(NormalModuleFactoryParser for URLPlugin)]
-async fn normal_module_factory_parser(
+fn normal_module_factory_parser(
   &self,
   _module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,
@@ -214,13 +214,17 @@ async fn render_module_content(
     .code_generation_results
     .get(&module.identifier(), Some(runtime));
   if codegen_result.data().contains::<URLStaticMode>() {
-    let output_path = get_chunk_output_path(compilation, *chunk_ukey).await?;
-    render_source.source = replace_static_url_placeholders(
-      compilation,
-      Some(runtime),
-      &output_path,
-      render_source.source.clone(),
-    )
+    // Keep the placeholder replacement future out of the per-module hook future.
+    render_source.source = Box::pin(async {
+      let output_path = get_chunk_output_path(compilation, *chunk_ukey).await?;
+      replace_static_url_placeholders(
+        compilation,
+        Some(runtime),
+        &output_path,
+        render_source.source.clone(),
+      )
+      .await
+    })
     .await?;
   }
   Ok(())

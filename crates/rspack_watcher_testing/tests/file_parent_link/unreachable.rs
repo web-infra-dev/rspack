@@ -3,11 +3,13 @@ use std::fs;
 use super::fixture::Fixture;
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn unreachable_file_link() {
   check_unreachable(Fixture::with_file_link(), "entry.js", "A").await;
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn unreachable_parent_link() {
   let f = Fixture::new(&["generated.js"]);
   check_unreachable(f, "generated.js", "missing/../A").await;

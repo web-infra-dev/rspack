@@ -106,22 +106,23 @@ impl InnerGraphParserPlugin {
     }
   }
 
-  pub fn infer_dependency_usage(
+  fn infer_dependency_usage(
     state: &mut InnerGraphState,
     deferred_pure_checks_by_symbol: &[Vec<UsedByExportsDeferredPureCheck>],
-  ) -> Vec<(InnerGraphUsageOperation, Arc<UsedByExports>)> {
+    mut apply: impl FnMut(InnerGraphUsageOperation, Arc<UsedByExports>),
+  ) {
     let mut non_terminal = state
       .symbols
       .iter()
       .enumerate()
       .filter_map(|(index, symbol)| symbol.graph.is_some().then_some(index))
-      .collect::<Vec<_>>();
+      .collect::<smallvec::SmallVec<[_; 8]>>();
     let mut processed = vec![HashSet::default(); state.symbols.len()];
     // Reuse a drained source set as the next propagation buffer.
     let mut new_set = HashSet::default();
 
     while !non_terminal.is_empty() {
-      non_terminal.retain(|&key| {
+      non_terminal.retain(|&mut key| {
         // Using enum to manipulate original is pretty hard, so I use an extra variable to
         // flagging the new set has changed to boolean `true`
         // you could refer https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/InnerGraph.js#L150
@@ -213,7 +214,6 @@ impl InnerGraphParserPlugin {
       });
     }
 
-    let mut finalized = vec![];
     for (index, symbol) in state.symbols.iter_mut().enumerate() {
       if symbol.usages.is_empty() {
         continue;
@@ -251,11 +251,9 @@ impl InnerGraphParserPlugin {
       // symbol and used to each clone the heap allocated export set.
       let used_by_exports = Arc::new(used_by_exports);
       for cb in symbol.usages.drain(..) {
-        finalized.push((cb, Arc::clone(&used_by_exports)));
+        apply(cb, Arc::clone(&used_by_exports));
       }
     }
-
-    finalized
   }
 
   pub fn finalize_dependency_usage(
@@ -323,13 +321,13 @@ impl InnerGraphParserPlugin {
     }
 
     let mut import_dependency_usage = HashMap::default();
-    for (operation, used_by_exports) in
-      Self::infer_dependency_usage(state, &deferred_pure_checks_by_symbol)
-    {
-      match operation {
+    Self::infer_dependency_usage(
+      state,
+      &deferred_pure_checks_by_symbol,
+      |operation, used_by_exports| match operation {
         InnerGraphUsageOperation::PureExpression(dep_idx) => {
           let Some(dep) = dependencies.get_mut(dep_idx) else {
-            continue;
+            return;
           };
           if let Some(dep) = dep.downcast_mut::<PureExpressionDependency>() {
             dep.set_used_by_exports(Some(used_by_exports));
@@ -337,7 +335,7 @@ impl InnerGraphParserPlugin {
         }
         InnerGraphUsageOperation::ESMImportSpecifier(dep_idx) => {
           let Some(dep) = dependencies.get_mut(dep_idx) else {
-            continue;
+            return;
           };
           if let Some(dep) = dep.downcast_mut::<ESMImportSpecifierDependency>() {
             dep.set_used_by_exports(Some(used_by_exports));
@@ -345,7 +343,7 @@ impl InnerGraphParserPlugin {
         }
         InnerGraphUsageOperation::URLDependency(dep_idx) => {
           let Some(dep) = dependencies.get_mut(dep_idx) else {
-            continue;
+            return;
           };
           if let Some(dep) = dep.downcast_mut::<URLDependency>() {
             dep.set_used_by_exports(Some(used_by_exports));
@@ -354,8 +352,8 @@ impl InnerGraphParserPlugin {
         InnerGraphUsageOperation::ImportDependency(dep_id) => {
           import_dependency_usage.insert(dep_id, used_by_exports);
         }
-      }
-    }
+      },
+    );
 
     if !import_dependency_usage.is_empty() {
       // Parser blocks are still flat here; nested blocks are assembled afterwards.

@@ -1,7 +1,7 @@
 use std::{
   borrow::Cow,
   fmt::{Debug, Write},
-  sync::{Arc, LazyLock, Mutex},
+  sync::{Arc, LazyLock, Mutex, OnceLock},
 };
 
 use cow_utils::CowUtils;
@@ -176,9 +176,19 @@ impl RuntimeTemplateRenderMode {
 #[derive(Debug)]
 struct RuntimeGlobalsRenderMap {
   runtime_values: FxHashMap<RuntimeGlobals, Arc<str>>,
+  template_defaults: OnceLock<FxHashMap<&'static str, Value>>,
 }
 
 impl RuntimeGlobalsRenderMap {
+  fn template_defaults(&self) -> &FxHashMap<&'static str, Value> {
+    self.template_defaults.get_or_init(|| {
+      RuntimeGlobals::all()
+        .iter_names()
+        .map(|(name, global)| (name, Value::String(self.get(&global).to_string())))
+        .collect()
+    })
+  }
+
   fn get(&self, runtime_globals: &RuntimeGlobals) -> &Arc<str> {
     self
       .runtime_values
@@ -505,7 +515,10 @@ fn runtime_globals_to_render_map(render_mode: RuntimeGlobalsRenderMode) -> Runti
 
   runtime_values.shrink_to_fit();
 
-  RuntimeGlobalsRenderMap { runtime_values }
+  RuntimeGlobalsRenderMap {
+    runtime_values,
+    template_defaults: OnceLock::new(),
+  }
 }
 
 fn to_cow<'a>(val: &'a Operand, runtime_globals: &RuntimeGlobalsRenderMap) -> Cow<'a, str> {
@@ -972,6 +985,44 @@ impl ModuleCodeTemplate {
     self.runtime_globals_render_mode
   }
 
+  // A literal __proto__ key sets the prototype even when quoted. An ES5
+  // accessor also creates an enumerable own property on the definition table.
+  pub fn push_export_property<'a>(
+    &self,
+    out: &mut String,
+    key: &str,
+    value: impl IntoIterator<Item = &'a str>,
+  ) -> Result<()> {
+    if key == "__proto__" {
+      if self
+        .compiler_options
+        .output
+        .environment
+        .supports_computed_property()
+      {
+        out.push_str(r#"["__proto__"]: "#);
+      } else {
+        out.push_str("get __proto__() { return ");
+        out.extend(value);
+        out.push_str("; }");
+        return Ok(());
+      }
+    } else {
+      out.push_str(&crate::property_name(key)?);
+      out.push_str(": ");
+    }
+    out.extend(value);
+    Ok(())
+  }
+
+  pub fn export_getter(&self, key: &str, value: &str) -> String {
+    let mut out = String::from("\n  ");
+    self
+      .push_export_property(&mut out, key, self.returning_function_parts(value, ""))
+      .expect("should render export property");
+    out
+  }
+
   pub fn returning_function(&self, return_value: &str, args: &str) -> String {
     self.returning_function_parts(return_value, args).concat()
   }
@@ -1110,7 +1161,7 @@ impl ModuleCodeTemplate {
         chunk_name: None,
         message: Some(message),
       });
-      return format!("Promise.resolve({})", comment.trim());
+      return concat_string!("Promise.resolve(", comment.trim(), ")");
     };
     let chunk_group = compilation
       .build_chunk_graph_artifact
@@ -1125,7 +1176,7 @@ impl ModuleCodeTemplate {
         chunk_name: None,
         message: Some(message),
       });
-      return format!("Promise.resolve({})", comment.trim());
+      return concat_string!("Promise.resolve(", comment.trim(), ")");
     };
     if chunk_group.chunks.is_empty() {
       let comment = self.comment(CommentOptions {
@@ -1133,7 +1184,7 @@ impl ModuleCodeTemplate {
         chunk_name: None,
         message: Some(message),
       });
-      return format!("Promise.resolve({})", comment.trim());
+      return concat_string!("Promise.resolve(", comment.trim(), ")");
     }
     let mg = compilation.get_module_graph();
     let block = mg.block_by_id_expect(block);
@@ -1152,54 +1203,35 @@ impl ModuleCodeTemplate {
         .collect::<Vec<_>>()
     };
 
+    if chunks.is_empty() {
+      return concat_string!("Promise.resolve(", comment.trim(), ")");
+    }
+    let fetch_priority = chunk_group
+      .kind
+      .get_normal_options()
+      .and_then(|x| x.fetch_priority);
+    if fetch_priority.is_some() {
+      self
+        .runtime_requirements
+        .insert(RuntimeGlobals::HAS_FETCH_PRIORITY);
+    }
+    let priority = fetch_priority.map_or_default(|x| concat_string!(", \"", x.as_str(), "\""));
+    let ensure_chunk = self.render_runtime_globals_str(&RuntimeGlobals::ENSURE_CHUNK);
     if chunks.len() == 1 {
       let chunk_id = simd_json::to_string(chunks[0].id().expect("should have chunk.id"))
         .expect("should able to json stringify");
-
-      let fetch_priority = chunk_group
-        .kind
-        .get_normal_options()
-        .and_then(|x| x.fetch_priority);
-
-      if fetch_priority.is_some() {
-        self
-          .runtime_requirements
-          .insert(RuntimeGlobals::HAS_FETCH_PRIORITY);
-      }
-
-      format!(
-        "{}({comment}{chunk_id}{})",
-        self.render_runtime_globals(&RuntimeGlobals::ENSURE_CHUNK),
-        fetch_priority.map_or_default(|x| format!(r#", "{x}""#))
-      )
-    } else if !chunks.is_empty() {
-      let fetch_priority = chunk_group
-        .kind
-        .get_normal_options()
-        .and_then(|x| x.fetch_priority);
-
-      if fetch_priority.is_some() {
-        self
-          .runtime_requirements
-          .insert(RuntimeGlobals::HAS_FETCH_PRIORITY);
-      }
-
-      format!(
-        "Promise.all({comment}[{}])",
-        chunks
-          .iter()
-          .map(|c| format!(
-            "{}({}{})",
-            self.render_runtime_globals(&RuntimeGlobals::ENSURE_CHUNK),
-            simd_json::to_string(c.id().expect("should have chunk.id"))
-              .expect("should able to json stringify"),
-            fetch_priority.map_or_default(|x| format!(r#", "{x}""#))
-          ))
-          .collect::<Vec<_>>()
-          .join(", ")
-      )
+      concat_string!(ensure_chunk, "(", comment, chunk_id, priority, ")")
     } else {
-      format!("Promise.resolve({})", comment.trim())
+      let calls = chunks
+        .iter()
+        .map(|c| {
+          let chunk_id = simd_json::to_string(c.id().expect("should have chunk.id"))
+            .expect("should able to json stringify");
+          concat_string!(ensure_chunk, "(", chunk_id, priority, ")")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+      concat_string!("Promise.all(", comment, "[", calls, "])")
     }
   }
 
@@ -1287,26 +1319,27 @@ impl ModuleCodeTemplate {
   }
 
   pub fn module_id_expr(&self, request: &str, module_id: &ModuleId) -> String {
-    let id_len = module_id.as_str().len() + 2;
-    let mut expr = if self.uses_pathinfo() && !request.is_empty() {
-      const PREFIX: &[u8] = b"/*! ";
-      const SUFFIX: &[u8] = b" */ ";
+    if !self.uses_pathinfo() || request.is_empty() {
+      return module_id.to_json();
+    }
 
-      // Borrow plain requests. Let contextify handle loader chains and possible absolute paths.
-      let content = if request.starts_with('/') || request.contains(['!', ':', '\\']) {
-        Cow::Owned(contextify(self.compiler_options.context.as_path(), request))
-      } else {
-        Cow::Borrowed(request)
-      };
-      let escaped = escape_comment(&content);
-      let mut expr = Vec::with_capacity(PREFIX.len() + escaped.len() + SUFFIX.len() + id_len);
-      expr.extend_from_slice(PREFIX);
-      expr.extend_from_slice(escaped.as_bytes());
-      expr.extend_from_slice(SUFFIX);
-      expr
+    let id_len = module_id.as_str().len() + 2;
+    const PREFIX: &[u8] = b"/*! ";
+    const SUFFIX: &[u8] = b" */ ";
+
+    // Borrow plain requests. Let contextify handle loader chains and possible absolute paths.
+    let content = if request.starts_with('/')
+      || memchr::memchr3(b'!', b':', b'\\', request.as_bytes()).is_some()
+    {
+      Cow::Owned(contextify(self.compiler_options.context.as_path(), request))
     } else {
-      Vec::with_capacity(id_len)
+      Cow::Borrowed(request)
     };
+    let escaped = escape_comment(&content);
+    let mut expr = Vec::with_capacity(PREFIX.len() + escaped.len() + SUFFIX.len() + id_len);
+    expr.extend_from_slice(PREFIX);
+    expr.extend_from_slice(escaped.as_bytes());
+    expr.extend_from_slice(SUFFIX);
     simd_json::to_writer(&mut expr, module_id).expect("should serialize module id");
     String::from_utf8(expr).expect("module id expression should be valid UTF-8")
   }
@@ -1384,11 +1417,10 @@ impl ModuleCodeTemplate {
     }
   }
 
-  pub fn default_interop_var(&mut self, import_var: &str) -> String {
+  pub fn mark_default_interop(&mut self, import_var: &str) {
     if !self.default_interop_vars.contains(import_var) {
       self.default_interop_vars.insert(import_var.to_string());
     }
-    concat_string!(import_var, "_default")
   }
 
   pub fn uses_default_interop(&self, import_var: &str) -> bool {
@@ -1532,15 +1564,13 @@ impl ModuleCodeTemplate {
         }
         match exports_type {
           ExportsType::Dynamic => {
-            let default_var = self.default_interop_var(import_var);
+            self.mark_default_interop(import_var);
             let access = property_access(export_name, 1);
-            if is_call {
-              return format!("{default_var}(){access}");
-            }
-            return match asi_safe {
-              Some(true) => format!("({default_var}(){access})"),
-              Some(false) => format!(";({default_var}(){access})"),
-              None => format!("{default_var}.a{access}"),
+            return match (is_call, asi_safe) {
+              (true, _) => concat_string!(import_var, "_default()", access),
+              (false, Some(true)) => concat_string!("(", import_var, "_default()", access, ")"),
+              (false, Some(false)) => concat_string!(";(", import_var, "_default()", access, ")"),
+              (false, None) => concat_string!(import_var, "_default.a", access),
             };
           }
           ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
@@ -1641,24 +1671,28 @@ impl ModuleCodeTemplate {
       let suffix = if is_deferred { ".a" } else { "" };
       // Size for dot access. Quoted properties can grow the buffer as needed.
       let property_len = used_name.iter().map(|name| name.len() + 1).sum::<usize>();
-      let mut access =
-        String::with_capacity(import_var.len() + suffix.len() + comment.len() + property_len);
+      let capacity = import_var.len() + suffix.len() + comment.len() + property_len;
+      let wrap = is_call && !call_context;
+      let mut access = if wrap {
+        let prefix = match asi_safe {
+          Some(true) => "(0,",
+          Some(false) => ";(0,",
+          None => "Object(",
+        };
+        let mut result = String::with_capacity(capacity + prefix.len() + 1);
+        result.push_str(prefix);
+        result
+      } else {
+        String::with_capacity(capacity)
+      };
       access.push_str(import_var);
       access.push_str(suffix);
       access.push_str(&comment);
       crate::append_property_access(&mut access, &used_name);
-      if is_call && !call_context {
-        if let Some(asi_safe) = asi_safe {
-          match asi_safe {
-            true => format!("(0,{access})"),
-            false => format!(";(0,{access})"),
-          }
-        } else {
-          format!("Object({access})")
-        }
-      } else {
-        access
+      if wrap {
+        access.push(')');
       }
+      access
     } else if is_deferred {
       let cache_var = format!("var {import_var}_deferred_namespace_cache;\n");
       init_fragments.push(
@@ -1693,10 +1727,12 @@ impl ModuleCodeTemplate {
   pub fn deferred_call(&mut self, function: &RuntimeGlobals, args: &str) -> String {
     let needs_require_context = self.render_mode() == RuntimeGlobalsRenderMode::RspackExport
       && *function == RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT;
-    let function = self.render_runtime_globals(function);
     // Keep the require runtime requirement even when the arrow form does not
     // spell it out. Some runtime helpers receive it through their call context.
-    let require = self.render_runtime_globals(&RuntimeGlobals::REQUIRE);
+    self
+      .runtime_requirements
+      .insert(*function | RuntimeGlobals::REQUIRE);
+    let function = self.runtime_globals.get(function);
     if needs_require_context
       || !self
         .compiler_options
@@ -1704,9 +1740,17 @@ impl ModuleCodeTemplate {
         .environment
         .supports_arrow_function()
     {
-      format!("{function}.bind({require}, {args})")
+      let require = self.runtime_globals.get(&RuntimeGlobals::REQUIRE);
+      concat_string!(
+        function.as_ref(),
+        ".bind(",
+        require.as_ref(),
+        ", ",
+        args,
+        ")"
+      )
     } else {
-      format!("() => {function}({args})")
+      concat_string!("() => ", function.as_ref(), "(", args, ")")
     }
   }
 
@@ -2161,31 +2205,11 @@ impl RuntimeCodeTemplate {
     key: &str,
     params: Option<serde_json::Value>,
   ) -> Result<String, Error> {
-    let mut render_params = Value::Object(Default::default());
-
-    render_params
-      .as_object_mut()
-      .unwrap_or_else(|| unreachable!())
-      .extend(RuntimeGlobals::all().iter_names().map(|(name, value)| {
-        (
-          name.to_string(),
-          Value::String(self.runtime_globals.render(&value).to_string()),
-        )
-      }));
-
-    if let Some(params) = params {
-      match params {
-        Value::Object(params) => {
-          for (k, v) in params {
-            render_params
-              .as_object_mut()
-              .unwrap_or_else(|| unreachable!())
-              .insert(k, v);
-          }
-        }
-        _ => panic!("Should receive a map value"),
-      }
-    }
+    let render_params = match params {
+      Some(params @ Value::Object(_)) => params,
+      None => Value::Object(Default::default()),
+      _ => panic!("Should receive a map value"),
+    };
 
     let dojang = self
       .dojang
@@ -2194,7 +2218,7 @@ impl RuntimeCodeTemplate {
     if let Some((executer, file_content)) = dojang.templates.get(key) {
       executer
         .render(
-          &mut Context::new(render_params),
+          &mut Context::with_defaults(render_params, self.runtime_globals.template_defaults()),
           &dojang.templates,
           &dojang.functions,
           file_content,

@@ -113,7 +113,6 @@ impl DependencyCodeGeneration for URLDependency {
 
 impl AsContextDependency for URLDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct URLDependencyTemplate;
 

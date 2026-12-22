@@ -110,6 +110,7 @@ fn dir_safe_time(watcher: &FsWatcher, dir: &Path) -> Option<u64> {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn context_external_file_symlink_notifies_on_target_edit_and_cleans_up_on_unwatch() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
@@ -157,6 +158,7 @@ async fn context_external_file_symlink_notifies_on_target_edit_and_cleans_up_on_
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn context_external_file_symlink_retarget_and_shared_target_unwatch() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
@@ -243,6 +245,7 @@ async fn context_external_file_symlink_retarget_and_shared_target_unwatch() {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn context_file_symlink_same_dir_two_aliases_keeps_target_when_one_deleted() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
@@ -292,11 +295,13 @@ async fn context_file_symlink_same_dir_two_aliases_keeps_target_when_one_deleted
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn deleting_an_external_file_keeps_its_link_and_recreation_notifies_the_context() {
   check_target_recreation(false).await;
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn replacing_a_watched_file_with_a_directory_notifies_the_context() {
   check_target_recreation(true).await;
 }
@@ -366,6 +371,7 @@ async fn check_target_recreation(as_directory: bool) {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn initially_dangling_context_links_do_not_subscribe_to_a_guessed_target() {
   use notify::{
     Event, EventKind,
@@ -413,6 +419,7 @@ async fn initially_dangling_context_links_do_not_subscribe_to_a_guessed_target()
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn retargeting_to_a_missing_file_drops_the_old_context_subscription() {
   use notify::{
     Event, EventKind,

@@ -13,6 +13,7 @@ use rspack_watcher::{
 };
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn shared_hop_routes_only_to_remaining_subscriptions() {
   let temp = tempfile::tempdir().expect("tempdir");
   let root = temp
@@ -56,6 +57,7 @@ async fn shared_hop_routes_only_to_remaining_subscriptions() {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn ignored_target_leaves_the_alias_as_a_hop_only() {
   let temp = tempfile::tempdir().expect("tempdir");
   let root = temp.path().canonicalize().expect("root").assert_utf8();

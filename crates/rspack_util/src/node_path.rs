@@ -30,7 +30,7 @@ fn normalize_string(
   path: impl AsRef<[u8]>,
   allow_above_root: bool,
   separator: u8,
-  is_path_separator: &dyn Fn(&u8) -> bool,
+  is_path_separator: impl Fn(&u8) -> bool,
 ) -> String {
   let path = path.as_ref();
 
@@ -349,7 +349,7 @@ impl NodePath for Utf8PathBuf {
     let trailing_separator = path.last() == Some(&b'/');
 
     // Normalize the path
-    let mut normalized_path = normalize_string(path, !is_absolute, b'/', &is_posix_path_separator);
+    let mut normalized_path = normalize_string(path, !is_absolute, b'/', is_posix_path_separator);
 
     if normalized_path.is_empty() {
       if is_absolute {
@@ -367,7 +367,7 @@ impl NodePath for Utf8PathBuf {
     }
 
     if is_absolute {
-      Utf8PathBuf::from(format!("/{normalized_path}"))
+      Utf8PathBuf::from(crate::concat_string!("/", normalized_path))
     } else {
       Utf8PathBuf::from(normalized_path)
     }
@@ -457,7 +457,7 @@ impl NodePath for Utf8PathBuf {
     }
 
     let mut tail = if root_end < path.len() {
-      normalize_string(&path[root_end..], !is_absolute, b'\\', &is_path_separator)
+      normalize_string(&path[root_end..], !is_absolute, b'\\', is_path_separator)
     } else {
       String::new()
     };

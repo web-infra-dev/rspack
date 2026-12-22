@@ -72,7 +72,6 @@ impl DependencyCodeGeneration for RstestDynamicImportOriginDependency {
 impl AsModuleDependency for RstestDynamicImportOriginDependency {}
 impl AsContextDependency for RstestDynamicImportOriginDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct RstestDynamicImportOriginDependencyTemplate {
   /// Resolved callee for dynamic `import()` rewrites — rstest's own

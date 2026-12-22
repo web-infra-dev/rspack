@@ -6,18 +6,16 @@ import {
   threadId,
 } from 'node:worker_threads';
 
-import {
-  type CompilationId,
-  type CompilerId,
-  type JsLoaderRunEffects,
-  type JsLoaderRunRequest,
-  type JsLoaderRunResult,
-  type RawResolveOptionsWithDependencyType,
-  subscribeJsTasks,
+import type {
+  CompilationId,
+  CompilerId,
+  JsLoaderRunEffects,
+  JsLoaderRunRequest,
+  JsLoaderRunResult,
+  RawResolveOptionsWithDependencyType,
 } from '@rspack/binding';
 import '../../BuildInfo';
 import type { Diagnostic, LoaderContext } from '../../config/adapterRuleUse';
-import { bindingHelpers } from '../../util/bindingHelpers';
 import {
   COMMIT_CUSTOM_FIELDS_SYMBOL,
   MODULE_BUILD_INFO_SYMBOL,
@@ -95,6 +93,7 @@ function getWorkerCompilerCache(
 
 async function getCompilerChannel(
   compilerThreadId: number,
+  poolId: string | undefined,
 ): Promise<LoaderRpcClient> {
   const cached = compilerChannels.get(compilerThreadId);
   if (cached && !cached.isClosed) {
@@ -182,11 +181,10 @@ function createNativeWorkerCompilation(
   });
 }
 
-async function executeWorkerLoaders({
-  inputs,
-  state,
-  context,
-}: JsLoaderRunRequest): Promise<JsLoaderRunResult> {
+export async function executeWorkerLoaders(
+  { inputs, state, context }: JsLoaderRunRequest,
+  poolId?: string,
+): Promise<JsLoaderRunResult> {
   const {
     resource,
     hot,
@@ -205,7 +203,7 @@ async function executeWorkerLoaders({
     const { mode, experimentsCss, rootContext, loaderOptions, outputOptions } =
       compilerCache.compilerOptions;
 
-    const channel = await getCompilerChannel(compilerThreadId);
+    const channel = await getCompilerChannel(compilerThreadId, poolId);
     const effects: JsLoaderRunEffects = {};
     const pendingLogs: WorkerLogEntry[] = [];
     const pendingAsync: Promise<unknown>[] = [];
@@ -366,25 +364,3 @@ async function executeWorkerLoaders({
     context.dispose(_module);
   }
 }
-
-const workerData = (
-  process as NodeJS.Process & {
-    __tinypool_state__?: {
-      workerData?: { ownerThreadId?: number; poolId?: string };
-    };
-  }
-).__tinypool_state__?.workerData;
-const ownerThreadId = workerData?.ownerThreadId;
-const poolId = workerData?.poolId;
-
-if (ownerThreadId !== undefined) {
-  subscribeJsTasks(
-    ownerThreadId,
-    (request) => executeWorkerLoaders(request),
-    bindingHelpers,
-  );
-}
-
-// Tinypool runs a single no-op check to surface startup errors.
-// Loader tasks arrive directly through the native MPMC queue.
-export default function noop(): void {}

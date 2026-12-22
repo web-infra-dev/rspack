@@ -338,23 +338,18 @@ pub(super) mod get_mode {
 }
 
 pub(super) mod determine_export_assignments {
-  use super::*;
-  use crate::ModuleIdentifier;
+  use rspack_collections::IdentifierMap;
 
-  /// Webpack cache the result of `determineExportAssignments` with the keys of dependencies arraris of `allStarExports.dependencies` and `otherStarExports` + `this`(DependencyId).
-  /// See: https://github.com/webpack/webpack/blob/19ca74127f7668aaf60d59f4af8fcaee7924541a/lib/dependencies/HarmonyExportImportedSpecifierDependency.js#L645
-  ///
-  /// However, we can simplify the cache key since dependencies under the same parent module share `allStarExports` and copy their own `otherStarExports`.
-  #[derive(Debug, PartialEq, Eq, Hash)]
-  pub enum DetermineExportAssignmentsKey {
-    All(ModuleIdentifier),
-    Other(DependencyId),
-  }
+  use super::*;
+
+  /// All star re-exports of a module share its ordered dependency list.
+  pub type DetermineExportAssignmentsKey = ModuleIdentifier;
+  /// Names in first-provider order and the cumulative name count after each dependency.
   pub type DetermineExportAssignmentsValue = Arc<(IndexAtomSet, Vec<usize>)>;
 
   #[derive(Debug, Default)]
   pub struct DetermineExportAssignmentsCache {
-    cache: RwLock<HashMap<DetermineExportAssignmentsKey, DetermineExportAssignmentsValue>>,
+    cache: RwLock<IdentifierMap<DetermineExportAssignmentsValue>>,
   }
 
   impl DetermineExportAssignmentsCache {

@@ -237,7 +237,7 @@ async fn run_loaders_impl<Context: Send>(
   fs: Arc<dyn ReadableFileSystem>,
 ) -> Result<()> {
   if let Some(plugin) = cx.plugin.clone() {
-    plugin.before_all(cx).await?;
+    plugin.before_all(cx)?;
   }
   loop {
     match cx.state {
@@ -335,7 +335,6 @@ impl<Context: Send> LoaderResult<Context> {
 mod test {
   use std::{borrow::Cow, cell::RefCell, sync::Arc};
 
-  use rspack_cacheable::{cacheable, cacheable_dyn};
   use rspack_error::{Diagnostic, Result};
   use rspack_fs::{NativeFileSystem, ReadableFileSystem};
   use rspack_sources::SourceMap;
@@ -351,10 +350,6 @@ mod test {
 
     fn name(&self) -> &'static str {
       "test-content"
-    }
-
-    async fn before_all(&self, _context: &mut LoaderContext<Self::Context>) -> Result<()> {
-      Ok(())
     }
 
     async fn process_resource(
@@ -374,10 +369,8 @@ mod test {
       static IDENTS: RefCell<Vec<String>> = RefCell::default();
     }
 
-    #[cacheable]
     struct Pitching;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Pitching {
       fn request(&self) -> Cow<'_, str> {
@@ -390,10 +383,8 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Pitching2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Pitching2 {
       fn request(&self) -> Cow<'_, str> {
@@ -406,10 +397,8 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Normal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
       fn request(&self) -> Cow<'_, str> {
@@ -422,10 +411,8 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Normal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
       fn request(&self) -> Cow<'_, str> {
@@ -438,10 +425,8 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct PitchNormalBase;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormalBase {
       fn request(&self) -> Cow<'_, str> {
@@ -459,10 +444,8 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct PitchNormal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal {
       fn request(&self) -> Cow<'_, str> {
@@ -481,10 +464,8 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct PitchNormal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal2 {
       fn request(&self) -> Cow<'_, str> {
@@ -563,10 +544,8 @@ mod test {
 
   #[tokio::test]
   async fn should_able_to_consume_additional_data() {
-    #[cacheable]
     struct Normal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
       fn request(&self) -> Cow<'_, str> {
@@ -586,10 +565,8 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Normal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
       fn request(&self) -> Cow<'_, str> {
@@ -625,10 +602,8 @@ mod test {
 
   #[tokio::test]
   async fn should_override_data_if_finish_with_is_not_called() {
-    #[cacheable]
     struct Normal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
       fn request(&self) -> Cow<'_, str> {
@@ -646,10 +621,8 @@ mod test {
       "/rspack/main.js?abc=123#efg".to_owned(),
     ));
 
-    #[cacheable]
     struct Normal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
       fn request(&self) -> Cow<'_, str> {

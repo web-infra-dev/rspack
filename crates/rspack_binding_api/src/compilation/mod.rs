@@ -6,7 +6,7 @@ mod diagnostics;
 pub mod entries;
 mod modules;
 
-use std::{cell::RefCell, ptr::NonNull, sync::Arc};
+use std::{ptr::NonNull, sync::Arc};
 
 use built_modules::BuiltModules;
 use chunks::Chunks;
@@ -18,14 +18,12 @@ use modules::Modules;
 use napi_derive::napi;
 use rspack_core::{
   BindingCell, Compilation, CompilationId, DependencyRef, EntryOptions, ExecuteModuleResult,
-  ExportsInfoArtifact, ModuleIdentifier, OptimizationBailoutItem, Reflector,
-  rspack_sources::BoxSource,
+  ExportsInfoArtifact, ModuleIdentifier, Reflector, rspack_sources::BoxSource,
 };
 use rspack_error::{Diagnostic, Severity, ToStringResultToRspackResultExt};
 use rspack_napi::napi::bindgen_prelude::*;
 use rspack_plugin_runtime::RuntimeModuleFromJs;
 use rspack_tasks::{within_compiler_context, within_compiler_context_sync};
-use rustc_hash::FxHashMap;
 
 use crate::{
   COMPILER_REFERENCES,
@@ -276,19 +274,15 @@ impl JsCompilation {
   #[napi]
   pub fn get_optimization_bailout(&self) -> Result<Vec<JsStatsOptimizationBailout>> {
     self.with_module_graph(|compilation| {
+      let module_graph = compilation.get_module_graph();
       Ok(
-        compilation
-          .get_module_graph()
+        module_graph
           .module_graph_modules()
-          .map(|(_, mgm)| mgm)
-          .flat_map(|item| {
-            item.optimization_bailout.iter().map(|b| match b {
-              OptimizationBailoutItem::Message(msg) => msg.as_str().to_owned(),
-              b => b.to_string(),
-            })
+          .flat_map(|(_, mgm)| &mgm.optimization_bailout)
+          .map(|b| JsStatsOptimizationBailout {
+            inner: b.message(module_graph, compilation).into_owned(),
           })
-          .map(|item| JsStatsOptimizationBailout { inner: item })
-          .collect::<Vec<_>>(),
+          .collect(),
       )
     })
   }

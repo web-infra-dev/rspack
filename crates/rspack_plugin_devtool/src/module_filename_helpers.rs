@@ -1,6 +1,5 @@
-use std::{borrow::Cow, cell::OnceCell, sync::LazyLock};
+use std::{borrow::Cow, cell::OnceCell};
 
-use regex::Regex;
 use rspack_core::{
   ChunkGraph, Compilation, NormalModule, OutputOptions, contextify, runtime_mode::RuntimeMode,
 };
@@ -44,15 +43,12 @@ fn get_hash(text: &str, output_options: &OutputOptions) -> String {
 
 pub struct ModuleFilenameHelpers;
 
-static DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"^(webpack://|rspack://)\[namespace\]/\[resourcePath\]$")
-    .expect("failed to compile DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP regex")
-});
-
-fn default_resource_path_template_scheme(module_filename_template: &str) -> Option<&str> {
-  DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP
-    .captures(module_filename_template)
-    .and_then(|captures| captures.get(1).map(|scheme| scheme.as_str()))
+fn default_resource_path_template_scheme(module_filename_template: &str) -> Option<&'static str> {
+  match module_filename_template {
+    "webpack://[namespace]/[resourcePath]" => Some("webpack://"),
+    "rspack://[namespace]/[resourcePath]" => Some("rspack://"),
+    _ => None,
+  }
 }
 
 fn format_resource_path<'a>(path: &'a str, relative_to: Option<&Utf8Path>) -> Cow<'a, str> {

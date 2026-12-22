@@ -3,17 +3,20 @@ use std::{
   time::SystemTime,
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathSet};
 use tokio::sync::{mpsc, oneshot};
 
-use super::{
-  event_source::OsEvent,
-  scan_pipeline::{EntryStatCompleted, ScanCompleted},
-  types::{DirId, EntryStatOutcome, LiveStatFlags, LogicalKind, ResolvedTargets, ScanOutcome},
+use super::types::{
+  DirId, EntryStatOutcome, LiveStatFlags, LogicalKind, ResolvedTargets, ScanOutcome,
 };
 use crate::{
-  EventAggregateHandler, EventHandler, FsEventKind, TimeInfoEntries, paths::LogicalPath,
-  scan::ScanMode,
+  EventAggregateHandler, EventHandler, FsEventKind, TimeInfoEntries,
+  event_source::OsEvent,
+  paths::LogicalPath,
+  scan::{
+    ScanMode,
+    pipeline::{EntryStatCompleted, ScanCompleted},
+  },
 };
 
 #[derive(Clone)]
@@ -156,6 +159,7 @@ pub(crate) enum EngineMsg {
   },
   WatchBatchDone {
     batch_id: u64,
+    ignored_demote_paths: InternedPathSet,
     done: oneshot::Sender<()>,
   },
   LogicalRebindDone {
@@ -184,6 +188,11 @@ pub(crate) enum EngineMsg {
   PollTick {
     dir_id: DirId,
   },
+
+  #[cfg(feature = "testing")]
+  Inspect(Box<dyn FnOnce(&super::engine::WatcherEngine) + Send>),
+  #[cfg(feature = "testing")]
+  InspectMut(Box<dyn FnOnce(&mut super::engine::WatcherEngine) + Send>),
 }
 
 impl From<(DirId, InternedPath, EntryStatOutcome, LiveStatFlags)> for EntryStatCompleted {
