@@ -6,8 +6,9 @@ use std::{
 use rspack_paths::{InternedPath, InternedPathSet};
 use tokio::sync::{mpsc, oneshot};
 
-use super::types::{
-  DirId, EntryStatOutcome, LiveStatFlags, LogicalKind, ResolvedTargets, ScanOutcome,
+use super::{
+  rebind::CachedHopState,
+  types::{DirId, EntryStatOutcome, LiveStatFlags, LogicalKind, ResolvedTargets, ScanOutcome},
 };
 use crate::{
   EventAggregateHandler, EventHandler, FsEventKind, TimeInfoEntries,
@@ -160,7 +161,7 @@ pub(crate) enum EngineMsg {
   WatchBatchDone {
     batch_id: u64,
     rebinds: Vec<ResolvedWatchItem>,
-    hop_updates: Vec<(InternedPath, Arc<[InternedPath]>)>,
+    hop_updates: Vec<(InternedPath, CachedHopState)>,
     ignored_demote_paths: InternedPathSet,
     done: oneshot::Sender<()>,
   },

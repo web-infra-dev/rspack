@@ -12,7 +12,7 @@ use super::{
   engine::{ActiveWatchBatch, WatcherEngine},
   messages::{EngineMsg, ResolvedWatchItem},
   rebind::{
-    build_resolved_targets_sync, filter_resolved_targets_cached, is_ignored_cached,
+    CachedHopState, build_resolved_targets_sync, filter_resolved_targets_cached, is_ignored_cached,
     is_link_target_unreachable, resolve_links_batch,
   },
   types::{
@@ -332,7 +332,7 @@ impl WatcherEngine {
     &mut self,
     batch_id: u64,
     rebinds: Vec<ResolvedWatchItem>,
-    hop_updates: Vec<(InternedPath, Arc<[InternedPath]>)>,
+    hop_updates: Vec<(InternedPath, CachedHopState)>,
     ignored_demote_paths: InternedPathSet,
     done: oneshot::Sender<()>,
   ) -> Option<ResolvedEvents> {
