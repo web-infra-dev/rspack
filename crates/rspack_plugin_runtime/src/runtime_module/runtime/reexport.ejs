@@ -1,5 +1,5 @@
 <% _supports_const = supports("const"); %><%- define(REEXPORT) %> = <%- basicFunction("exports, source, excluded") %> {
-	var getters = {};
+	var getters = Object.create(null);
 	for(<% if (_supports_const) { %>const<% } else { %>var<% } %> key in source) {
 		if(excluded === 0 || (typeof excluded === "string" ? key !== excluded : excluded.indexOf(key) < 0)) {
 			getters[key] = <% if (supports("arrowFunction") && _supports_const) { %>() => source[key]<% } else { %>function(key) { return source[key]; }.bind(0, key)<% } %>;

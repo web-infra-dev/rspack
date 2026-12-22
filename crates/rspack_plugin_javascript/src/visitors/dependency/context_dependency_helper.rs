@@ -1,10 +1,9 @@
 use std::borrow::Cow;
 
-use concat_string::concat_string;
 use itertools::Itertools;
 use rspack_core::parse_resource;
 use rspack_error::{Diagnostic, Severity};
-use rspack_util::{json_stringify_str, quote_meta};
+use rspack_util::{concat_string, json_stringify_str, quote_meta};
 
 use super::{JavascriptParser, create_traceable_error};
 use crate::utils::eval::{BasicEvaluatedExpression, TemplateStringKind};
@@ -221,11 +220,7 @@ pub struct ContextModuleScanResult {
 
 impl ContextModuleScanResult {
   pub fn request(&self) -> String {
-    concat_string!(
-      self.context.as_str(),
-      self.query.as_str(),
-      self.fragment.as_str()
-    )
+    concat_string!(self.context, self.query, self.fragment)
   }
 }
 

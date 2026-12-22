@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { type Edit, Lang, parse, type SgNode } from '@ast-grep/napi';
 import type { Kinds, TypesMap } from '@ast-grep/napi/types/staticTypes';
 import { define } from 'rstack';
@@ -12,6 +11,7 @@ import {
   rsbuild,
   rspack,
 } from 'rstack/lib';
+import { createNodeMinifyConfig } from '../../scripts/config/lib.ts';
 import packageJson from './package.json' with { type: 'json' };
 import prebundleConfig from './prebundle.config.js';
 
@@ -80,6 +80,13 @@ const commonLibConfig: LibConfig = {
   },
 };
 
+const nodeLibConfig = merge(commonLibConfig, {
+  output: {
+    // replaceBinding matches this helper in the emitted bundles.
+    minify: createNodeMinifyConfig(['__rspack_createRequire_require']),
+  },
+});
+
 const mfRuntimePlugin: RsbuildPlugin = {
   name: 'mf-runtime',
   setup(api) {
@@ -140,7 +147,7 @@ const codmodPlugin: RsbuildPlugin = {
     }
 
     api.onAfterBuild(() => {
-      for (const filename of ['index.js', 'parallelV1Worker.js']) {
+      for (const filename of ['index.js', 'parallelV1Worker.js', 'worker.js']) {
         const distPath = require.resolve(
           path.resolve(import.meta.dirname, 'dist', filename),
         );
@@ -200,13 +207,9 @@ define.lib({
   },
   plugins: [mfRuntimePlugin, codmodPlugin, removeDtsExportPlugin],
   lib: [
-    merge(commonLibConfig, {
+    merge(nodeLibConfig, {
       dts: {
         build: true,
-        tsgo: true,
-        typescriptPath: fileURLToPath(
-          import.meta.resolve('@typescript/native'),
-        ),
         alias: {
           // alias to pre-bundled types as they are public API
           open: './compiled/open',
@@ -232,7 +235,7 @@ define.lib({
         externals: [externalAlias, './moduleFederationDefaultRuntime.js'],
       },
     }),
-    merge(commonLibConfig, {
+    merge(nodeLibConfig, {
       source: {
         entry: {
           cssExtractLoader: './src/builtin-plugin/css-extract/loader.ts',
@@ -247,10 +250,17 @@ define.lib({
         },
       },
     }),
-    merge(commonLibConfig, {
+    merge(nodeLibConfig, {
       source: {
         entry: {
           parallelV1Worker: './src/loader-runner/parallel-v1/worker.ts',
+        },
+      },
+    }),
+    merge(nodeLibConfig, {
+      source: {
+        entry: {
+          worker: './src/worker/worker.ts',
         },
       },
     }),

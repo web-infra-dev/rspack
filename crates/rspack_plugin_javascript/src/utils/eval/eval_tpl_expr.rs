@@ -1,4 +1,4 @@
-use rspack_util::{SpanExt, swc::AstSubRangeExt};
+use rspack_util::{SpanExt, concat_string, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{GetSpan, TaggedTemplateExpression, TemplateLiteral};
 
 use super::BasicEvaluatedExpression;
@@ -37,7 +37,7 @@ fn get_simplified_template_result<'parser>(
       if !expression.could_have_side_effects()
         && let Some(value) = expression.as_string()
       {
-        previous.set_string(format!("{}{}{}", previous.string(), value, quasi));
+        previous.set_string(concat_string!(previous.string(), value, quasi));
         previous.set_range(previous.range().0, quasi_span.real_hi());
         previous.set_expression(None);
         continue;

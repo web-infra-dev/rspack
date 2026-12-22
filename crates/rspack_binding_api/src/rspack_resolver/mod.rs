@@ -5,10 +5,7 @@ mod options;
 
 use std::sync::Arc;
 
-use napi::{
-  Env,
-  bindgen_prelude::{Either, PromiseRaw},
-};
+use napi::{Env, bindgen_prelude::PromiseRaw};
 use napi_derive::napi;
 use rspack_paths::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_resolver::{ResolveOptions, Resolver};
@@ -224,6 +221,7 @@ impl ResolverFactory {
       symlinks: op.symlinks.unwrap_or(default.symlinks),
       builtin_modules: op.builtin_modules.unwrap_or(default.builtin_modules),
       enable_pnp: op.enable_pnp.unwrap_or_default(),
+      package_map: op.package_map.map(PathBuf::from),
       node_path: false,
     }
   }

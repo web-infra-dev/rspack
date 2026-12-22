@@ -2,8 +2,8 @@ use async_trait::async_trait;
 
 use super::*;
 use crate::{
-  CacheValue, ConcatenatedModule, Etag, ModuleCodeGenerationContext, MultiItemCache,
-  cache::namespace, compilation::pass::PassExt, get_runtime_key, logger::Logger,
+  CacheValue, CodeGenerationJob, ConcatenatedModule, Etag, ModuleCodeGenerationContext,
+  MultiItemCache, cache::namespace, compilation::pass::PassExt, get_runtime_key, logger::Logger,
 };
 
 pub struct CodeGenerationPass;
@@ -111,20 +111,57 @@ async fn code_generation_modules(
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let module_graph = compilation.get_module_graph();
   let mut jobs = Vec::new();
+  let scope_hook = &compilation
+    .plugin_driver
+    .compilation_hooks
+    .concatenation_scope;
+  let has_scope_taps = !scope_hook.is_empty();
+  let mut seen_runtimes = HashSet::default();
   for module in modules {
-    let mut map: HashMap<RspackHashDigest, CodeGenerationJob> = HashMap::default();
-    for runtime in chunk_graph.get_module_runtimes_iter(
+    let mut runtimes = chunk_graph
+      .get_module_runtimes_iter(
+        module,
+        &compilation.build_chunk_graph_artifact.chunk_by_ukey,
+      )
+      .peekable();
+    let Some(first_runtime) = runtimes.next() else {
+      continue;
+    };
+    let first_hash = ChunkGraph::get_module_hash(compilation, module, first_runtime)
+      .expect("should have cgm.hash in code generation");
+    let first_job = CodeGenerationJob {
       module,
-      &compilation.build_chunk_graph_artifact.chunk_by_ukey,
-    ) {
+      hash: first_hash.clone(),
+      runtime: first_runtime,
+      runtimes: vec![first_runtime.clone()],
+      scope: if has_scope_taps {
+        scope_hook.call(compilation, module).await?.map(Box::new)
+      } else {
+        None
+      },
+    };
+    if runtimes.peek().is_none() {
+      jobs.push(first_job);
+      continue;
+    }
+
+    let mut map = HashMap::default();
+    map.insert(first_hash.clone(), first_job);
+    // Deduplicate runtimes per module, reusing the set's allocation across modules.
+    seen_runtimes.clear();
+    seen_runtimes.insert(get_runtime_key(first_runtime));
+    for runtime in runtimes {
+      // Taps can have side effects or fail even when the job is shared.
+      let scope = if has_scope_taps {
+        scope_hook.call(compilation, module).await?
+      } else {
+        None
+      };
+      if !seen_runtimes.insert(get_runtime_key(runtime)) {
+        continue;
+      }
       let hash = ChunkGraph::get_module_hash(compilation, module, runtime)
         .expect("should have cgm.hash in code generation");
-      let scope = compilation
-        .plugin_driver
-        .compilation_hooks
-        .concatenation_scope
-        .call(compilation, module)
-        .await?;
       if let Some(job) = map.get_mut(hash) {
         job.runtimes.push(runtime.clone());
       } else {
@@ -133,15 +170,16 @@ async fn code_generation_modules(
           CodeGenerationJob {
             module,
             hash: hash.clone(),
-            runtime: runtime.clone(),
+            runtime,
             runtimes: vec![runtime.clone()],
-            scope,
+            scope: scope.map(Box::new),
           },
         );
       }
     }
     jobs.extend(map.into_values());
   }
+  drop(seen_runtimes);
 
   let compilation_ref = &*compilation;
   let results = rspack_parallel::scope::<_, _>(|token| {
@@ -159,8 +197,8 @@ async fn code_generation_modules(
           let mut runtime_template = this.runtime_template.create_module_code_template();
           let mut code_generation_context = ModuleCodeGenerationContext {
             compilation: this,
-            runtime: Some(&job.runtime),
-            concatenation_scope: job.scope.clone(),
+            runtime: Some(job.runtime),
+            concatenation_scope: job.scope.map(|scope| *scope),
             runtime_template: &mut runtime_template,
           };
           let mut codegen_result_builder =
@@ -200,8 +238,9 @@ async fn code_generation_modules(
         let codegen_res: Result<CodeGenerationResult> = if let Some(cache) = cache {
           let etag = Etag::from(job.hash.encoded());
           let items = MultiItemCache::new(job.runtimes.iter().map(|runtime| {
-            cache.get_item_cache(
-              &format!("{}|{}", job.module, get_runtime_key(runtime)),
+            cache.get_item_cache_with_suffix(
+              job.module.as_str(),
+              get_runtime_key(runtime).as_str(),
               Some(etag.clone()),
             )
           }));
@@ -217,7 +256,7 @@ async fn code_generation_modules(
           generator.await
         };
 
-        (job.module, job.runtimes, codegen_res.map(Box::new))
+        (job.module, job.runtimes, codegen_res)
       })
     })
   })
@@ -229,7 +268,7 @@ async fn code_generation_modules(
 
   for (module, runtimes, codegen_res) in results {
     let codegen_res = match codegen_res {
-      Ok(codegen_res) => *codegen_res,
+      Ok(codegen_res) => codegen_res,
       Err(err) => {
         let mut diagnostic = Diagnostic::from(err);
         diagnostic.module_identifier = Some(module);

@@ -6,9 +6,9 @@ use napi::{
   sys::{self, napi_env, napi_property_descriptor, napi_value},
 };
 use rspack_collections::{Identifier, IdentifierMap};
-use rspack_core::{ModuleId, StatsModuleReference};
+use rspack_core::{ChunkGraph, Compilation, ModuleId};
 
-use super::ModuleSnapshot;
+use super::{ModuleSnapshot, reason_data::ReasonOrigin};
 
 struct ModuleSnapshotEntry<'a> {
   name: Cow<'a, str>,
@@ -21,13 +21,15 @@ struct ModuleSnapshotEntry<'a> {
 /// create a sparse object, which a later module row may fill in.
 pub(super) struct ModuleSnapshotRegistry<'env, 'a> {
   env: &'env Env,
+  compilation: &'a Compilation,
   by_identifier: IdentifierMap<ModuleSnapshotEntry<'a>>,
 }
 
 impl<'env, 'a> ModuleSnapshotRegistry<'env, 'a> {
-  pub(super) fn new(env: &'env Env) -> Self {
+  pub(super) fn new(env: &'env Env, compilation: &'a Compilation) -> Self {
     Self {
       env,
+      compilation,
       by_identifier: IdentifierMap::default(),
     }
   }
@@ -48,19 +50,40 @@ impl<'env, 'a> ModuleSnapshotRegistry<'env, 'a> {
     })
   }
 
-  pub(super) fn seed(&mut self, modules: Vec<StatsModuleReference<'a>>) {
-    for module in modules {
-      self.register(module.identifier, || (module.name, module.id));
+  pub(super) fn seed(&mut self, origins: &[ReasonOrigin]) {
+    let compilation = self.compilation;
+    for origin in origins {
+      self.register(origin.identifier, || {
+        // A resolved origin inherits the original module's display name.
+        describe(
+          compilation,
+          origin.identifier,
+          origin.name_from,
+          origin.executed,
+          true,
+        )
+      });
     }
   }
 
-  pub(super) fn reference(
+  pub(super) fn module_reference(
     &mut self,
     identifier: Identifier,
-    describe: impl FnOnce() -> (Cow<'a, str>, Option<ModuleId>),
+    executed: bool,
+    include_id: bool,
   ) -> Result<napi_value> {
+    let compilation = self.compilation;
     let env = self.env;
-    Self::materialize(env, identifier, self.register(identifier, describe))
+    let snapshot = self.register(identifier, || {
+      describe(
+        compilation,
+        identifier,
+        Some(identifier),
+        executed,
+        include_id,
+      )
+    });
+    Self::materialize(env, identifier, snapshot)
   }
 
   pub(super) fn get(&mut self, identifier: Identifier) -> Result<napi_value> {
@@ -103,6 +126,47 @@ impl<'env, 'a> ModuleSnapshotRegistry<'env, 'a> {
     snapshot.js_object = Some(js_object);
     Ok(js_object)
   }
+}
+
+fn describe(
+  compilation: &Compilation,
+  identifier: Identifier,
+  name_from: Option<Identifier>,
+  executed: bool,
+  include_id: bool,
+) -> (Cow<'_, str>, Option<ModuleId>) {
+  let graph = if executed {
+    compilation
+      .module_executor
+      .as_ref()
+      .and_then(|executor| executor.make_artifact.try_read())
+  } else {
+    compilation.build_module_graph_artifact.try_read()
+  }
+  .map(|build| build.get_module_graph());
+  let Some(graph) = graph else {
+    return Default::default();
+  };
+  let module = name_from.and_then(|id| graph.module_by_identifier(&id));
+  let name = module.map_or_default(|m| m.readable_identifier(&compilation.options.context));
+  let id = if executed || !include_id {
+    None
+  } else {
+    // A resolved reason can take its name from a different module.
+    let target = if name_from == Some(identifier) {
+      module
+    } else {
+      graph.module_by_identifier(&identifier)
+    };
+    target.and_then(|_| {
+      compilation
+        .module_ids_artifact
+        .try_read()
+        .and_then(|ids| ChunkGraph::get_module_id(ids, identifier))
+        .cloned()
+    })
+  };
+  (name, id)
 }
 
 fn create_snapshot(

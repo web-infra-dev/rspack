@@ -7,6 +7,23 @@ it("should evaluate basic constant expressions like webpack", () => {
 	if ("abcdef".substring(1, 4) !== "bcd") require("./non-existent-module");
 });
 
+it("should respect local bindings that shadow global conversions", () => {
+	function check(Number) {
+		if (Number("2") === 1) return "matched";
+		return "other";
+	}
+	expect(check(() => 1)).toBe("matched");
+	expect(check(Number)).toBe("other");
+
+	const Boolean = () => true;
+	expect(Boolean(0) ? "yes" : "no").toBe("yes");
+});
+
+it("should respect a require binding that shadows String", () => {
+	const String = require("./identity");
+	expect(String(1) === 1 ? "number" : "string").toBe("number");
+});
+
 it("should evaluate bigint and arithmetic operators", () => {
 	// BigInt addition
 	if (1n + 2n !== 3n) require("./non-existent-module");

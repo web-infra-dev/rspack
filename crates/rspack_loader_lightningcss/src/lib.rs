@@ -17,7 +17,6 @@ use lightningcss::{
   traits::IntoOwned,
   values::ident::DashedIdent,
 };
-use rspack_cacheable::{cacheable, cacheable_dyn, with::Skip};
 use rspack_core::{
   Loader, LoaderContext, RunnerContext,
   rspack_sources::{
@@ -38,12 +37,10 @@ pub const LIGHTNINGCSS_LOADER_REQUEST: &str = "builtin:lightningcss-loader";
 
 pub type LightningcssLoaderVisitor = Box<dyn Send + Fn(&mut StyleSheet<'static>)>;
 
-#[cacheable]
 #[derive(Debug)]
 pub struct LightningCssLoader {
   request: Identifier,
   #[debug(skip)]
-  #[cacheable(with=Skip)]
   visitors: Option<Mutex<Vec<LightningcssLoaderVisitor>>>,
   config: Config,
 }
@@ -249,7 +246,7 @@ impl LightningCssLoader {
     }
 
     let mut parcel_source_map = if loader_context.context.source_map_kind.enabled() {
-      let mut sm = parcel_sourcemap::SourceMap::new(&loader_context.context.options.context);
+      let mut sm = parcel_sourcemap::SourceMap::new(&loader_context.context.options().context);
       sm.add_source(&filename);
       sm.set_source_content(0, &content_str).to_rspack_result()?;
       Some(sm)
@@ -295,7 +292,7 @@ impl LightningCssLoader {
 
       let mut posix_context = loader_context
         .context
-        .options
+        .options()
         .context
         .cow_replace("\\", "/");
       if !posix_context.ends_with('/') {
@@ -353,7 +350,6 @@ impl LightningCssLoader {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for LightningCssLoader {
   fn request(&self) -> Cow<'_, str> {

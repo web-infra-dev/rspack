@@ -264,8 +264,8 @@ Important implementation details:
   preceding segment. Avoid rebuilding shared maps or eagerly splitting all `sourcesContent`.
 - `DevToolCodeSource` keeps the generated code and rendered URL/debugId comment
   separate. It hides maps through both `map()` and `stream_chunks()`. The comment is a shared
-  raw source so devtool cache entries and the emitted asset do not copy inline-map URLs.
-  The devtool cache restores this wrapper, including hidden maps with an empty comment.
+  raw source. DevTool caches the input map before source name deduplication and rendering.
+  Each compilation recreates the wrapper, including hidden maps with an empty comment.
   For inline maps, `noSources` maps, and minimized assets, retain only the generated text
   and comment on both cache hits and misses. Otherwise the code can keep an inlined map,
   discarded source contents, or the entire unminified chunk alive.
@@ -275,6 +275,9 @@ Important implementation details:
   original `SourceMap` without interning, deduplicating, or rewriting
   `sourcesContent`. `source()`, `buffer()`, and successful `to_writer()` calls cache only the
   serialized byte length, so a later `size()` need not serialize the map again.
+  `buffer()` uses that length for preallocation when available, including after an RCH scan.
+  Large external maps can serialize independent `sourcesContent` entries in parallel.
+  The output must match the serial writer byte for byte because RCH uses its byte offsets.
   Rope APIs expose borrowed JSON fragments. Hashing and scanning bare maps use the SIMD writer.
   Persistent cache stores fields directly, including empty arrays. For external `noSources` maps,
   detach remaining metadata so it cannot keep removed source contents alive.
@@ -291,7 +294,9 @@ Important implementation details:
   devtool text outputs and their edit/cache wrappers with raw strings by content; unrelated
   sources keep their structural equality. RCH records this distinction when preparing hash inputs.
   Ordinary cache/edit wrappers around a raw string remain distinct graphs. Binary sources are not scanned for text replacements.
-  ReplaceSource's JSON writer currently uses rope rather than the bare map's SIMD writer.
+  `ReplaceSource::buffer()` can patch the owned JSON buffer of a bare or cached
+  `DevToolMapSource` for disjoint, in-bounds edits of equal byte length. Other edits use
+  the usual source path. The streaming writer still uses the rope.
 - `ConcatSource::add` uses `&mut self` and `Mutex::get_mut`; reads lazily optimize children. Mapping
   shifts generated positions and remaps child-local indices into global deduplicated tables.
 - `ReplaceSource` ranges are half-open byte ranges. Edits are ordered by
@@ -383,6 +388,14 @@ Completed sources are `Send + Sync`. Lazy shared state uses `OnceLock`; `ConcatS
 `Mutex` because read methods receive `&self`. Source streaming itself stays ordered and
 synchronous. Parallelize at the module/asset level using Rspack's existing parallel abstractions,
 not inside one mapping stream.
+
+External map buffers are materialized after mapping is complete. Only one map at a time
+can use additional Rayon workers. Other maps serialize directly. The caller writes the first
+chunk of each batch and consumes worker results in order. It can claim unstarted chunks even
+when called from outside Rayon. Queued tasks hold a weak reference to the map. Workers share
+a 4 MiB budget for temporary JSON buffers per batch. The caller writes oversized entries
+directly. When escaping fills a buffer, the worker stops at a UTF-8 boundary. The caller
+appends the completed prefix and resumes at the recorded byte offset in the original string.
 
 `LineIndex` owns source-wide line starts and keeps non-ASCII character offsets in a line-indexed
 vector of boxed slices. The vector stays empty when the entire source is ASCII.

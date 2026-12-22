@@ -116,7 +116,11 @@ unsafe extern "C" fn finalize(_env: sys::napi_env, data: *mut c_void, _hint: *mu
 
 pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'_>> {
   let is_worker = value.is_worker();
-  if !is_worker {
+  if is_worker {
+    if !crate::js_tasks::is_worker_subscribed() {
+      return Err(napi::Error::from_reason("JS task subscription has closed"));
+    }
+  } else {
     let cached = MODULE_INSTANCE_REFS.with_borrow(|instances| -> Result<Option<_>> {
       let Some(instance) = instances
         .get(&value.compiler_id)
@@ -125,12 +129,34 @@ pub(crate) fn to_jsobject(env: &Env, mut value: ModuleObject) -> Result<Object<'
         return Ok(None);
       };
       let object = unsafe { ToNapiValue::to_napi_value(env.raw(), &instance.reference)? };
-      if value.has_ptr() {
+      let installed_direct_access = value.has_ptr();
+      if installed_direct_access {
         instance.handle.set_direct_access(&mut value);
       }
-      Ok(Some(Object::from_raw(env.raw(), object)))
+      let check_handle = (crate::build_info::has_worker_build_info_mutations()
+        && instance.handle.has_build_info_ref())
+      .then(|| Rc::clone(&instance.handle));
+      Ok(Some((
+        Object::from_raw(env.raw(), object),
+        installed_direct_access,
+        check_handle,
+      )))
     })?;
-    if let Some(object) = cached {
+    if let Some((object, installed_direct_access, check_handle)) = cached {
+      if let Some(handle) = check_handle {
+        let refresh_result = (|| -> Result<()> {
+          if let Some(mut build_info) = handle.get_build_info_ref(env)? {
+            crate::build_info::sync_build_info_extras(env, &handle, &mut build_info)?;
+          }
+          Ok(())
+        })();
+        if let Err(err) = refresh_result {
+          if installed_direct_access {
+            handle.revoke_direct_access();
+          }
+          return Err(err);
+        }
+      }
       return Ok(object);
     }
   }

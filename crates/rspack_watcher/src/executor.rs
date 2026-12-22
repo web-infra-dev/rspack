@@ -3,7 +3,6 @@ use std::sync::{
   atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet as HashSet;
 use tokio::{
   sync::{
@@ -14,7 +13,7 @@ use tokio::{
 };
 
 use super::{EventAggregateHandler, EventHandler, FsEventKind};
-use crate::{EventBatch, ResolvedEvents};
+use crate::{EventBatch, RawEventKind, RawEventList, ResolvedEvents};
 
 type ThreadSafetyReceiver<T> = ThreadSafety<UnboundedReceiver<T>>;
 type ThreadSafety<T> = Arc<Mutex<T>>;
@@ -77,7 +76,8 @@ enum ExecAggregateEvent {
 }
 
 enum ExecEvent {
-  Execute(EventBatch, EventBatch, Option<InternedPath>),
+  Error(rspack_error::Error),
+  Execute(RawEventList, EventBatch),
   Aggregate(FilesData),
   Close,
 }
@@ -121,13 +121,17 @@ impl Executor {
     Arc::clone(&self.files_data)
   }
 
+  pub(crate) fn report_error(&self, error: rspack_error::Error) {
+    let _ = self.exec_tx.send(ExecEvent::Error(error));
+  }
+
   #[cfg(feature = "testing")]
   pub(crate) fn trace(&self) -> crate::testing::ExecutorTrace {
     Arc::clone(&self.aggregate_time.trace)
   }
 
-  /// Abort all executor.
-  async fn abort(&mut self) {
+  /// Detach active handlers without changing `paused` or stopping the forwarding loop.
+  pub(crate) async fn detach_handlers(&mut self) {
     if let Some(execute_aggregate_handle) = std::mem::take(&mut self.execute_aggregate_handle) {
       execute_aggregate_handle.abort();
       // Wait for the aggregate executor to finish
@@ -149,7 +153,7 @@ impl Executor {
 
   /// Abort all executor and close the receiver.
   pub async fn close(&mut self) {
-    self.abort().await;
+    self.detach_handlers().await;
   }
 
   /// Execute the watcher executor loop.
@@ -209,11 +213,7 @@ impl Executor {
                     .collect(),
                 });
             }
-            let _ = exec_tx.send(ExecEvent::Execute(
-              events.raw,
-              events.recovered,
-              events.context_removal,
-            ));
+            let _ = exec_tx.send(ExecEvent::Execute(events.raw, events.recovered));
           }
 
           if !paused.load(Ordering::Relaxed) && !aggregate_running.load(Ordering::Relaxed) {
@@ -225,13 +225,13 @@ impl Executor {
         let _ = exec_tx.send(ExecEvent::Close);
       };
 
-      tokio::spawn(future);
+      crate::spawn_boxed(Box::pin(future));
       self.start_waiting = true;
     }
 
     self.paused.store(false, Ordering::Relaxed);
     // abort the previous handlers if they exist
-    self.abort().await;
+    self.detach_handlers().await;
 
     self.run_execute_handler(event_aggregate_handler, event_handler);
 
@@ -280,9 +280,20 @@ fn create_execute_task(
   let future = async move {
     'deliveries: while let Some(exec_event) = exec_rx.lock().await.recv().await {
       match exec_event {
-        ExecEvent::Execute(raw, recovered, context_removal) => {
-          for event in raw.into_iter().chain(recovered) {
-            // Handle each event based on its kind
+        ExecEvent::Error(error) => event_aggregate_handler.on_error(error),
+        ExecEvent::Execute(raw, recovered) => {
+          for event in raw {
+            let path = event.path.as_str().to_owned();
+            let result = match event.kind {
+              RawEventKind::Change | RawEventKind::Create => event_handler.on_change(path),
+              RawEventKind::Remove => event_handler.on_delete(path),
+              RawEventKind::ContextRemove => event_handler.on_context_remove(path),
+            };
+            if result.is_err() {
+              continue 'deliveries;
+            }
+          }
+          for event in recovered {
             let path = event.path.as_str().to_owned();
             let result = match event.kind {
               super::FsEventKind::Change | super::FsEventKind::Create => {
@@ -294,9 +305,6 @@ fn create_execute_task(
               continue 'deliveries;
             }
           }
-          if let Some(path) = context_removal {
-            let _ = event_handler.on_context_remove(path.as_str().to_owned());
-          }
         }
         ExecEvent::Aggregate(files) => {
           event_aggregate_handler.on_event_handle(files.changed, files.deleted);
@@ -307,7 +315,7 @@ fn create_execute_task(
       }
     }
   };
-  tokio::spawn(future)
+  crate::spawn_boxed(Box::pin(future))
 }
 
 fn create_execute_aggregate_task(
@@ -376,5 +384,5 @@ fn create_execute_aggregate_task(
     }
   };
 
-  tokio::spawn(future)
+  crate::spawn_boxed(Box::pin(future))
 }

@@ -12,10 +12,12 @@ use rspack_error::{Error, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
 use rspack_resolver::{PackageJson, PackageJsonData};
-use rspack_util::identifier::{format_resolved_resource, matches_resolved_resource};
+use rspack_util::identifier::{
+  format_resolved_resource, matches_resolved_resource, parse_match_resource,
+};
 use rustc_hash::FxHashMap;
 
-use crate::{Scheme, get_scheme, parse_resource};
+use crate::{ResourceParsedData, Scheme, get_scheme, parse_resource};
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Content {
@@ -357,6 +359,21 @@ impl ResourceData {
   /// absolute filesystem path, or `ResourceKind::Raw` otherwise.
   pub fn parse(resource: String) -> Self {
     let parsed = parse_resource(&resource);
+    Self::from_parsed(resource, parsed)
+  }
+
+  /// Accept loader hash escapes in the virtual resource before `!=!`.
+  pub fn parse_match_resource(resource: String) -> Self {
+    let (path, query, fragment) = parse_match_resource(&resource);
+    let parsed = ResourceParsedData {
+      path: path.into_owned().into(),
+      query: query.map(Cow::into_owned),
+      fragment: fragment.map(str::to_owned),
+    };
+    Self::from_parsed(resource, parsed)
+  }
+
+  fn from_parsed(resource: String, parsed: ResourceParsedData) -> Self {
     let kind = classify_file_or_raw(
       resource,
       Some(parsed.path.into_string()),

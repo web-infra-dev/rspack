@@ -27,7 +27,7 @@ impl ModuleFactory for LazyCompilationDependencyFactory {
       .as_any()
       .is::<ReservedExternalDependency>()
     {
-      let plugin_driver = data.build_context.plugin_driver.clone();
+      let plugin_driver = data.plugin_driver().clone();
       if let Some(false) = plugin_driver
         .normal_module_factory_hooks
         .before_resolve
@@ -47,8 +47,7 @@ impl ModuleFactory for LazyCompilationDependencyFactory {
       plugin_driver
         .normal_module_factory_hooks
         .after_factorize
-        .call(data, &mut module)
-        .await?;
+        .call(data, &mut module)?;
       return Ok(ModuleFactoryResult::new_with_module(module));
     }
     let dep: &LazyCompilationDependency = data.dependencies[0]

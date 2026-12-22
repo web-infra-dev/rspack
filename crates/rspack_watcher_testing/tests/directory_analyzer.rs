@@ -114,7 +114,7 @@ async fn test_invalidation_recomputes_the_existing_ancestor_and_watch_mode() {
   let nested = InternedPath::from(base.join("new/nested"));
   let missing = InternedPath::from(base.join("new/nested/a.js"));
   let analyzer = DirectoryAnalyzer::default();
-  let original = vec![(InternedPath::from(base), RecursiveMode::Recursive)];
+  let original = vec![(InternedPath::from(base), RecursiveMode::NonRecursive)];
 
   analyzer
     .update(empty(), empty(), added(&missing))
@@ -157,7 +157,7 @@ async fn test_missing_to_files_migration_refreshes_the_pattern() {
     .expect("register missing path");
   assert_patterns(
     &analyzer,
-    vec![(InternedPath::from(base), RecursiveMode::Recursive)],
+    vec![(InternedPath::from(base), RecursiveMode::NonRecursive)],
   );
   fs::create_dir(&parent).expect("create parent");
   fs::write(&path, "hello").expect("create dependency");
@@ -415,17 +415,24 @@ mod symlinks {
         .update(empty(), empty(), added(&missing))
         .await
         .expect("register missing dependency");
-      assert_patterns(
-        &analyzer,
+      let initial_expected = if has_subdirectory {
         vec![(
-          InternedPath::from(project.join(if has_subdirectory { "link/sub" } else { "link" })),
-          if has_subdirectory {
-            RecursiveMode::NonRecursive
-          } else {
-            RecursiveMode::Recursive
-          },
-        )],
-      );
+          InternedPath::from(project.join("link/sub")),
+          RecursiveMode::NonRecursive,
+        )]
+      } else {
+        vec![
+          (
+            InternedPath::from(project.clone()),
+            RecursiveMode::NonRecursive,
+          ),
+          (
+            InternedPath::from(project.join("link")),
+            RecursiveMode::NonRecursive,
+          ),
+        ]
+      };
+      assert_patterns(&analyzer, initial_expected);
 
       fs::remove_file(project.join("link")).expect("remove initial link");
       std::os::unix::fs::symlink(&replacement, project.join("link")).expect("retarget link");
@@ -433,17 +440,24 @@ mod symlinks {
         .update(empty(), empty(), empty())
         .await
         .expect("empty update after retargeting");
-      assert_patterns(
-        &analyzer,
+      let retarget_expected = if has_subdirectory {
+        vec![
+          (
+            InternedPath::from(project.clone()),
+            RecursiveMode::NonRecursive,
+          ),
+          (
+            InternedPath::from(project.join("link")),
+            RecursiveMode::NonRecursive,
+          ),
+        ]
+      } else {
         vec![(
-          InternedPath::from(project.join(if has_subdirectory { "link" } else { "link/sub" })),
-          if has_subdirectory {
-            RecursiveMode::Recursive
-          } else {
-            RecursiveMode::NonRecursive
-          },
-        )],
-      );
+          InternedPath::from(project.join("link/sub")),
+          RecursiveMode::NonRecursive,
+        )]
+      };
+      assert_patterns(&analyzer, retarget_expected);
     }
   }
 
@@ -461,17 +475,24 @@ mod symlinks {
         .update(empty(), empty(), added(&missing))
         .await
         .expect("register missing dependency");
-      assert_patterns(
-        &analyzer,
+      let unlink_before_expected = if has_subdirectory {
         vec![(
-          InternedPath::from(project.join(if has_subdirectory { "link/sub" } else { "link" })),
-          if has_subdirectory {
-            RecursiveMode::NonRecursive
-          } else {
-            RecursiveMode::Recursive
-          },
-        )],
-      );
+          InternedPath::from(project.join("link/sub")),
+          RecursiveMode::NonRecursive,
+        )]
+      } else {
+        vec![
+          (
+            InternedPath::from(project.clone()),
+            RecursiveMode::NonRecursive,
+          ),
+          (
+            InternedPath::from(project.join("link")),
+            RecursiveMode::NonRecursive,
+          ),
+        ]
+      };
+      assert_patterns(&analyzer, unlink_before_expected);
 
       fs::remove_file(project.join("link")).expect("unlink resolved directory symlink");
       analyzer
@@ -480,7 +501,10 @@ mod symlinks {
         .expect("empty update after unlinking");
       assert_patterns(
         &analyzer,
-        vec![(InternedPath::from(project), RecursiveMode::Recursive)],
+        vec![(
+          InternedPath::from(project.clone()),
+          RecursiveMode::NonRecursive,
+        )],
       );
     }
   }
@@ -498,7 +522,7 @@ mod symlinks {
       &analyzer,
       vec![(
         InternedPath::from(project.clone()),
-        RecursiveMode::Recursive,
+        RecursiveMode::NonRecursive,
       )],
     );
 
@@ -510,10 +534,16 @@ mod symlinks {
       .expect("unchanged missing subscription");
     assert_patterns(
       &analyzer,
-      vec![(
-        InternedPath::from(project.join("link")),
-        RecursiveMode::NonRecursive,
-      )],
+      vec![
+        (
+          InternedPath::from(project.clone()),
+          RecursiveMode::NonRecursive,
+        ),
+        (
+          InternedPath::from(project.join("link")),
+          RecursiveMode::NonRecursive,
+        ),
+      ],
     );
   }
 
@@ -531,7 +561,7 @@ mod symlinks {
       &analyzer,
       vec![(
         InternedPath::from(project.clone()),
-        RecursiveMode::Recursive,
+        RecursiveMode::NonRecursive,
       )],
     );
 
@@ -543,10 +573,16 @@ mod symlinks {
       .expect("empty update");
     assert_patterns(
       &analyzer,
-      vec![(
-        InternedPath::from(project.join("link")),
-        RecursiveMode::NonRecursive,
-      )],
+      vec![
+        (
+          InternedPath::from(project.clone()),
+          RecursiveMode::NonRecursive,
+        ),
+        (
+          InternedPath::from(project.join("link")),
+          RecursiveMode::NonRecursive,
+        ),
+      ],
     );
   }
 
@@ -570,7 +606,10 @@ mod symlinks {
       }
       assert_patterns(
         &analyzer,
-        vec![(InternedPath::from(project), RecursiveMode::NonRecursive)],
+        vec![(
+          InternedPath::from(project.clone()),
+          RecursiveMode::NonRecursive,
+        )],
       );
 
       fs::remove_file(&target).expect("remove external file");
@@ -579,7 +618,15 @@ mod symlinks {
         .update(empty(), empty(), empty())
         .await
         .expect("empty update");
-      assert_patterns(&analyzer, vec![(link, RecursiveMode::NonRecursive)]);
+      let expected = if is_context {
+        vec![
+          (InternedPath::from(project), RecursiveMode::NonRecursive),
+          (link, RecursiveMode::NonRecursive),
+        ]
+      } else {
+        vec![(InternedPath::from(project), RecursiveMode::NonRecursive)]
+      };
+      assert_patterns(&analyzer, expected);
     }
   }
 }
@@ -691,7 +738,6 @@ async fn removing_nested_context_members_reports_each_path_and_its_affected_depe
   ] {
     let is_dependency = |path| files.0.contains(path) || missing.0.contains(path);
     let inside_dependency = is_dependency(&inside);
-    let child_dependency = is_dependency(&child);
     fs::create_dir(&child).expect("create nested context");
     fs::write(&inside, "").expect("populate nested context");
 
@@ -716,13 +762,57 @@ async fn removing_nested_context_members_reports_each_path_and_its_affected_depe
     .await;
 
     fs::remove_dir(&child).expect("remove empty context");
-    assert_context_removal(
-      &mut analyzer,
-      &child,
-      RemoveKind::Folder,
-      &[&parent],
-      child_dependency,
-    )
-    .await;
+    assert_context_removal(&mut analyzer, &child, RemoveKind::Folder, &[&parent], true).await;
   }
+}
+
+#[tokio::test]
+async fn an_event_on_a_known_directory_does_not_rescan_it() {
+  use std::sync::{Arc, Mutex};
+
+  use notify::event::ModifyKind;
+  use rspack_watcher::FsWatcherIgnored;
+
+  let temp = TempDir::new().expect("create fixture");
+  let ctx = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
+  let sub = ctx.join("sub");
+  let inner = sub.join("inner");
+  fs::create_dir(&sub).expect("create subdirectory");
+  fs::write(&inner, "before").expect("write member");
+
+  let queried = Arc::new(Mutex::new(Vec::new()));
+  let log = Arc::clone(&queried);
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |path| {
+    log.lock().expect("record query").push(path);
+    Box::pin(async { false })
+  }));
+  let mut analyzer = DirectoryAnalyzer::with_options(ignored, false);
+  let context = InternedPath::from(ctx);
+  analyzer
+    .register_and_scan_context(context.clone(), std::time::SystemTime::now())
+    .await
+    .expect("initial scan");
+  let visited_inner = || {
+    queried
+      .lock()
+      .expect("read queries")
+      .iter()
+      .any(|path| rspack_paths::Utf8Path::new(path) == inner)
+  };
+  assert!(visited_inner(), "initial scan must visit the member");
+  queried.lock().expect("reset queries").clear();
+
+  analyzer.on_native_event(
+    Event::new(EventKind::Modify(ModifyKind::Any)).add_path(sub.into_std_path_buf()),
+  );
+  assert!(
+    next_events(&mut analyzer)
+      .await
+      .contains(&(context, FsEventKind::Change))
+  );
+  assert!(!visited_inner(), "the known directory was scanned again");
 }

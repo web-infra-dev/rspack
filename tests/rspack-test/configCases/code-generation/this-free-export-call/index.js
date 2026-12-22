@@ -8,7 +8,8 @@ const required = [
 	require("./default-this"),
 	require("./named-default"),
 	require("./default-named-this"),
-	require("./eval-module")
+	require("./eval-module"),
+	require("./default-reassigned")
 ];
 
 const source = require("fs").readFileSync(__filename, "utf-8");
@@ -20,7 +21,7 @@ const wrappedCall = (module, name) =>
 	new RegExp(`\\(0,\\s*${access(module, name)}\\)\\(`);
 
 it("should drop the indirect call wrapper only for this-free exports", () => {
-	expect(required.length).toBe(8);
+	expect(required.length).toBe(9);
 	for (const [module, name] of [
 		["functions", "plainFunction"],
 		["functions", "arrowFunction"],
@@ -28,6 +29,8 @@ it("should drop the indirect call wrapper only for this-free exports", () => {
 		["functions", "nestedFunctionThis"],
 		["functions", "nestedClassThis"],
 		["functions", "renamedLater"],
+		["functions", "varFunction"],
+		["functions", "letArrow"],
 		["default_function", "default"],
 		["default_arrow", "default"],
 		["default_identifier", "default"],
@@ -42,8 +45,10 @@ it("should drop the indirect call wrapper only for this-free exports", () => {
 		["functions", "parameterThis"],
 		["functions", "computedKeyThis"],
 		["functions", "reassigned"],
+		["functions", "letReassigned"],
 		["default_this", "default"],
 		["default_named_this", "default"],
+		["default_reassigned", "default"],
 		["eval_module", "evalNeighbor"]
 	]) {
 		expect(source).toMatch(wrappedCall(module, name));

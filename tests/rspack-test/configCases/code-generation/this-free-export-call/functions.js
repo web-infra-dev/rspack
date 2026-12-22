@@ -59,3 +59,17 @@ export function reassign() {
 		return this;
 	};
 }
+
+export var varFunction = function () {
+	return "var";
+};
+
+export let letArrow = () => "let";
+
+export let letReassigned = () => "original";
+
+export function reassignLet() {
+	letReassigned = function () {
+		return this;
+	};
+}

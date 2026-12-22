@@ -119,23 +119,24 @@ impl SideEffectsFlagPlugin {
     Self::new_inner(analyze_side_effects_free, Default::default())
   }
 
-  async fn get_owning_side_effects(
+  fn get_cached_owning_side_effects(
     &self,
-    data: &mut ModuleFactoryCreateData,
     description_root: &Utf8Path,
-  ) -> Arc<OwningSideEffectsResult> {
-    if let Some(cached) = self
+  ) -> Option<Arc<OwningSideEffectsResult>> {
+    self
       .owning_side_effects_cache
       .read()
       .expect("sideEffects cache lock should not be poisoned")
       .get(description_root)
       .cloned()
-    {
-      cached.add_dependencies(data);
-      return cached;
-    }
+  }
 
-    let fs = &data.build_context.fs;
+  async fn resolve_owning_side_effects(
+    &self,
+    data: &mut ModuleFactoryCreateData,
+    description_root: &Utf8Path,
+  ) -> Arc<OwningSideEffectsResult> {
+    let fs = data.fs();
     let mut dir = description_root.parent();
     let mut result = OwningSideEffectsResult::default();
 
@@ -237,7 +238,13 @@ async fn nmf_module(
       return Ok(());
     }
 
-    inherited = self.get_owning_side_effects(data, description_root).await;
+    inherited = if let Some(cached) = self.get_cached_owning_side_effects(description_root) {
+      cached.add_dependencies(data);
+      cached
+    } else {
+      // Keep the filesystem lookup future out of the per-module hook.
+      Box::pin(self.resolve_owning_side_effects(data, description_root)).await
+    };
     let Some(owning) = &inherited.owning else {
       return Ok(());
     };
@@ -376,7 +383,7 @@ async fn optimize_dependencies(
   }
 
   let inner_start = logger.time("prepare connections");
-  let mut modules: Vec<_> = if !self.analyze_side_effects_free
+  let modules: Vec<_> = if !self.analyze_side_effects_free
     && let Some(mutations) = compilation
       .incremental
       .mutations_read(IncrementalPasses::OPTIMIZE_DEPENDENCIES)
@@ -447,11 +454,10 @@ async fn optimize_dependencies(
       .filter_map(|(&module, &state)| (state == ConnectionState::Active(false)).then_some(module))
       .collect()
   };
-  modules.sort_unstable();
   logger.time_end(inner_start);
 
   let inner_start = logger.time("find optimizable connections");
-  let mut optimized_connections = modules
+  let optimized_connections = modules
     .par_iter()
     .flat_map(|module| {
       module_graph
@@ -471,7 +477,6 @@ async fn optimize_dependencies(
       )
     })
     .collect::<Vec<_>>();
-  optimized_connections.sort_unstable_by_key(|(dep_id, _)| *dep_id);
   for (dep_id, can_optimize) in optimized_connections {
     if let Some(do_optimize) = can_optimize {
       side_effects_optimize_artifact.insert(dep_id, do_optimize);
@@ -488,6 +493,10 @@ async fn optimize_dependencies(
   do_optimizes.sort_unstable_by_key(|(dependency, _)| *dependency);
 
   let inner_start = logger.time("do optimize connections");
+  // The first pass contains distinct dependency IDs. Later passes only redirect them again.
+  build_module_graph_artifact
+    .get_module_graph_mut()
+    .reserve_dependency_extra_meta(do_optimizes.len());
   let mut do_optimized_count = 0;
   while !do_optimizes.is_empty() {
     do_optimized_count += do_optimizes.len();
@@ -667,7 +676,6 @@ fn can_optimize_connection(
       module_graph,
       exports_info_artifact,
       &resolve_filter,
-      &mut Default::default(),
     ) else {
       return None;
     };

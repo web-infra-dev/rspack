@@ -7,12 +7,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 const require = createRequire(import.meta.url);
 const coreRequire = createRequire(require.resolve("@rspack/core"));
 const { NativeWatcher } = coreRequire("@rspack/binding");
-const Watchpack = require(
-	path.join(
-		path.dirname(require.resolve("@rspack/core/package.json")),
-		"compiled/watchpack",
-	),
-);
 
 async function waitFor(predicate) {
 	const deadline = Date.now() + 5000;
@@ -23,7 +17,7 @@ async function waitFor(predicate) {
 /** @type {import("@rspack/test-tools").TCompilerCaseConfig[]} */
 export default ["files", "missing"].map((dependency) => ({
 	name: dependency,
-	description: `should match Watchpack's immediate ${dependency} notifications for a directory moved into place`,
+	description: `should immediately report ${dependency} when a directory moves into place`,
 	async run() {
 		const root = fs.mkdtempSync(
 			path.join(fs.realpathSync(os.tmpdir()), "rspack-moved-"),
@@ -35,6 +29,7 @@ export default ["files", "missing"].map((dependency) => ({
 		const names = ["a.js", "nested/b.js"];
 		const children = names.map((name) => path.join(destination, name));
 		const ignored = path.join(destination, "ignored.js");
+		const unregistered = path.join(destination, "unregistered.js");
 		const past = new Date(Date.now() - 10_000);
 		fs.mkdirSync(watched);
 		fs.mkdirSync(path.join(staging, "nested"), { recursive: true });
@@ -50,16 +45,12 @@ export default ["files", "missing"].map((dependency) => ({
 			...(dependency === "files" ? [...children, ignored] : []),
 		];
 		const missing = dependency === "missing" ? [...children, ignored] : [];
-		const options = {
+		const native = new NativeWatcher({
 			aggregateTimeout: 50,
 			ignored: ignored.replaceAll("\\", "/"),
-		};
-		const native = new NativeWatcher(options);
-		const watchpack = new Watchpack(options);
-		const nativeEvents = [];
-		const watchpackEvents = [];
-		const nativeBatches = [];
-		const watchpackBatches = [];
+		});
+		const events = [];
+		const batches = [];
 		const changes = (events) =>
 			new Set(
 				events
@@ -73,70 +64,52 @@ export default ["files", "missing"].map((dependency) => ({
 			BigInt(Date.now()),
 			(error, batch) => {
 				expect(error).toBe(null);
-				nativeBatches.push({
+				batches.push({
 					changes: batch.changedFiles,
 					removals: batch.removedFiles,
-					raw: changes(nativeEvents),
+					raw: changes(events),
 				});
 			},
-			(event) => nativeEvents.push(event),
+			(event) => events.push(event),
 		);
-		watchpack.on("change", (file) =>
-			watchpackEvents.push({ kind: "change", path: file }),
-		);
-		watchpack.on("remove", (file) =>
-			watchpackEvents.push({ kind: "remove", path: file }),
-		);
-		watchpack.on("aggregated", (changed, removed) =>
-			watchpackBatches.push({
-				changes: [...changed],
-				removals: [...removed],
-				raw: changes(watchpackEvents),
-			}),
-		);
-		watchpack.watch({ files, directories: [], missing, startTime: Date.now() });
 		try {
-			await waitFor(
-				() =>
-					native
-						.collectTimeInfoEntries()
-						.fileTimestamps.entries.some((row) => row.path === ready) &&
-					watchpack.getTimeInfoEntries().has(ready),
+			await waitFor(() =>
+				native
+					.collectTimeInfoEntries()
+					.fileTimestamps.entries.some((row) => row.path === ready),
 			);
 			fs.writeFileSync(ready, "1");
-			await waitFor(
-				() =>
-					nativeBatches.some((batch) => batch.changes.includes(ready)) &&
-					watchpackBatches.some((batch) => batch.changes.includes(ready)),
+			await waitFor(() =>
+				batches.some((batch) => batch.changes.includes(ready)),
 			);
-			nativeEvents.length = watchpackEvents.length = 0;
-			nativeBatches.length = watchpackBatches.length = 0;
+			events.length = 0;
+			batches.length = 0;
 			fs.renameSync(staging, destination);
 			await waitFor(() =>
-				[nativeBatches, watchpackBatches].every((batches) =>
-					children.every((child) =>
-						batches.some((batch) => batch.changes.includes(child)),
-					),
+				children.every((child) =>
+					batches.some((batch) => batch.changes.includes(child)),
 				),
 			);
-			for (const [events, batches] of [
-				[watchpackEvents, watchpackBatches],
-				[nativeEvents, nativeBatches],
-			]) {
-				expect(
-					[...new Set(batches.flatMap((batch) => batch.changes))].sort(),
-				).toEqual([...children].sort());
-				expect(batches.flatMap((batch) => batch.removals)).toEqual([]);
-				expect([...changes(events)].sort()).toEqual([...children].sort());
-				for (const batch of batches) {
-					for (const child of children) {
-						if (batch.changes.includes(child))
-							expect(batch.raw.has(child)).toBe(true);
-					}
+			// A late ready.js notification can share the moved files' batch.
+			const expectMovedFiles = (paths) => {
+				const actual = new Set(paths);
+				actual.delete(ready);
+				expect(actual).toEqual(new Set(children));
+			};
+			expectMovedFiles(batches.flatMap((batch) => batch.changes));
+			expectMovedFiles(changes(events));
+			expect(batches.flatMap((batch) => batch.removals)).toEqual([]);
+			for (const event of events) {
+				expect(event.path).not.toBe(ignored);
+				expect(event.path).not.toBe(unregistered);
+			}
+			for (const batch of batches) {
+				for (const child of children) {
+					if (batch.changes.includes(child))
+						expect(batch.raw.has(child)).toBe(true);
 				}
 			}
 		} finally {
-			watchpack.close();
 			await native.close();
 			fs.rmSync(root, { recursive: true, force: true });
 		}

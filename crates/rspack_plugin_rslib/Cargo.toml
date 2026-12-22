@@ -10,7 +10,6 @@ version.workspace = true
 [dependencies]
 cow-utils                  = { workspace = true }
 pathdiff                   = { workspace = true, features = ["camino"] }
-rspack_cacheable           = { workspace = true }
 rspack_collections         = { workspace = true }
 rspack_core                = { workspace = true }
 rspack_error               = { workspace = true }
@@ -26,7 +25,6 @@ rspack_util                = { workspace = true }
 
 async-trait       = { workspace = true }
 rustc-hash        = { workspace = true }
-serde_json        = { workspace = true }
 simd-json         = { workspace = true }
 swc_core          = { workspace = true }
 swc_next_ecma_ast = { workspace = true }

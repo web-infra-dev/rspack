@@ -38,7 +38,6 @@ impl DependencyCodeGeneration for ESMAcceptDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMAcceptDependencyTemplate;
 
@@ -99,7 +98,7 @@ impl DependencyTemplate for ESMAcceptDependencyTemplate {
           true,
         );
         if default_interop {
-          runtime_template.default_interop_var(&binding.import_var);
+          runtime_template.mark_default_interop(&binding.import_var);
           stmts.push_str(&runtime_template.default_interop_statement(&binding.import_var, true));
         }
         if condition == "true" {

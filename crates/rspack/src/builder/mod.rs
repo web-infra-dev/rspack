@@ -63,7 +63,7 @@ use rspack_core::{
   runtime_mode::RuntimeMode,
 };
 use rspack_error::{Error, Result};
-use rspack_fs::{IntermediateFileSystem, NativeFileSystem, ReadableFileSystem, WritableFileSystem};
+use rspack_fs::{NativeFileSystem, ReadableFileSystem, WritableFileSystem};
 use rspack_hash::{HashDigest, HashFunction, HashSalt};
 use rspack_paths::{AssertUtf8, Utf8PathBuf};
 use rspack_regex::RspackRegex;
@@ -114,7 +114,7 @@ pub struct CompilerBuilder {
   options_builder: CompilerOptionsBuilder,
   plugins: Vec<BoxPlugin>,
   input_filesystem: Option<Arc<dyn ReadableFileSystem>>,
-  intermediate_filesystem: Option<Arc<dyn IntermediateFileSystem>>,
+  intermediate_filesystem: Option<Arc<dyn WritableFileSystem>>,
   output_filesystem: Option<Arc<dyn WritableFileSystem>>,
 }
 
@@ -439,7 +439,7 @@ impl CompilerBuilder {
   /// Set the intermediate filesystem.
   pub fn intermediate_filesystem(
     &mut self,
-    intermediate_filesystem: Arc<dyn IntermediateFileSystem>,
+    intermediate_filesystem: Arc<dyn WritableFileSystem>,
   ) -> &mut Self {
     self.intermediate_filesystem = Some(intermediate_filesystem);
     self
@@ -1049,7 +1049,6 @@ impl CompilerOptionsBuilder {
       output_builder.module.unwrap_or_default(),
       Some(&target_properties),
       is_affected_by_browserslist,
-      development,
       &self.entry,
       future_defaults,
     )?;
@@ -2479,7 +2478,7 @@ impl OutputOptionsBuilder {
 
   /// Tells Rspack to include comments in bundles with information about the contained modules.
   ///
-  /// Default set to `PathInfo::Bool(true)`.
+  /// Defaults to `PathInfo::Bool(false)`.
   pub fn pathinfo(&mut self, pathinfo: PathInfo) -> &mut Self {
     self.pathinfo = Some(pathinfo);
     self
@@ -2788,7 +2787,6 @@ impl OutputOptionsBuilder {
     output_module: bool,
     target_properties: Option<&TargetProperties>,
     is_affected_by_browserslist: bool,
-    development: bool,
     entry: &FxIndexMap<String, EntryDescription>,
     _future_defaults: bool,
   ) -> Result<OutputOptions> {
@@ -2796,13 +2794,7 @@ impl OutputOptionsBuilder {
 
     let path = f!(self.path.take(), || { context.as_path().join("dist") });
 
-    let pathinfo = f!(self.pathinfo.take(), || {
-      if development {
-        PathInfo::Bool(true)
-      } else {
-        PathInfo::Bool(false)
-      }
-    });
+    let pathinfo = d!(self.pathinfo.take(), PathInfo::Bool(false));
 
     let clean = d!(self.clean.take(), CleanOptions::CleanAll(false));
 
@@ -3201,17 +3193,15 @@ impl OutputOptionsBuilder {
           enabled_wasm_loading_types.insert(WasmLoadingType::Universal);
         }
         for (_, desc) in entry.iter() {
+          if let Some(WasmLoading::Enable(ty)) = &desc.wasm_loading {
+            enabled_wasm_loading_types.insert(ty.clone());
+          }
           if let Some(ChunkLoading::Enable(ChunkLoadingType::Custom(s))) = &desc.chunk_loading
             && s == "universal"
           {
             enabled_wasm_loading_types.insert(WasmLoadingType::Universal);
           }
         }
-        // for (_, desc) in entry.iter() {
-        //   if let Some(wasm_loading) = &desc.wasm_loading {
-        //     enabled_wasm_loading_types.push(wasm_loading.clone());
-        //   }
-        // }
         enabled_wasm_loading_types
       }
     );

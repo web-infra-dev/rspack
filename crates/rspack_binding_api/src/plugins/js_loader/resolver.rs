@@ -1,10 +1,5 @@
 use std::{borrow::Cow, sync::Arc};
 
-use concat_string::concat_string;
-use rspack_cacheable::{
-  cacheable, cacheable_dyn,
-  with::{AsOption, AsRefStr},
-};
 use rspack_core::{
   BoxLoader, Context, Loader, LoaderExecutionKind, ModuleFactoryCreateData, ModuleRuleUseLoader,
   NormalModuleFactoryResolveLoader, ResolveResult, Resolver, Resource, RunnerContext,
@@ -14,22 +9,19 @@ use rspack_error::Result;
 use rspack_hook::plugin_hook;
 use rspack_loader_runner::DescriptionData;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathExt};
-use rspack_util::identifier::split_at_query_mark;
+use rspack_util::{concat_string, identifier::split_at_query_mark};
 
 use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
 
-#[cacheable]
 #[derive(Debug)]
 pub struct JsLoader {
   path: String,
   query: Option<Box<str>>,
   cache_name: Option<Box<str>>,
-  #[cacheable(with=AsOption<AsRefStr>)]
   r#type: Option<Cow<'static, str>>,
   build_dependencies: Vec<InternedPath>,
 }
 
-#[cacheable_dyn]
 impl Loader<RunnerContext> for JsLoader {
   fn request(&self) -> Cow<'_, str> {
     match self.query.as_deref() {
@@ -71,7 +63,7 @@ fn resolve_package_loader_name(
   if relative_path.is_empty() {
     Some(package_name.into())
   } else {
-    Some(concat_string!(package_name, "/", relative_path.as_ref()).into_boxed_str())
+    Some(concat_string!(package_name, "/", relative_path).into_boxed_str())
   }
 }
 
@@ -172,7 +164,7 @@ pub(crate) async fn resolve_loader(
       } else {
         l.ident
           .as_ref()
-          .map(|ident| concat_string!("??", ident.as_str()).into_boxed_str())
+          .map(|ident| concat_string!("??", ident).into_boxed_str())
       };
       Ok(Some(Arc::new(JsLoader {
         path,

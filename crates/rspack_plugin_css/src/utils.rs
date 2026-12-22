@@ -20,10 +20,7 @@ use rspack_util::{
   placeholder::PlaceholderFinder,
 };
 
-use crate::{
-  dependency::{CssIcssImportDependency, CssImportDependency},
-  parser_and_generator::CssParserAndGenerator,
-};
+use crate::{dependency::CssImportDependency, parser_and_generator::CssParserAndGenerator};
 
 pub const AUTO_PUBLIC_PATH_PLACEHOLDER: &str = "__RSPACK_PLUGIN_CSS_AUTO_PUBLIC_PATH__";
 pub const RUNTIME_PUBLIC_PATH_PLACEHOLDER: &str = "__RSPACK_PLUGIN_CSS_RUNTIME_PUBLIC_PATH__";
@@ -110,35 +107,14 @@ pub(crate) fn css_attribute_export_type(
     .and_then(|value| (value == "css").then_some(CssExportType::CssStyleSheet))
 }
 
-pub(crate) fn css_dependency_export_type(dependency: &dyn Dependency) -> Option<CssExportType> {
-  dependency
-    .downcast_ref::<CssImportDependency>()
+pub(crate) fn css_dependency_meta(
+  dependency: &dyn Dependency,
+) -> (Option<&CssImportDependency>, Option<CssExportType>) {
+  let import = dependency.downcast_ref::<CssImportDependency>();
+  let export_type = import
     .and_then(|dep| dep.export_type())
-}
-
-pub(crate) struct CssDependencyMeta {
-  pub is_css_import_dependency: bool,
-  pub is_css_dependency: bool,
-  pub render_conditions: Vec<CssModuleRenderCondition>,
-  pub export_type: Option<CssExportType>,
-}
-
-pub(crate) fn css_dependency_meta(dependency: &dyn Dependency) -> CssDependencyMeta {
-  let css_import_dependency = dependency.downcast_ref::<CssImportDependency>();
-  let is_css_import_dependency = css_import_dependency.is_some();
-  let is_css_dependency = is_css_import_dependency
-    || dependency
-      .downcast_ref::<CssIcssImportDependency>()
-      .is_some();
-
-  CssDependencyMeta {
-    is_css_import_dependency,
-    is_css_dependency,
-    render_conditions: css_import_dependency
-      .map_or_default(|dep| dep.render_conditions().cloned().collect()),
-    export_type: css_dependency_export_type(dependency)
-      .or_else(|| css_attribute_export_type(dependency.get_attributes())),
-  }
+    .or_else(|| css_attribute_export_type(dependency.get_attributes()));
+  (import, export_type)
 }
 
 /// Values that only depend on the module and the generator options, reused by every local ident
@@ -512,18 +488,15 @@ impl LocalIdentNameRenderOptions<'_> {
 pub(crate) fn export_locals_convention(
   key: &str,
   locals_convention: CssExportsConvention,
-) -> Vec<String> {
-  let mut res = Vec::with_capacity(3);
-  if locals_convention.as_is() {
-    res.push(key.to_string());
-  }
-  if locals_convention.camel_case() {
-    res.push(key.to_lower_camel_case());
-  }
-  if locals_convention.dashes() {
-    res.push(key.to_kebab_case());
-  }
-  res
+) -> impl Iterator<Item = String> {
+  let original = locals_convention.as_is().then_some(key);
+  let camel_case = locals_convention.camel_case().then_some(key);
+  let dashes = locals_convention.dashes().then_some(key);
+  original
+    .into_iter()
+    .map(str::to_owned)
+    .chain(camel_case.into_iter().map(|key| key.to_lower_camel_case()))
+    .chain(dashes.into_iter().map(|key| key.to_kebab_case()))
 }
 
 pub fn css_parsing_traceable_error(

@@ -113,6 +113,20 @@ impl<T> AsVecConverter for std::sync::Arc<[T]> {
   }
 }
 
+// for Box<[T]>
+impl<T> AsVecConverter for Box<[T]> {
+  type Item = T;
+  fn len(&self) -> usize {
+    <[T]>::len(self)
+  }
+  fn iter(&self) -> impl Iterator<Item = &Self::Item> {
+    <[T]>::iter(self)
+  }
+  fn from(data: impl Iterator<Item = Result<Self::Item>>) -> Result<Self> {
+    data.collect()
+  }
+}
+
 // for HashSet
 impl<T, S> AsVecConverter for std::collections::HashSet<T, S>
 where

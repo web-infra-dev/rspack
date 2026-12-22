@@ -1,7 +1,6 @@
 use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext,
@@ -26,7 +25,6 @@ use crate::{
   utils::{json_stringify, module_identifier_namespace},
 };
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ConsumeSharedModule {
   build_result: ModuleBuildResultState,
@@ -68,15 +66,30 @@ impl ConsumeSharedModule {
     self.options.required_version.as_ref()
   }
 
+  pub(crate) fn has_fallback(&self) -> bool {
+    self.options.import.is_some()
+  }
+
+  pub(crate) fn is_singleton(&self) -> bool {
+    self.options.singleton
+  }
+
   pub fn new(context: Context, options: crate::ConsumeOptions, runtime_mode: RuntimeMode) -> Self {
     Self::new_enhanced(context, options.into(), runtime_mode)
   }
 
   pub fn new_enhanced(
     context: Context,
-    options: EnhancedConsumeOptions,
+    mut options: EnhancedConsumeOptions,
     runtime_mode: RuntimeMode,
   ) -> Self {
+    // A package self-reference and a wildcard dependency share one consumer
+    // and both emit "*". Keep its runtime hash independent of resolution order.
+    if let Some(ConsumeVersion::Version(version)) = &options.required_version
+      && version == "*"
+    {
+      options.required_version = None;
+    }
     let scopes_key = options.share_scope.key();
     let namespace = module_identifier_namespace(runtime_mode);
     let identity_key = SharedIdentity::new(
@@ -147,7 +160,6 @@ impl ConsumeSharedModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for ConsumeSharedModule {
   impl_module_state!();

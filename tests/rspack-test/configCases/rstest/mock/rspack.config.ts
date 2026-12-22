@@ -335,4 +335,8 @@ export default defineConfig([
       '@rstest/core': 'global @rstest/core',
     },
   },
+  rstestEntry('./sameSpanHoistCollision.js'),
+  rstestEntry('./multiDeclaratorHoisted.js'),
+  rstestEntry('./hoistedWithDoMock.js'),
+  rstestEntry('./topLevelAwaitImportMock.js'),
 ]);

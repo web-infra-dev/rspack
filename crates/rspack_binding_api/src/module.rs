@@ -137,18 +137,23 @@ pub fn module_get_build_info<'env>(
   let mut this = module;
   let raw_env = env.raw();
   let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
-  if let Some(r) = &*reference.build_info_ref.borrow() {
-    return r.as_object(env);
+  if let Some(mut build_info) = reference.get_build_info_ref(env)? {
+    if !reference.is_worker() && crate::build_info::has_worker_build_info_mutations() {
+      crate::build_info::sync_build_info_extras(env, &reference, &mut build_info)?;
+    }
+    return Ok(build_info);
   }
-  let mut build_info = BuildInfo::new(&reference).get_jsobject(env)?;
+  let (mut build_info, extras_version) =
+    BuildInfo::new(&reference).get_jsobject_with_version(env)?;
   this.set_property(
     env.symbol_for(symbols::MODULE_BUILD_INFO_SYMBOL)?,
     build_info,
   )?;
   let r = WeakRef::new(raw_env, &mut build_info)?;
-  let result = r.as_object(env);
+  let result = r.as_object(env)?;
   *reference.build_info_ref.borrow_mut() = Some(r);
-  result
+  reference.set_build_info_extras_version(extras_version);
+  Ok(result)
 }
 
 #[napi(ts_args_type = "module: Module, value: BuildInfo")]
@@ -161,7 +166,7 @@ pub fn module_set_build_info(
   let raw_env = env.raw();
   let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
   let new_build_info = BuildInfo::new(&reference);
-  let mut new_instance = new_build_info.get_jsobject(env)?;
+  let (mut new_instance, extras_version) = new_build_info.get_jsobject_with_version(env)?;
 
   let names = input_object.get_all_property_names(
     napi::KeyCollectionMode::OwnOnly,
@@ -186,6 +191,7 @@ pub fn module_set_build_info(
     new_instance,
   )?;
   *reference.build_info_ref.borrow_mut() = Some(WeakRef::new(raw_env, &mut new_instance)?);
+  reference.set_build_info_extras_version(extras_version);
   Ok(())
 }
 
@@ -285,6 +291,7 @@ pub struct ModuleHandle {
   context: Option<Context>,
   original_source_ref: RefCell<Option<OriginalSourceNapiRef>>,
   build_info_ref: RefCell<Option<WeakRef>>,
+  build_info_extras_version: Cell<u64>,
 }
 
 impl ModuleHandle {
@@ -299,7 +306,32 @@ impl ModuleHandle {
       pointer: Cell::new(value.pointer),
       original_source_ref: RefCell::new(None),
       build_info_ref: RefCell::new(None),
+      build_info_extras_version: Cell::new(0),
     }
+  }
+
+  pub(crate) fn has_build_info_ref(&self) -> bool {
+    self.build_info_ref.borrow().is_some()
+  }
+
+  pub(crate) fn build_info_extras_version(&self) -> u64 {
+    self.build_info_extras_version.get()
+  }
+
+  pub(crate) fn set_build_info_extras_version(&self, version: u64) {
+    self.build_info_extras_version.set(version);
+  }
+
+  pub(crate) fn get_build_info_ref<'env>(
+    &self,
+    env: &'env Env,
+  ) -> napi::Result<Option<Object<'env>>> {
+    self
+      .build_info_ref
+      .borrow()
+      .as_ref()
+      .map(|r| r.as_object(env))
+      .transpose()
   }
 
   pub(crate) fn set_direct_access(&self, value: &mut ModuleObject) {
@@ -411,6 +443,39 @@ impl ModuleHandle {
     self.with_ref(|_, module| f(module))
   }
 
+  pub(crate) fn try_with_local_ref<R>(
+    &self,
+    f: impl FnOnce(&dyn rspack_core::Module) -> napi::Result<R>,
+  ) -> napi::Result<Option<R>> {
+    if self.worker {
+      return self
+        .pointer
+        .get()
+        .map(|pointer| {
+          // SAFETY: The worker loader task owns the module exclusively until it
+          // finishes and revokes direct access.
+          f(unsafe { pointer.ptr.as_ref() })
+        })
+        .transpose();
+    }
+    COMPILER_REFERENCES
+      .with(|references| {
+        references.with_ref(&self.compiler_id, |compiler| {
+          let compilation = &compiler.compiler.compilation;
+          if let Some(module) = compilation.module_by_identifier(&self.identifier) {
+            self.pointer.set(None);
+            f(module.as_ref()).map(Some)
+          } else if let Some(pointer) = self.pointer.get() {
+            // SAFETY: The caller keeps the module alive until the JS invocation has finished.
+            f(unsafe { pointer.ptr.as_ref() }).map(Some)
+          } else {
+            Ok(None)
+          }
+        })
+      })
+      .unwrap_or(Ok(None))
+  }
+
   pub(crate) fn with_mut<R>(
     &self,
     f: impl FnOnce(&mut dyn rspack_core::Module) -> napi::Result<R>,
@@ -510,7 +575,7 @@ impl ModuleHandle {
   pub fn name_for_condition(&self) -> napi::Result<Either<String, ()>> {
     self.with_local_ref(|module| {
       Ok(match module.name_for_condition() {
-        Some(s) => Either::A(s.to_string()),
+        Some(s) => Either::A(s.into()),
         None => Either::B(()),
       })
     })

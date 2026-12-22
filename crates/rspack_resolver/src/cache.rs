@@ -19,12 +19,15 @@ use crate::{
   FileMetadata, FileSystem, JSONError, ResolveError, ResolveOptions, TsConfig,
   context::ResolveContext as Ctx,
   package_json::{PackageJson, off_to_location},
+  package_map::PackageMapCache,
 };
 
 pub struct Cache {
   pub(crate) fs: Box<dyn FileSystem + Send + Sync>,
   paths: DashSet<CachedPath, BuildHasherDefault<IdentityHasher>>,
   tsconfigs: DashMap<Utf8PathBuf, Arc<TsConfig>, BuildHasherDefault<FxHasher>>,
+  /// Lazily loaded package maps of [ResolveOptions::package_map].
+  pub(crate) package_map: PackageMapCache,
 }
 
 impl Cache {
@@ -33,12 +36,14 @@ impl Cache {
       fs,
       paths: DashSet::default(),
       tsconfigs: DashMap::default(),
+      package_map: PackageMapCache::default(),
     }
   }
 
   pub fn clear(&self) {
     self.paths.clear();
     self.tsconfigs.clear();
+    self.package_map.clear();
   }
 
   pub fn value(&self, path: &Utf8Path) -> CachedPath {

@@ -10,7 +10,6 @@ use std::{
 
 use async_trait::async_trait;
 use derive_more::Debug;
-use rspack_cacheable::cacheable_dyn;
 use rspack_error::Result;
 use rspack_hash::RspackHasher;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
@@ -33,6 +32,22 @@ impl LoaderExecutionKind {
   #[inline]
   pub fn is_javascript(self) -> bool {
     matches!(self, Self::JavaScript { .. })
+  }
+
+  #[inline]
+  pub fn is_parallel_javascript(self) -> bool {
+    matches!(self, Self::JavaScript { parallel: true })
+  }
+
+  #[inline]
+  pub fn resolve(self, metadata: Option<&LoaderMetadata>) -> Self {
+    match self {
+      Self::Native => Self::Native,
+      Self::JavaScript { parallel } => Self::JavaScript {
+        parallel: !cfg!(target_family = "wasm")
+          && (parallel || metadata.is_some_and(|metadata| metadata.parallel)),
+      },
+    }
   }
 }
 
@@ -279,7 +294,6 @@ impl<Context: Send> Display for LoaderItemList<'_, Context> {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 pub trait Loader<Context = ()>: Send + Sync
 where
@@ -339,16 +353,7 @@ impl<C: Send> From<Arc<dyn Loader<C>>> for LoaderItem<C> {
 impl<C: Send> LoaderItem<C> {
   pub(crate) fn new(loader: Arc<dyn Loader<C>>, metadata: Option<Arc<LoaderMetadata>>) -> Self {
     let request = loader.request().into_owned();
-    let execution_kind = match loader.execution_kind() {
-      LoaderExecutionKind::Native => LoaderExecutionKind::Native,
-      LoaderExecutionKind::JavaScript { parallel } => LoaderExecutionKind::JavaScript {
-        parallel: !cfg!(target_family = "wasm")
-          && (parallel
-            || metadata
-              .as_deref()
-              .is_some_and(|metadata| metadata.parallel)),
-      },
-    };
+    let execution_kind = loader.execution_kind().resolve(metadata.as_deref());
     let ResourceParsedData {
       path,
       query,
@@ -396,15 +401,12 @@ pub fn parse_resource(resource: &str) -> ResourceParsedData {
 pub(crate) mod test {
   use std::{borrow::Cow, sync::Arc};
 
-  use rspack_cacheable::{cacheable, cacheable_dyn};
   use rspack_paths::Utf8PathBuf;
 
   use super::{Loader, LoaderItem};
 
-  #[cacheable]
   #[allow(dead_code)]
   pub(crate) struct Custom;
-  #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for Custom {
     fn request(&self) -> Cow<'_, str> {
@@ -412,10 +414,8 @@ pub(crate) mod test {
     }
   }
 
-  #[cacheable]
   #[allow(dead_code)]
   pub(crate) struct Custom2;
-  #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for Custom2 {
     fn request(&self) -> Cow<'_, str> {
@@ -423,10 +423,8 @@ pub(crate) mod test {
     }
   }
 
-  #[cacheable]
   #[allow(dead_code)]
   pub(crate) struct Builtin;
-  #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for Builtin {
     fn request(&self) -> Cow<'_, str> {
@@ -434,10 +432,8 @@ pub(crate) mod test {
     }
   }
 
-  #[cacheable]
   pub(crate) struct PosixNonLenBlankUnicode;
 
-  #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for PosixNonLenBlankUnicode {
     fn request(&self) -> Cow<'_, str> {
@@ -445,9 +441,7 @@ pub(crate) mod test {
     }
   }
 
-  #[cacheable]
   pub(crate) struct WinNonLenBlankUnicode;
-  #[cacheable_dyn]
   #[async_trait::async_trait]
   impl Loader<()> for WinNonLenBlankUnicode {
     fn request(&self) -> Cow<'_, str> {

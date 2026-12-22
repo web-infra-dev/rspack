@@ -39,6 +39,7 @@ use swc_next_ecma_ast::{
   MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
   SourceType, Span, SymbolId, ThisExpression,
 };
+use walk_this::ThisFreeState;
 pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
 use crate::{
@@ -173,21 +174,20 @@ where
 
 // Most parsed member chains are one or two segments long, so keep them inline.
 pub type AtomMembers = SmallVec<[Atom; 2]>;
-pub type OptionalMembers = SmallVec<[bool; 2]>;
+pub type OptionalMembers = SmallVec<[bool; 4]>;
 pub type MemberRanges = SmallVec<[Span; 2]>;
-type RawMembers = SmallVec<[RawMember; 2]>;
+type RawMembers = SmallVec<[RawMember; 4]>;
 
-/// Keep each segment together until its root needs member hooks. Spans and
-/// owned names are only read when materializing the parallel hook arguments.
+/// Keep the AST handle and the effective optional flag until a hook needs
+/// the property name and object span. Four segments fit in 32 bytes.
 struct RawMember {
-  property: PropertyKeyData,
-  object: Expr,
+  node: MemberExpression,
   optional: bool,
 }
 
 impl RawMember {
   fn atom(&self, ast: &Ast<'_>) -> Atom {
-    match self.property {
+    match ast.property_key_data(self.node.property(ast)) {
       PropertyKeyData::IdentifierName(identifier) => Atom::from(ast.get_utf8(identifier.name(ast))),
       property => member_property_key_data_to_atom(ast, property)
         .expect("validated computed member property should convert to an atom"),
@@ -203,7 +203,7 @@ struct RawExtractedMemberExpressionChainData {
 /// Preserve extraction order (outermost first) for consumers that reverse it.
 fn materialize_members(
   ast: &Ast<'_>,
-  members: RawMembers,
+  members: &[RawMember],
 ) -> (AtomMembers, OptionalMembers, MemberRanges) {
   let mut atoms = AtomMembers::with_capacity(members.len());
   let mut optionals = OptionalMembers::with_capacity(members.len());
@@ -211,7 +211,7 @@ fn materialize_members(
   for member in members {
     atoms.push(member.atom(ast));
     optionals.push(member.optional);
-    ranges.push(member.object.span(ast));
+    ranges.push(member.node.object(ast).span(ast));
   }
   (atoms, optionals, ranges)
 }
@@ -339,12 +339,6 @@ impl PatRef {
       PatRef::Borrowed(pattern) | PatRef::Owned(pattern) => *pattern,
     }
   }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScopeTerminated {
-  Return,
-  Throw,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -481,7 +475,8 @@ pub struct JavascriptParser<'parser> {
   // #3530: https://github.com/rust-lang/rust-clippy/issues/3530
   #[allow(clippy::vec_box)]
   blocks: Vec<Option<Box<AsyncDependenciesBlock>>>,
-  block_parents: Vec<Option<usize>>,
+  // (child, parent) pairs in reservation order. Top-level blocks have no entry.
+  block_parents: Vec<(usize, usize)>,
   // ===== inputs =======
   pub(crate) source: &'parser str,
   pub ast: &'parser ParsedJavaScriptAst<'parser>,
@@ -513,10 +508,11 @@ pub struct JavascriptParser<'parser> {
   pub(crate) top_level_scope: TopLevelScope,
   pub(crate) current_tag_info: Option<TagInfoId>,
   pub in_try: bool,
-  pub(crate) terminated: Option<ScopeTerminated>,
+  pub(crate) terminated: bool,
   pub(crate) in_short_hand: bool,
   pub(crate) in_assignment_pattern: bool,
   pub(crate) in_tagged_template_tag: bool,
+  pub(crate) member_write_target: Option<Span>,
   /// The key and whether the object is the call receiver while walking `obj[key]`.
   pub(crate) computed_member: Option<(IdentifierReference, bool)>,
   pub(crate) namespace_keys: Option<FxHashMap<SymbolId, &'parser str>>,
@@ -543,7 +539,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) collecting_dependencies_for_block: Option<usize>,
   pub(crate) dependencies_in_branch_guard: Option<FxHashMap<DependencyRange, DependencyId>>,
   pub(crate) current_branch_guard: Option<DependencyBranchGuard>,
-  this_free_exports: walk_this::ThisFreeExports,
+  this_free: ThisFreeState,
 }
 
 impl<'parser> JavascriptParser<'parser> {
@@ -680,13 +676,11 @@ impl<'parser> JavascriptParser<'parser> {
   ) -> Self {
     let warning_diagnostics: Vec<Diagnostic> = Vec::new();
     let errors = Vec::new();
-    // These three vectors are moved into the scan result and stay alive for the
-    // whole build, so their capacity is a per-module constant cost. Most modules
-    // have a handful of dependencies and no async blocks, while presentational
-    // dependencies average around seven in a large app, so start small without
-    // going all the way down to one element and let the rare large module grow.
+    // The dependency vectors stay alive for the whole build. Most modules have
+    // a handful of dependencies and around seven presentational dependencies.
+    // Most have no async blocks, so allocate block storage on the first push.
     let dependencies = Vec::with_capacity(16);
-    let blocks = Vec::with_capacity(4);
+    let blocks = Vec::new();
     let presentational_dependencies = Vec::with_capacity(8);
     let parser_exports_state: Option<bool> = None;
     let definitions_db = ScopeInfoDB::with_semantic(ast);
@@ -706,12 +700,13 @@ impl<'parser> JavascriptParser<'parser> {
       presentational_dependencies,
       blocks,
       in_try: false,
-      terminated: None,
+      terminated: false,
       in_short_hand: false,
       in_assignment_pattern: false,
       top_level_scope: TopLevelScope::Top,
       is_esm: matches!(module_type, ModuleType::JsEsm),
       in_tagged_template_tag: false,
+      member_write_target: None,
       computed_member: None,
       namespace_keys: None,
       definitions_db,
@@ -748,7 +743,7 @@ impl<'parser> JavascriptParser<'parser> {
       block_parents: Vec::new(),
       dependencies_in_branch_guard: None,
       current_branch_guard: None,
-      this_free_exports: Default::default(),
+      this_free: Default::default(),
     }
   }
 
@@ -763,20 +758,14 @@ impl<'parser> JavascriptParser<'parser> {
       // from children to parents while preserving each block's insertion order.
       let mut nested_blocks = vec![Vec::new(); self.blocks.len()];
       let mut blocks = Vec::new();
-      for (index, (block, parent)) in self
-        .blocks
-        .into_iter()
-        .zip(self.block_parents)
-        .enumerate()
-        .rev()
-      {
+      for (index, block) in self.blocks.into_iter().enumerate().rev() {
         let mut block = block.expect("reserved parser block should be initialized");
         // Drain the indexed adjacency list without moving it out of its parent.
         #[allow(clippy::iter_with_drain)]
         for child in nested_blocks[index].drain(..).rev() {
           block.add_block(child);
         }
-        if let Some(parent) = parent {
+        if let Some((_, parent)) = self.block_parents.pop_if(|(child, _)| *child == index) {
           nested_blocks[parent].push(block.into());
         } else {
           blocks.push(block);
@@ -905,9 +894,9 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn reserve_block(&mut self) -> usize {
     let index = self.blocks.len();
     self.blocks.push(None);
-    self
-      .block_parents
-      .push(self.collecting_dependencies_for_block);
+    if let Some(parent) = self.collecting_dependencies_for_block {
+      self.block_parents.push((index, parent));
+    }
     index
   }
 
@@ -1001,6 +990,15 @@ impl<'parser> JavascriptParser<'parser> {
     } else {
       false
     }
+  }
+
+  pub fn needs_space_before(&self, pos: u32) -> bool {
+    pos
+      .checked_sub(1)
+      .and_then(|index| self.source.as_bytes().get(index as usize))
+      .is_some_and(|&byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || !byte.is_ascii()
+      })
   }
 
   pub fn set_asi_position(&mut self, pos: u32) -> bool {
@@ -1355,7 +1353,7 @@ impl<'parser> JavascriptParser<'parser> {
           .map(|member| member.atom(ast))
           .collect();
         let (mut members, mut members_optionals, mut member_ranges) =
-          materialize_members(ast, members);
+          materialize_members(ast, &members);
         members.reverse();
         members_optionals.reverse();
         member_ranges.reverse();
@@ -1383,7 +1381,7 @@ impl<'parser> JavascriptParser<'parser> {
         } = self.get_name_info_from_root(object)?;
 
         let (mut members, mut members_optionals, mut member_ranges) =
-          materialize_members(ast, members);
+          materialize_members(ast, &members);
         let name = object_and_members_to_name(resolved_root, &members);
         members.reverse();
         members_optionals.reverse();
@@ -1429,7 +1427,7 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn extract_member_expression_chain(&self, expr: Expr) -> ExtractedMemberExpressionChainData {
     let RawExtractedMemberExpressionChainData { object, members } =
       self.extract_member_expression_chain_raw(expr);
-    let (members, members_optionals, member_ranges) = materialize_members(self.ast.ast, members);
+    let (members, members_optionals, member_ranges) = materialize_members(self.ast.ast, &members);
     ExtractedMemberExpressionChainData {
       object,
       members,
@@ -1450,21 +1448,17 @@ impl<'parser> JavascriptParser<'parser> {
       match ast.expr_data(object) {
         ExprData::MemberExpression(expr) => {
           let property = expr.property(ast);
-          let property_data = if expr.computed(ast) {
+          if expr.computed(ast) {
             let property_data = ast.property_key_data(property);
             if !member_property_key_data_can_be_atom(ast, property_data) {
               break;
             }
-            property_data
-          } else if let Some(identifier) = property.as_identifier_name(ast) {
-            PropertyKeyData::IdentifierName(identifier)
-          } else {
+          } else if property.as_identifier_name(ast).is_none() {
             break;
-          };
+          }
           let member_object = expr.object(ast);
           members.push(RawMember {
-            property: property_data,
-            object: member_object,
+            node: expr,
             optional: in_optional_chain || expr.optional(ast),
           });
           object = member_object;

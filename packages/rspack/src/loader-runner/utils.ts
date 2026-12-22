@@ -1,7 +1,6 @@
 import path from 'node:path';
 import querystring from 'node:querystring';
 import { promisify } from 'node:util';
-import binding from '@rspack/binding';
 import type {
   LoaderContext,
   LoaderContextCallback,
@@ -14,10 +13,11 @@ export function stringifyLoaderRequest(
   loaderPath: string,
   query: string,
   fragment: string,
+  hashEscape = '\u200b#',
 ): string {
   const request = loaderPath + query;
   return (
-    (request.includes('#') ? request.replace(/#/g, '\u200b#') : request) +
+    (request.includes('#') ? request.replace(/#/g, hashEscape) : request) +
     fragment
   );
 }
@@ -221,15 +221,7 @@ export function extractLoaderName(loaderPath: string, cwd = ''): string {
   return res;
 }
 
-const WASI_DISPOSE_SYMBOL = Symbol.for('napi.rs.wasi.dispose');
-
-export function isWasmBinding(): boolean {
-  return (
-    !IS_BROWSER &&
-    (Boolean(process.env.WASM) ||
-      Boolean(binding && WASI_DISPOSE_SYMBOL in binding))
-  );
-}
+export { isWasmBinding } from '../util/isWasmBinding';
 
 const UNCLONEABLE_PATH_DEPTH = 6;
 

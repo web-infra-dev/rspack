@@ -1,3 +1,6 @@
+#[path = "../../rspack_watcher/tests/helpers/snapshot.rs"]
+mod snapshot;
+
 #[cfg(unix)]
 use std::os::unix::fs::symlink as symlink_dir;
 #[cfg(windows)]
@@ -9,6 +12,7 @@ use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherOptions, TimeInfoEntries, TimeInfoEntry,
 };
+use snapshot::{entry, has_file, wait_for_snapshot};
 
 struct Handler;
 
@@ -18,7 +22,11 @@ impl EventAggregateHandler for Handler {
 
 impl EventHandler for Handler {}
 
-async fn snapshot(files: &[&Path], directories: &[&Path]) -> (TimeInfoEntries, TimeInfoEntries) {
+async fn snapshot_with_file(
+  files: &[&Path],
+  directories: &[&Path],
+  expected: &Path,
+) -> (TimeInfoEntries, TimeInfoEntries) {
   let options = FsWatcherOptions {
     follow_symlinks: false,
     ..Default::default()
@@ -40,20 +48,14 @@ async fn snapshot(files: &[&Path], directories: &[&Path]) -> (TimeInfoEntries, T
       Box::new(Handler),
     )
     .await;
-  let snapshot = watcher.collect_time_info_entries();
+  let snapshot = wait_for_snapshot(&watcher, |files, _| has_file(files, expected)).await;
   watcher.close().await.expect("close watcher");
   snapshot
 }
 
-fn entry<'a>(entries: &'a TimeInfoEntries, path: &Path) -> Option<&'a TimeInfoEntry> {
-  entries
-    .iter()
-    .find(|(name, _)| name == path.as_str())
-    .map(|(_, entry)| entry)
-}
-
 #[tokio::test]
 async fn a_file_subscription_only_exports_the_registered_file() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp
     .path()
@@ -65,7 +67,7 @@ async fn a_file_subscription_only_exports_the_registered_file() {
   fs::write(&file, "").expect("create registered file");
   fs::write(&sibling, "").expect("create sibling");
 
-  let (files, directories) = snapshot(&[&file], &[]).await;
+  let (files, directories) = snapshot_with_file(&[&file], &[], &sibling).await;
   assert!(matches!(
     entry(&files, &file),
     Some(TimeInfoEntry::Entry { .. })
@@ -81,6 +83,7 @@ async fn a_file_subscription_only_exports_the_registered_file() {
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn a_file_registered_through_a_directory_link_keeps_its_logical_path() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp
     .path()
@@ -94,7 +97,7 @@ async fn a_file_registered_through_a_directory_link_keeps_its_logical_path() {
   symlink_dir(&real, &link).expect("link target directory");
   let logical_file = link.join("a.js");
 
-  let (files, _) = snapshot(&[&logical_file], &[]).await;
+  let (files, _) = snapshot_with_file(&[&logical_file], &[], &logical_file).await;
   assert!(matches!(
     entry(&files, &logical_file),
     Some(TimeInfoEntry::Entry { .. })
@@ -105,6 +108,7 @@ async fn a_file_registered_through_a_directory_link_keeps_its_logical_path() {
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn an_initial_context_scan_records_a_directory_link_as_a_file() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp
     .path()
@@ -119,7 +123,7 @@ async fn an_initial_context_scan_records_a_directory_link_as_a_file() {
   fs::write(outside.join("child.js"), "").expect("create target file");
   symlink_dir(&outside, &link).expect("link target directory");
 
-  let (files, directories) = snapshot(&[], &[&context]).await;
+  let (files, directories) = snapshot_with_file(&[], &[&context], &link).await;
   assert!(matches!(
     entry(&files, &link),
     Some(TimeInfoEntry::Entry { .. })
@@ -130,8 +134,7 @@ async fn an_initial_context_scan_records_a_directory_link_as_a_file() {
 
 #[tokio::test]
 async fn removing_a_context_subdirectory_forgets_its_scanned_and_live_members() {
-  use std::time::Duration;
-
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp
     .path()
@@ -166,7 +169,15 @@ async fn removing_a_context_subdirectory_forgets_its_scanned_and_live_members() 
       Box::new(Handler),
     )
     .await;
-  let (files, directories) = watcher.collect_time_info_entries();
+  let (files, directories) = wait_for_snapshot(&watcher, |files, dirs| {
+    has_file(files, &scanned)
+      && has_file(files, &sibling)
+      && matches!(
+        entry(dirs, &sub),
+        Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
+      )
+  })
+  .await;
   assert!(matches!(
     entry(&files, &scanned),
     Some(TimeInfoEntry::Entry { .. })
@@ -180,44 +191,29 @@ async fn removing_a_context_subdirectory_forgets_its_scanned_and_live_members() 
   };
 
   fs::write(&live, "").expect("create live member");
-  tokio::time::timeout(Duration::from_secs(5), async {
-    while !matches!(
-      entry(&watcher.collect_time_info_entries().0, &live),
-      Some(TimeInfoEntry::Entry { .. })
-    ) {
-      tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-  })
-  .await
-  .expect("new member appears in the snapshot");
+  wait_for_snapshot(&watcher, |files, _| has_file(files, &live)).await;
 
   fs::remove_dir_all(&sub).expect("remove subdirectory");
-  tokio::time::timeout(Duration::from_secs(5), async {
-    loop {
-      let (files, directories) = watcher.collect_time_info_entries();
-      let removed = [&sub, &scanned, &live]
-        .into_iter()
-        .all(|path| entry(&files, path).is_none());
-      if removed && entry(&directories, &sub).is_none() {
-        let Some(TimeInfoEntry::Entry {
-          timestamp: after, ..
-        }) = entry(&files, &sibling)
-        else {
-          panic!("expected the sibling to survive removal of the subtree");
-        };
-        assert_eq!(after, timestamp);
-        break;
-      }
-      tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+  let (remaining, _) = wait_for_snapshot(&watcher, |files, dirs| {
+    [&sub, &scanned, &live]
+      .into_iter()
+      .all(|path| entry(files, path).is_none())
+      && entry(dirs, &sub).is_none()
   })
-  .await
-  .expect("removed subtree disappears from the snapshot");
+  .await;
+  let Some(TimeInfoEntry::Entry {
+    timestamp: after, ..
+  }) = entry(&remaining, &sibling)
+  else {
+    panic!("expected the sibling to survive removal of the subtree");
+  };
+  assert_eq!(after, timestamp);
   watcher.close().await.expect("close watcher");
 }
 
 #[tokio::test]
 async fn promoting_context_members_during_a_snapshot_keeps_their_timestamps() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp
     .path()
@@ -240,7 +236,14 @@ async fn promoting_context_members_during_a_snapshot_keeps_their_timestamps() {
     )
   };
   register(vec![], vec![InternedPath::from(&root)]).await;
-  let (initial_files, initial_directories) = watcher.collect_time_info_entries();
+  let (initial_files, initial_directories) = wait_for_snapshot(&watcher, |files, dirs| {
+    has_file(files, &file)
+      && matches!(
+        entry(dirs, &directory),
+        Some(TimeInfoEntry::OnlySafeTimeEntry { .. })
+      )
+  })
+  .await;
   let Some(TimeInfoEntry::Entry { timestamp, .. }) = entry(&initial_files, &file) else {
     panic!("expected the initial context scan to record the file timestamp");
   };
@@ -273,6 +276,7 @@ async fn promoting_context_members_during_a_snapshot_keeps_their_timestamps() {
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn an_explicit_directory_link_keeps_its_file_time_after_its_parent_unsubscribes() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp
     .path()
@@ -302,7 +306,13 @@ async fn an_explicit_directory_link_keeps_its_file_time_after_its_parent_unsubsc
         Box::new(Handler),
       )
       .await;
-    let (files, _) = watcher.collect_time_info_entries();
+    let (files, _) = wait_for_snapshot(&watcher, |files, _| {
+      has_file(files, &link)
+        && files.iter().any(|(path, info)| {
+          path == link.as_str() && *info == TimeInfoEntry::ExistenceOnlyTimeEntry
+        })
+    })
+    .await;
     let entries: Vec<_> = files
       .iter()
       .filter(|(name, _)| name == link.as_str())

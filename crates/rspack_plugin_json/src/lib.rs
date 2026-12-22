@@ -9,7 +9,6 @@ use json::{
   number::Number,
   object::Object,
 };
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   BoxDependency, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, ExportsInfoArtifact,
   ExportsInfoData, GenerateContext, GeneratorOptions, Module, ModuleArgument, ModuleGraph,
@@ -26,14 +25,12 @@ use crate::json_exports_dependency::JsonExportsDependency;
 mod json_exports_dependency;
 mod utils;
 
-#[cacheable]
 #[derive(Debug)]
 struct JsonParserAndGenerator {
   pub exports_depth: u32,
   pub json_parse: bool,
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for JsonParserAndGenerator {
   fn source_types(&self, _module: &dyn Module, _module_graph: &ModuleGraph) -> &[SourceType] {
@@ -208,22 +205,20 @@ impl ParserAndGenerator for JsonParserAndGenerator {
         let json_str = utils::escape_json(&final_json_string);
         let (declaration, name, assignment) = if let Some(scope) = concatenation_scope {
           scope.register_namespace_export(NAMESPACE_OBJECT_EXPORT);
-          ("var ", Cow::Borrowed(NAMESPACE_OBJECT_EXPORT), " = ")
+          ("var ", NAMESPACE_OBJECT_EXPORT, " = ")
         } else {
           (
             "",
-            Cow::Owned(
-              generate_context
-                .runtime_template
-                .render_module_argument(ModuleArgument::Module),
-            ),
+            generate_context
+              .runtime_template
+              .render_module_argument(ModuleArgument::Module),
             ".exports = ",
           )
         };
         let content = if self.json_parse && is_js_object && json_str.len() > 20 {
           [
             declaration,
-            name.as_ref(),
+            name,
             assignment,
             "/*#__PURE__*/JSON.parse('",
             json_str
@@ -236,7 +231,7 @@ impl ParserAndGenerator for JsonParserAndGenerator {
         } else {
           [
             declaration,
-            name.as_ref(),
+            name,
             assignment,
             json_str
               .cow_replace("\"__proto__\":", "[\"__proto__\"]:")

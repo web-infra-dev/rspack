@@ -1,15 +1,12 @@
 use std::{hash::Hash, sync::atomic::Ordering::Relaxed};
 
-use rspack_cacheable::cacheable;
 use rspack_intern::Atom;
-use rspack_util::ext::DynHash;
 use rustc_hash::FxHashSet;
 use serde::Serialize;
 
 use super::{ExportInfoData, NEXT_EXPORTS_INFO_UKEY, NamedExports};
 use crate::{ExportsInfoArtifact, RuntimeSpec};
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub struct ExportsInfo(u32);
 
@@ -81,45 +78,55 @@ impl ExportsInfoData {
     &mut self.side_effects_only_info
   }
 
+  #[inline]
   pub fn named_exports(&self, name: &Atom) -> Option<&ExportInfoData> {
     self.exports.get(name)
   }
 
+  #[inline]
   pub fn named_exports_mut(&mut self, name: &Atom) -> Option<&mut ExportInfoData> {
     self.exports.get_mut(name)
   }
 
+  #[inline]
   pub fn exports(&self) -> &NamedExports {
     &self.exports
   }
 
+  #[inline]
   pub fn exports_mut(&mut self) -> &mut NamedExports {
     &mut self.exports
   }
 
-  pub fn update_hash(
+  pub(super) fn exports_and_other_mut(
+    &mut self,
+  ) -> (ExportsInfo, &mut NamedExports, &ExportInfoData) {
+    (self.id, &mut self.exports, &self.other_exports_info)
+  }
+
+  pub fn update_hash<H: std::hash::Hasher>(
     &self,
     exports_info_artifact: &ExportsInfoArtifact,
-    hasher: &mut dyn std::hash::Hasher,
+    hasher: &mut H,
     runtime: Option<&RuntimeSpec>,
   ) {
-    fn export_info_update_hash(
+    fn export_info_update_hash<H: std::hash::Hasher>(
       export_info: &ExportInfoData,
       exports_info_artifact: &ExportsInfoArtifact,
-      hasher: &mut dyn std::hash::Hasher,
+      hasher: &mut H,
       runtime: Option<&RuntimeSpec>,
       root_exports_info: ExportsInfo,
       visited: &mut Option<FxHashSet<ExportsInfo>>,
     ) {
       if let Some(used_name) = export_info.used_name() {
-        used_name.dyn_hash(hasher);
+        used_name.hash(hasher);
       } else {
-        export_info.name().dyn_hash(hasher);
+        export_info.name().hash(hasher);
       }
-      export_info.get_used(runtime).dyn_hash(hasher);
-      export_info.provided().dyn_hash(hasher);
-      export_info.terminal_binding().dyn_hash(hasher);
-      export_info.ns_access().dyn_hash(hasher);
+      export_info.get_used(runtime).hash(hasher);
+      export_info.provided().hash(hasher);
+      export_info.terminal_binding().hash(hasher);
+      export_info.ns_access().hash(hasher);
       if let Some(exports_info) = export_info.exports_info() {
         let should_visit = visited
           .get_or_insert_with(|| FxHashSet::from_iter([root_exports_info]))
@@ -137,10 +144,10 @@ impl ExportsInfoData {
       }
     }
 
-    fn exports_info_update_hash(
+    fn exports_info_update_hash<H: std::hash::Hasher>(
       exports_info: &ExportsInfoData,
       exports_info_artifact: &ExportsInfoArtifact,
-      hasher: &mut dyn std::hash::Hasher,
+      hasher: &mut H,
       runtime: Option<&RuntimeSpec>,
       root_exports_info: ExportsInfo,
       visited: &mut Option<FxHashSet<ExportsInfo>>,

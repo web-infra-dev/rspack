@@ -3,7 +3,6 @@ mod raw_bundle_info;
 mod raw_circular_dependency;
 mod raw_context_replacement;
 mod raw_copy;
-mod raw_css_chunking;
 mod raw_css_extract;
 mod raw_dll;
 mod raw_esm_lib;
@@ -26,7 +25,7 @@ use std::{cell::RefCell, sync::Arc};
 
 use napi::{
   Either, Env, JsValue, Unknown, ValueType,
-  bindgen_prelude::{Buffer, ClassInstance, FromNapiValue, JsObjectValue, Object},
+  bindgen_prelude::{Buffer, FromNapiValue, JsObjectValue, Object},
 };
 use napi_derive::napi;
 use raw_dll::{RawDllReferenceAgencyPluginOptions, RawFlagAllModulesAsUsedPluginOptions};
@@ -58,7 +57,6 @@ use rspack_plugin_circular_dependencies::{
 };
 use rspack_plugin_copy::{CopyRspackPlugin, CopyRspackPluginOptions};
 use rspack_plugin_css::CssPlugin;
-use rspack_plugin_css_chunking::CssChunkingPlugin;
 use rspack_plugin_devtool::{
   EvalDevToolModulePlugin, EvalSourceMapDevToolPlugin, SourceMapDevToolPlugin,
 };
@@ -98,6 +96,7 @@ use rspack_plugin_no_emit_on_errors::NoEmitOnErrorsPlugin;
 use rspack_plugin_real_content_hash::RealContentHashPlugin;
 use rspack_plugin_remove_duplicate_modules::RemoveDuplicateModulesPlugin;
 use rspack_plugin_remove_empty_chunks::RemoveEmptyChunksPlugin;
+#[cfg(not(feature = "browser"))]
 use rspack_plugin_rsc::{RscClientPlugin, RscServerPlugin};
 use rspack_plugin_rslib::RslibPlugin;
 use rspack_plugin_runtime::{
@@ -123,7 +122,6 @@ use self::{
   },
   raw_context_replacement::RawContextReplacementPluginOptions,
   raw_copy::RawCopyRspackPluginOptions,
-  raw_css_chunking::RawCssChunkingPluginOptions,
   raw_css_extract::RawCssExtractPluginOption,
   raw_dll::{RawDllEntryPluginOptions, RawLibManifestPluginOptions},
   raw_html::RawHtmlRspackPluginOptions,
@@ -139,12 +137,11 @@ use self::{
   raw_size_limits::RawSizeLimitsPluginOptions,
   raw_swc_js_minimizer::RawSwcJsMinimizerRspackPluginOptions,
 };
+#[cfg(not(feature = "browser"))]
+use crate::plugins::{JsRscClientPluginOptions, JsRscServerPluginOptions};
 use crate::{
   options::entry::JsEntryPluginOptions,
-  plugins::{
-    JsCoordinator, JsLoaderRspackPlugin, JsLoaderRunnerGetter, JsRscClientPluginOptions,
-    JsRscServerPluginOptions,
-  },
+  plugins::{JsLoaderRspackPlugin, JsLoaderRunnerGetter},
   raw_options::{
     RawDynamicEntryPluginOptions, RawEvalDevToolModulePluginOptions, RawExternalItemWrapper,
     RawExternalsPluginOptions, RawHttpExternalsRspackPluginOptions, RawSplitChunksOptions,
@@ -265,7 +262,6 @@ pub enum BuiltinPluginName {
   LazyCompilationPlugin,
   ModuleInfoHeaderPlugin,
   HttpUriPlugin,
-  CssChunkingPlugin,
 
   // react server components
   RscServerPlugin,
@@ -309,6 +305,7 @@ impl<'a> BuiltinPlugin<'a> {
     self,
     env: Env,
     compiler_object: &mut Object,
+    owner_thread_id: u32,
     plugins: &mut Vec<BoxPlugin>,
   ) -> napi::Result<()> {
     let name = match self.name {
@@ -848,36 +845,28 @@ impl<'a> BuiltinPlugin<'a> {
         plugins.push(CircularModulesInfoPlugin::default().boxed())
       }
       BuiltinPluginName::JsLoaderRspackPlugin => {
+        let options = self.options.coerce_to_object()?;
         // Set the compiler._runLoader property on the JsObject to ensure that the runLoader
         // is not garbage collected by JS while the stats Object holds a reference to JsLoaderPlugin.
-        let (compiler_thread_id, worker_options) =
-          if self.options.get_type()? == ValueType::Function {
-            compiler_object.set_named_property("_runLoader", self.options)?;
-            (0, None)
-          } else {
-            let options = self.options.coerce_to_object()?;
-            compiler_object.set_named_property(
-              "_runLoader",
-              options.get_named_property::<napi::Unknown>("runner")?,
-            )?;
-            let compiler_thread_id = options
-              .get_named_property::<Option<u32>>("threadId")?
-              .unwrap_or(0);
-            let worker_options = if let Some(err) =
-              options.get_named_property::<Option<String>>("workerOptionsError")?
-            {
-              Some(Err(err))
-            } else {
-              options
-                .get_named_property::<Option<Buffer>>("workerOptionsSerialized")?
-                .map(|bytes| Ok(Arc::<[u8]>::from(bytes.as_ref())))
-            };
-            (compiler_thread_id, worker_options)
-          };
+        compiler_object.set_named_property(
+          "_runLoader",
+          options.get_named_property::<napi::Unknown>("runner")?,
+        )?;
+        let parallel_mode = options
+          .get_named_property::<Option<u8>>("parallelMode")?
+          .unwrap_or(1);
+        let worker_options = options
+          .get_named_property::<Option<Buffer>>("workerOptionsSerialized")?
+          .map(|bytes| Arc::<[u8]>::from(bytes.as_ref()));
         let loader_runner_getter = JsLoaderRunnerGetter::new(&env)?;
         plugins.push(
-          JsLoaderRspackPlugin::new(loader_runner_getter, compiler_thread_id, worker_options)
-            .boxed(),
+          JsLoaderRspackPlugin::new(
+            loader_runner_getter,
+            owner_thread_id,
+            parallel_mode,
+            worker_options,
+          )
+          .boxed(),
         );
       }
       BuiltinPluginName::LazyCompilationPlugin => {
@@ -982,11 +971,6 @@ impl<'a> BuiltinPlugin<'a> {
         let verbose = downcast_into::<bool>(self.options)
           .map_err(|report| napi::Error::from_reason(report.to_string()))?;
         plugins.push(ModuleInfoHeaderPlugin::new(verbose).boxed());
-      }
-      BuiltinPluginName::CssChunkingPlugin => {
-        let options = downcast_into::<RawCssChunkingPluginOptions>(self.options)
-          .map_err(|report| napi::Error::from_reason(report.to_string()))?;
-        plugins.push(CssChunkingPlugin::new(options.into()).boxed());
       }
       BuiltinPluginName::RscServerPlugin => {
         #[cfg(not(feature = "browser"))]

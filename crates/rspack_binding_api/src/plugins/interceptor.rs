@@ -1,15 +1,17 @@
 use std::{
   ffi::c_void,
-  hash::Hash,
   marker::PhantomData,
-  sync::{Arc, RwLock},
+  sync::{
+    Arc, RwLock,
+    atomic::{AtomicU64, Ordering},
+  },
 };
 
 use async_trait::async_trait;
 use cow_utils::CowUtils;
 use napi::{
   Either, Env, JsValue,
-  bindgen_prelude::{Buffer, FromNapiValue, Function, JsValuesTupleIntoVec, Promise},
+  bindgen_prelude::{Buffer, FnArgs, FromNapiValue, Function, JsValuesTupleIntoVec, Promise},
 };
 use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
 use rspack_core::{
@@ -37,7 +39,7 @@ use rspack_core::{
   ContextModuleFactoryAfterResolve, ContextModuleFactoryAfterResolveHook,
   ContextModuleFactoryBeforeResolve, ContextModuleFactoryBeforeResolveHook, ExecuteModuleId,
   ExternalModuleChunkCondition, ExternalModuleChunkConditionHook, Module, ModuleFactoryCreateData,
-  ModuleId, ModuleIdentifier, ModuleIdsArtifact, NormalModuleCreateData,
+  ModuleId, ModuleIdentifier, ModuleIdsArtifact, NormalModule, NormalModuleCreateData,
   NormalModuleFactoryAfterResolve, NormalModuleFactoryAfterResolveHook,
   NormalModuleFactoryBeforeResolve, NormalModuleFactoryBeforeResolveHook,
   NormalModuleFactoryCreateModule, NormalModuleFactoryCreateModuleHook,
@@ -45,13 +47,11 @@ use rspack_core::{
   NormalModuleFactoryResolveForScheme, NormalModuleFactoryResolveForSchemeHook,
   NormalModuleFactoryResolveHook, NormalModuleFactoryResolveResult, ResourceData, RuntimeGlobals,
   RuntimeModule, RuntimeModuleGenerateContext, Scheme,
-  build_module_graph::BuildModuleGraphArtifact, parse_resource, rspack_sources::RawStringSource,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::RspackHasher;
 use rspack_hook::{Hook, Interceptor};
 use rspack_napi::threadsafe_function::DynThreadsafeFunction;
-use rspack_paths::Utf8PathBuf;
 use rspack_plugin_html::{
   AfterEmitData, AfterTemplateExecutionData, AlterAssetTagGroupsData, AlterAssetTagsData,
   BeforeAssetTagGenerationData, BeforeEmitData, HtmlPluginAfterEmit, HtmlPluginAfterEmitHook,
@@ -89,14 +89,13 @@ use crate::{
     JsContextModuleFactoryAfterResolveDataWrapper, JsContextModuleFactoryAfterResolveResult,
     JsContextModuleFactoryBeforeResolveDataWrapper, JsContextModuleFactoryBeforeResolveResult,
   },
-  dependency::DependencyWrapper,
   html::{
     JsAfterEmitData, JsAfterTemplateExecutionData, JsAlterAssetTagGroupsData, JsAlterAssetTagsData,
     JsBeforeAssetTagGenerationData, JsBeforeEmitData,
   },
   module::{JsExecuteModuleArg, JsRuntimeModule, JsRuntimeModuleArg, ModuleObject},
   normal_module_factory::{
-    JsCreateData, JsNormalModuleFactoryCreateModuleArgs, JsResolveData, JsResolveForSchemeArgs,
+    JsNormalModuleFactoryCreateModuleArgs, JsResolveData, JsResolveForSchemeArgs,
     JsResolveForSchemeOutput,
   },
   resource_data::JsResourceData,
@@ -107,7 +106,7 @@ use crate::{
   runtime::{
     JsAdditionalTreeRuntimeRequirementsArg, JsAdditionalTreeRuntimeRequirementsResult,
     JsCreateLinkData, JsCreateScriptData, JsLinkPrefetchData, JsLinkPreloadData, JsRuntimeGlobals,
-    JsRuntimeRequirementInTreeArg, JsRuntimeRequirementInTreeResult, JsRuntimeSpec,
+    JsRuntimeRequirementInTreeArg, JsRuntimeRequirementInTreeResult,
   },
   source::JsSourceToJs,
 };
@@ -288,18 +287,11 @@ impl RegisterJsTapsInner {
     }
   }
 
-  #[inline(never)]
-  async fn call_register_if_needed(
-    &self,
-    kind: RegisterJsTapKind,
-    tap_stages: &[i32],
-  ) -> rspack_error::Result<RegisterFunctionOutput> {
-    if let Some(non_skippable_registers) = &self.non_skippable_registers
-      && !non_skippable_registers.is_non_skippable(&kind)
-    {
-      return Ok(Vec::new());
-    }
-    self.call_register(tap_stages).await
+  fn is_enabled(&self, bit: u64) -> bool {
+    self
+      .non_skippable_registers
+      .as_ref()
+      .is_none_or(|registers| registers.is_non_skippable(bit))
   }
 
   pub async fn call_register(
@@ -435,14 +427,16 @@ macro_rules! define_register {
   (@INTERCEPTOR $name:ident, $tap_name:ident, $tap_hook:ty, $cache:literal, $kind:expr) => {
     #[async_trait]
     impl Interceptor<$tap_hook> for $name {
+      fn is_enabled(&self) -> bool {
+        // Evaluate at compile time so a hook that exceeds the bitmap fails to build.
+        self.inner.is_enabled(const { $kind.bit() })
+      }
+
       async fn call(
         &self,
         hook: &$tap_hook,
       ) -> rspack_error::Result<Vec<<$tap_hook as Hook>::Tap>> {
-        let js_taps = self
-          .inner
-          .call_register_if_needed($kind, hook.tap_stages())
-          .await?;
+        let js_taps = self.inner.call_register(hook.tap_stages()).await?;
         let mut taps = Vec::with_capacity(js_taps.len());
         for tap in js_taps {
           taps.push(Box::new($tap_name::new(tap)) as <$tap_hook as Hook>::Tap);
@@ -512,17 +506,28 @@ pub enum RegisterJsTapKind {
   RsdoctorPluginAssets,
 }
 
+impl RegisterJsTapKind {
+  const fn bit(self) -> u64 {
+    let index = self as u32;
+    assert!(
+      index < u64::BITS,
+      "RegisterJsTapKind exceeds the 64-bit bitmap"
+    );
+    1u64 << index
+  }
+}
+
 #[derive(Default, Clone)]
-pub struct NonSkippableRegisters(Arc<RwLock<Vec<RegisterJsTapKind>>>);
+pub struct NonSkippableRegisters(Arc<AtomicU64>);
 
 impl NonSkippableRegisters {
   pub fn set_non_skippable_registers(&self, kinds: Vec<RegisterJsTapKind>) {
-    let mut ks = self.0.write().expect("failed to write lock");
-    *ks = kinds;
+    let bits = kinds.into_iter().fold(0, |bits, kind| bits | kind.bit());
+    self.0.store(bits, Ordering::Release);
   }
 
-  pub fn is_non_skippable(&self, kind: &RegisterJsTapKind) -> bool {
-    self.0.read().expect("should lock").contains(kind)
+  fn is_non_skippable(&self, bit: u64) -> bool {
+    self.0.load(Ordering::Acquire) & bit != 0
   }
 }
 
@@ -566,7 +571,7 @@ pub struct RegisterJsTaps {
   )]
   pub register_compiler_asset_emitted_taps: RegisterFunction,
   #[napi(
-    ts_type = "(stages: Array<number>) => Array<{ function: ((arg: Module) => void); stage: number; }>"
+    ts_type = "(stages: Array<number>) => Array<{ function: ((module: Module, hasParallelLoaders: boolean) => void); stage: number; }>"
   )]
   pub register_compilation_build_module_taps: RegisterFunction,
   #[napi(
@@ -818,7 +823,7 @@ define_register!(
 /* Compilation Hooks */
 define_register!(
   RegisterCompilationBuildModuleTaps,
-  tap = CompilationBuildModuleTap<ModuleObject, ()> @ CompilationBuildModuleHook,
+  tap = CompilationBuildModuleTap<FnArgs<(ModuleObject, bool)>, ()> @ CompilationBuildModuleHook,
   cache = true,
   kind = RegisterJsTapKind::CompilationBuildModule,
   skip = true,
@@ -1287,9 +1292,15 @@ impl CompilationBuildModule for CompilationBuildModuleTap {
     _compilation_id: CompilationId,
     module: &mut BoxModule,
   ) -> rspack_error::Result<()> {
+    let has_parallel_loaders = module
+      .downcast_ref::<NormalModule>()
+      .is_some_and(NormalModule::has_parallel_js_loaders);
     self
       .function
-      .call_with_sync(ModuleObject::with_mut(module.as_mut(), compiler_id))
+      .call_with_sync(FnArgs::from((
+        ModuleObject::with_mut(module.as_mut(), compiler_id),
+        has_parallel_loaders,
+      )))
       .await
   }
 
@@ -1784,7 +1795,7 @@ impl NormalModuleFactoryResolveForScheme for NormalModuleFactoryResolveForScheme
     let (bail, new_resource_data) = self
       .function
       .call_with_promise(JsResolveForSchemeArgs {
-        resource_data: JsResourceData::new(resource_data, data.build_context.compiler_id),
+        resource_data: JsResourceData::new(resource_data, data.compiler_id()),
         scheme: scheme.to_string(),
       })
       .await?;
@@ -1841,7 +1852,7 @@ impl NormalModuleFactoryCreateModule for NormalModuleFactoryCreateModuleTap {
         raw_request: create_data.raw_request.clone(),
         resource_resolve_data: JsResourceData::new(
           create_data.resource_resolve_data(),
-          data.build_context.compiler_id,
+          data.compiler_id(),
         ),
         context: data.context.to_string(),
         match_resource: create_data.match_resource.clone(),

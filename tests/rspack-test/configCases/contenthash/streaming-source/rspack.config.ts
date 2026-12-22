@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { defineConfig } from '@rspack/cli';
 import { rspack, type Compiler } from '@rspack/core';
 
@@ -27,6 +29,11 @@ class TestPlugin {
   }
 
   apply(compiler: Compiler) {
+    // Cross the 256 KiB threshold. Each 6-byte group in the second entry
+    // escapes to 16 bytes, filling the worker's 2x buffer before the hash.
+    const sourcesContent = this.overrideHash
+      ? ['x'.repeat(128 * 1024), '\u0000\u0000😀'.repeat(24 * 1024) + original]
+      : [original];
     compiler.hooks.thisCompilation.tap('Test', (compilation) => {
       const { RawSource, SourceMapSource } = compiler.webpack.sources;
       let hookCalls = 0;
@@ -72,7 +79,10 @@ class TestPlugin {
             'escaped.js',
             new SourceMapSource('0;', 'escaped.js', {
               ...sourceMap,
-              sourcesContent: [original],
+              sources: this.overrideHash
+                ? ['padding.js', 'original.js']
+                : sourceMap.sources,
+              sourcesContent,
             }),
           );
           compilation.emitAsset('binary.deadbeef.bin', new RawSource(binary), {
@@ -108,7 +118,9 @@ class TestPlugin {
               .getAssets()
               .find((asset) => asset.name.startsWith('escaped.js.'));
             expect(map!.source.buffer().toString()).toContain(
-              JSON.stringify(original.replace(oldHash, hash)),
+              JSON.stringify(
+                sourcesContent.map((s) => s.replace(oldHash, hash)),
+              ),
             );
           }
           for (const asset of compilation.getAssets()) {
@@ -117,13 +129,25 @@ class TestPlugin {
             if (mapName) {
               const mapAsset = compilation.getAsset(mapName as string)!;
               const map = JSON.parse(mapAsset.source.source().toString());
-              expect(map.file).toBe(asset.name);
+              const expectedFile =
+                !this.overrideHash && asset.name.startsWith('main.')
+                  ? 'main.xxxxxxxx.js'
+                  : asset.name;
+              expect(map.file).toBe(expectedFile);
               expect(map.mappings.length).toBeGreaterThan(0);
             }
           }
         },
       );
     });
+    if (this.overrideHash) {
+      compiler.hooks.afterEmit.tap('Test', (compilation) => {
+        const map = compilation.getAsset('escaped.js.map')!;
+        const emitted = readFileSync(path.join(compiler.outputPath, map.name));
+        // The serial source and the emitted buffer must agree across the handoff.
+        expect(emitted.equals(map.source.buffer())).toBe(true);
+      });
+    }
   }
 }
 
@@ -145,7 +169,9 @@ export default defineConfig(
     devtool,
     output: {
       filename: 'main.[contenthash:8].js',
-      sourceMapFilename: '[file].[contenthash:8].map',
+      sourceMapFilename: overrideHash
+        ? '[file].map'
+        : '[file].[contenthash:8].map',
       hashFunction,
     },
     optimization: { minimize: false, realContentHash: true },

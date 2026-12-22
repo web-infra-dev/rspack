@@ -8,17 +8,14 @@ use std::{
 };
 
 pub(crate) use context::WorkerLoaderContextData;
-pub use context::{
-  JsLoaderDependencies, JsLoaderDescriptor, JsLoaderRunEffects, JsLoaderRunRequest,
-  JsLoaderRunResult, JsLoaderRunState, JsWorkerLoaderContext,
-};
+pub use context::{JsLoaderDescriptor, JsLoaderRunRequest, JsLoaderRunResult, JsLoaderRunState};
 use napi::{
   bindgen_prelude::*,
   threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
 };
 use rspack_core::{
-  ApplyContext, Compilation, CompilationParams, CompilerClose, CompilerEmit, CompilerId,
-  CompilerOptions, CompilerThisCompilation, Plugin,
+  Compilation, CompilationParams, CompilerClose, CompilerEmit, CompilerId, CompilerThisCompilation,
+  Plugin,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
@@ -106,7 +103,8 @@ impl JsLoaderRunnerGetter {
 pub(crate) struct JsLoaderRspackPlugin {
   compiler_id: once_cell::sync::OnceCell<CompilerId>,
   pub(crate) compiler_thread_id: u32,
-  pub(crate) worker_options: Option<std::result::Result<Arc<[u8]>, String>>,
+  pub(crate) parallel_mode: u8,
+  pub(crate) worker_options: Option<Arc<[u8]>>,
   pub(crate) runner_getter: JsLoaderRunnerGetter,
   /// This complex data structure is used to avoid deadlock when running loaders which contain `importModule`
   /// See: https://github.com/web-infra-dev/rspack/pull/10632
@@ -118,11 +116,13 @@ impl JsLoaderRspackPlugin {
   pub fn new(
     runner_getter: JsLoaderRunnerGetter,
     compiler_thread_id: u32,
-    worker_options: Option<std::result::Result<Arc<[u8]>, String>>,
+    parallel_mode: u8,
+    worker_options: Option<Arc<[u8]>>,
   ) -> Self {
     Self::new_inner(
       Default::default(),
       compiler_thread_id,
+      parallel_mode,
       worker_options,
       runner_getter,
       Mutex::default(),

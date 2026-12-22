@@ -1,7 +1,6 @@
 use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext,
@@ -24,7 +23,6 @@ use super::{
 };
 use crate::{ConsumeVersion, ShareScope, SharedIdentity, utils::module_identifier_namespace};
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ProvideSharedModule {
   identifier: ModuleIdentifier,
@@ -163,7 +161,6 @@ impl ProvideSharedModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for ProvideSharedModule {
   impl_module_state!();

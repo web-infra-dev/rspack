@@ -1,4 +1,3 @@
-use concat_string::concat_string;
 use rspack_core::{
   CachedConstDependency, CachedConstDependencyPlace, DependencyRange, ImportMetaKnownProperties,
   NodeDirnameOption, NodeFilenameOption, NodeOption, parse_resource,
@@ -45,25 +44,16 @@ fn warning_code(property: ImportMetaKnownProperties) -> &'static str {
 }
 
 fn warning_message(property: ImportMetaKnownProperties) -> String {
-  match property {
-    ImportMetaKnownProperties::FILENAME => concat_string!(
-      "\"",
-      yellow(&"import.meta.filename").to_string(),
-      "\" is used and has been mocked. ",
-      "Remove it from your code, or set `",
-      cyan(&"node.__filename").to_string(),
-      "` to disable this warning."
-    ),
-    ImportMetaKnownProperties::DIRNAME => concat_string!(
-      "\"",
-      yellow(&"import.meta.dirname").to_string(),
-      "\" is used and has been mocked. ",
-      "Remove it from your code, or set `",
-      cyan(&"node.__dirname").to_string(),
-      "` to disable this warning."
-    ),
+  let option = match property {
+    ImportMetaKnownProperties::FILENAME => "node.__filename",
+    ImportMetaKnownProperties::DIRNAME => "node.__dirname",
     _ => unreachable!("only import.meta.dirname and import.meta.filename are supported"),
-  }
+  };
+  format!(
+    "\"{}\" is used and has been mocked. Remove it from your code, or set `{}` to disable this warning.",
+    yellow(&import_meta_name(property)),
+    cyan(&option)
+  )
 }
 
 fn node_module_runtime_expr(property: ImportMetaKnownProperties) -> &'static str {
