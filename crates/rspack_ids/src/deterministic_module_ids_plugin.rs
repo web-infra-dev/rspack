@@ -119,6 +119,8 @@ async fn module_ids(
 
   let modules_with_hashes = modules
     .into_par_iter()
+    // Keep enough modules in each Rayon job to amortize growing its path buffer.
+    .with_min_len(16)
     .map_init(
       String::new,
       |full_name, (identifier, module, pre_order_index)| {
