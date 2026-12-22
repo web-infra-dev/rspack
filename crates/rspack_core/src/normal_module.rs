@@ -608,7 +608,7 @@ impl Module for NormalModule {
       bailouts.reserve_exact(1);
       bailouts.push(OptimizationBailoutItem::SideEffects {
         node_type: side_effects_bailout.ty,
-        loc: side_effects_bailout.msg,
+        loc: side_effects_bailout.loc,
         short_id,
       });
     }

@@ -488,6 +488,13 @@ export interface AssetInfoRelated {
   sourceMap?: string | null
 }
 
+export interface AssetTimestamps {
+  /** Last access time in milliseconds since the Unix epoch. */
+  atime: number
+  /** Last modification time in milliseconds since the Unix epoch. */
+  mtime: number
+}
+
 export declare function async(path: string, request: string): Promise<ResolveResult>
 
 export declare function buildInfoCommitExtras(buildInfo: KnownBuildInfo, keys?: Array<string>, jsonValues?: Array<string>, bufferValues?: Array<Buffer | undefined>): void
@@ -1669,6 +1676,10 @@ export interface KnownAssetInfo {
   sourceFilename?: string
   /** when asset was created from a source file (potentially transformed), it should be flagged as copied */
   copied?: boolean
+  /** Permissions to apply to the emitted file. */
+  mode?: number
+  /** Access and modification times to apply to the emitted file. */
+  timestamps?: AssetTimestamps
   /**
    * size in bytes, only set after asset has been emitted
    * when asset is only used for development and doesn't count towards user-facing assets
