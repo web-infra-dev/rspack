@@ -19,8 +19,35 @@ pub(super) fn assign_group_roots(
   // Explicit DFS frames (module, next edge) keep deep chains off the call stack.
   let mut frames = Vec::<(u32, u32)>::new();
   let mut time = 0;
+  // If all importers have final owners there can be no unclosed cycle here.
+  #[inline]
+  fn finish(m: u32, rows: &[Edges], roots: &mut [u32]) -> bool {
+    let i = m as usize;
+    if roots[i] != UNASSIGNED {
+      return true;
+    }
+    let row = &rows[i];
+    let mut owner = m;
+    if let Some((&p, tail)) = row.split_first() {
+      owner = roots[p as usize];
+      if owner == UNASSIGNED {
+        return false;
+      }
+      for &q in tail {
+        let o = roots[q as usize];
+        if o == UNASSIGNED {
+          return false;
+        }
+        if o != owner {
+          owner = m;
+        }
+      }
+    }
+    roots[i] = owner;
+    true
+  }
   for start in 0..importers.len() {
-    if owners[start] != UNASSIGNED {
+    if finish(start as u32, importers, &mut owners) {
       continue;
     }
     frames.push((start as u32, 0));
@@ -36,7 +63,9 @@ pub(super) fn assign_group_roots(
         *next += 1;
         let importer = p as usize;
         if discovery[importer] == 0 {
-          frames.push((p, 0));
+          if !finish(p, importers, &mut owners) {
+            frames.push((p, 0));
+          }
         } else if owners[importer] == UNASSIGNED {
           low[v] = low[v].min(discovery[importer]);
         }

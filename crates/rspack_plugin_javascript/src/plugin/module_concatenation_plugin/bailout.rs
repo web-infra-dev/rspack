@@ -6,8 +6,8 @@ use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   ChunkUkey, Compilation, DependenciesBlock, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
-  OptimizationBailoutItem, OptimizationBailoutReason, RuntimeCondition, RuntimeSpec,
-  concatenated_module::is_esm_dep_like, filter_runtime, get_cached_readable_identifier,
+  OptimizationBailoutItem, OptimizationBailoutReason, RuntimeSpec,
+  concatenated_module::is_esm_dep_like, get_cached_readable_identifier,
 };
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -116,7 +116,7 @@ fn collect_ungrouped_root_imports(
   let mg = compilation.get_module_graph();
   nodes
     .par_iter()
-    .with_min_len(128)
+    .with_min_len(16)
     .filter_map(|node| {
       let root = node.id;
       if !node.can_be_root || node.grouped {
@@ -155,31 +155,42 @@ impl BailoutSnapshot {
     reasons: &InnerBailouts,
     groups: &[ConcatConfiguration],
   ) -> Self {
-    let mg = compilation.get_module_graph();
     let artifact = &compilation.build_chunk_graph_artifact;
     let targets: IdentifierSet = roots
       .iter()
       .flat_map(|root| root.targets.iter().copied())
       .collect();
-    let mut needed = targets.clone();
-    for &target in &targets {
-      if !reasons.contains_key(&target) {
-        needed.extend(
-          mg.get_incoming_connections(&target)
-            .filter_map(|e| e.original_module_identifier),
-        );
-      }
+    // Capture direct targets and discover their importers in the same pass.
+    // Keep inactive origins as well, since they can explain another bailout.
+    let first: Vec<_> = targets
+      .par_iter()
+      .map(|&id| {
+        let mut origins = Vec::new();
+        let fact = ModuleBailoutInfo::capture(compilation, id, true, reasons, &mut origins);
+        (id, fact, origins)
+      })
+      .collect();
+    let mut needed = IdentifierSet::with_capacity_and_hasher(roots.len() * 3, Default::default());
+    for (_, _, origins) in &first {
+      needed.extend(origins.iter().copied());
     }
-    needed.extend(roots.iter().map(|root| root.root));
-    let mut facts: IdentifierMap<_> = needed
+    needed.extend(roots.iter().map(|r| r.root));
+    needed.retain(|id| !targets.contains(id));
+    let rest: Vec<_> = needed
       .into_par_iter()
       .map(|id| {
         (
           id,
-          ModuleBailoutInfo::capture(compilation, id, targets.contains(&id), reasons),
+          ModuleBailoutInfo::capture(compilation, id, false, reasons, &mut Vec::new()),
         )
       })
       .collect();
+    let mut facts =
+      IdentifierMap::with_capacity_and_hasher(first.len() + rest.len(), Default::default());
+    for (id, info, _) in first {
+      facts.insert(id, info);
+    }
+    facts.extend(rest);
     // An importer may already belong to a group whose root is several hops
     // away. Members cover every root chunk, so equal counts exclude modules
     // with copies outside this group.
@@ -197,19 +208,11 @@ impl BailoutSnapshot {
         }
       }
     }
-    let mut chunk_names = FxHashMap::default();
-    for info in facts.values() {
-      for &key in &info.chunks {
-        chunk_names.entry(key).or_insert_with(|| {
-          artifact
-            .chunk_by_ukey
-            .expect_get(&key)
-            .name()
-            .map(Into::into)
-        });
-      }
-    }
-
+    let chunk_names = artifact
+      .chunk_by_ukey
+      .values()
+      .map(|chunk| (chunk.ukey(), chunk.name().map(Into::into)))
+      .collect();
     Self { facts, chunk_names }
   }
 }
@@ -220,6 +223,7 @@ impl ModuleBailoutInfo {
     id: ModuleIdentifier,
     target: bool,
     reasons: &InnerBailouts,
+    origins: &mut Vec<ModuleIdentifier>,
   ) -> Self {
     let mg = compilation.get_module_graph();
     let artifact = &compilation.build_chunk_graph_artifact;
@@ -237,39 +241,99 @@ impl ModuleBailoutInfo {
     }
     let runtime = module_runtime(compilation, id);
 
-    for edge in mg.get_incoming_connections(&id) {
+    // Construct the singleton runtime sets once per module, not once per edge.
+    let specs = if runtime.len() > 1 {
+      runtime
+        .iter()
+        .map(|&r| RuntimeSpec::from_iter([r]))
+        .collect::<Vec<_>>()
+    } else {
+      vec![]
+    };
+    // The evaluator for ESM side-effect imports depends only on this target.
+    let side_effect_active = std::sync::OnceLock::new();
+    let capture = |edge: &ModuleGraphConnection| -> Option<IncomingReference> {
+      let origin = edge.original_module_identifier;
       let dep = mg.dependency_by_id(&edge.dependency_id);
       let unsupported = (!is_esm_dep_like(dep)).then(|| dep.dependency_type().as_str());
-      if !target
-        && unsupported.is_none()
-        && !edge
-          .original_module_identifier
-          .is_some_and(|id| reasons.contains_key(&id))
-      {
-        continue;
+      if !target && unsupported.is_none() && !origin.is_some_and(|k| reasons.contains_key(&k)) {
+        return None;
       }
-      let origin = edge.original_module_identifier;
-      let condition = filter_runtime(Some(&runtime), |rt| {
-        is_active(compilation, edge, rt)
-          && origin.is_none_or(|mid| {
-            cg.get_number_of_module_chunks(mid) > 0
-              && cg
-                .get_module_runtimes_iter(mid, &artifact.chunk_by_ukey)
-                .any(|r| rt.is_none_or(|rt| !rt.is_disjoint(r)))
-          })
-      });
-      let active_runtimes = match condition {
-        RuntimeCondition::Boolean(false) => continue,
-        RuntimeCondition::Boolean(true) => None,
-        RuntimeCondition::Spec(spec) => Some(Box::new(spec)),
+      if runtime.is_empty() || origin.is_some_and(|mid| cg.get_number_of_module_chunks(mid) == 0) {
+        return None;
+      }
+      let invariant = edge.conditional
+        && dep
+          .downcast_ref::<crate::dependency::ESMImportSideEffectDependency>()
+          .is_some();
+      let test = |rt: &RuntimeSpec| {
+        if invariant {
+          *side_effect_active.get_or_init(|| is_active(compilation, edge, Some(rt)))
+        } else {
+          is_active(compilation, edge, Some(rt))
+        }
       };
-      info.incoming.push(IncomingReference {
+      let active_runtimes = if runtime.len() == 1 {
+        if !test(&runtime)
+          || origin.is_some_and(|mid| {
+            !cg
+              .get_module_runtimes_iter(mid, &artifact.chunk_by_ukey)
+              .any(|rt| !rt.is_disjoint(&runtime))
+          })
+        {
+          return None;
+        }
+        None
+      } else {
+        let source = origin.map(|mid| module_runtime(compilation, mid));
+        let valid =
+          |rt: &RuntimeSpec| source.as_ref().is_none_or(|s| !s.is_disjoint(rt)) && test(rt);
+        let mut names = SmallVec::<[_; 4]>::new();
+        for spec in &specs {
+          if valid(spec) {
+            names.push(*spec.iter().next().expect("singleton runtime"));
+          }
+        }
+        if names.is_empty() {
+          return None;
+        }
+        if names.len() == specs.len() {
+          None
+        } else {
+          Some(Box::new(RuntimeSpec::from_iter(names)))
+        }
+      };
+      Some(IncomingReference {
         origin,
         unsupported,
         active_runtimes,
-      });
+      })
+    };
+    let count = mg
+      .module_graph_module_by_identifier(&id)
+      .map_or(0, |m| m.incoming_connections().len());
+    // A single high fan-in target must not serialize the entire snapshot.
+    // Preserve edge order because the first applicable reason wins.
+    if count > 128 {
+      let edges: Vec<_> = mg.get_incoming_connections(&id).collect();
+      if target {
+        origins.extend(edges.iter().filter_map(|e| e.original_module_identifier));
+      }
+      info.incoming = edges
+        .into_par_iter()
+        .with_min_len(32)
+        .filter_map(capture)
+        .collect();
+    } else {
+      for edge in mg.get_incoming_connections(&id) {
+        if target && let Some(origin) = edge.original_module_identifier {
+          origins.push(origin);
+        }
+        if let Some(fact) = capture(edge) {
+          info.incoming.push(fact);
+        }
+      }
     }
-
     info
   }
 }

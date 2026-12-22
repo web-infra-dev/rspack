@@ -38,6 +38,8 @@ pub(super) struct Node {
   pub(super) can_be_inner: bool,
   /// Set only after the planner validates the final groups.
   pub(super) grouped: bool,
+  // Named imports from a module with a known export surface need no further check.
+  pub(super) exports_known: bool,
 }
 
 struct CandidateCheck {
@@ -71,47 +73,54 @@ pub(super) fn select_candidates(compilation: &mut Compilation) -> CandidateSelec
   let results: Vec<_> = module_identifiers
     .into_par_iter()
     .map(|id| {
-      check_eligibility(
+      let CandidateCheck { node, mut reasons } = check_eligibility(
         compilation,
         id,
         safe_unknown_empty_commonjs_modules.contains(&id),
         &empty_star_exports,
-      )
+      );
+      let messages = reasons
+        .iter()
+        .map(|r| {
+          OptimizationBailoutItem::Message(concat_string!("ModuleConcatenation bailout: ", r))
+        })
+        .collect::<Vec<_>>();
+      let reason = if node.can_be_inner {
+        None
+      } else {
+        reasons.pop().map(|message| {
+          Arc::new(InnerBailout {
+            module: id,
+            message,
+          })
+        })
+      };
+      (node, messages, reason)
     })
     .collect();
 
-  // Apply diagnostics serially after parallel, read-only candidate checks.
+  // Build messages in parallel and transfer each vector into the graph only once.
   let module_graph = compilation.get_module_graph_mut();
   let mut nodes = Vec::with_capacity(results.len());
-  let mut inner_bailouts = InnerBailouts::default();
-  for CandidateCheck { node, mut reasons } in results {
-    if !reasons.is_empty() {
+  let mut inner_bailouts =
+    InnerBailouts::with_capacity_and_hasher(results.len() / 4, Default::default());
+  for (node, messages, reason) in results {
+    if !messages.is_empty() {
       let bailouts = module_graph.get_optimization_bailout_mut(&node.id);
-      bailouts.reserve_exact(reasons.len());
-      for reason in &reasons {
-        bailouts.push(OptimizationBailoutItem::Message(concat_string!(
-          "ModuleConcatenation bailout: ",
-          reason
-        )));
+      if bailouts.is_empty() {
+        *bailouts = messages;
+      } else {
+        bailouts.extend(messages);
       }
-      // Keep all messages for stats, but only the last reason explains an inner bailout.
-      if !node.can_be_inner
-        && let Some(reason) = reasons.pop()
-      {
-        inner_bailouts.insert(
-          node.id,
-          Arc::new(InnerBailout {
-            module: node.id,
-            message: reason,
-          }),
-        );
+      if let Some(reason) = reason {
+        inner_bailouts.insert(node.id, reason);
       }
     }
     if node.can_be_root || node.can_be_inner {
       nodes.push(node);
     }
   }
-  nodes.par_sort_unstable_by_key(|node| node.id);
+
   CandidateSelection {
     nodes,
     empty_star_exports,
@@ -130,6 +139,7 @@ fn check_eligibility(
     can_be_root: !empty_commonjs,
     can_be_inner: true,
     grouped: false,
+    exports_known: false,
   };
   let mut reasons = Vec::new();
   let reject = |reason| CandidateCheck {
@@ -138,6 +148,7 @@ fn check_eligibility(
       can_be_root: false,
       can_be_inner: false,
       grouped: false,
+      exports_known: false,
     },
     reasons: vec![reason],
   };
@@ -183,6 +194,14 @@ fn check_eligibility(
     }
     ExportSurface::Static => {}
   }
+  node.exports_known = matches!(
+    compilation
+      .exports_info_artifact
+      .get_exports_info_data(&module_identifier)
+      .other_exports_info()
+      .provided(),
+    Some(ExportProvided::NotProvided)
+  );
   if chunk_graph.is_entry_module(&module_identifier) {
     node.can_be_inner = false;
     reasons.push("Module is an entry point".into());

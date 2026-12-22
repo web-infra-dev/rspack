@@ -1203,6 +1203,113 @@ impl ModuleGraph {
     )
   }
 
+  /// Apply a deterministic list of root replacements and copies. The old
+  /// connections remain usable in chunks where their source was not replaced.
+  pub fn batch_rewire_groups<T: AsRef<[ModuleGraphConnectionId]> + Sync>(
+    &mut self,
+    moves: &[(ModuleIdentifier, ModuleIdentifier, T, T)],
+    copies: &[(ModuleIdentifier, Vec<ModuleGraphConnectionId>)],
+  ) {
+    // Redirect both ends, including references between replacement roots.
+    let inner = &mut self.inner;
+    let edges = &mut inner.connections;
+    let modules = &mut inner.module_graph_modules;
+    let mut next = u32::try_from(edges.next_index()).expect("too many connections");
+    let starts: Vec<_> = copies
+      .iter()
+      .map(|(_, ids)| {
+        let start = next;
+        next = next
+          .checked_add(u32::try_from(ids.len()).expect("too many copies"))
+          .expect("too many connections");
+        start
+      })
+      .collect();
+    // The next ID range is known before writing. Resolve new targets before
+    // copying and use the original slice order for every assigned ID.
+    let (targets, _) = rayon::join(
+      || {
+        for (_, new, _, inc) in moves {
+          for id in inc.as_ref() {
+            edges
+              .get_mut(id)
+              .expect("incoming")
+              .set_module_identifier(*new);
+          }
+        }
+        // Only snapshot target IDs. The edge table owns the single copy of
+        // each new connection, including conditional and resolved metadata.
+        copies
+          .par_iter()
+          .map(|(_, ids)| {
+            ids
+              .iter()
+              .map(|id| *edges.get(id).expect("inner connection").module_identifier())
+              .collect::<Vec<_>>()
+          })
+          .collect::<Vec<_>>()
+      },
+      || {
+        for (_, new, out, inc) in moves {
+          let m = modules.get_mut(new).expect("new module");
+          m.reserve_outgoing_connections(out.as_ref().len());
+          for &id in out.as_ref() {
+            m.add_outgoing_connection(id);
+          }
+          for &id in inc.as_ref() {
+            m.add_incoming_connection(id);
+          }
+        }
+        for (root, _, out, inc) in moves {
+          let m = modules.get_mut(root).expect("root");
+          for id in out.as_ref() {
+            m.remove_outgoing_connection(id);
+          }
+          for id in inc.as_ref() {
+            m.remove_incoming_connection(id);
+          }
+        }
+      },
+    );
+    // Adjacency lists and the edge table are independent here. Preserve the
+    // insertion order at both ends, even when several roots refer to one target.
+    rayon::join(
+      || {
+        for (_, new, out, _) in moves {
+          for id in out.as_ref() {
+            edges
+              .get_mut(id)
+              .expect("outgoing")
+              .original_module_identifier = Some(*new);
+          }
+        }
+        for ((source, ids), &start) in copies.iter().zip(&starts) {
+          for (offset, id) in ids.iter().enumerate() {
+            let mut edge = edges.get(id).expect("inner connection").clone();
+            edge.id = (start + offset as u32).into();
+            edge.original_module_identifier = Some(*source);
+            edges.insert(edge.id, edge);
+          }
+        }
+      },
+      || {
+        for (((source, _), batch), &start) in copies.iter().zip(&targets).zip(&starts) {
+          let m = modules.get_mut(source).expect("copy source");
+          m.reserve_outgoing_connections(batch.len());
+          for offset in 0..batch.len() {
+            m.add_outgoing_connection((start + offset as u32).into());
+          }
+          for (offset, target) in batch.iter().enumerate() {
+            modules
+              .get_mut(target)
+              .expect("target")
+              .add_incoming_connection((start + offset as u32).into());
+          }
+        }
+      },
+    );
+  }
+
   pub fn batch_set_connections_original_module(
     &mut self,
     tasks: impl IntoIterator<Item = (ModuleGraphConnectionId, ModuleIdentifier)>,

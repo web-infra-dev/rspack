@@ -4,9 +4,8 @@ mod entry_copies;
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
-  ChunkUkey, Compilation, Dependency, DependencyId, ExportProvided, ModuleGraphConnection,
-  ModuleIdentifier, RuntimeCondition, RuntimeSpec, concatenated_module::is_esm_dep_like,
-  filter_runtime,
+  ChunkUkey, Compilation, Dependency, DependencyId, ModuleGraphConnection, ModuleIdentifier,
+  RuntimeCondition, RuntimeSpec, concatenated_module::is_esm_dep_like, filter_runtime,
 };
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
@@ -30,6 +29,7 @@ pub(super) fn plan_groups(
 
   let graph = ImportGraph {
     compilation,
+    exports_known: nodes.iter().map(|n| n.exports_known).collect(),
     indices,
     empty_star_exports,
   };
@@ -37,15 +37,25 @@ pub(super) fn plan_groups(
   let owners = assign_group_roots(&graph.collect_importers(nodes), |m| {
     nodes[m as usize].can_be_root
   });
-  let mut groups = GroupsByRoot::default();
+  // SCC ownership is independent of traversal order. Only the member order
+  // inside a group contributes to its identifier. Sort each group separately,
+  // keeping its root first and the entry-local suffix in its own order.
+  let mut members = FxHashMap::<u32, SmallVec<[ModuleIdentifier; 3]>>::default();
   for (i, &root) in owners.iter().enumerate() {
     if root as usize != i && nodes[root as usize].can_be_root {
-      groups
-        .entry(root)
-        .or_insert_with(|| new_group(compilation, nodes[root as usize].id))
-        .add(nodes[i].id);
+      members.entry(root).or_default().push(nodes[i].id);
     }
   }
+  let mut groups: GroupsByRoot = members
+    .into_par_iter()
+    .map(|(root, mut ids)| {
+      ids.par_sort_unstable();
+      let mut group = new_group(compilation, nodes[root as usize].id);
+      group.modules.reserve(ids.len());
+      group.modules.extend(ids);
+      (root, group)
+    })
+    .collect();
   graph.merge_entry_copies(nodes, &owners, &mut groups);
   let mut groups = groups.into_values().collect::<Vec<_>>();
   if !empty_star_exports.is_empty() {
@@ -58,7 +68,7 @@ pub(super) fn plan_groups(
       nodes[graph.indices[id] as usize].grouped = true;
     }
   }
-  groups.sort_unstable_by_key(|g| g.root_module);
+  groups.par_sort_unstable_by_key(|g| g.root_module);
   groups
 }
 
@@ -75,6 +85,7 @@ fn new_group(compilation: &Compilation, id: ModuleIdentifier) -> ConcatConfigura
 
 struct ImportGraph<'a> {
   compilation: &'a Compilation,
+  exports_known: Vec<bool>,
   indices: IdentifierMap<u32>,
   empty_star_exports: &'a HashSet<DependencyId>,
 }
@@ -90,7 +101,7 @@ impl ImportGraph<'_> {
     let mg = compilation.get_module_graph();
     nodes
       .par_iter()
-      .with_min_len(64)
+      .with_min_len(16)
       .map_init(IdentifierSet::default, |seen, node| {
         if !node.can_be_inner {
           return Edges::new();
@@ -121,6 +132,10 @@ impl ImportGraph<'_> {
     // Equal chunk sets below imply equal runtime sets. For shared chunks,
     // a condition true for the union may still be false for one entry.
     let mut individual_runtimes = None;
+    // ESMImportSideEffectDependencyCondition ignores runtime and origin.
+    // All these edges evaluate the same existing target. Other conditional
+    // dependencies (including guarded specifiers) still need individual checks.
+    let mut effects = None;
     let mut importers = Edges::new();
     let mut pending = SmallVec::<[ModuleIdentifier; 2]>::new();
     seen.clear();
@@ -136,8 +151,17 @@ impl ImportGraph<'_> {
           &compilation.exports_info_artifact,
         )
       };
-      let active = state(runtime);
-      if edge.conditional && runtime.len() > 1 {
+      let dep = mg.dependency_by_id(&edge.dependency_id);
+      let invariant = edge.conditional
+        && dep
+          .downcast_ref::<crate::dependency::ESMImportSideEffectDependency>()
+          .is_some();
+      let active = if invariant {
+        *effects.get_or_insert_with(|| state(runtime))
+      } else {
+        state(runtime)
+      };
+      if edge.conditional && !invariant && runtime.len() > 1 {
         let specs = individual_runtimes.get_or_insert_with(|| {
           runtime
             .iter()
@@ -157,7 +181,6 @@ impl ImportGraph<'_> {
       if cg.get_number_of_module_chunks(origin) == 0 {
         continue;
       }
-      let dep = mg.dependency_by_id(&edge.dependency_id);
       if !active.is_true()
         || !is_esm_dep_like(dep)
         || dep.get_phase().is_defer()
@@ -194,7 +217,7 @@ impl ImportGraph<'_> {
         return Edges::new();
       }
 
-      if !self.can_reference_exports(origin, dep) {
+      if !self.can_reference_exports(i, dep) {
         // A separate import from the same module may name the binding.
         pending.push(origin);
         continue;
@@ -209,18 +232,10 @@ impl ImportGraph<'_> {
   }
 
   // An unknown export surface can still forward statically named bindings.
-  fn can_reference_exports(&self, origin: ModuleIdentifier, dep: &dyn Dependency) -> bool {
+  fn can_reference_exports(&self, index: u32, dep: &dyn Dependency) -> bool {
     let compilation = self.compilation;
     let mg = compilation.get_module_graph();
-    let known = matches!(
-      compilation
-        .exports_info_artifact
-        .get_exports_info_data(&origin)
-        .other_exports_info()
-        .provided(),
-      Some(ExportProvided::NotProvided)
-    );
-    known
+    self.exports_known[index as usize]
       || self.empty_star_exports.contains(dep.id())
       || dep
         .as_module_dependency()

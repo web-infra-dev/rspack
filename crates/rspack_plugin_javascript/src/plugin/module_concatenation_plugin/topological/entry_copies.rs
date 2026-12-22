@@ -80,6 +80,10 @@ impl ImportGraph<'_> {
       }
       graph.copies.push((i as u32, copies));
     }
+    // Append local copies in identifier order, independent of graph traversal.
+    graph
+      .copies
+      .sort_unstable_by_key(|(root, _)| nodes[*root as usize].id);
     graph.apply(self.compilation, nodes, groups);
   }
 }
@@ -90,7 +94,7 @@ impl ImportGraph<'_> {
 struct EntryCopyGraph {
   vertices: IndexSet<(ChunkUkey, u32), FxBuildHasher>,
   importers: Vec<Edges>,
-  // Global root and its local vertices, in the original module order.
+  // Global root and its local vertices, in identifier order.
   copies: Vec<(u32, Edges)>,
 }
 
