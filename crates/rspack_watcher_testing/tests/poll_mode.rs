@@ -716,3 +716,110 @@ async fn poll_unwatching_file_while_retaining_missing_does_not_emit_spurious_cha
   watcher.close().await.expect("close poll watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn poll_recovers_slow_unreadable_directory_without_livelock() {
+  use std::{
+    os::unix::fs::PermissionsExt,
+    sync::atomic::{AtomicBool, Ordering},
+  };
+
+  struct RestorePermissionsOnDrop(rspack_paths::Utf8PathBuf, u32);
+  impl Drop for RestorePermissionsOnDrop {
+    fn drop(&mut self) {
+      let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+    }
+  }
+
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+
+  let probe = root.join("probe");
+  fs::create_dir(&probe).expect("create probe dir");
+  let _restore_probe = RestorePermissionsOnDrop(probe.clone(), 0o700);
+  fs::set_permissions(&probe, fs::Permissions::from_mode(0o111)).expect("chmod probe 0o111");
+  if fs::read_dir(&probe).is_ok() {
+    return;
+  }
+
+  let dir = root.join("src");
+  fs::create_dir(&dir).expect("create src");
+  let entry = dir.join("entry.js");
+  let sibling = dir.join("sibling.js");
+  write_with_past_mtime(&entry, "v0", 5);
+  write_with_past_mtime(&sibling, "sib", 5);
+  let _restore_dir = RestorePermissionsOnDrop(dir.clone(), 0o700);
+
+  let delay_enabled = Arc::new(AtomicBool::new(false));
+  let sibling_str = sibling.as_str().to_owned();
+  let delay_flag = Arc::clone(&delay_enabled);
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |path| {
+    let should_delay = delay_flag.load(Ordering::Acquire) && path == sibling_str;
+    Box::pin(async move {
+      if should_delay {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+      }
+      false
+    })
+  }));
+
+  let (events, mut rx) = PollRecorder::with_notifier();
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: false,
+      poll_interval: Some(50),
+      aggregate_timeout: Some(30),
+    },
+    ignored,
+  );
+  let entry_interned = InternedPath::from(&entry);
+  watcher
+    .watch(
+      (vec![entry_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(100)).await;
+  events.clear();
+
+  fs::set_permissions(&dir, fs::Permissions::from_mode(0o111)).expect("chmod src 0o111");
+  wait_until(&mut rx, || events.has_raw_removed(&entry)).await;
+
+  // Enable a 150ms scan delay (3x poll_interval) while restoring permissions so
+  // parent poll ticks arrive repeatedly before the recovery scan finishes.
+  delay_enabled.store(true, Ordering::Release);
+  events.clear();
+  fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod src 0o700");
+  wait_until(&mut rx, || events.has_changed(&entry)).await;
+
+  events.clear();
+  fs::write(&entry, "v1").expect("modify entry.js while slow scan delay is active");
+  wait_until(&mut rx, || {
+    events.has_changed(&entry) && events.has_raw_changed(&entry)
+  })
+  .await;
+
+  delay_enabled.store(false, Ordering::Release);
+  watcher
+    .watch(
+      (empty_paths(), vec![entry_interned].into_iter()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}

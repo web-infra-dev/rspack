@@ -145,10 +145,10 @@ impl WatcherEngine {
       .iter()
       .copied()
       .filter(|&id| {
-        self
-          .dirs
-          .get(id)
-          .is_some_and(|dw| dw.path == norm || dw.path.as_path().starts_with(norm.as_path()))
+        self.dirs.get(id).is_some_and(|dw| {
+          !dw.scan.is_scanning()
+            && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path()))
+        })
       })
       .collect();
     for dir_id in candidates {
