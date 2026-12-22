@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
   cacheable,
-  with::{AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Skip},
+  with::{AsInner, AsMap, AsOption, AsPreset, AsVec, Skip},
 };
 use rspack_collections::{Identifier, IdentifierMap, SsoHashSet};
 use rspack_error::{Diagnosable, Diagnostic, Result};
@@ -864,7 +864,6 @@ impl RspackHash for ExportsArgument {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FactoryMeta {
   pub side_effect_free: Option<bool>,
@@ -1307,18 +1306,6 @@ impl BoxModule {
   pub fn finish(mut self) -> ModuleRef {
     self.build_result_mut().finish();
     ModuleRef(Arc::from(self.0))
-  }
-}
-
-impl AsInnerConverter for BoxModule {
-  type Inner = Box<dyn Module>;
-
-  fn to_inner(&self) -> &Self::Inner {
-    &self.0
-  }
-
-  fn from_inner(data: Self::Inner) -> Self {
-    BoxModule(data)
   }
 }
 
