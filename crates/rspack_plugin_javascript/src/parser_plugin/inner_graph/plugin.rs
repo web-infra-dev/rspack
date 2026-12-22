@@ -134,7 +134,12 @@ impl InnerGraphParserPlugin {
         let mut set_is_true = false;
         let mut is_terminal = true;
         let already_processed = &mut processed[key];
-        if matches!(state.symbols[key].graph, Some(InnerGraphMapValue::Set(_))) {
+        if let Some(InnerGraphMapValue::Set(names)) = &state.symbols[key].graph
+          && (names.is_empty()
+            || names
+              .iter()
+              .any(|name| matches!(name, InnerGraphMapSetValue::TopLevel(_))))
+        {
           let Some(InnerGraphMapValue::Set(mut names)) = state.symbols[key].graph.take() else {
             unreachable!("checked Set value before removing inner graph entry")
           };
