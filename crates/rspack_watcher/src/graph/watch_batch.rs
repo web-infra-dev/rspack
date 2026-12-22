@@ -106,6 +106,11 @@ impl WatcherEngine {
       .map(|p| absolutize(&mut base_dir, p))
       .collect();
     let retained_rebinds = self.collect_retained_symlink_rebinds();
+    let (preexisting_entries, preexisting_dirs) = if retained_rebinds.is_empty() {
+      (InternedPathSet::default(), InternedPathSet::default())
+    } else {
+      self.collect_preexisting_external_targets()
+    };
     let pure_removal = add_files.is_empty()
       && add_dirs.is_empty()
       && add_missing.is_empty()
@@ -142,7 +147,15 @@ impl WatcherEngine {
         if let Some(seq) = self.begin_rebind(kind, &logical)
           && let Some(resolved) = self.resolve_sync(kind, &logical, resolver.as_mut())
         {
-          self.commit_rebind(kind, logical, seq, resolved, start_ms, false);
+          self.commit_rebind_in_batch(
+            kind,
+            logical,
+            seq,
+            resolved,
+            start_ms,
+            &preexisting_entries,
+            &preexisting_dirs,
+          );
         }
       }
       self.suppress_masked_attach_removals();
@@ -168,6 +181,8 @@ impl WatcherEngine {
       start_ms,
       deferred_close,
       deferred_initial_missing: Vec::new(),
+      preexisting_external_entries: preexisting_entries,
+      preexisting_external_dirs: preexisting_dirs,
     });
 
     let tx = self.engine_tx.clone();

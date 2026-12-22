@@ -1,6 +1,6 @@
 use std::{io::ErrorKind, sync::Arc};
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::time::current_time;
 use smallvec::SmallVec;
 
@@ -285,6 +285,69 @@ impl WatcherEngine {
     start_ms: u64,
     notify_on_change: bool,
   ) {
+    let suppress_target_attach = !notify_on_change
+      && resolved.target.as_ref().is_some_and(|target| {
+        self.active_watch_batch.as_ref().is_some_and(|batch| {
+          if kind == LogicalKind::Directory {
+            batch
+              .preexisting_external_dirs
+              .contains(&normalize_dir_path(target))
+          } else {
+            batch.preexisting_external_entries.contains(target)
+          }
+        })
+      });
+    self.commit_rebind_inner(
+      kind,
+      logical,
+      seq,
+      resolved,
+      start_ms,
+      notify_on_change,
+      suppress_target_attach,
+    );
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  pub(crate) fn commit_rebind_in_batch(
+    &mut self,
+    kind: LogicalKind,
+    logical: LogicalPath,
+    seq: u64,
+    resolved: ResolvedTargets,
+    start_ms: u64,
+    preexisting_entries: &InternedPathSet,
+    preexisting_dirs: &InternedPathSet,
+  ) {
+    let suppress_target_attach = resolved.target.as_ref().is_some_and(|target| {
+      if kind == LogicalKind::Directory {
+        preexisting_dirs.contains(&normalize_dir_path(target))
+      } else {
+        preexisting_entries.contains(target)
+      }
+    });
+    self.commit_rebind_inner(
+      kind,
+      logical,
+      seq,
+      resolved,
+      start_ms,
+      false,
+      suppress_target_attach,
+    );
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn commit_rebind_inner(
+    &mut self,
+    kind: LogicalKind,
+    logical: LogicalPath,
+    seq: u64,
+    resolved: ResolvedTargets,
+    start_ms: u64,
+    notify_on_change: bool,
+    suppress_target_attach: bool,
+  ) {
     let Some(existing) = self.logical_map(kind).get(&logical).cloned() else {
       return;
     };
@@ -298,6 +361,7 @@ impl WatcherEngine {
       resolved,
       start_ms,
       notify_on_change,
+      suppress_target_attach,
     );
   }
 
@@ -338,6 +402,7 @@ impl WatcherEngine {
   }
 
   #[inline(never)]
+  #[allow(clippy::too_many_arguments)]
   fn apply_rebind_resolved(
     &mut self,
     kind: LogicalKind,
@@ -346,6 +411,7 @@ impl WatcherEngine {
     resolved: ResolvedTargets,
     start_ms: u64,
     notify_on_change: bool,
+    suppress_target_attach: bool,
   ) {
     let target_for_sub = resolved
       .target
@@ -406,7 +472,7 @@ impl WatcherEngine {
         }
         next_target_sub = match entry_kind {
           Some(ek) => DirNode::owner_path(&new_target).map(|owner| {
-            self.watch_entry(
+            self.watch_entry_inner(
               &owner,
               new_target,
               start_ms,
@@ -415,9 +481,10 @@ impl WatcherEngine {
                 logical: logical.clone(),
                 suppress_initial_missing: kind == LogicalKind::File,
               },
+              suppress_target_attach,
             )
           }),
-          None => Some(self.watch_dir(
+          None => Some(self.watch_dir_inner(
             &new_target,
             start_ms,
             u32::MAX,
@@ -426,6 +493,8 @@ impl WatcherEngine {
               suppress_initial_missing: true,
             },
             false,
+            None,
+            suppress_target_attach,
           )),
         };
       }

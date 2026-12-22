@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, sync::Arc};
 
-use rspack_paths::{InternedPath, InternedPathMap};
+use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::fx_hash::FxHashMap;
 use slotmap::SlotMap;
 use tokio::sync::mpsc;
@@ -41,6 +41,8 @@ pub(crate) struct ActiveWatchBatch {
   pub(crate) start_ms: u64,
   pub(crate) deferred_close: Vec<LogicalSub>,
   pub(crate) deferred_initial_missing: Vec<DirEvent>,
+  pub(crate) preexisting_external_entries: InternedPathSet,
+  pub(crate) preexisting_external_dirs: InternedPathSet,
 }
 
 #[derive(Default)]
@@ -229,12 +231,49 @@ impl WatcherEngine {
     (id, true)
   }
 
+  pub(crate) fn collect_preexisting_external_targets(&self) -> (InternedPathSet, InternedPathSet) {
+    let mut entries = InternedPathSet::default();
+    let mut dirs = InternedPathSet::default();
+    for sub in self.subs.values() {
+      if sub.closed {
+        continue;
+      }
+      match &sub.consumer {
+        SubConsumer::ExternalEntry { .. } => {
+          if let SubTarget::Entry(entry) = &sub.target {
+            entries.insert(entry.clone());
+          }
+        }
+        SubConsumer::ExternalDir { .. } => {
+          if let Some(dw) = self.dirs.get(sub.dir) {
+            dirs.insert(dw.path.clone());
+          }
+        }
+        SubConsumer::NestedChild { .. }
+        | SubConsumer::ParentGuard { .. }
+        | SubConsumer::SymlinkFileTarget { .. } => {}
+      }
+    }
+    (entries, dirs)
+  }
+
   pub(crate) fn watch_entry(
     &mut self,
     dir_path: &InternedPath,
     entry_path: InternedPath,
     start_time: u64,
     consumer: SubConsumer,
+  ) -> SubId {
+    self.watch_entry_inner(dir_path, entry_path, start_time, consumer, false)
+  }
+
+  pub(crate) fn watch_entry_inner(
+    &mut self,
+    dir_path: &InternedPath,
+    entry_path: InternedPath,
+    start_time: u64,
+    consumer: SubConsumer,
+    suppress_attach_notice: bool,
   ) -> SubId {
     let (dir_id, created) = self.get_or_create_dir(dir_path, None);
     let suppress_initial_missing = matches!(
@@ -264,10 +303,19 @@ impl WatcherEngine {
     let (rescan_mode, attach_notice) = {
       let dw = &mut self.dirs[dir_id];
       dw.refs += 1;
-      dw.entry_subs
-        .entry(entry_path.clone())
-        .or_default()
-        .push(sub_id);
+      let list = dw.entry_subs.entry(entry_path.clone()).or_default();
+      if is_external
+        && let Some(pos) = list.iter().rposition(|&id| {
+          self
+            .subs
+            .get(id)
+            .is_some_and(|s| !s.closed && matches!(s.consumer, SubConsumer::ExternalEntry { .. }))
+        })
+      {
+        list.insert(pos + 1, sub_id);
+      } else {
+        list.push(sub_id);
+      }
       if !created
         && is_external
         && dw.os_watch.is_none()
@@ -279,7 +327,7 @@ impl WatcherEngine {
       }
       let rescan_mode =
         (!created && dw.scan.is_scanning()).then(|| ScanMode::from_initial(dw.scan.is_initial()));
-      let attach_notice = if created {
+      let attach_notice = if created || suppress_attach_notice {
         None
       } else {
         dw.check_entry_on_attach(
@@ -319,13 +367,14 @@ impl WatcherEngine {
     consumer: SubConsumer,
     parent_has_missing_for_self: bool,
   ) -> SubId {
-    self.watch_dir_with_chain(
+    self.watch_dir_inner(
       dir_path,
       start_time,
       depth,
       consumer,
       parent_has_missing_for_self,
       None,
+      false,
     )
   }
 
@@ -337,6 +386,28 @@ impl WatcherEngine {
     consumer: SubConsumer,
     parent_has_missing_for_self: bool,
     initial_chain: Option<RealChain>,
+  ) -> SubId {
+    self.watch_dir_inner(
+      dir_path,
+      start_time,
+      depth,
+      consumer,
+      parent_has_missing_for_self,
+      initial_chain,
+      false,
+    )
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  pub(crate) fn watch_dir_inner(
+    &mut self,
+    dir_path: &InternedPath,
+    start_time: u64,
+    depth: u32,
+    consumer: SubConsumer,
+    parent_has_missing_for_self: bool,
+    initial_chain: Option<RealChain>,
+    suppress_attach_notice: bool,
   ) -> SubId {
     let norm = normalize_dir_path(dir_path);
     let (dir_id, created) = self.get_or_create_dir(&norm, None);
@@ -382,7 +453,7 @@ impl WatcherEngine {
         && dw.scan.is_scanning()
         && (is_external || (!was_nested_watching && dw.nested_watching)))
         .then(|| ScanMode::from_initial(dw.scan.is_initial()));
-      if !created && !dw.scan.is_initial() {
+      if !created && !suppress_attach_notice && !dw.scan.is_initial() {
         let dir_mtime = (start_time > 1 && dw.exists)
           .then(|| crate::time::disk_mtime(&norm))
           .flatten();
