@@ -10,6 +10,7 @@ use rspack_core::{
   ModuleGraphCacheArtifact, ModuleIdentifier, NormalModule, OptimizationBailoutItem,
   SideEffectsStateArtifact, get_target,
 };
+use rspack_util::concat_string;
 use rustc_hash::FxHashSet as HashSet;
 
 use crate::{
@@ -77,16 +78,21 @@ pub(super) fn select_candidates(compilation: &mut Compilation) -> CandidateSelec
   let module_graph = compilation.get_module_graph_mut();
   let mut nodes = Vec::with_capacity(results.len());
   let mut inner_bailouts = InnerBailouts::default();
-  for CandidateCheck { node, reasons } in results {
-    let id = node.id;
-    for reason in reasons {
-      module_graph
-        .get_optimization_bailout_mut(&id)
-        .push(OptimizationBailoutItem::Message(format!(
-          "ModuleConcatenation bailout: {reason}"
+  for CandidateCheck { node, mut reasons } in results {
+    if !reasons.is_empty() {
+      let bailouts = module_graph.get_optimization_bailout_mut(&node.id);
+      bailouts.reserve_exact(reasons.len());
+      for reason in &reasons {
+        bailouts.push(OptimizationBailoutItem::Message(concat_string!(
+          "ModuleConcatenation bailout: ",
+          reason
         )));
-      if !node.can_be_inner {
-        inner_bailouts.insert(id, Arc::new(reason));
+      }
+      // Keep all messages for stats, but only the last reason explains an inner bailout.
+      if !node.can_be_inner
+        && let Some(reason) = reasons.pop()
+      {
+        inner_bailouts.insert(node.id, Arc::new(reason));
       }
     }
     if node.can_be_root || node.can_be_inner {

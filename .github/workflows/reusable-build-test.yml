@@ -12,16 +12,12 @@ on:
       ref: # Git reference to checkout
         required: false
         type: string
-      use-system-chrome:
-        description: Run Linux E2E tests with Chrome preinstalled on the runner
-        type: boolean
-        default: false
 
 jobs:
   e2e:
     name: E2E Testing
     if: inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'wasm32-wasip1-threads'
-    runs-on: ${{ fromJSON(inputs.runner) }}
+    runs-on: ubuntu-22.04
     defaults:
       run:
         shell: bash
@@ -30,7 +26,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref }}
-          clean: ${{ runner.environment == 'github-hosted' }}
 
       - name: Download bindings
         uses: ./.github/actions/artifact/download
@@ -56,52 +51,19 @@ jobs:
       - name: Pnpm Install
         run: pnpm i
 
-      - name: Run e2e with system Chrome
-        if: inputs.target == 'x86_64-unknown-linux-gnu' && inputs.use-system-chrome
+      - name: Run E2E tests
         env:
           RSPACK_E2E_BROWSER_CHANNEL: chrome
+          WASM: ${{ inputs.target == 'wasm32-wasip1-threads' && '1' || '' }}
         run: |
           google-chrome --version
           pnpm run build:js
-          pnpm run test:e2e
-
-      - name: Calculate Node.js and pnpm Bin Paths
-        if: inputs.target == 'wasm32-wasip1-threads' || !inputs.use-system-chrome
-        id: calculate-bin-paths
-        run: |
-          echo "node=$(dirname "$(command -v node)")" >> "$GITHUB_OUTPUT"
-          echo "pnpm=$(dirname "$(command -v pnpm)")" >> "$GITHUB_OUTPUT"
-
-      - name: Run e2e in Docker
-        uses: ./.github/actions/docker/run
-        if: inputs.target == 'x86_64-unknown-linux-gnu' && !inputs.use-system-chrome
-        with:
-          # Jammy uses ubuntu 22.04
-          # If this is to change, make sure to upgrade the ubuntu version in GitHub Actions
-          image: mcr.microsoft.com/playwright:v1.66.1-jammy
-          # .cache is required by download artifact, and mount in ./.github/actions/docker/run
-          # The tool cache contains both Node.js and pnpm.
-          options: -v ${{ runner.tool_cache }}:${{runner.tool_cache}}
-          script: |
-            export PATH="${{ steps.calculate-bin-paths.outputs.node }}:${{ steps.calculate-bin-paths.outputs.pnpm }}:$PATH"
-            pnpm run build:js
-            pnpm run test:e2e
-
-      - name: Run e2e for @rspack/browser
-        uses: ./.github/actions/docker/run
-        if: inputs.target == 'wasm32-wasip1-threads'
-        with:
-          # Jammy uses ubuntu 22.04
-          # If this is to change, make sure to upgrade the ubuntu version in GitHub Actions
-          image: mcr.microsoft.com/playwright:v1.66.1-jammy
-          # .cache is required by download artifact, and mount in ./.github/actions/docker/run
-          # The tool cache contains both Node.js and pnpm.
-          options: -v ${{ runner.tool_cache }}:${{runner.tool_cache}}
-          script: |
-            export PATH="${{ steps.calculate-bin-paths.outputs.node }}:${{ steps.calculate-bin-paths.outputs.pnpm }}:$PATH"
-            export WASM=1
-            pnpm run build:js
+          if [[ -n "$WASM" ]]; then
             pnpm run test:e2e-browser
+          else
+            pnpm run test:e2e
+          fi
+
   test:
     runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 60
