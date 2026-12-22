@@ -23,6 +23,7 @@ use rspack_fs::FsResultToIoResultExt;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf, Utf8PathExt};
 use rustc_hash::FxHashMap;
+use smol_str::SmolStr;
 
 use crate::{
   FLAG_DEPENDENCY_EXPORTS_STAGE, JS_DEFAULT_KEYWORD, deferred_pure_check_is_impure,
@@ -35,8 +36,8 @@ const CALL_WITH_SIDE_EFFECTS_BAILOUT: &str = "Call with side effects";
 #[derive(Debug)]
 enum SideEffects {
   Bool(bool),
-  String(String),
-  Array(Vec<String>),
+  String(SmolStr),
+  Array(Vec<SmolStr>),
 }
 
 #[derive(Debug)]
@@ -68,13 +69,13 @@ impl SideEffects {
     if let Some(b) = value.as_bool() {
       Some(SideEffects::Bool(b))
     } else if let Some(s) = value.as_str() {
-      Some(SideEffects::String(s.to_owned()))
+      Some(SideEffects::String(s.into()))
     } else if let Some(vec) = value.as_array() {
       let mut side_effects = vec![];
       for value in vec {
         {
           let str = value.as_str()?;
-          side_effects.push(str.to_string());
+          side_effects.push(str.into());
         }
       }
       Some(SideEffects::Array(side_effects))
@@ -748,11 +749,11 @@ mod test_side_effects {
       SideEffects::Array(
         side_effects_config
           .into_iter()
-          .map(String::from)
+          .map(SmolStr::from)
           .collect::<Vec<_>>(),
       )
     } else {
-      SideEffects::String((&side_effects_config[0]).to_string())
+      SideEffects::String(side_effects_config[0].into())
     };
 
     get_side_effects_from_package_json(&side_effects, relative_path)
