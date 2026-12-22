@@ -5,9 +5,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::*;
 use crate::{
-  CodeGenerationRuntimeRequirementsWrite, DependenciesBlock, RuntimeModuleBridge,
-  RuntimeModuleSourceKind, RuntimeProxyMetadata, RuntimeTemplateRenderMode,
-  compilation::pass::PassExt, logger::Logger, runtime_globals::BOOTSTRAP_RUNTIME_CONTEXT_GLOBALS,
+  CodeGenerationRuntimeRequirementsWrite, RuntimeModuleBridge, RuntimeModuleSourceKind,
+  RuntimeProxyMetadata, RuntimeTemplateRenderMode, compilation::pass::PassExt, logger::Logger,
+  runtime_globals::BOOTSTRAP_RUNTIME_CONTEXT_GLOBALS,
   runtime_mode::RuntimeMode as ExperimentRuntimeMode,
   runtime_module_bridge::classify_runtime_module_source,
 };
@@ -139,64 +139,7 @@ async fn runtime_requirements_pass_impl(compilation: &mut Compilation) -> Result
     plugin_driver.clone(),
   )
   .await?;
-  restore_runtime_chunks(compilation).await
-}
-
-// Runtime modules execute on chunk load. Plugins can add them after codegen,
-// including in additionalTreeRuntimeRequirements. Extending a nonempty ensure
-// list needs no new runtime globals, so only regenerate the affected callers.
-async fn restore_runtime_chunks(compilation: &mut Compilation) -> Result<()> {
-  let graph = &compilation.build_chunk_graph_artifact;
-  let cg = &graph.chunk_graph;
-  let mg = compilation.get_module_graph();
-  let mut updates = Vec::new();
-  let mut modules = IdentifierSet::default();
-  for (block, plan) in &cg.block_loading_chunks {
-    let Some(group) = cg.get_block_chunk_group(block, &graph.chunk_group_by_ukey) else {
-      continue;
-    };
-    // Both lists are in group order. Merge without a set per import.
-    let mut selected = plan.iter().copied().peekable();
-    let chunks = group
-      .chunks
-      .iter()
-      .copied()
-      .filter(|key| {
-        selected.next_if_eq(key).is_some()
-          || (cg.has_chunk_runtime_modules(key)
-            && !graph.is_runtime_chunk(graph.chunk_by_ukey.expect_get(key)))
-      })
-      .collect::<Vec<_>>();
-    if chunks.len() == plan.len() {
-      continue;
-    }
-    updates.push((*block, chunks));
-
-    // Concatenation can copy the same import into multiple callers.
-    for dep in mg.block_by_id_expect(block).get_dependencies() {
-      if let Some(target) = mg.module_identifier_by_dependency_id(dep.id()) {
-        modules.extend(
-          mg.get_incoming_connections(target)
-            .filter(|c| c.dependency_id == *dep.id())
-            .filter_map(|c| c.original_module_identifier),
-        );
-      }
-    }
-  }
-  if updates.is_empty() {
-    return Ok(());
-  }
-  compilation
-    .build_chunk_graph_artifact
-    .chunk_graph
-    .block_loading_chunks
-    .extend(updates);
-  create_module_hashes::create_module_hashes(compilation, modules.clone()).await?;
-  // Keep the original codegen cache entry for the next build.
-  let cache = compilation
-    .get_cache(namespace::CODE_GENERATION)
-    .map(|cache| cache.get_child_cache("runtimeChunks"));
-  code_generation::code_generation_with_cache(compilation, modules, cache.as_ref()).await
+  Ok(())
 }
 
 #[instrument("Compilation:process_modules_runtime_requirements", skip_all)]

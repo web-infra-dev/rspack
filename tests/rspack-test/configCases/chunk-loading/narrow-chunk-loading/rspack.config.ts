@@ -1,10 +1,10 @@
 import { defineConfig } from '@rspack/cli';
-import { type Configuration, CssExtractRspackPlugin } from '@rspack/core';
+import { CssExtractRspackPlugin as Extract, experiments } from '@rspack/core';
 
 const split = (name: string, test: RegExp) => ({ name, test, enforce: true });
 
-function config(extract: boolean): Configuration {
-  return {
+export default defineConfig(
+  [false, true].map((extract) => ({
     target: 'web',
     module: {
       rules: [
@@ -13,7 +13,7 @@ function config(extract: boolean): Configuration {
           ? {
               test: /\.css$/,
               type: 'javascript/auto',
-              use: [CssExtractRspackPlugin.loader, 'css-loader'],
+              use: [Extract.loader, 'css-loader'],
             }
           : { test: /\.css$/, type: 'css' },
       ],
@@ -32,8 +32,25 @@ function config(extract: boolean): Configuration {
         },
       },
     },
-    plugins: extract ? [new CssExtractRspackPlugin()] : [],
-  };
-}
-
-export default defineConfig([config(false), config(true)]);
+    plugins: [
+      new experiments.VirtualModulesPlugin({
+        'matcher.js': 'export { value } from "./shared";',
+        'shared.js': 'export const value = require("./icon.txt");',
+        'icon.txt': 'icon',
+        'plugin.js':
+          'import "./style.css"; import "./mixed.css"; require("./direct"); export const value = require("./heavy");',
+        'style.css': '.global { color: green; }',
+        'mixed.css': '.plugin { color: blue; }',
+        'heavy.js': 'module.exports = "heavy";',
+        'direct.js': 'module.exports = "direct";',
+        'weak.js': 'export const value = require("./weak-bridge");',
+        'weak-bridge.js': 'module.exports = require("./weak-dep");',
+        'weak-dep.js': 'module.exports = "weak-dep";',
+        'nested.js': 'export { load } from "./load-child";',
+        'load-child.js': 'export const load = () => import("./child");',
+        'child.js': 'export const value = require("./heavy");',
+      }),
+      ...(extract ? [new Extract()] : []),
+    ],
+  })),
+);

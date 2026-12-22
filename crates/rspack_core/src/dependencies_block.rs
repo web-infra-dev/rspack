@@ -291,17 +291,13 @@ impl AsyncDependenciesBlock {
     compilation: &'a Compilation,
   ) -> Option<impl Iterator<Item = &'a Chunk>> {
     let graph = &compilation.build_chunk_graph_artifact;
-    graph
-      .chunk_graph
-      .block_loading_chunks
-      .get(&self.id)
-      .map(|keys| {
-        // The plan is computed before chunk IDs are assigned.
-        keys
-          .iter()
-          .map(|key| graph.chunk_by_ukey.expect_get(key))
-          .filter(|chunk| chunk.id().is_some())
-      })
+    let keys = graph.chunk_graph.block_loading_chunks.get(&self.id)?;
+    Some(
+      keys
+        .iter()
+        .map(|key| graph.chunk_by_ukey.expect_get(key))
+        .filter(|chunk| chunk.id().is_some()),
+    )
   }
 
   pub fn update_hash(
@@ -321,7 +317,11 @@ impl AsyncDependenciesBlock {
     {
       // A different import can set the group's priority without changing
       // this block's options or the list of chunks it loads.
-      if let Some(priority) = chunk_group.fetch_priority() {
+      if let Some(priority) = chunk_group
+        .kind
+        .get_normal_options()
+        .and_then(|o| o.fetch_priority)
+      {
         priority.hash(hasher);
       }
       if compilation.hot

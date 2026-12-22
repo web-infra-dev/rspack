@@ -16,27 +16,19 @@ impl PassExt for OptimizeChunkModulesPass {
   }
 
   async fn run_pass(&self, compilation: &mut Compilation) -> Result<()> {
-    compilation
-      .plugin_driver
-      .clone()
+    let driver = compilation.plugin_driver.clone();
+    driver
       .compilation_hooks
       .optimize_chunk_modules
       .call(compilation)
       .await
-      .map(|_| ())
       .map_err(|e| e.wrap_err("caused by plugins in Compilation.hooks.optimizeChunkModules"))?;
 
-    compilation
-      .plugin_driver
-      .clone()
+    driver
       .compilation_hooks
       .after_optimize_chunk_modules
       .call(compilation)
       .await
-      .map_err(|e| {
-        e.wrap_err("caused by plugins in Compilation.hooks.afterOptimizeChunkModules")
-      })?;
-
-    Ok(())
+      .map_err(|e| e.wrap_err("caused by plugins in Compilation.hooks.afterOptimizeChunkModules"))
   }
 }

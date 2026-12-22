@@ -147,13 +147,6 @@ impl ChunkGroup {
     matches!(self.kind, ChunkGroupKind::Entrypoint { initial, .. } if initial)
   }
 
-  pub(crate) fn fetch_priority(&self) -> Option<DynamicImportFetchPriority> {
-    self
-      .kind
-      .get_normal_options()
-      .and_then(|o| o.fetch_priority)
-  }
-
   /// Chunks requested by an import, in loading order.
   pub fn get_loading_chunks<'a>(
     &'a self,

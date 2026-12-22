@@ -79,17 +79,8 @@ async fn code_generation_pass_impl(compilation: &mut Compilation) -> Result<()> 
   Ok(())
 }
 
-pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierSet) -> Result<()> {
-  let cache = compilation.get_cache(namespace::CODE_GENERATION);
-  code_generation_with_cache(compilation, modules, cache.as_ref()).await
-}
-
 #[instrument("Compilation:code_generation",target=TRACING_BENCH_TARGET, skip_all)]
-pub(super) async fn code_generation_with_cache(
-  compilation: &mut Compilation,
-  modules: IdentifierSet,
-  cache: Option<&CacheFacade>,
-) -> Result<()> {
+pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierSet) -> Result<()> {
   let module_graph = compilation.get_module_graph();
   let mut no_codegen_dependencies_modules = IdentifierSet::default();
   let mut has_codegen_dependencies_modules = IdentifierSet::default();
@@ -108,15 +99,15 @@ pub(super) async fn code_generation_with_cache(
     }
   }
 
-  code_generation_modules(compilation, no_codegen_dependencies_modules, cache).await?;
-  code_generation_modules(compilation, has_codegen_dependencies_modules, cache).await
+  code_generation_modules(compilation, no_codegen_dependencies_modules).await?;
+  code_generation_modules(compilation, has_codegen_dependencies_modules).await
 }
 
 async fn code_generation_modules(
   compilation: &mut Compilation,
   modules: IdentifierSet,
-  cache: Option<&CacheFacade>,
 ) -> Result<()> {
+  let cache = compilation.get_cache(namespace::CODE_GENERATION);
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let module_graph = compilation.get_module_graph();
   let mut jobs = Vec::new();
@@ -194,7 +185,7 @@ async fn code_generation_modules(
   let results = rspack_parallel::scope::<_, _>(|token| {
     jobs.into_iter().for_each(|job| {
       // SAFETY: await immediately and trust caller to poll future entirely
-      let s = unsafe { token.used((compilation_ref, &module_graph, cache, job)) };
+      let s = unsafe { token.used((compilation_ref, &module_graph, cache.as_ref(), job)) };
 
       s.spawn(|(this, module_graph, cache, job)| async move {
         let options = &this.options;

@@ -1,22 +1,19 @@
 import loaders from "./loaders";
 
-it("tracks all import sites through shared cycles across batches", async () => {
-  const runtime = globalThis.__RSPACK_TEST_RUNTIME_MODE_RSPACK
-    ? __rspack_context
-    : __webpack_require__;
+it("keeps parent chunks needed by a shared module fallback", async () => {
+  await import(/* webpackChunkName: "fed" */ "./tiny");
+  expect((await import(/* webpackMode: "weak" */ "./fallback")).value).toBe(2);
+  expect((await import(/* webpackChunkName: "fed" */ "demo")).value).toBe(2);
+  await import(/* webpackChunkName: "fed" */ "./right");
+});
+
+it("tracks cyclic dependencies across 64-site batches", async () => {
+  const runtime = globalThis.__RSPACK_TEST_RUNTIME_MODE_RSPACK ? __rspack_context : __webpack_require__;
   const ensure = rstest.spyOn(runtime, "e");
-  const check = async (i, expected, ...extra) => {
+  for (const [i, load] of loaders.entries()) {
     ensure.mockClear();
-    expect((await loaders[i]()).value).toBe(expected);
-    expect(ensure.mock.calls.flat().sort()).toEqual(["init", "items", ...extra]);
-  };
-  await check(0, 7, "other");
-  expect(globalThis.initLoaded).toBe(true);
-  expect(globalThis.initExecuted).toBeUndefined();
-  for (let i = 1; i < loaders.length; i++) {
-    if (i % 3 === 0) await check(i, i);
-    else await check(i, i + 3, "left", "right");
+    expect((await load()).value).toBe(i % 3);
+    expect(ensure.mock.calls.flat().sort()).toEqual(i % 3 ? ["items", "left", "right"] : ["items"]);
   }
-  expect(globalThis.initExecuted).toBe(true);
   ensure.mockRestore();
 });
