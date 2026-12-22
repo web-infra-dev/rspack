@@ -3,17 +3,18 @@
 //! been assigned to that factory. Cycles are decided as a single unit.
 use super::*;
 
-type Edges = SmallVec<[usize; 2]>;
+type Edges = SmallVec<[u32; 2]>;
 
 pub(super) struct Node {
   pub(super) id: ModuleIdentifier,
   pub(super) can_be_root: bool,
   pub(super) can_be_inner: bool,
+  pub(super) grouped: bool,
 }
 
 struct ImportGraph<'a> {
   compilation: &'a Compilation,
-  indices: IdentifierMap<usize>,
+  indices: IdentifierMap<u32>,
   ignorable_dynamic_star_export_dependencies: &'a HashSet<DependencyId>,
 }
 
@@ -141,13 +142,15 @@ impl ImportGraph<'_> {
 
 pub(super) fn plan(
   compilation: &Compilation,
-  nodes: &[Node],
+  nodes: &mut [Node],
   ignorable_dynamic_star_export_dependencies: &HashSet<DependencyId>,
 ) -> Vec<ConcatConfiguration> {
   let mg = compilation.get_module_graph();
   let artifact = &compilation.build_chunk_graph_artifact;
   let cg = &artifact.chunk_graph;
-  let indices: IdentifierMap<_> = nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
+  // Reserve u32::MAX for modules that have not yet been assigned.
+  let count = u32::try_from(nodes.len()).expect("too many modules for concatenation");
+  let indices = nodes.iter().zip(0..count).map(|(n, i)| (n.id, i)).collect();
 
   let graph = ImportGraph {
     compilation,
@@ -156,20 +159,33 @@ pub(super) fn plan(
   };
   let parents: Vec<Edges> = nodes
     .par_iter()
+    .with_min_len(64)
     .map_init(IdentifierSet::default, |seen, node| {
       if !node.can_be_inner {
         return Edges::new();
       }
       let id = node.id;
-      let runtime =
-        RuntimeSpec::from_runtimes(cg.get_module_runtimes_iter(id, &artifact.chunk_by_ukey));
-      graph.importers(id, &runtime, None, mg.get_incoming_connections(&id), seen)
+      // A single chunk already owns exactly the runtime set we need.
+      let chunks = cg.get_module_chunks(id);
+      let merged;
+      let runtime = if chunks.len() == 1 {
+        artifact
+          .chunk_by_ukey
+          .expect_get(chunks.iter().next().expect("one chunk"))
+          .runtime()
+      } else {
+        merged =
+          RuntimeSpec::from_runtimes(cg.get_module_runtimes_iter(id, &artifact.chunk_by_ukey));
+        &merged
+      };
+      graph.importers(id, runtime, None, mg.get_incoming_connections(&id), seen)
     })
     .collect();
   let owners = assign_groups(&parents);
-  let mut groups: FxHashMap<usize, ConcatConfiguration> = FxHashMap::default();
-  let new_group = |root: usize| {
-    let id = nodes[root].id;
+  drop(parents);
+  let mut groups: FxHashMap<u32, ConcatConfiguration> = FxHashMap::default();
+  let new_group = |root: u32| {
+    let id = nodes[root as usize].id;
     let runtime =
       RuntimeSpec::from_runtimes(cg.get_module_runtimes_iter(id, &artifact.chunk_by_ukey));
     let exports = compilation.exports_info_artifact.get_exports_info_data(&id);
@@ -181,7 +197,7 @@ pub(super) fn plan(
     ConcatConfiguration::new(id, active_runtime)
   };
   for (i, &root) in owners.iter().enumerate() {
-    if root != i && nodes[root].can_be_root {
+    if root as usize != i && nodes[root as usize].can_be_root {
       groups
         .entry(root)
         .or_insert_with(|| new_group(root))
@@ -196,8 +212,8 @@ pub(super) fn plan(
   for (i, node) in nodes.iter().enumerate() {
     let id = node.id;
     if !node.can_be_inner
-      || owners[i] != i
-      || groups.contains_key(&i)
+      || owners[i] as usize != i
+      || groups.contains_key(&(i as u32))
       || cg.get_number_of_module_chunks(id) < 2
     {
       continue;
@@ -237,8 +253,8 @@ pub(super) fn plan(
       let Some(&first) = parents.first() else {
         continue;
       };
-      let root = owners[first];
-      if nodes[root].can_be_root && parents.iter().all(|&p| owners[p] == root) {
+      let root = owners[first as usize];
+      if nodes[root as usize].can_be_root && parents.iter().all(|&p| owners[p as usize] == root) {
         groups
           .entry(root)
           .or_insert_with(|| new_group(root))
@@ -265,96 +281,79 @@ pub(super) fn plan(
       })
     });
   }
+  // Reuse the existing dense index for diagnostics and name prewarming.
+  // A module may occur in several groups in independent runtimes.
+  for group in &groups {
+    for id in &group.modules {
+      nodes[graph.indices[id] as usize].grouped = true;
+    }
+  }
   groups.sort_unstable_by_key(|g| g.root_module);
   groups
 }
 
-// Kosaraju's two passes use explicit stacks to handle deep import chains.
-fn components(deps: &[Edges], parents: &[Edges]) -> (Vec<usize>, Vec<Edges>) {
-  let mut visited = vec![false; deps.len()];
-  let mut finished = Vec::with_capacity(deps.len());
-  let mut stack = Vec::new();
-  for start in 0..deps.len() {
-    if visited[start] {
+// Follow edges towards importers. Tarjan finishes these components before
+// the modules they import, so we can assign owners as soon as an SCC closes.
+// No reverse adjacency lists, component graph or separate ready queue.
+fn assign_groups(parents: &[Edges]) -> Vec<u32> {
+  const UNASSIGNED: u32 = u32::MAX;
+  let mut owners = vec![UNASSIGNED; parents.len()];
+  let mut discovery = vec![0u32; parents.len()];
+  let mut low = vec![0u32; parents.len()];
+  let mut active = Vec::<u32>::new();
+  // Explicit DFS frames (module, next edge) keep deep chains off the call stack.
+  let mut frames = Vec::<(u32, u32)>::new();
+  let mut time = 0;
+  for start in 0..parents.len() {
+    if owners[start] != UNASSIGNED {
       continue;
     }
-    stack.push((start, false));
-    while let Some((id, exit)) = stack.pop() {
-      if exit {
-        finished.push(id);
-      } else if !visited[id] {
-        visited[id] = true;
-        stack.push((id, true));
-        stack.extend(deps[id].iter().map(|&d| (d, false)));
+    frames.push((start as u32, 0));
+    while let Some((id, next)) = frames.last_mut() {
+      let v = *id as usize;
+      if *next == 0 {
+        time += 1;
+        discovery[v] = time;
+        low[v] = time;
+        active.push(*id);
       }
-    }
-  }
-  let mut component = vec![usize::MAX; deps.len()];
-  let mut members = vec![];
-  let mut todo = Vec::new();
-  for start in finished.into_iter().rev() {
-    if component[start] != usize::MAX {
-      continue;
-    }
-    let mut part = Edges::new();
-    todo.push(start);
-    while let Some(id) = todo.pop() {
-      if component[id] != usize::MAX {
+      if let Some(&p) = parents[v].get(*next as usize) {
+        *next += 1;
+        let importer = p as usize;
+        if discovery[importer] == 0 {
+          frames.push((p, 0));
+        } else if owners[importer] == UNASSIGNED {
+          low[v] = low[v].min(discovery[importer]);
+        }
         continue;
       }
-      component[id] = members.len();
-      part.push(id);
-      todo.extend(parents[id].iter().copied());
-    }
-    members.push(part);
-  }
-  (component, members)
-}
+      let id = *id;
+      frames.pop();
+      if let Some(&(caller, _)) = frames.last() {
+        low[caller as usize] = low[caller as usize].min(low[v]);
+      }
+      if low[v] != discovery[v] {
+        continue;
+      }
 
-fn assign_groups(parents: &[Edges]) -> Vec<usize> {
-  let mut deps = vec![Edges::new(); parents.len()];
-  for (id, importers) in parents.iter().enumerate() {
-    for &p in importers {
-      deps[p].push(id);
-    }
-  }
-  let (component, members) = components(&deps, parents);
-  let mut remaining = vec![0usize; members.len()];
-  for (id, importers) in parents.iter().enumerate() {
-    remaining[component[id]] += importers
-      .iter()
-      .filter(|&&p| component[p] != component[id])
-      .count();
-  }
-  let mut ready: VecDeque<_> = remaining.iter().positions(|&n| n == 0).collect();
-  let mut owner: Vec<_> = (0..parents.len()).collect();
-  // Count cross-component edges, not just predecessor SCCs: if an SCC
-  // stays split, its individual members may have different owners.
-  while let Some(c) = ready.pop_front() {
-    let mut incoming = members[c]
-      .iter()
-      .flat_map(|&id| parents[id].iter())
-      .filter(|&&p| component[p] != c)
-      .map(|&p| owner[p]);
-    if let Some(root) = incoming.next()
-      && incoming.all(|other| other == root)
-    {
-      for &id in &members[c] {
-        owner[id] = root;
+      let first = active
+        .iter()
+        .rposition(|&m| m == id)
+        .expect("active SCC root");
+      let members = &active[first..];
+      // Only internal edges still have no owner here. Without a unique
+      // external owner the members retain their individual factories.
+      let mut external = members
+        .iter()
+        .flat_map(|&m| &parents[m as usize])
+        .map(|&p| owners[p as usize])
+        .filter(|&o| o != UNASSIGNED);
+      let owner = external.next().filter(|&root| external.all(|o| o == root));
+      for &m in members {
+        owners[m as usize] = owner.unwrap_or(m);
       }
-    }
-    for &id in &members[c] {
-      for &to in &deps[id] {
-        let next = component[to];
-        if next == c {
-          continue;
-        }
-        remaining[next] -= 1;
-        if remaining[next] == 0 {
-          ready.push_back(next);
-        }
-      }
+      active.truncate(first);
     }
   }
-  owner
+  owners
 }

@@ -32,13 +32,8 @@ struct Bailout {
 pub(super) fn record(
   compilation: &mut Compilation,
   nodes: &[topological::Node],
-  groups: &[ConcatConfiguration],
   reasons: &IdentifierMap<Arc<Cow<'static, str>>>,
 ) {
-  let grouped: IdentifierSet = groups
-    .iter()
-    .flat_map(|g| g.modules.iter().copied())
-    .collect();
   let mg = compilation.get_module_graph();
   let artifact = &compilation.build_chunk_graph_artifact;
   let cg = &artifact.chunk_graph;
@@ -55,9 +50,10 @@ pub(super) fn record(
   };
   let roots: Vec<_> = nodes
     .par_iter()
+    .with_min_len(128)
     .filter_map(|node| {
       let root = node.id;
-      if !node.can_be_root || grouped.contains(&root) {
+      if !node.can_be_root || node.grouped {
         return None;
       }
       let runtime =

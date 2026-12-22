@@ -1,7 +1,7 @@
 mod bailout;
 mod topological;
 
-use std::{borrow::Cow, collections::VecDeque, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
 use itertools::Itertools;
 use rayon::prelude::*;
@@ -80,7 +80,8 @@ fn get_unknown_empty_commonjs_candidates(
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> IdentifierSet {
   module_ids
-    .iter()
+    .par_iter()
+    .with_min_len(256)
     .filter_map(|module_id| {
       let module = module_graph.module_by_identifier(module_id)?;
       // Most modules never qualify. Avoid export and incoming-edge analysis for those modules.
@@ -381,6 +382,7 @@ impl ModuleConcatenationPlugin {
           id,
           can_be_root,
           can_be_inner,
+          grouped: false,
         });
       }
       for reason in bailout_reasons {
@@ -394,36 +396,37 @@ impl ModuleConcatenationPlugin {
         }
       }
     }
-    nodes.sort_unstable_by_key(|node| node.id);
+    nodes.par_sort_unstable_by_key(|node| node.id);
     logger.time_end(start);
     let start = logger.time("find modules to concatenate");
     let batch = topological::plan(
       compilation,
-      &nodes,
+      &mut nodes,
       &ignorable_dynamic_star_export_dependencies,
     );
     logger.time_end(start);
 
-    bailout::record(compilation, &nodes, &batch, &reasons);
-
-    let mut readable_identifier_modules = IdentifierSet::default();
-    for config in &batch {
-      readable_identifier_modules.extend(config.get_modules().iter().copied());
+    bailout::record(compilation, &nodes, &reasons);
+    if batch.is_empty() {
+      return Ok(());
     }
+
     let module_graph = compilation.get_module_graph();
     let module_static_cache = &compilation.module_static_cache;
     let compilation_context = &compilation.options.context;
-    readable_identifier_modules
-      .into_par_iter()
-      .for_each(|module_id| {
+    nodes
+      .par_iter()
+      .filter(|node| node.grouped)
+      .for_each(|node| {
         ensure_cached_readable_identifier(
-          &module_id,
+          &node.id,
           module_graph,
           module_static_cache,
           compilation_context,
         );
       });
 
+    drop(nodes);
     let new_modules = rspack_parallel::scope::<_, Result<_>>(|token| {
       batch.into_iter().for_each(|config| {
         let s = unsafe { token.used(&*compilation) };
@@ -475,8 +478,8 @@ impl ModuleConcatenationPlugin {
     let mut copy_connection_tasks = vec![];
     let mut set_original_mid_tasks = vec![];
     let mut set_mid_tasks = vec![];
-    let mut add_connection_tasks = vec![];
-    let mut remove_connection_tasks = vec![];
+    let mut add_connection_tasks = Vec::with_capacity(new_modules.len());
+    let mut remove_connection_tasks = Vec::with_capacity(new_modules.len());
 
     for res in new_modules {
       let (new_module, outgoings, root_outgoings, root_incomings, config) = res?;
