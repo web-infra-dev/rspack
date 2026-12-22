@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-function readAssets(stats) {
+function readAssets(stats, index) {
   const { assetsByChunkName, outputPath } = stats.toJson({
     assets: true,
     outputPath: true,
@@ -14,10 +14,11 @@ function readAssets(stats) {
     const map = JSON.parse(
       readFileSync(path.join(outputPath, url), 'utf8'),
     );
-    expect(map.file).toBe(file);
+    expect(map.file).toBe(
+      index < 4 ? file.replace(/[0-9a-f]{16}/, 'x'.repeat(16)) : file,
+    );
     return { file, code, url, map };
   });
-  expect(shared.url).not.toBe(copy.url);
   return { app, runtime, shared, copy };
 }
 
@@ -36,6 +37,10 @@ export default {
       expect(before.shared).toEqual(after.shared);
       expect(before.copy).toEqual(after.copy);
     }
+
+    expect(named.shared.url).not.toBe(named.copy.url);
+    expect(standalone.shared.file).not.toBe(standalone.copy.file);
+    expect(standalone.shared.url).toBe(standalone.copy.url);
 
     expect(provisional.shared.file).not.toBe(provisionalNext.shared.file);
     expect(provisional.shared.url).not.toBe(provisionalNext.shared.url);
