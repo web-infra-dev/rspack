@@ -3,7 +3,7 @@ use napi::{
   bindgen_prelude::{Object, ToNapiValue},
 };
 use napi_derive::napi;
-use rspack_core::{ModuleFactoryCreateData, NormalModuleCreateData, ResourceData, parse_resource};
+use rspack_core::{ModuleFactoryCreateData, NormalModuleCreateData};
 use rustc_hash::FxHashMap as HashMap;
 use serde::Serialize;
 

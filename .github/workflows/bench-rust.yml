@@ -39,6 +39,9 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runner) }}
     env:
       BENCH_MODE: ${{ inputs.measurement }}
+      CODSPEED_RUNNER_REV: 2ca934f5a71e0299e0a3941a84ac3b242b3b63b6
+      # Only the benchmark fixtures need JS dependencies. setup.mjs installs them explicitly.
+      PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false'
     defaults:
       run:
         shell: bash
@@ -84,8 +87,20 @@ jobs:
           fi
           cargo codspeed build -m ${{ inputs.measurement }} --profile codspeed -p rspack_benchmark "${bench_args[@]}"
 
-      - name: Prepare CodSpeed temporary directory
-        run: mkdir -p "${RUNNER_TEMP}/codspeed-valgrind-tmp"
+      # Keep Cargo's install metadata alongside the binaries so cargo install can skip the pinned revision.
+      - name: Cache CodSpeed runner
+        if: ${{ inputs.measurement == 'simulation' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/codspeed-runner
+          key: codspeed-runner-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.CODSPEED_RUNNER_REV }}
+
+      - name: Prepare CodSpeed environment
+        run: |
+          mkdir -p "${RUNNER_TEMP}/codspeed-valgrind-tmp"
+          if [[ "$BENCH_MODE" == "simulation" ]]; then
+            echo "$RUNNER_TEMP/codspeed-runner/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Run benchmark (simulation)
         if: ${{ inputs.measurement == 'simulation' }}
@@ -93,6 +108,7 @@ jobs:
         timeout-minutes: 30
         env:
           TMPDIR: ${{ runner.temp }}/codspeed-valgrind-tmp
+          CARGO_INSTALL_ROOT: ${{ runner.temp }}/codspeed-runner
           CODSPEED_EXPERIMENTAL_FAIR_SCHED: true
           MIMALLOC_PURGE_DELAY: '-1'
           # Pin glibc string-function selection to the SSE2 baseline. Simulation
@@ -116,7 +132,7 @@ jobs:
               pnpm run bench:rust
             fi
           token: ${{ secrets.CODSPEED_TOKEN }}
-          runner-version: rev:2ca934f5a71e0299e0a3941a84ac3b242b3b63b6
+          runner-version: rev:${{ env.CODSPEED_RUNNER_REV }}
           skip-hash-check-warning: true
 
       - name: Run benchmark (walltime)
@@ -142,7 +158,7 @@ jobs:
               pnpm run bench:rust
             fi
           token: ${{ secrets.CODSPEED_TOKEN }}
-          runner-version: rev:2ca934f5a71e0299e0a3941a84ac3b242b3b63b6
+          runner-version: rev:${{ env.CODSPEED_RUNNER_REV }}
           skip-hash-check-warning: true
 
       - name: Prepare Valgrind temporary files artifact

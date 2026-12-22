@@ -21,7 +21,7 @@ use rspack_error::{Result, error};
 use rspack_util::{
   comparators::{compare_ids, compare_numbers},
   concat_string,
-  identifier::make_paths_relative,
+  identifier::{make_paths_relative, push_make_paths_relative},
   number_hash::get_number_hash_combined,
 };
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -34,13 +34,13 @@ pub(crate) fn should_assign_module_id_without_chunk(module: &dyn Module) -> bool
   build_meta.is_css_module() || build_meta.need_id_in_concatenation()
 }
 
-#[allow(clippy::type_complexity)]
-#[allow(clippy::collapsible_else_if)]
-pub fn get_used_module_ids_and_modules_with_artifact(
+pub(crate) fn collect_used_module_ids_and_modules<T>(
   compilation: &Compilation,
   module_ids_artifact: &ModuleIdsArtifact,
-  filter: Option<Box<dyn Fn(&ModuleRef) -> bool>>,
-) -> (FxHashSet<String>, Vec<ModuleIdentifier>) {
+) -> (FxHashSet<T>, Vec<ModuleIdentifier>)
+where
+  T: Eq + Hash + for<'a> From<&'a str>,
+{
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let mut modules = vec![];
   let mut used_ids = FxHashSet::default();
@@ -60,14 +60,11 @@ pub fn get_used_module_ids_and_modules_with_artifact(
     .for_each(|module| {
       let module_id = ChunkGraph::get_module_id(module_ids_artifact, module.identifier());
       if let Some(module_id) = module_id {
-        used_ids.insert(module_id.to_string());
-      } else {
-        if filter.as_ref().is_none_or(|f| (f)(module))
-          && (chunk_graph.get_number_of_module_chunks(module.identifier()) != 0
-            || should_assign_module_id_without_chunk(module.as_ref()))
-        {
-          modules.push(module.identifier());
-        }
+        used_ids.insert(T::from(module_id.as_str()));
+      } else if chunk_graph.get_number_of_module_chunks(module.identifier()) != 0
+        || should_assign_module_id_without_chunk(module.as_ref())
+      {
+        modules.push(module.identifier());
       }
     });
   (used_ids, modules)
@@ -163,6 +160,10 @@ pub fn get_long_module_name(short_name: &str, module: &ModuleRef, context: &str)
   let full_name = get_full_module_name(module, context);
 
   format!("{}?{}", short_name, get_hash(full_name, 4))
+}
+
+pub fn push_full_module_name(module: &ModuleRef, context: &str, out: &mut String) {
+  push_make_paths_relative(context, &module.identifier(), out);
 }
 
 pub fn get_full_module_name(module: &ModuleRef, context: &str) -> String {

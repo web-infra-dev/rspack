@@ -5,7 +5,6 @@ use std::{collections::VecDeque, fmt, hash::BuildHasherDefault};
 use hashlink::LinkedHashMap;
 use indexmap::IndexMap;
 use itertools::Itertools;
-use rspack_cacheable::{cacheable, with::AsPreset};
 use rspack_collections::{IdentifierHasher, IdentifierLinkedMap, IdentifierMap, IdentifierSet};
 use rspack_hash::RspackHasher;
 use rspack_util::fx_hash::FxIndexSet;
@@ -33,9 +32,8 @@ pub type ChunkIdMap<V> =
 pub type IndexChunkIdMap<V> = IndexMap<ChunkId, V, BuildHasherDefault<IdentifierHasher>>;
 pub type ChunkIdSet = std::collections::HashSet<ChunkId, BuildHasherDefault<IdentifierHasher>>;
 
-#[cacheable]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ChunkId(#[cacheable(with=AsPreset)] Ustr);
+pub struct ChunkId(Ustr);
 
 impl From<String> for ChunkId {
   fn from(s: String) -> Self {

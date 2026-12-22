@@ -9,8 +9,8 @@ use std::{
 use rayon::prelude::*;
 use regex::Regex;
 use rspack_cacheable::{
-  cacheable, cacheable_dyn,
-  with::{As, AsOption, AsPreset, AsVec},
+  cacheable,
+  with::{AsOption, AsPreset, AsVec},
 };
 use rspack_collections::{
   Identifier, IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet,
@@ -46,9 +46,8 @@ use crate::{
   UsedName, UsedNameItem, UsedNamePath, analyze_module_scope, escape_identifier, fast_set,
   filter_runtime, get_runtime_key, merge_runtime_condition, merge_runtime_condition_non_false,
   module_update_hash, property_access, render_make_deferred_namespace_mode_from_exports_type,
-  reserved_names::RESERVED_NAMES_ATOM_SET,
-  subtract_runtime_condition, to_normal_comment,
-  utils::{SourceSizeCache, SourceSizeCacheSerde},
+  reserved_names::RESERVED_NAMES_ATOM_SET, subtract_runtime_condition, to_normal_comment,
+  utils::SourceSizeCache,
 };
 
 /// Queries share a fixed module graph and concatenation membership during code generation.
@@ -68,7 +67,6 @@ pub struct ConcatenatedModuleHooks {
   pub concatenated_info: ConcatenatedModuleConcatenatedInfoHook,
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub struct RootModuleContext {
   pub id: ModuleIdentifier,
@@ -120,7 +118,6 @@ fn subtract_non_defer_access(a: NonDeferAccess, b: NonDeferAccess) -> NonDeferAc
   NonDeferAccess(a.0 && !b.0)
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct ConcatenatedInnerModule {
   pub id: ModuleIdentifier,
@@ -520,7 +517,6 @@ pub struct ImportSpec {
   pub ns_import: Option<Atom>,
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ConcatenatedModule {
   id: ModuleIdentifier,
@@ -529,7 +525,6 @@ pub struct ConcatenatedModule {
   modules: Vec<ConcatenatedInnerModule>,
   runtime: Option<RuntimeSpec>,
 
-  #[cacheable(with=As<SourceSizeCacheSerde>)]
   cached_source_sizes: SourceSizeCache,
   build_result: ModuleBuildResultState,
 }
@@ -705,7 +700,6 @@ pub fn render_imports(source: &str, attr: Option<&str>, import_spec: &ImportSpec
   format!("{import_ns_stmt}{import_stmt}")
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ConcatenatedModule {
   #[inline]
@@ -946,10 +940,7 @@ impl Module for ConcatenatedModule {
     .map(|r| r.to_rspack_result())
     .collect::<Result<Vec<_>>>()?;
 
-    let mut updated_pairs = vec![];
-    for item in tmp {
-      updated_pairs.push(item?);
-    }
+    let updated_pairs = tmp.into_iter().collect::<Result<Vec<_>>>()?;
 
     let mut module_to_info_map = Arc::into_inner(arc_map).expect("reference count should be one");
 
@@ -971,14 +962,17 @@ impl Module for ConcatenatedModule {
       }
     }
 
-    for (id, info) in module_to_info_map.iter_mut() {
-      if let ModuleInfo::Concatenated(info) = info {
-        compilation
-          .plugin_driver
-          .concatenated_module_hooks
-          .concatenated_info
-          .call(compilation, *id, runtime, info, &mut all_used_names)
-          .await?;
+    let hook = &compilation
+      .plugin_driver
+      .concatenated_module_hooks
+      .concatenated_info;
+    if !hook.is_empty() {
+      for (id, info) in module_to_info_map.iter_mut() {
+        if let ModuleInfo::Concatenated(info) = info {
+          hook
+            .call(compilation, *id, runtime, info, &mut all_used_names)
+            .await?;
+        }
       }
     }
 

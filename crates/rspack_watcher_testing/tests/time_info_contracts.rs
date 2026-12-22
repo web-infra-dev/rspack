@@ -151,6 +151,7 @@ impl Drop for ReleaseOnDrop {
 
 #[tokio::test]
 async fn batch_file_registration_exposes_timestamp_before_ignored_finishes() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let new_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
   let new_mtime_ms = 1_700_000_000_000;
@@ -301,6 +302,7 @@ async fn batch_file_registration_exposes_timestamp_before_ignored_finishes() {
 
 #[tokio::test]
 async fn child_context_replaced_by_file_before_watch_never_emits_null_file_timestamp() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let new_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
   let new_mtime_ms = 1_700_000_000_000;
@@ -380,6 +382,7 @@ async fn child_context_replaced_by_file_before_watch_never_emits_null_file_times
 
 #[tokio::test]
 async fn directory_removed_before_registration_finishes_reports_null_timestamps() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let new_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
   let tmp = tempfile::tempdir().expect("tempdir");
@@ -507,6 +510,7 @@ async fn directory_removed_before_registration_finishes_reports_null_timestamps(
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn unwatched_symlink_file_removed_from_disk_never_shadows_absent_optional_directory() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let old_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let old_mtime_ms = 1_600_000_000_000;
   let tmp = tempfile::tempdir().expect("tempdir");
@@ -598,6 +602,7 @@ async fn unwatched_symlink_file_removed_from_disk_never_shadows_absent_optional_
 
 #[tokio::test]
 async fn expanding_child_context_to_parent_preserves_observed_removal_safe_time() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   // The 123 ms fraction gives the watcher 10 ms accuracy. With a wider window,
   // the parent scan can report the child as new and mask a reset of its safe time.
   let old_mtime = UNIX_EPOCH + Duration::from_millis(1_600_000_000_123);

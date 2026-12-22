@@ -934,6 +934,11 @@ impl<'parser> JavascriptParser<'parser> {
   fn walk_unary_expression(&mut self, expr: UnaryExpression) {
     let ast = self.ast.ast;
     let argument = expr.argument(ast);
+    if expr.operator(ast) == UnaryOperator::Delete
+      && let Some(member) = argument.as_member_expression(ast)
+    {
+      return self.walk_member_write_target(member);
+    }
     let drive = self.plugin_drive();
     if expr.operator(ast) == UnaryOperator::Typeof
       && let Some(expr_info) =
@@ -1306,6 +1311,13 @@ impl<'parser> JavascriptParser<'parser> {
         |parser, member| parser.walk_member_expression(member),
       );
     }
+  }
+
+  fn walk_member_write_target(&mut self, member: MemberExpression) {
+    // The object and computed key may contain other member reads.
+    let previous = self.member_write_target.replace(member.span(self.ast.ast));
+    self.walk_member_expression(member);
+    self.member_write_target = previous;
   }
 
   fn walk_member_expression(&mut self, expr: MemberExpression) {
@@ -2322,7 +2334,7 @@ impl<'parser> JavascriptParser<'parser> {
       SimpleAssignmentTargetData::IdentifierReference(identifier) => {
         self.walk_identifier(identifier);
       }
-      SimpleAssignmentTargetData::MemberExpression(member) => self.walk_member_expression(member),
+      SimpleAssignmentTargetData::MemberExpression(member) => self.walk_member_write_target(member),
       SimpleAssignmentTargetData::TsAsExpression(expression) => {
         self.walk_expression(expression.expression(ast));
       }

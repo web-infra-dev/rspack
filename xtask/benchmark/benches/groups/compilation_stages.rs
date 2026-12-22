@@ -812,6 +812,11 @@ pub(crate) fn create_chunk_assets_benchmark(c: &mut Criterion, rt: &Runtime) {
       || {
         let mut compiler = compiler.borrow_mut();
         restore_chunk_asset_state(&mut compiler.compilation, &initial_state);
+        // Discard chunks rendered during setup or the previous iteration.
+        compiler
+          .compilation
+          .chunk_render_cache_artifact
+          .start_next_generation();
       },
       |_| {
         let mut compiler = compiler.borrow_mut();

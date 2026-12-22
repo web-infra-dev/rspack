@@ -1,21 +1,13 @@
-import { createRequire } from 'node:module';
 import type { MessagePort } from 'node:worker_threads';
-import {
-  type CompilationId,
-  type CompilerId,
-  closeJsTaskPool,
-  ensureJsTaskPool,
-} from '@rspack/binding';
-import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
+import type { CompilationId, CompilerId } from '@rspack/binding';
 import { type Compilation, getCompilationById } from '../../Compilation';
 import { type Compiler, getCompilerById } from '../../Compiler';
 import { WorkerRpcServer } from '../../util/worker/server';
+import { getWorkerPoolId, registerWorkerPool } from '../../worker/pool';
 import {
   assertCloneableLoaderOptions,
-  getCompilerThreadId,
   markParallelCompiler,
 } from '../parallel';
-import { createLoaderTinypool } from '../service';
 import { pushFormattedDiagnostic, wrapInitialPathInfo } from '../shared';
 import { isWasmBinding } from '../utils';
 import { flushWorkerLogs } from '../workerShared';
@@ -30,59 +22,7 @@ const workerServers = new Map<
   number,
   WorkerRpcServer<WorkerRpcRequest, WorkerRpcSyncRequest, never>
 >();
-
-let pool: Promise<Tinypool> | undefined;
-const ensureLoaderWorkerPool = () => {
-  if (pool) {
-    return pool;
-  }
-  const require = createRequire(import.meta.url);
-  const { randomUUID } = require('node:crypto');
-  const poolId = randomUUID();
-  const owner = getCompilerThreadId();
-  ensureJsTaskPool(owner);
-  setupCompilerBridgeHost(poolId);
-  let createdPool: Tinypool | undefined;
-  return (pool = createLoaderTinypool('parallelV2Worker.js', {
-    ownerThreadId: owner,
-    poolId,
-  })
-    .then(async (workerPool) => {
-      createdPool = workerPool;
-      let warmingUp = true;
-      let rejectWarmup: ((error: unknown) => void) | undefined;
-      const warmupError = new Promise<never>((_resolve, reject) => {
-        rejectWarmup = reject;
-      });
-      void warmupError.catch(() => {});
-
-      // Keep a pool-level `error` listener both during warm-up and after:
-      // Tinypool emits `error` on the pool whenever a worker without an active
-      // Tinypool task fails (including sibling workers booting during warm-up,
-      // and all native-MPMC tasks after warm-up).
-      workerPool.on('error', (error: unknown) => {
-        if (warmingUp) {
-          rejectWarmup?.(error);
-        }
-      });
-
-      const warmupRun = workerPool.run(undefined);
-      void warmupRun.catch(() => {});
-      try {
-        await Promise.race([warmupRun, warmupError]);
-      } finally {
-        warmingUp = false;
-      }
-      return workerPool;
-    })
-    .catch(async (error) => {
-      closeJsTaskPool(owner);
-      if (createdPool) {
-        await createdPool.destroy().catch(() => {});
-      }
-      throw error;
-    }));
-};
+let compilerBridgeHostInitialized = false;
 
 type BridgeConnectMessage = {
   [BRIDGE_CONNECT_KEY]: true;
@@ -206,7 +146,10 @@ function attachWorkerRequestPort(
   workerServers.set(workerThreadId, server);
 }
 
-function setupCompilerBridgeHost(poolId: string): void {
+function ensureCompilerBridgeHost(): void {
+  if (compilerBridgeHostInitialized) return;
+  compilerBridgeHostInitialized = true;
+  const poolId = getWorkerPoolId();
   process.on('workerMessage', (value: unknown) => {
     if (!value || typeof value !== 'object' || !(BRIDGE_CONNECT_KEY in value)) {
       return;
@@ -225,14 +168,7 @@ function setupCompilerBridgeHost(poolId: string): void {
 
 export function registerParallelLoader(compiler: Compiler): void {
   if (IS_BROWSER || isWasmBinding()) return;
-  const ready = ensureLoaderWorkerPool();
-  void ready.catch(() => {});
-  if (markParallelCompiler(compiler)) {
-    compiler.hooks.make.tapPromise(
-      { name: 'RspackLoaderWorkerPool', stage: Number.NEGATIVE_INFINITY },
-      async () => {
-        await ready;
-      },
-    );
-  }
+  ensureCompilerBridgeHost();
+  markParallelCompiler(compiler);
+  registerWorkerPool(compiler);
 }

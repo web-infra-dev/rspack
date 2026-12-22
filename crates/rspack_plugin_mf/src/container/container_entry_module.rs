@@ -27,7 +27,6 @@ use crate::{
   utils::{json_stringify, module_identifier_namespace, module_require_scope_name},
 };
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ContainerEntryModule {
   identifier: ModuleIdentifier,
@@ -38,7 +37,6 @@ pub struct ContainerEntryModule {
   build_result: ModuleBuildResultState,
   enhanced: bool,
   request: Option<String>,
-  version: Option<String>,
   shared_share_key: Option<String>,
   shared_layer: Option<String>,
   dependency_type: DependencyType,
@@ -71,7 +69,6 @@ impl ContainerEntryModule {
       build_result: Self::initial_build_result(),
       enhanced,
       request: None,
-      version: None,
       shared_share_key: None,
       shared_layer: None,
       dependency_type: DependencyType::ContainerEntry,
@@ -82,7 +79,7 @@ impl ContainerEntryModule {
   pub(crate) fn new_share_container_entry(
     name: String,
     request: String,
-    version: String,
+    version: &str,
     share_scope: ShareScope,
     share_key: String,
     layer: Option<String>,
@@ -96,7 +93,7 @@ impl ContainerEntryModule {
     push_identifier_component(&mut identifier, &name);
     push_identifier_component(&mut identifier, &request);
     push_identifier_component(&mut identifier, &identity_key);
-    push_identifier_component(&mut identifier, &version);
+    push_identifier_component(&mut identifier, version);
     Self {
       identifier: ModuleIdentifier::from(identifier.as_str()),
       lib_ident,
@@ -106,7 +103,6 @@ impl ContainerEntryModule {
       build_result: Self::initial_build_result(),
       enhanced: false,
       request: Some(request),
-      version: Some(version),
       shared_share_key: Some(share_key),
       shared_layer: layer,
       dependency_type: DependencyType::ShareContainerEntry,
@@ -141,7 +137,6 @@ impl ContainerEntryModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for ContainerEntryModule {
   impl_module_state!();

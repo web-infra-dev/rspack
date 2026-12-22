@@ -2,10 +2,6 @@ use std::{borrow::Cow, fmt::Write, sync::Arc};
 
 use async_trait::async_trait;
 use cow_utils::CowUtils;
-use rspack_cacheable::{
-  cacheable, cacheable_dyn,
-  with::{AsCacheable, AsMap, AsVec},
-};
 use rspack_collections::Identifier;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildMeta, BuildMetaExportsType,
@@ -28,16 +24,13 @@ use crate::{
   plugin_state::{ClientModuleImport, ClientModulesByServerEntry, CssImportsByServerEntry},
 };
 
-#[cacheable]
 #[derive(Debug)]
 pub struct RscEntryModule {
   identifier: ModuleIdentifier,
   lib_ident: String,
   client_modules: Vec<ClientModuleImport>,
   root_client_modules: Vec<ClientModuleImport>,
-  #[cacheable(with=AsMap<AsCacheable, AsVec>)]
   client_modules_by_server_entry: ClientModulesByServerEntry,
-  #[cacheable(with=AsMap<AsCacheable, AsVec>)]
   css_imports_by_server_entry: CssImportsByServerEntry,
   name: Arc<str>,
   /// When true, client modules are loaded eagerly (not as code-split points).
@@ -179,7 +172,6 @@ impl RscEntryModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for RscEntryModule {
   impl_module_state!();

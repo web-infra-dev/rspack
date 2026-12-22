@@ -195,11 +195,10 @@ impl DependencyLocation {
 
 impl fmt::Display for DependencyLocation {
   fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-    let loc = match self {
-      DependencyLocation::Real(real) => real.to_string(),
-      DependencyLocation::Synthetic(synthetic) => synthetic.to_string(),
-    };
-    write!(f, "{loc}")
+    match self {
+      Self::Real(real) => fmt::Display::fmt(real, f),
+      Self::Synthetic(synthetic) => fmt::Display::fmt(synthetic, f),
+    }
   }
 }
 

@@ -1,3 +1,4 @@
+use cow_utils::CowUtils;
 use rspack_cacheable::with::AsVecConverter;
 use rspack_core::{
   BuildMetaExportsType, ChunkGraph, ChunkInitFragments, ChunkUkey, Compilation, CompilationParams,
@@ -44,25 +45,20 @@ fn print_exports_info_to_source<F>(
 
   for export_info in exports_info.exports().values() {
     let export_info_id = export_info.id();
-    if !already_printed.contains(&export_info_id) {
-      already_printed.insert(export_info_id);
+    if already_printed.insert(export_info_id) {
       printed_exports.push(export_info);
     } else {
       already_printed_exports += 1;
     }
   }
-  let mut show_other_exports = false;
-  let other_exports_info_id = other_exports_info.id();
-  if !already_printed.contains(&other_exports_info_id) {
-    already_printed.insert(other_exports_info_id);
-    show_other_exports = true;
-  } else {
+  let show_other_exports = already_printed.insert(other_exports_info.id());
+  if !show_other_exports {
     already_printed_exports += 1;
   }
 
   // print the exports
   for export_info in &printed_exports {
-    let export_name: String = export_info.name().map_or("null".into(), |n| n.to_string());
+    let export_name = export_info.name().map_or("null", |n| n.as_str());
     let provide_info = export_info.get_provided_info();
     let usage_info = export_info.get_used_info();
     let rename_info = export_info.get_rename_info();
@@ -151,7 +147,7 @@ impl ModuleInfoHeaderPlugin {
 
   pub fn generate_header(module: &dyn Module, compilation: &Compilation) -> String {
     let req = module.readable_identifier(&compilation.options.context);
-    let req = req.split("*/").collect::<Vec<_>>().join("*_/");
+    let req = req.cow_replace("*/", "*_/");
 
     let req_stars_str = "*".repeat(req.len());
 
@@ -257,7 +253,7 @@ async fn render_js_module_package(
           .module_by_identifier(id)
           .expect("target module should exists")
           .readable_identifier(&compilation.options.context)
-          .to_string()
+          .into_owned()
       };
 
       print_exports_info_to_source(

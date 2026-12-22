@@ -9,9 +9,6 @@ version           = "0.104.0-beta.0"
 doctest = false
 test    = false
 
-[features]
-graph_engine = ["rspack_watcher/graph_engine"]
-
 [dev-dependencies]
 notify         = { workspace = true }
 rspack_error   = { workspace = true }

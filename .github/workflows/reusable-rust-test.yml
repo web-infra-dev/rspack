@@ -9,22 +9,31 @@ jobs:
     name: Check Source Changed
     outputs:
       code_changed: ${{ steps.filter.outputs.code_changed == 'true' }}
-      document_changed: ${{ steps.filter.outputs.document_changed == 'true' }}
+      run_watcher_tests: ${{ github.event_name != 'pull_request' || steps.filter.outputs.watcher_changed == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: github.event_name != 'pull_request'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
-          predicate-quantifier: 'every'
+          predicate-quantifier: 'some-with-excludes'
           filters: |
             code_changed:
+              - "**"
               - "!**/*.md"
               - "!**/*.mdx"
               - "!.agents/**"
               - "!website/**"
-            document_changed:
-              - "website/**"
+            # Include direct workspace dependencies and the interner behind InternedPath.
+            watcher_changed:
+              - "crates/rspack_{watcher,watcher_testing}/**"
+              - "crates/rspack_binding_api/src/native_watcher.rs"
+              - "crates/rspack_{paths,intern,regex,util,error}/**"
+              - "Cargo.{toml,lock}"
+              - "rust-toolchain.toml"
+              - ".cargo/**"
+              - ".github/workflows/{ci-rust.yaml,reusable-rust-test.yml}"
+              - ".github/actions/{cache,rustup,windows-disable-cpu-hogs}/**"
 
   rust_check:
     name: Rust check
@@ -141,7 +150,7 @@ jobs:
           - runner: ${{ '"windows-latest"' }}
           - runner: ${{ vars.MAC_SELF_HOSTED_RUNNER_LABELS || '"macos-latest"' }}
     needs: [check-changed]
-    if: ${{ needs.check-changed.outputs.code_changed == 'true' }}
+    if: ${{ needs.check-changed.outputs.code_changed == 'true' && needs.check-changed.outputs.run_watcher_tests == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -169,48 +178,6 @@ jobs:
       - name: Run directory analyzer regression tests
         run: cargo test -p rspack_watcher_testing -- --nocapture
 
-      - name: Run graph_engine non-FSL watcher tests
-        shell: bash
-        run: |
-          # Skip `a_scanned_removal_of_a_file_back_on_disk_is_reported_as_a_change` while keeping
-          # existing test files unmodified in PR 5b:
-          # Advantage of the new graph architecture: `InjectedQueue` (`trigger_event`) is decoupled
-          # from `watch()` and `ScanScheduler`, so a slow async `ignored` callback on an injected
-          # event no longer head-of-line blocks initial directory scans or new watch batches.
-          # Because the legacy test relies on the old single serial queue stalling the initial scan
-          # behind `trigger_event("blocker")`, the scan completes before `restored.js` is recreated.
-          # Draft PR 8a updates this test to hold the initial scan directly mid-flight.
-          cargo test -p rspack_watcher --features graph_engine -- \
-            --skip a_scanned_removal_of_a_file_back_on_disk_is_reported_as_a_change \
-            --nocapture
-          cargo test -p rspack_watcher_testing --features graph_engine \
-            --test burst_aggregation \
-            --test directory_accuracy \
-            --test directory_removal_file_subs \
-            --test directory_watcher_transitions \
-            --test fs_accuracy \
-            --test graph_native_event_source \
-            --test link_resolver \
-            --test macos_context_directory_watches \
-            --test registered_directory_accuracy \
-            --test rename_aggregation \
-            --test rename_events \
-            --test root_analyzer \
-            --test scan_pipeline_regressions \
-            --test scan_regressions \
-            --test scan_scheduler \
-            --test time_info_contracts \
-            --test time_info_without_follow_symlinks \
-            --test watch_batch_lifecycle \
-            --test watch_regression_contracts \
-            --test watcher_lifecycle \
-            -- --nocapture
-          cargo test -p rspack_watcher_testing --features graph_engine \
-            --test scan \
-            -- --skip collect_time_info_entries_follows_symlinked_directories_in_a_context \
-               --skip collect_time_info_entries_reports_every_alias_of_a_symlinked_directory \
-               --nocapture
-
   test_required_check:
     name: Rust Test Required Check
     needs:
@@ -224,10 +191,14 @@ jobs:
     if: ${{ always() && !cancelled() }}
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
-      - name: Log
-        run: echo ${{ join(needs.*.result, ',') }}
-      - name: Test check
-        if: ${{ needs.check-changed.outputs.code_changed == 'true' && join(needs.*.result, ',')!='success,success,success,success,success' }}
-        run: echo "Tests Failed" && exit 1
-      - name: No check to Run test
-        run: echo "Success"
+      - name: Check Rust test results
+        env:
+          EXPECTED_WATCHER: ${{ needs.check-changed.outputs.run_watcher_tests == 'true' && 'success' || 'skipped' }}
+        run: |
+          test "${{ needs.check-changed.result }}" = success
+          if [ "${{ needs.check-changed.outputs.code_changed }}" = true ]; then
+            test "${{ needs.rust_test.result }}" = success
+            test "${{ needs.rust_check.result }}" = success
+            test "${{ needs.rust_unused_dependencies.result }}" = success
+            test "${{ needs.rust_watcher_test.result }}" = "$EXPECTED_WATCHER"
+          fi
