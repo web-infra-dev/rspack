@@ -10,8 +10,8 @@ use rspack_util::number_hash::{get_number_hash_combined_from_state, get_number_h
 use rustc_hash::FxHashSet;
 
 use crate::id_helpers::{
-  ModuleFilterFn, assign_deterministic_ids_with_hash, compare_by_pre_order_index_or_id,
-  get_deterministic_id_range, get_used_module_ids_and_modules_with_artifact,
+  ModuleFilterFn, assign_deterministic_ids_with_hash, collect_used_module_ids_and_modules,
+  compare_by_pre_order_index_or_id, get_deterministic_id_range,
   get_used_module_ids_and_modules_with_async_filter, push_full_module_name,
 };
 
@@ -85,7 +85,7 @@ async fn module_ids(
     get_used_module_ids_and_modules_with_async_filter(compilation, module_ids, self.test.as_ref())
       .await?
   } else {
-    get_used_module_ids_and_modules_with_artifact(compilation, module_ids, None)
+    collect_used_module_ids_and_modules(compilation, module_ids)
   };
 
   let mut module_ids_map = std::mem::take(module_ids);

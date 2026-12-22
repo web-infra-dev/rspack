@@ -4399,6 +4399,7 @@ dependencies = [
  "rustc-hash",
  "serde_json",
  "simd-json",
+ "smol_str",
  "xxhash-rust",
 ]
 
@@ -5002,11 +5003,13 @@ dependencies = [
  "serde_json",
  "simd-utf16-len",
  "smallvec",
+ "smol_str",
  "swc_next_allocator",
  "swc_next_ecma_ast",
  "swc_next_ecma_parser",
  "swc_next_ecma_semantic",
  "tokio",
+ "triomphe",
  "url",
 ]
 

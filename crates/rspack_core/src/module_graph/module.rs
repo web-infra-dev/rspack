@@ -8,7 +8,8 @@ use rustc_hash::FxHashSet;
 use smol_str::SmolStr;
 
 use crate::{
-  Compilation, DependencyId, ModuleGraph, ModuleGraphConnectionId, ModuleIdentifier, ModuleIssuer,
+  Compilation, DependencyId, DependencyLocation, ModuleGraph, ModuleGraphConnectionId,
+  ModuleIdentifier, ModuleIssuer,
 };
 
 /// A compilation-specific diagnostic produced during seal, outside the module build cache.
@@ -28,7 +29,7 @@ pub enum OptimizationBailoutItem {
   SideEffects {
     #[cacheable(with=AsPreset)]
     node_type: SmolStr,
-    loc: String,
+    loc: DependencyLocation,
     short_id: Box<str>,
   },
   Deferred {

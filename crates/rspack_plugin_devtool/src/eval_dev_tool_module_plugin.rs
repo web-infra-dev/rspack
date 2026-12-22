@@ -262,12 +262,7 @@ fn encode_uri(string: &str) -> Cow<'_, str> {
   let mut r = Cow::Borrowed(string);
   // Let alwaysUnescaped be the string-concatenation of the ASCII word characters and "-.!~*'()".
   for (byte_idx, c) in string.char_indices() {
-    let is_unescape = c
-      .try_into()
-      .ok()
-      .filter(|&ascii| is_unescape(ascii))
-      .is_some();
-    if is_unescape {
+    if c.is_ascii() && is_unescape(c as u8) {
       match r {
         Cow::Borrowed(_) => {}
         Cow::Owned(mut inner) => {

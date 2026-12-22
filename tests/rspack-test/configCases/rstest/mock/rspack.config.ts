@@ -339,4 +339,5 @@ export default defineConfig([
   rstestEntry('./multiDeclaratorHoisted.js'),
   rstestEntry('./hoistedWithDoMock.js'),
   rstestEntry('./topLevelAwaitImportMock.js'),
+  rstestEntry('./unrelatedEsmImport.js'),
 ]);
