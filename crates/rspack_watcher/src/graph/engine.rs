@@ -39,6 +39,7 @@ pub(crate) struct ActiveWatchBatch {
   pub(crate) batch_id: u64,
   pub(crate) start_ms: u64,
   pub(crate) deferred_close: Vec<LogicalSub>,
+  pub(crate) deferred_sub_closes: Vec<SubId>,
   pub(crate) deferred_initial_missing: Vec<DirEvent>,
   pub(crate) preexisting_external_entries: InternedPathSet,
   pub(crate) preexisting_external_dirs: InternedPathSet,

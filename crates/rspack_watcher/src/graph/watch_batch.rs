@@ -143,6 +143,7 @@ impl WatcherEngine {
           self.attach_resolved_item(LogicalKind::Missing, logical, resolved, start_ms, false);
         }
       }
+      let mut deferred_sub_closes = Vec::new();
       for (kind, logical) in retained_rebinds {
         if let Some(seq) = self.begin_rebind(kind, &logical)
           && let Some(resolved) = self.resolve_sync(kind, &logical, resolver.as_mut())
@@ -155,11 +156,15 @@ impl WatcherEngine {
             start_ms,
             &preexisting_entries,
             &preexisting_dirs,
+            &mut deferred_sub_closes,
           );
         }
       }
       self.suppress_masked_attach_removals();
       self.finish_watch_removals(deferred_close, &InternedPathSet::default());
+      for sub_id in deferred_sub_closes {
+        self.close_sub(sub_id);
+      }
       self.recover_absent_readable_dirs();
       let events = self.drain_dispatch();
       self.waiting_watch_dones.push(done);
@@ -180,6 +185,7 @@ impl WatcherEngine {
       batch_id,
       start_ms,
       deferred_close,
+      deferred_sub_closes: Vec::new(),
       deferred_initial_missing: Vec::new(),
       preexisting_external_entries: preexisting_entries,
       preexisting_external_dirs: preexisting_dirs,
@@ -264,6 +270,9 @@ impl WatcherEngine {
     }
     self.suppress_masked_attach_removals();
     self.finish_watch_removals(batch.deferred_close, &ignored_demote_paths);
+    for sub_id in batch.deferred_sub_closes {
+      self.close_sub(sub_id);
+    }
     self.recover_absent_readable_dirs();
     self.dispatch_queue.extend(batch.deferred_initial_missing);
     let events = self.drain_dispatch();
