@@ -139,7 +139,8 @@ impl WatcherEngine {
         }
       }
       for (kind, logical) in retained_rebinds {
-        if let Some(resolved) = self.resolve_sync(kind, &logical, resolver.as_mut())
+        if self.bump_rebind_seq(kind, &logical).is_some()
+          && let Some(resolved) = self.resolve_sync(kind, &logical, resolver.as_mut())
           && let Some(existing) = self.logical_map(kind).get(&logical).cloned()
         {
           self.apply_rebind_resolved(kind, logical, existing, resolved, start_ms, false);

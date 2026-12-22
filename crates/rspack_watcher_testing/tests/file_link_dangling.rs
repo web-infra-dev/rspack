@@ -387,6 +387,81 @@ async fn initial_watch_of_dangling_symlink_does_not_invalidate_target_parent_dir
   watch.watcher.close().await.expect("close");
 }
 
+#[tokio::test]
+async fn dangling_directory_symlink_with_trailing_slash_or_dot_recovers_on_target_creation() {
+  for suffix in ["/", "/."] {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("root").assert_utf8();
+    let app = root.join("app");
+    let external = root.join("external");
+    fs::create_dir(&app).expect("mkdir app");
+    fs::create_dir(&external).expect("mkdir external");
+
+    let target = external.join("pkg");
+    let alias = app.join("alias");
+    let raw_dest = format!("{target}{suffix}");
+    symlink(&raw_dest, &alias).expect("create dangling dir symlink");
+    #[cfg(target_os = "macos")]
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let watcher = FsWatcher::new(
+      FsWatcherOptions {
+        follow_symlinks: true,
+        aggregate_timeout: Some(50),
+        ..Default::default()
+      },
+      FsWatcherIgnored::None,
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    watcher
+      .watch(
+        (std::iter::empty(), std::iter::empty()),
+        (
+          std::iter::once(InternedPath::from(&alias)),
+          std::iter::empty(),
+        ),
+        (std::iter::empty(), std::iter::empty()),
+        std::time::SystemTime::now() + Duration::from_secs(60),
+        Box::new(Recorder(tx.clone())),
+        Box::new(Recorder(tx.clone())),
+      )
+      .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while rx.try_recv().is_ok() {}
+
+    let mut watch = Watch { watcher, tx, rx };
+    fs::create_dir(&target).expect("create external target dir");
+    watch
+      .expect(
+        &format!("creating target dir recovers dangling alias ({suffix})"),
+        &[&alias],
+        &[],
+      )
+      .await;
+
+    let entry = target.join("entry.js");
+    fs::write(&entry, "v1").expect("create file in recovered target");
+    watch
+      .expect(
+        &format!("creating child file notifies alias ({suffix})"),
+        &[&alias],
+        &[],
+      )
+      .await;
+
+    fs::write(&entry, "v2").expect("edit file in recovered target");
+    watch
+      .expect(
+        &format!("editing child file notifies alias ({suffix})"),
+        &[&alias],
+        &[],
+      )
+      .await;
+
+    watch.watcher.close().await.expect("close");
+  }
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn retry_on_watch_preserves_initial_removal_only_for_direct_subscriber() {

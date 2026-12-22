@@ -57,6 +57,7 @@ impl LinkTargetState {
       _ => return None,
     }
     if cfg!(unix)
+      && !is_dir
       && let Ok(raw) = link.read_link_utf8()
       && has_trailing_dir_component(raw.as_str())
     {
