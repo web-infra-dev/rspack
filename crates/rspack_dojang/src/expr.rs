@@ -189,6 +189,7 @@ impl Parser {
   fn parse_tag(template: &str, parse_tree: &mut Vec<Action<Tokens>>) -> Result<(), String> {
     let mut current = 0;
     let mut token_begin = 0;
+    let mut legacy_quotes = None;
     let bytes = template.as_bytes();
 
     while current < template.len() {
@@ -201,7 +202,18 @@ impl Parser {
 
       // Check string literal.
       if current_char == '"' || current_char == '\'' {
-        current = Parser::handle_string_literal(template, current, parse_tree)?;
+        let legacy =
+          *legacy_quotes.get_or_insert_with(|| Self::needs_legacy_quotes(&template[current..]));
+        let end = Self::string_literal_end(template, current, legacy).ok_or_else(|| {
+          format!("template '{template}' does not have terminated {current_char} for string.")
+        })?;
+        parse_tree
+          .last_mut()
+          .unwrap()
+          .add_op(Op::Operand(Operand::Value(Value::from(
+            &template[current + 1..end],
+          ))));
+        current = end + 1;
         token_begin = current;
         continue;
       }
@@ -282,29 +294,23 @@ impl Parser {
     Ok(())
   }
 
-  // The legacy parser used the segment's last byte index as a character
-  // index. One extra UTF-8 byte put it on the quote, two on the next char.
-  // Only look within the next segment, so each character is visited a
-  // constant number of times and escapes in other literals stay separate.
-  fn legacy_quote_is_escaped(segment: &str, after_quote: &str) -> bool {
-    if segment.is_ascii() {
+  // Prefer ordinary quote boundaries whenever they produce complete literals.
+  // Check this once per tag: a legacy lookahead can cross either kind of
+  // quote, including a quote that actually starts a separate string.
+  fn needs_legacy_quotes(mut tag: &str) -> bool {
+    if !tag.contains('\\') || tag.is_ascii() {
       return false;
     }
-    let extra_bytes = segment.len() - segment.chars().count();
-    extra_bytes >= 2
-      && after_quote
-        .chars()
-        .take_while(|&c| c != '"' && c != '\'')
-        .nth(extra_bytes - 2)
-        == Some('\\')
+    while let Some(start) = tag.find(['"', '\'']) {
+      let Some(end) = Self::string_literal_end(tag, start, false) else {
+        return true;
+      };
+      tag = &tag[end + 1..];
+    }
+    false
   }
 
-  // Returns the byte offset after the closing quote.
-  fn handle_string_literal(
-    template: &str,
-    start: usize,
-    parse_tree: &mut [Action<Tokens>],
-  ) -> Result<usize, String> {
+  fn string_literal_end(template: &str, start: usize, legacy: bool) -> Option<usize> {
     let bytes = template.as_bytes();
     let starting_quote = char::from(bytes[start]);
     assert!(starting_quote == '"' || starting_quote == '\'');
@@ -313,14 +319,23 @@ impl Parser {
     for (offset, _) in template[start + 1..].match_indices(starting_quote) {
       let quote_pos = start + 1 + offset;
       let segment = &template[segment_start..quote_pos];
+      let remaining = &template[segment_start..];
       segment_start = quote_pos + 1;
-      // In Dojang, any backslash escapes an interior quote, even in "x\\"y".
-      if bytes[quote_pos - 1] != b'\\' {
-        string_literal_end = Some(quote_pos);
-        if Self::legacy_quote_is_escaped(segment, &template[segment_start..]) {
+      // The old parser used the segment's last byte index as a character
+      // index. The segments are disjoint, so the total lookahead is linear.
+      if legacy
+        && !segment.is_ascii()
+        && let Some(c) = remaining.chars().nth(segment.len() - 1)
+      {
+        if c == '\\' {
           continue;
         }
-        break;
+        return Some(quote_pos);
+      }
+
+      // In Dojang, any backslash escapes an interior quote, even in "x\\"y".
+      if bytes[quote_pos - 1] != b'\\' {
+        return Some(quote_pos);
       }
 
       // Only use this fallback if there is no later quote. The old parser used
@@ -334,20 +349,7 @@ impl Parser {
       let can_close = backslashes.is_multiple_of(2) || segment.len() - 1 == segment.chars().count();
       string_literal_end = can_close.then_some(quote_pos);
     }
-    let Some(string_literal_end) = string_literal_end else {
-      return Err(format!(
-        "template '{template}' does not have terminated {starting_quote} for string."
-      ));
-    };
-
-    parse_tree
-      .last_mut()
-      .unwrap()
-      .add_op(Op::Operand(Operand::Value(Value::from(
-        template[start + 1..string_literal_end].to_string(),
-      ))));
-
-    Ok(string_literal_end + 1)
+    string_literal_end
   }
 
   fn handle_operator(

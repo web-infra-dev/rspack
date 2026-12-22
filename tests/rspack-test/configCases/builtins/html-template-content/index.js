@@ -7,6 +7,8 @@ it("html template content", () => {
 	expect(htmlContent.includes("<div>production</div>")).toBe(true);
 	expect(htmlContent).toContain(String.raw`<p>中"\é\</p>`);
 	expect(htmlContent).toContain(String.raw`<p>中中"+é\</p>`);
+	expect(htmlContent).toContain(String.raw`<p>😀"'\é\</p>`);
+	expect(htmlContent).toContain(String.raw`<p>😀'"\é\</p>`);
 	expect(htmlContent).toContain("<p>AB</p>");
 	expect(htmlContent).toContain(String.raw`<p>中中\\test</p>`);
 	expect(htmlContent).toContain(String.raw`<p>中中\\test!</p>`);
