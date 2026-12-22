@@ -184,29 +184,24 @@ jobs:
   test_required_check:
     name: Rust Test Required Check
     needs:
-      [
-        rust_test,
-        rust_check,
-        rust_unused_dependencies,
-        rust_watcher_test,
-        check-changed,
-      ]
+      - check-changed
+      - rust_check
+      - rust_unused_dependencies
+      - rust_test
+      - rust_watcher_test
     if: ${{ always() && !cancelled() }}
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
-      - name: Log
-        run: echo ${{ join(needs.*.result, ',') }}
-      - name: Test check
-        if: >-
-          ${{
-            needs.check-changed.result != 'success' ||
-            (needs.check-changed.outputs.code_changed == 'true' &&
-              (needs.rust_test.result != 'success' ||
-                needs.rust_check.result != 'success' ||
-                needs.rust_unused_dependencies.result != 'success')) ||
-            (needs.check-changed.outputs.watcher_changed == 'true' &&
-              needs.rust_watcher_test.result != 'success')
-          }}
-        run: echo "Tests Failed" && exit 1
-      - name: No check to Run test
-        run: echo "Success"
+      - name: Check change detection
+        run: test "${{ needs.check-changed.result }}" = success
+
+      - name: Check Rust jobs
+        if: ${{ needs.check-changed.outputs.code_changed == 'true' }}
+        run: |
+          test "${{ needs.rust_check.result }}" = success
+          test "${{ needs.rust_unused_dependencies.result }}" = success
+          test "${{ needs.rust_test.result }}" = success
+
+      - name: Check watcher tests
+        if: ${{ needs.check-changed.outputs.watcher_changed == 'true' }}
+        run: test "${{ needs.rust_watcher_test.result }}" = success
