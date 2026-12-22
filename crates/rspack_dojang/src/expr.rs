@@ -288,7 +288,8 @@ impl Parser {
     start: usize,
     parse_tree: &mut [Action<Tokens>],
   ) -> Result<usize, String> {
-    let starting_quote = char::from(template.as_bytes()[start]);
+    let bytes = template.as_bytes();
+    let starting_quote = char::from(bytes[start]);
     assert!(starting_quote == '"' || starting_quote == '\'');
     let string_literal_end;
 
@@ -297,13 +298,17 @@ impl Parser {
     loop {
       match template[find_end_quote_start..].find(starting_quote) {
         Some(end_quote_pos) => {
-          if end_quote_pos == 0
-            || template.as_bytes()[find_end_quote_start + end_quote_pos - 1] != b'\\'
-          {
-            string_literal_end = find_end_quote_start + end_quote_pos;
+          let quote_pos = find_end_quote_start + end_quote_pos;
+          let preceding_backslashes = bytes[..quote_pos]
+            .iter()
+            .rev()
+            .take_while(|&&byte| byte == b'\\')
+            .count();
+          if preceding_backslashes % 2 == 0 {
+            string_literal_end = quote_pos;
             break;
           } else {
-            find_end_quote_start += end_quote_pos + 1;
+            find_end_quote_start = quote_pos + 1;
           }
         }
         _ => {
