@@ -337,5 +337,6 @@ export default defineConfig([
   },
   rstestEntry('./sameSpanHoistCollision.js'),
   rstestEntry('./multiDeclaratorHoisted.js'),
+  rstestEntry('./hoistedWithDoMock.js'),
   rstestEntry('./topLevelAwaitImportMock.js'),
 ]);

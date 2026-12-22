@@ -55,10 +55,10 @@ jobs:
             ~/.cargo/git/db/
             ~/.cargo/git/checkouts/
             ~/.dylint_drivers/
-            target/dylint/
-          key: dylint-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}-${{ hashFiles('rust-toolchain.toml', 'linting/**/Cargo.toml', 'linting/**/Cargo.lock', 'linting/**/.cargo/*.toml', 'linting/**/src/**/*.rs') }}
+            target/dylint/libraries/
+          key: dylint-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}-${{ hashFiles('rust-toolchain.toml', 'linting/**/Cargo.toml', 'linting/**/Cargo.lock', 'linting/**/.cargo/*.toml', 'linting/**/src/**/*.rs') }}
           restore-keys: |
-            dylint-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}-
+            dylint-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}-
 
       - name: Install Rust Toolchain
         uses: ./.github/actions/rustup
@@ -102,6 +102,8 @@ jobs:
           key: dylint-tool-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}
 
       - name: Run dylint
+        env:
+          CARGO_BUILD_INCREMENTAL: 'false'
         run: cargo dylint --all
 
       - name: Save Dylint cache
@@ -114,6 +116,6 @@ jobs:
             ~/.cargo/git/db/
             ~/.cargo/git/checkouts/
             ~/.dylint_drivers/
-            target/dylint/
+            target/dylint/libraries/
           # Cargo can update the lint crate's lockfile during the build.
           key: ${{ steps.dylint-cache.outputs.cache-primary-key }}

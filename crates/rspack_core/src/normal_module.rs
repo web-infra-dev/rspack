@@ -599,16 +599,18 @@ impl Module for NormalModule {
       let short_id = self
         .readable_identifier(&build_context.compiler_options.context)
         .into();
-      self
+      let bailouts = &mut self
         .build_result
         .get_mut()
         .build_info_mut()
-        .optimization_bailouts
-        .push(OptimizationBailoutItem::SideEffects {
-          node_type: side_effects_bailout.ty,
-          loc: side_effects_bailout.msg,
-          short_id,
-        });
+        .optimization_bailouts;
+      // The parser produces at most one side effects bailout per module.
+      bailouts.reserve_exact(1);
+      bailouts.push(OptimizationBailoutItem::SideEffects {
+        node_type: side_effects_bailout.ty,
+        loc: side_effects_bailout.msg,
+        short_id,
+      });
     }
     // Only side effects used in code_generate can stay here
     // Other side effects should be set outside use_cache

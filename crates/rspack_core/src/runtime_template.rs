@@ -1197,6 +1197,8 @@ impl ModuleCodeTemplate {
       && let Some(chunk) = chunk_group.get_hmr_loading_chunk(compilation)
     {
       vec![chunk]
+    } else if let Some(chunks) = block.narrowed_loading_chunks(compilation) {
+      chunks.collect()
     } else {
       chunk_group
         .get_loading_chunks(compilation)
@@ -1341,7 +1343,9 @@ impl ModuleCodeTemplate {
     expr.extend_from_slice(escaped.as_bytes());
     expr.extend_from_slice(SUFFIX);
     simd_json::to_writer(&mut expr, module_id).expect("should serialize module id");
-    String::from_utf8(expr).expect("module id expression should be valid UTF-8")
+    // SAFETY: The comment contains only ASCII delimiters and a UTF-8 string.
+    // simd_json appends a valid JSON number or string for the module ID.
+    unsafe { String::from_utf8_unchecked(expr) }
   }
 
   pub fn weak_error(&self, request: &str) -> String {

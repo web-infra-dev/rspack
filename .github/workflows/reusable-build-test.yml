@@ -12,6 +12,10 @@ on:
       ref: # Git reference to checkout
         required: false
         type: string
+      use-system-chrome:
+        description: Run Linux E2E tests with Chrome preinstalled on the runner
+        type: boolean
+        default: false
 
 jobs:
   e2e:
@@ -52,15 +56,25 @@ jobs:
       - name: Pnpm Install
         run: pnpm i
 
+      - name: Run e2e with system Chrome
+        if: inputs.target == 'x86_64-unknown-linux-gnu' && inputs.use-system-chrome
+        env:
+          RSPACK_E2E_BROWSER_CHANNEL: chrome
+        run: |
+          google-chrome --version
+          pnpm run build:js
+          pnpm run test:e2e
+
       - name: Calculate Node.js and pnpm Bin Paths
+        if: inputs.target == 'wasm32-wasip1-threads' || !inputs.use-system-chrome
         id: calculate-bin-paths
         run: |
           echo "node=$(dirname "$(command -v node)")" >> "$GITHUB_OUTPUT"
           echo "pnpm=$(dirname "$(command -v pnpm)")" >> "$GITHUB_OUTPUT"
 
-      - name: Run e2e
+      - name: Run e2e in Docker
         uses: ./.github/actions/docker/run
-        if: inputs.target == 'x86_64-unknown-linux-gnu'
+        if: inputs.target == 'x86_64-unknown-linux-gnu' && !inputs.use-system-chrome
         with:
           # Jammy uses ubuntu 22.04
           # If this is to change, make sure to upgrade the ubuntu version in GitHub Actions

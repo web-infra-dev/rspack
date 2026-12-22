@@ -5,7 +5,7 @@ use rspack_collections::{Identifier, IdentifierHasher};
 use rspack_hash::{RspackHash, RspackHasher};
 
 use crate::{
-  BoxDependency, Compilation, Dependency, DependencyId, DependencyLocation, DependencyRef,
+  BoxDependency, Chunk, Compilation, Dependency, DependencyId, DependencyLocation, DependencyRef,
   GroupOptions, Module, ModuleIdentifier, RuntimeSpec,
 };
 
@@ -286,6 +286,20 @@ impl AsyncDependenciesBlock {
     &self.request
   }
 
+  pub(crate) fn narrowed_loading_chunks<'a>(
+    &self,
+    compilation: &'a Compilation,
+  ) -> Option<impl Iterator<Item = &'a Chunk>> {
+    let graph = &compilation.build_chunk_graph_artifact;
+    let keys = graph.chunk_graph.block_loading_chunks.get(&self.id)?;
+    Some(
+      keys
+        .iter()
+        .map(|key| graph.chunk_by_ukey.expect_get(key))
+        .filter(|chunk| chunk.id().is_some()),
+    )
+  }
+
   pub fn update_hash(
     &self,
     hasher: &mut RspackHasher,
@@ -301,10 +315,24 @@ impl AsyncDependenciesBlock {
         &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
       )
     {
+      // A different import can set the group's priority without changing
+      // this block's options or the list of chunks it loads.
+      if let Some(priority) = chunk_group
+        .kind
+        .get_normal_options()
+        .and_then(|o| o.fetch_priority)
+      {
+        priority.hash(hasher);
+      }
       if compilation.hot
         && let Some(chunk) = chunk_group.get_hmr_loading_chunk(compilation)
       {
         chunk.expect_id().hash(hasher);
+      } else if let Some(chunks) = self.narrowed_loading_chunks(compilation) {
+        "narrowChunkLoading".hash(hasher);
+        for chunk in chunks {
+          chunk.expect_id().hash(hasher);
+        }
       } else {
         chunk_group.id(compilation).hash(hasher);
       }
