@@ -2,6 +2,7 @@ use std::{
   borrow::Cow,
   collections::{BTreeMap, VecDeque},
   fmt::Debug,
+  hash::BuildHasher,
   mem,
   sync::{Arc, LazyLock},
 };
@@ -26,7 +27,7 @@ use rspack_util::{
   SpanExt, concat_string, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str,
   swc::join_atom,
 };
-use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::{
   BoxModule, BuildContext, BuildInfo, ChunkGraph, ChunkInitFragments,
@@ -1166,17 +1167,29 @@ impl Module for ConcatenatedModule {
           .module_by_identifier(&info.module)
           .expect("should have module");
         let build_meta = module.build_meta();
-        let mut changes = vec![];
+        let mut changes: Vec<(FinalNameResult, _)> = vec![];
+        // The resolver and strictness are fixed for this module. Keep indexes into
+        // changes so cache entries stay valid when the vector grows.
+        const SLOTS: usize = 16;
+        let mut recent: [Option<(&Atom, usize)>; SLOTS] = [None; SLOTS];
         for reference in info
           .analysis
           .iter()
           .flat_map(|analysis| analysis.unresolved_references())
         {
           let name = &reference.name;
-          let match_result = ConcatenationScope::match_module_reference(name.as_str());
-          if let Some(match_info) = match_result {
+          let slot = &mut recent[FxBuildHasher.hash_one(name) as usize % SLOTS];
+          let final_name = if let Some((key, pos)) = *slot
+            && key == name
+          {
+            changes[pos].0.clone()
+          } else {
+            let Some(match_info) = ConcatenationScope::match_module_reference(name.as_str()) else {
+              continue;
+            };
+            *slot = Some((name, changes.len()));
             let referenced_info_id = &references_info[match_info.index].0;
-            let final_name = self.get_final_name(
+            self.get_final_name(
               &binding_resolver,
               referenced_info_id,
               match_info.ids,
@@ -1185,15 +1198,15 @@ impl Module for ConcatenatedModule {
               !match_info.direct_import || match_info.this_free,
               build_meta.strict_esm_module(),
               match_info.asi_safe,
-            );
+            )
+          };
 
-            let span = reference.span;
-            let low = span.real_lo();
-            let high = span.real_hi();
-            // range is extended by 2 chars to cover the appended "._"
-            // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/ConcatenatedModule.js#L1411-L1412
-            changes.push((final_name, (low, high + 2)));
-          }
+          let span = reference.span;
+          let low = span.real_lo();
+          let high = span.real_hi();
+          // range is extended by 2 chars to cover the appended "._"
+          // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/ConcatenatedModule.js#L1411-L1412
+          changes.push((final_name, (low, high + 2)));
         }
         Some((info.module, changes))
       })
@@ -2802,7 +2815,9 @@ impl FinalBindingResult {
   }
 }
 
-#[derive(Debug)]
+/// Each replacement owns its string, so repeated references clone the resolved
+/// name and usage flags while keeping their own source range.
+#[derive(Debug, Clone)]
 struct FinalNameResult {
   name: String,
   info_id: Identifier,
