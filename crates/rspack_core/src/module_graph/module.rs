@@ -50,6 +50,8 @@ impl OptimizationBailoutItem {
         short_id,
       } => {
         const REASON: &str = " with side_effects in source code at ";
+        // Locations took 6–12 bytes in the React Dashboard benchmark.
+        // Reserve a few extra bytes for longer ranges.
         const LOCATION_HINT: usize = 16;
 
         let mut message = String::with_capacity(
