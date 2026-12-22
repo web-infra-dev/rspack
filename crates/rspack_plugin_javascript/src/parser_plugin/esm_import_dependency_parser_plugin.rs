@@ -73,6 +73,10 @@ fn is_esm_specifier_reference(
     .is_some()
 }
 
+fn preserves_jsx(parser: &JavascriptParser) -> bool {
+  parser.javascript_options.jsx.unwrap_or_default()
+}
+
 fn check_import_phase(parser: &mut JavascriptParser, phase: ImportPhase) {
   if !parser.compiler_options.experiments.defer_import && phase == ImportPhase::Defer {
     parser.add_error(rspack_error::error!("deferImport is still an experimental feature. To continue using it, please enable 'experiments.deferImport'.").into());
@@ -269,6 +273,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       loc,
     );
     dep.evaluated_in_operator = true;
+    dep.capturable = !preserves_jsx(parser);
 
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
@@ -371,6 +376,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.resource_identifier,
       loc,
     );
+    dep.capturable = !preserves_jsx(parser);
     if settings.namespace_import
       && settings.phase == ImportPhase::Evaluation
       && parser.active_synthetic_ast.is_none()
@@ -463,6 +469,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       .unwrap_or(false)
       && !direct_import
       && members.len() == non_optional_members.len();
+    dep.capturable = !preserves_jsx(parser);
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
     parser.add_dependency(BoxDependency::new(dep));
@@ -539,6 +546,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     // Keep `ns.x` as a namespace property, but leave `ns.obj.x` alone.
     dep.namespace_object_as_context =
       ns_access && members.len() == 1 && parser.member_write_target == Some(span);
+    dep.capturable = !preserves_jsx(parser) && !parser.in_tagged_template_tag;
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
     parser.add_dependency(BoxDependency::new(dep));

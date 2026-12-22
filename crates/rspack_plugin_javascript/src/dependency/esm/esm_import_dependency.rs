@@ -77,7 +77,7 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
   phase: ImportPhase,
   import_var: Option<&str>,
   code_generatable_context: &mut TemplateContext,
-) {
+) -> RuntimeCondition {
   let TemplateContext {
     compilation,
     emitted_imports,
@@ -106,7 +106,7 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
   };
   // Bailout only if the module does exist and not active.
   if !is_target_active {
-    return;
+    return RuntimeCondition::Boolean(false);
   }
 
   let target_module = module_graph.get_module_by_dependency_id(module_dependency.id());
@@ -114,14 +114,14 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
   if weak {
     // lazy
     if target_module.is_none() {
-      return;
+      return RuntimeCondition::Boolean(false);
     }
     // weak
     if let Some(target_module) = target_module
       && ChunkGraph::get_module_id(&compilation.module_ids_artifact, target_module.identifier())
         .is_none()
     {
-      return;
+      return RuntimeCondition::Boolean(false);
     }
   }
 
@@ -220,11 +220,12 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
           InitFragmentStage::StageESMImports
         },
         source_order,
-        runtime_condition,
+        runtime_condition.clone(),
       )
       .boxed(),
     );
   }
+  runtime_condition
 }
 
 /// Lists up to ten exports in full. For longer lists, shows four names around the
