@@ -24,7 +24,7 @@ pub enum OptimizationBailoutItem {
   SideEffects {
     node_type: String,
     loc: String,
-    short_id: String,
+    short_id: Box<str>,
   },
   Deferred {
     module: ModuleIdentifier,

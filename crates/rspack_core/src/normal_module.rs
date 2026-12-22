@@ -598,7 +598,7 @@ impl Module for NormalModule {
     if let Some(side_effects_bailout) = side_effects_bailout {
       let short_id = self
         .readable_identifier(&build_context.compiler_options.context)
-        .to_string();
+        .into();
       self
         .build_result
         .get_mut()
