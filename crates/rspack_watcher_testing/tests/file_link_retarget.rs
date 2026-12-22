@@ -417,3 +417,103 @@ async fn rebind_with_build_start_time_detects_edits_made_during_build() {
     }
   }
 }
+
+#[tokio::test]
+async fn sync_retained_rebind_rejects_stale_async_rebind() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("root").assert_utf8();
+  let src = root.join("src");
+  let targets = root.join("targets");
+  fs::create_dir(&src).expect("mkdir src");
+  fs::create_dir(&targets).expect("mkdir targets");
+
+  let target_a = targets.join("a.js");
+  let target_b = targets.join("b.js");
+  let target_c = targets.join("c.js");
+  fs::write(&target_a, "a1").expect("write a");
+  fs::write(&target_b, "b1").expect("write b");
+  fs::write(&target_c, "c1").expect("write c");
+
+  let link = src.join("link.js");
+  let staged = src.join(".staged");
+  symlink(&target_a, &link).expect("link -> a");
+
+  let set_old_symlink_mtime = |path: &Path| {
+    let status = std::process::Command::new("touch")
+      .args(["-h", "-t", "202001010000", path.as_str()])
+      .status()
+      .expect("touch -h");
+    assert!(status.success());
+  };
+  set_old_symlink_mtime(&link);
+  let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  for p in [&target_a, &target_b, &target_c] {
+    fs::File::open(p)
+      .expect("open target")
+      .set_modified(old)
+      .expect("age target");
+  }
+  #[cfg(target_os = "macos")]
+  tokio::time::sleep(Duration::from_millis(500)).await;
+
+  // Use FsWatcherIgnored::None so watch() runs the synchronous retained_rebinds path.
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: true,
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    rspack_watcher::FsWatcherIgnored::None,
+  );
+  let (tx, mut rx) = mpsc::unbounded_channel();
+  let watch_call = |added: &[&Path], removed: &[&Path]| {
+    watcher.watch(
+      (
+        added.iter().copied().map(InternedPath::from),
+        removed.iter().copied().map(InternedPath::from),
+      ),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      std::time::SystemTime::now(),
+      Box::new(Recorder(tx.clone())),
+      Box::new(Recorder(tx.clone())),
+    )
+  };
+
+  // 1. Watch link -> A (initial rebind_seq = 0).
+  watch_call(&[&link], &[]).await;
+  tokio::time::sleep(Duration::from_millis(150)).await;
+  while rx.try_recv().is_ok() {}
+
+  // 2. Retarget link -> C while paused with the same mtime, then run synchronous watch()
+  //    so retained_rebinds rebinds link -> C synchronously.
+  watcher.pause().expect("pause");
+  symlink(&target_c, &staged).expect("stage link -> c");
+  set_old_symlink_mtime(&staged);
+  fs::rename(&staged, &link).expect("replace link -> c");
+  watch_call(&[], &[]).await;
+
+  // 3. Deliver a stale async LogicalRebindDone (for B, carrying pre-sync seq = 0).
+  watcher.send_logical_file_rebind_done_for_test(
+    InternedPath::from(&link),
+    InternedPath::from(&target_b),
+    vec![InternedPath::from(&link)],
+    0,
+  );
+  let _ = watcher.index_sizes();
+
+  // 4. Editing stale target B must stay silent; editing current target C must notify link.
+  fs::write(&target_b, "b2").expect("edit stale target b");
+  let stale = timeout(Duration::from_millis(300), rx.recv()).await;
+  assert!(
+    stale.is_err(),
+    "stale async rebind overwrote sync rebind to B: {stale:?}"
+  );
+
+  fs::write(&target_c, "c2").expect("edit current target c");
+  expect_batch(&mut rx, &[&link], "edit current target c").await;
+
+  watch_call(&[], &[&link]).await;
+  assert_eq!(watcher.index_sizes(), (0, 0));
+  watcher.close().await.expect("close");
+}

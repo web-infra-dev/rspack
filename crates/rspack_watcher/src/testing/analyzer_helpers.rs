@@ -380,3 +380,25 @@ pub(super) fn link_nested_external_dirs(engine: &mut WatcherEngine) {
     engine.attach_nested_child(parent_id, child_path.clone(), child_path, None, false);
   }
 }
+
+impl crate::FsWatcher {
+  pub fn send_logical_file_rebind_done_for_test(
+    &self,
+    logical: InternedPath,
+    target: InternedPath,
+    hops: Vec<InternedPath>,
+    seq: u64,
+  ) {
+    let _ = self.engine_tx.send(EngineMsg::LogicalRebindDone {
+      kind: LogicalKind::File,
+      logical: crate::paths::LogicalPath::new(logical),
+      seq,
+      resolved: crate::graph::ResolvedTargets {
+        target: Some(target),
+        hops,
+      },
+      start_ms: current_time(),
+      notify_on_change: false,
+    });
+  }
+}
