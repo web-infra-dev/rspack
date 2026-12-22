@@ -280,11 +280,13 @@ impl ConcatenationScope {
     } else {
       // Most export paths are short, so decode them on the stack to avoid a temporary allocation.
       let mut buffer = [0; 64];
-      if let Some(bytes) = buffer.get_mut(..export_data.len() / 2) {
-        hex::decode_to_slice(export_data, bytes).ok()?;
+      let encoding = data_encoding::HEXLOWER_PERMISSIVE;
+      let export_data = export_data.as_bytes();
+      if let Some(bytes) = buffer.get_mut(..encoding.decode_len(export_data.len()).ok()?) {
+        encoding.decode_mut(export_data, bytes).ok()?;
         serde_json::from_slice(bytes).ok()?
       } else {
-        serde_json::from_slice(&hex::decode(export_data).ok()?).ok()?
+        serde_json::from_slice(&encoding.decode(export_data).ok()?).ok()?
       }
     };
 
