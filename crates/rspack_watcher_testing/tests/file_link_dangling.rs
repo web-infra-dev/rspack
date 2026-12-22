@@ -517,6 +517,98 @@ async fn dangling_directory_symlink_with_trailing_slash_or_dot_recovers_on_targe
   }
 }
 
+#[tokio::test]
+async fn intermediate_regular_file_under_symlink_recovers_when_replaced_by_directory() {
+  for (as_missing, nested_sub) in [(true, false), (false, false), (true, true)] {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("root").assert_utf8();
+    let app = root.join("app");
+    let ext_pkg = root.join("external/pkg");
+    fs::create_dir(&app).expect("mkdir app");
+    fs::create_dir_all(&ext_pkg).expect("mkdir external/pkg");
+
+    let dist = ext_pkg.join("dist");
+    fs::write(&dist, "blocking regular file").expect("write blocking file");
+
+    let pkg_link = app.join("pkg");
+    symlink(&ext_pkg, &pkg_link).expect("symlink app/pkg -> external/pkg");
+    let watched_logical = if nested_sub {
+      pkg_link.join("dist/sub/index.js")
+    } else {
+      pkg_link.join("dist/index.js")
+    };
+    let target_file = if nested_sub {
+      dist.join("sub/index.js")
+    } else {
+      dist.join("index.js")
+    };
+    #[cfg(target_os = "macos")]
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let watcher = FsWatcher::new(
+      FsWatcherOptions {
+        follow_symlinks: true,
+        aggregate_timeout: Some(50),
+        ..Default::default()
+      },
+      FsWatcherIgnored::None,
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (files, missing) = if as_missing {
+      (vec![], vec![InternedPath::from(&watched_logical)])
+    } else {
+      (vec![InternedPath::from(&watched_logical)], vec![])
+    };
+    watcher
+      .watch(
+        (files.into_iter(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        (missing.into_iter(), std::iter::empty()),
+        std::time::SystemTime::now() + Duration::from_secs(60),
+        Box::new(Recorder(tx.clone())),
+        Box::new(Recorder(tx.clone())),
+      )
+      .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while rx.try_recv().is_ok() {}
+
+    let mut watch = Watch { watcher, tx, rx };
+
+    // Editing the blocking regular file must stay silent.
+    fs::write(&dist, "still a regular file").expect("edit blocking file");
+    watch
+      .expect_quiet("editing blocking regular file stays silent")
+      .await;
+
+    // Replace the blocking regular file with a directory and create the target file.
+    fs::remove_file(&dist).expect("remove blocking file");
+    if nested_sub {
+      fs::create_dir_all(dist.join("sub")).expect("mkdir dist/sub");
+    } else {
+      fs::create_dir(&dist).expect("mkdir dist");
+    }
+    fs::write(&target_file, "v1").expect("create target file");
+    watch
+      .expect(
+        &format!("replacing regular file with dir recovers watch (missing={as_missing}, nested={nested_sub})"),
+        &[&watched_logical],
+        &[],
+      )
+      .await;
+
+    fs::write(&target_file, "v2").expect("edit target file");
+    watch
+      .expect(
+        "subsequent edit notifies recovered watch",
+        &[&watched_logical],
+        &[],
+      )
+      .await;
+
+    watch.watcher.close().await.expect("close");
+  }
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn retry_on_watch_preserves_initial_removal_only_for_direct_subscriber() {

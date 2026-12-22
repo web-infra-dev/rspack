@@ -32,8 +32,7 @@ pub(crate) fn is_link_target_unreachable(
     return false;
   }
   match err.kind() {
-    ErrorKind::NotADirectory => true,
-    ErrorKind::NotFound => {
+    ErrorKind::NotADirectory | ErrorKind::NotFound => {
       (cfg!(unix) && !is_dir && resolved.requires_dir) || resolved.broken_parent_dir
     }
     _ => false,
