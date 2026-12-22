@@ -373,10 +373,9 @@ impl NodePath for Utf8PathBuf {
     }
 
     if is_absolute {
-      Utf8PathBuf::from(crate::concat_string!("/", normalized_path))
-    } else {
-      Utf8PathBuf::from(normalized_path)
+      normalized_path.insert(0, '/');
     }
+    Utf8PathBuf::from(normalized_path)
   }
 
   fn node_normalize_win32(&self) -> Utf8PathBuf {
