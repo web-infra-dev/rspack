@@ -30,6 +30,7 @@ impl<T> FreezeLock<T> {
     }
   }
 
+  #[inline]
   pub fn read(&self) -> FreezeReadGuard<'_, T> {
     if let Some(value) = self.frozen.get() {
       return FreezeReadGuard(FreezeRead::Frozen(value));
@@ -100,6 +101,7 @@ enum FreezeRead<'a, T: ?Sized> {
 impl<T: ?Sized> Deref for FreezeReadGuard<'_, T> {
   type Target = T;
 
+  #[inline]
   fn deref(&self) -> &Self::Target {
     match &self.0 {
       FreezeRead::Building(value) => value,

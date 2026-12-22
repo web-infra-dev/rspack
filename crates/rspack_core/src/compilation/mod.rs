@@ -774,16 +774,25 @@ impl Compilation {
     new_info: Option<&AssetInfo>,
     old_info: Option<&AssetInfo>,
   ) {
+    Self::set_asset_info_in(&mut self.assets_related_in, name, new_info, old_info);
+  }
+
+  fn set_asset_info_in(
+    assets_related_in: &mut HashMap<String, HashSet<String>>,
+    name: &str,
+    new_info: Option<&AssetInfo>,
+    old_info: Option<&AssetInfo>,
+  ) {
     if let Some(old_info) = old_info
       && let Some(source_map) = &old_info.related.source_map
-      && let Some(entry) = self.assets_related_in.get_mut(source_map)
+      && let Some(entry) = assets_related_in.get_mut(source_map)
     {
       entry.remove(name);
     }
     if let Some(new_info) = new_info
       && let Some(source_map) = new_info.related.source_map.clone()
     {
-      let entry = self.assets_related_in.entry(source_map).or_default();
+      let entry = assets_related_in.entry(source_map).or_default();
       entry.insert(name.to_string());
     }
   }
@@ -825,43 +834,66 @@ impl Compilation {
   }
   #[instrument("Compilation:emit_asset",skip_all, fields(filename = filename))]
   pub fn emit_asset(&mut self, filename: String, asset: CompilationAsset) {
-    if let Some(mut original) = self.assets.remove(&filename)
-      && let Some(original_source) = &original.source
-      && let Some(asset_source) = asset.get_source()
-    {
-      let is_source_equal = is_source_equal(original_source, asset_source);
-      if !is_source_equal {
-        tracing::error!(
-          "Emit Duplicate Filename({}), is_source_equal: {:?}",
-          filename,
-          is_source_equal
-        );
-        let mut sources = [
-          original.info.source_filename.as_deref(),
-          asset.info.source_filename.as_deref(),
-        ]
-        .map(|source| source.filter(|name| !name.is_empty()));
-        sources.sort_unstable();
-        let source_info = match sources {
-          [Some(a), Some(b)] if a != b => format!(" (from {a:?} and {b:?})"),
-          [_, Some(source)] => format!(" (known source: {source:?})"),
-          _ => String::new(),
-        };
-        let mut diagnostic = Diagnostic::from(rspack_error::error!(
-          "Multiple assets{source_info} produce different content for the same output file {filename:?}."
-        ));
-        diagnostic.file = Some(filename.as_str().into());
-        self.push_diagnostic(diagnostic);
-        self.set_asset_info(&filename, Some(asset.get_info()), None);
-        self.assets.insert(filename, asset);
-        return;
+    let Self {
+      assets,
+      assets_related_in,
+      ..
+    } = self;
+    let diagnostic = match assets.entry(filename) {
+      hash_map::Entry::Vacant(entry) => {
+        Self::set_asset_info_in(assets_related_in, entry.key(), Some(asset.get_info()), None);
+        entry.insert(asset);
+        None
       }
-      self.set_asset_info(&filename, Some(asset.get_info()), Some(original.get_info()));
-      original.info = asset.info;
-      self.assets.insert(filename, original);
-    } else {
-      self.set_asset_info(&filename, Some(asset.get_info()), None);
-      self.assets.insert(filename, asset);
+      hash_map::Entry::Occupied(entry) => {
+        if let Some(original_source) = &entry.get().source
+          && let Some(asset_source) = asset.get_source()
+        {
+          let is_source_equal = is_source_equal(original_source, asset_source);
+          if !is_source_equal {
+            tracing::error!(
+              "Emit Duplicate Filename({}), is_source_equal: {:?}",
+              entry.key(),
+              is_source_equal
+            );
+            let mut sources = [
+              entry.get().info.source_filename.as_deref(),
+              asset.info.source_filename.as_deref(),
+            ]
+            .map(|source| source.filter(|name| !name.is_empty()));
+            sources.sort_unstable();
+            let source_info = match sources {
+              [Some(a), Some(b)] if a != b => format!(" (from {a:?} and {b:?})"),
+              [_, Some(source)] => format!(" (known source: {source:?})"),
+              _ => String::new(),
+            };
+            let mut diagnostic = Diagnostic::from(rspack_error::error!(
+              "Multiple assets{source_info} produce different content for the same output file {:?}.",
+              entry.key()
+            ));
+            diagnostic.file = Some(entry.key().as_str().into());
+            Self::set_asset_info_in(assets_related_in, entry.key(), Some(asset.get_info()), None);
+            *entry.into_mut() = asset;
+            Some(diagnostic)
+          } else {
+            Self::set_asset_info_in(
+              assets_related_in,
+              entry.key(),
+              Some(asset.get_info()),
+              Some(entry.get().get_info()),
+            );
+            entry.into_mut().info = asset.info;
+            None
+          }
+        } else {
+          Self::set_asset_info_in(assets_related_in, entry.key(), Some(asset.get_info()), None);
+          *entry.into_mut() = asset;
+          None
+        }
+      }
+    };
+    if let Some(diagnostic) = diagnostic {
+      self.push_diagnostic(diagnostic);
     }
   }
 
