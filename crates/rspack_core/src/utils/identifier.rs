@@ -53,10 +53,7 @@ pub fn contextify_source_url(context: &str, source: &str) -> String {
 }
 
 fn to_context_relative_url(context: &str, path: &str) -> String {
-  let mut result = String::with_capacity("webpack://".len() + context.len() + path.len());
-  result.push_str("webpack://");
-  result.push_str(&make_paths_relative(context, path));
-  result
+  concat_string!("webpack://", make_paths_relative(context, path))
 }
 
 /// Returns the decoded path of a `file://` URL with an empty host (`file:///abs/path`).
