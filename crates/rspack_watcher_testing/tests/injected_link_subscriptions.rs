@@ -163,261 +163,113 @@ async fn ignored_target_does_not_hide_the_logical_context() {
 }
 
 #[tokio::test]
-async fn injected_virtual_file_under_directly_watched_symlink_dir_invalidates_alias() {
-  let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp
-    .path()
-    .canonicalize()
-    .expect("canonicalize tempdir")
-    .assert_utf8();
-  let ctx = root.join("ctx");
-  let alias = root.join("alias");
-  fs::create_dir(&ctx).expect("create ctx");
-  symlink(&ctx, &alias).expect("symlink alias -> ctx");
+async fn injected_virtual_file_under_symlink_dir_respects_logical_scope_and_ignored() {
+  for (nested_parent, watch_ctx, ignore_physical) in [
+    (false, false, false),
+    (false, true, false),
+    (false, false, true),
+    (true, false, false),
+  ] {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let root = tmp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+    let ctx = root.join("ctx");
+    fs::create_dir(&ctx).expect("create ctx");
+    let app = root.join("app");
+    let alias = if nested_parent {
+      fs::create_dir(&app).expect("create app");
+      app.join("alias")
+    } else {
+      root.join("alias")
+    };
+    symlink(&ctx, &alias).expect("symlink alias -> ctx");
 
-  let virtual_file = alias.join("virtual.js");
-  let nested_virtual_file = alias.join("nested").join("virtual.js");
-  let ready = root.join("ready");
-  let barrier = root.join("barrier");
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      follow_symlinks: true,
-      aggregate_timeout: Some(30_000),
-      ..Default::default()
-    },
-    FsWatcherIgnored::None,
-  );
-  let events = Events::default();
-  let intern = |p: &Utf8Path| InternedPath::from(p);
-  let empty = std::iter::empty;
-  watcher
-    .watch(
-      (empty(), empty()),
-      (std::iter::once(intern(&alias)), empty()),
-      ([intern(&ready), intern(&barrier)].into_iter(), empty()),
-      SystemTime::now(),
-      Box::new(events.clone()),
-      Box::new(events.clone()),
-    )
-    .await;
+    let virtual_file = alias.join("virtual.js");
+    let nested_virtual = alias.join("nested/virtual.js");
+    let physical_virtual = ctx.join("virtual.js");
+    let ready = root.join("ready");
+    let barrier = root.join("barrier");
+    let ignored = if ignore_physical {
+      FsWatcherIgnored::Path(physical_virtual.to_string())
+    } else {
+      FsWatcherIgnored::None
+    };
+    let watcher = FsWatcher::new(
+      FsWatcherOptions {
+        follow_symlinks: true,
+        aggregate_timeout: Some(30_000),
+        ..Default::default()
+      },
+      ignored,
+    );
+    let events = Events::default();
+    let intern = |p: &Utf8Path| InternedPath::from(p);
+    let mut dirs = vec![intern(&alias)];
+    if watch_ctx {
+      dirs.push(intern(&ctx));
+    }
+    if nested_parent {
+      dirs.push(intern(&app));
+    }
+    let files = if nested_parent {
+      vec![intern(&physical_virtual)]
+    } else {
+      vec![]
+    };
+    watcher
+      .watch(
+        (files.into_iter(), std::iter::empty()),
+        (dirs.into_iter(), std::iter::empty()),
+        (
+          [intern(&ready), intern(&barrier)].into_iter(),
+          std::iter::empty(),
+        ),
+        SystemTime::now(),
+        Box::new(events.clone()),
+        Box::new(events.clone()),
+      )
+      .await;
 
-  flush(&watcher, &ready).await;
-  watcher.take_aggregated();
-  events.0.lock().expect("context removals").clear();
-
-  watcher.trigger_event(&intern(&virtual_file), FsEventKind::Change);
-  flush(&watcher, &barrier).await;
-  let (changed, removed) = watcher.peek_aggregated();
-  assert!(
-    changed.contains(alias.as_str()),
-    "expected directly watched symlink dir {alias} in changed={changed:?}, removed={removed:?}"
-  );
-  assert_eq!(
-    *events.0.lock().expect("context removals"),
-    [virtual_file.to_string()],
-    "raw context removal must preserve logical path"
-  );
-
-  watcher.take_aggregated();
-  events.0.lock().expect("context removals").clear();
-  watcher.trigger_event(&intern(&nested_virtual_file), FsEventKind::Change);
-  flush(&watcher, &barrier).await;
-  let (changed, removed) = watcher.peek_aggregated();
-  assert!(
-    changed.contains(alias.as_str()),
-    "expected directly watched symlink dir {alias} for nested virtual file in changed={changed:?}, removed={removed:?}"
-  );
-  assert_eq!(
-    *events.0.lock().expect("context removals"),
-    [nested_virtual_file.to_string()],
-    "nested virtual file raw context removal must preserve logical path"
-  );
-  watcher.close().await.expect("close watcher");
-}
-
-#[tokio::test]
-async fn injected_virtual_file_under_symlink_dir_does_not_invalidate_shared_physical_dir() {
-  let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp
-    .path()
-    .canonicalize()
-    .expect("canonicalize tempdir")
-    .assert_utf8();
-  let ctx = root.join("ctx");
-  let alias = root.join("alias");
-  fs::create_dir(&ctx).expect("create ctx");
-  symlink(&ctx, &alias).expect("symlink alias -> ctx");
-
-  let virtual_file = alias.join("virtual.js");
-  let ready = root.join("ready");
-  let barrier = root.join("barrier");
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      follow_symlinks: true,
-      aggregate_timeout: Some(30_000),
-      ..Default::default()
-    },
-    FsWatcherIgnored::None,
-  );
-  let events = Events::default();
-  let intern = |p: &Utf8Path| InternedPath::from(p);
-  let empty = std::iter::empty;
-  watcher
-    .watch(
-      (empty(), empty()),
-      ([intern(&alias), intern(&ctx)].into_iter(), empty()),
-      ([intern(&ready), intern(&barrier)].into_iter(), empty()),
-      SystemTime::now(),
-      Box::new(events.clone()),
-      Box::new(events.clone()),
-    )
-    .await;
-
-  flush(&watcher, &ready).await;
-  watcher.take_aggregated();
-  events.0.lock().expect("context removals").clear();
-
-  watcher.trigger_event(&intern(&virtual_file), FsEventKind::Change);
-  flush(&watcher, &barrier).await;
-  let (changed, removed) = watcher.peek_aggregated();
-  watcher.close().await.expect("close watcher");
-  assert!(
-    changed.contains(alias.as_str()),
-    "expected alias invalidated: changed={changed:?}, removed={removed:?}"
-  );
-  assert!(
-    !changed.contains(ctx.as_str()),
-    "physical dir ctx must not be invalidated by logical alias injection: changed={changed:?}"
-  );
-  assert_eq!(
-    *events.0.lock().expect("context removals"),
-    [virtual_file.to_string()]
-  );
-}
-
-#[tokio::test]
-async fn ignoring_physical_virtual_file_does_not_suppress_directly_watched_symlink_dir() {
-  let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp
-    .path()
-    .canonicalize()
-    .expect("canonicalize tempdir")
-    .assert_utf8();
-  let ctx = root.join("ctx");
-  let alias = root.join("alias");
-  fs::create_dir(&ctx).expect("create ctx");
-  symlink(&ctx, &alias).expect("symlink alias -> ctx");
-
-  let logical_virtual = alias.join("virtual.js");
-  let physical_virtual = ctx.join("virtual.js");
-  let ready = root.join("ready");
-  let barrier = root.join("barrier");
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      follow_symlinks: true,
-      aggregate_timeout: Some(30_000),
-      ..Default::default()
-    },
-    FsWatcherIgnored::Path(physical_virtual.to_string()),
-  );
-  let events = Events::default();
-  let intern = |p: &Utf8Path| InternedPath::from(p);
-  let empty = std::iter::empty;
-  watcher
-    .watch(
-      (empty(), empty()),
-      (std::iter::once(intern(&alias)), empty()),
-      ([intern(&ready), intern(&barrier)].into_iter(), empty()),
-      SystemTime::now(),
-      Box::new(events.clone()),
-      Box::new(events.clone()),
-    )
-    .await;
-
-  flush(&watcher, &ready).await;
-  watcher.take_aggregated();
-  events.0.lock().expect("context removals").clear();
-
-  watcher.trigger_event(&intern(&logical_virtual), FsEventKind::Change);
-  flush(&watcher, &barrier).await;
-  let (changed, removed) = watcher.peek_aggregated();
-  watcher.close().await.expect("close watcher");
-  assert!(
-    changed.contains(alias.as_str()),
-    "expected alias invalidated even when physical path is ignored: changed={changed:?}, removed={removed:?}"
-  );
-  assert_eq!(
-    *events.0.lock().expect("context removals"),
-    [logical_virtual.to_string()]
-  );
-}
-
-#[tokio::test]
-async fn injected_virtual_file_under_nested_symlink_dir_notifies_alias_once_without_ancestor() {
-  let tmp = tempfile::tempdir().expect("create tempdir");
-  let root = tmp
-    .path()
-    .canonicalize()
-    .expect("canonicalize tempdir")
-    .assert_utf8();
-  let ctx = root.join("ctx");
-  let app = root.join("app");
-  let alias = app.join("alias");
-  fs::create_dir(&ctx).expect("create ctx");
-  fs::create_dir(&app).expect("create app");
-  symlink(&ctx, &alias).expect("symlink app/alias -> ctx");
-
-  let virtual_file = alias.join("virtual.js");
-  let physical_virtual = ctx.join("virtual.js");
-  let ready = root.join("ready");
-  let barrier = root.join("barrier");
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      follow_symlinks: true,
-      aggregate_timeout: Some(30_000),
-      ..Default::default()
-    },
-    FsWatcherIgnored::None,
-  );
-  let events = Events::default();
-  let intern = |p: &Utf8Path| InternedPath::from(p);
-  let empty = std::iter::empty;
-  watcher
-    .watch(
-      (std::iter::once(intern(&physical_virtual)), empty()),
-      ([intern(&app), intern(&alias)].into_iter(), empty()),
-      ([intern(&ready), intern(&barrier)].into_iter(), empty()),
-      SystemTime::now(),
-      Box::new(events.clone()),
-      Box::new(events.clone()),
-    )
-    .await;
-
-  flush(&watcher, &ready).await;
-  watcher.take_aggregated();
-  events.0.lock().expect("context removals").clear();
-
-  watcher.trigger_event(&intern(&virtual_file), FsEventKind::Change);
-  flush(&watcher, &barrier).await;
-  let (changed, removed) = watcher.peek_aggregated();
-  watcher.close().await.expect("close watcher");
-  assert!(
-    changed.contains(alias.as_str()),
-    "expected app/alias invalidated: changed={changed:?}, removed={removed:?}"
-  );
-  assert!(
-    !changed.contains(app.as_str()),
-    "ancestor app must not be invalidated when app/alias is directly watched: changed={changed:?}"
-  );
-  assert!(
-    removed.contains(physical_virtual.as_str()),
-    "physical file subscription must still be notified: changed={changed:?}, removed={removed:?}"
-  );
-  assert_eq!(
-    *events.0.lock().expect("context removals"),
-    [virtual_file.to_string()],
-    "raw context removal must fire exactly once with logical path"
-  );
+    flush(&watcher, &ready).await;
+    for target in [&virtual_file, &nested_virtual] {
+      if nested_parent && target == &nested_virtual {
+        continue;
+      }
+      watcher.take_aggregated();
+      events.0.lock().expect("context removals").clear();
+      watcher.trigger_event(&intern(target), FsEventKind::Change);
+      flush(&watcher, &barrier).await;
+      let (changed, removed) = watcher.peek_aggregated();
+      assert!(
+        changed.contains(alias.as_str()),
+        "alias must invalidate (nested={nested_parent}, ctx={watch_ctx}, ign={ignore_physical}): {changed:?}"
+      );
+      if watch_ctx {
+        assert!(
+          !changed.contains(ctx.as_str()),
+          "ctx must stay quiet: {changed:?}"
+        );
+      }
+      if nested_parent {
+        assert!(
+          !changed.contains(app.as_str()),
+          "ancestor app must stay quiet: {changed:?}"
+        );
+        assert!(
+          removed.contains(physical_virtual.as_str()),
+          "physical file sub must fire: {removed:?}"
+        );
+      }
+      assert_eq!(
+        *events.0.lock().expect("context removals"),
+        [target.to_string()]
+      );
+    }
+    watcher.close().await.expect("close watcher");
+  }
 }
 
 #[tokio::test]
@@ -433,7 +285,6 @@ async fn injected_virtual_file_under_symlink_dir_does_not_taint_shared_physical_
     let alias = root.join("alias");
     fs::create_dir(&ctx).expect("create ctx");
     symlink(&ctx, &alias).expect("symlink alias -> ctx");
-    // Age ctx so attaching ctx later with build_start must not report outdated.
     fs::File::open(&ctx)
       .expect("open ctx")
       .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
@@ -479,15 +330,10 @@ async fn injected_virtual_file_under_symlink_dir_does_not_taint_shared_physical_
 
     watcher.trigger_event(&intern(&logical_virtual), FsEventKind::Change);
     flush(&watcher, &barrier).await;
-    let (changed, _) = watcher.peek_aggregated();
-    assert!(
-      changed.contains(alias.as_str()),
-      "expected alias invalidated (ignore_physical={ignore_physical}): {changed:?}"
-    );
+    assert!(watcher.peek_aggregated().0.contains(alias.as_str()));
     watcher.take_aggregated();
     events.0.lock().expect("context removals").clear();
 
-    // Attaching physical dir ctx with build_start must not emit spurious outdated change.
     watcher
       .watch(
         (empty(), empty()),
@@ -502,14 +348,10 @@ async fn injected_virtual_file_under_symlink_dir_does_not_taint_shared_physical_
     let (changed, removed) = watcher.peek_aggregated();
     assert!(
       !changed.contains(ctx.as_str()) && !removed.contains(ctx.as_str()),
-      "attaching ctx must stay quiet after virtual alias injection (ignore_physical={ignore_physical}): changed={changed:?}, removed={removed:?}"
+      "attaching ctx must stay quiet (ignore_physical={ignore_physical}): {changed:?} / {removed:?}"
     );
-    assert!(
-      events.0.lock().expect("context removals").is_empty(),
-      "unexpected raw context removals on ctx attach"
-    );
+    assert!(events.0.lock().expect("context removals").is_empty());
 
-    // Real disk write inside ctx must still notify both alias and ctx.
     watcher.take_aggregated();
     fs::write(ctx.join("real.js"), "ok").expect("write real.js");
     tokio::time::timeout(Duration::from_secs(5), async {
