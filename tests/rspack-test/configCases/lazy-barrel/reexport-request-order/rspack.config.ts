@@ -5,9 +5,9 @@ import type { Compilation, Module } from '@rspack/core';
 const GATE_SYMBOL = Symbol.for('rspack.test.reexportRequestOrderGate');
 const GATE_TIMEOUT = 10000;
 
-const beforeBarrel = path.resolve(import.meta.dirname, 'before/barrel.js');
+const barrels = ['barrel.js', 'side-effect-named.js', 'side-effect-star.js'];
+const beforeDir = path.resolve(import.meta.dirname, 'before');
 const afterDir = path.resolve(import.meta.dirname, 'after');
-const afterBarrel = path.join(afterDir, 'barrel.js');
 const gateLoader = path.resolve(import.meta.dirname, 'gate-loader.cjs');
 
 function createGate(name: string) {
@@ -42,6 +42,15 @@ function isLeafImportConnected(compilation: Compilation, barrel: string) {
   return compilation.moduleGraph.getModule(dependency!) !== null;
 }
 
+function getLeafImportStates(compilation: Compilation, dir: string) {
+  return Object.fromEntries(
+    barrels.map((barrel) => [
+      barrel,
+      isLeafImportConnected(compilation, path.join(dir, barrel)),
+    ]),
+  );
+}
+
 export default defineConfig({
   mode: 'production',
   devtool: false,
@@ -49,7 +58,7 @@ export default defineConfig({
     rules: [
       {
         test: path.join(afterDir, 'consumer.js'),
-        use: [{ loader: gateLoader, options: { gate: 'barrelProcessed' } }],
+        use: [{ loader: gateLoader, options: { gate: 'barrelsProcessed' } }],
       },
     ],
   },
@@ -62,16 +71,23 @@ export default defineConfig({
       compiler.hooks.thisCompilation.tap(
         'ReexportRequestOrderTest',
         (compilation, { normalModuleFactory }) => {
-          const barrelProcessed = createGate('barrelProcessed');
+          const barrelsProcessed = createGate('barrelsProcessed');
+          const pendingBarrels = new Set(
+            barrels.map((barrel) => path.join(afterDir, barrel)),
+          );
           (globalThis as Record<symbol, unknown>)[GATE_SYMBOL] = {
-            barrelProcessed,
+            barrelsProcessed,
           };
 
           normalModuleFactory.hooks.beforeResolve.tap(
             'ReexportRequestOrderTest',
             (data) => {
-              if (data.request === './leaf.js' && data.context === afterDir) {
-                barrelProcessed.open();
+              if (
+                data.request === './leaf.js' &&
+                pendingBarrels.delete(data.contextInfo.issuer) &&
+                pendingBarrels.size === 0
+              ) {
+                barrelsProcessed.open();
               }
             },
           );
@@ -79,8 +95,8 @@ export default defineConfig({
           compilation.hooks.finishModules.tap(
             'ReexportRequestOrderTest',
             () => {
-              expect(isLeafImportConnected(compilation, beforeBarrel)).toBe(
-                isLeafImportConnected(compilation, afterBarrel),
+              expect(getLeafImportStates(compilation, beforeDir)).toEqual(
+                getLeafImportStates(compilation, afterDir),
               );
             },
           );
