@@ -8,4 +8,6 @@ it("html template content", () => {
 	expect(htmlContent).toContain(String.raw`<p>x\\"y</p>`);
 	expect(htmlContent).toContain(String.raw`<p>x\\'y</p>`);
 	expect(htmlContent).toContain(String.raw`<p>C:\\café\\</p>`);
+	expect(htmlContent).toContain(String.raw`<p>C:\\café\</p>`);
+	expect(htmlContent).toContain(String.raw`<p>x\'café\</p>`);
 });

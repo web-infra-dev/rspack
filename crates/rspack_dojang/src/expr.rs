@@ -292,6 +292,7 @@ impl Parser {
     let starting_quote = char::from(bytes[start]);
     assert!(starting_quote == '"' || starting_quote == '\'');
     let mut string_literal_end = None;
+    let mut segment_start = start + 1;
     for (offset, _) in template[start + 1..].match_indices(starting_quote) {
       let quote_pos = start + 1 + offset;
       // In Dojang, any backslash escapes an interior quote, even in "x\\"y".
@@ -300,13 +301,18 @@ impl Parser {
         break;
       }
 
-      // Allow trailing pairs of backslashes only if no later quote is found.
-      let backslashes = bytes[..quote_pos]
-        .iter()
+      // Only use this fallback if there is no later quote. The old parser used
+      // the last byte index of this segment as a character index. For "café\"
+      // that index points to the closing quote itself, so it was accepted.
+      let segment = &template[segment_start..quote_pos];
+      let backslashes = segment
+        .bytes()
         .rev()
-        .take_while(|&&byte| byte == b'\\')
+        .take_while(|&byte| byte == b'\\')
         .count();
-      string_literal_end = backslashes.is_multiple_of(2).then_some(quote_pos);
+      let can_close = backslashes.is_multiple_of(2) || segment.len() - 1 == segment.chars().count();
+      string_literal_end = can_close.then_some(quote_pos);
+      segment_start = quote_pos + 1;
     }
     let Some(string_literal_end) = string_literal_end else {
       return Err(format!(

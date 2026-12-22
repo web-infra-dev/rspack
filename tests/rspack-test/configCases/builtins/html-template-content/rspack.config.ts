@@ -9,6 +9,8 @@ export default defineConfig({
         <p><%= "x\\"y" %></p>
         <p><%= 'x\\'y' %></p>
         <p><%="C:\\café\\"%></p>
+        <p><%="C:\\café\"%></p>
+        <p><%='x\'café\'%></p>
       </body></html>`,
       templateParameters: {
         env: 'production',
