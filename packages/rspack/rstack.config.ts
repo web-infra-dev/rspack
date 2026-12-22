@@ -147,11 +147,7 @@ const codmodPlugin: RsbuildPlugin = {
     }
 
     api.onAfterBuild(() => {
-      for (const filename of [
-        'index.js',
-        'parallelV1Worker.js',
-        'parallelV2Worker.js',
-      ]) {
+      for (const filename of ['index.js', 'parallelV1Worker.js', 'worker.js']) {
         const distPath = require.resolve(
           path.resolve(import.meta.dirname, 'dist', filename),
         );
@@ -264,7 +260,7 @@ define.lib({
     merge(nodeLibConfig, {
       source: {
         entry: {
-          parallelV2Worker: './src/loader-runner/parallel-v2/worker.ts',
+          worker: './src/worker/worker.ts',
         },
       },
     }),

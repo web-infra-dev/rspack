@@ -43,7 +43,7 @@ const ensureLoaderWorkerPool = () => {
   ensureJsTaskPool(owner);
   setupCompilerBridgeHost(poolId);
   let createdPool: Tinypool | undefined;
-  return (pool = createLoaderTinypool('parallelV2Worker.js', {
+  return (pool = createLoaderTinypool('worker.js', {
     ownerThreadId: owner,
     poolId,
   })
