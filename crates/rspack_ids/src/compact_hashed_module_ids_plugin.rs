@@ -71,7 +71,7 @@ async fn module_ids(
     "CompactHashedModuleIdsPlugin",
   )?;
 
-  let (used_ids, modules) = collect_used_module_ids_and_modules(compilation, module_ids, None);
+  let (used_ids, modules) = collect_used_module_ids_and_modules(compilation, module_ids);
 
   let mut module_ids_map = std::mem::take(module_ids);
   let context = compilation.options.context.as_ref();
