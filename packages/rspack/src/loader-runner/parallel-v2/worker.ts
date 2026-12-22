@@ -380,7 +380,18 @@ const poolId = workerData?.poolId;
 if (ownerThreadId !== undefined) {
   subscribeJsTasks(
     ownerThreadId,
-    (request) => executeWorkerLoaders(request),
+    (task) => {
+      switch (task.type) {
+        case 'Loader':
+          return executeWorkerLoaders(task.request);
+        default:
+          return Promise.reject(
+            new Error(
+              `Unsupported JS task type: ${(task as { type: string }).type}`,
+            ),
+          );
+      }
+    },
     bindingHelpers,
   );
 }
