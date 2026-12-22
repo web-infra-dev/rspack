@@ -324,7 +324,9 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       if let Some(referenced_exports) = referenced_exports_result {
         // An active import() must evaluate its target even when no exports are
         // read and package metadata declares the target side-effect-free.
-        // The same goes for a namespace that is only read by an empty pattern.
+        // The same goes for a namespace that is only read by an empty pattern,
+        // and for `exports.x = require("./m")`, which still requires `./m`
+        // when none of its exports is read.
         let force_evaluation = matches!(
           module_graph.dependency_by_id(&dep_id).dependency_type(),
           DependencyType::DynamicImport
@@ -333,6 +335,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
             | DependencyType::ContextElement(ContextTypePrefix::Import)
             | DependencyType::EsmImportSpecifier
             | DependencyType::EsmExportImportedSpecifier
+            | DependencyType::CjsExportRequire
         );
         match map.entry(module_id) {
           Entry::Occupied(mut occ) => {
