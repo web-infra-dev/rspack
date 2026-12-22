@@ -5002,7 +5002,6 @@ dependencies = [
  "serde_json",
  "simd-utf16-len",
  "smallvec",
- "smol_str",
  "swc_next_allocator",
  "swc_next_ecma_ast",
  "swc_next_ecma_parser",

@@ -20,7 +20,6 @@ use rspack_error::{
 };
 use rspack_util::swc::RspackComments;
 use rustc_hash::FxHashSet;
-use smol_str::ToSmolStr;
 use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
   Ast, Diagnostic as SwcDiagnostic, GetSpan, Lang, NodeId, NodeKindData, Severity as SwcSeverity,
@@ -419,9 +418,11 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       if has_side_effects {
         build_info.deferred_pure_checks.clear();
       }
-      side_effects_bailout = side_effects_item.take().and_then(|item| -> Option<_> {
-        let msg = item.loc?.to_smolstr();
-        Some(SideEffectsBailoutItem { msg, ty: item.ty })
+      side_effects_bailout = side_effects_item.take().and_then(|item| {
+        Some(SideEffectsBailoutItem {
+          loc: item.loc?,
+          ty: item.ty,
+        })
       });
     }
 
