@@ -940,10 +940,7 @@ impl Module for ConcatenatedModule {
     .map(|r| r.to_rspack_result())
     .collect::<Result<Vec<_>>>()?;
 
-    let mut updated_pairs = vec![];
-    for item in tmp {
-      updated_pairs.push(item?);
-    }
+    let updated_pairs = tmp.into_iter().collect::<Result<Vec<_>>>()?;
 
     let mut module_to_info_map = Arc::into_inner(arc_map).expect("reference count should be one");
 
