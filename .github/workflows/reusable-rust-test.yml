@@ -10,21 +10,36 @@ jobs:
     outputs:
       code_changed: ${{ steps.filter.outputs.code_changed == 'true' }}
       document_changed: ${{ steps.filter.outputs.document_changed == 'true' }}
+      run_watcher_tests: ${{ github.event_name != 'pull_request' || steps.filter.outputs.watcher_changed == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: github.event_name != 'pull_request'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
-          predicate-quantifier: 'every'
+          predicate-quantifier: 'some-with-excludes'
           filters: |
             code_changed:
+              - "**"
               - "!**/*.md"
               - "!**/*.mdx"
               - "!.agents/**"
               - "!website/**"
             document_changed:
               - "website/**"
+            # Include the watcher's direct workspace dependencies and test infrastructure.
+            watcher_changed:
+              - "crates/rspack_watcher/**"
+              - "crates/rspack_watcher_testing/**"
+              - "crates/rspack_binding_api/src/native_watcher.rs"
+              - "crates/rspack_{paths,regex,util,error}/**"
+              - "Cargo.toml"
+              - "Cargo.lock"
+              - "rust-toolchain.toml"
+              - ".cargo/**"
+              - ".github/workflows/ci-rust.yaml"
+              - ".github/workflows/reusable-rust-test.yml"
+              - ".github/actions/rustup/**"
 
   rust_check:
     name: Rust check
@@ -141,7 +156,7 @@ jobs:
           - runner: ${{ '"windows-latest"' }}
           - runner: ${{ vars.MAC_SELF_HOSTED_RUNNER_LABELS || '"macos-latest"' }}
     needs: [check-changed]
-    if: ${{ needs.check-changed.outputs.code_changed == 'true' }}
+    if: ${{ needs.check-changed.outputs.code_changed == 'true' && needs.check-changed.outputs.run_watcher_tests == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -185,7 +200,15 @@ jobs:
       - name: Log
         run: echo ${{ join(needs.*.result, ',') }}
       - name: Test check
-        if: ${{ needs.check-changed.outputs.code_changed == 'true' && join(needs.*.result, ',')!='success,success,success,success,success' }}
+        if: >-
+          ${{
+            needs.check-changed.result != 'success' ||
+            (needs.check-changed.outputs.code_changed == 'true' &&
+              (needs.rust_test.result != 'success' ||
+                needs.rust_check.result != 'success' ||
+                needs.rust_unused_dependencies.result != 'success' ||
+                needs.rust_watcher_test.result != (needs.check-changed.outputs.run_watcher_tests == 'true' && 'success' || 'skipped')))
+          }}
         run: echo "Tests Failed" && exit 1
       - name: No check to Run test
         run: echo "Success"
