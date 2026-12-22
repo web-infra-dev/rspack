@@ -419,12 +419,10 @@ impl Compilation {
       module_graph_cache_artifact: StealCell::new(Default::default()),
       module_static_cache: Default::default(),
       code_generated_modules: Default::default(),
-      chunk_render_cache_artifact: StealCell::new(ChunkRenderCacheArtifact::new(
-        match &options.cache {
-          CacheOptions::Disabled => 0, // FIXME: this should be removed in future
-          _ => 1,
-        },
-      )),
+      chunk_render_cache_artifact: StealCell::new(match &options.cache {
+        CacheOptions::Disabled => ChunkRenderCacheArtifact::default(),
+        _ => ChunkRenderCacheArtifact::new(1),
+      }),
       process_runtime_requirements_cache_artifact: StealCell::new(
         ProcessRuntimeRequirementsCacheArtifact::new(&options),
       ),
