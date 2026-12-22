@@ -152,6 +152,7 @@ jobs:
     with:
       target: wasm32-wasip1-threads
       runner: ${{ vars.LINUX_SELF_HOSTED_RUNNER_LABELS || '"ubuntu-22.04"' }}
+      use-system-chrome: true
 
   build-riscv64:
     name: Build riscv64

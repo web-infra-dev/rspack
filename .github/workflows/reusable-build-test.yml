@@ -13,7 +13,7 @@ on:
         required: false
         type: string
       use-system-chrome:
-        description: Run Linux E2E tests with Chrome preinstalled on the runner
+        description: Run E2E tests on GitHub-hosted Ubuntu with preinstalled Chrome
         type: boolean
         default: false
 
@@ -21,7 +21,7 @@ jobs:
   e2e:
     name: E2E Testing
     if: inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'wasm32-wasip1-threads'
-    runs-on: ${{ fromJSON(inputs.runner) }}
+    runs-on: ${{ inputs.use-system-chrome && 'ubuntu-22.04' || fromJSON(inputs.runner) }}
     defaults:
       run:
         shell: bash
@@ -65,8 +65,18 @@ jobs:
           pnpm run build:js
           pnpm run test:e2e
 
+      - name: Run e2e for @rspack/browser with system Chrome
+        if: inputs.target == 'wasm32-wasip1-threads' && inputs.use-system-chrome
+        env:
+          RSPACK_E2E_BROWSER_CHANNEL: chrome
+          WASM: '1'
+        run: |
+          google-chrome --version
+          pnpm run build:js
+          pnpm run test:e2e-browser
+
       - name: Calculate Node.js and pnpm Bin Paths
-        if: inputs.target == 'wasm32-wasip1-threads' || !inputs.use-system-chrome
+        if: ${{ !inputs.use-system-chrome }}
         id: calculate-bin-paths
         run: |
           echo "node=$(dirname "$(command -v node)")" >> "$GITHUB_OUTPUT"
@@ -87,9 +97,9 @@ jobs:
             pnpm run build:js
             pnpm run test:e2e
 
-      - name: Run e2e for @rspack/browser
+      - name: Run e2e for @rspack/browser in Docker
         uses: ./.github/actions/docker/run
-        if: inputs.target == 'wasm32-wasip1-threads'
+        if: inputs.target == 'wasm32-wasip1-threads' && !inputs.use-system-chrome
         with:
           # Jammy uses ubuntu 22.04
           # If this is to change, make sure to upgrade the ubuntu version in GitHub Actions
