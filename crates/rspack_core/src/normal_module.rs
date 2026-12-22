@@ -7,10 +7,6 @@ use std::{
 };
 
 use derive_more::Debug;
-use rspack_cacheable::{
-  cacheable, cacheable_dyn,
-  with::{As, Skip},
-};
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_error::{Diagnosable, Diagnostic, Result, error};
 use rspack_fs::ReadableFileSystem;
@@ -34,12 +30,9 @@ use crate::{
   OptimizationBailoutItem, OutputOptions, ParseContext, ParseResult, ParserAndGenerator,
   ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext, RuntimeGlobals, RuntimeSpec,
   SideEffectsStateArtifact, SnapshotValidationResult, SourceType, ValueCacheVersions,
-  cache::FileSystemInfo,
-  contextify, contextify_source_map, contextify_source_url,
-  diagnostics::ModuleBuildError,
-  get_context, impl_module_state, module_analyzed_side_effect_free,
-  module_declared_side_effect_free, module_update_hash,
-  utils::{SourceSizeCache, SourceSizeCacheSerde},
+  cache::FileSystemInfo, contextify, contextify_source_map, contextify_source_url,
+  diagnostics::ModuleBuildError, get_context, impl_module_state, module_analyzed_side_effect_free,
+  module_declared_side_effect_free, module_update_hash, utils::SourceSizeCache,
 };
 
 #[derive(Debug, Clone)]
@@ -88,7 +81,6 @@ pub struct NormalModuleHooks {
   pub before_loaders: NormalModuleBeforeLoadersHook,
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub struct NormalModule {
   id: ModuleIdentifier,
@@ -115,7 +107,6 @@ pub struct NormalModule {
   /// Loaders for the module
   #[debug(skip)]
   loaders: Vec<BoxLoader>,
-  #[cacheable(with=Skip)]
   loader_metadata: Option<LoaderMetadataList>,
 
   /// Matched rule effects used to resolve parser, generator, and resolve options.
@@ -125,13 +116,11 @@ pub struct NormalModule {
 
   #[allow(unused)]
   debug_id: usize,
-  #[cacheable(with=As<SourceSizeCacheSerde>)]
   cached_source_sizes: SourceSizeCache,
 
   factory_meta: FactoryMetaStore,
   build_result: ModuleBuildResultState,
   /// A seal-stage override, excluded from reusable build state.
-  #[cacheable(with=Skip)]
   asset_filename_override: std::sync::RwLock<Option<crate::Filename>>,
 }
 
@@ -322,7 +311,6 @@ impl NormalModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for NormalModule {
   impl_module_state!();
@@ -610,17 +598,19 @@ impl Module for NormalModule {
     if let Some(side_effects_bailout) = side_effects_bailout {
       let short_id = self
         .readable_identifier(&build_context.compiler_options.context)
-        .to_string();
-      self
+        .into();
+      let bailouts = &mut self
         .build_result
         .get_mut()
         .build_info_mut()
-        .optimization_bailouts
-        .push(OptimizationBailoutItem::SideEffects {
-          node_type: side_effects_bailout.ty,
-          loc: side_effects_bailout.msg,
-          short_id,
-        });
+        .optimization_bailouts;
+      // The parser produces at most one side effects bailout per module.
+      bailouts.reserve_exact(1);
+      bailouts.push(OptimizationBailoutItem::SideEffects {
+        node_type: side_effects_bailout.ty,
+        loc: side_effects_bailout.loc,
+        short_id,
+      });
     }
     // Only side effects used in code_generate can stay here
     // Other side effects should be set outside use_cache

@@ -14,8 +14,10 @@ pub struct ModuleTracker {
   /// A map to record unfinished modules and its unfinished submodules count.
   ///
   /// If a module not in this map, it means the module and its submodules have already been built.
-  /// If the submodules count is usize::MAX means the module is building.
   unfinished_module: IdentifierMap<usize>,
+
+  /// Finished modules that got new lazy dependencies. Their issuer is already notified.
+  issuer_notified_module: IdentifierSet,
 
   /// Entry dependency id to target box tasks.
   ///
@@ -67,6 +69,10 @@ impl ModuleTracker {
       debug_assert_eq!(count, Some(0));
 
       self.reused_unfinished_module.remove(&module_identifier);
+
+      if self.issuer_notified_module.remove(&module_identifier) {
+        continue;
+      }
 
       let mgm = module_graph
         .module_graph_module_by_identifier(&module_identifier)
@@ -159,7 +165,19 @@ impl ModuleTracker {
   /// Handle add task with module need build
   pub fn on_add(&mut self, mid: ModuleIdentifier) {
     // will build module
-    self.unfinished_module.insert(mid, usize::MAX);
+    self.unfinished_module.insert(mid, 1);
+  }
+
+  /// Handle lazy dependencies activated on an existing module.
+  pub fn on_unlazy(&mut self, mid: ModuleIdentifier) {
+    match self.unfinished_module.entry(mid) {
+      Entry::Occupied(mut entry) => *entry.get_mut() += 1,
+      Entry::Vacant(entry) => {
+        entry.insert(1);
+        self.issuer_notified_module.insert(mid);
+      }
+    }
+    self.reused_unfinished_module.insert(mid);
   }
 
   /// Handle process dependencies task.
@@ -169,8 +187,12 @@ impl ModuleTracker {
     mid: ModuleIdentifier,
     child_count: usize,
   ) -> Vec<BoxTask> {
-    self.unfinished_module.insert(mid, child_count);
-    if child_count == 0 {
+    let count = self
+      .unfinished_module
+      .get_mut(&mid)
+      .expect("should process dependencies of unfinished module");
+    *count = *count + child_count - 1;
+    if *count == 0 {
       self.finish_module(context, mid)
     } else {
       vec![]

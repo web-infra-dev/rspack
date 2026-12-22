@@ -8,6 +8,6 @@
   "devDependencies": {
     "@rspack/cli": "workspace:*",
     "@rspack/core": "workspace:*",
-    "typescript": "catalog:typescript7"
+    "typescript": "catalog:"
   }
 }

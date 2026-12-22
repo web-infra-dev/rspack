@@ -1,4 +1,3 @@
-use rspack_cacheable::cacheable;
 use rspack_hash::RspackHasher;
 
 use crate::{
@@ -157,7 +156,6 @@ impl ModuleGraphConnection {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConnectionState {
   Active(bool),
