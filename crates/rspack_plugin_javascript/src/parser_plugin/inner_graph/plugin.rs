@@ -116,13 +116,13 @@ impl InnerGraphParserPlugin {
       .iter()
       .enumerate()
       .filter_map(|(index, symbol)| symbol.graph.is_some().then_some(index))
-      .collect::<Vec<_>>();
+      .collect::<smallvec::SmallVec<[_; 8]>>();
     let mut processed = vec![HashSet::default(); state.symbols.len()];
     // Reuse a drained source set as the next propagation buffer.
     let mut new_set = HashSet::default();
 
     while !non_terminal.is_empty() {
-      non_terminal.retain(|&key| {
+      non_terminal.retain(|&mut key| {
         // Using enum to manipulate original is pretty hard, so I use an extra variable to
         // flagging the new set has changed to boolean `true`
         // you could refer https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/InnerGraph.js#L150
