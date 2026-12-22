@@ -573,3 +573,82 @@ async fn poll_min_heap_schedules_many_directories_and_cancels_unwatched() {
   watcher.close().await.expect("close poll watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn poll_recovers_after_directory_loses_and_regains_read_permission() {
+  use std::os::unix::fs::PermissionsExt;
+
+  struct RestorePermissionsOnDrop(rspack_paths::Utf8PathBuf, u32);
+  impl Drop for RestorePermissionsOnDrop {
+    fn drop(&mut self) {
+      let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+    }
+  }
+
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+
+  let probe = root.join("probe");
+  fs::create_dir(&probe).expect("create probe dir");
+  let _restore_probe = RestorePermissionsOnDrop(probe.clone(), 0o700);
+  fs::set_permissions(&probe, fs::Permissions::from_mode(0o111)).expect("chmod probe 0o111");
+  if fs::read_dir(&probe).is_ok() {
+    // Running as root ignores 0o111 read restrictions.
+    return;
+  }
+
+  let dir = root.join("src");
+  fs::create_dir(&dir).expect("create src");
+  let entry = dir.join("entry.js");
+  write_with_past_mtime(&entry, "v0", 5);
+  let _restore_dir = RestorePermissionsOnDrop(dir.clone(), 0o700);
+
+  let (watcher, events, mut rx) = new_poll_watcher(false);
+  let entry_interned = InternedPath::from(&entry);
+  watcher
+    .watch(
+      (vec![entry_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(100)).await;
+  events.clear();
+
+  fs::set_permissions(&dir, fs::Permissions::from_mode(0o111)).expect("chmod src 0o111");
+  wait_until(&mut rx, || events.has_raw_removed(&entry)).await;
+
+  events.clear();
+  fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod src 0o700");
+  wait_until(&mut rx, || events.has_changed(&entry)).await;
+
+  tokio::time::sleep(Duration::from_millis(100)).await;
+  events.clear();
+  fs::write(&entry, "v1").expect("modify entry.js after permission restore");
+  wait_until(&mut rx, || {
+    events.has_changed(&entry) && events.has_raw_changed(&entry)
+  })
+  .await;
+
+  watcher
+    .watch(
+      (empty_paths(), vec![entry_interned].into_iter()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}

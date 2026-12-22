@@ -633,6 +633,7 @@ pub(crate) fn handle_scan_completed(
   let mut events = Vec::new();
   let mut effects = Vec::new();
   let mut recovered_on_scan = false;
+  let mut scanned_dir_path = None;
   if let Some(dw) = engine.dirs.get_mut(dir_id) {
     let was_exists = dw.exists;
     match completed.outcome {
@@ -641,6 +642,7 @@ pub(crate) fn handle_scan_completed(
         dw.on_scan_unreadable(completed.mode, gone, &mut events, &mut effects);
       }
       ScanOutcome::Entries { dir_mtime, entries } => {
+        scanned_dir_path = Some(dw.path.clone());
         dw.apply_scan_entries(
           completed.mode,
           dir_mtime,
@@ -664,6 +666,9 @@ pub(crate) fn handle_scan_completed(
   }
   engine.dispatch_queue.extend(events);
   engine.apply_effects(effects);
+  if let Some(dir_path) = scanned_dir_path {
+    engine.recover_unreadable_under(&dir_path);
+  }
   flush_and_dispatch(engine, on_error);
 
   let restart = engine
