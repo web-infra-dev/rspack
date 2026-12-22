@@ -6,7 +6,7 @@ use slotmap::SlotMap;
 
 use super::{
   dir_node::{DirNode, FileLinkTarget},
-  dir_snapshot::{FileTimeUpdate, SubdirTransition},
+  dir_snapshot::{FileTimeUpdate, SubdirSync},
   types::{
     ChangeKind, DirEffect, DirEvent, EntryStatOutcome, IgnoredEntryState, LiveStatFlags,
     PresentEntry, ScannedItem, SubConsumer, SubId, Subscription, SymlinkTarget,
@@ -193,7 +193,7 @@ impl DirNode {
           });
         }
         if let Some((birthtime, dir_link_real_path)) = dir_info {
-          let transition = self.sync_subdirectory(
+          let sync = self.sync_subdirectory(
             entry_path,
             birthtime,
             mtime,
@@ -202,8 +202,8 @@ impl DirNode {
             events,
             effects,
           );
-          if transition == SubdirTransition::Unchanged {
-            self.notify_existing_subdir_change(&norm, mtime, is_watched_entry, events);
+          if sync == SubdirSync::Existing {
+            self.emit_existing_subdir_change(&norm, mtime, is_watched_entry, events);
           }
           if is_watched_entry && let Some(m) = mtime {
             self.record_reported_present(entry_path, m, true);
@@ -290,7 +290,7 @@ impl DirNode {
         {
           effects.push(DirEffect::CloseSub(sub));
         }
-        let transition = self.sync_subdirectory(
+        let sync = self.sync_subdirectory(
           &item.path,
           item.birthtime,
           item.mtime,
@@ -299,12 +299,9 @@ impl DirNode {
           events,
           effects,
         );
-        if replaced_on_disk
-          && !initial
-          && transition == SubdirTransition::Unchanged
-          && self.has_entry_sub(&norm)
+        if replaced_on_disk && !initial && sync == SubdirSync::Existing && self.has_entry_sub(&norm)
         {
-          self.notify_existing_subdir_change(&norm, item.mtime, true, events);
+          self.emit_existing_subdir_change(&norm, item.mtime, true, events);
           if let Some(m) = item.mtime {
             self.record_reported_present(&norm, m, true);
           }

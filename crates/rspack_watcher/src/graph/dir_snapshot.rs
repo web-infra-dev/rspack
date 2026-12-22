@@ -18,17 +18,18 @@ use crate::{
 /// Outcome of synchronizing a child directory entry against `DirNode`'s snapshot.
 ///
 /// Scans only emit directory entry changes on existence or symlink-target transitions
-/// (`Appeared` / `Retargeted`); already-known directories remain `Unchanged`.
+/// (`Appeared` / `Retargeted`); already-known directories return `Existing` without emitting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SubdirTransition {
+pub(crate) enum SubdirSync {
   Appeared,
   Retargeted,
-  Unchanged,
+  Existing,
+  Skipped,
 }
 
-impl SubdirTransition {
-  pub(crate) fn changed(self) -> bool {
-    !matches!(self, Self::Unchanged)
+impl SubdirSync {
+  pub(crate) fn has_transition(self) -> bool {
+    matches!(self, Self::Appeared | Self::Retargeted)
   }
 }
 
@@ -120,10 +121,10 @@ impl DirNode {
     initial: bool,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
-  ) -> SubdirTransition {
+  ) -> SubdirSync {
     let norm = normalize_dir_path(entry_path);
     if norm == self.path {
-      return SubdirTransition::Unchanged;
+      return SubdirSync::Skipped;
     }
     if self.files.get(&norm).is_some_and(|r| r.time.is_some()) {
       self.remove_file_entry(&norm, initial, true, events, effects);
@@ -196,7 +197,7 @@ impl DirNode {
       initial,
       kind: ChangeKind::AddDir,
     });
-    SubdirTransition::Appeared
+    SubdirSync::Appeared
   }
 
   fn sync_existing_subdir(
@@ -207,7 +208,7 @@ impl DirNode {
     real_path: Option<InternedPath>,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
-  ) -> SubdirTransition {
+  ) -> SubdirSync {
     match existing {
       ChildDirState::Nested {
         sub,
@@ -257,7 +258,7 @@ impl DirNode {
           initial: false,
           kind: ChangeKind::Change,
         });
-        SubdirTransition::Retargeted
+        SubdirSync::Retargeted
       }
       _ => {
         if matches!(existing, ChildDirState::KnownOnly) && self.descends() {
@@ -270,12 +271,12 @@ impl DirNode {
             appeared: false,
           });
         }
-        SubdirTransition::Unchanged
+        SubdirSync::Existing
       }
     }
   }
 
-  pub(crate) fn notify_existing_subdir_change(
+  pub(crate) fn emit_existing_subdir_change(
     &mut self,
     norm: &InternedPath,
     mtime: Option<SystemTime>,

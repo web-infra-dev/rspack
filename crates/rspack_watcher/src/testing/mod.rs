@@ -220,7 +220,7 @@ pub fn verify_dir_node_removed_times_cap() {
       &mut events,
       &mut effects
     ),
-    crate::graph::dir_snapshot::SubdirTransition::Appeared
+    crate::graph::dir_snapshot::SubdirSync::Appeared
   );
   assert_eq!(
     dw.sync_subdirectory(
@@ -232,7 +232,7 @@ pub fn verify_dir_node_removed_times_cap() {
       &mut events,
       &mut effects
     ),
-    crate::graph::dir_snapshot::SubdirTransition::Unchanged
+    crate::graph::dir_snapshot::SubdirSync::Skipped
   );
   assert!(dw.set_missing(&child_file, false, &mut events, &mut effects));
   assert!(dw.removed_times.contains_key(&child_file));

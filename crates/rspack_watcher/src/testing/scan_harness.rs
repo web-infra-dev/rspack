@@ -528,7 +528,7 @@ impl ScanHarness {
           &mut events,
           &mut effects,
         )
-        .changed()
+        .has_transition()
     } else {
       false
     };
