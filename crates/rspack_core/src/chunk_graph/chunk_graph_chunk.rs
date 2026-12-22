@@ -1130,41 +1130,6 @@ impl ChunkGraph {
     }
   }
 
-  /// Remove one output type from a module in this chunk. Keep the module
-  /// connected as long as it still emits another type (e.g. CSS or assets).
-  pub fn remove_chunk_module_source_type(
-    &mut self,
-    chunk: &ChunkUkey,
-    module: &ModuleRef,
-    module_graph: &ModuleGraph,
-    source_type: SourceType,
-  ) {
-    let id = module.identifier();
-    if let Some(types) = self
-      .expect_chunk_graph_chunk_mut(*chunk)
-      .source_types_by_module
-      .as_mut()
-      .and_then(|by_module| by_module.get_mut(&id))
-    {
-      if !types.remove(&source_type) || !types.is_empty() {
-        return;
-      }
-    } else {
-      // Single-output modules need no per-chunk set.
-      let types = module.source_types(module_graph);
-      if types != [source_type] {
-        let remaining = types
-          .iter()
-          .copied()
-          .filter(|&ty| ty != source_type)
-          .collect();
-        self.set_chunk_modules_source_types(chunk, id, remaining);
-        return;
-      }
-    }
-    self.disconnect_chunk_and_module(chunk, id);
-  }
-
   pub fn get_chunk_module_source_types(
     &self,
     chunk: &ChunkUkey,

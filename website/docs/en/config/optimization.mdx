@@ -110,8 +110,6 @@ The `compact-hashed` option is available in Rspack 2.2.1 and later.
 
 Tells Rspack to find segments of the module graph which can be safely concatenated into a single module. Depends on [optimization.providedExports](#optimizationprovidedexports) and [optimization.usedExports](#optimizationusedexports). By default `optimization.concatenateModules` is enabled in `production` mode and disabled elsewise.
 
-Rspack processes importers before their dependencies. If two modules import the same helper, the helper can join their group once both importers belong to it. Rspack considers a cycle as a unit. A helper used by separate groups in the same runtime keeps its own module factory.
-
 ```js filename="rspack.config.mjs"
 export default {
   optimization: {
