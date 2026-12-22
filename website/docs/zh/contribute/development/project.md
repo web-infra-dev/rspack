@@ -187,7 +187,7 @@ Rspack 核心功能的主要测试套件，包含各种模拟构建过程的测�
 - **`statsAPICases/`** (`StatsAPI.test.js`): 用于测试构建完成后生成的 Stats 对象的测试用例，使用 `tests/rspack-test/fixtures` 作为源代码
 - **`diagnosticsCases/`** (`Diagnostics.test.js`): 用于测试构建过程中格式化的警告/错误输出的测试用例，快照存储在 `stats.err` 文件中
 - **`hashCases/`** (`Hash.test.js`): 用于测试哈希生成功能的测试用例，验证 Stats 对象中的哈希信息
-- **`compilerCases/`** (`Compiler.test.js`): 用于测试 Compiler/Compilation 对象 API 的测试用例，使用 `tests/rspack-test/fixtures` 作为源代码
+- **`compilerCases/`** (`Compiler.part1.test.js`, `Compiler.part2.test.js`, `Compiler.part3.test.js`): 用于测试 Compiler/Compilation 对象 API 的测试用例，使用 `tests/rspack-test/fixtures` 作为源代码
 - **`defaultsCases/`** (`Defaults.test.js`): 用于测试配置选项交互的测试用例，生成构建配置并观察与默认配置的差异
 - **`errorCases/`** (`Error.test.js`): 用于测试 `compilation.errors` 和 `compilation.warnings` 交互的测试用例
 - **`hookCases/`** (`Hook.test.js`): 用于测试各种 hook 功能的测试用例，在快照中记录 hook 的输入/输出
