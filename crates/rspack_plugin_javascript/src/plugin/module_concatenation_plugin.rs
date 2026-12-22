@@ -215,7 +215,7 @@ enum ConcatenationProblem {
   ReferencedFromDifferentChunks {
     module: ModuleIdentifier,
     root_chunks: Arc<SsoHashSet<ChunkUkey>>,
-    incoming_modules: SharedSlice<CachedIncomingModule>,
+    incoming_modules: CachedIncomingModules,
   },
   UnsupportedSyntax {
     module: ModuleIdentifier,
@@ -278,7 +278,7 @@ impl ConcatenationProblem {
         format!(
           "Module {} is runtime-dependent referenced by these modules: {}",
           module_readable_identifier,
-          modules
+          as_slice(modules)
             .iter()
             .map(|(origin_module, runtime_condition)| {
               let readable_identifier = get_cached_readable_identifier(
@@ -303,7 +303,7 @@ impl ConcatenationProblem {
         incoming_modules,
         ..
       } => {
-        let mut names: Vec<_> = incoming_modules
+        let mut names: Vec<_> = as_slice(incoming_modules)
           .iter()
           .filter(|origin| origin.misses_root_chunks(root_chunks))
           .map(|origin| {
@@ -418,27 +418,14 @@ pub struct ModuleConcatenationPlugin {
 
 // Keep each cached list one pointer wide. A cached empty list needs no allocation
 // and remains distinct from a cache miss.
-#[derive(Debug)]
-struct SharedSlice<T>(Option<ThinArc<(), T>>);
+type SharedSlice<T> = Option<ThinArc<(), T>>;
 
-impl<T> From<Vec<T>> for SharedSlice<T> {
-  fn from(items: Vec<T>) -> Self {
-    Self((!items.is_empty()).then(|| ThinArc::from_header_and_iter((), items.into_iter())))
-  }
+fn shared_slice<T>(items: Vec<T>) -> SharedSlice<T> {
+  (!items.is_empty()).then(|| ThinArc::from_header_and_iter((), items.into_iter()))
 }
 
-impl<T> Clone for SharedSlice<T> {
-  fn clone(&self) -> Self {
-    Self(self.0.clone())
-  }
-}
-
-impl<T> std::ops::Deref for SharedSlice<T> {
-  type Target = [T];
-
-  fn deref(&self) -> &Self::Target {
-    self.0.as_ref().map_or(&[], |items| &items.slice)
-  }
+fn as_slice<T>(items: &SharedSlice<T>) -> &[T] {
+  items.as_ref().map_or(&[], |arc| &arc.slice)
 }
 
 #[derive(Default)]
@@ -667,7 +654,7 @@ impl ModuleConcatenationPlugin {
       imports.push(target);
     }
 
-    let imports = SharedSlice::from(imports);
+    let imports = shared_slice(imports);
     imports_cache.insert(mi, runtime, imports.clone());
     imports
   }
@@ -863,16 +850,14 @@ impl ModuleConcatenationPlugin {
       if !runtime_dependent_modules.is_empty() {
         return Err(RuntimeDependentBailout {
           expected_runtime: Arc::new(runtime.clone()),
-          modules: runtime_dependent_modules.into(),
+          modules: shared_slice(runtime_dependent_modules),
         });
       }
     }
 
     // try_to_add reports the first importer that fails, so traversal order is observable.
     modules.sort_unstable_by_key(|module| module.module_identifier);
-    Ok(CachedIncomingModules {
-      modules: modules.into(),
-    })
+    Ok(shared_slice(modules))
   }
 
   fn try_to_add(
@@ -958,24 +943,22 @@ impl ModuleConcatenationPlugin {
       }
     };
 
-    let has_other_chunk_module = incoming_modules
-      .modules
+    let origins = as_slice(&incoming_modules);
+    if origins
       .iter()
-      .any(|origin| origin.misses_root_chunks(root_chunks));
-
-    if has_other_chunk_module {
+      .any(|origin| origin.misses_root_chunks(root_chunks))
+    {
       state.statistics.incorrect_chunks_of_importer += 1;
       let problem = Warning::problem(ConcatenationProblem::ReferencedFromDifferentChunks {
         module: *module_id,
         root_chunks: Arc::clone(root_chunks),
-        incoming_modules: incoming_modules.modules.clone(),
+        incoming_modules,
       });
       state.failure_cache.insert(*module_id, problem.clone());
       return Some(problem);
     }
 
-    let non_esm_modules = incoming_modules
-      .modules
+    let non_esm_modules = origins
       .iter()
       .filter_map(|incoming_module| {
         incoming_module
@@ -1026,8 +1009,7 @@ impl ModuleConcatenationPlugin {
 
     config.add(*module_id);
 
-    for origin_module in incoming_modules
-      .modules
+    for origin_module in origins
       .iter()
       .map(|incoming_module| &incoming_module.module_identifier)
     {
@@ -1041,17 +1023,16 @@ impl ModuleConcatenationPlugin {
       }
     }
 
-    for imp in Self::get_imports(
+    let imports = Self::get_imports(
       module_graph,
       &module_graph_artifacts,
       *module_id,
       Some(runtime),
       state.imports_cache,
       module_cache,
-    )
-    .iter()
-    {
-      state.candidates.insert(*imp);
+    );
+    for &imp in as_slice(&imports) {
+      state.candidates.insert(imp);
     }
     state.statistics.added += 1;
     None
@@ -1478,8 +1459,8 @@ impl ModuleConcatenationPlugin {
           &modules_without_runtime_cache,
         )
       };
-      for import in imports.iter() {
-        candidates.push_back(*import);
+      for &import in as_slice(&imports) {
+        candidates.push_back(import);
       }
 
       let search_context = ConcatenationSearchContext {
@@ -1820,10 +1801,7 @@ impl RuntimeDependentBailout {
   }
 }
 
-#[derive(Debug, Clone)]
-struct CachedIncomingModules {
-  modules: SharedSlice<CachedIncomingModule>,
-}
+type CachedIncomingModules = SharedSlice<CachedIncomingModule>;
 
 #[derive(Debug)]
 struct CachedIncomingModule {
