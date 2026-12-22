@@ -36,10 +36,17 @@ use crate::{
 static RSTEST_MOCK_FIRST_ARG_TAG: &str = "strip the import call from the first arg of mock series";
 const RSTEST_API_TAG: &str = "rstest test api";
 
+#[derive(Debug)]
+pub(super) struct HoistedRange {
+  range: Span,
+  call_span: Span,
+  method: &'static str,
+}
+
 struct MockCallSpec {
   method: MockMethod,
   category: DependencyCategory,
-  hoist: bool,
+  hoisted_method: Option<&'static str>,
   has_manual_mock_target: bool,
 }
 
@@ -48,8 +55,10 @@ enum HoistTarget {
   Call,
   /// Hoist the enclosing variable declaration statement.
   Statement(Span),
-  /// Do not emit hoist markers (secondary `rs.hoisted` in an already-hoisted multi-declarator statement).
-  None,
+  /// Secondary `rs.hoisted` in an already-hoisted multi-declarator statement
+  /// (do not emit hoist markers; carries the enclosing statement span to
+  /// distinguish sibling declarators from nested hoisted calls).
+  SecondaryInStatement(Span),
 }
 
 #[derive(Clone, Copy)]
@@ -141,6 +150,29 @@ fn compose_rstest_import_call_key(span: Span) -> String {
     span.real_lo(),
     span.real_hi(),
   )
+}
+
+fn spans_overlap(a: Span, b: Span) -> bool {
+  a.start < b.end && b.start < a.end
+}
+
+fn span_contains(outer: Span, inner: Span) -> bool {
+  outer.start <= inner.start && inner.end <= outer.end
+}
+
+fn add_nested_hoist_error(
+  parser: &mut JavascriptParser,
+  inner_method: &str,
+  outer_method: &str,
+  span: Span,
+) {
+  add_invalid_call_error(
+    parser,
+    format!(
+      "Cannot call `rs.{inner_method}` inside `rs.{outer_method}`: both are hoisted to the top of the module and cannot be nested"
+    ),
+    span,
+  );
 }
 
 impl RstestParserPlugin {
@@ -271,6 +303,66 @@ impl RstestParserPlugin {
     }
   }
 
+  fn check_and_record_hoist(
+    &self,
+    parser: &mut JavascriptParser,
+    range: Span,
+    call_span: Span,
+    method: &'static str,
+  ) -> bool {
+    let mut hoisted_ranges = self
+      .hoisted_ranges
+      .lock()
+      .expect("hoisted_ranges lock poisoned");
+    let conflicts: Vec<_> = hoisted_ranges
+      .iter()
+      .filter(|existing| spans_overlap(range, existing.range))
+      .map(|existing| {
+        if span_contains(existing.range, range) {
+          (method, existing.method, call_span)
+        } else {
+          (existing.method, method, existing.call_span)
+        }
+      })
+      .collect();
+    if conflicts.is_empty() {
+      hoisted_ranges.push(HoistedRange {
+        range,
+        call_span,
+        method,
+      });
+    }
+    drop(hoisted_ranges);
+
+    for (inner_method, outer_method, error_span) in &conflicts {
+      add_nested_hoist_error(parser, inner_method, outer_method, *error_span);
+    }
+
+    conflicts.is_empty()
+  }
+
+  fn check_secondary_hoisted_call(
+    &self,
+    parser: &mut JavascriptParser,
+    stmt_span: Span,
+    call_span: Span,
+  ) -> bool {
+    let enclosing_method = self
+      .hoisted_ranges
+      .lock()
+      .expect("hoisted_ranges lock poisoned")
+      .iter()
+      .find(|existing| existing.range != stmt_span && spans_overlap(call_span, existing.range))
+      .map(|existing| existing.method);
+
+    if let Some(outer_method) = enclosing_method {
+      add_nested_hoist_error(parser, "hoisted", outer_method, call_span);
+      return false;
+    }
+
+    true
+  }
+
   fn process_mock(
     &self,
     parser: &mut JavascriptParser,
@@ -287,6 +379,13 @@ impl RstestParserPlugin {
           return;
         };
 
+        let call_span = call_expr.span(ast);
+        if let Some(method) = spec.hoisted_method
+          && !self.check_and_record_hoist(parser, call_span, call_span, method)
+        {
+          return;
+        }
+
         let dep = MockModuleIdDependency::new(
           lit_str.clone(),
           first_arg.span(ast).into(),
@@ -300,7 +399,7 @@ impl RstestParserPlugin {
             call_expr.span(ast).into(),
             call_expr.callee(ast).span(ast).into(),
             lit_str.clone(),
-            spec.hoist,
+            spec.hoisted_method.is_some(),
             spec.method,
           )
           // For 1-arg `rs.unmock('X')` (no manual mock target): append request after the id.
@@ -350,6 +449,13 @@ impl RstestParserPlugin {
           return;
         };
 
+        let call_span = call_expr.span(ast);
+        if let Some(method) = spec.hoisted_method
+          && !self.check_and_record_hoist(parser, call_span, call_span, method)
+        {
+          return;
+        }
+
         let module_dep = MockModuleIdDependency::new(
           lit_str.clone(),
           first_arg.span(ast).into(),
@@ -362,7 +468,7 @@ impl RstestParserPlugin {
             call_expr.span(ast).into(),
             call_expr.callee(ast).span(ast).into(),
             lit_str,
-            spec.hoist,
+            spec.hoisted_method.is_some(),
             spec.method,
           )
           // 2-arg `rs.mock('X', factory)`: append request after the factory.
@@ -399,6 +505,19 @@ impl RstestParserPlugin {
     }
 
     let call_span = call_expr.span(ast);
+    let can_emit = match hoist_target {
+      HoistTarget::Statement(stmt_span) => {
+        self.check_and_record_hoist(parser, stmt_span, call_span, "hoisted")
+      }
+      HoistTarget::Call => self.check_and_record_hoist(parser, call_span, call_span, "hoisted"),
+      HoistTarget::SecondaryInStatement(stmt_span) => {
+        self.check_secondary_hoisted_call(parser, stmt_span, call_span)
+      }
+    };
+    if !can_emit {
+      return Some(false);
+    }
+
     let callee_span = call_expr.callee(ast).span(ast);
     let request = call_span.real_lo().to_string();
     let dep = match hoist_target {
@@ -410,7 +529,7 @@ impl RstestParserPlugin {
         true,
         MockMethod::Hoisted,
       ),
-      HoistTarget::Call | HoistTarget::None => MockMethodDependency::new(
+      HoistTarget::Call | HoistTarget::SecondaryInStatement(_) => MockMethodDependency::new(
         call_span.into(),
         callee_span.into(),
         request,
@@ -587,7 +706,7 @@ impl RstestParserPlugin {
         MockCallSpec {
           method: MockMethod::Mock,
           category: DependencyCategory::Esm,
-          hoist: true,
+          hoisted_method: Some("mock"),
           has_manual_mock_target: true,
         },
         false,
@@ -596,7 +715,7 @@ impl RstestParserPlugin {
         MockCallSpec {
           method: MockMethod::MockRequire,
           category: DependencyCategory::CommonJS,
-          hoist: true,
+          hoisted_method: Some("mockRequire"),
           has_manual_mock_target: true,
         },
         false,
@@ -605,7 +724,7 @@ impl RstestParserPlugin {
         MockCallSpec {
           method: MockMethod::DoMock,
           category: DependencyCategory::Esm,
-          hoist: false,
+          hoisted_method: None,
           has_manual_mock_target: true,
         },
         false,
@@ -614,7 +733,7 @@ impl RstestParserPlugin {
         MockCallSpec {
           method: MockMethod::DoMockRequire,
           category: DependencyCategory::CommonJS,
-          hoist: false,
+          hoisted_method: None,
           has_manual_mock_target: true,
         },
         false,
@@ -623,7 +742,7 @@ impl RstestParserPlugin {
         MockCallSpec {
           method: MockMethod::Unmock,
           category: DependencyCategory::Esm,
-          hoist: true,
+          hoisted_method: Some("unmock"),
           has_manual_mock_target: false,
         },
         true,
@@ -632,7 +751,7 @@ impl RstestParserPlugin {
         MockCallSpec {
           method: MockMethod::Unmock,
           category: DependencyCategory::Esm,
-          hoist: false,
+          hoisted_method: None,
           has_manual_mock_target: false,
         },
         true,
@@ -641,7 +760,7 @@ impl RstestParserPlugin {
         MockCallSpec {
           method: MockMethod::Unmock,
           category: DependencyCategory::CommonJS,
-          hoist: true,
+          hoisted_method: Some("unmockRequire"),
           has_manual_mock_target: false,
         },
         true,
@@ -650,7 +769,7 @@ impl RstestParserPlugin {
         MockCallSpec {
           method: MockMethod::Unmock,
           category: DependencyCategory::CommonJS,
-          hoist: false,
+          hoisted_method: None,
           has_manual_mock_target: false,
         },
         true,
@@ -801,10 +920,11 @@ impl RstestParserPlugin {
             .declarator_hoisted_call(parser, decl)
             .is_some_and(|(call, _)| is_valid_hoisted_call(ast, call))
         });
+    let stmt_span = stmt.span(ast);
     let hoist_target = if has_prior_hoisted {
-      HoistTarget::None
+      HoistTarget::SecondaryInStatement(stmt_span)
     } else {
-      HoistTarget::Statement(stmt.span(ast))
+      HoistTarget::Statement(stmt_span)
     };
 
     self.hoisted(
