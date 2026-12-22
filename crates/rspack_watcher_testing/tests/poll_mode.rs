@@ -652,3 +652,67 @@ async fn poll_recovers_after_directory_loses_and_regains_read_permission() {
   watcher.close().await.expect("close poll watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
+
+#[tokio::test]
+async fn poll_unwatching_file_while_retaining_missing_does_not_emit_spurious_change() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let file = root.join("shared.js");
+  write_with_past_mtime(&file, "v0", 5);
+
+  let (watcher, events, mut rx) = new_poll_watcher(false);
+  let file_interned = InternedPath::from(&file);
+  watcher
+    .watch(
+      (vec![file_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (vec![file_interned.clone()].into_iter(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(80)).await;
+  events.clear();
+
+  watcher
+    .watch(
+      (empty_paths(), vec![file_interned.clone()].into_iter()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(250)).await;
+  assert!(
+    !events.has_changed(&file) && !events.has_raw_changed(&file),
+    "unwatching files while retaining missing must not trigger spurious poll changes"
+  );
+
+  fs::write(&file, "v1").expect("modify shared.js");
+  wait_until(&mut rx, || {
+    events.has_changed(&file) && events.has_raw_changed(&file)
+  })
+  .await;
+
+  watcher
+    .watch(
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), vec![file_interned].into_iter()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
