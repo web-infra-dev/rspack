@@ -176,9 +176,30 @@ pub(crate) async fn spawn_resolve_link(
   .unwrap_or_else(|| (Arc::from([fallback]), false))
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct CachedHopState {
+  resolved: ResolvedLink,
+  reachable: bool,
+}
+
+impl CachedHopState {
+  pub(crate) fn probe(hop: &InternedPath, resolver: &mut LinkResolver) -> Self {
+    let resolved = resolver.resolve_detailed(hop);
+    let reachable = if resolved.requires_dir || resolved.broken_parent_dir {
+      std::fs::metadata(os_dir_path(hop).as_ref()).is_ok()
+    } else {
+      true
+    };
+    Self {
+      resolved,
+      reachable,
+    }
+  }
+}
+
 pub(crate) type BatchLinkResolution = (
   Vec<(LogicalKind, LogicalPath, Arc<[InternedPath]>, bool)>,
-  Vec<(InternedPath, Arc<[InternedPath]>)>,
+  Vec<(InternedPath, CachedHopState)>,
 );
 
 #[inline(never)]
@@ -196,8 +217,8 @@ pub(crate) async fn resolve_links_batch(
       let unreachable = is_link_target_unreachable(&logical, &resolved, is_dir);
       for hop in resolved.paths.iter().skip(1) {
         if seen_hops.insert(hop.clone()) {
-          let hop_paths = resolver.resolve_detailed(hop).paths;
-          hop_updates.push((hop.clone(), hop_paths));
+          let hop_state = CachedHopState::probe(hop, &mut resolver);
+          hop_updates.push((hop.clone(), hop_state));
         }
       }
       results.push((kind, logical, resolved.paths, unreachable));
@@ -244,16 +265,16 @@ impl WatcherEngine {
     resolver: &mut LinkResolver,
   ) {
     for hop in hops {
-      if !self.hop_resolved_paths.contains_key(hop) {
-        let paths = resolver.resolve_detailed(hop).paths;
-        self.hop_resolved_paths.insert(hop.clone(), paths);
+      if !self.hop_resolved.contains_key(hop) {
+        let state = CachedHopState::probe(hop, resolver);
+        self.hop_resolved.insert(hop.clone(), state);
       }
     }
   }
 
-  pub(crate) fn apply_hop_updates(&mut self, updates: Vec<(InternedPath, Arc<[InternedPath]>)>) {
-    for (hop, paths) in updates {
-      self.hop_resolved_paths.insert(hop, paths);
+  pub(crate) fn apply_hop_updates(&mut self, updates: Vec<(InternedPath, CachedHopState)>) {
+    for (hop, state) in updates {
+      self.hop_resolved.insert(hop, state);
     }
   }
 
@@ -327,20 +348,18 @@ impl WatcherEngine {
     let mut changed_hops = InternedPathSet::default();
     if let Some(resolver) = resolver {
       for hop in &unique_hops {
-        let current = resolver.resolve_detailed(hop).paths;
+        let current = CachedHopState::probe(hop, resolver);
         let unchanged = self
-          .hop_resolved_paths
+          .hop_resolved
           .get(hop)
           .is_some_and(|prev| *prev == current);
         if !unchanged {
           changed_hops.insert(hop.clone());
-          self.hop_resolved_paths.insert(hop.clone(), current);
+          self.hop_resolved.insert(hop.clone(), current);
         }
       }
     }
-    self
-      .hop_resolved_paths
-      .retain(|hop, _| unique_hops.contains(hop));
+    self.hop_resolved.retain(|hop, _| unique_hops.contains(hop));
 
     let mut recoverable_absent_dirs: FxHashSet<DirId> = FxHashSet::default();
     for (dir_id, dw) in &self.dirs {

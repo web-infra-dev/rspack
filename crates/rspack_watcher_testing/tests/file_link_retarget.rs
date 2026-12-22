@@ -329,3 +329,125 @@ async fn empty_watch_delta_skips_re_resolving_unchanged_symlink_descendants() {
   assert_eq!(watcher.index_sizes(), (0, 0));
   watcher.close().await.expect("close");
 }
+
+#[tokio::test]
+async fn retained_file_link_reachability_change_rebinds_on_next_watch() {
+  use std::sync::Arc;
+
+  use rspack_watcher::{FsWatcherIgnored, IgnoredFn};
+
+  let set_old_symlink_mtime = |path: &Path| {
+    let status = std::process::Command::new("touch")
+      .args(["-h", "-t", "202001010000", path.as_str()])
+      .status()
+      .expect("run touch -h");
+    assert!(status.success(), "touch -h failed for {path}");
+  };
+
+  for use_async_ignored in [false, true] {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("root").assert_utf8();
+    let src = root.join("src");
+    let pkg = root.join("pkg");
+    let slot = pkg.join("slot");
+    fs::create_dir(&src).expect("mkdir src");
+    fs::create_dir(&pkg).expect("mkdir pkg");
+    fs::create_dir(&slot).expect("mkdir pkg/slot");
+
+    let target_a = pkg.join("a.js");
+    let marker = src.join("marker.js");
+    let link = src.join("link.js");
+    let dir_link = src.join("dir_link.js");
+    let staged = src.join(".next");
+    let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    for p in [&target_a, &marker] {
+      fs::write(p, "init").expect("write file");
+      fs::File::options()
+        .write(true)
+        .open(p)
+        .expect("open aged file")
+        .set_modified(old)
+        .expect("age file");
+    }
+    symlink(&target_a, &link).expect("link -> pkg/a.js");
+    set_old_symlink_mtime(&link);
+    symlink(format!("{slot}/"), &dir_link).expect("dir_link -> pkg/slot/");
+    set_old_symlink_mtime(&dir_link);
+    #[cfg(target_os = "macos")]
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let ignored = if use_async_ignored {
+      let cb: IgnoredFn = Arc::new(|_| Box::pin(async { false }));
+      FsWatcherIgnored::Function(cb)
+    } else {
+      FsWatcherIgnored::None
+    };
+
+    let watcher = FsWatcher::new(
+      FsWatcherOptions {
+        follow_symlinks: true,
+        aggregate_timeout: Some(50),
+        ..Default::default()
+      },
+      ignored,
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let watch_at = |added: &[&Path], removed: &[&Path]| {
+      watcher.watch(
+        (
+          added.iter().copied().map(InternedPath::from),
+          removed.iter().copied().map(InternedPath::from),
+        ),
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        std::time::SystemTime::now(),
+        Box::new(Recorder(tx.clone())),
+        Box::new(Recorder(tx.clone())),
+      )
+    };
+
+    watch_at(&[&link, &dir_link, &marker], &[]).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while rx.try_recv().is_ok() {}
+
+    // 1. Replace `link -> pkg/a.js` with `link -> pkg/a.js/` keeping identical mtime and
+    //    normalized paths: `requires_dir` flips false -> true and makes it ENOTDIR.
+    symlink(format!("{target_a}/"), &staged).expect("stage link -> pkg/a.js/");
+    set_old_symlink_mtime(&staged);
+    fs::rename(&staged, &link).expect("replace link with trailing slash");
+
+    // 2. Replace `pkg/slot` directory with a regular file without touching `dir_link -> pkg/slot/`:
+    //    `ResolvedLink` is unchanged, only `reachable` flips true -> false.
+    fs::remove_dir(&slot).expect("remove pkg/slot dir");
+    fs::write(&slot, "now-a-file").expect("write pkg/slot file");
+    fs::File::options()
+      .write(true)
+      .open(&slot)
+      .expect("open pkg/slot")
+      .set_modified(old)
+      .expect("age pkg/slot");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while rx.try_recv().is_ok() {}
+
+    // Empty delta retains both links and must rebind them based on cached hop reachability.
+    watch_at(&[], &[]).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    while rx.try_recv().is_ok() {}
+
+    fs::write(&target_a, "a-edited").expect("edit pkg/a.js");
+    fs::write(&slot, "slot-edited").expect("edit pkg/slot");
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    fs::write(&marker, "marker-edited").expect("edit marker");
+
+    expect_batch(
+      &mut rx,
+      &[&marker],
+      "unreachable trailing-slash links must stay silent after retained watch()",
+    )
+    .await;
+
+    watch_at(&[], &[&link, &dir_link, &marker]).await;
+    assert_eq!(watcher.index_sizes(), (0, 0));
+    watcher.close().await.expect("close");
+  }
+}

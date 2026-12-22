@@ -7,7 +7,7 @@ use rspack_paths::{
 
 use crate::paths::{normalize_dir_path, os_dir_path};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedLink {
   pub(crate) paths: Arc<[InternedPath]>,
   pub(crate) requires_dir: bool,
