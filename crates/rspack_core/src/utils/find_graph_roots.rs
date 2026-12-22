@@ -68,17 +68,15 @@ pub fn find_graph_roots<
     return items;
   }
 
-  let mut nodes = items
-    .into_iter()
-    .map(|item| Node::new(item))
-    .collect::<Vec<_>>();
+  let mut items = items;
+  items.sort_unstable();
+  let mut nodes = items.into_iter().map(Node::new).collect::<Vec<_>>();
 
   let mut cycle_db = Vec::<Cycle>::new();
   let mut item_to_node_id = FxHashMap::with_capacity_and_hasher(nodes.len(), Default::default());
   for (node_id, node) in nodes.iter().enumerate() {
     item_to_node_id.insert(node.item, node_id);
   }
-  let items_by_node = nodes.iter().map(|node| node.item).collect::<Vec<_>>();
 
   // grab all the dependencies
   nodes.par_iter_mut().for_each(|node| {
@@ -87,9 +85,7 @@ pub fn find_graph_roots<
         node.dependencies.push(*node_id);
       }
     });
-    node
-      .dependencies
-      .sort_unstable_by_key(|node_id| items_by_node[*node_id]);
+    node.dependencies.sort_unstable();
     node.dependencies.dedup();
   });
 
@@ -97,12 +93,17 @@ pub fn find_graph_roots<
   // items will be removed if a new reference to it has been found
   let mut roots = FxHashSet::with_capacity_and_hasher(nodes.len(), Default::default());
 
-  let mut keys = (0..nodes.len()).collect::<Vec<_>>();
-  keys.sort_unstable_by_key(|node_id| nodes[*node_id].item);
+  let mut stack = Vec::new();
 
   // For all non-marked nodes
-  for select_node in keys {
+  for select_node in 0..nodes.len() {
     if matches!(nodes[select_node].marker, Marker::NoMarker) {
+      if nodes[select_node].dependencies.is_empty() {
+        nodes[select_node].marker = Marker::DoneAndRootMarker;
+        roots.insert(select_node);
+        continue;
+      }
+
       // deep-walk all referenced modules
       // in a non-recursive way
 
@@ -110,10 +111,10 @@ pub fn find_graph_roots<
       nodes[select_node].marker = Marker::InProgressMarker;
 
       // keep a stack to avoid recursive walk
-      let mut stack = vec![StackEntry {
+      stack.push(StackEntry {
         node: select_node,
         next_edge: nodes[select_node].dependencies.len(),
-      }];
+      });
 
       // process the top item until stack is empty
       while !stack.is_empty() {

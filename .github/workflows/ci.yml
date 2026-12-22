@@ -36,6 +36,7 @@ jobs:
       document_changed: ${{ steps.filter.outputs.document_changed == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name != 'pull_request'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
@@ -87,6 +88,7 @@ jobs:
     with:
       target: x86_64-unknown-linux-gnu
       runner: '"ubuntu-22.04"'
+      use-system-chrome: true
 
   bench-rust:
     name: Rust Bench
@@ -129,7 +131,7 @@ jobs:
       target: aarch64-apple-darwin
       profile: 'ci'
       runner: ${{ vars.MAC_SELF_HOSTED_RUNNER_LABELS || '"macos-latest"' }}
-      test-runner: ${{ vars.MAC_SELF_HOSTED_RUNNER_LABELS || '"macos-latest"' }}
+      test-runner: ${{ '"macos-latest"' }}
       test: true
 
   build-wasm:
@@ -269,6 +271,10 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: |
+            .github/actions/artifact/download
+            .github/actions/binary-limit
 
       - name: Download binding artifact
         uses: ./.github/actions/artifact/download

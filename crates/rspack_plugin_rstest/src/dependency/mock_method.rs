@@ -126,7 +126,6 @@ impl DependencyCodeGeneration for MockMethodDependency {
 impl AsModuleDependency for MockMethodDependency {}
 impl AsContextDependency for MockMethodDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct MockMethodDependencyTemplate;
 

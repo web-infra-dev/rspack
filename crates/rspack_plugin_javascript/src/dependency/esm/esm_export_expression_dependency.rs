@@ -1,13 +1,15 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, DEFAULT_EXPORT, Dependency, DependencyCodeGeneration,
   DependencyId, DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType,
   DependencyType, ESMExportBinding, ESMExportInitFragment, EvaluatedInlinableValue,
   ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId,
-  LazyRole, ModuleGraph, ModuleGraphCacheArtifact, SideEffectsStateArtifact, TemplateContext,
-  TemplateReplaceSource, UsedName, property_access, rspack_sources::ReplacementEnforce,
+  LazyRole, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, SideEffectsStateArtifact,
+  TemplateContext, TemplateReplaceSource, UsedName, property_access,
+  rspack_sources::ReplacementEnforce,
 };
+use rspack_util::concat_string;
 
 use crate::{Atom, parser_plugin::JS_DEFAULT_KEYWORD};
 
@@ -118,7 +120,7 @@ impl Dependency for ESMExportExpressionDependency {
     _module_graph: &rspack_core::ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<rspack_core::ConnectionState>,
   ) -> rspack_core::ConnectionState {
     rspack_core::ConnectionState::Active(false)
@@ -147,7 +149,6 @@ impl DependencyCodeGeneration for ESMExportExpressionDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMExportExpressionDependencyTemplate;
 
@@ -200,7 +201,10 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
       };
 
       if let Some(scope) = concatenation_scope {
-        scope.register_export(JS_DEFAULT_KEYWORD.clone(), name.to_string());
+        scope.register_export(
+          JS_DEFAULT_KEYWORD.clone(),
+          rspack_core::ConcatenatedExport::Binding(name.into()),
+        );
       } else if let Some(used) = compilation
         .exports_info_artifact
         .get_exports_info_data(&module_identifier)
@@ -245,12 +249,17 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
     } else {
       // 'var' is a little bit incorrect as TDZ is not correct, but we can't use 'const'
       let supports_const = compilation.options.output.environment.supports_const();
-      let mut content = if let Some(scope) = concatenation_scope {
-        scope.register_export(JS_DEFAULT_KEYWORD.clone(), DEFAULT_EXPORT.to_string());
-        format!(
-          "/* export default */ {} {DEFAULT_EXPORT} = ",
-          if supports_const { "const" } else { "var" }
-        )
+      let declaration = |prefix: &str| concat_string!(prefix, DEFAULT_EXPORT, " = (", dep.prefix);
+      let content = if let Some(scope) = concatenation_scope {
+        scope.register_export(
+          JS_DEFAULT_KEYWORD.clone(),
+          rspack_core::ConcatenatedExport::Value(DEFAULT_EXPORT.into()),
+        );
+        declaration(if supports_const {
+          "/* export default */ const "
+        } else {
+          "/* export default */ var "
+        })
       } else if let Some(used) = compilation
         .exports_info_artifact
         .get_exports_info_data(&module_identifier)
@@ -278,24 +287,23 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
               vec![(used[0].clone(), binding)],
               is_circular_module,
             )));
-            format!("/* export default */ const {DEFAULT_EXPORT} = ")
+            declaration("/* export default */ const ")
           } else {
-            format!(
-              r#"/* export default */ {}{} = "#,
+            concat_string!(
+              "/* export default */ ",
               runtime_template.render_exports_argument(module.get_exports_argument()),
-              property_access(used, 0)
+              property_access(used, 0),
+              " = (",
+              dep.prefix
             )
           }
         } else {
-          format!("/* inlined export default */ var {DEFAULT_EXPORT} = ")
+          declaration("/* inlined export default */ var ")
         }
       } else {
-        format!("/* unused export default */ var {DEFAULT_EXPORT} = ")
+        declaration("/* unused export default */ var ")
       };
 
-      content.reserve_exact(1 + dep.prefix.len());
-      content.push('(');
-      content.push_str(&dep.prefix);
       source.replace(dep.range_stmt.start, dep.range.start, content, None);
       source.replace_static_with_enforce(
         dep.range.end,

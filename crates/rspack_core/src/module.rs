@@ -8,17 +8,20 @@ use std::{
 use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
-  cacheable, cacheable_dyn,
-  with::{AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Skip, Unsupported},
+  cacheable,
+  with::{AsInner, AsMap, AsOption, AsPreset, AsVec, Skip},
 };
-use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
+use rspack_collections::{Identifier, IdentifierMap, SsoHashSet};
 use rspack_error::{Diagnosable, Diagnostic, Result};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher, write_u64_hex};
 use rspack_intern::{Atom, AtomSet, IndexAtomMap};
 use rspack_sources::BoxSource;
 use rspack_util::{
-  ext::AsAny, fx_hash::FxIndexMap, identifier::make_paths_relative, source_map::SourceMapKind,
+  ext::AsAny,
+  fx_hash::FxIndexMap,
+  identifier::{make_paths_relative, push_make_paths_relative},
+  source_map::SourceMapKind,
 };
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::Serialize;
@@ -153,15 +156,13 @@ impl ModuleBuildResult {
   }
 }
 
-#[cacheable]
 #[derive(Debug)]
 enum ModuleBuildResultInner {
-  Unbuilt(#[cacheable(with=Unsupported)] UniqueArc<ModuleBuildResult>),
+  Unbuilt(UniqueArc<ModuleBuildResult>),
   Built(Arc<ModuleBuildResult>),
 }
 
 /// Lifecycle state of a module's build result across factory setup, build, and cache sharing.
-#[cacheable]
 #[derive(Debug)]
 pub struct ModuleBuildResultState(ModuleBuildResultInner);
 
@@ -415,7 +416,7 @@ pub fn css_module_render_conditions_identifier<'a>(
 
 pub fn push_css_module_identifier_part(identifier: &mut String, value: &str) {
   identifier.push('|');
-  identifier.push_str(&value.len().to_string());
+  identifier.push_str(rspack_util::itoa::Buffer::new().format(value.len()));
   identifier.push(':');
   identifier.push_str(value);
 }
@@ -485,7 +486,7 @@ pub struct BuildInfo {
   /// Snapshot used by `need_build` when validating a cached module.
   #[cacheable(with=AsInner)]
   pub snapshot: once_cell::sync::OnceCell<Snapshot>,
-  pub value_dependencies: HashMap<String, String>,
+  pub value_dependencies: HashMap<Box<str>, Box<str>>,
   #[cacheable(with=AsVec<AsPreset>)]
   pub esm_named_exports: HashSet<Atom>,
   #[cacheable(with=AsVec<AsPreset>)]
@@ -868,7 +869,6 @@ impl RspackHash for ExportsArgument {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FactoryMeta {
   pub side_effect_free: Option<bool>,
@@ -881,7 +881,6 @@ pub struct FactoryMeta {
 /// - `1`: `Some(FactoryMeta { side_effect_free: None })`
 /// - `2`: `Some(FactoryMeta { side_effect_free: Some(false) })`
 /// - `3`: `Some(FactoryMeta { side_effect_free: Some(true) })`
-#[cacheable(with=rspack_cacheable::with::Custom)]
 #[derive(Debug, Default)]
 pub struct FactoryMetaStore(std::sync::atomic::AtomicU8);
 
@@ -938,24 +937,6 @@ impl From<Option<FactoryMeta>> for FactoryMetaStore {
   }
 }
 
-impl rspack_cacheable::with::CustomConverter for FactoryMetaStore {
-  type Target = Option<FactoryMeta>;
-
-  fn serialize(
-    &self,
-    _guard: &rspack_cacheable::ContextGuard,
-  ) -> rspack_cacheable::Result<Self::Target> {
-    Ok(self.get())
-  }
-
-  fn deserialize(
-    data: Self::Target,
-    _guard: &rspack_cacheable::ContextGuard,
-  ) -> rspack_cacheable::Result<Self> {
-    Ok(Self::from(data))
-  }
-}
-
 pub type ModuleIdentifier = Identifier;
 pub type ResourceIdentifier = Identifier;
 
@@ -967,7 +948,6 @@ pub struct ModuleCodeGenerationContext<'a> {
   pub runtime_template: &'a mut ModuleCodeTemplate,
 }
 
-#[cacheable_dyn]
 #[async_trait]
 pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
   /// Modules with the same identifier are considered the same module.
@@ -987,13 +967,25 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
   ///
   /// The default implementation applies [`make_paths_relative`] to `self.identifier()`,
   /// which relativizes `|`- and `!`-delimited path segments. Modules whose `identifier()`
-  /// embeds absolute paths outside those delimiters should override this method.
+  /// embeds absolute paths outside those delimiters should override this method
+  /// together with [`Module::push_relative_identifier`].
   fn relative_identifier(&self, context: &str) -> Cow<'_, str> {
     let identifier = self.identifier();
     if context.is_empty() {
       Cow::Borrowed(identifier.as_str())
     } else {
       Cow::Owned(make_paths_relative(context, identifier.as_str()))
+    }
+  }
+
+  /// Appends [`Module::relative_identifier`] to `out`, so callers that visit many
+  /// modules can reuse one buffer. Both methods must produce the same text.
+  fn push_relative_identifier(&self, context: &str, out: &mut String) {
+    let identifier = self.identifier();
+    if context.is_empty() {
+      out.push_str(identifier.as_str());
+    } else {
+      push_make_paths_relative(context, identifier.as_str(), out);
     }
   }
 
@@ -1128,7 +1120,7 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     ConnectionState::Active(true)
@@ -1223,13 +1215,9 @@ fn get_exports_type_impl(
           if matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
             handle_default(default_object)
           } else {
-            let Some(GetTargetResult::Target(target)) = get_target(
-              export_info,
-              mg,
-              exports_info_artifact,
-              &|_| true,
-              &mut Default::default(),
-            ) else {
+            let Some(GetTargetResult::Target(target)) =
+              get_target(export_info, mg, exports_info_artifact, &|_| true)
+            else {
               return ExportsType::Dynamic;
             };
             if target
@@ -1310,13 +1298,11 @@ impl<T: Module> ModuleExt for T {
 }
 
 /// A newtype wrapper around `Box<dyn Module>` for improved type safety.
-#[cacheable(with=AsInner)]
 #[repr(transparent)]
 pub struct BoxModule(Box<dyn Module>);
 
 /// A built module shared by the module graph. After publication, the executor
 /// merges imported assets and the module build cache initializes the snapshot.
-#[cacheable]
 #[derive(Debug, Clone)]
 #[repr(transparent)]
 pub struct ModuleRef(Arc<dyn Module>);
@@ -1352,18 +1338,6 @@ impl BoxModule {
   pub fn finish(mut self) -> ModuleRef {
     self.build_result_mut().finish();
     ModuleRef(Arc::from(self.0))
-  }
-}
-
-impl AsInnerConverter for BoxModule {
-  type Inner = Box<dyn Module>;
-
-  fn to_inner(&self) -> &Self::Inner {
-    &self.0
-  }
-
-  fn from_inner(data: Self::Inner) -> Self {
-    BoxModule(data)
   }
 }
 
@@ -1448,7 +1422,6 @@ pub struct LibIdentOptions<'me> {
 mod test {
   use std::{borrow::Cow, sync::Arc};
 
-  use rspack_cacheable::cacheable;
   use rspack_collections::Identifier;
   use rspack_error::{Result, impl_empty_diagnosable_trait};
   use rspack_hash::RspackHashDigest;
@@ -1459,11 +1432,9 @@ mod test {
     ModuleExt, ModuleGraph, ModuleType, RuntimeSpec, SourceType,
   };
 
-  #[cacheable]
   #[derive(Debug)]
   struct RawModule(String);
 
-  #[cacheable]
   #[derive(Debug)]
   struct ExternalModule(String);
 
@@ -1471,7 +1442,6 @@ mod test {
     ($ident: ident) => {
       impl_empty_diagnosable_trait!($ident);
 
-      #[::rspack_cacheable::cacheable_dyn]
       #[::async_trait::async_trait]
       impl Module for $ident {
         fn identifier(&self) -> Identifier {

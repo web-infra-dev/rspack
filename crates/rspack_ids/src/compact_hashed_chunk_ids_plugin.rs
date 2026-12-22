@@ -1,7 +1,7 @@
 use rayon::prelude::*;
 use rspack_core::{
   ChunkByUkey, ChunkNamedIdArtifact, Compilation, CompilationChunkIds, Plugin,
-  incremental::IncrementalPasses,
+  chunk_graph_chunk::ChunkId, incremental::IncrementalPasses,
 };
 use rspack_error::{Diagnostic, Result, error};
 use rspack_hook::{plugin, plugin_hook};
@@ -132,7 +132,7 @@ async fn chunk_ids(
     FxHashMap::with_capacity_and_hasher(chunks_with_hashes.len(), FxBuildHasher::default());
   let mut id_assigner = CompactHashedIdAssigner::new(self.min_length, used_ids);
   for (chunk, hash, name) in chunks_with_hashes {
-    let Some(chunk_id) = id_assigner.assign(&name, hash, hash_name) else {
+    let Some(chunk_id) = id_assigner.assign::<ChunkId>(&name, hash, hash_name) else {
       return Err(error!(
         "Unable to assign a unique compact-hashed id to chunk '{:?}' after {MAX_REHASH_ATTEMPTS} rehash attempts",
         chunk.ukey()

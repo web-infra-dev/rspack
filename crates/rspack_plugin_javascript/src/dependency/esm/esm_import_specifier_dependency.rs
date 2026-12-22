@@ -4,22 +4,24 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsCacheable, AsInner, AsOption, AsPreset, AsVec},
 };
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyCondition, DependencyConditionFn, DependencyDiagnosticsContext, DependencyId,
   DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
   ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsType, ForwardId,
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleReferenceFlags, ReferencedExport,
-  ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
-  TemplateReplaceSource, UsedByExports, UsedName, create_exports_object_referenced,
-  is_this_free_export, property_access, should_reference_call_receiver, to_normal_comment,
+  ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
+  ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
+  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports, UsedName,
+  create_exports_object_referenced, is_this_free_export, property_access,
+  should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_util::json_stringify_str;
 use rustc_hash::FxHashSet;
+use smallvec::smallvec;
 
 use super::{
   esm_import_dependency::esm_import_dependency_get_linking_error, esm_import_dependency_apply,
@@ -192,31 +194,36 @@ impl ESMImportSpecifierDependency {
     ids: Option<&[Atom]>,
   ) -> Vec<ReferencedExport> {
     if let Some(referenced_properties) = &self.referenced_properties_in_destructuring {
+      let prefix = ids.unwrap_or_default();
       let mut refs = Vec::new();
       referenced_properties.traverse_on_leaf(&mut |stack| {
-        let ids_in_destructuring = stack.iter().map(|p| p.id.clone());
-        if let Some(ids) = ids {
-          let mut ids = ids.to_vec();
-          ids.extend(ids_in_destructuring);
-          refs.push(ids);
-        } else {
-          refs.push(ids_in_destructuring.collect::<Vec<_>>());
-        }
-      });
-      refs
-        .into_iter()
-        // Do not inline if there are any places where used as destructuring
-        .map(|name| {
+        // Keep short paths inline. Longer paths reuse the Vec allocation.
+        let name = match (prefix, stack.as_slice()) {
+          ([], [prop]) => smallvec![prop.id.clone()],
+          ([], [parent, prop]) => smallvec![parent.id.clone(), prop.id.clone()],
+          ([id], [prop]) => smallvec![id.clone(), prop.id.clone()],
+          _ => {
+            let mut name = Vec::with_capacity(prefix.len() + stack.len());
+            name.extend_from_slice(prefix);
+            name.extend(stack.iter().map(|p| p.id.clone()));
+            ReferencedExportPath::from_vec(name)
+          }
+        };
+        // Destructuring references cannot be inlined.
+        refs.push(
           ReferencedExport::from(name)
             .with_can_inline(false)
-            .with_ns_access(self.ns_access)
-        })
-        .collect::<Vec<_>>()
+            .with_ns_access(self.ns_access),
+        );
+      });
+      refs
     } else if let Some(v) = ids {
+      // A namespace write must retain the property used by the generated access.
+      let namespace_write = self.namespace_object_as_context && !self.call;
       vec![
         ReferencedExport::from(v)
-          // Need access the export value to trigger side effects for deferred module
-          .with_can_inline(!self.phase.is_defer())
+          .with_can_mangle(!namespace_write)
+          .with_can_inline(!self.phase.is_defer() && !namespace_write)
           .with_ns_access(self.ns_access),
       ]
     } else {
@@ -286,7 +293,7 @@ impl Dependency for ESMImportSpecifierDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     ConnectionState::Active(false)
@@ -421,7 +428,7 @@ impl Dependency for ESMImportSpecifierDependency {
   fn forward_id(&self) -> ForwardId {
     match self.ids.as_ref() {
       [] => ForwardId::All,
-      [_] if self.namespace_object_as_context => ForwardId::All,
+      [_] if self.call && self.namespace_object_as_context => ForwardId::All,
       [first, ..] => ForwardId::Id(first.clone()),
     }
   }
@@ -487,7 +494,6 @@ impl DependencyCodeGeneration for ESMImportSpecifierDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMImportSpecifierDependencyTemplate;
 
@@ -551,7 +557,13 @@ impl ESMImportSpecifierDependencyTemplate {
         code_generatable_context.runtime,
       );
       let this_free = dep.is_this_free_call(ids, code_generatable_context.compilation);
-      esm_import_dependency_apply(dep, dep.source_order, dep.phase, code_generatable_context);
+      esm_import_dependency_apply(
+        dep,
+        dep.source_order,
+        dep.phase,
+        Some(&import_var),
+        code_generatable_context,
+      );
       let TemplateContext {
         compilation,
         module,

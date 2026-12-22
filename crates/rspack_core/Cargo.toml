@@ -9,12 +9,13 @@ version.workspace = true
 [dependencies]
 anymap                     = { workspace = true }
 arc-swap                   = { workspace = true, features = ["weak"] }
+arrayvec                   = { workspace = true }
 async-recursion            = { workspace = true }
 async-trait                = { workspace = true }
 bitflags                   = { workspace = true }
-concat-string              = { workspace = true }
 cow-utils                  = { workspace = true }
 dashmap                    = { workspace = true, features = ["rayon"] }
+data-encoding              = { workspace = true }
 derive_more                = { workspace = true, features = ["debug"] }
 dyn-clone                  = { workspace = true }
 either                     = { workspace = true }
@@ -34,6 +35,8 @@ mime_guess                 = { workspace = true }
 napi                       = { workspace = true, optional = true }
 once_cell                  = { workspace = true }
 parking_lot                = { workspace = true }
+postcard                   = { workspace = true }
+qfilter                    = { workspace = true }
 rayon                      = { workspace = true }
 regex                      = { workspace = true }
 rkyv                       = { workspace = true, optional = true }

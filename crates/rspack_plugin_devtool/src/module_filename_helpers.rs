@@ -1,6 +1,5 @@
-use std::{borrow::Cow, cell::OnceCell, sync::LazyLock};
+use std::{borrow::Cow, cell::OnceCell};
 
-use regex::Regex;
 use rspack_core::{
   ChunkGraph, Compilation, NormalModule, OutputOptions, contextify, runtime_mode::RuntimeMode,
 };
@@ -44,15 +43,12 @@ fn get_hash(text: &str, output_options: &OutputOptions) -> String {
 
 pub struct ModuleFilenameHelpers;
 
-static DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"^(webpack://|rspack://)\[namespace\]/\[resourcePath\]$")
-    .expect("failed to compile DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP regex")
-});
-
-fn default_resource_path_template_scheme(module_filename_template: &str) -> Option<&str> {
-  DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP
-    .captures(module_filename_template)
-    .and_then(|captures| captures.get(1).map(|scheme| scheme.as_str()))
+fn default_resource_path_template_scheme(module_filename_template: &str) -> Option<&'static str> {
+  match module_filename_template {
+    "webpack://[namespace]/[resourcePath]" => Some("webpack://"),
+    "rspack://[namespace]/[resourcePath]" => Some("rspack://"),
+    _ => None,
+  }
 }
 
 fn format_resource_path<'a>(path: &'a str, relative_to: Option<&Utf8Path>) -> Cow<'a, str> {
@@ -295,37 +291,20 @@ impl ModuleFilenameHelpers {
     template_replace(module_filename_template, &ctx)
   }
 
-  pub fn replace_duplicates<F>(filenames: Vec<String>, mut fn_replace: F) -> Vec<String>
-  where
-    F: FnMut(String, usize, usize) -> String,
-  {
-    let mut count_map: HashMap<String, Vec<usize>> = HashMap::default();
-    let mut pos_map: HashMap<String, usize> = HashMap::default();
-
-    for (idx, item) in filenames.iter().enumerate() {
-      count_map.entry(item.clone()).or_default().push(idx);
-      pos_map.entry(item.clone()).or_insert(0);
+  pub fn deduplicate_filenames(filenames: &mut [String]) {
+    if filenames.len() < 2 {
+      return;
     }
 
-    filenames
-      .into_iter()
-      .enumerate()
-      .map(|(i, item)| {
-        let count = count_map
-          .get(&item)
-          .expect("should have a count entry in count_map");
-        if count.len() > 1 {
-          let pos = pos_map
-            .get_mut(&item)
-            .expect("should have a position entry in pos_map");
-          let result = fn_replace(item, i, *pos);
-          *pos += 1;
-          result
-        } else {
-          item
-        }
-      })
-      .collect()
+    let mut counts = HashMap::<&str, usize>::default();
+    for filename in filenames {
+      if let Some(count) = counts.get_mut(filename.as_str()) {
+        filename.extend(std::iter::repeat_n('*', *count));
+        *count += 1;
+      } else {
+        counts.insert(filename, 1);
+      }
+    }
   }
 
   fn create_module_filename_template_string_ctx<'a>(

@@ -1,6 +1,5 @@
 use std::sync::LazyLock;
 
-use rspack_cacheable::with::AsMap;
 use rspack_core::{
   Compilation, IndexChunkIdMap, RuntimeModule, RuntimeModuleGenerateContext,
   RuntimeModuleRuntimeRequirements, RuntimeModuleStage, RuntimeTemplate,
@@ -18,7 +17,6 @@ static CHUNK_PRELOAD_TRIGGER_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntime
 #[impl_runtime_module]
 #[derive(Debug)]
 pub struct ChunkPreloadTriggerRuntimeModule {
-  #[cacheable(with=AsMap)]
   chunk_map: IndexChunkIdMap<Vec<ChunkId>>,
 }
 

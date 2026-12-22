@@ -2,7 +2,7 @@ mod import_meta;
 mod mock;
 mod origin_injection;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rspack_intern::Atom;
 use rspack_plugin_javascript::{
@@ -89,6 +89,9 @@ pub(crate) struct RstestParserPlugin {
   import_meta_resolve_disabled: bool,
   /// Whether to respect `/* webpackIgnore: true */` in CommonJS calls.
   pub(super) commonjs_magic_comments: bool,
+  /// Hoisted source spans recorded while walking the current module, used to
+  /// reject nested hoisted API calls (e.g. `rs.mock` inside `rs.hoisted`).
+  hoisted_ranges: Mutex<Vec<mock::HoistedRange>>,
 }
 
 impl RstestParserPlugin {
@@ -101,6 +104,7 @@ impl RstestParserPlugin {
       config,
       import_meta_resolve_disabled,
       commonjs_magic_comments,
+      hoisted_ranges: Mutex::new(Vec::new()),
     }
   }
 

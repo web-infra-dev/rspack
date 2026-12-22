@@ -35,7 +35,6 @@ struct RelativeExposeOptions<'a> {
   layer: &'a Option<rspack_core::ModuleLayer>,
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ContainerEntryModule {
   identifier: ModuleIdentifier,
@@ -117,7 +116,7 @@ impl ContainerEntryModule {
   pub(crate) fn new_share_container_entry(
     name: String,
     request: String,
-    version: String,
+    version: &str,
     share_scope: ShareScope,
     share_key: String,
     layer: Option<String>,
@@ -127,7 +126,7 @@ impl ContainerEntryModule {
     let identity_key = shared_identity_key(&share_scope, &share_key, layer.as_deref());
     let lib_ident = format!("{namespace}/share/container/{identity_key}");
     let identifier =
-      Self::format_share_container_entry_identifier(&name, &request, &identity_key, &version);
+      Self::format_share_container_entry_identifier(&name, &request, &identity_key, version);
     Self {
       identifier: ModuleIdentifier::from(identifier.as_str()),
       lib_ident,
@@ -137,7 +136,7 @@ impl ContainerEntryModule {
       build_result: Self::initial_build_result(),
       enhanced: false,
       request: Some(request),
-      version: Some(version),
+      version: Some(version.to_string()),
       shared_share_key: Some(share_key),
       shared_layer: layer,
       dependency_type: DependencyType::ShareContainerEntry,
@@ -172,7 +171,6 @@ impl ContainerEntryModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for ContainerEntryModule {
   impl_module_state!();
@@ -269,6 +267,10 @@ impl Module for ContainerEntryModule {
       &self.share_scope,
       &relative_exposes,
     ))
+  }
+
+  fn push_relative_identifier(&self, context: &str, out: &mut String) {
+    out.push_str(&self.relative_identifier(context));
   }
 
   fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {

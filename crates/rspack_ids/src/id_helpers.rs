@@ -5,7 +5,6 @@ use std::{
   sync::Arc,
 };
 
-use concat_string::concat_string;
 use futures::future::BoxFuture;
 use itertools::{
   EitherOrBoth::{Both, Left, Right},
@@ -21,6 +20,7 @@ use rspack_core::{
 use rspack_error::{Result, error};
 use rspack_util::{
   comparators::{compare_ids, compare_numbers},
+  concat_string,
   identifier::make_paths_relative,
   number_hash::get_number_hash_combined,
 };
@@ -163,6 +163,10 @@ pub fn get_long_module_name(short_name: &str, module: &ModuleRef, context: &str)
   let full_name = get_full_module_name(module, context);
 
   format!("{}?{}", short_name, get_hash(full_name, 4))
+}
+
+pub fn push_full_module_name(module: &ModuleRef, context: &str, out: &mut String) {
+  module.push_relative_identifier(context, out);
 }
 
 pub fn get_full_module_name<'a>(module: &'a ModuleRef, context: &str) -> Cow<'a, str> {

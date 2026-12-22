@@ -19,6 +19,15 @@ it('preserves default export snapshots and namespace live bindings', () => {
 
 const localRequire = makeRequire(import.meta.url);
 
+it('keeps namespace properties read-only after concatenation and inlining', () => {
+  const before = namespace.named;
+  expect(() => delete namespace.named).toThrow(TypeError);
+  expect(() => (namespace.named = 42)).toThrow(TypeError);
+  expect(() => (namespace.constant = 42)).toThrow(TypeError);
+  expect(namespace.named).toBe(before);
+  expect(namespace.constant).toBe(1);
+});
+
 it('preserves import tags, live bindings and local shadowing', () => {
   expect(value).toBe(7);
   expect(renamed).toBe(1);

@@ -12,6 +12,7 @@ use rspack_loader_runner::{AdditionalData, ParseMeta, ParseMetaValue, ResourceDa
 use rspack_sources::BoxSource;
 use rspack_util::{ext::AsAny, source_map::SourceMapKind};
 use rustc_hash::{FxHashMap, FxHashSet};
+use smol_str::SmolStr;
 
 use crate::{
   AsyncDependenciesBlock, BoxDependency, BoxLoader, BuildInfo, BuildMeta, ChunkGraph,
@@ -103,7 +104,7 @@ impl Deref for TSEnumValue {
 pub struct SideEffectsBailoutItem {
   pub msg: String,
   /// The type of AstNode
-  pub ty: String,
+  pub ty: SmolStr,
 }
 
 impl SideEffectsBailoutItem {}
@@ -113,11 +114,11 @@ pub struct SideEffectsBailoutItemWithSpan {
   pub range: DependencyRange,
   pub loc: Option<DependencyLocation>,
   /// The type of AstNode
-  pub ty: String,
+  pub ty: SmolStr,
 }
 
 impl SideEffectsBailoutItemWithSpan {
-  pub fn new(range: DependencyRange, loc: Option<DependencyLocation>, ty: String) -> Self {
+  pub fn new(range: DependencyRange, loc: Option<DependencyLocation>, ty: SmolStr) -> Self {
     Self { range, loc, ty }
   }
 }
@@ -144,7 +145,6 @@ pub struct GenerateContext<'a> {
   pub concatenation_scope: Option<&'a mut ConcatenationScope>,
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 pub trait ParserAndGenerator: Send + Sync + Debug + AsAny {
   /// The source types that the generator can generate (the source types you can make requests for)

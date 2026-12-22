@@ -1,9 +1,7 @@
 use std::borrow::Cow;
 
 use asset_exports_dependency::AssetExportsDependency;
-use concat_string::concat_string;
 use rayon::prelude::*;
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AssetBuildInfo, AssetGeneratorDataUrl, AssetGeneratorDataUrlFnCtx, AssetGeneratorImportMode,
   AssetInfo, AssetParserDataUrl, BoxDependency, BuildMetaDefaultObject, BuildMetaExportsType,
@@ -21,7 +19,7 @@ use rspack_hash::{HashDigest, HashFunction, RspackHash, RspackHashDigest, Rspack
 use rspack_hook::{plugin, plugin_hook};
 use rspack_paths::Utf8PathBuf as PathBuf;
 use rspack_util::{
-  base64, fx_hash::FxHashSet, identifier::make_paths_relative, json_stringify_str,
+  base64, concat_string, fx_hash::FxHashSet, identifier::make_paths_relative, json_stringify_str,
 };
 
 mod asset_exports_dependency;
@@ -61,7 +59,6 @@ fn asset_import_binding(module: &dyn Module, compilation: &Compilation) -> Strin
   let digest = digest.encoded();
   format!("__rspack_asset_{digest}")
 }
-#[cacheable]
 #[derive(Debug, Clone)]
 enum DataUrlOptions {
   Inline(bool),
@@ -70,7 +67,6 @@ enum DataUrlOptions {
   Auto(Option<AssetParserDataUrl>),
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct AssetParserAndGenerator {
   emit: bool,
@@ -328,7 +324,6 @@ impl AssetParserAndGenerator {
 // Webpack's default parser.dataUrlCondition.maxSize
 const DEFAULT_MAX_SIZE: f64 = 8096.0;
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for AssetParserAndGenerator {
   fn source_types(&self, module: &dyn Module, module_graph: &ModuleGraph) -> &[SourceType] {
@@ -535,7 +530,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
         let exported_content = if parsed_asset_config.is_bytes() {
           let encoded_source = base64::encode_to_string(source.buffer());
           if is_asset_url {
-            let url = format!("data:application/octet-stream;base64,{encoded_source}");
+            let url = concat_string!("data:application/octet-stream;base64,", encoded_source);
             generate_context
               .data
               .insert(CodeGenerationDataUrl::new(url));
@@ -563,14 +558,9 @@ impl ParserAndGenerator for AssetParserAndGenerator {
             let mimetype = self.get_mimetype(resource_data, data_url)?;
             let encoding = self.get_encoding(resource_data, data_url);
             let encoded_content = self.get_encoded_content(resource_data, &encoding, source)?;
-            encoded_source = format!(
-              r#"data:{mimetype}{},{encoded_content}"#,
-              if encoding.is_empty() {
-                String::new()
-              } else {
-                format!(";{encoding}")
-              }
-            );
+            let separator = if encoding.is_empty() { "" } else { ";" };
+            encoded_source =
+              concat_string!("data:", mimetype, separator, encoding, ",", encoded_content);
           }
 
           let exported_content = (!is_asset_url).then(|| json_stringify_str(&encoded_source));

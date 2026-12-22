@@ -91,6 +91,7 @@ impl ScanState {
     self.active.is_some()
   }
 
+  #[cfg(feature = "testing")]
   pub(crate) fn needs_initial_scan(&self) -> bool {
     self.is_initial() && !self.is_scanning()
   }
@@ -127,11 +128,21 @@ impl ScanState {
     finished_at
   }
 
+  #[cfg(feature = "testing")]
   pub(crate) fn has_scan_again(&self) -> bool {
     self
       .active
       .as_ref()
       .is_some_and(|scan| scan.scan_again.is_some())
+  }
+
+  pub(crate) fn restart_mode(&self, current_mode: ScanMode) -> Option<ScanMode> {
+    let again = self.active.as_ref()?.scan_again?;
+    if current_mode.is_initial() || again.is_initial() {
+      Some(ScanMode::Initial)
+    } else {
+      Some(ScanMode::Incremental)
+    }
   }
 
   pub(crate) fn has_initial_scan_again(&self) -> bool {

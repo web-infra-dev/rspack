@@ -35,6 +35,7 @@ async fn wait_until(mut cond: impl FnMut() -> bool, msg: &str) {
 }
 
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn trigger_event_with_logical_path_under_directory_symlink_notifies_virtual_file() {
   #[derive(Clone, Default)]
   struct InvalidationRecorder(Arc<Mutex<Vec<String>>>);

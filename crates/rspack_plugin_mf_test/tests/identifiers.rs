@@ -287,6 +287,17 @@ fn test_shared_identifiers_contextify_loader_requests_and_absolute_share_keys() 
     provide_a.relative_identifier("/tmp/ws-a"),
     provide_b.relative_identifier("/tmp/ws-b-extended"),
   );
+  // Deterministic IDs append to a shared buffer; both forms must stay in sync.
+  for module in [&consume_a as &dyn Module, &provide_a] {
+    for context in ["/tmp/ws-a", ""] {
+      let mut buffer = String::from("prefix ");
+      module.push_relative_identifier(context, &mut buffer);
+      assert_eq!(
+        buffer,
+        format!("prefix {}", module.relative_identifier(context))
+      );
+    }
+  }
   assert_eq!(
     consume_a.lib_ident(LibIdentOptions {
       context: "/tmp/ws-a",

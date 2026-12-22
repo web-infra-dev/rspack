@@ -125,11 +125,16 @@ impl Task<TaskContext> for BuildResultTask {
     }
 
     tracing::trace!("Module built: {}", module.identifier());
-    context
-      .artifact
-      .module_graph
-      .get_optimization_bailout_mut(&module.identifier())
-      .extend_from_slice(&build_info.optimization_bailouts);
+    let build_bailouts = &build_info.optimization_bailouts;
+    if !build_bailouts.is_empty() {
+      let bailouts = context
+        .artifact
+        .module_graph
+        .get_optimization_bailout_mut(&module.identifier());
+      // Leave room for a second bailout from module concatenation.
+      bailouts.reserve_exact(build_bailouts.len().max(2));
+      bailouts.extend_from_slice(build_bailouts);
+    }
     context
       .artifact
       .file_dependencies
@@ -209,10 +214,17 @@ impl Task<TaskContext> for BuildResultTask {
       all_dependencies.retain(|dep| !module_graph.is_lazy_dependency(dep));
     }
 
-    Ok(vec![Box::new(ProcessDependenciesTask {
+    let process_dependencies = ProcessDependenciesTask {
       dependencies: all_dependencies,
       original_module_identifier: module_identifier,
       from_unlazy: false,
-    })])
+    };
+    // On a fresh graph this synchronous task runs next on the same writer.
+    // Keep it visible to the module executor, which tracks individual tasks.
+    if context.module_build_registry.is_some() {
+      process_dependencies.run(context)
+    } else {
+      Ok(vec![Box::new(process_dependencies)])
+    }
   }
 }

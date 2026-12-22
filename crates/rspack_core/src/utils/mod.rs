@@ -43,7 +43,7 @@ pub use concatenated_module_visitor::*;
 pub use concatenation_scope::*;
 pub use freeze_lock::{FreezeLock, FreezeReadGuard};
 pub use memory_gc::MemoryGCStorage;
-pub use rspack_parallel::{FutureConsumer, RayonConsumer};
+pub use rspack_parallel::RayonConsumer;
 pub use steal_cell::StealCell;
 
 #[cfg(feature = "codspeed")]

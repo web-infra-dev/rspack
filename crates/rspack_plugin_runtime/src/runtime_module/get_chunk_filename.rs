@@ -1,7 +1,6 @@
 use std::{cmp::Ordering, fmt};
 
 use itertools::Itertools;
-use rspack_cacheable::with::Unsupported;
 use rspack_core::{
   Chunk, ChunkGraph, ChunkGroupByUkey, ChunkUkey, Compilation, CompiledStringTemplate,
   Concatenation, ConcatenationPart, Filename, PathData, PlaceholderKind, RuntimeCodeTemplate,
@@ -99,15 +98,12 @@ fn render_filename<'a>(
 
 #[impl_runtime_module]
 pub struct GetChunkFilenameRuntimeModule {
-  #[cacheable(with=Unsupported)]
   content_type: &'static str,
   source_type: SourceType,
   global: String,
   rspack_export_global: Option<String>,
   full_hash: bool,
-  #[cacheable(with=Unsupported)]
   all_chunks: GetChunkFilenameAllChunks,
-  #[cacheable(with=Unsupported)]
   filename_for_chunk: GetFilenameForChunk,
   include_initial_chunks_in_async_groups: bool,
   chunk_ukey: ChunkUkey,

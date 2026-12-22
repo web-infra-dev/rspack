@@ -571,7 +571,7 @@ fn set_side_effects_bailout(parser: &mut JavascriptParser, span: Span, kind: &st
   parser.side_effects_item = Some(SideEffectsBailoutItemWithSpan::new(
     range,
     location,
-    kind.to_string(),
+    kind.into(),
   ));
 }
 

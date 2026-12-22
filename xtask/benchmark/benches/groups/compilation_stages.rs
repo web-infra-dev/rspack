@@ -812,6 +812,11 @@ pub(crate) fn create_chunk_assets_benchmark(c: &mut Criterion, rt: &Runtime) {
       || {
         let mut compiler = compiler.borrow_mut();
         restore_chunk_asset_state(&mut compiler.compilation, &initial_state);
+        // Discard chunks rendered during setup or the previous iteration.
+        compiler
+          .compilation
+          .chunk_render_cache_artifact
+          .start_next_generation();
       },
       |_| {
         let mut compiler = compiler.borrow_mut();
@@ -1836,8 +1841,7 @@ async fn process_chunk_hash(
     .clone()
     .compilation_hooks
     .content_hash
-    .call(compilation, &chunk_ukey, &mut content_hashes)
-    .await?;
+    .call(compilation, &chunk_ukey, &mut content_hashes)?;
 
   let content_hashes = content_hashes
     .into_iter()
@@ -1884,9 +1888,9 @@ async fn compute_concatenated_module_codegen(
           CodeGenerationJob {
             module: module_identifier,
             hash,
-            runtime: runtime.clone(),
+            runtime,
             runtimes: vec![runtime.clone()],
-            scope,
+            scope: scope.map(Box::new),
           },
         );
       }
@@ -1902,8 +1906,8 @@ async fn compute_concatenated_module_codegen(
     let mut runtime_template = compilation.runtime_template.create_module_code_template();
     let mut code_generation_context = ModuleCodeGenerationContext {
       compilation,
-      runtime: Some(&job.runtime),
-      concatenation_scope: job.scope.clone(),
+      runtime: Some(job.runtime),
+      concatenation_scope: job.scope.map(|scope| *scope),
       runtime_template: &mut runtime_template,
     };
     let mut code_generation_result = module.code_generation(&mut code_generation_context).await?;

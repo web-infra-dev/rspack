@@ -1,7 +1,6 @@
 use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext,
@@ -27,7 +26,6 @@ use crate::{
   shared_identity_key, utils::module_identifier_namespace,
 };
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ProvideSharedModule {
   identifier: ModuleIdentifier,
@@ -217,7 +215,6 @@ impl ProvideSharedModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for ProvideSharedModule {
   impl_module_state!();
@@ -285,6 +282,10 @@ impl Module for ProvideSharedModule {
       self.strict_version,
       self.tree_shaking_mode.as_deref(),
     ))
+  }
+
+  fn push_relative_identifier(&self, context: &str, out: &mut String) {
+    out.push_str(&self.relative_identifier(context));
   }
 
   fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {

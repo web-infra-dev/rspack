@@ -125,7 +125,6 @@ impl ExportInfoDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ExportInfoDependencyTemplate;
 

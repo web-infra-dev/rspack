@@ -28,6 +28,7 @@ runs:
       shell: bash
       run: |
         code='${{ inputs.script }}'
+        # Reuse the host's node_modules even though pnpm sees a different store path in Docker.
         docker run \
           --network=host \
           --rm \
@@ -35,6 +36,7 @@ runs:
           --user 0:0 \
           ${{ inputs.options }} \
           -e CI=1 \
+          -e PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false \
           -v ${{ github.workspace }}:/rspack \
           -w /rspack \
           -i \

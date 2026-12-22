@@ -615,7 +615,7 @@ impl SplitChunksPlugin {
         let items = compilation_ref
           .build_chunk_graph_artifact
           .chunk_graph
-          .get_chunk_modules(chunk, module_graph);
+          .collect_chunk_modules(chunk, module_graph);
         let results = deterministic_grouping_for_modules(
           compilation_ref,
           &items,

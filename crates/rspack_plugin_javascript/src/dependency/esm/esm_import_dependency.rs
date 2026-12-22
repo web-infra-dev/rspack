@@ -1,8 +1,8 @@
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 use itertools::Itertools;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AwaitDependenciesInitFragment, BuildMetaDefaultObject, ChunkGraph,
   ConditionalInitFragment, ConnectionState, DefaultInteropInitFragment, Dependency,
@@ -18,6 +18,7 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
+use rspack_util::concat_string;
 
 use crate::Atom;
 
@@ -74,6 +75,7 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
   module_dependency: &T,
   source_order: i32,
   phase: ImportPhase,
+  import_var: Option<&str>,
   code_generatable_context: &mut TemplateContext,
 ) {
   let TemplateContext {
@@ -144,13 +146,16 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     RuntimeCondition::Boolean(true)
   };
 
-  let import_var = compilation.get_import_var(
-    module.identifier(),
-    target_module,
-    module_dependency.user_request(),
-    phase,
-    *runtime,
-  );
+  let import_var = match import_var {
+    Some(name) => Cow::Borrowed(name),
+    None => Cow::Owned(compilation.get_import_var(
+      module.identifier(),
+      target_module,
+      module_dependency.user_request(),
+      phase,
+      *runtime,
+    )),
+  };
   let (import_content, default_interop) = runtime_template.import_statement(
     *module,
     compilation,
@@ -162,14 +167,12 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
   );
   // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/dependencies/HarmonyImportDependency.js#L282-L285
   let module_key = target_module.map_or(module_dependency.request(), |m| m.identifier().as_str());
-  let key = format!(
-    "{}ESM import {module_key}",
-    match phase {
-      ImportPhase::Evaluation => "",
-      ImportPhase::Source => "",
-      ImportPhase::Defer => "deferred ",
-    }
-  );
+  let prefix = if phase.is_defer() {
+    "deferred ESM import "
+  } else {
+    "ESM import "
+  };
+  let key = concat_string!(prefix, module_key);
 
   if let Some(imports) = emitted_imports
     && let Some(target) = target_module
@@ -184,7 +187,7 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
         merge_runtime_condition_non_false(&binding.runtime_condition, &runtime_condition, *runtime);
     } else {
       bindings.push(EmittedImport {
-        import_var: import_var.clone(),
+        import_var: import_var.to_string(),
         phase: if phase.is_defer() && target.build_meta().has_top_level_await() {
           ImportPhase::Evaluation
         } else {
@@ -205,12 +208,12 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     runtime_condition.clone(),
   )));
   if is_async_module {
-    init_fragments.push(AwaitDependenciesInitFragment::new_single(import_var.clone()).boxed());
+    init_fragments.push(AwaitDependenciesInitFragment::new_single(import_var.to_string()).boxed());
   }
   if default_interop {
     init_fragments.push(
       DefaultInteropInitFragment::new(
-        import_var,
+        import_var.into_owned(),
         if is_async_module {
           InitFragmentStage::StageAsyncESMImports
         } else {
@@ -540,7 +543,7 @@ impl Dependency for ESMImportSideEffectDependency {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     side_effects_state_artifact: &SideEffectsStateArtifact,
-    module_chain: &mut IdentifierSet,
+    module_chain: &mut SsoHashSet<ModuleIdentifier>,
     connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     if let Some(module) = module_graph.get_module_by_dependency_id(&self.id) {
@@ -628,7 +631,7 @@ impl DependencyConditionFn for ESMImportSideEffectDependencyCondition {
         module_graph,
         module_graph_cache,
         side_effects_state_artifact,
-        &mut IdentifierSet::default(),
+        &mut SsoHashSet::default(),
         &mut IdentifierMap::default(),
       )
     } else {
@@ -657,7 +660,6 @@ impl DependencyCodeGeneration for ESMImportSideEffectDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMImportSideEffectDependencyTemplate;
 
@@ -706,6 +708,12 @@ impl DependencyTemplate for ESMImportSideEffectDependencyTemplate {
     {
       return;
     }
-    esm_import_dependency_apply(dep, dep.source_order, dep.phase, code_generatable_context);
+    esm_import_dependency_apply(
+      dep,
+      dep.source_order,
+      dep.phase,
+      None,
+      code_generatable_context,
+    );
   }
 }

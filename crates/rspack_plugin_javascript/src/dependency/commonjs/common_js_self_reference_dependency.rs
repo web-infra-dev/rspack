@@ -2,13 +2,13 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsPreset, AsVec},
 };
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
-  ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport,
-  RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedName,
-  property_access_with_optional,
+  ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
+  ReferencedExport, RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource,
+  UsedName, property_access_with_optional,
 };
 use rspack_hash::RspackHasher;
 
@@ -101,7 +101,7 @@ impl Dependency for CommonJsSelfReferenceDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     ConnectionState::Active(false)
@@ -136,7 +136,6 @@ impl DependencyCodeGeneration for CommonJsSelfReferenceDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct CommonJsSelfReferenceDependencyTemplate;
 
@@ -170,14 +169,14 @@ impl DependencyTemplate for CommonJsSelfReferenceDependencyTemplate {
       dep.base.is_this() && is_worker_entry_this(compilation, module.identifier(), *runtime);
 
     let used = if is_worker_entry || dep.names.is_empty() {
-      UsedName::Normal(dep.names.clone())
+      UsedName::Normal(dep.names.as_slice().into())
     } else {
       let exports_info = compilation
         .exports_info_artifact
         .get_exports_info_data(&module.identifier());
       exports_info
         .get_used_name(&compilation.exports_info_artifact, *runtime, &dep.names)
-        .unwrap_or_else(|| UsedName::Normal(dep.names.clone()))
+        .unwrap_or_else(|| UsedName::Normal(dep.names.as_slice().into()))
     };
 
     let base = dep.base.render(*module, runtime_template, is_worker_entry);
