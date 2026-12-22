@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, fmt::Write as _, sync::Arc};
 
 use rspack_cacheable::{
   cacheable,
@@ -48,9 +48,20 @@ impl OptimizationBailoutItem {
         node_type,
         loc,
         short_id,
-      } => Cow::Owned(format!(
-        "{node_type} with side_effects in source code at {short_id}:{loc}"
-      )),
+      } => {
+        const REASON: &str = " with side_effects in source code at ";
+        const LOCATION_HINT: usize = 16;
+
+        let mut message = String::with_capacity(
+          node_type.len() + REASON.len() + short_id.len() + 1 + LOCATION_HINT,
+        );
+        message.push_str(node_type);
+        message.push_str(REASON);
+        message.push_str(short_id);
+        message.push(':');
+        write!(message, "{loc}").expect("infallible write to String");
+        Cow::Owned(message)
+      }
     }
   }
 }
