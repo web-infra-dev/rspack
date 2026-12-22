@@ -274,12 +274,11 @@ impl WatcherEngine {
                 {
                   dw.record_reported_present(&entry, m, true);
                 }
-                if initial {
-                  recovered.push(p.clone(), fs_kind);
-                } else {
-                  raw.push(p.clone(), fs_kind);
-                }
-                dependencies.push(p, fs_kind);
+                followups.push(DirEvent::LogicalEntry {
+                  path: p,
+                  kind: fs_kind,
+                  initial,
+                });
               }
               SubConsumer::ParentGuard { child_dir } => {
                 if self.follow_symlinks {
@@ -332,8 +331,10 @@ impl WatcherEngine {
                 } else if ek == ExternalEntryKind::FileHop {
                   self.collect_file_or_missing_rebind(&logical, &mut pending_rebinds);
                 }
-                followups.push(DirEvent::LogicalRemove {
+                followups.push(DirEvent::LogicalEntry {
                   path: logical.into_interned(),
+                  kind: FsEventKind::Remove,
+                  initial: false,
                 });
               }
               SubConsumer::ParentGuard { child_dir } => {
@@ -357,9 +358,17 @@ impl WatcherEngine {
           }
         }
 
-        DirEvent::LogicalRemove { path } => {
-          dependencies.push(path.clone(), FsEventKind::Remove);
-          raw.push(path, FsEventKind::Remove);
+        DirEvent::LogicalEntry {
+          path,
+          kind,
+          initial,
+        } => {
+          if initial {
+            recovered.push(path.clone(), kind);
+          } else {
+            raw.push(path.clone(), kind);
+          }
+          dependencies.push(path, kind);
         }
 
         DirEvent::EntryInitialMissing { dir, entry } => {
@@ -379,29 +388,43 @@ impl WatcherEngine {
             if !sub.is_active() || self.dirs[dir].scan.initial_finished_at() < sub.start_time {
               continue;
             }
-            if let SubConsumer::ExternalEntry {
-              kind: ek,
-              logical,
-              suppress_initial_missing,
-            } = sub.consumer
-            {
-              if matches!(ek, ExternalEntryKind::Missing)
-                || suppress_initial_missing
-                || self.has_exact_logical_missing(&logical)
-              {
-                continue;
+            match sub.consumer {
+              SubConsumer::ExternalEntry {
+                kind: ek,
+                logical,
+                suppress_initial_missing,
+              } => {
+                if matches!(ek, ExternalEntryKind::Missing)
+                  || suppress_initial_missing
+                  || self.has_exact_logical_missing(&logical)
+                {
+                  continue;
+                }
+                if std::fs::symlink_metadata(os_dir_path(&entry).as_ref()).is_ok() {
+                  back_on_disk.push((dir, entry.clone()));
+                  let p = logical.into_interned();
+                  dependencies.push(p.clone(), FsEventKind::Change);
+                  raw.push(p, FsEventKind::Change);
+                } else {
+                  notify_dir_remove |= logical.as_interned() == &entry;
+                  let p = logical.into_interned();
+                  dependencies.push(p.clone(), FsEventKind::Remove);
+                  raw.push(p, FsEventKind::Remove);
+                }
               }
-              if std::fs::symlink_metadata(os_dir_path(&entry).as_ref()).is_ok() {
-                back_on_disk.push((dir, entry.clone()));
-                let p = logical.into_interned();
-                dependencies.push(p.clone(), FsEventKind::Change);
-                raw.push(p, FsEventKind::Change);
-              } else {
-                notify_dir_remove |= logical.as_interned() == &entry;
-                let p = logical.into_interned();
-                dependencies.push(p.clone(), FsEventKind::Remove);
-                raw.push(p, FsEventKind::Remove);
+              SubConsumer::SymlinkFileTarget {
+                link_dir,
+                link_path,
+              } => {
+                if std::fs::symlink_metadata(os_dir_path(&entry).as_ref()).is_ok() {
+                  back_on_disk.push((dir, entry.clone()));
+                } else {
+                  self.forward_symlink_target_event(link_dir, &link_path, None, &mut followups);
+                }
               }
+              SubConsumer::ParentGuard { .. }
+              | SubConsumer::ExternalDir { .. }
+              | SubConsumer::NestedChild { .. } => {}
             }
           }
           if notify_dir_remove && self.dirs.get(dir).is_some_and(|dw| dw.exists) {

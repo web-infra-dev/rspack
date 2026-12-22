@@ -480,10 +480,13 @@ async fn sync_retained_rebind_rejects_stale_async_rebind() {
     )
   };
 
-  // 1. Watch link -> A (initial rebind_seq = 0).
+  // 1. Watch link -> A and capture its pre-sync rebind_seq.
   watch_call(&[&link], &[]).await;
   tokio::time::sleep(Duration::from_millis(150)).await;
   while rx.try_recv().is_ok() {}
+  let pre_sync_seq = watcher
+    .logical_file_rebind_seq_for_test(InternedPath::from(&link))
+    .expect("link has logical file subscription");
 
   // 2. Retarget link -> C while paused with the same mtime, then run synchronous watch()
   //    so retained_rebinds rebinds link -> C synchronously.
@@ -493,12 +496,12 @@ async fn sync_retained_rebind_rejects_stale_async_rebind() {
   fs::rename(&staged, &link).expect("replace link -> c");
   watch_call(&[], &[]).await;
 
-  // 3. Deliver a stale async LogicalRebindDone (for B, carrying pre-sync seq = 0).
+  // 3. Deliver a stale async LogicalRebindDone (for B, carrying pre-sync seq).
   watcher.send_logical_file_rebind_done_for_test(
     InternedPath::from(&link),
     InternedPath::from(&target_b),
     vec![InternedPath::from(&link)],
-    0,
+    pre_sync_seq,
   );
   let _ = watcher.index_sizes();
 

@@ -626,6 +626,8 @@ async fn deleting_symlink_target_respects_subscription_order() {
     fs::write(&target, "a").expect("write target");
     let link = src.join("link.js");
     symlink(&target, &link).expect("create link");
+    #[cfg(target_os = "macos")]
+    tokio::time::sleep(Duration::from_millis(500)).await;
 
     let watcher = new_follow_watcher();
     let (tx, mut rx) = mpsc::unbounded_channel();

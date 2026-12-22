@@ -11,7 +11,7 @@ use super::{
   dir_node::DirNode,
   engine::{ActiveWatchBatch, WatcherEngine},
   messages::{EngineMsg, ResolvedWatchItem},
-  rebind::{LinkTargetState, build_resolved_targets_sync, resolve_with_link_state},
+  rebind::{build_resolved_targets_sync, is_link_target_unreachable, resolve_with_link_state},
   types::{
     ChangeKind, DirId, ExternalEntryKind, LogicalKind, LogicalSub, ResolvedTargets, SubConsumer,
     SubTarget,
@@ -139,11 +139,10 @@ impl WatcherEngine {
         }
       }
       for (kind, logical) in retained_rebinds {
-        if self.bump_rebind_seq(kind, &logical).is_some()
+        if let Some(seq) = self.begin_rebind(kind, &logical)
           && let Some(resolved) = self.resolve_sync(kind, &logical, resolver.as_mut())
-          && let Some(existing) = self.logical_map(kind).get(&logical).cloned()
         {
-          self.apply_rebind_resolved(kind, logical, existing, resolved, start_ms, false);
+          self.commit_rebind(kind, logical, seq, resolved, start_ms, false);
         }
       }
       self.suppress_masked_attach_removals();
@@ -158,7 +157,7 @@ impl WatcherEngine {
     self.recover_absent_readable_dirs();
     let mut async_rebinds = Vec::with_capacity(retained_rebinds.len());
     for (kind, logical) in retained_rebinds {
-      if let Some(seq) = self.bump_rebind_seq(kind, &logical) {
+      if let Some(seq) = self.begin_rebind(kind, &logical) {
         async_rebinds.push((kind, logical, seq));
       }
     }
@@ -316,15 +315,12 @@ impl WatcherEngine {
     };
 
     let is_dir = kind == LogicalKind::Directory;
-    let (resolved, requires_dir) = resolver.resolve_with_dir_constraint(logical.as_interned());
-    let unreachable = matches!(
-      LinkTargetState::classify(logical, &resolved, is_dir, requires_dir),
-      Some(LinkTargetState::Unreachable)
-    );
+    let resolved = resolver.resolve_detailed(logical.as_interned());
+    let unreachable = is_link_target_unreachable(logical, &resolved, is_dir);
     Some(build_resolved_targets_sync(
       logical,
       is_dir,
-      &resolved,
+      &resolved.paths,
       unreachable,
       &self.ignored,
     ))
@@ -341,7 +337,10 @@ impl WatcherEngine {
     if self.logical_map(kind).contains_key(&logical) {
       return;
     }
-    let mut lsub = LogicalSub::default();
+    let mut lsub = LogicalSub {
+      rebind_seq: self.alloc_rebind_seq(),
+      ..LogicalSub::default()
+    };
     match kind {
       LogicalKind::File | LogicalKind::Missing => {
         let entry_kind = if kind == LogicalKind::File {
