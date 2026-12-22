@@ -385,25 +385,25 @@ function getRealContextPath(context: string): string | undefined {
 
 function contextifyRuntimeImport(
   targetPath: string,
+  context: string,
+  realContext: string | undefined,
   compiler: Compiler,
-  realCompilerContext?: string,
 ): string {
-  const relative = contextify(compiler.context, targetPath, compiler.root);
+  const relative = contextify(context, targetPath, compiler.root);
   if (
     !IS_BROWSER &&
-    realCompilerContext &&
+    realContext &&
     !targetPath.includes('!') &&
     relative.startsWith('../')
   ) {
-    const fromReal = contextify(realCompilerContext, targetPath, compiler.root);
+    const fromReal = contextify(realContext, targetPath, compiler.root);
     if (fromReal !== relative) {
       if (!fromReal.startsWith('../')) {
         return fromReal;
       }
       try {
         if (
-          realpathSync(resolve(compiler.context, fromReal)) ===
-          realpathSync(targetPath)
+          realpathSync(resolve(context, fromReal)) === realpathSync(targetPath)
         ) {
           return fromReal;
         }
@@ -431,12 +431,19 @@ function getDefaultEntryRuntimeSource(
   const shouldInitializePublicPath = getSharedOptions(options).some(
     ([, config]) => config.treeShaking,
   );
-  const realCompilerContext = getRealContextPath(compiler.context);
+  // Imports from data: modules resolve from `options.context`, which plugins can
+  // change after `compiler.context` is set. The virtual entry stays in `compiler.context`.
+  const importContext =
+    entryType === 'data'
+      ? (compiler.options.context ?? compiler.context)
+      : compiler.context;
+  const realImportContext = getRealContextPath(importContext);
   const runtimeImport = (request: string) => {
     const relative = contextifyRuntimeImport(
       request,
+      importContext,
+      realImportContext,
       compiler,
-      realCompilerContext,
     );
     if (entryType === 'data' || request === relative) return relative;
     // The alias applies to the resource, not to any inline loaders.
@@ -540,8 +547,8 @@ function getDefaultEntryRuntime(
   treeShakingShareFallbacks?: ShareFallback,
   treeShakingShareFallbackVariants?: ShareFallbackVariants,
 ) {
-  // Imports from data: modules resolve from compiler.context. Keep their requests
-  // relative so absolute paths do not become part of the encoded module identifier.
+  // Keep import requests relative so absolute paths do not become part of the
+  // encoded module identifier.
   return `${MF_RUNTIME_LOADER}!=!data:text/javascript,${encodeURIComponent(
     getDefaultEntryRuntimeSource(
       paths,

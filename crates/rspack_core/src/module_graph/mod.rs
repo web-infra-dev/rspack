@@ -1,7 +1,7 @@
 pub mod internal;
 pub mod rollback;
 
-use std::{borrow::Cow, hash::BuildHasherDefault, num::NonZeroU32, sync::Arc};
+use std::{hash::BuildHasherDefault, num::NonZeroU32, sync::Arc};
 
 use internal::try_get_module_graph_module_mut_by_identifier;
 use rayon::prelude::*;
@@ -818,19 +818,12 @@ impl ModuleGraph {
     self.inner.modules.get(identifier)
   }
 
-  /// Return the context-relative identifier for `identifier`, using
-  /// [`Module::relative_identifier`] when the module is present in the graph.
-  pub fn relative_module_identifier<'a>(
-    &'a self,
-    identifier: &ModuleIdentifier,
-    context: &str,
-  ) -> Cow<'a, str> {
-    if let Some(module) = self.module_by_identifier(identifier) {
-      module.relative_identifier(context)
-    } else if context.is_empty() {
-      Cow::Borrowed(identifier.as_str())
-    } else {
-      Cow::Owned(make_paths_relative(context, identifier.as_str()))
+  /// Returns the context-relative form of `identifier`, using
+  /// [`Module::push_relative_identifier`] when the module is present in the graph.
+  pub fn relative_module_identifier(&self, identifier: &ModuleIdentifier, context: &str) -> String {
+    match self.module_by_identifier(identifier) {
+      Some(module) => module.relative_identifier(context),
+      None => make_paths_relative(context, identifier),
     }
   }
 

@@ -207,10 +207,7 @@ impl Module for ContainerEntryModule {
     }
   }
 
-  fn relative_identifier(&self, context: &str) -> Cow<'_, str> {
-    if context.is_empty() {
-      return Cow::Borrowed(self.identifier.as_str());
-    }
+  fn push_relative_identifier(&self, context: &str, out: &mut String) {
     if self.dependency_type == DependencyType::ShareContainerEntry {
       let request = self
         .request
@@ -221,14 +218,14 @@ impl Module for ContainerEntryModule {
         .as_deref()
         .map_or(Cow::Borrowed(""), |k| contextify_request(context, k));
       if matches!(request, Cow::Borrowed(_)) && matches!(share_key, Cow::Borrowed(_)) {
-        return Cow::Borrowed(self.identifier.as_str());
+        return out.push_str(&self.identifier);
       }
       let identity_key = shared_identity_key(
         &self.share_scope,
         share_key.as_ref(),
         self.shared_layer.as_deref(),
       );
-      return Cow::Owned(Self::format_share_container_entry_identifier(
+      return out.push_str(&Self::format_share_container_entry_identifier(
         &self.name,
         request.as_ref(),
         &identity_key,
@@ -243,7 +240,7 @@ impl Module for ContainerEntryModule {
         .any(|req| matches!(contextify_request(context, req), Cow::Owned(_)))
     });
     if !has_absolute {
-      return Cow::Borrowed(self.identifier.as_str());
+      return out.push_str(&self.identifier);
     }
     let relative_exposes: Vec<(&str, RelativeExposeOptions<'_>)> = self
       .exposes
@@ -263,14 +260,10 @@ impl Module for ContainerEntryModule {
         )
       })
       .collect();
-    Cow::Owned(Self::format_container_entry_identifier(
+    out.push_str(&Self::format_container_entry_identifier(
       &self.share_scope,
       &relative_exposes,
-    ))
-  }
-
-  fn push_relative_identifier(&self, context: &str, out: &mut String) {
-    out.push_str(&self.relative_identifier(context));
+    ));
   }
 
   fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {

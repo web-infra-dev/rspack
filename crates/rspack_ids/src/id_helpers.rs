@@ -166,7 +166,7 @@ pub fn push_full_module_name(module: &ModuleRef, context: &str, out: &mut String
   module.push_relative_identifier(context, out);
 }
 
-pub fn get_full_module_name<'a>(module: &'a ModuleRef, context: &str) -> Cow<'a, str> {
+pub fn get_full_module_name(module: &ModuleRef, context: &str) -> String {
   module.relative_identifier(context)
 }
 
@@ -466,11 +466,9 @@ pub fn get_full_chunk_name(
       .iter()
       .map(|origin| {
         (
-          origin.module.map(|module| {
-            module_graph
-              .relative_module_identifier(&module, context)
-              .into_owned()
-          }),
+          origin
+            .module
+            .map(|module| module_graph.relative_module_identifier(&module, context)),
           origin.loc.as_ref().map(|location| match location {
             DependencyLocation::Real(location) => format!("real:{location}"),
             DependencyLocation::Synthetic(location) => format!("synthetic:{location}"),

@@ -232,10 +232,7 @@ impl Module for ConsumeSharedModule {
     Self::format_readable_identifier(&self.options, &share_key, fallback.as_deref()).into()
   }
 
-  fn relative_identifier(&self, context: &str) -> Cow<'_, str> {
-    if context.is_empty() {
-      return Cow::Borrowed(self.identifier.as_str());
-    }
+  fn push_relative_identifier(&self, context: &str, out: &mut String) {
     let share_key = contextify_request(context, &self.options.share_key);
     let fallback = self
       .options
@@ -243,19 +240,15 @@ impl Module for ConsumeSharedModule {
       .as_deref()
       .map(|f| contextify_request(context, f));
     if matches!(share_key, Cow::Borrowed(_)) && !matches!(fallback, Some(Cow::Owned(_))) {
-      return Cow::Borrowed(self.identifier.as_str());
+      return out.push_str(&self.identifier);
     }
     let readable = Self::format_readable_identifier(&self.options, &share_key, fallback.as_deref());
-    Cow::Owned(Self::format_identifier(
+    out.push_str(&Self::format_identifier(
       &readable,
       &self.options.share_scope,
       &share_key,
       self.options.layer.as_deref(),
-    ))
-  }
-
-  fn push_relative_identifier(&self, context: &str, out: &mut String) {
-    out.push_str(&self.relative_identifier(context));
+    ));
   }
 
   fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {

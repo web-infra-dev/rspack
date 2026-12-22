@@ -18,10 +18,7 @@ use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher, write_u64_hex};
 use rspack_intern::{Atom, AtomSet, IndexAtomMap};
 use rspack_sources::BoxSource;
 use rspack_util::{
-  ext::AsAny,
-  fx_hash::FxIndexMap,
-  identifier::{make_paths_relative, push_make_paths_relative},
-  source_map::SourceMapKind,
+  ext::AsAny, fx_hash::FxIndexMap, identifier::push_make_paths_relative, source_map::SourceMapKind,
 };
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::Serialize;
@@ -962,31 +959,13 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
   /// User readable identifier of the module.
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str>;
 
-  /// Context-relative form of [`Module::identifier`] used for deterministic IDs,
-  /// hashing, and stable ordering.
+  /// Appends the context-relative form of [`Module::identifier`], used for deterministic
+  /// IDs, hashing, and stable ordering, to `out`.
   ///
-  /// The default implementation applies [`make_paths_relative`] to `self.identifier()`,
-  /// which relativizes `|`- and `!`-delimited path segments. Modules whose `identifier()`
-  /// embeds absolute paths outside those delimiters should override this method
-  /// together with [`Module::push_relative_identifier`].
-  fn relative_identifier(&self, context: &str) -> Cow<'_, str> {
-    let identifier = self.identifier();
-    if context.is_empty() {
-      Cow::Borrowed(identifier.as_str())
-    } else {
-      Cow::Owned(make_paths_relative(context, identifier.as_str()))
-    }
-  }
-
-  /// Appends [`Module::relative_identifier`] to `out`, so callers that visit many
-  /// modules can reuse one buffer. Both methods must produce the same text.
+  /// The default relativizes `|`- and `!`-delimited path segments. Modules whose
+  /// `identifier()` embeds absolute paths outside those delimiters should override this.
   fn push_relative_identifier(&self, context: &str, out: &mut String) {
-    let identifier = self.identifier();
-    if context.is_empty() {
-      out.push_str(identifier.as_str());
-    } else {
-      push_make_paths_relative(context, identifier.as_str(), out);
-    }
+    push_default_relative_identifier(&self.identifier(), context, out);
   }
 
   /// The size of the original source, which will used as a parameter for code-splitting.
@@ -1379,7 +1358,26 @@ impl Debug for BoxModule {
   }
 }
 
+// Out of line so that every module type using the default only adds a call.
+#[inline(never)]
+fn push_default_relative_identifier(identifier: &str, context: &str, out: &mut String) {
+  if context.is_empty() {
+    out.push_str(identifier);
+  } else {
+    push_make_paths_relative(context, identifier, out);
+  }
+}
+
 impl dyn Module {
+  /// Returns what [`Module::push_relative_identifier`] appends.
+  pub fn relative_identifier(&self, context: &str) -> String {
+    // Fits an identifier made of a single path; longer ones grow as needed.
+    let capacity = self.identifier().len() + context.len() + context.len() / 2 + 2;
+    let mut out = String::with_capacity(capacity);
+    self.push_relative_identifier(context, &mut out);
+    out
+  }
+
   pub fn downcast_ref<T: Module>(&self) -> Option<&T> {
     self.as_any().downcast_ref::<T>()
   }

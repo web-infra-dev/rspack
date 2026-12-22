@@ -255,14 +255,11 @@ impl Module for ProvideSharedModule {
     .into()
   }
 
-  fn relative_identifier(&self, context: &str) -> Cow<'_, str> {
-    if context.is_empty() {
-      return Cow::Borrowed(self.identifier.as_str());
-    }
+  fn push_relative_identifier(&self, context: &str, out: &mut String) {
     let name = contextify_request(context, &self.name);
     let request = contextify_request(context, &self.request);
     if matches!(name, Cow::Borrowed(_)) && matches!(request, Cow::Borrowed(_)) {
-      return Cow::Borrowed(self.identifier.as_str());
+      return out.push_str(&self.identifier);
     }
     let readable = Self::format_readable_identifier(
       &self.share_scope,
@@ -271,7 +268,7 @@ impl Module for ProvideSharedModule {
       &self.version,
       &request,
     );
-    Cow::Owned(Self::format_identifier(
+    out.push_str(&Self::format_identifier(
       &readable,
       &self.share_scope,
       self.layer.as_deref(),
@@ -281,11 +278,7 @@ impl Module for ProvideSharedModule {
       self.required_version.as_ref(),
       self.strict_version,
       self.tree_shaking_mode.as_deref(),
-    ))
-  }
-
-  fn push_relative_identifier(&self, context: &str, out: &mut String) {
-    out.push_str(&self.relative_identifier(context));
+    ));
   }
 
   fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {

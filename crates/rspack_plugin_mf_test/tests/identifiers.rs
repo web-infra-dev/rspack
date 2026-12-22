@@ -28,6 +28,10 @@ fn consume_options(
   }
 }
 
+fn relative_identifier(module: &dyn Module, context: &str) -> String {
+  module.relative_identifier(context)
+}
+
 #[test]
 fn provider_identifiers_distinguish_runtime_behavior() {
   let options = [
@@ -222,12 +226,12 @@ fn test_shared_relative_and_readable_identifiers_are_context_independent() {
 
   // Context-relative identifiers, readable identifiers, and lib_ident are identical across checkouts.
   assert_eq!(
-    consume_a.relative_identifier("/tmp/workspace-a"),
-    consume_b.relative_identifier("/tmp/workspace-b-longer"),
+    relative_identifier(&consume_a, "/tmp/workspace-a"),
+    relative_identifier(&consume_b, "/tmp/workspace-b-longer"),
   );
   assert_eq!(
-    provide_a.relative_identifier("/tmp/workspace-a"),
-    provide_b.relative_identifier("/tmp/workspace-b-longer"),
+    relative_identifier(&provide_a, "/tmp/workspace-a"),
+    relative_identifier(&provide_b, "/tmp/workspace-b-longer"),
   );
   assert_eq!(
     consume_a.lib_ident(LibIdentOptions {
@@ -280,24 +284,13 @@ fn test_shared_identifiers_contextify_loader_requests_and_absolute_share_keys() 
   let (consume_b, provide_b) = make_pair("/tmp/ws-b-extended");
 
   assert_eq!(
-    consume_a.relative_identifier("/tmp/ws-a"),
-    consume_b.relative_identifier("/tmp/ws-b-extended"),
+    relative_identifier(&consume_a, "/tmp/ws-a"),
+    relative_identifier(&consume_b, "/tmp/ws-b-extended"),
   );
   assert_eq!(
-    provide_a.relative_identifier("/tmp/ws-a"),
-    provide_b.relative_identifier("/tmp/ws-b-extended"),
+    relative_identifier(&provide_a, "/tmp/ws-a"),
+    relative_identifier(&provide_b, "/tmp/ws-b-extended"),
   );
-  // Deterministic IDs append to a shared buffer; both forms must stay in sync.
-  for module in [&consume_a as &dyn Module, &provide_a] {
-    for context in ["/tmp/ws-a", ""] {
-      let mut buffer = String::from("prefix ");
-      module.push_relative_identifier(context, &mut buffer);
-      assert_eq!(
-        buffer,
-        format!("prefix {}", module.relative_identifier(context))
-      );
-    }
-  }
   assert_eq!(
     consume_a.lib_ident(LibIdentOptions {
       context: "/tmp/ws-a",
@@ -315,13 +308,10 @@ fn test_shared_identifiers_contextify_loader_requests_and_absolute_share_keys() 
     }),
   );
   assert!(
-    consume_a
-      .relative_identifier("/tmp/ws-a")
-      .contains("(fallback: ./loader.js!./shared.js)")
+    relative_identifier(&consume_a, "/tmp/ws-a").contains("(fallback: ./loader.js!./shared.js)")
   );
   assert!(
-    provide_a
-      .relative_identifier("/tmp/ws-a")
+    relative_identifier(&provide_a, "/tmp/ws-a")
       .contains("./shared.js@1.0.0 = ./loader.js!./shared.js")
   );
 }
