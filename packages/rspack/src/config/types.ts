@@ -3358,9 +3358,6 @@ export type Experiments = {
    * @default false
    */
   deferImport?: boolean;
-
-  /** Group static imports in topological order once all their importers are known. */
-  topologicalModuleConcatenation?: boolean;
   /**
    * Enable source phase import feature
    * @default false

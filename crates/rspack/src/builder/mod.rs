@@ -3853,7 +3853,6 @@ pub struct ExperimentsBuilder {
   async_web_assembly: Option<bool>,
   /// Whether to enable defer import.
   defer_import: Option<bool>,
-  topological_module_concatenation: Option<bool>,
   /// Whether to enable source import.
   source_import: Option<bool>,
   // TODO: lazy compilation
@@ -3868,7 +3867,6 @@ impl From<Experiments> for ExperimentsBuilder {
       css: Some(value.css),
       async_web_assembly: None,
       defer_import: Some(value.defer_import),
-      topological_module_concatenation: Some(value.topological_module_concatenation),
       source_import: Some(value.source_import),
       pure_functions: Some(value.pure_functions),
       runtime_mode: Some(value.runtime_mode),
@@ -3883,7 +3881,6 @@ impl From<&mut ExperimentsBuilder> for ExperimentsBuilder {
       css: value.css.take(),
       async_web_assembly: value.async_web_assembly.take(),
       defer_import: value.defer_import.take(),
-      topological_module_concatenation: value.topological_module_concatenation.take(),
       source_import: value.source_import.take(),
       pure_functions: value.pure_functions.take(),
       runtime_mode: value.runtime_mode.take(),
@@ -3907,12 +3904,6 @@ impl ExperimentsBuilder {
   /// Set whether to enable async web assembly.
   pub fn async_web_assembly(&mut self, async_web_assembly: bool) -> &mut Self {
     self.async_web_assembly = Some(async_web_assembly);
-    self
-  }
-
-  /// Group static imports in topological order.
-  pub fn topological_module_concatenation(&mut self, enabled: bool) -> &mut Self {
-    self.topological_module_concatenation = Some(enabled);
     self
   }
 
@@ -3945,7 +3936,6 @@ impl ExperimentsBuilder {
     Ok(Experiments {
       css: d!(self.css, false),
       defer_import: d!(self.defer_import, false),
-      topological_module_concatenation: d!(self.topological_module_concatenation, false),
       source_import: d!(self.source_import, false),
       pure_functions: d!(self.pure_functions, _production),
       runtime_mode: d!(self.runtime_mode, RuntimeMode::Webpack),

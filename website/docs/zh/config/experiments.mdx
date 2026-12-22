@@ -364,23 +364,6 @@ const getDefault = compatGetDefaultExport(value);
   </Tab>
 </Tabs>
 
-## experiments.topologicalModuleConcatenation
-
-- **类型：** `boolean`
-- **默认值：** `false`
-
-开启 [optimization.concatenateModules](/zh/config/optimization#optimizationconcatenatemodules) 后，使用拓扑遍历决定模块如何拼接。假设两个模块都导入了同一个依赖，Rspack 会先确定这两个模块各自的分组。只有它们属于同一组时，共享依赖才有机会并入该组。对于循环依赖，Rspack 会把环中的模块作为一个整体判断。
-
-参与拼接的模块必须位于同一层，且所属的 chunk 集合相同。多个运行时可以共享一个拼接组，前提是组内的每条有效引用都在所有相关运行时中生效。例如，两个入口共用一个 chunk，两个入口都用到的计税函数可以与价格计算模块拼接，只有一个入口用到的折扣函数则保持独立。此实验可能跳过默认算法能找到的部分拼接机会。
-
-```js filename="rspack.config.mjs"
-export default {
-  experiments: {
-    topologicalModuleConcatenation: true,
-  },
-};
-```
-
 ## experiments.useInputFileSystem
 
 <ApiMeta addedVersion="1.3.14" />

@@ -110,6 +110,8 @@ export default {
 
 开启模块拼接优化，允许将多个模块拼接成单个模块以降低产物体积，提升压缩效率。此优化需要开启 [optimization.providedExports](#optimizationprovidedexports) 和 [optimization.usedExports](#optimizationusedexports)。默认情况下，`optimization.concatenateModules` 在 `production` 模式下启用，其它模式则禁用。
 
+Rspack 先处理引用者，再处理被引用的模块。例如，两个组件都导入了同一个工具函数所在的模块。如果两个组件已经拼接到同一组，工具模块就有机会加入这一组。如果两个组件在同一运行时中分属不同的组，工具模块会保留独立的模块工厂。对于循环依赖，Rspack 会把环内的模块作为整体判断能否加入外部的拼接组。
+
 ```js filename="rspack.config.mjs"
 export default {
   optimization: {

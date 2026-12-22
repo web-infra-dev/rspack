@@ -5,7 +5,6 @@ export default defineConfig({
   mode: 'production',
   entry: { a: './a.js', b: './b.js' },
   output: { filename: '[name].js' },
-  experiments: { topologicalModuleConcatenation: true },
   module: {
     rules: [{ test: /discount\.js$/, sideEffects: false }],
   },

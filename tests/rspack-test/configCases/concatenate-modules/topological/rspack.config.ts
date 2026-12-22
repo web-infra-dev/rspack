@@ -3,7 +3,6 @@ import { ConcatenatedModule, type Compiler } from '@rspack/core';
 
 export default defineConfig({
   mode: 'production',
-  experiments: { topologicalModuleConcatenation: true },
   module: {
     rules: [{ test: /\.txt$/, type: 'asset/resource' }],
   },
