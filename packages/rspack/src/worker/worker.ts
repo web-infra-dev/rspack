@@ -1,19 +1,14 @@
 import { executeWorkerLoaders } from '../loader-runner/parallel-v2/worker';
-import {
-  getWorkerThreadData,
-  subscribeWorkerTasks,
-  WorkerTaskRegistry,
-} from './subscribe';
+import { getWorkerThreadData, subscribeWorkerTasks } from './subscribe';
 
 const workerData = getWorkerThreadData();
 const ownerThreadId = workerData?.ownerThreadId;
 
 if (ownerThreadId !== undefined) {
-  const registry = new WorkerTaskRegistry();
-  registry.register('Loader', ({ request }) =>
-    executeWorkerLoaders(request, workerData?.poolId),
-  );
-  subscribeWorkerTasks(ownerThreadId, registry);
+  const poolId = workerData?.poolId;
+  subscribeWorkerTasks(ownerThreadId, {
+    Loader: ({ request }) => executeWorkerLoaders(request, poolId),
+  });
 }
 
 // Tinypool runs a single no-op check to surface startup errors.
