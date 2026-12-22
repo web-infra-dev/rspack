@@ -1,1 +1,1 @@
-export { rs as helper, rstest } from '@rstest/core';
+export { rstest } from '@rstest/core';
