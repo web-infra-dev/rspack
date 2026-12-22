@@ -110,6 +110,9 @@ async fn wait_pending_changed(watcher: &FsWatcher, expected: &[&Path]) {
   loop {
     let (changed, _) = watcher.peek_aggregated();
     if expected.iter().all(|p| changed.contains(p.as_str())) {
+      // Let paired OS write notifications (e.g. Linux IN_MODIFY + IN_CLOSE_WRITE)
+      // finish stat delivery before the caller drains `take_aggregated()`.
+      tokio::time::sleep(Duration::from_millis(150)).await;
       return;
     }
     assert!(
