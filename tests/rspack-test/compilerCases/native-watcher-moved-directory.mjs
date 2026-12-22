@@ -92,13 +92,17 @@ export default ["files", "missing"].map((dependency) => ({
 			);
 			// A late ready.js notification can share the moved files' batch.
 			const expectMovedFiles = (paths) => {
-				expect(paths).toEqual(expect.arrayContaining(children));
-				expect(paths).not.toContain(ignored);
-				expect(paths).not.toContain(unregistered);
+				const actual = new Set(paths);
+				actual.delete(ready);
+				expect(actual).toEqual(new Set(children));
 			};
 			expectMovedFiles(batches.flatMap((batch) => batch.changes));
-			expectMovedFiles([...changes(events)]);
+			expectMovedFiles(changes(events));
 			expect(batches.flatMap((batch) => batch.removals)).toEqual([]);
+			for (const event of events) {
+				expect(event.path).not.toBe(ignored);
+				expect(event.path).not.toBe(unregistered);
+			}
 			for (const batch of batches) {
 				for (const child of children) {
 					if (batch.changes.includes(child))
