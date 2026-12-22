@@ -1,4 +1,5 @@
 pub(crate) mod native;
+pub(crate) mod poll;
 
 use std::sync::Arc;
 #[cfg(feature = "testing")]
@@ -17,7 +18,7 @@ use crate::{
   graph::{DirId, OsWatchId},
 };
 
-/// Raw OS-level notification routed to a specific [`DirId`].
+/// Raw OS-level or poll-level notification routed to a specific [`DirId`].
 #[derive(Debug, Clone)]
 pub(crate) enum OsEvent {
   /// Event for a child entry inside `dir_id`, or `filename: None` when the
