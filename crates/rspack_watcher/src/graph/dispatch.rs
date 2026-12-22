@@ -269,7 +269,7 @@ impl WatcherEngine {
                 dependencies.push(p, fs_kind);
               }
               SubConsumer::ParentGuard { child_dir } => {
-                if !self.dirs.get(child_dir).is_some_and(|dw| dw.unreadable) {
+                if !self.unreadable_dirs.contains(&child_dir) {
                   self.recover_directory_with_events(child_dir, mtime, &mut followups);
                 }
               }

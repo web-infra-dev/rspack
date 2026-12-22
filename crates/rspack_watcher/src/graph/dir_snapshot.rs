@@ -460,7 +460,6 @@ impl DirNode {
     effects: &mut Vec<DirEffect>,
   ) {
     self.exists = false;
-    self.unreadable = !gone;
     self.removals += 1;
     self.clear_entries_on_removal(mode.is_initial(), events, effects);
     if mode.is_initial() {

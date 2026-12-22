@@ -481,8 +481,11 @@ impl ScanHarness {
       .engine
       .dir_by_path
       .get(&norm)
-      .and_then(|&id| guard.engine.dirs.get(id))
-      .is_some_and(|dw| !dw.exists && !dw.unreadable)
+      .copied()
+      .is_some_and(|id| {
+        !guard.engine.unreadable_dirs.contains(&id)
+          && guard.engine.dirs.get(id).is_some_and(|dw| !dw.exists)
+      })
   }
 
   pub fn close(&self) {

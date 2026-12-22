@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use rspack_paths::{InternedPath, InternedPathMap};
-use rspack_util::fx_hash::FxHashMap;
+use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 use slotmap::SlotMap;
 use tokio::sync::mpsc;
 
@@ -67,6 +67,7 @@ impl DeferredBatchScans {
 pub(crate) struct WatcherEngine {
   pub(crate) dirs: SlotMap<DirId, DirNode>,
   pub(crate) dir_by_path: InternedPathMap<DirId>,
+  pub(crate) unreadable_dirs: FxHashSet<DirId>,
   pub(crate) subs: SlotMap<SubId, Subscription>,
 
   pub(crate) logical_files: LogicalPathMap<LogicalSub>,
@@ -112,6 +113,7 @@ impl WatcherEngine {
     Self {
       dirs: SlotMap::with_key(),
       dir_by_path: InternedPathMap::default(),
+      unreadable_dirs: FxHashSet::default(),
       subs: SlotMap::with_key(),
       logical_files: LogicalPathMap::default(),
       logical_dirs: LogicalPathMap::default(),
@@ -213,7 +215,7 @@ impl WatcherEngine {
         std::fs::metadata(os_dir_path(&norm).as_ref()),
         Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
       ) {
-        self.dirs[id].unreadable = true;
+        self.set_dir_unreadable(id, true);
       }
       self.attach_parent_guard(id, true);
     }
@@ -459,11 +461,20 @@ impl WatcherEngine {
     }
   }
 
+  pub(crate) fn set_dir_unreadable(&mut self, dir_id: DirId, unreadable: bool) {
+    if unreadable {
+      self.unreadable_dirs.insert(dir_id);
+    } else {
+      self.unreadable_dirs.remove(&dir_id);
+    }
+  }
+
   fn teardown_dir(&mut self, dir_id: DirId, close_stack: &mut Vec<SubId>) {
     let Some(mut dw) = self.dirs.remove(dir_id) else {
       return;
     };
     self.dir_by_path.remove(&dw.path);
+    self.unreadable_dirs.remove(&dir_id);
     dw.scan.cancel();
     if let Some(os_id) = dw.os_watch.take() {
       self.event_source.release(os_id);

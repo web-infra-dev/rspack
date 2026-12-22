@@ -127,26 +127,29 @@ impl WatcherEngine {
   pub(crate) fn enter_absent_state(&mut self, dir_id: DirId, gone: bool) {
     if let Some(dw) = self.dirs.get_mut(dir_id) {
       dw.exists = false;
-      dw.unreadable = !gone;
       if let Some(os_id) = dw.os_watch.take() {
         self.event_source.release(os_id);
       }
+      self.set_dir_unreadable(dir_id, !gone);
     }
     self.attach_parent_guard(dir_id, gone);
   }
 
   pub(crate) fn recover_unreadable_under(&mut self, changed_dir: &InternedPath) {
-    if !self.dirs.values().any(|dw| dw.unreadable) {
+    if self.unreadable_dirs.is_empty() {
       return;
     }
     let norm = normalize_dir_path(changed_dir);
     let candidates: Vec<DirId> = self
-      .dirs
+      .unreadable_dirs
       .iter()
-      .filter(|(_, dw)| {
-        dw.unreadable && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path()))
+      .copied()
+      .filter(|&id| {
+        self
+          .dirs
+          .get(id)
+          .is_some_and(|dw| dw.path == norm || dw.path.as_path().starts_with(norm.as_path()))
       })
-      .map(|(id, _)| id)
       .collect();
     for dir_id in candidates {
       let Some((path, has_os_watch)) = self
@@ -197,8 +200,8 @@ impl WatcherEngine {
     match std::fs::read_dir(os_path.as_ref()) {
       Ok(_) => {}
       Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-        if let Some(dw) = self.dirs.get_mut(dir_id) {
-          dw.unreadable = true;
+        if self.dirs.contains_key(dir_id) {
+          self.set_dir_unreadable(dir_id, true);
         }
         events.push(DirEvent::DirChanged {
           dir: dir_id,
@@ -211,11 +214,11 @@ impl WatcherEngine {
       }
       Err(_) => return,
     }
+    self.set_dir_unreadable(dir_id, false);
     let Some(dw) = self.dirs.get_mut(dir_id) else {
       return;
     };
     dw.exists = true;
-    dw.unreadable = false;
     dw.is_symlink_dir = is_symlink;
     dw.removal_reported = false;
     if dw.os_watch.is_none() {

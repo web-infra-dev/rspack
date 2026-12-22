@@ -235,18 +235,19 @@ impl DirNode {
     }
   }
 
+  #[allow(clippy::too_many_arguments)]
   pub(crate) fn apply_scan_entries(
     &mut self,
     mode: ScanMode,
     dir_mtime: Option<SystemTime>,
     entries: Vec<ScannedItem>,
     follow_symlinks: bool,
+    was_unreadable: bool,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
   ) {
     let initial = mode.is_initial();
     let replaced_on_disk = std::mem::take(&mut self.replaced_on_disk);
-    let was_unreadable = std::mem::replace(&mut self.unreadable, false);
     self.exists = true;
     self.removal_reported = false;
     self.listed = true;
