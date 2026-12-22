@@ -496,7 +496,9 @@ impl WatcherEngine {
                     prop_queue.push_back((parent_dir, next_item, next_initial));
                   }
                 }
-                _ => {}
+                SubConsumer::ExternalEntry { .. }
+                | SubConsumer::ParentGuard { .. }
+                | SubConsumer::SymlinkFileTarget { .. } => {}
               }
             }
           }

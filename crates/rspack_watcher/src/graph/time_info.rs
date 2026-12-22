@@ -39,13 +39,9 @@ fn is_internal_only_dir(dw: &DirNode, subs: &SlotMap<SubId, Subscription>) -> bo
     return false;
   }
   dw.entry_subs.values().flatten().all(|&sub_id| {
-    subs.get(sub_id).is_some_and(|s| {
-      !s.is_active()
-        || matches!(
-          s.consumer,
-          SubConsumer::ParentGuard { .. } | SubConsumer::SymlinkFileTarget { .. }
-        )
-    })
+    subs
+      .get(sub_id)
+      .is_some_and(|s| !s.is_active() || s.consumer.is_internal())
   })
 }
 
@@ -212,7 +208,10 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
           .filter(|s| s.is_active())
           .filter_map(|s| match &s.consumer {
             SubConsumer::ExternalDir { logical, .. } => Some(logical.clone()),
-            _ => None,
+            SubConsumer::ExternalEntry { .. }
+            | SubConsumer::NestedChild { .. }
+            | SubConsumer::ParentGuard { .. }
+            | SubConsumer::SymlinkFileTarget { .. } => None,
           })
           .collect();
         if engine.follow_symlinks {
