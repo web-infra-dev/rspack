@@ -1,6 +1,5 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { pluginNodePolyfill } from '@rsbuild/plugin-node-polyfill';
 import { define } from 'rstack';
@@ -47,10 +46,6 @@ define.lib({
       syntax: 'es2023',
       dts: {
         build: true,
-        tsgo: true,
-        typescriptPath: fileURLToPath(
-          import.meta.resolve('@typescript/native'),
-        ),
       },
       output: {
         autoExternal: false,

@@ -50,7 +50,6 @@
     "@rstackjs/maintainer-skills": "catalog:",
     "@rstackjs/skills": "catalog:",
     "@types/node": "catalog:",
-    "@typescript/native": "catalog:",
     "commander": "catalog:",
     "cross-env": "catalog:",
     "heading-case": "catalog:",
