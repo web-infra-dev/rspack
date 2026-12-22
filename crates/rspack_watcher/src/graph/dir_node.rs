@@ -227,27 +227,6 @@ impl DirNode {
     })
   }
 
-  pub(crate) fn has_missing_sub(
-    &self,
-    entry: &InternedPath,
-    subs: &SlotMap<SubId, Subscription>,
-  ) -> bool {
-    self.entry_subs.get(entry).is_some_and(|list| {
-      list.iter().any(|&id| {
-        subs.get(id).is_some_and(|s| {
-          s.is_active()
-            && matches!(
-              s.consumer,
-              SubConsumer::ExternalEntry {
-                kind: super::ExternalEntryKind::Missing,
-                ..
-              }
-            )
-        })
-      })
-    })
-  }
-
   pub(crate) fn has_external_sub(&self, subs: &SlotMap<SubId, Subscription>) -> bool {
     self.self_subs.iter().any(|&id| {
       subs

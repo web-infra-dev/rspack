@@ -13,12 +13,11 @@ use super::{
   messages::{EngineMsg, ResolvedWatchItem},
   types::{
     ChangeKind, DirId, ExternalEntryKind, LogicalKind, LogicalSub, ResolvedTargets, SubConsumer,
-    SubTarget,
   },
 };
 use crate::{
   IgnoredMatcher, ResolvedEvents,
-  paths::{LogicalPath, normalize_dir_path, os_dir_path},
+  paths::{LogicalPath, os_dir_path},
   time::probe_directory,
 };
 
@@ -417,26 +416,13 @@ impl WatcherEngine {
     deferred: Vec<LogicalSub>,
     ignored_demote_paths: &InternedPathSet,
   ) {
-    let mut removed_file_entries = Vec::new();
     for lsub in deferred {
       if let Some(target_sub) = lsub.target_sub
         && let Some(sub) = self.subs.get(target_sub)
+        && matches!(sub.consumer, SubConsumer::ExternalDir { .. })
       {
-        match sub.consumer {
-          SubConsumer::ExternalDir { .. } => {
-            let dir_id = sub.dir;
-            self.demote_dir_to_active_ancestor(dir_id, ignored_demote_paths);
-          }
-          SubConsumer::ExternalEntry {
-            kind: ExternalEntryKind::File | ExternalEntryKind::FileHop | ExternalEntryKind::DirHop,
-            ..
-          } => {
-            if let SubTarget::Entry(ref entry) = sub.target {
-              removed_file_entries.push((sub.dir, entry.clone()));
-            }
-          }
-          _ => {}
-        }
+        let dir_id = sub.dir;
+        self.demote_dir_to_active_ancestor(dir_id, ignored_demote_paths);
       }
       if let Some(sub) = lsub.target_sub {
         self.close_sub(sub);
@@ -444,31 +430,6 @@ impl WatcherEngine {
       for hop in lsub.hop_subs {
         self.close_sub(hop);
       }
-    }
-    for (dir_id, entry) in removed_file_entries {
-      self.prune_demoted_file_time(dir_id, &entry);
-    }
-  }
-
-  fn prune_demoted_file_time(&mut self, dir_id: DirId, entry: &InternedPath) {
-    let below_context = entry.ancestors().skip(1).any(|ancestor| {
-      let norm = normalize_dir_path(&InternedPath::from(ancestor));
-      self
-        .dir_by_path
-        .get(&norm)
-        .is_some_and(|&id| self.dirs[id].has_external_sub(&self.subs))
-    });
-    if below_context {
-      return;
-    }
-    let Some(dw) = self.dirs.get_mut(dir_id) else {
-      return;
-    };
-    if !dw.nested_watching
-      && !dw.has_file_level_sub(entry, &self.subs)
-      && dw.has_missing_sub(entry, &self.subs)
-    {
-      dw.clear_file(entry, |record| record.time = None);
     }
   }
 
