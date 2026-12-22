@@ -1205,7 +1205,7 @@ impl ModuleGraph {
 
   pub fn batch_set_connections_original_module(
     &mut self,
-    tasks: Vec<(ModuleGraphConnectionId, ModuleIdentifier)>,
+    tasks: impl IntoIterator<Item = (ModuleGraphConnectionId, ModuleIdentifier)>,
   ) {
     for (connection_id, original_module_identifier) in tasks {
       self
@@ -1217,7 +1217,7 @@ impl ModuleGraph {
 
   pub fn batch_set_connections_module(
     &mut self,
-    tasks: Vec<(ModuleGraphConnectionId, ModuleIdentifier)>,
+    tasks: impl IntoIterator<Item = (ModuleGraphConnectionId, ModuleIdentifier)>,
   ) {
     for (connection_id, module_identifier) in tasks {
       self
@@ -1227,13 +1227,9 @@ impl ModuleGraph {
     }
   }
 
-  pub fn batch_add_connections(
+  pub fn batch_add_connections<T: AsRef<[ModuleGraphConnectionId]>>(
     &mut self,
-    tasks: Vec<(
-      ModuleIdentifier,
-      Vec<ModuleGraphConnectionId>,
-      Vec<ModuleGraphConnectionId>,
-    )>,
+    tasks: impl IntoIterator<Item = (ModuleIdentifier, T, T)>,
   ) {
     for (mid, outgoings, incomings) in tasks {
       let mgm = self
@@ -1241,23 +1237,20 @@ impl ModuleGraph {
         .module_graph_modules
         .get_mut(&mid)
         .expect("should have mgm");
+      let outgoings = outgoings.as_ref();
       mgm.reserve_outgoing_connections(outgoings.len());
-      for outgoing in outgoings {
+      for &outgoing in outgoings {
         mgm.add_outgoing_connection(outgoing);
       }
-      for incoming in incomings {
+      for &incoming in incomings.as_ref() {
         mgm.add_incoming_connection(incoming);
       }
     }
   }
 
-  pub fn batch_remove_connections(
+  pub fn batch_remove_connections<T: AsRef<[ModuleGraphConnectionId]>>(
     &mut self,
-    tasks: Vec<(
-      ModuleIdentifier,
-      Vec<ModuleGraphConnectionId>,
-      Vec<ModuleGraphConnectionId>,
-    )>,
+    tasks: impl IntoIterator<Item = (ModuleIdentifier, T, T)>,
   ) {
     for (mid, outgoings, incomings) in tasks {
       let mgm = self
@@ -1265,10 +1258,10 @@ impl ModuleGraph {
         .module_graph_modules
         .get_mut(&mid)
         .expect("should have mgm");
-      for outgoing in outgoings.iter() {
+      for outgoing in outgoings.as_ref() {
         mgm.remove_outgoing_connection(outgoing);
       }
-      for incoming in incomings.iter() {
+      for incoming in incomings.as_ref() {
         mgm.remove_incoming_connection(incoming);
       }
     }

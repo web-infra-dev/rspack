@@ -12,57 +12,65 @@ use rspack_core::{
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::selection::{InnerBailouts, Node};
+use super::{
+  module_runtime,
+  selection::{InnerBailouts, Node},
+};
 
-struct RootImports {
+struct UngroupedRootImports {
   root: ModuleIdentifier,
   runtime: RuntimeSpec,
-  targets: Vec<ModuleIdentifier>,
+  targets: SmallVec<[ModuleIdentifier; 2]>,
 }
 
 // A shared dependency can have thousands of importers. Capture each relevant
 // module once before rewiring the graph. Only stats needs per-root explanations.
 #[derive(Debug, Default)]
-struct Facts {
+struct ModuleBailoutInfo {
   chunks: SmallVec<[ChunkUkey; 1]>,
   reason: Option<Arc<Cow<'static, str>>>,
-  imports: Vec<Incoming>,
+  incoming: Vec<IncomingReference>,
 }
 
 #[derive(Debug)]
-struct Incoming {
+struct IncomingReference {
   origin: Option<ModuleIdentifier>,
   unsupported: Option<&'static str>,
-  condition: RuntimeCondition,
+  // Most edges are active in every runtime. Store a set only for a partial match.
+  active_runtimes: Option<Box<RuntimeSpec>>,
 }
 
 #[derive(Debug)]
-struct Snapshot {
-  facts: IdentifierMap<Facts>,
-  names: FxHashMap<ChunkUkey, Option<Box<str>>>,
+struct BailoutSnapshot {
+  facts: IdentifierMap<ModuleBailoutInfo>,
+  chunk_names: FxHashMap<ChunkUkey, Option<Box<str>>>,
 }
 
 #[derive(Debug)]
-struct Bailout {
+struct RootBailout {
   root: ModuleIdentifier,
   runtime: RuntimeSpec,
-  snapshot: Arc<Snapshot>,
+  snapshot: Arc<BailoutSnapshot>,
 }
 
-pub(super) fn record(compilation: &mut Compilation, nodes: &[Node], reasons: &InnerBailouts) {
-  let roots = collect_root_imports(compilation, nodes);
+pub(super) fn record_bailouts(
+  compilation: &mut Compilation,
+  nodes: &[Node],
+  reasons: &InnerBailouts,
+) {
+  let roots = collect_ungrouped_root_imports(compilation, nodes);
   if roots.is_empty() {
     return;
   }
-  let snapshot = Arc::new(Snapshot::capture(compilation, &roots, reasons));
+  let snapshot = Arc::new(BailoutSnapshot::capture(compilation, &roots, reasons));
   let mg = compilation.get_module_graph_mut();
-  for RootImports {
+  for UngroupedRootImports {
     root,
     runtime,
     targets,
   } in roots
   {
-    let reason: Arc<dyn OptimizationBailoutReason> = Arc::new(Bailout {
+    let reason: Arc<dyn OptimizationBailoutReason> = Arc::new(RootBailout {
       root,
       runtime,
       snapshot: Arc::clone(&snapshot),
@@ -95,10 +103,11 @@ fn is_active(
   )
 }
 
-fn collect_root_imports(compilation: &Compilation, nodes: &[Node]) -> Vec<RootImports> {
+fn collect_ungrouped_root_imports(
+  compilation: &Compilation,
+  nodes: &[Node],
+) -> Vec<UngroupedRootImports> {
   let mg = compilation.get_module_graph();
-  let artifact = &compilation.build_chunk_graph_artifact;
-  let cg = &artifact.chunk_graph;
   nodes
     .par_iter()
     .with_min_len(128)
@@ -107,8 +116,7 @@ fn collect_root_imports(compilation: &Compilation, nodes: &[Node]) -> Vec<RootIm
       if !node.can_be_root || node.grouped {
         return None;
       }
-      let runtime =
-        RuntimeSpec::from_runtimes(cg.get_module_runtimes_iter(root, &artifact.chunk_by_ukey));
+      let runtime = module_runtime(compilation, root);
       let mut targets = mg
         .module_by_identifier(&root)
         .expect("root")
@@ -122,20 +130,24 @@ fn collect_root_imports(compilation: &Compilation, nodes: &[Node]) -> Vec<RootIm
           let target = *edge.module_identifier();
           (target != root && is_active(compilation, edge, Some(&runtime))).then_some(target)
         })
-        .collect::<Vec<_>>();
+        .collect::<SmallVec<[_; 2]>>();
       targets.sort_unstable();
       targets.dedup();
-      (!targets.is_empty()).then_some(RootImports {
+      (!targets.is_empty()).then(|| UngroupedRootImports {
         root,
-        runtime,
+        runtime: runtime.into_owned(),
         targets,
       })
     })
     .collect()
 }
 
-impl Snapshot {
-  fn capture(compilation: &Compilation, roots: &[RootImports], reasons: &InnerBailouts) -> Self {
+impl BailoutSnapshot {
+  fn capture(
+    compilation: &Compilation,
+    roots: &[UngroupedRootImports],
+    reasons: &InnerBailouts,
+  ) -> Self {
     let mg = compilation.get_module_graph();
     let artifact = &compilation.build_chunk_graph_artifact;
     let targets: IdentifierSet = roots
@@ -157,14 +169,14 @@ impl Snapshot {
       .map(|id| {
         (
           id,
-          Facts::capture(compilation, id, targets.contains(&id), reasons),
+          ModuleBailoutInfo::capture(compilation, id, targets.contains(&id), reasons),
         )
       })
       .collect();
-    let mut names = FxHashMap::default();
+    let mut chunk_names = FxHashMap::default();
     for info in facts.values() {
       for &key in &info.chunks {
-        names.entry(key).or_insert_with(|| {
+        chunk_names.entry(key).or_insert_with(|| {
           artifact
             .chunk_by_ukey
             .expect_get(&key)
@@ -174,11 +186,11 @@ impl Snapshot {
       }
     }
 
-    Self { facts, names }
+    Self { facts, chunk_names }
   }
 }
 
-impl Facts {
+impl ModuleBailoutInfo {
   fn capture(
     compilation: &Compilation,
     id: ModuleIdentifier,
@@ -188,7 +200,7 @@ impl Facts {
     let mg = compilation.get_module_graph();
     let artifact = &compilation.build_chunk_graph_artifact;
     let cg = &artifact.chunk_graph;
-    let mut info = Facts {
+    let mut info = ModuleBailoutInfo {
       reason: reasons.get(&id).map(Arc::clone),
       ..Default::default()
     };
@@ -199,8 +211,7 @@ impl Facts {
     if info.reason.is_some() {
       return info;
     }
-    let runtime =
-      RuntimeSpec::from_runtimes(cg.get_module_runtimes_iter(id, &artifact.chunk_by_ukey));
+    let runtime = module_runtime(compilation, id);
 
     for edge in mg.get_incoming_connections(&id) {
       let dep = mg.dependency_by_id(&edge.dependency_id);
@@ -223,29 +234,32 @@ impl Facts {
                 .any(|r| rt.is_none_or(|rt| !rt.is_disjoint(r)))
           })
       });
-      if !matches!(condition, RuntimeCondition::Boolean(false)) {
-        info.imports.push(Incoming {
-          origin,
-          unsupported,
-          condition,
-        });
-      }
+      let active_runtimes = match condition {
+        RuntimeCondition::Boolean(false) => continue,
+        RuntimeCondition::Boolean(true) => None,
+        RuntimeCondition::Spec(spec) => Some(Box::new(spec)),
+      };
+      info.incoming.push(IncomingReference {
+        origin,
+        unsupported,
+        active_runtimes,
+      });
     }
 
     info
   }
 }
 
-impl Incoming {
+impl IncomingReference {
   fn applies_to(&self, runtime: &RuntimeSpec) -> bool {
-    match &self.condition {
-      RuntimeCondition::Boolean(active) => *active,
-      RuntimeCondition::Spec(spec) => !spec.is_disjoint(runtime),
-    }
+    self
+      .active_runtimes
+      .as_ref()
+      .is_none_or(|spec| !spec.is_disjoint(runtime))
   }
 }
 
-impl OptimizationBailoutReason for Bailout {
+impl OptimizationBailoutReason for RootBailout {
   fn message(
     &self,
     module: ModuleIdentifier,
@@ -268,7 +282,7 @@ impl OptimizationBailoutReason for Bailout {
     };
     let name = readable(module);
     let chunk_name = |key: &ChunkUkey| {
-      self.snapshot.names[key]
+      self.snapshot.chunk_names[key]
         .as_deref()
         .unwrap_or("unnamed chunk(s)")
     };
@@ -293,11 +307,11 @@ impl OptimizationBailoutReason for Bailout {
     }
 
     let mut others = IdentifierSet::default();
-    for edge in info.imports.iter().filter(|e| e.applies_to(&self.runtime)) {
+    for edge in info.incoming.iter().filter(|e| e.applies_to(&self.runtime)) {
       let Some(origin) = edge.origin else {
         return format!("{prefix}: Module {name} is referenced");
       };
-      if let RuntimeCondition::Spec(set) = &edge.condition
+      if let Some(set) = &edge.active_runtimes
         && !self.runtime.is_subset(set)
       {
         return format!(
@@ -333,7 +347,7 @@ impl OptimizationBailoutReason for Bailout {
   }
 }
 
-impl Bailout {
+impl RootBailout {
   fn importer_reason(
     &self,
     module: ModuleIdentifier,
@@ -347,7 +361,7 @@ impl Bailout {
         return Some(format!("{prefix} because of {id}: {reason}"));
       }
       let mut syntax: IdentifierMap<Vec<&'static str>> = IdentifierMap::default();
-      for edge in &fact.imports {
+      for edge in &fact.incoming {
         let Some(origin) = edge.origin else { continue };
         if origin == id || !edge.applies_to(&self.runtime) {
           continue;

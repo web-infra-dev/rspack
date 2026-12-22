@@ -3,40 +3,48 @@ use indexmap::IndexSet;
 use rspack_collections::IdentifierSet;
 use rspack_core::{ChunkUkey, Compilation};
 use rustc_hash::{FxBuildHasher, FxHashMap};
+use smallvec::SmallVec;
 
-use super::{Edges, EntryCopy, Groups, ImportGraph, Node, assign_groups, new_group};
+use super::{Edges, EntryCopy, GroupsByRoot, ImportGraph, Node, assign_group_roots, new_group};
 
 impl ImportGraph<'_> {
   // Entry chunks can already contain separate copies of a module. Partition
   // incoming edges by runtime so a require in one entry does not block ESM
   // concatenation in another. Never create a new copy or split a shared root.
-  pub(super) fn add_entry_copies(&self, nodes: &[Node], owners: &[u32], groups: &mut Groups) {
+  pub(super) fn merge_entry_copies(
+    &self,
+    nodes: &[Node],
+    owners: &[u32],
+    groups: &mut GroupsByRoot,
+  ) {
     let compilation = self.compilation;
     let mg = compilation.get_module_graph();
     let artifact = &compilation.build_chunk_graph_artifact;
     let cg = &artifact.chunk_graph;
     let mut seen = IdentifierSet::default();
-    let mut graph = CopyGraph::default();
+    let mut graph = EntryCopyGraph::default();
+    let mut chunk_by_runtime = FxHashMap::default();
+    let mut incoming_by_chunk: FxHashMap<_, SmallVec<[_; 2]>> = FxHashMap::default();
     for (i, node) in nodes.iter().enumerate() {
       let id = node.id;
       if !node.can_be_inner || owners[i] as usize != i || cg.get_number_of_module_chunks(id) < 2 {
         continue;
       }
       let chunks = cg.get_module_chunks(id);
-      let mut by_runtime = FxHashMap::default();
+      chunk_by_runtime.clear();
       if !chunks.iter().all(|key| {
         let runtime = artifact.chunk_by_ukey.expect_get(key).runtime();
         !runtime.is_empty()
           && runtime
             .iter()
-            .all(|&r| by_runtime.insert(r, *key).is_none())
+            .all(|&r| chunk_by_runtime.insert(r, *key).is_none())
       }) {
         continue;
       }
-      let mut local: FxHashMap<_, Vec<_>> = FxHashMap::default();
+      incoming_by_chunk.clear();
       for edge in mg.get_incoming_connections(&id) {
         let Some(origin) = edge.original_module_identifier else {
-          local.clear();
+          incoming_by_chunk.clear();
           break;
         };
         if cg.get_number_of_module_chunks(origin) == 0 {
@@ -46,8 +54,8 @@ impl ImportGraph<'_> {
           .get_module_runtimes_iter(origin, &artifact.chunk_by_ukey)
           .flat_map(|rt| rt.iter())
         {
-          if let Some(&key) = by_runtime.get(r) {
-            local.entry(key).or_default().push(edge);
+          if let Some(&key) = chunk_by_runtime.get(r) {
+            incoming_by_chunk.entry(key).or_default().push(edge);
           }
         }
       }
@@ -59,15 +67,15 @@ impl ImportGraph<'_> {
           group: source,
         };
         let runtime = artifact.chunk_by_ukey.expect_get(&key).runtime();
-        let edges = local.remove(&key).into_iter().flatten();
-        let mut parents = self.importers(id, runtime, Some(&copy), edges, &mut seen);
+        let edges = incoming_by_chunk.remove(&key).into_iter().flatten();
+        let mut importers = self.eligible_importers(id, runtime, Some(&copy), edges, &mut seen);
         // Collapse the already planned groups. A shared importer can itself
         // move into a different single-chunk root in each runtime.
-        for parent in &mut parents {
-          *parent = graph.vertex(key, owners[*parent as usize]);
+        for parent in &mut importers {
+          *parent = graph.intern_vertex(key, owners[*parent as usize]);
         }
-        let vertex = graph.vertex(key, i as u32);
-        graph.parents[vertex as usize] = parents;
+        let vertex = graph.intern_vertex(key, i as u32);
+        graph.importers[vertex as usize] = importers;
         copies.push(vertex);
       }
       graph.copies.push((i as u32, copies));
@@ -79,28 +87,28 @@ impl ImportGraph<'_> {
 // Chunk-local graphs are disjoint, so a single SCC traversal can process
 // them together. Single-chunk importers are terminal vertices.
 #[derive(Default)]
-struct CopyGraph {
+struct EntryCopyGraph {
   vertices: IndexSet<(ChunkUkey, u32), FxBuildHasher>,
-  parents: Vec<Edges>,
+  importers: Vec<Edges>,
   // Global root and its local vertices, in the original module order.
   copies: Vec<(u32, Edges)>,
 }
 
-impl CopyGraph {
-  fn vertex(&mut self, chunk: ChunkUkey, root: u32) -> u32 {
+impl EntryCopyGraph {
+  fn intern_vertex(&mut self, chunk: ChunkUkey, root: u32) -> u32 {
     let (index, inserted) = self.vertices.insert_full((chunk, root));
     if inserted {
-      self.parents.push(Edges::new());
+      self.importers.push(Edges::new());
     }
     u32::try_from(index).expect("too many module copies")
   }
 
-  fn apply(self, compilation: &Compilation, nodes: &[Node], groups: &mut Groups) {
+  fn apply(self, compilation: &Compilation, nodes: &[Node], groups: &mut GroupsByRoot) {
     if self.copies.is_empty() {
       return;
     }
     let cg = &compilation.build_chunk_graph_artifact.chunk_graph;
-    let mut targets = assign_groups(&self.parents);
+    let mut targets = assign_group_roots(&self.importers);
     // A copy can only disappear into a root unique to its own chunk.
     // A root shared across chunks would change all its other copies too.
     for target in &mut targets {
@@ -140,7 +148,7 @@ impl CopyGraph {
   // A planned group replaces its root in every chunk. If one copy must
   // keep the factory, retain all siblings and the dependencies that were
   // going to move through them. Only build reverse edges on this slow path.
-  fn retain_shared_groups(&self, groups: &Groups, targets: &mut [u32]) {
+  fn retain_shared_groups(&self, groups: &GroupsByRoot, targets: &mut [u32]) {
     let mut pending = Vec::new();
     for (root, copies) in &self.copies {
       if groups.contains_key(root) && copies.iter().any(|&v| targets[v as usize] == BLOCKED) {
@@ -155,9 +163,9 @@ impl CopyGraph {
     if pending.is_empty() {
       return;
     }
-    let mut dependents = vec![Edges::new(); self.parents.len()];
-    for (v, parents) in self.parents.iter().enumerate() {
-      for &parent in parents {
+    let mut dependents = vec![Edges::new(); self.importers.len()];
+    for (v, importers) in self.importers.iter().enumerate() {
+      for &parent in importers {
         dependents[parent as usize].push(v as u32);
       }
     }

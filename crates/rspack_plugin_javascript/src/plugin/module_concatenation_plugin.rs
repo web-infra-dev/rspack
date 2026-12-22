@@ -7,6 +7,8 @@ mod scc;
 mod selection;
 mod topological;
 
+use std::borrow::Cow;
+
 use rspack_collections::IdentifierIndexSet;
 use rspack_core::{
   Compilation, CompilationOptimizeChunkModules, Logger, ModuleIdentifier, Plugin, RuntimeSpec,
@@ -40,32 +42,51 @@ impl ConcatConfiguration {
   }
 }
 
+// A module can appear in many async chunks sharing the same runtime.
+// Borrow the first set if it already covers the union. Compare members
+// directly because distinct runtime names can share a joined runtime key.
+fn module_runtime(compilation: &Compilation, id: ModuleIdentifier) -> Cow<'_, RuntimeSpec> {
+  let artifact = &compilation.build_chunk_graph_artifact;
+  let runtimes = || {
+    artifact
+      .chunk_graph
+      .get_module_runtimes_iter(id, &artifact.chunk_by_ukey)
+  };
+  let mut iter = runtimes();
+  if let Some(first) = iter.next()
+    && iter.all(|other| other.is_subset(first))
+  {
+    return Cow::Borrowed(first);
+  }
+  Cow::Owned(RuntimeSpec::from_runtimes(runtimes()))
+}
+
 #[plugin]
 #[derive(Debug, Default)]
 pub struct ModuleConcatenationPlugin;
 
 impl ModuleConcatenationPlugin {
-  async fn optimize_chunk_modules_impl(&self, compilation: &mut Compilation) -> Result<()> {
+  fn concatenate_modules(&self, compilation: &mut Compilation) {
     let logger = compilation.get_logger("rspack.ModuleConcatenationPlugin");
     let start = logger.time("select relevant modules");
-    let mut candidates = selection::select(compilation);
+    let mut candidates = selection::select_candidates(compilation);
     logger.time_end(start);
 
     let start = logger.time("find modules to concatenate");
-    let groups = topological::plan(
+    let groups = topological::plan_groups(
       compilation,
       &mut candidates.nodes,
       &candidates.empty_star_exports,
     );
     logger.time_end(start);
 
-    bailout::record(compilation, &candidates.nodes, &candidates.inner_bailouts);
+    bailout::record_bailouts(compilation, &candidates.nodes, &candidates.inner_bailouts);
     if groups.is_empty() {
-      return Ok(());
+      return;
     }
-    apply::prewarm_names(compilation, &candidates.nodes);
+    apply::prewarm_readable_identifiers(compilation, &candidates.nodes);
     drop(candidates);
-    apply::apply_groups(compilation, groups).await
+    apply::apply_groups(compilation, groups);
   }
 }
 
@@ -83,7 +104,7 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
       compilation.push_diagnostic(diagnostic);
   }
 
-  self.optimize_chunk_modules_impl(compilation).await?;
+  self.concatenate_modules(compilation);
 
   Ok(None)
 }

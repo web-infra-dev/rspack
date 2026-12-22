@@ -12,14 +12,14 @@ use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 
 use super::{
-  ConcatConfiguration,
-  scc::{Edges, assign_groups},
+  ConcatConfiguration, module_runtime,
+  scc::{Edges, assign_group_roots},
   selection::Node,
 };
 
-type Groups = FxHashMap<u32, ConcatConfiguration>;
+type GroupsByRoot = FxHashMap<u32, ConcatConfiguration>;
 
-pub(super) fn plan(
+pub(super) fn plan_groups(
   compilation: &Compilation,
   nodes: &mut [Node],
   empty_star_exports: &HashSet<DependencyId>,
@@ -34,8 +34,8 @@ pub(super) fn plan(
     empty_star_exports,
   };
 
-  let owners = assign_groups(&graph.collect_importers(nodes));
-  let mut groups = Groups::default();
+  let owners = assign_group_roots(&graph.collect_importers(nodes));
+  let mut groups = GroupsByRoot::default();
   for (i, &root) in owners.iter().enumerate() {
     if root as usize != i && nodes[root as usize].can_be_root {
       groups
@@ -44,7 +44,7 @@ pub(super) fn plan(
         .add(nodes[i].id);
     }
   }
-  graph.add_entry_copies(nodes, &owners, &mut groups);
+  graph.merge_entry_copies(nodes, &owners, &mut groups);
   let mut groups = groups.into_values().collect::<Vec<_>>();
   if !empty_star_exports.is_empty() {
     groups.retain(|group| graph.includes_empty_star_targets(group));
@@ -61,13 +61,10 @@ pub(super) fn plan(
 }
 
 fn new_group(compilation: &Compilation, id: ModuleIdentifier) -> ConcatConfiguration {
-  let artifact = &compilation.build_chunk_graph_artifact;
-  let cg = &artifact.chunk_graph;
-  let runtime =
-    RuntimeSpec::from_runtimes(cg.get_module_runtimes_iter(id, &artifact.chunk_by_ukey));
+  let runtime = module_runtime(compilation, id);
   let exports = compilation.exports_info_artifact.get_exports_info_data(&id);
   let active_runtime = match filter_runtime(Some(&runtime), |r| exports.is_module_used(r)) {
-    RuntimeCondition::Boolean(true) => Some(runtime),
+    RuntimeCondition::Boolean(true) => Some(runtime.into_owned()),
     RuntimeCondition::Boolean(false) => None,
     RuntimeCondition::Spec(spec) => Some(spec),
   };
@@ -89,8 +86,6 @@ impl ImportGraph<'_> {
   fn collect_importers(&self, nodes: &[Node]) -> Vec<Edges> {
     let compilation = self.compilation;
     let mg = compilation.get_module_graph();
-    let artifact = &compilation.build_chunk_graph_artifact;
-    let cg = &artifact.chunk_graph;
     nodes
       .par_iter()
       .with_min_len(64)
@@ -99,27 +94,15 @@ impl ImportGraph<'_> {
           return Edges::new();
         }
         let id = node.id;
-        // A single chunk already owns exactly the runtime set we need.
-        let chunks = cg.get_module_chunks(id);
-        let merged;
-        let runtime = if chunks.len() == 1 {
-          artifact
-            .chunk_by_ukey
-            .expect_get(chunks.iter().next().expect("one chunk"))
-            .runtime()
-        } else {
-          merged =
-            RuntimeSpec::from_runtimes(cg.get_module_runtimes_iter(id, &artifact.chunk_by_ukey));
-          &merged
-        };
-        self.importers(id, runtime, None, mg.get_incoming_connections(&id), seen)
+        let runtime = module_runtime(compilation, id);
+        self.eligible_importers(id, &runtime, None, mg.get_incoming_connections(&id), seen)
       })
       .collect()
   }
 
   // A blocked module may still absorb its dependencies, but cannot become
   // an inner module itself. Never cross a factory boundary within a runtime.
-  fn importers<'a>(
+  fn eligible_importers<'a>(
     &self,
     id: ModuleIdentifier,
     runtime: &RuntimeSpec,
@@ -136,7 +119,7 @@ impl ImportGraph<'_> {
     // Equal chunk sets below imply equal runtime sets. For shared chunks,
     // a condition true for the union may still be false for one entry.
     let mut individual_runtimes = None;
-    let mut parents = Edges::new();
+    let mut importers = Edges::new();
     let mut pending = SmallVec::<[ModuleIdentifier; 2]>::new();
     seen.clear();
     for edge in incoming {
@@ -215,12 +198,12 @@ impl ImportGraph<'_> {
         continue;
       }
       seen.insert(origin);
-      parents.push(i);
+      importers.push(i);
     }
     if pending.iter().any(|id| !seen.contains(id)) {
       return Edges::new();
     }
-    parents
+    importers
   }
 
   // An unknown export surface can still forward statically named bindings.

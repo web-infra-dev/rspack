@@ -7,16 +7,16 @@ pub(super) type Edges = SmallVec<[u32; 2]>;
 // Follow edges towards importers. Tarjan finishes these components before
 // the modules they import, so we can assign owners as soon as an SCC closes.
 // No reverse adjacency lists, component graph or separate ready queue.
-pub(super) fn assign_groups(parents: &[Edges]) -> Vec<u32> {
+pub(super) fn assign_group_roots(importers: &[Edges]) -> Vec<u32> {
   const UNASSIGNED: u32 = u32::MAX;
-  let mut owners = vec![UNASSIGNED; parents.len()];
-  let mut discovery = vec![0u32; parents.len()];
-  let mut low = vec![0u32; parents.len()];
+  let mut owners = vec![UNASSIGNED; importers.len()];
+  let mut discovery = vec![0u32; importers.len()];
+  let mut low = vec![0u32; importers.len()];
   let mut active = Vec::<u32>::new();
   // Explicit DFS frames (module, next edge) keep deep chains off the call stack.
   let mut frames = Vec::<(u32, u32)>::new();
   let mut time = 0;
-  for start in 0..parents.len() {
+  for start in 0..importers.len() {
     if owners[start] != UNASSIGNED {
       continue;
     }
@@ -29,7 +29,7 @@ pub(super) fn assign_groups(parents: &[Edges]) -> Vec<u32> {
         low[v] = time;
         active.push(*id);
       }
-      if let Some(&p) = parents[v].get(*next as usize) {
+      if let Some(&p) = importers[v].get(*next as usize) {
         *next += 1;
         let importer = p as usize;
         if discovery[importer] == 0 {
@@ -57,7 +57,7 @@ pub(super) fn assign_groups(parents: &[Edges]) -> Vec<u32> {
       // external owner the members retain their individual factories.
       let mut external = members
         .iter()
-        .flat_map(|&m| &parents[m as usize])
+        .flat_map(|&m| &importers[m as usize])
         .map(|&p| owners[p as usize])
         .filter(|&o| o != UNASSIGNED);
       let owner = external.next().filter(|&root| external.all(|o| o == root));

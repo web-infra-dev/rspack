@@ -1,22 +1,19 @@
 //! Build replacements against an immutable graph, then rewire them in a batch.
-use std::sync::Arc;
-
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   BoxModule, Compilation, LibIdentOptions, ModuleGraph, ModuleGraphConnectionId, ModuleGraphModule,
-  SourceType,
+  ModuleIdentifier, SourceType,
   concatenated_module::{
     ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
   },
   ensure_cached_readable_identifier, get_cached_readable_identifier,
 };
-use rspack_error::{Result, ToStringResultToRspackResultExt};
-use rustc_hash::FxHashSet as HashSet;
+use smallvec::SmallVec;
 
 use super::{ConcatConfiguration, selection::Node};
 
-pub(super) fn prewarm_names(compilation: &Compilation, nodes: &[Node]) {
+pub(super) fn prewarm_readable_identifiers(compilation: &Compilation, nodes: &[Node]) {
   let module_graph = compilation.get_module_graph();
   let module_static_cache = &compilation.module_static_cache;
   let compilation_context = &compilation.options.context;
@@ -36,105 +33,88 @@ pub(super) fn prewarm_names(compilation: &Compilation, nodes: &[Node]) {
 struct PreparedGroup {
   module: BoxModule,
   inner_outgoing: Vec<ModuleGraphConnectionId>,
-  root_outgoing: Vec<ModuleGraphConnectionId>,
-  root_incoming: Vec<ModuleGraphConnectionId>,
+  root_connections: RootConnectionMove,
   config: ConcatConfiguration,
 }
 
-pub(super) async fn apply_groups(
-  compilation: &mut Compilation,
-  groups: Vec<ConcatConfiguration>,
-) -> Result<()> {
-  let prepared = rspack_parallel::scope::<_, Result<PreparedGroup>>(|token| {
-    for config in groups {
-      // SAFETY: the scope is awaited before we mutate the compilation.
-      // Each task only borrows the original graph and owns its configuration.
-      let scope = unsafe { token.used(&*compilation) };
-      scope.spawn(move |compilation| prepare_group(compilation, config));
-    }
-  })
-  .await
-  .into_iter()
-  .map(|task| task.to_rspack_result())
-  .collect::<Result<Vec<_>>>()?;
-  integrate_groups(compilation, prepared)
+struct RootConnectionMove {
+  root: ModuleIdentifier,
+  replacement: ModuleIdentifier,
+  outgoing: SmallVec<[ModuleGraphConnectionId; 2]>,
+  incoming: SmallVec<[ModuleGraphConnectionId; 2]>,
 }
 
-async fn prepare_group(
-  compilation: &Compilation,
-  config: ConcatConfiguration,
-) -> Result<PreparedGroup> {
-  let module = create_concatenated_module(compilation, &config).await?;
+pub(super) fn apply_groups(compilation: &mut Compilation, groups: Vec<ConcatConfiguration>) {
+  // Prepare against the original graph in group order. Only the second
+  // pass mutates the graph, after all references have been inspected.
+  let prepared = groups
+    .into_par_iter()
+    .map(|group| prepare_group(compilation, group))
+    .collect();
+  integrate_groups(compilation, prepared);
+}
+
+fn prepare_group(compilation: &Compilation, mut config: ConcatConfiguration) -> PreparedGroup {
+  let module = create_concatenated_module(compilation, &mut config);
   let graph = compilation.get_module_graph();
   let inner_outgoing = inner_connections_to_copy(graph, &config);
-  let (root_outgoing, root_incoming) = root_connections_to_move(graph, &config);
-  Ok(PreparedGroup {
+  let root_connections = root_connections_to_move(graph, &config, module.identifier());
+  PreparedGroup {
     module,
     inner_outgoing,
-    root_outgoing,
-    root_incoming,
+    root_connections,
     config,
-  })
+  }
 }
 
-fn integrate_groups(
-  compilation: &mut Compilation,
-  prepared: Vec<Result<PreparedGroup>>,
-) -> Result<()> {
-  let mut copy_connection_tasks = vec![];
-  let mut redirect_origins = vec![];
-  let mut redirect_targets = vec![];
-  let mut add_connection_tasks = Vec::with_capacity(prepared.len());
-  let mut remove_connection_tasks = Vec::with_capacity(prepared.len());
-
-  for result in prepared {
-    let PreparedGroup {
-      module,
-      inner_outgoing,
-      root_outgoing,
-      root_incoming,
-      config,
-    } = result?;
-    let new_module_identifier = module.identifier();
-    let root_module_identifier = config.root_module;
+fn integrate_groups(compilation: &mut Compilation, prepared: Vec<PreparedGroup>) {
+  let mut copies = Vec::new();
+  let mut moves = Vec::with_capacity(prepared.len());
+  for PreparedGroup {
+    module,
+    inner_outgoing,
+    root_connections,
+    config,
+  } in prepared
+  {
     add_concatenated_module(compilation, module, config);
-
     if !inner_outgoing.is_empty() {
-      copy_connection_tasks.push((new_module_identifier, inner_outgoing));
+      copies.push((root_connections.replacement, inner_outgoing));
     }
-    for connection in &root_outgoing {
-      redirect_origins.push((*connection, new_module_identifier));
-    }
-    for connection in root_incoming.iter() {
-      redirect_targets.push((*connection, new_module_identifier));
-    }
-    add_connection_tasks.push((
-      new_module_identifier,
-      root_outgoing.clone(),
-      root_incoming.clone(),
-    ));
-    remove_connection_tasks.push((root_module_identifier, root_outgoing, root_incoming));
+    moves.push(root_connections);
   }
 
+  // All four updates borrow the same connection IDs. Preserve the order of
+  // endpoint changes and adjacency changes, including edges between roots.
   let module_graph = compilation.get_module_graph_mut();
-  module_graph.batch_set_connections_original_module(redirect_origins);
-  module_graph.batch_set_connections_module(redirect_targets);
-  module_graph.batch_add_connections(add_connection_tasks);
-  module_graph.batch_remove_connections(remove_connection_tasks);
+  module_graph.batch_set_connections_original_module(
+    moves
+      .iter()
+      .flat_map(|m| m.outgoing.iter().map(move |&id| (id, m.replacement))),
+  );
+  module_graph.batch_set_connections_module(
+    moves
+      .iter()
+      .flat_map(|m| m.incoming.iter().map(move |&id| (id, m.replacement))),
+  );
+  module_graph.batch_add_connections(
+    moves
+      .iter()
+      .map(|m| (m.replacement, &m.outgoing, &m.incoming)),
+  );
+  module_graph.batch_remove_connections(moves.iter().map(|m| (m.root, &m.outgoing, &m.incoming)));
   // Copy after moving root connections so references to another concatenated
   // root already point to its replacement. Inner modules may occur in multiple
   // groups, so their original connections must remain available to every copy.
-  for (new_module_identifier, connection_ids) in copy_connection_tasks {
+  for (new_module_identifier, connection_ids) in copies {
     module_graph.batch_copy_connections(new_module_identifier, connection_ids);
   }
-
-  Ok(())
 }
 
-async fn create_concatenated_module(
+fn create_concatenated_module(
   compilation: &Compilation,
-  config: &ConcatConfiguration,
-) -> Result<BoxModule> {
+  config: &mut ConcatConfiguration,
+) -> BoxModule {
   let module_graph = compilation.get_module_graph();
   let root_module_identifier = config.root_module;
   let modules_set = &config.modules;
@@ -190,34 +170,14 @@ async fn create_concatenated_module(
       }
     })
     .collect::<Vec<_>>();
-  let new_module = BoxModule::new(Box::from(ConcatenatedModule::create(
+  Box::new(ConcatenatedModule::create(
     root_module_ctxt,
     modules,
     Some(rspack_hash::HashFunction::Xxhash64),
-    config.runtime.clone(),
+    config.runtime.take(),
     compilation,
-  )));
-  new_module
-    .build(
-      Arc::new(rspack_core::BuildContext {
-        compiler_id: compilation.compiler_id(),
-        compilation_id: compilation.id(),
-        resolver_factory: compilation.resolver_factory.clone(),
-        module_executor: None,
-        plugin_driver: compilation.plugin_driver.clone(),
-        compiler_options: compilation.options.clone(),
-        loader_cache: compilation.loader_cache(),
-        loader_build_dependencies_cache: compilation.loader_build_dependencies_cache(),
-        loader_cache_counters: compilation.loader_cache_counters(),
-        // Concatenated modules do not parse source or read value cache versions.
-        value_cache_versions: Default::default(),
-        file_system_info: compilation.file_system_info.clone(),
-        fs: compilation.input_filesystem.clone(),
-        runtime_template: compilation.runtime_template.create_module_code_template(),
-      }),
-      Some(compilation),
-    )
-    .await
+  ))
+  .build_from_modules(compilation, modules_set)
 }
 
 // Keep connections from inner modules to the outside. The original inner
@@ -229,6 +189,7 @@ fn inner_connections_to_copy(
   group
     .modules
     .par_iter()
+    .with_min_len(64)
     .filter(|&&id| id != group.root_module)
     .flat_map_iter(|id| {
       graph
@@ -251,7 +212,8 @@ fn inner_connections_to_copy(
 fn root_connections_to_move(
   graph: &ModuleGraph,
   group: &ConcatConfiguration,
-) -> (Vec<ModuleGraphConnectionId>, Vec<ModuleGraphConnectionId>) {
+  replacement: ModuleIdentifier,
+) -> RootConnectionMove {
   let root = graph
     .module_graph_module_by_identifier(&group.root_module)
     .expect("root module");
@@ -265,20 +227,22 @@ fn root_connections_to_move(
     let dep = graph.dependency_by_id(&edge.dependency_id);
     !(is_esm_dep_like(dep) && other.is_some_and(|id| group.modules.contains(&id)))
   };
-  (
-    root
+  RootConnectionMove {
+    root: group.root_module,
+    replacement,
+    outgoing: root
       .outgoing_connections()
       .iter()
       .copied()
       .filter(external)
       .collect(),
-    root
+    incoming: root
       .incoming_connections()
       .iter()
       .copied()
       .filter(external)
       .collect(),
-  )
+  }
 }
 
 fn add_concatenated_module(
@@ -321,55 +285,33 @@ fn add_concatenated_module(
     let module = module_graph
       .module_by_identifier(m)
       .expect("should exist module");
-    // TODO: optimize asset module https://github.com/webpack/webpack/pull/15515/files
-    for chunk_ukey in &root_chunks {
-      let source_types =
-        chunk_graph.get_chunk_module_source_types(chunk_ukey, module, module_graph);
-
-      if source_types.len() == 1 && source_types.contains(&SourceType::JavaScript) {
-        chunk_graph.disconnect_chunk_and_module(chunk_ukey, *m);
-      } else {
-        let new_source_types = source_types
-          .into_iter()
-          .filter(|source_type| !matches!(source_type, SourceType::JavaScript))
-          .collect();
-        chunk_graph.set_chunk_modules_source_types(chunk_ukey, *m, new_source_types)
-      }
+    for chunk in &root_chunks {
+      chunk_graph.remove_chunk_module_source_type(
+        chunk,
+        module,
+        module_graph,
+        SourceType::JavaScript,
+      );
     }
   }
 
   // If the root module also emits non-JavaScript outputs (such as asset or CSS),
   // keep it connected to its chunks for those remaining source types because
   // ConcatenatedModule only emits JavaScript.
+  chunk_graph.replace_module(&root_module_identifier, &new_module.identifier());
   if has_root_module_non_js_source_types {
-    chunk_graph.replace_module(&root_module_identifier, &new_module.identifier());
     chunk_graph.add_module(root_module_identifier);
-    for chunk_ukey in chunk_graph
-      .get_module_chunks(new_module.identifier())
-      .clone()
-    {
-      let module = module_graph
-        .module_by_identifier(&root_module_identifier)
-        .expect("should exist module");
-
-      let source_types =
-        chunk_graph.get_chunk_module_source_types(&chunk_ukey, module, module_graph);
-      let new_source_types = source_types
-        .iter()
-        .filter(|source_type| !matches!(source_type, SourceType::JavaScript))
-        .copied()
-        .collect::<HashSet<_>>();
-      if !new_source_types.is_empty() {
-        chunk_graph.set_chunk_modules_source_types(
-          &chunk_ukey,
-          root_module_identifier,
-          new_source_types,
-        );
-        chunk_graph.connect_chunk_and_module(chunk_ukey, root_module_identifier);
+    let root = module_graph
+      .module_by_identifier(&root_module_identifier)
+      .expect("root module");
+    for chunk in &root_chunks {
+      let mut remaining = chunk_graph.get_chunk_module_source_types(chunk, root, module_graph);
+      remaining.remove(&SourceType::JavaScript);
+      if !remaining.is_empty() {
+        chunk_graph.set_chunk_modules_source_types(chunk, root_module_identifier, remaining);
+        chunk_graph.connect_chunk_and_module(*chunk, root_module_identifier);
       }
     }
-  } else {
-    chunk_graph.replace_module(&root_module_identifier, &new_module.identifier());
   }
 
   module_graph.add_module(new_module.finish());

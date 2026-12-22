@@ -19,7 +19,7 @@ use crate::{
 
 pub(super) type InnerBailouts = IdentifierMap<Arc<Cow<'static, str>>>;
 
-pub(super) struct Selection {
+pub(super) struct CandidateSelection {
   pub(super) nodes: Vec<Node>,
   pub(super) empty_star_exports: HashSet<DependencyId>,
   pub(super) inner_bailouts: InnerBailouts,
@@ -33,12 +33,12 @@ pub(super) struct Node {
   pub(super) grouped: bool,
 }
 
-struct Eligibility {
+struct CandidateCheck {
   node: Node,
   reasons: Vec<Cow<'static, str>>,
 }
 
-pub(super) fn select(compilation: &mut Compilation) -> Selection {
+pub(super) fn select_candidates(compilation: &mut Compilation) -> CandidateSelection {
   let module_graph = compilation.get_module_graph();
 
   let module_identifiers: Vec<_> = module_graph
@@ -64,7 +64,7 @@ pub(super) fn select(compilation: &mut Compilation) -> Selection {
   let results: Vec<_> = module_identifiers
     .into_par_iter()
     .map(|id| {
-      check_module(
+      check_eligibility(
         compilation,
         id,
         safe_unknown_empty_commonjs_modules.contains(&id),
@@ -77,7 +77,7 @@ pub(super) fn select(compilation: &mut Compilation) -> Selection {
   let module_graph = compilation.get_module_graph_mut();
   let mut nodes = Vec::with_capacity(results.len());
   let mut inner_bailouts = InnerBailouts::default();
-  for Eligibility { node, reasons } in results {
+  for CandidateCheck { node, reasons } in results {
     let id = node.id;
     for reason in reasons {
       module_graph
@@ -94,19 +94,19 @@ pub(super) fn select(compilation: &mut Compilation) -> Selection {
     }
   }
   nodes.par_sort_unstable_by_key(|node| node.id);
-  Selection {
+  CandidateSelection {
     nodes,
     empty_star_exports,
     inner_bailouts,
   }
 }
 
-fn check_module(
+fn check_eligibility(
   compilation: &Compilation,
   module_identifier: ModuleIdentifier,
   empty_commonjs: bool,
   empty_star_exports: &HashSet<DependencyId>,
-) -> Eligibility {
+) -> CandidateCheck {
   let mut node = Node {
     id: module_identifier,
     can_be_root: !empty_commonjs,
@@ -114,7 +114,7 @@ fn check_module(
     grouped: false,
   };
   let mut reasons = Vec::new();
-  let reject = |reason| Eligibility {
+  let reject = |reason| CandidateCheck {
     node: Node {
       id: module_identifier,
       can_be_root: false,
@@ -180,7 +180,7 @@ fn check_module(
     node.can_be_inner = false;
   }
 
-  Eligibility { node, reasons }
+  CandidateCheck { node, reasons }
 }
 
 // Dynamic exports prevent a module from being a root. An unresolved
@@ -219,7 +219,7 @@ fn check_exports(
       unknown_exports.get_or_insert_with(Vec::new).push({
         let name = export_info
           .name()
-          .map_or("other exports".to_string(), |name| name.to_string());
+          .map_or_else(|| "other exports".to_string(), |name| name.to_string());
         format!("{} : {}", name, export_info.get_used_info())
       });
     }
@@ -231,7 +231,7 @@ fn check_exports(
       unknown_provided_exports.get_or_insert_with(Vec::new).push({
         let name = export_info
           .name()
-          .map_or("other exports".to_string(), |name| name.to_string());
+          .map_or_else(|| "other exports".to_string(), |name| name.to_string());
         format!(
           "{} : {} and {}",
           name,
