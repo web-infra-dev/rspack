@@ -1,5 +1,5 @@
 //! Preserve the pre-concatenation graph facts needed by deferred stats messages.
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 
 use itertools::Itertools;
 use rayon::prelude::*;
@@ -13,8 +13,8 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::{
-  module_runtime,
-  selection::{InnerBailouts, Node},
+  ConcatConfiguration, module_runtime,
+  selection::{InnerBailout, InnerBailouts, Node},
 };
 
 struct UngroupedRootImports {
@@ -28,7 +28,7 @@ struct UngroupedRootImports {
 #[derive(Debug, Default)]
 struct ModuleBailoutInfo {
   chunks: SmallVec<[ChunkUkey; 1]>,
-  reason: Option<Arc<Cow<'static, str>>>,
+  reason: Option<Arc<InnerBailout>>,
   incoming: Vec<IncomingReference>,
 }
 
@@ -57,12 +57,18 @@ pub(super) fn record_bailouts(
   compilation: &mut Compilation,
   nodes: &[Node],
   reasons: &InnerBailouts,
+  groups: &[ConcatConfiguration],
 ) {
   let roots = collect_ungrouped_root_imports(compilation, nodes);
   if roots.is_empty() {
     return;
   }
-  let snapshot = Arc::new(BailoutSnapshot::capture(compilation, &roots, reasons));
+  let snapshot = Arc::new(BailoutSnapshot::capture(
+    compilation,
+    &roots,
+    reasons,
+    groups,
+  ));
   let mg = compilation.get_module_graph_mut();
   for UngroupedRootImports {
     root,
@@ -147,6 +153,7 @@ impl BailoutSnapshot {
     compilation: &Compilation,
     roots: &[UngroupedRootImports],
     reasons: &InnerBailouts,
+    groups: &[ConcatConfiguration],
   ) -> Self {
     let mg = compilation.get_module_graph();
     let artifact = &compilation.build_chunk_graph_artifact;
@@ -164,7 +171,7 @@ impl BailoutSnapshot {
       }
     }
     needed.extend(roots.iter().map(|root| root.root));
-    let facts: IdentifierMap<_> = needed
+    let mut facts: IdentifierMap<_> = needed
       .into_par_iter()
       .map(|id| {
         (
@@ -173,6 +180,23 @@ impl BailoutSnapshot {
         )
       })
       .collect();
+    // An importer may already belong to a group whose root is several hops
+    // away. Members cover every root chunk, so equal counts exclude modules
+    // with copies outside this group.
+    for group in groups {
+      let Some(reason) = reasons.get(&group.root_module) else {
+        continue;
+      };
+      let root_chunks = artifact.chunk_graph.get_module_chunks(group.root_module);
+      for id in group.modules.iter().skip(1) {
+        if let Some(info) = facts.get_mut(id)
+          && info.chunks.len() == root_chunks.len()
+          && !targets.contains(id)
+        {
+          info.reason = Some(Arc::clone(reason));
+        }
+      }
+    }
     let mut chunk_names = FxHashMap::default();
     for info in facts.values() {
       for &key in &info.chunks {
@@ -269,7 +293,7 @@ impl OptimizationBailoutReason for RootBailout {
     let prefix = format!("ModuleConcatenation bailout: Cannot concat with {module}");
     let info = &self.snapshot.facts[&module];
     if let Some(reason) = &info.reason {
-      return format!("{prefix}: {reason}");
+      return format!("{prefix}: {}", reason.message);
     }
     let root = &self.snapshot.facts[&self.root];
     let readable = |id| {
@@ -358,7 +382,10 @@ impl RootBailout {
     for id in std::iter::once(module).chain(others.into_iter().sorted_unstable()) {
       let fact = &self.snapshot.facts[&id];
       if let Some(reason) = &fact.reason {
-        return Some(format!("{prefix} because of {id}: {reason}"));
+        return Some(format!(
+          "{prefix} because of {}: {}",
+          reason.module, reason.message
+        ));
       }
       let mut syntax: IdentifierMap<Vec<&'static str>> = IdentifierMap::default();
       for edge in &fact.incoming {
@@ -376,7 +403,10 @@ impl RootBailout {
             .get(&origin)
             .and_then(|f| f.reason.as_ref())
         {
-          return Some(format!("{prefix} because of {origin}: {reason}"));
+          return Some(format!(
+            "{prefix} because of {}: {}",
+            reason.module, reason.message
+          ));
         }
       }
       if !syntax.is_empty() {

@@ -80,7 +80,12 @@ impl ModuleConcatenationPlugin {
     );
     logger.time_end(start);
 
-    bailout::record_bailouts(compilation, &candidates.nodes, &candidates.inner_bailouts);
+    bailout::record_bailouts(
+      compilation,
+      &candidates.nodes,
+      &candidates.inner_bailouts,
+      &groups,
+    );
     if groups.is_empty() {
       return;
     }

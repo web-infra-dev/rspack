@@ -18,7 +18,13 @@ use crate::{
   parser_and_generator::JavaScriptParserAndGenerator,
 };
 
-pub(super) type InnerBailouts = IdentifierMap<Arc<Cow<'static, str>>>;
+#[derive(Debug)]
+pub(super) struct InnerBailout {
+  pub(super) module: ModuleIdentifier,
+  pub(super) message: Cow<'static, str>,
+}
+
+pub(super) type InnerBailouts = IdentifierMap<Arc<InnerBailout>>;
 
 pub(super) struct CandidateSelection {
   pub(super) nodes: Vec<Node>,
@@ -92,7 +98,13 @@ pub(super) fn select_candidates(compilation: &mut Compilation) -> CandidateSelec
       if !node.can_be_inner
         && let Some(reason) = reasons.pop()
       {
-        inner_bailouts.insert(node.id, Arc::new(reason));
+        inner_bailouts.insert(
+          node.id,
+          Arc::new(InnerBailout {
+            module: node.id,
+            message: reason,
+          }),
+        );
       }
     }
     if node.can_be_root || node.can_be_inner {
