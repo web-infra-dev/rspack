@@ -674,6 +674,12 @@ export interface ExperimentsNormalized {
   useInputFileSystem?: false | RegExp[];
   nativeWatcher?: boolean;
   deferImport?: boolean;
+
+  /** Group synchronous modules by shared execution order during module concatenation. */
+  graphModuleConcatenation?: boolean;
+
+  /** Group static imports in topological order once all their importers are known. */
+  topologicalModuleConcatenation?: boolean;
   sourceImport?: boolean;
   pureFunctions?: boolean;
   runtimeMode?: 'webpack' | 'rspack';

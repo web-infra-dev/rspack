@@ -338,6 +338,14 @@ export class RspackOptionsApply {
       ).apply(compiler);
     }
     if (options.optimization.concatenateModules) {
+      if (
+        options.experiments.graphModuleConcatenation &&
+        options.experiments.topologicalModuleConcatenation
+      ) {
+        throw new Error(
+          'Enable only one of experiments.graphModuleConcatenation and experiments.topologicalModuleConcatenation.',
+        );
+      }
       new ModuleConcatenationPlugin().apply(compiler);
     }
     if (options.optimization.inlineExports) {

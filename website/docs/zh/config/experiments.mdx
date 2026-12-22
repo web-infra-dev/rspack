@@ -168,6 +168,25 @@ import defer * as __rspack_external_jquery from 'jquery';
 
 :::
 
+## experiments.graphModuleConcatenation
+
+- **类型：** `boolean`
+- **默认值：** `false`
+
+在开启 [optimization.concatenateModules](/zh/config/optimization#optimizationconcatenatemodules) 时，使用基于模块图的拼接算法。
+
+例如，两个异步页面都先导入 `a.js`，再导入 `b.js`。如果这两个模块位于相同的 chunk 中，且总是一起按相同顺序执行，Rspack 可以为它们生成一个模块工厂，保留两个可独立访问的模块 ID。每个导入仍能拿到对应模块的导出。
+
+当前实验只拼接属于单个运行时的 JavaScript 模块。JSON 和资源模块保留独立的模块边界。额外的命名空间对象和缓存记录可能增加产物体积，建议在实际项目中对比生产构建结果。
+
+```js filename="rspack.config.mjs"
+export default {
+  experiments: {
+    graphModuleConcatenation: true,
+  },
+};
+```
+
 ## experiments.sourceImport
 
 <ApiMeta stability={Stability.Experimental} addedVersion="2.0.8" />
@@ -363,6 +382,23 @@ const getDefault = compatGetDefaultExport(value);
 
   </Tab>
 </Tabs>
+
+## experiments.topologicalModuleConcatenation
+
+- **类型：** `boolean`
+- **默认值：** `false`
+
+开启 [optimization.concatenateModules](/zh/config/optimization#optimizationconcatenatemodules) 后，使用拓扑遍历决定模块如何拼接。假设两个模块都导入了同一个依赖，Rspack 会先确定这两个模块各自的分组。只有它们属于同一组时，共享依赖才有机会并入该组。对于循环依赖，Rspack 会把环中的模块作为一个整体判断。
+
+参与拼接的模块必须位于同一层，且所属的 chunk 集合相同。多个运行时可以共享一个拼接组，前提是组内的每条有效引用都在所有相关运行时中生效。例如，两个入口共用一个 chunk，两个入口都用到的计税函数可以与价格计算模块拼接，只有一个入口用到的折扣函数则保持独立。此实验可能跳过默认算法能找到的部分拼接机会。不能与 `experiments.graphModuleConcatenation` 同时开启。
+
+```js filename="rspack.config.mjs"
+export default {
+  experiments: {
+    topologicalModuleConcatenation: true,
+  },
+};
+```
 
 ## experiments.useInputFileSystem
 

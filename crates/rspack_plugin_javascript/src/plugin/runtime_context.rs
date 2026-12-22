@@ -55,11 +55,12 @@ if (cachedModule !== undefined) {{"#,
       sources.push("if (cachedModule.error !== undefined) throw cachedModule.error;".into());
     }
 
+    let alias = Self::render_graph_alias(compilation, runtime_template);
     sources.push(
       format!(
         r#"return cachedModule.exports;
 }}
-// Create a new module (and put it into the cache)
+{alias}// Create a new module (and put it into the cache)
 var module = ({module_cache}[moduleId] = {{"#,
       )
       .into(),

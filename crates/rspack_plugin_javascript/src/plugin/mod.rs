@@ -140,6 +140,29 @@ impl JsPlugin {
     }
   }
 
+  fn render_graph_alias(
+    compilation: &Compilation,
+    runtime_template: &RuntimeCodeTemplate,
+  ) -> String {
+    if !compilation.options.experiments.graph_module_concatenation
+      || !compilation.options.optimization.concatenate_modules
+    {
+      return String::new();
+    }
+    let factories = runtime_template.render_runtime_variable(&RuntimeVariable::Modules);
+    let require = runtime_template.render_runtime_variable(&RuntimeVariable::Require);
+    let cache = runtime_template.render_runtime_variable(&RuntimeVariable::ModuleCache);
+    format!(
+      r#"// Other public entries of a shared factory store its primary module ID.
+var factoryId = {factories}[moduleId];
+if (typeof factoryId === "number" || typeof factoryId === "string") {{
+  {require}(factoryId);
+  return {cache}[moduleId].exports;
+}}
+"#
+    )
+  }
+
   pub fn render_webpack_require<'me>(
     chunk_ukey: &ChunkUkey,
     compilation: &'me Compilation,
@@ -172,11 +195,12 @@ if (cachedModule !== undefined) {{"#,
       sources.push("if (cachedModule.error !== undefined) throw cachedModule.error;".into());
     }
 
+    let alias = Self::render_graph_alias(compilation, runtime_template);
     sources.push(
       format!(
         r#"return cachedModule.exports;
 }}
-// Create a new module (and put it into the cache)
+{alias}// Create a new module (and put it into the cache)
 var module = ({module_cache}[moduleId] = {{"#,
       )
       .into(),

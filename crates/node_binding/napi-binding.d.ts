@@ -2526,6 +2526,8 @@ export interface RawEvalDevToolModulePluginOptions {
 export interface RawExperiments {
   useInputFileSystem?: false | Array<RegExp>
   css?: boolean
+  graphModuleConcatenation?: boolean
+  topologicalModuleConcatenation?: boolean
   deferImport: boolean
   sourceImport: boolean
   pureFunctions: boolean
