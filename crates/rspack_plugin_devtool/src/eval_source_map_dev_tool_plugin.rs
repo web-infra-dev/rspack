@@ -251,11 +251,11 @@ async fn render_module_content(
       } else {
         module_id.to_owned()
       };
-      map.set_file(Some(map_file.clone().into()));
 
       if self.debug_ids {
         map.set_debug_id(Some(generate_debug_id(&map_file, source.as_bytes()).into()));
       }
+      map.set_file(Some(map_file.into()));
       let module_content = {
         const SOURCE_MAPPING_URL_PREFIX: &str = "\n//# sourceMappingURL=";
         const SOURCE_URL_PREFIX: &str = "\n//# sourceURL=webpack-internal:///";

@@ -630,7 +630,7 @@ fn analyze_identifiers<T>(
 /// Binding identity, linked names, declarations and uses all come from semantic;
 /// the node scan only records syntax needed to preserve shorthand property keys.
 fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAnalysis {
-  let mut shorthand = FxHashSet::default();
+  let mut shorthand = SsoHashSet::default();
   for index in 0..ast.node_count() {
     let node = NodeId::from_raw_unchecked(index as u32);
     match ast.kind_data(node) {

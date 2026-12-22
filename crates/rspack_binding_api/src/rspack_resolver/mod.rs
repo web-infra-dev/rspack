@@ -5,10 +5,7 @@ mod options;
 
 use std::sync::Arc;
 
-use napi::{
-  Env,
-  bindgen_prelude::{Either, PromiseRaw},
-};
+use napi::{Env, bindgen_prelude::PromiseRaw};
 use napi_derive::napi;
 use rspack_paths::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_resolver::{ResolveOptions, Resolver};

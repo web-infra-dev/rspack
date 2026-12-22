@@ -8,17 +8,14 @@ use std::{
 };
 
 pub(crate) use context::WorkerLoaderContextData;
-pub use context::{
-  JsLoaderDependencies, JsLoaderDescriptor, JsLoaderRunEffects, JsLoaderRunRequest,
-  JsLoaderRunResult, JsLoaderRunState, JsWorkerLoaderContext,
-};
+pub use context::{JsLoaderDescriptor, JsLoaderRunRequest, JsLoaderRunResult, JsLoaderRunState};
 use napi::{
   bindgen_prelude::*,
   threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
 };
 use rspack_core::{
-  ApplyContext, Compilation, CompilationParams, CompilerClose, CompilerEmit, CompilerId,
-  CompilerOptions, CompilerThisCompilation, Plugin,
+  Compilation, CompilationParams, CompilerClose, CompilerEmit, CompilerId, CompilerThisCompilation,
+  Plugin,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};

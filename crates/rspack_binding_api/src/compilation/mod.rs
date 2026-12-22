@@ -6,7 +6,7 @@ mod diagnostics;
 pub mod entries;
 mod modules;
 
-use std::{cell::RefCell, ptr::NonNull, sync::Arc};
+use std::{ptr::NonNull, sync::Arc};
 
 use built_modules::BuiltModules;
 use chunks::Chunks;
@@ -24,7 +24,6 @@ use rspack_error::{Diagnostic, Severity, ToStringResultToRspackResultExt};
 use rspack_napi::napi::bindgen_prelude::*;
 use rspack_plugin_runtime::RuntimeModuleFromJs;
 use rspack_tasks::{within_compiler_context, within_compiler_context_sync};
-use rustc_hash::FxHashMap;
 
 use crate::{
   COMPILER_REFERENCES,

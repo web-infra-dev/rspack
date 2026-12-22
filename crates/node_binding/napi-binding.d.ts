@@ -1637,6 +1637,9 @@ export interface JsTap {
   stage: number
 }
 
+export type JsTask =
+  | { type: 'Loader'; request: JsLoaderRunRequest }
+
 export interface JsVirtualFile {
   path: string
   content: string
@@ -3643,7 +3646,7 @@ export interface SourcePosition {
   column?: number
 }
 
-export declare function subscribeJsTasks(ownerThreadId: number, runner: (request: JsLoaderRunRequest) => Promise<JsLoaderRunResult>, helpers: JsHelpers): void
+export declare function subscribeJsTasks(ownerThreadId: number, runner: (task: JsTask) => Promise<unknown>, helpers: JsHelpers): void
 
 export declare function sync(path: string, request: string): ResolveResult
 
