@@ -509,11 +509,12 @@ impl WatcherEngine {
 
         DirEvent::DirRemoved { dir } | DirEvent::DirInitialMissing { dir } => {
           let is_initial = matches!(ev, DirEvent::DirInitialMissing { .. });
-          let Some((exists, finished_at, self_subs)) = self.dirs.get(dir).map(|dw| {
+          let Some((exists, finished_at, self_subs, dir_path)) = self.dirs.get(dir).map(|dw| {
             (
               dw.exists,
               dw.scan.initial_finished_at(),
               dw.self_subs.clone(),
+              dw.path.clone(),
             )
           }) else {
             continue;
@@ -567,7 +568,7 @@ impl WatcherEngine {
               {
                 continue;
               }
-              if is_initial {
+              if is_initial && logical.normalized_dir() == dir_path {
                 emitted_initial_missing = true;
               }
               let p = logical.into_interned();
@@ -575,11 +576,7 @@ impl WatcherEngine {
               raw.push(p, FsEventKind::Remove);
             }
           }
-          if is_initial
-            && emitted_initial_missing
-            && let Some(dw) = self.dirs.get(dir)
-          {
-            let dir_path = dw.path.clone();
+          if is_initial && emitted_initial_missing && self.dirs.contains_key(dir) {
             let mut ancestor_notify: Option<DirId> = None;
             for ancestor in dir_path.ancestors().skip(1) {
               let ancestor_norm = normalize_dir_path(&InternedPath::from(ancestor));
