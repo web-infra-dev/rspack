@@ -462,8 +462,9 @@ impl DirNode {
     self.exists = false;
     self.removals += 1;
     self.clear_entries_on_removal(mode.is_initial(), events, effects);
+    self.scan.mark_scan_finished();
     if mode.is_initial() {
-      self.scan.mark_initial_finished();
+      self.scan.clear_pending_missing_checks();
       events.push(DirEvent::DirInitialMissing { dir: self.id });
       if gone {
         for entry in self.entry_subs.keys() {
@@ -473,9 +474,22 @@ impl DirNode {
           });
         }
       }
-    } else if !self.removal_reported {
-      self.removal_reported = true;
-      events.push(DirEvent::DirRemoved { dir: self.id });
+    } else {
+      let pending = self.scan.take_pending_missing_checks();
+      if gone {
+        for entry in pending {
+          if self.entry_subs.contains_key(&entry) {
+            events.push(DirEvent::EntryInitialMissing {
+              dir: self.id,
+              entry,
+            });
+          }
+        }
+      }
+      if !self.removal_reported {
+        self.removal_reported = true;
+        events.push(DirEvent::DirRemoved { dir: self.id });
+      }
     }
     effects.push(DirEffect::EnterAbsentState { dir: self.id, gone });
     if gone {

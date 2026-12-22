@@ -379,7 +379,8 @@ impl DirNode {
     }
 
     if initial && self.scan.is_initial() && !self.scan.has_initial_scan_again() {
-      self.scan.mark_initial_finished();
+      self.scan.mark_scan_finished();
+      self.scan.clear_pending_missing_checks();
       for entry in self.entry_subs.keys() {
         if !seen.contains(entry)
           && !self.scan.is_live_updated(entry)
@@ -388,6 +389,21 @@ impl DirNode {
           events.push(DirEvent::EntryInitialMissing {
             dir: self.id,
             entry: entry.clone(),
+          });
+        }
+      }
+    } else if !initial && !self.scan.is_initial() && !self.scan.has_scan_again() {
+      self.scan.mark_scan_finished();
+      for entry in self.scan.take_pending_missing_checks() {
+        if self.entry_subs.contains_key(&entry)
+          && !seen.contains(&entry)
+          && !self.scan.is_live_updated(&entry)
+          && !self.files.get(&entry).is_some_and(|rec| rec.time.is_some())
+          && !self.directories.contains_key(&normalize_dir_path(&entry))
+        {
+          events.push(DirEvent::EntryInitialMissing {
+            dir: self.id,
+            entry,
           });
         }
       }

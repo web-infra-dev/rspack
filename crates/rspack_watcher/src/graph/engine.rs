@@ -283,6 +283,23 @@ impl WatcherEngine {
           suppress_initial_missing,
         )
       };
+      if !created
+        && attach_notice.is_none()
+        && is_external
+        && !is_missing_sub
+        && !suppress_initial_missing
+        && !dw.scan.is_initial()
+        && dw.scan.is_scanning()
+        && !dw
+          .files
+          .get(&entry_path)
+          .is_some_and(|rec| rec.time.is_some())
+        && !dw
+          .directories
+          .contains_key(&normalize_dir_path(&entry_path))
+      {
+        dw.scan.record_pending_missing_check(entry_path.clone());
+      }
       (rescan_mode, attach_notice)
     };
 

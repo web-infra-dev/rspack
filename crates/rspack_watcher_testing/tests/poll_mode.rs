@@ -823,3 +823,205 @@ async fn poll_recovers_slow_unreadable_directory_without_livelock() {
   watcher.close().await.expect("close poll watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
+
+#[tokio::test]
+async fn poll_reports_removed_new_dependency_registered_during_active_scan() {
+  use std::sync::atomic::{AtomicBool, Ordering};
+
+  use tokio::sync::Notify;
+
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let dir = root.join("src");
+  fs::create_dir(&dir).expect("create src");
+  let marker = dir.join("marker.js");
+  let sibling = dir.join("sibling.js");
+  let theme = dir.join("theme.js");
+  write_with_past_mtime(&marker, "m0", 5);
+  write_with_past_mtime(&sibling, "s0", 5);
+
+  let hold_next_scan = Arc::new(AtomicBool::new(false));
+  let scan_entered = Arc::new(Notify::new());
+  let release_scan = Arc::new(Notify::new());
+  let sibling_str = sibling.as_str().to_owned();
+  let hold_flag = Arc::clone(&hold_next_scan);
+  let entered_notify = Arc::clone(&scan_entered);
+  let release_notify = Arc::clone(&release_scan);
+
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |path| {
+    let pause = path == sibling_str && hold_flag.swap(false, Ordering::AcqRel);
+    let entered = Arc::clone(&entered_notify);
+    let release = Arc::clone(&release_notify);
+    Box::pin(async move {
+      if pause {
+        entered.notify_one();
+        release.notified().await;
+      }
+      false
+    })
+  }));
+
+  let (events, mut rx) = PollRecorder::with_notifier();
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: false,
+      poll_interval: Some(50),
+      aggregate_timeout: Some(20),
+    },
+    ignored,
+  );
+  let marker_interned = InternedPath::from(&marker);
+  let theme_interned = InternedPath::from(&theme);
+  watcher
+    .watch(
+      (vec![marker_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(80)).await;
+  let build_start = SystemTime::now();
+  watcher.pause().expect("pause watcher");
+
+  // Create and delete theme.js across poll ticks so src records its removal in removed_times.
+  fs::write(&theme, "v1").expect("create theme.js");
+  tokio::time::sleep(Duration::from_millis(120)).await;
+  fs::remove_file(&theme).expect("remove theme.js");
+  tokio::time::sleep(Duration::from_millis(120)).await;
+
+  // Pause an active incremental scan of src and register theme.js mid-scan.
+  hold_next_scan.store(true, Ordering::Release);
+  tokio::time::timeout(Duration::from_secs(5), scan_entered.notified())
+    .await
+    .expect("incremental scan enters ignored pause");
+
+  events.clear();
+  watcher
+    .watch(
+      (vec![theme_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      build_start,
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  release_scan.notify_one();
+  wait_until(&mut rx, || {
+    events.has_deleted(&theme) && events.has_raw_removed(&theme)
+  })
+  .await;
+
+  events.clear();
+  fs::write(&theme, "v2").expect("recreate theme.js");
+  wait_until(&mut rx, || {
+    events.has_changed(&theme) && events.has_raw_changed(&theme)
+  })
+  .await;
+
+  watcher
+    .watch(
+      (
+        empty_paths(),
+        vec![marker_interned, theme_interned].into_iter(),
+      ),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
+
+#[tokio::test]
+async fn poll_reports_new_dependency_created_and_deleted_between_polls() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let dir = root.join("src");
+  fs::create_dir(&dir).expect("create src");
+  let marker = dir.join("marker.js");
+  let theme = dir.join("theme.js");
+  write_with_past_mtime(&marker, "m0", 5);
+
+  let (watcher, events, mut rx) = new_poll_watcher(false);
+  let marker_interned = InternedPath::from(&marker);
+  let theme_interned = InternedPath::from(&theme);
+  watcher
+    .watch(
+      (vec![marker_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(80)).await;
+  let build_start = SystemTime::now();
+  watcher.pause().expect("pause watcher");
+
+  // Create, read, and delete theme.js immediately between poll ticks so no scan sees it exist.
+  fs::write(&theme, "v1").expect("create theme.js");
+  let _ = fs::read_to_string(&theme).expect("read theme.js");
+  fs::remove_file(&theme).expect("remove theme.js");
+
+  // Allow at least one incremental poll scan after build_start to refresh last_scan_finished_at.
+  tokio::time::sleep(Duration::from_millis(120)).await;
+
+  events.clear();
+  watcher
+    .watch(
+      (vec![theme_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      build_start,
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  wait_until(&mut rx, || {
+    events.has_deleted(&theme) && events.has_raw_removed(&theme)
+  })
+  .await;
+
+  events.clear();
+  fs::write(&theme, "v2").expect("recreate theme.js");
+  wait_until(&mut rx, || {
+    events.has_changed(&theme) && events.has_raw_changed(&theme)
+  })
+  .await;
+
+  watcher
+    .watch(
+      (
+        empty_paths(),
+        vec![marker_interned, theme_interned].into_iter(),
+      ),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}

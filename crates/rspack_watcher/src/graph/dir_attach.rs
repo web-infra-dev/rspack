@@ -155,14 +155,11 @@ impl DirNode {
         .was_removed_during_initial(&norm)
         .then_some((ChangeKind::Unlink, 0));
     }
-    if !self.scan.is_scanning()
-      && !self.directories.contains_key(&norm)
-      && !is_missing_sub
-      && !suppress_initial_missing
-    {
-      let missing =
-        start_time <= self.scan.initial_finished_at() || self.was_removed_since(&norm, start_time);
-      if missing {
+    if !self.directories.contains_key(&norm) && !is_missing_sub && !suppress_initial_missing {
+      if self.was_removed_since(&norm, start_time) {
+        return Some((ChangeKind::Unlink, 0));
+      }
+      if !self.scan.is_scanning() && start_time <= self.scan.last_scan_finished_at() {
         return Some((ChangeKind::Unlink, 0));
       }
     }
@@ -179,7 +176,7 @@ impl DirNode {
     if !self.exists {
       if !self.scan.is_scanning()
         && !parent_has_missing_for_self
-        && start_time <= self.scan.initial_finished_at()
+        && start_time <= self.scan.last_scan_finished_at()
       {
         return vec![(self.path.clone(), ChangeKind::UnlinkDir, 0)];
       }
