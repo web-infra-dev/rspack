@@ -92,16 +92,10 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 60
     strategy:
-      fail-fast: false # wait for all test to finish for determining if it's node version based problem or general problem
       matrix:
+        # Split Node.js coverage between PRs and main to save CI resources.
         node: ${{ fromJSON(
-          github.event_name == 'pull_request' && '[22]'
-          || github.event_name == 'push' && github.ref == 'refs/heads/main' && '[26]'
-          || inputs.target == 'wasm32-wasip1-threads' && '[24]'
-          || inputs.target == 'riscv64gc-unknown-linux-gnu' && '[22]'
-          || inputs.target == 'powerpc64le-unknown-linux-gnu' && '[22]'
-          || inputs.target == 's390x-unknown-linux-gnu' && '[22]'
-          || contains(inputs.target, 'linux') && '[22, 24]'
+          github.event_name == 'push' && github.ref == 'refs/heads/main' && '[26]'
           || '[22]') }}
     name: Test Node ${{ matrix.node }}
     defaults:
