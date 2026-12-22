@@ -351,3 +351,179 @@ async fn ignoring_physical_virtual_file_does_not_suppress_directly_watched_symli
     [logical_virtual.to_string()]
   );
 }
+
+#[tokio::test]
+async fn injected_virtual_file_under_nested_symlink_dir_notifies_alias_once_without_ancestor() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let app = root.join("app");
+  let alias = app.join("alias");
+  fs::create_dir(&ctx).expect("create ctx");
+  fs::create_dir(&app).expect("create app");
+  symlink(&ctx, &alias).expect("symlink app/alias -> ctx");
+
+  let virtual_file = alias.join("virtual.js");
+  let physical_virtual = ctx.join("virtual.js");
+  let ready = root.join("ready");
+  let barrier = root.join("barrier");
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: true,
+      aggregate_timeout: Some(30_000),
+      ..Default::default()
+    },
+    FsWatcherIgnored::None,
+  );
+  let events = Events::default();
+  let intern = |p: &Utf8Path| InternedPath::from(p);
+  let empty = std::iter::empty;
+  watcher
+    .watch(
+      (std::iter::once(intern(&physical_virtual)), empty()),
+      ([intern(&app), intern(&alias)].into_iter(), empty()),
+      ([intern(&ready), intern(&barrier)].into_iter(), empty()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  flush(&watcher, &ready).await;
+  watcher.take_aggregated();
+  events.0.lock().expect("context removals").clear();
+
+  watcher.trigger_event(&intern(&virtual_file), FsEventKind::Change);
+  flush(&watcher, &barrier).await;
+  let (changed, removed) = watcher.peek_aggregated();
+  watcher.close().await.expect("close watcher");
+  assert!(
+    changed.contains(alias.as_str()),
+    "expected app/alias invalidated: changed={changed:?}, removed={removed:?}"
+  );
+  assert!(
+    !changed.contains(app.as_str()),
+    "ancestor app must not be invalidated when app/alias is directly watched: changed={changed:?}"
+  );
+  assert!(
+    removed.contains(physical_virtual.as_str()),
+    "physical file subscription must still be notified: changed={changed:?}, removed={removed:?}"
+  );
+  assert_eq!(
+    *events.0.lock().expect("context removals"),
+    [virtual_file.to_string()],
+    "raw context removal must fire exactly once with logical path"
+  );
+}
+
+#[tokio::test]
+async fn injected_virtual_file_under_symlink_dir_does_not_taint_shared_physical_dir_attach_time() {
+  for ignore_physical in [false, true] {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let root = tmp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+    let ctx = root.join("ctx");
+    let alias = root.join("alias");
+    fs::create_dir(&ctx).expect("create ctx");
+    symlink(&ctx, &alias).expect("symlink alias -> ctx");
+    // Age ctx so attaching ctx later with build_start must not report outdated.
+    fs::File::open(&ctx)
+      .expect("open ctx")
+      .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+      .expect("age ctx");
+
+    let logical_virtual = alias.join("virtual.js");
+    let physical_virtual = ctx.join("virtual.js");
+    let ready = root.join("ready");
+    let barrier = root.join("barrier");
+    let ignored = if ignore_physical {
+      FsWatcherIgnored::Path(physical_virtual.to_string())
+    } else {
+      FsWatcherIgnored::None
+    };
+    let watcher = FsWatcher::new(
+      FsWatcherOptions {
+        follow_symlinks: true,
+        aggregate_timeout: Some(30_000),
+        ..Default::default()
+      },
+      ignored,
+    );
+    let events = Events::default();
+    let intern = |p: &Utf8Path| InternedPath::from(p);
+    let empty = std::iter::empty;
+    watcher
+      .watch(
+        (empty(), empty()),
+        (std::iter::once(intern(&alias)), empty()),
+        ([intern(&ready), intern(&barrier)].into_iter(), empty()),
+        SystemTime::now(),
+        Box::new(events.clone()),
+        Box::new(events.clone()),
+      )
+      .await;
+
+    flush(&watcher, &ready).await;
+    watcher.take_aggregated();
+
+    let build_start = SystemTime::now();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    events.0.lock().expect("context removals").clear();
+
+    watcher.trigger_event(&intern(&logical_virtual), FsEventKind::Change);
+    flush(&watcher, &barrier).await;
+    let (changed, _) = watcher.peek_aggregated();
+    assert!(
+      changed.contains(alias.as_str()),
+      "expected alias invalidated (ignore_physical={ignore_physical}): {changed:?}"
+    );
+    watcher.take_aggregated();
+    events.0.lock().expect("context removals").clear();
+
+    // Attaching physical dir ctx with build_start must not emit spurious outdated change.
+    watcher
+      .watch(
+        (empty(), empty()),
+        (std::iter::once(intern(&ctx)), empty()),
+        (empty(), empty()),
+        build_start,
+        Box::new(events.clone()),
+        Box::new(events.clone()),
+      )
+      .await;
+    flush(&watcher, &barrier).await;
+    let (changed, removed) = watcher.peek_aggregated();
+    assert!(
+      !changed.contains(ctx.as_str()) && !removed.contains(ctx.as_str()),
+      "attaching ctx must stay quiet after virtual alias injection (ignore_physical={ignore_physical}): changed={changed:?}, removed={removed:?}"
+    );
+    assert!(
+      events.0.lock().expect("context removals").is_empty(),
+      "unexpected raw context removals on ctx attach"
+    );
+
+    // Real disk write inside ctx must still notify both alias and ctx.
+    watcher.take_aggregated();
+    fs::write(ctx.join("real.js"), "ok").expect("write real.js");
+    tokio::time::timeout(Duration::from_secs(5), async {
+      loop {
+        let (c, _) = watcher.peek_aggregated();
+        if c.contains(alias.as_str()) && c.contains(ctx.as_str()) {
+          break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+      }
+    })
+    .await
+    .expect("real disk write notifies both alias and ctx");
+
+    watcher.close().await.expect("close watcher");
+  }
+}
