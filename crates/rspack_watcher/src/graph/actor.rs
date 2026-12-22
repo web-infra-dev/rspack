@@ -330,7 +330,6 @@ fn handle_os_event(
   if engine.closed {
     return;
   }
-  eprintln!("OS {os_event:?}");
   match os_event {
     OsEvent::Entry {
       dir_id,
@@ -440,7 +439,6 @@ fn handle_dir_self_removed(
   if !crate::paths::os_dir_path(&dir_path).is_dir() {
     let mut events = Vec::new();
     let mut effects = Vec::new();
-    eprintln!("SELF_MISSING {dir_path:?}");
     if dw.exists {
       dw.on_directory_removed(true, &mut events, &mut effects);
     }
@@ -496,7 +494,6 @@ fn handle_entry_stat_completed(
   let norm = crate::paths::normalize_dir_path(&completed.entry_path);
   let is_missing = completed.outcome.is_missing();
   let is_present_dir = completed.outcome.is_present_dir();
-  eprintln!("STAT {:?} {:?} missing={is_missing} dir={is_present_dir} recheck={recheck}", completed.entry_path, completed.flags);
   if completed.flags.explicit_remove
     && !is_missing
     && engine

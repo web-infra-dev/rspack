@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  trace_watcher:
+  verify_watcher:
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 20
@@ -35,31 +35,36 @@ jobs:
       - uses: ./.github/actions/rustup
         with:
           key: 'test-os-"windows-latest"'
-      - name: Compile original regression test
+      - name: Run directory removal and replacement tests
         shell: bash
         run: |
           printf '\n[profile.test]\ndebug = false\n' >> Cargo.toml
-          cargo test -p rspack_watcher_testing --test trace_directory_removal --no-run --message-format=json > build.json
-      - name: Trace removal and compare absence tracking
+          cargo test -p rspack_watcher_testing --test directory_removal_file_subs --test watchpack_alignment_regressions
+          cargo test -p rspack_watcher_testing --test directory_removal_file_subs --test watchpack_alignment_regressions --test trace_directory_removal --no-run --message-format=json > build.json
+      - name: Repeat original and deterministic regressions
         shell: bash
         run: |
           python -u - <<'PY'
-          import json, os, subprocess, concurrent.futures, collections
-          binary, = [r['executable'] for r in map(json.loads, open('build.json', encoding='utf-8')) if r.get('executable') and r['target']['name']=='trace_directory_removal']
+          import json, subprocess, concurrent.futures
+          binaries = {r['target']['name']:r['executable'] for r in map(json.loads, open('build.json', encoding='utf-8')) if r.get('executable')}
+          cases = [
+              ('directory_removal_file_subs', 'directory_watched_as_an_entry_and_through_its_parent_reports_removal_once', 100),
+              ('trace_directory_removal', 'delayed_directory_replacement', 20),
+              ('watchpack_alignment_regressions', 'dir_replaced_by_aged_dir_with_parent_dir_watched_ends_with_change', 500),
+          ]
           def run(i):
-              env = dict(os.environ, TRACK_ABSENCE=str(i%2))
-              test = 'delayed_directory_replacement' if i < 40 else 'dir_replaced_by_aged_dir_with_parent_dir_watched_ends_with_change'
-              r = subprocess.run([binary, test, '--exact', '--nocapture'], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15)
-              assert 'running 1 test' in r.stdout, r.stdout
-              return (i<40, i%2, r.returncode, 'SECOND_REMOVE' in r.stdout, 'SELF_MISSING' in r.stdout), r.stdout
-          totals = collections.Counter()
+              r = subprocess.run([binaries[suite], case, '--exact', '--nocapture'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15)
+              if r.returncode or '1 passed' not in r.stdout:
+                  print(i, r.stdout)
+                  return 1
+              return 0
+          failures = 0
           with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-              for i,(key,log) in enumerate(pool.map(run,range(1040))):
-                  totals[key] += 1
-                  if totals[key] <= (3 if key[2] else 1):
-                      print(i, key, log)
-                  if i%100 == 39:
-                      print('delayed, track_absence, exit, second_remove, self_missing', totals)
+              for suite,case,count in cases:
+                  failed = sum(pool.map(run, range(count)))
+                  print(case, count-failed, 'passed of', count)
+                  failures += failed
+          assert failures == 0, failures
           PY
 
   rust_tests:
@@ -73,7 +78,7 @@ jobs:
     # When *only* doc changed, it will run as success directly
     name: Rust Test Required Check
     needs: [rust_tests]
-    if: ${{ always() && !cancelled() }}
+    if: ${{ always() && !cancelled() && github.event_name != 'workflow_dispatch' }}
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Log

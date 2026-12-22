@@ -356,28 +356,13 @@ impl DirNode {
         });
       }
     }
-    if !initial {
-      self.record_removal_timestamp(norm.clone());
-    }
-    if self.entry_subs.contains_key(norm) && std::env::var("TRACK_ABSENCE").as_deref() == Ok("1") {
-      self.mark_reported_absent(norm);
-    } else {
-      self.clear_file(norm, FileRecord::clear_present);
-    }
-    eprintln!("REMOVE_SUBDIR {norm:?}");
-    events.push(DirEvent::EntryRemoved {
-      dir: self.id,
-      entry: norm.clone(),
-    });
-    if !initial && emit_dir_changed {
-      events.push(DirEvent::DirChanged {
-        dir: self.id,
-        item: norm.clone(),
-        safe_time: current_time(),
-        initial,
-        kind: ChangeKind::UnlinkDir,
-      });
-    }
+    self.record_entry_removal(
+      norm,
+      ChangeKind::UnlinkDir,
+      initial,
+      emit_dir_changed,
+      events,
+    );
     true
   }
 
@@ -395,12 +380,23 @@ impl DirNode {
       effects.push(DirEffect::CloseSub(sub));
     }
     let had_record = self.files.get(path).is_some_and(|rec| rec.time.is_some());
-    let has_subs = self.entry_subs.contains_key(path);
     if !had_record {
       self.clear_file(path, FileRecord::clear_present);
       return false;
     }
-    if has_subs {
+    self.record_entry_removal(path, ChangeKind::Unlink, initial, emit_dir_changed, events);
+    true
+  }
+
+  fn record_entry_removal(
+    &mut self,
+    path: &InternedPath,
+    kind: ChangeKind,
+    initial: bool,
+    emit_dir_changed: bool,
+    events: &mut Vec<DirEvent>,
+  ) {
+    if self.has_entry_sub(path) {
       self.mark_reported_absent(path);
     } else {
       self.clear_file(path, FileRecord::clear_present);
@@ -418,10 +414,9 @@ impl DirNode {
         item: path.clone(),
         safe_time: current_time(),
         initial,
-        kind: ChangeKind::Unlink,
+        kind,
       });
     }
-    true
   }
 
   pub(crate) fn on_directory_removed(

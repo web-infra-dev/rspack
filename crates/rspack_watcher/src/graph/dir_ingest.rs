@@ -79,7 +79,6 @@ impl DirNode {
           .get(entry_path)
           .is_some_and(|r| r.reported == ReportedBaseline::Absent);
         let removed = self.set_missing(entry_path, false, events, effects);
-        eprintln!("MISSING {entry_path:?} removed={removed} already_absent={already_absent}");
         if !removed
           && ((explicit_remove
             && !already_absent
@@ -91,7 +90,6 @@ impl DirNode {
             self.mark_reported_absent(entry_path);
           }
           if self.has_external_file_or_missing_sub(entry_path, subs) {
-            eprintln!("SECOND_REMOVE {entry_path:?}");
             events.push(DirEvent::EntryRemoved {
               dir: self.id,
               entry: entry_path.clone(),
