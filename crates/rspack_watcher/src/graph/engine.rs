@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
-use rspack_util::fx_hash::FxHashMap;
+use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 use slotmap::SlotMap;
 use tokio::sync::mpsc;
 
@@ -38,8 +38,8 @@ pub(crate) struct AttachNotice {
 pub(crate) struct ActiveWatchBatch {
   pub(crate) batch_id: u64,
   pub(crate) start_ms: u64,
+  pub(crate) has_pending_rebinds: bool,
   pub(crate) deferred_close: Vec<LogicalSub>,
-  pub(crate) deferred_sub_closes: Vec<SubId>,
   pub(crate) deferred_initial_missing: Vec<DirEvent>,
   pub(crate) preexisting_external_entries: InternedPathSet,
   pub(crate) preexisting_external_dirs: InternedPathSet,
@@ -89,8 +89,8 @@ pub(crate) struct WatcherEngine {
   pub(crate) engine_tx: WeakEngineTx,
   pub(crate) resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
   pub(crate) next_batch_id: u64,
-  pub(crate) next_rebind_seq: u64,
   pub(crate) active_watch_batch: Option<ActiveWatchBatch>,
+  pub(crate) dirty_rebinds: FxHashSet<(LogicalKind, LogicalPath)>,
   pub(crate) pending_control_ops: VecDeque<EngineMsg>,
   pub(crate) waiting_watch_dones: Vec<tokio::sync::oneshot::Sender<()>>,
   pub(crate) deferred_batch_scans: Option<DeferredBatchScans>,
@@ -131,8 +131,8 @@ impl WatcherEngine {
       engine_tx,
       resolved_tx,
       next_batch_id: 1,
-      next_rebind_seq: 1,
       active_watch_batch: None,
+      dirty_rebinds: FxHashSet::default(),
       pending_control_ops: VecDeque::new(),
       waiting_watch_dones: Vec::new(),
       deferred_batch_scans: None,

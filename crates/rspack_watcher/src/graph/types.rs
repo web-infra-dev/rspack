@@ -105,7 +105,6 @@ impl Subscription {
 pub(crate) struct LogicalSub {
   pub(crate) target_sub: Option<SubId>,
   pub(crate) hop_subs: SmallVec<[SubId; 2]>,
-  pub(crate) rebind_seq: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

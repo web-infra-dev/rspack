@@ -214,42 +214,85 @@ pub(super) fn refresh_testing_dirs(engine: &mut WatcherEngine) {
         logicals.push((kind, logical.clone()));
       }
     }
-    let pairs: Vec<_> = logicals
-      .into_iter()
-      .filter_map(|(kind, logical)| {
-        engine
-          .begin_rebind(kind, &logical)
-          .map(|seq| (kind, logical, seq))
-      })
-      .collect();
-    let ignored = Arc::clone(&engine.ignored);
     let mut resolver = LinkResolver::default();
-    let tx = engine.engine_tx.clone();
-    for (kind, logical, seq) in pairs {
-      let is_dir = kind == LogicalKind::Directory;
-      let resolved = resolver.resolve_detailed(logical.as_interned());
-      let unreachable =
-        crate::graph::rebind::is_link_target_unreachable(&logical, &resolved, is_dir);
-      let tx = tx.clone();
-      let ignored = Arc::clone(&ignored);
+    let start_ms = current_time();
+    if engine.ignored.is_async() {
+      let ignored = Arc::clone(&engine.ignored);
+      let tx = engine.engine_tx.clone();
+      let resolved_list: Vec<_> = logicals
+        .into_iter()
+        .map(|(kind, logical)| {
+          let is_dir = kind == LogicalKind::Directory;
+          let resolved = resolver.resolve_detailed(logical.as_interned());
+          let unreachable =
+            crate::graph::rebind::is_link_target_unreachable(&logical, &resolved, is_dir);
+          (kind, logical, resolved.paths, unreachable)
+        })
+        .collect();
       tokio::spawn(async move {
-        let targets = crate::graph::rebind::filter_resolved_targets(
+        let mut updates = Vec::with_capacity(resolved_list.len());
+        for (kind, logical, paths, unreachable) in resolved_list {
+          let targets = crate::graph::rebind::filter_resolved_targets(
+            &logical,
+            kind == LogicalKind::Directory,
+            &paths,
+            unreachable,
+            &ignored,
+          )
+          .await;
+          updates.push((kind, logical, targets));
+        }
+        tx.send(EngineMsg::InspectMut(Box::new(move |engine| {
+          let (preexisting_entries, preexisting_dirs) =
+            engine.collect_preexisting_external_targets();
+          let mut deferred_sub_closes = Vec::new();
+          for (kind, logical, targets) in updates {
+            engine.commit_rebind_in_batch(
+              kind,
+              logical,
+              targets,
+              start_ms,
+              &preexisting_entries,
+              &preexisting_dirs,
+              &mut deferred_sub_closes,
+            );
+          }
+          for sub_id in deferred_sub_closes {
+            engine.close_sub(sub_id);
+          }
+          engine.dispatch_queue.clear();
+          engine.attach_notices.clear();
+          let _ = engine.event_source.flush_plan();
+        })));
+      });
+    } else {
+      let (preexisting_entries, preexisting_dirs) = engine.collect_preexisting_external_targets();
+      let mut deferred_sub_closes = Vec::new();
+      for (kind, logical) in logicals {
+        let is_dir = kind == LogicalKind::Directory;
+        let resolved = resolver.resolve_detailed(logical.as_interned());
+        let unreachable =
+          crate::graph::rebind::is_link_target_unreachable(&logical, &resolved, is_dir);
+        let targets = crate::graph::rebind::build_resolved_targets_sync(
           &logical,
           is_dir,
           &resolved.paths,
           unreachable,
-          &ignored,
-        )
-        .await;
-        tx.send(EngineMsg::LogicalRebindDone {
+          &engine.ignored,
+        );
+        engine.commit_rebind_in_batch(
           kind,
           logical,
-          seq,
-          resolved: targets,
-          start_ms: rspack_util::time::current_time(),
-          notify_on_change: false,
-        });
-      });
+          targets,
+          start_ms,
+          &preexisting_entries,
+          &preexisting_dirs,
+          &mut deferred_sub_closes,
+        );
+      }
+      for sub_id in deferred_sub_closes {
+        engine.close_sub(sub_id);
+      }
     }
   }
   engine.dispatch_queue.clear();
@@ -389,43 +432,5 @@ pub(super) fn link_nested_external_dirs(engine: &mut WatcherEngine) {
         .insert(child_path.clone(), ChildDirState::KnownOnly);
     }
     engine.attach_nested_child(parent_id, child_path.clone(), child_path, None, false);
-  }
-}
-
-impl crate::FsWatcher {
-  pub fn logical_file_rebind_seq_for_test(&self, logical: InternedPath) -> Option<u64> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let logical = crate::paths::LogicalPath::new(logical);
-    let _ = self
-      .engine_tx
-      .send(EngineMsg::Inspect(Box::new(move |engine| {
-        let _ = tx.send(
-          engine
-            .logical_files
-            .get(&logical)
-            .map(|slot| slot.rebind_seq),
-        );
-      })));
-    rx.recv().ok().flatten()
-  }
-
-  pub fn send_logical_file_rebind_done_for_test(
-    &self,
-    logical: InternedPath,
-    target: InternedPath,
-    hops: Vec<InternedPath>,
-    seq: u64,
-  ) {
-    let _ = self.engine_tx.send(EngineMsg::LogicalRebindDone {
-      kind: LogicalKind::File,
-      logical: crate::paths::LogicalPath::new(logical),
-      seq,
-      resolved: crate::graph::ResolvedTargets {
-        target: Some(target),
-        hops,
-      },
-      start_ms: current_time(),
-      notify_on_change: false,
-    });
   }
 }

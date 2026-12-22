@@ -15,6 +15,7 @@ async fn multiple_missing_children_survive_empty_watch_updates() {
   for dir in ["B", "A"] {
     f.switch("current", dir);
     watch.changed(&files, dir).await;
+    watch.refresh().await;
   }
   for (name, file) in names.into_iter().zip(files) {
     let a = format!("A/{name}");
@@ -111,10 +112,12 @@ async fn compare(output: Output, destination: &str) {
   }
   f.switch("current", "B");
   live.changed(&[&logical], "switch to B").await;
+  live.refresh().await;
   f.write(&b, "active");
   live.changed(&subscribed, "edit active B").await;
   f.switch("current", destination);
   live.changed(&[&logical], "switch back").await;
+  live.refresh().await;
 
   // Restore dist immediately after the switch without waiting for another initial scan.
   let immediate = matches!(output, Output::MissingDirectory) && destination == "A";
@@ -140,6 +143,8 @@ async fn compare(output: Output, destination: &str) {
   if destination == "stable" {
     f.switch("stable", "B");
     live.compare(&mut fresh, &logical, "switch stable").await;
+    live.refresh().await;
+    fresh.refresh().await;
     f.write(&b, "new");
     live.compare(&mut fresh, &logical, "edit B").await;
   }

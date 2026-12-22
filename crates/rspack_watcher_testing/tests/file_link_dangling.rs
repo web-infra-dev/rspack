@@ -79,6 +79,14 @@ impl Watch {
   }
 
   async fn update(&self, added: &[&Path], removed: &[&Path]) {
+    self.update_at(added, removed, UNIX_EPOCH).await;
+  }
+
+  async fn refresh(&self) {
+    self.update_at(&[], &[], std::time::SystemTime::now()).await;
+  }
+
+  async fn update_at(&self, added: &[&Path], removed: &[&Path], start: std::time::SystemTime) {
     self
       .watcher
       .watch(
@@ -88,7 +96,7 @@ impl Watch {
         ),
         (std::iter::empty(), std::iter::empty()),
         (std::iter::empty(), std::iter::empty()),
-        UNIX_EPOCH,
+        start,
         Box::new(Recorder(self.tx.clone())),
         Box::new(Recorder(self.tx.clone())),
       )
@@ -123,6 +131,7 @@ async fn retarget_follows_creation_and_edits_in_an_unwatched_directory() {
   watch.expect("initial scan", &files, &[]).await;
   f.retarget(&f.v2);
   watch.expect("retarget", &files, &[]).await;
+  watch.refresh().await;
   fs::write(&f.v2, "two").expect("create v2");
   watch.expect("create v2", &files, &[]).await;
   fs::write(&f.v2, "edited").expect("edit v2");
@@ -141,6 +150,7 @@ async fn retarget_through_a_missing_directory_does_not_follow_the_normalized_pat
 
   f.retarget(Path::new("../pkg-v2/missing/../index.js"));
   watch.expect("retarget", &[&f.entry], &[]).await;
+  watch.refresh().await;
 
   fs::write(&f.v2, "two").expect("create v2");
   assert!(!f.entry.try_exists().expect("check dangling link"));
@@ -159,6 +169,7 @@ async fn directory_only_link_does_not_follow_a_new_regular_file() {
     watch.expect("initial scan", &[&f.entry], &[&f.v2]).await;
     f.retarget(Path::new(destination));
     watch.expect("retarget", &[&f.entry], &[]).await;
+    watch.refresh().await;
 
     fs::write(&f.v2, "two").expect("create v2");
     assert_eq!(
@@ -190,6 +201,7 @@ async fn multi_hop_directory_only_file_link_does_not_follow_regular_file() {
     watch
       .expect("retarget to multi-hop", &[&f.entry], &[])
       .await;
+    watch.refresh().await;
 
     fs::write(&f.v2, "two").expect("create regular file at v2");
     assert_eq!(
@@ -221,6 +233,7 @@ async fn file_through_trailing_slash_directory_symlink_hop_still_follows_regular
   watch
     .expect("retarget via dir-link", &[&f.entry], &[])
     .await;
+  watch.refresh().await;
 
   fs::write(&f.v2, "two").expect("create v2");
   watch.expect("create v2", &[&f.entry, &f.v2], &[]).await;
@@ -238,10 +251,12 @@ async fn directory_only_link_detaches_the_old_file_and_can_be_retargeted_again()
   watch.expect("initial scan", &files, &[]).await;
   f.retarget(Path::new("../pkg-v2/index.js/"));
   watch.expect("retarget", &[&f.entry], &[]).await;
+  watch.refresh().await;
   fs::write(&f.v1, "old").expect("edit v1");
   watch.expect("edit v1", &[&f.v1], &[]).await;
   f.retarget(&f.v2);
   watch.expect("retarget to file", &[&f.entry], &[]).await;
+  watch.refresh().await;
   fs::write(&f.v2, "edited").expect("edit v2");
   watch.expect("edit v2", &[&f.entry], &[]).await;
   watch.finish(&files).await;
@@ -255,6 +270,7 @@ async fn retarget_stops_v1_notifications_and_can_be_unsubscribed_before_creation
   watch.expect("initial scan", &files, &[]).await;
   f.retarget(&f.v2);
   watch.expect("retarget", &files, &[]).await;
+  watch.refresh().await;
   fs::write(&f.v1, "old").expect("edit v1");
   watch.expect_quiet("edit v1").await;
   watch.update(&[], &files).await;
@@ -275,6 +291,7 @@ async fn retarget_preserves_shared_alias_and_direct_subscriptions() {
     .await;
   f.retarget(&f.v2);
   watch.expect("retarget", &[&f.entry], &[]).await;
+  watch.refresh().await;
   fs::write(&f.v1, "old").expect("edit v1");
   watch.expect("edit v1", &[&alias, &f.v1], &[]).await;
   fs::write(&f.v2, "two").expect("create v2");
@@ -293,11 +310,13 @@ async fn ignored_dangling_target_detaches_the_old_file_but_keeps_the_link() {
   watch.expect("initial scan", &files, &[]).await;
   f.retarget(&f.v2);
   watch.expect("retarget", &files, &[]).await;
+  watch.refresh().await;
   fs::write(&f.v1, "old").expect("edit v1");
   fs::write(&f.v2, "two").expect("create v2");
   watch.expect_quiet("old and ignored targets").await;
   f.retarget(&f.v1);
   watch.expect("retarget back", &files, &[]).await;
+  watch.refresh().await;
   fs::write(&f.v1, "edited").expect("edit v1");
   watch.expect("edit v1 again", &files, &[]).await;
   watch.finish(&files).await;
@@ -326,6 +345,7 @@ async fn retarget_to_absent_file_does_not_change_its_parent() {
   watch.expect("watch parent", &[parent], &[]).await;
   f.retarget(&f.v2);
   watch.expect("retarget", &[&f.entry], &[]).await;
+  watch.refresh().await;
   fs::write(&f.v2, "two").expect("create target");
   watch.expect("create target", &[&f.entry], &[]).await;
   watch.watcher.close().await.expect("close");
@@ -354,6 +374,7 @@ async fn retarget_to_absent_file_does_not_change_watched_parent_directory() {
   watch.expect("watch parent", &[parent], &[]).await;
   f.retarget(&f.v2);
   watch.expect("retarget", &[&f.entry], &[]).await;
+  watch.refresh().await;
   fs::write(&f.v2, "two").expect("create target");
   watch
     .expect("create target", &[&f.entry, parent], &[])
@@ -637,6 +658,7 @@ async fn retry_on_another_retarget_preserves_both_links_to_the_same_absent_file(
   symlink(&f.v2, &staged).expect("stage alias");
   fs::rename(staged, &alias).expect("retarget alias");
   watch.expect("retarget alias", &[&alias], &[]).await;
+  watch.refresh().await;
   fs::write(&f.v2, "two").expect("create target");
   watch.expect("create target", &files, &[]).await;
   watch.finish(&files).await;
@@ -653,6 +675,7 @@ async fn retarget_without_read_access(f: &Fixture, watch: &mut Watch) {
   let can_read = fs::read_dir(parent).is_ok();
   f.retarget(&f.v2);
   watch.expect("retarget", &[&f.entry], &[]).await;
+  watch.refresh().await;
   fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).expect("restore access");
   if !can_read {
     assert!(rspack_watcher::testing::directory_watcher_has_no_files(
