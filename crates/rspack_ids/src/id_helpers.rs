@@ -35,12 +35,24 @@ pub(crate) fn should_assign_module_id_without_chunk(module: &dyn Module) -> bool
 }
 
 #[allow(clippy::type_complexity)]
-#[allow(clippy::collapsible_else_if)]
 pub fn get_used_module_ids_and_modules_with_artifact(
   compilation: &Compilation,
   module_ids_artifact: &ModuleIdsArtifact,
   filter: Option<Box<dyn Fn(&ModuleRef) -> bool>>,
 ) -> (FxHashSet<String>, Vec<ModuleIdentifier>) {
+  collect_used_module_ids_and_modules(compilation, module_ids_artifact, filter)
+}
+
+#[allow(clippy::type_complexity)]
+#[allow(clippy::collapsible_else_if)]
+pub(crate) fn collect_used_module_ids_and_modules<T>(
+  compilation: &Compilation,
+  module_ids_artifact: &ModuleIdsArtifact,
+  filter: Option<Box<dyn Fn(&ModuleRef) -> bool>>,
+) -> (FxHashSet<T>, Vec<ModuleIdentifier>)
+where
+  T: Eq + Hash + for<'a> From<&'a str>,
+{
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let mut modules = vec![];
   let mut used_ids = FxHashSet::default();
@@ -60,7 +72,7 @@ pub fn get_used_module_ids_and_modules_with_artifact(
     .for_each(|module| {
       let module_id = ChunkGraph::get_module_id(module_ids_artifact, module.identifier());
       if let Some(module_id) = module_id {
-        used_ids.insert(module_id.to_string());
+        used_ids.insert(T::from(module_id.as_str()));
       } else {
         if filter.as_ref().is_none_or(|f| (f)(module))
           && (chunk_graph.get_number_of_module_chunks(module.identifier()) != 0

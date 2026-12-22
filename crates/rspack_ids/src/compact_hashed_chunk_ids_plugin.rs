@@ -6,15 +6,14 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result, error};
 use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use smol_str::StrExt;
 
 use crate::{
   compact_hashed_id::{
     CompactHashedIdAssigner, FULL_LOWERCASE_ALPHANUMERIC_LENGTH, MAX_REHASH_ATTEMPTS,
     hash_lowercase_alphanumeric, normalize_min_length, validate_min_length,
   },
-  id_helpers::{
-    NaturalChunkCompareCache, compare_chunks_natural, get_full_chunk_name, get_used_chunk_ids,
-  },
+  id_helpers::{NaturalChunkCompareCache, compare_chunks_natural, get_full_chunk_name},
 };
 
 #[derive(Debug, Clone, Default)]
@@ -70,17 +69,11 @@ async fn chunk_ids(
 
   // [name] falls back to the chunk id for unnamed chunks. Reserve names as well as
   // preassigned ids to avoid filename collisions, including on case-insensitive file systems.
-  let used_ids = get_used_chunk_ids(chunk_by_ukey)
-    .into_iter()
-    .chain(
-      chunk_by_ukey
-        .values()
-        .filter_map(|chunk| chunk.name().map(str::to_owned)),
-    )
-    .map(|mut id| {
-      id.make_ascii_lowercase();
-      id
-    })
+  let used_ids = chunk_by_ukey
+    .values()
+    .flat_map(|chunk| [chunk.id().map(ChunkId::as_str), chunk.name()])
+    .flatten()
+    .map(str::to_ascii_lowercase_smolstr)
     .collect::<FxHashSet<_>>();
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let module_graph = compilation.get_module_graph();
