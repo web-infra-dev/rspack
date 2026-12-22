@@ -1,0 +1,7 @@
+:import("./palette.module.css") {
+  --accent: primary;
+}
+
+.title {
+  color: blue;
+}
