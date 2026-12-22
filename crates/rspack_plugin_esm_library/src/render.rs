@@ -591,15 +591,11 @@ var {} = {{}};
           if i > 0 {
             stmt.push_str(", ");
           }
-          let imported_name = export_name(imported_sym).expect("should have export_name");
-          if imported_sym == local {
-            stmt.push_str(&imported_name);
-          } else {
-            let local_name = export_name(local).expect("should have export_name");
-            stmt.push_str(&imported_name);
+          if imported_sym != local {
+            stmt.push_str(&export_name(imported_sym).expect("should have export_name"));
             stmt.push_str(" as ");
-            stmt.push_str(&local_name);
           }
+          stmt.push_str(local);
         }
         stmt.push_str(" } from \"__RSPACK_ESM_CHUNK_");
         stmt.push_str(chunk.expect_id().as_str());
@@ -748,31 +744,15 @@ var {} = {{}};
       let mut exports = exports.iter().collect::<Vec<_>>();
       exports.sort_unstable();
       for exported_name in exports {
-        let is_default = exported_name == "default";
-
-        if is_default {
-          if export_default.is_none() {
-            export_default = Some(raw_symbol);
-          } else {
-            // multiple export default
-            export_specifiers.insert(Cow::Owned(
-              export_name(raw_symbol)
-                .expect("should have export_name")
-                .into_owned(),
-            ));
-          }
-        } else if raw_symbol == exported_name {
-          export_specifiers.insert(Cow::Owned(
-            export_name(raw_symbol)
-              .expect("should have export_name")
-              .into_owned(),
-          ));
+        if exported_name == "default" && !chunk_link.default_export_is_binding {
+          export_default = Some(raw_symbol);
+          continue;
+        }
+        if raw_symbol == exported_name {
+          export_specifiers.insert(Cow::Borrowed(raw_symbol.as_str()));
         } else {
-          let raw_symbol_name = export_name(raw_symbol).expect("should have export_name");
           let exported_name_str = export_name(exported_name).expect("should have export_name");
-          export_specifiers.insert(Cow::Owned(format!(
-            "{raw_symbol_name} as {exported_name_str}"
-          )));
+          export_specifiers.insert(Cow::Owned(format!("{raw_symbol} as {exported_name_str}")));
         }
       }
     }
@@ -874,10 +854,7 @@ var {} = {{}};
           source.replace(ident.span.real_lo(), ident.span.real_hi() + 2, name, None);
         }
       }
-      for symbol in analysis
-        .symbol_groups()
-        .filter(|&symbol| analysis.is_top_level(symbol))
-      {
+      for symbol in analysis.symbol_groups() {
         if let Some(internal_name) = info.get_internal_name(analysis.symbol_name(symbol))
           && internal_name != analysis.symbol_name(symbol)
         {

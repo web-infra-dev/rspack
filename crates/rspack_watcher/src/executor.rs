@@ -3,7 +3,6 @@ use std::sync::{
   atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet as HashSet;
 use tokio::{
   sync::{
@@ -14,7 +13,7 @@ use tokio::{
 };
 
 use super::{EventAggregateHandler, EventHandler, FsEventKind};
-use crate::{EventBatch, ResolvedEvents};
+use crate::{EventBatch, RawEventKind, RawEventList, ResolvedEvents};
 
 type ThreadSafetyReceiver<T> = ThreadSafety<UnboundedReceiver<T>>;
 type ThreadSafety<T> = Arc<Mutex<T>>;
@@ -78,7 +77,7 @@ enum ExecAggregateEvent {
 
 enum ExecEvent {
   Error(rspack_error::Error),
-  Execute(EventBatch, EventBatch, Option<InternedPath>),
+  Execute(RawEventList, EventBatch),
   Aggregate(FilesData),
   Close,
 }
@@ -214,11 +213,7 @@ impl Executor {
                     .collect(),
                 });
             }
-            let _ = exec_tx.send(ExecEvent::Execute(
-              events.raw,
-              events.recovered,
-              events.context_removal,
-            ));
+            let _ = exec_tx.send(ExecEvent::Execute(events.raw, events.recovered));
           }
 
           if !paused.load(Ordering::Relaxed) && !aggregate_running.load(Ordering::Relaxed) {
@@ -286,9 +281,19 @@ fn create_execute_task(
     'deliveries: while let Some(exec_event) = exec_rx.lock().await.recv().await {
       match exec_event {
         ExecEvent::Error(error) => event_aggregate_handler.on_error(error),
-        ExecEvent::Execute(raw, recovered, context_removal) => {
-          for event in raw.into_iter().chain(recovered) {
-            // Handle each event based on its kind
+        ExecEvent::Execute(raw, recovered) => {
+          for event in raw {
+            let path = event.path.as_str().to_owned();
+            let result = match event.kind {
+              RawEventKind::Change | RawEventKind::Create => event_handler.on_change(path),
+              RawEventKind::Remove => event_handler.on_delete(path),
+              RawEventKind::ContextRemove => event_handler.on_context_remove(path),
+            };
+            if result.is_err() {
+              continue 'deliveries;
+            }
+          }
+          for event in recovered {
             let path = event.path.as_str().to_owned();
             let result = match event.kind {
               super::FsEventKind::Change | super::FsEventKind::Create => {
@@ -299,9 +304,6 @@ fn create_execute_task(
             if result.is_err() {
               continue 'deliveries;
             }
-          }
-          if let Some(path) = context_removal {
-            let _ = event_handler.on_context_remove(path.as_str().to_owned());
           }
         }
         ExecEvent::Aggregate(files) => {

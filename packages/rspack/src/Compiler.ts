@@ -24,6 +24,7 @@ import type { CompilationParams } from './Compilation';
 import { Compilation, getCompilationByBinding } from './Compilation';
 import { ContextModuleFactory } from './ContextModuleFactory';
 import { bindingHelpers } from './util/bindingHelpers';
+import { getOwnerThreadId } from './worker/pool';
 import type {
   EntryNormalized,
   Falsy,
@@ -41,10 +42,7 @@ import type {
 import ExecuteModulePlugin from './ExecuteModulePlugin';
 import ConcurrentCompilationError from './error/ConcurrentCompilationError';
 import * as rspackExports from './exports';
-import {
-  ThreadsafeInputNodeFS,
-  ThreadsafeIntermediateNodeFS,
-} from './FileSystem';
+import { ThreadsafeInputNodeFS, ThreadsafeOutputNodeFS } from './FileSystem';
 import type { FileSystemInfoEntry } from './FileSystemInfo';
 import type { rspack } from './index';
 import Cache from './lib/Cache';
@@ -978,9 +976,7 @@ class Compiler {
         this.#registers,
         getOutputFileSystemForBinding(this.#outputFileSystem),
         this.intermediateFileSystem
-          ? ThreadsafeIntermediateNodeFS.__to_binding(
-              this.intermediateFileSystem,
-            )
+          ? ThreadsafeOutputNodeFS.__to_binding(this.intermediateFileSystem)
           : undefined,
         inputFileSystem,
         ResolverFactory.__to_binding(this.resolverFactory),
@@ -994,6 +990,7 @@ class Compiler {
         },
         Cache.__to_binding(this.cache),
         bindingHelpers,
+        getOwnerThreadId(),
       );
       compilerByBinding.set(this.#instance, this);
 

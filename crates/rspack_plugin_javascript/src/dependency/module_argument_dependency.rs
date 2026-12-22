@@ -63,7 +63,6 @@ impl DependencyCodeGeneration for ModuleArgumentDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ModuleArgumentDependencyTemplate;
 

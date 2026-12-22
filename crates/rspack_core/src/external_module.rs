@@ -1,6 +1,5 @@
 use std::{borrow::Cow, iter, sync::Arc};
 
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
@@ -30,7 +29,6 @@ static EXTERNAL_MODULE_JS_SOURCE_TYPES: &[SourceType] = &[SourceType::JavaScript
 static EXTERNAL_MODULE_CSS_SOURCE_TYPES: &[SourceType] = &[SourceType::CssImport];
 static EXTERNAL_MODULE_ASSET_URL_SOURCE_TYPES: &[SourceType] = &[SourceType::AssetUrl];
 
-#[cacheable]
 #[derive(Debug, Clone, Copy)]
 pub enum ExternalInterop {
   Default,
@@ -51,7 +49,6 @@ define_hook!(ExternalModuleChunkCondition: SeriesBail(
   compilation: &Compilation
 ) -> bool,tracing=false, intercept = true);
 
-#[cacheable]
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum ExternalRequest {
@@ -59,7 +56,6 @@ pub enum ExternalRequest {
   Map(HashMap<String, ExternalRequestValue>),
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct ExternalRequestValue {
   pub primary: String,
@@ -528,7 +524,6 @@ fn resolve_external_type<'a>(
   }
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ExternalModule {
   pub id: Identifier,
@@ -543,7 +538,6 @@ pub struct ExternalModule {
   interop: Option<ExternalInterop>,
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub enum ExternalTypeEnum {
   Import,
@@ -553,7 +547,6 @@ pub enum ExternalTypeEnum {
 
 pub type MetaExternalType = Option<ExternalTypeEnum>;
 
-#[cacheable]
 #[derive(Debug)]
 pub struct DependencyMeta {
   pub external_type: MetaExternalType,
@@ -1061,7 +1054,10 @@ impl ExternalModule {
                       attributes.clone(),
                       Some(atom.clone()),
                     );
-                    concatenation_scope.register_raw_export(atom.clone(), atom.clone());
+                    concatenation_scope.register_raw_export(
+                      atom.clone(),
+                      crate::ConcatenatedExport::Binding(atom.clone()),
+                    );
                   }
                   String::new()
                 }
@@ -1163,7 +1159,6 @@ if(typeof {global} !== "undefined") return resolve();
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ExternalModule {
   impl_module_state!();

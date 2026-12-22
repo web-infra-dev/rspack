@@ -191,7 +191,6 @@ impl From<&ModuleType> for SourceType {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ModuleType {
   Json,
@@ -216,7 +215,7 @@ pub enum ModuleType {
   ConsumeShared,
   ShareContainerShared,
   SelfReference,
-  Custom(#[cacheable(with=AsPreset)] Ustr),
+  Custom(Ustr),
 }
 
 impl ModuleType {

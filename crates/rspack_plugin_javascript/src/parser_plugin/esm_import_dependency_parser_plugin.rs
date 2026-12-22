@@ -517,7 +517,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       .destructuring_assignment_properties
       .get(&member_expr.span(ast))
       .cloned();
-    let dep = ESMImportSpecifierDependency::new(
+    let mut dep = ESMImportSpecifierDependency::new(
       settings.source,
       settings.name,
       settings.source_order,
@@ -536,6 +536,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.resource_identifier,
       parser.to_dependency_location(range),
     );
+    // Keep `ns.x` as a namespace property, but leave `ns.obj.x` alone.
+    dep.namespace_object_as_context =
+      ns_access && members.len() == 1 && parser.member_write_target == Some(span);
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
     parser.add_dependency(BoxDependency::new(dep));

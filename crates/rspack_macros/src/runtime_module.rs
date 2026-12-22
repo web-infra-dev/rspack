@@ -54,7 +54,6 @@ pub fn impl_runtime_module(
     }
   };
   quote! {
-    #[rspack_cacheable::cacheable]
     #input
 
     impl #impl_generics #name #ty_generics #where_clause {
@@ -104,7 +103,6 @@ pub fn impl_runtime_module(
 
     #runtime_module_variable_provider
 
-    #[rspack_cacheable::cacheable_dyn]
     #[async_trait::async_trait]
     impl #impl_generics ::rspack_core::Module for #name #ty_generics #where_clause {
       fn identifier(&self) -> ::rspack_core::ModuleIdentifier {

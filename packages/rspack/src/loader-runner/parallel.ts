@@ -1,4 +1,3 @@
-import { threadId } from 'node:worker_threads';
 import type { JsLoaderRunState } from '@rspack/binding';
 import { pickCustomBuildInfoFields } from '../BuildInfo';
 import type { Compiler } from '../Compiler';
@@ -7,13 +6,15 @@ import { getV8 } from '../util/v8Serializer';
 import { checkCloneableProps, extractLoaderName, isWasmBinding } from './utils';
 import type { WorkerCompilerOptions } from './workerShared';
 
-export function useParallelLoaderV2(): boolean {
-  return false;
-}
+let cachedUseParallelLoaderV2: boolean | undefined;
 
-export function getCompilerThreadId(): number {
-  if (isWasmBinding()) return 0;
-  return threadId;
+export function useParallelLoaderV2(): boolean {
+  if (cachedUseParallelLoaderV2 === undefined) {
+    cachedUseParallelLoaderV2 =
+      !isWasmBinding() &&
+      process.env.RSPACK_PARALLEL_LOADER?.trim().toLowerCase() !== 'v1';
+  }
+  return cachedUseParallelLoaderV2;
 }
 
 const parallelCompilers = new WeakSet<Compiler>();

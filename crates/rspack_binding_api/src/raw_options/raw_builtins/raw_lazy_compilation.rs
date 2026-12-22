@@ -6,7 +6,7 @@ use napi::{
 };
 use napi_derive::napi;
 use rspack_collections::IdentifierSet;
-use rspack_core::{CompilationId, CompilerId, ModuleIdentifier};
+use rspack_core::{CompilationId, CompilerId};
 use rspack_plugin_lazy_compilation::{Backend, LazyCompilationTest, LazyCompilationTestCheck};
 use rspack_regex::RspackRegex;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};

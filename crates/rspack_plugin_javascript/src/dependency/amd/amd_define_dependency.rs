@@ -249,7 +249,6 @@ impl DependencyCodeGeneration for AMDDefineDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct AMDDefineDependencyTemplate;
 

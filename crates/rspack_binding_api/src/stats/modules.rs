@@ -5,7 +5,7 @@ use rspack_collections::{IdentifierDashMap, IdentifierMap, IdentifierSet};
 use rspack_core::{
   BoxRuntimeModule, BuildModuleGraphArtifact, ChunkGraph, ConcatenatedModule, ExportsInfoArtifact,
   ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, ModuleIdsArtifact, ModuleRef, ModuleType,
-  OptimizationBailoutItem, ProvidedExports, SideEffectsStateArtifact, SourceType, UsedExports,
+  ProvidedExports, SideEffectsStateArtifact, SourceType, UsedExports,
   build_module_graph::ExecutedRuntimeModule, rspack_sources::BoxSource,
 };
 use rspack_intern::Atom;
@@ -298,10 +298,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
         mgm
           .optimization_bailout
           .iter()
-          .map(|b| match b {
-            OptimizationBailoutItem::Message(msg) => Cow::Borrowed(msg.as_str()),
-            b => Cow::Owned(b.to_string()),
-          })
+          .map(|b| b.message(module_graph, compilation))
           .collect(),
       );
     }

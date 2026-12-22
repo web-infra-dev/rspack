@@ -141,7 +141,6 @@ impl DependencyCodeGeneration for WorkerDependency {
 
 impl AsContextDependency for WorkerDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct WorkerDependencyTemplate;
 

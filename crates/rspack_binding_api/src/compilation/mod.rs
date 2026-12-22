@@ -6,7 +6,7 @@ mod diagnostics;
 pub mod entries;
 mod modules;
 
-use std::{cell::RefCell, ptr::NonNull, sync::Arc};
+use std::{ptr::NonNull, sync::Arc};
 
 use built_modules::BuiltModules;
 use chunks::Chunks;
@@ -18,18 +18,16 @@ use modules::Modules;
 use napi_derive::napi;
 use rspack_core::{
   BindingCell, Compilation, CompilationId, DependencyRef, EntryOptions, ExecuteModuleResult,
-  ExportsInfoArtifact, ModuleIdentifier, OptimizationBailoutItem, Reflector,
-  rspack_sources::BoxSource,
+  ExportsInfoArtifact, ModuleIdentifier, Reflector, rspack_sources::BoxSource,
 };
 use rspack_error::{Diagnostic, Severity, ToStringResultToRspackResultExt};
 use rspack_napi::napi::bindgen_prelude::*;
 use rspack_plugin_runtime::RuntimeModuleFromJs;
 use rspack_tasks::{within_compiler_context, within_compiler_context_sync};
-use rustc_hash::FxHashMap;
 
 use crate::{
   COMPILER_REFERENCES,
-  asset::{AssetInfo, AssetInfoRelated, JsAsset},
+  asset::{AssetInfo, JsAsset},
   chunk::{Chunk, ChunkWrapper},
   chunk_graph::ChunkGraph,
   chunk_group::ChunkGroupWrapper,
@@ -129,7 +127,7 @@ impl JsCompilation {
     env: &Env,
     filename: String,
     new_source_or_function: Either<JsSourceFromJs, Function<'_, JsSourceToJs, JsSourceFromJs>>,
-    asset_info_update_or_function: Option<Either<Object, Function<'_, Reflector, Option<Object>>>>,
+    asset_info_update_or_function: Option<Either<Object, Function<'_, AssetInfo, Option<Object>>>>,
   ) -> Result<()> {
     let compilation = self.as_mut()?;
 
@@ -148,41 +146,19 @@ impl JsCompilation {
         })();
         let new_source = new_source.to_rspack_result()?;
 
-        let new_info: Option<(rspack_core::AssetInfo, Option<AssetInfoRelated>)> =
-          match asset_info_update_or_function {
-            Some(asset_info_update_or_function) => match asset_info_update_or_function {
-              Either::A(object) => {
-                let js_asset_info: AssetInfo = unsafe {
-                  FromNapiValue::from_napi_value(env.raw(), object.raw()).to_rspack_result()?
-                };
-                let new_related_to = js_asset_info.get_related();
-                Some((js_asset_info.into(), new_related_to))
-              }
-              Either::B(f) => {
-                let original_info_object = original_info.reflector();
-                let result = f.call(original_info_object).to_rspack_result()?;
-                match result {
-                  Some(object) => {
-                    let js_asset_info =
-                      AssetInfo::from_jsobject(env, &object).to_rspack_result()?;
-                    let new_related_to = js_asset_info.get_related();
-                    Some((js_asset_info.into(), new_related_to))
-                  }
-                  None => None,
-                }
-              }
-            },
-            None => None,
+        if let Some(update) = asset_info_update_or_function {
+          let replace_attributes = matches!(update, Either::B(_));
+          let object = match update {
+            Either::A(object) => Some(object),
+            // Use a snapshot so the cached JS object cannot retain omitted attributes.
+            Either::B(f) => f.call((*original_info).clone().into()).to_rspack_result()?,
           };
-        if let Some(new_info) = new_info {
-          original_info.merge_another_asset(new_info.0);
-          // if the new related is null, should remove it in the original info
-          if let Some(new_related_to) = new_info.1
-            && new_related_to
-              .source_map
-              .is_some_and(|s| matches!(s, Either::B(_)))
-          {
-            original_info.related.source_map = None;
+          if let Some(object) = object {
+            AssetInfo::from_jsobject(env, &object)
+              .to_rspack_result()?
+              .merge_into(&mut original_info, replace_attributes);
+          } else {
+            original_info.file_attributes = None;
           }
         }
         Ok((new_source, original_info))
@@ -276,19 +252,15 @@ impl JsCompilation {
   #[napi]
   pub fn get_optimization_bailout(&self) -> Result<Vec<JsStatsOptimizationBailout>> {
     self.with_module_graph(|compilation| {
+      let module_graph = compilation.get_module_graph();
       Ok(
-        compilation
-          .get_module_graph()
+        module_graph
           .module_graph_modules()
-          .map(|(_, mgm)| mgm)
-          .flat_map(|item| {
-            item.optimization_bailout.iter().map(|b| match b {
-              OptimizationBailoutItem::Message(msg) => msg.as_str().to_owned(),
-              b => b.to_string(),
-            })
+          .flat_map(|(_, mgm)| &mgm.optimization_bailout)
+          .map(|b| JsStatsOptimizationBailout {
+            inner: b.message(module_graph, compilation).into_owned(),
           })
-          .map(|item| JsStatsOptimizationBailout { inner: item })
-          .collect::<Vec<_>>(),
+          .collect(),
       )
     })
   }
