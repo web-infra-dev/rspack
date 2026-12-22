@@ -125,16 +125,6 @@ impl Task<TaskContext> for BuildResultTask {
     }
 
     tracing::trace!("Module built: {}", module.identifier());
-    let build_bailouts = &build_info.optimization_bailouts;
-    if !build_bailouts.is_empty() {
-      let bailouts = context
-        .artifact
-        .module_graph
-        .get_optimization_bailout_mut(&module.identifier());
-      // Leave room for a second bailout from module concatenation.
-      bailouts.reserve_exact(build_bailouts.len().max(2));
-      bailouts.extend_from_slice(build_bailouts);
-    }
     context
       .artifact
       .file_dependencies
@@ -194,6 +184,7 @@ impl Task<TaskContext> for BuildResultTask {
     {
       let mgm = module_graph.module_graph_module_by_identifier_mut(&module.identifier());
       mgm.all_dependencies_mut().clone_from(&all_dependencies);
+      mgm.set_build_bailouts(&build_info.optimization_bailouts);
     }
 
     let module_identifier = module.identifier();

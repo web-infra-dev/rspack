@@ -1146,15 +1146,30 @@ impl ModuleGraph {
     &mut self,
     id: &ModuleIdentifier,
   ) -> &mut Vec<OptimizationBailoutItem> {
-    let mgm = self.module_graph_module_by_identifier_mut(id);
-    mgm.optimization_bailout_mut()
+    let mgm = self
+      .inner
+      .module_graph_modules
+      .get_mut(id)
+      .expect("should have module graph module");
+    mgm.optimization_bailout.get_or_insert_with(|| {
+      let module = self
+        .inner
+        .modules
+        .get(id)
+        .expect("should have built module");
+      let build = &module.build_info().optimization_bailouts;
+      // Leave room for a concatenation bailout without mutating the cached build result.
+      let mut items = Vec::with_capacity(build.len() + 1);
+      items.extend_from_slice(build);
+      items
+    })
   }
 
   pub fn get_optimization_bailout(&self, id: &ModuleIdentifier) -> &Vec<OptimizationBailoutItem> {
     let mgm = self
       .module_graph_module_by_identifier(id)
       .expect("should have module graph module");
-    &mgm.optimization_bailout
+    mgm.optimization_bailout(self)
   }
 
   pub fn get_condition_state(
