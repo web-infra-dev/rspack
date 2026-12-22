@@ -1,3 +1,8 @@
+#![cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
+
 use std::collections::VecDeque;
 
 use rspack_paths::{InternedPath, InternedPathMap};

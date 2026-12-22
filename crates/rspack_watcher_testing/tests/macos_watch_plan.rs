@@ -1,0 +1,147 @@
+#[cfg(target_os = "macos")]
+use std::{
+  fs,
+  sync::{Arc, Mutex},
+  time::{Duration, SystemTime},
+};
+
+#[test]
+fn macos_parent_watches_respect_budget_limit() {
+  rspack_watcher::testing::verify_macos_parent_watches_respect_budget_limit();
+}
+
+#[test]
+fn macos_batch_hysteresis_and_narrowing() {
+  rspack_watcher::testing::verify_macos_batch_hysteresis_and_narrowing();
+}
+
+#[test]
+fn macos_max_files_watch_tightens_plan() {
+  rspack_watcher::testing::verify_macos_max_files_watch_tightens_plan();
+}
+
+#[test]
+fn macos_non_limit_errors_and_unwatch_sync() {
+  rspack_watcher::testing::verify_macos_non_limit_errors_and_unwatch_sync();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_fs_watcher_folds_many_parents_without_errors() {
+  use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
+  use rspack_util::fx_hash::FxHashSet;
+  use rspack_watcher::{
+    EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
+  };
+  use tokio::sync::mpsc;
+
+  #[derive(Clone)]
+  struct Recorder {
+    changed: Arc<Mutex<Vec<String>>>,
+    errors: Arc<Mutex<Vec<String>>>,
+    tx: mpsc::UnboundedSender<()>,
+  }
+
+  impl EventAggregateHandler for Recorder {
+    fn on_event_handle(&self, changed: FxHashSet<String>, _deleted: FxHashSet<String>) {
+      self.changed.lock().expect("lock changed").extend(changed);
+      let _ = self.tx.send(());
+    }
+
+    fn on_error(&self, error: rspack_error::Error) {
+      self
+        .errors
+        .lock()
+        .expect("lock errors")
+        .push(error.to_string());
+    }
+  }
+
+  impl EventHandler for Recorder {}
+
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let mut dirs = Vec::new();
+  for p in 0..15 {
+    for c in 0..2 {
+      let dir = root.join(format!("pkg_{p:02}")).join(format!("sub_{c}"));
+      fs::create_dir_all(&dir).expect("create dir");
+      let file = dir.join("index.js");
+      fs::write(&file, "v0").expect("write file");
+      let past = SystemTime::now() - Duration::from_secs(5);
+      fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .expect("open file")
+        .set_modified(past)
+        .expect("set mtime");
+      dirs.push(dir);
+    }
+  }
+
+  let (tx, mut rx) = mpsc::unbounded_channel();
+  let recorder = Recorder {
+    changed: Arc::new(Mutex::new(Vec::new())),
+    errors: Arc::new(Mutex::new(Vec::new())),
+    tx,
+  };
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    FsWatcherIgnored::None,
+  );
+  let dir_interned: Vec<InternedPath> = dirs.iter().map(InternedPath::from).collect();
+  watcher
+    .watch(
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      (dir_interned.into_iter(), Vec::new().into_iter()),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  assert!(
+    recorder.errors.lock().expect("lock errors").is_empty(),
+    "unexpected watcher errors: {:?}",
+    recorder.errors.lock().expect("lock errors")
+  );
+
+  tokio::time::sleep(Duration::from_millis(80)).await;
+  recorder.changed.lock().expect("lock changed").clear();
+  let target_dir = &dirs[23];
+  fs::write(target_dir.join("index.js"), "v1").expect("edit file");
+
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  loop {
+    let seen = recorder
+      .changed
+      .lock()
+      .expect("lock changed")
+      .iter()
+      .any(|item| Path::new(item) == target_dir.as_path());
+    if seen {
+      break;
+    }
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    assert!(
+      !remaining.is_zero(),
+      "timed out waiting for edit in {target_dir}"
+    );
+    let _ = tokio::time::timeout(remaining, rx.recv()).await;
+  }
+
+  assert!(
+    recorder.errors.lock().expect("lock errors").is_empty(),
+    "unexpected watcher errors after edit: {:?}",
+    recorder.errors.lock().expect("lock errors")
+  );
+  watcher.close().await.expect("close watcher");
+}

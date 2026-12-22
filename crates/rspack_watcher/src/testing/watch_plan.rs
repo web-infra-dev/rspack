@@ -61,7 +61,7 @@ pub fn verify_windows_watch_plan_installs_before_unwatch() {
 
   use crate::{
     event_source::{
-      native::NativeWatchEntry,
+      common::NativeWatchEntry,
       watch_plan::{WatchPlanOps, apply_watch_plan},
     },
     graph::{DirId, OsWatchId},
@@ -311,7 +311,7 @@ pub fn verify_windows_watch_plan_reports_missing_dir_despite_covering_watch(
 
   use crate::{
     event_source::{
-      native::NativeWatchEntry,
+      common::NativeWatchEntry,
       watch_plan::{WatchPlanOps, apply_watch_plan, is_notify_dir_gone},
     },
     graph::{DirId, OsWatchId},

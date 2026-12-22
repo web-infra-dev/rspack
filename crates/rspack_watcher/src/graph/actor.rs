@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
   FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
-  event_source::{OsEvent, WatchEventSource, native::NativeEventSource},
+  event_source::{NativeEventSource, OsEvent, WatchEventSource},
   executor::Executor,
   ignored::IgnoredMatcher,
   scan::{

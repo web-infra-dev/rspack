@@ -27,8 +27,13 @@ pub struct ProbeWatchHandle {
   watch_id: crate::graph::OsWatchId,
 }
 
+#[cfg(target_os = "windows")]
+type ReducePlanProbeSource = crate::event_source::windows::WindowsEventSource;
+#[cfg(not(target_os = "windows"))]
+type ReducePlanProbeSource = crate::event_source::macos::MacosEventSource;
+
 pub struct NativeReducePlanProbe {
-  source: crate::event_source::native::NativeEventSource,
+  source: ReducePlanProbeSource,
   dirs: slotmap::SlotMap<crate::graph::DirId, ()>,
   rx: tokio::sync::mpsc::UnboundedReceiver<crate::event_source::OsEvent>,
 }
@@ -40,7 +45,7 @@ impl NativeReducePlanProbe {
       let _ = tx.send(ev);
     });
     Self {
-      source: crate::event_source::native::NativeEventSource::with_watch_limit(sink, Some(limit)),
+      source: ReducePlanProbeSource::with_watch_limit(sink, limit),
       dirs: slotmap::SlotMap::with_key(),
       rx,
     }
@@ -98,6 +103,7 @@ impl NativeReducePlanProbe {
         ..
       } = ev
         && dir_id == handle.dir_id
+        && filename.is_some()
       {
         return Some((filename, kind));
       }

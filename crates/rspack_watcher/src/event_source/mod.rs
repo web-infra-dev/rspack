@@ -1,16 +1,25 @@
-pub(crate) mod native;
+pub(crate) mod common;
+pub(crate) mod linux;
+pub(crate) mod macos;
 pub(crate) mod reduce_plan;
 pub(crate) mod watch_plan;
+pub(crate) mod windows;
 
 use std::sync::Arc;
 #[cfg(feature = "testing")]
 use std::sync::Mutex;
 
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(crate) use linux::LinuxEventSource as NativeEventSource;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::MacosEventSource as NativeEventSource;
 use rspack_paths::InternedPath;
 #[cfg(feature = "testing")]
 use rspack_paths::InternedPathMap;
 #[cfg(feature = "testing")]
 use slotmap::SlotMap;
+#[cfg(target_os = "windows")]
+pub(crate) use windows::WindowsEventSource as NativeEventSource;
 
 #[cfg(feature = "testing")]
 use crate::paths::normalize_dir_path;
@@ -58,7 +67,7 @@ pub(crate) trait WatchEventSource: Send {
 pub(crate) struct FakeEventSource {
   entries: SlotMap<OsWatchId, (DirId, InternedPath, InternedPath)>,
   by_path: InternedPathMap<Vec<DirId>>,
-  router: Mutex<native::RouterState>,
+  router: Mutex<common::RouterState>,
   acquire_log: Option<Arc<Mutex<Vec<InternedPath>>>>,
 }
 
@@ -66,7 +75,7 @@ pub(crate) struct FakeEventSource {
 impl WatchEventSource for FakeEventSource {
   fn acquire(&mut self, dir_id: DirId, dir_path: InternedPath) -> OsWatchId {
     let logical = normalize_dir_path(&dir_path);
-    let canonical = native::NativeEventSource::canonical_dir_key(&logical);
+    let canonical = common::canonical_dir_key(&logical);
     let id = self
       .entries
       .insert((dir_id, logical.clone(), canonical.clone()));
@@ -135,7 +144,7 @@ impl WatchEventSource for FakeEventSource {
 
   #[cfg(feature = "testing")]
   fn route_test_notify(&self, event: notify::Event, sink: &(dyn Fn(OsEvent) + Send + Sync)) {
-    native::route_notify_event(event, &self.router, sink);
+    common::route_notify_event(event, &self.router, sink);
   }
 }
 

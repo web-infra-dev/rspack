@@ -1,11 +1,13 @@
 use notify::RecursiveMode;
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use slotmap::SlotMap;
+#[cfg(feature = "testing")]
 use smallvec::SmallVec;
 
-use super::native::NativeWatchEntry;
+use super::common::NativeWatchEntry;
 use crate::{graph::OsWatchId, paths::os_dir_path};
 
+#[cfg(feature = "testing")]
 pub(crate) fn install_parent_watches<E>(
   watched_refcounts: &mut InternedPathMap<usize>,
   parent_watches: &[InternedPath],
@@ -24,6 +26,10 @@ pub(crate) fn install_parent_watches<E>(
   installed
 }
 
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
 fn is_notify_error_missing(err: &notify::Error) -> bool {
   matches!(err.kind, notify::ErrorKind::PathNotFound)
     || matches!(
@@ -36,10 +42,15 @@ fn is_notify_error_missing(err: &notify::Error) -> bool {
     )
 }
 
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
 pub(crate) fn is_notify_dir_gone(entry: &NativeWatchEntry, err: &notify::Error) -> bool {
   is_notify_error_missing(err) || !os_dir_path(&entry.logical_path).is_dir()
 }
 
+#[cfg_attr(not(any(target_os = "windows", feature = "testing")), allow(dead_code))]
 pub(crate) trait WatchPlanOps {
   type Error;
   fn watch(&mut self, path: &InternedPath, mode: RecursiveMode) -> Result<(), Self::Error>;
@@ -47,6 +58,10 @@ pub(crate) trait WatchPlanOps {
   fn is_dir_gone(&self, entry: &NativeWatchEntry, err: &Self::Error) -> bool;
 }
 
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
 pub(crate) fn covering_recursive_watch(
   active_os_watches: &InternedPathMap<RecursiveMode>,
   target: &InternedPath,
@@ -60,6 +75,7 @@ pub(crate) fn covering_recursive_watch(
     .map(|(path, _)| path.clone())
 }
 
+#[cfg_attr(not(any(target_os = "windows", feature = "testing")), allow(dead_code))]
 pub(crate) fn apply_watch_plan<O: WatchPlanOps>(
   active_os_watches: &mut InternedPathMap<RecursiveMode>,
   desired: &InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>,
