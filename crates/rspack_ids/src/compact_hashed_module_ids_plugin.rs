@@ -105,7 +105,7 @@ async fn module_ids(
       ));
     };
 
-    ChunkGraph::set_module_id(&mut module_ids_map, module.identifier(), module_id.into());
+    ChunkGraph::set_module_id(&mut module_ids_map, module.identifier(), module_id);
   }
 
   *module_ids = module_ids_map;
