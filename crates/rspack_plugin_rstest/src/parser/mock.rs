@@ -163,10 +163,6 @@ fn compose_rstest_import_call_key(span: Span) -> String {
   )
 }
 
-fn spans_overlap(a: Span, b: Span) -> bool {
-  a.start < b.end && b.start < a.end
-}
-
 fn span_contains(outer: Span, inner: Span) -> bool {
   outer.start <= inner.start && inner.end <= outer.end
 }
@@ -336,9 +332,24 @@ impl RstestParserPlugin {
       .hoisted_ranges
       .lock()
       .expect("hoisted_ranges lock poisoned");
+    // Fast path for source-order disjoint calls (the common case).
+    if hoisted_ranges
+      .last()
+      .is_none_or(|last| last.range.end <= range.start)
+    {
+      hoisted_ranges.push(HoistedRange {
+        range,
+        call_span,
+        secondary_call_spans: Vec::new(),
+        method,
+      });
+      return true;
+    }
+
+    let start_idx = hoisted_ranges.partition_point(|existing| existing.range.end <= range.start);
     if let Some(outer) = hoisted_ranges
-      .iter()
-      .find(|existing| span_contains(existing.range, range))
+      .get(start_idx)
+      .filter(|existing| span_contains(existing.range, range))
     {
       let conflict = HoistConflict {
         inner_method: method,
@@ -351,26 +362,29 @@ impl RstestParserPlugin {
       return false;
     }
 
-    let mut conflicts = Vec::new();
-    hoisted_ranges.retain(|existing| {
-      if spans_overlap(range, existing.range) {
-        conflicts.push(HoistConflict {
-          inner_method: existing.method,
-          outer_method: method,
-          span: existing.call_span,
-          inside_outer_call: span_contains(call_span, existing.call_span),
-        });
-        false
-      } else {
-        true
-      }
-    });
-    hoisted_ranges.push(HoistedRange {
-      range,
-      call_span,
-      secondary_call_spans: Vec::new(),
-      method,
-    });
+    let end_idx = start_idx
+      + hoisted_ranges[start_idx..]
+        .iter()
+        .take_while(|existing| existing.range.start < range.end)
+        .count();
+    let conflicts: Vec<_> = hoisted_ranges[start_idx..end_idx]
+      .iter()
+      .map(|existing| HoistConflict {
+        inner_method: existing.method,
+        outer_method: method,
+        span: existing.call_span,
+        inside_outer_call: span_contains(call_span, existing.call_span),
+      })
+      .collect();
+    hoisted_ranges.splice(
+      start_idx..end_idx,
+      [HoistedRange {
+        range,
+        call_span,
+        secondary_call_spans: Vec::new(),
+        method,
+      }],
+    );
     drop(hoisted_ranges);
 
     for conflict in &conflicts {
@@ -390,27 +404,26 @@ impl RstestParserPlugin {
       .hoisted_ranges
       .lock()
       .expect("hoisted_ranges lock poisoned");
-    if let Some(outer) = hoisted_ranges
-      .iter()
-      .find(|existing| existing.range != stmt_span && spans_overlap(call_span, existing.range))
+    let idx = hoisted_ranges.partition_point(|existing| existing.range.end <= call_span.start);
+    if let Some(existing) = hoisted_ranges
+      .get_mut(idx)
+      .filter(|existing| existing.range.start < call_span.end)
     {
+      if existing.range == stmt_span {
+        existing.secondary_call_spans.push(call_span);
+        return true;
+      }
       let conflict = HoistConflict {
         inner_method: "hoisted",
-        outer_method: outer.method,
+        outer_method: existing.method,
         span: call_span,
-        inside_outer_call: outer.contains_call(call_span),
+        inside_outer_call: existing.contains_call(call_span),
       };
       drop(hoisted_ranges);
       add_hoist_conflict_error(parser, &conflict);
       return false;
     }
 
-    if let Some(stmt_range) = hoisted_ranges
-      .iter_mut()
-      .find(|existing| existing.range == stmt_span)
-    {
-      stmt_range.secondary_call_spans.push(call_span);
-    }
     true
   }
 
