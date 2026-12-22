@@ -24,16 +24,16 @@ jobs:
               - "!**/*.mdx"
               - "!.agents/**"
               - "!website/**"
-            # Include the watcher's direct workspace dependencies and test infrastructure.
+            # Include direct workspace dependencies and the interner behind InternedPath.
             watcher_changed:
               - "crates/rspack_{watcher,watcher_testing}/**"
               - "crates/rspack_binding_api/src/native_watcher.rs"
-              - "crates/rspack_{paths,regex,util,error}/**"
+              - "crates/rspack_{paths,intern,regex,util,error}/**"
               - "Cargo.{toml,lock}"
               - "rust-toolchain.toml"
               - ".cargo/**"
               - ".github/workflows/{ci-rust.yaml,reusable-rust-test.yml}"
-              - ".github/actions/rustup/**"
+              - ".github/actions/{cache,rustup,windows-disable-cpu-hogs}/**"
 
   rust_check:
     name: Rust check
