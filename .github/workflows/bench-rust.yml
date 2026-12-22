@@ -39,6 +39,8 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runner) }}
     env:
       BENCH_MODE: ${{ inputs.measurement }}
+      # Only the benchmark fixtures need JS dependencies. setup.mjs installs them explicitly.
+      PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false'
     defaults:
       run:
         shell: bash
