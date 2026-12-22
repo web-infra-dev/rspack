@@ -46,6 +46,7 @@ swc_next_ecma_parser   = { workspace = true }
 swc_next_ecma_semantic = { workspace = true }
 tokio                  = { workspace = true, features = ["sync"] }
 tracing                = { workspace = true }
+triomphe               = { workspace = true }
 url                    = { workspace = true }
 
 [lints]
