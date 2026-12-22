@@ -5,7 +5,7 @@ export default defineConfig({
   devtool: 'eval',
   output: {
     filename: '[name].js',
-    devtoolNamespace: 'café',
+    devtoolNamespace: 'blackalbum',
     devtoolModuleFilenameTemplate: (info) =>
       `webpack://${info.namespace}/${info.resourcePath}?steins_gaess=god&${info.allLoaders}`,
   },
