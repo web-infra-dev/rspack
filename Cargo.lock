@@ -4399,6 +4399,7 @@ dependencies = [
  "rustc-hash",
  "serde_json",
  "simd-json",
+ "smol_str",
  "xxhash-rust",
 ]
 

@@ -151,7 +151,7 @@ class Compiler {
 
   #moduleExecutionResultsMap: Map<number, ModuleExecutionResult>;
 
-  #nonSkippableRegisters: binding.RegisterJsTapKind[];
+  #lastHooksVersion?: number;
   #registers?: binding.RegisterJsTaps;
 
   #ruleSet: RuleSetCompiler;
@@ -222,7 +222,6 @@ class Compiler {
 
     this.#builtinPlugins = [];
 
-    this.#nonSkippableRegisters = [];
     this.#moduleExecutionResultsMap = new Map();
 
     this.#ruleSet = new RuleSetCompiler();
@@ -904,6 +903,8 @@ class Compiler {
       compilation.name = this.name;
     }
 
+    // A new compilation has fresh hooks even if no taps were added.
+    this.#lastHooksVersion = undefined;
     this.#compilation = compilation;
     return compilation;
   }
@@ -1057,25 +1058,19 @@ class Compiler {
   }
 
   #updateNonSkippableRegisters() {
+    const version = liteTapable.getHooksVersion();
+    if (version === this.#lastHooksVersion) return;
+
     const kinds: binding.RegisterJsTapKind[] = [];
     for (const { getHook, getHookMap, registerKind } of Object.values(
       this.#registers!,
     )) {
-      const get = getHook ?? getHookMap;
-      const hookOrMap = get();
-      if (hookOrMap.isUsed()) {
+      if ((getHook ?? getHookMap)().isUsed()) {
         kinds.push(registerKind);
       }
     }
-    if (
-      this.#nonSkippableRegisters.length !== kinds.length ||
-      this.#nonSkippableRegisters.some((kind, index) => kind !== kinds[index])
-    ) {
-      this.#getInstance((_error, instance) => {
-        instance!.setNonSkippableRegisters(kinds);
-        this.#nonSkippableRegisters = kinds;
-      });
-    }
+    this.#instance!.setNonSkippableRegisters(kinds);
+    this.#lastHooksVersion = version;
   }
 
   #decorateJsTaps(jsTaps: binding.JsTap[]) {
