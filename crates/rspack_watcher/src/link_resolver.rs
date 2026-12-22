@@ -11,40 +11,49 @@ use crate::paths::{normalize_dir_path, os_dir_path};
 /// matching Watchpack's `LinkResolver` with cycle protection and per-`watch()` caching.
 #[derive(Default)]
 pub struct LinkResolver {
-  cache: InternedPathMap<Arc<[InternedPath]>>,
+  cache: InternedPathMap<(Arc<[InternedPath]>, bool)>,
   visiting: InternedPathSet,
   loop_cuts: usize,
 }
 
 impl LinkResolver {
   pub fn resolve(&mut self, path: &InternedPath) -> Arc<[InternedPath]> {
+    self.resolve_with_dir_constraint(path).0
+  }
+
+  /// Resolves `path` and reports whether the final target's symlink chain requires
+  /// a directory (e.g. a trailing `/`, `/.`, or `/..` on any hop along the final component).
+  pub(crate) fn resolve_with_dir_constraint(
+    &mut self,
+    path: &InternedPath,
+  ) -> (Arc<[InternedPath]>, bool) {
     let norm = normalize_dir_path(path);
-    if let Some(cached) = self.cache.get(&norm) {
-      return Arc::clone(cached);
+    if let Some((cached, requires_dir)) = self.cache.get(&norm) {
+      return (Arc::clone(cached), *requires_dir);
     }
     if !self.visiting.insert(norm.clone()) {
       self.loop_cuts += 1;
-      return Arc::from([norm]);
+      return (Arc::from([norm]), false);
     }
 
     let cuts_before = self.loop_cuts;
-    let result = self.resolve_uncached(&norm);
+    let (result, requires_dir) = self.resolve_uncached(&norm);
     self.visiting.remove(&norm);
     // Avoid caching partial results computed while cutting a symlink loop;
     // only the outermost frame (or non-loop paths) observes all hops in the cycle.
     if self.loop_cuts == cuts_before || self.visiting.is_empty() {
-      self.cache.insert(norm, Arc::clone(&result));
+      self.cache.insert(norm, (Arc::clone(&result), requires_dir));
     }
-    result
+    (result, requires_dir)
   }
 
-  fn resolve_uncached(&mut self, norm: &InternedPath) -> Arc<[InternedPath]> {
+  fn resolve_uncached(&mut self, norm: &InternedPath) -> (Arc<[InternedPath]>, bool) {
     let Some(parent) = norm.parent() else {
-      return Arc::from([norm.clone()]);
+      return (Arc::from([norm.clone()]), false);
     };
 
     let parent_path = normalize_dir_path(&InternedPath::from(parent));
-    let parent_resolved = self.resolve(&parent_path);
+    let (parent_resolved, _) = self.resolve_with_dir_constraint(&parent_path);
 
     let real_file = if parent_resolved[0] != parent_path {
       if let Some(file_name) = norm.file_name() {
@@ -61,7 +70,8 @@ impl LinkResolver {
     match std::fs::read_link(os_dir_path(&real_file).as_ref()) {
       Ok(link_content) => {
         let link_content = strip_windows_verbatim(link_content.assert_utf8());
-        let (target, link_hops) = self.resolve_link_target(&parent_resolved[0], &link_content);
+        let (target, link_hops, target_requires_dir) =
+          self.resolve_link_target(&parent_resolved[0], &link_content);
 
         let mut merged = Vec::with_capacity(2 + link_hops.len() + parent_resolved.len());
         merged.push(target);
@@ -73,11 +83,11 @@ impl LinkResolver {
         for hop in parent_resolved.iter().skip(1) {
           push_unique(&mut merged, hop.clone());
         }
-        Arc::from(merged)
+        (Arc::from(merged), target_requires_dir)
       }
       Err(_) => {
         if parent_resolved.len() == 1 && self.loop_cuts == 0 {
-          return Arc::from([real_file]);
+          return (Arc::from([real_file]), false);
         }
         let mut merged = Vec::with_capacity(parent_resolved.len() + 1);
         merged.push(real_file);
@@ -90,7 +100,7 @@ impl LinkResolver {
         for hop in parent_resolved.iter().skip(1) {
           push_unique(&mut merged, hop.clone());
         }
-        Arc::from(merged)
+        (Arc::from(merged), false)
       }
     }
   }
@@ -102,19 +112,23 @@ impl LinkResolver {
     &mut self,
     base: &InternedPath,
     link_content: &Path,
-  ) -> (InternedPath, Vec<InternedPath>) {
+  ) -> (InternedPath, Vec<InternedPath>, bool) {
     let mut current = base.clone();
     let mut prefix_root: Option<PathBuf> = None;
     let mut hops = Vec::new();
+    let trailing_dir = has_trailing_dir_component(link_content.as_str());
+    let mut last_step_requires_dir = false;
 
     for comp in link_content.components() {
       match comp {
         Component::Prefix(prefix) => {
+          last_step_requires_dir = false;
           let buf = PathBuf::from(prefix.as_str());
           prefix_root = Some(buf.clone());
           current = normalize_dir_path(&InternedPath::from(buf));
         }
         Component::RootDir => {
+          last_step_requires_dir = false;
           let mut root = prefix_root.take().unwrap_or_else(|| {
             let mut base_prefix = PathBuf::new();
             if let Some(Component::Prefix(p)) = base.as_path().components().next() {
@@ -127,14 +141,16 @@ impl LinkResolver {
         }
         Component::CurDir => {}
         Component::ParentDir => {
+          last_step_requires_dir = false;
           if let Some(parent) = current.parent() {
             current = normalize_dir_path(&InternedPath::from(parent));
           }
         }
         Component::Normal(seg) => {
           let next = normalize_dir_path(&InternedPath::from(current.as_path().join(seg)));
-          let step = self.resolve(&next);
+          let (step, step_requires_dir) = self.resolve_with_dir_constraint(&next);
           current = step[0].clone();
+          last_step_requires_dir = step_requires_dir;
           for hop in step.iter().skip(1) {
             push_unique(&mut hops, hop.clone());
           }
@@ -142,7 +158,7 @@ impl LinkResolver {
       }
     }
 
-    (current, hops)
+    (current, hops, trailing_dir || last_step_requires_dir)
   }
 
   #[cfg(windows)]
@@ -150,14 +166,23 @@ impl LinkResolver {
     &mut self,
     base: &InternedPath,
     link_content: &Path,
-  ) -> (InternedPath, Vec<InternedPath>) {
+  ) -> (InternedPath, Vec<InternedPath>, bool) {
     let normalized = normalize_dir_path(&InternedPath::from(lexical_join_and_normalize(
       base.as_path(),
       link_content,
     )));
-    let resolved = self.resolve(&normalized);
-    (resolved[0].clone(), resolved[1..].to_vec())
+    let (resolved, _) = self.resolve_with_dir_constraint(&normalized);
+    (resolved[0].clone(), resolved[1..].to_vec(), false)
   }
+}
+
+#[cfg(not(windows))]
+fn has_trailing_dir_component(raw: &str) -> bool {
+  let tail = match raw.rfind('/') {
+    Some(idx) => &raw[idx + 1..],
+    None => raw,
+  };
+  matches!(tail, "" | "." | "..")
 }
 
 #[cfg(windows)]

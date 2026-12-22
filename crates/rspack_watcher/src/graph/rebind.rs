@@ -29,6 +29,7 @@ impl LinkTargetState {
     logical: &LogicalPath,
     resolved: &[InternedPath],
     is_dir: bool,
+    requires_dir: bool,
   ) -> Option<Self> {
     let link = logical.as_path();
     let error = match link.metadata() {
@@ -56,11 +57,7 @@ impl LinkTargetState {
       ErrorKind::NotFound => {}
       _ => return None,
     }
-    if cfg!(unix)
-      && !is_dir
-      && let Ok(raw) = link.read_link_utf8()
-      && has_trailing_dir_component(raw.as_str())
-    {
+    if cfg!(unix) && !is_dir && requires_dir {
       return Some(Self::Unreachable);
     }
     for hop in hops {
@@ -77,14 +74,6 @@ impl LinkTargetState {
     }
     Some(Self::Missing)
   }
-}
-
-fn has_trailing_dir_component(raw: &str) -> bool {
-  let tail = match raw.rfind('/') {
-    Some(idx) => &raw[idx + 1..],
-    None => raw,
-  };
-  matches!(tail, "" | "." | "..")
 }
 
 fn push_accepted_target(
@@ -173,10 +162,11 @@ pub(crate) async fn spawn_resolve_link(
 ) -> (Arc<[InternedPath]>, bool) {
   let fallback = logical.as_interned().clone();
   super::run_blocking(move || {
-    let resolved = LinkResolver::default().resolve(logical.as_interned());
+    let (resolved, requires_dir) =
+      LinkResolver::default().resolve_with_dir_constraint(logical.as_interned());
     let unreachable = classify
       && matches!(
-        LinkTargetState::classify(&logical, &resolved, is_dir),
+        LinkTargetState::classify(&logical, &resolved, is_dir, requires_dir),
         Some(LinkTargetState::Unreachable)
       );
     (resolved, unreachable)

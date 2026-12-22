@@ -316,9 +316,9 @@ impl WatcherEngine {
     };
 
     let is_dir = kind == LogicalKind::Directory;
-    let resolved = resolver.resolve(logical.as_interned());
+    let (resolved, requires_dir) = resolver.resolve_with_dir_constraint(logical.as_interned());
     let unreachable = matches!(
-      LinkTargetState::classify(logical, &resolved, is_dir),
+      LinkTargetState::classify(logical, &resolved, is_dir, requires_dir),
       Some(LinkTargetState::Unreachable)
     );
     Some(build_resolved_targets_sync(
