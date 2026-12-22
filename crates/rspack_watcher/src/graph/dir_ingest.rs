@@ -69,7 +69,9 @@ impl DirNode {
 
     self.scan.record_live_update(entry_path);
     self.scan.record_live_update(&norm);
-    self.mark_watch_event(current_time());
+    if !flags.suppress_dir_events {
+      self.mark_watch_event(current_time());
+    }
 
     match outcome {
       EntryStatOutcome::Ignored(_) => unreachable!(),

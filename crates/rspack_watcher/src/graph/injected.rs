@@ -79,9 +79,9 @@ impl WatcherEngine {
     self.pump_next_injected();
   }
 
-  fn notify_matching_symlink_dirs(&mut self, path: &InternedPath, kind: FsEventKind) {
+  fn notify_matching_symlink_dirs(&mut self, path: &InternedPath, kind: FsEventKind) -> bool {
     if !self.follow_symlinks || self.logical_dirs.is_empty() {
-      return;
+      return false;
     }
     let norm = normalize_dir_path(path);
     let mut matched_dirs = Vec::new();
@@ -106,23 +106,19 @@ impl WatcherEngine {
         continue;
       }
       if norm != logical_norm && path.as_path().starts_with(logical_norm.as_path()) {
-        matched_dirs.push((sub.dir, logical.as_interned().clone()));
+        matched_dirs.push(logical.as_interned().clone());
       }
     }
     if matched_dirs.is_empty() {
-      return;
+      return false;
     }
 
-    let now = current_time();
     let missing_on_disk = match std::fs::metadata(os_dir_path(path).as_ref()) {
       Ok(_) => false,
       Err(err) => is_path_missing_error(&err),
     };
     let mut dependencies = Vec::with_capacity(matched_dirs.len());
-    for (dir_id, logical_dep) in matched_dirs {
-      if let Some(dw) = self.dirs.get_mut(dir_id) {
-        dw.mark_watch_event(now);
-      }
+    for logical_dep in matched_dirs {
       dependencies.push(FsEvent {
         path: logical_dep,
         kind: FsEventKind::Change,
@@ -141,6 +137,7 @@ impl WatcherEngine {
       }],
       recovered: Vec::new(),
     }));
+    true
   }
 
   pub(crate) fn on_injected_resolved(
@@ -152,8 +149,8 @@ impl WatcherEngine {
   ) {
     self.injected.on_resolve_finished();
     if !ignored {
-      self.inject_path_event(&path, kind, true, false);
-      self.notify_matching_symlink_dirs(&path, kind);
+      let matched = self.notify_matching_symlink_dirs(&path, kind);
+      self.inject_path_event(&path, kind, true, matched);
       if let Some(real_path) = physical
         && real_path != path
       {
