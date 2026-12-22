@@ -186,6 +186,9 @@ async fn injected_virtual_file_under_symlink_dir_respects_logical_scope_and_igno
       root.join("alias")
     };
     symlink(&ctx, &alias).expect("symlink alias -> ctx");
+    // Age out initial setup writes so macOS FSEvents cannot deliver late setup events.
+    #[cfg(target_os = "macos")]
+    tokio::time::sleep(Duration::from_millis(500)).await;
 
     let virtual_file = alias.join("virtual.js");
     let nested_virtual = alias.join("nested/virtual.js");
@@ -227,7 +230,7 @@ async fn injected_virtual_file_under_symlink_dir_respects_logical_scope_and_igno
           [intern(&ready), intern(&barrier)].into_iter(),
           std::iter::empty(),
         ),
-        SystemTime::now(),
+        SystemTime::now() + Duration::from_secs(2),
         Box::new(events.clone()),
         Box::new(events.clone()),
       )
@@ -289,6 +292,9 @@ async fn injected_virtual_file_under_symlink_dir_does_not_taint_shared_physical_
       .expect("open ctx")
       .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
       .expect("age ctx");
+    // Age out initial setup writes so macOS FSEvents cannot deliver late setup events.
+    #[cfg(target_os = "macos")]
+    tokio::time::sleep(Duration::from_millis(500)).await;
 
     let logical_virtual = alias.join("virtual.js");
     let physical_virtual = ctx.join("virtual.js");
