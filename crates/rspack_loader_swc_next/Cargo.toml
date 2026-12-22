@@ -1,0 +1,37 @@
+[package]
+description       = "rspack builtin swc-next loader (prototype)"
+edition.workspace = true
+license           = "MIT"
+name              = "rspack_loader_swc_next"
+repository        = "https://github.com/web-infra-dev/rspack"
+version.workspace = true
+
+[dependencies]
+async-trait          = { workspace = true }
+rspack_core          = { workspace = true }
+rspack_error         = { workspace = true }
+rspack_hash          = { workspace = true }
+rspack_hook          = { workspace = true }
+rspack_loader_runner = { workspace = true }
+rspack_paths         = { workspace = true }
+rustc-hash           = { workspace = true }
+serde                = { workspace = true, features = ["derive"] }
+serde_json           = { workspace = true }
+tokio                = { workspace = true }
+tracing              = { workspace = true }
+
+# Latest SWC Next 0.12.0 crates (kept crate-local to avoid disturbing existing 0.11.0 workspace deps)
+swc_next                     = { version = "0.12.0", default-features = false, features = ["js_transformer_v1", "serde"] }
+swc_next_allocator           = { version = "0.12.0", default-features = false }
+swc_next_ecma_ast            = { version = "0.12.0", default-features = false }
+swc_next_ecma_codegen        = { version = "0.12.0", default-features = false }
+swc_next_ecma_parser         = { version = "0.12.0", default-features = false }
+swc_next_ecma_semantic       = { version = "0.12.0", default-features = false }
+swc_next_ecma_transformer_v1 = { version = "0.12.0", default-features = false }
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+test    = false

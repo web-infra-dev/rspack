@@ -6,7 +6,11 @@ export function subscribeWorkerTasks(
   ownerThreadId: number,
   handlers: WorkerTaskHandlers,
 ): void {
-  const { Loader: handleLoader } = handlers;
+  const {
+    Loader: handleLoader,
+    SwcNextResolvePlan: handleSwcNextResolvePlan,
+    SwcNextRunPass: handleSwcNextRunPass,
+  } = handlers;
   subscribeJsTasks(
     ownerThreadId,
     (task: JsTask): Promise<unknown> => {
@@ -14,11 +18,15 @@ export function subscribeWorkerTasks(
         switch (task.type) {
           case 'Loader':
             return Promise.resolve(handleLoader(task));
+          case 'SwcNextResolvePlan':
+            return Promise.resolve(handleSwcNextResolvePlan(task));
+          case 'SwcNextRunPass':
+            return Promise.resolve(handleSwcNextRunPass(task));
           default: {
-            const unknownType: never = task.type;
+            const unknownTask: never = task;
             return Promise.reject(
               new Error(
-                `No JS task handler registered for type: ${String(unknownType)}`,
+                `No JS task handler registered for type: ${String((unknownTask as { type?: unknown })?.type)}`,
               ),
             );
           }

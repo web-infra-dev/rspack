@@ -858,7 +858,18 @@ impl<'a> BuiltinPlugin<'a> {
         let worker_options = options
           .get_named_property::<Option<Buffer>>("workerOptionsSerialized")?
           .map(|bytes| Arc::<[u8]>::from(bytes.as_ref()));
+        let swc_next_main_runner = options.get_named_property::<Option<
+          crate::plugins::swc_next_plugin_host::SwcNextMainThreadRunner,
+        >>("swcNextRunner")?;
         let loader_runner_getter = JsLoaderRunnerGetter::new(&env)?;
+        plugins.push(Box::new(rspack_loader_swc_next::SwcNextLoaderPlugin::new(
+          Some(Arc::new(
+            crate::plugins::swc_next_plugin_host::ParallelV2SwcNextPluginHost::new(
+              owner_thread_id,
+              swc_next_main_runner,
+            ),
+          )),
+        )));
         plugins.push(
           JsLoaderRspackPlugin::new(
             loader_runner_getter,

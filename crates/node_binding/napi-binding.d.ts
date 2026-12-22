@@ -402,6 +402,19 @@ export declare class JsStats {
   getLogging(acceptedTypes: number): Array<JsLog>
 }
 
+export declare class JsSwcNextResolvePlanRequest {
+  get plugins(): Array<JsSwcNextPluginDescriptor>
+}
+
+export declare class JsSwcNextRunPassRequest {
+  get plugins(): Array<JsSwcNextPluginDescriptor>
+  get passIndex(): number
+  get source(): string
+  get sourceMap(): boolean
+  takeAstBuffer(): Buffer
+  takeSemanticBuffer(): Buffer | null
+}
+
 export declare class KnownBuildInfo {}
 
 export declare class ModuleGraphConnection {
@@ -1639,6 +1652,11 @@ export interface JsStatsReasonTable {
   order?: Uint8Array | Uint16Array | Uint32Array
 }
 
+export interface JsSwcNextPluginDescriptor {
+  path: string
+  moduleType?: string
+}
+
 export interface JsTap {
   function: (...args: any[]) => any
   stage: number
@@ -1646,6 +1664,8 @@ export interface JsTap {
 
 export type JsTask =
   | { type: 'Loader'; request: JsLoaderRunRequest }
+  | { type: 'SwcNextResolvePlan'; request: JsSwcNextResolvePlanRequest }
+  | { type: 'SwcNextRunPass'; request: JsSwcNextRunPassRequest }
 
 export interface JsVirtualFile {
   path: string

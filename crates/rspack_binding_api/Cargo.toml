@@ -70,6 +70,7 @@ rspack_loader_preact_refresh           = { workspace = true }
 rspack_loader_react_refresh            = { workspace = true }
 rspack_loader_runner                   = { workspace = true }
 rspack_loader_swc                      = { workspace = true }
+rspack_loader_swc_next                 = { workspace = true }
 rspack_loader_testing                  = { workspace = true, optional = true }
 rspack_napi_macros                     = { workspace = true }
 rspack_plugin_asset                    = { workspace = true }

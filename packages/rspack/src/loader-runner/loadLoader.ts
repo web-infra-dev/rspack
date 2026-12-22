@@ -18,6 +18,10 @@ import LoaderLoadingError from './LoaderLoadingError';
 
 const require = createRequire(import.meta.url);
 
+export function requireCjsModule(id: string): unknown {
+  return require(id);
+}
+
 type ModuleObject = {
   default?: LoaderDefinitionFunction;
   pitch?: PitchLoaderDefinitionFunction;

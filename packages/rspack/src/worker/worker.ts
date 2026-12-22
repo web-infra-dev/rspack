@@ -1,3 +1,7 @@
+import {
+  executeSwcNextResolvePlan,
+  executeSwcNextRunPass,
+} from '../builtin-loader/swc-next/worker';
 import { executeWorkerLoaders } from '../loader-runner/parallel-v2/worker';
 import { getWorkerThreadData, subscribeWorkerTasks } from './subscribe';
 
@@ -8,6 +12,8 @@ if (ownerThreadId !== undefined) {
   const poolId = workerData?.poolId;
   subscribeWorkerTasks(ownerThreadId, {
     Loader: ({ request }) => executeWorkerLoaders(request, poolId),
+    SwcNextResolvePlan: ({ request }) => executeSwcNextResolvePlan(request),
+    SwcNextRunPass: ({ request }) => executeSwcNextRunPass(request),
   });
 }
 
