@@ -6,6 +6,7 @@ use rspack_core::{
 };
 use rspack_intern::Atom;
 use rspack_plugin_javascript::{
+  JS_DEFAULT_KEYWORD,
   dependency::{CommonJsRequireDependency, ImportDependency, RequireHeaderDependency},
   visitors::{JavascriptParser, expr_name},
 };
@@ -567,7 +568,7 @@ impl RstestParserPlugin {
   ) -> Option<bool> {
     let ast = parser.ast.ast;
     let call_span = call_expr.span(ast);
-    self.mark_handled_hoisted_call(call_span);
+    self.mark_handled_statement_call(call_span);
     if !is_valid_hoisted_call(ast, call_expr) {
       add_invalid_call_error(
         parser,
@@ -849,8 +850,8 @@ impl RstestParserPlugin {
     };
 
     if let Some((spec, short_circuit)) = mock_call {
-      if spec.hoisted_method.is_some() && !short_circuit {
-        self.mark_handled_hoisted_call(call_expr.span(ast));
+      if !short_circuit {
+        self.mark_handled_statement_call(call_expr.span(ast));
       }
       self.process_mock(parser, call_expr, spec, test_api_import_source_order);
       return Some(short_circuit);
@@ -931,9 +932,12 @@ impl RstestParserPlugin {
   pub(super) fn tag_esm_api_import(
     &self,
     parser: &mut JavascriptParser<'_>,
+    export_name: Option<&Atom>,
     identifier_name: &Atom,
   ) {
-    if is_api_name(identifier_name.as_str()) {
+    if is_api_name(identifier_name.as_str())
+      && export_name.is_some_and(|name| is_api_name(name.as_str()) || *name == *JS_DEFAULT_KEYWORD)
+    {
       let source_order = parser.current_esm_import_order();
       parser.tag_variable(
         identifier_name.clone(),
@@ -1009,12 +1013,20 @@ impl RstestParserPlugin {
     )
   }
 
-  fn mark_handled_hoisted_call(&self, call_span: Span) {
+  fn mark_handled_statement_call(&self, call_span: Span) {
     self
-      .handled_hoisted_calls
+      .handled_statement_calls
       .lock()
-      .expect("handled_hoisted_calls lock poisoned")
+      .expect("handled_statement_calls lock poisoned")
       .insert(call_span);
+  }
+
+  fn is_handled_statement_call(&self, call_span: Span) -> bool {
+    self
+      .handled_statement_calls
+      .lock()
+      .expect("handled_statement_calls lock poisoned")
+      .contains(&call_span)
   }
 
   fn report_expression_hoist_error(
@@ -1033,22 +1045,19 @@ impl RstestParserPlugin {
       "unmock" => {
         "Cannot call `rs.unmock` in an expression. Call it as a standalone statement or use `rs.doUnmock`."
       }
-      "unmockRequire" => {
-        "Cannot call `rs.unmockRequire` in an expression. Call it as a standalone statement or use `rs.doUnmockRequire`."
-      }
-      "hoisted" => {
-        "Cannot call `rs.hoisted` in this expression. Call it as a standalone statement or assign it directly in a variable declaration."
-      }
+      "unmockRequire" => concat!(
+        "Cannot call `rs.unmockRequire` in an expression. ",
+        "Call it as a standalone statement or use `rs.doUnmockRequire`.",
+      ),
+      "hoisted" => concat!(
+        "Cannot call `rs.hoisted` in this expression. ",
+        "Call it as a standalone statement or assign it directly in a variable declaration.",
+      ),
       _ => return None,
     };
 
     let call_span = call_expr.span(parser.ast.ast);
-    if self
-      .handled_hoisted_calls
-      .lock()
-      .expect("handled_hoisted_calls lock poisoned")
-      .contains(&call_span)
-    {
+    if self.is_handled_statement_call(call_span) {
       return None;
     }
 
@@ -1085,12 +1094,13 @@ impl RstestParserPlugin {
       "importMock" => self.load_mock(parser, call_expr, true),
       "requireMock" => self.load_mock(parser, call_expr, false),
       // Non-hoisted mock APIs run in place, so they also work outside
-      // statement position, e.g. `afterAll(() => rs.doUnmock('./foo'))`.
+      // statement position, e.g. `afterAll(() => rs.doUnmock('./foo'))` or
+      // `void 0, rs.doMock('./foo', factory)`.
       // Statement-level calls are already handled by the `statement` hook.
       prop
         if self.config.hoist_mock_module
           && is_non_hoisted_mock_api(prop)
-          && !parser.is_statement_level_expression(call_expr.span(parser.ast.ast)) =>
+          && !self.is_handled_statement_call(call_expr.span(parser.ast.ast)) =>
       {
         self.handle_rstest_method_call(parser, call_expr, ident, prop_ident)
       }

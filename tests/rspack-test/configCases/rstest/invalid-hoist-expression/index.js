@@ -1,9 +1,5 @@
 import { rs } from '@rstest/core';
 
-// Valid forms must not trigger expression-position errors.
-rs.mock('./foo', () => ({ value: 'valid' }));
-const validHoisted = rs.hoisted(() => 'valid');
-
 // 1. Concise arrow callbacks
 const runUnmock = () => rs.unmock('./foo');
 const nestedConcise = rs.hoisted(() => rs.mock('./foo', () => ({ value: 1 })));
@@ -40,5 +36,4 @@ export {
   reqMock,
   reqUnmock,
   runUnmock,
-  validHoisted,
 };

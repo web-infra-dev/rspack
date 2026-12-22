@@ -93,9 +93,10 @@ pub(crate) struct RstestParserPlugin {
   /// Hoisted source spans recorded while walking the current module, used to
   /// reject nested hoisted API calls (e.g. `rs.mock` inside `rs.hoisted`).
   hoisted_ranges: Mutex<Vec<mock::HoistedRange>>,
-  /// Spans of hoisted API calls already handled by `statement` or `declarator`,
-  /// so `call_member_chain` rejects only unhandled expression-position calls.
-  handled_hoisted_calls: Mutex<FxHashSet<Span>>,
+  /// Spans of mock/hoisted API calls already handled by `statement` or
+  /// `declarator`, so `call_member_chain` handles only unhandled
+  /// expression-position calls.
+  handled_statement_calls: Mutex<FxHashSet<Span>>,
 }
 
 impl RstestParserPlugin {
@@ -109,7 +110,7 @@ impl RstestParserPlugin {
       import_meta_resolve_disabled,
       commonjs_magic_comments,
       hoisted_ranges: Mutex::new(Vec::new()),
-      handled_hoisted_calls: Mutex::new(FxHashSet::default()),
+      handled_statement_calls: Mutex::new(FxHashSet::default()),
     }
   }
 
@@ -138,11 +139,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
     parser: &mut JavascriptParser<'p>,
     _statement: ImportDeclaration,
     _source: &Atom,
-    _export_name: Option<&Atom>,
+    export_name: Option<&Atom>,
     identifier_name: &Atom,
     _identifier: swc_next_ecma_ast::BindingIdentifier,
   ) -> Option<bool> {
-    self.tag_esm_api_import(parser, identifier_name);
+    self.tag_esm_api_import(parser, export_name, identifier_name);
     None
   }
 
