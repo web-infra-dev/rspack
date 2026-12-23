@@ -990,12 +990,12 @@ impl<'parser> JavascriptParser<'parser> {
       && let Some(old) = self.statement_path.pop()
     {
       let prev = self.prev_statement;
-      for (index, expression) in ast.nodes(expressions).enumerate() {
-        let mut path = StatementPath::from(expression.span(ast));
-        if index == 0 {
-          path.start = old.start;
-        }
-        self.statement_path.push(path);
+      for expression in ast.nodes(expressions) {
+        // Only the first expression can be at the start of the statement.
+        self.statement_path.push(StatementPath {
+          span: expression.span(ast),
+          start: old.start,
+        });
         self.walk_expression(expression);
         self.prev_statement = self.statement_path.pop();
       }
@@ -1561,8 +1561,11 @@ impl<'parser> JavascriptParser<'parser> {
       this.pre_walk_statements(statements);
       this.prev_statement = prev;
       this.block_pre_walk_statements(statements);
-      this.prev_statement = prev;
+      // A directive is not in `statements`, but it precedes the first one.
+      let directive = ast.nodes(body.directives(ast)).last();
+      this.prev_statement = directive.map(|it| it.span(ast).into()).or(prev);
       this.walk_statements(statements);
+      this.prev_statement = prev;
     });
   }
 

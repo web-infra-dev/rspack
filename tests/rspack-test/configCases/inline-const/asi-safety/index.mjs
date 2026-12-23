@@ -48,3 +48,32 @@ it("should not add a semicolon inside a parenthesized statement", () => {
   expect(cjs.parenthesized()).toBe(2);
   expect(parenthesizedDefault()).toBe(2);
 });
+
+it("should not add a semicolon inside a parenthesized callee or object", () => {
+  let count = 0
+  count++
+  (a.toString)()
+  count++
+  (text)?.length
+  count++
+  (text?.toString)()
+  expect(count).toBe(3);
+});
+
+it("should not add a semicolon after a comma", () => {
+  function* gen() {
+    yield 1
+    , a
+  }
+  expect(Array.from(gen())).toEqual([1]);
+});
+
+it("should add a semicolon after a directive", () => {
+  function act() {
+    "use server"
+    text.trim()
+    return "done";
+  }
+  expect(act()).toBe("done");
+  expect(cjs.directive()).toBe("done");
+});

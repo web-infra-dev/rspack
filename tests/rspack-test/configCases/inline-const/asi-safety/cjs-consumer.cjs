@@ -10,3 +10,9 @@ exports.parenthesized = function () {
   (require("./a.mjs").a && count++)
   return count;
 };
+
+exports.directive = function () {
+  "use strict"
+  require("./b.mjs").text.trim()
+  return "done";
+};
