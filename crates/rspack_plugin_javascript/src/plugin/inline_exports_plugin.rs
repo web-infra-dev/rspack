@@ -169,7 +169,7 @@ async fn optimize_dependencies(
           }
         }
 
-        Some((*exports_info, export_list.unwrap_or_default()))
+        export_list.map(|list| (*exports_info, list))
       })
       .collect::<FxHashMap<_, _>>();
 
