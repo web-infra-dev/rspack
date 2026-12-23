@@ -1,21 +1,12 @@
 use rspack_error::Diagnostic;
 use rspack_paths::{InternedPathList, InternedPathSet};
 use rustc_hash::FxHashMap;
-use smallvec::SmallVec;
 
-use crate::DependencyId;
-
-// Fit the inline IDs in the two pointer-sized slots used by the heap variant.
-const INLINE_DEPENDENCIES: usize = if cfg!(target_pointer_width = "64") {
-  4
-} else {
-  2
-};
-type RelatedDependencyIds = SmallVec<[DependencyId; INLINE_DEPENDENCIES]>;
+use crate::{DependencyId, DependencyIdList};
 
 #[derive(Debug, Clone)]
 pub struct FactorizeInfo {
-  related_dep_ids: RelatedDependencyIds,
+  related_dep_ids: DependencyIdList,
   file_dependencies: InternedPathList,
   context_dependencies: InternedPathList,
   missing_dependencies: InternedPathList,
@@ -25,7 +16,7 @@ pub struct FactorizeInfo {
 impl FactorizeInfo {
   pub fn new(
     diagnostics: Vec<Diagnostic>,
-    related_dep_ids: RelatedDependencyIds,
+    related_dep_ids: DependencyIdList,
     file_dependencies: InternedPathSet,
     context_dependencies: InternedPathSet,
     missing_dependencies: InternedPathSet,
