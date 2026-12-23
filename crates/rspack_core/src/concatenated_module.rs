@@ -1209,18 +1209,24 @@ impl Module for ConcatenatedModule {
       .collect::<Vec<_>>();
 
     for (module_info_id, module_changes) in changes.iter_mut() {
-      for (name_result, (low, high)) in mem::take(module_changes) {
+      if module_changes.is_empty() {
+        continue;
+      }
+      for (name_result, _) in module_changes.iter() {
         name_result.apply_to_info(
           &mut *binding_resolver.module_to_info_map,
           &mut needed_namespace_objects,
           &mut needed_namespace_objects_queue,
         );
-        let info = binding_resolver
-          .module_to_info_map
-          .get_mut(module_info_id)
-          .and_then(|info| info.try_as_concatenated_mut())
-          .expect("should have concatenate module info");
-        let source = info.source.as_mut().expect("should have source");
+      }
+      let info = binding_resolver
+        .module_to_info_map
+        .get_mut(module_info_id)
+        .and_then(|info| info.try_as_concatenated_mut())
+        .expect("should have concatenate module info");
+      let source = info.source.as_mut().expect("should have source");
+      source.reserve_replacements(module_changes.len());
+      for (name_result, (low, high)) in mem::take(module_changes) {
         source.replace(low, high, name_result.name, None);
       }
     }
