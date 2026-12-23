@@ -15,6 +15,12 @@ on:
       - '**/*.md'
       - '.agents/**'
       - 'website/**'
+      - '**/tests/**'
+      - 'packages/rspack-test-tools/**'
+      - 'packages/create-rspack/**'
+      - '.github/workflows/ci*'
+      - '.github/workflows/reusable-*-test.yml'
+      - '.github/workflows/bench-rust.yml'
     tags-ignore:
       - '**'
 
