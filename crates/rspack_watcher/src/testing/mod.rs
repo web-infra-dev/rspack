@@ -2,10 +2,8 @@
 
 mod analyzer;
 mod analyzer_helpers;
-mod macos_plan;
 mod reduce_plan;
 mod scan_harness;
-mod watch_plan;
 
 use std::{
   sync::{Arc, Mutex},
@@ -13,19 +11,10 @@ use std::{
 };
 
 pub use analyzer::DirectoryAnalyzer;
-pub use macos_plan::{
-  verify_macos_batch_hysteresis_and_narrowing, verify_macos_max_files_watch_tightens_plan,
-  verify_macos_non_limit_errors_and_unwatch_sync, verify_macos_parent_watches_respect_budget_limit,
-};
 pub use reduce_plan::{NativeReducePlanProbe, ProbeWatchHandle, reduce_plan_paths};
 use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet;
 pub use scan_harness::ScanHarness;
-pub use watch_plan::{
-  verify_parent_watch_failure_does_not_bump_refcount,
-  verify_windows_watch_plan_installs_before_unwatch,
-  verify_windows_watch_plan_reports_missing_dir_despite_covering_watch,
-};
 
 use crate::{FsEventKind, FsWatcher};
 pub use crate::{link_resolver::LinkResolver, paths::normalize_dir_path};

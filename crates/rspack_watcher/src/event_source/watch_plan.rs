@@ -1,30 +1,9 @@
 use notify::RecursiveMode;
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use slotmap::SlotMap;
-#[cfg(feature = "testing")]
-use smallvec::SmallVec;
 
 use super::common::NativeWatchEntry;
 use crate::{graph::OsWatchId, paths::os_dir_path};
-
-#[cfg(feature = "testing")]
-pub(crate) fn install_parent_watches<E>(
-  watched_refcounts: &mut InternedPathMap<usize>,
-  parent_watches: &[InternedPath],
-  mut watch_dir: impl FnMut(&InternedPath) -> Result<(), E>,
-) -> SmallVec<[InternedPath; 1]> {
-  let mut installed = SmallVec::new();
-  for parent in parent_watches {
-    if let Some(p_count) = watched_refcounts.get_mut(parent) {
-      *p_count += 1;
-      installed.push(parent.clone());
-    } else if watch_dir(parent).is_ok() {
-      watched_refcounts.insert(parent.clone(), 1);
-      installed.push(parent.clone());
-    }
-  }
-  installed
-}
 
 #[cfg_attr(
   not(any(target_os = "macos", target_os = "windows", feature = "testing")),
@@ -50,7 +29,7 @@ pub(crate) fn is_notify_dir_gone(entry: &NativeWatchEntry, err: &notify::Error) 
   is_notify_error_missing(err) || !os_dir_path(&entry.logical_path).is_dir()
 }
 
-#[cfg_attr(not(any(target_os = "windows", feature = "testing")), allow(dead_code))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) trait WatchPlanOps {
   type Error;
   fn watch(&mut self, path: &InternedPath, mode: RecursiveMode) -> Result<(), Self::Error>;
@@ -75,7 +54,7 @@ pub(crate) fn covering_recursive_watch(
     .map(|(path, _)| path.clone())
 }
 
-#[cfg_attr(not(any(target_os = "windows", feature = "testing")), allow(dead_code))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn apply_watch_plan<O: WatchPlanOps>(
   active_os_watches: &mut InternedPathMap<RecursiveMode>,
   desired: &InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>,

@@ -119,7 +119,7 @@ fn collect_uncovered_parents(
 ///    (`limit * 0.9` for `limit >= 10`). If adding `parent_watches` would push
 ///    total roots over `limit`, `parent_watches` are folded inside `reduce_plan`
 ///    and remaining optional parents are capped to `limit`.
-pub(crate) fn plan_macos_watches<F>(
+fn plan_macos_watches<F>(
   watches: &SlotMap<OsWatchId, NativeWatchEntry>,
   active_os_watches: &InternedPathMap<RecursiveMode>,
   limit: usize,
@@ -384,7 +384,7 @@ fn apply_op_to_state(active_os_watches: &mut InternedPathMap<RecursiveMode>, op:
   }
 }
 
-pub(crate) trait MacosBatchOps {
+trait MacosBatchOps {
   fn update_paths(&mut self, ops: Vec<PathOp>) -> Result<(), Box<UpdatePathsError>>;
   fn is_dir_gone(&self, entry: &NativeWatchEntry, err: &notify::Error) -> bool;
 }
@@ -543,7 +543,7 @@ fn execute_macos_batch<O: MacosBatchOps>(
 }
 
 /// Applies the macOS watch plan with automatic tightening on `MaxFilesWatch`.
-pub(crate) fn flush_macos_plan<O: MacosBatchOps, F>(
+fn flush_macos_plan<O: MacosBatchOps, F>(
   active_os_watches: &mut InternedPathMap<RecursiveMode>,
   watches: &SlotMap<OsWatchId, NativeWatchEntry>,
   effective_limit: &mut usize,

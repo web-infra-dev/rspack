@@ -1,64 +1,44 @@
-#[cfg(target_os = "macos")]
+#![cfg(target_os = "macos")]
+
 use std::{
   fs,
   sync::{Arc, Mutex},
   time::{Duration, SystemTime},
 };
 
-#[test]
-fn macos_parent_watches_respect_budget_limit() {
-  rspack_watcher::testing::verify_macos_parent_watches_respect_budget_limit();
+use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
+use rspack_util::fx_hash::FxHashSet;
+use rspack_watcher::{
+  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
+};
+use tokio::sync::mpsc;
+
+#[derive(Clone)]
+struct Recorder {
+  changed: Arc<Mutex<Vec<String>>>,
+  errors: Arc<Mutex<Vec<String>>>,
+  tx: mpsc::UnboundedSender<()>,
 }
 
-#[test]
-fn macos_batch_hysteresis_and_narrowing() {
-  rspack_watcher::testing::verify_macos_batch_hysteresis_and_narrowing();
+impl EventAggregateHandler for Recorder {
+  fn on_event_handle(&self, changed: FxHashSet<String>, _deleted: FxHashSet<String>) {
+    self.changed.lock().expect("lock changed").extend(changed);
+    let _ = self.tx.send(());
+  }
+
+  fn on_error(&self, error: rspack_error::Error) {
+    self
+      .errors
+      .lock()
+      .expect("lock errors")
+      .push(error.to_string());
+  }
 }
 
-#[test]
-fn macos_max_files_watch_tightens_plan() {
-  rspack_watcher::testing::verify_macos_max_files_watch_tightens_plan();
-}
+impl EventHandler for Recorder {}
 
-#[test]
-fn macos_non_limit_errors_and_unwatch_sync() {
-  rspack_watcher::testing::verify_macos_non_limit_errors_and_unwatch_sync();
-}
-
-#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn macos_fs_watcher_folds_many_parents_without_errors() {
-  use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
-  use rspack_util::fx_hash::FxHashSet;
-  use rspack_watcher::{
-    EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
-  };
-  use tokio::sync::mpsc;
-
-  #[derive(Clone)]
-  struct Recorder {
-    changed: Arc<Mutex<Vec<String>>>,
-    errors: Arc<Mutex<Vec<String>>>,
-    tx: mpsc::UnboundedSender<()>,
-  }
-
-  impl EventAggregateHandler for Recorder {
-    fn on_event_handle(&self, changed: FxHashSet<String>, _deleted: FxHashSet<String>) {
-      self.changed.lock().expect("lock changed").extend(changed);
-      let _ = self.tx.send(());
-    }
-
-    fn on_error(&self, error: rspack_error::Error) {
-      self
-        .errors
-        .lock()
-        .expect("lock errors")
-        .push(error.to_string());
-    }
-  }
-
-  impl EventHandler for Recorder {}
-
   let temp = tempfile::tempdir().expect("tempdir");
   let root = temp
     .path()

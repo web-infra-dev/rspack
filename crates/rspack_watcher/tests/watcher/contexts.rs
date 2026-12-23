@@ -401,6 +401,9 @@ fn a_registered_link_below_a_context_still_deduplicates_repeated_events() {
 
 /// A context whose parent is moved away goes with it in one event: it reads as
 /// null, and so does what its scan found, though neither had its own event.
+// Windows NTFS forbids renaming an ancestor of a directory that holds an open
+// `ReadDirectoryChangesW` handle.
+#[cfg(not(windows))]
 #[test]
 fn collect_time_info_entries_nulls_a_context_whose_parent_moved_away() {
   let mut helper = h!(FsWatcherOptions {
@@ -616,6 +619,9 @@ fn an_unregistered_inner_context_removed_before_is_new_again_to_its_outer_one() 
 
 /// A context whose parent is moved away and back comes back with it, though
 /// only the parent has an event: it is scanned again.
+// Windows NTFS forbids renaming an ancestor of a directory that holds an open
+// `ReadDirectoryChangesW` handle.
+#[cfg(not(windows))]
 #[test]
 fn a_context_whose_parent_moved_back_is_scanned_again() {
   let mut helper = h!(FsWatcherOptions {
