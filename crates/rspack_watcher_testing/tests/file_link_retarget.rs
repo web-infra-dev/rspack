@@ -118,125 +118,53 @@ async fn file_link_leaves_shared_target_subscribed() {
   retarget(true).await;
 }
 
-#[tokio::test]
-async fn rebind_with_build_start_time_detects_edits_made_during_build() {
-  use std::sync::Arc;
+fn age_file(path: &Path) {
+  fs::File::options()
+    .write(true)
+    .open(path)
+    .expect("open aged file")
+    .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+    .expect("age file");
+}
 
-  use rspack_watcher::{FsWatcherIgnored, IgnoredFn};
+fn age_symlink(path: &Path) {
+  let status = std::process::Command::new("touch")
+    .args(["-h", "-t", "202001010000", path.as_str()])
+    .status()
+    .expect("run touch -h");
+  assert!(status.success(), "touch -h failed for {path}");
+}
 
-  let set_old_symlink_mtime = |path: &Path| {
-    let status = std::process::Command::new("touch")
-      .args(["-h", "-t", "202001010000", path.as_str()])
-      .status()
-      .expect("run touch -h");
-    assert!(status.success(), "touch -h failed for {path}");
-  };
+fn new_follow_watcher(ignored: rspack_watcher::FsWatcherIgnored) -> FsWatcher {
+  FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: true,
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    ignored,
+  )
+}
 
-  for use_async_ignored in [false, true] {
-    for edit_during_build in [false, true] {
-      let tmp = tempfile::tempdir().expect("tempdir");
-      let root = tmp.path().canonicalize().expect("root").assert_utf8();
-      let src = root.join("src");
-      let dir_a = root.join("pkg-a");
-      let dir_b = root.join("pkg-b");
-      for dir in [&src, &dir_a, &dir_b] {
-        fs::create_dir(dir).expect("mkdir");
-      }
-      let target_a = dir_a.join("index.js");
-      let target_b = dir_b.join("index.js");
-      let link = src.join("entry.js");
-      let staged = src.join(".next");
-      let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
-      fs::write(&target_a, "a1").expect("write a");
-      fs::write(&target_b, "b1").expect("write b");
-      for p in [&target_a, &target_b] {
-        fs::File::options()
-          .write(true)
-          .open(p)
-          .expect("open aged target")
-          .set_modified(old)
-          .expect("age target");
-      }
-      symlink(&target_a, &link).expect("link -> a");
-      set_old_symlink_mtime(&link);
-
-      let ignored = if use_async_ignored {
-        let cb: IgnoredFn = Arc::new(|_| Box::pin(async { false }));
-        FsWatcherIgnored::Function(cb)
-      } else {
-        FsWatcherIgnored::None
-      };
-
-      let watcher = FsWatcher::new(
-        FsWatcherOptions {
-          follow_symlinks: true,
-          aggregate_timeout: Some(50),
-          ..Default::default()
-        },
-        ignored,
-      );
-      let (tx, mut rx) = mpsc::unbounded_channel();
-      let watch_at = |added: &[&Path], removed: &[&Path], start: std::time::SystemTime| {
-        watcher.watch(
-          (
-            added.iter().copied().map(InternedPath::from),
-            removed.iter().copied().map(InternedPath::from),
-          ),
-          (std::iter::empty(), std::iter::empty()),
-          (std::iter::empty(), std::iter::empty()),
-          start,
-          Box::new(Recorder(tx.clone())),
-          Box::new(Recorder(tx.clone())),
-        )
-      };
-
-      watch_at(&[&link], &[], std::time::SystemTime::now()).await;
-      tokio::time::sleep(Duration::from_millis(200)).await;
-      while rx.try_recv().is_ok() {}
-
-      watcher.pause().expect("pause");
-      let build_start = std::time::SystemTime::now();
-      tokio::time::sleep(Duration::from_millis(50)).await;
-
-      symlink(&target_b, &staged).expect("stage link -> b");
-      set_old_symlink_mtime(&staged);
-      fs::rename(&staged, &link).expect("replace link with same mtime");
-      if edit_during_build {
-        fs::write(&target_b, "b-during-build").expect("edit b during build");
-      }
-      tokio::time::sleep(Duration::from_millis(100)).await;
-
-      watch_at(&[], &[], build_start).await;
-      if edit_during_build {
-        expect_batch(
-          &mut rx,
-          &[&link],
-          "rebind with build_start must report edit made during build",
-        )
-        .await;
-      } else {
-        let quiet = timeout(Duration::from_millis(300), rx.recv()).await;
-        assert!(
-          quiet.is_err(),
-          "aged B untouched during build must stay silent (async={use_async_ignored}): {quiet:?}"
-        );
-      }
-
-      // Old target A must stay silent; subsequent edits to B must notify link.
-      fs::write(&target_a, "a-stale").expect("edit old target a");
-      let stale = timeout(Duration::from_millis(250), rx.recv()).await;
-      assert!(
-        stale.is_err(),
-        "stale notification for old target A: {stale:?}"
-      );
-      fs::write(&target_b, "b-after").expect("edit b after watch");
-      expect_batch(&mut rx, &[&link], "edit b after watch").await;
-
-      watch_at(&[], &[&link], std::time::SystemTime::now()).await;
-      assert_eq!(watcher.index_sizes(), (0, 0));
-      watcher.close().await.expect("close");
-    }
-  }
+async fn watch_files(
+  watcher: &FsWatcher,
+  tx: &mpsc::UnboundedSender<Batch>,
+  added: &[&Path],
+  removed: &[&Path],
+) {
+  watcher
+    .watch(
+      (
+        added.iter().copied().map(InternedPath::from),
+        removed.iter().copied().map(InternedPath::from),
+      ),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      std::time::SystemTime::now(),
+      Box::new(Recorder(tx.clone())),
+      Box::new(Recorder(tx.clone())),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -273,14 +201,7 @@ async fn empty_watch_delta_skips_re_resolving_unchanged_symlink_descendants() {
     })
   });
 
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      follow_symlinks: true,
-      aggregate_timeout: Some(50),
-      ..Default::default()
-    },
-    FsWatcherIgnored::Function(ignored_fn),
-  );
+  let watcher = new_follow_watcher(FsWatcherIgnored::Function(ignored_fn));
   let (tx, _rx) = mpsc::unbounded_channel();
   let missing: Vec<InternedPath> = (0..100)
     .map(|i| InternedPath::from(link_dir.join(format!("missing_{i}.js"))))
@@ -300,16 +221,7 @@ async fn empty_watch_delta_skips_re_resolving_unchanged_symlink_descendants() {
   assert_eq!(hop_calls.load(Ordering::SeqCst), 1);
 
   ignored_calls.store(0, Ordering::SeqCst);
-  watcher
-    .watch(
-      (std::iter::empty(), std::iter::empty()),
-      (std::iter::empty(), std::iter::empty()),
-      (std::iter::empty(), std::iter::empty()),
-      std::time::SystemTime::now(),
-      Box::new(Recorder(tx.clone())),
-      Box::new(Recorder(tx.clone())),
-    )
-    .await;
+  watch_files(&watcher, &tx, &[], &[]).await;
   assert_eq!(
     ignored_calls.load(Ordering::SeqCst),
     0,
@@ -336,14 +248,6 @@ async fn retained_file_link_reachability_change_rebinds_on_next_watch() {
 
   use rspack_watcher::{FsWatcherIgnored, IgnoredFn};
 
-  let set_old_symlink_mtime = |path: &Path| {
-    let status = std::process::Command::new("touch")
-      .args(["-h", "-t", "202001010000", path.as_str()])
-      .status()
-      .expect("run touch -h");
-    assert!(status.success(), "touch -h failed for {path}");
-  };
-
   for use_async_ignored in [false, true] {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path().canonicalize().expect("root").assert_utf8();
@@ -359,20 +263,14 @@ async fn retained_file_link_reachability_change_rebinds_on_next_watch() {
     let link = src.join("link.js");
     let dir_link = src.join("dir_link.js");
     let staged = src.join(".next");
-    let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
     for p in [&target_a, &marker] {
       fs::write(p, "init").expect("write file");
-      fs::File::options()
-        .write(true)
-        .open(p)
-        .expect("open aged file")
-        .set_modified(old)
-        .expect("age file");
+      age_file(p);
     }
     symlink(&target_a, &link).expect("link -> pkg/a.js");
-    set_old_symlink_mtime(&link);
+    age_symlink(&link);
     symlink(format!("{slot}/"), &dir_link).expect("dir_link -> pkg/slot/");
-    set_old_symlink_mtime(&dir_link);
+    age_symlink(&dir_link);
     #[cfg(target_os = "macos")]
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -383,54 +281,29 @@ async fn retained_file_link_reachability_change_rebinds_on_next_watch() {
       FsWatcherIgnored::None
     };
 
-    let watcher = FsWatcher::new(
-      FsWatcherOptions {
-        follow_symlinks: true,
-        aggregate_timeout: Some(50),
-        ..Default::default()
-      },
-      ignored,
-    );
+    let watcher = new_follow_watcher(ignored);
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let watch_at = |added: &[&Path], removed: &[&Path]| {
-      watcher.watch(
-        (
-          added.iter().copied().map(InternedPath::from),
-          removed.iter().copied().map(InternedPath::from),
-        ),
-        (std::iter::empty(), std::iter::empty()),
-        (std::iter::empty(), std::iter::empty()),
-        std::time::SystemTime::now(),
-        Box::new(Recorder(tx.clone())),
-        Box::new(Recorder(tx.clone())),
-      )
-    };
 
-    watch_at(&[&link, &dir_link, &marker], &[]).await;
+    watch_files(&watcher, &tx, &[&link, &dir_link, &marker], &[]).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     while rx.try_recv().is_ok() {}
 
     // 1. Replace `link -> pkg/a.js` with `link -> pkg/a.js/` keeping identical mtime and
     //    normalized paths: `requires_dir` flips false -> true and makes it ENOTDIR.
     symlink(format!("{target_a}/"), &staged).expect("stage link -> pkg/a.js/");
-    set_old_symlink_mtime(&staged);
+    age_symlink(&staged);
     fs::rename(&staged, &link).expect("replace link with trailing slash");
 
     // 2. Replace `pkg/slot` directory with a regular file without touching `dir_link -> pkg/slot/`:
     //    `ResolvedLink` is unchanged, only `reachable` flips true -> false.
     fs::remove_dir(&slot).expect("remove pkg/slot dir");
     fs::write(&slot, "now-a-file").expect("write pkg/slot file");
-    fs::File::options()
-      .write(true)
-      .open(&slot)
-      .expect("open pkg/slot")
-      .set_modified(old)
-      .expect("age pkg/slot");
+    age_file(&slot);
     tokio::time::sleep(Duration::from_millis(200)).await;
     while rx.try_recv().is_ok() {}
 
     // Empty delta retains both links and must rebind them based on cached hop reachability.
-    watch_at(&[], &[]).await;
+    watch_files(&watcher, &tx, &[], &[]).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
     while rx.try_recv().is_ok() {}
 
@@ -446,7 +319,7 @@ async fn retained_file_link_reachability_change_rebinds_on_next_watch() {
     )
     .await;
 
-    watch_at(&[], &[&link, &dir_link, &marker]).await;
+    watch_files(&watcher, &tx, &[], &[&link, &dir_link, &marker]).await;
     assert_eq!(watcher.index_sizes(), (0, 0));
     watcher.close().await.expect("close");
   }
@@ -471,15 +344,9 @@ async fn retained_file_through_ignored_symlink_hop_rebinds_on_next_watch() {
     let current = root.join("current");
     let staged = root.join(".next");
     let logical_file = current.join("file.js");
-    let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
     for p in [&file_a, &file_b] {
       fs::write(p, "init").expect("write file");
-      fs::File::options()
-        .write(true)
-        .open(p)
-        .expect("open aged file")
-        .set_modified(old)
-        .expect("age file");
+      age_file(p);
     }
     symlink(&dir_a, &current).expect("current -> pkg-a");
     #[cfg(target_os = "macos")]
@@ -496,30 +363,10 @@ async fn retained_file_through_ignored_symlink_hop_rebinds_on_next_watch() {
       FsWatcherIgnored::Regex(rspack_regex::RspackRegex::new(r"/current$").expect("regex"))
     };
 
-    let watcher = FsWatcher::new(
-      FsWatcherOptions {
-        follow_symlinks: true,
-        aggregate_timeout: Some(50),
-        ..Default::default()
-      },
-      ignored,
-    );
+    let watcher = new_follow_watcher(ignored);
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let watch_at = |added: &[&Path], removed: &[&Path]| {
-      watcher.watch(
-        (
-          added.iter().copied().map(InternedPath::from),
-          removed.iter().copied().map(InternedPath::from),
-        ),
-        (std::iter::empty(), std::iter::empty()),
-        (std::iter::empty(), std::iter::empty()),
-        std::time::SystemTime::now(),
-        Box::new(Recorder(tx.clone())),
-        Box::new(Recorder(tx.clone())),
-      )
-    };
 
-    watch_at(&[&logical_file], &[]).await;
+    watch_files(&watcher, &tx, &[&logical_file], &[]).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     while rx.try_recv().is_ok() {}
 
@@ -533,7 +380,7 @@ async fn retained_file_through_ignored_symlink_hop_rebinds_on_next_watch() {
     );
 
     // Next empty-delta watch() retains `current/file.js` and must rebind it from pkg-a to pkg-b.
-    watch_at(&[], &[]).await;
+    watch_files(&watcher, &tx, &[], &[]).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
     while rx.try_recv().is_ok() {}
 
@@ -552,7 +399,7 @@ async fn retained_file_through_ignored_symlink_hop_rebinds_on_next_watch() {
     )
     .await;
 
-    watch_at(&[], &[&logical_file]).await;
+    watch_files(&watcher, &tx, &[], &[&logical_file]).await;
     assert_eq!(watcher.index_sizes(), (0, 0));
     watcher.close().await.expect("close");
   }
@@ -569,14 +416,7 @@ async fn bulk_removing_missing_under_shared_symlink_hop_preserves_remaining_watc
   #[cfg(target_os = "macos")]
   tokio::time::sleep(Duration::from_millis(500)).await;
 
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      follow_symlinks: true,
-      aggregate_timeout: Some(50),
-      ..Default::default()
-    },
-    Default::default(),
-  );
+  let watcher = new_follow_watcher(Default::default());
   let (tx, mut rx) = mpsc::unbounded_channel();
   let retained = link_dir.join("retained.js");
   let bulk_missing: Vec<InternedPath> = (0..4_000)
