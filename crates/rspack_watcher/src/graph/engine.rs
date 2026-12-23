@@ -736,6 +736,10 @@ impl WatcherEngine {
       && let Some(scope) = self.scopes.get_mut(scope_id)
     {
       scope.forget_waiting(dir_id, None);
+      scope.refs = scope.refs.saturating_sub(1);
+      if scope.refs == 0 {
+        self.scopes.remove(scope_id);
+      }
     }
     for sub_id in dw
       .self_subs

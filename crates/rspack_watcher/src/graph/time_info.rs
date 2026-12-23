@@ -67,7 +67,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
   let mut absent_dirs = Vec::new();
   let mut non_nested_subdirs = Vec::new();
   let mut missing_dir_entries = Vec::new();
-  let mut summary_idx_by_dir: SecondaryMap<DirId, usize> = SecondaryMap::new();
+  let mut summary_idx_by_dir: SecondaryMap<DirId, u64> = SecondaryMap::new();
 
   for (dir_id, dw) in &engine.dirs {
     if is_internal_only_dir(dw, &engine.subs) {
@@ -109,23 +109,21 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
 
     let my_idx = if dw.nested_watching {
       let idx = dir_summaries.len();
-      summary_idx_by_dir.insert(dir_id, idx);
+      summary_idx_by_dir.insert(dir_id, idx as u64);
       let logical_dirs: Vec<LogicalPath> = if direct {
-        let mut logical_dirs: Vec<LogicalPath> = dw
-          .self_subs
-          .iter()
-          .filter_map(|&id| engine.subs.get(id))
-          .filter(|s| s.is_active())
-          .filter_map(|s| match &s.consumer {
-            SubConsumer::ExternalDir { logical, .. } => Some(logical.clone()),
-            SubConsumer::ExternalEntry { .. }
-            | SubConsumer::NestedChild { .. }
-            | SubConsumer::ParentGuard { .. }
-            | SubConsumer::SymlinkFileTarget { .. } => None,
-          })
-          .collect();
-        if engine.follow_symlinks {
-          logical_dirs.retain(|l| l.normalized_dir() == dw.path);
+        let mut logical_dirs = Vec::new();
+        for &id in &dw.self_subs {
+          let Some(s) = engine.subs.get(id) else {
+            continue;
+          };
+          if !s.is_active() {
+            continue;
+          }
+          if let SubConsumer::ExternalDir { logical, .. } = &s.consumer
+            && (!engine.follow_symlinks || logical.normalized_dir() == dw.path)
+          {
+            logical_dirs.push(logical.clone());
+          }
         }
         let has_nested_parent = dw.self_subs.iter().any(|&id| {
           engine
@@ -231,7 +229,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
       prefix: &InternedPath,
       engine: &WatcherEngine,
       accuracy: u64,
-      summary_idx_by_dir: &SecondaryMap<DirId, usize>,
+      summary_idx_by_dir: &SecondaryMap<DirId, u64>,
       dir_summaries: &mut [DirTimeSummary],
       file_timestamps: &mut TimeInfoEntries,
       visited: &mut FxHashSet<DirId>,
@@ -245,8 +243,9 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
       };
       if let Some(&sum_idx) = summary_idx_by_dir.get(target_id) {
         let lp = LogicalPath::new(prefix.clone());
-        if !dir_summaries[sum_idx].logical_dirs.contains(&lp) {
-          dir_summaries[sum_idx].logical_dirs.push(lp);
+        let target_dirs = &mut dir_summaries[sum_idx as usize].logical_dirs;
+        if !target_dirs.contains(&lp) {
+          target_dirs.push(lp);
         }
       }
       for (file_path, rec) in &dw.files {
@@ -316,17 +315,14 @@ impl TimeInfoDraft {
   /// `(file_timestamps, directory_timestamps)` tables.
   #[inline(never)]
   pub(crate) fn finalize(mut self) -> (TimeInfoEntries, TimeInfoEntries) {
-    let mut disk_states: Vec<DirDiskState> = self
-      .dir_summaries
-      .iter()
-      .map(|s| {
-        if s.exists {
-          DirDiskState::Directory
-        } else {
-          DirDiskState::Absent
-        }
-      })
-      .collect();
+    let mut disk_states = Vec::with_capacity(self.dir_summaries.len());
+    for s in &self.dir_summaries {
+      disk_states.push(if s.exists {
+        DirDiskState::Directory
+      } else {
+        DirDiskState::Absent
+      });
+    }
 
     let mut summary_by_path: FxHashMap<InternedPath, usize> =
       FxHashMap::with_capacity_and_hasher(self.dir_paths.len(), Default::default());

@@ -398,6 +398,17 @@ impl WatcherEngine {
     }
   }
 
+  fn assign_dir_scope(&mut self, dir_id: DirId, scope_id: ScopeId) {
+    if let Some(dw) = self.dirs.get_mut(dir_id)
+      && dw.scope.is_none()
+    {
+      dw.scope = Some(scope_id);
+      if let Some(scope) = self.scopes.get_mut(scope_id) {
+        scope.refs += 1;
+      }
+    }
+  }
+
   #[inline(never)]
   pub(crate) fn attach_nested_child(
     &mut self,
@@ -436,9 +447,7 @@ impl WatcherEngine {
       chain_with_parent = Some(with_parent);
       let sid = scope_id.unwrap_or_else(|| self.scopes.insert(SymlinkScope::default()));
       scope_id = Some(sid);
-      if let Some(p_dw) = self.dirs.get_mut(parent) {
-        p_dw.scope = Some(sid);
-      }
+      self.assign_dir_scope(parent, sid);
       if matches!(
         self.scopes[sid].claim_target(parent, &entry_path, real),
         ClaimOutcome::Waiting
@@ -482,13 +491,13 @@ impl WatcherEngine {
     }
 
     let child_dir = self.subs[child_sub].dir;
-    if self.follow_symlinks
-      && let Some(child_dw) = self.dirs.get_mut(child_dir)
-    {
-      if child_dw.scope.is_none() {
-        child_dw.scope = scope_id;
+    if self.follow_symlinks {
+      if let Some(sid) = scope_id {
+        self.assign_dir_scope(child_dir, sid);
       }
-      if child_dw.real_chain.is_none() {
+      if let Some(child_dw) = self.dirs.get_mut(child_dir)
+        && child_dw.real_chain.is_none()
+      {
         child_dw.real_chain = next_chain;
       }
     }

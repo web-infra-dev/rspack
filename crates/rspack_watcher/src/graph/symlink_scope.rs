@@ -14,12 +14,18 @@ pub(crate) enum ClaimOutcome {
   Waiting,
 }
 
+#[derive(Default)]
+struct TargetClaim {
+  owner: Option<(DirId, InternedPath)>,
+  waiting: Vec<(DirId, InternedPath)>,
+}
+
 /// Tracks which symlink owns each followed external directory target within a
 /// context tree, matching Watchpack's `SymlinkScope` deduplication and handover.
 #[derive(Default)]
 pub(crate) struct SymlinkScope {
-  owners: InternedPathMap<(DirId, InternedPath)>,
-  waiting: InternedPathMap<Vec<(DirId, InternedPath)>>,
+  pub(crate) refs: usize,
+  targets: InternedPathMap<TargetClaim>,
 }
 
 impl SymlinkScope {
@@ -29,28 +35,24 @@ impl SymlinkScope {
     entry_path: &InternedPath,
     real_path: &InternedPath,
   ) -> ClaimOutcome {
-    if let Some((owner_dir, owner_entry)) = self.owners.get(real_path)
+    let claim = self.targets.entry(real_path.clone()).or_default();
+    if let Some((owner_dir, owner_entry)) = &claim.owner
       && (*owner_dir != parent_dir || owner_entry != entry_path)
     {
-      let queue = self.waiting.entry(real_path.clone()).or_default();
-      if !queue
+      if !claim
+        .waiting
         .iter()
         .any(|(d, p)| *d == parent_dir && p == entry_path)
       {
-        queue.push((parent_dir, entry_path.clone()));
+        claim.waiting.push((parent_dir, entry_path.clone()));
       }
       return ClaimOutcome::Waiting;
     }
 
-    if let Some(queue) = self.waiting.get_mut(real_path) {
-      queue.retain(|(d, p)| !(*d == parent_dir && p == entry_path));
-      if queue.is_empty() {
-        self.waiting.remove(real_path);
-      }
-    }
-    self
-      .owners
-      .insert(real_path.clone(), (parent_dir, entry_path.clone()));
+    claim
+      .waiting
+      .retain(|(d, p)| !(*d == parent_dir && p == entry_path));
+    claim.owner = Some((parent_dir, entry_path.clone()));
     ClaimOutcome::Claimed
   }
 
@@ -60,30 +62,32 @@ impl SymlinkScope {
     parent_dir: DirId,
     entry_path: &InternedPath,
   ) -> Option<(DirId, InternedPath)> {
-    let owned_by_caller = self
-      .owners
-      .get(real_path)
+    let claim = self.targets.get_mut(real_path)?;
+    let owned_by_caller = claim
+      .owner
+      .as_ref()
       .is_some_and(|(d, p)| *d == parent_dir && p == entry_path);
     if !owned_by_caller {
       return None;
     }
-    self.owners.remove(real_path);
-    let queue = self.waiting.get_mut(real_path)?;
-    if queue.is_empty() {
-      self.waiting.remove(real_path);
-      return None;
+    claim.owner = None;
+    let next = if claim.waiting.is_empty() {
+      None
+    } else {
+      Some(claim.waiting.remove(0))
+    };
+    if claim.waiting.is_empty() {
+      self.targets.remove(real_path);
     }
-    let next = queue.remove(0);
-    if queue.is_empty() {
-      self.waiting.remove(real_path);
-    }
-    Some(next)
+    next
   }
 
   pub(crate) fn forget_waiting(&mut self, dir: DirId, entry_path: Option<&InternedPath>) {
-    self.waiting.retain(|_, queue| {
-      queue.retain(|(d, p)| !(*d == dir && entry_path.is_none_or(|entry| p == entry)));
-      !queue.is_empty()
+    self.targets.retain(|_, claim| {
+      claim
+        .waiting
+        .retain(|(d, p)| !(*d == dir && entry_path.is_none_or(|entry| p == entry)));
+      claim.owner.is_some() || !claim.waiting.is_empty()
     });
   }
 }
@@ -179,10 +183,32 @@ pub(crate) fn collect_unreachable_dirs(
   subs: &SlotMap<SubId, Subscription>,
 ) -> Vec<DirId> {
   let visited = collect_reachable_dirs(dirs, subs, true);
-  dirs
-    .keys()
-    .filter(|dir_id| !visited.contains(dir_id))
-    .collect()
+  let mut unreachable = Vec::new();
+  for dir_id in dirs.keys() {
+    if !visited.contains(&dir_id) {
+      unreachable.push(dir_id);
+    }
+  }
+  unreachable
+}
+
+const TARJAN_ON_STACK_BIT: u64 = 1 << 63;
+const TARJAN_INDEX_MASK: u64 = 0x7fff_ffff;
+
+fn pack_tarjan(index: u32, lowlink: u32, on_stack: bool) -> u64 {
+  ((index as u64) << 32) | (lowlink as u64) | if on_stack { TARJAN_ON_STACK_BIT } else { 0 }
+}
+
+fn tarjan_index(packed: u64) -> u32 {
+  ((packed >> 32) & TARJAN_INDEX_MASK) as u32
+}
+
+fn tarjan_lowlink(packed: u64) -> u32 {
+  packed as u32
+}
+
+fn tarjan_on_stack(packed: u64) -> bool {
+  (packed & TARJAN_ON_STACK_BIT) != 0
 }
 
 /// Scheme A Tarjan SCC safe-time aggregation over `NestedChild` edges.
@@ -199,8 +225,8 @@ pub(crate) fn compute_scc_safe_times(
     subs: &'a SlotMap<SubId, Subscription>,
     accuracy: u64,
     next_index: u32,
-    /// `(index, lowlink, on_stack)` per visited `DirId`.
-    nodes: SecondaryMap<DirId, (u32, u32, bool)>,
+    /// Bit-packed `(on_stack << 63) | (index << 32) | lowlink` per visited `DirId`.
+    nodes: SecondaryMap<DirId, u64>,
     stack: Vec<DirId>,
     result: SecondaryMap<DirId, u64>,
   }
@@ -209,7 +235,7 @@ pub(crate) fn compute_scc_safe_times(
     fn strongconnect(&mut self, v: DirId) {
       let idx = self.next_index;
       self.next_index += 1;
-      self.nodes.insert(v, (idx, idx, true));
+      self.nodes.insert(v, pack_tarjan(idx, idx, true));
       self.stack.push(v);
 
       let dw = &self.dirs[v];
@@ -221,25 +247,30 @@ pub(crate) fn compute_scc_safe_times(
             && self.dirs.contains_key(sub_rec.dir)
           {
             let w = sub_rec.dir;
-            if let Some(&(idx_w, _, on_stack)) = self.nodes.get(w) {
-              if on_stack && idx_w < self.nodes[v].1 {
-                self.nodes[v].1 = idx_w;
+            if let Some(&packed_w) = self.nodes.get(w) {
+              if tarjan_on_stack(packed_w) {
+                let idx_w = tarjan_index(packed_w);
+                let packed_v = self.nodes[v];
+                if idx_w < tarjan_lowlink(packed_v) {
+                  self.nodes[v] = pack_tarjan(idx, idx_w, true);
+                }
               }
             } else {
               self.strongconnect(w);
-              let low_w = self.nodes[w].1;
-              if low_w < self.nodes[v].1 {
-                self.nodes[v].1 = low_w;
+              let low_w = tarjan_lowlink(self.nodes[w]);
+              let packed_v = self.nodes[v];
+              if low_w < tarjan_lowlink(packed_v) {
+                self.nodes[v] = pack_tarjan(idx, low_w, true);
               }
             }
           }
         }
       }
 
-      if self.nodes[v].1 == idx {
+      if tarjan_lowlink(self.nodes[v]) == idx {
         let mut component = Vec::new();
         while let Some(w) = self.stack.pop() {
-          self.nodes[w].2 = false;
+          self.nodes[w] &= !TARJAN_ON_STACK_BIT;
           component.push(w);
           if w == v {
             break;

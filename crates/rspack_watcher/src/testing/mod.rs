@@ -149,6 +149,10 @@ pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {
   .unwrap_or((0, (0, 0)))
 }
 
+pub fn symlink_scope_count(watcher: &FsWatcher) -> usize {
+  inspect_engine(watcher, |engine| engine.scopes.len()).unwrap_or(0)
+}
+
 pub fn context_index_len(watcher: &FsWatcher) -> usize {
   inspect_engine(watcher, |engine| {
     engine

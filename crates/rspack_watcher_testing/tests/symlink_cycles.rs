@@ -11,7 +11,8 @@ use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
-  TimeInfoEntries, testing::watcher_counts,
+  TimeInfoEntries,
+  testing::{symlink_scope_count, watcher_counts},
 };
 use tokio::sync::mpsc;
 
@@ -201,6 +202,7 @@ async fn mutual_cross_context_cycle_does_not_loop_and_cleans_up() {
       Box::new(events.clone()),
     )
     .await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
@@ -258,6 +260,7 @@ async fn single_tree_ancestor_symlink_cycle_routes_edits_and_cleans_up() {
       Box::new(events.clone()),
     )
     .await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
@@ -326,6 +329,7 @@ async fn diamond_symlink_owner_handover_preserves_target_notifications() {
       Box::new(events.clone()),
     )
     .await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
@@ -375,6 +379,7 @@ async fn multi_level_absent_parent_guard_chain_recovers_and_cleans_up() {
       Box::new(events.clone()),
     )
     .await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
@@ -426,6 +431,7 @@ async fn context_directory_symlink_reports_logical_prefix_raw_event() {
       Box::new(events.clone()),
     )
     .await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
