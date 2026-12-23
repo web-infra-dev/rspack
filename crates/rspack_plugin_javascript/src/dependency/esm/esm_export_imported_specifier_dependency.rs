@@ -348,6 +348,16 @@ impl ESMExportImportedSpecifierDependency {
     imported_module_identifier: &ModuleIdentifier,
     previous: Option<PreviousStarExports<'_>>,
   ) -> StarReexportsInfo {
+    // `export *` from the module itself adds no names.
+    if imported_module_identifier == parent_module {
+      return StarReexportsInfo {
+        exports: Some(HashSet::default()),
+        checked: Some(HashSet::default()),
+        hidden: previous.map(|_| HashSet::default()),
+        ..Default::default()
+      };
+    }
+
     let exports_info = exports_info_artifact.get_exports_info_data(parent_module);
     let imported_exports_info =
       exports_info_artifact.get_exports_info_data(imported_module_identifier);
@@ -1695,7 +1705,9 @@ fn determine_export_assignments(
   let mut dependency_indices = Vec::with_capacity(dependencies.len());
 
   for dependency in dependencies {
-    if let Some(module_identifier) = module_graph.module_identifier_by_dependency_id(dependency) {
+    if let Some(module_identifier) = module_graph.module_identifier_by_dependency_id(dependency)
+      && module_identifier != parent_module
+    {
       let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
 
       for export_info in exports_info.exports().values() {
