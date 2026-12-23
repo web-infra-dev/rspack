@@ -39,7 +39,12 @@ pub struct AsVec<T = AsCacheable> {
 pub trait AsVecConverter {
   type Item;
   fn len(&self) -> usize;
+
+  /// The iterator and its clones must advance independently and yield the same
+  /// references in the same order. rkyv serializes a clone, then pairs each
+  /// resolver with the corresponding element from the original iterator.
   fn iter(&self) -> impl ExactSizeIterator<Item = &Self::Item> + Clone;
+
   fn from(data: impl Iterator<Item = Result<Self::Item>>) -> Result<Self>
   where
     Self: Sized;
