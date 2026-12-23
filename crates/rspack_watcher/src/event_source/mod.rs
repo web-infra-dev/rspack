@@ -129,7 +129,6 @@ impl WatchEventSource for FakeEventSource {
       .router
       .lock()
       .expect("fake router lock poisoned")
-      .canonical_to_dirs
       .clear();
   }
 

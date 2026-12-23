@@ -228,12 +228,7 @@ impl WatchEventSource for WindowsEventSource {
     #[cfg(feature = "testing")]
     self.covered_by_recursive.clear();
     self.watches.clear();
-    self
-      .router
-      .lock()
-      .expect("router lock poisoned")
-      .canonical_to_dirs
-      .clear();
+    self.router.lock().expect("router lock poisoned").clear();
     self.watcher.take();
   }
 

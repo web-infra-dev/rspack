@@ -195,12 +195,7 @@ impl WatchEventSource for LinuxEventSource {
     self.pending_release.clear();
     self.watched_refcounts.clear();
     self.watches.clear();
-    self
-      .router
-      .lock()
-      .expect("router lock poisoned")
-      .canonical_to_dirs
-      .clear();
+    self.router.lock().expect("router lock poisoned").clear();
     self.watcher.take();
   }
 

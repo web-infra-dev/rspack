@@ -1,17 +1,23 @@
-use notify::{ErrorKind, PathOp, RecursiveMode};
+use std::sync::Mutex;
+
+use notify::{
+  ErrorKind, Event, EventKind, PathOp, RecursiveMode,
+  event::{ModifyKind, RemoveKind, RenameMode},
+};
 use rspack_paths::{InternedPath, InternedPathMap};
 use slotmap::SlotMap;
 use smallvec::SmallVec;
 
 use crate::{
   event_source::{
-    common::NativeWatchEntry,
+    OsEvent,
+    common::{NativeWatchEntry, RouterState, route_notify_event},
     macos::{MacosBatchError, MacosBatchOps, flush_macos_plan},
     macos_plan::plan_macos_watches,
     watch_plan::{WatchPlanOps, apply_watch_plan},
   },
   graph::{DirId, OsWatchId},
-  paths::normalize_dir_path,
+  paths::{normalize_dir_path, os_dir_path},
 };
 
 pub fn reduce_plan_paths(
@@ -326,6 +332,46 @@ pub fn plan_macos_watch_entries(
     .map(|(p, (m, _))| (p, m == RecursiveMode::Recursive))
     .collect();
   out.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+  out
+}
+
+/// Routes a synthetic remove (or rename-from) `notify::Event` through
+/// `common::route_notify_event` and returns the watched directory paths that
+/// received a self-remove (`filename: None, kind: Remove`) notification.
+pub fn route_ancestor_remove_targets(
+  watched_dirs: Vec<InternedPath>,
+  event_path: InternedPath,
+  rename_any: bool,
+) -> Vec<InternedPath> {
+  let mut dirs: SlotMap<DirId, InternedPath> = SlotMap::with_key();
+  let mut router = RouterState::default();
+  for dir in watched_dirs {
+    let norm = normalize_dir_path(&dir);
+    let dir_id = dirs.insert(norm.clone());
+    router.insert(norm, dir_id);
+  }
+  let router = Mutex::new(router);
+  let kind = if rename_any {
+    EventKind::Modify(ModifyKind::Name(RenameMode::Any))
+  } else {
+    EventKind::Remove(RemoveKind::Folder)
+  };
+  let event = Event::new(kind).add_path(os_dir_path(&event_path).as_std_path().to_path_buf());
+  let delivered = Mutex::new(Vec::new());
+  route_notify_event(event, &router, &|ev| {
+    if let OsEvent::Entry {
+      dir_id,
+      filename: None,
+      kind: crate::FsEventKind::Remove,
+      ..
+    } = ev
+      && let Some(path) = dirs.get(dir_id)
+    {
+      delivered.lock().expect("delivered lock").push(path.clone());
+    }
+  });
+  let mut out = delivered.into_inner().expect("delivered inner");
+  out.sort_by(|a, b| a.as_str().cmp(b.as_str()));
   out
 }
 

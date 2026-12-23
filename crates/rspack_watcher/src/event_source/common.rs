@@ -1,10 +1,17 @@
-use std::sync::{Arc, Mutex};
+use std::{
+  borrow::Borrow,
+  cmp::Ordering,
+  collections::BTreeSet,
+  ops::Bound,
+  sync::{Arc, Mutex},
+};
 
 use notify::{
   Event, EventKind, RecommendedWatcher, Watcher,
   event::{ModifyKind, RenameMode},
 };
 use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap};
+use rspack_util::fx_hash::FxHashSet;
 use smallvec::SmallVec;
 
 use super::{EventSink, OsEvent};
@@ -26,15 +33,59 @@ pub(crate) struct NativeWatchEntry {
   pub(crate) active: bool,
 }
 
+#[derive(Clone, Eq, PartialEq)]
+struct LexPath(InternedPath);
+
+impl Ord for LexPath {
+  fn cmp(&self, other: &Self) -> Ordering {
+    self.0.as_str().cmp(other.0.as_str())
+  }
+}
+
+impl PartialOrd for LexPath {
+  fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl Borrow<str> for LexPath {
+  fn borrow(&self) -> &str {
+    self.0.as_str()
+  }
+}
+
+fn descendant_prefix(path: &InternedPath) -> String {
+  let s = path.as_str();
+  if s.ends_with(['/', '\\']) {
+    s.to_owned()
+  } else {
+    let sep = if cfg!(windows) && !s.contains('\\') && s.contains('/') {
+      '/'
+    } else {
+      std::path::MAIN_SEPARATOR
+    };
+    let mut prefix = String::with_capacity(s.len() + 1);
+    prefix.push_str(s);
+    prefix.push(sep);
+    prefix
+  }
+}
+
 #[derive(Default)]
 pub(crate) struct RouterState {
-  /// Canonical directory path -> active `DirId`s bound to that directory.
-  pub(crate) canonical_to_dirs: InternedPathMap<SmallVec<[DirId; 1]>>,
+  /// Canonical (and logical symlink) directory path -> active `DirId`s bound to that directory.
+  canonical_to_dirs: InternedPathMap<SmallVec<[DirId; 1]>>,
+  /// Lexicographically sorted mirror of `canonical_to_dirs` keys for `O(log N + k)`
+  /// descendant lookup when a folded ancestor directory is renamed or removed.
+  sorted_paths: BTreeSet<LexPath>,
 }
 
 impl RouterState {
   pub(crate) fn insert(&mut self, canonical: InternedPath, dir_id: DirId) {
-    let list = self.canonical_to_dirs.entry(canonical).or_default();
+    let list = self.canonical_to_dirs.entry(canonical.clone()).or_default();
+    if list.is_empty() {
+      self.sorted_paths.insert(LexPath(canonical));
+    }
     if !list.contains(&dir_id) {
       list.push(dir_id);
     }
@@ -45,8 +96,14 @@ impl RouterState {
       list.retain(|id| *id != dir_id);
       if list.is_empty() {
         self.canonical_to_dirs.remove(canonical);
+        self.sorted_paths.remove(canonical.as_str());
       }
     }
+  }
+
+  pub(crate) fn clear(&mut self) {
+    self.canonical_to_dirs.clear();
+    self.sorted_paths.clear();
   }
 
   #[cfg_attr(
@@ -57,13 +114,44 @@ impl RouterState {
     &mut self,
     entries: impl IntoIterator<Item = &'a NativeWatchEntry>,
   ) {
-    self.canonical_to_dirs.clear();
+    self.clear();
     for entry in entries {
       self.insert(entry.canonical_path.clone(), entry.dir_id);
       if entry.logical_path != entry.canonical_path {
         self.insert(entry.logical_path.clone(), entry.dir_id);
       }
     }
+  }
+
+  fn collect_self_dirs(
+    &self,
+    path: &InternedPath,
+    include_descendants: bool,
+  ) -> SmallVec<[DirId; 1]> {
+    let mut dirs: SmallVec<[DirId; 1]> = self
+      .canonical_to_dirs
+      .get(path)
+      .map_or_default(|d| d.iter().copied().collect());
+    if !include_descendants || self.sorted_paths.is_empty() {
+      return dirs;
+    }
+    let prefix = descendant_prefix(path);
+    let mut seen: Option<FxHashSet<DirId>> = None;
+    for desc in self
+      .sorted_paths
+      .range::<str, _>((Bound::Included(prefix.as_str()), Bound::Unbounded))
+      .take_while(|p| p.0.as_str().starts_with(prefix.as_str()))
+    {
+      if let Some(list) = self.canonical_to_dirs.get(&desc.0) {
+        let seen = seen.get_or_insert_with(|| dirs.iter().copied().collect());
+        for &dir_id in list {
+          if seen.insert(dir_id) {
+            dirs.push(dir_id);
+          }
+        }
+      }
+    }
+    dirs
   }
 }
 
@@ -156,6 +244,9 @@ pub(crate) fn route_notify_event(
       _ => return,
     };
     let appeared = kind == FsEventKind::Create;
+    let is_remove_or_rename = kind == FsEventKind::Remove
+      || (cfg!(target_os = "macos")
+        && matches!(event.kind, EventKind::Modify(ModifyKind::Name(_))));
 
     let path = normalize_dir_path(&InternedPath::from(strip_windows_verbatim(
       raw_path.assert_utf8(),
@@ -169,10 +260,7 @@ pub(crate) fn route_notify_event(
         .as_ref()
         .and_then(|p| guard.canonical_to_dirs.get(p))
         .map_or_default(|d| d.iter().copied().collect());
-      let self_dirs = guard
-        .canonical_to_dirs
-        .get(&path)
-        .map_or_default(|d| d.iter().copied().collect());
+      let self_dirs = guard.collect_self_dirs(&path, is_remove_or_rename);
       (parent_dirs, self_dirs)
     };
 
@@ -184,9 +272,7 @@ pub(crate) fn route_notify_event(
         appeared,
       });
     }
-    if kind == FsEventKind::Remove
-      || (cfg!(target_os = "macos") && matches!(event.kind, EventKind::Modify(ModifyKind::Name(_))))
-    {
+    if is_remove_or_rename {
       for dir_id in &self_dirs {
         sink(OsEvent::Entry {
           dir_id: *dir_id,

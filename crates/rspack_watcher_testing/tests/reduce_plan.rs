@@ -10,7 +10,8 @@ use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
   testing::{
     MacosBatchFailure, MacosFlushHarness, NativeReducePlanProbe, WatchPlanTraceOp,
-    plan_macos_watch_entries, reduce_plan_paths, run_apply_watch_plan_trace, watcher_counts,
+    plan_macos_watch_entries, reduce_plan_paths, route_ancestor_remove_targets,
+    run_apply_watch_plan_trace, watcher_counts,
   },
 };
 use tokio::sync::mpsc;
@@ -515,6 +516,74 @@ fn macos_plan_never_exceeds_limit_due_to_irreducible_parent_watches() {
     assert!(
       planned.contains(&(ip(canonical), false)),
       "real watched dir {canonical} must remain watched, got {planned:?}"
+    );
+  }
+}
+
+#[test]
+fn macos_plan_folds_auxiliary_parent_with_single_child_without_overmerging_root() {
+  // 12 watched dirs `/workspace/root/p00/child..p11/child` plus their 12 auxiliary
+  // parents `/workspace/root/p00..p11` (24 total > limit 20). `reduce_plan` must
+  // fold 6 `/workspace/root/pXX` pairs in place into `Recursive` (reaching the 18
+  // hysteresis target + `/workspace/root` NonRecursive = 19) rather than skipping
+  // empty-value active parents and collapsing all of `/workspace/root`.
+  let mut entries = Vec::new();
+  for i in 0..12 {
+    let parent = ip(&format!("/workspace/root/p{i:02}"));
+    let child = ip(&format!("/workspace/root/p{i:02}/child"));
+    entries.push((child.clone(), child, vec![parent]));
+  }
+
+  let planned = plan_macos_watch_entries(entries, 20, |_| false);
+  let recursive_parents = planned
+    .iter()
+    .filter(|(path, recursive)| {
+      *recursive
+        && path.as_str().starts_with("/workspace/root/p")
+        && !path.as_str().ends_with("/child")
+    })
+    .count();
+  assert!(
+    !planned.contains(&(ip("/workspace/root"), true)),
+    "must not over-merge /workspace/root to Recursive when pXX can fold in place: {planned:?}"
+  );
+  assert!(
+    !planned.contains(&(ip("/workspace"), false)),
+    "must not pull /workspace parent watch when /workspace/root is not Recursive: {planned:?}"
+  );
+  assert_eq!(
+    recursive_parents, 6,
+    "expected 6 pXX parents folded in place to hit 18-watch hysteresis target, got {planned:?}"
+  );
+  assert!(
+    planned.len() <= 20,
+    "plan must stay within limit 20, got {planned:?}"
+  );
+}
+
+#[test]
+fn route_notify_event_fans_out_ancestor_remove_to_folded_descendants_only() {
+  let watched = vec![
+    ip("/repo/group/a"),
+    ip("/repo/group/mid/b"),
+    ip("/repo/group-2/c"),
+    ip("/repo/other/d"),
+  ];
+
+  let removed = route_ancestor_remove_targets(watched.clone(), ip("/repo/group"), false);
+  assert_eq!(
+    removed,
+    vec![ip("/repo/group/a"), ip("/repo/group/mid/b")],
+    "removing folded ancestor /repo/group must notify only strict descendants"
+  );
+
+  #[cfg(target_os = "macos")]
+  {
+    let renamed = route_ancestor_remove_targets(watched, ip("/repo/group"), true);
+    assert_eq!(
+      renamed,
+      vec![ip("/repo/group/a"), ip("/repo/group/mid/b")],
+      "macOS Modify(Name(Any)) on folded ancestor /repo/group must notify strict descendants"
     );
   }
 }

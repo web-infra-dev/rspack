@@ -120,7 +120,7 @@ where
       if node.parent.is_none() || node.children.is_empty() {
         continue;
       }
-      if node.children.len() == 1 && node.values.is_empty() {
+      if node.children.len() == 1 && !node.active {
         continue;
       }
       in_candidates[i] = true;
