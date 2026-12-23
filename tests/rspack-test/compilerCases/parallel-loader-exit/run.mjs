@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import path from 'node:path';
-import { isMainThread, parentPort, Worker } from 'node:worker_threads';
+import {
+  BroadcastChannel,
+  isMainThread,
+  parentPort,
+  threadId,
+  Worker,
+} from 'node:worker_threads';
 import { rspack } from '@rspack/core';
 import { closeCompiler, runCompiler } from '@rspack/test-tools/helper/lifecycle';
 import { createFsFromVolume, Volume } from 'memfs';
@@ -11,22 +17,50 @@ const multiWorker = mode === 'main-multi' || mode === 'worker-terminate';
 
 process.env.RSPACK_LOADER_WORKER_THREADS = multiWorker ? '2' : '1';
 
+let buildSeq = 0;
+
 async function buildOnce() {
   const volume = new Volume();
+  let barrier;
+  let barrierChannel;
+  if (multiWorker) {
+    barrierChannel = `parallel-loader-exit-${process.pid}-${threadId}-${++buildSeq}`;
+    barrier = new BroadcastChannel(barrierChannel);
+    const arrivedWorkers = new Set();
+    let released = false;
+    barrier.onmessage = ({ data }) => {
+      if (!released && data?.type === 'arrive') {
+        arrivedWorkers.add(data.threadId);
+        if (arrivedWorkers.size >= 2) {
+          released = true;
+          barrier.postMessage({ type: 'release' });
+        }
+      }
+    };
+  }
+
   const compiler = rspack({
     context: import.meta.dirname,
     mode: 'none',
     cache: false,
-    entry: './entry.js',
+    entry: multiWorker
+      ? { a: './entry.js?a', b: './entry.js?b' }
+      : './entry.js',
     output: {
       path: path.join(import.meta.dirname, 'dist'),
-      filename: 'main.js',
+      filename: multiWorker ? '[name].js' : 'main.js',
     },
     module: {
       rules: [
         {
           test: /entry\.js$/,
-          use: [{ loader: './loader.mjs', parallel: true, options: {} }],
+          use: [
+            {
+              loader: './loader.mjs',
+              parallel: true,
+              options: barrierChannel ? { barrierChannel } : {},
+            },
+          ],
         },
       ],
     },
@@ -40,29 +74,35 @@ async function buildOnce() {
       false,
       stats.toString({ all: false, errors: true }),
     );
-    assert.equal(stats.compilation.warnings.length, 1);
-    const output = volume.readFileSync(
-      path.join(import.meta.dirname, 'dist/result.json'),
-      'utf8',
+    assert.equal(stats.compilation.warnings.length, multiWorker ? 2 : 1);
+    const files = multiWorker
+      ? ['dist/result-a.json', 'dist/result-b.json']
+      : ['dist/result.json'];
+    return files.map((file) =>
+      JSON.parse(volume.readFileSync(path.join(import.meta.dirname, file), 'utf8')),
     );
-    return JSON.parse(output);
   } finally {
+    barrier?.close();
     await closeCompiler(compiler);
   }
 }
 
+function assertBuildResults(results) {
+  for (const result of results) {
+    assert.equal(result.isMainThread, false);
+    assert.equal(result.path, 'main.js');
+  }
+  const threadIds = new Set(results.map((result) => result.threadId));
+  assert.equal(threadIds.size, multiWorker ? 2 : 1);
+  return [...threadIds].sort((a, b) => a - b);
+}
+
 async function runBuilds() {
-  const first = await buildOnce();
-  assert.equal(first.isMainThread, false);
-  assert.equal(first.path, 'main.js');
+  const firstThreadIds = assertBuildResults(await buildOnce());
 
   // Reuse the worker pool across sequential builds.
-  const second = await buildOnce();
-  assert.equal(second.isMainThread, false);
-  if (!multiWorker) {
-    assert.equal(second.threadId, first.threadId);
-  }
-  assert.equal(second.path, 'main.js');
+  const secondThreadIds = assertBuildResults(await buildOnce());
+  assert.deepEqual(secondThreadIds, firstThreadIds);
 }
 
 if (isMainThread && mode === 'worker') {
