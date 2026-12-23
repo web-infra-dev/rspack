@@ -74,34 +74,47 @@ pub(crate) struct ModuleReuseInfo {
   has_conditional_imports: bool,
 }
 
-struct PreparedBlockConnectionBuilder {
-  block: DependenciesBlockIdentifier,
-  module: ModuleIdentifier,
-  dependency: DependencyId,
-}
-
 fn finalize_prepared_connection_map(
-  connections: impl IntoIterator<Item = PreparedBlockConnectionBuilder>,
+  module: ModuleIdentifier,
+  module_graph: &ModuleGraph,
+  connections: impl IntoIterator<Item = (DependencyId, ModuleIdentifier)>,
   capacity: usize,
   group_index_by_key: &mut HashMap<(DependenciesBlockIdentifier, ModuleIdentifier), usize>,
 ) -> PreparedBlockConnectionMap {
+  // Small modules usually have adjacent imports of the same target after sorting.
+  // Scan backwards there and keep hashing for larger modules to bound the scan.
+  let use_index = capacity > 32;
+  if use_index {
+    group_index_by_key.clear();
+    group_index_by_key.reserve(capacity);
+  }
   let mut groups = Vec::<PreparedBlockConnection>::with_capacity(capacity);
-  for connection in connections {
-    let key = (connection.block, connection.module);
-    match group_index_by_key.entry(key) {
-      hash_map::Entry::Occupied(entry) => {
-        groups[*entry.get()].connections.push(connection.dependency);
+  for (dependency, target) in connections {
+    let block = module_graph.get_parent_block(&dependency).map_or(
+      DependenciesBlockIdentifier::Module(module),
+      DependenciesBlockIdentifier::AsyncDependenciesBlock,
+    );
+    if use_index {
+      let index = *group_index_by_key
+        .entry((block, target))
+        .or_insert(groups.len());
+      if index < groups.len() {
+        groups[index].connections.push(dependency);
+        continue;
       }
-      hash_map::Entry::Vacant(entry) => {
-        let index = groups.len();
-        entry.insert(index);
-        groups.push(PreparedBlockConnection {
-          block: connection.block,
-          module: connection.module,
-          connections: smallvec![connection.dependency],
-        });
-      }
+    } else if let Some(group) = groups
+      .iter_mut()
+      .rev()
+      .find(|group| group.module == target && group.block == block)
+    {
+      group.connections.push(dependency);
+      continue;
     }
+    groups.push(PreparedBlockConnection {
+      block,
+      module: target,
+      connections: smallvec![dependency],
+    });
   }
 
   groups
@@ -111,8 +124,8 @@ fn finalize_prepared_connection_map(
 /// dependency list and grouping it, and both can reuse their allocation.
 #[derive(Default)]
 struct PreparedConnectionScratch {
-  ordered_dependencies: Vec<(i32, PreparedBlockConnectionBuilder)>,
-  unordered_dependencies: Vec<PreparedBlockConnectionBuilder>,
+  ordered_dependencies: Vec<(i32, DependencyId, ModuleIdentifier)>,
+  unordered_dependencies: Vec<(DependencyId, ModuleIdentifier)>,
   group_index_by_key: HashMap<(DependenciesBlockIdentifier, ModuleIdentifier), usize>,
 }
 
@@ -128,13 +141,10 @@ fn prepare_module_connection_map(
     return None;
   }
   let all_dependencies = module_graph_module.all_dependencies();
-  let dependency_count = all_dependencies.len();
-  if dependency_count == 0 {
+  if all_dependencies.is_empty() {
     return None;
   }
 
-  // `capacity` is an upper bound on the group count for this module, so the index
-  // table can be sized up front and then reused instead of reallocated while it grows.
   let PreparedConnectionScratch {
     ordered_dependencies,
     unordered_dependencies,
@@ -142,12 +152,13 @@ fn prepare_module_connection_map(
   } = scratch;
   ordered_dependencies.clear();
   unordered_dependencies.clear();
-  group_index_by_key.clear();
-  group_index_by_key.reserve(dependency_count);
 
   let mut ordered_dependencies_sorted = true;
   let mut last_source_order = None;
   for dependency_id in all_dependencies {
+    let Some(connection) = module_graph.connection_by_dependency_id(dependency_id) else {
+      continue;
+    };
     let dependency = module_graph.dependency_by_id(dependency_id);
     let module_dependency = dependency.as_module_dependency();
     if module_dependency.is_none() && dependency.as_context_dependency().is_none() {
@@ -158,19 +169,8 @@ fn prepare_module_connection_map(
     {
       continue;
     }
-    let Some(connection) = module_graph.connection_by_dependency_id(dependency_id) else {
-      continue;
-    };
-
-    let block = module_graph.get_parent_block(dependency_id).map_or(
-      DependenciesBlockIdentifier::Module(module),
-      DependenciesBlockIdentifier::AsyncDependenciesBlock,
-    );
-    let connection = PreparedBlockConnectionBuilder {
-      block,
-      module: *connection.module_identifier(),
-      dependency: *dependency_id,
-    };
+    // Resolve the parent block during grouping to keep the records moved by the sort small.
+    let target = *connection.module_identifier();
     if let Some(source_order) = dependency.source_order() {
       if let Some(previous) = last_source_order
         && source_order < previous
@@ -178,13 +178,13 @@ fn prepare_module_connection_map(
         ordered_dependencies_sorted = false;
       }
       last_source_order = Some(source_order);
-      ordered_dependencies.push((source_order, connection));
+      ordered_dependencies.push((source_order, *dependency_id, target));
     } else {
-      unordered_dependencies.push(connection);
+      unordered_dependencies.push((*dependency_id, target));
     }
   }
   if !ordered_dependencies_sorted {
-    ordered_dependencies.sort_by_key(|(source_order, _)| *source_order);
+    ordered_dependencies.sort_by_key(|(source_order, ..)| *source_order);
   }
 
   let connection_count = ordered_dependencies.len() + unordered_dependencies.len();
@@ -193,9 +193,11 @@ fn prepare_module_connection_map(
   }
 
   Some(finalize_prepared_connection_map(
+    module,
+    module_graph,
     ordered_dependencies
       .drain(..)
-      .map(|(_, connection)| connection)
+      .map(|(_, dependency, target)| (dependency, target))
       .chain(unordered_dependencies.drain(..)),
     connection_count,
     group_index_by_key,
