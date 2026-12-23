@@ -20,6 +20,8 @@ use rspack_hook::{plugin, plugin_hook};
 use rspack_util::queue::Queue;
 use rustc_hash::FxHashMap as HashMap;
 
+use crate::dependency::import_specifier_conditions;
+
 type SharedRuntimeSpec = Option<Arc<RuntimeSpec>>;
 type ProcessBlockTask = (ModuleOrAsyncDependenciesBlock, SharedRuntimeSpec, bool);
 type NonNestedTask = (SharedRuntimeSpec, bool, Vec<ReferencedExport>);
@@ -660,6 +662,9 @@ fn collect_active_dependencies(
   let mut queue = VecDeque::new();
   dependencies.clear();
   let runtime_spec = runtime.as_deref();
+  // The same block may be revisited after usage changes or for another runtime.
+  let mut import_state =
+    import_specifier_conditions(runtime_spec, module_graph, exports_info_artifact);
   let mut current = match block_id {
     ModuleOrAsyncDependenciesBlock::Module(module) => {
       let block = module_graph
@@ -678,12 +683,13 @@ fn collect_active_dependencies(
       let Some(connection) = module_graph.connection_by_dependency_id(&dep_id) else {
         continue;
       };
-      let active_state = connection.active_state(
+      let active_state = connection.active_state_with(
         module_graph,
         runtime_spec,
         module_graph_cache,
         side_effects_state_artifact,
         exports_info_artifact,
+        &mut import_state,
       );
 
       match active_state {

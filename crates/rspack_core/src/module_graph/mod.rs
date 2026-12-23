@@ -1152,6 +1152,15 @@ impl ModuleGraph {
     &mgm.optimization_bailout
   }
 
+  #[inline]
+  fn dependency_condition(&self, id: &DependencyId) -> &DependencyCondition {
+    self
+      .inner
+      .connection_to_condition
+      .get(id)
+      .expect("should have condition")
+  }
+
   pub fn get_condition_state(
     &self,
     connection: &ModuleGraphConnection,
@@ -1160,11 +1169,7 @@ impl ModuleGraph {
     side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> ConnectionState {
-    let condition = self
-      .inner
-      .connection_to_condition
-      .get(&connection.dependency_id)
-      .expect("should have condition");
+    let condition = self.dependency_condition(&connection.dependency_id);
     condition.get_connection_state(
       connection,
       runtime,
@@ -1183,11 +1188,7 @@ impl ModuleGraph {
     side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> bool {
-    let condition = self
-      .inner
-      .connection_to_condition
-      .get(&connection.dependency_id)
-      .expect("should have condition");
+    let condition = self.dependency_condition(&connection.dependency_id);
     condition.is_connection_active(
       connection,
       runtime,
