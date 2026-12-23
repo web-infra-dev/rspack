@@ -2112,7 +2112,6 @@ fn add_concatenated_module(
     let module = module_graph
       .module_by_identifier(m)
       .expect("should exist module");
-    // TODO: optimize asset module https://github.com/webpack/webpack/pull/15515/files
     for chunk_ukey in &root_chunks {
       let source_types =
         chunk_graph.get_chunk_module_source_types(chunk_ukey, module, module_graph);
