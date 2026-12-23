@@ -20,6 +20,76 @@ use crate::{
   paths::{normalize_dir_path, os_dir_path},
 };
 
+fn build_mock_watches(
+  watched_dirs: Vec<InternedPath>,
+) -> (
+  SlotMap<DirId, ()>,
+  SlotMap<OsWatchId, NativeWatchEntry>,
+  InternedPathMap<OsWatchId>,
+) {
+  let mut dirs: SlotMap<DirId, ()> = SlotMap::with_key();
+  let mut watches: SlotMap<OsWatchId, NativeWatchEntry> = SlotMap::with_key();
+  let mut by_path: InternedPathMap<OsWatchId> = InternedPathMap::default();
+  for path in watched_dirs {
+    let norm = normalize_dir_path(&path);
+    let dir_id = dirs.insert(());
+    let watch_id = watches.insert(NativeWatchEntry {
+      dir_id,
+      logical_path: norm.clone(),
+      canonical_path: norm.clone(),
+      watch_path: norm.clone(),
+      active: true,
+    });
+    by_path.insert(norm, watch_id);
+  }
+  (dirs, watches, by_path)
+}
+
+fn build_mode_map(entries: Vec<(InternedPath, bool)>) -> InternedPathMap<RecursiveMode> {
+  entries
+    .into_iter()
+    .map(|(p, rec)| {
+      (
+        normalize_dir_path(&p),
+        if rec {
+          RecursiveMode::Recursive
+        } else {
+          RecursiveMode::NonRecursive
+        },
+      )
+    })
+    .collect()
+}
+
+fn build_desired_map(
+  desired_plan: Vec<(InternedPath, bool, Vec<InternedPath>)>,
+  by_path: &InternedPathMap<OsWatchId>,
+) -> InternedPathMap<(RecursiveMode, Vec<OsWatchId>)> {
+  let mut desired: InternedPathMap<(RecursiveMode, Vec<OsWatchId>)> = InternedPathMap::default();
+  for (root, rec, members) in desired_plan {
+    let mode = if rec {
+      RecursiveMode::Recursive
+    } else {
+      RecursiveMode::NonRecursive
+    };
+    let member_ids = members
+      .into_iter()
+      .filter_map(|m| by_path.get(&normalize_dir_path(&m)).copied())
+      .collect();
+    desired.insert(normalize_dir_path(&root), (mode, member_ids));
+  }
+  desired
+}
+
+fn sorted_mode_list(map: &InternedPathMap<RecursiveMode>) -> Vec<(InternedPath, bool)> {
+  let mut out: Vec<(InternedPath, bool)> = map
+    .iter()
+    .map(|(p, m)| (p.clone(), *m == RecursiveMode::Recursive))
+    .collect();
+  out.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+  out
+}
+
 pub fn reduce_plan_paths(
   paths: Vec<InternedPath>,
   limit: usize,
@@ -63,49 +133,9 @@ pub fn run_apply_watch_plan_trace(
   desired_plan: Vec<(InternedPath, bool, Vec<InternedPath>)>,
   fail_watch: impl FnMut(&InternedPath, bool) -> Option<bool>,
 ) -> WatchPlanTraceResult {
-  let mut dirs: SlotMap<DirId, ()> = SlotMap::with_key();
-  let mut watches: SlotMap<OsWatchId, NativeWatchEntry> = SlotMap::with_key();
-  let mut by_path: InternedPathMap<OsWatchId> = InternedPathMap::default();
-  for path in watched_dirs {
-    let norm = normalize_dir_path(&path);
-    let dir_id = dirs.insert(());
-    let watch_id = watches.insert(NativeWatchEntry {
-      dir_id,
-      logical_path: norm.clone(),
-      canonical_path: norm.clone(),
-      watch_path: norm.clone(),
-      active: true,
-    });
-    by_path.insert(norm, watch_id);
-  }
-
-  let mut active_os_watches: InternedPathMap<RecursiveMode> = initial_active
-    .into_iter()
-    .map(|(p, rec)| {
-      (
-        normalize_dir_path(&p),
-        if rec {
-          RecursiveMode::Recursive
-        } else {
-          RecursiveMode::NonRecursive
-        },
-      )
-    })
-    .collect();
-
-  let mut desired: InternedPathMap<(RecursiveMode, Vec<OsWatchId>)> = InternedPathMap::default();
-  for (root, rec, members) in desired_plan {
-    let mode = if rec {
-      RecursiveMode::Recursive
-    } else {
-      RecursiveMode::NonRecursive
-    };
-    let member_ids = members
-      .into_iter()
-      .filter_map(|m| by_path.get(&normalize_dir_path(&m)).copied())
-      .collect();
-    desired.insert(normalize_dir_path(&root), (mode, member_ids));
-  }
+  let (_dirs, watches, by_path) = build_mock_watches(watched_dirs);
+  let mut active_os_watches = build_mode_map(initial_active);
+  let desired = build_desired_map(desired_plan, &by_path);
 
   struct TraceOps<F> {
     ops: Vec<WatchPlanTraceOp>,
@@ -153,15 +183,9 @@ pub fn run_apply_watch_plan_trace(
     },
   );
 
-  let mut active: Vec<(InternedPath, bool)> = active_os_watches
-    .into_iter()
-    .map(|(p, m)| (p, m == RecursiveMode::Recursive))
-    .collect();
-  active.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-
   WatchPlanTraceResult {
     ops: ops_backend.ops,
-    active,
+    active: sorted_mode_list(&active_os_watches),
     errors,
     retained_fallback,
   }
@@ -277,20 +301,13 @@ impl MacosFlushHarness {
     );
     errors.sort_by(|a, b| a.as_str().cmp(b.as_str()));
 
-    let mut registered: Vec<(InternedPath, bool)> = self
-      .registered_os_watches
-      .iter()
-      .map(|(p, m)| (p.clone(), *m == RecursiveMode::Recursive))
-      .collect();
-    registered.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-
     MacosFlushResult {
       errors,
       retained_fallback,
       stream_running: self.stream_running,
       reset_count: self.reset_count,
       effective_limit: self.effective_limit,
-      registered,
+      registered: sorted_mode_list(&self.registered_os_watches),
     }
   }
 }
@@ -344,22 +361,6 @@ pub struct MacosBatchTraceResult {
   pub stream_running: bool,
 }
 
-/// Runs `macos::execute_macos_batch` directly with a per-`PathOp` failure
-/// injector (`origin_present = true`) to verify fallback retention and op order.
-pub fn run_macos_batch_single_op_failure_trace(
-  initial_registered: Vec<(InternedPath, bool)>,
-  watched_dirs: Vec<InternedPath>,
-  desired_plan: Vec<(InternedPath, bool, Vec<InternedPath>)>,
-  mut fail_op: impl FnMut(&InternedPath, bool) -> bool,
-) -> MacosBatchTraceResult {
-  run_macos_batch_failure_trace(
-    initial_registered,
-    watched_dirs,
-    desired_plan,
-    move |p, r| fail_op(p, r).then_some(false),
-  )
-}
-
 /// Runs `macos::execute_macos_batch` with a per-`PathOp` failure injector
 /// returning `Some(gone)` (where `gone == true` simulates `PathNotFound` for a
 /// deleted directory) or `None` for success.
@@ -369,50 +370,10 @@ pub fn run_macos_batch_failure_trace(
   desired_plan: Vec<(InternedPath, bool, Vec<InternedPath>)>,
   mut fail_op: impl FnMut(&InternedPath, bool) -> Option<bool>,
 ) -> MacosBatchTraceResult {
-  let mut dirs: SlotMap<DirId, ()> = SlotMap::with_key();
-  let mut watches: SlotMap<OsWatchId, NativeWatchEntry> = SlotMap::with_key();
-  let mut by_path: InternedPathMap<OsWatchId> = InternedPathMap::default();
-  for path in watched_dirs {
-    let norm = normalize_dir_path(&path);
-    let dir_id = dirs.insert(());
-    let watch_id = watches.insert(NativeWatchEntry {
-      dir_id,
-      logical_path: norm.clone(),
-      canonical_path: norm.clone(),
-      watch_path: norm.clone(),
-      active: true,
-    });
-    by_path.insert(norm, watch_id);
-  }
-
-  let mut registered_os_watches: InternedPathMap<RecursiveMode> = initial_registered
-    .into_iter()
-    .map(|(p, rec)| {
-      (
-        normalize_dir_path(&p),
-        if rec {
-          RecursiveMode::Recursive
-        } else {
-          RecursiveMode::NonRecursive
-        },
-      )
-    })
-    .collect();
+  let (_dirs, watches, by_path) = build_mock_watches(watched_dirs);
+  let mut registered_os_watches = build_mode_map(initial_registered);
   let mut stream_running = !registered_os_watches.is_empty();
-
-  let mut desired: InternedPathMap<(RecursiveMode, Vec<OsWatchId>)> = InternedPathMap::default();
-  for (root, rec, members) in desired_plan {
-    let mode = if rec {
-      RecursiveMode::Recursive
-    } else {
-      RecursiveMode::NonRecursive
-    };
-    let member_ids = members
-      .into_iter()
-      .filter_map(|m| by_path.get(&normalize_dir_path(&m)).copied())
-      .collect();
-    desired.insert(normalize_dir_path(&root), (mode, member_ids));
-  }
+  let desired = build_desired_map(desired_plan, &by_path);
 
   struct SingleOpMock<'a, F> {
     ops: Vec<WatchPlanTraceOp>,
@@ -492,15 +453,9 @@ pub fn run_macos_batch_failure_trace(
   );
   errors.sort_by(|a, b| a.as_str().cmp(b.as_str()));
 
-  let mut registered: Vec<(InternedPath, bool)> = registered_os_watches
-    .into_iter()
-    .map(|(p, m)| (p, m == RecursiveMode::Recursive))
-    .collect();
-  registered.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-
   MacosBatchTraceResult {
     ops: backend.ops,
-    registered,
+    registered: sorted_mode_list(&registered_os_watches),
     errors,
     retained_fallback,
     stream_running,
@@ -562,20 +517,14 @@ impl WindowsPlanHarness {
       .into_iter()
       .map(|(p, (mode, _))| (p, mode))
       .collect();
-    let mut out: Vec<(InternedPath, bool)> = self
-      .active
-      .iter()
-      .map(|(p, mode)| (p.clone(), *mode == RecursiveMode::Recursive))
-      .collect();
-    out.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-    out
+    sorted_mode_list(&self.active)
   }
 }
 
 #[derive(Clone, Copy)]
 pub struct ProbeWatchHandle {
-  dir_id: crate::graph::DirId,
-  watch_id: crate::graph::OsWatchId,
+  dir_id: DirId,
+  watch_id: OsWatchId,
 }
 
 #[cfg(target_os = "windows")]
@@ -585,19 +534,19 @@ type ReducePlanProbeSource = crate::event_source::macos::MacosEventSource;
 
 pub struct NativeReducePlanProbe {
   source: ReducePlanProbeSource,
-  dirs: slotmap::SlotMap<crate::graph::DirId, ()>,
-  rx: tokio::sync::mpsc::UnboundedReceiver<crate::event_source::OsEvent>,
+  dirs: SlotMap<DirId, ()>,
+  rx: tokio::sync::mpsc::UnboundedReceiver<OsEvent>,
 }
 
 impl NativeReducePlanProbe {
   pub fn new(limit: usize) -> Self {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let sink = std::sync::Arc::new(move |ev: crate::event_source::OsEvent| {
+    let sink = std::sync::Arc::new(move |ev: OsEvent| {
       let _ = tx.send(ev);
     });
     Self {
       source: ReducePlanProbeSource::with_watch_limit(sink, limit),
-      dirs: slotmap::SlotMap::with_key(),
+      dirs: SlotMap::with_key(),
       rx,
     }
   }
@@ -647,7 +596,7 @@ impl NativeReducePlanProbe {
       let ev = tokio::time::timeout(remaining, self.rx.recv())
         .await
         .ok()??;
-      if let crate::event_source::OsEvent::Entry {
+      if let OsEvent::Entry {
         dir_id,
         filename,
         kind,
@@ -657,37 +606,6 @@ impl NativeReducePlanProbe {
         && filename.is_some()
       {
         return Some((filename, kind));
-      }
-    }
-  }
-
-  pub async fn recv_self_remove_for_dir(
-    &mut self,
-    handle: ProbeWatchHandle,
-    timeout: std::time::Duration,
-  ) -> bool {
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-      let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-      if remaining.is_zero() {
-        return false;
-      }
-      let Some(ev) = tokio::time::timeout(remaining, self.rx.recv())
-        .await
-        .ok()
-        .flatten()
-      else {
-        return false;
-      };
-      if let crate::event_source::OsEvent::Entry {
-        dir_id,
-        filename: None,
-        kind: crate::FsEventKind::Remove,
-        ..
-      } = ev
-        && dir_id == handle.dir_id
-      {
-        return true;
       }
     }
   }
