@@ -23,8 +23,8 @@ pub struct BuildModuleGraphArtifact {
   pub affected_modules: IncrementalInfo<ModuleIdentifier, BuildHasherDefault<IdentifierHasher>>,
   /// BuildModuleGraph stage affected dependencies.
   ///
-  /// This field will contain added dependencies, updated dependencies, removed dependencies.
-  pub affected_dependencies: IncrementalInfo<DependencyId>,
+  /// Only tracked for dependency update mutations during incremental rebuilds.
+  pub(crate) affected_dependencies: IncrementalInfo<DependencyId>,
   /// Main-graph cache session for the current build; never recovered or persisted.
   pub(crate) module_build_cache: Option<ModuleBuildCache>,
 

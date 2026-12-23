@@ -37,12 +37,13 @@ impl ProcessDependenciesTask {
     } = self;
     let mut dependencies_by_resource = HashMap::default();
 
-    // First mark all dependencies as added
-    for dependency_id in &dependencies {
-      context
-        .artifact
-        .affected_dependencies
-        .mark_as_add(dependency_id);
+    if context.track_dependency_mutations {
+      for dependency_id in &dependencies {
+        context
+          .artifact
+          .affected_dependencies
+          .mark_as_add(dependency_id);
+      }
     }
 
     let module_graph = &context.artifact.module_graph;
