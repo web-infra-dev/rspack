@@ -28,14 +28,22 @@ fn main() {
   let _ = simd_json::to_vec(borrowed);
   let _ = serde_json::to_writer(Vec::new(), borrowed);
   let _ = to_string(borrowed);
-  json_escape_simd::escape_into(borrowed, &mut Vec::new());
+  let mut buf = Vec::new();
+  rspack_util::json_stringify_str_into(&owned, &mut buf);
 
   use json_escape_simd::escape as quote;
   let _ = quote(&owned);
+  json_escape_simd::escape_into(borrowed, &mut buf);
   let _ = json_stringify_str(borrowed);
+  json_stringify_str_into(borrowed, &mut buf);
 }
 
-// Only the actual rspack_util helper may call the underlying escaper.
+// Only the actual rspack_util helpers may call their respective escapers.
 fn json_stringify_str(value: &str) -> String {
   json_escape_simd::escape(value)
+}
+
+fn json_stringify_str_into(value: &str, buf: &mut Vec<u8>) {
+  use json_escape_simd::escape_into as append;
+  append(value, buf);
 }

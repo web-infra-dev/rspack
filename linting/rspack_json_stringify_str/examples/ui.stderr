@@ -64,20 +64,36 @@ LL |   let _ = rspack_util::json_stringify_pretty(borrowed);
    = help: use `rspack_util::json_stringify_str` to escape and quote the string directly
 
 error: direct call to `json_escape_simd::escape`
-  --> $DIR/ui.rs:34:11
+  --> $DIR/ui.rs:35:11
    |
 LL |   let _ = quote(&owned);
    |           ^^^^^^^^^^^^^
    |
    = help: use `rspack_util::json_stringify_str` to escape and quote the string directly
 
+error: direct call to `json_escape_simd::escape_into`
+  --> $DIR/ui.rs:36:3
+   |
+LL |   json_escape_simd::escape_into(borrowed, &mut buf);
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `rspack_util::json_stringify_str_into` to append the quoted string to the buffer
+
 error: direct call to `json_escape_simd::escape`
-  --> $DIR/ui.rs:40:3
+  --> $DIR/ui.rs:43:3
    |
 LL |   json_escape_simd::escape(value)
    |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = help: use `rspack_util::json_stringify_str` to escape and quote the string directly
 
-error: aborting due to 10 previous errors
+error: direct call to `json_escape_simd::escape_into`
+  --> $DIR/ui.rs:48:3
+   |
+LL |   append(value, buf);
+   |   ^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `rspack_util::json_stringify_str_into` to append the quoted string to the buffer
+
+error: aborting due to 12 previous errors
 
