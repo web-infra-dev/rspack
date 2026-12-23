@@ -143,6 +143,50 @@ fn get_unknown_empty_commonjs_candidates(
     .collect()
 }
 
+/// Whether `export *` adds names to this module that are only known at runtime, either directly or
+/// through further ES modules.
+fn star_reexports_runtime_names(
+  module_id: ModuleIdentifier,
+  module_graph: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+  safe_unknown_empty_commonjs_modules: &IdentifierSet,
+) -> bool {
+  let mut visited = IdentifierSet::default();
+  let mut queue = vec![module_id];
+  while let Some(module_id) = queue.pop() {
+    if !visited.insert(module_id) {
+      continue;
+    }
+    for connection in module_graph.get_outgoing_connections(&module_id) {
+      let is_export_star = module_graph
+        .dependency_by_id(&connection.dependency_id)
+        .downcast_ref::<ESMExportImportedSpecifierDependency>()
+        .is_some_and(|dependency| is_plain_export_star(dependency, module_graph));
+      let target_id = *connection.module_identifier();
+      if !is_export_star
+        || safe_unknown_empty_commonjs_modules.contains(&target_id)
+        || !matches!(
+          exports_info_artifact
+            .get_exports_info_data(&target_id)
+            .other_exports_info()
+            .provided(),
+          Some(ExportProvided::Unknown)
+        )
+      {
+        continue;
+      }
+      if !module_graph
+        .module_by_identifier(&target_id)
+        .is_some_and(|module| module.build_meta().esm())
+      {
+        return true;
+      }
+      queue.push(target_id);
+    }
+  }
+  false
+}
+
 fn get_ignorable_dynamic_star_export_dependencies(
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
@@ -1146,6 +1190,18 @@ impl ModuleConcatenationPlugin {
               &ignorable_dynamic_star_export_dependencies,
             )
           {
+            // Concatenation code generation builds the namespace object of an inner module from
+            // static names, so names that only exist at runtime need a standalone module.
+            if export_info.name().is_none()
+              && star_reexports_runtime_names(
+                module_id,
+                module_graph,
+                &compilation.exports_info_artifact,
+                &safe_unknown_empty_commonjs_modules,
+              )
+            {
+              can_be_inner = false;
+            }
             unknown_provided_exports.get_or_insert_with(Vec::new).push({
               let name = export_info
                 .name()
