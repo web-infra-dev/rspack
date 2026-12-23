@@ -2156,15 +2156,22 @@ impl ConcatenatedModule {
 
     let mut references_map: IdentifierIndexMap<ConcatenatedImport<'mg>> =
       IdentifierIndexMap::default();
+    // to_reference already checked each target for the module's full runtime.
+    let already_checked = match (runtime, self.runtime.as_ref()) {
+      (None, None) => true,
+      (Some(r), Some(own)) => r.len() == 1 && own.len() == 1 && r == own,
+      _ => false,
+    };
     for reference in references {
       let runtime_condition = filter_runtime(runtime, |r| {
-        reference.connection.is_target_active(
-          mg,
-          r,
-          artifacts.mg_cache,
-          artifacts.side_effects_state_artifact,
-          artifacts.exports_info_artifact,
-        )
+        already_checked
+          || reference.connection.is_target_active(
+            mg,
+            r,
+            artifacts.mg_cache,
+            artifacts.side_effects_state_artifact,
+            artifacts.exports_info_artifact,
+          )
       });
       if matches!(runtime_condition, RuntimeCondition::Boolean(false)) {
         continue;
