@@ -1818,7 +1818,6 @@ fn resolve_cyclic_star_export(
   let mut visited = SsoHashSet::new();
   let mut cyclic = false;
   let mut nearest = None;
-  let mut dynamic = None;
   while let Some((provider, dep, current_name, preferred)) = queue.pop_front() {
     let Some(module) = module_graph.get_module_by_dependency_id(&dep) else {
       continue;
@@ -1854,6 +1853,8 @@ fn resolve_cyclic_star_export(
       }
     } else if current_name != "default" && !info.all_star_exports.is_empty() {
       let mut next_preferred = preferred;
+      let mut has_dynamic_star = false;
+      let mut has_provider = false;
       for &star in &info.all_star_exports {
         let Some(target) = module_graph.get_module_by_dependency_id(&star) else {
           continue;
@@ -1869,25 +1870,26 @@ fn resolve_cyclic_star_export(
             .get_read_only_export_info(current_name)
             .provided();
           if !matches!(provided, Some(ExportProvided::Provided)) {
-            // A named re-export can resolve through a dynamic star. Keep it
-            // as a fallback if no statically known path exits the cycle.
-            if !first && matches!(provided, Some(ExportProvided::Unknown)) {
-              dynamic.get_or_insert(provider);
-            }
+            has_dynamic_star |= matches!(provided, Some(ExportProvided::Unknown));
             continue;
           }
         }
+        has_provider = true;
         queue.push_back((provider, star, current_name, next_preferred));
         next_preferred = false;
       }
-      continue;
+      // A named binding can end at a dynamic star. Only treat this as an
+      // exit when no known provider (including a back edge) owns the name.
+      if has_provider || !has_dynamic_star {
+        continue;
+      }
     }
     if preferred || (first && nearest.is_none()) {
       return None;
     }
     nearest.get_or_insert(provider);
   }
-  if cyclic { nearest.or(dynamic) } else { None }
+  if cyclic { nearest } else { None }
 }
 
 #[derive(Debug, Clone, Default)]
