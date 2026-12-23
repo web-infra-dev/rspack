@@ -1980,41 +1980,38 @@ var {} = {{}};
     None
   }
 
-  // Compare original bindings before the linker allocates chunk-local accessors.
+  // Use the same resolver as codegen. A CommonJS assignment copies a value
+  // into its own property even when export analysis can trace it further.
   fn same_entry_binding(
-    compilation: &Compilation,
+    resolver: &ConcatenationBindingResolver,
     a: ModuleIdentifier,
     b: ModuleIdentifier,
     name: &Atom,
   ) -> bool {
-    let graph = compilation.get_module_graph();
-    let artifact = &compilation.exports_info_artifact;
-    let resolve = |module| {
-      let info = artifact
-        .get_exports_info_data(&module)
-        .get_read_only_export_info(name);
-      match rspack_core::get_target(info, graph, artifact, &|_| true) {
-        Some(rspack_core::GetTargetResult::Target(target)) => (target.module, target.export),
-        _ => (module, Some(vec![name.clone()])),
-      }
+    let graph = resolver.context.module_graph;
+    let resolve = |id| {
+      let module = graph.module_by_identifier(&id).expect("entry module");
+      resolver.resolve(
+        &id,
+        vec![name.clone()],
+        module.build_meta().strict_esm_module(),
+      )
     };
-    let (source, first) = resolve(a);
-    let (other, second) = resolve(b);
-    if source != other {
+    let (first, second) = (resolve(a), resolve(b));
+    if first.info_id != second.info_id {
       return false;
     }
-    if first == second {
-      return true;
+    if first.export_name == second.export_name {
+      // Default and namespace interop can both have an empty property path.
+      return std::mem::discriminant(&first.target) == std::mem::discriminant(&second.target);
     }
-    // Inlining can remove the generated export map. The original specifiers
-    // still tell us whether both aliases refer to the same declaration.
-    let (Some([a]), Some([b]), Some(module)) = (
-      first.as_deref(),
-      second.as_deref(),
-      graph.module_by_identifier(&source),
-    ) else {
+    // Inlined aliases may no longer have a generated export map.
+    let ([a], [b]) = (first.export_name.as_slice(), second.export_name.as_slice()) else {
       return false;
     };
+    let module = graph
+      .module_by_identifier(&first.info_id)
+      .expect("resolved module");
     let local = |name| {
       module.get_dependencies().iter().find_map(|dep| {
         dep
@@ -2120,7 +2117,7 @@ var {} = {{}};
 
         if let Some(bindings) = entry_bindings.as_deref_mut()
           && let Some(previous) = bindings.insert(name.clone(), entry_module)
-          && Self::same_entry_binding(compilation, previous, entry_module, &name)
+          && Self::same_entry_binding(binding_resolver, previous, entry_module, &name)
         {
           continue;
         }

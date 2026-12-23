@@ -1,2 +1,2 @@
-exports.value = 1;
+exports.value = require("./dep.cjs").value;
 exports.answer = 42;
