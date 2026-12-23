@@ -16,20 +16,21 @@ use rspack_core::{
   Dependency, DependencyCategory, DependencyCodeGeneration, DependencyCondition,
   DependencyConditionFn, DependencyDiagnosticsContext, DependencyId, DependencyLocation,
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
-  DetermineExportAssignmentsValue, ESMExportBinding, ESMExportInitFragment, ExportMode,
-  ExportModeDynamicReexport, ExportModeEmptyStar, ExportModeFakeNamespaceObject,
+  DetermineExportAssignmentsValue, ESMExportBinding, ESMExportInitFragment, ExportInfoData,
+  ExportMode, ExportModeDynamicReexport, ExportModeEmptyStar, ExportModeFakeNamespaceObject,
   ExportModeNormalReexport, ExportModeReexportDynamicDefault, ExportModeReexportNamedDefault,
   ExportModeReexportNamespaceObject, ExportModeReexportUndefined, ExportModeUnused,
   ExportNameOrSpec, ExportPresenceMode, ExportProvided, ExportSpec, ExportsInfoArtifact,
-  ExportsInfoData, ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, ImportAttributes,
-  ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions,
-  LazyRole, ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier,
-  RuntimeCondition, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo,
-  TemplateContext, TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
-  create_exports_object_referenced, create_no_exports_referenced, filter_runtime, get_exports_type,
-  get_runtime_key, get_terminal_binding, property_access,
-  render_make_deferred_namespace_mode_from_exports_type, to_normal_comment,
+  ExportsInfoData, ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, GetTargetResult,
+  ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage,
+  JavascriptParserOptions, LazyRole, ModuleCodeTemplate, ModuleDependency, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleIdentifier, NormalInitFragment, NormalReexportItem,
+  ReferencedExport, ResourceIdentifier, RuntimeCondition, RuntimeGlobals, RuntimeSpec,
+  SideEffectsStateArtifact, StarReexportsInfo, TemplateContext, TemplateReplaceSource, UsageState,
+  UsedName, collect_referenced_export_items, create_exports_object_referenced,
+  create_no_exports_referenced, filter_runtime, get_exports_type, get_runtime_key, get_target,
+  get_terminal_binding, property_access, render_make_deferred_namespace_mode_from_exports_type,
+  to_normal_comment,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -39,7 +40,8 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet, FxHasher};
 use smallvec::{SmallVec, smallvec};
 
 use super::{
-  esm_import_dependency::esm_import_dependency_get_linking_error, esm_import_dependency_apply,
+  ESMExportSpecifierDependency, esm_import_dependency::esm_import_dependency_get_linking_error,
+  esm_import_dependency_apply,
 };
 use crate::{Atom, connection_active_inline_value_for_esm_export_imported_specifier};
 
@@ -377,19 +379,30 @@ impl ESMExportImportedSpecifierDependency {
     };
 
     if !no_extra_exports && !no_extra_imports {
-      let hidden_exports = stars
-        .as_ref()
-        .filter(|s| !s.previous_dependencies.is_empty())
-        .map(|stars| {
-          stars
-            .assignments
-            .0
-            .keys()
-            .take(stars.previous_names_len)
-            .filter(|name| !ignored_exports.contains(*name))
-            .cloned()
-            .collect::<HashSet<_>>()
-        });
+      // An explicit name can be supplied by a star that also has unknown
+      // exports. Apply the same choice as for a fully static provider.
+      let hidden_exports = stars.as_ref().map(|stars| {
+        let mut hidden = stars
+          .assignments
+          .0
+          .iter()
+          .take(stars.previous_names_len)
+          .filter(|(name, provider)| {
+            **provider != stars.previous_dependencies.len() && !ignored_exports.contains(*name)
+          })
+          .map(|(name, _)| name.clone())
+          .collect::<HashSet<_>>();
+        for export in imported_exports_info.exports().values() {
+          if let Some(name) = export.name()
+            && matches!(export.provided(), Some(ExportProvided::Provided))
+            && !ignored_exports.contains(name)
+            && stars.is_hidden(name, export.provided())
+          {
+            hidden.insert(name.clone());
+          }
+        }
+        hidden
+      });
       return StarReexportsInfo {
         ignored_exports,
         hidden: hidden_exports,
@@ -1140,6 +1153,22 @@ impl ESMExportImportedSpecifierDependency {
         if target == conflicting_target {
           continue;
         }
+        // Two different export names can refer to one local declaration.
+        if let Some(binding) = local_export_binding(
+          module_graph,
+          exports_info_artifact,
+          imported_module.identifier(),
+          export_info,
+        ) && Some(binding)
+          == local_export_binding(
+            module_graph,
+            exports_info_artifact,
+            conflicting_module.identifier(),
+            conflicting_export_info,
+          )
+        {
+          continue;
+        }
         let Some(conflicting_dependency) = module_graph
           .dependency_by_id(dependency_id)
           .as_module_dependency()
@@ -1166,6 +1195,37 @@ impl ESMExportImportedSpecifierDependency {
     }
     None
   }
+}
+
+fn local_export_binding<'a>(
+  module_graph: &'a ModuleGraph,
+  exports_info: &ExportsInfoArtifact,
+  module: ModuleIdentifier,
+  export: &ExportInfoData,
+) -> Option<(ModuleIdentifier, &'a Atom)> {
+  let target;
+  let (module, name) = if export.terminal_binding() {
+    (module, export.name()?)
+  } else {
+    let GetTargetResult::Target(resolved) =
+      get_target(export, module_graph, exports_info, &|_| true)?
+    else {
+      return None;
+    };
+    target = resolved;
+    let [name] = target.export.as_deref()? else {
+      return None;
+    };
+    (target.module, name)
+  };
+  module_graph
+    .module_by_identifier(&module)?
+    .get_dependencies()
+    .iter()
+    .find_map(|dep| {
+      let dep = dep.downcast_ref::<ESMExportSpecifierDependency>()?;
+      (dep.name == *name).then_some((module, &dep.value))
+    })
 }
 
 struct StarExportView<'a> {
@@ -1222,12 +1282,20 @@ impl DependencyCodeGeneration for ESMExportImportedSpecifierDependency {
     // generated reexport code when the target const changes.
     let module_graph = compilation.get_module_graph();
     module_graph.is_lazy_dependency(&self.id).hash(hasher);
-    let ExportMode::NormalReexport(mode) = self.get_mode(
+    let mode = self.get_mode(
       module_graph,
       runtime,
       &compilation.module_graph_cache_artifact,
       &compilation.exports_info_artifact,
-    ) else {
+    );
+    let ExportMode::NormalReexport(mode) = mode else {
+      if let ExportMode::DynamicReexport(dynamic) = mode
+        && let Some(hidden) = dynamic.hidden
+      {
+        let mut hidden = hidden.into_iter().collect::<Vec<_>>();
+        hidden.sort_unstable();
+        hidden.hash(hasher);
+      }
       return;
     };
     let Some(imported_module) = module_graph.module_identifier_by_dependency_id(&self.id) else {
@@ -1240,6 +1308,12 @@ impl DependencyCodeGeneration for ESMExportImportedSpecifierDependency {
     for item in mode.items {
       if item.hidden || item.checked {
         continue;
+      }
+      // A rebuild can change the selected provider without changing any
+      // provided or used names in the module graph hash.
+      if let Some(index) = self.star_export_index {
+        index.hash(hasher);
+        item.name.hash(hasher);
       }
       if let Some(UsedName::Inlined(inlined)) =
         exports_info.get_used_name(&compilation.exports_info_artifact, runtime, &item.ids)
@@ -1681,7 +1755,10 @@ fn determine_export_assignments(
     dependency_indices.push(assignments.len());
   }
 
-  // A name with only one provider needs no search, even inside a cycle.
+  // Avoid walking the same acyclic barrel once per duplicate name.
+  if duplicates.is_empty() || !has_reexport_cycle(module_graph, parent, dependencies) {
+    return Arc::new((assignments, dependency_indices));
+  }
   for (name, providers) in duplicates {
     if let Some(provider) = resolve_cyclic_star_export(
       module_graph,
@@ -1697,12 +1774,34 @@ fn determine_export_assignments(
   Arc::new((assignments, dependency_indices))
 }
 
-/// Keep the first provider unless it leads back to the same export. In a cycle,
-/// use the shortest path to a binding, breaking ties in declaration order.
-/// Each selected hop then decreases the remaining distance to the binding.
-///
-/// Walk declared re-exports, never the star targets being computed. Following
-/// those targets would let two barrels switch to each other and back forever.
+fn has_reexport_cycle(
+  module_graph: &ModuleGraph,
+  parent: ModuleIdentifier,
+  dependencies: &[DependencyId],
+) -> bool {
+  let mut stack = dependencies.to_vec();
+  let mut visited = SsoHashSet::new();
+  while let Some(dep) = stack.pop() {
+    let Some(module) = module_graph.get_module_by_dependency_id(&dep) else {
+      continue;
+    };
+    if module.identifier() == parent {
+      return true;
+    }
+    if visited.insert(module.identifier()) {
+      stack.extend(module.get_dependencies().iter().filter_map(|dep| {
+        dep
+          .downcast_ref::<ESMExportImportedSpecifierDependency>()
+          .map(|dep| dep.id)
+      }));
+    }
+  }
+  false
+}
+
+/// Traverse declared re-exports independently of the targets being computed.
+/// Keep a working first-choice chain even if a later star points back to us.
+/// When the chain cycles, prefer a shortest path out, in declaration order.
 fn resolve_cyclic_star_export(
   module_graph: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
@@ -1713,43 +1812,36 @@ fn resolve_cyclic_star_export(
 ) -> Option<usize> {
   let mut queue = VecDeque::with_capacity(providers.len());
   for &index in providers {
-    queue.push_back((index, dependencies[index], name));
+    queue.push_back((index, dependencies[index], name, index == providers[0]));
   }
 
   let mut visited = SsoHashSet::new();
   let mut cyclic = false;
   let mut nearest = None;
-  while let Some((provider, dep, current_name)) = queue.pop_front() {
+  let mut dynamic = None;
+  while let Some((provider, dep, current_name, preferred)) = queue.pop_front() {
     let Some(module) = module_graph.get_module_by_dependency_id(&dep) else {
       continue;
     };
     let id = module.identifier();
     let first = provider == providers[0];
     if id == parent && current_name == name {
-      if first {
-        cyclic = true;
-        if nearest.is_some() {
-          return nearest;
-        }
-      }
+      cyclic |= first;
       continue;
     }
-    // A shorter path through a sibling must not mask a back edge from the
-    // first branch. Visit each (module, name) at most once per group.
-    if (nearest.is_some() && !first) || !visited.insert((id, current_name, first)) {
-      continue;
-    }
-    let export = exports_info_artifact
-      .get_exports_info_data(&id)
-      .get_read_only_export_info(current_name);
-    if !matches!(export.provided(), Some(ExportProvided::Provided)) {
+    // A sibling reaching a node sooner must not mask the preferred path or
+    // a back edge from the first branch. Each group visits each name once.
+    if (nearest.is_some() && !first) || !visited.insert((id, current_name, first, preferred)) {
       continue;
     }
     let info = module.build_info();
     if info.esm_named_exports.contains(current_name) {
-      // An explicit re-export can change the name. Namespace exports and
-      // local declarations terminate the walk.
-      if !export.terminal_binding()
+      // An explicit re-export can point to an opaque external or CommonJS
+      // module. Its binding is valid even without static export information.
+      if !exports_info_artifact
+        .get_exports_info_data(&id)
+        .get_read_only_export_info(current_name)
+        .terminal_binding()
         && let Some(reexport) = module.get_dependencies().iter().find_map(|dep| {
           dep
             .downcast_ref::<ESMExportImportedSpecifierDependency>()
@@ -1757,26 +1849,45 @@ fn resolve_cyclic_star_export(
         })
         && let [imported] = reexport.get_ids(module_graph)
       {
-        queue.push_back((provider, reexport.id, imported));
+        queue.push_back((provider, reexport.id, imported, preferred));
         continue;
       }
     } else if current_name != "default" && !info.all_star_exports.is_empty() {
+      let mut next_preferred = preferred;
       for &star in &info.all_star_exports {
-        queue.push_back((provider, star, current_name));
+        let Some(target) = module_graph.get_module_by_dependency_id(&star) else {
+          continue;
+        };
+        let target_id = target.identifier();
+        if target_id == id {
+          continue;
+        }
+        let back_to_parent = target_id == parent && current_name == name;
+        if !back_to_parent && !target.build_info().esm_named_exports.contains(current_name) {
+          let provided = exports_info_artifact
+            .get_exports_info_data(&target_id)
+            .get_read_only_export_info(current_name)
+            .provided();
+          if !matches!(provided, Some(ExportProvided::Provided)) {
+            // A named re-export can resolve through a dynamic star. Keep it
+            // as a fallback if no statically known path exits the cycle.
+            if !first && matches!(provided, Some(ExportProvided::Unknown)) {
+              dynamic.get_or_insert(provider);
+            }
+            continue;
+          }
+        }
+        queue.push_back((provider, star, current_name, next_preferred));
+        next_preferred = false;
       }
       continue;
     }
-    if nearest.is_none() {
-      if first {
-        return None;
-      }
-      if cyclic {
-        return Some(provider);
-      }
-      nearest = Some(provider);
+    if preferred || (first && nearest.is_none()) {
+      return None;
     }
+    nearest.get_or_insert(provider);
   }
-  None
+  if cyclic { nearest.or(dynamic) } else { None }
 }
 
 #[derive(Debug, Clone, Default)]

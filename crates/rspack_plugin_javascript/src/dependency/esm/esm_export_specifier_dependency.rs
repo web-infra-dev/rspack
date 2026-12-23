@@ -19,9 +19,9 @@ pub struct ESMExportSpecifierDependency {
   range: DependencyRange,
   loc: Option<DependencyLocation>,
   #[cacheable(with=AsPreset)]
-  name: Atom,
+  pub(super) name: Atom,
   #[cacheable(with=AsPreset)]
-  value: Atom, // id
+  pub(super) value: Atom, // id
   inlinable: Option<EvaluatedInlinableValue>,
   enum_value: Option<TSEnumValue>,
   this_free: bool,
